@@ -194,6 +194,26 @@ CREATE INDEX IF NOT EXISTS idx_sentiment_popular_date
 CREATE INDEX IF NOT EXISTS idx_sentiment_popular_symbol_date
     ON sentiment_popular(symbol_code, date);
 
+-- 全A股日线行情（原始K线数据）
+CREATE TABLE IF NOT EXISTS daily_kline (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_date          TEXT NOT NULL,
+    ts_code             TEXT NOT NULL,
+    code                TEXT NOT NULL,
+    name                TEXT DEFAULT '',
+    open                REAL,
+    close               REAL,
+    high                REAL,
+    low                 REAL,
+    pct_chg             REAL,
+    vol                 REAL,
+    amount              REAL,
+    created_at          TEXT NOT NULL,
+    UNIQUE(trade_date, ts_code)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_kline_date ON daily_kline(trade_date);
+CREATE INDEX IF NOT EXISTS idx_daily_kline_code ON daily_kline(ts_code, trade_date);
+
 -- 红K线/涨跌幅统计（全A股）
 CREATE TABLE IF NOT EXISTS kline_stats (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2080,6 +2100,106 @@ def count_kline_stats_by_date(
         cur = conn.execute(
             "SELECT COUNT(*) FROM kline_stats WHERE date = ?",
             (date_str,),
+        )
+        row = cur.fetchone()
+        return int(row[0]) if row else 0
+    finally:
+        conn.close()
+
+
+# ---------- 全A股日线行情 daily_kline ----------
+
+
+def upsert_daily_kline(
+    items: list[dict],
+    trade_date: str,
+    db_path: Optional[str] = None,
+) -> int:
+    """
+    写入某日全市场日线数据。
+    使用 INSERT OR REPLACE，按 (trade_date, ts_code) 去重。
+    """
+    init_db(db_path)
+    conn = get_connection(db_path)
+    created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    count = 0
+    try:
+        for item in items:
+            ts_code = item.get("ts_code", "")
+            code = ts_code.split(".")[0] if "." in ts_code else ts_code
+            conn.execute(
+                """INSERT OR REPLACE INTO daily_kline (
+                    trade_date, ts_code, code, name,
+                    open, close, high, low, pct_chg, vol, amount, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    trade_date,
+                    ts_code,
+                    code,
+                    item.get("name", ""),
+                    item.get("open"),
+                    item.get("close"),
+                    item.get("high"),
+                    item.get("low"),
+                    item.get("pct_chg"),
+                    item.get("vol"),
+                    item.get("amount"),
+                    created_at,
+                ),
+            )
+            count += 1
+        conn.commit()
+        return count
+    finally:
+        conn.close()
+
+
+def list_daily_kline_dates(db_path: Optional[str] = None) -> list[str]:
+    """已有日线数据的日期列表（降序）。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT DISTINCT trade_date FROM daily_kline ORDER BY trade_date DESC"
+        )
+        return [r["trade_date"] for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_daily_kline_by_code(
+    ts_code: str,
+    limit: int = 60,
+    db_path: Optional[str] = None,
+) -> list[dict]:
+    """获取某只股票的最近 N 天日线（按日期升序）。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            """SELECT * FROM daily_kline
+               WHERE ts_code = ?
+               ORDER BY trade_date DESC LIMIT ?""",
+            (ts_code, limit),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+        rows.reverse()  # 升序返回
+        return rows
+    finally:
+        conn.close()
+
+
+def count_daily_kline_by_date(
+    trade_date: str,
+    db_path: Optional[str] = None,
+) -> int:
+    """某日日线条数。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT COUNT(*) FROM daily_kline WHERE trade_date = ?",
+            (trade_date,),
         )
         row = cur.fetchone()
         return int(row[0]) if row else 0
