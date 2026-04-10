@@ -181,6 +181,25 @@ TRADING_ADVICE = [
 API_HOST = os.environ.get("API_HOST", "0.0.0.0")
 API_PORT = int(os.environ.get("API_PORT", "8080"))
 
+# ===== 定时任务 & 缓存配置 =====
+# 缓存目录
+CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
+
+# 缓存文件名
+CACHE_FILENAME = "latest_analysis.json"
+
+# 定时间隔（分钟）
+SCHEDULE_INTERVAL_MINUTES = 15
+
+# A 股交易时段（用于判断是否执行定时任务）
+TRADING_HOURS = [
+    ("09:15", "11:35"),  # 盘前 + 上午盘（留 5 分钟余量）
+    ("12:55", "15:35"),  # 午盘 + 盘后（留 5 分钟余量）
+]
+
+# 缓存最大有效期（秒），超过此时间 API 返回过期提示
+CACHE_MAX_AGE_SECONDS = 3600  # 1 小时
+
 # ===== 报告配置 =====
 # 模板目录
 TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
