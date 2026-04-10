@@ -382,6 +382,9 @@ if HAS_FASTAPI:
     # 模拟交易 API（/api/v1/paper-trade）
     from paper_trade_routes import router as paper_trade_router
     app.include_router(paper_trade_router)
+    # 情绪分析 API（/api/v1/sentiment）
+    from sentiment_routes import router as sentiment_router
+    app.include_router(sentiment_router)
 
     @app.on_event("startup")
     def startup():

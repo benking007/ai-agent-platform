@@ -6,3 +6,9 @@ uvicorn[standard]>=0.22.0
 apscheduler>=3.10.0
 # HTTP 客户端（东财等数据源抓取）
 requests>=2.0.0
+# 情绪分析模块依赖
+jieba
+snownlp
+pandas
+jinja2
+akshare
