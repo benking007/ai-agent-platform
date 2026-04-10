@@ -9,6 +9,7 @@
     python main.py --count 100        # 获取100条帖子
     python main.py --output ./reports # 指定输出目录
     python main.py --mock             # 强制使用模拟数据
+    python main.py --cookie "xq_a_token=xxx;..."  # 使用指定Cookie
 """
 
 import argparse
@@ -66,6 +67,12 @@ def main():
         help="强制使用模拟数据（无需网络连接）",
     )
     parser.add_argument(
+        "--cookie",
+        type=str,
+        default=None,
+        help="雪球 Cookie 字符串（从浏览器 F12 获取）",
+    )
+    parser.add_argument(
         "-v", "--verbose",
         action="store_true",
         help="显示详细日志",
@@ -96,7 +103,7 @@ def main():
         posts = generate_mock_data()
     else:
         try:
-            scraper = XueqiuScraper()
+            scraper = XueqiuScraper(cookie=args.cookie)
             result = scraper.fetch_all(count=args.count)
 
             posts = result["posts"]

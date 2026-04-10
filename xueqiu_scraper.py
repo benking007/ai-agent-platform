@@ -22,10 +22,28 @@ logger = logging.getLogger(__name__)
 class XueqiuScraper:
     """雪球数据采集器"""
 
-    def __init__(self):
+    def __init__(self, cookie: str = None):
+        """
+        初始化采集器
+
+        Args:
+            cookie: 手动提供的雪球 Cookie 字符串。
+                    优先级: 参数 > config.XUEQIU_COOKIE > 自动获取
+        """
         self.session = requests.Session()
         self.session.headers.update(config.HEADERS)
         self._cookies_initialized = False
+
+        # 使用手动提供的 Cookie
+        manual_cookie = cookie or config.XUEQIU_COOKIE
+        if manual_cookie:
+            self._set_cookie_from_string(manual_cookie)
+
+    def _set_cookie_from_string(self, cookie_str: str):
+        """从 Cookie 字符串设置 Session Cookie"""
+        logger.info("使用手动提供的 Cookie")
+        self.session.headers["Cookie"] = cookie_str.strip()
+        self._cookies_initialized = True
 
     def _init_cookies(self) -> bool:
         """访问雪球首页自动获取 cookie"""
@@ -190,32 +208,65 @@ class XueqiuScraper:
             if isinstance(data, list):
                 raw_list = data
             else:
-                logger.warning(f"未找到帖子列表")
+                logger.warning("未找到帖子列表")
                 return []
 
         for item in raw_list:
-            post = self._parse_post(item)
+            # 热帖 API 的 data 字段是 JSON 字符串，需要解析
+            parsed_item = self._unwrap_hot_post(item)
+            post = self._parse_post(parsed_item)
             if post:
                 posts.append(post)
 
         logger.info(f"成功获取 {len(posts)} 条热帖")
         return posts
 
+    def _unwrap_hot_post(self, item: dict) -> dict:
+        """
+        解包热帖 API 返回的嵌套结构。
+        热帖 API 的每条数据中 'data' 字段是一个 JSON 字符串，
+        包含帖子的实际内容、用户信息等。
+        """
+        if not isinstance(item, dict):
+            return item
+
+        # 如果有 'data' 字段且是字符串，解析它
+        data_str = item.get("data")
+        if isinstance(data_str, str):
+            try:
+                inner = json.loads(data_str)
+                if isinstance(inner, dict):
+                    return inner
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+        # 如果有 'original_status' 字段，也尝试使用
+        orig = item.get("original_status")
+        if isinstance(orig, dict) and orig.get("text"):
+            return orig
+
+        return item
+
     def _parse_post(self, item: dict) -> Optional[dict]:
         """解析单条帖子数据"""
         if not isinstance(item, dict):
             return None
 
+        # 优先用 description（摘要），其次 text（全文可能含HTML），最后 title
         text = ""
-        for field in ["text", "description", "title", "content"]:
+        for field in ["description", "text", "title", "content"]:
             val = item.get(field, "")
             if val:
-                text = self._clean_html(str(val))
-                if len(text) > 10:
-                    break
+                cleaned = self._clean_html(str(val))
+                if len(cleaned) > len(text):
+                    text = cleaned
 
         if not text or len(text) < 5:
             return None
+
+        # 截断过长文本（保留前 500 字符用于分析）
+        if len(text) > 500:
+            text = text[:500]
 
         user_info = item.get("user", {}) or {}
         user_name = user_info.get(

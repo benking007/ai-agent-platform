@@ -18,6 +18,11 @@ STOCK_COMMENTS_URL = f"{XUEQIU_API_BASE}/query/v1/symbol/search/status"
 # 热门股票 API
 HOT_STOCKS_URL = f"{XUEQIU_STOCK_API}/v5/stock/hot_stock/list.json"
 
+# ===== Cookie 配置 =====
+# 从浏览器获取的雪球 Cookie（设为 None 则自动从首页获取）
+# 获取方式：浏览器打开 xueqiu.com → F12 → Network → 复制请求中的 Cookie
+XUEQIU_COOKIE = os.environ.get("XUEQIU_COOKIE", None)
+
 # ===== 请求配置 =====
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
