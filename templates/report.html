@@ -1216,16 +1216,21 @@
                 </thead>
                 <tbody>
                     {% for item in market_data %}
+                    {% set pct = item.percent if item.percent is defined else item.change_percent if item.change_percent is defined else 0 %}
+                    {% set chg = item.chg if item.chg is defined else item.change if item.change is defined else 0 %}
+                    {% set name = item.name if item.name is defined else item.symbol %}
+                    {% set price = item.current if item.current is defined else item.last if item.last is defined else '-' %}
+                    {% set amt = item.amount if item.amount is defined else item.turnover if item.turnover is defined else 0 %}
                     <tr>
-                        <td>{{ item.symbol }}</td>
-                        <td style="font-weight: 600;">{{ item.current }}</td>
-                        <td style="color: {{ '#e74c3c' if item.percent > 0 else '#27ae60' if item.percent < 0 else '#666' }}; font-weight: 600;">
-                            {{ '+' if item.percent > 0 }}{{ item.percent }}%
+                        <td>{{ name }}</td>
+                        <td style="font-weight: 600;">{{ price }}</td>
+                        <td style="color: {{ '#e74c3c' if pct > 0 else '#27ae60' if pct < 0 else '#666' }}; font-weight: 600;">
+                            {{ '+' if pct > 0 }}{{ pct }}%
                         </td>
-                        <td style="color: {{ '#e74c3c' if item.chg > 0 else '#27ae60' if item.chg < 0 else '#666' }};">
-                            {{ '+' if item.chg > 0 }}{{ item.chg }}
+                        <td style="color: {{ '#e74c3c' if chg > 0 else '#27ae60' if chg < 0 else '#666' }};">
+                            {{ '+' if chg > 0 }}{{ chg }}
                         </td>
-                        <td>{{ (item.amount / 100000000)|round(2) if item.amount else '-' }}</td>
+                        <td>{{ (amt / 100000000)|round(2) if amt else '-' }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>
