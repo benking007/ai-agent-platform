@@ -146,9 +146,40 @@
 
 ---
 
+### 1.8 情绪分析缓存（sentiment_cache）🆕
+
+写入：
+
+- **`upsert_sentiment_cache(data: dict, db_path=None) -> None`**
+  - 将一条五因子分析结果写入 `sentiment_cache` 表。
+  - `data` 字典应包含：`composite_score`、`level`、`advice`（dict）、`factors`（dict）、`distribution`（dict）、`keywords`（list）、`market_summary`（dict）、`dynamic_tips`（list）、`report_filename`、`is_mock`、`post_count`、`flash_count`、`elapsed_seconds`。
+  - 按 `(date, time)` 做 `INSERT OR REPLACE`，同一时段最多一条。
+
+查询：
+
+- **`get_sentiment_cache_latest(limit=1, db_path=None) -> list[dict]`**
+  - 获取最新的情绪分析缓存记录。JSON 字段自动解析为 Python 对象。
+  - 返回格式中，`factors_json` → `factors`、`advice_json` → `advice`，已自动展开。
+
+- **`list_sentiment_cache_dates(db_path=None) -> list[str]`**
+  - 返回有情绪分析缓存的日期列表（降序）。
+
+- **`list_sentiment_cache_by_date(date_str, db_path=None) -> list[dict]`**
+  - 获取某日所有情绪分析缓存记录（按时间降序），可查看一天内多次分析的结果变化。
+
+- **`search_sentiment_cache(keyword, limit=50, db_path=None) -> list[dict]`**
+  - 在 `level`、`action`、`direction` 上做模糊搜索。
+
+- **`count_sentiment_cache_by_date(date_str, db_path=None) -> int`**
+  - 某日情绪分析缓存条数。
+
+---
+
 ## 二、定时任务 Python API（cron_store.py / scheduler.py）
 
 同原有文档：包含 `init_cron_tables`、`create_task`、`update_task`、`delete_task`、`list_tasks`、`add_log`、`update_log`、`list_logs`、`get_log`、`run_task_impl`、`run_task_now` 以及调度器的 `reload_jobs/start_scheduler/shutdown_scheduler` 等；行为未变，此处不赘述。
+
+**新增的爬虫命令**：`sentiment_analysis` → `python3 crawl_sentiment.py`
 
 ---
 
@@ -170,7 +201,8 @@
     {"id": "xuangubao_pool", "name": "选股通全"},
     {"id": "eastmoney_org_trade", "name": "机构买卖（东财）"},
     {"id": "emo_mover_interpret", "name": "情绪异动解读"},
-    {"id": "sentiment_popular", "name": "人气股（同花顺）"}
+    {"id": "sentiment_popular", "name": "人气股（同花顺）"},
+    {"id": "sentiment_analysis", "name": "市场情绪分析"}
   ]
 }
 ```
@@ -266,6 +298,79 @@
 
 定时任务相关接口不变：`GET/POST /api/v1/cron/tasks`、`PATCH/DELETE /api/v1/cron/tasks/{id}`、`POST /api/v1/cron/tasks/{id}/run`、`GET /api/v1/cron/tasks/{id}/logs`、`GET /api/v1/cron/logs/{log_id}`。  
 唯一需要注意的是，现在可以创建 `source_id = "emo_mover_interpret"` 的任务，定时执行 `crawl_emo_mover_interpret.py` 抓取「情绪异动解读」。  
+
+---
+
+## 四-B、情绪分析 API（/api/v1/sentiment）🆕
+
+情绪分析接口读取定时任务预生成的缓存结果（存储在 `sentiment_cache` 表中），响应 <10ms。
+
+### 完整分析
+
+- `GET /api/v1/sentiment/analysis`
+
+返回综合评分、操作建议、五因子明细、情感分布、关键词等全部分析结果。
+
+响应示例：
+
+```json
+{
+  "_meta": {
+    "cached": true,
+    "generated_at": "2026-04-10T14:30:00",
+    "is_mock": false
+  },
+  "composite_score": 0.6889,
+  "level": "偏多",
+  "advice": {
+    "action": "持股待涨",
+    "direction": "持有",
+    "signal_icon": "🟡",
+    "risk": "中",
+    "confidence": "中等",
+    "reasoning": "市场情绪偏乐观，趋势向好..."
+  },
+  "factors": {
+    "text_sentiment": {"score": 0.79, "weight": 0.25, "detail": {...}},
+    "fund_flow": {"score": 0.62, "weight": 0.20, "detail": {...}},
+    "market_breadth": {"score": 0.74, "weight": 0.25, "detail": {...}},
+    "technical": {"score": 0.65, "weight": 0.15, "detail": {...}},
+    "emotion_strength": {"score": 0.57, "weight": 0.15, "detail": {...}}
+  },
+  "dynamic_tips": ["涨停 48 只 / 跌停 2 只，赚钱效应强", ...],
+  "distribution": {"positive": 89.5, "neutral": 0.0, "negative": 10.5},
+  "keywords": [{"word": "基金", "count": 15}, ...]
+}
+```
+
+### 操作建议（轻量）
+
+- `GET /api/v1/sentiment/advice`
+
+仅返回操作建议和综合评分，适合 Agent 快速获取结论。
+
+### 五因子明细
+
+- `GET /api/v1/sentiment/factors`
+
+返回五个因子的详细评分和计算过程。
+
+### 市场行情快照
+
+- `GET /api/v1/sentiment/market`
+
+返回最近一次分析时的指数行情、涨跌停、北向资金数据。
+
+### 报告
+
+- `GET /api/v1/sentiment/report/latest` — 获取最新报告信息
+- `GET /api/v1/sentiment/report/download/{filename}` — 下载 HTML 报告
+
+### 手动刷新
+
+- `POST /api/v1/sentiment/refresh?cookie=xxx`
+
+实时执行一次五因子分析（约 15-30 秒），结果写入数据库。仅供管理员手动使用。
 
 ---
 

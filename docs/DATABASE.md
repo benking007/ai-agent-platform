@@ -7,6 +7,9 @@
 - 池子类：`xuangubao_pool`
 - 机构买卖类：`eastmoney_org_trade`
 - 情绪异动解读：`emo_mover_interpret`
+- 人气股：`sentiment_popular`
+- 情绪分析缓存：`sentiment_cache` 🆕
+- 模拟交易：6 张表
 - 定时任务：`cron_tasks` / `cron_logs`
 
 ## 一、数据库位置与初始化
@@ -238,6 +241,65 @@
 
 ---
 
+### 2.7 `sentiment_cache`（情绪分析缓存）🆕
+
+- **语义**：五因子情绪分析的定时缓存结果，每次分析生成一条记录。交易时段每 15 分钟更新一次。
+
+| 列名 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER | 主键 |
+| date | TEXT | 日期 YYYY-MM-DD |
+| time | TEXT | 时间 HH:MM |
+| composite_score | REAL | 综合情绪得分（0~1） |
+| level | TEXT | 情绪等级（极度恐慌/恐慌/偏空/中性/偏多/乐观/极度乐观） |
+| action | TEXT | 操作建议（重仓买入/分批买入/.../减仓止盈） |
+| direction | TEXT | 操作方向（强烈做多/做多/.../谨慎） |
+| factors_json | TEXT | 五因子评分明细 JSON |
+| advice_json | TEXT | 操作建议详情 JSON |
+| distribution_json | TEXT | 情感分布 JSON（正面/中性/负面占比） |
+| keywords_json | TEXT | 关键词 TOP10 JSON |
+| market_summary_json | TEXT | 市场行情快照 JSON |
+| dynamic_tips_json | TEXT | 动态市场要点 JSON |
+| report_filename | TEXT | HTML 报告文件名 |
+| is_mock | INTEGER | 是否使用模拟数据（0/1） |
+| post_count | INTEGER | 分析的社区帖子数量 |
+| flash_count | INTEGER | 分析的快讯数量 |
+| elapsed_seconds | REAL | 分析耗时（秒） |
+| created_at | TEXT | 入库时间 ISO8601 |
+
+**约束与索引：**
+
+- 唯一键：`(date, time)`
+- `idx_sentiment_cache_date(date)`
+
+**JSON 字段结构示例**：
+
+`factors_json`:
+```json
+{
+  "text_sentiment": {"score": 0.85, "weight": 0.25, "detail": {...}},
+  "fund_flow": {"score": 0.62, "weight": 0.20, "detail": {...}},
+  "market_breadth": {"score": 0.74, "weight": 0.25, "detail": {...}},
+  "technical": {"score": 0.65, "weight": 0.15, "detail": {...}},
+  "emotion_strength": {"score": 0.57, "weight": 0.15, "detail": {...}}
+}
+```
+
+`advice_json`:
+```json
+{
+  "action": "持股待涨",
+  "direction": "持有",
+  "signal_icon": "🟡",
+  "risk": "中",
+  "confidence": "中等",
+  "reasoning": "市场情绪偏乐观...",
+  "tips": ["顺势持有", "分批设置止盈"]
+}
+```
+
+---
+
 ## 四、数据同步与落库方式概览
 
 | 数据源 | JSON 落盘目录 | 写库脚本 / 入口 | 目标表 |
@@ -247,6 +309,8 @@
 | 选股通全 | `data/xuangubao_pool/` | `crawl_xuangubao_pool.py` | `xuangubao_pool` |
 | 机构买卖（东财） | `data/eastmoney_org_trade/` | `crawl_eastmoney_org_trade.py` | `eastmoney_org_trade` |
 | 情绪异动解读 | `data/emo_mover_interpret/` | `crawl_emo_mover_interpret.py` | `emo_mover_interpret` |
+| 人气股 | 无 | `crawl_sentiment_popular.py` | `sentiment_popular` |
+| 情绪分析 🆕 | 无（结果存 DB） | `crawl_sentiment.py` | `sentiment_cache` |
 
 ---
 

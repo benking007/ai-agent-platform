@@ -435,7 +435,25 @@ SQLite 不支持高并发写入。在多个爬虫同时运行时可能遇到 `da
 
 每个爬虫在 `data/{source}/` 目录下维护一个 `state.json`，记录上次爬取位置（如最新的 seq/page/timestamp）。新爬虫如果需要增量爬取，也应使用相同模式。
 
-### 7.5 时区
+### 7.5 情绪分析子包
+
+情绪分析代码位于 `sentiment/` 子包中，使用相对 import（`from sentiment import config`）。
+如需修改情绪分析模块，注意以下文件关系：
+
+- `crawl_sentiment.py`（根目录）— 定时爬虫入口，调用 `sentiment/` 子包
+- `sentiment/scraper.py` — 社区帖子采集
+- `sentiment/analyzer.py` — NLP 情感分析（SnowNLP + jieba + 金融词典）
+- `sentiment/multi_factor.py` — 五因子模型 + 操作建议（直接调用 `db.py` 和 `strategies/`）
+- `sentiment/report_generator.py` — Jinja2 HTML 报告生成
+- `sentiment/config.py` — 子包专属配置（情感阈值、因子权重、操作建议映射等）
+
+情绪分析模块直接调用 fin-data 的数据库函数和策略函数（不走 HTTP），例如：
+```python
+from db import get_latest  # 同花顺快讯
+from strategies import run_org_consensus  # 机构共识策略
+```
+
+### 7.6 时区
 
 所有时间使用 **北京时间 (UTC+8)**。db.py 中定义了：
 ```python
