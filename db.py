@@ -194,6 +194,32 @@ CREATE INDEX IF NOT EXISTS idx_sentiment_popular_date
 CREATE INDEX IF NOT EXISTS idx_sentiment_popular_symbol_date
     ON sentiment_popular(symbol_code, date);
 
+-- 情绪分析缓存（五因子模型结果）
+CREATE TABLE IF NOT EXISTS sentiment_cache (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    date             TEXT NOT NULL,
+    time             TEXT NOT NULL,
+    composite_score  REAL,
+    level            TEXT,
+    action           TEXT,
+    direction        TEXT,
+    factors_json     TEXT,
+    advice_json      TEXT,
+    distribution_json TEXT,
+    keywords_json    TEXT,
+    market_summary_json TEXT,
+    dynamic_tips_json TEXT,
+    report_filename  TEXT,
+    is_mock          INTEGER DEFAULT 0,
+    post_count       INTEGER DEFAULT 0,
+    flash_count      INTEGER DEFAULT 0,
+    elapsed_seconds  REAL,
+    created_at       TEXT DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(date, time)
+);
+CREATE INDEX IF NOT EXISTS idx_sentiment_cache_date
+    ON sentiment_cache(date);
+
 -- 模拟交易：A股交易日历
 CREATE TABLE IF NOT EXISTS market_calendar (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1776,6 +1802,162 @@ def count_sentiment_popular_by_date(
     try:
         cur = conn.execute(
             "SELECT COUNT(*) FROM sentiment_popular WHERE date = ?",
+            (date_str,),
+        )
+        row = cur.fetchone()
+        return int(row[0]) if row else 0
+    finally:
+        conn.close()
+
+
+# ---------- 情绪分析缓存 sentiment_cache ----------
+
+
+def upsert_sentiment_cache(
+    data: dict,
+    db_path: Optional[str] = None,
+) -> None:
+    """写入一条情绪分析缓存记录。"""
+    import json as _json
+    from datetime import datetime as _dt
+
+    init_db(db_path)
+    now = _dt.now()
+    date_str = now.strftime("%Y-%m-%d")
+    time_str = now.strftime("%H:%M")
+
+    conn = get_connection(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO sentiment_cache (
+                date, time, composite_score, level, action, direction,
+                factors_json, advice_json, distribution_json, keywords_json,
+                market_summary_json, dynamic_tips_json, report_filename,
+                is_mock, post_count, flash_count, elapsed_seconds, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                date_str,
+                time_str,
+                data.get("composite_score"),
+                data.get("level"),
+                data.get("advice", {}).get("action") if isinstance(data.get("advice"), dict) else data.get("action"),
+                data.get("advice", {}).get("direction") if isinstance(data.get("advice"), dict) else data.get("direction"),
+                _json.dumps(data.get("factors", {}), ensure_ascii=False),
+                _json.dumps(data.get("advice", {}), ensure_ascii=False),
+                _json.dumps(data.get("distribution", {}), ensure_ascii=False),
+                _json.dumps(data.get("keywords", []), ensure_ascii=False),
+                _json.dumps(data.get("market_summary", {}), ensure_ascii=False),
+                _json.dumps(data.get("dynamic_tips", []), ensure_ascii=False),
+                data.get("report_filename"),
+                1 if data.get("is_mock") else 0,
+                data.get("post_count", 0),
+                data.get("flash_count", 0),
+                data.get("elapsed_seconds"),
+                now.isoformat(),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _row_to_sentiment_cache(row: sqlite3.Row) -> dict:
+    """将 sentiment_cache 行转为 dict。"""
+    import json as _json
+    d = dict(row)
+    for key in ("factors_json", "advice_json", "distribution_json",
+                "keywords_json", "market_summary_json", "dynamic_tips_json"):
+        val = d.pop(key, None)
+        out_key = key.replace("_json", "")
+        try:
+            d[out_key] = _json.loads(val) if val else {}
+        except Exception:
+            d[out_key] = {}
+    return d
+
+
+def get_sentiment_cache_latest(
+    limit: int = 1,
+    db_path: Optional[str] = None,
+) -> list[dict]:
+    """获取最新的情绪分析缓存记录。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT * FROM sentiment_cache ORDER BY date DESC, time DESC LIMIT ?",
+            (limit,),
+        )
+        return [_row_to_sentiment_cache(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def list_sentiment_cache_dates(
+    db_path: Optional[str] = None,
+) -> list[str]:
+    """返回有情绪分析缓存的日期列表。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT DISTINCT date FROM sentiment_cache ORDER BY date DESC"
+        )
+        return [r["date"] for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def list_sentiment_cache_by_date(
+    date_str: str,
+    db_path: Optional[str] = None,
+) -> list[dict]:
+    """获取某日所有情绪分析缓存记录。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT * FROM sentiment_cache WHERE date = ? ORDER BY time DESC",
+            (date_str,),
+        )
+        return [_row_to_sentiment_cache(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def search_sentiment_cache(
+    keyword: str,
+    limit: int = 50,
+    db_path: Optional[str] = None,
+) -> list[dict]:
+    """搜索情绪分析缓存。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    kw = f"%{keyword}%"
+    try:
+        cur = conn.execute(
+            """SELECT * FROM sentiment_cache
+               WHERE level LIKE ? OR action LIKE ? OR direction LIKE ?
+               ORDER BY date DESC, time DESC LIMIT ?""",
+            (kw, kw, kw, limit),
+        )
+        return [_row_to_sentiment_cache(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def count_sentiment_cache_by_date(
+    date_str: str,
+    db_path: Optional[str] = None,
+) -> int:
+    """某日情绪分析缓存条数。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT COUNT(*) FROM sentiment_cache WHERE date = ?",
             (date_str,),
         )
         row = cur.fetchone()
