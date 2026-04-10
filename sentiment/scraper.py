@@ -28,14 +28,14 @@ class XueqiuScraper:
 
         Args:
             cookie: 手动提供的雪球 Cookie 字符串。
-                    优先级: 参数 > config.XUEQIU_COOKIE > 自动获取
+                    优先级: 参数 > get_xueqiu_cookie()（先 data/xueqiu_cookie.txt，再环境变量）> 自动访问首页
         """
         self.session = requests.Session()
         self.session.headers.update(config.HEADERS)
         self._cookies_initialized = False
 
         # 使用手动提供的 Cookie
-        manual_cookie = cookie or config.XUEQIU_COOKIE
+        manual_cookie = cookie or config.get_xueqiu_cookie()
         if manual_cookie:
             self._set_cookie_from_string(manual_cookie)
 
