@@ -38,6 +38,20 @@ logger = logging.getLogger("crawl_kline_stats")
 #  数据获取层
 # ================================================================
 
+def fetch_stock_names(token: str) -> dict[str, str]:
+    """获取全 A 股代码→名称映射"""
+    try:
+        import tushare as ts
+        pro = ts.pro_api(token)
+        df = pro.stock_basic(exchange='', list_status='L', fields='ts_code,name')
+        name_map = dict(zip(df['ts_code'], df['name']))
+        logger.info(f"获取股票名称: {len(name_map)} 只")
+        return name_map
+    except Exception as e:
+        logger.warning(f"获取股票名称失败: {e}")
+        return {}
+
+
 def fetch_daily_tushare(days: int = 60) -> Optional[pd.DataFrame]:
     """
     通过 Tushare 获取全市场日线数据
@@ -173,17 +187,20 @@ def fetch_daily_akshare(days: int = 60, max_stocks: int = 0) -> Optional[pd.Data
 #  统计计算层
 # ================================================================
 
-def calc_kline_stats(daily_df: pd.DataFrame, lookback_days: int = 30) -> list[dict]:
+def calc_kline_stats(daily_df: pd.DataFrame, lookback_days: int = 30, name_map: dict = None) -> list[dict]:
     """
     计算全 A 股红 K 线统计
 
     Args:
         daily_df: 全市场日线 DataFrame（ts_code, trade_date, open, close, pct_chg）
         lookback_days: 回溯的交易日数
+        name_map: ts_code → 股票名称映射
 
     Returns:
         每只股票的统计结果列表
     """
+    if name_map is None:
+        name_map = {}
     logger.info(f"开始计算红 K 线统计 (回溯 {lookback_days} 个交易日)...")
 
     # 确保数据类型正确
@@ -240,12 +257,14 @@ def calc_kline_stats(daily_df: pd.DataFrame, lookback_days: int = 30) -> list[di
         latest_close = float(latest["close"])
         latest_pct = float(latest.get("pct_chg", 0) or 0)
 
-        # 股票名称（从 ts_code 提取代码）
+        # 股票代码和名称
         code = ts_code.split(".")[0] if "." in ts_code else ts_code
+        name = name_map.get(ts_code, "")
 
         results.append({
             "ts_code": ts_code,
             "code": code,
+            "name": name,
             "latest_date": latest_date,
             "latest_close": latest_close,
             "latest_pct_chg": round(latest_pct, 2),
@@ -298,14 +317,15 @@ def save_to_db(stats: list[dict], date_str: str = None):
         for item in stats:
             conn.execute(
                 """INSERT INTO kline_stats (
-                    date, ts_code, code, latest_close, latest_pct_chg,
+                    date, ts_code, code, name, latest_close, latest_pct_chg,
                     consecutive_red_days, red_days_in_period, period_days,
                     period_change_pct, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     date_str,
                     item["ts_code"],
                     item["code"],
+                    item.get("name", ""),
                     item["latest_close"],
                     item["latest_pct_chg"],
                     item["consecutive_red_days"],
@@ -370,13 +390,20 @@ def run_kline_crawl(
 
     # 1. 获取数据
     daily_df = None
+    name_map = {}
+    token = os.environ.get("TUSHARE_TOKEN", "")
+
     if source == "tushare":
         daily_df = fetch_daily_tushare(days=days)
+        if daily_df is not None and token:
+            name_map = fetch_stock_names(token)
         if daily_df is None:
             logger.warning("Tushare 获取失败，尝试 AKShare...")
             daily_df = fetch_daily_akshare(days=days)
     elif source == "akshare":
         daily_df = fetch_daily_akshare(days=days)
+        if token:
+            name_map = fetch_stock_names(token)
     else:
         logger.error(f"不支持的数据源: {source}")
         return []
@@ -386,7 +413,7 @@ def run_kline_crawl(
         return []
 
     # 2. 计算统计
-    stats = calc_kline_stats(daily_df, lookback_days=lookback)
+    stats = calc_kline_stats(daily_df, lookback_days=lookback, name_map=name_map)
 
     # 3. 存储
     date_str = datetime.now().strftime("%Y-%m-%d")
@@ -428,10 +455,17 @@ if __name__ == "__main__":
 
     if stats:
         print(f"\n✅ 统计完成: {len(stats)} 只股票")
-        print(f"\n连续红K线 TOP10:")
-        for s in stats[:10]:
+        print(f"\n{'股票名称':　<8s} {'代码':　<8s} {'连红天数':>6s}  {'红K天数':>6s}  {'30日涨幅':>8s}")
+        print("-" * 56)
+        for s in stats[:20]:
+            name = s.get('name', '') or s['code']
+            chg = s['period_change_pct']
+            chg_str = f"+{chg:.2f}%" if chg >= 0 else f"{chg:.2f}%"
+            red_icon = " 🔥" if s['consecutive_red_days'] >= 8 else ""
+            rocket = " 🚀" if chg > 40 else ""
             print(
-                f"  {s['code']:>6s} 连续{s['consecutive_red_days']:>2d}天红K | "
-                f"{s['period_days']}天内{s['red_days_in_period']}天红K | "
-                f"区间涨跌: {s['period_change_pct']:>+7.2f}%"
+                f"  {name:　<8s} {s['code']:　<8s} "
+                f"{s['consecutive_red_days']:>2d} 天{red_icon:　<4s} "
+                f"{s['red_days_in_period']:>2d} 天   "
+                f"{chg_str:>8s}{rocket}"
             )

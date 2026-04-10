@@ -200,6 +200,7 @@ CREATE TABLE IF NOT EXISTS kline_stats (
     date                TEXT NOT NULL,
     ts_code             TEXT NOT NULL,
     code                TEXT NOT NULL,
+    name                TEXT DEFAULT '',
     latest_close        REAL,
     latest_pct_chg      REAL,
     consecutive_red_days INTEGER DEFAULT 0,
