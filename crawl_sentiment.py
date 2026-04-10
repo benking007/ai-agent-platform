@@ -40,12 +40,12 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
 
     # 1. 社区帖子
     from sentiment.scraper import XueqiuScraper, generate_mock_data
-    from sentiment.config import XUEQIU_COOKIE, DEFAULT_POST_COUNT
+    from sentiment.config import DEFAULT_POST_COUNT, get_xueqiu_cookie
 
     posts = []
     is_mock = False
     try:
-        scraper = XueqiuScraper(cookie=cookie or XUEQIU_COOKIE)
+        scraper = XueqiuScraper(cookie=cookie or get_xueqiu_cookie())
         result = scraper.fetch_all(count=DEFAULT_POST_COUNT)
         posts = result["posts"]
         is_mock = result.get("is_mock", False)
