@@ -177,6 +177,10 @@ TRADING_ADVICE = [
     },
 ]
 
+# ===== API 服务配置 =====
+API_HOST = os.environ.get("API_HOST", "0.0.0.0")
+API_PORT = int(os.environ.get("API_PORT", "8080"))
+
 # ===== 报告配置 =====
 # 模板目录
 TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")

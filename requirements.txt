@@ -4,3 +4,5 @@ snownlp
 pandas
 jinja2
 akshare
+fastapi
+uvicorn
