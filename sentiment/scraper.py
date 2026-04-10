@@ -14,7 +14,7 @@ from typing import Optional
 
 import requests
 
-import config
+from sentiment import config
 
 logger = logging.getLogger(__name__)
 

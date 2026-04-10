@@ -9,7 +9,7 @@ from datetime import datetime
 
 from jinja2 import Environment, FileSystemLoader
 
-import config
+from sentiment import config
 
 logger = logging.getLogger(__name__)
 

@@ -13,7 +13,7 @@ import jieba
 import jieba.analyse
 from snownlp import SnowNLP
 
-import config
+from sentiment import config
 
 logger = logging.getLogger(__name__)
 

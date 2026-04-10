@@ -7,7 +7,7 @@ import logging
 import math
 from typing import Optional
 
-import config
+from sentiment import config
 
 logger = logging.getLogger(__name__)
 

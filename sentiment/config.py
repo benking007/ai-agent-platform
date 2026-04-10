@@ -1,29 +1,21 @@
 """
-雪球市场情绪追踪报告 - 配置文件
+情绪分析子包配置
+仅包含情绪分析模块自身的配置参数
 """
 
 import os
 
-# ===== 雪球 API 配置 =====
+# ===== 社区数据采集配置 =====
 XUEQIU_BASE_URL = "https://xueqiu.com"
 XUEQIU_API_BASE = "https://xueqiu.com"
 XUEQIU_STOCK_API = "https://stock.xueqiu.com"
 
-# 热帖 API
 HOT_POSTS_URL = f"{XUEQIU_API_BASE}/v4/statuses/public_timeline_by_category.json"
-
-# 股票评论搜索 API
 STOCK_COMMENTS_URL = f"{XUEQIU_API_BASE}/query/v1/symbol/search/status"
-
-# 热门股票 API
 HOT_STOCKS_URL = f"{XUEQIU_STOCK_API}/v5/stock/hot_stock/list.json"
 
-# ===== Cookie 配置 =====
-# 从浏览器获取的雪球 Cookie（设为 None 则自动从首页获取）
-# 获取方式：浏览器打开 xueqiu.com → F12 → Network → 复制请求中的 Cookie
 XUEQIU_COOKIE = os.environ.get("XUEQIU_COOKIE", None)
 
-# ===== 请求配置 =====
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -39,33 +31,18 @@ HEADERS = {
     "X-Requested-With": "XMLHttpRequest",
 }
 
-# 请求延迟范围（秒）
 REQUEST_DELAY_MIN = 1.0
 REQUEST_DELAY_MAX = 3.0
-
-# 请求超时（秒）
 REQUEST_TIMEOUT = 15
-
-# 最大重试次数
 MAX_RETRIES = 3
-
-# ===== 数据采集配置 =====
-# 默认获取帖子数量
 DEFAULT_POST_COUNT = 50
-
-# 帖子类别（category 参数）
-# 常见类别: 104=沪深, 105=话题, 111=基金, 102=港股, 101=美股
 POST_CATEGORIES = [104, 105]
 
 # ===== 情感分析配置 =====
-# 情感分数阈值
-POSITIVE_THRESHOLD = 0.6  # > 此值为正面
-NEGATIVE_THRESHOLD = 0.4  # < 此值为负面
-
-# 关键词提取数量
+POSITIVE_THRESHOLD = 0.6
+NEGATIVE_THRESHOLD = 0.4
 TOP_KEYWORDS_COUNT = 20
 
-# 停用词（金融领域常见无意义词）
 STOP_WORDS = {
     "的", "了", "是", "在", "我", "有", "和", "就", "不", "人",
     "都", "一", "一个", "上", "也", "很", "到", "说", "要", "去",
@@ -81,7 +58,6 @@ STOP_WORDS = {
     "应该", "需要", "觉得", "知道", "时候", "现在", "今天", "明天",
 }
 
-# 情绪等级定义
 SENTIMENT_LEVELS = [
     {"name": "极度恐慌", "min": 0.0, "max": 0.15, "color": "#c0392b"},
     {"name": "恐慌", "min": 0.15, "max": 0.30, "color": "#e74c3c"},
@@ -92,32 +68,26 @@ SENTIMENT_LEVELS = [
     {"name": "极度乐观", "min": 0.85, "max": 1.0, "color": "#1abc9c"},
 ]
 
-# ===== 私有金融数据 API =====
-FIN_API_BASE = os.environ.get("FIN_API_BASE", "http://fin.iclaw.host:8000")
-FIN_API_TIMEOUT = 10
+TYPICAL_CASES_COUNT = 5
 
 # ===== 多因子模型配置 =====
-# 五因子权重（总和 = 1.0）
 FACTOR_WEIGHTS = {
-    "text_sentiment": 0.25,   # 文本情绪
-    "fund_flow": 0.20,        # 资金面
-    "market_breadth": 0.25,   # 市场面
-    "technical": 0.15,        # 技术面
-    "emotion_strength": 0.15, # 情绪强度
+    "text_sentiment": 0.25,
+    "fund_flow": 0.20,
+    "market_breadth": 0.25,
+    "technical": 0.15,
+    "emotion_strength": 0.15,
 }
 
-# 北向资金评分阈值（亿元 → 分数）
 NORTH_FUND_THRESHOLDS = [
     (100, 0.95), (50, 0.80), (20, 0.70), (0, 0.60),
     (-20, 0.40), (-50, 0.20), (float("-inf"), 0.10),
 ]
 
-# 涨停池规模评分阈值
 LIMIT_UP_THRESHOLDS = [
     (80, 0.90), (50, 0.70), (30, 0.55), (15, 0.40), (0, 0.30),
 ]
 
-# 操作建议定义（基于逆向投资逻辑）
 TRADING_ADVICE = [
     {
         "level": "极度恐慌", "min": 0.0, "max": 0.15,
@@ -177,38 +147,7 @@ TRADING_ADVICE = [
     },
 ]
 
-# ===== API 服务配置 =====
-API_HOST = os.environ.get("API_HOST", "0.0.0.0")
-API_PORT = int(os.environ.get("API_PORT", "8080"))
-
-# ===== 定时任务 & 缓存配置 =====
-# 缓存目录
-CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
-
-# 缓存文件名
-CACHE_FILENAME = "latest_analysis.json"
-
-# 定时间隔（分钟）
-SCHEDULE_INTERVAL_MINUTES = 15
-
-# A 股交易时段（用于判断是否执行定时任务）
-TRADING_HOURS = [
-    ("09:15", "11:35"),  # 盘前 + 上午盘（留 5 分钟余量）
-    ("12:55", "15:35"),  # 午盘 + 盘后（留 5 分钟余量）
-]
-
-# 缓存最大有效期（秒），超过此时间 API 返回过期提示
-CACHE_MAX_AGE_SECONDS = 3600  # 1 小时
-
 # ===== 报告配置 =====
-# 模板目录
 TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
-
-# 默认输出目录
 DEFAULT_OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
-
-# 报告文件名前缀
 REPORT_FILENAME_PREFIX = "sentiment_report"
-
-# 典型案例展示数量
-TYPICAL_CASES_COUNT = 5
