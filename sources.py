@@ -20,6 +20,7 @@ SOURCE_EMO_MOVER_INTERPRET = "emo_mover_interpret"
 SOURCE_SENTIMENT_POPULAR = "sentiment_popular"
 SOURCE_JIN10 = "jin10"  # 金十数据
 SOURCE_TUSHARE_FINANCE = "tushare_finance"  # Tushare 金融数据技能
+SOURCE_SENTIMENT_CACHE = "sentiment_analysis"  # 情绪分析缓存
 
 # Handler 类型：无额外参数时用 None，有参数时由路由传入
 # 每个 source 提供：list_dates, list_by_date, list_premarket, search, get_latest, (可选) get_by_id
@@ -295,6 +296,52 @@ def _sentiment_popular_handlers() -> SourceHandlers:
     }
 
 
+def _sentiment_cache_handlers() -> SourceHandlers:
+    """情绪分析缓存：五因子模型分析结果，定时更新。"""
+    from db import (
+        list_sentiment_cache_dates,
+        list_sentiment_cache_by_date,
+        get_sentiment_cache_latest,
+        search_sentiment_cache,
+        count_sentiment_cache_by_date,
+    )
+
+    def list_dates() -> list[str]:
+        return list_sentiment_cache_dates()
+
+    def list_by_date(date: str) -> list[dict]:
+        return list_sentiment_cache_by_date(date)
+
+    def list_by_date_or_range(
+        date: Optional[str] = None,
+        start: Optional[str] = None,
+        end: Optional[str] = None,
+    ):
+        if date:
+            return list_sentiment_cache_by_date(date)
+        return []
+
+    def get_latest(limit: int = 1) -> list[dict]:
+        return get_sentiment_cache_latest(limit=limit)
+
+    def search(keyword: str, limit: int = 50) -> list[dict]:
+        return search_sentiment_cache(keyword, limit=limit)
+
+    def count_by_date(date: str) -> int:
+        return count_sentiment_cache_by_date(date)
+
+    return {
+        "list_dates": list_dates,
+        "list_by_date": list_by_date,
+        "list_by_date_or_range": list_by_date_or_range,
+        "list_premarket": lambda *args, **kwargs: [],
+        "get_latest": get_latest,
+        "get_by_id": lambda x: None,
+        "search": search,
+        "count_by_date": count_by_date,
+    }
+
+
 # 数据源注册表：id -> { name, description, handlers }
 SOURCES: dict[str, dict[str, Any]] = {
     SOURCE_THS_FLASH: {
@@ -345,6 +392,12 @@ SOURCES: dict[str, dict[str, Any]] = {
         "description": "Tushare Pro 金融数据库技能，覆盖A股/港股/美股/基金/期货/债券/宏观经济等 220+ 接口",
         "handlers": None,
     },
+    SOURCE_SENTIMENT_CACHE: {
+        "id": SOURCE_SENTIMENT_CACHE,
+        "name": "市场情绪分析",
+        "description": "基于五因子模型的市场情绪分析（社区情绪+资金面+市场面+技术面+情绪强度），含操作建议",
+        "handlers": None,
+    },
 }
 
 
@@ -367,6 +420,8 @@ def _get_handlers(source_id: str) -> SourceHandlers:
     if source_id == SOURCE_TUSHARE_FINANCE:
         from tushare_handler import tushare_handlers
         return tushare_handlers()
+    if source_id == SOURCE_SENTIMENT_CACHE:
+        return _sentiment_cache_handlers()
     raise KeyError(f"unknown source: {source_id}")
 
 
