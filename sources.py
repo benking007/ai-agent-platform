@@ -21,6 +21,7 @@ SOURCE_SENTIMENT_POPULAR = "sentiment_popular"
 SOURCE_JIN10 = "jin10"  # 金十数据
 SOURCE_TUSHARE_FINANCE = "tushare_finance"  # Tushare 金融数据技能
 SOURCE_SENTIMENT_CACHE = "sentiment_analysis"  # 情绪分析缓存
+SOURCE_KLINE_STATS = "kline_stats"  # 红K线统计
 
 # Handler 类型：无额外参数时用 None，有参数时由路由传入
 # 每个 source 提供：list_dates, list_by_date, list_premarket, search, get_latest, (可选) get_by_id
@@ -296,6 +297,31 @@ def _sentiment_popular_handlers() -> SourceHandlers:
     }
 
 
+def _kline_stats_handlers() -> SourceHandlers:
+    """红K线统计：全A股连续红K线、30日红K线天数、涨跌幅。"""
+    from db import (
+        list_kline_stats_dates,
+        list_kline_stats_by_date,
+        get_kline_stats_latest,
+        search_kline_stats,
+        count_kline_stats_by_date,
+    )
+
+    return {
+        "list_dates": list_kline_stats_dates,
+        "list_by_date": list_kline_stats_by_date,
+        "list_by_date_range": lambda start, end: list_kline_stats_by_date(start),
+        "list_by_date_or_range": lambda date=None, start=None, end=None: (
+            list_kline_stats_by_date(date) if date else []
+        ),
+        "list_premarket": lambda *args, **kwargs: [],
+        "get_latest": get_kline_stats_latest,
+        "get_by_id": lambda x: None,
+        "search": search_kline_stats,
+        "count_by_date": count_kline_stats_by_date,
+    }
+
+
 def _sentiment_cache_handlers() -> SourceHandlers:
     """情绪分析缓存：五因子模型分析结果，定时更新。"""
     from db import (
@@ -398,6 +424,12 @@ SOURCES: dict[str, dict[str, Any]] = {
         "description": "基于五因子模型的市场情绪分析（社区情绪+资金面+市场面+技术面+情绪强度），含操作建议",
         "handlers": None,
     },
+    SOURCE_KLINE_STATS: {
+        "id": SOURCE_KLINE_STATS,
+        "name": "红K线统计",
+        "description": "全A股连续红K线天数、30日红K线天数、30日涨跌幅统计",
+        "handlers": None,
+    },
 }
 
 
@@ -422,6 +454,8 @@ def _get_handlers(source_id: str) -> SourceHandlers:
         return tushare_handlers()
     if source_id == SOURCE_SENTIMENT_CACHE:
         return _sentiment_cache_handlers()
+    if source_id == SOURCE_KLINE_STATS:
+        return _kline_stats_handlers()
     raise KeyError(f"unknown source: {source_id}")
 
 

@@ -194,6 +194,25 @@ CREATE INDEX IF NOT EXISTS idx_sentiment_popular_date
 CREATE INDEX IF NOT EXISTS idx_sentiment_popular_symbol_date
     ON sentiment_popular(symbol_code, date);
 
+-- 红K线/涨跌幅统计（全A股）
+CREATE TABLE IF NOT EXISTS kline_stats (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    date                TEXT NOT NULL,
+    ts_code             TEXT NOT NULL,
+    code                TEXT NOT NULL,
+    latest_close        REAL,
+    latest_pct_chg      REAL,
+    consecutive_red_days INTEGER DEFAULT 0,
+    red_days_in_period  INTEGER DEFAULT 0,
+    period_days         INTEGER DEFAULT 30,
+    period_change_pct   REAL DEFAULT 0,
+    created_at          TEXT NOT NULL,
+    UNIQUE(date, ts_code)
+);
+CREATE INDEX IF NOT EXISTS idx_kline_stats_date ON kline_stats(date);
+CREATE INDEX IF NOT EXISTS idx_kline_stats_code ON kline_stats(code, date);
+CREATE INDEX IF NOT EXISTS idx_kline_stats_consecutive ON kline_stats(date, consecutive_red_days);
+
 -- 情绪分析缓存（五因子模型结果）
 CREATE TABLE IF NOT EXISTS sentiment_cache (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1958,6 +1977,107 @@ def count_sentiment_cache_by_date(
     try:
         cur = conn.execute(
             "SELECT COUNT(*) FROM sentiment_cache WHERE date = ?",
+            (date_str,),
+        )
+        row = cur.fetchone()
+        return int(row[0]) if row else 0
+    finally:
+        conn.close()
+
+
+# ---------- 红K线统计 kline_stats ----------
+
+
+def list_kline_stats_dates(db_path: Optional[str] = None) -> list[str]:
+    """返回有红K线统计的日期列表。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT DISTINCT date FROM kline_stats ORDER BY date DESC"
+        )
+        return [r["date"] for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def list_kline_stats_by_date(
+    date_str: str,
+    order_by: str = "consecutive_red_days",
+    limit: int = 500,
+    db_path: Optional[str] = None,
+) -> list[dict]:
+    """
+    获取某日全A股红K线统计。
+
+    order_by: consecutive_red_days / red_days_in_period / period_change_pct
+    """
+    init_db(db_path)
+    conn = get_connection(db_path)
+    allowed = {"consecutive_red_days", "red_days_in_period", "period_change_pct", "latest_pct_chg"}
+    if order_by not in allowed:
+        order_by = "consecutive_red_days"
+    try:
+        cur = conn.execute(
+            f"SELECT * FROM kline_stats WHERE date = ? ORDER BY {order_by} DESC LIMIT ?",
+            (date_str, limit),
+        )
+        return [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_kline_stats_latest(
+    limit: int = 500,
+    db_path: Optional[str] = None,
+) -> list[dict]:
+    """获取最新一天的红K线统计。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT date FROM kline_stats ORDER BY date DESC LIMIT 1"
+        )
+        row = cur.fetchone()
+        if not row:
+            return []
+        latest_date = row["date"]
+        return list_kline_stats_by_date(latest_date, limit=limit, db_path=db_path)
+    finally:
+        conn.close()
+
+
+def search_kline_stats(
+    keyword: str,
+    limit: int = 100,
+    db_path: Optional[str] = None,
+) -> list[dict]:
+    """搜索红K线统计（按股票代码）。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    kw = f"%{keyword}%"
+    try:
+        cur = conn.execute(
+            """SELECT * FROM kline_stats
+               WHERE ts_code LIKE ? OR code LIKE ?
+               ORDER BY date DESC, consecutive_red_days DESC LIMIT ?""",
+            (kw, kw, limit),
+        )
+        return [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def count_kline_stats_by_date(
+    date_str: str,
+    db_path: Optional[str] = None,
+) -> int:
+    """某日红K线统计条数。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT COUNT(*) FROM kline_stats WHERE date = ?",
             (date_str,),
         )
         row = cur.fetchone()

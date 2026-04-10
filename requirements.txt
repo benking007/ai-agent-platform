@@ -12,3 +12,5 @@ snownlp
 pandas
 jinja2
 akshare
+# 红K线统计（可选，二选一）
+tushare

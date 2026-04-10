@@ -31,6 +31,7 @@ SOURCE_COMMANDS = {
     "paper_trade_daily_sell": ["python3", "-c", "from paper_trade_scheduler import daily_sell_job; print(daily_sell_job())"],
     "paper_trade_weekly_snapshot": ["python3", "-c", "from paper_trade_scheduler import weekly_snapshot_job; print(weekly_snapshot_job())"],
     "sentiment_analysis": ["python3", "crawl_sentiment.py"],
+    "kline_stats": ["python3", "crawl_kline_stats.py"],
 }
 
 CRON_SCHEMA = """
