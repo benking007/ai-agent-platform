@@ -60,42 +60,46 @@ def fetch_daily_tushare(days: int = 60) -> Optional[pd.DataFrame]:
         logger.error(f"Tushare 初始化失败: {e}")
         return None
 
-    # 获取交易日历
-    end_date = datetime.now().strftime("%Y%m%d")
-    start_date = (datetime.now() - timedelta(days=days + 15)).strftime("%Y%m%d")
-
-    try:
-        cal = pro.trade_cal(
-            exchange="SSE",
-            start_date=start_date,
-            end_date=end_date,
-            is_open=1,
-        )
-        trade_dates = sorted(cal["cal_date"].tolist())[-days:]
-        logger.info(f"获取交易日历: {len(trade_dates)} 个交易日 ({trade_dates[0]}~{trade_dates[-1]})")
-    except Exception as e:
-        logger.error(f"获取交易日历失败: {e}")
-        return None
-
-    # 按日期获取全市场日线
+    # 不依赖 trade_cal 接口，直接按自然日逐天尝试获取
+    end_date = datetime.now()
     all_dfs = []
-    for i, td in enumerate(trade_dates):
+    empty_streak = 0  # 连续空天计数
+
+    current = end_date
+    max_attempts = days + 30  # 多尝试一些天（含周末/节假日）
+    target_days = days  # 目标获取的交易日数
+
+    for attempt in range(max_attempts):
+        date_str = current.strftime("%Y%m%d")
         try:
-            df = pro.daily(trade_date=td)
+            df = pro.daily(trade_date=date_str)
             if df is not None and len(df) > 0:
                 all_dfs.append(df[["ts_code", "trade_date", "open", "close", "high", "low", "pct_chg"]])
-                logger.debug(f"  [{i + 1}/{len(trade_dates)}] {td}: {len(df)} 条")
-            time.sleep(0.15)  # Tushare 频率限制
+                logger.info(f"  [{len(all_dfs)}/{target_days}] {date_str}: {len(df)} 条")
+                empty_streak = 0
+                if len(all_dfs) >= target_days:
+                    break
+            else:
+                empty_streak += 1
+            time.sleep(0.2)  # Tushare 频率限制
         except Exception as e:
-            logger.warning(f"  获取 {td} 失败: {e}")
+            logger.warning(f"  获取 {date_str} 失败: {e}")
+            empty_streak += 1
             time.sleep(1)
+
+        current -= timedelta(days=1)
+
+        # 连续 10 天无数据则停止（不太可能）
+        if empty_streak > 10:
+            logger.warning("连续多天无数据，停止获取")
+            break
 
     if not all_dfs:
         logger.error("未获取到任何日线数据")
         return None
 
     result = pd.concat(all_dfs, ignore_index=True)
-    logger.info(f"Tushare 总计获取 {len(result)} 条日线 ({len(result['ts_code'].unique())} 只股票)")
+    logger.info(f"Tushare 总计获取 {len(result)} 条日线 ({len(result['ts_code'].unique())} 只股票, {len(all_dfs)} 个交易日)")
     return result
 
 
