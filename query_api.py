@@ -385,6 +385,9 @@ if HAS_FASTAPI:
     # 情绪分析 API（/api/v1/sentiment）
     from sentiment_routes import router as sentiment_router
     app.include_router(sentiment_router)
+    # 红K线统计 API（/api/v1/kline）
+    from kline_routes import router as kline_router
+    app.include_router(kline_router)
 
     @app.on_event("startup")
     def startup():
