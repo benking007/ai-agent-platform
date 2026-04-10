@@ -3,3 +3,4 @@ jieba
 snownlp
 pandas
 jinja2
+akshare
