@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 sentiment/output/
 sentiment/cache/
+data/fin_data.db
+logs/
