@@ -20,7 +20,7 @@ class MultiFactorModel:
         self.advice_table = config.TRADING_ADVICE
 
     # ================================================================
-    #  因子1: 文本情绪 (25%)
+    #  因子1: 社区情绪 (25%)
     # ================================================================
 
     def calc_text_score(
@@ -29,10 +29,10 @@ class MultiFactorModel:
         flash_scores: list[float] = None,
     ) -> dict:
         """
-        计算文本情绪因子
+        计算社区情绪因子
 
         Args:
-            xueqiu_avg: 雪球帖子情感平均分 (0~1)
+            xueqiu_avg: 社区帖子情感平均分 (0~1)
             flash_scores: 同花顺快讯情感分数列表
 
         Returns:
@@ -412,13 +412,13 @@ class MultiFactorModel:
         """根据实际数据生成动态操作要点"""
         tips = []
 
-        # 文本情绪
+        # 社区情绪
         text = factors.get("text_sentiment", {}).get("detail", {})
         xq = text.get("xueqiu_score", 0.5)
         if xq > 0.75:
-            tips.append(f"雪球社区情绪偏乐观 (情感分: {xq:.0%})，注意追高风险")
+            tips.append(f"社区情绪偏乐观 (情感分: {xq:.0%})，注意追高风险")
         elif xq < 0.35:
-            tips.append(f"雪球社区情绪偏悲观 (情感分: {xq:.0%})，关注逆向机会")
+            tips.append(f"社区情绪偏悲观 (情感分: {xq:.0%})，关注逆向机会")
 
         # 资金面
         fund = factors.get("fund_flow", {}).get("detail", {})
@@ -482,7 +482,7 @@ class MultiFactorModel:
         执行完整的五因子分析
 
         Args:
-            text_avg_score: 雪球帖子情感平均分
+            text_avg_score: 社区帖子情感平均分
             flash_scores: 同花顺快讯情感分数列表
             market_data: MarketDataCollector.collect_all() 的返回
 
@@ -494,9 +494,9 @@ class MultiFactorModel:
 
         logger.info("开始五因子分析...")
 
-        # 1. 文本情绪
+        # 1. 社区情绪
         f1 = self.calc_text_score(text_avg_score, flash_scores)
-        logger.info(f"  文本情绪: {f1['score']:.2%}")
+        logger.info(f"  社区情绪: {f1['score']:.2%}")
 
         # 2. 资金面
         f2 = self.calc_fund_score(

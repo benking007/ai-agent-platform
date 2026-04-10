@@ -558,7 +558,7 @@ def generate_mock_data() -> list[dict]:
             "like_count": random.randint(5, 800),
             "reply_count": random.randint(1, 150),
             "retweet_count": random.randint(0, 300),
-            "source": "雪球社区",
+            "source": "社区讨论",
         }
         posts.append(post)
 

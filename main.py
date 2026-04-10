@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-雪球市场情绪追踪报告 - 主程序入口
+市场情绪追踪报告 - 主程序入口
 
-从雪球社区获取讨论数据，结合 AKShare 和私有 API 的市场数据，
+从社区获取讨论数据，结合 AKShare 和私有 API 的市场数据，
 进行五因子情绪分析，生成 HTML 格式的情绪追踪报告。
 
 使用方法:
@@ -40,7 +40,7 @@ def setup_logging(verbose: bool = False):
 def main():
     """主程序入口"""
     parser = argparse.ArgumentParser(
-        description="雪球市场情绪追踪报告生成工具（五因子模型）",
+        description="市场情绪追踪报告生成工具（五因子模型）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 示例:
@@ -48,7 +48,7 @@ def main():
   python main.py --count 100      # 获取100条帖子进行分析
   python main.py --mock            # 使用模拟数据（无需网络）
   python main.py --output reports  # 指定输出目录
-  python main.py --cookie "xq_a_token=xxx;..."  # 使用雪球Cookie
+  python main.py --cookie "xq_a_token=xxx;..."  # 使用社区Cookie
   python main.py -v                # 显示详细日志
         """,
     )
@@ -67,7 +67,7 @@ def main():
     )
     parser.add_argument(
         "--cookie", type=str, default=None,
-        help="雪球 Cookie 字符串（从浏览器 F12 获取）",
+        help="社区 Cookie 字符串（从浏览器 F12 获取）",
     )
     parser.add_argument(
         "-v", "--verbose", action="store_true",
@@ -82,7 +82,7 @@ def main():
 
     print()
     print("=" * 60)
-    print("  📊 雪球市场情绪追踪报告（五因子模型）")
+    print("  📊 市场情绪追踪报告（五因子模型）")
     print("=" * 60)
     print()
 
@@ -90,7 +90,7 @@ def main():
     print("📡 阶段1: 数据采集")
     print("-" * 40)
 
-    # 1a. 雪球社区帖子
+    # 1a. 社区帖子
     posts = []
     xueqiu_market_data = None
     is_mock = args.mock
@@ -107,12 +107,12 @@ def main():
             is_mock = result.get("is_mock", False)
 
             if is_mock:
-                print("  ⚠️  无法获取雪球社区帖子（WAF 限制），已自动使用模拟数据")
+                print("  ⚠️  无法获取社区帖子（WAF 限制），已自动使用模拟数据")
             else:
-                print(f"  ✅ 雪球帖子: {len(posts)} 条")
+                print(f"  ✅ 社区帖子: {len(posts)} 条")
         except Exception as e:
-            logger.error(f"雪球数据采集出错: {e}")
-            print(f"  ❌ 雪球采集失败: {e}，使用模拟数据")
+            logger.error(f"社区数据采集出错: {e}")
+            print(f"  ❌ 社区采集失败: {e}，使用模拟数据")
             posts = generate_mock_data()
             is_mock = True
 
@@ -188,7 +188,7 @@ def main():
     print()
 
     factor_names = {
-        "text_sentiment": "文本情绪",
+        "text_sentiment": "社区情绪",
         "fund_flow": "资金面",
         "market_breadth": "市场面",
         "technical": "技术面",
@@ -227,7 +227,7 @@ def main():
     print(f"  📄 {os.path.abspath(report_path)}")
     print(f"  {advice['signal_icon']} 今日建议: {advice['action']} ({advice['direction']})")
     if is_mock:
-        print("  ⚠️  注意: 雪球帖子使用的是模拟数据")
+        print("  ⚠️  注意: 社区帖子使用的是模拟数据")
     print("=" * 60)
     print()
 

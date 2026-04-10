@@ -848,7 +848,7 @@
         <!-- 顶部标识栏 -->
         <div class="top-bar">
             <div>
-                【情绪追踪报告】基于雪球社区讨论的市场情绪波动研究 {{ report_date }}
+                【情绪追踪报告】基于多因子模型的市场情绪波动研究 {{ report_date }}
                 {% if is_mock %}<span class="tag">模拟数据</span>{% endif %}
             </div>
             <div>详情</div>
@@ -858,12 +858,12 @@
         <div class="report-header">
             <div class="subtitle">XUEQIU · SENTIMENT ANALYSIS REPORT</div>
             <h1>市场情绪追踪报告</h1>
-            <div class="desc">基于雪球社区讨论的市场情绪波动研究</div>
+            <div class="desc">基于多因子模型的市场情绪波动研究</div>
         </div>
 
         <!-- 导航链接 -->
         <div class="nav-link">
-            <a href="https://xueqiu.com/" target="_blank">📊 数据来源: 雪球社区 (xueqiu.com)</a>
+            📊 数据来源: 社区讨论 · 市场行情 · 资金流向 · 技术指标
         </div>
 
         <!-- ===== 操作建议区块 ===== -->
@@ -896,7 +896,7 @@
                 <div class="factors-grid">
                     <div class="factors-title">📊 五因子评分明细</div>
                     {% set factor_names = {
-                        "text_sentiment": ("🗣️ 文本情绪", "#3498db"),
+                        "text_sentiment": ("🗣️ 社区情绪", "#3498db"),
                         "fund_flow": ("💰 资金面", "#9b59b6"),
                         "market_breadth": ("📊 市场面", "#e67e22"),
                         "technical": ("📈 技术面", "#1abc9c"),
@@ -1236,16 +1236,15 @@
         <!-- 附录 -->
         <div class="appendix">
             <h3>附录 · 数据说明</h3>
-            <p><strong>数据来源：</strong>雪球社区 (xueqiu.com) 公开讨论数据</p>
-            <p><strong>分析方法：</strong>基于 SnowNLP 自然语言处理模型的中文情感分析，结合 jieba 分词和金融领域增强词典</p>
+            <p><strong>数据来源：</strong>社区公开讨论数据、市场行情、资金流向、技术指标等多维度数据</p>
+            <p><strong>分析方法：</strong>基于五因子模型的综合情绪分析（社区情绪 + 资金面 + 市场面 + 技术面 + 情绪强度），结合 NLP 中文情感分析和金融领域增强词典</p>
             <p><strong>样本范围：</strong>共分析 {{ distribution.total }} 条社区讨论，涵盖热帖、话题讨论等多种类型</p>
             <p><strong>生成时间：</strong>{{ report_datetime }}</p>
             <p><strong>情感阈值：</strong>正面 > {{ positive_threshold }}，负面 < {{ negative_threshold }}，其余为中性</p>
 
             {% if is_mock %}
             <div class="warn">
-                ⚠️ <strong>注意：</strong>当前报告使用模拟数据生成。由于雪球网站的 WAF（Web应用防火墙）限制，无法直接通过 API 获取社区帖子数据。
-                如需获取真实数据，可以：1) 在浏览器中登录雪球后提取 Cookie；2) 使用 Selenium/Playwright 等浏览器自动化工具。
+                ⚠️ <strong>注意：</strong>当前报告使用模拟数据生成。如需获取真实社区数据，请配置有效的数据源 Cookie。
             </div>
             {% endif %}
 
@@ -1257,9 +1256,9 @@
 
         <!-- 页脚 -->
         <div class="footer">
-            数据来源: <a href="https://xueqiu.com/" target="_blank">雪球 xueqiu.com</a> · 
-            报告生成时间: {{ report_datetime }} · 
-            Powered by SnowNLP + jieba
+            基于多因子模型 ·
+            报告生成时间: {{ report_datetime }} ·
+            Powered by Multi-Factor Sentiment Model
         </div>
     </div>
 </body>
