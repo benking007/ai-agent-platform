@@ -42,20 +42,16 @@ class ReportGenerator:
         analysis_data: dict,
         market_data: list = None,
         is_mock: bool = False,
+        advice: dict = None,
     ) -> str:
         """
         生成 HTML 报告
 
         Args:
             analysis_data: 情感分析结果
-                - distribution: 情感分布
-                - keywords: 关键词列表
-                - trend: 情绪趋势
-                - level: 情绪等级
-                - typical_posts: 典型案例
-                - key_events: 关键事件
-            market_data: 市场行情数据
+            market_data: 市场行情数据（用于报告底部展示）
             is_mock: 是否为模拟数据
+            advice: 多因子操作建议数据
 
         Returns:
             生成的报告文件路径
@@ -69,6 +65,8 @@ class ReportGenerator:
             "report_date": report_date,
             "report_datetime": report_datetime,
             "is_mock": is_mock,
+            # 操作建议（多因子）
+            "advice": advice,
             # 核心数据
             "distribution": analysis_data.get("distribution", {}),
             "keywords": analysis_data.get("keywords", []),
