@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>财经数据 · 快讯检索与盘前快讯</title>
+  <link rel="stylesheet" href="/static/style.css?v=4" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <header class="header">
+    <div class="header-inner">
+      <h1 class="logo">财经数据</h1>
+    </div>
+  </header>
+
+  <main class="main">
+    <nav class="category-tabs" id="category-tabs" role="tablist" aria-label="数据分类"></nav>
+    <nav class="tabs" role="tablist">
+      <button type="button" id="tab-search" class="tab active" data-tab="search" role="tab" aria-selected="true">快讯检索</button>
+      <button type="button" id="tab-premarket" class="tab" data-tab="premarket" role="tab" aria-selected="false">盘前快讯</button>
+      <button type="button" id="tab-realtime" class="tab" data-tab="realtime" role="tab" aria-selected="false">实时行情</button>
+      <button type="button" id="tab-precious" class="tab" data-tab="precious" role="tab" aria-selected="false">贵金属行情</button>
+      <button type="button" id="tab-conditions" class="tab" data-tab="conditions" role="tab" aria-selected="false">条件选股</button>
+      <button type="button" id="tab-popular" class="tab" data-tab="popular" role="tab" aria-selected="false">人气股</button>
+      <button type="button" id="tab-paper" class="tab" data-tab="paper" role="tab" aria-selected="false">模拟交易</button>
+      <button type="button" id="tab-cron" class="tab" data-tab="cron" role="tab" aria-selected="false">定时任务</button>
+      <button type="button" id="tab-jin10" class="tab" data-tab="jin10" role="tab" aria-selected="false">金十数据</button>
+    </nav>
+
+    <section id="panel-search" class="panel active" role="tabpanel">
+      <form class="form form-search" id="form-search">
+        <div class="form-row">
+          <label for="keyword">关键词</label>
+          <input type="text" id="keyword" name="keyword" placeholder="输入标题/摘要关键词" required />
+        </div>
+        <div class="form-row inline">
+          <label for="limit">条数</label>
+          <input type="number" id="limit" name="limit" value="50" min="1" max="500" />
+        </div>
+        <!-- 优品题材：按题材日期查询 -->
+        <div class="form-row" id="topic-date-row" style="display:none">
+          <label for="topic-date">题材日期</label>
+          <input type="date" id="topic-date" name="topic-date" />
+          <div class="form-actions-inline">
+            <button type="button" class="btn btn-secondary" id="topic-date-btn">按日期查询题材</button>
+          </div>
+        </div>
+        <!-- 选股通全：按池子日期 + 池类型查询 -->
+        <div class="form-row" id="pool-date-row" style="display:none">
+          <label for="pool-date">池子日期</label>
+          <input type="date" id="pool-date" name="pool-date" />
+          <label for="pool-name" class="label-inline">池类型</label>
+          <select id="pool-name" name="pool-name">
+            <option value="limit_up">涨停</option>
+            <option value="limit_up_broken">炸板</option>
+            <option value="yesterday_limit_up">昨涨停</option>
+            <option value="super_stock">强势股</option>
+            <option value="limit_down">跌停</option>
+            <option value="new_stock">新股</option>
+            <option value="nearly_new">次新</option>
+          </select>
+          <div class="form-actions-inline">
+            <button type="button" class="btn btn-secondary" id="pool-date-btn">按日查询</button>
+          </div>
+        </div>
+        <!-- 机构买卖（东财）：按交易日期查询 -->
+        <div class="form-row" id="org-date-row" style="display:none">
+          <label for="org-date">交易日期</label>
+          <input type="date" id="org-date" name="org-date" />
+          <div class="form-actions-inline">
+            <button type="button" class="btn btn-secondary" id="org-date-btn">按日查询机构买卖</button>
+          </div>
+        </div>
+        <!-- 情绪异动解读：按日期查询 -->
+        <div class="form-row" id="emo-date-row" style="display:none">
+          <label for="emo-date">异动日期</label>
+          <input type="date" id="emo-date" name="emo-date" />
+          <div class="form-actions-inline">
+            <button type="button" class="btn btn-secondary" id="emo-date-btn">按日查询异动解读</button>
+          </div>
+        </div>
+        <!-- 人气股：按日期查询 -->
+        <div class="form-row" id="popular-date-row" style="display:none">
+          <label for="popular-date-search">人气股日期</label>
+          <input type="date" id="popular-date-search" name="popular-date-search" />
+          <div class="form-actions-inline">
+            <button type="button" class="btn btn-secondary" id="popular-date-btn">按日查询人气股</button>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">搜索</button>
+        </div>
+      </form>
+      <div class="result-meta" id="search-meta" aria-live="polite"></div>
+      <ol class="result-list" id="result-search" aria-label="检索结果"></ol>
+    </section>
+
+    <section id="panel-premarket" class="panel" role="tabpanel" hidden>
+      <form class="form form-premarket" id="form-premarket">
+        <div class="form-row">
+          <label for="premarket-date">日期</label>
+          <input type="date" id="premarket-date" name="date" required />
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">查询盘前快讯</button>
+        </div>
+      </form>
+      <div class="result-meta" id="premarket-meta" aria-live="polite"></div>
+      <ol class="result-list" id="result-premarket" aria-label="盘前快讯列表"></ol>
+    </section>
+
+    <section id="panel-realtime" class="panel" role="tabpanel" hidden>
+      <form class="form form-realtime" id="form-realtime">
+        <div class="form-row">
+          <label for="realtime-symbols">代码列表</label>
+          <input
+            type="text"
+            id="realtime-symbols"
+            name="symbols"
+            placeholder="例如：sh000001,sz399001,sh600570（留空则使用默认大盘指数）"
+          />
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">查询实时行情</button>
+        </div>
+      </form>
+      <div class="result-meta" id="realtime-meta" aria-live="polite"></div>
+      <ol class="result-list" id="result-realtime" aria-label="实时行情结果"></ol>
+    </section>
+
+    <section id="panel-precious" class="panel" role="tabpanel" hidden>
+      <div class="form-actions">
+        <button type="button" class="btn btn-primary" id="precious-query-btn">查询全部贵金属行情</button>
+      </div>
+      <div class="result-meta" id="precious-meta" aria-live="polite"></div>
+      <ol class="result-list" id="result-precious" aria-label="贵金属行情结果"></ol>
+    </section>
+
+    <section id="panel-conditions" class="panel" role="tabpanel" hidden>
+      <form class="form form-conditions" id="form-conditions">
+        <div class="form-row">
+          <label for="cond-strategy">预设策略</label>
+          <select id="cond-strategy" name="strategy">
+            <option value="box_breakout">箱体突破</option>
+            <option value="laoya_head">老鸭头</option>
+            <option value="w_bottom">W 底</option>
+            <option value="chushui_furong">出水芙蓉</option>
+            <option value="duofang_pao">多方炮</option>
+            <option value="macd_gold_volume">MACD 金叉量价齐升</option>
+            <option value="earnings_jump">业绩大幅预增</option>
+            <option value="low_pb_pe" selected>低市净率低市盈率</option>
+            <option value="inst_research">机构密集调研</option>
+            <option value="ah_premium">AH 股比价</option>
+            <option value="pv">光伏概念</option>
+            <option value="brain_machine">脑机接口</option>
+            <option value="storage">储能</option>
+            <option value="ai_agent">AI 智能体</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="cond-query">自定义条件（可选）</label>
+          <input
+            type="text"
+            id="cond-query"
+            name="q"
+            placeholder="例如：箱体突破 或 任意条件表达（留空则按预设策略查询）"
+          />
+        </div>
+        <div class="form-row inline">
+          <label for="cond-limit">条数</label>
+          <input type="number" id="cond-limit" name="limit" value="50" min="1" max="500" />
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">查询选股结果</button>
+        </div>
+      </form>
+      <div class="result-meta" id="conditions-meta" aria-live="polite"></div>
+      <ol class="result-list" id="result-conditions" aria-label="条件选股结果"></ol>
+    </section>
+
+    <section id="panel-popular" class="panel" role="tabpanel" hidden>
+      <form class="form form-popular" id="form-popular">
+        <div class="form-row">
+          <label for="popular-date">日期</label>
+          <input type="date" id="popular-date" name="date" required />
+        </div>
+        <div class="form-row inline">
+          <label for="popular-limit">条数</label>
+          <input type="number" id="popular-limit" name="limit" value="50" min="1" max="500" />
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">查询人气股</button>
+        </div>
+      </form>
+      <div class="result-meta" id="popular-meta" aria-live="polite"></div>
+      <ol class="result-list" id="result-popular" aria-label="人气股结果"></ol>
+    </section>
+
+    <section id="panel-paper" class="panel" role="tabpanel" hidden>
+      <div class="form-actions" style="margin-bottom: 12px; display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" id="paper-overview-btn">刷新总览</button>
+        <button type="button" class="btn btn-secondary" id="paper-positions-btn">当前持仓</button>
+        <button type="button" class="btn btn-secondary" id="paper-runs-btn">策略批次</button>
+        <button type="button" class="btn btn-secondary" id="paper-trades-btn">交易流水</button>
+        <button type="button" class="btn btn-secondary" id="paper-refresh-positions-btn">刷新浮盈</button>
+      </div>
+      <div class="result-meta" id="paper-meta" aria-live="polite"></div>
+      <ol class="result-list" id="result-paper" aria-label="模拟交易结果"></ol>
+    </section>
+
+    <section id="panel-cron" class="panel" role="tabpanel" hidden>
+      <div class="cron-actions">
+        <button type="button" class="btn btn-primary" id="cron-add-btn">新增任务</button>
+        <button type="button" class="btn btn-secondary" id="cron-refresh-btn">刷新列表</button>
+        <label for="cron-filter-source" class="label-inline">分类筛选</label>
+        <select id="cron-filter-source">
+          <option value="">全部</option>
+        </select>
+        <button type="button" class="btn btn-secondary" id="cron-enable-source-btn">启用当前分类全部任务</button>
+        <button type="button" class="btn btn-secondary" id="cron-disable-source-btn">停用当前分类全部任务</button>
+      </div>
+      <div class="cron-table-wrap">
+        <table class="cron-table" id="cron-tasks-table">
+          <thead>
+            <tr><th>分类</th><th>频率 (cron)</th><th>启用</th><th>最近状态</th><th>操作</th></tr>
+          </thead>
+          <tbody id="cron-tasks-tbody"></tbody>
+        </table>
+      </div>
+      <div id="cron-message" class="result-meta" aria-live="polite"></div>
+
+      <dialog id="cron-task-dialog" class="cron-dialog">
+        <form method="dialog" id="cron-task-form">
+          <h3 id="cron-dialog-title">新增任务</h3>
+          <input type="hidden" id="cron-edit-id" value="" />
+          <div class="form-row">
+            <label for="cron-source-id">数据分类</label>
+            <select id="cron-source-id" required></select>
+          </div>
+          <div class="form-row">
+            <label for="cron-expr">Cron 表达式</label>
+            <input type="text" id="cron-expr" placeholder="0 8 * * *（分 时 日 月 周）" required />
+            <div class="cron-presets">
+              <button type="button" class="btn-preset" data-expr="*/10 * * * *">每10分钟</button>
+              <button type="button" class="btn-preset" data-expr="0 * * * *">每小时</button>
+              <button type="button" class="btn-preset" data-expr="0 8 * * *">每天8:00</button>
+              <button type="button" class="btn-preset" data-expr="30 7 * * *">每天7:30</button>
+            </div>
+          </div>
+          <div class="form-row">
+            <label><input type="checkbox" id="cron-enabled" checked /> 启用</label>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">保存</button>
+            <button type="button" class="btn btn-secondary" id="cron-dialog-cancel">取消</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="cron-logs-dialog" class="cron-dialog cron-logs-dialog">
+        <div class="cron-logs-header">
+          <h3>执行日志 <span id="cron-logs-task-name"></span></h3>
+          <button type="button" class="btn-close" id="cron-logs-close" aria-label="关闭">×</button>
+        </div>
+        <div id="cron-logs-list" class="cron-logs-list"></div>
+        <div id="cron-log-detail" class="cron-log-detail" style="display:none;">
+          <h4>日志详情</h4>
+          <pre id="cron-log-output"></pre>
+          <p id="cron-log-error" class="error"></p>
+        </div>
+      </dialog>
+    </section>
+
+    <section id="panel-jin10" class="panel" role="tabpanel" hidden>
+      <div class="form-actions" style="margin-bottom: 12px; display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" id="jin10-latest-btn">最新快讯</button>
+        <button type="button" class="btn btn-secondary" id="jin10-list-btn">按日期查询</button>
+        <button type="button" class="btn btn-secondary" id="jin10-search-btn">搜索快讯</button>
+        <button type="button" class="btn btn-secondary" id="jin10-quote-btn">查询行情</button>
+      </div>
+      <form class="form form-search" id="form-jin10">
+        <div class="form-row">
+          <label for="jin10-date">日期</label>
+          <input type="date" id="jin10-date" name="date" required />
+        </div>
+        <div class="form-row">
+          <label for="jin10-keyword">关键词</label>
+          <input type="text" id="jin10-keyword" name="keyword" placeholder="搜索关键词（快讯/文章）" />
+        </div>
+        <div class="form-row">
+          <label for="jin10-symbol">行情代码</label>
+          <input type="text" id="jin10-symbol" name="symbol" placeholder="例如：XAUUSD,XAGUSD,USOIL" />
+        </div>
+        <div class="form-row inline">
+          <label for="jin10-limit">条数</label>
+          <input type="number" id="jin10-limit" name="limit" value="20" min="1" max="100" />
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">查询</button>
+        </div>
+      </form>
+      <div class="result-meta" id="jin10-meta" aria-live="polite"></div>
+      <ol class="result-list" id="result-jin10" aria-label="金十数据结果"></ol>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>数据仅供业务校验与内部使用，请勿商用或再分发。数据源见 <code>wzslinker-data-guide.md</code>。</p>
+  </footer>
+
+  <script src="/static/app.js?v=11"></script>
+</body>
+</html>

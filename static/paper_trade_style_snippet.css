@@ -1,0 +1,41 @@
+
+.paper-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+.paper-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-right: 6px;
+  background: #eef2ff;
+  color: #3730a3;
+}
+
+.paper-badge-status {
+  background: #ecfeff;
+  color: #155e75;
+}
+
+.paper-badge-pool {
+  background: #f0fdf4;
+  color: #166534;
+}
+
+.paper-tone-up {
+  color: #dc2626;
+  font-weight: 600;
+}
+
+.paper-tone-down {
+  color: #16a34a;
+  font-weight: 600;
+}
+
+.paper-tone-neutral {
+  color: #6b7280;
+}

@@ -1,0 +1,8 @@
+# 数据库与查询 API 可选依赖（运行爬虫与 CLI 仅需 Python 3.9+ 标准库）
+pytest>=7.0.0
+# HTTP 查询服务与定时任务
+fastapi>=0.100.0
+uvicorn[standard]>=0.22.0
+apscheduler>=3.10.0
+# HTTP 客户端（东财等数据源抓取）
+requests>=2.0.0

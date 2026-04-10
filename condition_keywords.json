@@ -1,0 +1,326 @@
+{
+  "description": "选股条件关键词 → strategy 映射，按最长匹配优先；命中一个 strategy 即用该策略调上游。patterns 为正则，优先于 keywords 匹配。",
+  "condition_keywords": [
+    {
+      "strategy": "new_low",
+      "patterns": ["创历史新低\\s*\\d+\\s*日内"],
+      "keywords": ["创历史新低", "创近期新低", "创新低", "历史新低", "新低"]
+    },
+    {
+      "strategy": "profit_growth",
+      "patterns": ["净利润增长率连续\\s*\\d+\\s*年大于\\s*\\d+\\s*%"],
+      "keywords": ["净利润增长率", "净利润增长", "净利增长"]
+    },
+    {
+      "strategy": "pe_positive",
+      "keywords": ["市盈率大于0", "市盈率为正", "正市盈率"]
+    },
+    {
+      "strategy": "pe_range",
+      "patterns": ["市盈率\\s*\\d+\\s*[-]\\s*\\d+"],
+      "keywords": ["市盈率区间", "市盈率范围", "市盈率n-n1"]
+    },
+    {
+      "strategy": "pb_range",
+      "patterns": ["市净率\\s*[\\d.]+\\s*[-~至到]\\s*[\\d.]+"],
+      "keywords": ["市净率区间", "市净率范围", "市净率n-n1"]
+    },
+    {
+      "strategy": "volume_ratio_range",
+      "patterns": ["量比\\s*[\\d.]+\\s*[-~至到]\\s*[\\d.]+"],
+      "keywords": ["量比区间", "量比范围", "量比n-n1"]
+    },
+    {
+      "strategy": "turnover_consecutive",
+      "patterns": ["换手率连续\\s*\\d+\\s*天\\s*[\\d.]+%\\s*[-~至到]\\s*[\\d.]+%"],
+      "keywords": ["换手率连续", "换手率区间", "换手率n天"]
+    },
+    {
+      "strategy": "float_cap_range",
+      "patterns": ["流通市值\\s*[\\d.]+\\s*[-~至到]\\s*[\\d.]+\\s*亿"],
+      "keywords": ["流通市值区间", "流通市值范围", "流通市值x-x1亿"]
+    },
+    {
+      "strategy": "float_share_range",
+      "patterns": ["流通股本\\s*[\\d.]+\\s*[-~至到]\\s*[\\d.]+\\s*亿"],
+      "keywords": ["流通股本区间", "流通股本范围", "流通股本n-n1亿"]
+    },
+    {
+      "strategy": "chip_profit_range",
+      "patterns": ["筹码盈利比\\s*[\\d.]+%\\s*[-~至到]\\s*[\\d.]+%"],
+      "keywords": ["筹码盈利比区间", "筹码盈利比范围", "筹码盈利比x-x1%"]
+    },
+    {
+      "strategy": "roe_consecutive",
+      "patterns": ["净资产收益率连续\\s*\\d+\\s*年\\s*[\\d.]+%\\s*[-~至到]\\s*[\\d.]+%"],
+      "keywords": ["净资产收益率连续", "净资产收益率", "ROE连续"]
+    },
+    {
+      "strategy": "gross_margin_consecutive",
+      "patterns": ["销售毛利率连续\\s*\\d+\\s*年\\s*[\\d.]+%\\s*[-~至到]\\s*[\\d.]+%"],
+      "keywords": ["销售毛利率连续", "销售毛利率", "毛利率连续"]
+    },
+    {
+      "strategy": "revenue_growth_consecutive",
+      "patterns": ["营收增长率连续\\s*\\d+\\s*年大于\\s*[\\d.]+%"],
+      "keywords": ["营收增长率连续", "营收增长率", "营收增长"]
+    },
+    {
+      "strategy": "asset_liability_consecutive",
+      "patterns": ["资产负债率连续\\s*\\d+\\s*年小于\\s*\\d+\\s*%"],
+      "keywords": ["资产负债率连续", "资产负债率", "负债率连续"]
+    },
+    {
+      "strategy": "new_high",
+      "keywords": [
+        "创历史新高",
+        "创近期新高",
+        "突破历史新高",
+        "创新高",
+        "突破新高",
+        "历史新高",
+        "近期新高",
+        "新高"
+      ]
+    },
+    {
+      "strategy": "ma_bull_align",
+      "keywords": [
+        "均线多头排列",
+        "均线多头",
+        "多头排列",
+        "均线排列",
+        "多均线多头",
+        "均线金叉多头"
+      ]
+    },
+    {
+      "strategy": "ma_converge",
+      "keywords": [
+        "均线粘合",
+        "均线粘合形态",
+        "均线收敛",
+        "粘合形态",
+        "多均线粘合"
+      ]
+    },
+    {
+      "strategy": "ma_5_cross_10",
+      "keywords": [
+        "均线5日线上穿10日线",
+        "均线5日上穿10日线",
+        "5日线上穿10日线",
+        "5日上穿10日线",
+        "5日10日金叉",
+        "短期均线金叉",
+        "5穿10"
+      ]
+    },
+    {
+      "strategy": "price_above_250ma",
+      "keywords": [
+        "均线股价超过250日线",
+        "股价超过250日线",
+        "站上250日线",
+        "突破250日线",
+        "250日线之上",
+        "年线之上",
+        "站上年线",
+        "突破年线",
+        "股价站上250日均线"
+      ]
+    },
+    {
+      "strategy": "change_consecutive_below_5",
+      "patterns": ["涨跌幅连续\\s*\\d+\\s*天\\s*小于\\s*-5%"],
+      "keywords": [
+        "涨跌幅连续小于-5%",
+        "连续n天小于-5%",
+        "连续下跌超5%",
+        "连续多日跌超5%"
+      ]
+    },
+    {
+      "strategy": "change_consecutive_above_5",
+      "patterns": ["涨跌幅连续\\s*\\d+\\s*天\\s*大于\\s*5%"],
+      "keywords": [
+        "涨跌幅连续大于5%",
+        "连续n天大于5%",
+        "连续上涨超5%",
+        "连续多日涨超5%"
+      ]
+    },
+    {
+      "strategy": "change_consecutive_neg5_0",
+      "patterns": ["涨跌幅连续\\s*\\d+\\s*天\\s*-5%\\s*-\\s*0%"],
+      "keywords": [
+        "涨跌幅连续-5%-0%",
+        "连续n天-5%-0%",
+        "连续小幅下跌",
+        "连续多日-5%到0%"
+      ]
+    },
+    {
+      "strategy": "change_consecutive_0_5",
+      "patterns": ["涨跌幅连续\\s*\\d+\\s*天\\s*0%\\s*-\\s*5%"],
+      "keywords": [
+        "涨跌幅连续0%-5%",
+        "连续n天0%-5%",
+        "连续小幅上涨",
+        "连续多日0%到5%"
+      ]
+    },
+    {
+      "strategy": "boll_timed",
+      "patterns": [
+        "BOLL\\s*\\d+\\s*分钟\\s*BOLL\\s*突破\\s*(中轨|上轨)",
+        "BOLL\\s*(日线|周线|月线)\\s*BOLL\\s*突破\\s*(中轨|上轨)"
+      ],
+      "keywords": [
+        "BOLL突破中轨",
+        "BOLL突破上轨",
+        "BOLL分钟突破中轨",
+        "BOLL分钟突破上轨",
+        "BOLL日线突破中轨",
+        "BOLL日线突破上轨",
+        "BOLL周线突破上轨",
+        "BOLL月线突破上轨",
+        "布林突破中轨",
+        "布林突破上轨",
+        "布林带突破"
+      ]
+    },
+    {
+      "strategy": "macd_timed",
+      "patterns": [
+        "MACD\\s*\\d+\\s*分钟\\s*MACD\\s*(金叉|上升|底背离)",
+        "MACD\\s*(日线|周线|月线)\\s*MACD\\s*(金叉|上升|底背离)"
+      ],
+      "keywords": [
+        "MACD分钟金叉",
+        "MACD日线金叉",
+        "MACD周线金叉",
+        "MACD月线金叉",
+        "MACD分钟上升",
+        "MACD日线上升",
+        "MACD分钟底背离",
+        "MACD日线底背离",
+        "MACD金叉",
+        "MACD上升",
+        "MACD底背离"
+      ]
+    },
+    {
+      "strategy": "box_breakout",
+      "keywords": [
+        "箱体突破",
+        "突破箱体",
+        "箱体"
+      ]
+    },
+    {
+      "strategy": "laoya_head",
+      "keywords": [
+        "老鸭头",
+        "鸭头形态"
+      ]
+    },
+    {
+      "strategy": "w_bottom",
+      "keywords": [
+        "W底",
+        "w底",
+        "双底",
+        "W型底"
+      ]
+    },
+    {
+      "strategy": "chushui_furong",
+      "keywords": [
+        "出水芙蓉",
+        "芙蓉形态"
+      ]
+    },
+    {
+      "strategy": "duofang_pao",
+      "keywords": [
+        "多方炮",
+        "两阳夹一阴"
+      ]
+    },
+    {
+      "strategy": "macd_gold_volume",
+      "keywords": [
+        "MACD金叉 量价齐升",
+        "MACD金叉量价齐升",
+        "MACD金叉",
+        "量价齐升",
+        "金叉量价"
+      ]
+    },
+    {
+      "strategy": "earnings_jump",
+      "keywords": [
+        "业绩大幅预增",
+        "业绩预增",
+        "业绩预增预盈",
+        "预增"
+      ]
+    },
+    {
+      "strategy": "low_pb_pe",
+      "keywords": [
+        "低市净率低市盈率",
+        "低市净率",
+        "低市盈率",
+        "低估值",
+        "低PB低PE"
+      ]
+    },
+    {
+      "strategy": "inst_research",
+      "keywords": [
+        "机构密集调研",
+        "机构调研",
+        "调研"
+      ]
+    },
+    {
+      "strategy": "ah_premium",
+      "keywords": [
+        "AH股价格比大于0，AH股价格比小于1.5",
+        "AH股比价",
+        "AH股",
+        "A股H股比价"
+      ]
+    },
+    {
+      "strategy": "pv",
+      "keywords": [
+        "光伏概念",
+        "光伏"
+      ]
+    },
+    {
+      "strategy": "brain_machine",
+      "keywords": [
+        "脑机接口",
+        "脑机"
+      ]
+    },
+    {
+      "strategy": "storage",
+      "keywords": [
+        "储能"
+      ]
+    },
+    {
+      "strategy": "ai_agent",
+      "keywords": [
+        "AI智能体",
+        "智能体",
+        "AI agent"
+      ]
+    }
+  ]
+}

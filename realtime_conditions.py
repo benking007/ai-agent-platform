@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+实时条件选股接口封装：
+- 通过海通证券选股平台 mall.95579.com 提供的条件接口获取实时选股结果。
+- 不落库，仅作为 /api/v1/realtime/conditions 的上游调用封装。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
+import os
+import re
+import json
+import ssl
+
+import requests
+from requests.adapters import HTTPAdapter
+
+# 关键词配置文件路径（与当前脚本同目录）
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+CONDITION_KEYWORDS_PATH = os.path.join(_SCRIPT_DIR, "condition_keywords.json")
+
+BEIJING_TZ = timezone(timedelta(hours=8))
+
+CONDITION_URL = "https://mall.95579.com/pcmall/condition/1400006.do"
+
+
+def _make_legacy_ssl_session() -> requests.Session:
+    """构造支持 legacy renegotiation 的 Session，用于连接海通等需该特性的服务器。"""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        # OP_LEGACY_SERVER_CONNECT = 0x4，Python 3.12+ 有常量，否则用数值
+        ctx.options |= getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)
+    except (AttributeError, ValueError):
+        pass
+
+    class _LegacyAdapter(HTTPAdapter):
+        def __init__(self, ssl_context: ssl.SSLContext, **kwargs):
+            self._ssl_context = ssl_context
+            super().__init__(**kwargs)
+
+        def init_poolmanager(self, *args, **kwargs):
+            kwargs["ssl_context"] = self._ssl_context
+            return super().init_poolmanager(*args, **kwargs)
+
+    s = requests.Session()
+    s.mount("https://", _LegacyAdapter(ctx))
+    return s
+
+
+_LEGACY_SESSION: Optional[requests.Session] = None
+
+
+def _get_condition_session() -> requests.Session:
+    global _LEGACY_SESSION
+    if _LEGACY_SESSION is None:
+        _LEGACY_SESSION = _make_legacy_ssl_session()
+    return _LEGACY_SESSION
+
+
+# 默认请求头，尽量模拟浏览器环境（除 Cookie 外）
+DEFAULT_HEADERS: Dict[str, str] = {
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    # 显式限制为 gzip/deflate，避免 br/zstd 等编码带来的二进制上游内容
+    "Accept-Encoding": "gzip, deflate",
+    "Connection": "keep-alive",
+    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+    "Origin": "https://mall.95579.com",
+    "Referer": "https://mall.95579.com/pcmall/ivatargo/index.html",
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-Storage-Access": "active",
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/146.0.0.0 Safari/537.36"
+    ),
+    "sec-ch-ua": '"Chromium";v="146", "Not-A.Brand";v="24", "Google Chrome";v="146"',
+    "sec-ch-ua-mobile": "?0",
+    'sec-ch-ua-platform': '"macOS"',
+}
+
+# 可选：从环境变量注入 Cookie，避免写死到代码里
+ENV_COOKIE_VAR = "HT_MALL_COOKIE"
+
+
+def _safe_float(v: Any) -> float:
+    try:
+        return float(v)
+    except Exception:
+        return 0.0
+
+
+def _parse_items_from_upstream(upstream: Any) -> list[dict[str, Any]]:
+    """
+    从上游 JSON 结果中提取统一字段：
+    - symbol: 带市场后缀的代码（如 600016.SH）
+    - code: 纯代码（600016）
+    - market: 市场后缀（SH/SZ/BJ 等）
+    - name: 股票简称
+    - last: 最新价（float）
+    - change_percent: 最新涨跌幅（float，百分比数值，如 0.5 表示 0.5%）
+    """
+    items: list[dict[str, Any]] = []
+    if not isinstance(upstream, dict):
+        return items
+    
+    # 支持两种格式：直接 results 或嵌套在 raw 中
+    results = upstream.get("results")
+    if not isinstance(results, dict):
+        # 尝试从 errorNo 格式中提取
+        if upstream.get("errorNo") == 0:
+            results = upstream.get("results")
+        else:
+            return items
+    
+    if not isinstance(results, dict):
+        return items
+    
+    datas = results.get("datas") or []
+    if not isinstance(datas, list):
+        return items
+
+    for row in datas:
+        if not isinstance(row, dict):
+            continue
+        code_full = str(row.get("股票代码") or "").strip()
+        if not code_full:
+            continue
+        if "." in code_full:
+            base, suffix = code_full.split(".", 1)
+        else:
+            base, suffix = code_full, ""
+        name = str(row.get("股票简称") or "").strip()
+        last = _safe_float(row.get("最新价"))
+        change_pct = _safe_float(row.get("最新涨跌幅"))
+        items.append(
+            {
+                "symbol": code_full,
+                "code": base,
+                "market": suffix,
+                "name": name,
+                "last": last,
+                "change_percent": change_pct,
+                "raw": row,
+            }
+        )
+    return items
+
+
+# 预设策略 ID 与 query 文本的映射（海通接口只认这些预设中文）
+STRATEGY_QUERIES: Dict[str, str] = {
+    "new_high": "创历史新高5日内",
+    "new_low": "创历史新低5日内",
+    "profit_growth": "净利润增长率连续3年大于10%",
+    "pe_positive": "市盈率大于0",
+    "pe_range": "市盈率10-30",
+    "pb_range": "市净率3-10",
+    "volume_ratio_range": "量比1.5-3",
+    "turnover_consecutive": "换手率连续1天1%-5%",
+    "float_cap_range": "流通市值50-200亿",
+    "float_share_range": "流通股本5-10亿",
+    "chip_profit_range": "筹码盈利比10%-30%",
+    "roe_consecutive": "净资产收益率连续3年5%-15%",
+    "gross_margin_consecutive": "销售毛利率连续3年5%-15%",
+    "revenue_growth_consecutive": "营收增长率连续1年大于10%",
+    "asset_liability_consecutive": "资产负债率连续3年小于50%",
+    # 下游接口要求「均线均线」写法，少一字不生效，视为下游约定
+    "ma_bull_align": "均线均线多头排列",
+    "ma_converge": "均线均线粘合",
+    "ma_5_cross_10": "均线5日上穿10日线",
+    "price_above_250ma": "均线股价超过250日线",
+    "change_consecutive_below_5": "涨跌幅连续5天小于-5%",
+    "change_consecutive_above_5": "涨跌幅连续5天大于5%",
+    "change_consecutive_neg5_0": "涨跌幅连续5天-5%-0%",
+    "change_consecutive_0_5": "涨跌幅连续5天0%-5%",
+    "boll_timed": "BOLL60分钟BOLL突破上轨",
+    "macd_timed": "MACD日线MACD金叉",
+    "box_breakout": "箱体突破",
+    "laoya_head": "老鸭头",
+    "w_bottom": "W底",
+    "chushui_furong": "出水芙蓉",
+    "duofang_pao": "多方炮",
+    "macd_gold_volume": "MACD金叉 量价齐升",
+    "earnings_jump": "业绩大幅预增",
+    "low_pb_pe": "低市净率低市盈率",
+    "inst_research": "机构密集调研",
+    "ah_premium": "AH股价格比大于0，AH股价格比小于1.5",
+    "pv": "光伏概念",
+    "brain_machine": "脑机接口",
+    "storage": "储能",
+    "ai_agent": "AI智能体",
+}
+
+
+def _load_condition_keywords() -> Tuple[List[Tuple[str, str]], List[Tuple[re.Pattern, str]]]:
+    """
+    从 condition_keywords.json 加载：
+    - (关键词, strategy) 列表，按关键词长度降序，最长匹配优先；
+    - (正则 pattern, strategy) 列表，优先于关键词匹配（如 创历史新低n日内）。
+    """
+    kw_out: List[Tuple[str, str]] = []
+    pat_out: List[Tuple[re.Pattern, str]] = []
+    if not os.path.isfile(CONDITION_KEYWORDS_PATH):
+        return kw_out, pat_out
+    try:
+        with open(CONDITION_KEYWORDS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return kw_out, pat_out
+    entries = data.get("condition_keywords") or []
+    for ent in entries:
+        strategy = (ent.get("strategy") or "").strip()
+        if not strategy:
+            continue
+        for pat_str in ent.get("patterns") or []:
+            p = (pat_str or "").strip()
+            if p:
+                try:
+                    pat_out.append((re.compile(p), strategy))
+                except re.error:
+                    pass
+        for kw in ent.get("keywords") or []:
+            k = (kw or "").strip()
+            if k:
+                kw_out.append((k, strategy))
+    kw_out.sort(key=lambda x: len(x[0]), reverse=True)
+    return kw_out, pat_out
+
+
+_KEYWORD_STRATEGY_LIST, _PATTERN_STRATEGY_LIST = _load_condition_keywords()
+
+
+def _normalize_q(q: str) -> str:
+    """简单归一化：去首尾空白、全角空格转半角。"""
+    if not q:
+        return ""
+    s = (q or "").strip().replace("\u3000", " ")
+    return s
+
+
+def resolve_q_to_strategy(q: Optional[str]) -> Optional[str]:
+    """
+    根据自由文本 q 做匹配：先尝试 patterns（如 创历史新低n日内），再关键词最长匹配；
+    命中一个 strategy 即返回。
+    """
+    qn = _normalize_q(q or "")
+    if not qn:
+        return None
+    for pattern, strategy in _PATTERN_STRATEGY_LIST:
+        if pattern.search(qn):
+            return strategy
+    for keyword, strategy in _KEYWORD_STRATEGY_LIST:
+        if keyword in qn:
+            return strategy
+    return None
+
+
+def _filter_pe_range(items: list[dict], q: Optional[str]) -> list[dict]:
+    """
+    如果查询条件包含市盈率范围（如"市盈率 10-20"），则过滤结果。
+    """
+    if not q:
+        return items
+    
+    import re
+    # 匹配"市盈率 X-Y"或"市盈率 X到Y"等模式
+    match = re.search(r'市盈率\s*(\d+(?:\.\d+)?)\s*[-~至到]\s*(\d+(?:\.\d+)?)', q)
+    if not match:
+        return items
+    
+    pe_min = float(match.group(1))
+    pe_max = float(match.group(2))
+    
+    filtered = []
+    for item in items:
+        raw = item.get('raw', {})
+        # 查找市盈率字段（可能是任意日期的）
+        pe_value = None
+        for key in raw:
+            if '市盈率' in key or 'pe' in key.lower():
+                try:
+                    pe_value = float(raw[key])
+                    break
+                except (ValueError, TypeError):
+                    continue
+        
+        if pe_value is not None and pe_min <= pe_value <= pe_max:
+            filtered.append(item)
+    
+    return filtered
+
+
+def fetch_realtime_conditions(
+    strategy: Optional[str] = None,
+    q: Optional[str] = None,
+    limit: int = 200,
+    add_index: int = 1,
+    timeout: float = 15.0,
+) -> Dict[str, Any]:
+    """
+    调用 mall.95579 条件选股接口，返回统一 JSON 结构（包含上游原始 JSON）。
+    使用 curl 绕过 Python SSL 限制。
+
+    :param strategy: 预设策略 ID（如 box_breakout / laoya_head 等）
+    :param q: 自由文本条件（当 strategy 未提供或未映射成功时使用）
+    :param limit: 最大返回条数，映射到上游的 limit
+    :param add_index: 是否附加指数，映射到上游的 add_index（通常为 1）
+    """
+    strategy = (strategy or "").strip() or None
+    query_text: Optional[str] = None
+    if strategy and strategy in STRATEGY_QUERIES:
+        query_text = STRATEGY_QUERIES[strategy]
+    if not query_text and q:
+        # 未显式传 strategy 时，用关键词/正则配置做匹配，命中则用该 strategy
+        resolved = resolve_q_to_strategy(q)
+        if resolved and resolved in STRATEGY_QUERIES:
+            strategy = resolved
+            query_text = STRATEGY_QUERIES[strategy]
+            qn = _normalize_q(q or "")
+            # new_low：上游必须带「n日内」，若 q 已含则用整句，否则默认「创历史新低5日内」
+            if strategy == "new_low":
+                m = re.search(r"创历史新低\s*\d+\s*日内", qn)
+                if m:
+                    query_text = m.group(0).strip().replace(" ", "")
+                else:
+                    query_text = "创历史新低5日内"
+            # profit_growth：上游必须带「连续n年大于x%」，若 q 已含则用整句，否则默认 n=3、x=10
+            elif strategy == "profit_growth":
+                m = re.search(r"净利润增长率连续\s*\d+\s*年大于\s*\d+\s*%", qn)
+                if m:
+                    query_text = m.group(0).strip().replace(" ", "")
+                else:
+                    query_text = "净利润增长率连续3年大于10%"
+            # pe_range：上游为「市盈率n-n1」，若 q 已含则用整句（支持 - ~ 至 到），否则默认 10-30
+            elif strategy == "pe_range":
+                m = re.search(r"市盈率\s*\d+\s*[-~至到]\s*\d+", qn)
+                if m:
+                    query_text = m.group(0).strip().replace(" ", "").replace("~", "-").replace("至", "-").replace("到", "-")
+                else:
+                    query_text = "市盈率10-30"
+            # pb_range：上游为「市净率n-n1」，n/n1 可为小数，若 q 已含则用整句，否则默认 3-10
+            elif strategy == "pb_range":
+                m = re.search(r"市净率\s*[\d.]+\s*[-~至到]\s*[\d.]+", qn)
+                if m:
+                    query_text = m.group(0).strip().replace(" ", "").replace("~", "-").replace("至", "-").replace("到", "-")
+                else:
+                    query_text = "市净率3-10"
+            # volume_ratio_range：上游为「量比n-n1」，n/n1 可为小数，若 q 已含则用整句，否则默认 1.5-3
+            elif strategy == "volume_ratio_range":
+                m = re.search(r"量比\s*[\d.]+\s*[-~至到]\s*[\d.]+", qn)
+                if m:
+                    query_text = m.group(0).strip().replace(" ", "").replace("~", "-").replace("至", "-").replace("到", "-")
+                else:
+                    query_text = "量比1.5-3"
+            # turnover_consecutive：上游为「换手率连续n天x%-x1%」，若 q 已含则用整句，否则默认 n=1、x=1、x1=5
+            elif strategy == "turnover_consecutive":
+                m = re.search(r"换手率连续\s*(\d+)\s*天\s*([\d.]+)%\s*[-~至到]\s*([\d.]+)%", qn)
+                if m:
+                    n_d, x_d, x1_d = m.group(1), m.group(2), m.group(3)
+                    query_text = f"换手率连续{n_d}天{x_d}%-{x1_d}%"
+                else:
+                    query_text = "换手率连续1天1%-5%"
+            # float_cap_range：上游为「流通市值x-x1亿」，x/x1 可为小数，若 q 已含则用整句，否则默认 50-200
+            elif strategy == "float_cap_range":
+                m = re.search(r"流通市值\s*[\d.]+\s*[-~至到]\s*[\d.]+\s*亿", qn)
+                if m:
+                    query_text = m.group(0).strip().replace(" ", "").replace("~", "-").replace("至", "-").replace("到", "-")
+                else:
+                    query_text = "流通市值50-200亿"
+            # float_share_range：上游为「流通股本n-n1亿」，n/n1 可为小数，若 q 已含则用整句，否则默认 5-10
+            elif strategy == "float_share_range":
+                m = re.search(r"流通股本\s*[\d.]+\s*[-~至到]\s*[\d.]+\s*亿", qn)
+                if m:
+                    query_text = m.group(0).strip().replace(" ", "").replace("~", "-").replace("至", "-").replace("到", "-")
+                else:
+                    query_text = "流通股本5-10亿"
+            # chip_profit_range：上游为「筹码盈利比x%-x1%」，若 q 已含则用整句，否则默认 10-30
+            elif strategy == "chip_profit_range":
+                m = re.search(r"筹码盈利比\s*[\d.]+\s*%\s*[-~至到]\s*[\d.]+\s*%", qn)
+                if m:
+                    query_text = m.group(0).strip().replace(" ", "").replace("~", "-").replace("至", "-").replace("到", "-")
+                else:
+                    query_text = "筹码盈利比10%-30%"
+            # roe_consecutive：上游为「净资产收益率连续n年x%-x1%」，若 q 已含则用整句，否则默认 n=3、x=5、x1=15
+            elif strategy == "roe_consecutive":
+                m = re.search(r"净资产收益率连续\s*(\d+)\s*年\s*([\d.]+)%\s*[-~至到]\s*([\d.]+)%", qn)
+                if m:
+                    n_d, x_d, x1_d = m.group(1), m.group(2), m.group(3)
+                    query_text = f"净资产收益率连续{n_d}年{x_d}%-{x1_d}%"
+                else:
+                    query_text = "净资产收益率连续3年5%-15%"
+            # gross_margin_consecutive：上游为「销售毛利率连续n年x%-x1%」，若 q 已含则用整句，否则默认 n=3、x=5、x1=15
+            elif strategy == "gross_margin_consecutive":
+                m = re.search(r"销售毛利率连续\s*(\d+)\s*年\s*([\d.]+)%\s*[-~至到]\s*([\d.]+)%", qn)
+                if m:
+                    n_d, x_d, x1_d = m.group(1), m.group(2), m.group(3)
+                    query_text = f"销售毛利率连续{n_d}年{x_d}%-{x1_d}%"
+                else:
+                    query_text = "销售毛利率连续3年5%-15%"
+            # revenue_growth_consecutive：上游为「营收增长率连续n年大于x%」，若 q 已含则用整句，否则默认 n=1、x=10
+            elif strategy == "revenue_growth_consecutive":
+                m = re.search(r"营收增长率连续\s*(\d+)\s*年大于\s*([\d.]+)%", qn)
+                if m:
+                    n_d, x_d = m.group(1), m.group(2)
+                    query_text = f"营收增长率连续{n_d}年大于{x_d}%"
+                else:
+                    query_text = "营收增长率连续1年大于10%"
+            # asset_liability_consecutive：上游必须带「资产负债率连续n年小于x%」，若 q 已含则用整句，否则默认 n=3、x=50
+            elif strategy == "asset_liability_consecutive":
+                m = re.search(r"资产负债率连续\s*\d+\s*年小于\s*\d+\s*%", qn)
+                if m:
+                    query_text = m.group(0).strip().replace(" ", "")
+                else:
+                    query_text = "资产负债率连续3年小于50%"
+            # 涨跌幅连续n天四类：若 q 含「涨跌幅连续n天...」则用整句，否则 n 默认 5
+            elif strategy == "change_consecutive_below_5":
+                m = re.search(r"涨跌幅连续\s*(\d+)\s*天\s*小于\s*-5%", qn)
+                n = int(m.group(1)) if m else 5
+                query_text = f"涨跌幅连续{n}天小于-5%"
+            elif strategy == "change_consecutive_above_5":
+                m = re.search(r"涨跌幅连续\s*(\d+)\s*天\s*大于\s*5%", qn)
+                n = int(m.group(1)) if m else 5
+                query_text = f"涨跌幅连续{n}天大于5%"
+            elif strategy == "change_consecutive_neg5_0":
+                m = re.search(r"涨跌幅连续\s*(\d+)\s*天\s*-5%\s*-\s*0%", qn)
+                n = int(m.group(1)) if m else 5
+                query_text = f"涨跌幅连续{n}天-5%-0%"
+            elif strategy == "change_consecutive_0_5":
+                m = re.search(r"涨跌幅连续\s*(\d+)\s*天\s*0%\s*-\s*5%", qn)
+                n = int(m.group(1)) if m else 5
+                query_text = f"涨跌幅连续{n}天0%-5%"
+            # boll_timed：BOLLn分钟BOLL突破中轨/上轨（n 默认 60）或 BOLL日线/周线/月线BOLL突破中轨/上轨，否则默认 BOLL60分钟BOLL突破上轨
+            elif strategy == "boll_timed":
+                m_min = re.search(r"BOLL\s*(\d+)\s*分钟\s*BOLL\s*突破\s*(中轨|上轨)", qn)
+                m_period = re.search(r"BOLL\s*(日线|周线|月线)\s*BOLL\s*突破\s*(中轨|上轨)", qn)
+                if m_min:
+                    n_val = int(m_min.group(1))
+                    rail = m_min.group(2)
+                    query_text = f"BOLL{n_val}分钟BOLL突破{rail}"
+                elif m_period:
+                    query_text = m_period.group(0).strip().replace(" ", "")
+                else:
+                    rail = "中轨" if "中轨" in qn else "上轨"
+                    query_text = f"BOLL60分钟BOLL突破{rail}"
+            # macd_timed：MACDn分钟MACD金叉/上升/底背离 或 MACD日线/周线/月线MACD金叉/上升/底背离，否则默认 MACD日线MACD金叉
+            elif strategy == "macd_timed":
+                m = re.search(r"MACD\s*\d+\s*分钟\s*MACD\s*(?:金叉|上升|底背离)", qn) or re.search(
+                    r"MACD\s*(?:日线|周线|月线)\s*MACD\s*(?:金叉|上升|底背离)", qn
+                )
+                if m:
+                    query_text = m.group(0).strip().replace(" ", "")
+                else:
+                    query_text = "MACD日线MACD金叉"
+    if not query_text:
+        query_text = (q or "").strip() or None
+    if not query_text:
+        raise ValueError("query_is_empty")
+
+    # 使用 requests + legacy SSL 连接海通（避免子进程 curl 在部分环境下 SSL 35 / legacy renegotiation 错误）
+    try:
+        session = _get_condition_session()
+        resp = session.post(
+            CONDITION_URL,
+            data={"query": query_text, "limit": limit, "add_index": add_index},
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            },
+            timeout=timeout,
+        )
+        status = resp.status_code
+        output = resp.text
+        upstream: Any
+        try:
+            upstream = json.loads(output)
+        except Exception:
+            upstream = {"raw_text": output}
+
+        fetched_at = datetime.now(BEIJING_TZ).isoformat()
+        items = _parse_items_from_upstream(upstream)
+        
+        # 如果是市盈率范围查询，进行过滤
+        if q and "市盈率" in (q or ""):
+            items = _filter_pe_range(items, q)
+
+        return {
+            "source": "mall.95579.com",
+            "strategy": strategy,
+            "query": query_text,
+            "limit": limit,
+            "add_index": add_index,
+            "upstream_status": status,
+            "fetched_at": fetched_at,
+            "upstream_raw": upstream,
+            "items": items,
+        }
+    except requests.Timeout:
+        raise TimeoutError("request_timeout")
+    except Exception as e:
+        raise RuntimeError(f"request_error: {e}")
+
+
+__all__ = ["fetch_realtime_conditions", "STRATEGY_QUERIES", "resolve_q_to_strategy"]
+
