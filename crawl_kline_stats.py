@@ -3,17 +3,12 @@
 """
 全 A 股红 K 线 / 涨跌幅统计爬虫
 
-统计全 A 股市场每只股票的：
-  1. 连续红 K 线天数（截至最新交易日，连续 close > open 的天数）
-  2. 最近 30 个交易日内的红 K 线天数
-  3. 最近 30 个交易日的区间涨跌幅
-
-数据源优先级：Tushare daily（全市场按日获取） > AKShare（逐只获取，备用）
+日常增量模式（默认）：只获取今日 1 天日线 + 读取 DB 昨日统计，增量计算。
+全量初始化模式：获取 N 天日线从头计算（首次部署用 scripts/init_kline_stats.py）。
 
 用法:
-    python3 crawl_kline_stats.py                          # 使用 Tushare
-    python3 crawl_kline_stats.py --source akshare         # 使用 AKShare（慢）
-    python3 crawl_kline_stats.py --days 60                # 自定义回溯天数
+    python3 crawl_kline_stats.py                     # 增量模式（日常，1次API调用）
+    python3 crawl_kline_stats.py --full --days 45     # 全量模式（重算）
 """
 
 import argparse
@@ -35,284 +30,241 @@ logger = logging.getLogger("crawl_kline_stats")
 
 
 # ================================================================
-#  数据获取层
+#  数据获取
 # ================================================================
 
-def fetch_stock_names(token: str) -> dict[str, str]:
+def _get_pro():
+    """获取 tushare pro 实例"""
+    token = os.environ.get("TUSHARE_TOKEN", "")
+    if not token:
+        return None
+    import tushare as ts
+    return ts.pro_api(token)
+
+
+def fetch_stock_names(pro) -> dict[str, str]:
     """获取全 A 股代码→名称映射"""
     try:
-        import tushare as ts
-        pro = ts.pro_api(token)
         df = pro.stock_basic(exchange='', list_status='L', fields='ts_code,name')
-        name_map = dict(zip(df['ts_code'], df['name']))
-        logger.info(f"获取股票名称: {len(name_map)} 只")
-        return name_map
+        return dict(zip(df['ts_code'], df['name']))
     except Exception as e:
         logger.warning(f"获取股票名称失败: {e}")
         return {}
 
 
-def fetch_daily_tushare(days: int = 60) -> Optional[pd.DataFrame]:
+def fetch_today_daily(pro, trade_date: str = None) -> Optional[pd.DataFrame]:
     """
-    通过 Tushare 获取全市场日线数据
+    获取单日全市场日线（1 次 API 调用）
 
     Args:
-        days: 回溯的自然日天数（交易日约为 days*0.7）
-
-    Returns:
-        DataFrame with columns: ts_code, trade_date, open, close, high, low, pct_chg
+        trade_date: 日期 YYYYMMDD，默认最近交易日
     """
-    token = os.environ.get("TUSHARE_TOKEN", "")
-    if not token:
-        logger.warning("未设置 TUSHARE_TOKEN 环境变量")
+    if trade_date is None:
+        # 从今天往回找最近的有数据的交易日
+        current = datetime.now()
+        for i in range(5):
+            d = (current - timedelta(days=i)).strftime("%Y%m%d")
+            try:
+                df = pro.daily(trade_date=d)
+                if df is not None and len(df) > 0:
+                    logger.info(f"获取日线 {d}: {len(df)} 条")
+                    return df[["ts_code", "trade_date", "open", "close", "high", "low", "pct_chg"]]
+                time.sleep(0.3)
+            except Exception as e:
+                logger.warning(f"获取 {d} 失败: {e}")
+                time.sleep(1)
         return None
 
     try:
-        import tushare as ts
-        pro = ts.pro_api(token)
+        df = pro.daily(trade_date=trade_date)
+        if df is not None and len(df) > 0:
+            logger.info(f"获取日线 {trade_date}: {len(df)} 条")
+            return df[["ts_code", "trade_date", "open", "close", "high", "low", "pct_chg"]]
     except Exception as e:
-        logger.error(f"Tushare 初始化失败: {e}")
-        return None
-
-    # 不依赖 trade_cal 接口，直接按自然日逐天尝试获取
-    end_date = datetime.now()
-    all_dfs = []
-    empty_streak = 0  # 连续空天计数
-
-    current = end_date
-    max_attempts = days + 30  # 多尝试一些天（含周末/节假日）
-    target_days = days  # 目标获取的交易日数
-
-    for attempt in range(max_attempts):
-        date_str = current.strftime("%Y%m%d")
-        try:
-            df = pro.daily(trade_date=date_str)
-            if df is not None and len(df) > 0:
-                all_dfs.append(df[["ts_code", "trade_date", "open", "close", "high", "low", "pct_chg"]])
-                logger.info(f"  [{len(all_dfs)}/{target_days}] {date_str}: {len(df)} 条")
-                empty_streak = 0
-                if len(all_dfs) >= target_days:
-                    break
-            else:
-                empty_streak += 1
-            time.sleep(0.2)  # Tushare 频率限制
-        except Exception as e:
-            logger.warning(f"  获取 {date_str} 失败: {e}")
-            empty_streak += 1
-            time.sleep(1)
-
-        current -= timedelta(days=1)
-
-        # 连续 10 天无数据则停止（不太可能）
-        if empty_streak > 10:
-            logger.warning("连续多天无数据，停止获取")
-            break
-
-    if not all_dfs:
-        logger.error("未获取到任何日线数据")
-        return None
-
-    result = pd.concat(all_dfs, ignore_index=True)
-    logger.info(f"Tushare 总计获取 {len(result)} 条日线 ({len(result['ts_code'].unique())} 只股票, {len(all_dfs)} 个交易日)")
-    return result
-
-
-def fetch_daily_akshare(days: int = 60, max_stocks: int = 0) -> Optional[pd.DataFrame]:
-    """
-    通过 AKShare 逐只获取日线数据（备用方案，较慢）
-
-    Args:
-        days: 回溯天数
-        max_stocks: 最多获取多少只（0=不限）
-    """
-    try:
-        import akshare as ak
-    except ImportError:
-        logger.error("AKShare 未安装")
-        return None
-
-    # 获取股票代码列表
-    try:
-        codes_df = ak.stock_info_a_code_name()
-        codes = codes_df["code"].tolist()
-        logger.info(f"获取股票代码列表: {len(codes)} 只")
-    except Exception as e:
-        logger.error(f"获取代码列表失败: {e}")
-        return None
-
-    if max_stocks > 0:
-        codes = codes[:max_stocks]
-
-    end_date = datetime.now().strftime("%Y%m%d")
-    start_date = (datetime.now() - timedelta(days=days + 15)).strftime("%Y%m%d")
-
-    all_dfs = []
-    failed = 0
-    for i, code in enumerate(codes):
-        try:
-            df = ak.stock_zh_a_hist(
-                symbol=code, period="daily",
-                start_date=start_date, end_date=end_date, adjust="",
-            )
-            if df is not None and len(df) > 0:
-                df = df.rename(columns={
-                    "日期": "trade_date", "股票代码": "ts_code",
-                    "开盘": "open", "收盘": "close",
-                    "最高": "high", "最低": "low",
-                    "涨跌幅": "pct_chg",
-                })
-                df["ts_code"] = code
-                df["trade_date"] = df["trade_date"].astype(str).str.replace("-", "")
-                all_dfs.append(df[["ts_code", "trade_date", "open", "close", "high", "low", "pct_chg"]])
-
-            if (i + 1) % 100 == 0:
-                logger.info(f"  进度: {i + 1}/{len(codes)} ({len(all_dfs)} 成功, {failed} 失败)")
-            time.sleep(0.5)
-        except Exception as e:
-            failed += 1
-            if failed <= 5:
-                logger.warning(f"  {code} 失败: {e}")
-            time.sleep(1)
-
-    if not all_dfs:
-        logger.error("AKShare 未获取到数据")
-        return None
-
-    result = pd.concat(all_dfs, ignore_index=True)
-    logger.info(f"AKShare 总计获取 {len(result)} 条日线 ({len(result['ts_code'].unique())} 只股票)")
-    return result
+        logger.error(f"获取 {trade_date} 失败: {e}")
+    return None
 
 
 # ================================================================
-#  统计计算层
+#  增量计算
 # ================================================================
 
-def calc_kline_stats(daily_df: pd.DataFrame, lookback_days: int = 30, name_map: dict = None) -> list[dict]:
+def calc_incremental(today_df: pd.DataFrame, name_map: dict) -> list[dict]:
     """
-    计算全 A 股红 K 线统计
+    增量计算：今日日线 + DB 昨日统计 → 今日统计
 
-    Args:
-        daily_df: 全市场日线 DataFrame（ts_code, trade_date, open, close, pct_chg）
-        lookback_days: 回溯的交易日数
-        name_map: ts_code → 股票名称映射
-
-    Returns:
-        每只股票的统计结果列表
+    逻辑:
+    - 今日 close > open → 红K，连红 = 昨日连红 + 1；否则连红 = 0
+    - 红K天数 = 昨日红K天数 + (今日红K ? 1 : 0)，超过30则保持30（近似）
+    - 涨跌幅：使用昨日记录反推30天前价格，加入今日数据重算
     """
-    if name_map is None:
-        name_map = {}
-    logger.info(f"开始计算红 K 线统计 (回溯 {lookback_days} 个交易日)...")
+    logger.info("增量计算模式...")
 
-    # 确保数据类型正确
-    daily_df = daily_df.copy()
-    daily_df["open"] = pd.to_numeric(daily_df["open"], errors="coerce")
-    daily_df["close"] = pd.to_numeric(daily_df["close"], errors="coerce")
-    daily_df["pct_chg"] = pd.to_numeric(daily_df["pct_chg"], errors="coerce")
-    daily_df = daily_df.dropna(subset=["open", "close"])
+    # 读取 DB 中最新一天的统计
+    prev_map = {}
+    try:
+        from db import get_kline_stats_latest
+        prev_rows = get_kline_stats_latest(limit=10000)
+        prev_map = {r["ts_code"]: r for r in prev_rows}
+        logger.info(f"读取昨日统计: {len(prev_map)} 条")
+    except Exception as e:
+        logger.warning(f"读取昨日统计失败: {e}，将按首次处理")
 
-    # 标记红 K 线（收盘 > 开盘）
-    daily_df["is_red"] = (daily_df["close"] > daily_df["open"]).astype(int)
-
-    # 按股票分组，按日期排序
-    daily_df = daily_df.sort_values(["ts_code", "trade_date"])
+    today_df = today_df.copy()
+    today_df["open"] = pd.to_numeric(today_df["open"], errors="coerce")
+    today_df["close"] = pd.to_numeric(today_df["close"], errors="coerce")
+    today_df["pct_chg"] = pd.to_numeric(today_df["pct_chg"], errors="coerce")
+    today_df = today_df.dropna(subset=["open", "close"])
 
     results = []
-    grouped = daily_df.groupby("ts_code")
-    total = len(grouped)
+    for _, row in today_df.iterrows():
+        ts_code = row["ts_code"]
+        today_open = float(row["open"])
+        today_close = float(row["close"])
+        today_pct = float(row.get("pct_chg", 0) or 0)
+        today_red = 1 if today_close > today_open else 0
+        trade_date = str(row["trade_date"])
 
-    for i, (ts_code, group) in enumerate(grouped):
-        if len(group) < 2:
-            continue
+        prev = prev_map.get(ts_code, {})
+        prev_consecutive = prev.get("consecutive_red_days", 0)
+        prev_red_days = prev.get("red_days_in_period", 0)
+        prev_period = prev.get("period_days", 0)
+        prev_change = prev.get("period_change_pct", 0)
+        prev_close = prev.get("latest_close", today_close)
 
-        group = group.sort_values("trade_date").reset_index(drop=True)
-
-        # 最近 N 个交易日
-        recent = group.tail(lookback_days)
-
-        # 1. 连续红 K 线天数（从最新一天往回数）
-        consecutive_red = 0
-        for idx in range(len(group) - 1, -1, -1):
-            if group.iloc[idx]["is_red"] == 1:
-                consecutive_red += 1
-            else:
-                break
-
-        # 2. 最近 N 天内的红 K 线天数
-        red_days = int(recent["is_red"].sum())
-
-        # 3. 最近 N 天的涨跌幅
-        if len(recent) >= 2:
-            first_close = recent.iloc[0]["close"]
-            last_close = recent.iloc[-1]["close"]
-            if first_close > 0:
-                change_pct = round((last_close / first_close - 1) * 100, 2)
-            else:
-                change_pct = 0.0
+        # 1. 连续红K
+        if today_red:
+            consecutive = prev_consecutive + 1
         else:
-            change_pct = 0.0
+            consecutive = 0
 
-        # 最新价和涨跌幅
-        latest = group.iloc[-1]
-        latest_date = str(latest["trade_date"])
-        latest_close = float(latest["close"])
-        latest_pct = float(latest.get("pct_chg", 0) or 0)
+        # 2. 红K天数（近似：加上今天，封顶30）
+        red_days = min(prev_red_days + today_red, 30)
+        period_days = min(prev_period + 1, 30)
 
-        # 股票代码和名称
+        # 3. 区间涨跌幅（近似重算）
+        # 用昨天的 period_change_pct 和 close 反推30天前价格
+        if prev_close > 0 and prev_change != 0 and prev_period > 0:
+            base_close = prev_close / (1 + prev_change / 100)
+            change_pct = round((today_close / base_close - 1) * 100, 2) if base_close > 0 else 0
+        elif prev_close > 0:
+            change_pct = round((today_close / prev_close - 1) * 100, 2)
+        else:
+            change_pct = 0
+
         code = ts_code.split(".")[0] if "." in ts_code else ts_code
-        name = name_map.get(ts_code, "")
+        name = name_map.get(ts_code, prev.get("name", ""))
 
         results.append({
             "ts_code": ts_code,
             "code": code,
             "name": name,
-            "latest_date": latest_date,
-            "latest_close": latest_close,
-            "latest_pct_chg": round(latest_pct, 2),
-            "consecutive_red_days": consecutive_red,
+            "latest_date": trade_date,
+            "latest_close": today_close,
+            "latest_pct_chg": round(today_pct, 2),
+            "consecutive_red_days": consecutive,
             "red_days_in_period": red_days,
-            "period_days": len(recent),
+            "period_days": period_days,
             "period_change_pct": change_pct,
         })
 
-        if (i + 1) % 1000 == 0:
-            logger.debug(f"  统计进度: {i + 1}/{total}")
-
-    # 按连续红 K 线天数降序排序
     results.sort(key=lambda x: x["consecutive_red_days"], reverse=True)
-
-    logger.info(f"统计完成: {len(results)} 只股票")
-
-    # 打印摘要
-    if results:
-        max_streak = results[0]["consecutive_red_days"]
-        avg_red = sum(r["red_days_in_period"] for r in results) / len(results)
-        avg_chg = sum(r["period_change_pct"] for r in results) / len(results)
-        up_count = sum(1 for r in results if r["period_change_pct"] > 0)
-        logger.info(f"  最长连续红K: {max_streak} 天")
-        logger.info(f"  平均红K天数: {avg_red:.1f} / {lookback_days}")
-        logger.info(f"  平均区间涨幅: {avg_chg:.2f}%")
-        logger.info(f"  区间上涨/下跌: {up_count}/{len(results) - up_count}")
-
+    logger.info(f"增量统计完成: {len(results)} 只")
     return results
 
 
 # ================================================================
-#  存储层
+#  全量计算（init 和 --full 模式用）
+# ================================================================
+
+def fetch_daily_tushare_full(pro, days: int = 60) -> Optional[pd.DataFrame]:
+    """获取多天全市场日线（全量模式）"""
+    all_dfs = []
+    current = datetime.now()
+
+    for attempt in range(days + 20):
+        date_str = current.strftime("%Y%m%d")
+        try:
+            df = pro.daily(trade_date=date_str)
+            if df is not None and len(df) > 0:
+                all_dfs.append(df[["ts_code", "trade_date", "open", "close", "high", "low", "pct_chg"]])
+                logger.info(f"  [{len(all_dfs)}/{days}] {date_str}: {len(df)} 条")
+                if len(all_dfs) >= days:
+                    break
+            time.sleep(0.3)
+        except Exception as e:
+            logger.warning(f"  {date_str}: {e}")
+            time.sleep(3)
+        current -= timedelta(days=1)
+
+    if not all_dfs:
+        return None
+    return pd.concat(all_dfs, ignore_index=True)
+
+
+def calc_full(daily_df: pd.DataFrame, lookback: int, name_map: dict) -> list[dict]:
+    """全量计算（同 init 脚本逻辑）"""
+    logger.info(f"全量计算模式 (lookback={lookback})...")
+    daily_df = daily_df.copy()
+    daily_df["open"] = pd.to_numeric(daily_df["open"], errors="coerce")
+    daily_df["close"] = pd.to_numeric(daily_df["close"], errors="coerce")
+    daily_df["pct_chg"] = pd.to_numeric(daily_df["pct_chg"], errors="coerce")
+    daily_df = daily_df.dropna(subset=["open", "close"])
+    daily_df["is_red"] = (daily_df["close"] > daily_df["open"]).astype(int)
+    daily_df = daily_df.sort_values(["ts_code", "trade_date"])
+
+    results = []
+    for ts_code, group in daily_df.groupby("ts_code"):
+        group = group.sort_values("trade_date").reset_index(drop=True)
+        if len(group) < 2:
+            continue
+        recent = group.tail(lookback)
+
+        consecutive = 0
+        for idx in range(len(group) - 1, -1, -1):
+            if group.iloc[idx]["is_red"] == 1:
+                consecutive += 1
+            else:
+                break
+
+        red_days = int(recent["is_red"].sum())
+        first_close = recent.iloc[0]["close"]
+        last_close = recent.iloc[-1]["close"]
+        chg = round((last_close / first_close - 1) * 100, 2) if first_close > 0 else 0
+
+        latest = group.iloc[-1]
+        code = ts_code.split(".")[0] if "." in ts_code else ts_code
+
+        results.append({
+            "ts_code": ts_code, "code": code,
+            "name": name_map.get(ts_code, ""),
+            "latest_date": str(latest["trade_date"]),
+            "latest_close": float(latest["close"]),
+            "latest_pct_chg": round(float(latest.get("pct_chg", 0) or 0), 2),
+            "consecutive_red_days": consecutive,
+            "red_days_in_period": red_days,
+            "period_days": len(recent),
+            "period_change_pct": chg,
+        })
+
+    results.sort(key=lambda x: x["consecutive_red_days"], reverse=True)
+    logger.info(f"全量统计完成: {len(results)} 只")
+    return results
+
+
+# ================================================================
+#  存储
 # ================================================================
 
 def save_to_db(stats: list[dict], date_str: str = None):
     """保存统计结果到 SQLite"""
     if date_str is None:
         date_str = datetime.now().strftime("%Y-%m-%d")
-
     try:
         from db import init_db, get_connection
         init_db()
         conn = get_connection()
-
-        # 清除当日旧数据
         conn.execute("DELETE FROM kline_stats WHERE date = ?", (date_str,))
-
         created_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
         for item in stats:
             conn.execute(
@@ -321,112 +273,87 @@ def save_to_db(stats: list[dict], date_str: str = None):
                     consecutive_red_days, red_days_in_period, period_days,
                     period_change_pct, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    date_str,
-                    item["ts_code"],
-                    item["code"],
-                    item.get("name", ""),
-                    item["latest_close"],
-                    item["latest_pct_chg"],
-                    item["consecutive_red_days"],
-                    item["red_days_in_period"],
-                    item["period_days"],
-                    item["period_change_pct"],
-                    created_at,
-                ),
+                (date_str, item["ts_code"], item["code"], item.get("name", ""),
+                 item["latest_close"], item["latest_pct_chg"],
+                 item["consecutive_red_days"], item["red_days_in_period"],
+                 item["period_days"], item["period_change_pct"], created_at),
             )
-
         conn.commit()
         conn.close()
-        logger.info(f"已写入 {len(stats)} 条记录到 kline_stats 表 (date={date_str})")
+        logger.info(f"写入 {len(stats)} 条到 kline_stats (date={date_str})")
     except Exception as e:
         logger.error(f"写入数据库失败: {e}")
         raise
 
 
 def save_to_json(stats: list[dict], date_str: str = None):
-    """保存统计结果到 JSON 文件（备用）"""
+    """保存到 JSON 文件"""
     if date_str is None:
         date_str = datetime.now().strftime("%Y-%m-%d")
-
     out_dir = os.path.join(os.path.dirname(__file__), "data", "kline_stats")
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, f"{date_str}.json")
-
     with open(out_path, "w", encoding="utf-8") as f:
-        json.dump({
-            "date": date_str,
-            "count": len(stats),
-            "generated_at": datetime.now().isoformat(),
-            "items": stats,
-        }, f, ensure_ascii=False, indent=2)
-
-    logger.info(f"JSON 已保存: {out_path}")
+        json.dump({"date": date_str, "count": len(stats), "items": stats},
+                  f, ensure_ascii=False, indent=2)
+    logger.info(f"JSON: {out_path}")
 
 
 # ================================================================
 #  主流程
 # ================================================================
 
-def run_kline_crawl(
-    source: str = "tushare",
-    days: int = 60,
-    lookback: int = 30,
-) -> list[dict]:
+def run_kline_crawl(full: bool = False, days: int = 45, lookback: int = 30) -> list[dict]:
     """
-    执行完整的红 K 线统计流程
+    执行红 K 线统计
 
     Args:
-        source: 数据源 ("tushare" 或 "akshare")
-        days: 获取多少天的日线数据
-        lookback: 统计回溯多少个交易日
-
-    Returns:
-        统计结果列表
+        full: True=全量模式（获取N天数据从头算），False=增量模式（只获取今天1天）
+        days: 全量模式的回溯天数
+        lookback: 统计回溯交易日数
     """
-    logger.info("=" * 50)
-    logger.info(f"开始全 A 股红 K 线统计 (source={source}, days={days}, lookback={lookback})")
     start_time = time.time()
+    logger.info("=" * 50)
 
-    # 1. 获取数据
-    daily_df = None
-    name_map = {}
-    token = os.environ.get("TUSHARE_TOKEN", "")
+    pro = _get_pro()
+    if pro is None:
+        logger.error("未设置 TUSHARE_TOKEN")
+        return []
 
-    if source == "tushare":
-        daily_df = fetch_daily_tushare(days=days)
-        if daily_df is not None and token:
-            name_map = fetch_stock_names(token)
+    # 获取名称（尝试，失败也继续）
+    name_map = fetch_stock_names(pro)
+    time.sleep(0.3)
+
+    if full:
+        # 全量模式
+        logger.info(f"全量模式: 获取 {days} 天日线...")
+        daily_df = fetch_daily_tushare_full(pro, days=days)
         if daily_df is None:
-            logger.warning("Tushare 获取失败，尝试 AKShare...")
-            daily_df = fetch_daily_akshare(days=days)
-    elif source == "akshare":
-        daily_df = fetch_daily_akshare(days=days)
-        if token:
-            name_map = fetch_stock_names(token)
+            logger.error("无法获取日线数据")
+            return []
+        stats = calc_full(daily_df, lookback, name_map)
     else:
-        logger.error(f"不支持的数据源: {source}")
+        # 增量模式：只获取今天 1 天
+        logger.info("增量模式: 获取今日日线...")
+        today_df = fetch_today_daily(pro)
+        if today_df is None:
+            logger.error("无法获取今日日线（可能未收盘）")
+            return []
+        stats = calc_incremental(today_df, name_map)
+
+    if not stats:
         return []
 
-    if daily_df is None or len(daily_df) == 0:
-        logger.error("无法获取日线数据")
-        return []
-
-    # 2. 计算统计
-    stats = calc_kline_stats(daily_df, lookback_days=lookback, name_map=name_map)
-
-    # 3. 存储
+    # 存储
     date_str = datetime.now().strftime("%Y-%m-%d")
     try:
         save_to_db(stats, date_str)
-    except Exception as e:
-        logger.warning(f"数据库存储失败: {e}")
-
+    except Exception:
+        pass
     save_to_json(stats, date_str)
 
     elapsed = round(time.time() - start_time, 1)
-    logger.info(f"全流程完成 ({elapsed}s): {len(stats)} 只股票")
-
+    logger.info(f"完成 ({elapsed}s): {len(stats)} 只")
     return stats
 
 
@@ -435,37 +362,22 @@ def run_kline_crawl(
 # ================================================================
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="全 A 股红 K 线 / 涨跌幅统计")
-    parser.add_argument(
-        "--source", type=str, default="tushare",
-        choices=["tushare", "akshare"],
-        help="数据源 (默认: tushare)",
-    )
-    parser.add_argument(
-        "--days", type=int, default=60,
-        help="获取多少天的日线数据 (默认: 60)",
-    )
-    parser.add_argument(
-        "--lookback", type=int, default=30,
-        help="统计回溯多少个交易日 (默认: 30)",
-    )
-
+    parser = argparse.ArgumentParser(description="全 A 股红 K 线统计")
+    parser.add_argument("--full", action="store_true", help="全量模式（获取N天数据重算，慢）")
+    parser.add_argument("--days", type=int, default=45, help="全量模式回溯天数 (默认: 45)")
+    parser.add_argument("--lookback", type=int, default=30, help="统计周期 (默认: 30)")
     args = parser.parse_args()
-    stats = run_kline_crawl(source=args.source, days=args.days, lookback=args.lookback)
+
+    stats = run_kline_crawl(full=args.full, days=args.days, lookback=args.lookback)
 
     if stats:
         print(f"\n✅ 统计完成: {len(stats)} 只股票")
-        print(f"\n{'股票名称':　<8s} {'代码':　<8s} {'连红天数':>6s}  {'红K天数':>6s}  {'30日涨幅':>8s}")
-        print("-" * 56)
+        print(f"\n{'股票名称':<10s} {'代码':<10s} {'连红天数':>6s}  {'红K天数':>6s}  {'30日涨幅':>8s}")
+        print("-" * 58)
         for s in stats[:20]:
             name = s.get('name', '') or s['code']
             chg = s['period_change_pct']
             chg_str = f"+{chg:.2f}%" if chg >= 0 else f"{chg:.2f}%"
-            red_icon = " 🔥" if s['consecutive_red_days'] >= 8 else ""
+            fire = " 🔥" if s['consecutive_red_days'] >= 8 else ""
             rocket = " 🚀" if chg > 40 else ""
-            print(
-                f"  {name:　<8s} {s['code']:　<8s} "
-                f"{s['consecutive_red_days']:>2d} 天{red_icon:　<4s} "
-                f"{s['red_days_in_period']:>2d} 天   "
-                f"{chg_str:>8s}{rocket}"
-            )
+            print(f"  {name:<10s} {s['code']:<10s} {s['consecutive_red_days']:>2d} 天{fire:<4s} {s['red_days_in_period']:>2d} 天   {chg_str:>8s}{rocket}")
