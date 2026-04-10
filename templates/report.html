@@ -647,6 +647,200 @@
             font-size: 12px;
             margin-bottom: 15px;
         }
+
+        /* ===== 操作建议区块 ===== */
+        .advice-section {
+            padding: 25px 30px;
+            border-bottom: 3px solid #ecf0f1;
+        }
+
+        .advice-card {
+            border: 2px solid #e0e0e0;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+
+        .advice-header {
+            display: flex;
+            align-items: stretch;
+        }
+
+        .advice-signal {
+            width: 160px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            color: #fff;
+            flex-shrink: 0;
+        }
+
+        .advice-signal-icon {
+            font-size: 36px;
+            margin-bottom: 8px;
+        }
+
+        .advice-signal-action {
+            font-size: 22px;
+            font-weight: 700;
+            letter-spacing: 2px;
+        }
+
+        .advice-signal-direction {
+            font-size: 12px;
+            margin-top: 4px;
+            opacity: 0.9;
+        }
+
+        .advice-info {
+            flex: 1;
+            padding: 20px 25px;
+        }
+
+        .advice-score-row {
+            display: flex;
+            align-items: baseline;
+            margin-bottom: 8px;
+        }
+
+        .advice-score-label {
+            font-size: 13px;
+            color: #666;
+            margin-right: 8px;
+        }
+
+        .advice-score-value {
+            font-size: 28px;
+            font-weight: 700;
+        }
+
+        .advice-level-badge {
+            display: inline-block;
+            padding: 2px 12px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #fff;
+            margin-left: 10px;
+            vertical-align: middle;
+        }
+
+        .advice-reasoning {
+            font-size: 13px;
+            color: #555;
+            line-height: 1.7;
+            margin-top: 10px;
+            padding: 10px 12px;
+            background: #f8f9fa;
+            border-radius: 6px;
+        }
+
+        /* 五因子进度条 */
+        .factors-grid {
+            padding: 15px 25px 20px;
+            border-top: 1px solid #eee;
+        }
+
+        .factors-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: #2c3e50;
+            margin-bottom: 12px;
+        }
+
+        .factor-row {
+            display: flex;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+
+        .factor-label {
+            width: 90px;
+            font-size: 12px;
+            color: #555;
+            flex-shrink: 0;
+        }
+
+        .factor-bar-bg {
+            flex: 1;
+            height: 18px;
+            background: #ecf0f1;
+            border-radius: 9px;
+            overflow: hidden;
+            margin: 0 10px;
+        }
+
+        .factor-bar-fill {
+            height: 100%;
+            border-radius: 9px;
+            transition: width 0.5s ease;
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            padding-right: 6px;
+        }
+
+        .factor-bar-text {
+            font-size: 10px;
+            color: #fff;
+            font-weight: 600;
+        }
+
+        .factor-value {
+            width: 45px;
+            font-size: 12px;
+            font-weight: 600;
+            text-align: right;
+            flex-shrink: 0;
+        }
+
+        .factor-weight {
+            width: 35px;
+            font-size: 10px;
+            color: #999;
+            text-align: right;
+            flex-shrink: 0;
+        }
+
+        /* 操作要点 */
+        .advice-tips {
+            padding: 15px 25px 20px;
+            border-top: 1px solid #eee;
+        }
+
+        .advice-tips-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: #2c3e50;
+            margin-bottom: 10px;
+        }
+
+        .advice-tip-item {
+            font-size: 12px;
+            color: #555;
+            padding: 4px 0;
+            padding-left: 18px;
+            position: relative;
+            line-height: 1.6;
+        }
+
+        .advice-tip-item::before {
+            content: "•";
+            position: absolute;
+            left: 4px;
+            color: #3498db;
+            font-weight: bold;
+        }
+
+        .advice-disclaimer {
+            padding: 10px 25px 15px;
+            border-top: 1px solid #eee;
+            font-size: 11px;
+            color: #999;
+            background: #fafafa;
+            border-radius: 0 0 10px 10px;
+        }
     </style>
 </head>
 <body>
@@ -671,6 +865,76 @@
         <div class="nav-link">
             <a href="https://xueqiu.com/" target="_blank">📊 数据来源: 雪球社区 (xueqiu.com)</a>
         </div>
+
+        <!-- ===== 操作建议区块 ===== -->
+        {% if advice %}
+        <div class="advice-section">
+            <div class="advice-card">
+                <!-- 信号 + 评分 -->
+                <div class="advice-header">
+                    <div class="advice-signal" style="background: {{ advice.signal_color }};">
+                        <div class="advice-signal-icon">{{ advice.signal_icon }}</div>
+                        <div class="advice-signal-action">{{ advice.action }}</div>
+                        <div class="advice-signal-direction">方向: {{ advice.direction }}</div>
+                    </div>
+                    <div class="advice-info">
+                        <div class="advice-score-row">
+                            <span class="advice-score-label">综合情绪得分</span>
+                            <span class="advice-score-value" style="color: {{ advice.signal_color }};">{{ (advice.composite_score * 100)|round|int }}分</span>
+                            <span class="advice-level-badge" style="background: {{ advice.signal_color }};">{{ advice.level }}</span>
+                        </div>
+                        <div style="font-size: 12px; color: #888; margin-bottom: 5px;">
+                            风险等级: {{ advice.risk }} · 信心度: {{ advice.confidence }} · 基于五因子模型
+                        </div>
+                        <div class="advice-reasoning">
+                            {{ advice.reasoning }}
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 五因子进度条 -->
+                <div class="factors-grid">
+                    <div class="factors-title">📊 五因子评分明细</div>
+                    {% set factor_names = {
+                        "text_sentiment": ("🗣️ 文本情绪", "#3498db"),
+                        "fund_flow": ("💰 资金面", "#9b59b6"),
+                        "market_breadth": ("📊 市场面", "#e67e22"),
+                        "technical": ("📈 技术面", "#1abc9c"),
+                        "emotion_strength": ("🔥 情绪强度", "#e74c3c")
+                    } %}
+                    {% set factor_weights = {"text_sentiment": "25%", "fund_flow": "20%", "market_breadth": "25%", "technical": "15%", "emotion_strength": "15%"} %}
+                    {% for key, (name, color) in factor_names.items() %}
+                    {% set score = advice.factor_scores.get(key, 0.5) %}
+                    <div class="factor-row">
+                        <div class="factor-label">{{ name }}</div>
+                        <div class="factor-bar-bg">
+                            <div class="factor-bar-fill" style="width: {{ (score * 100)|round }}%; background: {{ color }};">
+                                {% if score > 0.15 %}<span class="factor-bar-text">{{ (score * 100)|round|int }}%</span>{% endif %}
+                            </div>
+                        </div>
+                        <div class="factor-value" style="color: {{ color }};">{{ (score * 100)|round|int }}分</div>
+                        <div class="factor-weight">×{{ factor_weights[key] }}</div>
+                    </div>
+                    {% endfor %}
+                </div>
+
+                <!-- 动态操作要点 -->
+                {% if advice.dynamic_tips %}
+                <div class="advice-tips">
+                    <div class="advice-tips-title">📌 今日市场要点</div>
+                    {% for tip in advice.dynamic_tips %}
+                    <div class="advice-tip-item">{{ tip }}</div>
+                    {% endfor %}
+                </div>
+                {% endif %}
+
+                <!-- 免责声明 -->
+                <div class="advice-disclaimer">
+                    ⚠️ 免责声明：以上分析基于量化模型自动生成，仅供参考研究，不构成任何投资建议。投资有风险，决策需谨慎。
+                </div>
+            </div>
+        </div>
+        {% endif %}
 
         <!-- 核心数据概览 -->
         <div class="section">
