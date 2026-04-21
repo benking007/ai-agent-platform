@@ -201,8 +201,8 @@ function initTheme() {
 
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
-  const btn = $('btn-theme');
-  if (btn) btn.textContent = theme === 'dark' ? '☀️ 浅色' : '🌙 深色';
+  const btn = $('theme-toggle');
+  if (btn) btn.textContent = theme === 'dark' ? '☀️' : '🌙';
 }
 
 function toggleTheme() {
@@ -292,41 +292,22 @@ function renderBottomNav() {
 
 /* ===== 页面脚本懒加载 ===== */
 
-const _loadedScripts = {};
+// 页面脚本通过 HTML <script> 标签静态加载，无需动态加载
 
-function loadPageScript(page) {
-  if (_loadedScripts[page]) return _loadedScripts[page];
-  _loadedScripts[page] = new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = `/static/${page}.js`;
-    script.onload = resolve;
-    script.onerror = () => {
-      console.warn(`[fin-data] ${page}.js not found or failed to load`);
-      resolve();
-    };
-    document.head.append(script);
-  });
-  return _loadedScripts[page];
-}
-
-function loadAllPageScripts() {
-  NAV_ITEMS.forEach((item) => loadPageScript(item.key));
-}
+// 页面脚本已通过 <script> 标签预加载，无需额外操作
 
 /* ===== 初始化 ===== */
 
 function init() {
   initTheme();
 
-  const themeBtn = $('btn-theme');
+  const themeBtn = $('theme-toggle');
   if (themeBtn) themeBtn.addEventListener('click', toggleTheme);
 
   renderSidebar();
   renderBottomNav();
 
   window.addEventListener('hashchange', onHashChange);
-
-  loadAllPageScripts();
 
   const startPage = getHashPage();
   if (location.hash !== `#${startPage}`) {
