@@ -40,6 +40,9 @@ SOURCE_COMMANDS = {
         "d=datetime.date.today().isoformat();"
         "print(json.dumps(importer.import_all(d), ensure_ascii=False))",
     ],
+    "stock_tracker_leader_pick": [
+        "python3", "agents/stock-tracker/scripts/leader_paper_trade.py",
+    ],
     "industry_leaders_weekly": [
         "python3", "-c",
         "import json;"

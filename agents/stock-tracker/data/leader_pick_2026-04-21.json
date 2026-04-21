@@ -1,0 +1,80 @@
+{
+  "date": "2026-04-21",
+  "strategy": "leader-pick",
+  "version": "v1.0",
+  "dry_run": true,
+  "pick_stats": {
+    "total_leaders": 1011,
+    "priced": 293,
+    "in_low_position": 0,
+    "core_count": 0,
+    "watch_count": 10
+  },
+  "core_picked": [],
+  "watch_picked": [
+    {
+      "code": "002371",
+      "name": "北方华创",
+      "score": 30.0
+    },
+    {
+      "code": "601233",
+      "name": "桐昆股份",
+      "score": 30.0
+    },
+    {
+      "code": "600309",
+      "name": "万华化学",
+      "score": 30.0
+    },
+    {
+      "code": "002064",
+      "name": "华峰化学",
+      "score": 30.0
+    },
+    {
+      "code": "000830",
+      "name": "鲁西化工",
+      "score": 30.0
+    },
+    {
+      "code": "600141",
+      "name": "兴发集团",
+      "score": 30.0
+    },
+    {
+      "code": "600486",
+      "name": "扬农化工",
+      "score": 30.0
+    },
+    {
+      "code": "002001",
+      "name": "新和成",
+      "score": 30.0
+    },
+    {
+      "code": "002597",
+      "name": "金禾实业",
+      "score": 30.0
+    },
+    {
+      "code": "600426",
+      "name": "华鲁恒升",
+      "score": 30.0
+    }
+  ],
+  "bought": [],
+  "skipped": [],
+  "failed": [],
+  "closed_stop": [],
+  "closed_due": {
+    "ok": true,
+    "closed_count": 0,
+    "pending_count": 0,
+    "failed_count": 0
+  },
+  "refresh": {
+    "open_count": null,
+    "updated": null
+  }
+}
