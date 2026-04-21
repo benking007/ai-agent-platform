@@ -20,6 +20,7 @@ AVAILABLE_PACKS = [
     "ai_themes",
     "ai_devices",
     "robotics_automation",
+    "biotech_pharma",
 ]
 
 
