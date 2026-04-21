@@ -15,12 +15,12 @@ from typing import Any, Optional
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
-# 默认数据库路径（项目根/data/fin_data.db）
 def _project_root() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
 def get_db_path() -> str:
-    return os.path.join(_project_root(), "data", "fin_data.db")
+    from db_config import DB_SQLITE_PATH
+    return DB_SQLITE_PATH
 
 
 def _yyyymmdd_to_date_str(v: int | str) -> str:
@@ -397,16 +397,10 @@ CREATE INDEX IF NOT EXISTS idx_paper_position_signals_symbol_time
 """
 
 
-def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
-    """获取数据库连接，启用 Row、外键、WAL 模式和 10s 忙等待。"""
-    path = db_path or get_db_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    conn = sqlite3.connect(path, timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA busy_timeout = 10000")
-    return conn
+def get_connection(db_path: Optional[str] = None):
+    """获取数据库连接（MySQL 或 SQLite，由 db_config 决定）。"""
+    from db_connection import get_connection as _get_conn
+    return _get_conn(db_path=db_path)
 
 
 def init_db(db_path: Optional[str] = None) -> None:
@@ -418,7 +412,8 @@ def init_db(db_path: Optional[str] = None) -> None:
         os.makedirs(os.path.join(root, sub), exist_ok=True)
     conn = get_connection(db_path)
     try:
-        conn.executescript(SCHEMA_SQL)
+        from db_connection import execute_schema
+        execute_schema(conn, SCHEMA_SQL)
         conn.commit()
     finally:
         conn.close()

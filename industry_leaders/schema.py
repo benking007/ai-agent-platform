@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import sqlite3
 from typing import Optional
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 
 SCHEMA_SQL = """
@@ -82,14 +84,10 @@ def get_db_path() -> str:
     return _main_db_path()
 
 
-def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
-    path = db_path or get_db_path()
-    conn = sqlite3.connect(path, timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA busy_timeout = 10000")
-    return conn
+def get_connection(db_path: Optional[str] = None):
+    """获取数据库连接（MySQL 或 SQLite，由 db_config 决定）。"""
+    from db_connection import get_connection as _get_conn
+    return _get_conn(db_path=db_path)
 
 
 def _migrate_industry_leaders(conn: sqlite3.Connection) -> None:
@@ -156,10 +154,12 @@ def _migrate_industry_leaders(conn: sqlite3.Connection) -> None:
 
 def init_tables(db_path: Optional[str] = None) -> None:
     """创建 industry_leaders 相关表（幂等），并对旧库执行迁移。"""
+    from db_connection import execute_schema, is_mysql
     conn = get_connection(db_path)
     try:
-        conn.executescript(SCHEMA_SQL)
-        _migrate_industry_leaders(conn)
+        execute_schema(conn, SCHEMA_SQL)
+        if not is_mysql():
+            _migrate_industry_leaders(conn)
         conn.commit()
     finally:
         conn.close()

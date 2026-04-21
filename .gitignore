@@ -4,3 +4,4 @@ sentiment/output/
 sentiment/cache/
 data/fin_data.db
 logs/
+.env

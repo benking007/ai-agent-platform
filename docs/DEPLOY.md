@@ -1,0 +1,241 @@
+# fin-data 部署指南
+
+## 一、环境要求
+
+| 项目 | 要求 |
+|------|------|
+| OS | Linux（推荐 Ubuntu 22.04+） |
+| Python | 3.11+ |
+| 数据库 | 阿里云 RDS MySQL 8.0+（或本地 SQLite 用于开发） |
+| 内存 | ≥ 1GB |
+| 磁盘 | ≥ 2GB（含 .venv） |
+
+## 二、首次部署
+
+### 2.1 克隆代码
+
+```bash
+git clone https://github.com/benking007/fin-data.git
+cd fin-data
+```
+
+### 2.2 安装依赖
+
+```bash
+bash deploy.sh install
+# 等价于：python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+```
+
+### 2.3 配置数据库连接
+
+```bash
+cp .env.example .env
+vi .env
+```
+
+填写阿里云 RDS 连接信息：
+
+```ini
+DB_TYPE=mysql
+DB_HOST=rm-xxxx.mysql.rds.aliyuncs.com
+DB_PORT=3306
+DB_NAME=fin-data
+DB_USER=fin_data
+DB_PASSWORD=your_password_here
+DB_CHARSET=utf8mb4
+```
+
+> 如需在本地开发使用 SQLite，设置 `DB_TYPE=sqlite` 即可。
+
+### 2.4 初始化数据库
+
+```bash
+# 创建所有业务表（MySQL 或 SQLite）
+bash deploy.sh init-db
+```
+
+### 2.5 初始化行业龙头池
+
+```bash
+# 初始化表
+.venv/bin/python3 -m industry_leaders.cli init
+
+# 导入 12 个行业 seed pack（约 1536 条龙头）
+for pack in chip_semiconductor ai_themes ai_devices robotics_automation \
+            biotech_pharma hk_biomed hk_cross_theme \
+            solar_pv ev_lithium_battery new_energy_equipment auto_intelligence \
+            cyclical_materials; do
+  .venv/bin/python3 -m industry_leaders.cli seed-pack "$pack"
+done
+
+# 清理早期遗留数据
+.venv/bin/python3 -m industry_leaders.cli prune-legacy --apply
+```
+
+### 2.6 从 SQLite 迁移数据（升级部署）
+
+如果你之前使用 SQLite，需要将数据迁移到 MySQL：
+
+```bash
+# 1. 确保 .env 已配置 MySQL 连接
+# 2. dry-run 预览
+.venv/bin/python3 scripts/migrate_sqlite_to_mysql.py --dry-run
+
+# 3. 实际迁移
+.venv/bin/python3 scripts/migrate_sqlite_to_mysql.py --sqlite-path data/fin_data.db
+
+# 4. 仅迁移特定表
+.venv/bin/python3 scripts/migrate_sqlite_to_mysql.py --tables industry_categories,industry_leaders,industry_leader_history
+```
+
+### 2.7 启动服务
+
+```bash
+# 方式一：前台 PID 模式（开发/调试）
+bash deploy.sh start
+
+# 方式二：systemd 守护（生产推荐）
+sudo bash deploy.sh systemd-install
+sudo systemctl start fin-data
+```
+
+### 2.8 验证
+
+```bash
+# 健康检查
+curl http://localhost:8000/health
+
+# 预期返回：
+# {"status":"ok","started_at":"...","checks":{"api":true,"database":true,"startup":true}}
+
+# API 快速验证
+curl http://localhost:8000/api/v1/sources
+curl http://localhost:8000/api/v1/industry-leaders/leaders?limit=3
+```
+
+## 三、配置定时任务
+
+```bash
+# 行业龙头池每日归集（盘后 16:30）
+curl -X POST http://localhost:8000/api/v1/cron/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"source_id":"industry_leaders_daily","cron_expr":"30 16 * * 1-5","label":"龙头池-每日"}'
+
+# 行业龙头池周维护建议（周一 09:00）
+curl -X POST http://localhost:8000/api/v1/cron/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"source_id":"industry_leaders_weekly","cron_expr":"0 9 * * 1","label":"龙头池-周维护"}'
+
+# 龙头选股数据准备（盘后 15:25，早于 Agent 的 15:30）
+curl -X POST http://localhost:8000/api/v1/cron/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"source_id":"stock_tracker_leader_pick","cron_expr":"25 15 * * 1-5","label":"龙头选股(数据准备)"}'
+```
+
+## 四、日常运维
+
+### 4.1 服务管理
+
+```bash
+bash deploy.sh status     # 查看状态 + /health 检查
+bash deploy.sh restart    # 重启
+bash deploy.sh logs       # 查看日志（tail -f）
+bash deploy.sh health     # 详细健康检查
+```
+
+### 4.2 systemd 管理
+
+```bash
+sudo systemctl status fin-data
+sudo systemctl restart fin-data
+sudo journalctl -u fin-data -f
+```
+
+### 4.3 行业龙头池 CLI
+
+```bash
+cd fin-data && source .venv/bin/activate
+
+# 查看全部龙头
+python3 -m industry_leaders.cli leader-list --limit 200
+
+# 反查股票
+python3 -m industry_leaders.cli by-stock 603501
+
+# 手动触发每日归集
+python3 -m industry_leaders.cli import 2026-04-21
+
+# 查看池变化
+python3 -m industry_leaders.cli diff 2026-04-01 2026-04-21 --summary
+
+# 导出 CSV
+python3 -m industry_leaders.cli export --fmt csv > leaders.csv
+```
+
+## 五、数据库配置说明
+
+### 5.1 配置文件 `.env`
+
+| 变量 | 含义 | 默认值 |
+|------|------|--------|
+| `DB_TYPE` | 数据库类型 | `sqlite` |
+| `DB_HOST` | MySQL 主机 | `127.0.0.1` |
+| `DB_PORT` | MySQL 端口 | `3306` |
+| `DB_NAME` | 数据库名 | `fin-data` |
+| `DB_USER` | 用户名 | `root` |
+| `DB_PASSWORD` | 密码 | — |
+| `DB_CHARSET` | 字符集 | `utf8mb4` |
+| `DB_SQLITE_PATH` | SQLite 路径 | `data/fin_data.db` |
+
+### 5.2 双后端兼容
+
+项目通过 `db_connection.py` 抽象层同时支持 MySQL 和 SQLite：
+
+- **MySQL 模式**（`DB_TYPE=mysql`）：使用 PyMySQL 驱动连接阿里云 RDS
+- **SQLite 模式**（`DB_TYPE=sqlite`）：使用本地文件数据库（开发/测试）
+
+切换只需修改 `.env` 中 `DB_TYPE`，无需改代码。
+
+### 5.3 MySQL 建库
+
+在 RDS 控制台或 MySQL 客户端执行：
+
+```sql
+CREATE DATABASE IF NOT EXISTS `fin-data`
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+
+CREATE USER 'fin_data'@'%' IDENTIFIED BY 'your_password';
+GRANT ALL PRIVILEGES ON `fin-data`.* TO 'fin_data'@'%';
+FLUSH PRIVILEGES;
+```
+
+## 六、systemd 配置详解
+
+`bash deploy.sh systemd-install` 会创建 `/etc/systemd/system/fin-data.service`：
+
+| 参数 | 值 | 说明 |
+|------|-----|------|
+| `Restart` | `always` | 任何退出原因都重启（含 OOM） |
+| `RestartSec` | `5` | 重启间隔 5 秒 |
+| `WatchdogSec` | `120` | 2 分钟无响应自动重启 |
+| `StartLimitBurst` | `5` | 5 分钟内最多重启 5 次 |
+| `ExecStartPost` | curl /health | 启动后 3 秒检查健康 |
+
+## 七、故障排查
+
+| 症状 | 检查 | 解决 |
+|------|------|------|
+| `/health` 返回 503 | 查看 `startup_errors` 字段 | 修复对应组件（db/industry_leaders/scheduler） |
+| `database is locked` | SQLite 并发写冲突 | 迁移到 MySQL 或确认 WAL 模式已启用 |
+| 进程启动后退出 | `journalctl -u fin-data -n 50` | 检查 Python 依赖 / .env 配置 |
+| MySQL 连接超时 | RDS 白名单/安全组 | 添加服务器 IP 到 RDS 白名单 |
+| 龙头池为空 | `python3 -m industry_leaders.cli leader-list` | 执行 seed-pack 初始化 |
+
+## 八、安全建议
+
+1. `.env` 文件已加入 `.gitignore`，**不要提交到 Git**
+2. RDS 密码使用 16+ 位强密码
+3. RDS 白名单仅开放服务器 IP，不要 `0.0.0.0/0`
+4. systemd 服务建议用专用用户运行（而非 root）
+5. 定期备份 MySQL：`mysqldump -h <host> -u <user> -p fin-data > backup.sql`
