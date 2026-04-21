@@ -95,13 +95,33 @@ cmd_start() {
     info "启动 fin-data 服务 (${HOST}:${PORT})..."
     cd "$FIN_DATA_DIR"
 
-    # 读取 .env（DB 密码、管理密码等敏感配置），避免明文写在 systemd/命令行里
+    # 读取 .env（DB 密码、管理密码、雪球 Cookie 等敏感配置）
+    # 采用手动解析，避免 `source .env` 在 value 含 `;` / `$` / 空格时被 shell 误解释成命令
     if [ -f "${FIN_DATA_DIR}/.env" ]; then
         info "加载 .env"
-        set -a
-        # shellcheck disable=SC1091
-        source "${FIN_DATA_DIR}/.env"
-        set +a
+        while IFS= read -r _line || [ -n "$_line" ]; do
+            # 去首尾空白
+            _line="${_line#"${_line%%[![:space:]]*}"}"
+            _line="${_line%"${_line##*[![:space:]]}"}"
+            case "$_line" in
+                ''|\#*) continue ;;          # 空行或注释
+                *=*) ;;
+                *)       continue ;;           # 不是 KEY=VALUE 格式
+            esac
+            _key="${_line%%=*}"
+            _val="${_line#*=}"
+            # 合法 KEY 限制为 [A-Za-z_][A-Za-z0-9_]*
+            case "$_key" in
+                ""|*[!A-Za-z0-9_]*|[0-9]*) continue ;;
+            esac
+            # 去掉外层成对引号（单引号或双引号），不解释内部
+            case "$_val" in
+                \"*\") _val="${_val#\"}"; _val="${_val%\"}" ;;
+                \'*\') _val="${_val#\'}"; _val="${_val%\'}" ;;
+            esac
+            export "$_key=$_val"
+        done < "${FIN_DATA_DIR}/.env"
+        unset _line _key _val
     fi
 
     if [ -z "${FIN_DATA_ADMIN_PASSWORD:-}" ]; then
