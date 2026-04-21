@@ -100,18 +100,75 @@ python3 -m industry_leaders.cli export --fmt csv > leaders.csv
 2. `sources.py` 注册 `SOURCE_INDUSTRY_LEADERS`，自动接入统一数据源体系
 3. `strategies/` 通过 `strategy_adapter.enrich_with_leader_tag(...)` 给现有策略输出附加 `is_leader / leader_tier`，可作为加权信号
 
-## 🧠 自动归集策略（importer.py）
+## 🧠 出入池 SOP（importer.py）
 
-> 当前为骨架，已留 `TODO` 标注实现要点。
+### 入池（Entry）
 
-| 来源 | 评分增量 | 触发条件 |
-|---|---|---|
-| 优品题材 `yp_topic` | rank 1: +30, rank 2: +20, rank 3: +10 | 板块每日 stocks |
-| 机构买卖 `org_trade` | 每连续净买 1 日 +10 | 连续 ≥ 3 日净买 |
-| 红K线 `kline_stats` | 30日红K线 top +20，30日涨幅 top +10 | 行业内排名 |
-| 涨停池 `xuangubao_pool` | 连板天数 × 8 | limit_up / yesterday_limit_up |
+| 模式 | 触发 | 落地 |
+|------|------|------|
+| 手工入池 | seed pack 或 `POST /leaders` | `source=manual`，初始 score 由人工赋值，**不会被自动衰减/降级/退池** |
+| 自动加分 | 每日 `POST /import?source=all` | 已收录标的按 source 加 score |
+| 自动共振入池 | 池外标的在 `ADMIT_WINDOW_DAYS=5 天` 内被 `≥ ADMIT_MIN_SOURCES=2` 个不同 source 命中且累计 `≥ ADMIT_MIN_SCORE=30` | 自动写入 `industry_code=IND_EXT_AUTO`，`source=auto_consensus` |
 
-累计 ≥ 120 升 `tier=2`，≥ 200 升 `tier=1`；连续 N 日未触发则降级。
+各源单次加分：
+
+| source | 增量 |
+|--------|------|
+| `yp_topic` | rank 1/2/3 → +30 / +20 / +10 |
+| `org_trade` | rank 1–10 / 11–30 / 其他 → +15 / +10 / +5 |
+| `kline_stats` | red30 → +10；chgPct → +8 |
+| `xuangubao_pool` | 连板天数 × 8 |
+
+### tier 升降阈值
+
+```text
+score ≥ 200 → tier 1（绝对龙头, tag=absolute）
+score ≥ 120 → tier 2（次龙头,  tag=sub）
+其他        → tier 3（候选,    tag=candidate）
+```
+
+### 出池（Exit）
+
+| 触发 | 检测 | 实现 |
+|------|------|------|
+| ST / 退市 | 名称含 `ST` / `*ST` / `退` | `importer.check_st_delist(date)` 强制退池 |
+| 长期低分沉默 | score < `RETIRE_SOFT_BELOW=60` 且 `RETIRE_SILENT_DAYS=60 天` 内无 history 事件 | `importer.auto_demote_and_retire(date)` |
+| 自动降级 | tier 1 score<200 / tier 2 score<120 | 同上 |
+| 手工退池 | `DELETE /leaders/{id}` | 写 `end_date`，`tag=fallen_angel`，历史保留 |
+
+> **manual source 默认豁免衰减/降级/退池**——人工赋分代表长期判断，需要人工 PATCH/DELETE 才能下架。
+
+### 每日运营流水线
+
+```bash
+# 一键执行：decay → 多源加分 → ST 检测 → 自动降级/退池
+python3 -m industry_leaders.cli import 2026-04-21
+
+# 单步骤
+python3 -m industry_leaders.cli decay     2026-04-21
+python3 -m industry_leaders.cli st-check  2026-04-21
+python3 -m industry_leaders.cli demote    2026-04-21
+```
+
+### 周/月维护
+
+```bash
+# 周维护：输出"建议升级 / 建议退池"清单（dry-run）
+python3 -m industry_leaders.cli pool-review
+python3 -m industry_leaders.cli pool-review --apply
+
+# 区间复盘：对比两个日期之间池子变化（新增/退池/升级/降级/沉默）
+python3 -m industry_leaders.cli diff 2026-03-01 2026-04-01 --summary
+python3 -m industry_leaders.cli diff 2026-03-01 2026-04-01 --industry IND_PV --listing CN
+```
+
+### REST API
+
+| 路径 | 用途 |
+|------|------|
+| `POST /import?source=all&date=` | 触发完整流水线 |
+| `GET  /leaders/diff?from=&to=&industry=&listing=` | 区间池子 diff |
+| `GET  /leaders/{id}/history` | 单标的全部变更轨迹 |
 
 ## ⚠️ 免责声明
 

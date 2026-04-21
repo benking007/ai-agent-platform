@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from .schema import get_connection
 from .store import (
     LeaderSource,
     LeaderTag,
@@ -24,9 +25,12 @@ from .store import (
     add_industry,
     add_leader,
     update_leader,
+    remove_leader,
     list_leaders,
     list_industries_by_stock,
+    _log_history,
     _norm_code,
+    _now,
 )
 
 
@@ -39,6 +43,21 @@ SOURCE_WEIGHTS = {
     LeaderSource.XUANGUBAO: 40,
     LeaderSource.SENTIMENT: 30,
 }
+
+
+# ---------- 评分/降级/退池策略参数（建议作为常量便于回测调参） ----------
+DECAY_PER_DAY = 2.0          # 每个交易日 score 自然衰减
+DECAY_FLOOR = 0.0            # 最低不衰减到负
+DEMOTE_TIER1_BELOW = 200.0   # tier1 降为 tier2 阈值（与升级阈值对称）
+DEMOTE_TIER2_BELOW = 120.0   # tier2 降为 tier3 阈值
+RETIRE_SOFT_BELOW = 60.0     # 候选 score 跌破并连续 N 日未触发 → 软退池
+RETIRE_SILENT_DAYS = 60      # "未触发"窗口（按 history.created_at）
+
+# 多源共振自动入池门槛
+ADMIT_WINDOW_DAYS = 5        # 滚动窗口（自然日，不区分交易日）
+ADMIT_MIN_SOURCES = 2        # 至少 2 个不同 source 命中
+ADMIT_MIN_SCORE = 30.0       # 累计 score_delta 阈值
+ADMIT_DEFAULT_INDUSTRY = "IND_EXT_AUTO"  # 找不到所属行业时的兜底专题
 
 
 # ---------- 共用入口 ----------
@@ -96,10 +115,16 @@ def _bump_score_for_existing(
     reason: str,
     score_delta: float,
     db_path: Optional[str] = None,
+    enable_auto_admit: bool = True,
+    auto_admit_industry: str = ADMIT_DEFAULT_INDUSTRY,
+    auto_admit_industry_name: str = "自动共振池",
+    date_str: Optional[str] = None,
 ) -> list[dict]:
     """
     "评分校准器"模式：仅对该股票已被收录的 IND_* 行业逐一加分，不创建新行业。
-    返回 [(industry_code, updated_leader)]。
+    若不在任何 IND_* 池中，且 enable_auto_admit=True，则尝试触发"多源共振入池"
+    （写一条 pending 到 history，N 日内多源累计达标后自动入 ADMIT_DEFAULT_INDUSTRY）。
+    返回 [{"industry_code": ..., "leader": ..., "auto_admit": bool}]。
     """
     rows = list_industries_by_stock(
         stock_code, active_only=True, listing=LISTING_CN, db_path=db_path,
@@ -115,8 +140,293 @@ def _bump_score_for_existing(
             db_path=db_path,
         )
         if upd:
-            out.append({"industry_code": ind, "leader": upd})
+            out.append({"industry_code": ind, "leader": upd, "auto_admit": False})
+
+    if not rows and enable_auto_admit:
+        admitted = _try_auto_admit(
+            stock_code=stock_code, stock_name=stock_name,
+            industry_code=auto_admit_industry,
+            industry_name=auto_admit_industry_name,
+            new_source=source, new_delta=score_delta,
+            date_str=date_str or "",
+            db_path=db_path,
+        )
+        if admitted:
+            out.append({"industry_code": auto_admit_industry, "leader": admitted, "auto_admit": True})
     return out
+
+
+# ---------- 评分衰减 / 自动降级 / 软退池 / ST 检测 ----------
+
+def daily_decay(
+    date_str: str,
+    decay: float = DECAY_PER_DAY,
+    skip_sources: tuple[str, ...] = (LeaderSource.MANUAL,),
+    db_path: Optional[str] = None,
+) -> dict:
+    """
+    每个交易日给所有在池龙头 score 衰减 `decay` 分。
+    手工入池（source=manual）默认不衰减，因人工赋值代表长期判断。
+    幂等保护：通过在 history 写一条 'decayed' 记录避免同日重复扣分。
+    """
+    conn = get_connection(db_path)
+    try:
+        already = conn.execute(
+            "SELECT 1 FROM industry_leader_history "
+            "WHERE change_type='decayed' AND substr(created_at,1,10)=? LIMIT 1",
+            (date_str,),
+        ).fetchone()
+        if already:
+            return {"date": date_str, "skipped": True, "reason": "already decayed today"}
+
+        sql = "SELECT * FROM industry_leaders WHERE end_date IS NULL"
+        if skip_sources:
+            placeholders = ",".join("?" * len(skip_sources))
+            sql += f" AND source NOT IN ({placeholders})"
+            params: list = list(skip_sources)
+        else:
+            params = []
+        rows = conn.execute(sql, params).fetchall()
+
+        n = 0
+        now = _now()
+        for r in rows:
+            old = float(r["score"] or 0)
+            new = max(DECAY_FLOOR, old - float(decay))
+            if new == old:
+                continue
+            conn.execute(
+                "UPDATE industry_leaders SET score=?, updated_at=? WHERE id=?",
+                (new, now, r["id"]),
+            )
+            _log_history(
+                conn, r["id"], r["industry_code"], r["stock_code"],
+                "decayed",
+                from_value={"score": old},
+                to_value={"score": new, "decay": decay},
+                note=f"daily_decay {date_str}",
+            )
+            n += 1
+        conn.commit()
+        return {"date": date_str, "decayed": n, "total_in_pool": len(rows), "decay_per_day": decay}
+    finally:
+        conn.close()
+
+
+def auto_demote_and_retire(
+    date_str: str,
+    demote_tier1_below: float = DEMOTE_TIER1_BELOW,
+    demote_tier2_below: float = DEMOTE_TIER2_BELOW,
+    retire_below: float = RETIRE_SOFT_BELOW,
+    silent_days: int = RETIRE_SILENT_DAYS,
+    skip_sources: tuple[str, ...] = (LeaderSource.MANUAL,),
+    db_path: Optional[str] = None,
+) -> dict:
+    """
+    根据 score 阈值自动降级；对长期未被任一信号刷新的低分龙头执行软退池。
+    手工入池默认豁免（不会被自动降级/退池），需要人工 PATCH/DELETE。
+    """
+    demoted = retired = 0
+    demoted_items: list[dict] = []
+    retired_items: list[dict] = []
+    conn = get_connection(db_path)
+    try:
+        if skip_sources:
+            placeholders = ",".join("?" * len(skip_sources))
+            sql = f"SELECT * FROM industry_leaders WHERE end_date IS NULL AND source NOT IN ({placeholders})"
+            params: list = list(skip_sources)
+        else:
+            sql = "SELECT * FROM industry_leaders WHERE end_date IS NULL"
+            params = []
+        rows = conn.execute(sql, params).fetchall()
+
+        for r in rows:
+            score = float(r["score"] or 0)
+            tier = int(r["tier"])
+            new_tier = tier
+            if tier == 1 and score < demote_tier1_below:
+                new_tier = 2
+            elif tier == 2 and score < demote_tier2_below:
+                new_tier = 3
+            if new_tier != tier:
+                update_leader(
+                    r["id"], tier=new_tier, tag=LeaderTag.SUB if new_tier == 2 else LeaderTag.CANDIDATE,
+                    db_path=db_path,
+                )
+                demoted += 1
+                demoted_items.append({
+                    "id": r["id"], "stock_code": r["stock_code"],
+                    "stock_name": r["stock_name"], "from_tier": tier,
+                    "to_tier": new_tier, "score": score,
+                })
+
+        # 软退池：score 低于阈值且 silent_days 内无任何 history 触发
+        cutoff = conn.execute(
+            "SELECT date('now', ?)", (f"-{int(silent_days)} days",)
+        ).fetchone()[0]
+        rows = conn.execute(sql, params).fetchall()
+        for r in rows:
+            if float(r["score"] or 0) >= retire_below:
+                continue
+            last_evt = conn.execute(
+                """SELECT MAX(created_at) FROM industry_leader_history
+                   WHERE leader_id=? AND change_type IN ('added','promoted','score_updated','decayed')""",
+                (r["id"],),
+            ).fetchone()[0]
+            # 仅 added 或者最近事件早于 cutoff 才退；decayed 也算事件，避免新入池立即退
+            if last_evt and last_evt[:10] >= cutoff:
+                continue
+            remove_leader(r["id"], end_date=date_str, note=f"auto_retire score<{retire_below} silent>{silent_days}d", db_path=db_path)
+            retired += 1
+            retired_items.append({
+                "id": r["id"], "stock_code": r["stock_code"],
+                "stock_name": r["stock_name"], "score": float(r["score"] or 0),
+            })
+        return {
+            "date": date_str,
+            "demoted": demoted, "retired": retired,
+            "demoted_items": demoted_items[:50],
+            "retired_items": retired_items[:50],
+        }
+    finally:
+        conn.close()
+
+
+def check_st_delist(
+    date_str: str,
+    db_path: Optional[str] = None,
+    only_listing: tuple[str, ...] = (LISTING_CN,),
+) -> dict:
+    """
+    扫描在池标的，结合主库 daily_kline.name 与 kline_stats.name 检查 ST/退市倾向。
+    硬触发条件：
+    - 名称包含 'ST' 或 '*ST' 或 '退' → 强制退池
+    返回受影响标的列表。
+    """
+    affected: list[dict] = []
+    conn = get_connection(db_path)
+    try:
+        # 拿在池且属于指定 listing 的股票代码
+        placeholders = ",".join("?" * len(only_listing))
+        rows = conn.execute(
+            f"SELECT id, industry_code, stock_code, listing, stock_name "
+            f"FROM industry_leaders WHERE end_date IS NULL AND listing IN ({placeholders})",
+            list(only_listing),
+        ).fetchall()
+        if not rows:
+            return {"date": date_str, "scanned": 0, "retired": 0, "items": []}
+
+        # 取最近一日股票名（来自 daily_kline / kline_stats，谁有取谁）
+        codes = sorted({r["stock_code"] for r in rows})
+        name_map: dict[str, str] = {}
+        for tbl in ("daily_kline", "kline_stats"):
+            try:
+                cur = conn.execute(
+                    f"SELECT code, name FROM {tbl} WHERE code IN ({','.join('?'*len(codes))}) "
+                    f"AND name IS NOT NULL AND name != '' "
+                    f"ORDER BY ROWID DESC",
+                    codes,
+                )
+                for cr in cur.fetchall():
+                    if cr["code"] not in name_map and cr["name"]:
+                        name_map[cr["code"]] = cr["name"]
+            except Exception:
+                continue
+
+        retired = 0
+        for r in rows:
+            latest_name = name_map.get(r["stock_code"]) or r["stock_name"] or ""
+            up = latest_name.upper().replace(" ", "")
+            if "ST" in up or "*ST" in up or "退" in latest_name:
+                remove_leader(
+                    r["id"], end_date=date_str,
+                    note=f"st_or_delist_detected name={latest_name}",
+                    db_path=db_path,
+                )
+                affected.append({
+                    "id": r["id"], "industry_code": r["industry_code"],
+                    "stock_code": r["stock_code"], "old_name": r["stock_name"],
+                    "latest_name": latest_name,
+                })
+                retired += 1
+        return {"date": date_str, "scanned": len(rows), "retired": retired, "items": affected}
+    finally:
+        conn.close()
+
+
+# ---------- 多源共振自动入池 ----------
+
+def _try_auto_admit(
+    stock_code: str,
+    stock_name: str,
+    industry_code: str,
+    industry_name: str,
+    new_source: str,
+    new_delta: float,
+    date_str: str,
+    db_path: Optional[str] = None,
+) -> Optional[dict]:
+    """
+    若该 (stock, industry) 当前不在池，统计 ADMIT_WINDOW_DAYS 内 history 中
+    'auto_admit_pending_*' 标记累计：≥ADMIT_MIN_SOURCES 个不同 source 且累计 ≥ADMIT_MIN_SCORE → 入池。
+    否则只在 history 写一条 pending 记录积累信号。
+    返回新入池 leader（若达成）或 None。
+    """
+    conn = get_connection(db_path)
+    try:
+        # 已在池：跳过（应走 _upsert_candidate）
+        in_pool = conn.execute(
+            "SELECT 1 FROM industry_leaders WHERE industry_code=? AND stock_code=? "
+            "AND end_date IS NULL LIMIT 1",
+            (industry_code, stock_code),
+        ).fetchone()
+        if in_pool:
+            return None
+
+        # 写一条 pending
+        _log_history(
+            conn, leader_id=-1, industry_code=industry_code, stock_code=stock_code,
+            change_type=f"auto_admit_pending_{new_source}",
+            to_value={"delta": new_delta, "source": new_source, "stock_name": stock_name,
+                      "industry_name": industry_name, "date": date_str},
+            note=f"pending source={new_source} +{new_delta}",
+        )
+        # 滚动窗口聚合
+        cutoff = conn.execute(
+            "SELECT date('now', ?)", (f"-{int(ADMIT_WINDOW_DAYS)} days",)
+        ).fetchone()[0]
+        cur = conn.execute(
+            """SELECT change_type, to_value FROM industry_leader_history
+               WHERE industry_code=? AND stock_code=?
+                 AND change_type LIKE 'auto_admit_pending_%'
+                 AND substr(created_at,1,10) >= ?""",
+            (industry_code, stock_code, cutoff),
+        )
+        sources_seen: set[str] = set()
+        total_delta = 0.0
+        for row in cur.fetchall():
+            ct = row["change_type"]
+            src = ct.replace("auto_admit_pending_", "")
+            sources_seen.add(src)
+            try:
+                import json as _json
+                tv = _json.loads(row["to_value"] or "{}")
+                total_delta += float(tv.get("delta") or 0)
+            except Exception:
+                pass
+        conn.commit()
+
+        if len(sources_seen) >= ADMIT_MIN_SOURCES and total_delta >= ADMIT_MIN_SCORE:
+            return _upsert_candidate(
+                industry_code=industry_code, industry_name=industry_name,
+                stock_code=stock_code, stock_name=stock_name,
+                source="auto_consensus",
+                reason=f"多源共振入池 sources={sorted(sources_seen)} score={round(total_delta,1)}",
+                score_delta=total_delta, db_path=db_path,
+            )
+        return None
+    finally:
+        conn.close()
 
 
 # ---------- 优品题材：题材即行业 ----------
@@ -193,7 +503,7 @@ def import_from_org_trade(
             stock_code=code, stock_name=name,
             source=LeaderSource.ORG_TRADE,
             reason=f"org_trade[{date_str}] rank={rank} netBuy={r.get('net_buy_amt')}",
-            score_delta=delta, db_path=db_path,
+            score_delta=delta, db_path=db_path, date_str=date_str,
         )
         n_upsert += len(ups)
     return {
@@ -222,23 +532,23 @@ def import_from_kline_stats(
     ) or []
     n_upsert = 0
     for r in rows_red:
-        code = r.get("stock_code") or r.get("symbol") or r.get("secucode") or ""
+        code = r.get("stock_code") or r.get("code") or r.get("symbol") or r.get("secucode") or ""
         name = r.get("stock_name") or r.get("name") or ""
         ups = _bump_score_for_existing(
             stock_code=code, stock_name=name,
             source=LeaderSource.KLINE_STATS,
             reason=f"kline[{date_str}] red30={r.get('red_days_in_period')}",
-            score_delta=10.0, db_path=db_path,
+            score_delta=10.0, db_path=db_path, date_str=date_str,
         )
         n_upsert += len(ups)
     for r in rows_pct:
-        code = r.get("stock_code") or r.get("symbol") or r.get("secucode") or ""
+        code = r.get("stock_code") or r.get("code") or r.get("symbol") or r.get("secucode") or ""
         name = r.get("stock_name") or r.get("name") or ""
         ups = _bump_score_for_existing(
             stock_code=code, stock_name=name,
             source=LeaderSource.KLINE_STATS,
             reason=f"kline[{date_str}] chgPct={r.get('period_change_pct')}",
-            score_delta=8.0, db_path=db_path,
+            score_delta=8.0, db_path=db_path, date_str=date_str,
         )
         n_upsert += len(ups)
     return {
@@ -276,7 +586,7 @@ def import_from_xuangubao(
                 stock_code=code, stock_name=name,
                 source=LeaderSource.XUANGUBAO,
                 reason=f"xuangubao[{date_str}] {pn} 连板{days}",
-                score_delta=delta, db_path=db_path,
+                score_delta=delta, db_path=db_path, date_str=date_str,
             )
             n_upsert += len(ups)
     return {
@@ -287,11 +597,26 @@ def import_from_xuangubao(
 
 # ---------- 一键全跑 ----------
 
-def import_all(date_str: str, db_path: Optional[str] = None) -> dict:
-    results = {
-        "yp_topic":   import_from_yp_topic(date_str, db_path=db_path),
-        "org_trade":  import_from_org_trade(date_str, db_path=db_path),
-        "kline":      import_from_kline_stats(date_str, db_path=db_path),
-        "xuangubao":  import_from_xuangubao(date_str, db_path=db_path),
-    }
+def import_all(
+    date_str: str,
+    db_path: Optional[str] = None,
+    enable_decay: bool = True,
+    enable_demote: bool = True,
+    enable_st_check: bool = True,
+) -> dict:
+    """
+    一键执行：衰减 → 多源加分 → ST/退市清理 → 自动降级/软退池。
+    顺序是关键：先 decay 再加分；最后才做降级/退池，让今日加分先生效。
+    """
+    results: dict = {}
+    if enable_decay:
+        results["decay"] = daily_decay(date_str, db_path=db_path)
+    results["yp_topic"]  = import_from_yp_topic(date_str, db_path=db_path)
+    results["org_trade"] = import_from_org_trade(date_str, db_path=db_path)
+    results["kline"]     = import_from_kline_stats(date_str, db_path=db_path)
+    results["xuangubao"] = import_from_xuangubao(date_str, db_path=db_path)
+    if enable_st_check:
+        results["st_check"] = check_st_delist(date_str, db_path=db_path)
+    if enable_demote:
+        results["demote"]  = auto_demote_and_retire(date_str, db_path=db_path)
     return {"date": date_str, "results": results}

@@ -195,6 +195,20 @@ def api_leader_history(leader_id: int, limit: int = Query(100, ge=1, le=500)):
     return {"items": store.get_leader_history(leader_id=leader_id, limit=limit)}
 
 
+@router.get("/leaders/diff")
+def api_leaders_diff(
+    from_date: str = Query(..., alias="from", description="起始日期（不含）YYYY-MM-DD"),
+    to_date: str = Query(..., alias="to", description="结束日期（含）YYYY-MM-DD"),
+    industry: Optional[str] = Query(None, description="按行业过滤"),
+    listing: Optional[str] = Query(None, description="CN 或 HK"),
+):
+    """对比两个日期之间池子的变化：新增 / 退池 / 升级 / 降级 / 沉默。"""
+    return store.diff_pool(
+        from_date=from_date, to_date=to_date,
+        industry_code=industry, listing=listing,
+    )
+
+
 # ---------- 自动归集 / 导出 ----------
 
 @router.post("/import")

@@ -34,6 +34,7 @@ from .store import (
     list_leaders,
     list_active_leaders_by_industry,
     list_industries_by_stock,
+    diff_pool,
 )
 
 __all__ = [
@@ -53,4 +54,5 @@ __all__ = [
     "list_leaders",
     "list_active_leaders_by_industry",
     "list_industries_by_stock",
+    "diff_pool",
 ]

@@ -523,3 +523,109 @@ def get_leader_history(
         return [dict(r) for r in rows]
     finally:
         conn.close()
+
+
+def diff_pool(
+    from_date: str,
+    to_date: str,
+    industry_code: Optional[str] = None,
+    listing: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> dict:
+    """
+    对比两个日期之间的池子变化（基于 industry_leader_history）。
+    输出：
+      - added:    在 (from, to] 期间新入池
+      - removed:  在 (from, to] 期间退池（end_date in 区间）
+      - promoted: 在区间内升 tier
+      - demoted:  在区间内降 tier
+      - silent:   from 之前已在池且 to 仍在池，但区间内无任何 history 事件
+    所有结果按 industry_code 聚合便于阅读。
+    """
+    conn = get_connection(db_path)
+    try:
+        # 1) added：history 中区间内 change_type='added'
+        params: list = [from_date, to_date]
+        sql = ("SELECT h.id AS h_id, h.leader_id, h.industry_code AS industry_code, "
+               "h.stock_code AS stock_code, h.change_type, h.created_at, h.to_value, "
+               "l.listing AS listing, l.stock_name AS stock_name "
+               "FROM industry_leader_history h "
+               "LEFT JOIN industry_leaders l ON l.id=h.leader_id "
+               "WHERE h.change_type='added' AND substr(h.created_at,1,10) > ? "
+               "AND substr(h.created_at,1,10) <= ?")
+        if industry_code:
+            sql += " AND h.industry_code=?"
+            params.append(industry_code)
+        added = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        if listing:
+            added = [r for r in added if (r.get("listing") or "CN") == listing]
+
+        # 2) removed：industry_leaders 中 end_date 在区间
+        params = [from_date, to_date]
+        sql = ("SELECT id, industry_code, stock_code, stock_name, listing, tier, score, end_date "
+               "FROM industry_leaders WHERE end_date > ? AND end_date <= ?")
+        if industry_code:
+            sql += " AND industry_code=?"
+            params.append(industry_code)
+        if listing:
+            sql += " AND listing=?"
+            params.append(listing)
+        removed = [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+        # 3) promoted / demoted
+        params = [from_date, to_date]
+        sql = ("SELECT h.id AS h_id, h.leader_id, h.industry_code AS industry_code, "
+               "h.stock_code AS stock_code, h.change_type, h.created_at, "
+               "h.from_value, h.to_value, l.listing AS listing, "
+               "l.stock_name AS stock_name "
+               "FROM industry_leader_history h "
+               "LEFT JOIN industry_leaders l ON l.id=h.leader_id "
+               "WHERE h.change_type IN ('promoted','demoted') "
+               "AND substr(h.created_at,1,10) > ? AND substr(h.created_at,1,10) <= ?")
+        if industry_code:
+            sql += " AND h.industry_code=?"
+            params.append(industry_code)
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        if listing:
+            rows = [r for r in rows if (r.get("listing") or "CN") == listing]
+        promoted = [r for r in rows if r["change_type"] == "promoted"]
+        demoted  = [r for r in rows if r["change_type"] == "demoted"]
+
+        # 4) silent: from 之前已在池且 to 仍在池，且区间内无 history
+        params = [from_date, to_date]
+        sql = ("SELECT id, industry_code, stock_code, stock_name, listing, tier, score "
+               "FROM industry_leaders WHERE start_date <= ? "
+               "AND (end_date IS NULL OR end_date > ?)")
+        if industry_code:
+            sql += " AND industry_code=?"
+            params.append(industry_code)
+        if listing:
+            sql += " AND listing=?"
+            params.append(listing)
+        survivors = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        silent: list[dict] = []
+        for s in survivors:
+            n = conn.execute(
+                "SELECT COUNT(*) FROM industry_leader_history "
+                "WHERE leader_id=? AND substr(created_at,1,10) > ? AND substr(created_at,1,10) <= ?",
+                (s["id"], from_date, to_date),
+            ).fetchone()[0]
+            if n == 0:
+                silent.append(s)
+
+        return {
+            "from": from_date, "to": to_date,
+            "industry_code": industry_code, "listing": listing,
+            "added":    added,
+            "removed":  removed,
+            "promoted": promoted,
+            "demoted":  demoted,
+            "silent":   silent,
+            "summary": {
+                "added": len(added), "removed": len(removed),
+                "promoted": len(promoted), "demoted": len(demoted),
+                "silent": len(silent),
+            },
+        }
+    finally:
+        conn.close()
