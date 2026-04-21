@@ -67,6 +67,15 @@ function formatPercent(n) {
   return { text, className };
 }
 
+// 值本身就是百分比数值（如 17.34 表示 17.34%）时使用
+function formatPctValue(n) {
+  if (n == null || isNaN(n)) return { text: '--', className: '' };
+  const v = Number(n);
+  const text = (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
+  const className = v > 0 ? 'text-up' : v < 0 ? 'text-down' : 'text-flat';
+  return { text, className };
+}
+
 function formatDate(dateStr) {
   if (!dateStr) return '--';
   const d = new Date(dateStr);
@@ -165,7 +174,7 @@ function renderTable(container, columns, data, options = {}) {
 /* ===== 导出全局工具 ===== */
 
 window.FD = {
-  $, el, api, formatNumber, formatPercent, formatDate, formatTime,
+  $, el, api, formatNumber, formatPercent, formatPctValue, formatDate, formatTime,
   showLoading, showEmpty, showError, renderTable,
 };
 

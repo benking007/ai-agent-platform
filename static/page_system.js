@@ -4,7 +4,7 @@
 (function () {
   var FD = window.FD;
   var $ = FD.$, el = FD.el, api = FD.api;
-  var formatTime = FD.formatTime, formatPercent = FD.formatPercent;
+  var formatTime = FD.formatTime, formatPercent = FD.formatPercent, formatPctValue = FD.formatPctValue;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
   var renderTable = FD.renderTable;
 
@@ -189,7 +189,8 @@
         {
           key: 'period_change_pct', label: '30日涨幅%', align: 'right', width: '90px',
           render: function (v) {
-            var p = formatPercent(v);
+            // period_change_pct 已经是百分比（如 17.34 表示 17.34%），不要再乘 100
+            var p = formatPctValue(v);
             return el('span', { className: p.className }, p.text);
           },
         },

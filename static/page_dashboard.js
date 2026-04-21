@@ -2,7 +2,7 @@
  * fin-data Dashboard 总览页
  */
 (function () {
-  const { $, el, api, formatNumber, formatPercent, showLoading, showEmpty, showError, renderTable } = window.FD;
+  const { $, el, api, formatNumber, formatPercent, formatPctValue, showLoading, showEmpty, showError, renderTable } = window.FD;
 
   function initDashboard() {
     loadIndices();
@@ -31,7 +31,8 @@
         const change = Number(item.change) || 0;
         const colorClass = change > 0 ? 'rise' : change < 0 ? 'fall' : '';
         const sign = change >= 0 ? '+' : '';
-        const pct = formatPercent(item.changePercent || item.change_percent);
+        // 腾讯行情的 change_percent 已经是百分比数值（例：2.5 表示 2.5%）
+        const pct = formatPctValue(item.changePercent || item.change_percent);
         const changeText = sign + Number(change).toFixed(2) + ' (' + pct.text + ')';
 
         container.append(
@@ -148,7 +149,8 @@
         {
           key: 'period_change_pct', label: '涨幅', align: 'right', width: '80px',
           render: function (v) {
-            var p = formatPercent(v);
+            // period_change_pct 已经是百分比（如 17.34 表示 17.34%），不要再乘 100
+            var p = formatPctValue(v);
             return el('span', { className: p.className }, p.text);
           },
         },
