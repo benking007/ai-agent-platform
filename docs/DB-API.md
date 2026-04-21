@@ -591,3 +591,135 @@
 - `timestamp`：本服务生成响应时间（北京时间）。
 - `items`：产品列表，每项含 `product_key`、`name`、`type`、`unit`、`current_price`、`open_price`、`high_price`、`low_price`、`bid_price`、`ask_price`、`last_close`、`settlement`、`update_time`、`date`、`change`、`change_percent`（有开盘价时才有涨跌）。
 - `data`：以产品键为 key 的字典，内容与 `items` 中对应项一致，便于按键查找。
+
+---
+
+## 八、行业龙头池 API（/api/v1/industry-leaders）🆕
+
+### Python API（industry_leaders/store.py）
+
+| 函数 | 签名 | 说明 |
+|------|------|------|
+| `add_industry` | `(code, name, parent_code, level, source, description, db_path)` | 新增/upsert 行业 |
+| `list_industries` | `(level, parent_code, db_path) → list[dict]` | 行业列表 |
+| `get_industry` | `(code, db_path) → dict\|None` | 单条行业 |
+| `add_leader` | `(industry_code, stock_code, stock_name, tier, tag, source, reason, score, start_date, listing, extra, db_path)` | 入池（幂等，UNIQUE 命中则忽略） |
+| `update_leader` | `(leader_id, tier, tag, reason, score, extra, db_path) → dict\|None` | 升降级 / 改备注 / 刷分 |
+| `remove_leader` | `(leader_id, end_date, note, db_path) → bool` | 退池（写 end_date，标 fallen_angel） |
+| `list_leaders` | `(industry_code, tier, tag, active, listing, limit, offset, db_path) → list[dict]` | 多条件筛选 |
+| `list_active_leaders_by_industry` | `(industry_code, db_path)` | 某行业在池龙头（供策略层） |
+| `list_industries_by_stock` | `(stock_code, active_only, listing, db_path) → list[dict]` | 反查股票所属行业 |
+| `get_leader_history` | `(leader_id, stock_code, listing, limit, db_path) → list[dict]` | 变更轨迹 |
+| `diff_pool` | `(from_date, to_date, industry_code, listing, db_path) → dict` | 区间池变化（added/removed/promoted/demoted/silent） |
+| `normalize_stock` | `(stock_code, listing) → (code, listing)` | 股票代码规范化（CN=6 位，HK=5 位前导零） |
+
+### Python API（industry_leaders/importer.py）
+
+| 函数 | 说明 |
+|------|------|
+| `daily_decay(date, decay, skip_sources)` | 每日 score 衰减（manual 豁免，幂等） |
+| `auto_demote_and_retire(date, ...)` | 自动降级 + 低分沉默退池 |
+| `check_st_delist(date)` | ST/退市检测 → 强制退池 |
+| `import_from_yp_topic(date, top_per_topic)` | 优品题材归集 |
+| `import_from_org_trade(date, top_n)` | 机构净买归集 |
+| `import_from_kline_stats(date, top_n)` | 红K线归集 |
+| `import_from_xuangubao(date, pool_names)` | 涨停池归集 |
+| `import_all(date, enable_decay, enable_demote, enable_st_check)` | 一键全流水线 |
+| `suggest_promote_auto_pool(min_score, min_history_events)` | IND_EXT_AUTO 升格建议 |
+
+### HTTP API
+
+#### 行业 CRUD
+
+```
+GET  /api/v1/industry-leaders/categories?level=&parent_code=
+POST /api/v1/industry-leaders/categories
+     Body: {"code":"IND_XX","name":"XX","parent_code":"IND_Y","level":2}
+GET  /api/v1/industry-leaders/categories/{code}?recursive=0|1&listing=CN|HK
+```
+
+#### 龙头 CRUD
+
+```
+GET    /api/v1/industry-leaders/leaders?industry=&tier=&tag=&listing=&active=&limit=&offset=
+POST   /api/v1/industry-leaders/leaders
+       Body: {"industry_code":"IND_SEMI","stock_code":"002371","stock_name":"北方华创","listing":"CN","tier":1,...}
+PATCH  /api/v1/industry-leaders/leaders/{id}
+       Body: {"tier":2,"tag":"sub","score":150}
+DELETE /api/v1/industry-leaders/leaders/{id}?end_date=YYYY-MM-DD&note=xxx
+GET    /api/v1/industry-leaders/leaders/{id}/history?limit=100
+```
+
+#### 反查
+
+```
+GET /api/v1/industry-leaders/by-stock/{stock_code}?listing=CN|HK&active=0|1
+```
+
+#### 区间 diff
+
+```
+GET /api/v1/industry-leaders/leaders/diff?from=2026-03-01&to=2026-04-01&industry=&listing=
+```
+
+响应：
+
+```json
+{
+  "from": "2026-03-01", "to": "2026-04-01",
+  "summary": {"added": 12, "removed": 3, "promoted": 1, "demoted": 2, "silent": 45},
+  "added": [...], "removed": [...], "promoted": [...], "demoted": [...], "silent": [...]
+}
+```
+
+#### 自动归集
+
+```
+POST /api/v1/industry-leaders/import?source=all&date=2026-04-21
+```
+
+响应示例：
+
+```json
+{
+  "date": "2026-04-21",
+  "results": {
+    "decay": {"decayed": 1200, "total_in_pool": 1532},
+    "yp_topic": {"topics": 45, "upserts": 12},
+    "org_trade": {"scanned": 100, "upserts": 8},
+    "kline": {"scanned_red": 100, "scanned_pct": 100, "upserts": 15},
+    "xuangubao": {"scanned": 30, "upserts": 5},
+    "st_check": {"scanned": 1532, "retired": 2},
+    "demote": {"demoted": 3, "retired": 1}
+  }
+}
+```
+
+#### 导出
+
+```
+GET /api/v1/industry-leaders/export?fmt=csv&active=1
+```
+
+#### 回测
+
+```
+GET /api/v1/industry-leaders/backtest/consensus?start=2026-03-01&end=2026-04-01&industry=IND_PV&top=20&watch=002371,300750&summary=1
+```
+
+#### 自动池升格建议
+
+```
+GET /api/v1/industry-leaders/auto-pool/suggest?min_score=60&min_events=3
+```
+
+### 统一数据源（/api/v1/sources/industry_leaders）
+
+按项目统一数据源接口规范，以 `start_date` 为伪日期维度：
+
+```
+GET /api/v1/sources/industry_leaders/dates
+GET /api/v1/sources/industry_leaders/list?date=all
+GET /api/v1/sources/industry_leaders/search?q=北方华创&limit=10
+GET /api/v1/sources/industry_leaders/latest?limit=5
+```

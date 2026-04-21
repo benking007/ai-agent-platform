@@ -9,6 +9,7 @@
 - 情绪异动解读：`emo_mover_interpret`
 - 人气股：`sentiment_popular`
 - 情绪分析缓存：`sentiment_cache` 🆕
+- 行业龙头池：`industry_categories` / `industry_leaders` / `industry_leader_history` 🆕
 - 模拟交易：6 张表
 - 定时任务：`cron_tasks` / `cron_logs`
 
@@ -20,6 +21,7 @@
   - 或各查询函数的 `db_path` 参数指定自定义库。
 - 初始化建表：
   - 业务表由 `db.init_db()` 创建
+  - 行业龙头池表由 `industry_leaders.init_tables()` 创建（启动时自动调用）
   - 定时任务表由 `cron_store.init_cron_tables()` 创建
 
 ---
@@ -300,6 +302,67 @@
 
 ---
 
+### 2.9 `industry_categories` / `industry_leaders` / `industry_leader_history`（行业龙头池 🆕）
+
+由 `industry_leaders/schema.py` 管理，使用 `industry_` 前缀避免与主库冲突。
+
+#### `industry_categories`（行业分类）
+
+| 列名 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER | 自增主键 |
+| code | TEXT | 行业代码，唯一（如 `IND_SEMI`） |
+| name | TEXT | 行业名称 |
+| parent_code | TEXT | 父级行业代码（NULL=根节点） |
+| level | INTEGER | 层级（1=一级, 2=二级, 3=三级） |
+| source | TEXT | 来源（`manual` / `sw` / `em` / `yp_topic`） |
+| description | TEXT | 描述 |
+| created_at | TEXT | 创建时间 |
+| updated_at | TEXT | 更新时间 |
+
+索引：`parent_code`、`level`
+
+#### `industry_leaders`（龙头池核心表）
+
+| 列名 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER | 自增主键 |
+| industry_code | TEXT | 关联 `industry_categories.code` |
+| stock_code | TEXT | A 股 6 位 / 港股 5 位（前导零） |
+| stock_name | TEXT | 股票名称 |
+| listing | TEXT | `CN`=A 股 / `HK`=港股（默认 CN） |
+| tier | INTEGER | 1=绝对龙头 2=次龙头 3=候选 |
+| tag | TEXT | `absolute` / `sub` / `candidate` / `fallen_angel` |
+| source | TEXT | 来源（`manual` / `yp_topic` / `eastmoney_org_trade` / `kline_stats` / `xuangubao_pool` / `auto_consensus`） |
+| reason | TEXT | 入选理由 |
+| score | REAL | 综合评分（累加制，衰减 2/日） |
+| start_date | TEXT | 入池日 `YYYY-MM-DD` |
+| end_date | TEXT | 退池日（`NULL`=在池） |
+| extra_json | TEXT | 扩展字段 JSON |
+| created_at | TEXT | 创建时间 |
+| updated_at | TEXT | 更新时间 |
+
+唯一约束：`UNIQUE(industry_code, stock_code, listing, start_date)`
+索引：`(industry_code, end_date)`、`stock_code`、`tier`
+
+#### `industry_leader_history`（变更轨迹）
+
+| 列名 | 类型 | 说明 |
+|------|------|------|
+| id | INTEGER | 自增主键 |
+| leader_id | INTEGER | 关联 `industry_leaders.id` |
+| industry_code | TEXT | 行业代码 |
+| stock_code | TEXT | 股票代码 |
+| change_type | TEXT | `added` / `promoted` / `demoted` / `removed` / `score_updated` / `decayed` / `auto_admit_pending_*` |
+| from_value | TEXT | 变更前快照 JSON |
+| to_value | TEXT | 变更后快照 JSON |
+| note | TEXT | 备注 |
+| created_at | TEXT | 事件时间 |
+
+索引：`leader_id`、`stock_code`
+
+---
+
 ## 四、数据同步与落库方式概览
 
 | 数据源 | JSON 落盘目录 | 写库脚本 / 入口 | 目标表 |
@@ -311,6 +374,7 @@
 | 情绪异动解读 | `data/emo_mover_interpret/` | `crawl_emo_mover_interpret.py` | `emo_mover_interpret` |
 | 人气股 | 无 | `crawl_sentiment_popular.py` | `sentiment_popular` |
 | 情绪分析 🆕 | 无（结果存 DB） | `crawl_sentiment.py` | `sentiment_cache` |
+| 行业龙头池 🆕 | 种子 pack（代码内） | `industry_leaders.cli seed-pack` / `importer.import_all` | `industry_categories` / `industry_leaders` / `industry_leader_history` |
 
 ---
 
