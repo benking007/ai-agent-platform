@@ -163,13 +163,13 @@ LEADERS = [
 #   - 存储芯片全链路   → IND_AI_STORAGE 下 11 个细分
 #   - HBM 全链路      → 同上
 #
-# 港股/外资整机不入 A 股池：
-#   - 苹果 (AAPL.O), 三星 (005930.KS), 华为（未上市）, 小米集团 (1810.HK)
+# 港股整机已迁至 hk_cross_theme（小米 01810.HK）；苹果/三星美股韩股仍不入池
 SKIP_NOTES = {
     "duplicated_with_ai_themes": [
         "IND_AI_PCB",
         "IND_AI_LIQCOOL",
         "IND_AI_STORAGE 全链路（含 HBM 4 个子链 + HBM 分销）",
     ],
-    "non_a_share": ["苹果 AAPL.O", "三星 005930.KS", "华为（未上市）", "小米集团 1810.HK"],
+    "non_a_share": ["苹果 AAPL.O", "三星 005930.KS", "华为（未上市）"],
+    "hk_moved_to_pack": "小米集团 → seeds/hk_cross_theme.py（IND_AID_OEM, listing=HK）",
 }

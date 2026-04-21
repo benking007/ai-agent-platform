@@ -22,6 +22,7 @@ AVAILABLE_PACKS = [
     "robotics_automation",
     "biotech_pharma",
     "hk_biomed",
+    "hk_cross_theme",
 ]
 
 

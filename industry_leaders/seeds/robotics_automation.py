@@ -317,7 +317,8 @@ LEADERS = [
 
 # 跳过项备注（港股 / 重复）
 SKIP_NOTES = {
-    "non_a_share": ["力劲科技 0558.HK（港股）", "商汤科技 0020.HK（港股）"],
+    "hk_moved_to_pack": "力劲科技、商汤-W → seeds/hk_cross_theme.py（listing=HK）",
+    "non_a_share_legacy": ["力劲科技 0558.HK", "商汤 00020.HK 已补录"],
     "duplicated_with_other_packs": [
         "联创电子 002036（已在 ai_themes/光器件 与 ai_devices/玻塑混合镜头）",
         "精测电子 300567（已在 chip_semiconductor 半导体设备）",

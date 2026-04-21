@@ -53,6 +53,7 @@ python3 -m industry_leaders.cli by-stock 06618 --listing HK
 
 # 港股种子（需先 seed-pack biotech_pharma 建好 IND_BM_* 行业）
 python3 -m industry_leaders.cli seed-pack hk_biomed
+python3 -m industry_leaders.cli seed-pack hk_cross_theme   # 小米/商汤/力劲/华虹H/舜宇等跨主题港股
 python3 -m industry_leaders.cli leader-list --listing HK --limit 50
 
 # 导出 CSV
