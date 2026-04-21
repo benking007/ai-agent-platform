@@ -523,10 +523,18 @@ if HAS_FASTAPI:
 
         @app.get("/")
         def serve_index():
+            new_index = os.path.join(_static_dir, "new_index.html")
+            if os.path.isfile(new_index):
+                return FileResponse(new_index)
             static_index = os.path.join(_static_dir, "index.html")
             legacy_index = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
             index_path = static_index if os.path.isfile(static_index) else legacy_index
             return FileResponse(index_path)
+
+        @app.get("/legacy")
+        def serve_legacy():
+            """旧版前端（保留访问入口）"""
+            return FileResponse(os.path.join(_static_dir, "index.html"))
 
     @app.get("/flash")
     def api_list_by_date(
