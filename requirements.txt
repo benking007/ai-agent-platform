@@ -2,6 +2,7 @@
 pytest>=7.0.0
 # HTTP 查询服务与定时任务
 fastapi>=0.100.0
+pydantic>=2.0.0
 uvicorn[standard]>=0.22.0
 apscheduler>=3.10.0
 # HTTP 客户端（东财等数据源抓取）
