@@ -346,6 +346,11 @@ def adapt_schema(sqlite_sql: str) -> str:
             # INTEGER (not part of PRIMARY KEY) → INT
             line = re.sub(r"\bINTEGER\b(?!\s+PRIMARY)", "INT", line, flags=re.IGNORECASE)
 
+            # UNIQUE/INDEX 列用 VARCHAR(191) 避免键长超限（191*4=764 < 3072）
+            # 识别 UNIQUE(...) 行中引用的列，后面会统一缩短
+            if stripped.upper().startswith("UNIQUE"):
+                pass  # UNIQUE 行本身不需要改 VARCHAR，列类型在定义行已处理
+
         if stripped.startswith(")") and in_create:
             if ";" in stripped:
                 line = stripped.rstrip(";") + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;"
@@ -357,7 +362,36 @@ def adapt_schema(sqlite_sql: str) -> str:
     final_lines = []
     for line in result_lines:
         final_lines.append(_quote_reserved_in_line(line))
-    return "\n".join(final_lines)
+    result = "\n".join(final_lines)
+
+    # MySQL 不支持 CREATE INDEX IF NOT EXISTS（8.0 之前）
+    # 改为 CREATE INDEX（迁移脚本里用 try-except 容错重复索引）
+    result = re.sub(
+        r"CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+",
+        lambda m: f"CREATE {m.group(1) or ''}INDEX ",
+        result, flags=re.IGNORECASE,
+    )
+
+    # UNIQUE 和索引中用到的列如果是 VARCHAR(512)，需要缩短
+    # 收集 UNIQUE(...) 中出现的列名
+    unique_cols: set[str] = set()
+    for m in re.finditer(r"UNIQUE\s*\(([^)]+)\)", result, re.IGNORECASE):
+        for col in m.group(1).split(","):
+            col = col.strip().strip("`")
+            if col:
+                unique_cols.add(col.lower())
+
+    # 把这些列的 VARCHAR(512) 改为 VARCHAR(191)
+    if unique_cols:
+        for col in unique_cols:
+            # 匹配 `col` VARCHAR(512) 或 col VARCHAR(512)
+            result = re.sub(
+                rf"(`?{re.escape(col)}`?\s+)VARCHAR\(512\)",
+                rf"\1VARCHAR(191)",
+                result, flags=re.IGNORECASE,
+            )
+
+    return result
 
 
 def execute_schema(conn, schema_sql: str) -> None:
