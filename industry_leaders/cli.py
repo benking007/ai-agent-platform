@@ -98,6 +98,14 @@ def cmd_st_check(args):
     print(json.dumps(importer.check_st_delist(args.date), ensure_ascii=False, indent=2))
 
 
+def cmd_auto_pool_review(args):
+    """IND_EXT_AUTO 升格建议：列出累计共振多次的标的与可能的题材归类。"""
+    out = importer.suggest_promote_auto_pool(
+        min_score=args.min_score, min_history_events=args.min_events,
+    )
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
 def cmd_diff(args):
     out = store.diff_pool(
         from_date=args.from_date, to_date=args.to_date,
@@ -357,6 +365,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("pool-review", help="周维护：输出升降级/退池建议（默认 dry-run）")
     p.add_argument("--apply", action="store_true", help="实际执行 update/remove")
     p.set_defaults(fn=cmd_pool_review)
+
+    p = sub.add_parser("auto-pool-review",
+                       help="IND_EXT_AUTO 自动池升格建议：列出可手工归类的高分共振标的")
+    p.add_argument("--min-score", type=float, default=60.0)
+    p.add_argument("--min-events", type=int, default=3)
+    p.set_defaults(fn=cmd_auto_pool_review)
 
     p = sub.add_parser("export", help="导出 JSON/CSV")
     p.add_argument("--fmt", choices=["json", "csv"], default="json")

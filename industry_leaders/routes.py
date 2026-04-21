@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from . import store, importer, exporter
+from .backtest import run_backtest
 
 router = APIRouter(
     prefix="/api/v1/industry-leaders",
@@ -193,6 +194,43 @@ def api_industries_by_stock(
 @router.get("/leaders/{leader_id}/history")
 def api_leader_history(leader_id: int, limit: int = Query(100, ge=1, le=500)):
     return {"items": store.get_leader_history(leader_id=leader_id, limit=limit)}
+
+
+@router.get("/auto-pool/suggest")
+def api_auto_pool_suggest(
+    min_score: float = Query(60.0, ge=0),
+    min_events: int = Query(3, ge=1, le=100),
+):
+    """IND_EXT_AUTO 升格建议：列出累计共振多次的标的与可能的题材归类。"""
+    return importer.suggest_promote_auto_pool(
+        min_score=min_score, min_history_events=min_events,
+    )
+
+
+@router.get("/backtest/consensus")
+def api_backtest_consensus(
+    start: str = Query(..., description="起始日期 YYYY-MM-DD"),
+    end: str = Query(..., description="结束日期 YYYY-MM-DD"),
+    industry: Optional[str] = Query(None),
+    listing: Optional[str] = Query(None, description="CN/HK"),
+    top: int = Query(20, ge=1, le=200),
+    watch: Optional[str] = Query(None, description="watch 股票代码列表，逗号分隔"),
+    summary: int = Query(0, ge=0, le=1, description="1=仅返回 summary"),
+):
+    """跨日期回测 industry_leader_consensus，返回每日 top 与可选标的综合分曲线。"""
+    watch_codes = [c.strip() for c in (watch or "").split(",") if c.strip()]
+    out = run_backtest(
+        start, end, industry=industry, listing=listing,
+        top=top, watch_codes=watch_codes,
+    )
+    if summary:
+        return {
+            "start": out["start"], "end": out["end"],
+            "trading_days_scanned": out["trading_days_scanned"],
+            "diff_summary": out["diff_summary"],
+            "daily_top_size": {d: len(v) for d, v in out["daily_top"].items()},
+        }
+    return out
 
 
 @router.get("/leaders/diff")

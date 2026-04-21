@@ -595,6 +595,81 @@ def import_from_xuangubao(
     }
 
 
+# ---------- 自动池升格建议器 ----------
+
+def suggest_promote_auto_pool(
+    min_score: float = 60.0,
+    min_history_events: int = 3,
+    db_path: Optional[str] = None,
+) -> dict:
+    """
+    扫描 IND_EXT_AUTO 池：分析每只标的的 source 多样性、累计评分、史历事件数，
+    给出"建议归类到具体行业"的清单。
+    判断维度：
+      - score >= min_score：表示反复被多源命中
+      - 命中 source 数 >= 2
+      - history 事件数 >= min_history_events
+    输出建议行业：基于股票最近被命中过的 yp_topic 题材名字
+      （从 history.to_value 里的 industry_name 提取）。
+    """
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT id, stock_code, stock_name, listing, score, source, reason, start_date "
+            "FROM industry_leaders WHERE industry_code='IND_EXT_AUTO' AND end_date IS NULL"
+        ).fetchall()
+
+        suggestions: list[dict] = []
+        import json as _json
+        for r in rows:
+            sc = float(r["score"] or 0)
+            # 取该 leader 全部 history（含 pending 与 added）
+            hist = conn.execute(
+                "SELECT change_type, to_value, created_at FROM industry_leader_history "
+                "WHERE stock_code=? ORDER BY id DESC LIMIT 50",
+                (r["stock_code"],),
+            ).fetchall()
+
+            sources_seen: set[str] = set()
+            ind_hint: dict[str, int] = {}  # industry_name -> 命中次数（来自 yp_topic 题材）
+            for h in hist:
+                ct = h["change_type"]
+                if ct.startswith("auto_admit_pending_"):
+                    sources_seen.add(ct.replace("auto_admit_pending_", ""))
+                try:
+                    tv = _json.loads(h["to_value"] or "{}")
+                except Exception:
+                    tv = {}
+                src = tv.get("source")
+                if src:
+                    sources_seen.add(src)
+                ind_name = tv.get("industry_name")
+                if ind_name and "题材-" in str(ind_name):
+                    ind_hint[ind_name] = ind_hint.get(ind_name, 0) + 1
+
+            if sc < min_score or len(sources_seen) < 2 or len(hist) < min_history_events:
+                continue
+            top_hint = sorted(ind_hint.items(), key=lambda x: -x[1])[:3]
+            suggestions.append({
+                "leader_id": r["id"],
+                "stock_code": r["stock_code"],
+                "stock_name": r["stock_name"],
+                "listing": r["listing"],
+                "score": sc,
+                "sources": sorted(sources_seen),
+                "history_events": len(hist),
+                "industry_hints": [{"name": n, "count": c} for n, c in top_hint],
+            })
+        suggestions.sort(key=lambda x: -x["score"])
+        return {
+            "total_in_auto_pool": len(rows),
+            "suggested": len(suggestions),
+            "items": suggestions,
+        }
+    finally:
+        conn.close()
+
+
 # ---------- 一键全跑 ----------
 
 def import_all(

@@ -32,6 +32,27 @@ SOURCE_COMMANDS = {
     "paper_trade_weekly_snapshot": ["python3", "-c", "from paper_trade_scheduler import weekly_snapshot_job; print(weekly_snapshot_job())"],
     "sentiment_analysis": ["python3", "crawl_sentiment.py"],
     "kline_stats": ["python3", "crawl_kline_stats.py"],
+    # 行业龙头池：每日盘后流水线 / 每周维护建议（dry-run）
+    "industry_leaders_daily": [
+        "python3", "-c",
+        "import json,datetime;"
+        "from industry_leaders import importer;"
+        "d=datetime.date.today().isoformat();"
+        "print(json.dumps(importer.import_all(d), ensure_ascii=False))",
+    ],
+    "industry_leaders_weekly": [
+        "python3", "-c",
+        "import json;"
+        "from industry_leaders import store;"
+        "from industry_leaders.importer import (RETIRE_SOFT_BELOW, DEMOTE_TIER1_BELOW, DEMOTE_TIER2_BELOW);"
+        "leads=store.list_leaders(active=True, limit=20000);"
+        "p=[r for r in leads if (float(r.get('score') or 0) >= DEMOTE_TIER1_BELOW and r['tier']>1) "
+        "or (float(r.get('score') or 0) >= DEMOTE_TIER2_BELOW and r['tier']>2)];"
+        "q=[r for r in leads if r['tier']==3 and float(r.get('score') or 0) < RETIRE_SOFT_BELOW];"
+        "print(json.dumps({'suggest_promote':len(p),'suggest_retire':len(q),"
+        "'sample_promote':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in p[:10]],"
+        "'sample_retire':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in q[:10]]}, ensure_ascii=False))",
+    ],
 }
 
 CRON_SCHEMA = """
