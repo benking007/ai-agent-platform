@@ -45,20 +45,30 @@ def _adapt_sql(sql: str, for_mysql: bool) -> str:
     """
     if for_mysql:
         import re
+        # ? → %s（SQLite 风格 → PyMySQL 风格）
+        sql = sql.replace("?", "%s")
+        # INSERT OR REPLACE / IGNORE
         sql = sql.replace("INSERT OR REPLACE INTO", "REPLACE INTO")
         sql = sql.replace("INSERT OR IGNORE INTO", "INSERT IGNORE INTO")
+        # ON CONFLICT(...) DO UPDATE SET col=excluded.col
+        # → ON DUPLICATE KEY UPDATE col=VALUES(col)
         sql = re.sub(
             r"ON\s+CONFLICT\s*\([^)]*\)\s+DO\s+UPDATE\s+SET\b",
             "ON DUPLICATE KEY UPDATE",
             sql, flags=re.IGNORECASE,
         )
-        sql = re.sub(r"\bexcluded\.", "VALUES(", sql)
-        if "VALUES(" in sql and "ON DUPLICATE KEY UPDATE" in sql:
-            parts = sql.split("ON DUPLICATE KEY UPDATE")
-            if len(parts) == 2:
-                update_part = parts[1]
-                update_part = re.sub(r"VALUES\((\w+)\)", r"VALUES(\1)", update_part)
-                sql = parts[0] + "ON DUPLICATE KEY UPDATE" + update_part
+        # excluded.col → VALUES(col)
+        sql = re.sub(r"\bexcluded\.(\w+)", r"VALUES(\1)", sql)
+        # substr( → SUBSTRING( (MySQL 兼容)
+        sql = re.sub(r"\bsubstr\(", "SUBSTRING(", sql, flags=re.IGNORECASE)
+        # date('now', '-N days') → DATE_SUB(CURDATE(), INTERVAL N DAY)
+        sql = re.sub(
+            r"date\('now',\s*'(-?\d+)\s+days?'\)",
+            lambda m: f"DATE_SUB(CURDATE(), INTERVAL {abs(int(m.group(1)))} DAY)",
+            sql, flags=re.IGNORECASE,
+        )
+        # date('now') → CURDATE()
+        sql = re.sub(r"date\('now'\)", "CURDATE()", sql, flags=re.IGNORECASE)
     else:
         sql = sql.replace("%s", "?")
     return sql
