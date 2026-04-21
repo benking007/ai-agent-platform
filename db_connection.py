@@ -69,6 +69,38 @@ def _adapt_sql(sql: str, for_mysql: bool) -> str:
         )
         # date('now') → CURDATE()
         sql = re.sub(r"date\('now'\)", "CURDATE()", sql, flags=re.IGNORECASE)
+
+        # MySQL 保留字列名加反引号（运行时 SQL 中的列引用）
+        _COL_RESERVED = {"rank", "date", "name", "level", "action", "status",
+                         "type", "source", "open", "close", "time", "change",
+                         "signal", "read", "check"}
+        for word in _COL_RESERVED:
+            # 不匹配：已有反引号、表.列、函数名(、字符串内
+            # 匹配独立的列名词（前后是空格/逗号/括号/运算符）
+            sql = re.sub(
+                rf'(?<![`.\w])({word})(?![`\w(])',
+                rf'`\1`',
+                sql, flags=re.IGNORECASE,
+            )
+        # 恢复被误反引号的 SQL 关键字
+        _SQL_KW = {
+            "SELECT", "FROM", "WHERE", "AND", "OR", "ON", "SET", "INTO",
+            "VALUES", "UPDATE", "DELETE", "INSERT", "CREATE", "TABLE",
+            "INDEX", "NOT", "NULL", "DEFAULT", "ORDER", "BY", "ASC",
+            "DESC", "LIMIT", "OFFSET", "AS", "LEFT", "JOIN", "GROUP",
+            "HAVING", "UNION", "EXISTS", "IN", "LIKE", "BETWEEN", "IS",
+            "IGNORE", "REPLACE", "DUPLICATE", "KEY", "PRIMARY", "FOREIGN",
+            "REFERENCES", "CASCADE", "IF", "THEN", "ELSE", "END", "CASE",
+            "WHEN", "MAX", "MIN", "COUNT", "SUM", "AVG", "DISTINCT",
+            "DROP", "ALTER", "ADD", "COLUMN", "INTERVAL", "DAY", "INT",
+            "VARCHAR", "DOUBLE", "LONGTEXT", "ENGINE", "CHARSET",
+            "AUTO_INCREMENT", "INNODB", "UNIQUE", "SUBSTRING",
+            "CURDATE", "DATE_SUB", "DATE_ADD", "NOW",
+        }
+        for kw in _SQL_KW:
+            sql = sql.replace(f"`{kw}`", kw)
+            sql = sql.replace(f"`{kw.lower()}`", kw.lower())
+        sql = sql.replace("``", "`")
     else:
         sql = sql.replace("%s", "?")
     return sql
