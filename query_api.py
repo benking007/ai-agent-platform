@@ -129,6 +129,27 @@ def main() -> int:
 if HAS_FASTAPI:
     app = FastAPI(title="财经数据查询", description="快讯检索 / 盘前快讯与定时任务管理")
 
+    # ---- 全局异常处理器：未被路由 try-except 捕获的异常统一返回 500 JSON ----
+    import logging as _logging
+    import traceback as _traceback
+    _api_logger = _logging.getLogger("fin-data.api")
+
+    @app.exception_handler(Exception)
+    async def _global_exception_handler(request, exc):
+        _api_logger.error(
+            "Unhandled exception on %s %s: %s\n%s",
+            request.method, request.url.path, exc,
+            _traceback.format_exc(),
+        )
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": "internal_server_error",
+                "detail": str(exc),
+                "path": str(request.url.path),
+            },
+        )
+
     # 实时行情 API：指数与个股统一查询（不依赖本地数据库）
     try:
         from realtime_quotes import fetch_realtime_quotes
@@ -392,34 +413,65 @@ if HAS_FASTAPI:
     from industry_leaders.routes import router as industry_leaders_router
     app.include_router(industry_leaders_router)
 
+    # ---- 启动状态跟踪 ----
+    _startup_status: dict = {"ok": False, "errors": [], "started_at": None}
+
     @app.on_event("startup")
     def startup():
         import logging
+        from datetime import datetime, timezone, timedelta
         log = logging.getLogger("uvicorn.error")
-        # 初始化主数据库（所有数据表 + 数据目录）
+        errors: list[str] = []
+        _startup_status["started_at"] = datetime.now(
+            timezone(timedelta(hours=8))
+        ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+
+        # 1) 主数据库
         try:
             from db import init_db
             init_db()
             log.info("fin-data: 数据库初始化完成")
         except Exception as e:
             log.exception("fin-data: 数据库初始化失败: %s", e)
+            errors.append(f"db.init_db: {e}")
+
+        # 2) 行业龙头池
         try:
             from industry_leaders import init_tables as init_industry_leaders
             init_industry_leaders()
             log.info("fin-data: 行业龙头池表初始化完成")
         except Exception as e:
             log.exception("fin-data: 行业龙头池表初始化失败: %s", e)
-        # 初始化定时任务
-        if not _cron_available:
-            return
+            errors.append(f"industry_leaders.init_tables: {e}")
+
+        # 3) 定时任务（可选组件，失败不影响核心 API）
+        if _cron_available:
+            try:
+                from cron_store import init_cron_tables
+                from scheduler import start_scheduler
+                init_cron_tables()
+                start_scheduler()
+                log.info("fin-data: 定时任务调度器已启动")
+            except Exception as e:
+                log.warning("fin-data: 定时任务调度器启动失败（非致命）: %s", e)
+
+        # 4) SQLite WAL 模式（多读并发更稳定）
         try:
-            from cron_store import init_cron_tables
-            from scheduler import start_scheduler
-            init_cron_tables()
-            start_scheduler()
-            log.info("fin-data: 定时任务调度器已启动")
+            from db import get_connection
+            conn = get_connection()
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=10000")
+            conn.close()
+            log.info("fin-data: SQLite WAL 模式已启用, busy_timeout=10s")
         except Exception as e:
-            log.exception("fin-data: 定时任务调度器启动失败: %s", e)
+            log.warning("fin-data: WAL 模式设置失败: %s", e)
+
+        _startup_status["ok"] = len(errors) == 0
+        _startup_status["errors"] = errors
+        if errors:
+            log.error("fin-data: 启动完成但有 %d 个组件失败: %s", len(errors), errors)
+        else:
+            log.info("fin-data: 全部组件启动成功 ✓")
 
     @app.on_event("shutdown")
     def shutdown():
@@ -430,6 +482,39 @@ if HAS_FASTAPI:
             shutdown_scheduler()
         except Exception:
             pass
+
+    # ---- /health 端点 ----
+    @app.get("/health", tags=["system"])
+    def health_check():
+        """
+        健康检查端点，返回服务状态。
+        - 200: 正常
+        - 503: 启动时有组件失败
+        用于：systemd WatchdogSec / 负载均衡探活 / deploy.sh status
+        """
+        from db import get_connection
+        checks = {"api": True, "database": False, "startup": _startup_status.get("ok", False)}
+        db_error = None
+        try:
+            conn = get_connection()
+            conn.execute("SELECT 1").fetchone()
+            conn.close()
+            checks["database"] = True
+        except Exception as e:
+            db_error = str(e)
+
+        healthy = all(checks.values())
+        result = {
+            "status": "ok" if healthy else "degraded",
+            "started_at": _startup_status.get("started_at"),
+            "checks": checks,
+            "startup_errors": _startup_status.get("errors") or [],
+        }
+        if db_error:
+            result["db_error"] = db_error
+        if not healthy:
+            return JSONResponse(status_code=503, content=result)
+        return result
 
     # 可视化页面：静态资源与首页
     _static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
