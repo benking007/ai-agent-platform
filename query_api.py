@@ -521,20 +521,31 @@ if HAS_FASTAPI:
     if os.path.isdir(_static_dir):
         app.mount("/static", StaticFiles(directory=_static_dir), name="static")
 
+        # HTML 入口禁止缓存（保证浏览器每次拿到最新 HTML，但 HTML 内引用的 CSS/JS
+        # 带版本号，可以继续被 CDN/浏览器长缓存）
+        _NO_CACHE_HEADERS = {
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        }
+
         @app.get("/")
         def serve_index():
             new_index = os.path.join(_static_dir, "new_index.html")
             if os.path.isfile(new_index):
-                return FileResponse(new_index)
+                return FileResponse(new_index, headers=_NO_CACHE_HEADERS)
             static_index = os.path.join(_static_dir, "index.html")
             legacy_index = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
             index_path = static_index if os.path.isfile(static_index) else legacy_index
-            return FileResponse(index_path)
+            return FileResponse(index_path, headers=_NO_CACHE_HEADERS)
 
         @app.get("/legacy")
         def serve_legacy():
             """旧版前端（保留访问入口）"""
-            return FileResponse(os.path.join(_static_dir, "index.html"))
+            return FileResponse(
+                os.path.join(_static_dir, "index.html"),
+                headers=_NO_CACHE_HEADERS,
+            )
 
     @app.get("/flash")
     def api_list_by_date(
