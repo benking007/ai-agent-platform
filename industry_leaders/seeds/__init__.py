@@ -23,6 +23,7 @@ AVAILABLE_PACKS = [
     "biotech_pharma",
     "hk_biomed",
     "hk_cross_theme",
+    "solar_pv",
 ]
 
 
