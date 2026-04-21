@@ -20,7 +20,7 @@ import json
 import os
 import sys
 
-from . import schema, store, exporter, importer
+from . import schema, store, exporter, importer, seeds
 
 
 def cmd_init(_args):
@@ -99,6 +99,29 @@ def cmd_seed(_args):
     print(f"[OK] seed 完成: industries={n_ind}, leaders={n_lead}")
 
 
+def cmd_seed_pack(args):
+    """从 industry_leaders/seeds/<name>.py 加载主题种子写入。"""
+    pack = seeds.load_pack(args.name)
+    schema.init_tables()
+    industries = getattr(pack, "INDUSTRIES", [])
+    leaders = getattr(pack, "LEADERS", [])
+    desc = getattr(pack, "DESCRIPTION", "")
+
+    n_ind = n_lead = 0
+    for ind in industries:
+        store.add_industry(**ind)
+        n_ind += 1
+    for ld in leaders:
+        store.add_leader(**ld)
+        n_lead += 1
+    print(f"[OK] seed-pack '{args.name}': {desc}")
+    print(f"    industries={n_ind}, leaders={n_lead}")
+
+
+def cmd_seed_list(_args):
+    print(json.dumps({"available_packs": seeds.AVAILABLE_PACKS}, ensure_ascii=False, indent=2))
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="行业龙头池 CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -160,6 +183,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_export)
 
     sub.add_parser("seed", help="导入示例 data/seed.json").set_defaults(fn=cmd_seed)
+
+    p = sub.add_parser("seed-pack", help="导入主题种子（industry_leaders/seeds/<name>.py）")
+    p.add_argument("name", help="种子模块名，如 chip_semiconductor")
+    p.set_defaults(fn=cmd_seed_pack)
+
+    sub.add_parser("seed-list", help="列出可用主题种子").set_defaults(fn=cmd_seed_list)
 
     return ap
 
