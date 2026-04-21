@@ -25,6 +25,7 @@ AVAILABLE_PACKS = [
     "hk_cross_theme",
     "solar_pv",
     "ev_lithium_battery",
+    "new_energy_equipment",
 ]
 
 
