@@ -27,6 +27,7 @@ AVAILABLE_PACKS = [
     "ev_lithium_battery",
     "new_energy_equipment",
     "auto_intelligence",
+    "cyclical_materials",
 ]
 
 
