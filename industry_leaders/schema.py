@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import sqlite3
 from typing import Optional
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 
 SCHEMA_SQL = """
@@ -34,8 +36,9 @@ CREATE INDEX IF NOT EXISTS idx_industry_categories_level
 CREATE TABLE IF NOT EXISTS industry_leaders (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     industry_code   TEXT NOT NULL,            -- 关联 industry_categories.code
-    stock_code      TEXT NOT NULL,            -- 6 位股票代码
+    stock_code      TEXT NOT NULL,            -- A 股 6 位；港股 5 位（前导零，如 00700）
     stock_name      TEXT NOT NULL,            -- 股票名称
+    listing         TEXT NOT NULL DEFAULT 'CN', -- CN=A股+北交所(6位) / HK=港股(5位)
     tier            INTEGER NOT NULL DEFAULT 3,  -- 1=绝对龙头 2=次龙头 3=候选
     tag             TEXT NOT NULL DEFAULT 'candidate',  -- absolute/sub/candidate/fallen_angel
     source          TEXT NOT NULL DEFAULT 'manual',     -- manual/yp_topic/org_trade/kline_stats/xuangubao
@@ -46,7 +49,7 @@ CREATE TABLE IF NOT EXISTS industry_leaders (
     extra_json      TEXT,                     -- 扩展字段（市值、PE、技术指标等）
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
-    UNIQUE(industry_code, stock_code, start_date)
+    UNIQUE(industry_code, stock_code, listing, start_date)
 );
 CREATE INDEX IF NOT EXISTS idx_industry_leaders_industry_active
     ON industry_leaders(industry_code, end_date);
@@ -81,19 +84,82 @@ def get_db_path() -> str:
     return _main_db_path()
 
 
-def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
-    path = db_path or get_db_path()
-    conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON;")
-    return conn
+def get_connection(db_path: Optional[str] = None):
+    """获取数据库连接（MySQL 或 SQLite，由 db_config 决定）。"""
+    from db_connection import get_connection as _get_conn
+    return _get_conn(db_path=db_path)
+
+
+def _migrate_industry_leaders(conn: sqlite3.Connection) -> None:
+    """
+    旧库迁移：增加 listing；若 UNIQUE 仍为 (industry, stock, start_date) 则整表重建为
+    UNIQUE(industry_code, stock_code, listing, start_date)，以支持同一代码 A/H 并存。
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='industry_leaders'"
+    ).fetchone()
+    if not row or not row[0]:
+        return
+    create_sql = row[0]
+    compact = create_sql.replace(" ", "").replace("\n", "").lower()
+    if "unique(industry_code,stock_code,listing,start_date)" in compact:
+        return  # 已是新表结构（UNIQUE 含 listing）
+
+    rows = conn.execute("PRAGMA table_info(industry_leaders)").fetchall()
+    cols = {r[1] for r in rows}
+    if "listing" not in cols:
+        conn.execute(
+            "ALTER TABLE industry_leaders ADD COLUMN listing TEXT NOT NULL DEFAULT 'CN'"
+        )
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS _il_mig_new (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            industry_code   TEXT NOT NULL,
+            stock_code      TEXT NOT NULL,
+            stock_name      TEXT NOT NULL,
+            listing         TEXT NOT NULL DEFAULT 'CN',
+            tier            INTEGER NOT NULL DEFAULT 3,
+            tag             TEXT NOT NULL DEFAULT 'candidate',
+            source          TEXT NOT NULL DEFAULT 'manual',
+            reason          TEXT,
+            score           REAL DEFAULT 0,
+            start_date      TEXT NOT NULL,
+            end_date        TEXT,
+            extra_json      TEXT,
+            created_at      TEXT NOT NULL,
+            updated_at      TEXT NOT NULL,
+            UNIQUE(industry_code, stock_code, listing, start_date)
+        );
+        INSERT INTO _il_mig_new (
+            id, industry_code, stock_code, stock_name, listing, tier, tag, source, reason, score,
+            start_date, end_date, extra_json, created_at, updated_at
+        )
+        SELECT id, industry_code, stock_code, stock_name,
+               COALESCE(listing, 'CN'), tier, tag, source, reason, score,
+               start_date, end_date, extra_json, created_at, updated_at
+        FROM industry_leaders;
+        DROP TABLE industry_leaders;
+        ALTER TABLE _il_mig_new RENAME TO industry_leaders;
+        CREATE INDEX IF NOT EXISTS idx_industry_leaders_industry_active
+            ON industry_leaders(industry_code, end_date);
+        CREATE INDEX IF NOT EXISTS idx_industry_leaders_stock
+            ON industry_leaders(stock_code);
+        CREATE INDEX IF NOT EXISTS idx_industry_leaders_tier
+            ON industry_leaders(tier);
+        """
+    )
 
 
 def init_tables(db_path: Optional[str] = None) -> None:
-    """创建 industry_leaders 相关表（幂等）。"""
+    """创建 industry_leaders 相关表（幂等），并对旧库执行迁移。"""
+    from db_connection import execute_schema, is_mysql
     conn = get_connection(db_path)
     try:
-        conn.executescript(SCHEMA_SQL)
+        execute_schema(conn, SCHEMA_SQL)
+        if not is_mysql():
+            _migrate_industry_leaders(conn)
         conn.commit()
     finally:
         conn.close()

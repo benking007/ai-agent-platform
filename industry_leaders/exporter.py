@@ -44,7 +44,7 @@ def export_csv(
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow([
-        "industry_code", "industry_name", "stock_code", "stock_name",
+        "industry_code", "industry_name", "stock_code", "stock_name", "listing",
         "tier", "tag", "source", "score", "reason", "start_date", "end_date",
     ])
     for r in leaders:
@@ -54,6 +54,7 @@ def export_csv(
             ind.get("name", ""),
             r["stock_code"],
             r["stock_name"],
+            r.get("listing") or "CN",
             r["tier"],
             r["tag"],
             r["source"],

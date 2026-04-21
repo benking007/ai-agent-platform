@@ -65,6 +65,37 @@
 - **定时任务**：`crawl_sentiment.py`，建议 cron `*/15 9-15 * * 1-5`（交易时段每 15 分钟）。
 - **输出**：分析结果缓存到 `sentiment_cache` 表，API 读缓存 <10ms 响应。同时生成 HTML 可视化报告。
 
+## 7. 行业龙头多源共振（industry_leader_consensus）🆕
+
+- **逻辑**：以 `industry_leaders` 龙头池为基础，对每只在池标的叠加当日四源信号（机构净买、红K线、涨停池），输出**加权综合分排名**。
+- **评分公式**：
+  ```
+  score = base_tier_score × weight_base
+        + (top_org + 1 - org_rank) × weight_org        （仅 top_org 内）
+        + red_days_in_period × weight_red               （kline top_n）
+        + period_change_pct × weight_pct                （kline top_n）
+        + limit_up_days × 8 × weight_pool               （涨停池命中）
+  ```
+  base_tier_score：tier1=30, tier2=20, tier3=10。
+- **接口**：`GET /api/v1/strategies/industry_leader_consensus?date=YYYY-MM-DD&industry=&listing=&top_org=100&top_kline=100&limit=100`
+- **参数**：
+  - `date` 必填
+  - `industry` 可选，限定行业代码
+  - `listing` 可选，`CN`/`HK`
+  - `top_org` / `top_kline` 控制各源扫描深度
+  - `limit` 返回前 N 条
+- **返回字段**：
+  - `items[].score` — 综合分
+  - `items[].signals[]` — 分源贡献明细（src, delta, 及源特有字段如 rank/red30/days）
+  - `items[].industries[]` — 该票所属全部行业身份
+  - `items[].best_tier` — 最高 tier
+- **回测**：`GET /api/v1/industry-leaders/backtest/consensus?start=&end=&industry=&listing=&top=&watch=&summary=`
+  - 跨日期序列重复运行该策略，输出每日 top、watch 标的 score 时间序列、diff 摘要
+- **数据源**：industry_leaders 龙头池 + 机构买卖 + 红K线统计 + 选股宝涨停池。
+- **CLI**：`python3 -m industry_leaders.backtest START END --industry --listing --top --watch --summary`
+
+---
+
 ## 使用说明
 
 - 重启 fin-data 服务后上述接口生效。

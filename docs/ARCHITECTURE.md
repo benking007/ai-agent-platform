@@ -21,6 +21,7 @@ fin-data 是 OpenClaw 生态中的 **A 股金融数据聚合与智能分析服�
 │  ├── api_routes.py          通用数据源路由                 │
 │  ├── strategy_routes.py     策略路由                      │
 │  ├── sentiment_routes.py    情绪分析路由 🆕               │
+│  ├── industry_leaders/routes.py 行业龙头池路由 🆕          │
 │  ├── paper_trade_routes.py  模拟交易路由                   │
 │  ├── cron_routes.py         定时任务管理路由                │
 │  └── /static                Web UI                       │
@@ -38,8 +39,21 @@ fin-data 是 OpenClaw 生态中的 **A 股金融数据聚合与智能分析服�
 │  └── templates/report.html                               │
 │  crawl_sentiment.py  ← 定时爬虫（纳入 cron 管理）          │
 ├─────────────────────────────────────────────────────────┤
+│              行业龙头池 (Industry Leaders) 🆕              │
+│  industry_leaders/                                      │
+│  ├── schema.py      建表(3表) + 迁移                      │
+│  ├── store.py       CRUD / normalize / diff_pool         │
+│  ├── importer.py    4源加分+衰减+降级+ST检测+共振入池       │
+│  ├── backtest.py    策略回测脚本                           │
+│  ├── strategy_adapter.py  给现有策略增加龙头标签            │
+│  ├── routes.py      /api/v1/industry-leaders             │
+│  ├── exporter.py    JSON/CSV 导出                         │
+│  ├── cli.py         20+ 子命令                            │
+│  └── seeds/         12 个主题种子包（~1536 条龙头）         │
+├─────────────────────────────────────────────────────────┤
 │                    存储层 (Database)                      │
 │  db.py ← SQLite 建表/读写（14 张表）                      │
+│  industry_leaders/schema.py ← industry_* 3 张表 🆕       │
 │  data/fin_data.db ← 数据库文件                            │
 │  data/{source}/*.json ← 爬虫原始 JSON 归档               │
 ├─────────────────────────────────────────────────────────┤
@@ -74,7 +88,8 @@ fin-data 是 OpenClaw 生态中的 **A 股金融数据聚合与智能分析服�
 | `sentiment_routes.py` | 情绪分析 API 路由（`/api/v1/sentiment/...`） | ~170 |
 | `cron_store.py` | 定时任务持久化、SOURCE_COMMANDS 映射、任务执行 | ~300 |
 | `scheduler.py` | APScheduler 包装、从 DB 加载 cron 表达式 | ~65 |
-| `strategies/strategies.py` | 5 个策略算法（机构共识、人气资金共振等） | ~280 |
+| `strategies/strategies.py` | 6 个策略算法（含 industry_leader_consensus 🆕） | ~440 |
+| `industry_leaders/` 🆕 | 行业龙头池子项目（schema/store/importer/routes/cli/seeds） | ~3500 |
 | `crawl_sentiment.py` | 情绪分析定时爬虫（五因子分析 → 写入 DB） | ~250 |
 | `sentiment/analyzer.py` | SnowNLP + jieba + 金融词典情感分析 | ~490 |
 | `sentiment/multi_factor.py` | 五因子模型 + 逆向投资操作建议生成 | ~550 |
@@ -140,6 +155,32 @@ strategies.py  ── 组合/排序/交叉/过滤
     │
     ▼
 strategy_routes.py  →  /api/v1/strategies/{strategy_id}
+```
+
+### 4.5 行业龙头池 🆕
+
+```
+手工种子 (seed pack)                 多数据源自动归集 (importer)
+        │                                    │
+        ▼                                    ▼
+  industry_leaders/store.py  ←──────────  industry_leaders/importer.py
+    │  CRUD / normalize / history              │
+    │                                          ├── yp_topic (题材=行业)
+    ├── industry_categories   (290 行业)       ├── org_trade (评分校准)
+    ├── industry_leaders      (1536 龙头)       ├── kline_stats (评分校准)
+    └── industry_leader_history (审计)          └── xuangubao (评分校准)
+        │                                    │
+        ▼                                    ├── daily_decay()      每日score衰减
+  routes.py                                  ├── auto_demote_and_retire()  降级/退池
+    │                                        ├── check_st_delist()  ST检测退池
+    ├── /api/v1/industry-leaders/...          ├── _try_auto_admit()  多源共振入池
+    ├── /backtest/consensus                  └── suggest_promote_auto_pool()  升格建议
+    └── /auto-pool/suggest
+        │
+        ▼
+  strategy_adapter.py → enrich_with_leader_tag() → 给 strategies/ 增维
+  strategies.py → run_industry_leader_consensus() → 综合评分策略
+  static/ → 前端 tab "行业龙头"
 ```
 
 ### 4.4 情绪分析层 🆕
@@ -225,7 +266,7 @@ SOURCES = {
 
 ## 6. 数据库 Schema
 
-SQLite 数据库 `data/fin_data.db`，包含 **14 张表**：
+SQLite 数据库 `data/fin_data.db`，包含 **17 张表**：
 
 **数据源表（7 张）**：
 | 表 | 数据源 | 主键策略 |
@@ -247,6 +288,13 @@ SQLite 数据库 `data/fin_data.db`，包含 **14 张表**：
 | `paper_trades` | 成交流水 |
 | `paper_position_snapshots` | 持仓快照 |
 | `paper_position_signals` | 信号命中记录 |
+
+**行业龙头池表（3 张）🆕**：
+| 表 | 用途 |
+|---|------|
+| `industry_categories` | 行业分类（一/二/三级，code 唯一） |
+| `industry_leaders` | 龙头池（tier/tag/source/score/listing/start_date/end_date） |
+| `industry_leader_history` | 入退池/升降级/衰减/pending 变更轨迹 |
 
 **定时任务表**：
 | 表 | 用途 |
@@ -282,8 +330,13 @@ crawl_*.py                     →   爬取数据 → 写入 JSON + SQLite
 | `emo_mover_interpret` | `crawl_emo_mover_interpret.py` | 情绪异动 |
 | `sentiment_popular` | `crawl_sentiment_popular.py` | 人气股 |
 | `sentiment_analysis` 🆕 | `crawl_sentiment.py` | 五因子情绪分析 |
+| `industry_leaders_daily` 🆕 | `importer.import_all(today)` 内嵌 | 龙头池每日归集（衰减→加分→ST→降级） |
+| `industry_leaders_weekly` 🆕 | pool-review 内嵌 | 龙头池周维护建议（dry-run） |
 
-建议 cron 表达式：`*/15 9-15 * * 1-5`（工作日交易时段每 15 分钟）
+建议 cron 表达式：
+- 情绪分析：`*/15 9-15 * * 1-5`（交易时段每 15 分钟）
+- 龙头日归集：`30 16 * * 1-5`（每日盘后）
+- 龙头周维护：`0 9 * * 1`（周一上午）
 
 ---
 
@@ -335,6 +388,25 @@ GET /api/v1/realtime/precious-metals
 ```
 GET /api/v1/strategies
 GET /api/v1/strategies/{id}?date=&top=
+GET /api/v1/strategies/industry_leader_consensus?date=&industry=&listing=&limit=  🆕
+```
+
+**行业龙头池 🆕**：
+```
+GET    /api/v1/industry-leaders/categories
+POST   /api/v1/industry-leaders/categories
+GET    /api/v1/industry-leaders/categories/{code}?recursive=1&listing=
+GET    /api/v1/industry-leaders/leaders?industry=&tier=&tag=&listing=&active=&limit=
+POST   /api/v1/industry-leaders/leaders
+PATCH  /api/v1/industry-leaders/leaders/{id}
+DELETE /api/v1/industry-leaders/leaders/{id}
+GET    /api/v1/industry-leaders/leaders/{id}/history
+GET    /api/v1/industry-leaders/leaders/diff?from=&to=&industry=&listing=
+GET    /api/v1/industry-leaders/by-stock/{code}?listing=&active=
+POST   /api/v1/industry-leaders/import?source=all&date=
+GET    /api/v1/industry-leaders/export?fmt=json|csv
+GET    /api/v1/industry-leaders/backtest/consensus?start=&end=&industry=&top=&watch=
+GET    /api/v1/industry-leaders/auto-pool/suggest?min_score=&min_events=
 ```
 
 **模拟交易**：
@@ -365,6 +437,7 @@ GET          /api/v1/cron/logs
 6. **策略可组合**：策略层从多数据源取数据交叉分析，与数据源解耦
 7. **情绪分析内嵌** 🆕：五因子模型直接调用 DB 和策略函数，不走 HTTP，零开销
 8. **缓存模式** 🆕：情绪分析结果缓存在 SQLite，API 读缓存 <10ms 响应
+9. **行业龙头池** 🆕：手工 + 4 源自动归集 + 衰减/降级/退池闭环 + 多源共振自动入池 + ST 自动检测 + 回测脚本 + 前端面板
 
 ---
 
@@ -374,7 +447,7 @@ GET          /api/v1/cron/logs
 fin-data/
 ├── query_api.py                 # FastAPI 入口
 ├── db.py                        # 数据库层（schema + CRUD，14 张表）
-├── sources.py                   # 数据源注册表（9 个数据源）
+├── sources.py                   # 数据源注册表（11 个数据源，含 industry_leaders 🆕）
 ├── api_routes.py                # 通用数据源路由
 ├── sentiment_routes.py          # 🆕 情绪分析路由
 ├── strategy_routes.py           # 策略路由
@@ -406,8 +479,12 @@ fin-data/
 ├── realtime_precious_metals.py  # 实时：贵金属
 ├── jin10_handler.py             # 实时：金十 MCP
 ├── tushare_handler.py           # Tushare 金融数据
-├── strategies/                  # 策略算法
+├── strategies/                  # 策略算法（6 个，含 industry_leader_consensus 🆕）
 │   └── strategies.py
+├── industry_leaders/            # 🆕 行业龙头池子项目
+│   ├── schema.py store.py importer.py exporter.py routes.py cli.py
+│   ├── strategy_adapter.py backtest.py
+│   └── seeds/ (12 个主题种子包)
 ├── requirements.txt             # Python 依赖
 ├── deploy.sh                    # 部署管理脚本
 ├── data/                        # 数据文件（运行时生成）

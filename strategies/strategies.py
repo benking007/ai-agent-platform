@@ -52,6 +52,8 @@ def list_strategies() -> list[dict]:
         {"id": "topic_leaders", "name": "题材龙头", "desc": "优品题材按成分股数取龙头代表"},
         {"id": "emo_strength", "name": "情绪强度", "desc": "涨停池与异动解读交集"},
         {"id": "flash_driven", "name": "快讯驱动", "desc": "快讯关键词命中 + 相关题材及成分股，消息驱动观察池"},
+        {"id": "industry_leader_consensus", "name": "行业龙头多源共振",
+         "desc": "在 industry_leaders 池基础上叠加机构净买 / 红K线 / 涨停池信号，输出综合评分排序"},
     ]
 
 
@@ -290,4 +292,150 @@ def run_flash_driven(
         "count": len(flat_items),
         "items": flat_items,
         "groups": groups,
+    }
+
+
+def run_industry_leader_consensus(
+    date_str: str,
+    industry: Optional[str] = None,
+    listing: Optional[str] = None,
+    top_org: int = 100,
+    top_kline: int = 100,
+    pool_names: Optional[list[str]] = None,
+    weight_base: float = 1.0,
+    weight_org: float = 1.5,
+    weight_red: float = 1.0,
+    weight_pct: float = 0.8,
+    weight_pool: float = 1.5,
+    limit: int = 100,
+    db_path: Optional[str] = None,
+) -> dict[str, Any]:
+    """
+    行业龙头多源共振：以 industry_leaders 为基础池，对每只标的累加当日多源信号分。
+
+    分数 = base_score（来自 leader.tier 反向：tier1=30, tier2=20, tier3=10）
+         + weight_org * (101 - org_rank)            (仅 top_org 内)
+         + weight_red * red_days_in_period          (kline top_n)
+         + weight_pct * period_change_pct           (kline top_n)
+         + weight_pool * (limit_up_days * 8)        (涨停池命中)
+    """
+    from industry_leaders import store as il_store
+    from db import (
+        list_eastmoney_org_trade_by_date,
+        list_kline_stats_by_date,
+        list_xuangubao_pool_by_date,
+    )
+
+    pool_names = pool_names or ["limit_up", "yesterday_limit_up"]
+
+    # 1) 基础池：industry_leaders（在池）
+    base_rows = il_store.list_leaders(
+        industry_code=industry, listing=listing, active=True, limit=10000, db_path=db_path,
+    )
+    if not base_rows:
+        return {
+            "strategy_id": "industry_leader_consensus",
+            "date": date_str, "count": 0, "items": [],
+            "note": "industry_leaders 池为空，请先 seed-pack",
+        }
+
+    # 行业名映射
+    ind_map = {x["code"]: x["name"] for x in il_store.list_industries(db_path=db_path)}
+
+    # 累积分：(stock_code, listing) -> {meta..., score, signals[]}
+    agg: dict[tuple[str, str], dict[str, Any]] = {}
+    base_tier_score = {1: 30.0, 2: 20.0, 3: 10.0}
+    for r in base_rows:
+        key = (r["stock_code"], r.get("listing") or "CN")
+        if key not in agg:
+            agg[key] = {
+                "stock_code": r["stock_code"],
+                "stock_name": r["stock_name"],
+                "listing": r.get("listing") or "CN",
+                "industries": [],
+                "best_tier": r["tier"],
+                "score": 0.0,
+                "signals": [],
+            }
+        agg[key]["industries"].append({
+            "code": r["industry_code"],
+            "name": ind_map.get(r["industry_code"], ""),
+            "tier": r["tier"],
+        })
+        agg[key]["best_tier"] = min(agg[key]["best_tier"], r["tier"])
+
+    for k, v in agg.items():
+        delta = base_tier_score.get(v["best_tier"], 5.0) * weight_base
+        v["score"] += delta
+        v["signals"].append({"src": "leader_base", "tier": v["best_tier"], "delta": delta})
+
+    # 2) 机构净买 top
+    try:
+        org_rows = list_eastmoney_org_trade_by_date(date_str, db_path=db_path) or []
+    except TypeError:
+        org_rows = list_eastmoney_org_trade_by_date(date_str) or []
+    for r in org_rows[:top_org]:
+        rank = int(r.get("rank") or 99)
+        code = _norm_code(r.get("secucode") or r.get("symbol") or "")
+        if not code:
+            continue
+        for key in (k for k in agg if k[0] == code):
+            d = (max(0, top_org + 1 - rank)) * weight_org
+            agg[key]["score"] += d
+            agg[key]["signals"].append({"src": "org_trade", "rank": rank, "delta": round(d, 2)})
+
+    # 3) 红 K 线 top
+    try:
+        red_rows = list_kline_stats_by_date(
+            date_str, order_by="red_days_in_period", limit=top_kline, db_path=db_path,
+        ) or []
+    except TypeError:
+        red_rows = list_kline_stats_by_date(date_str, order_by="red_days_in_period", limit=top_kline) or []
+    for r in red_rows:
+        code = _norm_code(r.get("stock_code") or r.get("symbol") or r.get("secucode") or "")
+        if not code:
+            continue
+        red = float(r.get("red_days_in_period") or 0)
+        pct = float(r.get("period_change_pct") or 0)
+        for key in (k for k in agg if k[0] == code):
+            d = red * weight_red + pct * weight_pct
+            agg[key]["score"] += d
+            agg[key]["signals"].append({
+                "src": "kline", "red30": red, "chgPct": pct, "delta": round(d, 2),
+            })
+
+    # 4) 涨停池连板高度
+    try:
+        pool_data = list_xuangubao_pool_by_date(date_str, db_path=db_path)
+    except TypeError:
+        pool_data = list_xuangubao_pool_by_date(date_str)
+    pools = (pool_data.get("pools") or {}) if isinstance(pool_data, dict) else {}
+    for pn in pool_names:
+        for r in pools.get(pn) or []:
+            code = _norm_code(r.get("symbol") or "")
+            days = int(r.get("limit_up_days") or 1)
+            if not code:
+                continue
+            for key in (k for k in agg if k[0] == code):
+                d = days * 8 * weight_pool
+                agg[key]["score"] += d
+                agg[key]["signals"].append({
+                    "src": "xuangubao", "pool": pn, "days": days, "delta": round(d, 2),
+                })
+
+    items = sorted(agg.values(), key=lambda x: -x["score"])[:limit]
+    for it in items:
+        it["score"] = round(it["score"], 2)
+
+    return {
+        "strategy_id": "industry_leader_consensus",
+        "name": "行业龙头多源共振",
+        "date": date_str,
+        "filters": {"industry": industry, "listing": listing, "limit": limit},
+        "weights": {
+            "base": weight_base, "org": weight_org,
+            "red": weight_red, "pct": weight_pct, "pool": weight_pool,
+        },
+        "count": len(items),
+        "items": items,
     }

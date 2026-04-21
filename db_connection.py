@@ -1,0 +1,337 @@
+# -*- coding: utf-8 -*-
+"""
+数据库连接抽象层：统一 MySQL / SQLite 双后端。
+
+设计目标：
+- 全项目所有模块通过本文件的 get_connection() 获取连接
+- 返回的连接对象行为一致：
+  - cursor.execute(sql, params) 使用 %s 占位符（MySQL 原生风格）
+  - SQLite 后端自动将 %s 转为 ? 后执行
+  - fetchone() 返回 dict-like 对象（MySQL 用 DictCursor，SQLite 用 Row）
+- 建表 SQL 的差异通过 adapt_schema() 处理
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from typing import Any, Optional
+
+from db_config import (
+    DB_CHARSET,
+    DB_HOST,
+    DB_NAME,
+    DB_PASSWORD,
+    DB_PORT,
+    DB_SQLITE_PATH,
+    DB_TYPE,
+    DB_USER,
+    is_mysql,
+)
+
+
+# ---------- SQLite 包装：让 ? 占位符自动适配 %s 风格的 SQL ----------
+
+def _adapt_sql(sql: str, for_mysql: bool) -> str:
+    """
+    SQL 语法自动适配。
+    - SQLite 模式：%s → ?
+    - MySQL 模式：
+      - INSERT OR REPLACE INTO → REPLACE INTO
+      - INSERT OR IGNORE INTO → INSERT IGNORE INTO
+      - ON CONFLICT(...) DO UPDATE SET ... → ON DUPLICATE KEY UPDATE ...
+      - substr( → SUBSTRING(
+      - date('now', ...) → DATE_ADD(CURDATE(), ...)
+    """
+    if for_mysql:
+        import re
+        sql = sql.replace("INSERT OR REPLACE INTO", "REPLACE INTO")
+        sql = sql.replace("INSERT OR IGNORE INTO", "INSERT IGNORE INTO")
+        sql = re.sub(
+            r"ON\s+CONFLICT\s*\([^)]*\)\s+DO\s+UPDATE\s+SET\b",
+            "ON DUPLICATE KEY UPDATE",
+            sql, flags=re.IGNORECASE,
+        )
+        sql = re.sub(r"\bexcluded\.", "VALUES(", sql)
+        if "VALUES(" in sql and "ON DUPLICATE KEY UPDATE" in sql:
+            parts = sql.split("ON DUPLICATE KEY UPDATE")
+            if len(parts) == 2:
+                update_part = parts[1]
+                update_part = re.sub(r"VALUES\((\w+)\)", r"VALUES(\1)", update_part)
+                sql = parts[0] + "ON DUPLICATE KEY UPDATE" + update_part
+    else:
+        sql = sql.replace("%s", "?")
+    return sql
+
+
+class _MySQLConnectionWrapper:
+    """包装 pymysql 连接，自动适配 SQLite 风格的 SQL。"""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, sql: str, params: Any = None) -> Any:
+        sql = _adapt_sql(sql, for_mysql=True)
+        cur = self._conn.cursor()
+        if params is None:
+            cur.execute(sql)
+        elif isinstance(params, (list, tuple)):
+            cur.execute(sql, params)
+        else:
+            cur.execute(sql, params)
+        return cur
+
+    def executemany(self, sql: str, params_list: Any) -> Any:
+        sql = _adapt_sql(sql, for_mysql=True)
+        cur = self._conn.cursor()
+        cur.executemany(sql, params_list)
+        return cur
+
+    def executescript(self, sql: str) -> Any:
+        cur = self._conn.cursor()
+        for statement in sql.split(";"):
+            statement = statement.strip()
+            if statement:
+                try:
+                    adapted = _adapt_sql(statement, for_mysql=True)
+                    if adapted.upper().startswith("PRAGMA"):
+                        continue
+                    cur.execute(adapted)
+                except Exception:
+                    pass
+        self._conn.commit()
+        return cur
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+    def cursor(self):
+        return self._conn.cursor()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self._conn.close()
+
+
+class _SQLiteConnectionWrapper:
+    """包装 sqlite3.Connection，将 %s 占位符自动转为 ?"""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def execute(self, sql: str, params: Any = None) -> Any:
+        sql = _adapt_sql(sql, for_mysql=False)
+        if params is None:
+            return self._conn.execute(sql)
+        return self._conn.execute(sql, params)
+
+    def executemany(self, sql: str, params_list: Any) -> Any:
+        sql = _adapt_sql(sql, for_mysql=False)
+        return self._conn.executemany(sql, params_list)
+
+    def executescript(self, sql: str) -> Any:
+        return self._conn.executescript(sql)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+    def cursor(self):
+        return _SQLiteCursorWrapper(self._conn.cursor())
+
+    @property
+    def row_factory(self):
+        return self._conn.row_factory
+
+    @row_factory.setter
+    def row_factory(self, value):
+        self._conn.row_factory = value
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self._conn.__exit__(*args)
+
+
+class _SQLiteCursorWrapper:
+    """包装 sqlite3.Cursor"""
+
+    def __init__(self, cur):
+        self._cur = cur
+
+    def execute(self, sql: str, params: Any = None) -> "_SQLiteCursorWrapper":
+        sql = sql.replace("%s", "?")
+        if params is None:
+            self._cur.execute(sql)
+        else:
+            self._cur.execute(sql, params)
+        return self
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    @property
+    def lastrowid(self):
+        return self._cur.lastrowid
+
+    @property
+    def rowcount(self):
+        return self._cur.rowcount
+
+    @property
+    def description(self):
+        return self._cur.description
+
+
+# ---------- 公共接口 ----------
+
+def get_connection(db_path: Optional[str] = None):
+    """
+    获取数据库连接。
+
+    MySQL 模式：返回 pymysql 连接（DictCursor），SQL 用 %s 占位符。
+    SQLite 模式：返回包装后的 sqlite3 连接，自动将 %s 转为 ?。
+    """
+    if is_mysql() and db_path is None:
+        import pymysql
+        import pymysql.cursors
+        conn = pymysql.connect(
+            host=DB_HOST,
+            port=DB_PORT,
+            user=DB_USER,
+            password=DB_PASSWORD,
+            database=DB_NAME,
+            charset=DB_CHARSET,
+            cursorclass=pymysql.cursors.DictCursor,
+            autocommit=False,
+            connect_timeout=10,
+            read_timeout=30,
+            write_timeout=30,
+        )
+        return _MySQLConnectionWrapper(conn)
+    else:
+        path = db_path or DB_SQLITE_PATH
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        conn = sqlite3.connect(path, timeout=15)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA busy_timeout = 10000")
+        return _SQLiteConnectionWrapper(conn)
+
+
+def adapt_schema(sqlite_sql: str) -> str:
+    """
+    将 SQLite 建表 SQL 适配为 MySQL。
+
+    转换规则：
+    - INTEGER PRIMARY KEY AUTOINCREMENT → INT AUTO_INCREMENT PRIMARY KEY
+    - TEXT → VARCHAR(512) 或 LONGTEXT（大字段）
+    - REAL → DOUBLE
+    - INTEGER → INT
+    - CREATE TABLE IF NOT EXISTS → CREATE TABLE IF NOT EXISTS ... ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    - 移除 PRAGMA 语句
+    - UNIQUE(...) 保留
+    """
+    if not is_mysql():
+        return sqlite_sql
+
+    import re
+
+    lines = sqlite_sql.strip().split("\n")
+    result_lines = []
+    in_create = False
+
+    for line in lines:
+        stripped = line.strip()
+
+        if stripped.upper().startswith("PRAGMA"):
+            continue
+
+        if stripped.upper().startswith("CREATE TABLE"):
+            in_create = True
+
+        if in_create:
+            # AUTOINCREMENT → AUTO_INCREMENT
+            line = re.sub(
+                r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT",
+                "INT AUTO_INCREMENT PRIMARY KEY",
+                line, flags=re.IGNORECASE,
+            )
+            # INTEGER PRIMARY KEY (without AUTOINCREMENT, e.g. ths_flash)
+            line = re.sub(
+                r"INTEGER\s+PRIMARY\s+KEY(?!\s+AUTO)",
+                "BIGINT PRIMARY KEY",
+                line, flags=re.IGNORECASE,
+            )
+
+            # 大文本字段：仅对列名含这些后缀/关键字的列用 LONGTEXT
+            # 列定义格式如 "  col_name TEXT NOT NULL," 取第一个 word 作为列名
+            words = stripped.split()
+            col_name_lower = words[0].lower().strip("`'\"") if words else ""
+            # 跳过非列定义行（UNIQUE/FOREIGN/CREATE/INDEX）
+            if col_name_lower in ("unique", "foreign", "create", "index", "primary", ")"):
+                col_name_lower = ""
+            is_large_text = any(kw in col_name_lower for kw in
+                   ["_json", "output", "raw_json", "summary", "content",
+                    "drive_logic", "explanation", "from_value", "to_value",
+                    "extra_json", "raw_result", "factors_json", "remark",
+                    "advice_json", "distribution", "keywords_json",
+                    "market_summary", "dynamic_tips", "reason",
+                    "description", "report_path", "surge_reason",
+                    "raw_signal"])
+            if is_large_text:
+                line = re.sub(r"\bTEXT\b", "LONGTEXT", line, count=1, flags=re.IGNORECASE)
+            else:
+                line = re.sub(r"\bTEXT\b", "VARCHAR(512)", line, flags=re.IGNORECASE)
+
+            line = re.sub(r"\bREAL\b", "DOUBLE", line, flags=re.IGNORECASE)
+            # INTEGER (not part of PRIMARY KEY) → INT
+            line = re.sub(r"\bINTEGER\b(?!\s+PRIMARY)", "INT", line, flags=re.IGNORECASE)
+
+        if stripped.startswith(")") and in_create:
+            if ";" in stripped:
+                line = stripped.rstrip(";") + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;"
+            in_create = False
+
+        result_lines.append(line)
+
+    return "\n".join(result_lines)
+
+
+def execute_schema(conn, schema_sql: str) -> None:
+    """执行建表 SQL（兼容 MySQL 和 SQLite）。"""
+    sql = adapt_schema(schema_sql) if is_mysql() else schema_sql
+    if is_mysql():
+        cursor = conn.cursor()
+        for statement in sql.split(";"):
+            statement = statement.strip()
+            if statement and not statement.upper().startswith("PRAGMA"):
+                try:
+                    cursor.execute(statement)
+                except Exception:
+                    pass
+        conn.commit()
+    else:
+        conn.executescript(sql)
+
+
+def get_db_type() -> str:
+    return DB_TYPE

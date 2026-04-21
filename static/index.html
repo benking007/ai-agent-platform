@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>财经数据 · 快讯检索与盘前快讯</title>
   <link rel="stylesheet" href="/static/style.css?v=4" />
+  <link rel="stylesheet" href="/static/industry_leaders_snippet.css?v=1" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -28,6 +29,7 @@
       <button type="button" id="tab-paper" class="tab" data-tab="paper" role="tab" aria-selected="false">模拟交易</button>
       <button type="button" id="tab-cron" class="tab" data-tab="cron" role="tab" aria-selected="false">定时任务</button>
       <button type="button" id="tab-jin10" class="tab" data-tab="jin10" role="tab" aria-selected="false">金十数据</button>
+      <button type="button" id="tab-industry" class="tab" data-tab="industry" role="tab" aria-selected="false">行业龙头</button>
     </nav>
 
     <section id="panel-search" class="panel active" role="tabpanel">
@@ -305,6 +307,68 @@
       <div class="result-meta" id="jin10-meta" aria-live="polite"></div>
       <ol class="result-list" id="result-jin10" aria-label="金十数据结果"></ol>
     </section>
+
+    <section id="panel-industry" class="panel" role="tabpanel" hidden>
+      <div class="il-toolbar">
+        <label>行业代码</label>
+        <input type="text" id="il-industry" placeholder="如 IND_SEMI / 留空看全部" />
+        <label>市场</label>
+        <select id="il-listing">
+          <option value="">全部</option>
+          <option value="CN">A 股</option>
+          <option value="HK">港股</option>
+        </select>
+        <label>tier</label>
+        <select id="il-tier">
+          <option value="">全部</option>
+          <option value="1">1·绝对</option>
+          <option value="2">2·次龙头</option>
+          <option value="3">3·候选</option>
+        </select>
+        <label><input type="checkbox" id="il-recursive" /> 递归子行业</label>
+        <button type="button" class="btn btn-primary" id="il-load">查询龙头</button>
+        <span id="il-msg" class="il-msg"></span>
+      </div>
+
+      <div class="il-layout">
+        <aside class="il-tree" id="il-tree" aria-label="行业树"></aside>
+
+        <div>
+          <div class="il-section-title">在池龙头</div>
+          <table>
+            <thead>
+              <tr>
+                <th>行业码</th><th>行业名</th><th>股票码</th><th>名称</th>
+                <th>市场</th><th>tier</th><th>score</th><th>source</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="il-leaders-tbody"></tbody>
+          </table>
+
+          <div class="il-section-title">反查（by-stock）</div>
+          <div class="il-toolbar">
+            <input type="text" id="il-bystock-input" placeholder="股票代码，如 603501 / 00700" />
+            <button type="button" class="btn btn-secondary" id="il-bystock-btn">反查行业身份</button>
+          </div>
+          <div class="il-bystock" id="il-bystock"></div>
+
+          <div class="il-section-title">区间 diff（池子变化复盘）</div>
+          <div class="il-toolbar">
+            <label>from</label><input type="date" id="il-diff-from" />
+            <label>to</label><input type="date" id="il-diff-to" />
+            <button type="button" class="btn btn-secondary" id="il-diff-load">对比</button>
+            <span id="il-diff-msg" class="il-msg"></span>
+          </div>
+          <div class="il-diff-detail" id="il-diff-detail"></div>
+
+          <div class="il-section-title">IND_EXT_AUTO 升格建议</div>
+          <div class="il-toolbar">
+            <button type="button" class="btn btn-secondary" id="il-auto-load">查询自动池建议</button>
+          </div>
+          <div class="il-auto-pool" id="il-auto-pool"></div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="footer">
@@ -312,5 +376,30 @@
   </footer>
 
   <script src="/static/app.js?v=11"></script>
+  <script src="/static/industry_leaders_snippet.js?v=1"></script>
+  <script>
+    // tab 切换钩子：点击"行业龙头"时显示对应面板并触发初始化
+    document.addEventListener("click", function (e) {
+      var t = e.target;
+      if (!t || !t.classList || !t.classList.contains("tab")) return;
+      var target = t.getAttribute("data-tab");
+      var panels = document.querySelectorAll(".panel");
+      panels.forEach(function (p) {
+        if (p.id === "panel-industry") {
+          var on = (target === "industry");
+          p.classList.toggle("active", on);
+          p.hidden = !on;
+          if (on && typeof window.industryPanelInit === "function") {
+            window.industryPanelInit();
+          }
+        }
+      });
+      // tab 高亮（与 app.js 同步）
+      document.querySelectorAll(".tab").forEach(function (x) {
+        x.classList.toggle("active", x.getAttribute("data-tab") === target);
+        x.setAttribute("aria-selected", x.getAttribute("data-tab") === target ? "true" : "false");
+      });
+    });
+  </script>
 </body>
 </html>

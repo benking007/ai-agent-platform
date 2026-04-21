@@ -103,6 +103,18 @@ cmd_start() {
 
     if pid=$(_get_pid); then
         info "服务已启动 (PID: ${pid})"
+        # 等待 /health 可达（最多 15 秒）
+        info "等待 API 就绪..."
+        local i=0
+        while [ $i -lt 15 ]; do
+            if curl -sf "http://127.0.0.1:${PORT}/health" > /dev/null 2>&1; then
+                info "API 就绪 ✓"
+                return 0
+            fi
+            sleep 1
+            i=$((i + 1))
+        done
+        warn "进程已启动但 /health 15 秒内未响应，请检查日志: tail -50 ${LOG_FILE}"
     else
         error "启动失败，查看日志: tail -50 ${LOG_FILE}"
         exit 1
@@ -138,11 +150,18 @@ cmd_restart() {
 cmd_status() {
     if pid=$(_get_pid); then
         info "服务运行中 (PID: ${pid})"
-        # 检查 HTTP 健康
-        if curl -sf "http://127.0.0.1:${PORT}/api/v1/sources" > /dev/null 2>&1; then
-            info "HTTP API 正常"
+        local resp
+        if resp=$(curl -sf "http://127.0.0.1:${PORT}/health" 2>/dev/null); then
+            local status
+            status=$(echo "$resp" | python3 -c "import sys,json;print(json.load(sys.stdin).get('status','?'))" 2>/dev/null || echo "?")
+            if [ "$status" = "ok" ]; then
+                info "健康状态: ok ✓"
+            else
+                warn "健康状态: ${status} (部分组件异常)"
+                echo "$resp" | python3 -m json.tool 2>/dev/null || echo "$resp"
+            fi
         else
-            warn "进程存在但 HTTP 不响应"
+            warn "进程存在但 /health 不响应"
         fi
     else
         echo "服务未运行"
@@ -152,11 +171,18 @@ cmd_status() {
 cmd_health() {
     info "检查 fin-data 健康状态..."
     local resp
-    if resp=$(curl -sf "http://127.0.0.1:${PORT}/api/v1/sources" 2>/dev/null); then
-        info "API 响应正常:"
+    local http_code
+    http_code=$(curl -sf -o /dev/null -w "%{http_code}" "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "000")
+    resp=$(curl -sf "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "")
+    if [ "$http_code" = "200" ]; then
+        info "健康状态: ok ✓"
         echo "$resp" | python3 -m json.tool 2>/dev/null || echo "$resp"
+    elif [ "$http_code" = "503" ]; then
+        warn "服务降级 (503):"
+        echo "$resp" | python3 -m json.tool 2>/dev/null || echo "$resp"
+        exit 1
     else
-        error "无法连接 http://127.0.0.1:${PORT}/api/v1/sources"
+        error "无法连接 http://127.0.0.1:${PORT}/health (HTTP ${http_code})"
         exit 1
     fi
 }
@@ -179,15 +205,22 @@ cmd_systemd_install() {
 [Unit]
 Description=Fin-Data Financial Database API
 After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=root
 WorkingDirectory=${FIN_DATA_DIR}
-ExecStart=${VENV_DIR}/bin/uvicorn query_api:app --host ${HOST} --port ${PORT}
-Restart=on-failure
-RestartSec=10
+ExecStart=${VENV_DIR}/bin/uvicorn query_api:app --host ${HOST} --port ${PORT} --log-level info
+ExecStartPost=/bin/sh -c 'sleep 3 && curl -sf http://127.0.0.1:${PORT}/health > /dev/null || exit 1'
+Restart=always
+RestartSec=5
+WatchdogSec=120
 Environment=PYTHONPATH=${FIN_DATA_DIR}
+
+StandardOutput=append:${FIN_DATA_DIR}/logs/uvicorn.log
+StandardError=append:${FIN_DATA_DIR}/logs/uvicorn.log
 
 [Install]
 WantedBy=multi-user.target

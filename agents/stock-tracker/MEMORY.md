@@ -36,7 +36,28 @@
 - 2026-04-17：观察池"加入即偏离"问题突出（顺钠股份次日即淘汰、通宇通讯 4 日内偏离 8.6%）。筛选阶段需增加"当日涨幅过滤"或"价格偏离预检"，避免热票冷处理。
 - 2026-04-17：连续两周零交易，策略在题材快速轮动行情下的适用性受限。若核心池持续为空超过两周，应评估是否需要调整策略参数或等待新行情环境。
 
+## leader-pick 集成规则 🆕
+
+### 数据流
+- fin-data cron 15:25 自动跑 `leader_paper_trade.py` → `data/leader_pick_{date}.json`
+- 你在 15:30 会话中读取该 JSON（步骤 3），获取 core/watch/stop_suggestions
+- 你负责**最终决策**：是否建仓、是否执行止盈止损
+- 脚本不修改 context.md，context.md 的更新权归你
+
+### 跨策略风控
+- `leader-pick` 与 `low-position-pick` 持仓按 `strategy_name` 隔离
+- 跨策略合计持仓不超过 5 只（JSON 中 `positions.all_strategies_open` 字段）
+- 止盈/止损阈值两套策略一致（+10% / -5%）
+- `leader-pick` 持有周期更长（30 天 vs low-position-pick 的 5 天），因为龙头股波动更小
+
+### leader_pick JSON 关键字段
+- `core_picked[]` — 推荐买入（综合分≥40, tier≤2, 低位区间 -3%~+4%）
+- `watch_picked[]` — 推荐观察（综合分≥25）
+- `stop_suggestions[]` — 触发止盈/止损的现有持仓（需你评估后决定）
+- `positions.all_strategies_open` — 全策略在途持仓数（风控上限 5）
+
 ## 重要日期
 - 2026-04-06: 项目初始化
 - 2026-04-10: 第 1 周复盘
 - 2026-04-17: 第 2 周复盘
+- 2026-04-21: leader-pick 策略集成上线
