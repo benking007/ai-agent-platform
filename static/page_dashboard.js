@@ -99,6 +99,61 @@
     container.append(wrap);
   }
 
+  function renderCookieAlert() {
+    // 雪球 cookie 失效 → 采集降级到 mock 数据，醒目提示去更新
+    return el('div', {
+      className: 'sentiment-alert',
+      style: {
+        background: 'rgba(196, 139, 39, 0.12)',
+        border: '1px solid rgba(196, 139, 39, 0.35)',
+        borderRadius: '6px',
+        padding: '10px 12px',
+        marginBottom: '12px',
+        fontSize: '13px',
+        color: 'var(--warning)',
+        lineHeight: 1.5,
+      },
+    },
+      el('div', { style: { fontWeight: '600', marginBottom: '4px' } },
+        '⚠️ 雪球 Cookie 已失效 · 当前使用模拟社区数据'),
+      el('div', { style: { fontSize: '12px', color: 'var(--text-soft)' } },
+        '请更新环境变量 ',
+        el('code', {
+          style: {
+            background: 'var(--bg-subtle)',
+            padding: '1px 5px',
+            borderRadius: '3px',
+            fontSize: '11px',
+          },
+        }, 'XUEQIU_COOKIE'),
+        ' 后重启服务（或覆盖 ',
+        el('code', {
+          style: {
+            background: 'var(--bg-subtle)',
+            padding: '1px 5px',
+            borderRadius: '3px',
+            fontSize: '11px',
+          },
+        }, 'data/xueqiu_cookie.txt'),
+        ' 首行，无需重启）',
+      ),
+    );
+  }
+
+  function renderStaleAlert(warning) {
+    return el('div', {
+      style: {
+        background: 'var(--bg-subtle)',
+        border: '1px dashed var(--border)',
+        borderRadius: '6px',
+        padding: '7px 10px',
+        marginBottom: '10px',
+        fontSize: '12px',
+        color: 'var(--text-muted)',
+      },
+    }, '⏱ ' + warning);
+  }
+
   async function loadSentiment() {
     const container = $('sentiment-content');
     if (!container) return;
@@ -107,15 +162,43 @@
       const data = await api('sentiment/analysis');
       container.innerHTML = '';
 
+      // _meta.is_mock=true 表示采集降级；_meta.warning 表示缓存过期等
+      var meta = data._meta || {};
+      if (meta.is_mock) {
+        container.append(renderCookieAlert());
+      }
+      if (meta.warning) {
+        container.append(renderStaleAlert(meta.warning));
+      }
+
       const score = data.composite_score;
       const level = data.level || '--';
       const advice = data.advice || {};
-      const factors = data.factors || [];
+      // factors 后端返回的是 dict（按权重 key），转换为数组便于渲染
+      const factorDict = data.factors || {};
+      const FACTOR_LABELS = {
+        text_sentiment: '社区情绪',
+        fund_flow: '资金面',
+        market_breadth: '市场面',
+        technical: '技术面',
+        emotion_strength: '情绪强度',
+      };
+      const factors = Object.keys(factorDict).map(function (k) {
+        var f = factorDict[k] || {};
+        return {
+          key: k,
+          name: FACTOR_LABELS[k] || k,
+          score: typeof f.score === 'number' ? (f.score * 100) : f.score,
+          weight: f.weight,
+        };
+      });
 
+      // composite_score 是 0-1 的浮点（后端格式化为 :.0%），这里 ×100 显示为整数
+      const score100 = score != null ? Math.round(Number(score) * 100) : null;
       const scoreEl = el('div', {
         className: 'sentiment-score',
-        style: { fontSize: '36px', fontWeight: '700', color: scoreColor(score), lineHeight: '1.2', marginBottom: '4px' },
-      }, score != null ? String(Math.round(score)) : '--');
+        style: { fontSize: '36px', fontWeight: '700', color: scoreColor(score100), lineHeight: '1.2', marginBottom: '4px' },
+      }, score100 != null ? String(score100) : '--');
 
       const levelEl = el('div', {
         style: { fontSize: '14px', color: 'var(--text-secondary)', marginBottom: '12px' },
