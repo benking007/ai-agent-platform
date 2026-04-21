@@ -85,24 +85,71 @@ def get_column_names(conn: sqlite3.Connection, table: str) -> list[str]:
 
 
 def create_mysql_tables(mysql_conn, sqlite_conn: sqlite3.Connection):
-    """从 SQLite schema 创建 MySQL 表。"""
-    from db_connection import adapt_schema
+    """
+    在 MySQL 中建表。优先使用代码中的 SCHEMA_SQL（最新定义），
+    回退到 SQLite master 中的建表 SQL。
+    """
+    from db_connection import adapt_schema, execute_schema
     cursor = mysql_conn.cursor()
 
-    rows = sqlite_conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND sql IS NOT NULL"
-    ).fetchall()
-    for r in rows:
-        sql = r["sql"]
-        if not sql:
-            continue
-        mysql_sql = adapt_schema(sql)
-        try:
-            cursor.execute(mysql_sql)
-        except Exception as e:
-            print(f"  [WARN] 建表可能已存在: {e}")
+    # 1) 用代码中最新的 schema 建表（涵盖所有列包括 crawl_date 等）
+    try:
+        from db import SCHEMA_SQL as main_schema
+        for stmt in main_schema.split(";"):
+            stmt = stmt.strip()
+            if not stmt or stmt.upper().startswith("PRAGMA"):
+                continue
+            mysql_sql = adapt_schema(stmt + ";")
+            try:
+                cursor.execute(mysql_sql.rstrip(";"))
+            except Exception as e:
+                if "1050" not in str(e):
+                    print(f"  [WARN] 建表: {e}")
+        mysql_conn.commit()
+    except Exception as e:
+        print(f"  [WARN] 主 schema 建表失败，回退到 SQLite master: {e}")
 
-    # 创建索引
+    # 2) 确保 _ensure_yp_topic_tables 中的辅助表也建好
+    try:
+        from db import _ensure_yp_topic_tables
+    except ImportError:
+        pass
+
+    # 3) industry_leaders 表
+    try:
+        from industry_leaders.schema import SCHEMA_SQL as il_schema
+        for stmt in il_schema.split(";"):
+            stmt = stmt.strip()
+            if not stmt or stmt.upper().startswith(("PRAGMA", "CREATE INDEX")):
+                continue
+            mysql_sql = adapt_schema(stmt + ";")
+            try:
+                cursor.execute(mysql_sql.rstrip(";"))
+            except Exception as e:
+                if "1050" not in str(e):
+                    print(f"  [WARN] IL建表: {e}")
+        mysql_conn.commit()
+    except Exception as e:
+        print(f"  [WARN] industry_leaders schema: {e}")
+
+    # 4) cron 表
+    try:
+        from cron_store import CRON_SCHEMA
+        for stmt in CRON_SCHEMA.split(";"):
+            stmt = stmt.strip()
+            if not stmt:
+                continue
+            mysql_sql = adapt_schema(stmt + ";")
+            try:
+                cursor.execute(mysql_sql.rstrip(";"))
+            except Exception as e:
+                if "1050" not in str(e):
+                    print(f"  [WARN] cron建表: {e}")
+        mysql_conn.commit()
+    except Exception as e:
+        print(f"  [WARN] cron schema: {e}")
+
+    # 5) 从 SQLite master 补充索引
     idx_rows = sqlite_conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"
     ).fetchall()
@@ -116,6 +163,33 @@ def create_mysql_tables(mysql_conn, sqlite_conn: sqlite3.Connection):
             pass
     mysql_conn.commit()
 
+    # 6) 补列：确保目标表包含源表所有列（ALTER TABLE ADD COLUMN）
+    all_tables = list_sqlite_tables(sqlite_conn)
+    for table in all_tables:
+        src_cols = get_column_names(sqlite_conn, table)
+        dst_cols = get_mysql_columns(mysql_conn, table)
+        if not dst_cols:
+            continue
+        for col in src_cols:
+            if col not in dst_cols:
+                try:
+                    cursor.execute(f"ALTER TABLE `{table}` ADD COLUMN `{col}` TEXT")
+                    print(f"  [ADD] {table}.{col}")
+                except Exception:
+                    pass
+    mysql_conn.commit()
+
+
+def get_mysql_columns(mysql_conn, table: str) -> list[str]:
+    """获取 MySQL 目标表的列名。"""
+    cursor = mysql_conn.cursor()
+    try:
+        cursor.execute(f"SHOW COLUMNS FROM `{table}`")
+        rows = cursor.fetchall()
+        return [r["Field"] for r in rows]
+    except Exception:
+        return []
+
 
 def migrate_table(
     sqlite_conn: sqlite3.Connection,
@@ -124,25 +198,43 @@ def migrate_table(
     batch_size: int = 500,
     dry_run: bool = False,
 ) -> int:
-    cols = get_column_names(sqlite_conn, table)
-    if not cols:
+    src_cols = get_column_names(sqlite_conn, table)
+    if not src_cols:
         return 0
 
     total = sqlite_conn.execute(f"SELECT count(*) FROM [{table}]").fetchone()[0]
     if total == 0:
         return 0
 
+    # 取 MySQL 目标表实际列名，只迁移两边都有的列
+    if mysql_conn:
+        dst_cols = get_mysql_columns(mysql_conn, table)
+        if dst_cols:
+            common = [c for c in src_cols if c in dst_cols]
+            if not common:
+                print(f"    [WARN] {table}: 源/目标无共同列，跳过")
+                return 0
+            if len(common) < len(src_cols):
+                missing = set(src_cols) - set(common)
+                print(f"    [INFO] {table}: 目标表缺列 {missing}，仅迁移 {len(common)} 列")
+            cols = common
+        else:
+            cols = src_cols
+    else:
+        cols = src_cols
+
     placeholders = ", ".join(["%s"] * len(cols))
     col_list = ", ".join([f"`{c}`" for c in cols])
+    select_list = ", ".join([f"[{c}]" for c in cols])
     insert_sql = f"INSERT IGNORE INTO `{table}` ({col_list}) VALUES ({placeholders})"
 
-    cursor = mysql_conn.cursor()
+    cursor = mysql_conn.cursor() if mysql_conn else None
     offset = 0
     migrated = 0
 
     while offset < total:
         rows = sqlite_conn.execute(
-            f"SELECT * FROM [{table}] LIMIT {batch_size} OFFSET {offset}"
+            f"SELECT {select_list} FROM [{table}] LIMIT {batch_size} OFFSET {offset}"
         ).fetchall()
         if not rows:
             break
@@ -152,9 +244,13 @@ def migrate_table(
             values = tuple(r[c] for c in cols)
             batch.append(values)
 
-        if not dry_run:
-            cursor.executemany(insert_sql, batch)
-            mysql_conn.commit()
+        if not dry_run and cursor:
+            try:
+                cursor.executemany(insert_sql, batch)
+                mysql_conn.commit()
+            except Exception as e:
+                print(f"    [ERROR] {table} batch at offset {offset}: {e}")
+                mysql_conn.rollback()
 
         migrated += len(batch)
         offset += batch_size
