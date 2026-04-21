@@ -17,6 +17,7 @@ from typing import Any
 
 AVAILABLE_PACKS = [
     "chip_semiconductor",
+    "ai_themes",
 ]
 
 
