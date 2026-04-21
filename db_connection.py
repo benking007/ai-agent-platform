@@ -269,6 +269,18 @@ def adapt_schema(sqlite_sql: str) -> str:
             in_create = True
 
         if in_create:
+            # MySQL 保留字列名加反引号
+            _MYSQL_RESERVED_COLS = {
+                "rank", "range", "order", "group", "key", "index", "status",
+                "check", "change", "level", "action", "date", "time", "name",
+                "type", "source", "open", "close", "read", "signal",
+            }
+            words_in_line = stripped.split()
+            if words_in_line and not stripped.upper().startswith(("CREATE", "UNIQUE", "FOREIGN", "PRIMARY", ")")):
+                col_candidate = words_in_line[0].strip(",").lower()
+                if col_candidate in _MYSQL_RESERVED_COLS and not col_candidate.startswith("`"):
+                    line = line.replace(words_in_line[0], f"`{words_in_line[0]}`", 1)
+
             # AUTOINCREMENT → AUTO_INCREMENT
             line = re.sub(
                 r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT",
