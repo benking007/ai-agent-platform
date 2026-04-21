@@ -1,0 +1,17 @@
+{
+  "industries": [
+    {"code": "BK0475", "name": "半导体", "level": 2, "source": "manual", "description": "半导体产业链：设备/材料/设计/制造/封测"},
+    {"code": "BK0493", "name": "光伏设备", "level": 2, "source": "manual"},
+    {"code": "BK0735", "name": "电池", "level": 2, "source": "manual"},
+    {"code": "BK0438", "name": "白酒", "level": 2, "source": "manual"},
+    {"code": "BK0471", "name": "医疗器械", "level": 2, "source": "manual"},
+    {"code": "BK1037", "name": "AI算力", "level": 2, "source": "manual", "description": "AI 服务器/光模块/液冷/HBM"}
+  ],
+  "leaders": [
+    {"industry_code": "BK0475", "stock_code": "002371", "stock_name": "北方华创", "tier": 1, "tag": "absolute", "source": "manual", "reason": "国产半导体设备龙头", "score": 100, "start_date": "2026-04-21"},
+    {"industry_code": "BK0475", "stock_code": "688012", "stock_name": "中微公司", "tier": 2, "tag": "sub", "source": "manual", "reason": "刻蚀设备龙头", "score": 80, "start_date": "2026-04-21"},
+    {"industry_code": "BK0735", "stock_code": "300750", "stock_name": "宁德时代", "tier": 1, "tag": "absolute", "source": "manual", "reason": "动力电池绝对龙头", "score": 100, "start_date": "2026-04-21"},
+    {"industry_code": "BK0438", "stock_code": "600519", "stock_name": "贵州茅台", "tier": 1, "tag": "absolute", "source": "manual", "reason": "白酒绝对龙头", "score": 100, "start_date": "2026-04-21"},
+    {"industry_code": "BK1037", "stock_code": "300308", "stock_name": "中际旭创", "tier": 1, "tag": "absolute", "source": "manual", "reason": "光模块龙头", "score": 100, "start_date": "2026-04-21"}
+  ]
+}
