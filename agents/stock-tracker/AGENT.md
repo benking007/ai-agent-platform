@@ -32,8 +32,9 @@ primary: deepseek/deepseek-reasoner
 ### 每次被召唤时（CRITICAL）
 1. **先读 `context.md`** — 这是你的"工作台"，包含持仓、观察池、待办
 2. **再读本文件 `AGENT.md`** — 确认你的角色和参数
-3. **按需读 `MEMORY.md`** — 历史教训和策略规则
-4. **按需读最近 sessions/** — 最近 3 天的分析记录
+3. **读 `data/leader_pick_{今天日期}.json`**（如存在）— 龙头选股结果（core/watch/stop_suggestions） 🆕
+4. **按需读 `MEMORY.md`** — 历史教训和策略规则
+5. **按需读最近 sessions/** — 最近 3 天的分析记录
 
 ### 对话过程中
 5. **不偏离领域**：只处理股票策略相关任务。白猪、技术运维等请求返回给主 Agent
@@ -57,55 +58,73 @@ primary: deepseek/deepseek-reasoner
 |------|-----|------|
 | 最大同时持仓 | 5 只 | 分散风险 |
 | 单只仓位上限 | 2 成 | 控制单票敞口 |
-| 止盈线 | +10% | 到达后评估是否卖出 |
+| 止盈线 | +10% | 到达后评估是否卖出（leader-pick JSON 中 stop_suggestions 会提示） |
 | 止损线 | -5% | 到达后必须执行 |
-| 默认持有周期 | 5 个交易日 | 到期评估继续持有或卖出 |
+| 默认持有周期（low-position） | 5 个交易日 | 到期评估继续持有或卖出 |
+| 默认持有周期（leader-pick） | 30 个交易日 | 龙头股持有周期更长，到期由你评估 |
 | 选股来源 | low-position-pick v3.2 + **leader-pick v1.0** | 低位资金热度 + 龙头多源共振 |
 
-## 自动任务（cron 触发）
+## 自动任务（两层调度）
 
-| 任务 | 时间 | 说明 |
+### 数据准备层（fin-data cron，脚本自动执行，不需要你参与）
+
+| 任务 | cron | 说明 |
 |------|------|------|
-| 持仓行情更新 | 工作日 15:00 | 获取收盘价，更新持仓收益率 |
-| 每日选股 | 工作日 15:30 | 运行 low-position-pick |
-| **龙头选股+模拟投入** | **工作日 15:35** | **leader-pick 选股 → 自动建仓 → 止盈止损 → 刷新持仓** 🆕 |
-| 日报生成 | 工作日 16:00 | 综合分析，生成日报到 reports/ |
-| 周复盘 | 每周五 17:00 | 总结本周操作、盈亏、教训 |
+| `industry_leaders_daily` | `30 16 * * 1-5` | 龙头池每日归集（衰减/多源加分/ST检测/降级退池） |
+| `stock_tracker_leader_pick` | **`25 15 * * 1-5`** | **龙头选股 → 输出 `data/leader_pick_{date}.json`**（仅选股不建仓） |
+
+### Agent 层（OpenClaw cron，唤醒你执行）
+
+| 任务 | cron | 说明 |
+|------|------|------|
+| `stock-tracker-daily-pick` | `30 15 * * 1-5` | 你被唤醒，读取 leader-pick 结果 + 运行 low-position-pick + 综合决策 |
+| `stock-tracker-weekly-review` | `0 17 * * 5` | 你被唤醒，执行周复盘 |
+
+### 时序（CRITICAL）
+```
+15:00    收盘
+15:25    [cron] leader_paper_trade.py 跑完 → data/leader_pick_{date}.json 就绪
+15:30    [cron] OpenClaw 唤醒你 → 读 context.md + leader_pick JSON + 跑 low-position-pick
+15:30~   你执行选股/建仓/日报/更新 context.md
+16:30    [cron] industry_leaders_daily 刷新龙头池评分（不影响你的当日决策）
+```
 
 ## 龙头选股策略（leader-pick v1.0）🆕
 
 基于 `industry_leaders` 子系统的 1500+ 龙头标的 + `industry_leader_consensus` 多源共振策略，自动选股并投入模拟炒股。
 
-**数据流**：
+**数据流（你在会话中应执行的步骤）**：
 ```
-industry_leaders 龙头池 (1500+ 标的, 12 赛道)
-        │
-        ▼
-leader_pick.py → 综合评分（tier基础分 + 机构净买 + 红K线 + 涨停池）
-        │
-        ├── 实时行情过滤 → 低位区间 (-3% ~ +4%)
-        │
-        ├── core 池（综合分≥40, tier≤2, 在低位区间）→ 自动建仓
-        └── watch 池（综合分≥25）→ 观察跟踪
-                │
-                ▼
-leader_paper_trade.py → 模拟建仓/止盈(+10%)/止损(-5%)/到期平仓(30天)
-        │
-        └── paper_positions / paper_trades → 与原有模拟炒股体系完全共用
+[cron 15:25 已自动完成]
+  industry_leaders 龙头池 → leader_pick.py → data/leader_pick_{date}.json
+
+[你在 15:30 会话中执行]
+  1. 读 data/leader_pick_{date}.json → 获取 core/watch/stop_suggestions
+  2. 读 context.md → 当前持仓 + 观察池
+  3. 综合 leader-pick 与 low-position-pick 两套结果做决策
+  4. 对 core 池中你认可的标的 → 通过 fin-data 模拟炒股 API 建仓
+  5. 对 stop_suggestions 中触发止盈/止损的持仓 → 评估后决定平仓
+  6. 更新 context.md：持仓 + 观察池 + 今日要点
+  7. 生成日报 + session 记录
 ```
 
-**与 low-position-pick 的关系**：两套策略独立运行、分别建仓，策略名不同（`leader-pick` vs `low-position-pick`），持仓/盈亏各自统计，最终在 overview 面板合并展示。
+**leader_pick JSON 字段说明**：
+- `core_picked[]` — 推荐买入池（综合分≥40, tier≤2, 在低位）
+- `watch_picked[]` — 观察池（综合分≥25）
+- `positions.leader_pick_positions[]` — 当前 leader-pick 持仓及盈亏
+- `stop_suggestions[]` — 触发止盈/止损阈值的持仓，**需要你评估后决定**
+
+**与 low-position-pick 的关系**：两套策略独立运行，策略名不同（`leader-pick` vs `low-position-pick`），paper_positions 按 strategy_name 隔离，持仓/盈亏各自统计。你在日报中应分别汇报两套持仓。
+
+**注意**：跨策略合计持仓不超过 5 只（`positions.all_strategies_open` 字段）。
 
 **CLI**：
 ```bash
-# 龙头选股（仅选股不建仓）
-python3 agents/stock-tracker/scripts/leader_pick.py --date 2026-04-21
-
-# 龙头选股 + 模拟建仓（完整流水线）
+# 龙头选股（仅输出 JSON，默认模式）
 python3 agents/stock-tracker/scripts/leader_paper_trade.py --date 2026-04-21
 
-# dry-run（不实际建仓/平仓）
-python3 agents/stock-tracker/scripts/leader_paper_trade.py --date 2026-04-21 --dry-run
+# 全自动模式（自动建仓+止盈止损，无需 Agent 干预）
+python3 agents/stock-tracker/scripts/leader_paper_trade.py --date 2026-04-21 --auto-trade
 ```
 
 ## 日报结构

@@ -234,14 +234,35 @@ def create_strategy_run(trade_date: str, result: dict) -> int:
         conn.close()
 
 
-def get_open_position_by_symbol(symbol: str) -> Optional[dict]:
+def get_open_position_by_symbol(
+    symbol: str,
+    strategy_name: Optional[str] = None,
+) -> Optional[dict]:
+    """查找某只票的在途持仓。strategy_name 不传则不限策略。"""
     conn = get_connection()
     try:
-        row = conn.execute(
-            "SELECT * FROM paper_positions WHERE symbol = ? AND status IN ('open','pending_sell') ORDER BY id DESC LIMIT 1",
-            (normalize_stock_code(symbol),),
-        ).fetchone()
+        sql = "SELECT * FROM paper_positions WHERE symbol = ? AND status IN ('open','pending_sell')"
+        params: list = [normalize_stock_code(symbol)]
+        if strategy_name:
+            sql += " AND strategy_name = ?"
+            params.append(strategy_name)
+        sql += " ORDER BY id DESC LIMIT 1"
+        row = conn.execute(sql, params).fetchone()
         return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def count_open_positions(strategy_name: Optional[str] = None) -> int:
+    """统计在途持仓数量。strategy_name 不传则返回全策略合计。"""
+    conn = get_connection()
+    try:
+        sql = "SELECT count(*) FROM paper_positions WHERE status IN ('open','pending_sell')"
+        params: list = []
+        if strategy_name:
+            sql += " AND strategy_name = ?"
+            params.append(strategy_name)
+        return conn.execute(sql, params).fetchone()[0]
     finally:
         conn.close()
 
@@ -443,16 +464,23 @@ def execute_weekly_run_and_buy(trade_date: str, dry_run: bool = False) -> dict:
     }
 
 
-def close_due_positions(trade_date: str) -> dict:
+def close_due_positions(
+    trade_date: str,
+    strategy_name: Optional[str] = None,
+) -> dict:
+    """到期平仓。strategy_name 不传则处理全部策略的到期持仓。"""
     if not is_trade_day("ashare", trade_date):
         return {"ok": True, "closed_count": 0, "pending_count": 0, "failed_count": 0}
 
     conn = get_connection()
     try:
-        rows = conn.execute(
-            "SELECT * FROM paper_positions WHERE status IN ('open','pending_sell') AND planned_sell_date <= ? ORDER BY id ASC",
-            (trade_date,),
-        ).fetchall()
+        sql = "SELECT * FROM paper_positions WHERE status IN ('open','pending_sell') AND planned_sell_date <= ?"
+        params: list = [trade_date]
+        if strategy_name:
+            sql += " AND strategy_name = ?"
+            params.append(strategy_name)
+        sql += " ORDER BY id ASC"
+        rows = conn.execute(sql, params).fetchall()
         due_positions = [dict(r) for r in rows]
     finally:
         conn.close()

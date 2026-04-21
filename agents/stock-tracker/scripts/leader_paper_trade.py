@@ -3,17 +3,19 @@
 """
 龙头选股 → 模拟炒股 一键流水线。
 
-流程：
-1. 调 leader_pick.run_leader_pick() 获取当日 core + watch 池
-2. 对 core 池标的调 paper_trade 创建模拟持仓（自动建仓）
-3. 对已有持仓执行到期检查 / 止盈止损检查
-4. 刷新全部持仓最新价
-5. 输出 JSON 报告，写入 data/ 目录
+架构定位：
+  本脚本是"数据准备层"，由 fin-data cron 在每日 15:25 执行（早于 Agent 的 15:30）。
+  脚本只负责：
+    1. 从 industry_leaders 龙头池选股
+    2. 将选股结果写入 data/leader_pick_{date}.json（供 Agent 读取）
+    3. 可选：自动建仓到 paper_positions（当 auto_trade=True）
+  脚本不修改 context.md —— context.md 的更新权归 Agent（deepseek-reasoner）。
 
-与 paper_trade.py 的对接：
-- strategy_name = "leader-pick"（区别于原有的 "low-position-pick"）
-- signal dict 格式兼容 create_position()
-- 建仓/平仓完全复用 paper_trade 的 position/trade/snapshot 体系
+  Agent 在 15:30 被 OpenClaw cron 唤醒后，会：
+    1. 读 context.md 恢复状态
+    2. 读 data/leader_pick_{date}.json 获取龙头选股结果
+    3. 综合 low-position-pick + leader-pick 两套结果做决策
+    4. 更新 context.md / reports / sessions
 """
 
 from __future__ import annotations
@@ -100,15 +102,22 @@ def run_daily_pipeline(
     industry: Optional[str] = None,
     listing: str = "CN",
     dry_run: bool = False,
+    auto_trade: bool = False,
 ) -> dict:
     """
-    每日流水线：选股 → 建仓 → 止盈止损 → 刷新持仓。
+    每日流水线（数据准备层）。
 
-    Returns: { pick_result, bought, closed_stop, closed_due, refreshed, report_path }
+    auto_trade=False（默认）：
+      - 仅选股 + 输出 JSON，不建仓不平仓
+      - Agent 在 15:30 会话中读取 JSON，自行决定是否建仓
+    auto_trade=True：
+      - 选股 + 自动建仓 core 池 + 止盈止损自动执行 + 到期平仓 + 刷新
+      - 适用于纯自动化跑法（无 Agent 干预）
     """
     from paper_trade import (
         create_position,
         get_open_position_by_symbol,
+        count_open_positions,
         get_stock_price,
         get_benchmark_price,
         refresh_open_positions,
@@ -117,7 +126,6 @@ def run_daily_pipeline(
         normalize_stock_code,
         BENCHMARK_SYMBOL,
     )
-    from db import get_connection
 
     date_str = trade_date or _today()
 
@@ -129,101 +137,27 @@ def run_daily_pipeline(
     # 2) 记录运行
     run_id = _create_strategy_run(date_str, pick)
 
-    # 3) 统计当前持仓数
-    conn = get_connection()
-    try:
-        open_count = conn.execute(
-            "SELECT count(*) FROM paper_positions WHERE status IN ('open','pending_sell') "
-            "AND strategy_name=?",
-            (STRATEGY_NAME,),
-        ).fetchone()[0]
-    finally:
-        conn.close()
+    # 3) 持仓快照（无论是否 auto_trade 都输出当前状态供 Agent 参考）
+    own_open = count_open_positions(strategy_name=STRATEGY_NAME)
+    total_open = count_open_positions()
 
-    # 4) 对 core 池标的建仓（不超过 MAX_OPEN_POSITIONS）
-    bought: list[dict] = []
-    skipped: list[dict] = []
-    failed: list[dict] = []
-
-    for signal in pick.get("core", []):
-        if open_count >= MAX_OPEN_POSITIONS:
-            skipped.append({"code": signal["code"], "reason": "max_positions_reached"})
-            continue
-
-        code = normalize_stock_code(signal["code"])
-        existing = get_open_position_by_symbol(code)
-        if existing:
-            # 已持仓，累加信号计数
-            record_signal(run_id, signal, "skipped_existing_position", position_id=existing["id"])
-            conn = get_connection()
-            try:
-                conn.execute(
-                    "UPDATE paper_positions SET signal_count = signal_count + 1, "
-                    "last_signal_time = ?, updated_at = ? WHERE id = ?",
-                    (_now_iso(), _now_iso(), existing["id"]),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-            skipped.append({"code": code, "reason": "existing_position"})
-            continue
-
-        price_result = get_stock_price(code)
-        if not price_result.get("ok"):
-            record_signal(run_id, signal, "ignored_no_price", remark=price_result.get("reason"))
-            failed.append({"code": code, "reason": price_result.get("reason")})
-            continue
-
-        if dry_run:
-            skipped.append({"code": code, "reason": "dry_run"})
-            continue
-
-        try:
-            benchmark = get_benchmark_price(BENCHMARK_SYMBOL)
-            # 适配 paper_trade.create_position 需要的 signal 格式
-            pt_signal = {
-                "code": signal["code"],
-                "name": signal["name"],
-                "pool_type": "core",
-                "score": signal.get("score"),
-            }
-            # 临时修改全局策略名（create_position 使用模块级常量）
-            import paper_trade as _pt
-            orig_name, orig_ver = _pt.STRATEGY_NAME, _pt.STRATEGY_VERSION
-            _pt.STRATEGY_NAME = STRATEGY_NAME
-            _pt.STRATEGY_VERSION = STRATEGY_VERSION
-            try:
-                pos_id = create_position(
-                    run_id, pt_signal, price_result,
-                    benchmark if benchmark.get("ok") else None,
-                )
-            finally:
-                _pt.STRATEGY_NAME = orig_name
-                _pt.STRATEGY_VERSION = orig_ver
-
-            bought.append({
-                "code": code, "name": signal["name"],
-                "price": price_result["price"], "position_id": pos_id,
-                "score": signal.get("score"),
-            })
-            open_count += 1
-        except Exception as e:
-            record_signal(run_id, signal, "buy_failed", remark=str(e))
-            failed.append({"code": code, "reason": str(e)})
-
-    # 5) 止盈止损检查（对 leader-pick 策略的持仓）
-    closed_stop: list[dict] = []
+    # 4) 获取 leader-pick 持仓最新状态
+    from db import get_connection
     conn = get_connection()
     try:
         rows = conn.execute(
-            "SELECT * FROM paper_positions WHERE status='open' AND strategy_name=?",
+            "SELECT id, symbol, stock_name, buy_price, latest_price, latest_return_rate, "
+            "buy_time, planned_sell_date, status, strategy_name "
+            "FROM paper_positions WHERE status IN ('open','pending_sell') AND strategy_name=?",
             (STRATEGY_NAME,),
         ).fetchall()
+        leader_positions = [dict(r) for r in rows]
     finally:
         conn.close()
 
-    for pos in [dict(r) for r in rows]:
-        # 先刷新价格
+    # 5) 止盈止损检查（输出建议，auto_trade 时自动执行）
+    stop_suggestions: list[dict] = []
+    for pos in leader_positions:
         price_result = get_stock_price(pos["symbol"])
         if price_result.get("ok"):
             buy_price = float(pos["buy_price"])
@@ -238,73 +172,132 @@ def run_daily_pipeline(
                     (sell_price, ret_rate, ret_rate, ret_rate, _now_iso(), pos["id"]),
                 )
                 conn.commit()
-                pos["latest_return_rate"] = ret_rate
-                pos["latest_price"] = sell_price
             finally:
                 conn.close()
+            pos["latest_price"] = sell_price
+            pos["latest_return_rate"] = ret_rate
 
         reason = _check_stop_conditions(pos)
-        if reason and not dry_run:
-            sell_price = float(pos.get("latest_price") or pos["buy_price"])
-            buy_price = float(pos["buy_price"])
-            ret_rate = (sell_price - buy_price) / buy_price if buy_price else 0
-            buy_date = datetime.strptime(pos["buy_time"][:10], "%Y-%m-%d").date()
-            today_date = datetime.strptime(date_str, "%Y-%m-%d").date()
-            holding_days = (today_date - buy_date).days
+        if reason:
+            stop_suggestions.append({
+                "id": pos["id"], "code": pos["symbol"],
+                "name": pos.get("stock_name"),
+                "reason": reason,
+                "return_pct": round(float(pos.get("latest_return_rate") or 0) * 100, 2),
+                "buy_price": pos["buy_price"],
+                "latest_price": pos.get("latest_price"),
+            })
 
+    # 6) auto_trade 模式下实际执行
+    bought: list[dict] = []
+    skipped: list[dict] = []
+    failed: list[dict] = []
+    closed_stop: list[dict] = []
+
+    if auto_trade and not dry_run:
+        open_count = own_open
+        for signal in pick.get("core", []):
+            if open_count >= MAX_OPEN_POSITIONS:
+                skipped.append({"code": signal["code"], "reason": "max_positions_reached"})
+                continue
+            if total_open >= MAX_OPEN_POSITIONS:
+                skipped.append({"code": signal["code"], "reason": "total_positions_reached"})
+                continue
+
+            code = normalize_stock_code(signal["code"])
+            existing = get_open_position_by_symbol(code, strategy_name=STRATEGY_NAME)
+            if existing:
+                record_signal(run_id, signal, "skipped_existing_position", position_id=existing["id"])
+                skipped.append({"code": code, "reason": "existing_position"})
+                continue
+
+            price_result = get_stock_price(code)
+            if not price_result.get("ok"):
+                record_signal(run_id, signal, "ignored_no_price", remark=price_result.get("reason"))
+                failed.append({"code": code, "reason": price_result.get("reason")})
+                continue
+
+            try:
+                benchmark = get_benchmark_price(BENCHMARK_SYMBOL)
+                pt_signal = {"code": signal["code"], "name": signal["name"],
+                             "pool_type": "core", "score": signal.get("score")}
+                import paper_trade as _pt
+                orig_name, orig_ver = _pt.STRATEGY_NAME, _pt.STRATEGY_VERSION
+                _pt.STRATEGY_NAME = STRATEGY_NAME
+                _pt.STRATEGY_VERSION = STRATEGY_VERSION
+                try:
+                    pos_id = create_position(
+                        run_id, pt_signal, price_result,
+                        benchmark if benchmark.get("ok") else None,
+                    )
+                finally:
+                    _pt.STRATEGY_NAME = orig_name
+                    _pt.STRATEGY_VERSION = orig_ver
+                bought.append({"code": code, "name": signal["name"],
+                               "price": price_result["price"], "position_id": pos_id})
+                open_count += 1; total_open += 1
+            except Exception as e:
+                failed.append({"code": code, "reason": str(e)})
+
+        # 自动止盈止损
+        for sg in stop_suggestions:
+            pos_id = sg["id"]
+            sell_price = float(sg.get("latest_price") or 0)
+            buy_price = float(sg.get("buy_price") or 0)
+            ret_rate = (sell_price - buy_price) / buy_price if buy_price else 0
             conn = get_connection()
             try:
                 now = _now_iso()
                 conn.execute(
-                    """UPDATE paper_positions
-                       SET sell_signal_time=?, sell_time=?, sell_price=?, sell_amount=?,
-                           holding_days=?, latest_return_rate=?, status='closed',
-                           close_reason=?, updated_at=?
-                       WHERE id=?""",
-                    (now, now, sell_price, sell_price * int(pos["quantity"]),
-                     holding_days, ret_rate, reason, now, pos["id"]),
+                    "UPDATE paper_positions SET sell_time=?, sell_price=?, status='closed', "
+                    "close_reason=?, latest_return_rate=?, updated_at=? WHERE id=?",
+                    (now, sell_price, sg["reason"], ret_rate, now, pos_id),
                 )
                 conn.execute(
-                    """INSERT INTO paper_trades (
-                        position_id, side, symbol, stock_name, trade_time, price,
-                        quantity, amount, price_source, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (pos["id"], "sell", pos["symbol"], pos.get("stock_name"),
-                     now, sell_price, int(pos["quantity"]),
-                     sell_price * int(pos["quantity"]), "realtime", now),
+                    "INSERT INTO paper_trades (position_id, side, symbol, stock_name, trade_time, "
+                    "price, quantity, amount, price_source, created_at) "
+                    "VALUES (?, 'sell', ?, ?, ?, ?, 100, ?, 'realtime', ?)",
+                    (pos_id, sg["code"], sg.get("name"), now, sell_price, sell_price*100, now),
                 )
                 conn.commit()
             finally:
                 conn.close()
-            closed_stop.append({
-                "code": pos["symbol"], "name": pos.get("stock_name"),
-                "reason": reason, "return_rate": round(ret_rate * 100, 2),
-            })
+            closed_stop.append(sg)
 
-    # 6) 到期自动平仓
-    closed_due_result = close_due_positions(date_str)
+        close_due_positions(date_str, strategy_name=STRATEGY_NAME)
+        refresh_open_positions(write_snapshot=True)
 
-    # 7) 刷新持仓
-    refresh_result = refresh_open_positions(write_snapshot=True)
-
-    # 8) 保存报告
+    # 7) 保存报告（核心输出文件，Agent 会读取）
     report = {
         "date": date_str,
         "strategy": STRATEGY_NAME,
         "version": STRATEGY_VERSION,
+        "mode": "auto_trade" if auto_trade else "suggest_only",
         "dry_run": dry_run,
         "pick_stats": pick.get("stats"),
-        "core_picked": [{"code": c["code"], "name": c["name"], "score": c.get("score")} for c in pick.get("core", [])],
-        "watch_picked": [{"code": c["code"], "name": c["name"], "score": c.get("score")} for c in pick.get("watch", [])],
-        "bought": bought,
-        "skipped": skipped,
-        "failed": failed,
-        "closed_stop": closed_stop,
-        "closed_due": closed_due_result,
-        "refresh": {
-            "open_count": refresh_result.get("total"),
-            "updated": refresh_result.get("updated"),
+        "core_picked": [{"code": c["code"], "name": c["name"], "score": c.get("score"),
+                         "tier": c.get("tier"), "change_pct": c.get("change_pct"),
+                         "industries": [i.get("name") or i.get("code") for i in c.get("industries", [])]}
+                        for c in pick.get("core", [])],
+        "watch_picked": [{"code": c["code"], "name": c["name"], "score": c.get("score"),
+                          "tier": c.get("tier"), "change_pct": c.get("change_pct")}
+                         for c in pick.get("watch", [])],
+        "positions": {
+            "leader_pick_open": own_open,
+            "all_strategies_open": total_open,
+            "leader_pick_positions": [
+                {"code": p["symbol"], "name": p.get("stock_name"),
+                 "buy_price": p["buy_price"], "latest_price": p.get("latest_price"),
+                 "return_pct": round(float(p.get("latest_return_rate") or 0) * 100, 2),
+                 "buy_time": p.get("buy_time")}
+                for p in leader_positions
+            ],
         },
+        "stop_suggestions": stop_suggestions,
+        "auto_trade_result": {
+            "bought": bought, "skipped": skipped, "failed": failed,
+            "closed_stop": closed_stop,
+        } if auto_trade else None,
     }
 
     data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
@@ -324,11 +317,14 @@ def main():
     ap.add_argument("--industry", default=None)
     ap.add_argument("--listing", default="CN", choices=["CN", "HK"])
     ap.add_argument("--dry-run", action="store_true", help="不实际建仓/平仓")
+    ap.add_argument("--auto-trade", action="store_true",
+                    help="全自动模式：自动建仓+止盈止损（默认仅输出 JSON 供 Agent 决策）")
     args = ap.parse_args()
 
     result = run_daily_pipeline(
         trade_date=args.date, industry=args.industry,
         listing=args.listing, dry_run=args.dry_run,
+        auto_trade=args.auto_trade,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
