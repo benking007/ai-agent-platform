@@ -44,6 +44,10 @@ _RAW_HK: list[tuple[str, str, str, int, str | None]] = [
     ("IND_BM_NEURO_CONS", "09996.HK", "沛嘉医疗", 2, "神经介入"),
     ("IND_BM_NEURO_CONS", "06669.HK", "心玮医疗", 2, "神经介入"),
     ("IND_BM_DIALYSIS", "01066.HK", "威高股份", 1, "透析等耗材；港股主体"),
+
+    # 心脏瓣膜（港股；与 A 股佰仁医疗 688198 并存）
+    ("IND_BM_CV_VALVE", "02500.HK", "启明医疗-B", 1, "TAVR 心脏瓣膜龙头"),
+    ("IND_BM_CV_VALVE", "02160.HK", "心通医疗-B", 1, "微创心通；TAVR/结构性心脏病"),
 ]
 
 LEADERS = [

@@ -340,8 +340,8 @@ _RAW_MAIN: list[tuple[str, str, str, int, str | None]] = [
 
     ("IND_BM_CV_PACE", "300003", "乐普医疗", 1, None),
 
-    # 心脏瓣膜：A 股佰仁医疗；启明医疗/心通医疗为港股未入池
-    ("IND_BM_CV_VALVE", "688198", "佰仁医疗", 1, "心脏瓣膜；港股启明/心通未入 A 股池"),
+    # 心脏瓣膜：A 股佰仁医疗；港股启明/心通见 seeds/hk_biomed.py（listing=HK）
+    ("IND_BM_CV_VALVE", "688198", "佰仁医疗", 1, "心脏瓣膜；港股启明/心通见 hk_biomed"),
 ]
 
 _RAW = list(_RAW_MAIN)
