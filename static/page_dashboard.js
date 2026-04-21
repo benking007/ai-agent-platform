@@ -35,10 +35,13 @@
         const pct = formatPctValue(item.changePercent || item.change_percent);
         const changeText = sign + Number(change).toFixed(2) + ' (' + pct.text + ')';
 
+        // realtime_quotes 返回的现价字段是 last（price 是兜底）
+        const lastPrice = item.last != null ? item.last : item.price;
+
         container.append(
           el('div', { className: 'stat-card' },
             el('div', { className: 'stat-card-label' }, item.name || '--'),
-            el('div', { className: 'stat-card-value ' + colorClass }, formatNumber(item.price, 2)),
+            el('div', { className: 'stat-card-value ' + colorClass }, formatNumber(lastPrice, 2)),
             el('div', { className: 'stat-card-change ' + colorClass }, changeText),
           ),
         );
