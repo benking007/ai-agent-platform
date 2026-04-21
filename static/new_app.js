@@ -39,16 +39,138 @@ async function api(path, options = {}) {
   } else {
     url = `/api/v1/${path.replace(/^\//, '')}`;
   }
-  const resp = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...options.headers },
-    ...options,
+  // options.headers 不能被对象展开顺序覆盖掉 Content-Type
+  const finalOptions = Object.assign({}, options, {
+    headers: Object.assign(
+      { 'Content-Type': 'application/json' },
+      options.headers || {},
+    ),
   });
+  const resp = await fetch(url, finalOptions);
   if (!resp.ok) {
-    const body = await resp.text().catch(() => '');
-    throw new Error(`API ${resp.status}: ${body || resp.statusText}`);
+    let body = '';
+    let detail = '';
+    try {
+      const text = await resp.text();
+      body = text;
+      try {
+        const j = JSON.parse(text);
+        detail = j.detail || j.error || '';
+      } catch (_) { /* not JSON */ }
+    } catch (_) { /* network */ }
+    const err = new Error(`API ${resp.status}: ${detail || body || resp.statusText}`);
+    err.status = resp.status;
+    err.body = body;
+    throw err;
   }
   const ct = resp.headers.get('content-type') || '';
   return ct.includes('application/json') ? resp.json() : resp.text();
+}
+
+/* ===================================================================
+ * 管理密码（定时任务等写操作）
+ * 密码通过 X-Admin-Password 头发送；服务端对比环境变量 FIN_DATA_ADMIN_PASSWORD。
+ * 本 tab 会话缓存在 sessionStorage（关闭标签页即失效）。
+ * ================================================================= */
+
+const ADMIN_PWD_KEY = 'fd_admin_pwd';
+
+function promptAdminPassword(message) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop show';
+
+    const input = document.createElement('input');
+    input.type = 'password';
+    input.autocomplete = 'current-password';
+    input.className = 'form-input';
+    input.placeholder = '管理密码';
+
+    const hint = document.createElement('div');
+    hint.className = 'text-muted';
+    hint.style.cssText = 'margin-top:8px; font-size:12px';
+    hint.textContent = message || '定时任务操作受保护，请输入环境变量 FIN_DATA_ADMIN_PASSWORD 对应的密码';
+
+    const okBtn = document.createElement('button');
+    okBtn.className = 'btn btn-primary';
+    okBtn.textContent = '确定';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.className = 'btn btn-secondary';
+    cancelBtn.textContent = '取消';
+
+    const footer = document.createElement('div');
+    footer.className = 'modal-footer';
+    footer.append(cancelBtn, okBtn);
+
+    const header = document.createElement('div');
+    header.className = 'modal-header';
+    const title = document.createElement('h3');
+    title.style.fontFamily = 'var(--font-serif)';
+    title.style.fontSize = '18px';
+    title.textContent = '🔒 管理密码';
+    header.append(title);
+
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.style.maxWidth = '420px';
+    modal.append(header, input, hint, footer);
+    backdrop.append(modal);
+
+    function close(result) {
+      if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+      resolve(result);
+    }
+    okBtn.addEventListener('click', () => close(input.value || null));
+    cancelBtn.addEventListener('click', () => close(null));
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(null); });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); close(input.value || null); }
+      if (e.key === 'Escape') { e.preventDefault(); close(null); }
+    });
+
+    document.body.append(backdrop);
+    setTimeout(() => input.focus(), 50);
+  });
+}
+
+async function ensureAdminPassword(message) {
+  let pwd = sessionStorage.getItem(ADMIN_PWD_KEY) || '';
+  if (pwd) return pwd;
+  pwd = await promptAdminPassword(message);
+  if (!pwd) return null;
+  sessionStorage.setItem(ADMIN_PWD_KEY, pwd);
+  return pwd;
+}
+
+function clearAdminPassword() {
+  sessionStorage.removeItem(ADMIN_PWD_KEY);
+}
+
+async function apiAdmin(path, options = {}) {
+  let pwd = await ensureAdminPassword();
+  if (!pwd) { const e = new Error('已取消'); e.cancelled = true; throw e; }
+
+  const call = (p) => api(path, Object.assign({}, options, {
+    headers: Object.assign({}, options.headers || {}, { 'X-Admin-Password': p }),
+  }));
+
+  try {
+    return await call(pwd);
+  } catch (err) {
+    if (err && err.status === 401) {
+      clearAdminPassword();
+      pwd = await promptAdminPassword('密码错误，请重新输入');
+      if (!pwd) { const e = new Error('已取消'); e.cancelled = true; throw e; }
+      sessionStorage.setItem(ADMIN_PWD_KEY, pwd);
+      return await call(pwd);
+    }
+    if (err && err.status === 503) {
+      // 服务端未配置环境变量时，清缓存并原样抛出
+      clearAdminPassword();
+    }
+    throw err;
+  }
 }
 
 function formatNumber(n, decimals = 2) {
@@ -174,7 +296,8 @@ function renderTable(container, columns, data, options = {}) {
 /* ===== 导出全局工具 ===== */
 
 window.FD = {
-  $, el, api, formatNumber, formatPercent, formatPctValue, formatDate, formatTime,
+  $, el, api, apiAdmin, promptAdminPassword, clearAdminPassword,
+  formatNumber, formatPercent, formatPctValue, formatDate, formatTime,
   showLoading, showEmpty, showError, renderTable,
 };
 

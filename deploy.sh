@@ -94,6 +94,21 @@ cmd_start() {
     mkdir -p "$LOG_DIR"
     info "启动 fin-data 服务 (${HOST}:${PORT})..."
     cd "$FIN_DATA_DIR"
+
+    # 读取 .env（DB 密码、管理密码等敏感配置），避免明文写在 systemd/命令行里
+    if [ -f "${FIN_DATA_DIR}/.env" ]; then
+        info "加载 .env"
+        set -a
+        # shellcheck disable=SC1091
+        source "${FIN_DATA_DIR}/.env"
+        set +a
+    fi
+
+    if [ -z "${FIN_DATA_ADMIN_PASSWORD:-}" ]; then
+        warn "未设置 FIN_DATA_ADMIN_PASSWORD，定时任务写操作会被服务端拒绝 (503)"
+        warn "请在 .env 中填写 FIN_DATA_ADMIN_PASSWORD=... 后重启"
+    fi
+
     nohup "${VENV_DIR}/bin/uvicorn" query_api:app \
         --host "$HOST" --port "$PORT" \
         --log-level info \
@@ -218,6 +233,9 @@ Restart=always
 RestartSec=5
 WatchdogSec=120
 Environment=PYTHONPATH=${FIN_DATA_DIR}
+# 从 ${FIN_DATA_DIR}/.env 读取敏感配置（FIN_DATA_ADMIN_PASSWORD、DB_PASSWORD 等）
+# 若文件不存在 systemd 会忽略（不会启动失败），请确保已执行 cp .env.example .env 并填值
+EnvironmentFile=-${FIN_DATA_DIR}/.env
 
 StandardOutput=append:${FIN_DATA_DIR}/logs/uvicorn.log
 StandardError=append:${FIN_DATA_DIR}/logs/uvicorn.log

@@ -182,12 +182,15 @@ if HAS_FASTAPI:
                 update_task,
             )
             from scheduler import reload_jobs
+            # 管理密码依赖（对 cron 所有写操作 + 日志查看生效；未配置环境变量则一律 503）
+            from cron_routes import require_admin_password
         except Exception as e:
             def _stub_list():
                 return {"tasks": [], "_unavailable": True, "error": str(e)}
             app.add_api_route("/api/v1/cron/tasks", _stub_list, methods=["GET"])
             return False
 
+        from fastapi import Depends
         from pydantic import BaseModel
         from typing import Optional as _Opt
 
@@ -202,11 +205,13 @@ if HAS_FASTAPI:
             enabled: _Opt[bool] = None
             label: _Opt[str] = None
 
+        _AUTH = [Depends(require_admin_password)]
+
         @app.get("/api/v1/cron/tasks")
         def _cron_list_tasks():
             return {"tasks": list_tasks()}
 
-        @app.post("/api/v1/cron/tasks")
+        @app.post("/api/v1/cron/tasks", dependencies=_AUTH)
         def _cron_create_task(body: TaskCreate):
             try:
                 task = create_task(
@@ -227,7 +232,7 @@ if HAS_FASTAPI:
                 return JSONResponse(status_code=404, content={"error": "任务不存在"})
             return task
 
-        @app.patch("/api/v1/cron/tasks/{task_id:int}")
+        @app.patch("/api/v1/cron/tasks/{task_id:int}", dependencies=_AUTH)
         def _cron_update_task(task_id: int, body: TaskUpdate):
             task = update_task(task_id, cron_expr=body.cron_expr, enabled=body.enabled, label=body.label)
             if not task:
@@ -235,7 +240,7 @@ if HAS_FASTAPI:
             reload_jobs()
             return task
 
-        @app.delete("/api/v1/cron/tasks/{task_id:int}")
+        @app.delete("/api/v1/cron/tasks/{task_id:int}", dependencies=_AUTH)
         def _cron_delete_task(task_id: int):
             ok = delete_task(task_id)
             if not ok:
@@ -243,7 +248,7 @@ if HAS_FASTAPI:
             reload_jobs()
             return {"ok": True}
 
-        @app.post("/api/v1/cron/tasks/{task_id:int}/run")
+        @app.post("/api/v1/cron/tasks/{task_id:int}/run", dependencies=_AUTH)
         def _cron_run_task(task_id: int):
             task = get_task(task_id)
             if not task:
@@ -251,7 +256,7 @@ if HAS_FASTAPI:
             log_id = run_task_now(task_id)
             return {"task_id": task_id, "log_id": log_id, "message": "已提交执行"}
 
-        @app.get("/api/v1/cron/tasks/{task_id:int}/logs")
+        @app.get("/api/v1/cron/tasks/{task_id:int}/logs", dependencies=_AUTH)
         def _cron_task_logs(
             task_id: int,
             limit: int = Query(50, ge=1, le=200),
@@ -261,7 +266,7 @@ if HAS_FASTAPI:
             logs = list_logs(task_id=task_id, limit=limit, offset=offset, status=status)
             return {"task_id": task_id, "logs": logs}
 
-        @app.get("/api/v1/cron/logs")
+        @app.get("/api/v1/cron/logs", dependencies=_AUTH)
         def _cron_logs_list(
             limit: int = Query(50, ge=1, le=200),
             offset: int = Query(0, ge=0),
@@ -270,7 +275,7 @@ if HAS_FASTAPI:
         ):
             return {"logs": list_logs(task_id=task_id, limit=limit, offset=offset, status=status)}
 
-        @app.get("/api/v1/cron/logs/{log_id:int}")
+        @app.get("/api/v1/cron/logs/{log_id:int}", dependencies=_AUTH)
         def _cron_get_log(log_id: int):
             log = get_log(log_id)
             if not log:

@@ -4,7 +4,7 @@
  */
 (function () {
   var FD = window.FD;
-  var $ = FD.$, el = FD.el, api = FD.api;
+  var $ = FD.$, el = FD.el, api = FD.api, apiAdmin = FD.apiAdmin;
   var formatTime = FD.formatTime, formatPercent = FD.formatPercent, formatPctValue = FD.formatPctValue;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
   var renderTable = FD.renderTable;
@@ -318,7 +318,7 @@
     if (btn) { btn.textContent = '执行中…'; btn.disabled = true; }
     setCronMessage('提交执行中…');
     try {
-      var res = await api('cron/tasks/' + encodeURIComponent(taskId) + '/run', { method: 'POST' });
+      var res = await apiAdmin('cron/tasks/' + encodeURIComponent(taskId) + '/run', { method: 'POST' });
       setCronMessage('已提交执行，日志 ID ' + (res.log_id || '-'), true);
       if (btn) btn.textContent = '已提交';
       setTimeout(function () {
@@ -326,6 +326,7 @@
         loadCronTasks();
       }, 1500);
     } catch (err) {
+      if (err.cancelled) { setCronMessage('已取消'); if (btn) { btn.textContent = origText; btn.disabled = false; } return; }
       console.error('[system] run task error:', err);
       setCronMessage('执行失败：' + err.message, false);
       if (btn) { btn.textContent = origText; btn.disabled = false; }
@@ -334,13 +335,14 @@
 
   async function toggleCronTask(taskId, enable) {
     try {
-      await api('cron/tasks/' + encodeURIComponent(taskId), {
+      await apiAdmin('cron/tasks/' + encodeURIComponent(taskId), {
         method: 'PATCH',
         body: JSON.stringify({ enabled: enable }),
       });
       setCronMessage(enable ? '已启用' : '已停用', true);
       loadCronTasks();
     } catch (err) {
+      if (err.cancelled) { setCronMessage('已取消'); return; }
       console.error('[system] toggle task error:', err);
       setCronMessage('操作失败：' + err.message, false);
     }
@@ -350,10 +352,11 @@
     var ok = confirm('确认删除任务「' + sourceName(row.source_id) + (row.label ? ' · ' + row.label : '') + '」？');
     if (!ok) return;
     try {
-      await api('cron/tasks/' + encodeURIComponent(row.id), { method: 'DELETE' });
+      await apiAdmin('cron/tasks/' + encodeURIComponent(row.id), { method: 'DELETE' });
       setCronMessage('已删除', true);
       loadCronTasks();
     } catch (err) {
+      if (err.cancelled) { setCronMessage('已取消'); return; }
       console.error('[system] delete task error:', err);
       setCronMessage('删除失败：' + err.message, false);
     }
@@ -374,7 +377,7 @@
     try {
       for (var i = 0; i < targets.length; i++) {
         var t = targets[i];
-        await api('cron/tasks/' + encodeURIComponent(t.id), {
+        await apiAdmin('cron/tasks/' + encodeURIComponent(t.id), {
           method: 'PATCH',
           body: JSON.stringify({ enabled: enable }),
         });
@@ -382,6 +385,7 @@
       setCronMessage('批量更新完成', true);
       loadCronTasks();
     } catch (err) {
+      if (err.cancelled) { setCronMessage('已取消'); return; }
       setCronMessage('批量更新失败：' + err.message, false);
     }
   }
@@ -497,13 +501,13 @@
     if (!cronExpr) { alert('请填写 Cron 表达式'); return; }
     try {
       if (existing) {
-        await api('cron/tasks/' + encodeURIComponent(existing.id), {
+        await apiAdmin('cron/tasks/' + encodeURIComponent(existing.id), {
           method: 'PATCH',
           body: JSON.stringify({ cron_expr: cronExpr, label: label || null, enabled: enabled }),
         });
         setCronMessage('已保存', true);
       } else {
-        await api('cron/tasks', {
+        await apiAdmin('cron/tasks', {
           method: 'POST',
           body: JSON.stringify({ source_id: sourceId, cron_expr: cronExpr, label: label || '', enabled: enabled }),
         });
@@ -512,6 +516,7 @@
       closeDialog();
       loadCronTasks();
     } catch (err) {
+      if (err.cancelled) { setCronMessage('已取消'); return; }
       console.error('[system] save task error:', err);
       alert('保存失败：' + err.message);
     }
@@ -547,7 +552,7 @@
 
     showLoading(listWrap);
     try {
-      var data = await api('cron/tasks/' + encodeURIComponent(row.id) + '/logs?limit=50');
+      var data = await apiAdmin('cron/tasks/' + encodeURIComponent(row.id) + '/logs?limit=50');
       var logs = data.logs || [];
       if (!logs.length) { showEmpty(listWrap, '暂无日志'); return; }
 
@@ -584,7 +589,7 @@
     container.append(el('h4', { style: { fontSize: '14px', marginBottom: '8px' } }, '日志 #' + logId));
     showLoading(container);
     try {
-      var log = await api('cron/logs/' + encodeURIComponent(logId));
+      var log = await apiAdmin('cron/logs/' + encodeURIComponent(logId));
       container.innerHTML = '';
       container.append(el('h4', { style: { fontSize: '14px', marginBottom: '8px' } }, '日志 #' + logId));
       if (log.output) {
@@ -622,6 +627,7 @@
         container.append(el('p', { className: 'text-muted' }, '该日志无详细输出'));
       }
     } catch (err) {
+      if (err.cancelled) { container.style.display = 'none'; return; }
       showError(container, '加载日志详情失败：' + err.message);
     }
   }
