@@ -19,6 +19,7 @@ AVAILABLE_PACKS = [
     "chip_semiconductor",
     "ai_themes",
     "ai_devices",
+    "robotics_automation",
 ]
 
 
