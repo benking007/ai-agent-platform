@@ -1,0 +1,276 @@
+/**
+ * fin-data Dashboard 总览页
+ */
+(function () {
+  const { $, el, api, formatNumber, formatPercent, showLoading, showEmpty, showError, renderTable } = window.FD;
+
+  function initDashboard() {
+    loadIndices();
+    loadSentiment();
+    loadKlineTop();
+    loadFlashNews();
+    loadHotTopics();
+    updateTime();
+  }
+
+  /* ---- 1. 三大指数行情 ---- */
+
+  async function loadIndices() {
+    const container = $('dashboard-indices');
+    if (!container) return;
+    showLoading(container);
+    try {
+      const data = await api('realtime/quotes?symbols=sh000001,sz399001,sz399006');
+      const items = data.items || data || [];
+      if (!items.length) {
+        showEmpty(container, '暂无指数数据');
+        return;
+      }
+      container.innerHTML = '';
+      items.forEach(function (item) {
+        const change = Number(item.change) || 0;
+        const colorClass = change > 0 ? 'rise' : change < 0 ? 'fall' : '';
+        const sign = change >= 0 ? '+' : '';
+        const pct = formatPercent(item.changePercent || item.change_percent);
+        const changeText = sign + Number(change).toFixed(2) + ' (' + pct.text + ')';
+
+        container.append(
+          el('div', { className: 'stat-card' },
+            el('div', { className: 'stat-card-label' }, item.name || '--'),
+            el('div', { className: 'stat-card-value ' + colorClass }, formatNumber(item.price, 2)),
+            el('div', { className: 'stat-card-change ' + colorClass }, changeText),
+          ),
+        );
+      });
+    } catch (err) {
+      console.error('[dashboard] indices error:', err);
+      container.innerHTML = '';
+      showEmpty(container, '实时行情暂不可用');
+    }
+  }
+
+  /* ---- 2. 市场情绪 ---- */
+
+  function scoreColor(score) {
+    if (score == null) return '';
+    if (score >= 70) return 'var(--success)';
+    if (score >= 40) return 'var(--warning)';
+    return 'var(--danger)';
+  }
+
+  function scoreBarColor(score) {
+    if (score >= 70) return 'success';
+    if (score >= 40) return '';
+    return 'danger';
+  }
+
+  async function loadSentiment() {
+    const container = $('sentiment-content');
+    if (!container) return;
+    showLoading(container);
+    try {
+      const data = await api('sentiment/analysis');
+      container.innerHTML = '';
+
+      const score = data.composite_score;
+      const level = data.level || '--';
+      const advice = data.advice || {};
+      const factors = data.factors || [];
+
+      const scoreEl = el('div', {
+        className: 'sentiment-score',
+        style: { fontSize: '36px', fontWeight: '700', color: scoreColor(score), lineHeight: '1.2', marginBottom: '4px' },
+      }, score != null ? String(Math.round(score)) : '--');
+
+      const levelEl = el('div', {
+        style: { fontSize: '14px', color: 'var(--text-secondary)', marginBottom: '12px' },
+      }, '情绪等级：' + level);
+
+      const adviceNodes = [];
+      if (advice.action || advice.direction) {
+        const actionColor = ({
+          '加仓': 'var(--rise)', '买入': 'var(--rise)', '做多': 'var(--rise)',
+          '减仓': 'var(--fall)', '卖出': 'var(--fall)', '做空': 'var(--fall)',
+          '观望': 'var(--warning)', '持仓': 'var(--text-secondary)',
+        })[advice.action] || 'var(--text-secondary)';
+
+        adviceNodes.push(
+          el('div', { style: { fontSize: '13px', marginBottom: '14px' } },
+            el('span', { style: { color: 'var(--text-secondary)' } }, '操作建议：'),
+            el('span', { style: { fontWeight: '600', color: actionColor } }, advice.action || ''),
+            advice.direction ? el('span', { style: { marginLeft: '6px', color: 'var(--text-muted)' } }, advice.direction) : null,
+          ),
+        );
+      }
+
+      const factorList = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } });
+      factors.forEach(function (f) {
+        const s = Number(f.score) || 0;
+        const barCls = scoreBarColor(s);
+        factorList.append(
+          el('div', {},
+            el('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '3px' } },
+              el('span', { style: { color: 'var(--text-secondary)' } }, f.name || '--'),
+              el('span', { style: { fontWeight: '600', color: 'var(--text-primary)' } }, String(Math.round(s))),
+            ),
+            el('div', { className: 'progress' },
+              el('div', {
+                className: 'progress-bar' + (barCls ? ' ' + barCls : ''),
+                style: { width: Math.min(100, Math.max(0, s)) + '%' },
+              }),
+            ),
+          ),
+        );
+      });
+
+      container.append(scoreEl, levelEl, ...adviceNodes, factorList);
+    } catch (err) {
+      console.error('[dashboard] sentiment error:', err);
+      container.innerHTML = '';
+      showEmpty(container, '暂无情绪数据');
+    }
+  }
+
+  /* ---- 3. 红K线 TOP ---- */
+
+  async function loadKlineTop() {
+    const container = $('kline-top-content');
+    if (!container) return;
+    showLoading(container);
+    try {
+      const data = await api('kline/top?by=consecutive&limit=8');
+      const items = data.items || data || [];
+      renderTable(container, [
+        { key: 'code', label: '代码', width: '70px' },
+        { key: 'name', label: '名称', width: '80px' },
+        { key: 'consecutive_red_days', label: '连续红K', align: 'right', width: '70px' },
+        { key: 'red_days_in_period', label: '30日红K', align: 'right', width: '70px' },
+        {
+          key: 'period_change_pct', label: '涨幅', align: 'right', width: '80px',
+          render: function (v) {
+            var p = formatPercent(v);
+            return el('span', { className: p.className }, p.text);
+          },
+        },
+      ], items, { emptyText: '暂无红K线数据' });
+    } catch (err) {
+      console.error('[dashboard] kline top error:', err);
+      container.innerHTML = '';
+      showEmpty(container, '暂无红K线数据');
+    }
+  }
+
+  /* ---- 4. 最新快讯 ---- */
+
+  function formatFlashTime(ts) {
+    if (!ts) return '';
+    var d = new Date(typeof ts === 'number' ? ts * 1000 : ts);
+    if (isNaN(d)) return '';
+    var h = String(d.getHours()).padStart(2, '0');
+    var m = String(d.getMinutes()).padStart(2, '0');
+    return h + ':' + m;
+  }
+
+  async function loadFlashNews() {
+    const container = $('flash-latest-content');
+    if (!container) return;
+    showLoading(container);
+    try {
+      const data = await api('sources/ths_flash/latest?limit=5');
+      const items = data.items || data || [];
+      if (!items.length) {
+        showEmpty(container, '暂无快讯');
+        return;
+      }
+      container.innerHTML = '';
+      const list = el('div', { className: 'flash-list', style: { display: 'flex', flexDirection: 'column', gap: '0' } });
+      items.forEach(function (item) {
+        const time = formatFlashTime(item.create_time);
+        const summary = item.summary || '';
+        const row = el('div', {
+          style: {
+            padding: '10px 0', borderBottom: '1px solid var(--border)', cursor: summary ? 'pointer' : 'default',
+          },
+        },
+          el('div', { style: { display: 'flex', gap: '10px', alignItems: 'flex-start' } },
+            el('span', { style: { fontSize: '12px', color: 'var(--text-muted)', whiteSpace: 'nowrap', lineHeight: '1.6' } }, time),
+            el('span', { style: { fontSize: '13px', color: 'var(--text-primary)', lineHeight: '1.6' } }, item.title || '--'),
+          ),
+        );
+
+        if (summary) {
+          const detail = el('div', {
+            style: {
+              display: 'none', fontSize: '12px', color: 'var(--text-secondary)',
+              padding: '6px 0 2px 44px', lineHeight: '1.5',
+            },
+          }, summary);
+          row.append(detail);
+          row.addEventListener('click', function () {
+            detail.style.display = detail.style.display === 'none' ? 'block' : 'none';
+          });
+        }
+
+        list.append(row);
+      });
+      container.append(list);
+    } catch (err) {
+      console.error('[dashboard] flash news error:', err);
+      showError(container, '快讯加载失败');
+    }
+  }
+
+  /* ---- 5. 热门题材 ---- */
+
+  async function loadHotTopics() {
+    const container = $('topics-latest-content');
+    if (!container) return;
+    showLoading(container);
+    try {
+      const data = await api('sources/yp_topic/latest?limit=5');
+      const items = data.items || data || [];
+      if (!items.length) {
+        showEmpty(container, '暂无热门题材');
+        return;
+      }
+      container.innerHTML = '';
+      const list = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '0' } });
+      items.forEach(function (item) {
+        list.append(
+          el('div', { style: { padding: '10px 0', borderBottom: '1px solid var(--border)' } },
+            el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' } },
+              el('span', { style: { fontSize: '14px', fontWeight: '600', color: 'var(--text-primary)' } }, item.plate_name || '--'),
+              el('span', {
+                className: 'badge badge-primary',
+                style: { fontSize: '11px' },
+              }, (item.cons_total != null ? item.cons_total + '只' : '')),
+            ),
+            item.drive_logic
+              ? el('div', { style: { fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.5' } },
+                  item.drive_logic.length > 80 ? item.drive_logic.slice(0, 80) + '…' : item.drive_logic)
+              : null,
+          ),
+        );
+      });
+      container.append(list);
+    } catch (err) {
+      console.error('[dashboard] hot topics error:', err);
+      showError(container, '题材加载失败');
+    }
+  }
+
+  /* ---- 6. 更新时间 ---- */
+
+  function updateTime() {
+    const el = $('dashboard-update-time');
+    if (!el) return;
+    var d = new Date();
+    el.textContent = '更新于 ' + d.toLocaleString('zh-CN', {
+      month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+      hour12: false,
+    });
+  }
+
+  window.FD.registerPage('dashboard', initDashboard);
+})();
