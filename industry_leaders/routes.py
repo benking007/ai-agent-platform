@@ -38,6 +38,7 @@ class LeaderIn(BaseModel):
     industry_code: str
     stock_code: str
     stock_name: str
+    listing: str = "CN"  # CN=A股/北交所；HK=港股（5位代码，可写 700 或 00700.HK）
     tier: int = 3
     tag: str = "candidate"
     source: str = "manual"
@@ -93,12 +94,14 @@ def api_list_leaders(
     industry: Optional[str] = Query(None, description="行业代码"),
     tier: Optional[int] = Query(None, ge=1, le=3),
     tag: Optional[str] = None,
+    listing: Optional[str] = Query(None, description="CN 或 HK；不传则返回全部"),
     active: int = Query(1, ge=0, le=1, description="1=仅在池, 0=含已退池"),
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ):
     items = store.list_leaders(
         industry_code=industry, tier=tier, tag=tag,
+        listing=listing,
         active=bool(active), limit=limit, offset=offset,
     )
     return {"count": len(items), "items": items}
@@ -111,6 +114,7 @@ def api_add_leader(body: LeaderIn):
             industry_code=body.industry_code,
             stock_code=body.stock_code,
             stock_name=body.stock_name,
+            listing=body.listing,
             tier=body.tier, tag=body.tag, source=body.source,
             reason=body.reason, score=body.score,
             start_date=body.start_date, extra=body.extra,
@@ -139,8 +143,14 @@ def api_remove_leader(leader_id: int, end_date: Optional[str] = None, note: Opti
 
 
 @router.get("/by-stock/{stock_code}")
-def api_industries_by_stock(stock_code: str, active: int = Query(1, ge=0, le=1)):
-    items = store.list_industries_by_stock(stock_code, active_only=bool(active))
+def api_industries_by_stock(
+    stock_code: str,
+    active: int = Query(1, ge=0, le=1),
+    listing: str | None = Query(None, description="CN 或 HK；不传则同时匹配 A/H"),
+):
+    items = store.list_industries_by_stock(
+        stock_code, active_only=bool(active), listing=listing,
+    )
     return {"stock_code": stock_code, "count": len(items), "items": items}
 
 

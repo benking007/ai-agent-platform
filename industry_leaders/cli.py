@@ -45,6 +45,7 @@ def cmd_industry_list(args):
 def cmd_leader_add(args):
     item = store.add_leader(
         industry_code=args.industry, stock_code=args.code, stock_name=args.name,
+        listing=args.listing,
         tier=args.tier, tag=args.tag, source=args.source,
         reason=args.reason, score=args.score, start_date=args.start,
     )
@@ -54,6 +55,7 @@ def cmd_leader_add(args):
 def cmd_leader_list(args):
     items = store.list_leaders(
         industry_code=args.industry, tier=args.tier, tag=args.tag,
+        listing=args.listing,
         active=None if args.all else True,
         limit=args.limit,
     )
@@ -66,7 +68,9 @@ def cmd_leader_remove(args):
 
 
 def cmd_by_stock(args):
-    items = store.list_industries_by_stock(args.code, active_only=not args.all)
+    items = store.list_industries_by_stock(
+        args.code, active_only=not args.all, listing=args.listing,
+    )
     print(json.dumps({"count": len(items), "items": items}, ensure_ascii=False, indent=2))
 
 
@@ -144,8 +148,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("leader-add", help="新增龙头")
     p.add_argument("industry", help="行业 code")
-    p.add_argument("code", help="股票 6 位代码")
+    p.add_argument("code", help="股票代码：A 股 6 位；港股 5 位或 00700.HK")
     p.add_argument("name", help="股票名称")
+    p.add_argument("--listing", choices=["CN", "HK"], default="CN", help="上市地，默认 CN")
     p.add_argument("--tier", type=int, default=3)
     p.add_argument("--tag", default="candidate")
     p.add_argument("--source", default="manual")
@@ -160,6 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tag", default=None)
     p.add_argument("--all", action="store_true", help="含已退池")
     p.add_argument("--limit", type=int, default=200)
+    p.add_argument("--listing", choices=["CN", "HK"], default=None, help="仅 CN 或 HK；不传则全部")
     p.set_defaults(fn=cmd_leader_list)
 
     p = sub.add_parser("leader-remove", help="退池")
@@ -171,6 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("by-stock", help="按股票反查行业龙头身份")
     p.add_argument("code")
     p.add_argument("--all", action="store_true")
+    p.add_argument("--listing", choices=["CN", "HK"], default=None, help="指定上市地；不传则 A/H 各匹配一次")
     p.set_defaults(fn=cmd_by_stock)
 
     p = sub.add_parser("import", help="自动归集")

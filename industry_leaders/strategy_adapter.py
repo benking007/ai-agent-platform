@@ -41,7 +41,8 @@ def enrich_with_leader_tag(
             it["is_leader"] = False
             out.append(it)
             continue
-        inds = list_industries_by_stock(code, active_only=True)
+        # A 股策略层默认只匹配 CN；港股龙头请显式传 listing=HK 查询
+        inds = list_industries_by_stock(code, active_only=True, listing="CN")
         it = dict(it)
         if inds:
             best = min(inds, key=lambda x: x.get("tier", 99))

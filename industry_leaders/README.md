@@ -35,6 +35,7 @@ industry_leaders/
 **tier**：1=绝对龙头，2=次龙头，3=候选
 **tag**：`absolute` / `sub` / `candidate` / `fallen_angel`
 **source**：`manual` / `yp_topic` / `eastmoney_org_trade` / `kline_stats` / `xuangubao_pool` / `sentiment_popular`
+**listing**：`CN`（A 股/北交所，6 位代码） / `HK`（港股，**5 位**代码，前导零保留，如 `00700`、`06618`）。**美股不入池。** 唯一键为 `(industry_code, stock_code, listing, start_date)`，同一行业下 A/H 可并存。
 
 ## 🚀 快速开始
 
@@ -46,8 +47,13 @@ python3 -m industry_leaders.cli seed
 # 查看半导体龙头
 python3 -m industry_leaders.cli leader-list --industry BK0475
 
-# 反查某只股票
+# 反查某只股票（默认 A+H 各匹配一次；仅港股加 --listing HK）
 python3 -m industry_leaders.cli by-stock 300750
+python3 -m industry_leaders.cli by-stock 06618 --listing HK
+
+# 港股种子（需先 seed-pack biotech_pharma 建好 IND_BM_* 行业）
+python3 -m industry_leaders.cli seed-pack hk_biomed
+python3 -m industry_leaders.cli leader-list --listing HK --limit 50
 
 # 导出 CSV
 python3 -m industry_leaders.cli export --fmt csv > leaders.csv

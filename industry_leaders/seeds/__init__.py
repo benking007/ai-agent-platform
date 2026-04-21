@@ -21,6 +21,7 @@ AVAILABLE_PACKS = [
     "ai_devices",
     "robotics_automation",
     "biotech_pharma",
+    "hk_biomed",
 ]
 
 
