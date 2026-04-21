@@ -68,6 +68,37 @@
     return 'danger';
   }
 
+  async function refreshSentiment(btn) {
+    // 手动触发一次五因子分析（后端约 15-30 秒）
+    var container = $('sentiment-content');
+    if (!container) return;
+    var origText = btn ? btn.textContent : '';
+    if (btn) { btn.textContent = '分析中…(约 30s)'; btn.disabled = true; }
+    try {
+      await api('sentiment/refresh', { method: 'POST' });
+      if (btn) { btn.textContent = '完成，加载中…'; }
+      await loadSentiment();
+    } catch (err) {
+      console.error('[dashboard] sentiment refresh error:', err);
+      showError(container, '刷新失败：' + err.message);
+      if (btn) { btn.textContent = origText; btn.disabled = false; }
+    }
+  }
+
+  function renderSentimentEmpty(container, reason) {
+    container.innerHTML = '';
+    var wrap = el('div', { className: 'state-empty', style: { flexDirection: 'column', gap: '12px', padding: '24px 12px' } });
+    wrap.append(el('div', {}, reason || '暂无情绪数据'));
+    var btn = el('button', { className: 'btn btn-primary btn-sm' }, '立即分析');
+    btn.addEventListener('click', function () { refreshSentiment(btn); });
+    wrap.append(btn);
+    wrap.append(el('div', {
+      className: 'text-muted',
+      style: { fontSize: '11px', textAlign: 'center', maxWidth: '320px' },
+    }, '或在 系统 → 定时任务 中添加 sentiment_analysis（建议 */15 9-15 * * 1-5）让它按时自动刷新'));
+    container.append(wrap);
+  }
+
   async function loadSentiment() {
     const container = $('sentiment-content');
     if (!container) return;
@@ -130,8 +161,15 @@
       container.append(scoreEl, levelEl, ...adviceNodes, factorList);
     } catch (err) {
       console.error('[dashboard] sentiment error:', err);
-      container.innerHTML = '';
-      showEmpty(container, '暂无情绪数据');
+      // 后端 503 时 body.error 告诉我们原因（"缓存不存在..." / "缓存已过期..."）
+      var reason = '暂无情绪数据';
+      if (err && err.body) {
+        try {
+          var j = JSON.parse(err.body);
+          if (j.error) reason = j.error;
+        } catch (_) { /* body 不是 JSON */ }
+      }
+      renderSentimentEmpty(container, reason);
     }
   }
 
