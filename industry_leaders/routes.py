@@ -1,0 +1,180 @@
+# -*- coding: utf-8 -*-
+"""
+FastAPI 路由：/api/v1/industry-leaders
+
+在 query_api.py 中：
+    from industry_leaders.routes import router as industry_leaders_router
+    app.include_router(industry_leaders_router)
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Body, Query
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
+
+from . import store, importer, exporter
+
+router = APIRouter(
+    prefix="/api/v1/industry-leaders",
+    tags=["industry-leaders"],
+)
+
+
+# ---------- Pydantic 模型 ----------
+
+class IndustryIn(BaseModel):
+    code: str
+    name: str
+    parent_code: Optional[str] = None
+    level: int = 1
+    source: str = "manual"
+    description: Optional[str] = None
+
+
+class LeaderIn(BaseModel):
+    industry_code: str
+    stock_code: str
+    stock_name: str
+    tier: int = 3
+    tag: str = "candidate"
+    source: str = "manual"
+    reason: Optional[str] = None
+    score: float = 0.0
+    start_date: Optional[str] = None
+    extra: Optional[dict] = None
+
+
+class LeaderUpdate(BaseModel):
+    tier: Optional[int] = None
+    tag: Optional[str] = None
+    reason: Optional[str] = None
+    score: Optional[float] = None
+    extra: Optional[dict] = None
+
+
+# ---------- 行业 ----------
+
+@router.get("/categories")
+def api_list_industries(
+    level: Optional[int] = Query(None, ge=1, le=5),
+    parent_code: Optional[str] = None,
+):
+    return {"industries": store.list_industries(level=level, parent_code=parent_code)}
+
+
+@router.post("/categories")
+def api_add_industry(body: IndustryIn):
+    try:
+        return store.add_industry(
+            code=body.code, name=body.name,
+            parent_code=body.parent_code, level=body.level,
+            source=body.source, description=body.description,
+        )
+    except Exception as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.get("/categories/{code}")
+def api_get_industry(code: str):
+    item = store.get_industry(code)
+    if not item:
+        return JSONResponse(status_code=404, content={"error": "not_found", "code": code})
+    item["leaders"] = store.list_active_leaders_by_industry(code)
+    return item
+
+
+# ---------- 龙头股 ----------
+
+@router.get("/leaders")
+def api_list_leaders(
+    industry: Optional[str] = Query(None, description="行业代码"),
+    tier: Optional[int] = Query(None, ge=1, le=3),
+    tag: Optional[str] = None,
+    active: int = Query(1, ge=0, le=1, description="1=仅在池, 0=含已退池"),
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+):
+    items = store.list_leaders(
+        industry_code=industry, tier=tier, tag=tag,
+        active=bool(active), limit=limit, offset=offset,
+    )
+    return {"count": len(items), "items": items}
+
+
+@router.post("/leaders")
+def api_add_leader(body: LeaderIn):
+    try:
+        return store.add_leader(
+            industry_code=body.industry_code,
+            stock_code=body.stock_code,
+            stock_name=body.stock_name,
+            tier=body.tier, tag=body.tag, source=body.source,
+            reason=body.reason, score=body.score,
+            start_date=body.start_date, extra=body.extra,
+        )
+    except Exception as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.patch("/leaders/{leader_id}")
+def api_update_leader(leader_id: int, body: LeaderUpdate):
+    item = store.update_leader(
+        leader_id, tier=body.tier, tag=body.tag,
+        reason=body.reason, score=body.score, extra=body.extra,
+    )
+    if not item:
+        return JSONResponse(status_code=404, content={"error": "not_found", "id": leader_id})
+    return item
+
+
+@router.delete("/leaders/{leader_id}")
+def api_remove_leader(leader_id: int, end_date: Optional[str] = None, note: Optional[str] = None):
+    ok = store.remove_leader(leader_id, end_date=end_date, note=note)
+    if not ok:
+        return JSONResponse(status_code=404, content={"error": "not_found", "id": leader_id})
+    return {"ok": True, "id": leader_id}
+
+
+@router.get("/by-stock/{stock_code}")
+def api_industries_by_stock(stock_code: str, active: int = Query(1, ge=0, le=1)):
+    items = store.list_industries_by_stock(stock_code, active_only=bool(active))
+    return {"stock_code": stock_code, "count": len(items), "items": items}
+
+
+@router.get("/leaders/{leader_id}/history")
+def api_leader_history(leader_id: int, limit: int = Query(100, ge=1, le=500)):
+    return {"items": store.get_leader_history(leader_id=leader_id, limit=limit)}
+
+
+# ---------- 自动归集 / 导出 ----------
+
+@router.post("/import")
+def api_import(
+    source: str = Query("all", description="all/yp_topic/org_trade/kline/xuangubao"),
+    date: str = Query(..., description="日期 YYYY-MM-DD"),
+):
+    fn_map = {
+        "yp_topic": importer.import_from_yp_topic,
+        "org_trade": importer.import_from_org_trade,
+        "kline": importer.import_from_kline_stats,
+        "xuangubao": importer.import_from_xuangubao,
+        "all": importer.import_all,
+    }
+    fn = fn_map.get(source)
+    if not fn:
+        return JSONResponse(status_code=400, content={"error": f"unknown source: {source}"})
+    return fn(date)
+
+
+@router.get("/export")
+def api_export(
+    fmt: str = Query("json", pattern="^(json|csv)$"),
+    active: int = Query(1, ge=0, le=1),
+):
+    if fmt == "csv":
+        text = exporter.export_csv(active_only=bool(active))
+        return Response(content=text, media_type="text/csv; charset=utf-8")
+    return exporter.export_json(active_only=bool(active))

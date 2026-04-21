@@ -388,6 +388,9 @@ if HAS_FASTAPI:
     # 红K线统计 API（/api/v1/kline）
     from kline_routes import router as kline_router
     app.include_router(kline_router)
+    # 行业龙头股池 API（/api/v1/industry-leaders）
+    from industry_leaders.routes import router as industry_leaders_router
+    app.include_router(industry_leaders_router)
 
     @app.on_event("startup")
     def startup():
@@ -400,6 +403,12 @@ if HAS_FASTAPI:
             log.info("fin-data: 数据库初始化完成")
         except Exception as e:
             log.exception("fin-data: 数据库初始化失败: %s", e)
+        try:
+            from industry_leaders import init_tables as init_industry_leaders
+            init_industry_leaders()
+            log.info("fin-data: 行业龙头池表初始化完成")
+        except Exception as e:
+            log.exception("fin-data: 行业龙头池表初始化失败: %s", e)
         # 初始化定时任务
         if not _cron_available:
             return
