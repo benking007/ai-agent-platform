@@ -255,6 +255,36 @@ def adapt_schema(sqlite_sql: str) -> str:
 
     import re
 
+    # MySQL 8.0 保留字——在列定义、UNIQUE、INDEX 中出现的列名都需要反引号
+    _MYSQL_RESERVED = {
+        "rank", "range", "order", "group", "key", "index", "status",
+        "check", "change", "level", "action", "date", "time", "name",
+        "type", "source", "open", "close", "read", "signal",
+    }
+
+    def _quote_reserved_in_line(line_text: str) -> str:
+        """对一行 SQL 中作为列名出现的保留字加反引号。"""
+        stripped = line_text.strip().upper()
+        # 跳过非列定义行（CREATE/DROP/ALTER/PRAGMA 等）
+        if any(stripped.startswith(kw) for kw in
+               ("CREATE ", "DROP ", "ALTER ", "PRAGMA ", "--", "/*", ")")):
+            # 但 UNIQUE(...) / INDEX ... ON 中的列名仍需处理
+            if not any(kw in stripped for kw in ("UNIQUE(", " ON ")):
+                return line_text
+        for word in _MYSQL_RESERVED:
+            # 列定义：date TEXT / rank INTEGER / open REAL 等
+            line_text = re.sub(
+                rf'(?<=[\s,(])({word})(?=\s+(?:INT|VARCHAR|DOUBLE|LONGTEXT|REAL|TEXT|INTEGER|BIGINT|DEFAULT|NOT))',
+                rf'`\1`', line_text, flags=re.IGNORECASE,
+            )
+            # UNIQUE(date, ...) 或 ON table(date, ...) 中的列名
+            line_text = re.sub(
+                rf'(?<=[\(,])\s*({word})\s*(?=[,\)])',
+                rf'`\1`', line_text, flags=re.IGNORECASE,
+            )
+        line_text = line_text.replace("``", "`")
+        return line_text
+
     lines = sqlite_sql.strip().split("\n")
     result_lines = []
     in_create = False
@@ -269,18 +299,6 @@ def adapt_schema(sqlite_sql: str) -> str:
             in_create = True
 
         if in_create:
-            # MySQL 保留字列名加反引号
-            _MYSQL_RESERVED_COLS = {
-                "rank", "range", "order", "group", "key", "index", "status",
-                "check", "change", "level", "action", "date", "time", "name",
-                "type", "source", "open", "close", "read", "signal",
-            }
-            words_in_line = stripped.split()
-            if words_in_line and not stripped.upper().startswith(("CREATE", "UNIQUE", "FOREIGN", "PRIMARY", ")")):
-                col_candidate = words_in_line[0].strip(",").lower()
-                if col_candidate in _MYSQL_RESERVED_COLS and not col_candidate.startswith("`"):
-                    line = line.replace(words_in_line[0], f"`{words_in_line[0]}`", 1)
-
             # AUTOINCREMENT → AUTO_INCREMENT
             line = re.sub(
                 r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT",
@@ -325,7 +343,11 @@ def adapt_schema(sqlite_sql: str) -> str:
 
         result_lines.append(line)
 
-    return "\n".join(result_lines)
+    # 逐行处理保留字列名
+    final_lines = []
+    for line in result_lines:
+        final_lines.append(_quote_reserved_in_line(line))
+    return "\n".join(final_lines)
 
 
 def execute_schema(conn, schema_sql: str) -> None:
