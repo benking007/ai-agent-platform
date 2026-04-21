@@ -66,14 +66,12 @@ def _norm_cn_code(code: str) -> str:
 
 
 def _norm_hk_code(code: str) -> str:
-    """港股：5 位数字代码（前导零），兼容 700 / 00700 / 01801.HK。"""
+    """港股：5 位数字代码（前导零），兼容 700 / 00700 / 01801.HK / 01801.hk。"""
     if not code or not isinstance(code, str):
         return ""
     s = str(code).strip().upper()
     if ".HK" in s:
         s = s.split(".HK")[0].strip()
-    elif ".hk" in code:
-        s = code.split(".hk")[0].strip()
     digits = "".join(c for c in s if c.isdigit())
     if not digits:
         return ""

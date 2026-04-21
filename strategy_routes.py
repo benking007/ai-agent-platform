@@ -72,6 +72,26 @@ def api_emo_strength(
         return JSONResponse(status_code=500, content={"error": str(e)})
 
 
+@router.get("/industry_leader_consensus")
+def api_industry_leader_consensus(
+    date: str = Query(..., description="日期 YYYY-MM-DD"),
+    industry: str | None = Query(None, description="行业代码，过滤池基础"),
+    listing: str | None = Query(None, description="CN/HK，过滤上市地"),
+    top_org: int = Query(100, ge=1, le=500),
+    top_kline: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=500),
+):
+    """行业龙头多源共振：龙头池 + 机构净买 + 红K线 + 涨停池综合评分。"""
+    try:
+        from strategies import run_industry_leader_consensus
+        return run_industry_leader_consensus(
+            date, industry=industry, listing=listing,
+            top_org=top_org, top_kline=top_kline, limit=limit,
+        )
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
 @router.get("/flash_driven")
 def api_flash_driven(
     date: str = Query(..., description="日期 YYYY-MM-DD"),

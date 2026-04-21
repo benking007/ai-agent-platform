@@ -51,14 +51,32 @@ python3 -m industry_leaders.cli leader-list --industry BK0475
 python3 -m industry_leaders.cli by-stock 300750
 python3 -m industry_leaders.cli by-stock 06618 --listing HK
 
-# 港股种子（需先 seed-pack biotech_pharma 建好 IND_BM_* 行业）
+# 港股种子复用其他 pack 的 IND_* 行业，必须先跑过其依赖：
+#   - hk_biomed       依赖 biotech_pharma（IND_BM_*）
+#   - hk_cross_theme  依赖 ai_devices / robotics_automation / chip_semiconductor 等
+# 推荐顺序：先一次性 seed 所有"产业 pack"，再 seed 港股 pack。
+python3 -m industry_leaders.cli seed-pack biotech_pharma
 python3 -m industry_leaders.cli seed-pack hk_biomed
 python3 -m industry_leaders.cli seed-pack hk_cross_theme   # 小米/商汤/力劲/华虹H/舜宇等跨主题港股
 python3 -m industry_leaders.cli leader-list --listing HK --limit 50
 
+# 一次性建库：
+for pack in chip_semiconductor ai_themes ai_devices robotics_automation \
+            biotech_pharma hk_biomed hk_cross_theme \
+            solar_pv ev_lithium_battery new_energy_equipment auto_intelligence \
+            cyclical_materials; do
+  python3 -m industry_leaders.cli seed-pack "$pack"
+done
+
+# 清理早期遗留行业（BK0438/BK0471/BK0475/BK0493/BK0735/BK1037，已被 IND_* 替代）
+python3 -m industry_leaders.cli prune-legacy             # dry-run 预览
+python3 -m industry_leaders.cli prune-legacy --apply     # 实际执行
+
 # 导出 CSV
 python3 -m industry_leaders.cli export --fmt csv > leaders.csv
 ```
+
+> ⚠️ **港股 seed pack 没有自带 `INDUSTRIES`**，纯 `LEADERS`。如果只跑 `seed-pack hk_biomed` 而没先跑其依赖 pack，会产生孤儿龙头（`industry_code` 不在 `industry_categories`）。建议在生产环境通过上面的批量循环一次跑全部 pack。
 
 ## 📡 API 接口
 
@@ -66,7 +84,7 @@ python3 -m industry_leaders.cli export --fmt csv > leaders.csv
 |---|---|---|
 | GET | `/api/v1/industry-leaders/categories` | 行业列表 |
 | POST | `/api/v1/industry-leaders/categories` | 新增/编辑行业 |
-| GET | `/api/v1/industry-leaders/categories/{code}` | 行业详情 + 在池龙头 |
+| GET | `/api/v1/industry-leaders/categories/{code}?recursive=1&listing=CN` | 行业详情 + 在池龙头（recursive=1 递归汇总所有子行业；listing 过滤市场） |
 | GET | `/api/v1/industry-leaders/leaders` | 龙头列表（支持 industry/tier/tag/active） |
 | POST | `/api/v1/industry-leaders/leaders` | 新增龙头 |
 | PATCH | `/api/v1/industry-leaders/leaders/{id}` | 升降级 / 改备注 / 改评分 |

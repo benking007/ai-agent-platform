@@ -22,6 +22,7 @@ SOURCE_JIN10 = "jin10"  # 金十数据
 SOURCE_TUSHARE_FINANCE = "tushare_finance"  # Tushare 金融数据技能
 SOURCE_SENTIMENT_CACHE = "sentiment_analysis"  # 情绪分析缓存
 SOURCE_KLINE_STATS = "kline_stats"  # 红K线统计
+SOURCE_INDUSTRY_LEADERS = "industry_leaders"  # 行业龙头股池（手工 + 自动归集）
 
 # Handler 类型：无额外参数时用 None，有参数时由路由传入
 # 每个 source 提供：list_dates, list_by_date, list_premarket, search, get_latest, (可选) get_by_id
@@ -322,6 +323,116 @@ def _kline_stats_handlers() -> SourceHandlers:
     }
 
 
+def _industry_leaders_handlers() -> SourceHandlers:
+    """行业龙头股池：把每个 industry 视作一个"日期"维度（用 updated_at 当日聚合）。
+
+    为了适配统一数据源 list_dates / list_by_date 接口语义，做最小映射：
+    - list_dates: 取 industry_leaders 表所有出现过的 start_date（去重，倒序），
+                  外加一个 'all' 关键字作为"全量"伪日期。
+    - list_by_date(date): date='all' 时返回当前在池龙头列表；否则返回该 start_date 入池的全部龙头。
+    - search(keyword): 模糊匹配股票名/代码/行业名。
+    - count_by_date: 同 list_by_date 的条数。
+    - get_by_id: 按 leader_id 查单条。
+    """
+    from industry_leaders import store as il_store
+    from industry_leaders.schema import get_connection as il_conn
+
+    def list_dates() -> list[str]:
+        conn = il_conn()
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT start_date FROM industry_leaders "
+                "WHERE end_date IS NULL ORDER BY start_date DESC"
+            ).fetchall()
+        finally:
+            conn.close()
+        return ["all"] + [r["start_date"] for r in rows if r["start_date"]]
+
+    def _enrich(rows: list[dict]) -> list[dict]:
+        if not rows:
+            return rows
+        ind_map = {x["code"]: x["name"] for x in il_store.list_industries()}
+        for r in rows:
+            r["industry_name"] = ind_map.get(r.get("industry_code"), "")
+        return rows
+
+    def list_by_date(date: str) -> list[dict]:
+        if date == "all" or not date:
+            rows = il_store.list_leaders(active=True, limit=10000)
+            return _enrich(rows)
+        conn = il_conn()
+        try:
+            cur = conn.execute(
+                "SELECT * FROM industry_leaders WHERE start_date=? ORDER BY tier ASC, score DESC",
+                (date,),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+        return _enrich(rows)
+
+    def list_by_date_or_range(date=None, start=None, end=None):
+        if date:
+            return list_by_date(date)
+        if start and end:
+            conn = il_conn()
+            try:
+                cur = conn.execute(
+                    "SELECT * FROM industry_leaders WHERE start_date BETWEEN ? AND ? "
+                    "ORDER BY start_date DESC, tier ASC, score DESC",
+                    (start, end),
+                )
+                rows = [dict(r) for r in cur.fetchall()]
+            finally:
+                conn.close()
+            return _enrich(rows)
+        return []
+
+    def search(keyword: str, limit: int = 100) -> list[dict]:
+        kw = (keyword or "").strip()
+        if not kw:
+            return []
+        conn = il_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT l.*, c.name AS industry_name
+                FROM industry_leaders l
+                LEFT JOIN industry_categories c ON c.code = l.industry_code
+                WHERE l.end_date IS NULL AND (
+                    l.stock_code LIKE ? OR l.stock_name LIKE ?
+                    OR l.industry_code LIKE ? OR c.name LIKE ?
+                )
+                ORDER BY l.tier ASC, l.score DESC
+                LIMIT ?
+                """,
+                (f"%{kw}%", f"%{kw}%", f"%{kw}%", f"%{kw}%", limit),
+            )
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+    def get_by_id(leader_id: int):
+        try:
+            return il_store.get_leader(int(leader_id))
+        except Exception:
+            return None
+
+    def count_by_date(date: str) -> int:
+        return len(list_by_date(date))
+
+    return {
+        "list_dates": list_dates,
+        "list_by_date": list_by_date,
+        "list_by_date_or_range": list_by_date_or_range,
+        "list_premarket": lambda *a, **k: [],
+        "get_latest": lambda limit=20: il_store.list_leaders(active=True, limit=limit),
+        "get_by_id": get_by_id,
+        "search": search,
+        "count_by_date": count_by_date,
+    }
+
+
 def _sentiment_cache_handlers() -> SourceHandlers:
     """情绪分析缓存：五因子模型分析结果，定时更新。"""
     from db import (
@@ -430,6 +541,12 @@ SOURCES: dict[str, dict[str, Any]] = {
         "description": "全A股连续红K线天数、30日红K线天数、30日涨跌幅统计",
         "handlers": None,
     },
+    SOURCE_INDUSTRY_LEADERS: {
+        "id": SOURCE_INDUSTRY_LEADERS,
+        "name": "行业龙头股池",
+        "description": "手工 + 自动归集的行业龙头档案（A 股 + 港股），按行业 / tier / score 组织",
+        "handlers": None,
+    },
 }
 
 
@@ -456,6 +573,8 @@ def _get_handlers(source_id: str) -> SourceHandlers:
         return _sentiment_cache_handlers()
     if source_id == SOURCE_KLINE_STATS:
         return _kline_stats_handlers()
+    if source_id == SOURCE_INDUSTRY_LEADERS:
+        return _industry_leaders_handlers()
     raise KeyError(f"unknown source: {source_id}")
 
 

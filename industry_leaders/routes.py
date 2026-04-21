@@ -79,11 +79,47 @@ def api_add_industry(body: IndustryIn):
 
 
 @router.get("/categories/{code}")
-def api_get_industry(code: str):
+def api_get_industry(
+    code: str,
+    recursive: int = Query(0, ge=0, le=1, description="1=递归汇总所有子行业龙头"),
+    listing: Optional[str] = Query(None, description="CN 或 HK；不传则全部"),
+):
     item = store.get_industry(code)
     if not item:
         return JSONResponse(status_code=404, content={"error": "not_found", "code": code})
-    item["leaders"] = store.list_active_leaders_by_industry(code)
+
+    if recursive:
+        all_inds = store.list_industries()
+        children = {x["code"]: x for x in all_inds}
+        # BFS 递归收子行业
+        wanted = {code}
+        frontier = [code]
+        while frontier:
+            nxt = []
+            for c in frontier:
+                for x in all_inds:
+                    if x.get("parent_code") == c and x["code"] not in wanted:
+                        wanted.add(x["code"])
+                        nxt.append(x["code"])
+            frontier = nxt
+        leaders: list[dict] = []
+        seen_keys: set[tuple] = set()
+        for ic in wanted:
+            for r in store.list_leaders(
+                industry_code=ic, listing=listing, active=True, limit=2000,
+            ):
+                key = (r["industry_code"], r["stock_code"], r.get("listing") or "CN")
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                leaders.append(r)
+        item["recursive"] = True
+        item["industry_codes"] = sorted(wanted)
+        item["leaders"] = leaders
+    else:
+        item["leaders"] = store.list_leaders(
+            industry_code=code, listing=listing, active=True, limit=2000,
+        )
     return item
 
 

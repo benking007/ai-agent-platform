@@ -126,6 +126,76 @@ def cmd_seed_list(_args):
     print(json.dumps({"available_packs": seeds.AVAILABLE_PACKS}, ensure_ascii=False, indent=2))
 
 
+# 早期 data/seed.json 写入的样例行业（BK 系列），现已被 IND_* 体系替代
+LEGACY_INDUSTRY_CODES = [
+    "BK0438",  # 白酒
+    "BK0471",  # 医疗器械
+    "BK0475",  # 半导体
+    "BK0493",  # 光伏设备
+    "BK0735",  # 电池
+    "BK1037",  # AI 算力
+]
+
+
+def cmd_prune_legacy(args):
+    """
+    清理早期 seed.json 留下的 BK 行业及其龙头。
+    默认只是 dry-run，传 --apply 才真正执行；--hard 则物理删除（默认仅退池）。
+    """
+    from . import schema
+    conn = schema.get_connection()
+    try:
+        # 默认只看仍在池或仍存活的；--hard 才看历史
+        active_clause = "" if args.hard else " AND end_date IS NULL"
+        rows = conn.execute(
+            "SELECT id, industry_code, stock_code, stock_name, listing, end_date "
+            "FROM industry_leaders WHERE industry_code IN (%s)%s" %
+            (",".join("?" * len(LEGACY_INDUSTRY_CODES)), active_clause),
+            LEGACY_INDUSTRY_CODES,
+        ).fetchall()
+        ind_rows = conn.execute(
+            "SELECT code, name FROM industry_categories WHERE code IN (%s)" %
+            ",".join("?" * len(LEGACY_INDUSTRY_CODES)),
+            LEGACY_INDUSTRY_CODES,
+        ).fetchall()
+
+        report = {
+            "legacy_industries": [dict(r) for r in ind_rows],
+            "leaders": [dict(r) for r in rows],
+            "leader_count": len(rows),
+            "industry_count": len(ind_rows),
+            "applied": False,
+            "hard_delete": bool(args.hard),
+        }
+        if not args.apply:
+            report["note"] = "dry-run；加 --apply 才真正修改；加 --hard 则物理删除而非退池"
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return
+
+        if args.hard:
+            for r in rows:
+                store.remove_leader(r["id"], note="prune-legacy hard")
+            conn.execute(
+                "DELETE FROM industry_leaders WHERE industry_code IN (%s)" %
+                ",".join("?" * len(LEGACY_INDUSTRY_CODES)),
+                LEGACY_INDUSTRY_CODES,
+            )
+        else:
+            for r in rows:
+                if r["end_date"] is None:
+                    store.remove_leader(r["id"], note="prune-legacy: 早期 BK 行业，统一迁移至 IND_*")
+        conn.execute(
+            "DELETE FROM industry_categories WHERE code IN (%s)" %
+            ",".join("?" * len(LEGACY_INDUSTRY_CODES)),
+            LEGACY_INDUSTRY_CODES,
+        )
+        conn.commit()
+        report["applied"] = True
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    finally:
+        conn.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="行业龙头池 CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -196,6 +266,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_seed_pack)
 
     sub.add_parser("seed-list", help="列出可用主题种子").set_defaults(fn=cmd_seed_list)
+
+    p = sub.add_parser(
+        "prune-legacy",
+        help="清理早期 BK 行业 (BK0438/0471/0475/0493/0735/1037) 及其龙头",
+    )
+    p.add_argument("--apply", action="store_true", help="真正执行清理；不加则 dry-run")
+    p.add_argument("--hard", action="store_true", help="物理删除（默认仅退池）")
+    p.set_defaults(fn=cmd_prune_legacy)
 
     return ap
 

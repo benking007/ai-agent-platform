@@ -15,6 +15,7 @@ from .strategies import (
     run_topic_leaders,
     run_emo_strength,
     run_flash_driven,
+    run_industry_leader_consensus,
     list_strategies,
 )
 
@@ -24,5 +25,6 @@ __all__ = [
     "run_topic_leaders",
     "run_emo_strength",
     "run_flash_driven",
+    "run_industry_leader_consensus",
     "list_strategies",
 ]
