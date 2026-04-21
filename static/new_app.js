@@ -245,6 +245,9 @@ function activatePage(page) {
     item.classList.toggle('active', item.dataset.page === page);
   });
 
+  updateTopbarTitle(page);
+  closeMobileSidebar();
+
   if (PAGE_INIT[page] && !_pageInitialized[page]) {
     _pageInitialized[page] = true;
     try {
@@ -299,11 +302,42 @@ function renderBottomNav() {
   });
 }
 
-/* ===== 页面脚本懒加载 ===== */
+/* ===== Topbar title + sidebar status ===== */
 
-// 页面脚本通过 HTML <script> 标签静态加载，无需动态加载
+function updateTopbarTitle(page) {
+  const t = $('topbar-title');
+  if (!t) return;
+  const item = NAV_ITEMS.find((n) => n.key === page);
+  if (item) t.textContent = item.label;
+}
 
-// 页面脚本已通过 <script> 标签预加载，无需额外操作
+async function refreshHealthStatus() {
+  const wrap = $('sidebar-status');
+  if (!wrap) return;
+  const dot = wrap.querySelector('.status-dot');
+  const label = wrap.querySelector('span:last-child');
+  try {
+    const data = await api('/health');
+    const ok = data && (data.status === 'ok' || data.status === 'healthy');
+    if (dot) dot.className = 'status-dot ' + (ok ? 'ok' : 'warn');
+    if (label) label.textContent = ok ? '运行正常' : '降级运行';
+  } catch (e) {
+    if (dot) dot.className = 'status-dot err';
+    if (label) label.textContent = '离线';
+  }
+}
+
+/* ===== Mobile sidebar toggle ===== */
+
+function toggleMobileSidebar() {
+  const sb = document.querySelector('.sidebar');
+  if (sb) sb.classList.toggle('open');
+}
+
+function closeMobileSidebar() {
+  const sb = document.querySelector('.sidebar');
+  if (sb) sb.classList.remove('open');
+}
 
 /* ===== 初始化 ===== */
 
@@ -313,17 +347,24 @@ function init() {
   const themeBtn = $('theme-toggle');
   if (themeBtn) themeBtn.addEventListener('click', toggleTheme);
 
+  const menuBtn = $('mobile-menu-btn');
+  if (menuBtn) menuBtn.addEventListener('click', toggleMobileSidebar);
+
   renderSidebar();
   renderBottomNav();
 
   window.addEventListener('hashchange', onHashChange);
 
   const startPage = getHashPage();
+  updateTopbarTitle(startPage);
   if (location.hash !== `#${startPage}`) {
     location.hash = `#${startPage}`;
   } else {
     activatePage(startPage);
   }
+
+  refreshHealthStatus();
+  setInterval(refreshHealthStatus, 60 * 1000);
 }
 
 /* 注册入口，供子页面脚本注册初始化函数 */
