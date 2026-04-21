@@ -29,7 +29,16 @@ function el(tag, attrs = {}, ...children) {
 }
 
 async function api(path, options = {}) {
-  const url = path.startsWith('http') ? path : `/api/v1/${path.replace(/^\//, '')}`;
+  let url;
+  if (path.startsWith('http')) {
+    url = path;
+  } else if (path.startsWith('/api/')) {
+    url = path;
+  } else if (path === '/health' || path.startsWith('/health?')) {
+    url = path;
+  } else {
+    url = `/api/v1/${path.replace(/^\//, '')}`;
+  }
   const resp = await fetch(url, {
     headers: { 'Content-Type': 'application/json', ...options.headers },
     ...options,
