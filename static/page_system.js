@@ -1,5 +1,6 @@
 /**
  * fin-data 系统管理页
+ * 功能：系统健康、定时任务全功能管理（新增/编辑/执行/日志/启用停用/删除）、红K线排行
  */
 (function () {
   var FD = window.FD;
@@ -9,14 +10,30 @@
   var renderTable = FD.renderTable;
 
   var activeTab = 'cron';
+  var cronTasks = [];
+  var sourceNames = {};
+  var sourcesLoaded = false;
 
   function init() {
     loadHealth();
     bindTabs();
-    loadCronTasks();
+    loadSources().then(function () {
+      renderCronPanel();
+      loadCronTasks();
+    });
   }
 
-  /* ---- 健康状态 ---- */
+  /* ===================================================================
+   * 健康状态
+   * ================================================================= */
+
+  function statCard(label, value, styleValue) {
+    var node = el('div', { className: 'stat-card' },
+      el('div', { className: 'stat-card-label' }, label),
+      el('div', { className: 'stat-card-value', style: styleValue || {} }, value),
+    );
+    return node;
+  }
 
   async function loadHealth() {
     var container = $('system-health');
@@ -24,42 +41,74 @@
     showLoading(container);
     try {
       var data = await api('/health');
+
+      // /health 实际结构：
+      //   { status: "ok"|"degraded", checks: { api, database, startup }, started_at, startup_errors }
+      var checks = (data && data.checks) || {};
+      var apiOk  = checks.api === true || data.status === 'ok';
+      var dbOk   = checks.database === true;
+      var startedAt = data && data.started_at ? data.started_at : null;
+
       container.innerHTML = '';
-
-      var apiOk = data.status === 'ok' || data.status === 'healthy';
-      var dbStatus = data.database || data.db || {};
-      var dbOk = dbStatus.status === 'ok' || dbStatus === 'ok' || dbStatus.connected === true;
-      var uptime = data.uptime || data.started_at || '--';
-
       container.append(
-        el('div', { className: 'stat-card' },
-          el('div', { className: 'stat-card-label' }, 'API 状态'),
-          el('div', {
-            className: 'stat-card-value',
-            style: { color: apiOk ? 'var(--success, #27ae60)' : 'var(--danger, #e74c3c)' },
-          }, apiOk ? 'OK' : 'Error'),
-        ),
-        el('div', { className: 'stat-card' },
-          el('div', { className: 'stat-card-label' }, '数据库状态'),
-          el('div', {
-            className: 'stat-card-value',
-            style: { color: dbOk ? 'var(--success, #27ae60)' : 'var(--danger, #e74c3c)' },
-          }, dbOk ? 'OK' : 'Error'),
-        ),
-        el('div', { className: 'stat-card' },
-          el('div', { className: 'stat-card-label' }, '启动时间'),
-          el('div', { className: 'stat-card-value', style: { fontSize: '14px' } },
-            typeof uptime === 'string' && uptime !== '--' ? formatTime(uptime) : String(uptime)),
-        ),
+        statCard('API 状态', apiOk ? 'OK' : 'Error', {
+          color: apiOk ? 'var(--success)' : 'var(--danger)',
+        }),
+        statCard('数据库状态', dbOk ? 'OK' : 'Error', {
+          color: dbOk ? 'var(--success)' : 'var(--danger)',
+        }),
+        statCard('启动时间',
+          startedAt ? formatTime(startedAt) : '--',
+          { fontSize: '16px' }),
       );
+
+      if (!dbOk && data && data.db_error) {
+        container.append(
+          el('div', { className: 'state-error', style: { gridColumn: '1 / -1' } },
+            'DB: ' + String(data.db_error).slice(0, 240)),
+        );
+      }
     } catch (err) {
       console.error('[system] health error:', err);
       container.innerHTML = '';
-      showEmpty(container, '健康状态获取失败');
+      showError(container, '健康状态获取失败');
     }
   }
 
-  /* ---- Tab 切换 ---- */
+  /* ===================================================================
+   * 数据源名字（source_id → 名称）
+   * ================================================================= */
+
+  async function loadSources() {
+    try {
+      var data = await api('sources');
+      var arr = (data && data.sources) || [];
+      sourceNames = {};
+      arr.forEach(function (s) { sourceNames[s.id] = s.name || s.id; });
+      // 常用但可能不在 sources 里的定时任务种类也给中文名
+      Object.assign(sourceNames, {
+        paper_trade_weekly_buy:       '模拟交易 · 每周开仓',
+        paper_trade_daily_sell:       '模拟交易 · 每日平仓',
+        paper_trade_weekly_snapshot:  '模拟交易 · 每周快照',
+        industry_leaders_daily:       '行业龙头 · 每日流水线',
+        industry_leaders_weekly:      '行业龙头 · 每周建议',
+        stock_tracker_leader_pick:    '龙头选股 · 每日流水',
+      });
+      sourcesLoaded = true;
+    } catch (err) {
+      console.error('[system] load sources error:', err);
+      sourceNames = {};
+    }
+    return sourceNames;
+  }
+
+  function sourceName(sourceId) {
+    return sourceNames[sourceId] || sourceId || '--';
+  }
+
+  /* ===================================================================
+   * 顶层 Tab 切换
+   * ================================================================= */
 
   function bindTabs() {
     var tabsEl = $('system-tabs');
@@ -75,79 +124,511 @@
   }
 
   function switchTab(tab) {
-    if (tab === 'cron') loadCronTasks();
-    else if (tab === 'kline') loadKlineTop('consecutive');
-  }
-
-  /* ---- 定时任务 ---- */
-
-  async function loadCronTasks() {
-    var content = $('system-content');
-    if (!content) return;
-    showLoading(content);
-    try {
-      var data = await api('cron/tasks');
-      var items = data.tasks || data.items || data || [];
-
-      renderTable(content, [
-        { key: 'category', label: '分类', width: '80px' },
-        { key: 'label', label: '标签', width: '120px' },
-        { key: 'cron_expr', label: 'cron 表达式', width: '120px', render: function (v) { return v || '--'; } },
-        {
-          key: 'enabled', label: '启用', width: '60px', align: 'center',
-          render: function (v) {
-            return el('span', {
-              style: { color: v ? 'var(--success, #27ae60)' : 'var(--text-muted, #999)' },
-            }, v ? '✓' : '✗');
-          },
-        },
-        {
-          key: 'last_status', label: '上次状态', width: '80px',
-          render: function (v) {
-            if (!v) return '--';
-            var color = v === 'success' || v === 'ok' ? 'var(--success, #27ae60)' : 'var(--danger, #e74c3c)';
-            return el('span', { style: { color: color } }, v);
-          },
-        },
-        { key: 'last_run_at', label: '上次执行', width: '140px', render: function (v) { return v ? formatTime(v) : '--'; } },
-        {
-          key: '_action', label: '', width: '70px',
-          render: function (_, row) {
-            var btn = el('button', { className: 'btn btn-secondary btn-sm' }, '执行');
-            btn.addEventListener('click', function (e) {
-              e.stopPropagation();
-              runCronTask(row.id || row.task_id, btn);
-            });
-            return btn;
-          },
-        },
-      ], items, { emptyText: '暂无定时任务' });
-    } catch (err) {
-      console.error('[system] cron error:', err);
-      showError(content, '定时任务加载失败：' + err.message);
+    if (tab === 'cron') {
+      renderCronPanel();
+      loadCronTasks();
+    } else if (tab === 'kline') {
+      loadKlineTop(currentKlineSort);
     }
   }
+
+  /* ===================================================================
+   * 定时任务 — 面板骨架
+   * ================================================================= */
+
+  function renderCronPanel() {
+    var content = $('system-content');
+    if (!content) return;
+    content.innerHTML = '';
+
+    // 工具条
+    var toolbar = el('div', { className: 'cron-toolbar' });
+
+    var addBtn = el('button', { className: 'btn btn-primary' }, '＋ 新增任务');
+    addBtn.addEventListener('click', openCronDialog.bind(null, null));
+    toolbar.append(addBtn);
+
+    var refreshBtn = el('button', { className: 'btn btn-secondary' }, '刷新列表');
+    refreshBtn.addEventListener('click', loadCronTasks);
+    toolbar.append(refreshBtn);
+
+    var filterLabel = el('label', { className: 'text-muted', style: { marginLeft: '8px' } }, '分类筛选');
+    toolbar.append(filterLabel);
+
+    var filter = el('select', { id: 'cron-filter-source', className: 'form-input', style: { width: 'auto', minWidth: '140px' } });
+    filter.append(el('option', { value: '' }, '全部'));
+    Object.keys(sourceNames).forEach(function (id) {
+      filter.append(el('option', { value: id }, sourceNames[id]));
+    });
+    filter.addEventListener('change', renderCronRows);
+    toolbar.append(filter);
+
+    var enAll = el('button', { className: 'btn btn-secondary btn-sm' }, '启用当前分类');
+    enAll.addEventListener('click', function () { bulkToggleCron(true); });
+    toolbar.append(enAll);
+
+    var disAll = el('button', { className: 'btn btn-secondary btn-sm' }, '停用当前分类');
+    disAll.addEventListener('click', function () { bulkToggleCron(false); });
+    toolbar.append(disAll);
+
+    content.append(toolbar);
+
+    // 消息区
+    content.append(el('div', { id: 'cron-message', className: 'text-muted', style: { margin: '8px 0', minHeight: '20px' } }));
+
+    // 表格容器
+    content.append(el('div', { id: 'cron-table-wrap' }));
+  }
+
+  async function loadCronTasks() {
+    var wrap = $('cron-table-wrap');
+    if (!wrap) return;
+    showLoading(wrap);
+    try {
+      var data = await api('cron/tasks');
+      cronTasks = data.tasks || data.items || [];
+      renderCronRows();
+      setCronMessage(cronTasks.length
+        ? '共 ' + cronTasks.length + ' 个任务'
+        : '暂无任务，点击「新增任务」创建');
+    } catch (err) {
+      console.error('[system] cron list error:', err);
+      showError(wrap, '定时任务加载失败：' + err.message);
+    }
+  }
+
+  function setCronMessage(msg, ok) {
+    var el_ = $('cron-message');
+    if (!el_) return;
+    el_.textContent = msg || '';
+    el_.style.color = ok === false ? 'var(--danger)'
+      : ok === true ? 'var(--success)'
+      : 'var(--text-muted)';
+  }
+
+  function renderCronRows() {
+    var wrap = $('cron-table-wrap');
+    if (!wrap) return;
+    var filter = $('cron-filter-source');
+    var filterId = filter ? filter.value : '';
+
+    var list = cronTasks;
+    if (filterId) list = list.filter(function (t) { return t.source_id === filterId; });
+
+    if (!list.length) {
+      showEmpty(wrap, filterId ? '该分类下暂无任务' : '暂无任务');
+      return;
+    }
+
+    var columns = [
+      {
+        key: 'source_id', label: '分类', width: '140px',
+        render: function (v) { return sourceName(v); },
+      },
+      {
+        key: 'label', label: '标签', width: '160px',
+        render: function (v) {
+          return v
+            ? el('span', {}, v)
+            : el('span', { className: 'text-muted' }, '—');
+        },
+      },
+      {
+        key: 'cron_expr', label: 'CRON 表达式', width: '180px',
+        render: function (v) {
+          return el('code', {
+            style: {
+              fontSize: '12px',
+              background: 'var(--bg-subtle)',
+              padding: '2px 6px',
+              borderRadius: '4px',
+            },
+          }, v || '--');
+        },
+      },
+      {
+        key: 'enabled', label: '启用', width: '60px', align: 'center',
+        render: function (v) {
+          return el('span', {
+            className: 'badge ' + (v ? 'badge-success' : 'badge-muted'),
+          }, v ? '启用' : '停用');
+        },
+      },
+      {
+        key: 'last_status', label: '最近状态', width: '200px',
+        render: function (v, row) {
+          var when = row.last_finished_at || row.last_started_at || '';
+          if (!v && !when) return el('span', { className: 'text-muted' }, '—');
+          var cls = 'badge ';
+          if (v === 'success' || v === 'ok' || v === 'running') cls += 'badge-success';
+          else if (v === 'failed' || v === 'error') cls += 'badge-danger';
+          else cls += 'badge-muted';
+          var wrap_ = el('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } });
+          if (v) wrap_.append(el('span', { className: cls }, v));
+          if (when) wrap_.append(el('span', { className: 'text-muted', style: { fontSize: '12px' } }, formatTime(when)));
+          return wrap_;
+        },
+      },
+      {
+        key: '_action', label: '操作', width: '260px',
+        render: function (_, row) {
+          return buildActionCell(row);
+        },
+      },
+    ];
+
+    renderTable(wrap, columns, list, { emptyText: '暂无任务' });
+  }
+
+  function buildActionCell(row) {
+    var box = el('div', { style: { display: 'inline-flex', gap: '4px', flexWrap: 'wrap' } });
+
+    var editBtn = el('button', { className: 'btn btn-sm btn-secondary' }, '编辑');
+    editBtn.addEventListener('click', function () { openCronDialog(row); });
+    box.append(editBtn);
+
+    var runBtn = el('button', { className: 'btn btn-sm btn-primary' }, '执行');
+    runBtn.addEventListener('click', function (e) { runCronTask(row.id, e.target); });
+    box.append(runBtn);
+
+    var logsBtn = el('button', { className: 'btn btn-sm btn-secondary' }, '日志');
+    logsBtn.addEventListener('click', function () { openCronLogs(row); });
+    box.append(logsBtn);
+
+    var toggleBtn = el('button', {
+      className: 'btn btn-sm btn-secondary',
+    }, row.enabled ? '停用' : '启用');
+    toggleBtn.addEventListener('click', function () {
+      toggleCronTask(row.id, !row.enabled);
+    });
+    box.append(toggleBtn);
+
+    var delBtn = el('button', { className: 'btn btn-sm btn-danger' }, '删除');
+    delBtn.addEventListener('click', function () { deleteCronTask(row); });
+    box.append(delBtn);
+
+    return box;
+  }
+
+  /* ---- 任务执行 / 启停 / 删除 ---- */
 
   async function runCronTask(taskId, btn) {
     if (!taskId) return;
-    var origText = btn.textContent;
-    btn.textContent = '执行中…';
-    btn.disabled = true;
+    var origText = btn ? btn.textContent : '';
+    if (btn) { btn.textContent = '执行中…'; btn.disabled = true; }
+    setCronMessage('提交执行中…');
     try {
-      await api('cron/tasks/' + encodeURIComponent(taskId) + '/run', { method: 'POST' });
-      btn.textContent = '已执行';
-      setTimeout(function () { loadCronTasks(); }, 1500);
+      var res = await api('cron/tasks/' + encodeURIComponent(taskId) + '/run', { method: 'POST' });
+      setCronMessage('已提交执行，日志 ID ' + (res.log_id || '-'), true);
+      if (btn) btn.textContent = '已提交';
+      setTimeout(function () {
+        if (btn) { btn.textContent = origText; btn.disabled = false; }
+        loadCronTasks();
+      }, 1500);
     } catch (err) {
       console.error('[system] run task error:', err);
-      btn.textContent = '失败';
-      setTimeout(function () {
-        btn.textContent = origText;
-        btn.disabled = false;
-      }, 2000);
+      setCronMessage('执行失败：' + err.message, false);
+      if (btn) { btn.textContent = origText; btn.disabled = false; }
     }
   }
 
-  /* ---- 红K线排行 ---- */
+  async function toggleCronTask(taskId, enable) {
+    try {
+      await api('cron/tasks/' + encodeURIComponent(taskId), {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: enable }),
+      });
+      setCronMessage(enable ? '已启用' : '已停用', true);
+      loadCronTasks();
+    } catch (err) {
+      console.error('[system] toggle task error:', err);
+      setCronMessage('操作失败：' + err.message, false);
+    }
+  }
+
+  async function deleteCronTask(row) {
+    var ok = confirm('确认删除任务「' + sourceName(row.source_id) + (row.label ? ' · ' + row.label : '') + '」？');
+    if (!ok) return;
+    try {
+      await api('cron/tasks/' + encodeURIComponent(row.id), { method: 'DELETE' });
+      setCronMessage('已删除', true);
+      loadCronTasks();
+    } catch (err) {
+      console.error('[system] delete task error:', err);
+      setCronMessage('删除失败：' + err.message, false);
+    }
+  }
+
+  async function bulkToggleCron(enable) {
+    var filter = $('cron-filter-source');
+    var filterId = filter ? filter.value : '';
+    var targets = cronTasks.filter(function (t) {
+      if (filterId && t.source_id !== filterId) return false;
+      return !!t.enabled !== enable;
+    });
+    if (!targets.length) {
+      setCronMessage('当前分类下无需要切换状态的任务');
+      return;
+    }
+    setCronMessage('批量更新中…(' + targets.length + ' 个)');
+    try {
+      for (var i = 0; i < targets.length; i++) {
+        var t = targets[i];
+        await api('cron/tasks/' + encodeURIComponent(t.id), {
+          method: 'PATCH',
+          body: JSON.stringify({ enabled: enable }),
+        });
+      }
+      setCronMessage('批量更新完成', true);
+      loadCronTasks();
+    } catch (err) {
+      setCronMessage('批量更新失败：' + err.message, false);
+    }
+  }
+
+  /* ---- 新增 / 编辑 对话框 ---- */
+
+  var dialogEl = null;
+
+  function closeDialog() {
+    if (dialogEl && dialogEl.parentNode) dialogEl.parentNode.removeChild(dialogEl);
+    dialogEl = null;
+  }
+
+  function openCronDialog(row) {
+    closeDialog();
+    var isEdit = !!row;
+
+    var sourceSel = el('select', { className: 'form-input' });
+    if (isEdit) {
+      sourceSel.append(el('option', { value: row.source_id }, sourceName(row.source_id)));
+      sourceSel.disabled = true;
+    } else {
+      Object.keys(sourceNames).forEach(function (id) {
+        sourceSel.append(el('option', { value: id }, sourceNames[id]));
+      });
+    }
+
+    var exprInput = el('input', {
+      type: 'text',
+      className: 'form-input',
+      value: isEdit ? (row.cron_expr || '') : '0 8 * * *',
+      placeholder: '分 时 日 月 周，如 */15 9-15 * * 1-5',
+    });
+
+    var labelInput = el('input', {
+      type: 'text',
+      className: 'form-input',
+      value: isEdit ? (row.label || '') : '',
+      placeholder: '可选，显示标签',
+    });
+
+    var enabledCheck = el('input', { type: 'checkbox' });
+    enabledCheck.checked = isEdit ? !!row.enabled : true;
+
+    var presetRow = el('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '6px' } });
+    [
+      { label: '每 5 分钟', v: '*/5 * * * *' },
+      { label: '每 15 分钟', v: '*/15 * * * *' },
+      { label: '工作日交易时段 15m', v: '*/15 9-15 * * 1-5' },
+      { label: '每天 08:00', v: '0 8 * * *' },
+      { label: '每天 16:10', v: '10 16 * * *' },
+      { label: '每周一 08:00', v: '0 8 * * 1' },
+    ].forEach(function (p) {
+      var b = el('button', { type: 'button', className: 'btn btn-sm btn-secondary' }, p.label);
+      b.addEventListener('click', function () { exprInput.value = p.v; });
+      presetRow.append(b);
+    });
+
+    var backdrop = el('div', { className: 'modal-backdrop show' });
+    var modal = el('div', { className: 'modal' },
+      el('div', { className: 'modal-header' },
+        el('h3', { style: { fontFamily: 'var(--font-serif)', fontSize: '18px' } }, isEdit ? '编辑任务' : '新增任务'),
+        (function () {
+          var x = el('button', { className: 'btn-icon btn' }, '×');
+          x.addEventListener('click', closeDialog);
+          return x;
+        })(),
+      ),
+      el('div', { className: 'form-group' },
+        el('label', {}, '数据分类'),
+        sourceSel,
+      ),
+      el('div', { className: 'form-group' },
+        el('label', {}, 'Cron 表达式'),
+        exprInput,
+        presetRow,
+      ),
+      el('div', { className: 'form-group' },
+        el('label', {}, '标签（可选）'),
+        labelInput,
+      ),
+      el('div', { className: 'form-group' },
+        (function () {
+          var l = el('label', { className: 'checkbox-label' });
+          l.append(enabledCheck);
+          l.append(document.createTextNode(' 启用'));
+          return l;
+        })(),
+      ),
+      (function () {
+        var footer = el('div', { className: 'modal-footer' });
+        var cancel = el('button', { className: 'btn btn-secondary' }, '取消');
+        cancel.addEventListener('click', closeDialog);
+        var ok = el('button', { className: 'btn btn-primary' }, isEdit ? '保存' : '创建');
+        ok.addEventListener('click', function () {
+          saveCronTask(row, sourceSel.value, exprInput.value.trim(), labelInput.value.trim(), enabledCheck.checked);
+        });
+        footer.append(cancel, ok);
+        return footer;
+      })(),
+    );
+    backdrop.append(modal);
+    backdrop.addEventListener('click', function (e) {
+      if (e.target === backdrop) closeDialog();
+    });
+    document.body.append(backdrop);
+    dialogEl = backdrop;
+    setTimeout(function () { exprInput.focus(); exprInput.select(); }, 50);
+  }
+
+  async function saveCronTask(existing, sourceId, cronExpr, label, enabled) {
+    if (!sourceId) { alert('请选择数据分类'); return; }
+    if (!cronExpr) { alert('请填写 Cron 表达式'); return; }
+    try {
+      if (existing) {
+        await api('cron/tasks/' + encodeURIComponent(existing.id), {
+          method: 'PATCH',
+          body: JSON.stringify({ cron_expr: cronExpr, label: label || null, enabled: enabled }),
+        });
+        setCronMessage('已保存', true);
+      } else {
+        await api('cron/tasks', {
+          method: 'POST',
+          body: JSON.stringify({ source_id: sourceId, cron_expr: cronExpr, label: label || '', enabled: enabled }),
+        });
+        setCronMessage('已创建', true);
+      }
+      closeDialog();
+      loadCronTasks();
+    } catch (err) {
+      console.error('[system] save task error:', err);
+      alert('保存失败：' + err.message);
+    }
+  }
+
+  /* ---- 日志对话框 ---- */
+
+  async function openCronLogs(row) {
+    closeDialog();
+    var listWrap = el('div', { style: { maxHeight: '50vh', overflowY: 'auto' } });
+    var detailWrap = el('div', { style: { marginTop: '12px', display: 'none' } });
+
+    var backdrop = el('div', { className: 'modal-backdrop show' });
+    var modal = el('div', { className: 'modal', style: { maxWidth: '760px' } },
+      el('div', { className: 'modal-header' },
+        el('h3', { style: { fontFamily: 'var(--font-serif)', fontSize: '18px' } },
+          '执行日志 · ' + sourceName(row.source_id) + (row.label ? ' · ' + row.label : '')),
+        (function () {
+          var x = el('button', { className: 'btn-icon btn' }, '×');
+          x.addEventListener('click', closeDialog);
+          return x;
+        })(),
+      ),
+      listWrap,
+      detailWrap,
+    );
+    backdrop.append(modal);
+    backdrop.addEventListener('click', function (e) {
+      if (e.target === backdrop) closeDialog();
+    });
+    document.body.append(backdrop);
+    dialogEl = backdrop;
+
+    showLoading(listWrap);
+    try {
+      var data = await api('cron/tasks/' + encodeURIComponent(row.id) + '/logs?limit=50');
+      var logs = data.logs || [];
+      if (!logs.length) { showEmpty(listWrap, '暂无日志'); return; }
+
+      renderTable(listWrap, [
+        { key: 'started_at', label: '开始时间', width: '180px', render: function (v) { return v ? formatTime(v) : '--'; } },
+        { key: 'finished_at', label: '结束时间', width: '180px', render: function (v) { return v ? formatTime(v) : '--'; } },
+        {
+          key: 'status', label: '状态', width: '90px',
+          render: function (v) {
+            var cls = 'badge ';
+            if (v === 'success' || v === 'ok') cls += 'badge-success';
+            else if (v === 'failed' || v === 'error') cls += 'badge-danger';
+            else cls += 'badge-muted';
+            return el('span', { className: cls }, v || '-');
+          },
+        },
+        {
+          key: '_action', label: '', width: '70px',
+          render: function (_, log) {
+            var b = el('button', { className: 'btn btn-sm btn-secondary' }, '详情');
+            b.addEventListener('click', function () { showLogDetail(log.id, detailWrap); });
+            return b;
+          },
+        },
+      ], logs);
+    } catch (err) {
+      showError(listWrap, '加载日志失败：' + err.message);
+    }
+  }
+
+  async function showLogDetail(logId, container) {
+    container.style.display = 'block';
+    container.innerHTML = '';
+    container.append(el('h4', { style: { fontSize: '14px', marginBottom: '8px' } }, '日志 #' + logId));
+    showLoading(container);
+    try {
+      var log = await api('cron/logs/' + encodeURIComponent(logId));
+      container.innerHTML = '';
+      container.append(el('h4', { style: { fontSize: '14px', marginBottom: '8px' } }, '日志 #' + logId));
+      if (log.output) {
+        container.append(el('h5', { style: { fontSize: '12px', color: 'var(--text-muted)', marginTop: '10px' } }, '输出'));
+        container.append(el('pre', {
+          style: {
+            background: 'var(--bg-subtle)',
+            padding: '10px 12px',
+            borderRadius: '6px',
+            fontSize: '12px',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-all',
+            maxHeight: '260px',
+            overflowY: 'auto',
+          },
+        }, log.output));
+      }
+      if (log.error_msg) {
+        container.append(el('h5', { style: { fontSize: '12px', color: 'var(--danger)', marginTop: '10px' } }, '错误'));
+        container.append(el('pre', {
+          style: {
+            background: 'rgba(178, 60, 60, 0.08)',
+            padding: '10px 12px',
+            borderRadius: '6px',
+            fontSize: '12px',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-all',
+            color: 'var(--danger)',
+            maxHeight: '200px',
+            overflowY: 'auto',
+          },
+        }, log.error_msg));
+      }
+      if (!log.output && !log.error_msg) {
+        container.append(el('p', { className: 'text-muted' }, '该日志无详细输出'));
+      }
+    } catch (err) {
+      showError(container, '加载日志详情失败：' + err.message);
+    }
+  }
+
+  /* ===================================================================
+   * 红K线排行
+   * ================================================================= */
 
   var currentKlineSort = 'consecutive';
 
@@ -166,7 +647,7 @@
     ];
     sortOptions.forEach(function (opt) {
       var btn = el('button', {
-        className: 'btn ' + (currentKlineSort === opt.key ? 'btn-primary' : 'btn-secondary'),
+        className: 'btn btn-sm ' + (currentKlineSort === opt.key ? 'btn-primary' : 'btn-secondary'),
       }, opt.label);
       btn.addEventListener('click', function () { loadKlineTop(opt.key); });
       toolbar.append(btn);
@@ -183,7 +664,7 @@
 
       renderTable(tableContainer, [
         { key: 'code', label: '代码', width: '80px' },
-        { key: 'name', label: '名称', width: '80px' },
+        { key: 'name', label: '名称', width: '100px' },
         { key: 'consecutive_red_days', label: '连续红K', align: 'right', width: '80px' },
         { key: 'red_days_in_period', label: '30日红K', align: 'right', width: '80px' },
         {

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>fin-data · 财经数据后台</title>
-  <link rel="stylesheet" href="/static/new_style.css?v=20260421c-claude">
+  <link rel="stylesheet" href="/static/new_style.css?v=20260422-claude">
 </head>
 <body>
   <div class="app">
@@ -219,7 +219,19 @@
           </div>
         </section>
 
-        <!-- 6. 系统管理 -->
+        <!-- 6. 贵金属行情 -->
+        <section id="page-precious" class="page">
+          <div class="page-header">
+            <h3>贵金属行情</h3>
+            <div style="display:flex; gap:8px; align-items:center">
+              <span class="text-muted" id="precious-meta"></span>
+              <button class="btn btn-secondary btn-sm" id="precious-refresh-btn">刷新</button>
+            </div>
+          </div>
+          <div id="precious-list"></div>
+        </section>
+
+        <!-- 7. 系统管理 -->
         <section id="page-system" class="page">
           <div class="page-header">
             <h3>系统管理</h3>
@@ -245,12 +257,13 @@
   </nav>
 
   <!-- 脚本加载（v 用于破坏旧浏览器缓存，每次重大更新递增） -->
-  <script src="/static/new_app.js?v=20260421c-claude"></script>
-  <script src="/static/page_dashboard.js?v=20260421c-claude"></script>
-  <script src="/static/page_search.js?v=20260421c-claude"></script>
-  <script src="/static/page_strategy.js?v=20260421c-claude"></script>
-  <script src="/static/page_leaders.js?v=20260421c-claude"></script>
-  <script src="/static/page_trade.js?v=20260421c-claude"></script>
-  <script src="/static/page_system.js?v=20260421c-claude"></script>
+  <script src="/static/new_app.js?v=20260422-claude"></script>
+  <script src="/static/page_dashboard.js?v=20260422-claude"></script>
+  <script src="/static/page_search.js?v=20260422-claude"></script>
+  <script src="/static/page_strategy.js?v=20260422-claude"></script>
+  <script src="/static/page_leaders.js?v=20260422-claude"></script>
+  <script src="/static/page_trade.js?v=20260422-claude"></script>
+  <script src="/static/page_precious.js?v=20260422-claude"></script>
+  <script src="/static/page_system.js?v=20260422-claude"></script>
 </body>
 </html>
