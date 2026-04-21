@@ -76,7 +76,7 @@ class TaskUpdate(BaseModel):
     label: Optional[str] = None
 
 
-@router.get("/tasks")
+@router.get("/tasks", dependencies=[Depends(require_admin_password)])
 def api_list_tasks():
     """
     返回任务列表，并附带每个任务最近一次执行日志的简要状态，便于前端展示健康度。
@@ -113,7 +113,7 @@ def api_create_task(body: TaskCreate):
         return JSONResponse(status_code=400, content={"error": str(e)})
 
 
-@router.get("/tasks/{task_id:int}")
+@router.get("/tasks/{task_id:int}", dependencies=[Depends(require_admin_password)])
 def api_get_task(task_id: int):
     task = get_task(task_id)
     if not task:

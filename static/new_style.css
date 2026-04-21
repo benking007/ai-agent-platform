@@ -915,6 +915,66 @@ html[data-theme="dark"] .badge-warning { background: rgba(217, 165, 66, 0.18); }
   .stat-grid { grid-template-columns: 1fr; }
 }
 
+/* ---------- Cron panel lock (frosted glass gate) ---------- */
+.cron-lock-wrap {
+  position: relative;
+}
+.cron-lock-wrap.locked > .cron-content {
+  filter: blur(6px);
+  pointer-events: none;
+  user-select: none;
+}
+.cron-lock-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(245, 243, 238, 0.35);
+  backdrop-filter: saturate(160%) blur(3px);
+  -webkit-backdrop-filter: saturate(160%) blur(3px);
+  z-index: 20;
+  border-radius: var(--radius);
+}
+html[data-theme="dark"] .cron-lock-overlay {
+  background: rgba(38, 38, 36, 0.45);
+}
+.cron-lock-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  padding: 28px 32px 24px;
+  width: min(92%, 420px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: pageIn 0.2s ease;
+}
+.cron-lock-card h3 {
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.cron-lock-card p {
+  font-size: 13px;
+  color: var(--text-soft);
+  line-height: 1.5;
+}
+.cron-lock-card .cron-lock-err {
+  font-size: 12px;
+  color: var(--danger);
+  min-height: 16px;
+}
+.cron-lock-card .cron-lock-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
 /* ---------- Print ---------- */
 @media print {
   .sidebar, .bottom-nav, .topbar, .theme-toggle, .mobile-menu-btn {

@@ -207,7 +207,7 @@ if HAS_FASTAPI:
 
         _AUTH = [Depends(require_admin_password)]
 
-        @app.get("/api/v1/cron/tasks")
+        @app.get("/api/v1/cron/tasks", dependencies=_AUTH)
         def _cron_list_tasks():
             return {"tasks": list_tasks()}
 
@@ -225,7 +225,7 @@ if HAS_FASTAPI:
             except Exception as ex:
                 return JSONResponse(status_code=400, content={"error": str(ex)})
 
-        @app.get("/api/v1/cron/tasks/{task_id:int}")
+        @app.get("/api/v1/cron/tasks/{task_id:int}", dependencies=_AUTH)
         def _cron_get_task(task_id: int):
             task = get_task(task_id)
             if not task:

@@ -126,9 +126,120 @@
   function switchTab(tab) {
     if (tab === 'cron') {
       renderCronPanel();
-      loadCronTasks();
+      ensureCronUnlockThenLoad();
     } else if (tab === 'kline') {
       loadKlineTop(currentKlineSort);
+    }
+  }
+
+  /* ===================================================================
+   * 定时任务 — 毛玻璃密码闸门
+   * 服务端现在对所有 /cron/* 都要求 X-Admin-Password，
+   * 前端进入面板即用遮罩挡住内容，验证通过后才解锁。
+   * ================================================================= */
+
+  function unlockCronPanel() {
+    var wrap = $('cron-lock-wrap');
+    if (!wrap) return;
+    wrap.classList.remove('locked');
+    var overlay = wrap.querySelector('.cron-lock-overlay');
+    if (overlay) overlay.remove();
+  }
+
+  function showCronLock(errorMsg) {
+    var wrap = $('cron-lock-wrap');
+    if (!wrap) return;
+    wrap.classList.add('locked');
+    var old = wrap.querySelector('.cron-lock-overlay');
+    if (old) old.remove();
+
+    var errBox = el('div', { className: 'cron-lock-err' }, errorMsg || '');
+    var input = el('input', {
+      type: 'password',
+      className: 'form-input',
+      placeholder: '管理密码',
+      autocomplete: 'current-password',
+    });
+
+    var submitBtn = el('button', { className: 'btn btn-primary' }, '解锁');
+    var spin = el('span', { className: 'spinner', style: { display: 'none', marginRight: '6px' } });
+    submitBtn.prepend(spin);
+
+    async function trySubmit() {
+      var pwd = input.value;
+      if (!pwd) { errBox.textContent = '请输入密码'; return; }
+      errBox.textContent = '';
+      submitBtn.disabled = true;
+      spin.style.display = 'inline-block';
+      try {
+        // 试探性调用 GET /cron/tasks 验证密码
+        var data = await api('cron/tasks', { headers: { 'X-Admin-Password': pwd } });
+        sessionStorage.setItem('fd_admin_pwd', pwd);
+        cronTasks = data.tasks || data.items || [];
+        unlockCronPanel();
+        renderCronRows();
+        setCronMessage(cronTasks.length
+          ? '共 ' + cronTasks.length + ' 个任务'
+          : '暂无任务，点击「新增任务」创建');
+      } catch (e) {
+        if (e.status === 401) errBox.textContent = '密码错误，请重试';
+        else if (e.status === 503) errBox.textContent = (e.body && tryParseError(e.body)) || '服务端未配置管理密码（FIN_DATA_ADMIN_PASSWORD）';
+        else errBox.textContent = '验证失败：' + (e.message || '未知错误');
+      } finally {
+        submitBtn.disabled = false;
+        spin.style.display = 'none';
+      }
+    }
+
+    submitBtn.addEventListener('click', trySubmit);
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); trySubmit(); }
+    });
+
+    var overlay = el('div', { className: 'cron-lock-overlay' },
+      el('div', { className: 'cron-lock-card' },
+        el('h3', {}, '🔒 定时任务受保护'),
+        el('p', {},
+          '本面板可新增/删除/执行定时任务并查看执行日志，',
+          '需要输入管理密码后才能查看与操作。',
+        ),
+        input,
+        errBox,
+        el('div', { className: 'cron-lock-actions' }, submitBtn),
+      ),
+    );
+    wrap.append(overlay);
+    setTimeout(function () { input.focus(); }, 50);
+  }
+
+  function tryParseError(body) {
+    try {
+      var j = JSON.parse(body);
+      return j.detail || j.error || '';
+    } catch (_) { return ''; }
+  }
+
+  async function ensureCronUnlockThenLoad() {
+    // 优先复用 sessionStorage 里已验证通过的密码
+    var pwd = sessionStorage.getItem('fd_admin_pwd') || '';
+    if (!pwd) { showCronLock(''); return; }
+    try {
+      var data = await api('cron/tasks', { headers: { 'X-Admin-Password': pwd } });
+      cronTasks = data.tasks || data.items || [];
+      unlockCronPanel();
+      renderCronRows();
+      setCronMessage(cronTasks.length
+        ? '共 ' + cronTasks.length + ' 个任务'
+        : '暂无任务，点击「新增任务」创建');
+    } catch (e) {
+      if (e.status === 401) {
+        sessionStorage.removeItem('fd_admin_pwd');
+        showCronLock('密码已失效，请重新输入');
+      } else if (e.status === 503) {
+        showCronLock((e.body && tryParseError(e.body)) || '服务端未配置管理密码（FIN_DATA_ADMIN_PASSWORD）');
+      } else {
+        showCronLock('加载失败：' + (e.message || '未知错误'));
+      }
     }
   }
 
@@ -141,6 +252,16 @@
     if (!content) return;
     content.innerHTML = '';
 
+    // 毛玻璃锁：外层 .cron-lock-wrap，内层 .cron-content，密码通过才能交互
+    var lockWrap = el('div', { className: 'cron-lock-wrap locked', id: 'cron-lock-wrap' });
+    var inner = el('div', { className: 'cron-content' });
+    lockWrap.append(inner);
+    content.append(lockWrap);
+
+    renderCronInner(inner);
+  }
+
+  function renderCronInner(inner) {
     // 工具条
     var toolbar = el('div', { className: 'cron-toolbar' });
 
@@ -171,27 +292,36 @@
     disAll.addEventListener('click', function () { bulkToggleCron(false); });
     toolbar.append(disAll);
 
-    content.append(toolbar);
+    inner.append(toolbar);
 
     // 消息区
-    content.append(el('div', { id: 'cron-message', className: 'text-muted', style: { margin: '8px 0', minHeight: '20px' } }));
+    inner.append(el('div', { id: 'cron-message', className: 'text-muted', style: { margin: '8px 0', minHeight: '20px' } }));
 
     // 表格容器
-    content.append(el('div', { id: 'cron-table-wrap' }));
+    inner.append(el('div', { id: 'cron-table-wrap' }));
   }
 
   async function loadCronTasks() {
     var wrap = $('cron-table-wrap');
     if (!wrap) return;
+    // GET /cron/tasks 现在同样要求密码；若 session 里没 pwd 或失效，
+    // 回退到闸门流程（显示遮罩），不要直接报错
+    var pwd = sessionStorage.getItem('fd_admin_pwd') || '';
+    if (!pwd) { ensureCronUnlockThenLoad(); return; }
     showLoading(wrap);
     try {
-      var data = await api('cron/tasks');
+      var data = await api('cron/tasks', { headers: { 'X-Admin-Password': pwd } });
       cronTasks = data.tasks || data.items || [];
       renderCronRows();
       setCronMessage(cronTasks.length
         ? '共 ' + cronTasks.length + ' 个任务'
         : '暂无任务，点击「新增任务」创建');
     } catch (err) {
+      if (err.status === 401) {
+        sessionStorage.removeItem('fd_admin_pwd');
+        showCronLock('密码已失效，请重新输入');
+        return;
+      }
       console.error('[system] cron list error:', err);
       showError(wrap, '定时任务加载失败：' + err.message);
     }
