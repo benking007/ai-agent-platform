@@ -103,12 +103,57 @@ def _yp_topic_handlers() -> SourceHandlers:
             conn.close()
 
     def get_latest(limit: int = 20) -> list[dict]:
-        """最新题材：取最近一个交易日的题材，按 cons_total 降序取前 N 条。"""
-        dates = list_yp_topic_dates(source_id=SOURCE_YP_TOPIC)
-        if not dates:
-            return []
-        items = list_yp_topic_by_date(dates[0], source_id=SOURCE_YP_TOPIC)
-        return items[: max(1, int(limit))]
+        """
+        最新题材：直接一条 SQL 拿最近日期 TOP N 条，不带 stocks 子查询。
+        老路径 list_yp_topic_by_date 会对当日全部题材做 N+1 stocks 子查询；
+        总览卡只展示 plate_name / cons_total / drive_logic，完全不用 stocks，
+        所以走这条轻量路径，单请求从秒级降到 < 100ms。
+        """
+        from db import get_connection
+        conn = get_connection()
+        try:
+            # 取最近日期
+            cur = conn.execute(
+                "SELECT date FROM yp_topic_daily WHERE source_id=? "
+                "ORDER BY date DESC LIMIT 1",
+                (SOURCE_YP_TOPIC,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return []
+            latest = row[0]
+            # 当日 TOP N（按成分股数降序）
+            cur = conn.execute(
+                """
+                SELECT id, plate_code, plate_name, parent_name, drive_logic,
+                       level, cons_total, market, date, theme_date
+                  FROM yp_topic_daily
+                 WHERE source_id=? AND date=?
+                 ORDER BY cons_total DESC, plate_name
+                 LIMIT ?
+                """,
+                (SOURCE_YP_TOPIC, latest, int(max(1, limit))),
+            )
+            rows = cur.fetchall()
+            out: list[dict] = []
+            for r in rows:
+                out.append({
+                    "id": r["id"],
+                    "source_id": SOURCE_YP_TOPIC,
+                    "date": r["date"],
+                    "theme_date": r["theme_date"],
+                    "plate_code": r["plate_code"],
+                    "plate_name": r["plate_name"],
+                    "parent_name": r["parent_name"],
+                    "drive_logic": r["drive_logic"],
+                    "level": r["level"],
+                    "cons_total": r["cons_total"],
+                    "market": r["market"],
+                    # 总览卡不需要 stocks；详情页仍可走 list_by_date 拿完整数据
+                })
+            return out
+        finally:
+            conn.close()
 
     return {
         "list_dates": list_dates,
