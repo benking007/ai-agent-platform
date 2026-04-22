@@ -205,6 +205,13 @@ class _MySQLConnectionWrapper:
         return cur
 
     def executescript(self, sql: str) -> Any:
+        # 进程级去重：同一段 DDL 片段只执行一次（避免 _ensure_*_tables 在
+        # 每次 DB 操作前都往 RDS 打 10+ 条 CREATE TABLE/INDEX 往返）
+        key = hash(sql)
+        if key in _SCHEMA_EXECUTED:
+            # 仍返回一个可用的 cursor，让调用方习惯不变
+            return self._conn.cursor()
+        _SCHEMA_EXECUTED.add(key)
         cur = self._conn.cursor()
         for statement in sql.split(";"):
             statement = statement.strip()
