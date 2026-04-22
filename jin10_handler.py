@@ -65,7 +65,15 @@ class Jin10MCPClient:
         if not HAS_REQUESTS:
             raise Jin10MCPError("缺少 requests 依赖：pip install requests")
         self.endpoint = endpoint or os.environ.get("JIN10_MCP_ENDPOINT", DEFAULT_ENDPOINT)
-        self.token = token or os.environ.get("JIN10_MCP_TOKEN", "").strip()
+        raw = (token or os.environ.get("JIN10_MCP_TOKEN", "")).strip()
+        # 先去掉外层包裹引号
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+            raw = raw[1:-1].strip()
+        # 再去掉可能的 "Bearer " 前缀（用户可能把整串 Authorization 写进 .env）
+        # 避免拼成 "Bearer Bearer sk-xxx" 被服务器判为 no bearer token
+        if raw.lower().startswith("bearer "):
+            raw = raw[7:].strip()
+        self.token = raw
         self.protocol_version = protocol_version
         self.timeout = timeout
 
@@ -509,6 +517,11 @@ if __name__ == "__main__":
             "或在 shell 里先 `export JIN10_MCP_TOKEN=sk-...` 再运行本脚本。",
         )
         raise SystemExit(1)
+    # 诊断打印：token 长度 + 首尾片段（遮罩中间），便于排查"Bearer Bearer"等拼接问题
+    _t = client.token
+    print("token_len =", len(_t))
+    print("token_preview =", (_t[:6] + "..." + _t[-4:]) if len(_t) > 12 else "<too-short>")
+    print("authorization_header =", client._session.headers.get("Authorization", "(缺)")[:24] + "...")
     print("-- initialize --")
     client._ensure_initialized()
     print("session_id =", client._session_id or "(未下发)")
