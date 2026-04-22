@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from typing import Any, Optional
 
 from db_config import (
@@ -185,8 +186,10 @@ class _MySQLCursorWrapper:
 class _MySQLConnectionWrapper:
     """包装 pymysql 连接，自动适配 SQLite 风格的 SQL。"""
 
-    def __init__(self, conn):
+    def __init__(self, conn, pooled: bool = False):
         self._conn = conn
+        # 池化连接：close() 不真关，只清理未提交的事务（保持下次可用）
+        self._pooled = pooled
 
     def execute(self, sql: str, params: Any = None) -> Any:
         # 复用 cursor wrapper，保证返回对象继续走 _adapt_sql
@@ -233,6 +236,21 @@ class _MySQLConnectionWrapper:
         self._conn.rollback()
 
     def close(self):
+        if self._pooled:
+            # 池化连接不真关，回滚掉可能残留的事务后交还线程本地缓存
+            try:
+                self._conn.rollback()
+            except Exception:
+                # 连接坏了 —— 从缓存剔除，下次 get_connection 会重建
+                try:
+                    del _conn_local.conn
+                except Exception:
+                    pass
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
+            return
         self._conn.close()
 
     def cursor(self):
@@ -326,30 +344,56 @@ class _SQLiteCursorWrapper:
 
 # ---------- 公共接口 ----------
 
+# 线程级 MySQL 连接缓存：每个线程复用一个长连接，省掉远程 RDS 的重复建连
+# （TCP + TLS + auth 往返）开销。close() 不真关，rollback 后回池；坏连接
+# 自动剔除下次 get_connection 会重建。使用 threading.local 避免多线程共享
+# 同一个 pymysql 连接造成协议状态混乱。
+_conn_local = threading.local()
+
+
+def _open_mysql_raw():
+    import pymysql
+    import pymysql.cursors
+    return pymysql.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        user=DB_USER,
+        password=DB_PASSWORD,
+        database=DB_NAME,
+        charset=DB_CHARSET,
+        cursorclass=pymysql.cursors.DictCursor,
+        autocommit=False,
+        connect_timeout=10,
+        read_timeout=30,
+        write_timeout=30,
+    )
+
+
 def get_connection(db_path: Optional[str] = None):
     """
     获取数据库连接。
 
-    MySQL 模式：返回 pymysql 连接（DictCursor），SQL 用 %s 占位符。
+    MySQL 模式：返回 pymysql 连接（DictCursor），SQL 用 %s 占位符；
+                 使用线程级连接池，close() 不真关只清事务。
     SQLite 模式：返回包装后的 sqlite3 连接，自动将 %s 转为 ?。
     """
     if is_mysql() and db_path is None:
-        import pymysql
-        import pymysql.cursors
-        conn = pymysql.connect(
-            host=DB_HOST,
-            port=DB_PORT,
-            user=DB_USER,
-            password=DB_PASSWORD,
-            database=DB_NAME,
-            charset=DB_CHARSET,
-            cursorclass=pymysql.cursors.DictCursor,
-            autocommit=False,
-            connect_timeout=10,
-            read_timeout=30,
-            write_timeout=30,
-        )
-        return _MySQLConnectionWrapper(conn)
+        conn = getattr(_conn_local, "conn", None)
+        if conn is None:
+            conn = _open_mysql_raw()
+            _conn_local.conn = conn
+        else:
+            # 长连接可能被 RDS 因 wait_timeout / 网络波动断开，ping 保活
+            try:
+                conn.ping(reconnect=True)
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                conn = _open_mysql_raw()
+                _conn_local.conn = conn
+        return _MySQLConnectionWrapper(conn, pooled=True)
     else:
         path = db_path or DB_SQLITE_PATH
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
