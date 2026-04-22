@@ -205,6 +205,33 @@
       }, '情绪等级：' + level);
 
       const adviceNodes = [];
+
+      // 完整 HTML 报告下载入口（调用 /sentiment/report/latest 拿最新文件名）
+      var reportBtn = el('button', {
+        className: 'btn btn-secondary btn-sm',
+        style: { marginBottom: '12px' },
+        title: '后端 sentiment/ 模块每次分析生成的 Jinja2 可视化报告',
+      }, '📄 查看完整报告');
+      reportBtn.addEventListener('click', async function () {
+        reportBtn.disabled = true;
+        var orig = reportBtn.textContent;
+        reportBtn.textContent = '获取中…';
+        try {
+          var info = await api('sentiment/report/latest');
+          if (info && info.download_url) {
+            window.open(info.download_url, '_blank', 'noopener');
+          } else {
+            alert('暂无报告文件');
+          }
+        } catch (err) {
+          alert('无法获取报告：' + err.message);
+        } finally {
+          reportBtn.disabled = false;
+          reportBtn.textContent = orig;
+        }
+      });
+      adviceNodes.push(reportBtn);
+
       if (advice.action || advice.direction) {
         const actionColor = ({
           '加仓': 'var(--rise)', '买入': 'var(--rise)', '做多': 'var(--rise)',

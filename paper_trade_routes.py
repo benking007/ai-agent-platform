@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """模拟交易 API 路由。"""
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
 from paper_trade import (
@@ -12,6 +12,11 @@ from paper_trade import (
     refresh_open_positions,
 )
 from db import get_connection
+from cron_routes import require_admin_password
+
+# 对改状态的 3 个端点要求管理密码：
+# POST /positions/refresh  POST /runs/execute  POST /runs/close-due
+_AUTH = [Depends(require_admin_password)]
 
 router = APIRouter(prefix="/api/v1/paper-trade", tags=["paper-trade"])
 
@@ -79,7 +84,7 @@ def api_paper_trade_position_detail(position_id: int):
         conn.close()
 
 
-@router.post("/positions/refresh")
+@router.post("/positions/refresh", dependencies=_AUTH)
 def api_paper_trade_refresh_positions(write_snapshot: bool = False):
     return refresh_open_positions(write_snapshot=write_snapshot)
 
@@ -143,7 +148,7 @@ def api_paper_trade_run_detail(run_id: int):
         conn.close()
 
 
-@router.post("/runs/execute")
+@router.post("/runs/execute", dependencies=_AUTH)
 def api_paper_trade_execute_run(trade_date: str, dry_run: bool = False):
     try:
         return execute_weekly_run_and_buy(trade_date=trade_date, dry_run=dry_run)
@@ -151,7 +156,7 @@ def api_paper_trade_execute_run(trade_date: str, dry_run: bool = False):
         return JSONResponse(status_code=500, content={"error": "run_execute_failed", "detail": str(e)})
 
 
-@router.post("/runs/close-due")
+@router.post("/runs/close-due", dependencies=_AUTH)
 def api_paper_trade_close_due(trade_date: str):
     try:
         return close_due_positions(trade_date=trade_date)

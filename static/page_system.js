@@ -790,6 +790,21 @@
     });
     content.append(toolbar);
 
+    // 摘要 badge 条（/kline/summary）
+    var summaryBar = el('div', {
+      id: 'kline-summary-bar',
+      style: {
+        display: 'flex',
+        gap: '8px',
+        flexWrap: 'wrap',
+        marginBottom: '10px',
+        minHeight: '24px',
+        alignItems: 'center',
+      },
+    });
+    content.append(summaryBar);
+    loadKlineSummary(summaryBar);
+
     var tableContainer = el('div', {});
     content.append(tableContainer);
     showLoading(tableContainer);
@@ -816,6 +831,41 @@
     } catch (err) {
       console.error('[system] kline error:', err);
       showError(tableContainer, '红K线数据加载失败：' + err.message);
+    }
+  }
+
+  function makeBadge(text, cls) {
+    return el('span', { className: 'badge ' + (cls || '') }, text);
+  }
+
+  async function loadKlineSummary(bar) {
+    try {
+      var s = await api('kline/summary');
+      bar.innerHTML = '';
+      if (s.date) bar.append(el('span', { className: 'text-muted', style: { fontSize: '12px' } }, '基准日 ' + s.date));
+      if (s.total != null) bar.append(makeBadge('共 ' + s.total + ' 只', ''));
+      if (s.avg_change_pct != null) {
+        var p = formatPctValue(s.avg_change_pct);
+        bar.append(el('span', {
+          className: 'badge',
+          style: { background: 'var(--bg-subtle)', color: p.className === 'text-up' ? 'var(--rise)' : (p.className === 'text-down' ? 'var(--fall)' : 'var(--text-soft)') },
+        }, '均涨幅 ' + p.text));
+      }
+      if (s.up_count != null)   bar.append(makeBadge('涨 ' + s.up_count,   'badge-danger'));
+      if (s.down_count != null) bar.append(makeBadge('跌 ' + s.down_count, 'badge-success'));
+      if (s.flat_count != null) bar.append(makeBadge('平 ' + s.flat_count, 'badge-muted'));
+      if (s.max_change_pct != null) {
+        bar.append(el('span', { className: 'badge', style: { background: 'var(--bg-subtle)', color: 'var(--rise)' } },
+          '极大 ' + formatPctValue(s.max_change_pct).text));
+      }
+      if (s.min_change_pct != null) {
+        bar.append(el('span', { className: 'badge', style: { background: 'var(--bg-subtle)', color: 'var(--fall)' } },
+          '极小 ' + formatPctValue(s.min_change_pct).text));
+      }
+    } catch (err) {
+      bar.innerHTML = '';
+      bar.append(el('span', { className: 'text-muted', style: { fontSize: '12px' } },
+        '摘要加载失败：' + err.message));
     }
   }
 

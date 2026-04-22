@@ -354,6 +354,18 @@ def adapt_schema(sqlite_sql: str) -> str:
                 line, flags=re.IGNORECASE,
             )
 
+            # SQLite 允许 TEXT 列用 DEFAULT CURRENT_TIMESTAMP，MySQL 里 VARCHAR 不允许
+            # 遇到这种写法，整列改为 DATETIME DEFAULT CURRENT_TIMESTAMP
+            if re.search(r"DEFAULT\s+CURRENT_TIMESTAMP", line, re.IGNORECASE):
+                line = re.sub(
+                    r"\bTEXT\b\s+DEFAULT\s+CURRENT_TIMESTAMP",
+                    "DATETIME DEFAULT CURRENT_TIMESTAMP",
+                    line, flags=re.IGNORECASE,
+                )
+                # 该列已变成 DATETIME，跳过后续 TEXT→VARCHAR 替换
+                result_lines.append(_quote_reserved_in_line(line))
+                continue
+
             # 大文本字段：仅对列名含这些后缀/关键字的列用 LONGTEXT
             # 列定义格式如 "  col_name TEXT NOT NULL," 取第一个 word 作为列名
             words = stripped.split()
@@ -427,17 +439,35 @@ def adapt_schema(sqlite_sql: str) -> str:
 
 
 def execute_schema(conn, schema_sql: str) -> None:
-    """执行建表 SQL（兼容 MySQL 和 SQLite）。"""
+    """执行建表 SQL（兼容 MySQL 和 SQLite）。
+
+    对 MySQL 的 IF NOT EXISTS / 重复索引错误保持幂等（降噪），
+    对真正的 SQL 语法错误会打印到 stderr，避免"静默失败导致表不存在"的陷阱。
+    """
     sql = adapt_schema(schema_sql) if is_mysql() else schema_sql
     if is_mysql():
+        import sys
+        # MySQL 可幂等忽略的错误码
+        #   1050 表已存在
+        #   1061 索引已存在
+        #   1091 列或索引不存在
+        _IDEMPOTENT_ERRNO = {1050, 1061, 1091}
         cursor = conn.cursor()
         for statement in sql.split(";"):
             statement = statement.strip()
-            if statement and not statement.upper().startswith("PRAGMA"):
-                try:
-                    cursor.execute(statement)
-                except Exception:
-                    pass
+            if not statement or statement.upper().startswith("PRAGMA"):
+                continue
+            try:
+                cursor.execute(statement)
+            except Exception as ex:  # noqa: BLE001
+                errno = getattr(ex, "args", [None])[0] if getattr(ex, "args", None) else None
+                if isinstance(errno, int) and errno in _IDEMPOTENT_ERRNO:
+                    continue
+                snippet = statement.split("\n", 1)[0][:120]
+                print(
+                    f"[db_connection] execute_schema WARN: {ex!r}  sql=({snippet}...)",
+                    file=sys.stderr,
+                )
         conn.commit()
     else:
         conn.executescript(sql)

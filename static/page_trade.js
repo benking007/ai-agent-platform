@@ -3,7 +3,7 @@
  */
 (function () {
   var FD = window.FD;
-  var $ = FD.$, el = FD.el, api = FD.api;
+  var $ = FD.$, el = FD.el, api = FD.api, apiAdmin = FD.apiAdmin;
   var formatNumber = FD.formatNumber, formatPercent = FD.formatPercent, formatTime = FD.formatTime;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
   var renderTable = FD.renderTable;
@@ -11,9 +11,83 @@
   var activeTab = 'positions';
 
   function init() {
+    renderTradeToolbar();
     loadOverview();
     bindTabs();
     loadPositions();
+  }
+
+  /* ---- 管理动作工具条：刷新最新价 / 手动执行 / 手动平仓（受密码保护）---- */
+
+  function todayStr() {
+    var d = new Date();
+    return d.getFullYear() + '-' +
+      String(d.getMonth() + 1).padStart(2, '0') + '-' +
+      String(d.getDate()).padStart(2, '0');
+  }
+
+  function renderTradeToolbar() {
+    var header = document.querySelector('#page-trade .page-header');
+    if (!header || header.querySelector('.trade-actions')) return;
+    var actions = el('div', {
+      className: 'trade-actions',
+      style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginLeft: 'auto' },
+    });
+
+    var refreshBtn = el('button', { className: 'btn btn-secondary btn-sm', title: 'POST /paper-trade/positions/refresh' }, '🔄 刷新最新价');
+    refreshBtn.addEventListener('click', function () {
+      runTradeAction('positions/refresh?write_snapshot=false', 'POST', refreshBtn, '已刷新', '刷新失败', function () {
+        loadPositions();
+        loadOverview();
+      });
+    });
+    actions.append(refreshBtn);
+
+    var execBtn = el('button', { className: 'btn btn-primary btn-sm', title: 'POST /paper-trade/runs/execute' }, '▶️ 执行选股');
+    execBtn.addEventListener('click', function () {
+      var date = prompt('交易日期 (YYYY-MM-DD)，留空则为今天', todayStr());
+      if (date === null) return;
+      date = (date || '').trim() || todayStr();
+      var dry = confirm('是否 dry-run（试运行，不真写入）？\n确定 = dry-run\n取消 = 实际写入') ? '&dry_run=true' : '';
+      runTradeAction('runs/execute?trade_date=' + encodeURIComponent(date) + dry, 'POST', execBtn,
+        '已执行', '执行失败', function () {
+          loadOverview();
+          if (activeTab === 'runs') loadRuns();
+        });
+    });
+    actions.append(execBtn);
+
+    var closeBtn = el('button', { className: 'btn btn-secondary btn-sm', title: 'POST /paper-trade/runs/close-due' }, '⏹ 平仓到期');
+    closeBtn.addEventListener('click', function () {
+      var date = prompt('交易日期 (YYYY-MM-DD)，留空则为今天', todayStr());
+      if (date === null) return;
+      date = (date || '').trim() || todayStr();
+      if (!confirm('确认对 ' + date + ' 到期的持仓执行平仓？')) return;
+      runTradeAction('runs/close-due?trade_date=' + encodeURIComponent(date), 'POST', closeBtn,
+        '已平仓', '平仓失败', function () {
+          loadPositions();
+          loadOverview();
+        });
+    });
+    actions.append(closeBtn);
+
+    header.append(actions);
+  }
+
+  async function runTradeAction(pathWithQuery, method, btn, okText, failText, onOk) {
+    var orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '执行中…';
+    try {
+      var res = await apiAdmin('paper-trade/' + pathWithQuery, { method: method });
+      btn.textContent = okText;
+      if (typeof onOk === 'function') onOk(res);
+    } catch (err) {
+      if (err.cancelled) { btn.textContent = '已取消'; }
+      else { btn.textContent = failText; console.error('[trade] action error:', err); alert(failText + '：' + err.message); }
+    } finally {
+      setTimeout(function () { btn.textContent = orig; btn.disabled = false; }, 1500);
+    }
   }
 
   /* ---- 总览卡片 ---- */
