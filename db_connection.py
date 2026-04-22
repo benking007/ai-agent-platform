@@ -491,13 +491,55 @@ def adapt_schema(sqlite_sql: str) -> str:
                 indexed_cols.add(col.lower())
 
     # 把这些列的 VARCHAR(512) 改为 VARCHAR(191)，规避 utf8mb4 下的 key-length 3072 限制
+    varchar_indexed_cols: set[str] = set()
     if indexed_cols:
         for col in indexed_cols:
-            result = re.sub(
-                rf"(`?{re.escape(col)}`?\s+)VARCHAR\(512\)",
-                rf"\1VARCHAR(191)",
+            # 先看该列在整段 SQL 里是不是 VARCHAR 类型
+            if re.search(
+                rf"(`?{re.escape(col)}`?\s+)VARCHAR\(\d+\)",
                 result, flags=re.IGNORECASE,
-            )
+            ):
+                varchar_indexed_cols.add(col)
+                result = re.sub(
+                    rf"(`?{re.escape(col)}`?\s+)VARCHAR\(512\)",
+                    rf"\1VARCHAR(191)",
+                    result, flags=re.IGNORECASE,
+                )
+
+    # 对已经存在的老表（列可能仍是 VARCHAR(512)），CREATE TABLE IF NOT EXISTS 不会
+    # 改列类型，所以单纯缩 DDL 不够——再给 CREATE INDEX 里对这些列的引用补 (191)
+    # 前缀索引，确保无论底层列是 191 还是 512，索引 key length 都 ≤ 191*4=764B
+    if varchar_indexed_cols:
+        def _prefix_index_cols(m):
+            head = m.group(1)  # "CREATE ... INDEX <name> ON <tab>("
+            body = m.group(2)  # col list
+            tail = m.group(3)  # ")"
+            new_cols = []
+            for raw in body.split(","):
+                raw = raw.strip()
+                # 已经显式写了长度（如 col(100)）就保留
+                if "(" in raw:
+                    new_cols.append(raw)
+                    continue
+                bare = raw.strip("`")
+                # 去掉可能的 ASC/DESC
+                name_only = re.split(r"\s+", bare, 1)[0].strip("`").lower()
+                if name_only in varchar_indexed_cols:
+                    quoted = f"`{name_only}`" if raw.startswith("`") else name_only
+                    suffix = ""
+                    # 保留 ASC/DESC 之类
+                    rest = bare[len(name_only):].strip()
+                    if rest:
+                        suffix = " " + rest
+                    new_cols.append(f"{quoted}(191){suffix}")
+                else:
+                    new_cols.append(raw)
+            return f"{head}{', '.join(new_cols)}{tail}"
+
+        result = re.sub(
+            r"(CREATE\s+(?:UNIQUE\s+)?INDEX\s+\S+\s+ON\s+\w+\s*\()([^)]+)(\))",
+            _prefix_index_cols, result, flags=re.IGNORECASE,
+        )
 
     return result
 
