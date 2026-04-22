@@ -66,6 +66,11 @@ class Jin10MCPClient:
             raise Jin10MCPError("缺少 requests 依赖：pip install requests")
         self.endpoint = endpoint or os.environ.get("JIN10_MCP_ENDPOINT", DEFAULT_ENDPOINT)
         raw = (token or os.environ.get("JIN10_MCP_TOKEN", "")).strip()
+        # 回退：如果环境里没有 token，尝试读项目根的 .env（为了 python -c /
+        # python -m 之类的即席调试脚本也能用，不影响 uvicorn 已正常启动的场景）
+        if not raw:
+            _load_env_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+            raw = os.environ.get("JIN10_MCP_TOKEN", "").strip()
         # 先去掉外层包裹引号
         if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
             raw = raw[1:-1].strip()
