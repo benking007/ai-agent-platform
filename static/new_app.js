@@ -304,13 +304,14 @@ window.FD = {
 /* ===== 导航配置 ===== */
 
 const NAV_ITEMS = [
-  { key: 'dashboard', label: '总览',    icon: '📊', shortLabel: '总览' },
-  { key: 'search',    label: '检索',    icon: '🔍', shortLabel: '检索' },
-  { key: 'strategy',  label: '策略',    icon: '📈', shortLabel: '策略' },
-  { key: 'leaders',   label: '龙头',    icon: '🏆', shortLabel: '龙头' },
-  { key: 'trade',     label: '交易',    icon: '💰', shortLabel: '交易' },
-  { key: 'precious',  label: '贵金属',  icon: '🥇', shortLabel: '贵金属' },
-  { key: 'system',    label: '系统',    icon: '⚙️', shortLabel: '系统' },
+  { key: 'dashboard',  label: '总览',     icon: '📊', shortLabel: '总览' },
+  { key: 'search',     label: '检索',     icon: '🔍', shortLabel: '检索' },
+  { key: 'strategy',   label: '策略',     icon: '📈', shortLabel: '策略' },
+  { key: 'conditions', label: '条件选股', icon: '🎯', shortLabel: '选股' },
+  { key: 'leaders',    label: '龙头',     icon: '🏆', shortLabel: '龙头' },
+  { key: 'trade',      label: '交易',     icon: '💰', shortLabel: '交易' },
+  { key: 'precious',   label: '贵金属',   icon: '🥇', shortLabel: '贵金属' },
+  { key: 'system',     label: '系统',     icon: '⚙️', shortLabel: '系统' },
 ];
 
 const DEFAULT_PAGE = 'dashboard';
@@ -321,6 +322,7 @@ const PAGE_INIT = {
   dashboard: null,
   search: null,
   strategy: null,
+  conditions: null,
   leaders: null,
   trade: null,
   precious: null,

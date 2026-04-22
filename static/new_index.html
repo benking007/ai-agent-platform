@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>fin-data · 财经数据后台</title>
-  <link rel="stylesheet" href="/static/new_style.css?v=20260422e-claude">
+  <link rel="stylesheet" href="/static/new_style.css?v=20260422f-claude">
 </head>
 <body>
   <div class="app">
@@ -135,7 +135,42 @@
           </div>
         </section>
 
-        <!-- 4. 行业龙头 -->
+        <!-- 4. 条件选股 -->
+        <section id="page-conditions" class="page">
+          <div class="page-header">
+            <h3>条件选股</h3>
+            <span class="text-muted">通过海通实时选股平台按预设策略或自定义条件筛选 A 股</span>
+          </div>
+          <div class="card">
+            <div class="form-row">
+              <div class="form-group" style="min-width:220px;flex:1">
+                <label>预设策略</label>
+                <select id="cond-strategy" class="form-input"></select>
+              </div>
+              <div class="form-group" style="min-width:320px;flex:2">
+                <label>自定义条件（填写则忽略预设）</label>
+                <input type="text" id="cond-query" class="form-input"
+                       placeholder="例如：箱体突破 或 任意条件表达" />
+              </div>
+              <div class="form-group" style="width:100px">
+                <label>条数</label>
+                <input type="number" id="cond-limit" class="form-input" value="50" min="1" max="500" />
+              </div>
+              <div class="form-group" style="align-self:end">
+                <button class="btn btn-primary" id="cond-run-btn">查询选股结果</button>
+              </div>
+            </div>
+          </div>
+          <div class="card" id="cond-results-card" style="display:none">
+            <div class="card-header">
+              <h4 class="card-title" id="cond-results-title">查询结果</h4>
+              <span class="badge" id="cond-count"></span>
+            </div>
+            <div id="cond-results"></div>
+          </div>
+        </section>
+
+        <!-- 5. 行业龙头 -->
         <section id="page-leaders" class="page">
           <div class="page-header">
             <h3>行业龙头池</h3>
@@ -257,13 +292,14 @@
   </nav>
 
   <!-- 脚本加载（v 用于破坏旧浏览器缓存，每次重大更新递增） -->
-  <script src="/static/new_app.js?v=20260422e-claude"></script>
-  <script src="/static/page_dashboard.js?v=20260422e-claude"></script>
-  <script src="/static/page_search.js?v=20260422e-claude"></script>
-  <script src="/static/page_strategy.js?v=20260422e-claude"></script>
-  <script src="/static/page_leaders.js?v=20260422e-claude"></script>
-  <script src="/static/page_trade.js?v=20260422e-claude"></script>
-  <script src="/static/page_precious.js?v=20260422e-claude"></script>
-  <script src="/static/page_system.js?v=20260422e-claude"></script>
+  <script src="/static/new_app.js?v=20260422f-claude"></script>
+  <script src="/static/page_dashboard.js?v=20260422f-claude"></script>
+  <script src="/static/page_search.js?v=20260422f-claude"></script>
+  <script src="/static/page_strategy.js?v=20260422f-claude"></script>
+  <script src="/static/page_conditions.js?v=20260422f-claude"></script>
+  <script src="/static/page_leaders.js?v=20260422f-claude"></script>
+  <script src="/static/page_trade.js?v=20260422f-claude"></script>
+  <script src="/static/page_precious.js?v=20260422f-claude"></script>
+  <script src="/static/page_system.js?v=20260422f-claude"></script>
 </body>
 </html>
