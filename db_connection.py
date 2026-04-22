@@ -106,6 +106,37 @@ def _adapt_sql(sql: str, for_mysql: bool) -> str:
     return sql
 
 
+class _Row(dict):
+    """dict 子类，既支持 row['col_name'] 也支持 row[0] 位置索引。
+
+    PyMySQL DictCursor 原生只支持按列名取；旧 db.py 里大量代码写
+    `r[0]` 是 SQLite sqlite3.Row 风格（两种都支持）。为了兼容这些
+    老代码，MySQL cursor 把每一行包成这个类，Python 3.7+ 的 dict
+    保持插入顺序，列序就是 SQL SELECT 的顺序。
+    """
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            try:
+                col = list(self.keys())[key]
+            except IndexError:
+                raise IndexError(f"row index {key} out of range for {len(self)} cols")
+            return dict.__getitem__(self, col)
+        return dict.__getitem__(self, key)
+
+    # 兼容 sqlite3.Row 的 keys() 行为（已有 dict.keys()）
+    # 以及 iter：默认 dict 迭代 key，但 sqlite3.Row 迭代 value。
+    # 这里保留 dict 的行为（迭代 key），老代码里遇到的少。
+
+
+def _wrap_row(row):
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return _Row(row)
+    return row
+
+
 class _MySQLCursorWrapper:
     """包装 pymysql cursor，使得通过 cursor.execute/executemany 调用的 SQL
     也能走 _adapt_sql(for_mysql=True) —— SQLite 风格的 `?` 占位符 /
@@ -124,10 +155,10 @@ class _MySQLCursorWrapper:
         sql = _adapt_sql(sql, for_mysql=True)
         return self._cur.executemany(sql, params_list)
 
-    # 代理其余常用接口
-    def fetchone(self):  return self._cur.fetchone()
-    def fetchall(self):  return self._cur.fetchall()
-    def fetchmany(self, size=1): return self._cur.fetchmany(size)
+    # 代理其余常用接口（MySQL DictCursor 返回 dict，包成 _Row 兼容 r[0] / r['col']）
+    def fetchone(self):  return _wrap_row(self._cur.fetchone())
+    def fetchall(self):  return [_wrap_row(r) for r in self._cur.fetchall()]
+    def fetchmany(self, size=1): return [_wrap_row(r) for r in self._cur.fetchmany(size)]
     def close(self):     return self._cur.close()
 
     @property
@@ -143,7 +174,8 @@ class _MySQLCursorWrapper:
         return self._cur.description
 
     def __iter__(self):
-        return iter(self._cur)
+        for row in self._cur:
+            yield _wrap_row(row)
 
     def __getattr__(self, name):
         # 兜底：任何未显式声明的方法/属性都透传到底层 cursor
