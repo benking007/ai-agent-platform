@@ -459,19 +459,40 @@ def adapt_schema(sqlite_sql: str) -> str:
         result, flags=re.IGNORECASE,
     )
 
-    # UNIQUE 和索引中用到的列如果是 VARCHAR(512)，需要缩短
-    # 收集 UNIQUE(...) 中出现的列名
-    unique_cols: set[str] = set()
+    # MySQL 不支持带 WHERE 的过滤索引（partial index，仅 SQLite/PostgreSQL 有）
+    # CREATE [UNIQUE] INDEX ... ON tab(...) WHERE cond;
+    # → CREATE [UNIQUE] INDEX ... ON tab(...);
+    # 语义会打折扣（唯一性约束从"过滤子集内唯一"退化成"整表唯一"），
+    # 业务层需要自行保证；这里降级处理只是为了让 DDL 能执行成功
+    result = re.sub(
+        r"(CREATE\s+(?:UNIQUE\s+)?INDEX[^;]*?ON\s+\w+\s*\([^)]*\))\s+WHERE[^;]+",
+        r"\1",
+        result, flags=re.IGNORECASE,
+    )
+
+    # 收集所有在索引里被引用的列：
+    # - UNIQUE(col1, col2)
+    # - CREATE INDEX ... ON tab(col1, col2)
+    indexed_cols: set[str] = set()
     for m in re.finditer(r"UNIQUE\s*\(([^)]+)\)", result, re.IGNORECASE):
         for col in m.group(1).split(","):
             col = col.strip().strip("`")
             if col:
-                unique_cols.add(col.lower())
+                indexed_cols.add(col.lower())
+    for m in re.finditer(
+        r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+\S+\s+ON\s+\w+\s*\(([^)]+)\)",
+        result, flags=re.IGNORECASE,
+    ):
+        for col in m.group(1).split(","):
+            col = col.strip().strip("`")
+            # 可能带排序 "col ASC" / "col(191)"
+            col = re.split(r"\s+|\(", col, 1)[0].strip("`")
+            if col:
+                indexed_cols.add(col.lower())
 
-    # 把这些列的 VARCHAR(512) 改为 VARCHAR(191)
-    if unique_cols:
-        for col in unique_cols:
-            # 匹配 `col` VARCHAR(512) 或 col VARCHAR(512)
+    # 把这些列的 VARCHAR(512) 改为 VARCHAR(191)，规避 utf8mb4 下的 key-length 3072 限制
+    if indexed_cols:
+        for col in indexed_cols:
             result = re.sub(
                 rf"(`?{re.escape(col)}`?\s+)VARCHAR\(512\)",
                 rf"\1VARCHAR(191)",
@@ -481,12 +502,22 @@ def adapt_schema(sqlite_sql: str) -> str:
     return result
 
 
+_SCHEMA_EXECUTED: set[int] = set()
+
+
 def execute_schema(conn, schema_sql: str) -> None:
     """执行建表 SQL（兼容 MySQL 和 SQLite）。
 
     对 MySQL 的 IF NOT EXISTS / 重复索引错误保持幂等（降噪），
     对真正的 SQL 语法错误会打印到 stderr，避免"静默失败导致表不存在"的陷阱。
+
+    进程级去重：同一个 schema_sql 片段只会被实际执行一次，避免
+    init_db() 与各 _ensure_*_tables() 反复触发相同 DDL 把 stderr 刷屏。
     """
+    key = hash(schema_sql)
+    if key in _SCHEMA_EXECUTED:
+        return
+    _SCHEMA_EXECUTED.add(key)
     sql = adapt_schema(schema_sql) if is_mysql() else schema_sql
     if is_mysql():
         import sys
