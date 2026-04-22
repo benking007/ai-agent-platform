@@ -77,31 +77,43 @@ def main() -> int:
     if dups > 0:
         _log(f"[{'apply' if args.apply else 'dry-run'}] 计划删除 {dups} 条重复行（保留每组 id 最大的）")
         if args.apply:
-            # 用临时表法，兼容旧 MySQL（5.6 不支持 DELETE + 子查询同表）
+            # 先把保留的 id 落到临时表，方便后面两步删除都引用
             cur.execute("""
-                CREATE TEMPORARY TABLE _keep_ids AS
-                SELECT MAX(id) AS id
+                CREATE TEMPORARY TABLE _keep_ids (id BIGINT PRIMARY KEY)
+            """)
+            cur.execute("""
+                INSERT INTO _keep_ids (id)
+                SELECT MAX(id)
                   FROM yp_topic_daily
                  GROUP BY source_id, `date`, plate_code
             """)
+            # 外键约束要求 —— 先删 stocks 里引用了"将被删 topic"的行
+            cur.execute("""
+                DELETE s FROM yp_topic_stocks s
+                 WHERE s.topic_id NOT IN (SELECT id FROM _keep_ids)
+            """)
+            deleted_stocks_fk = cur.rowcount
+            _log(f"    先删 stocks（外键先行）: {deleted_stocks_fk} 行")
+
             cur.execute("""
                 DELETE FROM yp_topic_daily
                  WHERE id NOT IN (SELECT id FROM _keep_ids)
             """)
-            deleted = cur.rowcount
+            deleted_daily = cur.rowcount
+            _log(f"    再删 daily: {deleted_daily} 行")
+
             cur.execute("DROP TEMPORARY TABLE _keep_ids")
             conn.commit()
-            _log(f"    实际删除 {deleted} 行")
     else:
         _log("    无重复，跳过")
 
-    # 2) 清理悬空 stocks
+    # 2) 再扫一遍 stocks 里可能的孤儿（理论上上一步已经清掉，但保险再做一次）
     cur.execute("""
         SELECT COUNT(*) AS n FROM yp_topic_stocks s
          WHERE NOT EXISTS (SELECT 1 FROM yp_topic_daily d WHERE d.id = s.topic_id)
     """)
     orphan = cur.fetchone()["n"]
-    _log(f"yp_topic_stocks: 孤儿行数 {orphan}")
+    _log(f"yp_topic_stocks: 额外孤儿行数 {orphan}")
     if orphan > 0 and args.apply:
         cur.execute("""
             DELETE s FROM yp_topic_stocks s
