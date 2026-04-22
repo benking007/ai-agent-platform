@@ -1,46 +1,111 @@
 # 可视化页面与可扩展架构
 
-本文档说明 Web 查询后台的使用方式，以及在多数据源（快讯 / 题材 / 池子 / 机构买卖 / 情绪异动解读 / 人气股）场景下的前后端分层与扩展方式。
+本文档说明 Web 查询后台的使用方式，以及多数据源场景下的前后端分层与扩展方式。
 
-## 启动与访问
+> **当前状态**：新版 Claude 风格 SPA 已上线（`/` 路径），旧版单页面保留在 `/legacy`。日常使用走新版，本文第 1 节主讲新版，历史设计在附录保留参考。
+
+## 0. 启动与访问
 
 ```bash
-# 安装依赖（若未安装，建议使用虚拟环境）
-pip install fastapi uvicorn apscheduler pytest
+# 安装依赖
+bash deploy.sh install
 
-# 启动服务（项目根目录）
-python3 -m uvicorn query_api:app --reload --host 0.0.0.0 --port 8000
+# 启动（systemd 守护推荐）
+bash deploy.sh start               # 或 systemctl start fin-data
 ```
 
-浏览器访问：`http://localhost:8000/`
+浏览器访问 `http://<host>:8000/` 自动跳新版 SPA；`/legacy` 可访问旧单页面版本。
 
-- **分类切换**（页面上方的「同花快讯 / 优品题材 / 选股通全 / 机构买卖（东财） / 情绪异动解读」）：
-  - 决定当前使用的数据源与检索逻辑。
-- **功能 Tab**：
-  - **快讯检索**：基于 `/api/v1/sources/{source_id}/search` 的历史/结构化检索。
-  - **盘前快讯**：仅同花快讯可用，查询当日 9:30 前快讯。
-  - **实时行情**：基于 `/api/v1/realtime/quotes` 查询大盘指数 / 个股最新报价。
-  - **条件选股**：基于 `/api/v1/realtime/conditions` 按预设策略或自定义条件做实时选股。
-  - **人气股**：基于 `/api/v1/sources/sentiment_popular/list` 查询历史「人气股 TopN」数据。
-  - **定时任务**：管理各数据源的抓取任务。
-  - **行业龙头** 🆕：行业龙头池全功能面板（行业树 + 龙头表 + 反查 + diff + 自动池建议）。
+## 1. 新版 SPA（Claude 暖色调）🆕
 
-## 架构概览
-  - 仅在分类为「同花快讯」时可用，选择日期 → 查询当日 9:30 前快讯列表。
-  - 其他分类（优品题材 / 选股通全 / 机构买卖 / 情绪异动解读）不适用，该 Tab 会自动禁用。
-- **定时任务 Tab**：
-  - 管理所有数据源的抓取任务——新增/编辑/删除任务、设置 Cron 频率、启用/停用、手动执行、查看执行日志。
+### 1.1 调色板与字体
 
-- **行业龙头 Tab** 🆕（`static/industry_leaders_snippet.{js,css}`）：
-  - **顶部工具栏**：行业代码输入 / 市场选择（全部/A 股/港股）/ tier 筛选 / 递归子行业开关 / 查询按钮
-  - **左侧行业树**：按 `parent_code` 递归渲染 290 个行业节点，**点击节点自动填充查询条件并加载龙头**
-  - **在池龙头表**：显示行业码/名/股票/市场/tier（颜色区分 1=红/2=橙/3=灰）/score/source，每行有"反查"按钮
-  - **反查 by-stock**：输入股票代码，列出该票全部跨行业身份
-  - **区间 diff**：选择 from/to 日期，彩色 chips 展示 added/removed/promoted/demoted/silent 汇总 + 明细列表
-  - **IND_EXT_AUTO 升格建议**：查询自动池中累计共振多次的标的及其题材归类线索
-  - 前端文件独立于 `app.js`，通过 `index.html` 底部 `<script>` 块监听 tab 切换事件触发初始化
+- 暖奶油底色 `#F5F3EE` + 赭橙主色 `#C96442`；浅暖米侧栏与主区同色系
+- 标题衬线字体 `Copernicus → Source Serif 4 → Iowan → Georgia → Songti SC`
+- 正文人文无衬线 `Geist → Inter → 系统字体`
+- 暗色模式用暖深棕 `#262624`，`☀️/🌙` 一键切换（`html[data-theme]` 驱动，`sessionStorage` 持久化）
 
-## 架构概览
+### 1.2 导航结构
+
+```
+┌─────────────────────────────────┐
+│ Sidebar (light cream)           │
+│  📊 总览        page_dashboard.js │
+│  🔍 检索        page_search.js   │
+│  📈 策略        page_strategy.js │
+│  🎯 条件选股    page_conditions.js│
+│  🏆 龙头        page_leaders.js  │
+│  💰 交易        page_trade.js    │
+│  🥇 贵金属      page_precious.js │
+│  ⚙️ 系统        page_system.js   │
+│                                 │
+│  状态点 · 运行正常              │
+└─────────────────────────────────┘
+```
+
+移动端（<768px）自动切换为底部 tab bar；侧栏变成抽屉，顶栏 ☰ 切换。
+
+### 1.3 页面能力
+
+| 页面 | 主要内容 |
+|------|---------|
+| **总览** | 三大指数实时卡片 · 市场情绪（五因子）+ 操作建议 + 📄 查看完整报告 + Cookie 失效横幅 · 红K线 TOP8 · 最新快讯 5 条 · **热门题材 5 条（点击弹窗显示成分股明细）** |
+| **检索** | 7 个数据源统一检索（`ths_flash` / `yp_topic` / `xuangubao_pool` / `eastmoney_org_trade` / `emo_mover_interpret` / `sentiment_popular` / `jin10`），支持按日 / 关键词 / 7 个涨跌池过滤；金十列为"时间 \| 内容"两列 |
+| **策略** | 6 个策略（`org_consensus` / `popular_org` / `topic_leaders` / `emo_strength` / `flash_driven` / `industry_leader_consensus`）+ 日期选择 |
+| **条件选股** | 调海通 `realtime/conditions`，30+ 预设策略分 6 组（技术形态 / 均线 MACD BOLL / 估值基本面 / 新高新低涨跌幅 / 市值量价 / 主题概念）+ 自定义 q |
+| **龙头** | 行业树（290 节点递归）+ 在池龙头表 + 反查 by-stock + 区间 diff |
+| **交易** | 持仓/成交/批次三 tab + 3 个管理动作（🔄 刷新最新价 / ▶️ 执行选股 / ⏹ 平仓到期，**受密码闸门**） |
+| **贵金属** | 黄金 / 白银 / 铂 / 钯 / 铜 / T+D 等实时行情 |
+| **系统** | 健康检查 + 定时任务面板（**进入即毛玻璃密码闸门**）+ 红K线排行（summary badge + 连续红 / 30日红 / 30日涨幅三排序） |
+
+### 1.4 密码闸门（管理操作）
+
+环境变量 `FIN_DATA_ADMIN_PASSWORD` 必须设置。受保护的操作：
+
+- 定时任务：新增 / 编辑 / 启用停用 / 执行 / 日志查看 / 删除
+- 模拟交易：刷新最新价 / 执行选股 / 平仓到期
+
+流程：
+1. 进入系统→定时任务面板，**整个面板被毛玻璃遮罩**，居中"🔒 定时任务受保护"卡要求密码
+2. 输入 → 后端 `hmac.compare_digest` 比对 → 通过则解锁
+3. `sessionStorage` 缓存密码，本标签页内后续动作免输；401 自动清缓存重问
+4. 服务端未配置环境变量 → 503 `服务端未配置管理密码`
+
+### 1.5 文件分布
+
+```
+static/
+├── new_index.html          6 页 SPA 骨架 + 版本号破缓存
+├── new_app.js              SPA 路由 / 主题 / api / apiAdmin / 密码模态
+├── new_style.css           Claude 暖色调 + 毛玻璃 / modal / badge / table
+├── page_dashboard.js       总览
+├── page_search.js          检索
+├── page_strategy.js        策略
+├── page_conditions.js      条件选股
+├── page_leaders.js         龙头
+├── page_trade.js           交易
+├── page_precious.js        贵金属
+└── page_system.js          系统（定时任务闸门 + 红K）
+```
+
+### 1.6 缓存策略
+
+- HTML 响应头 `Cache-Control: no-cache, no-store, must-revalidate`（每次拿最新）
+- CSS/JS 全部带 `?v=<version>` 版本号，版本号变化时浏览器自动重取
+- 做破坏性改动时递增 `new_index.html` 的版本号即可
+
+---
+
+## 2. 旧版（`/legacy`）
+
+> 保留可访问但不再迭代；`static/index.html` + `static/app.js` + `static/style.css`。
+> 启动方式同上，旧版 URL：`http://<host>:8000/legacy`。
+
+旧版的 Tab 含「同花快讯 / 优品题材 / 选股通全 / 机构买卖（东财） / 情绪异动解读 / 人气股 / 模拟交易 / 定时任务 / 金十数据 / 行业龙头」。新版已全部对齐（部分功能重新分组到"检索"、"交易"、"龙头"、"系统"），若需查历史截图请看这个路径。
+
+---
+
+## 附录：历史架构图
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐

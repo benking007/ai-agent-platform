@@ -438,6 +438,9 @@ GET          /api/v1/cron/logs
 7. **情绪分析内嵌** 🆕：五因子模型直接调用 DB 和策略函数，不走 HTTP，零开销
 8. **缓存模式** 🆕：情绪分析结果缓存在 SQLite，API 读缓存 <10ms 响应
 9. **行业龙头池** 🆕：手工 + 4 源自动归集 + 衰减/降级/退池闭环 + 多源共振自动入池 + ST 自动检测 + 回测脚本 + 前端面板
+10. **MySQL 适配层** 🆕：`db_connection.py` 把 SQLite 风格 SQL 运行时透明适配到 MySQL（`?` → `%s`、`ON CONFLICT` → `ON DUPLICATE KEY UPDATE`、`excluded.x` → `VALUES(x)`、保留字列名反引号、DDL 前缀索引等）；线程级连接池复用 RDS 长连
+11. **管理操作闸门** 🆕：定时任务 CRUD/执行/日志、模拟交易写操作统一由 `FIN_DATA_ADMIN_PASSWORD` 保护，服务端 `Depends(require_admin_password)` + 前端 sessionStorage 缓存
+12. **金十 MCP 标准协议** 🆕：`jin10_handler.py` 直接走 MCP over HTTP（initialize → notifications/initialized → tools/call），SSE 响应 + `structuredContent` 优先，零外部 CLI 依赖
 
 ---
 
@@ -447,17 +450,19 @@ GET          /api/v1/cron/logs
 fin-data/
 ├── query_api.py                 # FastAPI 入口
 ├── db.py                        # 数据库层（schema + CRUD，14 张表）
+├── db_connection.py             # 🆕 SQLite/MySQL 适配层 + 线程级连接池
+├── db_config.py                 # 🆕 DB 连接参数（读 .env）
 ├── sources.py                   # 数据源注册表（11 个数据源，含 industry_leaders 🆕）
 ├── api_routes.py                # 通用数据源路由
 ├── sentiment_routes.py          # 🆕 情绪分析路由
 ├── strategy_routes.py           # 策略路由
-├── paper_trade_routes.py        # 模拟交易路由
-├── cron_routes.py               # 定时任务路由
+├── paper_trade_routes.py        # 模拟交易路由（3 个写操作带密码闸门 🆕）
+├── cron_routes.py               # 定时任务路由 + require_admin_password 🆕
 ├── cron_store.py                # 任务持久化与执行
 ├── scheduler.py                 # APScheduler 包装
 ├── paper_trade.py               # 模拟交易引擎
 ├── paper_trade_scheduler.py     # 模拟交易定时任务
-├── sync_to_db.py                # JSON → SQLite 同步
+├── sync_to_db.py                # JSON → DB 同步（SQLite / MySQL 双模式）
 ├── crawl_ths_flash.py           # 爬虫：同花快讯
 ├── crawl_yp_topic.py            # 爬虫：优品题材
 ├── crawl_xuangubao_pool.py      # 爬虫：选股通全
@@ -466,18 +471,13 @@ fin-data/
 ├── crawl_sentiment_popular.py   # 爬虫：人气股
 ├── crawl_sentiment.py           # 🆕 爬虫：情绪分析
 ├── sentiment/                   # 🆕 情绪分析子包
-│   ├── __init__.py
-│   ├── config.py                # 子包配置
-│   ├── analyzer.py              # NLP 情感分析
-│   ├── scraper.py               # 社区帖子采集
-│   ├── multi_factor.py          # 五因子模型
-│   ├── report_generator.py      # HTML 报告生成
-│   └── templates/
-│       └── report.html          # 报告模板
+│   ├── __init__.py config.py analyzer.py scraper.py
+│   ├── multi_factor.py report_generator.py
+│   └── templates/report.html
 ├── realtime_quotes.py           # 实时：腾讯行情
 ├── realtime_conditions.py       # 实时：海通条件选股
 ├── realtime_precious_metals.py  # 实时：贵金属
-├── jin10_handler.py             # 实时：金十 MCP
+├── jin10_handler.py             # 🆕 金十 MCP（标准 HTTP + SSE）
 ├── tushare_handler.py           # Tushare 金融数据
 ├── strategies/                  # 策略算法（6 个，含 industry_leader_consensus 🆕）
 │   └── strategies.py
@@ -486,11 +486,128 @@ fin-data/
 │   ├── strategy_adapter.py backtest.py
 │   └── seeds/ (12 个主题种子包)
 ├── requirements.txt             # Python 依赖
-├── deploy.sh                    # 部署管理脚本
+├── .env.example                 # 🆕 FIN_DATA_ADMIN_PASSWORD / XUEQIU_COOKIE /
+│                                #     JIN10_MCP_TOKEN / DB_* 等环境变量模板
+├── deploy.sh                    # 部署管理脚本（.env 手写解析器 🆕）
 ├── data/                        # 数据文件（运行时生成）
-│   └── fin_data.db
+│   ├── fin_data.db              # SQLite 模式的数据库
+│   └── xueqiu_cookie.txt        # 🆕 可选：雪球 Cookie 文件（覆盖 env 优先级）
 ├── static/                      # Web UI
+│   ├── new_index.html           # 🆕 Claude 风格 SPA 入口
+│   ├── new_app.js               # 🆕 SPA 路由 + api/apiAdmin/密码模态
+│   ├── new_style.css            # 🆕 Claude 暖色调 + 毛玻璃组件
+│   ├── page_dashboard.js        # 🆕 总览（指数/情绪/红K/快讯/热门题材）
+│   ├── page_search.js           # 🆕 7 源统一检索
+│   ├── page_strategy.js         # 🆕 策略观察池
+│   ├── page_conditions.js       # 🆕 条件选股
+│   ├── page_leaders.js          # 🆕 行业龙头
+│   ├── page_trade.js            # 🆕 模拟交易（含 3 个管理动作）
+│   ├── page_precious.js         # 🆕 贵金属行情
+│   ├── page_system.js           # 🆕 系统（定时任务 毛玻璃密码闸门 + 红K 排行）
+│   ├── index.html / app.js / style.css   # 旧版前端（保留在 /legacy 路径）
+│   └── paper_trade_snippet.*              # 旧版专用片段
 ├── tests/                       # 测试
-├── scripts/                     # 辅助脚本
+├── scripts/                     # 辅助脚本（含 fix_yp_topic_dups.py 🆕 去重迁移）
 └── docs/                        # 文档
 ```
+
+---
+
+## 12. MySQL 迁移与适配层 🆕
+
+从 SQLite 单机迁移到阿里云 RDS MySQL，新增 `db_connection.py` 在**不改业务代码**的前提下做双后端兼容。
+
+### 12.1 SQL 风格适配（运行时）
+
+`_adapt_sql(sql, for_mysql=True)` 每次 `cursor.execute` 前把 SQL 从 SQLite 风格改写成 MySQL 风格：
+
+| SQLite 风格 | MySQL 目标 |
+|-------------|-----------|
+| `?` 占位符 | `%s` |
+| `INSERT OR REPLACE INTO` | `REPLACE INTO` |
+| `INSERT OR IGNORE INTO` | `INSERT IGNORE INTO` |
+| `ON CONFLICT(x) DO UPDATE SET c=excluded.c` | `ON DUPLICATE KEY UPDATE c=VALUES(c)` |
+| `substr(` | `SUBSTRING(` |
+| `date('now', '-N days')` | `DATE_SUB(CURDATE(), INTERVAL N DAY)` |
+| 保留字列名（`date` / `rank` / `status` …）| 自动反引号 |
+
+连接与 cursor 的 `execute` / `executemany` 双层都走这个适配，避免老代码里 `conn.cursor().execute("?,?,?")` 绕过连接级适配漏网。
+
+### 12.2 DDL 适配（建表/索引）
+
+`adapt_schema(sqlite_ddl)` 把 CREATE 语句改写成 MySQL 可执行版本：
+
+- `INTEGER PRIMARY KEY AUTOINCREMENT` → `INT AUTO_INCREMENT PRIMARY KEY`
+- `TEXT` → `VARCHAR(512)`（UNIQUE/索引涉及的列改 VARCHAR(191)）
+- 对 `TEXT DEFAULT CURRENT_TIMESTAMP` 整列改 `DATETIME DEFAULT CURRENT_TIMESTAMP`（MySQL 不允许 VARCHAR 默认 CURRENT_TIMESTAMP）
+- 表尾加 `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
+- `CREATE INDEX IF NOT EXISTS` → `CREATE INDEX`（MySQL < 8.0 不支持 IF NOT EXISTS）
+- `CREATE UNIQUE INDEX ... WHERE ...` → 剥掉 `WHERE`（MySQL 不支持过滤索引，业务层自行保证）
+- **给 CREATE INDEX 里引用的 VARCHAR 列自动加 `(191)` 前缀索引** —— 规避 utf8mb4 下 key-length 3072B 限制，对遗留 VARCHAR(512) 表也能建索引
+
+### 12.3 连接池
+
+远程 RDS 每次 TCP+TLS+auth 往返 100-500ms，业务层每个函数 `get_connection/close` 累积到秒级。
+
+`threading.local()` 线程级缓存连接：
+
+- 首次调用时真建
+- 复用前 `ping(reconnect=True)` 保活
+- `_MySQLConnectionWrapper.close()` 在 `pooled=True` 时**只 rollback 不真关**，连接回池
+- 坏连接自动剔除，下次 `get_connection` 重建
+
+FastAPI 的 anyio threadpool 里每个 worker 线程各自维护一个长连接，无需额外加锁；避免多线程共享 pymysql 连接造成协议状态错乱。
+
+### 12.4 DictCursor + 双访问行
+
+MySQL 用 `pymysql.cursors.DictCursor` 返回 dict 行。老代码大量 `r[0]` 位置访问（SQLite Row 风格）。`_MySQLCursorWrapper` 把每行包成 `_Row`（dict 子类），支持 `row[int]` 按插入顺序取值 + `row['col']`，无需改业务代码。
+
+### 12.5 DDL 去重
+
+`_SCHEMA_EXECUTED: set[int]` 进程级缓存，`execute_schema(SCHEMA_SQL)` 和 `conn.executescript(fragment)` 都走这个缓存，同一段 DDL 在一个进程里只真跑一次，避免 `_ensure_*_tables` 每次 DB 访问都打一圈网络往返。
+
+---
+
+## 13. 安全与凭证 🆕
+
+### 13.1 管理密码
+
+环境变量 `FIN_DATA_ADMIN_PASSWORD` 保护所有"改状态"与"看敏感日志"的端点：
+
+```
+POST   /api/v1/cron/tasks                  新增任务
+PATCH  /api/v1/cron/tasks/{id}             编辑/启用停用
+DELETE /api/v1/cron/tasks/{id}             删除
+POST   /api/v1/cron/tasks/{id}/run         立即执行
+GET    /api/v1/cron/tasks                  列表（也保护）
+GET    /api/v1/cron/tasks/{id}
+GET    /api/v1/cron/tasks/{id}/logs
+GET    /api/v1/cron/logs
+GET    /api/v1/cron/logs/{id}
+
+POST   /api/v1/paper-trade/positions/refresh
+POST   /api/v1/paper-trade/runs/execute
+POST   /api/v1/paper-trade/runs/close-due
+```
+
+机制：
+- 客户端请求头 `X-Admin-Password` 携带
+- 服务端 `cron_routes.require_admin_password` 用 `hmac.compare_digest` 对比环境变量，防时序攻击
+- 环境变量未设置 → **503** `服务端未配置管理密码`（默认拒绝，而非默认放开）
+- 密码错 → **401**
+- 前端 `apiAdmin()` 首次触发时弹 Claude 风格模态收集密码，`sessionStorage` 缓存到关标签页；401 自动清缓存重问
+
+### 13.2 第三方凭证
+
+| 环境变量 | 用途 | 备注 |
+|---------|------|------|
+| `XUEQIU_COOKIE` | 雪球社区数据采集（情绪分析） | Cookie 失效时 `crawl_sentiment` 会降级到 mock 数据；前端总览页情绪卡会出现黄色横幅提示更新 |
+| `XUEQIU_COOKIE_FILE` | 可选，指向 cookie 文件 | 优先于 `XUEQIU_COOKIE` |
+| `JIN10_MCP_TOKEN` | 金十数据 MCP Bearer token | 走标准 HTTP 协议，详见 §12 |
+| `JIN10_MCP_ENDPOINT` | 可选，覆盖默认 `https://mcp.jin10.com/mcp` | |
+
+所有第三方凭证**只从 env 读**，不落盘 / 不入 git。`data/xueqiu_cookie.txt` 可作为 env 的替代（更新无需重启），已在 `.gitignore`。
+
+### 13.3 `.env` 加载
+
+`deploy.sh cmd_start` 启动 uvicorn 前自己手写解析 `.env`（不走 `source .env`），避免 `;` / `=` / 空格等字符被 shell 误解释。systemd 单元则用 `EnvironmentFile=-${FIN_DATA_DIR}/.env`。

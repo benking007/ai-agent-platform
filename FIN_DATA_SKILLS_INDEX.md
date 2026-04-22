@@ -2,10 +2,35 @@
 
 ## 📊 技能统计
 
-**更新时间**: 2026-04-07  
-**总技能数**: 8个数据源  
-**CLI工具数**: 8个  
-**API端点**: 8个数据源，每个支持5-8个操作
+**更新时间**: 2026-04-22  
+**总数据源**: **11 个**（SQLite / MySQL 存储 + 实时调用混合）  
+**前端 SPA**: Claude 暖色调，8 个主页面  
+**管理操作**: 全部受 `FIN_DATA_ADMIN_PASSWORD` 保护
+
+### 数据源一览
+
+| # | ID | 名称 | 类型 | 存储 |
+|---|----|------|------|------|
+| 1 | `ths_flash` | 同花快讯 | 快讯 | DB |
+| 2 | `yp_topic` | 优品题材 | 题材 + 成分股 | DB |
+| 3 | `xuangubao_pool` | 选股通全 | 7 个池子 | DB |
+| 4 | `eastmoney_org_trade` | 机构买卖（东财） | 机构龙虎 | DB |
+| 5 | `emo_mover_interpret` | 情绪异动解读 | 异动文本 | DB |
+| 6 | `sentiment_popular` | 人气股 | TopN 人气 | DB |
+| 7 | `jin10` | 金十数据 | 快讯+资讯+行情+日历 | 标准 MCP 实时 🆕 |
+| 8 | `tushare_finance` | Tushare 金融数据 | 220+ 接口 | Skill + 实时 |
+| 9 | `sentiment_analysis` | 市场情绪分析 | 五因子缓存 | DB cache |
+| 10 | `kline_stats` | 红K线统计 | 全A股日线衍生 | DB |
+| 11 | `industry_leaders` | 行业龙头池 | 手工 + 4 源归集 | DB |
+
+### 环境变量（部署必配）
+
+| 变量 | 必填 | 用途 |
+|------|------|------|
+| `DB_TYPE` / `DB_HOST` / ... | ✅ | MySQL 或 SQLite 连接（详见 `.env.example`）|
+| `FIN_DATA_ADMIN_PASSWORD` | ✅ | 保护定时任务 CRUD/日志、模拟交易写操作；未设置一律 503 |
+| `XUEQIU_COOKIE` | 强烈建议 | 情绪分析真实社区数据；未设置降级 mock，前端会横幅提示 |
+| `JIN10_MCP_TOKEN` | 强烈建议 | 金十数据 MCP Bearer token（只填 sk-xxx 本身）|
 
 ---
 
@@ -59,16 +84,14 @@
 - **主要功能**: 按日人气股TopN
 - **状态**: ✅ 稳定运行
 
-### 7. 金十数据 (jin10) ⭐ NEW
-- **类型**: 快讯 + 实时行情 + 文章
-- **数据源**: 金十数据平台
-- **存储**: MCP实时调用（无持久化）
-- **CLI**: `query_jin10.py` (7个命令)
-- **主要功能**:
-  - 实时快讯（搜索、按日、最新）
-  - 实时行情（黄金、白银、原油、外汇）
-  - 文章搜索（深度分析）
-- **状态**: ✅ 新增完成
+### 7. 金十数据 (jin10)
+- **类型**: 快讯 + 资讯 + 实时行情 + K 线 + 财经日历
+- **数据源**: `https://mcp.jin10.com/mcp`
+- **接入**: 标准 **MCP over HTTP**（JSON-RPC 2.0 + SSE），`jin10_handler.py` 零外部 CLI 依赖 🆕
+- **鉴权**: `JIN10_MCP_TOKEN` 环境变量
+- **支持工具**: get_quote / get_kline / list_flash / search_flash / list_news / search_news / get_news / list_calendar
+- **详细**: 参见 `JIN10_README.md`
+- **状态**: ✅ 标准协议版（2026-04-22）
 
 ### 8. Tushare 金融数据 (tushare_finance) ⭐ NEW
 - **类型**: 金融数据库技能 / 实时数据桥接

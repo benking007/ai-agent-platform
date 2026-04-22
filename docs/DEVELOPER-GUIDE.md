@@ -421,11 +421,12 @@ def _my_source_handlers():
 from db import list_my_source_by_date  # 顶部 import → 循环依赖
 ```
 
-### 7.2 SQLite 并发
+### 7.2 SQLite 并发 / MySQL 连接池
 
-SQLite 不支持高并发写入。在多个爬虫同时运行时可能遇到 `database is locked` 错误。当前的 `get_connection()` 每次创建新连接，没有连接池。
+- **SQLite**：不支持高并发写入。多爬虫同时跑可能遇到 `database is locked`。当前 `get_connection()` 每次新建连接。临时处理：错开爬虫 cron 时间（当前 15/20/26/33/45 分钟错开）。
+- **MySQL（阿里云 RDS）**：`db_connection.py` 已接入**线程级连接池**（`threading.local`）。第一次 `get_connection()` 在该线程里真建连接，后续复用；`close()` 对池化连接只 `rollback` 清事务，不真关。坏连接自动剔除重建。FastAPI 的 anyio threadpool 里每个 worker 线程各持一个长连接，不会互相串扰。
 
-**临时处理**：错开爬虫的 cron 时间（当前已经是 15/20/26/33/45 分钟错开）。
+不要绕过这层直接 `import pymysql; pymysql.connect(...)`，会失去连接复用和 SQL 适配。
 
 ### 7.3 SSL 证书问题
 
@@ -460,3 +461,55 @@ from strategies import run_org_consensus  # 机构共识策略
 BEIJING_TZ = timezone(timedelta(hours=8))
 ```
 创建时间统一用 `datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")`。
+
+### 7.7 MySQL SQL 适配与 DDL 坑 🆕
+
+`db_connection.py` 的适配层处理了 SQLite → MySQL 的大部分语法差异，**写新代码时仍可以继续用 SQLite 风格**（`?` 占位符、`INSERT OR REPLACE`、`ON CONFLICT ... DO UPDATE SET ... excluded.x`、`substr` 等）。
+
+需要留意：
+
+- **保留字列名**：`date`/`rank`/`status`/`level`/`action`/`time`/`name`/`change` 等在适配器会自动反引号，但仅匹配列定义行；**DML 里写 WHERE date=?** 会触发反引号规则——注意字符串字面量里的同名词（如 `'open'`）可能被误当列名。如果出现 `'` ``open`` `'` 这种奇葩，用参数化传入（`WHERE status=%s`）而不是写死 `'open'` 字面量。
+- **DDL key 长度**：MySQL utf8mb4 下 VARCHAR(512) = 2048B，两列复合索引就超 3072B 限制。适配器已给 `CREATE INDEX` 涉及的 VARCHAR 列自动加 `(191)` 前缀索引。**新写的 schema 不需要自己加前缀**，直接写 `CREATE INDEX idx_x ON tab(col1, col2)` 即可。
+- **UNIQUE 语义降级**：`CREATE UNIQUE INDEX ... WHERE cond` 是 SQLite/PostgreSQL 独有的过滤索引，MySQL 里会被适配器剥掉 `WHERE`。若你确实需要子集唯一，业务层自行保证，或用 MySQL 8 生成列 + UNIQUE。
+- **老表列类型残留**：从 SQLite 迁过来的老表列可能仍是 VARCHAR(512)。新 DDL 里 `CREATE TABLE IF NOT EXISTS` 不会改列类型。如果触发 key-length 报错，前缀索引已兜底；实在要彻底修正只能 `ALTER TABLE ... MODIFY col VARCHAR(191)`。
+- **cursor 位置访问**：MySQL 返回 dict 行，但 `_MySQLCursorWrapper` 包成 `_Row`（dict 子类）支持 `row[0]` 和 `row['col']` 双访问——老代码两种用法都兼容。
+
+### 7.8 爬虫入库去重 🆕
+
+新写的 upsert 必须用 `INSERT ... ON CONFLICT(unique_key) DO UPDATE SET col=excluded.col`。确保：
+
+1. 表上有真正的 UNIQUE 索引（跑一次冒烟测试；MySQL 下可能因为历史 key-length 问题建不成功，需要配合 `(191)` 前缀 + 业务层保证）
+2. 唯一键覆盖业务"自然键"（如 `(source_id, date, plate_code)`）
+3. 适配器会把 SQL 改写成 `ON DUPLICATE KEY UPDATE ... =VALUES(...)`，你**不用**手动写两份
+
+历史上 yp_topic 就是因为 UNIQUE 索引建失败一直累积重复数据，后来用 `scripts/fix_yp_topic_dups.py` 一次性清理 + 重建。
+
+### 7.9 密码闸门 🆕
+
+所有"改变系统状态"的端点（cron CRUD/执行/日志，paper-trade 的 refresh/execute/close-due）都要加：
+
+```python
+from cron_routes import require_admin_password
+from fastapi import Depends
+
+@router.post("/my/sensitive/op", dependencies=[Depends(require_admin_password)])
+def my_sensitive_op(...): ...
+```
+
+前端配套使用 `window.FD.apiAdmin(path, options)`，会自动：
+- 从 sessionStorage 读取缓存的密码
+- 首次调用弹 Claude 风格密码模态（`promptAdminPassword`）
+- 请求时附 `X-Admin-Password` 头
+- 401 自动清缓存重问；503 提示服务端未配置环境变量
+
+新写"纯读"端点则不要加依赖，保持公开。
+
+### 7.10 金十 MCP 新接口 🆕
+
+`jin10_handler.py` 现在是完整的 MCP over HTTP 客户端（非 mcporter CLI 依赖）。要加新工具：
+
+1. 在 `Jin10MCPClient` 上加方法：`return self.call_tool("tool_name", {...}).get("data", {})`
+2. `call_tool` 会自动处理 initialize / notifications/initialized / session-id / SSE 解析 / structuredContent 优先 + content[0].text 回退 / isError 业务错误
+3. 如果工具失败，上层用 `_safe()` 包装返回默认值（`[]` 或 `{}`），避免整个 HTTP 500
+
+环境变量：`JIN10_MCP_TOKEN`（Bearer 后面的 token 本身，不带 "Bearer " 前缀，适配器会处理）；`JIN10_MCP_ENDPOINT` 可选覆盖。
