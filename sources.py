@@ -102,6 +102,14 @@ def _yp_topic_handlers() -> SourceHandlers:
         finally:
             conn.close()
 
+    def get_latest(limit: int = 20) -> list[dict]:
+        """最新题材：取最近一个交易日的题材，按 cons_total 降序取前 N 条。"""
+        dates = list_yp_topic_dates(source_id=SOURCE_YP_TOPIC)
+        if not dates:
+            return []
+        items = list_yp_topic_by_date(dates[0], source_id=SOURCE_YP_TOPIC)
+        return items[: max(1, int(limit))]
+
     return {
         "list_dates": list_dates,
         "list_by_date": list_by_date,
@@ -110,7 +118,7 @@ def _yp_topic_handlers() -> SourceHandlers:
         "list_by_date_range": lambda start, end: list_yp_topic_by_date(start) if start == end else [],
         "list_by_date_or_range": lambda date=None, start=None, end=None: list_by_date(date) if date else [],
         "list_premarket": lambda *args, **kwargs: [],
-        "get_latest": lambda limit=20: [],
+        "get_latest": get_latest,
         "get_by_id": get_by_id,
         "count_by_date": count_by_date,
     }
@@ -149,12 +157,30 @@ def _xuangubao_pool_handlers() -> SourceHandlers:
     def count_by_date(date: str) -> int:
         return count_xuangubao_pool_by_date(date)
 
+    def get_latest(limit: int = 20) -> list[dict]:
+        """最新池数据：取最近交易日所有池的股票，打平成数组。"""
+        dates = list_xuangubao_pool_dates()
+        if not dates:
+            return []
+        raw = list_xuangubao_pool_by_date(dates[0])
+        # 可能返回 {pools: {...}} 结构或 list
+        flat: list[dict] = []
+        if isinstance(raw, dict) and isinstance(raw.get("pools"), dict):
+            for pool_name, arr in raw["pools"].items():
+                for it in (arr or []):
+                    it = dict(it)
+                    it.setdefault("_pool_name", pool_name)
+                    flat.append(it)
+        elif isinstance(raw, list):
+            flat = raw
+        return flat[: max(1, int(limit))]
+
     return {
         "list_dates": list_dates,
         "list_by_date": list_by_date,
         "list_by_date_or_range": list_by_date_or_range,
         "list_premarket": lambda *args, **kwargs: [],
-        "get_latest": lambda limit=20: [],
+        "get_latest": get_latest,
         "get_by_id": lambda x: None,
         "search": search,
         "count_by_date": count_by_date,
@@ -197,12 +223,19 @@ def _eastmoney_org_trade_handlers() -> SourceHandlers:
     def count_by_date(date: str) -> int:
         return count_eastmoney_org_trade_by_date(date)
 
+    def get_latest(limit: int = 20) -> list[dict]:
+        dates = list_eastmoney_org_trade_dates()
+        if not dates:
+            return []
+        items = list_eastmoney_org_trade_by_date(dates[0])
+        return items[: max(1, int(limit))]
+
     return {
         "list_dates": list_dates,
         "list_by_date": list_by_date,
         "list_by_date_or_range": list_by_date_or_range,
         "list_premarket": lambda *args, **kwargs: [],
-        "get_latest": lambda limit=20: [],
+        "get_latest": get_latest,
         "get_by_id": lambda x: None,
         "search": search,
         "count_by_date": count_by_date,
@@ -242,12 +275,19 @@ def _emo_mover_interpret_handlers() -> SourceHandlers:
     def count_by_date(date: str) -> int:
         return count_emo_mover_by_date(date)
 
+    def get_latest(limit: int = 20) -> list[dict]:
+        dates = list_emo_mover_dates()
+        if not dates:
+            return []
+        items = list_emo_mover_by_date(dates[0])
+        return items[: max(1, int(limit))]
+
     return {
         "list_dates": list_dates,
         "list_by_date": list_by_date,
         "list_by_date_or_range": list_by_date_or_range,
         "list_premarket": lambda *args, **kwargs: [],
-        "get_latest": lambda limit=20: [],
+        "get_latest": get_latest,
         "get_by_id": lambda x: None,
         "search": search,
         "count_by_date": count_by_date,
@@ -286,12 +326,19 @@ def _sentiment_popular_handlers() -> SourceHandlers:
     def count_by_date(date: str) -> int:
         return count_sentiment_popular_by_date(date)
 
+    def get_latest(limit: int = 20) -> list[dict]:
+        dates = list_sentiment_popular_dates()
+        if not dates:
+            return []
+        items = list_sentiment_popular_by_date(dates[0])
+        return items[: max(1, int(limit))]
+
     return {
         "list_dates": list_dates,
         "list_by_date": list_by_date,
         "list_by_date_or_range": list_by_date_or_range,
         "list_premarket": lambda *args, **kwargs: [],
-        "get_latest": lambda limit=20: [],
+        "get_latest": get_latest,
         "get_by_id": lambda x: None,
         "search": search,
         "count_by_date": count_by_date,
