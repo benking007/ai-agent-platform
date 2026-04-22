@@ -92,9 +92,29 @@
     {
       id: 'jin10', name: '金十数据', icon: '📊',
       searchable: true, hasDateList: true,
+      // 金十「快讯」本身没有标题（只有 content），「资讯」才带 title。
+      // 统一按 时间 | 内容 两列展示，资讯条目若有 title 则拼到内容前面。
       columns: [
-        { key: 'title', label: '标题' },
-        { key: 'content', label: '内容', render: v => (v || '').substring(0, 80) },
+        {
+          key: 'time', label: '时间', width: '140px',
+          render: v => {
+            if (!v) return '-';
+            try {
+              const d = new Date(String(v).replace(' ', 'T'));
+              if (isNaN(d)) return String(v);
+              const pad = n => String(n).padStart(2, '0');
+              return `${d.getMonth() + 1}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+            } catch (_) { return String(v); }
+          },
+        },
+        {
+          key: 'content', label: '内容',
+          render: (v, row) => {
+            const title = (row.title || '').trim();
+            const content = (v || row.introduction || '').trim();
+            return title ? `${title} · ${content}` : content;
+          },
+        },
       ],
     },
   ];
