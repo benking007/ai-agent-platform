@@ -790,10 +790,43 @@ html[data-theme="dark"] .badge-warning { background: rgba(217, 165, 66, 0.18); }
   flex-direction: column;
   gap: 6px;
   transition: box-shadow var(--t), transform var(--t);
+  position: relative;
+  overflow: hidden;
 }
 .precious-card:hover {
   box-shadow: var(--shadow);
   transform: translateY(-1px);
+}
+
+/* 价格变化闪烁：A 股习惯 红涨绿跌 */
+.precious-card.flash-up   { animation: flashUp   0.9s ease-out; }
+.precious-card.flash-down { animation: flashDown 0.9s ease-out; }
+
+@keyframes flashUp {
+  0%   { background: rgba(196, 58, 58, 0.28); box-shadow: 0 0 0 2px rgba(196, 58, 58, 0.4), var(--shadow); }
+  30%  { background: rgba(196, 58, 58, 0.18); }
+  100% { background: var(--bg-card); box-shadow: var(--shadow-sm); }
+}
+@keyframes flashDown {
+  0%   { background: rgba(63, 133, 89, 0.28); box-shadow: 0 0 0 2px rgba(63, 133, 89, 0.4), var(--shadow); }
+  30%  { background: rgba(63, 133, 89, 0.18); }
+  100% { background: var(--bg-card); box-shadow: var(--shadow-sm); }
+}
+html[data-theme="dark"] .precious-card.flash-up {
+  animation: flashUpDark 0.9s ease-out;
+}
+html[data-theme="dark"] .precious-card.flash-down {
+  animation: flashDownDark 0.9s ease-out;
+}
+@keyframes flashUpDark {
+  0%   { background: rgba(226, 85, 85, 0.32); box-shadow: 0 0 0 2px rgba(226, 85, 85, 0.5), var(--shadow); }
+  30%  { background: rgba(226, 85, 85, 0.20); }
+  100% { background: var(--bg-card); box-shadow: var(--shadow-sm); }
+}
+@keyframes flashDownDark {
+  0%   { background: rgba(92, 163, 115, 0.32); box-shadow: 0 0 0 2px rgba(92, 163, 115, 0.5), var(--shadow); }
+  30%  { background: rgba(92, 163, 115, 0.20); }
+  100% { background: var(--bg-card); box-shadow: var(--shadow-sm); }
 }
 .precious-card-head {
   display: flex;
