@@ -1,344 +1,443 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-金十数据MCP客户端（轻量级）
-直接封装mcporter调用，供fin-data的sources.py使用
+金十数据 MCP 客户端（标准协议版）
+
+接入方式：直接走 MCP over Streamable HTTP（JSON-RPC 2.0），不再依赖外部
+mcporter CLI。流程：
+    initialize → notifications/initialized → tools/list / tools/call
+
+- 端点由 JIN10_MCP_ENDPOINT 环境变量配置（默认 https://mcp.jin10.com/mcp）
+- Bearer token 由 JIN10_MCP_TOKEN 环境变量配置；未配置时所有调用会抛出
+  RuntimeError 并被上层降级成空列表
+
+约定：
+- 结果优先读 result.structuredContent（整 { data: ... } 结构）
+- 回退：result.content[0].text 若为 JSON 再解析
+- 列表分页字段统一 data.items / data.next_cursor / data.has_more
+- 请求参数用 cursor（不要传 offset）
+- isError=true 视为业务错误，JSON-RPC error 视为协议错误
+
+为了兼容旧的 sources.py 调用，保留了 jin10_handlers() 工厂函数，但内部
+改为使用 data.items 而非 data.list。
 """
 
-import json
-import shutil
-import subprocess
-import tempfile
-import time
-import os
-from datetime import datetime, timedelta
-from typing import Dict, List, Any
+from __future__ import annotations
 
-# 尝试导入requests用于HTTP调用（用于article等功能）
+import json
+import logging
+import os
+import time
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+
 try:
     import requests
     HAS_REQUESTS = True
 except ImportError:
     HAS_REQUESTS = False
 
+logger = logging.getLogger(__name__)
 
-def _find_mcporter() -> str:
-    """查找 mcporter 可执行文件路径，优先使用环境变量 MCPORTER_PATH"""
-    env_path = os.environ.get("MCPORTER_PATH")
-    if env_path and os.path.isfile(env_path):
-        return env_path
-    found = shutil.which("mcporter")
-    if found:
-        return found
-    # 常见安装位置回退
-    for candidate in [
-        os.path.expanduser("~/.local/bin/mcporter"),
-        "/usr/local/bin/mcporter",
-    ]:
-        if os.path.isfile(candidate):
-            return candidate
-    return "mcporter"  # 最终回退，依赖 PATH
+
+# ---------------------------------------------------------------------------
+# MCP 客户端
+# ---------------------------------------------------------------------------
+
+DEFAULT_ENDPOINT = "https://mcp.jin10.com/mcp"
+DEFAULT_PROTOCOL_VERSION = "2025-11-25"
+
+
+class Jin10MCPError(RuntimeError):
+    """金十 MCP 调用失败（业务错误或协议错误）。"""
 
 
 class Jin10MCPClient:
-    """轻量级金十MCP客户端"""
+    """精简的 MCP over HTTP 客户端，只实现 initialize + tools/call。"""
 
-    def __init__(self):
-        self.mcporter = _find_mcporter()
-        self.config = os.environ.get(
-            "MCPORTER_CONFIG",
-            os.path.expanduser("~/.config/mcporter/config.json"),
-        )
-
-    def _call(self, tool: str, params: Dict[str, Any]) -> Dict:
-        """调用MCP工具（使用临时文件避免管道缓冲区限制）"""
-        # 构建参数列表（避免 shell 注入）
-        param_parts = []
-        for k, v in params.items():
-            if isinstance(v, str):
-                param_parts.append(f'{k}:"{v}"')
-            else:
-                param_parts.append(f"{k}:{v}")
-
-        cmd_args = [
-            self.mcporter, "call", tool,
-            *param_parts,
-            "--config", self.config,
-        ]
-
-        tmp_path = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", suffix=".json", delete=False
-            ) as tmp:
-                tmp_path = tmp.name
-
-            with open(tmp_path, "w") as out_f:
-                result = subprocess.run(
-                    cmd_args, stdout=out_f, stderr=subprocess.STDOUT, timeout=30
-                )
-
-            with open(tmp_path, "r", encoding="utf-8", errors="ignore") as f:
-                output = f.read()
-
-            if result.returncode != 0:
-                raise Exception(f"MCP调用失败: {output}")
-
-            return json.loads(output)
-
-        except subprocess.TimeoutExpired:
-            raise Exception("MCP调用超时")
-        except json.JSONDecodeError as e:
-            return {"status": 500, "message": f"MCP返回非JSON: {e}", "data": None}
-        except Exception as e:
-            return {"status": 500, "message": str(e), "data": None}
-        finally:
-            if tmp_path and os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-    
-    def _http_call(self, tool: str, params: Dict[str, Any]) -> Dict:
-        """通过HTTP直接调用MCP服务器（用于绕过mcporter CLI限制）"""
+    def __init__(
+        self,
+        token: Optional[str] = None,
+        endpoint: Optional[str] = None,
+        protocol_version: str = DEFAULT_PROTOCOL_VERSION,
+        timeout: int = 20,
+    ) -> None:
         if not HAS_REQUESTS:
-            raise Exception("需要安装requests库: pip install requests")
-        
-        # 从配置文件读取token
-        try:
-            with open(os.path.expanduser(self.CONFIG)) as f:
-                config = json.load(f)
-            token = config.get("mcpServers", {}).get("jin10", {}).get("headers", {}).get("Authorization", "").replace("Bearer ", "")
-        except Exception as e:
-            return {"status": 500, "message": f"无法读取配置文件: {e}", "data": None}
-        
-        if not token:
-            return {"status": 500, "message": "未找到Authorization token", "data": None}
-        
-        MCP_SERVER = "https://mcp.jin10.com/mcp"
-        
-        payload = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": f"jin10.{tool}",
-                "arguments": params
-            }
-        }
-        
-        try:
-            resp = requests.post(
-                MCP_SERVER,
-                json=payload,
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                timeout=30
+            raise Jin10MCPError("缺少 requests 依赖：pip install requests")
+        self.endpoint = endpoint or os.environ.get("JIN10_MCP_ENDPOINT", DEFAULT_ENDPOINT)
+        self.token = token or os.environ.get("JIN10_MCP_TOKEN", "").strip()
+        self.protocol_version = protocol_version
+        self.timeout = timeout
+
+        self._session = requests.Session()
+        self._session.headers.update({
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "User-Agent": "fin-data/1.0",
+        })
+        if self.token:
+            self._session.headers["Authorization"] = f"Bearer {self.token}"
+
+        self._request_id = 0
+        self._initialized = False
+        self._session_id: Optional[str] = None
+        self._tool_names: Optional[List[str]] = None  # 懒加载的工具清单
+
+    # ---------- 底层 JSON-RPC ----------
+
+    def _next_id(self) -> int:
+        self._request_id += 1
+        return self._request_id
+
+    def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.token:
+            raise Jin10MCPError(
+                "JIN10_MCP_TOKEN 未配置，无法访问 mcp.jin10.com；"
+                "请在 .env 中设置该环境变量后重启服务"
             )
-            resp.raise_for_status()
-            result = resp.json()
-            
-            if "result" in result:
-                content = result["result"].get("content", {})
-                # 如果content是字符串，尝试解析JSON
-                if isinstance(content, str):
-                    try:
-                        content = json.loads(content)
-                    except:
-                        pass
-                return {"status": 200, "data": content}
-            else:
-                return {"status": 500, "message": result.get("error", {}).get("message", "未知错误"), "data": None}
-        except Exception as e:
-            return {"status": 500, "message": str(e), "data": None}
-    
-    def get_quote(self, code: str) -> Dict:
-        """获取行情"""
-        resp = self._call("jin10.get_quote", {"code": code})
-        if resp.get("status") == 200:
-            return resp.get("data", {})
-        return {"error": resp.get("message", "未知错误")}
-    
-    def list_flash(self, offset: int = 0) -> List[Dict]:
-        """获取快讯列表"""
-        resp = self._call("jin10.list_flash", {"offset": offset})
-        if resp.get("status") == 200:
-            return resp.get("data", {}).get("list", [])
-        return []
-    
-    def search_flash(self, keyword: str) -> List[Dict]:
-        """搜索快讯"""
-        resp = self._call("jin10.search_flash", {"keyword": keyword})
-        if resp.get("status") == 200:
-            return resp.get("data", {}).get("list", [])
-        return []
-    
-    def list_news(self, offset: int = 0) -> List[Dict]:
-        """获取文章列表"""
-        resp = self._call("jin10.list_news", {"offset": offset})
-        if resp.get("status") == 200:
-            return resp.get("data", {}).get("list", [])
-        return []
-    
-    def get_news(self, news_id: str) -> Dict:
-        """获取文章详情（ID必须是字符串）"""
-        # 使用HTTP调用绕过mcporter CLI对数字字符串的限制
-        resp = self._http_call("get_news", {"id": news_id})
-        if resp.get("status") == 200:
-            return resp.get("data", {})
-        return {"error": resp.get("message", "未知错误")}
-    
-    def search_news(self, keyword: str, offset: int = 0) -> List[Dict]:
-        """搜索文章"""
-        resp = self._call("jin10.search_news", {"keyword": keyword, "offset": offset})
-        if resp.get("status") == 200:
-            return resp.get("data", {}).get("list", [])
-        return []
-    
-    def get_flash_by_date(self, date: str) -> List[Dict]:
-        """
-        获取指定日期的快讯（通过过滤时间）
-        注意：金十数据没有按日期查询接口，这里获取最新快讯然后过滤
-        """
-        # 获取足够多的快讯（最多500条）
-        all_flash = []
-        offset = 0
-        max_items = 500
-        
-        while len(all_flash) < max_items:
-            items = self.list_flash(offset)
-            if not items:
-                break
-            
-            all_flash.extend(items)
-            
-            if len(items) < 20:  # 每页默认20条，如果少于20说明没有更多了
-                break
-            
-            offset = len(all_flash)
-            time.sleep(1)
-        
-        # 过滤指定日期
-        target_date = datetime.strptime(date, "%Y-%m-%d").date()
-        result = []
-        
-        for item in all_flash:
+        headers: Dict[str, str] = {}
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+        try:
+            resp = self._session.post(
+                self.endpoint, json=payload, headers=headers, timeout=self.timeout,
+            )
+        except requests.RequestException as e:
+            raise Jin10MCPError(f"MCP HTTP 请求失败: {e}") from e
+
+        # 首次 initialize 后，服务器可能下发 Mcp-Session-Id 头
+        sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id")
+        if sid and not self._session_id:
+            self._session_id = sid
+
+        if resp.status_code == 202 and not (resp.text or "").strip():
+            # notifications/initialized 通常 202 + 空 body
+            return {}
+        if resp.status_code >= 400:
+            raise Jin10MCPError(f"MCP HTTP {resp.status_code}: {resp.text[:300]}")
+
+        ctype = (resp.headers.get("content-type") or "").lower()
+        body = resp.text or ""
+        if "application/json" in ctype:
             try:
-                # 金十时间格式: "2026-03-29T14:36:58+08:00"
-                time_str = item["time"]
-                dt = datetime.fromisoformat(time_str.replace("Z", "+00:00"))
-                if dt.date() == target_date:
-                    result.append(item)
-            except:
-                continue
-        
-        return result
+                return resp.json()
+            except json.JSONDecodeError as e:
+                raise Jin10MCPError(f"MCP 响应非 JSON: {e}; body={body[:200]}") from e
+        if "text/event-stream" in ctype:
+            # 从 SSE 里抽第一条 data: 事件
+            return self._parse_sse_first(body)
+        # 回退：尝试按 JSON 解析
+        try:
+            return json.loads(body) if body.strip() else {}
+        except json.JSONDecodeError:
+            raise Jin10MCPError(f"MCP 未知响应: ctype={ctype} body={body[:200]}")
+
+    @staticmethod
+    def _parse_sse_first(text: str) -> Dict[str, Any]:
+        # 简易 SSE 解析：找第一个 `data: {...}`
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("data:"):
+                data = line[5:].strip()
+                if data:
+                    try:
+                        return json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+        return {}
+
+    # ---------- 协议握手 ----------
+
+    def _ensure_initialized(self) -> None:
+        if self._initialized:
+            return
+        init_req = {
+            "jsonrpc": "2.0",
+            "id": self._next_id(),
+            "method": "initialize",
+            "params": {
+                "protocolVersion": self.protocol_version,
+                "capabilities": {},
+                "clientInfo": {"name": "fin-data", "version": "1.0"},
+            },
+        }
+        resp = self._post(init_req)
+        if "error" in resp:
+            raise Jin10MCPError(f"initialize 失败: {resp['error']}")
+
+        # 服务器已 accept，发 notifications/initialized（无 id 无返回）
+        notify = {
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {},
+        }
+        try:
+            self._post(notify)
+        except Jin10MCPError as e:
+            logger.warning("notifications/initialized 失败（忽略）: %s", e)
+
+        self._initialized = True
+
+    def list_tools(self) -> List[Dict[str, Any]]:
+        """拉取工具清单，仅缓存一次。"""
+        self._ensure_initialized()
+        req = {
+            "jsonrpc": "2.0",
+            "id": self._next_id(),
+            "method": "tools/list",
+            "params": {},
+        }
+        resp = self._post(req)
+        if "error" in resp:
+            raise Jin10MCPError(f"tools/list 失败: {resp['error']}")
+        tools = (resp.get("result") or {}).get("tools") or []
+        self._tool_names = [t.get("name") for t in tools if t.get("name")]
+        return tools
+
+    # ---------- 工具调用 ----------
+
+    def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        调用一个 MCP 工具。返回规约中的 { data: ... } 结构（优先 structuredContent）。
+        失败抛 Jin10MCPError。
+        """
+        self._ensure_initialized()
+        req = {
+            "jsonrpc": "2.0",
+            "id": self._next_id(),
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments or {}},
+        }
+        resp = self._post(req)
+        if "error" in resp:
+            raise Jin10MCPError(f"tools/call {name} 协议错误: {resp['error']}")
+        result = resp.get("result") or {}
+
+        if result.get("isError"):
+            # 业务错误：从 content 文本里摘出错误信息
+            text_bits: List[str] = []
+            for c in result.get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "text":
+                    text_bits.append(str(c.get("text", "")))
+            raise Jin10MCPError(
+                f"tool {name} 业务错误: {' | '.join(text_bits) or '未提供详情'}"
+            )
+
+        # 优先 structuredContent
+        structured = result.get("structuredContent")
+        if isinstance(structured, dict):
+            return structured
+        # 回退：content[0].text 解析 JSON
+        for c in result.get("content") or []:
+            if isinstance(c, dict) and c.get("type") == "text":
+                text = c.get("text") or ""
+                try:
+                    parsed = json.loads(text)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except json.JSONDecodeError:
+                    continue
+        return {"data": {}}
+
+    # ---------- 金十业务封装 ----------
+
+    def get_quote(self, code: str) -> Dict[str, Any]:
+        return self.call_tool("get_quote", {"code": code}).get("data", {}) or {}
+
+    def get_kline(self, code: str, time_: Optional[int] = None, count: Optional[int] = None) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"code": code}
+        if time_ is not None:
+            args["time"] = time_
+        if count is not None:
+            args["count"] = count
+        return self.call_tool("get_kline", args).get("data", {}) or {}
+
+    def list_flash(self, cursor: Optional[str] = None) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if cursor:
+            args["cursor"] = cursor
+        return self.call_tool("list_flash", args).get("data", {}) or {}
+
+    def search_flash(self, keyword: str) -> Dict[str, Any]:
+        return self.call_tool("search_flash", {"keyword": keyword}).get("data", {}) or {}
+
+    def list_news(self, cursor: Optional[str] = None) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if cursor:
+            args["cursor"] = cursor
+        return self.call_tool("list_news", args).get("data", {}) or {}
+
+    def search_news(self, keyword: str, cursor: Optional[str] = None) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"keyword": keyword}
+        if cursor:
+            args["cursor"] = cursor
+        return self.call_tool("search_news", args).get("data", {}) or {}
+
+    def get_news(self, news_id: Any) -> Dict[str, Any]:
+        return self.call_tool("get_news", {"id": news_id}).get("data", {}) or {}
+
+    def list_calendar(self) -> List[Dict[str, Any]]:
+        out = self.call_tool("list_calendar", {}).get("data", [])
+        if isinstance(out, list):
+            return out
+        # 有的实现把数组包在 items 里
+        if isinstance(out, dict) and isinstance(out.get("items"), list):
+            return out["items"]
+        return []
 
 
-# 单例实例，避免重复创建
-_client_instance = None
+# 单例（每进程共享一个握手状态）
+_client_instance: Optional[Jin10MCPClient] = None
+
 
 def get_jin10_client() -> Jin10MCPClient:
-    """获取金十客户端单例"""
     global _client_instance
     if _client_instance is None:
         _client_instance = Jin10MCPClient()
     return _client_instance
 
 
-# 供sources.py使用的handlers工厂
-def jin10_handlers():
-    """返回金十数据源的handlers字典，兼容fin-data接口规范"""
+# ---------------------------------------------------------------------------
+# 适配 fin-data sources.py 的 handlers（保持向后兼容的接口签名）
+# ---------------------------------------------------------------------------
+
+def _safe(fn, default):
+    """包一层：MCP 失败时打日志 + 返回默认值，避免整个请求 500。"""
+    try:
+        return fn()
+    except Jin10MCPError as e:
+        logger.warning("[jin10] %s", e)
+        return default
+    except Exception as e:  # noqa: BLE001
+        logger.exception("[jin10] 未知异常: %s", e)
+        return default
+
+
+def _iter_flash_pages(
+    client: Jin10MCPClient,
+    max_pages: int = 10,
+    sleep_between: float = 0.3,
+):
+    """按 cursor 迭代 list_flash，yield 每一页的 items。"""
+    cursor: Optional[str] = None
+    for _ in range(max_pages):
+        data = client.list_flash(cursor=cursor)
+        items = data.get("items") or []
+        yield items
+        if not data.get("has_more") or not data.get("next_cursor"):
+            return
+        cursor = data.get("next_cursor")
+        if sleep_between:
+            time.sleep(sleep_between)
+
+
+def _item_datetime(item: Dict[str, Any]) -> Optional[datetime]:
+    ts = item.get("time") or item.get("pub_time")
+    if not ts:
+        return None
+    try:
+        s = str(ts).replace("Z", "+00:00")
+        return datetime.fromisoformat(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def jin10_handlers() -> Dict[str, Any]:
+    """返回金十数据源的 handlers，兼容 sources.py / api_routes.py 的调用约定。"""
     client = get_jin10_client()
-    
+
     def list_dates() -> List[str]:
-        """
-        返回可用的日期列表。
-        金十数据不支持按日期查询，这里返回最近7天的日期
-        """
-        dates = []
+        """金十 MCP 不支持按日期查询，这里返回最近 7 天（与老实现保持一致）。"""
         today = datetime.now().date()
-        for i in range(7):
-            d = today - timedelta(days=i)
-            dates.append(d.strftime("%Y-%m-%d"))
-        return dates
-    
-    def list_by_date(date: str) -> List[Dict]:
-        """获取指定日期的快讯列表"""
-        return client.get_flash_by_date(date)
-    
-    def list_by_date_range(start: str, end: str) -> List[Dict]:
-        """获取日期范围内的快讯"""
-        start_dt = datetime.strptime(start, "%Y-%m-%d").date()
-        end_dt = datetime.strptime(end, "%Y-%m-%d").date()
-        
-        all_flash = []
-        current = start_dt
-        while current <= end_dt:
-            date_str = current.strftime("%Y-%m-%d")
-            items = client.get_flash_by_date(date_str)
-            all_flash.extend(items)
-            current += timedelta(days=1)
-        
-        return all_flash
-    
-    def list_premarket(date: str) -> List[Dict]:
-        """盘前快讯（返回当天9:30之前的快讯）"""
-        # 简化实现：返回当天的所有快讯（不精确过滤）
-        return client.get_flash_by_date(date)
-    
-    def search(keyword: str, limit: int = 100) -> List[Dict]:
-        """搜索快讯（按关键词）"""
-        results = client.search_flash(keyword)
-        return results[:limit] if limit else results
-    
-    def get_latest(limit: int = 20) -> List[Dict]:
-        """获取最新快讯"""
-        # 获取最新快讯，通过多次调用list_flash累计
-        all_items = []
-        offset = 0
-        
-        while len(all_items) < limit:
-            items = client.list_flash(offset)
-            if not items:
-                break
-            
-            # 去重（基于url）
-            for item in items:
-                if not any(existing["url"] == item["url"] for existing in all_items):
-                    all_items.append(item)
-            
-            if len(items) < 20:
-                break
-            
-            offset += len(items)
-            time.sleep(0.5)
-        
-        return all_items[:limit]
-    
-    def get_by_id(item_id: int) -> Dict:
-        """
-        根据ID获取快讯详情。
-        注意：金十快讯的ID是从URL提取的，但MCP的get_news需要文章ID（与快讯不同）
-        快讯没有单独的详情接口，这里返回占位符
-        """
-        # 金十快讯没有单独的详情查询，返回空或错误
-        return {"error": "金十快讯不支持按ID查询详情"}
-    
+        return [(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7)]
+
+    def list_by_date(date: str) -> List[Dict[str, Any]]:
+        def _run():
+            target = datetime.strptime(date, "%Y-%m-%d").date()
+            result: List[Dict[str, Any]] = []
+            for items in _iter_flash_pages(client, max_pages=15):
+                # items 已按时间倒序；早于目标日则可以提前停止
+                stop = False
+                for it in items:
+                    dt = _item_datetime(it)
+                    if dt is None:
+                        continue
+                    if dt.date() == target:
+                        result.append(it)
+                    elif dt.date() < target:
+                        stop = True
+                        break
+                if stop or not items:
+                    break
+            return result
+        return _safe(_run, [])
+
+    def list_by_date_range(start: str, end: str) -> List[Dict[str, Any]]:
+        def _run():
+            start_dt = datetime.strptime(start, "%Y-%m-%d").date()
+            end_dt = datetime.strptime(end, "%Y-%m-%d").date()
+            result: List[Dict[str, Any]] = []
+            for items in _iter_flash_pages(client, max_pages=30):
+                stop = False
+                for it in items:
+                    dt = _item_datetime(it)
+                    if dt is None:
+                        continue
+                    d = dt.date()
+                    if start_dt <= d <= end_dt:
+                        result.append(it)
+                    elif d < start_dt:
+                        stop = True
+                        break
+                if stop or not items:
+                    break
+            return result
+        return _safe(_run, [])
+
+    def list_premarket(date: str) -> List[Dict[str, Any]]:
+        # 简化：返回当日 09:30 之前的快讯
+        all_day = list_by_date(date)
+        out: List[Dict[str, Any]] = []
+        for it in all_day:
+            dt = _item_datetime(it)
+            if dt is None:
+                continue
+            if (dt.hour, dt.minute) < (9, 30):
+                out.append(it)
+        return out
+
+    def search(keyword: str, limit: int = 100) -> List[Dict[str, Any]]:
+        def _run():
+            data = client.search_flash(keyword)
+            items = data.get("items") or []
+            return items[: max(1, int(limit))]
+        return _safe(_run, [])
+
+    def get_latest(limit: int = 20) -> List[Dict[str, Any]]:
+        def _run():
+            data = client.list_flash()
+            items = data.get("items") or []
+            return items[: max(1, int(limit))]
+        return _safe(_run, [])
+
+    def get_by_id(item_id: Any) -> Dict[str, Any]:
+        def _run():
+            return client.get_news(item_id)
+        return _safe(_run, {"error": "金十 MCP 返回为空"})
+
     def count_by_date(date: str) -> int:
-        """统计指定日期的快讯数量"""
-        items = client.get_flash_by_date(date)
-        return len(items)
-    
-    # 行情相关（独立于快讯）
-    def get_quotes(codes: List[str]) -> Dict[str, Dict]:
-        """批量获取行情"""
-        result = {}
+        return len(list_by_date(date))
+
+    # 扩展接口：行情
+    def get_quote_by_code(code: str) -> Dict[str, Any]:
+        return _safe(lambda: client.get_quote(code), {"error": "金十 MCP 调用失败"})
+
+    def get_multiple_quotes(codes: List[str]) -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
         for code in codes:
-            result[code] = client.get_quote(code)
-            time.sleep(0.5)  # 避免频率过高
-        return result
-    
-    def get_quote_by_code(code: str) -> Dict:
-        """获取单个品种行情"""
-        return client.get_quote(code)
-    
+            out[code] = get_quote_by_code(code)
+        return out
+
     return {
         # 标准接口
         "list_dates": list_dates,
@@ -354,8 +453,33 @@ def jin10_handlers():
         "get_latest": get_latest,
         "get_by_id": get_by_id,
         "count_by_date": count_by_date,
-        
+
         # 扩展接口（行情）
         "get_quote": get_quote_by_code,
-        "get_multiple_quotes": get_quotes,
+        "get_multiple_quotes": get_multiple_quotes,
     }
+
+
+# ---------------------------------------------------------------------------
+# CLI 自检（手动跑：python3 jin10_handler.py）
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    client = get_jin10_client()
+    print("endpoint =", client.endpoint)
+    print("has_token =", bool(client.token))
+    print("-- initialize --")
+    client._ensure_initialized()
+    print("-- tools/list --")
+    tools = client.list_tools()
+    print("tool count:", len(tools))
+    for t in tools[:10]:
+        print(" -", t.get("name"))
+    print("-- list_flash --")
+    flash = client.list_flash()
+    items = flash.get("items") or []
+    print("flash page count:", len(items), "has_more:", flash.get("has_more"))
+    if items:
+        sample = items[0]
+        print("sample keys:", list(sample.keys())[:10])
