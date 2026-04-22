@@ -123,6 +123,13 @@ class Jin10MCPClient:
         if sid and not self._session_id:
             self._session_id = sid
 
+        # 强制 UTF-8 解码 —— text/event-stream 没声明 charset 时 requests 默认 latin-1
+        # 会把中文整段乱码，且 JSON 内部某些字节可能被误判为控制字符导致 json.loads 失败
+        if resp.encoding and resp.encoding.lower() in ("iso-8859-1", "latin-1", "latin_1"):
+            resp.encoding = "utf-8"
+        elif not resp.encoding:
+            resp.encoding = "utf-8"
+
         if resp.status_code == 202 and not (resp.text or "").strip():
             # notifications/initialized 通常 202 + 空 body
             return {}
@@ -147,16 +154,37 @@ class Jin10MCPClient:
 
     @staticmethod
     def _parse_sse_first(text: str) -> Dict[str, Any]:
-        # 简易 SSE 解析：找第一个 `data: {...}`
-        for line in text.splitlines():
-            line = line.strip()
-            if line.startswith("data:"):
-                data = line[5:].strip()
-                if data:
-                    try:
-                        return json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
+        """
+        从 Server-Sent Events 响应体抽取第一条消息的 JSON 内容。
+
+        SSE 规范：事件之间以空行分隔；事件内 `data:` 行可跨多行，需要用 \n 拼接。
+        见 https://html.spec.whatwg.org/multipage/server-sent-events.html
+        """
+        if not text:
+            return {}
+
+        # 按事件切分（空行）
+        # 统一换行符，再按 \n\n 切割（兼容 \r\n）
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        for event_block in normalized.split("\n\n"):
+            data_lines: List[str] = []
+            for line in event_block.split("\n"):
+                if line.startswith(":"):
+                    continue  # SSE 注释行
+                if line.startswith("data:"):
+                    # 剥掉 "data:" 前缀，若紧跟一个空格也剥掉（SSE 约定）
+                    chunk = line[5:]
+                    if chunk.startswith(" "):
+                        chunk = chunk[1:]
+                    data_lines.append(chunk)
+            if data_lines:
+                data = "\n".join(data_lines).strip()
+                if not data:
+                    continue
+                try:
+                    return json.loads(data)
+                except json.JSONDecodeError:
+                    continue
         return {}
 
     # ---------- 协议握手 ----------
