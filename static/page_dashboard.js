@@ -375,6 +375,89 @@
 
   /* ---- 5. 热门题材 ---- */
 
+  function openTopicModal(topicId, plateName) {
+    // 模态框：标题 + 驱动逻辑 + 成分股表
+    var backdrop = el('div', { className: 'modal-backdrop show' });
+    var loading = el('div', { className: 'state-loading' },
+      el('span', { className: 'spinner' }),
+      el('span', {}, '加载题材详情…'));
+    var body = el('div', { id: 'topic-modal-body', style: { minHeight: '160px' } }, loading);
+
+    var closeBtn = el('button', { className: 'btn btn-secondary' }, '关闭');
+    closeBtn.addEventListener('click', function () {
+      if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    });
+
+    var modal = el('div', { className: 'modal', style: { maxWidth: '640px' } },
+      el('div', { className: 'modal-header' },
+        el('h3', { style: { fontFamily: 'var(--font-serif)', fontSize: '18px' } },
+          '🎯 ' + (plateName || '题材详情')),
+      ),
+      body,
+      el('div', { className: 'modal-footer' }, closeBtn),
+    );
+    backdrop.append(modal);
+    backdrop.addEventListener('click', function (e) {
+      if (e.target === backdrop) closeBtn.click();
+    });
+    document.body.append(backdrop);
+
+    // 拉详情
+    api('sources/yp_topic/item/' + encodeURIComponent(topicId))
+      .then(function (data) {
+        body.innerHTML = '';
+        // 元信息行
+        body.append(el('div', {
+          style: {
+            display: 'flex', gap: '8px', flexWrap: 'wrap',
+            fontSize: '12px', color: 'var(--text-muted)', marginBottom: '10px',
+          },
+        },
+          el('span', {}, '日期 ' + (data.date || '-')),
+          el('span', {}, '· ' + (data.plate_code || '')),
+          el('span', { className: 'badge badge-primary' },
+            (data.cons_total != null ? data.cons_total + '只' : '')),
+        ));
+        // 驱动逻辑
+        if (data.drive_logic) {
+          body.append(el('div', {
+            style: {
+              background: 'var(--bg-subtle)',
+              padding: '10px 12px',
+              borderRadius: '6px',
+              fontSize: '13px',
+              color: 'var(--text-soft)',
+              lineHeight: 1.6,
+              marginBottom: '12px',
+            },
+          }, data.drive_logic));
+        }
+        // 成分股
+        var stocks = data.stocks || [];
+        body.append(el('div', {
+          style: { fontSize: '13px', fontWeight: '600', marginBottom: '6px', color: 'var(--text)' },
+        }, '成分股（' + stocks.length + '）'));
+
+        if (!stocks.length) {
+          body.append(el('div', { className: 'state-empty', style: { padding: '20px' } },
+            '该题材暂无成分股'));
+          return;
+        }
+        renderTable(body, [
+          { key: 'rank',   label: '#', width: '40px',  align: 'right' },
+          { key: 'code',   label: '代码', width: '90px' },
+          { key: 'name',   label: '名称', width: '110px' },
+          { key: 'reason', label: '入选理由',
+            render: function (v) { return v || '-'; } },
+        ], stocks);
+      })
+      .catch(function (err) {
+        body.innerHTML = '';
+        body.append(el('div', { className: 'state-error', style: { padding: '20px' } },
+          '加载失败：' + (err.message || '未知错误')));
+      });
+  }
+
   async function loadHotTopics() {
     const container = $('topics-latest-content');
     if (!container) return;
@@ -389,21 +472,34 @@
       container.innerHTML = '';
       const list = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '0' } });
       items.forEach(function (item) {
-        list.append(
-          el('div', { style: { padding: '10px 0', borderBottom: '1px solid var(--border)' } },
-            el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' } },
-              el('span', { style: { fontSize: '14px', fontWeight: '600', color: 'var(--text-primary)' } }, item.plate_name || '--'),
-              el('span', {
-                className: 'badge badge-primary',
-                style: { fontSize: '11px' },
-              }, (item.cons_total != null ? item.cons_total + '只' : '')),
-            ),
-            item.drive_logic
-              ? el('div', { style: { fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.5' } },
-                  item.drive_logic.length > 80 ? item.drive_logic.slice(0, 80) + '…' : item.drive_logic)
-              : null,
+        var row = el('div', {
+          style: {
+            padding: '10px 0',
+            borderBottom: '1px solid var(--border)',
+            cursor: 'pointer',
+            transition: 'background var(--t)',
+          },
+          title: '点击查看完整成分股',
+        },
+          el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' } },
+            el('span', { style: { fontSize: '14px', fontWeight: '600', color: 'var(--text-primary)' } }, item.plate_name || '--'),
+            el('span', {
+              className: 'badge badge-primary',
+              style: { fontSize: '11px' },
+            }, (item.cons_total != null ? item.cons_total + '只' : '')),
+            el('span', {
+              style: { marginLeft: 'auto', fontSize: '12px', color: 'var(--text-muted)' },
+            }, '›'),
           ),
+          item.drive_logic
+            ? el('div', { style: { fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.5' } },
+                item.drive_logic.length > 80 ? item.drive_logic.slice(0, 80) + '…' : item.drive_logic)
+            : null,
         );
+        row.addEventListener('mouseenter', function () { row.style.background = 'var(--bg-subtle)'; });
+        row.addEventListener('mouseleave', function () { row.style.background = ''; });
+        row.addEventListener('click', function () { openTopicModal(item.id, item.plate_name); });
+        list.append(row);
       });
       container.append(list);
     } catch (err) {
