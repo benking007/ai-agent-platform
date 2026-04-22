@@ -6,11 +6,13 @@ Tushare 数据源轻量桥接器。
 用途：
 - 将 workspace/skills/tushare-finance 作为 fin-data 的一个注册数据源纳入统一索引
 - 提供统一的 handlers（dates/list/search/latest/item）
-- 当前以“技能文档索引 + 按需实时查询”为主，不强依赖本地数据库落地
+- 当前以"技能文档索引 + 按需实时查询"为主，不强依赖本地数据库落地
 
-注意：
-- 实际调用 Tushare Pro 需要环境变量 TUSHARE_TOKEN
-- 依赖 tushare / pandas；未安装时会给出明确错误
+两条调用链路（按优先级）：
+  1. 外部 skill：~/.openclaw/workspace/skills/tushare-finance/scripts/api_client.py
+  2. 直连回退：pip 安装的 tushare 包 + TUSHARE_TOKEN 环境变量
+
+任一条可用即能工作；两条都不可用时抛 TushareSkillUnavailable。
 """
 
 from __future__ import annotations
@@ -43,12 +45,91 @@ def _load_api_client_class():
     return module.TushareAPI
 
 
+class _DirectTushareAPI:
+    """不依赖外部 skill 目录的回退实现，直接用 pip 安装的 tushare 包。"""
+
+    def __init__(self) -> None:
+        token = (os.environ.get("TUSHARE_TOKEN") or "").strip()
+        if not token:
+            # 最后尝试从 .env 读一次（独立脚本场景）
+            env_path = Path(__file__).resolve().parent / ".env"
+            if env_path.is_file():
+                for line in env_path.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if line.startswith("TUSHARE_TOKEN=") and "=" in line:
+                        v = line.split("=", 1)[1].strip()
+                        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                            v = v[1:-1]
+                        token = v
+                        os.environ.setdefault("TUSHARE_TOKEN", token)
+                        break
+        if not token:
+            raise TushareSkillUnavailable(
+                "TUSHARE_TOKEN 未配置；请在 .env 中设置（tushare.pro 注册可得）"
+            )
+        try:
+            import tushare as ts  # type: ignore
+        except ImportError as e:
+            raise TushareSkillUnavailable(
+                "tushare 包未安装；pip install tushare 后重启服务"
+            ) from e
+        ts.set_token(token)
+        self._pro = ts.pro_api()
+
+    def get_stock_daily(self, ts_code, start_date, end_date):
+        return self._pro.daily(
+            ts_code=ts_code,
+            start_date=_normalize_date(start_date),
+            end_date=_normalize_date(end_date),
+        )
+
+    def get_index_daily(self, ts_code, start_date, end_date):
+        return self._pro.index_daily(
+            ts_code=ts_code,
+            start_date=_normalize_date(start_date),
+            end_date=_normalize_date(end_date),
+        )
+
+    def get_financial_indicator(self, ts_code, start_date, end_date):
+        return self._pro.fina_indicator(
+            ts_code=ts_code,
+            start_date=_normalize_date(start_date),
+            end_date=_normalize_date(end_date),
+        )
+
+    def get_income_statement(self, ts_code, start_date, end_date):
+        return self._pro.income(
+            ts_code=ts_code,
+            start_date=_normalize_date(start_date),
+            end_date=_normalize_date(end_date),
+        )
+
+    def get_stock_info(self, ts_code):
+        df = self._pro.stock_basic(ts_code=ts_code)
+        if hasattr(df, "to_dict") and len(df) > 0:
+            return df.iloc[0].to_dict()
+        return {}
+
+
 def _get_client():
+    # 优先外部 skill
     try:
         TushareAPI = _load_api_client_class()
         return TushareAPI()
+    except TushareSkillUnavailable as skill_err:
+        # 回退：pip tushare + TUSHARE_TOKEN 直连
+        try:
+            return _DirectTushareAPI()
+        except TushareSkillUnavailable as direct_err:
+            raise TushareSkillUnavailable(
+                f"skill={skill_err}; 直连={direct_err}"
+            ) from direct_err
     except Exception as e:
-        raise TushareSkillUnavailable(str(e)) from e
+        # 其他错误，也尝试回退
+        try:
+            return _DirectTushareAPI()
+        except TushareSkillUnavailable:
+            raise TushareSkillUnavailable(str(e)) from e
 
 
 def _read_doc_excerpt(path: Path, max_chars: int = 1200) -> str:
