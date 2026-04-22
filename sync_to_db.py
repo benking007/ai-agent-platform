@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-将 data/ths_flash/*.json 按日文件同步到 SQLite 数据库。
+将 data/ths_flash/*.json 按日文件回灌到数据库（SQLite 或 MySQL）。
+
+数据库类型跟随项目配置：
+- .env 里 DB_TYPE=mysql → 写入 MySQL（--db 参数被忽略，连接靠环境变量）
+- .env 里 DB_TYPE=sqlite → 写入 SQLite（默认 data/fin_data.db，可用 --db 覆盖）
 
 用法：
-  python3 sync_to_db.py              # 同步所有日期
-  python3 sync_to_db.py --date 2026-03-11   # 仅同步指定日期
-  python3 sync_to_db.py --init       # 先初始化数据库再同步
-  python3 sync_to_db.py --db /path/to/fin_data.db  # 指定数据库路径
+  python3 sync_to_db.py                        # 同步所有日期
+  python3 sync_to_db.py --date 2026-03-11      # 仅同步指定日期
+  python3 sync_to_db.py --init                 # 先初始化表再同步
+  python3 sync_to_db.py --db /path/to/fin.db   # 仅 SQLite 模式有效
 """
 
 import argparse
@@ -79,11 +83,26 @@ def sync_all(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="同花快讯 JSON 同步到 SQLite")
+    ap = argparse.ArgumentParser(
+        description="同花快讯 JSON 回灌到数据库（DB_TYPE=mysql 或 sqlite 由 .env 决定）",
+    )
     ap.add_argument("--init", action="store_true", help="先初始化数据库（建表）")
     ap.add_argument("--date", type=str, default=None, help="仅同步指定日期 YYYY-MM-DD")
-    ap.add_argument("--db", type=str, default=None, help="数据库文件路径（默认 data/fin_data.db）")
+    ap.add_argument(
+        "--db", type=str, default=None,
+        help="SQLite 数据库文件路径；MySQL 模式下被忽略（改用 .env 中的 DB_HOST/DB_USER/...）",
+    )
     args = ap.parse_args()
+
+    # MySQL 模式下提醒 --db 会被忽略
+    if args.db:
+        try:
+            from db_connection import is_mysql
+            if is_mysql():
+                print("[warn] DB_TYPE=mysql，--db 参数被忽略（MySQL 连接来自 .env 的 DB_* 变量）")
+                args.db = None
+        except Exception:
+            pass
 
     total, synced = sync_all(init=args.init, date_only=args.date, db_path=args.db)
     if synced:
