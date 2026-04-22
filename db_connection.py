@@ -106,6 +106,50 @@ def _adapt_sql(sql: str, for_mysql: bool) -> str:
     return sql
 
 
+class _MySQLCursorWrapper:
+    """包装 pymysql cursor，使得通过 cursor.execute/executemany 调用的 SQL
+    也能走 _adapt_sql(for_mysql=True) —— SQLite 风格的 `?` 占位符 /
+    `ON CONFLICT` / `excluded.x` / `substr(` 等在这里统一被改写。"""
+
+    def __init__(self, cur):
+        self._cur = cur
+
+    def execute(self, sql, params=None):
+        sql = _adapt_sql(sql, for_mysql=True)
+        if params is None:
+            return self._cur.execute(sql)
+        return self._cur.execute(sql, params)
+
+    def executemany(self, sql, params_list):
+        sql = _adapt_sql(sql, for_mysql=True)
+        return self._cur.executemany(sql, params_list)
+
+    # 代理其余常用接口
+    def fetchone(self):  return self._cur.fetchone()
+    def fetchall(self):  return self._cur.fetchall()
+    def fetchmany(self, size=1): return self._cur.fetchmany(size)
+    def close(self):     return self._cur.close()
+
+    @property
+    def lastrowid(self):
+        return self._cur.lastrowid
+
+    @property
+    def rowcount(self):
+        return self._cur.rowcount
+
+    @property
+    def description(self):
+        return self._cur.description
+
+    def __iter__(self):
+        return iter(self._cur)
+
+    def __getattr__(self, name):
+        # 兜底：任何未显式声明的方法/属性都透传到底层 cursor
+        return getattr(self._cur, name)
+
+
 class _MySQLConnectionWrapper:
     """包装 pymysql 连接，自动适配 SQLite 风格的 SQL。"""
 
@@ -113,8 +157,8 @@ class _MySQLConnectionWrapper:
         self._conn = conn
 
     def execute(self, sql: str, params: Any = None) -> Any:
-        sql = _adapt_sql(sql, for_mysql=True)
-        cur = self._conn.cursor()
+        # 复用 cursor wrapper，保证返回对象继续走 _adapt_sql
+        cur = self.cursor()
         if params is None:
             cur.execute(sql)
         elif isinstance(params, (list, tuple)):
@@ -124,8 +168,7 @@ class _MySQLConnectionWrapper:
         return cur
 
     def executemany(self, sql: str, params_list: Any) -> Any:
-        sql = _adapt_sql(sql, for_mysql=True)
-        cur = self._conn.cursor()
+        cur = self.cursor()
         cur.executemany(sql, params_list)
         return cur
 
@@ -154,7 +197,7 @@ class _MySQLConnectionWrapper:
         self._conn.close()
 
     def cursor(self):
-        return self._conn.cursor()
+        return _MySQLCursorWrapper(self._conn.cursor())
 
     def __enter__(self):
         return self
