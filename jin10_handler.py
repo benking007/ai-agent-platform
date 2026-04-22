@@ -464,13 +464,54 @@ def jin10_handlers() -> Dict[str, Any]:
 # CLI 自检（手动跑：python3 jin10_handler.py）
 # ---------------------------------------------------------------------------
 
+def _load_env_file(path: str) -> None:
+    """手动解析 .env 文件（与 deploy.sh cmd_start 中的逻辑对齐，不经 shell）。
+
+    仅在 CLI 自检场景下使用；正常 uvicorn 启动时 .env 已通过 deploy.sh 导出。
+    不覆盖已有环境变量。
+    """
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, encoding="utf-8") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" not in line:
+                    continue
+                key, _, val = line.partition("=")
+                key = key.strip()
+                val = val.strip()
+                if not key or not key[0].isalpha() and key[0] != "_":
+                    continue
+                # 去外层成对引号
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                    val = val[1:-1]
+                os.environ.setdefault(key, val)
+    except OSError:
+        pass
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+    # CLI 自检：尝试从项目根的 .env 读取 JIN10_MCP_TOKEN（如未设置）
+    _project_root = os.path.dirname(os.path.abspath(__file__))
+    _load_env_file(os.path.join(_project_root, ".env"))
+
     client = get_jin10_client()
     print("endpoint =", client.endpoint)
     print("has_token =", bool(client.token))
+    if not client.token:
+        print(
+            "[self-test] 未读取到 JIN10_MCP_TOKEN。请确认 .env 中有该 KEY，"
+            "或在 shell 里先 `export JIN10_MCP_TOKEN=sk-...` 再运行本脚本。",
+        )
+        raise SystemExit(1)
     print("-- initialize --")
     client._ensure_initialized()
+    print("session_id =", client._session_id or "(未下发)")
     print("-- tools/list --")
     tools = client.list_tools()
     print("tool count:", len(tools))
