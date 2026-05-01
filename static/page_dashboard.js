@@ -218,8 +218,13 @@
         reportBtn.textContent = '获取中…';
         try {
           var info = await api('sentiment/report/latest');
-          if (info && info.download_url) {
-            window.open(info.download_url, '_blank', 'noopener');
+          // SECURITY: 协议白名单 — `download_url` 来自后端 JSON，若被
+          // 污染成 `javascript:alert(1)` 会在 window.open 中执行。
+          var url = info && info.download_url;
+          if (url && /^(https?:|\/)/i.test(url)) {
+            window.open(url, '_blank', 'noopener');
+          } else if (url) {
+            alert('报告链接被拒：协议非法');
           } else {
             alert('暂无报告文件');
           }

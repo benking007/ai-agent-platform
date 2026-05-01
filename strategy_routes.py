@@ -4,7 +4,9 @@
 """
 
 from fastapi import APIRouter, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse  # noqa: F401  保留供未来手写非错误响应
+
+from _error_utils import safe_error
 
 router = APIRouter(prefix="/api/v1/strategies", tags=["strategies"])
 
@@ -16,7 +18,7 @@ def api_list_strategies():
         from strategies import list_strategies
         return {"strategies": list_strategies()}
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        return safe_error("strategy_failed", e)
 
 
 @router.get("/org_consensus")
@@ -29,7 +31,7 @@ def api_org_consensus(
         from strategies import run_org_consensus
         return run_org_consensus(date, top_n=top)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        return safe_error("strategy_failed", e)
 
 
 @router.get("/popular_org")
@@ -43,7 +45,7 @@ def api_popular_org(
         from strategies import run_popular_org
         return run_popular_org(date, top_popular=top_popular, top_org=top_org)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        return safe_error("strategy_failed", e)
 
 
 @router.get("/topic_leaders")
@@ -57,7 +59,7 @@ def api_topic_leaders(
         from strategies import run_topic_leaders
         return run_topic_leaders(date, max_topics=max_topics, stocks_per_topic=stocks_per_topic)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        return safe_error("strategy_failed", e)
 
 
 @router.get("/emo_strength")
@@ -69,7 +71,7 @@ def api_emo_strength(
         from strategies import run_emo_strength
         return run_emo_strength(date)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        return safe_error("strategy_failed", e)
 
 
 @router.get("/industry_leader_consensus")
@@ -89,7 +91,7 @@ def api_industry_leader_consensus(
             top_org=top_org, top_kline=top_kline, limit=limit,
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        return safe_error("strategy_failed", e)
 
 
 @router.get("/flash_driven")
@@ -110,4 +112,4 @@ def api_flash_driven(
             max_stocks_per_topic=max_stocks_per_topic,
         )
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        return safe_error("strategy_failed", e)

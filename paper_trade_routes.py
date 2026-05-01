@@ -5,6 +5,8 @@
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
+from _error_utils import safe_error
+
 from paper_trade import (
     close_due_positions,
     execute_weekly_run_and_buy,
@@ -153,7 +155,7 @@ def api_paper_trade_execute_run(trade_date: str, dry_run: bool = False):
     try:
         return execute_weekly_run_and_buy(trade_date=trade_date, dry_run=dry_run)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": "run_execute_failed", "detail": str(e)})
+        return safe_error("run_execute_failed", e)
 
 
 @router.post("/runs/close-due", dependencies=_AUTH)
@@ -161,7 +163,7 @@ def api_paper_trade_close_due(trade_date: str):
     try:
         return close_due_positions(trade_date=trade_date)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": "close_due_failed", "detail": str(e)})
+        return safe_error("close_due_failed", e)
 
 
 @router.get("/calendar")

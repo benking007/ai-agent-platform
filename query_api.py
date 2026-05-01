@@ -33,8 +33,8 @@ from db import (
 
 # 尝试导入 FastAPI，未安装时仅提供 CLI
 try:
-    from fastapi import FastAPI, Query
-    from fastapi.responses import FileResponse, JSONResponse
+    from fastapi import FastAPI, Query, Request
+    from fastapi.responses import FileResponse, JSONResponse, HTMLResponse
     from fastapi.staticfiles import StaticFiles
     HAS_FASTAPI = True
 except ImportError:
@@ -131,24 +131,131 @@ if HAS_FASTAPI:
 
     # ---- 全局异常处理器：未被路由 try-except 捕获的异常统一返回 500 JSON ----
     import logging as _logging
+    import secrets as _secrets
     import traceback as _traceback
+    import uuid as _uuid
+    from pathlib import Path as _Path
     _api_logger = _logging.getLogger("fin-data.api")
+
+    # ─── Token 鉴权（来自 localhost 的请求免 token） ──────────
+    # 设计目标：
+    #   1. 整个 API 在外网必须 token 才能访问
+    #   2. 本机 skill / agent 通过 http://localhost:8000 / 127.0.0.1 调用免 token
+    #      —— 这是基于"本机进程已经有读 token 文件的权限，再走 HTTP 拿一次没意义"
+    #   3. 浏览器外网入口：?token=xxx 一次性进入 → HttpOnly cookie 落地
+    #
+    # 注意：本机 / 局域网 / 反代后真实客户端的判定靠 request.client.host。
+    # 当前部署没有反代；将来如果加 nginx 反代，需要让 nginx 在 conf 里通过
+    # ProxyHeaders 中间件传 X-Real-IP，或显式禁用 localhost 旁路。
+    _TOKEN_FILE = _Path(os.getenv(
+        "FIN_DATA_TOKEN_FILE",
+        os.path.expanduser("~/.fin-data/token"),
+    ))
+    _COOKIE_NAME = "fin_data_token"
+    _HEADER_NAME = "X-Fin-Data-Token"
+    _TRUSTED_IPS = {"127.0.0.1", "::1", "localhost"}
+
+    def _load_or_create_token() -> str:
+        if _TOKEN_FILE.exists():
+            try:
+                t = _TOKEN_FILE.read_text().strip()
+                if t:
+                    return t
+            except OSError:
+                pass
+        _TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        token = _secrets.token_urlsafe(32)
+        _TOKEN_FILE.write_text(token)
+        try:
+            _TOKEN_FILE.chmod(0o600)
+            _TOKEN_FILE.parent.chmod(0o700)
+        except OSError:
+            pass
+        return token
+
+    FIN_DATA_TOKEN = _load_or_create_token()
+
+    def _is_localhost(request) -> bool:
+        if not request.client:
+            return False
+        return request.client.host in _TRUSTED_IPS
+
+    def _auth_ok(request) -> bool:
+        """Token 在 header / cookie / ?token= 之一即可。常量时间比较防 timing。"""
+        hdr = request.headers.get(_HEADER_NAME)
+        if hdr and _secrets.compare_digest(hdr, FIN_DATA_TOKEN):
+            return True
+        cookie = request.cookies.get(_COOKIE_NAME)
+        if cookie and _secrets.compare_digest(cookie, FIN_DATA_TOKEN):
+            return True
+        q = request.query_params.get("token")
+        if q and _secrets.compare_digest(q, FIN_DATA_TOKEN):
+            return True
+        return False
+
+    _LOGIN_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>fin-data auth</title>
+<style>body{font-family:system-ui,sans-serif;background:#0e0e10;color:#eee;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
+.box{background:#1a1a1d;border:1px solid #2a2a2e;padding:24px 32px;border-radius:8px;max-width:480px}
+h1{margin-top:0;font-size:18px}p{color:#aaa;line-height:1.5;font-size:14px}code{background:#0e0e10;padding:2px 6px;border-radius:3px;font-size:12px}
+input{background:#0e0e10;color:#eee;border:1px solid #2a2a2e;padding:8px 12px;border-radius:4px;width:100%;font-family:monospace;font-size:13px;box-sizing:border-box;margin:8px 0}
+button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:4px;cursor:pointer}</style></head>
+<body><div class="box"><h1>🔐 fin-data 鉴权</h1>
+<p>请输入访问令牌。令牌位于服务器上 <code>~/.fin-data/token</code>（mode 0600）。</p>
+<p>本机 skill / agent 走 <code>http://localhost:8000</code> 时无需 token。</p>
+<form method="get" action="/"><input name="token" placeholder="paste token" autofocus required><button type="submit">登录</button></form>
+</div></body></html>"""
+
+    @app.middleware("http")
+    async def _auth_middleware(request, call_next):
+        path = request.url.path
+        # 静态资源开放（CSS/JS 不藏 token）
+        if path.startswith("/static/") or path == "/favicon.ico":
+            return await call_next(request)
+        # localhost 旁路：本机 skill / agent / 调试都直接放行
+        if _is_localhost(request):
+            return await call_next(request)
+        # API：缺 token → 401
+        if path.startswith("/api/") or path.startswith("/flash") or path == "/health":
+            if not _auth_ok(request):
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+            return await call_next(request)
+        # 其它（含 /）：未授权显示登录；?token= 命中后落 cookie + 重定向
+        if _auth_ok(request):
+            q_token = request.query_params.get("token")
+            if q_token and _secrets.compare_digest(q_token, FIN_DATA_TOKEN):
+                from fastapi.responses import RedirectResponse as _RR
+                resp = _RR(url=path, status_code=302)
+                resp.set_cookie(
+                    key=_COOKIE_NAME, value=FIN_DATA_TOKEN,
+                    httponly=True, samesite="lax",
+                    max_age=60 * 60 * 24 * 30,
+                )
+                return resp
+            return await call_next(request)
+        from fastapi.responses import HTMLResponse as _HR
+        return _HR(_LOGIN_HTML, status_code=401)
+
 
     @app.exception_handler(Exception)
     async def _global_exception_handler(request, exc):
+        # SECURITY: 给客户端返回 trace_id 而不是 str(exc) —— 后者会泄漏
+        # SQL 片段、内部模块路径、文件名等信息。开发期需要细节时设
+        # FIN_DATA_DEV=1，仅在该模式下回 detail。trace_id 一定记日志，
+        # 操作员可据此 grep 找完整 trace。
+        trace_id = _uuid.uuid4().hex[:12]
         _api_logger.error(
-            "Unhandled exception on %s %s: %s\n%s",
-            request.method, request.url.path, exc,
+            "[trace=%s] Unhandled exception on %s %s: %s\n%s",
+            trace_id, request.method, request.url.path, exc,
             _traceback.format_exc(),
         )
-        return JSONResponse(
-            status_code=500,
-            content={
-                "error": "internal_server_error",
-                "detail": str(exc),
-                "path": str(request.url.path),
-            },
-        )
+        body = {
+            "error": "internal_server_error",
+            "trace_id": trace_id,
+        }
+        if os.getenv("FIN_DATA_DEV") == "1":
+            body["detail"] = str(exc)
+            body["path"] = str(request.url.path)
+        return JSONResponse(status_code=500, content=body)
 
     # 实时行情 API：指数与个股统一查询（不依赖本地数据库）
     try:
@@ -535,22 +642,33 @@ if HAS_FASTAPI:
         }
 
         @app.get("/")
-        def serve_index():
+        def serve_index(request: Request):
+            """注入 window.FIN_DATA_TOKEN + 一段 fetch shim，让前端 XHR 自动
+            带 X-Fin-Data-Token header。来自 localhost 时 token 字段也注入
+            （即使本机跑也方便调试），但实际请求走 localhost 仍免 token。"""
             new_index = os.path.join(_static_dir, "new_index.html")
-            if os.path.isfile(new_index):
-                return FileResponse(new_index, headers=_NO_CACHE_HEADERS)
-            static_index = os.path.join(_static_dir, "index.html")
-            legacy_index = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
-            index_path = static_index if os.path.isfile(static_index) else legacy_index
-            return FileResponse(index_path, headers=_NO_CACHE_HEADERS)
-
-        @app.get("/legacy")
-        def serve_legacy():
-            """旧版前端（保留访问入口）"""
-            return FileResponse(
-                os.path.join(_static_dir, "index.html"),
-                headers=_NO_CACHE_HEADERS,
+            if not os.path.isfile(new_index):
+                return JSONResponse({"error": "new_index.html missing"}, 404)
+            try:
+                html = open(new_index, "r", encoding="utf-8").read()
+            except OSError as e:
+                return JSONResponse({"error": str(e)}, 500)
+            inject = (
+                f"<script>window.FIN_DATA_TOKEN={json.dumps(FIN_DATA_TOKEN)};"
+                "(function(){const f=window.fetch;window.fetch=function(input,init){"
+                "init=init||{};const url=typeof input==='string'?input:(input&&input.url)||'';"
+                "if(url.indexOf('/api/')===0||url.indexOf('/flash')===0||"
+                "url.indexOf(location.origin+'/api/')===0||url.indexOf(location.origin+'/flash')===0){"
+                "const h=new Headers(init.headers||{});if(!h.has('X-Fin-Data-Token'))h.set('X-Fin-Data-Token',window.FIN_DATA_TOKEN);"
+                "init.headers=h;init.credentials=init.credentials||'same-origin';}"
+                "return f.call(this,input,init);};})();"
+                "</script>"
             )
+            if "</head>" in html:
+                html = html.replace("</head>", inject + "</head>", 1)
+            else:
+                html = inject + html
+            return HTMLResponse(html, headers=_NO_CACHE_HEADERS)
 
     @app.get("/flash")
     def api_list_by_date(

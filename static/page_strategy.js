@@ -59,7 +59,20 @@
         { key: 'stock_code', label: '代码' },
         { key: 'stock_name', label: '名称' },
         { key: 'score', label: '综合分', align: 'right' },
-        { key: 'best_tier', label: '最高tier', render: function (v) { return '<span class="tier-' + v + '">' + v + '</span>'; } },
+        // SECURITY: render 必须返回 DOM 节点，不返回 HTML 字符串。
+        // 旧代码返回 `'<span class="tier-' + v + '">' + v + '</span>'`，
+        // 在 runStrategy 里被识别为 HTML 后 `span.innerHTML = html` 注入 ——
+        // 任何写入 best_tier 字段的路径污染都能 XSS。tier 值实际是
+        // 'S/A/B/C' 这种短枚举，限制白名单更稳。
+        { key: 'best_tier', label: '最高tier', render: function (v) {
+          var safe = (typeof v === 'string') ? v : String(v == null ? '' : v);
+          // 只允许字母数字，超出白名单退化为纯文本
+          var cls = /^[A-Za-z0-9_-]{1,16}$/.test(safe) ? ('tier-' + safe) : '';
+          var span = document.createElement('span');
+          if (cls) span.className = cls;
+          span.textContent = safe;
+          return span;
+        } },
         { key: 'listing', label: '市场' },
       ],
     },
@@ -111,21 +124,11 @@
       var items = data[cfg.itemsKey] || data.items || data || [];
       if (countEl) countEl.textContent = items.length + ' 条';
 
-      var columns = cfg.columns.map(function (col) {
-        if (!col.render) return col;
-        var origRender = col.render;
-        return Object.assign({}, col, {
-          render: function (v, row, idx) {
-            var html = origRender(v, row, idx);
-            if (typeof html === 'string' && html.indexOf('<') !== -1) {
-              var span = document.createElement('span');
-              span.innerHTML = html;
-              return span;
-            }
-            return html;
-          },
-        });
-      });
+      // SECURITY: 旧实现允许 render 返回字符串，并在含 `<` 时
+      // `span.innerHTML = html` —— 等于把 column.render 的输出当 HTML 注入。
+      // 现在 column.render 必须返回 Node 或纯文本字符串；renderTable 内部按
+      // textContent 处理字符串。
+      var columns = cfg.columns;
 
       renderTable(resultsEl, columns, items, { emptyText: '该策略暂无结果' });
     } catch (err) {

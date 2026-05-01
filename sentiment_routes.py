@@ -11,6 +11,8 @@ import os
 from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse, JSONResponse
 
+from _error_utils import safe_error
+
 from db import get_sentiment_cache_latest, upsert_sentiment_cache
 
 router = APIRouter(prefix="/api/v1/sentiment", tags=["sentiment"])
@@ -154,13 +156,20 @@ def sentiment_report_latest():
 
 @router.get("/report/download/{filename}")
 def sentiment_report_download(filename: str):
-    """📥 下载 HTML 报告文件"""
-    # 报告目录：sentiment/output/
-    output_dir = os.path.join(os.path.dirname(__file__), "sentiment", "output")
-    filepath = os.path.join(output_dir, filename)
-    if not os.path.exists(filepath):
+    """📥 下载 HTML 报告文件
+
+    SECURITY: filename 来自 URL，必须用 is_relative_to 校验目标在 output_dir
+    内，否则 `..%2F..%2Fetc%2Fpasswd` 类输入可读任意文件。"""
+    from pathlib import Path
+    output_dir = Path(os.path.dirname(__file__)).resolve() / "sentiment" / "output"
+    target = (output_dir / filename).resolve()
+    if not target.is_relative_to(output_dir):
+        return JSONResponse(status_code=400, content={"error": "invalid filename"})
+    if target.suffix.lower() != ".html":
+        return JSONResponse(status_code=400, content={"error": "only .html allowed"})
+    if not target.exists() or not target.is_file():
         return JSONResponse(status_code=404, content={"error": f"报告文件不存在: {filename}"})
-    return FileResponse(filepath, media_type="text/html", filename=filename)
+    return FileResponse(str(target), media_type="text/html", filename=target.name)
 
 
 @router.post("/refresh")
@@ -184,4 +193,4 @@ def sentiment_refresh(
             "action": data.get("advice", {}).get("action"),
         }
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        return safe_error("sentiment_refresh_failed", e)
