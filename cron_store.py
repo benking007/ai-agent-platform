@@ -10,6 +10,7 @@
 
 import os
 import subprocess
+import sys
 import threading
 from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
@@ -19,32 +20,40 @@ from db import get_connection, get_db_path
 BEIJING_TZ = timezone(timedelta(hours=8))
 
 # 各分类对应的抓取命令（工作目录为项目根）
+_PYTHON = sys.executable  # 使用当前 venv 内的 Python，确保依赖可用
+
 SOURCE_COMMANDS = {
     # 同花快讯：本地环境普遍存在证书链不完整问题，定时任务默认跳过 SSL 校验
-    "ths_flash": ["python3", "crawl_ths_flash.py", "--no-verify-ssl"],
-    "yp_topic": ["python3", "crawl_yp_topic.py"],
-    "xuangubao_pool": ["python3", "crawl_xuangubao_pool.py"],
-    "eastmoney_org_trade": ["python3", "crawl_eastmoney_org_trade.py"],
-    "emo_mover_interpret": ["python3", "crawl_emo_mover_interpret.py"],
-    "sentiment_popular": ["python3", "crawl_sentiment_popular.py"],
-    "paper_trade_weekly_buy": ["python3", "-c", "from paper_trade_scheduler import weekly_buy_job; print(weekly_buy_job())"],
-    "paper_trade_daily_sell": ["python3", "-c", "from paper_trade_scheduler import daily_sell_job; print(daily_sell_job())"],
-    "paper_trade_weekly_snapshot": ["python3", "-c", "from paper_trade_scheduler import weekly_snapshot_job; print(weekly_snapshot_job())"],
-    "sentiment_analysis": ["python3", "crawl_sentiment.py"],
-    "kline_stats": ["python3", "crawl_kline_stats.py"],
+    "ths_flash": [_PYTHON, "crawl_ths_flash.py", "--no-verify-ssl"],
+    "yp_topic": [_PYTHON, "crawl_yp_topic.py"],
+    "xuangubao_pool": [_PYTHON, "crawl_xuangubao_pool.py"],
+    "eastmoney_org_trade": [_PYTHON, "crawl_eastmoney_org_trade.py"],
+    "emo_mover_interpret": [_PYTHON, "crawl_emo_mover_interpret.py"],
+    "sentiment_popular": [_PYTHON, "crawl_sentiment_popular.py"],
+    "paper_trade_weekly_buy": [_PYTHON, "-c", "from paper_trade_scheduler import weekly_buy_job; print(weekly_buy_job())"],
+    "paper_trade_daily_sell": [_PYTHON, "-c", "from paper_trade_scheduler import daily_sell_job; print(daily_sell_job())"],
+    "paper_trade_weekly_snapshot": [_PYTHON, "-c", "from paper_trade_scheduler import weekly_snapshot_job; print(weekly_snapshot_job())"],
+    "sentiment_analysis": [_PYTHON, "crawl_sentiment.py"],
+    "kline_stats": [_PYTHON, "crawl_kline_stats.py"],
     # 行业龙头池：每日盘后流水线 / 每周维护建议（dry-run）
     "industry_leaders_daily": [
-        "python3", "-c",
+        _PYTHON, "-c",
         "import json,datetime;"
         "from industry_leaders import importer;"
         "d=datetime.date.today().isoformat();"
         "print(json.dumps(importer.import_all(d), ensure_ascii=False))",
     ],
+    # ⚠️ DEPRECATED 2026-05-01：低位资金热度 v4 + 龙头多源共振方向判断对但 in_low_position
+    # 门槛卡死，连续 17 个交易日核心池 0 命中。已被 red_k_pick v1 取代。任务保留是为了
+    # 不打断历史日志连续性；jobs.json 中 enabled=0 即可停跑。
     "stock_tracker_leader_pick": [
-        "python3", "agents/stock-tracker/scripts/leader_paper_trade.py",
+        _PYTHON, "../../agents/stock-tracker/scripts/leader_paper_trade.py",
     ],
+    # red-k 趋势启动选股 v1（取代 low-position-pick + leader-pick）
+    # 跑在每日 15:20，输出 JSON 到 stock-tracker/data/red_k_pick_{date}.json
+    "red_k_pick": [_PYTHON, "red_k_pick.py"],
     "industry_leaders_weekly": [
-        "python3", "-c",
+        _PYTHON, "-c",
         "import json;"
         "from industry_leaders import store;"
         "from industry_leaders.importer import (RETIRE_SOFT_BELOW, DEMOTE_TIER1_BELOW, DEMOTE_TIER2_BELOW);"
@@ -291,7 +300,7 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
             cwd=cwd,
             capture_output=True,
             text=True,
-            timeout=600,
+            timeout=1800,
         )
         out = (result.stdout or "") + (result.stderr or "")
         if result.returncode == 0:
