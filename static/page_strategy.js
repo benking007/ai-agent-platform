@@ -78,13 +78,8 @@
     },
   };
 
-  function todayStr() {
-    var d = new Date();
-    var y = d.getFullYear();
-    var m = String(d.getMonth() + 1).padStart(2, '0');
-    var day = String(d.getDate()).padStart(2, '0');
-    return y + '-' + m + '-' + day;
-  }
+  // todayStr lives in new_app.js (window.FD.todayStr) — single source.
+  var todayStr = FD.todayStr;
 
   function init() {
     var dateInput = $('strategy-date');

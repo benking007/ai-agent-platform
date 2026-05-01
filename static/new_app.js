@@ -295,10 +295,21 @@ function renderTable(container, columns, data, options = {}) {
 
 /* ===== 导出全局工具 ===== */
 
+// Today as YYYY-MM-DD in local time. Used by strategy/search/trade/conditions
+// pages — was 4 separate definitions; now single source.
+function todayStr() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 window.FD = {
   $, el, api, apiAdmin, promptAdminPassword, clearAdminPassword,
   formatNumber, formatPercent, formatPctValue, formatDate, formatTime,
   showLoading, showEmpty, showError, renderTable,
+  todayStr,
 };
 
 /* ===== 导航配置 ===== */

@@ -130,13 +130,9 @@
   let currentSource = SOURCES[0];
   let expandedRows = new Set();
 
-  function todayStr() {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  }
+  // todayStr lives in new_app.js (window.FD.todayStr) — pulled in from
+  // there so the 4 pages don't drift on date formatting.
+  const todayStr = FD.todayStr;
 
   /* ---- 数据源 Tabs ---- */
 

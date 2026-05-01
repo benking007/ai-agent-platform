@@ -19,12 +19,8 @@
 
   /* ---- 管理动作工具条：刷新最新价 / 手动执行 / 手动平仓（受密码保护）---- */
 
-  function todayStr() {
-    var d = new Date();
-    return d.getFullYear() + '-' +
-      String(d.getMonth() + 1).padStart(2, '0') + '-' +
-      String(d.getDate()).padStart(2, '0');
-  }
+  // todayStr lives in new_app.js (window.FD.todayStr) — single source.
+  var todayStr = FD.todayStr;
 
   function renderTradeToolbar() {
     var header = document.querySelector('#page-trade .page-header');
