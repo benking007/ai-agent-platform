@@ -15,6 +15,32 @@ from typing import Any, Optional
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
+# ─── 查询限流上限 ──────────────────────────────────────────
+# 这些常量用来挡掉"跨年请求拉百万行"的 DoS / 误用，不是性能优化。
+# 实际生产单日同花快讯数百到一千多条，list_by_date 5000 是 5 倍冗余；
+# list_by_date_range 默认窗口 180 天足够覆盖任何合理用户场景；超出
+# 抛 ValueError 让 router 转成 400，提示用户切窗。
+MAX_FLASH_PER_DAY = 5000
+MAX_FLASH_RANGE_DAYS = 180
+MAX_FLASH_RANGE_ROWS = 50000
+MAX_SEARCH_LIMIT = 1000
+
+
+def _check_date_window(start_date: str, end_date: str, max_days: int = MAX_FLASH_RANGE_DAYS) -> None:
+    """Raise ValueError if start..end exceeds max_days. Caller must pass
+    YYYY-MM-DD strings; malformed dates fall through unchanged so the SQL
+    layer can produce its own error."""
+    try:
+        s = datetime.strptime(start_date, "%Y-%m-%d")
+        e = datetime.strptime(end_date, "%Y-%m-%d")
+    except ValueError:
+        return  # 留给底层 SQL 决定怎么处理
+    span = (e - s).days
+    if span < 0:
+        raise ValueError("start_date must be <= end_date")
+    if span > max_days:
+        raise ValueError(f"date range too wide: {span} days > {max_days} limit")
+
 def _project_root() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
@@ -489,12 +515,15 @@ def _row_to_item(row: sqlite3.Row) -> dict:
 
 
 def list_by_date(date_str: str, db_path: Optional[str] = None) -> list[dict]:
-    """按日期查询当日全部快讯，按 create_time 升序。"""
+    """按日期查询当日全部快讯，按 create_time 升序。
+
+    SECURITY/DoS: hard-capped at MAX_FLASH_PER_DAY rows. Production日 ~1k 条，
+    5x 冗余足够；防止表损坏 / 测试数据灌入造成单请求拉百万行。"""
     conn = get_connection(db_path)
     try:
         cur = conn.execute(
-            "SELECT * FROM ths_flash WHERE date = ? ORDER BY create_time ASC",
-            (date_str,),
+            "SELECT * FROM ths_flash WHERE date = ? ORDER BY create_time ASC LIMIT ?",
+            (date_str, MAX_FLASH_PER_DAY),
         )
         return [_row_to_item(r) for r in cur.fetchall()]
     finally:
@@ -504,12 +533,17 @@ def list_by_date(date_str: str, db_path: Optional[str] = None) -> list[dict]:
 def list_by_date_range(
     start_date: str, end_date: str, db_path: Optional[str] = None
 ) -> list[dict]:
-    """按日期范围查询快讯，按 create_time 升序。"""
+    """按日期范围查询快讯，按 create_time 升序。
+
+    SECURITY/DoS: 窗口超过 MAX_FLASH_RANGE_DAYS 直接 ValueError；总 LIMIT
+    封顶 MAX_FLASH_RANGE_ROWS 防止单点表数据异常时把整个进程内存拉爆。
+    超限时 caller 需要切片成多个窗口分批查。"""
+    _check_date_window(start_date, end_date)
     conn = get_connection(db_path)
     try:
         cur = conn.execute(
-            "SELECT * FROM ths_flash WHERE date >= ? AND date <= ? ORDER BY create_time ASC",
-            (start_date, end_date),
+            "SELECT * FROM ths_flash WHERE date >= ? AND date <= ? ORDER BY create_time ASC LIMIT ?",
+            (start_date, end_date, MAX_FLASH_RANGE_ROWS),
         )
         return [_row_to_item(r) for r in cur.fetchall()]
     finally:
@@ -528,13 +562,15 @@ def _premarket_end_ts(date_str: str) -> int:
 
 
 def list_premarket(date_str: str, db_path: Optional[str] = None) -> list[dict]:
-    """当日盘前快讯（当日 0 点至 9:30 之间），按 create_time 升序。"""
+    """当日盘前快讯（当日 0 点至 9:30 之间），按 create_time 升序。
+
+    SECURITY/DoS: hard-capped at MAX_FLASH_PER_DAY (盘前一段子集，肯定够)."""
     end_ts = _premarket_end_ts(date_str)
     conn = get_connection(db_path)
     try:
         cur = conn.execute(
-            "SELECT * FROM ths_flash WHERE date = ? AND create_time < ? ORDER BY create_time ASC",
-            (date_str, end_ts),
+            "SELECT * FROM ths_flash WHERE date = ? AND create_time < ? ORDER BY create_time ASC LIMIT ?",
+            (date_str, end_ts, MAX_FLASH_PER_DAY),
         )
         return [_row_to_item(r) for r in cur.fetchall()]
     finally:
@@ -542,7 +578,10 @@ def list_premarket(date_str: str, db_path: Optional[str] = None) -> list[dict]:
 
 
 def search(keyword: str, limit: int = 100, db_path: Optional[str] = None) -> list[dict]:
-    """标题或摘要包含 keyword 的快讯，按 create_time 降序，最多 limit 条。"""
+    """标题或摘要包含 keyword 的快讯，按 create_time 降序，最多 limit 条。
+
+    SECURITY/DoS: limit hard-capped at MAX_SEARCH_LIMIT 即便 caller 传更大。"""
+    safe_limit = max(1, min(int(limit), MAX_SEARCH_LIMIT))
     conn = get_connection(db_path)
     try:
         pattern = f"%{keyword}%"
@@ -550,7 +589,7 @@ def search(keyword: str, limit: int = 100, db_path: Optional[str] = None) -> lis
             """SELECT * FROM ths_flash
                WHERE title LIKE ? OR summary LIKE ?
                ORDER BY create_time DESC LIMIT ?""",
-            (pattern, pattern, limit),
+            (pattern, pattern, safe_limit),
         )
         return [_row_to_item(r) for r in cur.fetchall()]
     finally:

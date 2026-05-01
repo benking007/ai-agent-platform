@@ -129,6 +129,33 @@ def main() -> int:
 if HAS_FASTAPI:
     app = FastAPI(title="财经数据查询", description="快讯检索 / 盘前快讯与定时任务管理")
 
+    # ---- CORS：显式而保守 ----
+    # 安全模型：本服务的鉴权完全靠 token（header / cookie / ?token=）+ localhost
+    # 旁路。CORS 是浏览器侧的额外护栏，跟 token 是正交的两件事：
+    #   * 没 CORS 配置时，浏览器对未在 SOP 内的跨站请求会拦——这本身已较安全
+    #   * 但一旦有人后续给 allow_origins=["*"] 又同时 allow_credentials=True，
+    #     等于把 cookie 鉴权全交出去——这是经典的 foot-gun
+    #
+    # 因此：默认空白名单（任何跨站请求都被浏览器拦），运维通过环境变量
+    # FIN_DATA_CORS_ORIGINS=https://a.example,https://b.example 显式开。
+    # 我们绝不允许 "*" + credentials 同时存在 —— 强制断言。
+    from fastapi.middleware.cors import CORSMiddleware as _CORSMiddleware
+    _cors_raw = os.getenv("FIN_DATA_CORS_ORIGINS", "").strip()
+    _cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()] if _cors_raw else []
+    if _cors_origins:
+        if "*" in _cors_origins:
+            # 不允许通配——即便不允许 credentials，明确的 origin 也比 * 安全
+            raise RuntimeError(
+                "FIN_DATA_CORS_ORIGINS=* is rejected; list explicit origins"
+            )
+        app.add_middleware(
+            _CORSMiddleware,
+            allow_origins=_cors_origins,
+            allow_credentials=True,  # cookie / token cookie 流程要带凭证
+            allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+            allow_headers=["X-Fin-Data-Token", "Content-Type", "Authorization"],
+        )
+
     # ---- 全局异常处理器：未被路由 try-except 捕获的异常统一返回 500 JSON ----
     import logging as _logging
     import secrets as _secrets
@@ -688,7 +715,14 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
             items = list_by_date(date)
             return {"date": date, "count": len(items), "items": items}
         if start and end:
-            items = list_by_date_range(start, end)
+            try:
+                items = list_by_date_range(start, end)
+            except ValueError as e:
+                # db.list_by_date_range 在窗口 > MAX_FLASH_RANGE_DAYS 时抛
+                # ValueError 防 DoS——把它转成 400 让用户知道窗口超限。
+                return JSONResponse(status_code=400, content={
+                    "error": "invalid_request", "message": str(e)[:200],
+                })
             return {"start": start, "end": end, "count": len(items), "items": items}
         return JSONResponse(
             status_code=400,

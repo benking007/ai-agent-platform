@@ -11,8 +11,18 @@ from fastapi.responses import JSONResponse
 
 from sources import get_source_handlers, list_sources
 from tushare_handler import TushareSkillUnavailable
+from _error_utils import safe_error
 
 router = APIRouter(prefix="/api/v1/sources", tags=["sources"])
+
+
+def _source_not_found(source_id: str) -> JSONResponse:
+    """统一 404 响应：只暴露请求的 source_id（客户端原本就知道），不外泄
+    内部 KeyError 字符串。"""
+    return JSONResponse(status_code=404, content={
+        "error": "source_not_found",
+        "source_id": source_id,
+    })
 
 
 @router.get("")
@@ -28,8 +38,10 @@ def api_source_dates(source_id: str):
         h = get_source_handlers(source_id)
         dates = h["list_dates"]()
         return {"source_id": source_id, "dates": dates, "count": len(dates)}
-    except KeyError as e:
-        return JSONResponse(status_code=404, content={"error": str(e)})
+    except KeyError:
+        return _source_not_found(source_id)
+    except Exception as e:
+        return safe_error("query_failed", e)
 
 
 @router.get("/{source_id}/search")
@@ -43,8 +55,10 @@ def api_source_search(
         h = get_source_handlers(source_id)
         items = h["search"](q, limit=limit)
         return {"source_id": source_id, "keyword": q, "count": len(items), "items": items}
-    except KeyError as e:
-        return JSONResponse(status_code=404, content={"error": str(e)})
+    except KeyError:
+        return _source_not_found(source_id)
+    except Exception as e:
+        return safe_error("query_failed", e)
 
 
 @router.get("/{source_id}/premarket")
@@ -57,8 +71,10 @@ def api_source_premarket(
         h = get_source_handlers(source_id)
         items = h["list_premarket"](date)
         return {"source_id": source_id, "date": date, "premarket_count": len(items), "items": items}
-    except KeyError as e:
-        return JSONResponse(status_code=404, content={"error": str(e)})
+    except KeyError:
+        return _source_not_found(source_id)
+    except Exception as e:
+        return safe_error("query_failed", e)
 
 
 @router.get("/{source_id}/list")
@@ -87,8 +103,14 @@ def api_source_list(
         # 选股通全可能返回 { date, pools } 或单池列表，count 需兼容
         count = len(items) if isinstance(items, list) else sum(len(v) for v in (items.get("pools") or {}).values())
         return {"source_id": source_id, "count": count, "items": items}
-    except KeyError as e:
-        return JSONResponse(status_code=404, content={"error": str(e)})
+    except KeyError:
+        return _source_not_found(source_id)
+    except ValueError as e:
+        # list_by_date_range 等抛 ValueError 表示日期窗口违规（见 db.py
+        # 加上的硬上限）。这是用户可纠正的错误，给一条简短提示而不是 500。
+        return JSONResponse(status_code=400, content={"error": "invalid_request", "message": str(e)[:200]})
+    except Exception as e:
+        return safe_error("query_failed", e)
 
 
 @router.get("/{source_id}/latest")
@@ -101,8 +123,10 @@ def api_source_latest(
         h = get_source_handlers(source_id)
         items = h["get_latest"](limit=limit)
         return {"source_id": source_id, "count": len(items), "items": items}
-    except KeyError as e:
-        return JSONResponse(status_code=404, content={"error": str(e)})
+    except KeyError:
+        return _source_not_found(source_id)
+    except Exception as e:
+        return safe_error("query_failed", e)
 
 
 @router.get("/{source_id}/item/{item_id}")
@@ -116,8 +140,10 @@ def api_source_item(source_id: str, item_id: int):
         if item is None:
             return JSONResponse(status_code=404, content={"error": "not_found", "id": item_id})
         return item
-    except KeyError as e:
-        return JSONResponse(status_code=404, content={"error": str(e)})
+    except KeyError:
+        return _source_not_found(source_id)
+    except Exception as e:
+        return safe_error("query_failed", e)
 
 
 @router.get("/tushare_finance/stock-info")
@@ -129,9 +155,9 @@ def api_tushare_stock_info(
         item = h["get_stock_info"](ts_code)
         return {"source_id": "tushare_finance", "ts_code": ts_code, "item": item}
     except TushareSkillUnavailable as e:
-        return JSONResponse(status_code=503, content={"error": "tushare_unavailable", "detail": str(e)})
+        return safe_error("tushare_unavailable", e, status=503)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": "query_failed", "detail": str(e)})
+        return safe_error("query_failed", e)
 
 
 @router.get("/tushare_finance/stock-daily")
@@ -145,9 +171,9 @@ def api_tushare_stock_daily(
         items = h["get_stock_daily"](ts_code, start_date, end_date)
         return {"source_id": "tushare_finance", "ts_code": ts_code, "start_date": start_date, "end_date": end_date, "count": len(items), "items": items}
     except TushareSkillUnavailable as e:
-        return JSONResponse(status_code=503, content={"error": "tushare_unavailable", "detail": str(e)})
+        return safe_error("tushare_unavailable", e, status=503)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": "query_failed", "detail": str(e)})
+        return safe_error("query_failed", e)
 
 
 @router.get("/tushare_finance/index-daily")
@@ -161,9 +187,9 @@ def api_tushare_index_daily(
         items = h["get_index_daily"](ts_code, start_date, end_date)
         return {"source_id": "tushare_finance", "ts_code": ts_code, "start_date": start_date, "end_date": end_date, "count": len(items), "items": items}
     except TushareSkillUnavailable as e:
-        return JSONResponse(status_code=503, content={"error": "tushare_unavailable", "detail": str(e)})
+        return safe_error("tushare_unavailable", e, status=503)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": "query_failed", "detail": str(e)})
+        return safe_error("query_failed", e)
 
 
 @router.get("/tushare_finance/financial-indicator")
@@ -177,9 +203,9 @@ def api_tushare_financial_indicator(
         items = h["get_financial_indicator"](ts_code, start_date, end_date)
         return {"source_id": "tushare_finance", "ts_code": ts_code, "start_date": start_date, "end_date": end_date, "count": len(items), "items": items}
     except TushareSkillUnavailable as e:
-        return JSONResponse(status_code=503, content={"error": "tushare_unavailable", "detail": str(e)})
+        return safe_error("tushare_unavailable", e, status=503)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": "query_failed", "detail": str(e)})
+        return safe_error("query_failed", e)
 
 
 @router.get("/tushare_finance/income")
@@ -193,6 +219,6 @@ def api_tushare_income(
         items = h["get_income_statement"](ts_code, start_date, end_date)
         return {"source_id": "tushare_finance", "ts_code": ts_code, "start_date": start_date, "end_date": end_date, "count": len(items), "items": items}
     except TushareSkillUnavailable as e:
-        return JSONResponse(status_code=503, content={"error": "tushare_unavailable", "detail": str(e)})
+        return safe_error("tushare_unavailable", e, status=503)
     except Exception as e:
-        return JSONResponse(status_code=500, content={"error": "query_failed", "detail": str(e)})
+        return safe_error("query_failed", e)
