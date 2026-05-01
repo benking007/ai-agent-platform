@@ -1,8 +1,18 @@
 # fin-data 安全 + 质量审查与修复记录
 
 **起点 commit**：`b400aaf`（fix(tushare)）
-**完成 commit**：`ff066ee`（phase 2）
+**最新 commit**：`31c92e4`（phase 3）
 **仓库**：https://github.com/benking007/fin-data
+
+**Commit 链路**：
+```
+b400aaf  起点
+b31c877  phase 1 — token auth + drop legacy + sanitize errors
+68bbf51  hotfix — scrub login page
+ff066ee  phase 2 — CORS + DoS caps + dead-router cleanup
+231aa3e  docs — SECURITY_REVIEW.md
+31c92e4  phase 3 — async realtime + dedupe todayStr
+```
 
 ---
 
@@ -134,26 +144,60 @@ token 文件：`~/.fin-data/token`（mode 0600，root only），首次启动自�
 
 ---
 
-## 3. Phase 3 — 暂未做（review 报告剩下的，挑空清理即可）
+## 3. Phase 3 — 性能 / 健壮性（已完成 · `31c92e4`）
 
-| # | 项 | 简述 | 优先级 |
-|---|---|---|---|
-| F.1 | bare except 批量清理 | 散在 `white_pig/agents/cron/system` 等 ~20 处 | 低 |
-| F.2 | `on_event` → `lifespan` | FastAPI ≥ 0.110 deprecated，升级时再处理 | 低 |
-| F.3 | `realtime_quotes.py` `requests.get` | 同步 IO 占 threadpool；高频 1Hz 前端轮询时可能打满 → 改 `httpx.AsyncClient` 或 `asyncio.to_thread` 包装 | 中 |
-| F.4 | 前端 `todayStr` 重复定义 | `page_strategy/page_search/page_trade/page_conditions` 各写一份；抽到 `new_app.js` | 低 |
-| F.5 | `industry_leaders/routes.py` 写端点二次防护 | 当前 phase-1 token 已 gate；如果 agent 走 HTTP 写池，加 `require_admin_password` 多一层。**需要先确认调用方** | 中 |
-| F.6 | `static/page_*.js` `prompt()/alert()` 滥用 | UX 问题，移动端体验差 | 低 |
-| F.7 | `paper_trade_snippet` / `industry_leaders_snippet` 已删，但 `_industry_leaders_handlers` 等内部 limit=10000 硬编码与外部 API 上限脱钩 | 一致性问题 | 低 |
-| F.8 | `decision_routes.py` 集成（本地有但 git 没） | 跟本次 PR 无关；用户什么时候想用就单独 commit | — |
+### 3.1 realtime 端点 async 化 + 独立 threadpool（F.3）
+- **文件**：`query_api.py:131-160` 新增；3 个 realtime 端点改 `async def`
+- **背景**：3 个 realtime 路由（`quotes/conditions/precious-metals`）原本是同步 `def`，FastAPI 把它们扔到默认 threadpool（40 workers）。SQLite 查询、realtime 上游 HTTP 全共用——前端贵金属页 1Hz 轮询 + 多用户在线时，realtime 把 pool 占满，DB 查询排队
+- **改动**：
+  ```python
+  _REALTIME_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="realtime")
+  _REALTIME_TIMEOUT = float(os.getenv("FIN_DATA_REALTIME_TIMEOUT", "10"))
+
+  async def _run_realtime(fn, *args, **kwargs):
+      loop = asyncio.get_event_loop()
+      fut = loop.run_in_executor(_REALTIME_POOL, lambda: fn(*args, **kwargs))
+      return await asyncio.wait_for(fut, timeout=_REALTIME_TIMEOUT)
+  ```
+- **效果**：realtime 调用走专池，被打满也不连累 DB 查询；上游卡死 10s 后强制 504 而非黑洞掉 worker
+- **验证**：20 个 realtime + 5 个 DB 并发 2 秒全部完成
+- **顺手**：5 处仍带 `str(e)` 的 realtime exception 路径全部走 `safe_error`；`ValueError` 类参数错误走 400 + 简短 message（用户可纠正）
+
+### 3.2 industry_leaders 写端点 — 评估后跳过（F.5）
+- **结论**：**不加** `require_admin_password`
+- **判断依据**：
+  - grep 调用方：`low_position_pick_v4.py` skill 只调 GET（leaders / categories），不受影响
+  - `fin-data-industry-leaders` SKILL.md 文档化了 POST/PATCH/DELETE — IM 用户让 claude 帮忙改龙头池是支持的工作流
+  - **localhost 旁路下，本机 claude 调写端点本来就免 token**；加 admin password 要求 claude 进程能读 `FIN_DATA_ADMIN_PASSWORD` env，但 claude 不是 fin-data 的子进程，env 不可见 → 工作流会断
+  - cron 加 password 是因为 cron 写动作会触发外部 crawler（次生风险）；industry_leaders 写就是普通 DB 写，token 已是足够边界
+- 操作员若坚持要加，应同时调整 IM agent 的 env 注入路径
+
+### 3.3 前端 todayStr 抽到 FD 命名空间（F.4）
+- **文件**：`static/new_app.js`（新增 FD.todayStr）+ `page_search.js / page_strategy.js / page_trade.js`（删除本地定义，绑定 alias）
+- **改动**：4 处重复定义 → 1 处 source + 3 处 `var todayStr = FD.todayStr;`
+- **影响**：日期格式不再有跨页面漂移风险（之前 `${y}-${m}-${day}` vs `y + '-' + m + '-' + day` 写法各异）
+- **note**：review 报告说 `page_conditions.js` 也用 todayStr，实际没用——报告偏差一项
 
 ---
 
-## 4. 文件级 diff 索引
+## 4. 暂未做（review 报告剩下的，纯 cleanup，挑空清理）
+
+| # | 项 | 简述 | 优先级 |
+|---|---|---|---|
+| F.1 | bare except 批量清理 | ~20 处散在 `white_pig/agents/cron/system` 等 | 低 |
+| F.2 | `on_event` → `lifespan` | FastAPI ≥ 0.110 deprecated；升级时再做 | 低 |
+| F.6 | `static/page_*.js` `prompt()/alert()` 滥用 | UX 问题，移动端体验差 | 低 |
+| F.7 | `_industry_leaders_handlers` 内部 limit=10000 与外部 API 上限脱钩 | 一致性问题 | 低 |
+| F.8 | `decision_routes.py` 集成（本地有但 git 没） | 跟本次 PR 无关；用户后续单独 commit | — |
+| audit | dashboard 有 `audit.log_action` 真接入；fin-data 还没引入审计日志 | 中 |
+
+---
+
+## 5. 文件级 diff 索引
 
 | 文件 | Phase | 关键改动 |
 |------|-------|---------|
-| `query_api.py` | 1, 2 | 鉴权 + 注入 fetch shim + 异常 trace_id + CORS + `/flash` 转 400 |
+| `query_api.py` | 1, 2, 3 | 鉴权 + fetch shim + trace_id + CORS + `/flash` 400 + realtime 独立池 |
 | `_error_utils.py` | 1 | 新增；`safe_error` helper |
 | `cron_routes.py` | 1（保留 helper）, 2（删 router） | 156 → 50 行 |
 | `api_routes.py` | 1（新增 import）, 2（重写 16 处异常） | 整体收紧 |
@@ -162,7 +206,10 @@ token 文件：`~/.fin-data/token`（mode 0600，root only），首次启动自�
 | `paper_trade_routes.py` | 1 | 2 处 POST 写收紧 |
 | `decision_routes.py` | 1 | 2 处异常收紧 |
 | `sentiment_routes.py` | 1 | 路径穿越 + refresh 异常收紧 |
-| `static/page_strategy.js` | 1 | best_tier render P0 XSS 修复 |
+| `static/new_app.js` | 3 | 新增 `FD.todayStr` |
+| `static/page_strategy.js` | 1, 3 | best_tier P0 XSS + todayStr alias |
+| `static/page_search.js` | 3 | todayStr alias |
+| `static/page_trade.js` | 3 | todayStr alias |
 | `static/page_dashboard.js` | 1 | download_url 协议白名单 |
 | `static/index.html` ✗ | 1 | **删除**（legacy） |
 | `static/app.js` ✗ | 1 | **删除**（legacy 1712 行） |
@@ -172,7 +219,7 @@ token 文件：`~/.fin-data/token`（mode 0600，root only），首次启动自�
 
 ---
 
-## 5. 验证脚本（拷贝即跑）
+## 6. 验证脚本（拷贝即跑）
 
 ```bash
 TOKEN=$(sudo cat /root/.fin-data/token)
@@ -199,11 +246,22 @@ curl -s -H "$H" "http://${EXT_IP}:8000/api/v1/sources/__nonexistent__/dates" | h
 # CORS wildcard rejection
 FIN_DATA_CORS_ORIGINS='*' /root/.config/opencode/plugins/fin-data/.venv/bin/python3 \
   -c "import query_api"                                                                              # 期望 RuntimeError
+
+# Phase 3: realtime 独立 pool（20 realtime + 5 db 并发应在数秒内完成）
+time bash -c '
+  for i in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:8000/api/v1/realtime/quotes?symbols=sh000001" & done
+  for i in $(seq 1 5);  do curl -s -o /dev/null "http://127.0.0.1:8000/flash/latest?limit=10" & done
+  wait
+'
+
+# Phase 3: 上游卡死时强制 504（上游正常时返 200，确实卡死时 ~10s 504）
+curl -s -o /dev/null -w "%{http_code} time=%{time_total}s\n" \
+  "http://127.0.0.1:8000/api/v1/realtime/precious-metals"
 ```
 
 ---
 
-## 6. 失败模式 / 操作注意
+## 7. 失败模式 / 操作注意
 
 - **token 文件丢失**：服务自动生成新 token，所有外网客户端要更新；本机 skill 不受影响
 - **运维误删 `/root/.fin-data/`**：同上
