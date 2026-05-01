@@ -193,16 +193,20 @@ if HAS_FASTAPI:
             return True
         return False
 
-    _LOGIN_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>fin-data auth</title>
+    # SECURITY: keep this page intentionally minimal. Don't reveal port,
+    # service architecture, localhost-bypass behavior, or token file path —
+    # an unauthenticated visitor learning these would gain useful intel for
+    # SSRF / lateral-move attacks. The operator already knows where to find
+    # the token (out-of-band).
+    _LOGIN_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Authentication required</title>
 <style>body{font-family:system-ui,sans-serif;background:#0e0e10;color:#eee;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
-.box{background:#1a1a1d;border:1px solid #2a2a2e;padding:24px 32px;border-radius:8px;max-width:480px}
-h1{margin-top:0;font-size:18px}p{color:#aaa;line-height:1.5;font-size:14px}code{background:#0e0e10;padding:2px 6px;border-radius:3px;font-size:12px}
+.box{background:#1a1a1d;border:1px solid #2a2a2e;padding:24px 32px;border-radius:8px;max-width:420px}
+h1{margin-top:0;font-size:18px}p{color:#aaa;line-height:1.5;font-size:14px}
 input{background:#0e0e10;color:#eee;border:1px solid #2a2a2e;padding:8px 12px;border-radius:4px;width:100%;font-family:monospace;font-size:13px;box-sizing:border-box;margin:8px 0}
 button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:4px;cursor:pointer}</style></head>
-<body><div class="box"><h1>🔐 fin-data 鉴权</h1>
-<p>请输入访问令牌。令牌位于服务器上 <code>~/.fin-data/token</code>（mode 0600）。</p>
-<p>本机 skill / agent 走 <code>http://localhost:8000</code> 时无需 token。</p>
-<form method="get" action="/"><input name="token" placeholder="paste token" autofocus required><button type="submit">登录</button></form>
+<body><div class="box"><h1>🔐 Authentication required</h1>
+<p>Enter access token to continue.</p>
+<form method="get" action="/"><input name="token" placeholder="token" autofocus required><button type="submit">Sign in</button></form>
 </div></body></html>"""
 
     @app.middleware("http")
@@ -525,6 +529,10 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     from industry_leaders.routes import router as industry_leaders_router
     app.include_router(industry_leaders_router)
 
+    # 投资决策模型 API（/api/v1/decision）
+    from decision_routes import router as decision_router
+    app.include_router(decision_router)
+
     # ---- 启动状态跟踪 ----
     _startup_status: dict = {"ok": False, "errors": [], "started_at": None}
 
@@ -602,7 +610,7 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
         健康检查端点，返回服务状态。
         - 200: 正常
         - 503: 启动时有组件失败
-        用于：systemd WatchdogSec / 负载均衡探活 / deploy.sh status
+        用于：负载均衡探活 / deploy.sh status / systemd ExecStartPost 自检
         """
         from db import get_connection
         checks = {"api": True, "database": False, "startup": _startup_status.get("ok", False)}
