@@ -1,0 +1,18 @@
+{
+  "_comment": "fin-data 表清理配置。type 决定 cutoff 计算方式：date_str=YYYY-MM-DD, iso_str=YYYY-MM-DDTHH:MM:SS, unix_seconds=int, date_int=YYYYMMDD。retention_days 之外的行会被 DELETE，跑完执行 OPTIMIZE TABLE 回收磁盘。注释字段以 _ 开头被忽略。",
+
+  "tables": {
+    "emo_mover_interpret": {"column": "date",        "type": "date_str",     "retention_days": 30,  "_note": "10k 行/天 大户，30 天稳态 ≈ 300k 行 / 770 MB"},
+    "yp_topic_stocks":     {"column": "date",        "type": "date_str",     "retention_days": 30,  "_note": "4.3k 行/天，30 天稳态 ≈ 130k 行 / 145 MB"},
+    "yp_topic_daily":      {"column": "date",        "type": "date_str",     "retention_days": 60},
+    "xuangubao_pool":      {"column": "date",        "type": "date_str",     "retention_days": 60},
+    "sentiment_popular":   {"column": "date",        "type": "date_str",     "retention_days": 60},
+    "sentiment_cache":     {"column": "date",        "type": "date_str",     "retention_days": 14,  "_note": "情绪缓存只用近期"},
+    "ths_flash":           {"column": "create_time", "type": "unix_seconds", "retention_days": 30,  "_note": "快讯 30 天"},
+    "eastmoney_org_trade": {"column": "date",        "type": "date_str",     "retention_days": 90},
+    "kline_stats":         {"column": "date",        "type": "date_str",     "retention_days": 120, "_note": "红K 统计回测用"},
+    "cron_logs":           {"column": "started_at",  "type": "iso_str",      "retention_days": 7,   "_note": "调度日志只留一周"}
+  },
+
+  "_skip_tables_explanation": "以下不清理：tushare_a_daily / tushare_a_stock_basic / tushare_trade_cal / tushare_sync_progress（基础数据，回测根基），daily_kline（基础日线），industry_* / cz_strategy_* / paper_*（策略归档与持仓快照）。如需清理这些请显式加到 tables 节。"
+}

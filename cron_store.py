@@ -52,6 +52,9 @@ SOURCE_COMMANDS = {
     # red-k 趋势启动选股 v1（取代 low-position-pick + leader-pick）
     # 跑在每日 15:20，输出 JSON 到 stock-tracker/data/red_k_pick_{date}.json
     "red_k_pick": [_PYTHON, "red_k_pick.py"],
+    # 每日凌晨 3:00 跑表清理：按 cleanup_config.json 的 retention_days 删除旧行，
+    # 跑完执行 OPTIMIZE TABLE 把磁盘还给 OS。--apply 启用真实清理。
+    "cleanup_tables": [_PYTHON, "cleanup_tables.py", "--apply"],
     "industry_leaders_weekly": [
         _PYTHON, "-c",
         "import json;"
