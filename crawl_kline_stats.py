@@ -64,28 +64,65 @@ def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) ->
     if name_map is None:
         name_map = {}
 
-    # 自动找最近有数据的交易日
+    # 用本地 tushare_trade_cal 表精准定位"最近一个开市日"。比之前的"按
+    # 日历日盲扫 N 天"鲁棒得多 —— 长假/双休/调休都能正确识别。
     if trade_date is None:
-        current = datetime.now()
-        for i in range(5):
-            d = (current - timedelta(days=i)).strftime("%Y%m%d")
-            # 先检查 DB 是否已有
-            existing = count_daily_kline_by_date(d)
-            if existing > 0:
-                logger.info(f"{d} 已有 {existing} 条日线，跳过获取")
-                return d
-            try:
-                df = pro.daily(trade_date=d)
-                if df is not None and len(df) > 0:
-                    trade_date = d
-                    break
-                time.sleep(0.3)
-            except Exception as e:
-                logger.warning(f"获取 {d}: {e}")
-                time.sleep(1)
+        from db import init_db, get_connection
+        init_db()
+        conn = get_connection()
+        try:
+            # 1. 找 ≤ today 的最近开市日（双交易所有重复，DISTINCT）
+            row = conn.execute(
+                "SELECT MAX(cal_date) AS d FROM tushare_trade_cal "
+                "WHERE is_open = 1 AND cal_date <= CURDATE()"
+            ).fetchone()
+            latest_open = row["d"] if row and row["d"] else None
+            if latest_open:
+                target = latest_open.strftime("%Y%m%d") if hasattr(latest_open, "strftime") else str(latest_open).replace("-", "")
+                # 2. DB 已有就直接返回
+                if count_daily_kline_by_date(target) > 0:
+                    logger.info(f"{target} (最近开市日) 已在 DB，跳过获取")
+                    return target
+                trade_date = target  # 待 Tushare 抓取
+
+            # 3. 抓 Tushare（如果 trade_date 已定）
+            if trade_date:
+                try:
+                    df = pro.daily(trade_date=trade_date)
+                    if df is None or len(df) == 0:
+                        logger.warning(f"{trade_date} Tushare 返回空（盘中或上游延迟）")
+                        trade_date = None
+                except Exception as e:
+                    logger.warning(f"Tushare 获取 {trade_date} 失败: {e}")
+                    trade_date = None
+
+            # 4. 抓失败 → 退到上一个开市日（trade_cal.pretrade_date）
+            if trade_date is None and latest_open:
+                row = conn.execute(
+                    "SELECT pretrade_date AS p FROM tushare_trade_cal "
+                    "WHERE cal_date = %s AND is_open = 1 LIMIT 1",
+                    (latest_open,)
+                ).fetchone()
+                pretrade = row["p"] if row and row["p"] else None
+                if pretrade:
+                    pretrade_str = pretrade.strftime("%Y%m%d") if hasattr(pretrade, "strftime") else str(pretrade).replace("-", "")
+                    if count_daily_kline_by_date(pretrade_str) > 0:
+                        logger.warning(f"今日开市日 {target} 数据未到，回退到上一开市日 {pretrade_str} 用存量计算")
+                        return pretrade_str
+
+            # 5. 最终兜底：daily_kline 最新交易日（trade_cal 异常时仍可用）
+            row = conn.execute(
+                "SELECT trade_date FROM daily_kline ORDER BY trade_date DESC LIMIT 1"
+            ).fetchone()
+            if row:
+                latest = row["trade_date"] if hasattr(row, "__getitem__") else row[0]
+                logger.warning(f"trade_cal/Tushare 均不可用，最终兜底到 DB 最新日 {latest}")
+                return latest
+        finally:
+            conn.close()
 
     if trade_date is None:
-        logger.error("无法找到最近交易日数据")
+        logger.error("无法找到最近交易日数据（trade_cal / Tushare / DB 全不可用）")
         return None
 
     # 检查是否已入库
