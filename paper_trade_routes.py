@@ -4,13 +4,17 @@
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from _error_utils import safe_error
 
 from paper_trade import (
     close_due_positions,
+    close_external_position,
+    create_strategy_run,
     execute_weekly_run_and_buy,
     get_overview_metrics,
+    import_external_position,
     refresh_open_positions,
 )
 from db import get_connection
@@ -164,6 +168,100 @@ def api_paper_trade_close_due(trade_date: str):
         return close_due_positions(trade_date=trade_date)
     except Exception as e:
         return safe_error("close_due_failed", e)
+
+
+# ── External-strategy bridge endpoints ──────────────────────────────────
+# 让外部策略（stock-tracker / red-k-pick / garp …）把它们的实盘建仓 / 平仓
+# 同步到 paper_trade 层。鉴权与 /runs/execute 同级（admin password）。
+
+class ImportRunPayload(BaseModel):
+    """轻量 strategy_run 写入 —— 给外部策略起一个聚合点，多笔建仓共享一个 run_id。"""
+    strategy_name: str = Field(..., description="如 red-k-pick / stock-tracker / garp")
+    strategy_version: str = Field(..., description="如 v1.0")
+    trade_date: str = Field(..., description="YYYY-MM-DD")
+    summary: dict | None = Field(default=None, description="可选 raw_result_json 内容；用于复盘")
+
+
+class ImportPositionPayload(BaseModel):
+    """喂入一笔外部策略的 buy 持仓。"""
+    strategy_name: str
+    strategy_version: str
+    trade_date: str = Field(..., description="YYYY-MM-DD")
+    symbol: str = Field(..., description="代码，去前缀（300552）或带后缀（300552.SZ）皆可")
+    stock_name: str
+    buy_price: float = Field(..., gt=0, description="买入价（不复权）")
+    quantity: int = Field(..., gt=0, description="股数（caller 自己按虚拟本金 × 仓位换算）")
+    pool_type: str = Field("core", description="core / watch / 其它策略自定义")
+    buy_time: str | None = Field(None, description="ISO8601；不传用服务端 now")
+    benchmark_code: str = Field("sh000300", description="基准代码")
+    planned_hold_days: int = Field(30, ge=1, le=365)
+    signal: dict | None = Field(default=None, description="raw signal payload，落 paper_position_signals.raw_signal_json")
+    run_id: int | None = Field(None, description="可选：传 prior import_run 返回的 id；不传则按 (strategy, trade_date) 复用最近一条 run，或 fallback 创建占位 run")
+
+
+class ClosePositionPayload(BaseModel):
+    """显式平仓（外部策略决定卖出时调用）。"""
+    sell_price: float = Field(..., gt=0)
+    sell_time: str | None = None
+    close_reason: str = Field("external close", max_length=200)
+
+
+@router.post("/runs/import", dependencies=_AUTH)
+def api_paper_trade_import_run(payload: ImportRunPayload):
+    """创建一条外部策略的 strategy_run。返回的 id 适合作为多笔 import_position 的 run_id。"""
+    try:
+        run_id = create_strategy_run(
+            trade_date=payload.trade_date,
+            result=payload.summary or {"core": [], "watch": [], "report_path": None, "imported": True},
+            strategy_name=payload.strategy_name,
+            strategy_version=payload.strategy_version,
+        )
+        return {"ok": True, "run_id": run_id}
+    except Exception as e:
+        return safe_error("import_run_failed", e)
+
+
+@router.post("/positions/import", dependencies=_AUTH)
+def api_paper_trade_import_position(payload: ImportPositionPayload):
+    """喂入外部策略的一笔买入持仓。已 open 的相同 (strategy, symbol) 会被去重并返回 created=False。"""
+    try:
+        result = import_external_position(
+            strategy_name=payload.strategy_name,
+            strategy_version=payload.strategy_version,
+            trade_date=payload.trade_date,
+            symbol=payload.symbol,
+            stock_name=payload.stock_name,
+            buy_price=payload.buy_price,
+            quantity=payload.quantity,
+            pool_type=payload.pool_type,
+            buy_time=payload.buy_time,
+            benchmark_code=payload.benchmark_code,
+            planned_hold_days=payload.planned_hold_days,
+            signal=payload.signal,
+            run_id=payload.run_id,
+        )
+        return {"ok": True, **result}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(e)})
+    except Exception as e:
+        return safe_error("import_position_failed", e)
+
+
+@router.post("/positions/{position_id}/close", dependencies=_AUTH)
+def api_paper_trade_close_position(position_id: int, payload: ClosePositionPayload):
+    """外部策略决定卖出时调用。仅对 status=open 行有效。"""
+    try:
+        result = close_external_position(
+            position_id=position_id,
+            sell_price=payload.sell_price,
+            sell_time=payload.sell_time,
+            close_reason=payload.close_reason,
+        )
+        if not result.get("closed"):
+            return JSONResponse(status_code=409, content={"ok": False, **result})
+        return {"ok": True, **result}
+    except Exception as e:
+        return safe_error("close_position_failed", e)
 
 
 @router.get("/calendar")

@@ -201,7 +201,19 @@ def run_low_position_pick(trade_date: str) -> dict:
     return result
 
 
-def create_strategy_run(trade_date: str, result: dict) -> int:
+def create_strategy_run(
+    trade_date: str,
+    result: dict,
+    strategy_name: str = STRATEGY_NAME,
+    strategy_version: str = STRATEGY_VERSION,
+) -> int:
+    """Insert a paper_strategy_runs row.
+
+    The strategy_name / strategy_version default to the built-in
+    `low-position-pick` to keep the original `execute_weekly_run_and_buy()`
+    pipeline byte-identical. External strategies (red-k-pick, garp, …)
+    pass their own identity in via the new keyword args.
+    """
     conn = get_connection()
     try:
         now = _now_iso()
@@ -213,8 +225,8 @@ def create_strategy_run(trade_date: str, result: dict) -> int:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                STRATEGY_NAME,
-                STRATEGY_VERSION,
+                strategy_name,
+                strategy_version,
                 now,
                 trade_date,
                 1,
@@ -238,11 +250,17 @@ def get_open_position_by_symbol(
     symbol: str,
     strategy_name: Optional[str] = None,
 ) -> Optional[dict]:
-    """查找某只票的在途持仓。strategy_name 不传则不限策略。"""
+    """查找某只票的在途持仓。strategy_name 不传则不限策略。
+
+    NOTE: 不要用 ``status IN ('open','pending_sell')`` —— db.py 的 ``_adapt_sql``
+    wrapper 会把 IN 内的字面量逗号误识别（与 pymysql 的 % 转义冲突），整条
+    WHERE 静默不命中。展开成 ``(status = ? OR status = ?)`` 走标准占位符
+    路径稳妥；本文件其余 5 处 IN 子句已统一替换。
+    """
     conn = get_connection()
     try:
-        sql = "SELECT * FROM paper_positions WHERE symbol = ? AND status IN ('open','pending_sell')"
-        params: list = [normalize_stock_code(symbol)]
+        sql = "SELECT * FROM paper_positions WHERE symbol = ? AND (status = ? OR status = ?)"
+        params: list = [normalize_stock_code(symbol), "open", "pending_sell"]
         if strategy_name:
             sql += " AND strategy_name = ?"
             params.append(strategy_name)
@@ -254,11 +272,16 @@ def get_open_position_by_symbol(
 
 
 def count_open_positions(strategy_name: Optional[str] = None) -> int:
-    """统计在途持仓数量。strategy_name 不传则返回全策略合计。"""
+    """统计在途持仓数量。strategy_name 不传则返回全策略合计。
+
+    NOTE: 必须用占位符传 'open' / 'pending_sell'，不能写字面量。
+    db_connection.py 的 _adapt_sql 会把 'open' 这种 SQL 保留字加反引号，
+    导致 ``WHERE status='open'`` 变 ``WHERE status='`open`'`` 而静默失配。
+    """
     conn = get_connection()
     try:
-        sql = "SELECT count(*) FROM paper_positions WHERE status IN ('open','pending_sell')"
-        params: list = []
+        sql = "SELECT count(*) FROM paper_positions WHERE (status = ? OR status = ?)"
+        params: list = ["open", "pending_sell"]
         if strategy_name:
             sql += " AND strategy_name = ?"
             params.append(strategy_name)
@@ -297,12 +320,32 @@ def record_signal(run_id: int, signal: dict, action: str, position_id: int | Non
         conn.close()
 
 
-def create_position(run_id: int, signal: dict, price_result: dict, benchmark_result: dict | None = None) -> int:
+def create_position(
+    run_id: int,
+    signal: dict,
+    price_result: dict,
+    benchmark_result: dict | None = None,
+    strategy_name: str = STRATEGY_NAME,
+    strategy_version: str = STRATEGY_VERSION,
+    quantity: int = 100,
+    planned_hold_days: int = 30,
+    buy_time: str | None = None,
+) -> int:
+    """Insert a paper_positions row + matching paper_trades + signals row.
+
+    Defaults preserve the original `low-position-pick` behavior bit-for-bit:
+    100-share lots, 30-day planned sell, strategy identity from module
+    constants. External callers (red-k-pick / stock-tracker / garp) pass
+    their own values in.
+
+    `buy_time` lets the caller pin the buy at the actual decision moment
+    (e.g. 14:50 of trade day) when it differs from `price_result.trade_time`.
+    """
     conn = get_connection()
     try:
-        now = price_result.get("trade_time") or _now_iso()
+        now = buy_time or price_result.get("trade_time") or _now_iso()
         d = datetime.strptime(now[:10], "%Y-%m-%d").date()
-        planned_sell_date = (d + timedelta(days=30)).strftime("%Y-%m-%d")
+        planned_sell_date = (d + timedelta(days=planned_hold_days)).strftime("%Y-%m-%d")
         cur = conn.execute(
             """
             INSERT INTO paper_positions (
@@ -315,15 +358,15 @@ def create_position(run_id: int, signal: dict, price_result: dict, benchmark_res
             """,
             (
                 run_id,
-                STRATEGY_NAME,
-                STRATEGY_VERSION,
+                strategy_name,
+                strategy_version,
                 signal.get("pool_type"),
                 normalize_stock_code(signal.get("code")),
                 signal.get("name"),
                 now,
                 now,
                 price_result["price"],
-                100,
+                quantity,
                 planned_sell_date,
                 price_result["price"],
                 0.0,
@@ -353,8 +396,8 @@ def create_position(run_id: int, signal: dict, price_result: dict, benchmark_res
                 signal.get("name"),
                 now,
                 price_result["price"],
-                100,
-                price_result["price"] * 100,
+                quantity,
+                price_result["price"] * quantity,
                 price_result.get("source"),
                 now,
             ),
@@ -382,6 +425,196 @@ def create_position(run_id: int, signal: dict, price_result: dict, benchmark_res
         )
         conn.commit()
         return position_id
+    finally:
+        conn.close()
+
+
+def import_external_position(
+    *,
+    strategy_name: str,
+    strategy_version: str,
+    trade_date: str,
+    symbol: str,
+    stock_name: str,
+    buy_price: float,
+    quantity: int,
+    pool_type: str = "core",
+    buy_time: str | None = None,
+    benchmark_code: str = BENCHMARK_SYMBOL,
+    planned_hold_days: int = 30,
+    signal: dict | None = None,
+    run_id: int | None = None,
+) -> dict:
+    """Bridge entry-point for external strategies (stock-tracker / red-k-pick / garp …).
+
+    Resolves a strategy_run row (creates one if `run_id` is not supplied or
+    no run yet exists for this strategy on this trade_date — last-write-wins
+    semantics; callers usually pass `run_id` from a prior `import_strategy_run`
+    call to group multiple positions under one run).
+
+    Refuses to double-create a position that's already `open` for the same
+    (strategy_name, symbol) — returns the existing row's id with `created=False`.
+
+    Pricing: this entry-point does NOT call realtime quotes; the caller
+    decides the buy_price (closing price, decision-moment price, etc.).
+    The benchmark is also a code (e.g. sh000300) — the snapshot worker fills
+    `benchmark_buy_value` later when it runs.
+    """
+    norm = normalize_stock_code(symbol)
+    if not norm:
+        raise ValueError("symbol cannot be empty")
+    if buy_price is None or float(buy_price) <= 0:
+        raise ValueError("buy_price must be > 0")
+    if quantity is None or int(quantity) <= 0:
+        raise ValueError("quantity must be > 0")
+
+    # Dedup: same (strategy, symbol) already open → return existing.
+    existing = get_open_position_by_symbol(norm, strategy_name=strategy_name)
+    if existing:
+        return {"created": False, "position_id": existing["id"], "reason": "already open"}
+
+    # Resolve strategy_run: caller-supplied id wins; else look up today's run;
+    # else create a thin placeholder run so paper_positions FK + reporting
+    # groupings keep working.
+    if run_id is None:
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                """
+                SELECT id FROM paper_strategy_runs
+                WHERE strategy_name = ? AND strategy_version = ? AND trade_date = ?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (strategy_name, strategy_version, trade_date),
+            ).fetchone()
+            run_id = row["id"] if row else None
+        finally:
+            conn.close()
+        if run_id is None:
+            run_id = create_strategy_run(
+                trade_date,
+                {"core": [], "watch": [], "report_path": None, "imported": True},
+                strategy_name=strategy_name,
+                strategy_version=strategy_version,
+            )
+
+    sig = dict(signal or {})
+    sig.setdefault("code", norm)
+    sig.setdefault("name", stock_name)
+    sig.setdefault("pool_type", pool_type)
+
+    price_result = {
+        "ok": True,
+        "price": float(buy_price),
+        "trade_time": buy_time or _now_iso(),
+        "source": "imported",
+    }
+    benchmark_result = {"symbol": benchmark_code, "price": None}
+
+    pos_id = create_position(
+        run_id=run_id,
+        signal=sig,
+        price_result=price_result,
+        benchmark_result=benchmark_result,
+        strategy_name=strategy_name,
+        strategy_version=strategy_version,
+        quantity=int(quantity),
+        planned_hold_days=int(planned_hold_days),
+        buy_time=buy_time,
+    )
+    return {"created": True, "position_id": pos_id, "run_id": run_id}
+
+
+def close_external_position(
+    position_id: int,
+    *,
+    sell_price: float,
+    sell_time: str | None = None,
+    close_reason: str = "external close",
+) -> dict:
+    """External-strategy counterpart to `close_due_positions` for a single row.
+
+    No business-logic checks (T+1, planned_sell_date, etc.) — the caller
+    has already decided to sell. Refuses to operate on rows that are not
+    `open`.
+    """
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT id, status, symbol, stock_name, quantity, buy_price, strategy_name FROM paper_positions WHERE id = ?",
+            (position_id,),
+        ).fetchone()
+        if row is None:
+            return {"closed": False, "reason": "not found"}
+        if row["status"] != "open":
+            return {"closed": False, "reason": f"status={row['status']}"}
+
+        now = sell_time or _now_iso()
+        bp = float(row["buy_price"])
+        sp = float(sell_price)
+        qty = int(row["quantity"])
+        return_rate = round((sp - bp) / bp * 100, 4) if bp > 0 else 0.0
+        sell_amount = round(sp * qty, 4)
+        # holding_days uses the buy_time stored on the row.
+        buy_time_row = conn.execute(
+            "SELECT buy_time FROM paper_positions WHERE id = ?", (position_id,)
+        ).fetchone()
+        try:
+            d_buy = datetime.strptime((buy_time_row["buy_time"] or now)[:10], "%Y-%m-%d").date()
+            d_sell = datetime.strptime(now[:10], "%Y-%m-%d").date()
+            holding_days = (d_sell - d_buy).days
+        except Exception:
+            holding_days = 0
+
+        conn.execute(
+            """
+            UPDATE paper_positions
+            SET status = ?, sell_signal_time = ?, sell_time = ?, sell_price = ?,
+                sell_amount = ?, holding_days = ?, latest_price = ?,
+                latest_return_rate = ?, close_reason = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                "closed",
+                now,
+                now,
+                sp,
+                sell_amount,
+                holding_days,
+                sp,
+                return_rate,
+                close_reason,
+                now,
+                position_id,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO paper_trades (
+                position_id, side, symbol, stock_name, trade_time, price, quantity, amount, price_source, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                position_id,
+                "sell",
+                row["symbol"],
+                row["stock_name"],
+                now,
+                sp,
+                qty,
+                sell_amount,
+                "imported",
+                now,
+            ),
+        )
+        conn.commit()
+        return {
+            "closed": True,
+            "position_id": position_id,
+            "sell_price": sp,
+            "return_rate": return_rate,
+            "holding_days": holding_days,
+        }
     finally:
         conn.close()
 
@@ -474,8 +707,9 @@ def close_due_positions(
 
     conn = get_connection()
     try:
-        sql = "SELECT * FROM paper_positions WHERE status IN ('open','pending_sell') AND planned_sell_date <= ?"
-        params: list = [trade_date]
+        # NOTE: 状态必须用占位符传，详见 count_open_positions 注释。
+        sql = "SELECT * FROM paper_positions WHERE (status = ? OR status = ?) AND planned_sell_date <= ?"
+        params: list = ["open", "pending_sell", trade_date]
         if strategy_name:
             sql += " AND strategy_name = ?"
             params.append(strategy_name)
@@ -589,8 +823,10 @@ def close_due_positions(
 def refresh_open_positions(write_snapshot: bool = False) -> dict:
     conn = get_connection()
     try:
+        # NOTE: 状态必须用占位符传，详见 count_open_positions 注释。
         rows = conn.execute(
-            "SELECT * FROM paper_positions WHERE status IN ('open','pending_sell') ORDER BY id ASC"
+            "SELECT * FROM paper_positions WHERE (status = ? OR status = ?) ORDER BY id ASC",
+            ("open", "pending_sell"),
         ).fetchall()
         positions = [dict(r) for r in rows]
     finally:
@@ -733,7 +969,8 @@ def build_fund_overview_metrics() -> dict:
 def get_overview_metrics() -> dict:
     conn = get_connection()
     try:
-        open_count = conn.execute("SELECT COUNT(1) AS c FROM paper_positions WHERE status IN ('open','pending_sell')").fetchone()["c"]
+        # NOTE: 状态用占位符传，详见 count_open_positions 注释（'open' 是 _adapt_sql 的保留字，会被反引号化）。
+        open_count = conn.execute("SELECT COUNT(1) AS c FROM paper_positions WHERE (status = ? OR status = ?)", ("open", "pending_sell")).fetchone()["c"]
         closed_count = conn.execute("SELECT COUNT(1) AS c FROM paper_positions WHERE status = 'closed'").fetchone()["c"]
         wins = conn.execute("SELECT COUNT(1) AS c FROM paper_positions WHERE status = 'closed' AND latest_return_rate > 0").fetchone()["c"]
         avg_ret_row = conn.execute("SELECT AVG(latest_return_rate) AS v FROM paper_positions WHERE status = 'closed'").fetchone()
