@@ -1,0 +1,32 @@
+# Stock-Tracker — agent 高频状态目录，不版本化
+#
+# 设计：仓库只存"角色书 + 代码 + 长期记忆 + 当前持仓 source-of-truth"，
+# 每日生成的文件（context 备份、策略输出 JSON、会话记录、日报）保持本地。
+# 这样 git history 反映的是"策略与流程的演进"，不是"每天发生了什么"。
+
+# 当前会话状态（每次 session 结束都会改）
+context.md
+
+# 每日 / 周度 context 备份
+data/context-*.md
+data/*-weekly.md
+
+# data/ 下所有 JSON 视为策略输出 / 临时落地，默认不纳管；
+# 例外：holdings.json 是当前持仓 source-of-truth，必须版本化。
+data/*.json
+!data/holdings.json
+
+# 会话记录（高频 + 含每日决策细节）
+sessions/
+
+# 日报（高频；可选追踪，目前先不收）
+reports/
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# OS 噪声
+.DS_Store
+Thumbs.db
