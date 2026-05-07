@@ -647,7 +647,8 @@ def _codex_read_meta(path: Path) -> dict[str, Any]:
     try:
         st = path.stat()
     except OSError:
-        return {"id": None, "title": None, "cwd": None, "msgCount": 0}
+        return {"id": None, "title": None, "cwd": None, "msgCount": 0,
+                "sandbox": None, "approval": None, "model": None}
 
     key = (str(path), int(st.st_mtime_ns), st.st_size)
     cached = _CODEX_META_CACHE.get(key)
@@ -658,6 +659,9 @@ def _codex_read_meta(path: Path) -> dict[str, Any]:
     cwd: str | None = None
     msg_count = 0
     title: str | None = None
+    sandbox: str | None = None     # workspace-write | read-only | danger-full-access
+    approval: str | None = None    # never | untrusted | on-failure | …
+    model: str | None = None       # e.g. gpt-5.5
 
     try:
         with path.open("r", encoding="utf-8", errors="replace") as f:
@@ -680,6 +684,31 @@ def _codex_read_meta(path: Path) -> dict[str, Any]:
                         v = payload.get("cwd")
                         if isinstance(v, str):
                             cwd = v
+                elif t == "turn_context":
+                    # turn_context appears once after session_meta and carries
+                    # sandbox_policy / approval_policy / model. Subsequent
+                    # turn_context lines may exist if config changed mid-session;
+                    # we keep the first one we see (typical case is single).
+                    if sandbox is None:
+                        sp = payload.get("sandbox_policy")
+                        if isinstance(sp, dict):
+                            v = sp.get("type")
+                            if isinstance(v, str):
+                                sandbox = v
+                        elif isinstance(sp, str):
+                            sandbox = sp
+                    if approval is None:
+                        v = payload.get("approval_policy")
+                        if isinstance(v, str):
+                            approval = v
+                    if model is None:
+                        v = payload.get("model")
+                        if isinstance(v, str):
+                            model = v
+                    if cwd is None:
+                        v = payload.get("cwd")
+                        if isinstance(v, str):
+                            cwd = v
                 elif t == "response_item" and payload.get("type") == "message":
                     role = payload.get("role")
                     if role not in ("user", "assistant"):
@@ -697,7 +726,10 @@ def _codex_read_meta(path: Path) -> dict[str, Any]:
     except OSError:
         pass
 
-    meta = {"id": sid, "title": title, "cwd": cwd, "msgCount": msg_count}
+    meta = {
+        "id": sid, "title": title, "cwd": cwd, "msgCount": msg_count,
+        "sandbox": sandbox, "approval": approval, "model": model,
+    }
 
     if len(_CODEX_META_CACHE) >= _CODEX_META_CACHE_MAX:
         for k in list(_CODEX_META_CACHE.keys())[: _CODEX_META_CACHE_MAX // 4]:
@@ -778,6 +810,9 @@ def _codex_list(limit: int, offset: int) -> dict[str, Any]:
             "directory": meta.get("cwd") or "",
             "ageHours": round(age_hours, 1),
             "removable": age_hours > 24,
+            "sandbox": meta.get("sandbox"),
+            "approval": meta.get("approval"),
+            "model": meta.get("model"),
         })
     return {"sessions": sessions, "total": total}
 
@@ -818,6 +853,9 @@ def _codex_detail(session_id: str) -> dict[str, Any] | JSONResponse:
         "msgCount": meta.get("msgCount", 0),
         "parentId": None,
         "directory": meta.get("cwd") or "",
+        "sandbox": meta.get("sandbox"),
+        "approval": meta.get("approval"),
+        "model": meta.get("model"),
     }
 
 

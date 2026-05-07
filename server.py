@@ -273,16 +273,72 @@ async def dashboard_status():
                     "lastUpdated": datetime.fromtimestamp(mtime).isoformat() if mtime else None
                 })
 
-    # Count agents (continued from above)...
+    # Sessions across all three sources (opencode SQLite + claude jsonl + codex jsonl).
+    # Reuses the same stat helpers behind /api/sessions/stats so the top card
+    # numbers match the per-source breakdown the user sees on the Sessions page.
+    # Each source is wrapped in its own try — if e.g. _oc_stats hits a schema
+    # drift, claude/codex still report.
+    sessions_per_source: dict[str, int] = {}
     session_count = 0
     session_recent = []
+    try:
+        from api.memory import _oc_stats as _mem_oc_stats
+    except Exception:
+        _mem_oc_stats = None
+    try:
+        from api.memory import _claude_stats as _mem_claude_stats
+    except Exception:
+        _mem_claude_stats = None
+    try:
+        from api.memory import _codex_stats as _mem_codex_stats
+    except Exception:
+        _mem_codex_stats = None
+
+    def _safe_total(fn):
+        if fn is None:
+            return None
+        try:
+            d = fn()
+            return int((d or {}).get("total", 0) or 0)
+        except Exception:
+            return None
+
+    oc_total = _safe_total(_mem_oc_stats)
+    claude_total = _safe_total(_mem_claude_stats)
+    codex_total = _safe_total(_mem_codex_stats)
+
+    # Last-resort opencode count: direct SQLite query if the stat helper failed
+    # (schema drift, missing tables). Keeps the top card alive on cold installs.
+    if oc_total is None:
+        try:
+            import sqlite3
+            db_path = Path(os.path.expanduser("~/.local/share/opencode/opencode.db"))
+            if db_path.exists():
+                conn = sqlite3.connect(str(db_path))
+                row = conn.execute("SELECT COUNT(*) FROM session WHERE time_archived IS NULL").fetchone()
+                oc_total = row[0] if row else 0
+                conn.close()
+        except Exception:
+            oc_total = None
+
+    if oc_total is not None:
+        sessions_per_source["opencode"] = oc_total
+        session_count += oc_total
+    if claude_total is not None:
+        sessions_per_source["claude"] = claude_total
+        session_count += claude_total
+    if codex_total is not None:
+        sessions_per_source["codex"] = codex_total
+        session_count += codex_total
+
+    # opencode "recent sessions" sidebar — only opencode has titles + timestamps
+    # in a fast-to-query shape (SQLite). Claude/codex would require iterating
+    # JSONL files which is slower; we keep this card opencode-only.
     try:
         import sqlite3
         db_path = Path(os.path.expanduser("~/.local/share/opencode/opencode.db"))
         if db_path.exists():
             conn = sqlite3.connect(str(db_path))
-            row = conn.execute("SELECT COUNT(*) FROM session WHERE time_archived IS NULL").fetchone()
-            session_count = row[0] if row else 0
             rows = conn.execute(
                 "SELECT title, time_created FROM session WHERE time_archived IS NULL ORDER BY time_created DESC LIMIT 5"
             ).fetchall()
@@ -335,6 +391,7 @@ async def dashboard_status():
             "extensions": ext_count,
             "agents": len(agents),
             "sessions": session_count,
+            "sessionsPerSource": sessions_per_source,
         },
         "agents": agents,
         "cron": cron_status,

@@ -7,6 +7,7 @@ let _subtaskData = null;
 let _subtaskDetailOpen = {};
 let _subtaskSource = 'all';      // 'all' | 'legacy' | 'embedded'
 let _subtaskStatusFilter = '';   // '' | 'running' | ...
+let _subtaskAgentFilter = '';    // '' | 'claude-code' | 'opencode' | 'codex'
 let _subtaskSearchQ = '';
 
 // ── 入口 ──
@@ -22,6 +23,7 @@ async function _subtaskRefresh() {
     const params = new URLSearchParams();
     if (_subtaskSource && _subtaskSource !== 'all') params.set('source', _subtaskSource);
     if (_subtaskStatusFilter) params.set('status', _subtaskStatusFilter);
+    if (_subtaskAgentFilter) params.set('agent', _subtaskAgentFilter);
     if (_subtaskSearchQ) params.set('search', _subtaskSearchQ);
     const qs = params.toString();
     const resp = await fetch('/api/subtasks/list' + (qs ? '?' + qs : ''));
@@ -104,6 +106,18 @@ function _buildSubtaskFilters() {
   for (const [label, value] of sources) {
     const active = _subtaskSource === value;
     html += `<button class="btn btn-sm ${active ? 'btn-primary' : 'btn-ghost'}" onclick="_subtaskSwitchSource('${value}')" style="font-size:12px">${label}</button>`;
+  }
+  // Agent filter — same shape as source. Empty = 全部.
+  html += '<span style="margin-left:12px;color:var(--text-muted);font-size:12px">Agent:</span>';
+  const agents = [
+    ['全部', ''],
+    ['🧠 claude-code', 'claude-code'],
+    ['🔧 opencode', 'opencode'],
+    ['⚙️ codex', 'codex'],
+  ];
+  for (const [label, value] of agents) {
+    const active = _subtaskAgentFilter === value;
+    html += `<button class="btn btn-sm ${active ? 'btn-primary' : 'btn-ghost'}" onclick="_subtaskAgentSet('${value}')" style="font-size:12px">${label}</button>`;
   }
   html += `<span style="flex:1"></span>`;
   html += `<input id="subtask-search" class="input" placeholder="搜索提示词..." value="${_esc(_subtaskSearchQ)}" style="width:200px;font-size:12px" onkeydown="if(event.key==='Enter')_subtaskSearch()">`;
@@ -284,6 +298,11 @@ function _subtaskFilter(status) {
 
 function _subtaskSwitchSource(src) {
   _subtaskSource = src;
+  _subtaskRefresh();
+}
+
+function _subtaskAgentSet(agent) {
+  _subtaskAgentFilter = agent || '';
   _subtaskRefresh();
 }
 

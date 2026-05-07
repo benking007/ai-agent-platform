@@ -47,7 +47,14 @@ async function loadDashboard() {
       <div class="stat-card">
         <div class="stat-label">会话 (Sessions)</div>
         <div class="stat-value">${data.counts.sessions}</div>
-        <div class="stat-sub">活跃会话</div>
+        <div class="stat-sub">${(() => {
+          const perSrc = data.counts.sessionsPerSource || {};
+          const parts = [];
+          if (perSrc.opencode != null) parts.push('🔧 ' + perSrc.opencode);
+          if (perSrc.claude != null) parts.push('🧠 ' + perSrc.claude);
+          if (perSrc.codex != null) parts.push('⚙️ ' + perSrc.codex);
+          return parts.length ? parts.join(' · ') : '活跃会话';
+        })()}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Cron 任务</div>

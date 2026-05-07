@@ -197,6 +197,7 @@ async def list_subtasks(
     status: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     source: Optional[str] = Query(None, description="legacy | embedded | all (default)"),
+    agent: Optional[str] = Query(None, description="claude-code | opencode | codex"),
 ):
     if source == "all":
         source = None
@@ -204,6 +205,8 @@ async def list_subtasks(
 
     if status:
         subtasks = [s for s in subtasks if s["status"] == status]
+    if agent and agent not in ("all", ""):
+        subtasks = [s for s in subtasks if (s.get("agent") or "") == agent]
     if search:
         q = search.lower()
         subtasks = [s for s in subtasks if q in s["prompt"].lower()]

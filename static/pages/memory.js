@@ -45,6 +45,19 @@ function _sourceTag(s) {
   return '🔧 opencode';
 }
 
+// codex sandbox 颜色编码：read-only=绿（最安全），workspace-write=蓝（默认），
+// danger-full-access=红（极危险）。其余直接灰显。
+function _sandboxBadge(s) {
+  const map = {
+    'read-only':         { color: 'var(--success)', label: '🟢 read-only' },
+    'workspace-write':   { color: 'var(--primary)', label: '🔵 workspace-write' },
+    'danger-full-access':{ color: 'var(--danger)',  label: '🔴 full-access' },
+  };
+  const m = map[s];
+  if (!m) return `<span style="color:var(--text-muted)">${escapeHtml(s)}</span>`;
+  return `<span style="color:${m.color};font-weight:500">${m.label}</span>`;
+}
+
 async function loadSessionsMemory() {
   const el = document.getElementById('sessions-page-inner');
   const source = _getSessionSource();
@@ -113,9 +126,11 @@ async function loadSessionsMemory() {
 
     // ── Session 列表 ──
     const sourceLabel = _sourceLabel(source);
+    // codex 多一列展示 sandbox / model（codex 独有的运行时信息）
+    const isCodex = source === 'codex';
     html += `<div class="card" style="margin-top:8px"><h4 class="card-title">📋 ${sourceLabel} 会话列表 (${list.total})</h4>
       <div class="table-wrap" style="max-height:600px;overflow-y:auto"><table><thead><tr>
-        <th>标题</th><th>会话ID</th><th>创建时间</th><th>最后更新</th><th>消息</th><th>时长</th><th>操作</th>
+        <th>标题</th><th>会话ID</th>${isCodex ? '<th>Sandbox</th><th>Model</th>' : ''}<th>创建时间</th><th>最后更新</th><th>消息</th><th>时长</th><th>操作</th>
       </tr></thead><tbody>`;
 
     (list.sessions || []).forEach(s => {
@@ -125,6 +140,10 @@ async function loadSessionsMemory() {
       const cmdHint = source === 'claude' ? 'claude --resume'
         : source === 'codex' ? 'codex exec resume'
         : 'opencode --resume';
+      const codexCells = isCodex
+        ? `<td style="font-size:11px">${s.sandbox ? _sandboxBadge(s.sandbox) : '<span style="color:var(--text-muted)">—</span>'}</td>` +
+          `<td style="font-size:11px;color:var(--text-muted)">${s.model ? escapeHtml(s.model) : '—'}</td>`
+        : '';
       html += `<tr>
         <td style="font-weight:500;max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
           ${s.isChild ? '<span style="color:var(--text-muted);font-size:10px">↳</span> ' : ''}${escapeHtml(s.title)}
@@ -135,6 +154,7 @@ async function loadSessionsMemory() {
                   onclick="copySessionCmd('${s.id}', '${source}')"
                   title="复制 ${cmdHint} 命令">📋</button>
         </td>
+        ${codexCells}
         <td style="font-size:11px;color:var(--text-muted)">${new Date(s.created).toLocaleString('zh-CN')}</td>
         <td style="font-size:11px;color:var(--text-muted)">${new Date(s.updated).toLocaleString('zh-CN')}</td>
         <td>${s.msgCount}</td>
@@ -251,6 +271,9 @@ async function showSessionDetail(sid, source) {
           <button class="btn btn-sm" style="padding:2px 8px;font-size:11px"
                   onclick="copySessionCmd('${d.id}', '${source}')">📋 复制命令</button>
           <span><strong>消息:</strong> ${d.msgCount}</span>
+          ${source === 'codex' && d.sandbox ? `<span><strong>Sandbox:</strong> ${_sandboxBadge(d.sandbox)}</span>` : ''}
+          ${source === 'codex' && d.model ? `<span><strong>Model:</strong> <code style="font-size:11px">${escapeHtml(d.model)}</code></span>` : ''}
+          ${source === 'codex' && d.approval ? `<span><strong>Approval:</strong> <code style="font-size:11px">${escapeHtml(d.approval)}</code></span>` : ''}
           <span style="color:var(--text-muted);font-size:12px">${d.created ? new Date(d.created).toLocaleString('zh-CN') : '—'} → ${d.updated ? new Date(d.updated).toLocaleString('zh-CN') : '—'}</span>
         </div>
         <div style="margin-top:6px;color:var(--text-muted);font-size:12px">
