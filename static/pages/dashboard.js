@@ -67,30 +67,39 @@ async function loadDashboard() {
     // 跟下面的 "Agents" 列表（opencode 子代理：stock-tracker 等角色书）
     // 是两个完全不同的概念：runtime = 真正跑命令的 CLI / Agent；
     // agents = opencode 内部的 subagent 角色。
-    if (data.runtimes) {
-      const runtimes = data.runtimes;
-      const order = ['claude-code', 'opencode', 'codex'];
-      const cards = order.filter(k => runtimes[k]).map(k => {
-        const r = runtimes[k];
-        const sess = r.sessions != null ? r.sessions : '—';
-        const bg = r.bgjobs != null ? r.bgjobs : '—';
-        return `
-          <div class="card" style="flex:1;min-width:180px;padding:12px">
-            <div style="display:flex;align-items:baseline;gap:6px;margin-bottom:6px">
-              <span style="font-size:18px">${r.icon || ''}</span>
-              <strong style="font-size:14px">${r.label || k}</strong>
-              <code style="font-size:10px;color:var(--text-muted);margin-left:auto">${k}</code>
-            </div>
-            <div style="display:flex;gap:14px;font-size:12px">
-              <span><span style="color:var(--text-muted)">会话</span> <strong>${sess}</strong></span>
-              <span><span style="color:var(--text-muted)">bgjob</span> <strong>${bg}</strong></span>
-            </div>
-          </div>`;
-      }).join('');
-      grid.insertAdjacentHTML('afterend', `
-        <div style="margin-top:8px"><h4 class="card-title" style="margin-bottom:6px">🤖 Agent Runtimes</h4>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">${cards}</div></div>
-      `);
+    //
+    // 注意：必须用一个固定容器 #runtimes-panel + innerHTML 重写，不能用
+    // grid.insertAdjacentHTML('afterend', …) —— 那样每次刷新都会在 grid
+    // 后追加一个新面板，刷一次首页多一个。
+    const runtimesEl = document.getElementById('runtimes-panel');
+    if (runtimesEl) {
+      if (data.runtimes) {
+        const runtimes = data.runtimes;
+        const order = ['claude-code', 'opencode', 'codex'];
+        const cards = order.filter(k => runtimes[k]).map(k => {
+          const r = runtimes[k];
+          const sess = r.sessions != null ? r.sessions : '—';
+          const bg = r.bgjobs != null ? r.bgjobs : '—';
+          return `
+            <div class="card" style="flex:1;min-width:180px;padding:12px">
+              <div style="display:flex;align-items:baseline;gap:6px;margin-bottom:6px">
+                <span style="font-size:18px">${r.icon || ''}</span>
+                <strong style="font-size:14px">${r.label || k}</strong>
+                <code style="font-size:10px;color:var(--text-muted);margin-left:auto">${k}</code>
+              </div>
+              <div style="display:flex;gap:14px;font-size:12px">
+                <span><span style="color:var(--text-muted)">会话</span> <strong>${sess}</strong></span>
+                <span><span style="color:var(--text-muted)">bgjob</span> <strong>${bg}</strong></span>
+              </div>
+            </div>`;
+        }).join('');
+        runtimesEl.innerHTML = `
+          <div style="margin-top:8px"><h4 class="card-title" style="margin-bottom:6px">🤖 Agent Runtimes</h4>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">${cards}</div></div>
+        `;
+      } else {
+        runtimesEl.innerHTML = '';
+      }
     }
 
     // Agents list
