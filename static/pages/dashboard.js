@@ -63,6 +63,36 @@ async function loadDashboard() {
       </div>
     `;
 
+    // Agent Runtimes — claude-code / opencode / codex 三个运行时并排展示。
+    // 跟下面的 "Agents" 列表（opencode 子代理：stock-tracker 等角色书）
+    // 是两个完全不同的概念：runtime = 真正跑命令的 CLI / Agent；
+    // agents = opencode 内部的 subagent 角色。
+    if (data.runtimes) {
+      const runtimes = data.runtimes;
+      const order = ['claude-code', 'opencode', 'codex'];
+      const cards = order.filter(k => runtimes[k]).map(k => {
+        const r = runtimes[k];
+        const sess = r.sessions != null ? r.sessions : '—';
+        const bg = r.bgjobs != null ? r.bgjobs : '—';
+        return `
+          <div class="card" style="flex:1;min-width:180px;padding:12px">
+            <div style="display:flex;align-items:baseline;gap:6px;margin-bottom:6px">
+              <span style="font-size:18px">${r.icon || ''}</span>
+              <strong style="font-size:14px">${r.label || k}</strong>
+              <code style="font-size:10px;color:var(--text-muted);margin-left:auto">${k}</code>
+            </div>
+            <div style="display:flex;gap:14px;font-size:12px">
+              <span><span style="color:var(--text-muted)">会话</span> <strong>${sess}</strong></span>
+              <span><span style="color:var(--text-muted)">bgjob</span> <strong>${bg}</strong></span>
+            </div>
+          </div>`;
+      }).join('');
+      grid.insertAdjacentHTML('afterend', `
+        <div style="margin-top:8px"><h4 class="card-title" style="margin-bottom:6px">🤖 Agent Runtimes</h4>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">${cards}</div></div>
+      `);
+    }
+
     // Agents list
     if (data.agents.length) {
       agentsList.innerHTML = '<div class="table-wrap"><table><thead><tr><th>名称</th><th>状态文件</th><th>最后更新</th></tr></thead><tbody>' +

@@ -331,6 +331,38 @@ async def dashboard_status():
         sessions_per_source["codex"] = codex_total
         session_count += codex_total
 
+    # Runtime panel — one card per agent runtime (claude-code / opencode /
+    # codex) with sessions + bgjob counts. Counting bgjobs reads each
+    # source's index.json (cheap; updated by the bgjob CLI on every start).
+    # We don't surface "running" here because that requires probing each
+    # process — drill-down lives on the dedicated /bgjob page.
+    def _bgjob_total(root: str) -> int | None:
+        idx = Path(os.path.expanduser(root)) / "index.json"
+        if not idx.is_file():
+            return None
+        try:
+            return len((json.loads(idx.read_text()) or {}).get("jobs", []))
+        except Exception:
+            return None
+
+    runtimes = {
+        "claude-code": {
+            "sessions": claude_total,
+            "bgjobs": _bgjob_total("~/.claude/bgjobs"),
+            "label": "Claude Code", "icon": "🧠",
+        },
+        "opencode": {
+            "sessions": oc_total,
+            "bgjobs": _bgjob_total("~/.config/opencode/bgjobs"),
+            "label": "OpenCode", "icon": "🔧",
+        },
+        "codex": {
+            "sessions": codex_total,
+            "bgjobs": _bgjob_total("~/.codex/bgjobs"),
+            "label": "Codex", "icon": "⚙️",
+        },
+    }
+
     # opencode "recent sessions" sidebar — only opencode has titles + timestamps
     # in a fast-to-query shape (SQLite). Claude/codex would require iterating
     # JSONL files which is slower; we keep this card opencode-only.
@@ -394,6 +426,7 @@ async def dashboard_status():
             "sessionsPerSource": sessions_per_source,
         },
         "agents": agents,
+        "runtimes": runtimes,
         "cron": cron_status,
         "sessions": {"total": session_count, "recent": session_recent},
     }
