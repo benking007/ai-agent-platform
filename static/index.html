@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>🎛️ OpenCode 控制台</title>
+  <link rel="stylesheet" href="/static/style.css?v=20260426">
+</head>
+<body>
+  <!-- Sidebar -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <h1 class="sidebar-logo">🎛️ OpenCode</h1>
+      <p class="sidebar-subtitle">全系统监控面板</p>
+    </div>
+    <nav class="sidebar-nav" id="sidebar-nav"></nav>
+    <div class="sidebar-footer">
+      <div class="sidebar-status" id="sidebar-status">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-text">检测中...</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main -->
+  <div class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="btn btn-icon mobile-menu-btn" id="mobile-menu-btn" aria-label="菜单">☰</button>
+        <h2 class="topbar-title" id="topbar-title">📊 总览</h2>
+      </div>
+      <div class="topbar-right">
+        <span style="font-size:12px;color:var(--text-muted)" id="topbar-time"></span>
+        <button class="btn btn-icon" onclick="refreshCurrentPage()" title="刷新">🔄</button>
+        <button class="btn btn-icon" id="alert-btn" title="告警" style="position:relative;display:none" onclick="openAlerts()">🔔</button>
+        <button class="btn btn-icon theme-toggle" id="theme-toggle" title="切换主题">🌙</button>
+      </div>
+    </header>
+
+    <div class="page-container">
+      <!-- Dashboard -->
+      <section id="page-dashboard" class="page active">
+        <div class="page-header"><h3>系统总览</h3><span class="text-muted" id="dashboard-time"></span></div>
+        <div class="stat-grid" id="stat-grid"></div>
+        <div class="dashboard-grid">
+          <div class="card"><h4 class="card-title">🤖 子Agent</h4><div id="agents-list"></div></div>
+          <div class="card"><h4 class="card-title">⏰ Cron 最近运行</h4><div id="cron-recent"></div></div>
+        </div>
+        <div class="card"><h4 class="card-title">🔗 快捷入口</h4>
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <a href="https://fin.iclaw.host" target="_blank" class="btn">📈 fin-data 面板</a>
+            <a href="/static/index.html" target="_blank" class="btn">📊 刷新面板</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Finance -->
+      <section id="page-finance" class="page">
+        <div class="page-header"><h3>📈 财经</h3></div>
+        <div class="card"><h4 class="card-title">fin-data 服务状态</h4><div id="finance-health"></div></div>
+        <div class="card"><h4 class="card-title">数据源列表</h4><div id="finance-sources"></div></div>
+        <div class="card">
+          <h4 class="card-title">📊 完整面板</h4>
+          <p style="margin-bottom:12px;color:var(--text-soft)">点击下方按钮在新标签页打开 fin-data 完整控制面板</p>
+          <a href="https://fin.iclaw.host" target="_blank" class="btn btn-primary">打开 fin-data →</a>
+        </div>
+      </section>
+
+      <!-- White Pig -->
+      <section id="page-whitepig" class="page">
+        <div class="page-header"><h3>🐷 白猪系统</h3></div>
+        <div class="tabs">
+          <button class="tab wp-tab active" data-tab="overview" onclick="switchWPTab('overview')">📊 总览</button>
+          <button class="tab wp-tab" data-tab="cards" onclick="switchWPTab('cards')">📇 卡片管理</button>
+          <button class="tab wp-tab" data-tab="points" onclick="switchWPTab('points')">💰 积分流水</button>
+        </div>
+        <div id="wp-overview" class="wp-section" style="display:block"><div id="wp-overview-inner"></div></div>
+        <div id="wp-cards" class="wp-section" style="display:none">
+          <div style="display:flex;gap:8px;margin-bottom:12px">
+            <input type="text" id="wp-search-input" placeholder="搜索账号/IP/备注..." style="flex:1;padding:8px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:13px;background:var(--bg-card);color:var(--text);font-family:var(--font-sans)">
+            <button class="btn btn-primary" onclick="searchWPCards()">搜索</button>
+            <button class="btn" onclick="document.getElementById('wp-search-input').value='';wpSearchQuery='';searchWPCards()">清除</button>
+          </div>
+          <div id="wp-cards-inner"></div>
+        </div>
+        <div id="wp-points" class="wp-section" style="display:none"><div id="wp-points-inner"></div></div>
+      </section>
+
+      <!-- Agents -->
+      <section id="page-agents" class="page">
+        <div class="page-header"><h3>🤖 Agent 监控</h3></div>
+        <div id="agents-page-inner"></div>
+      </section>
+
+      <!-- Cron -->
+      <section id="page-cron" class="page">
+        <div class="page-header"><h3>⏰ 任务调度</h3></div>
+        <div id="cron-page-inner"></div>
+      </section>
+
+      <!-- Sessions -->
+      <section id="page-sessions" class="page">
+        <div class="page-header"><h3>📋 会话管理</h3></div>
+        <div id="sessions-page-inner"></div>
+      </section>
+
+      <!-- Bgjob -->
+      <section id="page-bgjob" class="page">
+        <div class="page-header"><h3>🎯 后台任务</h3></div>
+        <div id="bgjob-page-inner"></div>
+      </section>
+
+      <!-- Subtasks -->
+      <section id="page-subtasks" class="page">
+        <div class="page-header"><h3>📨 子任务</h3></div>
+        <div id="subtasks-page-inner"></div>
+      </section>
+
+      <!-- Skills -->
+      <section id="page-skills" class="page">
+        <div class="page-header"><h3>🧩 技能清单</h3></div>
+        <div id="skills-page-inner"></div>
+      </section>
+
+      <!-- Docs -->
+      <section id="page-docs" class="page">
+        <div class="page-header"><h3>📄 文档预览</h3></div>
+        <div class="doc-layout">
+          <div class="doc-tree" id="doc-tree"><div class="loading"><span class="spinner"></span>加载目录...</div></div>
+          <div class="doc-preview" id="doc-preview"><div class="doc-preview-empty">← 选择左侧文件预览</div></div>
+        </div>
+      </section>
+
+      <!-- System -->
+      <section id="page-system" class="page">
+        <div class="page-header"><h3>⚙️ 系统</h3></div>
+        <div id="system-page-inner"></div>
+      </section>
+
+      <!-- Alerts overlay -->
+      <!-- Skill Preview Modal -->
+      <div id="skill-modal-overlay" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.4);z-index:1000" onclick="closeSkillModal()"></div>
+      <div id="skill-modal" style="display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:70vw;max-width:800px;max-height:80vh;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);z-index:1001;overflow:hidden;flex-direction:column">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid var(--border)">
+          <h4 id="skill-modal-title" style="font-size:16px;font-weight:600">📄 技能预览</h4>
+          <button class="btn btn-icon" onclick="closeSkillModal()" style="font-size:18px;width:32px;height:32px">✕</button>
+        </div>
+        <div id="skill-modal-body" style="overflow-y:auto;padding:20px;flex:1"><div class="loading"><span class="spinner"></span>加载中...</div></div>
+      </div>
+
+      <div id="alerts-overlay" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.3);z-index:999" onclick="closeAlerts()"></div>
+      <div id="alerts-panel" style="display:none;position:fixed;top:60px;right:20px;width:400px;max-height:70vh;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);z-index:1000;overflow-y:auto;padding:16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+          <h4 style="font-size:15px;font-weight:600">🔔 告警</h4>
+          <button class="btn btn-sm" onclick="clearAlerts()">清除已确认</button>
+        </div>
+        <div id="alerts-list" style="font-size:13px">加载中...</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/common.js?v=20260501"></script>
+  <script src="/static/app.js?v=2026042722"></script>
+  <script src="/static/pages/dashboard.js?v=2026042722"></script>
+  <script src="/static/pages/finance.js?v=2026042722"></script>
+  <script src="/static/pages/white-pig.js?v=2026042722"></script>
+  <script src="/static/pages/agents.js?v=2026042722"></script>
+  <script src="/static/pages/docs.js?v=2026042722"></script>
+  <script src="/static/pages/cron.js?v=2026042722"></script>
+  <script src="/static/pages/memory.js?v=2026042722"></script>
+  <script src="/static/pages/system.js?v=2026042722"></script>
+  <script src="/static/pages/skills.js?v=2026042722"></script>
+  <script src="/static/pages/bgjob.js?v=2026042923"></script>
+  <script src="/static/pages/subtasks.js?v=2026042923"></script>
+</body>
+</html>

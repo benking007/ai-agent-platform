@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""OpenCode System Dashboard — FastAPI Server"""
+
+import os, json, time, asyncio, secrets, subprocess, glob
+import urllib.request, urllib.error
+from pathlib import Path
+from datetime import datetime
+
+from fastapi import FastAPI, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response, RedirectResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
+
+from api.white_pig import router as white_pig_router
+from api.agents import router as agents_router
+from api.cron import router as cron_router
+from api.memory import router as sessions_router
+from api.skills import router as skills_router
+from api.system import router as system_router
+from api.alerts import router as alerts_router
+from api.audit import router as audit_router
+from api.sse import router as sse_router
+from api.bgjob import router as bgjob_router
+from api.subtasks import router as subtasks_router
+
+# ─── Auth ────────────────────────────────────────────────
+# Single shared token. Anyone with the token has full control of the dashboard.
+# Bind to 0.0.0.0 is intentional (the operator wants external access), so
+# auth is non-negotiable. The token file is mode 0600 in the operator's home.
+TOKEN_FILE = Path(os.getenv("DASHBOARD_TOKEN_FILE", os.path.expanduser("~/.system-dashboard/token")))
+COOKIE_NAME = "dashboard_token"
+HEADER_NAME = "X-Dashboard-Token"
+
+def _load_or_create_token() -> str:
+    if TOKEN_FILE.exists():
+        try:
+            t = TOKEN_FILE.read_text().strip()
+            if t:
+                return t
+        except OSError:
+            pass
+    # First run — generate
+    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_urlsafe(32)
+    TOKEN_FILE.write_text(token)
+    try:
+        TOKEN_FILE.chmod(0o600)
+        TOKEN_FILE.parent.chmod(0o700)
+    except OSError:
+        pass
+    return token
+
+DASHBOARD_TOKEN = _load_or_create_token()
+
+app = FastAPI(title="System Dashboard", version="0.1.0")
+
+# Paths the auth middleware lets through unconditionally. /static/* is just
+# JS/CSS source — they don't contain secrets, and browsers can't easily
+# attach auth headers to <script src>. The HTML page (/) is gated separately
+# so the token never lands on a wide-open page.
+PUBLIC_PATHS_PREFIX = ("/static/",)
+PUBLIC_PATHS_EXACT = {"/favicon.ico"}
+
+
+def _auth_ok(request: Request) -> bool:
+    """Check header → cookie → ?token= query, in that order."""
+    hdr = request.headers.get(HEADER_NAME)
+    if hdr and secrets.compare_digest(hdr, DASHBOARD_TOKEN):
+        return True
+    cookie = request.cookies.get(COOKIE_NAME)
+    if cookie and secrets.compare_digest(cookie, DASHBOARD_TOKEN):
+        return True
+    q = request.query_params.get("token")
+    if q and secrets.compare_digest(q, DASHBOARD_TOKEN):
+        return True
+    return False
+
+
+# CSRF: cookie auth alone isn't enough — a malicious page could still POST
+# cross-origin and the browser will attach our cookie. Require state-changing
+# requests to either present the explicit token header (a CORS preflight will
+# block cross-origin requests from setting a custom header without the server
+# acknowledging it via Access-Control-Allow-Headers, but we don't acknowledge
+# arbitrary origins) OR have an Origin/Referer that matches the request host.
+STATE_CHANGING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
+
+
+def _csrf_ok(request: Request) -> bool:
+    if request.method not in STATE_CHANGING_METHODS:
+        return True
+    # Explicit token header is itself proof — a cross-origin script can't
+    # add this header without an Access-Control-Allow-Headers grant we don't issue.
+    if request.headers.get(HEADER_NAME):
+        return True
+    origin = request.headers.get("origin") or ""
+    referer = request.headers.get("referer") or ""
+    host = request.headers.get("host") or ""
+    if not host:
+        return False
+
+    def _same_host(url: str) -> bool:
+        if not url:
+            return False
+        # cheap-and-correct: host must appear right after scheme://
+        try:
+            after_scheme = url.split("://", 1)[1] if "://" in url else url
+            url_host = after_scheme.split("/", 1)[0]
+            return url_host == host
+        except IndexError:
+            return False
+
+    if origin and _same_host(origin):
+        return True
+    # Browsers often omit Origin on same-origin GETs; for state-changing
+    # requests Origin is normally present. Referer is the fallback.
+    if referer and _same_host(referer):
+        return True
+    return False
+
+
+_LOGIN_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Dashboard auth</title>
+<style>body{font-family:system-ui,sans-serif;background:#0e0e10;color:#eee;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
+.box{background:#1a1a1d;border:1px solid #2a2a2e;padding:24px 32px;border-radius:8px;max-width:480px}
+h1{margin-top:0;font-size:18px}p{color:#aaa;line-height:1.5;font-size:14px}code{background:#0e0e10;padding:2px 6px;border-radius:3px;font-size:12px}
+input{background:#0e0e10;color:#eee;border:1px solid #2a2a2e;padding:8px 12px;border-radius:4px;width:100%;font-family:monospace;font-size:13px;box-sizing:border-box}
+button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:4px;margin-top:8px;cursor:pointer}</style></head>
+<body><div class="box"><h1>🔐 Dashboard auth required</h1>
+<p>Provide the dashboard token to continue. The token is stored at
+<code>~/.system-dashboard/token</code> on the server (mode 0600).</p>
+<form method="get" action="/"><input name="token" placeholder="paste token here" autofocus required><button type="submit">Sign in</button></form>
+<p style="margin-top:20px;font-size:12px;color:#888">Once accepted, the token is stored in an HttpOnly cookie scoped to this host.</p>
+</div></body></html>"""
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    path = request.url.path
+
+    # Static assets always allowed
+    if path in PUBLIC_PATHS_EXACT or any(path.startswith(p) for p in PUBLIC_PATHS_PREFIX):
+        return await call_next(request)
+
+    # API: require token, never auto-redirect (clients should use the header)
+    if path.startswith("/api/"):
+        if not _auth_ok(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if not _csrf_ok(request):
+            return JSONResponse({"error": "csrf check failed"}, status_code=403)
+        return await call_next(request)
+
+    # Everything else (i.e. "/"): if auth ok, render HTML; if ?token= matched
+    # and there's no cookie yet, set the cookie + redirect to a clean URL.
+    if _auth_ok(request):
+        q_token = request.query_params.get("token")
+        if q_token and secrets.compare_digest(q_token, DASHBOARD_TOKEN):
+            # Strip ?token= from URL and set cookie. Mirrors the path so the
+            # operator lands where they intended.
+            response = RedirectResponse(url=path, status_code=302)
+            response.set_cookie(
+                key=COOKIE_NAME, value=DASHBOARD_TOKEN,
+                httponly=True, samesite="lax",
+                # Secure flag would block over plain HTTP — leave off; rely on the
+                # operator running this behind TLS for true external use.
+                max_age=60 * 60 * 24 * 30,
+            )
+            return response
+        return await call_next(request)
+
+    return HTMLResponse(_LOGIN_HTML, status_code=401)
+
+
+app.include_router(white_pig_router)
+app.include_router(agents_router)
+app.include_router(cron_router)
+app.include_router(sessions_router)
+app.include_router(skills_router)
+app.include_router(system_router)
+app.include_router(alerts_router)
+app.include_router(audit_router)
+app.include_router(sse_router)
+app.include_router(bgjob_router)
+app.include_router(subtasks_router)
+# CORS still permissive in terms of method/header so the operator can hit the
+# API from arbitrary origins, BUT credentials must be supplied (token header)
+# so a random origin without the token can't actually do anything.
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+# Config
+CONFIG = {
+    "fin_data_url": os.getenv("FIN_DATA_URL", "http://localhost:8000"),
+    "workspace": Path(os.getenv("WORKSPACE_PATH", "/root/.config/opencode")),
+    "extensions": Path(os.getenv("EXTENSIONS_PATH", "/root/.config/opencode/plugins")),
+    "memory": Path(os.getenv("MEMORY_PATH", "/root/.config/opencode/memory")),
+    "agents": Path(os.getenv("AGENTS_PATH", "/root/.config/opencode/agents")),
+    "cron_jobs": Path(os.getenv("CRON_JOBS_PATH", "/root/.config/opencode/cron/jobs.json")),
+    "cron_runs": Path(os.getenv("CRON_RUNS_PATH", "/root/.config/opencode/cron/runs")),
+    "docs": Path(os.getenv("DOCS_PATH", "/root/.config/opencode/docs")),
+    "skills": Path(os.getenv("SKILLS_PATH", "/root/.config/opencode/skills")),
+}
+
+# ─── Static Files ───────────────────────────────────────
+@app.get("/")
+async def root():
+    """Serve index.html with the auth token injected into window so the
+    frontend can attach it to API requests via X-Dashboard-Token."""
+    html_path = Path(__file__).parent / "static" / "index.html"
+    try:
+        html = html_path.read_text(encoding="utf-8")
+    except OSError as e:
+        return JSONResponse({"error": str(e)}, 500)
+    # Inject token + a fetch shim that adds the auth header to /api/* calls.
+    inject = (
+        f"<script>window.DASHBOARD_TOKEN={json.dumps(DASHBOARD_TOKEN)};"
+        "(function(){const f=window.fetch;window.fetch=function(input,init){"
+        "init=init||{};const url=typeof input==='string'?input:(input&&input.url)||'';"
+        "if(url.indexOf('/api/')===0||url.indexOf(location.origin+'/api/')===0){"
+        "const h=new Headers(init.headers||{});if(!h.has('X-Dashboard-Token'))h.set('X-Dashboard-Token',window.DASHBOARD_TOKEN);"
+        "init.headers=h;init.credentials=init.credentials||'same-origin';}"
+        "return f.call(this,input,init);};})();"
+        "</script>"
+    )
+    if "</head>" in html:
+        html = html.replace("</head>", inject + "</head>", 1)
+    else:
+        html = inject + html
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache, must-revalidate"})
+
+# ─── Dashboard API ──────────────────────────────────────
+def _http_get_status(url: str, timeout: int = 3) -> tuple[int, bytes | None]:
+    """Sync helper for one-shot GET — returns (status_code, body) or (0, None).
+    Wrapped in asyncio.to_thread by callers so the event loop isn't blocked."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return 0, None
+
+
+@app.get("/api/dashboard/status")
+async def dashboard_status():
+    """系统总览状态"""
+    now = datetime.now()
+    is_weekday = now.weekday() < 5
+
+    # Check fin-data health off the event loop. Previously this synchronous
+    # urlopen sat right inside the async handler — every request blocked
+    # the loop for up to 3 seconds, killing SSE / parallel requests.
+    fin_status, _ = await asyncio.to_thread(
+        _http_get_status, f"{CONFIG['fin_data_url']}/api/v1/sources", 3
+    )
+    fin_ok = fin_status == 200
+
+    # Count skills
+    skills_count = 0
+    if CONFIG["skills"].exists():
+        skills_count = len([d for d in CONFIG["skills"].iterdir() if d.is_dir()])
+
+    # Count extensions
+    ext_count = 0
+    if CONFIG["extensions"].exists():
+        ext_count = len([d for d in CONFIG["extensions"].iterdir() if d.is_dir()])
+
+    # Count agents
+    agents = []
+    if CONFIG["agents"].exists():
+        for d in CONFIG["agents"].iterdir():
+            if d.is_dir() and not d.name.startswith("_"):
+                ctx_file = d / "context.md"
+                mtime = ctx_file.stat().st_mtime if ctx_file.exists() else 0
+                agents.append({
+                    "name": d.name,
+                    "hasContext": ctx_file.exists(),
+                    "lastUpdated": datetime.fromtimestamp(mtime).isoformat() if mtime else None
+                })
+
+    # Count agents (continued from above)...
+    session_count = 0
+    session_recent = []
+    try:
+        import sqlite3
+        db_path = Path(os.path.expanduser("~/.local/share/opencode/opencode.db"))
+        if db_path.exists():
+            conn = sqlite3.connect(str(db_path))
+            row = conn.execute("SELECT COUNT(*) FROM session WHERE time_archived IS NULL").fetchone()
+            session_count = row[0] if row else 0
+            rows = conn.execute(
+                "SELECT title, time_created FROM session WHERE time_archived IS NULL ORDER BY time_created DESC LIMIT 5"
+            ).fetchall()
+            for r in rows:
+                session_recent.append({
+                    "title": r[0] or "(untitled)",
+                    "created": datetime.fromtimestamp(r[1] / 1000).isoformat() if r[1] else None,
+                })
+            conn.close()
+    except Exception:
+        pass
+
+    # Cron status
+    cron_status = {"total": 0, "enabled": 0, "lastRunOk": 0, "recentRuns": []}
+    if CONFIG["cron_jobs"].exists():
+        try:
+            jobs = json.loads(CONFIG["cron_jobs"].read_text())
+            cron_status["total"] = len(jobs.get("jobs", []))
+            cron_status["enabled"] = sum(1 for j in jobs.get("jobs", []) if j.get("enabled"))
+        except:
+            pass
+
+    # Recent cron runs
+    if CONFIG["cron_runs"].exists():
+        run_files = sorted(CONFIG["cron_runs"].glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+        for rf in run_files[:5]:
+            try:
+                lines = rf.read_text().strip().split("\n")
+                last = json.loads(lines[-1]) if lines else {}
+                cron_status["recentRuns"].append({
+                    "jobId": rf.stem,
+                    "status": last.get("status", "unknown"),
+                    "ts": last.get("ts"),
+                    "summary": (last.get("summary", "") or "")[:200]
+                })
+                if last.get("status") == "ok":
+                    cron_status["lastRunOk"] += 1
+            except:
+                pass
+
+    return {
+        "timestamp": now.isoformat(),
+        "isWeekday": is_weekday,
+        "services": {
+            "finData": {"status": "ok" if fin_ok else "error", "port": 8000},
+            "dashboard": {"status": "ok", "port": 8001},
+        },
+        "counts": {
+            "skills": skills_count,
+            "extensions": ext_count,
+            "agents": len(agents),
+            "sessions": session_count,
+        },
+        "agents": agents,
+        "cron": cron_status,
+        "sessions": {"total": session_count, "recent": session_recent},
+    }
+
+# ─── Finance API (proxy) ────────────────────────────────
+@app.get("/api/finance/indices")
+async def finance_indices():
+    """代理 fin-data 行情"""
+    status, body = await asyncio.to_thread(
+        _http_get_status, f"{CONFIG['fin_data_url']}/api/v1/sources", 3
+    )
+    if status != 200 or not body:
+        return JSONResponse({"error": "fin-data unavailable", "finDataUrl": CONFIG['fin_data_url']}, 503)
+    try:
+        return json.loads(body)
+    except json.JSONDecodeError as e:
+        return JSONResponse({"error": f"bad json from fin-data: {e}"}, 502)
+
+
+@app.get("/api/finance/health")
+async def finance_health():
+    """fin-data 服务健康检查"""
+    start = time.time()
+    status, _ = await asyncio.to_thread(
+        _http_get_status, f"{CONFIG['fin_data_url']}/api/v1/sources", 3
+    )
+    elapsed = round((time.time() - start) * 1000)
+    return {
+        "status": "ok" if status == 200 else "error",
+        "port": 8000,
+        "latencyMs": elapsed,
+        "url": CONFIG['fin_data_url'],
+    }
+
+# ─── Docs API ────────────────────────────────────────────
+@app.get("/api/docs/list")
+async def docs_list(path: str = Query("", description="子目录")):
+    """列出文档目录下的 markdown 文件"""
+    base = CONFIG["docs"].resolve()
+    target = (base / path).resolve()
+    # is_relative_to is the only safe membership check; startswith on str
+    # representations is bypassable when base is a prefix of a sibling dir
+    # (e.g. /docs/ vs /docs-evil/).
+    if not (target == base or target.is_relative_to(base)):
+        return JSONResponse({"error": "路径越界"}, 403)
+    if not target.exists() or not target.is_dir():
+        return JSONResponse({"error": "目录不存在"}, 404)
+
+    dirs = []
+    mdfiles = []
+    for item in target.iterdir():
+        if item.name.startswith("."):
+            continue
+        if item.is_dir():
+            dirs.append({"name": item.name, "type": "dir", "path": str(item.relative_to(base))})
+        elif item.suffix in (".md", ".MD", ".markdown"):
+            stat = item.stat()
+            mdfiles.append({
+                "name": item.name,
+                "type": "file",
+                "path": str(item.relative_to(base)),
+                "size": stat.st_size,
+                "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+                "mtime_sort": stat.st_mtime,
+            })
+
+    # 目录按名称排序，文件按修改时间降序
+    dirs.sort(key=lambda d: d["name"])
+    mdfiles.sort(key=lambda f: f["mtime_sort"], reverse=True)
+    for f in mdfiles:
+        del f["mtime_sort"]
+    files = dirs + mdfiles
+
+    return {"path": path or "/", "files": files, "count": len(files)}
+
+@app.get("/api/docs/read")
+async def docs_read(path: str = Query(..., description="文件相对路径")):
+    """读取 markdown 文件内容"""
+    base = CONFIG["docs"].resolve()
+    target = (base / path).resolve()
+    if not target.is_relative_to(base):
+        return JSONResponse({"error": "路径越界"}, 403)
+    if not target.exists() or not target.is_file():
+        return JSONResponse({"error": "文件不存在"}, 404)
+    if target.suffix.lower() not in (".md", ".markdown"):
+        return JSONResponse({"error": "仅支持 markdown"}, 400)
+
+    try:
+        content = target.read_text(encoding="utf-8")
+        return {
+            "path": path,
+            "name": target.name,
+            "content": content,
+            "size": len(content),
+        }
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, 500)
+
+# ─── Mount static ────────────────────────────────────────
+static_dir = Path(__file__).parent / "static"
+if static_dir.exists():
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8001, log_level="info")

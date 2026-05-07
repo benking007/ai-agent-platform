@@ -1,0 +1,20 @@
+{
+  "id": "system-dashboard",
+  "name": "System Dashboard",
+  "version": "0.1.0",
+  "description": "OpenCode 全系统监控面板",
+  "author": "WangZeJiang",
+  "config": {
+    "port": 8001,
+    "host": "0.0.0.0",
+    "finDataUrl": "http://localhost:8000",
+    "workspacePath": "/root/.openclaw/workspace",
+    "extensionsPath": "/root/.openclaw/extensions",
+    "memoryPath": "/root/.openclaw/workspace/memory",
+    "agentsPath": "/root/.openclaw/workspace/agents",
+    "cronJobsPath": "/root/.openclaw/cron/jobs.json",
+    "cronRunsPath": "/root/.openclaw/cron/runs",
+    "docsPath": "/root/.openclaw/docs",
+    "enableCors": true
+  }
+}
