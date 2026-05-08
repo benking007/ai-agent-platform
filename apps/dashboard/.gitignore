@@ -1,0 +1,30 @@
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 运行时审计日志（高频写入）
+audit.log
+audit.log.*
+
+# 本地状态 / 缓存
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# 虚拟环境（如果有人在这里 venv 就会进来，预防一下）
+.venv/
+venv/
+
+# OS / 编辑器噪声
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# 部署本地配置（含 token），按设计放在 ~/.system-dashboard/，
+# 但若有人误把它复制进项目目录，gitignore 兜底。
+token
+*.token
