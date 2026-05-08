@@ -138,6 +138,13 @@
         <div id="system-page-inner"></div>
       </section>
 
+      <!-- fin-data (iframe，复用 fin-data SPA 完整页面) -->
+      <!-- iframe 创建放在 page 切换时（lazy），避免 dashboard 启动时拉 ~5K 行 fin-data JS。
+           容器 .page-findata 让 iframe 撑满 main 区域。 -->
+      <section id="page-findata" class="page page-findata">
+        <div id="findata-iframe-mount"></div>
+      </section>
+
       <!-- Alerts overlay -->
       <!-- Skill Preview Modal -->
       <div id="skill-modal-overlay" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.4);z-index:1000" onclick="closeSkillModal()"></div>

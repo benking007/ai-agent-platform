@@ -6,8 +6,10 @@ import urllib.request, urllib.error
 from pathlib import Path
 from datetime import datetime
 
+import httpx
+
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response, RedirectResponse, HTMLResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, RedirectResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -540,7 +542,113 @@ async def docs_read(path: str = Query(..., description="文件相对路径")):
     except Exception as e:
         return JSONResponse({"error": str(e)}, 500)
 
+# ─── fin-data 反向代理 + 静态资源 ──────────────────────────
+# 设计：fin-data 服务（:8000）退役自身的 /static 与 / 入口后，dashboard 成为
+# 唯一 web entry。这里做两件事：
+#
+#   1. /api/findata/{path:path} 反代 → http://localhost:8000/{path}
+#      自动注入 X-Fin-Data-Token（从 .env 加载，systemd EnvironmentFile 提供），
+#      浏览器永远拿不到 fin-data token——比"在 / HTML 模板里 inject token"
+#      更安全。
+#
+#   2. /static/findata 直接服务 fin-data 前端文件（在 dashboard 仓内副本）。
+#      其中 reports/ 子目录用 symlink 指向 services/fin_data/static/reports/
+#      物理目录，让 fin-data 进程仍是 reports 文件的 writer，dashboard 进程
+#      只是 reader。
+FIN_DATA_URL = os.getenv("FIN_DATA_URL", "http://localhost:8000")
+FIN_DATA_TOKEN = os.getenv("FIN_DATA_TOKEN", "").strip().strip("'\"")
+
+# 跳过的 hop-by-hop headers + Content-Length（FastAPI/Starlette 自己算）
+_HOP_HEADERS = {
+    "host", "connection", "keep-alive", "transfer-encoding", "te",
+    "trailer", "upgrade", "proxy-authorization", "proxy-authenticate",
+    "content-length", "content-encoding",
+}
+
+_findata_client: httpx.AsyncClient | None = None
+
+@app.on_event("startup")
+async def _findata_proxy_startup():
+    global _findata_client
+    _findata_client = httpx.AsyncClient(
+        base_url=FIN_DATA_URL, timeout=30.0,
+        # 关键：fin-data 升级 HTTP/1.1 走 keep-alive，连接池避免每请求建连
+    )
+
+@app.on_event("shutdown")
+async def _findata_proxy_shutdown():
+    global _findata_client
+    if _findata_client is not None:
+        await _findata_client.aclose()
+        _findata_client = None
+
+
+@app.api_route(
+    "/api/findata/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    include_in_schema=False,
+)
+async def findata_proxy(path: str, request: Request):
+    """转发到 :8000，自动注入 X-Fin-Data-Token；body / query / headers 透传。"""
+    if _findata_client is None:
+        return JSONResponse({"error": "proxy_not_ready"}, 503)
+
+    # Build upstream URL: 把 /api/findata/<path> 还原成 /<path>
+    upstream = "/" + path
+    if request.url.query:
+        upstream += "?" + request.url.query
+
+    # Headers: 保留客户端 headers（含 X-Admin-Password 等），去掉 hop-by-hop +
+    # Host + Dashboard token（不外漏给 fin-data），加上 X-Fin-Data-Token。
+    fwd_headers = {
+        k: v for k, v in request.headers.items()
+        if k.lower() not in _HOP_HEADERS and k.lower() != HEADER_NAME.lower()
+    }
+    if FIN_DATA_TOKEN:
+        fwd_headers["X-Fin-Data-Token"] = FIN_DATA_TOKEN
+
+    body = await request.body()
+
+    try:
+        upstream_resp = await _findata_client.request(
+            method=request.method,
+            url=upstream,
+            headers=fwd_headers,
+            content=body if body else None,
+        )
+    except httpx.RequestError as e:
+        return JSONResponse(
+            {"error": "findata_upstream_unreachable", "detail": str(e)[:200]},
+            502,
+        )
+
+    # 透传响应（含状态码 + headers，去掉 hop-by-hop）
+    resp_headers = {
+        k: v for k, v in upstream_resp.headers.items()
+        if k.lower() not in _HOP_HEADERS
+    }
+    return Response(
+        content=upstream_resp.content,
+        status_code=upstream_resp.status_code,
+        headers=resp_headers,
+        media_type=upstream_resp.headers.get("content-type"),
+    )
+
+
 # ─── Mount static ────────────────────────────────────────
+# 顺序敏感：更具体的 prefix（/static/findata/reports）必须先 mount，否则会被
+# 后挂的 /static 同名前缀拦截。fin-data reports 物理目录在 services/fin_data/
+# static/reports，由 fin-data 进程作为 writer，dashboard 进程仅作 reader。
+_findata_reports_dir = (
+    Path(__file__).parent.parent.parent / "services" / "fin_data" / "static" / "reports"
+).resolve()
+if _findata_reports_dir.exists():
+    app.mount(
+        "/static/findata/reports",
+        StaticFiles(directory=str(_findata_reports_dir)),
+        name="findata-reports",
+    )
+
 static_dir = Path(__file__).parent / "static"
 if static_dir.exists():
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")

@@ -4,6 +4,7 @@
 
 const PAGES = [
   { id: 'dashboard', icon: '📊', label: '总览' },
+  { id: 'findata',   icon: '💹', label: 'fin-data' },
   { id: 'finance',   icon: '📈', label: '财经' },
   { id: 'whitepig',  icon: '🐷', label: '白猪' },
   { id: 'agents',    icon: '🤖', label: 'Agent' },
@@ -78,6 +79,20 @@ function switchPage(pageId) {
   if (pageId === 'subtasks') loadSubtasks();
   if (pageId === 'skills') loadSkills();
   if (pageId === 'system') loadSystem();
+  if (pageId === 'findata') loadFindata();
+}
+
+// ─── fin-data iframe lazy mount ──────────────────────
+// 第一次进 fin-data 这个 page 时才创建 iframe，避免 dashboard 启动加载 5K 行
+// fin-data JS。再次进入复用同一个 iframe（不刷新，保留 fin-data 内部状态）。
+function loadFindata() {
+  const mount = document.getElementById('findata-iframe-mount');
+  if (!mount || mount.querySelector('iframe')) return;
+  const ifr = document.createElement('iframe');
+  ifr.src = '/static/findata/new_index.html';
+  ifr.title = 'fin-data 财经数据后台';
+  ifr.className = 'findata-iframe';
+  mount.appendChild(ifr);
 }
 
 // ─── Theme ────────────────────────────────────────────

@@ -461,10 +461,21 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     from health_routes import router as health_router
     app.include_router(health_router)
 
-    # ---- / 与 /static 端点（已抽到 index_routes.py） ----
-    from index_routes import attach_index_routes
-    _index_static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-    attach_index_routes(app, static_dir=_index_static_dir, fin_data_token=FIN_DATA_TOKEN)
+    # ---- / 与 /static 端点 ────────────────────────────────────
+    # 2026-05-08：fin-data 前端已合并入 dashboard（apps/dashboard/static/findata/），
+    # 由 dashboard 的 /api/findata/* 反代回本服务，浏览器永远不直接打 :8000。
+    # fin-data 自身只 serve 一个极简 / 状态页（用于人工 curl / 健康检查），
+    # /static 完全退役（旧前端文件由 dashboard 静态服务托管，reports/ 仍写在
+    # 本进程的 services/fin_data/static/reports/ 物理目录，dashboard 通过
+    # symlink 读）。
+    @app.get("/")
+    def _root_status():
+        return JSONResponse({
+            "service": "fin-data",
+            "status": "ok",
+            "ui": "merged into dashboard at :8001/?#findata (proxied via /api/findata/*)",
+            "docs": "/docs",
+        })
 
     # ---- /flash 系列端点（已抽到 flash_routes.py） ----
     from flash_routes import router as flash_router
