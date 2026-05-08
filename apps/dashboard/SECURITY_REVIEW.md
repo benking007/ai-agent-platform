@@ -1,7 +1,7 @@
 # system-dashboard 安全 + 质量审查与修复记录
 
 **日期**：2026-05-01
-**范围**：`/root/.config/opencode/plugins/system-dashboard/`（FastAPI + 静态前端，0.0.0.0:8001）
+**范围**：`/root/workspace/ai-agent-platform/apps/dashboard/`（FastAPI + 静态前端，0.0.0.0:8001；2026-05-08 从 `/root/.config/opencode/plugins/system-dashboard/` 迁入）
 **触发**：在给 dashboard 加 Claude/opencode bgjob 双源支持时顺手做的代码 review，发现一批 P0/P1 问题，分 3 个 phase 修复。
 
 ---

@@ -8,8 +8,10 @@ __pycache__/
 # --- 凭证 / 进程文件 ---
 .env
 .fin-data.pid
-data/xueqiu_cookie.txt    # 真实 cookie，绝对不入仓
-data/agent_memory.json    # 运行时持久化，不入仓
+# 真实 cookie，绝对不入仓
+data/xueqiu_cookie.txt
+# 运行时持久化，不入仓
+data/agent_memory.json
 
 # --- 数据 / 日志 / 缓存（运行时产物） ---
 data/fin_data.db

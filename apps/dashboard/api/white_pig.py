@@ -6,7 +6,7 @@
 """
 
 import sys
-sys.path.insert(0, '/root/.config/opencode/scripts')
+sys.path.insert(0, '/root/workspace/ai-agent-platform/lib')
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse

@@ -244,7 +244,7 @@ curl -s "http://127.0.0.1:8000/flash?start=2025-01-01&end=2026-01-01" | head -c 
 curl -s -H "$H" "http://${EXT_IP}:8000/api/v1/sources/__nonexistent__/dates" | head -c 200          # 期望 source_not_found，无 detail
 
 # CORS wildcard rejection
-FIN_DATA_CORS_ORIGINS='*' /root/.config/opencode/plugins/fin-data/.venv/bin/python3 \
+FIN_DATA_CORS_ORIGINS='*' /root/workspace/ai-agent-platform/services/fin_data/.venv/bin/python3 \
   -c "import query_api"                                                                              # 期望 RuntimeError
 
 # Phase 3: realtime 独立 pool（20 realtime + 5 db 并发应在数秒内完成）

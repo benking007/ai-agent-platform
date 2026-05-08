@@ -498,10 +498,10 @@ PK：`(change_date, ts_code)`；索引 `(change_date)`、`(ts_code)`。
 源数据全部在 `/root/.claude/bgjobs/scripts/cz100/{cz100-backtest, state.db, v4, v5}/`（`state.db.inout_changes` / `state.db.rebalance_dates` 是 5.6/5.7 的源）。重新导入：
 
 ```bash
-/root/.config/opencode/plugins/fin-data/.venv/bin/python \
+/root/workspace/ai-agent-platform/services/fin_data/.venv/bin/python \
     /root/.claude/bgjobs/scripts/cz100/v5/migrate/migrate_to_fin_data.py --dry-run
 # 确认无误后：
-/root/.config/opencode/plugins/fin-data/.venv/bin/python \
+/root/workspace/ai-agent-platform/services/fin_data/.venv/bin/python \
     /root/.claude/bgjobs/scripts/cz100/v5/migrate/migrate_to_fin_data.py --apply
 ```
 
