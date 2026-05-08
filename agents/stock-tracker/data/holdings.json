@@ -1,0 +1,42 @@
+{
+  "trade_date": "2026-05-06",
+  "_note": "stock-tracker 当前持仓 source-of-truth（首版回填，与 context.md 保持同步）",
+  "holdings": [
+    {
+      "symbol": "300552",
+      "name": "万集科技",
+      "price": 27.32,
+      "position_ratio": 1.0,
+      "tier": 1,
+      "theme": "鸿蒙智行",
+      "stop_loss": 25.95,
+      "stop_profit": 30.05,
+      "pool_type": "core",
+      "buy_time": "2026-05-06T15:00:00+08:00"
+    },
+    {
+      "symbol": "300763",
+      "name": "锦浪科技",
+      "price": 97.92,
+      "position_ratio": 0.5,
+      "tier": 1,
+      "theme": "光伏逆变器",
+      "stop_loss": 93.02,
+      "stop_profit": 107.71,
+      "pool_type": "core",
+      "buy_time": "2026-05-06T15:00:00+08:00"
+    },
+    {
+      "symbol": "600783",
+      "name": "鲁信创投",
+      "price": 21.93,
+      "position_ratio": 0.5,
+      "tier": 3,
+      "theme": "试仓",
+      "stop_loss": 20.83,
+      "stop_profit": 24.12,
+      "pool_type": "core",
+      "buy_time": "2026-05-06T15:00:00+08:00"
+    }
+  ]
+}
