@@ -3,6 +3,5 @@ __pycache__/
 *.pyc
 *.pyo
 .verify-token
-verify_unified.py
 /tmp/
 .env
