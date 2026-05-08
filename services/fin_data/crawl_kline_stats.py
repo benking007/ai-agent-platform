@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+全 A 股红 K 线统计爬虫
+
+架构：原始日线存 DB (daily_kline 表) → 基于 DB 本地计算统计 → 结果存 kline_stats 表
+
+日常模式（默认）：
+  1. 从 Tushare 获取今日全市场日线（1 次 API，~5000 条）
+  2. 写入 daily_kline 表
+  3. 从 daily_kline 表读取最近 30 天数据，本地计算红K统计
+  4. 结果写入 kline_stats 表
+
+首次初始化用 scripts/init_kline_stats.py（获取30天历史日线入库）
+
+用法:
+    python3 crawl_kline_stats.py                # 日常增量（1次API + 本地计算）
+    python3 crawl_kline_stats.py --date 20260409  # 指定日期
+"""
+
+import argparse
+import json
+import logging
+import os
+import time
+from datetime import datetime, timedelta
+from typing import Optional
+
+import pandas as pd
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("crawl_kline_stats")
+
+
+# ================================================================
+#  Tushare 数据获取（仅获取 1 天）
+# ================================================================
+
+def _get_pro():
+    token = os.environ.get("TUSHARE_TOKEN", "")
+    if not token:
+        logger.error("未设置 TUSHARE_TOKEN")
+        return None
+    import tushare as ts
+    return ts.pro_api(token)
+
+
+def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) -> str | None:
+    """
+    获取单日全市场日线并写入 daily_kline 表
+
+    Args:
+        trade_date: YYYYMMDD，默认自动找最近交易日
+
+    Returns:
+        实际获取到数据的交易日期，失败返回 None
+    """
+    from db import upsert_daily_kline, count_daily_kline_by_date
+
+    if name_map is None:
+        name_map = {}
+
+    # 用本地 tushare_trade_cal 表精准定位"最近一个开市日"。比之前的"按
+    # 日历日盲扫 N 天"鲁棒得多 —— 长假/双休/调休都能正确识别。
+    if trade_date is None:
+        from db import init_db, get_connection
+        init_db()
+        conn = get_connection()
+        try:
+            # 1. 找 ≤ today 的最近开市日（双交易所有重复，DISTINCT）
+            row = conn.execute(
+                "SELECT MAX(cal_date) AS d FROM tushare_trade_cal "
+                "WHERE is_open = 1 AND cal_date <= CURDATE()"
+            ).fetchone()
+            latest_open = row["d"] if row and row["d"] else None
+            if latest_open:
+                target = latest_open.strftime("%Y%m%d") if hasattr(latest_open, "strftime") else str(latest_open).replace("-", "")
+                # 2. DB 已有就直接返回
+                if count_daily_kline_by_date(target) > 0:
+                    logger.info(f"{target} (最近开市日) 已在 DB，跳过获取")
+                    return target
+                trade_date = target  # 待 Tushare 抓取
+
+            # 3. 抓 Tushare（如果 trade_date 已定）
+            if trade_date:
+                try:
+                    df = pro.daily(trade_date=trade_date)
+                    if df is None or len(df) == 0:
+                        logger.warning(f"{trade_date} Tushare 返回空（盘中或上游延迟）")
+                        trade_date = None
+                except Exception as e:
+                    logger.warning(f"Tushare 获取 {trade_date} 失败: {e}")
+                    trade_date = None
+
+            # 4. 抓失败 → 退到上一个开市日（trade_cal.pretrade_date）
+            if trade_date is None and latest_open:
+                row = conn.execute(
+                    "SELECT pretrade_date AS p FROM tushare_trade_cal "
+                    "WHERE cal_date = %s AND is_open = 1 LIMIT 1",
+                    (latest_open,)
+                ).fetchone()
+                pretrade = row["p"] if row and row["p"] else None
+                if pretrade:
+                    pretrade_str = pretrade.strftime("%Y%m%d") if hasattr(pretrade, "strftime") else str(pretrade).replace("-", "")
+                    if count_daily_kline_by_date(pretrade_str) > 0:
+                        logger.warning(f"今日开市日 {target} 数据未到，回退到上一开市日 {pretrade_str} 用存量计算")
+                        return pretrade_str
+
+            # 5. 最终兜底：daily_kline 最新交易日（trade_cal 异常时仍可用）
+            row = conn.execute(
+                "SELECT trade_date FROM daily_kline ORDER BY trade_date DESC LIMIT 1"
+            ).fetchone()
+            if row:
+                latest = row["trade_date"] if hasattr(row, "__getitem__") else row[0]
+                logger.warning(f"trade_cal/Tushare 均不可用，最终兜底到 DB 最新日 {latest}")
+                return latest
+        finally:
+            conn.close()
+
+    if trade_date is None:
+        logger.error("无法找到最近交易日数据（trade_cal / Tushare / DB 全不可用）")
+        return None
+
+    # 检查是否已入库
+    from db import count_daily_kline_by_date
+    existing = count_daily_kline_by_date(trade_date)
+    if existing > 0:
+        logger.info(f"{trade_date} 已有 {existing} 条日线，跳过")
+        return trade_date
+
+    # 获取数据
+    try:
+        df = pro.daily(trade_date=trade_date)
+        if df is None or len(df) == 0:
+            logger.warning(f"{trade_date} 无数据（非交易日？）")
+            return None
+    except Exception as e:
+        logger.error(f"获取日线失败: {e}")
+        return None
+
+    # 补充名称并写入 DB
+    items = df.to_dict("records")
+    for item in items:
+        item["name"] = name_map.get(item.get("ts_code", ""), "")
+
+    count = upsert_daily_kline(items, trade_date)
+    logger.info(f"写入 daily_kline: {trade_date} → {count} 条")
+    return trade_date
+
+
+# ================================================================
+#  基于 DB 本地计算红K统计
+# ================================================================
+
+def calc_stats_from_db(lookback: int = 30) -> list[dict]:
+    """
+    从 daily_kline 表读取最近 N 天数据，计算红K统计
+
+    Returns:
+        统计结果列表
+    """
+    from db import init_db, get_connection
+
+    init_db()
+    conn = get_connection()
+
+    try:
+        # 获取最近 lookback 个交易日
+        dates_rows = conn.execute(
+            "SELECT DISTINCT trade_date FROM daily_kline ORDER BY trade_date DESC LIMIT ?",
+            (lookback + 10,)  # 多取一些用于连续红K计算
+        ).fetchall()
+
+        if not dates_rows:
+            logger.error("daily_kline 表无数据，请先运行初始化")
+            return []
+
+        trade_dates = [r["trade_date"] for r in dates_rows]
+        logger.info(f"DB 中有 {len(trade_dates)} 个交易日 ({trade_dates[-1]}~{trade_dates[0]})")
+
+        # 读取全部数据
+        placeholders = ",".join("?" * len(trade_dates))
+        rows = conn.execute(
+            f"""SELECT ts_code, code, name, trade_date, open, close, pct_chg
+                FROM daily_kline
+                WHERE trade_date IN ({placeholders})
+                ORDER BY ts_code, trade_date ASC""",
+            trade_dates,
+        ).fetchall()
+
+        logger.info(f"读取 {len(rows)} 条日线记录")
+
+    finally:
+        conn.close()
+
+    if not rows:
+        return []
+
+    # 转为 DataFrame 计算
+    df = pd.DataFrame([dict(r) for r in rows])
+    df["open"] = pd.to_numeric(df["open"], errors="coerce")
+    df["close"] = pd.to_numeric(df["close"], errors="coerce")
+    df["pct_chg"] = pd.to_numeric(df["pct_chg"], errors="coerce")
+    df = df.dropna(subset=["open", "close"])
+    df["is_red"] = (df["close"] > df["open"]).astype(int)
+
+    # 最近 lookback 个交易日（用于红K天数和涨跌幅）
+    recent_dates = sorted(trade_dates)[-lookback:]
+
+    results = []
+    for ts_code, group in df.groupby("ts_code"):
+        group = group.sort_values("trade_date").reset_index(drop=True)
+        if len(group) < 2:
+            continue
+
+        # 1. 连续红K（用全量数据，从最新往回数）
+        consecutive = 0
+        for idx in range(len(group) - 1, -1, -1):
+            if group.iloc[idx]["is_red"] == 1:
+                consecutive += 1
+            else:
+                break
+
+        # 2. 最近 lookback 天的红K天数
+        recent = group[group["trade_date"].isin(recent_dates)]
+        red_days = int(recent["is_red"].sum()) if len(recent) > 0 else 0
+
+        # 3. 区间涨跌幅
+        if len(recent) >= 2:
+            first_close = recent.iloc[0]["close"]
+            last_close = recent.iloc[-1]["close"]
+            chg = round((last_close / first_close - 1) * 100, 2) if first_close > 0 else 0
+        else:
+            chg = 0
+
+        latest = group.iloc[-1]
+        code = latest.get("code", ts_code.split(".")[0])
+        name = latest.get("name", "")
+
+        results.append({
+            "ts_code": ts_code,
+            "code": code,
+            "name": name,
+            "latest_date": str(latest["trade_date"]),
+            "latest_close": float(latest["close"]),
+            "latest_pct_chg": round(float(latest.get("pct_chg", 0) or 0), 2),
+            "consecutive_red_days": consecutive,
+            "red_days_in_period": red_days,
+            "period_days": len(recent),
+            "period_change_pct": chg,
+        })
+
+    results.sort(key=lambda x: x["consecutive_red_days"], reverse=True)
+    logger.info(f"统计完成: {len(results)} 只股票")
+
+    if results:
+        max_s = results[0]["consecutive_red_days"]
+        avg_r = sum(r["red_days_in_period"] for r in results) / len(results)
+        avg_c = sum(r["period_change_pct"] for r in results) / len(results)
+        up = sum(1 for r in results if r["period_change_pct"] > 0)
+        logger.info(f"  最长连红: {max_s}天 | 平均红K: {avg_r:.1f} | 平均涨幅: {avg_c:.2f}% | 涨/跌: {up}/{len(results)-up}")
+
+    return results
+
+
+# ================================================================
+#  存储统计结果
+# ================================================================
+
+def save_stats_to_db(stats: list[dict], date_str: str = None):
+    """保存统计结果到 kline_stats 表"""
+    if date_str is None:
+        date_str = datetime.now().strftime("%Y-%m-%d")
+    from db import init_db, get_connection
+    init_db()
+    conn = get_connection()
+    try:
+        conn.execute("DELETE FROM kline_stats WHERE date = ?", (date_str,))
+        created_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+        for item in stats:
+            conn.execute(
+                """INSERT INTO kline_stats (
+                    date, ts_code, code, name, latest_close, latest_pct_chg,
+                    consecutive_red_days, red_days_in_period, period_days,
+                    period_change_pct, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (date_str, item["ts_code"], item["code"], item.get("name", ""),
+                 item["latest_close"], item["latest_pct_chg"],
+                 item["consecutive_red_days"], item["red_days_in_period"],
+                 item["period_days"], item["period_change_pct"], created_at),
+            )
+        conn.commit()
+        logger.info(f"kline_stats 写入 {len(stats)} 条 (date={date_str})")
+    finally:
+        conn.close()
+
+
+def save_stats_to_json(stats: list[dict], date_str: str = None):
+    """保存到 JSON 归档"""
+    if date_str is None:
+        date_str = datetime.now().strftime("%Y-%m-%d")
+    out_dir = os.path.join(os.path.dirname(__file__), "data", "kline_stats")
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, f"{date_str}.json")
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump({"date": date_str, "count": len(stats), "items": stats},
+                  f, ensure_ascii=False, indent=2)
+    logger.info(f"JSON: {out_path}")
+
+
+# ================================================================
+#  主流程
+# ================================================================
+
+def run_kline_crawl(trade_date: str = None, lookback: int = 30) -> list[dict]:
+    """
+    日常定时任务入口：
+    1. 获取今日日线（1次 Tushare API）→ 存入 daily_kline
+    2. 从 daily_kline 读取最近30天 → 本地计算红K统计
+    3. 结果存入 kline_stats
+    """
+    start_time = time.time()
+    logger.info("=" * 50)
+    logger.info("开始红 K 线统计...")
+
+    pro = _get_pro()
+    if pro is None:
+        return []
+
+    # 获取名称
+    name_map = {}
+    try:
+        df_names = pro.stock_basic(exchange='', list_status='L', fields='ts_code,name')
+        name_map = dict(zip(df_names['ts_code'], df_names['name']))
+        logger.info(f"股票名称: {len(name_map)} 只")
+    except Exception as e:
+        logger.warning(f"名称获取失败: {e}")
+    time.sleep(0.3)
+
+    # 步骤1: 获取今日日线 → 存入 daily_kline
+    actual_date = fetch_and_store_daily(pro, trade_date=trade_date, name_map=name_map)
+    if actual_date is None:
+        logger.error("无法获取日线数据")
+        return []
+
+    # 步骤2: 从 DB 本地计算统计
+    stats = calc_stats_from_db(lookback=lookback)
+    if not stats:
+        return []
+
+    # 步骤3: 保存统计结果
+    date_str = datetime.now().strftime("%Y-%m-%d")
+    save_stats_to_db(stats, date_str)
+    save_stats_to_json(stats, date_str)
+
+    elapsed = round(time.time() - start_time, 1)
+    logger.info(f"全流程完成 ({elapsed}s)")
+    return stats
+
+
+# ================================================================
+#  CLI
+# ================================================================
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="全 A 股红 K 线统计（增量模式）")
+    parser.add_argument("--date", type=str, default=None, help="指定交易日期 YYYYMMDD（默认自动找最近交易日）")
+    parser.add_argument("--lookback", type=int, default=30, help="统计周期 (默认: 30)")
+    args = parser.parse_args()
+
+    stats = run_kline_crawl(trade_date=args.date, lookback=args.lookback)
+
+    if stats:
+        print(f"\n✅ 统计完成: {len(stats)} 只")
+        print(f"\n{'股票名称':<10s} {'代码':<10s} {'连红天数':>6s}  {'红K天数':>6s}  {'30日涨幅':>8s}")
+        print("-" * 58)
+        for s in stats[:20]:
+            name = s.get('name', '') or s['code']
+            chg = s['period_change_pct']
+            chg_str = f"+{chg:.2f}%" if chg >= 0 else f"{chg:.2f}%"
+            fire = " 🔥" if s['consecutive_red_days'] >= 8 else ""
+            rocket = " 🚀" if chg > 40 else ""
+            print(f"  {name:<10s} {s['code']:<10s} {s['consecutive_red_days']:>2d} 天{fire:<4s} {s['red_days_in_period']:>2d} 天   {chg_str:>8s}{rocket}")

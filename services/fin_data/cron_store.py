@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+定时任务与执行日志的存储与执行器。
+
+- 表 cron_tasks：任务（分类 source_id、cron 表达式、是否启用）
+- 表 cron_logs：每次执行的开始/结束时间、状态、输出
+- 执行：按 source_id 映射到具体命令（如同花快讯 -> crawl_ths_flash.py），subprocess 执行并记录日志
+"""
+
+import os
+import subprocess
+import sys
+import threading
+from datetime import datetime, timezone, timedelta
+from typing import Any, Optional
+
+from db import get_connection, get_db_path
+
+BEIJING_TZ = timezone(timedelta(hours=8))
+
+# 各分类对应的抓取命令（工作目录为项目根）
+_PYTHON = sys.executable  # 使用当前 venv 内的 Python，确保依赖可用
+
+SOURCE_COMMANDS = {
+    # 同花快讯：本地环境普遍存在证书链不完整问题，定时任务默认跳过 SSL 校验
+    "ths_flash": [_PYTHON, "crawl_ths_flash.py", "--no-verify-ssl"],
+    "yp_topic": [_PYTHON, "crawl_yp_topic.py"],
+    "xuangubao_pool": [_PYTHON, "crawl_xuangubao_pool.py"],
+    "eastmoney_org_trade": [_PYTHON, "crawl_eastmoney_org_trade.py"],
+    "emo_mover_interpret": [_PYTHON, "crawl_emo_mover_interpret.py"],
+    "sentiment_popular": [_PYTHON, "crawl_sentiment_popular.py"],
+    "paper_trade_weekly_buy": [_PYTHON, "-c", "from paper_trade_scheduler import weekly_buy_job; print(weekly_buy_job())"],
+    "paper_trade_daily_sell": [_PYTHON, "-c", "from paper_trade_scheduler import daily_sell_job; print(daily_sell_job())"],
+    "paper_trade_weekly_snapshot": [_PYTHON, "-c", "from paper_trade_scheduler import weekly_snapshot_job; print(weekly_snapshot_job())"],
+    "sentiment_analysis": [_PYTHON, "crawl_sentiment.py"],
+    "kline_stats": [_PYTHON, "crawl_kline_stats.py"],
+    # 行业龙头池：每日盘后流水线 / 每周维护建议（dry-run）
+    "industry_leaders_daily": [
+        _PYTHON, "-c",
+        "import json,datetime;"
+        "from industry_leaders import importer;"
+        "d=datetime.date.today().isoformat();"
+        "print(json.dumps(importer.import_all(d), ensure_ascii=False))",
+    ],
+    # ⚠️ DEPRECATED 2026-05-01：低位资金热度 v4 + 龙头多源共振方向判断对但 in_low_position
+    # 门槛卡死，连续 17 个交易日核心池 0 命中。已被 red_k_pick v1 取代。任务保留是为了
+    # 不打断历史日志连续性；jobs.json 中 enabled=0 即可停跑。
+    "stock_tracker_leader_pick": [
+        _PYTHON, "../../agents/stock-tracker/scripts/leader_paper_trade.py",
+    ],
+    # red-k 趋势启动选股 v1（取代 low-position-pick + leader-pick）
+    # 跑在每日 15:20，输出 JSON 到 stock-tracker/data/red_k_pick_{date}.json
+    "red_k_pick": [_PYTHON, "red_k_pick.py"],
+    # 每日凌晨 3:00 跑表清理：按 cleanup_config.json 的 retention_days 删除旧行，
+    # 跑完执行 OPTIMIZE TABLE 把磁盘还给 OS。--apply 启用真实清理。
+    "cleanup_tables": [_PYTHON, "cleanup_tables.py", "--apply"],
+    "industry_leaders_weekly": [
+        _PYTHON, "-c",
+        "import json;"
+        "from industry_leaders import store;"
+        "from industry_leaders.importer import (RETIRE_SOFT_BELOW, DEMOTE_TIER1_BELOW, DEMOTE_TIER2_BELOW);"
+        "leads=store.list_leaders(active=True, limit=20000);"
+        "p=[r for r in leads if (float(r.get('score') or 0) >= DEMOTE_TIER1_BELOW and r['tier']>1) "
+        "or (float(r.get('score') or 0) >= DEMOTE_TIER2_BELOW and r['tier']>2)];"
+        "q=[r for r in leads if r['tier']==3 and float(r.get('score') or 0) < RETIRE_SOFT_BELOW];"
+        "print(json.dumps({'suggest_promote':len(p),'suggest_retire':len(q),"
+        "'sample_promote':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in p[:10]],"
+        "'sample_retire':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in q[:10]]}, ensure_ascii=False))",
+    ],
+}
+
+CRON_SCHEMA = """
+CREATE TABLE IF NOT EXISTS cron_tasks (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id     TEXT NOT NULL,
+    label         TEXT,
+    cron_expr     TEXT NOT NULL,
+    enabled       INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cron_logs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id      INTEGER NOT NULL,
+    started_at   TEXT NOT NULL,
+    finished_at  TEXT,
+    status       TEXT NOT NULL,
+    output       TEXT,
+    error_msg    TEXT,
+    FOREIGN KEY (task_id) REFERENCES cron_tasks(id)
+);
+CREATE INDEX IF NOT EXISTS idx_cron_logs_task_id ON cron_logs(task_id);
+CREATE INDEX IF NOT EXISTS idx_cron_logs_started_at ON cron_logs(started_at);
+"""
+
+
+def _project_root() -> str:
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _now_iso() -> str:
+    return datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+
+
+def init_cron_tables(db_path: Optional[str] = None) -> None:
+    conn = get_connection(db_path)
+    try:
+        conn.executescript(CRON_SCHEMA)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_tasks(db_path: Optional[str] = None) -> list[dict]:
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT id, source_id, label, cron_expr, enabled, created_at, updated_at FROM cron_tasks ORDER BY id"
+        )
+        rows = cur.fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_task(task_id: int, db_path: Optional[str] = None) -> Optional[dict]:
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT id, source_id, label, cron_expr, enabled, created_at, updated_at FROM cron_tasks WHERE id = ?",
+            (task_id,),
+        )
+        row = cur.fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def create_task(
+    source_id: str,
+    cron_expr: str,
+    label: Optional[str] = None,
+    enabled: bool = True,
+    db_path: Optional[str] = None,
+) -> dict:
+    init_cron_tables(db_path)
+    now = _now_iso()
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "INSERT INTO cron_tasks (source_id, label, cron_expr, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (source_id, label or "", cron_expr, 1 if enabled else 0, now, now),
+        )
+        conn.commit()
+        task_id = cur.lastrowid
+        return get_task(task_id, db_path) or {}
+    finally:
+        conn.close()
+
+
+def update_task(
+    task_id: int,
+    cron_expr: Optional[str] = None,
+    enabled: Optional[bool] = None,
+    label: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> Optional[dict]:
+    conn = get_connection(db_path)
+    try:
+        updates = []
+        params = []
+        if cron_expr is not None:
+            updates.append("cron_expr = ?")
+            params.append(cron_expr)
+        if enabled is not None:
+            updates.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        if label is not None:
+            updates.append("label = ?")
+            params.append(label)
+        if not updates:
+            return get_task(task_id, db_path)
+        updates.append("updated_at = ?")
+        params.append(_now_iso())
+        params.append(task_id)
+        conn.execute(
+            "UPDATE cron_tasks SET " + ", ".join(updates) + " WHERE id = ?",
+            params,
+        )
+        conn.commit()
+        return get_task(task_id, db_path)
+    finally:
+        conn.close()
+
+
+def delete_task(task_id: int, db_path: Optional[str] = None) -> bool:
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute("DELETE FROM cron_tasks WHERE id = ?", (task_id,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def add_log(task_id: int, status: str = "running", db_path: Optional[str] = None) -> int:
+    init_cron_tables(db_path)
+    now = _now_iso()
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "INSERT INTO cron_logs (task_id, started_at, status) VALUES (?, ?, ?)",
+            (task_id, now, status),
+        )
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        conn.close()
+
+
+def update_log(
+    log_id: int,
+    status: str,
+    output: Optional[str] = None,
+    error_msg: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> None:
+    now = _now_iso()
+    conn = get_connection(db_path)
+    try:
+        conn.execute(
+            "UPDATE cron_logs SET finished_at = ?, status = ?, output = ?, error_msg = ? WHERE id = ?",
+            (now, status, output or "", error_msg or "", log_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_logs(
+    task_id: Optional[int] = None,
+    limit: int = 50,
+    offset: int = 0,
+    status: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> list[dict]:
+    conn = get_connection(db_path)
+    try:
+        where = []
+        params = []
+        if task_id is not None:
+            where.append("task_id = ?")
+            params.append(task_id)
+        if status:
+            where.append("status = ?")
+            params.append(status)
+        where_sql = " AND ".join(where) if where else "1=1"
+        params.extend([limit, offset])
+        cur = conn.execute(
+            f"SELECT id, task_id, started_at, finished_at, status, output, error_msg FROM cron_logs WHERE {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
+            params,
+        )
+        return [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_log(log_id: int, db_path: Optional[str] = None) -> Optional[dict]:
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT id, task_id, started_at, finished_at, status, output, error_msg FROM cron_logs WHERE id = ?",
+            (log_id,),
+        )
+        row = cur.fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[str] = None) -> Optional[int]:
+    """同步执行一次任务并写日志（在后台线程中调用）。若传入 log_id 则复用该条日志，否则新建。返回 log_id。"""
+    task = get_task(task_id, db_path)
+    if not task:
+        return None
+    cmd = SOURCE_COMMANDS.get(task["source_id"])
+    if not cmd:
+        lid = log_id or add_log(task_id, "running", db_path)
+        update_log(
+            lid,
+            "failed",
+            error_msg=f"未配置该分类的抓取命令: {task['source_id']}",
+            db_path=db_path,
+        )
+        return lid
+    if log_id is None:
+        log_id = add_log(task_id, "running", db_path)
+    cwd = _project_root()
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=1800,
+        )
+        out = (result.stdout or "") + (result.stderr or "")
+        if result.returncode == 0:
+            update_log(log_id, "success", output=out, db_path=db_path)
+        else:
+            update_log(
+                log_id,
+                "failed",
+                output=out,
+                error_msg=f"exit code {result.returncode}",
+                db_path=db_path,
+            )
+    except subprocess.TimeoutExpired:
+        update_log(log_id, "failed", error_msg="执行超时", db_path=db_path)
+    except Exception as e:
+        update_log(log_id, "failed", error_msg=str(e), db_path=db_path)
+    return log_id
+
+
+def run_task_now(task_id: int, db_path: Optional[str] = None) -> int:
+    """提交一次立即执行，返回 log_id；实际执行在后台线程。"""
+    init_cron_tables(db_path)
+    log_id = add_log(task_id, "running", db_path)
+
+    def run():
+        run_task_impl(task_id, log_id=log_id, db_path=db_path)
+
+    t = threading.Thread(target=run)
+    t.daemon = True
+    t.start()
+    return log_id

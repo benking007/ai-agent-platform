@@ -1,0 +1,12 @@
+# fin-data production cron (updated 2026-04-10)
+# ---- 原有数据采集 ----
+*/15 9-16 * * 1-5 cd /root/.openclaw/extensions/fin-data && python3 crawl_ths_flash.py --no-verify-ssl >> /root/.openclaw/extensions/fin-data/logs/ths_flash.log 2>&1
+*/53 9-16 * * 1-5 cd /root/.openclaw/extensions/fin-data && python3 crawl_yp_topic.py >> /root/.openclaw/extensions/fin-data/logs/yp_topic.log 2>&1
+*/38 9-16 * * 1-5 cd /root/.openclaw/extensions/fin-data && python3 crawl_xuangubao_pool.py >> /root/.openclaw/extensions/fin-data/logs/xuangubao_pool.log 2>&1
+*/32 9-16 * * 1-5 cd /root/.openclaw/extensions/fin-data && python3 crawl_eastmoney_org_trade.py >> /root/.openclaw/extensions/fin-data/logs/eastmoney_org_trade.log 2>&1
+*/47 9-16 * * 1-5 cd /root/.openclaw/extensions/fin-data && python3 crawl_emo_mover_interpret.py >> /root/.openclaw/extensions/fin-data/logs/emo_mover_interpret.log 2>&1
+*/45 9-16 * * 1-5 cd /root/.openclaw/extensions/fin-data && python3 crawl_sentiment_popular.py >> /root/.openclaw/extensions/fin-data/logs/sentiment_popular.log 2>&1
+# ---- 情绪分析（交易时段每15分钟） ----
+2,17,32,47 9-11,13-15 * * 1-5 cd /root/.openclaw/extensions/fin-data && python3 crawl_sentiment.py >> /root/.openclaw/extensions/fin-data/logs/sentiment.log 2>&1
+# ---- 红K线统计（收盘后每天16:10执行一次） ----
+10 16 * * 1-5 cd /root/.openclaw/extensions/fin-data && python3 crawl_kline_stats.py >> /root/.openclaw/extensions/fin-data/logs/kline_stats.log 2>&1
