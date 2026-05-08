@@ -248,10 +248,10 @@ Type=simple
 User=root
 WorkingDirectory=${FIN_DATA_DIR}
 ExecStart=${VENV_DIR}/bin/uvicorn query_api:app --host ${HOST} --port ${PORT} --log-level info
-ExecStartPost=/bin/sh -c 'sleep 3 && curl -sf http://127.0.0.1:${PORT}/health > /dev/null || exit 1'
+ExecStartPost=${FIN_DATA_DIR}/scripts/wait_health.sh ${PORT}
 Restart=always
 RestartSec=5
-WatchdogSec=120
+# 不设 WatchdogSec：需主进程定期 sd_notify(WATCHDOG=1)，否则会被 systemd 杀掉
 Environment=PYTHONPATH=${FIN_DATA_DIR}
 # 从 ${FIN_DATA_DIR}/.env 读取敏感配置（FIN_DATA_ADMIN_PASSWORD、DB_PASSWORD 等）
 # 若文件不存在 systemd 会忽略（不会启动失败），请确保已执行 cp .env.example .env 并填值

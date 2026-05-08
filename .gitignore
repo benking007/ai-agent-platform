@@ -1,7 +1,28 @@
+# --- Python ---
 __pycache__/
 *.pyc
+*.pyo
+.pytest_cache/
+.venv/
+
+# --- 凭证 / 进程文件 ---
+.env
+.fin-data.pid
+data/xueqiu_cookie.txt    # 真实 cookie，绝对不入仓
+data/agent_memory.json    # 运行时持久化，不入仓
+
+# --- 数据 / 日志 / 缓存（运行时产物） ---
+data/fin_data.db
+data/eastmoney_org_trade/
+data/emo_mover_interpret/
+data/kline_stats/
+data/ths_flash/
+data/xuangubao_pool/
+logs/
 sentiment/output/
 sentiment/cache/
-data/fin_data.db
-logs/
-.env
+static/reports/
+
+# --- macOS 噪声 ---
+.DS_Store
+**/.DS_Store

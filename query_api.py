@@ -544,6 +544,70 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     from decision_routes import router as decision_router
     app.include_router(decision_router)
 
+    # Tushare ETF API（/api/v1/tushare/etf）
+    from tushare_etf_routes import router as tushare_etf_router
+    app.include_router(tushare_etf_router)
+
+    # Tushare 公募基金 API（/api/v1/tushare/fund）
+    from tushare_fund_routes import router as tushare_fund_router
+    app.include_router(tushare_fund_router)
+
+    # Tushare 现货黄金 + 外汇 API（/api/v1/tushare/spot/* + /fx/*）
+    from tushare_spot_fx_routes import router as tushare_spot_fx_router
+    app.include_router(tushare_spot_fx_router)
+
+    # Tushare A 股·基础+行情 API（/api/v1/tushare/stock/*，B1）
+    from tushare_stock_routes import router as tushare_stock_router
+    app.include_router(tushare_stock_router)
+
+    # Tushare A 股·行情辅助 API（/api/v1/tushare/stock/*，B1.5）
+    from tushare_stock_aux_routes import router as tushare_stock_aux_router
+    app.include_router(tushare_stock_aux_router)
+
+    # Tushare A 股·财务 API（/api/v1/tushare/fina/*，B2）
+    from tushare_fina_routes import router as tushare_fina_router
+    app.include_router(tushare_fina_router)
+
+    # Tushare A 股·资金/通道 API（/api/v1/tushare/flow/*，B3）
+    from tushare_flow_routes import router as tushare_flow_router
+    app.include_router(tushare_flow_router)
+
+    # Tushare 港股 + 港股通 API（/api/v1/tushare/hk/*，B4）
+    from tushare_hk_routes import router as tushare_hk_router
+    app.include_router(tushare_hk_router)
+
+    # Tushare 美股 API（/api/v1/tushare/us/*，B5）
+    from tushare_us_routes import router as tushare_us_router
+    app.include_router(tushare_us_router)
+
+    # Tushare 指数 API（/api/v1/tushare/index/*，C1）
+    from tushare_index_routes import router as tushare_index_router
+    app.include_router(tushare_index_router)
+
+    # Tushare 期货 + 期权 API（/api/v1/tushare/fut/* + /opt/*，C2）
+    from tushare_futopt_routes import (
+        fut_router as tushare_fut_router,
+        opt_router as tushare_opt_router,
+    )
+    app.include_router(tushare_fut_router)
+    app.include_router(tushare_opt_router)
+
+    # Tushare 利率 + 国债收益率 API（/api/v1/tushare/rate/*，C3a）
+    from tushare_rate_routes import router as tushare_rate_router
+    app.include_router(tushare_rate_router)
+
+    # Tushare 可转债 + 债券回购 + 柜台 API（/api/v1/tushare/cb/* + /bond/*，C3b）
+    from tushare_cbbond_routes import (
+        cb_router as tushare_cb_router,
+        bond_router as tushare_bond_router,
+    )
+    app.include_router(tushare_cb_router)
+    app.include_router(tushare_bond_router)
+
+    # Tushare 宏观经济 API（/api/v1/tushare/macro/*，C4）
+    from tushare_macro_routes import router as tushare_macro_router
+    app.include_router(tushare_macro_router)
+
     # ---- 启动状态跟踪 ----
     _startup_status: dict = {"ok": False, "errors": [], "started_at": None}
 

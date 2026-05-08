@@ -1,0 +1,282 @@
+# -*- coding: utf-8 -*-
+"""
+Tushare 美股 API 路由：/api/v1/tushare/us/...
+
+9 个端点 / 2 个 skill 分组（B5）：
+
+| 路由                              | tushare api          | 描述                              |
+|-----------------------------------|----------------------|-----------------------------------|
+| GET  /us/basic                    | us_basic             | 美股基础信息                      |
+| GET  /us/trade-cal                | us_tradecal          | 美股交易日历                      |
+| GET  /us/quote/daily              | us_daily             | 美股日线（不复权）                |
+| GET  /us/quote/daily-adj          | us_daily_adj         | 美股复权日线（exchange=NAS/NYS/OTC）|
+| GET  /us/quote/adj-factor         | us_adjfactor         | 美股复权因子                      |
+| GET  /us/fina/indicator           | us_fina_indicator    | 美股财务指标（ts_code 必填）     |
+| GET  /us/fina/income              | us_income            | 美股利润表（ts_code 必填）        |
+| GET  /us/fina/balancesheet        | us_balancesheet      | 美股资产负债表（ts_code 必填）    |
+| GET  /us/fina/cashflow            | us_cashflow          | 美股现金流量表（ts_code 必填）    |
+
+注：
+* 美股代码无后缀，e.g. ``AAPL`` / ``MSFT`` / ``NVDA``（与 A 股 ``600519.SH`` 和港股
+  ``00700.HK`` 完全不同）。
+* 美股财报与港股一样是 **长表 + ``ind_name``** 格式（A 股是宽表）。
+* ``report_type`` 取 Q1/Q2/Q3/Q4（与港股一致）。
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Query
+
+import tushare_client_pool as _pool
+from tushare_routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
+
+router = APIRouter(prefix="/api/v1/tushare/us", tags=["tushare-us"])
+
+
+def _need_one(*vals):
+    return any(vals)
+
+
+# ---------------------------------------------------------------------------
+# us-quote skill: 基础 / 日历 / 日线 / 复权 / 因子
+# ---------------------------------------------------------------------------
+
+@router.get("/basic")
+def us_basic(
+    ts_code: Optional[str] = Query(None, description="股票代码 e.g. AAPL"),
+    classify: Optional[str] = Query(None, description="股票分类"),
+    offset: Optional[str] = Query(None),
+    page_limit: Optional[str] = Query(
+        None, alias="page_limit", description="Tushare 端分页 limit"
+    ),
+    limit: int = Query(500, ge=1, le=15000),
+):
+    """美股基础信息（us_basic）。"""
+    try:
+        df = _wrap(
+            "us_basic",
+            ts_code=ts_code, classify=classify,
+            offset=offset, limit=page_limit,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/trade-cal")
+def us_tradecal(
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    is_open: Optional[str] = Query(None, description='"0" 休市 / "1" 交易'),
+    limit: int = Query(2000, ge=1, le=20000),
+):
+    """美股交易日历（us_tradecal）。"""
+    try:
+        df = _wrap(
+            "us_tradecal",
+            start_date=start_date, end_date=end_date, is_open=is_open,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/quote/daily")
+def us_quote_daily(
+    ts_code: Optional[str] = Query(None, description="美股代码 e.g. AAPL"),
+    trade_date: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=6000),
+):
+    """美股日线（us_daily，不复权）。"""
+    if not _need_one(ts_code, trade_date, start_date, end_date):
+        return _err(
+            "ts_code / trade_date / start_date / end_date 至少提供一个",
+            status=400,
+        )
+    try:
+        df = _wrap(
+            "us_daily",
+            ts_code=ts_code, trade_date=trade_date,
+            start_date=start_date, end_date=end_date,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/quote/daily-adj")
+def us_quote_daily_adj(
+    ts_code: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    exchange: Optional[str] = Query(
+        None,
+        description="NAS 纳斯达克 / NYS 纽交所 / OTC 场外",
+    ),
+    offset: Optional[int] = Query(None, ge=0),
+    page_limit: Optional[int] = Query(
+        None, ge=1, le=10000, alias="page_limit",
+        description="Tushare 端分页 limit"
+    ),
+    limit: int = Query(500, ge=1, le=6000),
+):
+    """美股复权日线（us_daily_adj）。"""
+    if not _need_one(ts_code, trade_date, start_date, end_date, exchange):
+        return _err(
+            "ts_code / trade_date / start_date / end_date / exchange "
+            "至少提供一个",
+            status=400,
+        )
+    try:
+        df = _wrap(
+            "us_daily_adj",
+            ts_code=ts_code, trade_date=trade_date,
+            start_date=start_date, end_date=end_date,
+            exchange=exchange, offset=offset, limit=page_limit,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/quote/adj-factor")
+def us_quote_adj_factor(
+    ts_code: Optional[str] = Query(None),
+    trade_date: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=6000),
+):
+    """美股复权因子（us_adjfactor）。"""
+    if not _need_one(ts_code, trade_date, start_date, end_date):
+        return _err(
+            "ts_code / trade_date / start_date / end_date 至少提供一个",
+            status=400,
+        )
+    try:
+        df = _wrap(
+            "us_adjfactor",
+            ts_code=ts_code, trade_date=trade_date,
+            start_date=start_date, end_date=end_date,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+# ---------------------------------------------------------------------------
+# us-fina skill: 财务指标 + 三表
+# ---------------------------------------------------------------------------
+
+def _us_fina_call(api_name: str, **kwargs):
+    try:
+        df = _wrap(api_name, **kwargs)
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    return df
+
+
+@router.get("/fina/indicator")
+def us_fina_indicator(
+    ts_code: str = Query(..., description="股票代码（必填）"),
+    period: Optional[str] = Query(None),
+    report_type: Optional[str] = Query(
+        None,
+        description="Q1 一季报 / Q2 半年报 / Q3 三季报 / Q4 年报",
+    ),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=5000),
+):
+    """美股财务指标（us_fina_indicator）。"""
+    df = _us_fina_call(
+        "us_fina_indicator",
+        ts_code=ts_code, period=period, report_type=report_type,
+        start_date=start_date, end_date=end_date,
+    )
+    if hasattr(df, "status_code"):
+        return df
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+def _us_statement_route(api_name: str, *, ts_code, period, ind_name,
+                        report_type, start_date, end_date, limit):
+    df = _us_fina_call(
+        api_name,
+        ts_code=ts_code, period=period, ind_name=ind_name,
+        report_type=report_type,
+        start_date=start_date, end_date=end_date,
+    )
+    if hasattr(df, "status_code"):
+        return df
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/fina/income")
+def us_income(
+    ts_code: str = Query(..., description="股票代码（必填）"),
+    period: Optional[str] = Query(None),
+    ind_name: Optional[str] = Query(
+        None, description="指标名 e.g. 净销售额 / 营业收入"
+    ),
+    report_type: Optional[str] = Query(None, description="Q1/Q2/Q3/Q4"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=5000),
+):
+    """美股利润表（us_income）。"""
+    return _us_statement_route(
+        "us_income",
+        ts_code=ts_code, period=period, ind_name=ind_name,
+        report_type=report_type,
+        start_date=start_date, end_date=end_date, limit=limit,
+    )
+
+
+@router.get("/fina/balancesheet")
+def us_balancesheet(
+    ts_code: str = Query(..., description="股票代码（必填）"),
+    period: Optional[str] = Query(None),
+    ind_name: Optional[str] = Query(None),
+    report_type: Optional[str] = Query(None, description="Q1/Q2/Q3/Q4"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=5000),
+):
+    """美股资产负债表（us_balancesheet）。"""
+    return _us_statement_route(
+        "us_balancesheet",
+        ts_code=ts_code, period=period, ind_name=ind_name,
+        report_type=report_type,
+        start_date=start_date, end_date=end_date, limit=limit,
+    )
+
+
+@router.get("/fina/cashflow")
+def us_cashflow(
+    ts_code: str = Query(..., description="股票代码（必填）"),
+    period: Optional[str] = Query(None),
+    ind_name: Optional[str] = Query(None),
+    report_type: Optional[str] = Query(None, description="Q1/Q2/Q3/Q4"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=5000),
+):
+    """美股现金流量表（us_cashflow）。"""
+    return _us_statement_route(
+        "us_cashflow",
+        ts_code=ts_code, period=period, ind_name=ind_name,
+        report_type=report_type,
+        start_date=start_date, end_date=end_date, limit=limit,
+    )
