@@ -142,7 +142,7 @@ def _stats_from_jobs(jobs: list[dict]) -> dict:
     failed = sum(1 for j in jobs if j["status"] == "failed")
     killed = sum(1 for j in jobs if j["status"] == "killed")
     today_completed = sum(
-        1 for j in jobs if j["status"] == "completed" and j["started_at"].startswith(today_str)
+        1 for j in jobs if j["status"] == "completed" and (j.get("started_at") or "").startswith(today_str)
     )
     return {
         "running": running, "completed": completed, "failed": failed,

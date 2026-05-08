@@ -11,11 +11,15 @@ import sys
 import time
 import logging
 
-# 设置环境变量
-os.environ['TUSHARE_TOKEN'] = 'bd16ebbb2d1c6d0281bf8c51dfd8bcc35c3383ca710034a4ffb3d6e8'
-
-# 添加项目路径
+# Tushare token 从环境变量或项目 .env 文件读取（不在代码中硬编码）
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tushare_client_pool import _read_env_token as _read_token
+
+_token = _read_token()
+if not _token:
+    print("错误: TUSHARE_TOKEN 未配置。请在环境变量或 .env 文件中设置。", file=sys.stderr)
+    sys.exit(1)
+os.environ['TUSHARE_TOKEN'] = _token
 
 from crawl_kline_stats import (
     fetch_and_store_daily,
