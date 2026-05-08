@@ -1,10 +1,25 @@
 /**
  * fin-data 财经数据后台 — SPA 入口
+ *
+ * 2026-05-08：从独立 SPA 改为 dashboard 内嵌模块。
+ * - DOM 容器：dashboard 主页面里 `<div class="fd-scope">` 包裹 fin-data 全部
+ *   layout，所有 query / event / id 都限定到该容器内。
+ * - CSS：embedded.css 把 :root 变量及全部 selector 都加 `.fd-scope` 前缀，
+ *   不污染 dashboard 主区域。
+ * - 鉴权：fetch 都走 `/api/findata/*`，dashboard cookie 自动带（同 doc，
+ *   同 origin），dashboard 反代再注入 X-Fin-Data-Token。
+ * - 入口：删除自动 DOMContentLoaded init，导出 window.FD.init() 由
+ *   dashboard 在切换到 fin-data page 时主动调用。
  */
 
 /* ===== 工具函数 ===== */
 
-const $ = (id) => document.getElementById(id);
+// 所有 DOM 查询都限定到 .fd-scope 容器（fin-data DOM 的根）。这样 fin-data
+// 内的 id 即使跟 dashboard 主区域重名（page-dashboard / sidebar-nav 等）
+// 也不会互相影响。fallback 到 document 是为了 .fd-scope 还没 inject 时
+// 不挂掉。
+const FD_ROOT = () => document.querySelector('.fd-scope') || document;
+const $ = (id) => FD_ROOT().querySelector('#' + id);
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -394,11 +409,11 @@ function navigateTo(page) {
 }
 
 function activatePage(page) {
-  document.querySelectorAll('.page').forEach((sec) => {
+  FD_ROOT().querySelectorAll('.page').forEach((sec) => {
     sec.classList.toggle('page-active', sec.id === `page-${page}`);
   });
 
-  document.querySelectorAll('.nav-item').forEach((item) => {
+  FD_ROOT().querySelectorAll('.nav-item').forEach((item) => {
     item.classList.toggle('active', item.dataset.page === page);
   });
 
@@ -487,12 +502,12 @@ async function refreshHealthStatus() {
 /* ===== Mobile sidebar toggle ===== */
 
 function toggleMobileSidebar() {
-  const sb = document.querySelector('.sidebar');
+  const sb = FD_ROOT().querySelector('.sidebar');
   if (sb) sb.classList.toggle('open');
 }
 
 function closeMobileSidebar() {
-  const sb = document.querySelector('.sidebar');
+  const sb = FD_ROOT().querySelector('.sidebar');
   if (sb) sb.classList.remove('open');
 }
 
@@ -501,12 +516,8 @@ function closeMobileSidebar() {
 function init() {
   initTheme();
 
-  // Embedded mode（dashboard iframe 内）— 给 body 加 class 让 CSS 切换
-  // 紧凑布局（顶部 horizontal nav + 隐藏冗余 header / footer / topbar）。
-  // 由 iframe src 的 ?embedded=1 query param 触发。
-  if (new URLSearchParams(location.search).get('embedded') === '1') {
-    document.body.classList.add('embedded');
-  }
+  // .fd-scope 容器在 dashboard index.html 里固定带 'embedded' class（horizontal
+  // sub-nav 默认布局），不再走 query-param 检测。
 
   const themeBtn = $('theme-toggle');
   if (themeBtn) themeBtn.addEventListener('click', toggleTheme);
@@ -545,8 +556,10 @@ window.FD.registerPage = function (page, initFn) {
   }
 };
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', init);
-} else {
+// 不再自动 init —— dashboard 在切到 fin-data page 时调 window.FD.init()。
+// 保留 idempotent 标志，多次调用只生效一次。
+window.FD.init = function () {
+  if (window.FD._initialized) return;
+  window.FD._initialized = true;
   init();
-}
+};

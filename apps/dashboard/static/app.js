@@ -82,19 +82,15 @@ function switchPage(pageId) {
   if (pageId === 'findata') loadFindata();
 }
 
-// ─── fin-data iframe lazy mount ──────────────────────
-// 第一次进 fin-data 这个 page 时才创建 iframe，避免 dashboard 启动加载 5K 行
-// fin-data JS。再次进入复用同一个 iframe（不刷新，保留 fin-data 内部状态）。
+// ─── fin-data SPA inline init ──────────────────────
+// fin-data 全部 layout / CSS / JS 已 inline 到 dashboard（参见 index.html 里
+// <section id="page-findata"> 内的 .fd-scope 容器 + body 末尾加载的 new_app.js
+// 等）。这里只负责切到 fin-data page 时触发 FD.init() 一次。
+// FD.init 内部幂等（_initialized flag），多次调用安全。
 function loadFindata() {
-  const mount = document.getElementById('findata-iframe-mount');
-  if (!mount || mount.querySelector('iframe')) return;
-  const ifr = document.createElement('iframe');
-  // ?embedded=1 让 fin-data SPA 切换到紧凑布局（顶部 horizontal nav，
-  // 隐藏 sidebar header/footer + 自带 topbar），跟 dashboard 主 sidebar 不再视觉重复。
-  ifr.src = '/static/findata/new_index.html?embedded=1';
-  ifr.title = 'fin-data 财经数据后台';
-  ifr.className = 'findata-iframe';
-  mount.appendChild(ifr);
+  if (typeof window.FD !== 'undefined' && typeof window.FD.init === 'function') {
+    window.FD.init();
+  }
 }
 
 // ─── Theme ────────────────────────────────────────────

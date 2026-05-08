@@ -23,7 +23,7 @@
   var todayStr = FD.todayStr;
 
   function renderTradeToolbar() {
-    var header = document.querySelector('#page-trade .page-header');
+    var header = (document.querySelector('.fd-scope') || document).querySelector('#page-trade .page-header');
     if (!header || header.querySelector('.trade-actions')) return;
     var actions = el('div', {
       className: 'trade-actions',

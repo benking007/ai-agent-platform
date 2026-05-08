@@ -137,11 +137,11 @@ body {
 .page { display: none; }
 .page.active { display: block; }
 
-/* fin-data SPA 嵌入：iframe 占满整个 main 区域，无 padding（fin-data 自己有 padding） */
-.page-findata { padding: 0; margin: -24px; height: calc(100% + 48px); }
+/* fin-data SPA 嵌入：让出 page-container padding，让 fin-data 完整 layout 撑开。
+   fin-data 自己的 .page、.page-container 在 .fd-scope 内有自己的 padding。 */
+.page-findata { padding: 0; margin: -24px; }
 .page-findata.active { display: flex; flex-direction: column; }
-.page-findata #findata-iframe-mount { flex: 1; display: flex; }
-.findata-iframe { flex: 1; width: 100%; min-height: calc(100vh - var(--topbar-h, 56px)); border: 0; background: var(--bg); }
+.page-findata > .fd-scope { flex: 1; display: flex; flex-direction: column; min-height: calc(100vh - var(--topbar-h, 56px)); }
 .page-header { margin-bottom: 20px; }
 .page-header h3 { font-size: 20px; font-weight: 700; color: var(--text); }
 .page-header .text-muted { font-size: 12px; color: var(--text-muted); margin-left: 10px; }
