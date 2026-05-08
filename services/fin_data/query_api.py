@@ -33,9 +33,8 @@ from db import (
 
 # 尝试导入 FastAPI，未安装时仅提供 CLI
 try:
-    from fastapi import FastAPI, Query, Request
-    from fastapi.responses import FileResponse, JSONResponse, HTMLResponse
-    from fastapi.staticfiles import StaticFiles
+    from fastapi import FastAPI, Query
+    from fastapi.responses import JSONResponse
     HAS_FASTAPI = True
 except ImportError:
     HAS_FASTAPI = False
@@ -128,24 +127,6 @@ def main() -> int:
 
 if HAS_FASTAPI:
     app = FastAPI(title="财经数据查询", description="快讯检索 / 盘前快讯与定时任务管理")
-
-    from _error_utils import safe_error
-
-    # ─── 独立线程池：实时上游调用 ─────────────────────────────
-    # FastAPI 把同步 `def` 路由扔到默认 threadpool（40 workers），SQLite 查询、
-    # realtime 上游 HTTP 请求都共用。当贵金属页 1Hz 轮询 + 多个同时在线
-    # 用户时，realtime 请求会打满默认池，连累 db 查询排队。这里给 realtime
-    # 单独一个池——就算被打满，db 查询仍走默认池，互不干扰。
-    import asyncio as _asyncio
-    from concurrent.futures import ThreadPoolExecutor as _TPE
-    _REALTIME_POOL = _TPE(max_workers=8, thread_name_prefix="realtime")
-    _REALTIME_TIMEOUT = float(os.getenv("FIN_DATA_REALTIME_TIMEOUT", "10"))
-
-    async def _run_realtime(fn, *args, **kwargs):
-        """把同步上游调用 schedule 到独立池 + 强制超时上限。"""
-        loop = _asyncio.get_event_loop()
-        fut = loop.run_in_executor(_REALTIME_POOL, lambda: fn(*args, **kwargs))
-        return await _asyncio.wait_for(fut, timeout=_REALTIME_TIMEOUT)
 
     # ---- CORS：显式而保守 ----
     # 安全模型：本服务的鉴权完全靠 token（header / cookie / ?token=）+ localhost
@@ -306,220 +287,17 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
             body["path"] = str(request.url.path)
         return JSONResponse(status_code=500, content=body)
 
-    # 实时行情 API：指数与个股统一查询（不依赖本地数据库）
-    try:
-        from realtime_quotes import fetch_realtime_quotes
-    except Exception:
-        fetch_realtime_quotes = None  # type: ignore[assignment]
+    # ---- /api/v1/cron/* 端点（已抽到 cron_routes.py） ----
+    # build_router 内部按 cron_store/scheduler 是否可加载决定挂完整 9 端点
+    # router 还是退化 stub。available 标志被下面 startup/shutdown hook 用来
+    # 决定是否启停 scheduler。
+    from cron_routes import build_router as _build_cron_router
+    _cron_router, _cron_available = _build_cron_router()
+    app.include_router(_cron_router)
 
-    # 实时条件选股 API：通过海通选股平台获取实时选股结果（不依赖本地数据库）
-    try:
-        from realtime_conditions import fetch_realtime_conditions
-    except Exception:
-        fetch_realtime_conditions = None  # type: ignore[assignment]
-
-    # 贵金属实时价格 API：黄金价格网（伦敦金/银、铂钯、国内 T+D 等）
-    try:
-        from realtime_precious_metals import fetch_realtime_precious_metals
-    except Exception:
-        fetch_realtime_precious_metals = None  # type: ignore[assignment]
-
-    # 定时任务 API：直接注册完整路径，避免 router 挂载导致 404
-    def _register_cron_routes():
-        try:
-            from cron_store import (
-                create_task,
-                delete_task,
-                get_log,
-                get_task,
-                list_logs,
-                list_tasks,
-                run_task_now,
-                update_task,
-            )
-            from scheduler import reload_jobs
-            # 管理密码依赖（对 cron 所有写操作 + 日志查看生效；未配置环境变量则一律 503）
-            from cron_routes import require_admin_password
-        except Exception as e:
-            def _stub_list():
-                return {"tasks": [], "_unavailable": True, "error": str(e)}
-            app.add_api_route("/api/v1/cron/tasks", _stub_list, methods=["GET"])
-            return False
-
-        from fastapi import Depends
-        from pydantic import BaseModel
-        from typing import Optional as _Opt
-
-        class TaskCreate(BaseModel):
-            source_id: str
-            cron_expr: str
-            label: _Opt[str] = ""
-            enabled: bool = True
-
-        class TaskUpdate(BaseModel):
-            cron_expr: _Opt[str] = None
-            enabled: _Opt[bool] = None
-            label: _Opt[str] = None
-
-        _AUTH = [Depends(require_admin_password)]
-
-        @app.get("/api/v1/cron/tasks", dependencies=_AUTH)
-        def _cron_list_tasks():
-            return {"tasks": list_tasks()}
-
-        @app.post("/api/v1/cron/tasks", dependencies=_AUTH)
-        def _cron_create_task(body: TaskCreate):
-            try:
-                task = create_task(
-                    source_id=body.source_id,
-                    cron_expr=body.cron_expr,
-                    label=body.label or None,
-                    enabled=body.enabled,
-                )
-                reload_jobs()
-                return task
-            except Exception as ex:
-                return JSONResponse(status_code=400, content={"error": str(ex)})
-
-        @app.get("/api/v1/cron/tasks/{task_id:int}", dependencies=_AUTH)
-        def _cron_get_task(task_id: int):
-            task = get_task(task_id)
-            if not task:
-                return JSONResponse(status_code=404, content={"error": "任务不存在"})
-            return task
-
-        @app.patch("/api/v1/cron/tasks/{task_id:int}", dependencies=_AUTH)
-        def _cron_update_task(task_id: int, body: TaskUpdate):
-            task = update_task(task_id, cron_expr=body.cron_expr, enabled=body.enabled, label=body.label)
-            if not task:
-                return JSONResponse(status_code=404, content={"error": "任务不存在"})
-            reload_jobs()
-            return task
-
-        @app.delete("/api/v1/cron/tasks/{task_id:int}", dependencies=_AUTH)
-        def _cron_delete_task(task_id: int):
-            ok = delete_task(task_id)
-            if not ok:
-                return JSONResponse(status_code=404, content={"error": "任务不存在"})
-            reload_jobs()
-            return {"ok": True}
-
-        @app.post("/api/v1/cron/tasks/{task_id:int}/run", dependencies=_AUTH)
-        def _cron_run_task(task_id: int):
-            task = get_task(task_id)
-            if not task:
-                return JSONResponse(status_code=404, content={"error": "任务不存在"})
-            log_id = run_task_now(task_id)
-            return {"task_id": task_id, "log_id": log_id, "message": "已提交执行"}
-
-        @app.get("/api/v1/cron/tasks/{task_id:int}/logs", dependencies=_AUTH)
-        def _cron_task_logs(
-            task_id: int,
-            limit: int = Query(50, ge=1, le=200),
-            offset: int = Query(0, ge=0),
-            status: str | None = Query(None),
-        ):
-            logs = list_logs(task_id=task_id, limit=limit, offset=offset, status=status)
-            return {"task_id": task_id, "logs": logs}
-
-        @app.get("/api/v1/cron/logs", dependencies=_AUTH)
-        def _cron_logs_list(
-            limit: int = Query(50, ge=1, le=200),
-            offset: int = Query(0, ge=0),
-            task_id: int | None = Query(None),
-            status: str | None = Query(None),
-        ):
-            return {"logs": list_logs(task_id=task_id, limit=limit, offset=offset, status=status)}
-
-        @app.get("/api/v1/cron/logs/{log_id:int}", dependencies=_AUTH)
-        def _cron_get_log(log_id: int):
-            log = get_log(log_id)
-            if not log:
-                return JSONResponse(status_code=404, content={"error": "日志不存在"})
-            return log
-
-        return True
-
-    _cron_available = _register_cron_routes()
-
-    @app.get("/api/v1/realtime/quotes")
-    async def api_realtime_quotes(
-        symbols: str | None = Query(
-            None,
-            description="逗号分隔的 sh/sz 代码列表，例如 sh000001,sz399001,sh600570。"
-            " 为空时默认使用一组大盘指数。",
-        )
-    ):
-        """实时行情：腾讯 qt.gtimg.cn。上游 IO 走独立 _REALTIME_POOL。"""
-        if fetch_realtime_quotes is None:
-            return JSONResponse(status_code=503, content={"error": "realtime_quotes_unavailable"})
-        symbols_list = []
-        if symbols:
-            symbols_list = [s.strip() for s in symbols.split(",") if s.strip()]
-        try:
-            return await _run_realtime(fetch_realtime_quotes, symbols_list)
-        except _asyncio.TimeoutError:
-            return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
-        except Exception as e:  # noqa: B902
-            return safe_error("realtime_upstream_error", e, status=502)
-
-    @app.get("/api/v1/realtime/conditions")
-    async def api_realtime_conditions(
-        strategy: str | None = Query(
-            None,
-            description="预设策略 ID（如 box_breakout/laoya_head 等），优先于 q 使用。",
-        ),
-        q: str | None = Query(
-            None,
-            description="自由文本条件，当 strategy 未提供或未匹配成功时使用。",
-        ),
-        limit: int = Query(200, ge=1, le=500),
-        add_index: int = Query(1, ge=0, le=1),
-    ):
-        """实时条件选股：海通 mall.95579.com。上游 IO 走独立 _REALTIME_POOL。"""
-        if fetch_realtime_conditions is None:
-            return JSONResponse(status_code=503, content={"error": "realtime_conditions_unavailable"})
-        try:
-            return await _run_realtime(
-                fetch_realtime_conditions,
-                strategy=strategy, q=q, limit=limit, add_index=add_index,
-            )
-        except _asyncio.TimeoutError:
-            return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
-        except ValueError as ve:
-            # ValueError 大都来自参数校验失败（query_is_empty / bad strategy 等）—
-            # 这是用户可纠正的错误，给短消息保留可用性，不走 trace_id。
-            msg = str(ve)
-            if msg == "query_is_empty":
-                return JSONResponse(status_code=400, content={
-                    "error": "query_is_empty", "message": "strategy 与 q 不能同时为空",
-                })
-            return JSONResponse(status_code=400, content={
-                "error": "bad_request", "message": msg[:200],
-            })
-        except Exception as e:  # noqa: B902
-            return safe_error("realtime_conditions_upstream_error", e, status=502)
-
-    @app.get("/api/v1/realtime/precious-metals")
-    async def api_realtime_precious_metals(
-        products: str
-        | None = Query(
-            None,
-            description="逗号分隔的产品键，如 hf_XAU,hf_XAG,gds_AUTD。为空时返回默认 6 种（伦敦金/银、铂金、钯金、黄金T+D、白银T+D）。",
-        ),
-    ):
-        """贵金属实时价格：黄金价格网。上游 IO 走独立 _REALTIME_POOL。"""
-        if fetch_realtime_precious_metals is None:
-            return JSONResponse(status_code=503, content={"error": "realtime_precious_metals_unavailable"})
-        product_keys = None
-        if products:
-            product_keys = [k.strip() for k in products.split(",") if k.strip()]
-        try:
-            return await _run_realtime(fetch_realtime_precious_metals, product_keys=product_keys)
-        except _asyncio.TimeoutError:
-            return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
-        except Exception as e:  # noqa: B902
-            return safe_error("realtime_precious_metals_upstream_error", e, status=502)
+    # ---- /api/v1/realtime/* 端点（已抽到 realtime_routes.py） ----
+    from realtime_routes import router as realtime_router
+    app.include_router(realtime_router)
 
     # 可扩展数据源 API（/api/v1/sources）
     from api_routes import router as sources_router
@@ -609,7 +387,8 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     app.include_router(tushare_macro_router)
 
     # ---- 启动状态跟踪 ----
-    _startup_status: dict = {"ok": False, "errors": [], "started_at": None}
+    # _startup_status 已迁到 _runtime_state 模块，让 health_routes 也能读
+    from _runtime_state import startup_status as _startup_status
 
     @app.on_event("startup")
     def startup():
@@ -678,139 +457,18 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
         except Exception:
             pass
 
-    # ---- /health 端点 ----
-    @app.get("/health", tags=["system"])
-    def health_check():
-        """
-        健康检查端点，返回服务状态。
-        - 200: 正常
-        - 503: 启动时有组件失败
-        用于：负载均衡探活 / deploy.sh status / systemd ExecStartPost 自检
-        """
-        from db import get_connection
-        checks = {"api": True, "database": False, "startup": _startup_status.get("ok", False)}
-        db_error = None
-        try:
-            conn = get_connection()
-            conn.execute("SELECT 1").fetchone()
-            conn.close()
-            checks["database"] = True
-        except Exception as e:
-            db_error = str(e)
+    # ---- /health 端点（已抽到 health_routes.py） ----
+    from health_routes import router as health_router
+    app.include_router(health_router)
 
-        healthy = all(checks.values())
-        result = {
-            "status": "ok" if healthy else "degraded",
-            "started_at": _startup_status.get("started_at"),
-            "checks": checks,
-            "startup_errors": _startup_status.get("errors") or [],
-        }
-        if db_error:
-            result["db_error"] = db_error
-        if not healthy:
-            return JSONResponse(status_code=503, content=result)
-        return result
+    # ---- / 与 /static 端点（已抽到 index_routes.py） ----
+    from index_routes import attach_index_routes
+    _index_static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+    attach_index_routes(app, static_dir=_index_static_dir, fin_data_token=FIN_DATA_TOKEN)
 
-    # 可视化页面：静态资源与首页
-    _static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-    if os.path.isdir(_static_dir):
-        app.mount("/static", StaticFiles(directory=_static_dir), name="static")
-
-        # HTML 入口禁止缓存（保证浏览器每次拿到最新 HTML，但 HTML 内引用的 CSS/JS
-        # 带版本号，可以继续被 CDN/浏览器长缓存）
-        _NO_CACHE_HEADERS = {
-            "Cache-Control": "no-cache, no-store, must-revalidate",
-            "Pragma": "no-cache",
-            "Expires": "0",
-        }
-
-        @app.get("/")
-        def serve_index(request: Request):
-            """注入 window.FIN_DATA_TOKEN + 一段 fetch shim，让前端 XHR 自动
-            带 X-Fin-Data-Token header。来自 localhost 时 token 字段也注入
-            （即使本机跑也方便调试），但实际请求走 localhost 仍免 token。"""
-            new_index = os.path.join(_static_dir, "new_index.html")
-            if not os.path.isfile(new_index):
-                return JSONResponse({"error": "new_index.html missing"}, 404)
-            try:
-                html = open(new_index, "r", encoding="utf-8").read()
-            except OSError as e:
-                return JSONResponse({"error": str(e)}, 500)
-            inject = (
-                f"<script>window.FIN_DATA_TOKEN={json.dumps(FIN_DATA_TOKEN)};"
-                "(function(){const f=window.fetch;window.fetch=function(input,init){"
-                "init=init||{};const url=typeof input==='string'?input:(input&&input.url)||'';"
-                "if(url.indexOf('/api/')===0||url.indexOf('/flash')===0||"
-                "url.indexOf(location.origin+'/api/')===0||url.indexOf(location.origin+'/flash')===0){"
-                "const h=new Headers(init.headers||{});if(!h.has('X-Fin-Data-Token'))h.set('X-Fin-Data-Token',window.FIN_DATA_TOKEN);"
-                "init.headers=h;init.credentials=init.credentials||'same-origin';}"
-                "return f.call(this,input,init);};})();"
-                "</script>"
-            )
-            if "</head>" in html:
-                html = html.replace("</head>", inject + "</head>", 1)
-            else:
-                html = inject + html
-            return HTMLResponse(html, headers=_NO_CACHE_HEADERS)
-
-    @app.get("/flash")
-    def api_list_by_date(
-        date: str | None = Query(None, description="日期 YYYY-MM-DD"),
-        start: str | None = Query(None, description="起始日期（与 end 一起用）"),
-        end: str | None = Query(None, description="结束日期"),
-    ):
-        if date:
-            items = list_by_date(date)
-            return {"date": date, "count": len(items), "items": items}
-        if start and end:
-            try:
-                items = list_by_date_range(start, end)
-            except ValueError as e:
-                # db.list_by_date_range 在窗口 > MAX_FLASH_RANGE_DAYS 时抛
-                # ValueError 防 DoS——把它转成 400 让用户知道窗口超限。
-                return JSONResponse(status_code=400, content={
-                    "error": "invalid_request", "message": str(e)[:200],
-                })
-            return {"start": start, "end": end, "count": len(items), "items": items}
-        return JSONResponse(
-            status_code=400,
-            content={"error": "请提供 date 或 (start, end)"},
-        )
-
-    @app.get("/flash/premarket")
-    def api_premarket(date: str = Query(..., description="日期 YYYY-MM-DD")):
-        items = list_premarket(date)
-        return {"date": date, "premarket_count": len(items), "items": items}
-
-    @app.get("/flash/search")
-    def api_search(
-        q: str = Query(..., description="关键词"),
-        limit: int = Query(100, ge=1, le=500),
-    ):
-        items = search(q, limit=limit)
-        return {"keyword": q, "count": len(items), "items": items}
-
-    @app.get("/flash/latest")
-    def api_latest(limit: int = Query(20, ge=1, le=200)):
-        items = get_latest(limit=limit)
-        return {"count": len(items), "items": items}
-
-    @app.get("/flash/{flash_id:int}")
-    def api_get_by_id(flash_id: int):
-        item = get_by_id(flash_id)
-        if item is None:
-            return JSONResponse(status_code=404, content={"error": "not_found", "id": flash_id})
-        return item
-
-    @app.get("/flash/meta/dates")
-    def api_dates():
-        dates = list_dates()
-        return {"dates": dates, "count": len(dates)}
-
-    @app.get("/flash/meta/count")
-    def api_count_by_date(date: str = Query(..., description="日期 YYYY-MM-DD")):
-        n = count_by_date(date)
-        return {"date": date, "count": n}
+    # ---- /flash 系列端点（已抽到 flash_routes.py） ----
+    from flash_routes import router as flash_router
+    app.include_router(flash_router)
 
 
 if __name__ == "__main__":

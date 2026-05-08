@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-定时任务管理 — 管理密码 helper。
+定时任务管理 — 管理密码 helper + /api/v1/cron/* 路由工厂。
 
-历史：本文件原本同时定义了一个 `router = APIRouter(prefix="/api/v1/cron")`
-+ 一整套 `@router.*` CRUD 装饰器。但 query_api.py 实际改成在
-`_register_cron_routes()` 内联注册（避免 router 挂载导致 404 的某历史 bug），
-**那个 router 从未被 app.include_router 调用**，是 ~110 行死代码。删除以
-免维护者误改它以为生效。
+require_admin_password / ADMIN_PASSWORD_ENV：依赖与常量。paper_trade_routes
+也 import require_admin_password，签名与位置不要改。
 
-保留的：`require_admin_password` 依赖与 `ADMIN_PASSWORD_ENV` 常量 ——
-query_api 的内联 cron 路由仍 `from cron_routes import require_admin_password`。
+build_router()：按需挂载的 cron CRUD 路由。返回 (router, available: bool)。
+- cron_store / scheduler 任一 import 失败 → 返回轻量 stub router（仅一个
+  /api/v1/cron/tasks GET，回 _unavailable 标志），available=False。query_api
+  据此在 startup hook 跳过 scheduler 启动、shutdown hook 跳过 scheduler 收尾。
+- 全部 import 成功 → 返回完整 9 端点 router，available=True。
+
+历史背景：早期版本 cron_routes 也定义过 router + 装饰器，但因为 query_api
+没调 include_router，是 ~110 行死代码——后来改成在 query_api 里 inline
+注册到 app。这次重新引入 router 是干净的：build_router 显式被调、include_router
+也显式调用，两边都能 grep 到。
 """
 
 import hmac
 import os
-from typing import Optional
+from typing import Optional, Tuple
 
-from fastapi import Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 ADMIN_PASSWORD_ENV = "FIN_DATA_ADMIN_PASSWORD"
 
@@ -53,3 +59,142 @@ def require_admin_password(
     if not hmac.compare_digest(expected.encode("utf-8"), provided.encode("utf-8")):
         raise HTTPException(status_code=401, detail="管理密码错误")
     return True
+
+
+def _build_stub_router(err_msg: str) -> APIRouter:
+    """cron_store/scheduler 不可用时挂的最小 router：只暴露列表端点，
+    返回 _unavailable 标志，前端可据此 hide 入口或显示提示。无管理密码
+    依赖——可用性探测不该被秘密挡住。"""
+    stub = APIRouter(prefix="/api/v1/cron", tags=["cron"])
+
+    @stub.get("/tasks")
+    def _stub_list():
+        return {"tasks": [], "_unavailable": True, "error": err_msg}
+
+    return stub
+
+
+def build_router() -> Tuple[APIRouter, bool]:
+    """构造 /api/v1/cron/* router。返回 (router, available)。
+
+    cron_store + scheduler 任一 import 失败时降级到 stub。
+    """
+    try:
+        from cron_store import (
+            create_task,
+            delete_task,
+            get_log,
+            get_task,
+            list_logs,
+            list_tasks,
+            run_task_now,
+            update_task,
+        )
+        from scheduler import reload_jobs
+    except Exception as e:
+        return _build_stub_router(str(e)), False
+
+    # pydantic 仅在成功路径需要——延迟到这里 import，让最小依赖部署
+    # （只跑 fin-data 数据 API、不挂 cron）也能少一层错误风险。
+    from pydantic import BaseModel
+    from typing import Optional as _Opt
+
+    class TaskCreate(BaseModel):
+        source_id: str
+        cron_expr: str
+        label: _Opt[str] = ""
+        enabled: bool = True
+
+    class TaskUpdate(BaseModel):
+        cron_expr: _Opt[str] = None
+        enabled: _Opt[bool] = None
+        label: _Opt[str] = None
+
+    router = APIRouter(
+        prefix="/api/v1/cron",
+        tags=["cron"],
+        dependencies=[Depends(require_admin_password)],
+    )
+
+    @router.get("/tasks")
+    def _cron_list_tasks():
+        return {"tasks": list_tasks()}
+
+    @router.post("/tasks")
+    def _cron_create_task(body: TaskCreate):
+        try:
+            task = create_task(
+                source_id=body.source_id,
+                cron_expr=body.cron_expr,
+                label=body.label or None,
+                enabled=body.enabled,
+            )
+            reload_jobs()
+            return task
+        except Exception as ex:
+            return JSONResponse(status_code=400, content={"error": str(ex)})
+
+    @router.get("/tasks/{task_id:int}")
+    def _cron_get_task(task_id: int):
+        task = get_task(task_id)
+        if not task:
+            return JSONResponse(status_code=404, content={"error": "任务不存在"})
+        return task
+
+    @router.patch("/tasks/{task_id:int}")
+    def _cron_update_task(task_id: int, body: TaskUpdate):
+        task = update_task(
+            task_id, cron_expr=body.cron_expr, enabled=body.enabled, label=body.label
+        )
+        if not task:
+            return JSONResponse(status_code=404, content={"error": "任务不存在"})
+        reload_jobs()
+        return task
+
+    @router.delete("/tasks/{task_id:int}")
+    def _cron_delete_task(task_id: int):
+        ok = delete_task(task_id)
+        if not ok:
+            return JSONResponse(status_code=404, content={"error": "任务不存在"})
+        reload_jobs()
+        return {"ok": True}
+
+    @router.post("/tasks/{task_id:int}/run")
+    def _cron_run_task(task_id: int):
+        task = get_task(task_id)
+        if not task:
+            return JSONResponse(status_code=404, content={"error": "任务不存在"})
+        log_id = run_task_now(task_id)
+        return {"task_id": task_id, "log_id": log_id, "message": "已提交执行"}
+
+    @router.get("/tasks/{task_id:int}/logs")
+    def _cron_task_logs(
+        task_id: int,
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        status: str | None = Query(None),
+    ):
+        logs = list_logs(task_id=task_id, limit=limit, offset=offset, status=status)
+        return {"task_id": task_id, "logs": logs}
+
+    @router.get("/logs")
+    def _cron_logs_list(
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        task_id: int | None = Query(None),
+        status: str | None = Query(None),
+    ):
+        return {
+            "logs": list_logs(
+                task_id=task_id, limit=limit, offset=offset, status=status
+            )
+        }
+
+    @router.get("/logs/{log_id:int}")
+    def _cron_get_log(log_id: int):
+        log = get_log(log_id)
+        if not log:
+            return JSONResponse(status_code=404, content={"error": "日志不存在"})
+        return log
+
+    return router, True
