@@ -167,17 +167,68 @@ function renderMarkdown(md) {
   html = html.replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>');
   html = html.replace(/<\/blockquote>\n<blockquote>/g, '\n');
 
-  // Tables
-  html = html.replace(/^\|(.+)\|$/gm, (line) => {
-    const cells = line.split('|').filter(c => c.trim()).map(c => c.trim());
-    if (cells.every(c => /^[-:]+$/.test(c))) return '<!--sep-->';
-    return '<tr>' + cells.map(c => `<td>${c}</td>`).join('') + '</tr>';
-  });
-  html = html.replace(/(<tr>.*<\/tr>)\n<!--sep-->\n(<tr>.*<\/tr>)/g, '<table><thead>$1</thead><tbody>$2</tbody></table>');
-  html = html.replace(/(<tr>.*<\/tr>)(?![\s\S]*<tr>)/g, (match) => {
-    if (!match.includes('<table>')) return '<table><tbody>' + match + '</tbody></table>';
-    return match;
-  });
+  // Tables — scan line-by-line so multi-row tables work correctly.
+  //
+  // The previous regex chain only correctly handled "header + sep + 1 body
+  // row". Body rows 2..N stayed as orphan <tr> sitting outside any <table>,
+  // and browsers render orphan <tr> as plain text — that's the bug operators
+  // saw as "first row renders, rest is just literal pipes". Rewriting this
+  // block as a tiny line scanner handles arbitrary row counts and the
+  // optional-header (GFM-flexible) case.
+  {
+    const lines = html.split('\n');
+    const out = [];
+    const isPipe = (l) => /^\|.*\|\s*$/.test(l);
+    const isSep = (l) => {
+      // separator row: every cell is just dashes (with optional ':' for align)
+      const cells = l.replace(/^\|/, '').replace(/\|\s*$/, '').split('|');
+      if (!cells.length) return false;
+      return cells.every((c) => /^\s*:?-{3,}:?\s*$/.test(c));
+    };
+    const splitRow = (l) =>
+      l.replace(/^\|/, '').replace(/\|\s*$/, '').split('|').map((c) => c.trim());
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!isPipe(line.trim())) {
+        out.push(line);
+        continue;
+      }
+      // collect a contiguous block of pipe rows
+      const block = [];
+      while (i < lines.length && isPipe(lines[i].trim())) {
+        block.push(lines[i].trim());
+        i++;
+      }
+      i--; // back off one — the outer for-loop will i++ again
+
+      // Decide head/body: GFM requires `header | --- | body…`. If we have a
+      // separator at index 1 we treat row 0 as the header; otherwise the
+      // whole block is body rows (no <thead>).
+      let headRow = null;
+      let bodyStart = 0;
+      if (block.length >= 2 && isSep(block[1])) {
+        headRow = block[0];
+        bodyStart = 2;
+      }
+      let tbl = '<table>';
+      if (headRow) {
+        tbl += '<thead><tr>' +
+          splitRow(headRow).map((c) => `<th>${c}</th>`).join('') +
+          '</tr></thead>';
+      }
+      tbl += '<tbody>';
+      for (let j = bodyStart; j < block.length; j++) {
+        if (isSep(block[j])) continue; // tolerate stray sep rows
+        tbl += '<tr>' +
+          splitRow(block[j]).map((c) => `<td>${c}</td>`).join('') +
+          '</tr>';
+      }
+      tbl += '</tbody></table>';
+      out.push(tbl);
+    }
+    html = out.join('\n');
+  }
 
   // Lists
   html = html.replace(/^(\s*)[-*] (.+)$/gm, '<li>$2</li>');
