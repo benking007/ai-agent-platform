@@ -34,6 +34,15 @@ def _safe_session_file(agent_dir: Path, sname: str) -> Path | None:
         return None
     return target
 
+
+def _safe_subdir_file(agent_dir: Path, subdir: str, fname: str) -> Path | None:
+    """通用版：解析 <agent_dir>/<subdir>/<fname>，校验不越界。
+    用于 reports/ / data/ / 任何 agent 内部子目录的单文件读取。"""
+    target = (agent_dir / subdir / fname).resolve()
+    if not target.is_relative_to(agent_dir):
+        return None
+    return target
+
 def _read(p: Path) -> str | None:
     try: return p.read_text(encoding="utf-8")
     except OSError: return None
@@ -212,3 +221,36 @@ async def agent_session(name: str, sname: str):
     if sf is None: return JSONResponse({"error": "路径越界"}, 403)
     if not sf.exists() or not sf.is_file(): return JSONResponse({"error": "Session 不存在"}, 404)
     return {"name": sname, "content": _read(sf) or ""}
+
+
+# ── 报告全文 / 数据文件全文（modal 预览用） ────────────────
+# /reports 和 /status 列表 API 各自只返回截断 preview（前 3000 / 300 字符），
+# 给 dashboard modal 看完整内容时调下面的单文件端点。
+
+@router.get("/{name}/report/{rname}")
+async def agent_report_full(name: str, rname: str):
+    d = _safe_agent_dir(name)
+    if d is None: return JSONResponse({"error": "Agent 不存在"}, 404)
+    rf = _safe_subdir_file(d, "reports", rname)
+    if rf is None: return JSONResponse({"error": "路径越界"}, 403)
+    if not rf.exists() or not rf.is_file():
+        return JSONResponse({"error": "Report 不存在"}, 404)
+    return {"name": rname, "size": _size(rf), "modified": _mtime(rf),
+            "content": _read(rf) or ""}
+
+
+@router.get("/{name}/data/{fname}")
+async def agent_data_full(name: str, fname: str):
+    d = _safe_agent_dir(name)
+    if d is None: return JSONResponse({"error": "Agent 不存在"}, 404)
+    df = _safe_subdir_file(d, "data", fname)
+    if df is None: return JSONResponse({"error": "路径越界"}, 403)
+    if not df.exists() or not df.is_file():
+        return JSONResponse({"error": "数据文件不存在"}, 404)
+    # data/ 下大文件可能很大（几 MB JSON），加个软上限避免内存炸：
+    # 4 MB 字符 ~ 等价 4 MB 文本，超过返回截断标志，让前端提示。
+    raw = _read(df) or ""
+    LIMIT = 4 * 1024 * 1024
+    truncated = len(raw) > LIMIT
+    return {"name": fname, "size": _size(df), "modified": _mtime(df),
+            "content": raw[:LIMIT], "truncated": truncated}

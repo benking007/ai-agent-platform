@@ -152,25 +152,46 @@ async function loadAgentDetail(name) {
   } catch (e) { el.innerHTML = `<p style="color:var(--danger)">${e.message}</p>`; }
 }
 
+// ── 列表 + Modal 预览 ──────────────────────────────────────
+// 之前 reports / sessions / data 用 <details> 内联展开渲染 markdown，问题：
+//   - 容器宽度窄，markdown 表格被横向裁切看不全
+//   - 长文档双层滚动，体验差
+// 改成：列表用按钮形式展示，点击单条 → 调专门的 full-content API → 用
+// dashOpenMarkdownModal 弹窗展示完整内容（modal 90vw × 85vh + 表格横滚 wrapper）。
+
+function _agentFmtMeta(item) {
+  return `${formatSize(item.size)} · ${new Date(item.modified).toLocaleString('zh-CN')}`;
+}
+
+function _agentRenderFileList(name, kind, items, emptyText) {
+  // kind: 'report' | 'session' | 'data'
+  const ICONS = { report: '📄', session: '📋', data: '📊' };
+  const TITLE = { report: '报告列表', session: '会话记录', data: '数据文件' };
+  if (!items || !items.length) return `<p style="color:var(--text-muted);font-size:13px">${emptyText}</p>`;
+  const safeAgent = encodeURIComponent(name);
+  let html = '<div style="background:var(--bg-subtle);border-radius:var(--radius-sm);padding:12px;font-size:13px;max-height:500px;overflow-y:auto">';
+  html += `<strong>${TITLE[kind]} (${items.length} 条):</strong>`;
+  html += '<div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">';
+  for (const item of items) {
+    const safeName = encodeURIComponent(item.name);
+    const onclick = `_agentOpen${kind === 'report' ? 'Report' : kind === 'session' ? 'Session' : 'Data'}('${safeAgent}', '${safeName}', '${_esc(item.name).replace(/'/g, "\\'")}')`;
+    html += `<button type="button" class="btn btn-sm" style="text-align:left;justify-content:flex-start;width:100%;font-size:12px" onclick="${onclick}">
+      <span style="margin-right:6px">${ICONS[kind]}</span>
+      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_esc(item.name)}</span>
+      <span style="color:var(--text-muted);margin-left:8px;flex-shrink:0">${_esc(_agentFmtMeta(item))}</span>
+    </button>`;
+  }
+  html += '</div></div>';
+  return html;
+}
+
 async function loadAgentReports(name) {
   const el = document.getElementById(`agent-detail-${name}`);
   el.innerHTML = '<div class="loading-sm"><span class="spinner"></span></div>';
   try {
     const resp = await fetch(`/api/agents/${encodeURIComponent(name)}/reports?limit=15`);
     const d = await resp.json();
-    if (!d.reports || !d.reports.length) { el.innerHTML = '<p style="color:var(--text-muted);font-size:13px">暂无报告</p>'; return; }
-
-    let html = '<div style="background:var(--bg-subtle);border-radius:var(--radius-sm);padding:12px;font-size:13px;max-height:500px;overflow-y:auto">';
-    html += `<strong>报告列表 (${d.count} 份):</strong><br>`;
-    for (const r of d.reports) {
-      // r.name comes from filesystem (operator-controlled in normal use, but
-      // any agent / cron / worker could plant a malicious filename). Escape.
-      html += `<details style="margin:4px 0"><summary style="cursor:pointer;font-size:12px">📄 ${_esc(r.name)} · ${formatSize(r.size)} · ${_esc(new Date(r.modified).toLocaleString('zh-CN'))}</summary>
-        <div class="md-preview" style="margin-top:4px;padding:8px;background:var(--bg-card);border-radius:4px;font-size:12px;max-height:300px;overflow-y:auto">${renderMarkdown(r.content || '')}</div>
-      </details>`;
-    }
-    html += '</div>';
-    el.innerHTML = html;
+    el.innerHTML = _agentRenderFileList(name, 'report', d.reports, '暂无报告');
   } catch (e) { el.innerHTML = `<p style="color:var(--danger)">${e.message}</p>`; }
 }
 
@@ -180,17 +201,7 @@ async function loadAgentSessions(name) {
   try {
     const resp = await fetch(`/api/agents/${encodeURIComponent(name)}/status`);
     const d = await resp.json();
-    if (!d.sessions || !d.sessions.length) { el.innerHTML = '<p style="color:var(--text-muted);font-size:13px">暂无会话记录</p>'; return; }
-
-    let html = '<div style="background:var(--bg-subtle);border-radius:var(--radius-sm);padding:12px;font-size:13px;max-height:500px;overflow-y:auto">';
-    html += `<strong>会话记录 (${d.sessions.length} 条):</strong><br>`;
-    for (const s of d.sessions) {
-      html += `<details style="margin:4px 0"><summary style="cursor:pointer;font-size:12px">📋 ${_esc(s.name)} · ${formatSize(s.size)} · ${_esc(new Date(s.modified).toLocaleString('zh-CN'))}</summary>
-        <div class="md-preview" style="margin-top:4px;padding:8px;background:var(--bg-card);border-radius:4px;font-size:12px;max-height:250px;overflow-y:auto">${renderMarkdown(s.preview || '')}</div>
-      </details>`;
-    }
-    html += '</div>';
-    el.innerHTML = html;
+    el.innerHTML = _agentRenderFileList(name, 'session', d.sessions, '暂无会话记录');
   } catch (e) { el.innerHTML = `<p style="color:var(--danger)">${e.message}</p>`; }
 }
 
@@ -200,16 +211,71 @@ async function loadAgentData(name) {
   try {
     const resp = await fetch(`/api/agents/${encodeURIComponent(name)}/status`);
     const d = await resp.json();
-    if (!d.dataFiles || !d.dataFiles.length) { el.innerHTML = '<p style="color:var(--text-muted);font-size:13px">暂无数据文件</p>'; return; }
-
-    let html = '<div style="background:var(--bg-subtle);border-radius:var(--radius-sm);padding:12px;font-size:13px;max-height:400px;overflow-y:auto">';
-    html += `<strong>数据文件 (${d.dataFiles.length} 个):</strong><br>`;
-    for (const df of d.dataFiles) {
-      html += `<details style="margin:4px 0"><summary style="cursor:pointer;font-size:12px">📊 ${df.name} · ${formatSize(df.size)} · ${new Date(df.modified).toLocaleString('zh-CN')}</summary>
-        <pre style="margin-top:4px;padding:8px;background:var(--bg-card);border-radius:4px;font-size:11px;max-height:200px;overflow:auto;white-space:pre-wrap">${df.preview || '(空)'}</pre>
-      </details>`;
-    }
-    html += '</div>';
-    el.innerHTML = html;
+    el.innerHTML = _agentRenderFileList(name, 'data', d.dataFiles, '暂无数据文件');
   } catch (e) { el.innerHTML = `<p style="color:var(--danger)">${e.message}</p>`; }
+}
+
+// 单文件 fetch + 弹 modal —— 三个 kind 共享同一套 modal，只在 API path / mode 上分。
+async function _agentFetchAndOpen(opts) {
+  const { url, displayName, mode } = opts;
+  // 先开一个 loading modal，避免请求慢时 UI 死寂
+  dashOpenMarkdownModal({
+    title: displayName,
+    subtitle: '加载中...',
+    content: '',
+    mode,
+  });
+  try {
+    const r = await fetch(url);
+    const d = await r.json();
+    if (d.error) {
+      dashOpenMarkdownModal({
+        title: displayName,
+        subtitle: `❌ ${d.error}`,
+        content: d.error,
+        mode: 'text',
+      });
+      return;
+    }
+    let subtitle = '';
+    if (d.size != null) subtitle += formatSize(d.size);
+    if (d.modified) subtitle += (subtitle ? ' · ' : '') + new Date(d.modified).toLocaleString('zh-CN');
+    if (d.truncated) subtitle += ' · ⚠ 超出 4MB 上限，仅显示开头';
+    dashOpenMarkdownModal({
+      title: displayName,
+      subtitle,
+      content: d.content || '',
+      mode,
+    });
+  } catch (e) {
+    dashOpenMarkdownModal({
+      title: displayName,
+      subtitle: '❌ 加载失败',
+      content: String(e && e.message || e),
+      mode: 'text',
+    });
+  }
+}
+
+function _agentOpenReport(agent, fname, displayName) {
+  _agentFetchAndOpen({
+    url: `/api/agents/${agent}/report/${fname}`,
+    displayName: '📄 ' + displayName,
+    mode: 'md',
+  });
+}
+function _agentOpenSession(agent, fname, displayName) {
+  _agentFetchAndOpen({
+    url: `/api/agents/${agent}/session/${fname}`,
+    displayName: '📋 ' + displayName,
+    mode: 'md',
+  });
+}
+function _agentOpenData(agent, fname, displayName) {
+  // 数据文件大概率是 JSON / CSV / log，等宽 pre 显示更好读，不强行 md 渲染。
+  _agentFetchAndOpen({
+    url: `/api/agents/${agent}/data/${fname}`,
+    displayName: '📊 ' + displayName,
+    mode: /\.md$/i.test(displayName) ? 'md' : 'text',
+  });
 }

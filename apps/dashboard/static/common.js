@@ -175,6 +175,89 @@
     return ok;
   }
 
+  // ── Markdown / 文本 Modal ─────────────────────────────────
+  // Reports / sessions / data files 之前用 <details> 内联展开看 markdown，问题：
+  //   1. 受父容器 max-height 限制，长文档要双层滚动
+  //   2. 容器宽度窄，markdown 表格被横向裁切看不全
+  //   3. 图片 / pre 代码块也挤
+  // 改成全屏覆盖式 modal：内容区域 90vw × 85vh，表格用专门的横向滚动 wrapper。
+  // 通过 `mode` 字段切换"渲染为 markdown"vs"等宽 pre 文本"两种展现。
+  //
+  // 安全：content 走 renderMarkdown（在 docs.js 里定义，已 escape HTML +
+  // 拦 javascript:/data: URL）。如果 renderMarkdown 不可用（脚本顺序问题），
+  // 回落到 dash.safeMarkdown。两者行为接近。
+  function _renderMd(s) {
+    try {
+      if (typeof window.renderMarkdown === 'function') return window.renderMarkdown(s || '');
+    } catch (e) { /* fall through */ }
+    return safeMarkdown(s || '');
+  }
+
+  let _mdModalKeyHandler = null;
+  function closeMarkdownModal() {
+    const m = document.getElementById('dash-md-modal');
+    if (m) m.remove();
+    if (_mdModalKeyHandler) {
+      document.removeEventListener('keydown', _mdModalKeyHandler);
+      _mdModalKeyHandler = null;
+    }
+  }
+
+  // openMarkdownModal({ title, subtitle, content, mode: 'md' | 'text', footer })
+  //   title:    顶部主标题（已 escape 后注入；传 string）
+  //   subtitle: 顶部副信息（如"245.3KB · 2026-05-08 14:30"）
+  //   content:  正文文本（markdown 或纯文本，按 mode 渲染）
+  //   mode:     'md'（默认，markdown 渲染）/ 'text'（pre+wrap 等宽显示，给 JSON / log 用）
+  //   footer:   可选 HTML，弹窗底部（已信任，调用方负责 escape）
+  function openMarkdownModal(opts) {
+    closeMarkdownModal(); // 单实例
+    const o = opts || {};
+    const title = esc(o.title || '');
+    const subtitle = esc(o.subtitle || '');
+    const mode = o.mode === 'text' ? 'text' : 'md';
+    const bodyHtml = mode === 'text'
+      ? `<pre class="md-modal-pre">${esc(o.content || '')}</pre>`
+      : `<div class="md-preview md-modal-md">${_renderMd(o.content || '')}</div>`;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'dash-md-modal';
+    overlay.className = 'modal-overlay';
+    overlay.innerHTML = `
+      <div class="modal-content md-modal-content">
+        <div class="md-modal-header">
+          <div class="md-modal-titles">
+            <h3 class="md-modal-title">${title}</h3>
+            ${subtitle ? `<div class="md-modal-subtitle">${subtitle}</div>` : ''}
+          </div>
+          <button class="modal-close" type="button" aria-label="关闭">✕</button>
+        </div>
+        <div class="md-modal-body">${bodyHtml}</div>
+        ${o.footer ? `<div class="md-modal-footer">${o.footer}</div>` : ''}
+      </div>`;
+
+    // 关闭：背景点击（不冒泡到 content）/ ✕ 按钮 / ESC
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) closeMarkdownModal();
+    });
+    overlay.querySelector('.modal-close').addEventListener('click', closeMarkdownModal);
+    _mdModalKeyHandler = (e) => { if (e.key === 'Escape') closeMarkdownModal(); };
+    document.addEventListener('keydown', _mdModalKeyHandler);
+
+    document.body.appendChild(overlay);
+
+    // 表格 wrapper：markdown 渲染出的 <table> 外面包一层可横滚的容器，
+    // 这样窄屏 / 长字段表格不再被裁掉，鼠标滑轮按住 shift 也能横滚。
+    if (mode === 'md') {
+      overlay.querySelectorAll('.md-modal-md table').forEach((t) => {
+        if (t.parentElement && t.parentElement.classList.contains('md-table-wrap')) return;
+        const wrap = document.createElement('div');
+        wrap.className = 'md-table-wrap';
+        t.parentNode.insertBefore(wrap, t);
+        wrap.appendChild(t);
+      });
+    }
+  }
+
   // ── Public ────────────────────────────────────────────────
   window.dash = {
     esc, escAttr,
@@ -183,7 +266,10 @@
     toast,
     formatSec, formatBytes,
     copyText,
+    openMarkdownModal, closeMarkdownModal,
   };
+  window.dashOpenMarkdownModal = openMarkdownModal;
+  window.dashCloseMarkdownModal = closeMarkdownModal;
 
   // Backwards-compat aliases — pages still use these names. The lowest-risk
   // way to roll out common.js is to leave them defined globally so existing
