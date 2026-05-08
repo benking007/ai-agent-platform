@@ -48,7 +48,9 @@ async function api(path, options = {}) {
     url = `${FD_PREFIX}/api/v1/${path.replace(/^\//, '')}`;
   }
   // options.headers 不能被对象展开顺序覆盖掉 Content-Type
-  const finalOptions = Object.assign({}, options, {
+  // credentials: 'include' 显式声明 — same-origin iframe 在某些浏览器/扩展下
+  // 默认值不够稳，显式 include 保证 dashboard cookie 一定带上。
+  const finalOptions = Object.assign({ credentials: 'include' }, options, {
     headers: Object.assign(
       { 'Content-Type': 'application/json' },
       options.headers || {},
@@ -498,6 +500,13 @@ function closeMobileSidebar() {
 
 function init() {
   initTheme();
+
+  // Embedded mode（dashboard iframe 内）— 给 body 加 class 让 CSS 切换
+  // 紧凑布局（顶部 horizontal nav + 隐藏冗余 header / footer / topbar）。
+  // 由 iframe src 的 ?embedded=1 query param 触发。
+  if (new URLSearchParams(location.search).get('embedded') === '1') {
+    document.body.classList.add('embedded');
+  }
 
   const themeBtn = $('theme-toggle');
   if (themeBtn) themeBtn.addEventListener('click', toggleTheme);

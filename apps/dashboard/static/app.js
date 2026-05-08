@@ -89,7 +89,9 @@ function loadFindata() {
   const mount = document.getElementById('findata-iframe-mount');
   if (!mount || mount.querySelector('iframe')) return;
   const ifr = document.createElement('iframe');
-  ifr.src = '/static/findata/new_index.html';
+  // ?embedded=1 让 fin-data SPA 切换到紧凑布局（顶部 horizontal nav，
+  // 隐藏 sidebar header/footer + 自带 topbar），跟 dashboard 主 sidebar 不再视觉重复。
+  ifr.src = '/static/findata/new_index.html?embedded=1';
   ifr.title = 'fin-data 财经数据后台';
   ifr.className = 'findata-iframe';
   mount.appendChild(ifr);

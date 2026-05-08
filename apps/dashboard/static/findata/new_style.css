@@ -1018,3 +1018,58 @@ html[data-theme="dark"] .cron-lock-overlay {
   .page { display: block !important; padding: 0; }
   .card { box-shadow: none; border: 1px solid #ddd; break-inside: avoid; }
 }
+
+/* ==========================================================================
+   Embedded mode — 在 dashboard iframe 内运行（src 带 ?embedded=1）。
+   把原本的"左侧 sidebar + 右侧 main"竖直布局改成"顶部 horizontal nav +
+   下方 main"水平布局，避免与 dashboard 主 sidebar 视觉重复。同时隐藏
+   fin-data 自己的 logo/footer/topbar（dashboard 已经有顶栏 + 站点身份）。
+   ========================================================================== */
+body.embedded {
+  background: var(--bg-app);
+}
+body.embedded .app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+body.embedded .sidebar {
+  position: static;
+  width: 100%;
+  height: auto;
+  flex-direction: row;
+  align-items: stretch;
+  border-right: 0;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  z-index: 50;
+  background: var(--bg-card);
+}
+body.embedded .sidebar-header,
+body.embedded .sidebar-footer {
+  display: none;
+}
+body.embedded .sidebar-nav {
+  flex: 0 0 auto;
+  flex-direction: row;
+  padding: 6px 12px;
+  gap: 4px;
+  align-items: center;
+}
+body.embedded .sidebar-nav .nav-item {
+  white-space: nowrap;
+  padding: 8px 14px;
+  font-size: 13px;
+  border-radius: var(--radius-sm);
+  width: auto;
+}
+body.embedded .topbar {
+  display: none; /* dashboard 已有 topbar + 标题，不再重复显示 */
+}
+body.embedded .main {
+  grid-column: 1;
+  flex: 1;
+}
+/* 移动端 / 窄屏：fin-data 原本的 .bottom-nav 也藏掉，避免双层 nav */
+body.embedded .bottom-nav { display: none !important; }
