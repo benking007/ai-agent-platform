@@ -23,7 +23,7 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
-SKILL_DIR = Path.home() / ".openclaw" / "workspace" / "skills" / "tushare-finance"
+SKILL_DIR = Path.home() / ".config" / "opencode" / "skills" / "tushare-finance"
 SKILL_API_CLIENT = SKILL_DIR / "scripts" / "api_client.py"
 REFERENCE_DIR = SKILL_DIR / "reference" / "接口文档"
 

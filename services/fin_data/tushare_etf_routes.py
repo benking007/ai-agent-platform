@@ -1,0 +1,226 @@
+# -*- coding: utf-8 -*-
+"""
+Tushare ETF API 路由：/api/v1/tushare/etf/...
+
+7 个端点对应 Tushare 文档的 7 个 ETF 接口（部分子项实际名与 Tushare
+的"基金家族 / 股票家族"接口共用，路由层做了语义映射）：
+
+| 路由                        | tushare api      | doc_id | 描述                                |
+|-----------------------------|------------------|--------|-------------------------------------|
+| GET  /etf/basic             | etf_basic        | 385    | ETF 基础信息                        |
+| GET  /etf/index             | etf_index        | 386    | ETF 跟踪基准指数列表                |
+| GET  /etf/share-size        | etf_share_size   | 408    | ETF 每日份额 + 规模                 |
+| GET  /etf/daily             | fund_daily       | 127    | ETF 日线行情（与开放式基金共用 API）|
+| GET  /etf/min               | stk_mins         | 387    | ETF 分钟行情（与个股共用 API）      |
+| GET  /etf/adj               | fund_adj         | 199    | ETF 复权因子（基金家族共用 API）    |
+| GET  /etf/realtime          | rt_etf_k         | 400    | ETF 实时日 K（需单独权限）          |
+
+设计：
+* 全部走 :mod:`tushare_client_pool`：缓存 + 限速 + 错误归一。
+* DataFrame → list-of-dict 由 :func:`_df_to_records` 统一处理（NaN→None）。
+* 上游不可用一律 503 + ``{"error": "<reason>"}``，与 fin-data 既有路由一致，
+  禁止编造数据。
+* 不落库；这一期所有 ETF 数据均实时透传 + TTL 缓存。
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Query
+
+import tushare_client_pool as _pool
+from tushare_routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
+
+router = APIRouter(prefix="/api/v1/tushare/etf", tags=["tushare-etf"])
+
+
+# ---------------------------------------------------------------------------
+# Reference data (long TTL)
+# ---------------------------------------------------------------------------
+
+@router.get("/basic")
+def etf_basic(
+    ts_code: Optional[str] = Query(None, description="ETF代码，e.g. 510300.SH"),
+    index_code: Optional[str] = Query(None, description="跟踪指数代码"),
+    list_status: Optional[str] = Query("L", description="L上市 D退市 P待上市"),
+    exchange: Optional[str] = Query(None, description="SH/SZ"),
+    mgr: Optional[str] = Query(None, description="管理人简称，如 嘉实基金"),
+    fields: Optional[str] = Query(None, description="逗号分隔字段，省略则返回默认字段"),
+    limit: int = Query(500, ge=1, le=5000),
+):
+    """ETF 基础信息（etf_basic）。需 8000 积分。"""
+    try:
+        df = _wrap(
+            "etf_basic",
+            ts_code=ts_code,
+            index_code=index_code,
+            list_status=list_status,
+            exchange=exchange,
+            mgr=mgr,
+            fields=fields,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/index")
+def etf_index(
+    ts_code: Optional[str] = Query(None, description="指数代码"),
+    pub_date: Optional[str] = Query(None, description="发布日期 YYYYMMDD"),
+    base_date: Optional[str] = Query(None, description="基期 YYYYMMDD"),
+    fields: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=5000),
+):
+    """ETF 跟踪基准指数列表（etf_index）。需 8000 积分。"""
+    try:
+        df = _wrap(
+            "etf_index",
+            ts_code=ts_code,
+            pub_date=pub_date,
+            base_date=base_date,
+            fields=fields,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/share-size")
+def etf_share_size(
+    ts_code: Optional[str] = Query(None, description="ETF代码"),
+    trade_date: Optional[str] = Query(None, description="交易日 YYYYMMDD"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    exchange: Optional[str] = Query(None, description="SSE/SZSE"),
+    fields: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=5000),
+):
+    """ETF 每日份额与规模（etf_share_size）。需 8000 积分。19:00 后入库。"""
+    try:
+        df = _wrap(
+            "etf_share_size",
+            ts_code=ts_code,
+            trade_date=trade_date,
+            start_date=start_date,
+            end_date=end_date,
+            exchange=exchange,
+            fields=fields,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+# ---------------------------------------------------------------------------
+# Quote data
+# ---------------------------------------------------------------------------
+
+@router.get("/daily")
+def etf_daily(
+    ts_code: Optional[str] = Query(None, description="ETF代码"),
+    trade_date: Optional[str] = Query(None, description="单日 YYYYMMDD"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    fields: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=2000),
+):
+    """ETF 日线行情（fund_daily）。需 5000 积分。"""
+    try:
+        df = _wrap(
+            "fund_daily",
+            ts_code=ts_code,
+            trade_date=trade_date,
+            start_date=start_date,
+            end_date=end_date,
+            fields=fields,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/min")
+def etf_min(
+    ts_code: str = Query(..., description="ETF代码，e.g. 510330.SH"),
+    freq: str = Query("5min", description="1min/5min/15min/30min/60min"),
+    start_date: Optional[str] = Query(None, description="YYYY-MM-DD HH:MM:SS"),
+    end_date: Optional[str] = Query(None, description="YYYY-MM-DD HH:MM:SS"),
+    limit: int = Query(500, ge=1, le=8000),
+):
+    """ETF 分钟行情（stk_mins）。"""
+    if freq not in {"1min", "5min", "15min", "30min", "60min"}:
+        return _err(f"invalid freq: {freq}", status=400)
+    try:
+        df = _wrap(
+            "stk_mins",
+            ts_code=ts_code,
+            freq=freq,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/adj")
+def etf_adj(
+    ts_code: Optional[str] = Query(None, description="ETF代码（可多只）"),
+    trade_date: Optional[str] = Query(None, description="YYYYMMDD"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=2000),
+):
+    """ETF 复权因子（fund_adj）。需 600 积分。"""
+    try:
+        df = _wrap(
+            "fund_adj",
+            ts_code=ts_code,
+            trade_date=trade_date,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/realtime")
+def etf_realtime(
+    ts_code: str = Query(..., description="代码或通配符，如 5*.SH / 1*.SZ / 159101.SZ"),
+    topic: Optional[str] = Query(None, description="上海 ETF 用 'HQ_FND_TICK'"),
+    limit: int = Query(500, ge=1, le=5000),
+):
+    """ETF 实时日 K（rt_etf_k）。**需单独申请权限**，否则返回 503。"""
+    try:
+        kwargs = {"ts_code": ts_code}
+        if topic:
+            kwargs["topic"] = topic
+        df = _pool.call("rt_etf_k", **kwargs)
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+# ---------------------------------------------------------------------------
+# Diagnostics
+# ---------------------------------------------------------------------------
+
+@router.get("/health")
+def health():
+    """探活：token 是否在 + stock_basic 能否回。"""
+    return _pool.health()
+
+
+@router.get("/cache-stats")
+def cache_stats():
+    return _pool.cache_stats()

@@ -60,15 +60,51 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
 
     logger.info(f"社区帖子: {len(posts)} 条 {'(模拟)' if is_mock else '(真实)'}")
 
-    # 2. 市场数据 — 直接调用 Python 模块（不走 HTTP）
+    # 2. 东方财富股吧 + 基金吧采集
+    guba_scores = None
+    guba_post_count = 0
+    guba_fund_count = 0
+    try:
+        from crawl_guba import run_guba_crawl, analyze_guba_sentiment
+        guba_result = run_guba_crawl(
+            stock_only=False,
+            fund_only=False,
+            custom_stocks=None,
+            with_content=False,
+        )
+        if guba_result and guba_result["posts"]:
+            # 区分股吧帖子和基金吧帖子
+            stock_posts = [p for p in guba_result["posts"] if p.get("source") == "guba_stock"]
+            fund_posts = [p for p in guba_result["posts"] if p.get("source") == "guba_fund"]
+            guba_post_count = len(stock_posts)
+            guba_fund_count = len(fund_posts)
+
+            # 分别计算情感
+            stock_sentiment = analyze_guba_sentiment(stock_posts) if stock_posts else None
+            fund_sentiment = analyze_guba_sentiment(fund_posts) if fund_posts else None
+
+            guba_scores = {
+                "stock_score": stock_sentiment["avg_score"] if stock_sentiment else 0.5,
+                "fund_score": fund_sentiment["avg_score"] if fund_sentiment else 0.5,
+                "stock_count": guba_post_count,
+                "fund_count": guba_fund_count,
+            }
+            logger.info(f"东方财富: 股吧{guba_post_count}条(avg={guba_scores['stock_score']:.2f})"
+                        f" 基金{guba_fund_count}条(avg={guba_scores['fund_score']:.2f})")
+    except Exception as e:
+        logger.warning(f"东方财富采集失败: {e}")
+        import traceback
+        logger.debug(traceback.format_exc())
+
+    # 3. 市场数据 — 直接调用 Python 模块（不走 HTTP）
     market_data = _collect_market_data()
 
-    # 3. 文本情感分析
+    # 4. 文本情感分析（雪球）
     from sentiment.analyzer import SentimentAnalyzer
     analyzer = SentimentAnalyzer()
     analysis = analyzer.run_full_analysis(posts)
 
-    # 4. 同花顺快讯情感
+    # 5. 同花顺快讯情感
     flash_scores = []
     ths_flash = market_data.get("ths_flash", [])
     if ths_flash:
@@ -80,16 +116,17 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
             flash_scores.append(r["adjusted_score"])
         logger.info(f"快讯情感: 分析 {len(flash_scores)} 条")
 
-    # 5. 五因子分析
+    # 6. 五因子分析
     from sentiment.multi_factor import MultiFactorModel
     model = MultiFactorModel()
     advice = model.run_analysis(
         text_avg_score=analysis["distribution"]["avg_score"],
         flash_scores=flash_scores if flash_scores else None,
         market_data=market_data,
+        guba_scores=guba_scores,
     )
 
-    # 6. 生成 HTML 报告
+    # 7. 生成 HTML 报告
     report_filename = None
     try:
         from sentiment.report_generator import ReportGenerator
@@ -108,7 +145,7 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
 
     elapsed = round(time.time() - start_time, 1)
 
-    # 7. 构建缓存数据
+    # 8. 构建缓存数据
     cache_data = {
         "composite_score": advice["composite_score"],
         "level": advice["level"],
@@ -139,10 +176,12 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
         "is_mock": is_mock,
         "post_count": len(posts),
         "flash_count": len(flash_scores),
+        "guba_stock_count": guba_post_count,
+        "guba_fund_count": guba_fund_count,
         "elapsed_seconds": elapsed,
     }
 
-    # 8. 写入数据库
+    # 9. 写入数据库
     from db import upsert_sentiment_cache
     upsert_sentiment_cache(cache_data)
 

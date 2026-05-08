@@ -804,6 +804,47 @@
         }
 
         /* 操作要点 */
+        .source-detail {
+            background: #f0f4f8;
+            border-radius: 10px;
+            padding: 15px;
+            margin: 15px 25px 0;
+        }
+        .source-detail-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: #555;
+            margin-bottom: 10px;
+        }
+        .source-detail-grid {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .source-item {
+            flex: 1 1 45%;
+            background: white;
+            border-radius: 6px;
+            padding: 8px 12px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12px;
+        }
+        .source-label {
+            color: #555;
+            min-width: 90px;
+        }
+        .source-value {
+            font-weight: 700;
+            color: #2c3e50;
+            font-size: 14px;
+        }
+        .source-count {
+            color: #999;
+            font-size: 11px;
+            margin-left: auto;
+        }
         .advice-tips {
             padding: 15px 25px 20px;
             border-top: 1px solid #eee;
@@ -863,7 +904,7 @@
 
         <!-- 导航链接 -->
         <div class="nav-link">
-            📊 数据来源: 社区讨论 · 市场行情 · 资金流向 · 技术指标
+            📊 数据来源: 雪球社区 · 东方财富股吧 · 基金吧 · 同花顺快讯 · 市场行情 · 资金流向 · 技术指标
         </div>
 
         <!-- ===== 操作建议区块 ===== -->
@@ -917,6 +958,36 @@
                     </div>
                     {% endfor %}
                 </div>
+
+                <!-- 数据来源明细 -->
+                {% if advice and advice.factors and advice.factors.text_sentiment and advice.factors.text_sentiment.detail %}
+                {% set td = advice.factors.text_sentiment.detail %}
+                <div class="source-detail">
+                    <div class="source-detail-title">📡 社区情绪数据来源</div>
+                    <div class="source-detail-grid">
+                        <div class="source-item">
+                            <span class="source-label">❄️ 雪球热帖</span>
+                            <span class="source-value">{{ "%.0f"|format(td.get("xueqiu_score",0)*100) }}分</span>
+                            <span class="source-count"></span>
+                        </div>
+                        <div class="source-item">
+                            <span class="source-label">🏢 东方财富指数吧</span>
+                            <span class="source-value">{{ "%.0f"|format(td.get("guba_stock_score",0)*100) }}分</span>
+                            <span class="source-count">{{ td.get("guba_stock_count",0) }}条</span>
+                        </div>
+                        <div class="source-item">
+                            <span class="source-label">🏦 基金吧</span>
+                            <span class="source-value">{{ "%.0f"|format(td.get("guba_fund_score",0)*100) }}分</span>
+                            <span class="source-count">{{ td.get("guba_fund_count",0) }}条</span>
+                        </div>
+                        <div class="source-item">
+                            <span class="source-label">⚡ 同花顺快讯</span>
+                            <span class="source-value">{{ "%.0f"|format(td.get("flash_score",0)*100) }}分</span>
+                            <span class="source-count">{{ td.get("flash_count",0) }}条</span>
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
 
                 <!-- 动态操作要点 -->
                 {% if advice.dynamic_tips %}

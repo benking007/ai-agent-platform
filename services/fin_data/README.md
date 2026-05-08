@@ -7,15 +7,12 @@
 | 模块 | 说明 |
 |------|------|
 | 📰 **多源数据采集** | 同花顺快讯、优品题材、选股通全、东财机构买卖、情绪异动、人气股 |
-| 📊 **实时行情** | 腾讯指数行情、海通条件选股、贵金属价格、金十数据（标准 MCP over HTTP）|
+| 📊 **实时行情** | 腾讯指数行情、海通条件选股、贵金属价格、金十数据 |
 | 🧠 **情绪分析** | 五因子模型（社区情绪 + 资金面 + 市场面 + 技术面 + 情绪强度），含操作建议 |
-| 📈 **策略引擎** | 机构共识、人气+资金共振、题材龙头、情绪强度、快讯驱动、行业龙头共振 |
-| 🏆 **行业龙头池** | 手工 + 4 源自动归集 + 衰减/降级/退池闭环 + 多源共振 |
+| 📈 **策略引擎** | 机构共识、人气+资金共振、题材龙头、情绪强度、快讯驱动 |
 | 💹 **模拟交易** | 自动选股开仓、到期平仓、持仓快照、收益统计 |
-| ⏰ **定时任务** | APScheduler + Web 管理面板（毛玻璃密码闸门）|
-| 🎨 **新版前端** | Claude 暖色调 SPA，8 个主页面，明/暗主题切换，移动端适配 |
-| 🔐 **管理操作密码保护** | 定时任务 + 模拟交易写操作统一由 `FIN_DATA_ADMIN_PASSWORD` 保护 |
-| 🌐 **REST API** | FastAPI 统一接口，SQLite / MySQL 双后端透明适配 |
+| ⏰ **定时任务** | APScheduler + Web 管理面板，可视化配置定时爬虫 |
+| 🌐 **REST API** | FastAPI 统一接口，自动生成 Swagger 文档 |
 
 ## 🚀 快速开始
 
@@ -24,36 +21,18 @@
 ```bash
 git clone https://github.com/benking007/fin-data.git
 cd fin-data
-bash deploy.sh install          # 创建 .venv + pip install
+pip install -r requirements.txt
 ```
-
-### 配置 `.env`
-
-```bash
-cp .env.example .env
-# 编辑 .env 填入：
-#   DB_TYPE=mysql + DB_HOST/DB_USER/... （或 DB_TYPE=sqlite 本地开发）
-#   FIN_DATA_ADMIN_PASSWORD=<随机强密码>
-#   XUEQIU_COOKIE=<浏览器登录雪球后的 Cookie 头全文>
-#   JIN10_MCP_TOKEN=<sk-xxx ...>
-```
-
-完整部署步骤与故障排查见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
 
 ### 启动服务
 
 ```bash
-bash deploy.sh start            # 前台 PID 模式
-# 或
-bash deploy.sh systemd-install  # 安装 systemd 守护
-systemctl start fin-data
+python3 -m uvicorn query_api:app --host 0.0.0.0 --port 8000
 ```
 
 服务启动后访问：
-- 🌐 Web 管理面板: `http://localhost:8000`（Claude 风格新版）
-- 🔙 旧版面板: `http://localhost:8000/legacy`
+- 🌐 Web 管理面板: `http://localhost:8000`
 - 📖 API 文档: `http://localhost:8000/docs`
-- ❤️ 健康检查: `http://localhost:8000/health`
 
 ### 情绪分析
 

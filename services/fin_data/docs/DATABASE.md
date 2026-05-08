@@ -11,6 +11,7 @@
 - 情绪分析缓存：`sentiment_cache` 🆕
 - 行业龙头池：`industry_categories` / `industry_leaders` / `industry_leader_history` 🆕
 - 模拟交易：6 张表
+- cz100 策略历史回测：`cz_strategy_versions` / `cz_strategy_period_returns` / `cz_strategy_holdings` / `cz_strategy_risk_state` / `cz_strategy_stock_returns` / `cz_strategy_index_changes` / `cz_strategy_index_calendar` 🆕
 - 定时任务：`cron_tasks` / `cron_logs`
 
 ## 一、数据库位置与初始化
@@ -378,7 +379,137 @@
 
 ---
 
-## 五、测试
+## 五、cz100 策略历史回测（cz_strategy_*）
+
+> 由 `cz100/v5/migrate/migrate_to_fin_data.py` 一次性导入；保存 V1（基线）/ V4（consensus overlay）/ V5（trend filter，当前生产）三版完整历史回测产物。`is_live=1` 标识当前实盘版本（v5）。
+
+**索引基准日**：股票池基于 中证 cz100 成长指数（980080）；回测区间 2007-02-12 → 2026-02-09，77 期季频。
+
+### 5.1 `cz_strategy_versions`（策略元信息，3 行）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| version | VARCHAR(16) PK | `v1` / `v4` / `v5` |
+| description | VARCHAR(512) | 因子结构简述 |
+| first_rb / last_rb | VARCHAR(8) | 首尾再平衡日 |
+| n_periods | INT | 期数（77） |
+| years | DOUBLE | 年化窗口长度 |
+| final_nav | DOUBLE | 末值净值 |
+| cagr | DOUBLE | 年化复合 |
+| max_drawdown | DOUBLE | 最大回撤（负数） |
+| final_nav_csi300 / cagr_csi300 / mdd_csi300 | DOUBLE | CSI300 基准指标 |
+| final_nav_chinext / cagr_chinext / mdd_chinext | DOUBLE | 创业板指基准指标 |
+| alpha_vs_csi300 / alpha_vs_chinext | DOUBLE | CAGR 差（pp） |
+| sharpe / sortino / calmar | DOUBLE | 风险调整收益（季频年化 √4） |
+| win_rate | DOUBLE | 全 77 期里 ret>0 占比（risk_off 期 ret=0 不算赢） |
+| is_live | INT | 当前生产版本标识，目前仅 v5=1 |
+| locked_at | DATETIME | 入库时间 |
+
+### 5.2 `cz_strategy_period_returns`（季度调仓收益，231 行 = 3×77）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| version | VARCHAR(16) | v1 / v4 / v5 |
+| rb_date | VARCHAR(8) | 再平衡日 YYYYMMDD |
+| next_rb | VARCHAR(8) | 下一调仓日 |
+| n_held | INT | 当期持仓数 |
+| ret_strategy / ret_csi300 / ret_chinext | DOUBLE | 期间收益 |
+| nav_strategy / nav_csi300 / nav_chinext | DOUBLE | 累计净值（NAV） |
+
+PK：`(version, rb_date)`；索引 `(rb_date)`。
+
+### 5.3 `cz_strategy_holdings`（持仓明细，9161 行）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| version | VARCHAR(16) | v4（5569 行）/ v5（3592 行） |
+| rb_date | VARCHAR(8) | 再平衡日 |
+| ts_code | VARCHAR(16) | 股票代码 600867.SH |
+| name | VARCHAR(64) | 股票名 |
+| composite_rank | INT | 1..n 池内排名（按 pct_blend 排序） |
+| g1 | DOUBLE | SUE/QoQ 强度 |
+| g2 | DOUBLE | consensus 一致性 |
+| g3 / g4 | DOUBLE | 辅助因子 |
+| total_mv | DOUBLE | 总市值（万元） |
+
+PK：`(version, rb_date, ts_code)`；索引 `(rb_date)`、`(ts_code)`。
+
+> **V5 持仓 ≠ V4 持仓 × 1**：V5 在 28 个 risk_off 期实际持现金，所以 V5 holdings 仅在 49 个 risk_on 期写入（= V4 该期持仓的副本）。要查 "V5 实盘任意日的持仓"，需 join risk_state 判 state。
+
+### 5.4 `cz_strategy_risk_state`（V5 风险开关 + 诊断，77 行）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| rb_date | VARCHAR(8) PK | 再平衡日 |
+| next_rb | VARCHAR(8) | 下一调仓日 |
+| state | VARCHAR(16) | `risk_on` / `risk_off` |
+| csi_close | DOUBLE | CSI300 当日收盘 |
+| sma200 | DOUBLE | CSI300 200 日移动均线 |
+| mom60d | DOUBLE | CSI300 60 日动量（close[t]/close[t-60]-1） |
+| ret_v4 / ret_v5 | DOUBLE | 同期 V4 / V5 期间收益 |
+| diff | DOUBLE | ret_v5 - ret_v4 |
+| nav_v4 / nav_v5 | DOUBLE | 同期累计净值 |
+
+**信号**：`state='risk_off' ⟺ csi_close < sma200 AND mom60d < 0`；当期 V5 全清仓持现金（ret_v5=0）。
+
+### 5.5 `cz_strategy_stock_returns`（单股期间收益，14727 行）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| version | VARCHAR(16) | v1 / v4 / v5 |
+| rb_date | VARCHAR(8) | 再平衡日 |
+| ts_code | VARCHAR(16) | 股票代码 |
+| ret | DOUBLE | 该股票当期持有收益 |
+
+PK：`(version, rb_date, ts_code)`；索引 `(rb_date)`、`(ts_code)`。
+
+V1=5568 + V4=5568 + V5=3591；V5 同样仅 risk_on 期写入（持现金期没有"股票收益"概念）。
+
+### 5.6 `cz_strategy_index_changes`（980080 指数官方成分股进出日志，5068 行）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| change_date | VARCHAR(8) | 调整日 YYYYMMDD |
+| ts_code | VARCHAR(16) | 股票代码 |
+| name | VARCHAR(64) | 股票名（含 `(退)` 标识等） |
+| event | VARCHAR(16) | `in` / `out` |
+| reason | VARCHAR(16) | `initial`(5) / `rule_in`(2579) / `rule_out`(2484) |
+
+PK：`(change_date, ts_code)`；索引 `(change_date)`、`(ts_code)`。
+
+> 这是**指数本体**的成分股变更日志，与 `cz_strategy_holdings`（V4/V5 策略持仓）**口径不同**。要重建任意日的成分股集合，按 change_date 时序累计 `in - out` 即可（参考 fin-data-cz-strategy skill 的 Q9/Q10）。
+
+### 5.7 `cz_strategy_index_calendar`（80 期调整日历，含 tier）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| rb_date | VARCHAR(8) PK | 80 个再平衡日（2007-02 至 2026-11） |
+| tier | VARCHAR(16) | 数据可信度分档 |
+
+`tier` 三档：
+- `live`（9 期）：实时指数发布期，2024 年后官方权威
+- `restated`（51 期）：官方追溯快照，2014–2024
+- `simulated`（20 期）：早期反推，2007–2014（指数 980080 官方发布前），**早期成分股不一定准确**
+
+引用早期数据时建议同时查 tier 字段标注可信度。
+
+### 5.8 来源与重导
+
+源数据全部在 `/root/.claude/bgjobs/scripts/cz100/{cz100-backtest, state.db, v4, v5}/`（`state.db.inout_changes` / `state.db.rebalance_dates` 是 5.6/5.7 的源）。重新导入：
+
+```bash
+/root/.config/opencode/plugins/fin-data/.venv/bin/python \
+    /root/.claude/bgjobs/scripts/cz100/v5/migrate/migrate_to_fin_data.py --dry-run
+# 确认无误后：
+/root/.config/opencode/plugins/fin-data/.venv/bin/python \
+    /root/.claude/bgjobs/scripts/cz100/v5/migrate/migrate_to_fin_data.py --apply
+```
+
+INSERT OR REPLACE 幂等。如需重置 schema，先手工 `DROP TABLE cz_strategy_*` 再 apply。
+
+---
+
+## 六、测试
 
 数据库相关单测位于 `tests/test_db.py`，覆盖：
 

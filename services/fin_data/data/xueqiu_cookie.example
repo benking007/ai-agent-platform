@@ -1,0 +1,6 @@
+# 雪球社区 Cookie（情绪分析拉热帖用）
+# 复制本文件为 xueqiu_cookie.txt，删掉注释行，只保留一行 Cookie，例如：
+# xq_a_token=你的token值;其他=可选
+#
+# 读取优先级：本文件 data/xueqiu_cookie.txt 最优先，其次 XUEQIU_COOKIE_FILE，最后 XUEQIU_COOKIE。
+# xueqiu_cookie.txt 已加入 .gitignore，请勿把真实 Cookie 提交到仓库。

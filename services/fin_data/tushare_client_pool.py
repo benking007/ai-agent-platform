@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Tushare client pool — thread-safe singleton + TTL cache + token-bucket
+rate limiter for the fin-data Tushare wrapper skills.
+
+Design notes
+------------
+* Module-level singleton: one TushareAPI per process. Construction is lazy
+  and locked, so concurrent FastAPI handlers can call `call(...)` without
+  racing the first init.
+* TTL cache keyed by `(api_name, sorted-kwargs)`. Per-API TTL via
+  ``_TTL_BY_API``; everything else falls back to ``DEFAULT_TTL_S`` (30 min).
+  Static lists (``*_basic``) get 24 h since they only change at most once
+  per day.
+* Token-bucket rate limit (default 100 req/min, override via
+  ``TUSHARE_RATE_PER_MIN`` env). On exhaustion we raise instead of blocking
+  so an IM caller gets a fast "稍后再试" rather than a 30 s hang.
+* All call failures (token missing, package missing, unknown api,
+  underlying tushare error, rate limit) surface as
+  :class:`TushareSkillUnavailable` so route handlers can return one
+  consistent 503-ish JSON shape.
+
+Caches and the bucket are reset by :func:`reset_for_test` for unit tests.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any, Optional
+
+
+class TushareSkillUnavailable(RuntimeError):
+    """Raised when the Tushare client / pool cannot serve a request.
+
+    Reasons include: token missing, tushare package missing, unknown API
+    name, underlying tushare RPC failure, or rate-limit exhaustion.
+    """
+
+
+# ---------------------------------------------------------------------------
+# Per-API TTLs (seconds). Anything not listed uses DEFAULT_TTL_S.
+# ---------------------------------------------------------------------------
+DEFAULT_TTL_S = 30 * 60
+
+# Static-ish reference lists that only change at most once per trading day.
+_TTL_LONG = 24 * 3600
+# Realtime quotes — keep stale data out of the LLM's mouth.
+_TTL_REALTIME = 5
+
+_TTL_BY_API: dict[str, int] = {
+    # ETF — note: several "ETF" data points share APIs with the fund/stock
+    # families (fund_daily covers ETF & open-end funds; stk_mins covers
+    # stocks & ETFs; fund_adj covers fund-family adjustment factors).
+    "etf_basic": _TTL_LONG,
+    "etf_index": _TTL_LONG,
+    "rt_etf_k": _TTL_REALTIME,
+    # Public funds
+    "fund_basic": _TTL_LONG,
+    "fund_company": _TTL_LONG,
+    "fund_manager": _TTL_LONG,
+    # Spot gold
+    "sge_basic": _TTL_LONG,
+    # FX
+    "fx_obasic": _TTL_LONG,
+    # A-share static reference
+    "stock_basic": _TTL_LONG,
+    "namechange": _TTL_LONG,
+    "trade_cal": _TTL_LONG,
+    "stock_company": _TTL_LONG,
+    "stk_managers": _TTL_LONG,
+}
+
+
+def _read_env_token() -> str:
+    """Resolve TUSHARE_TOKEN from env or sibling .env file."""
+    token = (os.environ.get("TUSHARE_TOKEN") or "").strip()
+    if token:
+        return token
+    env_path = Path(__file__).resolve().parent / ".env"
+    if env_path.is_file():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("TUSHARE_TOKEN=") and "=" in line:
+                v = line.split("=", 1)[1].strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                return v
+    return ""
+
+
+class _TokenBucket:
+    """Thread-safe leaky-bucket. Fractional-token aware so a 100/min limit
+    truly averages 100/min instead of bursting at multiples of 60."""
+
+    def __init__(self, rate_per_min: int):
+        self.cap = float(max(1, rate_per_min))
+        self.tokens = self.cap
+        self.refill_per_s = self.cap / 60.0
+        self.last = time.monotonic()
+        self._lock = threading.Lock()
+
+    def take(self, n: float = 1.0) -> bool:
+        with self._lock:
+            now = time.monotonic()
+            self.tokens = min(self.cap, self.tokens + (now - self.last) * self.refill_per_s)
+            self.last = now
+            if self.tokens >= n:
+                self.tokens -= n
+                return True
+            return False
+
+
+class _TushareClientPool:
+    def __init__(self, *, rate_per_min: Optional[int] = None, cache_capacity: int = 256):
+        self._client: Any = None
+        self._client_lock = threading.Lock()
+        self._cache: "OrderedDict[tuple[str, tuple], tuple[float, Any]]" = OrderedDict()
+        self._cache_lock = threading.Lock()
+        self._cache_cap = cache_capacity
+        rate = rate_per_min if rate_per_min is not None else int(os.getenv("TUSHARE_RATE_PER_MIN", "100"))
+        self._bucket = _TokenBucket(rate)
+
+    # -- client construction -------------------------------------------------
+
+    def _ensure_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        with self._client_lock:
+            if self._client is not None:
+                return self._client
+            self._client = self._init_client()
+            return self._client
+
+    def _init_client(self) -> Any:  # split out so tests can monkeypatch.
+        token = _read_env_token()
+        if not token:
+            raise TushareSkillUnavailable(
+                "TUSHARE_TOKEN not set; configure in env or fin-data/.env"
+            )
+        try:
+            import tushare as ts  # type: ignore
+        except ImportError as e:
+            raise TushareSkillUnavailable(
+                "tushare package not installed; pip install tushare"
+            ) from e
+        ts.set_token(token)
+        return ts.pro_api()
+
+    # -- public API ----------------------------------------------------------
+
+    def call(self, api_name: str, *, ttl: Optional[int] = None, **kwargs) -> Any:
+        """Invoke ``client.<api_name>(**kwargs)`` with cache + rate limit.
+
+        ``ttl`` lets the caller override the per-API default — e.g. a
+        route serving "today's daily quote" can pass a shorter TTL during
+        trading hours.
+        """
+        cache_key = (api_name, tuple(sorted(kwargs.items())))
+        ttl_s = ttl if ttl is not None else _TTL_BY_API.get(api_name, DEFAULT_TTL_S)
+
+        # Cache hit short-circuits both rate-limit and the RPC.
+        now = time.monotonic()
+        with self._cache_lock:
+            hit = self._cache.get(cache_key)
+            if hit is not None:
+                expire_ts, value = hit
+                if expire_ts > now:
+                    self._cache.move_to_end(cache_key)
+                    return value
+                # Expired — drop and fall through to refresh.
+                del self._cache[cache_key]
+
+        # Rate-limit guard. Failure is fast: don't queue, let the caller retry.
+        if not self._bucket.take():
+            raise TushareSkillUnavailable(
+                "tushare rate limit exceeded; retry shortly"
+            )
+
+        client = self._ensure_client()
+        method = getattr(client, api_name, None)
+        if not callable(method):
+            raise TushareSkillUnavailable(f"unknown tushare api: {api_name}")
+        try:
+            result = method(**kwargs)
+        except Exception as e:  # noqa: BLE001 — re-wrap so callers see one type
+            raise TushareSkillUnavailable(
+                f"tushare call failed: {api_name}: {e}"
+            ) from e
+
+        with self._cache_lock:
+            self._cache[cache_key] = (now + ttl_s, result)
+            self._cache.move_to_end(cache_key)
+            while len(self._cache) > self._cache_cap:
+                self._cache.popitem(last=False)
+        return result
+
+    def health(self) -> dict:
+        """Cheap probe: token loaded + a low-cost API responds."""
+        try:
+            df = self.call(
+                "stock_basic",
+                ttl=60,
+                list_status="L",
+                fields="ts_code,name",
+            )
+            count = len(df) if hasattr(df, "__len__") else 0
+            return {"ok": True, "stock_count": count}
+        except TushareSkillUnavailable as e:
+            return {"ok": False, "error": str(e)}
+
+    def cache_stats(self) -> dict:
+        with self._cache_lock:
+            return {
+                "size": len(self._cache),
+                "capacity": self._cache_cap,
+                "keys": [k[0] for k in list(self._cache.keys())[-16:]],
+            }
+
+
+# ---------------------------------------------------------------------------
+# Module singleton + thin functional facade.
+# ---------------------------------------------------------------------------
+_pool = _TushareClientPool()
+
+
+def call(api_name: str, *, ttl: Optional[int] = None, **kwargs) -> Any:
+    return _pool.call(api_name, ttl=ttl, **kwargs)
+
+
+def health() -> dict:
+    return _pool.health()
+
+
+def cache_stats() -> dict:
+    return _pool.cache_stats()
+
+
+def reset_for_test() -> None:
+    """Replace the singleton with a fresh pool. Test-only."""
+    global _pool
+    _pool = _TushareClientPool()
+
+
+def _set_pool_for_test(pool: _TushareClientPool) -> None:
+    """Inject a custom pool (e.g. with a fake tushare client). Test-only."""
+    global _pool
+    _pool = pool
