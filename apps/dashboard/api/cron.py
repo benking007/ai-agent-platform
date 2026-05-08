@@ -37,7 +37,8 @@ async def list_jobs():
     if STATE_FILE.exists():
         try:
             runner_state = json.loads(STATE_FILE.read_text())
-        except: pass
+        except (OSError, json.JSONDecodeError):
+            pass
 
     for j in jobs:
         jid = j.get("id", j.get("name", ""))
@@ -63,7 +64,8 @@ async def list_jobs():
                 j["totalRuns"] = len(lines)
                 ok = sum(1 for l in lines if json.loads(l).get("status") == "ok")
                 j["successRate"] = round(ok / len(lines) * 100) if lines else 0
-            except: pass
+            except (OSError, json.JSONDecodeError, IndexError, ZeroDivisionError):
+                pass
 
     # runner 是否存活（检测 runner.log 最近修改时间）
     runner_log = CRON_DIR / "runner.log"

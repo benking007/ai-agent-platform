@@ -180,10 +180,25 @@ app.include_router(audit_router)
 app.include_router(sse_router)
 app.include_router(bgjob_router)
 app.include_router(subtasks_router)
-# CORS still permissive in terms of method/header so the operator can hit the
-# API from arbitrary origins, BUT credentials must be supplied (token header)
-# so a random origin without the token can't actually do anything.
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+# CORS: controlled via DASHBOARD_CORS_ORIGINS env var. Defaults to same-origin
+# only (empty list = browser blocks cross-origin). The operator can whitelist
+# specific origins; wildcard "*" is rejected to prevent accidental exposure.
+_cors_raw = os.getenv("DASHBOARD_CORS_ORIGINS", "").strip()
+_cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()] if _cors_raw else []
+if _cors_origins:
+    if "*" in _cors_origins:
+        import sys
+        print(
+            "FATAL: DASHBOARD_CORS_ORIGINS='*' is rejected. List explicit origins.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+        allow_headers=[HEADER_NAME, "Content-Type"],
+    )
 
 # Config
 CONFIG = {
@@ -390,7 +405,7 @@ async def dashboard_status():
             jobs = json.loads(CONFIG["cron_jobs"].read_text())
             cron_status["total"] = len(jobs.get("jobs", []))
             cron_status["enabled"] = sum(1 for j in jobs.get("jobs", []) if j.get("enabled"))
-        except:
+        except (OSError, json.JSONDecodeError, KeyError):
             pass
 
     # Recent cron runs
@@ -408,7 +423,7 @@ async def dashboard_status():
                 })
                 if last.get("status") == "ok":
                     cron_status["lastRunOk"] += 1
-            except:
+            except (OSError, json.JSONDecodeError, IndexError, KeyError):
                 pass
 
     return {

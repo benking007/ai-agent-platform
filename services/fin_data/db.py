@@ -598,6 +598,7 @@ def search(keyword: str, limit: int = 100, db_path: Optional[str] = None) -> lis
 
 def get_latest(limit: int = 20, db_path: Optional[str] = None) -> list[dict]:
     """最新 N 条快讯，按 create_time 降序。"""
+    limit = max(1, min(limit, MAX_SEARCH_LIMIT))
     conn = get_connection(db_path)
     try:
         cur = conn.execute(

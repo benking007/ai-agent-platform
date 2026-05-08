@@ -2,13 +2,19 @@
 系统状态 API — 插件、资源、端口、服务
 """
 
-import os, json, subprocess, time
+import logging
+import os
+import json
+import re
+import subprocess
+import time
 from pathlib import Path
 from datetime import datetime
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+logger = logging.getLogger("dashboard.system")
 router = APIRouter(prefix="/api/system", tags=["system"])
 
 PLUGINS_DIR = Path("/root/.config/opencode/plugins")
@@ -43,9 +49,6 @@ SERVICE_PLUGIN_MAP = {
     "agent-cron": "agent-cron",
     "im-hub": "im-hub",
 }
-# Reverse map (plugin → service); pre-built so we don't repeat the
-# `list(...).index(...)` dance below, which used to ValueError-crash the
-# whole /plugins endpoint when a name lookup raced with the iteration.
 _PLUGIN_TO_SERVICE = {v: k for k, v in SERVICE_PLUGIN_MAP.items()}
 
 
@@ -58,7 +61,6 @@ async def system_plugins():
     for d in sorted(PLUGINS_DIR.iterdir()):
         if not d.is_dir():
             continue
-        # 跳过非插件目录
         if d.name.startswith(".") or d.name == "__pycache__":
             continue
 
@@ -68,7 +70,8 @@ async def system_plugins():
         if plugin_file.exists():
             try:
                 plugin_info = json.loads(plugin_file.read_text())
-            except: pass
+            except (OSError, json.JSONDecodeError) as e:
+                logger.warning("Failed to parse plugin json %s: %s", plugin_file, e)
 
         # 语言检测
         py_files = len(list(d.glob("*.py"))) + len(list(d.glob("api/**/*.py")))
@@ -91,17 +94,16 @@ async def system_plugins():
         # 端口检测
         port = plugin_info.get("config", {}).get("port", None)
         if not port:
-            # 从 server.py / deploy.sh 推测端口
             for f in list(d.glob("*.py")) + list(d.glob("*.sh")):
                 try:
                     for line in f.read_text(errors="replace").split("\n")[:50]:
                         if "port" in line.lower() and ("800" in line or "80" in line or "90" in line):
-                            import re
                             m = re.search(r'port[= ]+(\d{3,5})', line, re.IGNORECASE)
                             if m:
                                 port = int(m.group(1))
                                 break
-                except: pass
+                except (OSError, ValueError) as e:
+                    logger.debug("Port detection failed for %s: %s", f, e)
                 if port: break
 
         plugins.append({
@@ -127,20 +129,26 @@ async def system_plugins():
 async def system_services():
     """所有系统托管服务的实时状态。"""
     services = {}
+
+    # Run ss once and reuse the output for all services
+    ss_output = ""
+    try:
+        r = subprocess.run(["ss", "-tlnp"], capture_output=True, text=True, timeout=3)
+        ss_output = r.stdout
+    except (subprocess.TimeoutExpired, OSError) as e:
+        logger.warning("Failed to run ss: %s", e)
+
     for svc_name in SERVICE_PLUGIN_MAP:
         s = _systemd_status(svc_name)
-        # 尝试获取端口
         port = None
-        try:
-            r = subprocess.run(["ss", "-tlnp"], capture_output=True, text=True, timeout=3)
-            for line in r.stdout.split("\n"):
-                if "users:((" in line:
-                    m = __import__("re").search(r':(\d+)\s', line)
+        svc_pid = s.get("pid", 0)
+        if svc_pid and ss_output:
+            for line in ss_output.split("\n"):
+                if "users:((" in line and str(svc_pid) in line:
+                    m = re.search(r':(\d+)\s', line)
                     if m:
-                        svc_pid = s.get("pid", 0)
-                        if svc_pid and str(svc_pid) in line:
-                            port = int(m.group(1))
-        except: pass
+                        port = int(m.group(1))
+                        break
         services[svc_name] = {**s, "port": port}
     return {"services": services, "timestamp": datetime.now().isoformat()}
 
@@ -151,7 +159,8 @@ async def system_resources():
     try:
         load = os.getloadavg()
         info["loadAvg"] = [round(l, 2) for l in load]
-    except: pass
+    except OSError:
+        pass
     try:
         with open("/proc/meminfo") as f:
             mem = {}
@@ -163,7 +172,8 @@ async def system_resources():
             mem["used"] = mem["total"] - mem["available"]
             mem["usedPercent"] = round(mem["used"] / mem["total"] * 100, 1)
             info["memory"] = mem
-    except: pass
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
     try:
         s = os.statvfs("/")
         info["disk"] = {
@@ -171,7 +181,8 @@ async def system_resources():
             "freeGb": round(s.f_frsize * s.f_bavail / (1024**3), 1),
             "usedPercent": round((1 - s.f_bavail / s.f_blocks) * 100, 1),
         }
-    except: pass
+    except (OSError, ZeroDivisionError):
+        pass
     try:
         r = subprocess.run(["ss", "-tlnp"], capture_output=True, text=True, timeout=3)
         ports = []
@@ -184,16 +195,19 @@ async def system_resources():
                     port = addr.rsplit(":", 1)[-1]
                     if port.isdigit(): ports.append(int(port))
         info["listeningPorts"] = sorted(set(ports))
-    except: pass
+    except (subprocess.TimeoutExpired, OSError):
+        pass
     try:
         with open("/proc/uptime") as f:
             u = float(f.read().split()[0])
             info["uptimeSec"] = int(u)
             info["uptime"] = f"{int(u // 86400)}d {int((u % 86400) // 3600)}h"
-    except: pass
+    except (OSError, ValueError, IndexError):
+        pass
     try:
         r = subprocess.run(["ps", "-e", "--no-headers"], capture_output=True, text=True, timeout=3)
         info["processCount"] = len(r.stdout.strip().split("\n")) if r.stdout.strip() else 0
-    except: pass
+    except (subprocess.TimeoutExpired, OSError):
+        pass
     info["timestamp"] = datetime.now().isoformat()
     return info
