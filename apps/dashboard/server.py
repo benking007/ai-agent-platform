@@ -206,7 +206,6 @@ if _cors_origins:
 CONFIG = {
     "fin_data_url": os.getenv("FIN_DATA_URL", "http://localhost:8000"),
     "workspace": Path(os.getenv("WORKSPACE_PATH", "/root/.config/opencode")),
-    "extensions": Path(os.getenv("EXTENSIONS_PATH", "/root/.config/opencode/plugins")),
     "memory": Path(os.getenv("MEMORY_PATH", "/root/.config/opencode/memory")),
     "agents": Path(os.getenv("AGENTS_PATH", "/root/.config/opencode/agents")),
     "cron_jobs": Path(os.getenv("CRON_JOBS_PATH", "/root/.config/opencode/cron/jobs.json")),
@@ -271,11 +270,6 @@ async def dashboard_status():
     skills_count = 0
     if CONFIG["skills"].exists():
         skills_count = len([d for d in CONFIG["skills"].iterdir() if d.is_dir()])
-
-    # Count extensions
-    ext_count = 0
-    if CONFIG["extensions"].exists():
-        ext_count = len([d for d in CONFIG["extensions"].iterdir() if d.is_dir()])
 
     # Count agents
     agents = []
@@ -437,7 +431,6 @@ async def dashboard_status():
         },
         "counts": {
             "skills": skills_count,
-            "extensions": ext_count,
             "agents": len(agents),
             "sessions": session_count,
             "sessionsPerSource": sessions_per_source,

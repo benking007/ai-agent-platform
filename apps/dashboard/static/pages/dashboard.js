@@ -35,9 +35,9 @@ async function loadDashboard() {
         <div class="stat-sub">fin-data: ${data.services.finData.status === 'ok' ? '🟢' : '🔴'} | 面板: 🟢</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">插件 / 技能</div>
-        <div class="stat-value">${data.counts.extensions}<span style="font-size:14px;color:var(--text-muted)">/${data.counts.skills}</span></div>
-        <div class="stat-sub">${data.counts.extensions} 插件 · ${data.counts.skills} 技能</div>
+        <div class="stat-label">技能</div>
+        <div class="stat-value">${data.counts.skills}</div>
+        <div class="stat-sub">已安装技能数</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Agent</div>
