@@ -12,9 +12,9 @@ from fastapi.responses import JSONResponse
 router = APIRouter(prefix="/api/agents", tags=["agents"])
 
 TZ_CN = timezone(timedelta(hours=8))
-# 与 server.py CONFIG 默认对齐：长期跟踪 agent 真源在 ai-agent-platform 仓库内，
-# opencode / Claude Code 入口走 symlink。AGENTS_PATH 可覆盖（如改回 opencode/agents
-# 以观测尚未迁入真源的独立 agents 如 ash-daily）。
+# 与 server.py CONFIG 默认对齐：长期跟踪 agent（stock-tracker / ash-daily 等）
+# 真源在 ai-agent-platform 仓库内，opencode / Claude Code 入口走 symlink。
+# AGENTS_PATH 可覆盖以观测其他位置（如调试用）。
 AGENTS_DIR = Path(os.getenv("AGENTS_PATH", "/root/workspace/ai-agent-platform/agents"))
 CRON_DIR = Path("/root/.config/opencode/cron").resolve()
 
