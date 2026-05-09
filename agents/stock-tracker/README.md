@@ -1,7 +1,16 @@
 # stock-tracker
 
 A股 实战投资策略跟踪 agent —— 角色书 + 代码 + 长期记忆 + 持仓 source-of-truth。
-本仓库**只存设计层面的内容**；每日的 context 备份、策略输出 JSON、会话日志、
+本目录是 **ai-agent-platform 仓库内的单一真源**（自 2026-05-09 起统一）。
+
+外部入口通过 symlink 共享同一份物理工作树：
+- `/root/.config/opencode/agents/stock-tracker/` → 此目录
+- `/root/.claude/agents/stock-tracker/` → 此目录
+
+历史上独立仓库 `github.com/benking007/stock-tracker.git` 已 archived，不再使用；
+git 操作直接在 ai-agent-platform 仓库里做。
+
+git 行为：**只存设计层面的内容**；每日的 context 备份、策略输出 JSON、会话日志、
 日报全部 gitignore，保持本地。
 
 ## 仓库结构

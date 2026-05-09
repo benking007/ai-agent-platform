@@ -31,7 +31,8 @@
 持仓止盈/止损 → stop_suggestions
 
 由 fin-data cron 在每日 15:20 自动执行（早于 Agent 的 15:30）。脚本只负责
-数据准备，写 JSON 到 stock-tracker/data/red_k_pick_{date}.json，由 Agent 读取做最终决策。
+数据准备，写 JSON 到 ai-agent-platform/agents/stock-tracker/data/red_k_pick_{date}.json
+（同仓库相对路径，opencode / Claude Code 入口走 symlink 也能读到），由 Agent 读取做最终决策。
 """
 from __future__ import annotations
 
@@ -59,9 +60,9 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 STRATEGY_NAME = "red-k-pick"
 STRATEGY_VERSION = "v1.0"
 
-# 输出目录：stock-tracker agent 的 data/
-OUT_DIR_DEFAULT = os.path.expanduser(
-    "~/.config/opencode/agents/stock-tracker/data"
+# 输出目录：stock-tracker agent 的 data/（ai-agent-platform 仓库内单一真源）
+OUT_DIR_DEFAULT = os.path.normpath(
+    os.path.join(_FIN_DATA_DIR, "..", "..", "agents", "stock-tracker", "data")
 )
 
 # ─── 过滤参数 ─────────────────────────────────────────────
@@ -366,7 +367,7 @@ def main() -> int:
     import argparse
     ap = argparse.ArgumentParser(description="red-k-pick 选股流水线")
     ap.add_argument("--date", help="日期 YYYY-MM-DD（默认使用 kline_stats 的最新日期）")
-    ap.add_argument("--out-dir", help="输出目录（默认 ~/.config/opencode/agents/stock-tracker/data）")
+    ap.add_argument("--out-dir", help="输出目录（默认仓库内 agents/stock-tracker/data）")
     ap.add_argument("--print", action="store_true", help="同时把核心池打到 stdout")
     args = ap.parse_args()
 
