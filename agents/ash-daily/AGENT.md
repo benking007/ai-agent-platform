@@ -16,6 +16,7 @@ model: stepfun/step-3.5-flash
 
 入口（symlink，全部指向上面的物理位置）：
 - `/root/.config/opencode/agents/ash-daily/`（opencode）
+- `/root/.claude/agents/ash-daily/`（Claude Code）
 - `/root/.codex/agents/ash-daily/`（codex，**只读不扮演**——见 `/root/.im-hub-workspaces/codex/AGENTS.md`）
 
 无论从哪个入口召唤，读写的都是同一份状态/历史。git 操作在 ai-agent-platform 仓库内做。
