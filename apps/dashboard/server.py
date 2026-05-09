@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OpenCode System Dashboard — FastAPI Server"""
+"""fin-Agent System Dashboard — FastAPI Server"""
 
 import os, json, asyncio, secrets, subprocess, glob
 import urllib.request, urllib.error
@@ -54,7 +54,7 @@ def _load_or_create_token() -> str:
 
 DASHBOARD_TOKEN = _load_or_create_token()
 
-app = FastAPI(title="System Dashboard", version="0.1.0")
+app = FastAPI(title="fin-Agent Dashboard", version="0.1.0")
 
 # Paths the auth middleware lets through unconditionally. /static/* is just
 # JS/CSS source — they don't contain secrets, and browsers can't easily
