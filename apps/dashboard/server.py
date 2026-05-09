@@ -266,10 +266,14 @@ async def dashboard_status():
     )
     fin_ok = fin_status == 200
 
-    # Count skills
+    # Count skills — 跟 /api/skills/list 同一套过滤：忽略 .git/.venv 等
+    # 隐藏目录与 _template 这类内部模板。
     skills_count = 0
     if CONFIG["skills"].exists():
-        skills_count = len([d for d in CONFIG["skills"].iterdir() if d.is_dir()])
+        skills_count = len([
+            d for d in CONFIG["skills"].iterdir()
+            if d.is_dir() and not d.name.startswith((".", "_"))
+        ])
 
     # Count agents
     agents = []

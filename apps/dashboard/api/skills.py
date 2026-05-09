@@ -51,7 +51,9 @@ async def list_skills():
 
     skills = []
     for d in sorted(SKILLS_DIR.iterdir()):
-        if not d.is_dir() or d.name.startswith("_"):
+        # `.` 跳过 .git / .venv / .DS_Store 之类目录管理类条目；`_` 跳过
+        # _template 这类内部模板。两者都不是真正的"技能"。
+        if not d.is_dir() or d.name.startswith((".", "_")):
             continue
 
         skill_file = d / "SKILL.md"
