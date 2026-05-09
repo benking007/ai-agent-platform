@@ -18,6 +18,7 @@ git 行为：**只存设计层面的内容**；每日的 context 备份、策略
 | 文件 / 目录 | 用途 | 版本化？ |
 |---|---|---|
 | `AGENT.md` | 角色书 + 工作纪律（每次召唤先读）| ✅ |
+| `ARCHITECTURE.md` | 架构与四维注意力机制设计文档（早期 v2.0，已迁入仓库） | ✅ |
 | `MEMORY.md` | 长期蒸馏的"我学到了什么" | ✅ |
 | `scripts/` | 工具脚本（`findata_paper_sync.py` 等）| ✅ |
 | `leaders_pool.md` / `leaders_pool_semiconductor.md` | 龙头池 / 行业子池 | ✅ |

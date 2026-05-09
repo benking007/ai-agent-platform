@@ -207,7 +207,11 @@ CONFIG = {
     "fin_data_url": os.getenv("FIN_DATA_URL", "http://localhost:8000"),
     "workspace": Path(os.getenv("WORKSPACE_PATH", "/root/.config/opencode")),
     "memory": Path(os.getenv("MEMORY_PATH", "/root/.config/opencode/memory")),
-    "agents": Path(os.getenv("AGENTS_PATH", "/root/.config/opencode/agents")),
+    # 长期跟踪类 agent（如 stock-tracker）的真源在 ai-agent-platform 仓库内；
+    # opencode / Claude Code 入口通过 symlink 共享同一份。dashboard 默认列出真源
+    # 目录下的所有 agent。如需观测 opencode 入口下的「未迁移的独立 agent」（如
+    # ash-daily），通过 AGENTS_PATH 环境变量覆盖为 /root/.config/opencode/agents。
+    "agents": Path(os.getenv("AGENTS_PATH", "/root/workspace/ai-agent-platform/agents")),
     "cron_jobs": Path(os.getenv("CRON_JOBS_PATH", "/root/.config/opencode/cron/jobs.json")),
     "cron_runs": Path(os.getenv("CRON_RUNS_PATH", "/root/.config/opencode/cron/runs")),
     "docs": Path(os.getenv("DOCS_PATH", "/root/.config/opencode/docs")),
