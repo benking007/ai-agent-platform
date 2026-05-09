@@ -12,18 +12,26 @@ from fastapi.responses import JSONResponse
 router = APIRouter(prefix="/api/agents", tags=["agents"])
 
 TZ_CN = timezone(timedelta(hours=8))
-AGENTS_DIR = Path("/root/.config/opencode/agents").resolve()
+# 与 server.py CONFIG 默认对齐：长期跟踪 agent 真源在 ai-agent-platform 仓库内，
+# opencode / Claude Code 入口走 symlink。AGENTS_PATH 可覆盖（如改回 opencode/agents
+# 以观测尚未迁入真源的独立 agents 如 ash-daily）。
+AGENTS_DIR = Path(os.getenv("AGENTS_PATH", "/root/workspace/ai-agent-platform/agents"))
 CRON_DIR = Path("/root/.config/opencode/cron").resolve()
 
 
 def _safe_agent_dir(name: str) -> Path | None:
-    """Resolve an agent dir under AGENTS_DIR and verify containment.
+    """Resolve an agent dir under AGENTS_DIR with path-traversal protection.
 
     `name` arrives from the URL path (`{name}` or `{name}/session/{sname}`),
-    so it can contain `..`. Without this, `GET /api/agents/..%2F..%2Froot/...`
-    would let the caller leak files outside the agents tree."""
-    target = (AGENTS_DIR / name).resolve()
-    if not target.is_relative_to(AGENTS_DIR) or target == AGENTS_DIR:
+    so it can contain `..` or path separators. We block those rather than
+    rely on `.resolve()` containment, because a legitimate symlink (e.g. when
+    AGENTS_DIR is opencode/agents and an agent is symlinked into the
+    ai-agent-platform real source-of-truth) would otherwise be falsely
+    rejected as out-of-tree."""
+    if not name or "/" in name or "\\" in name or ".." in name or name.startswith("."):
+        return None
+    target = AGENTS_DIR / name
+    if not target.is_dir():
         return None
     return target
 
