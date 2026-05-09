@@ -552,9 +552,11 @@ async def docs_read(path: str = Query(..., description="文件相对路径")):
 #      更安全。
 #
 #   2. /static/findata 直接服务 fin-data 前端文件（在 dashboard 仓内副本）。
-#      其中 reports/ 子目录用 symlink 指向 services/fin_data/static/reports/
-#      物理目录，让 fin-data 进程仍是 reports 文件的 writer，dashboard 进程
-#      只是 reader。
+#      其中 reports/ 子目录走 mount 指向 fin-data 的产物目录（默认
+#      services/fin_data/reports/，可通过 FIN_DATA_REPORTS_DIR env 覆盖）。
+#      fin-data / 外部脚本是 writer，dashboard 进程仅作 reader——这是两个
+#      包之间唯一一条隐式 contract，env 化是为了让 fin-data 哪天换路径 /
+#      搬机器都不需要 dashboard 跟改代码。
 FIN_DATA_URL = os.getenv("FIN_DATA_URL", "http://localhost:8000")
 FIN_DATA_TOKEN = os.getenv("FIN_DATA_TOKEN", "").strip().strip("'\"")
 # 同机部署兜底：env 没显式给的话，直接读 fin-data 的 token 文件。这样
@@ -658,10 +660,17 @@ async def findata_proxy(path: str, request: Request):
 
 # ─── Mount static ────────────────────────────────────────
 # 顺序敏感：更具体的 prefix（/static/findata/reports）必须先 mount，否则会被
-# 后挂的 /static 同名前缀拦截。fin-data reports 物理目录在 services/fin_data/
-# static/reports，由 fin-data 进程作为 writer，dashboard 进程仅作 reader。
-_findata_reports_dir = (
-    Path(__file__).parent.parent.parent / "services" / "fin_data" / "static" / "reports"
+# 后挂的 /static 同名前缀拦截。
+#
+# reports 目录走 FIN_DATA_REPORTS_DIR env 解耦：systemd unit 会显式提供路径，
+# 让 dashboard 不再硬编码 monorepo 内部路径。env 缺省时按 monorepo 当前布局
+# 兜底（开发态直接 `python server.py` 也能工作），走相对路径而不是绝对路径
+# 是为了让 git clone 到别处也能跑。
+_default_reports_dir = (
+    Path(__file__).parent.parent.parent / "services" / "fin_data" / "reports"
+).resolve()
+_findata_reports_dir = Path(
+    os.getenv("FIN_DATA_REPORTS_DIR", str(_default_reports_dir))
 ).resolve()
 if _findata_reports_dir.exists():
     app.mount(

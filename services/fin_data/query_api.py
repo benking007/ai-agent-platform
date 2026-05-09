@@ -461,13 +461,14 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     from health_routes import router as health_router
     app.include_router(health_router)
 
-    # ---- / 与 /static 端点 ────────────────────────────────────
+    # ---- / 端点 ──────────────────────────────────────────────
     # 2026-05-08：fin-data 前端已合并入 dashboard（apps/dashboard/static/findata/），
     # 由 dashboard 的 /api/findata/* 反代回本服务，浏览器永远不直接打 :8000。
     # fin-data 自身只 serve 一个极简 / 状态页（用于人工 curl / 健康检查），
-    # /static 完全退役（旧前端文件由 dashboard 静态服务托管，reports/ 仍写在
-    # 本进程的 services/fin_data/static/reports/ 物理目录，dashboard 通过
-    # symlink 读）。
+    # /static 完全退役。
+    # 2026-05-09：cz100 等报告产物从 services/fin_data/static/reports/ 改名
+    # services/fin_data/reports/（顶层），fin-data 不再有 static/ 目录；
+    # dashboard 通过 FIN_DATA_REPORTS_DIR env 读这个目录。
     @app.get("/")
     def _root_status():
         return JSONResponse({

@@ -23,7 +23,7 @@ data/xuangubao_pool/
 logs/
 sentiment/output/
 sentiment/cache/
-static/reports/
+reports/
 
 # --- macOS 噪声 ---
 .DS_Store
