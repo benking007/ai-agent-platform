@@ -557,12 +557,33 @@ async def docs_read(path: str = Query(..., description="文件相对路径")):
 #      只是 reader。
 FIN_DATA_URL = os.getenv("FIN_DATA_URL", "http://localhost:8000")
 FIN_DATA_TOKEN = os.getenv("FIN_DATA_TOKEN", "").strip().strip("'\"")
+# 同机部署兜底：env 没显式给的话，直接读 fin-data 的 token 文件。这样
+# systemd unit 不用再写 FIN_DATA_TOKEN=...，dashboard 重启 / fin-data 重新
+# 生成 token 都不需要二次同步。文件在 root 私有目录（mode 0600），可读
+# 即代表本进程本来就和 fin-data 共享同一信任域。
+if not FIN_DATA_TOKEN:
+    _fdt_path = Path(os.getenv(
+        "FIN_DATA_TOKEN_FILE",
+        os.path.expanduser("~/.fin-data/token"),
+    ))
+    try:
+        if _fdt_path.is_file():
+            FIN_DATA_TOKEN = _fdt_path.read_text().strip()
+    except OSError:
+        pass
 
-# 跳过的 hop-by-hop headers + Content-Length（FastAPI/Starlette 自己算）
+# 跳过的 hop-by-hop headers + Content-Length（FastAPI/Starlette 自己算）+
+# X-Forwarded-* / X-Real-IP：必须剥掉。
+# 原因：dashboard 自己跑在 EdgeOne 反代后，uvicorn 把 XFF 用于 client.host；
+# 如果原样转发到 fin-data:8000，fin-data uvicorn（默认 trusts 127.0.0.1）
+# 会把 XFF 重新解释成"真实公网 client"，于是 fin-data 的 localhost 旁路
+# 失效，所有请求都要 token —— 但反代未必拿得到 fin-data token，于是回 401。
 _HOP_HEADERS = {
     "host", "connection", "keep-alive", "transfer-encoding", "te",
     "trailer", "upgrade", "proxy-authorization", "proxy-authenticate",
     "content-length", "content-encoding",
+    "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host",
+    "x-forwarded-port", "x-real-ip", "forwarded",
 }
 
 _findata_client: httpx.AsyncClient | None = None
