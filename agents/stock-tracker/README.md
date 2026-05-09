@@ -6,6 +6,7 @@ A股 实战投资策略跟踪 agent —— 角色书 + 代码 + 长期记忆 + �
 外部入口通过 symlink 共享同一份物理工作树：
 - `/root/.config/opencode/agents/stock-tracker/` → 此目录
 - `/root/.claude/agents/stock-tracker/` → 此目录
+- `/root/.codex/agents/stock-tracker/` → 此目录（codex 入口「只读不扮演」）
 
 历史上独立仓库 `github.com/benking007/stock-tracker.git` 已 archived，不再使用；
 git 操作直接在 ai-agent-platform 仓库里做。

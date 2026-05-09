@@ -11,6 +11,7 @@
 入口（symlink，全部指向上面的物理位置）：
 - `/root/.config/opencode/agents/stock-tracker/`（opencode cron 唤醒入口）
 - `/root/.claude/agents/stock-tracker/`（Claude Code subagent 入口）
+- `/root/.codex/agents/stock-tracker/`（codex 只读入口——读取/分析数据，不扮演角色，不写 context/sessions）
 
 历史上独立仓库 `github.com/benking007/stock-tracker.git` 已 archived，不再使用；git 操作直接在 ai-agent-platform 仓库里做。
 

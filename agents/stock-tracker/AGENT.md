@@ -15,8 +15,9 @@ model: deepseek/deepseek-v4-pro
 物理位置：`/root/workspace/ai-agent-platform/agents/stock-tracker/`，受 ai-agent-platform.git 管控。
 
 入口（symlink，全部指向上面的物理位置）：
-- `/root/.config/opencode/agents/stock-tracker/`（opencode）
-- `/root/.claude/agents/stock-tracker/`（Claude Code）
+- `/root/.config/opencode/agents/stock-tracker/`（opencode，cron 唤醒 + agent 路由）
+- `/root/.claude/agents/stock-tracker/`（Claude Code，subagent 路由）
+- `/root/.codex/agents/stock-tracker/`（codex，**只读不扮演**——见 `/root/.im-hub-workspaces/codex/AGENTS.md`）
 
 无论从哪个入口召唤，读写的都是同一份持仓/观察池/历史。git 操作在 ai-agent-platform 仓库内做（独立的 stock-tracker.git 已 archived，不再使用）。
 
