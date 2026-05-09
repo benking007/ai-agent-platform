@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """OpenCode System Dashboard — FastAPI Server"""
 
-import os, json, time, asyncio, secrets, subprocess, glob
+import os, json, asyncio, secrets, subprocess, glob
 import urllib.request, urllib.error
 from pathlib import Path
 from datetime import datetime
@@ -446,36 +446,6 @@ async def dashboard_status():
         "runtimes": runtimes,
         "cron": cron_status,
         "sessions": {"total": session_count, "recent": session_recent},
-    }
-
-# ─── Finance API (proxy) ────────────────────────────────
-@app.get("/api/finance/indices")
-async def finance_indices():
-    """代理 fin-data 行情"""
-    status, body = await asyncio.to_thread(
-        _http_get_status, f"{CONFIG['fin_data_url']}/api/v1/sources", 3
-    )
-    if status != 200 or not body:
-        return JSONResponse({"error": "fin-data unavailable", "finDataUrl": CONFIG['fin_data_url']}, 503)
-    try:
-        return json.loads(body)
-    except json.JSONDecodeError as e:
-        return JSONResponse({"error": f"bad json from fin-data: {e}"}, 502)
-
-
-@app.get("/api/finance/health")
-async def finance_health():
-    """fin-data 服务健康检查"""
-    start = time.time()
-    status, _ = await asyncio.to_thread(
-        _http_get_status, f"{CONFIG['fin_data_url']}/api/v1/sources", 3
-    )
-    elapsed = round((time.time() - start) * 1000)
-    return {
-        "status": "ok" if status == 200 else "error",
-        "port": 8000,
-        "latencyMs": elapsed,
-        "url": CONFIG['fin_data_url'],
     }
 
 # ─── Docs API ────────────────────────────────────────────

@@ -5,7 +5,6 @@
 const PAGES = [
   { id: 'dashboard', icon: '📊', label: '总览' },
   { id: 'findata',   icon: '💹', label: 'fin-data' },
-  { id: 'finance',   icon: '📈', label: '财经' },
   { id: 'whitepig',  icon: '🐷', label: '白猪' },
   { id: 'agents',    icon: '🤖', label: 'Agent' },
   { id: 'cron',      icon: '⏰', label: '任务' },
@@ -35,7 +34,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   setInterval(() => {
     if (currentPage === 'dashboard') loadDashboard();
-    if (currentPage === 'finance') loadFinance();
   }, 60000);
 });
 
@@ -69,7 +67,6 @@ function switchPage(pageId) {
 
   // Lazy load pages
   if (pageId === 'dashboard') loadDashboard();
-  if (pageId === 'finance') loadFinance();
   if (pageId === 'docs') loadDocs();
   if (pageId === 'whitepig') loadWhitePig();
   if (pageId === 'agents') loadAgents();
@@ -124,7 +121,6 @@ function initMobileMenu() {
 function refreshCurrentPage() {
   const p = currentPage;
   if (p === 'dashboard') loadDashboard();
-  else if (p === 'finance') loadFinance();
   else if (p === 'whitepig') loadWhitePig();
   else if (p === 'agents') loadAgents();
   else if (p === 'cron') loadCron();
