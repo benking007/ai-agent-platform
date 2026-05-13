@@ -67,9 +67,9 @@ cp /root/.claude/agents/_template.md /root/.claude/agents/$NEW.md
 ### Step 6：在仓库根 README / 全局 CLAUDE.md 里登记
 
 如果是个长期会被多次召唤的 agent，建议在以下位置加一行登记：
-- `/root/.im-hub-workspaces/opencode/AGENTS.md` 的"当前已知 agent"段
-- `/root/.im-hub-workspaces/opencode/memory/reference_agents_dir.md`
-- `/root/.im-hub-workspaces/claude-code/RESOURCES.md`（如适用）
+- `/root/.agim-workspaces/opencode/AGENTS.md` 的"当前已知 agent"段
+- `/root/.agim-workspaces/opencode/memory/reference_agents_dir.md`
+- `/root/.agim-workspaces/claude-code/RESOURCES.md`（如适用）
 
 dashboard 会自动从 ai-agent-platform/agents/ 扫到，不需要单独配置。
 

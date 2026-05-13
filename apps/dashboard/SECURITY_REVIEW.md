@@ -123,7 +123,7 @@ curl -H "X-Dashboard-Token: $(cat ~/.system-dashboard/token)" http://<host>:8001
 - **影响**：list 端点从全量扫盘 + N 次 json 解析变为 N 次 stat（命中时）。
 
 ### 3.4 bgjob 自动刷新打断详情（在本仓库实际不存在）
-- 这个问题只在 im-hub dashboard 那侧（5s setInterval），opencode 这侧 bgjob 是手动刷新，不需要修。
+- 这个问题只在 agim dashboard 那侧（5s setInterval），opencode 这侧 bgjob 是手动刷新，不需要修。
 
 ### 3.5 死代码 + bare except 部分清理
 - **文件**：

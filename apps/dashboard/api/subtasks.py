@@ -1,12 +1,12 @@
 """
-subtask API — flatten subtask metadata across all im-hub session files.
+subtask API — flatten subtask metadata across all agim session files.
 
 Two storage formats coexist:
 
   legacy   — separate session file per subtask, marked by `isSubtask: true`.
              Older opencode-style flow.
 
-  embedded — modern im-hub format: subtasks live inside the parent session's
+  embedded — modern agim format: subtasks live inside the parent session's
              `subtasks: [...]` array. Each entry has `{id, agent, prompt,
              status, createdAt, completedAt?, result?}`.
 
@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse
 
 router = APIRouter(prefix="/api/subtasks", tags=["subtasks"])
 
-SESSIONS_DIR = Path("/root/.im-hub/sessions").resolve()
+SESSIONS_DIR = Path("/root/.agim/sessions").resolve()
 
 # (mtime_ns, size) → cached parsed dict. The list endpoint used to
 # `json.loads(read_text())` on every one of ~130+ session files for every

@@ -47,7 +47,7 @@ SERVICE_PLUGIN_MAP = {
     "fin-data": "fin-data",
     "system-dashboard": "system-dashboard",
     "agent-cron": "agent-cron",
-    "im-hub": "im-hub",
+    "agim": "agim",
 }
 _PLUGIN_TO_SERVICE = {v: k for k, v in SERVICE_PLUGIN_MAP.items()}
 

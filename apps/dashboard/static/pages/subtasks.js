@@ -1,5 +1,5 @@
 /**
- * /task (subtasks) Page — im-hub 子任务管理面板
+ * /task (subtasks) Page — agim 子任务管理面板
  * 列表 + 详情展开 + 复制 + 统计
  */
 
