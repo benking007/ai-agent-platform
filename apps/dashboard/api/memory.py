@@ -272,7 +272,7 @@ _CLAUDE_META_CACHE_MAX = 1000
 
 # 项目目录名是 cwd 的特殊编码：/ 和其它分隔符会被替成 -。多数路径可逆地拿回 cwd。
 def _decode_project_dir(name: str) -> str:
-    # name 形如 "-root-workspace-im-hub" → "/root/workspace/im-hub"
+    # name 形如 "-root-workspace-agim" → "/root/workspace/agim"
     # name 形如 "-tmp" → "/tmp"
     # name "-" → "/"
     if not name.startswith("-"):
