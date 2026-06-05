@@ -16,10 +16,14 @@ mootdx 客户端走通达信 TCP 二进制协议，不是 HTTP，不受东财风
 from __future__ import annotations
 
 import logging
+import os
 import threading
-from typing import Any
+import time
+from typing import Any, Callable, TypeVar
 
 from mootdx.quotes import Quotes
+
+from aspd_health import record_fail, record_ok
 
 log = logging.getLogger("fin-data.aspd.mootdx")
 
@@ -28,21 +32,121 @@ F10_CATEGORIES = (
     "资本运作", "业内点评", "行业分析", "公司大事",
 )
 
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        v = float(raw)
+        return v if v > 0 else default
+    except ValueError:
+        return default
+
+
+# 长时间空闲后强制重建 client。中间设备（防火墙 / NAT / ISP）会在长
+# idle TCP 上踢掉连接，pytdx 不做 keepalive，下次调用会撞 ENOTCONN。
+# 默认 5 分钟。
+MOOTDX_IDLE_RESET_SEC = _env_float("ASPD_MOOTDX_IDLE_RESET_SEC", 300.0)
+
+# 可能表示 TCP 断了 / 服务器拒了 / 协议解析坏了的异常类型 — 命中后重连重试一次
+_TCP_BROKEN_TYPES = (
+    ConnectionResetError, ConnectionAbortedError, ConnectionRefusedError,
+    BrokenPipeError, TimeoutError, OSError, EOFError,
+)
+
 _lock = threading.Lock()
 _client: Quotes | None = None
+_last_used_at: float = 0.0
+
+T = TypeVar("T")
 
 
 class MootdxError(RuntimeError):
     """mootdx 调用失败 — TCP 断 / 服务器无响应 / 解析异常。路由层 catch 返回 503。"""
 
 
+def _build_client() -> Quotes:
+    """新建（或重建）mootdx client，让 mootdx 内部重新选最快服务器。"""
+    return Quotes.factory(market="std")
+
+
+def _reset_client_locked() -> Quotes:
+    """**Caller must hold _lock**. 强制重建 client，更新 _last_used_at。"""
+    global _client, _last_used_at
+    log.info("aspd.mootdx.reset_client (force rebuild + server reselect)")
+    _client = _build_client()
+    _last_used_at = time.time()
+    return _client
+
+
+def _with_client(op: Callable[[Quotes], T], op_name: str) -> T:
+    """统一入口：进程级锁 + idle 重建 + TCP 断重连重试一次。
+
+    流程：
+      1. acquire lock
+      2. 若 idle > MOOTDX_IDLE_RESET_SEC 或首次 → 重建 client
+      3. try op(client) → 成功更新 last_used_at 返回
+      4. 失败若是 TCP 类异常 → 重建 client 重试一次
+      5. 再失败 → 抛 MootdxError
+    """
+    global _client, _last_used_at
+    with _lock:
+        # idle 太久或首次 → 重建
+        if _client is None or (
+            _last_used_at > 0 and (time.time() - _last_used_at) > MOOTDX_IDLE_RESET_SEC
+        ):
+            if _client is not None:
+                log.info(
+                    "aspd.mootdx.idle_reset op=%s idle=%.0fs threshold=%.0fs",
+                    op_name, time.time() - _last_used_at, MOOTDX_IDLE_RESET_SEC,
+                )
+            _client = _build_client()
+
+        t0 = time.time()
+        # 第一次尝试
+        try:
+            result = op(_client)
+            _last_used_at = time.time()
+            record_ok("mootdx.tcp7709",
+                      extra={"latency_ms": round((time.time() - t0) * 1000, 1),
+                             "last_op": op_name})
+            return result
+        except _TCP_BROKEN_TYPES as e:
+            log.warning(
+                "aspd.mootdx.tcp_broken op=%s err=%s; reconnecting and retry once",
+                op_name, e,
+            )
+        except Exception:  # noqa: BLE001
+            # 其它异常不重试，直接冒泡（让 caller 决定）
+            raise
+
+        # 重建后重试一次
+        _reset_client_locked()
+        try:
+            result = op(_client)
+            _last_used_at = time.time()
+            record_ok("mootdx.tcp7709",
+                      extra={"latency_ms": round((time.time() - t0) * 1000, 1),
+                             "last_op": op_name, "reconnected": True})
+            return result
+        except Exception as e:  # noqa: BLE001
+            msg = f"{op_name} failed after reconnect: {type(e).__name__}: {e}"
+            record_fail("mootdx.tcp7709", error=msg)
+            raise MootdxError(msg) from e
+
+
 def _get_client() -> Quotes:
-    """单例：首次会自动选最快服务器（mootdx 内部），后续复用。"""
+    """单例：首次会自动选最快服务器（mootdx 内部），后续复用。
+
+    新代码应优先用 `_with_client(op, name)` —— 自带 idle 保活 + TCP 断重试。
+    本函数保留是给未来需要直接拿 client 的调用方。
+    """
     global _client
     if _client is None:
         with _lock:
             if _client is None:
-                _client = Quotes.factory(market="std")
+                _client = _build_client()
     return _client
 
 
@@ -61,17 +165,22 @@ def f10(code: str, categories: list[str] | None = None) -> dict[str, str]:
     if invalid:
         raise MootdxError(f"unknown categories: {invalid}; valid={list(F10_CATEGORIES)}")
 
-    client = _get_client()
-    out: dict[str, str] = {}
-    with _lock:
+    def _op(client: Quotes) -> dict[str, str]:
+        out: dict[str, str] = {}
         for cat in cats:
             try:
                 text = client.F10(symbol=code, name=cat) or ""
-            except Exception as e:  # noqa: BLE001 — TCP / pytdx 内部异常都吃掉
-                log.warning("mootdx.f10.fail code=%s cat=%s err=%s", code, cat, e)
+            except _TCP_BROKEN_TYPES:
+                # TCP 类异常向上冒泡让 _with_client 重连重试整批
+                raise
+            except Exception as e:  # noqa: BLE001
+                log.warning("mootdx.f10.cat_fail code=%s cat=%s err=%s", code, cat, e)
                 continue
             if text:
                 out[cat] = text
+        return out
+
+    out = _with_client(_op, f"f10({code})")
     if not out:
         raise MootdxError(f"f10 returned empty for {code}: 所有分类都失败 / 该股不存在")
     return out
@@ -90,12 +199,17 @@ def quotes_realtime(codes: list[str]) -> list[dict[str, Any]]:
     if len(codes) > 50:
         raise MootdxError(f"codes 上限 50，给了 {len(codes)}")
 
-    client = _get_client()
-    with _lock:
-        try:
-            df = client.quotes(symbol=codes)
-        except Exception as e:  # noqa: BLE001
-            raise MootdxError(f"quotes failed: {type(e).__name__}: {e}") from e
+    def _op(client: Quotes):
+        return client.quotes(symbol=codes)
+
+    try:
+        df = _with_client(_op, f"quotes({len(codes)} codes)")
+    except _TCP_BROKEN_TYPES as e:
+        raise MootdxError(f"quotes TCP failed: {type(e).__name__}: {e}") from e
+    except MootdxError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MootdxError(f"quotes failed: {type(e).__name__}: {e}") from e
 
     if df is None or len(df) == 0:
         return []
@@ -135,12 +249,17 @@ def transaction_recent(code: str, offset: int = 30) -> list[dict[str, Any]]:
     if not (1 <= offset <= 2000):
         raise MootdxError(f"offset 必须 1-2000，给了 {offset}")
 
-    client = _get_client()
-    with _lock:
-        try:
-            df = client.transaction(symbol=code, start=0, offset=offset)
-        except Exception as e:  # noqa: BLE001
-            raise MootdxError(f"transaction failed: {type(e).__name__}: {e}") from e
+    def _op(client: Quotes):
+        return client.transaction(symbol=code, start=0, offset=offset)
+
+    try:
+        df = _with_client(_op, f"transaction({code},offset={offset})")
+    except _TCP_BROKEN_TYPES as e:
+        raise MootdxError(f"transaction TCP failed: {type(e).__name__}: {e}") from e
+    except MootdxError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise MootdxError(f"transaction failed: {type(e).__name__}: {e}") from e
 
     if df is None or len(df) == 0:
         return []

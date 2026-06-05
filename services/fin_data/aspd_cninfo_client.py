@@ -17,6 +17,8 @@ from typing import Any
 
 import requests
 
+from aspd_health import record_fail, record_ok
+
 UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
@@ -151,25 +153,21 @@ def query_announcements(
     try:
         r = _SESSION.post(QUERY_URL, data=payload, headers=headers, timeout=15)
     except requests.exceptions.RequestException as e:
-        raise CninfoError(
-            f"announcements POST failed: {type(e).__name__}: {e}",
-            status_code=None,
-            url=QUERY_URL,
-        ) from e
+        msg = f"announcements POST failed: {type(e).__name__}: {e}"
+        record_fail("cninfo.hisAnnouncement", error=msg, upstream_url=QUERY_URL)
+        raise CninfoError(msg, status_code=None, url=QUERY_URL) from e
     if not (200 <= r.status_code < 300):
-        raise CninfoError(
-            f"announcements HTTP {r.status_code}: {r.text[:200]}",
-            status_code=r.status_code,
-            url=QUERY_URL,
-        )
+        msg = f"announcements HTTP {r.status_code}: {r.text[:200]}"
+        record_fail("cninfo.hisAnnouncement", error=msg,
+                    status_code=r.status_code, upstream_url=QUERY_URL)
+        raise CninfoError(msg, status_code=r.status_code, url=QUERY_URL)
     try:
         d = r.json()
     except ValueError as e:
-        raise CninfoError(
-            f"announcements non-JSON: {e}; head={r.text[:200]}",
-            status_code=r.status_code,
-            url=QUERY_URL,
-        ) from e
+        msg = f"announcements non-JSON: {e}; head={r.text[:200]}"
+        record_fail("cninfo.hisAnnouncement", error=msg,
+                    status_code=r.status_code, upstream_url=QUERY_URL)
+        raise CninfoError(msg, status_code=r.status_code, url=QUERY_URL) from e
 
     rows: list[dict[str, Any]] = []
     for item in (d.get("announcements") or []):
@@ -183,4 +181,5 @@ def query_announcements(
             "url": DETAIL_URL_TPL.format(anno_id=anno_id) if anno_id else "",
             "adjunct_url": item.get("adjunctUrl", ""),
         })
+    record_ok("cninfo.hisAnnouncement", extra={"count": len(rows)})
     return rows

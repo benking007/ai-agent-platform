@@ -23,10 +23,27 @@ from typing import Any
 
 import requests
 
+from aspd_health import record_fail, record_ok
+
 UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 )
+
+
+def _source_tag(url: str) -> str:
+    """从 URL 推一个 source name，方便健康面板分组。"""
+    if "reportapi" in url:
+        return "eastmoney.reportapi"
+    if "pdf.dfcfw" in url:
+        return "eastmoney.pdf"
+    if "np-weblist" in url or "np.eastmoney" in url:
+        return "eastmoney.news"
+    if "push2his" in url:
+        return "eastmoney.push2his"
+    if "push2" in url:
+        return "eastmoney.push2"
+    return "eastmoney.other"
 
 
 def _env_float(name: str, default: float) -> float:
@@ -113,19 +130,24 @@ def em_get_json(
     headers: dict[str, str] | None = None,
     timeout: float | None = None,
 ) -> Any:
-    """em_get + 强制 JSON 解析。HTTP 非 2xx 或 body 非 JSON → EmHttpError。"""
-    r = em_get(url, params=params, headers=headers, timeout=timeout)
-    if not (200 <= r.status_code < 300):
-        raise EmHttpError(
-            f"eastmoney HTTP {r.status_code}: {r.text[:200]}",
-            status_code=r.status_code,
-            url=url,
-        )
+    """em_get + 强制 JSON 解析。HTTP 非 2xx 或 body 非 JSON → EmHttpError。
+    成功 / 失败都汇报到 aspd_health 健康面板。"""
+    source = _source_tag(url)
+    t0 = time.time()
     try:
-        return r.json()
+        r = em_get(url, params=params, headers=headers, timeout=timeout)
+    except EmHttpError as e:
+        record_fail(source, error=str(e), status_code=e.status_code, upstream_url=url)
+        raise
+    if not (200 <= r.status_code < 300):
+        msg = f"eastmoney HTTP {r.status_code}: {r.text[:200]}"
+        record_fail(source, error=msg, status_code=r.status_code, upstream_url=url)
+        raise EmHttpError(msg, status_code=r.status_code, url=url)
+    try:
+        data = r.json()
     except ValueError as e:
-        raise EmHttpError(
-            f"eastmoney returned non-JSON body: {e}; head={r.text[:200]}",
-            status_code=r.status_code,
-            url=url,
-        ) from e
+        msg = f"eastmoney returned non-JSON body: {e}; head={r.text[:200]}"
+        record_fail(source, error=msg, status_code=r.status_code, upstream_url=url)
+        raise EmHttpError(msg, status_code=r.status_code, url=url) from e
+    record_ok(source, extra={"latency_ms": round((time.time() - t0) * 1000, 1)})
+    return data

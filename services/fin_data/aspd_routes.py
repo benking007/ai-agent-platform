@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from aspd_cninfo_client import CninfoError, query_announcements
 from aspd_em_client import EmHttpError, em_get, em_get_json
+from aspd_health import snapshot as health_snapshot
 from aspd_mootdx_client import F10_CATEGORIES, MootdxError, f10 as mootdx_f10
 from aspd_mootdx_client import quotes_realtime as mootdx_quotes_realtime
 from aspd_mootdx_client import transaction_recent as mootdx_transaction
@@ -651,3 +652,26 @@ def aspd_transaction_recent(
         return _service_unavailable(str(e), source="mootdx.tcp7709.transaction")
 
     return {"code": code, "offset": offset, "count": len(rows), "records": rows}
+
+
+# ─── ASPD 上游健康面板 ──────────────────────────────────────────────────────
+# 进程内轻量观察。各 client 在每次调用后通过 aspd_health.record_ok/fail
+# 上报状态，本端点聚合返回。**不主动探活**（避免给上游加负载）。
+
+
+@router.get("/health")
+def aspd_health():
+    """ASPD 各上游数据源最近一次调用的状态快照。
+
+    返回 `{ sources: { <source>: { status, last_check_at, last_ok_at?,
+    last_fail_at?, last_error?, last_status_code?, age_seconds, ... } } }`。
+    `age_seconds` 是距离最近一次调用的秒数；该字段越大说明越久没用到该上游
+    （不代表挂了）。所有 status=fail 都是历史快照、不是当前实时。
+    """
+    snap = health_snapshot()
+    return {
+        "service": "fin-data.aspd",
+        "note": "passive snapshot — 各 source 由实际请求触发更新，不主动探活",
+        "source_count": len(snap),
+        "sources": snap,
+    }

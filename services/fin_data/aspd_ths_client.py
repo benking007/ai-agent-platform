@@ -15,6 +15,8 @@ from typing import Any
 import pandas as pd
 import requests
 
+from aspd_health import record_fail, record_ok
+
 UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
@@ -48,17 +50,13 @@ def eps_forecast(code: str) -> list[dict[str, Any]]:
     try:
         r = _SESSION.get(url, timeout=15, allow_redirects=True)
     except requests.exceptions.RequestException as e:
-        raise ThsError(
-            f"ths.eps GET failed: {type(e).__name__}: {e}",
-            status_code=None,
-            url=url,
-        ) from e
+        msg = f"ths.eps GET failed: {type(e).__name__}: {e}"
+        record_fail("ths.10jqka.worth", error=msg, upstream_url=url)
+        raise ThsError(msg, status_code=None, url=url) from e
     if not (200 <= r.status_code < 300):
-        raise ThsError(
-            f"ths.eps HTTP {r.status_code}",
-            status_code=r.status_code,
-            url=url,
-        )
+        msg = f"ths.eps HTTP {r.status_code}"
+        record_fail("ths.10jqka.worth", error=msg, status_code=r.status_code, upstream_url=url)
+        raise ThsError(msg, status_code=r.status_code, url=url)
 
     # 同花顺页面是 GBK 编码
     r.encoding = "gbk"
@@ -66,12 +64,16 @@ def eps_forecast(code: str) -> list[dict[str, Any]]:
         dfs = pd.read_html(StringIO(r.text))
     except ValueError:
         # 页面里没有表格 = 新股 / 偏门股，返回空而不是失败
+        record_ok("ths.10jqka.worth", extra={"count": 0, "note": "no_table"})
         return []
 
     target = _find_eps_table(dfs)
     if target is None:
+        record_ok("ths.10jqka.worth", extra={"count": 0, "note": "no_eps_table"})
         return []
-    return _normalize_eps_rows(target)
+    rows = _normalize_eps_rows(target)
+    record_ok("ths.10jqka.worth", extra={"count": len(rows)})
+    return rows
 
 
 def _find_eps_table(dfs: list[pd.DataFrame]) -> pd.DataFrame | None:
