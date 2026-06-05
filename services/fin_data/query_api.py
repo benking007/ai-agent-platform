@@ -482,6 +482,14 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     from flash_routes import router as flash_router
     app.include_router(flash_router)
 
+    # ---- ASPD：A 股直连数据源（非 Tushare） ----
+    # 覆盖 fin-data 现有 Tushare/爬虫库没有的能力：东财研报 / F10 / 分钟资金流 /
+    # 巨潮公告 / 同花顺一致预期 / 全球资讯 / mootdx 实时盘口 / iwencai NL 搜索。
+    # 所有东财接口走 aspd_em_client.em_get() 防封节流。
+    # 上游失败 → 503（路由内 catch EmHttpError），不是 500。
+    from aspd_routes import router as aspd_router
+    app.include_router(aspd_router)
+
 
 if __name__ == "__main__":
     exit(main())
