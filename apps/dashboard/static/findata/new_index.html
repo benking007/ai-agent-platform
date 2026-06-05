@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>fin-data · 财经数据后台</title>
-  <link rel="stylesheet" href="/static/findata/new_style.css?v=20260422j-claude">
+  <link rel="stylesheet" href="/static/findata/new_style.css?v=20260606-aspd">
 </head>
 <body>
   <div class="app">
@@ -273,6 +273,11 @@
           </div>
           <!-- 健康状态 -->
           <div class="stat-grid" id="system-health"></div>
+          <!-- ASPD 上游健康面板（A 股直连数据源 / 非 Tushare） -->
+          <div class="card" id="aspd-health-card" style="margin-top: 12px;">
+            <h4 class="card-title">ASPD 上游（A 股直连）</h4>
+            <div id="aspd-health-content"></div>
+          </div>
           <!-- 二级 tab -->
           <div class="tabs" id="system-tabs">
             <button class="tab-item active" data-tab="cron">定时任务</button>
@@ -292,14 +297,14 @@
   </nav>
 
   <!-- 脚本加载（v 用于破坏旧浏览器缓存，每次重大更新递增） -->
-  <script src="/static/findata/new_app.js?v=20260422j-claude"></script>
-  <script src="/static/findata/page_dashboard.js?v=20260422j-claude"></script>
-  <script src="/static/findata/page_search.js?v=20260422j-claude"></script>
-  <script src="/static/findata/page_strategy.js?v=20260422j-claude"></script>
-  <script src="/static/findata/page_conditions.js?v=20260422j-claude"></script>
-  <script src="/static/findata/page_leaders.js?v=20260422j-claude"></script>
-  <script src="/static/findata/page_trade.js?v=20260422j-claude"></script>
-  <script src="/static/findata/page_precious.js?v=20260422j-claude"></script>
-  <script src="/static/findata/page_system.js?v=20260422j-claude"></script>
+  <script src="/static/findata/new_app.js?v=20260606-aspd"></script>
+  <script src="/static/findata/page_dashboard.js?v=20260606-aspd"></script>
+  <script src="/static/findata/page_search.js?v=20260606-aspd"></script>
+  <script src="/static/findata/page_strategy.js?v=20260606-aspd"></script>
+  <script src="/static/findata/page_conditions.js?v=20260606-aspd"></script>
+  <script src="/static/findata/page_leaders.js?v=20260606-aspd"></script>
+  <script src="/static/findata/page_trade.js?v=20260606-aspd"></script>
+  <script src="/static/findata/page_precious.js?v=20260606-aspd"></script>
+  <script src="/static/findata/page_system.js?v=20260606-aspd"></script>
 </body>
 </html>

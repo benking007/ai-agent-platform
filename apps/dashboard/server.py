@@ -264,10 +264,36 @@ async def dashboard_status():
     # Check fin-data health off the event loop. Previously this synchronous
     # urlopen sat right inside the async handler — every request blocked
     # the loop for up to 3 seconds, killing SSE / parallel requests.
-    fin_status, _ = await asyncio.to_thread(
-        _http_get_status, f"{CONFIG['fin_data_url']}/api/v1/sources", 3
-    )
+    #
+    # 并行 ping 两路：/sources（Tushare 入口）+ /aspd/health（直连数据源）。
+    # 任一 200 即认 fin-data 服务存活；ASPD 单独算上游可用率。
+    fin_url = CONFIG["fin_data_url"]
+    sources_task = asyncio.to_thread(_http_get_status, f"{fin_url}/api/v1/sources", 3)
+    aspd_task = asyncio.to_thread(_http_get_status, f"{fin_url}/api/v1/aspd/health", 3)
+    (fin_status, _), (aspd_status, aspd_body) = await asyncio.gather(sources_task, aspd_task)
     fin_ok = fin_status == 200
+
+    # 解析 ASPD 上游快照：source_count + ok / fail 个数（用于总览展示）
+    aspd_summary = {
+        "ok": False,
+        "source_count": 0,
+        "ok_count": 0,
+        "fail_count": 0,
+    }
+    if aspd_status == 200 and aspd_body:
+        try:
+            aspd_data = json.loads(aspd_body.decode("utf-8"))
+            sources = (aspd_data or {}).get("sources") or {}
+            ok_n = sum(1 for v in sources.values() if v.get("status") == "ok")
+            fail_n = sum(1 for v in sources.values() if v.get("status") == "fail")
+            aspd_summary = {
+                "ok": True,
+                "source_count": int(aspd_data.get("source_count") or len(sources)),
+                "ok_count": ok_n,
+                "fail_count": fail_n,
+            }
+        except (json.JSONDecodeError, AttributeError, TypeError):
+            aspd_summary["ok"] = False
 
     # Count skills — 跟 /api/skills/list 同一套过滤：忽略 .git/.venv 等
     # 隐藏目录与 _template 这类内部模板。
@@ -436,6 +462,7 @@ async def dashboard_status():
             "finData": {"status": "ok" if fin_ok else "error", "port": 8000},
             "dashboard": {"status": "ok", "port": 8001},
         },
+        "aspd": aspd_summary,
         "counts": {
             "skills": skills_count,
             "agents": len(agents),

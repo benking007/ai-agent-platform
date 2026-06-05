@@ -22,7 +22,14 @@ def _parse_skill_name(dirname):
 
 
 def _get_category(dirname):
-    """从目录名推测分类"""
+    """从目录名推测分类。
+
+    `fin-data-aspd-*` 是 A 股直连数据源（非 Tushare），独立子分类便于在 UI 里
+    跟 64 个其它 fin-data-* 区分。必须优先于通用 'fin' 关键字匹配。
+    """
+    lower = dirname.lower()
+    if lower.startswith("fin-data-aspd"):
+        return "金融数据·直连"
     cat_map = {
         "fin": "金融数据", "tushare": "金融数据", "gold": "金融数据", "stock": "金融数据",
         "low-position": "选股策略", "mx": "选股策略", "garp": "选股策略", "overnight": "选股策略",
@@ -38,7 +45,7 @@ def _get_category(dirname):
         "tg": "通信", "telegram": "通信", "wechat": "通信", "wecom": "通信",
     }
     for key, cat in cat_map.items():
-        if key in dirname.lower():
+        if key in lower:
             return cat
     return "其他"
 

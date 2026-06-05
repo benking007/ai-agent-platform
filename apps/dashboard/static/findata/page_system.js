@@ -16,11 +16,96 @@
 
   function init() {
     loadHealth();
+    loadAspdHealth();
     bindTabs();
     loadSources().then(function () {
       renderCronPanel();
       loadCronTasks();
     });
+  }
+
+  /* ===================================================================
+   * ASPD 上游健康（A 股直连数据源，2026-06 接入）
+   * ================================================================= */
+
+  function aspdStatusColor(status) {
+    if (status === 'ok') return 'var(--success)';
+    if (status === 'fail') return 'var(--danger)';
+    return 'var(--text-muted)';
+  }
+
+  function aspdFormatAge(sec) {
+    if (sec == null) return '--';
+    if (sec < 60) return Math.round(sec) + 's';
+    if (sec < 3600) return Math.round(sec / 60) + 'min';
+    return Math.round(sec / 3600) + 'h';
+  }
+
+  async function loadAspdHealth() {
+    var container = $('aspd-health-content');
+    if (!container) return;
+    showLoading(container);
+    try {
+      // /aspd/health 是 ASPD 子模块的健康端点（被动观察，不主动探活）
+      var data = await api('/aspd/health');
+      var sources = (data && data.sources) || {};
+      var keys = Object.keys(sources).sort();
+      if (!keys.length) {
+        showEmpty(container, '暂无 ASPD 调用记录');
+        return;
+      }
+      var rows = keys.map(function (k) {
+        var v = sources[k] || {};
+        var details = [];
+        if (v.latency_ms != null) details.push(v.latency_ms + 'ms');
+        if (v.last_status_code != null) details.push('code=' + v.last_status_code);
+        if (v.count != null) details.push('count=' + v.count);
+        if (v.last_op) details.push(v.last_op);
+        if (v.reconnected) details.push('reconnected');
+        var errCell = v.status === 'fail'
+          ? String(v.last_error || '').slice(0, 80)
+          : '';
+        return {
+          source: k,
+          status: v.status || '?',
+          age: aspdFormatAge(v.age_seconds),
+          detail: details.join(' / ') || '--',
+          err: errCell,
+        };
+      });
+
+      container.innerHTML = '';
+      var table = el('table', { className: 'data-table aspd-health-table' });
+      var thead = el('thead', {}, el('tr', {},
+        el('th', {}, '上游 Source'),
+        el('th', {}, '状态'),
+        el('th', {}, '距上次'),
+        el('th', {}, '详情'),
+        el('th', {}, '最后错误'),
+      ));
+      var tbody = el('tbody', {});
+      rows.forEach(function (r) {
+        tbody.append(el('tr', {},
+          el('td', {}, r.source),
+          el('td', { style: { color: aspdStatusColor(r.status), fontWeight: '600' } }, r.status),
+          el('td', {}, r.age),
+          el('td', { className: 'text-muted', style: { fontSize: '12px' } }, r.detail),
+          el('td', { className: 'text-muted', style: { fontSize: '12px' } }, r.err),
+        ));
+      });
+      table.append(thead, tbody);
+      container.append(table);
+
+      // note 行：解释 source_count 是被动观察的
+      if (data && data.note) {
+        container.append(el('div', { className: 'text-muted', style: { fontSize: '12px', marginTop: '8px' } },
+          data.note));
+      }
+    } catch (err) {
+      console.error('[system] aspd health error:', err);
+      container.innerHTML = '';
+      showError(container, 'ASPD 健康面板获取失败');
+    }
   }
 
   /* ===================================================================
