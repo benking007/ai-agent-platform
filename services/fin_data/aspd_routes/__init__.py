@@ -31,6 +31,7 @@ from . import cninfo as _cninfo
 from . import em as _em
 from . import health as _health
 from . import mootdx as _mootdx
+from . import sources as _sources
 from . import ths as _ths
 
 # 主路由：所有 ASPD 端点统一挂 /api/v1/aspd/* 前缀 + tags=["aspd"]
@@ -40,6 +41,7 @@ router.include_router(_cninfo.router)
 router.include_router(_ths.router)
 router.include_router(_mootdx.router)
 router.include_router(_health.router)
+router.include_router(_sources.router)
 
 
 # ─── 端点函数再导出（兼容 test_aspd_smoke.py 老 import 路径）───────────────────
@@ -60,8 +62,9 @@ aspd_eps_forecast = _ths.aspd_eps_forecast
 aspd_f10 = _mootdx.aspd_f10
 aspd_quote_realtime = _mootdx.aspd_quote_realtime
 aspd_transaction_recent = _mootdx.aspd_transaction_recent
-# health
+# health / sources
 aspd_health = _health.aspd_health
+aspd_sources = _sources.aspd_sources
 
 __all__ = [
     "router",
@@ -76,4 +79,5 @@ __all__ = [
     "aspd_quote_realtime",
     "aspd_transaction_recent",
     "aspd_health",
+    "aspd_sources",
 ]
