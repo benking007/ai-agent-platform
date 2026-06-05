@@ -76,7 +76,9 @@ def em_get(
 
     所有 eastmoney.com 接口都应通过它请求，避免高频被封 IP。
 
-    不抛 EmHttpError——返回原始 Response 让 caller 决定 status_code 怎么处理。
+    socket / DNS / 超时 等网络层异常 → 抛 EmHttpError(status_code=None)，
+    让 caller 用一种异常处理上游所有失败（5xx + 风控断连 + 超时）。
+    HTTP 状态码本身不在这层判断——返回原始 Response 让 caller 决定。
     （某些端点 200 但 body.code 是 10003，这种业务错由 caller 解释）
     """
     global _last_call_at
@@ -87,13 +89,22 @@ def em_get(
             time.sleep(wait + random.uniform(0.1, 0.5))
         _last_call_at = time.time()
 
-    return _SESSION.get(
-        url,
-        params=params,
-        headers=headers,
-        timeout=timeout if timeout is not None else EM_TIMEOUT,
-        **kwargs,
-    )
+    try:
+        return _SESSION.get(
+            url,
+            params=params,
+            headers=headers,
+            timeout=timeout if timeout is not None else EM_TIMEOUT,
+            **kwargs,
+        )
+    except requests.exceptions.RequestException as e:
+        # 大陆住宅 IP 偶发 RemoteDisconnected / ConnectionRefused，
+        # 也归一为 EmHttpError 让路由层降级 503，避免冒泡成 500。
+        raise EmHttpError(
+            f"eastmoney network error: {type(e).__name__}: {e}",
+            status_code=None,
+            url=url,
+        ) from e
 
 
 def em_get_json(
