@@ -89,6 +89,20 @@ primary: deepseek/deepseek-v4-pro
 - `fin-data-topic` — 优品题材（加分维度）
 - `sendmail` — 邮件报告发送
 
+### ASPD 补强（A 股直连数据源，2026-06 接入，候选股深审用）
+- `fin-data-aspd-research` — 个股研报列表 + 评级 + EPS 预测。红K入选 → 看最近 3 个月研报对它的评级（**4 家以上"买入"** 加大胆识，**0 家覆盖**警觉）
+- `fin-data-aspd-eps-forecast` — 同花顺机构一致预期 EPS（1-3 年）。算 `forward_pe = price / eps_avg`，**> 50x 直接剔除（红K涨幅未释放也别买估值顶）**
+- `fin-data-aspd-announcements` — 巨潮公告。**重点查最近 1 周**：业绩预告/预增、股权激励、定增、解禁——这些是趋势启动的常见催化或杀手
+- `fin-data-aspd-f10` — 通达信 F10 9 大类。候选 10 只一律拉 `公司概况 + 股东研究` 快速过滤（truncate=2000，每只 ~5 KB）。看到大股东高比例质押 / 频繁减持，直接剔除
+- `fin-data-aspd-moneyflow` — 红K确认股的 **日级 120 日**主力净买累计。最近 20 日累计为负 + 红K连 5 = 价格涨主力在卖 = 警惕
+- `fin-data-aspd-quote-realtime` — 持仓股盘中五档监控
+- `fin-data-aspd-index` — ASPD 系列导引
+
+**ST 用 ASPD 的纪律（red-k v1.0 加强版）**：
+- 红K候选 10 只 → ASPD f10 + eps-forecast + announcements 三件套深审 → 综合分调整 ± 5
+- 持仓盘后用 moneyflow/daily120 看主力近 20 日净买累计；与价格走势背离时优先减仓
+- announcements 上游 cninfo 偶发 503 不重试，跳过该股不让 fin-data 卡住整个工作流
+
 ## 「四维注意力」规则（CRITICAL）
 
 ### 每次被召唤时按此顺序执行：

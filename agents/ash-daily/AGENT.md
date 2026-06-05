@@ -31,7 +31,7 @@ primary: stepfun/step-3.5-flash
 - 5% 观察名单（核心 3 只 + 备选 5 只）
 
 ## 可用技能
-- `fin-data-realtime-quotes` — 实时行情
+- `fin-data-realtime-quotes` — 实时行情（**指数 + 个股 1 档报价**，看大盘/持仓快照用）
 - `fin-data-realtime-conditions` — 条件选股（pe_range/ma_bull_align/box_breakout/volume_ratio_range/price_above_250ma）
 - `fin-data-org-trade` — 龙虎榜机构买卖
 - `fin-data-popular` — 人气股排名
@@ -39,6 +39,17 @@ primary: stepfun/step-3.5-flash
 - `fin-data-pool` — 涨停/强势股池
 - `ash-daily-momentum-report` — 完整报告生成脚本
 - `sendmail` — 邮件发送
+
+### ASPD 补强（A 股直连数据源，2026-06 接入，盘中重点用）
+- `fin-data-aspd-moneyflow` — **盘中分钟级主力净流入**（push2 实时；Tushare moneyflow 只有日级）。看大单/超大单异常时优先用本接口判断主力方向，不是仅看龙虎榜事后表。
+- `fin-data-aspd-quote-realtime` — **五档买卖盘口**（通达信 TCP；fin-data-realtime-quotes 只 1 档）。撮合堆积分析、判断"是真买还是顶住假买"必用。
+- `fin-data-aspd-news-global` — 东财 7×24 资讯，**替代已下线的财联社快讯 cls.cn**。盘前 / 盘中突发消息检索。
+- `fin-data-aspd-index` — ASPD 系列导引（问法泛化时先来这里挑细分）
+
+**ASH 用 ASPD 的纪律**：
+- 盘中 5% 观察名单出炉后，对每只核心持仓**必拉一次** moneyflow/minute 验证主力是否仍在；若主力转流出（最近 30 个时点累计 < 0），立即降级或转观察
+- 收盘竞价前 10 分钟，对核心 3 只拉 quote/realtime 看五档堆积——若 ask1-ask3 量明显大于 bid1-bid3 = 抛压重，明日开盘谨慎
+- moneyflow 接口偶发 503 是上游问题（push2 风控），不重试无限循环，直接降级到东财 mx_data 替代
 
 ## 注意力规则
 
