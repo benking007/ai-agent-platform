@@ -21,10 +21,15 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import Iterator
 
 log = logging.getLogger("fin-data.aspd.pdf")
+
+# 同一时刻只允许一个 LRU 清扫线程在跑——并发触发时后来者直接跳过。
+# 不用 Lock.acquire(blocking=False) 因为我们要在请求线程里 0 等待返回。
+_sweep_lock = threading.Lock()
 
 
 def _env_int(name: str, default: int) -> int:
@@ -69,13 +74,10 @@ def _dir_size_bytes(root: Path) -> int:
     return sum(f.stat().st_size for f in _iter_cached_files(root))
 
 
-def lru_sweep_if_over() -> dict:
-    """如果缓存超过 cap，按 mtime 升序删旧文件，直到回到 cap * 0.8。
+def _do_sweep() -> dict:
+    """**同步**执行 LRU 清扫——目录全扫 + 删旧文件。
 
-    返回 {"removed": N, "freed_mb": M, "still_used_mb": K}。
-    `removed`==0 表示没触发清扫（多数情况）。
-
-    上界：单次最多删 1000 个文件，防止意外大清扫卡住 caller。
+    上界：单次最多删 1000 个文件，防止意外大清扫卡住调用者太久。
     """
     cap_mb = _env_int("ASPD_PDF_CACHE_MAX_MB", 5 * 1024)  # 5 GB
     cap_bytes = cap_mb * 1024 * 1024
@@ -110,3 +112,61 @@ def lru_sweep_if_over() -> dict:
         "freed_mb": freed // (1024 * 1024),
         "still_used_mb": (used - freed) // (1024 * 1024),
     }
+
+
+def lru_sweep_sync() -> dict:
+    """**同步**版本：直接跑 `_do_sweep` 并返回结果。
+
+    适用于：测试、CLI / 后台脚本主动清理、单元测试断言。
+    生产路由不要直接调它（会阻塞请求线程），改用 `lru_sweep_if_over()`。
+    """
+    return _do_sweep()
+
+
+def _run_sweep_background() -> None:
+    """daemon 线程入口：拿锁尝试清扫，结束自动释放。"""
+    acquired = _sweep_lock.acquire(blocking=False)
+    if not acquired:
+        # 已经有清扫在跑，跳过
+        log.debug("aspd.pdf.lru.skip_concurrent another sweep is running")
+        return
+    try:
+        _do_sweep()
+    except Exception as e:  # noqa: BLE001 — 后台 daemon 不能让异常逃出
+        log.warning("aspd.pdf.lru.background_failed err=%s", e)
+    finally:
+        _sweep_lock.release()
+
+
+def lru_sweep_if_over() -> dict:
+    """**异步**触发：路由层调用入口，立即返回，清扫在 daemon 线程里跑。
+
+    避免缓存接近上限时第一个写入用户在请求线程里背几秒删文件的锅。
+    返回的 dict 现在表示"是否触发"而不是"清了多少"：
+      - `{"triggered": True}` = 已派一个后台 sweeper（结果不可知，看日志）
+      - `{"triggered": False, "reason": "..."}` = 没派（已有 sweeper 在跑 / 容量未到阈值）
+
+    需要看清扫结果的场景请用 `lru_sweep_sync()`。
+    """
+    # 先做一次快速 size 检查（IO 但比请求加几秒删文件便宜），不超就不派 thread
+    try:
+        cap_mb = _env_int("ASPD_PDF_CACHE_MAX_MB", 5 * 1024)
+        used_mb = _dir_size_bytes(cache_root()) // (1024 * 1024)
+        if used_mb <= cap_mb:
+            return {"triggered": False, "reason": "under_cap",
+                    "used_mb": used_mb, "cap_mb": cap_mb}
+    except Exception as e:  # noqa: BLE001 — 探测阶段异常不挡主流程
+        log.warning("aspd.pdf.lru.size_check_failed err=%s", e)
+        return {"triggered": False, "reason": f"size_check_error: {e}"}
+
+    if _sweep_lock.locked():
+        return {"triggered": False, "reason": "already_running"}
+
+    t = threading.Thread(
+        target=_run_sweep_background,
+        name="aspd-pdf-lru-sweep",
+        daemon=True,
+    )
+    t.start()
+    log.info("aspd.pdf.lru.dispatched used_mb=%d cap_mb=%d", used_mb, cap_mb)
+    return {"triggered": True, "used_mb": used_mb, "cap_mb": cap_mb}
