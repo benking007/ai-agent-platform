@@ -1,0 +1,246 @@
+"""ASPD client 单元测试 — 用 monkeypatch 避免打真上游。
+
+聚焦三个最容易回归的点：
+  1. aspd_em_client: 网络异常 / HTTP 非 2xx / 非 JSON 都归一为 EmHttpError，
+     并在 health 上正确上报
+  2. aspd_mootdx_client._with_client: idle 重建 + TCP 异常重连重试一次
+  3. aspd_health / aspd_pdf_cache 基础状态
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from unittest.mock import MagicMock
+
+import pytest
+import requests
+
+# 确保能导入项目根模块
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+# ─── aspd_em_client ──────────────────────────────────────────────────────────
+
+
+def _reset_em_health():
+    """每个测试前清空 health 状态，避免互相干扰。"""
+    import aspd_health
+    aspd_health._snapshots.clear()
+
+
+def test_em_get_json_network_error_to_em_http_error(monkeypatch):
+    """socket 层异常应被归一为 EmHttpError(status_code=None) + health record_fail。"""
+    import aspd_em_client
+    import aspd_health
+    _reset_em_health()
+
+    def fail_get(*a, **kw):
+        raise requests.exceptions.ConnectionError("simulated TCP drop")
+
+    monkeypatch.setattr(aspd_em_client._SESSION, "get", fail_get)
+    # 防真的睡 1 秒节流
+    monkeypatch.setattr(aspd_em_client, "EM_MIN_INTERVAL", 0.0)
+
+    with pytest.raises(aspd_em_client.EmHttpError) as exc_info:
+        aspd_em_client.em_get_json("https://push2.eastmoney.com/api/foo")
+    assert exc_info.value.status_code is None
+    assert "TCP drop" in str(exc_info.value)
+
+    snap = aspd_health.snapshot()
+    assert "eastmoney.push2" in snap
+    assert snap["eastmoney.push2"]["status"] == "fail"
+
+
+def test_em_get_json_http_500_to_em_http_error(monkeypatch):
+    """HTTP 非 2xx 应包成 EmHttpError(status_code=502)。"""
+    import aspd_em_client
+    import aspd_health
+    _reset_em_health()
+
+    fake = MagicMock(status_code=502, text="<html>502 Bad Gateway</html>")
+    monkeypatch.setattr(aspd_em_client._SESSION, "get", lambda *a, **kw: fake)
+    monkeypatch.setattr(aspd_em_client, "EM_MIN_INTERVAL", 0.0)
+
+    with pytest.raises(aspd_em_client.EmHttpError) as exc_info:
+        aspd_em_client.em_get_json("https://reportapi.eastmoney.com/report/list")
+    assert exc_info.value.status_code == 502
+
+    snap = aspd_health.snapshot()
+    assert snap["eastmoney.reportapi"]["status"] == "fail"
+    assert snap["eastmoney.reportapi"]["last_status_code"] == 502
+
+
+def test_em_get_json_success_records_ok(monkeypatch):
+    """200 + 合法 JSON 应返回 dict 且 health record_ok。"""
+    import aspd_em_client
+    import aspd_health
+    _reset_em_health()
+
+    fake = MagicMock(status_code=200, text='{"data": "ok"}')
+    fake.json.return_value = {"data": "ok"}
+    monkeypatch.setattr(aspd_em_client._SESSION, "get", lambda *a, **kw: fake)
+    monkeypatch.setattr(aspd_em_client, "EM_MIN_INTERVAL", 0.0)
+
+    data = aspd_em_client.em_get_json(
+        "https://np-weblist.eastmoney.com/comm/web/getFastNewsList"
+    )
+    assert data == {"data": "ok"}
+
+    snap = aspd_health.snapshot()
+    assert snap["eastmoney.news"]["status"] == "ok"
+    assert snap["eastmoney.news"].get("latency_ms") is not None
+
+
+# ─── aspd_mootdx_client._with_client ─────────────────────────────────────────
+
+
+def _reset_mootdx_state():
+    """清 mootdx client 单例 + last_used_at，方便每个测试自己控状态。"""
+    import aspd_mootdx_client
+    aspd_mootdx_client._client = None
+    aspd_mootdx_client._last_used_at = 0.0
+
+
+def test_mootdx_with_client_idle_triggers_rebuild(monkeypatch):
+    """超过 idle 阈值应让 _build_client 被再次调用。"""
+    import aspd_mootdx_client
+    _reset_em_health()
+    _reset_mootdx_state()
+
+    build_calls = []
+
+    def fake_build():
+        m = MagicMock()
+        build_calls.append(time.time())
+        return m
+
+    monkeypatch.setattr(aspd_mootdx_client, "_build_client", fake_build)
+    monkeypatch.setattr(aspd_mootdx_client, "MOOTDX_IDLE_RESET_SEC", 0.1)
+
+    # 第一次调用：建一个 client
+    aspd_mootdx_client._with_client(lambda c: "ok1", "test_op1")
+    assert len(build_calls) == 1
+
+    # 模拟过了 idle 阈值
+    aspd_mootdx_client._last_used_at = time.time() - 1.0
+
+    aspd_mootdx_client._with_client(lambda c: "ok2", "test_op2")
+    assert len(build_calls) == 2  # 重建一次
+
+
+def test_mootdx_with_client_tcp_error_retries_once(monkeypatch):
+    """第一次操作抛 TCP 类异常，应自动重建 + 重试一次成功。"""
+    import aspd_mootdx_client
+    _reset_em_health()
+    _reset_mootdx_state()
+
+    build_count = {"n": 0}
+
+    def fake_build():
+        build_count["n"] += 1
+        return MagicMock()
+
+    monkeypatch.setattr(aspd_mootdx_client, "_build_client", fake_build)
+
+    call_count = {"n": 0}
+
+    def flaky_op(client):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise ConnectionResetError("simulated TCP reset")
+        return "second_call_ok"
+
+    result = aspd_mootdx_client._with_client(flaky_op, "test_flaky")
+    assert result == "second_call_ok"
+    assert call_count["n"] == 2  # 试了两次
+    assert build_count["n"] == 2  # 初始 + 重建
+
+
+def test_mootdx_with_client_non_tcp_error_does_not_retry(monkeypatch):
+    """ValueError 这种业务异常不应触发重连，直接冒泡。"""
+    import aspd_mootdx_client
+    _reset_em_health()
+    _reset_mootdx_state()
+
+    monkeypatch.setattr(aspd_mootdx_client, "_build_client", lambda: MagicMock())
+
+    call_count = {"n": 0}
+
+    def boom(client):
+        call_count["n"] += 1
+        raise ValueError("biz error, not TCP")
+
+    with pytest.raises(ValueError, match="biz error"):
+        aspd_mootdx_client._with_client(boom, "test_biz_err")
+    assert call_count["n"] == 1  # 没重试
+
+
+# ─── aspd_health ─────────────────────────────────────────────────────────────
+
+
+def test_health_record_and_snapshot():
+    """record_ok/fail → snapshot 返回带 age_seconds 的字典。"""
+    import aspd_health
+    _reset_em_health()
+
+    aspd_health.record_ok("test.source.alpha", extra={"count": 42})
+    aspd_health.record_fail("test.source.beta", error="boom", status_code=500)
+
+    snap = aspd_health.snapshot()
+    assert snap["test.source.alpha"]["status"] == "ok"
+    assert snap["test.source.alpha"]["count"] == 42
+    assert snap["test.source.alpha"]["age_seconds"] >= 0
+    assert snap["test.source.beta"]["status"] == "fail"
+    assert snap["test.source.beta"]["last_status_code"] == 500
+
+
+# ─── aspd_pdf_cache ──────────────────────────────────────────────────────────
+
+
+def test_pdf_lru_under_cap_returns_not_triggered(monkeypatch, tmp_path):
+    """缓存未到 cap 时 lru_sweep_if_over 应返回 triggered=False，不派 thread。"""
+    import aspd_pdf_cache
+    monkeypatch.setenv("ASPD_CACHE_ROOT", str(tmp_path))
+    monkeypatch.setenv("ASPD_PDF_CACHE_MAX_MB", "1024")  # 1 GB cap, 空目录远低于
+    # 重置可能被 module-load 时算的内部状态（cache_root 是 lazy）
+
+    result = aspd_pdf_cache.lru_sweep_if_over()
+    assert result["triggered"] is False
+    assert result["reason"] == "under_cap"
+
+
+def test_pdf_lru_concurrent_dispatch_blocked(monkeypatch, tmp_path):
+    """已经有 sweep 在跑时第二次调用应直接返回 already_running。"""
+    import aspd_pdf_cache
+    monkeypatch.setenv("ASPD_CACHE_ROOT", str(tmp_path))
+    # 让 size 检查永远认为超 cap：mock _dir_size_bytes 返回 10 GB
+    monkeypatch.setattr(aspd_pdf_cache, "_dir_size_bytes",
+                        lambda root: 10 * 1024 * 1024 * 1024)
+
+    sweep_event = threading.Event()
+    release_event = threading.Event()
+
+    def slow_sweep():
+        sweep_event.set()
+        # 等测试主动放行，避免依赖 sleep 时长
+        release_event.wait(timeout=3.0)
+        return {"removed": 0, "freed_mb": 0, "still_used_mb": 0}
+
+    monkeypatch.setattr(aspd_pdf_cache, "_do_sweep", slow_sweep)
+
+    # 第一次 dispatch — 派 thread + 拿锁
+    r1 = aspd_pdf_cache.lru_sweep_if_over()
+    assert r1["triggered"] is True, f"first dispatch should trigger, got {r1}"
+    # 等后台线程真的拿到锁
+    assert sweep_event.wait(timeout=2.0), "background sweep never started"
+
+    try:
+        # 第二次 dispatch — 应该看到锁已占
+        r2 = aspd_pdf_cache.lru_sweep_if_over()
+        assert r2["triggered"] is False, f"second dispatch should be blocked, got {r2}"
+        assert r2["reason"] == "already_running"
+    finally:
+        release_event.set()  # 放行后台线程，避免 daemon 残留
