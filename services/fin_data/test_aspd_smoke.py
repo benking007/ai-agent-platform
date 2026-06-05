@@ -14,6 +14,8 @@ from __future__ import annotations
 import sys
 
 from aspd_routes import (
+    aspd_announcements,
+    aspd_eps_forecast,
     aspd_moneyflow_daily120,
     aspd_moneyflow_minute,
     aspd_news_global,
@@ -134,6 +136,50 @@ def smoke_moneyflow_daily120() -> tuple[bool, str]:
     return True, f"OK count={len(records)} last: {last['time']} 主力={last['main_net']/1e8:.2f}亿"
 
 
+def smoke_announcements() -> tuple[bool, str]:
+    """巨潮公告。688017 有持续披露，是稳的测试目标。"""
+    resp = aspd_announcements(code="688017", page_size=10, page_num=1, se_date="", search_key="")
+    status, body = _unwrap(resp)
+    if status == 503:
+        return False, f"upstream 503: {body.get('detail', '?')[:200]}"
+    if status != 200:
+        return False, f"unexpected status {status}: {body}"
+    records = body.get("records") or []
+    if not records:
+        return False, "0 records — cninfo 接口可能改了/字段名变了"
+    sample = records[0]
+    must_have = ("title", "date", "anno_id", "url")
+    missing = [k for k in must_have if not sample.get(k)]
+    if missing:
+        return False, f"sample 缺字段: {missing}; keys={list(sample.keys())[:10]}"
+    return True, (
+        f"OK count={body['count']} sample: {sample['date']} | "
+        f"{(sample['title'] or '')[:50]}"
+    )
+
+
+def smoke_eps_forecast() -> tuple[bool, str]:
+    """同花顺一致预期 EPS。688017 机构覆盖足够，能跑出未来 2-3 年。"""
+    resp = aspd_eps_forecast(code="688017")
+    status, body = _unwrap(resp)
+    if status == 503:
+        return False, f"upstream 503: {body.get('detail', '?')[:200]}"
+    if status != 200:
+        return False, f"unexpected status {status}: {body}"
+    records = body.get("records") or []
+    if not records:
+        return False, "0 records — 688017 应有 EPS 预期，上游可能改了页面结构"
+    sample = records[0]
+    must_have = ("year", "n_institutions", "eps_avg")
+    missing = [k for k in must_have if k not in sample]
+    if missing:
+        return False, f"sample 缺字段: {missing}; keys={list(sample.keys())[:10]}"
+    return True, (
+        f"OK count={len(records)} first: {sample['year']}年 EPS均值={sample['eps_avg']:.2f} "
+        f"({sample['n_institutions']}家)"
+    )
+
+
 def main() -> int:
     cases: list[tuple[str, callable]] = [
         ("research/reports(688017,page=1)", smoke_research_reports),
@@ -141,6 +187,8 @@ def main() -> int:
         ("news/global(page_size=10)", smoke_news_global),
         ("moneyflow/minute(600519)", smoke_moneyflow_minute),
         ("moneyflow/daily120(600519)", smoke_moneyflow_daily120),
+        ("announcements(688017,ps=10)", smoke_announcements),
+        ("eps-forecast(688017)", smoke_eps_forecast),
     ]
     failed = 0
     for name, fn in cases:

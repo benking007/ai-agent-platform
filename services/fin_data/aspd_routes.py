@@ -12,7 +12,8 @@ mootdx 实时盘口 / iwencai NL 搜索。
 5. 不和 agim 耦合：本模块只暴露 HTTP，调用方决定怎么用
 
 Week 1 范围：研报列表 + PDF / 全球资讯 / 分钟资金流。
-Week 2: F10 / 巨潮公告 / 一致预期。Week 3: mootdx / iwencai。
+Week 2: 巨潮公告 / 一致预期 EPS（F10 推迟到 Week 3 跟 mootdx 一起装包）。
+Week 3: mootdx F10 + 实时盘口 + iwencai NL 搜索。
 """
 
 from __future__ import annotations
@@ -24,8 +25,10 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse, JSONResponse
 
+from aspd_cninfo_client import CninfoError, query_announcements
 from aspd_em_client import EmHttpError, em_get, em_get_json
 from aspd_pdf_cache import lru_sweep_if_over, research_pdf_path
+from aspd_ths_client import ThsError, eps_forecast
 
 router = APIRouter(prefix="/api/v1/aspd", tags=["aspd"])
 
@@ -368,6 +371,94 @@ def aspd_moneyflow_minute(
     klines = ((data.get("data") or {}).get("klines")) or []
     rows = _parse_fflow_klines(klines)
     return {"code": code, "unit": "元", "records": rows}
+
+
+# ─── Week 2, Endpoint 5: 巨潮公告 ──────────────────────────────────────────────
+#
+# cninfo.com.cn 公告全文检索。需先按 code → 真实 orgId 映射（首次拉一次官方
+# 映射表，模块级缓存），再 POST 查询。详情见 aspd_cninfo_client。
+#
+# 旧版 a-stock-data #19 修复：硬编码 `gssx0{code}` orgId 致 601xxx 段大量
+# 0 公告，本接口默认走映射表，硬编码仅作映射失败 fallback。
+
+
+@router.get("/announcements")
+def aspd_announcements(
+    code: str = Query(..., description="A 股代码 6 位数字"),
+    page_size: int = Query(30, ge=1, le=100, description="每页条数 1-100"),
+    page_num: int = Query(1, ge=1, le=50, description="页码"),
+    se_date: str = Query("", description="日期区间 YYYY-MM-DD~YYYY-MM-DD，空=不限"),
+    search_key: str = Query("", description="标题关键词，空=不过滤"),
+):
+    """巨潮公告列表（标题 / 类型 / 日期 / 详情 URL）。
+
+    `adjunct_url` 是 PDF/相关文件的 cninfo 相对路径（如有），caller 自行拼绝对路径。
+    标题字段已 strip。空数组 = 该股该筛选条件下没公告。
+    """
+    ok = _validate_code(code)
+    if not ok:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "bad_code", "detail": "code 必须是 6 位数字"},
+        )
+    code = ok
+    try:
+        rows = query_announcements(
+            code,
+            page_size=page_size,
+            page_num=page_num,
+            se_date=se_date,
+            search_key=search_key,
+        )
+    except CninfoError as e:
+        log.warning(
+            "aspd.announcements.upstream_failed code=%s err=%s status=%s",
+            code, e, e.status_code,
+        )
+        return _service_unavailable(str(e), source="cninfo.hisAnnouncement", url=e.url)
+
+    return {
+        "code": code,
+        "page_size": page_size,
+        "page_num": page_num,
+        "count": len(rows),
+        "records": rows,
+    }
+
+
+# ─── Week 2, Endpoint 6: 同花顺机构一致预期 EPS ────────────────────────────────
+#
+# basic.10jqka.com.cn/new/{code}/worth.html，GBK HTML，pandas.read_html 解析。
+# 返回未来 1-3 年的预期 EPS（年度 / 机构数 / 最小 / 均值 / 最大 / 行业平均）。
+# 空数组合法（新股 / 偏门股没机构覆盖）。
+
+
+@router.get("/eps-forecast")
+def aspd_eps_forecast(
+    code: str = Query(..., description="A 股代码 6 位数字"),
+):
+    """同花顺机构一致预期 EPS（按年度）。
+
+    `eps_avg` 即一致预期 EPS。`n_institutions < 3` 时建议谨慎（覆盖太少）。
+    空数组不算错——很多新股 / 偏门股没机构覆盖。
+    """
+    ok = _validate_code(code)
+    if not ok:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "bad_code", "detail": "code 必须是 6 位数字"},
+        )
+    code = ok
+    try:
+        rows = eps_forecast(code)
+    except ThsError as e:
+        log.warning(
+            "aspd.eps_forecast.upstream_failed code=%s err=%s status=%s",
+            code, e, e.status_code,
+        )
+        return _service_unavailable(str(e), source="ths.10jqka.worth", url=e.url)
+
+    return {"code": code, "count": len(rows), "records": rows}
 
 
 @router.get("/moneyflow/daily120")
