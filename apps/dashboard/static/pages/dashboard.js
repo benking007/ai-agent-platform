@@ -32,7 +32,15 @@ async function loadDashboard() {
       <div class="stat-card">
         <div class="stat-label">服务状态</div>
         <div class="stat-value" style="color:${servicesOk === servicesTotal ? 'var(--success)' : 'var(--warning)'}">${servicesOk}/${servicesTotal}</div>
-        <div class="stat-sub">fin-data: ${data.services.finData.status === 'ok' ? '🟢' : '🔴'} | 面板: 🟢</div>
+        <div class="stat-sub">fin-data: ${data.services.finData.status === 'ok' ? '🟢' : '🔴'} | 面板: 🟢${(() => {
+          // ASPD 上游摘要：触发过的 source 中 ok / fail 计数，
+          // 失败 > 0 给警告色，未触发过（source_count = 0）淡灰
+          const a = data.aspd;
+          if (!a) return '';
+          if (!a.source_count) return ' <span style="color:var(--text-muted)">| ASPD: 待触发</span>';
+          const failColor = a.fail_count > 0 ? 'var(--warning)' : 'var(--text-muted)';
+          return ` <span style="color:${failColor}">| ASPD: ${a.ok_count}🟢 ${a.fail_count}🔴 / ${a.source_count}</span>`;
+        })()}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">技能</div>

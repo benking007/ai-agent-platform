@@ -342,6 +342,7 @@ window.FD = {
 const NAV_ITEMS = [
   { key: 'dashboard',  label: '总览',     icon: '📊', shortLabel: '总览' },
   { key: 'search',     label: '检索',     icon: '🔍', shortLabel: '检索' },
+  { key: 'aspd',       label: 'ASPD 直连', icon: '🔌', shortLabel: 'ASPD' },
   { key: 'strategy',   label: '策略',     icon: '📈', shortLabel: '策略' },
   { key: 'conditions', label: '条件选股', icon: '🎯', shortLabel: '选股' },
   { key: 'leaders',    label: '龙头',     icon: '🏆', shortLabel: '龙头' },
@@ -357,6 +358,7 @@ const DEFAULT_PAGE = 'dashboard';
 const PAGE_INIT = {
   dashboard: null,
   search: null,
+  aspd: null,
   strategy: null,
   conditions: null,
   leaders: null,

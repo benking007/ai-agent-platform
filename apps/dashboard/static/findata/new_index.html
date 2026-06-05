@@ -101,6 +101,45 @@
           </div>
         </section>
 
+        <!-- 2.5 ASPD 直连数据源（A 股直连，非 Tushare） -->
+        <section id="page-aspd" class="page">
+          <div class="page-header">
+            <h3>ASPD 直连数据源</h3>
+            <span class="text-muted">东财 / 巨潮 / 同花顺 / 通达信 — Tushare 没有的能力</span>
+          </div>
+
+          <!-- 子能力切换 -->
+          <div class="tabs" id="aspd-tabs">
+            <button class="tab-item active" data-tab="research">研报</button>
+            <button class="tab-item" data-tab="announcements">公告</button>
+            <button class="tab-item" data-tab="eps">一致预期 EPS</button>
+            <button class="tab-item" data-tab="f10">F10 文本</button>
+            <button class="tab-item" data-tab="quote">五档盘口</button>
+            <button class="tab-item" data-tab="moneyflow">分钟资金流</button>
+          </div>
+
+          <!-- 各 tab 的查询表单 + 结果，由 page_aspd.js 渲染 -->
+          <div class="card">
+            <div id="aspd-form-area"></div>
+          </div>
+          <div class="card" id="aspd-results-card" style="display:none">
+            <div class="card-header">
+              <h4 class="card-title" id="aspd-results-title">查询结果</h4>
+              <span class="badge" id="aspd-count"></span>
+            </div>
+            <div id="aspd-results"></div>
+          </div>
+
+          <!-- 端点能力清单（一次拉 /aspd/sources） -->
+          <div class="card" style="margin-top: 12px;">
+            <div class="card-header">
+              <h4 class="card-title">能力清单 (sources)</h4>
+              <span class="text-muted" id="aspd-sources-hint" style="font-size:12px"></span>
+            </div>
+            <div id="aspd-sources-content"></div>
+          </div>
+        </section>
+
         <!-- 3. 策略观察池 -->
         <section id="page-strategy" class="page">
           <div class="page-header">
@@ -300,6 +339,7 @@
   <script src="/static/findata/new_app.js?v=20260606-aspd"></script>
   <script src="/static/findata/page_dashboard.js?v=20260606-aspd"></script>
   <script src="/static/findata/page_search.js?v=20260606-aspd"></script>
+  <script src="/static/findata/page_aspd.js?v=20260606-aspd"></script>
   <script src="/static/findata/page_strategy.js?v=20260606-aspd"></script>
   <script src="/static/findata/page_conditions.js?v=20260606-aspd"></script>
   <script src="/static/findata/page_leaders.js?v=20260606-aspd"></script>
