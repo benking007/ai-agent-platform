@@ -13,16 +13,24 @@ from __future__ import annotations
 
 import sys
 
-from aspd_routes import aspd_research_reports
-from fastapi.responses import JSONResponse
+from aspd_routes import (
+    aspd_moneyflow_daily120,
+    aspd_moneyflow_minute,
+    aspd_news_global,
+    aspd_research_pdf,
+    aspd_research_reports,
+)
+from fastapi.responses import FileResponse, JSONResponse
 
 
-def _unwrap(resp) -> tuple[int, dict]:
-    """路由可能返回 dict（200）或 JSONResponse（4xx/5xx），统一展开。"""
+def _unwrap(resp) -> tuple[int, dict | str]:
+    """路由可能返回 dict（200）、JSONResponse（4xx/5xx）、FileResponse（PDF）。统一展开。"""
     if isinstance(resp, JSONResponse):
         import json
         body = json.loads(resp.body.decode("utf-8"))
         return resp.status_code, body
+    if isinstance(resp, FileResponse):
+        return 200, f"<FileResponse path={resp.path}>"
     return 200, resp
 
 
@@ -53,9 +61,86 @@ def smoke_research_reports() -> tuple[bool, str]:
     )
 
 
+def smoke_research_pdf() -> tuple[bool, str]:
+    """需要先拿一个真实的 infoCode → 先调 research/reports 拿一个，再下载。"""
+    list_resp = aspd_research_reports(code="688017", max_pages=1)
+    _, lbody = _unwrap(list_resp)
+    records = (lbody or {}).get("records") or []
+    if not records:
+        return False, "无法拿到 infoCode（research/reports 返回空）"
+    info_code = records[0].get("infoCode")
+    if not info_code:
+        return False, f"records[0] 缺 infoCode: {list(records[0].keys())[:8]}"
+    resp = aspd_research_pdf(info_code=info_code, as_="json")
+    status, body = _unwrap(resp)
+    if status == 503:
+        return False, f"upstream 503: {body.get('detail', '?')[:200]}"
+    if status != 200:
+        return False, f"unexpected status {status}: {body}"
+    if not isinstance(body, dict):
+        return False, f"json 模式但返回非 dict: {body!r}"
+    if body.get("bytes", 0) < 1024:
+        return False, f"pdf 太小 size={body.get('bytes')}"
+    return True, f"OK info={info_code} cached={body.get('cached')} bytes={body['bytes']}"
+
+
+def smoke_news_global() -> tuple[bool, str]:
+    resp = aspd_news_global(page_size=10)
+    status, body = _unwrap(resp)
+    if status == 503:
+        return False, f"upstream 503: {body.get('detail', '?')[:200]}"
+    if status != 200:
+        return False, f"unexpected status {status}: {body}"
+    records = body.get("records") or []
+    if not records:
+        return False, "0 records"
+    sample = records[0]
+    if not (sample.get("title") and sample.get("time")):
+        return False, f"sample 缺关键字段: {list(sample.keys())}"
+    return True, f"OK count={body['count']} sample: {sample['time']} | {sample['title'][:50]}"
+
+
+def smoke_moneyflow_minute() -> tuple[bool, str]:
+    """大陆住宅 IP 偶发 HTTP 000，503 不算 hard fail（标记为 warn 等待重试）。"""
+    resp = aspd_moneyflow_minute(code="600519")
+    status, body = _unwrap(resp)
+    if status == 503:
+        return False, f"upstream 503 (大陆 IP 偶发): {body.get('detail', '?')[:200]}"
+    if status != 200:
+        return False, f"unexpected status {status}: {body}"
+    records = body.get("records") or []
+    if not records:
+        return False, "0 records — 盘后或上游空"
+    last = records[-1]
+    if "main_net" not in last:
+        return False, f"sample 缺 main_net: {list(last.keys())}"
+    return True, (
+        f"OK count={len(records)} last: {last['time']} "
+        f"主力={last['main_net']/1e4:.0f}万 unit={body.get('unit')}"
+    )
+
+
+def smoke_moneyflow_daily120() -> tuple[bool, str]:
+    resp = aspd_moneyflow_daily120(code="600519")
+    status, body = _unwrap(resp)
+    if status == 503:
+        return False, f"upstream 503 (大陆 IP 偶发): {body.get('detail', '?')[:200]}"
+    if status != 200:
+        return False, f"unexpected status {status}: {body}"
+    records = body.get("records") or []
+    if len(records) < 20:
+        return False, f"records 太少 ({len(records)}) — 期望 120 个交易日"
+    last = records[-1]
+    return True, f"OK count={len(records)} last: {last['time']} 主力={last['main_net']/1e8:.2f}亿"
+
+
 def main() -> int:
     cases: list[tuple[str, callable]] = [
         ("research/reports(688017,page=1)", smoke_research_reports),
+        ("research/pdf(688017 first infoCode)", smoke_research_pdf),
+        ("news/global(page_size=10)", smoke_news_global),
+        ("moneyflow/minute(600519)", smoke_moneyflow_minute),
+        ("moneyflow/daily120(600519)", smoke_moneyflow_daily120),
     ]
     failed = 0
     for name, fn in cases:
