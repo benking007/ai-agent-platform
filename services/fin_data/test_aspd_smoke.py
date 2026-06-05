@@ -16,11 +16,14 @@ import sys
 from aspd_routes import (
     aspd_announcements,
     aspd_eps_forecast,
+    aspd_f10,
     aspd_moneyflow_daily120,
     aspd_moneyflow_minute,
     aspd_news_global,
+    aspd_quote_realtime,
     aspd_research_pdf,
     aspd_research_reports,
+    aspd_transaction_recent,
 )
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -180,6 +183,59 @@ def smoke_eps_forecast() -> tuple[bool, str]:
     )
 
 
+def smoke_f10() -> tuple[bool, str]:
+    """mootdx F10。688017 默认拉 9 类，truncate 4000 字符。"""
+    resp = aspd_f10(code="688017", categories="", truncate=4000)
+    status, body = _unwrap(resp)
+    if status == 503:
+        return False, f"upstream 503 (通达信 TCP 断): {body.get('detail', '?')[:200]}"
+    if status != 200:
+        return False, f"unexpected status {status}: {body}"
+    sections = body.get("sections") or {}
+    if len(sections) < 5:
+        return False, f"F10 类目太少 ({len(sections)}/9)，预期 ≥5"
+    sample_key = next(iter(sections))
+    return True, (
+        f"OK 类目={len(sections)}/9 truncated={len(body.get('truncated_keys') or [])} "
+        f"sample[{sample_key}]={len(sections[sample_key])}chars"
+    )
+
+
+def smoke_quote_realtime() -> tuple[bool, str]:
+    """mootdx 实时盘口。一次拉 3 只股，验五档解析。"""
+    resp = aspd_quote_realtime(codes="600519,000001,688017")
+    status, body = _unwrap(resp)
+    if status == 503:
+        return False, f"upstream 503: {body.get('detail', '?')[:200]}"
+    if status != 200:
+        return False, f"unexpected status {status}: {body}"
+    records = body.get("records") or []
+    if len(records) != 3:
+        return False, f"records 数量不对 ({len(records)})，预期 3"
+    r0 = records[0]
+    must = ("code", "price", "bid1", "ask1", "bid_vol1", "servertime")
+    missing = [k for k in must if k not in r0]
+    if missing:
+        return False, f"sample 缺字段: {missing}; keys={list(r0.keys())[:10]}"
+    return True, (
+        f"OK count={len(records)} 600519 price={r0.get('price')} "
+        f"bid1={r0.get('bid1')} servertime={r0.get('servertime')}"
+    )
+
+
+def smoke_transaction() -> tuple[bool, str]:
+    """mootdx 逐笔成交。盘后 records=[] 是合法的（mootdx 限制）。"""
+    resp = aspd_transaction_recent(code="600519", offset=5)
+    status, body = _unwrap(resp)
+    if status == 503:
+        return False, f"upstream 503: {body.get('detail', '?')[:200]}"
+    if status != 200:
+        return False, f"unexpected status {status}: {body}"
+    rows = body.get("records") or []
+    # 盘后 0 笔合法。盘中应该 5 笔
+    return True, f"OK count={len(rows)} (盘后为 0 是正常的，盘中调用应有 5 笔)"
+
+
 def main() -> int:
     cases: list[tuple[str, callable]] = [
         ("research/reports(688017,page=1)", smoke_research_reports),
@@ -189,6 +245,9 @@ def main() -> int:
         ("moneyflow/daily120(600519)", smoke_moneyflow_daily120),
         ("announcements(688017,ps=10)", smoke_announcements),
         ("eps-forecast(688017)", smoke_eps_forecast),
+        ("f10(688017 9类 trunc4000)", smoke_f10),
+        ("quote/realtime(3只)", smoke_quote_realtime),
+        ("transaction/recent(600519,5笔)", smoke_transaction),
     ]
     failed = 0
     for name, fn in cases:
