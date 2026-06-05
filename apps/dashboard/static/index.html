@@ -51,6 +51,11 @@
         <div class="card"><h4 class="card-title">🔗 快捷入口</h4>
           <div style="display:flex;gap:10px;flex-wrap:wrap">
             <a href="#" onclick="switchPage('findata');return false" class="btn">💹 fin-data</a>
+            <a href="#findata"
+               onclick="switchPage('findata'); setTimeout(function(){location.hash='#aspd'}, 50); return false"
+               class="btn">🔌 ASPD 直连</a>
+            <a href="/api/findata/api/v1/aspd/health" target="_blank" rel="noopener" class="btn">🩺 ASPD 健康</a>
+            <a href="/api/findata/api/v1/aspd/sources" target="_blank" rel="noopener" class="btn">📋 能力清单</a>
             <a href="/static/index.html" target="_blank" class="btn">📊 刷新面板</a>
           </div>
         </div>
