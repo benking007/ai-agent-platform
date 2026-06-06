@@ -490,6 +490,12 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     from aspd_routes import router as aspd_router
     app.include_router(aspd_router)
 
+    # ---- composite：复合视图层（dossier 家族） ----
+    # 对标 mx_data 的"一次拿全套"体验，但走本地 fin-data 数据栈。
+    # 各 dossier 内部 asyncio.gather 并发拉 4-8 个子接口，字段级降级。
+    from composite_routes import router as composite_router
+    app.include_router(composite_router)
+
 
 if __name__ == "__main__":
     exit(main())
