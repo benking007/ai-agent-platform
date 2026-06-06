@@ -2175,38 +2175,56 @@ def upsert_daily_kline(
     """
     写入某日全市场日线数据。
     使用 INSERT OR REPLACE，按 (trade_date, ts_code) 去重。
+
+    2026-06-06 修复：从"逐行 INSERT 5500+ 行后单次 commit"改为 executemany +
+    500 行/批 commit。原实现在某行撞 RDS 连接超时（Lost connection / timed out）时
+    finally 触发 ROLLBACK 让整批回滚，daily_kline 自 2026-05-01 起再无新数据，
+    crawl_kline_stats.py 兜底用 4 月旧数据写 kline_stats 产出错误统计 5 周。
     """
+    if not items:
+        return 0
     init_db(db_path)
     conn = get_connection(db_path)
     created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-    count = 0
     try:
+        # 抓取阶段可能让 RDS 连接 idle 数十秒后被断；executemany 前先 ping 复活
+        try:
+            inner = getattr(conn, "_conn", None)
+            if inner is not None:
+                inner.ping(reconnect=True)
+        except Exception:
+            pass
+
+        rows = []
         for item in items:
             ts_code = item.get("ts_code", "")
             code = ts_code.split(".")[0] if "." in ts_code else ts_code
-            conn.execute(
-                """INSERT OR REPLACE INTO daily_kline (
-                    trade_date, ts_code, code, name,
-                    open, close, high, low, pct_chg, vol, amount, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    trade_date,
-                    ts_code,
-                    code,
-                    item.get("name", ""),
-                    item.get("open"),
-                    item.get("close"),
-                    item.get("high"),
-                    item.get("low"),
-                    item.get("pct_chg"),
-                    item.get("vol"),
-                    item.get("amount"),
-                    created_at,
-                ),
-            )
-            count += 1
-        conn.commit()
-        return count
+            rows.append((
+                trade_date,
+                ts_code,
+                code,
+                item.get("name", ""),
+                item.get("open"),
+                item.get("close"),
+                item.get("high"),
+                item.get("low"),
+                item.get("pct_chg"),
+                item.get("vol"),
+                item.get("amount"),
+                created_at,
+            ))
+
+        sql = """INSERT OR REPLACE INTO daily_kline (
+            trade_date, ts_code, code, name,
+            open, close, high, low, pct_chg, vol, amount, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+        _DK_CHUNK = 500
+        written = 0
+        for i in range(0, len(rows), _DK_CHUNK):
+            conn.executemany(sql, rows[i:i + _DK_CHUNK])
+            conn.commit()
+            written += len(rows[i:i + _DK_CHUNK])
+        return written
     finally:
         conn.close()
 

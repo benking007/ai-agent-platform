@@ -41,9 +41,15 @@ logger = logging.getLogger("crawl_kline_stats")
 # ================================================================
 
 def _get_pro():
-    token = os.environ.get("TUSHARE_TOKEN", "")
+    """通过 tushare_client_pool 拿 token —— 它会自动 fallback 读 fin-data/.env，
+    与 systemd EnvironmentFile 同源，免去手动 export。"""
+    try:
+        import tushare_client_pool as _pool
+        token = _pool._read_env_token()
+    except Exception:
+        token = os.environ.get("TUSHARE_TOKEN", "").strip()
     if not token:
-        logger.error("未设置 TUSHARE_TOKEN")
+        logger.error("未设置 TUSHARE_TOKEN（env 与 fin-data/.env 都没找到）")
         return None
     import tushare as ts
     return ts.pro_api(token)
@@ -111,12 +117,35 @@ def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) ->
                         return pretrade_str
 
             # 5. 最终兜底：daily_kline 最新交易日（trade_cal 异常时仍可用）
+            # 但必须校验"陈旧度"：如果 daily_kline 最新日距离今天 > 7 个自然日，
+            # 说明 daily_kline 自己也病了（如 2026-05~06 的 upsert timeout 长期回滚问题），
+            # 这时候继续用旧数据算 kline_stats 等于产出"贴新日期标签的脏数据"。
+            # → 改为 fail-loud：返回 None 让上层 main() 退出。
             row = conn.execute(
                 "SELECT trade_date FROM daily_kline ORDER BY trade_date DESC LIMIT 1"
             ).fetchone()
             if row:
                 latest = row["trade_date"] if hasattr(row, "__getitem__") else row[0]
-                logger.warning(f"trade_cal/Tushare 均不可用，最终兜底到 DB 最新日 {latest}")
+                latest_str = str(latest)
+                if len(latest_str) == 8 and latest_str.isdigit():
+                    latest_norm = f"{latest_str[:4]}-{latest_str[4:6]}-{latest_str[6:]}"
+                else:
+                    latest_norm = latest_str[:10]
+                # stale 检查
+                try:
+                    from datetime import datetime as _dt
+                    latest_dt = _dt.strptime(latest_norm, "%Y-%m-%d")
+                    stale_days = (_dt.now() - latest_dt).days
+                except Exception:
+                    stale_days = 0
+                if stale_days > 7:
+                    logger.error(
+                        f"daily_kline 最新日 {latest_norm} 距今 {stale_days} 天，"
+                        f"判定数据 stale；拒绝用旧数据算 kline_stats（避免产出脏统计）。"
+                        f"请先排查 upsert_daily_kline 是否成功写入。"
+                    )
+                    return None
+                logger.warning(f"trade_cal/Tushare 均不可用，最终兜底到 DB 最新日 {latest} (stale {stale_days}d ≤7d 可接受)")
                 return latest
         finally:
             conn.close()
@@ -272,29 +301,43 @@ def calc_stats_from_db(lookback: int = 30) -> list[dict]:
 # ================================================================
 
 def save_stats_to_db(stats: list[dict], date_str: str = None):
-    """保存统计结果到 kline_stats 表"""
+    """保存统计结果到 kline_stats 表（chunked + ping，与 upsert_daily_kline 同模式）。"""
     if date_str is None:
         date_str = datetime.now().strftime("%Y-%m-%d")
+    if not stats:
+        return
     from db import init_db, get_connection
     init_db()
     conn = get_connection()
     try:
+        # 同步抓取阶段也可能让连接死掉
+        try:
+            inner = getattr(conn, "_conn", None)
+            if inner is not None:
+                inner.ping(reconnect=True)
+        except Exception:
+            pass
+
         conn.execute("DELETE FROM kline_stats WHERE date = ?", (date_str,))
-        created_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
-        for item in stats:
-            conn.execute(
-                """INSERT INTO kline_stats (
-                    date, ts_code, code, name, latest_close, latest_pct_chg,
-                    consecutive_red_days, red_days_in_period, period_days,
-                    period_change_pct, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (date_str, item["ts_code"], item["code"], item.get("name", ""),
-                 item["latest_close"], item["latest_pct_chg"],
-                 item["consecutive_red_days"], item["red_days_in_period"],
-                 item["period_days"], item["period_change_pct"], created_at),
-            )
         conn.commit()
-        logger.info(f"kline_stats 写入 {len(stats)} 条 (date={date_str})")
+        created_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+        rows = [
+            (date_str, item["ts_code"], item["code"], item.get("name", ""),
+             item["latest_close"], item["latest_pct_chg"],
+             item["consecutive_red_days"], item["red_days_in_period"],
+             item["period_days"], item["period_change_pct"], created_at)
+            for item in stats
+        ]
+        sql = """INSERT INTO kline_stats (
+            date, ts_code, code, name, latest_close, latest_pct_chg,
+            consecutive_red_days, red_days_in_period, period_days,
+            period_change_pct, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+        _KS_CHUNK = 500
+        for i in range(0, len(rows), _KS_CHUNK):
+            conn.executemany(sql, rows[i:i + _KS_CHUNK])
+            conn.commit()
+        logger.info(f"kline_stats 写入 {len(rows)} 条 (date={date_str})")
     finally:
         conn.close()
 
