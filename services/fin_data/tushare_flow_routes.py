@@ -14,7 +14,7 @@ Tushare A 股·资金/通道 API 路由：/api/v1/tushare/flow/...
 | GET  /flow/margin-detail          | margin_detail        | 融资融券交易明细                  |
 | GET  /flow/margin-secs            | margin_secs          | 融资融券标的（盘前）              |
 | GET  /flow/slb                    | slb_len              | 转融资交易汇总                    |
-| GET  /flow/hsgt/list              | stock_hsgt           | 沪深港通股票列表（type 必填）     |
+| GET  /flow/hsgt/list              | stock_hsgt           | 沪深港通股票列表（type=SH/SZ/HK） |
 | GET  /flow/hsgt/top10             | hsgt_top10           | 沪深股通十大成交股                |
 | GET  /flow/hsgt/hold              | hk_hold              | 沪深股通持股明细 / 港股通持股     |
 | GET  /flow/ccass/detail           | ccass_hold_detail    | 中央结算系统持股明细              |
@@ -249,7 +249,11 @@ def flow_slb(
 def flow_hsgt_list(
     type: str = Query(
         ...,
-        description="必填。1沪股通 / 2深股通 / 3港股通（具体取值参考 Tushare doc）",
+        description=(
+            "必填。SH=沪股通 / SZ=深股通 / HK=港股通（大小写不敏感）。"
+            "注意：Tushare 服务端不严格过滤，结果集每条记录的 `type` 字段"
+            "（HK_SH / SH_HK / SZ_HK / HK_SZ）才是真正的方向。"
+        ),
     ),
     ts_code: Optional[str] = Query(None),
     trade_date: Optional[str] = Query(None),
@@ -257,11 +261,26 @@ def flow_hsgt_list(
     end_date: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=6000),
 ):
-    """沪深港通股票列表（stock_hsgt）。type 必填。"""
+    """沪深港通股票列表（stock_hsgt）。type 必填。
+
+    历史 bug（fixed 2026-06-06）：本路由把 type=... 透传到 Tushare，但
+    stock_hsgt 实际参数名是 hs_type，导致 Tushare 静默返回空 DataFrame
+    （不报错，因为接口能调通），用户看到的是 count=0 误判为"没数据"。
+    本版本把 caller 端口 `type=` 不变（向后兼容），内部翻译为 `hs_type=`，
+    并把大小写统一为大写以匹配 Tushare 期待的 SH/SZ/HK。
+
+    Tushare 接口语义：hs_type 在服务端**不做严格过滤**（SH/SZ/HK 实测返回
+    完全相同的混合数据）。每条结果的 `type` 字段才标识方向：
+    HK_SH=北向沪股通 / SH_HK=南向（沪市港股通） / SZ_HK=南向（深市港股通） /
+    HK_SZ=北向深股通。caller 如需严格过滤，应在拿到 items 后按 type 字段筛。
+    """
+    hs_type = (type or "").strip().upper()
+    if hs_type not in ("SH", "SZ", "HK"):
+        return _err(f"type 必须是 SH/SZ/HK（不分大小写），收到 {type!r}", status=400)
     try:
         df = _wrap(
             "stock_hsgt",
-            type=type, ts_code=ts_code, trade_date=trade_date,
+            hs_type=hs_type, ts_code=ts_code, trade_date=trade_date,
             start_date=start_date, end_date=end_date,
         )
     except _pool.TushareSkillUnavailable as e:
