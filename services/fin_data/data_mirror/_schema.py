@@ -133,6 +133,127 @@ CREATE TABLE IF NOT EXISTS mirror_fund_nav (
 CREATE INDEX IF NOT EXISTS idx_mirror_fund_nav_nav_date ON mirror_fund_nav(nav_date);
 """
 
+# A 股财务指标（精简 30 个高频字段；季度数据，end_date 主键）
+MIRROR_A_FINA_INDICATOR_DDL = """
+CREATE TABLE IF NOT EXISTS mirror_a_fina_indicator (
+    ts_code TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    ann_date TEXT,
+    eps REAL,
+    dt_eps REAL,
+    basic_eps_yoy REAL,
+    bps REAL,
+    ocfps REAL,
+    cfps REAL,
+    gross_margin REAL,
+    grossprofit_margin REAL,
+    netprofit_margin REAL,
+    roe REAL,
+    roe_dt REAL,
+    roe_waa REAL,
+    roe_yearly REAL,
+    roe_yoy REAL,
+    roa REAL,
+    roa_yearly REAL,
+    ar_turn REAL,
+    assets_turn REAL,
+    debt_to_assets REAL,
+    current_ratio REAL,
+    quick_ratio REAL,
+    op_yoy REAL,
+    or_yoy REAL,
+    tr_yoy REAL,
+    netprofit_yoy REAL,
+    dt_netprofit_yoy REAL,
+    assets_yoy REAL,
+    eqt_yoy REAL,
+    cached_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (ts_code, end_date)
+);
+CREATE INDEX IF NOT EXISTS idx_mirror_a_fina_end_date ON mirror_a_fina_indicator(end_date);
+"""
+
+# 申万行业日线（sw_daily）—— industry-dossier / market-dossier 热路径
+MIRROR_SW_SECTOR_DAILY_DDL = """
+CREATE TABLE IF NOT EXISTS mirror_sw_sector_daily (
+    ts_code TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    name TEXT,
+    open REAL,
+    low REAL,
+    high REAL,
+    close REAL,
+    change REAL,
+    pct_change REAL,
+    vol REAL,
+    amount REAL,
+    pe REAL,
+    pb REAL,
+    float_mv REAL,
+    total_mv REAL,
+    cached_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (ts_code, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_mirror_sw_sector_trade_date ON mirror_sw_sector_daily(trade_date);
+"""
+
+# 港股财务指标（精简 16 字段）
+MIRROR_HK_FINA_INDICATOR_DDL = """
+CREATE TABLE IF NOT EXISTS mirror_hk_fina_indicator (
+    ts_code TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    name TEXT,
+    report_type TEXT,
+    std_report_date TEXT,
+    operate_income REAL,
+    operate_income_yoy REAL,
+    operate_income_qoq REAL,
+    gross_profit REAL,
+    gross_profit_yoy REAL,
+    gross_profit_ratio REAL,
+    holder_profit REAL,
+    holder_profit_yoy REAL,
+    basic_eps REAL,
+    diluted_eps REAL,
+    eps_ttm REAL,
+    bps REAL,
+    per_oi REAL,
+    per_netcash_operate REAL,
+    cached_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (ts_code, end_date)
+);
+CREATE INDEX IF NOT EXISTS idx_mirror_hk_fina_end_date ON mirror_hk_fina_indicator(end_date);
+"""
+
+# 美股财务指标（精简 18 字段；report_type 用 Q1/Q2/Q3/Q4）
+MIRROR_US_FINA_INDICATOR_DDL = """
+CREATE TABLE IF NOT EXISTS mirror_us_fina_indicator (
+    ts_code TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    security_name_abbr TEXT,
+    report_type TEXT,
+    ind_type TEXT,
+    date_type TEXT,
+    currency TEXT,
+    notice_date TEXT,
+    operate_income REAL,
+    operate_income_yoy REAL,
+    gross_profit REAL,
+    gross_profit_yoy REAL,
+    parent_holder_netprofit REAL,
+    parent_holder_netprofit_yoy REAL,
+    basic_eps REAL,
+    diluted_eps REAL,
+    gross_profit_ratio REAL,
+    net_profit_ratio REAL,
+    roe_avg REAL,
+    roa REAL,
+    cached_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (ts_code, end_date)
+);
+CREATE INDEX IF NOT EXISTS idx_mirror_us_fina_end_date ON mirror_us_fina_indicator(end_date);
+"""
+
 ALL_DDL = [
     MIRROR_A_DAILY_DDL,
     MIRROR_A_DAILY_BASIC_DDL,
@@ -140,6 +261,10 @@ ALL_DDL = [
     MIRROR_ADJ_FACTOR_DDL,
     MIRROR_US_DAILY_DDL,
     MIRROR_FUND_NAV_DDL,
+    MIRROR_A_FINA_INDICATOR_DDL,
+    MIRROR_SW_SECTOR_DAILY_DDL,
+    MIRROR_HK_FINA_INDICATOR_DDL,
+    MIRROR_US_FINA_INDICATOR_DDL,
 ]
 
 # 字段列表（用于 upsert 与查询时构造 SQL；顺序与上面 DDL 列定义保持一致）
@@ -163,6 +288,45 @@ FUND_NAV_COLS = ["ts_code", "nav_date", "ann_date", "unit_nav", "accum_nav",
                  "accum_div", "net_asset", "total_netasset", "adj_nav",
                  "update_flag"]
 
+A_FINA_INDICATOR_COLS = [
+    "ts_code", "end_date", "ann_date",
+    "eps", "dt_eps", "basic_eps_yoy", "bps", "ocfps", "cfps",
+    "gross_margin", "grossprofit_margin", "netprofit_margin",
+    "roe", "roe_dt", "roe_waa", "roe_yearly", "roe_yoy",
+    "roa", "roa_yearly",
+    "ar_turn", "assets_turn",
+    "debt_to_assets", "current_ratio", "quick_ratio",
+    "op_yoy", "or_yoy", "tr_yoy",
+    "netprofit_yoy", "dt_netprofit_yoy",
+    "assets_yoy", "eqt_yoy",
+]
+
+SW_SECTOR_DAILY_COLS = [
+    "ts_code", "trade_date", "name",
+    "open", "low", "high", "close", "change", "pct_change",
+    "vol", "amount", "pe", "pb", "float_mv", "total_mv",
+]
+
+HK_FINA_INDICATOR_COLS = [
+    "ts_code", "end_date", "name", "report_type", "std_report_date",
+    "operate_income", "operate_income_yoy", "operate_income_qoq",
+    "gross_profit", "gross_profit_yoy", "gross_profit_ratio",
+    "holder_profit", "holder_profit_yoy",
+    "basic_eps", "diluted_eps", "eps_ttm",
+    "bps", "per_oi", "per_netcash_operate",
+]
+
+US_FINA_INDICATOR_COLS = [
+    "ts_code", "end_date", "security_name_abbr", "report_type", "ind_type",
+    "date_type", "currency", "notice_date",
+    "operate_income", "operate_income_yoy",
+    "gross_profit", "gross_profit_yoy",
+    "parent_holder_netprofit", "parent_holder_netprofit_yoy",
+    "basic_eps", "diluted_eps",
+    "gross_profit_ratio", "net_profit_ratio",
+    "roe_avg", "roa",
+]
+
 TABLE_COLS = {
     "a_daily": ("mirror_a_daily", A_DAILY_COLS),
     "a_daily_basic": ("mirror_a_daily_basic", A_DAILY_BASIC_COLS),
@@ -170,9 +334,13 @@ TABLE_COLS = {
     "adj_factor": ("mirror_adj_factor", ADJ_FACTOR_COLS),
     "us_daily": ("mirror_us_daily", US_DAILY_COLS),
     "fund_nav": ("mirror_fund_nav", FUND_NAV_COLS),
+    "a_fina_indicator": ("mirror_a_fina_indicator", A_FINA_INDICATOR_COLS),
+    "sw_sector_daily": ("mirror_sw_sector_daily", SW_SECTOR_DAILY_COLS),
+    "hk_fina_indicator": ("mirror_hk_fina_indicator", HK_FINA_INDICATOR_COLS),
+    "us_fina_indicator": ("mirror_us_fina_indicator", US_FINA_INDICATOR_COLS),
 }
 
-# 各 source 的"日期主键列名"。绝大多数是 trade_date，但 fund_nav 用 nav_date。
+# 各 source 的"日期主键列名"。绝大多数是 trade_date，季度财务用 end_date，fund_nav 用 nav_date。
 TABLE_DATE_COL = {
     "a_daily": "trade_date",
     "a_daily_basic": "trade_date",
@@ -180,6 +348,10 @@ TABLE_DATE_COL = {
     "adj_factor": "trade_date",
     "us_daily": "trade_date",
     "fund_nav": "nav_date",
+    "a_fina_indicator": "end_date",
+    "sw_sector_daily": "trade_date",
+    "hk_fina_indicator": "end_date",
+    "us_fina_indicator": "end_date",
 }
 
 # Tushare API 名 — 用于 _cache.py 中调用上游
@@ -190,4 +362,8 @@ TUSHARE_API = {
     "adj_factor": "adj_factor",
     "us_daily": "us_daily",
     "fund_nav": "fund_nav",
+    "a_fina_indicator": "fina_indicator",
+    "sw_sector_daily": "sw_daily",
+    "hk_fina_indicator": "hk_fina_indicator",
+    "us_fina_indicator": "us_fina_indicator",
 }

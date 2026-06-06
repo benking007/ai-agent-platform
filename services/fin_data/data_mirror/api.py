@@ -30,10 +30,12 @@ from fastapi.responses import JSONResponse
 from db_connection import get_connection
 
 from ._cache import ensure_mirror_tables_inner, get_or_fetch_daily
-from ._schema import TABLE_COLS
+from ._schema import TABLE_COLS, TABLE_DATE_COL
 
 SourceKey = Literal["a_daily", "a_daily_basic", "hk_daily", "adj_factor",
-                    "us_daily", "fund_nav"]
+                    "us_daily", "fund_nav",
+                    "a_fina_indicator", "sw_sector_daily",
+                    "hk_fina_indicator", "us_fina_indicator"]
 
 # 默认启用；置为 "0" 完全旁路（直透上游）— 用于回归/debug
 MIRROR_ENABLED = os.environ.get("FIN_DATA_MIRROR_ENABLED", "1") == "1"
@@ -74,25 +76,30 @@ def mirror_stats():
     try:
         cur = conn.cursor()
         for source, (table, _cols) in TABLE_COLS.items():
-            cur.execute(
-                f"SELECT COUNT(*) AS n, MIN(trade_date) AS min_d, "
-                f"MAX(trade_date) AS max_d, COUNT(DISTINCT ts_code) AS uniq_ts, "
-                f"MAX(cached_at) AS last_cached FROM {table}"
-            )
-            row = cur.fetchone()
-            if isinstance(row, dict):
-                rd = row
-            else:
-                rd = {"n": row[0], "min_d": row[1], "max_d": row[2],
-                      "uniq_ts": row[3], "last_cached": row[4]}
-            out[source] = {
-                "table": table,
-                "rows": rd.get("n"),
-                "date_min": rd.get("min_d"),
-                "date_max": rd.get("max_d"),
-                "uniq_ts_codes": rd.get("uniq_ts"),
-                "last_cached_at": str(rd.get("last_cached")) if rd.get("last_cached") else None,
-            }
+            date_col = TABLE_DATE_COL[source]
+            try:
+                cur.execute(
+                    f"SELECT COUNT(*) AS n, MIN({date_col}) AS min_d, "
+                    f"MAX({date_col}) AS max_d, COUNT(DISTINCT ts_code) AS uniq_ts, "
+                    f"MAX(cached_at) AS last_cached FROM {table}"
+                )
+                row = cur.fetchone()
+                if isinstance(row, dict):
+                    rd = row
+                else:
+                    rd = {"n": row[0], "min_d": row[1], "max_d": row[2],
+                          "uniq_ts": row[3], "last_cached": row[4]}
+                out[source] = {
+                    "table": table,
+                    "date_col": date_col,
+                    "rows": rd.get("n"),
+                    "date_min": rd.get("min_d"),
+                    "date_max": rd.get("max_d"),
+                    "uniq_ts_codes": rd.get("uniq_ts"),
+                    "last_cached_at": str(rd.get("last_cached")) if rd.get("last_cached") else None,
+                }
+            except Exception as ex:  # noqa: BLE001
+                out[source] = {"table": table, "error": str(ex)[:200]}
     finally:
         conn.close()
     return {"enabled": MIRROR_ENABLED, "tables": out}

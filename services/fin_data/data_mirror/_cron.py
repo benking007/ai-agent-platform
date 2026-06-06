@@ -32,9 +32,14 @@ _CRON_BACKFILL_DAYS = int(os.environ.get("FIN_DATA_MIRROR_CRON_BACKFILL_DAYS", "
 _CRON_HOUR = int(os.environ.get("FIN_DATA_MIRROR_CRON_HOUR", "21"))
 _CRON_MINUTE = int(os.environ.get("FIN_DATA_MIRROR_CRON_MINUTE", "0"))
 
-# 默认拉这 5 个 source 入 cron（fund_nav 时间维度是 nav_date，单 trade_date 拉全市场
-# 语义不一致，留给用户手动 refresh 或 backfill CLI）
-_DEFAULT_SOURCES = ["a_daily", "a_daily_basic", "adj_factor", "hk_daily", "us_daily"]
+# 默认拉这 6 个 source 入 cron（每天都更新 / 用 trade_date= 单参拉全市场）。
+# 排除：
+#   fund_nav         时间维度是 nav_date，不是 trade_date
+#   *_fina_indicator 季度数据，end_date 主键，不是 trade_date
+#   sw_sector_daily  申万行业日线本来 trade_date= 也支持，但 industry/market dossier
+#                    主要走 ts_code+range 路径，加进 cron 价值有限；用户手动 refresh 即可
+_DEFAULT_SOURCES = ["a_daily", "a_daily_basic", "adj_factor", "hk_daily", "us_daily",
+                    "sw_sector_daily"]
 
 
 def _recent_weekdays(n: int) -> list[str]:

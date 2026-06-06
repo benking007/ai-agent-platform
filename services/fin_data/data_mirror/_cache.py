@@ -81,18 +81,23 @@ def _yesterday_weekday_yyyymmdd() -> str:
 
 
 def _normalize_window(start_date: str | None, end_date: str | None,
-                      limit: int | None) -> tuple[str, str]:
-    """把 (start_date, end_date, limit) 规整成确定的窗口 [s, e]。"""
+                      limit: int | None,
+                      date_col: str = "trade_date") -> tuple[str, str]:
+    """把 (start_date, end_date, limit) 规整成确定的窗口 [s, e]。
+
+    date_col：用于判断该 source 是"日线级"（trade_date / nav_date）还是
+    "季度级"（end_date）—— 后者每 limit 步约 90 个自然日，反推时拉长窗口。
+    """
     today_str = datetime.now().strftime("%Y%m%d")
     if end_date is None or end_date == "":
         end_date = today_str
     if start_date is None or start_date == "":
         if limit:
-            # 反推：limit 个交易日 ≈ limit * 1.5 自然日 + 缓冲
-            span_days = int(limit * 1.5) + 30
+            # 季度数据：每条 ≈ 90 天；日线数据：每条 ≈ 1.5 天
+            per_step_days = 100 if date_col == "end_date" else 1.5
+            span_days = int(limit * per_step_days) + 30
         else:
-            # 没限 limit 也没限 start_date —— 不应该走 mirror（由 caller 跳过）
-            span_days = 365
+            span_days = 365 if date_col == "end_date" else 365
         s = datetime.strptime(end_date, "%Y%m%d") - timedelta(days=span_days)
         start_date = s.strftime("%Y%m%d")
     return start_date, end_date
@@ -184,7 +189,7 @@ def get_or_fetch_daily(source: str, ts_code: str,
     date_col = TABLE_DATE_COL[source]
     ensure_mirror_tables_inner()
 
-    s, e = _normalize_window(start_date, end_date, limit)
+    s, e = _normalize_window(start_date, end_date, limit, date_col=date_col)
     _dbg("get_or_fetch source=%s ts_code=%s window=[%s, %s] limit=%s",
          source, ts_code, s, e, limit)
 

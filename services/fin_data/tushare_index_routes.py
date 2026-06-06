@@ -353,13 +353,32 @@ def index_sector_sw(
     trade_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
+    level: Optional[str] = Query(None, description="申万级别 L1/L2/L3（透传上游过滤）"),
     limit: int = Query(500, ge=1, le=6000),
 ):
-    """申万行业指数日行情（sw_daily）。"""
+    """申万行业指数日行情（sw_daily）。
+
+    本端点接入 data_mirror 读穿透：单 ts_code + 无 trade_date/level 时优先查
+    mirror_sw_sector_daily（industry-dossier / market-dossier 热路径）。
+    """
+    from data_mirror import MIRROR_ENABLED, get_or_fetch
+    if (MIRROR_ENABLED and ts_code and "," not in ts_code
+            and trade_date is None and level is None):
+        try:
+            rows = get_or_fetch("sw_sector_daily", ts_code,
+                                start_date=start_date,
+                                end_date=end_date,
+                                limit=limit)
+            return {"count": len(rows), "items": rows, "_mirror": "sw_sector_daily"}
+        except Exception:
+            pass
+
     return _sector_route(
         "sw_daily",
         ts_code=ts_code, trade_date=trade_date,
-        start_date=start_date, end_date=end_date, limit=limit,
+        start_date=start_date, end_date=end_date,
+        extra={"level": level} if level else None,
+        limit=limit,
     )
 
 

@@ -214,7 +214,23 @@ def us_fina_indicator(
     end_date: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=5000),
 ):
-    """美股财务指标（us_fina_indicator）。"""
+    """美股财务指标（us_fina_indicator）。
+
+    本端点接入 data_mirror 读穿透：单 ts_code + 无 period/report_type 时优先查
+    mirror_us_fina_indicator（精简 18 字段，end_date 主键）。
+    """
+    from data_mirror import MIRROR_ENABLED, get_or_fetch
+    if (MIRROR_ENABLED and ts_code and "," not in ts_code
+            and not period and not report_type):
+        try:
+            rows = get_or_fetch("us_fina_indicator", ts_code,
+                                start_date=start_date,
+                                end_date=end_date,
+                                limit=limit)
+            return {"count": len(rows), "items": rows, "_mirror": "us_fina_indicator"}
+        except Exception:
+            pass
+
     df = _us_fina_call(
         "us_fina_indicator",
         ts_code=ts_code, period=period, report_type=report_type,

@@ -248,7 +248,23 @@ def hk_fina_indicator(
     end_date: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=5000),
 ):
-    """港股财务指标（hk_fina_indicator）。"""
+    """港股财务指标（hk_fina_indicator）。
+
+    本端点接入 data_mirror 读穿透：单 ts_code + 无 period/report_type 时优先查
+    mirror_hk_fina_indicator（精简 16 字段，end_date 主键）。
+    """
+    from data_mirror import MIRROR_ENABLED, get_or_fetch
+    if (MIRROR_ENABLED and ts_code and "," not in ts_code
+            and not period and not report_type):
+        try:
+            rows = get_or_fetch("hk_fina_indicator", ts_code,
+                                start_date=start_date,
+                                end_date=end_date,
+                                limit=limit)
+            return {"count": len(rows), "items": rows, "_mirror": "hk_fina_indicator"}
+        except Exception:
+            pass
+
     try:
         df = _wrap(
             "hk_fina_indicator",

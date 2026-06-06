@@ -161,7 +161,24 @@ def fina_indicator_route(
     fields: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=5000),
 ):
-    """财务指标数据（fina_indicator）：ROE / 毛利率 / 净利率 / 资产负债率等。"""
+    """财务指标数据（fina_indicator）：ROE / 毛利率 / 净利率 / 资产负债率等。
+
+    本端点接入 data_mirror 读穿透：单 ts_code + 无 ann_date/period/fields 时
+    优先查 mirror_a_fina_indicator（精简 30 个核心字段，end_date 主键）。
+    fields/ann_date/period 任一非空 → 直透上游（精简列覆盖不全或语义不一致）。
+    """
+    from data_mirror import MIRROR_ENABLED, get_or_fetch
+    if (MIRROR_ENABLED and ts_code and "," not in ts_code
+            and not ann_date and not period and not fields):
+        try:
+            rows = get_or_fetch("a_fina_indicator", ts_code,
+                                start_date=start_date,
+                                end_date=end_date,
+                                limit=limit)
+            return {"count": len(rows), "items": rows, "_mirror": "a_fina_indicator"}
+        except Exception:
+            pass
+
     df = _statement(
         "fina_indicator",
         ts_code=ts_code, ann_date=ann_date,
