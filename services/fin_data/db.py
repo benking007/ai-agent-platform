@@ -1148,17 +1148,29 @@ def upsert_xuangubao_pool_day(
             )
             conn.commit()
             return 0
-        conn.executemany(
-            """
+        # 分批 upsert：全市场涨停池单日可能 800+ 行，单 statement 太大易撞
+        # MySQL write_timeout=30s（2026-06-06 task#3 25% 失败率已确认）
+        # 200 行/批 + 每批前 ping 保活（前面构造 rows + 抓取耗时几十秒可能让连接被
+        # RDS 断开，executemany 启动时 server has gone away），每批提交一次。
+        _XGB_CHUNK = 200
+        sql = """
             INSERT INTO xuangubao_pool (
                 date, pool_name, symbol, stock_chi_name, price, change_percent,
                 limit_up_days, break_limit_up_times, first_limit_up, last_limit_up,
                 surge_reason, rank, raw_json, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            rows,
-        )
-        conn.commit()
+        """
+        # 拿原始 pymysql 连接 ping reconnect（_MySQLConnectionWrapper._conn）
+        try:
+            inner = getattr(conn, "_conn", None)
+            if inner is not None:
+                inner.ping(reconnect=True)
+        except Exception:
+            # ping 失败 → fall through，下面的 executemany 自然报错
+            pass
+        for i in range(0, len(rows), _XGB_CHUNK):
+            conn.executemany(sql, rows[i:i + _XGB_CHUNK])
+            conn.commit()
         return len(rows)
     finally:
         conn.close()
