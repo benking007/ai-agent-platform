@@ -126,9 +126,26 @@ def fund_nav(
     end_date: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=10000),
 ):
-    """基金净值（fund_nav）。需 2000 积分。"""
+    """基金净值（fund_nav）。需 2000 积分。
+
+    本端点接入 data_mirror 读穿透：单 ts_code + 无 nav_date/market 过滤 时
+    优先查 mirror_fund_nav，缺失部分按 nav_date 范围补齐。
+    """
     if not ts_code and not nav_date:
         return _err("ts_code 与 nav_date 至少提供一个", status=400)
+
+    from data_mirror import MIRROR_ENABLED, get_or_fetch
+    if (MIRROR_ENABLED and ts_code and "," not in ts_code
+            and nav_date is None and market is None):
+        try:
+            rows = get_or_fetch("fund_nav", ts_code,
+                                start_date=start_date,
+                                end_date=end_date,
+                                limit=limit)
+            return {"count": len(rows), "items": rows, "_mirror": "fund_nav"}
+        except Exception:
+            pass
+
     try:
         df = _wrap(
             "fund_nav",

@@ -32,7 +32,8 @@ from db_connection import get_connection
 from ._cache import ensure_mirror_tables_inner, get_or_fetch_daily
 from ._schema import TABLE_COLS
 
-SourceKey = Literal["a_daily", "a_daily_basic", "hk_daily", "adj_factor"]
+SourceKey = Literal["a_daily", "a_daily_basic", "hk_daily", "adj_factor",
+                    "us_daily", "fund_nav"]
 
 # 默认启用；置为 "0" 完全旁路（直透上游）— 用于回归/debug
 MIRROR_ENABLED = os.environ.get("FIN_DATA_MIRROR_ENABLED", "1") == "1"

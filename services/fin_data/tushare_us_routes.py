@@ -92,12 +92,29 @@ def us_quote_daily(
     end_date: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=6000),
 ):
-    """美股日线（us_daily，不复权）。"""
+    """美股日线（us_daily，不复权）。
+
+    本端点接入 data_mirror 读穿透：单 ts_code + (start/end_date 或 limit) 模式
+    优先查 mirror_us_daily，缺失部分自动补齐。
+    """
     if not _need_one(ts_code, trade_date, start_date, end_date):
         return _err(
             "ts_code / trade_date / start_date / end_date 至少提供一个",
             status=400,
         )
+
+    from data_mirror import MIRROR_ENABLED, get_or_fetch
+    if (MIRROR_ENABLED and ts_code and "," not in ts_code
+            and trade_date is None):
+        try:
+            rows = get_or_fetch("us_daily", ts_code,
+                                start_date=start_date,
+                                end_date=end_date,
+                                limit=limit)
+            return {"count": len(rows), "items": rows, "_mirror": "us_daily"}
+        except Exception:
+            pass
+
     try:
         df = _wrap(
             "us_daily",

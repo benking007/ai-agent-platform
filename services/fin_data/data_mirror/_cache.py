@@ -34,7 +34,7 @@ from typing import Any
 from db_connection import execute_schema, get_connection
 from tushare_routes_util import call as _tushare_call, df_to_records as _df_to_records
 
-from ._schema import ALL_DDL, TABLE_COLS, TUSHARE_API
+from ._schema import ALL_DDL, TABLE_COLS, TABLE_DATE_COL, TUSHARE_API
 
 log = logging.getLogger("fin-data.data_mirror")
 _DEBUG = os.environ.get("FIN_DATA_MIRROR_DEBUG") == "1"
@@ -100,16 +100,18 @@ def _normalize_window(start_date: str | None, end_date: str | None,
 
 # ─── Mirror 表查询 / upsert ────────────────────────────────────────────────
 
-def _query_mirror(table: str, cols: list[str], ts_code: str,
+def _query_mirror(table: str, cols: list[str], date_col: str, ts_code: str,
                   start_date: str, end_date: str) -> list[dict]:
     """从 mirror 表查 (ts_code, [start_date, end_date]) 范围数据。
 
-    返回按 trade_date desc 排序的 list[dict]，列与 Tushare 接口一致（不含 cached_at）。
+    date_col：表的时间列名（多数 trade_date，fund_nav 用 nav_date）。
+
+    返回按 date_col desc 排序的 list[dict]，列与 Tushare 接口一致（不含 cached_at）。
     """
     col_list = ", ".join(cols)
     sql = (f"SELECT {col_list} FROM {table} "
-           f"WHERE ts_code = %s AND trade_date >= %s AND trade_date <= %s "
-           f"ORDER BY trade_date DESC")
+           f"WHERE ts_code = %s AND {date_col} >= %s AND {date_col} <= %s "
+           f"ORDER BY {date_col} DESC")
     conn = get_connection()
     try:
         cur = conn.cursor()
@@ -179,6 +181,7 @@ def get_or_fetch_daily(source: str, ts_code: str,
     if source not in TABLE_COLS:
         raise ValueError(f"unknown source: {source}")
     table, cols = TABLE_COLS[source]
+    date_col = TABLE_DATE_COL[source]
     ensure_mirror_tables_inner()
 
     s, e = _normalize_window(start_date, end_date, limit)
@@ -186,10 +189,10 @@ def get_or_fetch_daily(source: str, ts_code: str,
          source, ts_code, s, e, limit)
 
     # 1. 查 mirror
-    rows = _query_mirror(table, cols, ts_code, s, e)
+    rows = _query_mirror(table, cols, date_col, ts_code, s, e)
     if rows:
-        cached_min = min(r["trade_date"] for r in rows)
-        cached_max = max(r["trade_date"] for r in rows)
+        cached_min = min(r[date_col] for r in rows)
+        cached_max = max(r[date_col] for r in rows)
     else:
         cached_min, cached_max = None, None
 
@@ -227,10 +230,10 @@ def get_or_fetch_daily(source: str, ts_code: str,
     if fetched_rows:
         wrote = _upsert_mirror(table, cols, fetched_rows)
         _dbg("upsert %d rows into %s", wrote, table)
-        rows = _query_mirror(table, cols, ts_code, s, e)
+        rows = _query_mirror(table, cols, date_col, ts_code, s, e)
 
-    # 5. 按 trade_date desc 排序、truncate
-    rows.sort(key=lambda r: r.get("trade_date") or "", reverse=True)
+    # 5. 按 date_col desc 排序、truncate
+    rows.sort(key=lambda r: r.get(date_col) or "", reverse=True)
     if limit:
         rows = rows[:limit]
     return rows

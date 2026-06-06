@@ -32,8 +32,9 @@ _CRON_BACKFILL_DAYS = int(os.environ.get("FIN_DATA_MIRROR_CRON_BACKFILL_DAYS", "
 _CRON_HOUR = int(os.environ.get("FIN_DATA_MIRROR_CRON_HOUR", "21"))
 _CRON_MINUTE = int(os.environ.get("FIN_DATA_MIRROR_CRON_MINUTE", "0"))
 
-# 默认拉这 4 个 source，按需开关
-_DEFAULT_SOURCES = ["a_daily", "a_daily_basic", "adj_factor", "hk_daily"]
+# 默认拉这 5 个 source 入 cron（fund_nav 时间维度是 nav_date，单 trade_date 拉全市场
+# 语义不一致，留给用户手动 refresh 或 backfill CLI）
+_DEFAULT_SOURCES = ["a_daily", "a_daily_basic", "adj_factor", "hk_daily", "us_daily"]
 
 
 def _recent_weekdays(n: int) -> list[str]:
