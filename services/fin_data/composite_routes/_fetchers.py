@@ -60,15 +60,49 @@ async def close_client() -> None:
 # ─── 通用 GET helper ────────────────────────────────────────────────────────
 
 
+# In-flight 去重：dossier 内 N 个字段恰好打同一 (path, params) 时合并成 1 次实际 HTTP。
+# 解决 hk/us 个股 dossier 中 quote + quote_5d 都打 1 次/分钟限频的 hk_daily/us_daily 而双双 503 的问题。
+# 完成的 future 立刻从字典里 pop，不充当 cache（cache 由各子接口自身的 TTL 负责）。
+_inflight_lock = asyncio.Lock()
+_inflight: dict[tuple[str, frozenset], asyncio.Future] = {}
+
+
 async def fetch_json(path: str, params: dict[str, Any] | None = None) -> Any:
     """GET fin-data 自己的 endpoint，返回 JSON。失败抛 httpx 异常或返回 503 body。
 
+    并发同请求合并：同一进程内、同一时刻打 (path, params) 完全相同的请求，
+    第二个起会 await 第一个的 future，共享结果。
+
     不在这层 catch — 让 caller (字段 fetcher) 自己决定降级 schema。
     """
-    client = await get_client()
-    r = await client.get(path, params=params or {})
-    r.raise_for_status()  # 2xx 才返回；4xx/5xx 抛 HTTPStatusError
-    return r.json()
+    params = params or {}
+    key = (path, frozenset(params.items()))
+
+    async with _inflight_lock:
+        if key in _inflight:
+            fut = _inflight[key]
+            is_owner = False
+        else:
+            fut = asyncio.get_running_loop().create_future()
+            _inflight[key] = fut
+            is_owner = True
+
+    if not is_owner:
+        return await fut
+
+    try:
+        client = await get_client()
+        r = await client.get(path, params=params)
+        r.raise_for_status()
+        result = r.json()
+        fut.set_result(result)
+        return result
+    except Exception as e:  # noqa: BLE001
+        fut.set_exception(e)
+        raise
+    finally:
+        async with _inflight_lock:
+            _inflight.pop(key, None)
 
 
 # ─── 并发 + 降级框架 ────────────────────────────────────────────────────────

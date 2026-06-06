@@ -16,7 +16,10 @@ Phase 2 (2026-06-06)：
   /composite/industry-dossier   A 股行业综述（申万 L1 keyword 解析）
   /composite/commodity-dossier  贵金属综述（gold/silver/platinum/palladium）
 
-Phase 3 (按需)：hk-stock-dossier, us-stock-dossier, fund-dossier
+Phase 3 (2026-06-06)：
+  /composite/hk-stock-dossier   港股个股综述
+  /composite/us-stock-dossier   美股个股综述
+  /composite/fund-dossier       ETF / 公募基金综述
 """
 
 from __future__ import annotations
@@ -24,20 +27,29 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from . import commodity_dossier as _commodity
+from . import fund_dossier as _fund
+from . import hk_stock_dossier as _hk
 from . import industry_dossier as _industry
 from . import market_dossier as _market
 from . import stock_dossier as _stock
+from . import us_stock_dossier as _us
 
 router = APIRouter(prefix="/api/v1/composite", tags=["composite"])
 router.include_router(_stock.router)
 router.include_router(_market.router)
 router.include_router(_industry.router)
 router.include_router(_commodity.router)
+router.include_router(_hk.router)
+router.include_router(_us.router)
+router.include_router(_fund.router)
 
 stock_dossier = _stock.stock_dossier
 market_dossier = _market.market_dossier
 industry_dossier = _industry.industry_dossier
 commodity_dossier = _commodity.commodity_dossier
+hk_stock_dossier = _hk.hk_stock_dossier
+us_stock_dossier = _us.us_stock_dossier
+fund_dossier = _fund.fund_dossier
 
 __all__ = [
     "router",
@@ -45,4 +57,7 @@ __all__ = [
     "market_dossier",
     "industry_dossier",
     "commodity_dossier",
+    "hk_stock_dossier",
+    "us_stock_dossier",
+    "fund_dossier",
 ]
