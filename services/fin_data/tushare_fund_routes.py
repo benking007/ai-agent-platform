@@ -67,6 +67,17 @@ def fund_company(
     return {"count": len(rows), "items": rows}
 
 
+from ttl_lru import ttl_lru_cache as _ttl_lru
+
+
+@_ttl_lru(ttl_seconds=3600, maxsize=2000)
+def _fund_manager_cached(ts_code, ann_date, name, offset, page_limit):
+    df = _wrap("fund_manager",
+               ts_code=ts_code, ann_date=ann_date, name=name,
+               offset=offset, limit=page_limit)
+    return tuple(_df_to_records(df))
+
+
 @router.get("/manager")
 def fund_manager(
     ts_code: Optional[str] = Query(None, description="基金代码（多只用逗号）"),
@@ -78,17 +89,12 @@ def fund_manager(
                                       description="Tushare 分页 limit"),
     limit: int = Query(500, ge=1, le=5000),
 ):
-    """基金经理（fund_manager）。需 500 积分。"""
+    """基金经理（fund_manager）。需 500 积分。内置 1 小时 TTL LRU cache。"""
     try:
-        df = _wrap(
-            "fund_manager",
-            ts_code=ts_code, ann_date=ann_date, name=name,
-            offset=offset, limit=page_limit,
-        )
+        rows = list(_fund_manager_cached(ts_code, ann_date, name, offset, page_limit))[:limit]
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
-    rows = _df_to_records(df)[:limit]
-    return {"count": len(rows), "items": rows}
+    return {"count": len(rows), "items": rows, "_cached": "fund_manager_lru1h"}
 
 
 @router.get("/share")
@@ -196,19 +202,23 @@ def fund_portfolio(
     limit: int = Query(500, ge=1, le=10000),
 ):
     """基金持仓（fund_portfolio，季度更新）。需 5000 积分。
-    `ts_code`、`ann_date`、`period` 至少输入一个。"""
+    `ts_code`、`ann_date`、`period` 至少输入一个。内置 1 小时 TTL LRU cache。"""
     if not any([ts_code, ann_date, period]):
         return _err("ts_code / ann_date / period 至少提供一个", status=400)
     try:
-        df = _wrap(
-            "fund_portfolio",
-            ts_code=ts_code, symbol=symbol, ann_date=ann_date,
-            period=period, start_date=start_date, end_date=end_date,
-        )
+        rows = list(_fund_portfolio_cached(ts_code, symbol, ann_date, period,
+                                            start_date, end_date))[:limit]
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
-    rows = _df_to_records(df)[:limit]
-    return {"count": len(rows), "items": rows}
+    return {"count": len(rows), "items": rows, "_cached": "fund_portfolio_lru1h"}
+
+
+@_ttl_lru(ttl_seconds=3600, maxsize=2000)
+def _fund_portfolio_cached(ts_code, symbol, ann_date, period, start_date, end_date):
+    df = _wrap("fund_portfolio",
+               ts_code=ts_code, symbol=symbol, ann_date=ann_date,
+               period=period, start_date=start_date, end_date=end_date)
+    return tuple(_df_to_records(df))
 
 
 @router.get("/factor")

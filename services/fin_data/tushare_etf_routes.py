@@ -39,6 +39,24 @@ router = APIRouter(prefix="/api/v1/tushare/etf", tags=["tushare-etf"])
 # Reference data (long TTL)
 # ---------------------------------------------------------------------------
 
+from ttl_lru import ttl_lru_cache as _ttl_lru
+
+
+@_ttl_lru(ttl_seconds=3600, maxsize=2000)
+def _etf_basic_cached(ts_code, index_code, list_status, exchange, mgr, fields):
+    """1 小时 TTL 缓存：ETF 元信息变化极慢，dossier 高频读时不必反复打上游。"""
+    df = _wrap(
+        "etf_basic",
+        ts_code=ts_code,
+        index_code=index_code,
+        list_status=list_status,
+        exchange=exchange,
+        mgr=mgr,
+        fields=fields,
+    )
+    return tuple(_df_to_records(df))  # tuple 让 lru 存的是不可变
+
+
 @router.get("/basic")
 def etf_basic(
     ts_code: Optional[str] = Query(None, description="ETF代码，e.g. 510300.SH"),
@@ -49,21 +67,16 @@ def etf_basic(
     fields: Optional[str] = Query(None, description="逗号分隔字段，省略则返回默认字段"),
     limit: int = Query(500, ge=1, le=5000),
 ):
-    """ETF 基础信息（etf_basic）。需 8000 积分。"""
+    """ETF 基础信息（etf_basic）。需 8000 积分。
+
+    内置 1 小时 TTL LRU cache：同参数复请求不打上游（dossier fund 字段直接秒回）。
+    """
     try:
-        df = _wrap(
-            "etf_basic",
-            ts_code=ts_code,
-            index_code=index_code,
-            list_status=list_status,
-            exchange=exchange,
-            mgr=mgr,
-            fields=fields,
-        )
+        rows = list(_etf_basic_cached(ts_code, index_code, list_status,
+                                       exchange, mgr, fields))[:limit]
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
-    rows = _df_to_records(df)[:limit]
-    return {"count": len(rows), "items": rows}
+    return {"count": len(rows), "items": rows, "_cached": "etf_basic_lru1h"}
 
 
 @router.get("/index")
