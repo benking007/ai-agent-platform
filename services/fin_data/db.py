@@ -834,16 +834,24 @@ def replace_yp_topic_stocks(
         if not rows:
             conn.commit()
             return 0
-        cur.executemany(
-            """
+        # 与 xuangubao_pool 同款防御：抓取阶段几十秒会让 RDS 连接死掉，
+        # executemany 前先 ping reconnect；同时分批 commit 防超时。
+        try:
+            inner = getattr(conn, "_conn", None)
+            if inner is not None:
+                inner.ping(reconnect=True)
+        except Exception:
+            pass
+        _YPS_CHUNK = 200
+        sql = """
             INSERT INTO yp_topic_stocks (
                 topic_id, date, stock_code, stock_name,
                 market, reason, rank, raw_json
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            rows,
-        )
-        conn.commit()
+        """
+        for i in range(0, len(rows), _YPS_CHUNK):
+            cur.executemany(sql, rows[i:i + _YPS_CHUNK])
+            conn.commit()
         return len(rows)
     finally:
         conn.close()

@@ -14,5 +14,6 @@
     "cron_logs":           {"column": "started_at",  "type": "iso_str",      "retention_days": 7,   "_note": "调度日志只留一周"}
   },
 
-  "_skip_tables_explanation": "以下不清理：tushare_a_daily / tushare_a_stock_basic / tushare_trade_cal / tushare_sync_progress（基础数据，回测根基），daily_kline（基础日线），industry_* / cz_strategy_* / paper_*（策略归档与持仓快照）。如需清理这些请显式加到 tables 节。"
+  "_skip_tables_explanation": "以下不清理：tushare_a_stock_basic / tushare_trade_cal / tushare_sync_progress（基础数据，回测根基），daily_kline（crawl_kline_stats.py 红 K 统计的源数据，仍在使用），industry_* / cz_strategy_* / paper_*（策略归档与持仓快照）。如需清理这些请显式加到 tables 节。",
+  "_dropped_2026_06_06": "tushare_a_daily（1.2M 行 / 231 MB）已 DROP — 源码 0 引用且 1 月起停更，已被 mirror_a_daily 完全替代。"
 }
