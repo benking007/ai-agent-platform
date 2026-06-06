@@ -9,10 +9,13 @@
 + 降级，整体永远 200（除非参数 4xx）。
 
 Phase 1 (2026-06-06)：
-  /composite/stock-dossier   A 股个股综述
-  /composite/market-dossier  A 股大盘综述
+  /composite/stock-dossier      A 股个股综述
+  /composite/market-dossier     A 股大盘综述
 
-Phase 2 (按实战反馈)：industry-dossier, commodity-dossier
+Phase 2 (2026-06-06)：
+  /composite/industry-dossier   A 股行业综述（申万 L1 keyword 解析）
+  /composite/commodity-dossier  贵金属综述（gold/silver/platinum/palladium）
+
 Phase 3 (按需)：hk-stock-dossier, us-stock-dossier, fund-dossier
 """
 
@@ -20,14 +23,26 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from . import commodity_dossier as _commodity
+from . import industry_dossier as _industry
 from . import market_dossier as _market
 from . import stock_dossier as _stock
 
 router = APIRouter(prefix="/api/v1/composite", tags=["composite"])
 router.include_router(_stock.router)
 router.include_router(_market.router)
+router.include_router(_industry.router)
+router.include_router(_commodity.router)
 
 stock_dossier = _stock.stock_dossier
 market_dossier = _market.market_dossier
+industry_dossier = _industry.industry_dossier
+commodity_dossier = _commodity.commodity_dossier
 
-__all__ = ["router", "stock_dossier", "market_dossier"]
+__all__ = [
+    "router",
+    "stock_dossier",
+    "market_dossier",
+    "industry_dossier",
+    "commodity_dossier",
+]
