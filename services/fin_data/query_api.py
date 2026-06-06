@@ -418,6 +418,15 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
             log.exception("fin-data: 行业龙头池表初始化失败: %s", e)
             errors.append(f"industry_leaders.init_tables: {e}")
 
+        # 2.5) 日线镜像层（data_mirror）
+        try:
+            from data_mirror import ensure_mirror_tables
+            ensure_mirror_tables()
+            log.info("fin-data: 日线镜像表 (mirror_*) 初始化完成")
+        except Exception as e:
+            log.warning("fin-data: 日线镜像表初始化失败（非致命）: %s", e)
+            errors.append(f"data_mirror.ensure_tables: {e}")
+
         # 3) 定时任务（可选组件，失败不影响核心 API）
         if _cron_available:
             try:

@@ -69,10 +69,28 @@ def stock_daily_basic(
     fields: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=6000),
 ):
-    """个股每日指标（daily_basic）：PE/PB/换手/总市值等。"""
+    """个股每日指标（daily_basic）：PE/PB/换手/总市值等。
+
+    本端点接入 data_mirror 读穿透：单 ts_code + 无 fields 投影 + (start/end_date 或 limit)
+    模式优先查本地镜像表 mirror_a_daily_basic，缺失部分自动补齐并落库。
+    fields=  非空时（用户要投影）走直透避免镜像列不全。
+    """
     pre = _need_one(ts_code, trade_date, start_date, end_date)
     if pre is not None:
         return pre
+
+    from data_mirror import MIRROR_ENABLED, get_or_fetch
+    if (MIRROR_ENABLED and ts_code and "," not in ts_code
+            and trade_date is None and not fields):
+        try:
+            rows = get_or_fetch("a_daily_basic", ts_code,
+                                start_date=start_date,
+                                end_date=end_date,
+                                limit=limit)
+            return {"count": len(rows), "items": rows, "_mirror": "a_daily_basic"}
+        except Exception:
+            pass
+
     try:
         df = _wrap(
             "daily_basic",
