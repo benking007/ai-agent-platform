@@ -128,22 +128,27 @@ def _query_mirror(table: str, cols: list[str], ts_code: str,
         conn.close()
 
 
+_UPSERT_CHUNK = 500  # 每批写 500 行；全市场 ~5500 → 11 批，避开 RDS write_timeout=30s
+
+
 def _upsert_mirror(table: str, cols: list[str], rows: list[dict]) -> int:
-    """批量 upsert。返回写入行数。"""
+    """批量 upsert，分 chunk 避免大单步 statement 超时。返回写入行数。"""
     if not rows:
         return 0
     placeholders = ", ".join(["%s"] * len(cols))
     col_list = ", ".join(cols)
     sql = f"INSERT OR REPLACE INTO {table} ({col_list}) VALUES ({placeholders})"
-    values = []
-    for r in rows:
-        values.append(tuple(r.get(c) for c in cols))
+    written = 0
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cur.executemany(sql, values)
-        conn.commit()
-        return len(values)
+        for i in range(0, len(rows), _UPSERT_CHUNK):
+            chunk = rows[i:i + _UPSERT_CHUNK]
+            values = [tuple(r.get(c) for c in cols) for r in chunk]
+            cur.executemany(sql, values)
+            conn.commit()  # 每 chunk 提交一次，故障时已写入的不丢
+            written += len(values)
+        return written
     finally:
         conn.close()
 

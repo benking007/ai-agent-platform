@@ -431,10 +431,17 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
         if _cron_available:
             try:
                 from cron_store import init_cron_tables
-                from scheduler import start_scheduler
+                from scheduler import get_scheduler, start_scheduler
                 init_cron_tables()
                 start_scheduler()
                 log.info("fin-data: 定时任务调度器已启动")
+                # 3.5) 把 data_mirror 的每日盘后增量 cron 挂到同一个 scheduler
+                try:
+                    from data_mirror import register_cron as _mirror_register_cron
+                    if _mirror_register_cron(get_scheduler()):
+                        log.info("fin-data: 日线镜像 cron 已注册 (mon-fri 21:00)")
+                except Exception as e:
+                    log.warning("fin-data: 日线镜像 cron 注册失败（非致命）: %s", e)
             except Exception as e:
                 log.warning("fin-data: 定时任务调度器启动失败（非致命）: %s", e)
 
@@ -504,6 +511,10 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     # 各 dossier 内部 asyncio.gather 并发拉 4-8 个子接口，字段级降级。
     from composite_routes import router as composite_router
     app.include_router(composite_router)
+
+    # ---- data_mirror：管理端点（/stats /refresh） ----
+    from data_mirror import mirror_router
+    app.include_router(mirror_router)
 
 
 if __name__ == "__main__":

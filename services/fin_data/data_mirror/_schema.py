@@ -82,10 +82,23 @@ CREATE TABLE IF NOT EXISTS mirror_hk_daily (
 CREATE INDEX IF NOT EXISTS idx_mirror_hk_daily_trade_date ON mirror_hk_daily(trade_date);
 """
 
+# A 股复权因子 —— Tushare adj_factor 接口字段（极简：3 列）
+MIRROR_ADJ_FACTOR_DDL = """
+CREATE TABLE IF NOT EXISTS mirror_adj_factor (
+    ts_code TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    adj_factor REAL,
+    cached_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (ts_code, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_mirror_adj_factor_trade_date ON mirror_adj_factor(trade_date);
+"""
+
 ALL_DDL = [
     MIRROR_A_DAILY_DDL,
     MIRROR_A_DAILY_BASIC_DDL,
     MIRROR_HK_DAILY_DDL,
+    MIRROR_ADJ_FACTOR_DDL,
 ]
 
 # 字段列表（用于 upsert 与查询时构造 SQL；顺序与上面 DDL 列定义保持一致）
@@ -100,10 +113,13 @@ A_DAILY_BASIC_COLS = ["ts_code", "trade_date", "close", "turnover_rate",
 
 HK_DAILY_COLS = A_DAILY_COLS  # 同 schema
 
+ADJ_FACTOR_COLS = ["ts_code", "trade_date", "adj_factor"]
+
 TABLE_COLS = {
     "a_daily": ("mirror_a_daily", A_DAILY_COLS),
     "a_daily_basic": ("mirror_a_daily_basic", A_DAILY_BASIC_COLS),
     "hk_daily": ("mirror_hk_daily", HK_DAILY_COLS),
+    "adj_factor": ("mirror_adj_factor", ADJ_FACTOR_COLS),
 }
 
 # Tushare API 名 — 用于 _cache.py 中调用上游
@@ -111,4 +127,5 @@ TUSHARE_API = {
     "a_daily": "daily",
     "a_daily_basic": "daily_basic",
     "hk_daily": "hk_daily",
+    "adj_factor": "adj_factor",
 }

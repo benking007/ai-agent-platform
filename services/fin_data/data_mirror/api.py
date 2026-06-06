@@ -8,11 +8,15 @@
 start_date, end_date, limit) 拿回 list[dict]。
 
 适用条件（由 caller 判断后再调用本函数）：
-  - source 在 {a_daily, a_daily_basic, hk_daily}
+  - source 在 {a_daily, a_daily_basic, hk_daily, adj_factor}
   - ts_code 单只（无逗号）
   - 没有 trade_date 单日查询模式（trade_date 会让 caller 退回 passthrough）
 
 caller 不满足上述条件时跳过本层，直接走原有 tushare 调用。
+
+HTTP 端点：
+  GET  /api/v1/mirror/stats         各 mirror 表行数 + 覆盖范围摘要
+  POST /api/v1/mirror/refresh       手动触发增量（params: sources / backfill_days）
 """
 
 from __future__ import annotations
@@ -20,9 +24,15 @@ from __future__ import annotations
 import os
 from typing import Literal
 
-from ._cache import ensure_mirror_tables_inner, get_or_fetch_daily
+from fastapi import APIRouter, Query
+from fastapi.responses import JSONResponse
 
-SourceKey = Literal["a_daily", "a_daily_basic", "hk_daily"]
+from db_connection import get_connection
+
+from ._cache import ensure_mirror_tables_inner, get_or_fetch_daily
+from ._schema import TABLE_COLS
+
+SourceKey = Literal["a_daily", "a_daily_basic", "hk_daily", "adj_factor"]
 
 # 默认启用；置为 "0" 完全旁路（直透上游）— 用于回归/debug
 MIRROR_ENABLED = os.environ.get("FIN_DATA_MIRROR_ENABLED", "1") == "1"
@@ -45,3 +55,59 @@ def get_or_fetch(source: SourceKey, ts_code: str,
                  limit: int | None = None) -> list[dict]:
     """read-through 主入口。详见 _cache.get_or_fetch_daily。"""
     return get_or_fetch_daily(source, ts_code, start_date, end_date, limit)
+
+
+# ─── HTTP 管理端点 ─────────────────────────────────────────────────────────
+
+router = APIRouter(prefix="/api/v1/mirror", tags=["data-mirror"])
+
+
+@router.get("/stats")
+def mirror_stats():
+    """各 mirror 表的行数、覆盖日期范围、最新落库时间。"""
+    if not MIRROR_ENABLED:
+        return JSONResponse(status_code=503, content={"error": "mirror_disabled"})
+    ensure_mirror_tables_inner()
+    out = {}
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        for source, (table, _cols) in TABLE_COLS.items():
+            cur.execute(
+                f"SELECT COUNT(*) AS n, MIN(trade_date) AS min_d, "
+                f"MAX(trade_date) AS max_d, COUNT(DISTINCT ts_code) AS uniq_ts, "
+                f"MAX(cached_at) AS last_cached FROM {table}"
+            )
+            row = cur.fetchone()
+            if isinstance(row, dict):
+                rd = row
+            else:
+                rd = {"n": row[0], "min_d": row[1], "max_d": row[2],
+                      "uniq_ts": row[3], "last_cached": row[4]}
+            out[source] = {
+                "table": table,
+                "rows": rd.get("n"),
+                "date_min": rd.get("min_d"),
+                "date_max": rd.get("max_d"),
+                "uniq_ts_codes": rd.get("uniq_ts"),
+                "last_cached_at": str(rd.get("last_cached")) if rd.get("last_cached") else None,
+            }
+    finally:
+        conn.close()
+    return {"enabled": MIRROR_ENABLED, "tables": out}
+
+
+@router.post("/refresh")
+def mirror_refresh(
+    sources: str = Query("", description="逗号分隔；空 = 全部默认 4 个 source"),
+    backfill_days: int = Query(1, ge=1, le=30,
+                                description="回溯多少个工作日（含今天）"),
+):
+    """手动触发 cron 增量。同 cron 21:00 调用的函数。"""
+    if not MIRROR_ENABLED:
+        return JSONResponse(status_code=503, content={"error": "mirror_disabled"})
+    from ._cron import run_daily_refresh
+    src_list = [s.strip() for s in sources.split(",") if s.strip()] or None
+    summary = run_daily_refresh(sources=src_list, backfill_days=backfill_days)
+    return {"sources": src_list or "default", "backfill_days": backfill_days,
+            "summary": summary}

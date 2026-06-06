@@ -1,0 +1,109 @@
+"""data_mirror — 每日盘后增量任务（APScheduler 注册）。
+
+策略：
+  每个交易日 21:00（Asia/Shanghai）拉昨日（或周末时最近工作日）全市场 daily 数据落库。
+  Tushare 的 daily / daily_basic / adj_factor / hk_daily 接口支持 trade_date= 单参，
+  返回**全市场**所有股票该日的数据 —— 一次调用补齐一天，效率最高。
+
+不持久化到 cron_tasks 表，直接 APScheduler in-memory 注册（每次服务启动重新装载）。
+不影响现有 cron_tasks 业务 cron。
+
+启动失败不阻塞服务（APScheduler 缺失 / token 缺失等场景下 mirror 仍可读穿透）。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime, timedelta
+from typing import Any
+
+from tushare_routes_util import call as _tushare_call, df_to_records as _df_to_records
+
+from ._cache import _upsert_mirror, ensure_mirror_tables_inner
+from ._schema import TABLE_COLS, TUSHARE_API
+
+log = logging.getLogger("fin-data.data_mirror.cron")
+
+# 每个 source 单次任务最大处理日数（一次回溯多少天）—— 默认拉昨日 + 前日两天 buffer
+_CRON_BACKFILL_DAYS = int(os.environ.get("FIN_DATA_MIRROR_CRON_BACKFILL_DAYS", "2"))
+
+# 21:00 跑（A 股 / 港股盘后数据当晚已齐）
+_CRON_HOUR = int(os.environ.get("FIN_DATA_MIRROR_CRON_HOUR", "21"))
+_CRON_MINUTE = int(os.environ.get("FIN_DATA_MIRROR_CRON_MINUTE", "0"))
+
+# 默认拉这 4 个 source，按需开关
+_DEFAULT_SOURCES = ["a_daily", "a_daily_basic", "adj_factor", "hk_daily"]
+
+
+def _recent_weekdays(n: int) -> list[str]:
+    """从今天往回回溯，取最近 n 个工作日 yyyymmdd。倒序（最近的在前）。"""
+    out: list[str] = []
+    d = datetime.now()
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.strftime("%Y%m%d"))
+        d -= timedelta(days=1)
+    return out
+
+
+def _pull_one_day(source: str, trade_date: str) -> tuple[int, str]:
+    """拉某 source 的某交易日全市场，落库。返回 (rows_written, status)。"""
+    api_name = TUSHARE_API[source]
+    table, cols = TABLE_COLS[source]
+    try:
+        df = _tushare_call(api_name, trade_date=trade_date)
+        rows_raw = _df_to_records(df)
+        rows = [{c: r.get(c) for c in cols} for r in rows_raw]
+        wrote = _upsert_mirror(table, cols, rows)
+        return wrote, "ok"
+    except Exception as ex:  # noqa: BLE001
+        log.warning("cron pull fail source=%s trade_date=%s err=%r", source, trade_date, ex)
+        return 0, f"fail:{ex.__class__.__name__}"
+
+
+def run_daily_refresh(sources: list[str] | None = None,
+                     backfill_days: int | None = None) -> dict[str, Any]:
+    """主入口：刷新最近 N 个工作日的所有 source。手动调用 + cron 都用这个函数。
+
+    Returns: {source: [{date, rows, status}, ...]} 摘要
+    """
+    sources = sources or _DEFAULT_SOURCES
+    backfill_days = backfill_days or _CRON_BACKFILL_DAYS
+    ensure_mirror_tables_inner()
+
+    summary: dict[str, list[dict]] = {}
+    dates = _recent_weekdays(backfill_days)
+    for source in sources:
+        summary[source] = []
+        for d in dates:
+            wrote, status = _pull_one_day(source, d)
+            summary[source].append({"trade_date": d, "rows": wrote, "status": status})
+            log.info("cron refresh source=%s trade_date=%s rows=%d status=%s",
+                     source, d, wrote, status)
+    return summary
+
+
+# ─── APScheduler 注册入口 ──────────────────────────────────────────────────
+
+def register_cron(scheduler: Any) -> bool:
+    """把 daily refresh 任务注册到现有 APScheduler。
+
+    返回 True 表示注册成功。失败 → False（不抛，让服务继续启动）。
+    """
+    try:
+        from apscheduler.triggers.cron import CronTrigger
+        scheduler.add_job(
+            run_daily_refresh,
+            CronTrigger(day_of_week="mon-fri", hour=_CRON_HOUR, minute=_CRON_MINUTE,
+                        timezone="Asia/Shanghai"),
+            id="data_mirror_daily_refresh",
+            replace_existing=True,
+            misfire_grace_time=3600,  # 错过 1 小时内仍可补跑
+        )
+        log.info("data_mirror cron registered: mon-fri %02d:%02d Asia/Shanghai",
+                 _CRON_HOUR, _CRON_MINUTE)
+        return True
+    except Exception as ex:  # noqa: BLE001
+        log.warning("data_mirror cron register failed: %r", ex)
+        return False

@@ -354,12 +354,29 @@ def stock_quote_adj_factor(
     end_date: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=6000),
 ):
-    """复权因子（adj_factor）。"""
+    """复权因子（adj_factor）。
+
+    本端点接入 data_mirror 读穿透：单 ts_code + (start/end_date 或 limit) 模式
+    优先查 mirror_adj_factor，缺失部分自动补齐。
+    """
     if not any([ts_code, trade_date, start_date, end_date]):
         return _err(
             "ts_code / trade_date / start_date / end_date 至少提供一个",
             status=400,
         )
+
+    from data_mirror import MIRROR_ENABLED, get_or_fetch
+    if (MIRROR_ENABLED and ts_code and "," not in ts_code
+            and trade_date is None):
+        try:
+            rows = get_or_fetch("adj_factor", ts_code,
+                                start_date=start_date,
+                                end_date=end_date,
+                                limit=limit)
+            return {"count": len(rows), "items": rows, "_mirror": "adj_factor"}
+        except Exception:
+            pass
+
     try:
         df = _wrap(
             "adj_factor",

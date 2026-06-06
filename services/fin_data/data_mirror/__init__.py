@@ -31,6 +31,10 @@ from .api import (
     SourceKey,
     ensure_mirror_tables,
     get_or_fetch,
+    router as mirror_router,
 )
+from ._cron import register_cron, run_daily_refresh
 
-__all__ = ["MIRROR_ENABLED", "SourceKey", "ensure_mirror_tables", "get_or_fetch"]
+__all__ = ["MIRROR_ENABLED", "SourceKey", "ensure_mirror_tables",
+           "get_or_fetch", "register_cron", "run_daily_refresh",
+           "mirror_router"]
