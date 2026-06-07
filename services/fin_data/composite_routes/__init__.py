@@ -32,6 +32,7 @@ from . import hk_stock_dossier as _hk
 from . import industry_dossier as _industry
 from . import market_dossier as _market
 from . import stock_dossier as _stock
+from . import stock_signals_dossier as _signals
 from . import us_stock_dossier as _us
 
 router = APIRouter(prefix="/api/v1/composite", tags=["composite"])
@@ -42,6 +43,7 @@ router.include_router(_commodity.router)
 router.include_router(_hk.router)
 router.include_router(_us.router)
 router.include_router(_fund.router)
+router.include_router(_signals.router)
 
 stock_dossier = _stock.stock_dossier
 market_dossier = _market.market_dossier
