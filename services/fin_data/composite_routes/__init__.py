@@ -31,6 +31,7 @@ from . import fund_dossier as _fund
 from . import hk_stock_dossier as _hk
 from . import industry_dossier as _industry
 from . import market_dossier as _market
+from . import market_strategy_dossier as _market_strategy
 from . import stock_dossier as _stock
 from . import stock_signals_dossier as _signals
 from . import us_stock_dossier as _us
@@ -44,6 +45,7 @@ router.include_router(_hk.router)
 router.include_router(_us.router)
 router.include_router(_fund.router)
 router.include_router(_signals.router)
+router.include_router(_market_strategy.router)
 
 stock_dossier = _stock.stock_dossier
 market_dossier = _market.market_dossier
