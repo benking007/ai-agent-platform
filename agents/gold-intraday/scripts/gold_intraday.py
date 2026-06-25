@@ -39,6 +39,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--window", choices=["afternoon","evening","premarket"], default=None)
     ap.add_argument("--no-write", action="store_true")
+    ap.add_argument("--alert", action="store_true", help="事件驱动:仅在可入场门控达成且信号变化时推一次,否则静默")
     a = ap.parse_args()
     win = a.window or detect_window()
     win_cn = {"afternoon":"下午收盘前(ETF末班车)","evening":"晚间夜盘(积存金可交易)","premarket":"次日盘前(开盘计划)"}[win]
@@ -103,10 +104,46 @@ def main():
             rr=(target-entry)/(entry-stop)
             rr_txt=f"低吸草案 入场≈S1 {entry:.0f} / 止损≈S2 {stop:.0f} / 目标≈P {target:.0f} → R:R={rr:.1f} {'✅≥1.5' if rr>=1.5 else '❌<1.5不推荐'}"
 
+    # --- 事件驱动告警判定：可入场门控达成(全条件) ---
+    actionable=False; signal_key=""; alert_kind=""
+    if cur and pivots:
+        S1=pivots['S1']
+        gate_ok = "可入场" in gate                       # 30min 偏多
+        rr_ok = "✅≥1.5" in (rr_txt or "")               # R:R 达标
+        prem_ok = (prem is not None and abs(prem)<=30)   # 溢价没超界
+        at_dip = cur <= S1*1.01                          # 价格已到 S1 低吸区
+        if gate_ok and rr_ok and prem_ok and at_dip:
+            actionable=True; alert_kind="低吸买点达成"
+            signal_key=f"{ymd}-BUY-S1{round(S1)}"        # 当天同一买点只告警一次
+
     result=dict(window=win, window_cn=win_cn, as_of=now.strftime("%Y-%m-%d %H:%M"),
                 xau=cur, london=ln, au9999=au, premium=prem, premium_flag=prem_flag,
                 pivots={k:round(v,1) for k,v in pivots.items()}, axisL=axisL, gate=gate,
-                gate_src=gate_src, rr=rr_txt, flags=flags)
+                gate_src=gate_src, rr=rr_txt, actionable=actionable, alert_kind=alert_kind, flags=flags)
+
+    # --- --alert 模式：仅在"可入场达成 + 信号变化"时推一次，否则静默 ---
+    if a.alert:
+        statef=os.path.join(HERE,"data","last_alert.json")
+        last=""
+        try: last=json.load(open(statef)).get("signal_key","")
+        except Exception: pass
+        if actionable and signal_key!=last:
+            os.makedirs(os.path.join(HERE,"reports"),exist_ok=True)
+            mdf=os.path.join(HERE,"reports",f"gold-alert-{ymd}-{win}.md")
+            open(mdf,"w").write("⚡ 即时告警："+alert_kind+"\n\n"+render(result))
+            json.dump({"signal_key":signal_key,"at":result["as_of"]},open(statef,"w"),ensure_ascii=False)
+            try:
+                import subprocess
+                subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__),"dispatch.py"),
+                                "--title", f"⚡黄金短线告警·{alert_kind} {now.strftime('%m-%d %H:%M')}",
+                                "--md", mdf, "--channels", "email,dingtalk"], timeout=60)
+                print(f"[ALERT SENT] {signal_key}")
+            except Exception as e:
+                print(f"[ALERT dispatch failed] {e}")
+        else:
+            print(f"[no alert] actionable={actionable} key={signal_key or '-'} (last={last or '-'})")
+        return 0
+
     print(json.dumps(result,ensure_ascii=False,indent=2))
     if not a.no_write:
         os.makedirs(os.path.join(HERE,"reports"),exist_ok=True)

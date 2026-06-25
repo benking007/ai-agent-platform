@@ -53,8 +53,10 @@ model: deepseek/deepseek-v4-pro
 | gold_intraday_afternoon | `30 14 * * 1-5` | ETF 末班车 + 当日三轴 |
 | gold_intraday_evening | `30 20 * * 1-5` | 夜盘/美盘前 |
 | gold_intraday_premarket | `30 8 * * 1-5` | 开盘前计划 |
+| gold_intraday_alert（事件层）| `*/30 9-14 * * 1-5` + 夜盘 `*/30 21-23,0-1 * * 1-5` | `gold_intraday.py --alert`：盘中高频自检，**仅在"可入场门控达成"(30min偏多 + R:R≥1.5 + 溢价合理 + 价到S1低吸区)且信号变化时即时推一次**，否则静默；当天同一买点去重（`data/last_alert.json`）|
 
-> 建议：平时三时段各 1 次；若现价逼近 S1/R1（<0.5%）或溢价异常，可在该时段窗口加密。
+> **两层监控**：① 定时三时段=常规状态播报；② 事件层 `--alert`=只在真出现可入场买点时即时告警，平时不打扰。
+> 平时三时段各 1 次；事件层高频跑但静默，达成才推。
 > 收件人/钉群默认复用现有，可改 dispatch.py 顶部常量。
 
 ## 对话纪律
