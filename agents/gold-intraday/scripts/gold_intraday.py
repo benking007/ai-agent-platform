@@ -99,10 +99,13 @@ def main():
         P,S1,R1=pivots['P'],pivots['S1'],pivots['R1']
         axisL = "近R1·偏多" if cur>=R1*0.997 else "近S1·偏空/低吸位" if cur<=S1*1.003 else ("P上方·偏强整理" if cur>P else "P下方·偏弱整理")
         # R:R 草案：低吸 S1，止损 S2，目标 P
+        g2c=usdcny/31.1035  # 元/克 per $/oz
         entry,stop,target=S1,pivots['S2'],P
         if entry>stop:
             rr=(target-entry)/(entry-stop)
-            rr_txt=f"低吸草案 入场≈S1 {entry:.0f} / 止损≈S2 {stop:.0f} / 目标≈P {target:.0f} → R:R={rr:.1f} {'✅≥1.5' if rr>=1.5 else '❌<1.5不推荐'}"
+            rr_txt=(f"低吸草案 入场≈S1 {entry:.0f}($)/¥{entry*g2c:.1f}克 · "
+                    f"止损≈S2 {stop:.0f}/¥{stop*g2c:.1f}克 · 目标≈P {target:.0f}/¥{target*g2c:.1f}克 "
+                    f"→ R:R={rr:.1f} {'✅≥1.5' if rr>=1.5 else '❌<1.5不推荐'}")
 
     # --- 事件驱动告警判定：可入场门控达成(全条件) ---
     actionable=False; signal_key=""; alert_kind=""
@@ -116,9 +119,14 @@ def main():
             actionable=True; alert_kind="低吸买点达成"
             signal_key=f"{ymd}-BUY-S1{round(S1)}"        # 当天同一买点只告警一次
 
+    _g2c = usdcny/31.1035  # 元/克 per $/oz
     result=dict(window=win, window_cn=win_cn, as_of=now.strftime("%Y-%m-%d %H:%M"),
-                xau=cur, london=ln, au9999=au, premium=prem, premium_flag=prem_flag,
-                pivots={k:round(v,1) for k,v in pivots.items()}, axisL=axisL, gate=gate,
+                xau=cur, xau_cny=round(cur*_g2c,2) if cur else None,
+                usdcny=round(usdcny,4), g2c=round(_g2c,5),
+                london=ln, au9999=au, premium=prem, premium_flag=prem_flag,
+                pivots={k:round(v,1) for k,v in pivots.items()},
+                pivots_cny={k:round(v*_g2c,2) for k,v in pivots.items()},
+                axisL=axisL, gate=gate,
                 gate_src=gate_src, rr=rr_txt, actionable=actionable, alert_kind=alert_kind, flags=flags)
 
     # --- --alert 模式：仅在"可入场达成 + 信号变化"时推一次，否则静默 ---
@@ -157,12 +165,16 @@ def render(r):
     L.append(f"# 黄金积存金·短线择时 {r['as_of']}　【{r['window_cn']}】\n")
     L.append(f"## 执行门控：{r['gate']}")
     if r['gate_src']: L.append(f"（{r['gate_src']}）")
+    pc=r.get("pivots_cny",{})
     L.append(f"## 价位结构(AxisL)：{r['axisL']}")
     if p:
-        L.append(f"- 现价 {r['xau']:.0f}（伦敦金实时 {r['london']}）")
-        L.append(f"- 压力 R1 {p.get('R1')} / R2 {p.get('R2')}　轴心 P {p.get('P')}　支撑 S1 {p.get('S1')} / S2 {p.get('S2')}")
+        L.append(f"- 现价 伦敦金 {r['xau']:.0f} $/oz ≈ **¥{r.get('xau_cny')}/克**（换算汇率 USDCNY {r.get('usdcny')}）")
+        L.append("- 关键位（伦敦金 $/oz ｜ 国内换算 元/克，可直接挂单）：")
+        for k,lbl in [("R2","压力R2"),("R1","压力R1"),("P","轴心P"),("S1","支撑S1"),("S2","支撑S2")]:
+            if k in p: L.append(f"    · {lbl}: {p[k]:.0f} ｜ **¥{pc.get(k)}/克**")
     if r['rr']: L.append(f"## 入场草案(R:R门控)\n- {r['rr']}")
-    L.append(f"## 积存金溢价\n- AU9999 现货 {r['au9999']} 元/克 ｜ 溢价 {('%+.1f'%r['premium']) if r['premium'] is not None else 'NA'} 元/克 → {r['premium_flag']}")
+    L.append(f"## 积存金溢价\n- AU9999 现货 {r['au9999']} 元/克 ｜ 换算价 ¥{r.get('xau_cny')}/克 ｜ 溢价 {('%+.1f'%r['premium']) if r['premium'] is not None else 'NA'} 元/克 → {r['premium_flag']}")
+    L.append(f"- 提示：国内换算价是伦敦金折算的“理论价”；你的浙商/工银积存金实际报价≈AU9999±点差，挂单以券商/银行 App 实时报价为准。")
     L.append("\n## 纪律提醒\n- 方向与门控分离：门控只判当下能不能下单，不替代方向；R:R<1.5 不操作；溢价超界先核实盘口。")
     if r["flags"]:
         L.append("\n## 数据降级标注")
