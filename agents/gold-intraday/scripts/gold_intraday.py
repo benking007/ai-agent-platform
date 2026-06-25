@@ -76,6 +76,12 @@ def main():
     if au and cur:
         conv=cur/31.1035*usdcny; prem=au-conv
         prem_flag = "🛑溢价超界(>30)拦截·核实盘口" if abs(prem)>30 else "✅合理(-15~+25)" if -15<=prem<=25 else "⚠️偏离"
+    # 黄金T+D（夜盘人民币黄金，元/克）——用于夜盘/盘前门控
+    au_td=None; td_settle=None
+    if pm:
+        for x in _items(pm):
+            if "黄金T+D" in str(x.get("name","")):
+                au_td=x.get("current_price"); td_settle=x.get("settlement") or x.get("last_close")
     # --- AxisS 门控 (时段感知) ---
     gate="数据缺口"; gate_src=""
     if win=="afternoon":
@@ -86,12 +92,14 @@ def main():
             gate="✅可入场(30min偏多)" if ma5>ma10 and cl[-1]>=ma5 else "⛔不追(30min偏空)" if ma5<ma10 else "⏳观望(震荡)"
             gate_src=f"ETF518880 30min MA5{ma5:.3f}/MA10{ma10:.3f}"
     else:
-        # 夜盘/盘前：ETF不交易，用现价 vs pivot 位置 + 伦敦金做粗门控（降级）
-        if cur and pivots:
-            if cur>pivots['P']: gate="⏳偏多区(P上方,夜盘降级门控)"
-            elif cur<pivots['P']: gate="⏳偏弱区(P下方,夜盘降级门控)"
-            gate_src="夜盘/盘前 ETF停牌→用现价vsP降级(无30min)"
-            flags.append("非A股时段：30min门控降级为现价vs轴心位")
+        # 夜盘/盘前：ETF停牌 → 用黄金T+D(夜盘人民币黄金)做门控
+        if au_td and td_settle:
+            chg=(au_td/td_settle-1)*100
+            gate="✅可入场(T+D夜盘偏多)" if au_td>td_settle*1.001 else "⛔不追(T+D夜盘偏弱)" if au_td<td_settle*0.999 else "⏳观望(T+D震荡)"
+            gate_src=f"黄金T+D {au_td}元/克 vs 昨结算 {td_settle}({chg:+.2f}%)"
+        elif cur and pivots:
+            gate="⏳"+("偏多区" if cur>pivots['P'] else "偏弱区")+"(T+D无数据,现价vsP)"
+            gate_src="T+D 数据缺口→现价vsP 兜底"; flags.append("黄金T+D 无数据，夜盘门控降级")
 
     # --- 价位定性 + R:R 草案(近S1低吸) ---
     axisL="数据缺口"; rr_txt=""
@@ -110,19 +118,24 @@ def main():
     # --- 事件驱动告警判定：可入场门控达成(全条件) ---
     actionable=False; signal_key=""; alert_kind=""
     if cur and pivots:
-        S1=pivots['S1']
-        gate_ok = "可入场" in gate                       # 30min 偏多
+        S1=pivots['S1']; S1_cny=S1*usdcny/31.1035
+        gate_ok = "可入场" in gate                       # 30min(白天)或T+D(夜盘)偏多
         rr_ok = "✅≥1.5" in (rr_txt or "")               # R:R 达标
         prem_ok = (prem is not None and abs(prem)<=30)   # 溢价没超界
-        at_dip = cur <= S1*1.01                          # 价格已到 S1 低吸区
+        # 价到 S1 低吸区：白天用伦敦金$/oz，夜盘用 T+D 元/克(现价24h不动,夜盘看T+D更准)
+        if win=="afternoon":
+            at_dip = cur <= S1*1.01
+        else:
+            at_dip = (au_td is not None and au_td <= S1_cny*1.01)
         if gate_ok and rr_ok and prem_ok and at_dip:
             actionable=True; alert_kind="低吸买点达成"
-            signal_key=f"{ymd}-BUY-S1{round(S1)}"        # 当天同一买点只告警一次
+            signal_key=f"{ymd}-{win}-BUY-S1{round(S1)}"  # 当天同一时段同一买点只告警一次
 
     _g2c = usdcny/31.1035  # 元/克 per $/oz
     result=dict(window=win, window_cn=win_cn, as_of=now.strftime("%Y-%m-%d %H:%M"),
                 xau=cur, xau_cny=round(cur*_g2c,2) if cur else None,
                 usdcny=round(usdcny,4), g2c=round(_g2c,5),
+                au_td=au_td, td_settle=td_settle,
                 london=ln, au9999=au, premium=prem, premium_flag=prem_flag,
                 pivots={k:round(v,1) for k,v in pivots.items()},
                 pivots_cny={k:round(v*_g2c,2) for k,v in pivots.items()},
@@ -165,6 +178,8 @@ def render(r):
     L.append(f"# 黄金积存金·短线择时 {r['as_of']}　【{r['window_cn']}】\n")
     L.append(f"## 执行门控：{r['gate']}")
     if r['gate_src']: L.append(f"（{r['gate_src']}）")
+    if r.get("au_td") and r["window"]!="afternoon":
+        L.append(f"- 夜盘人民币黄金：黄金T+D **{r['au_td']} 元/克**（昨结算 {r.get('td_settle')}）— 积存金可参照")
     pc=r.get("pivots_cny",{})
     L.append(f"## 价位结构(AxisL)：{r['axisL']}")
     if p:

@@ -24,7 +24,7 @@ model: deepseek/deepseek-v4-pro
 
 三时段（gold_intraday.py 自动按钟点判定 window，也可 --window 指定）：
 1. **下午收盘前 ~14:30（afternoon）**：ETF 末班车窗口。用 **ETF 518880 30min 门控**（live）。
-2. **晚 21 点前 ~20:30（evening）**：积存金夜盘 + 美盘开盘，黄金主波动时段。ETF 已停 → 切**上金所 AU9999 + XAUUSD**，30min 门控降级为"现价 vs 轴心位"。
+2. **晚 21 点前 ~20:30（evening）**：积存金夜盘 + 美盘开盘，黄金主波动时段。ETF 已停 → **用黄金T+D（gds_AUTD，夜盘人民币黄金 21:00-2:30 有行情）做门控**（现价 vs 昨结算定方向），不降级；并用元/克关键位(pivots_cny)对照 T+D 价判低吸。
 3. **次日 9 点前 ~08:30（premarket）**：隔夜美盘已收，给当天开盘前的 ETF/积存金计划。
 
 ## 核心脚本
