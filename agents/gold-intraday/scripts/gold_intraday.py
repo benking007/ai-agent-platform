@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""
+gold_intraday.py — 黄金积存金·短线择时（gold-short-term skill 落地）
+三时段监控：下午收盘前 / 晚21点前 / 次日9点前，时段感知切换门控数据源。
+
+产品交易时段：黄金ETF 截 15:00；积存金 可到次日 02:00。
+  - afternoon(≤15:00)：ETF 518880 30min 门控（live）
+  - evening(15:00~次日02:00)：ETF 已收盘 → 上金所 AU9999 实时 + XAUUSD 做价位/门控（降级）
+  - premarket(02:00~09:30)：隔夜美盘已收 → XAUUSD 隔夜 + AU9999，给开盘前计划
+
+用法：python3 gold_intraday.py [--window afternoon|evening|premarket]（缺省按当前钟点自动判定）
+铁律：方向与门控分离；R:R<1.5 不推荐；溢价>30元/克 拦截；缺口标注不编。
+"""
+import json, os, sys, urllib.request, urllib.parse, datetime, argparse
+
+BASE = os.environ.get("FIN_DATA_BASE_URL", "http://localhost:8000")
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+T = 30
+
+def _get(path, **p):
+    url = f"{BASE}{path}"
+    if p: url += "?" + urllib.parse.urlencode({k:v for k,v in p.items() if v is not None})
+    with urllib.request.urlopen(url, timeout=T) as r: return json.loads(r.read().decode())
+
+def _items(d): return (d.get("items") or d.get("data") or d.get("records") or []) if isinstance(d,dict) else (d or [])
+
+def safe(fn,label,flags):
+    try: return fn()
+    except Exception as e:
+        flags.append(f"{label}: {type(e).__name__}:{str(e)[:60]}"); return None
+
+def detect_window():
+    h = datetime.datetime.now().hour
+    if 8 <= h < 15: return "afternoon"
+    if 15 <= h < 24 or h < 2: return "evening"
+    return "premarket"
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--window", choices=["afternoon","evening","premarket"], default=None)
+    ap.add_argument("--no-write", action="store_true")
+    a = ap.parse_args()
+    win = a.window or detect_window()
+    win_cn = {"afternoon":"下午收盘前(ETF末班车)","evening":"晚间夜盘(积存金可交易)","premarket":"次日盘前(开盘计划)"}[win]
+    now = datetime.datetime.now()
+    ymd = now.strftime("%Y%m%d"); flags=[]
+
+    # --- AxisL: XAUUSD 日线 pivot ---
+    g = safe(lambda: _get("/api/v1/tushare/fx/daily", ts_code="XAUUSD.FXCM",
+             start_date=(now-datetime.timedelta(days=12)).strftime("%Y%m%d"), end_date=ymd), "XAUUSD", flags)
+    pivots={}; cur=None
+    if g and len(_items(g))>=2:
+        rows=sorted(_items(g),key=lambda x:x['trade_date']); pv=rows[-2]
+        H,L,C=float(pv['bid_high']),float(pv['bid_low']),float(pv['bid_close'])
+        cur=(float(rows[-1]['bid_close'])+float(rows[-1]['ask_close']))/2
+        P=(H+L+C)/3
+        pivots=dict(P=P,R1=2*P-L,S1=2*P-H,R2=P+(H-L),S2=P-(H-L),R3=H+2*(P-L),S3=L-2*(H-P))
+    # 实时金价(伦敦金)覆盖 cur（夜盘/盘前更准）
+    pm = safe(lambda: _get("/api/v1/realtime/precious-metals"), "precious-metals", flags)
+    ln = None
+    if pm:
+        for x in _items(pm):
+            if "伦敦金" in str(x.get("name","")): ln=x.get("price") or x.get("last")
+    # --- 溢价: AU9999 vs 换算 ---
+    sge = safe(lambda: _get("/api/v1/realtime/sge"), "sge", flags)
+    au = None
+    if sge:
+        au = next((float(x['current_price']) for x in _items(sge) if x.get('ts_code')=='AU9999' and x.get('current_price')), None)
+    cnh = safe(lambda: _get("/api/v1/tushare/fx/daily", ts_code="USDCNH.FXCM",
+               start_date=(now-datetime.timedelta(days=8)).strftime("%Y%m%d"), end_date=ymd), "USDCNH", flags)
+    usdcny = 7.1
+    if cnh and _items(cnh):
+        r=sorted(_items(cnh),key=lambda x:x['trade_date'])[-1]; usdcny=(float(r['bid_close'])+float(r['ask_close']))/2
+    prem=None; prem_flag=""
+    if au and cur:
+        conv=cur/31.1035*usdcny; prem=au-conv
+        prem_flag = "🛑溢价超界(>30)拦截·核实盘口" if abs(prem)>30 else "✅合理(-15~+25)" if -15<=prem<=25 else "⚠️偏离"
+    # --- AxisS 门控 (时段感知) ---
+    gate="数据缺口"; gate_src=""
+    if win=="afternoon":
+        em = safe(lambda: _get("/api/v1/tushare/etf/min", ts_code="518880.SH", freq="30min"), "etf/min", flags)
+        if em and len(_items(em))>=10:
+            cl=[float(x['close']) for x in sorted(_items(em),key=lambda x:x['trade_time'])]
+            ma5,ma10=sum(cl[-5:])/5,sum(cl[-10:])/10
+            gate="✅可入场(30min偏多)" if ma5>ma10 and cl[-1]>=ma5 else "⛔不追(30min偏空)" if ma5<ma10 else "⏳观望(震荡)"
+            gate_src=f"ETF518880 30min MA5{ma5:.3f}/MA10{ma10:.3f}"
+    else:
+        # 夜盘/盘前：ETF不交易，用现价 vs pivot 位置 + 伦敦金做粗门控（降级）
+        if cur and pivots:
+            if cur>pivots['P']: gate="⏳偏多区(P上方,夜盘降级门控)"
+            elif cur<pivots['P']: gate="⏳偏弱区(P下方,夜盘降级门控)"
+            gate_src="夜盘/盘前 ETF停牌→用现价vsP降级(无30min)"
+            flags.append("非A股时段：30min门控降级为现价vs轴心位")
+
+    # --- 价位定性 + R:R 草案(近S1低吸) ---
+    axisL="数据缺口"; rr_txt=""
+    if cur and pivots:
+        P,S1,R1=pivots['P'],pivots['S1'],pivots['R1']
+        axisL = "近R1·偏多" if cur>=R1*0.997 else "近S1·偏空/低吸位" if cur<=S1*1.003 else ("P上方·偏强整理" if cur>P else "P下方·偏弱整理")
+        # R:R 草案：低吸 S1，止损 S2，目标 P
+        entry,stop,target=S1,pivots['S2'],P
+        if entry>stop:
+            rr=(target-entry)/(entry-stop)
+            rr_txt=f"低吸草案 入场≈S1 {entry:.0f} / 止损≈S2 {stop:.0f} / 目标≈P {target:.0f} → R:R={rr:.1f} {'✅≥1.5' if rr>=1.5 else '❌<1.5不推荐'}"
+
+    result=dict(window=win, window_cn=win_cn, as_of=now.strftime("%Y-%m-%d %H:%M"),
+                xau=cur, london=ln, au9999=au, premium=prem, premium_flag=prem_flag,
+                pivots={k:round(v,1) for k,v in pivots.items()}, axisL=axisL, gate=gate,
+                gate_src=gate_src, rr=rr_txt, flags=flags)
+    print(json.dumps(result,ensure_ascii=False,indent=2))
+    if not a.no_write:
+        os.makedirs(os.path.join(HERE,"reports"),exist_ok=True)
+        os.makedirs(os.path.join(HERE,"data"),exist_ok=True)
+        json.dump(result,open(os.path.join(HERE,"data",f"gold_intraday_{ymd}_{win}.json"),"w"),ensure_ascii=False,indent=2)
+        open(os.path.join(HERE,"reports",f"gold-intraday-{ymd}-{win}.md"),"w").write(render(result))
+    return 0
+
+def render(r):
+    p=r["pivots"]; L=[]
+    L.append(f"# 黄金积存金·短线择时 {r['as_of']}　【{r['window_cn']}】\n")
+    L.append(f"## 执行门控：{r['gate']}")
+    if r['gate_src']: L.append(f"（{r['gate_src']}）")
+    L.append(f"## 价位结构(AxisL)：{r['axisL']}")
+    if p:
+        L.append(f"- 现价 {r['xau']:.0f}（伦敦金实时 {r['london']}）")
+        L.append(f"- 压力 R1 {p.get('R1')} / R2 {p.get('R2')}　轴心 P {p.get('P')}　支撑 S1 {p.get('S1')} / S2 {p.get('S2')}")
+    if r['rr']: L.append(f"## 入场草案(R:R门控)\n- {r['rr']}")
+    L.append(f"## 积存金溢价\n- AU9999 现货 {r['au9999']} 元/克 ｜ 溢价 {('%+.1f'%r['premium']) if r['premium'] is not None else 'NA'} 元/克 → {r['premium_flag']}")
+    L.append("\n## 纪律提醒\n- 方向与门控分离：门控只判当下能不能下单，不替代方向；R:R<1.5 不操作；溢价超界先核实盘口。")
+    if r["flags"]:
+        L.append("\n## 数据降级标注")
+        for f in r["flags"]: L.append(f"- ⚠️ {f}")
+    return "\n".join(L)+"\n"
+
+if __name__=="__main__":
+    sys.exit(main())
