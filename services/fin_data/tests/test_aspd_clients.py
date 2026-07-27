@@ -15,6 +15,7 @@ import threading
 import time
 from unittest.mock import MagicMock
 
+import pandas as pd
 import pytest
 import requests
 
@@ -23,6 +24,22 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 # ─── aspd_em_client ──────────────────────────────────────────────────────────
+
+
+def test_common_normalize_code_aliases():
+    """ASPD 入口应兼容常见 code/symbol/ts_code/orgId 写法。"""
+    from aspd_routes._common import normalize_code, split_codes
+
+    assert normalize_code("000001") == "000001"
+    assert normalize_code("sz000001") == "000001"
+    assert normalize_code("000001.SZ") == "000001"
+    assert normalize_code("0.000001") == "000001"
+    assert normalize_code("gssz000001") == "000001"
+    assert normalize_code("bad") is None
+
+    codes, bad = split_codes("sh600519,000001.SZ,bad")
+    assert codes == ["600519", "000001"]
+    assert bad == ["bad"]
 
 
 def _reset_em_health():
@@ -92,6 +109,22 @@ def test_em_get_json_success_records_ok(monkeypatch):
     snap = aspd_health.snapshot()
     assert snap["eastmoney.news"]["status"] == "ok"
     assert snap["eastmoney.news"].get("latency_ms") is not None
+
+
+def test_research_reports_accepts_symbol_alias(monkeypatch):
+    """research/reports 的旧 symbol 参数不应再由 FastAPI 422 拦截。"""
+    from aspd_routes.em import aspd_research_reports
+    import aspd_routes.em as em_routes
+
+    monkeypatch.setattr(
+        em_routes,
+        "em_get_json",
+        lambda *a, **kw: {"data": [{"title": "ok"}], "TotalPage": 1},
+    )
+
+    resp = aspd_research_reports(symbol="000001", max_pages=1)
+    assert resp["code"] == "000001"
+    assert resp["total"] == 1
 
 
 # ─── aspd_mootdx_client._with_client ─────────────────────────────────────────
@@ -176,6 +209,43 @@ def test_mootdx_with_client_non_tcp_error_does_not_retry(monkeypatch):
     with pytest.raises(ValueError, match="biz error"):
         aspd_mootdx_client._with_client(boom, "test_biz_err")
     assert call_count["n"] == 1  # 没重试
+
+
+def test_mootdx_f10_filters_mootdx_fallback_dict(monkeypatch):
+    """mootdx F10 name 未命中会返回全量 dict；客户端必须只保留真实分类文本。"""
+    import aspd_mootdx_client
+
+    class FakeClient:
+        def F10(self, symbol="", name=""):
+            assert name == ""
+            return {"最新提示": "latest text"}
+
+    monkeypatch.setattr(aspd_mootdx_client, "_with_client", lambda op, name: op(FakeClient()))
+
+    assert aspd_mootdx_client.f10("000001", None) == {"最新提示": "latest text"}
+    with pytest.raises(aspd_mootdx_client.MootdxError, match="returned empty"):
+        aspd_mootdx_client.f10("000001", ["公司概况"])
+
+
+def test_quote_realtime_falls_back_to_tencent_when_mootdx_empty(monkeypatch):
+    """mootdx quotes 空结果时应使用腾讯五档 fallback，而不是返回空 records。"""
+    import aspd_mootdx_client
+
+    fallback = [{
+        "source": "tencent.qt.gtimg.cn",
+        "code": "000001",
+        "price": 11.11,
+        "bid1": 11.10,
+        "ask1": 11.12,
+    }]
+    monkeypatch.setattr(
+        aspd_mootdx_client,
+        "_with_client",
+        lambda op, name: pd.DataFrame(),
+    )
+    monkeypatch.setattr(aspd_mootdx_client, "_fetch_tencent_quote_rows", lambda codes: fallback)
+
+    assert aspd_mootdx_client.quotes_realtime(["000001"]) == fallback
 
 
 # ─── aspd_health ─────────────────────────────────────────────────────────────

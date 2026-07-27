@@ -53,10 +53,6 @@ DB_CHARSET=utf8mb4
 # 建议强随机：openssl rand -hex 16
 FIN_DATA_ADMIN_PASSWORD=please-change-me
 
-# ── 雪球 Cookie（情绪分析真实社区数据；未设置时降级用模拟数据，前端会横幅提示）──
-# 获取：浏览器登录 xueqiu.com → F12 Network → 任意请求的 Cookie 头整行
-XUEQIU_COOKIE=
-
 # ── 金十数据 MCP（只填 sk- 开头的 token 本身，不带 Bearer 前缀）──
 JIN10_MCP_TOKEN=
 # 可选：覆盖端点
@@ -71,7 +67,6 @@ JIN10_MCP_TOKEN=
 |---------|---------------|-------------------|
 | `DB_*` | 启动失败 | 必须 |
 | `FIN_DATA_ADMIN_PASSWORD` | 定时任务/交易写操作端点 503；前端可读，但点击提示 | 必须 |
-| `XUEQIU_COOKIE` | 情绪分析采集社区降级到 mock，前端横幅提示 | 改 `data/xueqiu_cookie.txt` 无需重启；改 env 需重启 |
 | `JIN10_MCP_TOKEN` | 金十检索和实时行情返回空列表 | 必须 |
 
 ### 2.4 初始化数据库
@@ -258,7 +253,7 @@ FLUSH PRIVILEGES;
 | 进程启动后退出 | `journalctl -u fin-data -n 50` | 检查 Python 依赖 / .env 配置 |
 | MySQL 连接超时 | RDS 白名单/安全组 | 添加服务器 IP 到 RDS 白名单 |
 | 定时任务/交易写操作 503 `服务端未配置管理密码` | `.env` 里缺 `FIN_DATA_ADMIN_PASSWORD` | 填充并 `bash deploy.sh restart` |
-| 总览页情绪卡出现黄色横幅"雪球 Cookie 已失效" | Cookie 过期 | 重新获取 cookie 写入 `XUEQIU_COOKIE` 或覆盖 `data/xueqiu_cookie.txt` |
+| 情绪分析社区分长期中性 | 东方财富股吧/基金吧采集失败 | 检查 `crawl_guba` 网络可达性；快讯仍可用 |
 | 检索页金十数据列表空 | `JIN10_MCP_TOKEN` 未配置或过期 | 填 `.env` 并重启；注意**不要带 `Bearer ` 前缀**，代码自行拼 |
 | MySQL 建索引报 1071 key too long | 老表列类型是 VARCHAR(512)，新索引列合计超 3072B | 代码已用 `(191)` 前缀索引绕过；如果表里有重复数据阻止 UNIQUE 重建，跑 `python3 scripts/fix_yp_topic_dups.py --apply` |
 | 热门题材显示重复 | 唯一索引历史上没建成功导致数据累积 | `python3 scripts/fix_yp_topic_dups.py` 预览 → `--apply` 去重 + 重建索引 |

@@ -9,6 +9,9 @@ apscheduler>=3.10.0
 pymysql>=1.1.0
 # HTTP 客户端（东财等数据源抓取）
 requests>=2.0.0
+httpx>=0.24.0
+curl_cffi
+yfinance
 # 情绪分析模块依赖
 jieba
 snownlp
@@ -17,3 +20,4 @@ jinja2
 akshare
 # 红K线统计（可选，二选一）
 tushare
+mootdx>=0.11.7

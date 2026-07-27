@@ -1,0 +1,483 @@
+# Portfolio Tracker — 用户真实持仓快照（单一真源）
+#
+# 用途：weekly_review.py 读这个文件，输出按占比加权的组合健康度。
+# 维护：用户调仓后告知，agent 更新 last_updated + 改对应 value。
+# 注意：是"占比/金额"的事实记录，论点/计划写在 thesis_tracker（待建）或 memory 里。
+#
+# 字段约定：
+#   value: 当前市值（CNY）
+#   asset_class: cash / gold_physical / gold_stock / a_share_index / a_share_individual /
+#                hk_individual / qdii / domestic_mixed
+#   tier: core / ai_satellite / precious_leverage / observation / tail
+#   status: active / pending_sell（待清仓） / pending_buy（待加仓） / sold（已清）
+#
+# 单一真源 ≠ 实时净值；金额按上次更新日的"账户显示值"。
+# 用法：python 端 yaml.safe_load 即可。
+
+meta:
+  last_updated: "2026-07-24"
+  last_screenshot_date: "2026-07-20"
+  total_value_cny: 752000
+  source:
+    - "蚂蚁理财截图 3 张 (2026-07-20 13:11, OCR核对, 占比合计≈100%)"
+    - "A股券商持仓截图 1 张 (2026-07-20，兴业银锡+科创50ETF)"
+    - "港股账户结构口述更新 2026-07-20：腾讯60%成本467港元，其余港币现金；总金额仍沿用约15万估算"
+  big_change_note: >-
+    相对 7/7：蚂蚁大幅加黄金、建红利/沪深300、QDII止盈缩仓；
+    A股账户兴业银锡已重新建仓（6月下旬曾清仓），另持科创50ETF易方达；
+    港股腾讯成本由430上修为467，仓位占比由约50%调整为60%。
+    7/24大调仓：兴业银锡减半、华夏全球科技清仓、碎片化尾仓（动漫/软件/通信/券商/创业板50）全部清仓。
+
+accounts:
+  ant_financial:
+    snapshot_total: 559170
+    snapshot_date: "2026-07-20"
+    note: "以余额宝估算；7/24清仓QDII+碎片尾仓回收现金约7万，现金占比上升"
+  hk_broker:
+    snapshot_total: 150000
+    snapshot_date: "2026-07-20"
+    note: "结构已更新：腾讯60%+港币现金40%；总市值仍约15万估算，精确金额待截图"
+  a_share_broker:
+    snapshot_total: 43160
+    snapshot_date: "2026-07-24"
+    note: "兴业银锡减半（1200→600股），回收现金约1.88万；科创50ETF不变"
+
+positions:
+  # ─── 蚂蚁理财 现金 ───
+  - code: yuebao
+    name: 余额宝
+    account: ant_financial
+    asset_class: cash
+    tier: core
+    value: 244867
+    pct_ant: 43.8
+    holding_pnl_cum: 2984.28
+    status: active
+    note: "现金第一大仓（含7/24清仓QDII+碎片回收约7万）；精确金额待截图核实"
+
+  # ─── 黄金（实物跟踪 + 金ETF）───
+  - code: "002963.OF"
+    name: 易方达黄金ETF联接C
+    account: ant_financial
+    asset_class: gold_physical
+    tier: precious_leverage
+    value: 59704.04
+    pct_ant: 10.68
+    holding_pnl: -2591.02
+    holding_pnl_pct: -4.17
+    holding_pnl_cum: 7542.48
+    status: active
+    note: "纯黄金敞口，跟踪金价；代码已于7/21修正；较7/7大幅加仓（2.1万→6.0万）"
+
+  - code: zheshang_gold
+    name: 浙商积存金
+    account: ant_financial
+    asset_class: gold_physical
+    tier: precious_leverage
+    value: 46081.17
+    pct_ant: 8.24
+    holding_pnl: -608.20
+    holding_pnl_pct: -1.30
+    holding_pnl_cum: 8160.94
+    status: active
+    note: "纯黄金敞口，实物金替代；较7/7加仓（2.6万→4.6万）"
+
+  # ─── 黄金股（金矿股杠杆替代）───
+  - code: 001302.OF
+    name: 前海开源金银珠宝混合 C
+    account: ant_financial
+    asset_class: gold_stock
+    tier: precious_leverage
+    value: 37149.02
+    pct_ant: 6.64
+    holding_pnl: -1486.10
+    holding_pnl_pct: -3.87
+    holding_pnl_cum: -11003.64
+    status: active
+    note: >-
+      金矿股基金，目标1.5倍金价弹性。重仓赤峰黄金/山金国际/湖南黄金/西部黄金等。
+      持有等待「金价反弹+A股企稳」双重催化。
+
+  # ─── A 股 / 港股通宽基（核心仓）───
+  - code: 014156.OF
+    name: 国泰海通中证 500 指数增强 C
+    account: ant_financial
+    asset_class: a_share_index
+    tier: core
+    value: 33714.79
+    pct_ant: 6.03
+    holding_pnl: -3210.71
+    holding_pnl_pct: -8.70
+    holding_pnl_cum: 13114.68
+    status: active
+
+  - code: "018388.OF?"
+    name: 华泰柏瑞中证港股通红利 ETF 联接 C
+    account: ant_financial
+    asset_class: a_share_index
+    tier: core
+    value: 31583.70
+    pct_ant: 5.65
+    holding_pnl: 1583.70
+    holding_pnl_pct: 5.28
+    holding_pnl_cum: 1463.82
+    status: active
+    note: "防御仓，红利策略；组合中唯一正收益宽基"
+
+  - code: 011609.OF
+    name: 易方达科创 50 联接 C
+    account: ant_financial
+    asset_class: a_share_index
+    tier: ai_satellite
+    value: 29960.41
+    pct_ant: 5.36
+    holding_pnl: -1713.53
+    holding_pnl_pct: -5.44
+    holding_pnl_cum: 10436.11
+    status: active
+
+  - code: "022913.OF?"
+    name: 易方达沪深 300 指数精选增强 C
+    account: ant_financial
+    asset_class: a_share_index
+    tier: core
+    value: 24543.60
+    pct_ant: 4.39
+    holding_pnl: -1456.40
+    holding_pnl_pct: -5.60
+    holding_pnl_cum: -1456.40
+    status: active
+    note: "宽基防御仓；代码待精确核对"
+
+  # ─── A 股科技主题（碎片已清，仅保留科创50联接）───
+
+  # ─── 全球 QDII（华夏全球科技先锋已清仓）───
+  - code: 013309.OF
+    name: 易方达恒生科技 ETF 联接 (QDII) C
+    account: ant_financial
+    asset_class: qdii
+    tier: ai_satellite
+    value: 26163.97
+    pct_ant: 4.68
+    holding_pnl: 1163.97
+    holding_pnl_pct: 4.66
+    holding_pnl_cum: 13345.72
+    status: active
+    note: "港股科技beta"
+
+  - code: 022184.OF
+    name: 富国全球科技互联网股票 (QDII) C
+    account: ant_financial
+    asset_class: qdii
+    tier: ai_satellite
+    value: 19173.79
+    pct_ant: 3.43
+    holding_pnl: -296.82
+    holding_pnl_pct: -1.52
+    holding_pnl_cum: 699.70
+    status: active
+    note: "全球科技混合，美股成分缓冲较好"
+
+  - code: 021277.OF
+    name: 广发全球精选股票 (QDII) C
+    account: ant_financial
+    asset_class: qdii
+    tier: tail
+    value: 2833.95
+    pct_ant: 0.51
+    holding_pnl: -28.71
+    holding_pnl_pct: -1.08
+    holding_pnl_cum: 2001.12
+    status: active
+    note: "已止盈缩仓至尾仓"
+
+  - code: 016665.OF
+    name: 天弘全球高端制造混合 (QDII) C
+    account: ant_financial
+    asset_class: qdii
+    tier: tail
+    value: 2125.82
+    pct_ant: 0.38
+    holding_pnl: 136.93
+    holding_pnl_pct: 7.65
+    holding_pnl_cum: 9143.85
+    status: active
+    note: "已止盈缩仓至尾仓；累计利润已大部分落袋"
+
+  - code: "?"
+    name: 全球精选 100（投顾）
+    account: ant_financial
+    asset_class: qdii
+    tier: tail
+    value: 1268.52
+    pct_ant: 0.23
+    status: active
+
+  # ─── 港股账户 ───
+  - code: 00700.HK
+    name: 腾讯控股
+    account: hk_broker
+    asset_class: hk_individual
+    tier: core
+    value: 90000
+    pct_account: 60
+    cost_basis: 467
+    last_price: 434.6
+    holding_pnl_pct: -6.94
+    status: active
+    note: "Q1利润+21.5%，PE约16.9倍；7/24收盘434.6港元"
+
+  - code: hk_cash
+    name: 港股账户现金
+    account: hk_broker
+    asset_class: cash
+    tier: core
+    value: 60000
+    pct_account: 40
+    status: active
+    note: "等待腾讯430港元条件单触发"
+
+  # ─── A 股券商账户 ───
+  - code: 000426.SZ
+    name: 兴业银锡
+    account: a_share_broker
+    asset_class: a_share_individual
+    tier: precious_leverage
+    value: 18822
+    shares: 600
+    cost_basis: 35.068
+    last_price: 31.37
+    holding_pnl: -2219
+    holding_pnl_pct: -10.54
+    pct_account: 43.6
+    status: pending_sell
+    note: >-
+      7/24减半（1200→600股），回收约1.88万现金；
+      剩余600股继续等31.50附近减仓窗口；
+      止损维持破26.30砍半
+
+  - code: 588080.SH
+    name: 易方达上证科创板50成份ETF
+    account: a_share_broker
+    asset_class: a_share_index
+    tier: ai_satellite
+    value: 5539.20
+    shares: 3200
+    cost_basis: 2.079
+    last_price: 1.731
+    holding_pnl: -1113.40
+    holding_pnl_pct: -16.74
+    pct_account: 12.8
+    status: active
+
+  - code: a_share_cash
+    name: A股账户现金
+    account: a_share_broker
+    asset_class: cash
+    tier: core
+    value: 18800
+    pct_account: 43.6
+    status: active
+    note: "兴业银锡减半回收现金；等待机会转入科创50或新标的"
+
+sold_positions:
+  - code: gongyin_gold
+    name: 工银积存金
+    account: ant_financial
+    reason: "2026-07-20 蚂蚁截图列表中已不存在"
+    sold_date: "~2026-07-20"
+  - code: 000426.SZ
+    name: 兴业银锡（旧仓）
+    account: a_share_broker
+    reason: "6/23 有色+白银双杀离场；2026-07-20 截图显示已重新建仓"
+    sold_date: "~2026-06-23"
+  - code: 01357.HK
+    name: 美图公司
+    account: hk_broker
+    sold_date: "~2026-06-23"
+  - code: 02722.HK
+    name: 重庆机电
+    account: hk_broker
+    sold_date: "~2026-06-23"
+  - code: 00285.HK
+    name: 比亚迪电子
+    account: hk_broker
+    sold_date: "~2026-06-16"
+  - code: 024239.OF
+    name: 华夏全球科技先锋混合 (QDII) C
+    account: ant_financial
+    sold_value: 29582.73
+    realized_loss: -6000.59
+    reason: "韩国存储双雄一月跌30%、特斯拉-14%、全球AI资本开支恐惧；按-25%硬止损纪律清仓"
+    sold_date: "2026-07-24"
+  - code: 012729.OF
+    name: 国泰中证动漫游戏 ETF 联接 C
+    account: ant_financial
+    sold_value: 18502.75
+    realized_loss: -3834.17
+    reason: "碎片化尾仓合并计划执行"
+    sold_date: "2026-07-24"
+  - code: 012620.OF
+    name: 嘉实中证软件服务 ETF 联接 C
+    account: ant_financial
+    sold_value: 11943.25
+    realized_loss: -56.75
+    reason: "碎片化尾仓合并计划执行"
+    sold_date: "2026-07-24"
+  - code: 007818.OF
+    name: 国泰中证全指通信设备 ETF 联接 C
+    account: ant_financial
+    sold_value: 5426.37
+    realized_loss: -2293.41
+    reason: "碎片化尾仓合并计划执行；持有亏-18.78%最深"
+    sold_date: "2026-07-24"
+  - code: 007531.OF
+    name: 华宝券商 ETF 联接 C
+    account: ant_financial
+    sold_value: 2905.91
+    realized_loss: -394.53
+    reason: "碎片化尾仓合并计划执行"
+    sold_date: "2026-07-24"
+  - code: 160424.OF
+    name: 华安创业板 50 ETF 联接 C
+    account: ant_financial
+    sold_value: 1989.32
+    realized_loss: -3699.57
+    reason: "碎片化尾仓合并计划执行"
+    sold_date: "2026-07-24"
+
+# ─── 黄金投资逻辑（Gold Thesis·多因子长周期框架）───
+gold_thesis:
+  generated: "2026-07-22"
+  last_updated: "2026-07-24"
+  based_on: "金价年线全景（2026/1 ATH $5,603 → 7/24 $4,044，-27.8%）+ 宏观五因子交叉分析"
+  position: "全口径黄金敞口约19%（实物金14%+金矿股5%）；兴业银锡减半后银矿敞口下降；中长期看多黄金"
+  latest_note: >-
+    7/24：霍尔木兹海峡封锁→原油飙涨+4%→通胀恐慌→金价压制在$4,040附近。
+    五因子框架仍有效，实际利率从2.43%降至2.25%是中期利多但短期被DXY走强压制。
+
+  five_factors:
+    - factor: "美元实际利率（权重40%）——出现边际改善"
+      data:
+        - "美10Y名义利率：4.48%（7/24最新，从7月高4.71%回落）"
+        - "美10Y TIPS实际利率：2.25%（从2.43%回落，正在下行通道）"
+      assessment: >-
+        实际利率虽仍处高位，但已出现下行趋势。TIPS从2.43%降至2.25%意味着
+        持有黄金的机会成本在降低。如果这一趋势延续（降至2.0%以下），
+        金价将获得实质性向上驱动。这是当前最值得跟踪的边际变化。
+      trigger: "当10Y TIPS回落至2.0%以下，或名义利率回落至4.3%以下"
+
+    - factor: "美元指数DXY（权重20%）——当前最大逆风"
+      data:
+        - "EURUSD从7月高1.1460降至1.1376（DXY走强）"
+        - "全球risk-off中美元成为首选避险资产，抢了黄金的角色"
+      assessment: >-
+        DXY走强是本周金价从$4,130跌至$4,040的首要原因。
+        美股暴跌→资金涌入美元→黄金被流动性挤压。
+        这是短期压制，不可持续。
+      trigger: "DXY回落至101以下，或EURUSD回到1.145以上"
+
+    - factor: "全球央行购金（权重20%）——中长期最大支撑"
+      data:
+        - "2026年Q1全球央行购金244吨，同比仍处高位"
+        - "中国央行连续19个月增持"
+      assessment: "央行购金是黄金最坚实的实物托底，趋势未逆转。"
+      trigger: "若出现央行大规模减持或购金量骤降至百吨以下"
+
+    - factor: "美国财政与债务周期（权重10%）——中长期看多"
+      data:
+        - "美债规模持续扩张，高利率抬升付息成本"
+        - "非农5.7万大幅不及预期→市场开始定价衰退"
+      assessment: "衰退定价若确立，Fed降息将推动金价主升浪。"
+      trigger: "关注Fed政策转向信号"
+
+    - factor: "地缘政治与市场情绪（权重10%）——霍尔木兹海峡的特殊性"
+      data:
+        - "中东冲突升级→霍尔木兹海峡封锁→原油飙涨+4%→通胀走高"
+        - "冲突通过「油价→通胀→利率」渠道反向压制金价"
+      assessment: "当前验证了KITCO框架：中东冲突=油价涨=金价跌（而非涨）。"
+      trigger: "若地缘升级同时Fed转向宽松，两条渠道将同向共振推升"
+
+  institutional_targets:
+    - firm: "高盛"
+      view: "看多"
+      target: "$4,900（年末）"
+    - firm: "摩根大通/瑞银"
+      view: "短期承压，四季度重启"
+      target: "$5,800-6,000"
+
+  cycle_position: >-
+    黄金处于「牛市中期深度回调」阶段。2026/1 ATH $5,603后-27.8%深度回调。
+    当前$4,044在$4,000心理关口上方。短期最大逆风是DXY走强+霍尔木兹海峡通胀传导，
+    但长期底层逻辑未破坏。TIPS利率开始下行是值得关注的中期利好信号。
+
+# ─── 全组合资产分布（7/24调仓后估算）───
+asset_allocation_actual:
+  full_approx_pct:
+    cash: 43.2
+    gold_physical: 14.1
+    gold_stock: 4.9
+    hk_tencent: 12.0
+    a_share_broad_dividend: 12.0
+    a_share_individual: 2.5
+    tech_theme_qdii: 6.9
+    a_share_tech_theme: 4.7
+  note: >-
+    7/24调仓后：现金大幅升至43%（余额宝24.5万+港股6万+A股1.9万≈32.4万）；
+    清仓QDII风险最大敞口（华夏全球科技-17.87%）+碎片化尾仓5只；
+    组合从18只压缩至约13只，结构更清晰，现金弹药充足。
+    全口径约75.2万（现金≈32.4万+黄金实物10.6万+金矿股3.7万+腾讯9万+A股宽基红利9万+QDII5.2万+兴业1.9万+科创50ETF约0.6万）。
+
+# ─── 调仓计划（2026-07-24 更新）───
+targets:
+  generated: "2026-07-24"
+  based_on: "7/24收盘后：兴业减半+华夏全球清仓+碎片清仓已完成；现金43%充裕"
+  plan:
+    - priority: 1
+      action: "兴业银锡(000426)剩余600股继续减仓"
+      detail: "31.50附近减剩余仓位1/3（200股）；止损维持26.30砍半。当前31.37"
+      status: in_progress
+
+    - priority: 2
+      action: "港股现金加仓腾讯"
+      detail: "430港元条件单买入100股（约4.3万港元）；若跌破420再加100股"
+      status: pending
+
+    - priority: 3
+      action: "现金向A股宽基调拨"
+      detail: "余额宝24.5万中3-5万转入沪深300增强(022913)或中证500增强(014156)；等大盘企稳信号（上证站回3900+成交放量回2万亿）"
+      status: pending
+
+    - priority: 4
+      action: "实物金持有观察"
+      detail: "金价$4,000附近若连续2-3天企稳（不破新低+缩量），可小幅加仓易方达黄金ETF（1-2万）"
+      status: pending
+
+    - priority: 5
+      action: "前海开源金银珠宝持有不动"
+      detail: "等待金价反弹+A股企稳双重催化"
+      status: active
+
+    - priority: 6
+      action: "华夏全球科技置换方案（长期）"
+      detail: "清仓后寻找更优质QDII替代（如纳指100/标普500指数基金，低费率+纯beta）；不宜立即换仓，等全球科技恐慌消退"
+      status: pending
+
+rebalance_log:
+  - date: "2026-07-24"
+    action: "三大操作执行：兴业银锡减半（1200→600股）、华夏全球科技清仓、碎片化尾仓全部清仓"
+    direction: defensive
+    note: >-
+      基于7/22-24连续三日深度分析，执行三项调仓：
+      1）兴业银锡31.37减半，回收约1.88万现金，剩余600股等31.50继续减；
+      2）华夏全球科技清仓（-17.87%持有亏损），斩断韩国半导体暴跌+全球AI资本开支恐惧的最大风险敞口；
+      3）动漫游戏+软件服务+通信设备+券商+创业板50合计约4万全部清仓，兑现碎片尾仓合并计划。
+      组合从18只压缩至约13只，现金升至43%，防御姿态到位。后续重点：等企稳信号后现金向宽基调拨+腾讯条件单加仓。
+  - date: "2026-07-22"
+    action: "黄金逻辑重大修正——基于年线回测+多因子框架重建"
+    direction: thesis_revision
+    note: "构建五因子框架，修正前海开源策略从减仓→持有观察"
+  - date: "2026-07-21"
+    action: "持仓全面分析 → 生成调仓计划(7条，P1-P7)"
+    direction: plan
+    note: "基于7/21收盘数据全面分析"

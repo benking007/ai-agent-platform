@@ -35,6 +35,7 @@ SOURCE_COMMANDS = {
     "paper_trade_weekly_snapshot": [_PYTHON, "-c", "from paper_trade_scheduler import weekly_snapshot_job; print(weekly_snapshot_job())"],
     "sentiment_analysis": [_PYTHON, "crawl_sentiment.py"],
     "kline_stats": [_PYTHON, "crawl_kline_stats.py"],
+    "hk_kline_stats": [_PYTHON, "crawl_hk_kline_stats.py"],
     # 行业龙头池：每日盘后流水线 / 每周维护建议（dry-run）
     "industry_leaders_daily": [
         _PYTHON, "-c",
@@ -49,9 +50,38 @@ SOURCE_COMMANDS = {
     "stock_tracker_leader_pick": [
         _PYTHON, "../../agents/stock-tracker/scripts/leader_paper_trade.py",
     ],
-    # red-k 趋势启动选股 v1（取代 low-position-pick + leader-pick）
-    # 跑在每日 15:20，输出 JSON 到 stock-tracker/data/red_k_pick_{date}.json
+    # ⚠️ DEPRECATED 2026-06-17：v2 reversal 上线后 red-k 策略暂停（连续 6 周盈亏比
+    # < 2:1，5 周零止盈，详见 stock-tracker/MEMORY.md 第 10 周复盘）。任务保留
+    # 是为了不打断历史日志连续性；cron_tasks 表 enabled=0 即可停跑。
     "red_k_pick": [_PYTHON, "red_k_pick.py"],
+    # 超跌反转 v2（2026-06-17 启用，取代 red_k_pick v1）
+    # 跑在每日 21:00（盘后 + 财务数据齐备后），输出 JSON 到
+    # stock-tracker/data/reversal_v2_pick_{date}.json。
+    # 哲学：找业绩还在增长的超跌错杀股；7 条入选规则（详见 reports/reversal_v2_strategy.md）
+    # 不传 --date 则脚本默认 today（北京时区）；交易日历会校验，非交易日空跑。
+    "reversal_pick_v2": [
+        _PYTHON,
+        "../../agents/stock-tracker/scripts/reversal_pick_v2.py",
+        "--max-mcap", "1000000",
+    ],
+    # 21:30 周一-五：紧跟 21:00 reversal_pick_v2 + 21:15 ST agent 唤醒之后；
+    # 拉 paper-trade 持仓 / 已平仓 → 计算 NAV / 累计胜率 / 盈亏比 → 写
+    # stock-tracker/data/portfolio_summary.json + 当日 reports/portfolio-summary-{date}.md。
+    # 不依赖外部凭证，直接走 fin-data HTTP。
+    "stock_tracker_portfolio_view": [
+        _PYTHON,
+        "../../agents/stock-tracker/scripts/portfolio_view.py",
+        "--strategy", "reversal", "--version", "v2.0",
+        "--capital", "100000", "--snapshot", "--out", "both",
+    ],
+    # 09:00 周一-五：盘前 30 分钟生成「ST 早盘操作指南」。需要 DINGTALK_WEBHOOK_URL
+    # / IMHUB_SMTP_PASS 等环境变量 → 用 bash 包装并 source /root/.agim/env。
+    # claude / codex CLI 也通过 PATH 解析。
+    "stock_tracker_morning_brief": [
+        "/bin/bash", "-lc",
+        "set -a; [ -f /root/.agim/env ] && . /root/.agim/env; set +a; "
+        f"{_PYTHON} ../../agents/stock-tracker/scripts/morning_brief_v2.py",
+    ],
     # 每日凌晨 3:00 跑表清理：按 cleanup_config.json 的 retention_days 删除旧行，
     # 跑完执行 OPTIMIZE TABLE 把磁盘还给 OS。--apply 启用真实清理。
     "cleanup_tables": [_PYTHON, "cleanup_tables.py", "--apply"],
@@ -106,7 +136,8 @@ def _now_iso() -> str:
 def init_cron_tables(db_path: Optional[str] = None) -> None:
     conn = get_connection(db_path)
     try:
-        conn.executescript(CRON_SCHEMA)
+        from db_connection import execute_schema
+        execute_schema(conn, CRON_SCHEMA)
         conn.commit()
     finally:
         conn.close()

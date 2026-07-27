@@ -27,6 +27,7 @@ from typing import Literal
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from _error_utils import safe_error
 from db_connection import get_connection
 
 from ._cache import ensure_mirror_tables_inner, get_or_fetch_daily
@@ -70,7 +71,10 @@ def mirror_stats():
     """各 mirror 表的行数、覆盖日期范围、最新落库时间。"""
     if not MIRROR_ENABLED:
         return JSONResponse(status_code=503, content={"error": "mirror_disabled"})
-    ensure_mirror_tables_inner()
+    try:
+        ensure_mirror_tables_inner()
+    except Exception as ex:  # noqa: BLE001
+        return safe_error("mirror_stats_unavailable", ex, status=503)
     out = {}
     conn = get_connection()
     try:
@@ -116,6 +120,16 @@ def mirror_refresh(
         return JSONResponse(status_code=503, content={"error": "mirror_disabled"})
     from ._cron import run_daily_refresh
     src_list = [s.strip() for s in sources.split(",") if s.strip()] or None
-    summary = run_daily_refresh(sources=src_list, backfill_days=backfill_days)
+    if src_list:
+        bad = [s for s in src_list if s not in TABLE_COLS]
+        if bad:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "bad_sources", "invalid": bad, "valid": sorted(TABLE_COLS)},
+            )
+    try:
+        summary = run_daily_refresh(sources=src_list, backfill_days=backfill_days)
+    except Exception as ex:  # noqa: BLE001
+        return safe_error("mirror_refresh_failed", ex, status=500)
     return {"sources": src_list or "default", "backfill_days": backfill_days,
             "summary": summary}

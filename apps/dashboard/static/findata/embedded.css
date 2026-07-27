@@ -265,6 +265,14 @@ html[data-theme="dark"] .fd-scope .topbar {
   animation: pageIn 0.24s ease;
 }
 .fd-scope .page.page-active { display: block; }
+.fd-scope .page-resonance-native {
+  padding: 0;
+  background: #030712;
+}
+.fd-scope .resonance-native-root {
+  min-height: calc(100vh - var(--topbar-h));
+  background: #030712;
+}
 
 @keyframes pageIn {
   from { opacity: 0; transform: translateY(6px); }

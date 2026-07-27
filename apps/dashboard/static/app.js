@@ -216,3 +216,21 @@ function renderBadge(status) {
   if (status === 'warn') return '<span class="badge badge-warn">注意</span>';
   return `<span class="badge">${status}</span>`;
 }
+
+
+// ─── Sidebar Collapse ─────────────────────────────────
+function toggleSidebar() {
+  const sidebar = document.getElementById('sidebar');
+  const collapsed = sidebar.classList.toggle('collapsed');
+  localStorage.setItem('sidebar-collapsed', collapsed ? '1' : '0');
+  // 图标旋转由 CSS .collapsed 状态自动处理
+}
+
+// Restore collapsed state on load
+(function() {
+  if (localStorage.getItem('sidebar-collapsed') === '1') {
+    const sidebar = document.getElementById('sidebar');
+    if (sidebar) sidebar.classList.add('collapsed');
+    // 图标旋转由 CSS .collapsed 状态自动处理
+  }
+})();

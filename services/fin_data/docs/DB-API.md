@@ -152,7 +152,7 @@
 
 - **`upsert_sentiment_cache(data: dict, db_path=None) -> None`**
   - 将一条五因子分析结果写入 `sentiment_cache` 表。
-  - `data` 字典应包含：`composite_score`、`level`、`advice`（dict）、`factors`（dict）、`distribution`（dict）、`keywords`（list）、`market_summary`（dict）、`dynamic_tips`（list）、`report_filename`、`is_mock`、`post_count`、`flash_count`、`elapsed_seconds`。
+  - `data` 字典应包含：`composite_score`、`level`、`advice`（dict）、`factors`（dict）、`distribution`（dict）、`keywords`（list）、`market_summary`（dict）、`dynamic_tips`（list）、`report_filename`、`is_mock`（固定 false）、`post_count`、`flash_count`、`guba_stock_count`、`guba_fund_count`、`elapsed_seconds`。
   - 按 `(date, time)` 做 `INSERT OR REPLACE`，同一时段最多一条。
 
 查询：
@@ -318,7 +318,10 @@
   "_meta": {
     "cached": true,
     "generated_at": "2026-04-10T14:30:00",
-    "is_mock": false
+    "post_count": 120,
+    "flash_count": 30,
+    "guba_stock_count": 80,
+    "guba_fund_count": 40
   },
   "composite_score": 0.6889,
   "level": "偏多",
@@ -368,9 +371,9 @@
 
 ### 手动刷新
 
-- `POST /api/v1/sentiment/refresh?cookie=xxx`
+- `POST /api/v1/sentiment/refresh`
 
-实时执行一次五因子分析（约 15-30 秒），结果写入数据库。仅供管理员手动使用。
+实时执行一次五因子分析（约 15-30 秒），结果写入数据库。社区文本来自东方财富股吧/基金吧 + 同花顺快讯，无需 Cookie。仅供管理员手动使用。
 
 ---
 

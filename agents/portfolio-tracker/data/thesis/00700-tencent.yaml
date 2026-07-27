@@ -1,0 +1,47 @@
+ts_code: 00700.HK
+name: 腾讯控股
+created: 2026-06-22
+last_review: 2026-06-22
+position: 见 holdings.yaml hk_broker
+
+thesis:
+  - 游戏（手游 + 端游）稳定现金流
+  - 广告（视频号 + 朋友圈）AI 驱动 ARPU 提升
+  - 金融科技（微信支付 + 理财通）牌照护城河
+  - 云（混元大模型 + ToB）2026 H2 兑现期
+
+# Q1 2026 基准
+kpis:
+  operate_income_yoy: 9.13   # %
+  holder_profit_yoy: 21.48   # %
+  gross_profit_ratio: 56.64  # %
+  eps_ttm: 25.77             # HKD
+  per_oi: 21.53              # P/E vs operating income, ratio
+  per_cf: 11.11              # P/E vs operating cash flow, ratio
+
+flags:
+  - "🟢 论点未坏（2026-06-22 评级）"
+
+triggers:
+  add_signal_1:
+    desc: 425 反弹收复（盘中触及 ≤425 后又收复 >425）
+    wired_in: scripts/trigger_alert_monitor.py
+    state_key: tencent_425_reclaim
+  add_signal_2:
+    desc: 南向连续 3 天净买入（至少 1 天 > 5 亿 HKD）
+    wired_in: scripts/trigger_alert_monitor.py
+    state_key: tencent_southbound_3d
+  warning:
+    desc: 收盘 < 400（PE < ~15.5，论点应该到不了）
+    wired_in: null   # 目前没接入，建议未来加 daily 收盘扫描
+  earnings_window:
+    desc: 2026-08-13 Q2 中报披露窗口
+    wired_in: data/reminders.yaml (id=tencent_2026_q2_earnings_window)
+
+next_review:
+  - 2026-08-13   # Q2 中报
+  - 2026-09-30   # Q3 业绩预告
+
+# fundamental_review.py 可读这个文件做"论点偏离"检测：把当前最新值 vs kpis 基准比对
+# 超过 5%/15% 自动 yellow/red flag。当前 fundamental_review.py 还没接 thesis_tracker
+# 操作，这里先沉淀数据，后续如需接入只要 grep data/thesis/*.yaml 读取即可。

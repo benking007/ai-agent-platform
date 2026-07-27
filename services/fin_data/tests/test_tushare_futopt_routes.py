@@ -137,6 +137,14 @@ def test_fut_weekly_monthly_with_freq(client):
     assert cap[-1][1]["freq"] == "week"
 
 
+def test_fut_weekly_monthly_rejects_bad_freq(client):
+    c, _ = client
+    r = c.get("/api/v1/tushare/fut/weekly-monthly",
+              params={"ts_code": "CU2606.SHF", "freq": "day"})
+    assert r.status_code == 400
+    assert "invalid freq" in r.json()["error"]
+
+
 def test_fut_limit_routes_to_ft_limit(client):
     """期货涨跌停 → ft_limit（注意非 fut_limit）"""
     c, cap = client
@@ -274,6 +282,14 @@ def test_opt_mins_with_ts_freq_and_datetime(client):
     assert r.status_code == 200
     assert cap[-1][0] == "opt_mins"
     assert cap[-1][1]["freq"] == "5min"
+
+
+def test_opt_mins_rejects_bad_freq(client):
+    c, _ = client
+    r = c.get("/api/v1/tushare/opt/mins",
+              params={"ts_code": "10007976.SH", "freq": "2min"})
+    assert r.status_code == 400
+    assert "invalid freq" in r.json()["error"]
 
 
 # ---- error / limit -------------------------------------------------------

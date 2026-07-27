@@ -1,0 +1,281 @@
+# Portfolio Tracker - 持仓清单（机器可读）
+# 更新规则：仓位变动、触发位调整、新增/移除标的时编辑本文件
+# 三色 flag 阈值：🟢≤5% 🟡5-15% 🔴>15%或破坏论点
+#
+# proxy_chain 说明（2026-06-09 新增；2026-06-09 修订 QDII 链）：
+#   estimate_fund_nav_today 用退避链按优先级尝试每个 entry，第一个成功的拿来用。
+#   type 取值：
+#     - benchmark_index_realtime: 用基准指数的腾讯实时（symbol=sh000905 等）
+#     - etf_realtime:             用同主题 ETF 的腾讯实时（code=510500.SH 等）
+#     - mx_industry_realtime:     妙想申万行业实时（需 MX_APIKEY，耗配额，默认跳过）
+#     - global_index_realtime:    全球指数实时（暂未实现，留位）
+#     - sw_daily_lagged:          fin-data sw_daily 昨日数据（兜底，T+1 lag）
+#     - commodity_realtime:       fin-data precious-metals 实时（product_key=hf_XAU 等）
+#     - global_index_daily:       fin-data tushare/index/quote/global（IXIC 等，取最新一根 K）
+#     - etf_us_daily:             fin-data tushare/us/quote/daily（QQQ/SPY 等，取最新一根 K）
+#   旧字段（industry_distribution / global_index_proxy / commodity_proxy）保留向后兼容，
+#   当 proxy_chain 缺失或全部失败时按旧逻辑跑（在 common.py 内统一处理）。
+#
+# QDII 净值代理铁律（2026-06-09 修订）：
+#   中国 QDII 基金"日期 X 净值"反映 X 当天凌晨美股收盘 = X-1 个美股交易日。
+#   因此正确代理 = 上一美股交易日的美股收盘 pct_chg，而不是当下 A 股纳指 ETF
+#   实时（实时反映 *期货预期*，与 QDII 真实算法经常背离几个 pct）。
+#   推荐优先级：etf_us_daily QQQ → etf_us_daily SPY → global_index_daily IXIC
+#                → etf_realtime 159632/513100（兜底：期货预期代理，仅当美股 daily
+#                未同步时使用）。
+
+core:
+  - code: "014156.OF"
+    name: "国泰海通中证500指数增强"
+    role: "A股β+α核心"
+    benchmark: "中证500 (000905.SH)"
+    manager: "胡崇海"
+    type: "fund"
+    # 2026-06-09: 来自天天基金 APP 行业分布截图（合计 89.38%，剩余 ~10.62% 走 fallback）
+    proxy_chain:
+      - type: benchmark_index_realtime
+        symbol: "sh000905"
+        note: "中证500 指数实时 — 跟踪基准最准"
+      - type: etf_realtime
+        code: "510500.SH"
+        note: "中证500 ETF 实时 — 跟踪同一指数"
+      - type: mx_industry_realtime
+        industries:
+          "801080.SI": 30.18
+          "801890.SI": 22.91
+          "801050.SI": 20.26
+          "801150.SI": 9.57
+          "801120.SI": 6.46
+        note: "妙想申万行业实时加权（需 MX_APIKEY，默认 disabled）"
+        disabled: true
+      - type: sw_daily_lagged
+        industries:
+          "801080.SI": 30.18
+          "801890.SI": 22.91
+          "801050.SI": 20.26
+          "801150.SI": 9.57
+          "801120.SI": 6.46
+        note: "fin-data sw_daily 兜底，T+1 lag"
+    # legacy（向后兼容，proxy_chain 失败时使用）
+    industry_distribution:
+      "801080.SI": 30.18  # 电子（科技）
+      "801890.SI": 22.91  # 机械设备（制造）
+      "801050.SI": 20.26  # 有色金属（资源）
+      "801150.SI": 9.57   # 医药生物
+      "801120.SI": 6.46   # 食品饮料（消费）
+
+  # 2026-06-10 新增 — A 股指数基金（被动型，等同于指数论点）
+  - code: "011609.OF"
+    name: "易方达科创50ETF联接"
+    role: "A 股科创板成长 (AI/半导体国产替代)"
+    benchmark: "科创50 (000688.SH)"
+    type: "fund"
+    proxy_chain:
+      - type: benchmark_index_realtime
+        symbol: "sh000688"
+        note: "科创50 指数实时"
+      - type: etf_realtime
+        code: "588000.SH"
+        note: "科创50 ETF 实时"
+
+  - code: "160424.OF"
+    name: "华安创业板50ETF联接"
+    role: "A 股创业板成长 (新能源/医药/电子龙头)"
+    benchmark: "创业板50 (399673.SZ)"
+    type: "fund"
+    proxy_chain:
+      - type: benchmark_index_realtime
+        symbol: "sz399673"
+        note: "创业板50 指数实时"
+      - type: etf_realtime
+        code: "159949.SZ"
+        note: "创业板50 ETF 华安"
+
+  - asset: "gold"
+    name: "黄金资产"
+    forms: ["实物金", "黄金ETF", "积存金"]
+    cost_basis_usd: 4350
+    target_weight_pct: "10-15"
+    triggers:
+      reduce_aggressive: "USD/oz < 3700 (=cost -15%)"
+      add_zone: "USD/oz < 4000 (=cost -8%)"
+
+ai_satellite:
+  - ts_code: "00700.HK"
+    name: "腾讯控股"
+    thesis: "AI 应用 (微信生态)"
+    memo_ids: [41, 42, 43]
+    type: "hk_stock"
+    triggers:
+      pe_min: 12
+      revenue_yoy_min: 0.05
+
+  - ts_code: "02722.HK"
+    name: "重庆机电"
+    thesis: "AI 电力 (柴发) + 国资改革"
+    memo_ids: [44, 45, 46, 47]
+    type: "hk_stock"
+    triggers:
+      gross_margin_min: 0.14
+
+  - code: "016665.OF"
+    name: "天弘全球高端制造混合 QDII"
+    thesis: "AI 算力中游硬件"
+    memo_ids: [55]
+    manager: "刘冬"
+    type: "fund"
+    qdii: true   # 2026-06-09: 启用 mx_data top10 拉取（Tushare fund_portfolio 对 QDII 无覆盖）
+    # top10_static (2025-12-31 报告期): mx_data 返回最新季度，季度披露后手动更新
+    # market: us / a / hk / intl, stk_mkv_ratio=占净值比%
+    top10_static:
+      report_period: "2025-12-31"
+      items:
+        - {symbol: "AVGO.O",   name: "博通",                 stk_mkv_ratio: 5.80, market: "us"}
+        - {symbol: "NVDA.O",   name: "英伟达",               stk_mkv_ratio: 5.21, market: "us"}
+        - {symbol: "300308.SZ", name: "中际旭创",             stk_mkv_ratio: 3.88, market: "a"}
+        - {symbol: "300502.SZ", name: "新易盛",               stk_mkv_ratio: 3.77, market: "a"}
+        - {symbol: "300476.SZ", name: "胜宏科技",             stk_mkv_ratio: 3.43, market: "a"}
+        - {symbol: "TSM.N",    name: "台积电",               stk_mkv_ratio: 3.39, market: "us"}
+        - {symbol: "GOOG.O",   name: "谷歌-C",               stk_mkv_ratio: 2.28, market: "us"}
+        - {symbol: "LITE.O",   name: "Lumentum Holdings",   stk_mkv_ratio: 2.26, market: "us"}
+        - {symbol: "VRT.N",    name: "Vertiv Holdings",     stk_mkv_ratio: 2.17, market: "us"}
+        - {symbol: "TSEM.O",   name: "Tower半导体",          stk_mkv_ratio: 1.97, market: "us"}
+    triggers:
+      theme_match_min: 0.60
+    # 2026-06-09 修订: QDII 净值=上一美股交易日收盘 → 优先用美股 ETF daily（QQQ/SPY），
+    # 兜底再用 A 股纳指 ETF 实时（仅当美股 daily 未同步时启用，且数值代表期货预期，
+    # 可能与 QDII 真实净值偏差几个 pct）。
+    proxy_chain:
+      - type: etf_us_daily
+        symbol: "QQQ"
+        note: "纳指100 ETF 美股收盘 — 与 QDII 真实算法一致（X-1 美股交易日）"
+      - type: etf_us_daily
+        symbol: "SPY"
+        note: "标普500 ETF 美股收盘 — 更宽广基，纳指未同步时备用"
+      - type: global_index_daily
+        symbol: "IXIC"
+        note: "纳斯达克综合指数收盘 — fin-data IXIC mirror 有 T+1~T+2 lag"
+      - type: etf_realtime
+        code: "159632.SZ"
+        note: "兜底：A 股纳指 ETF 实时（反映期货预期，与 QDII 真实净值经常背离 1-3pct）"
+      - type: etf_realtime
+        code: "513100.SH"
+        note: "兜底：A 股纳指 ETF 国泰（期货预期代理）"
+    # legacy
+    global_index_proxy:
+      "IXIC": 100.0
+
+  - code: "021277.OF"
+    name: "广发全球精选股票 QDII C"
+    thesis: "全球 AI 科技龙头 + 智谱独家"
+    memo_ids: [56]
+    manager: "李耀柱"
+    type: "fund"
+    qdii: true   # 2026-06-09: 启用 mx_data top10 拉取
+    # top10_static (2025-12-31 报告期, mx_data 拉取)
+    top10_static:
+      report_period: "2025-12-31"
+      items:
+        - {symbol: "GOOG.O", name: "谷歌-C",                stk_mkv_ratio: 6.48, market: "us"}
+        - {symbol: "NVDA.O", name: "英伟达",                stk_mkv_ratio: 5.67, market: "us"}
+        - {symbol: "AAPL.O", name: "苹果",                  stk_mkv_ratio: 4.93, market: "us"}
+        - {symbol: "AVGO.O", name: "博通",                  stk_mkv_ratio: 4.44, market: "us"}
+        - {symbol: "AMZN.O", name: "亚马逊",                stk_mkv_ratio: 3.71, market: "us"}
+        - {symbol: "LITE.O", name: "Lumentum Holdings",    stk_mkv_ratio: 3.64, market: "us"}
+        - {symbol: "MSFT.O", name: "微软",                  stk_mkv_ratio: 3.41, market: "us"}
+        - {symbol: "PM.N",   name: "菲利普莫里斯国际",          stk_mkv_ratio: 2.79, market: "us"}
+        - {symbol: "SNDK.O", name: "闪迪",                  stk_mkv_ratio: 2.71, market: "us"}
+        - {symbol: "TSLA.O", name: "特斯拉",                stk_mkv_ratio: 2.62, market: "us"}
+    # 2026-06-09 修订: 同 016665，但持仓含标普 500 个股，QQQ + SPY 混合更准。
+    proxy_chain:
+      - type: etf_us_daily
+        symbol: "QQQ"
+        note: "纳指100 ETF 美股收盘 — AI 科技龙头权重高"
+      - type: etf_us_daily
+        symbol: "SPY"
+        note: "标普500 ETF 美股收盘 — 持仓覆盖更广"
+      - type: global_index_daily
+        symbol: "IXIC"
+        note: "纳斯达克综合指数收盘"
+      - type: etf_realtime
+        code: "159632.SZ"
+        note: "兜底：A 股纳指 ETF 华安实时（期货预期代理）"
+      - type: etf_realtime
+        code: "513100.SH"
+        note: "兜底：A 股纳指 ETF 国泰实时"
+      - type: etf_realtime
+        code: "513500.SH"
+        note: "兜底：A 股标普500 ETF 博时实时"
+    # legacy
+    global_index_proxy:
+      "IXIC": 100.0
+
+  # 2026-06-10 新增 — 海外科技 QDII 卫星（2026-06-10 修订代码 022186→022184，原代码是债券基金）
+  - code: "022184.OF"
+    name: "富国全球科技互联网股票(QDII)C"
+    thesis: "海外科技+互联网龙头分散持仓"
+    manager: "赵年珅"
+    type: "fund"
+    qdii: true
+    # top10 (em_pingzhongdata, 2026-06-09): TSM/NVDA/GOOGL/美团/AMD/小米/海力士/INTC/ASML/三星
+    proxy_chain:
+      - type: etf_us_daily
+        symbol: "QQQ"
+        note: "纳指100 ETF 美股收盘"
+      - type: etf_us_daily
+        symbol: "SPY"
+        note: "标普500 ETF 美股收盘"
+      - type: global_index_daily
+        symbol: "IXIC"
+        note: "纳斯达克综合指数"
+
+precious_leverage:
+  # 2026-06-10 修订：实际用户持仓为 002207 前海金银珠宝（同主题、同公司），
+  # 历史档案以 001302 命名是误植。两个 ts_code 都跟踪贵金属 + 金矿股，
+  # proxy_chain 通用，论点共享。后续仅维护 002207。
+  - code: "002207.OF"
+    name: "前海金银珠宝"
+    legacy_code: "001302.OF"
+    thesis: "贵金属杠杆代理 β=1.5-2x"
+    memo_ids: [53, 54]
+    manager: "吴国清"
+    type: "fund"
+    # 2026-06-09: top10 已覆盖 81.5% 全黄金股；剩余 ~18.5% 仍为黄金/有色
+    proxy_chain:
+      - type: commodity_realtime
+        product_key: "hf_XAU"
+        note: "伦敦金现货实时 — 黄金基金最准（与 top10 黄金股一致）"
+      - type: etf_realtime
+        code: "518880.SH"
+        note: "黄金 ETF 华安 — 与伦敦金高度相关"
+      - type: etf_realtime
+        code: "512400.SH"
+        note: "有色金属 ETF — 黄金股代理（兜底）"
+      - type: sw_daily_lagged
+        industries:
+          "801050.SI": 100.0
+        note: "兜底：申万有色金属 T+1"
+    # legacy
+    commodity_proxy:
+      "hf_XAU": 100.0
+    reduce_triggers:
+      nav_2_55: "减仓 1/3 (修复一半)"
+      nav_2_69: "再减 1/3 (回到起跌)"
+      nav_2_85: "减剩余 (创新高)"
+    cleanup_triggers:
+      beta_drift: "连续 1 个月 β<1.0 或 >3.0"
+      manager_change: "吴国清离任"
+
+  - ts_code: "000426.SZ"
+    name: "兴业银锡"
+    thesis: "白银周期 + 全球资源争夺"
+    memo_ids: [49, 50]
+    type: "a_stock"
+    position: "small"
+    h_share_pending: true
+
+watchlist:
+  - ts_code: "00285.HK"
+    name: "比亚迪电子"
+    type: "hk_stock"
+    note: "已清仓，仍跟踪 AI 算力布局"

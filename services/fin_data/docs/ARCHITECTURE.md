@@ -486,12 +486,11 @@ fin-data/
 │   ├── strategy_adapter.py backtest.py
 │   └── seeds/ (12 个主题种子包)
 ├── requirements.txt             # Python 依赖
-├── .env.example                 # 🆕 FIN_DATA_ADMIN_PASSWORD / XUEQIU_COOKIE /
+├── .env.example                 # FIN_DATA_ADMIN_PASSWORD /
 │                                #     JIN10_MCP_TOKEN / DB_* 等环境变量模板
-├── deploy.sh                    # 部署管理脚本（.env 手写解析器 🆕）
+├── deploy.sh                    # 部署管理脚本（.env 手写解析器）
 ├── data/                        # 数据文件（运行时生成）
-│   ├── fin_data.db              # SQLite 模式的数据库
-│   └── xueqiu_cookie.txt        # 🆕 可选：雪球 Cookie 文件（覆盖 env 优先级）
+│   └── fin_data.db              # SQLite 模式的数据库
 ├── static/                      # Web UI
 │   ├── new_index.html           # 🆕 Claude 风格 SPA 入口
 │   ├── new_app.js               # 🆕 SPA 路由 + api/apiAdmin/密码模态
@@ -601,12 +600,12 @@ POST   /api/v1/paper-trade/runs/close-due
 
 | 环境变量 | 用途 | 备注 |
 |---------|------|------|
-| `XUEQIU_COOKIE` | 雪球社区数据采集（情绪分析） | Cookie 失效时 `crawl_sentiment` 会降级到 mock 数据；前端总览页情绪卡会出现黄色横幅提示更新 |
-| `XUEQIU_COOKIE_FILE` | 可选，指向 cookie 文件 | 优先于 `XUEQIU_COOKIE` |
 | `JIN10_MCP_TOKEN` | 金十数据 MCP Bearer token | 走标准 HTTP 协议，详见 §12 |
 | `JIN10_MCP_ENDPOINT` | 可选，覆盖默认 `https://mcp.jin10.com/mcp` | |
 
-所有第三方凭证**只从 env 读**，不落盘 / 不入 git。`data/xueqiu_cookie.txt` 可作为 env 的替代（更新无需重启），已在 `.gitignore`。
+情绪分析社区文本源为东方财富股吧/基金吧 + 同花顺快讯，**不再依赖雪球 Cookie，也不再降级到 mock 数据**。
+
+所有第三方凭证**只从 env 读**，不落盘 / 不入 git。
 
 ### 13.3 `.env` 加载
 

@@ -10,14 +10,16 @@ from fastapi import APIRouter, Query
 
 from aspd_cninfo_client import CninfoError, query_announcements
 
-from ._common import bad_code_response, log, service_unavailable, validate_code
+from ._common import bad_code_response, first_valid_code, log, service_unavailable
 
 router = APIRouter()
 
 
 @router.get("/announcements")
 def aspd_announcements(
-    code: str = Query(..., description="A 股代码 6 位数字"),
+    code: str | None = Query(None, description="A 股代码 6 位数字"),
+    symbol: str | None = Query(None, description="code 的兼容别名"),
+    org_id: str | None = Query(None, alias="orgId", description="旧版 orgId 参数兼容，如 gssz000001"),
     page_size: int = Query(30, ge=1, le=100, description="每页条数 1-100"),
     page_num: int = Query(1, ge=1, le=50, description="页码"),
     se_date: str = Query("", description="日期区间 YYYY-MM-DD~YYYY-MM-DD，空=不限"),
@@ -27,9 +29,9 @@ def aspd_announcements(
 
     `adjunct_url` 是 cninfo 相对路径（如有 PDF），caller 自行拼绝对 URL 前缀。
     """
-    ok = validate_code(code)
+    ok = first_valid_code(code, symbol, org_id)
     if not ok:
-        return bad_code_response()
+        return bad_code_response("code/symbol/orgId 必须包含 6 位数字股票代码")
     code = ok
     try:
         rows = query_announcements(

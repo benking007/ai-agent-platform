@@ -76,6 +76,8 @@ def client(monkeypatch):
         raise AssertionError(f"unexpected api: {api_name}")
 
     monkeypatch.setattr(tcp, "call", fake_call)
+    import data_mirror
+    monkeypatch.setattr(data_mirror, "MIRROR_ENABLED", False)
 
     import tushare_stock_routes
     app = FastAPI()

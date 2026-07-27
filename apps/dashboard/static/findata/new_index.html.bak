@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>fin-data · 财经数据后台</title>
+  <link rel="stylesheet" href="/static/findata/new_style.css?v=20260606-aspd2">
+</head>
+<body>
+  <div class="app">
+    <!-- 侧边导航 -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <h1 class="sidebar-logo">fin-data</h1>
+        <p class="sidebar-subtitle">财经数据后台</p>
+      </div>
+      <nav class="sidebar-nav" id="sidebar-nav">
+        <!-- 由 new_app.js 动态生成 -->
+      </nav>
+      <div class="sidebar-footer">
+        <div class="sidebar-status" id="sidebar-status">
+          <span class="status-dot"></span>
+          <span>连接中...</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 主内容区 -->
+    <div class="main">
+      <!-- 顶栏 -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="btn btn-icon mobile-menu-btn" id="mobile-menu-btn" aria-label="菜单">☰</button>
+          <h2 class="topbar-title" id="topbar-title">总览</h2>
+        </div>
+        <div class="topbar-right">
+          <button class="btn btn-icon theme-toggle" id="theme-toggle" title="切换主题">🌙</button>
+        </div>
+      </header>
+
+      <!-- 页面容器 -->
+      <div class="page-container">
+        <!-- 1. 总览 Dashboard -->
+        <section id="page-dashboard" class="page page-active">
+          <div class="page-header">
+            <h3>市场总览</h3>
+            <span class="text-muted" id="dashboard-update-time"></span>
+          </div>
+          <!-- 指数行情卡片 -->
+          <div class="stat-grid" id="dashboard-indices"></div>
+          <!-- 情绪分析 + 市场数据 -->
+          <div class="dashboard-grid">
+            <div class="card" id="dashboard-sentiment">
+              <h4 class="card-title">市场情绪</h4>
+              <div id="sentiment-content"></div>
+            </div>
+            <div class="card" id="dashboard-kline">
+              <h4 class="card-title">红K线 TOP</h4>
+              <div id="kline-top-content"></div>
+            </div>
+          </div>
+          <!-- 最新快讯 + 热门题材 -->
+          <div class="dashboard-grid">
+            <div class="card" id="dashboard-flash">
+              <h4 class="card-title">最新快讯</h4>
+              <div id="flash-latest-content"></div>
+            </div>
+            <div class="card" id="dashboard-topics">
+              <h4 class="card-title">热门题材</h4>
+              <div id="topics-latest-content"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. 数据检索 -->
+        <section id="page-search" class="page">
+          <div class="page-header">
+            <h3>数据检索</h3>
+            <span class="text-muted">本地落库的 sources（同花快讯 / 优品题材 / 涨停池 等）</span>
+          </div>
+          <!-- ASPD 跳转提示 — 本检索页结构是 "按日期 list / 关键词 search"，
+               不适合 ASPD 系列（按 code 查的研报 / 公告 / EPS / F10 等）。
+               把用户导向独立 ASPD 页是最干净的做法。 -->
+          <div class="card" style="background: var(--bg-soft, #f7f9ff); border-left: 3px solid var(--primary, #4c6ef5); margin-bottom: 12px;">
+            <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+              <span style="font-size: 20px;">🔌</span>
+              <div style="flex: 1; min-width: 240px;">
+                <strong>找研报 / 公告 / EPS 一致预期 / F10 / 五档 / 分钟资金流？</strong>
+                <div class="text-muted" style="font-size: 12px; margin-top: 2px;">
+                  这些走 A 股直连数据源（ASPD），UI 按个股查询而不是按日期/关键词，请去专属页面。
+                </div>
+              </div>
+              <a href="#aspd" class="btn btn-primary">打开 ASPD 直连页</a>
+            </div>
+          </div>
+          <!-- 数据源选择 tabs -->
+          <div class="tabs" id="search-source-tabs"></div>
+          <!-- 搜索表单 -->
+          <div class="card">
+            <div class="search-form" id="search-form-area">
+              <div class="search-bar">
+                <input type="text" id="search-keyword" placeholder="输入关键词搜索..." />
+                <button class="btn btn-primary" id="search-btn">搜索</button>
+              </div>
+              <div class="search-filters" id="search-filters">
+                <!-- 每个数据源的额外过滤条件由 JS 动态渲染 -->
+              </div>
+            </div>
+          </div>
+          <!-- 搜索结果 -->
+          <div class="card" id="search-results-card" style="display:none">
+            <div class="card-header">
+              <h4 class="card-title">搜索结果</h4>
+              <span class="badge" id="search-count"></span>
+            </div>
+            <div id="search-results"></div>
+          </div>
+        </section>
+
+        <!-- 2.5 ASPD 直连数据源（A 股直连，非 Tushare） -->
+        <section id="page-aspd" class="page">
+          <div class="page-header">
+            <h3>ASPD 直连数据源</h3>
+            <span class="text-muted">东财 / 巨潮 / 同花顺 / 通达信 — Tushare 没有的能力</span>
+          </div>
+
+          <!-- 子能力切换 -->
+          <div class="tabs" id="aspd-tabs">
+            <button class="tab-item active" data-tab="research">研报</button>
+            <button class="tab-item" data-tab="announcements">公告</button>
+            <button class="tab-item" data-tab="eps">一致预期 EPS</button>
+            <button class="tab-item" data-tab="f10">F10 文本</button>
+            <button class="tab-item" data-tab="quote">五档盘口</button>
+            <button class="tab-item" data-tab="moneyflow">分钟资金流</button>
+          </div>
+
+          <!-- 各 tab 的查询表单 + 结果，由 page_aspd.js 渲染 -->
+          <div class="card">
+            <div id="aspd-form-area"></div>
+          </div>
+          <div class="card" id="aspd-results-card" style="display:none">
+            <div class="card-header">
+              <h4 class="card-title" id="aspd-results-title">查询结果</h4>
+              <span class="badge" id="aspd-count"></span>
+            </div>
+            <div id="aspd-results"></div>
+          </div>
+
+          <!-- 端点能力清单（一次拉 /aspd/sources） -->
+          <div class="card" style="margin-top: 12px;">
+            <div class="card-header">
+              <h4 class="card-title">能力清单 (sources)</h4>
+              <span class="text-muted" id="aspd-sources-hint" style="font-size:12px"></span>
+            </div>
+            <div id="aspd-sources-content"></div>
+          </div>
+        </section>
+
+        <!-- 3. 策略观察池 -->
+        <section id="page-strategy" class="page">
+          <div class="page-header">
+            <h3>策略观察池</h3>
+          </div>
+          <div class="card">
+            <div class="strategy-controls">
+              <div class="form-group">
+                <label>交易日期</label>
+                <input type="date" id="strategy-date" />
+              </div>
+              <div class="form-group">
+                <label>策略</label>
+                <select id="strategy-select">
+                  <option value="org_consensus">机构共识</option>
+                  <option value="popular_org">人气+资金共振</option>
+                  <option value="topic_leaders">题材龙头</option>
+                  <option value="emo_strength">情绪强度</option>
+                  <option value="flash_driven">快讯驱动</option>
+                  <option value="industry_leader_consensus">行业龙头共振</option>
+                </select>
+              </div>
+              <button class="btn btn-primary" id="strategy-run-btn">运行策略</button>
+            </div>
+          </div>
+          <div class="card" id="strategy-results-card" style="display:none">
+            <div class="card-header">
+              <h4 class="card-title" id="strategy-title"></h4>
+              <span class="badge" id="strategy-count"></span>
+            </div>
+            <div id="strategy-results"></div>
+          </div>
+        </section>
+
+        <!-- 4. 条件选股 -->
+        <section id="page-conditions" class="page">
+          <div class="page-header">
+            <h3>条件选股</h3>
+            <span class="text-muted">通过海通实时选股平台按预设策略或自定义条件筛选 A 股</span>
+          </div>
+          <div class="card">
+            <div class="form-row">
+              <div class="form-group" style="min-width:220px;flex:1">
+                <label>预设策略</label>
+                <select id="cond-strategy" class="form-input"></select>
+              </div>
+              <div class="form-group" style="min-width:320px;flex:2">
+                <label>自定义条件（填写则忽略预设）</label>
+                <input type="text" id="cond-query" class="form-input"
+                       placeholder="例如：箱体突破 或 任意条件表达" />
+              </div>
+              <div class="form-group" style="width:100px">
+                <label>条数</label>
+                <input type="number" id="cond-limit" class="form-input" value="50" min="1" max="500" />
+              </div>
+              <div class="form-group" style="align-self:end">
+                <button class="btn btn-primary" id="cond-run-btn">查询选股结果</button>
+              </div>
+            </div>
+          </div>
+          <div class="card" id="cond-results-card" style="display:none">
+            <div class="card-header">
+              <h4 class="card-title" id="cond-results-title">查询结果</h4>
+              <span class="badge" id="cond-count"></span>
+            </div>
+            <div id="cond-results"></div>
+          </div>
+        </section>
+
+        <!-- 5. 行业龙头 -->
+        <section id="page-leaders" class="page">
+          <div class="page-header">
+            <h3>行业龙头池</h3>
+          </div>
+          <div class="leaders-layout">
+            <!-- 左侧行业树 -->
+            <div class="card leaders-tree-card">
+              <h4 class="card-title">行业分类</h4>
+              <div id="leaders-tree" class="leaders-tree"></div>
+            </div>
+            <!-- 右侧主内容 -->
+            <div class="leaders-main">
+              <!-- 工具栏 -->
+              <div class="card">
+                <div class="leaders-toolbar">
+                  <input type="text" id="leaders-industry" placeholder="行业代码" class="form-input" />
+                  <select id="leaders-listing" class="form-input">
+                    <option value="">全部</option>
+                    <option value="CN">A 股</option>
+                    <option value="HK">港股</option>
+                  </select>
+                  <select id="leaders-tier" class="form-input">
+                    <option value="">全部 tier</option>
+                    <option value="1">tier 1 绝对</option>
+                    <option value="2">tier 2 次龙头</option>
+                    <option value="3">tier 3 候选</option>
+                  </select>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="leaders-recursive" /> 递归子行业
+                  </label>
+                  <button class="btn btn-primary" id="leaders-load-btn">查询</button>
+                </div>
+              </div>
+              <!-- 龙头列表 -->
+              <div class="card">
+                <div class="card-header">
+                  <h4 class="card-title">在池龙头</h4>
+                  <span class="badge" id="leaders-count"></span>
+                </div>
+                <div id="leaders-table"></div>
+              </div>
+              <!-- 反查 -->
+              <div class="card">
+                <h4 class="card-title">股票反查</h4>
+                <div class="search-bar" style="margin-bottom:12px">
+                  <input type="text" id="leaders-bystock-input" placeholder="输入股票代码" />
+                  <button class="btn btn-secondary" id="leaders-bystock-btn">反查</button>
+                </div>
+                <div id="leaders-bystock-result"></div>
+              </div>
+              <!-- Diff -->
+              <div class="card">
+                <h4 class="card-title">区间变化对比</h4>
+                <div class="form-row" style="margin-bottom:12px">
+                  <input type="date" id="leaders-diff-from" class="form-input" />
+                  <span class="text-muted">至</span>
+                  <input type="date" id="leaders-diff-to" class="form-input" />
+                  <button class="btn btn-secondary" id="leaders-diff-btn">对比</button>
+                </div>
+                <div id="leaders-diff-result"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. 模拟交易 -->
+        <section id="page-trade" class="page">
+          <div class="page-header">
+            <h3>模拟交易</h3>
+          </div>
+          <!-- 总览卡片 -->
+          <div class="stat-grid" id="trade-overview"></div>
+          <!-- 二级 tab -->
+          <div class="tabs" id="trade-tabs">
+            <button class="tab-item active" data-tab="positions">持仓</button>
+            <button class="tab-item" data-tab="trades">交易流水</button>
+            <button class="tab-item" data-tab="runs">策略批次</button>
+          </div>
+          <div class="card">
+            <div id="trade-content"></div>
+          </div>
+        </section>
+
+        <!-- 6. 贵金属行情 -->
+        <section id="page-precious" class="page">
+          <div class="page-header">
+            <h3>贵金属行情</h3>
+            <div style="display:flex; gap:8px; align-items:center">
+              <span class="text-muted" id="precious-meta"></span>
+              <button class="btn btn-secondary btn-sm" id="precious-refresh-btn">刷新</button>
+            </div>
+          </div>
+          <div id="precious-list"></div>
+        </section>
+
+        <!-- 7. 系统管理 -->
+        <section id="page-system" class="page">
+          <div class="page-header">
+            <h3>系统管理</h3>
+          </div>
+          <!-- 健康状态 -->
+          <div class="stat-grid" id="system-health"></div>
+          <!-- ASPD 上游健康面板（A 股直连数据源 / 非 Tushare） -->
+          <div class="card" id="aspd-health-card" style="margin-top: 12px;">
+            <h4 class="card-title">ASPD 上游（A 股直连）</h4>
+            <div id="aspd-health-content"></div>
+          </div>
+          <!-- 二级 tab -->
+          <div class="tabs" id="system-tabs">
+            <button class="tab-item active" data-tab="cron">定时任务</button>
+            <button class="tab-item" data-tab="kline">红K线排行</button>
+          </div>
+          <div class="card">
+            <div id="system-content"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- 底部导航（移动端） -->
+  <nav class="bottom-nav" id="bottom-nav">
+    <!-- 由 new_app.js 动态生成 -->
+  </nav>
+
+  <!-- 脚本加载（v 用于破坏旧浏览器缓存，每次重大更新递增） -->
+  <script src="/static/findata/new_app.js?v=20260606-aspd2"></script>
+  <script src="/static/findata/page_dashboard.js?v=20260606-aspd2"></script>
+  <script src="/static/findata/page_search.js?v=20260606-aspd2"></script>
+  <script src="/static/findata/page_aspd.js?v=20260606-aspd2"></script>
+  <script src="/static/findata/page_strategy.js?v=20260606-aspd2"></script>
+  <script src="/static/findata/page_conditions.js?v=20260606-aspd2"></script>
+  <script src="/static/findata/page_leaders.js?v=20260606-aspd2"></script>
+  <script src="/static/findata/page_trade.js?v=20260606-aspd2"></script>
+  <script src="/static/findata/page_precious.js?v=20260606-aspd2"></script>
+  <script src="/static/findata/page_system.js?v=20260606-aspd2"></script>
+</body>
+</html>

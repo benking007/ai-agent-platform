@@ -14,7 +14,7 @@
     python3 crawl_guba.py --stock-only              # 只采股吧
 
 采集策略：
-  - 股吧：用AKShare获取雪球热门股票排行，抓取前N只股票的股吧最新帖子
+  - 股吧：默认采集大盘指数吧（上证/深成/创业板/恒生），抓取最新帖子
   - 基金吧：直接从jj.html获取全市场基金最新讨论
 """
 
@@ -93,32 +93,8 @@ class GubaScraper:
             time.sleep(REQUEST_DELAY)
         return None
 
-    def get_hot_stocks(self, use_akshare: bool = False) -> list[str]:
-        """
-        获取股票/指数代码列表
-
-        Args:
-            use_akshare: 是否用AKShare获取个股排行（默认False，使用大盘指数吧）
-        """
-        if use_akshare:
-            try:
-                import akshare as ak
-                df = ak.stock_hot_tweet_xq(symbol="本周新增")
-                if df is not None and len(df) > 0:
-                    symbols = []
-                    for _, row in df.head(MAX_STOCKS).iterrows():
-                        code = row.get("股票代码", "")
-                        if code.startswith("SH") or code.startswith("SZ"):
-                            symbols.append(code.lower())
-                        elif code.isdigit():
-                            prefix = "sh" if code.startswith(("6", "9")) else "sz"
-                            symbols.append(f"{prefix}{code}")
-                    if symbols:
-                        logger.info(f"从AKShare获取热门股票: {len(symbols)}只")
-                        return symbols
-            except Exception as e:
-                logger.warning(f"AKShare获取失败: {e}")
-
+    def get_hot_stocks(self) -> list[str]:
+        """获取股票/指数代码列表（默认使用大盘指数吧，不依赖雪球）。"""
         logger.info(f"使用大盘指数吧列表: {len(DEFAULT_HOT_STOCKS)}只")
         return DEFAULT_HOT_STOCKS
 

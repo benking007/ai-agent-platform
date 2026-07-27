@@ -187,10 +187,10 @@ def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) ->
 
 def calc_stats_from_db(lookback: int = 30) -> list[dict]:
     """
-    从 daily_kline 表读取最近 N 天数据，计算红K统计
-
-    Returns:
-        统计结果列表
+    从 mirror_a_daily 表读取最近 N 天数据，计算红K统计。
+    
+    2026-07-21 改为读 mirror_a_daily（data_mirror 每日同步，数据新鲜），
+    不再依赖 daily_kline（Tushare token 问题导致停更 46 天）。
     """
     from db import init_db, get_connection
 
@@ -198,30 +198,32 @@ def calc_stats_from_db(lookback: int = 30) -> list[dict]:
     conn = get_connection()
 
     try:
-        # 获取最近 lookback 个交易日
         dates_rows = conn.execute(
-            "SELECT DISTINCT trade_date FROM daily_kline ORDER BY trade_date DESC LIMIT ?",
-            (lookback + 10,)  # 多取一些用于连续红K计算
+            "SELECT DISTINCT trade_date FROM mirror_a_daily "
+            "ORDER BY trade_date DESC LIMIT %s",
+            (lookback + 10,)
         ).fetchall()
 
         if not dates_rows:
-            logger.error("daily_kline 表无数据，请先运行初始化")
+            logger.error("mirror_a_daily 表无数据")
             return []
 
-        trade_dates = [r["trade_date"] for r in dates_rows]
-        logger.info(f"DB 中有 {len(trade_dates)} 个交易日 ({trade_dates[-1]}~{trade_dates[0]})")
+        trade_dates = [str(r["trade_date"]) for r in dates_rows]
+        logger.info(
+            "mirror_a_daily 中有 %d 个交易日 (%s ~ %s)",
+            len(trade_dates), trade_dates[-1], trade_dates[0],
+        )
 
-        # 读取全部数据
-        placeholders = ",".join("?" * len(trade_dates))
+        placeholders = ",".join(["%s"] * len(trade_dates))
         rows = conn.execute(
-            f"""SELECT ts_code, code, name, trade_date, open, close, pct_chg
-                FROM daily_kline
-                WHERE trade_date IN ({placeholders})
-                ORDER BY ts_code, trade_date ASC""",
+            f"SELECT ts_code, trade_date, open, close, pct_chg "
+            f"FROM mirror_a_daily "
+            f"WHERE trade_date IN ({placeholders}) "
+            f"ORDER BY ts_code, trade_date ASC",
             trade_dates,
         ).fetchall()
 
-        logger.info(f"读取 {len(rows)} 条日线记录")
+        logger.info("读取 %d 条日线记录", len(rows))
 
     finally:
         conn.close()
@@ -236,6 +238,11 @@ def calc_stats_from_db(lookback: int = 30) -> list[dict]:
     df["pct_chg"] = pd.to_numeric(df["pct_chg"], errors="coerce")
     df = df.dropna(subset=["open", "close"])
     df["is_red"] = (df["close"] > df["open"]).astype(int)
+    # mirror 表没有 code/name 列，从 ts_code 推导
+    if "code" not in df.columns:
+        df["code"] = df["ts_code"].str.replace(".SH", "").str.replace(".SZ", "")
+    if "name" not in df.columns:
+        df["name"] = ""  
 
     # 最近 lookback 个交易日（用于红K天数和涨跌幅）
     recent_dates = sorted(trade_dates)[-lookback:]
@@ -361,47 +368,38 @@ def save_stats_to_json(stats: list[dict], date_str: str = None):
 
 def run_kline_crawl(trade_date: str = None, lookback: int = 30) -> list[dict]:
     """
-    日常定时任务入口：
-    1. 获取今日日线（1次 Tushare API）→ 存入 daily_kline
-    2. 从 daily_kline 读取最近30天 → 本地计算红K统计
-    3. 结果存入 kline_stats
+    日常定时任务入口（2026-07-21 重构）：
+    1. 从 mirror_a_daily 读最近30天 → 本地计算红K统计（不再调 Tushare）
+    2. 结果存入 kline_stats
     """
     start_time = time.time()
     logger.info("=" * 50)
-    logger.info("开始红 K 线统计...")
+    logger.info("开始红 K 线统计（数据源: mirror_a_daily）...")
 
-    pro = _get_pro()
-    if pro is None:
-        return []
-
-    # 获取名称
-    name_map = {}
-    try:
-        df_names = pro.stock_basic(exchange='', list_status='L', fields='ts_code,name')
-        name_map = dict(zip(df_names['ts_code'], df_names['name']))
-        logger.info(f"股票名称: {len(name_map)} 只")
-    except Exception as e:
-        logger.warning(f"名称获取失败: {e}")
-    time.sleep(0.3)
-
-    # 步骤1: 获取今日日线 → 存入 daily_kline
-    actual_date = fetch_and_store_daily(pro, trade_date=trade_date, name_map=name_map)
-    if actual_date is None:
-        logger.error("无法获取日线数据")
-        return []
-
-    # 步骤2: 从 DB 本地计算统计
+    # 直接计算（mirror 表由 data_mirror cron 每天同步）
     stats = calc_stats_from_db(lookback=lookback)
     if not stats:
+        logger.warning("无统计结果（mirror_a_daily 可能为空）")
         return []
 
-    # 步骤3: 保存统计结果
+    # 补充股票名
+    name_map = {}
+    try:
+        from tushare_client_pool import call as tscall
+        df_names = tscall('stock_basic', exchange='', list_status='L', fields='ts_code,name', ttl=86400)
+        name_map = dict(zip(df_names['ts_code'], df_names['name']))
+        for s in stats:
+            s["name"] = name_map.get(s["ts_code"], "")
+        logger.info("股票名称: %d 只", len(name_map))
+    except Exception as e:
+        logger.warning("名称获取失败: %s", e)
+
     date_str = datetime.now().strftime("%Y-%m-%d")
     save_stats_to_db(stats, date_str)
     save_stats_to_json(stats, date_str)
 
     elapsed = round(time.time() - start_time, 1)
-    logger.info(f"全流程完成 ({elapsed}s)")
+    logger.info("全流程完成 (%.1fs)", elapsed)
     return stats
 
 

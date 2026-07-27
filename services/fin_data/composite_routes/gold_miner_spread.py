@@ -1,0 +1,339 @@
+"""/api/v1/composite/gold-miner-spread — 金价 vs 金矿股背离监控。
+
+设计目标：监控伦敦金 (XAUUSD) 与金矿股指数/个股的涨跌背离，
+当相关性跌破阈值时报警——防止"金价高位横盘但金矿股阴跌"的损失。
+
+信号层次：
+  1. 金矿指数背离：XAUUSD vs 申万黄金Ⅲ (850515.SI) 滚动相关
+  2. 个股背离：XAUUSD vs 赤峰/中金/西部/山金/湖南/恒邦 日涨跌幅相关
+  3. 持仓基金跟踪：001302.OF NAV 与 XAUUSD 的 5/20/60 日相关
+  4. 背离量级：当前累积偏离度（delta_pct）
+
+告警阈值：
+  - 5 日相关 < 0.3 → 🔴 严重背离
+  - 5 日相关 < 0.5 → 🟡 弱背离
+  - 累积偏离 > 5% → 金矿股大幅落后金价
+
+输入：?window=90（历史窗口天数，默认 90）
+输出：5 层背离信号 + 综合评分 + 中文解读
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from fastapi import APIRouter, Query
+
+from ._fetchers import fetch_json
+
+router = APIRouter()
+
+BJ_TZ = timezone(timedelta(hours=8))
+
+# 金矿股池（用户持仓 + 行业龙头）
+MINER_STOCKS = [
+    {"code": "600988.SH", "name": "赤峰黄金"},
+    {"code": "600489.SH", "name": "中金黄金"},
+    {"code": "601069.SH", "name": "西部黄金"},
+    {"code": "000975.SZ", "name": "山金国际"},
+    {"code": "002155.SZ", "name": "湖南黄金"},
+    {"code": "002237.SZ", "name": "恒邦股份"},
+]
+
+GOLD_INDEX = "850515.SI"   # 申万黄金Ⅲ
+GOLD_INDEX_NAME = "申万黄金Ⅲ"
+
+# 背离阈值
+CORR_DANGER = 0.3   # 严重背离
+CORR_WARN = 0.5     # 弱背离
+DIVERGENCE_PCT_WARN = 5.0  # 累积偏离 > 5% 警告
+
+
+def _today_str() -> str:
+    return datetime.now(BJ_TZ).strftime("%Y%m%d")
+
+
+def _back_str(days: int) -> str:
+    return (datetime.now(BJ_TZ) - timedelta(days=days)).strftime("%Y%m%d")
+
+
+def _pct_change_series(prices: list[float]) -> list[float]:
+    """价格序列 → 日涨跌幅序列。"""
+    if len(prices) < 2:
+        return []
+    return [
+        (prices[i] - prices[i - 1]) / prices[i - 1]
+        for i in range(1, len(prices))
+        if prices[i - 1] != 0
+    ]
+
+
+def _pearson(xs: list[float], ys: list[float]) -> float | None:
+    """Pearson 相关。"""
+    if not xs or not ys or len(xs) != len(ys) or len(xs) < 3:
+        return None
+    n = len(xs)
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    dx = (sum((x - mx) ** 2 for x in xs)) ** 0.5
+    dy = (sum((y - my) ** 2 for y in ys)) ** 0.5
+    if dx == 0 or dy == 0:
+        return None
+    return round(num / (dx * dy), 4)
+
+
+def _rolling_corr(xs: list[float], ys: list[float], window: int) -> float | None:
+    """滚动 window 天相关。"""
+    if len(xs) < window or len(ys) < window:
+        return _pearson(xs, ys)
+    return _pearson(xs[-window:], ys[-window:])
+
+
+def _cumulative_divergence(xau_pct: list[float], miner_pct: list[float]) -> float:
+    """累积偏离：sum(金矿日涨跌幅 - 金价日涨跌幅)。正数 = 金矿跑赢，负数 = 金矿落后。"""
+    n = min(len(xau_pct), len(miner_pct))
+    if n == 0:
+        return 0.0
+    return round(sum(miner_pct[-n:][i] - xau_pct[-n:][i] for i in range(n)) * 100, 2)
+
+
+async def _fetch_index_close(ts_code: str, start: str, end: str) -> list[float]:
+    """拉指数日线 close 序列。"""
+    try:
+        d = await fetch_json(
+            "/api/v1/tushare/index/quote/daily",
+            {"ts_code": ts_code, "start_date": start, "end_date": end, "limit": 200},
+        )
+    except Exception:
+        return []
+    items = (d or {}).get("items") or []
+    items.sort(key=lambda x: x.get("trade_date", ""))
+    return [it["close"] for it in items if it.get("close")]
+
+
+async def _fetch_stock_close(ts_code: str, start: str, end: str) -> list[float]:
+    """拉个股日线 close 序列。"""
+    try:
+        d = await fetch_json(
+            "/api/v1/tushare/stock/quote/daily",
+            {"ts_code": ts_code, "start_date": start, "end_date": end, "limit": 200},
+        )
+    except Exception:
+        return []
+    items = (d or {}).get("items") or []
+    items.sort(key=lambda x: x.get("trade_date", ""))
+    return [it["close"] for it in items if it.get("close")]
+
+
+async def _fetch_xau_close(start: str, end: str) -> list[float]:
+    """拉 XAUUSD 日线 bid_close。"""
+    try:
+        d = await fetch_json(
+            "/api/v1/tushare/fx/daily",
+            {"ts_code": "XAUUSD.FXCM", "start_date": start, "end_date": end, "limit": 200},
+        )
+    except Exception:
+        return []
+    items = (d or {}).get("items") or []
+    items.sort(key=lambda x: x.get("trade_date", ""))
+    return [it["bid_close"] for it in items if it.get("bid_close")]
+
+
+async def _fetch_fund_nav_pct(ts_code: str, start: str, end: str) -> list[float]:
+    """拉基金净值日涨跌幅（对齐后）。"""
+    try:
+        d = await fetch_json(
+            "/api/v1/tushare/fund/nav",
+            {"ts_code": ts_code, "start_date": start, "end_date": end, "limit": 200},
+        )
+    except Exception:
+        return []
+    items = (d or {}).get("items") or []
+    items.sort(key=lambda x: x.get("nav_date", ""))
+    prices = [it["unit_nav"] for it in items if it.get("unit_nav")]
+    return _pct_change_series(prices)
+
+
+async def _fetch_xau_spot() -> float | None:
+    """伦敦金实时现货价。"""
+    try:
+        d = await fetch_json("/api/v1/realtime/precious-metals", {"products": "hf_XAU"})
+        for it in (d or {}).get("items") or []:
+            if it.get("product_key") == "hf_XAU":
+                p = it.get("current_price")
+                return float(p) if p else None
+    except Exception:
+        pass
+    return None
+
+
+def _corr_flag(corr: float | None) -> str:
+    if corr is None:
+        return "UNAVAILABLE"
+    if corr < CORR_DANGER:
+        return "DANGER"
+    if corr < CORR_WARN:
+        return "WARN"
+    return "OK"
+
+
+@router.get("/gold-miner-spread")
+async def gold_miner_spread(
+    window: int = Query(90, ge=30, le=365, description="历史窗口天数"),
+):
+    """金价 vs 金矿股背离监控：金矿指数 + 个股 + 基金跟踪 + 综合告警。"""
+    end = _today_str()
+    start = _back_str(window + 30)
+
+    # 并发拉数据
+    xau_spot, xau_close, idx_close, fund_nav_pct = await asyncio.gather(
+        _fetch_xau_spot(),
+        _fetch_xau_close(start, end),
+        _fetch_index_close(GOLD_INDEX, start, end),
+        _fetch_fund_nav_pct("001302.OF", start, end),
+    )
+
+    # 个股 close
+    stock_tasks = [_fetch_stock_close(s["code"], start, end) for s in MINER_STOCKS]
+    stock_closes = await asyncio.gather(*stock_tasks)
+
+    # ─── 1) 金矿指数背离 ─────────────────────────────────────────────
+    xau_pct = _pct_change_series(xau_close)
+    idx_pct = _pct_change_series(idx_close)
+
+    idx_block: dict[str, Any] = {"available": False}
+    if xau_pct and idx_pct:
+        c5 = _rolling_corr(xau_pct, idx_pct, 5)
+        c20 = _rolling_corr(xau_pct, idx_pct, 20)
+        c60 = _rolling_corr(xau_pct, idx_pct, min(60, len(xau_pct)))
+        div = _cumulative_divergence(xau_pct, idx_pct)
+        idx_block = {
+            "available": True,
+            "index_code": GOLD_INDEX,
+            "index_name": GOLD_INDEX_NAME,
+            "corr_5d": c5,
+            "corr_20d": c20,
+            "corr_60d": c60,
+            "corr_5d_flag": _corr_flag(c5),
+            "cumulative_divergence_pct": div,
+            "n_samples": len(xau_pct),
+            "note": _build_index_note(c5, div),
+        }
+
+    # ─── 2) 个股背离 ─────────────────────────────────────────────────
+    stock_blocks: list[dict] = []
+    for i, s in enumerate(MINER_STOCKS):
+        sc_pct = _pct_change_series(stock_closes[i])
+        if not xau_pct or not sc_pct:
+            stock_blocks.append({
+                "code": s["code"], "name": s["name"],
+                "available": False, "note": "数据不足",
+            })
+            continue
+        c5 = _rolling_corr(xau_pct, sc_pct, 5)
+        c20 = _rolling_corr(xau_pct, sc_pct, 20)
+        div = _cumulative_divergence(xau_pct, sc_pct)
+        stock_blocks.append({
+            "code": s["code"],
+            "name": s["name"],
+            "available": True,
+            "corr_5d": c5,
+            "corr_20d": c20,
+            "corr_5d_flag": _corr_flag(c5),
+            "cumulative_divergence_pct": div,
+            "note": _build_stock_note(s["name"], c5, div),
+        })
+
+    # ─── 3) 基金跟踪 ─────────────────────────────────────────────────
+    fund_block: dict[str, Any] = {"available": False}
+    if xau_pct and fund_nav_pct:
+        c5 = _rolling_corr(xau_pct, fund_nav_pct, 5)
+        c20 = _rolling_corr(xau_pct, fund_nav_pct, 20)
+        c60 = _rolling_corr(xau_pct, fund_nav_pct, min(60, len(xau_pct)))
+        fund_block = {
+            "available": True,
+            "fund_code": "001302.OF",
+            "fund_name": "前海开源金银珠宝混合C",
+            "corr_5d": c5,
+            "corr_20d": c20,
+            "corr_60d": c60,
+            "corr_5d_flag": _corr_flag(c5),
+            "note": f"基金与金价 5/20/60 日相关: {c5}/{c20}/{c60} | "
+                    f"{'⚠️ 跟踪偏弱' if (c5 or 0) < CORR_WARN else '✅ 跟踪正常'}",
+        }
+
+    # ─── 4) 综合告警 ─────────────────────────────────────────────────
+    dangers = [sb for sb in stock_blocks if sb.get("corr_5d_flag") == "DANGER"]
+    warns = [sb for sb in stock_blocks if sb.get("corr_5d_flag") == "WARN"]
+    idx_danger = idx_block.get("corr_5d_flag") == "DANGER"
+
+    alert_level = "OK"
+    alert_messages: list[str] = []
+    if idx_danger or len(dangers) >= 2:
+        alert_level = "DANGER"
+        alert_messages.append("🔴 金矿股与金价严重背离，减仓或暂停加仓金矿股")
+    elif idx_block.get("corr_5d_flag") == "WARN" or warns:
+        alert_level = "WARN"
+        alert_messages.append("🟡 金矿股与金价弱背离，注意观察")
+    else:
+        alert_messages.append("✅ 金矿股与金价走势一致，无背离信号")
+
+    if idx_block.get("cumulative_divergence_pct", 0) < -DIVERGENCE_PCT_WARN:
+        alert_messages.append(
+            f"⚠️ 金矿指数累积落后金价 {abs(idx_block['cumulative_divergence_pct']):.1f}%，"
+            f"超过 {DIVERGENCE_PCT_WARN}% 阈值"
+        )
+
+    for sb in dangers:
+        alert_messages.append(
+            f"🔴 {sb['name']}({sb['code']}) 5日相关 {sb.get('corr_5d')} "
+            f"（偏离 {sb.get('cumulative_divergence_pct')}%）"
+        )
+
+    return {
+        "scope": "金价 vs 金矿股背离监控",
+        "as_of": datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+        "xau_spot_usd_per_oz": xau_spot,
+        "window_days": window,
+        "n_xau_samples": len(xau_close),
+        "index_divergence": idx_block,
+        "stock_divergence": stock_blocks,
+        "fund_tracking": fund_block,
+        "alert": {
+            "level": alert_level,
+            "messages": alert_messages,
+        },
+        "thresholds": {
+            "corr_danger": CORR_DANGER,
+            "corr_warn": CORR_WARN,
+            "divergence_pct_warn": DIVERGENCE_PCT_WARN,
+        },
+        "_hint": (
+            "5 日相关 < 0.3 = 严重背离（金矿股反向或横盘，金价在涨/跌）；"
+            "累积偏离 > 5% = 金矿股大幅落后金价。"
+            "此时应考虑减仓金矿股、保留纯黄金敞口。"
+        ),
+    }
+
+
+def _build_index_note(c5: float | None, div: float) -> str:
+    if c5 is None:
+        return "数据不足"
+    if c5 < CORR_DANGER:
+        return f"🔴 金矿指数与金价严重背离（5日相关 {c5}），累积偏离 {div:+.1f}%"
+    if c5 < CORR_WARN:
+        return f"🟡 金矿指数与金价弱相关（5日相关 {c5}），累积偏离 {div:+.1f}%"
+    return f"✅ 跟踪正常（5日相关 {c5}），累积偏离 {div:+.1f}%"
+
+
+def _build_stock_note(name: str, c5: float | None, div: float) -> str:
+    if c5 is None:
+        return "数据不足"
+    if c5 < CORR_DANGER:
+        return f"🔴 {name} 与金价严重背离（{c5}）"
+    if c5 < CORR_WARN:
+        return f"🟡 {name} 与金价弱相关（{c5}）"
+    return f"✅ 正常（{c5}）"

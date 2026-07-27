@@ -28,6 +28,10 @@ from fastapi import APIRouter
 
 from . import commodity_dossier as _commodity
 from . import fund_dossier as _fund
+from . import fund_overlap as _fund_overlap
+from . import gold_context as _gold_context
+from . import gold_miner_spread as _gold_miner
+from . import gold_spread as _gold_spread
 from . import hk_stock_dossier as _hk
 from . import industry_dossier as _industry
 from . import market_dossier as _market
@@ -35,6 +39,12 @@ from . import market_strategy_dossier as _market_strategy
 from . import stock_dossier as _stock
 from . import stock_signals_dossier as _signals
 from . import us_stock_dossier as _us
+from . import us_sentiment as _us_sentiment
+try:
+    from . import watchlist_calendar as _watchlist_calendar
+    _HAS_WATCHLIST = True
+except Exception:
+    _HAS_WATCHLIST = False
 
 router = APIRouter(prefix="/api/v1/composite", tags=["composite"])
 router.include_router(_stock.router)
@@ -43,9 +53,16 @@ router.include_router(_industry.router)
 router.include_router(_commodity.router)
 router.include_router(_hk.router)
 router.include_router(_us.router)
+router.include_router(_us_sentiment.router)
 router.include_router(_fund.router)
+router.include_router(_fund_overlap.router)
+router.include_router(_gold_spread.router)
+router.include_router(_gold_context.router)
+router.include_router(_gold_miner.router)
 router.include_router(_signals.router)
 router.include_router(_market_strategy.router)
+if _HAS_WATCHLIST:
+    router.include_router(_watchlist_calendar.router)
 
 stock_dossier = _stock.stock_dossier
 market_dossier = _market.market_dossier

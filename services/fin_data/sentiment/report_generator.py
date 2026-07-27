@@ -41,7 +41,6 @@ class ReportGenerator:
         self,
         analysis_data: dict,
         market_data: list = None,
-        is_mock: bool = False,
         advice: dict = None,
     ) -> str:
         """
@@ -50,7 +49,6 @@ class ReportGenerator:
         Args:
             analysis_data: 情感分析结果
             market_data: 市场行情数据（用于报告底部展示）
-            is_mock: 是否为模拟数据
             advice: 多因子操作建议数据
 
         Returns:
@@ -64,7 +62,6 @@ class ReportGenerator:
         context = {
             "report_date": report_date,
             "report_datetime": report_datetime,
-            "is_mock": is_mock,
             # 操作建议（多因子）
             "advice": advice,
             # 核心数据

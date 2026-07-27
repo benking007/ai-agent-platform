@@ -1,0 +1,241 @@
+# -*- coding: utf-8 -*-
+"""
+美股牛熊回测 API 路由：/api/v1/us-backtest
+
+3 个端点：
+  GET  /regime    牛熊阶段划分
+  GET  /run       完整回测
+  GET  /summary   当前周期快览
+
+数据来源：data_mirror → Tushare us_daily → 日线 close / trade_date。
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from typing import Optional
+
+from fastapi import APIRouter, Query
+from fastapi.responses import JSONResponse
+
+from data_mirror import MIRROR_ENABLED, get_or_fetch
+from us_backtest.regime import classify_regime
+from us_backtest.backtest import run_backtest
+
+log = logging.getLogger("fin-data.us-backtest")
+
+router = APIRouter(prefix="/api/v1/us-backtest", tags=["us-backtest"])
+
+
+# ── 辅助函数 ────────────────────────────────────────────────────────────────
+
+
+def _yesterday_yyyymmdd() -> str:
+    """返回最近一个工作日（排除周末），格式 YYYYMMDD。"""
+    d = datetime.now() - timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d.strftime("%Y%m%d")
+
+
+def _fetch_daily(symbol: str, start_date: str | None,
+                 end_date: str | None, limit: int | None = None) -> list[dict]:
+    """通过 data_mirror 获取美股日线（ts_code 无后缀，如 AAPL）。
+
+    失败返回空 list，由调用方处理。
+    """
+    if not MIRROR_ENABLED:
+        return []
+
+    try:
+        rows = get_or_fetch(
+            "us_daily",
+            symbol,
+            start_date=start_date,
+            end_date=end_date,
+            limit=limit,
+        )
+        return rows
+    except Exception as exc:
+        log.warning("data_mirror fetch failed for %s: %s", symbol, exc)
+        return []
+
+
+def _error(msg: str, status: int = 400) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"error": msg})
+
+
+# ── /regime ────────────────────────────────────────────────────────────────
+
+
+@router.get("/regime")
+def us_backtest_regime(
+    symbol: str = Query(..., description="美股代码，如 AAPL / MSFT / SPY"),
+    start_date: Optional[str] = Query(None, description="起始日期 YYYYMMDD，默认 = end_date - 5年"),
+    end_date: Optional[str] = Query(None, description="结束日期 YYYYMMDD，默认 T-1 工作日"),
+):
+    """牛熊阶段划分。
+
+    基于 200 日均线 + 回撤阈值，将每一交易日标记为 BULL / BEAR / RANGE。
+    返回周期分段 + 汇总统计 + 每日明细。
+    """
+    if not end_date:
+        end_date = _yesterday_yyyymmdd()
+    if not start_date:
+        # 默认 5 年 + sma200 预热余量
+        s = datetime.strptime(end_date, "%Y%m%d") - timedelta(days=5 * 365 + 300)
+        start_date = s.strftime("%Y%m%d")
+
+    rows = _fetch_daily(symbol, start_date, end_date)
+    if not rows:
+        return _error(
+            f"无法获取 {symbol} 的日线数据 (mirror_enabled={MIRROR_ENABLED})。"
+            "请确认代码正确且 data_mirror 已缓存。",
+            status=503,
+        )
+
+    try:
+        result = classify_regime(rows)
+    except Exception as exc:
+        log.exception("classify_regime failed for %s", symbol)
+        return _error(f"牛熊判定失败: {exc}", status=500)
+
+    return {
+        "symbol": symbol,
+        "regime_periods": result["regime_periods"],
+        "summary": result["summary"],
+        "_meta": {
+            "start_date": start_date,
+            "end_date": end_date,
+            "rows": len(rows),
+            "mirror_enabled": MIRROR_ENABLED,
+        },
+    }
+
+
+# ── /run ───────────────────────────────────────────────────────────────────
+
+
+@router.get("/run")
+def us_backtest_run(
+    symbol: str = Query(..., description="美股代码，如 AAPL / MSFT / SPY"),
+    start_date: Optional[str] = Query(None, description="起始日期 YYYYMMDD"),
+    end_date: Optional[str] = Query(None, description="结束日期 YYYYMMDD，默认 T-1"),
+    initial_capital: float = Query(100000.0, ge=1000, description="初始资金"),
+    bull_weight: float = Query(1.0, ge=0.0, le=2.0, description="BULL 市仓位权重"),
+    bear_weight: float = Query(0.3, ge=0.0, le=2.0, description="BEAR 市仓位权重"),
+    range_weight: float = Query(0.6, ge=0.0, le=2.0, description="RANGE 市仓位权重"),
+):
+    """完整策略回测。
+
+    基于牛熊判定动态调仓，对比 buy-and-hold 基准，输出总收益、年化、
+    最大回撤、夏普比率等指标。
+    """
+    if not end_date:
+        end_date = _yesterday_yyyymmdd()
+    if not start_date:
+        s = datetime.strptime(end_date, "%Y%m%d") - timedelta(days=5 * 365 + 300)
+        start_date = s.strftime("%Y%m%d")
+
+    rows = _fetch_daily(symbol, start_date, end_date)
+    if not rows:
+        return _error(
+            f"无法获取 {symbol} 的日线数据。",
+            status=503,
+        )
+
+    try:
+        regime_result = classify_regime(rows)
+        daily_labels = regime_result["daily"]
+    except Exception as exc:
+        log.exception("classify_regime failed for %s", symbol)
+        return _error(f"牛熊判定失败: {exc}", status=500)
+
+    try:
+        bt = run_backtest(
+            rows,
+            daily_labels,
+            initial_capital=initial_capital,
+            bull_weight=bull_weight,
+            bear_weight=bear_weight,
+            range_weight=range_weight,
+        )
+    except Exception as exc:
+        log.exception("run_backtest failed for %s", symbol)
+        return _error(f"回测失败: {exc}", status=500)
+
+    return {
+        "symbol": symbol,
+        "total_return": bt["total_return"],
+        "annual_return": bt["annual_return"],
+        "max_drawdown": bt["max_drawdown"],
+        "sharpe": bt["sharpe"],
+        "buyhold_total_return": bt["buyhold_total_return"],
+        "buyhold_annual_return": bt["buyhold_annual_return"],
+        "buyhold_max_drawdown": bt["buyhold_max_drawdown"],
+        "buyhold_sharpe": bt["buyhold_sharpe"],
+        "vs_buyhold": bt["vs_buyhold"],
+        "_meta": {
+            "start_date": start_date,
+            "end_date": end_date,
+            "rows": len(rows),
+            "mirror_enabled": MIRROR_ENABLED,
+            "current_regime": regime_result["summary"]["current_regime"],
+            **bt.get("_meta", {}),
+        },
+    }
+
+
+# ── /summary ───────────────────────────────────────────────────────────────
+
+
+@router.get("/summary")
+def us_backtest_summary(
+    symbol: str = Query(..., description="美股代码，如 AAPL / MSFT / SPY"),
+):
+    """当前周期快览。
+
+    获取最近 5 年数据做牛熊判定，返回当前 regime + 5 年分布统计。
+    """
+    end_date = _yesterday_yyyymmdd()
+    s = datetime.strptime(end_date, "%Y%m%d") - timedelta(days=5 * 365 + 300)
+    start_date = s.strftime("%Y%m%d")
+
+    rows = _fetch_daily(symbol, start_date, end_date)
+    if not rows:
+        return _error(
+            f"无法获取 {symbol} 的日线数据。",
+            status=503,
+        )
+
+    try:
+        result = classify_regime(rows)
+    except Exception as exc:
+        log.exception("classify_regime failed for %s", symbol)
+        return _error(f"牛熊判定失败: {exc}", status=500)
+
+    summary = result["summary"]
+
+    # 最近一段 regime
+    current_period = None
+    if result["regime_periods"]:
+        current_period = result["regime_periods"][-1]
+
+    return {
+        "symbol": symbol,
+        "current_regime": summary["current_regime"],
+        "current_period": current_period,
+        "data_start": summary["data_start"],
+        "data_end": summary["data_end"],
+        "total_trading_days": summary["total_trading_days"],
+        "distribution": {
+            "bull": {"days": summary["bull_days"], "pct": summary["bull_pct"]},
+            "bear": {"days": summary["bear_days"], "pct": summary["bear_pct"]},
+            "range": {"days": summary["range_days"], "pct": summary["range_pct"]},
+        },
+        "_meta": {
+            "sma_window": summary["sma_window"],
+            "mirror_enabled": MIRROR_ENABLED,
+        },
+    }

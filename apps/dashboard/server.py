@@ -586,13 +586,103 @@ _HOP_HEADERS = {
 }
 
 _findata_client: httpx.AsyncClient | None = None
+_PROXY_IDEMPOTENT_METHODS = {"GET", "HEAD", "OPTIONS"}
+_PROXY_RETRY_STATUSES = {502, 503, 504}
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _proxy_timeout(prefix: str, read_default: float) -> httpx.Timeout:
+    return httpx.Timeout(
+        read_default,
+        connect=_env_float(f"{prefix}_CONNECT_TIMEOUT", 2.0),
+        read=_env_float(f"{prefix}_READ_TIMEOUT", read_default),
+        write=_env_float(f"{prefix}_WRITE_TIMEOUT", 10.0),
+        pool=_env_float(f"{prefix}_POOL_TIMEOUT", 2.0),
+    )
+
+
+def _proxy_limits() -> httpx.Limits:
+    return httpx.Limits(
+        max_connections=_env_int("DASHBOARD_PROXY_MAX_CONNECTIONS", 200),
+        max_keepalive_connections=_env_int("DASHBOARD_PROXY_MAX_KEEPALIVE", 50),
+        keepalive_expiry=_env_float("DASHBOARD_PROXY_KEEPALIVE_EXPIRY", 30.0),
+    )
+
+
+_FINDATA_PROXY_TIMEOUT = _proxy_timeout("DASHBOARD_FINDATA_PROXY", 45.0)
+_RESONANCE_PROXY_TIMEOUT = _proxy_timeout("DASHBOARD_RESONANCE_PROXY", 30.0)
+_PROXY_MAX_RETRIES = max(0, _env_int("DASHBOARD_PROXY_MAX_RETRIES", 2))
+_PROXY_RETRY_DELAY_SECONDS = max(
+    0.0, _env_float("DASHBOARD_PROXY_RETRY_DELAY_SECONDS", 0.25)
+)
+
+
+async def _proxy_request(
+    client: httpx.AsyncClient,
+    *,
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    content: bytes | None,
+) -> httpx.Response:
+    method_upper = method.upper()
+    attempts = 1 + (_PROXY_MAX_RETRIES if method_upper in _PROXY_IDEMPOTENT_METHODS else 0)
+    last_error: httpx.RequestError | None = None
+
+    for attempt in range(attempts):
+        try:
+            resp = await client.request(
+                method=method,
+                url=url,
+                headers=headers,
+                content=content,
+            )
+        except httpx.RequestError as e:
+            last_error = e
+            if attempt + 1 < attempts:
+                await asyncio.sleep(_PROXY_RETRY_DELAY_SECONDS * (attempt + 1))
+                continue
+            raise
+
+        if (
+            resp.status_code in _PROXY_RETRY_STATUSES
+            and attempt + 1 < attempts
+            and method_upper in _PROXY_IDEMPOTENT_METHODS
+        ):
+            await asyncio.sleep(_PROXY_RETRY_DELAY_SECONDS * (attempt + 1))
+            continue
+        return resp
+
+    if last_error is not None:
+        raise last_error
+    raise httpx.RequestError("proxy request failed without response", request=None)
+
+
+def _proxy_error_detail(e: httpx.RequestError) -> str:
+    return f"{type(e).__name__}: {e}"[:200]
 
 @app.on_event("startup")
 async def _findata_proxy_startup():
     global _findata_client
     _findata_client = httpx.AsyncClient(
-        base_url=FIN_DATA_URL, timeout=30.0,
-        # 关键：fin-data 升级 HTTP/1.1 走 keep-alive，连接池避免每请求建连
+        base_url=FIN_DATA_URL,
+        timeout=_FINDATA_PROXY_TIMEOUT,
+        limits=_proxy_limits(),
+        # 关键：fin-data 升级 HTTP/1.1 走 keep-alive，连接池避免每请求建连。
+        # 显式连接池 + pool timeout 避免突发并发时排队到默认超时再冒 502。
     )
 
 @app.on_event("shutdown")
@@ -630,7 +720,8 @@ async def findata_proxy(path: str, request: Request):
     body = await request.body()
 
     try:
-        upstream_resp = await _findata_client.request(
+        upstream_resp = await _proxy_request(
+            _findata_client,
             method=request.method,
             url=upstream,
             headers=fwd_headers,
@@ -638,11 +729,146 @@ async def findata_proxy(path: str, request: Request):
         )
     except httpx.RequestError as e:
         return JSONResponse(
-            {"error": "findata_upstream_unreachable", "detail": str(e)[:200]},
+            {"error": "findata_upstream_unreachable", "detail": _proxy_error_detail(e)},
             502,
         )
 
     # 透传响应（含状态码 + headers，去掉 hop-by-hop）
+    resp_headers = {
+        k: v for k, v in upstream_resp.headers.items()
+        if k.lower() not in _HOP_HEADERS
+    }
+    return Response(
+        content=upstream_resp.content,
+        status_code=upstream_resp.status_code,
+        headers=resp_headers,
+        media_type=upstream_resp.headers.get("content-type"),
+    )
+
+
+
+# ─── Resonance 代理 ────────────────────────────────────────
+# /resonance/* + /api/etf/* /api/signals/* 等 → http://localhost:8002
+# Resonance 后端（8002）有完整原生 API + React SPA。
+_RESONANCE_URL = "http://localhost:8002"
+_RESONANCE_API_PREFIXES = (
+    "etf/",
+    "signals/",
+    "resonance/",
+    "sentiment/",
+    "realtime/",
+    "calendar/",
+    "data/",
+)
+_RESONANCE_API_EXACT = {"stats", "health"}
+_resonance_client: "httpx.AsyncClient | None" = None
+
+
+def _is_resonance_api_path(path: str) -> bool:
+    return path in _RESONANCE_API_EXACT or path.startswith(_RESONANCE_API_PREFIXES)
+
+@app.on_event("startup")
+async def _resonance_proxy_startup():
+    global _resonance_client
+    _resonance_client = httpx.AsyncClient(
+        base_url=_RESONANCE_URL,
+        timeout=_RESONANCE_PROXY_TIMEOUT,
+        limits=_proxy_limits(),
+    )
+
+@app.on_event("shutdown")
+async def _resonance_proxy_stop():
+    global _resonance_client
+    if _resonance_client is not None:
+        await _resonance_client.aclose()
+        _resonance_client = None
+
+# ─── 兜底 API 代理（所有未匹配的 /api/* → fin-data）──────
+# 放在最后，作为 fallback。Dashboard 自身 /api/findata 优先匹配。
+@app.api_route(
+    "/api/{path:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    include_in_schema=False,
+)
+async def api_fallback_proxy(path: str, request: Request):
+    """未匹配的 /api/* 转发：Resonance 路径 → 8002，其他 → fin-data 8000"""
+    # 跳过 Dashboard 自身的路径
+    if path.startswith("findata/"):
+        return JSONResponse({"detail": "Not Found"}, 404)
+    # Resonance API 路径 → Resonance 后端（8002）
+    is_resonance_api = _is_resonance_api_path(path)
+    if is_resonance_api:
+        client = _resonance_client
+    else:
+        client = _findata_client
+    if client is None:
+        return JSONResponse({"error": "proxy_not_ready"}, 503)
+    upstream = "/api/" + path
+    if request.url.query:
+        upstream += "?" + request.url.query
+    fwd_headers = {
+        k: v for k, v in request.headers.items()
+        if k.lower() not in _HOP_HEADERS and k.lower() != HEADER_NAME.lower()
+    }
+    # 只在请求发往 fin-data 时注入 token；Resonance 后端无需鉴权。
+    if not is_resonance_api and FIN_DATA_TOKEN:
+        fwd_headers["X-Fin-Data-Token"] = FIN_DATA_TOKEN
+    body = await request.body()
+    try:
+        upstream_resp = await _proxy_request(
+            client,
+            method=request.method, url=upstream, headers=fwd_headers,
+            content=body if body else None,
+        )
+    except httpx.RequestError as e:
+        return JSONResponse({"error": "upstream_unreachable", "detail": _proxy_error_detail(e)}, 502)
+    resp_headers = {
+        k: v for k, v in upstream_resp.headers.items()
+        if k.lower() not in _HOP_HEADERS
+    }
+    return Response(
+        content=upstream_resp.content,
+        status_code=upstream_resp.status_code,
+        headers=resp_headers,
+        media_type=upstream_resp.headers.get("content-type"),
+    )
+
+
+# ─── Resonance 前端直通 ───────────────────────────────────
+# /resonance/{path} → http://localhost:8002/resonance/{path}
+# 让 Dashboard 用户可以直接访问 Resonance 后端服务的 React SPA。
+@app.api_route(
+    "/resonance",
+    methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    include_in_schema=False,
+)
+@app.api_route(
+    "/resonance/{path:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    include_in_schema=False,
+)
+async def resonance_frontend_proxy(request: Request, path: str = ""):
+    """代理到 Resonance 后端（8002）的 SPA + API"""
+    if _resonance_client is None:
+        return JSONResponse({"error": "proxy_not_ready"}, 503)
+    upstream = "/resonance/" + path.lstrip("/")
+    if request.url.query:
+        upstream += "?" + request.url.query
+    fwd_headers = {
+        k: v for k, v in request.headers.items()
+        if k.lower() not in _HOP_HEADERS and k.lower() != HEADER_NAME.lower()
+    }
+    body = await request.body()
+    try:
+        upstream_resp = await _proxy_request(
+            _resonance_client,
+            method=request.method, url=upstream, headers=fwd_headers,
+            content=body if body else None,
+        )
+    except httpx.RequestError as e:
+        return JSONResponse(
+            {"error": "resonance_frontend_unreachable", "detail": _proxy_error_detail(e)}, 502
+        )
     resp_headers = {
         k: v for k, v in upstream_resp.headers.items()
         if k.lower() not in _HOP_HEADERS

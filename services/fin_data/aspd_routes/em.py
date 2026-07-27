@@ -7,6 +7,10 @@
   - /moneyflow/minute  盘中分钟级资金流（push2）
   - /moneyflow/daily120 日级 120 日资金流（push2his）
 
+修复记录（2026-07-21）：
+  - moneyflow/daily120：加 3 次重试（间隔 2s/4s/8s），降低住宅 IP 偶发 503 导致的降级率
+  - moneyflow/minute：同上
+
 旧版 a-stock-data 经验：
   - reportapi 字段重复（p / pageNum / pageNumber）是历史要求，少一个少数据
   - PDF 小于 1 KB 视为下载失败（东财错误页常 ~200 字节）
@@ -15,6 +19,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Any
 
@@ -26,11 +31,11 @@ from aspd_pdf_cache import lru_sweep_if_over, research_pdf_path
 
 from ._common import (
     bad_code_response,
+    first_valid_code,
     log,
     parse_fflow_klines,
     secid_for,
     service_unavailable,
-    validate_code,
 )
 
 router = APIRouter()
@@ -41,6 +46,32 @@ PDF_MIN_BYTES = 1024
 GLOBAL_NEWS_URL = "https://np-weblist.eastmoney.com/comm/web/getFastNewsList"
 MONEYFLOW_MINUTE_URL = "https://push2.eastmoney.com/api/qt/stock/fflow/kline/get"
 MONEYFLOW_DAILY_URL = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"
+
+# moneyflow 重试配置：大陆住宅 IP 偶发被东财限流（RemoteDisconnected / 503）
+# 3 次渐进式重试可大幅提高成功率
+_MF_RETRY_COUNT = 3
+_MF_RETRY_BASE_DELAY = 2.0  # 秒，按指数退避：2s / 4s / 8s
+
+
+def _retry_em_json(url: str, params: dict, headers: dict, timeout: float, source: str) -> Any:
+    """带重试的 em_get_json，适用于 moneyflow 等易被限流的端点。"""
+    last_err = None
+    for attempt in range(_MF_RETRY_COUNT):
+        try:
+            return em_get_json(url, params=params, headers=headers, timeout=timeout)
+        except EmHttpError as e:
+            last_err = e
+            if attempt < _MF_RETRY_COUNT - 1:
+                delay = _MF_RETRY_BASE_DELAY * (2 ** attempt)
+                log.info(
+                    "moneyflow.retry attempt=%d/%d url=%s delay=%.1fs err=%s",
+                    attempt + 1, _MF_RETRY_COUNT, url, delay, e,
+                )
+                time.sleep(delay)
+                continue
+            raise
+    # 不会到这里，但保持类型安全
+    raise last_err  # type: ignore[misc]
 
 
 def _build_report_params(code: str, page: int) -> dict[str, str]:
@@ -67,23 +98,15 @@ def _build_report_params(code: str, page: int) -> dict[str, str]:
 
 @router.get("/research/reports")
 def aspd_research_reports(
-    code: str = Query(..., description="A 股代码（6 位数字，如 688017）"),
+    code: str | None = Query(None, description="A 股代码（6 位数字，如 688017）"),
+    symbol: str | None = Query(None, description="code 的兼容别名，支持 000001 / 000001.SZ / sz000001"),
     max_pages: int = Query(5, ge=1, le=20, description="最多拉几页（100/页）"),
 ):
-    """东财机构研报列表。
-
-    返回 `{ code, total, records: [...] }`。records 关键字段：
-    title / publishDate / orgSName / infoCode / emRatingName / indvInduName /
-    predictThisYearEps / predictNextYearEps / predictNextTwoYearEps.
-
-    PDF 下载请用单独接口 `/api/v1/aspd/research/pdf?info_code=...`。
-    """
-    code = (code or "").strip()
-    if not (code.isdigit() and len(code) == 6):
-        return JSONResponse(
-            status_code=400,
-            content={"error": "bad_code", "detail": "code 必须是 6 位数字股票代码"},
-        )
+    """东财机构研报列表。"""
+    ok = first_valid_code(code, symbol)
+    if not ok:
+        return bad_code_response("code/symbol 必须包含 6 位数字股票代码")
+    code = ok
 
     all_rows: list[dict[str, Any]] = []
     referer = "https://data.eastmoney.com/"
@@ -114,7 +137,12 @@ def aspd_research_reports(
 
 @router.get("/research/pdf")
 def aspd_research_pdf(
-    info_code: str = Query(..., description="研报 infoCode（从 research/reports 返回的 record.infoCode）"),
+    info_code: str | None = Query(None, description="研报 infoCode"),
+    info_code_alias: str | None = Query(
+        None,
+        alias="infoCode",
+        description="info_code 的兼容别名",
+    ),
     as_: str = Query(
         "file",
         alias="as",
@@ -122,7 +150,12 @@ def aspd_research_pdf(
         description="file=直接返回 PDF 二进制；json=只返回缓存路径 + 大小",
     ),
 ):
-    """下载研报 PDF。命中本地缓存直接读盘；miss 时调东财下载并落盘。"""
+    """下载研报 PDF。"""
+    info_code = (
+        info_code if isinstance(info_code, str) and info_code.strip()
+        else info_code_alias if isinstance(info_code_alias, str) and info_code_alias.strip()
+        else ""
+    ).strip()
     if not info_code or not info_code.replace("_", "").isalnum():
         return JSONResponse(
             status_code=400,
@@ -134,7 +167,6 @@ def aspd_research_pdf(
     except ValueError as e:
         return JSONResponse(status_code=400, content={"error": "bad_info_code", "detail": str(e)})
 
-    # 缓存 hit
     if target.exists() and target.stat().st_size >= PDF_MIN_BYTES:
         if as_ == "json":
             return {
@@ -149,11 +181,10 @@ def aspd_research_pdf(
             filename=f"{info_code}.pdf",
         )
 
-    # miss → 拉东财
     url = PDF_TPL.format(info_code=info_code)
     try:
         r = em_get(url, headers={"Referer": "https://data.eastmoney.com/"}, timeout=60)
-    except Exception as e:  # noqa: BLE001 — 网络层异常都归 503
+    except Exception as e:
         log.warning("aspd.research.pdf.network_error info_code=%s err=%s", info_code, e)
         return service_unavailable(f"network error: {e}", source="eastmoney.pdf", url=url)
 
@@ -169,10 +200,9 @@ def aspd_research_pdf(
         )
 
     target.write_bytes(r.content)
-    # 写完 LRU 一次，best-effort
     try:
         lru_sweep_if_over()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         log.warning("aspd.research.pdf.lru_sweep_failed err=%s", e)
 
     if as_ == "json":
@@ -193,11 +223,7 @@ def aspd_research_pdf(
 def aspd_news_global(
     page_size: int = Query(50, ge=1, le=200, description="返回条数 1-200"),
 ):
-    """东财全球财经资讯（7×24 滚动）。
-
-    返回 `{ count, records: [{title, summary, time}] }`。
-    summary 已截断到 200 字符。
-    """
+    """东财全球财经资讯。"""
     params = {
         "client": "web",
         "biz": "web_724",
@@ -231,13 +257,11 @@ def aspd_news_global(
 
 @router.get("/moneyflow/minute")
 def aspd_moneyflow_minute(
-    code: str = Query(..., description="A 股代码 6 位数字"),
+    code: str | None = Query(None, description="A 股代码 6 位数字"),
+    symbol: str | None = Query(None, description="code 的兼容别名"),
 ):
-    """个股盘中分钟级资金流（主力 / 小单 / 中单 / 大单 / 超大单净流入）。
-
-    返回 `{ code, unit, records: [...] }`。单位 = 元。盘后返回最后一个交易日全天。
-    """
-    ok = validate_code(code)
+    """个股盘中分钟级资金流（3 次重试降低偶发 503）。"""
+    ok = first_valid_code(code, symbol)
     if not ok:
         return bad_code_response()
     code = ok
@@ -249,14 +273,15 @@ def aspd_moneyflow_minute(
         "fields2": "f51,f52,f53,f54,f55,f56,f57",
     }
     try:
-        data = em_get_json(
+        data = _retry_em_json(
             MONEYFLOW_MINUTE_URL,
             params=params,
             headers={
                 "Referer": "https://quote.eastmoney.com/",
                 "Origin": "https://quote.eastmoney.com",
             },
-            timeout=10,
+            timeout=15,
+            source="eastmoney.push2.fflow",
         )
     except EmHttpError as e:
         log.warning(
@@ -272,10 +297,11 @@ def aspd_moneyflow_minute(
 
 @router.get("/moneyflow/daily120")
 def aspd_moneyflow_daily120(
-    code: str = Query(..., description="A 股代码 6 位数字"),
+    code: str | None = Query(None, description="A 股代码 6 位数字"),
+    symbol: str | None = Query(None, description="code 的兼容别名"),
 ):
-    """个股日级资金流，最近 120 个交易日。结构同 minute，`time` 是日期。"""
-    ok = validate_code(code)
+    """个股日级资金流（3 次重试降低偶发 503）。"""
+    ok = first_valid_code(code, symbol)
     if not ok:
         return bad_code_response()
     code = ok
@@ -287,14 +313,15 @@ def aspd_moneyflow_daily120(
         "lmt": "120",
     }
     try:
-        data = em_get_json(
+        data = _retry_em_json(
             MONEYFLOW_DAILY_URL,
             params=params,
             headers={
                 "Referer": "https://quote.eastmoney.com/",
                 "Origin": "https://quote.eastmoney.com",
             },
-            timeout=15,
+            timeout=20,
+            source="eastmoney.push2his.fflow",
         )
     except EmHttpError as e:
         log.warning(

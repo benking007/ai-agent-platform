@@ -1,0 +1,1311 @@
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4077.07, '002207_nav': 2.362, 'xyyx_pe': 12.09, 'tencent_pe': 18.07}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4108.15, '002207_nav': 2.362, 'xyyx_pe': 12.05, 'tencent_pe': 18.67}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4102.16, '002207_nav': 2.362, 'xyyx_pe': 12.41, 'tencent_pe': 18.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4083.37, '002207_nav': 2.362, 'xyyx_pe': 12.25, 'tencent_pe': 17.95}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4062.45, '002207_nav': 2.302, 'xyyx_pe': 12.24, 'tencent_pe': 17.86}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4062.4, '002207_nav': 2.302, 'xyyx_pe': 12.23, 'tencent_pe': 17.74}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4067.91, '002207_nav': 2.302, 'xyyx_pe': 12.23, 'tencent_pe': 17.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4077.96, '002207_nav': 2.302, 'xyyx_pe': 12.23, 'tencent_pe': 17.8}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4082.86, '002207_nav': 2.302, 'xyyx_pe': 12.28, 'tencent_pe': 17.8}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4074.4, '002207_nav': 2.302, 'xyyx_pe': 12.35, 'tencent_pe': 17.85}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4097.35, '002207_nav': 2.302, 'xyyx_pe': 12.35, 'tencent_pe': 17.87}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4092.64, '002207_nav': 2.302, 'xyyx_pe': 12.26, 'tencent_pe': 17.83}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4097.22, '002207_nav': 2.302, 'xyyx_pe': 12.3, 'tencent_pe': 17.73}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4107.08, '002207_nav': 2.302, 'xyyx_pe': 12.31, 'tencent_pe': 17.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4206.34, '002207_nav': 2.327, 'xyyx_pe': 12.31, 'tencent_pe': 17.74}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $4206.34 回到 $4135 上方（前一档位 in_5pct_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 09:30:02
+      snapshot: {'gold_usd': 4185.21, '002207_nav': 2.327, 'xyyx_pe': 12.8, 'tencent_pe': 18.25}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:02
+      snapshot: {'gold_usd': 4186.46, '002207_nav': 2.327, 'xyyx_pe': 12.76, 'tencent_pe': 17.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4187.49, '002207_nav': 2.327, 'xyyx_pe': 12.87, 'tencent_pe': 17.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4191.61, '002207_nav': 2.327, 'xyyx_pe': 13.27, 'tencent_pe': 17.92}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4203.15, '002207_nav': 2.327, 'xyyx_pe': 13.21, 'tencent_pe': 18.0}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4198.61, '002207_nav': 2.327, 'xyyx_pe': 13.21, 'tencent_pe': 18.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4193.72, '002207_nav': 2.327, 'xyyx_pe': 13.21, 'tencent_pe': 18.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4189.88, '002207_nav': 2.327, 'xyyx_pe': 13.21, 'tencent_pe': 18.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4186.51, '002207_nav': 2.327, 'xyyx_pe': 12.95, 'tencent_pe': 18.04}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4175.57, '002207_nav': 2.327, 'xyyx_pe': 12.94, 'tencent_pe': 18.04}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4180.01, '002207_nav': 2.327, 'xyyx_pe': 12.93, 'tencent_pe': 17.96}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4179.99, '002207_nav': 2.327, 'xyyx_pe': 12.8, 'tencent_pe': 17.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:02
+      snapshot: {'gold_usd': 4176.09, '002207_nav': 2.327, 'xyyx_pe': 12.57, 'tencent_pe': 17.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4292.1, '002207_nav': 2.444, 'xyyx_pe': 12.57, 'tencent_pe': 17.99}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4303.93, '002207_nav': 2.444, 'xyyx_pe': 13.3, 'tencent_pe': 18.54}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4316.25, '002207_nav': 2.444, 'xyyx_pe': 13.11, 'tencent_pe': 18.16}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:02
+      snapshot: {'gold_usd': 4328.03, '002207_nav': 2.444, 'xyyx_pe': 13.33, 'tencent_pe': 18.02}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4328.69, '002207_nav': 2.444, 'xyyx_pe': 13.31, 'tencent_pe': 17.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4325.17, '002207_nav': 2.444, 'xyyx_pe': 13.2, 'tencent_pe': 17.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4324.68, '002207_nav': 2.444, 'xyyx_pe': 13.2, 'tencent_pe': 17.87}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4326.73, '002207_nav': 2.444, 'xyyx_pe': 13.2, 'tencent_pe': 17.87}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4327.89, '002207_nav': 2.444, 'xyyx_pe': 13.21, 'tencent_pe': 17.87}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4329.98, '002207_nav': 2.444, 'xyyx_pe': 13.66, 'tencent_pe': 17.86}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4310.95, '002207_nav': 2.444, 'xyyx_pe': 13.75, 'tencent_pe': 17.87}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4305.72, '002207_nav': 2.444, 'xyyx_pe': 13.72, 'tencent_pe': 17.85}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4308.36, '002207_nav': 2.444, 'xyyx_pe': 13.74, 'tencent_pe': 17.85}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4316.59, '002207_nav': 2.444, 'xyyx_pe': 13.74, 'tencent_pe': 17.9}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4316.1, '002207_nav': 2.579, 'xyyx_pe': 13.74, 'tencent_pe': 17.84}
+[2/3] 1 zone changes detected:
+      - 🟢 002207 净值 2.5790 达到止盈第一档 ≥2.55，准备减仓 1/3
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4316.1, '002207_nav': 2.579, 'xyyx_pe': 13.55, 'tencent_pe': 18.24}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4316.1, '002207_nav': 2.579, 'xyyx_pe': 13.75, 'tencent_pe': 17.58}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4312.64, '002207_nav': 2.579, 'xyyx_pe': 13.74, 'tencent_pe': 17.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4319.63, '002207_nav': 2.579, 'xyyx_pe': 13.81, 'tencent_pe': 17.39}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4321.83, '002207_nav': 2.579, 'xyyx_pe': 13.84, 'tencent_pe': 17.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4330.64, '002207_nav': 2.579, 'xyyx_pe': 13.84, 'tencent_pe': 17.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4322.8, '002207_nav': 2.579, 'xyyx_pe': 13.84, 'tencent_pe': 17.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4322.36, '002207_nav': 2.579, 'xyyx_pe': 13.85, 'tencent_pe': 17.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:02
+      snapshot: {'gold_usd': 4326.76, '002207_nav': 2.579, 'xyyx_pe': 13.77, 'tencent_pe': 17.4}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4314.65, '002207_nav': 2.579, 'xyyx_pe': 13.69, 'tencent_pe': 17.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4316.55, '002207_nav': 2.579, 'xyyx_pe': 13.7, 'tencent_pe': 17.39}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4319.6, '002207_nav': 2.579, 'xyyx_pe': 13.66, 'tencent_pe': 17.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4327.82, '002207_nav': 2.579, 'xyyx_pe': 13.66, 'tencent_pe': 17.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4337.21, '002207_nav': 2.554, 'xyyx_pe': 13.66, 'tencent_pe': 17.36}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:02
+      snapshot: {'gold_usd': 4343.18, '002207_nav': 2.554, 'xyyx_pe': 13.68, 'tencent_pe': 17.17}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4341.16, '002207_nav': 2.554, 'xyyx_pe': 14.04, 'tencent_pe': 17.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4340.72, '002207_nav': 2.554, 'xyyx_pe': 14.01, 'tencent_pe': 17.37}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4333.05, '002207_nav': 2.554, 'xyyx_pe': 13.88, 'tencent_pe': 17.39}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:02
+      snapshot: {'gold_usd': 4331.03, '002207_nav': 2.554, 'xyyx_pe': 13.98, 'tencent_pe': 17.43}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4331.92, '002207_nav': 2.554, 'xyyx_pe': 13.98, 'tencent_pe': 17.6}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4325.07, '002207_nav': 2.554, 'xyyx_pe': 13.98, 'tencent_pe': 17.54}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:02
+      snapshot: {'gold_usd': 4325.17, '002207_nav': 2.554, 'xyyx_pe': 13.96, 'tencent_pe': 17.54}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4326.91, '002207_nav': 2.554, 'xyyx_pe': 13.68, 'tencent_pe': 17.48}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4325.02, '002207_nav': 2.554, 'xyyx_pe': 13.7, 'tencent_pe': 17.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4326.76, '002207_nav': 2.554, 'xyyx_pe': 13.76, 'tencent_pe': 17.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4330.8, '002207_nav': 2.554, 'xyyx_pe': 13.87, 'tencent_pe': 17.32}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4327.63, '002207_nav': 2.554, 'xyyx_pe': 13.86, 'tencent_pe': 17.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4310.84, '002207_nav': 2.566, 'xyyx_pe': 13.86, 'tencent_pe': 17.28}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4319.18, '002207_nav': 2.566, 'xyyx_pe': 13.86, 'tencent_pe': 17.16}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4318.51, '002207_nav': 2.566, 'xyyx_pe': 14.0, 'tencent_pe': 17.23}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4323.51, '002207_nav': 2.566, 'xyyx_pe': 13.79, 'tencent_pe': 17.02}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4311.4, '002207_nav': 2.566, 'xyyx_pe': 13.42, 'tencent_pe': 17.0}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4314.71, '002207_nav': 2.566, 'xyyx_pe': 13.43, 'tencent_pe': 16.97}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4320.05, '002207_nav': 2.566, 'xyyx_pe': 13.43, 'tencent_pe': 17.01}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4314.01, '002207_nav': 2.566, 'xyyx_pe': 13.43, 'tencent_pe': 17.03}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4316.05, '002207_nav': 2.566, 'xyyx_pe': 13.43, 'tencent_pe': 17.03}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4322.78, '002207_nav': 2.566, 'xyyx_pe': 13.55, 'tencent_pe': 16.98}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:02
+      snapshot: {'gold_usd': 4307.59, '002207_nav': 2.566, 'xyyx_pe': 13.55, 'tencent_pe': 16.95}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4300.28, '002207_nav': 2.566, 'xyyx_pe': 13.58, 'tencent_pe': 17.0}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4305.8, '002207_nav': 2.566, 'xyyx_pe': 13.51, 'tencent_pe': 16.96}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4306.51, '002207_nav': 2.566, 'xyyx_pe': 13.51, 'tencent_pe': 16.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4189.93, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4190.17, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4184.46, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4179.18, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4176.13, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4167.03, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:02
+      snapshot: {'gold_usd': 4148.09, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4146.3, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4135.46, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4135.46, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4135.46, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4141.96, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4148.15, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4152.72, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4199.76, '002207_nav': 2.526, 'xyyx_pe': 13.51, 'tencent_pe': 17.08}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4208.64, '002207_nav': 2.526, 'xyyx_pe': 13.4, 'tencent_pe': 17.27}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4191.61, '002207_nav': 2.526, 'xyyx_pe': 14.07, 'tencent_pe': 16.73}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4189.25, '002207_nav': 2.526, 'xyyx_pe': 14.12, 'tencent_pe': 16.83}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4188.36, '002207_nav': 2.526, 'xyyx_pe': 14.1, 'tencent_pe': 16.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4179.74, '002207_nav': 2.526, 'xyyx_pe': 14.38, 'tencent_pe': 16.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4171.98, '002207_nav': 2.526, 'xyyx_pe': 14.38, 'tencent_pe': 16.87}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4177.22, '002207_nav': 2.526, 'xyyx_pe': 14.38, 'tencent_pe': 16.8}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4181.88, '002207_nav': 2.526, 'xyyx_pe': 14.38, 'tencent_pe': 16.8}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4191.89, '002207_nav': 2.526, 'xyyx_pe': 14.34, 'tencent_pe': 16.75}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4196.66, '002207_nav': 2.526, 'xyyx_pe': 14.57, 'tencent_pe': 16.69}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4198.04, '002207_nav': 2.526, 'xyyx_pe': 14.6, 'tencent_pe': 16.77, 'tencent_last': 432.2, 'tencent_low': 428.4, 'tencent_southbound_recent3': [{'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}, {'d': '20260616', 'net_hkd_yi': -16.39}]}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4198.07, '002207_nav': 2.526, 'xyyx_pe': 14.68, 'tencent_pe': 16.83, 'tencent_last': 433.8, 'tencent_low': 428.4, 'tencent_southbound_recent3': [{'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}, {'d': '20260616', 'net_hkd_yi': -16.39}]}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4197.34, '002207_nav': 2.526, 'xyyx_pe': 14.68, 'tencent_pe': 16.85, 'tencent_last': 434.2, 'tencent_low': 428.4, 'tencent_southbound_recent3': [{'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}, {'d': '20260616', 'net_hkd_yi': -16.39}]}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:02
+      snapshot: {'gold_usd': 4193.28, '002207_nav': 2.634, 'xyyx_pe': 14.68, 'tencent_pe': 16.8, 'tencent_last': 433.0, 'tencent_low': 428.4, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] 2 zone changes detected:
+      - 🟢 002207 净值 2.6340 达到止盈第一档 ≥2.55，准备减仓 1/3
+      - 🟢 天弘 016665 累计收益突破 +85%：
+  - 当前累计 +283.3%（净值 3.8333，面值 1.0 起算）
+  - 提示：继续持有 vs 部分止盈？（一次性提醒，latched）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4177.5, '002207_nav': 2.634, 'xyyx_pe': 14.51, 'tencent_pe': 16.3, 'tencent_last': 420.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4160.25, '002207_nav': 2.634, 'xyyx_pe': 13.6, 'tencent_pe': 16.66, 'tencent_last': 429.4, 'tencent_low': 424.0, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] 1 zone changes detected:
+      - 🟢 腾讯加仓信号 1 触发：盘中触及 424.00 (≤ 425.0) 已收复至 429.40（>425.0）。建议按计划加仓。
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 10:30:02
+      snapshot: {'gold_usd': 4161.83, '002207_nav': 2.634, 'xyyx_pe': 13.54, 'tencent_pe': 16.52, 'tencent_last': 425.8, 'tencent_low': 424.0, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'002207_nav': 2.634, 'tencent_pe': 16.43, 'tencent_last': 423.4, 'tencent_low': 423.4, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:02
+      snapshot: {'gold_usd': 4139.68, '002207_nav': 2.634, 'xyyx_pe': 13.28, 'tencent_pe': 16.21, 'tencent_last': 417.6, 'tencent_low': 416.0, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4144.28, '002207_nav': 2.634, 'xyyx_pe': 13.28, 'tencent_pe': 16.18, 'tencent_last': 417.0, 'tencent_low': 413.6, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4140.44, '002207_nav': 2.634, 'xyyx_pe': 13.28, 'tencent_pe': 16.19, 'tencent_last': 417.2, 'tencent_low': 413.6, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4127.14, '002207_nav': 2.634, 'xyyx_pe': 13.28, 'tencent_pe': 16.19, 'tencent_last': 417.2, 'tencent_low': 413.6, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] 1 zone changes detected:
+      - 🟡 金价 $4127.14 跌破成本 -5% 警戒位 $4135（前一档位 above_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4124.76, '002207_nav': 2.634, 'xyyx_pe': 13.21, 'tencent_pe': 16.24, 'tencent_last': 418.4, 'tencent_low': 413.6, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4120.36, '002207_nav': 2.634, 'xyyx_pe': 13.21, 'tencent_pe': 16.28, 'tencent_last': 419.4, 'tencent_low': 413.6, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4117.91, '002207_nav': 2.634, 'xyyx_pe': 13.21, 'tencent_pe': 16.19, 'tencent_last': 417.2, 'tencent_low': 413.6, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4114.82, '002207_nav': 2.634, 'xyyx_pe': 13.21, 'tencent_pe': 16.09, 'tencent_last': 414.6, 'tencent_low': 413.6, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4119.99, '002207_nav': 2.634, 'xyyx_pe': 13.21, 'tencent_pe': 16.16, 'tencent_last': 416.4, 'tencent_low': 413.6, 'tencent_southbound_recent3': [{'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}, {'d': '20260617', 'net_hkd_yi': -14.45}], 'tianhong_016665_nav_date': '20260618', 'tianhong_016665_unit_nav': 3.8333, 'tianhong_016665_30d_peak': 3.8333, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 283.33}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4097.24, '002207_nav': 2.435, 'xyyx_pe': 13.21, 'tencent_pe': 16.1, 'tencent_last': 414.8, 'tencent_low': 413.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4094.77, '002207_nav': 2.435, 'xyyx_pe': 12.3, 'tencent_pe': 15.58, 'tencent_last': 401.4, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4088.87, '002207_nav': 2.435, 'xyyx_pe': 12.54, 'tencent_pe': 16.28, 'tencent_last': 419.6, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4071.9, '002207_nav': 2.435, 'xyyx_pe': 12.51, 'tencent_pe': 16.16, 'tencent_last': 416.4, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4063.65, '002207_nav': 2.435, 'xyyx_pe': 12.43, 'tencent_pe': 16.28, 'tencent_last': 419.6, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4052.38, '002207_nav': 2.435, 'xyyx_pe': 12.46, 'tencent_pe': 16.2, 'tencent_last': 417.4, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4062.44, '002207_nav': 2.435, 'xyyx_pe': 12.46, 'tencent_pe': 16.25, 'tencent_last': 418.8, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4061.11, '002207_nav': 2.435, 'xyyx_pe': 12.46, 'tencent_pe': 16.26, 'tencent_last': 419.0, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:02
+      snapshot: {'gold_usd': 4064.74, '002207_nav': 2.435, 'xyyx_pe': 12.46, 'tencent_pe': 16.26, 'tencent_last': 419.0, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4073.42, '002207_nav': 2.435, 'xyyx_pe': 12.72, 'tencent_pe': 16.29, 'tencent_last': 419.8, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4074.44, '002207_nav': 2.435, 'tencent_pe': 16.83, 'tencent_last': 433.8, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4083.96, '002207_nav': 2.435, 'xyyx_pe': 12.91, 'tencent_pe': 16.67, 'tencent_last': 429.6, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4085.46, '002207_nav': 2.435, 'xyyx_pe': 12.92, 'tencent_pe': 16.66, 'tencent_last': 429.4, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4084.64, '002207_nav': 2.435, 'xyyx_pe': 12.91, 'tencent_pe': 16.65, 'tencent_last': 429.0, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}, {'d': '20260618', 'net_hkd_yi': -19.71}], 'tianhong_016665_nav_date': '20260622', 'tianhong_016665_unit_nav': 3.9564, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.0, 'tianhong_016665_cum_gain_pct': 295.64}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:02
+      snapshot: {'gold_usd': 3991.13, '002207_nav': 2.441, 'xyyx_pe': 12.91, 'tencent_pe': 16.64, 'tencent_last': 428.8, 'tencent_low': 412.6, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $3991.13 进入分批加仓区 (≤$4000)（前一档位 in_5pct_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 3992.06, '002207_nav': 2.441, 'xyyx_pe': 12.29, 'tencent_pe': 16.38, 'tencent_last': 422.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 3979.87, '002207_nav': 2.441, 'xyyx_pe': 12.12, 'tencent_pe': 16.28, 'tencent_last': 419.4, 'tencent_low': 419.4, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 3979.87, '002207_nav': 2.441, 'xyyx_pe': 12.11, 'tencent_pe': 16.25, 'tencent_last': 418.8, 'tencent_low': 418.6, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 3983.41, '002207_nav': 2.441, 'xyyx_pe': 12.19, 'tencent_pe': 16.24, 'tencent_last': 418.6, 'tencent_low': 418.0, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 3976.21, '002207_nav': 2.441, 'xyyx_pe': 12.11, 'tencent_pe': 16.44, 'tencent_last': 423.6, 'tencent_low': 418.0, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 3997.26, '002207_nav': 2.441, 'xyyx_pe': 12.11, 'tencent_pe': 16.37, 'tencent_last': 421.8, 'tencent_low': 418.0, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 3996.41, '002207_nav': 2.441, 'xyyx_pe': 12.11, 'tencent_pe': 16.43, 'tencent_last': 423.4, 'tencent_low': 418.0, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:02
+      snapshot: {'gold_usd': 3994.98, '002207_nav': 2.441, 'xyyx_pe': 12.17, 'tencent_pe': 16.43, 'tencent_last': 423.4, 'tencent_low': 418.0, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 3993.44, '002207_nav': 2.441, 'xyyx_pe': 12.13, 'tencent_pe': 16.46, 'tencent_last': 424.2, 'tencent_low': 418.0, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 3989.18, '002207_nav': 2.441, 'xyyx_pe': 12.0, 'tencent_pe': 16.47, 'tencent_last': 424.4, 'tencent_low': 418.0, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:02
+      snapshot: {'gold_usd': 3981.79, '002207_nav': 2.441, 'xyyx_pe': 12.04, 'tencent_pe': 16.36, 'tencent_last': 421.6, 'tencent_low': 418.0, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 3979.04, '002207_nav': 2.441, 'xyyx_pe': 12.04, 'tencent_pe': 16.38, 'tencent_last': 422.0, 'tencent_low': 418.0, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 3979.04, '002207_nav': 2.441, 'xyyx_pe': 12.04, 'tencent_pe': 16.34, 'tencent_last': 421.0, 'tencent_low': 418.0, 'tencent_southbound_recent3': [{'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}, {'d': '20260622', 'net_hkd_yi': -11.54}], 'tianhong_016665_nav_date': '20260623', 'tianhong_016665_unit_nav': 3.6663, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 7.33, 'tianhong_016665_cum_gain_pct': 266.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4022.86, '002207_nav': 2.35, 'xyyx_pe': 12.04, 'tencent_pe': 16.35, 'tencent_last': 421.4, 'tencent_low': 418.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] 1 zone changes detected:
+      - 🟡 金价 $4022.86 跌破成本 -5% 警戒位 $4135（前一档位 in_add_zone）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4019.93, '002207_nav': 2.35, 'xyyx_pe': 12.09, 'tencent_pe': 15.91, 'tencent_last': 410.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4019.74, '002207_nav': 2.35, 'xyyx_pe': 11.72, 'tencent_pe': 16.05, 'tencent_last': 413.6, 'tencent_low': 412.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4006.68, '002207_nav': 2.35, 'xyyx_pe': 11.51, 'tencent_pe': 16.07, 'tencent_last': 414.2, 'tencent_low': 412.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 3992.42, '002207_nav': 2.35, 'xyyx_pe': 11.23, 'tencent_pe': 15.98, 'tencent_last': 411.8, 'tencent_low': 411.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $3992.42 进入分批加仓区 (≤$4000)（前一档位 in_5pct_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 3995.35, '002207_nav': 2.35, 'xyyx_pe': 11.27, 'tencent_pe': 15.99, 'tencent_last': 412.0, 'tencent_low': 411.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4002.92, '002207_nav': 2.35, 'xyyx_pe': 11.27, 'tencent_pe': 15.98, 'tencent_last': 411.8, 'tencent_low': 411.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] 1 zone changes detected:
+      - 🟡 金价 $4002.92 跌破成本 -5% 警戒位 $4135（前一档位 in_add_zone）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4007.17, '002207_nav': 2.35, 'xyyx_pe': 11.27, 'tencent_pe': 16.05, 'tencent_last': 413.6, 'tencent_low': 411.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4011.73, '002207_nav': 2.35, 'xyyx_pe': 11.27, 'tencent_pe': 16.05, 'tencent_last': 413.6, 'tencent_low': 411.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4016.19, '002207_nav': 2.35, 'xyyx_pe': 11.3, 'tencent_pe': 16.17, 'tencent_last': 416.6, 'tencent_low': 411.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4006.98, '002207_nav': 2.35, 'xyyx_pe': 11.3, 'tencent_pe': 16.1, 'tencent_last': 414.8, 'tencent_low': 411.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4023.96, '002207_nav': 2.35, 'xyyx_pe': 11.28, 'tencent_pe': 16.07, 'tencent_last': 414.2, 'tencent_low': 411.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4031.56, '002207_nav': 2.35, 'xyyx_pe': 11.27, 'tencent_pe': 16.05, 'tencent_last': 413.6, 'tencent_low': 411.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4036.39, '002207_nav': 2.35, 'xyyx_pe': 11.27, 'tencent_pe': 16.09, 'tencent_last': 414.6, 'tencent_low': 411.0, 'tencent_southbound_recent3': [{'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}, {'d': '20260623', 'net_hkd_yi': -1.0}], 'tianhong_016665_nav_date': '20260624', 'tianhong_016665_unit_nav': 3.7449, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.35, 'tianhong_016665_cum_gain_pct': 274.49}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4051.69, '002207_nav': 2.268, 'xyyx_pe': 11.27, 'tencent_pe': 15.98, 'tencent_last': 411.8, 'tencent_low': 411.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4060.07, '002207_nav': 2.268, 'xyyx_pe': 11.26, 'tencent_pe': 15.91, 'tencent_last': 410.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4061.28, '002207_nav': 2.268, 'xyyx_pe': 11.3, 'tencent_pe': 16.2, 'tencent_last': 417.4, 'tencent_low': 416.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4070.12, '002207_nav': 2.268, 'xyyx_pe': 11.51, 'tencent_pe': 16.15, 'tencent_last': 416.2, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4067.43, '002207_nav': 2.268, 'xyyx_pe': 11.32, 'tencent_pe': 16.33, 'tencent_last': 420.8, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4072.75, '002207_nav': 2.268, 'xyyx_pe': 11.3, 'tencent_pe': 16.46, 'tencent_last': 424.2, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4068.23, '002207_nav': 2.268, 'xyyx_pe': 11.3, 'tencent_pe': 16.71, 'tencent_last': 430.6, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4065.57, '002207_nav': 2.268, 'xyyx_pe': 11.3, 'tencent_pe': 16.62, 'tencent_last': 428.2, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:02
+      snapshot: {'gold_usd': 4051.88, '002207_nav': 2.268, 'xyyx_pe': 11.3, 'tencent_pe': 16.62, 'tencent_last': 428.2, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4048.31, '002207_nav': 2.268, 'xyyx_pe': 11.2, 'tencent_pe': 16.45, 'tencent_last': 424.0, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4055.94, '002207_nav': 2.268, 'xyyx_pe': 11.38, 'tencent_pe': 16.41, 'tencent_last': 422.8, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:02
+      snapshot: {'gold_usd': 4061.98, '002207_nav': 2.268, 'xyyx_pe': 11.3, 'tencent_pe': 16.35, 'tencent_last': 421.4, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4062.52, '002207_nav': 2.268, 'xyyx_pe': 11.35, 'tencent_pe': 16.38, 'tencent_last': 422.0, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:02
+      snapshot: {'gold_usd': 4063.41, '002207_nav': 2.268, 'xyyx_pe': 11.36, 'tencent_pe': 16.39, 'tencent_last': 422.4, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}, {'d': '20260624', 'net_hkd_yi': 3.24}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'002207_nav': 2.293, 'xyyx_pe': 11.36, 'tencent_pe': 16.31, 'tencent_last': 420.2, 'tencent_low': 415.0, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 3977.78, '002207_nav': 2.293, 'xyyx_pe': 11.14, 'tencent_pe': 16.76, 'tencent_last': 432.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $3977.78 进入分批加仓区 (≤$4000)（前一档位 in_5pct_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 10:00:02
+      snapshot: {'gold_usd': 3967.02, '002207_nav': 2.293, 'xyyx_pe': 11.02, 'tencent_pe': 16.39, 'tencent_last': 422.4, 'tencent_low': 420.0, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 3962.73, '002207_nav': 2.293, 'xyyx_pe': 11.06, 'tencent_pe': 16.42, 'tencent_last': 423.2, 'tencent_low': 420.0, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 3961.31, '002207_nav': 2.293, 'xyyx_pe': 10.95, 'tencent_pe': 16.32, 'tencent_last': 420.6, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 3965.04, '002207_nav': 2.293, 'xyyx_pe': 11.04, 'tencent_pe': 16.32, 'tencent_last': 420.6, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 3970.93, '002207_nav': 2.293, 'xyyx_pe': 11.04, 'tencent_pe': 16.28, 'tencent_last': 419.4, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 3979.77, '002207_nav': 2.293, 'xyyx_pe': 11.04, 'tencent_pe': 16.32, 'tencent_last': 420.6, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 3986.09, '002207_nav': 2.293, 'xyyx_pe': 11.05, 'tencent_pe': 16.32, 'tencent_last': 420.6, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:02
+      snapshot: {'gold_usd': 3982.19, '002207_nav': 2.293, 'xyyx_pe': 11.0, 'tencent_pe': 16.34, 'tencent_last': 421.0, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260625', 'tianhong_016665_unit_nav': 3.9229, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 0.85, 'tianhong_016665_cum_gain_pct': 292.29}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:02
+      snapshot: {'gold_usd': 3978.2, '002207_nav': 2.293, 'xyyx_pe': 10.96, 'tencent_pe': 16.48, 'tencent_last': 424.6, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260626', 'tianhong_016665_unit_nav': 3.7172, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 6.05, 'tianhong_016665_cum_gain_pct': 271.72}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:02
+      snapshot: {'gold_usd': 4010.97, '002207_nav': 2.293, 'xyyx_pe': 11.14, 'tencent_pe': 16.78, 'tencent_last': 432.4, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260626', 'tianhong_016665_unit_nav': 3.7172, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 6.05, 'tianhong_016665_cum_gain_pct': 271.72}
+[2/3] 1 zone changes detected:
+      - 🟡 金价 $4010.97 跌破成本 -5% 警戒位 $4135（前一档位 in_add_zone）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'002207_nav': 2.293, 'xyyx_pe': 11.25, 'tencent_pe': 16.66, 'tencent_last': 429.2, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260626', 'tianhong_016665_unit_nav': 3.7172, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 6.05, 'tianhong_016665_cum_gain_pct': 271.72}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4029.44, '002207_nav': 2.293, 'xyyx_pe': 11.25, 'tencent_pe': 16.83, 'tencent_last': 433.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}, {'d': '20260625', 'net_hkd_yi': -4.77}], 'tianhong_016665_nav_date': '20260626', 'tianhong_016665_unit_nav': 3.7172, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 6.05, 'tianhong_016665_cum_gain_pct': 271.72}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 3996.67, '002207_nav': 2.262, 'xyyx_pe': 11.25, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $3996.67 进入分批加仓区 (≤$4000)（前一档位 in_5pct_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 09:30:02
+      snapshot: {'gold_usd': 3983.75, '002207_nav': 2.262, 'xyyx_pe': 11.21, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 3977.55, '002207_nav': 2.262, 'xyyx_pe': 11.3, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4221.26, '002207_nav': 2.262, 'xyyx_pe': 11.38, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $4221.26 回到 $4135 上方（前一档位 in_add_zone）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 3983.67, '002207_nav': 2.262, 'xyyx_pe': 11.41, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $3983.67 进入分批加仓区 (≤$4000)（前一档位 above_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4221.26, '002207_nav': 2.262, 'xyyx_pe': 11.57, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $4221.26 回到 $4135 上方（前一档位 in_add_zone）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 3977.91, '002207_nav': 2.262, 'xyyx_pe': 11.57, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $3977.91 进入分批加仓区 (≤$4000)（前一档位 above_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 3975.65, '002207_nav': 2.262, 'xyyx_pe': 11.57, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:02
+      snapshot: {'gold_usd': 3975.65, '002207_nav': 2.262, 'xyyx_pe': 11.57, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 3973.73, '002207_nav': 2.262, 'xyyx_pe': 11.34, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:02
+      snapshot: {'gold_usd': 3975.98, '002207_nav': 2.262, 'xyyx_pe': 11.27, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:02
+      snapshot: {'gold_usd': 3977.07, '002207_nav': 2.262, 'xyyx_pe': 11.25, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 3971.52, '002207_nav': 2.262, 'xyyx_pe': 11.28, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 3963.68, '002207_nav': 2.262, 'xyyx_pe': 11.28, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260629', 'tianhong_016665_unit_nav': 3.7491, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 5.24, 'tianhong_016665_cum_gain_pct': 274.91}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.28, 'tencent_pe': 16.68, 'tencent_last': 429.8, 'tencent_low': 418.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.54, 'tencent_pe': 17.18, 'tencent_last': 442.6, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:02
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.45, 'tencent_pe': 17.19, 'tencent_last': 443.0, 'tencent_low': 438.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.57, 'tencent_pe': 17.14, 'tencent_last': 441.6, 'tencent_low': 438.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.83, 'tencent_pe': 17.0, 'tencent_last': 438.2, 'tencent_low': 438.0, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.75, 'tencent_pe': 16.94, 'tencent_last': 436.6, 'tencent_low': 436.0, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:02
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.75, 'tencent_pe': 17.04, 'tencent_last': 439.2, 'tencent_low': 436.0, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.75, 'tencent_pe': 17.01, 'tencent_last': 438.4, 'tencent_low': 436.0, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.75, 'tencent_pe': 17.01, 'tencent_last': 438.4, 'tencent_low': 436.0, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.72, 'tencent_pe': 17.01, 'tencent_last': 438.4, 'tencent_low': 436.0, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.69, 'tencent_pe': 16.92, 'tencent_last': 436.0, 'tencent_low': 434.0, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.78, 'tencent_pe': 16.87, 'tencent_last': 434.8, 'tencent_low': 434.0, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.72, 'tencent_pe': 16.85, 'tencent_last': 434.2, 'tencent_low': 433.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 3972.64, '002207_nav': 2.279, 'xyyx_pe': 11.72, 'tencent_pe': 16.73, 'tencent_last': 431.2, 'tencent_low': 430.4, 'tencent_southbound_recent3': [{'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}, {'d': '20260626', 'net_hkd_yi': -3.41}], 'tianhong_016665_nav_date': '20260630', 'tianhong_016665_unit_nav': 3.8838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 1.84, 'tianhong_016665_cum_gain_pct': 288.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 11.72, 'tencent_pe': 16.69, 'tencent_last': 430.2, 'tencent_low': 429.4, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $4135.56 回到 $4135 上方（前一档位 in_add_zone）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.23, 'tencent_pe': 16.88, 'tencent_last': 435.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.21, 'tencent_pe': 17.14, 'tencent_last': 441.8, 'tencent_low': 432.4, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.18, 'tencent_pe': 17.04, 'tencent_last': 439.2, 'tencent_low': 432.4, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.39, 'tencent_pe': 16.94, 'tencent_last': 436.6, 'tencent_low': 432.4, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.36, 'tencent_pe': 16.97, 'tencent_last': 437.2, 'tencent_low': 432.4, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.36, 'tencent_pe': 16.97, 'tencent_last': 437.4, 'tencent_low': 432.4, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.36, 'tencent_pe': 16.97, 'tencent_last': 437.2, 'tencent_low': 432.4, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.36, 'tencent_pe': 16.97, 'tencent_last': 437.2, 'tencent_low': 432.4, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.23, 'tencent_pe': 16.8, 'tencent_last': 433.0, 'tencent_low': 432.4, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.21, 'tencent_pe': 16.85, 'tencent_last': 434.2, 'tencent_low': 431.2, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.2, 'tencent_pe': 16.91, 'tencent_last': 435.8, 'tencent_low': 431.2, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:02
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.06, 'tencent_pe': 16.87, 'tencent_last': 434.8, 'tencent_low': 431.2, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4135.56, '002207_nav': 2.343, 'xyyx_pe': 12.06, 'tencent_pe': 16.76, 'tencent_last': 432.0, 'tencent_low': 431.2, 'tencent_southbound_recent3': [{'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}, {'d': '20260629', 'net_hkd_yi': 15.12}], 'tianhong_016665_nav_date': '20260701', 'tianhong_016665_unit_nav': 3.7651, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 4.84, 'tianhong_016665_cum_gain_pct': 276.51}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.06, 'tencent_pe': 16.73, 'tencent_last': 431.2, 'tencent_low': 431.2, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] 1 zone changes detected:
+      - 🔴 天弘 016665 30 日峰值回撤 13.60% (≥ 8%)：
+  - 30 日峰值 3.9564 (20260622) → 当前 3.4184 (20260702)
+  - **建议止盈 / 减仓评估**（latched，等人工 reset）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.13, 'tencent_pe': 16.76, 'tencent_last': 432.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.77, 'tencent_pe': 16.87, 'tencent_last': 434.6, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.43, 'tencent_pe': 17.39, 'tencent_last': 448.0, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.28, 'tencent_pe': 17.44, 'tencent_last': 449.4, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.26, 'tencent_pe': 17.36, 'tencent_last': 447.4, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.26, 'tencent_pe': 17.35, 'tencent_last': 447.0, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.26, 'tencent_pe': 17.36, 'tencent_last': 447.4, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.26, 'tencent_pe': 17.36, 'tencent_last': 447.4, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.29, 'tencent_pe': 17.38, 'tencent_last': 447.8, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.2, 'tencent_pe': 17.32, 'tencent_last': 446.2, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.16, 'tencent_pe': 17.31, 'tencent_last': 446.0, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:02
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.16, 'tencent_pe': 17.37, 'tencent_last': 447.6, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:02
+      snapshot: {'gold_usd': 4174.5, '002207_nav': 2.452, 'xyyx_pe': 12.15, 'tencent_pe': 17.36, 'tencent_last': 447.4, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}, {'d': '20260630', 'net_hkd_yi': 7.65}], 'tianhong_016665_nav_date': '20260702', 'tianhong_016665_unit_nav': 3.4184, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.6, 'tianhong_016665_cum_gain_pct': 241.84}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4157.36, '002207_nav': 2.413, 'xyyx_pe': 12.15, 'tencent_pe': 17.54, 'tencent_last': 452.0, 'tencent_low': 425.4, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4157.36, '002207_nav': 2.413, 'xyyx_pe': 11.68, 'tencent_pe': 17.93, 'tencent_last': 462.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4157.36, '002207_nav': 2.413, 'xyyx_pe': 11.82, 'tencent_pe': 18.22, 'tencent_last': 469.4, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4157.36, '002207_nav': 2.413, 'xyyx_pe': 11.79, 'tencent_pe': 18.52, 'tencent_last': 477.2, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:02
+      snapshot: {'gold_usd': 4157.36, '002207_nav': 2.413, 'xyyx_pe': 11.69, 'tencent_pe': 18.22, 'tencent_last': 469.4, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4157.36, '002207_nav': 2.413, 'xyyx_pe': 11.67, 'tencent_pe': 18.19, 'tencent_last': 468.8, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4127.38, '002207_nav': 2.413, 'xyyx_pe': 11.67, 'tencent_pe': 18.05, 'tencent_last': 465.2, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] 1 zone changes detected:
+      - 🟡 金价 $4127.38 跌破成本 -5% 警戒位 $4135（前一档位 above_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4127.38, '002207_nav': 2.413, 'xyyx_pe': 11.67, 'tencent_pe': 18.04, 'tencent_last': 464.8, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4127.38, '002207_nav': 2.413, 'xyyx_pe': 11.67, 'tencent_pe': 18.04, 'tencent_last': 464.8, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4127.38, '002207_nav': 2.413, 'xyyx_pe': 11.57, 'tencent_pe': 17.98, 'tencent_last': 463.2, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4127.38, '002207_nav': 2.413, 'xyyx_pe': 11.54, 'tencent_pe': 18.0, 'tencent_last': 463.8, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4127.38, '002207_nav': 2.413, 'xyyx_pe': 11.57, 'tencent_pe': 17.84, 'tencent_last': 459.6, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4127.38, '002207_nav': 2.413, 'xyyx_pe': 11.61, 'tencent_pe': 17.88, 'tencent_last': 460.8, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4127.38, '002207_nav': 2.413, 'xyyx_pe': 11.64, 'tencent_pe': 17.87, 'tencent_last': 460.4, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}, {'d': '20260702', 'net_hkd_yi': -5.03}], 'tianhong_016665_nav_date': '20260703', 'tianhong_016665_unit_nav': 3.4446, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 12.94, 'tianhong_016665_cum_gain_pct': 244.46}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:02
+      snapshot: {'gold_usd': 4137.75, '002207_nav': 2.33, 'xyyx_pe': 11.64, 'tencent_pe': 17.9, 'tencent_last': 461.2, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] 2 zone changes detected:
+      - 🟢 金价 $4137.75 回到 $4135 上方（前一档位 in_5pct_warning）
+      - 🟢 腾讯加仓信号 2 触发：南向连续 3 天净买入（20260707 +23.25亿 / 20260706 +24.93亿 / 20260703 +2.98亿），至少 1 天 > 5亿 HKD。建议按计划加仓。
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4137.75, '002207_nav': 2.33, 'xyyx_pe': 11.57, 'tencent_pe': 18.36, 'tencent_last': 473.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4137.75, '002207_nav': 2.33, 'xyyx_pe': 11.51, 'tencent_pe': 18.2, 'tencent_last': 469.0, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4137.75, '002207_nav': 2.33, 'xyyx_pe': 11.57, 'tencent_pe': 18.4, 'tencent_last': 474.2, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4137.75, '002207_nav': 2.33, 'xyyx_pe': 11.47, 'tencent_pe': 18.4, 'tencent_last': 474.2, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:02
+      snapshot: {'gold_usd': 4137.75, '002207_nav': 2.33, 'xyyx_pe': 11.64, 'tencent_pe': 18.45, 'tencent_last': 475.4, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4125.46, '002207_nav': 2.33, 'xyyx_pe': 11.64, 'tencent_pe': 18.55, 'tencent_last': 478.0, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] 1 zone changes detected:
+      - 🟡 金价 $4125.46 跌破成本 -5% 警戒位 $4135（前一档位 above_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4125.46, '002207_nav': 2.33, 'xyyx_pe': 11.64, 'tencent_pe': 18.45, 'tencent_last': 475.4, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4125.46, '002207_nav': 2.33, 'xyyx_pe': 11.64, 'tencent_pe': 18.45, 'tencent_last': 475.4, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4125.46, '002207_nav': 2.33, 'xyyx_pe': 11.45, 'tencent_pe': 18.46, 'tencent_last': 475.8, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4125.46, '002207_nav': 2.33, 'xyyx_pe': 11.48, 'tencent_pe': 18.57, 'tencent_last': 478.6, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4125.46, '002207_nav': 2.33, 'xyyx_pe': 11.48, 'tencent_pe': 18.59, 'tencent_last': 479.0, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4125.46, '002207_nav': 2.33, 'xyyx_pe': 11.33, 'tencent_pe': 18.61, 'tencent_last': 479.6, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4125.46, '002207_nav': 2.33, 'xyyx_pe': 11.34, 'tencent_pe': 18.43, 'tencent_last': 474.8, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}, {'d': '20260703', 'net_hkd_yi': 2.98}], 'tianhong_016665_nav_date': '20260706', 'tianhong_016665_unit_nav': 3.3941, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 14.21, 'tianhong_016665_cum_gain_pct': 239.41}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4033.52, '002207_nav': 2.343, 'xyyx_pe': 11.34, 'tencent_pe': 18.58, 'tencent_last': 478.8, 'tencent_low': 460.6, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4033.52, '002207_nav': 2.343, 'xyyx_pe': 11.11, 'tencent_pe': 19.01, 'tencent_last': 489.8, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4033.52, '002207_nav': 2.343, 'xyyx_pe': 10.97, 'tencent_pe': 18.36, 'tencent_last': 473.2, 'tencent_low': 472.6, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4033.52, '002207_nav': 2.343, 'xyyx_pe': 10.89, 'tencent_pe': 18.81, 'tencent_last': 484.6, 'tencent_low': 471.6, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:02
+      snapshot: {'gold_usd': 4033.52, '002207_nav': 2.343, 'xyyx_pe': 10.63, 'tencent_pe': 18.53, 'tencent_last': 477.6, 'tencent_low': 471.6, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4033.52, '002207_nav': 2.343, 'xyyx_pe': 10.59, 'tencent_pe': 18.43, 'tencent_last': 474.8, 'tencent_low': 471.6, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4062.48, '002207_nav': 2.343, 'xyyx_pe': 10.59, 'tencent_pe': 18.39, 'tencent_last': 473.8, 'tencent_low': 471.6, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:02
+      snapshot: {'gold_usd': 4062.48, '002207_nav': 2.343, 'xyyx_pe': 10.59, 'tencent_pe': 18.36, 'tencent_last': 473.0, 'tencent_low': 471.6, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4062.48, '002207_nav': 2.343, 'xyyx_pe': 10.59, 'tencent_pe': 18.36, 'tencent_last': 473.0, 'tencent_low': 471.6, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4062.48, '002207_nav': 2.343, 'xyyx_pe': 10.73, 'tencent_pe': 18.39, 'tencent_last': 474.0, 'tencent_low': 471.6, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4062.48, '002207_nav': 2.343, 'xyyx_pe': 10.92, 'tencent_pe': 18.22, 'tencent_last': 469.4, 'tencent_low': 467.2, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4062.48, '002207_nav': 2.343, 'xyyx_pe': 11.01, 'tencent_pe': 18.17, 'tencent_last': 468.2, 'tencent_low': 467.2, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4062.48, '002207_nav': 2.343, 'xyyx_pe': 11.03, 'tencent_pe': 18.27, 'tencent_last': 470.8, 'tencent_low': 467.2, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4062.48, '002207_nav': 2.343, 'xyyx_pe': 11.04, 'tencent_pe': 18.25, 'tencent_last': 470.2, 'tencent_low': 467.2, 'tencent_southbound_recent3': [{'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}, {'d': '20260706', 'net_hkd_yi': 24.93}], 'tianhong_016665_nav_date': '20260707', 'tianhong_016665_unit_nav': 3.2747, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 17.23, 'tianhong_016665_cum_gain_pct': 227.47}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4126.91, '002207_nav': 2.346, 'xyyx_pe': 11.04, 'tencent_pe': 18.22, 'tencent_last': 469.6, 'tencent_low': 467.2, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4126.91, '002207_nav': 2.346, 'xyyx_pe': 11.18, 'tencent_pe': 18.22, 'tencent_last': 469.6, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4126.91, '002207_nav': 2.346, 'xyyx_pe': 11.17, 'tencent_pe': 17.98, 'tencent_last': 463.2, 'tencent_low': 461.6, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4126.91, '002207_nav': 2.346, 'xyyx_pe': 11.29, 'tencent_pe': 18.23, 'tencent_last': 469.8, 'tencent_low': 461.6, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4126.91, '002207_nav': 2.346, 'xyyx_pe': 11.51, 'tencent_pe': 18.08, 'tencent_last': 465.8, 'tencent_low': 461.6, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4126.91, '002207_nav': 2.346, 'xyyx_pe': 11.61, 'tencent_pe': 18.21, 'tencent_last': 469.2, 'tencent_low': 461.6, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4121.02, '002207_nav': 2.346, 'xyyx_pe': 11.61, 'tencent_pe': 18.15, 'tencent_last': 467.8, 'tencent_low': 461.6, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4121.02, '002207_nav': 2.346, 'xyyx_pe': 11.61, 'tencent_pe': 18.13, 'tencent_last': 467.2, 'tencent_low': 461.6, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4121.02, '002207_nav': 2.346, 'xyyx_pe': 11.61, 'tencent_pe': 18.13, 'tencent_last': 467.2, 'tencent_low': 461.6, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4121.02, '002207_nav': 2.346, 'xyyx_pe': 11.48, 'tencent_pe': 18.01, 'tencent_last': 464.0, 'tencent_low': 461.6, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4121.02, '002207_nav': 2.346, 'xyyx_pe': 11.37, 'tencent_pe': 17.89, 'tencent_last': 461.0, 'tencent_low': 459.0, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:02
+      snapshot: {'gold_usd': 4121.02, '002207_nav': 2.346, 'xyyx_pe': 11.31, 'tencent_pe': 17.87, 'tencent_last': 460.6, 'tencent_low': 458.8, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4121.02, '002207_nav': 2.346, 'xyyx_pe': 11.26, 'tencent_pe': 17.88, 'tencent_last': 460.8, 'tencent_low': 458.8, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:02
+      snapshot: {'gold_usd': 4121.02, '002207_nav': 2.346, 'xyyx_pe': 11.27, 'tencent_pe': 17.9, 'tencent_last': 461.2, 'tencent_low': 458.8, 'tencent_southbound_recent3': [{'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}, {'d': '20260707', 'net_hkd_yi': 23.25}], 'tianhong_016665_nav_date': '20260708', 'tianhong_016665_unit_nav': 3.2335, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.27, 'tianhong_016665_cum_gain_pct': 223.35}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 11.27, 'tencent_pe': 17.86, 'tencent_last': 460.2, 'tencent_low': 458.8, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.92, 'tencent_pe': 18.22, 'tencent_last': 469.4, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:02
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.67, 'tencent_pe': 18.15, 'tencent_last': 467.8, 'tencent_low': 459.4, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.73, 'tencent_pe': 18.25, 'tencent_last': 470.4, 'tencent_low': 459.4, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.62, 'tencent_pe': 17.99, 'tencent_last': 463.6, 'tencent_low': 459.4, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.59, 'tencent_pe': 17.9, 'tencent_last': 461.2, 'tencent_low': 459.4, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.59, 'tencent_pe': 17.86, 'tencent_last': 460.2, 'tencent_low': 459.4, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.59, 'tencent_pe': 17.84, 'tencent_last': 459.6, 'tencent_low': 459.0, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.59, 'tencent_pe': 17.84, 'tencent_last': 459.6, 'tencent_low': 459.0, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.43, 'tencent_pe': 17.88, 'tencent_last': 460.8, 'tencent_low': 458.2, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.51, 'tencent_pe': 17.84, 'tencent_last': 459.6, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.44, 'tencent_pe': 17.73, 'tencent_last': 457.0, 'tencent_low': 457.0, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4119.01, '002207_nav': 2.374, 'xyyx_pe': 10.39, 'tencent_pe': 17.8, 'tencent_last': 458.6, 'tencent_low': 456.2, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4058.71, '002207_nav': 2.374, 'xyyx_pe': 10.39, 'tencent_pe': 17.81, 'tencent_last': 459.0, 'tencent_low': 456.2, 'tencent_southbound_recent3': [{'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}, {'d': '20260708', 'net_hkd_yi': 25.09}], 'tianhong_016665_nav_date': '20260709', 'tianhong_016665_unit_nav': 3.4252, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 13.43, 'tianhong_016665_cum_gain_pct': 242.52}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4003.71, '002207_nav': 2.283, 'xyyx_pe': 10.39, 'tencent_pe': 17.76, 'tencent_last': 457.6, 'tencent_low': 456.2, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 3996.79, '002207_nav': 2.283, 'xyyx_pe': 10.24, 'tencent_pe': 17.76, 'tencent_last': 457.6, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $3996.79 进入分批加仓区 (≤$4000)（前一档位 in_5pct_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4004.39, '002207_nav': 2.283, 'xyyx_pe': 10.28, 'tencent_pe': 17.4, 'tencent_last': 448.4, 'tencent_low': 448.2, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] 1 zone changes detected:
+      - 🟡 金价 $4004.39 跌破成本 -5% 警戒位 $4135（前一档位 in_add_zone）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4016.83, '002207_nav': 2.283, 'xyyx_pe': 10.39, 'tencent_pe': 17.63, 'tencent_last': 454.2, 'tencent_low': 448.2, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4010.89, '002207_nav': 2.283, 'xyyx_pe': 10.36, 'tencent_pe': 17.56, 'tencent_last': 452.4, 'tencent_low': 448.2, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4017.35, '002207_nav': 2.283, 'xyyx_pe': 10.28, 'tencent_pe': 17.42, 'tencent_last': 449.0, 'tencent_low': 448.2, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4016.54, '002207_nav': 2.283, 'xyyx_pe': 10.29, 'tencent_pe': 17.43, 'tencent_last': 449.2, 'tencent_low': 447.4, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4016.15, '002207_nav': 2.283, 'xyyx_pe': 10.29, 'tencent_pe': 17.49, 'tencent_last': 450.8, 'tencent_low': 447.4, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:02
+      snapshot: {'gold_usd': 4020.78, '002207_nav': 2.283, 'xyyx_pe': 10.29, 'tencent_pe': 17.49, 'tencent_last': 450.8, 'tencent_low': 447.4, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4022.58, '002207_nav': 2.283, 'xyyx_pe': 10.62, 'tencent_pe': 17.67, 'tencent_last': 455.4, 'tencent_low': 447.4, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4031.03, '002207_nav': 2.283, 'xyyx_pe': 10.72, 'tencent_pe': 17.62, 'tencent_last': 454.0, 'tencent_low': 447.4, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4024.11, '002207_nav': 2.283, 'xyyx_pe': 10.79, 'tencent_pe': 17.73, 'tencent_last': 456.8, 'tencent_low': 447.4, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4024.55, '002207_nav': 2.283, 'xyyx_pe': 10.91, 'tencent_pe': 17.78, 'tencent_last': 458.2, 'tencent_low': 447.4, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4028.54, '002207_nav': 2.283, 'xyyx_pe': 10.91, 'tencent_pe': 17.72, 'tencent_last': 456.6, 'tencent_low': 447.4, 'tencent_southbound_recent3': [{'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}, {'d': '20260709', 'net_hkd_yi': -14.34}], 'tianhong_016665_nav_date': '20260710', 'tianhong_016665_unit_nav': 3.3106, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 16.32, 'tianhong_016665_cum_gain_pct': 231.06}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:02
+      snapshot: {'gold_usd': 4059.82, '002207_nav': 2.372, 'xyyx_pe': 10.91, 'tencent_pe': 17.7, 'tencent_last': 456.2, 'tencent_low': 447.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4054.82, '002207_nav': 2.372, 'xyyx_pe': 11.09, 'tencent_pe': 18.36, 'tencent_last': 473.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4036.95, '002207_nav': 2.372, 'xyyx_pe': 10.64, 'tencent_pe': 18.01, 'tencent_last': 464.0, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4033.18, '002207_nav': 2.372, 'xyyx_pe': 10.58, 'tencent_pe': 18.17, 'tencent_last': 468.2, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4035.59, '002207_nav': 2.372, 'xyyx_pe': 10.55, 'tencent_pe': 18.3, 'tencent_last': 471.6, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4031.12, '002207_nav': 2.372, 'xyyx_pe': 10.55, 'tencent_pe': 18.35, 'tencent_last': 472.8, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4031.4, '002207_nav': 2.372, 'xyyx_pe': 10.55, 'tencent_pe': 18.38, 'tencent_last': 473.6, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4033.54, '002207_nav': 2.372, 'xyyx_pe': 10.55, 'tencent_pe': 18.3, 'tencent_last': 471.6, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4032.97, '002207_nav': 2.372, 'xyyx_pe': 10.54, 'tencent_pe': 18.3, 'tencent_last': 471.6, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4025.35, '002207_nav': 2.372, 'xyyx_pe': 10.53, 'tencent_pe': 18.26, 'tencent_last': 470.6, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4033.38, '002207_nav': 2.372, 'xyyx_pe': 10.5, 'tencent_pe': 18.36, 'tencent_last': 473.0, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4025.7, '002207_nav': 2.372, 'xyyx_pe': 10.43, 'tencent_pe': 18.4, 'tencent_last': 474.2, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4032.03, '002207_nav': 2.372, 'xyyx_pe': 10.44, 'tencent_pe': 18.39, 'tencent_last': 474.0, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4023.75, '002207_nav': 2.372, 'xyyx_pe': 10.43, 'tencent_pe': 18.35, 'tencent_last': 472.8, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}, {'d': '20260710', 'net_hkd_yi': -28.64}], 'tianhong_016665_nav_date': '20260713', 'tianhong_016665_unit_nav': 3.0838, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 22.06, 'tianhong_016665_cum_gain_pct': 208.38}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4046.64, '002207_nav': 2.301, 'xyyx_pe': 10.43, 'tencent_pe': 18.39, 'tencent_last': 474.0, 'tencent_low': 455.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4037.55, '002207_nav': 2.301, 'xyyx_pe': 10.22, 'tencent_pe': 18.74, 'tencent_last': 483.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4038.92, '002207_nav': 2.301, 'xyyx_pe': 10.45, 'tencent_pe': 18.81, 'tencent_last': 484.6, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4034.22, '002207_nav': 2.301, 'xyyx_pe': 10.43, 'tencent_pe': 18.73, 'tencent_last': 482.6, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4031.72, '002207_nav': 2.301, 'xyyx_pe': 10.48, 'tencent_pe': 18.77, 'tencent_last': 483.8, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:02
+      snapshot: {'gold_usd': 4033.41, '002207_nav': 2.301, 'xyyx_pe': 10.49, 'tencent_pe': 18.9, 'tencent_last': 487.0, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4035.89, '002207_nav': 2.301, 'xyyx_pe': 10.49, 'tencent_pe': 18.95, 'tencent_last': 488.2, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4032.85, '002207_nav': 2.301, 'xyyx_pe': 10.49, 'tencent_pe': 18.98, 'tencent_last': 489.0, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4032.85, '002207_nav': 2.301, 'xyyx_pe': 10.49, 'tencent_pe': 18.98, 'tencent_last': 489.0, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:02
+      snapshot: {'gold_usd': 4027.52, '002207_nav': 2.301, 'xyyx_pe': 10.34, 'tencent_pe': 19.0, 'tencent_last': 489.6, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:02
+      snapshot: {'gold_usd': 4028.2, '002207_nav': 2.301, 'xyyx_pe': 10.3, 'tencent_pe': 18.99, 'tencent_last': 489.4, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4031.63, '002207_nav': 2.301, 'xyyx_pe': 10.29, 'tencent_pe': 18.8, 'tencent_last': 484.4, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4031.22, '002207_nav': 2.301, 'xyyx_pe': 10.29, 'tencent_pe': 18.81, 'tencent_last': 484.8, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:02
+      snapshot: {'gold_usd': 4024.68, '002207_nav': 2.301, 'xyyx_pe': 10.29, 'tencent_pe': 18.78, 'tencent_last': 484.0, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}, {'d': '20260713', 'net_hkd_yi': -2.31}], 'tianhong_016665_nav_date': '20260714', 'tianhong_016665_unit_nav': 3.2063, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 18.96, 'tianhong_016665_cum_gain_pct': 220.63}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:02
+      snapshot: {'gold_usd': 3990.02, '002207_nav': 2.304, 'xyyx_pe': 10.29, 'tencent_pe': 18.78, 'tencent_last': 484.0, 'tencent_low': 477.4, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $3990.02 进入分批加仓区 (≤$4000)（前一档位 in_5pct_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 3991.3, '002207_nav': 2.304, 'xyyx_pe': 10.08, 'tencent_pe': 19.15, 'tencent_last': 493.6, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 3982.77, '002207_nav': 2.304, 'xyyx_pe': 9.83, 'tencent_pe': 18.46, 'tencent_last': 475.8, 'tencent_low': 475.4, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 3982.99, '002207_nav': 2.304, 'xyyx_pe': 9.72, 'tencent_pe': 18.28, 'tencent_last': 471.0, 'tencent_low': 467.6, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 3978.21, '002207_nav': 2.304, 'xyyx_pe': 9.62, 'tencent_pe': 18.11, 'tencent_last': 466.6, 'tencent_low': 466.0, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4000.92, '002207_nav': 2.304, 'xyyx_pe': 9.72, 'tencent_pe': 18.11, 'tencent_last': 466.6, 'tencent_low': 465.0, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] 1 zone changes detected:
+      - 🟡 金价 $4000.92 跌破成本 -5% 警戒位 $4135（前一档位 in_add_zone）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 12:00:02
+      snapshot: {'gold_usd': 3991.31, '002207_nav': 2.304, 'xyyx_pe': 9.72, 'tencent_pe': 18.07, 'tencent_last': 465.6, 'tencent_low': 465.0, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $3991.31 进入分批加仓区 (≤$4000)（前一档位 in_5pct_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 3985.77, '002207_nav': 2.304, 'xyyx_pe': 9.72, 'tencent_pe': 18.05, 'tencent_last': 465.2, 'tencent_low': 465.0, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 3981.9, '002207_nav': 2.304, 'xyyx_pe': 9.72, 'tencent_pe': 18.05, 'tencent_last': 465.2, 'tencent_low': 465.0, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 3980.31, '002207_nav': 2.304, 'xyyx_pe': 9.54, 'tencent_pe': 17.83, 'tencent_last': 459.4, 'tencent_low': 458.0, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 3985.43, '002207_nav': 2.304, 'xyyx_pe': 9.53, 'tencent_pe': 17.81, 'tencent_last': 459.0, 'tencent_low': 458.0, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4004.7, '002207_nav': 2.304, 'xyyx_pe': 9.68, 'tencent_pe': 17.91, 'tencent_last': 461.6, 'tencent_low': 458.0, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] 1 zone changes detected:
+      - 🟡 金价 $4004.70 跌破成本 -5% 警戒位 $4135（前一档位 in_add_zone）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 3998.69, '002207_nav': 2.304, 'xyyx_pe': 9.52, 'tencent_pe': 17.93, 'tencent_last': 462.0, 'tencent_low': 458.0, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] 1 zone changes detected:
+      - 🟢 金价 $3998.69 进入分批加仓区 (≤$4000)（前一档位 in_5pct_warning）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 15:30:02
+      snapshot: {'gold_usd': 3996.04, '002207_nav': 2.304, 'xyyx_pe': 9.52, 'tencent_pe': 17.95, 'tencent_last': 462.6, 'tencent_low': 458.0, 'tencent_southbound_recent3': [{'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}, {'d': '20260714', 'net_hkd_yi': 1.22}], 'tianhong_016665_nav_date': '20260715', 'tianhong_016665_unit_nav': 3.1448, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 20.51, 'tianhong_016665_cum_gain_pct': 214.48}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4005.07, '002207_nav': 2.184, 'xyyx_pe': 9.52, 'tencent_pe': 17.91, 'tencent_last': 461.6, 'tencent_low': 458.0, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] 1 zone changes detected:
+      - 🟡 金价 $4005.07 跌破成本 -5% 警戒位 $4135（前一档位 in_add_zone）
+[3/3] push DingTalk
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[1/3] trigger monitor scan at 09:30:02
+      snapshot: {'gold_usd': 4000.48, '002207_nav': 2.184, 'xyyx_pe': 9.66, 'tencent_pe': 17.56, 'tencent_last': 452.6, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4003.92, '002207_nav': 2.184, 'xyyx_pe': 9.53, 'tencent_pe': 18.38, 'tencent_last': 473.6, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4008.14, '002207_nav': 2.184, 'xyyx_pe': 9.44, 'tencent_pe': 18.49, 'tencent_last': 476.4, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4023.02, '002207_nav': 2.184, 'xyyx_pe': 9.62, 'tencent_pe': 18.38, 'tencent_last': 473.6, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:01
+      snapshot: {'gold_usd': 4023.29, '002207_nav': 2.184, 'xyyx_pe': 9.54, 'tencent_pe': 18.53, 'tencent_last': 477.4, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4023.28, '002207_nav': 2.184, 'xyyx_pe': 9.54, 'tencent_pe': 18.6, 'tencent_last': 479.2, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4024.86, '002207_nav': 2.184, 'xyyx_pe': 9.54, 'tencent_pe': 18.55, 'tencent_last': 478.0, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4018.79, '002207_nav': 2.184, 'xyyx_pe': 9.54, 'tencent_pe': 18.55, 'tencent_last': 478.0, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4011.62, '002207_nav': 2.184, 'xyyx_pe': 9.4, 'tencent_pe': 18.56, 'tencent_last': 478.4, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4009.62, '002207_nav': 2.184, 'xyyx_pe': 9.17, 'tencent_pe': 18.43, 'tencent_last': 474.8, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4005.33, '002207_nav': 2.184, 'xyyx_pe': 9.15, 'tencent_pe': 18.45, 'tencent_last': 475.4, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4003.88, '002207_nav': 2.184, 'xyyx_pe': 9.19, 'tencent_pe': 18.58, 'tencent_last': 478.8, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4005.78, '002207_nav': 2.184, 'xyyx_pe': 9.19, 'tencent_pe': 18.53, 'tencent_last': 477.4, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}, {'d': '20260715', 'net_hkd_yi': 18.06}], 'tianhong_016665_nav_date': '20260716', 'tianhong_016665_unit_nav': 2.9477, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 25.5, 'tianhong_016665_cum_gain_pct': 194.77}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:00:01
+      snapshot: {'gold_usd': 4025.27, '002207_nav': 2.2, 'xyyx_pe': 9.19, 'tencent_pe': 18.54, 'tencent_last': 477.8, 'tencent_low': 465.6, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 09:30:01
+      snapshot: {'gold_usd': 4029.42, '002207_nav': 2.2, 'xyyx_pe': 9.49, 'tencent_pe': 18.74, 'tencent_last': 483.0, 'tencent_low': 0.0, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:00:01
+      snapshot: {'gold_usd': 4023.39, '002207_nav': 2.2, 'xyyx_pe': 9.25, 'tencent_pe': 18.46, 'tencent_last': 475.8, 'tencent_low': 474.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 10:30:01
+      snapshot: {'gold_usd': 4029.48, '002207_nav': 2.2, 'xyyx_pe': 9.35, 'tencent_pe': 18.49, 'tencent_last': 476.4, 'tencent_low': 472.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:00:01
+      snapshot: {'gold_usd': 4037.8, '002207_nav': 2.2, 'xyyx_pe': 9.51, 'tencent_pe': 18.52, 'tencent_last': 477.2, 'tencent_low': 472.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 11:30:02
+      snapshot: {'gold_usd': 4046.7, '002207_nav': 2.2, 'xyyx_pe': 9.67, 'tencent_pe': 18.41, 'tencent_last': 474.4, 'tencent_low': 472.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:00:01
+      snapshot: {'gold_usd': 4047.2, '002207_nav': 2.2, 'xyyx_pe': 9.67, 'tencent_pe': 18.45, 'tencent_last': 475.4, 'tencent_low': 472.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 12:30:01
+      snapshot: {'gold_usd': 4044.67, '002207_nav': 2.2, 'xyyx_pe': 9.67, 'tencent_pe': 18.49, 'tencent_last': 476.4, 'tencent_low': 472.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:00:01
+      snapshot: {'gold_usd': 4048.31, '002207_nav': 2.2, 'xyyx_pe': 9.67, 'tencent_pe': 18.49, 'tencent_last': 476.4, 'tencent_low': 472.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 13:30:01
+      snapshot: {'gold_usd': 4054.2, '002207_nav': 2.2, 'xyyx_pe': 9.87, 'tencent_pe': 18.42, 'tencent_last': 474.6, 'tencent_low': 472.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:00:01
+      snapshot: {'gold_usd': 4061.85, '002207_nav': 2.2, 'xyyx_pe': 10.11, 'tencent_pe': 18.41, 'tencent_last': 474.4, 'tencent_low': 472.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 14:30:01
+      snapshot: {'gold_usd': 4072.57, '002207_nav': 2.2, 'xyyx_pe': 10.11, 'tencent_pe': 18.42, 'tencent_last': 474.6, 'tencent_low': 472.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:00:01
+      snapshot: {'gold_usd': 4079.83, '002207_nav': 2.2, 'xyyx_pe': 10.11, 'tencent_pe': 18.5, 'tencent_last': 476.8, 'tencent_low': 472.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push
+[1/3] trigger monitor scan at 15:30:01
+      snapshot: {'gold_usd': 4070.24, '002207_nav': 2.2, 'xyyx_pe': 10.11, 'tencent_pe': 18.49, 'tencent_last': 476.4, 'tencent_low': 472.8, 'tencent_southbound_recent3': [{'d': '20260720', 'net_hkd_yi': -5.8}, {'d': '20260717', 'net_hkd_yi': -2.65}, {'d': '20260716', 'net_hkd_yi': 11.79}], 'tianhong_016665_nav_date': '20260717', 'tianhong_016665_unit_nav': 2.7094, 'tianhong_016665_30d_peak': 3.9564, 'tianhong_016665_drawdown_pct': 31.52, 'tianhong_016665_cum_gain_pct': 170.94}
+[2/3] no zone changes, skip push

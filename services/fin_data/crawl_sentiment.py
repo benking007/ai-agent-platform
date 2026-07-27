@@ -6,13 +6,13 @@
 执行完整的五因子情绪分析流程，结果写入 SQLite sentiment_cache 表。
 可通过 cron_store.py 的定时任务管理或手动运行。
 
+社区文本源：东方财富股吧 + 基金吧 + 同花顺快讯（已移除雪球与 mock 降级）。
+
 用法:
     python3 crawl_sentiment.py                      # 默认运行
-    python3 crawl_sentiment.py --cookie "xq_a_token=xxx"
 """
 
 import argparse
-import json
 import logging
 import os
 import sys
@@ -27,7 +27,43 @@ logging.basicConfig(
 logger = logging.getLogger("crawl_sentiment")
 
 
-def run_sentiment_crawl(cookie: str = None) -> dict:
+def _guba_posts_to_analysis_posts(guba_posts: list) -> list[dict]:
+    """将股吧/基金吧帖子转为 SentimentAnalyzer 所需的 {text, ...} 结构。"""
+    posts = []
+    for p in guba_posts or []:
+        text = (p.get("content") or p.get("title") or "").strip()
+        if len(text) < 5:
+            continue
+        posts.append({
+            "text": text,
+            "user": p.get("author") or p.get("user") or "",
+            "created_at": p.get("pub_time") or p.get("update_time") or "",
+            "source": p.get("source", "guba"),
+            "title": p.get("title", ""),
+        })
+    return posts
+
+
+def _empty_analysis() -> dict:
+    """无社区帖子时的空分析结果（不注入 mock）。"""
+    return {
+        "distribution": {
+            "avg_score": 0.5,
+            "positive": 0,
+            "neutral": 100,
+            "negative": 0,
+            "total": 0,
+        },
+        "keywords": [],
+        "trend": [],
+        "level": {"name": "中性", "score": 0.5},
+        "typical_posts": {"positive": [], "negative": []},
+        "key_events": [],
+        "results": [],
+    }
+
+
+def run_sentiment_crawl() -> dict:
     """
     执行完整的五因子分析并写入数据库
 
@@ -38,34 +74,13 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
     logger.info("=" * 50)
     logger.info("开始执行情绪分析任务...")
 
-    # 1. 社区帖子
-    from sentiment.scraper import XueqiuScraper, generate_mock_data
-    from sentiment.config import DEFAULT_POST_COUNT, get_xueqiu_cookie
-
-    posts = []
-    is_mock = False
-    try:
-        scraper = XueqiuScraper(cookie=cookie or get_xueqiu_cookie())
-        result = scraper.fetch_all(count=DEFAULT_POST_COUNT)
-        posts = result["posts"]
-        is_mock = result.get("is_mock", False)
-    except Exception as e:
-        logger.warning(f"社区数据采集失败: {e}，使用模拟数据")
-        posts = generate_mock_data()
-        is_mock = True
-
-    if not posts:
-        posts = generate_mock_data()
-        is_mock = True
-
-    logger.info(f"社区帖子: {len(posts)} 条 {'(模拟)' if is_mock else '(真实)'}")
-
-    # 2. 东方财富股吧 + 基金吧采集
+    # 1. 东方财富股吧 + 基金吧采集（唯一社区文本源）
     guba_scores = None
     guba_post_count = 0
     guba_fund_count = 0
+    guba_all_posts = []
     try:
-        from crawl_guba import run_guba_crawl, analyze_guba_sentiment
+        from crawl_guba import run_guba_crawl
         guba_result = run_guba_crawl(
             stock_only=False,
             fund_only=False,
@@ -73,13 +88,22 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
             with_content=False,
         )
         if guba_result and guba_result["posts"]:
-            # 区分股吧帖子和基金吧帖子
-            stock_posts = [p for p in guba_result["posts"] if p.get("source") == "guba_stock"]
-            fund_posts = [p for p in guba_result["posts"] if p.get("source") == "guba_fund"]
+            guba_all_posts = guba_result["posts"]
+            logger.info(f"东方财富采集: {len(guba_all_posts)} 条帖子")
+    except Exception as e:
+        logger.warning(f"东方财富采集失败: {e}")
+        import traceback
+        logger.debug(traceback.format_exc())
+
+    # 1b. 对已采集帖子做情感打分（与采集解耦，避免分析依赖失败吞掉帖子）
+    if guba_all_posts:
+        try:
+            from crawl_guba import analyze_guba_sentiment
+            stock_posts = [p for p in guba_all_posts if p.get("source") == "guba_stock"]
+            fund_posts = [p for p in guba_all_posts if p.get("source") == "guba_fund"]
             guba_post_count = len(stock_posts)
             guba_fund_count = len(fund_posts)
 
-            # 分别计算情感
             stock_sentiment = analyze_guba_sentiment(stock_posts) if stock_posts else None
             fund_sentiment = analyze_guba_sentiment(fund_posts) if fund_posts else None
 
@@ -89,22 +113,30 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
                 "stock_count": guba_post_count,
                 "fund_count": guba_fund_count,
             }
-            logger.info(f"东方财富: 股吧{guba_post_count}条(avg={guba_scores['stock_score']:.2f})"
-                        f" 基金{guba_fund_count}条(avg={guba_scores['fund_score']:.2f})")
-    except Exception as e:
-        logger.warning(f"东方财富采集失败: {e}")
-        import traceback
-        logger.debug(traceback.format_exc())
+            logger.info(
+                f"东方财富: 股吧{guba_post_count}条(avg={guba_scores['stock_score']:.2f})"
+                f" 基金{guba_fund_count}条(avg={guba_scores['fund_score']:.2f})"
+            )
+        except Exception as e:
+            logger.warning(f"东方财富情感分析失败: {e}")
+            guba_post_count = sum(1 for p in guba_all_posts if p.get("source") == "guba_stock")
+            guba_fund_count = sum(1 for p in guba_all_posts if p.get("source") == "guba_fund")
 
-    # 3. 市场数据 — 直接调用 Python 模块（不走 HTTP）
+    # 2. 市场数据 — 直接调用 Python 模块（不走 HTTP）
     market_data = _collect_market_data()
 
-    # 4. 文本情感分析（雪球）
+    # 3. 文本情感分析（基于股吧/基金吧真实帖子；无帖子则空结果，不用 mock）
     from sentiment.analyzer import SentimentAnalyzer
     analyzer = SentimentAnalyzer()
-    analysis = analyzer.run_full_analysis(posts)
+    analysis_posts = _guba_posts_to_analysis_posts(guba_all_posts)
+    if analysis_posts:
+        analysis = analyzer.run_full_analysis(analysis_posts)
+        logger.info(f"社区帖子分析: {len(analysis_posts)} 条（东方财富）")
+    else:
+        analysis = _empty_analysis()
+        logger.warning("无可用社区帖子，文本分布置空（不使用 mock）")
 
-    # 5. 同花顺快讯情感
+    # 4. 同花顺快讯情感
     flash_scores = []
     ths_flash = market_data.get("ths_flash", [])
     if ths_flash:
@@ -116,17 +148,16 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
             flash_scores.append(r["adjusted_score"])
         logger.info(f"快讯情感: 分析 {len(flash_scores)} 条")
 
-    # 6. 五因子分析
+    # 5. 五因子分析（社区 = 股吧 + 基金吧 + 快讯）
     from sentiment.multi_factor import MultiFactorModel
     model = MultiFactorModel()
     advice = model.run_analysis(
-        text_avg_score=analysis["distribution"]["avg_score"],
         flash_scores=flash_scores if flash_scores else None,
         market_data=market_data,
         guba_scores=guba_scores,
     )
 
-    # 7. 生成 HTML 报告
+    # 6. 生成 HTML 报告
     report_filename = None
     try:
         from sentiment.report_generator import ReportGenerator
@@ -135,7 +166,6 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
         report_path = generator.generate(
             analysis_data=analysis,
             market_data=market_data_display,
-            is_mock=is_mock,
             advice=advice,
         )
         report_filename = os.path.basename(report_path)
@@ -145,7 +175,7 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
 
     elapsed = round(time.time() - start_time, 1)
 
-    # 8. 构建缓存数据
+    # 7. 构建缓存数据
     cache_data = {
         "composite_score": advice["composite_score"],
         "level": advice["level"],
@@ -173,15 +203,15 @@ def run_sentiment_crawl(cookie: str = None) -> dict:
         "keywords": analysis["keywords"][:10],
         "market_summary": _build_market_summary(market_data),
         "report_filename": report_filename,
-        "is_mock": is_mock,
-        "post_count": len(posts),
+        "is_mock": False,
+        "post_count": len(analysis_posts),
         "flash_count": len(flash_scores),
         "guba_stock_count": guba_post_count,
         "guba_fund_count": guba_fund_count,
         "elapsed_seconds": elapsed,
     }
 
-    # 9. 写入数据库
+    # 8. 写入数据库
     from db import upsert_sentiment_cache
     upsert_sentiment_cache(cache_data)
 
@@ -343,8 +373,7 @@ def _build_market_summary(market_data: dict) -> dict:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="情绪分析定时爬虫")
-    parser.add_argument("--cookie", type=str, default=None, help="社区 Cookie")
     args = parser.parse_args()
 
-    data = run_sentiment_crawl(cookie=args.cookie)
+    data = run_sentiment_crawl()
     print(f"✅ 完成: {data['level']} → {data['advice']['action']} (评分: {data['composite_score']:.0%})")

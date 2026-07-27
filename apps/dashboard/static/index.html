@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>🎛️ fin-Agent 控制台</title>
   <link rel="stylesheet" href="/static/style.css?v=20260509c">
-  <link rel="stylesheet" href="/static/findata/embedded.css?v=20260509a">
+  <link rel="stylesheet" href="/static/findata/embedded.css?v=20260727a">
 </head>
 <body>
   <!-- Sidebar -->
   <aside class="sidebar" id="sidebar">
+    <button class="sidebar-toggle-btn" id="sidebar-toggle-btn" title="折叠侧栏" onclick="toggleSidebar()"><span class="toggle-icon">&#x2039;</span></button>
     <div class="sidebar-header">
       <h1 class="sidebar-logo">🎛️ fin-Agent</h1>
       <p class="sidebar-subtitle">全系统监控面板</p>
@@ -395,6 +396,50 @@
                   <div id="precious-list"></div>
                 </section>
 
+                <!-- ASPD：A 股专业直连数据源 -->
+                <section id="page-aspd" class="page">
+                  <div class="page-header">
+                    <h3>A 股直连数据 <span style="font-size:14px;font-weight:400;color:var(--text-muted)">ASPD</span></h3>
+                  </div>
+                  <div class="card" style="margin-bottom:12px;background:var(--bg-hover);border-left:3px solid var(--accent)">
+                    <p style="margin:0;font-size:13px;color:var(--text-muted);line-height:1.7">
+                      <strong>ASPD</strong>（A-Share Professional Data）是 A 股<strong>直连</strong>数据源集合。
+                      与 Tushare / 同花 iFinD 等聚合接口不同，ASPD 直接向<strong>东方财富、巨潮资讯、通达信、腾讯行情</strong>等第一手数据源发起实时查询，
+                      绕过中间层缓存，适合需要最新数据、最全字段的研究场景。
+                    </p>
+                    <p style="margin:8px 0 0;font-size:12px;color:var(--text-muted)">
+                      覆盖范围：券商研报 · 巨潮公告 · 一致预期 EPS · 通达信 F10 · 五档盘口 · 分钟/日级资金流 · 全球快讯
+                    </p>
+                  </div>
+                  <div class="tabs" id="aspd-tabs">
+                    <button class="tab-item active" data-tab="research">研报</button>
+                    <button class="tab-item" data-tab="announcements">公告</button>
+                    <button class="tab-item" data-tab="eps">一致预期</button>
+                    <button class="tab-item" data-tab="f10">F10</button>
+                    <button class="tab-item" data-tab="quote">五档</button>
+                    <button class="tab-item" data-tab="moneyflow">资金流</button>
+                  </div>
+                  <div id="aspd-form-area" style="margin-top:12px"></div>
+
+                  <!-- 查询结果 -->
+                  <div class="card" id="aspd-results-card" style="display:none;margin-top:12px">
+                    <div class="card-header">
+                      <h4 class="card-title" id="aspd-results-title">查询结果</h4>
+                      <span class="text-muted" id="aspd-count" style="font-size:12px"></span>
+                    </div>
+                    <div id="aspd-results"></div>
+                  </div>
+
+                  <!-- 能力清单 -->
+                  <div class="card" style="margin-top:12px">
+                    <div class="card-header">
+                      <h4 class="card-title">能力清单</h4>
+                      <span class="text-muted" id="aspd-sources-hint" style="font-size:12px">加载中...</span>
+                    </div>
+                    <div id="aspd-sources-content"></div>
+                  </div>
+                </section>
+
                 <!-- 7. 系统管理 -->
                 <section id="page-system" class="page">
                   <div class="page-header">
@@ -411,6 +456,11 @@
                     <div id="system-content"></div>
                   </div>
                 </section>
+                <!-- 8. ETF 国家队监控（Resonance） -->
+                <section id="page-resonance" class="page page-resonance-native">
+                  <div id="resonance-root" class="resonance-native-root"></div>
+                </section>
+
               </div>
             </div>
           </div>
@@ -457,7 +507,7 @@
   <script src="/static/pages/bgjob.js?v=2026042923"></script>
   <script src="/static/pages/subtasks.js?v=2026042923"></script>
   <!-- fin-data SPA modules（inline，dashboard 切到 #findata 时调 FD.init）-->
-  <script src="/static/findata/new_app.js?v=20260509a"></script>
+  <script src="/static/findata/new_app.js?v=20260727a"></script>
   <script src="/static/findata/page_dashboard.js?v=20260509a"></script>
   <script src="/static/findata/page_search.js?v=20260509a"></script>
   <script src="/static/findata/page_strategy.js?v=20260509a"></script>
@@ -465,6 +515,9 @@
   <script src="/static/findata/page_leaders.js?v=20260509a"></script>
   <script src="/static/findata/page_trade.js?v=20260509a"></script>
   <script src="/static/findata/page_precious.js?v=20260509a"></script>
+  <script src="/static/findata/page_aspd.js?v=20260509a"></script>
+
   <script src="/static/findata/page_system.js?v=20260509a"></script>
+  <script src="/static/findata/page_resonance.js?v=20260727a"></script>
 </body>
 </html>

@@ -1,0 +1,417 @@
+[1/5] trading-day check for 20260610
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -1050.81, 'mkt_trade_date': '20260610', 'north_today_yi': None, 'south_today_yi': -0.98, 'sector_consensus': [], 'concept_consensus': [], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=9721 chars
+      ✅ claude in 47.3s (1426 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-10-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-10] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2589, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=74.8s
+[1/5] trading-day check for 20260611
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -430.68, 'mkt_trade_date': '20260611', 'north_today_yi': -23.3453, 'south_today_yi': 90.19, 'sector_consensus': ['小金属', '能源金属'], 'concept_consensus': ['小金属概念'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10080 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 35.6s (1115 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-11-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-11] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2234, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=57.2s
+[1/5] trading-day check for 20260612
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': 106.64, 'mkt_trade_date': '20260612', 'north_today_yi': -23.9964, 'south_today_yi': -4.2, 'sector_consensus': ['电池'], 'concept_consensus': [], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10187 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 41.1s (1066 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-12-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-12] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2081, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=71.2s
+[1/5] trading-day check for 20260615
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': 685.18, 'mkt_trade_date': '20260615', 'north_today_yi': None, 'south_today_yi': -15.43, 'sector_consensus': ['通信设备', '半导体'], 'concept_consensus': ['融资融券'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10091 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 42.6s (1073 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-15-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-15] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2200, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=89.1s
+[1/5] trading-day check for 20260616
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -170.37, 'mkt_trade_date': '20260616', 'north_today_yi': -14.2671, 'south_today_yi': 8.72, 'sector_consensus': ['电池', '通信设备'], 'concept_consensus': [], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10080 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 54.2s (1068 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-16-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-16] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2146, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=90.1s
+[1/5] trading-day check for 20260617
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -215.58, 'mkt_trade_date': '20260617', 'north_today_yi': None, 'south_today_yi': 48.9, 'sector_consensus': ['光学光电子', '半导体'], 'concept_consensus': ['存储芯片'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10066 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 43.2s (1079 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-17-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-17] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2101, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=82.4s
+[1/5] trading-day check for 20260618
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -448.95, 'mkt_trade_date': '20260618', 'north_today_yi': -64.4217, 'south_today_yi': -10.37, 'sector_consensus': ['消费电子', '通信设备'], 'concept_consensus': [], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10181 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 57.6s (1050 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-18-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-18] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2133, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=86.7s
+[1/5] trading-day check for 20260619
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': None, 'mkt_trade_date': '20260619', 'north_today_yi': None, 'south_today_yi': -3.49, 'sector_consensus': None, 'concept_consensus': None, 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=5947 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 41.4s (788 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-19-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-19] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 1802, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=82.1s
+[1/5] trading-day check for 20260622
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -174.63, 'mkt_trade_date': '20260622', 'north_today_yi': -74.4513, 'south_today_yi': -3.49, 'sector_consensus': [], 'concept_consensus': ['小金属概念'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=9767 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 45.3s (1134 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-22-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-22] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2147, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=69.9s
+[1/5] trading-day check for 20260623
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -1573.86, 'mkt_trade_date': '20260623', 'north_today_yi': 32.8558, 'south_today_yi': 16.25, 'sector_consensus': ['化学制药', '银行'], 'concept_consensus': ['创新药'], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10187 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 43.5s (993 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-23-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-23] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2006, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=69.2s
+[1/5] trading-day check for 20260624
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': 133.93, 'mkt_trade_date': '20260624', 'north_today_yi': 24.9464, 'south_today_yi': 70.86, 'sector_consensus': ['半导体', '消费电子'], 'concept_consensus': ['存储芯片'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=9735 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 40.3s (1053 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-24-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-24] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2090, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=74.5s
+[1/5] trading-day check for 20260625
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -214.45, 'mkt_trade_date': '20260625', 'north_today_yi': -42.5473, 'south_today_yi': 132.56, 'sector_consensus': ['半导体', '元件'], 'concept_consensus': [], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10176 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 37.4s (1149 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-25-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-25] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2225, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=63.2s
+[1/5] trading-day check for 20260626
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -1738.39, 'mkt_trade_date': '20260626', 'north_today_yi': -60.8999, 'south_today_yi': -46.2, 'sector_consensus': ['光学光电子'], 'concept_consensus': [], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10190 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ claude in 39.6s (1039 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-26-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-26] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 2098, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=82.0s
+[1/5] trading-day check for 20260629
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -495.34, 'mkt_trade_date': '20260629', 'north_today_yi': -48.6445, 'south_today_yi': 35.86, 'sector_consensus': ['化学制药'], 'concept_consensus': ['创新药'], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10174 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 29.4s (706 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-29-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-29] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 1648, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=53.9s
+[1/5] trading-day check for 20260630
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': 410.48, 'mkt_trade_date': '20260630', 'north_today_yi': 3.2082, 'south_today_yi': -54.74, 'sector_consensus': ['通信设备', '光学光电子'], 'concept_consensus': ['融资融券', '深股通'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10093 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 50.8s (555 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-06-30-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-06-30] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 1497, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=76.2s
+[1/5] trading-day check for 20260701
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -595.78, 'mkt_trade_date': '20260701', 'north_today_yi': None, 'south_today_yi': 55.74, 'sector_consensus': ['软件开发'], 'concept_consensus': ['互联网金融', '证金持股'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10068 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 30.0s (570 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-01-capital-flow.md
+[5/5] mail + DingTalk
+      mail: {'ok': True, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-01] T 日真实数据', 'content_type': 'multipart/alternative', 'html_size': 1512, 'attachments_count': 1, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=70.2s
+[1/5] trading-day check for 20260702
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -1217.96, 'mkt_trade_date': '20260702', 'north_today_yi': -42.5135, 'south_today_yi': 55.74, 'sector_consensus': [], 'concept_consensus': ['稀土永磁'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=9828 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 56.9s (559 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-02-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials 98e67ed59e1d1-380e17ce420sm813362a91.15 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d2e1a72fcca58-847cb9d80c0sm1116914b3a.54 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-02] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=86.2s
+[1/5] trading-day check for 20260703
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -175.91, 'mkt_trade_date': '20260703', 'north_today_yi': 0.6965, 'south_today_yi': 22.77, 'sector_consensus': ['汽车零部件'], 'concept_consensus': ['机器人概念', '人形机器人'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10078 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 67.9s (672 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-03-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d2e1a72fcca58-847cb9b0b77sm2590541b3a.49 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials 98e67ed59e1d1-38128174885sm725119a91.16 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-03] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=103.4s
+[1/5] trading-day check for 20260706
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -872.93, 'mkt_trade_date': '20260706', 'north_today_yi': 79.7547, 'south_today_yi': 44.68, 'sector_consensus': ['化学制药'], 'concept_consensus': ['创新药', '证金持股'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10076 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 27.5s (632 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-06-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d9443c01a7336-2cad7145c0fsm47087405ad.34 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials 98e67ed59e1d1-38127adeab8sm4715875a91.2 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-06] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=67.8s
+[1/5] trading-day check for 20260707
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -834.01, 'mkt_trade_date': '20260707', 'north_today_yi': -13.2352, 'south_today_yi': 125.52, 'sector_consensus': [], 'concept_consensus': ['先进封装'], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10181 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 33.0s (696 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-07-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials 41be03b00d2f7-ca5b3b25204sm701517a12.28 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d9443c01a7336-2ccc9d1f030sm8803115ad.51 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-07] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=74.3s
+[1/5] trading-day check for 20260708
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -698.23, 'mkt_trade_date': '20260708', 'north_today_yi': 71.6418, 'south_today_yi': 18.21, 'sector_consensus': [], 'concept_consensus': ['云计算', '网络安全'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10075 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 36.8s (575 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-08-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d9443c01a7336-2ccc9bdb75fsm25288615ad.8 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d9443c01a7336-2ccc9d3d968sm25081715ad.60 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-08] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=69.1s
+[1/5] trading-day check for 20260709
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': 224.59, 'mkt_trade_date': '20260709', 'north_today_yi': 65.8258, 'south_today_yi': 70.31, 'sector_consensus': ['半导体', '通信设备'], 'concept_consensus': [], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10191 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 29.0s (613 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-09-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials 41be03b00d2f7-ca5b3162d56sm3470591a12.20 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d2e1a72fcca58-848530c5a12sm1227230b3a.5 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-09] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=53.9s
+[1/5] trading-day check for 20260710
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -397.91, 'mkt_trade_date': '20260710', 'north_today_yi': -26.5104, 'south_today_yi': 32.48, 'sector_consensus': [], 'concept_consensus': [], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10080 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 64.7s (629 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-10-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d2e1a72fcca58-847f6d7a96fsm9962744b3a.46 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d9443c01a7336-2ccdf808379sm44971695ad.48 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-10] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=93.3s
+[1/5] trading-day check for 20260713
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -1698.93, 'mkt_trade_date': '20260713', 'north_today_yi': 11.6416, 'south_today_yi': -33.44, 'sector_consensus': [], 'concept_consensus': [], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10190 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 63.1s (580 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-13-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials 98e67ed59e1d1-38a56417527sm6397711a91.16 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d2e1a72fcca58-8483dc66f2asm8096648b3a.24 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-13] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=104.2s
+[1/5] trading-day check for 20260714
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': 108.95, 'mkt_trade_date': '20260714', 'north_today_yi': 27.9226, 'south_today_yi': 78.74, 'sector_consensus': ['通信设备', '元件'], 'concept_consensus': [], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10090 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 25.7s (583 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-14-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d2e1a72fcca58-84a4f6be65csm1232948b3a.36 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials 98e67ed59e1d1-38e1745a5acsm1215560a91.14 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-14] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=53.0s
+[1/5] trading-day check for 20260715
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -497.94, 'mkt_trade_date': '20260715', 'north_today_yi': 88.663, 'south_today_yi': 82.05, 'sector_consensus': ['化学制药'], 'concept_consensus': ['创新药'], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10185 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 32.3s (619 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-15-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d2e1a72fcca58-84a4f238930sm2859901b3a.3 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials 41be03b00d2f7-ca79ac0e269sm9285518a12.3 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-15] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=62.0s
+[1/5] trading-day check for 20260716
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -838.86, 'mkt_trade_date': '20260716', 'north_today_yi': 30.377, 'south_today_yi': 44.97, 'sector_consensus': [], 'concept_consensus': [], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10082 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 30.2s (662 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-16-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d2e1a72fcca58-84a4f7e9711sm4682729b3a.50 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d2e1a72fcca58-84a4f819a92sm4593413b3a.52 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-16] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=59.1s
+[1/5] trading-day check for 20260717
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -1568.77, 'mkt_trade_date': '20260717', 'north_today_yi': -33.6706, 'south_today_yi': 20.02, 'sector_consensus': ['电力'], 'concept_consensus': [], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10189 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 75.8s (646 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-17-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d2e1a72fcca58-84c2adc7adasm756943b3a.19 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials 41be03b00d2f7-cb517f8f067sm560381a12.10 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-17] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=110.5s
+[1/5] trading-day check for 20260720
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': -609.01, 'mkt_trade_date': '20260720', 'north_today_yi': -27.9771, 'south_today_yi': 19.1, 'sector_consensus': ['电力'], 'concept_consensus': [], 'holding_alerts': 1}
+[3/5] LLM brief
+      prompt length=10183 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 92.7s (560 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-20-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials 98e67ed59e1d1-38e3a0d7a5bsm7500487a91.9 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d9443c01a7336-2cf344b1348sm54201225ad.18 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-20] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=122.3s
+[1/5] trading-day check for 20260721
+[2/5] fetching capital flow (T-day data, all sources)
+      summary: {'mkt_main_net_yi': 326.07, 'mkt_trade_date': '20260721', 'north_today_yi': 58.5872, 'south_today_yi': -31.65, 'sector_consensus': ['半导体'], 'concept_consensus': ['融资融券'], 'holding_alerts': 0}
+[3/5] LLM brief
+      prompt length=10091 chars
+      lint error (graceful): No module named 'scripts'
+      ✅ codex in 33.8s (591 chars)
+[4/5] write report
+      report: /root/workspace/ai-agent-platform/agents/portfolio-tracker/reports/2026-07-21-capital-flow.md
+[5/5] mail + DingTalk
+[send_mail] html path failed → falling back to plain: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials 41be03b00d2f7-cb519de32f8sm5854724a12.25 - gsmtp')
+❌ 邮件发送失败: (535, b'5.7.8 Username and Password not accepted. For more information, go to\n5.7.8  https://support.google.com/mail/?p=BadCredentials d9443c01a7336-2cf346db2d9sm72866395ad.43 - gsmtp')
+      mail: {'ok': False, 'to': 'ben.wangzj@gmail.com', 'subject': '[资金流补推 2026-07-21] T 日真实数据', 'content_type': 'text/plain', 'fallback': True, 'simulated': False}
+      dingtalk: {'ok': True, 'response': {'errcode': 0, 'errmsg': 'ok'}}
+[done] total elapsed=54.8s

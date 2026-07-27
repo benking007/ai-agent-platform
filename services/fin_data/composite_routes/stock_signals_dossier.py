@@ -13,7 +13,7 @@
   - industry_leader_consensus  行业龙头多源共振
 
 输入：
-  ?code=600519           6 位 A 股代码（自动 .SH/.SZ）
+  ?code=600519           6 位 A 股代码（自动 .SH/.SZ/.BJ）
   ?ts_code=600519.SH     完整代码
   ?days=5                往回看几个交易日（默认 5）
 
@@ -49,7 +49,9 @@ def _ts_code(raw: str) -> str:
     # 6 → ts_code 简单规则
     if raw.startswith(("60", "68")):
         return f"{raw}.SH"
-    if raw.startswith(("0", "30", "8", "4")):
+    if raw.startswith(("4", "8", "9")):
+        return f"{raw}.BJ"
+    if raw.startswith(("0", "30")):
         return f"{raw}.SZ"
     return f"{raw}.SH"
 

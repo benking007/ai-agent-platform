@@ -8,7 +8,7 @@
 
 import os
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter
 from fastapi.responses import FileResponse, JSONResponse
 
 from _error_utils import safe_error
@@ -39,12 +39,20 @@ def _get_latest_cache() -> tuple[dict | None, str | None]:
 
 
 def _build_meta(data: dict, warning: str = None) -> dict:
+    # guba 条数优先读顶层；否则从 factors.text_sentiment.detail 回填（DB 未单独存列）
+    text_detail = (
+        (data.get("factors") or {})
+        .get("text_sentiment", {})
+        .get("detail", {})
+    ) or {}
     meta = {
         "cached": True,
         "generated_at": data.get("created_at"),
-        "is_mock": bool(data.get("is_mock")),
         "post_count": data.get("post_count", 0),
-        "flash_count": data.get("flash_count", 0),
+        "flash_count": data.get("flash_count") or text_detail.get("flash_count", 0),
+        "guba_stock_count": data.get("guba_stock_count") or text_detail.get("guba_stock_count", 0),
+        "guba_fund_count": data.get("guba_fund_count") or text_detail.get("guba_fund_count", 0),
+        "text_available": text_detail.get("available", True),
     }
     if warning:
         meta["warning"] = warning
@@ -173,24 +181,25 @@ def sentiment_report_download(filename: str):
 
 
 @router.post("/refresh")
-def sentiment_refresh(
-    cookie: str = Query(None, description="社区 Cookie（可选）"),
-):
+def sentiment_refresh():
     """
     🔄 手动触发一次分析刷新
 
     执行完整的五因子分析（约 15-30 秒），结果写入 SQLite 缓存。
+    社区文本来自东方财富股吧/基金吧 + 同花顺快讯，无需 Cookie。
     仅供管理员手动使用，不要频繁调用。
     """
     try:
         from crawl_sentiment import run_sentiment_crawl
-        data = run_sentiment_crawl(cookie=cookie)
+        data = run_sentiment_crawl()
         return {
             "status": "ok",
             "generated_at": data.get("created_at"),
             "composite_score": data.get("composite_score"),
             "level": data.get("level"),
             "action": data.get("advice", {}).get("action"),
+            "post_count": data.get("post_count", 0),
+            "flash_count": data.get("flash_count", 0),
         }
     except Exception as e:
         return safe_error("sentiment_refresh_failed", e)

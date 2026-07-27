@@ -11,21 +11,22 @@ from fastapi import APIRouter, Query
 
 from aspd_ths_client import ThsError, eps_forecast
 
-from ._common import bad_code_response, log, service_unavailable, validate_code
+from ._common import bad_code_response, first_valid_code, log, service_unavailable
 
 router = APIRouter()
 
 
 @router.get("/eps-forecast")
 def aspd_eps_forecast(
-    code: str = Query(..., description="A 股代码 6 位数字"),
+    code: str | None = Query(None, description="A 股代码 6 位数字"),
+    symbol: str | None = Query(None, description="code 的兼容别名"),
 ):
     """同花顺机构一致预期 EPS（按年度）。
 
     `eps_avg` 即一致预期 EPS。`n_institutions < 3` 时建议谨慎。
     空数组不算错——很多新股 / 偏门股没机构覆盖。
     """
-    ok = validate_code(code)
+    ok = first_valid_code(code, symbol)
     if not ok:
         return bad_code_response()
     code = ok

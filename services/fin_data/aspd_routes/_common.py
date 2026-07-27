@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from fastapi.responses import JSONResponse
@@ -23,18 +24,69 @@ def service_unavailable(detail: str, *, source: str, url: str | None = None) -> 
     return JSONResponse(status_code=503, content=body)
 
 
-def validate_code(code: str) -> str | None:
-    """A 股代码 6 位数字校验。返回 strip 后的 code 或 None。"""
+def normalize_code(code: str | None) -> str | None:
+    """把常见 A 股代码写法归一成 6 位裸码。"""
+    if not isinstance(code, str):
+        return None
     code = (code or "").strip()
+    if not code:
+        return None
+
+    lower = code.lower()
+    if lower.startswith(("gssz", "gssh", "gsbj")):
+        digits = re.sub(r"\D", "", code)
+        return digits[-6:] if len(digits) >= 6 else None
+
+    m = re.fullmatch(r"[01]\.(\d{6})", code)
+    if m:
+        return m.group(1)
+
+    m = re.fullmatch(r"(\d{6})\.(sh|sz|bj)", lower)
+    if m:
+        return m.group(1)
+
+    if lower.startswith(("sh", "sz", "bj")):
+        code = code[2:]
+
     if not (code.isdigit() and len(code) == 6):
         return None
     return code
 
 
-def bad_code_response() -> JSONResponse:
+def validate_code(code: str | None) -> str | None:
+    """A 股代码校验。返回归一后的 6 位 code 或 None。"""
+    return normalize_code(code)
+
+
+def first_valid_code(*values: str | None) -> str | None:
+    """从多个候选参数中取第一个合法 A 股代码。"""
+    for value in values:
+        code = normalize_code(value)
+        if code:
+            return code
+    return None
+
+
+def split_codes(raw: str | None) -> tuple[list[str], list[str]]:
+    """解析逗号分隔代码列表，返回 (valid_codes, invalid_inputs)。"""
+    if not isinstance(raw, str):
+        return [], []
+    parts = [p.strip() for p in (raw or "").split(",") if p.strip()]
+    codes: list[str] = []
+    bad: list[str] = []
+    for part in parts:
+        code = normalize_code(part)
+        if code:
+            codes.append(code)
+        else:
+            bad.append(part)
+    return codes, bad
+
+
+def bad_code_response(detail: str = "code 必须是 6 位数字") -> JSONResponse:
     return JSONResponse(
         status_code=400,
-        content={"error": "bad_code", "detail": "code 必须是 6 位数字"},
+        content={"error": "bad_code", "detail": detail},
     )
 
 
@@ -52,7 +104,10 @@ def parse_fflow_klines(klines: list[str]) -> list[dict[str, Any]]:
             continue
 
         def _f(s: str) -> float:
-            return 0.0 if s in ("-", "") else float(s)
+            try:
+                return 0.0 if s in ("-", "") else float(s)
+            except (TypeError, ValueError):
+                return 0.0
 
         out.append({
             "time": parts[0],

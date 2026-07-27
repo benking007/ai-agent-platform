@@ -1,0 +1,17 @@
+# stock-tracker 黑名单
+# 用户人工否决的标的。reversal_pick / morning_brief / 任何选股流程都必须过滤。
+#
+# 维护：用户每次否决一只 → 我加一条。可设 until 日期解封；null = 永久。
+# 解封时不要直接删 entry，改 status=resolved + 记 resolved_at（保留审计轨迹）。
+
+entries:
+  - ts_code: 600288.SH
+    name: 大恒科技
+    blacklisted_at: "2026-06-17"
+    until: null
+    status: active
+    reason: |
+      2026-06-17 v2 首日选股命中。Q 利润 YoY +720.9% vs Q 营收 YoY +2.3%，
+      利润营收背离 318×。利润大涨极可能是非经常性损益（卖资产/政府补贴/
+      公允价值变动），不是经营性改善。
+    source: user_veto

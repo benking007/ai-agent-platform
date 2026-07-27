@@ -95,39 +95,56 @@ def _run_codex(prompt: str) -> tuple[bool, str, str, float]:
 
 
 def call_llm(prompt: str, max_attempts: int = 2) -> dict:
-    """Call LLM with claude first; fallback to codex.
+    """Call LLM with codex first (claude unavailable 2026-06-29).
 
     Returns: {ok, backend, content, elapsed, attempts, stderr}
     """
     attempts = []
 
-    ok, stdout, stderr, elapsed = _run_claude(prompt)
-    attempts.append({"backend": "claude", "ok": ok, "elapsed": elapsed, "stderr_head": stderr[:200]})
+    # Attempt 1: codex (primary)
+    ok, stdout, stderr, elapsed = _run_codex(prompt)
+    attempts.append({"backend": "codex", "ok": ok, "elapsed": elapsed, "stderr_head": stderr[:200]})
     if ok:
         return {
-            "ok": True, "backend": "claude", "content": stdout.strip(),
-            "elapsed": elapsed, "attempts": attempts, "stderr": stderr,
+            "ok": True,
+            "backend": "codex",
+            "content": stdout.strip(),
+            "elapsed": elapsed,
+            "attempts": attempts,
+            "stderr": stderr,
         }
 
     if max_attempts <= 1:
         return {
-            "ok": False, "backend": "claude", "content": stdout,
-            "elapsed": elapsed, "attempts": attempts, "stderr": stderr,
+            "ok": False,
+            "backend": "codex",
+            "content": stdout,
+            "elapsed": elapsed,
+            "attempts": attempts,
+            "stderr": stderr,
         }
 
-    ok2, stdout2, stderr2, elapsed2 = _run_codex(prompt)
-    attempts.append({"backend": "codex", "ok": ok2, "elapsed": elapsed2, "stderr_head": stderr2[:200]})
+    # Attempt 2: claude (fallback, currently unavailable)
+    ok2, stdout2, stderr2, elapsed2 = _run_claude(prompt)
+    attempts.append({"backend": "claude", "ok": ok2, "elapsed": elapsed2, "stderr_head": stderr2[:200]})
     if ok2:
         return {
-            "ok": True, "backend": "codex", "content": stdout2.strip(),
-            "elapsed": elapsed2, "attempts": attempts, "stderr": stderr2,
+            "ok": True,
+            "backend": "claude",
+            "content": stdout2.strip(),
+            "elapsed": elapsed2,
+            "attempts": attempts,
+            "stderr": stderr2,
         }
 
     return {
-        "ok": False, "backend": "codex", "content": stdout2,
-        "elapsed": elapsed2, "attempts": attempts, "stderr": stderr2,
+        "ok": False,
+        "backend": "codex",
+        "content": stdout2,
+        "elapsed": elapsed2,
+        "attempts": attempts,
+        "stderr": stderr2,
     }
-
 
 # ---- Mail helper ----
 _MAIL_CSS = """

@@ -1,0 +1,146 @@
+# 富国全球科技互联网股票 (QDII) C — thesis tracker
+#
+# 历史代码混淆备注：用户口头任务里曾使用 022186 作为本基金代码（task 2 prompt），
+# 但 022186.OF 实际是「鹏华中债 1-3 年农发行债券指数」债券基金，与本基金无关。
+# 真实持仓 ts_code 是 022184.OF，对应名字「富国全球科技互联网股票 (QDII)-C」，
+# 管理人富国基金、基金经理赵年珅。holdings.yaml & data/holdings.yaml 已对齐到 022184。
+
+ts_code: 022184.OF
+name: 富国全球科技互联网股票 (QDII) C
+type: qdii_fund
+account: ant_financial
+tier: ai_satellite
+manager: 赵年珅
+benchmark: "中证海外中国互联网指数(美元) × 55% + 纳斯达克100 × 30% + 中证互联网 × 5% + 中债国债 1-3y × 10%"
+created: 2026-06-22
+last_review: 2026-06-22
+
+# ─── 持仓 & 基础财务 ───────────────────────────
+position:
+  market_value_cny: 24445.03          # 来源：data/holdings.yaml.ant_financial
+  pct_of_ant: 4.07
+  holding_pnl_cny: 1445.03
+  holding_pnl_pct: 6.57                # 累计收益率（基于持仓成本）
+  cost_basis_cny: 23000.0              # = value - pnl
+
+# ─── 当前净值 + 历史表现 (实测，2026-06-18 fund/nav) ────────────
+nav_snapshot:
+  as_of: "2026-06-17"                  # tushare fund/nav 最新一行
+  unit_nav: 6.3929
+  accum_nav: 6.3929                    # 无分红
+  perf:
+    pct_20td: +24.03                   # 20 交易日 ≈ 1 个月
+    pct_60td: +71.48                   # 60 交易日 ≈ 3 个月
+    pct_90td: +53.80                   # 90 交易日 ≈ 4.5 个月
+    drawdown_from_30td_peak_pct: 0.0   # 当前处 30td 峰
+  source: "fin-data /api/v1/tushare/fund/nav, limit=120"
+  note: |
+    本基金 60td +71% 表现强劲，不是「滞涨」状态。原始 task 描述
+    「现在的滞涨（90D +0.2%）」与实际数据不符，可能是混淆了之前的
+    Q1 2026 表现或与 022186 (债券基金) 弄混。本档案以实测为准。
+
+# ─── Top10 持仓（mx_data，2025-12-31 季报）──────────────────
+top10:
+  report_period: "2025-12-31"
+  source: "mx_data:basic.10jqka.com.cn (via common._fetch_qdii_top10_mx)"
+  fetched_at: "2026-06-22"
+  items:
+    - {rank: 1,  symbol: "TSM.N",     name: "台积电",         stk_mkv_ratio: 9.34, market: us, bucket: us_chip_compute}
+    - {rank: 2,  symbol: "GOOGL.O",   name: "谷歌-A",        stk_mkv_ratio: 9.18, market: us, bucket: us_mag7}
+    - {rank: 3,  symbol: "AVGO.O",    name: "博通",          stk_mkv_ratio: 9.17, market: us, bucket: us_chip_compute}
+    - {rank: 4,  symbol: "NVDA.O",    name: "英伟达",         stk_mkv_ratio: 9.16, market: us, bucket: us_chip_compute}
+    - {rank: 5,  symbol: "09899.HK",  name: "网易云音乐",      stk_mkv_ratio: 8.87, market: hk, bucket: hk_china_tech}
+    - {rank: 6,  symbol: "00700.HK",  name: "腾讯控股",       stk_mkv_ratio: 8.43, market: hk, bucket: hk_china_tech}
+    - {rank: 7,  symbol: "09988.HK",  name: "阿里巴巴-W",     stk_mkv_ratio: 7.78, market: hk, bucket: hk_china_tech}
+    - {rank: 8,  symbol: "300308.SZ", name: "中际旭创",       stk_mkv_ratio: 5.52, market: a,  bucket: a_ai_compute}
+    - {rank: 9,  symbol: "603929.SH", name: "亚翔集成",       stk_mkv_ratio: 5.14, market: a,  bucket: a_ai_compute}
+    - {rank: 10, symbol: "01024.HK",  name: "快手-W",        stk_mkv_ratio: 4.94, market: hk, bucket: hk_china_tech}
+  total_pct: 77.53
+
+# ─── 按 bucket / 国家加权分布 (取自 top10) ─────────────────
+weight_distribution:
+  by_country:
+    us:  36.85   # TSM/GOOGL/AVGO/NVDA
+    hk:  30.02   # 网易云 / 腾讯 / 阿里 / 快手
+    a:   10.66   # 中际旭创 / 亚翔
+  by_theme:
+    us_mag7:           9.18   # GOOGL
+    us_chip_compute:   27.67  # TSM + AVGO + NVDA
+    hk_china_tech:     30.02  # 网易云 + 腾讯 + 阿里 + 快手
+    a_ai_compute:      10.66  # 中际旭创 + 亚翔
+  note: |
+    与 task 描述「持仓偏中概股/港股科技导致没吃到 AI 主升浪」不符。
+    实际：US Mag7+AI 算力 36.85% + 港股中国科技 30.02% + A 股 AI 算力 10.66%，
+    持仓结构同时受益于两条主线，60td +71% 验证。
+
+# ─── 与同账户其他 QDII 重叠度（top10 交集）──────────────
+overlap_with_other_qdii:
+  vs_016665_tianhong:
+    common_symbols: [TSM.N, AVGO.O, NVDA.O, "300308.SZ"]
+    common_count: 4
+    weight_overlap_022184_side_pct: 33.19   # 9.34+9.17+9.16+5.52
+    note: "重叠核心是 AI 算力硬件（台积电+博通+英伟达+中际旭创）"
+  vs_021277_guangfa:
+    common_symbols: [GOOGL.O, NVDA.O, AVGO.O]
+    common_count: 3
+    weight_overlap_022184_side_pct: 27.51   # 9.18+9.16+9.17
+    note: "重叠核心是 Mag7（GOOG+NVDA+AVGO）；021277 偏 Mag7+消费，022184 多了港股中概"
+  triple_intersection:
+    symbols: [NVDA.O, AVGO.O]
+    note: "三个 QDII 都重仓 NVDA + AVGO，是 AI 算力 β 的最大集中点"
+
+# ─── thesis ──────────────────────────────────
+thesis:
+  - 三线并举：美股 AI 算力 (TSM/AVGO/NVDA) + 港股中国科技 (腾讯/阿里/网易云/快手) + A 股 AI 中游 (中际旭创/亚翔)
+  - 相对 016665（AI 算力纯赌）& 021277（Mag7+消费），022184 多了港股中概子 β，分散性更好
+  - 60td +71% 已经吃满当前主升浪，不是「滞涨」标的
+  - 与 016665/021277 重叠核心在 NVDA + AVGO + GOOGL — 三只 QDII 实际是「同质化的 AI 算力 β 包」
+    + 各自不同侧重；继续叠加这些仅在算力主线退潮时一起承压
+
+risks:
+  - 港股中概仓位 30% — 受人民币汇率 + 中国监管 + 中美关系扰动
+  - AI 算力链 (TSM+AVGO+NVDA+中际旭创) 合计 33% — AI capex 周期高位回撤风险
+  - 三只 QDII 同质化叠加 → 重复 β，组合层面没有真分散
+  - 富国全球科技 60td +71% 后短期回调 5-10% 是正常波动，不应误判为论点破坏
+
+# ─── KPI 基准 (Q4 2025) ──────────────────
+kpis:
+  expense_ratio_pct: 1.4               # 0.2 (C 类销售服务费) + 1.2 (管理费)
+  benchmark_tracking_window: "vs benchmark 见 fund/basic.benchmark 字段"
+  quarterly_turnover_pct: null         # 待 Q1/Q2 2026 报告披露后填
+  manager_tenure_months: 21            # 2024-09-18 成立至今
+  next_report_period: "2026-03-31"     # Q1 2026 季报 (披露 ~2026-04-30)
+
+# ─── 触发器 (减仓/加仓信号) ────────────────────
+triggers:
+  reduce:
+    nav_drawdown_30d_gt_15pct:
+      desc: 30 交易日峰值回撤超 15% — 短期主升浪结束信号，建议减 1/3
+      state_key: fuguo_022184_drawdown_15pct
+      wired_in: null                    # 当前未接入；用户优先做 016665 8% 触发
+    overlap_concentration_alarm:
+      desc: 三只 QDII top10 共有 NVDA+AVGO 权重合计 > 15% (相对单只基金) — 整体组合算力暴露过高
+      state_key: qdii_triple_overlap_alarm
+      wired_in: null
+  add:
+    nav_drawdown_30d_gt_8pct_with_ai_breadth_ok:
+      desc: 单独回撤 8% 但 AI 算力宽度未坏（NVDA / TSM / AVGO 未集体跌停板）— 反向加仓机会
+      wired_in: null
+  warning:
+    manager_change:
+      desc: 赵年珅卸任 — 风格漂移风险
+      wired_in: null
+
+# ─── review schedule ─────────────────────────
+next_review:
+  - 2026-06-30     # 月度跟踪
+  - 2026-09-30     # Q3 持仓披露窗口 (Q2 季报 ~ 2026-07-31 才出，但 Q3 持仓权重更代表性)
+  - 2026-12-31     # 年度复盘
+
+# ─── 关联文件 ────────────────────────────
+linked:
+  holdings: data/holdings.yaml (code: 022184.OF, account: ant_financial)
+  proxy_chain: holdings.yaml (qdii / 022184.OF / proxy_chain) — etf_us_daily QQQ → SPY → IXIC → A 股纳指 ETF
+  fundamental_review: scripts/fundamental_review.py (idx 062, 105)
+  closing_brief: scripts/closing_brief.py (idx 602, 635)
+  adjust_position_example: scripts/adjust_position.py (header comment)

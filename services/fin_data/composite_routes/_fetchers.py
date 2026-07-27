@@ -14,6 +14,7 @@ research 30min / f10 24h），命中后 0 边际成本。
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 import time
 from typing import Any, Awaitable, Callable
@@ -25,7 +26,7 @@ log = logging.getLogger("fin-data.composite")
 # fin-data 自身 base url（dossier 内部反查自己）。NOTE: 端点都在同一进程，
 # 但走 HTTP 而不是函数直调——保留各路由的 Query 解析/校验/cache 全套行为，
 # 也避免循环 import。
-INTERNAL_BASE = "http://127.0.0.1:8000"
+INTERNAL_BASE = os.getenv("FIN_DATA_INTERNAL_BASE_URL", "http://127.0.0.1:8000")
 
 # 单字段默认 timeout（秒）。慢的字段如 f10/mootdx 可单独覆盖。
 DEFAULT_FIELD_TIMEOUT = 6.0
@@ -95,10 +96,27 @@ async def fetch_json(path: str, params: dict[str, Any] | None = None) -> Any:
         r = await client.get(path, params=params)
         r.raise_for_status()
         result = r.json()
-        fut.set_result(result)
+        if not fut.done():
+            fut.set_result(result)
         return result
+    except asyncio.CancelledError:
+        if not fut.done():
+            fut.set_exception(TimeoutError("in-flight owner cancelled"))
+            try:
+                fut.exception()
+            except Exception:
+                pass
+        raise
     except Exception as e:  # noqa: BLE001
-        fut.set_exception(e)
+        if not fut.done():
+            fut.set_exception(e)
+            # Owner callers raise directly; consume the future exception so the
+            # event loop does not log "Future exception was never retrieved"
+            # when there were no duplicate waiters.
+            try:
+                fut.exception()
+            except Exception:
+                pass
         raise
     finally:
         async with _inflight_lock:

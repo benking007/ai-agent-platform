@@ -42,17 +42,58 @@ def _hk_ts_code(raw: str) -> str:
     return f"{raw.zfill(5)}.HK"
 
 
+async def _fetch_quote_tencent_fallback(ts_code: str) -> dict[str, Any] | None:
+    """从腾讯 qt.gtimg.cn 拿港股盘中实时（fallback 用）。
+
+    ts_code 格式 XXXXX.HK -> 腾讯 symbol hkXXXXX。
+    """
+    code5 = ts_code.split(".", 1)[0].zfill(5)
+    sym = f"hk{code5}"
+    data = await fetch_json("/api/v1/realtime/quotes", {"symbols": sym})
+    items = (data or {}).get("items") or []
+    if not items:
+        return None
+    it = items[0]
+    return {
+        "ts_code": ts_code,
+        "close": it.get("last"),
+        "open": it.get("open"),
+        "high": it.get("high"),
+        "low": it.get("low"),
+        "pre_close": it.get("prev_close"),
+        "change": it.get("change"),
+        "pct_change": it.get("change_percent"),
+        "vol": it.get("volume"),
+        "amount": None,
+        "name": it.get("name"),
+        "_currency": "HKD",
+        "_source": "tencent qt.gtimg.cn (fallback)",
+        "_timestamp": it.get("time"),
+    }
+
+
 async def _fetch_quote(ts_code: str) -> dict[str, Any]:
     """走 hk/quote/realtime 接口（独立限频通道，避免与 quote_5d 撞 1 次/分钟 hk_daily 限频）。
 
+    Tushare 503 时自动 fallback 到腾讯 qt.gtimg.cn 实时接口（稳定可用）。
     pct_change 接口未返回，本地用 (close - pre_close) / pre_close 算。
     """
-    data = await fetch_json("/api/v1/tushare/hk/quote/realtime",
-                            {"ts_code": ts_code})
+    try:
+        data = await fetch_json("/api/v1/tushare/hk/quote/realtime",
+                                {"ts_code": ts_code})
+    except Exception:
+        data = None
     items = (data or {}).get("items") or []
     if not items:
+        # Tushare 失败 → 尝试腾讯 fallback
+        try:
+            tc = await _fetch_quote_tencent_fallback(ts_code)
+            if tc:
+                return tc
+        except Exception:
+            pass
         return {"error": "no_quote", "ts_code": ts_code,
-                "_source": "tushare/hk/quote/realtime"}
+                "_source": "tushare/hk/quote/realtime + tencent fallback both failed"}
     it = items[0]
     pre = it.get("pre_close") or 0
     cl = it.get("close") or 0
@@ -74,32 +115,76 @@ async def _fetch_quote(ts_code: str) -> dict[str, Any]:
     }
 
 
-async def _fetch_fundamentals(ts_code: str) -> dict[str, Any]:
-    """fina/indicator 最新一期。"""
-    data = await fetch_json("/api/v1/tushare/hk/fina/indicator",
-                            {"ts_code": ts_code, "limit": 1})
-    items = (data or {}).get("items") or []
-    if not items:
-        return {"error": "no_fundamentals", "ts_code": ts_code,
-                "_source": "tushare/hk/fina/indicator"}
-    it = items[0]
+async def _fetch_fundamentals_web_fallback(ts_code: str) -> dict[str, Any] | None:
+    """从 yfinance 拿基本面 + 分析师共识（fallback 给 Tushare 缺口补）。"""
+    try:
+        # 港股传 ts_code 给 /api/v1/web/quote，市场默认 auto（5 位数字→HK）
+        sym = ts_code.split(".", 1)[0]  # 1357.HK -> 1357
+        data = await fetch_json("/api/v1/web/quote", {"symbol": sym, "market": "HK"})
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not data.get("success"):
+        return None
     return {
-        "name": it.get("name"),
-        "end_date": it.get("end_date"),
-        "report_type": it.get("report_type"),
-        "operate_income": it.get("operate_income"),
-        "operate_income_yoy": it.get("operate_income_yoy"),
-        "holder_profit": it.get("holder_profit"),
-        "holder_profit_yoy": it.get("holder_profit_yoy"),
-        "gross_profit_ratio": it.get("gross_profit_ratio"),
-        "basic_eps": it.get("basic_eps"),
-        "diluted_eps": it.get("diluted_eps"),
-        "eps_ttm": it.get("eps_ttm"),
-        "bps": it.get("bps"),
-        "per_oi": it.get("per_oi"),
-        "per_netcash_operate": it.get("per_netcash_operate"),
-        "_source": "tushare/hk/fina/indicator",
+        "name": data.get("longname"),
+        "_source": "yfinance (web fallback)",
+        "_currency": data.get("currency"),
+        "trailing_pe": data.get("trailing_pe"),
+        "forward_pe": data.get("forward_pe"),
+        "trailing_eps": data.get("trailing_eps"),
+        "eps_forward": data.get("eps_forward"),
+        "target_mean": data.get("target_mean"),
+        "target_low": data.get("target_low"),
+        "target_high": data.get("target_high"),
+        "n_analysts": data.get("n_analysts"),
+        "recommendation": data.get("recommendation"),
+        "week52_high": data.get("week52_high"),
+        "week52_low": data.get("week52_low"),
+        "dividend_yield": data.get("dividend_yield"),
+        "beta": data.get("beta"),
+        "market_cap": data.get("market_cap"),
+        "_cached": data.get("_cached"),
+        "_stale": data.get("_stale"),
     }
+
+
+async def _fetch_fundamentals(ts_code: str) -> dict[str, Any]:
+    """fina/indicator 最新一期。Tushare 空/限频时 fallback 到 yfinance。"""
+    try:
+        data = await fetch_json("/api/v1/tushare/hk/fina/indicator",
+                                {"ts_code": ts_code, "limit": 1})
+    except Exception:
+        data = None
+    items = (data or {}).get("items") or []
+    if items:
+        it = items[0]
+        out = {
+            "name": it.get("name"),
+            "end_date": it.get("end_date"),
+            "report_type": it.get("report_type"),
+            "operate_income": it.get("operate_income"),
+            "operate_income_yoy": it.get("operate_income_yoy"),
+            "holder_profit": it.get("holder_profit"),
+            "holder_profit_yoy": it.get("holder_profit_yoy"),
+            "gross_profit_ratio": it.get("gross_profit_ratio"),
+            "basic_eps": it.get("basic_eps"),
+            "diluted_eps": it.get("diluted_eps"),
+            "eps_ttm": it.get("eps_ttm"),
+            "bps": it.get("bps"),
+            "per_oi": it.get("per_oi"),
+            "per_netcash_operate": it.get("per_netcash_operate"),
+            "_source": "tushare/hk/fina/indicator",
+        }
+        # 补充：Tushare 字段全为 None 时也走 fallback（有 row 但内容空）
+        if any(out.get(k) is not None for k in ["operate_income", "holder_profit", "eps_ttm", "basic_eps"]):
+            return out
+
+    # Fallback to yfinance
+    yf_data = await _fetch_fundamentals_web_fallback(ts_code)
+    if yf_data:
+        return yf_data
+    return {"error": "no_fundamentals", "ts_code": ts_code,
+            "_source": "tushare/hk/fina/indicator + yfinance fallback both empty"}
 
 
 async def _fetch_quote_5d(ts_code: str) -> dict[str, Any]:

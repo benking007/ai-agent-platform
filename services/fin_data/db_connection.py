@@ -210,11 +210,13 @@ class _MySQLConnectionWrapper:
     def executescript(self, sql: str) -> Any:
         # 进程级去重：同一段 DDL 片段只执行一次（避免 _ensure_*_tables 在
         # 每次 DB 操作前都往 RDS 打 10+ 条 CREATE TABLE/INDEX 往返）
-        key = hash(sql)
+        key = ("mysql.executescript", hash(sql))
         if key in _SCHEMA_EXECUTED:
             # 仍返回一个可用的 cursor，让调用方习惯不变
             return self._conn.cursor()
         _SCHEMA_EXECUTED.add(key)
+        import sys
+        _IDEMPOTENT_ERRNO = {1050, 1061, 1091}
         cur = self._conn.cursor()
         for statement in sql.split(";"):
             statement = statement.strip()
@@ -224,8 +226,15 @@ class _MySQLConnectionWrapper:
                     if adapted.upper().startswith("PRAGMA"):
                         continue
                     cur.execute(adapted)
-                except Exception:
-                    pass
+                except Exception as ex:  # noqa: BLE001
+                    errno = getattr(ex, "args", [None])[0] if getattr(ex, "args", None) else None
+                    if isinstance(errno, int) and errno in _IDEMPOTENT_ERRNO:
+                        continue
+                    snippet = statement.split("\n", 1)[0][:120]
+                    print(
+                        f"[db_connection] executescript WARN: {ex!r}  sql=({snippet}...)",
+                        file=sys.stderr,
+                    )
         self._conn.commit()
         return cur
 
@@ -321,6 +330,11 @@ class _SQLiteCursorWrapper:
             self._cur.execute(sql)
         else:
             self._cur.execute(sql, params)
+        return self
+
+    def executemany(self, sql: str, params_list: Any) -> "_SQLiteCursorWrapper":
+        sql = sql.replace("%s", "?")
+        self._cur.executemany(sql, params_list)
         return self
 
     def fetchone(self):
@@ -627,7 +641,36 @@ def adapt_schema(sqlite_sql: str) -> str:
     return result
 
 
-_SCHEMA_EXECUTED: set[int] = set()
+_SCHEMA_EXECUTED: set[object] = set()
+
+
+def _schema_uses_mysql(conn: Any) -> bool:
+    """Decide DDL dialect from the actual connection, not only DB_TYPE.
+
+    Unit tests and one-off maintenance code often pass an explicit SQLite
+    db_path while production DB_TYPE is mysql. The previous global check made
+    those SQLite connections receive MySQL-adapted DDL, so tables were never
+    created correctly.
+    """
+    if isinstance(conn, _SQLiteConnectionWrapper):
+        return False
+    if isinstance(conn, _MySQLConnectionWrapper):
+        return True
+    return is_mysql()
+
+
+def _schema_cache_key(conn: Any, schema_sql: str, for_mysql: bool) -> object:
+    if for_mysql:
+        return ("mysql", hash(schema_sql))
+    sqlite_conn = getattr(conn, "_conn", None)
+    if sqlite_conn is None:
+        return ("sqlite", id(conn), hash(schema_sql))
+    try:
+        row = sqlite_conn.execute("PRAGMA database_list").fetchone()
+        db_path = row[2] if row and len(row) > 2 else ""
+    except Exception:
+        db_path = ""
+    return ("sqlite", db_path or id(sqlite_conn), hash(schema_sql))
 
 
 def execute_schema(conn, schema_sql: str) -> None:
@@ -639,12 +682,13 @@ def execute_schema(conn, schema_sql: str) -> None:
     进程级去重：同一个 schema_sql 片段只会被实际执行一次，避免
     init_db() 与各 _ensure_*_tables() 反复触发相同 DDL 把 stderr 刷屏。
     """
-    key = hash(schema_sql)
+    for_mysql = _schema_uses_mysql(conn)
+    key = _schema_cache_key(conn, schema_sql, for_mysql)
     if key in _SCHEMA_EXECUTED:
         return
     _SCHEMA_EXECUTED.add(key)
-    sql = adapt_schema(schema_sql) if is_mysql() else schema_sql
-    if is_mysql():
+    sql = adapt_schema(schema_sql) if for_mysql else schema_sql
+    if for_mysql:
         import sys
         # MySQL 可幂等忽略的错误码
         #   1050 表已存在

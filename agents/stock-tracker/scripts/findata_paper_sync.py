@@ -40,6 +40,9 @@ from urllib.error import HTTPError, URLError
 
 STRATEGY_NAME = "stock-tracker"
 STRATEGY_VERSION = "red-k-pick-v1.0"
+# v2 reversal 切换（2026-06-17）：可通过 --strategy / --version 在命令行覆盖。
+# DEFAULT_VIRTUAL_CAPITAL 同样可被 --capital 覆盖；reversal v2 设计本金 ¥100,000、
+# 单票上限 5%（即 position_ratio=0.5 → 5,000）。
 DEFAULT_BASE_URL = "http://localhost:8000"
 DEFAULT_VIRTUAL_CAPITAL = 1_000_000  # 100 万虚拟本金，仓位 × 本金 ÷ 价 = 股数
 BEIJING_TZ = timezone(timedelta(hours=8))
@@ -105,8 +108,8 @@ def cmd_buy(args) -> int:
         args.price, args.position_ratio, args.capital
     )
     payload = {
-        "strategy_name": STRATEGY_NAME,
-        "strategy_version": STRATEGY_VERSION,
+        "strategy_name": args.strategy or STRATEGY_NAME,
+        "strategy_version": args.version or STRATEGY_VERSION,
         "trade_date": args.trade_date,
         "symbol": args.symbol,
         "stock_name": args.name,
@@ -151,17 +154,18 @@ def cmd_sell(args) -> int:
 
 def cmd_status(args) -> int:
     """读 stock-tracker 当前在 paper_trade 中的持仓。"""
-    # 列 open 持仓，符合 strategy_name=stock-tracker
+    # 列 open 持仓，符合指定 strategy_name（默认 stock-tracker）
+    strategy = args.strategy or STRATEGY_NAME
     result = _request(
         "GET",
         "/api/v1/paper-trade/positions?status=open&limit=200",
     )
     items = result.get("items") or []
-    mine = [it for it in items if it.get("strategy_name") == STRATEGY_NAME]
+    mine = [it for it in items if it.get("strategy_name") == strategy]
     if not mine:
-        print(f"stock-tracker 当前 paper_trade 无 open 持仓（API 返回 {len(items)} 条全部 open）")
+        print(f"{strategy} 当前 paper_trade 无 open 持仓（API 返回 {len(items)} 条全部 open）")
         return 0
-    print(f"stock-tracker open 持仓 {len(mine)} 笔：")
+    print(f"{strategy} open 持仓 {len(mine)} 笔：")
     for r in mine:
         print(
             f"  #{r['id']:>3}  {r['symbol']:<8} {r.get('stock_name','')!s:<10}  "
@@ -259,6 +263,8 @@ def main(argv: list[str]) -> int:
 
     # buy
     p_buy = sub.add_parser("buy", help="同步一笔建仓到 paper_trade")
+    p_buy.add_argument("--strategy", default="", help=f"策略名（默认 {STRATEGY_NAME}），如 reversal")
+    p_buy.add_argument("--version", default="", help=f"策略版本（默认 {STRATEGY_VERSION}），如 v2.0")
     p_buy.add_argument("--symbol", required=True, help="股票代码（300552 / 300552.SZ）")
     p_buy.add_argument("--name", required=True, help="股票名称")
     p_buy.add_argument("--price", type=float, required=True, help="买入价")
@@ -286,6 +292,7 @@ def main(argv: list[str]) -> int:
 
     # status
     p_status = sub.add_parser("status", help="查 stock-tracker 在 paper_trade 的 open 持仓")
+    p_status.add_argument("--strategy", default="", help=f"策略名（默认 {STRATEGY_NAME}），如 reversal")
     p_status.set_defaults(func=cmd_status)
 
     # backfill

@@ -4,81 +4,6 @@
 """
 
 import os
-from typing import Optional
-
-# ===== 社区数据采集配置 =====
-XUEQIU_BASE_URL = "https://xueqiu.com"
-XUEQIU_API_BASE = "https://xueqiu.com"
-XUEQIU_STOCK_API = "https://stock.xueqiu.com"
-
-HOT_POSTS_URL = f"{XUEQIU_API_BASE}/v4/statuses/public_timeline_by_category.json"
-STOCK_COMMENTS_URL = f"{XUEQIU_API_BASE}/query/v1/symbol/search/status"
-HOT_STOCKS_URL = f"{XUEQIU_STOCK_API}/v5/stock/hot_stock/list.json"
-
-
-def _fin_data_root() -> str:
-    """项目根目录（本文件位于 sentiment/config.py）。"""
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def _read_cookie_first_line(path: str) -> Optional[str]:
-    """读取文本文件第一条非空、非 # 注释行作为 Cookie。"""
-    try:
-        with open(path, encoding="utf-8") as f:
-            for raw in f:
-                line = raw.strip()
-                if not line or line.startswith("#"):
-                    continue
-                return line
-    except OSError:
-        return None
-    return None
-
-
-def get_xueqiu_cookie() -> Optional[str]:
-    """
-    雪球 Cookie（定时子进程每次运行会重新解析，改文件后无需重启 API）。
-
-    优先级（文件优先于环境变量）：
-    1) 项目根下 data/xueqiu_cookie.txt（首行有效内容）
-    2) 环境变量 XUEQIU_COOKIE_FILE 指向的文件（首行有效内容）
-    3) 环境变量 XUEQIU_COOKIE
-    """
-    default_path = os.path.join(_fin_data_root(), "data", "xueqiu_cookie.txt")
-    c = _read_cookie_first_line(default_path)
-    if c:
-        return c
-    path_override = os.environ.get("XUEQIU_COOKIE_FILE")
-    if path_override and path_override.strip():
-        c = _read_cookie_first_line(path_override.strip())
-        if c:
-            return c
-    env_val = os.environ.get("XUEQIU_COOKIE")
-    if env_val and env_val.strip():
-        return env_val.strip()
-    return None
-
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/124.0.0.0 Safari/537.36"
-)
-
-HEADERS = {
-    "User-Agent": USER_AGENT,
-    "Accept": "application/json, text/plain, */*",
-    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-    "Referer": "https://xueqiu.com/",
-    "Origin": "https://xueqiu.com",
-    "X-Requested-With": "XMLHttpRequest",
-}
-
-REQUEST_DELAY_MIN = 1.0
-REQUEST_DELAY_MAX = 3.0
-REQUEST_TIMEOUT = 15
-MAX_RETRIES = 3
-DEFAULT_POST_COUNT = 50
-POST_CATEGORIES = [104, 105]
 
 # ===== 情感分析配置 =====
 POSITIVE_THRESHOLD = 0.6
@@ -119,6 +44,14 @@ FACTOR_WEIGHTS = {
     "market_breadth": 0.25,
     "technical": 0.15,
     "emotion_strength": 0.15,
+}
+
+# 社区文本因子内权重（可用源归一化）
+# 股吧 40% / 基金吧 25% / 同花顺快讯 35%
+TEXT_SOURCE_WEIGHTS = {
+    "guba_stock": 0.40,
+    "guba_fund": 0.25,
+    "flash": 0.35,
 }
 
 NORTH_FUND_THRESHOLDS = [

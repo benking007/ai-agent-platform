@@ -342,6 +342,31 @@
             <div id="system-content"></div>
           </div>
         </section>
+        <section id="page-resonance" class="page">
+          <div class="page-header">
+            <h3>ETF 国家队监控（同频）</h3>
+            <div style="display:flex; gap:8px; align-items:center">
+              <span class="text-muted" id="resonance-meta"></span>
+              <button class="btn btn-secondary btn-sm" id="resonance-refresh-btn">刷新</button>
+            </div>
+          </div>
+          <div class="stat-grid" id="resonance-overview"></div>
+          <div class="card" style="margin-top:12px">
+            <h4 class="card-title">市场情绪分区</h4>
+            <div id="resonance-sentiment"></div>
+          </div>
+          <div class="card" style="margin-top:12px">
+            <div class="card-header">
+              <h4 class="card-title">逐 ETF 详情</h4>
+              <div class="form-row" style="gap:8px">
+                <select id="resonance-code-select" class="form-input" style="width:200px"></select>
+                <input type="date" id="resonance-date-input" class="form-input" />
+                <button class="btn btn-primary btn-sm" id="resonance-load-detail">查询</button>
+              </div>
+            </div>
+            <div id="resonance-detail"></div>
+          </div>
+        </section>
       </div>
     </div>
   </div>
@@ -362,5 +387,6 @@
   <script src="/static/findata/page_trade.js?v=20260606-aspd2"></script>
   <script src="/static/findata/page_precious.js?v=20260606-aspd2"></script>
   <script src="/static/findata/page_system.js?v=20260606-aspd2"></script>
+  <script src="/static/findata/page_resonance.js"></script>
 </body>
 </html>

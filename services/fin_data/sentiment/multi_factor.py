@@ -25,15 +25,15 @@ class MultiFactorModel:
 
     def calc_text_score(
         self,
-        xueqiu_avg: float,
         flash_scores: list[float] = None,
         guba_scores: dict = None,
     ) -> dict:
         """
-        计算社区情绪因子（三数据源融合）
+        计算社区情绪因子（股吧 + 基金吧 + 快讯）
+
+        已移除雪球数据源与 mock 降级。无真实源时返回中性 0.5，并标记 available=False。
 
         Args:
-            xueqiu_avg: 雪球帖子情感平均分 (0~1)
             flash_scores: 同花顺快讯情感分数列表
             guba_scores: 东方财富社区情感
                 {"stock_score": float, "fund_score": float,
@@ -42,14 +42,13 @@ class MultiFactorModel:
         Returns:
             {"score": float, "detail": {...}}
         """
-        xq_score = max(0.0, min(1.0, xueqiu_avg if xueqiu_avg else 0.5))
-
         flash_score = 0.5
-        if flash_scores and len(flash_scores) > 0:
-            flash_score = sum(flash_scores) / len(flash_scores)
+        flash_count = len(flash_scores) if flash_scores else 0
+        has_flash = flash_count > 0
+        if has_flash:
+            flash_score = sum(flash_scores) / flash_count
             flash_score = max(0.0, min(1.0, flash_score))
 
-        # 东方财富股吧 & 基金吧
         guba_stock_score = 0.5
         guba_fund_score = 0.5
         guba_stock_cnt = 0
@@ -60,30 +59,54 @@ class MultiFactorModel:
             guba_stock_cnt = guba_scores.get("stock_count", 0)
             guba_fund_cnt = guba_scores.get("fund_count", 0)
 
-        # 加权合并：雪球20% + 股吧35% + 基金吧20% + 快讯25%
-        # 雪球数据为精选热帖（含2023年老帖），降低权重；东方财富为实时讨论，提升权重
-        has_guba = (guba_stock_cnt + guba_fund_cnt) > 0
-        has_flash = flash_scores and len(flash_scores) > 0
+        has_guba_stock = guba_stock_cnt > 0
+        has_guba_fund = guba_fund_cnt > 0
+        has_guba = has_guba_stock or has_guba_fund
 
-        if has_guba and has_flash:
-            final = xq_score * 0.20 + guba_stock_score * 0.35 + guba_fund_score * 0.20 + flash_score * 0.25
-        elif has_guba:
-            final = xq_score * 0.25 + guba_stock_score * 0.45 + guba_fund_score * 0.30
-        elif has_flash:
-            final = xq_score * 0.60 + flash_score * 0.40
-        else:
-            final = xq_score
+        # 权重（无雪球后重算，按可用源归一化）:
+        # 股吧 40% / 基金吧 25% / 快讯 35%
+        weights = {}
+        if has_guba_stock:
+            weights["guba_stock"] = 0.40
+        if has_guba_fund:
+            weights["guba_fund"] = 0.25
+        if has_flash:
+            weights["flash"] = 0.35
+
+        if not weights:
+            return {
+                "score": 0.5,
+                "detail": {
+                    "available": False,
+                    "flash_score": 0.5,
+                    "flash_count": 0,
+                    "guba_stock_score": 0.5,
+                    "guba_stock_count": 0,
+                    "guba_fund_score": 0.5,
+                    "guba_fund_count": 0,
+                    "weights_used": {},
+                },
+            }
+
+        total_w = sum(weights.values())
+        scores = {
+            "guba_stock": guba_stock_score,
+            "guba_fund": guba_fund_score,
+            "flash": flash_score,
+        }
+        final = sum(scores[k] * (w / total_w) for k, w in weights.items())
 
         return {
             "score": round(final, 4),
             "detail": {
-                "xueqiu_score": round(xq_score, 4),
+                "available": True,
                 "flash_score": round(flash_score, 4),
-                "flash_count": len(flash_scores) if flash_scores else 0,
+                "flash_count": flash_count,
                 "guba_stock_score": round(guba_stock_score, 4),
                 "guba_stock_count": guba_stock_cnt,
                 "guba_fund_score": round(guba_fund_score, 4),
                 "guba_fund_count": guba_fund_cnt,
+                "weights_used": {k: round(v / total_w, 4) for k, v in weights.items()},
             },
         }
 
@@ -439,13 +462,16 @@ class MultiFactorModel:
         """根据实际数据生成动态操作要点"""
         tips = []
 
-        # 社区情绪
+        # 社区情绪（股吧/基金吧/快讯融合分）
         text = factors.get("text_sentiment", {}).get("detail", {})
-        xq = text.get("xueqiu_score", 0.5)
-        if xq > 0.75:
-            tips.append(f"社区情绪偏乐观 (情感分: {xq:.0%})，注意追高风险")
-        elif xq < 0.35:
-            tips.append(f"社区情绪偏悲观 (情感分: {xq:.0%})，关注逆向机会")
+        text_score = factors.get("text_sentiment", {}).get("score", 0.5)
+        if text.get("available", True):
+            if text_score > 0.75:
+                tips.append(f"社区情绪偏乐观 (情感分: {text_score:.0%})，注意追高风险")
+            elif text_score < 0.35:
+                tips.append(f"社区情绪偏悲观 (情感分: {text_score:.0%})，关注逆向机会")
+        else:
+            tips.append("社区文本源暂不可用，社区情绪按中性处理")
 
         # 资金面
         fund = factors.get("fund_flow", {}).get("detail", {})
@@ -501,7 +527,6 @@ class MultiFactorModel:
 
     def run_analysis(
         self,
-        text_avg_score: float,
         flash_scores: list[float] = None,
         market_data: dict = None,
         guba_scores: dict = None,
@@ -510,7 +535,6 @@ class MultiFactorModel:
         执行完整的五因子分析
 
         Args:
-            text_avg_score: 雪球社区帖子情感平均分
             flash_scores: 同花顺快讯情感分数列表
             market_data: MarketDataCollector.collect_all() 的返回
             guba_scores: 东方财富社区情感分数
@@ -523,13 +547,18 @@ class MultiFactorModel:
 
         logger.info("开始五因子分析...")
 
-        # 1. 社区情绪（雪球 + 东方财富股吧 + 基金吧 + 快讯）
-        f1 = self.calc_text_score(text_avg_score, flash_scores, guba_scores)
-        logger.info(f"  社区情绪: {f1['score']:.2%}" +
-                    f" (雪球={f1['detail'].get('xueqiu_score',0):.2f}" +
-                    f" 股吧={f1['detail'].get('guba_stock_score',0):.2f}" +
-                    f" 基金={f1['detail'].get('guba_fund_score',0):.2f}" +
-                    f" 快讯={f1['detail'].get('flash_score',0):.2f})")
+        # 1. 社区情绪（东方财富股吧 + 基金吧 + 快讯）
+        f1 = self.calc_text_score(flash_scores=flash_scores, guba_scores=guba_scores)
+        avail = "可用" if f1["detail"].get("available", True) else "不可用→中性"
+        logger.info(
+            f"  社区情绪: {f1['score']:.2%} ({avail})"
+            f" 股吧={f1['detail'].get('guba_stock_score',0):.2f}"
+            f"({f1['detail'].get('guba_stock_count',0)})"
+            f" 基金={f1['detail'].get('guba_fund_score',0):.2f}"
+            f"({f1['detail'].get('guba_fund_count',0)})"
+            f" 快讯={f1['detail'].get('flash_score',0):.2f}"
+            f"({f1['detail'].get('flash_count',0)})"
+        )
 
         # 2. 资金面
         f2 = self.calc_fund_score(

@@ -4,9 +4,16 @@
 邮件发送工具模块（支持附件）
 
 统一邮件出口 — 所有技能通过此模块发送邮件。
-配置：
-  - 发件邮箱: 20628133@qq.com（QQ 邮箱 SMTP）
-  - 授权码: EMAIL_PASSWORD 环境变量
+
+配置（2026-05-17 起统一到 Gmail）：
+  - SMTP: smtp.gmail.com:465 (SSL)
+  - 发件邮箱: ben.wangzj@gmail.com
+  - 授权码（优先级）:
+      1. IMHUB_SMTP_PASS — agim 已配置的 Gmail 应用密码（推荐，复用）
+      2. EMAIL_PASSWORD — 兼容旧 skill 的独立环境变量
+  - 默认收件人: ben.wangzj@gmail.com（调用时未指定则发到这个）
+
+旧 QQ 邮箱（20628133@qq.com）的配置已废弃；调用方传入的收件人邮箱不受影响。
 """
 
 import os
@@ -20,23 +27,30 @@ from email.mime.text import MIMEText
 from email.utils import formataddr
 
 # ---- 配置 ----
-SENDER_EMAIL = "20628133@qq.com"
+SENDER_EMAIL = "ben.wangzj@gmail.com"
 SENDER_NAME = "月魁-本杰小助理"
-SMTP_SERVER = "smtp.qq.com"
+SMTP_SERVER = "smtp.gmail.com"
 SMTP_PORT = 465  # SSL
+
+# 默认收件人 —— skill 调用时若没传 receiver_email 或显式想发给"自己"时使用。
+DEFAULT_RECEIVER = "ben.wangzj@gmail.com"
 
 
 def _get_password() -> str:
-    """从环境变量获取 SMTP 授权码"""
-    pwd = os.environ.get("EMAIL_PASSWORD")
+    """
+    从环境变量获取 SMTP 授权码。优先用 agim 已配置的 IMHUB_SMTP_PASS
+    （Gmail 应用专用密码），回退到独立的 EMAIL_PASSWORD（如果仍有 skill 依赖）。
+    """
+    pwd = os.environ.get("IMHUB_SMTP_PASS") or os.environ.get("EMAIL_PASSWORD")
     if not pwd:
         raise RuntimeError(
-            "邮件授权码未配置。请设置 EMAIL_PASSWORD 环境变量（QQ 邮箱 SMTP 授权码）"
+            "邮件授权码未配置。请设置 IMHUB_SMTP_PASS（推荐，与 agim 共用）"
+            "或 EMAIL_PASSWORD 环境变量为 Gmail 应用专用密码。"
         )
     return pwd
 
 
-def send_email_directly(subject: str, content: str, receiver_email: str,
+def send_email_directly(subject: str, content: str, receiver_email: str = "",
                         attachments=None) -> bool:
     """
     发送邮件（所有技能统一调用此函数）。
@@ -44,7 +58,7 @@ def send_email_directly(subject: str, content: str, receiver_email: str,
     Args:
         subject: 邮件主题
         content: 邮件正文（纯文本）
-        receiver_email: 收件人邮箱
+        receiver_email: 收件人邮箱。留空则发到 DEFAULT_RECEIVER。
         attachments: 附件文件路径列表（可选）
 
     Returns:
@@ -52,6 +66,8 @@ def send_email_directly(subject: str, content: str, receiver_email: str,
     """
     try:
         password = _get_password()
+        if not receiver_email:
+            receiver_email = DEFAULT_RECEIVER
 
         msg = MIMEMultipart()
         msg["From"] = formataddr(
@@ -93,7 +109,7 @@ def send_email_directly(subject: str, content: str, receiver_email: str,
 class EmailSender:
     """兼容类 — 新代码请直接使用 send_email_directly()"""
 
-    def send_email(self, subject, content, receiver_email, attachments=None):
+    def send_email(self, subject, content, receiver_email="", attachments=None):
         return send_email_directly(subject, content, receiver_email, attachments)
 
 

@@ -233,6 +233,34 @@ def fina_express(
     return {"count": len(rows), "items": rows}
 
 
+@router.get("/disclosure-date")
+def fina_disclosure_date(
+    ts_code: Optional[str] = Query(None, description="股票代码"),
+    end_date: Optional[str] = Query(None, description="财报截止日（如 20251231）"),
+    pre_date: Optional[str] = Query(None, description="预约披露日"),
+    actual_date: Optional[str] = Query(None, description="实际披露日"),
+    limit: int = Query(500, ge=1, le=5000),
+):
+    """财报披露计划（disclosure_date）—— 预约披露日 / 修订披露日 / 实际披露日。
+
+    Tushare 字段：ts_code, ann_date, end_date, pre_date, actual_date, modify_date。
+    可用于「下周哪些股票要披露财报」的事件日历。
+    至少提供 ts_code 或 end_date 之一。
+    """
+    if not ts_code and not end_date:
+        return _err("ts_code 与 end_date 至少提供一个", status=400)
+    try:
+        df = _wrap(
+            "disclosure_date",
+            ts_code=ts_code, end_date=end_date,
+            pre_date=pre_date, actual_date=actual_date,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
 @router.get("/forecast")
 def fina_forecast(
     ts_code: Optional[str] = Query(None),

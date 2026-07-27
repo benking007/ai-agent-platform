@@ -139,13 +139,14 @@
         return;
       }
       var cols = [
-        { key: 'publishDate', label: '日期', render: function (r) { return (r.publishDate || '').slice(0, 10); } },
+        { key: 'publishDate', label: '日期',
+          render: function (val) { return val ? String(val).slice(0, 10) : '-'; } },
         { key: 'orgSName',    label: '机构' },
         { key: 'title',       label: '标题' },
         { key: 'emRatingName', label: '评级' },
         { key: 'indvInduName', label: '行业' },
         { key: 'predictThisYearEps', label: '今年 EPS',
-          render: function (r) { return r.predictThisYearEps ? Number(r.predictThisYearEps).toFixed(2) : '-'; } },
+          render: function (val) { return fmtNum(val); } },
       ];
       showResults('研报列表 · ' + code, data.total || rows.length, renderTableInto(rows, cols));
     } catch (err) {
@@ -194,9 +195,12 @@
       }
       var cols = [
         { key: 'date', label: '日期' },
-        { key: 'title', label: '标题', render: function (r) {
-          if (r.url) return '<a href="' + r.url + '" target="_blank" rel="noopener">' + escapeHtml(r.title || '') + '</a>';
-          return escapeHtml(r.title || '');
+        { key: 'title', label: '标题', render: function (val, row) {
+          var title = val || '-';
+          if (row && row.url) {
+            return el('a', { href: String(row.url), target: '_blank', rel: 'noopener' }, title);
+          }
+          return title;
         } },
       ];
       showResults('公告 · ' + code, data.count, renderTableInto(rows, cols));
@@ -236,13 +240,13 @@
         { key: 'year', label: '年度' },
         { key: 'n_institutions', label: '机构数' },
         { key: 'eps_min',  label: '最小',
-          render: function (r) { return Number(r.eps_min || 0).toFixed(2); } },
+          render: function (val) { return fmtNum(val); } },
         { key: 'eps_avg',  label: '一致预期（均值）',
-          render: function (r) { return '<strong>' + Number(r.eps_avg || 0).toFixed(2) + '</strong>'; } },
+          render: function (val) { return el('strong', {}, fmtNum(val)); } },
         { key: 'eps_max',  label: '最大',
-          render: function (r) { return Number(r.eps_max || 0).toFixed(2); } },
+          render: function (val) { return fmtNum(val); } },
         { key: 'industry_avg', label: '行业平均',
-          render: function (r) { return Number(r.industry_avg || 0).toFixed(2); } },
+          render: function (val) { return fmtNum(val); } },
       ];
       showResults('一致预期 EPS · ' + code, rows.length, renderTableInto(rows, cols));
     } catch (err) {
@@ -296,7 +300,7 @@
       var sections = (data && data.sections) || {};
       var text = sections[cat];
       if (!text) {
-        showResults('F10 · ' + code + ' / ' + cat, 0, '<div class="state-empty">无内容</div>');
+        showResults('F10 · ' + code + ' / ' + cat, 0, '<div class="state-empty">该分类暂无数据。<br><small style="color:var(--text-muted)">通达信 F10 目前仅提供「最新提示」分类，其他分类请使用东方财富或巨潮资讯渠道。</small></div>');
         return;
       }
       var note = data.truncated_keys && data.truncated_keys.indexOf(cat) >= 0
@@ -344,15 +348,15 @@
       }
       var cols = [
         { key: 'code', label: '代码' },
-        { key: 'price', label: '现价', render: function (r) { return fmtNum(r.price); } },
-        { key: 'last_close', label: '昨收', render: function (r) { return fmtNum(r.last_close); } },
-        { key: 'bid1', label: '买一', render: function (r) {
-          return '<span style="color:var(--success)">' + fmtNum(r.bid1) + '</span> × ' + (r.bid_vol1 || '-');
+        { key: 'price', label: '现价', render: function (val) { return fmtNum(val); } },
+        { key: 'last_close', label: '昨收', render: function (val) { return fmtNum(val); } },
+        { key: 'bid1', label: '买一', render: function (val, row) {
+          return quoteLevel(val, row && row.bid_vol1, 'var(--success)');
         } },
-        { key: 'ask1', label: '卖一', render: function (r) {
-          return '<span style="color:var(--danger)">' + fmtNum(r.ask1) + '</span> × ' + (r.ask_vol1 || '-');
+        { key: 'ask1', label: '卖一', render: function (val, row) {
+          return quoteLevel(val, row && row.ask_vol1, 'var(--danger)');
         } },
-        { key: 'vol', label: '成交量(手)', render: function (r) { return fmtInt(r.vol); } },
+        { key: 'vol', label: '成交量(手)', render: function (val) { return fmtInt(val); } },
         { key: 'servertime', label: 'servertime' },
       ];
       showResults('五档实时盘口', rows.length, renderTableInto(rows, cols));
@@ -405,15 +409,15 @@
       var cols = [
         { key: 'time', label: '时间' },
         { key: 'main_net', label: '主力净流入(万)',
-          render: function (r) { return fmtFlow(r.main_net); } },
+          render: function (val) { return fmtFlow(val); } },
         { key: 'super_net', label: '超大单(万)',
-          render: function (r) { return fmtFlow(r.super_net); } },
+          render: function (val) { return fmtFlow(val); } },
         { key: 'large_net', label: '大单(万)',
-          render: function (r) { return fmtFlow(r.large_net); } },
+          render: function (val) { return fmtFlow(val); } },
         { key: 'mid_net', label: '中单(万)',
-          render: function (r) { return fmtFlow(r.mid_net); } },
+          render: function (val) { return fmtFlow(val); } },
         { key: 'small_net', label: '小单(万)',
-          render: function (r) { return fmtFlow(r.small_net); } },
+          render: function (val) { return fmtFlow(val); } },
       ];
       // 倒序显示最新在前
       showResults(title, rows.length, renderTableInto(rows.slice().reverse(), cols));
@@ -439,12 +443,16 @@
       if (hint) hint.textContent = '共 ' + endpoints.length + ' 个端点 / 一次拉，不主动探活';
       var cols = [
         { key: 'endpoint', label: 'Endpoint',
-          render: function (r) { return '<code style="font-size:11px">' + escapeHtml(r.endpoint) + '</code>'; } },
+          render: function (val) { return el('code', { style: { fontSize: '11px' } }, val || ''); } },
         { key: 'source', label: '上游 Source' },
         { key: 'protocol', label: '协议',
-          render: function (r) { return r.protocol === 'tcp7709' ? '<span style="color:var(--warning)">' + r.protocol + '</span>' : r.protocol; } },
+          render: function (val) {
+            return val === 'tcp7709'
+              ? el('span', { style: { color: 'var(--warning)' } }, 'tcp7709')
+              : (val || '');
+          } },
         { key: 'skill', label: '对应 skill',
-          render: function (r) { return r.skill || '<span class="text-muted">-</span>'; } },
+          render: function (val) { return val || el('span', { className: 'text-muted' }, '-'); } },
         { key: 'purpose', label: '说明' },
       ];
       box.innerHTML = '';
@@ -471,6 +479,12 @@
     var n = Number(v);
     return isFinite(n) ? Math.round(n).toLocaleString() : '-';
   }
+  function quoteLevel(price, volume, color) {
+    return el('span', {},
+      el('span', { style: { color: color } }, fmtNum(price)),
+      ' × ' + fmtInt(volume),
+    );
+  }
   function fmtFlow(v) {
     // 元 → 万，保留 1 位
     if (v == null) return '-';
@@ -478,7 +492,7 @@
     if (!isFinite(n)) return '-';
     var w = n / 10000;
     var color = w > 0 ? 'var(--success)' : w < 0 ? 'var(--danger)' : '';
-    return color ? '<span style="color:' + color + '">' + w.toFixed(1) + '</span>' : w.toFixed(1);
+    return color ? el('span', { style: { color: color } }, w.toFixed(1)) : w.toFixed(1);
   }
 
   /* ===== 注册到 SPA ===== */

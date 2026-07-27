@@ -205,10 +205,17 @@ def test_hsgt_list_requires_type(client):
 def test_hsgt_list_with_type(client):
     c, cap = client
     r = c.get("/api/v1/tushare/flow/hsgt/list",
-              params={"type": "1"})
+              params={"type": "sh"})
     assert r.status_code == 200
     assert cap[-1][0] == "stock_hsgt"
-    assert cap[-1][1]["type"] == "1"
+    assert cap[-1][1]["hs_type"] == "SH"
+
+
+def test_hsgt_list_rejects_legacy_numeric_type(client):
+    c, _ = client
+    r = c.get("/api/v1/tushare/flow/hsgt/list",
+              params={"type": "1"})
+    assert r.status_code == 400
 
 
 def test_hsgt_top10_requires_one(client):

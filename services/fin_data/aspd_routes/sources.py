@@ -118,14 +118,14 @@ _CAPABILITIES: list[dict] = [
     },
     {
         "endpoint": "/api/v1/aspd/quote/realtime",
-        "source": "mootdx.tcp7709",
-        "protocol": "tcp7709",
+        "source": "mootdx.tcp7709 / tencent.qt.gtimg.quote5",
+        "protocol": "tcp7709 + http fallback",
         "auth": "none",
         "rate_limit": "进程内单 client 串行",
         "skill": "fin-data-aspd-quote-realtime",
-        "purpose": "通达信五档实时盘口（一次 1-50 只）",
+        "purpose": "A 股五档实时盘口（一次 1-50 只）",
         "tushare_gap": "fin-data-realtime-quotes（腾讯 HTTP）只 1 档",
-        "notes": "盘后返回收盘快照（servertime = 收盘时刻）",
+        "notes": "mootdx 空/异常时 fallback 到腾讯原始五档字段；盘后返回收盘快照",
     },
     {
         "endpoint": "/api/v1/aspd/transaction/recent",

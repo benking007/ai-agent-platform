@@ -34,6 +34,9 @@ from tushare_routes_util import call as _wrap, df_to_records as _df_to_records, 
 fut_router = APIRouter(prefix="/api/v1/tushare/fut", tags=["tushare-fut"])
 opt_router = APIRouter(prefix="/api/v1/tushare/opt", tags=["tushare-opt"])
 
+_FUT_FREQS = {"week", "month"}
+_OPT_MIN_FREQS = {"1min", "5min", "15min", "30min", "60min"}
+
 
 def _need_one(*vals):
     return any(vals)
@@ -113,6 +116,9 @@ def fut_weekly_monthly(
     limit: int = Query(500, ge=1, le=6000),
 ):
     """期货周/月线（fut_weekly_monthly）。"""
+    freq = (freq or "").strip().lower()
+    if freq not in _FUT_FREQS:
+        return _err("invalid freq: must be week/month", status=400)
     try:
         df = _wrap(
             "fut_weekly_monthly",
@@ -360,6 +366,9 @@ def opt_mins(
     limit: int = Query(500, ge=1, le=6000),
 ):
     """期权分钟（opt_mins）。datetime 格式带空格冒号。"""
+    freq = (freq or "").strip().lower()
+    if freq not in _OPT_MIN_FREQS:
+        return _err("invalid freq: must be 1min/5min/15min/30min/60min", status=400)
     try:
         df = _wrap(
             "opt_mins",

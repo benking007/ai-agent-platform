@@ -311,6 +311,7 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     # 情绪分析 API（/api/v1/sentiment）
     from sentiment_routes import router as sentiment_router
     app.include_router(sentiment_router)
+
     # 红K线统计 API（/api/v1/kline）
     from kline_routes import router as kline_router
     app.include_router(kline_router)
@@ -321,6 +322,13 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     # 投资决策模型 API（/api/v1/decision）
     from decision_routes import router as decision_router
     app.include_router(decision_router)
+
+    # Web quote fallback API（/api/v1/web/quote）— yfinance Yahoo Finance 数据补 Tushare 缺口
+    try:
+        from web_quote_routes import router as web_quote_router
+        app.include_router(web_quote_router)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[query_api] web_quote_router not mounted: {_exc}", flush=True)
 
     # Tushare ETF API（/api/v1/tushare/etf）
     from tushare_etf_routes import router as tushare_etf_router
@@ -464,12 +472,16 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
             log.info("fin-data: 全部组件启动成功 ✓")
 
     @app.on_event("shutdown")
-    def shutdown():
-        if not _cron_available:
-            return
+    async def shutdown():
+        if _cron_available:
+            try:
+                from scheduler import shutdown_scheduler
+                shutdown_scheduler()
+            except Exception:
+                pass
         try:
-            from scheduler import shutdown_scheduler
-            shutdown_scheduler()
+            from composite_routes._fetchers import close_client
+            await close_client()
         except Exception:
             pass
 
@@ -516,6 +528,9 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     from data_mirror import mirror_router
     app.include_router(mirror_router)
 
+    # ---- us_backtest：美股牛熊回测 ----
+    from us_backtest.routes import router as us_backtest_router
+    app.include_router(us_backtest_router)
 
 if __name__ == "__main__":
     exit(main())

@@ -27,7 +27,7 @@ _REALTIME_TIMEOUT = float(os.getenv("FIN_DATA_REALTIME_TIMEOUT", "10"))
 
 async def _run_realtime(fn, *args, **kwargs):
     """把同步上游调用 schedule 到独立池 + 强制超时上限。"""
-    loop = _asyncio.get_event_loop()
+    loop = _asyncio.get_running_loop()
     fut = loop.run_in_executor(_REALTIME_POOL, lambda: fn(*args, **kwargs))
     return await _asyncio.wait_for(fut, timeout=_REALTIME_TIMEOUT)
 
@@ -48,6 +48,19 @@ try:
 except Exception:
     fetch_realtime_precious_metals = None  # type: ignore[assignment]
 
+try:
+    from realtime_sge_em import fetch_realtime_sge, PRODUCT_MAP as _SGE_PRODUCT_MAP
+except Exception:
+    fetch_realtime_sge = None  # type: ignore[assignment]
+    _SGE_PRODUCT_MAP = {}  # type: ignore[assignment]
+
+try:
+    from realtime_hsgt_em import fetch_hsgt_today, fetch_hsgt_history, fetch_hsgt_realtime_kamt
+except Exception:
+    fetch_hsgt_today = None  # type: ignore[assignment]
+    fetch_hsgt_history = None  # type: ignore[assignment]
+    fetch_hsgt_realtime_kamt = None  # type: ignore[assignment]
+
 
 router = APIRouter(prefix="/api/v1/realtime", tags=["realtime"])
 
@@ -56,16 +69,26 @@ router = APIRouter(prefix="/api/v1/realtime", tags=["realtime"])
 async def api_realtime_quotes(
     symbols: str | None = Query(
         None,
-        description="逗号分隔的 sh/sz 代码列表，例如 sh000001,sz399001,sh600570。"
+        description="逗号分隔的 sh/sz/hk 代码列表，例如 sh000001,sz399001,hk00700。"
         " 为空时默认使用一组大盘指数。",
-    )
+    ),
+    codes: str | None = Query(
+        None,
+        description="symbols 的向后兼容别名 — 二选一即可。若两者同时给则 symbols 优先。",
+    ),
 ):
     """实时行情：腾讯 qt.gtimg.cn。上游 IO 走独立 _REALTIME_POOL。"""
     if fetch_realtime_quotes is None:
         return JSONResponse(status_code=503, content={"error": "realtime_quotes_unavailable"})
+    effective = symbols if symbols else codes
     symbols_list = []
-    if symbols:
-        symbols_list = [s.strip() for s in symbols.split(",") if s.strip()]
+    if effective:
+        symbols_list = [s.strip() for s in effective.split(",") if s.strip()]
+    if len(symbols_list) > 100:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "too_many_symbols", "limit": 100},
+        )
     try:
         return await _run_realtime(fetch_realtime_quotes, symbols_list)
     except _asyncio.TimeoutError:
@@ -126,9 +149,107 @@ async def api_realtime_precious_metals(
     product_keys = None
     if products:
         product_keys = [k.strip() for k in products.split(",") if k.strip()]
+        if len(product_keys) > 20:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "too_many_products", "limit": 20},
+            )
     try:
         return await _run_realtime(fetch_realtime_precious_metals, product_keys=product_keys)
     except _asyncio.TimeoutError:
         return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
     except Exception as e:  # noqa: B902
         return safe_error("realtime_precious_metals_upstream_error", e, status=502)
+
+
+@router.get("/sge")
+async def api_realtime_sge(
+    products: str
+    | None = Query(
+        None,
+        description="逗号分隔的 SGE 现货合约 ts_code，如 AU9999,AU9995,iAu995,PT9995。"
+        " 为空时返回默认 4 种。可选范围见 PRODUCT_MAP。",
+    ),
+):
+    """上海黄金交易所现货合约实时报价：东方财富 push2。
+
+    填补 sge_daily 只有收盘日线、precious-metals 端点没有 Au99.99 等现货合约的缺口。
+    上游 IO 走独立 _REALTIME_POOL；进程级 1s TTL 缓存防止把东财上游打爆。
+    """
+    if fetch_realtime_sge is None:
+        return JSONResponse(status_code=503, content={"error": "realtime_sge_unavailable"})
+    product_keys = None
+    if products:
+        product_keys = [k.strip() for k in products.split(",") if k.strip()]
+        if len(product_keys) > 20:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "too_many_products", "limit": 20},
+            )
+    try:
+        return await _run_realtime(fetch_realtime_sge, product_keys=product_keys)
+    except _asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
+    except Exception as e:  # noqa: B902
+        return safe_error("realtime_sge_upstream_error", e, status=502)
+
+
+@router.get("/sge/products")
+async def api_realtime_sge_products():
+    """返回 SGE 现货合约可选清单（ts_code + name + unit + secid）。"""
+    items = [
+        {"ts_code": k, "name": v["name"], "unit": v["unit"], "type": v["type"], "secid": v["secid"]}
+        for k, v in _SGE_PRODUCT_MAP.items()
+    ]
+    return {"total": len(items), "items": items}
+
+
+@router.get("/hsgt")
+async def api_realtime_hsgt(
+    trade_date: str | None = Query(
+        None,
+        description="YYYYMMDD 单日。空值返回今天。当日数据通常 A 股收盘后 17:00 才有定型。",
+    ),
+):
+    """沪深港通（北向 + 南向）当日净买额（单位：亿元）。
+
+    替代 Tushare moneyflow_hsgt（当前 4+ 天数据空）。
+    数据源：东方财富 datacenter RPT_MUTUAL_DEAL_HISTORY。
+    """
+    if fetch_hsgt_today is None:
+        return JSONResponse(status_code=503, content={"error": "realtime_hsgt_unavailable"})
+    try:
+        return await _run_realtime(fetch_hsgt_today, trade_date)
+    except _asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
+    except Exception as e:  # noqa: B902
+        return safe_error("realtime_hsgt_upstream_error", e, status=502)
+
+
+@router.get("/hsgt/history")
+async def api_realtime_hsgt_history(
+    start_date: str = Query(..., description="YYYYMMDD 起始日"),
+    end_date: str = Query(..., description="YYYYMMDD 终止日"),
+):
+    """沪深港通日数据历史回溯。replaces tushare moneyflow_hsgt 的 N 天窗口查询。"""
+    if fetch_hsgt_history is None:
+        return JSONResponse(status_code=503, content={"error": "realtime_hsgt_unavailable"})
+    try:
+        return await _run_realtime(fetch_hsgt_history, start_date, end_date)
+    except _asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
+    except Exception as e:  # noqa: B902
+        return safe_error("realtime_hsgt_upstream_error", e, status=502)
+
+
+@router.get("/hsgt/intraday")
+async def api_realtime_hsgt_intraday():
+    """盘中实时北向/南向（4 方向额度+实时净买）。盘后 status=3 时数据归零，仅盘中可信。"""
+    if fetch_hsgt_realtime_kamt is None:
+        return JSONResponse(status_code=503, content={"error": "realtime_hsgt_unavailable"})
+    try:
+        return await _run_realtime(fetch_hsgt_realtime_kamt)
+    except _asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
+    except Exception as e:  # noqa: B902
+        return safe_error("realtime_hsgt_upstream_error", e, status=502)

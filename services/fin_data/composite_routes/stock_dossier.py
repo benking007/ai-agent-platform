@@ -43,13 +43,21 @@ PRESETS = {
 
 
 def _ts_code(code: str) -> str:
-    """6 位 → Tushare ts_code (600519.SH / 000001.SZ)。"""
-    return f"{code}.SH" if code.startswith("6") else f"{code}.SZ"
+    """6 位 → Tushare ts_code (600519.SH / 000001.SZ / 920118.BJ)。"""
+    if code.startswith("6"):
+        return f"{code}.SH"
+    if code.startswith(("4", "8", "9")):
+        return f"{code}.BJ"
+    return f"{code}.SZ"
 
 
 def _qq_symbol(code: str) -> str:
     """6 位 → 腾讯行情 symbol (sh600519 / sz000001)。"""
-    return f"sh{code}" if code.startswith("6") else f"sz{code}"
+    if code.startswith("6"):
+        return f"sh{code}"
+    if code.startswith(("4", "8", "9")):
+        return f"bj{code}"
+    return f"sz{code}"
 
 
 # ─── 字段 fetchers ──────────────────────────────────────────────────────────

@@ -1,0 +1,163 @@
+# Portfolio Tracker - 当前仓位 + 收益率快照
+#
+# 范围：A 股 + 黄金（不含港股）
+# 更新规则：用户每次调仓后由 portfolio-tracker 同步更新本文件
+# 关联：每条 code 在 holdings.yaml 都有完整论点 + 数据代理链
+#
+# 字段说明：
+#   - code           : 基金 / 股票代码
+#   - name           : 名称
+#   - category       : gold / a_stock_eq / a_stock_bond / qdii_fund / a_index_fund / cash
+#   - weight_pct     : 占总仓位百分比（自报）
+#   - return_pct     : 浮盈/浮亏百分比（自报）
+#   - last_action    : 最近一次操作（含日期）
+#   - thesis_status  : 🟢 / 🟡 / 🔴
+#   - notes          : 备注
+
+snapshot_date: "2026-06-10"
+snapshot_source: "user 截图（盘中 ~14:00 后）"
+total_pct_check: 100.01  # 所有 weight_pct 加总应≈100
+
+positions:
+
+  # ──────────────── 黄金板块 ────────────────
+  - code: "GOLD_ETF_PHYS"
+    name: "黄金 ETF + 积存金"
+    category: "gold"
+    weight_pct: 23.17       # 6/10 截图实测
+    return_pct: 30.00       # 加仓后均价被摊薄，待新成本数据更新
+    cost_basis_usd_per_oz: 4350
+    last_action: "2026-06-10 加仓 +5%（18.75% → 23.17%）"
+    thesis_status: "🟢"
+    notes: "实物 + ETF 长期保命仓；今日金价 -1.94% 回调时主动加仓 5%；估算 23.75% 与实测 23.17% 差因金价持续下跌 + 卖买价差"
+
+  - code: "002207.OF"
+    name: "前海金银珠宝"
+    category: "qdii_fund"
+    weight_pct: 9.88        # 6/10 截图实测（受当日金矿股下跌影响）
+    return_pct: -16.00
+    last_action: "2026-06-10 减半（20.37% → 9.88%），方案 Step 1"
+    thesis_status: "🟢"
+    notes: "重仓金矿股（赤峰金/银泰金/紫金等 top10=81.5%），β=1.5-2x 黄金，论点未破。注意：本仓位在 holdings.yaml 中 precious_leverage 节点用 001302 是历史误植，真实持仓为 002207，二者同主题。"
+
+  # ──────────────── A 股权益 / 指数 ────────────────
+  - code: "014156.OF"
+    name: "国泰海通中证500指数增强"
+    category: "a_index_fund"
+    weight_pct: 7.36
+    return_pct: 2.00
+    last_action: "—"
+    thesis_status: "🟢"
+    notes: "A 股 β+α 核心；方案 Step 2 目标 +4.64% → 12%"
+
+  - code: "011609.OF"
+    name: "易方达科创50ETF联接"
+    category: "a_index_fund"
+    weight_pct: 5.75
+    return_pct: -2.00
+    last_action: "—"
+    thesis_status: "🟢"
+    notes: "跟踪科创50，AI/半导体国产替代主线；方案 Step 2 目标 +2.25% → 8%"
+
+  - code: "160424.OF"
+    name: "华安创业板50ETF联接"
+    category: "a_index_fund"
+    weight_pct: 5.21
+    return_pct: -3.00
+    last_action: "—"
+    thesis_status: "🟢"
+    notes: "跟踪创业板50（CIBI50），宁德/迈瑞/汇川等成长龙头；方案 Step 2 目标 +2.79% → 8%"
+
+  # ──────────────── 海外 QDII ────────────────
+  - code: "016665.OF"
+    name: "天弘全球高端制造 QDII"
+    category: "qdii_fund"
+    weight_pct: 6.47
+    return_pct: 27.00
+    last_action: "—"
+    thesis_status: "🟢"
+    notes: "AI 算力中游硬件，浮盈丰厚，不加不减"
+
+  - code: "021277.OF"
+    name: "广发全球精选股票 QDII C"
+    category: "qdii_fund"
+    weight_pct: 4.81
+    return_pct: 3.00
+    last_action: "—"
+    thesis_status: "🟢"
+    notes: "全球 AI 科技龙头 + 智谱独家"
+
+  - code: "022184.OF"
+    name: "富国全球科技互联网 QDII"
+    category: "qdii_fund"
+    weight_pct: 4.13
+    return_pct: 4.00
+    last_action: "—"
+    thesis_status: "🟢"
+    notes: "海外科技互联网，与 016665 / 021277 可能存在重叠，待后续检测"
+
+  # ──────────────── 现金 ────────────────
+  - code: "YEB_CASH"
+    name: "余额宝 货币基金"
+    category: "cash"
+    weight_pct: 33.23       # 6/10 截图实测（比估算 32.24 多 0.99，因金类资产当日下跌）
+    return_pct: 0.00
+    last_action: "2026-06-10 净流入 +6.19%（收 002207 卖出，出 黄金加仓）"
+    thesis_status: "🟢"
+    notes: "调仓子弹：当前 33.23%；后续 A 股三只指数 + 港股 deep dive 仍待用"
+
+# ──────────────── 方案目标位（参考） ────────────────
+target_allocation:
+  gold_etf_phys: 18.75
+  fund_002207_metals_b: 10.00
+  a_index_014156_zz500: 12.00
+  a_index_011609_kc50: 8.00
+  a_index_160424_cyb50: 8.00
+  qdii_016665: 6.49
+  qdii_021277: 4.83
+  qdii_022184: 4.15
+  cash_yeb: 22.78
+  reserve_for_buys: 4.00   # 港股 deep dive / 黄金 $4000 加仓子弹
+
+# ──────────────── 调仓动作清单 ────────────────
+pending_actions:
+  - id: "step2-zz500"
+    op: "buy 014156.OF"
+    delta_pct: 4.64
+    target_pct: 12.00
+    rationale: "中证500 -1.52%，估值低；分 3 批"
+    status: "pending"
+
+  - id: "step2-cyb50"
+    op: "buy 160424.OF"
+    delta_pct: 2.79
+    target_pct: 8.00
+    rationale: "创业板50 累计回调到位"
+    status: "pending"
+
+  - id: "step2-kc50"
+    op: "buy 011609.OF"
+    delta_pct: 2.25
+    target_pct: 8.00
+    rationale: "科创50 AI 国产替代主线"
+    status: "pending"
+
+# ──────────────── 历史调仓 ────────────────
+history:
+  - date: "2026-06-10"
+    code: "002207.OF"
+    op: "卖出"
+    delta_pct: -10.19
+    weight_before: 20.37
+    weight_after: 10.18
+    plan_step: "Step 1 / 减黄金板块集中度"
+    notes: "保留 thesis 敞口、不抢最低点；释放现金到余额宝"
+
+  - date: "2026-06-10"
+    code: "GOLD_ETF_PHYS"
+    op: "加仓"
+    delta_pct: +5.00
+    weight_before: 18.75
+    weight_after: 23.75
+    plan_step: "用户主动加仓（不在原方案 Step 列表内）"
+    notes: "用余额宝子弹在金价 -1.94% 回调位加仓；距成本仍 -3.84%，加仓后摊低均价"

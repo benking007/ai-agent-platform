@@ -262,7 +262,7 @@ def auto_demote_and_retire(
 
         # 软退池：score 低于阈值且 silent_days 内无任何 history 触发
         cutoff = conn.execute(
-            "SELECT date('now', ?)", (f"-{int(silent_days)} days",)
+            "SELECT DATE_SUB(NOW(), INTERVAL %s DAY)", (int(silent_days),)
         ).fetchone()[0]
         rows = conn.execute(sql, params).fetchall()
         for r in rows:
@@ -393,7 +393,7 @@ def _try_auto_admit(
         )
         # 滚动窗口聚合
         cutoff = conn.execute(
-            "SELECT date('now', ?)", (f"-{int(ADMIT_WINDOW_DAYS)} days",)
+            "SELECT DATE_SUB(NOW(), INTERVAL %s DAY)", (int(ADMIT_WINDOW_DAYS),)
         ).fetchone()[0]
         cur = conn.execute(
             """SELECT change_type, to_value FROM industry_leader_history

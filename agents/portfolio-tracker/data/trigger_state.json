@@ -1,0 +1,70 @@
+{
+  "gold_zone": "in_5pct_warning",
+  "002207_zone": "below_tp1",
+  "xyyx_pe_zone": "undervalued",
+  "tencent_pe_zone": "in_range",
+  "snapshot": {
+    "gold_usd": 4070.24,
+    "002207_nav": 2.2,
+    "xyyx_pe": 10.11,
+    "tencent_pe": 18.49,
+    "tencent_last": 476.4,
+    "tencent_low": 472.8,
+    "tencent_southbound_recent3": [
+      {
+        "d": "20260720",
+        "net_hkd_yi": -5.8
+      },
+      {
+        "d": "20260717",
+        "net_hkd_yi": -2.65
+      },
+      {
+        "d": "20260716",
+        "net_hkd_yi": 11.79
+      }
+    ],
+    "tianhong_016665_nav_date": "20260717",
+    "tianhong_016665_unit_nav": 2.7094,
+    "tianhong_016665_30d_peak": 3.9564,
+    "tianhong_016665_drawdown_pct": 31.52,
+    "tianhong_016665_cum_gain_pct": 170.94
+  },
+  "last_check_at": "2026-07-21 15:30:10",
+  "tianhong_016665_gain_85pct": {
+    "triggered_at": "2026-06-23 09:00:08",
+    "nav_date": "20260618",
+    "latest_nav": 3.8333,
+    "cum_gain_pct": 283.33
+  },
+  "tencent_425_reclaim": {
+    "triggered_at": "2026-06-23 10:00:11",
+    "low": 424.0,
+    "last": 429.4
+  },
+  "tianhong_drawdown_8pct": {
+    "triggered_at": "2026-07-06 09:00:17",
+    "nav_date": "20260702",
+    "latest_nav": 3.4184,
+    "window_max_nav": 3.9564,
+    "window_max_date": "20260622",
+    "drawdown_pct": 13.6
+  },
+  "tencent_southbound_3d": {
+    "triggered_at": "2026-07-08 09:00:13",
+    "recent": [
+      {
+        "trade_date": "20260707",
+        "total_net_hkd": 2324769213.0
+      },
+      {
+        "trade_date": "20260706",
+        "total_net_hkd": 2493386566.0
+      },
+      {
+        "trade_date": "20260703",
+        "total_net_hkd": 298199136.0
+      }
+    ]
+  }
+}

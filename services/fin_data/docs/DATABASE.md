@@ -264,7 +264,7 @@
 | market_summary_json | TEXT | 市场行情快照 JSON |
 | dynamic_tips_json | TEXT | 动态市场要点 JSON |
 | report_filename | TEXT | HTML 报告文件名 |
-| is_mock | INTEGER | 是否使用模拟数据（0/1） |
+| is_mock | INTEGER | 历史字段，固定写 0（已移除 mock 降级） |
 | post_count | INTEGER | 分析的社区帖子数量 |
 | flash_count | INTEGER | 分析的快讯数量 |
 | elapsed_seconds | REAL | 分析耗时（秒） |

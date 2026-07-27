@@ -9,7 +9,7 @@ mootdx 客户端走通达信 TCP 二进制协议，不是 HTTP，不受东财风
 
 支持：
   - F10 9 大类文本资料（4-25 KB / 类）
-  - 实时盘口 quotes() 五档买卖 + 成交量 + servertime
+  - 实时盘口：mootdx quotes() 优先，空/异常时 fallback 到腾讯原始五档字段
   - 逐笔成交 transaction()（仅盘中有数据，盘后空）
 """
 
@@ -19,13 +19,20 @@ import logging
 import os
 import threading
 import time
+from datetime import datetime
 from typing import Any, Callable, TypeVar
 
+import requests
 from mootdx.quotes import Quotes
 
 from aspd_health import record_fail, record_ok
 
 log = logging.getLogger("fin-data.aspd.mootdx")
+
+UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+)
 
 F10_CATEGORIES = (
     "最新提示", "公司概况", "财务分析", "股东研究", "股本结构",
@@ -48,6 +55,8 @@ def _env_float(name: str, default: float) -> float:
 # idle TCP 上踢掉连接，pytdx 不做 keepalive，下次调用会撞 ENOTCONN。
 # 默认 5 分钟。
 MOOTDX_IDLE_RESET_SEC = _env_float("ASPD_MOOTDX_IDLE_RESET_SEC", 300.0)
+
+TENCENT_QUOTE_URL = "https://qt.gtimg.cn/q={symbols}&_={ts_ms}"
 
 # 可能表示 TCP 断了 / 服务器拒了 / 协议解析坏了的异常类型 — 命中后重连重试一次
 _TCP_BROKEN_TYPES = (
@@ -167,23 +176,227 @@ def f10(code: str, categories: list[str] | None = None) -> dict[str, str]:
 
     def _op(client: Quotes) -> dict[str, str]:
         out: dict[str, str] = {}
-        for cat in cats:
+        # 先用 F10C 获取该股票实际可用的 F10 分类
+        try:
+            available = client.F10C(symbol=code)
+        except _TCP_BROKEN_TYPES:
+            raise
+        except Exception as e:
+            log.warning("mootdx.f10c.fail code=%s err=%s", code, e)
+            available = []
+        available_names: set[str] = set()
+        for item in available or []:
+            name = item.get("name") if isinstance(item, dict) else getattr(item, "name", None)
+            if isinstance(name, str) and name:
+                available_names.add(name)
+
+        # Older mootdx/pytdx clients may not expose F10C. In that mode F10(name="")
+        # returns a full category dict; use it before attempting per-category calls.
+        if not available_names:
             try:
-                text = client.F10(symbol=code, name=cat) or ""
+                raw_all = client.F10(symbol=code, name="")
             except _TCP_BROKEN_TYPES:
-                # TCP 类异常向上冒泡让 _with_client 重连重试整批
                 raise
-            except Exception as e:  # noqa: BLE001
-                log.warning("mootdx.f10.cat_fail code=%s cat=%s err=%s", code, cat, e)
+            except Exception:
+                log.warning("mootdx.f10.full.fail code=%s", code)
+            else:
+                if isinstance(raw_all, dict):
+                    for cat in cats:
+                        text = raw_all.get(cat)
+                        if isinstance(text, str) and text:
+                            out[cat] = text
+                    return out
+                if isinstance(raw_all, str) and raw_all and len(cats) == 1:
+                    return {cats[0]: raw_all}
+
+        # 只请求真正可用的分类
+        for cat in cats:
+            if available_names and cat not in available_names:
+                log.info("mootdx.f10.skip code=%s cat=%s (unavailable)", code, cat)
                 continue
-            if text:
-                out[cat] = text
+            try:
+                raw = client.F10(symbol=code, name=cat)
+            except _TCP_BROKEN_TYPES:
+                raise
+            except Exception:
+                log.warning("mootdx.f10.fail code=%s cat=%s", code, cat)
+                continue
+            if isinstance(raw, str) and raw:
+                out[cat] = raw
+            elif isinstance(raw, dict):
+                text = raw.get(cat)
+                if isinstance(text, str) and text:
+                    out[cat] = text
         return out
 
     out = _with_client(_op, f"f10({code})")
     if not out:
-        raise MootdxError(f"f10 returned empty for {code}: 所有分类都失败 / 该股不存在")
+        raise MootdxError(f"f10 returned empty for {code}: 请求分类无内容 / 该股不存在")
     return out
+
+
+def _market_prefix(code: str) -> str:
+    if code.startswith(("5", "6", "9")):
+        return "sh"
+    if code.startswith(("4", "8")):
+        return "bj"
+    return "sz"
+
+
+def _tencent_symbol(code: str) -> str:
+    return f"{_market_prefix(code)}{code}"
+
+
+def _parse_float(v: Any) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _parse_int(v: Any) -> int:
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_tencent_time(ts: str) -> str:
+    ts = (ts or "").strip()
+    if len(ts) != 14 or not ts.isdigit():
+        return ts
+    try:
+        return datetime(
+            int(ts[0:4]), int(ts[4:6]), int(ts[6:8]),
+            int(ts[8:10]), int(ts[10:12]), int(ts[12:14]),
+        ).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return ts
+
+
+def _json_scalar(v: Any) -> Any:
+    """把 pandas/numpy 标量转成 FastAPI JSON 可编码的 Python 标量。"""
+    if v is None:
+        return None
+    try:
+        if hasattr(v, "item"):
+            v = v.item()
+    except Exception:  # noqa: BLE001
+        pass
+    if isinstance(v, (str, bool, int, float)):
+        return v
+    return str(v)
+
+
+def _mootdx_quote_rows(df: Any) -> list[dict[str, Any]]:
+    if df is None or len(df) == 0:
+        return []
+
+    keep = [
+        "code", "price", "last_close", "pre_close", "open", "high", "low",
+        "vol", "zongliang", "amount", "cur_vol", "xianliang",
+        "bid1", "bid2", "bid3", "bid4", "bid5",
+        "ask1", "ask2", "ask3", "ask4", "ask5",
+        "bid_vol1", "bid_vol2", "bid_vol3", "bid_vol4", "bid_vol5",
+        "ask_vol1", "ask_vol2", "ask_vol3", "ask_vol4", "ask_vol5",
+        "servertime",
+    ]
+    rows: list[dict[str, Any]] = []
+    for _, row in df.iterrows():
+        item: dict[str, Any] = {"source": "mootdx.tcp7709"}
+        for k in keep:
+            if k in df.columns:
+                item[k] = _json_scalar(row[k])
+        if "last_close" not in item and "pre_close" in item:
+            item["last_close"] = item.pop("pre_close")
+        if "vol" not in item and "zongliang" in item:
+            item["vol"] = item.pop("zongliang")
+        if "cur_vol" not in item and "xianliang" in item:
+            item["cur_vol"] = item.pop("xianliang")
+        rows.append(item)
+    return rows
+
+
+def _quote_rows_usable(rows: list[dict[str, Any]], requested_count: int) -> bool:
+    if len(rows) != requested_count:
+        return False
+    return any(_parse_float(row.get("price")) > 0 for row in rows)
+
+
+def _amount_from_tencent(fields: list[str]) -> float:
+    if len(fields) > 35:
+        parts = fields[35].split("/")
+        if len(parts) >= 3:
+            amount = _parse_float(parts[2])
+            if amount:
+                return amount
+    if len(fields) > 57:
+        return _parse_float(fields[57]) * 10000
+    return 0.0
+
+
+def _fetch_tencent_quote_rows(codes: list[str]) -> list[dict[str, Any]]:
+    symbols = [_tencent_symbol(code) for code in codes]
+    url = TENCENT_QUOTE_URL.format(symbols=",".join(symbols), ts_ms=int(time.time() * 1000))
+    t0 = time.time()
+    try:
+        r = requests.get(url, headers={"User-Agent": UA}, timeout=5)
+    except requests.exceptions.RequestException as e:
+        msg = f"tencent quote GET failed: {type(e).__name__}: {e}"
+        record_fail("tencent.qt.gtimg.quote5", error=msg, upstream_url=url)
+        raise MootdxError(msg) from e
+    if not (200 <= r.status_code < 300):
+        msg = f"tencent quote HTTP {r.status_code}: {r.text[:200]}"
+        record_fail("tencent.qt.gtimg.quote5", error=msg, status_code=r.status_code, upstream_url=url)
+        raise MootdxError(msg)
+
+    r.encoding = "gbk"
+    rows_by_code: dict[str, dict[str, Any]] = {}
+    for line in (r.text or "").splitlines():
+        if "=" not in line:
+            continue
+        _, data_part = line.split("=", 1)
+        data_part = data_part.strip().rstrip(";").strip()
+        if data_part.startswith('"') and data_part.endswith('"'):
+            data_part = data_part[1:-1]
+        fields = data_part.split("~")
+        if len(fields) < 29:
+            continue
+        code = fields[2].strip()
+        if code not in codes:
+            continue
+        item: dict[str, Any] = {
+            "source": "tencent.qt.gtimg.cn",
+            "code": code,
+            "name": fields[1],
+            "price": _parse_float(fields[3]),
+            "last_close": _parse_float(fields[4]),
+            "open": _parse_float(fields[5]),
+            "high": _parse_float(fields[33]) if len(fields) > 33 else 0.0,
+            "low": _parse_float(fields[34]) if len(fields) > 34 else 0.0,
+            "vol": _parse_int(fields[6]),
+            "amount": _amount_from_tencent(fields),
+            "servertime": _parse_tencent_time(fields[30]) if len(fields) > 30 else "",
+        }
+        for level in range(1, 6):
+            bid_idx = 9 + (level - 1) * 2
+            ask_idx = 19 + (level - 1) * 2
+            item[f"bid{level}"] = _parse_float(fields[bid_idx]) if len(fields) > bid_idx else 0.0
+            item[f"bid_vol{level}"] = _parse_int(fields[bid_idx + 1]) if len(fields) > bid_idx + 1 else 0
+            item[f"ask{level}"] = _parse_float(fields[ask_idx]) if len(fields) > ask_idx else 0.0
+            item[f"ask_vol{level}"] = _parse_int(fields[ask_idx + 1]) if len(fields) > ask_idx + 1 else 0
+        rows_by_code[code] = item
+
+    rows = [rows_by_code[code] for code in codes if code in rows_by_code]
+    if not rows:
+        msg = "tencent quote returned empty"
+        record_fail("tencent.qt.gtimg.quote5", error=msg, upstream_url=url)
+        raise MootdxError(msg)
+    record_ok(
+        "tencent.qt.gtimg.quote5",
+        extra={"latency_ms": round((time.time() - t0) * 1000, 1), "count": len(rows)},
+    )
+    return rows
 
 
 def quotes_realtime(codes: list[str]) -> list[dict[str, Any]]:
@@ -202,40 +415,30 @@ def quotes_realtime(codes: list[str]) -> list[dict[str, Any]]:
     def _op(client: Quotes):
         return client.quotes(symbol=codes)
 
+    mootdx_error: Exception | None = None
+    rows: list[dict[str, Any]] = []
     try:
         df = _with_client(_op, f"quotes({len(codes)} codes)")
     except _TCP_BROKEN_TYPES as e:
-        raise MootdxError(f"quotes TCP failed: {type(e).__name__}: {e}") from e
-    except MootdxError:
-        raise
+        mootdx_error = MootdxError(f"quotes TCP failed: {type(e).__name__}: {e}")
+    except MootdxError as e:
+        mootdx_error = e
     except Exception as e:  # noqa: BLE001
-        raise MootdxError(f"quotes failed: {type(e).__name__}: {e}") from e
+        mootdx_error = MootdxError(f"quotes failed: {type(e).__name__}: {e}")
+    else:
+        rows = _mootdx_quote_rows(df)
+        if _quote_rows_usable(rows, len(codes)):
+            return rows
 
-    if df is None or len(df) == 0:
-        return []
-
-    keep = [
-        "code", "price", "last_close", "open", "high", "low",
-        "vol", "amount", "cur_vol",
-        "bid1", "bid2", "bid3", "bid4", "bid5",
-        "ask1", "ask2", "ask3", "ask4", "ask5",
-        "bid_vol1", "bid_vol2", "bid_vol3", "bid_vol4", "bid_vol5",
-        "ask_vol1", "ask_vol2", "ask_vol3", "ask_vol4", "ask_vol5",
-        "servertime",
-    ]
-    rows: list[dict[str, Any]] = []
-    for _, row in df.iterrows():
-        item: dict[str, Any] = {}
-        for k in keep:
-            if k in df.columns:
-                v = row[k]
-                # pytdx 返回的 servertime 是 str，其它都是 numeric。统一类型友好
-                if isinstance(v, (int, float)):
-                    item[k] = float(v) if k != "code" else str(v)
-                else:
-                    item[k] = str(v) if v is not None else None
-        rows.append(item)
-    return rows
+    try:
+        fallback_rows = _fetch_tencent_quote_rows(codes)
+    except MootdxError as e:
+        if mootdx_error:
+            raise MootdxError(f"{mootdx_error}; fallback failed: {e}") from e
+        if rows:
+            return rows
+        raise
+    return fallback_rows
 
 
 def transaction_recent(code: str, offset: int = 30) -> list[dict[str, Any]]:

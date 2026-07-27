@@ -45,16 +45,21 @@ def kline_top(
     - `/api/v1/kline/top?by=change&limit=20` → 30日涨幅 TOP20
     - `/api/v1/kline/top?by=red_days&min_red_days=20` → 红K≥20天排行
     """
-    target_date = date or _get_latest_date()
-    if not target_date:
-        return JSONResponse(status_code=503, content={"error": "暂无数据，请等待定时任务执行"})
-
     order_map = {
         "consecutive": "consecutive_red_days",
         "red_days": "red_days_in_period",
         "change": "period_change_pct",
     }
-    order_by = order_map.get(by, "consecutive_red_days")
+    if by not in order_map:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "bad_order_by", "valid": sorted(order_map.keys())},
+        )
+    order_by = order_map[by]
+
+    target_date = date or _get_latest_date()
+    if not target_date:
+        return JSONResponse(status_code=503, content={"error": "暂无数据，请等待定时任务执行"})
 
     # 获取较多数据用于过滤
     fetch_limit = max(limit * 3, 500) if (min_consecutive > 0 or min_red_days > 0) else limit
@@ -135,21 +140,24 @@ def kline_summary(
             FROM kline_stats WHERE date = ?
         """, (target_date,)).fetchone()
 
+        def _round_or_none(value, digits):
+            return round(value, digits) if value is not None else None
+
         summary = {
             "date": target_date,
             "total_stocks": row["total"],
             "max_consecutive_red": row["max_consecutive"],
-            "avg_consecutive_red": round(row["avg_consecutive"], 1),
-            "avg_red_days": round(row["avg_red_days"], 1),
-            "avg_change_pct": round(row["avg_change"], 2),
+            "avg_consecutive_red": _round_or_none(row["avg_consecutive"], 1),
+            "avg_red_days": _round_or_none(row["avg_red_days"], 1),
+            "avg_change_pct": _round_or_none(row["avg_change"], 2),
             "up_count": row["up_count"],
             "down_count": row["down_count"],
             "flat_count": row["flat_count"],
             "streak_3_plus": row["streak_3_plus"],
             "streak_5_plus": row["streak_5_plus"],
             "streak_8_plus": row["streak_8_plus"],
-            "max_change_pct": round(row["max_change"], 2),
-            "min_change_pct": round(row["min_change"], 2),
+            "max_change_pct": _round_or_none(row["max_change"], 2),
+            "min_change_pct": _round_or_none(row["min_change"], 2),
         }
 
         return summary

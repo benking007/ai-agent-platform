@@ -37,8 +37,8 @@ python3 -m uvicorn query_api:app --host 0.0.0.0 --port 8000
 ### 情绪分析
 
 ```bash
-# 手动执行一次情绪分析
-python3 crawl_sentiment.py --cookie "xq_a_token=xxx"
+# 手动执行一次情绪分析（社区文本=东方财富股吧/基金吧+同花顺快讯，无需 Cookie）
+python3 crawl_sentiment.py
 
 # 通过 API 查询结果
 curl http://localhost:8000/api/v1/sentiment/advice

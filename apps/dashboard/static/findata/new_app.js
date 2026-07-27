@@ -348,6 +348,7 @@ const NAV_ITEMS = [
   { key: 'leaders',    label: '龙头',     icon: '🏆', shortLabel: '龙头' },
   { key: 'trade',      label: '交易',     icon: '💰', shortLabel: '交易' },
   { key: 'precious',   label: '贵金属',   icon: '🥇', shortLabel: '贵金属' },
+  { key: 'resonance', label: '国家队监控', icon: '🛡️', shortLabel: 'ETF' },
   { key: 'system',     label: '系统',     icon: '⚙️', shortLabel: '系统' },
 ];
 
@@ -364,10 +365,39 @@ const PAGE_INIT = {
   leaders: null,
   trade: null,
   precious: null,
+  resonance: null,
   system: null,
 };
 
 const _pageInitialized = {};
+const _pageCleanup = {};
+let _activePage = null;
+
+function cleanupPage(page) {
+  const cleanup = _pageCleanup[page];
+  if (typeof cleanup !== 'function') return;
+  delete _pageCleanup[page];
+  _pageInitialized[page] = false;
+  try {
+    cleanup();
+  } catch (err) {
+    console.error(`[fin-data] page cleanup error (${page}):`, err);
+  }
+}
+
+function initPage(page) {
+  if (!PAGE_INIT[page] || _pageInitialized[page]) return;
+  _pageInitialized[page] = true;
+  try {
+    const cleanup = PAGE_INIT[page]();
+    if (typeof cleanup === 'function') {
+      _pageCleanup[page] = cleanup;
+    }
+  } catch (err) {
+    _pageInitialized[page] = false;
+    console.error(`[fin-data] page init error (${page}):`, err);
+  }
+}
 
 /* ===== 主题切换 ===== */
 
@@ -411,6 +441,11 @@ function navigateTo(page) {
 }
 
 function activatePage(page) {
+  if (_activePage && _activePage !== page) {
+    cleanupPage(_activePage);
+  }
+  _activePage = page;
+
   FD_ROOT().querySelectorAll('.page').forEach((sec) => {
     sec.classList.toggle('page-active', sec.id === `page-${page}`);
   });
@@ -422,14 +457,7 @@ function activatePage(page) {
   updateTopbarTitle(page);
   closeMobileSidebar();
 
-  if (PAGE_INIT[page] && !_pageInitialized[page]) {
-    _pageInitialized[page] = true;
-    try {
-      PAGE_INIT[page]();
-    } catch (err) {
-      console.error(`[fin-data] page init error (${page}):`, err);
-    }
-  }
+  initPage(page);
 }
 
 function onHashChange() {
@@ -551,8 +579,7 @@ window.FD.registerPage = function (page, initFn) {
     if (!_pageInitialized[page]) {
       const current = getHashPage();
       if (current === page) {
-        _pageInitialized[page] = true;
-        try { initFn(); } catch (e) { console.error(`[fin-data] page init error (${page}):`, e); }
+        initPage(page);
       }
     }
   }

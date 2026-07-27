@@ -320,28 +320,32 @@ def demo():
     # 记录之前的决策
     mem.record_decision(
         topic="社区数据源选型",
-        decision="改用东方财富股吧(指数吧+基金吧)作为主要数据源，雪球降权",
-        reason="雪球热帖接口返回2023年老帖，日内不刷新；东方财富股吧实时更新",
+        decision="彻底移除雪球依赖与 mock 降级；社区文本仅用东方财富股吧/基金吧+同花顺快讯",
+        reason="雪球接口长期不可用且会降级到虚假 mock，污染五因子评分",
         alternatives=[
-            "继续使用雪球热帖（但数据不刷新）",
-            "使用AKShare社区函数（只返回股票排名，无帖子内容）",
+            "继续保留雪球但降权（已被否决）",
+            "雪球失败时用 mock（已被否决）",
         ],
-        files_changed=["crawl_guba.py", "crawl_sentiment.py", "multi_factor.py"],
-        tags=["data_source", "scraper", "guba"],
+        files_changed=[
+            "crawl_sentiment.py", "crawl_guba.py", "multi_factor.py",
+            "sentiment/config.py", "sentiment/scraper.py(deleted)",
+            "sentiment_routes.py", "page_dashboard.js",
+        ],
+        tags=["data_source", "scraper", "guba", "no_mock"],
     )
 
     # 记录权重调整
     mem.record_decision(
         topic="因子权重分配",
-        decision="雪球20% + 东方财富指数吧35% + 基金吧20% + 同花顺快讯25%",
-        reason="雪球数据质量不高（含多年老帖），东方财富实时性强，提升其权重",
-        files_changed=["multi_factor.py"],
+        decision="股吧40% + 基金吧25% + 同花顺快讯35%（可用源归一化）；无源时中性0.5",
+        reason="移除雪球后按原实时源比例重分配，禁止 mock 填充",
+        files_changed=["multi_factor.py", "sentiment/config.py"],
         tags=["weight", "config"],
     )
 
     # 记录配置快照
     mem.snapshot(
-        label="v2-权重调整_20260425",
+        label="v3-去雪球去mock_20260720",
         config_data={
             "factor_weights": {
                 "text_sentiment": 0.25,
@@ -351,26 +355,19 @@ def demo():
                 "emotion_strength": 0.15,
             },
             "text_source_weights": {
-                "xueqiu": 0.20,
-                "guba_stock": 0.35,
-                "guba_fund": 0.20,
-                "flash": 0.25,
+                "guba_stock": 0.40,
+                "guba_fund": 0.25,
+                "flash": 0.35,
             },
             "guba_indices": ["zssh000001", "zssz399001", "zssz399006", "zsgjhsi"],
+            "xueqiu_removed": True,
+            "mock_removed": True,
         },
-        files=["multi_factor.py", "config.py"],
+        files=["multi_factor.py", "config.py", "crawl_sentiment.py"],
     )
 
     # 记录待办
-    mem.add_todo("集成guba到定时任务（cron_tasks）", priority="high", tags=["integration"])
     mem.add_todo("添加恒生指数吧的节假日判断逻辑", priority="low", tags=["bug"])
-
-    # 记录技术债务
-    mem.add_technical_debt(
-        item="雪球热帖返回2023年老帖子数据，需要寻找替代接口",
-        impact="medium",
-        fix_suggestion="使用雪球最新讨论接口或放弃该数据源",
-    )
 
     # 用户偏好
     mem.set_preference("数据质量要求", "高 - 偏好实时数据而非精选数据")
