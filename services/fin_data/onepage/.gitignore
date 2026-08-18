@@ -1,0 +1,3 @@
+# onepage 模块忽略项：cursor 备份与字节码不入库
+*.bak*
+__pycache__/

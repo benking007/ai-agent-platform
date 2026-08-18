@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OnePage 个股投研报告</title>
+  <link rel="stylesheet" id="op-css" data-op-css="/onepage/static/onepage.css">
+  <script>
+    // fin-data 前端被 dashboard 反向代理（/api/findata/* → :8000）时，资源与 API 需带前缀。
+    window.ONEPAGE_PREFIX = location.pathname.indexOf('/api/findata') === 0 ? '/api/findata' : '';
+    var opCss = document.getElementById('op-css');
+    if (opCss) {
+      opCss.href = window.ONEPAGE_PREFIX + (opCss.getAttribute('data-op-css') || '/onepage/static/onepage.css');
+    }
+    // 被 dashboard iframe 嵌入时：内层文档不滚动，高度交给父页按内容撑开。
+    if (window.parent !== window) {
+      document.documentElement.classList.add('onepage-embedded');
+    }
+  </script>
+  <!-- 在线 ECharts 5；下载版会优先替换为内联 vendor。 -->
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+</head>
+<body data-code="__ONEPAGE_CODE__">
+  <main class="page-shell">
+    <header class="hero section-card" id="header-section">
+      <div>
+        <p class="eyebrow">FIN-DATA / ONEPAGE 2.0</p>
+        <h1 id="stock-title">个股投研报告</h1>
+        <p class="muted" id="stock-subtitle">加载中 · 代码 __ONEPAGE_CODE__</p>
+        <div class="hero-meta" id="hero-meta">
+          <span id="hero-price">现价 —</span>
+          <span id="hero-change">涨跌幅 —</span>
+          <span id="hero-industry">行业 —</span>
+          <span id="hero-period">报告期 —</span>
+        </div>
+        <p id="ai-header-conclusion" class="ai-header-conclusion">规则化解读加载中…</p>
+        <span id="header-view-disagree" class="view-disagree-badge" hidden>观点不一致</span>
+        <div id="data-degradation-notice" class="degradation-notice" role="status" hidden>部分数据源不可用（资金/技术因子等），缺失维度按中性 50 分计权，仅供参考</div>
+      </div>
+      <div class="rating-box">
+        <span class="muted">综合评分</span>
+        <strong id="score-total">—</strong>
+        <button type="button" class="rating-chip" id="rating" aria-haspopup="dialog">—</button>
+        <span id="view-disagree-badge" class="view-disagree-badge" hidden>观点不一致</span>
+        <div class="export-actions" id="export-actions">
+          <a class="small-button" id="export-html" href="/onepage/download?code=__ONEPAGE_CODE__">下载离线 HTML</a>
+          <button type="button" class="small-button" id="export-image">导出图片</button>
+          <button type="button" class="small-button" id="export-pdf">导出 PDF</button>
+        </div>
+      </div>
+    </header>
+
+    <section class="query-history" id="query-history" hidden>
+      <div class="query-history-label">报告查询历史</div>
+      <div class="query-history-list" id="query-history-list"></div>
+    </section>
+
+    <section class="section-card score-history-section" id="score-history-section">
+      <div class="section-heading"><h2>评分历史</h2><span class="data-tag">append-only · 一期不回溯</span></div>
+      <div id="score-history-chart" class="chart score-history-chart" aria-label="评分历史折线"></div>
+      <div id="score-history-summary" class="score-history-summary">暂无评分历史</div>
+      <details id="score-history-details" class="score-history-details">
+        <summary>查看明细</summary>
+        <div class="mini-table-wrap" id="score-history-list"><div class="empty-state">暂无评分历史</div></div>
+      </details>
+    </section>
+
+    <section class="section-card radar-section" id="radar-section">
+      <div class="section-heading"><h2>五维得分</h2><span class="data-tag">好生意 / 好公司 / 好财务 / 好价格 / 催化剂</span></div>
+      <div id="radar-chart" class="chart radar-chart" aria-label="五维雷达图"></div>
+        <p class="muted radar-note" id="radar-note">点击评级标签可查看评分规则。行业分位仅展示，不进主评分。PE/ROE/毛利率可点击看同业。</p>
+    </section>
+
+    <section class="card-grid" id="dimension-cards">
+      <article class="section-card dim-card" id="card-business" data-card="business"></article>
+      <article class="section-card dim-card" id="card-company" data-card="company"></article>
+      <article class="section-card dim-card" id="card-finance" data-card="finance"></article>
+      <article class="section-card dim-card" id="card-price" data-card="price"></article>
+      <article class="section-card dim-card dim-card-wide" id="card-catalyst" data-card="catalyst"></article>
+    </section>
+
+    <details class="appendix" id="appendix-section" open>
+      <summary>附录：行情 / 资金 / 技术 / 可比 / 事件 / AI 解读</summary>
+
+      <section class="section-card" id="snapshot-section">
+        <div class="section-heading"><h2>行情快照</h2><span class="data-tag" id="snapshot-date">—</span></div>
+        <div class="metric-grid" id="snapshot-grid"></div>
+      </section>
+
+      <section class="section-card chart-section" id="kline-section">
+        <div class="section-heading"><h2>K线与成交量</h2><span class="data-tag">前复权 / 最近250日 · 不参与 2.0 主评分</span></div>
+        <div id="kline-status" class="chart-status">图表加载中…</div>
+        <div id="kline-chart" class="chart main-chart" aria-label="K线主图"></div>
+        <div id="volume-chart" class="chart volume-chart" aria-label="成交量副图"></div>
+        <details class="macd-details">
+          <summary>展开 MACD 副图</summary>
+          <div id="macd-chart" class="chart macd-chart" aria-label="MACD副图"></div>
+        </details>
+      </section>
+
+      <section class="section-card" id="ma-section">
+        <div class="section-heading"><h2>均线状态</h2><span class="data-tag" id="ma-window">—</span></div>
+        <div class="status-grid" id="ma-status-grid"></div>
+      </section>
+
+      <section class="section-card" id="fundamental-section">
+        <div class="section-heading"><h2>基本面（附录）</h2><span class="data-tag">1.0 指标保留展示</span></div>
+        <div class="metric-grid" id="fundamental-grid"></div>
+        <div class="mini-table-wrap" id="fundamental-history"></div>
+      </section>
+
+      <section class="section-card" id="valuation-section">
+        <div class="section-heading"><h2>估值样本</h2><span class="data-tag">历史约4–5年样本</span></div>
+        <div class="metric-grid" id="valuation-grid"></div>
+        <div class="callout" id="valuation-status">—</div>
+      </section>
+
+      <section class="section-card" id="flow-section">
+        <div class="section-heading"><h2>资金</h2><span class="data-tag">主力 / 北向 · 不参与 2.0 主评分</span></div>
+        <div class="metric-grid" id="flow-grid"></div>
+        <div class="mini-table-wrap" id="flow-history"></div>
+      </section>
+
+      <section class="section-card" id="technical-section">
+        <div class="section-heading"><h2>技术因子</h2><span class="data-tag">MACD / KDJ / RSI / BOLL · 仅标签</span></div>
+        <div class="factor-grid" id="technical-grid"></div>
+      </section>
+
+      <section class="section-card" id="comparable-section">
+        <div class="section-heading"><h2>可比公司</h2><span class="data-tag" id="comparable-status">行业估值</span></div>
+        <div class="mini-table-wrap" id="comparable-content"><div class="empty-state">暂无可比数据</div></div>
+      </section>
+
+      <section class="section-card" id="events-section">
+        <div class="section-heading"><h2>事件日历</h2><span class="data-tag">分红 / 解禁 / 回购</span></div>
+        <div class="event-list" id="events-content"></div>
+      </section>
+
+      <section class="section-card ai-placeholder" id="ai-section">
+        <div class="section-heading ai-section-heading">
+          <h2>AI 解读</h2>
+          <div class="ai-heading-actions">
+            <span class="data-tag" id="ai-source">加载中</span>
+            <button type="button" class="small-button" id="ai-reassess-btn">重新评估</button>
+            <button type="button" class="small-button" id="ai-settings-btn">设置</button>
+            <button type="button" class="small-button" id="ai-prompt-btn">提示词</button>
+          </div>
+        </div>
+        <p id="ai-conclusion">数据加载后生成解读…</p>
+        <span id="ai-view-disagree" class="view-disagree-badge" hidden>观点不一致</span>
+        <div id="ai-notice" class="ai-notice">AI 生成，数字由系统核验。</div>
+        <div id="ai-usage" class="ai-usage">tokens — · 费用 —</div>
+        <div class="ai-columns">
+          <div><h3>多方逻辑</h3><ul id="ai-bull"></ul></div>
+          <div><h3>空方逻辑</h3><ul id="ai-bear"></ul></div>
+          <div><h3>催化剂</h3><ul id="ai-catalysts"></ul></div>
+          <div><h3>风险</h3><ul id="ai-risks"></ul></div>
+        </div>
+        <div class="callout" id="ai-dispute">分歧点：—</div>
+      </section>
+    </details>
+
+    <div class="prompt-modal" id="rating-rules-modal" hidden>
+      <div class="prompt-modal-card settings-modal-card" role="dialog" aria-modal="true" aria-labelledby="rating-rules-title">
+        <div class="prompt-modal-heading">
+          <h2 id="rating-rules-title">评分规则说明</h2>
+          <button type="button" class="modal-close" id="rating-rules-close" aria-label="关闭">×</button>
+        </div>
+        <div id="rating-rules-body" class="rules-body">
+          <p>综合分 = 好生意 25% + 好公司 25% + 好财务 20% + 好价格 20% + 催化剂 10%。覆盖不全的维度按中性 50 分计权后重归一。</p>
+          <p>评级：≥80 优秀；60–79 良好；40–59 中性；&lt;40 警惕。</p>
+          <p>财务指标标注报告期，非 TTM。PEG 用 EPS 一致预期增速，不是净利润增速。源失败显示「数据缺失」；未披露科目显示「未披露」；金融及部分行业科目与亏损股估值显示「不适用」。行业分位预热失败或样本不足显示「行业分位暂不可用，稍后自动回填」，与「数据缺失」区分。空的分红/回购/解禁/拐点/公告关键词显示「无记录」类文案，不写成 0。</p>
+          <p>资金、技术、K 线仅在附录展示，不参与 2.0 主评分。行业分位（PE/ROE/毛利率）仅展示，不进主评分。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="prompt-modal" id="ai-settings-modal" hidden>
+      <div class="prompt-modal-card settings-modal-card" role="dialog" aria-modal="true" aria-labelledby="ai-settings-title">
+        <div class="prompt-modal-heading">
+          <h2 id="ai-settings-title">AI 解读设置（直连 API）</h2>
+          <button type="button" class="modal-close" id="ai-settings-close" aria-label="关闭">×</button>
+        </div>
+        <p class="settings-help">仅用于 OnePage AI 解读，不经 Agim 中转。留空 api_key 并保存可保持原密钥；「清除密钥」后回退到服务端 DEEPSEEK_* 环境变量。</p>
+        <label class="prompt-modal-label" for="ai-settings-baseurl">Base URL</label>
+        <input type="text" id="ai-settings-baseurl" class="settings-input" placeholder="https://api.deepseek.com" autocomplete="off" spellcheck="false">
+        <label class="prompt-modal-label" for="ai-settings-apikey">API Key</label>
+        <input type="password" id="ai-settings-apikey" class="settings-input" placeholder="sk-…" autocomplete="off" spellcheck="false">
+        <label class="prompt-modal-label" for="ai-settings-model">Model</label>
+        <input type="text" id="ai-settings-model" class="settings-input" placeholder="deepseek-v4-flash" autocomplete="off" spellcheck="false">
+        <div class="prompt-modal-status" id="ai-settings-status" role="status" aria-live="polite">打开中…</div>
+        <div class="prompt-modal-actions">
+          <button type="button" class="small-button secondary-button" id="ai-settings-reset">恢复默认</button>
+          <button type="button" class="small-button secondary-button" id="ai-settings-clear-key">清除密钥</button>
+          <span class="prompt-modal-action-spacer"></span>
+          <button type="button" class="small-button secondary-button" id="ai-settings-cancel">取消</button>
+          <button type="button" class="small-button primary-button" id="ai-settings-save">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="prompt-modal" id="ai-prompt-modal" hidden>
+      <div class="prompt-modal-card" role="dialog" aria-modal="true" aria-labelledby="ai-prompt-title">
+        <div class="prompt-modal-heading">
+          <h2 id="ai-prompt-title">AI 解读提示词（system prompt）</h2>
+          <button type="button" class="modal-close" id="ai-prompt-close" aria-label="关闭">×</button>
+        </div>
+        <label class="prompt-modal-label" for="ai-prompt-textarea">当前生效的 system prompt</label>
+        <textarea id="ai-prompt-textarea" rows="20" spellcheck="false"></textarea>
+        <div class="prompt-modal-status" id="ai-prompt-status" role="status" aria-live="polite">打开中…</div>
+        <div class="prompt-modal-actions">
+          <button type="button" class="small-button secondary-button" id="ai-prompt-reset">恢复默认</button>
+          <span class="prompt-modal-action-spacer"></span>
+          <button type="button" class="small-button secondary-button" id="ai-prompt-cancel">取消</button>
+          <button type="button" class="small-button primary-button" id="ai-prompt-save">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="prompt-modal" id="peer-modal" hidden>
+      <div class="prompt-modal-card settings-modal-card" role="dialog" aria-modal="true" aria-labelledby="peer-modal-title">
+        <div class="prompt-modal-heading">
+          <h2 id="peer-modal-title">同业对比</h2>
+          <button type="button" class="modal-close" id="peer-modal-close" aria-label="关闭">×</button>
+        </div>
+        <p class="muted" id="peer-modal-meta">点击卡片指标查看同行业前 10 只</p>
+        <div class="mini-table-wrap" id="peer-modal-body"><div class="empty-state">加载中…</div></div>
+      </div>
+    </div>
+
+    <footer class="footer-bar disclaimer-bar" id="footer-section">
+      <span id="disclaimer-text">本页面仅供参考，不构成投资建议。市场有风险，投资需谨慎。</span>
+      <span id="footer-as-of">数据截至 —</span>
+      <span id="footer-mode"></span>
+      <span>数据源：fin-data / Tushare / ASPD</span>
+      <span id="footer-errors" class="warn-text"></span>
+    </footer>
+  </main>
+  <!--OP_JS_LOADER--><script>document.write('<script src="' + (window.ONEPAGE_PREFIX||"") + '/onepage/static/onepage.js"><\/script>');</script>
+  <script>document.write('<script src="' + (window.ONEPAGE_PREFIX||"") + '/onepage/static/onepage_phase2.js"><\/script>');</script>
+</body>
+</html>
