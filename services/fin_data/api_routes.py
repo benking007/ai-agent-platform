@@ -84,6 +84,7 @@ def api_source_list(
     start: str | None = Query(None, description="起始日期"),
     end: str | None = Query(None, description="结束日期"),
     pool_name: str | None = Query(None, description="选股通全时可选：池类型 limit_up/limit_up_broken 等"),
+    limit: int | None = Query(None, ge=1, le=5000, description="限制返回条数（列表型数据源）"),
 ):
     """按日或日期范围查询；选股通全支持 pool_name 按池筛选。"""
     try:
@@ -91,6 +92,8 @@ def api_source_list(
         if "list_by_date_or_range" in h:
             if source_id == "xuangubao_pool" and pool_name is not None:
                 items = h["list_by_date_or_range"](date=date, start=start, end=end, pool_name=pool_name)
+            elif source_id in ("yp_topic", "emo_mover_interpret"):
+                items = h["list_by_date_or_range"](date=date, start=start, end=end, limit=limit)
             else:
                 items = h["list_by_date_or_range"](date=date, start=start, end=end)
         else:
@@ -100,6 +103,8 @@ def api_source_list(
                 items = h["list_by_date_range"](start, end)
             else:
                 return JSONResponse(status_code=400, content={"error": "请提供 date 或 (start, end)"})
+        if limit is not None and isinstance(items, list) and source_id != "yp_topic":
+            items = items[:limit]
         # 选股通全可能返回 { date, pools } 或单池列表，count 需兼容
         count = len(items) if isinstance(items, list) else sum(len(v) for v in (items.get("pools") or {}).values())
         return {"source_id": source_id, "count": count, "items": items}
@@ -160,7 +165,7 @@ def api_tushare_stock_info(
         return safe_error("query_failed", e)
 
 
-@router.get("/tushare_finance/stock-daily")
+@router.get("/tushare_finance/stock-daily", deprecated=True)
 def api_tushare_stock_daily(
     ts_code: str = Query(..., description="股票代码，如 000001.SZ"),
     start_date: str = Query(..., description="开始日期 YYYY-MM-DD 或 YYYYMMDD"),
@@ -176,7 +181,7 @@ def api_tushare_stock_daily(
         return safe_error("query_failed", e)
 
 
-@router.get("/tushare_finance/index-daily")
+@router.get("/tushare_finance/index-daily", deprecated=True)
 def api_tushare_index_daily(
     ts_code: str = Query(..., description="指数代码，如 000300.SH"),
     start_date: str = Query(..., description="开始日期 YYYY-MM-DD 或 YYYYMMDD"),
@@ -192,32 +197,84 @@ def api_tushare_index_daily(
         return safe_error("query_failed", e)
 
 
-@router.get("/tushare_finance/financial-indicator")
+def _legacy_tushare_finance_payload(
+    result,
+    endpoint: str,
+    ts_code: str,
+    start_date: str,
+    end_date: str,
+):
+    """Keep the old /sources/tushare_finance/* envelope while delegating to B2."""
+    if isinstance(result, JSONResponse):
+        return result
+    payload = dict(result or {})
+    payload.setdefault("source_id", "tushare_finance")
+    payload.setdefault("ts_code", ts_code)
+    payload.setdefault("start_date", start_date)
+    payload.setdefault("end_date", end_date)
+    payload["_proxy"] = endpoint
+    return payload
+
+
+@router.get("/tushare_finance/financial-indicator", deprecated=True)
 def api_tushare_financial_indicator(
     ts_code: str = Query(..., description="股票代码，如 000001.SZ"),
     start_date: str = Query(..., description="开始日期 YYYY-MM-DD 或 YYYYMMDD"),
     end_date: str = Query(..., description="结束日期 YYYY-MM-DD 或 YYYYMMDD"),
 ):
     try:
-        h = get_source_handlers("tushare_finance")
-        items = h["get_financial_indicator"](ts_code, start_date, end_date)
-        return {"source_id": "tushare_finance", "ts_code": ts_code, "start_date": start_date, "end_date": end_date, "count": len(items), "items": items}
+        from tushare_fina_routes import fina_indicator_route
+
+        result = fina_indicator_route(
+            ts_code=ts_code,
+            ann_date=None,
+            start_date=start_date,
+            end_date=end_date,
+            period=None,
+            fields=None,
+            limit=500,
+        )
+        return _legacy_tushare_finance_payload(
+            result,
+            "/api/v1/tushare/fina/indicator",
+            ts_code,
+            start_date,
+            end_date,
+        )
     except TushareSkillUnavailable as e:
         return safe_error("tushare_unavailable", e, status=503)
     except Exception as e:
         return safe_error("query_failed", e)
 
 
-@router.get("/tushare_finance/income")
+@router.get("/tushare_finance/income", deprecated=True)
 def api_tushare_income(
     ts_code: str = Query(..., description="股票代码，如 000001.SZ"),
     start_date: str = Query(..., description="开始日期 YYYY-MM-DD 或 YYYYMMDD"),
     end_date: str = Query(..., description="结束日期 YYYY-MM-DD 或 YYYYMMDD"),
 ):
     try:
-        h = get_source_handlers("tushare_finance")
-        items = h["get_income_statement"](ts_code, start_date, end_date)
-        return {"source_id": "tushare_finance", "ts_code": ts_code, "start_date": start_date, "end_date": end_date, "count": len(items), "items": items}
+        from tushare_fina_routes import fina_income
+
+        result = fina_income(
+            ts_code=ts_code,
+            ann_date=None,
+            f_ann_date=None,
+            start_date=start_date,
+            end_date=end_date,
+            period=None,
+            report_type=None,
+            comp_type=None,
+            fields=None,
+            limit=500,
+        )
+        return _legacy_tushare_finance_payload(
+            result,
+            "/api/v1/tushare/fina/income",
+            ts_code,
+            start_date,
+            end_date,
+        )
     except TushareSkillUnavailable as e:
         return safe_error("tushare_unavailable", e, status=503)
     except Exception as e:

@@ -19,6 +19,7 @@ Tushare A 股·财务 API 路由：/api/v1/tushare/fina/...
 | GET  /fina/repurchase           | repurchase       | 任选        | 股票回购                      |
 | GET  /fina/pledge-detail        | pledge_detail    | ✓           | 股权质押明细                  |
 | GET  /fina/pledge-stat          | pledge_stat      | 任选        | 股权质押统计                  |
+| GET  /fina/holdernumber         | stk_holdernumber | ✓           | 股东户数                      |
 
 三大表共有 ``report_type`` / ``comp_type`` 透传；cashflow 多 ``is_calc``。
 """
@@ -394,6 +395,31 @@ def fina_pledge_stat(
         df = _wrap(
             "pledge_stat",
             ts_code=ts_code, end_date=end_date,
+        )
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    rows = _df_to_records(df)[:limit]
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/holdernumber")
+def fina_holdernumber(
+    ts_code: str = Query(..., description="股票代码（必填）"),
+    enddate: Optional[str] = Query(None, description="截止日期 YYYYMMDD"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    fields: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=5000),
+):
+    """股东户数（stk_holdernumber）。"""
+    try:
+        df = _wrap(
+            "stk_holdernumber",
+            ts_code=ts_code,
+            enddate=enddate,
+            start_date=start_date,
+            end_date=end_date,
+            fields=fields,
         )
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))

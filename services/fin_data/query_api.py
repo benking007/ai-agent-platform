@@ -19,6 +19,8 @@ HTTP 服务（需安装 fastapi、uvicorn）：
 import argparse
 import json
 import sys
+from collections import defaultdict
+from time import time
 
 from db import (
     count_by_date,
@@ -33,8 +35,9 @@ from db import (
 
 # 尝试导入 FastAPI，未安装时仅提供 CLI
 try:
-    from fastapi import FastAPI, Query
+    from fastapi import FastAPI, Query, Request
     from fastapi.responses import JSONResponse
+    from fastapi.staticfiles import StaticFiles
     HAS_FASTAPI = True
 except ImportError:
     HAS_FASTAPI = False
@@ -127,6 +130,51 @@ def main() -> int:
 
 if HAS_FASTAPI:
     app = FastAPI(title="财经数据查询", description="快讯检索 / 盘前快讯与定时任务管理")
+
+    # OnePage browser assets are intentionally mounted under a namespaced
+    # path so they do not collide with the dashboard's historical /static URL.
+    app.mount(
+        "/onepage/static",
+        StaticFiles(directory=os.path.join(os.path.dirname(__file__), "onepage", "static")),
+        name="onepage-static",
+    )
+
+    # 进程内请求计数器（不落盘，不阻塞，O(1)）
+    _request_stats = defaultdict(int)
+    _stat_start = time()
+
+    @app.middleware("http")
+    async def count_requests(request: Request, call_next):
+        path = request.url.path
+        # 只统计 /api/ 路径
+        # health_probe.py 是独立监控流量，带 X-Fin-Data-Probe: 1，
+        # 不计入用户/Dashboard 使用率统计。
+        is_probe = request.headers.get("X-Fin-Data-Probe") == "1"
+        if path.startswith("/api/") and not is_probe:
+            _request_stats[path] += 1
+        return await call_next(request)
+
+    @app.get("/api/v1/admin/stats/usage")
+    async def usage_stats():
+        elapsed = max(time() - _stat_start, 1)
+        total = sum(_request_stats.values())
+        top = sorted(_request_stats.items(), key=lambda x: -x[1])[:50]
+        return {
+            "elapsed_sec": round(elapsed),
+            "total_requests": total,
+            "unique_paths": len(_request_stats),
+            "top_50": [
+                {"path": p, "count": c, "rpm": round(c / elapsed * 60, 2)}
+                for p, c in top
+            ],
+        }
+
+    @app.post("/api/v1/admin/stats/reset")
+    async def reset_stats():
+        global _stat_start
+        _request_stats.clear()
+        _stat_start = time()
+        return {"ok": True}
 
     # ---- CORS：显式而保守 ----
     # 安全模型：本服务的鉴权完全靠 token（header / cookie / ?token=）+ localhost
@@ -308,6 +356,9 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     # 模拟交易 API（/api/v1/paper-trade）
     from paper_trade_routes import router as paper_trade_router
     app.include_router(paper_trade_router)
+    # 红K短波监控聚合 API（/api/v1/redk-short-wave）
+    from redk_monitor_routes import router as redk_monitor_router
+    app.include_router(redk_monitor_router)
     # 情绪分析 API（/api/v1/sentiment）
     from sentiment_routes import router as sentiment_router
     app.include_router(sentiment_router)
@@ -329,6 +380,13 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
         app.include_router(web_quote_router)
     except Exception as _exc:  # noqa: BLE001
         print(f"[query_api] web_quote_router not mounted: {_exc}", flush=True)
+
+    # Finnhub 海外数据 API（/api/v1/finnhub）
+    try:
+        from finnhub_routes import router as finnhub_router
+        app.include_router(finnhub_router)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[query_api] finnhub_router not mounted: {_exc}", flush=True)
 
     # Tushare ETF API（/api/v1/tushare/etf）
     from tushare_etf_routes import router as tushare_etf_router
@@ -521,8 +579,26 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     # ---- composite：复合视图层（dossier 家族） ----
     # 对标 mx_data 的"一次拿全套"体验，但走本地 fin-data 数据栈。
     # 各 dossier 内部 asyncio.gather 并发拉 4-8 个子接口，字段级降级。
-    from composite_routes import router as composite_router
-    app.include_router(composite_router)
+    try:
+        from composite_routes import router as composite_router
+        app.include_router(composite_router)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[query_api] composite_router not mounted: {_exc}", flush=True)
+
+    # OnePage 个股投研报告聚合 API（/api/v1/composite/onepage）
+    try:
+        from onepage.routes import page_router as onepage_page_router
+        from onepage.routes import router as onepage_router
+        from onepage.interpret import router as onepage_interpret_router
+        app.include_router(onepage_router)
+        app.include_router(onepage_page_router)
+        app.include_router(onepage_interpret_router)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[query_api] onepage_router not mounted: {_exc}", flush=True)
+
+    # ---- 美股温度指数：Yahoo 10y history + VIX 四因子温度 ----
+    from composite_routes.us_temperature import router as us_temperature_router
+    app.include_router(us_temperature_router)
 
     # ---- data_mirror：管理端点（/stats /refresh） ----
     from data_mirror import mirror_router

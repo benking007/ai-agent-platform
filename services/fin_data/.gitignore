@@ -20,6 +20,10 @@ data/emo_mover_interpret/
 data/kline_stats/
 data/ths_flash/
 data/xuangubao_pool/
+data/onepage_cache/
+data/onepage_llm_cache/
+data/onepage_llm_settings.json
+data/onepage_history.json
 logs/
 sentiment/output/
 sentiment/cache/

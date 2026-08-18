@@ -9,11 +9,14 @@ Subject 输入：
   nav_5d       最近 5 个净值
   portfolio    最近一期持仓 top 12（按 stk_mkv_ratio 排）
   manager      当前在任经理（end_date 为空的）
+  resonance    [ETF only] 国家队五灯共振 + 买卖点 + 信号（Resonance 8002，仅 6 位场内 ETF 适用）
 """
 
 from __future__ import annotations
 
 import functools
+import os
+import time
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -23,10 +26,11 @@ from ._fetchers import fetch_json, gather_fields
 
 router = APIRouter()
 
-VALID_FIELDS = {"info", "nav_5d", "portfolio", "manager"}
+VALID_FIELDS = {"info", "nav_5d", "portfolio", "manager", "resonance"}
 PRESETS = {
     "basic": sorted(VALID_FIELDS),
     "minimal": ["info", "nav_5d"],
+    "signal": ["info", "resonance"],
 }
 
 
@@ -172,11 +176,93 @@ async def _fetch_manager(ts_code: str) -> dict[str, Any]:
     }
 
 
+
+# ─── resonance：国家队 ETF 五灯共振（Resonance 8002）────────────────────────
+# 投资学逻辑：国家队经由宽基 ETF 进出，份额流向/交易方向/价格位置是其动作的
+# 高信噪比观测窗口。单只 ETF 的五灯判定（红=风险/出货, 绿=机会/吸筹）+ 综合概率
+# + 历史买卖点，构成"此刻国家队对该 ETF 在买还是卖"的事实信号矩阵。
+# 仅 6 位场内 ETF 适用（OF/场外无对应共振数据）。
+RESONANCE_BASE_URL = os.getenv("RESONANCE_BASE_URL", "http://127.0.0.1:8002")
+_RESONANCE_CACHE_TTL = 60.0
+_resonance_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+async def _fetch_resonance(ts_code: str) -> dict[str, Any]:
+    """单 ETF 共振信号：overview（五灯）+ trades（最近买卖点）+ v2 最新信号。"""
+    import asyncio
+    import httpx
+
+    code6 = ts_code.split(".")[0]
+    if not (ts_code.endswith(".SH") or ts_code.endswith(".SZ")):
+        return {"applicable": False, "reason": "非场内 ETF，无国家队共振数据",
+                "_source": "resonance:8002"}
+
+    now = time.time()
+    cached = _resonance_cache.get(code6)
+    if cached and now - cached[0] < _RESONANCE_CACHE_TTL:
+        out = dict(cached[1])
+        out["_cached"] = "resonance_ttl60s"
+        out["_cache_age_sec"] = round(now - cached[0], 1)
+        return out
+
+    async with httpx.AsyncClient(base_url=RESONANCE_BASE_URL, timeout=8.0) as client:
+        async def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
+            try:
+                r = await client.get(path, params=params)
+                r.raise_for_status()
+                return r.json()
+            except Exception:  # noqa: BLE001
+                return None
+
+        overview, trades, v2 = await asyncio.gather(
+            _get("/api/resonance/overview", {"code": code6}),
+            _get("/api/resonance/trades", {"code": code6}),
+            _get(f"/api/resonance/v2/signals/{code6}"),
+        )
+
+    if not overview:
+        return {"applicable": True, "error": "overview 拉取失败（Resonance 8002 不可用或代码不在监控池）",
+                "_source": "resonance:8002"}
+
+    lights = {}
+    for it in overview.get("indicators") or []:
+        lights[it["key"]] = {"state": it.get("state"), "value": it.get("value"),
+                             "display": it.get("display"), "note": it.get("note")}
+
+    recent_trades = []
+    if trades and trades.get("trades"):
+        recent_trades = trades["trades"][-3:]
+
+    out = {
+        "applicable": True,
+        "code": code6,
+        "name": overview.get("name"),
+        "as_of": overview.get("date"),
+        "verdict": overview.get("verdict"),
+        "red_count": overview.get("red_count"),
+        "green_count": overview.get("green_count"),
+        "composite_prob": overview.get("composite_prob"),
+        "composite_signal": overview.get("composite_signal"),
+        "lights": lights,
+        "recent_trades": recent_trades,
+        "strategy_version": (trades or {}).get("version") or "stable",
+        "v2_latest": (v2 or {}).get("latest"),
+        "v2_signal_count": (v2 or {}).get("signal_count"),
+        "regime": (v2 or {}).get("regime_label"),
+        "_source": "resonance:8002 (overview+trades+v2)",
+        "_hint": ("五灯判定：红=风险/出货、绿=机会/吸筹；同色灯≥3 即共振。"
+                  "recent_trades 为策略层历史买卖点(事实，非建议)。fin-data 只给信号矩阵，LLM 自行综合"),
+    }
+    _resonance_cache[code6] = (time.time(), out)
+    return out
+
+
 _FETCHER_MAP: dict[str, tuple[Any, str]] = {
     "info":      (_fetch_info,      "tushare/etf/basic"),
     "nav_5d":    (_fetch_nav_5d,    "tushare/fund/nav"),
     "portfolio": (_fetch_portfolio, "tushare/fund/portfolio"),
     "manager":   (_fetch_manager,   "tushare/fund/manager"),
+    "resonance": (_fetch_resonance, "resonance:8002"),
 }
 
 
