@@ -18,9 +18,10 @@ from pydantic import BaseModel, Field
 
 from api.common import read_text_prefix, safe_child_path
 from api.model_config import (
-    DEFAULT_LLM_BASE_URL,
-    DEFAULT_LLM_MODEL,
+    LLM_NOT_CONFIGURED_CODE,
+    LLM_NOT_CONFIGURED_MSG,
     llm_model_meta,
+    llm_not_configured_body,
     resolve_llm_runtime,
 )
 from api.skills import SKILLS_DIR
@@ -202,25 +203,32 @@ class ChatRequest(BaseModel):
     history: list[ChatHistoryItem] = Field(default_factory=list)
 
 
-# ─── Key / URL（永不把 key 写入日志或响应细节） ──────────────
+# ─── Key / URL（永不把 key 写入日志或响应细节；不再读环境变量兜底） ─
+def get_llm_runtime() -> dict[str, Any]:
+    return resolve_llm_runtime()
+
+
+def is_llm_configured() -> bool:
+    return bool(resolve_llm_runtime().get("configured"))
+
+
 def get_llm_api_key() -> str:
-    return str(resolve_llm_runtime().get("api_key") or "")
+    rt = resolve_llm_runtime()
+    if not rt.get("configured"):
+        return ""
+    return str(rt.get("api_key") or "")
 
 
 def missing_key_message() -> str:
-    return (
-        "未配置大模型密钥：请在右侧栏「大模型配置」填写 API key，"
-        "或在 dashboard 进程环境设置 DEEPSEEK_API_KEY / LLM_API_KEY"
-        "（不要写进前端、不要写进日志）。"
-    )
+    return LLM_NOT_CONFIGURED_MSG
 
 
 def get_llm_model() -> str:
-    return str(resolve_llm_runtime().get("model") or DEFAULT_LLM_MODEL)
+    return str(resolve_llm_runtime().get("model") or "")
 
 
 def get_llm_base_url() -> str:
-    return str(resolve_llm_runtime().get("base_url") or DEFAULT_LLM_BASE_URL).rstrip("/") or DEFAULT_LLM_BASE_URL
+    return str(resolve_llm_runtime().get("base_url") or "").rstrip("/")
 
 
 def get_llm_model_meta() -> dict[str, str]:
@@ -889,7 +897,12 @@ async def stream_llm_turn(
     """产出 {type: delta|tool_calls|error, ...}。不把 key 放入任何 yield。"""
     key = get_llm_api_key()
     if not key:
-        yield {"type": "error", "message": missing_key_message(), "http_status": 503}
+        yield {
+            "type": "error",
+            "message": missing_key_message(),
+            "code": LLM_NOT_CONFIGURED_CODE,
+            "http_status": 428,
+        }
         return
     url = get_llm_base_url() + "/chat/completions"
     payload: dict[str, Any] = {
@@ -970,7 +983,10 @@ async def run_agent_loop(
     llm_client: httpx.AsyncClient | None = None,
 ) -> AsyncIterator[str]:
     if not get_llm_api_key():
-        yield format_sse("error", {"message": missing_key_message(), "code": "missing_llm_key"})
+        yield format_sse("error", {
+            "message": missing_key_message(),
+            "code": LLM_NOT_CONFIGURED_CODE,
+        })
         return
 
     messages: list[dict[str, Any]] = [
@@ -1121,8 +1137,8 @@ async def run_agent_loop(
 async def agent_chat(body: ChatRequest, request: Request):
     if not (body.message or "").strip():
         return JSONResponse({"error": "消息不能为空"}, status_code=400)
-    if not get_llm_api_key():
-        return JSONResponse({"error": missing_key_message()}, status_code=503)
+    if not is_llm_configured():
+        return JSONResponse(llm_not_configured_body(), status_code=428)
 
     async def event_generator() -> AsyncIterator[str]:
         try:

@@ -6,7 +6,7 @@
   <title>🎛️ fin-Agent 控制台</title>
   <link rel="stylesheet" href="/static/style.css?v=20260731-ifund1">
   <link rel="stylesheet" href="/static/findata/embedded.css?v=20260818token">
-  <link rel="stylesheet" href="/static/agent-sidebar.css?v=20260819llm1">
+  <link rel="stylesheet" href="/static/agent-sidebar.css?v=20260819llm2">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github.min.css">
 </head>
 <body>
@@ -625,7 +625,7 @@
         <span class="agent-hint">本机数据 · 不编造</span>
         <button type="button" class="agent-send" id="agent-send">发送</button>
       </div>
-      <div class="agent-model-bar" id="agent-model-bar">当前：环境变量 · deepseek-chat</div>
+      <div class="agent-model-bar" id="agent-model-bar" title="点击配置大模型" role="button" tabindex="0">未配置大模型</div>
     </div>
   </aside>
 
@@ -637,11 +637,21 @@
         <button type="button" class="agent-modal-close" id="agent-model-modal-close" aria-label="关闭">✕</button>
       </div>
       <div class="agent-modal-body">
-        <label class="agent-modal-label" for="agent-model-select">预设模型</label>
-        <select id="agent-model-select" class="agent-modal-input"></select>
-        <p class="agent-modal-hint" id="agent-model-empty" hidden>未读取到 agim 预设模型</p>
+        <label class="agent-modal-label" for="agent-model-provider">供应商</label>
+        <select id="agent-model-provider" class="agent-modal-input"></select>
+        <div id="agent-model-preset-wrap">
+          <label class="agent-modal-label" for="agent-model-select">模型</label>
+          <select id="agent-model-select" class="agent-modal-input"></select>
+        </div>
+        <div id="agent-model-custom-wrap" hidden>
+          <label class="agent-modal-label" for="agent-model-custom-model">模型名</label>
+          <input id="agent-model-custom-model" class="agent-modal-input" type="text" autocomplete="off" placeholder="如 gpt-4o">
+          <label class="agent-modal-label" for="agent-model-base-url">API Base URL</label>
+          <input id="agent-model-base-url" class="agent-modal-input" type="url" autocomplete="off" placeholder="https://api.example.com/v1">
+        </div>
+        <p class="agent-modal-hint" id="agent-model-empty" hidden>未读取到供应商预设</p>
         <label class="agent-modal-label" for="agent-model-key">API key</label>
-        <input id="agent-model-key" class="agent-modal-input" type="password" autocomplete="off" placeholder="留空则用环境变量">
+        <input id="agent-model-key" class="agent-modal-input" type="password" autocomplete="off" placeholder="必填，独立存储，不使用环境变量">
         <div class="agent-modal-current" id="agent-model-current"></div>
         <p class="agent-modal-error" id="agent-model-error" hidden></p>
         <p class="agent-modal-ok" id="agent-model-ok" hidden>已保存</p>
@@ -684,6 +694,6 @@
   <script src="/static/findata/page_query.js?v=20260731-query1"></script>
   <script src="/static/findata/page_ifund.js?v=20260731-inline1"></script>
   <script src="/static/findata/page_onepage.js?v=20260818token"></script>
-  <script src="/static/agent-sidebar.js?v=20260819llm1"></script>
+  <script src="/static/agent-sidebar.js?v=20260819llm2"></script>
 </body>
 </html>

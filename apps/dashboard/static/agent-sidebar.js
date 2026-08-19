@@ -24,34 +24,47 @@
     abort: null,
     lastUserText: '',
     modelCfg: null,
-    models: [],
+    providers: [],
   };
 
+  function isConfigured(cfg) {
+    return !!(cfg && cfg.configured);
+  }
+
   function formatModelBar(cfg) {
-    if (!cfg) return '当前：环境变量 · deepseek-chat';
-    const model = cfg.model || 'deepseek-chat';
-    if (cfg.source === 'config') {
-      const label = cfg.label || cfg.provider || cfg.backend_name || '已配置';
-      return '当前：' + label + ' · ' + model;
-    }
-    return '当前：环境变量 · ' + model;
+    if (!isConfigured(cfg)) return '未配置大模型';
+    const label = cfg.label || cfg.provider || '已配置';
+    const model = cfg.model || '';
+    return '当前：' + label + (model ? ' · ' + model : '');
   }
 
   function renderModelBar(cfg) {
     if (cfg) state.modelCfg = cfg;
     const bar = document.getElementById('agent-model-bar');
     if (bar) bar.textContent = formatModelBar(state.modelCfg);
+    setComposerEnabled(isConfigured(state.modelCfg) && !state.sending);
+  }
+
+  function setComposerEnabled(ok) {
+    const sendBtn = document.getElementById('agent-send');
+    const input = document.getElementById('agent-input');
+    if (sendBtn) sendBtn.disabled = !ok || state.sending;
+    if (input) {
+      input.placeholder = ok
+        ? '输入问题，Enter 发送，Shift+Enter 换行'
+        : '请先配置大模型后再发送';
+    }
   }
 
   function applyModelMeta(meta) {
     if (!meta || typeof meta !== 'object') return;
-    const model = meta.model || (state.modelCfg && state.modelCfg.model) || 'deepseek-chat';
-    const provider = meta.provider || '';
+    if (!meta.model && !meta.provider) return;
     renderModelBar({
       ...(state.modelCfg || {}),
-      model: model,
-      label: provider || (state.modelCfg && state.modelCfg.label) || '环境变量',
-      source: (state.modelCfg && state.modelCfg.source) || (provider && provider !== '环境变量' ? 'config' : 'env'),
+      configured: true,
+      model: meta.model || (state.modelCfg && state.modelCfg.model) || '',
+      label: meta.provider || (state.modelCfg && state.modelCfg.label) || '',
+      source: 'config',
     });
   }
 
@@ -68,38 +81,81 @@
     }
   }
 
-  function fillModelSelect(models, selected) {
-    const sel = document.getElementById('agent-model-select');
+  function getProvider(key) {
+    return (state.providers || []).find((p) => p.key === key) || null;
+  }
+
+  function fillProviderSelect(providers, selected) {
+    const sel = document.getElementById('agent-model-provider');
     const empty = document.getElementById('agent-model-empty');
     if (!sel) return;
     sel.innerHTML = '';
-    const list = Array.isArray(models) ? models : [];
+    const list = Array.isArray(providers) ? providers : [];
     if (empty) empty.hidden = list.length > 0;
     if (!list.length) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = '未读取到 agim 预设模型';
+      opt.textContent = '未读取到供应商预设';
+      sel.appendChild(opt);
+      sel.disabled = true;
+      applyProviderUI('', '');
+      return;
+    }
+    sel.disabled = false;
+    const pick = selected && list.some((p) => p.key === selected) ? selected : list[0].key;
+    list.forEach((p) => {
+      const opt = document.createElement('option');
+      opt.value = p.key || '';
+      opt.textContent = p.label || p.key || '';
+      if (p.key === pick) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function fillModelSelect(models, selected) {
+    const sel = document.getElementById('agent-model-select');
+    if (!sel) return;
+    sel.innerHTML = '';
+    const list = Array.isArray(models) ? models : [];
+    if (!list.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '该供应商暂无预设模型';
       sel.appendChild(opt);
       sel.disabled = true;
       return;
     }
     sel.disabled = false;
     list.forEach((m) => {
+      const name = typeof m === 'string' ? m : (m.model || m.name || '');
       const opt = document.createElement('option');
-      opt.value = m.name || '';
-      opt.textContent = (m.label || m.name || '') + ' · ' + (m.model || '');
-      if (selected && m.name === selected) opt.selected = true;
+      opt.value = name;
+      opt.textContent = name;
+      if (selected && name === selected) opt.selected = true;
       sel.appendChild(opt);
     });
+  }
+
+  function applyProviderUI(providerKey, selectedModel) {
+    const p = getProvider(providerKey);
+    const presetWrap = document.getElementById('agent-model-preset-wrap');
+    const customWrap = document.getElementById('agent-model-custom-wrap');
+    const isCustom = !p || p.key === 'custom';
+    if (presetWrap) presetWrap.hidden = isCustom;
+    if (customWrap) customWrap.hidden = !isCustom;
+    if (!isCustom && p) fillModelSelect(p.models || [], selectedModel);
   }
 
   function renderModalCurrent(cfg) {
     const el = document.getElementById('agent-model-current');
     if (!el) return;
-    const model = (cfg && cfg.model) || 'deepseek-chat';
-    const keySet = cfg && cfg.api_key_set;
-    const src = cfg && cfg.source === 'config' ? (cfg.label || cfg.backend_name || '已配置') : '环境变量';
-    el.textContent = '当前生效：' + src + ' · ' + model + '；API key ' + (keySet ? '已设置' : '未设置');
+    if (!isConfigured(cfg)) {
+      el.textContent = '当前：未配置大模型（对话前需先保存供应商、模型与 API key）';
+      return;
+    }
+    const src = cfg.label || cfg.provider || '已配置';
+    const model = cfg.model || '';
+    el.textContent = '当前生效：' + src + (model ? ' · ' + model : '') + '；API key 已设置';
   }
 
   async function fetchJson(url, options) {
@@ -109,15 +165,16 @@
     if (!resp.ok) {
       const err = new Error((data && data.error) || ('请求失败 HTTP ' + resp.status));
       err.status = resp.status;
+      err.code = data && data.code;
       throw err;
     }
     return data;
   }
 
-  async function loadModels() {
-    const data = await fetchJson('/api/agent/models');
-    state.models = Array.isArray(data.models) ? data.models : [];
-    return state.models;
+  async function loadProviders() {
+    const data = await fetchJson('/api/agent/providers');
+    state.providers = Array.isArray(data.providers) ? data.providers : [];
+    return state.providers;
   }
 
   async function loadConfig() {
@@ -126,17 +183,39 @@
     return cfg;
   }
 
+  async function ensureConfigured(openIfMissing) {
+    try {
+      const cfg = await loadConfig();
+      const ok = isConfigured(cfg);
+      setComposerEnabled(ok && !state.sending);
+      if (!ok && openIfMissing !== false) await openModelModal();
+      return ok;
+    } catch (err) {
+      setComposerEnabled(false);
+      if (openIfMissing !== false) await openModelModal();
+      return false;
+    }
+  }
+
   async function openModelModal() {
     const modal = document.getElementById('agent-model-modal');
     const keyInput = document.getElementById('agent-model-key');
     if (keyInput) keyInput.value = '';
     setModalMsg('', '');
     try {
-      const [models, cfg] = await Promise.all([loadModels(), loadConfig()]);
-      fillModelSelect(models, cfg && cfg.backend_name);
+      const [providers, cfg] = await Promise.all([loadProviders(), loadConfig()]);
+      const providerKey = (cfg && cfg.provider) || (providers[0] && providers[0].key) || '';
+      fillProviderSelect(providers, providerKey);
+      applyProviderUI(providerKey, cfg && cfg.model);
+      if (providerKey === 'custom') {
+        const modelInput = document.getElementById('agent-model-custom-model');
+        const baseInput = document.getElementById('agent-model-base-url');
+        if (modelInput) modelInput.value = (cfg && cfg.model) || '';
+        if (baseInput) baseInput.value = (cfg && cfg.base_url) || '';
+      }
       renderModalCurrent(cfg);
     } catch (err) {
-      fillModelSelect([], '');
+      fillProviderSelect([], '');
       renderModalCurrent(state.modelCfg);
       setModalMsg('error', (err && err.message) || '读取配置失败');
     }
@@ -152,13 +231,37 @@
   }
 
   async function saveModelConfig() {
-    const sel = document.getElementById('agent-model-select');
+    const providerSel = document.getElementById('agent-model-provider');
+    const modelSel = document.getElementById('agent-model-select');
+    const customModel = document.getElementById('agent-model-custom-model');
+    const baseInput = document.getElementById('agent-model-base-url');
     const keyInput = document.getElementById('agent-model-key');
     const saveBtn = document.getElementById('agent-model-save');
-    const backend = sel ? String(sel.value || '').trim() : '';
-    if (!backend) {
-      setModalMsg('error', '请选择一个预设模型');
+    const provider = providerSel ? String(providerSel.value || '').trim() : '';
+    if (!provider) {
+      setModalMsg('error', '请选择供应商');
       return;
+    }
+    const isCustom = provider === 'custom';
+    const model = isCustom
+      ? (customModel ? String(customModel.value || '').trim() : '')
+      : (modelSel ? String(modelSel.value || '').trim() : '');
+    const apiKey = keyInput ? String(keyInput.value || '').trim() : '';
+    if (!model) {
+      setModalMsg('error', isCustom ? '请填写模型名' : '请选择模型');
+      return;
+    }
+    if (!apiKey) {
+      setModalMsg('error', '请填写 API key（必填，独立存储）');
+      return;
+    }
+    const payload = { provider: provider, model: model, api_key: apiKey };
+    if (isCustom) {
+      payload.base_url = baseInput ? String(baseInput.value || '').trim() : '';
+      if (!payload.base_url) {
+        setModalMsg('error', '自定义供应商必须填写 API Base URL');
+        return;
+      }
     }
     if (saveBtn) saveBtn.disabled = true;
     setModalMsg('', '');
@@ -166,15 +269,13 @@
       const cfg = await fetchJson('/api/agent/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          backend_name: backend,
-          api_key: keyInput ? keyInput.value : '',
-        }),
+        body: JSON.stringify(payload),
       });
       if (keyInput) keyInput.value = '';
       renderModelBar(cfg);
       renderModalCurrent(cfg);
-      setModalMsg('ok', '已保存');
+      setComposerEnabled(isConfigured(cfg));
+      closeModelModal();
     } catch (err) {
       setModalMsg('error', (err && err.message) || '保存失败');
     } finally {
@@ -186,10 +287,26 @@
     const openers = [
       document.getElementById('agent-model-cfg-btn'),
       document.getElementById('agent-model-cfg-fab'),
+      document.getElementById('agent-model-bar'),
     ];
     openers.forEach((btn) => {
       if (btn) btn.addEventListener('click', () => openModelModal());
     });
+    const bar = document.getElementById('agent-model-bar');
+    if (bar) {
+      bar.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openModelModal();
+        }
+      });
+    }
+    const providerSel = document.getElementById('agent-model-provider');
+    if (providerSel) {
+      providerSel.addEventListener('change', () => {
+        applyProviderUI(providerSel.value, '');
+      });
+    }
     const closeBtn = document.getElementById('agent-model-modal-close');
     const cancelBtn = document.getElementById('agent-model-cancel');
     const saveBtn = document.getElementById('agent-model-save');
@@ -420,6 +537,8 @@
     const sendBtn = document.getElementById('agent-send');
     const msg = String(text || '').trim();
     if (!msg || state.sending) return;
+    const ready = await ensureConfigured(true);
+    if (!ready) return;
     state.sending = true;
     state.lastUserText = msg;
     if (input) input.value = '';
@@ -443,10 +562,15 @@
       const ct = resp.headers.get('content-type') || '';
       if (!resp.ok && !ct.includes('text/event-stream')) {
         let errText = '请求失败 HTTP ' + resp.status;
+        let code = '';
         try {
           const j = await resp.json();
           if (j && j.error) errText = j.error;
+          if (j && j.code) code = j.code;
         } catch (e) { /* ignore */ }
+        if (resp.status === 428 || code === 'llm_not_configured') {
+          await ensureConfigured(true);
+        }
         state.messages.push({ role: 'error', content: errText, retryable: true, ts: Date.now() });
         setStatus('error', '出错');
         return;
@@ -480,6 +604,9 @@
             const last = state.messages[state.messages.length - 1];
             if (last && last.role === 'assistant' && last.streaming && !last.content) {
               state.messages.pop();
+            }
+            if (data.code === 'llm_not_configured') {
+              ensureConfigured(true);
             }
             state.messages.push({
               role: 'error',
@@ -549,7 +676,7 @@
     bindModelConfig();
     setStatus('idle', '就绪');
     renderChat();
-    loadConfig().catch(() => renderModelBar(null));
+    ensureConfigured(true).catch(() => renderModelBar(null));
   }
 
   if (document.readyState === 'loading') {

@@ -171,23 +171,25 @@ def test_sse_event_format_and_error_branch():
     assert "超时" in body["message"]
 
 
-def test_sse_generator_emits_error_when_key_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    monkeypatch.setenv("DASHBOARD_LLM_CONFIG", str(tmp_path / "absent-llm-config.json"))
-    monkeypatch.setenv("AGIM_CONFIG_FILE", str(tmp_path / "absent-agim.json"))
-    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "")
-    chunks = asyncio.run(_collect(run_agent_loop("最近一期 CPI", [])))
-    blob = "".join(chunks)
-    assert "event: error" in blob
-    assert "密钥" in blob or "DEEPSEEK_API_KEY" in blob
-    assert blob.endswith("\n\n")
-
-
-def test_chat_endpoint_503_when_key_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def test_sse_generator_emits_error_when_not_configured(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("DASHBOARD_LLM_CONFIG", str(tmp_path / "absent-llm-config.json"))
     monkeypatch.setenv("AGIM_CONFIG_FILE", str(tmp_path / "absent-agim.json"))
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.delenv("LLM_API_KEY", raising=False)
-    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "")
+    chunks = asyncio.run(_collect(run_agent_loop("最近一期 CPI", [])))
+    blob = "".join(chunks)
+    assert "event: error" in blob
+    assert "未配置大模型" in blob
+    assert "llm_not_configured" in blob
+    assert "DEEPSEEK_API_KEY" not in blob
+    assert blob.endswith("\n\n")
+
+
+def test_chat_endpoint_428_when_not_configured(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("DASHBOARD_LLM_CONFIG", str(tmp_path / "absent-llm-config.json"))
+    monkeypatch.setenv("AGIM_CONFIG_FILE", str(tmp_path / "absent-agim.json"))
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-env-should-not-count")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -195,10 +197,10 @@ def test_chat_endpoint_503_when_key_missing(monkeypatch: pytest.MonkeyPatch, tmp
     app.include_router(router)
     client = TestClient(app)
     resp = client.post("/api/agent/chat", json={"message": "最近一期 CPI"})
-    assert resp.status_code == 503
+    assert resp.status_code == 428
     data = resp.json()
-    assert "error" in data
-    assert "密钥" in data["error"]
+    assert data["error"] == "未配置大模型"
+    assert data["code"] == "llm_not_configured"
     assert missing_key_message() == data["error"]
 
 
@@ -209,14 +211,12 @@ async def _collect(agen):
     return out
 
 
-def test_get_llm_api_key_prefers_deepseek(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def test_get_llm_api_key_ignores_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("DASHBOARD_LLM_CONFIG", str(tmp_path / "absent-llm-config.json"))
     monkeypatch.setenv("AGIM_CONFIG_FILE", str(tmp_path / "absent-agim.json"))
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-deepseek")
     monkeypatch.setenv("LLM_API_KEY", "sk-test-llm")
-    assert get_llm_api_key() == "sk-test-deepseek"
-    monkeypatch.delenv("DEEPSEEK_API_KEY")
-    assert get_llm_api_key() == "sk-test-llm"
+    assert get_llm_api_key() == ""
 
 
 def test_manifest_hint_matches_eps_forecast_and_moneyflow():

@@ -287,7 +287,9 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
 }
+.agent-model-bar:hover { color: var(--text); }
 
 .agent-model-cfg-fab {
   display: none;
