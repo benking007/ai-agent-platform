@@ -29,13 +29,48 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from common import (  # noqa: E402
     call_llm, is_trading_day, previous_trading_day, project_root,
-    query_fin_data, realtime_quotes, yyyy_mm_dd, yyyymmdd,
+    query_fin_data, realtime_quotes,
 )
 from dispatch import dispatch  # noqa: E402
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 MAIL_TO = "ben.wangzj@gmail.com"
 PROMPT_MAX_BLOCK_CHARS = 4500
+PREV_TRADE_LOOKBACK_DAYS = 10
+
+
+def _confirmed_trading_day(date_str_yyyymmdd: str) -> bool:
+    """True only when trade-cal explicitly marks the date open (not error/empty fallback)."""
+    is_open, payload = is_trading_day(date_str_yyyymmdd)
+    if not is_open or not isinstance(payload, dict) or payload.get("error"):
+        return False
+    items = payload.get("items") or []
+    if not items:
+        return False
+    return bool(items[0].get("is_open"))
+
+
+def resolve_previous_trading_day(
+    today_yyyymmdd: str, lookback: int = PREV_TRADE_LOOKBACK_DAYS
+) -> tuple[str | None, str]:
+    """Find the latest open session before today. Never silently fall back to today.
+
+    1) ``previous_trading_day`` (API window)
+    2) Walk back ``lookback`` calendar days with a confirmed-open check
+    3) Both fail → (None, "数据缺失")
+    """
+    prev = previous_trading_day(today_yyyymmdd)
+    if prev:
+        return prev, "trade-cal"
+    d = datetime.strptime(today_yyyymmdd, "%Y%m%d")
+    for i in range(1, lookback + 1):
+        cand = (d - timedelta(days=i)).strftime("%Y%m%d")
+        try:
+            if _confirmed_trading_day(cand):
+                return cand, f"lookback-{i}d"
+        except Exception:  # noqa: BLE001
+            continue
+    return None, "数据缺失"
 
 
 def _today_iso() -> str:
@@ -372,14 +407,25 @@ def main() -> int:
         return 0
     print("      ✅ 交易日", flush=True)
 
-    prev_yyyymmdd = previous_trading_day(today_yyyymmdd) or yyyymmdd(today_iso)
-    prev_iso = f"{prev_yyyymmdd[:4]}-{prev_yyyymmdd[4:6]}-{prev_yyyymmdd[6:]}"
-    print(f"[2/7] 上一交易日 = {prev_iso}", flush=True)
+    prev_yyyymmdd, prev_src = resolve_previous_trading_day(today_yyyymmdd)
+    if not prev_yyyymmdd:
+        prev_iso = "数据缺失"
+        print(
+            f"[2/7] 上一交易日 = 数据缺失（{PREV_TRADE_LOOKBACK_DAYS} 个自然日内无有效交易日）",
+            flush=True,
+        )
+    else:
+        prev_iso = f"{prev_yyyymmdd[:4]}-{prev_yyyymmdd[4:6]}-{prev_yyyymmdd[6:]}"
+        print(f"[2/7] 上一交易日 = {prev_iso} ({prev_src})", flush=True)
 
     print("[3/7] 收集结构化数据 ...", flush=True)
-    prev_daily, prev_daily_src = fetch_prev_daily(prev_iso)
+    if prev_yyyymmdd:
+        prev_daily, prev_daily_src = fetch_prev_daily(prev_iso)
+        picks, picks_src = fetch_yesterday_picks(prev_yyyymmdd)
+    else:
+        prev_daily, prev_daily_src = None, "数据缺失"
+        picks, picks_src = None, "数据缺失"
     portfolio, portfolio_src = fetch_portfolio_summary()
-    picks, picks_src = fetch_yesterday_picks(prev_yyyymmdd)
     holdings_quotes = fetch_holdings_quotes(portfolio)
     overnight = fetch_overnight_us()
     news = fetch_global_news()
