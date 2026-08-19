@@ -466,6 +466,13 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     from routes.tushare_macro_routes import router as tushare_macro_router
     app.include_router(tushare_macro_router)
 
+    # 问财宏观自然语言查询（/api/v1/macro/query）
+    try:
+        from routes.iwencai_macro_routes import router as iwencai_macro_router
+        app.include_router(iwencai_macro_router)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[query_api] iwencai_macro_router not mounted: {_exc}", flush=True)
+
     # ---- 启动状态跟踪 ----
     # _startup_status 已迁到 _runtime_state 模块，让 health_routes 也能读
     from core._runtime_state import startup_status as _startup_status
