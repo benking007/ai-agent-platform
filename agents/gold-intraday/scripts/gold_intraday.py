@@ -61,7 +61,15 @@ def main():
     ln = None
     if pm:
         for x in _items(pm):
-            if "伦敦金" in str(x.get("name","")): ln=x.get("price") or x.get("last")
+            if "伦敦金" in str(x.get("name","")):
+                ln = x.get("current_price") or x.get("price") or x.get("last")
+                break
+    if ln is not None:
+        try:
+            cur = float(ln)
+        except (TypeError, ValueError):
+            flags.append(f"london: bad price {ln!r}")
+            ln = None
     # --- 溢价: AU9999 vs 换算 ---
     sge = safe(lambda: _get("/api/v1/realtime/sge"), "sge", flags)
     au = None
@@ -155,21 +163,29 @@ def main():
 
     # --- --alert 模式：仅在"可入场达成 + 信号变化"时推一次，否则静默 ---
     if a.alert:
+        os.makedirs(os.path.join(HERE,"data"),exist_ok=True)
         statef=os.path.join(HERE,"data","last_alert.json")
         last=""
-        try: last=json.load(open(statef)).get("signal_key","")
+        try:
+            with open(statef) as f:
+                last=json.load(f).get("signal_key","")
         except Exception: pass
         if actionable and signal_key!=last:
             os.makedirs(os.path.join(HERE,"reports"),exist_ok=True)
             mdf=os.path.join(HERE,"reports",f"gold-alert-{ymd}-{win}.md")
-            open(mdf,"w").write("⚡ 即时告警："+alert_kind+"\n\n"+render(result))
-            json.dump({"signal_key":signal_key,"at":result["as_of"]},open(statef,"w"),ensure_ascii=False)
+            with open(mdf,"w") as f:
+                f.write("⚡ 即时告警："+alert_kind+"\n\n"+render(result))
             try:
                 import subprocess
-                subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__),"dispatch.py"),
+                r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__),"dispatch.py"),
                                 "--title", f"⚡黄金短线告警·{alert_kind} {now.strftime('%m-%d %H:%M')}",
                                 "--md", mdf, "--channels", "email,dingtalk"], timeout=60)
-                print(f"[ALERT SENT] {signal_key}")
+                if r.returncode == 0:
+                    with open(statef,"w") as f:
+                        json.dump({"signal_key":signal_key,"at":result["as_of"]},f,ensure_ascii=False)
+                    print(f"[ALERT SENT] {signal_key}")
+                else:
+                    print(f"[ALERT dispatch failed] rc={r.returncode}")
             except Exception as e:
                 print(f"[ALERT dispatch failed] {e}")
         else:
@@ -180,8 +196,10 @@ def main():
     if not a.no_write:
         os.makedirs(os.path.join(HERE,"reports"),exist_ok=True)
         os.makedirs(os.path.join(HERE,"data"),exist_ok=True)
-        json.dump(result,open(os.path.join(HERE,"data",f"gold_intraday_{ymd}_{win}.json"),"w"),ensure_ascii=False,indent=2)
-        open(os.path.join(HERE,"reports",f"gold-intraday-{ymd}-{win}.md"),"w").write(render(result))
+        with open(os.path.join(HERE,"data",f"gold_intraday_{ymd}_{win}.json"),"w") as f:
+            json.dump(result,f,ensure_ascii=False,indent=2)
+        with open(os.path.join(HERE,"reports",f"gold-intraday-{ymd}-{win}.md"),"w") as f:
+            f.write(render(result))
     return 0
 
 def render(r):
