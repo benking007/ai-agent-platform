@@ -1151,5 +1151,334 @@ def count_sentiment_by_date(date_str: str) -> int:
         conn.close()
 
 
+# ---------- market.kline_stats ← kline_stats ----------
+
+
+KLINE_ORDER_ALLOWED = {
+    "consecutive_red_days",
+    "red_days_in_period",
+    "natural_red_days",
+    "period_change_pct",
+    "latest_pct_chg",
+    "limit_up_days",
+    "pseudo_red_days",
+    "weighted_red_score",
+}
+
+
+def _kline_item(r: Any) -> dict:
+    d = dict(r)
+    date_str = _iso_date(d.get("trade_date") or d.get("date"))
+    created = d.get("created_at")
+    if hasattr(created, "isoformat"):
+        created = created.isoformat()
+    elif created is not None:
+        created = str(created)
+    return {
+        "id": d.get("id"),
+        "date": date_str,
+        "ts_code": d.get("ts_code") or d.get("symbol") or "",
+        "code": d.get("code") or "",
+        "name": d.get("name") or "",
+        "latest_close": d.get("latest_close"),
+        "latest_pct_chg": d.get("latest_pct_chg"),
+        "consecutive_red_days": d.get("consecutive_red_days") or 0,
+        "red_days_in_period": d.get("red_days_in_period") or 0,
+        "period_days": d.get("period_days") or 30,
+        "period_change_pct": d.get("period_change_pct") or 0,
+        "volume": d.get("volume"),
+        "volume_ma5": d.get("volume_ma5"),
+        "volume_ratio": d.get("volume_ratio"),
+        "natural_red_days": d.get("natural_red_days") or 0,
+        "limit_up_days": d.get("limit_up_days") or 0,
+        "pseudo_red_days": d.get("pseudo_red_days") or 0,
+        "weighted_red_score": d.get("weighted_red_score") or 0,
+        "created_at": created,
+    }
+
+
+def _kline_where(
+    *,
+    date_str: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    min_consecutive: int = 0,
+    min_red_days: int = 0,
+    min_period_days: int = 0,
+    with_volume: int = 0,
+    alias: str = "k",
+) -> tuple[str, list[Any]]:
+    where: list[str] = []
+    params: list[Any] = []
+    col = f"{alias}.trade_date"
+    if date_str:
+        where.append(f"{col} = ?")
+        params.append(date_str)
+    elif start_date and end_date:
+        where.append(f"{col} BETWEEN ? AND ?")
+        params.extend([start_date, end_date])
+    if min_consecutive > 0:
+        where.append(f"{alias}.consecutive_red_days >= ?")
+        params.append(int(min_consecutive))
+    if min_red_days > 0:
+        where.append(f"{alias}.red_days_in_period >= ?")
+        params.append(int(min_red_days))
+    if min_period_days > 0:
+        where.append(f"{alias}.period_days >= ?")
+        params.append(int(min_period_days))
+    if with_volume:
+        where.append(f"{alias}.volume > {alias}.volume_ma5 * 1.2")
+    return ((" WHERE " + " AND ".join(where)) if where else ""), params
+
+
+def _kline_select_sql(where_sql: str, order_sql: str, extra: str = "") -> str:
+    return f"""
+        SELECT k.id, k.trade_date, k.latest_close, k.latest_pct_chg,
+               k.consecutive_red_days, k.red_days_in_period, k.period_days,
+               k.period_change_pct, k.volume, k.volume_ma5, k.volume_ratio,
+               k.natural_red_days, k.limit_up_days, k.pseudo_red_days,
+               k.weighted_red_score, k.created_at,
+               i.symbol AS ts_code, i.code, i.name
+          FROM `market`.`kline_stats` k
+          JOIN `core`.`instruments` i ON i.id = k.instrument_id
+         {where_sql}
+         {order_sql}
+         {extra}
+    """
+
+
+def list_kline_stats_dates() -> list[str]:
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT DISTINCT trade_date FROM `market`.`kline_stats` ORDER BY trade_date DESC"
+        )
+        return [_iso_date(r["trade_date"]) for r in cur.fetchall() if r and r["trade_date"]]
+    finally:
+        conn.close()
+
+
+def get_kline_stats_latest_date() -> Optional[str]:
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT trade_date FROM `market`.`kline_stats` ORDER BY trade_date DESC LIMIT 1"
+        )
+        row = cur.fetchone()
+        return _iso_date(row["trade_date"]) if row and row["trade_date"] else None
+    finally:
+        conn.close()
+
+
+def list_kline_stats_by_date(
+    date_str: str,
+    order_by: str = "consecutive_red_days",
+    limit: int = 500,
+    min_consecutive: int = 0,
+    min_red_days: int = 0,
+    min_period_days: int = 0,
+    with_volume: int = 0,
+) -> list[dict]:
+    if order_by not in KLINE_ORDER_ALLOWED:
+        order_by = "consecutive_red_days"
+    where_sql, params = _kline_where(
+        date_str=date_str,
+        min_consecutive=min_consecutive,
+        min_red_days=min_red_days,
+        min_period_days=min_period_days,
+        with_volume=with_volume,
+    )
+    params.append(int(limit))
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            _kline_select_sql(where_sql, f"ORDER BY k.{order_by} DESC, i.code ASC", "LIMIT ?"),
+            params,
+        )
+        return [_kline_item(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def list_kline_stats_by_date_range(
+    start_date: str,
+    end_date: str,
+    order_by: str = "consecutive_red_days",
+    limit: int = 50000,
+) -> list[dict]:
+    if order_by not in KLINE_ORDER_ALLOWED:
+        order_by = "consecutive_red_days"
+    where_sql, params = _kline_where(start_date=start_date, end_date=end_date)
+    params.append(int(limit))
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            _kline_select_sql(
+                where_sql, f"ORDER BY k.trade_date DESC, k.{order_by} DESC, i.code ASC", "LIMIT ?"
+            ),
+            params,
+        )
+        return [_kline_item(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def search_kline_stats(keyword: str, limit: int = 100) -> list[dict]:
+    kw = f"%{keyword}%"
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            _kline_select_sql(
+                "WHERE i.symbol LIKE ? OR i.code LIKE ?",
+                "ORDER BY k.trade_date DESC, k.consecutive_red_days DESC",
+                "LIMIT ?",
+            ),
+            (kw, kw, int(limit)),
+        )
+        return [_kline_item(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def count_kline_stats_by_date(
+    date_str: str,
+    min_consecutive: int = 0,
+    min_red_days: int = 0,
+    min_period_days: int = 0,
+    with_volume: int = 0,
+) -> int:
+    where_sql, params = _kline_where(
+        date_str=date_str,
+        min_consecutive=min_consecutive,
+        min_red_days=min_red_days,
+        min_period_days=min_period_days,
+        with_volume=with_volume,
+    )
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            f"SELECT COUNT(*) AS n FROM `market`.`kline_stats` k {where_sql}",
+            params,
+        )
+        row = cur.fetchone()
+        return int(row["n"] if row and "n" in row.keys() else (row[0] if row else 0))
+    finally:
+        conn.close()
+
+
+def query_kline_top(
+    target_date: Optional[str],
+    order_by: str,
+    by: str,
+    limit: int,
+    min_consecutive: int,
+    min_red_days: int,
+    min_period_days: int,
+    with_volume: int,
+) -> Optional[dict]:
+    if order_by not in KLINE_ORDER_ALLOWED:
+        order_by = "consecutive_red_days"
+    if not target_date:
+        target_date = get_kline_stats_latest_date()
+    if not target_date:
+        return None
+    items = list_kline_stats_by_date(
+        target_date,
+        order_by=order_by,
+        limit=limit,
+        min_consecutive=min_consecutive,
+        min_red_days=min_red_days,
+        min_period_days=min_period_days,
+        with_volume=with_volume,
+    )
+    total = count_kline_stats_by_date(
+        target_date,
+        min_consecutive=min_consecutive,
+        min_red_days=min_red_days,
+        min_period_days=min_period_days,
+        with_volume=with_volume,
+    )
+    if total <= 0 and not items:
+        return None
+    return {
+        "date": target_date,
+        "order_by": by,
+        "count": len(items),
+        "total_filtered": total,
+        "items": items,
+    }
+
+
+def kline_stats_summary(date_str: str) -> Optional[dict]:
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            """
+            SELECT
+                COUNT(*) as total,
+                MAX(consecutive_red_days) as max_consecutive,
+                AVG(consecutive_red_days) as avg_consecutive,
+                AVG(red_days_in_period) as avg_red_days,
+                AVG(natural_red_days) as avg_natural_red_days,
+                SUM(limit_up_days) as limit_up_days,
+                SUM(pseudo_red_days) as pseudo_red_days,
+                AVG(weighted_red_score) as avg_weighted_red_score,
+                AVG(period_change_pct) as avg_change,
+                SUM(CASE WHEN period_change_pct > 0 THEN 1 ELSE 0 END) as up_count,
+                SUM(CASE WHEN period_change_pct < 0 THEN 1 ELSE 0 END) as down_count,
+                SUM(CASE WHEN period_change_pct = 0 THEN 1 ELSE 0 END) as flat_count,
+                SUM(CASE WHEN consecutive_red_days >= 3 THEN 1 ELSE 0 END) as streak_3_plus,
+                SUM(CASE WHEN consecutive_red_days >= 5 THEN 1 ELSE 0 END) as streak_5_plus,
+                SUM(CASE WHEN consecutive_red_days >= 8 THEN 1 ELSE 0 END) as streak_8_plus,
+                MAX(period_change_pct) as max_change,
+                MIN(period_change_pct) as min_change
+              FROM `market`.`kline_stats`
+             WHERE trade_date = ?
+            """,
+            (date_str,),
+        )
+        row = cur.fetchone()
+        if not row or not row["total"]:
+            return None
+
+        def _round_or_none(value, digits):
+            return round(float(value), digits) if value is not None else None
+
+        return {
+            "date": date_str,
+            "total_stocks": row["total"],
+            "max_consecutive_red": row["max_consecutive"],
+            "avg_consecutive_red": _round_or_none(row["avg_consecutive"], 1),
+            "avg_red_days": _round_or_none(row["avg_red_days"], 1),
+            "avg_natural_red_days": _round_or_none(row["avg_natural_red_days"], 1),
+            "limit_up_days": row["limit_up_days"],
+            "pseudo_red_days": row["pseudo_red_days"],
+            "avg_weighted_red_score": _round_or_none(row["avg_weighted_red_score"], 2),
+            "avg_change_pct": _round_or_none(row["avg_change"], 2),
+            "up_count": row["up_count"],
+            "down_count": row["down_count"],
+            "flat_count": row["flat_count"],
+            "streak_3_plus": row["streak_3_plus"],
+            "streak_5_plus": row["streak_5_plus"],
+            "streak_8_plus": row["streak_8_plus"],
+            "max_change_pct": _round_or_none(row["max_change"], 2),
+            "min_change_pct": _round_or_none(row["min_change"], 2),
+        }
+    finally:
+        conn.close()
+
+
+def get_hk_kline_stats_latest_date() -> Optional[str]:
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "SELECT trade_date FROM `market`.`hk_kline_stats` ORDER BY trade_date DESC LIMIT 1"
+        )
+        row = cur.fetchone()
+        return _iso_date(row["trade_date"]) if row and row["trade_date"] else None
+    finally:
+        conn.close()
+
+
 # silence unused import if timegm stays unused
 _ = timegm

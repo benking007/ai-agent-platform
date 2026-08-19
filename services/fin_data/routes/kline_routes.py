@@ -72,6 +72,22 @@ def _query_top_payload(
     min_period_days: int,
     with_volume: int,
 ) -> dict | None:
+    from core.new_read import query_kline_top, try_new
+
+    hit = try_new(
+        None,
+        query_kline_top,
+        target_date,
+        order_by,
+        by,
+        limit,
+        min_consecutive,
+        min_red_days,
+        min_period_days,
+        with_volume,
+    )
+    if hit is not None:
+        return hit
     conn = get_connection()
     try:
         if not target_date:
@@ -223,6 +239,14 @@ def kline_summary(
     cached = _KLINE_SUMMARY_CACHE.get(target_date)
     if ttl > 0 and cached and cached[0] > now:
         return _copy_payload(cached[1])
+
+    from core.new_read import kline_stats_summary, try_new
+
+    new_summary = try_new(None, kline_stats_summary, target_date)
+    if new_summary is not None:
+        if ttl > 0:
+            _KLINE_SUMMARY_CACHE[target_date] = (now + ttl, _copy_payload(new_summary))
+        return new_summary
 
     total = count_kline_stats_by_date(target_date, ensure_schema=False)
     if total == 0:

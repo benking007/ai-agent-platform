@@ -32,8 +32,8 @@ DATA_SOURCES = [
     {"name": "emo_mover_interpret", "table": "emo_mover_interpret", "date_col": "date",       "label": "情绪异动解读",     "stale_days": 3},
     {"name": "sentiment_popular",   "table": "sentiment_popular",   "date_col": "date",       "label": "人气榜",           "stale_days": 3},
     {"name": "daily_kline",         "table": "market.daily_kline",  "date_col": "trade_date", "label": "A股日线",          "stale_days": 3},
-    {"name": "kline_stats",         "table": "kline_stats",         "date_col": "date",       "label": "红K线统计(A股)",   "stale_days": 7},
-    {"name": "hk_kline_stats",     "table": "hk_kline_stats",     "date_col": "date",       "label": "红K线统计(港股)",  "stale_days": 7},
+    {"name": "kline_stats",         "table": "market.kline_stats",    "date_col": "trade_date", "label": "红K线统计(A股)",   "stale_days": 7, "fallback": ("kline_stats", "date")},
+    {"name": "hk_kline_stats",     "table": "market.hk_kline_stats", "date_col": "trade_date", "label": "红K线统计(港股)",  "stale_days": 7, "fallback": ("hk_kline_stats", "date")},
 ]
 
 _DASHBOARD_CACHE_TTL_SECONDS = max(
@@ -103,13 +103,22 @@ def _query_latest_dates(conn: Any) -> dict[str, Optional[str]]:
             f"MAX({_quote_ident(ds['date_col'])}) AS d "
             f"FROM {_quote_ident(ds['table'])}"
         )
+    def _with_fallback(ds: dict, primary: Optional[str]) -> Optional[str]:
+        if primary:
+            return primary
+        fb = ds.get("fallback")
+        if not fb:
+            return None
+        return _query_latest_date(fb[0], fb[1], conn)
+
     try:
         rows = conn.execute(" UNION ALL ".join(selects)).fetchall()
-        return {str(row["name"]): str(row["d"]) if row["d"] else None for row in rows}
+        by_name = {str(row["name"]): str(row["d"]) if row["d"] else None for row in rows}
+        return {ds["name"]: _with_fallback(ds, by_name.get(ds["name"])) for ds in DATA_SOURCES}
     except Exception:
         # 某个表缺失时 UNION 会整体失败；回落到逐表查询，保持旧行为。
         return {
-            ds["name"]: _query_latest_date(ds["table"], ds["date_col"], conn)
+            ds["name"]: _with_fallback(ds, _query_latest_date(ds["table"], ds["date_col"], conn))
             for ds in DATA_SOURCES
         }
 

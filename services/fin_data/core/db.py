@@ -2592,7 +2592,11 @@ def list_kline_stats_dates(
     db_path: Optional[str] = None,
     ensure_schema: bool = True,
 ) -> list[str]:
-    """返回有红K线统计的日期列表。"""
+    """返回有红K线统计的日期列表。优先 market.kline_stats。"""
+    from core.new_read import list_kline_stats_dates as _nr
+    hit = _try_new(db_path, _nr)
+    if hit is not None:
+        return hit
     if ensure_schema:
         init_db(db_path)
     conn = get_connection(db_path)
@@ -2609,7 +2613,11 @@ def get_kline_stats_latest_date(
     db_path: Optional[str] = None,
     ensure_schema: bool = True,
 ) -> Optional[str]:
-    """返回最新一日红K线统计日期。"""
+    """返回最新一日红K线统计日期。优先 market.kline_stats。"""
+    from core.new_read import get_kline_stats_latest_date as _nr
+    hit = _try_new(db_path, _nr)
+    if hit:
+        return hit
     if ensure_schema:
         init_db(db_path)
     conn = get_connection(db_path)
@@ -2638,6 +2646,20 @@ def list_kline_stats_by_date(
 
     order_by: consecutive_red_days / red_days_in_period / natural_red_days / period_change_pct
     """
+    from core.new_read import list_kline_stats_by_date as _nr
+    hit = _try_new(
+        db_path,
+        _nr,
+        date_str,
+        order_by,
+        limit,
+        min_consecutive,
+        min_red_days,
+        min_period_days,
+        0,
+    )
+    if hit is not None:
+        return hit
     if ensure_schema:
         init_db(db_path)
     conn = get_connection(db_path)
@@ -2677,7 +2699,11 @@ def list_kline_stats_by_date_range(
     limit: int = 50000,
     db_path: Optional[str] = None,
 ) -> list[dict]:
-    """获取日期范围内的红K线统计。"""
+    """获取日期范围内的红K线统计。优先 market.kline_stats。"""
+    from core.new_read import list_kline_stats_by_date_range as _nr
+    hit = _try_new(db_path, _nr, start_date, end_date, order_by, limit)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     allowed = {
@@ -2708,20 +2734,11 @@ def get_kline_stats_latest(
     limit: int = 500,
     db_path: Optional[str] = None,
 ) -> list[dict]:
-    """获取最新一天的红K线统计。"""
-    init_db(db_path)
-    conn = get_connection(db_path)
-    try:
-        cur = conn.execute(
-            "SELECT date FROM kline_stats ORDER BY date DESC LIMIT 1"
-        )
-        row = cur.fetchone()
-        if not row:
-            return []
-        latest_date = row["date"]
-        return list_kline_stats_by_date(latest_date, limit=limit, db_path=db_path)
-    finally:
-        conn.close()
+    """获取最新一天的红K线统计。优先 market.kline_stats。"""
+    latest_date = get_kline_stats_latest_date(db_path=db_path)
+    if not latest_date:
+        return []
+    return list_kline_stats_by_date(latest_date, limit=limit, db_path=db_path)
 
 
 def search_kline_stats(
@@ -2730,7 +2747,11 @@ def search_kline_stats(
     db_path: Optional[str] = None,
     ensure_schema: bool = True,
 ) -> list[dict]:
-    """搜索红K线统计（按股票代码）。"""
+    """搜索红K线统计（按股票代码）。优先 market.kline_stats。"""
+    from core.new_read import search_kline_stats as _nr
+    hit = _try_new(db_path, _nr, keyword, limit)
+    if hit is not None:
+        return hit
     if ensure_schema:
         init_db(db_path)
     conn = get_connection(db_path)
@@ -2755,7 +2776,11 @@ def count_kline_stats_by_date(
     db_path: Optional[str] = None,
     ensure_schema: bool = True,
 ) -> int:
-    """某日红K线统计条数。"""
+    """某日红K线统计条数。优先 market.kline_stats。"""
+    from core.new_read import count_kline_stats_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str, min_consecutive, min_red_days, min_period_days, 0)
+    if hit is not None:
+        return hit
     if ensure_schema:
         init_db(db_path)
     conn = get_connection(db_path)

@@ -17,8 +17,8 @@
 | emo_mover_interpret | `core/db.py` → sources | 在用（`text.opinion` 仅 3370 vs 老表 41 万，**数据不齐**） |
 | sentiment_popular | `core/db.py` → sources | 在用（`flow.popularity` 已迁） |
 | sentiment_cache | `core/db.py` → `/api/v1/sentiment/*` | 在用（`flow.sentiment` 240 vs 242） |
-| kline_stats | `routes/kline_routes.py` `/api/v1/kline/*`；`redk_monitor_routes`；dashboard 红K | 在用（**无新表**） |
-| hk_kline_stats | `health_routes` 新鲜度；crawl 写入 | 健康检查在用（无独立 list API） |
+| kline_stats | `routes/kline_routes.py` `/api/v1/kline/*`；`redk_monitor_routes`；dashboard 红K | **本轮已切优先读 `market.kline_stats`**（165894=165894，回退老表） |
+| hk_kline_stats | `health_routes` 新鲜度；crawl 写入 | **本轮已切优先读 `market.hk_kline_stats`**（58652=58652） |
 | mirror_a_daily / mirror_a_daily_basic / mirror_adj_factor / mirror_hk_daily / mirror_us_daily / mirror_fund_nav / mirror_sw_sector_daily / mirror_hk_fina_indicator / mirror_us_fina_indicator / mirror_a_fina_indicator | `data_mirror` 读穿缓存；Tushare `/quote/daily` 等；`crawl_kline_stats` 读 `mirror_a_daily` | 在用（行情 API 走镜像，不是老 `daily_kline`） |
 | tushare_trade_cal | `jobs/handlers.py`、`quality/quality_runner.py` 日历兜底；`crawl_kline_stats` | 在用（优先已读 `core.trade_calendar`） |
 | tushare_a_stock_basic | 仅 crawl/migrate 历史；API **无读** | 无读（`core.instruments` 已承接） |
@@ -44,8 +44,8 @@
 | emo_mover_interpret `*/8` | 老 `emo_mover_interpret` | **保留** |
 | sentiment_popular `*/30` | 老 `sentiment_popular` | **保留** |
 | sentiment_analysis 盘中 | 老 `sentiment_cache` | **保留** |
-| kline_stats 16:10 | 老 `kline_stats`（兼 upsert 老 daily_kline）；计算读 `mirror_a_daily` | **保留**（红K 无新表） |
-| hk_kline_stats 16:20 | 老 `hk_kline_stats` | **保留** |
+| kline_stats 16:10 | 老 `kline_stats` + 双写 `market.kline_stats`；计算读 `mirror_a_daily` | **保留双写** |
+| hk_kline_stats 16:20 | 老 `hk_kline_stats` + 双写 `market.hk_kline_stats` | **保留双写** |
 | industry_leaders_* | 老龙头表 | **保留** |
 | cleanup_tables 03:00 | 按 cleanup_config 清老表过期行 | **保留** |
 | red_k_pick | — | 已 enabled=0 |
@@ -100,7 +100,7 @@
 **必须先切 API / 双写再归档**
 
 - `yp_topic_*` / `ths_flash` / `xuangubao_pool` / `eastmoney_org_trade` / `sentiment_*` / `emo_mover_interpret`：dashboard 首页/搜索/策略仍打 sources 老表
-- `kline_stats` / `hk_kline_stats`：红K 面板无新表
+- `kline_stats` / `hk_kline_stats`：API/health 已切新表；crawl 仍双写，观察后再归档
 - `mirror_*`：Tushare quote + 红K 计算 + data_mirror cron，与 `market.*` 并行，需先改 data_mirror 读新库或停 quote 镜像
 - `industry_*` / `paper_*` / `cron_*` / `us_*`：业务表，不是 Phase1–3 替换目标
 
@@ -115,7 +115,7 @@
 | 页面 | API | 库 |
 |------|-----|-----|
 | 任务页 `page_jobs.js` | `/api/v1/jobs`、quality | **已新库 ops.*** |
-| 总览 `page_dashboard.js` | `kline/top`、`sources/ths_flash`、`sources/yp_topic` | 老表（红K/快讯/题材） |
+| 总览 `page_dashboard.js` | `kline/top`、`sources/ths_flash`、`sources/yp_topic` | 红K 已新表；快讯/题材新优先+回退 |
 | 一页纸 `page_onepage.js` | `/onepage`、composite history | 实时/Tushare/文件缓存，不读新 schema |
 | 查询 `page_query.js` | tushare quote / composite dossier | data_mirror 老镜像 + 上游 |
-| 策略 `page_strategy.js` | `kline/top` | 老 `kline_stats` |
+| 策略 `page_strategy.js` | `kline/top` | `market.kline_stats`（回退老表） |

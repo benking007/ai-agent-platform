@@ -198,6 +198,8 @@ def save_stats_to_db(stats: list[dict], date_str: str = None):
             conn.executemany(sql, rows[i:i + chunk])
             conn.commit()
         logger.info("hk_kline_stats 写入 %d 条 (date=%s)", len(rows), date_str)
+        from core.db import _dual
+        _dual("hk_kline_stats", "write_hk_kline_stats", stats, date_str)
     finally:
         conn.close()
 

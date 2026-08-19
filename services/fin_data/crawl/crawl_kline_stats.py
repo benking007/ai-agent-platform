@@ -454,6 +454,8 @@ def save_stats_to_db(stats: list[dict], date_str: str = None):
             conn.rollback()
             raise
         logger.info(f"kline_stats 写入 {len(rows)} 条 (date={date_str})")
+        from core.db import _dual
+        _dual("kline_stats", "write_kline_stats", stats, date_str)
     finally:
         conn.close()
 

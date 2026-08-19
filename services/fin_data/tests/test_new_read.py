@@ -6,6 +6,7 @@ from core.db import _take_new_unless_cliff
 from core.new_read import (
     _flash_item,
     _iso_date,
+    _kline_item,
     _market_int,
     _sentiment_item,
     _xgb_symbol,
@@ -101,3 +102,34 @@ def test_sentiment_item_fills_legacy_fields():
     assert item["is_mock"] == 0
     assert item["created_at"] == "2026-08-19T15:32:00"
     assert item["advice"]["action"] == "观望"
+
+
+def test_kline_item_maps_legacy_fields():
+    item = _kline_item(
+        {
+            "id": 9,
+            "trade_date": date(2026, 8, 19),
+            "ts_code": "600519.SH",
+            "code": "600519",
+            "name": "贵州茅台",
+            "latest_close": 1400.0,
+            "latest_pct_chg": 1.2,
+            "consecutive_red_days": 3,
+            "red_days_in_period": 18,
+            "period_days": 30,
+            "period_change_pct": 8.5,
+            "volume": 100,
+            "volume_ma5": 80,
+            "volume_ratio": 1.25,
+            "natural_red_days": 16,
+            "limit_up_days": 1,
+            "pseudo_red_days": 0,
+            "weighted_red_score": 12.3,
+            "created_at": datetime(2026, 8, 19, 16, 10, 0),
+        }
+    )
+    assert item["date"] == "2026-08-19"
+    assert item["ts_code"] == "600519.SH"
+    assert item["code"] == "600519"
+    assert item["consecutive_red_days"] == 3
+    assert item["created_at"].startswith("2026-08-19")

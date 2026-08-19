@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""crawl 老表写入后的新库双写（text.* / flow.*）。
+"""crawl 老表写入后的新库双写（text.* / flow.* / market.kline_stats）。
 
 失败只打日志，不影响老表。开关：FIN_DATA_DUAL_WRITE（默认 1）。
 SQLite / 显式 db_path（单测）下直接跳过。
@@ -625,6 +625,126 @@ def write_sentiment(data: dict) -> int:
     try:
         n = _flush(conn, sql, payload)
         logger.info("dual_write sentiment upserted=%s date=%s time=%s", n, date_str, time_str)
+        return n
+    finally:
+        conn.close()
+
+
+# ---------- market.kline_stats ← kline_stats ----------
+
+
+def write_kline_stats(stats: list[dict], date_str: str) -> int:
+    if not stats or not date_str:
+        return 0
+    cache = load_symbol_ids()
+    payload: list[tuple] = []
+    skipped = 0
+    for it in stats:
+        iid = lookup_iid(cache, it.get("ts_code") or it.get("code"))
+        if not iid:
+            skipped += 1
+            continue
+        created = unix_to_dt(it.get("created_at")) or datetime.now(BEIJING).strftime("%Y-%m-%d %H:%M:%S")
+        payload.append((
+            iid,
+            date_str,
+            it.get("latest_close"),
+            it.get("latest_pct_chg"),
+            it.get("consecutive_red_days") or 0,
+            it.get("red_days_in_period") or 0,
+            it.get("period_days") or 30,
+            it.get("period_change_pct") or 0,
+            it.get("volume"),
+            it.get("volume_ma5"),
+            it.get("volume_ratio"),
+            it.get("natural_red_days", it.get("red_days_in_period") or 0),
+            it.get("limit_up_days") or 0,
+            it.get("pseudo_red_days") or 0,
+            it.get("weighted_red_score") or 0,
+            created,
+        ))
+    if skipped:
+        logger.info("dual_write kline_stats skipped=%s (no instrument_id) date=%s", skipped, date_str)
+    if not payload:
+        return 0
+    sql = """
+        INSERT INTO `market`.`kline_stats` (
+            `instrument_id`,`trade_date`,`latest_close`,`latest_pct_chg`,
+            `consecutive_red_days`,`red_days_in_period`,`period_days`,`period_change_pct`,
+            `volume`,`volume_ma5`,`volume_ratio`,`natural_red_days`,
+            `limit_up_days`,`pseudo_red_days`,`weighted_red_score`,`created_at`
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON DUPLICATE KEY UPDATE
+            latest_close=VALUES(latest_close),
+            latest_pct_chg=VALUES(latest_pct_chg),
+            consecutive_red_days=VALUES(consecutive_red_days),
+            red_days_in_period=VALUES(red_days_in_period),
+            period_days=VALUES(period_days),
+            period_change_pct=VALUES(period_change_pct),
+            volume=VALUES(volume),
+            volume_ma5=VALUES(volume_ma5),
+            volume_ratio=VALUES(volume_ratio),
+            natural_red_days=VALUES(natural_red_days),
+            limit_up_days=VALUES(limit_up_days),
+            pseudo_red_days=VALUES(pseudo_red_days),
+            weighted_red_score=VALUES(weighted_red_score),
+            created_at=VALUES(created_at)
+    """
+    conn = _conn()
+    try:
+        n = _flush(conn, sql, payload)
+        logger.info("dual_write kline_stats upserted=%s date=%s", n, date_str)
+        return n
+    finally:
+        conn.close()
+
+
+def write_hk_kline_stats(stats: list[dict], date_str: str) -> int:
+    if not stats or not date_str:
+        return 0
+    cache = load_symbol_ids()
+    payload: list[tuple] = []
+    skipped = 0
+    for it in stats:
+        iid = lookup_iid(cache, it.get("ts_code") or it.get("code"), "HK")
+        if not iid:
+            skipped += 1
+            continue
+        created = unix_to_dt(it.get("created_at")) or datetime.now(BEIJING).strftime("%Y-%m-%d %H:%M:%S")
+        payload.append((
+            iid,
+            date_str,
+            it.get("latest_close"),
+            it.get("latest_pct_chg"),
+            it.get("consecutive_red_days") or 0,
+            it.get("red_days_in_period") or 0,
+            it.get("period_days") or 30,
+            it.get("period_change_pct") or 0,
+            created,
+        ))
+    if skipped:
+        logger.info("dual_write hk_kline_stats skipped=%s (no instrument_id) date=%s", skipped, date_str)
+    if not payload:
+        return 0
+    sql = """
+        INSERT INTO `market`.`hk_kline_stats` (
+            `instrument_id`,`trade_date`,`latest_close`,`latest_pct_chg`,
+            `consecutive_red_days`,`red_days_in_period`,`period_days`,
+            `period_change_pct`,`created_at`
+        ) VALUES (?,?,?,?,?,?,?,?,?)
+        ON DUPLICATE KEY UPDATE
+            latest_close=VALUES(latest_close),
+            latest_pct_chg=VALUES(latest_pct_chg),
+            consecutive_red_days=VALUES(consecutive_red_days),
+            red_days_in_period=VALUES(red_days_in_period),
+            period_days=VALUES(period_days),
+            period_change_pct=VALUES(period_change_pct),
+            created_at=VALUES(created_at)
+    """
+    conn = _conn()
+    try:
+        n = _flush(conn, sql, payload)
+        logger.info("dual_write hk_kline_stats upserted=%s date=%s", n, date_str)
         return n
     finally:
         conn.close()
