@@ -196,6 +196,7 @@ class ChatHistoryItem(BaseModel):
     content: str = ""
     tool_call_id: str | None = None
     name: str | None = None
+    tool_calls: list[dict[str, Any]] | None = None
 
 
 class ChatRequest(BaseModel):
@@ -437,7 +438,11 @@ def messages_char_count(messages: Iterable[dict[str, Any]]) -> int:
 def _split_message_turns(
     messages: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
-    """拆成 (system_msgs, turns)。一轮 = user 起头，或 assistant + 后续 tool。"""
+    """拆成 (system_msgs, turns)。
+
+    一轮 = 一条 user 及其后全部 assistant / tool，直到下一条 user。
+    这样丢弃时不会把 assistant(tool_calls) 与其 tool 回复拆开。
+    """
     systems: list[dict[str, Any]] = []
     turns: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
@@ -458,17 +463,86 @@ def _split_message_turns(
             flush()
             current = [msg]
             continue
-        if role == "assistant":
-            if current and any(m.get("role") == "assistant" for m in current):
-                flush()
-            current.append(msg)
-            continue
         if not current:
             current = [msg]
         else:
             current.append(msg)
     flush()
     return systems, turns
+
+
+def _tool_call_ids(msg: dict[str, Any]) -> list[str]:
+    ids: list[str] = []
+    for tc in msg.get("tool_calls") or []:
+        if not isinstance(tc, dict):
+            continue
+        tid = str(tc.get("id") or "").strip()
+        if tid:
+            ids.append(tid)
+    return ids
+
+
+def sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """保证发给 LLM 的 messages 满足 DeepSeek / OpenAI tool 协议。
+
+    - role=tool 必须带 tool_call_id，且能匹配「当前未闭合」assistant.tool_calls 中的 id；
+      否则丢弃（孤立 tool 会 400：missing field tool_call_id / 无法配对）。
+    - assistant 含 tool_calls 但后续无对应 tool 回复 → 剥离 tool_calls，保留文本。
+    """
+    out: list[dict[str, Any]] = []
+    pending_ids: set[str] = set()
+    last_asst_idx: int | None = None
+
+    def close_unanswered_assistant() -> None:
+        nonlocal last_asst_idx, pending_ids
+        if last_asst_idx is None:
+            pending_ids = set()
+            return
+        asst = out[last_asst_idx]
+        tcs = [tc for tc in (asst.get("tool_calls") or []) if isinstance(tc, dict)]
+        kept = [tc for tc in tcs if str(tc.get("id") or "").strip() not in pending_ids]
+        if len(kept) != len(tcs):
+            asst = dict(asst)
+            if kept:
+                asst["tool_calls"] = kept
+            else:
+                asst.pop("tool_calls", None)
+                if asst.get("content") is None:
+                    asst["content"] = ""
+            out[last_asst_idx] = asst
+        pending_ids = set()
+        last_asst_idx = None
+
+    for raw in messages:
+        if not isinstance(raw, dict):
+            continue
+        msg = dict(raw)
+        role = msg.get("role")
+
+        if role == "tool":
+            tid = str(msg.get("tool_call_id") or "").strip()
+            if not tid or tid not in pending_ids:
+                continue
+            pending_ids.discard(tid)
+            out.append(msg)
+            continue
+
+        if role == "assistant":
+            close_unanswered_assistant()
+            ids = _tool_call_ids(msg)
+            if ids:
+                pending_ids = set(ids)
+                last_asst_idx = len(out)
+            elif "tool_calls" in msg:
+                msg.pop("tool_calls", None)
+            out.append(msg)
+            continue
+
+        close_unanswered_assistant()
+        out.append(msg)
+
+    close_unanswered_assistant()
+    return out
 
 
 def _content_as_str(msg: dict[str, Any]) -> str:
@@ -516,11 +590,13 @@ def trim_messages_to_budget(
 ) -> tuple[list[dict[str, Any]], bool]:
     """超预算时按轮次丢弃最旧非 system 消息，必要时截断单条。
 
+    丢弃单元是完整「user + assistant(tool_calls) + tool 回复」。
+    单条截断后统一 sanitize，避免孤立 tool。
     返回 (新列表, 是否裁剪)。尽量使结果 ≤ budget。
     """
     limit = CONTEXT_BUDGET_CHARS if budget is None else budget
     if messages_char_count(messages) <= limit:
-        return list(messages), False
+        return sanitize_messages(list(messages)), False
 
     systems, turns = _split_message_turns(messages)
     trimmed = False
@@ -532,7 +608,7 @@ def trim_messages_to_budget(
 
     out = systems + [m for t in turns for m in t]
     if messages_char_count(out) <= limit:
-        return out, trimmed
+        return sanitize_messages(out), trimmed
 
     # 仍超：从最旧非 system 截断，为较新消息留额度
     sizes = [_message_chars(m) for m in out]
@@ -548,8 +624,8 @@ def trim_messages_to_budget(
         head = [m for m in out[:i] if m.get("role") == "system"]
         if leftover > 0:
             kept = _truncate_message_to_chars(out[i], leftover)
-            return head + [kept] + out[i + 1 :], True
-        return head + out[i + 1 :], True
+            return sanitize_messages(head + [kept] + out[i + 1 :]), True
+        return sanitize_messages(head + out[i + 1 :]), True
 
     # 非 system 已能放下：压缩 system
     rest = [m for m in out if m.get("role") != "system"]
@@ -566,7 +642,7 @@ def trim_messages_to_budget(
         else:
             sys_out.append(_truncate_message_to_chars(s, room))
             room = 0
-    return sys_out + rest, True
+    return sanitize_messages(sys_out + rest), True
 
 
 def append_within_budget(
@@ -583,7 +659,7 @@ def append_within_budget(
     extra = [dict(m) for m in extra]
     if not extra:
         out, trimmed = trim_messages_to_budget(messages, limit)
-        return out, trimmed, False
+        return sanitize_messages(out), trimmed, False
 
     systems, turns = _split_message_turns(messages)
     extra_chars = messages_char_count(extra)
@@ -597,10 +673,10 @@ def append_within_budget(
     body = systems + [m for t in turns for m in t]
     remaining = limit - messages_char_count(body)
     if extra_chars <= remaining:
-        return body + extra, trimmed, False
+        return sanitize_messages(body + extra), trimmed, False
 
     if remaining < MIN_TOOL_KEEP_CHARS:
-        return body, trimmed, True
+        return sanitize_messages(body), trimmed, True
 
     truncated_extra: list[dict[str, Any]] = []
     room = remaining
@@ -611,10 +687,10 @@ def append_within_budget(
             room -= mc
             continue
         if room < MIN_TOOL_KEEP_CHARS:
-            return body + truncated_extra, True, True
+            return sanitize_messages(body + truncated_extra), True, True
         truncated_extra.append(_truncate_message_to_chars(m, room))
         room = 0
-    return body + truncated_extra, True, True
+    return sanitize_messages(body + truncated_extra), True, True
 
 
 def context_is_critical(
@@ -654,12 +730,12 @@ async def compress_history(
     """
     systems, turns = _split_message_turns(messages)
     if len(turns) <= 2:
-        return list(messages), False
+        return sanitize_messages(list(messages)), False
 
     old_msgs = [m for t in turns[:-2] for m in t]
     recent = [m for t in turns[-2:] for m in t]
     if not old_msgs:
-        return list(messages), False
+        return sanitize_messages(list(messages)), False
 
     transcript = _render_messages_for_compress(old_msgs)
     transcript = _truncate(transcript, max(4000, int(CONTEXT_BUDGET_CHARS * 0.6)))
@@ -673,20 +749,20 @@ async def compress_history(
             kind = ev.get("type")
             if kind == "error":
                 logger.warning("compress_history llm error")
-                return list(messages), False
+                return sanitize_messages(list(messages)), False
             if kind == "delta":
                 parts.append(ev.get("text") or "")
             elif kind in {"stop", "tool_calls"}:
                 break
     except Exception as e:
         logger.warning("compress_history failed err=%s", type(e).__name__)
-        return list(messages), False
+        return sanitize_messages(list(messages)), False
 
     summary = "".join(parts).strip()
     if not summary:
-        return list(messages), False
+        return sanitize_messages(list(messages)), False
     summary_msg = {"role": "user", "content": "【历史对话摘要】\n" + summary}
-    return systems + [summary_msg] + recent, True
+    return sanitize_messages(systems + [summary_msg] + recent), True
 
 
 async def fin_data_query(
@@ -822,10 +898,13 @@ def _history_to_messages(history: list[ChatHistoryItem]) -> list[dict[str, Any]]
         if role == "system":
             continue
         msg: dict[str, Any] = {"role": role, "content": item.content or ""}
-        if role == "tool" and item.tool_call_id:
-            msg["tool_call_id"] = item.tool_call_id
+        if role == "tool":
+            if item.tool_call_id:
+                msg["tool_call_id"] = item.tool_call_id
             if item.name:
                 msg["name"] = item.name
+        if role == "assistant" and item.tool_calls:
+            msg["tool_calls"] = item.tool_calls
         out.append(msg)
     return out
 
@@ -840,6 +919,7 @@ async def _finalize_with_collected_data(
 ) -> AsyncIterator[str]:
     """不再调工具，基于已收集上下文生成最终结论。"""
     messages, _ = trim_messages_to_budget(messages)
+    messages = sanitize_messages(messages)
     hint_text = hint if hint is not None else ROUNDS_EXHAUSTED_HINT
     yield format_sse("status", {
         "state": "streaming",
@@ -853,6 +933,7 @@ async def _finalize_with_collected_data(
     )
     messages.append({"role": "user", "content": nudge})
     messages, _ = trim_messages_to_budget(messages)
+    messages = sanitize_messages(messages)
     streamed_any = False
     async for ev in stream_llm_turn(client, messages, tools=None):
         kind = ev.get("type")
@@ -905,6 +986,7 @@ async def stream_llm_turn(
         }
         return
     url = get_llm_base_url() + "/chat/completions"
+    messages[:] = sanitize_messages(messages)
     payload: dict[str, Any] = {
         "model": get_llm_model(),
         "messages": messages,
@@ -994,7 +1076,9 @@ async def run_agent_loop(
         *_history_to_messages(history),
         {"role": "user", "content": user_message},
     ]
+    messages = sanitize_messages(messages)
     messages, hist_trimmed = trim_messages_to_budget(messages)
+    messages = sanitize_messages(messages)
     yield format_sse("status", {
         "state": "thinking",
         "text": CONTEXT_TRIMMED_HINT if hist_trimmed else "思考中…",
@@ -1036,6 +1120,7 @@ async def run_agent_loop(
                         "text": CONTEXT_TRIMMED_HINT,
                         "model": get_llm_model_meta(),
                     })
+            messages = sanitize_messages(messages)
             if messages_char_count(messages) > CONTEXT_BUDGET_CHARS or trim_streak >= 2:
                 async for chunk in _finalize_with_collected_data(
                     client,
@@ -1105,6 +1190,7 @@ async def run_agent_loop(
                     "content": _truncate(_json_safe(result), TOOL_RESULT_LIMIT),
                 })
             messages, trimmed, overflow = append_within_budget(messages, extra)
+            messages = sanitize_messages(messages)
             if trimmed:
                 trim_streak += 1
                 yield format_sse("status", {

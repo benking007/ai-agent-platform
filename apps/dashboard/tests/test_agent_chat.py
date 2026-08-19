@@ -46,6 +46,7 @@ from api.agent_chat import (  # noqa: E402
     read_skill,
     run_agent_loop,
     router,
+    sanitize_messages,
     stream_llm_turn,
     trim_messages_to_budget,
 )
@@ -361,7 +362,15 @@ def test_trim_messages_keeps_recent_turns():
     messages: list[dict] = [{"role": "system", "content": "SYS"}]
     for i in range(12):
         messages.append({"role": "user", "content": f"u{i}-" + ("x" * 1800)})
-        messages.append({"role": "assistant", "content": f"a{i}-" + ("y" * 1800)})
+        messages.append({
+            "role": "assistant",
+            "content": f"a{i}-" + ("y" * 1800),
+            "tool_calls": [{
+                "id": f"c{i}",
+                "type": "function",
+                "function": {"name": "fin_data_query", "arguments": "{}"},
+            }],
+        })
         messages.append({
             "role": "tool",
             "tool_call_id": f"c{i}",
@@ -669,3 +678,169 @@ def test_critical_triggers_compress_in_loop(monkeypatch: pytest.MonkeyPatch):
     assert CONTEXT_COMPRESSED_HINT in blob
     assert "结论：压缩后继续分析" in blob
     assert "event: done" in blob
+
+
+def _assert_llm_messages_legal(messages: list[dict]) -> None:
+    """DeepSeek / OpenAI：tool 必须带 tool_call_id 且紧跟对应 assistant.tool_calls。"""
+    pending: set[str] = set()
+    for msg in messages:
+        role = msg.get("role")
+        if role == "tool":
+            tid = msg.get("tool_call_id")
+            assert tid, f"tool missing tool_call_id: {msg}"
+            assert tid in pending, f"orphan tool_call_id={tid}"
+            pending.discard(tid)
+        elif role == "assistant":
+            assert not pending, f"unanswered tool_calls before next assistant: {pending}"
+            pending = {
+                str(tc.get("id"))
+                for tc in (msg.get("tool_calls") or [])
+                if isinstance(tc, dict) and tc.get("id")
+            }
+        else:
+            assert not pending, f"unanswered tool_calls before {role}: {pending}"
+    assert not pending, f"unanswered tool_calls at end: {pending}"
+
+
+def test_sanitize_drops_tool_without_tool_call_id():
+    msgs = [
+        {"role": "system", "content": "S"},
+        {"role": "user", "content": "CPI"},
+        {"role": "tool", "content": "orphan-no-id"},
+        {"role": "assistant", "content": "答"},
+    ]
+    out = sanitize_messages(msgs)
+    assert not any(m.get("role") == "tool" for m in out)
+    _assert_llm_messages_legal(out)
+
+
+def test_sanitize_strips_unanswered_tool_calls():
+    msgs = [
+        {"role": "user", "content": "q"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "fin_data_query", "arguments": "{}"},
+            }],
+        },
+        {"role": "user", "content": "followup"},
+    ]
+    out = sanitize_messages(msgs)
+    asst = next(m for m in out if m.get("role") == "assistant")
+    assert not asst.get("tool_calls")
+    assert asst.get("content") is not None
+    _assert_llm_messages_legal(out)
+
+
+def test_sanitize_cleans_orphan_tool_after_trim_boundary():
+    leftover = [
+        {"role": "system", "content": "S"},
+        {"role": "tool", "tool_call_id": "c0", "content": "orphaned after cut"},
+        {"role": "user", "content": "new"},
+        {"role": "assistant", "content": "ok"},
+    ]
+    out = sanitize_messages(leftover)
+    assert not any(m.get("role") == "tool" for m in out)
+    _assert_llm_messages_legal(out)
+
+
+def test_trim_boundary_cut_orphan_tool_is_sanitized():
+    messages = [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "q"},
+        {
+            "role": "assistant",
+            "content": "need-data",
+            "tool_calls": [{
+                "id": "c0",
+                "type": "function",
+                "function": {"name": "f", "arguments": "{}"},
+            }],
+        },
+        {"role": "tool", "tool_call_id": "c0", "content": "Z" * 8000},
+    ]
+    out, trimmed = trim_messages_to_budget(messages, budget=400)
+    assert trimmed is True
+    _assert_llm_messages_legal(out)
+    assert not any(m.get("role") == "tool" for m in out)
+
+
+def test_history_tool_without_id_second_round_ok(monkeypatch: pytest.MonkeyPatch):
+    from api.agent_chat import ChatHistoryItem
+
+    monkeypatch.setattr("api.agent_chat.build_system_prompt", lambda skills=None: "分析师。")
+    captured: list[list[dict]] = []
+
+    async def fake_stream(client, messages, *, tools=None):
+        captured.append([dict(m) for m in messages])
+        _assert_llm_messages_legal(messages)
+        yield {"type": "delta", "text": "第二轮正常"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+
+    history = [
+        ChatHistoryItem(role="user", content="最近一期CPI"),
+        ChatHistoryItem(role="tool", content="cpi=0.1"),
+        ChatHistoryItem(role="assistant", content="CPI 已公布"),
+    ]
+    chunks = asyncio.run(_collect(run_agent_loop("再展开一点", history)))
+    blob = "".join(chunks)
+    assert "event: done" in blob
+    assert "event: error" not in blob
+    assert captured
+    assert not any(m.get("role") == "tool" and not m.get("tool_call_id") for m in captured[0])
+    assert "第二轮正常" in blob
+
+
+def test_two_round_history_with_complete_tools_legal(monkeypatch: pytest.MonkeyPatch):
+    from api.agent_chat import ChatHistoryItem
+
+    monkeypatch.setattr("api.agent_chat.build_system_prompt", lambda skills=None: "分析师。")
+    captured: list[list[dict]] = []
+
+    async def fake_stream(client, messages, *, tools=None):
+        captured.append([dict(m) for m in messages])
+        _assert_llm_messages_legal(messages)
+        yield {"type": "delta", "text": "连贯分析"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+
+    history = [
+        ChatHistoryItem(role="user", content="最近一期CPI"),
+        ChatHistoryItem(
+            role="assistant",
+            content="",
+            tool_calls=[{
+                "id": "call_cpi",
+                "type": "function",
+                "function": {
+                    "name": "fin_data_query",
+                    "arguments": '{"path":"/api/v1/macro/query"}',
+                },
+            }],
+        ),
+        ChatHistoryItem(
+            role="tool",
+            tool_call_id="call_cpi",
+            name="fin_data_query",
+            content="cpi=0.1",
+        ),
+        ChatHistoryItem(role="assistant", content="最近一期CPI为0.1"),
+    ]
+    chunks = asyncio.run(_collect(run_agent_loop("再对比 PPI", history)))
+    blob = "".join(chunks)
+    assert "event: done" in blob
+    assert "event: error" not in blob
+    assert captured
+    assert any(
+        m.get("role") == "tool" and m.get("tool_call_id") == "call_cpi"
+        for m in captured[0]
+    )
+    assert "连贯分析" in blob

@@ -435,14 +435,29 @@
 
   function historyForRequest() {
     return state.messages
-      .filter((m) => m.role === 'user' || m.role === 'assistant' || m.role === 'tool')
+      .filter((m) => {
+        if (m.role === 'user' || m.role === 'tool') return true;
+        if (m.role === 'assistant') {
+          return Boolean((m.content || '').trim() || (m.tool_calls && m.tool_calls.length));
+        }
+        return false;
+      })
       .slice(-HISTORY_N)
-      .map((m) => ({
-        role: m.role,
-        content: m.content || '',
-        tool_call_id: m.tool_call_id || undefined,
-        name: m.name || undefined,
-      }));
+      .map((m) => {
+        const item = {
+          role: m.role,
+          content: m.content || m.result_summary || '',
+        };
+        if (m.role === 'tool') {
+          const tid = m.tool_call_id || m.id;
+          if (tid) item.tool_call_id = tid;
+          if (m.name) item.name = m.name;
+        }
+        if (m.role === 'assistant' && m.tool_calls && m.tool_calls.length) {
+          item.tool_calls = m.tool_calls;
+        }
+        return item;
+      });
   }
 
   function scrollChat() {
@@ -459,6 +474,9 @@
     }
     const parts = [];
     for (const m of state.messages) {
+      if (m.role === 'assistant' && !(m.content || '').trim() && m.tool_calls && m.tool_calls.length) {
+        continue;
+      }
       if (m.role === 'tool') {
         const st = m.status || 'done';
         const args = esc(JSON.stringify(m.args || {}, null, 2));
@@ -500,16 +518,56 @@
     }
   }
 
+  function ensureAssistantToolCalls(ev) {
+    const id = ev.id || ev.name;
+    const tc = {
+      id: id,
+      type: 'function',
+      function: {
+        name: ev.name || '',
+        arguments: JSON.stringify(ev.args || {}),
+      },
+    };
+    let i = state.messages.length - 1;
+    while (i >= 0 && state.messages[i].role === 'tool') i -= 1;
+    const prev = i >= 0 ? state.messages[i] : null;
+    if (prev && prev.role === 'assistant' && prev.tool_calls) {
+      if (!prev.tool_calls.some((c) => c.id === id)) prev.tool_calls.push(tc);
+      return;
+    }
+    state.messages.push({
+      role: 'assistant',
+      content: '',
+      tool_calls: [tc],
+      ts: Date.now(),
+    });
+  }
+
   function upsertTool(ev) {
     const id = ev.id || ev.name;
-    let card = state.messages.find((m) => m.role === 'tool' && (m.id === id || (m.name === ev.name && m.status === 'start')));
+    let card = state.messages.find((m) => m.role === 'tool' && (m.id === id || m.tool_call_id === id || (m.name === ev.name && m.status === 'start')));
     if (!card) {
-      card = { role: 'tool', id: id, name: ev.name, args: ev.args || {}, status: ev.status || 'start', result_summary: '', ts: Date.now() };
+      ensureAssistantToolCalls(ev);
+      card = {
+        role: 'tool',
+        id: id,
+        tool_call_id: id,
+        name: ev.name,
+        args: ev.args || {},
+        status: ev.status || 'start',
+        result_summary: '',
+        content: '',
+        ts: Date.now(),
+      };
       state.messages.push(card);
     }
     card.status = ev.status || card.status;
+    card.tool_call_id = card.tool_call_id || id;
     if (ev.args) card.args = ev.args;
-    if (ev.result_summary) card.result_summary = ev.result_summary;
+    if (ev.result_summary) {
+      card.result_summary = ev.result_summary;
+      card.content = ev.result_summary;
+    }
   }
 
   function parseSseBuffer(buffer, onEvent) {
