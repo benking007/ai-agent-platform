@@ -52,7 +52,7 @@ def test_prompt_contains_persona_and_manifest():
     assert "/api/v1/composite/onepage" in FINDATA_MANIFEST
     assert "ts_code=XXXX.SZ/.SH" in FINDATA_MANIFEST
     assert "codes=sz300308" in FINDATA_MANIFEST
-    assert MAX_TOOL_ROUNDS == 6
+    assert MAX_TOOL_ROUNDS == 50
     assert "fin-data-macro" in prompt
     assert "gold" in prompt
     assert "read_skill" in prompt

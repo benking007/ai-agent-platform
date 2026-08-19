@@ -26,7 +26,7 @@ router = APIRouter(prefix="/api/agent", tags=["agent-chat"])
 # ─── 可配置常量 ──────────────────────────────────────────
 DEFAULT_LLM_MODEL = "deepseek-chat"
 DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
-MAX_TOOL_ROUNDS = 6
+MAX_TOOL_ROUNDS = 50
 HISTORY_LIMIT = 20
 ROUNDS_EXHAUSTED_HINT = "数据已尽力收集，基于现有数据总结如下。"
 SKILL_READ_LIMIT = 8192
