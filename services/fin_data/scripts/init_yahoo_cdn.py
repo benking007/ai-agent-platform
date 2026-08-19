@@ -11,8 +11,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from db_connection import _schema_uses_mysql, get_db_type, get_yahoo_cache_sqlite_path  # noqa: E402
-from yahoo_finance_client import _ensure_yahoo_cdn_table, _get_cache_db  # noqa: E402
+from core.db_connection import _schema_uses_mysql, get_db_type, get_yahoo_cache_sqlite_path  # noqa: E402
+from clients.yahoo_finance_client import _ensure_yahoo_cdn_table, _get_cache_db  # noqa: E402
 
 
 def main() -> int:

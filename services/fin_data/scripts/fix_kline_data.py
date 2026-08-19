@@ -13,7 +13,7 @@ import logging
 
 # Tushare token 从环境变量或项目 .env 文件读取（不在代码中硬编码）
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tushare_client_pool import _read_env_token as _read_token
+from clients.tushare_client_pool import _read_env_token as _read_token
 
 _token = _read_token()
 if not _token:
@@ -21,7 +21,7 @@ if not _token:
     sys.exit(1)
 os.environ['TUSHARE_TOKEN'] = _token
 
-from crawl_kline_stats import (
+from crawl.crawl_kline_stats import (
     fetch_and_store_daily,
     calc_stats_from_db,
     save_stats_to_db,

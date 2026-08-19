@@ -8,7 +8,7 @@ import pytest
 
 def test_cli_dates_output_structure():
     """cli_dates 输出为合法 JSON，且包含 dates、count。"""
-    from query_api import cli_dates
+    from app.main import cli_dates
     buf = StringIO()
     old_stdout = sys.stdout
     try:
@@ -23,7 +23,7 @@ def test_cli_dates_output_structure():
 
 def test_cli_list_output_structure():
     """cli_list 输出为合法 JSON，且包含 date、count、items。"""
-    from query_api import cli_list
+    from app.main import cli_list
     buf = StringIO()
     old_stdout = sys.stdout
     try:

@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any
 
-from tushare_routes_util import call as _tushare_call, df_to_records as _df_to_records
+from routes.tushare.routes_util import call as _tushare_call, df_to_records as _df_to_records
 
 from ._cache import _upsert_mirror, ensure_mirror_tables_inner
 from ._schema import TABLE_COLS, TUSHARE_API

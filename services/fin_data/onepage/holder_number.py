@@ -86,7 +86,7 @@ def latest_from_rows(rows: Any) -> dict[str, Any]:
 
 
 def _tushare_rows(ts_code: str) -> list[dict[str, Any]]:
-    from tushare_routes_util import call, df_to_records
+    from routes.tushare.routes_util import call, df_to_records
 
     df = call("stk_holdernumber", ts_code=ts_code, limit=16)
     return df_to_records(df)

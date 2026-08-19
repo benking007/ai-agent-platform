@@ -31,8 +31,8 @@ import sys
 from datetime import datetime, timedelta
 from typing import Any
 
-from db_connection import execute_schema, get_connection
-from tushare_routes_util import call as _tushare_call, df_to_records as _df_to_records
+from core.db_connection import execute_schema, get_connection
+from routes.tushare.routes_util import call as _tushare_call, df_to_records as _df_to_records
 
 from ._schema import ALL_DDL, TABLE_COLS, TABLE_DATE_COL, TUSHARE_API
 

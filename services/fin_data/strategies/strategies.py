@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 # 统一从 db 读，避免循环导入
 def _db():
-    from db import (
+    from core.db import (
         list_eastmoney_org_trade_by_date,
         list_sentiment_popular_by_date,
         list_yp_topic_by_date,
@@ -247,7 +247,7 @@ def run_flash_driven(
     策略：快讯驱动。用预设或传入关键词筛当日快讯（标题/摘要）与当日题材（板块名/驱动逻辑），
     输出「关键词 -> 命中快讯 + 相关题材 + 题材成分股」的观察池。
     """
-    from db import list_by_date, list_yp_topic_by_date
+    from core.db import list_by_date, list_yp_topic_by_date
 
     keywords = keywords or DEFAULT_FLASH_KEYWORDS
     flashes = list_by_date(date_str, db_path=db_path)
@@ -340,7 +340,7 @@ def run_industry_leader_consensus(
          + weight_pool * (limit_up_days * 8)        (涨停池命中)
     """
     from industry_leaders import store as il_store
-    from db import (
+    from core.db import (
         list_eastmoney_org_trade_by_date,
         list_kline_stats_by_date,
         list_xuangubao_pool_by_date,

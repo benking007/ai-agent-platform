@@ -145,7 +145,7 @@ def _payload(code: str, records: list[dict[str, Any]], *, source: str) -> dict[s
 
 
 def _tushare_rows(ts_code: str) -> list[dict[str, Any]]:
-    from tushare_routes_util import call, df_to_records
+    from routes.tushare.routes_util import call, df_to_records
 
     end = datetime.now().date()
     start = end - timedelta(days=180)

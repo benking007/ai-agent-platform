@@ -26,8 +26,8 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse, JSONResponse
 
-from aspd_em_client import EmHttpError, em_get, em_get_json
-from aspd_pdf_cache import lru_sweep_if_over, research_pdf_path
+from clients.aspd_em_client import EmHttpError, em_get, em_get_json
+from clients.aspd_pdf_cache import lru_sweep_if_over, research_pdf_path
 
 from ._common import (
     bad_code_response,

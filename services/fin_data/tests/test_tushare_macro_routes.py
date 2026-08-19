@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
     captured: list[tuple[str, dict]] = []
 
     canned = {
@@ -41,7 +41,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import tushare_macro_routes
+    import routes.tushare_macro_routes
     app = FastAPI()
     app.include_router(tushare_macro_routes.router)
     return TestClient(app), captured
@@ -160,14 +160,14 @@ def test_pmi_passes_fields(client):
 # ---- error / limit -------------------------------------------------------
 
 def test_upstream_error_becomes_503(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
     monkeypatch.setattr(
         tcp, "call",
         lambda *_a, **_k: (_ for _ in ()).throw(
             tcp.TushareSkillUnavailable("auth")
         ),
     )
-    import tushare_macro_routes
+    import routes.tushare_macro_routes
     app = FastAPI()
     app.include_router(tushare_macro_routes.router)
     c = TestClient(app)
@@ -176,14 +176,14 @@ def test_upstream_error_becomes_503(monkeypatch):
 
 
 def test_limit_truncates(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def many(*_a, **_k):
         return [{"month": f"2026{m:02d}", "m2": 3000000.0 + m * 100.0}
                 for m in range(1, 12)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import tushare_macro_routes
+    import routes.tushare_macro_routes
     app = FastAPI()
     app.include_router(tushare_macro_routes.router)
     c = TestClient(app)

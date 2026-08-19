@@ -68,7 +68,7 @@ def main():
 
     # 2. 逐天获取日线 → 写入 legacy daily_kline（现行统计真源为 mirror_a_daily）
     print(f"\n📈 步骤 2/3: 获取日线数据并写入数据库...")
-    from db import init_db, upsert_daily_kline, count_daily_kline_by_date
+    from core.db import init_db, upsert_daily_kline, count_daily_kline_by_date
     init_db()
 
     current = datetime.now() - timedelta(days=1)
@@ -134,7 +134,7 @@ def main():
 
     # 3. 基于 mirror_a_daily 计算统计
     print(f"\n🧮 步骤 3/3: 计算红 K 线统计...")
-    from crawl_kline_stats import calc_stats_from_db, save_stats_to_db, save_stats_to_json
+    from crawl.crawl_kline_stats import calc_stats_from_db, save_stats_to_db, save_stats_to_json
 
     stats = calc_stats_from_db(lookback=args.lookback)
     if stats:

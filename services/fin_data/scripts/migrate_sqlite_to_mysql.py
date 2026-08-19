@@ -31,7 +31,7 @@ import time
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _ROOT)
 
-from db_config import DB_SQLITE_PATH, is_mysql
+from core.db_config import DB_SQLITE_PATH, is_mysql
 
 
 def get_sqlite_conn(path: str) -> sqlite3.Connection:
@@ -41,7 +41,7 @@ def get_sqlite_conn(path: str) -> sqlite3.Connection:
 
 
 def get_mysql_conn():
-    from db_config import DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, DB_CHARSET
+    from core.db_config import DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, DB_CHARSET
     import pymysql
     import pymysql.cursors
     return pymysql.connect(
@@ -89,12 +89,12 @@ def create_mysql_tables(mysql_conn, sqlite_conn: sqlite3.Connection):
     在 MySQL 中建表。优先使用代码中的 SCHEMA_SQL（最新定义），
     回退到 SQLite master 中的建表 SQL。
     """
-    from db_connection import adapt_schema, execute_schema
+    from core.db_connection import adapt_schema, execute_schema
     cursor = mysql_conn.cursor()
 
     # 1) 用代码中最新的 schema 建表（涵盖所有列包括 crawl_date 等）
     try:
-        from db import SCHEMA_SQL as main_schema
+        from core.db import SCHEMA_SQL as main_schema
         for stmt in main_schema.split(";"):
             stmt = stmt.strip()
             if not stmt or stmt.upper().startswith("PRAGMA"):
@@ -111,7 +111,7 @@ def create_mysql_tables(mysql_conn, sqlite_conn: sqlite3.Connection):
 
     # 2) 确保 _ensure_yp_topic_tables 中的辅助表也建好
     try:
-        from db import _ensure_yp_topic_tables
+        from core.db import _ensure_yp_topic_tables
     except ImportError:
         pass
 
@@ -134,7 +134,7 @@ def create_mysql_tables(mysql_conn, sqlite_conn: sqlite3.Connection):
 
     # 4) cron 表
     try:
-        from cron_store import CRON_SCHEMA
+        from cron.cron_store import CRON_SCHEMA
         for stmt in CRON_SCHEMA.split(";"):
             stmt = stmt.strip()
             if not stmt:

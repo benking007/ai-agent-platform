@@ -15,10 +15,10 @@ from typing import Any, Sequence
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
-from cboe_pcr_client import fetch_latest_pcr, pcr_to_temperature_score
-from fred_client import fetch_credit_spreads, fetch_fred_series_observations
-from spy_holdings_client import fetch_spy_holdings, fetch_spy_ma200_data, spy_components_to_width
-from yahoo_finance_client import fetch_quote
+from clients.cboe_pcr_client import fetch_latest_pcr, pcr_to_temperature_score
+from clients.fred_client import fetch_credit_spreads, fetch_fred_series_observations
+from clients.spy_holdings_client import fetch_spy_holdings, fetch_spy_ma200_data, spy_components_to_width
+from clients.yahoo_finance_client import fetch_quote
 
 try:
     import numpy as np
@@ -501,8 +501,8 @@ def _ensure_temperature_cache_tables() -> None:
     global _TEMPERATURE_CACHE_TABLES_READY
     if _TEMPERATURE_CACHE_TABLES_READY:
         return
-    from db_config import is_mysql
-    from db_connection import execute_schema, get_connection
+    from core.db_config import is_mysql
+    from core.db_connection import execute_schema, get_connection
 
     conn = get_connection()
     try:
@@ -517,7 +517,7 @@ def _ensure_temperature_cache_tables() -> None:
 
 
 def _db_fetchone(sql: str, params: Sequence[Any]) -> dict[str, Any] | None:
-    from db_connection import get_connection
+    from core.db_connection import get_connection
 
     _ensure_temperature_cache_tables()
     conn = get_connection()
@@ -529,7 +529,7 @@ def _db_fetchone(sql: str, params: Sequence[Any]) -> dict[str, Any] | None:
 
 
 def _db_execute(sql: str, params: Sequence[Any]) -> None:
-    from db_connection import get_connection
+    from core.db_connection import get_connection
 
     _ensure_temperature_cache_tables()
     conn = get_connection()

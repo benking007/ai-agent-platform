@@ -1,7 +1,7 @@
 """db 模块单元测试。"""
 import pytest
 
-from db import (
+from core.db import (
     count_by_date,
     get_by_id,
     get_latest,
@@ -52,7 +52,7 @@ def test_list_by_date_range(db_with_data):
 
 def test_list_premarket(db_with_data):
     # 2026-03-11 盘前 = 当日 0:00 ~ 9:30。mock 截止戳为 9:30 北京（1773178200）避免系统时区差异
-    import db as dbmod
+    import core.db as dbmod
     end_ts_930_beijing = 1773178200  # 2026-03-11 09:30 北京时间
     original = dbmod._premarket_end_ts
     try:
@@ -100,7 +100,7 @@ def test_list_dates(db_with_data):
 
 def test_xuangubao_pool_table(temp_db):
     """选股通全表存在且可查询空列表。"""
-    from db import init_db, list_xuangubao_pool_dates, list_xuangubao_pool_by_date
+    from core.db import init_db, list_xuangubao_pool_dates, list_xuangubao_pool_by_date
     init_db(temp_db)
     conn = __import__("sqlite3").connect(temp_db)
     cur = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='xuangubao_pool'")
@@ -114,7 +114,7 @@ def test_xuangubao_pool_table(temp_db):
 
 def test_xuangubao_pool_upsert_and_list(temp_db):
     """选股通全写入与按日按池查询。"""
-    from db import init_db, upsert_xuangubao_pool_day, list_xuangubao_pool_by_date, list_xuangubao_pool_dates
+    from core.db import init_db, upsert_xuangubao_pool_day, list_xuangubao_pool_by_date, list_xuangubao_pool_dates
     init_db(temp_db)
     pools = {
         "limit_up": [
@@ -138,7 +138,7 @@ def test_xuangubao_pool_upsert_and_list(temp_db):
 
 def test_eastmoney_org_trade_table_and_dates(temp_db):
     """机构买卖表存在且日期列表/按日查询基础可用。"""
-    from db import (
+    from core.db import (
         init_db,
         list_eastmoney_org_trade_dates,
         list_eastmoney_org_trade_by_date,
@@ -161,7 +161,7 @@ def test_eastmoney_org_trade_table_and_dates(temp_db):
 
 def test_eastmoney_org_trade_upsert_and_query(temp_db):
     """机构买卖按日替换写入 + 查询/搜索。"""
-    from db import (
+    from core.db import (
         init_db,
         upsert_eastmoney_org_trade_day,
         list_eastmoney_org_trade_dates,
@@ -228,7 +228,7 @@ def test_eastmoney_org_trade_upsert_and_query(temp_db):
 
 def test_emo_mover_interpret_table_and_apis(temp_db):
     """情绪异动解读表结构与基本读写接口。"""
-    from db import (
+    from core.db import (
         init_db,
         upsert_emo_mover,
         list_emo_mover_dates,

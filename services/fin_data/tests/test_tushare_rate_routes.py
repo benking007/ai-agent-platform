@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
     captured: list[tuple[str, dict]] = []
 
     canned = {
@@ -71,7 +71,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import tushare_rate_routes
+    import routes.tushare_rate_routes
     app = FastAPI()
     app.include_router(tushare_rate_routes.router)
     return TestClient(app), captured
@@ -212,14 +212,14 @@ def test_us_treasury_requires_one(client, path):
 # ---- error / limit -------------------------------------------------------
 
 def test_upstream_error_becomes_503(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
     monkeypatch.setattr(
         tcp, "call",
         lambda *_a, **_k: (_ for _ in ()).throw(
             tcp.TushareSkillUnavailable("rate limit")
         ),
     )
-    import tushare_rate_routes
+    import routes.tushare_rate_routes
     app = FastAPI()
     app.include_router(tushare_rate_routes.router)
     c = TestClient(app)
@@ -228,14 +228,14 @@ def test_upstream_error_becomes_503(monkeypatch):
 
 
 def test_limit_truncates(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def many(*_a, **_k):
         return [{"date": f"202604{i:02d}", "on": 1.85 + i * 0.01}
                 for i in range(1, 50)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import tushare_rate_routes
+    import routes.tushare_rate_routes
     app = FastAPI()
     app.include_router(tushare_rate_routes.router)
     c = TestClient(app)

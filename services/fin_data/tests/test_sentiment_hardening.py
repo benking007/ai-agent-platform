@@ -1,7 +1,7 @@
 from sentiment import config
 from sentiment.multi_factor import MultiFactorModel
 from sentiment.report_generator import ReportGenerator
-from sentiment_routes import _analysis_payload
+from routes.sentiment_routes import _analysis_payload
 
 
 def _assert_score(result):

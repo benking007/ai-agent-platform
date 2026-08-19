@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     captured: list[tuple[str, dict]] = []
 
@@ -92,7 +92,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import tushare_flow_routes
+    import routes.tushare_flow_routes
     app = FastAPI()
     app.include_router(tushare_flow_routes.router)
     return TestClient(app), captured
@@ -262,13 +262,13 @@ def test_ccass_stat_routes_to_ccass_hold(client):
 # ---- error / limit -------------------------------------------------------
 
 def test_upstream_error_becomes_503(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def boom(*_a, **_k):
         raise tcp.TushareSkillUnavailable("token missing")
 
     monkeypatch.setattr(tcp, "call", boom)
-    import tushare_flow_routes
+    import routes.tushare_flow_routes
     app = FastAPI()
     app.include_router(tushare_flow_routes.router)
     c = TestClient(app)
@@ -278,14 +278,14 @@ def test_upstream_error_becomes_503(monkeypatch):
 
 
 def test_limit_truncates(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def many(*_a, **_k):
         return [{"ts_code": f"60{i:04d}.SH", "trade_date": "20260430",
                  "rzye": 1e8 + i} for i in range(60)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import tushare_flow_routes
+    import routes.tushare_flow_routes
     app = FastAPI()
     app.include_router(tushare_flow_routes.router)
     c = TestClient(app)

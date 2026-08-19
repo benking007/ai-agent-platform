@@ -84,7 +84,7 @@ cmd_init_db() {
     _ensure_venv
     info "初始化数据库和数据目录..."
     cd "$FIN_DATA_DIR"
-    "${VENV_DIR}/bin/python3" -c "from db import init_db; init_db(); print('数据库初始化完成')"
+    "${VENV_DIR}/bin/python3" -c "from core.db import init_db; init_db(); print('数据库初始化完成')"
 
     # 验证
     local db_path="${FIN_DATA_DIR}/data/fin_data.db"
@@ -144,7 +144,7 @@ cmd_start() {
         warn "请在 .env 中填写 FIN_DATA_ADMIN_PASSWORD=... 后重启"
     fi
 
-    nohup "${VENV_DIR}/bin/uvicorn" query_api:app \
+    nohup "${VENV_DIR}/bin/uvicorn" app.main:app \
         --host "$HOST" --port "$PORT" \
         --log-level info \
         >> "$LOG_FILE" 2>&1 &
@@ -265,7 +265,7 @@ StartLimitBurst=5
 Type=simple
 User=root
 WorkingDirectory=${FIN_DATA_DIR}
-ExecStart=${VENV_DIR}/bin/uvicorn query_api:app --host ${HOST} --port ${PORT} --log-level info
+ExecStart=${VENV_DIR}/bin/uvicorn app.main:app --host ${HOST} --port ${PORT} --log-level info
 ExecStartPost=${FIN_DATA_DIR}/scripts/wait_health.sh ${PORT}
 Restart=always
 RestartSec=5

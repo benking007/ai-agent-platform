@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     captured: list[tuple[str, dict]] = []
     canned = {
@@ -42,7 +42,7 @@ def client(monkeypatch):
         raise AssertionError(f"unexpected api: {api_name}")
 
     monkeypatch.setattr(tcp, "call", fake_call)
-    import tushare_spot_fx_routes
+    import routes.tushare_spot_fx_routes
     app = FastAPI()
     app.include_router(tushare_spot_fx_routes.router)
     return TestClient(app), captured
@@ -113,7 +113,7 @@ def test_fx_daily(client):
 # ---- error normalisation --------------------------------------------------
 
 def test_upstream_error_becomes_503(client, monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def boom(*_a, **_k):
         raise tcp.TushareSkillUnavailable("rate limit exceeded")
@@ -126,7 +126,7 @@ def test_upstream_error_becomes_503(client, monkeypatch):
 
 
 def test_limit_truncates(client, monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def many(*_a, **_k):
         return [{"ts_code": f"Au{i}", "ts_name": f"金{i}",

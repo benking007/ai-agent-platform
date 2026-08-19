@@ -26,7 +26,7 @@ def test_a_share_ts_code_guess_supports_bj():
 
 
 def test_web_quote_rejects_unknown_source():
-    import web_quote_routes
+    import routes.web_quote_routes
 
     c = _client_for(web_quote_routes.router)
     r = c.get("/api/v1/web/quote", params={"symbol": "AAPL", "source": "bad"})
@@ -35,7 +35,7 @@ def test_web_quote_rejects_unknown_source():
 
 
 def test_yahoo_finance_client_parses_index_meta():
-    from yahoo_finance_client import normalize_yahoo_symbol, parse_yahoo_meta
+    from clients.yahoo_finance_client import normalize_yahoo_symbol, parse_yahoo_meta
 
     assert normalize_yahoo_symbol(".INX") == "^GSPC"
     assert normalize_yahoo_symbol(".NDX") == "^NDX"
@@ -67,7 +67,7 @@ def test_yahoo_finance_client_parses_index_meta():
 
 
 def test_yahoo_fetch_quote_range_param_does_not_shadow_retry(monkeypatch):
-    import yahoo_finance_client
+    import clients.yahoo_finance_client
 
     class FakeResponse:
         status_code = 200
@@ -122,7 +122,7 @@ def test_yahoo_fetch_quote_range_param_does_not_shadow_retry(monkeypatch):
 
 
 def test_yahoo_finance_client_parses_history_rows():
-    from yahoo_finance_client import parse_yahoo_history
+    from clients.yahoo_finance_client import parse_yahoo_history
 
     rows = parse_yahoo_history(
         {"gmtoffset": 0},
@@ -147,7 +147,7 @@ def test_spy_holdings_parser_reads_ssga_xlsx_shape():
 
     import openpyxl
 
-    from spy_holdings_client import _parse_spy_holdings_xlsx, spy_components_to_width
+    from clients.spy_holdings_client import _parse_spy_holdings_xlsx, spy_components_to_width
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -178,7 +178,7 @@ def test_spy_holdings_parser_reads_ssga_xlsx_shape():
 
 
 def test_cboe_pcr_html_parser_and_score_direction():
-    from cboe_pcr_client import _parse_cboe_daily_html, pcr_to_temperature_score
+    from clients.cboe_pcr_client import _parse_cboe_daily_html, pcr_to_temperature_score
 
     html = """
     <input placeholder="yyyy/mm/dd" value="28 July 2026" />
@@ -431,7 +431,7 @@ def test_us_temperature_prd_v1_boundaries():
 
 
 def test_web_quote_auto_uses_yahoo_primary_for_us_index(monkeypatch):
-    import web_quote_routes
+    import routes.web_quote_routes
 
     async def fake_yahoo(symbol, range="1d", interval="1d", timeout=8.0, market="auto"):
         return {
@@ -470,7 +470,7 @@ def test_gold_spread_rejects_bad_trade_date():
 
 
 def test_kline_top_rejects_bad_order_by_before_db_lookup():
-    import kline_routes
+    import routes.kline_routes
 
     c = _client_for(kline_routes.router)
     r = c.get("/api/v1/kline/top", params={"by": "unknown"})
@@ -515,9 +515,9 @@ def test_composite_fetch_json_dedup_failure_unblocks_waiters(monkeypatch):
 
 
 def test_legacy_tushare_finance_indicator_proxies_new_route(monkeypatch):
-    import api_routes
+    import routes.api_routes
     import data_mirror
-    import tushare_fina_routes
+    import routes.tushare_fina_routes
 
     monkeypatch.setattr(data_mirror, "MIRROR_ENABLED", False)
     monkeypatch.setattr(
@@ -559,7 +559,7 @@ def test_mirror_refresh_requires_admin_password(monkeypatch):
 
 
 def test_flash_aliases_marked_deprecated_in_openapi():
-    import flash_routes
+    import routes.flash_routes
 
     app = FastAPI()
     app.include_router(flash_routes.router)
@@ -578,9 +578,9 @@ def test_flash_aliases_marked_deprecated_in_openapi():
 
 
 def test_low_usage_legacy_routes_marked_deprecated_in_openapi():
-    import api_routes
-    import decision_routes
-    import tushare_etf_routes
+    import routes.api_routes
+    import routes.decision_routes
+    import routes.tushare_etf_routes
 
     app = FastAPI()
     app.include_router(api_routes.router)

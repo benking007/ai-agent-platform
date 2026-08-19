@@ -1,5 +1,5 @@
-import db as db_mod
-import paper_trade
+import core.db as db_mod
+import services.paper_trade
 
 
 def test_close_external_position_supports_partial_close(temp_db, monkeypatch):

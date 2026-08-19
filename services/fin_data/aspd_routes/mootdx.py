@@ -11,10 +11,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
-from aspd_mootdx_client import F10_CATEGORIES, MootdxError
-from aspd_mootdx_client import f10 as mootdx_f10
-from aspd_mootdx_client import quotes_realtime as mootdx_quotes_realtime
-from aspd_mootdx_client import transaction_recent as mootdx_transaction
+from clients.aspd_mootdx_client import F10_CATEGORIES, MootdxError
+from clients.aspd_mootdx_client import f10 as mootdx_f10
+from clients.aspd_mootdx_client import quotes_realtime as mootdx_quotes_realtime
+from clients.aspd_mootdx_client import transaction_recent as mootdx_transaction
 
 from ._common import bad_code_response, first_valid_code, log, service_unavailable, split_codes
 

@@ -134,7 +134,7 @@ async def _resolve_etf_feeder(ts_code: str, fund_name: str = "") -> str | None:
     # 如果 fund_name 为空，尝试从 fund/basic 拿（直接调 tushare_client_pool）
     if not fund_name:
         try:
-            from tushare_client_pool import call as tscall
+            from clients.tushare_client_pool import call as tscall
             df = tscall('fund_basic', ts_code=ts_code, ttl=3600)
             names = df['name'].tolist() if hasattr(df, 'name') else []
             if names:

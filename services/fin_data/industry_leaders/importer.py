@@ -456,7 +456,7 @@ def import_from_yp_topic(
     优品题材：把每个 plate 当作一个外部行业 (IND_EXT_<plate_code>)，
     取 stocks[0:top_per_topic] 写入候选龙头，按 rank 给分。
     """
-    from db import list_yp_topic_by_date
+    from core.db import list_yp_topic_by_date
 
     topics = list_yp_topic_by_date(
         date_str, max_stocks_per_topic=top_per_topic, db_path=db_path,
@@ -504,7 +504,7 @@ def import_from_org_trade(
     机构买卖（东财）：当日净买入 top N，对其已收录的行业池逐一加分。
     rank 1-10:+15；11-30:+10；其余:+5。
     """
-    from db import list_eastmoney_org_trade_by_date
+    from core.db import list_eastmoney_org_trade_by_date
 
     rows = list_eastmoney_org_trade_by_date(date_str, db_path=db_path) or []
     rows = rows[:top_n]
@@ -546,7 +546,7 @@ def import_from_kline_stats(
     """
     红K线统计：取当日 30日红K线天数 top + 30日涨幅 top，对池内标的加分。
     """
-    from db import list_kline_stats_by_date
+    from core.db import list_kline_stats_by_date
 
     rows_red = list_kline_stats_by_date(
         date_str, order_by="red_days_in_period", limit=top_n, db_path=db_path,
@@ -600,7 +600,7 @@ def import_from_xuangubao(
     """
     选股宝涨停相关池：连板天数 × 8 加分，对池内标的执行。
     """
-    from db import list_xuangubao_pool_by_date
+    from core.db import list_xuangubao_pool_by_date
 
     pool_names = pool_names or ["limit_up", "yesterday_limit_up"]
     pool_data = list_xuangubao_pool_by_date(date_str, db_path=db_path)

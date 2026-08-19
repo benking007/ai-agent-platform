@@ -1,14 +1,14 @@
 from datetime import datetime
 
-from db import (
+from core.db import (
     get_connection,
     init_db,
     list_yp_topic_by_date,
     replace_yp_topic_stocks,
     upsert_yp_topic_daily,
 )
-from topic_ranking import rank_topics
-from sources import get_source_handlers
+from services.topic_ranking import rank_topics
+from clients.sources import get_source_handlers
 
 
 def _seed_topics(db_path, date):

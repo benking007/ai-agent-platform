@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from aspd_health import snapshot as health_snapshot
+from clients.aspd_health import snapshot as health_snapshot
 
 router = APIRouter()
 

@@ -6,7 +6,7 @@ import sys
 import os
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from realtime_conditions import STRATEGY_QUERIES, fetch_realtime_conditions
+from services.realtime_conditions import STRATEGY_QUERIES, fetch_realtime_conditions
 
 def main():
     base = "http://127.0.0.1:8000"

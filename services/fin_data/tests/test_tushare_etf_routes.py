@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 def client(monkeypatch):
     """Patch tushare_client_pool so calls return canned data, then mount
     the ETF router on a throwaway app."""
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     captured: list[tuple[str, dict]] = []
 
@@ -66,7 +66,7 @@ def client(monkeypatch):
     # Import router *after* monkeypatching so the module's import-time
     # `import tushare_client_pool as _pool` binding still resolves to the
     # patched module attributes (we patch attributes, not rebind).
-    import tushare_etf_routes
+    import routes.tushare_etf_routes
     tushare_etf_routes._etf_basic_cached.cache_clear()
     app = FastAPI()
     app.include_router(tushare_etf_routes.router)
@@ -171,7 +171,7 @@ def test_etf_realtime_passes_ts_code(client):
 
 
 def test_upstream_error_becomes_503(client, monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def boom(*_a, **_k):
         raise tcp.TushareSkillUnavailable("rate limit exceeded")
@@ -200,7 +200,7 @@ def test_cache_stats_endpoint(client):
 def test_df_to_records_handles_dataframe_with_nan():
     """Direct unit test for the helper since fake fixtures use lists."""
     pd = pytest.importorskip("pandas")
-    import tushare_etf_routes as r
+    import routes.tushare_etf_routes as r
 
     df = pd.DataFrame([{"a": 1.0, "b": float("nan")}, {"a": 2.0, "b": 3.0}])
     rows = r._df_to_records(df)

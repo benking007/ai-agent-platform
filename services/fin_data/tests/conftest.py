@@ -9,7 +9,7 @@ import pytest
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from db import init_db, upsert_items
+from core.db import init_db, upsert_items
 
 # 测试用样本（与同花顺 API 结构一致）
 SAMPLE_ITEMS = [

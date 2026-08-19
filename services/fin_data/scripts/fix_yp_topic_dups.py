@@ -54,7 +54,7 @@ def main() -> int:
                 v = v[1:-1]
             os.environ.setdefault(k.strip(), v)
 
-    from db_connection import get_connection, is_mysql
+    from core.db_connection import get_connection, is_mysql
 
     if not is_mysql():
         _log("[info] 当前 DB_TYPE=sqlite，本脚本专治 MySQL 迁移遗留问题；SQLite 下 UNIQUE 约束一般已生效，无需处理。")

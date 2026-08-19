@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
     captured: list[tuple[str, dict]] = []
 
     canned = {
@@ -77,7 +77,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import tushare_cbbond_routes
+    import routes.tushare_cbbond_routes
     app = FastAPI()
     app.include_router(tushare_cbbond_routes.cb_router)
     app.include_router(tushare_cbbond_routes.bond_router)
@@ -233,14 +233,14 @@ def test_bond_otc_best_quote_requires_one(client):
 # ---- error / limit -------------------------------------------------------
 
 def test_upstream_error_becomes_503(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
     monkeypatch.setattr(
         tcp, "call",
         lambda *_a, **_k: (_ for _ in ()).throw(
             tcp.TushareSkillUnavailable("rate limit")
         ),
     )
-    import tushare_cbbond_routes
+    import routes.tushare_cbbond_routes
     app = FastAPI()
     app.include_router(tushare_cbbond_routes.cb_router)
     c = TestClient(app)
@@ -249,14 +249,14 @@ def test_upstream_error_becomes_503(monkeypatch):
 
 
 def test_limit_truncates(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def many(*_a, **_k):
         return [{"ts_code": f"11{i:04d}.SH", "trade_date": "20260430",
                  "close": 110.0 + i} for i in range(60)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import tushare_cbbond_routes
+    import routes.tushare_cbbond_routes
     app = FastAPI()
     app.include_router(tushare_cbbond_routes.cb_router)
     c = TestClient(app)

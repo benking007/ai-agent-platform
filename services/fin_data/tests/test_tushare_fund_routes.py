@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     captured: list[tuple[str, dict]] = []
 
@@ -69,7 +69,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import tushare_fund_routes
+    import routes.tushare_fund_routes
     app = FastAPI()
     app.include_router(tushare_fund_routes.router)
     return TestClient(app), captured
@@ -204,7 +204,7 @@ def test_sales_vol_with_filter(client):
 # ---- error normalisation --------------------------------------------------
 
 def test_upstream_error_becomes_503(client, monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def boom(*_a, **_k):
         raise tcp.TushareSkillUnavailable("rate limit exceeded")
@@ -218,7 +218,7 @@ def test_upstream_error_becomes_503(client, monkeypatch):
 
 def test_limit_truncates_response(client, monkeypatch):
     """Force a fake to return many rows so we can exercise the limit cap."""
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def many(*_a, **_k):
         return [{"ts_code": f"f{i}.SH", "name": f"基金{i}",

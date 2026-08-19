@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     captured: list[tuple[str, dict]] = []
 
@@ -79,7 +79,7 @@ def client(monkeypatch):
     import data_mirror
     monkeypatch.setattr(data_mirror, "MIRROR_ENABLED", False)
 
-    import tushare_stock_routes
+    import routes.tushare_stock_routes
     app = FastAPI()
     app.include_router(tushare_stock_routes.router)
     return TestClient(app), captured
@@ -268,13 +268,13 @@ def test_adj_factor_scrubs_nan(client):
 # ---- error normalisation --------------------------------------------------
 
 def test_upstream_error_becomes_503(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def boom(*_a, **_k):
         raise tcp.TushareSkillUnavailable("rate limit exceeded")
 
     monkeypatch.setattr(tcp, "call", boom)
-    import tushare_stock_routes
+    import routes.tushare_stock_routes
     app = FastAPI()
     app.include_router(tushare_stock_routes.router)
     c = TestClient(app)
@@ -285,14 +285,14 @@ def test_upstream_error_becomes_503(monkeypatch):
 
 def test_limit_truncates_response(monkeypatch):
     """Force a fake to return many rows so we can exercise the limit cap."""
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def many(*_a, **_k):
         return [{"ts_code": f"60{i:04d}.SH", "name": f"S{i}",
                  "market": "主板", "list_status": "L"} for i in range(80)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import tushare_stock_routes
+    import routes.tushare_stock_routes
     app = FastAPI()
     app.include_router(tushare_stock_routes.router)
     c = TestClient(app)

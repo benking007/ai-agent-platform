@@ -80,13 +80,13 @@ CREATE INDEX IF NOT EXISTS idx_industry_leader_history_stock
 
 def get_db_path() -> str:
     """复用主库路径。"""
-    from db import get_db_path as _main_db_path
+    from core.db import get_db_path as _main_db_path
     return _main_db_path()
 
 
 def get_connection(db_path: Optional[str] = None):
     """获取数据库连接（MySQL 或 SQLite，由 db_config 决定）。"""
-    from db_connection import get_connection as _get_conn
+    from core.db_connection import get_connection as _get_conn
     return _get_conn(db_path=db_path)
 
 
@@ -154,7 +154,7 @@ def _migrate_industry_leaders(conn: sqlite3.Connection) -> None:
 
 def init_tables(db_path: Optional[str] = None) -> None:
     """创建 industry_leaders 相关表（幂等），并对旧库执行迁移。"""
-    from db_connection import execute_schema, is_mysql
+    from core.db_connection import execute_schema, is_mysql
     conn = get_connection(db_path)
     try:
         execute_schema(conn, SCHEMA_SQL)

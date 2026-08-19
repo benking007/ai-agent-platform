@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
     captured: list[tuple[str, dict]] = []
 
     canned = {
@@ -83,7 +83,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import tushare_futopt_routes
+    import routes.tushare_futopt_routes
     app = FastAPI()
     app.include_router(tushare_futopt_routes.fut_router)
     app.include_router(tushare_futopt_routes.opt_router)
@@ -295,14 +295,14 @@ def test_opt_mins_rejects_bad_freq(client):
 # ---- error / limit -------------------------------------------------------
 
 def test_upstream_error_becomes_503(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
     monkeypatch.setattr(
         tcp, "call",
         lambda *_a, **_k: (_ for _ in ()).throw(
             tcp.TushareSkillUnavailable("权限不足")
         ),
     )
-    import tushare_futopt_routes
+    import routes.tushare_futopt_routes
     app = FastAPI()
     app.include_router(tushare_futopt_routes.fut_router)
     c = TestClient(app)
@@ -311,14 +311,14 @@ def test_upstream_error_becomes_503(monkeypatch):
 
 
 def test_limit_truncates(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def many(*_a, **_k):
         return [{"ts_code": f"CU{i:04d}.SHF", "trade_date": "20260430",
                  "close": 78000 + i} for i in range(60)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import tushare_futopt_routes
+    import routes.tushare_futopt_routes
     app = FastAPI()
     app.include_router(tushare_futopt_routes.fut_router)
     c = TestClient(app)

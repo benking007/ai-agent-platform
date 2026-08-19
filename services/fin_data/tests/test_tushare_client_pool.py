@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-import tushare_client_pool as tcp
+import clients.tushare_client_pool as tcp
 
 
 class _FakeClient:

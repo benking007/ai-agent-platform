@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     captured: list[tuple[str, dict]] = []
 
@@ -99,7 +99,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import tushare_fina_routes
+    import routes.tushare_fina_routes
     app = FastAPI()
     app.include_router(tushare_fina_routes.router)
     return TestClient(app), captured
@@ -328,13 +328,13 @@ def test_holdernumber_routes(client):
 # ---- error normalisation -------------------------------------------------
 
 def test_upstream_error_becomes_503(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def boom(*_a, **_k):
         raise tcp.TushareSkillUnavailable("rate limit")
 
     monkeypatch.setattr(tcp, "call", boom)
-    import tushare_fina_routes
+    import routes.tushare_fina_routes
     app = FastAPI()
     app.include_router(tushare_fina_routes.router)
     c = TestClient(app)
@@ -347,14 +347,14 @@ def test_upstream_error_becomes_503(monkeypatch):
 
 
 def test_limit_truncates(monkeypatch):
-    import tushare_client_pool as tcp
+    import clients.tushare_client_pool as tcp
 
     def many(*_a, **_k):
         return [{"ts_code": "600519.SH", "end_date": f"2025{m:02d}30",
                  "revenue": 1e10 + m} for m in range(1, 50)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import tushare_fina_routes
+    import routes.tushare_fina_routes
     app = FastAPI()
     app.include_router(tushare_fina_routes.router)
     c = TestClient(app)

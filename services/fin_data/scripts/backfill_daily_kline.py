@@ -39,9 +39,9 @@ def main():
             if k and k not in os.environ:
                 os.environ[k] = v
 
-    from crawl_kline_stats import _get_pro, calc_stats_from_db, save_stats_to_db, save_stats_to_json
-    from db import upsert_daily_kline, count_daily_kline_by_date
-    from db_connection import get_connection
+    from crawl.crawl_kline_stats import _get_pro, calc_stats_from_db, save_stats_to_db, save_stats_to_json
+    from core.db import upsert_daily_kline, count_daily_kline_by_date
+    from core.db_connection import get_connection
 
     pro = _get_pro()
     if pro is None:

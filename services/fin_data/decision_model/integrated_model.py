@@ -98,7 +98,7 @@ def _fetch_data_for_date(date_str: str, db_path: Optional[str] = None) -> dict:
     if cached is not None:
         return cached
 
-    from db import (
+    from core.db import (
         list_eastmoney_org_trade_by_date,
         list_yp_topic_by_date,
         list_sentiment_popular_by_date,

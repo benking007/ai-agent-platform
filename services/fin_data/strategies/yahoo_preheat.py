@@ -8,7 +8,7 @@ os.environ.setdefault("YAHOO_V8_CACHE_TTL_SEC", str(5 * 60 * 60))
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from yahoo_finance_client import _cache_ttl_sec, _cache_put, fetch_quote
+from clients.yahoo_finance_client import _cache_ttl_sec, _cache_put, fetch_quote
 
 TARGETS = [
     ("^GSPC", "10y"),

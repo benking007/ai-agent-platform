@@ -6,8 +6,8 @@ import tempfile
 
 import pytest
 
-from db import init_db, list_by_date
-from sync_to_db import load_daily_file, list_daily_files, sync_all
+from core.db import init_db, list_by_date
+from scripts.sync_to_db import load_daily_file, list_daily_files, sync_all
 
 
 @pytest.fixture
@@ -61,7 +61,7 @@ def temp_db_path():
 
 def test_load_daily_file_and_list_dates(temp_data_dir):
     """测试从临时目录读取单日 JSON（需 patch _data_dir）。"""
-    import sync_to_db as mod
+    import scripts.sync_to_db as mod
     original = mod._data_dir
     try:
         mod._data_dir = lambda: temp_data_dir
@@ -76,7 +76,7 @@ def test_load_daily_file_and_list_dates(temp_data_dir):
 
 def test_sync_all(temp_data_dir, temp_db_path):
     """同步临时目录的 JSON 到临时 DB。"""
-    import sync_to_db as mod
+    import scripts.sync_to_db as mod
     original_data_dir = mod._data_dir
     try:
         mod._data_dir = lambda: temp_data_dir

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query
 
-from aspd_ths_client import ThsError, eps_forecast
+from clients.aspd_ths_client import ThsError, eps_forecast
 
 from ._common import bad_code_response, first_valid_code, log, service_unavailable
 

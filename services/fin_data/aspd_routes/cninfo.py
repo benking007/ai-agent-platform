@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query
 
-from aspd_cninfo_client import CninfoError, query_announcements
+from clients.aspd_cninfo_client import CninfoError, query_announcements
 
 from ._common import bad_code_response, first_valid_code, log, service_unavailable
 

@@ -1,0 +1,348 @@
+"""/health 与 /health/dashboard 端点 — 健康检查 + 全量诊断看板。
+
+/health         — 轻量探活（API + DB + 启动状态），负载均衡/systemd 用
+/health/dashboard — 全量诊断：数据源新鲜度、cron 状态、上游端点健康、告警汇总
+                     agent 巡检/运维排查一键入口
+"""
+
+import os
+import time
+from datetime import datetime, timezone, timedelta
+from typing import Any, Optional
+
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
+
+from core.db import get_connection
+from core._runtime_state import startup_status
+
+router = APIRouter(tags=["system"])
+
+# ---------------------------------------------------------------------------
+# 数据源元信息：table + date_column + 中文名 + 期望新鲜度（天）
+# ---------------------------------------------------------------------------
+BEIJING_TZ = timezone(timedelta(hours=8))
+STALE_THRESHOLD_DAYS = 3  # 超过 3 个自然日未更新 → stale
+
+DATA_SOURCES = [
+    {"name": "ths_flash",           "table": "ths_flash",           "date_col": "date",       "label": "同花顺快讯",       "stale_days": 3},
+    {"name": "yp_topic",            "table": "yp_topic_daily",      "date_col": "date",       "label": "优品题材",         "stale_days": 3},
+    {"name": "xuangubao_pool",      "table": "xuangubao_pool",      "date_col": "date",       "label": "选股通全池",       "stale_days": 3},
+    {"name": "eastmoney_org_trade", "table": "eastmoney_org_trade", "date_col": "date",       "label": "机构交易席位",     "stale_days": 3},
+    {"name": "emo_mover_interpret", "table": "emo_mover_interpret", "date_col": "date",       "label": "情绪异动解读",     "stale_days": 3},
+    {"name": "sentiment_popular",   "table": "sentiment_popular",   "date_col": "date",       "label": "人气榜",           "stale_days": 3},
+    {"name": "daily_kline",         "table": "mirror_a_daily",      "date_col": "trade_date", "label": "A股日线",          "stale_days": 3, "date_fmt": "YYYYMMDD"},
+    {"name": "kline_stats",         "table": "kline_stats",         "date_col": "date",       "label": "红K线统计(A股)",   "stale_days": 7},
+    {"name": "hk_kline_stats",     "table": "hk_kline_stats",     "date_col": "date",       "label": "红K线统计(港股)",  "stale_days": 7},
+]
+
+_DASHBOARD_CACHE_TTL_SECONDS = max(
+    0,
+    int(os.getenv("FIN_DATA_HEALTH_DASHBOARD_TTL_SECONDS", "30")),
+)
+_DASHBOARD_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _today_str() -> str:
+    return datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
+
+
+def _stale_days(latest_date_str: str, date_fmt: str = "YYYY-MM-DD") -> int:
+    """计算 latest_date 距今多少天。无法解析返回 -1。"""
+    try:
+        if date_fmt == "YYYYMMDD" and len(latest_date_str) == 8:
+            dt = datetime.strptime(latest_date_str, "%Y%m%d")
+        else:
+            dt = datetime.strptime(latest_date_str[:10], "%Y-%m-%d")
+        return (datetime.now(BEIJING_TZ) - dt.replace(tzinfo=BEIJING_TZ)).days
+    except (ValueError, TypeError):
+        return -1
+
+
+def _quote_ident(name: str) -> str:
+    if not name.replace("_", "").isalnum():
+        raise ValueError(f"invalid identifier: {name!r}")
+    return f"`{name}`"
+
+
+def _query_latest_date(table: str, date_col: str, conn: Any | None = None) -> Optional[str]:
+    """查某表最新日期列，表不存在或空返回 None。"""
+    owns_conn = conn is None
+    if conn is None:
+        conn = get_connection()
+    try:
+        row = conn.execute(
+            f"SELECT MAX({_quote_ident(date_col)}) AS d FROM {_quote_ident(table)}"
+        ).fetchone()
+        if row and row["d"]:
+            return str(row["d"])
+        return None
+    except Exception:
+        return None
+    finally:
+        if owns_conn:
+            conn.close()
+
+
+def _query_latest_dates(conn: Any) -> dict[str, Optional[str]]:
+    """批量查数据源最新日期，避免 dashboard health 串行打 RDS 多次。"""
+    if not DATA_SOURCES:
+        return {}
+
+    selects = []
+    for ds in DATA_SOURCES:
+        selects.append(
+            "SELECT "
+            f"'{ds['name']}' AS name, "
+            f"MAX({_quote_ident(ds['date_col'])}) AS d "
+            f"FROM {_quote_ident(ds['table'])}"
+        )
+    try:
+        rows = conn.execute(" UNION ALL ".join(selects)).fetchall()
+        return {str(row["name"]): str(row["d"]) if row["d"] else None for row in rows}
+    except Exception:
+        # 某个表缺失时 UNION 会整体失败；回落到逐表查询，保持旧行为。
+        return {
+            ds["name"]: _query_latest_date(ds["table"], ds["date_col"], conn)
+            for ds in DATA_SOURCES
+        }
+
+
+def _query_cron_status(conn: Any | None = None) -> list[dict]:
+    """查所有 cron 任务及其最近一次执行状态。"""
+    owns_conn = conn is None
+    if conn is None:
+        conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT "
+            "t.id, t.source_id, t.label, t.enabled, t.cron_expr, "
+            "l.started_at AS last_run_at, "
+            "l.finished_at AS last_finished_at, "
+            "l.status AS last_status, "
+            "l.error_msg AS last_error "
+            "FROM cron_tasks t "
+            "LEFT JOIN cron_logs l ON l.id = ("
+            "  SELECT l2.id FROM cron_logs l2 "
+            "  WHERE l2.task_id = t.id "
+            "  ORDER BY l2.id DESC LIMIT 1"
+            ") "
+            "ORDER BY t.id"
+        ).fetchall()
+        if not rows:
+            return []
+
+        result = []
+        for row in rows:
+            entry = {
+                "id": row["id"],
+                "source_id": row["source_id"],
+                "label": row["label"] or "",
+                "enabled": bool(row["enabled"]),
+                "cron_expr": row["cron_expr"],
+                "last_run_at": row["last_run_at"],
+                "last_finished_at": row["last_finished_at"],
+                "last_status": row["last_status"] or "never",
+                "last_error": (row["last_error"] or "")[:300] if row["last_error"] else None,
+            }
+            result.append(entry)
+        return result
+    except Exception:
+        return []
+    finally:
+        if owns_conn:
+            conn.close()
+
+
+def _get_dashboard_cache(now_ts: float) -> Optional[dict]:
+    cached = _DASHBOARD_CACHE.get("data")
+    cache_ts = float(_DASHBOARD_CACHE.get("ts") or 0)
+    if (
+        _DASHBOARD_CACHE_TTL_SECONDS > 0
+        and isinstance(cached, dict)
+        and now_ts - cache_ts < _DASHBOARD_CACHE_TTL_SECONDS
+    ):
+        result = dict(cached)
+        result["latency_ms"] = round((time.time() - now_ts) * 1000, 1)
+        result["cache"] = {
+            "hit": True,
+            "age_seconds": round(now_ts - cache_ts, 1),
+            "ttl_seconds": _DASHBOARD_CACHE_TTL_SECONDS,
+        }
+        return result
+    return None
+
+
+def _set_dashboard_cache(data: dict, ts: float) -> None:
+    if _DASHBOARD_CACHE_TTL_SECONDS <= 0:
+        return
+    _DASHBOARD_CACHE["ts"] = ts
+    _DASHBOARD_CACHE["data"] = dict(data)
+
+
+def _build_warnings(
+    sources: list[dict],
+    cron_jobs: list[dict],
+    endpoint_health: dict,
+) -> list[str]:
+    """汇总所有告警为一句话列表。"""
+    warnings: list[str] = []
+
+    # 数据源 stale
+    for s in sources:
+        if s["status"] == "stale":
+            warnings.append(
+                f"{s['label']}({s['name']}) 数据 stale: 最新 {s['latest_date']}，"
+                f"距今 {s['stale_days_actual']} 天"
+            )
+        elif s["status"] == "missing":
+            warnings.append(f"{s['label']}({s['name']}) 无数据（表为空或不存在）")
+
+    # cron 最近失败
+    for cj in cron_jobs:
+        if cj["last_status"] == "failed":
+            warnings.append(
+                f"cron [{cj['source_id']}] 最近执行失败"
+                + (f": {cj['last_error'][:80]}" if cj["last_error"] else "")
+            )
+        elif cj["last_status"] == "never" and cj["enabled"]:
+            warnings.append(f"cron [{cj['source_id']}] 从未执行过")
+
+    # 上游端点最近失败
+    for source, snap in endpoint_health.items():
+        if snap.get("status") == "fail":
+            age = snap.get("age_seconds", 0)
+            if age < 3600:  # 1 小时内的失败
+                warnings.append(
+                    f"上游 {source} 最近调用失败"
+                    + (f": {snap.get('last_error', '')[:80]}" if snap.get("last_error") else "")
+                )
+
+    return warnings
+
+
+# ============================================================================
+#  端点
+# ============================================================================
+
+@router.get("/health")
+def health_check():
+    """200: 正常；503: 启动时有组件失败。"""
+    checks = {
+        "api": True,
+        "database": False,
+        "startup": startup_status.get("ok", False),
+    }
+    db_error = None
+    try:
+        conn = get_connection()
+        conn.execute("SELECT 1").fetchone()
+        conn.close()
+        checks["database"] = True
+    except Exception as e:
+        db_error = str(e)
+
+    healthy = all(checks.values())
+    result = {
+        "status": "ok" if healthy else "degraded",
+        "started_at": startup_status.get("started_at"),
+        "checks": checks,
+        "startup_errors": startup_status.get("errors") or [],
+    }
+    if db_error:
+        result["db_error"] = db_error
+    if not healthy:
+        return JSONResponse(status_code=503, content=result)
+    return result
+
+
+@router.get("/health/dashboard")
+def health_dashboard():
+    """全量诊断看板：服务状态 + 数据源新鲜度 + cron 状态 + 上游健康 + 告警。"""
+    t0 = time.time()
+    cached = _get_dashboard_cache(t0)
+    if cached is not None:
+        return cached
+
+    # 1. 服务基本信息
+    started_at = startup_status.get("started_at")
+    uptime_seconds = None
+    if started_at:
+        try:
+            st = datetime.fromisoformat(started_at)
+            uptime_seconds = round((datetime.now(BEIJING_TZ) - st).total_seconds())
+        except Exception:
+            pass
+
+    service = {
+        "status": "ok" if startup_status.get("ok") else "degraded",
+        "started_at": started_at,
+        "uptime_seconds": uptime_seconds,
+        "startup_errors": startup_status.get("errors") or [],
+    }
+
+    db_check = False
+    latest_by_source: dict[str, Optional[str]] = {}
+    cron_jobs: list[dict] = []
+    try:
+        conn = get_connection()
+        try:
+            conn.execute("SELECT 1").fetchone()
+            db_check = True
+            latest_by_source = _query_latest_dates(conn)
+            cron_jobs = _query_cron_status(conn)
+        finally:
+            conn.close()
+    except Exception:
+        db_check = False
+
+    # 2. 数据源新鲜度
+    sources = []
+    for ds in DATA_SOURCES:
+        latest = latest_by_source.get(ds["name"])
+        fmt = ds.get("date_fmt", "YYYY-MM-DD")
+        sd = _stale_days(latest, fmt) if latest else -1
+        threshold = ds.get("stale_days", STALE_THRESHOLD_DAYS)
+
+        if latest is None:
+            status = "missing"
+        elif sd > threshold:
+            status = "stale"
+        else:
+            status = "ok"
+
+        sources.append({
+            "name": ds["name"],
+            "label": ds["label"],
+            "table": ds["table"],
+            "latest_date": latest,
+            "status": status,
+            "stale_days_actual": sd if sd >= 0 else None,
+            "stale_threshold_days": threshold,
+        })
+
+    # 4. 上游端点健康（来自 aspd_health 进程内快照）
+    try:
+        from clients.aspd_health import snapshot as aspd_snapshot
+        endpoint_health = aspd_snapshot()
+    except ImportError:
+        endpoint_health = {}
+
+    # 5. 汇总告警
+    warnings = _build_warnings(sources, cron_jobs, endpoint_health)
+
+    elapsed_ms = round((time.time() - t0) * 1000, 1)
+    result = {
+        "generated_at": datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+        "latency_ms": elapsed_ms,
+        "service": service,
+        "database": {"connected": db_check},
+        "data_sources": sources,
+        "cron_jobs": cron_jobs,
+        "endpoint_health": endpoint_health,
+        "warnings": warnings,
+        "warnings_count": len(warnings),
+        "cache": {"hit": False, "ttl_seconds": _DASHBOARD_CACHE_TTL_SECONDS},
+    }
+    _set_dashboard_cache(result, t0)
+    return result
