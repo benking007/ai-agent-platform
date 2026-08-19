@@ -74,7 +74,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import routes.tushare_us_routes
+    from routes import tushare_us_routes
     app = FastAPI()
     app.include_router(tushare_us_routes.router)
     return TestClient(app), captured
@@ -231,7 +231,7 @@ def test_upstream_error_becomes_503(monkeypatch):
         raise tcp.TushareSkillUnavailable("us auth missing")
 
     monkeypatch.setattr(tcp, "call", boom)
-    import routes.tushare_us_routes
+    from routes import tushare_us_routes
     app = FastAPI()
     app.include_router(tushare_us_routes.router)
     c = TestClient(app)
@@ -247,7 +247,7 @@ def test_limit_truncates(monkeypatch):
                  "close": 100.0 + i} for i in range(60)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import routes.tushare_us_routes
+    from routes import tushare_us_routes
     app = FastAPI()
     app.include_router(tushare_us_routes.router)
     c = TestClient(app)

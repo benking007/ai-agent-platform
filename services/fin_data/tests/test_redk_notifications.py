@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
-import cron.cron_store
+from cron import cron_store
 from strategies.redk import common, daily_stop_check, weekly_pick_and_buy
 
 
@@ -179,7 +179,8 @@ def test_daily_run_dispatches_after_successful_tp1(monkeypatch) -> None:
 
 
 def test_redk_cron_schedule_has_intraday_checks() -> None:
-    assert cron_store.BUILTIN_CRON_TASKS["redk_weekly_buy"]["cron_expr"] == "30 10 * * 3"
-    assert cron_store.BUILTIN_CRON_TASKS["redk_daily_check"]["cron_expr"] == "0 10,11 * * 1-5"
-    assert cron_store.BUILTIN_CRON_TASKS["redk_daily_check_pm"]["cron_expr"] == "30 13,14 * * 1-5"
-    assert cron_store.BUILTIN_CRON_TASKS["redk_friday_close"]["cron_expr"] == "55 14 * * 5"
+    # APScheduler 星期语义：0=周一。周三选股=2，周一~五=0-4，周五清仓=4。
+    assert cron_store.BUILTIN_CRON_TASKS["redk_weekly_buy"]["cron_expr"] == "30 10 * * 2"
+    assert cron_store.BUILTIN_CRON_TASKS["redk_daily_check"]["cron_expr"] == "0 10,11 * * 0-4"
+    assert cron_store.BUILTIN_CRON_TASKS["redk_daily_check_pm"]["cron_expr"] == "30 13,14 * * 0-4"
+    assert cron_store.BUILTIN_CRON_TASKS["redk_friday_close"]["cron_expr"] == "55 14 * * 4"

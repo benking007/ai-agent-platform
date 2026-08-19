@@ -66,7 +66,7 @@ def client(monkeypatch):
     # Import router *after* monkeypatching so the module's import-time
     # `import tushare_client_pool as _pool` binding still resolves to the
     # patched module attributes (we patch attributes, not rebind).
-    import routes.tushare_etf_routes
+    from routes import tushare_etf_routes
     tushare_etf_routes._etf_basic_cached.cache_clear()
     app = FastAPI()
     app.include_router(tushare_etf_routes.router)

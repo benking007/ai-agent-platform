@@ -69,7 +69,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import routes.tushare_fund_routes
+    from routes import tushare_fund_routes
     app = FastAPI()
     app.include_router(tushare_fund_routes.router)
     return TestClient(app), captured

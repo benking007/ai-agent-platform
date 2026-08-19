@@ -26,7 +26,7 @@ def test_a_share_ts_code_guess_supports_bj():
 
 
 def test_web_quote_rejects_unknown_source():
-    import routes.web_quote_routes
+    from routes import web_quote_routes
 
     c = _client_for(web_quote_routes.router)
     r = c.get("/api/v1/web/quote", params={"symbol": "AAPL", "source": "bad"})
@@ -67,7 +67,7 @@ def test_yahoo_finance_client_parses_index_meta():
 
 
 def test_yahoo_fetch_quote_range_param_does_not_shadow_retry(monkeypatch):
-    import clients.yahoo_finance_client
+    from clients import yahoo_finance_client
 
     class FakeResponse:
         status_code = 200
@@ -114,6 +114,10 @@ def test_yahoo_fetch_quote_range_param_does_not_shadow_retry(monkeypatch):
         async def get(self, *_args, **_kwargs):
             return FakeResponse()
 
+    # fetch_quote 现走 curl_cffi + yahoo_cdn 缓存；关掉后才能落到被 mock 的 httpx。
+    monkeypatch.setattr(yahoo_finance_client, "_curl_requests", None)
+    monkeypatch.setattr(yahoo_finance_client, "_cache_get", lambda *_a, **_k: None)
+    monkeypatch.setattr(yahoo_finance_client, "_cache_put", lambda *_a, **_k: None)
     monkeypatch.setattr(yahoo_finance_client.httpx, "AsyncClient", FakeClient)
     out = asyncio.run(yahoo_finance_client.fetch_quote(".INX", range="1d"))
     assert out["success"] is True
@@ -305,16 +309,36 @@ def test_us_temperature_snapshot_matches_prd_v1_factors(monkeypatch):
             "score_method": "band_fallback_short_history",
         }
 
+    async def fake_vix_fred(*, limit=1260, ttl_sec=60, timeout=8.0):
+        return {"success": False, "error": "test_force_yahoo_vix"}
+
+    async def fake_safe_asset(*, limit=1260, ttl_sec=60, timeout=8.0):
+        return {"success": False, "error": "test_skip_safe_asset"}
+
+    async def fake_danjuan(*_args, **_kwargs):
+        return {"success": False, "error": "test_skip_danjuan"}
+
+    async def fake_breadth_read_through(index_key, *, limit, ttl_sec=60):
+        return await fake_spy_breadth(limit=limit, ttl_sec=ttl_sec)
+
     monkeypatch.setattr(us_temperature, "_fetch_yahoo_cached", fake_fetch)
     monkeypatch.setattr(us_temperature, "_fetch_credit_spreads_cached", fake_credit_spreads)
     monkeypatch.setattr(us_temperature, "_fetch_spy_breadth_factor_cached", fake_spy_breadth)
     monkeypatch.setattr(us_temperature, "_fetch_pcr_cached", fake_pcr)
+    monkeypatch.setattr(us_temperature, "_fetch_vix_fred_cached", fake_vix_fred)
+    monkeypatch.setattr(us_temperature, "_fetch_safe_asset_fred_cached", fake_safe_asset)
+    monkeypatch.setattr(us_temperature, "_get_danjuan_index_valuation", fake_danjuan)
+    monkeypatch.setattr(us_temperature, "_get_breadth_factor_read_through", fake_breadth_read_through)
+    monkeypatch.setattr(us_temperature, "_read_temperature_snapshot", lambda *_a, **_k: None)
+    monkeypatch.setattr(us_temperature, "_write_temperature_snapshot", lambda *_a, **_k: None)
     monkeypatch.setattr(us_temperature, "_FACTOR_CACHE", {})
     monkeypatch.setattr(us_temperature, "_HISTORY_CACHE", {})
     monkeypatch.setattr(us_temperature, "_SNAPSHOT_CACHE", {})
     monkeypatch.setattr(us_temperature, "_CREDIT_SPREAD_CACHE", {})
     monkeypatch.setattr(us_temperature, "_SPY_BREADTH_CACHE", {})
     monkeypatch.setattr(us_temperature, "_PCR_CACHE", {})
+    monkeypatch.setattr(us_temperature, "_DB_SNAPSHOT_HOT_CACHE", {})
+    monkeypatch.setattr(us_temperature, "_SAFE_ASSET_FRED_CACHE", {})
 
     c = _client_for(us_temperature.router)
     r = c.get("/api/v1/composite/us-temperature/snapshot", params={"index": "SPX"})
@@ -323,25 +347,34 @@ def test_us_temperature_snapshot_matches_prd_v1_factors(monkeypatch):
     assert body["index"] == "SPX"
     assert 0 <= body["temperature"] <= 100
     assert body["method_version"] == "1.0.0"
-    assert body["qualityGrade"] == "D"
-    assert body["quality_grade"] == "D"
-    assert body["isStale"] is True
-    assert body["is_stale"] is True
-    assert body["dataQuality"] == "DEMO（非生产数据）"
-    assert body["data_quality"] == "DEMO（非生产数据）"
+    # 估值已从 dev_sample 换成 EPS/MacroMicro 路径，最低因子质量是 B+。
+    assert body["qualityGrade"] == "B+"
+    assert body["quality_grade"] == "B+"
+    assert body["isStale"] is False
+    assert body["is_stale"] is False
+    assert "dataQuality" not in body
+    assert "data_quality" not in body
     assert body["validated_at"] is None
     assert body["validatedAt"] is None
-    assert body["sourceAsOfMap"] == {
+    for source_root, as_of in {
         "yahoo_finance": "2026-07-29",
         "fred_api": "2026-07-28",
         "spy_etf": "2026-07-28",
         "cboe_daily": "2026-07-29",
-    }
+    }.items():
+        assert body["sourceAsOfMap"].get(source_root) == as_of
     assert "tushare" not in body["source"]
-    assert "dev_sample:index_valuation" in body["source"]
+    assert "dev_sample" not in body["source"]
     assert body["zone"]["label"] in {"极冷", "偏冷", "中性", "偏热", "过热"}
-    assert set(body["factors"]) == {"valuation", "trend", "breadth", "volatility", "drawdown"}
-    assert {k: body["factors"][k]["weight"] for k in body["factors"]} == {
+    assert set(body["factors"]) == {
+        "valuation",
+        "trend",
+        "breadth",
+        "market_breadth",
+        "volatility",
+        "drawdown",
+    }
+    assert {k: body["factors"][k]["weight"] for k in ("valuation", "trend", "breadth", "volatility", "drawdown")} == {
         "valuation": 0.60,
         "trend": 0.15,
         "breadth": 0.10,
@@ -360,7 +393,8 @@ def test_us_temperature_snapshot_matches_prd_v1_factors(monkeypatch):
     assert body["vix"]["band"]["label"] == "中性"
     assert body["factors"]["breadth"]["raw"]["source"] == "spy_etf+yahoo_finance:top_weight_ma200"
     assert body["factors"]["breadth"]["quality"] == "A-"
-    assert body["factors"]["valuation"]["sourceAsOf"] is None
+    assert body["factors"]["valuation"]["quality"] == "B+"
+    assert body["factors"]["valuation"]["sourceAsOf"]
     assert body["factors"]["trend"]["sourceAsOf"] == "2026-07-29"
     assert body["factors"]["breadth"]["sourceAsOf"] == "2026-07-28"
     assert body["factors"]["volatility"]["sourceAsOf"] == "2026-07-29"
@@ -431,7 +465,7 @@ def test_us_temperature_prd_v1_boundaries():
 
 
 def test_web_quote_auto_uses_yahoo_primary_for_us_index(monkeypatch):
-    import routes.web_quote_routes
+    from routes import web_quote_routes
 
     async def fake_yahoo(symbol, range="1d", interval="1d", timeout=8.0, market="auto"):
         return {
@@ -470,7 +504,7 @@ def test_gold_spread_rejects_bad_trade_date():
 
 
 def test_kline_top_rejects_bad_order_by_before_db_lookup():
-    import routes.kline_routes
+    from routes import kline_routes
 
     c = _client_for(kline_routes.router)
     r = c.get("/api/v1/kline/top", params={"by": "unknown"})
@@ -515,9 +549,9 @@ def test_composite_fetch_json_dedup_failure_unblocks_waiters(monkeypatch):
 
 
 def test_legacy_tushare_finance_indicator_proxies_new_route(monkeypatch):
-    import routes.api_routes
+    from routes import api_routes
     import data_mirror
-    import routes.tushare_fina_routes
+    from routes import tushare_fina_routes
 
     monkeypatch.setattr(data_mirror, "MIRROR_ENABLED", False)
     monkeypatch.setattr(
@@ -559,7 +593,7 @@ def test_mirror_refresh_requires_admin_password(monkeypatch):
 
 
 def test_flash_aliases_marked_deprecated_in_openapi():
-    import routes.flash_routes
+    from routes import flash_routes
 
     app = FastAPI()
     app.include_router(flash_routes.router)
@@ -578,9 +612,9 @@ def test_flash_aliases_marked_deprecated_in_openapi():
 
 
 def test_low_usage_legacy_routes_marked_deprecated_in_openapi():
-    import routes.api_routes
-    import routes.decision_routes
-    import routes.tushare_etf_routes
+    from routes import api_routes
+    from routes import decision_routes
+    from routes import tushare_etf_routes
 
     app = FastAPI()
     app.include_router(api_routes.router)

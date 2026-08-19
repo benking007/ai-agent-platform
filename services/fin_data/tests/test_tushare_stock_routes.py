@@ -79,7 +79,7 @@ def client(monkeypatch):
     import data_mirror
     monkeypatch.setattr(data_mirror, "MIRROR_ENABLED", False)
 
-    import routes.tushare_stock_routes
+    from routes import tushare_stock_routes
     app = FastAPI()
     app.include_router(tushare_stock_routes.router)
     return TestClient(app), captured
@@ -274,7 +274,7 @@ def test_upstream_error_becomes_503(monkeypatch):
         raise tcp.TushareSkillUnavailable("rate limit exceeded")
 
     monkeypatch.setattr(tcp, "call", boom)
-    import routes.tushare_stock_routes
+    from routes import tushare_stock_routes
     app = FastAPI()
     app.include_router(tushare_stock_routes.router)
     c = TestClient(app)
@@ -292,7 +292,7 @@ def test_limit_truncates_response(monkeypatch):
                  "market": "主板", "list_status": "L"} for i in range(80)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import routes.tushare_stock_routes
+    from routes import tushare_stock_routes
     app = FastAPI()
     app.include_router(tushare_stock_routes.router)
     c = TestClient(app)

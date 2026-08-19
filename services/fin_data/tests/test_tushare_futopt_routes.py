@@ -83,7 +83,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import routes.tushare_futopt_routes
+    from routes import tushare_futopt_routes
     app = FastAPI()
     app.include_router(tushare_futopt_routes.fut_router)
     app.include_router(tushare_futopt_routes.opt_router)
@@ -302,7 +302,7 @@ def test_upstream_error_becomes_503(monkeypatch):
             tcp.TushareSkillUnavailable("权限不足")
         ),
     )
-    import routes.tushare_futopt_routes
+    from routes import tushare_futopt_routes
     app = FastAPI()
     app.include_router(tushare_futopt_routes.fut_router)
     c = TestClient(app)
@@ -318,7 +318,7 @@ def test_limit_truncates(monkeypatch):
                  "close": 78000 + i} for i in range(60)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import routes.tushare_futopt_routes
+    from routes import tushare_futopt_routes
     app = FastAPI()
     app.include_router(tushare_futopt_routes.fut_router)
     c = TestClient(app)

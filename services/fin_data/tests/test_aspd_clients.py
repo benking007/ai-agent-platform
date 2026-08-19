@@ -44,14 +44,14 @@ def test_common_normalize_code_aliases():
 
 def _reset_em_health():
     """每个测试前清空 health 状态，避免互相干扰。"""
-    import clients.aspd_health
+    from clients import aspd_health
     aspd_health._snapshots.clear()
 
 
 def test_em_get_json_network_error_to_em_http_error(monkeypatch):
     """socket 层异常应被归一为 EmHttpError(status_code=None) + health record_fail。"""
-    import clients.aspd_em_client
-    import clients.aspd_health
+    from clients import aspd_em_client
+    from clients import aspd_health
     _reset_em_health()
 
     def fail_get(*a, **kw):
@@ -73,8 +73,8 @@ def test_em_get_json_network_error_to_em_http_error(monkeypatch):
 
 def test_em_get_json_http_500_to_em_http_error(monkeypatch):
     """HTTP 非 2xx 应包成 EmHttpError(status_code=502)。"""
-    import clients.aspd_em_client
-    import clients.aspd_health
+    from clients import aspd_em_client
+    from clients import aspd_health
     _reset_em_health()
 
     fake = MagicMock(status_code=502, text="<html>502 Bad Gateway</html>")
@@ -92,8 +92,8 @@ def test_em_get_json_http_500_to_em_http_error(monkeypatch):
 
 def test_em_get_json_success_records_ok(monkeypatch):
     """200 + 合法 JSON 应返回 dict 且 health record_ok。"""
-    import clients.aspd_em_client
-    import clients.aspd_health
+    from clients import aspd_em_client
+    from clients import aspd_health
     _reset_em_health()
 
     fake = MagicMock(status_code=200, text='{"data": "ok"}')
@@ -132,14 +132,14 @@ def test_research_reports_accepts_symbol_alias(monkeypatch):
 
 def _reset_mootdx_state():
     """清 mootdx client 单例 + last_used_at，方便每个测试自己控状态。"""
-    import clients.aspd_mootdx_client
+    from clients import aspd_mootdx_client
     aspd_mootdx_client._client = None
     aspd_mootdx_client._last_used_at = 0.0
 
 
 def test_mootdx_with_client_idle_triggers_rebuild(monkeypatch):
     """超过 idle 阈值应让 _build_client 被再次调用。"""
-    import clients.aspd_mootdx_client
+    from clients import aspd_mootdx_client
     _reset_em_health()
     _reset_mootdx_state()
 
@@ -166,7 +166,7 @@ def test_mootdx_with_client_idle_triggers_rebuild(monkeypatch):
 
 def test_mootdx_with_client_tcp_error_retries_once(monkeypatch):
     """第一次操作抛 TCP 类异常，应自动重建 + 重试一次成功。"""
-    import clients.aspd_mootdx_client
+    from clients import aspd_mootdx_client
     _reset_em_health()
     _reset_mootdx_state()
 
@@ -194,7 +194,7 @@ def test_mootdx_with_client_tcp_error_retries_once(monkeypatch):
 
 def test_mootdx_with_client_non_tcp_error_does_not_retry(monkeypatch):
     """ValueError 这种业务异常不应触发重连，直接冒泡。"""
-    import clients.aspd_mootdx_client
+    from clients import aspd_mootdx_client
     _reset_em_health()
     _reset_mootdx_state()
 
@@ -213,7 +213,7 @@ def test_mootdx_with_client_non_tcp_error_does_not_retry(monkeypatch):
 
 def test_mootdx_f10_filters_mootdx_fallback_dict(monkeypatch):
     """mootdx F10 name 未命中会返回全量 dict；客户端必须只保留真实分类文本。"""
-    import clients.aspd_mootdx_client
+    from clients import aspd_mootdx_client
 
     class FakeClient:
         def F10(self, symbol="", name=""):
@@ -229,7 +229,7 @@ def test_mootdx_f10_filters_mootdx_fallback_dict(monkeypatch):
 
 def test_quote_realtime_falls_back_to_tencent_when_mootdx_empty(monkeypatch):
     """mootdx quotes 空结果时应使用腾讯五档 fallback，而不是返回空 records。"""
-    import clients.aspd_mootdx_client
+    from clients import aspd_mootdx_client
 
     fallback = [{
         "source": "tencent.qt.gtimg.cn",
@@ -253,7 +253,7 @@ def test_quote_realtime_falls_back_to_tencent_when_mootdx_empty(monkeypatch):
 
 def test_health_record_and_snapshot():
     """record_ok/fail → snapshot 返回带 age_seconds 的字典。"""
-    import clients.aspd_health
+    from clients import aspd_health
     _reset_em_health()
 
     aspd_health.record_ok("test.source.alpha", extra={"count": 42})
@@ -272,7 +272,7 @@ def test_health_record_and_snapshot():
 
 def test_pdf_lru_under_cap_returns_not_triggered(monkeypatch, tmp_path):
     """缓存未到 cap 时 lru_sweep_if_over 应返回 triggered=False，不派 thread。"""
-    import clients.aspd_pdf_cache
+    from clients import aspd_pdf_cache
     monkeypatch.setenv("ASPD_CACHE_ROOT", str(tmp_path))
     monkeypatch.setenv("ASPD_PDF_CACHE_MAX_MB", "1024")  # 1 GB cap, 空目录远低于
     # 重置可能被 module-load 时算的内部状态（cache_root 是 lazy）
@@ -284,7 +284,7 @@ def test_pdf_lru_under_cap_returns_not_triggered(monkeypatch, tmp_path):
 
 def test_pdf_lru_concurrent_dispatch_blocked(monkeypatch, tmp_path):
     """已经有 sweep 在跑时第二次调用应直接返回 already_running。"""
-    import clients.aspd_pdf_cache
+    from clients import aspd_pdf_cache
     monkeypatch.setenv("ASPD_CACHE_ROOT", str(tmp_path))
     # 让 size 检查永远认为超 cap：mock _dir_size_bytes 返回 10 GB
     monkeypatch.setattr(aspd_pdf_cache, "_dir_size_bytes",

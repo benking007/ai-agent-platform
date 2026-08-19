@@ -77,7 +77,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import routes.tushare_cbbond_routes
+    from routes import tushare_cbbond_routes
     app = FastAPI()
     app.include_router(tushare_cbbond_routes.cb_router)
     app.include_router(tushare_cbbond_routes.bond_router)
@@ -240,7 +240,7 @@ def test_upstream_error_becomes_503(monkeypatch):
             tcp.TushareSkillUnavailable("rate limit")
         ),
     )
-    import routes.tushare_cbbond_routes
+    from routes import tushare_cbbond_routes
     app = FastAPI()
     app.include_router(tushare_cbbond_routes.cb_router)
     c = TestClient(app)
@@ -256,7 +256,7 @@ def test_limit_truncates(monkeypatch):
                  "close": 110.0 + i} for i in range(60)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import routes.tushare_cbbond_routes
+    from routes import tushare_cbbond_routes
     app = FastAPI()
     app.include_router(tushare_cbbond_routes.cb_router)
     c = TestClient(app)

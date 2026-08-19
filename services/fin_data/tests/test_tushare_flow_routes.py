@@ -92,7 +92,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(tcp, "call", fake_call)
 
-    import routes.tushare_flow_routes
+    from routes import tushare_flow_routes
     app = FastAPI()
     app.include_router(tushare_flow_routes.router)
     return TestClient(app), captured
@@ -268,7 +268,7 @@ def test_upstream_error_becomes_503(monkeypatch):
         raise tcp.TushareSkillUnavailable("token missing")
 
     monkeypatch.setattr(tcp, "call", boom)
-    import routes.tushare_flow_routes
+    from routes import tushare_flow_routes
     app = FastAPI()
     app.include_router(tushare_flow_routes.router)
     c = TestClient(app)
@@ -285,7 +285,7 @@ def test_limit_truncates(monkeypatch):
                  "rzye": 1e8 + i} for i in range(60)]
 
     monkeypatch.setattr(tcp, "call", many)
-    import routes.tushare_flow_routes
+    from routes import tushare_flow_routes
     app = FastAPI()
     app.include_router(tushare_flow_routes.router)
     c = TestClient(app)

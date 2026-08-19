@@ -42,7 +42,7 @@ def client(monkeypatch):
         raise AssertionError(f"unexpected api: {api_name}")
 
     monkeypatch.setattr(tcp, "call", fake_call)
-    import routes.tushare_spot_fx_routes
+    from routes import tushare_spot_fx_routes
     app = FastAPI()
     app.include_router(tushare_spot_fx_routes.router)
     return TestClient(app), captured
