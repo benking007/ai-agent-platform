@@ -9,3 +9,10 @@ __pycache__/
 *.bak.*
 .env.bak*
 *.db.bak*
+
+# P1-4: 持仓/密钥类文件移出版本库（2026-08-19）
+agents/portfolio-tracker/holdings.yaml
+agents/portfolio-tracker/positions.yaml
+agents/portfolio-tracker/theses.md
+agents/stock-tracker/data/holdings.json
+services/fin_data/data/web_quote_cache.db

@@ -12,9 +12,8 @@ data/context-*.md
 data/*-weekly.md
 
 # data/ 下所有 JSON 视为策略输出 / 临时落地，默认不纳管；
-# 例外：holdings.json 是当前持仓 source-of-truth，必须版本化。
+# 注：holdings.json 属持仓敏感信息，按审查 P1-4（2026-08-19）移出版本库，不再特例纳入。
 data/*.json
-!data/holdings.json
 
 # 会话记录（高频 + 含每日决策细节）
 sessions/
