@@ -2,6 +2,10 @@
 # -*- coding: utf-8 -*-
 """
 基于 APScheduler 的定时任务调度：从 cron_tasks 表加载启用任务，按 cron 表达式触发执行。
+
+进程内 ops cron（Asia/Shanghai）：
+- incremental：工作日 15:10 / 16:40 / 22:10（三个独立 CronTrigger，禁止笛卡尔积）
+- quality：每日 23:30（可用 FIN_DATA_QUALITY_CRON 覆盖）
 """
 
 from typing import Optional
@@ -56,23 +60,52 @@ def reload_jobs(db_path: Optional[str] = None) -> None:
     return
 
 
+# 三个独立时段：分钟不同，不能写成单个 '10,40 15,16,22'（会笛卡尔积出 6 个错误时刻）
+_INCREMENTAL_SLOTS = (
+    ("ops_incremental_daily_1510", "10 15 * * 1-5"),
+    ("ops_incremental_daily_1640", "40 16 * * 1-5"),
+    ("ops_incremental_daily_2210", "10 22 * * 1-5"),
+)
+_INCREMENTAL_CRON_META = "10 15 * * 1-5 / 40 16 * * 1-5 / 10 22 * * 1-5"
+
+
+def _has_active_incremental_job() -> bool:
+    """已有 pending/running 的 incremental 则视为在途，避免三时段叠加入队。"""
+    from jobs.job_manager import list_jobs
+
+    for status in ("pending", "running"):
+        found = list_jobs(status=status, job_type="incremental", page_size=1)
+        if found.get("total", 0) > 0:
+            return True
+    return False
+
+
 def _enqueue_incremental_daily() -> None:
-    """盘后增量：写入 ops.jobs pending，由 worker 消费。"""
+    """盘后增量：写入 ops.jobs pending，由 worker 消费。三时段共用，在途则跳过。"""
+    import logging
     from jobs.job_manager import create_job
     from jobs.job_worker import wake_worker
+
+    logger = logging.getLogger("fin-data.scheduler")
+    try:
+        if _has_active_incremental_job():
+            logger.info("跳过 incremental 入队: 已有 pending/running 任务")
+            return
+    except Exception as e:
+        logger.warning("incremental 在途检查失败，继续入队: %s", e)
 
     create_job(
         "incremental",
         "daily_kline",
         {"markets": ["A"]},
-        cron_expr="5 21 * * 1-5",
+        cron_expr=_INCREMENTAL_CRON_META,
     )
     wake_worker()
 
 
 def _quality_cron_expr() -> str:
     import os
-    return (os.environ.get("FIN_DATA_QUALITY_CRON") or "0 22 * * *").strip()
+    return (os.environ.get("FIN_DATA_QUALITY_CRON") or "30 23 * * *").strip()
 
 
 def _run_quality_daily_check() -> None:
@@ -85,13 +118,14 @@ def _run_quality_daily_check() -> None:
 def _register_ops_cron(sched) -> None:
     from apscheduler.triggers.cron import CronTrigger
 
-    sched.add_job(
-        _enqueue_incremental_daily,
-        CronTrigger.from_crontab("5 21 * * 1-5", timezone="Asia/Shanghai"),
-        id="ops_incremental_daily",
-        replace_existing=True,
-        misfire_grace_time=3600,
-    )
+    for job_id, cron_expr in _INCREMENTAL_SLOTS:
+        sched.add_job(
+            _enqueue_incremental_daily,
+            CronTrigger.from_crontab(cron_expr, timezone="Asia/Shanghai"),
+            id=job_id,
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
     quality_expr = _quality_cron_expr()
     sched.add_job(
         _run_quality_daily_check,
@@ -100,11 +134,12 @@ def _register_ops_cron(sched) -> None:
         replace_existing=True,
         misfire_grace_time=3600,
     )
-    # 去掉旧周日占位，避免双注册
-    try:
-        sched.remove_job("ops_quality_weekly_placeholder")
-    except Exception:
-        pass
+    # 去掉旧单一时段 / 周日占位，避免双注册
+    for stale_id in ("ops_incremental_daily", "ops_quality_weekly_placeholder"):
+        try:
+            sched.remove_job(stale_id)
+        except Exception:
+            pass
 
 
 def _start_ops_engine(sched) -> None:
@@ -126,10 +161,24 @@ def _start_ops_engine(sched) -> None:
         logger.warning("job worker 启动失败: %s", e)
     try:
         _register_ops_cron(sched)
-        logger.info(
-            "ops cron 已注册: incremental_daily 21:05 工作日, quality_daily_check %s",
-            _quality_cron_expr(),
+        ops_jobs = sorted(
+            (j for j in sched.get_jobs() if str(j.id).startswith("ops_")),
+            key=lambda j: str(j.id),
         )
+        job_list = ", ".join(
+            f"{j.id} next={j.next_run_time}" for j in ops_jobs
+        )
+        msg = (
+            "ops cron 已注册: incremental_daily 15:10/16:40/22:10 工作日 "
+            "(ids=%s), quality_daily_check %s | %s"
+            % (
+                ",".join(job_id for job_id, _ in _INCREMENTAL_SLOTS),
+                _quality_cron_expr(),
+                job_list,
+            )
+        )
+        logger.info(msg)
+        logging.getLogger("uvicorn.error").info("fin-data: %s", msg)
     except Exception as e:
         logger.warning("ops cron 注册失败: %s", e)
 
