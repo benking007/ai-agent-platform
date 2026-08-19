@@ -91,10 +91,11 @@
 
 **可归档（先 RENAME/_bak，禁止 DROP）**
 
-- 全部 `*_bak_20260819`（已是备份）
+- 全部 `*_bak_20260819`：**本轮已 RENAME → `*_bak_20260819_archived`**（禁止 DROP；mysqldump 不可用，DDL 落 `/tmp/archive_backup_*` + CREATE TABLE LIKE `_copy`）
 - `tushare_a_stock_basic`：API 无读，主数据在 `core.instruments`（先确认 crawl_kline_stats 人名映射改读新表）
-- `yahoo_cdn`、`tushare_sync_progress`：无读
-- `cz_strategy_*`：确认 cz 技能/回测不再扫默认库后再归档
+- `yahoo_cdn`：**未归档** — `clients/yahoo_finance_client.py` 仍 SELECT/INSERT 缓存
+- `tushare_sync_progress`：**未归档** — `~/.claude/bgjobs/scripts/tushare_sync/sync_lib.py` 仍读进度
+- `cz_strategy_*`：**未归档** — cz 技能 / migrate / portfolio-tracker 仍直连 7 张表
 - 老 `daily_kline`：读路径已切新库且新表更新；**观察 1–2 周**再归档（crawl 仍可能兜底写入）
 
 **必须先切 API / 双写再归档**

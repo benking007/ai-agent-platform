@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -14,6 +15,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+logger = logging.getLogger("fin_data.topic_ranking")
 
 
 BEIJING_TZ = timezone(timedelta(hours=8))
@@ -350,15 +353,28 @@ def _load_rank_context(
     date_rows = _query_rows(
         """
         SELECT DISTINCT date
-          FROM yp_topic_daily
-         WHERE source_id=? AND date<=?
+          FROM `flow`.`concept_topic`
+         WHERE source=? AND date<=?
          ORDER BY date DESC
          LIMIT 60
         """,
         (source_id, date),
         db_path,
     )
-    dates_desc = [str(dict(r).get("date") or "") for r in date_rows if dict(r).get("date")]
+    use_new = bool(date_rows)
+    if not date_rows:
+        date_rows = _query_rows(
+            """
+            SELECT DISTINCT date
+              FROM yp_topic_daily
+             WHERE source_id=? AND date<=?
+             ORDER BY date DESC
+             LIMIT 60
+            """,
+            (source_id, date),
+            db_path,
+        )
+    dates_desc = [str(dict(r).get("date") or "")[:10] for r in date_rows if dict(r).get("date")]
     ranks_by_date: dict[str, dict[str, int]] = {}
     rank_history: dict[str, list[tuple[str, int]]] = defaultdict(list)
     previous_top10: set[str] = set()
@@ -367,15 +383,26 @@ def _load_rank_context(
         return [], {}, {}, set()
 
     placeholders = ", ".join("?" for _ in dates_desc)
-    rows = _query_rows(
-        f"""
-        SELECT date, plate_code, plate_name, cons_total, score
-          FROM yp_topic_daily
-         WHERE source_id=? AND date IN ({placeholders})
-        """,
-        (source_id, *dates_desc),
-        db_path,
-    )
+    if use_new:
+        rows = _query_rows(
+            f"""
+            SELECT date, plate_code, plate_name, cons_total, score
+              FROM `flow`.`concept_topic`
+             WHERE source=? AND date IN ({placeholders})
+            """,
+            (source_id, *dates_desc),
+            db_path,
+        )
+    else:
+        rows = _query_rows(
+            f"""
+            SELECT date, plate_code, plate_name, cons_total, score
+              FROM yp_topic_daily
+             WHERE source_id=? AND date IN ({placeholders})
+            """,
+            (source_id, *dates_desc),
+            db_path,
+        )
     rows_by_date: dict[str, list[dict]] = defaultdict(list)
     for row in rows:
         r = dict(row)
@@ -517,6 +544,10 @@ def _rank_topics_from_score_cache(
 ) -> list[dict] | None:
     if os.getenv("FIN_DATA_TOPIC_RANKING_DISABLE_SCORE_CACHE", "0").strip() == "1":
         return None
+    # 生产写回已切 flow.concept_topic（无 ranked_at TTL）。跳过老表 cache，
+    # 避免命中过期 yp_topic_daily.ranked_at 后不再写新表。
+    if db_path is None:
+        return None
     _ensure_ranking_columns(db_path)
     rows = _query_rows(
         """
@@ -570,44 +601,107 @@ def _rank_topics_from_score_cache(
     return ranked
 
 
+def _persist_concept_topic_scores(items: list[dict], date: str, source_id: str) -> int:
+    """按 (source, date, plate_code) UPDATE flow.concept_topic.score；无行则跳过打日志。"""
+    from core.db import get_connection
+
+    conn = get_connection()
+    updated = 0
+    try:
+        for item in items:
+            plate = item.get("plate_code")
+            if not plate:
+                continue
+            factors = json.dumps(item.get("factors") or {}, ensure_ascii=False)
+            tags = json.dumps(item.get("tags") or [], ensure_ascii=False)
+            cur = conn.execute(
+                """
+                UPDATE `flow`.`concept_topic`
+                   SET score=?, factors_json=?, tags_json=?
+                 WHERE source=? AND date=? AND plate_code=?
+                """,
+                (item.get("score"), factors, tags, source_id, date, plate),
+            )
+            n = int(getattr(cur, "rowcount", 0) or 0)
+            if n <= 0:
+                logger.warning(
+                    "concept_topic score skip: no row source=%s date=%s plate=%s",
+                    source_id,
+                    date,
+                    plate,
+                )
+                continue
+            updated += n
+        conn.commit()
+    finally:
+        conn.close()
+    logger.info(
+        "concept_topic score updated=%s date=%s source=%s",
+        updated,
+        date,
+        source_id,
+    )
+    return updated
+
+
+def _persist_yp_topic_daily_scores(
+    items: list[dict],
+    date: str,
+    db_path: str | None,
+    source_id: str,
+) -> None:
+    _ensure_ranking_columns(db_path)
+    ranked_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    from core.db import get_connection
+
+    conn = get_connection(db_path)
+    try:
+        rows = [
+            (
+                item.get("score"),
+                json.dumps(item.get("factors") or {}, ensure_ascii=False),
+                json.dumps(item.get("tags") or [], ensure_ascii=False),
+                ranked_at,
+                source_id,
+                date,
+                item.get("plate_code"),
+            )
+            for item in items
+            if item.get("plate_code")
+        ]
+        if not rows:
+            return
+        conn.executemany(
+            """
+            UPDATE yp_topic_daily
+               SET score=?, factors_json=?, tags_json=?, ranked_at=?
+             WHERE source_id=? AND date=? AND plate_code=?
+            """,
+            rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _persist_scores(items: list[dict], date: str, db_path: str | None, source_id: str) -> None:
     if not items:
         return
-    _ensure_ranking_columns(db_path)
-    ranked_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-    try:
-        from core.db import get_connection
-
-        conn = get_connection(db_path)
+    if db_path is None:
         try:
-            rows = [
-                (
-                    item.get("score"),
-                    json.dumps(item.get("factors") or {}, ensure_ascii=False),
-                    json.dumps(item.get("tags") or [], ensure_ascii=False),
-                    ranked_at,
-                    source_id,
-                    date,
-                    item.get("plate_code"),
-                )
-                for item in items
-                if item.get("plate_code")
-            ]
-            if not rows:
-                return
-            conn.executemany(
-                """
-                UPDATE yp_topic_daily
-                   SET score=?, factors_json=?, tags_json=?, ranked_at=?
-                 WHERE source_id=? AND date=? AND plate_code=?
-                """,
-                rows,
+            _persist_concept_topic_scores(items, date, source_id)
+            return
+        except Exception:
+            logger.exception(
+                "concept_topic score write failed; ranking result unchanged date=%s source=%s",
+                date,
+                source_id,
             )
-            conn.commit()
-        finally:
-            conn.close()
+            return
+    try:
+        _persist_yp_topic_daily_scores(items, date, db_path, source_id)
     except Exception:
-        return
+        logger.exception("yp_topic_daily score write failed (test/sqlite path)")
 
 
 def _ensure_ranking_columns(db_path: str | None) -> None:

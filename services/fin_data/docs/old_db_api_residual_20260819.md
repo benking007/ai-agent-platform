@@ -23,14 +23,14 @@ AST 抽出 FastAPI 端点 **302** 个；函数内 SQL + 已知 db 函数映射�
 | 人气 | `/api/v1/sources/sentiment_popular/*` | `flow.popularity` → `sentiment_popular` | 新优先+回退 | 已切 |
 | 情绪 | `/api/v1/sentiment/*` | `flow.sentiment` → `sentiment_cache` | 新优先+回退 | 已切 |
 | 日线内部 | db `list_daily_kline_*` / topic 资金项 | `market.daily_kline` → `daily_kline` | 新优先+回退 | 28bba12 |
-| health | `/health` `/health/dashboard` | 新 `market.daily_kline` / `market.kline_stats` / `market.hk_kline_stats`；其余仍扫老 sources 表；`cron_tasks`/`cron_logs` | **红K 本轮切新+回退** | dashboard 运维 |
+| health | `/health` `/health/dashboard` | 新 `text.news_flash` / `flow.concept_topic` / `flow.stock_pool` / `flow.dragon_tiger` / `text.opinion`+老表双表 / `flow.popularity` + 红K 新表；`cron_tasks`/`cron_logs` | **本轮 sources 新鲜度已切新+回退** | dashboard 运维 |
 | jobs/quality | `/api/v1/jobs/*` `/api/v1/quality/*` | `ops.*` | 新库 | 已切 |
 | cron | `/api/v1/cron/*` | `cron_tasks` `cron_logs` | **仍读老表** | 调度元数据 |
 | paper-trade | `/api/v1/paper-trade/*` | `paper_*`；日历 `market_calendar`(0行) / `tushare_trade_cal`/`core.trade_calendar` | **仍读老表** | 模拟盘 |
 | redk-monitor | `/api/v1/redk-short-wave/*` | `paper_*` `cron_*`；最新日 `market.kline_stats`→老表 | 混合 | 本轮红K 日切新 |
 | industry-leaders | `/api/v1/industry-leaders/*` | `industry_categories` `industry_leaders` `industry_leader_history`；导入读 kline/sources | **仍读老表** | 运营池 |
 | 策略 | `/api/v1/strategies*` | 组合 sources + `list_kline_stats_by_date` | 红K 随 db 切新 | 观察池 |
-| 题材评分写回 | （非独立 HTTP，策略/内部） | **写** `yp_topic_daily.score` | **仍写老表** | 新表有 score 列但写路径未切 |
+| 题材评分写回 | （非独立 HTTP，策略/内部） | **写** `flow.concept_topic.score`（无行跳过打日志；失败不影响排序） | **本轮已切新表** | 读路径已是 concept_topic |
 | us-temperature | `/api/v1/composite/us-temperature/*` | `us_temperature_snapshots` `us_breadth_snapshots` `us_pe_percentile` `us_vix_percentile` `index_valuation_danjuan` | **仍读老表** | 美股温度 |
 | us-backtest | `/api/v1/us-backtest/*` | `data_mirror` → `mirror_us_daily` 等 | **仍读老镜像** | 无独立 us_* 温度表依赖 |
 | Tushare quote | `/api/v1/tushare/stock/daily` `/adj-factor` `/daily-basic`；hk/us/fund/index/fina 镜像路径 | `mirror_a_daily` `mirror_adj_factor` `mirror_a_daily_basic` `mirror_hk_daily` `mirror_us_daily` `mirror_fund_nav` `mirror_sw_sector_daily` `mirror_*_fina_indicator` | **仍读老镜像** | 读穿+补齐 |
@@ -48,8 +48,8 @@ AST 抽出 FastAPI 端点 **302** 个；函数内 SQL + 已知 db 函数映射�
 |---|-----------|------|------|-----------|------------|------|------|
 | 1 | `/api/v1/kline/*`、sources `kline_stats`、策略/decision | `kline_stats` | 165894 | 是（总览/策略） | `market.kline_stats` | 低 | **本轮已切**（新优先+回退） |
 | 2 | `/health/dashboard` 港股红K 新鲜度 | `hk_kline_stats` | 58652 | 运维页 | `market.hk_kline_stats` | 低 | **本轮已切**（新优先+回退） |
-| 3 | `topic_ranking` 写回评分 | `yp_topic_daily` | 12209 | 间接（题材排序） | `flow.concept_topic.score` | 中 | 下一轮改写新表；API 已读新 |
-| 4 | health 新鲜度（快讯/题材/池/龙虎/异动/人气） | `ths_flash` `yp_topic_daily` `xuangubao_pool` `eastmoney_org_trade` `emo_mover_interpret` `sentiment_popular` | 见上 | 运维页 | 对应 `text.*`/`flow.*` | 低 | 下一轮 health 扫新表（emo 仍应双表，新表不齐） |
+| 3 | `topic_ranking` 写回评分 | `yp_topic_daily` | 12209 | 间接（题材排序） | `flow.concept_topic.score` | 中 | **本轮已切**：按 (source,date,plate_code) UPDATE 新表；无行跳过打日志 |
+| 4 | health 新鲜度（快讯/题材/池/龙虎/异动/人气） | `ths_flash` `yp_topic_daily` `xuangubao_pool` `eastmoney_org_trade` `emo_mover_interpret` `sentiment_popular` | 见上 | 运维页 | 对应 `text.*`/`flow.*` | 低 | **本轮已切**（emo 双表取最新，新表不齐标注 `new_incomplete`） |
 | 5 | `/api/v1/paper-trade/*`、redk-monitor | `paper_*`（5） | 32/66/3/32/21 | 模拟盘页 | 无 | — | **保留**（业务表，非行情新库） |
 | 6 | `/api/v1/paper-trade/calendar` | `market_calendar` | 0 | 否 | `core.trade_calendar` | 低 | 保留空表或改读新日历；实际已有日历兜底 |
 | 7 | `/api/v1/industry-leaders/*`、策略龙头 | `industry_*`（3） | 507/5655/215424 | 龙头页 | 无对应新业务表 | 高 | **保留** |

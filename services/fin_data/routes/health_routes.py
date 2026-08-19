@@ -25,13 +25,13 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 STALE_THRESHOLD_DAYS = 3  # 超过 3 个自然日未更新 → stale
 
 DATA_SOURCES = [
-    {"name": "ths_flash",           "table": "ths_flash",           "date_col": "date",       "label": "同花顺快讯",       "stale_days": 3},
-    {"name": "yp_topic",            "table": "yp_topic_daily",      "date_col": "date",       "label": "优品题材",         "stale_days": 3},
-    {"name": "xuangubao_pool",      "table": "xuangubao_pool",      "date_col": "date",       "label": "选股通全池",       "stale_days": 3},
-    {"name": "eastmoney_org_trade", "table": "eastmoney_org_trade", "date_col": "date",       "label": "机构交易席位",     "stale_days": 3},
-    {"name": "emo_mover_interpret", "table": "emo_mover_interpret", "date_col": "date",       "label": "情绪异动解读",     "stale_days": 3},
-    {"name": "sentiment_popular",   "table": "sentiment_popular",   "date_col": "date",       "label": "人气榜",           "stale_days": 3},
-    {"name": "daily_kline",         "table": "market.daily_kline",  "date_col": "trade_date", "label": "A股日线",          "stale_days": 3},
+    {"name": "ths_flash",           "table": "text.news_flash",     "date_col": "create_time", "label": "同花顺快讯",       "stale_days": 3, "fallback": ("ths_flash", "date")},
+    {"name": "yp_topic",            "table": "flow.concept_topic",  "date_col": "date",        "label": "优品题材",         "stale_days": 3, "fallback": ("yp_topic_daily", "date")},
+    {"name": "xuangubao_pool",      "table": "flow.stock_pool",     "date_col": "date",        "label": "选股通全池",       "stale_days": 3, "fallback": ("xuangubao_pool", "date")},
+    {"name": "eastmoney_org_trade", "table": "flow.dragon_tiger",   "date_col": "trade_date",  "label": "机构交易席位",     "stale_days": 3, "fallback": ("eastmoney_org_trade", "date")},
+    {"name": "emo_mover_interpret", "table": "text.opinion",        "date_col": "ts",          "label": "情绪异动解读",     "stale_days": 3, "fallback": ("emo_mover_interpret", "date"), "dual": True},
+    {"name": "sentiment_popular",   "table": "flow.popularity",     "date_col": "date",        "label": "人气榜",           "stale_days": 3, "fallback": ("sentiment_popular", "date")},
+    {"name": "daily_kline",         "table": "market.daily_kline",  "date_col": "trade_date",  "label": "A股日线",          "stale_days": 3},
     {"name": "kline_stats",         "table": "market.kline_stats",    "date_col": "trade_date", "label": "红K线统计(A股)",   "stale_days": 7, "fallback": ("kline_stats", "date")},
     {"name": "hk_kline_stats",     "table": "market.hk_kline_stats", "date_col": "trade_date", "label": "红K线统计(港股)",  "stale_days": 7, "fallback": ("hk_kline_stats", "date")},
 ]
@@ -90,8 +90,77 @@ def _query_latest_date(table: str, date_col: str, conn: Any | None = None) -> Op
             conn.close()
 
 
-def _query_latest_dates(conn: Any) -> dict[str, Optional[str]]:
-    """批量查数据源最新日期，避免 dashboard health 串行打 RDS 多次。"""
+def _norm_ts(value: Optional[str]) -> str:
+    """把日期/时间规范成可比较的字符串（至少到日）。"""
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    return s.replace("T", " ")
+
+
+def _resolve_latest(
+    ds: dict,
+    primary: Optional[str],
+    conn: Any,
+) -> dict[str, Any]:
+    """新表优先；老表仅回退。emo 双表取较新值，新表不齐时标注。"""
+    fb = ds.get("fallback")
+    fallback_val = _query_latest_date(fb[0], fb[1], conn) if fb else None
+    if ds.get("dual"):
+        if primary and fallback_val:
+            if _norm_ts(fallback_val) > _norm_ts(primary):
+                return {
+                    "value": fallback_val,
+                    "origin": "fallback",
+                    "table_used": fb[0],
+                    "new_latest": primary,
+                    "note": "new_incomplete",
+                }
+            return {
+                "value": primary,
+                "origin": "new",
+                "table_used": ds["table"],
+                "new_latest": primary,
+                "note": None,
+            }
+        if primary:
+            return {
+                "value": primary,
+                "origin": "new",
+                "table_used": ds["table"],
+                "new_latest": primary,
+                "note": None,
+            }
+        if fallback_val:
+            return {
+                "value": fallback_val,
+                "origin": "fallback",
+                "table_used": fb[0],
+                "new_latest": None,
+                "note": "new_incomplete",
+            }
+        return {"value": None, "origin": None, "table_used": ds["table"], "new_latest": None, "note": None}
+    if primary:
+        return {
+            "value": primary,
+            "origin": "new",
+            "table_used": ds["table"],
+            "new_latest": primary,
+            "note": None,
+        }
+    if fallback_val:
+        return {
+            "value": fallback_val,
+            "origin": "fallback",
+            "table_used": fb[0],
+            "new_latest": None,
+            "note": "fallback",
+        }
+    return {"value": None, "origin": None, "table_used": ds["table"], "new_latest": None, "note": None}
+
+
+def _query_latest_dates(conn: Any) -> dict[str, dict[str, Any]]:
+    """批量查数据源最新时间：新表优先，老表回退。"""
     if not DATA_SOURCES:
         return {}
 
@@ -103,22 +172,20 @@ def _query_latest_dates(conn: Any) -> dict[str, Optional[str]]:
             f"MAX({_quote_ident(ds['date_col'])}) AS d "
             f"FROM {_quote_ident(ds['table'])}"
         )
-    def _with_fallback(ds: dict, primary: Optional[str]) -> Optional[str]:
-        if primary:
-            return primary
-        fb = ds.get("fallback")
-        if not fb:
-            return None
-        return _query_latest_date(fb[0], fb[1], conn)
 
     try:
         rows = conn.execute(" UNION ALL ".join(selects)).fetchall()
         by_name = {str(row["name"]): str(row["d"]) if row["d"] else None for row in rows}
-        return {ds["name"]: _with_fallback(ds, by_name.get(ds["name"])) for ds in DATA_SOURCES}
+        return {
+            ds["name"]: _resolve_latest(ds, by_name.get(ds["name"]), conn)
+            for ds in DATA_SOURCES
+        }
     except Exception:
         # 某个表缺失时 UNION 会整体失败；回落到逐表查询，保持旧行为。
         return {
-            ds["name"]: _with_fallback(ds, _query_latest_date(ds["table"], ds["date_col"], conn))
+            ds["name"]: _resolve_latest(
+                ds, _query_latest_date(ds["table"], ds["date_col"], conn), conn
+            )
             for ds in DATA_SOURCES
         }
 
@@ -297,7 +364,7 @@ def health_dashboard():
     }
 
     db_check = False
-    latest_by_source: dict[str, Optional[str]] = {}
+    latest_by_source: dict[str, dict[str, Any]] = {}
     cron_jobs: list[dict] = []
     try:
         conn = get_connection()
@@ -311,12 +378,13 @@ def health_dashboard():
     except Exception:
         db_check = False
 
-    # 2. 数据源新鲜度
+    # 2. 数据源新鲜度（新表最新时间；老表仅回退）
     sources = []
     for ds in DATA_SOURCES:
-        latest = latest_by_source.get(ds["name"])
+        meta = latest_by_source.get(ds["name"]) or {}
+        latest = meta.get("value")
         fmt = ds.get("date_fmt", "YYYY-MM-DD")
-        sd = _stale_days(latest, fmt) if latest else -1
+        sd = _stale_days(str(latest), fmt) if latest else -1
         threshold = ds.get("stale_days", STALE_THRESHOLD_DAYS)
 
         if latest is None:
@@ -326,15 +394,22 @@ def health_dashboard():
         else:
             status = "ok"
 
-        sources.append({
+        entry = {
             "name": ds["name"],
             "label": ds["label"],
             "table": ds["table"],
+            "table_used": meta.get("table_used") or ds["table"],
             "latest_date": latest,
+            "origin": meta.get("origin"),
             "status": status,
             "stale_days_actual": sd if sd >= 0 else None,
             "stale_threshold_days": threshold,
-        })
+        }
+        if meta.get("new_latest") is not None:
+            entry["new_latest"] = meta.get("new_latest")
+        if meta.get("note"):
+            entry["note"] = meta.get("note")
+        sources.append(entry)
 
     # 4. 上游端点健康（来自 aspd_health 进程内快照）
     try:
