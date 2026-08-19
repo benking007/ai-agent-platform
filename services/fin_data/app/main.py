@@ -343,6 +343,13 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     _cron_router, _cron_available = _build_cron_router()
     app.include_router(_cron_router)
 
+    # ---- /api/v1/jobs/* 任务引擎（Phase 3）----
+    try:
+        from routes.jobs_routes import router as jobs_router
+        app.include_router(jobs_router)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[query_api] jobs_router not mounted: {_exc}", flush=True)
+
     # ---- /api/v1/realtime/* 端点（已抽到 realtime_routes.py） ----
     from routes.realtime_routes import router as realtime_router
     app.include_router(realtime_router)
@@ -511,6 +518,14 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
             except Exception as e:
                 log.warning("fin-data: 定时任务调度器启动失败（非致命）: %s", e)
 
+        # 3.6) Phase3 任务引擎 worker（与 cron 解耦，API 创建的任务也能跑）
+        try:
+            from jobs.job_worker import start_worker
+            start_worker()
+            log.info("fin-data: ops job worker 已启动")
+        except Exception as e:
+            log.warning("fin-data: job worker 启动失败（非致命）: %s", e)
+
         # 4) SQLite WAL 模式（多读并发更稳定）
         try:
             from core.db import get_connection
@@ -531,6 +546,11 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
 
     @app.on_event("shutdown")
     async def shutdown():
+        try:
+            from jobs.job_worker import stop_worker
+            stop_worker()
+        except Exception:
+            pass
         if _cron_available:
             try:
                 from cron.scheduler import shutdown_scheduler

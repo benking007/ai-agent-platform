@@ -49,7 +49,75 @@ def reload_jobs(db_path: Optional[str] = None) -> None:
             logging.getLogger("fin-data.scheduler").warning(
                 "跳过任务 %s (cron=%s): %s", t.get("label", job_id), t.get("cron_expr"), e
             )
+    try:
+        _register_ops_cron(sched)
+    except Exception:
+        pass
     return
+
+
+def _enqueue_incremental_daily() -> None:
+    """盘后增量：写入 ops.jobs pending，由 worker 消费。"""
+    from jobs.job_manager import create_job
+    from jobs.job_worker import wake_worker
+
+    create_job(
+        "incremental",
+        "daily_kline",
+        {"lookback_days": 2},
+        cron_expr="5 21 * * 1-5",
+    )
+    wake_worker()
+
+
+def _enqueue_quality_weekly() -> None:
+    """每周质量巡检占位：只建任务，不跑 quality 逻辑。"""
+    from jobs.job_manager import create_job
+    from jobs.job_worker import wake_worker
+
+    create_job(
+        "refresh",
+        "quality",
+        {"handler": "quality_weekly"},
+        cron_expr="0 22 * * 0",
+    )
+    wake_worker()
+
+
+def _register_ops_cron(sched) -> None:
+    from apscheduler.triggers.cron import CronTrigger
+
+    sched.add_job(
+        _enqueue_incremental_daily,
+        CronTrigger.from_crontab("5 21 * * 1-5", timezone="Asia/Shanghai"),
+        id="ops_incremental_daily",
+        replace_existing=True,
+        misfire_grace_time=3600,
+    )
+    sched.add_job(
+        _enqueue_quality_weekly,
+        CronTrigger.from_crontab("0 22 * * 0", timezone="Asia/Shanghai"),
+        id="ops_quality_weekly_placeholder",
+        replace_existing=True,
+        misfire_grace_time=3600,
+    )
+
+
+def _start_ops_engine(sched) -> None:
+    import logging
+
+    logger = logging.getLogger("fin-data.scheduler")
+    try:
+        from jobs.job_worker import start_worker
+
+        start_worker()
+    except Exception as e:
+        logger.warning("job worker 启动失败: %s", e)
+    try:
+        _register_ops_cron(sched)
+        logger.info("ops cron 已注册: incremental_daily 21:05 工作日, quality 占位周日 22:00")
+    except Exception as e:
+        logger.warning("ops cron 注册失败: %s", e)
 
 
 def start_scheduler(db_path: Optional[str] = None) -> None:
@@ -57,10 +125,17 @@ def start_scheduler(db_path: Optional[str] = None) -> None:
     if not sched.running:
         reload_jobs(db_path)
         sched.start()
+    _start_ops_engine(sched)
 
 
 def shutdown_scheduler() -> None:
     global _scheduler
+    try:
+        from jobs.job_worker import stop_worker
+
+        stop_worker()
+    except Exception:
+        pass
     if _scheduler and _scheduler.running:
         _scheduler.shutdown(wait=False)
     _scheduler = None
