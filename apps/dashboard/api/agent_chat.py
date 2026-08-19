@@ -26,8 +26,9 @@ router = APIRouter(prefix="/api/agent", tags=["agent-chat"])
 # ─── 可配置常量 ──────────────────────────────────────────
 DEFAULT_LLM_MODEL = "deepseek-chat"
 DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
-MAX_TOOL_ROUNDS = 3
+MAX_TOOL_ROUNDS = 6
 HISTORY_LIMIT = 20
+ROUNDS_EXHAUSTED_HINT = "数据已尽力收集，基于现有数据总结如下。"
 SKILL_READ_LIMIT = 8192
 TOOL_RESULT_LIMIT = 12000
 LLM_TIMEOUT_S = 90.0
@@ -47,6 +48,7 @@ ALLOWED_GET_PREFIXES = (
     "/api/v1/realtime/",
     "/api/v1/web/",
     "/api/v1/aspd/",
+    "/api/v1/composite/",
     "/api/v1/kline",
     "/api/v1/sources",
     "/api/v1/strategies",
@@ -74,7 +76,10 @@ ANALYST_PERSONA = """你是 dashboard 内嵌的「AI 金融分析师」。风格
 
 FINDATA_MANIFEST = """# fin-data 只读端点（本机 localhost:8000）
 
-通用：GET 查询参数；limit 尽量 ≤50。日期多为 YYYYMMDD。股票代码 Tushare 形如 000001.SZ / 600519.SH。
+参数规范（务必遵守，否则 400/404）：
+- ASPD 系列（/api/v1/aspd/*、/api/v1/composite/*）用 code=6位数字；Tushare 系列（/api/v1/tushare/*）用 ts_code=XXXX.SZ/.SH
+- realtime/quotes 用 codes=sz300308 格式（深市 sz + 6 位，沪市 sh + 6 位）
+- 通用：GET 查询参数；limit 尽量 ≤50。日期多为 YYYYMMDD。
 
 ## 宏观
 - POST /api/v1/macro/query  JSON {query, page?, limit?}  问财自然语言宏观（CPI/PPI/社融等）
@@ -90,11 +95,12 @@ FINDATA_MANIFEST = """# fin-data 只读端点（本机 localhost:8000）
 - GET /api/v1/tushare/fina/indicator  ts_code, period?  ROE 等
 - GET /api/v1/tushare/fina/income|balancesheet|cashflow  ts_code  三大表
 - GET /api/v1/tushare/fina/forecast  ts_code  业绩预告
-- GET /api/v1/realtime/quotes  codes  腾讯实时行情
-- GET /api/v1/aspd/quote-realtime  五档盘口
-- GET /api/v1/aspd/moneyflow  资金流向
-- GET /api/v1/aspd/announcements  巨潮公告
-- GET /api/v1/aspd/eps-forecast  一致预期 EPS
+- GET /api/v1/realtime/quotes  codes=sz300308  腾讯实时行情
+- GET /api/v1/aspd/quote-realtime  code=<6位A股代码>  五档盘口
+- GET /api/v1/aspd/moneyflow/minute|daily120  code=<6位A股代码>  A股资金流向(主力/大单/分钟/近120日)
+- GET /api/v1/aspd/announcements  code=<6位A股代码>  巨潮公告
+- GET /api/v1/aspd/eps-forecast  code=<6位A股代码(如300308)>  一致预期EPS未来3年(eps_avg/eps_min/eps_max)
+- GET /api/v1/composite/onepage  code=<6位A股代码>  个股聚合(实时行情/估值/前瞻PE/评分，一次拿全)
 - GET /api/v1/kline  红K线排行
 - GET /api/v1/strategies  策略观察池
 
@@ -266,6 +272,50 @@ def is_readonly_allowed(method: str, path: str) -> tuple[bool, str]:
     return False, f"GET 路径不在只读白名单：{norm}"
 
 
+_MANIFEST_LINE_RE = re.compile(r"^\s*-\s+(GET|POST)\s+(/api/v1/\S+)")
+
+
+def _expand_path_alts(raw_path: str) -> list[str]:
+    """'/api/v1/aspd/moneyflow/minute|daily120' → 两条具体路径。"""
+    raw_path = (raw_path or "").rstrip("/")
+    if "|" not in raw_path:
+        return [raw_path]
+    head, tail = raw_path.rsplit("/", 1)
+    if "|" in tail:
+        return [f"{head}/{alt}" for alt in tail.split("|")]
+    return [raw_path]
+
+
+def manifest_hint_for_path(path: str) -> str:
+    """从 FINDATA_MANIFEST 匹配该 path 的说明，供 4xx 自愈。"""
+    norm = normalize_api_path(path) or (path or "").split("?")[0].strip()
+    if not norm:
+        return ""
+    best = ""
+    best_score = -1
+    for line in FINDATA_MANIFEST.splitlines():
+        m = _MANIFEST_LINE_RE.match(line)
+        if not m:
+            continue
+        stripped = line.strip().lstrip("- ").strip()
+        score = -1
+        for v in _expand_path_alts(m.group(2)):
+            if not v:
+                continue
+            if norm == v:
+                score = max(score, 10000 + len(v))
+                continue
+            common = os.path.commonprefix([norm, v])
+            if norm.startswith(v + "/") or v.startswith(norm + "/"):
+                score = max(score, 5000 + len(common))
+            elif common.count("/") >= 3 and len(common) >= 12:
+                score = max(score, len(common))
+        if score > best_score:
+            best_score = score
+            best = stripped
+    return best
+
+
 # ─── 技能清单 / system prompt ──────────────────────────────
 def _skill_description(skill_md: str) -> str:
     for line in skill_md.splitlines()[:40]:
@@ -387,19 +437,38 @@ async def fin_data_query(
         rendered = _truncate(text, TOOL_RESULT_LIMIT)
         parsed = None
     if resp.status_code >= 400:
-        return {
+        hint = manifest_hint_for_path(norm)
+        out: dict[str, Any] = {
             "ok": False,
             "status": resp.status_code,
             "error": f"fin-data HTTP {resp.status_code}",
             "body": rendered[:2000],
         }
+        if hint:
+            out["hint"] = hint
+        return out
     return {"ok": True, "status": resp.status_code, "data": parsed if parsed is not None else rendered}
 
 
 # ─── 工具执行 ──────────────────────────────────────────────
-def _summarize_tool_result(result: dict[str, Any]) -> str:
+def _error_body_snippet(result: dict[str, Any], limit: int = 300) -> str:
+    body = result.get("body")
+    if body is None:
+        return ""
+    text = body if isinstance(body, str) else _json_safe(body)
+    return text[:limit]
+
+
+def _summarize_tool_result(result: dict[str, Any], *, path: str = "") -> str:
     if not result.get("ok"):
-        return str(result.get("error") or "工具失败")[:400]
+        parts = [str(result.get("error") or "工具失败")]
+        snippet = _error_body_snippet(result)
+        if snippet:
+            parts.append(snippet)
+        hint = str(result.get("hint") or "").strip() or manifest_hint_for_path(path)
+        if hint:
+            parts.append(f"hint: {hint}")
+        return " | ".join(parts)[:900]
     data = result.get("data")
     if isinstance(data, dict):
         if "count" in data:
@@ -415,12 +484,24 @@ def _summarize_tool_result(result: dict[str, Any]) -> str:
 
 async def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if name == "fin_data_query":
-        return await fin_data_query(
-            str(arguments.get("path") or ""),
+        path = str(arguments.get("path") or "")
+        result = await fin_data_query(
+            path,
             str(arguments.get("method") or "GET"),
             arguments.get("params") if isinstance(arguments.get("params"), dict) else None,
             arguments.get("json_body") if isinstance(arguments.get("json_body"), dict) else None,
         )
+        status = result.get("status")
+        if (
+            not result.get("ok")
+            and isinstance(status, int)
+            and status >= 400
+            and not result.get("hint")
+        ):
+            hint = manifest_hint_for_path(path)
+            if hint:
+                result["hint"] = hint
+        return result
     if name == "read_skill":
         return read_skill(str(arguments.get("slug") or ""))
     return {"ok": False, "error": f"未知工具：{name}"}
@@ -450,6 +531,37 @@ def _history_to_messages(history: list[ChatHistoryItem]) -> list[dict[str, Any]]
                 msg["name"] = item.name
         out.append(msg)
     return out
+
+
+async def _finalize_with_collected_data(
+    client: httpx.AsyncClient,
+    messages: list[dict[str, Any]],
+) -> AsyncIterator[str]:
+    """轮次耗尽后不再调工具，基于已收集上下文生成最终结论。"""
+    yield format_sse("status", {"state": "streaming", "text": "基于已有数据总结…"})
+    yield format_sse("delta", {"text": ROUNDS_EXHAUSTED_HINT + "\n\n"})
+    messages.append({
+        "role": "user",
+        "content": (
+            "工具调用轮次已达上限，不要再调用工具。"
+            f"{ROUNDS_EXHAUSTED_HINT}请直接给出最终分析。"
+        ),
+    })
+    streamed_any = False
+    async for ev in stream_llm_turn(client, messages, tools=None):
+        kind = ev.get("type")
+        if kind == "error":
+            yield format_sse("error", {"message": ev.get("message") or "大模型错误"})
+            return
+        if kind == "delta":
+            streamed_any = True
+            yield format_sse("delta", {"text": ev.get("text") or ""})
+        elif kind == "stop":
+            break
+    if not streamed_any:
+        yield format_sse("error", {"message": "未能基于已有数据生成结论，请缩小问题后重试。"})
+        return
+    yield format_sse("done", {"ok": True, "ts": int(time.time())})
 
 
 # ─── LLM 流式 ──────────────────────────────────────────────
@@ -593,7 +705,8 @@ async def run_agent_loop(
                 yield format_sse("done", {"ok": True, "ts": int(time.time())})
                 return
             if round_i >= MAX_TOOL_ROUNDS:
-                yield format_sse("error", {"message": "工具调用轮次已达上限，请缩小问题后重试。"})
+                async for chunk in _finalize_with_collected_data(client, messages):
+                    yield chunk
                 return
             assistant_msg: dict[str, Any] = {
                 "role": "assistant",
@@ -613,7 +726,8 @@ async def run_agent_loop(
                     "args": args,
                 })
                 result = await execute_tool(name, args)
-                summary = _summarize_tool_result(result)
+                path_for_hint = str(args.get("path") or "") if name == "fin_data_query" else ""
+                summary = _summarize_tool_result(result, path=path_for_hint)
                 yield format_sse("tool", {
                     "id": call_id,
                     "name": name,

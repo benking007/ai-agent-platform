@@ -18,10 +18,15 @@ if str(DASHBOARD_DIR) not in sys.path:
 from api.agent_chat import (  # noqa: E402
     ANALYST_PERSONA,
     FINDATA_MANIFEST,
+    MAX_TOOL_ROUNDS,
+    ROUNDS_EXHAUSTED_HINT,
+    _summarize_tool_result,
     build_system_prompt,
+    fin_data_query,
     format_sse,
     get_llm_api_key,
     is_readonly_allowed,
+    manifest_hint_for_path,
     missing_key_message,
     normalize_api_path,
     read_skill,
@@ -41,6 +46,13 @@ def test_prompt_contains_persona_and_manifest():
     assert "查不到" in prompt
     assert "/api/v1/macro/query" in prompt
     assert "/api/v1/tushare/" in FINDATA_MANIFEST
+    assert "code=<6位A股代码(如300308)>" in FINDATA_MANIFEST
+    assert "/api/v1/aspd/eps-forecast" in FINDATA_MANIFEST
+    assert "moneyflow/minute|daily120" in FINDATA_MANIFEST
+    assert "/api/v1/composite/onepage" in FINDATA_MANIFEST
+    assert "ts_code=XXXX.SZ/.SH" in FINDATA_MANIFEST
+    assert "codes=sz300308" in FINDATA_MANIFEST
+    assert MAX_TOOL_ROUNDS == 6
     assert "fin-data-macro" in prompt
     assert "gold" in prompt
     assert "read_skill" in prompt
@@ -53,6 +65,8 @@ def test_whitelist_allows_readonly_get():
     ok, _ = is_readonly_allowed("GET", "/api/v1/realtime/quotes")
     assert ok
     ok, _ = is_readonly_allowed("GET", "/api/v1/aspd/announcements")
+    assert ok
+    ok, _ = is_readonly_allowed("GET", "/api/v1/composite/onepage")
     assert ok
     ok, _ = is_readonly_allowed("GET", "/api/v1/kline")
     assert ok
@@ -176,3 +190,141 @@ def test_get_llm_api_key_prefers_deepseek(monkeypatch: pytest.MonkeyPatch):
     assert get_llm_api_key() == "sk-test-deepseek"
     monkeypatch.delenv("DEEPSEEK_API_KEY")
     assert get_llm_api_key() == "sk-test-llm"
+
+
+def test_manifest_hint_matches_eps_forecast_and_moneyflow():
+    eps = manifest_hint_for_path("/api/v1/aspd/eps-forecast")
+    assert "eps-forecast" in eps
+    assert "code=" in eps
+    assert "300308" in eps
+    mf = manifest_hint_for_path("/api/v1/aspd/moneyflow")
+    assert "moneyflow" in mf
+    assert "code=" in mf
+    onepage = manifest_hint_for_path("/api/v1/composite/onepage")
+    assert "composite/onepage" in onepage
+
+
+def test_4xx_result_summary_includes_body_and_hint():
+    class FakeResp:
+        status_code = 400
+        text = '{"detail":"bad_code"}'
+
+        def json(self):
+            return {"detail": "bad_code"}
+
+    class FakeHttp:
+        async def get(self, *a, **k):
+            return FakeResp()
+
+        async def aclose(self):
+            pass
+
+    result = asyncio.run(fin_data_query(
+        "/api/v1/aspd/eps-forecast",
+        params={"ts_code": "300308.SZ"},
+        client=FakeHttp(),
+    ))
+    assert result["ok"] is False
+    assert result["status"] == 400
+    assert "hint" in result
+    assert "code=" in result["hint"]
+    summary = _summarize_tool_result(result, path="/api/v1/aspd/eps-forecast")
+    assert "bad_code" in summary
+    assert "hint:" in summary
+    assert "code=" in summary
+    assert "300308" in summary or "6位" in summary
+
+
+def test_tool_rounds_exhausted_emits_done_not_error(monkeypatch: pytest.MonkeyPatch):
+    async def fake_stream(client, messages, *, tools=None):
+        if tools:
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [{
+                    "id": "call_keep",
+                    "type": "function",
+                    "function": {
+                        "name": "fin_data_query",
+                        "arguments": json.dumps({
+                            "path": "/api/v1/tushare/stock/basic",
+                            "params": {"ts_code": "300308.SZ"},
+                        }),
+                    },
+                }],
+            }
+            return
+        yield {"type": "delta", "text": "中际旭创：基于已收集数据，短期景气向上。"}
+        yield {"type": "stop"}
+
+    async def fake_execute(name, arguments):
+        return {"ok": True, "data": {"count": 1, "name": "中际旭创"}}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+    monkeypatch.setattr("api.agent_chat.execute_tool", fake_execute)
+
+    chunks = asyncio.run(_collect(run_agent_loop("分析下这只股票：300308", [])))
+    blob = "".join(chunks)
+    assert "event: done" in blob
+    assert "工具调用轮次已达上限" not in blob
+    assert ROUNDS_EXHAUSTED_HINT in blob
+    assert "中际旭创" in blob
+    assert blob.endswith("\n\n")
+
+
+def test_4xx_sse_result_summary_has_hint(monkeypatch: pytest.MonkeyPatch):
+    class FakeResp:
+        status_code = 400
+        text = '{"detail":"bad_code"}'
+
+        def json(self):
+            return {"detail": "bad_code"}
+
+    class FakeHttp:
+        async def get(self, *a, **k):
+            return FakeResp()
+
+        async def aclose(self):
+            pass
+
+    from api import agent_chat as ac
+
+    orig_query = ac.fin_data_query
+
+    async def wrapped(path, method="GET", params=None, json_body=None, *, client=None):
+        return await orig_query(path, method, params, json_body, client=FakeHttp())
+
+    called = {"n": 0}
+
+    async def fake_stream(client, messages, *, tools=None):
+        if tools and called["n"] == 0:
+            called["n"] += 1
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [{
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "fin_data_query",
+                        "arguments": json.dumps({
+                            "path": "/api/v1/aspd/eps-forecast",
+                            "params": {"ts_code": "300308.SZ"},
+                        }),
+                    },
+                }],
+            }
+            return
+        yield {"type": "delta", "text": "一致预期参数错误，已改用 code。"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.fin_data_query", wrapped)
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+
+    chunks = asyncio.run(_collect(run_agent_loop("分析 300308 一致预期", [])))
+    blob = "".join(chunks)
+    assert "event: tool" in blob
+    assert "bad_code" in blob
+    assert "hint:" in blob
+    assert "code=" in blob
+    assert "event: done" in blob
