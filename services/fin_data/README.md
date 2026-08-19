@@ -61,9 +61,9 @@ fin-data/
 ## 3. 快速启动
 
 ```bash
-# 1. 克隆
-git clone https://github.com/benking007/fin-data.git
-cd fin-data
+# 1. 克隆（fin-data 已并入 ai-agent-platform monorepo，原独立 fin-data.git 已废弃归档）
+git clone https://github.com/benking007/ai-agent-platform.git
+cd ai-agent-platform/services/fin_data
 
 # 2. 创建虚拟环境并安装依赖
 python3 -m venv .venv

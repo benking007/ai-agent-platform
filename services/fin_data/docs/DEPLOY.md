@@ -15,8 +15,9 @@
 ### 2.1 克隆代码
 
 ```bash
-git clone https://github.com/benking007/fin-data.git
-cd fin-data
+# fin-data 已并入 ai-agent-platform monorepo（原独立 fin-data.git 已废弃归档）
+git clone https://github.com/benking007/ai-agent-platform.git
+cd ai-agent-platform/services/fin_data
 ```
 
 ### 2.2 安装依赖

@@ -2,7 +2,7 @@
 
 **起点 commit**：`b400aaf`（fix(tushare)）
 **最新 commit**：`31c92e4`（phase 3）
-**仓库**：https://github.com/benking007/fin-data
+**仓库**：ai-agent-platform monorepo → `services/fin_data`（原独立 https://github.com/benking007/fin-data 已于 2026-08-19 废弃归档）
 
 **Commit 链路**：
 ```
