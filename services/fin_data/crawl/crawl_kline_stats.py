@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 BEIJING_TZ = timezone(timedelta(hours=8))
 from typing import Optional
 
+import _repo_root  # noqa: F401
 import pandas as pd
 
 logging.basicConfig(

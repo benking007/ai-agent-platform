@@ -26,6 +26,7 @@ from datetime import datetime, timezone, timedelta
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+import _repo_root  # noqa: F401
 from core.db import init_db, upsert_xuangubao_pool_day
 
 BEIJING_TZ = timezone(timedelta(hours=8))

@@ -20,6 +20,7 @@ from typing import Any
 
 import requests
 
+import _repo_root  # noqa: F401
 from core.db import BEIJING_TZ, upsert_eastmoney_org_trade_day
 
 

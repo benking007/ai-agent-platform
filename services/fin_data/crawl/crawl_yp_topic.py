@@ -26,6 +26,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin
 from urllib.request import Request, urlopen
 
+import _repo_root  # noqa: F401
 from core.db import (
     list_yp_topic_by_date,
     upsert_yp_topic_daily,

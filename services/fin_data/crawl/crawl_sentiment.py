@@ -19,6 +19,7 @@ import sys
 import time
 from datetime import datetime
 
+import _repo_root  # noqa: F401
 from sentiment import config
 
 logging.basicConfig(

@@ -21,6 +21,7 @@ import sys
 import time
 from datetime import datetime
 
+import _repo_root  # noqa: F401
 import pandas as pd
 
 logging.basicConfig(

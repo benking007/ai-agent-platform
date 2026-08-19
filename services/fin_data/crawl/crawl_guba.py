@@ -28,6 +28,7 @@ import time
 from datetime import datetime
 from typing import Optional
 
+import _repo_root  # noqa: F401
 import requests
 
 logging.basicConfig(
