@@ -59,7 +59,7 @@ NEWS_KEYWORDS = ["黄金", "金价", "美联储", "Fed", "Powell", "沃什", "�
 # ───────── 状态文件 ─────────
 def _empty_state(now_bj: datetime, open_price: float) -> dict:
     return {
-        "day_key": now_bj.strftime("%Y-%m-%d"),
+        "day_key": _current_day_key(now_bj),
         "day_open": open_price,
         "day_open_ts": now_bj.isoformat(),
         "day_high": open_price,

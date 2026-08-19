@@ -70,7 +70,10 @@ def _cache_get(code: str) -> Optional[dict]:
         payload_json, expires_at = row
         if expires_at <= int(time.time()):
             return None
-        return json.loads(payload_json)
+        try:
+            return json.loads(payload_json)
+        except (json.JSONDecodeError, TypeError):
+            return None
     finally:
         conn.close()
 
@@ -328,7 +331,7 @@ def summarize_for_report(code: str) -> dict:
         first_hs = hs[0]
         if isinstance(first_hs, dict):
             out["holder_structure"] = {
-                "as_of": first_hs.get("INSTITUTION") and first_hs.get("DATE"),
+                "as_of": first_hs.get("DATE"),
                 "institution_pct": _find_first(first_hs, ["INSTITUTION", "institutionhold"]),
                 "individual_pct": _find_first(first_hs, ["INDIVIDUAL", "individualhold"]),
                 "internal_pct": _find_first(first_hs, ["INTERNAL", "internalhold"]),

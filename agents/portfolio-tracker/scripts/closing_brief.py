@@ -611,7 +611,7 @@ def fetch_fund_pingzhong() -> dict:
     免 key、无配额，12h 缓存。
     """
     try:
-        from scripts.em_pingzhong_fund import summarize_for_report
+        from em_pingzhong_fund import summarize_for_report
     except Exception as exc:  # noqa: BLE001
         return {"error": f"em_pingzhong import failed: {exc}", "items": []}
 
@@ -649,7 +649,7 @@ def fetch_ifind_news(days: int = 3, size: int = 3) -> dict:
     每次 cron 跑消耗 5 次 iFind 配额（不缓存，新闻是时效数据）。
     """
     try:
-        from scripts.ifind_helpers import get_news_for_holding, IFIND_AVAILABLE
+        from ifind_helpers import get_news_for_holding, IFIND_AVAILABLE
     except Exception as exc:  # noqa: BLE001
         return {"error": f"ifind_helpers import failed: {exc}", "items": []}
 
@@ -1157,7 +1157,7 @@ def main() -> int:
     # 2026-06-11: A 股持仓个股一致预期 EPS + 前向 PE（不依赖 triggers，函数内自取实时价）
     print("[4.6/7] Fetching A-share EPS forecast (forward PE) ...", flush=True)
     try:
-        from scripts.eps_forecast_tracker import fetch_holdings_eps
+        from eps_forecast_tracker import fetch_holdings_eps
         eps_forecast = fetch_holdings_eps({})
     except Exception as exc:  # noqa: BLE001
         print(f"      eps_forecast failed (graceful): {exc}", flush=True)
@@ -1167,7 +1167,7 @@ def main() -> int:
     # 2026-06-11: 业绩预告检测
     print("[4.61/7] Checking forecast events ...", flush=True)
     try:
-        from scripts.forecast_event_tracker import check_holdings_and_watchlist
+        from forecast_event_tracker import check_holdings_and_watchlist
         forecasts = check_holdings_and_watchlist(days=7)
     except Exception as exc:  # noqa: BLE001
         print(f"      forecasts failed (graceful): {exc}", flush=True)
@@ -1177,7 +1177,7 @@ def main() -> int:
     # 2026-06-11: 基金分红除息识别（防净值假跌误判）
     print("[4.62/7] Fetching fund div events ...", flush=True)
     try:
-        from scripts.fund_div_tracker import check_recent_divs
+        from fund_div_tracker import check_recent_divs
         fund_divs = check_recent_divs(lookback_days=14)
     except Exception as exc:  # noqa: BLE001
         print(f"      fund_divs failed (graceful): {exc}", flush=True)
@@ -1240,7 +1240,7 @@ def main() -> int:
 
     # 报告语言 lint（2026-06-11 新增）
     try:
-        from scripts.report_lint import lint_report, format_warning
+        from report_lint import lint_report, format_warning
         lint_issues = lint_report(brief)
         warn = format_warning(lint_issues)
         if warn:

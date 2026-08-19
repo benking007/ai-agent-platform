@@ -3,7 +3,7 @@
 防 LLM 偶尔违反"不要露接口名 / 不要写'数据不可用'占位"。
 
 用法：
-  from scripts.report_lint import lint_report
+  from report_lint import lint_report
   issues = lint_report(brief_text)
   if issues:
       # 邮件 / 钉钉 header 加 "⚠️ N 个语言违规" warning

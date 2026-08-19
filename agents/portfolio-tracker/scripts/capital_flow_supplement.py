@@ -173,7 +173,7 @@ def main() -> int:
     brief = llm["content"]
 
     try:
-        from scripts.report_lint import lint_report
+        from report_lint import lint_report
         _li = lint_report(brief)
         if _li["total"]:
             print(f"      ⚠️ lint: {_li['total']} hits", flush=True)

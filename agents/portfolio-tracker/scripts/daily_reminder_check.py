@@ -8,7 +8,7 @@
 
 CLI：
   python3 scripts/daily_reminder_check.py                # 正常跑当日
-  python3 scripts/daily_reminder_check.py --date YYYY-MM-DD  # 指定日期 dry-run
+  python3 scripts/daily_reminder_check.py --date YYYY-MM-DD  # 指定日期（会真推并写 state）
   python3 scripts/daily_reminder_check.py --test-id <id>     # 强制推单条（不写 state）
   python3 scripts/daily_reminder_check.py --list             # 列出全部 reminders 与已触发状态
 """
@@ -95,7 +95,8 @@ def _push_one(reminder: dict, *, write_state: bool = True) -> dict:
         "fired_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 
-    if write_state:
+    delivered = bool(dt.get("ok")) or bool(mail.get("ok"))
+    if write_state and delivered:
         state = _load_state()
         fired = state.setdefault("fired", {})
         fired[rid] = {"fired_at": result["fired_at"], "title": title}

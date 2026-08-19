@@ -116,7 +116,10 @@ def _cache_get(key: str) -> Optional[Dict[str, Any]]:
         result_json, expires_at = row
         if expires_at <= int(time.time()):
             return None
-        return json.loads(result_json)
+        try:
+            return json.loads(result_json)
+        except (json.JSONDecodeError, TypeError):
+            return None
     finally:
         conn.close()
 

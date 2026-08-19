@@ -24,17 +24,19 @@ import sys, json
 sys.path.insert(0, {FIN_DATA_SRC!r})
 from db_connection import get_connection
 conn = get_connection()
-cur = conn.cursor()
-cur.execute({sql!r})
-cols = [d[0] for d in cur.description] if cur.description else []
-rows = []
-for r in cur.fetchall():
-    if isinstance(r, dict):
-        rows.append({{k: (None if v is None else (v.isoformat() if hasattr(v, 'isoformat') else v)) for k, v in r.items()}})
-    else:
-        rows.append({{cols[i]: (None if v is None else (v.isoformat() if hasattr(v, 'isoformat') else v)) for i, v in enumerate(r)}})
-print(json.dumps(rows, ensure_ascii=False, default=str))
-conn.close()
+try:
+    cur = conn.cursor()
+    cur.execute({sql!r})
+    cols = [d[0] for d in cur.description] if cur.description else []
+    rows = []
+    for r in cur.fetchall():
+        if isinstance(r, dict):
+            rows.append({{k: (None if v is None else (v.isoformat() if hasattr(v, 'isoformat') else v)) for k, v in r.items()}})
+        else:
+            rows.append({{cols[i]: (None if v is None else (v.isoformat() if hasattr(v, 'isoformat') else v)) for i, v in enumerate(r)}})
+    print(json.dumps(rows, ensure_ascii=False, default=str))
+finally:
+    conn.close()
 """
     p = subprocess.run(
         [FIN_DATA_VENV, "-c", code],
