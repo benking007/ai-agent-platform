@@ -51,7 +51,7 @@
     if (sendBtn) sendBtn.disabled = !ok || state.sending;
     if (input) {
       input.placeholder = ok
-        ? '输入问题，Enter 发送，Shift+Enter 换行'
+        ? '输入问题，Enter 换行，Shift+Enter 发送'
         : '请先配置大模型后再发送';
     }
   }
@@ -715,7 +715,7 @@
     if (sendBtn) sendBtn.addEventListener('click', () => sendMessage(input && input.value));
     if (input) {
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && e.shiftKey) {
           e.preventDefault();
           sendMessage(input.value);
         }
