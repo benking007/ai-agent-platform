@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""从 Tushare hk_basic / us_basic 补全 core.instruments 港美字典。
+
+优先 clients.tushare_client_pool；失败则回退本机 fin-data HTTP
+（FIN_DATA_BASE_URL，默认 http://127.0.0.1:8000）。
+
+用法（在 services/fin_data 下）：
+  python3 scripts/fill_hk_us_basic.py
+  python3 scripts/fill_hk_us_basic.py --timeout 480 --dry-run
+
+约束：只 UPDATE/INSERT core.instruments；无数据则跳过，不硬造。
+限频：hk_basic 可能 1 次/分钟；超时则拉多少算多少。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Optional
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_FINDATA_ROOT = os.path.dirname(_HERE)
+if _FINDATA_ROOT not in sys.path:
+    sys.path.insert(0, _FINDATA_ROOT)
+
+from core.symbol_utils import (  # noqa: E402
+    SymbolError,
+    currency_for_market,
+    exchange_for_market,
+    normalize_symbol,
+    parse_ts_code,
+)
+
+DEFAULT_BASE = os.environ.get("FIN_DATA_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+HK_SLEEP_S = 61
+US_PAGE = 5000
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def _norm_date(v: Any) -> Optional[str]:
+    if v is None:
+        return None
+    s = str(v).strip()
+    if not s or s.lower() in ("none", "nat", "nan"):
+        return None
+    compact = s.replace("-", "").replace("/", "")[:8]
+    if len(compact) == 8 and compact.isdigit():
+        return f"{compact[:4]}-{compact[4:6]}-{compact[6:8]}"
+    return s[:10] if len(s) >= 10 else None
+
+
+def _pick(row: dict, *names: str):
+    lower = {str(k).lower(): k for k in row.keys()}
+    for n in names:
+        k = lower.get(n.lower())
+        if k is not None:
+            v = row.get(k)
+            if v is None:
+                continue
+            if isinstance(v, float) and v != v:  # NaN
+                continue
+            s = str(v).strip()
+            if s and s.lower() not in ("none", "nat", "nan"):
+                return s if not hasattr(v, "item") else v
+            if v not in ("", None):
+                return v
+    return None
+
+
+def connect():
+    import pymysql
+    import pymysql.cursors
+    from core.db_config import (
+        DB_CHARSET,
+        DB_HOST,
+        DB_NAME,
+        DB_PASSWORD,
+        DB_PORT,
+        DB_USER,
+    )
+
+    return pymysql.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        user=DB_USER,
+        password=DB_PASSWORD,
+        database=DB_NAME,
+        charset=DB_CHARSET,
+        cursorclass=pymysql.cursors.DictCursor,
+        autocommit=False,
+        connect_timeout=15,
+        read_timeout=120,
+        write_timeout=120,
+    )
+
+
+def fetch_via_pool(api: str, **kwargs) -> list[dict]:
+    from clients.tushare_client_pool import call
+
+    kw = {k: v for k, v in kwargs.items() if v is not None}
+    df = call(api, ttl=0, **kw)
+    if df is None:
+        return []
+    if hasattr(df, "to_dict"):
+        return df.to_dict("records")
+    return list(df)
+
+
+def fetch_via_http(path: str, params: dict) -> list[dict]:
+    q = {k: v for k, v in params.items() if v is not None and v != ""}
+    url = f"{DEFAULT_BASE}{path}?{urllib.parse.urlencode(q)}"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=90) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    if isinstance(body, dict) and body.get("error"):
+        raise RuntimeError(str(body.get("error") or body))
+    items = body.get("items") if isinstance(body, dict) else None
+    if items is None:
+        raise RuntimeError(f"unexpected HTTP body keys={list(body)[:8] if isinstance(body, dict) else type(body)}")
+    return items
+
+
+def fetch_hk(deadline: float) -> tuple[str, list[dict], str]:
+    """返回 (source, rows, note)。"""
+    errors = []
+    # 一次不带 list_status，尽量拿全量（L/D/P）
+    try:
+        rows = fetch_via_pool(
+            "hk_basic",
+            fields="ts_code,name,fullname,enname,list_status,list_date,delist_date,curr_type",
+        )
+        if rows:
+            return "tushare_pool:hk_basic", rows, ""
+        errors.append("pool empty")
+    except Exception as ex:
+        errors.append(f"pool: {ex}")
+
+    if time.time() >= deadline:
+        return "", [], "timeout before http fallback: " + "; ".join(errors)
+
+    try:
+        rows = fetch_via_http(
+            "/api/v1/tushare/hk/basic",
+            {"limit": 15000, "fields": "ts_code,name,fullname,enname,list_status,list_date,delist_date,curr_type"},
+        )
+        if rows:
+            return "http:hk_basic", rows, f"pool_fail={errors[0] if errors else ''}"
+        errors.append("http empty")
+    except Exception as ex:
+        errors.append(f"http: {ex}")
+
+    return "", [], "; ".join(errors)
+
+
+def fetch_us(deadline: float) -> tuple[str, list[dict], str]:
+    errors = []
+    collected: list[dict] = []
+    source = ""
+
+    # pool 分页
+    try:
+        offset = 0
+        while time.time() < deadline:
+            chunk = fetch_via_pool("us_basic", offset=str(offset), limit=str(US_PAGE))
+            if not chunk:
+                break
+            collected.extend(chunk)
+            source = "tushare_pool:us_basic"
+            if len(chunk) < US_PAGE:
+                break
+            offset += US_PAGE
+        if collected:
+            return source, collected, ""
+        errors.append("pool empty")
+    except Exception as ex:
+        errors.append(f"pool: {ex}")
+        collected = []
+
+    if time.time() >= deadline:
+        return source, collected, "timeout: " + "; ".join(errors)
+
+    # HTTP 分页
+    try:
+        offset = 0
+        http_rows: list[dict] = []
+        while time.time() < deadline:
+            chunk = fetch_via_http(
+                "/api/v1/tushare/us/basic",
+                {"offset": offset, "page_limit": US_PAGE, "limit": 15000},
+            )
+            if not chunk:
+                break
+            http_rows.extend(chunk)
+            source = "http:us_basic"
+            if len(chunk) < US_PAGE:
+                break
+            offset += len(chunk)
+        if http_rows:
+            return source, http_rows, f"pool_fail={errors[0] if errors else ''}"
+        errors.append("http empty")
+    except Exception as ex:
+        errors.append(f"http: {ex}")
+
+    return source, collected, "; ".join(errors)
+
+
+def row_to_payload(ts_code: str, row: dict, default_market: str) -> Optional[tuple]:
+    try:
+        p = parse_ts_code(ts_code, default_market)
+        symbol = normalize_symbol(ts_code, default_market)
+    except SymbolError:
+        return None
+    name = _pick(row, "name", "name_cn", "stock_name")
+    name_en = _pick(row, "name_en", "enname", "fullname")
+    industry = _pick(row, "industry", "industry_l1", "classify")
+    list_status = _pick(row, "list_status", "liststatus")
+    currency = _pick(row, "curr_type", "curr_iso", "currency") or currency_for_market(p["market"])
+    return (
+        symbol,
+        p["code"],
+        p["market"],
+        exchange_for_market(p["market"]),
+        name,
+        name_en,
+        industry,
+        list_status,
+        _norm_date(_pick(row, "list_date", "list_dt")),
+        _norm_date(_pick(row, "delist_date")),
+        currency,
+        0,
+        1,  # source_priority = tushare
+    )
+
+
+def upsert(cur, conn, payload: list[tuple], dry_run: bool) -> dict:
+    """幂等写入：已有则补空字段 + 降 source_priority；没有则 INSERT。"""
+    stats = {"seen": len(payload), "updated": 0, "inserted": 0, "skipped": 0, "error": 0}
+    if dry_run or not payload:
+        return stats
+    sql = (
+        "INSERT INTO `core`.`instruments` "
+        "(`symbol`,`code`,`market`,`exchange`,`name`,`name_en`,"
+        "`industry_l1`,`list_status`,`list_date`,`delist_date`,"
+        "`currency`,`is_index`,`source_priority`) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+        "ON DUPLICATE KEY UPDATE "
+        "`name`=COALESCE(VALUES(`name`),`name`),"
+        "`name_en`=COALESCE(VALUES(`name_en`),`name_en`),"
+        "`industry_l1`=COALESCE(VALUES(`industry_l1`),`industry_l1`),"
+        "`list_status`=COALESCE(VALUES(`list_status`),`list_status`),"
+        "`list_date`=COALESCE(VALUES(`list_date`),`list_date`),"
+        "`delist_date`=COALESCE(VALUES(`delist_date`),`delist_date`),"
+        "`currency`=COALESCE(VALUES(`currency`),`currency`),"
+        "`source_priority`=LEAST(`source_priority`, VALUES(`source_priority`))"
+    )
+    before = {}
+    cur.execute("SELECT COUNT(*) c FROM `core`.`instruments`")
+    before_n = int(cur.fetchone()["c"])
+    for i in range(0, len(payload), 500):
+        chunk = payload[i:i + 500]
+        try:
+            cur.executemany(sql, chunk)
+            conn.commit()
+        except Exception as ex:
+            conn.rollback()
+            stats["error"] += len(chunk)
+            log(f"  upsert chunk fail: {ex}")
+        if i == 0 or (i + 500) % 5000 < 500:
+            log(f"  upsert progress {min(i + 500, len(payload))}/{len(payload)}")
+    cur.execute("SELECT COUNT(*) c FROM `core`.`instruments`")
+    after_n = int(cur.fetchone()["c"])
+    stats["inserted"] = max(0, after_n - before_n)
+    stats["updated"] = max(0, len(payload) - stats["inserted"] - stats["error"])
+    return stats
+
+
+def named_counts(cur) -> dict:
+    cur.execute(
+        "SELECT market, COUNT(*) c, "
+        "SUM(name IS NOT NULL AND name<>'') named "
+        "FROM `core`.`instruments` WHERE market IN ('HK','US') GROUP BY market"
+    )
+    out = {r["market"]: {"total": int(r["c"]), "named": int(r["named"] or 0)} for r in cur.fetchall()}
+    return out
+
+
+def spot(cur, symbols: list[str]) -> list[dict]:
+    if not symbols:
+        return []
+    ph = ",".join(["%s"] * len(symbols))
+    cur.execute(
+        "SELECT symbol, name, name_en, market, list_status, list_date, currency, source_priority "
+        f"FROM `core`.`instruments` WHERE symbol IN ({ph}) ORDER BY symbol",
+        symbols,
+    )
+    return list(cur.fetchall())
+
+
+def build_payload(rows: list[dict], default_market: str) -> list[tuple]:
+    payload = []
+    seen = set()
+    for r in rows:
+        raw = _pick(r, "ts_code", "symbol", "code")
+        if not raw:
+            continue
+        item = row_to_payload(str(raw), r, default_market)
+        if not item:
+            continue
+        if item[0] in seen:
+            continue
+        seen.add(item[0])
+        payload.append(item)
+    return payload
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="补全 core.instruments 港美 name 等字段（Tushare）")
+    ap.add_argument("--timeout", type=int, default=480, help="总超时秒，默认 8 分钟")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    deadline = time.time() + args.timeout
+    t0 = time.time()
+
+    conn = connect()
+    cur = conn.cursor()
+    try:
+        before = named_counts(cur)
+        log(f"补全前: {before}")
+        log(f"抽查前: {spot(cur, ['00700.HK', 'AAPL.US'])}")
+
+        log("== 探测/拉取 hk_basic ==")
+        hk_src, hk_rows, hk_note = fetch_hk(deadline)
+        log(f"  source={hk_src or 'NONE'} rows={len(hk_rows)} note={hk_note}")
+        hk_payload = build_payload(hk_rows, "HK")
+        hk_stats = upsert(cur, conn, hk_payload, args.dry_run)
+        log(f"  HK upsert {hk_stats}")
+
+        log("== 探测/拉取 us_basic ==")
+        us_src, us_rows, us_note = fetch_us(deadline)
+        log(f"  source={us_src or 'NONE'} rows={len(us_rows)} note={us_note}")
+        us_payload = build_payload(us_rows, "US")
+        us_stats = upsert(cur, conn, us_payload, args.dry_run)
+        log(f"  US upsert {us_stats}")
+
+        after = named_counts(cur)
+        samples = spot(cur, ["00700.HK", "AAPL.US"])
+        log(f"补全后: {after}")
+        log(f"抽查后: {samples}")
+        skipped_reason = []
+        if not hk_src:
+            skipped_reason.append(f"HK skipped: {hk_note or 'no source'}")
+        if not us_src:
+            skipped_reason.append(f"US skipped: {us_note or 'no source'}")
+        if skipped_reason:
+            log("SKIP: " + " | ".join(skipped_reason))
+        log(f"耗时 {time.time()-t0:.1f}s dry_run={args.dry_run}")
+        # 两边都完全失败才非 0；部分成功仍 0
+        if not hk_src and not us_src:
+            return 2
+        return 0
+    finally:
+        try:
+            cur.close()
+        except Exception:
+            pass
+        conn.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
