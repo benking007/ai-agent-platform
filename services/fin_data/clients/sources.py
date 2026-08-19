@@ -131,6 +131,8 @@ def _yp_topic_handlers() -> SourceHandlers:
         list_yp_topic_by_date,
         search_yp_topic,
         get_yp_topic_detail,
+        count_yp_topic_by_date,
+        get_yp_topic_latest,
     )
 
     def list_dates() -> list[str]:
@@ -157,32 +159,13 @@ def _yp_topic_handlers() -> SourceHandlers:
         return get_yp_topic_detail(topic_id)
 
     def count_by_date(date: str) -> int:
-        from core.db import get_connection
-        conn = get_connection()
-        try:
-            cur = conn.execute(
-                "SELECT COUNT(*) FROM yp_topic_daily WHERE source_id=? AND date=?",
-                (SOURCE_YP_TOPIC, date),
-            )
-            row = cur.fetchone()
-            return int(row[0]) if row else 0
-        finally:
-            conn.close()
+        return count_yp_topic_by_date(date, source_id=SOURCE_YP_TOPIC)
 
     def get_latest(limit: int = 20, db_path: Optional[str] = None) -> list[dict]:
         """
         最新题材：首页热区只需要题材摘要，不应该在请求路径里做全量多因子重算。
-
-        优先级：
-          1) 进程内短 TTL 缓存；
-          2) yp_topic_daily 已持久化的 score TopN；
-          3) 没有 score 时按 cons_total 轻量兜底。
-
-        完整多因子排序仍由离线任务或 list_by_date/detail 路径维护；latest
-        只负责稳定快速返回，避免冷缓存时把首页卡到前端超时。
+        读路径优先 flow.concept_topic，空/失败回退 yp_topic_daily。
         """
-        from core.db import get_connection
-
         safe_limit = int(max(1, min(limit, 200)))
         ttl = _cache_ttl_seconds("FIN_DATA_YP_TOPIC_LATEST_TTL_SECONDS", 60)
         cache_key = (SOURCE_YP_TOPIC, db_path or "__default__", safe_limit)
@@ -191,63 +174,13 @@ def _yp_topic_handlers() -> SourceHandlers:
         if cached and cached[0] > now:
             return _copy_items(cached[1])
 
-        conn = get_connection(db_path)
-        try:
-            # 取最近日期
-            cur = conn.execute(
-                "SELECT date FROM yp_topic_daily WHERE source_id=? "
-                "ORDER BY date DESC LIMIT 1",
-                (SOURCE_YP_TOPIC,),
-            )
-            row = cur.fetchone()
-            if not row:
-                return []
-            latest = row[0]
-
-            # 快路径：已有 score 时直接用持久化结果取 TopN。
-            cur = conn.execute(
-                """
-                SELECT id, plate_code, plate_name, parent_name, drive_logic,
-                       level, cons_total, market, date, theme_date,
-                       score, factors_json, tags_json
-                  FROM yp_topic_daily
-                 WHERE source_id=? AND date=?
-                   AND score IS NOT NULL
-                 ORDER BY score DESC, cons_total DESC, plate_name
-                 LIMIT ?
-                """,
-                (SOURCE_YP_TOPIC, latest, safe_limit),
-            )
-            rows = cur.fetchall()
-            if rows:
-                out = [
-                    _yp_topic_item_from_row(r, SOURCE_YP_TOPIC, idx + 1)
-                    for idx, r in enumerate(rows)
-                ]
-                _YP_TOPIC_LATEST_CACHE[cache_key] = (now + ttl, _copy_items(out))
-                return out
-
-            # 兜底：新日期还没写 score 时，不做同步 rank_topics 重算。
-            cur = conn.execute(
-                """
-                SELECT id, plate_code, plate_name, parent_name, drive_logic,
-                       level, cons_total, market, date, theme_date
-                  FROM yp_topic_daily
-                 WHERE source_id=? AND date=?
-                 ORDER BY cons_total DESC, plate_name
-                 LIMIT ?
-                """,
-                (SOURCE_YP_TOPIC, latest, safe_limit),
-            )
-            rows = cur.fetchall()
-            out = [
-                _yp_topic_item_from_row(r, SOURCE_YP_TOPIC, idx + 1)
-                for idx, r in enumerate(rows)
-            ]
-            _YP_TOPIC_LATEST_CACHE[cache_key] = (now + ttl, _copy_items(out))
-            return out
-        finally:
-            conn.close()
+        out = get_yp_topic_latest(
+            source_id=SOURCE_YP_TOPIC,
+            limit=safe_limit,
+            db_path=db_path,
+        )
+        _YP_TOPIC_LATEST_CACHE[cache_key] = (now + ttl, _copy_items(out))
+        return out
 
     return {
         "list_dates": list_dates,

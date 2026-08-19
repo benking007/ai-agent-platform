@@ -468,6 +468,25 @@ def _dual(name: str, fn_name: str, *args: Any, db_path: Optional[str] = None) ->
         print(f"[dual_write] {name} failed (old table already written): {e}")
 
 
+def _try_new(db_path: Optional[str], fn, *args, **kwargs):
+    """新表优先读取；失败或空返回 None，由 caller 回退老表。"""
+    try:
+        from core.new_read import try_new
+        return try_new(db_path, fn, *args, **kwargs)
+    except Exception:
+        return None
+
+
+def _take_new_unless_cliff(new_hit, old, *, ratio: float = 0.4):
+    """新表有数据但覆盖断崖时仍回退老表（异动解读历史未齐）。"""
+    if new_hit is None:
+        return old
+    if isinstance(new_hit, list) and isinstance(old, list) and old:
+        if len(new_hit) < max(1, int(len(old) * ratio)):
+            return old
+    return new_hit
+
+
 _INIT_DB_READY: set[str] = set()
 _KLINE_STATS_SCHEMA_READY: set[str] = set()
 _YP_TOPIC_SCHEMA_READY: set[str] = set()
@@ -627,6 +646,10 @@ def list_by_date(date_str: str, db_path: Optional[str] = None) -> list[dict]:
 
     SECURITY/DoS: hard-capped at MAX_FLASH_PER_DAY rows. Production日 ~1k 条，
     5x 冗余足够；防止表损坏 / 测试数据灌入造成单请求拉百万行。"""
+    from core.new_read import list_news_flash_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str)
+    if hit is not None:
+        return hit
     conn = get_connection(db_path)
     try:
         cur = conn.execute(
@@ -647,6 +670,10 @@ def list_by_date_range(
     封顶 MAX_FLASH_RANGE_ROWS 防止单点表数据异常时把整个进程内存拉爆。
     超限时 caller 需要切片成多个窗口分批查。"""
     _check_date_window(start_date, end_date)
+    from core.new_read import list_news_flash_by_range as _nr
+    hit = _try_new(db_path, _nr, start_date, end_date)
+    if hit is not None:
+        return hit
     conn = get_connection(db_path)
     try:
         cur = conn.execute(
@@ -675,6 +702,10 @@ def list_premarket(date_str: str, db_path: Optional[str] = None) -> list[dict]:
     SECURITY/DoS: hard-capped at MAX_FLASH_PER_DAY (盘前一段子集，肯定够)."""
     # 兼容 YYYYMMDD（health probe / 部分前端传 8 位数字），统一归一为 YYYY-MM-DD
     date_str = _yyyymmdd_to_date_str(date_str) or date_str
+    from core.new_read import list_news_flash_premarket as _nr
+    hit = _try_new(db_path, _nr, date_str)
+    if hit is not None:
+        return hit
     end_ts = _premarket_end_ts(date_str)
     conn = get_connection(db_path)
     try:
@@ -692,6 +723,10 @@ def search(keyword: str, limit: int = 100, db_path: Optional[str] = None) -> lis
 
     SECURITY/DoS: limit hard-capped at MAX_SEARCH_LIMIT 即便 caller 传更大。"""
     safe_limit = max(1, min(int(limit), MAX_SEARCH_LIMIT))
+    from core.new_read import search_news_flash as _nr
+    hit = _try_new(db_path, _nr, keyword, safe_limit)
+    if hit is not None:
+        return hit
     conn = get_connection(db_path)
     try:
         pattern = f"%{keyword}%"
@@ -709,6 +744,10 @@ def search(keyword: str, limit: int = 100, db_path: Optional[str] = None) -> lis
 def get_latest(limit: int = 20, db_path: Optional[str] = None) -> list[dict]:
     """最新 N 条快讯，按 create_time 降序。"""
     limit = max(1, min(limit, MAX_SEARCH_LIMIT))
+    from core.new_read import get_news_flash_latest as _nr
+    hit = _try_new(db_path, _nr, limit)
+    if hit is not None:
+        return hit
     conn = get_connection(db_path)
     try:
         cur = conn.execute(
@@ -722,6 +761,10 @@ def get_latest(limit: int = 20, db_path: Optional[str] = None) -> list[dict]:
 
 def get_by_id(flash_id: int, db_path: Optional[str] = None) -> Optional[dict]:
     """按 id 查询单条快讯。"""
+    from core.new_read import get_news_flash_by_id as _nr
+    hit = _try_new(db_path, _nr, flash_id)
+    if hit is not None:
+        return hit
     conn = get_connection(db_path)
     try:
         cur = conn.execute("SELECT * FROM ths_flash WHERE id = ?", (flash_id,))
@@ -733,6 +776,10 @@ def get_by_id(flash_id: int, db_path: Optional[str] = None) -> Optional[dict]:
 
 def count_by_date(date_str: str, db_path: Optional[str] = None) -> int:
     """某日快讯条数。"""
+    from core.new_read import count_news_flash_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str)
+    if hit is not None:
+        return hit
     conn = get_connection(db_path)
     try:
         cur = conn.execute("SELECT COUNT(*) FROM ths_flash WHERE date = ?", (date_str,))
@@ -743,6 +790,10 @@ def count_by_date(date_str: str, db_path: Optional[str] = None) -> int:
 
 def list_dates(db_path: Optional[str] = None) -> list[str]:
     """已有数据的日期列表，降序。"""
+    from core.new_read import list_news_flash_dates as _nr
+    hit = _try_new(db_path, _nr)
+    if hit is not None:
+        return hit
     conn = get_connection(db_path)
     try:
         cur = conn.execute(
@@ -1000,6 +1051,10 @@ def list_yp_topic_dates(
     source_id: str = "yp_topic", db_path: Optional[str] = None
 ) -> list[str]:
     """优品题材已有数据的日期列表，按日期降序。"""
+    from core.new_read import list_concept_topic_dates as _nr
+    hit = _try_new(db_path, _nr, source_id)
+    if hit is not None:
+        return hit
     conn = get_connection(db_path)
     try:
         _ensure_yp_topic_tables(conn)
@@ -1066,6 +1121,18 @@ def list_yp_topic_by_date(
     默认只走持久化 score / cons_total 快速读，不在请求线程内触发
     topic_ranking.rank_topics()。离线爬虫可显式 allow_recompute=True 刷新 score。
     """
+    if not allow_recompute:
+        from core.new_read import list_concept_topic_by_date as _nr
+        hit = _try_new(
+            db_path,
+            _nr,
+            date_str,
+            source_id,
+            max_stocks_per_topic,
+            limit_topics,
+        )
+        if hit is not None:
+            return hit
     conn = get_connection(db_path)
     try:
         if ensure_schema:
@@ -1173,6 +1240,10 @@ def search_yp_topic(
     """
     在题材名称、驱动逻辑和个股名称中搜索 keyword，返回题材列表。
     """
+    from core.new_read import search_concept_topic as _nr
+    hit = _try_new(db_path, _nr, keyword, source_id, limit_topics, max_stocks_per_topic)
+    if hit is not None:
+        return hit
     conn = get_connection(db_path)
     try:
         _ensure_yp_topic_tables(conn)
@@ -1245,6 +1316,10 @@ def get_yp_topic_detail(
     """
     if not topic_id:
         return None
+    from core.new_read import get_concept_topic_detail as _nr
+    hit = _try_new(db_path, _nr, topic_id)
+    if hit is not None:
+        return hit
     conn = get_connection(db_path)
     try:
         _ensure_yp_topic_tables(conn)
@@ -1297,6 +1372,54 @@ def get_yp_topic_detail(
         return topic
     finally:
         conn.close()
+
+
+def count_yp_topic_by_date(
+    date_str: str,
+    source_id: str = "yp_topic",
+    db_path: Optional[str] = None,
+) -> int:
+    """某日优品题材条数。"""
+    from core.new_read import count_concept_topic_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str, source_id)
+    if hit is not None:
+        return hit
+    conn = get_connection(db_path)
+    try:
+        _ensure_yp_topic_tables(conn)
+        cur = conn.execute(
+            "SELECT COUNT(*) FROM yp_topic_daily WHERE source_id=? AND date=?",
+            (source_id, date_str),
+        )
+        row = cur.fetchone()
+        return int(row[0]) if row else 0
+    finally:
+        conn.close()
+
+
+def get_yp_topic_latest(
+    source_id: str = "yp_topic",
+    limit: int = 20,
+    db_path: Optional[str] = None,
+) -> list[dict]:
+    """最新交易日题材 TopN（只读，不重算）。"""
+    from core.new_read import get_concept_topic_latest as _nr
+    hit = _try_new(db_path, _nr, source_id, limit)
+    if hit is not None:
+        return hit
+    dates = list_yp_topic_dates(source_id=source_id, db_path=db_path)
+    if not dates:
+        return []
+    rows = list_yp_topic_by_date(
+        dates[0],
+        source_id=source_id,
+        max_stocks_per_topic=0,
+        limit_topics=limit,
+        db_path=db_path,
+    )
+    for t in rows:
+        t.pop("stocks", None)
+    return rows
 
 
 # ---------- 选股通全（选股宝池子） ----------
@@ -1417,6 +1540,10 @@ def upsert_xuangubao_pool_day(
 
 def list_xuangubao_pool_dates(db_path: Optional[str] = None) -> list[str]:
     """选股通全已有数据的日期列表，按日期降序。"""
+    from core.new_read import list_stock_pool_dates as _nr
+    hit = _try_new(db_path, _nr)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1437,6 +1564,10 @@ def list_xuangubao_pool_by_date(
     按日查询；若指定 pool_name 只返回该池列表，否则返回 { date, pools: { pool_name: [row...] } }。
     每行转为 dict，含 symbol, stock_chi_name, price, change_percent, limit_up_days, surge_reason 等。
     """
+    from core.new_read import list_stock_pool_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str, pool_name)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1481,6 +1612,10 @@ def search_xuangubao_pool(
     """按股票代码、股票名、上榜理由模糊匹配，返回带 date、pool_name 的列表。"""
     if not keyword or not keyword.strip():
         return []
+    from core.new_read import search_stock_pool as _nr
+    hit = _try_new(db_path, _nr, keyword, limit)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1506,6 +1641,10 @@ def count_xuangubao_pool_by_date(
     db_path: Optional[str] = None,
 ) -> int:
     """某日选股通全总条数（7 池合计）。"""
+    from core.new_read import count_stock_pool_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1607,6 +1746,10 @@ def list_eastmoney_org_trade_dates(
     db_path: Optional[str] = None,
 ) -> list[str]:
     """机构买卖已有数据的日期列表，按日期降序。"""
+    from core.new_read import list_dragon_tiger_dates as _nr
+    hit = _try_new(db_path, _nr)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1626,6 +1769,10 @@ def list_eastmoney_org_trade_by_date(
     按日期返回机构买卖列表，按净买入排序（rank 升序）。
     字段统一为 symbol/name/net_buy_amt 等，便于前端展示。
     """
+    from core.new_read import list_dragon_tiger_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1683,6 +1830,10 @@ def search_eastmoney_org_trade(
     """
     if not keyword or not keyword.strip():
         return []
+    from core.new_read import search_dragon_tiger as _nr
+    hit = _try_new(db_path, _nr, keyword, limit)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1734,6 +1885,10 @@ def count_eastmoney_org_trade_by_date(
     db_path: Optional[str] = None,
 ) -> int:
     """某日机构买卖条数。"""
+    from core.new_read import count_dragon_tiger_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1836,15 +1991,18 @@ def list_emo_mover_dates(
     db_path: Optional[str] = None,
 ) -> list[str]:
     """情绪异动解读已有数据日期列表，按日期降序。"""
+    from core.new_read import list_opinion_dates as _nr
+    hit = _try_new(db_path, _nr)
     init_db(db_path)
     conn = get_connection(db_path)
     try:
         cur = conn.execute(
             "SELECT DISTINCT date FROM emo_mover_interpret ORDER BY date DESC"
         )
-        return [r[0] for r in cur.fetchall()]
+        old = [r[0] for r in cur.fetchall()]
     finally:
         conn.close()
+    return _take_new_unless_cliff(hit, old)
 
 
 def _row_to_emo_mover(row: sqlite3.Row) -> dict:
@@ -1866,6 +2024,8 @@ def list_emo_mover_by_date(
     db_path: Optional[str] = None,
 ) -> list[dict]:
     """按日返回异动解读列表，可选按 symbol 过滤，按 ts 升序。"""
+    from core.new_read import list_opinion_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str, symbol, limit)
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1894,9 +2054,10 @@ def list_emo_mover_by_date(
                 """,
                 (date_str, int(limit)) if limit is not None else (date_str,),
             )
-        return [_row_to_emo_mover(r) for r in cur.fetchall()]
+        old = [_row_to_emo_mover(r) for r in cur.fetchall()]
     finally:
         conn.close()
+    return _take_new_unless_cliff(hit, old)
 
 
 def list_emo_mover_by_range(
@@ -1906,6 +2067,8 @@ def list_emo_mover_by_range(
     db_path: Optional[str] = None,
 ) -> list[dict]:
     """按日期范围返回异动解读列表，可选按 symbol 过滤，按 ts 升序。"""
+    from core.new_read import list_opinion_by_range as _nr
+    hit = _try_new(db_path, _nr, start_date, end_date, symbol)
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1931,9 +2094,10 @@ def list_emo_mover_by_range(
                 """,
                 (start_date, end_date),
             )
-        return [_row_to_emo_mover(r) for r in cur.fetchall()]
+        old = [_row_to_emo_mover(r) for r in cur.fetchall()]
     finally:
         conn.close()
+    return _take_new_unless_cliff(hit, old)
 
 
 def search_emo_mover(
@@ -1944,6 +2108,8 @@ def search_emo_mover(
     """在标题/正文/名称中搜索异动解读，按 ts 降序。"""
     if not keyword or not keyword.strip():
         return []
+    from core.new_read import search_opinion as _nr
+    hit = _try_new(db_path, _nr, keyword, limit)
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1959,9 +2125,10 @@ def search_emo_mover(
             """,
             (kw, kw, kw, limit),
         )
-        return [_row_to_emo_mover(r) for r in cur.fetchall()]
+        old = [_row_to_emo_mover(r) for r in cur.fetchall()]
     finally:
         conn.close()
+    return _take_new_unless_cliff(hit, old)
 
 
 def count_emo_mover_by_date(
@@ -1969,6 +2136,8 @@ def count_emo_mover_by_date(
     db_path: Optional[str] = None,
 ) -> int:
     """某日异动解读条数。"""
+    from core.new_read import count_opinion_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str)
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -1977,9 +2146,14 @@ def count_emo_mover_by_date(
             (date_str,),
         )
         row = cur.fetchone()
-        return int(row[0]) if row else 0
+        old = int(row[0]) if row else 0
     finally:
         conn.close()
+    if hit is None:
+        return old
+    if old and hit < max(1, int(old * 0.4)):
+        return old
+    return hit
 
 
 # ---------- 人气股 sentiment_popular ----------
@@ -2061,6 +2235,10 @@ def list_sentiment_popular_dates(
     db_path: Optional[str] = None,
 ) -> list[str]:
     """已有‘人气股’数据的日期列表，按日期降序。"""
+    from core.new_read import list_popularity_dates as _nr
+    hit = _try_new(db_path, _nr)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -2082,6 +2260,10 @@ def list_sentiment_popular_by_date(
     db_path: Optional[str] = None,
 ) -> list[dict]:
     """按日返回人气股列表，按 rank 升序。"""
+    from core.new_read import list_popularity_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -2119,6 +2301,10 @@ def search_sentiment_popular(
     """
     if not keyword or not keyword.strip():
         return []
+    from core.new_read import search_popularity as _nr
+    hit = _try_new(db_path, _nr, keyword, limit)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -2153,6 +2339,10 @@ def count_sentiment_popular_by_date(
     db_path: Optional[str] = None,
 ) -> int:
     """某日人气股条数。"""
+    from core.new_read import count_popularity_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -2262,6 +2452,10 @@ def get_sentiment_cache_latest(
     ensure_schema: bool = True,
 ) -> list[dict]:
     """获取最新的情绪分析缓存记录。"""
+    from core.new_read import get_sentiment_latest as _nr
+    hit = _try_new(db_path, _nr, limit)
+    if hit is not None:
+        return hit
     if ensure_schema:
         init_db(db_path)
     conn = get_connection(db_path)
@@ -2279,6 +2473,10 @@ def list_sentiment_cache_dates(
     db_path: Optional[str] = None,
 ) -> list[str]:
     """返回有情绪分析缓存的日期列表。"""
+    from core.new_read import list_sentiment_dates as _nr
+    hit = _try_new(db_path, _nr)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -2295,6 +2493,10 @@ def list_sentiment_cache_by_date(
     db_path: Optional[str] = None,
 ) -> list[dict]:
     """获取某日所有情绪分析缓存记录。"""
+    from core.new_read import list_sentiment_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
@@ -2313,6 +2515,10 @@ def search_sentiment_cache(
     db_path: Optional[str] = None,
 ) -> list[dict]:
     """搜索情绪分析缓存。"""
+    from core.new_read import search_sentiment as _nr
+    hit = _try_new(db_path, _nr, keyword, limit)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     kw = f"%{keyword}%"
@@ -2333,6 +2539,10 @@ def count_sentiment_cache_by_date(
     db_path: Optional[str] = None,
 ) -> int:
     """某日情绪分析缓存条数。"""
+    from core.new_read import count_sentiment_by_date as _nr
+    hit = _try_new(db_path, _nr, date_str)
+    if hit is not None:
+        return hit
     init_db(db_path)
     conn = get_connection(db_path)
     try:
