@@ -70,18 +70,16 @@ def _enqueue_incremental_daily() -> None:
     wake_worker()
 
 
-def _enqueue_quality_weekly() -> None:
-    """每周质量巡检占位：只建任务，不跑 quality 逻辑。"""
-    from jobs.job_manager import create_job
-    from jobs.job_worker import wake_worker
+def _quality_cron_expr() -> str:
+    import os
+    return (os.environ.get("FIN_DATA_QUALITY_CRON") or "0 22 * * *").strip()
 
-    create_job(
-        "refresh",
-        "quality",
-        {"handler": "quality_weekly"},
-        cron_expr="0 22 * * 0",
-    )
-    wake_worker()
+
+def _run_quality_daily_check() -> None:
+    """盘后质量巡检：写 quality_results，必要时自动补全 + 告警。"""
+    from quality.quality_runner import run_daily_check
+
+    run_daily_check()
 
 
 def _register_ops_cron(sched) -> None:
@@ -94,19 +92,32 @@ def _register_ops_cron(sched) -> None:
         replace_existing=True,
         misfire_grace_time=3600,
     )
+    quality_expr = _quality_cron_expr()
     sched.add_job(
-        _enqueue_quality_weekly,
-        CronTrigger.from_crontab("0 22 * * 0", timezone="Asia/Shanghai"),
-        id="ops_quality_weekly_placeholder",
+        _run_quality_daily_check,
+        CronTrigger.from_crontab(quality_expr, timezone="Asia/Shanghai"),
+        id="ops_quality_daily_check",
         replace_existing=True,
         misfire_grace_time=3600,
     )
+    # 去掉旧周日占位，避免双注册
+    try:
+        sched.remove_job("ops_quality_weekly_placeholder")
+    except Exception:
+        pass
 
 
 def _start_ops_engine(sched) -> None:
     import logging
 
     logger = logging.getLogger("fin-data.scheduler")
+    try:
+        from quality.quality_store import seed_default_checks
+
+        n = seed_default_checks()
+        logger.info("quality_checks 默认规则已 seed (inserted~=%s)", n)
+    except Exception as e:
+        logger.warning("quality_checks seed 失败: %s", e)
     try:
         from jobs.job_worker import start_worker
 
@@ -115,7 +126,10 @@ def _start_ops_engine(sched) -> None:
         logger.warning("job worker 启动失败: %s", e)
     try:
         _register_ops_cron(sched)
-        logger.info("ops cron 已注册: incremental_daily 21:05 工作日, quality 占位周日 22:00")
+        logger.info(
+            "ops cron 已注册: incremental_daily 21:05 工作日, quality_daily_check %s",
+            _quality_cron_expr(),
+        )
     except Exception as e:
         logger.warning("ops cron 注册失败: %s", e)
 

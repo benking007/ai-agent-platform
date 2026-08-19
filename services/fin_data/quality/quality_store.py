@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""ops.quality_checks / quality_results / quality_alerts 读写。"""
+
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Optional
+
+from core.db_connection import get_connection
+
+BEIJING_TZ = timezone(timedelta(hours=8))
+
+DEFAULT_CHECKS: list[dict[str, Any]] = [
+    {
+        "scope": "daily_kline",
+        "name": "coverage",
+        "check_type": "coverage",
+        "rule": {"listed_status": "L", "exclude_index": True, "window_days": 10},
+        "threshold": "95",
+        "schedule": "0 22 * * *",
+    },
+    {
+        "scope": "daily_kline",
+        "name": "freshness",
+        "check_type": "freshness",
+        "rule": {"markets": ["SH", "SZ", "BJ"]},
+        "threshold": "3",
+        "schedule": "0 22 * * *",
+    },
+    {
+        "scope": "daily_kline",
+        "name": "completeness",
+        "check_type": "completeness",
+        "rule": {"fields": ["close", "vol"], "lookback_days": 5},
+        "threshold": "5",
+        "schedule": "0 22 * * *",
+    },
+    {
+        "scope": "daily_kline",
+        "name": "consistency",
+        "check_type": "consistency",
+        "rule": {},
+        "threshold": "0",
+        "schedule": "0 22 * * *",
+    },
+    {
+        "scope": "ops.jobs",
+        "name": "interruption",
+        "check_type": "interruption",
+        "rule": {"heartbeat_minutes": 30},
+        "threshold": "30",
+        "schedule": "0 22 * * *",
+    },
+]
+
+
+def _now() -> datetime:
+    return datetime.now(BEIJING_TZ).replace(tzinfo=None)
+
+
+def _dumps(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    if isinstance(val, str):
+        return val
+    return json.dumps(val, ensure_ascii=False, default=str)
+
+
+def _loads(val: Any) -> Any:
+    if val is None or val == "":
+        return None
+    if isinstance(val, (dict, list)):
+        return val
+    if isinstance(val, (bytes, bytearray)):
+        val = val.decode("utf-8")
+    try:
+        return json.loads(val)
+    except (TypeError, ValueError):
+        return val
+
+
+def _jsonable(val: Any) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(val, date):
+        return val.isoformat()
+    if isinstance(val, (bytes, bytearray)):
+        return val.decode("utf-8", errors="replace")
+    return val
+
+
+def _row_check(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    d["rule"] = _loads(d.get("rule"))
+    d["enabled"] = int(d.get("enabled") or 0)
+    return d
+
+
+def _row_result(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    d["details"] = _loads(d.get("details"))
+    d["run_at"] = _jsonable(d.get("run_at"))
+    return d
+
+
+def _row_alert(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    d["sent_at"] = _jsonable(d.get("sent_at"))
+    return d
+
+
+def seed_default_checks() -> int:
+    """INSERT IGNORE 默认五维规则。返回新插入行数（约数）。"""
+    conn = get_connection()
+    inserted = 0
+    try:
+        cur = conn.cursor()
+        for item in DEFAULT_CHECKS:
+            cur.execute(
+                "INSERT IGNORE INTO `ops`.`quality_checks` "
+                "(`scope`, `name`, `check_type`, `rule`, `threshold`, `schedule`, `enabled`) "
+                "VALUES (%s, %s, %s, %s, %s, %s, 1)",
+                (
+                    item["scope"],
+                    item["name"],
+                    item["check_type"],
+                    _dumps(item["rule"]),
+                    str(item["threshold"]),
+                    item["schedule"],
+                ),
+            )
+            inserted += max(0, int(cur.rowcount or 0))
+        conn.commit()
+        return inserted
+    finally:
+        conn.close()
+
+
+def list_checks(*, enabled_only: bool = False) -> list[dict[str, Any]]:
+    clause = " WHERE enabled = 1" if enabled_only else ""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, scope, name, check_type, rule, threshold, schedule, enabled "
+            f"FROM `ops`.`quality_checks`{clause} ORDER BY id ASC"
+        )
+        return [_row_check(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def insert_result(
+    check_id: int,
+    scope: str,
+    result: str,
+    score: Optional[float],
+    details: Any,
+    *,
+    run_at: Optional[datetime] = None,
+) -> int:
+    run_at = run_at or _now()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO `ops`.`quality_results` "
+            "(`check_id`, `run_at`, `scope`, `result`, `score`, `details`) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (int(check_id), run_at, scope, result, score, _dumps(details)),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def list_results(
+    *,
+    scope: Optional[str] = None,
+    date_str: Optional[str] = None,
+    check_type: Optional[str] = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    limit = min(500, max(1, int(limit)))
+    where: list[str] = []
+    args: list[Any] = []
+    if scope:
+        where.append("r.scope = %s")
+        args.append(scope)
+    if date_str:
+        where.append("DATE(r.run_at) = %s")
+        args.append(date_str)
+    if check_type:
+        where.append("c.check_type = %s")
+        args.append(check_type)
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT r.id, r.check_id, r.run_at, r.scope, r.result, r.score, r.details, "
+            "c.name, c.check_type, c.threshold "
+            "FROM `ops`.`quality_results` r "
+            "LEFT JOIN `ops`.`quality_checks` c ON c.id = r.check_id "
+            f"{clause} ORDER BY r.id DESC LIMIT %s",
+            args + [limit],
+        )
+        out = []
+        for r in cur.fetchall():
+            item = _row_result(r)
+            item["name"] = r.get("name")
+            item["check_type"] = r.get("check_type")
+            item["threshold"] = r.get("threshold")
+            out.append(item)
+        return out
+    finally:
+        conn.close()
+
+
+def latest_results_by_type() -> dict[str, dict[str, Any]]:
+    """每个 check_type 取最新一条。"""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT r.id, r.check_id, r.run_at, r.scope, r.result, r.score, r.details, "
+            "c.name, c.check_type, c.threshold "
+            "FROM `ops`.`quality_results` r "
+            "JOIN `ops`.`quality_checks` c ON c.id = r.check_id "
+            "JOIN ("
+            "  SELECT c2.check_type, MAX(r2.id) AS max_id "
+            "  FROM `ops`.`quality_results` r2 "
+            "  JOIN `ops`.`quality_checks` c2 ON c2.id = r2.check_id "
+            "  GROUP BY c2.check_type"
+            ") t ON t.max_id = r.id "
+            "ORDER BY c.check_type"
+        )
+        out: dict[str, dict[str, Any]] = {}
+        for r in cur.fetchall():
+            item = _row_result(r)
+            item["name"] = r.get("name")
+            item["check_type"] = r.get("check_type")
+            item["threshold"] = r.get("threshold")
+            key = item.get("check_type") or item.get("name") or str(item["id"])
+            out[str(key)] = item
+        return out
+    finally:
+        conn.close()
+
+
+def has_alert_today(check_id: int, scope: str) -> bool:
+    today = _now().strftime("%Y-%m-%d")
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT a.id FROM `ops`.`quality_alerts` a "
+            "JOIN `ops`.`quality_results` r ON r.id = a.result_id "
+            "WHERE r.check_id = %s AND r.scope = %s AND DATE(r.run_at) = %s "
+            "LIMIT 1",
+            (int(check_id), scope, today),
+        )
+        return cur.fetchone() is not None
+    finally:
+        conn.close()
+
+
+def insert_alert(
+    result_id: int,
+    level: str,
+    message: str,
+    *,
+    channel: str = "email",
+    status: str = "pending",
+    sent_at: Optional[datetime] = None,
+) -> int:
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO `ops`.`quality_alerts` "
+            "(`result_id`, `level`, `message`, `channel`, `sent_at`, `status`) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (int(result_id), (level or "warn")[:8], (message or "")[:512],
+             (channel or "email")[:32], sent_at, (status or "pending")[:16]),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def mark_alert_sent(alert_id: int, status: str = "sent") -> None:
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE `ops`.`quality_alerts` SET status = %s, sent_at = %s WHERE id = %s",
+            (status, _now(), int(alert_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def count_pending_alerts() -> int:
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM `ops`.`quality_alerts` WHERE status = 'pending'"
+        )
+        row = cur.fetchone()
+        return int(row["c"]) if row else 0
+    finally:
+        conn.close()

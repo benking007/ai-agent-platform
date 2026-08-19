@@ -350,6 +350,13 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     except Exception as _exc:  # noqa: BLE001
         print(f"[query_api] jobs_router not mounted: {_exc}", flush=True)
 
+    # ---- /api/v1/quality/* 质量巡检（Phase 3）----
+    try:
+        from routes.quality_routes import router as quality_router
+        app.include_router(quality_router)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[query_api] quality_router not mounted: {_exc}", flush=True)
+
     # ---- /api/v1/realtime/* 端点（已抽到 realtime_routes.py） ----
     from routes.realtime_routes import router as realtime_router
     app.include_router(realtime_router)

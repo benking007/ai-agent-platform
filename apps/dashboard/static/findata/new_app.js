@@ -447,6 +447,7 @@ const NAV_ITEMS = [
   {
     key: 'manage', label: '管理', icon: '⚙️', shortLabel: '管理',
     children: [
+      { key: 'jobs', label: '任务', icon: '📋', shortLabel: '任务' },
       { key: 'system', label: '系统', icon: '⚙️', shortLabel: '系统' },
     ],
   },
@@ -474,6 +475,7 @@ const PAGE_INIT = {
   resonance: null,
   'macro-query': null,
   'bond-query': null,
+  jobs: null,
   system: null,
 };
 
@@ -892,6 +894,29 @@ if (document.readyState === 'loading') {
 // 不能只在 #onepage 深链时才加载，否则从侧栏点「个股报告」时历史条不存在。
 loadOnepageModule().catch((error) => {
   console.error('[fin-data] OnePage module load failed:', error);
+});
+
+function loadJobsModule() {
+  if (window.__FD_JOBS_MODULE_PROMISE) return window.__FD_JOBS_MODULE_PROMISE;
+  const existing = Array.from(document.scripts).find((script) => {
+    return (script.src || '').includes('/static/findata/page_jobs.js');
+  });
+  if (existing) {
+    window.__FD_JOBS_MODULE_PROMISE = Promise.resolve();
+    return window.__FD_JOBS_MODULE_PROMISE;
+  }
+  window.__FD_JOBS_MODULE_PROMISE = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/static/findata/page_jobs.js?v=20260819jobs';
+    script.async = false;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error('任务页脚本加载失败'));
+    document.head.appendChild(script);
+  });
+  return window.__FD_JOBS_MODULE_PROMISE;
+}
+loadJobsModule().catch((error) => {
+  console.error('[fin-data] jobs module load failed:', error);
 });
 
 // 不再自动 init —— dashboard 在切到 fin-data page 时调 window.FD.init()。

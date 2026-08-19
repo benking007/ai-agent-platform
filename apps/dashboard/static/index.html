@@ -410,6 +410,40 @@
                   </div>
                 </section>
 
+                <!-- 5.4 任务管理 -->
+                <section id="page-jobs" class="page">
+                  <div class="page-header">
+                    <h3>任务管理</h3>
+                    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-left:auto">
+                      <button class="btn btn-secondary btn-sm" id="jobs-refresh-btn">刷新</button>
+                      <button class="btn btn-secondary btn-sm" id="jobs-run-quality-btn">跑巡检</button>
+                      <button class="btn btn-primary btn-sm" id="jobs-new-backfill-btn">新建 backfill</button>
+                    </div>
+                  </div>
+                  <div class="stat-grid" id="jobs-quality-overview"></div>
+                  <div class="card" style="margin-top:12px">
+                    <div class="form-row" style="gap:8px; margin-bottom:12px; flex-wrap:wrap">
+                      <select id="jobs-filter-status" class="form-input" style="width:140px">
+                        <option value="">全部状态</option>
+                        <option value="pending">pending</option>
+                        <option value="running">running</option>
+                        <option value="paused">paused</option>
+                        <option value="done">done</option>
+                        <option value="failed">failed</option>
+                        <option value="cancelled">cancelled</option>
+                      </select>
+                      <select id="jobs-filter-type" class="form-input" style="width:140px">
+                        <option value="">全部类型</option>
+                        <option value="backfill">backfill</option>
+                        <option value="incremental">incremental</option>
+                        <option value="full_build">full_build</option>
+                        <option value="refresh">refresh</option>
+                      </select>
+                    </div>
+                    <div id="jobs-list"></div>
+                  </div>
+                </section>
+
                 <!-- 5.5 美股温度 -->
                 <section id="page-us-temp" class="page">
                   <div class="page-header">
@@ -584,7 +618,7 @@
   <script src="/static/pages/bgjob.js?v=2026042923"></script>
   <script src="/static/pages/subtasks.js?v=2026042923"></script>
   <!-- fin-data SPA modules（inline，dashboard 切到 #findata 时调 FD.init）-->
-  <script src="/static/findata/new_app.js?v=20260818token"></script>
+  <script src="/static/findata/new_app.js?v=20260819jobs"></script>
   <script src="/static/findata/page_dashboard.js?v=20260729-dashboard1"></script>
   <script src="/static/findata/page_panorama.js?v=20260729-panorama1"></script>
   <script src="/static/findata/page_search.js?v=20260509a"></script>
@@ -592,6 +626,7 @@
   <script src="/static/findata/page_conditions.js?v=20260509a"></script>
   <script src="/static/findata/page_leaders.js?v=20260728b"></script>
   <script src="/static/findata/page_trade.js?v=20260728b"></script>
+  <script src="/static/findata/page_jobs.js?v=20260819jobs"></script>
   <script src="/static/findata/page_us_temp.js?v=20260730-v3"></script>
   <script src="/static/findata/page_precious.js?v=20260728b"></script>
   <script src="/static/findata/page_aspd.js?v=20260509a"></script>

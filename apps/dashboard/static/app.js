@@ -28,6 +28,7 @@ const FINDATA_DEEP_LINK_PAGES = new Set([
   'bond-query',
   'macro-query',
   'ifund',
+  'jobs',
 ]);
 
 let currentPage = 'dashboard';
