@@ -17,9 +17,14 @@ if str(DASHBOARD_DIR) not in sys.path:
 
 from api.agent_chat import (  # noqa: E402
     ANALYST_PERSONA,
+    COMPRESS_INSTRUCTION,
     CONTEXT_BUDGET_CHARS,
+    CONTEXT_COMPRESSED_HINT,
+    CONTEXT_CRITICAL_RATIO,
     CONTEXT_FORCE_FINALIZE_HINT,
+    CONTEXT_TRIMMED_HINT,
     FINDATA_MANIFEST,
+    MAX_COMPRESS_ROUNDS,
     MAX_TOOL_ROUNDS,
     ROUNDS_EXHAUSTED_HINT,
     SKILL_DESC_LIMIT,
@@ -28,6 +33,8 @@ from api.agent_chat import (  # noqa: E402
     _summarize_tool_result,
     append_within_budget,
     build_system_prompt,
+    compress_history,
+    context_is_critical,
     fin_data_query,
     format_sse,
     get_llm_api_key,
@@ -62,8 +69,10 @@ def test_prompt_contains_persona_and_manifest():
     assert "ts_code=XXXX.SZ/.SH" in FINDATA_MANIFEST
     assert "codes=sz300308" in FINDATA_MANIFEST
     assert MAX_TOOL_ROUNDS == 50
-    assert TOOL_RESULT_LIMIT == 6000
-    assert CONTEXT_BUDGET_CHARS == 60000
+    assert TOOL_RESULT_LIMIT == 8000
+    assert CONTEXT_BUDGET_CHARS == 800000
+    assert CONTEXT_CRITICAL_RATIO == 0.8
+    assert MAX_COMPRESS_ROUNDS == 2
     assert SKILL_DESC_LIMIT == 120
     assert "fin-data-macro" in prompt
     assert "gold" in prompt
@@ -472,3 +481,191 @@ def test_append_within_budget_overflow_on_huge_extra():
     assert overflow is True
     assert messages_char_count(out) <= 500
     assert trimmed is True or overflow is True
+
+
+def test_context_is_critical_at_ratio():
+    msgs = [{"role": "user", "content": "x" * 80}]
+    assert context_is_critical(msgs, budget=100, ratio=0.8) is True
+    assert context_is_critical([{"role": "user", "content": "short"}], budget=100, ratio=0.8) is False
+
+
+def test_compress_history_keeps_system_and_recent_turns(monkeypatch: pytest.MonkeyPatch):
+    messages = [
+        {"role": "system", "content": "SYS-KEEP"},
+        {"role": "user", "content": "old-user-1 数字 3.14"},
+        {"role": "assistant", "content": "old-asst-1"},
+        {"role": "user", "content": "old-user-2"},
+        {"role": "assistant", "content": "old-asst-2 结论：看多"},
+        {"role": "user", "content": "recent-user"},
+        {"role": "assistant", "content": "recent-asst"},
+        {"role": "user", "content": "latest-user"},
+        {"role": "assistant", "content": "latest-asst"},
+    ]
+
+    async def fake_stream(client, msgs, *, tools=None):
+        assert tools is None
+        assert msgs[0]["content"] == COMPRESS_INSTRUCTION
+        blob = json.dumps(msgs, ensure_ascii=False)
+        assert "old-user-1" in blob
+        assert "3.14" in blob
+        assert "latest-user" not in blob
+        yield {"type": "delta", "text": "- 关键：EPS 1.23\n- 工具结论：景气向上"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+    out, ok = asyncio.run(compress_history(messages, client=object()))  # type: ignore[arg-type]
+    assert ok is True
+    assert out[0]["role"] == "system"
+    assert out[0]["content"] == "SYS-KEEP"
+    assert out[1]["role"] == "user"
+    assert out[1]["content"].startswith("【历史对话摘要】")
+    assert "EPS 1.23" in out[1]["content"]
+    blob = json.dumps(out, ensure_ascii=False)
+    assert "recent-user" in blob
+    assert "latest-user" in blob
+    assert "latest-asst" in blob
+    assert "old-user-1" not in blob
+    assert "old-asst-1" not in blob
+    assert "old-user-2" not in blob
+
+
+def test_compress_failure_falls_back_to_trim(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("api.agent_chat.build_system_prompt", lambda skills=None: "分析师。")
+    monkeypatch.setattr("api.agent_chat.CONTEXT_BUDGET_CHARS", 1800)
+    monkeypatch.setattr("api.agent_chat.CONTEXT_CRITICAL_RATIO", 0.3)
+
+    history = []
+    from api.agent_chat import ChatHistoryItem
+    for i in range(6):
+        history.append(ChatHistoryItem(role="user", content=f"old-u{i}-" + ("x" * 220)))
+        history.append(ChatHistoryItem(role="assistant", content=f"old-a{i}-" + ("y" * 220)))
+
+    called = {"tools": 0, "compress": 0}
+
+    async def fake_stream(client, messages, *, tools=None):
+        sys0 = (messages[0].get("content") or "") if messages else ""
+        if tools is None and COMPRESS_INSTRUCTION in sys0:
+            called["compress"] += 1
+            yield {
+                "type": "error",
+                "message": "大模型接口错误 HTTP 400：maximum context length",
+                "http_status": 502,
+            }
+            return
+        if tools:
+            called["tools"] += 1
+            yield {"type": "delta", "text": "中际旭创：压缩失败后仍正常收口。"}
+            yield {"type": "stop"}
+            return
+        yield {"type": "delta", "text": "最终结论。"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+
+    chunks = asyncio.run(_collect(run_agent_loop("分析下这只股票：300308", history)))
+    blob = "".join(chunks)
+    assert called["compress"] >= 1
+    assert "event: done" in blob
+    assert "event: error" not in blob
+    assert "中际旭创" in blob
+    assert CONTEXT_COMPRESSED_HINT not in blob
+    assert CONTEXT_TRIMMED_HINT in blob
+
+
+def test_compress_does_not_consume_tool_rounds(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("api.agent_chat.build_system_prompt", lambda skills=None: "分析师。")
+    monkeypatch.setattr("api.agent_chat.MAX_TOOL_ROUNDS", 1)
+    monkeypatch.setattr("api.agent_chat.context_is_critical", lambda messages, budget=None, ratio=None: True)
+
+    from api.agent_chat import ChatHistoryItem
+    history = []
+    for i in range(3):
+        history.append(ChatHistoryItem(role="user", content=f"old-u{i}"))
+        history.append(ChatHistoryItem(role="assistant", content=f"old-a{i}"))
+
+    counts = {"tools": 0, "compress": 0, "execute": 0}
+
+    async def fake_stream(client, messages, *, tools=None):
+        sys0 = (messages[0].get("content") or "") if messages else ""
+        if tools is None and COMPRESS_INSTRUCTION in sys0:
+            counts["compress"] += 1
+            yield {"type": "delta", "text": "- 摘要：已收集 300308 基本面"}
+            yield {"type": "stop"}
+            return
+        if tools:
+            counts["tools"] += 1
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [{
+                    "id": f"call_{counts['tools']}",
+                    "type": "function",
+                    "function": {
+                        "name": "fin_data_query",
+                        "arguments": json.dumps({
+                            "path": "/api/v1/tushare/stock/basic",
+                            "params": {"ts_code": "300308.SZ"},
+                        }),
+                    },
+                }],
+            }
+            return
+        yield {"type": "delta", "text": "中际旭创：基于已收集数据总结。"}
+        yield {"type": "stop"}
+
+    async def fake_execute(name, arguments):
+        counts["execute"] += 1
+        return {"ok": True, "data": {"count": 1, "name": "中际旭创"}}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+    monkeypatch.setattr("api.agent_chat.execute_tool", fake_execute)
+
+    chunks = asyncio.run(_collect(run_agent_loop("分析下这只股票：300308", history)))
+    blob = "".join(chunks)
+    assert counts["compress"] >= 1
+    assert counts["execute"] == 1
+    assert CONTEXT_COMPRESSED_HINT in blob
+    assert ROUNDS_EXHAUSTED_HINT in blob
+    assert "event: done" in blob
+    assert "event: error" not in blob
+
+
+def test_critical_triggers_compress_in_loop(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("api.agent_chat.build_system_prompt", lambda skills=None: "分析师。")
+    monkeypatch.setattr("api.agent_chat.CONTEXT_BUDGET_CHARS", 2400)
+    monkeypatch.setattr("api.agent_chat.CONTEXT_CRITICAL_RATIO", 0.4)
+
+    from api.agent_chat import ChatHistoryItem
+    history = []
+    for i in range(5):
+        history.append(ChatHistoryItem(role="user", content=f"hist-u{i}-" + ("q" * 180)))
+        history.append(ChatHistoryItem(role="assistant", content=f"hist-a{i}-" + ("w" * 180)))
+
+    seen = {"old_in_compress": False}
+
+    async def fake_stream(client, messages, *, tools=None):
+        sys0 = (messages[0].get("content") or "") if messages else ""
+        if tools is None and COMPRESS_INSTRUCTION in sys0:
+            blob = json.dumps(messages, ensure_ascii=False)
+            if "hist-u0-" in blob:
+                seen["old_in_compress"] = True
+            yield {"type": "delta", "text": "- 历史要点：关注 300308"}
+            yield {"type": "stop"}
+            return
+        if tools:
+            yield {"type": "delta", "text": "结论：压缩后继续分析。"}
+            yield {"type": "stop"}
+            return
+        yield {"type": "delta", "text": "最终。"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+
+    chunks = asyncio.run(_collect(run_agent_loop("分析下这只股票：300308", history)))
+    blob = "".join(chunks)
+    assert seen["old_in_compress"] is True
+    assert CONTEXT_COMPRESSED_HINT in blob
+    assert "结论：压缩后继续分析" in blob
+    assert "event: done" in blob

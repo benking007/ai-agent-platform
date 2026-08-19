@@ -33,14 +33,23 @@ router = APIRouter(prefix="/api/agent", tags=["agent-chat"])
 MAX_TOOL_ROUNDS = 50
 HISTORY_LIMIT = 20
 ROUNDS_EXHAUSTED_HINT = "数据已尽力收集，基于现有数据总结如下。"
-# 中文约 1.1–1.3 字/token：60000 字符 ≈ 45–55K token，给 deepseek
-# 窗口与 tools schema 留安全边际，避免拼满后 HTTP 400。
-CONTEXT_BUDGET_CHARS = 60000
+# deepseek 上下文 1M token。中文约 1 token ≈ 1.5 字 → 1M token ≈ 1.5M 字符。
+# 800000 字符 ≈ 53 万 token，给输出、tools schema 与压缩轮留约 40%+ 边际。
+CONTEXT_BUDGET_CHARS = 800000
+CONTEXT_CRITICAL_RATIO = 0.8  # ≥ budget×ratio 时先主动压缩，而非直接丢弃
+MAX_COMPRESS_ROUNDS = 2  # 单独计数，不占用 MAX_TOOL_ROUNDS
 CONTEXT_TRIMMED_HINT = "上下文接近上限，已裁剪早期轮次"
+CONTEXT_COMPRESSED_HINT = "上下文接近上限，已压缩早期对话"
 CONTEXT_FORCE_FINALIZE_HINT = "数据已足够，请基于现有数据给出最终分析"
+COMPRESS_INSTRUCTION = (
+    "把以下历史对话压缩为要点，保留全部关键数据点、数字、工具结论、用户约束，"
+    "去掉寒暄与重复。输出 markdown 要点。"
+)
 SKILL_READ_LIMIT = 8192
 SKILL_DESC_LIMIT = 120
-TOOL_RESULT_LIMIT = 6000
+# 单条工具结果：预算已放到 800K，8K 可多留表格/行情字段；
+# 仍远小于一轮上下文，避免单次查询撑满窗口。
+TOOL_RESULT_LIMIT = 8000
 MIN_TOOL_KEEP_CHARS = 200
 LLM_TIMEOUT_S = 90.0
 FINDATA_TIMEOUT_S = 30.0
@@ -600,6 +609,78 @@ def append_within_budget(
     return body + truncated_extra, True, True
 
 
+def context_is_critical(
+    messages: Iterable[dict[str, Any]],
+    budget: int | None = None,
+    ratio: float | None = None,
+) -> bool:
+    """messages 总字符（含 system）是否达到预算临界值。"""
+    limit = CONTEXT_BUDGET_CHARS if budget is None else budget
+    r = CONTEXT_CRITICAL_RATIO if ratio is None else ratio
+    return messages_char_count(messages) >= int(limit * r)
+
+
+def _render_messages_for_compress(msgs: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for m in msgs:
+        role = str(m.get("role") or "?")
+        name = str(m.get("name") or "")
+        label = f"{role}:{name}" if name else role
+        content = _content_as_str(m)
+        extra = ""
+        if m.get("tool_calls"):
+            extra = "\n" + _json_safe(m.get("tool_calls"))
+        parts.append(f"[{label}]\n{content}{extra}".rstrip())
+    return "\n\n".join(parts)
+
+
+async def compress_history(
+    messages: list[dict[str, Any]],
+    client: httpx.AsyncClient,
+) -> tuple[list[dict[str, Any]], bool]:
+    """把除最近 2 轮外的旧消息交给 LLM 摘要。
+
+    返回 (新列表, summary_ok)。system 原样置顶；摘要作为一条 user 消息
+    插在 system 之后、最近 2 轮之前。压缩轮不带 tools。
+    失败（4xx / 超时 / 空摘要 / 不足 3 轮）时 summary_ok=False，调用方退化裁剪。
+    """
+    systems, turns = _split_message_turns(messages)
+    if len(turns) <= 2:
+        return list(messages), False
+
+    old_msgs = [m for t in turns[:-2] for m in t]
+    recent = [m for t in turns[-2:] for m in t]
+    if not old_msgs:
+        return list(messages), False
+
+    transcript = _render_messages_for_compress(old_msgs)
+    transcript = _truncate(transcript, max(4000, int(CONTEXT_BUDGET_CHARS * 0.6)))
+    compress_msgs = [
+        {"role": "system", "content": COMPRESS_INSTRUCTION},
+        {"role": "user", "content": transcript},
+    ]
+    parts: list[str] = []
+    try:
+        async for ev in stream_llm_turn(client, compress_msgs, tools=None):
+            kind = ev.get("type")
+            if kind == "error":
+                logger.warning("compress_history llm error")
+                return list(messages), False
+            if kind == "delta":
+                parts.append(ev.get("text") or "")
+            elif kind in {"stop", "tool_calls"}:
+                break
+    except Exception as e:
+        logger.warning("compress_history failed err=%s", type(e).__name__)
+        return list(messages), False
+
+    summary = "".join(parts).strip()
+    if not summary:
+        return list(messages), False
+    summary_msg = {"role": "user", "content": "【历史对话摘要】\n" + summary}
+    return systems + [summary_msg] + recent, True
+
+
 async def fin_data_query(
     path: str,
     method: str = "GET",
@@ -906,16 +987,39 @@ async def run_agent_loop(
     own = llm_client is None
     client = llm_client or httpx.AsyncClient(timeout=LLM_TIMEOUT_S)
     trim_streak = 0
+    compress_used = 0
     try:
         for round_i in range(MAX_TOOL_ROUNDS + 1):
-            messages, pre_trimmed = trim_messages_to_budget(messages)
-            if pre_trimmed:
-                trim_streak += 1
-                yield format_sse("status", {
-                    "state": "thinking",
-                    "text": CONTEXT_TRIMMED_HINT,
-                    "model": get_llm_model_meta(),
-                })
+            # 每轮开始先查临界值；压缩成功则本轮不再重复检查。压缩不占工具轮。
+            if compress_used < MAX_COMPRESS_ROUNDS and context_is_critical(messages):
+                compress_used += 1
+                new_messages, summary_ok = await compress_history(messages, client)
+                if summary_ok:
+                    messages = new_messages
+                    trim_streak = 0
+                    yield format_sse("status", {
+                        "state": "thinking",
+                        "text": CONTEXT_COMPRESSED_HINT,
+                        "model": get_llm_model_meta(),
+                    })
+                else:
+                    messages, pre_trimmed = trim_messages_to_budget(messages)
+                    if pre_trimmed:
+                        trim_streak += 1
+                        yield format_sse("status", {
+                            "state": "thinking",
+                            "text": CONTEXT_TRIMMED_HINT,
+                            "model": get_llm_model_meta(),
+                        })
+            else:
+                messages, pre_trimmed = trim_messages_to_budget(messages)
+                if pre_trimmed:
+                    trim_streak += 1
+                    yield format_sse("status", {
+                        "state": "thinking",
+                        "text": CONTEXT_TRIMMED_HINT,
+                        "model": get_llm_model_meta(),
+                    })
             if messages_char_count(messages) > CONTEXT_BUDGET_CHARS or trim_streak >= 2:
                 async for chunk in _finalize_with_collected_data(
                     client,
