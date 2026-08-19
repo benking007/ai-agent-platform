@@ -10,6 +10,18 @@
 
   var activeTab = 'positions';
 
+  function fmtFixed(v, digits) {
+    var n = Number(v);
+    return Number.isFinite(n) ? n.toFixed(digits) : '-';
+  }
+
+  function firstValue(obj, keys) {
+    for (var i = 0; i < keys.length; i++) {
+      if (obj && obj[keys[i]] != null) return obj[keys[i]];
+    }
+    return null;
+  }
+
   function init() {
     renderTradeToolbar();
     loadOverview();
@@ -96,14 +108,19 @@
       var data = await api('paper-trade/overview');
       container.innerHTML = '';
 
-      var totalAsset = data.total_asset != null ? formatNumber(data.total_asset) : '--';
+      var totalAssetsRaw = firstValue(data, ['total_assets', 'total_asset']);
+      var totalProfitRaw = firstValue(data, ['total_profit', 'total_pnl']);
+      var totalAsset = totalAssetsRaw != null ? formatNumber(totalAssetsRaw) : '--';
       var posCount = data.current_positions_count != null ? data.current_positions_count : '--';
-      var totalPnl = data.total_pnl != null ? formatNumber(data.total_pnl) : '--';
+      var totalPnl = totalProfitRaw != null ? formatNumber(totalProfitRaw) : '--';
       var pnlClass = '';
-      if (data.total_pnl != null) {
-        pnlClass = Number(data.total_pnl) > 0 ? 'text-up' : Number(data.total_pnl) < 0 ? 'text-down' : '';
+      if (totalProfitRaw != null) {
+        pnlClass = Number(totalProfitRaw) > 0 ? 'text-up' : Number(totalProfitRaw) < 0 ? 'text-down' : '';
       }
-      var winRate = data.total_win_rate != null ? (Number(data.total_win_rate) * 100).toFixed(1) + '%' : '--';
+      var winRateValue = Number(data.total_win_rate);
+      var winRate = Number.isFinite(winRateValue)
+        ? (Math.abs(winRateValue) <= 1 ? winRateValue * 100 : winRateValue).toFixed(1) + '%'
+        : '--';
 
       var cards = [
         { label: '总资产', value: totalAsset, cls: '' },
@@ -132,6 +149,7 @@
   function bindTabs() {
     var tabsEl = $('trade-tabs');
     if (!tabsEl) return;
+    if (tabsEl.dataset.bound) return;
     tabsEl.addEventListener('click', function (e) {
       var btn = e.target.closest('.tab-item');
       if (!btn || !btn.dataset.tab) return;
@@ -140,6 +158,7 @@
       activeTab = btn.dataset.tab;
       switchTab(activeTab);
     });
+    tabsEl.dataset.bound = '1';
   }
 
   function switchTab(tab) {
@@ -162,8 +181,8 @@
         { key: 'symbol', label: '代码', width: '80px' },
         { key: 'stock_name', label: '名称', width: '80px' },
         { key: 'pool_type', label: '策略', width: '80px' },
-        { key: 'buy_price', label: '买入价', align: 'right', width: '80px', render: function (v) { return v != null ? Number(v).toFixed(2) : '-'; } },
-        { key: 'latest_price', label: '最新价', align: 'right', width: '80px', render: function (v) { return v != null ? Number(v).toFixed(2) : '-'; } },
+        { key: 'buy_price', label: '买入价', align: 'right', width: '80px', render: function (v) { return fmtFixed(v, 2); } },
+        { key: 'latest_price', label: '最新价', align: 'right', width: '80px', render: function (v) { return fmtFixed(v, 2); } },
         {
           key: 'latest_return_rate', label: '收益率', align: 'right', width: '80px',
           render: function (v) {
@@ -201,7 +220,7 @@
             return el('span', { style: { color: isBuy ? 'var(--rise, #e74c3c)' : 'var(--fall, #2ecc71)', fontWeight: '600' } }, v || '-');
           },
         },
-        { key: 'price', label: '价格', align: 'right', width: '80px', render: function (v) { return v != null ? Number(v).toFixed(2) : '-'; } },
+        { key: 'price', label: '价格', align: 'right', width: '80px', render: function (v) { return fmtFixed(v, 2); } },
         { key: 'quantity', label: '数量', align: 'right', width: '70px' },
         { key: 'amount', label: '金额', align: 'right', width: '100px', render: function (v) { return v != null ? formatNumber(v) : '-'; } },
       ], items, { emptyText: '暂无交易流水' });
@@ -222,7 +241,7 @@
       var items = data.items || [];
 
       renderTable(content, [
-        { key: 'created_at', label: '运行时间', width: '140px', render: function (v) { return formatTime(v); } },
+        { key: 'run_time', label: '运行时间', width: '140px', render: function (v, row) { return formatTime(v || row.created_at); } },
         { key: 'strategy_name', label: '策略', width: '100px' },
         { key: 'trade_date', label: '交易日', width: '100px' },
         { key: 'core_count', label: '核心数', align: 'right', width: '70px', render: function (v) { return v != null ? v : '0'; } },

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""一次性回填 daily_kline 5/1-6/4 缺洞 + 清掉 kline_stats 脏数据 + 重算。
+"""历史修复脚本：一次性回填 legacy daily_kline 5/1-6/4 缺洞 + 清掉 kline_stats 脏数据 + 重算。
+
+现行红K统计真源是 mirror_a_daily。新数据缺失应优先修复 data_mirror / backfill_mirror，
+本脚本仅保留给 daily_kline 历史缺洞排查。
 
 策略：
   1. 从 tushare_trade_cal 拿 5/1-6/4 所有 is_open=1 交易日
   2. 逐日 pro.daily(trade_date=...) → upsert_daily_kline（已修复 chunked）
   3. DELETE kline_stats WHERE date BETWEEN '2026-05-01' AND '2026-06-05'
-  4. 跑 calc_stats_from_db + save_stats_to_db 重算今日红 K（基于完整 daily_kline）
+  4. 跑 calc_stats_from_db + save_stats_to_db 重算红 K（calc_stats_from_db 读取 mirror_a_daily）
 
 预计 23 个交易日 × 10 秒 + 重算 ~30 秒 ≈ 4-5 分钟。
 """
@@ -106,12 +109,13 @@ def main():
     finally:
         conn.close()
 
-    # 5) 重算今日红 K（用完整 daily_kline）
+    # 5) 重算红 K（现行计算读取 mirror_a_daily）
     print(f"[backfill] 开始重算红 K 统计...", file=sys.stderr)
     stats = calc_stats_from_db(lookback=30)
     if stats:
-        from datetime import datetime
-        date_str = datetime.now().strftime("%Y-%m-%d")
+        date_str = stats[0]["latest_date"]
+        if len(date_str) == 8 and date_str.isdigit():
+            date_str = f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}"
         save_stats_to_db(stats, date_str)
         save_stats_to_json(stats, date_str)
         print(f"[backfill] kline_stats {date_str} 重算完成 {len(stats)} 条", file=sys.stderr)

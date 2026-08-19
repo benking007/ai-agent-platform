@@ -3,6 +3,7 @@
 仅包含情绪分析模块自身的配置参数
 """
 
+import json
 import os
 
 # ===== 情感分析配置 =====
@@ -25,6 +26,16 @@ STOP_WORDS = {
     "应该", "需要", "觉得", "知道", "时候", "现在", "今天", "明天",
 }
 
+
+# ─── Factor display names (中文) ──────────────────────────
+FACTOR_NAMES = {
+    "market_breadth": "市场面",
+    "fund_flow": "资金面",
+    "limit_stocks": "涨跌停族",
+    "technical": "技术面",
+    "emotion_strength": "情绪强度",
+}
+
 SENTIMENT_LEVELS = [
     {"name": "极度恐慌", "min": 0.0, "max": 0.15, "color": "#c0392b"},
     {"name": "恐慌", "min": 0.15, "max": 0.30, "color": "#e74c3c"},
@@ -37,25 +48,73 @@ SENTIMENT_LEVELS = [
 
 TYPICAL_CASES_COUNT = 5
 
+def _load_weight_map(env_name: str, defaults: dict[str, float]) -> dict[str, float]:
+    """Load a non-negative weight map from JSON or k=v CSV env override."""
+    raw = os.getenv(env_name)
+    if not raw:
+        return dict(defaults)
+
+    parsed: dict[str, object] = {}
+    try:
+        value = json.loads(raw)
+        if isinstance(value, dict):
+            parsed = value
+    except json.JSONDecodeError:
+        for item in raw.split(","):
+            if "=" not in item:
+                continue
+            key, value = item.split("=", 1)
+            parsed[key.strip()] = value.strip()
+
+    weights = dict(defaults)
+    for key, value in parsed.items():
+        if key not in defaults:
+            continue
+        try:
+            weight = float(value)
+        except (TypeError, ValueError):
+            continue
+        if weight >= 0:
+            weights[key] = weight
+
+    return weights if sum(weights.values()) > 0 else dict(defaults)
+
+
 # ===== 多因子模型配置 =====
-FACTOR_WEIGHTS = {
-    "text_sentiment": 0.25,
-    "fund_flow": 0.20,
-    "market_breadth": 0.25,
-    "technical": 0.15,
-    "emotion_strength": 0.15,
+# P0: 社区文本情绪不再参与综合评分，仅作为报告参考；涨跌停族拆成独立因子。
+_DEFAULT_FACTOR_WEIGHTS = {
+    "market_breadth": 0.40,
+    "fund_flow": 0.25,
+    "limit_stocks": 0.15,
+    "technical": 0.10,
+    "emotion_strength": 0.10,
+}
+FACTOR_WEIGHTS = _load_weight_map("SENTIMENT_FACTOR_WEIGHTS", _DEFAULT_FACTOR_WEIGHTS)
+
+FACTOR_DISPLAY = {
+    "market_breadth": {"label": "市场面", "icon": "📊", "color": "#e67e22"},
+    "fund_flow": {"label": "资金面", "icon": "💰", "color": "#9b59b6"},
+    "limit_stocks": {"label": "涨跌停族", "icon": "🚦", "color": "#d35400"},
+    "technical": {"label": "技术面", "icon": "📈", "color": "#1abc9c"},
+    "emotion_strength": {"label": "情绪强度", "icon": "🔥", "color": "#e74c3c"},
+}
+
+REFERENCE_FACTOR_DISPLAY = {
+    "text_sentiment": {"label": "社区情绪", "icon": "🗣️", "color": "#3498db"},
 }
 
 # 社区文本因子内权重（可用源归一化）
 # 股吧 40% / 基金吧 25% / 同花顺快讯 35%
-TEXT_SOURCE_WEIGHTS = {
+_DEFAULT_TEXT_SOURCE_WEIGHTS = {
     "guba_stock": 0.40,
     "guba_fund": 0.25,
     "flash": 0.35,
 }
+TEXT_SOURCE_WEIGHTS = _load_weight_map("SENTIMENT_TEXT_SOURCE_WEIGHTS", _DEFAULT_TEXT_SOURCE_WEIGHTS)
 
+# P0: 北向资金阈值修正 — 零净流入从 0.60 → 0.50, 新增 30亿→0.65
 NORTH_FUND_THRESHOLDS = [
-    (100, 0.95), (50, 0.80), (20, 0.70), (0, 0.60),
+    (100, 0.95), (50, 0.75), (30, 0.65), (0, 0.50),
     (-20, 0.40), (-50, 0.20), (float("-inf"), 0.10),
 ]
 

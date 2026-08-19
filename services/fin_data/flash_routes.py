@@ -27,7 +27,7 @@ from db import (
 router = APIRouter(tags=["flash"])
 
 
-@router.get("/flash")
+@router.get("/flash", deprecated=True)
 def api_list_by_date(
     date: str | None = Query(None, description="日期 YYYY-MM-DD"),
     start: str | None = Query(None, description="起始日期（与 end 一起用）"),
@@ -52,13 +52,13 @@ def api_list_by_date(
     )
 
 
-@router.get("/flash/premarket")
+@router.get("/flash/premarket", deprecated=True)
 def api_premarket(date: str = Query(..., description="日期 YYYY-MM-DD")):
     items = list_premarket(date)
     return {"date": date, "premarket_count": len(items), "items": items}
 
 
-@router.get("/flash/search")
+@router.get("/flash/search", deprecated=True)
 def api_search(
     q: str = Query(..., description="关键词"),
     limit: int = Query(100, ge=1, le=500),
@@ -67,13 +67,13 @@ def api_search(
     return {"keyword": q, "count": len(items), "items": items}
 
 
-@router.get("/flash/latest")
+@router.get("/flash/latest", deprecated=True)
 def api_latest(limit: int = Query(20, ge=1, le=200)):
     items = get_latest(limit=limit)
     return {"count": len(items), "items": items}
 
 
-@router.get("/flash/{flash_id:int}")
+@router.get("/flash/{flash_id:int}", deprecated=True)
 def api_get_by_id(flash_id: int):
     item = get_by_id(flash_id)
     if item is None:
@@ -81,13 +81,13 @@ def api_get_by_id(flash_id: int):
     return item
 
 
-@router.get("/flash/meta/dates")
+@router.get("/flash/meta/dates", deprecated=True)
 def api_dates():
     dates = list_dates()
     return {"dates": dates, "count": len(dates)}
 
 
-@router.get("/flash/meta/count")
+@router.get("/flash/meta/count", deprecated=True)
 def api_count_by_date(date: str = Query(..., description="日期 YYYY-MM-DD")):
     n = count_by_date(date)
     return {"date": date, "count": n}

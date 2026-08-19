@@ -98,6 +98,15 @@ WEIGHTS = {
 
 
 # ─── ST 检测 ──────────────────────────────────────────────
+def _norm_cn_code(code: str) -> str:
+    """A股/北交所代码统一为 6 位，兼容 600519.SH / BJ920670 / 920670.BJ。"""
+    raw = str(code or "").strip().upper()
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if len(digits) >= 6:
+        return digits[:6]
+    return raw
+
+
 def _is_st(name: str) -> bool:
     if not name:
         return False
@@ -118,7 +127,7 @@ def _build_org_trade_index(date: str) -> dict[str, dict]:
         return {}
     idx: dict[str, dict] = {}
     for r in rows:
-        code = (r.get("symbol") or "").strip()
+        code = _norm_cn_code(r.get("security_code") or r.get("symbol") or r.get("secucode") or "")
         if not code:
             continue
         # 同一 code 可能有多条上榜原因，取 |net_buy_amt| 最大一条
@@ -135,7 +144,7 @@ def _build_popular_index(date: str) -> dict[str, int]:
         rows = list_sentiment_popular_by_date(date)
     except Exception:
         return {}
-    return {(r.get("symbol_code") or r.get("code") or "").strip(): r.get("rank", 9999) for r in rows}
+    return {_norm_cn_code(r.get("symbol_code") or r.get("code") or ""): r.get("rank", 9999) for r in rows}
 
 
 def _build_topic_index(date: str) -> dict[str, list[str]]:
@@ -148,30 +157,43 @@ def _build_topic_index(date: str) -> dict[str, list[str]]:
     for topic in rows:
         # 仅取活跃题材：level≥2 且成分股数 ≤25（避免大题材稀释）
         level = topic.get("level") or 0
-        cons = topic.get("consensus_count") or topic.get("cons") or 0
+        cons = topic.get("cons_total") or 0
         if level < 2 or cons > 25:
             continue
-        topic_name = topic.get("name") or topic.get("topic_name") or ""
+        topic_name = topic.get("plate_name") or ""
         for stock in topic.get("stocks", []) or []:
-            code = (stock.get("symbol_code") or stock.get("code") or "").strip()
+            code = _norm_cn_code(stock.get("symbol_code") or stock.get("code") or "")
             if not code:
                 continue
             idx.setdefault(code, []).append(topic_name)
     return idx
 
 
-def _industry_lookup(code: str) -> Optional[dict]:
-    """反查股票所属行业龙头池条目，取最高 tier 的一条；模块缺失时静默返回 None。"""
+def _build_industry_index(codes: list[str]) -> dict[str, dict]:
+    """批量构建 code → 最高 tier 行业龙头池条目索引。"""
+    wanted = {_norm_cn_code(code) for code in codes if _norm_cn_code(code)}
+    if not wanted:
+        return {}
     try:
-        from industry_leaders.store import list_industries_by_stock
-        rows = list_industries_by_stock(code, active_only=True)
-        if not rows:
-            return None
-        # tier 数字越小越高（tier 1 是行业绝对龙头），按 tier 升序选最高
-        rows.sort(key=lambda r: (r.get("tier") or 99, -(r.get("score") or 0)))
-        return rows[0]
+        from industry_leaders import store as il_store
+        rows = il_store.list_leaders(listing="CN", active=True, limit=10000)
+        ind_map = {x["code"]: x["name"] for x in il_store.list_industries()}
     except (ImportError, Exception):
-        return None
+        return {}
+
+    idx: dict[str, dict] = {}
+    for row in rows:
+        code = _norm_cn_code(row.get("stock_code") or "")
+        if code not in wanted:
+            continue
+        item = dict(row)
+        item["industry_name"] = ind_map.get(item.get("industry_code"), "")
+        cur = idx.get(code)
+        key = (item.get("tier") or 99, -(item.get("score") or 0))
+        cur_key = (cur.get("tier") or 99, -(cur.get("score") or 0)) if cur else None
+        if cur is None or key < cur_key:
+            idx[code] = item
+    return idx
 
 
 def _filter_candidate(item: dict) -> Optional[str]:
@@ -196,9 +218,10 @@ def _score_one(
     org_trade_idx: dict[str, dict],
     popular_idx: dict[str, int],
     topic_idx: dict[str, list[str]],
-) -> tuple[int, dict, list[str]]:
+    industry_idx: dict[str, dict],
+) -> tuple[int, dict, list[str], Optional[dict]]:
     """返回 (综合分, score_breakdown, tags)。"""
-    code = item.get("code") or ""
+    code = _norm_cn_code(item.get("code") or item.get("ts_code") or "")
     consec = item.get("consecutive_red_days") or 0
     period_chg = item.get("period_change_pct") or 0
 
@@ -235,7 +258,7 @@ def _score_one(
             tags.append(f"机构小买 {nb/1e4:.2f} 亿")
 
     # 行业龙头池
-    industry = _industry_lookup(code)
+    industry = industry_idx.get(code)
     industry_meta = None
     if industry:
         tier = industry.get("tier") or 99
@@ -297,11 +320,16 @@ def run_red_k_pick(
     org_trade_idx = _build_org_trade_index(target_date)
     popular_idx = _build_popular_index(target_date)
     topic_idx = _build_topic_index(target_date)
+    industry_idx = _build_industry_index([
+        item.get("code") or item.get("ts_code") or "" for item in candidates
+    ])
 
     # 4. 过滤 + 评分
     filter_stats = {"st": 0, "penny_stock": 0, "already_surged": 0, "today_big_red": 0, "org_net_sell": 0}
     scored: list[dict] = []
     for item in candidates:
+        item = dict(item)
+        item["code"] = _norm_cn_code(item.get("code") or item.get("ts_code") or "")
         # 龙虎榜净卖剔除（写在过滤层但需要 org_trade_idx）
         org = org_trade_idx.get(item.get("code") or "")
         if org and (org.get("net_buy_amt") or 0) <= HARD_FILTER["max_org_net_sell"]:
@@ -311,7 +339,9 @@ def run_red_k_pick(
         if reason:
             filter_stats[reason] += 1
             continue
-        score, breakdown, tags, industry_meta = _score_one(item, org_trade_idx, popular_idx, topic_idx)
+        score, breakdown, tags, industry_meta = _score_one(
+            item, org_trade_idx, popular_idx, topic_idx, industry_idx
+        )
         scored.append({
             "code": item.get("code"),
             "ts_code": item.get("ts_code"),

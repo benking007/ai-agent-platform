@@ -2,16 +2,20 @@
 技能清单 API
 """
 
-import re
+import logging
+import os
 from pathlib import Path
 from datetime import datetime
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-router = APIRouter(prefix="/api/skills", tags=["skills"])
+from api.common import error_response, internal_error, is_safe_name, read_text_prefix, safe_child_path
 
-SKILLS_DIR = Path("/root/.config/opencode/skills")
+router = APIRouter(prefix="/api/skills", tags=["skills"])
+logger = logging.getLogger("dashboard.skills")
+
+SKILLS_DIR = Path(os.getenv("SKILLS_PATH", "/root/.config/opencode/skills")).resolve()
 
 
 def _parse_skill_name(dirname):
@@ -66,7 +70,10 @@ async def list_skills():
         skill_file = d / "SKILL.md"
         desc = ""
         if skill_file.exists():
-            content = skill_file.read_text(encoding="utf-8", errors="replace")
+            try:
+                content, _ = read_text_prefix(skill_file, 5000)
+            except OSError:
+                content = ""
             # Extract description from SKILL.md
             for line in content.split("\n")[:20]:
                 if "description" in line.lower() or "summary" in line.lower() or "name" in line.lower():
@@ -110,7 +117,11 @@ async def list_skills():
 @router.get("/{skill_id}")
 async def skill_detail(skill_id: str):
     """单个技能详情"""
-    d = SKILLS_DIR / skill_id
+    if not is_safe_name(skill_id):
+        return error_response("invalid skill id", 400)
+    d = safe_child_path(SKILLS_DIR, skill_id)
+    if d is None:
+        return error_response("invalid skill id", 400)
     if not d.exists() or not d.is_dir():
         return JSONResponse({"error": "技能不存在"}, 404)
 
@@ -121,16 +132,23 @@ async def skill_detail(skill_id: str):
     if not skill_file.exists():
         skill_file = None
 
-    content = skill_file.read_text(encoding="utf-8", errors="replace") if skill_file else ""
+    try:
+        content = read_text_prefix(skill_file, 5000)[0] if skill_file else ""
+    except OSError as e:
+        return internal_error(logger, "failed to read skill id=%s", skill_id, error=e)
     content_preview = content[:5000] if content else ""
 
     files = []
     for f in sorted(d.iterdir()):
         if f.is_file() and not f.name.startswith("."):
+            try:
+                st = f.stat()
+            except OSError:
+                continue
             files.append({
                 "name": f.name,
-                "size": f.stat().st_size,
-                "modified": datetime.fromtimestamp(f.stat().st_mtime).isoformat(),
+                "size": st.st_size,
+                "modified": datetime.fromtimestamp(st.st_mtime).isoformat(),
             })
 
     return {

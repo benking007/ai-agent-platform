@@ -141,6 +141,35 @@ def test_score_clamps_dimensions_and_applies_five_weights() -> None:
     assert math.isclose(sum(result["contributions"].values()), 100.0)
 
 
+def test_calculate_score_optional_weights_default_unchanged() -> None:
+    scores = {
+        "business": 30,
+        "company": 90,
+        "finance": 70,
+        "price": 20,
+        "catalyst": 100,
+    }
+    default = calculate_score(scores=scores)
+    explicit = calculate_score(
+        scores=scores,
+        weights={"business": 25, "company": 25, "finance": 20, "price": 20, "catalyst": 10},
+    )
+    attack = calculate_score(
+        scores=scores,
+        weights={"business": 25, "company": 30, "finance": 15, "price": 15, "catalyst": 15},
+    )
+    assert default["total"] == explicit["total"]
+    assert default["weights"] == {
+        "business": 25.0,
+        "company": 25.0,
+        "finance": 20.0,
+        "price": 20.0,
+        "catalyst": 10.0,
+    }
+    assert attack["weights"]["company"] == 30.0
+    assert attack["total"] != default["total"]
+
+
 def test_fundamental_mapping_uses_growth_and_roe_bands() -> None:
     assert growth_score(20) == pytest.approx(85.0)
     assert roe_score(20) == pytest.approx(85.0)

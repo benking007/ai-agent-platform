@@ -531,17 +531,25 @@ def close_external_position(
     sell_price: float,
     sell_time: str | None = None,
     close_reason: str = "external close",
+    quantity: int | None = None,
 ) -> dict:
     """External-strategy counterpart to `close_due_positions` for a single row.
 
     No business-logic checks (T+1, planned_sell_date, etc.) — the caller
     has already decided to sell. Refuses to operate on rows that are not
     `open`.
+
+    If `quantity` is provided and is smaller than the current holding quantity,
+    record a sell trade for that size and keep the remaining position open.
     """
     conn = get_connection()
     try:
         row = conn.execute(
-            "SELECT id, status, symbol, stock_name, quantity, buy_price, strategy_name FROM paper_positions WHERE id = ?",
+            """
+            SELECT id, status, symbol, stock_name, quantity, buy_price, buy_time,
+                   strategy_name, max_return_rate, min_return_rate, remark
+            FROM paper_positions WHERE id = ?
+            """,
             (position_id,),
         ).fetchone()
         if row is None:
@@ -553,46 +561,78 @@ def close_external_position(
         bp = float(row["buy_price"])
         sp = float(sell_price)
         qty = int(row["quantity"])
-        return_rate = round((sp - bp) / bp * 100, 4) if bp > 0 else 0.0
-        sell_amount = round(sp * qty, 4)
+        if qty <= 0:
+            return {"closed": False, "reason": "quantity<=0"}
+        sell_qty = qty if quantity is None else int(quantity)
+        if sell_qty <= 0:
+            return {"closed": False, "reason": "sell quantity<=0"}
+        if sell_qty > qty:
+            sell_qty = qty
+        remaining_qty = qty - sell_qty
+        return_rate_decimal = (sp - bp) / bp if bp > 0 else 0.0
+        return_rate_pct = round(return_rate_decimal * 100, 4)
+        sell_amount = round(sp * sell_qty, 4)
         # holding_days uses the buy_time stored on the row.
-        buy_time_row = conn.execute(
-            "SELECT buy_time FROM paper_positions WHERE id = ?", (position_id,)
-        ).fetchone()
         try:
-            d_buy = datetime.strptime((buy_time_row["buy_time"] or now)[:10], "%Y-%m-%d").date()
+            d_buy = datetime.strptime((row["buy_time"] or now)[:10], "%Y-%m-%d").date()
             d_sell = datetime.strptime(now[:10], "%Y-%m-%d").date()
             holding_days = (d_sell - d_buy).days
         except Exception:
             holding_days = 0
 
-        conn.execute(
-            """
-            UPDATE paper_positions
-            SET status = ?, sell_signal_time = ?, sell_time = ?, sell_price = ?,
-                sell_amount = ?, holding_days = ?, latest_price = ?,
-                latest_return_rate = ?, close_reason = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                "closed",
-                now,
-                now,
-                sp,
-                sell_amount,
-                holding_days,
-                sp,
-                return_rate,
-                close_reason,
-                now,
-                position_id,
-            ),
-        )
+        if remaining_qty > 0:
+            max_return = max(float(row["max_return_rate"] or 0), return_rate_decimal)
+            min_return = min(float(row["min_return_rate"] or 0), return_rate_decimal)
+            old_remark = (row["remark"] or "").strip()
+            new_remark = close_reason if not old_remark else f"{old_remark}; {close_reason}"
+            conn.execute(
+                """
+                UPDATE paper_positions
+                SET quantity = ?, latest_price = ?, latest_return_rate = ?,
+                    max_return_rate = ?, min_return_rate = ?, holding_days = ?,
+                    remark = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    remaining_qty,
+                    sp,
+                    return_rate_decimal,
+                    max_return,
+                    min_return,
+                    holding_days,
+                    new_remark[:500],
+                    now,
+                    position_id,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE paper_positions
+                SET status = ?, sell_signal_time = ?, sell_time = ?, sell_price = ?,
+                    sell_amount = ?, holding_days = ?, latest_price = ?,
+                    latest_return_rate = ?, close_reason = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    "closed",
+                    now,
+                    now,
+                    sp,
+                    sell_amount,
+                    holding_days,
+                    sp,
+                    return_rate_decimal,
+                    close_reason,
+                    now,
+                    position_id,
+                ),
+            )
         conn.execute(
             """
             INSERT INTO paper_trades (
-                position_id, side, symbol, stock_name, trade_time, price, quantity, amount, price_source, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                position_id, side, symbol, stock_name, trade_time, price, quantity, amount, price_source, remark, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 position_id,
@@ -601,18 +641,33 @@ def close_external_position(
                 row["stock_name"],
                 now,
                 sp,
-                qty,
+                sell_qty,
                 sell_amount,
                 "imported",
+                close_reason,
                 now,
             ),
         )
         conn.commit()
+        if remaining_qty > 0:
+            return {
+                "closed": False,
+                "partial_closed": True,
+                "position_id": position_id,
+                "sell_price": sp,
+                "sell_quantity": sell_qty,
+                "remaining_quantity": remaining_qty,
+                "return_rate": return_rate_pct,
+                "return_rate_pct": return_rate_pct,
+                "holding_days": holding_days,
+            }
         return {
             "closed": True,
             "position_id": position_id,
             "sell_price": sp,
-            "return_rate": return_rate,
+            "sell_quantity": sell_qty,
+            "return_rate": return_rate_pct,
+            "return_rate_pct": return_rate_pct,
             "holding_days": holding_days,
         }
     finally:
@@ -889,16 +944,28 @@ def refresh_open_positions(write_snapshot: bool = False) -> dict:
     }
 
 
-def list_all_trades_for_ledger() -> list[dict]:
+def list_all_trades_for_ledger(strategy_name: Optional[str] = None) -> list[dict]:
     conn = get_connection()
     try:
-        rows = conn.execute(
-            """
-            SELECT id, side, amount, trade_time, symbol, quantity, price
-            FROM paper_trades
-            ORDER BY trade_time ASC, id ASC
-            """
-        ).fetchall()
+        if strategy_name:
+            rows = conn.execute(
+                """
+                SELECT t.id, t.side, t.amount, t.trade_time, t.symbol, t.quantity, t.price
+                FROM paper_trades t
+                JOIN paper_positions p ON p.id = t.position_id
+                WHERE p.strategy_name = ?
+                ORDER BY t.trade_time ASC, t.id ASC
+                """,
+                (strategy_name,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, side, amount, trade_time, symbol, quantity, price
+                FROM paper_trades
+                ORDER BY trade_time ASC, id ASC
+                """
+            ).fetchall()
         return [dict(r) for r in rows]
     finally:
         conn.close()
@@ -930,15 +997,21 @@ def calc_virtual_ledger(trades: list[dict]) -> dict:
     }
 
 
-def get_open_positions_market_value() -> float:
+def get_open_positions_market_value(strategy_name: Optional[str] = None) -> float:
     conn = get_connection()
     try:
+        params: list = ["open", "pending_sell"]
+        where = "(status = ? OR status = ?)"
+        if strategy_name:
+            where += " AND strategy_name = ?"
+            params.append(strategy_name)
         row = conn.execute(
-            """
+            f"""
             SELECT COALESCE(SUM(COALESCE(latest_price, 0) * quantity), 0) AS market_value
             FROM paper_positions
-            WHERE status IN ('open', 'pending_sell')
-            """
+            WHERE {where}
+            """,
+            params,
         ).fetchone()
         market_value = row["market_value"] if row and row["market_value"] is not None else 0.0
         return round(float(market_value), 2)
@@ -946,10 +1019,10 @@ def get_open_positions_market_value() -> float:
         conn.close()
 
 
-def build_fund_overview_metrics() -> dict:
-    trades = list_all_trades_for_ledger()
+def build_fund_overview_metrics(strategy_name: Optional[str] = None) -> dict:
+    trades = list_all_trades_for_ledger(strategy_name=strategy_name)
     ledger = calc_virtual_ledger(trades)
-    market_value = get_open_positions_market_value()
+    market_value = get_open_positions_market_value(strategy_name=strategy_name)
     virtual_principal = float(ledger["virtual_principal"])
     virtual_balance = float(ledger["virtual_balance"])
     total_assets = round(virtual_balance + market_value, 2)
@@ -966,26 +1039,49 @@ def build_fund_overview_metrics() -> dict:
     }
 
 
-def get_overview_metrics() -> dict:
+def get_overview_metrics(strategy_name: Optional[str] = None) -> dict:
+    strategy = strategy_name or STRATEGY_NAME
     conn = get_connection()
     try:
         # NOTE: 状态用占位符传，详见 count_open_positions 注释（'open' 是 _adapt_sql 的保留字，会被反引号化）。
-        open_count = conn.execute("SELECT COUNT(1) AS c FROM paper_positions WHERE (status = ? OR status = ?)", ("open", "pending_sell")).fetchone()["c"]
-        closed_count = conn.execute("SELECT COUNT(1) AS c FROM paper_positions WHERE status = 'closed'").fetchone()["c"]
-        wins = conn.execute("SELECT COUNT(1) AS c FROM paper_positions WHERE status = 'closed' AND latest_return_rate > 0").fetchone()["c"]
-        avg_ret_row = conn.execute("SELECT AVG(latest_return_rate) AS v FROM paper_positions WHERE status = 'closed'").fetchone()
-        latest_run_row = conn.execute("SELECT MAX(run_time) AS v FROM paper_strategy_runs WHERE strategy_name = ?", (STRATEGY_NAME,)).fetchone()
+        pos_where = "strategy_name = ?"
+        open_count = conn.execute(
+            f"SELECT COUNT(1) AS c FROM paper_positions WHERE {pos_where} AND (status = ? OR status = ?)",
+            (strategy, "open", "pending_sell"),
+        ).fetchone()["c"]
+        closed_count = conn.execute(
+            f"SELECT COUNT(1) AS c FROM paper_positions WHERE {pos_where} AND status = ?",
+            (strategy, "closed"),
+        ).fetchone()["c"]
+        wins = conn.execute(
+            f"SELECT COUNT(1) AS c FROM paper_positions WHERE {pos_where} AND status = ? AND latest_return_rate > 0",
+            (strategy, "closed"),
+        ).fetchone()["c"]
+        avg_ret_row = conn.execute(
+            f"SELECT AVG(latest_return_rate) AS v FROM paper_positions WHERE {pos_where} AND status = ?",
+            (strategy, "closed"),
+        ).fetchone()
+        latest_run_row = conn.execute(
+            """
+            SELECT run_time, strategy_version
+            FROM paper_strategy_runs
+            WHERE strategy_name = ?
+            ORDER BY run_time DESC, id DESC
+            LIMIT 1
+            """,
+            (strategy,),
+        ).fetchone()
         total_win_rate = (wins / closed_count) if closed_count else 0.0
         overview = {
-            "strategy_name": STRATEGY_NAME,
-            "strategy_version": STRATEGY_VERSION,
+            "strategy_name": strategy,
+            "strategy_version": latest_run_row["strategy_version"] if latest_run_row else (STRATEGY_VERSION if strategy == STRATEGY_NAME else None),
             "current_positions_count": open_count,
             "closed_positions_count": closed_count,
             "total_win_rate": total_win_rate,
             "avg_return_rate": avg_ret_row["v"] or 0.0,
-            "latest_run_time": latest_run_row["v"],
+            "latest_run_time": latest_run_row["run_time"] if latest_run_row else None,
         }
-        overview.update(build_fund_overview_metrics())
+        overview.update(build_fund_overview_metrics(strategy_name=strategy))
         return overview
     finally:
         conn.close()

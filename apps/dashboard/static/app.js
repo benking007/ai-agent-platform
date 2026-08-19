@@ -5,27 +5,86 @@
 const PAGES = [
   { id: 'dashboard', icon: '📊', label: '总览' },
   { id: 'findata',   icon: '💹', label: 'fin-data' },
-  { id: 'whitepig',  icon: '🐷', label: '白猪' },
-  { id: 'agents',    icon: '🤖', label: 'Agent' },
+  { id: 'agents',    icon: '🤖', label: '策略Agent' },
   { id: 'cron',      icon: '⏰', label: '任务' },
-  { id: 'sessions',  icon: '📋', label: '会话' },
-  { id: 'bgjob',     icon: '🎯', label: '后台任务' },
-  { id: 'subtasks',  icon: '📨', label: '子任务' },
   { id: 'skills',    icon: '🧩', label: '技能' },
   { id: 'docs',      icon: '📄', label: '文档' },
   { id: 'system',    icon: '⚙️', label: '系统' },
 ];
 
+const FINDATA_DEEP_LINK_PAGES = new Set([
+  'search',
+  'aspd',
+  'strategy',
+  'conditions',
+  'leaders',
+  'onepage',
+  'trade',
+  'us-temp',
+  'precious',
+  'resonance',
+  'us-query',
+  'hk-query',
+  'bond-query',
+  'macro-query',
+  'ifund',
+]);
+
 let currentPage = 'dashboard';
+const DASHBOARD_THEME_KEY = 'dashboard-theme';
+
+function dashboardSidebar() {
+  return document.querySelector('body > aside#sidebar');
+}
+
+function dashboardPageContainer() {
+  return document.getElementById('dashboard-page-container');
+}
+
+function dashboardTopbarTitle() {
+  return document.querySelector('#dashboard-main > .topbar #topbar-title');
+}
+
+function dashboardThemeToggle() {
+  return document.querySelector('#dashboard-main > .topbar #theme-toggle');
+}
+
+function dashboardMobileMenuBtn() {
+  return document.querySelector('#dashboard-main > .topbar #mobile-menu-btn');
+}
+
+function escHtml(value) {
+  if (window.dash && typeof window.dash.esc === 'function') return window.dash.esc(value);
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[c]);
+}
+
+async function fetchJson(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, Object.assign({}, options, { signal: controller.signal }));
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText || '请求失败'}`);
+    const ct = resp.headers.get('content-type') || '';
+    return ct.includes('application/json') ? resp.json() : {};
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error('请求超时，请检查网络或稍后重试');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // ─── Init ────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
   buildSidebar();
-  initTheme();
+  initDashboardTheme();
   initMobileMenu();
   initClock();
-  loadDashboard();
-  switchPage('dashboard');
+  switchPage(getInitialPageFromHash());
 
   // Auto-refresh every 60s
   // Check alerts every 2 minutes
@@ -37,9 +96,19 @@ document.addEventListener('DOMContentLoaded', () => {
   }, 60000);
 });
 
+function getInitialPageFromHash() {
+  const hash = location.hash.replace(/^#/, '').split('?')[0];
+  if (!hash) return 'dashboard';
+  if (PAGES.some((p) => p.id === hash)) return hash;
+  if (FINDATA_DEEP_LINK_PAGES.has(hash)) return 'findata';
+  return 'dashboard';
+}
+
 // ─── Sidebar ─────────────────────────────────────────
 function buildSidebar() {
-  const nav = document.getElementById('sidebar-nav');
+  const sidebar = dashboardSidebar();
+  const nav = sidebar ? sidebar.querySelector('#sidebar-nav') : null;
+  if (!nav) return;
   nav.innerHTML = PAGES.map(p => `
     <button class="nav-item" data-page="${p.id}" onclick="switchPage('${p.id}')">
       <span class="nav-icon">${p.icon}</span>
@@ -50,17 +119,32 @@ function buildSidebar() {
 }
 
 function switchPage(pageId) {
+  const pageInfo = PAGES.find(p => p.id === pageId);
+  if (!pageInfo) {
+    console.warn('[dashboard] unknown page:', pageId);
+    return;
+  }
+  const previousPage = currentPage;
   currentPage = pageId;
-  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  const pageContainer = dashboardPageContainer();
+  const sidebar = dashboardSidebar();
+  if (!pageContainer || !sidebar) return;
+
+  if (previousPage === 'findata' && pageId !== 'findata' &&
+      window.FD && typeof window.FD.suspend === 'function') {
+    window.FD.suspend();
+  }
+  pageContainer.querySelectorAll(':scope > .page').forEach(p => p.classList.remove('active'));
+  sidebar.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
 
   const pageEl = document.getElementById(`page-${pageId}`);
   if (pageEl) pageEl.classList.add('active');
-  const navEl = document.querySelector(`.nav-item[data-page="${pageId}"]`);
+  const navEl = sidebar.querySelector(`.nav-item[data-page="${pageId}"]`);
   if (navEl) navEl.classList.add('active');
 
-  const pageInfo = PAGES.find(p => p.id === pageId);
-  document.getElementById('topbar-title').textContent = `${pageInfo.icon} ${pageInfo.label}`;
+  const title = dashboardTopbarTitle();
+  if (title) title.textContent = `${pageInfo.icon} ${pageInfo.label}`;
+  syncDashboardThemeControls();
 
   // Log page navigation
   fetch('/api/audit/log?limit=1').catch(() => {});
@@ -68,7 +152,6 @@ function switchPage(pageId) {
   // Lazy load pages
   if (pageId === 'dashboard') loadDashboard();
   if (pageId === 'docs') loadDocs();
-  if (pageId === 'whitepig') loadWhitePig();
   if (pageId === 'agents') loadAgents();
   if (pageId === 'cron') loadCron();
   if (pageId === 'sessions') loadSessionsMemory();
@@ -91,28 +174,59 @@ function loadFindata() {
 }
 
 // ─── Theme ────────────────────────────────────────────
-function initTheme() {
-  const toggle = document.getElementById('theme-toggle');
-  const saved = localStorage.getItem('dashboard-theme');
-  if (saved === 'dark') {
-    document.documentElement.setAttribute('data-theme', 'dark');
-    toggle.textContent = '☀️';
+function getStoredDashboardTheme() {
+  const saved = localStorage.getItem(DASHBOARD_THEME_KEY);
+  return saved === 'dark' || saved === 'light' ? saved : null;
+}
+
+function getCurrentDashboardTheme() {
+  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+}
+
+function updateDashboardThemeToggle(theme) {
+  const toggle = dashboardThemeToggle();
+  if (toggle) toggle.textContent = theme === 'dark' ? '☀️' : '🌙';
+}
+
+function applyDashboardTheme(theme, options = {}) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', next);
+  updateDashboardThemeToggle(next);
+  if (options.persist) localStorage.setItem(DASHBOARD_THEME_KEY, next);
+  if (window.FD && typeof window.FD.syncTheme === 'function') {
+    window.FD.syncTheme(next);
   }
+}
+
+function syncDashboardThemeControls() {
+  applyDashboardTheme(getStoredDashboardTheme() || getCurrentDashboardTheme());
+}
+
+window.DashboardTheme = {
+  sync: syncDashboardThemeControls,
+};
+
+function initDashboardTheme() {
+  syncDashboardThemeControls();
+  const toggle = dashboardThemeToggle();
+  if (!toggle) return;
   toggle.addEventListener('click', () => {
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    document.documentElement.setAttribute('data-theme', isDark ? 'light' : 'dark');
-    toggle.textContent = isDark ? '🌙' : '☀️';
-    localStorage.setItem('dashboard-theme', isDark ? 'light' : 'dark');
+    const next = getCurrentDashboardTheme() === 'dark' ? 'light' : 'dark';
+    applyDashboardTheme(next, { persist: true });
   });
 }
 
 // ─── Mobile Menu ──────────────────────────────────────
 function initMobileMenu() {
-  document.getElementById('mobile-menu-btn').addEventListener('click', () => {
-    document.getElementById('sidebar').classList.toggle('open');
+  const menuBtn = dashboardMobileMenuBtn();
+  const sidebar = dashboardSidebar();
+  const pageContainer = dashboardPageContainer();
+  if (!menuBtn || !sidebar || !pageContainer) return;
+  menuBtn.addEventListener('click', () => {
+    sidebar.classList.toggle('open');
   });
-  document.querySelector('.page-container').addEventListener('click', () => {
-    document.getElementById('sidebar').classList.remove('open');
+  pageContainer.addEventListener('click', () => {
+    sidebar.classList.remove('open');
   });
 }
 
@@ -121,19 +235,20 @@ function initMobileMenu() {
 function refreshCurrentPage() {
   const p = currentPage;
   if (p === 'dashboard') loadDashboard();
-  else if (p === 'whitepig') loadWhitePig();
   else if (p === 'agents') loadAgents();
   else if (p === 'cron') loadCron();
   else if (p === 'sessions') loadSessionsMemory();
   else if (p === 'skills') loadSkills();
   else if (p === 'docs') loadDocs();
   else if (p === 'system') loadSystem();
+  else if (p === 'findata' && window.FD && typeof window.FD.refreshCurrentPage === 'function') window.FD.refreshCurrentPage();
 }
 
 function initClock() {
   const tick = () => {
     const now = new Date();
-    document.getElementById('topbar-time').textContent = now.toLocaleString('zh-CN');
+    const el = document.getElementById('topbar-time');
+    if (el) el.textContent = now.toLocaleString('zh-CN');
   };
   tick();
   setInterval(tick, 1000);
@@ -144,38 +259,50 @@ let alertCount = 0;
 
 async function checkAlerts() {
   try {
-    const resp = await fetch('/api/alerts/check');
-    const d = await resp.json();
-    if (d.alertsCount > alertCount) {
-      alertCount = d.alertsCount;
-      const btn = document.getElementById('alert-btn');
+    const d = await fetchJson('/api/alerts/check', {}, 12000);
+    const nextCount = Number(d.alertsCount || 0);
+    const btn = document.getElementById('alert-btn');
+    if (!btn) return;
+    alertCount = nextCount;
+    if (nextCount > 0) {
       btn.style.display = 'flex';
-      btn.innerHTML = `🔔 <span style="position:absolute;top:-2px;right:-2px;background:var(--danger);color:#fff;font-size:10px;border-radius:50%;width:16px;height:16px;display:flex;align-items:center;justify-content:center;font-weight:600">${d.alertsCount}</span>`;
+      btn.innerHTML = `🔔 <span style="position:absolute;top:-2px;right:-2px;background:var(--danger);color:#fff;font-size:10px;border-radius:50%;width:16px;height:16px;display:flex;align-items:center;justify-content:center;font-weight:600">${nextCount}</span>`;
       // Also show in sidebar footer
       const st = document.getElementById('status-text');
-      if (st && !st.innerHTML.includes('⚠')) st.innerHTML = `⚠ ${d.alertsCount} 告警`;
+      if (st) st.textContent = `⚠ ${nextCount} 告警`;
+    } else {
+      btn.style.display = 'none';
+      const st = document.getElementById('status-text');
+      if (st && st.textContent.includes('告警')) st.textContent = '运行中';
     }
-  } catch {}
+  } catch (err) {
+    console.warn('[dashboard] alert check failed:', err);
+    const st = document.getElementById('status-text');
+    if (st && !st.textContent.includes('告警')) st.textContent = '告警检查失败';
+  }
 }
 
 function openAlerts() {
   const panel = document.getElementById('alerts-panel');
   const overlay = document.getElementById('alerts-overlay');
+  if (!panel || !overlay) return;
   panel.style.display = 'block';
   overlay.style.display = 'block';
   loadAlerts();
 }
 
 function closeAlerts() {
-  document.getElementById('alerts-panel').style.display = 'none';
-  document.getElementById('alerts-overlay').style.display = 'none';
+  const panel = document.getElementById('alerts-panel');
+  const overlay = document.getElementById('alerts-overlay');
+  if (panel) panel.style.display = 'none';
+  if (overlay) overlay.style.display = 'none';
 }
 
 async function loadAlerts() {
   const el = document.getElementById('alerts-list');
+  if (!el) return;
   try {
-    const resp = await fetch('/api/alerts/list?limit=20');
-    const d = await resp.json();
+    const d = await fetchJson('/api/alerts/list?limit=20', {}, 15000);
     if (!d.alerts?.length) {
       el.innerHTML = '<p style="color:var(--text-muted);padding:12px;text-align:center">暂无告警 ✅</p>';
       return;
@@ -185,42 +312,55 @@ async function loadAlerts() {
       return `<div style="padding:8px 0;border-bottom:1px solid var(--border-soft)">
         <div style="display:flex;align-items:center;gap:6px">
           <span>${icon}</span>
-          <span style="font-weight:600">${a.title}</span>
+          <span style="font-weight:600">${escHtml(a.title)}</span>
           ${a.acknowledged ? '<span class="badge" style="font-size:10px">已确认</span>' : ''}
         </div>
-        <div style="margin-top:4px;font-size:12px;color:var(--text-soft)">${a.detail}</div>
-        <div style="font-size:10px;color:var(--text-muted);margin-top:2px">${new Date(a.time).toLocaleString('zh-CN')}</div>
+        <div style="margin-top:4px;font-size:12px;color:var(--text-soft)">${escHtml(a.detail)}</div>
+        <div style="font-size:10px;color:var(--text-muted);margin-top:2px">${a.time ? new Date(a.time).toLocaleString('zh-CN') : '-'}</div>
       </div>`;
     }).join('');
-  } catch { el.innerHTML = '<p style="color:var(--danger);font-size:13px">加载失败</p>'; }
+  } catch (err) {
+    el.innerHTML = `<p style="color:var(--danger);font-size:13px">加载失败：${escHtml(err.message || '未知错误')}</p>`;
+  }
 }
 
 async function clearAlerts() {
-  await fetch('/api/alerts/clear', { method: 'POST' });
-  document.getElementById('alert-btn').style.display = 'none';
-  loadAlerts();
+  try {
+    await fetchJson('/api/alerts/clear', { method: 'POST' }, 15000);
+    alertCount = 0;
+    const btn = document.getElementById('alert-btn');
+    if (btn) btn.style.display = 'none';
+    loadAlerts();
+  } catch (err) {
+    if (window.dash && typeof window.dash.toast === 'function') {
+      window.dash.toast('清除告警失败：' + (err.message || '未知错误'));
+    }
+  }
 }
 
 // ─── Helpers ──────────────────────────────────────────
 function renderLoading(targetId) {
-  document.getElementById(targetId).innerHTML = '<div class="loading"><span class="spinner"></span>加载中...</div>';
+  const target = document.getElementById(targetId);
+  if (target) target.innerHTML = '<div class="loading"><span class="spinner"></span>加载中...</div>';
 }
 
 function renderError(targetId, msg) {
-  document.getElementById(targetId).innerHTML = `<div class="loading" style="color:var(--danger)">⚠️ ${msg}</div>`;
+  const target = document.getElementById(targetId);
+  if (target) target.innerHTML = `<div class="loading" style="color:var(--danger)">⚠️ ${escHtml(msg)}</div>`;
 }
 
 function renderBadge(status) {
   if (status === 'ok' || status === 'active') return '<span class="badge badge-ok">正常</span>';
   if (status === 'error') return '<span class="badge badge-error">异常</span>';
   if (status === 'warn') return '<span class="badge badge-warn">注意</span>';
-  return `<span class="badge">${status}</span>`;
+  return `<span class="badge">${escHtml(status)}</span>`;
 }
 
 
 // ─── Sidebar Collapse ─────────────────────────────────
 function toggleSidebar() {
-  const sidebar = document.getElementById('sidebar');
+  const sidebar = dashboardSidebar();
+  if (!sidebar) return;
   const collapsed = sidebar.classList.toggle('collapsed');
   localStorage.setItem('sidebar-collapsed', collapsed ? '1' : '0');
   // 图标旋转由 CSS .collapsed 状态自动处理
@@ -229,7 +369,7 @@ function toggleSidebar() {
 // Restore collapsed state on load
 (function() {
   if (localStorage.getItem('sidebar-collapsed') === '1') {
-    const sidebar = document.getElementById('sidebar');
+    const sidebar = dashboardSidebar();
     if (sidebar) sidebar.classList.add('collapsed');
     // 图标旋转由 CSS .collapsed 状态自动处理
   }

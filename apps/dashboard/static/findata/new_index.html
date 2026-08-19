@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light" style="color-scheme: light dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>fin-data · 财经数据后台</title>
-  <link rel="stylesheet" href="/static/findata/new_style.css?v=20260606-aspd2">
+  <link rel="stylesheet" href="/static/findata/new_style.css?v=20260818token">
 </head>
-<body>
+<body class="fd-scope">
   <div class="app">
     <!-- 侧边导航 -->
     <aside class="sidebar">
@@ -48,6 +48,10 @@
           </div>
           <!-- 指数行情卡片 -->
           <div class="stat-grid" id="dashboard-indices"></div>
+          <div class="card" id="dashboard-aggregator">
+            <h4 class="card-title">关键数据聚合</h4>
+            <div id="dashboard-aggregator-content"></div>
+          </div>
           <!-- 情绪分析 + 市场数据 -->
           <div class="dashboard-grid">
             <div class="card" id="dashboard-sentiment">
@@ -65,10 +69,52 @@
               <h4 class="card-title">最新快讯</h4>
               <div id="flash-latest-content"></div>
             </div>
+            <div class="card" id="dashboard-hsgt">
+              <div class="card-header">
+                <h4 class="card-title">沪深港通盘中资金</h4>
+                <button class="btn btn-secondary btn-sm" id="hsgt-refresh-btn">刷新</button>
+              </div>
+              <div id="hsgt-intraday-content"></div>
+            </div>
             <div class="card" id="dashboard-topics">
               <h4 class="card-title">热门题材</h4>
               <div id="topics-latest-content"></div>
             </div>
+          </div>
+          <div class="dashboard-grid">
+            <div class="card" id="dashboard-margin">
+              <h4 class="card-title">融资融券余额</h4>
+              <div id="margin-summary-content"></div>
+            </div>
+            <div class="card" id="dashboard-top-list">
+              <h4 class="card-title">龙虎榜今日上榜</h4>
+              <div id="top-list-content"></div>
+            </div>
+            <div class="card" id="dashboard-block-trade">
+              <h4 class="card-title">大宗交易</h4>
+              <div id="block-trade-content"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 1.5 数据全景 -->
+        <section id="page-panorama" class="page">
+          <div class="page-header">
+            <h3>数据全景</h3>
+            <span class="text-muted">OpenAPI 动态发现；并发 10；默认小参数真实读取</span>
+          </div>
+          <div class="card" id="panorama-card">
+            <div class="card-header">
+              <h4 class="card-title">数据全景 (<span id="panorama-count">未加载</span>)</h4>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+                <span class="text-muted" id="panorama-usage" style="font-size:12px"></span>
+                <button class="btn btn-secondary btn-sm" id="panorama-stop-btn" style="display:none">停止</button>
+                <button class="btn btn-primary btn-sm" id="panorama-refresh-btn">开始扫描</button>
+              </div>
+            </div>
+            <div class="stat-grid" id="panorama-stats" style="margin-bottom:12px"></div>
+            <input id="panorama-search" class="form-input" placeholder="搜索端点..." style="width:100%; margin-bottom:12px">
+            <div id="panorama-table"></div>
           </div>
         </section>
 
@@ -131,6 +177,7 @@
             <button class="tab-item" data-tab="eps">一致预期 EPS</button>
             <button class="tab-item" data-tab="f10">F10 文本</button>
             <button class="tab-item" data-tab="quote">五档盘口</button>
+            <button class="tab-item" data-tab="transaction">逐笔成交</button>
             <button class="tab-item" data-tab="moneyflow">分钟资金流</button>
           </div>
 
@@ -179,7 +226,15 @@
                 </select>
               </div>
               <button class="btn btn-primary" id="strategy-run-btn">运行策略</button>
+              <a href="#conditions" class="btn btn-secondary">条件选股</a>
             </div>
+          </div>
+          <div class="card" id="strategy-redk-card">
+            <div class="card-header">
+              <h4 class="card-title">红K信号列表</h4>
+              <button class="btn btn-secondary btn-sm" id="strategy-redk-refresh-btn">刷新</button>
+            </div>
+            <div id="strategy-redk-content"></div>
           </div>
           <div class="card" id="strategy-results-card" style="display:none">
             <div class="card-header">
@@ -309,6 +364,18 @@
           </div>
         </section>
 
+        <!-- 5.5 美股温度 -->
+        <section id="page-us-temp" class="page">
+          <div class="page-header">
+            <h3>美股温度</h3>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+              <span class="text-muted" id="us-temp-meta"></span>
+              <button class="btn btn-secondary btn-sm" id="us-temp-refresh-btn">刷新</button>
+            </div>
+          </div>
+          <div id="us-temp-root"></div>
+        </section>
+
         <!-- 6. 贵金属行情 -->
         <section id="page-precious" class="page">
           <div class="page-header">
@@ -319,6 +386,27 @@
             </div>
           </div>
           <div id="precious-list"></div>
+          <div class="card" id="sge-spot-card" style="margin-top: 12px;">
+            <div class="card-header">
+              <h4 class="card-title">上金所现货实时价</h4>
+              <button class="btn btn-secondary btn-sm" id="sge-spot-refresh-btn">刷新</button>
+            </div>
+            <div id="sge-spot-content"></div>
+          </div>
+          <div class="card" id="gold-miner-spread-card" style="margin-top: 12px;">
+            <div class="card-header">
+              <h4 class="card-title">金矿股 vs 金价背离</h4>
+              <button class="btn btn-secondary btn-sm" id="gold-miner-refresh-btn">刷新</button>
+            </div>
+            <div id="gold-miner-spread-content"></div>
+          </div>
+          <div class="card" id="gold-spread-card" style="margin-top: 12px;">
+            <div class="card-header">
+              <h4 class="card-title">沪金 vs 伦敦金/COMEX 价差</h4>
+              <button class="btn btn-secondary btn-sm" id="gold-spread-refresh-btn">刷新</button>
+            </div>
+            <div id="gold-spread-content"></div>
+          </div>
         </section>
 
         <!-- 7. 系统管理 -->
@@ -333,6 +421,24 @@
             <h4 class="card-title">ASPD 上游（A 股直连）</h4>
             <div id="aspd-health-content"></div>
           </div>
+          <div class="card" id="aspd-sources-card" style="margin-top: 12px;">
+            <h4 class="card-title">ASPD 数据源能力</h4>
+            <div id="aspd-sources-health-content"></div>
+          </div>
+          <div class="card" id="usage-stats-card" style="margin-top: 12px;">
+            <div class="card-header">
+              <h4 class="card-title">API 使用率统计</h4>
+              <button class="btn btn-secondary btn-sm" id="usage-stats-refresh-btn">刷新</button>
+            </div>
+            <div id="usage-stats-content"></div>
+          </div>
+          <div class="card" id="mirror-data-card" style="margin-top: 12px;">
+            <div class="card-header">
+              <h4 class="card-title">Data Mirror</h4>
+              <button class="btn btn-secondary btn-sm" id="mirror-refresh-btn">手动刷新</button>
+            </div>
+            <div id="mirror-data-content"></div>
+          </div>
           <!-- 二级 tab -->
           <div class="tabs" id="system-tabs">
             <button class="tab-item active" data-tab="cron">定时任务</button>
@@ -342,7 +448,12 @@
             <div id="system-content"></div>
           </div>
         </section>
-        <section id="page-resonance" class="page">
+        <section id="page-onepage" class="page">
+      <h2 class="page-title">个股 OnePage 报告</h2>
+      <div class="page-body" id="onepage-root"></div>
+    </section>
+
+<section id="page-resonance" class="page">
           <div class="page-header">
             <h3>ETF 国家队监控（同频）</h3>
             <div style="display:flex; gap:8px; align-items:center">
@@ -377,16 +488,22 @@
   </nav>
 
   <!-- 脚本加载（v 用于破坏旧浏览器缓存，每次重大更新递增） -->
-  <script src="/static/findata/new_app.js?v=20260606-aspd2"></script>
-  <script src="/static/findata/page_dashboard.js?v=20260606-aspd2"></script>
-  <script src="/static/findata/page_search.js?v=20260606-aspd2"></script>
-  <script src="/static/findata/page_aspd.js?v=20260606-aspd2"></script>
-  <script src="/static/findata/page_strategy.js?v=20260606-aspd2"></script>
-  <script src="/static/findata/page_conditions.js?v=20260606-aspd2"></script>
-  <script src="/static/findata/page_leaders.js?v=20260606-aspd2"></script>
-  <script src="/static/findata/page_trade.js?v=20260606-aspd2"></script>
-  <script src="/static/findata/page_precious.js?v=20260606-aspd2"></script>
-  <script src="/static/findata/page_system.js?v=20260606-aspd2"></script>
+  <script src="/static/findata/new_app.js?v=20260818token"></script>
+  <script src="/static/findata/page_dashboard.js?v=20260816220000"></script>
+  <script src="/static/findata/page_panorama.js?v=20260816220000"></script>
+  <script src="/static/findata/page_search.js?v=20260816220000"></script>
+  <script src="/static/findata/page_aspd.js?v=20260816220000"></script>
+  <script src="/static/findata/page_strategy.js?v=20260816220000"></script>
+  <script src="/static/findata/page_conditions.js?v=20260816220000"></script>
+  <script src="/static/findata/page_leaders.js?v=20260816220000"></script>
+  <script src="/static/findata/page_trade.js?v=20260816220000"></script>
+  <script src="/static/findata/page_us_temp.js?v=20260816220000"></script>
+  <script src="/static/findata/page_precious.js?v=20260816220000"></script>
+  <script src="/static/findata/page_system.js?v=20260816220000"></script>
   <script src="/static/findata/page_resonance.js"></script>
+  <script src="/static/findata/page_onepage.js?v=20260818token"></script>
+  <script>
+    if (window.FD && typeof window.FD.init === 'function') window.FD.init();
+  </script>
 </body>
 </html>

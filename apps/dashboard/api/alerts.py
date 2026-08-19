@@ -2,12 +2,13 @@
 告警引擎 — 监控系统状态并生成告警
 """
 
-import json, os, time, threading
+import json
+import os
+import threading
 from pathlib import Path
 from datetime import datetime
-from collections import defaultdict
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
@@ -21,20 +22,25 @@ MEMORY_DIR = Path(os.getenv("MEMORY_PATH", str(_OPENCODE_HOME / "memory")))
 # ─── In-memory alert store ────────────────────────────
 _alerts = []
 _max_alerts = 100
+_alerts_lock = threading.Lock()
+_next_alert_id = 0
 
 
 def _add_alert(level, source, title, detail):
-    _alerts.append({
-        "id": len(_alerts) + 1,
-        "level": level,
-        "source": source,
-        "title": title,
-        "detail": detail,
-        "time": datetime.now().isoformat(),
-        "acknowledged": False,
-    })
-    if len(_alerts) > _max_alerts:
-        _alerts.pop(0)
+    global _next_alert_id
+    with _alerts_lock:
+        _next_alert_id += 1
+        _alerts.append({
+            "id": _next_alert_id,
+            "level": level,
+            "source": source,
+            "title": title,
+            "detail": detail,
+            "time": datetime.now().isoformat(),
+            "acknowledged": False,
+        })
+        if len(_alerts) > _max_alerts:
+            _alerts.pop(0)
 
 
 def _check_cron_failures():
@@ -94,7 +100,8 @@ def run_alert_check():
     """执行一轮检查"""
     _check_cron_failures()
     _check_memory_fragmentation()
-    return _alerts[-5:] if _alerts else []
+    with _alerts_lock:
+        return list(_alerts[-5:]) if _alerts else []
 
 
 # ─── API ──────────────────────────────────────────────
@@ -102,22 +109,26 @@ def run_alert_check():
 async def trigger_check():
     """手动触发告警检查"""
     recent = run_alert_check()
-    return {"checked": True, "alertsCount": len(_alerts), "recent": recent[-5:]}
+    with _alerts_lock:
+        alerts_count = len(_alerts)
+    return {"checked": True, "alertsCount": alerts_count, "recent": recent[-5:]}
 
 
 @router.get("/list")
-async def list_alerts(limit: int = 20):
+async def list_alerts(limit: int = Query(20, ge=1, le=100)):
     """列出所有告警"""
-    return {"alerts": _alerts[-limit:], "total": len(_alerts)}
+    with _alerts_lock:
+        return {"alerts": list(_alerts[-limit:]), "total": len(_alerts)}
 
 
 @router.post("/acknowledge/{alert_id}")
 async def acknowledge_alert(alert_id: int):
     """确认告警"""
-    for a in _alerts:
-        if a["id"] == alert_id:
-            a["acknowledged"] = True
-            return {"ok": True, "alertId": alert_id}
+    with _alerts_lock:
+        for a in _alerts:
+            if a["id"] == alert_id:
+                a["acknowledged"] = True
+                return {"ok": True, "alertId": alert_id}
     return JSONResponse({"error": "告警不存在"}, 404)
 
 
@@ -125,5 +136,7 @@ async def acknowledge_alert(alert_id: int):
 async def clear_alerts():
     """清除已确认告警"""
     global _alerts
-    _alerts = [a for a in _alerts if not a["acknowledged"]]
-    return {"ok": True, "remaining": len(_alerts)}
+    with _alerts_lock:
+        _alerts = [a for a in _alerts if not a["acknowledged"]]
+        remaining = len(_alerts)
+    return {"ok": True, "remaining": remaining}

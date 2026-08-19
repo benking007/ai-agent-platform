@@ -1,0 +1,21 @@
+{
+  "code": "002766",
+  "items": [
+    {
+      "code": "002766",
+      "as_of": "2026-08-18",
+      "score": 47.18,
+      "rating": "中性",
+      "breakdown": {
+        "business": 30.0,
+        "company": 20.0,
+        "finance": 50.0,
+        "price": 50.0,
+        "catalyst": 80.0
+      },
+      "style": "平衡型",
+      "industry_class": "制造型",
+      "recorded_at": "2026-08-19T09:11:46.359+08:00"
+    }
+  ]
+}

@@ -5,23 +5,74 @@
 (function () {
   var FD = window.FD;
   var $ = FD.$, el = FD.el, api = FD.api, apiAdmin = FD.apiAdmin;
-  var formatTime = FD.formatTime, formatPercent = FD.formatPercent, formatPctValue = FD.formatPctValue;
+  var formatTime = FD.formatTime, formatPctValue = FD.formatPctValue;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
   var renderTable = FD.renderTable;
 
   var activeTab = 'cron';
   var cronTasks = [];
   var sourceNames = {};
-  var sourcesLoaded = false;
+  var observabilityTimer = null;
+  var observabilityController = null;
+  var observabilityRequestSeq = 0;
+  var observabilityActive = false;
 
   function init() {
     loadHealth();
-    loadAspdHealth();
+    bindMirrorRefresh();
+    bindUsageStatsRefresh();
+    startObservabilityRefresh();
+    loadMirrorStats();
     bindTabs();
     loadSources().then(function () {
       renderCronPanel();
       loadCronTasks();
     });
+    return cleanupSystem;
+  }
+
+  function cleanupSystem() {
+    cleanupObservabilityRefresh();
+  }
+
+  function startObservabilityRefresh() {
+    cleanupObservabilityRefresh();
+    observabilityActive = true;
+    loadObservabilityPanels({ showLoading: true }).finally(scheduleObservabilityRefresh);
+  }
+
+  function cleanupObservabilityRefresh() {
+    observabilityActive = false;
+    if (observabilityTimer) {
+      clearTimeout(observabilityTimer);
+      observabilityTimer = null;
+    }
+    observabilityRequestSeq += 1;
+    if (observabilityController) {
+      observabilityController.abort();
+      observabilityController = null;
+    }
+  }
+
+  function scheduleObservabilityRefresh() {
+    if (!observabilityActive) return;
+    observabilityTimer = setTimeout(function () {
+      observabilityTimer = null;
+      loadObservabilityPanels({ showLoading: false }).finally(scheduleObservabilityRefresh);
+    }, 30 * 1000);
+  }
+
+  async function loadObservabilityPanels(options) {
+    options = options || {};
+    if (observabilityController) observabilityController.abort();
+    observabilityController = new AbortController();
+    var seq = ++observabilityRequestSeq;
+    await Promise.allSettled([
+      loadAspdHealth(options, observabilityController.signal, seq),
+      loadAspdSourcesHealth(options, observabilityController.signal, seq),
+      loadUsageStats(options, observabilityController.signal, seq),
+    ]);
+    if (seq === observabilityRequestSeq) observabilityController = null;
   }
 
   /* ===================================================================
@@ -41,13 +92,15 @@
     return Math.round(sec / 3600) + 'h';
   }
 
-  async function loadAspdHealth() {
+  async function loadAspdHealth(options, signal, seq) {
+    options = options || {};
     var container = $('aspd-health-content');
     if (!container) return;
-    showLoading(container);
+    if (options.showLoading !== false) showLoading(container);
     try {
       // /aspd/health 是 ASPD 子模块的健康端点（被动观察，不主动探活）
-      var data = await api('/aspd/health');
+      var data = await api('/aspd/health', { signal: signal, timeoutMs: 12000 });
+      if (seq && seq !== observabilityRequestSeq) return;
       var sources = (data && data.sources) || {};
       var keys = Object.keys(sources).sort();
       if (!keys.length) {
@@ -102,10 +155,127 @@
           data.note));
       }
     } catch (err) {
+      if (seq && seq !== observabilityRequestSeq) return;
       console.error('[system] aspd health error:', err);
       container.innerHTML = '';
       showError(container, 'ASPD 健康面板获取失败');
     }
+  }
+
+  async function loadAspdSourcesHealth(options, signal, seq) {
+    options = options || {};
+    var container = $('aspd-sources-health-content');
+    if (!container) return;
+    if (options.showLoading !== false) showLoading(container);
+    try {
+      var data = await api('/aspd/sources', { signal: signal, timeoutMs: 12000 });
+      if (seq && seq !== observabilityRequestSeq) return;
+      var endpoints = (data && data.endpoints) || [];
+      if (!endpoints.length) {
+        showEmpty(container, '暂无 ASPD source 元数据');
+        return;
+      }
+      var bySource = {};
+      endpoints.forEach(function (row) {
+        var key = row.source || 'unknown';
+        if (!bySource[key]) bySource[key] = { source: key, count: 0, protocols: {} };
+        bySource[key].count += 1;
+        var protocol = row.protocol || '-';
+        bySource[key].protocols[protocol] = (bySource[key].protocols[protocol] || 0) + 1;
+      });
+      var rows = Object.keys(bySource).sort().map(function (source) {
+        var r = bySource[source];
+        return {
+          source: source,
+          count: r.count,
+          protocols: Object.keys(r.protocols).sort().map(function (p) {
+            return p + ':' + r.protocols[p];
+          }).join(' / '),
+        };
+      });
+      container.innerHTML = '';
+      container.append(el('div', {
+        className: 'text-muted',
+        style: { fontSize: '12px', marginBottom: '10px' },
+      }, '共 ' + endpoints.length + ' 个 ASPD 端点；该面板只读 sources 元数据，不主动探活。'));
+      var tableWrap = el('div', {});
+      container.append(tableWrap);
+      renderTable(tableWrap, [
+        { key: 'source', label: 'Source' },
+        { key: 'count', label: '端点数', align: 'right', width: '90px' },
+        { key: 'protocols', label: '协议分布' },
+      ], rows, { emptyText: '暂无 ASPD source 元数据' });
+    } catch (err) {
+      if (seq && seq !== observabilityRequestSeq) return;
+      console.error('[system] aspd sources error:', err);
+      showError(container, 'ASPD sources 获取失败：' + err.message);
+    }
+  }
+
+  function bindUsageStatsRefresh() {
+    var btn = $('usage-stats-refresh-btn');
+    if (!btn || btn.dataset.bound) return;
+    btn.addEventListener('click', function () { refreshUsageStats(btn); });
+    btn.dataset.bound = '1';
+  }
+
+  function refreshUsageStats(btn) {
+    if (observabilityTimer) {
+      clearTimeout(observabilityTimer);
+      observabilityTimer = null;
+    }
+    loadUsageStats({ showLoading: true, button: btn }).finally(scheduleObservabilityRefresh);
+  }
+
+  async function loadUsageStats(options, signal, seq) {
+    options = options || {};
+    var container = $('usage-stats-content');
+    if (!container) return;
+    var btn = options.button;
+    var origText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '刷新中…'; }
+    if (options.showLoading !== false) showLoading(container);
+    try {
+      var data = await api('admin/stats/usage', { signal: signal, timeoutMs: 12000 });
+      if (seq && seq !== observabilityRequestSeq) return;
+      renderUsageStats(container, data || {});
+    } catch (err) {
+      if (seq && seq !== observabilityRequestSeq) return;
+      console.error('[system] usage stats error:', err);
+      showError(container, 'API 使用率统计加载失败：' + err.message);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = origText || '刷新'; }
+    }
+  }
+
+  function renderUsageStats(container, data) {
+    container.innerHTML = '';
+    var elapsed = Number(data.elapsed_sec) || 0;
+    var uniquePaths = Number(data.unique_paths) || 0;
+    var totalRequests = Number(data.total_requests) || 0;
+    var usagePct = uniquePaths / 281 * 100;
+    var grid = el('div', {
+      className: 'stat-grid',
+      style: { gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', marginBottom: '10px' },
+    });
+    grid.append(
+      statCard('统计窗口', elapsed ? Math.round(elapsed / 60) + ' 分钟' : '--', { fontSize: '18px' }),
+      statCard('Unique Paths', String(uniquePaths), { fontSize: '22px' }),
+      statCard('总请求', totalRequests.toLocaleString(), { fontSize: '22px' }),
+      statCard('全量覆盖', usagePct.toFixed(1) + '%', {
+        fontSize: '22px',
+        color: usagePct >= 50 ? 'var(--success)' : 'var(--warning)',
+      }),
+    );
+    container.append(grid);
+    var rows = data.top_50 || [];
+    var tableWrap = el('div', {});
+    container.append(tableWrap);
+    renderTable(tableWrap, [
+      { key: 'path', label: 'Path' },
+      { key: 'count', label: '次数', align: 'right', width: '80px' },
+      { key: 'rpm', label: 'RPM', align: 'right', width: '80px' },
+    ], rows.slice(0, 12), { emptyText: '暂无调用统计' });
   }
 
   /* ===================================================================
@@ -161,6 +331,90 @@
   }
 
   /* ===================================================================
+   * Data Mirror 面板
+   * ================================================================= */
+
+  function bindMirrorRefresh() {
+    var btn = $('mirror-refresh-btn');
+    if (!btn || btn.dataset.bound) return;
+    btn.addEventListener('click', function () { refreshMirror(btn); });
+    btn.dataset.bound = '1';
+  }
+
+  async function loadMirrorStats() {
+    var container = $('mirror-data-content');
+    if (!container) return;
+    showLoading(container);
+    try {
+      var data = await api('mirror/stats', { timeoutMs: 12000 });
+      renderMirrorStats(container, data || {});
+    } catch (err) {
+      console.error('[system] mirror stats error:', err);
+      showError(container, 'Data Mirror 统计加载失败：' + err.message);
+    }
+  }
+
+  function renderMirrorStats(container, data) {
+    var tables = data.tables || {};
+    var rows = Object.keys(tables).sort().map(function (source) {
+      var t = tables[source] || {};
+      return {
+        source: source,
+        table: t.table || '',
+        rows: t.rows,
+        date_range: (t.date_min || '--') + ' → ' + (t.date_max || '--'),
+        uniq_ts_codes: t.uniq_ts_codes,
+        last_cached_at: t.last_cached_at,
+        error: t.error || '',
+      };
+    });
+    if (!rows.length) {
+      showEmpty(container, data.enabled === false ? 'Mirror 未启用' : '暂无 mirror 表统计');
+      return;
+    }
+    renderTable(container, [
+      { key: 'source', label: 'Source', width: '130px' },
+      { key: 'table', label: '表名', width: '170px' },
+      { key: 'rows', label: '行数', align: 'right', width: '90px', render: function (v) {
+        return v == null ? '--' : Number(v).toLocaleString();
+      } },
+      { key: 'date_range', label: '覆盖日期', width: '180px' },
+      { key: 'uniq_ts_codes', label: '标的数', align: 'right', width: '80px', render: function (v) {
+        return v == null ? '--' : Number(v).toLocaleString();
+      } },
+      { key: 'last_cached_at', label: '最近缓存', width: '170px', render: function (v) {
+        return v ? formatTime(v) : '--';
+      } },
+      { key: 'error', label: '错误', render: function (v) {
+        return v ? el('span', { className: 'text-down' }, String(v).slice(0, 120)) : el('span', { className: 'text-muted' }, '—');
+      } },
+    ], rows, { emptyText: '暂无 mirror 表统计' });
+  }
+
+  async function refreshMirror(btn) {
+    var container = $('mirror-data-content');
+    if (!container) return;
+    var origText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '刷新中…'; }
+    try {
+      await apiAdmin('mirror/refresh?backfill_days=1', {
+        method: 'POST',
+        timeoutMs: 45000,
+      });
+      await loadMirrorStats();
+    } catch (err) {
+      if (err.cancelled) return;
+      if (err.status === 503) {
+        showError(container, (err.body && tryParseError(err.body)) || '服务端未配置管理密码（FIN_DATA_ADMIN_PASSWORD）');
+      } else {
+        showError(container, '手动刷新失败：' + err.message);
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = origText || '手动刷新'; }
+    }
+  }
+
+  /* ===================================================================
    * 数据源名字（source_id → 名称）
    * ================================================================= */
 
@@ -178,8 +432,11 @@
         industry_leaders_daily:       '行业龙头 · 每日流水线',
         industry_leaders_weekly:      '行业龙头 · 每周建议',
         stock_tracker_leader_pick:    '龙头选股 · 每日流水',
+        redk_weekly_buy:              '红K短波-周三选股',
+        redk_daily_check:             '红K短波-每日风控',
+        redk_friday_close:            '红K短波-周五清仓',
+        health_probe:                 '端点健康探针',
       });
-      sourcesLoaded = true;
     } catch (err) {
       console.error('[system] load sources error:', err);
       sourceNames = {};
@@ -198,6 +455,7 @@
   function bindTabs() {
     var tabsEl = $('system-tabs');
     if (!tabsEl) return;
+    if (tabsEl.dataset.bound) return;
     tabsEl.addEventListener('click', function (e) {
       var btn = e.target.closest('.tab-item');
       if (!btn || !btn.dataset.tab) return;
@@ -206,6 +464,7 @@
       activeTab = btn.dataset.tab;
       switchTab(activeTab);
     });
+    tabsEl.dataset.bound = '1';
   }
 
   function switchTab(tab) {
@@ -706,7 +965,7 @@
     backdrop.addEventListener('click', function (e) {
       if (e.target === backdrop) closeDialog();
     });
-    document.body.append(backdrop);
+    FD.mountOverlay(backdrop);
     dialogEl = backdrop;
     setTimeout(function () { exprInput.focus(); exprInput.select(); }, 50);
   }
@@ -762,7 +1021,7 @@
     backdrop.addEventListener('click', function (e) {
       if (e.target === backdrop) closeDialog();
     });
-    document.body.append(backdrop);
+    FD.mountOverlay(backdrop);
     dialogEl = backdrop;
 
     showLoading(listWrap);
@@ -911,7 +1170,10 @@
             return el('span', { className: p.className }, p.text);
           },
         },
-        { key: 'latest_price', label: '最新价', align: 'right', width: '80px', render: function (v) { return v != null ? Number(v).toFixed(2) : '-'; } },
+        { key: 'latest_price', label: '最新价', align: 'right', width: '80px', render: function (v) {
+          var n = Number(v);
+          return Number.isFinite(n) ? n.toFixed(2) : '-';
+        } },
       ], items, { emptyText: '暂无红K线数据' });
     } catch (err) {
       console.error('[system] kline error:', err);

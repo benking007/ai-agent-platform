@@ -98,6 +98,10 @@ CREATE TABLE IF NOT EXISTS yp_topic_daily (
     level           INTEGER,                -- iLevel
     cons_total      INTEGER,                -- iConsTotal
     market          INTEGER,
+    score           REAL,                   -- topic_ranking multi-factor score
+    factors_json    TEXT,                   -- factor snapshot for score traceability
+    tags_json       TEXT,                   -- ranking tags
+    ranked_at       TEXT,                   -- last score calculation time
     create_time_ts  INTEGER,                -- createTime (秒)
     update_time_ts  INTEGER,                -- updateTime (秒)
     raw_json        TEXT,
@@ -253,12 +257,37 @@ CREATE TABLE IF NOT EXISTS kline_stats (
     red_days_in_period  INTEGER DEFAULT 0,
     period_days         INTEGER DEFAULT 30,
     period_change_pct   REAL DEFAULT 0,
+    volume              REAL,
+    volume_ma5          REAL,
+    volume_ratio        REAL,
+    natural_red_days    INTEGER DEFAULT 0,
+    limit_up_days       INTEGER DEFAULT 0,
+    pseudo_red_days     INTEGER DEFAULT 0,
+    weighted_red_score  REAL DEFAULT 0,
     created_at          TEXT NOT NULL,
     UNIQUE(date, ts_code)
 );
 CREATE INDEX IF NOT EXISTS idx_kline_stats_date ON kline_stats(date);
 CREATE INDEX IF NOT EXISTS idx_kline_stats_code ON kline_stats(code, date);
 CREATE INDEX IF NOT EXISTS idx_kline_stats_consecutive ON kline_stats(date, consecutive_red_days);
+CREATE INDEX IF NOT EXISTS idx_kline_stats_natural ON kline_stats(date, natural_red_days);
+
+-- 港股红K线/涨跌幅统计
+CREATE TABLE IF NOT EXISTS hk_kline_stats (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    date                TEXT NOT NULL,
+    ts_code             TEXT NOT NULL,
+    code                TEXT NOT NULL,
+    name                TEXT DEFAULT '',
+    latest_close        REAL,
+    latest_pct_chg      REAL,
+    consecutive_red_days INTEGER DEFAULT 0,
+    red_days_in_period  INTEGER DEFAULT 0,
+    period_days         INTEGER DEFAULT 30,
+    period_change_pct   REAL DEFAULT 0,
+    created_at          TEXT NOT NULL,
+    UNIQUE(date, ts_code)
+);
 
 -- 情绪分析缓存（五因子模型结果）
 CREATE TABLE IF NOT EXISTS sentiment_cache (
@@ -429,8 +458,69 @@ def get_connection(db_path: Optional[str] = None):
     return _get_conn(db_path=db_path)
 
 
+_INIT_DB_READY: set[str] = set()
+_KLINE_STATS_SCHEMA_READY: set[str] = set()
+_YP_TOPIC_SCHEMA_READY: set[str] = set()
+
+
+def _db_guard_key(db_path: Optional[str] = None) -> str:
+    return os.path.abspath(db_path) if db_path else "__default__"
+
+
+def _conn_guard_key(conn: Any, label: str) -> str:
+    if type(conn).__name__ == "_MySQLConnectionWrapper":
+        return f"{label}:mysql"
+    inner = getattr(conn, "_conn", None)
+    if inner is not None and inner.__class__.__module__ == "sqlite3":
+        try:
+            row = inner.execute("PRAGMA database_list").fetchone()
+            db_path = row[2] if row and len(row) > 2 else ""
+        except Exception:
+            db_path = ""
+        return f"{label}:sqlite:{db_path or id(inner)}"
+    return f"{label}:{id(conn)}"
+
+
+def _ensure_kline_stats_tables(conn) -> None:
+    """补齐已有 kline_stats 表的增量列；新库由 SCHEMA_SQL 直接创建。"""
+    key = _conn_guard_key(conn, "kline_stats_schema")
+    if key in _KLINE_STATS_SCHEMA_READY:
+        return
+    for col, decl in (
+        ("volume", "REAL"),
+        ("volume_ma5", "REAL"),
+        ("volume_ratio", "REAL"),
+        ("natural_red_days", "INTEGER DEFAULT 0"),
+        ("limit_up_days", "INTEGER DEFAULT 0"),
+        ("pseudo_red_days", "INTEGER DEFAULT 0"),
+        ("weighted_red_score", "REAL DEFAULT 0"),
+    ):
+        try:
+            conn.execute(f"ALTER TABLE kline_stats ADD COLUMN {col} {decl}")
+        except Exception:
+            pass
+    for sql in (
+        "CREATE INDEX idx_hk_kline_stats_date ON hk_kline_stats(date)",
+        "CREATE INDEX idx_hk_kline_stats_code ON hk_kline_stats(code)",
+        "CREATE INDEX idx_hk_kline_stats_consecutive ON hk_kline_stats(date, consecutive_red_days)",
+        "CREATE INDEX idx_kline_stats_change ON kline_stats(date, period_change_pct)",
+        "CREATE INDEX idx_kline_stats_red_days ON kline_stats(date, red_days_in_period)",
+        "CREATE INDEX idx_sentiment_cache_latest ON sentiment_cache(date, time)",
+        "CREATE INDEX idx_yp_topic_daily_score ON yp_topic_daily(source_id, date, score)",
+    ):
+        try:
+            conn.execute(sql)
+        except Exception:
+            pass
+    conn.commit()
+    _KLINE_STATS_SCHEMA_READY.add(key)
+
+
 def init_db(db_path: Optional[str] = None) -> None:
     """创建表、索引和数据目录。"""
+    key = _db_guard_key(db_path)
+    if key in _INIT_DB_READY:
+        return
     # 确保数据子目录存在（爬虫 JSON 存储）
     root = _project_root()
     for sub in ["data", "data/ths_flash", "data/emo_mover_interpret",
@@ -440,7 +530,9 @@ def init_db(db_path: Optional[str] = None) -> None:
     try:
         from db_connection import execute_schema
         execute_schema(conn, SCHEMA_SQL)
+        _ensure_kline_stats_tables(conn)
         conn.commit()
+        _INIT_DB_READY.add(key)
     finally:
         conn.close()
 
@@ -565,6 +657,8 @@ def list_premarket(date_str: str, db_path: Optional[str] = None) -> list[dict]:
     """当日盘前快讯（当日 0 点至 9:30 之间），按 create_time 升序。
 
     SECURITY/DoS: hard-capped at MAX_FLASH_PER_DAY (盘前一段子集，肯定够)."""
+    # 兼容 YYYYMMDD（health probe / 部分前端传 8 位数字），统一归一为 YYYY-MM-DD
+    date_str = _yyyymmdd_to_date_str(date_str) or date_str
     end_ts = _premarket_end_ts(date_str)
     conn = get_connection(db_path)
     try:
@@ -647,7 +741,12 @@ def list_dates(db_path: Optional[str] = None) -> list[str]:
 
 def _ensure_yp_topic_tables(conn: sqlite3.Connection) -> None:
     """保证优品题材相关表已创建。"""
-    conn.executescript(
+    key = _conn_guard_key(conn, "yp_topic_schema")
+    if key in _YP_TOPIC_SCHEMA_READY:
+        return
+    from db_connection import execute_schema
+    execute_schema(
+        conn,
         """
         CREATE TABLE IF NOT EXISTS yp_topic_daily (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -662,6 +761,10 @@ def _ensure_yp_topic_tables(conn: sqlite3.Connection) -> None:
             level           INTEGER,
             cons_total      INTEGER,
             market          INTEGER,
+            score           REAL,
+            factors_json    TEXT,
+            tags_json       TEXT,
+            ranked_at       TEXT,
             create_time_ts  INTEGER,
             update_time_ts  INTEGER,
             raw_json        TEXT,
@@ -692,13 +795,21 @@ def _ensure_yp_topic_tables(conn: sqlite3.Connection) -> None:
             ON yp_topic_stocks(stock_code, date);
         """
     )
-    # 为已有表补充 crawl_date / theme_date 列（若不存在）
-    for col in ("crawl_date", "theme_date"):
+    # 为已有表补充后续新增列（若不存在）
+    for col, decl in (
+        ("crawl_date", "TEXT"),
+        ("theme_date", "TEXT"),
+        ("score", "REAL"),
+        ("factors_json", "TEXT"),
+        ("tags_json", "TEXT"),
+        ("ranked_at", "TEXT"),
+    ):
         try:
-            conn.execute(f"ALTER TABLE yp_topic_daily ADD COLUMN {col} TEXT")
+            conn.execute(f"ALTER TABLE yp_topic_daily ADD COLUMN {col} {decl}")
             conn.commit()
         except Exception:
             pass
+    _YP_TOPIC_SCHEMA_READY.add(key)
 
 
 def upsert_yp_topic_daily(
@@ -873,29 +984,90 @@ def list_yp_topic_dates(
         conn.close()
 
 
+def _loads_json_or(value: Any, default: Any) -> Any:
+    if value is None:
+        return default
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        parsed = json.loads(str(value))
+    except Exception:
+        return default
+    if isinstance(default, dict) and not isinstance(parsed, dict):
+        return default
+    if isinstance(default, list) and not isinstance(parsed, list):
+        return default
+    return parsed
+
+
+def _apply_yp_topic_cached_score(topic: dict, row: Any) -> None:
+    rowd = dict(row)
+    score = rowd.get("score")
+    if score is None:
+        return
+    try:
+        topic["score"] = round(float(score), 6)
+    except (TypeError, ValueError):
+        return
+    topic["factors"] = _loads_json_or(rowd.get("factors_json"), {})
+    topic["tags"] = _loads_json_or(rowd.get("tags_json"), [])
+    topic["decay_applied"] = []
+    topic["score_multiplier"] = None
+    topic["factor_sources"] = {
+        "heat": "score_cache",
+        "fund": "score_cache",
+        "emotion": "score_cache",
+        "persistence": "score_cache",
+    }
+    if rowd.get("ranked_at"):
+        topic["ranked_at"] = rowd.get("ranked_at")
+
+
 def list_yp_topic_by_date(
     date_str: str,
     source_id: str = "yp_topic",
     max_stocks_per_topic: int = 5,
+    limit_topics: Optional[int] = None,
+    allow_recompute: bool = False,
+    ensure_schema: bool = True,
     db_path: Optional[str] = None,
 ) -> list[dict]:
     """
     按日期返回优品题材列表，每条题材附带最多 max_stocks_per_topic 条个股。
+
+    默认只走持久化 score / cons_total 快速读，不在请求线程内触发
+    topic_ranking.rank_topics()。离线爬虫可显式 allow_recompute=True 刷新 score。
     """
     conn = get_connection(db_path)
     try:
-        _ensure_yp_topic_tables(conn)
+        if ensure_schema:
+            _ensure_yp_topic_tables(conn)
+        order_sql = (
+            "ORDER BY cons_total DESC, plate_name"
+            if allow_recompute
+            else "ORDER BY CASE WHEN score IS NULL THEN 1 ELSE 0 END, score DESC, cons_total DESC, plate_name"
+        )
+        limit_sql = ""
+        params: list[Any] = [source_id, date_str]
+        if limit_topics is not None:
+            safe_limit = max(1, int(limit_topics))
+            limit_sql = " LIMIT ?"
+            params.append(safe_limit)
         cur = conn.execute(
-            """
+            f"""
             SELECT id, plate_code, plate_name, parent_name, drive_logic,
-                   level, cons_total, market, date, theme_date
+                   level, cons_total, market, date, theme_date,
+                   score, factors_json, tags_json, ranked_at
             FROM yp_topic_daily
             WHERE source_id=? AND date=?
-            ORDER BY cons_total DESC, plate_name
+            {order_sql}
+            {limit_sql}
             """,
-            (source_id, date_str),
+            params,
         )
         topics = []
+        topic_ids: list[int] = []
+        by_topic_id: dict[int, dict] = {}
         rows = cur.fetchall()
         for row in rows:
             topic_id = row["id"]
@@ -912,19 +1084,33 @@ def list_yp_topic_by_date(
                 "cons_total": row["cons_total"],
                 "market": row["market"],
             }
+            _apply_yp_topic_cached_score(t, row)
+            t["stocks"] = []
+            topics.append(t)
+            topic_ids.append(int(topic_id))
+            by_topic_id[int(topic_id)] = t
+
+        if topic_ids and max_stocks_per_topic > 0:
+            placeholders = ", ".join("?" for _ in topic_ids)
             cur2 = conn.execute(
-                """
-                SELECT stock_code, stock_name, market, reason, rank
+                f"""
+                SELECT topic_id, stock_code, stock_name, market, reason, rank
                 FROM yp_topic_stocks
-                WHERE topic_id=?
-                ORDER BY rank ASC
-                LIMIT ?
+                WHERE date=? AND topic_id IN ({placeholders})
+                ORDER BY topic_id ASC, rank ASC
                 """,
-                (topic_id, max_stocks_per_topic),
+                (date_str, *topic_ids),
             )
-            stocks = []
+            stock_counts: dict[int, int] = {}
             for s in cur2.fetchall():
-                stocks.append(
+                topic_id = int(s["topic_id"])
+                used = stock_counts.get(topic_id, 0)
+                if used >= max_stocks_per_topic:
+                    continue
+                topic = by_topic_id.get(topic_id)
+                if topic is None:
+                    continue
+                topic["stocks"].append(
                     {
                         "code": s["stock_code"],
                         "name": s["stock_name"],
@@ -933,8 +1119,17 @@ def list_yp_topic_by_date(
                         "rank": s["rank"],
                     }
                 )
-            t["stocks"] = stocks
-            topics.append(t)
+                stock_counts[topic_id] = used + 1
+
+        if allow_recompute:
+            try:
+                from topic_ranking import rank_topics
+                return rank_topics(topics, date_str, db_path=db_path, source_id=source_id)
+            except Exception:
+                return topics
+
+        for idx, topic in enumerate(topics):
+            topic.setdefault("rank", idx + 1)
         return topics
     finally:
         conn.close()
@@ -1615,33 +1810,37 @@ def _row_to_emo_mover(row: sqlite3.Row) -> dict:
 def list_emo_mover_by_date(
     date_str: str,
     symbol: Optional[str] = None,
+    limit: Optional[int] = None,
     db_path: Optional[str] = None,
 ) -> list[dict]:
     """按日返回异动解读列表，可选按 symbol 过滤，按 ts 升序。"""
     init_db(db_path)
     conn = get_connection(db_path)
     try:
+        limit_clause = " LIMIT ?" if limit is not None else ""
         if symbol:
             cur = conn.execute(
-                """
+                f"""
                 SELECT ts, date, symbol, name, mover_type, title, content,
                        tags_json, source, raw_json
                 FROM emo_mover_interpret
                 WHERE date = ? AND symbol = ?
                 ORDER BY ts ASC
+                {limit_clause}
                 """,
-                (date_str, symbol),
+                (date_str, symbol, int(limit)) if limit is not None else (date_str, symbol),
             )
         else:
             cur = conn.execute(
-                """
+                f"""
                 SELECT ts, date, symbol, name, mover_type, title, content,
                        tags_json, source, raw_json
                 FROM emo_mover_interpret
                 WHERE date = ?
                 ORDER BY ts ASC
+                {limit_clause}
                 """,
-                (date_str,),
+                (date_str, int(limit)) if limit is not None else (date_str,),
             )
         return [_row_to_emo_mover(r) for r in cur.fetchall()]
     finally:
@@ -1920,8 +2119,14 @@ def upsert_sentiment_cache(
 
     init_db(db_path)
     now = _dt.now()
-    date_str = now.strftime("%Y-%m-%d")
-    time_str = now.strftime("%H:%M")
+    created_at = data.get("created_at") or now.isoformat(timespec="seconds")
+    try:
+        created_dt = _dt.fromisoformat(str(created_at))
+    except (TypeError, ValueError):
+        created_dt = now
+        created_at = now.isoformat(timespec="seconds")
+    date_str = created_dt.strftime("%Y-%m-%d")
+    time_str = created_dt.strftime("%H:%M")
 
     conn = get_connection(db_path)
     try:
@@ -1952,7 +2157,7 @@ def upsert_sentiment_cache(
                 data.get("post_count", 0),
                 data.get("flash_count", 0),
                 data.get("elapsed_seconds"),
-                now.isoformat(),
+                created_at,
             ),
         )
         conn.commit()
@@ -1964,23 +2169,37 @@ def _row_to_sentiment_cache(row: sqlite3.Row) -> dict:
     """将 sentiment_cache 行转为 dict。"""
     import json as _json
     d = dict(row)
-    for key in ("factors_json", "advice_json", "distribution_json",
-                "keywords_json", "market_summary_json", "dynamic_tips_json"):
+    json_defaults = {
+        "factors_json": {},
+        "advice_json": {},
+        "distribution_json": {},
+        "keywords_json": [],
+        "market_summary_json": {},
+        "dynamic_tips_json": [],
+    }
+    for key, default in json_defaults.items():
         val = d.pop(key, None)
         out_key = key.replace("_json", "")
         try:
-            d[out_key] = _json.loads(val) if val else {}
-        except Exception:
-            d[out_key] = {}
+            parsed = _json.loads(val) if val else default
+        except (_json.JSONDecodeError, TypeError):
+            parsed = default
+        if isinstance(default, list) and not isinstance(parsed, list):
+            parsed = default
+        elif isinstance(default, dict) and not isinstance(parsed, dict):
+            parsed = default
+        d[out_key] = parsed
     return d
 
 
 def get_sentiment_cache_latest(
     limit: int = 1,
     db_path: Optional[str] = None,
+    ensure_schema: bool = True,
 ) -> list[dict]:
     """获取最新的情绪分析缓存记录。"""
-    init_db(db_path)
+    if ensure_schema:
+        init_db(db_path)
     conn = get_connection(db_path)
     try:
         cur = conn.execute(
@@ -2066,9 +2285,42 @@ def count_sentiment_cache_by_date(
 # ---------- 红K线统计 kline_stats ----------
 
 
-def list_kline_stats_dates(db_path: Optional[str] = None) -> list[str]:
+def _kline_stats_filters(
+    *,
+    date_str: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    min_consecutive: int = 0,
+    min_red_days: int = 0,
+    min_period_days: int = 0,
+) -> tuple[str, list[Any]]:
+    where: list[str] = []
+    params: list[Any] = []
+    if date_str:
+        where.append("date = ?")
+        params.append(date_str)
+    elif start_date and end_date:
+        where.append("date BETWEEN ? AND ?")
+        params.extend([start_date, end_date])
+    if min_consecutive > 0:
+        where.append("consecutive_red_days >= ?")
+        params.append(int(min_consecutive))
+    if min_red_days > 0:
+        where.append("red_days_in_period >= ?")
+        params.append(int(min_red_days))
+    if min_period_days > 0:
+        where.append("period_days >= ?")
+        params.append(int(min_period_days))
+    return (" WHERE " + " AND ".join(where)) if where else "", params
+
+
+def list_kline_stats_dates(
+    db_path: Optional[str] = None,
+    ensure_schema: bool = True,
+) -> list[str]:
     """返回有红K线统计的日期列表。"""
-    init_db(db_path)
+    if ensure_schema:
+        init_db(db_path)
     conn = get_connection(db_path)
     try:
         cur = conn.execute(
@@ -2079,26 +2331,99 @@ def list_kline_stats_dates(db_path: Optional[str] = None) -> list[str]:
         conn.close()
 
 
+def get_kline_stats_latest_date(
+    db_path: Optional[str] = None,
+    ensure_schema: bool = True,
+) -> Optional[str]:
+    """返回最新一日红K线统计日期。"""
+    if ensure_schema:
+        init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT date FROM kline_stats ORDER BY date DESC LIMIT 1"
+        )
+        row = cur.fetchone()
+        return row["date"] if row else None
+    finally:
+        conn.close()
+
+
 def list_kline_stats_by_date(
     date_str: str,
     order_by: str = "consecutive_red_days",
     limit: int = 500,
+    min_consecutive: int = 0,
+    min_red_days: int = 0,
+    min_period_days: int = 0,
     db_path: Optional[str] = None,
+    ensure_schema: bool = True,
 ) -> list[dict]:
     """
     获取某日全A股红K线统计。
 
-    order_by: consecutive_red_days / red_days_in_period / period_change_pct
+    order_by: consecutive_red_days / red_days_in_period / natural_red_days / period_change_pct
     """
-    init_db(db_path)
+    if ensure_schema:
+        init_db(db_path)
     conn = get_connection(db_path)
-    allowed = {"consecutive_red_days", "red_days_in_period", "period_change_pct", "latest_pct_chg"}
+    allowed = {
+        "consecutive_red_days",
+        "red_days_in_period",
+        "natural_red_days",
+        "period_change_pct",
+        "latest_pct_chg",
+        "limit_up_days",
+        "pseudo_red_days",
+        "weighted_red_score",
+    }
     if order_by not in allowed:
         order_by = "consecutive_red_days"
     try:
+        where_sql, params = _kline_stats_filters(
+            date_str=date_str,
+            min_consecutive=min_consecutive,
+            min_red_days=min_red_days,
+            min_period_days=min_period_days,
+        )
+        params.append(limit)
         cur = conn.execute(
-            f"SELECT * FROM kline_stats WHERE date = ? ORDER BY {order_by} DESC LIMIT ?",
-            (date_str, limit),
+            f"SELECT * FROM kline_stats{where_sql} ORDER BY {order_by} DESC, code ASC LIMIT ?",
+            params,
+        )
+        return [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def list_kline_stats_by_date_range(
+    start_date: str,
+    end_date: str,
+    order_by: str = "consecutive_red_days",
+    limit: int = 50000,
+    db_path: Optional[str] = None,
+) -> list[dict]:
+    """获取日期范围内的红K线统计。"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    allowed = {
+        "consecutive_red_days",
+        "red_days_in_period",
+        "natural_red_days",
+        "period_change_pct",
+        "latest_pct_chg",
+        "limit_up_days",
+        "pseudo_red_days",
+        "weighted_red_score",
+    }
+    if order_by not in allowed:
+        order_by = "consecutive_red_days"
+    try:
+        where_sql, params = _kline_stats_filters(start_date=start_date, end_date=end_date)
+        params.append(limit)
+        cur = conn.execute(
+            f"SELECT * FROM kline_stats{where_sql} ORDER BY date DESC, {order_by} DESC, code ASC LIMIT ?",
+            params,
         )
         return [dict(r) for r in cur.fetchall()]
     finally:
@@ -2129,9 +2454,11 @@ def search_kline_stats(
     keyword: str,
     limit: int = 100,
     db_path: Optional[str] = None,
+    ensure_schema: bool = True,
 ) -> list[dict]:
     """搜索红K线统计（按股票代码）。"""
-    init_db(db_path)
+    if ensure_schema:
+        init_db(db_path)
     conn = get_connection(db_path)
     kw = f"%{keyword}%"
     try:
@@ -2148,15 +2475,26 @@ def search_kline_stats(
 
 def count_kline_stats_by_date(
     date_str: str,
+    min_consecutive: int = 0,
+    min_red_days: int = 0,
+    min_period_days: int = 0,
     db_path: Optional[str] = None,
+    ensure_schema: bool = True,
 ) -> int:
     """某日红K线统计条数。"""
-    init_db(db_path)
+    if ensure_schema:
+        init_db(db_path)
     conn = get_connection(db_path)
     try:
+        where_sql, params = _kline_stats_filters(
+            date_str=date_str,
+            min_consecutive=min_consecutive,
+            min_red_days=min_red_days,
+            min_period_days=min_period_days,
+        )
         cur = conn.execute(
-            "SELECT COUNT(*) FROM kline_stats WHERE date = ?",
-            (date_str,),
+            f"SELECT COUNT(*) FROM kline_stats{where_sql}",
+            params,
         )
         row = cur.fetchone()
         return int(row[0]) if row else 0

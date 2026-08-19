@@ -113,6 +113,8 @@
     var strategy = ($('cond-strategy') || {}).value || '';
     var q = (($('cond-query') || {}).value || '').trim();
     var limit = parseInt(($('cond-limit') || {}).value || '50', 10);
+    if (!Number.isFinite(limit)) limit = 50;
+    limit = Math.max(1, Math.min(500, limit));
     if (!strategy && !q) { alert('请至少选择一个预设策略或填写自定义条件'); return; }
 
     var resultsCard = $('cond-results-card');
@@ -130,7 +132,7 @@
 
     try {
       var data = await api(url);
-      var items = data.items || [];
+      var items = Array.isArray(data) ? data : (data.items || []);
       if (titleEl) {
         titleEl.textContent = q
           ? '自定义条件：' + q

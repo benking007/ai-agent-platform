@@ -4,8 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>🎛️ fin-Agent 控制台</title>
-  <link rel="stylesheet" href="/static/style.css?v=20260509c">
-  <link rel="stylesheet" href="/static/findata/embedded.css?v=20260727a">
+  <link rel="stylesheet" href="/static/style.css?v=20260731-ifund1">
+  <link rel="stylesheet" href="/static/findata/embedded.css?v=20260818token">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github.min.css">
 </head>
 <body>
   <!-- Sidebar -->
@@ -25,7 +26,7 @@
   </aside>
 
   <!-- Main -->
-  <div class="main">
+  <div class="main" id="dashboard-main">
     <header class="topbar">
       <div class="topbar-left">
         <button class="btn btn-icon mobile-menu-btn" id="mobile-menu-btn" aria-label="菜单">☰</button>
@@ -39,14 +40,13 @@
       </div>
     </header>
 
-    <div class="page-container">
+    <div class="page-container" id="dashboard-page-container">
       <!-- Dashboard -->
       <section id="page-dashboard" class="page active">
         <div class="page-header"><h3>系统总览</h3><span class="text-muted" id="dashboard-time"></span></div>
         <div class="stat-grid" id="stat-grid"></div>
-        <div id="runtimes-panel"></div>
         <div class="dashboard-grid">
-          <div class="card"><h4 class="card-title">🤖 子Agent</h4><div id="agents-list"></div></div>
+          <div class="card"><h4 class="card-title">🤖 策略Agent</h4><div id="agents-list"></div></div>
           <div class="card"><h4 class="card-title">⏰ Cron 最近运行</h4><div id="cron-recent"></div></div>
         </div>
         <div class="card"><h4 class="card-title">🔗 快捷入口</h4>
@@ -57,34 +57,13 @@
                class="btn">🔌 ASPD 直连</a>
             <a href="/api/findata/api/v1/aspd/health" target="_blank" rel="noopener" class="btn">🩺 ASPD 健康</a>
             <a href="/api/findata/api/v1/aspd/sources" target="_blank" rel="noopener" class="btn">📋 能力清单</a>
-            <a href="/static/index.html" target="_blank" class="btn">📊 刷新面板</a>
           </div>
         </div>
-      </section>
-
-      <!-- White Pig -->
-      <section id="page-whitepig" class="page">
-        <div class="page-header"><h3>🐷 白猪系统</h3></div>
-        <div class="tabs">
-          <button class="tab wp-tab active" data-tab="overview" onclick="switchWPTab('overview')">📊 总览</button>
-          <button class="tab wp-tab" data-tab="cards" onclick="switchWPTab('cards')">📇 卡片管理</button>
-          <button class="tab wp-tab" data-tab="points" onclick="switchWPTab('points')">💰 积分流水</button>
-        </div>
-        <div id="wp-overview" class="wp-section" style="display:block"><div id="wp-overview-inner"></div></div>
-        <div id="wp-cards" class="wp-section" style="display:none">
-          <div style="display:flex;gap:8px;margin-bottom:12px">
-            <input type="text" id="wp-search-input" placeholder="搜索账号/IP/备注..." style="flex:1;padding:8px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:13px;background:var(--bg-card);color:var(--text);font-family:var(--font-sans)">
-            <button class="btn btn-primary" onclick="searchWPCards()">搜索</button>
-            <button class="btn" onclick="document.getElementById('wp-search-input').value='';wpSearchQuery='';searchWPCards()">清除</button>
-          </div>
-          <div id="wp-cards-inner"></div>
-        </div>
-        <div id="wp-points" class="wp-section" style="display:none"><div id="wp-points-inner"></div></div>
       </section>
 
       <!-- Agents -->
       <section id="page-agents" class="page">
-        <div class="page-header"><h3>🤖 Agent 监控</h3></div>
+        <div class="page-header"><h3>🤖 策略Agent 监控</h3></div>
         <div id="agents-page-inner"></div>
       </section>
 
@@ -144,11 +123,11 @@
                 <h1 class="sidebar-logo">fin-data</h1>
                 <p class="sidebar-subtitle">财经数据后台</p>
               </div>
-              <nav class="sidebar-nav" id="sidebar-nav">
+              <nav class="sidebar-nav" id="fd-sidebar-nav">
                 <!-- 由 new_app.js 动态生成 -->
               </nav>
               <div class="sidebar-footer">
-                <div class="sidebar-status" id="sidebar-status">
+                <div class="sidebar-status" id="fd-sidebar-status">
                   <span class="status-dot"></span>
                   <span>连接中...</span>
                 </div>
@@ -160,24 +139,28 @@
               <!-- 顶栏 -->
               <header class="topbar">
                 <div class="topbar-left">
-                  <button class="btn btn-icon mobile-menu-btn" id="mobile-menu-btn" aria-label="菜单">☰</button>
-                  <h2 class="topbar-title" id="topbar-title">总览</h2>
+                  <button class="btn btn-icon mobile-menu-btn" id="fd-mobile-menu-btn" aria-label="菜单">☰</button>
+                  <h2 class="topbar-title" id="fd-topbar-title">总览</h2>
                 </div>
                 <div class="topbar-right">
-                  <button class="btn btn-icon theme-toggle" id="theme-toggle" title="切换主题">🌙</button>
+                  <button class="btn btn-icon theme-toggle" id="fd-theme-toggle" title="切换主题">🌙</button>
                 </div>
               </header>
 
               <!-- 页面容器 -->
               <div class="page-container">
                 <!-- 1. 总览 Dashboard -->
-                <section id="page-dashboard" class="page page-active">
+                <section id="fd-page-dashboard" class="page page-active">
                   <div class="page-header">
                     <h3>市场总览</h3>
-                    <span class="text-muted" id="dashboard-update-time"></span>
+                    <span id="dashboard-indices-auto-container" style="display:inline-flex;align-items:center;gap:6px;font-size:12px"></span>
                   </div>
                   <!-- 指数行情卡片 -->
                   <div class="stat-grid" id="dashboard-indices"></div>
+                  <div class="card" id="dashboard-aggregator">
+                    <h4 class="card-title">关键数据聚合</h4>
+                    <div id="dashboard-aggregator-content"></div>
+                  </div>
                   <!-- 情绪分析 + 市场数据 -->
                   <div class="dashboard-grid">
                     <div class="card" id="dashboard-sentiment">
@@ -189,16 +172,59 @@
                       <div id="kline-top-content"></div>
                     </div>
                   </div>
+                  <div id="popular-panel"></div>
                   <!-- 最新快讯 + 热门题材 -->
                   <div class="dashboard-grid">
                     <div class="card" id="dashboard-flash">
                       <h4 class="card-title">最新快讯</h4>
                       <div id="flash-latest-content"></div>
                     </div>
+                    <div class="card" id="dashboard-hsgt">
+                      <div class="card-header">
+                        <h4 class="card-title">沪深港通盘中资金</h4>
+                        <button class="btn btn-secondary btn-sm" id="hsgt-refresh-btn">刷新</button>
+                      </div>
+                      <div id="hsgt-intraday-content"></div>
+                    </div>
                     <div class="card" id="dashboard-topics">
                       <h4 class="card-title">热门题材</h4>
                       <div id="topics-latest-content"></div>
                     </div>
+                  </div>
+                  <div class="dashboard-grid">
+                    <div class="card" id="dashboard-margin">
+                      <h4 class="card-title">融资融券余额</h4>
+                      <div id="margin-summary-content"></div>
+                    </div>
+                    <div class="card" id="dashboard-top-list">
+                      <h4 class="card-title">龙虎榜今日上榜</h4>
+                      <div id="top-list-content"></div>
+                    </div>
+                    <div class="card" id="dashboard-block-trade">
+                      <h4 class="card-title">大宗交易</h4>
+                      <div id="block-trade-content"></div>
+                    </div>
+                  </div>
+                </section>
+
+                <!-- 1.5 数据全景 -->
+                <section id="fd-page-panorama" class="page">
+                  <div class="page-header">
+                    <h3>数据全景</h3>
+                    <span class="text-muted">OpenAPI 动态发现；并发 10；默认小参数真实读取</span>
+                  </div>
+                  <div class="card" id="panorama-card">
+                    <div class="card-header">
+                      <h4 class="card-title">数据全景 (<span id="panorama-count">未加载</span>)</h4>
+                      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+                        <span class="text-muted" id="panorama-usage" style="font-size:12px"></span>
+                        <button class="btn btn-secondary btn-sm" id="panorama-stop-btn" style="display:none">停止</button>
+                        <button class="btn btn-primary btn-sm" id="panorama-refresh-btn">开始扫描</button>
+                      </div>
+                    </div>
+                    <div class="stat-grid" id="panorama-stats" style="margin-bottom:12px"></div>
+                    <input id="panorama-search" class="form-input" placeholder="搜索端点..." style="width:100%; margin-bottom:12px">
+                    <div id="panorama-table"></div>
                   </div>
                 </section>
 
@@ -384,6 +410,18 @@
                   </div>
                 </section>
 
+                <!-- 5.5 美股温度 -->
+                <section id="page-us-temp" class="page">
+                  <div class="page-header">
+                    <h3>美股温度</h3>
+                    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+                      <span class="text-muted" id="us-temp-meta"></span>
+                      <button class="btn btn-secondary btn-sm" id="us-temp-refresh-btn">刷新</button>
+                    </div>
+                  </div>
+                  <div id="us-temp-root"></div>
+                </section>
+
                 <!-- 6. 贵金属行情 -->
                 <section id="page-precious" class="page">
                   <div class="page-header">
@@ -440,13 +478,22 @@
                   </div>
                 </section>
 
+                <section id="page-onepage" class="page">
+                  <div class="page-header"><h3>个股 OnePage 报告</h3></div>
+                  <div class="page-body" id="onepage-root"></div>
+                </section>
+
                 <!-- 7. 系统管理 -->
-                <section id="page-system" class="page">
+                <section id="fd-page-system" class="page">
                   <div class="page-header">
                     <h3>系统管理</h3>
                   </div>
                   <!-- 健康状态 -->
                   <div class="stat-grid" id="system-health"></div>
+                  <div class="card" id="aspd-health-card" style="margin-top:12px">
+                    <h4 class="card-title">ASPD 上游健康</h4>
+                    <div id="aspd-health-content"></div>
+                  </div>
                   <!-- 二级 tab -->
                   <div class="tabs" id="system-tabs">
                     <button class="tab-item active" data-tab="cron">定时任务</button>
@@ -459,6 +506,36 @@
                 <!-- 8. ETF 国家队监控（Resonance） -->
                 <section id="page-resonance" class="page page-resonance-native">
                   <div id="resonance-root" class="resonance-native-root"></div>
+                </section>
+
+                <!-- 基金 · iFund（inline React SPA + MemoryRouter，经 Dashboard 同源代理） -->
+                <section id="page-ifund" class="page page-ifund">
+                  <div class="page-header"><h3>iFund</h3></div>
+                  <div id="ifund-root" class="ifund-inline-root" aria-label="iFund 公募基金投研"></div>
+                </section>
+
+                <!-- 美股 · 数据查询 -->
+                <section id="page-us-query" class="page">
+                  <div class="page-header"><h3>美股数据查询</h3></div>
+                  <div id="us-query-root"></div>
+                </section>
+
+                <!-- 港股 · 数据查询 -->
+                <section id="page-hk-query" class="page">
+                  <div class="page-header"><h3>港股数据查询</h3></div>
+                  <div id="hk-query-root"></div>
+                </section>
+
+                <!-- 债券 · 数据查询 -->
+                <section id="page-bond-query" class="page">
+                  <div class="page-header"><h3>债券数据查询</h3></div>
+                  <div id="bond-query-root"></div>
+                </section>
+
+                <!-- 宏观 · 数据查询 -->
+                <section id="page-macro-query" class="page">
+                  <div class="page-header"><h3>宏观数据查询</h3></div>
+                  <div id="macro-query-root"></div>
                 </section>
 
               </div>
@@ -495,11 +572,11 @@
   </div>
 
   <script src="/static/common.js?v=20260501"></script>
-  <script src="/static/app.js?v=20260509b"></script>
-  <script src="/static/pages/dashboard.js?v=20260509b"></script>
-  <script src="/static/pages/white-pig.js?v=2026042722"></script>
-  <script src="/static/pages/agents.js?v=2026042722"></script>
-  <script src="/static/pages/docs.js?v=2026042722"></script>
+  <script src="/static/app.js?v=20260818token"></script>
+  <script src="/static/pages/dashboard.js?v=20260728d"></script>
+  <script src="/static/pages/agents.js?v=20260813153329"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/lib/common.min.js"></script>
+  <script src="/static/pages/docs.js?v=20260728-docs1"></script>
   <script src="/static/pages/cron.js?v=2026042722"></script>
   <script src="/static/pages/memory.js?v=2026042722"></script>
   <script src="/static/pages/system.js?v=2026042722"></script>
@@ -507,17 +584,22 @@
   <script src="/static/pages/bgjob.js?v=2026042923"></script>
   <script src="/static/pages/subtasks.js?v=2026042923"></script>
   <!-- fin-data SPA modules（inline，dashboard 切到 #findata 时调 FD.init）-->
-  <script src="/static/findata/new_app.js?v=20260727a"></script>
-  <script src="/static/findata/page_dashboard.js?v=20260509a"></script>
+  <script src="/static/findata/new_app.js?v=20260818token"></script>
+  <script src="/static/findata/page_dashboard.js?v=20260729-dashboard1"></script>
+  <script src="/static/findata/page_panorama.js?v=20260729-panorama1"></script>
   <script src="/static/findata/page_search.js?v=20260509a"></script>
-  <script src="/static/findata/page_strategy.js?v=20260509a"></script>
+  <script src="/static/findata/page_strategy.js?v=20260728b"></script>
   <script src="/static/findata/page_conditions.js?v=20260509a"></script>
-  <script src="/static/findata/page_leaders.js?v=20260509a"></script>
-  <script src="/static/findata/page_trade.js?v=20260509a"></script>
-  <script src="/static/findata/page_precious.js?v=20260509a"></script>
+  <script src="/static/findata/page_leaders.js?v=20260728b"></script>
+  <script src="/static/findata/page_trade.js?v=20260728b"></script>
+  <script src="/static/findata/page_us_temp.js?v=20260730-v3"></script>
+  <script src="/static/findata/page_precious.js?v=20260728b"></script>
   <script src="/static/findata/page_aspd.js?v=20260509a"></script>
 
-  <script src="/static/findata/page_system.js?v=20260509a"></script>
-  <script src="/static/findata/page_resonance.js?v=20260727a"></script>
+  <script src="/static/findata/page_system.js?v=20260728-redk1"></script>
+  <script src="/static/findata/page_resonance.js?v=20260728a"></script>
+  <script src="/static/findata/page_query.js?v=20260731-query1"></script>
+  <script src="/static/findata/page_ifund.js?v=20260731-inline1"></script>
+  <script src="/static/findata/page_onepage.js?v=20260818token"></script>
 </body>
 </html>

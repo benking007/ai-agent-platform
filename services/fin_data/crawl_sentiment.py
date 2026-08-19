@@ -19,6 +19,8 @@ import sys
 import time
 from datetime import datetime
 
+from sentiment import config
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -87,8 +89,8 @@ def run_sentiment_crawl() -> dict:
             custom_stocks=None,
             with_content=False,
         )
-        if guba_result and guba_result["posts"]:
-            guba_all_posts = guba_result["posts"]
+        if guba_result and guba_result.get("posts"):
+            guba_all_posts = guba_result.get("posts") or []
             logger.info(f"东方财富采集: {len(guba_all_posts)} 条帖子")
     except Exception as e:
         logger.warning(f"东方财富采集失败: {e}")
@@ -141,6 +143,8 @@ def run_sentiment_crawl() -> dict:
     ths_flash = market_data.get("ths_flash", [])
     if ths_flash:
         for item in ths_flash:
+            if not isinstance(item, dict):
+                continue
             text = item.get("title", "")
             summary = item.get("summary", "")
             full = text + " " + summary if summary else text
@@ -174,6 +178,7 @@ def run_sentiment_crawl() -> dict:
         logger.warning(f"报告生成失败: {e}")
 
     elapsed = round(time.time() - start_time, 1)
+    created_at = datetime.now().isoformat(timespec="seconds")
 
     # 7. 构建缓存数据
     cache_data = {
@@ -183,6 +188,7 @@ def run_sentiment_crawl() -> dict:
             "action": advice["action"],
             "direction": advice["direction"],
             "signal_icon": advice["signal_icon"],
+            "signal_color": advice.get("signal_color", ""),
             "risk": advice["risk"],
             "confidence": advice["confidence"],
             "reasoning": advice["reasoning"],
@@ -191,9 +197,10 @@ def run_sentiment_crawl() -> dict:
         "factors": {
             k: {
                 "score": advice["factors"][k]["score"],
-                "weight": advice["factors"][k].get("detail", {}).get("weight",
-                    {"text_sentiment": 0.25, "fund_flow": 0.20, "market_breadth": 0.25,
-                     "technical": 0.15, "emotion_strength": 0.15}.get(k, 0)),
+                "weight": advice["factors"][k].get(
+                    "weight",
+                    advice["factors"][k].get("detail", {}).get("weight", config.FACTOR_WEIGHTS.get(k, 0)),
+                ),
                 "detail": advice["factors"][k].get("detail", {}),
             }
             for k in advice["factors"]
@@ -209,6 +216,7 @@ def run_sentiment_crawl() -> dict:
         "guba_stock_count": guba_post_count,
         "guba_fund_count": guba_fund_count,
         "elapsed_seconds": elapsed,
+        "created_at": created_at,
     }
 
     # 8. 写入数据库
@@ -225,6 +233,8 @@ def run_sentiment_crawl() -> dict:
 
 def _collect_market_data() -> dict:
     """收集市场数据 — 直接调用 Python 模块"""
+    from sentiment.multi_factor import _to_float, _to_int
+
     market_data = {
         "realtime_quotes": None,
         "ths_flash": [],
@@ -294,13 +304,24 @@ def _collect_market_data() -> dict:
         # 北向资金
         try:
             hsgt = ak.stock_hsgt_fund_flow_summary_em()
+            if "资金方向" not in hsgt.columns:
+                raise KeyError("AKShare hsgt missing column: 资金方向")
             north = hsgt[hsgt["资金方向"] == "北向"]
-            total_inflow = sum(float(r.get("资金净流入", 0) or 0) for _, r in north.iterrows())
-            total_up = sum(int(r.get("上涨数", 0) or 0) for _, r in north.iterrows())
-            total_down = sum(int(r.get("下跌数", 0) or 0) for _, r in north.iterrows())
+
+            def _north_amount_billion(row) -> float:
+                # AKShare 1.18.x 的“成交净买额”已是亿元口径；老字段兜底按原始元值处理。
+                net_buy = _to_float(row.get("成交净买额"), None)
+                if net_buy is not None:
+                    return net_buy
+                raw = _to_float(row.get("资金净流入"), 0.0)
+                return raw / 1e8 if abs(raw) > 10000 else raw
+
+            total_inflow = sum(_north_amount_billion(r) for _, r in north.iterrows())
+            total_up = sum(max(0, _to_int(r.get("上涨数"), 0)) for _, r in north.iterrows())
+            total_down = sum(max(0, _to_int(r.get("下跌数"), 0)) for _, r in north.iterrows())
             market_data["north_fund"] = {
                 "net_inflow": total_inflow,
-                "net_inflow_billion": round(total_inflow / 1e8, 2),
+                "net_inflow_billion": round(total_inflow, 2),
                 "up_count": total_up,
                 "down_count": total_down,
             }
@@ -315,16 +336,19 @@ def _collect_market_data() -> dict:
             today_fmt = datetime.now().strftime("%Y%m%d")
             lu_df = ak.stock_zt_pool_em(date=today_fmt)
             limit_up = len(lu_df)
-            max_streak = int(lu_df["连板数"].max()) if "连板数" in lu_df.columns and len(lu_df) > 0 else 0
+            max_streak = max(0, _to_int(lu_df["连板数"].max(), 0)) if "连板数" in lu_df.columns and len(lu_df) > 0 else 0
             try:
                 ld_df = ak.stock_zt_pool_dtgc_em(date=today_fmt)
                 limit_down = len(ld_df)
-            except Exception:
+            except Exception as e:
+                logger.warning(f"跌停池: {e}")
                 limit_down = 0
+            high_board_count = int((lu_df["连板数"] >= 3).sum()) if "连板数" in lu_df.columns and len(lu_df) > 0 else 0
             market_data["limit_stats"] = {
                 "limit_up": limit_up,
                 "limit_down": limit_down,
                 "max_streak": max_streak,
+                "high_board_count": high_board_count,
             }
             market_data["sources_status"]["limit_stats"] = True
             logger.info(f"涨跌停: 涨{limit_up} 跌{limit_down}")
@@ -368,6 +392,8 @@ def _build_market_summary(market_data: dict) -> dict:
             "up_count": market_data["north_fund"].get("up_count"),
             "down_count": market_data["north_fund"].get("down_count"),
         }
+    if market_data.get("sources_status"):
+        summary["sources_status"] = market_data["sources_status"]
     return summary
 
 

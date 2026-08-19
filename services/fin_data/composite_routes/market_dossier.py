@@ -166,11 +166,18 @@ async def _fetch_sentiment() -> dict[str, Any]:
     # sentiment 接口返回是个相对复杂结构，只摘核心
     if not data:
         return {"error": "no_data", "source": "sentiment/analysis"}
+    advice = data.get("advice") if isinstance(data.get("advice"), dict) else {}
+    meta = data.get("_meta") if isinstance(data.get("_meta"), dict) else {}
     return {
-        "score": data.get("score") or data.get("total_score"),
-        "verdict": data.get("verdict") or data.get("advice"),
+        "score": data.get("composite_score"),
+        "level": data.get("level"),
+        "action": advice.get("action"),
+        "direction": advice.get("direction"),
+        "verdict": advice.get("reasoning") or advice.get("action"),
+        "advice": advice,
         "factors": data.get("factors") or {},
-        "as_of": data.get("as_of") or data.get("date"),
+        "as_of": meta.get("generated_at"),
+        "warning": meta.get("warning"),
         "_source": "sentiment/analysis (本地五因子)",
     }
 

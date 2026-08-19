@@ -366,6 +366,7 @@ tr:hover td { background: var(--bg-subtle); }
 .sidebar.collapsed .sidebar-logo,
 .sidebar.collapsed .sidebar-subtitle,
 .sidebar.collapsed .sidebar-status-text,
+.sidebar.collapsed #status-text,
 .sidebar.collapsed .nav-item span:not(.nav-icon),
 .sidebar.collapsed .nav-badge { display: none; }
 .sidebar.collapsed .sidebar-header { padding: 16px 8px 8px; text-align: center; }
@@ -407,3 +408,7 @@ tr:hover td { background: var(--bg-subtle); }
 .main { transition: margin-left 0.25s ease; }
 .sidebar.collapsed ~ .main { margin-left: 56px; }
 /* topbar 上的 mobile-menu-btn 在折叠状态下可替代展开 */
+
+@media (max-width: 768px) {
+  .sidebar.collapsed ~ .main { margin-left: 0; }
+}

@@ -7,12 +7,10 @@ import os
 import json
 import re
 import subprocess
-import time
 from pathlib import Path
 from datetime import datetime
 
 from fastapi import APIRouter
-from fastapi.responses import JSONResponse
 
 logger = logging.getLogger("dashboard.system")
 router = APIRouter(prefix="/api/system", tags=["system"])
@@ -45,6 +43,7 @@ def _systemd_status(name: str) -> dict:
 # 已知的系统服务与插件映射
 SERVICE_PLUGIN_MAP = {
     "fin-data": "fin-data",
+    "ifund": "ifund",
     "system-dashboard": "system-dashboard",
     "agent-cron": "agent-cron",
     "agim": "agim",

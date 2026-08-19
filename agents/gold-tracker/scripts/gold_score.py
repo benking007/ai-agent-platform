@@ -45,6 +45,35 @@ def lin(x, x_neg, x_pos):
     return clamp((x - x_neg) / (x_pos - x_neg) * 2 - 1)
 
 
+def _check_expiry(entry, label, max_days=30):
+    """检查外部输入是否过期。超过 max_days 天返回 0 + flag。"""
+    as_of_str = entry.get("as_of", "")
+    if not as_of_str:
+        return float(entry.get("value", 0.0)), f"{label}: as_of缺失→保留原值"
+    try:
+        # as_of 格式: "2026-Q1" / "2026-06" / "2026-06-15"
+        if "-Q" in as_of_str:
+            yr, q = as_of_str.split("-Q")
+            m = int(q) * 3
+            last_day = {
+                1: 31, 2: 30, 3: 30, 4: 31, 5: 31, 6: 30,
+                7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31,
+            }
+            as_of_date = datetime.date(int(yr), m, last_day[m])
+        elif len(as_of_str) == 7:
+            yr, mo = as_of_str.split("-")
+            as_of_date = datetime.date(int(yr), int(mo), 1) + datetime.timedelta(days=31)
+            as_of_date = as_of_date.replace(day=1) - datetime.timedelta(days=1)
+        else:
+            as_of_date = datetime.date.fromisoformat(as_of_str)
+        days_ago = (datetime.date.today() - as_of_date).days
+        if days_ago > max_days:
+            return 0.0, f"{label}: as_of={as_of_str}({days_ago}天前，>{max_days}天)→降为0"
+        return float(entry.get("value", 0.0)), f"{label}: as_of={as_of_str}({days_ago}天前，有效)"
+    except Exception as e:
+        return float(entry.get("value", 0.0)), f"{label}: as_of解析失败({e})→保留原值"
+
+
 def rsi(vals, n=14):
     if len(vals) < n + 1:
         return None
@@ -129,7 +158,8 @@ def main():
     except Exception as e:
         flags.append(f"external_inputs: {e}")
     cb = ext.get("central_bank_buying", {})
-    cb_score = float(cb.get("value", 0.0))
+    cb_score, cb_flag = _check_expiry(cb, "央行购金", max_days=30)
+    flags.append(cb_flag)
     macro = clamp(0.5 * clamp(tips_score + rr_overlay) + 0.5 * cb_score)
     sub["宏观"] = {"score": round(macro, 2), "weight": 0.40,
                    "实际利率": round(clamp(tips_score + rr_overlay), 2), "_tips": tips_note,
@@ -154,7 +184,8 @@ def main():
             usd_note = f"美元RSI≈{usd_rsi:.0f}(EUR反向)"
     # 2b 政策预期差(外部)
     pg = ext.get("policy_expectation_gap", {})
-    pg_score = float(pg.get("value", 0.0))
+    pg_score, pg_flag = _check_expiry(pg, "政策预期差", max_days=30)
+    flags.append(pg_flag)
     money = clamp(0.6 * usd_score + 0.4 * pg_score)
     sub["货币"] = {"score": round(money, 2), "weight": 0.30,
                    "美元强度": round(usd_score, 2), "_usd": usd_note,
@@ -167,8 +198,8 @@ def main():
     cftc_note = "数据缺口→0"
     if cftc.get("noncomm_net") and cftc.get("open_interest"):
         ratio = cftc["noncomm_net"] / cftc["open_interest"]
-        # 净多占 OI 比率：>0.45 拥挤偏空，<0.10 极悲观偏多；线性反向
-        cftc_score = -lin(ratio, 0.10, 0.45)
+        # 净多占 OI 比率：>0.60 拥挤偏空，<0.10 极悲观偏多；线性反向
+        cftc_score = -lin(ratio, 0.10, 0.60)
         cftc_note = f"非商净多/OI={ratio*100:.0f}%(占比粗判，缺20周分位)"
         flags.append("CFTC 用当前占比近似，未取 20 周分位")
     # 3b 黄金ETF流: 518880 份额月变动 vs 金价月变动
@@ -269,8 +300,16 @@ def main():
                 M_notes.append(f"股金相关{c:+.2f}>0.6 触发过滤 M=0.5")
     final = clamp(core * M)
 
-    decision = ("偏多·可积极找做多/加仓" if final > 0.5 else
-                "偏空·规避/减仓为主" if final < -0.5 else "观望·区间为主")
+    if final >= 0.30:
+        decision = "偏多·可积极找做多/加仓"
+    elif final >= 0.15:
+        decision = "偏多倾向·谨慎看多"
+    elif final > -0.15:
+        decision = "观望·区间为主"
+    elif final > -0.30:
+        decision = "偏空倾向·注意风险"
+    else:
+        decision = "偏空·规避/减仓为主"
 
     result = {
         "as_of": ymd, "scope": "黄金基本面定义框架·综合趋势评分",

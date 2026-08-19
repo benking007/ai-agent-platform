@@ -1,0 +1,19 @@
+{
+  "code": "002371",
+  "items": [
+    {
+      "code": "002371",
+      "as_of": "2026-08-18",
+      "score": 47.97,
+      "rating": "中性",
+      "breakdown": {
+        "business": 30.0,
+        "company": 86.67,
+        "finance": 74.0,
+        "price": 20.0,
+        "catalyst": 100.0
+      },
+      "recorded_at": "2026-08-18T21:12:41.419+08:00"
+    }
+  ]
+}

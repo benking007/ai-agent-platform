@@ -5,8 +5,12 @@
 
 from __future__ import annotations
 
-import json
 import logging
+import copy
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 from typing import Any, Optional
 
@@ -18,11 +22,82 @@ from decision_model.scorer import (
 
 logger = logging.getLogger("fin-data.decision_model")
 
+_FETCH_EXECUTOR = ThreadPoolExecutor(max_workers=9, thread_name_prefix="decision_fetch")
+_FETCH_CACHE_LOCK = threading.Lock()
+_FETCH_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _fetch_timeout_seconds() -> float:
+    return _env_float("FIN_DATA_DECISION_SOURCE_TIMEOUT", 10.0)
+
+
+def _fetch_cache_ttl_seconds() -> float:
+    return _env_float("FIN_DATA_DECISION_CACHE_TTL", 300.0)
+
+
+def _default_sources() -> dict:
+    return {
+        "org_data": [],
+        "yp_topics": [],
+        "popular_data": [],
+        "kline_data": [],
+        "sentiment_cache": None,
+        "emo_mover_data": [],
+        "flash_data": [],
+        "industry_leaders": [],
+        "xuangubao_pools": {},
+    }
+
+
+def _copy_sources(sources: dict) -> dict:
+    return copy.deepcopy(sources)
+
+
+def _fetch_cache_get(date_str: str, db_path: Optional[str]) -> dict | None:
+    ttl = _fetch_cache_ttl_seconds()
+    if ttl <= 0:
+        return None
+    key = (date_str, db_path or "__default__")
+    now = time.time()
+    with _FETCH_CACHE_LOCK:
+        cached = _FETCH_CACHE.get(key)
+        if not cached:
+            return None
+        expires_at, payload = cached
+        if expires_at <= now:
+            _FETCH_CACHE.pop(key, None)
+            return None
+        return _copy_sources(payload)
+
+
+def _fetch_cache_put(date_str: str, db_path: Optional[str], sources: dict) -> None:
+    ttl = _fetch_cache_ttl_seconds()
+    if ttl <= 0:
+        return
+    key = (date_str, db_path or "__default__")
+    with _FETCH_CACHE_LOCK:
+        _FETCH_CACHE[key] = (time.time() + ttl, _copy_sources(sources))
+
 
 # ── 数据采集层 ──
 
 def _fetch_data_for_date(date_str: str, db_path: Optional[str] = None) -> dict:
     """从 fin-data 各数据源采集指定日期的全部数据。"""
+    cached = _fetch_cache_get(date_str, db_path)
+    if cached is not None:
+        return cached
+
     from db import (
         list_eastmoney_org_trade_by_date,
         list_yp_topic_by_date,
@@ -35,77 +110,92 @@ def _fetch_data_for_date(date_str: str, db_path: Optional[str] = None) -> dict:
     )
     from industry_leaders import store as il_store
 
-    sources = {}
-
-    # 1. 机构买卖
-    try:
-        sources["org_data"] = list_eastmoney_org_trade_by_date(date_str, db_path=db_path) or []
-    except Exception as e:
-        logger.warning("机构买卖获取失败: %s", e)
-        sources["org_data"] = []
-
-    # 2. 优品题材
-    try:
-        sources["yp_topics"] = list_yp_topic_by_date(date_str, max_stocks_per_topic=10, db_path=db_path) or []
-    except Exception as e:
-        logger.warning("优品题材获取失败: %s", e)
-        sources["yp_topics"] = []
-
-    # 3. 人气股
-    try:
-        sources["popular_data"] = list_sentiment_popular_by_date(date_str, db_path=db_path) or []
-    except Exception as e:
-        logger.warning("人气股获取失败: %s", e)
-        sources["popular_data"] = []
-
-    # 4. 红K线
-    try:
-        sources["kline_data"] = list_kline_stats_by_date(date_str, order_by="red_days_in_period", limit=300, db_path=db_path) or []
-    except Exception as e:
-        logger.warning("红K线获取失败: %s", e)
-        sources["kline_data"] = []
-
-    # 5. 情绪分析缓存
-    try:
+    def _sentiment_latest():
         cache = get_sentiment_cache_latest(limit=1, db_path=db_path)
-        sources["sentiment_cache"] = cache[0] if cache else None
-    except Exception as e:
-        logger.warning("情绪分析获取失败: %s", e)
-        sources["sentiment_cache"] = None
+        return cache[0] if cache else None
 
-    # 6. 异动解读
-    try:
-        sources["emo_mover_data"] = list_emo_mover_by_date(date_str, db_path=db_path) or []
-    except Exception as e:
-        logger.warning("异动解读获取失败: %s", e)
-        sources["emo_mover_data"] = []
-
-    # 7. 同花快讯
-    try:
-        sources["flash_data"] = list_by_date(date_str, db_path=db_path) or []
-    except Exception as e:
-        logger.warning("同花快讯获取失败: %s", e)
-        sources["flash_data"] = []
-
-    # 8. 行业龙头池（在池活跃）
-    try:
-        sources["industry_leaders"] = il_store.list_leaders(
-            active=True, limit=3000, db_path=db_path,
-        ) or []
-    except Exception as e:
-        logger.warning("行业龙头池获取失败: %s", e)
-        sources["industry_leaders"] = []
-
-    # 9. 涨停池（用于候选生成）
-    try:
+    def _xuangubao_pools():
         pool_data = list_xuangubao_pool_by_date(date_str, db_path=db_path)
-        pools = (pool_data.get("pools") or {}) if isinstance(pool_data, dict) else {}
-        sources["xuangubao_pools"] = pools
-    except Exception as e:
-        logger.warning("涨停池获取失败: %s", e)
-        sources["xuangubao_pools"] = {}
+        return (pool_data.get("pools") or {}) if isinstance(pool_data, dict) else {}
 
-    return sources
+    fetchers = {
+        "org_data": (
+            "机构买卖",
+            [],
+            lambda: list_eastmoney_org_trade_by_date(date_str, db_path=db_path) or [],
+        ),
+        "yp_topics": (
+            "优品题材",
+            [],
+            lambda: list_yp_topic_by_date(
+                date_str,
+                max_stocks_per_topic=10,
+                db_path=db_path,
+            ) or [],
+        ),
+        "popular_data": (
+            "人气股",
+            [],
+            lambda: list_sentiment_popular_by_date(date_str, db_path=db_path) or [],
+        ),
+        "kline_data": (
+            "红K线",
+            [],
+            lambda: list_kline_stats_by_date(
+                date_str,
+                order_by="red_days_in_period",
+                limit=300,
+                db_path=db_path,
+            ) or [],
+        ),
+        "sentiment_cache": ("情绪分析", None, _sentiment_latest),
+        "emo_mover_data": (
+            "异动解读",
+            [],
+            lambda: list_emo_mover_by_date(date_str, db_path=db_path) or [],
+        ),
+        "flash_data": (
+            "同花快讯",
+            [],
+            lambda: list_by_date(date_str, db_path=db_path) or [],
+        ),
+        "industry_leaders": (
+            "行业龙头池",
+            [],
+            lambda: il_store.list_leaders(
+                active=True,
+                limit=3000,
+                db_path=db_path,
+            ) or [],
+        ),
+        "xuangubao_pools": ("涨停池", {}, _xuangubao_pools),
+    }
+
+    sources = _default_sources()
+    futures = {
+        _FETCH_EXECUTOR.submit(fn): (key, label, default)
+        for key, (label, default, fn) in fetchers.items()
+    }
+    timeout_s = _fetch_timeout_seconds()
+    done, pending = wait(futures, timeout=timeout_s)
+
+    for future in done:
+        key, label, default = futures[future]
+        try:
+            value = future.result()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("%s获取失败: %s", label, e)
+            value = default
+        sources[key] = value if value is not None else default
+
+    for future in pending:
+        key, label, default = futures[future]
+        future.cancel()
+        logger.warning("%s获取超时: %.1fs，使用默认空值", label, timeout_s)
+        sources[key] = default
+
+    _fetch_cache_put(date_str, db_path, sources)
+    return _copy_sources(sources)
 
 
 def _norm_code(s: str) -> str:

@@ -4,7 +4,9 @@ Session 管理 API — 支持 opencode（SQLite）与 claude-code（~/.claude/pr
 通过 ?source=opencode|claude 切换数据源。默认 opencode 保持向后兼容。
 """
 
+import glob
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -15,7 +17,10 @@ from typing import Any
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from api.common import internal_error, is_safe_name
+
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+logger = logging.getLogger("dashboard.sessions")
 
 OPENCODE_DB = Path("/root/.local/share/opencode/opencode.db")
 CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
@@ -363,7 +368,11 @@ def _claude_iter_files() -> list[Path]:
     if not CLAUDE_PROJECTS.exists():
         return []
     files: list[Path] = []
-    for project_dir in CLAUDE_PROJECTS.iterdir():
+    try:
+        project_dirs = list(CLAUDE_PROJECTS.iterdir())
+    except OSError:
+        return []
+    for project_dir in project_dirs:
         if not project_dir.is_dir():
             continue
         try:
@@ -451,8 +460,14 @@ def _claude_list(limit: int, offset: int) -> dict[str, Any]:
 def _claude_find(session_id: str) -> Path | None:
     if not CLAUDE_PROJECTS.exists():
         return None
+    if not is_safe_name(session_id):
+        return None
     # session id 是 UUID，文件名唯一；遍历所有 project dir 查找
-    for project_dir in CLAUDE_PROJECTS.iterdir():
+    try:
+        project_dirs = list(CLAUDE_PROJECTS.iterdir())
+    except OSError:
+        return None
+    for project_dir in project_dirs:
         if not project_dir.is_dir():
             continue
         candidate = project_dir / f"{session_id}.jsonl"
@@ -557,7 +572,7 @@ def _claude_messages(session_id: str, limit: int) -> dict[str, Any] | JSONRespon
                     }
                 )
     except OSError as ex:
-        return JSONResponse({"error": f"读取 session 文件失败: {ex}"}, 500)
+        return internal_error(logger, "failed to read claude session id=%s", session_id, error=ex)
 
     total = len(entries)
     if limit > 0 and total > limit:
@@ -582,7 +597,7 @@ def _claude_archive(session_id: str) -> dict[str, Any] | JSONResponse:
         path.rename(target)
         return {"ok": True, "id": session_id}
     except OSError as e:
-        return JSONResponse({"error": f"归档失败: {e}"}, 500)
+        return internal_error(logger, "failed to archive claude session id=%s", session_id, error=e)
 
 
 # ============================================================================
@@ -744,7 +759,10 @@ def _codex_iter_files() -> list[Path]:
         return []
     files: list[Path] = []
     try:
-        files = [p for p in CODEX_SESSIONS.rglob("*.jsonl") if p.is_file()]
+        files = [
+            p for p in CODEX_SESSIONS.rglob("*.jsonl")
+            if p.is_file() and ".archived" not in p.parts
+        ]
     except OSError:
         return []
     return files
@@ -772,6 +790,80 @@ def _codex_stats() -> dict[str, Any]:
         "daily": daily,
         "agentCounts": {"codex": total},
     }
+
+
+def _agim_stats() -> dict[str, int]:
+    """统计 agim 会话（~/.agim/sessions/*.json）和 bgjob。"""
+    agim_dir = Path.home() / ".agim"
+    sessions_dir = agim_dir / "sessions"
+    bgjobs_dir = agim_dir / "bgjobs"
+
+    sessions = 0
+    if sessions_dir.is_dir():
+        try:
+            sessions = len([p for p in sessions_dir.glob("*.json") if p.is_file()])
+        except OSError:
+            sessions = 0
+
+    bgjobs = 0
+    idx = bgjobs_dir / "index.json"
+    if idx.is_file():
+        try:
+            jobs = (json.loads(idx.read_text()) or {}).get("jobs", [])
+            bgjobs = len(jobs) if isinstance(jobs, (list, dict)) else 0
+        except Exception:
+            bgjobs = 0
+
+    return {"sessions": sessions, "bgjobs": bgjobs}
+
+
+def _bgjob_index_count(idx: Path) -> int:
+    if not idx.is_file():
+        return 0
+    try:
+        with idx.open("r", encoding="utf-8") as f:
+            jobs = (json.load(f) or {}).get("jobs", [])
+        return len(jobs) if isinstance(jobs, (list, dict)) else 0
+    except Exception:
+        return 0
+
+
+def _pi_stats() -> dict[str, int]:
+    """统计 pi 会话（~/.pi/agent/sessions/--root--/*.jsonl）和 bgjob。"""
+    pi_dir = Path.home() / ".pi"
+    sessions_dir = pi_dir / "agent" / "sessions" / "--root--"
+
+    sessions = 0
+    if sessions_dir.is_dir():
+        try:
+            sessions = len([
+                p for p in glob.glob(os.path.join(str(sessions_dir), "*.jsonl"))
+                if os.path.isfile(p)
+            ])
+        except OSError:
+            sessions = 0
+
+    bgjobs = _bgjob_index_count(pi_dir / "bgjobs" / "index.json")
+    return {"sessions": sessions, "bgjobs": bgjobs}
+
+
+def _cursor_stats() -> dict[str, int]:
+    """统计 cursor 会话（~/.cursor/projects/*/agent-transcripts/*/*.jsonl）和 bgjob。"""
+    cursor_dir = Path.home() / ".cursor"
+    projects_dir = cursor_dir / "projects"
+
+    sessions = 0
+    if projects_dir.is_dir():
+        try:
+            sessions = len([
+                p for p in projects_dir.rglob("agent-transcripts/*/*.jsonl")
+                if p.is_file()
+            ])
+        except OSError:
+            sessions = 0
+
+    bgjobs = _bgjob_index_count(cursor_dir / "bgjobs" / "index.json")
+    return {"sessions": sessions, "bgjobs": bgjobs}
 
 
 def _codex_list(limit: int, offset: int) -> dict[str, Any]:
@@ -819,13 +911,14 @@ def _codex_list(limit: int, offset: int) -> dict[str, Any]:
 
 # id (UUID) 嵌在文件名中：rollout-<ISO>-<UUID>.jsonl —— 末尾 36 字符。
 _CODEX_FNAME_RE = re.compile(r"-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$")
+_CODEX_SESSION_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 def _codex_find(session_id: str) -> Path | None:
     if not CODEX_SESSIONS.exists():
         return None
     sid = session_id.strip().lower()
-    if not sid:
+    if not _CODEX_SESSION_ID_RE.fullmatch(sid):
         return None
     # 文件名包含 UUID — 直接 grep 文件名比逐个解析 session_meta 快得多。
     for path in _codex_iter_files():
@@ -898,7 +991,7 @@ def _codex_messages(session_id: str, limit: int) -> dict[str, Any] | JSONRespons
                     "toolCalls": tool_calls if tool_calls else None,
                 })
     except OSError as ex:
-        return JSONResponse({"error": f"读取 session 文件失败: {ex}"}, 500)
+        return internal_error(logger, "failed to read codex session id=%s", session_id, error=ex)
     total = len(entries)
     if limit > 0 and total > limit:
         entries = entries[-limit:]
@@ -920,7 +1013,7 @@ def _codex_archive(session_id: str) -> dict[str, Any] | JSONResponse:
         path.rename(target)
         return {"ok": True, "id": session_id}
     except OSError as e:
-        return JSONResponse({"error": f"归档失败: {e}"}, 500)
+        return internal_error(logger, "failed to archive codex session id=%s", session_id, error=e)
 
 
 # ============================================================================
@@ -944,7 +1037,7 @@ async def session_stats(source: str = Query("opencode")):
             return _codex_stats()
         return _oc_stats()
     except Exception as e:
-        return JSONResponse({"error": str(e)}, 500)
+        return internal_error(logger, "failed to get session stats source=%s", source, error=e)
 
 
 @router.get("/list")
@@ -960,7 +1053,7 @@ async def session_list(
             return _codex_list(limit, offset)
         return _oc_list(limit, offset)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, 500)
+        return internal_error(logger, "failed to list sessions source=%s", source, error=e)
 
 
 @router.get("/{session_id}")
@@ -972,7 +1065,7 @@ async def session_detail(session_id: str, source: str = Query("opencode")):
             return _codex_detail(session_id)
         return _oc_detail(session_id)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, 500)
+        return internal_error(logger, "failed to get session detail source=%s id=%s", source, session_id, error=e)
 
 
 @router.get("/{session_id}/messages")
@@ -988,7 +1081,7 @@ async def session_messages(
             return _codex_messages(session_id, limit)
         return _oc_messages(session_id, limit)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, 500)
+        return internal_error(logger, "failed to get session messages source=%s id=%s", source, session_id, error=e)
 
 
 @router.delete("/{session_id}")
@@ -1000,4 +1093,4 @@ async def session_archive(session_id: str, source: str = Query("opencode")):
             return _codex_archive(session_id)
         return _oc_archive(session_id)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, 500)
+        return internal_error(logger, "failed to archive session source=%s id=%s", source, session_id, error=e)

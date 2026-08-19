@@ -1,0 +1,19 @@
+{
+  "code": "000069",
+  "items": [
+    {
+      "code": "000069",
+      "as_of": "2026-08-18",
+      "score": 66.26,
+      "rating": "良好",
+      "breakdown": {
+        "business": 50.0,
+        "company": 73.33,
+        "finance": 74.0,
+        "price": 40.0,
+        "catalyst": 100.0
+      },
+      "recorded_at": "2026-08-18T18:12:46.653+08:00"
+    }
+  ]
+}

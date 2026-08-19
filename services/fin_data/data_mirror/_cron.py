@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -27,6 +28,16 @@ log = logging.getLogger("fin-data.data_mirror.cron")
 
 # 每个 source 单次任务最大处理日数（一次回溯多少天）—— 默认拉昨日 + 前日两天 buffer
 _CRON_BACKFILL_DAYS = int(os.environ.get("FIN_DATA_MIRROR_CRON_BACKFILL_DAYS", "2"))
+
+# 服务端限频较严的 source：每次 cron 只回溯 1 个工作日，避免连续两次调用触发限频。
+# hk_daily 在低积分 token 下限频 1次/分钟~1次/小时，连拉两天必然第二发超限。
+_SOURCE_BACKFILL_DAYS = {
+    "hk_daily": 1,
+}
+
+# 限频类错误的重试参数（仅对"频率超限/rate limit"重试，其余错误立即失败）
+_RATE_LIMIT_RETRIES = int(os.environ.get("FIN_DATA_MIRROR_RATE_LIMIT_RETRIES", "2"))
+_RATE_LIMIT_BASE_SLEEP = float(os.environ.get("FIN_DATA_MIRROR_RATE_LIMIT_BASE_SLEEP", "60"))
 
 # 21:00 跑（A 股 / 港股盘后数据当晚已齐）
 _CRON_HOUR = int(os.environ.get("FIN_DATA_MIRROR_CRON_HOUR", "21"))
@@ -53,19 +64,39 @@ def _recent_weekdays(n: int) -> list[str]:
     return out
 
 
+def _is_rate_limit(ex: Exception) -> bool:
+    """判断是否为 Tushare 服务端限频（频率超限 / rate limit）。"""
+    s = str(ex)
+    return ("频率超限" in s) or ("限频" in s) or ("rate limit" in s.lower())
+
+
 def _pull_one_day(source: str, trade_date: str) -> tuple[int, str]:
-    """拉某 source 的某交易日全市场，落库。返回 (rows_written, status)。"""
+    """拉某 source 的某交易日全市场，落库。返回 (rows_written, status)。
+
+    限频类错误按退避重试（1次/分钟级别的限频可自愈）；其余错误立即失败。
+    """
     api_name = TUSHARE_API[source]
     table, cols = TABLE_COLS[source]
-    try:
-        df = _tushare_call(api_name, trade_date=trade_date)
-        rows_raw = _df_to_records(df)
-        rows = [{c: r.get(c) for c in cols} for r in rows_raw]
-        wrote = _upsert_mirror(table, cols, rows)
-        return wrote, "ok"
-    except Exception as ex:  # noqa: BLE001
-        log.warning("cron pull fail source=%s trade_date=%s err=%r", source, trade_date, ex)
-        return 0, f"fail:{ex.__class__.__name__}"
+    attempt = 0
+    while True:
+        try:
+            df = _tushare_call(api_name, trade_date=trade_date)
+            rows_raw = _df_to_records(df)
+            rows = [{c: r.get(c) for c in cols} for r in rows_raw]
+            wrote = _upsert_mirror(table, cols, rows)
+            return wrote, "ok"
+        except Exception as ex:  # noqa: BLE001
+            if _is_rate_limit(ex) and attempt < _RATE_LIMIT_RETRIES:
+                attempt += 1
+                sleep_s = _RATE_LIMIT_BASE_SLEEP * attempt
+                log.warning(
+                    "cron pull rate-limited source=%s trade_date=%s retry=%d sleep=%.0fs",
+                    source, trade_date, attempt, sleep_s,
+                )
+                time.sleep(sleep_s)
+                continue
+            log.warning("cron pull fail source=%s trade_date=%s err=%r", source, trade_date, ex)
+            return 0, f"fail:{ex.__class__.__name__}"
 
 
 def run_daily_refresh(sources: list[str] | None = None,
@@ -79,9 +110,10 @@ def run_daily_refresh(sources: list[str] | None = None,
     ensure_mirror_tables_inner()
 
     summary: dict[str, list[dict]] = {}
-    dates = _recent_weekdays(backfill_days)
     for source in sources:
         summary[source] = []
+        src_days = _SOURCE_BACKFILL_DAYS.get(source, backfill_days)
+        dates = _recent_weekdays(src_days)
         for d in dates:
             wrote, status = _pull_one_day(source, d)
             summary[source].append({"trade_date": d, "rows": wrote, "status": status})

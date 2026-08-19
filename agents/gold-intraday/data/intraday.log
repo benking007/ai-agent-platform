@@ -3402,3 +3402,443 @@
   },
   "ok": false
 }
+{
+  "window": "premarket",
+  "window_cn": "次日盘前(开盘计划)",
+  "as_of": "2026-08-17 08:30",
+  "xau": 4379.02,
+  "xau_cny": 949.16,
+  "usdcny": 6.7417,
+  "g2c": 0.21675,
+  "au_td": 948.91,
+  "td_settle": 947.5,
+  "london": null,
+  "au9999": 950.0,
+  "premium": 0.8387740961627514,
+  "premium_flag": "✅合理(-15~+25)",
+  "pivots": {
+    "P": 4375.6,
+    "R1": 4375.6,
+    "S1": 4375.6,
+    "R2": 4375.6,
+    "S2": 4375.6,
+    "R3": 4375.6,
+    "S3": 4375.6
+  },
+  "pivots_cny": {
+    "P": 948.42,
+    "R1": 948.42,
+    "S1": 948.42,
+    "R2": 948.42,
+    "S2": 948.42,
+    "R3": 948.42,
+    "S3": 948.42
+  },
+  "axisL": "近R1·偏多",
+  "gate": "✅可入场(T+D夜盘偏多)",
+  "gate_src": "黄金T+D 948.91元/克 vs 昨结算 947.5(+0.15%)",
+  "rr": "",
+  "actionable": false,
+  "alert_kind": "",
+  "flags": []
+}
+[send_mail] SIMULATION MODE (no IMHUB_SMTP_PASS / EMAIL_PASSWORD)
+[send_mail] To: ben.wangzj@gmail.com
+[send_mail] Subject: 黄金积存金短线·盘前场 2026-08-17
+[send_mail] Body length: 647 chars
+{
+  "title": "黄金积存金短线·盘前场 2026-08-17",
+  "channels": {
+    "dingtalk": {
+      "ok": true,
+      "response": {
+        "errcode": 0,
+        "errmsg": "ok"
+      }
+    },
+    "email": {
+      "ok": false,
+      "reason": "no_smtp_credentials",
+      "simulated": true
+    }
+  },
+  "ok": false
+}
+{
+  "window": "afternoon",
+  "window_cn": "下午收盘前(ETF末班车)",
+  "as_of": "2026-08-17 14:30",
+  "xau": 4392.299999999999,
+  "xau_cny": 951.95,
+  "usdcny": 6.7411,
+  "g2c": 0.21673,
+  "au_td": 952.18,
+  "td_settle": 947.5,
+  "london": null,
+  "au9999": 952.3,
+  "premium": 0.3450372626875833,
+  "premium_flag": "✅合理(-15~+25)",
+  "pivots": {
+    "P": 4375.6,
+    "R1": 4375.6,
+    "S1": 4375.6,
+    "R2": 4375.6,
+    "S2": 4375.6,
+    "R3": 4375.6,
+    "S3": 4375.6
+  },
+  "pivots_cny": {
+    "P": 948.33,
+    "R1": 948.33,
+    "S1": 948.33,
+    "R2": 948.33,
+    "S2": 948.33,
+    "R3": 948.33,
+    "S3": 948.33
+  },
+  "axisL": "近R1·偏多",
+  "gate": "✅可入场(T+D兜底偏多)",
+  "gate_src": "黄金T+D 952.18元/克 vs 昨结算 947.5(+0.49%) [ETF 30min不可用·T+D兜底]",
+  "rr": "",
+  "actionable": false,
+  "alert_kind": "",
+  "flags": [
+    "etf/min: HTTPError:HTTP Error 503: Service Unavailable",
+    "ETF 30min 不可用，已降级门控"
+  ]
+}
+[send_mail] SIMULATION MODE (no IMHUB_SMTP_PASS / EMAIL_PASSWORD)
+[send_mail] To: ben.wangzj@gmail.com
+[send_mail] Subject: 黄金积存金短线·下午场 2026-08-17
+[send_mail] Body length: 717 chars
+{
+  "title": "黄金积存金短线·下午场 2026-08-17",
+  "channels": {
+    "dingtalk": {
+      "ok": true,
+      "response": {
+        "errcode": 0,
+        "errmsg": "ok"
+      }
+    },
+    "email": {
+      "ok": false,
+      "reason": "no_smtp_credentials",
+      "simulated": true
+    }
+  },
+  "ok": false
+}
+{
+  "window": "evening",
+  "window_cn": "晚间夜盘(积存金可交易)",
+  "as_of": "2026-08-17 20:30",
+  "xau": 4395.73,
+  "xau_cny": 952.67,
+  "usdcny": 6.7409,
+  "g2c": 0.21673,
+  "au_td": 950.7,
+  "td_settle": 951.8,
+  "london": null,
+  "au9999": 952.0,
+  "premium": -0.6693840307360688,
+  "premium_flag": "✅合理(-15~+25)",
+  "pivots": {
+    "P": 4375.6,
+    "R1": 4375.6,
+    "S1": 4375.6,
+    "R2": 4375.6,
+    "S2": 4375.6,
+    "R3": 4375.6,
+    "S3": 4375.6
+  },
+  "pivots_cny": {
+    "P": 948.3,
+    "R1": 948.3,
+    "S1": 948.3,
+    "R2": 948.3,
+    "S2": 948.3,
+    "R3": 948.3,
+    "S3": 948.3
+  },
+  "axisL": "近R1·偏多",
+  "gate": "⛔不追(T+D夜盘偏弱)",
+  "gate_src": "黄金T+D 950.7元/克 vs 昨结算 951.8(-0.12%)",
+  "rr": "",
+  "actionable": false,
+  "alert_kind": "",
+  "flags": []
+}
+[send_mail] SIMULATION MODE (no IMHUB_SMTP_PASS / EMAIL_PASSWORD)
+[send_mail] To: ben.wangzj@gmail.com
+[send_mail] Subject: 黄金积存金短线·夜盘场 2026-08-17
+[send_mail] Body length: 641 chars
+{
+  "title": "黄金积存金短线·夜盘场 2026-08-17",
+  "channels": {
+    "dingtalk": {
+      "ok": true,
+      "response": {
+        "errcode": 0,
+        "errmsg": "ok"
+      }
+    },
+    "email": {
+      "ok": false,
+      "reason": "no_smtp_credentials",
+      "simulated": true
+    }
+  },
+  "ok": false
+}
+{
+  "window": "premarket",
+  "window_cn": "次日盘前(开盘计划)",
+  "as_of": "2026-08-18 08:30",
+  "xau": 4422.85,
+  "xau_cny": 958.87,
+  "usdcny": 6.7432,
+  "g2c": 0.2168,
+  "au_td": 955.07,
+  "td_settle": 951.8,
+  "london": null,
+  "au9999": 956.0,
+  "premium": -2.866940746218461,
+  "premium_flag": "✅合理(-15~+25)",
+  "pivots": {
+    "P": 4403.9,
+    "R1": 4440.8,
+    "S1": 4379.0,
+    "R2": 4465.7,
+    "S2": 4342.1,
+    "R3": 4502.6,
+    "S3": 4317.2
+  },
+  "pivots_cny": {
+    "P": 954.76,
+    "R1": 962.76,
+    "S1": 949.35,
+    "R2": 968.16,
+    "S2": 941.36,
+    "R3": 976.16,
+    "S3": 935.95
+  },
+  "axisL": "P上方·偏强整理",
+  "gate": "✅可入场(T+D夜盘偏多)",
+  "gate_src": "黄金T+D 955.07元/克 vs 昨结算 951.8(+0.34%)",
+  "rr": "低吸草案 入场≈S1 4379($)/¥949.4克 · 止损≈S2 4342/¥941.4克 · 目标≈P 4404/¥954.8克 → R:R=0.7 ❌<1.2不推荐",
+  "actionable": false,
+  "alert_kind": "",
+  "flags": []
+}
+[send_mail] SIMULATION MODE (no IMHUB_SMTP_PASS / EMAIL_PASSWORD)
+[send_mail] To: ben.wangzj@gmail.com
+[send_mail] Subject: 黄金积存金短线·盘前场 2026-08-18
+[send_mail] Body length: 753 chars
+{
+  "title": "黄金积存金短线·盘前场 2026-08-18",
+  "channels": {
+    "dingtalk": {
+      "ok": true,
+      "response": {
+        "errcode": 0,
+        "errmsg": "ok"
+      }
+    },
+    "email": {
+      "ok": false,
+      "reason": "no_smtp_credentials",
+      "simulated": true
+    }
+  },
+  "ok": false
+}
+{
+  "window": "afternoon",
+  "window_cn": "下午收盘前(ETF末班车)",
+  "as_of": "2026-08-18 14:30",
+  "xau": 4430.48,
+  "xau_cny": 960.59,
+  "usdcny": 6.7437,
+  "g2c": 0.21681,
+  "au_td": 953.85,
+  "td_settle": 951.8,
+  "london": null,
+  "au9999": 954.2,
+  "premium": -6.3873488321248715,
+  "premium_flag": "✅合理(-15~+25)",
+  "pivots": {
+    "P": 4403.9,
+    "R1": 4440.8,
+    "S1": 4379.0,
+    "R2": 4465.7,
+    "S2": 4342.1,
+    "R3": 4502.6,
+    "S3": 4317.2
+  },
+  "pivots_cny": {
+    "P": 954.83,
+    "R1": 962.82,
+    "S1": 949.42,
+    "R2": 968.23,
+    "S2": 941.42,
+    "R3": 976.23,
+    "S3": 936.02
+  },
+  "axisL": "近R1·偏多",
+  "gate": "✅可入场(T+D兜底偏多)",
+  "gate_src": "黄金T+D 953.85元/克 vs 昨结算 951.8(+0.22%) [ETF 30min不可用·T+D兜底]",
+  "rr": "低吸草案 入场≈S1 4379($)/¥949.4克 · 止损≈S2 4342/¥941.4克 · 目标≈P 4404/¥954.8克 → R:R=0.7 ❌<1.2不推荐",
+  "actionable": false,
+  "alert_kind": "",
+  "flags": [
+    "etf/min: HTTPError:HTTP Error 503: Service Unavailable",
+    "ETF 30min 不可用，已降级门控"
+  ]
+}
+[send_mail] SIMULATION MODE (no IMHUB_SMTP_PASS / EMAIL_PASSWORD)
+[send_mail] To: ben.wangzj@gmail.com
+[send_mail] Subject: 黄金积存金短线·下午场 2026-08-18
+[send_mail] Body length: 821 chars
+{
+  "title": "黄金积存金短线·下午场 2026-08-18",
+  "channels": {
+    "dingtalk": {
+      "ok": true,
+      "response": {
+        "errcode": 0,
+        "errmsg": "ok"
+      }
+    },
+    "email": {
+      "ok": false,
+      "reason": "no_smtp_credentials",
+      "simulated": true
+    }
+  },
+  "ok": false
+}
+{
+  "window": "evening",
+  "window_cn": "晚间夜盘(积存金可交易)",
+  "as_of": "2026-08-18 20:30",
+  "xau": 4394.049999999999,
+  "xau_cny": 952.94,
+  "usdcny": 6.7454,
+  "g2c": 0.21687,
+  "au_td": 953.0,
+  "td_settle": 952.2,
+  "london": null,
+  "au9999": 954.5,
+  "premium": 1.5589923320527532,
+  "premium_flag": "✅合理(-15~+25)",
+  "pivots": {
+    "P": 4403.9,
+    "R1": 4440.8,
+    "S1": 4379.0,
+    "R2": 4465.7,
+    "S2": 4342.1,
+    "R3": 4502.6,
+    "S3": 4317.2
+  },
+  "pivots_cny": {
+    "P": 955.08,
+    "R1": 963.08,
+    "S1": 949.67,
+    "R2": 968.49,
+    "S2": 941.67,
+    "R3": 976.49,
+    "S3": 936.26
+  },
+  "axisL": "P下方·偏弱整理",
+  "gate": "⏳观望(T+D震荡)",
+  "gate_src": "黄金T+D 953.0元/克 vs 昨结算 952.2(+0.08%)",
+  "rr": "低吸草案 入场≈S1 4379($)/¥949.7克 · 止损≈S2 4342/¥941.7克 · 目标≈P 4404/¥955.1克 → R:R=0.7 ❌<1.2不推荐",
+  "actionable": false,
+  "alert_kind": "",
+  "flags": []
+}
+[send_mail] SIMULATION MODE (no IMHUB_SMTP_PASS / EMAIL_PASSWORD)
+[send_mail] To: ben.wangzj@gmail.com
+[send_mail] Subject: 黄金积存金短线·夜盘场 2026-08-18
+[send_mail] Body length: 750 chars
+{
+  "title": "黄金积存金短线·夜盘场 2026-08-18",
+  "channels": {
+    "dingtalk": {
+      "ok": true,
+      "response": {
+        "errcode": 0,
+        "errmsg": "ok"
+      }
+    },
+    "email": {
+      "ok": false,
+      "reason": "no_smtp_credentials",
+      "simulated": true
+    }
+  },
+  "ok": false
+}
+{
+  "window": "premarket",
+  "window_cn": "次日盘前(开盘计划)",
+  "as_of": "2026-08-19 08:30",
+  "xau": 4336.54,
+  "xau_cny": 940.67,
+  "usdcny": 6.7469,
+  "g2c": 0.21692,
+  "au_td": 945.5,
+  "td_settle": 952.2,
+  "london": null,
+  "au9999": 947.1,
+  "premium": 6.432552699856956,
+  "premium_flag": "✅合理(-15~+25)",
+  "pivots": {
+    "P": 4366.3,
+    "R1": 4404.1,
+    "S1": 4296.4,
+    "R2": 4474.0,
+    "S2": 4258.6,
+    "R3": 4511.8,
+    "S3": 4188.6
+  },
+  "pivots_cny": {
+    "P": 947.13,
+    "R1": 955.31,
+    "S1": 931.95,
+    "R2": 970.49,
+    "S2": 923.77,
+    "R3": 978.68,
+    "S3": 908.59
+  },
+  "axisL": "P下方·偏弱整理",
+  "gate": "⛔不追(T+D夜盘偏弱)",
+  "gate_src": "黄金T+D 945.5元/克 vs 昨结算 952.2(-0.70%)",
+  "rr": "低吸草案 入场≈S1 4296($)/¥932.0克 · 止损≈S2 4259/¥923.8克 · 目标≈P 4366/¥947.1克 → R:R=1.9 ✅≥1.5 买点达成",
+  "actionable": false,
+  "alert_kind": "",
+  "flags": []
+}
+[send_mail] SIMULATION MODE (no IMHUB_SMTP_PASS / EMAIL_PASSWORD)
+[send_mail] To: ben.wangzj@gmail.com
+[send_mail] Subject: 黄金积存金短线·盘前场 2026-08-19
+[send_mail] Body length: 752 chars
+{
+  "title": "黄金积存金短线·盘前场 2026-08-19",
+  "channels": {
+    "dingtalk": {
+      "ok": true,
+      "response": {
+        "errcode": 0,
+        "errmsg": "ok"
+      }
+    },
+    "email": {
+      "ok": false,
+      "reason": "no_smtp_credentials",
+      "simulated": true
+    }
+  },
+  "ok": false
+}

@@ -1,14 +1,14 @@
 {
-  "day_key": "2026-07-27",
-  "day_open": 4053.29,
-  "day_open_ts": "2026-07-27T06:00:00.333961+08:00",
-  "day_high": 4115.42,
-  "day_low": 4053.29,
+  "day_key": "2026-08-19",
+  "day_open": 4334.17,
+  "day_open_ts": "2026-08-19T06:00:00.769762+08:00",
+  "day_high": 4356.95,
+  "day_low": 4327.4,
   "triggered_up": false,
   "triggered_down": false,
   "triggered_amp": false,
   "last_ultra_up_ts": 0.0,
   "last_ultra_down_ts": 0.0,
-  "last_save_ts": 1785161419.20242,
-  "started_at": "2026-07-27T06:00:00.333961+08:00"
+  "last_save_ts": 1787105244.7519262,
+  "started_at": "2026-08-19T06:00:00.769762+08:00"
 }

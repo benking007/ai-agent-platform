@@ -9,7 +9,7 @@ gold_intraday.py — 黄金积存金·短线择时（gold-short-term skill 落�
   - premarket(02:00~09:30)：隔夜美盘已收 → XAUUSD 隔夜 + AU9999，给开盘前计划
 
 用法：python3 gold_intraday.py [--window afternoon|evening|premarket]（缺省按当前钟点自动判定）
-铁律：方向与门控分离；R:R<1.5 不推荐；溢价>30元/克 拦截；缺口标注不编。
+铁律：方向与门控分离；R:R≥1.5 才触发买点，1.2~1.5 仅关注；溢价>30元/克 拦截；缺口标注不编。
 """
 import json, os, sys, urllib.request, urllib.parse, datetime, argparse
 
@@ -91,6 +91,16 @@ def main():
             ma5,ma10=sum(cl[-5:])/5,sum(cl[-10:])/10
             gate="✅可入场(30min偏多)" if ma5>ma10 and cl[-1]>=ma5 else "⛔不追(30min偏空)" if ma5<ma10 else "⏳观望(震荡)"
             gate_src=f"ETF518880 30min MA5{ma5:.3f}/MA10{ma10:.3f}"
+        else:
+            flags.append("ETF 30min 不可用，已降级门控")
+            if au_td and td_settle:
+                chg=(au_td/td_settle-1)*100
+                gate="✅可入场(T+D兜底偏多)" if au_td>td_settle*1.001 else "⛔不追(T+D兜底偏弱)" if au_td<td_settle*0.999 else "⏳观望(T+D兜底震荡)"
+                gate_src=f"黄金T+D {au_td}元/克 vs 昨结算 {td_settle}({chg:+.2f}%) [ETF 30min不可用·T+D兜底]"
+            elif cur and pivots:
+                gate="⏳"+("偏多区" if cur>pivots['P'] else "偏弱区")+"(双重兜底)"
+                gate_src="ETF+T+D均不可用→现价vsP 兜底"
+                flags.append("ETF 30min+T+D 均不可用，门控已降级")
     else:
         # 夜盘/盘前：ETF停牌 → 用黄金T+D(夜盘人民币黄金)做门控
         if au_td and td_settle:
@@ -102,7 +112,7 @@ def main():
             gate_src="T+D 数据缺口→现价vsP 兜底"; flags.append("黄金T+D 无数据，夜盘门控降级")
 
     # --- 价位定性 + R:R 草案(近S1低吸) ---
-    axisL="数据缺口"; rr_txt=""
+    axisL="数据缺口"; rr_txt=""; rr=None
     if cur and pivots:
         P,S1,R1=pivots['P'],pivots['S1'],pivots['R1']
         axisL = "近R1·偏多" if cur>=R1*0.997 else "近S1·偏空/低吸位" if cur<=S1*1.003 else ("P上方·偏强整理" if cur>P else "P下方·偏弱整理")
@@ -111,16 +121,17 @@ def main():
         entry,stop,target=S1,pivots['S2'],P
         if entry>stop:
             rr=(target-entry)/(entry-stop)
+            rr_grade = "✅≥1.5 买点达成" if rr>=1.5 else "⚠️≥1.2 接近买点，关注" if rr>=1.2 else "❌<1.2不推荐"
             rr_txt=(f"低吸草案 入场≈S1 {entry:.0f}($)/¥{entry*g2c:.1f}克 · "
                     f"止损≈S2 {stop:.0f}/¥{stop*g2c:.1f}克 · 目标≈P {target:.0f}/¥{target*g2c:.1f}克 "
-                    f"→ R:R={rr:.1f} {'✅≥1.5' if rr>=1.5 else '❌<1.5不推荐'}")
+                    f"→ R:R={rr:.1f} {rr_grade}")
 
     # --- 事件驱动告警判定：可入场门控达成(全条件) ---
     actionable=False; signal_key=""; alert_kind=""
     if cur and pivots:
         S1=pivots['S1']; S1_cny=S1*usdcny/31.1035
         gate_ok = "可入场" in gate                       # 30min(白天)或T+D(夜盘)偏多
-        rr_ok = "✅≥1.5" in (rr_txt or "")               # R:R 达标
+        rr_ok = rr is not None and rr >= 1.5              # R:R 达标
         prem_ok = (prem is not None and abs(prem)<=30)   # 溢价没超界
         # 价到 S1 低吸区：白天用伦敦金$/oz，夜盘用 T+D 元/克(现价24h不动,夜盘看T+D更准)
         if win=="afternoon":
@@ -190,7 +201,7 @@ def render(r):
     if r['rr']: L.append(f"## 入场草案(R:R门控)\n- {r['rr']}")
     L.append(f"## 积存金溢价\n- AU9999 现货 {r['au9999']} 元/克 ｜ 换算价 ¥{r.get('xau_cny')}/克 ｜ 溢价 {('%+.1f'%r['premium']) if r['premium'] is not None else 'NA'} 元/克 → {r['premium_flag']}")
     L.append(f"- 提示：国内换算价是伦敦金折算的“理论价”；你的浙商/工银积存金实际报价≈AU9999±点差，挂单以券商/银行 App 实时报价为准。")
-    L.append("\n## 纪律提醒\n- 方向与门控分离：门控只判当下能不能下单，不替代方向；R:R<1.5 不操作；溢价超界先核实盘口。")
+    L.append("\n## 纪律提醒\n- 方向与门控分离：门控只判当下能不能下单，不替代方向；R:R≥1.5 才操作，1.2~1.5 仅关注；溢价超界先核实盘口。")
     if r["flags"]:
         L.append("\n## 数据降级标注")
         for f in r["flags"]: L.append(f"- ⚠️ {f}")

@@ -81,7 +81,7 @@ def api_decision_model_info():
     }
 
 
-@router.get("/run")
+@router.get("/run", deprecated=True)
 def api_run_decision_model(
     date: Optional[str] = Query(None, description="日期 YYYY-MM-DD，默认今天"),
     top_n: int = Query(30, ge=5, le=100, description="Top推荐数量"),
@@ -96,7 +96,7 @@ def api_run_decision_model(
         return safe_error("decision_model_error", e)
 
 
-@router.get("/score/{stock_code}")
+@router.get("/score/{stock_code}", deprecated=True)
 def api_score_stock(
     stock_code: str,
     date: Optional[str] = Query(None, description="日期 YYYY-MM-DD，默认今天"),
@@ -131,7 +131,7 @@ def api_score_stock(
         return safe_error("score_error", e)
 
 
-@router.get("/strategies")
+@router.get("/strategies", deprecated=True)
 def api_list_strategies():
     """列出模型内置的策略组合。"""
     return {

@@ -30,6 +30,8 @@ from db_config import (
     is_mysql,
 )
 
+YAHOO_CACHE_SQLITE_PATH = os.environ.get("YAHOO_CACHE_SQLITE_PATH", "/root/.fin-data/yahoo_cache.db")
+
 
 # ---------- SQLite 包装：让 ? 占位符自动适配 %s 风格的 SQL ----------
 
@@ -93,7 +95,7 @@ def _adapt_sql(sql: str, for_mysql: bool) -> str:
             "IGNORE", "REPLACE", "DUPLICATE", "KEY", "PRIMARY", "FOREIGN",
             "REFERENCES", "CASCADE", "IF", "THEN", "ELSE", "END", "CASE",
             "WHEN", "MAX", "MIN", "COUNT", "SUM", "AVG", "DISTINCT",
-            "DROP", "ALTER", "ADD", "COLUMN", "INTERVAL", "DAY", "INT",
+            "DROP", "ALTER", "ADD", "COLUMN", "DAY", "INT",
             "VARCHAR", "DOUBLE", "LONGTEXT", "ENGINE", "CHARSET",
             "AUTO_INCREMENT", "INNODB", "UNIQUE", "SUBSTRING",
             "CURDATE", "DATE_SUB", "DATE_ADD", "NOW",
@@ -383,7 +385,7 @@ def _open_mysql_raw():
     )
 
 
-def get_connection(db_path: Optional[str] = None):
+def get_connection(db_path: Optional[str] = None, *, check_same_thread: bool = True):
     """
     获取数据库连接。
 
@@ -411,7 +413,7 @@ def get_connection(db_path: Optional[str] = None):
     else:
         path = db_path or DB_SQLITE_PATH
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        conn = sqlite3.connect(path, timeout=15)
+        conn = sqlite3.connect(path, timeout=15, check_same_thread=check_same_thread)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA journal_mode = WAL")
@@ -718,3 +720,7 @@ def execute_schema(conn, schema_sql: str) -> None:
 
 def get_db_type() -> str:
     return DB_TYPE
+
+
+def get_yahoo_cache_sqlite_path() -> str:
+    return YAHOO_CACHE_SQLITE_PATH

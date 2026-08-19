@@ -84,6 +84,8 @@ def _normalise_item(raw: Any) -> dict[str, Any] | None:
         "score": score,
         "rating": str(raw.get("rating") or "").strip() or None,
         "breakdown": _normalise_breakdown(raw.get("breakdown")),
+        "style": str(raw.get("style") or "").strip() or None,
+        "industry_class": str(raw.get("industry_class") or "").strip() or None,
         "recorded_at": str(raw.get("recorded_at") or "").strip(),
     }
 
@@ -193,6 +195,8 @@ def append(
     score: Any = None,
     rating: Any = "",
     breakdown: Mapping[str, Any] | None = None,
+    style: Any = None,
+    industry_class: Any = None,
 ) -> list[dict[str, Any]]:
     """Append one score observation. Identical consecutive rows are skipped."""
     normalized = _normalise_code(code)
@@ -207,6 +211,8 @@ def append(
             "score": score,
             "rating": rating,
             "breakdown": breakdown or {},
+            "style": style,
+            "industry_class": industry_class,
             "recorded_at": now,
         }
     )

@@ -65,11 +65,12 @@ def api_topic_leaders(
 @router.get("/emo_strength")
 def api_emo_strength(
     date: str = Query(..., description="日期 YYYY-MM-DD"),
+    limit: int | None = Query(None, ge=1, le=500, description="最多返回 N 条"),
 ):
     """情绪强度：涨停池与异动解读交集。"""
     try:
         from strategies import run_emo_strength
-        return run_emo_strength(date)
+        return run_emo_strength(date, limit=limit)
     except Exception as e:
         return safe_error("strategy_failed", e)
 
@@ -92,6 +93,85 @@ def api_industry_leader_consensus(
         )
     except Exception as e:
         return safe_error("strategy_failed", e)
+
+
+def _latest_weekday() -> str:
+    from datetime import datetime, timedelta
+
+    d = datetime.now()
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d.strftime("%Y-%m-%d")
+
+
+@router.get("/industry-leaders/backtest")
+def api_industry_leaders_backtest(
+    pool_name: str = Query("default", description="兼容参数；当前仅支持 default"),
+    start: str | None = Query(None, description="起始日期 YYYY-MM-DD，默认最近 5 个工作日"),
+    end: str | None = Query(None, description="结束日期 YYYY-MM-DD，默认最近工作日"),
+    industry: str | None = Query(None, description="行业代码"),
+    listing: str | None = Query(None, description="CN/HK"),
+    top: int = Query(20, ge=1, le=200),
+    watch: str | None = Query(None, description="watch 股票代码列表，逗号分隔"),
+    summary: int = Query(1, ge=0, le=1, description="1=仅返回 summary"),
+):
+    """兼容审计入口：策略命名空间下的行业龙头共识回测。"""
+    try:
+        if pool_name != "default":
+            return JSONResponse(
+                status_code=400,
+                content={"error": "bad_pool_name", "valid": ["default"]},
+            )
+        end_date = end or _latest_weekday()
+        start_date = start or end_date
+        watch_codes = [c.strip() for c in (watch or "").split(",") if c.strip()]
+
+        if start_date == end_date:
+            from industry_leaders import store as il_store
+
+            items = il_store.list_leaders(
+                industry_code=industry,
+                listing=listing,
+                active=True,
+                limit=top,
+            )
+            return {
+                "pool_name": pool_name,
+                "mode": "active_pool_snapshot",
+                "start": end_date,
+                "end": end_date,
+                "trading_days_scanned": 1,
+                "count": len(items),
+                "items": items,
+                "daily_top_size": {end_date: len(items)},
+                "diff_summary": None,
+            }
+
+        from industry_leaders.backtest import run_backtest
+
+        out = run_backtest(
+            start_date,
+            end_date,
+            industry=industry,
+            listing=listing,
+            top=top,
+            watch_codes=watch_codes,
+        )
+        out["pool_name"] = pool_name
+        if summary:
+            return {
+                "pool_name": pool_name,
+                "start": out["start"],
+                "end": out["end"],
+                "trading_days_scanned": out["trading_days_scanned"],
+                "diff_summary": out["diff_summary"],
+                "daily_top_size": {
+                    d: len(v) for d, v in out["daily_top"].items()
+                },
+            }
+        return out
+    except Exception as e:
+        return safe_error("strategy_backtest_failed", e)
 
 
 @router.get("/flash_driven")

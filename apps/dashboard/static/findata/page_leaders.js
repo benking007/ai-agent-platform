@@ -8,19 +8,29 @@
   var renderTable = FD.renderTable;
 
   var BASE = 'industry-leaders';
-  var industriesCache = null;
+  var SLOW_QUERY_TIMEOUT_MS = 60000;
+  var industryNameByCode = {};
 
   function init() {
     loadIndustryTree();
 
     var loadBtn = $('leaders-load-btn');
-    if (loadBtn) loadBtn.addEventListener('click', loadLeaders);
+    if (loadBtn && !loadBtn.dataset.bound) {
+      loadBtn.addEventListener('click', loadLeaders);
+      loadBtn.dataset.bound = '1';
+    }
 
     var bystockBtn = $('leaders-bystock-btn');
-    if (bystockBtn) bystockBtn.addEventListener('click', lookupByStock);
+    if (bystockBtn && !bystockBtn.dataset.bound) {
+      bystockBtn.addEventListener('click', lookupByStock);
+      bystockBtn.dataset.bound = '1';
+    }
 
     var diffBtn = $('leaders-diff-btn');
-    if (diffBtn) diffBtn.addEventListener('click', loadDiff);
+    if (diffBtn && !diffBtn.dataset.bound) {
+      diffBtn.addEventListener('click', loadDiff);
+      diffBtn.dataset.bound = '1';
+    }
   }
 
   /* ---- 1. 行业树 ---- */
@@ -32,7 +42,10 @@
     try {
       var data = await api(BASE + '/categories');
       var industries = data.industries || [];
-      industriesCache = industries;
+      industryNameByCode = {};
+      industries.forEach(function (item) {
+        if (item && item.code) industryNameByCode[item.code] = item.name || '';
+      });
       tree.innerHTML = '';
       renderTreeNodes(industries, tree);
     } catch (err) {
@@ -106,8 +119,14 @@
         url = BASE + '/leaders?' + qs2.toString();
       }
 
-      var data = await api(url);
+      var data = await api(url, { timeoutMs: (recursive && industry) ? SLOW_QUERY_TIMEOUT_MS : 30000 });
       var items = data.leaders || data.items || [];
+
+      items = items.map(function (item) {
+        if (!item || item.industry_name || !item.industry_code) return item;
+        var name = industryNameByCode[item.industry_code];
+        return name ? Object.assign({}, item, { industry_name: name }) : item;
+      });
 
       if (tier && recursive) {
         items = items.filter(function (x) { return String(x.tier) === String(tier); });
@@ -124,7 +143,9 @@
         {
           key: 'tier', label: 'tier', width: '60px', align: 'center',
           render: function (v) {
-            var span = el('span', { className: 'tier-' + v }, String(v));
+            var tier = v == null ? '-' : String(v);
+            var cls = /^[A-Za-z0-9_-]{1,16}$/.test(tier) ? 'tier-' + tier : '';
+            var span = el('span', { className: cls }, tier);
             return span;
           },
         },
@@ -213,11 +234,11 @@
     showLoading(resultEl);
 
     try {
-      var qs = new URLSearchParams({ from: from, to: to });
+      var qs = new URLSearchParams({ from: from, to: to, include_silent: 0 });
       var industry = industryInput ? industryInput.value.trim() : '';
       if (industry) qs.set('industry', industry);
 
-      var data = await api(BASE + '/leaders/diff?' + qs.toString());
+      var data = await api(BASE + '/leaders/diff?' + qs.toString(), { timeoutMs: SLOW_QUERY_TIMEOUT_MS });
       var summary = data.summary || {};
       resultEl.innerHTML = '';
 

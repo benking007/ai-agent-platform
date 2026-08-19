@@ -23,9 +23,17 @@ from typing import Optional
 from . import store
 
 
+def _norm_date(v: str) -> str:
+    """兼容 YYYY-MM-DD 与 YYYYMMDD 两种日期入参。"""
+    v = (v or "").strip()
+    if len(v) == 8 and v.isdigit():
+        return f"{v[0:4]}-{v[4:6]}-{v[6:8]}"
+    return v
+
+
 def _daterange(start: str, end: str) -> list[str]:
-    s = datetime.strptime(start, "%Y-%m-%d").date()
-    e = datetime.strptime(end, "%Y-%m-%d").date()
+    s = datetime.strptime(_norm_date(start), "%Y-%m-%d").date()
+    e = datetime.strptime(_norm_date(end), "%Y-%m-%d").date()
     out: list[str] = []
     cur = s
     while cur <= e:

@@ -2,7 +2,7 @@
 name: gold-tracker
 description: 黄金基本面定义框架·按日跟踪。用 gold-trend-score 四模块加权评分（宏观40/货币30/情绪20/技术10）+ 流动性/美股情景系数，输出黄金多空分与偏多/观望/偏空决策，日报推钉群+邮件。
 mode: primary
-model: deepseek/deepseek-v4-pro
+model: deepseek/deepseek-v4-flash
 ---
 
 # Gold Tracker Agent — 黄金基本面定义框架·按日跟踪

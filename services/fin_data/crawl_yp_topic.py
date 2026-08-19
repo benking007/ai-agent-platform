@@ -27,6 +27,7 @@ from urllib.parse import urlencode, urljoin
 from urllib.request import Request, urlopen
 
 from db import (
+    list_yp_topic_by_date,
     upsert_yp_topic_daily,
     replace_yp_topic_stocks,
 )
@@ -216,7 +217,16 @@ def crawl_one_date(
         stocks = fetch_stocks_for_topic(plate_code, date_str, verify_ssl=verify_ssl)
         n = replace_yp_topic_stocks(topic_id, date_str, stocks)
         total_stocks += n
-    print(f"{date_str}: 题材 {len([i for i in topic_ids if i])} 个，个股 {total_stocks} 条")
+    ranked_count = 0
+    try:
+        ranked = list_yp_topic_by_date(date_str, allow_recompute=True)
+        ranked_count = len([t for t in ranked if t.get("score") is not None])
+    except Exception as e:
+        print(f"{date_str}: 题材排序刷新失败: {type(e).__name__}: {e}")
+    print(
+        f"{date_str}: 题材 {len([i for i in topic_ids if i])} 个，"
+        f"个股 {total_stocks} 条，排序 {ranked_count} 个"
+    )
 
 
 def main() -> int:
@@ -263,4 +273,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

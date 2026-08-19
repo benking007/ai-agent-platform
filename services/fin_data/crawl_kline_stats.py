@@ -22,8 +22,10 @@ import argparse
 import json
 import logging
 import os
+import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+BEIJING_TZ = timezone(timedelta(hours=8))
 from typing import Optional
 
 import pandas as pd
@@ -34,6 +36,53 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 logger = logging.getLogger("crawl_kline_stats")
+
+
+_TS_CODE_SUFFIX_RE = re.compile(r"\.[A-Z]+$")
+
+
+def _trade_date_key(value) -> str:
+    """Normalize DB/user date values to Tushare YYYYMMDD keys."""
+    if value is None:
+        return ""
+    if hasattr(value, "strftime"):
+        return value.strftime("%Y%m%d")
+    s = str(value).strip()
+    if not s:
+        return ""
+    if len(s) >= 10 and s[4:5] == "-" and s[7:8] == "-":
+        return s[:10].replace("-", "")
+    digits = "".join(ch for ch in s if ch.isdigit())
+    return digits[:8] if len(digits) >= 8 else s
+
+
+def _trade_date_to_date_str(value) -> str:
+    key = _trade_date_key(value)
+    if len(key) == 8 and key.isdigit():
+        return f"{key[:4]}-{key[4:6]}-{key[6:8]}"
+    return str(value)[:10]
+
+
+def _strip_ts_suffix(value: str) -> str:
+    return _TS_CODE_SUFFIX_RE.sub("", str(value or "").strip().upper())
+
+
+def _load_local_stock_names() -> dict[str, str]:
+    """Prefer the local mirror table; Tushare token is only a fallback."""
+    try:
+        from db import get_connection
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT ts_code, name FROM tushare_a_stock_basic "
+                "WHERE name IS NOT NULL AND name <> ''"
+            ).fetchall()
+            return {str(r["ts_code"]).upper(): r["name"] for r in rows}
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.warning("本地股票名称读取失败: %s", e)
+        return {}
 
 
 # ================================================================
@@ -135,7 +184,7 @@ def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) ->
                 try:
                     from datetime import datetime as _dt
                     latest_dt = _dt.strptime(latest_norm, "%Y-%m-%d")
-                    stale_days = (_dt.now() - latest_dt).days
+                    stale_days = (_dt.now(BEIJING_TZ) - latest_dt).days
                 except Exception:
                     stale_days = 0
                 if stale_days > 7:
@@ -185,7 +234,7 @@ def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) ->
 #  基于 DB 本地计算红K统计
 # ================================================================
 
-def calc_stats_from_db(lookback: int = 30) -> list[dict]:
+def calc_stats_from_db(lookback: int = 30, trade_date: str | None = None) -> list[dict]:
     """
     从 mirror_a_daily 表读取最近 N 天数据，计算红K统计。
     
@@ -198,17 +247,27 @@ def calc_stats_from_db(lookback: int = 30) -> list[dict]:
     conn = get_connection()
 
     try:
-        dates_rows = conn.execute(
-            "SELECT DISTINCT trade_date FROM mirror_a_daily "
-            "ORDER BY trade_date DESC LIMIT %s",
-            (lookback + 10,)
-        ).fetchall()
+        target_key = _trade_date_key(trade_date) if trade_date else ""
+        if target_key:
+            dates_rows = conn.execute(
+                "SELECT DISTINCT trade_date FROM mirror_a_daily "
+                "WHERE trade_date <= %s "
+                "ORDER BY trade_date DESC LIMIT %s",
+                (target_key, lookback + 10),
+            ).fetchall()
+        else:
+            dates_rows = conn.execute(
+                "SELECT DISTINCT trade_date FROM mirror_a_daily "
+                "ORDER BY trade_date DESC LIMIT %s",
+                (lookback + 10,)
+            ).fetchall()
 
         if not dates_rows:
             logger.error("mirror_a_daily 表无数据")
             return []
 
-        trade_dates = [str(r["trade_date"]) for r in dates_rows]
+        trade_dates = [_trade_date_key(r["trade_date"]) for r in dates_rows]
+        latest_trade_date = trade_dates[0]
         logger.info(
             "mirror_a_daily 中有 %d 个交易日 (%s ~ %s)",
             len(trade_dates), trade_dates[-1], trade_dates[0],
@@ -216,7 +275,7 @@ def calc_stats_from_db(lookback: int = 30) -> list[dict]:
 
         placeholders = ",".join(["%s"] * len(trade_dates))
         rows = conn.execute(
-            f"SELECT ts_code, trade_date, open, close, pct_chg "
+            f"SELECT ts_code, trade_date, open, high, close, pct_chg, vol AS volume "
             f"FROM mirror_a_daily "
             f"WHERE trade_date IN ({placeholders}) "
             f"ORDER BY ts_code, trade_date ASC",
@@ -233,14 +292,37 @@ def calc_stats_from_db(lookback: int = 30) -> list[dict]:
 
     # 转为 DataFrame 计算
     df = pd.DataFrame([dict(r) for r in rows])
+    df["trade_date"] = df["trade_date"].map(_trade_date_key)
+    df["ts_code"] = df["ts_code"].astype(str).str.upper()
     df["open"] = pd.to_numeric(df["open"], errors="coerce")
+    df["high"] = pd.to_numeric(df["high"], errors="coerce")
     df["close"] = pd.to_numeric(df["close"], errors="coerce")
-    df["pct_chg"] = pd.to_numeric(df["pct_chg"], errors="coerce")
+    df["pct_chg"] = pd.to_numeric(df["pct_chg"], errors="coerce").fillna(0)
+    df["volume"] = pd.to_numeric(df.get("volume"), errors="coerce")
     df = df.dropna(subset=["open", "close"])
-    df["is_red"] = (df["close"] > df["open"]).astype(int)
+    df = df.sort_values(["ts_code", "trade_date"]).reset_index(drop=True)
+
+    prev_close = df.groupby("ts_code")["close"].shift(1)
+    is_green = df["close"] > df["open"]
+    is_up = df["close"] > prev_close
+    not_limit = df["pct_chg"] < 9.8
+    df["volume_ma5"] = df.groupby("ts_code")["volume"].transform(
+        lambda s: s.rolling(5, min_periods=1).mean()
+    )
+    has_volume = (
+        df["volume"].isna()
+        | df["volume_ma5"].isna()
+        | (df["volume"] > df["volume_ma5"] * 0.5)
+    )
+    df["is_red"] = (is_green & is_up & not_limit & has_volume).astype(int)
+    df["is_limit_up"] = ((df["pct_chg"] >= 9.8) & (df["high"] == df["close"])).astype(int)
+    df["is_pseudo_red"] = (is_green & ~is_up).astype(int)
+    df["volume_ratio"] = df["volume"] / df["volume_ma5"]
+    df.loc[~(df["volume_ma5"] > 0), "volume_ratio"] = pd.NA
+
     # mirror 表没有 code/name 列，从 ts_code 推导
     if "code" not in df.columns:
-        df["code"] = df["ts_code"].str.replace(".SH", "").str.replace(".SZ", "")
+        df["code"] = df["ts_code"].str.replace(r"\.[A-Z]+$", "", regex=True)
     if "name" not in df.columns:
         df["name"] = ""  
 
@@ -251,6 +333,8 @@ def calc_stats_from_db(lookback: int = 30) -> list[dict]:
     for ts_code, group in df.groupby("ts_code"):
         group = group.sort_values("trade_date").reset_index(drop=True)
         if len(group) < 2:
+            continue
+        if str(group.iloc[-1]["trade_date"]) != latest_trade_date:
             continue
 
         # 1. 连续红K（用全量数据，从最新往回数）
@@ -264,6 +348,9 @@ def calc_stats_from_db(lookback: int = 30) -> list[dict]:
         # 2. 最近 lookback 天的红K天数
         recent = group[group["trade_date"].isin(recent_dates)]
         red_days = int(recent["is_red"].sum()) if len(recent) > 0 else 0
+        limit_up_days = int(recent["is_limit_up"].sum()) if len(recent) > 0 else 0
+        pseudo_red_days = int(recent["is_pseudo_red"].sum()) if len(recent) > 0 else 0
+        weighted_red_score = round(float(recent.loc[recent["is_red"] == 1, "pct_chg"].sum()), 2) if len(recent) > 0 else 0.0
 
         # 3. 区间涨跌幅
         if len(recent) >= 2:
@@ -274,8 +361,13 @@ def calc_stats_from_db(lookback: int = 30) -> list[dict]:
             chg = 0
 
         latest = group.iloc[-1]
-        code = latest.get("code", ts_code.split(".")[0])
+        code = _strip_ts_suffix(latest.get("code") or ts_code)
         name = latest.get("name", "")
+
+        def _finite_or_none(value):
+            if pd.isna(value):
+                return None
+            return round(float(value), 4)
 
         results.append({
             "ts_code": ts_code,
@@ -288,6 +380,13 @@ def calc_stats_from_db(lookback: int = 30) -> list[dict]:
             "red_days_in_period": red_days,
             "period_days": len(recent),
             "period_change_pct": chg,
+            "volume": _finite_or_none(latest.get("volume")),
+            "volume_ma5": _finite_or_none(latest.get("volume_ma5")),
+            "volume_ratio": _finite_or_none(latest.get("volume_ratio")),
+            "natural_red_days": red_days,
+            "limit_up_days": limit_up_days,
+            "pseudo_red_days": pseudo_red_days,
+            "weighted_red_score": weighted_red_score,
         })
 
     results.sort(key=lambda x: x["consecutive_red_days"], reverse=True)
@@ -310,7 +409,7 @@ def calc_stats_from_db(lookback: int = 30) -> list[dict]:
 def save_stats_to_db(stats: list[dict], date_str: str = None):
     """保存统计结果到 kline_stats 表（chunked + ping，与 upsert_daily_kline 同模式）。"""
     if date_str is None:
-        date_str = datetime.now().strftime("%Y-%m-%d")
+        date_str = _trade_date_to_date_str(stats[0]["latest_date"]) if stats else datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
     if not stats:
         return
     from db import init_db, get_connection
@@ -325,25 +424,34 @@ def save_stats_to_db(stats: list[dict], date_str: str = None):
         except Exception:
             pass
 
-        conn.execute("DELETE FROM kline_stats WHERE date = ?", (date_str,))
-        conn.commit()
-        created_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+        created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
         rows = [
             (date_str, item["ts_code"], item["code"], item.get("name", ""),
              item["latest_close"], item["latest_pct_chg"],
              item["consecutive_red_days"], item["red_days_in_period"],
-             item["period_days"], item["period_change_pct"], created_at)
+             item["period_days"], item["period_change_pct"],
+             item.get("volume"), item.get("volume_ma5"), item.get("volume_ratio"),
+             item.get("natural_red_days", item["red_days_in_period"]),
+             item.get("limit_up_days", 0), item.get("pseudo_red_days", 0),
+             item.get("weighted_red_score", 0), created_at)
             for item in stats
         ]
         sql = """INSERT INTO kline_stats (
             date, ts_code, code, name, latest_close, latest_pct_chg,
             consecutive_red_days, red_days_in_period, period_days,
-            period_change_pct, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+            period_change_pct, volume, volume_ma5, volume_ratio,
+            natural_red_days, limit_up_days, pseudo_red_days, weighted_red_score,
+            created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
         _KS_CHUNK = 500
-        for i in range(0, len(rows), _KS_CHUNK):
-            conn.executemany(sql, rows[i:i + _KS_CHUNK])
+        try:
+            conn.execute("DELETE FROM kline_stats WHERE date = ?", (date_str,))
+            for i in range(0, len(rows), _KS_CHUNK):
+                conn.executemany(sql, rows[i:i + _KS_CHUNK])
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         logger.info(f"kline_stats 写入 {len(rows)} 条 (date={date_str})")
     finally:
         conn.close()
@@ -352,7 +460,7 @@ def save_stats_to_db(stats: list[dict], date_str: str = None):
 def save_stats_to_json(stats: list[dict], date_str: str = None):
     """保存到 JSON 归档"""
     if date_str is None:
-        date_str = datetime.now().strftime("%Y-%m-%d")
+        date_str = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
     out_dir = os.path.join(os.path.dirname(__file__), "data", "kline_stats")
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, f"{date_str}.json")
@@ -377,24 +485,25 @@ def run_kline_crawl(trade_date: str = None, lookback: int = 30) -> list[dict]:
     logger.info("开始红 K 线统计（数据源: mirror_a_daily）...")
 
     # 直接计算（mirror 表由 data_mirror cron 每天同步）
-    stats = calc_stats_from_db(lookback=lookback)
+    stats = calc_stats_from_db(lookback=lookback, trade_date=trade_date)
     if not stats:
         logger.warning("无统计结果（mirror_a_daily 可能为空）")
         return []
 
     # 补充股票名
-    name_map = {}
-    try:
-        from tushare_client_pool import call as tscall
-        df_names = tscall('stock_basic', exchange='', list_status='L', fields='ts_code,name', ttl=86400)
-        name_map = dict(zip(df_names['ts_code'], df_names['name']))
-        for s in stats:
-            s["name"] = name_map.get(s["ts_code"], "")
-        logger.info("股票名称: %d 只", len(name_map))
-    except Exception as e:
-        logger.warning("名称获取失败: %s", e)
+    name_map = _load_local_stock_names()
+    if not name_map:
+        try:
+            from tushare_client_pool import call as tscall
+            df_names = tscall('stock_basic', exchange='', list_status='L', fields='ts_code,name', ttl=86400)
+            name_map = dict(zip(df_names['ts_code'], df_names['name']))
+        except Exception as e:
+            logger.warning("名称获取失败: %s", e)
+    for s in stats:
+        s["name"] = name_map.get(s["ts_code"], "") or s["code"]
+    logger.info("股票名称: %d 只", len(name_map))
 
-    date_str = datetime.now().strftime("%Y-%m-%d")
+    date_str = _trade_date_to_date_str(stats[0]["latest_date"])
     save_stats_to_db(stats, date_str)
     save_stats_to_json(stats, date_str)
 

@@ -188,8 +188,19 @@ class _TushareClientPool:
         try:
             result = method(**kwargs)
         except Exception as e:  # noqa: BLE001 — re-wrap so callers see one type
+            msg = str(e)
+            # Tushare 对"接口未在 pro 白名单/未上线"与"接口名拼写错误"都返回同一句
+            # "请指定正确的接口名"，无法从错误文本区分。对已在文档登记、但当前 token
+            # 不可达的接口（如 fund_sales_ratio / fund_sales_vol，属"基金销售行业数据"
+            # 类别，Tushare 文档标注"陆续上线中"），统一改写为"未开放/无权限"，避免误导
+            # 为"接口名写错了"。真正无权限(抱歉，您没有接口...)与限频(频率超限)仍保留原样。
+            if "请指定正确的接口名" in msg:
+                raise TushareSkillUnavailable(
+                    f"tushare 接口 {api_name} 未开放或无访问权限"
+                    "（该接口未在 Tushare Pro 上线，或当前 token 积分/权限不足）"
+                ) from e
             raise TushareSkillUnavailable(
-                f"tushare call failed: {api_name}: {e}"
+                f"tushare call failed: {api_name}: {msg}"
             ) from e
 
         with self._cache_lock:

@@ -168,6 +168,31 @@ FIELD_PATH_LABELS: dict[str, dict[str, str]] = {
     "price.eps_growth_2y": {"name": "未来两年EPS预期增速", "unit": "%"},
     "price.n_institutions": {"name": "一致预期机构数", "unit": "家"},
     "catalyst.focus": {"name": "催化剂关注点", "unit": ""},
+    "profile.industry_class": {"name": "行业大类", "unit": ""},
+    "profile.cycle": {"name": "周期定位", "unit": ""},
+    "profile.cycle_source": {"name": "周期来源", "unit": ""},
+    "profile.style": {"name": "风格", "unit": ""},
+    "profile.style_reason": {"name": "风格匹配理由", "unit": ""},
+    "profile.core_metrics": {"name": "风格核心指标", "unit": ""},
+    "profile.revision": {"name": "画像规则版本", "unit": ""},
+    "business.tr_yoy": {"name": "收入增速", "unit": "%"},
+    "business.gross_trend": {"name": "毛利趋势", "unit": "pct"},
+    "business.rd_exp_ratio": {"name": "研发费用率", "unit": "%"},
+    "business.contract_liab_to_rev": {"name": "合同负债/营收", "unit": "%"},
+    "business.sell_exp_ratio": {"name": "销售费用率", "unit": "%"},
+    "business.capex_to_depr": {"name": "资本开支/折旧", "unit": "倍"},
+    "business.cfo_positive": {"name": "经营现金流是否为正", "unit": ""},
+    "finance.cfo_to_rev": {"name": "经营现金流/营收", "unit": "%"},
+    "finance.ebitda_interest_coverage": {"name": "EBITDA利息保障", "unit": "倍"},
+    "price.forward_pe": {"name": "主指标前瞻PE", "unit": "倍"},
+    "price.forward_pe_year": {"name": "主指标前瞻PE对应年份", "unit": ""},
+    "price.forward_pe_y1": {"name": "第一年前瞻PE", "unit": "倍"},
+    "price.forward_pe_y2": {"name": "第二年前瞻PE", "unit": "倍"},
+    "price.forward_pe_y1_year": {"name": "第一年前瞻PE对应年份", "unit": ""},
+    "price.forward_pe_y2_year": {"name": "第二年前瞻PE对应年份", "unit": ""},
+    "price.ev_ebitda": {"name": "EV/EBITDA", "unit": "倍"},
+    "price.ps_ttm": {"name": "PS(TTM)", "unit": "倍"},
+    "price.dcf": {"name": "DCF", "unit": ""},
 }
 
 RATING_TONE = {
@@ -456,12 +481,34 @@ def build_interpret_summary(
         },
         "score": _build_score_summary(aggregate),
     }
+    profile = aggregate.get("profile") if isinstance(aggregate.get("profile"), Mapping) else None
+    if isinstance(profile, Mapping) and any(
+        profile.get(key) not in (None, "", [], {})
+        for key in ("industry_class", "cycle", "style", "style_reason", "core_metrics", "revision")
+    ):
+        metrics = profile.get("core_metrics")
+        if isinstance(metrics, list):
+            metrics_text = "、".join(str(item) for item in metrics if str(item).strip()) or None
+        else:
+            metrics_text = str(metrics).strip() if metrics not in (None, "") else None
+        summary["profile"] = {
+            "industry_class": str(profile.get("industry_class") or "") or None,
+            "cycle": str(profile.get("cycle") or "") or None,
+            "cycle_source": str(profile.get("cycle_source") or "") or None,
+            "style": str(profile.get("style") or "") or None,
+            "style_reason": str(profile.get("style_reason") or "") or None,
+            "core_metrics": metrics_text,
+            "revision": str(profile.get("revision") or "") or None,
+        }
     for key, section in (
         ("business", _card_scalars(aggregate, "business", (
             ("grossprofit_margin", "grossprofit_margin"),
             ("netprofit_margin", "netprofit_margin"),
             ("ar_to_revenue", "ar_to_revenue"),
             ("cfo_to_ni", "cfo_to_ni"),
+            ("tr_yoy", "tr_yoy"),
+            ("contract_liab_to_rev", "contract_liab_to_rev"),
+            ("capex_to_depr", "capex_to_depr"),
         ), extras=("revenue_mix_label", "period"))),
         ("company", _card_scalars(aggregate, "company", (
             ("roe_dt", "roe_dt"),
@@ -527,10 +574,27 @@ def _price_card_scalars(aggregate: Mapping[str, Any]) -> dict[str, Any]:
     peg = metrics.get("peg", {})
     growth = metrics.get("eps_growth_2y", {})
     extra = growth.get("extra") if isinstance(growth.get("extra"), Mapping) else growth
+    forward = metrics.get("forward_pe", {})
+    forward_y1 = metrics.get("forward_pe_y1", {})
+    forward_y2 = metrics.get("forward_pe_y2", {})
+    series = forward.get("forecast_forward_pe")
+    series = series if isinstance(series, list) else []
+    s0 = series[0] if series and isinstance(series[0], Mapping) else {}
+    s1 = series[1] if len(series) > 1 and isinstance(series[1], Mapping) else {}
+    ev = metrics.get("ev_ebitda", {})
+    ps = metrics.get("ps_ttm", {})
     return {
         "peg": _number(peg.get("value")),
         "eps_growth_2y": _number(growth.get("value") or extra.get("growth_pct")),
         "n_institutions": _number(extra.get("n_institutions")),
+        "forward_pe": _number(forward.get("value")),
+        "forward_pe_year": _number(forward.get("year")),
+        "forward_pe_y1": _number(forward_y1.get("value") or forward.get("forward_pe_y1") or s0.get("forward_pe")),
+        "forward_pe_y2": _number(forward_y2.get("value") or forward.get("forward_pe_y2") or s1.get("forward_pe")),
+        "forward_pe_y1_year": _number(forward_y1.get("year") or s0.get("year")),
+        "forward_pe_y2_year": _number(forward_y2.get("year") or s1.get("year")),
+        "ev_ebitda": _number(ev.get("value")),
+        "ps_ttm": _number(ps.get("value")),
     }
 
 
@@ -692,6 +756,7 @@ conclusion、dispute 中的数字同样必须原样来自摘要，可省略括�
 只输出一个 JSON 对象，恰好六个键：conclusion、bull、bear、catalysts、risks、dispute。
 - conclusion：先按规则结论模板润色，以「好/中性/差」开头，不超过 100 字，禁止操作指令。
   须与规则评级对齐（优秀/良好→好，中性→中性，警惕→差；旧词买入/增持→好、回避→差）；若判断不同，必须在 conclusion 内写明不一致及原因。
+  若摘要含 profile（行业大类/周期定位/风格），结论须对齐该口径，不得另造风格或周期标签。
 - bull / bear / catalysts / risks：字符串数组，每组最多 2 条，每条尽量短。
 - dispute：一句话分歧，字符串。
 全文合计不超过 800 字。不要为了覆盖更多数据而扩写。
@@ -1408,6 +1473,7 @@ def _fallback(
             cards=cards if isinstance(cards, Mapping) else {},
             rating=(aggregate.get("score") or {}).get("rating") if isinstance(aggregate.get("score"), Mapping) else None,
             pe_percentile=valuation.get("pe_percentile") if isinstance(valuation, Mapping) else None,
+            profile=aggregate.get("profile") if isinstance(aggregate.get("profile"), Mapping) else None,
         )
     result = {
         "conclusion": rule_text or message,

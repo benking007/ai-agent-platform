@@ -1,0 +1,53 @@
+{
+  "code": "300308",
+  "items": [
+    {
+      "code": "300308",
+      "as_of": "2026-08-18",
+      "score": 70.43,
+      "rating": "良好",
+      "breakdown": {
+        "business": 50.0,
+        "company": 93.33,
+        "finance": 88.0,
+        "price": 35.0,
+        "catalyst": 100.0
+      },
+      "style": null,
+      "industry_class": null,
+      "recorded_at": "2026-08-18T20:21:56.957+08:00"
+    },
+    {
+      "code": "300308",
+      "as_of": "2026-08-18",
+      "score": 83.48,
+      "rating": "优秀",
+      "breakdown": {
+        "business": 67.14,
+        "company": 93.33,
+        "finance": 88.0,
+        "price": 70.0,
+        "catalyst": 100.0
+      },
+      "style": "进攻型",
+      "industry_class": "成长型",
+      "recorded_at": "2026-08-18T22:01:35.941+08:00"
+    },
+    {
+      "code": "300308",
+      "as_of": "2026-08-18",
+      "score": 86.48,
+      "rating": "优秀",
+      "breakdown": {
+        "business": 67.14,
+        "company": 93.33,
+        "finance": 88.0,
+        "price": 90.0,
+        "catalyst": 100.0
+      },
+      "style": "进攻型",
+      "industry_class": "成长型",
+      "recorded_at": "2026-08-19T09:33:50.392+08:00"
+    }
+  ]
+}

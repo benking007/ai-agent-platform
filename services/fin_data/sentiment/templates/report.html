@@ -920,11 +920,11 @@
                     <div class="advice-info">
                         <div class="advice-score-row">
                             <span class="advice-score-label">综合情绪得分</span>
-                            <span class="advice-score-value" style="color: {{ advice.signal_color }};">{{ (advice.composite_score * 100)|round|int }}分</span>
+                            <span class="advice-score-value" style="color: {{ advice.signal_color }};">{{ ((advice.composite_score|default(0.5, true)) * 100)|round|int }}分</span>
                             <span class="advice-level-badge" style="background: {{ advice.signal_color }};">{{ advice.level }}</span>
                         </div>
                         <div style="font-size: 12px; color: #888; margin-bottom: 5px;">
-                            风险等级: {{ advice.risk }} · 信心度: {{ advice.confidence }} · 基于五因子模型
+                            风险等级: {{ advice.risk }} · 信心度: {{ advice.confidence }} · 基于 P0 五因子模型
                         </div>
                         <div class="advice-reasoning">
                             {{ advice.reasoning }}
@@ -934,35 +934,48 @@
 
                 <!-- 五因子进度条 -->
                 <div class="factors-grid">
-                    <div class="factors-title">📊 五因子评分明细</div>
-                    {% set factor_names = {
-                        "text_sentiment": ("🗣️ 社区情绪", "#3498db"),
-                        "fund_flow": ("💰 资金面", "#9b59b6"),
-                        "market_breadth": ("📊 市场面", "#e67e22"),
-                        "technical": ("📈 技术面", "#1abc9c"),
-                        "emotion_strength": ("🔥 情绪强度", "#e74c3c")
-                    } %}
-                    {% set factor_weights = {"text_sentiment": "25%", "fund_flow": "20%", "market_breadth": "25%", "technical": "15%", "emotion_strength": "15%"} %}
-                    {% for key, (name, color) in factor_names.items() %}
-                    {% set score = advice.factor_scores.get(key, 0.5) %}
+                    <div class="factors-title">📊 P0 五因子评分明细</div>
+                    {% if factor_items %}
+                    {% for factor in factor_items %}
+                    {% set score = factor.score %}
                     <div class="factor-row">
-                        <div class="factor-label">{{ name }}</div>
+                        <div class="factor-label">{{ factor.icon }} {{ factor.name }}</div>
                         <div class="factor-bar-bg">
-                            <div class="factor-bar-fill" style="width: {{ (score * 100)|round }}%; background: {{ color }};">
+                            <div class="factor-bar-fill" style="width: {{ (score * 100)|round }}%; background: {{ factor.color }};">
                                 {% if score > 0.15 %}<span class="factor-bar-text">{{ (score * 100)|round|int }}%</span>{% endif %}
                             </div>
                         </div>
-                        <div class="factor-value" style="color: {{ color }};">{{ (score * 100)|round|int }}分</div>
-                        <div class="factor-weight">×{{ factor_weights[key] }}</div>
+                        <div class="factor-value" style="color: {{ factor.color }};">{{ (score * 100)|round|int }}分</div>
+                        <div class="factor-weight">×{{ factor.weight_label }}</div>
                     </div>
                     {% endfor %}
+                    {% else %}
+                    <p style="color: #999; text-align: center; padding: 12px;">暂无五因子明细</p>
+                    {% endif %}
+
+                    {% if reference_factor_items %}
+                    <div class="factors-title" style="margin-top: 14px;">📝 参考因子（不参与综合加权）</div>
+                    {% for factor in reference_factor_items %}
+                    {% set score = factor.score %}
+                    <div class="factor-row">
+                        <div class="factor-label">{{ factor.icon }} {{ factor.name }}</div>
+                        <div class="factor-bar-bg">
+                            <div class="factor-bar-fill" style="width: {{ (score * 100)|round }}%; background: {{ factor.color }};">
+                                {% if score > 0.15 %}<span class="factor-bar-text">{{ (score * 100)|round|int }}%</span>{% endif %}
+                            </div>
+                        </div>
+                        <div class="factor-value" style="color: {{ factor.color }};">{{ (score * 100)|round|int }}分</div>
+                        <div class="factor-weight">{{ factor.weight_label }}</div>
+                    </div>
+                    {% endfor %}
+                    {% endif %}
                 </div>
 
                 <!-- 数据来源明细 -->
                 {% if advice and advice.factors and advice.factors.text_sentiment and advice.factors.text_sentiment.detail %}
                 {% set td = advice.factors.text_sentiment.detail %}
                 <div class="source-detail">
-                    <div class="source-detail-title">📡 社区情绪数据来源</div>
+                    <div class="source-detail-title">📡 社区情绪数据来源（参考，不参与综合加权）</div>
                     <div class="source-detail-grid">
                         <div class="source-item">
                             <span class="source-label">🏢 东方财富指数吧</span>
@@ -1165,7 +1178,7 @@
         <div class="section">
             <div class="section-title">
                 <span class="num">S4</span>
-                情绪等级指标
+                社区情绪等级指标
             </div>
 
             <div class="sentiment-gauge">
@@ -1188,10 +1201,10 @@
                 </div>
                 <div class="gauge-info">
                     <div class="gauge-current" style="color: {{ level.color }};">
-                        当前情绪等级：{{ level.name }}
+                        当前社区情绪等级：{{ level.name }}
                     </div>
                     <div class="gauge-score">
-                        综合情绪得分：{{ level.score }} | 
+                        社区文本情绪得分：{{ level.score }} |
                         分析样本：{{ distribution.total }} 条
                     </div>
                 </div>
@@ -1307,7 +1320,7 @@
         <div class="appendix">
             <h3>附录 · 数据说明</h3>
             <p><strong>数据来源：</strong>社区公开讨论数据、市场行情、资金流向、技术指标等多维度数据</p>
-            <p><strong>分析方法：</strong>基于五因子模型的综合情绪分析（社区情绪 + 资金面 + 市场面 + 技术面 + 情绪强度），结合 NLP 中文情感分析和金融领域增强词典</p>
+            <p><strong>分析方法：</strong>基于 P0 五因子模型的综合情绪分析（市场面 40% + 资金面 25% + 涨跌停族 15% + 技术面 10% + 情绪强度 10%）。社区文本情绪仅作为报告参考分析，不参与综合加权。</p>
             <p><strong>样本范围：</strong>共分析 {{ distribution.total }} 条社区讨论，涵盖热帖、话题讨论等多种类型</p>
             <p><strong>生成时间：</strong>{{ report_datetime }}</p>
             <p><strong>情感阈值：</strong>正面 > {{ positive_threshold }}，负面 < {{ negative_threshold }}，其余为中性</p>

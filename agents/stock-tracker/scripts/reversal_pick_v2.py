@@ -25,9 +25,9 @@ sys.path.insert(0, str(THIS))
 import reversal_lib as rl
 
 
-def run(signal_date: str, max_mcap_wan: float) -> list[dict]:
+def run(signal_date: str, max_mcap_wan: float, max_vol_ratio: float = 1.2) -> list[dict]:
     t0 = time.time()
-    print(f"[picker-v2] signal_date={signal_date} max_mcap_wan={max_mcap_wan}", file=sys.stderr)
+    print(f"[picker-v2] signal_date={signal_date} max_mcap_wan={max_mcap_wan} max_vol_ratio={max_vol_ratio}", file=sys.stderr)
 
     cal_start = (int(signal_date[:4]) - 1)
     cal_end = int(signal_date)
@@ -51,7 +51,7 @@ def run(signal_date: str, max_mcap_wan: float) -> list[dict]:
     print(f"[picker-v2] daily-basic on {signal_date}: {len(db_items)} rows", file=sys.stderr)
 
     t2 = time.time()
-    hits = rl.screen_signal_day_v2(signal_date, series, db_index, basic_index, max_mcap_wan)
+    hits = rl.screen_signal_day_v2(signal_date, series, db_index, basic_index, max_mcap_wan, max_vol_ratio=max_vol_ratio)
     print(f"[picker-v2] {len(hits)} hits in {time.time()-t2:.1f}s; total {time.time()-t0:.1f}s", file=sys.stderr)
 
     return hits
@@ -68,11 +68,12 @@ def _resolve_date(d: str) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", default="today", help="信号日 YYYYMMDD；默认 today（北京时区）")
-    ap.add_argument("--max-mcap", type=float, default=1_000_000.0, help="总市值上限（万元），默认 100亿")
+    ap.add_argument("--max-mcap", type=float, default=1_500_000.0, help="总市值上限（万元），默认 150亿（方案 A）")
+    ap.add_argument("--max-vol-ratio", type=float, default=1.2, help="量比上限，默认 1.2（方案 A：原 v2 为 1.0）")
     args = ap.parse_args()
 
     signal_date = _resolve_date(args.date)
-    hits = run(signal_date, args.max_mcap)
+    hits = run(signal_date, args.max_mcap, args.max_vol_ratio)
     out_dir = Path("/root/workspace/ai-agent-platform/agents/stock-tracker/data")
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"reversal_v2_pick_{signal_date}.json"

@@ -230,6 +230,8 @@ def fund_factor(
     limit: int = Query(500, ge=1, le=8000),
 ):
     """场内基金技术面因子（fund_factor_pro，专业版）。需 5000 积分。"""
+    if not any([ts_code, trade_date, start_date, end_date]):
+        return _err("ts_code / trade_date / start_date / end_date 至少提供一个", status=422)
     try:
         df = _wrap(
             "fund_factor_pro",

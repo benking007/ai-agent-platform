@@ -2,12 +2,14 @@
 Agent 监控 API — 展示 Agent 定义、状态、产出、调度配置与执行历史。
 """
 
-import json, os, re, time
+import json, os, time
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
+
+from api.common import read_text_prefix
 
 router = APIRouter(prefix="/api/agents", tags=["agents"])
 
@@ -37,8 +39,9 @@ def _safe_agent_dir(name: str) -> Path | None:
 
 
 def _safe_session_file(agent_dir: Path, sname: str) -> Path | None:
-    target = (agent_dir / "sessions" / sname).resolve()
-    if not target.is_relative_to(agent_dir):
+    base = agent_dir.resolve()
+    target = (base / "sessions" / sname).resolve()
+    if not target.is_relative_to(base):
         return None
     return target
 
@@ -46,14 +49,21 @@ def _safe_session_file(agent_dir: Path, sname: str) -> Path | None:
 def _safe_subdir_file(agent_dir: Path, subdir: str, fname: str) -> Path | None:
     """通用版：解析 <agent_dir>/<subdir>/<fname>，校验不越界。
     用于 reports/ / data/ / 任何 agent 内部子目录的单文件读取。"""
-    target = (agent_dir / subdir / fname).resolve()
-    if not target.is_relative_to(agent_dir):
+    base = agent_dir.resolve()
+    target = (base / subdir / fname).resolve()
+    if not target.is_relative_to(base):
         return None
     return target
 
-def _read(p: Path) -> str | None:
-    try: return p.read_text(encoding="utf-8")
-    except OSError: return None
+def _read(p: Path, limit: int | None = None) -> str | None:
+    try:
+        if limit is not None:
+            return read_text_prefix(p, limit)[0]
+        return p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
 def _mtime(p: Path) -> str | None:
     try: return datetime.fromtimestamp(p.stat().st_mtime).isoformat()
     except OSError: return None
@@ -88,12 +98,12 @@ async def list_agents():
     jf = CRON_DIR / "jobs.json"
     if jf.exists():
         try: jobs = json.loads(jf.read_text()).get("jobs", [])
-        except: pass
+        except (OSError, json.JSONDecodeError): pass
     rs = {}
     sf = CRON_DIR / ".runner_state.json"
     if sf.exists():
         try: rs = json.loads(sf.read_text())
-        except: pass
+        except (OSError, json.JSONDecodeError): pass
     for d in sorted(AGENTS_DIR.iterdir()):
         if not d.is_dir() or d.name.startswith("_"): continue
         md = d / "AGENT.md"; ctx = d / "context.md"; mem = d / "MEMORY.md"
@@ -133,7 +143,7 @@ async def execution_status():
             try:
                 for l in f.read_text().strip().split("\n"):
                     if l.strip(): lines.append(json.loads(l.strip()))
-            except: pass
+            except (OSError, json.JSONDecodeError): pass
             if lines:
                 last = lines[-1]; total = len(lines)
                 ok = sum(1 for r in lines if r.get("status") == "ok")
@@ -156,7 +166,7 @@ async def execution_status():
             tail = ""
             try:
                 c = f.read_text(); tail = c[-500:] if len(c) > 500 else c
-            except: pass
+            except OSError: pass
             ar.append({"jobId": jid, "logFile": f.name,
                        "modified": datetime.fromtimestamp(f.stat().st_mtime).isoformat(),
                        "size": f.stat().st_size, "tail": tail})
@@ -166,7 +176,7 @@ async def execution_status():
 # ── 报告列表（必须在 /{name}/status 之前） ──────────────────
 
 @router.get("/{name}/reports")
-async def agent_reports(name: str, limit: int = 10):
+async def agent_reports(name: str, limit: int = Query(10, ge=1, le=100)):
     d = _safe_agent_dir(name)
     if d is None or not d.exists(): return JSONResponse({"error": f"Agent '{name}' 不存在"}, 404)
     rd = d / "reports"
@@ -174,7 +184,7 @@ async def agent_reports(name: str, limit: int = 10):
     rpts = []
     for f in sorted(rd.glob("*.md"), key=lambda x: x.stat().st_mtime, reverse=True)[:limit]:
         rpts.append({"name": f.name, "size": _size(f), "modified": _mtime(f),
-                     "content": (_read(f) or "")[:3000]})
+                     "content": _read(f, 3000) or ""})
     return {"agent": name, "reports": rpts, "count": len(rpts)}
 
 
@@ -192,16 +202,16 @@ async def agent_status(name: str):
     rpts = []
     if rd.exists():
         for f in sorted(rd.glob("*.md"), key=lambda x: x.stat().st_mtime, reverse=True)[:10]:
-            c = _read(f); rpts.append({"name": f.name, "size": _size(f), "modified": _mtime(f), "preview": c[:400] if c else ""})
+            c = _read(f, 400); rpts.append({"name": f.name, "size": _size(f), "modified": _mtime(f), "preview": c if c else ""})
     sess = []
     if sd.exists():
         for f in sorted(sd.glob("*.md"), key=lambda x: x.stat().st_mtime, reverse=True)[:20]:
-            c = _read(f); sess.append({"name": f.name, "size": _size(f), "modified": _mtime(f), "preview": c[:300] if c else ""})
+            c = _read(f, 300); sess.append({"name": f.name, "size": _size(f), "modified": _mtime(f), "preview": c if c else ""})
     dff = []
     if dd.exists():
         for f in sorted(dd.glob("*"), key=lambda x: x.stat().st_mtime, reverse=True)[:20]:
             if f.is_file():
-                c = _read(f); dff.append({"name": f.name, "size": _size(f), "modified": _mtime(f), "preview": c[:300] if c else ""})
+                c = _read(f, 300); dff.append({"name": f.name, "size": _size(f), "modified": _mtime(f), "preview": c if c else ""})
     kf = {}
     for line in ctx.split("\n"):
         line = line.strip()
@@ -257,8 +267,10 @@ async def agent_data_full(name: str, fname: str):
         return JSONResponse({"error": "数据文件不存在"}, 404)
     # data/ 下大文件可能很大（几 MB JSON），加个软上限避免内存炸：
     # 4 MB 字符 ~ 等价 4 MB 文本，超过返回截断标志，让前端提示。
-    raw = _read(df) or ""
     LIMIT = 4 * 1024 * 1024
-    truncated = len(raw) > LIMIT
+    try:
+        raw, truncated = read_text_prefix(df, LIMIT)
+    except OSError:
+        raw, truncated = "", False
     return {"name": fname, "size": _size(df), "modified": _mtime(df),
             "content": raw[:LIMIT], "truncated": truncated}

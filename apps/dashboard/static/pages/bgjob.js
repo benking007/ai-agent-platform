@@ -241,8 +241,9 @@ function _bgjobRenderDetail(jid, meta, logText) {
   // Resources
   const res = meta.resources;
   if (res) {
+    const cpuTime = Number(res.cpu_time);
     html += '<div style="flex:0 0 180px;font-size:12px;color:var(--text-muted)">';
-    html += 'CPU ' + (res.cpu_time || 0).toFixed(1) + 's<br>';
+    html += 'CPU ' + (Number.isFinite(cpuTime) ? cpuTime.toFixed(1) : '0.0') + 's<br>';
     html += 'RSS ' + _formatBytes(res.rss_kb * 1024) + '<br>';
     html += 'State ' + (res.state || '?');
     html += '</div>';
@@ -440,7 +441,8 @@ function _formatSec(s) {
 }
 
 function _formatBytes(b) {
-  if (!b) return '0B';
+  b = Number(b);
+  if (!Number.isFinite(b) || b <= 0) return '0B';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
   let i = 0;
   while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }

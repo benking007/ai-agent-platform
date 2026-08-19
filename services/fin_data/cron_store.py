@@ -36,6 +36,22 @@ SOURCE_COMMANDS = {
     "sentiment_analysis": [_PYTHON, "crawl_sentiment.py"],
     "kline_stats": [_PYTHON, "crawl_kline_stats.py"],
     "hk_kline_stats": [_PYTHON, "crawl_hk_kline_stats.py"],
+    "health_probe_full": [_PYTHON, "strategies/health_probe.py", "--tier", "full"],
+    "yahoo_cache_preheat": [_PYTHON, "strategies/yahoo_preheat.py"],
+    "us_temperature_daily_snapshot": [
+        _PYTHON,
+        "-c",
+        "import asyncio,json;"
+        "from composite_routes.us_temperature import refresh_temperature_cache;"
+        "print(json.dumps(asyncio.run(refresh_temperature_cache(force=True)), ensure_ascii=False))",
+    ],
+    "danjuan_pe_refresh": [
+        _PYTHON,
+        "-c",
+        "import asyncio,json;"
+        "from composite_routes.us_temperature import refresh_danjuan_pe_cache;"
+        "print(json.dumps(asyncio.run(refresh_danjuan_pe_cache()), ensure_ascii=False))",
+    ],
     # 行业龙头池：每日盘后流水线 / 每周维护建议（dry-run）
     "industry_leaders_daily": [
         _PYTHON, "-c",
@@ -54,6 +70,10 @@ SOURCE_COMMANDS = {
     # < 2:1，5 周零止盈，详见 stock-tracker/MEMORY.md 第 10 周复盘）。任务保留
     # 是为了不打断历史日志连续性；cron_tasks 表 enabled=0 即可停跑。
     "red_k_pick": [_PYTHON, "red_k_pick.py"],
+    # 红K短波策略（deepseek-v4-pro 方案）：周三盘中建仓、盘中多次风控、周五兜底清仓。
+    "redk_weekly_buy": ["/bin/bash", "strategies/redk/run_redk_weekly.sh"],
+    "redk_daily_check": [_PYTHON, "strategies/redk/daily_stop_check.py"],
+    "redk_friday_close": [_PYTHON, "strategies/redk/friday_force_close.py"],
     # 超跌反转 v2（2026-06-17 启用，取代 red_k_pick v1）
     # 跑在每日 21:00（盘后 + 财务数据齐备后），输出 JSON 到
     # stock-tracker/data/reversal_v2_pick_{date}.json。
@@ -85,6 +105,9 @@ SOURCE_COMMANDS = {
     # 每日凌晨 3:00 跑表清理：按 cleanup_config.json 的 retention_days 删除旧行，
     # 跑完执行 OPTIMIZE TABLE 把磁盘还给 OS。--apply 启用真实清理。
     "cleanup_tables": [_PYTHON, "cleanup_tables.py", "--apply"],
+    # 每 5 分钟全量 GET/HEAD 探活。脚本带 X-Fin-Data-Probe: 1，
+    # query_api 的 usage_stats 中间件会跳过这类监控流量。
+    "health_probe": [_PYTHON, "strategies/health_probe.py", "--tier", "safe"],
     "industry_leaders_weekly": [
         _PYTHON, "-c",
         "import json;"
@@ -98,6 +121,52 @@ SOURCE_COMMANDS = {
         "'sample_promote':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in p[:10]],"
         "'sample_retire':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in q[:10]]}, ensure_ascii=False))",
     ],
+}
+
+SOURCE_SQLITE_FALLBACKS = {
+    "yahoo_cache_preheat": {
+        "cron_expr": "0 */4 * * *",
+        "label": "Yahoo cache preheat",
+        "db_path": os.environ.get(
+            "YAHOO_CACHE_PREHEAT_CRON_DB_PATH",
+            os.environ.get("FIN_DATA_CRON_SQLITE_FALLBACK_PATH", "/root/.fin-data/yahoo_preheat_cron.db"),
+        ),
+    },
+}
+
+BUILTIN_CRON_TASKS = {
+    "redk_weekly_buy": {
+        "label": "红K短波-周三盘中选股建仓",
+        "cron_expr": "30 10 * * 2",
+        "enabled": 1,
+    },
+    "redk_daily_check": {
+        "label": "红K短波-盘中风控(10:00/11:00)",
+        "cron_expr": "0 10,11 * * 0-4",
+        "enabled": 1,
+    },
+    "redk_daily_check_pm": {
+        "source_id": "redk_daily_check",
+        "label": "红K短波-盘中风控(13:30/14:30)",
+        "cron_expr": "30 13,14 * * 0-4",
+        "enabled": 1,
+    },
+    "redk_friday_close": {
+        "label": "红K短波-周五14:55强清",
+        "cron_expr": "55 14 * * 4",
+        "enabled": 1,
+    },
+    "us_temperature_daily_snapshot": {
+        # APScheduler 星期语义 0=周一：1-5 = 周二~六，对应美东周一~五收盘后(北京时间06:30)
+        "label": "美股温度日报(周二~六06:30, 美东周一~五收盘后)",
+        "cron_expr": "30 6 * * 1-5",
+        "enabled": 1,
+    },
+    "danjuan_pe_refresh": {
+        "label": "蛋卷PE估值刷新(NDX+SP500,每月)",
+        "cron_expr": "0 4 1 * *",
+        "enabled": 1,
+    },
 }
 
 CRON_SCHEMA = """
@@ -138,9 +207,37 @@ def init_cron_tables(db_path: Optional[str] = None) -> None:
     try:
         from db_connection import execute_schema
         execute_schema(conn, CRON_SCHEMA)
+        if db_path is None:
+            _ensure_builtin_cron_tasks(conn)
         conn.commit()
     finally:
         conn.close()
+
+
+def _ensure_builtin_cron_tasks(conn: Any) -> None:
+    now = _now_iso()
+    used_by_source: dict[str, int] = {}
+    for task_key, cfg in BUILTIN_CRON_TASKS.items():
+        source_id = str(cfg.get("source_id") or task_key)
+        rows = conn.execute(
+            "SELECT id FROM cron_tasks WHERE source_id = ? ORDER BY id ASC",
+            (source_id,),
+        ).fetchall()
+        row_index = used_by_source.get(source_id, 0)
+        row = rows[row_index] if row_index < len(rows) else None
+        used_by_source[source_id] = row_index + 1
+        if row:
+            task_id = row["id"] if isinstance(row, dict) else row[0]
+            conn.execute(
+                "UPDATE cron_tasks SET label = ?, cron_expr = ?, enabled = ?, updated_at = ? WHERE id = ?",
+                (cfg["label"], cfg["cron_expr"], int(cfg["enabled"]), now, task_id),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO cron_tasks (source_id, label, cron_expr, enabled, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (source_id, cfg["label"], cfg["cron_expr"], int(cfg["enabled"]), now, now),
+            )
 
 
 def list_tasks(db_path: Optional[str] = None) -> list[dict]:
@@ -151,6 +248,21 @@ def list_tasks(db_path: Optional[str] = None) -> list[dict]:
         )
         rows = cur.fetchall()
         return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_task_by_source(source_id: str, db_path: Optional[str] = None) -> Optional[dict]:
+    init_cron_tables(db_path)
+    conn = get_connection(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT id, source_id, label, cron_expr, enabled, created_at, updated_at "
+            "FROM cron_tasks WHERE source_id = ? ORDER BY id DESC LIMIT 1",
+            (source_id,),
+        )
+        row = cur.fetchone()
+        return dict(row) if row else None
     finally:
         conn.close()
 
@@ -166,6 +278,45 @@ def get_task(task_id: int, db_path: Optional[str] = None) -> Optional[dict]:
         return dict(row) if row else None
     finally:
         conn.close()
+
+
+def _sqlite_fallback_config(source_id: str) -> Optional[dict]:
+    cfg = SOURCE_SQLITE_FALLBACKS.get(source_id)
+    if not cfg:
+        return None
+    out = dict(cfg)
+    db_path = os.path.abspath(os.path.expanduser(str(out["db_path"])))
+    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+    out["db_path"] = db_path
+    return out
+
+
+def ensure_sqlite_fallback_task(source_id: str) -> dict:
+    """Ensure a source-specific SQLite fallback task exists and return metadata.
+
+    This is intentionally narrow: it lets maintenance scripts manually trigger
+    yahoo_cache_preheat when the primary MySQL cron store is instance-locked or
+    read-only, without changing the global scheduler storage.
+    """
+    cfg = _sqlite_fallback_config(source_id)
+    if not cfg:
+        raise ValueError(f"no sqlite fallback configured for source_id={source_id}")
+    if source_id not in SOURCE_COMMANDS:
+        raise ValueError(f"source_id={source_id} has no command mapping")
+
+    db_path = cfg["db_path"]
+    task = get_task_by_source(source_id, db_path=db_path)
+    created = False
+    if not task:
+        task = create_task(
+            source_id=source_id,
+            cron_expr=str(cfg["cron_expr"]),
+            label=str(cfg["label"]),
+            enabled=True,
+            db_path=db_path,
+        )
+        created = True
+    return {"task": task, "db_path": db_path, "created": created}
 
 
 def create_task(
@@ -248,6 +399,20 @@ def add_log(task_id: int, status: str = "running", db_path: Optional[str] = None
         return cur.lastrowid
     finally:
         conn.close()
+
+
+def run_sqlite_fallback_source_impl(source_id: str) -> dict:
+    """Synchronously run a source through its SQLite fallback task store."""
+    info = ensure_sqlite_fallback_task(source_id)
+    task = info["task"]
+    log_id = run_task_impl(int(task["id"]), db_path=info["db_path"])
+    return {
+        "source_id": source_id,
+        "task_id": task["id"],
+        "log_id": log_id,
+        "db_path": info["db_path"],
+        "created": info["created"],
+    }
 
 
 def update_log(

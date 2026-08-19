@@ -7,14 +7,17 @@ ideal but introduces a circular import; instead we honor the OPENCODE_HOME
 env (or its default) here, matching server.py.
 """
 
-import json, os
+import json, logging, os
 from pathlib import Path
 from datetime import datetime
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
+from api.common import internal_error
+
 router = APIRouter(prefix="/api/audit", tags=["audit"])
+logger = logging.getLogger("dashboard.audit")
 
 # Aligns with server.py's CONFIG defaults. /root/.openclaw was a stale path
 # that meant audit logging was silently a no-op for months.
@@ -53,7 +56,7 @@ def log_action(action: str, detail: str = "", source: str = "dashboard", request
 
 
 @router.get("/log")
-async def get_logs(limit: int = 50):
+async def get_logs(limit: int = Query(50, ge=1, le=MAX_LOGS)):
     """Return the most recent `limit` log entries (newest first)."""
     if not LOG_FILE.exists():
         return {"logs": [], "total": 0, "path": str(LOG_FILE)}
@@ -70,7 +73,7 @@ async def get_logs(limit: int = 50):
                 break
         return {"logs": logs, "total": len(logs), "path": str(LOG_FILE)}
     except OSError as e:
-        return JSONResponse({"error": str(e)}, 500)
+        return internal_error(logger, "failed to read audit log", error=e)
 
 
 @router.post("/clear")
@@ -104,4 +107,4 @@ async def clear_logs(request: Request, body: dict | None = None):
         )
         return {"ok": True, "cleared": had_data}
     except OSError as e:
-        return JSONResponse({"error": str(e)}, 500)
+        return internal_error(logger, "failed to clear audit log", error=e)

@@ -143,6 +143,8 @@ def etf_daily(
     limit: int = Query(500, ge=1, le=2000),
 ):
     """ETF 日线行情（fund_daily）。需 5000 积分。"""
+    if not any([ts_code, trade_date, start_date, end_date]):
+        return _err("ts_code / trade_date / start_date / end_date 至少提供一个", status=422)
     try:
         df = _wrap(
             "fund_daily",
@@ -228,12 +230,12 @@ def etf_realtime(
 # Diagnostics
 # ---------------------------------------------------------------------------
 
-@router.get("/health")
+@router.get("/health", deprecated=True)
 def health():
     """探活：token 是否在 + stock_basic 能否回。"""
     return _pool.health()
 
 
-@router.get("/cache-stats")
+@router.get("/cache-stats", deprecated=True)
 def cache_stats():
     return _pool.cache_stats()

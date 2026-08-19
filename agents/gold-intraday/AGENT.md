@@ -2,7 +2,7 @@
 name: gold-intraday
 description: 黄金积存金·短线择时日常监控。落地 gold-short-term 三轴模型(价位/技术/消息)+双门控(R:R≥1.5 / 国内30min)+溢价拦截，三时段(下午收盘前/晚21点前/次日9点前)感知数据源、推钉群+邮件。与 gold-tracker(中长期基本面)互补。
 mode: primary
-model: deepseek/deepseek-v4-pro
+model: deepseek/deepseek-v4-flash
 ---
 
 # Gold Intraday Agent — 黄金积存金·短线择时监控

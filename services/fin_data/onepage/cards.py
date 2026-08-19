@@ -19,16 +19,29 @@ from .calculator import (
     ar_to_revenue_score,
     average_available_scores,
     calculate_score,
+    capex_to_depr_score,
+    cfo_positive_score,
     cfo_to_ni_score,
+    cfo_to_revenue_score,
+    contract_liab_to_rev_score,
     dividend_yield_score,
+    ebitda_interest_coverage_score,
+    ev_ebitda_score,
+    forward_pe_score,
     goodwill_to_equity_score,
+    gross_margin_trend_score,
+    growth_score,
+    historical_percentile,
     interest_bearing_score,
     is_v2_score,
     margin_absolute_score,
     peg_score,
     percentile_score,
     pledge_ratio_score,
+    quality_percentile_score,
+    rd_exp_ratio_score,
     roe_three_year_score,
+    sell_exp_ratio_score,
     yoy_versus_revenue_score,
 )
 
@@ -150,6 +163,19 @@ def _latest_row(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     return ordered[-1] if ordered else {}
 
 
+def _latest_disclosed_row(rows: Iterable[Mapping[str, Any]], *keys: str) -> dict[str, Any]:
+    """Latest row where every named field is numeric. Sparse Tushare columns
+    (ebitda / depr) often exist only on annual or semi reports — do not invent
+    values, but do not ignore an earlier disclosed period either.
+    """
+    if not keys:
+        return _latest_row(rows)
+    for row in reversed(_sorted_rows(rows)):
+        if all(_as_float(_first_value(row, key)) is not None for key in keys):
+            return row
+    return {}
+
+
 def _items(payload: Any) -> list[dict[str, Any]]:
     if isinstance(payload, list):
         return [item for item in payload if isinstance(item, dict)]
@@ -227,6 +253,7 @@ def metric(
     not_applicable: bool = False,
     na_reason: str | None = None,
     display: str | None = None,
+    in_score: bool = False,
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build one card metric with an explicit missing/undisclosed/NA contract."""
@@ -244,12 +271,14 @@ def metric(
         shown = "未披露"
     elif is_missing:
         shown = "数据缺失"
+    elif numeric is None:
+        shown = "数据缺失"
     elif unit == "%":
         shown = f"{numeric:.2f}%"
     elif unit == "倍":
         shown = f"{numeric:.2f}倍"
     else:
-        shown = f"{numeric:.2f}{unit}" if numeric is not None else "数据缺失"
+        shown = f"{numeric:.2f}{unit}"
     item = {
         "key": key,
         "label": label,
@@ -265,6 +294,7 @@ def metric(
         "period": period,
         "period_note": _period_note(period),
         "tooltip": tooltip,
+        "in_score": bool(in_score),
     }
     if extra:
         # extra 常带业务字段（available/series/tags），不得覆盖指标契约键。
@@ -353,6 +383,69 @@ def _na_metric(
     )
 
 
+def _unavailable_metric(
+    key: str,
+    label: str,
+    *,
+    reason: str = "暂不可用",
+    tooltip: str = "",
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    note = tooltip or "无真实数据源，不展示模拟值"
+    return metric(
+        key,
+        label,
+        None,
+        tooltip=note,
+        not_applicable=True,
+        na_reason=reason,
+        display=reason,
+        extra=extra,
+    )
+
+
+def _profile_from(profile: Mapping[str, Any] | None, industry: Mapping[str, Any] | None):
+    from .profile import build_profile
+
+    if isinstance(profile, Mapping) and profile:
+        return profile
+    return build_profile(industry if isinstance(industry, Mapping) else {})
+
+
+def _mapped_class(profile: Mapping[str, Any] | None) -> str | None:
+    from .profile import UNMAPPED_CLASS, industry_class_of, is_mapped_class
+
+    if not is_mapped_class(profile):
+        return None
+    klass = industry_class_of(profile)
+    return None if klass == UNMAPPED_CLASS else klass
+
+
+def _class_rules(profile: Mapping[str, Any] | None) -> dict[str, Any]:
+    from .profile import class_metric_rules
+
+    klass = _mapped_class(profile)
+    return class_metric_rules(klass) if klass else {}
+
+
+def _interest_bearing_sum(balance: Mapping[str, Any] | None) -> float:
+    if not isinstance(balance, Mapping):
+        return 0.0
+    total = 0.0
+    for key in INTEREST_BEARING_KEYS:
+        total += _as_float(balance.get(key)) or 0.0
+    return total
+
+
+def _enterprise_value(snapshot: Mapping[str, Any], balance: Mapping[str, Any] | None) -> float | None:
+    """EV in 元: daily_basic.total_mv(万元)×10000 + 有息负债 − 货币资金."""
+    total_mv = _as_float(snapshot.get("total_mv"))
+    if total_mv is None:
+        return None
+    cash = _as_float(_first_value(balance, "money_cap", "cash_reser_cb")) if balance else None
+    return total_mv * 10000.0 + _interest_bearing_sum(balance) - (cash or 0.0)
+
+
 def _build_business_card(
     indicator_rows: list[dict[str, Any]],
     income_rows: list[dict[str, Any]],
@@ -360,6 +453,7 @@ def _build_business_card(
     cashflow_rows: list[dict[str, Any]],
     mainbz_rows: list[dict[str, Any]],
     industry: Mapping[str, Any] | None = None,
+    profile: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     latest_ind = _latest_row(indicator_rows)
     latest_income = _latest_row(income_rows)
@@ -403,20 +497,86 @@ def _build_business_card(
         mix_label = f"{mix_items[0]['name']} {mix_items[0]['share']:.1f}%"
 
     industry_na = is_finance_na_industry(industry)
+    klass = _mapped_class(profile)
+    rules = _class_rules(profile)
+    extra_keys = {
+        str(item) for item in (rules.get("business_extra_score") or [])
+        if str(item).strip()
+    }
+    tr_yoy = _as_float(_first_value(latest_ind, "tr_yoy"))
+    if tr_yoy is None and income_rows:
+        prev_income = _same_season_previous(income_rows, latest_income)
+        tr_yoy = _yoy(
+            _first_value(latest_income, "revenue", "total_revenue"),
+            _first_value(prev_income, "revenue", "total_revenue"),
+        )
+    rd_exp = _as_float(_first_value(latest_income, "rd_exp"))
+    if rd_exp is None:
+        rd_exp = _as_float(_first_value(latest_ind, "rd_exp"))
+    rd_ratio = (rd_exp / revenue * 100.0) if rd_exp is not None and revenue not in (None, 0) else None
+    sell_exp = _as_float(_first_value(latest_income, "sell_exp"))
+    sell_ratio = (sell_exp / revenue * 100.0) if sell_exp is not None and revenue not in (None, 0) else None
+    contract_liab = _as_float(_first_value(latest_balance, "contract_liab"))
+    contract_ratio = (
+        (contract_liab / revenue * 100.0)
+        if contract_liab is not None and revenue not in (None, 0)
+        else None
+    )
+    gross_series = [
+        value for value in (
+            _as_float(_first_value(row, "grossprofit_margin")) for row in _sorted_rows(indicator_rows)
+        )
+        if value is not None
+    ]
+    gross_hist_pct = historical_percentile(gross_series) if len(gross_series) >= 2 else None
+    gross_trend_points = gross_margin_trend_score(gross_series)
+    capex_row = _latest_disclosed_row(
+        cashflow_rows, "c_pay_acq_const_fiolta", "depr_fa_coga_dpba",
+    )
+    capex = _as_float(_first_value(capex_row or latest_cash, "c_pay_acq_const_fiolta"))
+    depr = _as_float(_first_value(capex_row or latest_cash, "depr_fa_coga_dpba"))
+    capex_ratio = (capex / depr) if capex is not None and depr not in (None, 0) else None
+    capex_period = _normalise_date(_first_value(capex_row, "end_date")) or period
+
+    use_gross_pct = rules.get("business_gross") == "percentile" and not industry_na
     scores = [
-        None if industry_na else margin_absolute_score(gross),
+        (
+            quality_percentile_score(gross_hist_pct)
+            if use_gross_pct
+            else (None if industry_na else margin_absolute_score(gross))
+        ),
         margin_absolute_score(net),
         cfo_to_ni_score(cfo_ratio),
         None if industry_na or ar_ratio is None else ar_to_revenue_score(ar_ratio),
     ]
+    def _add_score(value: Any) -> None:
+        if value is not None:
+            scores.append(value)
+
+    if "tr_yoy" in extra_keys:
+        _add_score(growth_score(tr_yoy))
+    if "gross_trend" in extra_keys:
+        _add_score(gross_trend_points)
+    if "rd_exp_ratio" in extra_keys:
+        _add_score(rd_exp_ratio_score(rd_ratio))
+    if "contract_liab_to_rev" in extra_keys:
+        _add_score(contract_liab_to_rev_score(contract_ratio))
+    if "sell_exp_ratio" in extra_keys:
+        _add_score(sell_exp_ratio_score(sell_ratio))
+    if "cfo_positive" in extra_keys:
+        _add_score(cfo_positive_score(cfo))
+    if "capex_to_depr" in extra_keys:
+        _add_score(capex_to_depr_score(capex_ratio))
     score = average_available_scores(scores)
     risks: list[str] = []
-    if cfo_ratio is not None and cfo_ratio < 0.5:
+    if cfo_ratio is not None and cfo_ratio < 0.5 and klass != "周期型":
         risks.append("经营现金流/净利润偏低")
     if ar_ratio is not None and ar_ratio > 30 and not industry_na:
         risks.append("应收账款占营收偏高")
-    if gross is not None and gross < 20 and not industry_na:
+    if gross is not None and gross < 20 and not industry_na and not use_gross_pct:
         risks.append("毛利率偏低")
+    if "cfo_positive" in extra_keys and cfo is not None and cfo <= 0:
+        risks.append("周期底部经营现金流中断")
 
     metrics = [
         _na_metric(
@@ -459,8 +619,87 @@ def _build_business_card(
         metric(
             "cfo_to_ni", "经营现金流/净利润", cfo_ratio, unit="倍", period=period,
             tooltip="cashflow.n_cashflow_act ÷ income.n_income；比率无量纲",
+            in_score=klass is None,
         ),
     ]
+    if "tr_yoy" in extra_keys:
+        metrics.append(metric(
+            "tr_yoy", "收入增速", tr_yoy, unit="%", period=period,
+            tooltip="fina/indicator.tr_yoy，缺测回退利润表同比；成长型进好生意主分",
+            in_score=True,
+        ))
+    if "gross_trend" in extra_keys:
+        trend_label = None
+        if len(gross_series) >= 2:
+            delta = gross_series[-1] - gross_series[0]
+            trend_label = "上升" if delta > 0 else ("下降" if delta < 0 else "持平")
+        metrics.append(metric(
+            "gross_trend", "毛利趋势",
+            None if len(gross_series) < 2 else gross_series[-1] - gross_series[0],
+            unit="pct", period=period,
+            display=(
+                f"{trend_label}（{gross_series[-1] - gross_series[0]:+.2f}pct）"
+                if trend_label is not None else None
+            ),
+            tooltip="多期 fina/indicator.grossprofit_margin 末减首；成长型进主分",
+            extra={"points": gross_series[-4:], "trend": trend_label},
+            in_score=True,
+        ))
+    if "rd_exp_ratio" in extra_keys:
+        metrics.append(
+            _na_metric(
+                "rd_exp_ratio", "研发费用率", unit="%", period=period,
+                tooltip="income.rd_exp ÷ income.revenue；成长型进好生意主分",
+            ) if is_na_industry(industry) else metric(
+                "rd_exp_ratio", "研发费用率", rd_ratio, unit="%", period=period,
+                tooltip="income.rd_exp ÷ income.revenue；成长型进好生意主分",
+                in_score=True,
+            )
+        )
+    if "contract_liab_to_rev" in extra_keys:
+        metrics.append(metric(
+            "contract_liab_to_rev", "合同负债/营收", contract_ratio, unit="%", period=period,
+            tooltip="balancesheet.contract_liab ÷ income.revenue；消费型进好生意主分",
+            in_score=True,
+        ))
+    if "sell_exp_ratio" in extra_keys:
+        metrics.append(
+            _na_metric(
+                "sell_exp_ratio", "销售费用率", unit="%", period=period,
+                tooltip="income.sell_exp ÷ income.revenue；消费型进好生意主分",
+            ) if industry_na else metric(
+                "sell_exp_ratio", "销售费用率", sell_ratio, unit="%", period=period,
+                tooltip="income.sell_exp ÷ income.revenue；消费型进好生意主分",
+                in_score=True,
+            )
+        )
+    if "cfo_positive" in extra_keys:
+        metrics.append(metric(
+            "cfo_positive", "经营现金流是否为正", cfo, period=period,
+            display=("持续为正" if cfo is not None and cfo > 0 else (
+                "已中断" if cfo is not None else None
+            )),
+            tooltip="周期底部允许亏损，但 cashflow.n_cashflow_act 必须为正",
+            in_score=True,
+        ))
+    if "capex_to_depr" in extra_keys:
+        metrics.append(metric(
+            "capex_to_depr", "资本开支/折旧", capex_ratio, unit="倍", period=capex_period,
+            tooltip="cashflow.c_pay_acq_const_fiolta ÷ depr_fa_coga_dpba；取最近两字段均有披露的报告期，缺则缺失",
+            in_score=True,
+        ))
+    if klass == "金融型":
+        from .profile import unavailable_copy
+        bank_reason = unavailable_copy("bank", "暂不可用")
+        for key, label in (
+            ("nim", "净息差"),
+            ("npl_ratio", "不良率"),
+            ("provision_coverage", "拨备覆盖率"),
+        ):
+            metrics.append(_unavailable_metric(
+                key, label, reason=bank_reason,
+                tooltip="银行专项无 fin-data 路由，禁止模拟",
+            ))
     return {
         "key": "business",
         "name": SCORE_LABELS["business"],
@@ -485,6 +724,7 @@ def _build_company_card(
     risk: Mapping[str, Any],
     fund: Mapping[str, Any] | None = None,
     industry: Mapping[str, Any] | None = None,
+    profile: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     latest_ind = _latest_row(indicator_rows)
     latest_income = _latest_row(income_rows)
@@ -509,8 +749,31 @@ def _build_company_card(
     pledge_ratio = _as_float(pledge.get("pledge_ratio"))
     fund = fund if isinstance(fund, Mapping) else {}
 
+    rules = _class_rules(profile)
+    klass = _mapped_class(profile)
+    roe_input = roe_3y if roe_3y is not None else roe_dt
+    roe_points = roe_three_year_score(roe_input)
+    relax = rules.get("roe_relax") if isinstance(rules.get("roe_relax"), Mapping) else {}
+    redline = rules.get("roe_redline") if isinstance(rules.get("roe_redline"), Mapping) else {}
+    tr_yoy = _as_float(_first_value(latest_ind, "tr_yoy"))
+    if (
+        relax
+        and roe_dt is not None
+        and tr_yoy is not None
+        and rd_ratio is not None
+        and roe_dt >= float(relax.get("roe_min", 8))
+        and tr_yoy >= float(relax.get("tr_yoy_min", 20))
+        and rd_ratio >= float(relax.get("rd_exp_ratio_min", 5))
+    ):
+        floor = _as_float(relax.get("floor")) or 70.0
+        if roe_points is None or roe_points < floor:
+            roe_points = floor
+    if redline and roe_3y is not None and roe_3y < float(redline.get("min", 15)):
+        cap = _as_float(redline.get("cap"))
+        if cap is not None and (roe_points is None or roe_points > cap):
+            roe_points = cap
     scores = [
-        roe_three_year_score(roe_3y if roe_3y is not None else roe_dt),
+        roe_points,
         pledge_ratio_score(pledge_ratio) if pledge_ratio is not None else None,
         goodwill_to_equity_score(goodwill_ratio) if goodwill_ratio is not None else None,
     ]
@@ -520,8 +783,10 @@ def _build_company_card(
         risks.append("股权质押比例偏高")
     if goodwill_ratio is not None and goodwill_ratio > 30:
         risks.append("商誉占净资产偏高")
-    if roe_3y is not None and roe_3y < 5:
+    if roe_3y is not None and roe_3y < 5 and klass != "成长型":
         risks.append("ROE 三年均值偏低")
+    if redline and roe_3y is not None and roe_3y < float(redline.get("min", 15)):
+        risks.append(f"ROE 三年均值未达消费红线 {float(redline.get('min', 15)):.0f}%")
 
     metrics = [
         metric(
@@ -592,6 +857,7 @@ def _build_finance_card(
     indicator_rows: list[dict[str, Any]],
     risk: Mapping[str, Any],
     industry: Mapping[str, Any] | None = None,
+    profile: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     latest_income = _latest_row(income_rows)
     latest_balance = _latest_row(balance_rows)
@@ -653,13 +919,33 @@ def _build_finance_card(
 
     industry_na = is_finance_na_industry(industry)
     rd_fcf_na = is_na_industry(industry)
+    klass = _mapped_class(profile)
+    rules = _class_rules(profile)
+    finance_cfo_na = rules.get("finance_cfo_to_ni") == "na" or industry_na
+    replace_keys = {
+        str(item) for item in (rules.get("finance_ni_negative_replace") or [])
+        if str(item).strip()
+    }
+    ebitda_row = _latest_disclosed_row(income_rows, "ebitda")
+    ebitda = _as_float(_first_value(ebitda_row, "ebitda"))
+    int_exp = _as_float(_first_value(ebitda_row or latest_income, "int_exp"))
+    coverage = (ebitda / int_exp) if ebitda is not None and int_exp not in (None, 0) else None
+    income_rev = _as_float(_first_value(latest_income, "revenue", "total_revenue"))
+    cfo_to_rev = (cfo / income_rev * 100.0) if cfo is not None and income_rev not in (None, 0) else None
+    ni_negative = n_income is not None and n_income < 0
+    use_cycle_replace = bool(replace_keys) and ni_negative
+    cfo_quality = None if finance_cfo_na or use_cycle_replace else cfo_to_ni_score(cfo_ratio)
     scores = [
-        cfo_to_ni_score(cfo_ratio),
+        cfo_quality,
         interest_bearing_score(interest_ratio) if interest_ratio is not None and not interest_undisclosed else None,
         goodwill_to_equity_score(goodwill_ratio) if goodwill_ratio is not None else None,
         None if industry_na else yoy_versus_revenue_score(ar_yoy, revenue_yoy),
         None if industry_na else yoy_versus_revenue_score(inv_yoy, revenue_yoy),
     ]
+    if use_cycle_replace and "cfo_to_rev" in replace_keys:
+        scores.append(cfo_to_revenue_score(cfo_to_rev))
+    if use_cycle_replace and "ebitda_interest_coverage" in replace_keys and coverage is not None:
+        scores.append(ebitda_interest_coverage_score(coverage))
     score = average_available_scores(scores)
     risks: list[str] = []
     if goodwill_ratio is not None and goodwill_ratio > 30:
@@ -721,11 +1007,41 @@ def _build_finance_card(
             tooltip="inventories 同比 − 营收同比",
             extra={"inv_yoy": inv_yoy, "revenue_yoy": revenue_yoy},
         ),
-        metric(
-            "cfo_to_ni", "经营现金流/净利润", cfo_ratio, unit="倍", period=period,
-            tooltip="与好生意同一口径，用于财务质量交叉验证",
+        (
+            _na_metric(
+                "cfo_to_ni", "经营现金流/净利润", unit="倍", period=period,
+                tooltip="金融型不适用 CFO/NI 口径",
+            )
+            if finance_cfo_na
+            else (
+                metric(
+                    "cfo_to_ni", "经营现金流/净利润", None, unit="倍", period=period,
+                    tooltip="周期底部净利润为负，CFO/NI 失效",
+                    not_applicable=True, na_reason="不适用（亏损）", display="不适用（亏损）",
+                )
+                if use_cycle_replace
+                else metric(
+                    "cfo_to_ni", "经营现金流/净利润", cfo_ratio, unit="倍", period=period,
+                    tooltip="与好生意同一口径，用于财务质量交叉验证",
+                )
+            )
         ),
     ]
+    if use_cycle_replace and "cfo_to_rev" in replace_keys:
+        metrics.append(metric(
+            "cfo_to_rev", "经营现金流/营收", cfo_to_rev, unit="%", period=period,
+            tooltip="周期底部 NI<0 时用 cashflow.n_cashflow_act ÷ income.revenue 替换 CFO/NI",
+            in_score=True,
+        ))
+    if use_cycle_replace and "ebitda_interest_coverage" in replace_keys:
+        metrics.append(
+            metric(
+                "ebitda_interest_coverage", "EBITDA 利息保障", coverage, unit="倍", period=period,
+                tooltip="income.ebitda ÷ income.int_exp；缺 ebitda 或 int_exp 时跳过不计分",
+                missing=coverage is None,
+                in_score=coverage is not None,
+            )
+        )
     return {
         "key": "finance",
         "name": SCORE_LABELS["finance"],
@@ -789,12 +1105,55 @@ def _net_profit(income_rows: list[dict[str, Any]], indicator_rows: list[dict[str
     return _as_float(_first_value(latest_ind, "n_income", "netprofit"))
 
 
+def _forecast_year_label(year: Any, fallback: str = "当年") -> str:
+    number = _as_float(year)
+    if number is None:
+        return fallback
+    return str(int(number))
+
+
+def _empty_eps_year() -> dict[str, Any]:
+    return {
+        "eps_avg": None,
+        "year": None,
+        "n_institutions": None,
+        "low_coverage": False,
+        "available": False,
+    }
+
+
+def _forecast_eps_years(forecast_payload: Any, limit: int = 3) -> list[dict[str, Any]]:
+    """Take the nearest ``limit`` consensus EPS years (already future-looking)."""
+    rows = _items(forecast_payload)
+    ordered = sorted(rows, key=lambda row: _as_float(row.get("year")) or 0)
+    out: list[dict[str, Any]] = []
+    for current in ordered[: max(int(limit), 0)]:
+        eps = _as_float(_first_value(current, "eps_avg"))
+        inst = _as_float(_first_value(current, "n_institutions"))
+        out.append({
+            "eps_avg": eps,
+            "year": current.get("year"),
+            "n_institutions": inst,
+            "low_coverage": inst is not None and inst < 3,
+            "available": eps not in (None, 0),
+        })
+    return out
+
+
+def _current_year_eps(forecast_payload: Any) -> dict[str, Any]:
+    years = _forecast_eps_years(forecast_payload, 1)
+    return years[0] if years else _empty_eps_year()
+
+
 def _build_price_card(
     snapshot: Mapping[str, Any],
     valuation: Mapping[str, Any],
     forecast_payload: Any,
     income_rows: list[dict[str, Any]] | None = None,
     indicator_rows: list[dict[str, Any]] | None = None,
+    balance_rows: list[dict[str, Any]] | None = None,
+    profile: Mapping[str, Any] | None = None,
+    industry: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     pe = _as_float(_first_value(snapshot, "pe_ttm", "pe") or valuation.get("pe_ttm"))
     pb = _as_float(_first_value(snapshot, "pb") or valuation.get("pb"))
@@ -813,12 +1172,76 @@ def _build_price_card(
     if growth.get("low_coverage") and peg_points is not None:
         peg_points = peg_points * 0.5 + 50.0 * 0.5
 
-    scores = [
-        None if loss_making else percentile_score(pe_pct),
-        None if loss_making else percentile_score(pb_pct),
-        None if loss_making or pe_missing else peg_points,
-        None if loss_making else dividend_yield_score(dy),
-    ]
+    rules = _class_rules(profile)
+    klass = _mapped_class(profile)
+    disabled = {str(item) for item in (rules.get("price_disable") or []) if str(item).strip()}
+    selected = [str(item) for item in (rules.get("price_score") or []) if str(item).strip()]
+    display_extra = {str(item) for item in (rules.get("price_display") or []) if str(item).strip()}
+    eps_years = _forecast_eps_years(forecast_payload, 3)
+    price = _as_float(snapshot.get("price"))
+
+    def _pe_for(row: Mapping[str, Any]) -> float | None:
+        if price is not None and row.get("available"):
+            return price / float(row["eps_avg"])
+        return None
+
+    pe_by_year = [(row, _pe_for(row)) for row in eps_years]
+    y1_eps = eps_years[0] if eps_years else _empty_eps_year()
+    y2_eps = eps_years[1] if len(eps_years) > 1 else _empty_eps_year()
+    y3_eps = eps_years[2] if len(eps_years) > 2 else _empty_eps_year()
+    forward_pe_y1 = pe_by_year[0][1] if pe_by_year else None
+    forward_pe_y2 = pe_by_year[1][1] if len(pe_by_year) > 1 else None
+    forward_pe_y3 = pe_by_year[2][1] if len(pe_by_year) > 2 else None
+    # 主指标 = 第三年；缺第三年 eps 时降级到最近可用年
+    if y3_eps.get("available") and forward_pe_y3 is not None:
+        primary_eps, forward_pe = y3_eps, forward_pe_y3
+    else:
+        available = [(row, pe_val) for row, pe_val in pe_by_year if row.get("available") and pe_val is not None]
+        if available:
+            primary_eps, forward_pe = available[-1]
+        else:
+            primary_eps, forward_pe = _empty_eps_year(), None
+    current_eps = primary_eps
+    forward_note = None
+    if forward_pe is None and "forward_pe" in selected:
+        forward_note = "无 eps_avg，回退静态 PE"
+    latest_income = _latest_row(income_rows or [])
+    ebitda_row = _latest_disclosed_row(income_rows or [], "ebitda")
+    ebitda = _as_float(_first_value(ebitda_row, "ebitda"))
+    ev = _enterprise_value(snapshot, _latest_row(balance_rows or []))
+    ev_ebitda = (ev / ebitda) if ev is not None and ebitda not in (None, 0) and ebitda > 0 else None
+    ps_ttm = _as_float(_first_value(snapshot, "ps_ttm", "ps") or valuation.get("ps_ttm"))
+    finance_na = is_finance_na_industry(industry)
+    fwd_points = forward_pe_score(forward_pe)
+    if current_eps.get("low_coverage") and fwd_points is not None:
+        fwd_points = fwd_points * 0.5 + 50.0 * 0.5
+
+    default_scores = {
+        "pe_percentile": None if loss_making else percentile_score(pe_pct),
+        "pb_percentile": None if loss_making else percentile_score(pb_pct),
+        "peg": None if loss_making or pe_missing else peg_points,
+        "dividend_yield": None if loss_making else dividend_yield_score(dy),
+        "forward_pe": None if loss_making else (fwd_points if forward_pe is not None else (
+            percentile_score(pe_pct) if forward_note else None
+        )),
+        "ev_ebitda": None if loss_making else ev_ebitda_score(ev_ebitda),
+    }
+    if selected:
+        scores = [
+            default_scores.get(key) for key in selected
+            if key not in disabled
+        ]
+        if "forward_pe" in selected and forward_pe is None and forward_note and not loss_making:
+            # 无一致预期时回退静态 PE 分位，并在指标上注明
+            if "pe_percentile" not in selected:
+                scores.append(percentile_score(pe_pct))
+    else:
+        scores = [
+            default_scores["pe_percentile"],
+            default_scores["pb_percentile"],
+            default_scores["peg"],
+            default_scores["dividend_yield"],
+        ]
     score = average_available_scores(scores)
     risks: list[str] = []
     if pe_pct is not None and pb_pct is not None and pe_pct > 80 and pb_pct > 80 and not loss_making:
@@ -862,7 +1285,14 @@ def _build_price_card(
         ),
         metric("pb", "PB(LF)", pb, unit="倍", tooltip="daily-basic.pb。点击可看同业对比。", extra={"peer_metric": "pb"}),
         _loss_metric("dividend_yield", "股息率", dy, unit="%", tooltip="优先 dv_ttm，口径为近 12 个月"),
-        _loss_metric("pe_percentile", "PE 历史分位", pe_pct, unit="%", tooltip="近样本历史分位，非行业分位"),
+        _loss_metric(
+            "pe_percentile", "PE 历史分位", pe_pct, unit="%",
+            tooltip=(
+                "成长型禁用静态 PE 历史分位进主分"
+                if "pe_percentile" in disabled
+                else "近样本历史分位，非行业分位"
+            ),
+        ),
         _loss_metric("pb_percentile", "PB 历史分位", pb_pct, unit="%", tooltip="近样本历史分位，非行业分位"),
         metric(
             "pe_industry_percentile", "PE 行业分位", None, unit="%",
@@ -872,26 +1302,31 @@ def _build_price_card(
             display=loss_label if loss_making else None,
             extra={"peer_metric": "pe_ttm", "industry_percentile": True},
         ),
-        metric(
-            "peg", "PEG", None if loss_making or pe_missing else peg, unit="倍",
-            tooltip=(
-                PEG_BASIS_NOTE
-                + ("；机构数<3 已降权" if growth.get("low_coverage") else "")
-                + (
-                    "；增速有值但无 PE，PEG 不适用"
-                    if pe_missing and growth.get("growth_pct") is not None
-                    else ""
-                )
-            ),
-            not_applicable=loss_making or pe_missing,
-            na_reason=peg_label,
-            display=peg_label,
-            extra={
-                "basis": "eps_consensus",
-                "low_coverage": growth.get("low_coverage"),
-                "growth_pct": growth.get("growth_pct"),
-                "pe_missing": pe_missing,
-            },
+        (
+            _na_metric("peg", "PEG", unit="倍", tooltip="金融型不以 PEG 作主估值")
+            if "peg" in disabled
+            else metric(
+                "peg", "PEG", None if loss_making or pe_missing else peg, unit="倍",
+                tooltip=(
+                    PEG_BASIS_NOTE
+                    + ("；机构数<3 已降权" if growth.get("low_coverage") else "")
+                    + (
+                        "；增速有值但无 PE，PEG 不适用"
+                        if pe_missing and growth.get("growth_pct") is not None
+                        else ""
+                    )
+                ),
+                not_applicable=loss_making or pe_missing,
+                na_reason=peg_label,
+                display=peg_label,
+                extra={
+                    "basis": "eps_consensus",
+                    "low_coverage": growth.get("low_coverage"),
+                    "growth_pct": growth.get("growth_pct"),
+                    "pe_missing": pe_missing,
+                },
+                in_score="peg" in selected or not selected,
+            )
         ),
         metric(
             "eps_growth_2y", "未来两年预期 EPS 增速", growth.get("growth_pct"), unit="%",
@@ -900,6 +1335,105 @@ def _build_price_card(
             extra=growth,
         ),
     ]
+    if "forward_pe" in selected or klass == "成长型":
+        fallback = forward_pe is None and bool(forward_note)
+        primary_label = _forecast_year_label(current_eps.get("year"), "当年")
+        forecast_forward_pe = []
+        for row, pe_val in pe_by_year:
+            if row.get("year") is None and not row.get("available"):
+                continue
+            forecast_forward_pe.append({
+                "year": row.get("year"),
+                "eps_avg": row.get("eps_avg"),
+                "forward_pe": None if loss_making else pe_val,
+                "n_institutions": row.get("n_institutions"),
+                "low_coverage": row.get("low_coverage"),
+            })
+        metrics.append(metric(
+            "forward_pe",
+            "前瞻 PE" if fallback else f"{primary_label} 前瞻 PE",
+            None if loss_making else forward_pe, unit="倍",
+            tooltip=(
+                (
+                    "snapshot.price ÷ aspd/eps-forecast 当年 eps_avg"
+                    if fallback else
+                    f"snapshot.price ÷ aspd/eps-forecast {primary_label} 年 eps_avg"
+                )
+                + (f"；{forward_note}" if fallback else "")
+                + ("；机构数<3 已降权" if current_eps.get("low_coverage") else "")
+            ),
+            display=("回退静态 PE" if fallback and not loss_making else None),
+            missing=not fallback and forward_pe is None and not loss_making,
+            not_applicable=loss_making,
+            na_reason=loss_label if loss_making else None,
+            extra={
+                "eps_avg": current_eps.get("eps_avg"),
+                "year": current_eps.get("year"),
+                "n_institutions": current_eps.get("n_institutions"),
+                "low_coverage": current_eps.get("low_coverage"),
+                "fallback_static_pe": fallback,
+                "forward_pe_y1": None if loss_making else forward_pe_y1,
+                "forward_pe_y2": None if loss_making else forward_pe_y2,
+                "forecast_forward_pe": forecast_forward_pe,
+            },
+            in_score=True,
+        ))
+        if not fallback:
+            ref_slots = (
+                ("forward_pe_y1", y1_eps, forward_pe_y1),
+                ("forward_pe_y2", y2_eps, forward_pe_y2),
+            )
+            for ref_key, row, pe_val in ref_slots:
+                if row.get("year") is None and not row.get("available"):
+                    continue
+                if row.get("year") == current_eps.get("year") and row.get("available"):
+                    continue
+                year_label = _forecast_year_label(row.get("year"), "参考")
+                metrics.append(metric(
+                    ref_key,
+                    f"{year_label} 前瞻 PE",
+                    None if loss_making else pe_val, unit="倍",
+                    tooltip=(
+                        f"snapshot.price ÷ aspd/eps-forecast {year_label} 年 eps_avg"
+                        + ("；机构数<3" if row.get("low_coverage") else "")
+                    ),
+                    missing=pe_val is None and not loss_making,
+                    not_applicable=loss_making,
+                    na_reason=loss_label if loss_making else None,
+                    extra={
+                        "eps_avg": row.get("eps_avg"),
+                        "year": row.get("year"),
+                        "n_institutions": row.get("n_institutions"),
+                        "low_coverage": row.get("low_coverage"),
+                    },
+                    in_score=False,
+                ))
+    if "ev_ebitda" in selected:
+        metrics.append(
+            _na_metric(
+                "ev_ebitda", "EV/EBITDA", unit="倍",
+                tooltip="金融型或 EBITDA≤0 不适用",
+            )
+            if finance_na or (ebitda is not None and ebitda <= 0)
+            else metric(
+                "ev_ebitda", "EV/EBITDA", ev_ebitda, unit="倍",
+                tooltip="EV≈daily_basic.total_mv×10000+有息负债−货币资金；÷ income.ebitda；两者都有才计",
+                extra={"ev": ev, "ebitda": ebitda, "unit": "yuan"},
+                in_score=ev_ebitda is not None,
+            )
+        )
+    if "ps_ttm" in display_extra or klass == "消费型":
+        metrics.append(metric(
+            "ps_ttm", "PS(TTM)", ps_ttm, unit="倍",
+            tooltip="daily-basic.ps_ttm；消费型展示，不替代 PE 主分",
+        ))
+    if "dcf" in display_extra or klass == "消费型":
+        from .profile import unavailable_copy
+        metrics.append(_unavailable_metric(
+            "dcf", "DCF",
+            reason=unavailable_copy("dcf", "暂不提供"),
+            tooltip="无折现现金流源，禁止模拟",
+        ))
     return {
         "key": "price",
         "name": SCORE_LABELS["price"],
@@ -957,12 +1491,18 @@ def _technical_tags(factors: Mapping[str, Any], kline: Mapping[str, Any]) -> lis
     return tags
 
 
-def _announcement_tags(payload: Any) -> list[dict[str, Any]]:
+def _keyword_tags(payload: Any, keywords: Iterable[str]) -> list[dict[str, Any]]:
+    """Reuse announcement-title matching: first hit per unique keyword."""
     tags: list[dict[str, Any]] = []
     seen: set[str] = set()
+    names = [str(item).strip() for item in keywords if str(item).strip()]
+    if not names:
+        return tags
     for row in _items(payload):
         title = str(row.get("title") or "")
-        for keyword in ANNOUNCEMENT_KEYWORDS:
+        if not title:
+            continue
+        for keyword in names:
             if keyword in title and keyword not in seen:
                 seen.add(keyword)
                 tags.append({
@@ -971,6 +1511,19 @@ def _announcement_tags(payload: Any) -> list[dict[str, Any]]:
                     "date": _normalise_date(row.get("date") or row.get("ann_date")),
                 })
     return tags
+
+
+def _announcement_tags(payload: Any) -> list[dict[str, Any]]:
+    return _keyword_tags(payload, ANNOUNCEMENT_KEYWORDS)
+
+
+def _industry_catalyst_tags(
+    payload: Any,
+    profile: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    from .profile import catalyst_keywords_for
+
+    return _keyword_tags(payload, catalyst_keywords_for(_mapped_class(profile)))
 
 
 def _float_ratio(events: Mapping[str, Any], snapshot: Mapping[str, Any]) -> dict[str, Any]:
@@ -1143,14 +1696,19 @@ def _build_catalyst_card(
     announcement_payload: Any,
     fund_payload: Any,
     research_payload: Any,
+    profile: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    from .profile import industry_catalyst_bonus
+
     dividend = events.get("dividend") if isinstance(events.get("dividend"), Mapping) else {}
     repurchase = events.get("repurchase") if isinstance(events.get("repurchase"), Mapping) else {}
     float_info = _float_ratio(events, snapshot)
     inflection = _earnings_inflection(indicator_rows)
     tech_tags = _technical_tags(factors, kline)
     ann_tags = _announcement_tags(announcement_payload)
+    industry_tags = _industry_catalyst_tags(announcement_payload, profile)
     fund = _fund_or_research(fund_payload, research_payload, snapshot)
+    industry_bonus = industry_catalyst_bonus(len(industry_tags))
 
     score = 70.0
     if inflection.get("label") in {"转正", "加速"}:
@@ -1165,6 +1723,7 @@ def _build_catalyst_card(
         score -= 30.0
     if any(tag["keyword"] == "减持" for tag in ann_tags):
         score -= 20.0
+    score += industry_bonus
     score = max(0.0, min(100.0, score))
 
     risks: list[str] = []
@@ -1227,6 +1786,21 @@ def _build_catalyst_card(
             tooltip="aspd/announcements 标题含 减持/合同/回购/中标，仅标签；无匹配则近期无重点公告",
             extra={"tags": ann_tags},
         ),
+        metric(
+            "industry_catalyst_tags", "行业催化剂", None,
+            display=(
+                "行业催化剂：" + "/".join(tag["keyword"] for tag in industry_tags)
+                if industry_tags
+                else "无行业催化标签"
+            ),
+            missing=False,
+            tooltip=(
+                "分行业催化剂词典命中公告标题；每标签 +2、封顶 +6；无命中不扣分"
+                + (f"；本次 +{industry_bonus:.0f}" if industry_bonus else "")
+            ),
+            extra={"tags": industry_tags, "bonus": industry_bonus},
+            in_score=bool(industry_tags),
+        ),
         _fund_holdings_metric(fund),
     ]
     return {
@@ -1256,23 +1830,29 @@ def build_cards(context: Mapping[str, Any]) -> dict[str, Any]:
     kline = context.get("kline") if isinstance(context.get("kline"), Mapping) else {}
     fund = _fund_or_research(context.get("fund_portfolio"), context.get("research"), snapshot)
     industry = context.get("industry") if isinstance(context.get("industry"), Mapping) else {}
+    profile = _profile_from(
+        context.get("profile") if isinstance(context.get("profile"), Mapping) else None,
+        industry,
+    )
 
     return {
         "business": _build_business_card(
-            indicator_rows, income_rows, balance_rows, cashflow_rows, mainbz_rows, industry,
+            indicator_rows, income_rows, balance_rows, cashflow_rows, mainbz_rows, industry, profile,
         ),
-        "company": _build_company_card(indicator_rows, income_rows, risk, fund, industry),
+        "company": _build_company_card(indicator_rows, income_rows, risk, fund, industry, profile),
         "finance": _build_finance_card(
-            income_rows, balance_rows, cashflow_rows, indicator_rows, risk, industry,
+            income_rows, balance_rows, cashflow_rows, indicator_rows, risk, industry, profile,
         ),
         "price": _build_price_card(
             snapshot, valuation, context.get("forecast"), income_rows, indicator_rows,
+            balance_rows, profile, industry,
         ),
         "catalyst": _build_catalyst_card(
             events, indicator_rows, snapshot, factors, kline,
             context.get("announcements"),
             context.get("fund_portfolio"),
             context.get("research"),
+            profile,
         ),
     }
 
@@ -1365,10 +1945,31 @@ def score_from_cards(
     cards: Mapping[str, Any],
     *,
     risk_penalties: Mapping[str, Any] | None = None,
+    profile: Mapping[str, Any] | None = None,
+    weights: Mapping[str, Any] | None = None,
+    flags: Mapping[str, Any] | None = None,
+    indicator_rows: Any = None,
+    cashflow_rows: Any = None,
 ) -> dict[str, Any]:
+    from .profile import apply_rating_guards, weights_for_profile
+
     scores = {key: (cards.get(key) or {}).get("score") for key in DIMENSION_KEYS}
     coverage = {key: (cards.get(key) or {}).get("coverage", 1.0) for key in DIMENSION_KEYS}
-    return calculate_score(scores=scores, coverage=coverage, risk_penalties=risk_penalties)
+    resolved = weights if weights is not None else weights_for_profile(profile)
+    result = calculate_score(
+        scores=scores,
+        coverage=coverage,
+        risk_penalties=risk_penalties,
+        weights=resolved,
+    )
+    return apply_rating_guards(
+        result,
+        profile,
+        cards,
+        flags=flags,
+        indicator_rows=indicator_rows,
+        cashflow_rows=cashflow_rows,
+    )
 
 
 def _quality_word(score: Any) -> str:
@@ -1404,6 +2005,25 @@ def _compete_word(company_score: Any) -> str:
     return "壁垒尚不清晰"
 
 
+CONCLUSION_SOFT_LIMIT = 160
+
+
+def split_rule_conclusion(text: str, *, limit: int = CONCLUSION_SOFT_LIMIT) -> str:
+    """Keep one paragraph under ``limit``; otherwise split after the first sentence."""
+    raw = str(text or "").strip()
+    if len(raw) <= limit:
+        return raw
+    first = raw.find("。")
+    if 8 <= first < limit:
+        rest = raw[first + 1:].strip()
+        if rest:
+            return f"{raw[: first + 1]}\n\n{rest}"
+    cut = raw.rfind("，", 0, limit)
+    if cut < 8:
+        cut = limit
+    return f"{raw[:cut]}\n\n{raw[cut:].lstrip('，')}"
+
+
 def build_rule_conclusion(
     *,
     name: str | None,
@@ -1411,20 +2031,36 @@ def build_rule_conclusion(
     cards: Mapping[str, Any],
     rating: str | None,
     pe_percentile: Any = None,
+    profile: Mapping[str, Any] | None = None,
 ) -> str:
-    """PRD ≤100 字规则结论模板。"""
+    """规则结论：可选「大类·周期·风格」前缀，软上限约 160 字，超长分两段。"""
     company = cards.get("company") if isinstance(cards.get("company"), Mapping) else {}
     finance = cards.get("finance") if isinstance(cards.get("finance"), Mapping) else {}
     catalyst = cards.get("catalyst") if isinstance(cards.get("catalyst"), Mapping) else {}
     focus = catalyst.get("focus") if isinstance(catalyst.get("focus"), list) and catalyst.get("focus") else ["后续催化"]
     risks = finance.get("risks") or company.get("risks") or ["估值与基本面变化"]
-    text = (
+    body = (
         f"{name or '该公司'}在{industry_label or '所属行业'}中具备{_compete_word(company.get('score'))}，"
         f"财务质量{_quality_word(finance.get('score'))}，"
         f"当前估值处于{_valuation_word(pe_percentile)}。"
         f"未来关注{focus[0]}与{risks[0]}。综合评级：{rating or '中性'}。"
     )
-    return text[:100]
+    if isinstance(profile, Mapping) and (
+        profile.get("industry_class") or profile.get("style") or profile.get("cycle")
+    ):
+        cycle = profile.get("cycle")
+        cycle_label = "未知" if cycle in (None, "", "unknown") else str(cycle)
+        prefix = "·".join(
+            [
+                str(profile.get("industry_class") or "未分类"),
+                cycle_label,
+                str(profile.get("style") or "平衡型"),
+            ]
+        )
+        text = f"{prefix}。{body}"
+    else:
+        text = body
+    return split_rule_conclusion(text)
 
 
 def context_from_aggregate(aggregate: Mapping[str, Any]) -> dict[str, Any]:
@@ -1463,18 +2099,33 @@ def ensure_v2_aggregate(aggregate: Mapping[str, Any]) -> dict[str, Any]:
         and isinstance(payload.get("cards"), Mapping)
         and is_v2_score(payload.get("score") if isinstance(payload.get("score"), Mapping) else None)
     )
-    cards = build_cards(context_from_aggregate(payload))
     risk = payload.get("risk") if isinstance(payload.get("risk"), Mapping) else {}
     penalty = risk.get("risk_penalty") if isinstance(risk.get("risk_penalty"), Mapping) else {}
-    score = score_from_cards(cards, risk_penalties=penalty.get("items") if isinstance(penalty, Mapping) else None)
+    industry = payload.get("industry") if isinstance(payload.get("industry"), Mapping) else {}
+    if not industry.get("label"):
+        industry = build_industry(
+            payload.get("sw_industry"),
+            payload.get("comparable") if isinstance(payload.get("comparable"), Mapping) else {},
+        )
+    from .profile import build_profile
+
+    profile = build_profile(industry)
+    context = context_from_aggregate(payload)
+    context["industry"] = industry
+    context["profile"] = profile
+    cards = build_cards(context)
+    score = score_from_cards(
+        cards,
+        risk_penalties=penalty.get("items") if isinstance(penalty, Mapping) else None,
+        profile=profile,
+        indicator_rows=context.get("indicator_rows"),
+        cashflow_rows=context.get("cashflow_rows"),
+    )
     snapshot = payload.get("score") if isinstance(payload.get("score"), Mapping) else {}
     if isinstance(snapshot.get("data_snapshot"), Mapping):
         score["data_snapshot"] = dict(snapshot["data_snapshot"])
     if not already_v2:
         score["recomputed_note"] = "按 2.0 重算"
-    industry = payload.get("industry") if isinstance(payload.get("industry"), Mapping) else {}
-    if not industry.get("label"):
-        industry = build_industry(payload.get("sw_industry"), payload.get("comparable") if isinstance(payload.get("comparable"), Mapping) else {})
     report_period = (
         cards.get("business", {}).get("period")
         or (score.get("data_snapshot") or {}).get("fundamental_period")
@@ -1483,6 +2134,7 @@ def ensure_v2_aggregate(aggregate: Mapping[str, Any]) -> dict[str, Any]:
     payload["cards"] = cards
     payload["score"] = score
     payload["industry"] = industry
+    payload["profile"] = profile
     payload["report_period"] = report_period
     payload["report_period_note"] = _period_note(report_period)
     payload["rule_conclusion"] = build_rule_conclusion(
@@ -1491,6 +2143,7 @@ def ensure_v2_aggregate(aggregate: Mapping[str, Any]) -> dict[str, Any]:
         cards=cards,
         rating=score.get("rating"),
         pe_percentile=(payload.get("valuation") or {}).get("pe_percentile") if isinstance(payload.get("valuation"), Mapping) else None,
+        profile=profile,
     )
     return payload
 
@@ -1504,6 +2157,7 @@ __all__ = [
     "NA_INDUSTRY_METRIC_KEYS",
     "PEERS_UNAVAILABLE_DISPLAY",
     "PEERS_UNAVAILABLE_REASONS",
+    "CONCLUSION_SOFT_LIMIT",
     "PEG_BASIS_NOTE",
     "PERCENTILE_PHASE2_NOTE",
     "PERIOD_NOTE_SUFFIX",
@@ -1520,4 +2174,5 @@ __all__ = [
     "metric",
     "na_industry_names",
     "score_from_cards",
+    "split_rule_conclusion",
 ]

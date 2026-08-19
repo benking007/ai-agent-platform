@@ -21,3 +21,26 @@ FIN_DATA_DIR=/root/workspace/ai-agent-platform/services/fin_data
 10 16 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && python3 crawl_kline_stats.py >> $FIN_DATA_DIR/logs/kline_stats.log 2>&1
 # ---- 港股红K线统计（收盘后每天16:20执行，晚于A股16:10） ----
 20 16 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && python3 crawl_hk_kline_stats.py >> $FIN_DATA_DIR/logs/hk_kline_stats.log 2>&1
+# ---- 全量端点健康探针（独立 probe_stats，不污染 usage_stats） ----
+*/5 * * * * source $ENV_FILE && cd $FIN_DATA_DIR && python3 strategies/health_probe.py >> $FIN_DATA_DIR/logs/health_probe.log 2>&1
+
+# ---- 黄金跟踪 Agent ----
+0 8 * * 1-5 cd /root/workspace/ai-agent-platform/agents/gold-tracker && bash scripts/run_daily.sh
+30 8 * * 1-5 cd /root/workspace/ai-agent-platform/agents/gold-intraday && bash scripts/run_window.sh premarket
+30 14 * * 1-5 cd /root/workspace/ai-agent-platform/agents/gold-intraday && bash scripts/run_window.sh afternoon
+30 20 * * 1-5 cd /root/workspace/ai-agent-platform/agents/gold-intraday && bash scripts/run_window.sh evening
+
+# ---- portfolio-tracker ----
+# [disabled 2026-08-17] 30 15 * * 1-5 source $ENV_FILE && cd /root/workspace/ai-agent-platform/agents/portfolio-tracker && python3 scripts/closing_brief.py
+# [disabled 2026-08-17] 0 18 * * 1-5 source $ENV_FILE && cd /root/workspace/ai-agent-platform/agents/portfolio-tracker && python3 scripts/capital_flow_supplement.py
+# [disabled 2026-08-17] 0 9 * * 1-5 source $ENV_FILE && cd /root/workspace/ai-agent-platform/agents/portfolio-tracker && python3 scripts/morning_brief.py
+# [disabled 2026-08-17] 0 9 * * 6 source $ENV_FILE && cd /root/workspace/ai-agent-platform/agents/portfolio-tracker && python3 scripts/fundamental_review.py
+# [disabled 2026-08-17] 0 10 * * 7 source $ENV_FILE && cd /root/workspace/ai-agent-platform/agents/portfolio-tracker && python3 scripts/weekly_review.py
+
+# fin-data Yahoo SQLite fallback: run only when MySQL cron store is not writable
+0 6 * * 2-6 /bin/bash -lc 'set -a; . "$ENV_FILE"; set +a; cd "$FIN_DATA_DIR"; .venv/bin/python3 -c "from db_connection import get_connection; c=get_connection(); assert type(c).__name__==\"_MySQLConnectionWrapper\"; c.execute(\"UPDATE cron_tasks SET updated_at=updated_at WHERE source_id=0x7961686f6f5f63616368655f70726568656174\"); c.rollback(); c.close()" >/dev/null 2>&1 || .venv/bin/python3 -c "from cron_store import run_sqlite_fallback_source_impl; print(run_sqlite_fallback_source_impl(\"yahoo_cache_preheat\"))" >> logs/yahoo_preheat_fallback.log 2>&1'
+# ---- iFund quarterly holdings incremental sync (window-gated) ----
+0 8 * * * /root/workspace/ifund/backend/scripts/quarterly_holdings_sync.sh
+0 20 * * 1-5 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
+0 8 * * 2-6 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py --round morning >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
+0 12 * * 2-6 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py --round noon >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1

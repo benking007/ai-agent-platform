@@ -1,0 +1,21 @@
+{
+  "code": "300846",
+  "items": [
+    {
+      "code": "300846",
+      "as_of": "2026-08-18",
+      "score": 56.0,
+      "rating": "中性",
+      "breakdown": {
+        "business": 50.0,
+        "company": 50.0,
+        "finance": 50.0,
+        "price": 50.0,
+        "catalyst": 90.0
+      },
+      "style": "进攻型",
+      "industry_class": "成长型",
+      "recorded_at": "2026-08-19T09:12:10.936+08:00"
+    }
+  ]
+}

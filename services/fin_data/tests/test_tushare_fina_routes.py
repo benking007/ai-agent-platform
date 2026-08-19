@@ -85,6 +85,10 @@ def client(monkeypatch):
              "rest_pledge": 2000.0, "total_share": 30000.0,
              "pledge_ratio": 33.33},
         ],
+        "stk_holdernumber": [
+            {"ts_code": "600519.SH", "ann_date": "20260815",
+             "end_date": "20260630", "holder_num": 296404},
+        ],
     }
 
     def fake_call(api_name, **kwargs):
@@ -301,6 +305,24 @@ def test_pledge_stat_with_end_date(client):
     assert r.status_code == 200
     assert cap[-1][0] == "pledge_stat"
     assert r.json()["items"][0]["pledge_ratio"] == 33.33
+
+
+def test_holdernumber_requires_ts_code(client):
+    c, _ = client
+    r = c.get("/api/v1/tushare/fina/holdernumber")
+    assert r.status_code == 422
+
+
+def test_holdernumber_routes(client):
+    c, cap = client
+    r = c.get(
+        "/api/v1/tushare/fina/holdernumber",
+        params={"ts_code": "600519.SH", "limit": 16},
+    )
+    assert r.status_code == 200
+    assert cap[-1][0] == "stk_holdernumber"
+    assert cap[-1][1]["ts_code"] == "600519.SH"
+    assert r.json()["items"][0]["holder_num"] == 296404
 
 
 # ---- error normalisation -------------------------------------------------

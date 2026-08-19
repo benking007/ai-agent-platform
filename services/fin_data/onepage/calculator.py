@@ -790,6 +790,108 @@ def dividend_yield_score(yield_percent: Any) -> float | None:
                                       (0.5, 40.0), (-1e18, 20.0)))
 
 
+def _upper_band_score(value: Any, bands: tuple[tuple[float, float], ...]) -> float | None:
+    """Apply ordered ``(upper_inclusive, score)`` bands; lower values score higher."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(number):
+        return None
+    for upper_bound, score in sorted(bands):
+        if number <= upper_bound:
+            return float(score)
+    return float(bands[-1][1])
+
+
+def quality_percentile_score(percentile: Any) -> float | None:
+    """High historical/peer percentile → high quality score (margins, not PE)."""
+    return _band_score(percentile, ((80.0, 100.0), (60.0, 80.0), (40.0, 60.0),
+                                   (20.0, 40.0), (-1e18, 20.0)))
+
+
+def rd_exp_ratio_score(ratio_percent: Any) -> float | None:
+    """Score R&D / revenue (percentage points); higher investment scores higher."""
+    return _band_score(ratio_percent, ((10.0, 100.0), (5.0, 85.0), (3.0, 70.0),
+                                      (1.0, 55.0), (-1e18, 40.0)))
+
+
+def sell_exp_ratio_score(ratio_percent: Any) -> float | None:
+    """Score selling expense / revenue; lower ratio scores higher for consumer brands."""
+    return _upper_band_score(ratio_percent, ((8.0, 100.0), (15.0, 80.0), (25.0, 60.0),
+                                            (40.0, 40.0), (1e18, 20.0)))
+
+
+def contract_liab_to_rev_score(ratio_percent: Any) -> float | None:
+    """Score contract liability / revenue; higher prepayments signal pricing power."""
+    return _band_score(ratio_percent, ((40.0, 100.0), (20.0, 80.0), (10.0, 60.0),
+                                      (5.0, 40.0), (-1e18, 20.0)))
+
+
+def capex_to_depr_score(ratio: Any) -> float | None:
+    """Score capex / depreciation; near-or-above replacement is healthier."""
+    return _band_score(ratio, ((0.8, 100.0), (0.5, 80.0), (0.3, 60.0),
+                              (0.1, 40.0), (-1e18, 20.0)))
+
+
+def cfo_to_revenue_score(ratio_percent: Any) -> float | None:
+    """Score operating cash flow / revenue (percentage points)."""
+    return _band_score(ratio_percent, ((20.0, 100.0), (10.0, 80.0), (5.0, 60.0),
+                                      (0.0, 40.0), (-1e18, 0.0)))
+
+
+def ebitda_interest_coverage_score(ratio: Any) -> float | None:
+    """Score EBITDA / interest expense. Missing EBITDA stays missing."""
+    return _band_score(ratio, ((8.0, 100.0), (4.0, 80.0), (2.0, 60.0),
+                              (1.0, 40.0), (-1e18, 20.0)))
+
+
+def forward_pe_score(forward_pe: Any) -> float | None:
+    """Score forward PE (price / consensus EPS); lower is cheaper."""
+    try:
+        number = float(forward_pe)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(number) or number <= 0:
+        return None
+    return _upper_band_score(number, ((20.0, 100.0), (30.0, 80.0), (45.0, 60.0),
+                                     (60.0, 40.0), (1e18, 20.0)))
+
+
+def ev_ebitda_score(ratio: Any) -> float | None:
+    """Score EV/EBITDA; both inputs must exist and EBITDA must be positive."""
+    try:
+        number = float(ratio)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(number) or number <= 0:
+        return None
+    return _upper_band_score(number, ((6.0, 100.0), (10.0, 80.0), (15.0, 60.0),
+                                     (20.0, 40.0), (1e18, 20.0)))
+
+
+def gross_margin_trend_score(values: Iterable[Any]) -> float | None:
+    """Score multi-period gross-margin trend using last minus first (percentage points)."""
+    series = [float(item) for item in _finite_values(values)]
+    if len(series) < 2:
+        return None
+    return _band_score(series[-1] - series[0], ((2.0, 100.0), (0.0, 80.0),
+                                                (-2.0, 60.0), (-5.0, 40.0),
+                                                (-1e18, 20.0)))
+
+
+def cfo_positive_score(cfo: Any) -> float | None:
+    """Cyclical-bottom cash-flow continuity: operating CFO must stay positive."""
+    number = None
+    try:
+        number = float(cfo)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(number):
+        return None
+    return 100.0 if number > 0.0 else 20.0
+
+
 def average_available_scores(values: Iterable[Any]) -> float:
     """Average finite scores; missing inputs stay missing instead of becoming 0."""
     scores = []
@@ -803,6 +905,25 @@ def average_available_scores(values: Iterable[Any]) -> float:
     return float(sum(scores) / len(scores)) if scores else 50.0
 
 
+def resolve_score_weights(weights: Mapping[str, Any] | None = None) -> dict[str, float]:
+    """Return five-dimension weights; missing/invalid keys fall back to SCORE_WEIGHTS."""
+    if not isinstance(weights, Mapping) or not weights:
+        return dict(SCORE_WEIGHTS)
+    result: dict[str, float] = {}
+    for name, default in SCORE_WEIGHTS.items():
+        raw = weights.get(name, default)
+        try:
+            number = float(raw)
+        except (TypeError, ValueError):
+            number = default
+        if not np.isfinite(number) or number < 0:
+            number = default
+        result[name] = number
+    if sum(result.values()) <= 0:
+        return dict(SCORE_WEIGHTS)
+    return result
+
+
 def calculate_score(
     fundamental: Mapping[str, Any] | Any | None = None,
     valuation: Any | None = None,
@@ -814,6 +935,7 @@ def calculate_score(
     coverage: Mapping[str, Any] | None = None,
     risk_penalties: Mapping[str, Any] | None = None,
     risk_penalty: Any | None = None,
+    weights: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Calculate the weighted five-dimension score and rating.
 
@@ -821,13 +943,15 @@ def calculate_score(
     is clamped to 0--100; missing/non-numeric dimensions become neutral 50.
 
     Configured 2.0 weights are business 25%, company 25%, finance 20%,
-    price 20%, and catalyst 10%. ``coverage`` is a 0--1 source completeness
-    ratio. A fully missing dimension (coverage 0) keeps its configured weight
-    and is scored as neutral 50, so dropping data cannot upgrade the total.
-    Partial coverage still scales that dimension's weight and the remaining
-    effective weights are renormalized to 100%. Configured ``weights`` stay
-    in the response for auditability. Negative-list deductions are applied
-    after the weighted base score.
+    price 20%, and catalyst 10%. ``weights`` may override that preset (profile
+    进攻/平衡/防御); the default keeps the existing 169 tests unchanged.
+    ``coverage`` is a 0--1 source completeness ratio. A fully missing
+    dimension (coverage 0) keeps its configured weight and is scored as
+    neutral 50, so dropping data cannot upgrade the total. Partial coverage
+    still scales that dimension's weight and the remaining effective weights
+    are renormalized to 100%. Configured ``weights`` stay in the response for
+    auditability. Negative-list deductions are applied after the weighted
+    base score.
     """
     if scores is not None:
         raw: Mapping[str, Any] = scores
@@ -842,6 +966,7 @@ def calculate_score(
             "catalyst": sentiment,
         }
 
+    weight_map = resolve_score_weights(weights)
     breakdown = {
         name: normalize_score(raw.get(name))
         for name in SCORE_WEIGHTS
@@ -858,9 +983,9 @@ def calculate_score(
             breakdown[name] = 50.0
     covered_weights = {
         name: (
-            SCORE_WEIGHTS[name]
+            weight_map[name]
             if coverage_values[name] <= 0.0
-            else SCORE_WEIGHTS[name] * coverage_values[name]
+            else weight_map[name] * coverage_values[name]
         )
         for name in SCORE_WEIGHTS
     }
@@ -871,7 +996,7 @@ def calculate_score(
             for name in SCORE_WEIGHTS
         }
     else:
-        effective_weights = dict(SCORE_WEIGHTS)
+        effective_weights = dict(weight_map)
     contributions = {
         name: round(breakdown[name] * effective_weights[name] / 100.0, 4)
         for name in SCORE_WEIGHTS
@@ -897,7 +1022,7 @@ def calculate_score(
         "risk_penalties": dict(risk_penalties or {}),
         "breakdown": breakdown,
         "contributions": contributions,
-        "weights": dict(SCORE_WEIGHTS),
+        "weights": dict(weight_map),
         "effective_weights": effective_weights,
         "coverage": coverage_values,
         "rating": rating_for_score(total),
@@ -924,10 +1049,18 @@ __all__ = [
     "calculate_moving_average",
     "calculate_moving_averages",
     "calculate_score",
+    "capex_to_depr_score",
+    "cfo_positive_score",
     "cfo_to_ni_score",
+    "cfo_to_revenue_score",
+    "contract_liab_to_rev_score",
     "cross_sectional_percentile",
     "detect_cashflow_divergence",
     "dividend_yield_score",
+    "ebitda_interest_coverage_score",
+    "ev_ebitda_score",
+    "forward_pe_score",
+    "gross_margin_trend_score",
     "flow_score_from_20d",
     "fundamental_score_from_metrics",
     "get_rating_thresholds",
@@ -946,10 +1079,14 @@ __all__ = [
     "peg_score",
     "percentile_score",
     "pledge_ratio_score",
+    "quality_percentile_score",
+    "rd_exp_ratio_score",
+    "sell_exp_ratio_score",
     "risk_penalty",
     "roe_score",
     "roe_three_year_score",
     "rating_for_score",
+    "resolve_score_weights",
     "rolling_annualized_volatility",
     "rolling_percentile",
     "score_dimensions",

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 from .schema import get_connection
@@ -32,6 +33,9 @@ from .store import (
     _norm_code,
     _now,
 )
+
+
+log = logging.getLogger("fin-data.industry_leaders.importer")
 
 
 # 各数据源默认权重（可后续做成配置）
@@ -249,10 +253,14 @@ def auto_demote_and_retire(
             elif tier == 2 and score < demote_tier2_below:
                 new_tier = 3
             if new_tier != tier:
-                update_leader(
-                    r["id"], tier=new_tier, tag=LeaderTag.SUB if new_tier == 2 else LeaderTag.CANDIDATE,
-                    db_path=db_path,
-                )
+                try:
+                    update_leader(
+                        r["id"], tier=new_tier, tag=LeaderTag.SUB if new_tier == 2 else LeaderTag.CANDIDATE,
+                        db_path=db_path,
+                    )
+                except Exception as e:
+                    log.warning("auto_demote skip id=%s err=%r", r["id"], e)
+                    continue
                 demoted += 1
                 demoted_items.append({
                     "id": r["id"], "stock_code": r["stock_code"],
@@ -264,6 +272,8 @@ def auto_demote_and_retire(
         cutoff = conn.execute(
             "SELECT DATE_SUB(NOW(), INTERVAL %s DAY)", (int(silent_days),)
         ).fetchone()[0]
+        # MySQL 返回 datetime，统一归一为 YYYY-MM-DD 字符串，与 created_at[:10] 比较
+        cutoff = str(cutoff)[:10] if cutoff else ""
         rows = conn.execute(sql, params).fetchall()
         for r in rows:
             if float(r["score"] or 0) >= retire_below:
@@ -276,7 +286,11 @@ def auto_demote_and_retire(
             # 仅 added 或者最近事件早于 cutoff 才退；decayed 也算事件，避免新入池立即退
             if last_evt and last_evt[:10] >= cutoff:
                 continue
-            remove_leader(r["id"], end_date=date_str, note=f"auto_retire score<{retire_below} silent>{silent_days}d", db_path=db_path)
+            try:
+                remove_leader(r["id"], end_date=date_str, note=f"auto_retire score<{retire_below} silent>{silent_days}d", db_path=db_path)
+            except Exception as e:
+                log.warning("auto_retire skip id=%s err=%r", r["id"], e)
+                continue
             retired += 1
             retired_items.append({
                 "id": r["id"], "stock_code": r["stock_code"],
@@ -395,11 +409,13 @@ def _try_auto_admit(
         cutoff = conn.execute(
             "SELECT DATE_SUB(NOW(), INTERVAL %s DAY)", (int(ADMIT_WINDOW_DAYS),)
         ).fetchone()[0]
+        # MySQL 返回 datetime，归一为 YYYY-MM-DD 字符串再进 SQL 比较
+        cutoff = str(cutoff)[:10] if cutoff else ""
         cur = conn.execute(
             """SELECT change_type, to_value FROM industry_leader_history
-               WHERE industry_code=? AND stock_code=?
-                 AND change_type LIKE 'auto_admit_pending_%'
-                 AND substr(created_at,1,10) >= ?""",
+               WHERE industry_code=%s AND stock_code=%s
+                 AND change_type LIKE 'auto_admit_pending_%%'
+                 AND substr(created_at,1,10) >= %s""",
             (industry_code, stock_code, cutoff),
         )
         sources_seen: set[str] = set()
@@ -458,13 +474,17 @@ def import_from_yp_topic(
             name = (s.get("name") or "").strip()
             rank = int(s.get("rank") or 99)
             delta = rank_score.get(rank, 5.0)
-            r = _upsert_candidate(
-                industry_code=ind_code, industry_name=f"题材-{plate_name}",
-                stock_code=code, stock_name=name,
-                source=LeaderSource.YP_TOPIC,
-                reason=f"yp_topic[{date_str}] {plate_name} rank={rank}",
-                score_delta=delta, db_path=db_path,
-            )
+            try:
+                r = _upsert_candidate(
+                    industry_code=ind_code, industry_name=f"题材-{plate_name}",
+                    stock_code=code, stock_name=name,
+                    source=LeaderSource.YP_TOPIC,
+                    reason=f"yp_topic[{date_str}] {plate_name} rank={rank}",
+                    score_delta=delta, db_path=db_path,
+                )
+            except Exception as e:
+                log.warning("import_from_yp_topic skip stock=%s err=%r", code, e)
+                continue
             if r:
                 n_upsert += 1
     return {
@@ -499,12 +519,16 @@ def import_from_org_trade(
             delta = 10.0
         else:
             delta = 5.0
-        ups = _bump_score_for_existing(
-            stock_code=code, stock_name=name,
-            source=LeaderSource.ORG_TRADE,
-            reason=f"org_trade[{date_str}] rank={rank} netBuy={r.get('net_buy_amt')}",
-            score_delta=delta, db_path=db_path, date_str=date_str,
-        )
+        try:
+            ups = _bump_score_for_existing(
+                stock_code=code, stock_name=name,
+                source=LeaderSource.ORG_TRADE,
+                reason=f"org_trade[{date_str}] rank={rank} netBuy={r.get('net_buy_amt')}",
+                score_delta=delta, db_path=db_path, date_str=date_str,
+            )
+        except Exception as e:
+            log.warning("import_from_org_trade skip stock=%s err=%r", code, e)
+            continue
         n_upsert += len(ups)
     return {
         "date": date_str, "source": LeaderSource.ORG_TRADE,
@@ -534,22 +558,30 @@ def import_from_kline_stats(
     for r in rows_red:
         code = r.get("stock_code") or r.get("code") or r.get("symbol") or r.get("secucode") or ""
         name = r.get("stock_name") or r.get("name") or ""
-        ups = _bump_score_for_existing(
-            stock_code=code, stock_name=name,
-            source=LeaderSource.KLINE_STATS,
-            reason=f"kline[{date_str}] red30={r.get('red_days_in_period')}",
-            score_delta=10.0, db_path=db_path, date_str=date_str,
-        )
+        try:
+            ups = _bump_score_for_existing(
+                stock_code=code, stock_name=name,
+                source=LeaderSource.KLINE_STATS,
+                reason=f"kline[{date_str}] red30={r.get('red_days_in_period')}",
+                score_delta=10.0, db_path=db_path, date_str=date_str,
+            )
+        except Exception as e:
+            log.warning("import_from_kline_stats skip stock=%s err=%r", code, e)
+            continue
         n_upsert += len(ups)
     for r in rows_pct:
         code = r.get("stock_code") or r.get("code") or r.get("symbol") or r.get("secucode") or ""
         name = r.get("stock_name") or r.get("name") or ""
-        ups = _bump_score_for_existing(
-            stock_code=code, stock_name=name,
-            source=LeaderSource.KLINE_STATS,
-            reason=f"kline[{date_str}] chgPct={r.get('period_change_pct')}",
-            score_delta=8.0, db_path=db_path, date_str=date_str,
-        )
+        try:
+            ups = _bump_score_for_existing(
+                stock_code=code, stock_name=name,
+                source=LeaderSource.KLINE_STATS,
+                reason=f"kline[{date_str}] chgPct={r.get('period_change_pct')}",
+                score_delta=8.0, db_path=db_path, date_str=date_str,
+            )
+        except Exception as e:
+            log.warning("import_from_kline_stats skip stock=%s err=%r", code, e)
+            continue
         n_upsert += len(ups)
     return {
         "date": date_str, "source": LeaderSource.KLINE_STATS,
@@ -582,12 +614,16 @@ def import_from_xuangubao(
             name = r.get("stock_chi_name") or ""
             days = int(r.get("limit_up_days") or 1)
             delta = max(8.0 * days, 8.0)
-            ups = _bump_score_for_existing(
-                stock_code=code, stock_name=name,
-                source=LeaderSource.XUANGUBAO,
-                reason=f"xuangubao[{date_str}] {pn} 连板{days}",
-                score_delta=delta, db_path=db_path, date_str=date_str,
-            )
+            try:
+                ups = _bump_score_for_existing(
+                    stock_code=code, stock_name=name,
+                    source=LeaderSource.XUANGUBAO,
+                    reason=f"xuangubao[{date_str}] {pn} 连板{days}",
+                    score_delta=delta, db_path=db_path, date_str=date_str,
+                )
+            except Exception as e:
+                log.warning("import_from_xuangubao skip stock=%s err=%r", code, e)
+                continue
             n_upsert += len(ups)
     return {
         "date": date_str, "source": LeaderSource.XUANGUBAO,

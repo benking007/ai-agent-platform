@@ -474,8 +474,8 @@
       : (fallback
         ? (result.message || result.error_detail || result.reason || "AI 服务暂不可用，当前仅显示规则化评分。")
         : (fromCache ? "本次为缓存数据；AI 生成，数字由系统核验。" : "实时计算；AI 生成，数字由系统核验。"));
-    setText("#ai-header-conclusion", conclusion);
-    setText("#ai-conclusion", conclusion);
+    renderConclusionText("#ai-header-conclusion", conclusion);
+    renderConclusionText("#ai-conclusion", conclusion);
     setText("#ai-source", stale ? "解读已失效" : (fallback ? "规则降级" : (fromCache ? "本次为缓存数据" : "实时计算")));
     setText("#ai-notice", notice);
     setText("#ai-usage", stale ? "tokens — · 费用 —" : formatUsageLine(result));
@@ -508,6 +508,56 @@
     }, data);
   }
 
+  function renderConclusionText(selector, text) {
+    var node = $(selector);
+    if (!node) return;
+    var parts = String(text || "").split(/\n\n+/).map(function (part) { return part.trim(); }).filter(Boolean);
+    if (parts.length <= 1) {
+      node.textContent = parts[0] || text || "";
+      return;
+    }
+    node.innerHTML = parts.map(function (part) {
+      return '<span class="conclusion-split">' + esc(part) + "</span>";
+    }).join("");
+  }
+
+  function renderProfileTags(data) {
+    var profile = data && data.profile;
+    var hasProfile = Boolean(profile && (profile.industry_class || profile.style || profile.cycle));
+    var cycle = profile && profile.cycle;
+    var cycleLabel = !cycle || cycle === "unknown" ? (hasProfile ? "未知" : "") : cycle;
+    [
+      ["#hero-profile-class", hasProfile ? (profile.industry_class || "") : ""],
+      ["#hero-profile-cycle", cycleLabel],
+      ["#hero-profile-style", hasProfile ? (profile.style || "") : ""]
+    ].forEach(function (pair) {
+      var node = $(pair[0]);
+      if (!node) return;
+      if (pair[1]) {
+        node.hidden = false;
+        node.textContent = pair[1];
+      } else {
+        node.hidden = true;
+        node.textContent = "";
+      }
+    });
+  }
+
+  function renderProfileCoreMetrics(data) {
+    var node = $("#profile-core-metrics");
+    if (!node) return;
+    var profile = data && data.profile;
+    var metrics = profile && profile.core_metrics;
+    if (Array.isArray(metrics)) metrics = metrics.filter(Boolean).join("、");
+    if (!metrics) {
+      node.hidden = true;
+      node.textContent = "";
+      return;
+    }
+    node.hidden = false;
+    node.textContent = "风格核心指标：" + metrics;
+  }
+
   function ruleFallback(data, reason) {
     var score = data && data.score ? data.score : {};
     var rating = score.rating || "暂无评级";
@@ -531,6 +581,8 @@
     var changeNode = $("#hero-change");
     if (changeNode) changeNode.className = Number.isFinite(change) ? classify(change) : "muted";
     setText("#hero-industry", "行业 " + (industry.label || "数据缺失"));
+    renderProfileTags(data);
+    renderProfileCoreMetrics(data);
     setText("#hero-period", data.report_period_note || (data.report_period ? (data.report_period + " 报告期，非 TTM") : "报告期 —"));
     setText("#snapshot-date", dateText(s.trade_date || data.as_of));
     setText("#rating", ((data.score || {}).rating || "—"));
@@ -621,9 +673,32 @@
     $("#fundamental-history").innerHTML = history.length ? "<table><thead><tr><th>报告期</th><th>ROE</th><th>营收增速</th><th>净利增速</th></tr></thead><tbody>" + history.slice(-8).reverse().map(function (row) { return "<tr><td>" + esc(dateText(row.end_date || row.ann_date)) + "</td><td>" + esc(number(row.roe, 2)) + "</td><td>" + esc(number(row.tr_yoy, 2)) + "</td><td>" + esc(number(row.netprofit_yoy, 2)) + "</td></tr>"; }).join("") + "</tbody></table>" : '<div class="empty-state">暂无财务历史数据</div>';
   }
 
+  function forwardPeAppendixMetrics(data) {
+    var cards = data.cards || {};
+    var price = cards.price || {};
+    var metrics = Array.isArray(price.metrics) ? price.metrics : [];
+    return metrics.filter(function (item) {
+      return item && (
+        item.key === "forward_pe"
+        || item.key === "forward_pe_y1"
+        || item.key === "forward_pe_y2"
+        || item.key === "forward_pe_next"
+      );
+    }).map(function (item) {
+      var year = item.year;
+      var label = year != null && year !== "" ? (year + " 前瞻 PE") : (item.label || "前瞻 PE");
+      return metric(label, item.display || (item.value == null ? "暂无数据" : number(item.value, 2) + "倍"));
+    });
+  }
+
   function renderValuation(data) {
     var v = data.valuation || {}, status = v.percentile_status || {};
-    $("#valuation-grid").innerHTML = [metric("PE(TTM)", number(v.pe_ttm, 2)), metric("PE历史分位", status.pe && status.pe.available ? number(v.pe_percentile, 1) + "%" : "暂无数据"), metric("PB", number(v.pb, 2)), metric("PB历史分位", status.pb && status.pb.available ? number(v.pb_percentile, 1) + "%" : "暂无数据")].join("");
+    $("#valuation-grid").innerHTML = [
+      metric("PE(TTM)", number(v.pe_ttm, 2)),
+      metric("PE历史分位", status.pe && status.pe.available ? number(v.pe_percentile, 1) + "%" : "暂无数据"),
+      metric("PB", number(v.pb, 2)),
+      metric("PB历史分位", status.pb && status.pb.available ? number(v.pb_percentile, 1) + "%" : "暂无数据")
+    ].concat(forwardPeAppendixMetrics(data)).join("");
     var pe = status.pe || {}, pb = status.pb || {};
     setText("#valuation-status", "估值历史样本：PE " + number(pe.sample_count, 0) + " 条，PB " + number(pb.sample_count, 0) + " 条；缺失维度会在评分中降权。");
   }
@@ -689,8 +764,10 @@
         var tip = item.tooltip || item.period_note || "";
         var pendingReasons = { peers_unavailable: 1, peers_not_loaded: 1, sample_empty: 1 };
         var cls = item.missing ? "missing" : ((item.undisclosed || item.not_applicable) ? "undisclosed" : (item.reason && pendingReasons[item.reason] ? "pending" : ""));
-        return '<div class="metric" title="' + esc(tip) + '">' +
+        if (item.in_score) cls += (cls ? " " : "") + "in-score";
+        return '<div class="metric' + (item.in_score ? " metric-in-score" : "") + '" title="' + esc(tip) + '">' +
           '<span class="metric-label">' + esc(item.label || item.key) +
+          (item.in_score ? '<small class="metric-inscore">进分</small>' : "") +
           (item.period_note ? '<small class="metric-hint"> ' + esc(item.period_note) + "</small>" : "") +
           "</span>" +
           '<span class="metric-value ' + cls + '">' + esc(item.display || "数据缺失") + "</span>" +

@@ -24,9 +24,10 @@ from __future__ import annotations
 import os
 from typing import Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
+from cron_routes import require_admin_password
 from _error_utils import safe_error
 from db_connection import get_connection
 
@@ -109,7 +110,7 @@ def mirror_stats():
     return {"enabled": MIRROR_ENABLED, "tables": out}
 
 
-@router.post("/refresh")
+@router.post("/refresh", dependencies=[Depends(require_admin_password)])
 def mirror_refresh(
     sources: str = Query("", description="逗号分隔；空 = 全部默认 4 个 source"),
     backfill_days: int = Query(1, ge=1, le=30,

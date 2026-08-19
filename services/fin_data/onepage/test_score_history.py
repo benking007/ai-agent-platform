@@ -44,7 +44,24 @@ def test_append_is_append_only_and_skips_identical_consecutive(monkeypatch, tmp_
     assert items[0]["score"] == 70.0
     assert items[1]["rating"] == "良好"
     assert items[1]["breakdown"]["business"] == 82.0
+    assert items[0]["style"] is None
+    assert items[0]["industry_class"] is None
     assert (tmp_path / "600519.json").is_file()
+
+
+def test_append_keeps_optional_style_and_industry_class(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(history_module, "HISTORY_DIR", tmp_path)
+    history_module.append(
+        "002371",
+        as_of="2026-08-18",
+        score=52.6,
+        rating="中性",
+        style="进攻型",
+        industry_class="成长型",
+    )
+    items = history_module.list_history("002371")
+    assert items[0]["style"] == "进攻型"
+    assert items[0]["industry_class"] == "成长型"
 
 
 def test_append_ignores_invalid_code_and_missing_score(monkeypatch, tmp_path) -> None:
@@ -151,6 +168,12 @@ def test_frontend_contains_score_history_and_export_controls() -> None:
     core = (onepage_dir / "static" / "onepage.js").read_text(encoding="utf-8")
 
     assert 'id="score-history-section"' in template
+    assert 'id="hero-profile-class"' in template
+    assert 'id="hero-profile-cycle"' in template
+    assert 'id="hero-profile-style"' in template
+    assert 'id="profile-core-metrics"' in template
+    assert "renderProfileTags" in core
+    assert "renderConclusionText" in core
     assert 'id="export-image"' in template
     assert 'id="export-pdf"' in template
     assert "/api/v1/composite/onepage/score-history" in javascript

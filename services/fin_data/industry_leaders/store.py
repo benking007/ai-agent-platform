@@ -530,6 +530,7 @@ def diff_pool(
     to_date: str,
     industry_code: Optional[str] = None,
     listing: Optional[str] = None,
+    include_silent: bool = True,
     db_path: Optional[str] = None,
 ) -> dict:
     """
@@ -591,27 +592,29 @@ def diff_pool(
         promoted = [r for r in rows if r["change_type"] == "promoted"]
         demoted  = [r for r in rows if r["change_type"] == "demoted"]
 
-        # 4) silent: from 之前已在池且 to 仍在池，且区间内无 history
-        params = [from_date, to_date]
-        sql = ("SELECT id, industry_code, stock_code, stock_name, listing, tier, score "
-               "FROM industry_leaders WHERE start_date <= ? "
-               "AND (end_date IS NULL OR end_date > ?)")
-        if industry_code:
-            sql += " AND industry_code=?"
-            params.append(industry_code)
-        if listing:
-            sql += " AND listing=?"
-            params.append(listing)
-        survivors = [dict(r) for r in conn.execute(sql, params).fetchall()]
         silent: list[dict] = []
-        for s in survivors:
-            n = conn.execute(
-                "SELECT COUNT(*) FROM industry_leader_history "
-                "WHERE leader_id=? AND substr(created_at,1,10) > ? AND substr(created_at,1,10) <= ?",
-                (s["id"], from_date, to_date),
-            ).fetchone()[0]
-            if n == 0:
-                silent.append(s)
+        if include_silent:
+            # 4) silent: from 之前已在池且 to 仍在池，且区间内无 history
+            params = [from_date, to_date]
+            sql = ("SELECT id, industry_code, stock_code, stock_name, listing, tier, score "
+                   "FROM industry_leaders WHERE start_date <= ? "
+                   "AND (end_date IS NULL OR end_date > ?)")
+            if industry_code:
+                sql += " AND industry_code=?"
+                params.append(industry_code)
+            if listing:
+                sql += " AND listing=?"
+                params.append(listing)
+            survivors = [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+            params = [from_date, to_date]
+            sql = ("SELECT DISTINCT leader_id FROM industry_leader_history "
+                   "WHERE substr(created_at,1,10) > ? AND substr(created_at,1,10) <= ?")
+            if industry_code:
+                sql += " AND industry_code=?"
+                params.append(industry_code)
+            changed_ids = {r["leader_id"] for r in conn.execute(sql, params).fetchall()}
+            silent = [s for s in survivors if s["id"] not in changed_ids]
 
         return {
             "from": from_date, "to": to_date,
@@ -624,7 +627,7 @@ def diff_pool(
             "summary": {
                 "added": len(added), "removed": len(removed),
                 "promoted": len(promoted), "demoted": len(demoted),
-                "silent": len(silent),
+                "silent": len(silent) if include_silent else None,
             },
         }
     finally:

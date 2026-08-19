@@ -99,6 +99,32 @@ def _valid_model_output() -> str:
     )
 
 
+def test_summary_includes_three_year_forward_pe() -> None:
+    aggregate = _aggregate()
+    aggregate["cards"] = {
+        "price": {
+            "metrics": [
+                {
+                    "key": "forward_pe",
+                    "value": 14.138,
+                    "year": 2028,
+                    "forward_pe_y1": 35.736,
+                    "forward_pe_y2": 20.096,
+                },
+                {"key": "forward_pe_y1", "value": 35.736, "year": 2026},
+                {"key": "forward_pe_y2", "value": 20.096, "year": 2027},
+            ]
+        }
+    }
+    summary = interpret_module.build_interpret_summary(aggregate, {})
+    assert summary["price"]["forward_pe"] == 14.138
+    assert summary["price"]["forward_pe_year"] == 2028
+    assert summary["price"]["forward_pe_y1"] == 35.736
+    assert summary["price"]["forward_pe_y2"] == 20.096
+    assert summary["price"]["forward_pe_y1_year"] == 2026
+    assert summary["price"]["forward_pe_y2_year"] == 2027
+
+
 def test_summary_contains_only_scalars_and_labels() -> None:
     summary = interpret_module.build_interpret_summary(
         _aggregate(),

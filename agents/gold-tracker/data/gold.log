@@ -1348,3 +1348,317 @@
   },
   "ok": false
 }
+{
+  "as_of": "20260727",
+  "scope": "黄金基本面定义框架·综合趋势评分",
+  "core_score": -0.147,
+  "M": 1.0,
+  "final_score": -0.147,
+  "decision": "观望·区间为主",
+  "modules": {
+    "宏观": {
+      "score": 0.0,
+      "weight": 0.4,
+      "实际利率": -1.0,
+      "_tips": "ΔTIPS(4周)=+0.25% (今2.43% vs 前2.18%)；实际利率分位98.7%→叠加-0.3",
+      "央行购金": 1.0,
+      "_cb": "WGC Q1 2026 净购 244 吨 / +3% YoY / 一年多最快 / PBoC +7 吨 → +1 强利好"
+    },
+    "货币": {
+      "score": 0.11,
+      "weight": 0.3,
+      "美元强度": 0.19,
+      "_usd": "美元RSI≈54(EUR反向)",
+      "政策预期差": 0.0,
+      "_pg": "CME FedWatch: FOMC 维持 3.50-3.75%，市场与点阵图均偏鹰、降息预期有限 → 0 中性偏紧"
+    },
+    "情绪资金": {
+      "score": -0.75,
+      "weight": 0.2,
+      "CFTC": -1.0,
+      "_cftc": "非商净多/OI=48%(占比粗判，缺20周分位)",
+      "ETF流": -0.5,
+      "_etf": "金价月-2.3% / ETF份额月-0.4%"
+    },
+    "技术": {
+      "score": -0.3,
+      "weight": 0.1,
+      "_tech": "价4113 vs MA200 4524(下)；周RSI≈42"
+    }
+  },
+  "scenario": {
+    "M": 1.0,
+    "ted": "TED 代理已取(未触发危机阈值)",
+    "corr": "股金20日相关=-0.02",
+    "notes": []
+  },
+  "context_snapshot": {
+    "xau_usd": 4075.39,
+    "price_pct": 78.6,
+    "gold_silver_ratio": 69.55,
+    "tips_10y": 2.43,
+    "tips_pct": 98.7
+  },
+  "data_flags": [
+    "CFTC 用当前占比近似，未取 20 周分位"
+  ]
+}
+{
+  "title": "黄金基本面定义框架·日报 2026-07-27",
+  "channels": {
+    "dingtalk": {
+      "ok": true,
+      "response": {
+        "errcode": 0,
+        "errmsg": "ok"
+      }
+    },
+    "email": {
+      "ok": true,
+      "to": "ben.wangzj@gmail.com",
+      "subject": "黄金基本面定义框架·日报 2026-07-27",
+      "content_type": "multipart/alternative",
+      "html_size": 1631,
+      "attachments_count": 1,
+      "simulated": false
+    }
+  },
+  "ok": true
+}
+{
+  "as_of": "20260817",
+  "scope": "黄金基本面定义框架·综合趋势评分",
+  "core_score": -0.306,
+  "M": 1.0,
+  "final_score": -0.306,
+  "decision": "偏空·规避/减仓为主",
+  "modules": {
+    "宏观": {
+      "score": -0.3,
+      "weight": 0.4,
+      "实际利率": -0.6,
+      "_tips": "ΔTIPS(4周)=+0.06% (今2.41% vs 前2.35%)；实际利率分位97.1%→叠加-0.3",
+      "央行购金": 0.0,
+      "_cb": "WGC Q1 2026 净购 244 吨 / +3% YoY / 一年多最快 / PBoC +7 吨 → +1 强利好"
+    },
+    "货币": {
+      "score": -0.36,
+      "weight": 0.3,
+      "美元强度": -0.61,
+      "_usd": "美元RSI≈38(EUR反向)",
+      "政策预期差": 0.0,
+      "_pg": "CME FedWatch: FOMC 维持 3.50-3.75%，市场与点阵图均偏鹰、降息预期有限 → 0 中性偏紧"
+    },
+    "情绪资金": {
+      "score": 0.11,
+      "weight": 0.2,
+      "CFTC": -0.78,
+      "_cftc": "非商净多/OI=54%(占比粗判，缺20周分位)",
+      "ETF流": 1.0,
+      "_etf": "金价月+6.1% / ETF份额月+9.6%"
+    },
+    "技术": {
+      "score": -1.0,
+      "weight": 0.1,
+      "_tech": "价4376 vs MA200 4536(下)；周RSI≈52"
+    }
+  },
+  "scenario": {
+    "M": 1.0,
+    "ted": "TED 代理已取(未触发危机阈值)",
+    "corr": "股金20日相关=+0.11",
+    "notes": []
+  },
+  "context_snapshot": {
+    "xau_usd": 4370.8,
+    "price_pct": 85.7,
+    "gold_silver_ratio": 67.44,
+    "tips_10y": 2.41,
+    "tips_pct": 97.1
+  },
+  "data_flags": [
+    "央行购金: as_of=2026-Q1(140天前，>30天)→降为0",
+    "政策预期差: as_of=2026-06(48天前，>30天)→降为0",
+    "CFTC 用当前占比近似，未取 20 周分位"
+  ]
+}
+[send_mail] SIMULATION MODE (no IMHUB_SMTP_PASS / EMAIL_PASSWORD)
+[send_mail] To: ben.wangzj@gmail.com
+[send_mail] Subject: 黄金基本面定义框架·日报 2026-08-17
+[send_mail] Body length: 735 chars
+{
+  "title": "黄金基本面定义框架·日报 2026-08-17",
+  "channels": {
+    "dingtalk": {
+      "ok": true,
+      "response": {
+        "errcode": 0,
+        "errmsg": "ok"
+      }
+    },
+    "email": {
+      "ok": false,
+      "reason": "no_smtp_credentials",
+      "simulated": true
+    }
+  },
+  "ok": false
+}
+{
+  "as_of": "20260818",
+  "scope": "黄金基本面定义框架·综合趋势评分",
+  "core_score": -0.341,
+  "M": 1.0,
+  "final_score": -0.341,
+  "decision": "偏空·规避/减仓为主",
+  "modules": {
+    "宏观": {
+      "score": -0.32,
+      "weight": 0.4,
+      "实际利率": -0.65,
+      "_tips": "ΔTIPS(4周)=+0.07% (今2.44% vs 前2.37%)；实际利率分位98.8%→叠加-0.3",
+      "央行购金": 0.0,
+      "_cb": "WGC Q1 2026 净购 244 吨 / +3% YoY / 一年多最快 / PBoC +7 吨 → +1 强利好"
+    },
+    "货币": {
+      "score": -0.45,
+      "weight": 0.3,
+      "美元强度": -0.75,
+      "_usd": "美元RSI≈35(EUR反向)",
+      "政策预期差": 0.0,
+      "_pg": "CME FedWatch: FOMC 维持 3.50-3.75%，市场与点阵图均偏鹰、降息预期有限 → 0 中性偏紧"
+    },
+    "情绪资金": {
+      "score": 0.11,
+      "weight": 0.2,
+      "CFTC": -0.78,
+      "_cftc": "非商净多/OI=54%(占比粗判，缺20周分位)",
+      "ETF流": 1.0,
+      "_etf": "金价月+6.9% / ETF份额月+9.3%"
+    },
+    "技术": {
+      "score": -1.0,
+      "weight": 0.1,
+      "_tech": "价4396 vs MA200 4538(下)；周RSI≈50"
+    }
+  },
+  "scenario": {
+    "M": 1.0,
+    "ted": "TED 代理已取(未触发危机阈值)",
+    "corr": "股金20日相关=+0.11",
+    "notes": []
+  },
+  "context_snapshot": {
+    "xau_usd": 4425.18,
+    "price_pct": 86.4,
+    "gold_silver_ratio": 67.11,
+    "tips_10y": 2.44,
+    "tips_pct": 98.8
+  },
+  "data_flags": [
+    "央行购金: as_of=2026-Q1(141天前，>30天)→降为0",
+    "政策预期差: as_of=2026-06(49天前，>30天)→降为0",
+    "CFTC 用当前占比近似，未取 20 周分位"
+  ]
+}
+[send_mail] SIMULATION MODE (no IMHUB_SMTP_PASS / EMAIL_PASSWORD)
+[send_mail] To: ben.wangzj@gmail.com
+[send_mail] Subject: 黄金基本面定义框架·日报 2026-08-18
+[send_mail] Body length: 736 chars
+{
+  "title": "黄金基本面定义框架·日报 2026-08-18",
+  "channels": {
+    "dingtalk": {
+      "ok": true,
+      "response": {
+        "errcode": 0,
+        "errmsg": "ok"
+      }
+    },
+    "email": {
+      "ok": false,
+      "reason": "no_smtp_credentials",
+      "simulated": true
+    }
+  },
+  "ok": false
+}
+{
+  "as_of": "20260819",
+  "scope": "黄金基本面定义框架·综合趋势评分",
+  "core_score": -0.272,
+  "M": 1.0,
+  "final_score": -0.272,
+  "decision": "偏空倾向·注意风险",
+  "modules": {
+    "宏观": {
+      "score": -0.2,
+      "weight": 0.4,
+      "实际利率": -0.4,
+      "_tips": "ΔTIPS(4周)=+0.02% (今2.41% vs 前2.39%)；实际利率分位96.9%→叠加-0.3",
+      "央行购金": 0.0,
+      "_cb": "WGC Q1 2026 净购 244 吨 / +3% YoY / 一年多最快 / PBoC +7 吨 → +1 强利好"
+    },
+    "货币": {
+      "score": -0.38,
+      "weight": 0.3,
+      "美元强度": -0.63,
+      "_usd": "美元RSI≈37(EUR反向)",
+      "政策预期差": 0.0,
+      "_pg": "CME FedWatch: FOMC 维持 3.50-3.75%，市场与点阵图均偏鹰、降息预期有限 → 0 中性偏紧"
+    },
+    "情绪资金": {
+      "score": 0.11,
+      "weight": 0.2,
+      "CFTC": -0.78,
+      "_cftc": "非商净多/OI=54%(占比粗判，缺20周分位)",
+      "ETF流": 1.0,
+      "_etf": "金价月+9.8% / ETF份额月+8.8%"
+    },
+    "技术": {
+      "score": -1.0,
+      "weight": 0.1,
+      "_tech": "价4394 vs MA200 4539(下)；周RSI≈51"
+    }
+  },
+  "scenario": {
+    "M": 1.0,
+    "ted": "TED 代理已取(未触发危机阈值)",
+    "corr": "股金20日相关=+0.07",
+    "notes": []
+  },
+  "context_snapshot": {
+    "xau_usd": 4332.37,
+    "price_pct": 84.7,
+    "gold_silver_ratio": 68.88,
+    "tips_10y": 2.41,
+    "tips_pct": 96.9
+  },
+  "data_flags": [
+    "央行购金: as_of=2026-Q1(142天前，>30天)→降为0",
+    "政策预期差: as_of=2026-06(50天前，>30天)→降为0",
+    "CFTC 用当前占比近似，未取 20 周分位"
+  ]
+}
+[send_mail] SIMULATION MODE (no IMHUB_SMTP_PASS / EMAIL_PASSWORD)
+[send_mail] To: ben.wangzj@gmail.com
+[send_mail] Subject: 黄金基本面定义框架·日报 2026-08-19
+[send_mail] Body length: 735 chars
+{
+  "title": "黄金基本面定义框架·日报 2026-08-19",
+  "channels": {
+    "dingtalk": {
+      "ok": true,
+      "response": {
+        "errcode": 0,
+        "errmsg": "ok"
+      }
+    },
+    "email": {
+      "ok": false,
+      "reason": "no_smtp_credentials",
+      "simulated": true
+    }
+  },
+  "ok": false
+}

@@ -2,7 +2,7 @@
 name: portfolio-tracker
 description: 中长期价值投资 portfolio 自动跟踪。覆盖核心（中证500+黄金）/ AI 卫星（4只）/ 贵金属杠杆（2只）/ 观察池。早盘 + 收盘双轨简报，跟踪触发位、论点偏差、持仓健康度。
 mode: primary
-model: codex
+model: deepseek/deepseek-v4-flash
 ---
 
 # Portfolio Tracker Agent — 中长期 portfolio 自动跟踪

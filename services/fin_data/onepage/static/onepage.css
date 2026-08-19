@@ -40,6 +40,20 @@ html.onepage-embedded body {
   position: relative;
 }
 .hero-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+.profile-tag {
+  display: inline-block;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+  padding: 2px 8px;
+}
+.profile-tag[hidden] { display: none; }
+.profile-core-metrics { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
+.profile-core-metrics[hidden] { display: none; }
+.conclusion-split { display: block; }
+.conclusion-split + .conclusion-split { margin-top: 6px; }
 .rating-chip {
   display: inline-block; margin-top: 8px; border: 1px solid #b9c3e8; border-radius: 999px;
   background: #eef2ff; color: var(--accent); cursor: pointer; font: inherit; font-size: 16px;
@@ -52,6 +66,8 @@ html.onepage-embedded body {
 .card-risk { margin: 0 0 10px; color: var(--up); font-size: 13px; }
 .card-details summary { cursor: pointer; color: var(--accent); font-size: 13px; margin-bottom: 10px; }
 .metric-hint { display: block; font-weight: 400; color: var(--muted); }
+.metric-inscore { margin-left: 6px; font-size: 11px; font-weight: 650; color: var(--accent); }
+.metric-in-score .metric-label { color: var(--accent); }
 .metric-value.missing, .metric-value.undisclosed, .metric-value.pending { color: var(--muted); font-size: 15px; }
 .radar-chart { height: 340px; }
 .radar-note { margin: 8px 0 0; font-size: 12px; }

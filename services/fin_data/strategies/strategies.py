@@ -49,7 +49,7 @@ def list_strategies() -> list[dict]:
     return [
         {"id": "org_consensus", "name": "机构共识", "desc": "机构净买入前 N，观察池"},
         {"id": "popular_org", "name": "人气+资金共振", "desc": "人气 top 与机构净买交集"},
-        {"id": "topic_leaders", "name": "题材龙头", "desc": "优品题材按成分股数取龙头代表"},
+        {"id": "topic_leaders", "name": "题材龙头", "desc": "优品题材按多因子排序取龙头代表"},
         {"id": "emo_strength", "name": "情绪强度", "desc": "涨停池与异动解读交集"},
         {"id": "flash_driven", "name": "快讯驱动", "desc": "快讯关键词命中 + 相关题材及成分股，消息驱动观察池"},
         {"id": "industry_leader_consensus", "name": "行业龙头多源共振",
@@ -138,11 +138,17 @@ def run_topic_leaders(
     db_path: Optional[str] = None,
 ) -> dict[str, Any]:
     """
-    策略：题材龙头。按日期取优品题材，按成分股数(cons_total)降序取前 max_topics，
-    每个题材取前 stocks_per_topic 只作为龙头代表。
+    策略：题材龙头。按日期取优品题材，使用 topic_ranking 多因子排序后
+    取前 max_topics，每个题材取前 stocks_per_topic 只作为龙头代表。
     """
     _, _, list_yp, _, _ = _db()
-    topics = list_yp(date_str, max_stocks_per_topic=stocks_per_topic, db_path=db_path)
+    topics = list_yp(
+        date_str,
+        max_stocks_per_topic=stocks_per_topic,
+        limit_topics=max_topics,
+        ensure_schema=False,
+        db_path=db_path,
+    )
     topics = topics[:max_topics] if topics else []
     out: list[dict] = []
     for t in topics:
@@ -151,6 +157,8 @@ def run_topic_leaders(
         for s in (t.get("stocks") or [])[:stocks_per_topic]:
             out.append({
                 "plate_name": plate_name,
+                "plate_score": t.get("score"),
+                "plate_tags": t.get("tags") or [],
                 "drive_logic": drive_logic,
                 "stock_code": s.get("code"),
                 "stock_name": s.get("name"),
@@ -171,6 +179,7 @@ def run_topic_leaders(
 def run_emo_strength(
     date_str: str,
     pool_names: Optional[list[str]] = None,
+    limit: Optional[int] = None,
     db_path: Optional[str] = None,
 ) -> dict[str, Any]:
     """
@@ -179,8 +188,13 @@ def run_emo_strength(
     """
     _, _, _, list_pool, list_emo = _db()
     pool_names = pool_names or ["limit_up", "limit_up_broken", "yesterday_limit_up"]
-    pool_data = list_pool(date_str, pool_name=None, db_path=db_path)
-    pools = (pool_data.get("pools") or {}) if isinstance(pool_data, dict) else {}
+    pools: dict[str, list[dict]] = {}
+    for pn in pool_names:
+        try:
+            rows = list_pool(date_str, pool_name=pn, db_path=db_path)
+        except TypeError:
+            rows = list_pool(date_str, pool_name=pn)
+        pools[pn] = rows if isinstance(rows, list) else []
     # 合并指定池的 symbol
     pool_symbols: set[str] = set()
     for pn in pool_names:
@@ -190,7 +204,10 @@ def run_emo_strength(
                 pool_symbols.add(_norm_code(sym))
                 pool_symbols.add(sym)
 
-    emo_rows = list_emo(date_str, db_path=db_path)
+    try:
+        emo_rows = list_emo(date_str, limit=limit, db_path=db_path)
+    except TypeError:
+        emo_rows = list_emo(date_str, db_path=db_path)
     items: list[dict] = []
     for e in emo_rows:
         sym = (e.get("symbol") or "").strip()
@@ -206,11 +223,14 @@ def run_emo_strength(
             "content": (e.get("content") or "")[:300],
             "tags": e.get("tags") or [],
         })
+        if limit is not None and len(items) >= limit:
+            break
     return {
         "strategy_id": "emo_strength",
         "name": "情绪强度",
         "date": date_str,
         "pool_names": pool_names,
+        "limit": limit,
         "count": len(items),
         "items": items,
     }
@@ -329,8 +349,9 @@ def run_industry_leader_consensus(
     pool_names = pool_names or ["limit_up", "yesterday_limit_up"]
 
     # 1) 基础池：industry_leaders（在池）
+    base_limit = 10000 if industry else max(500, min(2000, limit * 10))
     base_rows = il_store.list_leaders(
-        industry_code=industry, listing=listing, active=True, limit=10000, db_path=db_path,
+        industry_code=industry, listing=listing, active=True, limit=base_limit, db_path=db_path,
     )
     if not base_rows:
         return {
@@ -344,10 +365,12 @@ def run_industry_leader_consensus(
 
     # 累积分：(stock_code, listing) -> {meta..., score, signals[]}
     agg: dict[tuple[str, str], dict[str, Any]] = {}
+    keys_by_code: dict[str, list[tuple[str, str]]] = {}
     base_tier_score = {1: 30.0, 2: 20.0, 3: 10.0}
     for r in base_rows:
         key = (r["stock_code"], r.get("listing") or "CN")
         if key not in agg:
+            keys_by_code.setdefault(r["stock_code"], []).append(key)
             agg[key] = {
                 "stock_code": r["stock_code"],
                 "stock_name": r["stock_name"],
@@ -379,7 +402,7 @@ def run_industry_leader_consensus(
         code = _norm_code(r.get("secucode") or r.get("symbol") or "")
         if not code:
             continue
-        for key in (k for k in agg if k[0] == code):
+        for key in keys_by_code.get(code, []):
             d = (max(0, top_org + 1 - rank)) * weight_org
             agg[key]["score"] += d
             agg[key]["signals"].append({"src": "org_trade", "rank": rank, "delta": round(d, 2)})
@@ -392,12 +415,12 @@ def run_industry_leader_consensus(
     except TypeError:
         red_rows = list_kline_stats_by_date(date_str, order_by="red_days_in_period", limit=top_kline) or []
     for r in red_rows:
-        code = _norm_code(r.get("stock_code") or r.get("symbol") or r.get("secucode") or "")
+        code = _norm_code(r.get("code") or r.get("stock_code") or r.get("symbol") or r.get("secucode") or "")
         if not code:
             continue
         red = float(r.get("red_days_in_period") or 0)
         pct = float(r.get("period_change_pct") or 0)
-        for key in (k for k in agg if k[0] == code):
+        for key in keys_by_code.get(code, []):
             d = red * weight_red + pct * weight_pct
             agg[key]["score"] += d
             agg[key]["signals"].append({
@@ -405,18 +428,20 @@ def run_industry_leader_consensus(
             })
 
     # 4) 涨停池连板高度
-    try:
-        pool_data = list_xuangubao_pool_by_date(date_str, db_path=db_path)
-    except TypeError:
-        pool_data = list_xuangubao_pool_by_date(date_str)
-    pools = (pool_data.get("pools") or {}) if isinstance(pool_data, dict) else {}
+    pools: dict[str, list[dict]] = {}
+    for pn in pool_names:
+        try:
+            rows = list_xuangubao_pool_by_date(date_str, pool_name=pn, db_path=db_path)
+        except TypeError:
+            rows = list_xuangubao_pool_by_date(date_str, pool_name=pn)
+        pools[pn] = rows if isinstance(rows, list) else []
     for pn in pool_names:
         for r in pools.get(pn) or []:
             code = _norm_code(r.get("symbol") or "")
             days = int(r.get("limit_up_days") or 1)
             if not code:
                 continue
-            for key in (k for k in agg if k[0] == code):
+            for key in keys_by_code.get(code, []):
                 d = days * 8 * weight_pool
                 agg[key]["score"] += d
                 agg[key]["signals"].append({

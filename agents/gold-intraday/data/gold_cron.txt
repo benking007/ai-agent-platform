@@ -1,7 +1,0 @@
-# === gold-tracker + gold-intraday (added 2026-06-25) ===
-0 8 * * 1-5 /bin/bash /root/workspace/ai-agent-platform/agents/gold-tracker/scripts/run_daily.sh
-30 14 * * 1-5 /bin/bash /root/workspace/ai-agent-platform/agents/gold-intraday/scripts/run_window.sh afternoon
-30 20 * * 1-5 /bin/bash /root/workspace/ai-agent-platform/agents/gold-intraday/scripts/run_window.sh evening
-30 8 * * 1-5 /bin/bash /root/workspace/ai-agent-platform/agents/gold-intraday/scripts/run_window.sh premarket
-*/30 9-14 * * 1-5 /bin/bash /root/workspace/ai-agent-platform/agents/gold-intraday/scripts/run_alert.sh
-*/30 21-23,0-1 * * 1-5 /bin/bash /root/workspace/ai-agent-platform/agents/gold-intraday/scripts/run_alert.sh

@@ -10,15 +10,17 @@ The wrapper itself reads BGJOB_ROOT from the environment, so we just toggle
 that env var per request. Single binary, three views.
 """
 
-import json, os, re, subprocess
+import json, logging, os, re, subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api/bgjob", tags=["bgjob"])
+logger = logging.getLogger("dashboard.bgjob")
 
 BGJOB = "/root/.config/opencode/scripts/bgjob"
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}$")
@@ -57,11 +59,18 @@ def _run_bgjob(*args, source: str = DEFAULT_SOURCE, timeout: int = 15):
     if root is None:
         return 2, "", f"unknown source: {source}"
     env = {**os.environ, "HOME": os.environ.get("HOME", "/root"), "BGJOB_ROOT": root}
-    p = subprocess.run(
-        ["python3", BGJOB] + list(args),
-        capture_output=True, text=True, timeout=timeout, env=env,
-    )
-    return p.returncode, p.stdout, p.stderr
+    try:
+        p = subprocess.run(
+            ["python3", BGJOB] + list(args),
+            capture_output=True, text=True, timeout=timeout, env=env,
+        )
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        logger.warning("bgjob command timed out source=%s args=%s", source, args[:2])
+        return 124, "", "bgjob command timed out"
+    except OSError as e:
+        logger.exception("bgjob command failed source=%s", source)
+        return 127, "", f"bgjob command failed: {type(e).__name__}"
 
 
 def _parse_list_output(stdout: str) -> list[dict]:
@@ -156,7 +165,7 @@ def _stats_from_jobs(jobs: list[dict]) -> dict:
 async def list_jobs(
     status: str = Query(None),
     name: str = Query(None),
-    source: str = Query("all", description="opencode | claude | all"),
+    source: str = Query("all", description="opencode | claude | codex | all"),
 ):
     """
     Return jobs from one source or merged across all. Each job is tagged with
@@ -169,6 +178,10 @@ async def list_jobs(
         sources_to_query = [source]
     else:
         return JSONResponse({"error": f"unknown source: {source}"}, 400)
+    if status and status not in {"running", "completed", "failed", "killed", "paused"}:
+        return JSONResponse({"error": "invalid status"}, 400)
+    if name and not NAME_RE.match(name):
+        return JSONResponse({"error": "invalid name"}, 400)
 
     def fetch_one(src: str) -> list[dict]:
         args = ["list"]
@@ -219,7 +232,8 @@ async def job_status(job_id: str, source: str = Query(None)):
         meta["source"] = src
         return meta
     except json.JSONDecodeError:
-        return JSONResponse({"error": "bad json from bgjob", "raw": stdout[:500]}, 500)
+        logger.error("bad json from bgjob status job_id=%s source=%s", job_id, src)
+        return JSONResponse({"error": "bad json from bgjob"}, 500)
 
 
 # ─── tail ───────────────────────────────────────────────────
@@ -260,6 +274,12 @@ async def start_job(body: StartBody):
         return JSONResponse({"error": f"unknown source: {body.source}"}, 400)
     if not NAME_RE.match(body.name or ""):
         return JSONResponse({"error": "invalid name"}, 400)
+    try:
+        workdir = Path(body.workdir).expanduser().resolve()
+    except OSError:
+        return JSONResponse({"error": "invalid workdir"}, 400)
+    if not workdir.is_dir():
+        return JSONResponse({"error": "workdir does not exist"}, 400)
 
     import shlex
     try:
@@ -275,7 +295,7 @@ async def start_job(body: StartBody):
             403,
         )
 
-    args = ["start", body.name, "--dir", body.workdir]
+    args = ["start", body.name, "--dir", str(workdir)]
     if body.env_keys.strip():
         args.extend(["--env", body.env_keys.strip()])
     args.append("--")

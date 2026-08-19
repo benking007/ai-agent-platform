@@ -639,6 +639,7 @@ def screen_signal_day_v2(
     max_mcap_wan: float,
     blacklist: set[str] | None = None,
     max_yoy_divergence: float = 50.0,
+    max_vol_ratio: float = 1.2,
 ) -> list[dict]:
     """v2: Same 7 rules as v1, but rule 6 (业绩) uses computed single-quarter yoy.
 
@@ -647,6 +648,7 @@ def screen_signal_day_v2(
     - 中等置信 (confidence='medium', 因分母小) 仍保留但标注
     - 2026-06-18 新增 Rule 8（硬过滤）：利润营收背离 > max_yoy_divergence × 直接剔除
     - 2026-06-18 新增黑名单过滤：blacklist 内 ts_code 一律剔除
+    - 2026-08-04 方案 A：max_vol_ratio 参数化（默认 1.2，原硬编码 < 1.0）
     """
     if blacklist is None:
         blacklist = load_blacklist()
@@ -676,9 +678,9 @@ def screen_signal_day_v2(
         if total_mv is None or total_mv >= max_mcap_wan:
             continue
 
-        # Rule 4: volume_ratio < 1.0
+        # Rule 4: volume_ratio < max_vol_ratio（方案 A: 1.2，原 v2: 1.0）
         vr = db.get("volume_ratio")
-        if vr is None or vr >= 1.0:
+        if vr is None or vr >= max_vol_ratio:
             continue
 
         # Rule 2: 3 连阳

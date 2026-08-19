@@ -19,12 +19,29 @@
 // 也不会互相影响。fallback 到 document 是为了 .fd-scope 还没 inject 时
 // 不挂掉。
 const FD_ROOT = () => document.querySelector('.fd-scope') || document;
-const $ = (id) => FD_ROOT().querySelector('#' + id);
+const $ = (id) => {
+  const root = FD_ROOT();
+  return root.querySelector('#fd-' + id) || root.querySelector('#' + id);
+};
+
+function isEmbedded() {
+  const root = FD_ROOT();
+  return !!(root.classList && root.classList.contains('embedded'));
+}
+
+function mountOverlay(node) {
+  const root = FD_ROOT();
+  const target = root === document ? document.body : root;
+  (target || document.body || document.documentElement).append(node);
+  return node;
+}
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
-    if (k === 'className') {
+    if (v == null || v === false) {
+      continue;
+    } else if (k === 'className') {
       node.className = v;
     } else if (k === 'style' && typeof v === 'object') {
       Object.assign(node.style, v);
@@ -32,6 +49,8 @@ function el(tag, attrs = {}, ...children) {
       node.addEventListener(k.slice(2).toLowerCase(), v);
     } else if (k === 'dataset' && typeof v === 'object') {
       for (const [dk, dv] of Object.entries(v)) node.dataset[dk] = dv;
+    } else if (typeof v === 'boolean') {
+      if (v) node.setAttribute(k, k);
     } else {
       node.setAttribute(k, v);
     }
@@ -65,13 +84,33 @@ async function api(path, options = {}) {
   // options.headers 不能被对象展开顺序覆盖掉 Content-Type
   // credentials: 'include' 显式声明 — same-origin iframe 在某些浏览器/扩展下
   // 默认值不够稳，显式 include 保证 dashboard cookie 一定带上。
-  const finalOptions = Object.assign({ credentials: 'include' }, options, {
+  const timeoutMs = options.timeoutMs || 20000;
+  const fetchOptions = Object.assign({}, options);
+  delete fetchOptions.timeoutMs;
+  const controller = new AbortController();
+  const timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+  if (fetchOptions.signal) {
+    if (fetchOptions.signal.aborted) controller.abort();
+    else fetchOptions.signal.addEventListener('abort', function () { controller.abort(); }, { once: true });
+  }
+  const finalOptions = Object.assign({ credentials: 'include' }, fetchOptions, {
+    signal: controller.signal,
     headers: Object.assign(
       { 'Content-Type': 'application/json' },
-      options.headers || {},
+      fetchOptions.headers || {},
     ),
   });
-  const resp = await fetch(url, finalOptions);
+  let resp;
+  try {
+    resp = await fetch(url, finalOptions);
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error('API 请求超时，请检查网络或稍后重试');
+    }
+    throw new Error('网络请求失败：' + (err && err.message ? err.message : '请检查连接'));
+  } finally {
+    clearTimeout(timer);
+  }
   if (!resp.ok) {
     let body = '';
     let detail = '';
@@ -83,7 +122,7 @@ async function api(path, options = {}) {
         detail = j.detail || j.error || '';
       } catch (_) { /* not JSON */ }
     } catch (_) { /* network */ }
-    const err = new Error(`API ${resp.status}: ${detail || body || resp.statusText}`);
+    const err = new Error(`API ${resp.status}: ${detail || body || resp.statusText || '请求失败'}`);
     err.status = resp.status;
     err.body = body;
     throw err;
@@ -154,7 +193,7 @@ function promptAdminPassword(message) {
       if (e.key === 'Escape') { e.preventDefault(); close(null); }
     });
 
-    document.body.append(backdrop);
+    mountOverlay(backdrop);
     setTimeout(() => input.focus(), 50);
   });
 }
@@ -272,7 +311,8 @@ function renderTable(container, columns, data, options = {}) {
   if (!target) return;
   target.innerHTML = '';
 
-  if (!data || data.length === 0) {
+  const rows = Array.isArray(data) ? data : [];
+  if (rows.length === 0) {
     showEmpty(target, options.emptyText || '暂无数据');
     return;
   }
@@ -294,23 +334,34 @@ function renderTable(container, columns, data, options = {}) {
   table.append(thead);
 
   const tbody = el('tbody', {});
-  data.forEach((row, rowIdx) => {
+  rows.forEach((row, rowIdx) => {
+    const safeRow = row && typeof row === 'object' ? row : {};
     const tr = el('tr', { className: rowIdx % 2 === 1 ? 'row-stripe' : '' },
       ...columns.map((col) => {
-        const raw = row[col.key];
-        const content = col.render ? col.render(raw, row, rowIdx) : (raw ?? '');
+        const raw = safeRow[col.key];
+        let content = raw ?? '';
+        try {
+          content = col.render ? col.render(raw, safeRow, rowIdx) : content;
+        } catch (err) {
+          console.error('[fin-data] table cell render error:', {
+            column: col && col.key,
+            row: safeRow,
+            error: err,
+          });
+          content = '--';
+        }
         const td = el('td', { style: { textAlign: col.align || 'left' } });
-        if (content instanceof HTMLElement) {
+        if (content instanceof Node) {
           td.append(content);
         } else {
-          td.textContent = String(content);
+          td.textContent = content == null ? '' : String(content);
         }
         return td;
       }),
     );
     if (options.onRowClick) {
       tr.style.cursor = 'pointer';
-      tr.addEventListener('click', () => options.onRowClick(row, rowIdx));
+      tr.addEventListener('click', () => options.onRowClick(safeRow, rowIdx));
     }
     tbody.append(tr);
   });
@@ -331,7 +382,8 @@ function todayStr() {
 }
 
 window.FD = {
-  $, el, api, apiAdmin, promptAdminPassword, clearAdminPassword,
+  $, el, root: FD_ROOT, mountOverlay,
+  api, apiAdmin, promptAdminPassword, clearAdminPassword,
   formatNumber, formatPercent, formatPctValue, formatDate, formatTime,
   showLoading, showEmpty, showError, renderTable,
   todayStr,
@@ -340,16 +392,64 @@ window.FD = {
 /* ===== 导航配置 ===== */
 
 const NAV_ITEMS = [
-  { key: 'dashboard',  label: '总览',     icon: '📊', shortLabel: '总览' },
-  { key: 'search',     label: '检索',     icon: '🔍', shortLabel: '检索' },
-  { key: 'aspd',       label: 'ASPD 直连', icon: '🔌', shortLabel: 'ASPD' },
-  { key: 'strategy',   label: '策略',     icon: '📈', shortLabel: '策略' },
-  { key: 'conditions', label: '条件选股', icon: '🎯', shortLabel: '选股' },
-  { key: 'leaders',    label: '龙头',     icon: '🏆', shortLabel: '龙头' },
-  { key: 'trade',      label: '交易',     icon: '💰', shortLabel: '交易' },
-  { key: 'precious',   label: '贵金属',   icon: '🥇', shortLabel: '贵金属' },
-  { key: 'resonance', label: '国家队监控', icon: '🛡️', shortLabel: 'ETF' },
-  { key: 'system',     label: '系统',     icon: '⚙️', shortLabel: '系统' },
+  {
+    key: 'a-share', label: 'A股', icon: '📈', shortLabel: 'A股',
+    children: [
+      { key: 'dashboard',  label: '总览',     icon: '📊', shortLabel: '总览' },
+      { key: 'panorama',   label: '数据全景', icon: '🗂️', shortLabel: '全景' },
+      { key: 'search',     label: '检索',     icon: '🔍', shortLabel: '检索' },
+      { key: 'aspd',       label: 'ASPD 直连', icon: '🔌', shortLabel: 'ASPD' },
+      { key: 'strategy',   label: '策略',     icon: '📈', shortLabel: '策略' },
+      { key: 'conditions', label: '条件选股', icon: '🎯', shortLabel: '选股' },
+      { key: 'leaders',    label: '龙头',     icon: '🏆', shortLabel: '龙头' },
+      { key: 'onepage',    label: '个股报告', icon: '📄', shortLabel: '报告' },
+      { key: 'trade',      label: '交易',     icon: '💰', shortLabel: '交易' },
+    ],
+  },
+  {
+    key: 'us', label: '美股', icon: '🇺🇸', shortLabel: '美股',
+    children: [
+      { key: 'us-temp',  label: '美股温度', icon: '🌡️', shortLabel: '温度' },
+      { key: 'us-query', label: '美股数据', icon: '🔎', shortLabel: '数据' },
+    ],
+  },
+  {
+    key: 'hk', label: '港股', icon: '🇭🇰', shortLabel: '港股',
+    children: [
+      { key: 'hk-query', label: '港股数据', icon: '🔎', shortLabel: '数据' },
+    ],
+  },
+  {
+    key: 'fund', label: '基金', icon: '🧺', shortLabel: '基金',
+    children: [
+      { key: 'ifund', label: 'iFund', icon: '🧺', shortLabel: 'iFund' },
+    ],
+  },
+  {
+    key: 'macro', label: '宏观', icon: '🌐', shortLabel: '宏观',
+    children: [
+      { key: 'resonance',   label: '国家队监控', icon: '🛡️', shortLabel: 'ETF' },
+      { key: 'macro-query', label: '宏观数据',   icon: '🔎', shortLabel: '数据' },
+    ],
+  },
+  {
+    key: 'commodity', label: '商品', icon: '🥇', shortLabel: '商品',
+    children: [
+      { key: 'precious', label: '贵金属', icon: '🥇', shortLabel: '贵金属' },
+    ],
+  },
+  {
+    key: 'bond', label: '债券', icon: '💵', shortLabel: '债券',
+    children: [
+      { key: 'bond-query', label: '债券数据', icon: '🔎', shortLabel: '数据' },
+    ],
+  },
+  {
+    key: 'manage', label: '管理', icon: '⚙️', shortLabel: '管理',
+    children: [
+      { key: 'system', label: '系统', icon: '⚙️', shortLabel: '系统' },
+    ],
+  },
 ];
 
 const DEFAULT_PAGE = 'dashboard';
@@ -358,26 +458,37 @@ const DEFAULT_PAGE = 'dashboard';
 
 const PAGE_INIT = {
   dashboard: null,
+  onepage: null,
+  panorama: null,
   search: null,
   aspd: null,
   strategy: null,
   conditions: null,
   leaders: null,
   trade: null,
+  'us-temp': null,
+  'us-query': null,
+  'hk-query': null,
   precious: null,
+  ifund: null,
   resonance: null,
+  'macro-query': null,
+  'bond-query': null,
   system: null,
 };
 
 const _pageInitialized = {};
 const _pageCleanup = {};
 let _activePage = null;
+let _activeCategory = null;
+let _healthTimer = null;
+let _hashListenerAttached = false;
 
 function cleanupPage(page) {
   const cleanup = _pageCleanup[page];
-  if (typeof cleanup !== 'function') return;
   delete _pageCleanup[page];
   _pageInitialized[page] = false;
+  if (typeof cleanup !== 'function') return;
   try {
     cleanup();
   } catch (err) {
@@ -385,7 +496,15 @@ function cleanupPage(page) {
   }
 }
 
-function initPage(page) {
+function cleanupAllPages() {
+  Object.keys(PAGE_INIT).forEach((page) => {
+    if (_pageInitialized[page] || _pageCleanup[page]) {
+      cleanupPage(page);
+    }
+  });
+}
+
+function initPage(page, source) {
   if (!PAGE_INIT[page] || _pageInitialized[page]) return;
   _pageInitialized[page] = true;
   try {
@@ -395,17 +514,46 @@ function initPage(page) {
     }
   } catch (err) {
     _pageInitialized[page] = false;
-    console.error(`[fin-data] page init error (${page}):`, err);
+    if (source === 'preload') {
+      console.warn('[preload] page init failed for', page, err);
+    } else {
+      console.error(`[fin-data] page init error (${page}):`, err);
+    }
   }
+}
+
+async function preloadAllPages() {
+  const pages = Object.keys(PAGE_INIT);
+  const promises = pages
+    .filter((page) => PAGE_INIT[page] && !_pageInitialized[page])
+    .map((page) => Promise.resolve().then(() => initPage(page, 'preload')));
+
+  await Promise.allSettled(promises);
 }
 
 /* ===== 主题切换 ===== */
 
-function initTheme() {
-  const stored = localStorage.getItem('theme');
+const THEME_STORAGE_KEY = 'dashboard-theme';
+
+function getStoredTheme() {
+  const stored = localStorage.getItem(THEME_STORAGE_KEY);
+  if (stored === 'light' || stored === 'dark') return stored;
+  const legacy = localStorage.getItem('theme');
+  if (legacy === 'light' || legacy === 'dark') {
+    localStorage.setItem(THEME_STORAGE_KEY, legacy);
+    return legacy;
+  }
+  return null;
+}
+
+function initFindataTheme() {
+  const stored = getStoredTheme();
+  const current = document.documentElement.getAttribute('data-theme');
   let theme;
   if (stored === 'light' || stored === 'dark') {
     theme = stored;
+  } else if (current === 'light' || current === 'dark') {
+    theme = current;
   } else {
     theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
@@ -422,14 +570,32 @@ function toggleTheme() {
   const current = document.documentElement.getAttribute('data-theme');
   const next = current === 'dark' ? 'light' : 'dark';
   applyTheme(next);
-  localStorage.setItem('theme', next);
+  localStorage.setItem(THEME_STORAGE_KEY, next);
+  if (window.DashboardTheme && typeof window.DashboardTheme.sync === 'function') {
+    window.DashboardTheme.sync();
+  }
 }
 
 /* ===== SPA 路由 ===== */
 
+function findPageDef(pageKey) {
+  for (const cat of NAV_ITEMS) {
+    const child = cat.children.find((c) => c.key === pageKey);
+    if (child) return child;
+  }
+  return null;
+}
+
+function findCategoryOf(pageKey) {
+  return NAV_ITEMS.find((cat) => cat.children.some((c) => c.key === pageKey)) || null;
+}
+
 function getHashPage() {
   const hash = location.hash.replace('#', '').split('?')[0];
-  return NAV_ITEMS.some((n) => n.key === hash) ? hash : DEFAULT_PAGE;
+  if (hash === 'findata') return DEFAULT_PAGE;
+  const cat = NAV_ITEMS.find((c) => c.key === hash);
+  if (cat) return cat.children[0].key;
+  return findPageDef(hash) ? hash : DEFAULT_PAGE;
 }
 
 function navigateTo(page) {
@@ -440,17 +606,26 @@ function navigateTo(page) {
   }
 }
 
+function selectCategory(catKey) {
+  const cat = NAV_ITEMS.find((c) => c.key === catKey);
+  if (!cat || !cat.children.length) return;
+  navigateTo(cat.children[0].key);
+}
+
 function activatePage(page) {
-  if (_activePage && _activePage !== page) {
-    cleanupPage(_activePage);
-  }
   _activePage = page;
+  const cat = findCategoryOf(page);
+
+  if (cat && cat.key !== _activeCategory) {
+    _activeCategory = cat.key;
+    renderSubNav(cat.key);
+  }
 
   FD_ROOT().querySelectorAll('.page').forEach((sec) => {
-    sec.classList.toggle('page-active', sec.id === `page-${page}`);
+    sec.classList.toggle('page-active', sec.id === `page-${page}` || sec.id === `fd-page-${page}`);
   });
 
-  FD_ROOT().querySelectorAll('.nav-item').forEach((item) => {
+  FD_ROOT().querySelectorAll('.nav-item[data-page]').forEach((item) => {
     item.classList.toggle('active', item.dataset.page === page);
   });
 
@@ -464,6 +639,18 @@ function onHashChange() {
   activatePage(getHashPage());
 }
 
+function attachHashListener() {
+  if (_hashListenerAttached) return;
+  window.addEventListener('hashchange', onHashChange);
+  _hashListenerAttached = true;
+}
+
+function detachHashListener() {
+  if (!_hashListenerAttached) return;
+  window.removeEventListener('hashchange', onHashChange);
+  _hashListenerAttached = false;
+}
+
 /* ===== 侧边导航 / 底部导航渲染 ===== */
 
 function renderSidebar() {
@@ -471,17 +658,50 @@ function renderSidebar() {
   if (!sidebar) return;
   sidebar.innerHTML = '';
 
-  NAV_ITEMS.forEach((item) => {
+  const catsEl = el('div', { className: 'nav-cats' });
+  NAV_ITEMS.forEach((cat) => {
     const btn = el('button', {
-      className: 'nav-item',
-      dataset: { page: item.key },
+      className: 'nav-cat',
+      dataset: { cat: cat.key },
       type: 'button',
     },
-      el('span', { className: 'nav-icon' }, item.icon),
-      el('span', { className: 'nav-label' }, item.label),
+      el('span', { className: 'nav-icon' }, cat.icon),
+      el('span', { className: 'nav-label' }, cat.label),
     );
-    btn.addEventListener('click', () => navigateTo(item.key));
-    sidebar.append(btn);
+    btn.addEventListener('click', () => selectCategory(cat.key));
+    catsEl.append(btn);
+  });
+  sidebar.append(catsEl);
+
+  const subsEl = el('div', { className: 'nav-subs' });
+  sidebar.append(subsEl);
+
+  renderSubNav(_activeCategory || NAV_ITEMS[0].key);
+}
+
+function renderSubNav(catKey) {
+  const sidebar = $('sidebar-nav');
+  if (!sidebar) return;
+  const cat = NAV_ITEMS.find((c) => c.key === catKey);
+
+  sidebar.querySelectorAll('.nav-cat').forEach((item) => {
+    item.classList.toggle('active', item.dataset.cat === catKey);
+  });
+
+  const subsEl = sidebar.querySelector('.nav-subs');
+  if (!subsEl) return;
+  subsEl.innerHTML = '';
+  (cat ? cat.children : []).forEach((child) => {
+    const btn = el('button', {
+      className: 'nav-item',
+      dataset: { page: child.key },
+      type: 'button',
+    },
+      el('span', { className: 'nav-icon' }, child.icon),
+      el('span', { className: 'nav-label' }, child.label),
+    );
+    btn.addEventListener('click', () => navigateTo(child.key));
+    subsEl.append(btn);
   });
 }
 
@@ -490,16 +710,16 @@ function renderBottomNav() {
   if (!nav) return;
   nav.innerHTML = '';
 
-  NAV_ITEMS.forEach((item) => {
+  NAV_ITEMS.forEach((cat) => {
     const btn = el('button', {
       className: 'nav-item',
-      dataset: { page: item.key },
+      dataset: { cat: cat.key },
       type: 'button',
     },
-      el('span', { className: 'nav-icon' }, item.icon),
-      el('span', { className: 'nav-short-label' }, item.shortLabel),
+      el('span', { className: 'nav-icon' }, cat.icon),
+      el('span', { className: 'nav-short-label' }, cat.shortLabel),
     );
-    btn.addEventListener('click', () => navigateTo(item.key));
+    btn.addEventListener('click', () => selectCategory(cat.key));
     nav.append(btn);
   });
 }
@@ -509,7 +729,7 @@ function renderBottomNav() {
 function updateTopbarTitle(page) {
   const t = $('topbar-title');
   if (!t) return;
-  const item = NAV_ITEMS.find((n) => n.key === page);
+  const item = findPageDef(page);
   if (item) t.textContent = item.label;
 }
 
@@ -529,6 +749,19 @@ async function refreshHealthStatus() {
   }
 }
 
+function startHealthTimer() {
+  stopHealthTimer();
+  refreshHealthStatus();
+  _healthTimer = setInterval(refreshHealthStatus, 60 * 1000);
+}
+
+function stopHealthTimer() {
+  if (_healthTimer) {
+    clearInterval(_healthTimer);
+    _healthTimer = null;
+  }
+}
+
 /* ===== Mobile sidebar toggle ===== */
 
 function toggleMobileSidebar() {
@@ -544,7 +777,7 @@ function closeMobileSidebar() {
 /* ===== 初始化 ===== */
 
 function init() {
-  initTheme();
+  initFindataTheme();
 
   // .fd-scope 容器在 dashboard index.html 里固定带 'embedded' class（horizontal
   // sub-nav 默认布局），不再走 query-param 检测。
@@ -555,40 +788,154 @@ function init() {
   const menuBtn = $('mobile-menu-btn');
   if (menuBtn) menuBtn.addEventListener('click', toggleMobileSidebar);
 
+  const startPage = getHashPage();
+  const startCat = findCategoryOf(startPage);
+  _activeCategory = startCat ? startCat.key : NAV_ITEMS[0].key;
+
   renderSidebar();
   renderBottomNav();
 
-  window.addEventListener('hashchange', onHashChange);
+  attachHashListener();
 
-  const startPage = getHashPage();
   updateTopbarTitle(startPage);
-  if (location.hash !== `#${startPage}`) {
+  if (location.hash !== '#findata' && location.hash !== `#${startPage}`) {
     location.hash = `#${startPage}`;
   } else {
     activatePage(startPage);
   }
 
-  refreshHealthStatus();
-  setInterval(refreshHealthStatus, 60 * 1000);
+  startHealthTimer();
+  preloadAllPages();
 }
 
 /* 注册入口，供子页面脚本注册初始化函数 */
 window.FD.registerPage = function (page, initFn) {
   if (PAGE_INIT.hasOwnProperty(page)) {
     PAGE_INIT[page] = initFn;
-    if (!_pageInitialized[page]) {
-      const current = getHashPage();
-      if (current === page) {
-        initPage(page);
-      }
+    if (window.FD._initialized && !_pageInitialized[page]) {
+      initPage(page, 'preload');
     }
   }
 };
 
+/*
+ * OnePage compatibility bridge.
+ *
+ * The dashboard shell predates the standalone fin-data shell in
+ * new_index.html. Its production index therefore does not have the
+ * OnePage script tag, but it still needs to honour the documented
+ * /#onepage deep link. Load the page module lazily so both shells use the
+ * same implementation.
+ */
+function isOnepageHash() {
+  return location.hash.replace(/^#/, '').split('?')[0] === 'onepage';
+}
+
+function loadOnepageModule() {
+  if (window.__FD_ONEPAGE_MODULE_PROMISE) {
+    return window.__FD_ONEPAGE_MODULE_PROMISE;
+  }
+  if (window.__FD_ONEPAGE_REGISTERED) {
+    return Promise.resolve();
+  }
+
+  const existing = Array.from(document.scripts).find((script) => {
+    return (script.src || '').includes('/static/findata/page_onepage.js');
+  });
+  if (existing) {
+    window.__FD_ONEPAGE_MODULE_PROMISE = new Promise((resolve) => {
+      if (window.__FD_ONEPAGE_REGISTERED || document.readyState !== 'loading') {
+        resolve();
+        return;
+      }
+      existing.addEventListener('load', resolve, { once: true });
+      document.addEventListener('DOMContentLoaded', resolve, { once: true });
+    });
+    return window.__FD_ONEPAGE_MODULE_PROMISE;
+  }
+
+  window.__FD_ONEPAGE_MODULE_PROMISE = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/static/findata/page_onepage.js?v=20260818token';
+    script.async = false;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error('OnePage 页面脚本加载失败'));
+    document.head.appendChild(script);
+  });
+  return window.__FD_ONEPAGE_MODULE_PROMISE;
+}
+
+function bootstrapOnepageDeepLink() {
+  if (!isOnepageHash()) return;
+  loadOnepageModule()
+    .then(() => {
+      // Keep #onepage intact; the fin-data router selects its child page
+      // after the dashboard shell switches to the fin-data container.
+      if (typeof window.switchPage === 'function') {
+        window.switchPage('findata');
+      } else if (window.FD && typeof window.FD.init === 'function') {
+        window.FD.init();
+      }
+    })
+    .catch((error) => {
+      console.error('[fin-data] OnePage module bootstrap failed:', error);
+    });
+}
+
+window.addEventListener('hashchange', bootstrapOnepageDeepLink);
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bootstrapOnepageDeepLink, { once: true });
+} else {
+  bootstrapOnepageDeepLink();
+}
+// 生产 dashboard 的 index.html 可能没有 page_onepage.js 标签。
+// 不能只在 #onepage 深链时才加载，否则从侧栏点「个股报告」时历史条不存在。
+loadOnepageModule().catch((error) => {
+  console.error('[fin-data] OnePage module load failed:', error);
+});
+
 // 不再自动 init —— dashboard 在切到 fin-data page 时调 window.FD.init()。
 // 保留 idempotent 标志，多次调用只生效一次。
 window.FD.init = function () {
-  if (window.FD._initialized) return;
+  if (window.FD._initialized) {
+    window.FD.resume();
+    return;
+  }
   window.FD._initialized = true;
   init();
+};
+
+window.FD.syncTheme = function (theme) {
+  const current = document.documentElement.getAttribute('data-theme');
+  const next = theme === 'light' || theme === 'dark'
+    ? theme
+    : getStoredTheme() || (current === 'dark' ? 'dark' : 'light');
+  applyTheme(next);
+};
+
+window.FD.suspend = function () {
+  if (!window.FD._initialized) return;
+  detachHashListener();
+  stopHealthTimer();
+  cleanupAllPages();
+  _activePage = null;
+};
+
+window.FD.resume = function () {
+  if (!window.FD._initialized) {
+    window.FD.init();
+    return;
+  }
+  attachHashListener();
+  startHealthTimer();
+  activatePage(getHashPage());
+  preloadAllPages();
+};
+
+window.FD.refreshCurrentPage = function () {
+  const page = getHashPage();
+  if (_pageInitialized[page]) {
+    cleanupPage(page);
+  }
+  activatePage(page);
 };

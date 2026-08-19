@@ -239,11 +239,13 @@ def api_leaders_diff(
     to_date: str = Query(..., alias="to", description="结束日期（含）YYYY-MM-DD"),
     industry: Optional[str] = Query(None, description="按行业过滤"),
     listing: Optional[str] = Query(None, description="CN 或 HK"),
+    include_silent: int = Query(1, ge=0, le=1, description="1=返回 silent 明细；0=只返回新增/退池/升降级"),
 ):
     """对比两个日期之间池子的变化：新增 / 退池 / 升级 / 降级 / 沉默。"""
     return store.diff_pool(
         from_date=from_date, to_date=to_date,
         industry_code=industry, listing=listing,
+        include_silent=bool(include_silent),
     )
 
 

@@ -7,6 +7,7 @@
  *   eps             — 同花顺一致预期 EPS
  *   f10             — 通达信 F10 9 大类
  *   quote           — 五档实时盘口（批量）
+ *   transaction     — 最近逐笔成交
  *   moneyflow       — 分钟级资金流
  *
  * 底部 sources 卡 一次拉 /aspd/sources，展示完整能力清单（agent 自我发现入口）。
@@ -22,6 +23,7 @@
 
   var activeTab = 'research';
   var sourcesLoaded = false;
+  var requestSeq = 0;
 
   function init() {
     bindTabs();
@@ -34,13 +36,16 @@
   function bindTabs() {
     var tabs = FD_root().querySelectorAll('#aspd-tabs .tab-item');
     tabs.forEach(function (t) {
+      if (t.dataset.bound) return;
       t.addEventListener('click', function () {
         tabs.forEach(function (x) { x.classList.remove('active'); });
         t.classList.add('active');
         activeTab = t.dataset.tab;
+        requestSeq += 1;
         renderForm();
         clearResults();
       });
+      t.dataset.bound = '1';
     });
   }
 
@@ -92,6 +97,7 @@
       case 'eps':            return renderEps(area);
       case 'f10':            return renderF10(area);
       case 'quote':          return renderQuote(area);
+      case 'transaction':    return renderTransaction(area);
       case 'moneyflow':      return renderMoneyflow(area);
     }
   }
@@ -125,6 +131,7 @@
   }
 
   async function handleResearch() {
+    var seq = ++requestSeq;
     var code = ($('aspd-research-code').value || '').trim();
     var pages = $('aspd-research-pages').value || '1';
     if (!/^\d{6}$/.test(code)) { alert('代码必须 6 位数字'); return; }
@@ -133,6 +140,7 @@
     showResults('研报列表 · ' + code, '', '<div class="state-loading">加载中...</div>');
     try {
       var data = await api('aspd/research/reports?code=' + code + '&max_pages=' + pages);
+      if (seq !== requestSeq) return;
       var rows = (data && data.records) || [];
       if (!rows.length) {
         showResults('研报列表 · ' + code, 0, '<div class="state-empty">无研报</div>');
@@ -150,6 +158,7 @@
       ];
       showResults('研报列表 · ' + code, data.total || rows.length, renderTableInto(rows, cols));
     } catch (err) {
+      if (seq !== requestSeq) return;
       showResults('研报列表 · ' + code, '', '<div class="state-error">' + escapeHtml(err.message) + '</div>');
     } finally {
       btn.disabled = false; btn.textContent = '查询研报';
@@ -169,6 +178,14 @@
           '<label>关键词（可选）</label>' +
           '<input type="text" id="aspd-anns-key" class="form-input" placeholder="例：业绩说明会" />' +
         '</div>' +
+        '<div class="form-group" style="width:150px">' +
+          '<label>开始日期</label>' +
+          '<input type="date" id="aspd-anns-start" class="form-input" />' +
+        '</div>' +
+        '<div class="form-group" style="width:150px">' +
+          '<label>结束日期</label>' +
+          '<input type="date" id="aspd-anns-end" class="form-input" />' +
+        '</div>' +
         '<div class="form-group" style="align-self:end">' +
           '<button class="btn btn-primary" id="aspd-anns-btn">查询公告</button>' +
         '</div>' +
@@ -177,9 +194,12 @@
   }
 
   async function handleAnns() {
+    var seq = ++requestSeq;
     var code = ($('aspd-anns-code').value || '').trim();
     var ps = $('aspd-anns-ps').value || '20';
     var key = ($('aspd-anns-key').value || '').trim();
+    var startDate = ($('aspd-anns-start').value || '').trim();
+    var endDate = ($('aspd-anns-end').value || '').trim();
     if (!/^\d{6}$/.test(code)) { alert('代码必须 6 位数字'); return; }
     var btn = $('aspd-anns-btn');
     btn.disabled = true; btn.textContent = '查询中...';
@@ -187,7 +207,11 @@
     try {
       var url = 'aspd/announcements?code=' + code + '&page_size=' + ps;
       if (key) url += '&search_key=' + encodeURIComponent(key);
+      if (startDate || endDate) {
+        url += '&se_date=' + encodeURIComponent((startDate || endDate) + '~' + (endDate || startDate));
+      }
       var data = await api(url);
+      if (seq !== requestSeq) return;
       var rows = (data && data.records) || [];
       if (!rows.length) {
         showResults('公告 · ' + code, 0, '<div class="state-empty">无公告</div>');
@@ -197,7 +221,7 @@
         { key: 'date', label: '日期' },
         { key: 'title', label: '标题', render: function (val, row) {
           var title = val || '-';
-          if (row && row.url) {
+          if (row && row.url && /^(https?:|\/)/i.test(String(row.url))) {
             return el('a', { href: String(row.url), target: '_blank', rel: 'noopener' }, title);
           }
           return title;
@@ -205,6 +229,7 @@
       ];
       showResults('公告 · ' + code, data.count, renderTableInto(rows, cols));
     } catch (err) {
+      if (seq !== requestSeq) return;
       showResults('公告 · ' + code, '', '<div class="state-error">' + escapeHtml(err.message) + '</div>');
     } finally {
       btn.disabled = false; btn.textContent = '查询公告';
@@ -224,6 +249,7 @@
   }
 
   async function handleEps() {
+    var seq = ++requestSeq;
     var code = ($('aspd-eps-code').value || '').trim();
     if (!/^\d{6}$/.test(code)) { alert('代码必须 6 位数字'); return; }
     var btn = $('aspd-eps-btn');
@@ -231,6 +257,7 @@
     showResults('一致预期 EPS · ' + code, '', '<div class="state-loading">加载中...</div>');
     try {
       var data = await api('aspd/eps-forecast?code=' + code);
+      if (seq !== requestSeq) return;
       var rows = (data && data.records) || [];
       if (!rows.length) {
         showResults('一致预期 EPS · ' + code, 0, '<div class="state-empty">该股暂无机构覆盖</div>');
@@ -250,6 +277,7 @@
       ];
       showResults('一致预期 EPS · ' + code, rows.length, renderTableInto(rows, cols));
     } catch (err) {
+      if (seq !== requestSeq) return;
       showResults('一致预期 EPS · ' + code, '', '<div class="state-error">' + escapeHtml(err.message) + '</div>');
     } finally {
       btn.disabled = false; btn.textContent = '查询一致预期';
@@ -285,6 +313,7 @@
   }
 
   async function handleF10() {
+    var seq = ++requestSeq;
     var code = ($('aspd-f10-code').value || '').trim();
     var cat = $('aspd-f10-cat').value;
     var trunc = $('aspd-f10-trunc').value || '4000';
@@ -297,6 +326,7 @@
         '&categories=' + encodeURIComponent(cat) +
         '&truncate=' + trunc;
       var data = await api(url);
+      if (seq !== requestSeq) return;
       var sections = (data && data.sections) || {};
       var text = sections[cat];
       if (!text) {
@@ -310,6 +340,7 @@
                 escapeHtml(text) + '</pre>';
       showResults('F10 · ' + code + ' / ' + cat, text.length + ' 字符', note + pre);
     } catch (err) {
+      if (seq !== requestSeq) return;
       showResults('F10 · ' + code + ' / ' + cat, '', '<div class="state-error">' + escapeHtml(err.message) + '</div>');
     } finally {
       btn.disabled = false; btn.textContent = '读取 F10';
@@ -334,6 +365,7 @@
   }
 
   async function handleQuote() {
+    var seq = ++requestSeq;
     var codes = ($('aspd-quote-codes').value || '').trim();
     if (!codes) { alert('请输入代码'); return; }
     var btn = $('aspd-quote-btn');
@@ -341,6 +373,7 @@
     showResults('五档实时盘口', '', '<div class="state-loading">通达信 TCP 7709 查询中...</div>');
     try {
       var data = await api('aspd/quote/realtime?codes=' + encodeURIComponent(codes));
+      if (seq !== requestSeq) return;
       var rows = (data && data.records) || [];
       if (!rows.length) {
         showResults('五档实时盘口', 0, '<div class="state-empty">无数据</div>');
@@ -361,9 +394,62 @@
       ];
       showResults('五档实时盘口', rows.length, renderTableInto(rows, cols));
     } catch (err) {
+      if (seq !== requestSeq) return;
       showResults('五档实时盘口', '', '<div class="state-error">' + escapeHtml(err.message) + '</div>');
     } finally {
       btn.disabled = false; btn.textContent = '查询五档';
+    }
+  }
+
+  /* ----- 逐笔成交 ----- */
+
+  function renderTransaction(area) {
+    area.innerHTML =
+      codeInputRow('aspd-trans-code', 'A 股代码', null, '600519') +
+        '<div class="form-group" style="width:120px">' +
+          '<label>最近笔数</label>' +
+          '<input type="number" id="aspd-trans-offset" class="form-input" value="30" min="1" max="2000" />' +
+        '</div>' +
+        '<div class="form-group" style="align-self:end">' +
+          '<button class="btn btn-primary" id="aspd-trans-btn">查询逐笔</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="text-muted" style="font-size:12px;margin-top:8px">' +
+        '盘后逐笔成交返回空数组属于正常情况' +
+      '</div>';
+    $('aspd-trans-btn').addEventListener('click', handleTransaction);
+  }
+
+  async function handleTransaction() {
+    var seq = ++requestSeq;
+    var code = ($('aspd-trans-code').value || '').trim();
+    var offset = $('aspd-trans-offset').value || '30';
+    if (!/^\d{6}$/.test(code)) { alert('代码必须 6 位数字'); return; }
+    var btn = $('aspd-trans-btn');
+    btn.disabled = true; btn.textContent = '查询中...';
+    showResults('逐笔成交 · ' + code, '', '<div class="state-loading">通达信 TCP 7709 查询中...</div>');
+    try {
+      var data = await api('aspd/transaction/recent?codes=' + encodeURIComponent(code) +
+        '&offset=' + encodeURIComponent(offset));
+      if (seq !== requestSeq) return;
+      var rows = (data && data.records) || [];
+      if (!rows.length) {
+        showResults('逐笔成交 · ' + code, 0, '<div class="state-empty">暂无逐笔成交（盘后可能为空）</div>');
+        return;
+      }
+      var cols = [
+        { key: 'time', label: '时间' },
+        { key: 'price', label: '成交价', render: function (val) { return fmtNum(val); } },
+        { key: 'vol', label: '成交量', align: 'right', render: function (val) { return fmtInt(val); } },
+        { key: 'num', label: '笔数', align: 'right', render: function (val) { return fmtInt(val); } },
+        { key: 'buyorsell', label: '方向', render: function (val) { return tradeSide(val); } },
+      ];
+      showResults('逐笔成交 · ' + code, rows.length, renderTableInto(rows, cols));
+    } catch (err) {
+      if (seq !== requestSeq) return;
+      showResults('逐笔成交 · ' + code, '', '<div class="state-error">' + escapeHtml(err.message) + '</div>');
+    } finally {
+      btn.disabled = false; btn.textContent = '查询逐笔';
     }
   }
 
@@ -390,6 +476,7 @@
   }
 
   async function handleMoneyflow() {
+    var seq = ++requestSeq;
     var code = ($('aspd-mf-code').value || '').trim();
     var gran = $('aspd-mf-gran').value || 'minute';
     if (!/^\d{6}$/.test(code)) { alert('代码必须 6 位数字'); return; }
@@ -400,6 +487,7 @@
     try {
       var path = gran === 'minute' ? 'aspd/moneyflow/minute' : 'aspd/moneyflow/daily120';
       var data = await api(path + '?code=' + code);
+      if (seq !== requestSeq) return;
       var rows = (data && data.records) || [];
       if (!rows.length) {
         showResults(title, 0, '<div class="state-empty">无数据（盘后 minute 可能空）</div>');
@@ -422,6 +510,7 @@
       // 倒序显示最新在前
       showResults(title, rows.length, renderTableInto(rows.slice().reverse(), cols));
     } catch (err) {
+      if (seq !== requestSeq) return;
       showResults(title, '', '<div class="state-error">' + escapeHtml(err.message) + '</div>');
     } finally {
       btn.disabled = false; btn.textContent = '查询资金流';
@@ -484,6 +573,12 @@
       el('span', { style: { color: color } }, fmtNum(price)),
       ' × ' + fmtInt(volume),
     );
+  }
+  function tradeSide(v) {
+    var n = Number(v);
+    if (n === 0) return el('span', { style: { color: 'var(--danger)' } }, '买盘');
+    if (n === 1) return el('span', { style: { color: 'var(--success)' } }, '卖盘');
+    return el('span', { className: 'text-muted' }, '中性');
   }
   function fmtFlow(v) {
     // 元 → 万，保留 1 位

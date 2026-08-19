@@ -45,6 +45,12 @@ try:
     _HAS_WATCHLIST = True
 except Exception:
     _HAS_WATCHLIST = False
+try:
+    from . import industry_valuation as _industry_valuation
+    _HAS_INDUSTRY_VALUATION = True
+except Exception:
+    _industry_valuation = None
+    _HAS_INDUSTRY_VALUATION = False
 
 router = APIRouter(prefix="/api/v1/composite", tags=["composite"])
 router.include_router(_stock.router)
@@ -63,6 +69,8 @@ router.include_router(_signals.router)
 router.include_router(_market_strategy.router)
 if _HAS_WATCHLIST:
     router.include_router(_watchlist_calendar.router)
+if _HAS_INDUSTRY_VALUATION:
+    router.include_router(_industry_valuation.router)
 
 stock_dossier = _stock.stock_dossier
 market_dossier = _market.market_dossier
@@ -71,6 +79,10 @@ commodity_dossier = _commodity.commodity_dossier
 hk_stock_dossier = _hk.hk_stock_dossier
 us_stock_dossier = _us.us_stock_dossier
 fund_dossier = _fund.fund_dossier
+if _HAS_INDUSTRY_VALUATION:
+    industry_valuation = _industry_valuation.industry_valuation
+else:
+    industry_valuation = None
 
 __all__ = [
     "router",
@@ -81,4 +93,5 @@ __all__ = [
     "hk_stock_dossier",
     "us_stock_dossier",
     "fund_dossier",
+    "industry_valuation",
 ]

@@ -1,0 +1,21 @@
+{
+  "code": "002792",
+  "items": [
+    {
+      "code": "002792",
+      "as_of": "2026-08-18",
+      "score": 61.12,
+      "rating": "良好",
+      "breakdown": {
+        "business": 50.71,
+        "company": 60.0,
+        "finance": 100.0,
+        "price": 50.0,
+        "catalyst": 60.0
+      },
+      "style": "进攻型",
+      "industry_class": "成长型",
+      "recorded_at": "2026-08-18T22:40:23.283+08:00"
+    }
+  ]
+}

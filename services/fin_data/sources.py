@@ -9,6 +9,10 @@
   3. 前端与 /api/v1/sources/{id} 自动支持新源，无需改路由
 """
 
+import copy
+import json
+import os
+import time
 from typing import Any, Callable, Optional
 
 # 数据源 ID 常量，便于引用
@@ -27,6 +31,64 @@ SOURCE_INDUSTRY_LEADERS = "industry_leaders"  # 行业龙头股池（手工 + �
 # Handler 类型：无额外参数时用 None，有参数时由路由传入
 # 每个 source 提供：list_dates, list_by_date, list_premarket, search, get_latest, (可选) get_by_id
 SourceHandlers = dict[str, Any]
+
+_YP_TOPIC_LATEST_CACHE: dict[tuple[str, str, int], tuple[float, list[dict]]] = {}
+
+
+def _cache_ttl_seconds(env_name: str, default: int) -> int:
+    try:
+        return max(0, int(os.getenv(env_name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _copy_items(items: list[dict]) -> list[dict]:
+    return copy.deepcopy(items)
+
+
+def _loads_json(value: Any, fallback: Any) -> Any:
+    if value is None:
+        return fallback
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        parsed = json.loads(str(value))
+    except Exception:
+        return fallback
+    return parsed
+
+
+def _yp_topic_item_from_row(row: Any, source_id: str, rank: int | None = None) -> dict:
+    item = {
+        "id": row["id"],
+        "source_id": source_id,
+        "date": row["date"],
+        "theme_date": row["theme_date"],
+        "plate_code": row["plate_code"],
+        "plate_name": row["plate_name"],
+        "parent_name": row["parent_name"],
+        "drive_logic": row["drive_logic"],
+        "level": row["level"],
+        "cons_total": row["cons_total"],
+        "market": row["market"],
+    }
+    if "score" in row.keys() and row["score"] is not None:
+        item["score"] = round(float(row["score"] or 0.0), 6)
+        factors = _loads_json(row["factors_json"], {})
+        tags = _loads_json(row["tags_json"], [])
+        item["factors"] = factors if isinstance(factors, dict) else {}
+        item["tags"] = tags if isinstance(tags, list) else []
+        item["decay_applied"] = []
+        item["score_multiplier"] = None
+        item["factor_sources"] = {
+            "heat": "score_cache",
+            "fund": "score_cache",
+            "emotion": "score_cache",
+            "persistence": "score_cache",
+        }
+    if rank is not None:
+        item["rank"] = rank
+    return item
 
 
 def _ths_flash_handlers() -> SourceHandlers:
@@ -74,8 +136,13 @@ def _yp_topic_handlers() -> SourceHandlers:
     def list_dates() -> list[str]:
         return list_yp_topic_dates(source_id=SOURCE_YP_TOPIC)
 
-    def list_by_date(date: str) -> list[dict]:
-        return list_yp_topic_by_date(date, source_id=SOURCE_YP_TOPIC)
+    def list_by_date(date: str, limit: Optional[int] = None) -> list[dict]:
+        return list_yp_topic_by_date(
+            date,
+            source_id=SOURCE_YP_TOPIC,
+            limit_topics=limit,
+            ensure_schema=False,
+        )
 
     def search(keyword: str, limit: int = 100) -> list[dict]:
         # limit_topics 控制题材数量，个股数量由 max_stocks_per_topic 控制
@@ -102,15 +169,29 @@ def _yp_topic_handlers() -> SourceHandlers:
         finally:
             conn.close()
 
-    def get_latest(limit: int = 20) -> list[dict]:
+    def get_latest(limit: int = 20, db_path: Optional[str] = None) -> list[dict]:
         """
-        最新题材：直接一条 SQL 拿最近日期 TOP N 条，不带 stocks 子查询。
-        老路径 list_yp_topic_by_date 会对当日全部题材做 N+1 stocks 子查询；
-        总览卡只展示 plate_name / cons_total / drive_logic，完全不用 stocks，
-        所以走这条轻量路径，单请求从秒级降到 < 100ms。
+        最新题材：首页热区只需要题材摘要，不应该在请求路径里做全量多因子重算。
+
+        优先级：
+          1) 进程内短 TTL 缓存；
+          2) yp_topic_daily 已持久化的 score TopN；
+          3) 没有 score 时按 cons_total 轻量兜底。
+
+        完整多因子排序仍由离线任务或 list_by_date/detail 路径维护；latest
+        只负责稳定快速返回，避免冷缓存时把首页卡到前端超时。
         """
         from db import get_connection
-        conn = get_connection()
+
+        safe_limit = int(max(1, min(limit, 200)))
+        ttl = _cache_ttl_seconds("FIN_DATA_YP_TOPIC_LATEST_TTL_SECONDS", 60)
+        cache_key = (SOURCE_YP_TOPIC, db_path or "__default__", safe_limit)
+        now = time.time()
+        cached = _YP_TOPIC_LATEST_CACHE.get(cache_key)
+        if cached and cached[0] > now:
+            return _copy_items(cached[1])
+
+        conn = get_connection(db_path)
         try:
             # 取最近日期
             cur = conn.execute(
@@ -122,7 +203,31 @@ def _yp_topic_handlers() -> SourceHandlers:
             if not row:
                 return []
             latest = row[0]
-            # 当日 TOP N（按成分股数降序）
+
+            # 快路径：已有 score 时直接用持久化结果取 TopN。
+            cur = conn.execute(
+                """
+                SELECT id, plate_code, plate_name, parent_name, drive_logic,
+                       level, cons_total, market, date, theme_date,
+                       score, factors_json, tags_json
+                  FROM yp_topic_daily
+                 WHERE source_id=? AND date=?
+                   AND score IS NOT NULL
+                 ORDER BY score DESC, cons_total DESC, plate_name
+                 LIMIT ?
+                """,
+                (SOURCE_YP_TOPIC, latest, safe_limit),
+            )
+            rows = cur.fetchall()
+            if rows:
+                out = [
+                    _yp_topic_item_from_row(r, SOURCE_YP_TOPIC, idx + 1)
+                    for idx, r in enumerate(rows)
+                ]
+                _YP_TOPIC_LATEST_CACHE[cache_key] = (now + ttl, _copy_items(out))
+                return out
+
+            # 兜底：新日期还没写 score 时，不做同步 rank_topics 重算。
             cur = conn.execute(
                 """
                 SELECT id, plate_code, plate_name, parent_name, drive_logic,
@@ -132,25 +237,14 @@ def _yp_topic_handlers() -> SourceHandlers:
                  ORDER BY cons_total DESC, plate_name
                  LIMIT ?
                 """,
-                (SOURCE_YP_TOPIC, latest, int(max(1, limit))),
+                (SOURCE_YP_TOPIC, latest, safe_limit),
             )
             rows = cur.fetchall()
-            out: list[dict] = []
-            for r in rows:
-                out.append({
-                    "id": r["id"],
-                    "source_id": SOURCE_YP_TOPIC,
-                    "date": r["date"],
-                    "theme_date": r["theme_date"],
-                    "plate_code": r["plate_code"],
-                    "plate_name": r["plate_name"],
-                    "parent_name": r["parent_name"],
-                    "drive_logic": r["drive_logic"],
-                    "level": r["level"],
-                    "cons_total": r["cons_total"],
-                    "market": r["market"],
-                    # 总览卡不需要 stocks；详情页仍可走 list_by_date 拿完整数据
-                })
+            out = [
+                _yp_topic_item_from_row(r, SOURCE_YP_TOPIC, idx + 1)
+                for idx, r in enumerate(rows)
+            ]
+            _YP_TOPIC_LATEST_CACHE[cache_key] = (now + ttl, _copy_items(out))
             return out
         finally:
             conn.close()
@@ -160,8 +254,18 @@ def _yp_topic_handlers() -> SourceHandlers:
         "list_by_date": list_by_date,
         "search": search,
         # 以下接口在优品题材场景下做简单适配
-        "list_by_date_range": lambda start, end: list_yp_topic_by_date(start) if start == end else [],
-        "list_by_date_or_range": lambda date=None, start=None, end=None: list_by_date(date) if date else [],
+        "list_by_date_range": lambda start, end, limit=None: (
+            list_yp_topic_by_date(
+                start,
+                source_id=SOURCE_YP_TOPIC,
+                limit_topics=limit,
+                ensure_schema=False,
+            )
+            if start == end else []
+        ),
+        "list_by_date_or_range": lambda date=None, start=None, end=None, limit=None: (
+            list_by_date(date, limit=limit) if date else []
+        ),
         "list_premarket": lambda *args, **kwargs: [],
         "get_latest": get_latest,
         "get_by_id": get_by_id,
@@ -300,16 +404,17 @@ def _emo_mover_interpret_handlers() -> SourceHandlers:
     def list_dates() -> list[str]:
         return list_emo_mover_dates()
 
-    def list_by_date(date: str) -> list[dict]:
-        return list_emo_mover_by_date(date)
+    def list_by_date(date: str, limit: Optional[int] = None) -> list[dict]:
+        return list_emo_mover_by_date(date, limit=limit)
 
     def list_by_date_or_range(
         date: Optional[str] = None,
         start: Optional[str] = None,
         end: Optional[str] = None,
+        limit: Optional[int] = None,
     ):
         if date:
-            return list_emo_mover_by_date(date)
+            return list_emo_mover_by_date(date, limit=limit)
         if start and end:
             return list_emo_mover_by_range(start, end)
         return []
@@ -324,8 +429,7 @@ def _emo_mover_interpret_handlers() -> SourceHandlers:
         dates = list_emo_mover_dates()
         if not dates:
             return []
-        items = list_emo_mover_by_date(dates[0])
-        return items[: max(1, int(limit))]
+        return list_emo_mover_by_date(dates[0], limit=max(1, int(limit)))
 
     return {
         "list_dates": list_dates,
@@ -395,18 +499,24 @@ def _kline_stats_handlers() -> SourceHandlers:
     from db import (
         list_kline_stats_dates,
         list_kline_stats_by_date,
+        list_kline_stats_by_date_range,
         get_kline_stats_latest,
         search_kline_stats,
         count_kline_stats_by_date,
     )
 
+    def list_by_date_or_range(date=None, start=None, end=None):
+        if date:
+            return list_kline_stats_by_date(date)
+        if start and end:
+            return list_kline_stats_by_date_range(start, end)
+        return []
+
     return {
         "list_dates": list_kline_stats_dates,
         "list_by_date": list_kline_stats_by_date,
-        "list_by_date_range": lambda start, end: list_kline_stats_by_date(start),
-        "list_by_date_or_range": lambda date=None, start=None, end=None: (
-            list_kline_stats_by_date(date) if date else []
-        ),
+        "list_by_date_range": list_kline_stats_by_date_range,
+        "list_by_date_or_range": list_by_date_or_range,
         "list_premarket": lambda *args, **kwargs: [],
         "get_latest": get_kline_stats_latest,
         "get_by_id": lambda x: None,

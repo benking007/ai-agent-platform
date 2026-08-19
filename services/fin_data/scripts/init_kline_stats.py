@@ -3,8 +3,9 @@
 """
 红 K 线统计 · 首次初始化脚本
 
-获取最近 35 个交易日的全市场日线数据，写入 daily_kline 表（约 15 万条），
-然后基于 DB 数据计算红K统计，写入 kline_stats 表。
+历史初始化脚本：获取最近 35 个交易日的全市场日线数据，写入 daily_kline 表（约 15 万条）。
+现行红K统计计算已改为读取 mirror_a_daily；如需初始化/修复现行数据，应优先跑 data_mirror
+相关同步脚本，再用 crawl_kline_stats.py 从 mirror_a_daily 重算 kline_stats。
 
 每次请求间隔 3 秒，避免 Tushare 频率限制。预计耗时 3-5 分钟。
 
@@ -65,7 +66,7 @@ def main():
         print(f"   ⚠️ {e}")
     time.sleep(args.delay)
 
-    # 2. 逐天获取日线 → 写入 daily_kline
+    # 2. 逐天获取日线 → 写入 legacy daily_kline（现行统计真源为 mirror_a_daily）
     print(f"\n📈 步骤 2/3: 获取日线数据并写入数据库...")
     from db import init_db, upsert_daily_kline, count_daily_kline_by_date
     init_db()
@@ -131,13 +132,15 @@ def main():
 
     print(f"\n   入库完成: {loaded_days} 个交易日, {total_rows} 条日线")
 
-    # 3. 基于 DB 计算统计
+    # 3. 基于 mirror_a_daily 计算统计
     print(f"\n🧮 步骤 3/3: 计算红 K 线统计...")
     from crawl_kline_stats import calc_stats_from_db, save_stats_to_db, save_stats_to_json
 
     stats = calc_stats_from_db(lookback=args.lookback)
     if stats:
-        date_str = datetime.now().strftime("%Y-%m-%d")
+        date_str = stats[0]["latest_date"]
+        if len(date_str) == 8 and date_str.isdigit():
+            date_str = f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}"
         save_stats_to_db(stats, date_str)
         save_stats_to_json(stats, date_str)
 

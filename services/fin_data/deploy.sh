@@ -38,6 +38,21 @@ _get_pid() {
         fi
         rm -f "$PID_FILE"
     fi
+    if pid=$(_get_listen_pid); then
+        echo "$pid" > "$PID_FILE"
+        echo "$pid"
+        return 0
+    fi
+    return 1
+}
+
+_get_listen_pid() {
+    local pid
+    pid=$(ss -ltnp "( sport = :${PORT} )" 2>/dev/null | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | head -n 1)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        echo "$pid"
+        return 0
+    fi
     return 1
 }
 
@@ -143,6 +158,9 @@ cmd_start() {
         local i=0
         while [ $i -lt 15 ]; do
             if curl -sf "http://127.0.0.1:${PORT}/health" > /dev/null 2>&1; then
+                if listen_pid=$(_get_listen_pid); then
+                    echo "$listen_pid" > "$PID_FILE"
+                fi
                 info "API 就绪 ✓"
                 return 0
             fi

@@ -28,8 +28,8 @@ router = APIRouter(prefix="/api/v1/paper-trade", tags=["paper-trade"])
 
 
 @router.get("/overview")
-def api_paper_trade_overview():
-    return get_overview_metrics()
+def api_paper_trade_overview(strategy_name: str | None = Query(None)):
+    return get_overview_metrics(strategy_name=strategy_name)
 
 
 @router.get("/positions")
@@ -37,6 +37,7 @@ def api_paper_trade_positions(
     status: str | None = Query(None),
     pool_type: str | None = Query(None),
     symbol: str | None = Query(None),
+    strategy_name: str | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     refresh: bool = Query(False),
@@ -56,6 +57,9 @@ def api_paper_trade_positions(
         if symbol:
             where.append("symbol = ?")
             params.append(symbol)
+        if strategy_name:
+            where.append("strategy_name = ?")
+            params.append(strategy_name)
         where_sql = " AND ".join(where) if where else "1=1"
         total = conn.execute(
             f"SELECT COUNT(1) AS c FROM paper_positions WHERE {where_sql}", params
@@ -127,13 +131,26 @@ def api_paper_trade_trades(
 
 
 @router.get("/runs")
-def api_paper_trade_runs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+def api_paper_trade_runs(
+    strategy_name: str | None = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
     conn = get_connection()
     try:
-        total = conn.execute("SELECT COUNT(1) AS c FROM paper_strategy_runs").fetchone()["c"]
+        where = []
+        params = []
+        if strategy_name:
+            where.append("strategy_name = ?")
+            params.append(strategy_name)
+        where_sql = " AND ".join(where) if where else "1=1"
+        total = conn.execute(
+            f"SELECT COUNT(1) AS c FROM paper_strategy_runs WHERE {where_sql}",
+            params,
+        ).fetchone()["c"]
         cur = conn.execute(
-            "SELECT * FROM paper_strategy_runs ORDER BY id DESC LIMIT ? OFFSET ?",
-            (limit, offset),
+            f"SELECT * FROM paper_strategy_runs WHERE {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
+            params + [limit, offset],
         )
         items = [dict(r) for r in cur.fetchall()]
         return {"total": total, "count": len(items), "items": items}
@@ -204,6 +221,7 @@ class ClosePositionPayload(BaseModel):
     sell_price: float = Field(..., gt=0)
     sell_time: str | None = None
     close_reason: str = Field("external close", max_length=200)
+    quantity: int | None = Field(None, gt=0, description="可选：只卖出指定股数；不传则整笔平仓")
 
 
 @router.post("/runs/import", dependencies=_AUTH)
@@ -256,8 +274,9 @@ def api_paper_trade_close_position(position_id: int, payload: ClosePositionPaylo
             sell_price=payload.sell_price,
             sell_time=payload.sell_time,
             close_reason=payload.close_reason,
+            quantity=payload.quantity,
         )
-        if not result.get("closed"):
+        if not result.get("closed") and not result.get("partial_closed"):
             return JSONResponse(status_code=409, content={"ok": False, **result})
         return {"ok": True, **result}
     except Exception as e:

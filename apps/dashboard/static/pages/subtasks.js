@@ -223,6 +223,7 @@ function _subtaskRenderDetail(sessionKey, data) {
 
   const usage = data.usage || {};
   const tokens = usage.tokens || {};
+  const cost = Number(usage.cost);
 
   // SECURITY: previous version concatenated `prompt`/`result` into onclick
   // attribute strings (`onclick="_subtaskCopy('${prompt.replace(...)}')"`).
@@ -253,7 +254,7 @@ function _subtaskRenderDetail(sessionKey, data) {
     `Output: ${(tokens.output || 0).toLocaleString()}`,
     `Reasoning: ${(tokens.reasoning || 0).toLocaleString()}`,
     `Cache Read: ${(tokens.cacheRead || 0).toLocaleString()}`,
-    `💰 Cost: $${(usage.cost || 0).toFixed(4)}`,
+    `💰 Cost: $${Number.isFinite(cost) ? cost.toFixed(4) : '0.0000'}`,
     `Turns: ${usage.turns || '?'}`,
     `Steps: ${usage.steps || '?'}`,
   ].forEach(t => stats.appendChild(dash.el('span', { text: t })));

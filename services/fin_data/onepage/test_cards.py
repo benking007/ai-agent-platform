@@ -128,7 +128,7 @@ def test_metric_extra_does_not_overwrite_contract_label() -> None:
     assert item["available"] is True
 
 
-def test_rule_conclusion_is_within_100_chars() -> None:
+def test_rule_conclusion_is_within_160_chars() -> None:
     cards = build_cards(_context())
     text = build_rule_conclusion(
         name="贵州茅台",
@@ -139,7 +139,17 @@ def test_rule_conclusion_is_within_100_chars() -> None:
     )
     assert "贵州茅台" in text
     assert "综合评级：良好" in text
-    assert len(text) <= 100
+    assert len(text.replace("\n\n", "")) <= 160
+    from onepage.profile import build_profile
+    prefixed = build_rule_conclusion(
+        name="贵州茅台",
+        industry_label="食品饮料 - 白酒",
+        cards=cards,
+        rating="良好",
+        pe_percentile=35,
+        profile=build_profile({"l1": "食品饮料", "l2": "白酒Ⅱ"}),
+    )
+    assert prefixed.startswith("消费型·成熟期·平衡型")
 
 
 def test_zero_events_display_empty_copy_not_missing() -> None:

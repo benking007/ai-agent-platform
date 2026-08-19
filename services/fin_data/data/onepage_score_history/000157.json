@@ -1,0 +1,19 @@
+{
+  "code": "000157",
+  "items": [
+    {
+      "code": "000157",
+      "as_of": "2026-08-18",
+      "score": 73.13,
+      "rating": "良好",
+      "breakdown": {
+        "business": 40.0,
+        "company": 73.33,
+        "finance": 84.0,
+        "price": 95.0,
+        "catalyst": 90.0
+      },
+      "recorded_at": "2026-08-18T21:13:26.654+08:00"
+    }
+  ]
+}

@@ -18,22 +18,30 @@
   var _loading = false;
   var _lastPrices = {};                 // { product_key: last_price }  用于比对触发闪烁
   var _cardByKey = {};                  // { product_key: DOM }        复用卡片避免闪烁重建
+  var _contextTimer = null;
+  var _contextController = null;
+  var _contextRequestSeq = 0;
+  var _contextActive = false;
+
+  function fmtFixed(v, digits) {
+    var n = Number(v);
+    return Number.isFinite(n) ? n.toFixed(digits) : '--';
+  }
 
   function init() {
     bindRefreshBtn();
+    bindGoldMinerRefreshBtn();
+    bindSgeRefreshBtn();
+    bindGoldSpreadRefreshBtn();
     loadPrecious(true);  // 首次：重建所有卡片
+    loadGoldMinerSpread();
+    startContextRefresh();
     startPolling();
-    // 页面离开时自动停止轮询，避免后台空跑
-    window.addEventListener('hashchange', onHashChange);
-  }
-
-  function onHashChange() {
-    var hash = location.hash.replace('#', '').split('?')[0];
-    if (hash !== 'precious') {
+    return function cleanupPrecious() {
       stopPolling();
-    } else if (!_pollTimer) {
-      startPolling();
-    }
+      stopContextRefresh();
+      _loading = false;
+    };
   }
 
   function startPolling() {
@@ -50,9 +58,36 @@
     }
   }
 
+  function bindGoldMinerRefreshBtn() {
+    var btn = $('gold-miner-refresh-btn');
+    if (btn && !btn.dataset.bound) {
+      btn.addEventListener('click', function () { loadGoldMinerSpread(btn); });
+      btn.dataset.bound = '1';
+    }
+  }
+
+  function bindSgeRefreshBtn() {
+    var btn = $('sge-spot-refresh-btn');
+    if (btn && !btn.dataset.bound) {
+      btn.addEventListener('click', function () { loadSgeSpot(btn); });
+      btn.dataset.bound = '1';
+    }
+  }
+
+  function bindGoldSpreadRefreshBtn() {
+    var btn = $('gold-spread-refresh-btn');
+    if (btn && !btn.dataset.bound) {
+      btn.addEventListener('click', function () { loadGoldSpread(btn); });
+      btn.dataset.bound = '1';
+    }
+  }
+
   function bindRefreshBtn() {
     var btn = $('precious-refresh-btn');
-    if (btn) btn.addEventListener('click', function () { loadPrecious(true); });
+    if (btn && !btn.dataset.bound) {
+      btn.addEventListener('click', function () { loadPrecious(true); });
+      btn.dataset.bound = '1';
+    }
   }
 
   async function loadPrecious(fullRebuild) {
@@ -157,6 +192,10 @@
   function patchCardValues(card, item) {
     var changeAmt = item.change != null ? item.change : item.change_amount;
     var changePct = item.change_percent;
+    if ((changePct == null || isNaN(changePct)) && item.current_price != null && (item.last_close || item.settlement)) {
+      var _ref = item.last_close || item.settlement;
+      if (_ref > 0) changePct = ((item.current_price - _ref) / _ref) * 100;
+    }
     var current   = item.current_price;
     var openP     = item.open_price;
     var highP     = item.high_price;
@@ -169,11 +208,11 @@
     }
 
     setText(card, '.precious-card-price',
-      (current != null ? Number(current).toFixed(2) : '--'));
+      fmtFixed(current, 2));
     setClass(card, '.precious-card-price', 'precious-card-price ' + upDown);
 
     var sign = (changeAmt != null && Number(changeAmt) >= 0) ? '+' : '';
-    var chgText = changeAmt != null && !isNaN(changeAmt) ? sign + Number(changeAmt).toFixed(2) : '--';
+    var chgText = changeAmt != null && !isNaN(changeAmt) ? sign + fmtFixed(changeAmt, 2) : '--';
     var pctText = '';
     if (changePct != null && !isNaN(changePct)) {
       var pv = Number(changePct);
@@ -183,9 +222,9 @@
     setClass(card, '.precious-card-change', 'precious-card-change ' + upDown);
 
     // 单位保持 current_price 所在的 span 不动
-    setText(card, '.kv-open', openP != null ? Number(openP).toFixed(2) : '--');
-    setText(card, '.kv-high', highP != null ? Number(highP).toFixed(2) : '--');
-    setText(card, '.kv-low',  lowP  != null ? Number(lowP).toFixed(2)  : '--');
+    setText(card, '.kv-open', fmtFixed(openP, 2));
+    setText(card, '.kv-high', fmtFixed(highP, 2));
+    setText(card, '.kv-low',  fmtFixed(lowP, 2));
     setText(card, '.precious-card-ts', ts ? '更新 ' + ts : '');
   }
 
@@ -200,11 +239,15 @@
 
   function renderItem(item) {
     var name = item.name || '--';
-    var typeLabel = item.product_type_label || '';
+    var typeLabel = item.product_type_label || item.type || '';
     var current = item.current_price;
     var unit = item.unit || '';
     var changeAmt = item.change != null ? item.change : item.change_amount;
     var changePct = item.change_percent;
+    if ((changePct == null || isNaN(changePct)) && item.current_price != null && (item.last_close || item.settlement)) {
+      var _ref2 = item.last_close || item.settlement;
+      if (_ref2 > 0) changePct = ((item.current_price - _ref2) / _ref2) * 100;
+    }
     var openP  = item.open_price;
     var highP  = item.high_price;
     var lowP   = item.low_price;
@@ -216,7 +259,7 @@
     }
 
     var sign = (changeAmt != null && Number(changeAmt) >= 0) ? '+' : '';
-    var chgText = changeAmt != null && !isNaN(changeAmt) ? sign + Number(changeAmt).toFixed(2) : '--';
+    var chgText = changeAmt != null && !isNaN(changeAmt) ? sign + fmtFixed(changeAmt, 2) : '--';
     var pctText = '';
     if (changePct != null && !isNaN(changePct)) {
       var pv = Number(changePct);
@@ -224,7 +267,7 @@
     }
 
     var priceEl = el('div', { className: 'precious-card-price ' + upDown },
-      current != null ? Number(current).toFixed(2) : '--',
+      fmtFixed(current, 2),
       unit ? el('span', { className: 'precious-unit' }, ' ' + unit) : null,
     );
 
@@ -242,9 +285,9 @@
       priceEl,
       changeEl,
       el('div', { className: 'precious-card-extra' },
-        renderKV('今开', 'kv-open', openP != null ? Number(openP).toFixed(2) : '--'),
-        renderKV('最高', 'kv-high', highP != null ? Number(highP).toFixed(2) : '--'),
-        renderKV('最低', 'kv-low',  lowP  != null ? Number(lowP).toFixed(2)  : '--'),
+        renderKV('今开', 'kv-open', fmtFixed(openP, 2)),
+        renderKV('最高', 'kv-high', fmtFixed(highP, 2)),
+        renderKV('最低', 'kv-low',  fmtFixed(lowP, 2)),
       ),
       el('div', { className: 'precious-card-ts text-muted' }, ts ? '更新 ' + ts : ''),
     );
@@ -255,6 +298,271 @@
       el('span', { className: 'kv-k' }, k),
       el('span', { className: 'kv-v ' + valueClass }, v),
     );
+  }
+
+  function startContextRefresh() {
+    stopContextRefresh();
+    _contextActive = true;
+    loadPreciousContext().finally(scheduleContextRefresh);
+  }
+
+  function stopContextRefresh() {
+    _contextActive = false;
+    if (_contextTimer) {
+      clearTimeout(_contextTimer);
+      _contextTimer = null;
+    }
+    _contextRequestSeq += 1;
+    if (_contextController) {
+      _contextController.abort();
+      _contextController = null;
+    }
+  }
+
+  function scheduleContextRefresh() {
+    if (!_contextActive) return;
+    _contextTimer = setTimeout(function () {
+      _contextTimer = null;
+      loadPreciousContext().finally(scheduleContextRefresh);
+    }, 30 * 1000);
+  }
+
+  async function loadPreciousContext() {
+    if (_contextController) _contextController.abort();
+    _contextController = new AbortController();
+    var seq = ++_contextRequestSeq;
+    await Promise.allSettled([
+      loadSgeSpot(null, _contextController.signal, seq),
+      loadGoldSpread(null, _contextController.signal, seq),
+    ]);
+    if (seq === _contextRequestSeq) _contextController = null;
+  }
+
+  async function loadSgeSpot(btn, signal, seq) {
+    var box = $('sge-spot-content');
+    if (!box) return;
+    var origText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '刷新中…'; }
+    showLoading(box);
+    try {
+      var data = await api('realtime/sge?products=AU9999,AU9995,iAu995,PT9995', {
+        signal: signal,
+        timeoutMs: 12000,
+      });
+      if (seq && seq !== _contextRequestSeq) return;
+      var rows = data.items || data || [];
+      if (!rows.length) {
+        showEmpty(box, '暂无上金所现货报价');
+        return;
+      }
+      renderSgeSpot(box, rows, data);
+    } catch (err) {
+      if (seq && seq !== _contextRequestSeq) return;
+      console.error('[precious] sge spot error:', err);
+      showError(box, '上金所现货加载失败：' + err.message);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = origText || '刷新'; }
+    }
+  }
+
+  function renderSgeSpot(box, rows, data) {
+    box.innerHTML = '';
+    FD.renderTable(box, [
+      { key: 'product_key', label: '合约', width: '90px' },
+      { key: 'name', label: '名称', width: '120px' },
+      { key: 'current_price', label: '现价', align: 'right', width: '90px',
+        render: function (v) { return fmtFixed(v, 2); } },
+      { key: 'change', label: '涨跌', align: 'right', width: '80px',
+        render: function (v) { return signedText(v, 2); } },
+      { key: 'change_percent', label: '涨跌幅', align: 'right', width: '80px',
+        render: function (v) { return signedPct(v); } },
+      { key: 'update_time', label: '更新时间', render: function (v) { return v || ''; } },
+    ], rows, { emptyText: '暂无上金所现货报价' });
+    var ts = data.timestamp ? formatTime(data.timestamp) : '';
+    if (ts) {
+      box.append(el('div', { className: 'text-muted', style: { fontSize: '12px', marginTop: '8px' } },
+        '更新 ' + ts));
+    }
+  }
+
+  async function loadGoldSpread(btn, signal, seq) {
+    var box = $('gold-spread-content');
+    if (!box) return;
+    var origText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '刷新中…'; }
+    showLoading(box);
+    try {
+      var data = await api('composite/gold-spread', {
+        signal: signal,
+        timeoutMs: 25000,
+      });
+      if (seq && seq !== _contextRequestSeq) return;
+      renderGoldSpread(box, data || {});
+    } catch (err) {
+      if (seq && seq !== _contextRequestSeq) return;
+      console.error('[precious] gold spread error:', err);
+      showError(box, '沪金价差加载失败：' + err.message);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = origText || '刷新'; }
+    }
+  }
+
+  function renderGoldSpread(box, data) {
+    box.innerHTML = '';
+    if (data.error) {
+      showEmpty(box, data.detail || data.error);
+      return;
+    }
+    var spread = data.spread || {};
+    var fut = data.fut_spread_ref || {};
+    var oi = data.oi_summary || {};
+    var summary = data.summary || {};
+    var metrics = el('div', { className: 'gold-miner-metrics' });
+    metrics.append(
+      metricCell('现货价差', spread.available ? signedUsd(spread.spread_usd_per_oz) : '--', summary.spread_flag),
+      metricCell('沪金等效美元', spread.available ? fmtFixed(spread.au_equiv_usd_per_oz, 2) : '--', summary.spread_flag),
+      metricCell('伦敦金', data.xau_spot_usd_per_oz != null ? fmtFixed(data.xau_spot_usd_per_oz, 2) : '--', 'XAU'),
+      metricCell('COMEX GC', data.gc_fut_usd_per_oz != null ? fmtFixed(data.gc_fut_usd_per_oz, 2) : '--', 'GC'),
+      metricCell('AU期货参考差', fut.available ? signedUsd(fut.fut_spread_usd_per_oz) : '--', 'REF'),
+      metricCell('OI 信号', oi.available ? String(oi.flag || '--') : '--', summary.oi_flag),
+    );
+    box.append(metrics);
+    var lines = data.interpretation || [];
+    if (lines.length) {
+      var list = el('div', { className: 'gold-miner-messages', style: { marginTop: '12px' } });
+      lines.slice(0, 4).forEach(function (line) { list.append(el('div', {}, line)); });
+      box.append(list);
+    }
+  }
+
+  function signedText(v, digits) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return '--';
+    var cls = n > 0 ? 'rise' : n < 0 ? 'fall' : 'text-flat';
+    return el('span', { className: cls }, (n >= 0 ? '+' : '') + n.toFixed(digits == null ? 2 : digits));
+  }
+
+  function signedPct(v) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return '--';
+    var cls = n > 0 ? 'rise' : n < 0 ? 'fall' : 'text-flat';
+    return el('span', { className: cls }, (n >= 0 ? '+' : '') + n.toFixed(2) + '%');
+  }
+
+  function signedUsd(v) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return '--';
+    return (n >= 0 ? '+' : '') + n.toFixed(2) + ' USD/oz';
+  }
+
+  async function loadGoldMinerSpread(btn) {
+    var box = $('gold-miner-spread-content');
+    if (!box) return;
+    var origText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '刷新中…'; }
+    showLoading(box);
+    try {
+      var data = await api('composite/gold-miner-spread?window=90', { timeoutMs: 18000 });
+      renderGoldMinerSpread(box, data || {});
+    } catch (err) {
+      console.error('[precious] gold miner spread error:', err);
+      showError(box, '金矿背离数据加载失败：' + err.message);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = origText || '刷新'; }
+    }
+  }
+
+  function renderGoldMinerSpread(box, data) {
+    box.innerHTML = '';
+    var alert = data.alert || {};
+    var level = alert.level || 'UNAVAILABLE';
+    var badgeCls = level === 'DANGER' ? 'badge-danger'
+      : level === 'WARN' ? 'badge-warning'
+      : level === 'OK' ? 'badge-success'
+      : 'badge-muted';
+
+    var head = el('div', {
+      style: { display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '12px' },
+    },
+      el('span', { className: 'badge ' + badgeCls }, level),
+      el('span', { className: 'text-muted', style: { fontSize: '12px' } },
+        data.as_of ? '更新 ' + formatTime(data.as_of) : ''),
+      data.xau_spot_usd_per_oz != null
+        ? el('span', { className: 'badge badge-primary' }, '伦敦金 ' + fmtFixed(data.xau_spot_usd_per_oz, 2))
+        : null,
+    );
+    box.append(head);
+
+    var messages = alert.messages || [];
+    if (messages.length) {
+      var msgList = el('div', { className: 'gold-miner-messages' });
+      messages.slice(0, 4).forEach(function (m) {
+        msgList.append(el('div', {}, m));
+      });
+      box.append(msgList);
+    }
+
+    var idx = data.index_divergence || {};
+    var fund = data.fund_tracking || {};
+    var metrics = el('div', { className: 'gold-miner-metrics' });
+    metrics.append(
+      metricCell('指数 5日相关', idx.available ? fmtCorr(idx.corr_5d) : '--', idx.corr_5d_flag),
+      metricCell('指数 20日相关', idx.available ? fmtCorr(idx.corr_20d) : '--', idx.corr_5d_flag),
+      metricCell('指数累积偏离', idx.available ? fmtSignedPct(idx.cumulative_divergence_pct) : '--', divergenceFlag(idx.cumulative_divergence_pct)),
+      metricCell('基金 5日相关', fund.available ? fmtCorr(fund.corr_5d) : '--', fund.corr_5d_flag),
+    );
+    box.append(metrics);
+
+    var stocks = (data.stock_divergence || [])
+      .filter(function (s) { return s && s.available; })
+      .slice()
+      .sort(function (a, b) {
+        return Math.abs(Number(b.cumulative_divergence_pct) || 0) -
+          Math.abs(Number(a.cumulative_divergence_pct) || 0);
+      })
+      .slice(0, 6);
+    if (stocks.length) {
+      var tableWrap = el('div', { style: { marginTop: '12px' } });
+      box.append(tableWrap);
+      FD.renderTable(tableWrap, [
+        { key: 'code', label: '代码', width: '90px' },
+        { key: 'name', label: '名称', width: '100px' },
+        { key: 'corr_5d', label: '5日相关', align: 'right', render: function (v) { return fmtCorr(v); } },
+        { key: 'corr_20d', label: '20日相关', align: 'right', render: function (v) { return fmtCorr(v); } },
+        { key: 'cumulative_divergence_pct', label: '累积偏离', align: 'right', render: function (v) {
+          return el('span', { className: Number(v) < 0 ? 'fall' : Number(v) > 0 ? 'rise' : 'text-flat' }, fmtSignedPct(v));
+        } },
+      ], stocks, { emptyText: '暂无个股背离数据' });
+    }
+  }
+
+  function metricCell(label, value, flag) {
+    var cls = flag === 'DANGER' ? 'badge-danger'
+      : flag === 'WARN' ? 'badge-warning'
+      : flag === 'OK' ? 'badge-success'
+      : 'badge-muted';
+    return el('div', { className: 'gold-miner-metric' },
+      el('div', { className: 'gold-miner-metric-label' }, label),
+      el('div', { className: 'gold-miner-metric-value' }, value),
+      el('span', { className: 'badge ' + cls }, flag || 'NA'),
+    );
+  }
+
+  function divergenceFlag(v) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return 'UNAVAILABLE';
+    if (n < -5) return 'WARN';
+    return 'OK';
+  }
+
+  function fmtCorr(v) {
+    var n = Number(v);
+    return Number.isFinite(n) ? n.toFixed(2) : '--';
+  }
+
+  function fmtSignedPct(v) {
+    var n = Number(v);
+    return Number.isFinite(n) ? (n >= 0 ? '+' : '') + n.toFixed(2) + '%' : '--';
   }
 
   FD.registerPage('precious', init);

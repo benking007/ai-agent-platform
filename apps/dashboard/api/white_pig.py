@@ -8,10 +8,15 @@
 import sys
 sys.path.insert(0, '/root/workspace/ai-agent-platform/lib')
 
+import logging
+
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from api.common import internal_error
+
 router = APIRouter(prefix="/api/white-pig", tags=["white-pig"])
+logger = logging.getLogger("dashboard.white_pig")
 
 import pymysql
 
@@ -20,6 +25,7 @@ def _get_connection():
         from database_config import create_mysql_connection
         return create_mysql_connection()
     except Exception as e:
+        logger.exception("white-pig database connection failed")
         return None
 
 TYPE_NAMES = {0: "普通限时卡", 1: "永久卡", 2: "流量卡", 3: "设备卡", 4: "测试卡", 5: "特殊"}
@@ -76,9 +82,11 @@ async def white_pig_overview():
             "cardTypes": type_dist, "permissions": perm_dist,
         }
     except Exception as e:
-        try: conn.close()
-        except: pass
-        return JSONResponse({"error": str(e)}, 500)
+        try:
+            conn.close()
+        except Exception:
+            pass
+        return internal_error(logger, "white-pig overview failed", error=e)
 
 # ─── 卡片搜索 ──────────────────────────────────────────
 @router.get("/cards/search")
@@ -131,9 +139,11 @@ async def search_cards(
         return {"cards": cards, "total": total, "page": page, "pageSize": page_size,
                 "totalPages": max(1, (total + page_size - 1) // page_size)}
     except Exception as e:
-        try: conn.close()
-        except: pass
-        return JSONResponse({"error": str(e)}, 500)
+        try:
+            conn.close()
+        except Exception:
+            pass
+        return internal_error(logger, "white-pig card search failed", error=e)
 
 # ─── 积分流水 ──────────────────────────────────────────
 @router.get("/points/records")
@@ -176,13 +186,15 @@ async def points_records(
         cur.close(); conn.close()
         return {"records": records, "total": total, "page": page, "pageSize": page_size}
     except Exception as e:
-        try: conn.close()
-        except: pass
-        return JSONResponse({"error": str(e)}, 500)
+        try:
+            conn.close()
+        except Exception:
+            pass
+        return internal_error(logger, "white-pig points records failed", error=e)
 
 # ─── 活跃卡片顶部列表 ──────────────────────────────────
 @router.get("/cards/top-active")
-async def top_active_cards(limit: int = 10):
+async def top_active_cards(limit: int = Query(10, ge=1, le=100)):
     """最近更新的活跃卡片"""
     conn = _get_connection()
     if not conn:
@@ -212,6 +224,8 @@ async def top_active_cards(limit: int = 10):
         cur.close(); conn.close()
         return {"cards": cards}
     except Exception as e:
-        try: conn.close()
-        except: pass
-        return JSONResponse({"error": str(e)}, 500)
+        try:
+            conn.close()
+        except Exception:
+            pass
+        return internal_error(logger, "white-pig top active cards failed", error=e)

@@ -4,7 +4,7 @@
 {一句话描述此子 Agent 的角色和专长}
 
 ## 模型
-primary: {推荐模型 ID，如 deepseek/deepseek-reasoner}
+primary: deepseek/deepseek-v4-flash
 
 ## 关注领域
 - {核心领域 1}

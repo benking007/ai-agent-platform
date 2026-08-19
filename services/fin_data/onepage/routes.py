@@ -48,6 +48,7 @@ from .cards import (
     infer_peers_reason,
     score_from_cards,
 )
+from .profile import build_profile, profile_revision_changed
 from .holder_number import fetch_holder_number, latest_from_rows
 from .ifund_holdings import attach_float_ratio, fetch_stock_holdings
 from .moneyflow import fetch_moneyflow
@@ -148,9 +149,10 @@ def _record_query_history(code: str, name: Any = "") -> None:
         log.warning("onepage query history record failed code=%s error=%s", code, exc)
 
 
-def _record_score_history(code: str, as_of: Any, score: Any) -> None:
+def _record_score_history(code: str, as_of: Any, score: Any, profile: Any = None) -> None:
     """Append a score snapshot after generate/recompute. Never breaks the report."""
     payload = score if isinstance(score, dict) else {}
+    tags = profile if isinstance(profile, dict) else {}
     try:
         score_history.append(
             code,
@@ -158,6 +160,8 @@ def _record_score_history(code: str, as_of: Any, score: Any) -> None:
             score=payload.get("total"),
             rating=payload.get("rating"),
             breakdown=payload.get("breakdown") if isinstance(payload.get("breakdown"), dict) else {},
+            style=tags.get("style"),
+            industry_class=tags.get("industry_class"),
         )
     except Exception as exc:  # noqa: BLE001 - history must stay best-effort
         log.warning("onepage score history record failed code=%s error=%s", code, exc)
@@ -770,6 +774,8 @@ def _build_snapshot(
         "pe": _first_value(daily, "pe", "pe_ttm"),
         "pe_ttm": _first_value(daily, "pe_ttm", "pe"),
         "pb": _first_value(daily, "pb"),
+        "ps": _first_value(daily, "ps", "ps_ttm"),
+        "ps_ttm": _first_value(daily, "ps_ttm", "ps"),
         "total_mv": _first_value(daily, "total_mv"),
         "circ_mv": _first_value(daily, "circ_mv"),
         "turnover": _first_value(daily, "turnover_rate"),
@@ -1152,7 +1158,9 @@ async def onepage(
             if _is_unknown_stock(payload.get("name"), payload.get("snapshot") or {}, payload.get("kline") or {}):
                 page_cache.invalidate(code)
                 return _unknown_code_response(code)
-            stale = page_cache.is_aggregate_expired(cached)
+            stale = page_cache.is_aggregate_expired(cached) or profile_revision_changed(
+                raw.get("profile") if isinstance(raw.get("profile"), dict) else None
+            )
             degraded = page_cache.is_degraded_entry(cached)
             payload["cards"], payload["industry_percentiles"] = await _attach_industry_percentiles(
                 code, payload.get("cards")
@@ -1181,7 +1189,9 @@ async def onepage(
                 persist.pop("cache", None)
                 persist.pop("interpret_stale", None)
                 page_cache.save(code, aggregate=persist)
-                _record_score_history(code, payload.get("as_of"), payload.get("score"))
+                _record_score_history(
+                    code, payload.get("as_of"), payload.get("score"), payload.get("profile"),
+                )
             if stale:
                 _schedule_stale_rebuild(code)
             _record_query_history(code, payload.get("name"))
@@ -1250,6 +1260,7 @@ async def onepage(
         errors["comparable"] = comparable_error
 
     industry = build_industry(_payload("sw_industry"), comparable)
+    profile = build_profile(industry)
     fund_payload = attach_float_ratio(
         _payload("fund_portfolio") if isinstance(_payload("fund_portfolio"), dict) else {},
         snapshot.get("circ_mv"),
@@ -1270,9 +1281,17 @@ async def onepage(
         "announcements": _payload("announcements"),
         "fund_portfolio": fund_payload,
         "research": research_payload,
+        "industry": industry,
+        "profile": profile,
     })
     cards, industry_percentiles = await _attach_industry_percentiles(code, cards)
-    score = score_from_cards(cards, risk_penalties=risk["risk_penalty"]["items"])
+    score = score_from_cards(
+        cards,
+        risk_penalties=risk["risk_penalty"]["items"],
+        profile=profile,
+        indicator_rows=fundamental_rows,
+        cashflow_rows=cashflow_rows,
+    )
 
     as_of_candidates = [
         _date_value(row)
@@ -1355,6 +1374,7 @@ async def onepage(
         "as_of": as_of,
         "schema_version": "2.0",
         "industry": industry,
+        "profile": profile,
         "report_period": report_period,
         "report_period_note": (
             f"{report_period} 报告期，非 TTM" if report_period and report_period != "unknown" else None
@@ -1389,6 +1409,7 @@ async def onepage(
             cards=cards,
             rating=score.get("rating"),
             pe_percentile=valuation.get("pe_percentile"),
+            profile=profile,
         ),
         "errors": errors,
         "cache": {"hit": False, "cached_at": None, "as_of": as_of, "expires_at": None, "stale": False, "degraded": False},
@@ -1408,7 +1429,7 @@ async def onepage(
     if refresh and not keep_interpret:
         result["interpret_stale"] = True
     if not keep_interpret:
-        _record_score_history(code, as_of, score)
+        _record_score_history(code, as_of, score, profile)
     _record_query_history(code, result.get("name"))
     return result
 

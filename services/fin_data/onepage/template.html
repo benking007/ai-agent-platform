@@ -31,6 +31,9 @@
           <span id="hero-price">现价 —</span>
           <span id="hero-change">涨跌幅 —</span>
           <span id="hero-industry">行业 —</span>
+          <span id="hero-profile-class" class="profile-tag" hidden></span>
+          <span id="hero-profile-cycle" class="profile-tag" hidden></span>
+          <span id="hero-profile-style" class="profile-tag" hidden></span>
           <span id="hero-period">报告期 —</span>
         </div>
         <p id="ai-header-conclusion" class="ai-header-conclusion">规则化解读加载中…</p>
@@ -68,6 +71,7 @@
     <section class="section-card radar-section" id="radar-section">
       <div class="section-heading"><h2>五维得分</h2><span class="data-tag">好生意 / 好公司 / 好财务 / 好价格 / 催化剂</span></div>
       <div id="radar-chart" class="chart radar-chart" aria-label="五维雷达图"></div>
+        <p class="profile-core-metrics" id="profile-core-metrics" hidden></p>
         <p class="muted radar-note" id="radar-note">点击评级标签可查看评分规则。行业分位仅展示，不进主评分。PE/ROE/毛利率可点击看同业。</p>
     </section>
 
@@ -110,7 +114,7 @@
       </section>
 
       <section class="section-card" id="valuation-section">
-        <div class="section-heading"><h2>估值样本</h2><span class="data-tag">历史约4–5年样本</span></div>
+        <div class="section-heading"><h2>估值样本</h2><span class="data-tag">历史约4–5年样本 · 前瞻PE 未来3年</span></div>
         <div class="metric-grid" id="valuation-grid"></div>
         <div class="callout" id="valuation-status">—</div>
       </section>

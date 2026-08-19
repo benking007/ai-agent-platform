@@ -324,11 +324,44 @@ html[data-theme="dark"] .fd-scope .topbar {
 /* Dashboard two-column */
 .fd-scope .dashboard-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: 16px;
   margin-bottom: 16px;
+  align-items: start;
 }
-.fd-scope .dashboard-grid .card { margin-bottom: 0; }
+.fd-scope .dashboard-grid .card { margin-bottom: 0; min-width: 0; }
+
+.fd-scope .dashboard-aggregator-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.fd-scope #popular-panel:empty {
+  display: none;
+}
+
+.fd-scope .dashboard-popular-card {
+  margin-bottom: 16px;
+}
+
+.fd-scope .data-table.dashboard-compact-table th,
+.fd-scope .data-table.dashboard-compact-table td {
+  padding: 7px 10px;
+}
+
+.fd-scope .popular-stock-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fd-scope .popular-stock-name span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* ---------- Stat grid ---------- */
 .fd-scope .stat-grid {
@@ -1026,6 +1059,7 @@ html[data-theme="dark"] .fd-scope .cron-lock-overlay {
 }
 .fd-scope.embedded .sidebar {
   position: static;
+  transform: none;
   width: 100%;
   height: auto;
   flex-direction: row;
@@ -1060,6 +1094,168 @@ html[data-theme="dark"] .fd-scope .cron-lock-overlay {
 .fd-scope.embedded .main {
   grid-column: 1;
   flex: 1;
+  padding-bottom: 0;
 }
-/* 移动端 / 窄屏：fin-data 原本的 .bottom-nav 也藏掉，避免双层 nav */
-.fd-scope.embedded .bottom-nav { display: none !important; }
+/* 移动端 / 窄屏：重构为 8 分类底部导航后，embedded 模式不再强制隐藏 bottom-nav；
+   桌面端由上方 .fd-scope .bottom-nav{display:none} 隐藏，<=768px 由 media query 展示。 */
+
+
+/* ==========================================================================
+   两级导航（一级市场分类 + 子页）—— findata 面板 8 市场型分类重构
+   ========================================================================== */
+.fd-scope .nav-cats { display: flex; flex-direction: column; gap: 2px; }
+.fd-scope .nav-cats .nav-cat {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  color: var(--text-soft);
+  font-size: 14px;
+  font-weight: 600;
+  width: 100%;
+  text-align: left;
+  white-space: nowrap;
+}
+.fd-scope .nav-cats .nav-cat:hover { background: var(--bg-hover); color: var(--text); }
+.fd-scope .nav-cats .nav-cat.active { background: var(--accent-soft); color: var(--accent-hover); }
+.fd-scope .nav-cats .nav-cat .nav-icon { width: 18px; font-size: 15px; display: inline-flex; justify-content: center; }
+.fd-scope .nav-subs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 10px;
+  margin-top: 2px;
+  border-left: 1px dashed var(--border);
+}
+.fd-scope .nav-subs .nav-item { font-size: 13px; }
+
+/* embedded：横向两级 nav */
+.fd-scope.embedded .sidebar-nav { flex-direction: column; gap: 6px; align-items: stretch; }
+.fd-scope.embedded .nav-cats {
+  flex-direction: row;
+  overflow-x: auto;
+  gap: 4px;
+  padding-bottom: 2px;
+}
+.fd-scope.embedded .nav-cats .nav-cat { width: auto; padding: 8px 14px; font-size: 13px; }
+.fd-scope.embedded .nav-subs {
+  flex-direction: row;
+  overflow-x: auto;
+  gap: 4px;
+  padding-left: 0;
+  border-left: 0;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 6px;
+  margin-top: 0;
+}
+.fd-scope.embedded .nav-subs .nav-item { padding: 6px 12px; font-size: 12.5px; white-space: nowrap; }
+
+/* ---------- iFund（基金子页，自 dashboard 顶层迁入 fd-scope） ---------- */
+.fd-scope .page-ifund { padding: 0; }
+.fd-scope .page-ifund.page-active { display: block; }
+.fd-scope.embedded .page-ifund > .page-header {
+  display: none;
+}
+.fd-scope .page-ifund .ifund-inline-root {
+  width: 100%;
+  height: calc(100vh - var(--topbar-h) - 96px);
+  min-width: 0;
+  background: #141414;
+}
+
+/* ---------- 通用 API 查询页 ---------- */
+.fd-scope .query-params {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.fd-scope .query-results { margin-top: 16px; }
+
+/* ---------- OnePage embedded module ---------- */
+.fd-scope .onepage-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.fd-scope .onepage-input {
+  flex: 1 1 260px;
+  min-width: 220px;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+}
+.fd-scope .onepage-history {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 10px;
+}
+.fd-scope .onepage-history[hidden] { display: none; }
+.fd-scope .onepage-history-label {
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.fd-scope .onepage-history-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.fd-scope .onepage-history-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  padding: 6px 11px;
+}
+.fd-scope .onepage-history-item:hover,
+.fd-scope .onepage-history-item.is-current {
+  border-color: var(--accent, #3857d6);
+  background: #f3f5ff;
+  color: var(--accent, #3857d6);
+}
+.fd-scope .onepage-history-date {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.fd-scope .onepage-history-empty {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.fd-scope .onepage-tip {
+  margin: 0 0 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.fd-scope .onepage-frame-wrap {
+  width: 100%;
+  height: auto;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+}
+.fd-scope .onepage-frame {
+  display: block;
+  width: 100%;
+  height: 320px;
+  min-height: 0;
+  border: 0;
+  overflow: hidden;
+  background: #f5f7fb;
+}

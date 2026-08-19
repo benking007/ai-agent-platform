@@ -45,7 +45,8 @@
         else if (k === 'dataset' && typeof v === 'object') Object.assign(node.dataset, v);
         else if (k === 'text') node.textContent = v;
         else if (k === 'html') node.innerHTML = v; // caller's responsibility
-        else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
+        else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+        else if (typeof v === 'boolean') { if (v) node.setAttribute(k, k); }
         else node.setAttribute(k, v);
       }
     }
