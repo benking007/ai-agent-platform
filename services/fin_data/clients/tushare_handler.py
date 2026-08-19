@@ -49,20 +49,9 @@ class _DirectTushareAPI:
     """不依赖外部 skill 目录的回退实现，直接用 pip 安装的 tushare 包。"""
 
     def __init__(self) -> None:
-        token = (os.environ.get("TUSHARE_TOKEN") or "").strip()
-        if not token:
-            # 最后尝试从 .env 读一次（独立脚本场景）
-            env_path = Path(__file__).resolve().parent.parent / ".env"
-            if env_path.is_file():
-                for line in env_path.read_text(encoding="utf-8").splitlines():
-                    line = line.strip()
-                    if line.startswith("TUSHARE_TOKEN=") and "=" in line:
-                        v = line.split("=", 1)[1].strip()
-                        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
-                            v = v[1:-1]
-                        token = v
-                        os.environ.setdefault("TUSHARE_TOKEN", token)
-                        break
+        from clients.tushare_client_pool import _read_env_token
+
+        token = _read_env_token()
         if not token:
             raise TushareSkillUnavailable(
                 "TUSHARE_TOKEN 未配置；请在 .env 中设置（tushare.pro 注册可得）"
@@ -73,8 +62,9 @@ class _DirectTushareAPI:
             raise TushareSkillUnavailable(
                 "tushare 包未安装；pip install tushare 后重启服务"
             ) from e
+        os.environ["TUSHARE_TOKEN"] = token
         ts.set_token(token)
-        self._pro = ts.pro_api()
+        self._pro = ts.pro_api(token)
 
     def get_stock_daily(self, ts_code, start_date, end_date):
         return self._pro.daily(

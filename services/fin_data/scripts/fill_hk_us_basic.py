@@ -30,6 +30,14 @@ _FINDATA_ROOT = os.path.dirname(_HERE)
 if _FINDATA_ROOT not in sys.path:
     sys.path.insert(0, _FINDATA_ROOT)
 
+# 独立脚本常继承 agent/shell 里另一枚 TUSHARE_TOKEN，覆盖项目 .env。
+# 以 services/fin_data/.env 为准（用户确认该 key 正确），再交给 pool。
+from clients.tushare_client_pool import _read_env_token  # noqa: E402
+
+_project_token = _read_env_token()
+if _project_token:
+    os.environ["TUSHARE_TOKEN"] = _project_token
+
 from core.symbol_utils import (  # noqa: E402
     SymbolError,
     currency_for_market,

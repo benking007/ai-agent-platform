@@ -76,21 +76,39 @@ _TTL_BY_API: dict[str, int] = {
 }
 
 
+def _strip_token(v: str) -> str:
+    v = (v or "").strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+        v = v[1:-1].strip()
+    return v
+
+
+def _read_env_file_token(env_path: Path) -> str:
+    if not env_path.is_file():
+        return ""
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, raw = line.partition("=")
+        if key.strip() != "TUSHARE_TOKEN":
+            continue
+        return _strip_token(raw)
+    return ""
+
+
 def _read_env_token() -> str:
-    """Resolve TUSHARE_TOKEN from env or sibling .env file."""
-    token = (os.environ.get("TUSHARE_TOKEN") or "").strip()
+    """Resolve TUSHARE_TOKEN: project .env wins over inherited env.
+
+    Agent/CLI shells often inherit a stale TUSHARE_TOKEN that shadows
+    ``services/fin_data/.env``. systemd EnvironmentFile already injects
+    that file, so preferring it keeps service and CLI on the same key.
+    """
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    token = _read_env_file_token(env_path)
     if token:
         return token
-    env_path = Path(__file__).resolve().parent.parent / ".env"
-    if env_path.is_file():
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line.startswith("TUSHARE_TOKEN=") and "=" in line:
-                v = line.split("=", 1)[1].strip()
-                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
-                    v = v[1:-1]
-                return v
-    return ""
+    return _strip_token(os.environ.get("TUSHARE_TOKEN") or "")
 
 
 class _TokenBucket:
@@ -148,8 +166,10 @@ class _TushareClientPool:
             raise TushareSkillUnavailable(
                 "tushare package not installed; pip install tushare"
             ) from e
+        # tushare.pro_api() with no arg prefers os.environ over set_token file.
+        os.environ["TUSHARE_TOKEN"] = token
         ts.set_token(token)
-        return ts.pro_api()
+        return ts.pro_api(token)
 
     # -- public API ----------------------------------------------------------
 
