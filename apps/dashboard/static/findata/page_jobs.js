@@ -11,6 +11,23 @@
   var pollTimer = null;
   var currentJobId = null;
 
+  var TYPE_LABELS = {
+    full_build: '全量构建',
+    incremental: '增量补全',
+    backfill: '回填',
+    refresh: '刷新',
+  };
+  var STATUS_LABELS = {
+    pending: '等待中',
+    running: '运行中',
+    paused: '已暂停',
+    done: '已完成',
+    failed: '失败',
+    cancelled: '已取消',
+  };
+  function typeLabel(t) { return TYPE_LABELS[t] || t || '--'; }
+  function statusLabel(s) { return STATUS_LABELS[s] || s || '--'; }
+
   function ensurePage() {
     var root = document.querySelector('.fd-scope') || document;
     var existing = root.querySelector('#page-jobs') || root.querySelector('#fd-page-jobs');
@@ -24,7 +41,7 @@
         '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto">' +
           '<button class="btn btn-secondary btn-sm" id="jobs-refresh-btn">刷新</button>' +
           '<button class="btn btn-secondary btn-sm" id="jobs-run-quality-btn">跑巡检</button>' +
-          '<button class="btn btn-primary btn-sm" id="jobs-new-backfill-btn">新建 backfill</button>' +
+          '<button class="btn btn-primary btn-sm" id="jobs-new-backfill-btn">新建回填</button>' +
         '</div>' +
       '</div>' +
       '<div class="stat-grid" id="jobs-quality-overview"></div>' +
@@ -32,19 +49,19 @@
         '<div class="form-row" style="gap:8px;margin-bottom:12px;flex-wrap:wrap">' +
           '<select id="jobs-filter-status" class="form-input" style="width:140px">' +
             '<option value="">全部状态</option>' +
-            '<option value="pending">pending</option>' +
-            '<option value="running">running</option>' +
-            '<option value="paused">paused</option>' +
-            '<option value="done">done</option>' +
-            '<option value="failed">failed</option>' +
-            '<option value="cancelled">cancelled</option>' +
+            '<option value="pending">等待中</option>' +
+            '<option value="running">运行中</option>' +
+            '<option value="paused">已暂停</option>' +
+            '<option value="done">已完成</option>' +
+            '<option value="failed">失败</option>' +
+            '<option value="cancelled">已取消</option>' +
           '</select>' +
           '<select id="jobs-filter-type" class="form-input" style="width:140px">' +
             '<option value="">全部类型</option>' +
-            '<option value="backfill">backfill</option>' +
-            '<option value="incremental">incremental</option>' +
-            '<option value="full_build">full_build</option>' +
-            '<option value="refresh">refresh</option>' +
+            '<option value="backfill">回填</option>' +
+            '<option value="incremental">增量补全</option>' +
+            '<option value="full_build">全量构建</option>' +
+            '<option value="refresh">刷新</option>' +
           '</select>' +
         '</div>' +
         '<div id="jobs-list"></div>' +
@@ -196,9 +213,15 @@
       var items = (data && data.items) || [];
       renderTable(box, [
         { key: 'id', label: 'ID', width: '70px' },
-        { key: 'type', label: '类型', width: '90px' },
+        {
+          key: 'type', label: '类型', width: '90px',
+          render: function (v) { return typeLabel(v); },
+        },
         { key: 'scope', label: '范围', width: '110px' },
-        { key: 'status', label: '状态', width: '90px' },
+        {
+          key: 'status', label: '状态', width: '90px',
+          render: function (v) { return statusLabel(v); },
+        },
         {
           key: 'progress', label: '进度', width: '140px',
           render: function (_v, row) { return progressBar(row); },
@@ -292,7 +315,7 @@
       body.innerHTML = '';
       body.append(
         el('div', { className: 'text-muted', style: { marginBottom: '8px' } },
-          (job.type || '') + ' / ' + (job.scope || '') + ' · ' + (job.status || '') +
+          typeLabel(job.type) + ' / ' + (job.scope || '') + ' · ' + statusLabel(job.status) +
           (job.error ? ' · ' + job.error : ''),
         ),
         progressBar(job),
@@ -359,7 +382,7 @@
         alert('创建失败：' + (err && err.message ? err.message : err));
       }
     });
-    showModal('新建 backfill', form, [cancel, ok]);
+    showModal('新建回填', form, [cancel, ok]);
   }
 
   FD.registerPage('jobs', init);
