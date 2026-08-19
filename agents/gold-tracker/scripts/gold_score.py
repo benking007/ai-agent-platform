@@ -13,7 +13,7 @@ gold_score.py — 黄金基本面定义框架·综合趋势评分引擎
   python3 gold_score.py --no-write       # 只打印
 铁律：取不到的指标记 0(中性) + flag，绝不编造。
 """
-import json, os, sys, math, urllib.request, urllib.parse, datetime, argparse
+import json, os, sys, math, calendar, urllib.request, urllib.parse, datetime, argparse
 
 BASE = os.environ.get("FIN_DATA_BASE_URL", "http://localhost:8000")
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -55,11 +55,8 @@ def _check_expiry(entry, label, max_days=30):
         if "-Q" in as_of_str:
             yr, q = as_of_str.split("-Q")
             m = int(q) * 3
-            last_day = {
-                1: 31, 2: 30, 3: 30, 4: 31, 5: 31, 6: 30,
-                7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31,
-            }
-            as_of_date = datetime.date(int(yr), m, last_day[m])
+            last_day = calendar.monthrange(int(yr), m)[1]
+            as_of_date = datetime.date(int(yr), m, last_day)
         elif len(as_of_str) == 7:
             yr, mo = as_of_str.split("-")
             as_of_date = datetime.date(int(yr), int(mo), 1) + datetime.timedelta(days=31)
@@ -71,7 +68,11 @@ def _check_expiry(entry, label, max_days=30):
             return 0.0, f"{label}: as_of={as_of_str}({days_ago}天前，>{max_days}天)→降为0"
         return float(entry.get("value", 0.0)), f"{label}: as_of={as_of_str}({days_ago}天前，有效)"
     except Exception as e:
-        return float(entry.get("value", 0.0)), f"{label}: as_of解析失败({e})→保留原值"
+        try:
+            val = float(entry.get("value", 0.0))
+        except (TypeError, ValueError):
+            val = 0.0
+        return val, f"{label}: as_of解析失败({e})→保留原值"
 
 
 def rsi(vals, n=14):
@@ -154,7 +155,8 @@ def main():
     # 1c 央行购金(外部)
     ext = {}
     try:
-        ext = json.load(open(os.path.join(HERE, "data", "external_inputs.json")))
+        with open(os.path.join(HERE, "data", "external_inputs.json")) as f:
+            ext = json.load(f)
     except Exception as e:
         flags.append(f"external_inputs: {e}")
     cb = ext.get("central_bank_buying", {})
@@ -196,7 +198,7 @@ def main():
     cftc = (gc or {}).get("cftc_cot_gold", {})
     cftc_score = 0.0
     cftc_note = "数据缺口→0"
-    if cftc.get("noncomm_net") and cftc.get("open_interest"):
+    if cftc.get("noncomm_net") is not None and cftc.get("open_interest"):
         ratio = cftc["noncomm_net"] / cftc["open_interest"]
         # 净多占 OI 比率：>0.60 拥挤偏空，<0.10 极悲观偏多；线性反向
         cftc_score = -lin(ratio, 0.10, 0.60)
@@ -208,7 +210,11 @@ def main():
     es, err = safe(lambda: _get("/api/v1/tushare/etf/share-size", ts_code="518880.SH",
                                 start_date=(today - datetime.timedelta(days=40)).strftime("%Y%m%d"),
                                 end_date=ymd), "etf-share")
-    g_recent = gold_series((today - datetime.timedelta(days=40)).strftime("%Y%m%d"), ymd)
+    g_recent, gerr = safe(lambda: gold_series(
+        (today - datetime.timedelta(days=40)).strftime("%Y%m%d"), ymd), "XAUUSD-recent")
+    if gerr:
+        flags.append(gerr)
+        g_recent = None
     if err:
         flags.append(err)
     else:
@@ -235,7 +241,10 @@ def main():
     # ===== 模块4 技术(10%) =====
     tech_score = 0.0
     tech_note = "数据缺口→0"
-    g_full = gold_series(start_1y, ymd)
+    g_full, gerr = safe(lambda: gold_series(start_1y, ymd), "XAUUSD")
+    if gerr:
+        flags.append(gerr)
+        g_full = None
     if g_full:
         gd = sorted(g_full)
         closes = [g_full[d] for d in gd]
@@ -330,8 +339,8 @@ def main():
     if not args.no_write:
         os.makedirs(os.path.join(HERE, "data"), exist_ok=True)
         os.makedirs(os.path.join(HERE, "reports"), exist_ok=True)
-        json.dump(result, open(os.path.join(HERE, "data", f"gold_score_{ymd}.json"), "w"),
-                  ensure_ascii=False, indent=2)
+        with open(os.path.join(HERE, "data", f"gold_score_{ymd}.json"), "w") as f:
+            json.dump(result, f, ensure_ascii=False, indent=2)
         with open(os.path.join(HERE, "reports", f"gold-daily-{ymd}.md"), "w") as f:
             f.write(render_md(result))
     return 0
