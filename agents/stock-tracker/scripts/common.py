@@ -262,6 +262,7 @@ def send_mail(
 
     extra_attachments: list[str] = list(attachments or [])
     auto_md_path: str | None = None
+    tmp_dir: str | None = None
     if md_attachment_name != "":
         try:
             import tempfile
@@ -276,27 +277,33 @@ def send_mail(
         except Exception as exc:  # noqa: BLE001
             print(f"[send_mail] auto md attach skipped: {exc}", flush=True)
             auto_md_path = None
+            tmp_dir = None
 
-    html_body = _render_markdown_html(body_md, subject)
-    if html_body:
+    try:
+        html_body = _render_markdown_html(body_md, subject)
+        if html_body:
+            try:
+                return _send_html_mail(to, subject, body_md, html_body, extra_attachments)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[send_mail] html path failed → falling back to plain: {exc}", flush=True)
+
         try:
-            return _send_html_mail(to, subject, body_md, html_body, extra_attachments)
+            from email_sender import send_email_directly  # type: ignore
+        except ImportError as exc:
+            return {"ok": False, "reason": f"import_email_sender_failed: {exc}"}
+
+        try:
+            ok = send_email_directly(subject, body_md, to, attachments=extra_attachments)
+            return {
+                "ok": bool(ok), "to": to, "subject": subject,
+                "content_type": "text/plain", "fallback": True, "simulated": False,
+            }
         except Exception as exc:  # noqa: BLE001
-            print(f"[send_mail] html path failed → falling back to plain: {exc}", flush=True)
-
-    try:
-        from email_sender import send_email_directly  # type: ignore
-    except ImportError as exc:
-        return {"ok": False, "reason": f"import_email_sender_failed: {exc}"}
-
-    try:
-        ok = send_email_directly(subject, body_md, to, attachments=extra_attachments)
-        return {
-            "ok": bool(ok), "to": to, "subject": subject,
-            "content_type": "text/plain", "fallback": True, "simulated": False,
-        }
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "reason": f"smtp_exception: {exc}", "simulated": False}
+            return {"ok": False, "reason": f"smtp_exception: {exc}", "simulated": False}
+    finally:
+        if tmp_dir:
+            import shutil
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 # ---- DingTalk ----

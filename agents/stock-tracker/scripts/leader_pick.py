@@ -29,7 +29,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 # fin-data 扩展目录（industry_leaders / strategies / paper_trade 等模块所在）
-_FIN_DATA = os.path.abspath(os.path.join(_ROOT, "..", "extensions", "fin-data"))
+_FIN_DATA = os.path.abspath(os.path.join(_ROOT, "services", "fin_data"))
 if _FIN_DATA not in sys.path:
     sys.path.insert(0, _FIN_DATA)
 
