@@ -16,7 +16,7 @@ logger = logging.getLogger("dashboard.model_config")
 
 router = APIRouter(prefix="/api/agent", tags=["agent-chat"])
 
-DEFAULT_LLM_MODEL = "deepseek-chat"
+DEFAULT_LLM_MODEL = "deepseek-v4-flash"
 DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
 
 AGIM_CONFIG_DEFAULT = Path("/root/.agim/config.json")
