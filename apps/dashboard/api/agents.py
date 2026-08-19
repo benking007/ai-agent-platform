@@ -38,9 +38,16 @@ def _safe_agent_dir(name: str) -> Path | None:
     return target
 
 
+def _safe_leaf_name(name: str) -> bool:
+    """Reject path separators / traversal so callers stay inside one directory."""
+    return bool(name) and "/" not in name and "\\" not in name and ".." not in name and not name.startswith(".")
+
+
 def _safe_session_file(agent_dir: Path, sname: str) -> Path | None:
-    base = agent_dir.resolve()
-    target = (base / "sessions" / sname).resolve()
+    if not _safe_leaf_name(sname):
+        return None
+    base = (agent_dir / "sessions").resolve()
+    target = (base / sname).resolve()
     if not target.is_relative_to(base):
         return None
     return target
@@ -49,8 +56,10 @@ def _safe_session_file(agent_dir: Path, sname: str) -> Path | None:
 def _safe_subdir_file(agent_dir: Path, subdir: str, fname: str) -> Path | None:
     """通用版：解析 <agent_dir>/<subdir>/<fname>，校验不越界。
     用于 reports/ / data/ / 任何 agent 内部子目录的单文件读取。"""
-    base = agent_dir.resolve()
-    target = (base / subdir / fname).resolve()
+    if not _safe_leaf_name(fname) or not _safe_leaf_name(subdir):
+        return None
+    base = (agent_dir / subdir).resolve()
+    target = (base / fname).resolve()
     if not target.is_relative_to(base):
         return None
     return target

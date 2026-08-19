@@ -570,6 +570,7 @@ async def dashboard_status():
     # opencode "recent sessions" sidebar — only opencode has titles + timestamps
     # in a fast-to-query shape (SQLite). Claude/codex would require iterating
     # JSONL files which is slower; we keep this card opencode-only.
+    conn = None
     try:
         import sqlite3
         db_path = Path(os.path.expanduser("~/.local/share/opencode/opencode.db"))
@@ -583,9 +584,11 @@ async def dashboard_status():
                     "title": r[0] or "(untitled)",
                     "created": datetime.fromtimestamp(r[1] / 1000).isoformat() if r[1] else None,
                 })
-            conn.close()
     except Exception:
         pass
+    finally:
+        if conn is not None:
+            conn.close()
 
     # Cron status
     cron_status = {"total": 0, "enabled": 0, "lastRunOk": 0, "recentRuns": []}
