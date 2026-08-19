@@ -18,7 +18,7 @@ import sys
 import time
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 
@@ -59,12 +59,58 @@ def api(path: str, **params) -> dict | None:
 _CAL_CACHE: dict[tuple, list[str]] = {}
 
 
+def latest_completed_quarter_end(as_of: datetime | date | None = None) -> str:
+    """Most recently completed quarter-end as YYYYMMDD.
+
+    Examples: 2026-08-19 → 20260630; 2026-06-30 → 20260630; 2026-01-15 → 20251231.
+    Year is derived from ``as_of`` (default: now); never hard-coded.
+    """
+    dt = as_of or datetime.now()
+    d = dt.date() if isinstance(dt, datetime) else dt
+    y, m, day = d.year, d.month, d.day
+    for qm, qd in ((12, 31), (9, 30), (6, 30), (3, 31)):
+        if (m, day) >= (qm, qd):
+            return f"{y}{qm:02d}{qd:02d}"
+    return f"{y - 1}1231"
+
+
+def default_signal_window() -> tuple[str, str]:
+    """Default backtest [start, end] YYYYMMDD from data availability, else last 1y.
+
+    Probes the trade calendar; on failure falls back to (today-365d, today).
+    """
+    today = datetime.now()
+    end_fb = today.strftime("%Y%m%d")
+    start_fb = (today - timedelta(days=365)).strftime("%Y%m%d")
+    probe_start = (today - timedelta(days=800)).strftime("%Y%m%d")
+    cal = trade_days(probe_start, end_fb)
+    if not cal:
+        return start_fb, end_fb
+    end = cal[-1]
+    start_target = (datetime.strptime(end, "%Y%m%d") - timedelta(days=365)).strftime("%Y%m%d")
+    earlier = [d for d in cal if d >= start_target]
+    start = earlier[0] if earlier else cal[0]
+    return start, end
+
+
+def trade_calendar_span(start: str, end: str, hold_days: int = 20) -> tuple[str, str]:
+    """Calendar fetch window: ~240 calendar days before ``start``, hold buffer after ``end``.
+
+    Screening needs 119 prior trade days; hold_days need subsequent sessions.
+    """
+    lookback = 240
+    forward = max(60, hold_days * 3 + 14)
+    d0 = datetime.strptime(start, "%Y%m%d") - timedelta(days=lookback)
+    d1 = datetime.strptime(end, "%Y%m%d") + timedelta(days=forward)
+    return d0.strftime("%Y%m%d"), d1.strftime("%Y%m%d")
+
+
 def trade_days(start: str, end: str) -> list[str]:
     """Return list of open trade days [start, end] in YYYYMMDD ascending order."""
     key = (start, end)
     if key in _CAL_CACHE:
         return _CAL_CACHE[key]
-    r = api("/api/v1/tushare/stock/trade-cal", start_date=start, end_date=end, limit=500)
+    r = api("/api/v1/tushare/stock/trade-cal", start_date=start, end_date=end, limit=2000)
     if not r or "items" not in r:
         return []
     days = sorted([it["cal_date"] for it in r["items"] if it.get("is_open") == 1])
@@ -205,7 +251,7 @@ def fetch_income_history(ts_code: str) -> list[dict]:
         "/api/v1/tushare/fina/income",
         ts_code=ts_code,
         start_date="20220101",
-        end_date="20261231",
+        end_date=latest_completed_quarter_end(),
         fields="ts_code,end_date,ann_date,n_income_attr_p,revenue,report_type",
         limit=80,
     )
@@ -291,8 +337,14 @@ def compute_quarterly_yoy(ts_code: str, signal_date: str) -> dict | None:
     if not inc:
         return None
 
-    # PIT: filter ann_date < signal_date
-    eligible = [r for r in inc if r.get("ann_date") and r["ann_date"] < signal_date]
+    # PIT: only reports already disclosed by the signal date, period-end on/before as_of.
+    # Using the full history here would pick up post-signal revisions (look-ahead).
+    as_of = signal_date
+    eligible = [
+        r for r in inc
+        if r.get("ann_date") and r["ann_date"] < as_of
+        and r.get("end_date") and r["end_date"] <= as_of
+    ]
     if not eligible:
         return None
     eligible.sort(key=lambda r: r["ann_date"], reverse=True)
@@ -305,7 +357,12 @@ def compute_quarterly_yoy(ts_code: str, signal_date: str) -> dict | None:
     if q == 0:
         return None  # unusual end_date
 
-    by_end: dict[str, dict] = {r["end_date"]: r for r in inc if r.get("end_date")}
+    # Newest disclosed revision per end_date (eligible is newest-ann first).
+    by_end: dict[str, dict] = {}
+    for r in eligible:
+        ed = r["end_date"]
+        if ed not in by_end:
+            by_end[ed] = r
 
     def _val(ed: str, key: str) -> float | None:
         r = by_end.get(ed)
