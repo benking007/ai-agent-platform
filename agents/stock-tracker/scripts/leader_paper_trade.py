@@ -267,6 +267,8 @@ def run_daily_pipeline(
                     "close_reason=?, latest_return_rate=?, updated_at=? WHERE id=?",
                     (now, sell_price, sg["reason"], ret_rate, now, pos_id),
                 )
+                # 写死 100 股：脚本已 DEPRECATED（2026-05-01），勿用于实盘。
+                # 保留原成交口径以免改历史回放；未按持仓数量动态计算。
                 conn.execute(
                     "INSERT INTO paper_trades (position_id, side, symbol, stock_name, trade_time, "
                     "price, quantity, amount, price_source, created_at) "
