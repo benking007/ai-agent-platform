@@ -45,9 +45,30 @@ def lin(x, x_neg, x_pos):
     return clamp((x - x_neg) / (x_pos - x_neg) * 2 - 1)
 
 
+_DATE_KEYS = ("date", "data_date", "published", "published_at", "report_date", "as_of")
+QUARTERLY_MAX_DAYS = 120
+
+
+def _entry_as_of_str(entry):
+    """Prefer an explicit data-date field; fall back to as_of."""
+    if not isinstance(entry, dict):
+        return ""
+    for k in _DATE_KEYS:
+        v = entry.get(k)
+        if v:
+            return str(v)
+    return ""
+
+
 def _check_expiry(entry, label, max_days=30):
-    """检查外部输入是否过期。超过 max_days 天返回 0 + flag。"""
-    as_of_str = entry.get("as_of", "")
+    """检查外部输入是否过期。超过 max_days 天返回 0 + flag。
+
+    日期优先用数据源字段（date / data_date / published / as_of）。
+    季度标签（YYYY-Qn）TTL 下限为 120 天。
+    """
+    as_of_str = _entry_as_of_str(entry)
+    if "-Q" in as_of_str:
+        max_days = max(max_days, QUARTERLY_MAX_DAYS)
     if not as_of_str:
         return float(entry.get("value", 0.0)), f"{label}: as_of缺失→保留原值"
     try:
@@ -160,7 +181,7 @@ def main():
     except Exception as e:
         flags.append(f"external_inputs: {e}")
     cb = ext.get("central_bank_buying", {})
-    cb_score, cb_flag = _check_expiry(cb, "央行购金", max_days=30)
+    cb_score, cb_flag = _check_expiry(cb, "央行购金", max_days=QUARTERLY_MAX_DAYS)
     flags.append(cb_flag)
     macro = clamp(0.5 * clamp(tips_score + rr_overlay) + 0.5 * cb_score)
     sub["宏观"] = {"score": round(macro, 2), "weight": 0.40,
