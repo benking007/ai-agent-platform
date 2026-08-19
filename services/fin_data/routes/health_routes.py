@@ -31,7 +31,7 @@ DATA_SOURCES = [
     {"name": "eastmoney_org_trade", "table": "eastmoney_org_trade", "date_col": "date",       "label": "机构交易席位",     "stale_days": 3},
     {"name": "emo_mover_interpret", "table": "emo_mover_interpret", "date_col": "date",       "label": "情绪异动解读",     "stale_days": 3},
     {"name": "sentiment_popular",   "table": "sentiment_popular",   "date_col": "date",       "label": "人气榜",           "stale_days": 3},
-    {"name": "daily_kline",         "table": "mirror_a_daily",      "date_col": "trade_date", "label": "A股日线",          "stale_days": 3, "date_fmt": "YYYYMMDD"},
+    {"name": "daily_kline",         "table": "market.daily_kline",  "date_col": "trade_date", "label": "A股日线",          "stale_days": 3},
     {"name": "kline_stats",         "table": "kline_stats",         "date_col": "date",       "label": "红K线统计(A股)",   "stale_days": 7},
     {"name": "hk_kline_stats",     "table": "hk_kline_stats",     "date_col": "date",       "label": "红K线统计(港股)",  "stale_days": 7},
 ]
@@ -60,9 +60,15 @@ def _stale_days(latest_date_str: str, date_fmt: str = "YYYY-MM-DD") -> int:
 
 
 def _quote_ident(name: str) -> str:
-    if not name.replace("_", "").isalnum():
+    parts = [p for p in str(name).split(".") if p]
+    if not parts:
         raise ValueError(f"invalid identifier: {name!r}")
-    return f"`{name}`"
+    quoted = []
+    for part in parts:
+        if not part.replace("_", "").isalnum():
+            raise ValueError(f"invalid identifier: {name!r}")
+        quoted.append(f"`{part}`")
+    return ".".join(quoted)
 
 
 def _query_latest_date(table: str, date_col: str, conn: Any | None = None) -> Optional[str]:

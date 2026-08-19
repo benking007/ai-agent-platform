@@ -306,15 +306,28 @@ def _load_topic_stock_stats(date: str, db_path: str | None) -> tuple[dict[int, d
 
 def _load_daily_kline(date: str, db_path: str | None) -> tuple[dict[str, dict], float | None]:
     variants = _date_variants(date)
+    # 优先读新库（ops incremental 已覆盖到当日）；空/失败再回退老 daily_kline
     rows = _query_rows(
         """
-        SELECT ts_code, code, pct_chg, amount
-          FROM daily_kline
-         WHERE trade_date IN (?, ?)
+        SELECT i.symbol AS ts_code, i.code, k.pct_chg, k.amount
+          FROM `market`.`daily_kline` k
+          JOIN `core`.`instruments` i ON i.id = k.instrument_id
+         WHERE k.trade_date = ?
+           AND i.market IN ('SH', 'SZ', 'BJ')
         """,
-        (variants[0], variants[1]),
+        (variants[0],),
         db_path,
     )
+    if not rows:
+        rows = _query_rows(
+            """
+            SELECT ts_code, code, pct_chg, amount
+              FROM daily_kline
+             WHERE trade_date IN (?, ?)
+            """,
+            (variants[0], variants[1]),
+            db_path,
+        )
     by_code: dict[str, dict] = {}
     total = 0.0
     for row in rows:

@@ -2567,11 +2567,41 @@ def upsert_daily_kline(
         conn.close()
 
 
+def _iso_trade_date(raw: Any) -> str:
+    s = str(raw or "").strip()
+    digits = s.replace("-", "")[:8]
+    if len(digits) == 8 and digits.isdigit():
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return s[:10]
+
+
+def _row_count(row: Any) -> int:
+    if row is None:
+        return 0
+    if isinstance(row, dict) or hasattr(row, "keys"):
+        if "n" in row:
+            return int(row["n"] or 0)
+        try:
+            return int(row[0] or 0)
+        except Exception:
+            return int(next(iter(row.values())) or 0)
+    return int(row[0] if row else 0)
+
+
 def list_daily_kline_dates(db_path: Optional[str] = None) -> list[str]:
-    """已有日线数据的日期列表（降序）。"""
+    """已有日线数据的日期列表（降序）。优先 market.daily_kline。"""
     init_db(db_path)
     conn = get_connection(db_path)
     try:
+        try:
+            cur = conn.execute(
+                "SELECT DISTINCT trade_date FROM `market`.`daily_kline` ORDER BY trade_date DESC"
+            )
+            rows = [_iso_trade_date(r["trade_date"]) for r in cur.fetchall() if r and r["trade_date"]]
+            if rows:
+                return rows
+        except Exception:
+            pass
         cur = conn.execute(
             "SELECT DISTINCT trade_date FROM daily_kline ORDER BY trade_date DESC"
         )
@@ -2585,10 +2615,33 @@ def get_daily_kline_by_code(
     limit: int = 60,
     db_path: Optional[str] = None,
 ) -> list[dict]:
-    """获取某只股票的最近 N 天日线（按日期升序）。"""
+    """获取某只股票的最近 N 天日线（按日期升序）。优先 market.daily_kline。"""
     init_db(db_path)
     conn = get_connection(db_path)
+    code = ts_code.split(".")[0] if "." in ts_code else ts_code
     try:
+        try:
+            cur = conn.execute(
+                """
+                SELECT k.trade_date, i.symbol AS ts_code, i.code, i.name,
+                       k.open, k.close, k.high, k.low, k.pct_chg, k.vol, k.amount
+                  FROM `market`.`daily_kline` k
+                  JOIN `core`.`instruments` i ON i.id = k.instrument_id
+                 WHERE i.symbol = ? OR i.code = ?
+                 ORDER BY k.trade_date DESC LIMIT ?
+                """,
+                (ts_code, code, limit),
+            )
+            rows = []
+            for r in cur.fetchall():
+                item = dict(r)
+                item["trade_date"] = _iso_trade_date(item.get("trade_date"))
+                rows.append(item)
+            if rows:
+                rows.reverse()
+                return rows
+        except Exception:
+            pass
         cur = conn.execute(
             """SELECT * FROM daily_kline
                WHERE ts_code = ?
@@ -2596,7 +2649,7 @@ def get_daily_kline_by_code(
             (ts_code, limit),
         )
         rows = [dict(r) for r in cur.fetchall()]
-        rows.reverse()  # 升序返回
+        rows.reverse()
         return rows
     finally:
         conn.close()
@@ -2606,15 +2659,32 @@ def count_daily_kline_by_date(
     trade_date: str,
     db_path: Optional[str] = None,
 ) -> int:
-    """某日日线条数。"""
+    """某日日线条数。优先 market.daily_kline（A 股）。"""
     init_db(db_path)
+    iso = _iso_trade_date(trade_date)
+    compact = iso.replace("-", "")
     conn = get_connection(db_path)
     try:
+        try:
+            cur = conn.execute(
+                """
+                SELECT COUNT(*) AS n
+                  FROM `market`.`daily_kline` k
+                  JOIN `core`.`instruments` i ON i.id = k.instrument_id
+                 WHERE k.trade_date = ?
+                   AND i.market IN ('SH', 'SZ', 'BJ')
+                """,
+                (iso,),
+            )
+            n = _row_count(cur.fetchone())
+            if n > 0:
+                return n
+        except Exception:
+            pass
         cur = conn.execute(
-            "SELECT COUNT(*) FROM daily_kline WHERE trade_date = ?",
-            (trade_date,),
+            "SELECT COUNT(*) AS n FROM daily_kline WHERE trade_date IN (?, ?)",
+            (trade_date, compact),
         )
-        row = cur.fetchone()
-        return int(row[0]) if row else 0
+        return _row_count(cur.fetchone())
     finally:
         conn.close()
