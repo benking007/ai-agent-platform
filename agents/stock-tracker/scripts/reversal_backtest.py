@@ -29,8 +29,9 @@ import reversal_lib as rl
 
 def run(start: str, end: str, hold_days: int, max_mcap: float, max_per_day: int, capital: float) -> dict:
     t0 = time.time()
-    # Trade calendar: lookback for screening goes 119 days back; forward for hold goes hold_days
-    tcal_full = rl.trade_days("20250901", "20260720")
+    # Calendar follows CLI window: lookback for 119-day screen + hold_days forward.
+    cal_start, cal_end = rl.trade_calendar_span(start, end, hold_days)
+    tcal_full = rl.trade_days(cal_start, cal_end)
     tcal_signals = [d for d in tcal_full if start <= d <= end]
     print(f"[bt] {len(tcal_signals)} signal days from {start} to {end}", file=sys.stderr)
 
@@ -297,19 +298,22 @@ def write_report(res: dict, out_path: Path) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--start", required=True)
-    ap.add_argument("--end", required=True)
+    ap.add_argument("--start", default=None, help="Signal window start YYYYMMDD (default: data range or today-1y)")
+    ap.add_argument("--end", default=None, help="Signal window end YYYYMMDD (default: last available trade day)")
     ap.add_argument("--hold-days", type=int, default=20)
     ap.add_argument("--max-mcap", type=float, default=1_000_000.0)
     ap.add_argument("--max-per-day", type=int, default=10)
     ap.add_argument("--capital", type=float, default=100_000.0)
     args = ap.parse_args()
 
-    res = run(args.start, args.end, args.hold_days, args.max_mcap, args.max_per_day, args.capital)
+    def_start, def_end = rl.default_signal_window()
+    start = args.start or def_start
+    end = args.end or def_end
+    res = run(start, end, args.hold_days, args.max_mcap, args.max_per_day, args.capital)
 
     out_dir = Path("/root/workspace/ai-agent-platform/agents/stock-tracker/reports")
     out_dir.mkdir(parents=True, exist_ok=True)
-    json_path = Path("/root/workspace/ai-agent-platform/agents/stock-tracker/data") / f"reversal_backtest_{args.start}_{args.end}.json"
+    json_path = Path("/root/workspace/ai-agent-platform/agents/stock-tracker/data") / f"reversal_backtest_{start}_{end}.json"
     json_path.write_text(json.dumps(res, ensure_ascii=False, indent=2))
     print(f"[bt] raw json written: {json_path}", file=sys.stderr)
 

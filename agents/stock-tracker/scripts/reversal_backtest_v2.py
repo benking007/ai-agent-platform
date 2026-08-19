@@ -207,10 +207,13 @@ def screen_v1_for_compare(signal_date, series, db_index, basic_index, max_mcap):
 
 
 def run(start: str, end: str, hold_days: int, max_mcap: float, max_per_day: int,
-        capital: float, per_name_cap: float, observe_end: str = "20260617") -> dict:
+        capital: float, per_name_cap: float, observe_end: str | None = None) -> dict:
     t0 = time.time()
-    # Trade calendar: lookback 119 days back + forward through observe_end
-    tcal_full = rl.trade_days("20250601", observe_end)
+    cal_start, cal_end = rl.trade_calendar_span(start, end, hold_days)
+    if not observe_end:
+        observe_end = cal_end
+    tcal_end = max(observe_end, cal_end)
+    tcal_full = rl.trade_days(cal_start, tcal_end)
     tcal_signals = [d for d in tcal_full if start <= d <= end]
     print(f"[btv2] {len(tcal_signals)} signal days from {start} to {end}", file=sys.stderr)
 
@@ -652,23 +655,26 @@ def write_report(res: dict, out_path: Path) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--start", required=True)
-    ap.add_argument("--end", required=True)
+    ap.add_argument("--start", default=None, help="Signal window start YYYYMMDD (default: data range or today-1y)")
+    ap.add_argument("--end", default=None, help="Signal window end YYYYMMDD (default: last available trade day)")
     ap.add_argument("--hold-days", type=int, default=20)
     ap.add_argument("--max-mcap", type=float, default=1_000_000.0)
     ap.add_argument("--max-per-day", type=int, default=10)
     ap.add_argument("--capital", type=float, default=100_000.0)
     ap.add_argument("--per-name-cap", type=float, default=0.05)
-    ap.add_argument("--observe-end", default="20260617")
+    ap.add_argument("--observe-end", default=None, help="NAV observe end YYYYMMDD (default: end + hold buffer)")
     ap.add_argument("--report-name", default="reversal_backtest_v2_5mo.md")
     args = ap.parse_args()
 
-    res = run(args.start, args.end, args.hold_days, args.max_mcap, args.max_per_day,
+    def_start, def_end = rl.default_signal_window()
+    start = args.start or def_start
+    end = args.end or def_end
+    res = run(start, end, args.hold_days, args.max_mcap, args.max_per_day,
               args.capital, args.per_name_cap, args.observe_end)
 
     out_dir = Path("/root/workspace/ai-agent-platform/agents/stock-tracker/reports")
     out_dir.mkdir(parents=True, exist_ok=True)
-    json_path = Path("/root/workspace/ai-agent-platform/agents/stock-tracker/data") / f"reversal_backtest_v2_{args.start}_{args.end}.json"
+    json_path = Path("/root/workspace/ai-agent-platform/agents/stock-tracker/data") / f"reversal_backtest_v2_{start}_{end}.json"
     json_path.write_text(json.dumps(res, ensure_ascii=False, indent=2))
     print(f"[btv2] raw json written: {json_path}", file=sys.stderr)
 
