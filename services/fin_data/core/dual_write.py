@@ -657,7 +657,9 @@ def write_kline_stats(stats: list[dict], date_str: str) -> int:
             it.get("volume"),
             it.get("volume_ma5"),
             it.get("volume_ratio"),
-            it.get("natural_red_days", it.get("red_days_in_period") or 0),
+            it.get("natural_red_days") if it.get("natural_red_days") is not None else (
+                it.get("red_days_in_period") if it.get("red_days_in_period") is not None else 0
+            ),
             it.get("limit_up_days") or 0,
             it.get("pseudo_red_days") or 0,
             it.get("weighted_red_score") or 0,

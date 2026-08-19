@@ -7,6 +7,10 @@ __pycache__/
 
 # --- 凭证 / 进程文件 ---
 .env
+.env.bak*
+*.bak
+*.bak.*
+*.db.bak*
 .fin-data.pid
 # 真实 cookie，绝对不入仓
 data/xueqiu_cookie.txt

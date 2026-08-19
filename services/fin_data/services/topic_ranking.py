@@ -602,42 +602,59 @@ def _rank_topics_from_score_cache(
 
 
 def _persist_concept_topic_scores(items: list[dict], date: str, source_id: str) -> int:
-    """按 (source, date, plate_code) UPDATE flow.concept_topic.score；无行则跳过打日志。"""
+    """按 (source, date, plate_code) 批量 UPDATE flow.concept_topic.score；score 为 None 时跳过保留旧值。"""
     from core.db import get_connection
+
+    rows: list[tuple] = []
+    for item in items:
+        plate = item.get("plate_code")
+        if not plate:
+            continue
+        if item.get("score") is None:
+            continue
+        rows.append((
+            item.get("score"),
+            json.dumps(item.get("factors") or {}, ensure_ascii=False),
+            json.dumps(item.get("tags") or [], ensure_ascii=False),
+            source_id,
+            date,
+            plate,
+        ))
+
+    if not rows:
+        logger.info(
+            "concept_topic score updated=0 date=%s source=%s (no writable rows)",
+            date,
+            source_id,
+        )
+        return 0
 
     conn = get_connection()
     updated = 0
     try:
-        for item in items:
-            plate = item.get("plate_code")
-            if not plate:
-                continue
-            factors = json.dumps(item.get("factors") or {}, ensure_ascii=False)
-            tags = json.dumps(item.get("tags") or [], ensure_ascii=False)
-            cur = conn.execute(
-                """
-                UPDATE `flow`.`concept_topic`
-                   SET score=?, factors_json=?, tags_json=?
-                 WHERE source=? AND date=? AND plate_code=?
-                """,
-                (item.get("score"), factors, tags, source_id, date, plate),
-            )
-            n = int(getattr(cur, "rowcount", 0) or 0)
-            if n <= 0:
-                logger.warning(
-                    "concept_topic score skip: no row source=%s date=%s plate=%s",
-                    source_id,
-                    date,
-                    plate,
-                )
-                continue
-            updated += n
+        cur = conn.executemany(
+            """
+            UPDATE `flow`.`concept_topic`
+               SET score=?, factors_json=?, tags_json=?
+             WHERE source=? AND date=? AND plate_code=?
+            """,
+            rows,
+        )
+        updated = int(getattr(cur, "rowcount", 0) or 0)
         conn.commit()
     finally:
         conn.close()
+    if updated <= 0:
+        logger.warning(
+            "concept_topic score skip: no matching rows source=%s date=%s attempted=%s",
+            source_id,
+            date,
+            len(rows),
+        )
     logger.info(
-        "concept_topic score updated=%s date=%s source=%s",
+        "concept_topic score updated=%s attempted=%s date=%s source=%s",
         updated,
+        len(rows),
         date,
         source_id,
     )

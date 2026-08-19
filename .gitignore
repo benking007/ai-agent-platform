@@ -5,3 +5,7 @@ __pycache__/
 .verify-token
 /tmp/
 .env
+*.bak
+*.bak.*
+.env.bak*
+*.db.bak*

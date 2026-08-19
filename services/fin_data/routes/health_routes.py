@@ -105,7 +105,10 @@ def _resolve_latest(
 ) -> dict[str, Any]:
     """新表优先；老表仅回退。emo 双表取较新值，新表不齐时标注。"""
     fb = ds.get("fallback")
-    fallback_val = _query_latest_date(fb[0], fb[1], conn) if fb else None
+    # 非 dual：仅 primary 为空时查 fallback，避免 8 源各多 1 次 RDS。
+    # dual（emo）：必须同时取较新，始终查 fallback。
+    need_fallback = bool(fb) and (bool(ds.get("dual")) or not primary)
+    fallback_val = _query_latest_date(fb[0], fb[1], conn) if need_fallback else None
     if ds.get("dual"):
         if primary and fallback_val:
             if _norm_ts(fallback_val) > _norm_ts(primary):

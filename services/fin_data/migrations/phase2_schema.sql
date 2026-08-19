@@ -182,7 +182,8 @@ CREATE TABLE IF NOT EXISTS `flow`.`dragon_tiger` (
   `sell_amt` DOUBLE DEFAULT NULL,
   `net_buy` DOUBLE DEFAULT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_dragon_tiger` (`instrument_id`, `trade_date`, `seat_type`, `seq`)
+  UNIQUE KEY `uk_dragon_tiger` (`instrument_id`, `trade_date`, `seat_type`, `seq`),
+  KEY `idx_dragon_tiger_trade_date` (`trade_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `flow`.`sector_daily` (
@@ -249,7 +250,8 @@ CREATE TABLE IF NOT EXISTS `flow`.`popularity` (
   `last_pct` DOUBLE DEFAULT NULL,
   `circulation_value` DOUBLE DEFAULT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_popularity` (`instrument_id`, `date`)
+  UNIQUE KEY `uk_popularity` (`instrument_id`, `date`),
+  KEY `idx_popularity_date` (`date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `flow`.`sentiment` (
