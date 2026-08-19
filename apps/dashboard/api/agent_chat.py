@@ -17,6 +17,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.common import read_text_prefix, safe_child_path
+from api.model_config import (
+    DEFAULT_LLM_BASE_URL,
+    DEFAULT_LLM_MODEL,
+    llm_model_meta,
+    resolve_llm_runtime,
+)
 from api.skills import SKILLS_DIR
 
 logger = logging.getLogger("dashboard.agent_chat")
@@ -24,8 +30,6 @@ logger = logging.getLogger("dashboard.agent_chat")
 router = APIRouter(prefix="/api/agent", tags=["agent-chat"])
 
 # ─── 可配置常量 ──────────────────────────────────────────
-DEFAULT_LLM_MODEL = "deepseek-chat"
-DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
 MAX_TOOL_ROUNDS = 50
 HISTORY_LIMIT = 20
 ROUNDS_EXHAUSTED_HINT = "数据已尽力收集，基于现有数据总结如下。"
@@ -184,25 +188,27 @@ class ChatRequest(BaseModel):
 
 # ─── Key / URL（永不把 key 写入日志或响应细节） ──────────────
 def get_llm_api_key() -> str:
-    return (
-        os.getenv("DEEPSEEK_API_KEY", "").strip()
-        or os.getenv("LLM_API_KEY", "").strip()
-    )
+    return str(resolve_llm_runtime().get("api_key") or "")
 
 
 def missing_key_message() -> str:
     return (
-        "未配置大模型密钥：请在 dashboard 进程环境设置 DEEPSEEK_API_KEY "
-        "或 LLM_API_KEY（不要写进前端、不要写进日志）。"
+        "未配置大模型密钥：请在右侧栏「大模型配置」填写 API key，"
+        "或在 dashboard 进程环境设置 DEEPSEEK_API_KEY / LLM_API_KEY"
+        "（不要写进前端、不要写进日志）。"
     )
 
 
 def get_llm_model() -> str:
-    return os.getenv("LLM_MODEL", DEFAULT_LLM_MODEL).strip() or DEFAULT_LLM_MODEL
+    return str(resolve_llm_runtime().get("model") or DEFAULT_LLM_MODEL)
 
 
 def get_llm_base_url() -> str:
-    return os.getenv("LLM_BASE_URL", DEFAULT_LLM_BASE_URL).strip().rstrip("/") or DEFAULT_LLM_BASE_URL
+    return str(resolve_llm_runtime().get("base_url") or DEFAULT_LLM_BASE_URL).rstrip("/") or DEFAULT_LLM_BASE_URL
+
+
+def get_llm_model_meta() -> dict[str, str]:
+    return llm_model_meta()
 
 
 def get_fin_data_url() -> str:
@@ -538,7 +544,11 @@ async def _finalize_with_collected_data(
     messages: list[dict[str, Any]],
 ) -> AsyncIterator[str]:
     """轮次耗尽后不再调工具，基于已收集上下文生成最终结论。"""
-    yield format_sse("status", {"state": "streaming", "text": "基于已有数据总结…"})
+    yield format_sse("status", {
+        "state": "streaming",
+        "text": "基于已有数据总结…",
+        "model": get_llm_model_meta(),
+    })
     yield format_sse("delta", {"text": ROUNDS_EXHAUSTED_HINT + "\n\n"})
     messages.append({
         "role": "user",
@@ -561,7 +571,7 @@ async def _finalize_with_collected_data(
     if not streamed_any:
         yield format_sse("error", {"message": "未能基于已有数据生成结论，请缩小问题后重试。"})
         return
-    yield format_sse("done", {"ok": True, "ts": int(time.time())})
+    yield format_sse("done", {"ok": True, "ts": int(time.time()), "model": get_llm_model_meta()})
 
 
 # ─── LLM 流式 ──────────────────────────────────────────────
@@ -680,7 +690,11 @@ async def run_agent_loop(
         *_history_to_messages(history),
         {"role": "user", "content": user_message},
     ]
-    yield format_sse("status", {"state": "thinking", "text": "思考中…"})
+    yield format_sse("status", {
+        "state": "thinking",
+        "text": "思考中…",
+        "model": get_llm_model_meta(),
+    })
     own = llm_client is None
     client = llm_client or httpx.AsyncClient(timeout=LLM_TIMEOUT_S)
     try:
@@ -702,7 +716,7 @@ async def run_agent_loop(
                 elif kind == "stop":
                     break
             if not tool_calls:
-                yield format_sse("done", {"ok": True, "ts": int(time.time())})
+                yield format_sse("done", {"ok": True, "ts": int(time.time()), "model": get_llm_model_meta()})
                 return
             if round_i >= MAX_TOOL_ROUNDS:
                 async for chunk in _finalize_with_collected_data(client, messages):
@@ -742,7 +756,7 @@ async def run_agent_loop(
                     "content": _truncate(_json_safe(result), TOOL_RESULT_LIMIT),
                 })
             yield format_sse("status", {"state": "thinking", "text": "已取数，继续分析…"})
-        yield format_sse("done", {"ok": True, "ts": int(time.time())})
+        yield format_sse("done", {"ok": True, "ts": int(time.time()), "model": get_llm_model_meta()})
     finally:
         if own:
             await client.aclose()

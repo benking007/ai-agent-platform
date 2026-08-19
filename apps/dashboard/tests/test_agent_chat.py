@@ -150,7 +150,9 @@ def test_sse_event_format_and_error_branch():
     assert "超时" in body["message"]
 
 
-def test_sse_generator_emits_error_when_key_missing(monkeypatch: pytest.MonkeyPatch):
+def test_sse_generator_emits_error_when_key_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("DASHBOARD_LLM_CONFIG", str(tmp_path / "absent-llm-config.json"))
+    monkeypatch.setenv("AGIM_CONFIG_FILE", str(tmp_path / "absent-agim.json"))
     monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "")
     chunks = asyncio.run(_collect(run_agent_loop("最近一期 CPI", [])))
     blob = "".join(chunks)
@@ -159,7 +161,9 @@ def test_sse_generator_emits_error_when_key_missing(monkeypatch: pytest.MonkeyPa
     assert blob.endswith("\n\n")
 
 
-def test_chat_endpoint_503_when_key_missing(monkeypatch: pytest.MonkeyPatch):
+def test_chat_endpoint_503_when_key_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("DASHBOARD_LLM_CONFIG", str(tmp_path / "absent-llm-config.json"))
+    monkeypatch.setenv("AGIM_CONFIG_FILE", str(tmp_path / "absent-agim.json"))
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "")
@@ -184,7 +188,9 @@ async def _collect(agen):
     return out
 
 
-def test_get_llm_api_key_prefers_deepseek(monkeypatch: pytest.MonkeyPatch):
+def test_get_llm_api_key_prefers_deepseek(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("DASHBOARD_LLM_CONFIG", str(tmp_path / "absent-llm-config.json"))
+    monkeypatch.setenv("AGIM_CONFIG_FILE", str(tmp_path / "absent-agim.json"))
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-deepseek")
     monkeypatch.setenv("LLM_API_KEY", "sk-test-llm")
     assert get_llm_api_key() == "sk-test-deepseek"

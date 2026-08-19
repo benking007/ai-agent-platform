@@ -6,7 +6,7 @@
   <title>🎛️ fin-Agent 控制台</title>
   <link rel="stylesheet" href="/static/style.css?v=20260731-ifund1">
   <link rel="stylesheet" href="/static/findata/embedded.css?v=20260818token">
-  <link rel="stylesheet" href="/static/agent-sidebar.css?v=20260819agent1">
+  <link rel="stylesheet" href="/static/agent-sidebar.css?v=20260819llm1">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github.min.css">
 </head>
 <body>
@@ -609,7 +609,10 @@
   <aside class="agent-sidebar" id="agent-sidebar" aria-label="AI 金融分析师">
     <div class="agent-resize-handle" id="agent-resize-handle" title="拖拽调整宽度"></div>
     <div class="agent-sidebar-header">
-      <div class="agent-sidebar-title">AI 金融分析师</div>
+      <div class="agent-sidebar-title-row">
+        <div class="agent-sidebar-title">AI 金融分析师</div>
+        <button type="button" class="agent-model-cfg-btn" id="agent-model-cfg-btn" title="大模型配置" aria-label="大模型配置">⚙</button>
+      </div>
       <div class="agent-status">
         <span class="agent-status-dot idle" id="agent-status-dot"></span>
         <span id="agent-status-text">就绪</span>
@@ -622,8 +625,33 @@
         <span class="agent-hint">本机数据 · 不编造</span>
         <button type="button" class="agent-send" id="agent-send">发送</button>
       </div>
+      <div class="agent-model-bar" id="agent-model-bar">当前：环境变量 · deepseek-chat</div>
     </div>
   </aside>
+
+  <button type="button" class="agent-model-cfg-fab" id="agent-model-cfg-fab" title="大模型配置" aria-label="大模型配置">⚙</button>
+  <div class="agent-modal-backdrop" id="agent-model-modal" hidden>
+    <div class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="agent-model-modal-title">
+      <div class="agent-modal-header">
+        <h3 id="agent-model-modal-title">大模型配置</h3>
+        <button type="button" class="agent-modal-close" id="agent-model-modal-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="agent-modal-body">
+        <label class="agent-modal-label" for="agent-model-select">预设模型</label>
+        <select id="agent-model-select" class="agent-modal-input"></select>
+        <p class="agent-modal-hint" id="agent-model-empty" hidden>未读取到 agim 预设模型</p>
+        <label class="agent-modal-label" for="agent-model-key">API key</label>
+        <input id="agent-model-key" class="agent-modal-input" type="password" autocomplete="off" placeholder="留空则用环境变量">
+        <div class="agent-modal-current" id="agent-model-current"></div>
+        <p class="agent-modal-error" id="agent-model-error" hidden></p>
+        <p class="agent-modal-ok" id="agent-model-ok" hidden>已保存</p>
+      </div>
+      <div class="agent-modal-footer">
+        <button type="button" class="btn" id="agent-model-cancel">取消</button>
+        <button type="button" class="btn btn-primary" id="agent-model-save">保存</button>
+      </div>
+    </div>
+  </div>
 
   <script src="/static/common.js?v=20260501"></script>
   <script src="/static/app.js?v=20260818token"></script>
@@ -656,6 +684,6 @@
   <script src="/static/findata/page_query.js?v=20260731-query1"></script>
   <script src="/static/findata/page_ifund.js?v=20260731-inline1"></script>
   <script src="/static/findata/page_onepage.js?v=20260818token"></script>
-  <script src="/static/agent-sidebar.js?v=20260819agent1"></script>
+  <script src="/static/agent-sidebar.js?v=20260819llm1"></script>
 </body>
 </html>

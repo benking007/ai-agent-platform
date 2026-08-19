@@ -23,7 +23,189 @@
     messages: [],
     abort: null,
     lastUserText: '',
+    modelCfg: null,
+    models: [],
   };
+
+  function formatModelBar(cfg) {
+    if (!cfg) return '当前：环境变量 · deepseek-chat';
+    const model = cfg.model || 'deepseek-chat';
+    if (cfg.source === 'config') {
+      const label = cfg.label || cfg.provider || cfg.backend_name || '已配置';
+      return '当前：' + label + ' · ' + model;
+    }
+    return '当前：环境变量 · ' + model;
+  }
+
+  function renderModelBar(cfg) {
+    if (cfg) state.modelCfg = cfg;
+    const bar = document.getElementById('agent-model-bar');
+    if (bar) bar.textContent = formatModelBar(state.modelCfg);
+  }
+
+  function applyModelMeta(meta) {
+    if (!meta || typeof meta !== 'object') return;
+    const model = meta.model || (state.modelCfg && state.modelCfg.model) || 'deepseek-chat';
+    const provider = meta.provider || '';
+    renderModelBar({
+      ...(state.modelCfg || {}),
+      model: model,
+      label: provider || (state.modelCfg && state.modelCfg.label) || '环境变量',
+      source: (state.modelCfg && state.modelCfg.source) || (provider && provider !== '环境变量' ? 'config' : 'env'),
+    });
+  }
+
+  function setModalMsg(kind, text) {
+    const err = document.getElementById('agent-model-error');
+    const ok = document.getElementById('agent-model-ok');
+    if (err) {
+      err.hidden = kind !== 'error';
+      err.textContent = kind === 'error' ? (text || '') : '';
+    }
+    if (ok) {
+      ok.hidden = kind !== 'ok';
+      ok.textContent = kind === 'ok' ? (text || '已保存') : '';
+    }
+  }
+
+  function fillModelSelect(models, selected) {
+    const sel = document.getElementById('agent-model-select');
+    const empty = document.getElementById('agent-model-empty');
+    if (!sel) return;
+    sel.innerHTML = '';
+    const list = Array.isArray(models) ? models : [];
+    if (empty) empty.hidden = list.length > 0;
+    if (!list.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '未读取到 agim 预设模型';
+      sel.appendChild(opt);
+      sel.disabled = true;
+      return;
+    }
+    sel.disabled = false;
+    list.forEach((m) => {
+      const opt = document.createElement('option');
+      opt.value = m.name || '';
+      opt.textContent = (m.label || m.name || '') + ' · ' + (m.model || '');
+      if (selected && m.name === selected) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function renderModalCurrent(cfg) {
+    const el = document.getElementById('agent-model-current');
+    if (!el) return;
+    const model = (cfg && cfg.model) || 'deepseek-chat';
+    const keySet = cfg && cfg.api_key_set;
+    const src = cfg && cfg.source === 'config' ? (cfg.label || cfg.backend_name || '已配置') : '环境变量';
+    el.textContent = '当前生效：' + src + ' · ' + model + '；API key ' + (keySet ? '已设置' : '未设置');
+  }
+
+  async function fetchJson(url, options) {
+    const resp = await fetch(url, Object.assign({ credentials: 'same-origin' }, options || {}));
+    let data = {};
+    try { data = await resp.json(); } catch (e) { data = {}; }
+    if (!resp.ok) {
+      const err = new Error((data && data.error) || ('请求失败 HTTP ' + resp.status));
+      err.status = resp.status;
+      throw err;
+    }
+    return data;
+  }
+
+  async function loadModels() {
+    const data = await fetchJson('/api/agent/models');
+    state.models = Array.isArray(data.models) ? data.models : [];
+    return state.models;
+  }
+
+  async function loadConfig() {
+    const cfg = await fetchJson('/api/agent/config');
+    renderModelBar(cfg);
+    return cfg;
+  }
+
+  async function openModelModal() {
+    const modal = document.getElementById('agent-model-modal');
+    const keyInput = document.getElementById('agent-model-key');
+    if (keyInput) keyInput.value = '';
+    setModalMsg('', '');
+    try {
+      const [models, cfg] = await Promise.all([loadModels(), loadConfig()]);
+      fillModelSelect(models, cfg && cfg.backend_name);
+      renderModalCurrent(cfg);
+    } catch (err) {
+      fillModelSelect([], '');
+      renderModalCurrent(state.modelCfg);
+      setModalMsg('error', (err && err.message) || '读取配置失败');
+    }
+    if (modal) modal.hidden = false;
+  }
+
+  function closeModelModal() {
+    const modal = document.getElementById('agent-model-modal');
+    const keyInput = document.getElementById('agent-model-key');
+    if (modal) modal.hidden = true;
+    if (keyInput) keyInput.value = '';
+    setModalMsg('', '');
+  }
+
+  async function saveModelConfig() {
+    const sel = document.getElementById('agent-model-select');
+    const keyInput = document.getElementById('agent-model-key');
+    const saveBtn = document.getElementById('agent-model-save');
+    const backend = sel ? String(sel.value || '').trim() : '';
+    if (!backend) {
+      setModalMsg('error', '请选择一个预设模型');
+      return;
+    }
+    if (saveBtn) saveBtn.disabled = true;
+    setModalMsg('', '');
+    try {
+      const cfg = await fetchJson('/api/agent/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          backend_name: backend,
+          api_key: keyInput ? keyInput.value : '',
+        }),
+      });
+      if (keyInput) keyInput.value = '';
+      renderModelBar(cfg);
+      renderModalCurrent(cfg);
+      setModalMsg('ok', '已保存');
+    } catch (err) {
+      setModalMsg('error', (err && err.message) || '保存失败');
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  }
+
+  function bindModelConfig() {
+    const openers = [
+      document.getElementById('agent-model-cfg-btn'),
+      document.getElementById('agent-model-cfg-fab'),
+    ];
+    openers.forEach((btn) => {
+      if (btn) btn.addEventListener('click', () => openModelModal());
+    });
+    const closeBtn = document.getElementById('agent-model-modal-close');
+    const cancelBtn = document.getElementById('agent-model-cancel');
+    const saveBtn = document.getElementById('agent-model-save');
+    const modal = document.getElementById('agent-model-modal');
+    if (closeBtn) closeBtn.addEventListener('click', closeModelModal);
+    if (cancelBtn) cancelBtn.addEventListener('click', closeModelModal);
+    if (saveBtn) saveBtn.addEventListener('click', () => saveModelConfig());
+    if (modal) {
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeModelModal();
+      });
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && modal && !modal.hidden) closeModelModal();
+    });
+  }
 
   function esc(s) {
     if (window.dash && typeof window.dash.esc === 'function') return window.dash.esc(s);
@@ -285,6 +467,7 @@
           if (event === 'status') {
             const st = data.state || 'thinking';
             setStatus(st, data.text || STATUS_TEXT[st]);
+            if (data.model) applyModelMeta(data.model);
           } else if (event === 'delta') {
             gotDelta = true;
             setStatus('streaming', '生成中');
@@ -309,6 +492,7 @@
           } else if (event === 'done') {
             const last = state.messages[state.messages.length - 1];
             if (last && last.role === 'assistant') last.streaming = false;
+            if (data.model) applyModelMeta(data.model);
             setStatus('idle', '就绪');
             renderChat();
           }
@@ -362,8 +546,10 @@
     applyWidth(saved);
     initResize(sidebar);
     bindComposer();
+    bindModelConfig();
     setStatus('idle', '就绪');
     renderChat();
+    loadConfig().catch(() => renderModelBar(null));
   }
 
   if (document.readyState === 'loading') {
