@@ -458,6 +458,16 @@ def get_connection(db_path: Optional[str] = None):
     return _get_conn(db_path=db_path)
 
 
+def _dual(name: str, fn_name: str, *args: Any, db_path: Optional[str] = None) -> None:
+    """老表已提交后追加新库双写；失败只记日志。"""
+    try:
+        from core import dual_write as dw
+        fn = getattr(dw, fn_name)
+        dw.maybe(name, fn, *args, db_path=db_path)
+    except Exception as e:
+        print(f"[dual_write] {name} failed (old table already written): {e}")
+
+
 _INIT_DB_READY: set[str] = set()
 _KLINE_STATS_SCHEMA_READY: set[str] = set()
 _YP_TOPIC_SCHEMA_READY: set[str] = set()
@@ -572,6 +582,8 @@ def upsert_items(items: list[dict], date_str: str, db_path: Optional[str] = None
     if not items:
         return 0
     conn = get_connection(db_path)
+    n = 0
+    ok = False
     try:
         cur = conn.cursor()
         sql = """
@@ -585,9 +597,13 @@ def upsert_items(items: list[dict], date_str: str, db_path: Optional[str] = None
         rows = [_item_to_row(it, date_str) for it in items]
         cur.executemany(sql, rows)
         conn.commit()
-        return cur.rowcount
+        n = cur.rowcount
+        ok = True
     finally:
         conn.close()
+    if ok:
+        _dual("news_flash", "write_news_flash", items, db_path=db_path)
+    return n
 
 
 def _row_to_item(row: sqlite3.Row) -> dict:
@@ -822,11 +838,12 @@ def upsert_yp_topic_daily(
     if not items:
         return []
     conn = get_connection(db_path)
+    topic_ids: list[int] = []
+    ok = False
     try:
         _ensure_yp_topic_tables(conn)
         cur = conn.cursor()
         created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-        topic_ids: list[int] = []
         for it in items:
             plate_code = str(it.get("sPlateCode", "") or "")
             plate_name = it.get("sPlateName") or ""
@@ -891,9 +908,12 @@ def upsert_yp_topic_daily(
             )
             row = cur.fetchone()
             topic_ids.append(int(row[0]) if row else 0)
-        return topic_ids
+        ok = True
     finally:
         conn.close()
+    if ok:
+        _dual("concept_topic", "write_concept_topic", items, date_str, source_id, db_path=db_path)
+    return topic_ids
 
 
 def replace_yp_topic_stocks(
@@ -909,6 +929,8 @@ def replace_yp_topic_stocks(
     if not topic_id:
         return 0
     conn = get_connection(db_path)
+    n = 0
+    ok = False
     try:
         _ensure_yp_topic_tables(conn)
         cur = conn.cursor()
@@ -944,28 +966,34 @@ def replace_yp_topic_stocks(
             )
         if not rows:
             conn.commit()
-            return 0
-        # 与 xuangubao_pool 同款防御：抓取阶段几十秒会让 RDS 连接死掉，
-        # executemany 前先 ping reconnect；同时分批 commit 防超时。
-        try:
-            inner = getattr(conn, "_conn", None)
-            if inner is not None:
-                inner.ping(reconnect=True)
-        except Exception:
-            pass
-        _YPS_CHUNK = 200
-        sql = """
-            INSERT INTO yp_topic_stocks (
-                topic_id, date, stock_code, stock_name,
-                market, reason, rank, raw_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """
-        for i in range(0, len(rows), _YPS_CHUNK):
-            cur.executemany(sql, rows[i:i + _YPS_CHUNK])
-            conn.commit()
-        return len(rows)
+            ok = True
+            n = 0
+        else:
+            # 与 xuangubao_pool 同款防御：抓取阶段几十秒会让 RDS 连接死掉，
+            # executemany 前先 ping reconnect；同时分批 commit 防超时。
+            try:
+                inner = getattr(conn, "_conn", None)
+                if inner is not None:
+                    inner.ping(reconnect=True)
+            except Exception:
+                pass
+            _YPS_CHUNK = 200
+            sql = """
+                INSERT INTO yp_topic_stocks (
+                    topic_id, date, stock_code, stock_name,
+                    market, reason, rank, raw_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """
+            for i in range(0, len(rows), _YPS_CHUNK):
+                cur.executemany(sql, rows[i:i + _YPS_CHUNK])
+                conn.commit()
+            n = len(rows)
+            ok = True
     finally:
         conn.close()
+    if ok:
+        _dual("topic_stocks", "write_topic_stocks", topic_id, date_str, stocks, db_path=db_path)
+    return n
 
 
 def list_yp_topic_dates(
@@ -1299,6 +1327,8 @@ def upsert_xuangubao_pool_day(
     """
     init_db(db_path)
     conn = get_connection(db_path)
+    n = 0
+    ok = False
     try:
         conn.execute("DELETE FROM xuangubao_pool WHERE date = ?", (date_str,))
         created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
@@ -1350,33 +1380,39 @@ def upsert_xuangubao_pool_day(
                 (date_str, created_at),
             )
             conn.commit()
-            return 0
-        # 分批 upsert：全市场涨停池单日可能 800+ 行，单 statement 太大易撞
-        # MySQL write_timeout=30s（2026-06-06 task#3 25% 失败率已确认）
-        # 200 行/批 + 每批前 ping 保活（前面构造 rows + 抓取耗时几十秒可能让连接被
-        # RDS 断开，executemany 启动时 server has gone away），每批提交一次。
-        _XGB_CHUNK = 200
-        sql = """
-            INSERT INTO xuangubao_pool (
-                date, pool_name, symbol, stock_chi_name, price, change_percent,
-                limit_up_days, break_limit_up_times, first_limit_up, last_limit_up,
-                surge_reason, rank, raw_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """
-        # 拿原始 pymysql 连接 ping reconnect（_MySQLConnectionWrapper._conn）
-        try:
-            inner = getattr(conn, "_conn", None)
-            if inner is not None:
-                inner.ping(reconnect=True)
-        except Exception:
-            # ping 失败 → fall through，下面的 executemany 自然报错
-            pass
-        for i in range(0, len(rows), _XGB_CHUNK):
-            conn.executemany(sql, rows[i:i + _XGB_CHUNK])
-            conn.commit()
-        return len(rows)
+            n = 0
+            ok = True
+        else:
+            # 分批 upsert：全市场涨停池单日可能 800+ 行，单 statement 太大易撞
+            # MySQL write_timeout=30s（2026-06-06 task#3 25% 失败率已确认）
+            # 200 行/批 + 每批前 ping 保活（前面构造 rows + 抓取耗时几十秒可能让连接被
+            # RDS 断开，executemany 启动时 server has gone away），每批提交一次。
+            _XGB_CHUNK = 200
+            sql = """
+                INSERT INTO xuangubao_pool (
+                    date, pool_name, symbol, stock_chi_name, price, change_percent,
+                    limit_up_days, break_limit_up_times, first_limit_up, last_limit_up,
+                    surge_reason, rank, raw_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """
+            # 拿原始 pymysql 连接 ping reconnect（_MySQLConnectionWrapper._conn）
+            try:
+                inner = getattr(conn, "_conn", None)
+                if inner is not None:
+                    inner.ping(reconnect=True)
+            except Exception:
+                # ping 失败 → fall through，下面的 executemany 自然报错
+                pass
+            for i in range(0, len(rows), _XGB_CHUNK):
+                conn.executemany(sql, rows[i:i + _XGB_CHUNK])
+                conn.commit()
+            n = len(rows)
+            ok = True
     finally:
         conn.close()
+    if ok:
+        _dual("stock_pool", "write_stock_pool", date_str, pools, db_path=db_path)
+    return n
 
 
 def list_xuangubao_pool_dates(db_path: Optional[str] = None) -> list[str]:
@@ -1499,6 +1535,8 @@ def upsert_eastmoney_org_trade_day(
         return 0
     init_db(db_path)
     conn = get_connection(db_path)
+    n = 0
+    ok = False
     try:
         conn.execute("DELETE FROM eastmoney_org_trade WHERE date = ?", (date_str,))
         created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
@@ -1541,22 +1579,28 @@ def upsert_eastmoney_org_trade_day(
             )
         if not rows:
             conn.commit()
-            return 0
-        conn.executemany(
-            """
-            INSERT INTO eastmoney_org_trade (
-                date, secucode, security_code, security_name_abbr,
-                close_price, change_rate, buy_amt, sell_amt, net_buy_amt,
-                explanation, market, buy_count, sell_count,
-                rank, raw_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            rows,
-        )
-        conn.commit()
-        return len(rows)
+            n = 0
+            ok = True
+        else:
+            conn.executemany(
+                """
+                INSERT INTO eastmoney_org_trade (
+                    date, secucode, security_code, security_name_abbr,
+                    close_price, change_rate, buy_amt, sell_amt, net_buy_amt,
+                    explanation, market, buy_count, sell_count,
+                    rank, raw_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            conn.commit()
+            n = len(rows)
+            ok = True
     finally:
         conn.close()
+    if ok:
+        _dual("dragon_tiger", "write_dragon_tiger", date_str, items, db_path=db_path)
+    return n
 
 
 def list_eastmoney_org_trade_dates(
@@ -1718,6 +1762,8 @@ def upsert_emo_mover(
         return 0
     init_db(db_path)
     conn = get_connection(db_path)
+    n = 0
+    ok = False
     try:
         cur = conn.cursor()
         created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
@@ -1764,20 +1810,26 @@ def upsert_emo_mover(
             )
         if not rows:
             conn.commit()
-            return 0
-        cur.executemany(
-            """
-            INSERT OR REPLACE INTO emo_mover_interpret (
-                ts, date, symbol, name, mover_type, title, content,
-                tags_json, source, raw_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            rows,
-        )
-        conn.commit()
-        return cur.rowcount
+            n = 0
+            ok = True
+        else:
+            cur.executemany(
+                """
+                INSERT OR REPLACE INTO emo_mover_interpret (
+                    ts, date, symbol, name, mover_type, title, content,
+                    tags_json, source, raw_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            conn.commit()
+            n = cur.rowcount
+            ok = True
     finally:
         conn.close()
+    if ok:
+        _dual("opinion", "write_opinion", items, db_path=db_path)
+    return n
 
 
 def list_emo_mover_dates(
@@ -1946,6 +1998,8 @@ def upsert_sentiment_popular_day(
         return 0
     init_db(db_path)
     conn = get_connection(db_path)
+    n = 0
+    ok = False
     try:
         cur = conn.cursor()
         created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
@@ -1979,22 +2033,28 @@ def upsert_sentiment_popular_day(
             )
         if not rows:
             conn.commit()
-            return 0
-        cur.executemany(
-            """
-            INSERT OR REPLACE INTO sentiment_popular (
-                date, symbol_code, symbol_name,
-                circulation_value, last_price, last_pct,
-                rank, rank_diff, update_time,
-                raw_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            rows,
-        )
-        conn.commit()
-        return cur.rowcount
+            n = 0
+            ok = True
+        else:
+            cur.executemany(
+                """
+                INSERT OR REPLACE INTO sentiment_popular (
+                    date, symbol_code, symbol_name,
+                    circulation_value, last_price, last_pct,
+                    rank, rank_diff, update_time,
+                    raw_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            conn.commit()
+            n = cur.rowcount
+            ok = True
     finally:
         conn.close()
+    if ok:
+        _dual("popularity", "write_popularity", date_str, items, db_path=db_path)
+    return n
 
 
 def list_sentiment_popular_dates(
@@ -2129,6 +2189,7 @@ def upsert_sentiment_cache(
     time_str = created_dt.strftime("%H:%M")
 
     conn = get_connection(db_path)
+    ok = False
     try:
         conn.execute(
             """
@@ -2161,8 +2222,11 @@ def upsert_sentiment_cache(
             ),
         )
         conn.commit()
+        ok = True
     finally:
         conn.close()
+    if ok:
+        _dual("sentiment", "write_sentiment", data, db_path=db_path)
 
 
 def _row_to_sentiment_cache(row: sqlite3.Row) -> dict:

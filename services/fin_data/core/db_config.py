@@ -66,6 +66,11 @@ DB_SQLITE_PATH: str = os.environ.get(
     os.path.join(_PROJECT_ROOT, "data", "fin_data.db"),
 )
 
+# crawl 双写新库（text.* / flow.*）。默认开；设 0/false/off 回退为只写老表。
+# 不改 .env：未设置时视为 1。
+_DUAL_RAW = (os.environ.get("FIN_DATA_DUAL_WRITE") or "1").strip().lower()
+FIN_DATA_DUAL_WRITE: bool = _DUAL_RAW not in ("0", "false", "off", "no")
+
 
 def get_mysql_url() -> str:
     """返回 PyMySQL 连接 URL（用于诊断日志，密码脱敏）。"""
