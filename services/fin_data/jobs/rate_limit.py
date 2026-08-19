@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Tushare 任务限频：可调间隔 + 指数退避。禁止暴力重试。"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from typing import Any, Callable, Optional
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+# 每分钟理论上限（文档/经验值）；实际 pacing 用 min_interval。
+RATE_LIMITS: dict[str, dict[str, float]] = {
+    "daily": {"per_min": 500, "min_interval": _env_float("FIN_DATA_RL_DAILY_INTERVAL", 0.15)},
+    "daily_basic": {"per_min": 500, "min_interval": _env_float("FIN_DATA_RL_DAILY_BASIC_INTERVAL", 0.15)},
+    "adj_factor": {"per_min": 500, "min_interval": _env_float("FIN_DATA_RL_ADJ_FACTOR_INTERVAL", 0.15)},
+    # 本机 token 实测 hk_daily 为 1 次/小时（文档有时写 1 次/分）；可用环境变量覆盖。
+    "hk_daily": {"per_min": 1, "min_interval": _env_float("FIN_DATA_RL_HK_DAILY_INTERVAL", 3600.0)},
+    "hk_adjfactor": {"per_min": 1, "min_interval": _env_float("FIN_DATA_RL_HK_ADJ_INTERVAL", 3600.0)},
+    "us_daily": {"per_min": 60, "min_interval": _env_float("FIN_DATA_RL_US_DAILY_INTERVAL", 1.2)},
+    "us_adjfactor": {"per_min": 60, "min_interval": _env_float("FIN_DATA_RL_US_ADJ_INTERVAL", 1.2)},
+}
+
+BASE_SLEEP = _env_float("FIN_DATA_JOB_BASE_SLEEP", 2.0)
+MAX_BACKOFF = _env_float("FIN_DATA_JOB_MAX_BACKOFF", 120.0)
+DEFAULT_MAX_RETRY = _env_int("FIN_DATA_JOB_API_MAX_RETRY", 5)
+
+_last_call: dict[str, float] = {}
+_lock = threading.Lock()
+
+
+def min_interval(api_name: str) -> float:
+    cfg = RATE_LIMITS.get(api_name) or {}
+    return float(cfg.get("min_interval") or 0.0)
+
+
+def pace(api_name: str, sleeper: Optional[Callable[[float], None]] = None) -> float:
+    """调用前等待，保证同接口最小间隔。返回实际 sleep 秒数。"""
+    wait = 0.0
+    interval = min_interval(api_name)
+    now = time.monotonic()
+    with _lock:
+        last = _last_call.get(api_name, 0.0)
+        gap = now - last
+        if interval > 0 and gap < interval:
+            wait = interval - gap
+        _last_call[api_name] = now + wait
+    if wait > 0:
+        (sleeper or time.sleep)(wait)
+    return wait
+
+
+def mark_called(api_name: str) -> None:
+    with _lock:
+        _last_call[api_name] = time.monotonic()
+
+
+def backoff_sleep(attempt: int) -> float:
+    return min(MAX_BACKOFF, BASE_SLEEP * (2 ** max(0, attempt)))
+
+
+def is_rate_limit(ex: BaseException) -> bool:
+    s = str(ex)
+    sl = s.lower()
+    return (
+        "频率超限" in s
+        or "限频" in s
+        or "rate limit" in sl
+        or "retry shortly" in sl
+    )
+
+
+def is_permanent(ex: BaseException) -> bool:
+    s = str(ex)
+    markers = ("权限不足", "没有接口", "参数错误", "请指定正确", "非法", "not set")
+    return any(m in s for m in markers) and not is_rate_limit(ex)
+
+
+def rate_limit_summary() -> dict[str, Any]:
+    return {k: dict(v) for k, v in RATE_LIMITS.items()}

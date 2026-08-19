@@ -64,7 +64,7 @@ def _enqueue_incremental_daily() -> None:
     create_job(
         "incremental",
         "daily_kline",
-        {"lookback_days": 2},
+        {"markets": ["A"]},
         cron_expr="5 21 * * 1-5",
     )
     wake_worker()

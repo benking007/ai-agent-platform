@@ -175,7 +175,17 @@ def _handle_failure(job_id: int, ex: Exception) -> None:
     if latest and latest.get("status") in ("paused", "cancelled"):
         append_log(job_id, "WARN", f"abort after {latest['status']}: {ex}")
         return
-    msg = f"{ex.__class__.__name__}: {ex}"
+    cursor = (latest or {}).get("last_cursor")
+    cursor_hint = ""
+    if isinstance(cursor, dict) and cursor:
+        cursor_hint = (
+            f" | cursor date={cursor.get('last_trade_date')} "
+            f"sym={cursor.get('last_symbol')} upserted={cursor.get('upserted')}"
+        )
+        failed = cursor.get("failed") or []
+        if failed:
+            cursor_hint += f" failed_n={len(failed)} sample={failed[:5]}"
+    msg = f"{ex.__class__.__name__}: {ex}{cursor_hint}"
     retry_count = int((latest or {}).get("retry_count") or 0)
     max_retry = int((latest or {}).get("max_retry") or 3)
     retryable = _retryable(ex)
