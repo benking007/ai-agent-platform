@@ -6,7 +6,7 @@ import json
 import os
 import threading
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
@@ -24,11 +24,25 @@ _alerts = []
 _max_alerts = 100
 _alerts_lock = threading.Lock()
 _next_alert_id = 0
+DEDUP_WINDOW_MINUTES = 60
 
 
-def _add_alert(level, source, title, detail):
+def _add_alert(level, source, title, detail, dedup_minutes=DEDUP_WINDOW_MINUTES):
     global _next_alert_id
     with _alerts_lock:
+        if dedup_minutes:
+            cutoff = datetime.now() - timedelta(minutes=dedup_minutes)
+            for a in _alerts:
+                if a.get("source") != source or a.get("title") != title:
+                    continue
+                if a.get("acknowledged"):
+                    continue
+                try:
+                    t = datetime.fromisoformat(a["time"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if t >= cutoff:
+                    return
         _next_alert_id += 1
         _alerts.append({
             "id": _next_alert_id,
