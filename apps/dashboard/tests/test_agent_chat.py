@@ -17,21 +17,30 @@ if str(DASHBOARD_DIR) not in sys.path:
 
 from api.agent_chat import (  # noqa: E402
     ANALYST_PERSONA,
+    CONTEXT_BUDGET_CHARS,
+    CONTEXT_FORCE_FINALIZE_HINT,
     FINDATA_MANIFEST,
     MAX_TOOL_ROUNDS,
     ROUNDS_EXHAUSTED_HINT,
+    SKILL_DESC_LIMIT,
+    TOOL_RESULT_LIMIT,
+    _skill_description,
     _summarize_tool_result,
+    append_within_budget,
     build_system_prompt,
     fin_data_query,
     format_sse,
     get_llm_api_key,
     is_readonly_allowed,
     manifest_hint_for_path,
+    messages_char_count,
     missing_key_message,
     normalize_api_path,
     read_skill,
     run_agent_loop,
     router,
+    stream_llm_turn,
+    trim_messages_to_budget,
 )
 
 
@@ -53,6 +62,9 @@ def test_prompt_contains_persona_and_manifest():
     assert "ts_code=XXXX.SZ/.SH" in FINDATA_MANIFEST
     assert "codes=sz300308" in FINDATA_MANIFEST
     assert MAX_TOOL_ROUNDS == 50
+    assert TOOL_RESULT_LIMIT == 6000
+    assert CONTEXT_BUDGET_CHARS == 60000
+    assert SKILL_DESC_LIMIT == 120
     assert "fin-data-macro" in prompt
     assert "gold" in prompt
     assert "read_skill" in prompt
@@ -334,3 +346,129 @@ def test_4xx_sse_result_summary_has_hint(monkeypatch: pytest.MonkeyPatch):
     assert "hint:" in blob
     assert "code=" in blob
     assert "event: done" in blob
+
+
+def test_trim_messages_keeps_recent_turns():
+    messages: list[dict] = [{"role": "system", "content": "SYS"}]
+    for i in range(12):
+        messages.append({"role": "user", "content": f"u{i}-" + ("x" * 1800)})
+        messages.append({"role": "assistant", "content": f"a{i}-" + ("y" * 1800)})
+        messages.append({
+            "role": "tool",
+            "tool_call_id": f"c{i}",
+            "content": f"t{i}-" + ("z" * 1800),
+        })
+    assert messages_char_count(messages) > 20000
+    out, trimmed = trim_messages_to_budget(messages, budget=20000)
+    assert trimmed is True
+    assert out[0]["role"] == "system"
+    assert out[0]["content"] == "SYS"
+    blob = json.dumps(out, ensure_ascii=False)
+    assert "u11-" in blob
+    assert "t11-" in blob
+    assert "u0-" not in blob
+    assert "t0-" not in blob
+    assert messages_char_count(out) <= 20000
+
+
+def test_skill_description_truncated_to_120():
+    long_desc = "甲" * 200
+    assert len(_skill_description(f"description: {long_desc}")) == SKILL_DESC_LIMIT
+    prompt = build_system_prompt(skills=[{"slug": "fin-data-macro", "description": long_desc}])
+    assert long_desc not in prompt
+    assert ("甲" * SKILL_DESC_LIMIT) in prompt
+    assert ("甲" * (SKILL_DESC_LIMIT + 1)) not in prompt
+    assert prompt.count("甲") == SKILL_DESC_LIMIT
+
+
+def test_over_budget_tool_result_triggers_finalize(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("api.agent_chat.build_system_prompt", lambda skills=None: "分析师。")
+    monkeypatch.setattr("api.agent_chat.CONTEXT_BUDGET_CHARS", 900)
+    called = {"n": 0}
+
+    async def fake_stream(client, messages, *, tools=None):
+        if tools:
+            called["n"] += 1
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [{
+                    "id": f"call_{called['n']}",
+                    "type": "function",
+                    "function": {
+                        "name": "fin_data_query",
+                        "arguments": json.dumps({
+                            "path": "/api/v1/tushare/stock/basic",
+                            "params": {"ts_code": "300308.SZ"},
+                        }),
+                    },
+                }],
+            }
+            return
+        yield {"type": "delta", "text": "中际旭创：基于现有数据给出结论。"}
+        yield {"type": "stop"}
+
+    async def fake_execute(name, arguments):
+        return {"ok": True, "data": {"blob": "W" * 20000, "name": "中际旭创"}}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+    monkeypatch.setattr("api.agent_chat.execute_tool", fake_execute)
+
+    chunks = asyncio.run(_collect(run_agent_loop("分析下这只股票：300308", [])))
+    blob = "".join(chunks)
+    assert CONTEXT_FORCE_FINALIZE_HINT in blob
+    assert "event: done" in blob
+    assert "中际旭创" in blob
+    assert called["n"] == 1
+    assert "event: error" not in blob
+
+
+def test_stream_llm_turn_4xx_includes_body(monkeypatch: pytest.MonkeyPatch):
+    class FakeResp:
+        status_code = 400
+
+        async def aread(self):
+            return (
+                b'{"error":{"message":"This model maximum context length is 65536 tokens"}}'
+            )
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class FakeClient:
+        def stream(self, *a, **k):
+            return FakeResp()
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.get_llm_base_url", lambda: "http://llm.test")
+    monkeypatch.setattr("api.agent_chat.get_llm_model", lambda: "deepseek-v4-flash")
+
+    events = asyncio.run(_collect(stream_llm_turn(
+        FakeClient(),
+        [{"role": "user", "content": "hi"}],
+        tools=None,
+    )))
+    assert events
+    ev = events[0]
+    assert ev["type"] == "error"
+    assert "HTTP 400" in ev["message"]
+    assert "maximum context length" in ev["message"]
+    assert ev["http_status"] == 502
+
+
+def test_append_within_budget_overflow_on_huge_extra():
+    base = [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "分析 300308"},
+    ]
+    extra = [
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "c1"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "Z" * 8000},
+    ]
+    out, trimmed, overflow = append_within_budget(base, extra, budget=500)
+    assert overflow is True
+    assert messages_char_count(out) <= 500
+    assert trimmed is True or overflow is True

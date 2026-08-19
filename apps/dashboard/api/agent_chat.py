@@ -33,8 +33,15 @@ router = APIRouter(prefix="/api/agent", tags=["agent-chat"])
 MAX_TOOL_ROUNDS = 50
 HISTORY_LIMIT = 20
 ROUNDS_EXHAUSTED_HINT = "数据已尽力收集，基于现有数据总结如下。"
+# 中文约 1.1–1.3 字/token：60000 字符 ≈ 45–55K token，给 deepseek
+# 窗口与 tools schema 留安全边际，避免拼满后 HTTP 400。
+CONTEXT_BUDGET_CHARS = 60000
+CONTEXT_TRIMMED_HINT = "上下文接近上限，已裁剪早期轮次"
+CONTEXT_FORCE_FINALIZE_HINT = "数据已足够，请基于现有数据给出最终分析"
 SKILL_READ_LIMIT = 8192
-TOOL_RESULT_LIMIT = 12000
+SKILL_DESC_LIMIT = 120
+TOOL_RESULT_LIMIT = 6000
+MIN_TOOL_KEEP_CHARS = 200
 LLM_TIMEOUT_S = 90.0
 FINDATA_TIMEOUT_S = 30.0
 SLUG_RE = re.compile(r"^[a-z0-9-]{1,128}$")
@@ -327,9 +334,9 @@ def _skill_description(skill_md: str) -> str:
     for line in skill_md.splitlines()[:40]:
         low = line.lower()
         if "description" in low and ":" in line:
-            return line.split(":", 1)[1].strip().strip("\"'")[:180]
+            return line.split(":", 1)[1].strip().strip("\"'")[:SKILL_DESC_LIMIT]
     text = " ".join(skill_md.split())
-    return text[:180]
+    return text[:SKILL_DESC_LIMIT]
 
 
 def list_skill_summaries(skills_dir: Path | None = None, limit: int = 200) -> list[dict[str, str]]:
@@ -358,7 +365,11 @@ def list_skill_summaries(skills_dir: Path | None = None, limit: int = 200) -> li
 
 def build_system_prompt(skills: Iterable[dict[str, str]] | None = None) -> str:
     items = list(skills) if skills is not None else list_skill_summaries()
-    lines = [f"- {s.get('slug', '')}: {s.get('description', '')}" for s in items if s.get("slug")]
+    lines = [
+        f"- {s.get('slug', '')}: {str(s.get('description') or '')[:SKILL_DESC_LIMIT]}"
+        for s in items
+        if s.get("slug")
+    ]
     skill_block = "\n".join(lines) if lines else "（技能目录为空或不可读）"
     return (
         f"{ANALYST_PERSONA}\n\n"
@@ -396,6 +407,197 @@ def _json_safe(obj: Any) -> str:
         return json.dumps(obj, ensure_ascii=False, default=str)
     except TypeError:
         return str(obj)
+
+
+def _message_chars(msg: dict[str, Any]) -> int:
+    return len(_json_safe(msg))
+
+
+def messages_char_count(messages: Iterable[dict[str, Any]]) -> int:
+    return sum(_message_chars(m) for m in messages)
+
+
+def _split_message_turns(
+    messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
+    """拆成 (system_msgs, turns)。一轮 = user 起头，或 assistant + 后续 tool。"""
+    systems: list[dict[str, Any]] = []
+    turns: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        nonlocal current
+        if current:
+            turns.append(current)
+            current = []
+
+    for msg in messages:
+        role = msg.get("role")
+        if role == "system":
+            flush()
+            systems.append(msg)
+            continue
+        if role == "user":
+            flush()
+            current = [msg]
+            continue
+        if role == "assistant":
+            if current and any(m.get("role") == "assistant" for m in current):
+                flush()
+            current.append(msg)
+            continue
+        if not current:
+            current = [msg]
+        else:
+            current.append(msg)
+    flush()
+    return systems, turns
+
+
+def _content_as_str(msg: dict[str, Any]) -> str:
+    content = msg.get("content")
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    return _json_safe(content)
+
+
+def _truncate_message_to_chars(msg: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """截断单条 content，使序列化后尽量不超过 max_chars。"""
+    if max_chars <= 0:
+        out = dict(msg)
+        out["content"] = ""
+        return out
+    if _message_chars(msg) <= max_chars:
+        return msg
+    text = _content_as_str(msg)
+    out = dict(msg)
+    if not text:
+        if "tool_calls" in out:
+            out["tool_calls"] = []
+        out["content"] = out.get("content") or ""
+        return out
+    lo, hi = 0, len(text)
+    best = dict(out)
+    best["content"] = ""
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        cand = dict(out)
+        cand["content"] = _truncate(text, mid) if mid < len(text) else text
+        if _message_chars(cand) <= max_chars:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def trim_messages_to_budget(
+    messages: list[dict[str, Any]],
+    budget: int | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """超预算时按轮次丢弃最旧非 system 消息，必要时截断单条。
+
+    返回 (新列表, 是否裁剪)。尽量使结果 ≤ budget。
+    """
+    limit = CONTEXT_BUDGET_CHARS if budget is None else budget
+    if messages_char_count(messages) <= limit:
+        return list(messages), False
+
+    systems, turns = _split_message_turns(messages)
+    trimmed = False
+    while turns and messages_char_count(systems + [m for t in turns for m in t]) > limit:
+        if len(turns) <= 1:
+            break
+        turns.pop(0)
+        trimmed = True
+
+    out = systems + [m for t in turns for m in t]
+    if messages_char_count(out) <= limit:
+        return out, trimmed
+
+    # 仍超：从最旧非 system 截断，为较新消息留额度
+    sizes = [_message_chars(m) for m in out]
+    acc_new = 0
+    for i in range(len(out) - 1, -1, -1):
+        role = out[i].get("role")
+        if role == "system":
+            continue
+        if acc_new + sizes[i] <= limit:
+            acc_new += sizes[i]
+            continue
+        leftover = limit - acc_new
+        head = [m for m in out[:i] if m.get("role") == "system"]
+        if leftover > 0:
+            kept = _truncate_message_to_chars(out[i], leftover)
+            return head + [kept] + out[i + 1 :], True
+        return head + out[i + 1 :], True
+
+    # 非 system 已能放下：压缩 system
+    rest = [m for m in out if m.get("role") != "system"]
+    rest_chars = messages_char_count(rest)
+    room = limit - rest_chars
+    sys_out: list[dict[str, Any]] = []
+    for s in systems:
+        sc = _message_chars(s)
+        if room <= 0:
+            break
+        if sc <= room:
+            sys_out.append(s)
+            room -= sc
+        else:
+            sys_out.append(_truncate_message_to_chars(s, room))
+            room = 0
+    return sys_out + rest, True
+
+
+def append_within_budget(
+    messages: list[dict[str, Any]],
+    extra: list[dict[str, Any]],
+    budget: int | None = None,
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """把 extra 拼进 messages 并裁剪。
+
+    返回 (结果, 是否裁剪, overflow)。
+    overflow=True：即便丢掉旧轮，新工具结果仍无法完整容纳（或被截断），应收口。
+    """
+    limit = CONTEXT_BUDGET_CHARS if budget is None else budget
+    extra = [dict(m) for m in extra]
+    if not extra:
+        out, trimmed = trim_messages_to_budget(messages, limit)
+        return out, trimmed, False
+
+    systems, turns = _split_message_turns(messages)
+    extra_chars = messages_char_count(extra)
+    trimmed = False
+    while turns and messages_char_count(systems) + messages_char_count(
+        [m for t in turns for m in t]
+    ) + extra_chars > limit:
+        turns.pop(0)
+        trimmed = True
+
+    body = systems + [m for t in turns for m in t]
+    remaining = limit - messages_char_count(body)
+    if extra_chars <= remaining:
+        return body + extra, trimmed, False
+
+    if remaining < MIN_TOOL_KEEP_CHARS:
+        return body, trimmed, True
+
+    truncated_extra: list[dict[str, Any]] = []
+    room = remaining
+    for m in extra:
+        mc = _message_chars(m)
+        if mc <= room:
+            truncated_extra.append(m)
+            room -= mc
+            continue
+        if room < MIN_TOOL_KEEP_CHARS:
+            return body + truncated_extra, True, True
+        truncated_extra.append(_truncate_message_to_chars(m, room))
+        room = 0
+    return body + truncated_extra, True, True
 
 
 async def fin_data_query(
@@ -542,21 +744,26 @@ def _history_to_messages(history: list[ChatHistoryItem]) -> list[dict[str, Any]]
 async def _finalize_with_collected_data(
     client: httpx.AsyncClient,
     messages: list[dict[str, Any]],
+    *,
+    user_nudge: str | None = None,
+    hint: str | None = None,
+    status_text: str = "基于已有数据总结…",
 ) -> AsyncIterator[str]:
-    """轮次耗尽后不再调工具，基于已收集上下文生成最终结论。"""
+    """不再调工具，基于已收集上下文生成最终结论。"""
+    messages, _ = trim_messages_to_budget(messages)
+    hint_text = hint if hint is not None else ROUNDS_EXHAUSTED_HINT
     yield format_sse("status", {
         "state": "streaming",
-        "text": "基于已有数据总结…",
+        "text": status_text,
         "model": get_llm_model_meta(),
     })
-    yield format_sse("delta", {"text": ROUNDS_EXHAUSTED_HINT + "\n\n"})
-    messages.append({
-        "role": "user",
-        "content": (
-            "工具调用轮次已达上限，不要再调用工具。"
-            f"{ROUNDS_EXHAUSTED_HINT}请直接给出最终分析。"
-        ),
-    })
+    yield format_sse("delta", {"text": hint_text + "\n\n"})
+    nudge = user_nudge or (
+        "工具调用轮次已达上限，不要再调用工具。"
+        f"{ROUNDS_EXHAUSTED_HINT}请直接给出最终分析。"
+    )
+    messages.append({"role": "user", "content": nudge})
+    messages, _ = trim_messages_to_budget(messages)
     streamed_any = False
     async for ev in stream_llm_turn(client, messages, tools=None):
         kind = ev.get("type")
@@ -620,14 +827,14 @@ async def stream_llm_turn(
     try:
         async with client.stream("POST", url, json=payload, headers=headers) as resp:
             if resp.status_code >= 400:
-                body = (await resp.aread()).decode("utf-8", "replace")[:400]
-                logger.warning("llm http_status=%s", resp.status_code)
+                body = (await resp.aread()).decode("utf-8", "replace")
+                snippet = body[:300]
+                logger.warning("llm http_status=%s body_len=%s", resp.status_code, len(body))
                 yield {
                     "type": "error",
-                    "message": f"大模型接口错误 HTTP {resp.status_code}。请稍后重试。",
+                    "message": f"大模型接口错误 HTTP {resp.status_code}：{snippet}",
                     "http_status": 502,
                 }
-                logger.debug("llm error body_len=%s", len(body))
                 return
             tool_acc: dict[int, dict[str, str]] = {}
             async for chunk in _iter_openai_sse_lines(resp):
@@ -690,15 +897,37 @@ async def run_agent_loop(
         *_history_to_messages(history),
         {"role": "user", "content": user_message},
     ]
+    messages, hist_trimmed = trim_messages_to_budget(messages)
     yield format_sse("status", {
         "state": "thinking",
-        "text": "思考中…",
+        "text": CONTEXT_TRIMMED_HINT if hist_trimmed else "思考中…",
         "model": get_llm_model_meta(),
     })
     own = llm_client is None
     client = llm_client or httpx.AsyncClient(timeout=LLM_TIMEOUT_S)
+    trim_streak = 0
     try:
         for round_i in range(MAX_TOOL_ROUNDS + 1):
+            messages, pre_trimmed = trim_messages_to_budget(messages)
+            if pre_trimmed:
+                trim_streak += 1
+                yield format_sse("status", {
+                    "state": "thinking",
+                    "text": CONTEXT_TRIMMED_HINT,
+                    "model": get_llm_model_meta(),
+                })
+            if messages_char_count(messages) > CONTEXT_BUDGET_CHARS or trim_streak >= 2:
+                async for chunk in _finalize_with_collected_data(
+                    client,
+                    messages,
+                    user_nudge=(
+                        f"{CONTEXT_FORCE_FINALIZE_HINT}。"
+                        "不要再调用工具，请直接给出最终分析。"
+                    ),
+                    hint=CONTEXT_FORCE_FINALIZE_HINT + "。",
+                ):
+                    yield chunk
+                return
             tool_calls: list[dict[str, Any]] | None = None
             streamed_any = False
             async for ev in stream_llm_turn(client, messages, tools=TOOL_DEFINITIONS):
@@ -727,7 +956,7 @@ async def run_agent_loop(
                 "content": None,
                 "tool_calls": tool_calls,
             }
-            messages.append(assistant_msg)
+            extra: list[dict[str, Any]] = [assistant_msg]
             for tc in tool_calls:
                 fn = tc.get("function") or {}
                 name = str(fn.get("name") or "")
@@ -749,12 +978,34 @@ async def run_agent_loop(
                     "args": args,
                     "result_summary": summary,
                 })
-                messages.append({
+                extra.append({
                     "role": "tool",
                     "tool_call_id": call_id,
                     "name": name,
                     "content": _truncate(_json_safe(result), TOOL_RESULT_LIMIT),
                 })
+            messages, trimmed, overflow = append_within_budget(messages, extra)
+            if trimmed:
+                trim_streak += 1
+                yield format_sse("status", {
+                    "state": "thinking",
+                    "text": CONTEXT_TRIMMED_HINT,
+                    "model": get_llm_model_meta(),
+                })
+            else:
+                trim_streak = 0
+            if overflow or trim_streak >= 2:
+                async for chunk in _finalize_with_collected_data(
+                    client,
+                    messages,
+                    user_nudge=(
+                        f"{CONTEXT_FORCE_FINALIZE_HINT}。"
+                        "不要再调用工具，请直接给出最终分析。"
+                    ),
+                    hint=CONTEXT_FORCE_FINALIZE_HINT + "。",
+                ):
+                    yield chunk
+                return
             yield format_sse("status", {"state": "thinking", "text": "已取数，继续分析…"})
         yield format_sse("done", {"ok": True, "ts": int(time.time()), "model": get_llm_model_meta()})
     finally:
