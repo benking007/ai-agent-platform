@@ -18,35 +18,48 @@ if str(DASHBOARD_DIR) not in sys.path:
 from api.agent_chat import (  # noqa: E402
     ANALYST_PERSONA,
     COMPRESS_INSTRUCTION,
+    CONTENT_FILTER_MSG,
     CONTEXT_BUDGET_CHARS,
     CONTEXT_COMPRESSED_HINT,
     CONTEXT_CRITICAL_RATIO,
     CONTEXT_FORCE_FINALIZE_HINT,
     CONTEXT_TRIMMED_HINT,
+    EMPTY_REPLY_MSG,
     FINDATA_MANIFEST,
+    LENGTH_TRUNCATED_MSG,
+    LLM_RETRY_TIMES,
+    LLM_TIMEOUT_S,
+    LLM_WATCHDOG_S,
     MAX_COMPRESS_ROUNDS,
     MAX_TOOL_ROUNDS,
+    RATE_LIMIT_MSG,
     ROUNDS_EXHAUSTED_HINT,
     SERVER_ERROR_CODE,
     SERVER_ERROR_MSG,
     SKILL_DESC_LIMIT,
     TOOL_RESULT_LIMIT,
+    WATCHDOG_FINALIZE_HINT,
     _parse_tool_args,
     _skill_description,
     _summarize_tool_result,
     append_within_budget,
+    bind_request_id,
     build_system_prompt,
     compress_history,
+    compute_backoff_s,
     configure_agent_chat_file_log,
     context_is_critical,
     fin_data_query,
     format_sse,
     get_llm_api_key,
+    get_request_id,
     is_readonly_allowed,
+    is_transient_http,
     manifest_hint_for_path,
     messages_char_count,
     missing_key_message,
     normalize_api_path,
+    parse_retry_after,
     read_skill,
     run_agent_loop,
     router,
@@ -74,6 +87,8 @@ def test_prompt_contains_persona_and_manifest():
     assert "ts_code=XXXX.SZ/.SH" in FINDATA_MANIFEST
     assert "codes=sz300308" in FINDATA_MANIFEST
     assert MAX_TOOL_ROUNDS == 50
+    assert LLM_RETRY_TIMES == 1
+    assert LLM_WATCHDOG_S < LLM_TIMEOUT_S
     assert TOOL_RESULT_LIMIT == 8000
     assert CONTEXT_BUDGET_CHARS == 800000
     assert CONTEXT_CRITICAL_RATIO == 0.8
@@ -998,3 +1013,394 @@ def test_agent_chat_log_omits_api_key(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert "run_agent_loop failed" in text
     assert "RuntimeError" in text
     assert "Authorization" not in text
+
+
+# ─── P0/P1 稳定性：重试 / 空回复 / watchdog / request-id / fin-data 5xx ─
+
+
+def test_parse_retry_after_delta_and_http_date():
+    assert parse_retry_after("2") == 2.0
+    assert parse_retry_after("1.5") == 1.5
+    assert parse_retry_after("") is None
+    assert parse_retry_after("nope") is None
+    from datetime import datetime, timezone, timedelta
+    from email.utils import format_datetime
+
+    future = datetime.now(timezone.utc) + timedelta(seconds=4)
+    secs = parse_retry_after(format_datetime(future, usegmt=True))
+    assert secs is not None
+    assert 2.0 <= secs <= 6.0
+
+
+def test_compute_backoff_honors_retry_after_floor_and_cap():
+    assert compute_backoff_s(1, None, jitter=1.0) == 0.25
+    assert compute_backoff_s(1, 2.0, jitter=1.0) == 2.0
+    assert compute_backoff_s(1, 30.0, jitter=1.0) == 5.0
+    assert is_transient_http(503) is True
+    assert is_transient_http(429) is True
+    assert is_transient_http(400) is False
+    assert is_transient_http(500) is False
+
+
+class _SeqStreamClient:
+    """httpx.stream 替身：按序返回若干 FakeResp。"""
+
+    def __init__(self, factories):
+        self.factories = list(factories)
+        self.calls = 0
+
+    def stream(self, *a, **k):
+        self.calls += 1
+        return self.factories[min(self.calls - 1, len(self.factories) - 1)]()
+
+
+class _HttpResp:
+    def __init__(self, status_code, body=b"", lines=None, headers=None):
+        self.status_code = status_code
+        self._body = body
+        self._lines = lines or []
+        self.headers = headers or {}
+
+    async def aread(self):
+        return self._body
+
+    async def aiter_lines(self):
+        for line in self._lines:
+            yield line
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def _ok_sse_lines(text="CPI 为 0.1"):
+    return [
+        f'data: {{"choices":[{{"delta":{{"content":"{text}"}},"finish_reason":null}}]}}',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+        "data: [DONE]",
+    ]
+
+
+def test_llm_transient_503_retries_then_succeeds(monkeypatch: pytest.MonkeyPatch):
+    client = _SeqStreamClient([
+        lambda: _HttpResp(503, body=b'{"error":"unavailable"}'),
+        lambda: _HttpResp(200, lines=_ok_sse_lines()),
+    ])
+    slept: list[float] = []
+
+    async def fake_sleep(s, *a, **k):
+        slept.append(s)
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.get_llm_base_url", lambda: "http://llm.test")
+    monkeypatch.setattr("api.agent_chat.get_llm_model", lambda: "deepseek-v4-flash")
+    monkeypatch.setattr("api.agent_chat.asyncio.sleep", fake_sleep)
+
+    events = asyncio.run(_collect(stream_llm_turn(
+        client,  # type: ignore[arg-type]
+        [{"role": "user", "content": "hi"}],
+        tools=None,
+    )))
+    assert client.calls == 2
+    assert slept
+    assert any(e.get("type") == "delta" and "CPI" in (e.get("text") or "") for e in events)
+    assert events[-1].get("type") == "stop"
+
+
+def test_llm_429_exhausted_no_third_retry(monkeypatch: pytest.MonkeyPatch):
+    client = _SeqStreamClient([
+        lambda: _HttpResp(429, body=b'{"error":"rate"}', headers={"retry-after": "0"}),
+        lambda: _HttpResp(429, body=b'{"error":"rate"}', headers={"retry-after": "0"}),
+        lambda: _HttpResp(200, lines=_ok_sse_lines("should-not-reach")),
+    ])
+
+    async def fake_sleep(s, *a, **k):
+        return None
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.get_llm_base_url", lambda: "http://llm.test")
+    monkeypatch.setattr("api.agent_chat.get_llm_model", lambda: "deepseek-v4-flash")
+    monkeypatch.setattr("api.agent_chat.asyncio.sleep", fake_sleep)
+
+    events = asyncio.run(_collect(stream_llm_turn(
+        client,  # type: ignore[arg-type]
+        [{"role": "user", "content": "hi"}],
+        tools=None,
+    )))
+    assert client.calls == 2
+    assert events
+    ev = events[-1]
+    assert ev["type"] == "error"
+    assert ev["message"] == RATE_LIMIT_MSG
+    assert ev.get("status") == 429
+
+
+def test_llm_abort_error_never_retries(monkeypatch: pytest.MonkeyPatch):
+    import httpx as _httpx
+
+    class AbortError(_httpx.RequestError):
+        def __init__(self):
+            super().__init__("aborted", request=_httpx.Request("POST", "http://llm.test"))
+
+    class Boom:
+        async def __aenter__(self):
+            raise AbortError()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class FakeClient:
+        def __init__(self):
+            self.calls = 0
+
+        def stream(self, *a, **k):
+            self.calls += 1
+            return Boom()
+
+    client = FakeClient()
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.get_llm_base_url", lambda: "http://llm.test")
+    monkeypatch.setattr("api.agent_chat.get_llm_model", lambda: "deepseek-v4-flash")
+
+    with pytest.raises(AbortError):
+        asyncio.run(_collect(stream_llm_turn(
+            client,  # type: ignore[arg-type]
+            [{"role": "user", "content": "hi"}],
+            tools=None,
+        )))
+    assert client.calls == 1
+
+
+def test_empty_reply_main_loop_error(monkeypatch: pytest.MonkeyPatch):
+    async def fake_stream(client, messages, *, tools=None):
+        yield {"type": "delta", "text": "   \n"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+    chunks = asyncio.run(_collect(run_agent_loop("最近一期CPI", [])))
+    blob = "".join(chunks)
+    assert "event: error" in blob
+    assert EMPTY_REPLY_MSG in blob
+    assert "empty_reply" in blob
+    assert "event: done" not in blob
+
+
+def test_finish_reason_length_and_content_filter(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.get_llm_base_url", lambda: "http://llm.test")
+    monkeypatch.setattr("api.agent_chat.get_llm_model", lambda: "deepseek-v4-flash")
+
+    def run_with(reason: str):
+        client = _SeqStreamClient([
+            lambda r=reason: _HttpResp(200, lines=[
+                'data: {"choices":[{"delta":{"content":"部分"},"finish_reason":null}]}',
+                f'data: {{"choices":[{{"delta":{{}},"finish_reason":"{r}"}}]}}',
+                "data: [DONE]",
+            ]),
+        ])
+        return asyncio.run(_collect(stream_llm_turn(
+            client,  # type: ignore[arg-type]
+            [{"role": "user", "content": "hi"}],
+            tools=None,
+        )))
+
+    evs = run_with("length")
+    assert any(e.get("code") == "length" and e.get("message") == LENGTH_TRUNCATED_MSG for e in evs)
+    evs2 = run_with("content_filter")
+    assert any(
+        e.get("code") == "content_filter" and e.get("message") == CONTENT_FILTER_MSG
+        for e in evs2
+    )
+
+
+def test_no_delta_watchdog_triggers_finalize(monkeypatch: pytest.MonkeyPatch):
+    called = {"n": 0}
+
+    async def fake_stream(client, messages, *, tools=None):
+        called["n"] += 1
+        if tools:
+            yield {"type": "watchdog"}
+            return
+        yield {"type": "delta", "text": "基于已收集数据：先给结论。"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+    chunks = asyncio.run(_collect(run_agent_loop("最近一期CPI", [])))
+    blob = "".join(chunks)
+    assert WATCHDOG_FINALIZE_HINT in blob
+    assert "基于已收集数据" in blob
+    assert "event: done" in blob
+    assert "event: error" not in blob
+    assert called["n"] == 2
+
+
+def test_stream_llm_watchdog_on_hang(monkeypatch: pytest.MonkeyPatch):
+    class HangResp(_HttpResp):
+        async def aiter_lines(self):
+            await asyncio.sleep(30)
+            if False:
+                yield ""
+
+    monkeypatch.setattr("api.agent_chat.LLM_WATCHDOG_S", 0.05)
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.get_llm_base_url", lambda: "http://llm.test")
+    monkeypatch.setattr("api.agent_chat.get_llm_model", lambda: "deepseek-v4-flash")
+    client = _SeqStreamClient([lambda: HangResp(200)])
+    events = asyncio.run(_collect(stream_llm_turn(
+        client,  # type: ignore[arg-type]
+        [{"role": "user", "content": "hi"}],
+        tools=None,
+    )))
+    assert any(e.get("type") == "watchdog" for e in events)
+
+
+def test_request_id_on_every_log_line(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    import re as _re
+    from api import agent_chat as ac
+
+    log_path = tmp_path / "agent-chat.log"
+    assert configure_agent_chat_file_log(log_path) == log_path
+
+    async def fake_stream(client, messages, *, tools=None):
+        yield {"type": "delta", "text": "ok"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.is_llm_configured", lambda: True)
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    resp = client.post("/api/agent/chat", json={"message": "最近一期CPI"})
+    assert resp.status_code == 200
+    assert "event: done" in resp.text
+
+    for h in ac.logger.handlers:
+        h.flush()
+    text = log_path.read_text(encoding="utf-8")
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    assert lines
+    rid_re = _re.compile(r" rid=([0-9a-f]{8}) ")
+    rids = []
+    for ln in lines:
+        m = rid_re.search(ln)
+        assert m, ln
+        rids.append(m.group(1))
+    assert len(set(rids)) == 1
+    assert "chat start" in text
+    assert "chat done" in text
+    assert "loop start" in text
+
+
+def test_event_generator_logs_client_disconnect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    from api import agent_chat as ac
+    from starlette.requests import Request as StarletteRequest
+
+    log_path = tmp_path / "agent-chat.log"
+    configure_agent_chat_file_log(log_path)
+
+    async def fake_stream(client, messages, *, tools=None):
+        yield {"type": "delta", "text": "部分"}
+        yield {"type": "stop"}
+
+    async def always_disconnected(self):
+        return True
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.is_llm_configured", lambda: True)
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+    monkeypatch.setattr(StarletteRequest, "is_disconnected", always_disconnected)
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    resp = client.post("/api/agent/chat", json={"message": "最近一期CPI"})
+    assert resp.status_code == 200
+    for h in ac.logger.handlers:
+        h.flush()
+    text = log_path.read_text(encoding="utf-8")
+    assert "client disconnected" in text
+    assert _re_rid(text)
+
+
+def _re_rid(text: str) -> bool:
+    import re as _re
+    return bool(_re.search(r" rid=[0-9a-f]{8} ", text))
+
+
+def test_fin_data_5xx_retries_once():
+    calls = {"n": 0}
+
+    class R503:
+        status_code = 503
+        text = "down"
+
+        def json(self):
+            raise ValueError("no json")
+
+    class R200:
+        status_code = 200
+        text = '{"ok":true}'
+
+        def json(self):
+            return {"ok": True, "count": 1}
+
+    class FakeHttp:
+        async def get(self, *a, **k):
+            calls["n"] += 1
+            return R503() if calls["n"] == 1 else R200()
+
+        async def aclose(self):
+            pass
+
+    result = asyncio.run(fin_data_query("/api/v1/kline", client=FakeHttp()))
+    assert calls["n"] == 2
+    assert result["ok"] is True
+
+
+def test_fin_data_4xx_does_not_retry():
+    calls = {"n": 0}
+
+    class R400:
+        status_code = 400
+        text = '{"detail":"bad"}'
+
+        def json(self):
+            return {"detail": "bad"}
+
+    class FakeHttp:
+        async def get(self, *a, **k):
+            calls["n"] += 1
+            return R400()
+
+        async def aclose(self):
+            pass
+
+    result = asyncio.run(fin_data_query(
+        "/api/v1/aspd/eps-forecast",
+        params={"ts_code": "300308.SZ"},
+        client=FakeHttp(),
+    ))
+    assert calls["n"] == 1
+    assert result["ok"] is False
+    assert result["status"] == 400
+
+
+def test_bind_request_id_roundtrip():
+    rid = bind_request_id("deadbeef")
+    assert rid == "deadbeef"
+    assert get_request_id() == "deadbeef"
+    bind_request_id()
+    assert get_request_id() != "deadbeef"
+    assert len(get_request_id()) == 8

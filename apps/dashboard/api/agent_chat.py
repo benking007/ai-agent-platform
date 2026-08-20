@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import json
 import logging
 import os
+import random
 import re
 import time
+import uuid
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterable
@@ -34,6 +40,20 @@ logger = logging.getLogger("dashboard.agent_chat")
 AGENT_CHAT_LOG_ENV = "DASHBOARD_AGENT_CHAT_LOG"
 DEFAULT_AGENT_CHAT_LOG = Path(os.path.expanduser("~/.system-dashboard/agent-chat.log"))
 _file_handler: RotatingFileHandler | None = None
+_request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "agent_chat_request_id", default="-",
+)
+LOG_FMT = "%(asctime)s %(levelname)s %(name)s rid=%(request_id)s %(message)s"
+
+
+class RequestIdFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = _request_id_var.get("-")
+        return True
+
+
+_RID_FILTER = RequestIdFilter()
+logger.addFilter(_RID_FILTER)
 
 
 def configure_agent_chat_file_log(log_path: Path | str | None = None) -> Path | None:
@@ -50,9 +70,8 @@ def configure_agent_chat_file_log(log_path: Path | str | None = None) -> Path | 
             backupCount=3,
             encoding="utf-8",
         )
-        handler.setFormatter(logging.Formatter(
-            "%(asctime)s %(levelname)s %(name)s %(message)s"
-        ))
+        handler.addFilter(_RID_FILTER)
+        handler.setFormatter(logging.Formatter(LOG_FMT))
         if _file_handler is not None:
             logger.removeHandler(_file_handler)
             try:
@@ -99,6 +118,25 @@ SKILL_DESC_LIMIT = 120
 TOOL_RESULT_LIMIT = 8000
 MIN_TOOL_KEEP_CHARS = 200
 LLM_TIMEOUT_S = 90.0
+# 对齐 agim _fetchWithRetry：transient 重试 1 次 + 指数退避 + Retry-After。
+LLM_RETRY_TIMES = 1
+LLM_RETRY_BASE_MS = 250
+LLM_RETRY_JITTER_MIN = 0.8
+LLM_RETRY_JITTER_MAX = 1.2
+LLM_RETRY_MAX_MS = 5000
+# no-delta watchdog 须 < httpx 90s read，优先收口而非裸超时。
+LLM_WATCHDOG_S = 60.0
+TRANSIENT_HTTP_STATUSES = frozenset({408, 429, 503, 504})
+FINDATA_RETRY_TIMES = 1
+EMPTY_REPLY_MSG = "模型未返回内容，请重试"
+LENGTH_TRUNCATED_MSG = "输出超长被截断"
+CONTENT_FILTER_MSG = "内容被过滤"
+RATE_LIMIT_MSG = "限流，请稍后重试"
+WATCHDOG_FINALIZE_HINT = "流式等待超时，基于现有数据总结如下。"
+WATCHDOG_NUDGE = (
+    "流式输出等待超时，不要再调用工具。"
+    "请基于已收集数据直接给出最终分析。"
+)
 FINDATA_TIMEOUT_S = 30.0
 SLUG_RE = re.compile(r"^[a-z0-9-]{1,128}$")
 
@@ -334,6 +372,99 @@ def _safe_fallback_messages(messages: Iterable[Any]) -> list[dict[str, Any]]:
 def _log_messages_meta(tag: str, messages: Iterable[dict[str, Any]]) -> None:
     msgs = list(messages)
     logger.info("ctx %s msgs=%s chars=%s", tag, len(msgs), messages_char_count(msgs))
+
+
+def new_request_id() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+def get_request_id() -> str:
+    return _request_id_var.get()
+
+
+def bind_request_id(request_id: str | None = None) -> str:
+    rid = request_id or new_request_id()
+    _request_id_var.set(rid)
+    return rid
+
+
+def parse_retry_after(header: str | None) -> float | None:
+    """RFC 9110 Retry-After → 距现在的秒数。支持 delta-seconds 与 HTTP-date。"""
+    if not header:
+        return None
+    s = str(header).strip()
+    if not s:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", s):
+        n = float(s)
+        return n if n >= 0 else None
+    if len(s) < 20:
+        return None
+    try:
+        dt = parsedate_to_datetime(s)
+    except (TypeError, ValueError, OverflowError, IndexError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return max(0.0, (dt - datetime.now(timezone.utc)).total_seconds())
+
+
+def compute_backoff_s(
+    attempt: int,
+    retry_after_s: float | None = None,
+    *,
+    base_ms: float = LLM_RETRY_BASE_MS,
+    cap_ms: float = LLM_RETRY_MAX_MS,
+    jitter: float | None = None,
+) -> float:
+    """attempt 为 1-based。Retry-After 作下限，指数退避 + 抖动，封顶 cap。"""
+    if jitter is None:
+        jitter = LLM_RETRY_JITTER_MIN + random.random() * (
+            LLM_RETRY_JITTER_MAX - LLM_RETRY_JITTER_MIN
+        )
+    exp_ms = min(cap_ms, base_ms * (2 ** max(0, attempt - 1)))
+    with_jitter = exp_ms * jitter
+    floor_ms = max(0.0, (retry_after_s or 0.0) * 1000.0)
+    return min(cap_ms, max(floor_ms, with_jitter)) / 1000.0
+
+
+def is_transient_http(status: int) -> bool:
+    try:
+        return int(status) in TRANSIENT_HTTP_STATUSES
+    except (TypeError, ValueError):
+        return False
+
+
+def _is_user_abort(exc: BaseException) -> bool:
+    if isinstance(exc, asyncio.CancelledError):
+        return True
+    if type(exc).__name__ in {"AbortError", "CancelledError"}:
+        return True
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None and type(cause).__name__ in {"AbortError", "CancelledError"}:
+        return True
+    return False
+
+
+def _llm_http_error_event(
+    status: int,
+    snippet: str,
+    retry_after_s: float | None = None,
+) -> dict[str, Any]:
+    if status == 429:
+        message = RATE_LIMIT_MSG
+    else:
+        message = f"大模型接口错误 HTTP {status}：{snippet}"
+    return {
+        "type": "error",
+        "message": message,
+        "http_status": 502,
+        "status": status,
+        "retryable": is_transient_http(status),
+        "retry_after_s": retry_after_s,
+    }
 
 
 # ─── 白名单 ────────────────────────────────────────────────
@@ -905,19 +1036,40 @@ async def fin_data_query(
     body = json_body if isinstance(json_body, dict) else None
     own_client = client is None
     http = client or httpx.AsyncClient(timeout=FINDATA_TIMEOUT_S)
+    resp: httpx.Response | Any = None
+    last_error: dict[str, Any] | None = None
     try:
-        if m == "GET":
-            resp = await http.get(url, params=q, headers=headers)
-        else:
-            resp = await http.post(url, params=q, json=body or {}, headers=headers)
-    except httpx.TimeoutException:
-        return {"ok": False, "error": f"fin-data 超时（{FINDATA_TIMEOUT_S:.0f}s）：{norm}"}
-    except httpx.RequestError as e:
-        logger.warning("fin_data_query network path=%s err=%s", norm, type(e).__name__)
-        return {"ok": False, "error": f"fin-data 不可达：{type(e).__name__}"}
+        for attempt in range(FINDATA_RETRY_TIMES + 1):
+            try:
+                if m == "GET":
+                    resp = await http.get(url, params=q, headers=headers)
+                else:
+                    resp = await http.post(url, params=q, json=body or {}, headers=headers)
+            except httpx.TimeoutException:
+                last_error = {
+                    "ok": False,
+                    "error": f"fin-data 超时（{FINDATA_TIMEOUT_S:.0f}s）：{norm}",
+                }
+                if attempt < FINDATA_RETRY_TIMES:
+                    logger.info("fin_data_query retry path=%s err=TimeoutException", norm)
+                    continue
+                return last_error
+            except httpx.RequestError as e:
+                logger.warning("fin_data_query network path=%s err=%s", norm, type(e).__name__)
+                last_error = {"ok": False, "error": f"fin-data 不可达：{type(e).__name__}"}
+                if attempt < FINDATA_RETRY_TIMES:
+                    logger.info("fin_data_query retry path=%s err=%s", norm, type(e).__name__)
+                    continue
+                return last_error
+            if resp is not None and resp.status_code >= 500 and attempt < FINDATA_RETRY_TIMES:
+                logger.info("fin_data_query retry path=%s status=%s", norm, resp.status_code)
+                continue
+            break
     finally:
         if own_client:
             await http.aclose()
+    if resp is None:
+        return last_error or {"ok": False, "error": f"fin-data 不可达：{norm}"}
     text = resp.text
     parsed: Any
     try:
@@ -1067,9 +1219,13 @@ async def _finalize_with_collected_data(
             yield _sse_from_llm_error(ev)
             return
         if kind == "delta":
-            streamed_any = True
-            yield format_sse("delta", {"text": ev.get("text") or ""})
+            text = ev.get("text") or ""
+            if text.strip():
+                streamed_any = True
+                yield format_sse("delta", {"text": text})
         elif kind == "stop":
+            break
+        elif kind == "watchdog":
             break
     if not streamed_any:
         yield format_sse("error", {"message": "未能基于已有数据生成结论，请缩小问题后重试。"})
@@ -1095,13 +1251,118 @@ async def _iter_openai_sse_lines(resp: httpx.Response) -> AsyncIterator[dict[str
             continue
 
 
+def _retry_after_from_resp(resp: Any) -> float | None:
+    headers = getattr(resp, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("retry-after") or headers.get("Retry-After")
+    return parse_retry_after(raw)
+
+
+def _consume_finish_reason(
+    finish: str | None,
+    tool_acc: dict[int, dict[str, str]],
+) -> dict[str, Any] | None:
+    if finish == "length":
+        return {"type": "error", "message": LENGTH_TRUNCATED_MSG, "code": "length"}
+    if finish == "content_filter":
+        return {"type": "error", "message": CONTENT_FILTER_MSG, "code": "content_filter"}
+    if finish == "tool_calls" or (finish and tool_acc):
+        calls = []
+        for i in sorted(tool_acc):
+            slot = tool_acc[i]
+            calls.append({
+                "id": slot["id"] or f"call_{i}",
+                "type": "function",
+                "function": {
+                    "name": slot["name"],
+                    "arguments": slot["arguments"] or "{}",
+                },
+            })
+        return {"type": "tool_calls", "tool_calls": calls}
+    if finish == "stop":
+        return {"type": "stop"}
+    return None
+
+
+async def _stream_llm_turn_once(
+    client: httpx.AsyncClient,
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+) -> AsyncIterator[dict[str, Any]]:
+    """单次 LLM 流式请求。transient HTTP / 网络错误向上抛或标 retryable。"""
+    try:
+        async with client.stream("POST", url, json=payload, headers=headers) as resp:
+            if resp.status_code >= 400:
+                body = (await resp.aread()).decode("utf-8", "replace")
+                snippet = body[:300]
+                logger.warning("llm http_status=%s body_len=%s", resp.status_code, len(body))
+                yield _llm_http_error_event(
+                    resp.status_code, snippet, _retry_after_from_resp(resp),
+                )
+                return
+            aiter = _iter_openai_sse_lines(resp).__aiter__()
+            try:
+                first = await asyncio.wait_for(aiter.__anext__(), timeout=LLM_WATCHDOG_S)
+            except StopAsyncIteration:
+                yield {"type": "stop"}
+                return
+            except asyncio.TimeoutError:
+                logger.warning("llm watchdog no-delta timeout=%.0fs", LLM_WATCHDOG_S)
+                yield {"type": "watchdog"}
+                return
+
+            async def _chunks() -> AsyncIterator[dict[str, Any]]:
+                yield first
+                async for item in aiter:
+                    yield item
+
+            tool_acc: dict[int, dict[str, str]] = {}
+            async for chunk in _chunks():
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                delta = choice.get("delta") or {}
+                finish = choice.get("finish_reason")
+                content = delta.get("content")
+                if content:
+                    yield {"type": "delta", "text": content}
+                for tc in delta.get("tool_calls") or []:
+                    idx = int(tc.get("index") or 0)
+                    slot = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["name"] += fn["name"]
+                    if fn.get("arguments"):
+                        slot["arguments"] += fn["arguments"]
+                terminal = _consume_finish_reason(finish, tool_acc)
+                if terminal is not None:
+                    yield terminal
+                    return
+            yield {"type": "stop"}
+    except (httpx.RequestError, asyncio.CancelledError):
+        raise
+    except Exception as e:
+        logger.exception("stream_llm_turn unexpected err=%s", type(e).__name__)
+        yield {
+            "type": "error",
+            "message": "大模型返回异常，请重试。",
+            "code": SERVER_ERROR_CODE,
+            "detail": type(e).__name__,
+        }
+
+
 async def stream_llm_turn(
     client: httpx.AsyncClient,
     messages: list[dict[str, Any]],
     *,
     tools: list[dict[str, Any]] | None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """产出 {type: delta|tool_calls|error, ...}。不把 key 放入任何 yield。"""
+    """产出 {type: delta|tool_calls|error|watchdog, ...}。不把 key 放入任何 yield。"""
     key = get_llm_api_key()
     if not key:
         yield {
@@ -1126,70 +1387,45 @@ async def stream_llm_turn(
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
     }
-    try:
-        async with client.stream("POST", url, json=payload, headers=headers) as resp:
-            if resp.status_code >= 400:
-                body = (await resp.aread()).decode("utf-8", "replace")
-                snippet = body[:300]
-                logger.warning("llm http_status=%s body_len=%s", resp.status_code, len(body))
+    max_attempts = LLM_RETRY_TIMES + 1
+    attempt = 0
+    while attempt < max_attempts:
+        attempt += 1
+        retry = False
+        try:
+            async for ev in _stream_llm_turn_once(client, url, payload, headers):
+                if ev.get("type") == "error" and ev.get("retryable") and attempt < max_attempts:
+                    logger.info(
+                        "llm retry attempt=%s status=%s",
+                        attempt, ev.get("status"),
+                    )
+                    await asyncio.sleep(compute_backoff_s(attempt, ev.get("retry_after_s")))
+                    retry = True
+                    break
+                yield ev
+                if ev.get("type") in {"stop", "tool_calls", "watchdog", "error"}:
+                    return
+            if retry:
+                continue
+            return
+        except asyncio.CancelledError:
+            raise
+        except httpx.RequestError as e:
+            if _is_user_abort(e):
+                raise
+            logger.warning("llm network err=%s attempt=%s", type(e).__name__, attempt)
+            if attempt < max_attempts:
+                logger.info("llm retry attempt=%s err=%s", attempt, type(e).__name__)
+                await asyncio.sleep(compute_backoff_s(attempt, None))
+                continue
+            if isinstance(e, httpx.TimeoutException):
                 yield {
                     "type": "error",
-                    "message": f"大模型接口错误 HTTP {resp.status_code}：{snippet}",
-                    "http_status": 502,
+                    "message": f"大模型请求超时（{LLM_TIMEOUT_S:.0f}s），请稍后重试。",
                 }
-                return
-            tool_acc: dict[int, dict[str, str]] = {}
-            async for chunk in _iter_openai_sse_lines(resp):
-                choices = chunk.get("choices") or []
-                if not choices:
-                    continue
-                choice = choices[0]
-                delta = choice.get("delta") or {}
-                finish = choice.get("finish_reason")
-                content = delta.get("content")
-                if content:
-                    yield {"type": "delta", "text": content}
-                for tc in delta.get("tool_calls") or []:
-                    idx = int(tc.get("index") or 0)
-                    slot = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
-                    if tc.get("id"):
-                        slot["id"] = tc["id"]
-                    fn = tc.get("function") or {}
-                    if fn.get("name"):
-                        slot["name"] += fn["name"]
-                    if fn.get("arguments"):
-                        slot["arguments"] += fn["arguments"]
-                if finish == "tool_calls" or (finish and tool_acc):
-                    calls = []
-                    for i in sorted(tool_acc):
-                        slot = tool_acc[i]
-                        calls.append({
-                            "id": slot["id"] or f"call_{i}",
-                            "type": "function",
-                            "function": {
-                                "name": slot["name"],
-                                "arguments": slot["arguments"] or "{}",
-                            },
-                        })
-                    yield {"type": "tool_calls", "tool_calls": calls}
-                    return
-                if finish == "stop":
-                    yield {"type": "stop"}
-                    return
-            yield {"type": "stop"}
-    except httpx.TimeoutException:
-        yield {"type": "error", "message": f"大模型请求超时（{LLM_TIMEOUT_S:.0f}s），请稍后重试。"}
-    except httpx.RequestError as e:
-        logger.warning("llm network err=%s", type(e).__name__)
-        yield {"type": "error", "message": "无法连接大模型服务，请检查网络或稍后重试。"}
-    except Exception as e:
-        logger.exception("stream_llm_turn unexpected err=%s", type(e).__name__)
-        yield {
-            "type": "error",
-            "message": "大模型返回异常，请重试。",
-            "code": SERVER_ERROR_CODE,
-            "detail": type(e).__name__,
-        }
+            else:
+                yield {"type": "error", "message": "无法连接大模型服务，请检查网络或稍后重试。"}
+            return
 
 
 async def run_agent_loop(
@@ -1201,6 +1437,9 @@ async def run_agent_loop(
     own = False
     client: httpx.AsyncClient | None = None
     try:
+        if get_request_id() == "-":
+            bind_request_id()
+        logger.info("loop start")
         if not get_llm_api_key():
             yield format_sse("error", {
                 "message": missing_key_message(),
@@ -1273,21 +1512,45 @@ async def run_agent_loop(
                 return
             tool_calls: list[dict[str, Any]] | None = None
             streamed_any = False
+            watchdog_hit = False
             async for ev in stream_llm_turn(client, messages, tools=TOOL_DEFINITIONS):
                 kind = ev.get("type")
                 if kind == "error":
                     yield _sse_from_llm_error(ev)
                     return
+                if kind == "watchdog":
+                    logger.warning("llm watchdog finalize")
+                    watchdog_hit = True
+                    break
                 if kind == "delta":
-                    if not streamed_any:
-                        yield format_sse("status", {"state": "streaming", "text": "生成中…"})
-                        streamed_any = True
-                    yield format_sse("delta", {"text": ev.get("text") or ""})
+                    text = ev.get("text") or ""
+                    if text.strip():
+                        if not streamed_any:
+                            yield format_sse("status", {"state": "streaming", "text": "生成中…"})
+                            streamed_any = True
+                        yield format_sse("delta", {"text": text})
                 elif kind == "tool_calls":
                     tool_calls = ev.get("tool_calls") or []
                 elif kind == "stop":
                     break
+            if watchdog_hit:
+                async for chunk in _finalize_with_collected_data(
+                    client,
+                    messages,
+                    user_nudge=WATCHDOG_NUDGE,
+                    hint=WATCHDOG_FINALIZE_HINT,
+                    status_text="流式超时，基于已有数据总结…",
+                ):
+                    yield chunk
+                return
             if not tool_calls:
+                if not streamed_any:
+                    logger.warning("empty reply")
+                    yield format_sse("error", {
+                        "message": EMPTY_REPLY_MSG,
+                        "code": "empty_reply",
+                    })
+                    return
                 yield format_sse("done", {"ok": True, "ts": int(time.time()), "model": get_llm_model_meta()})
                 return
             if round_i >= MAX_TOOL_ROUNDS:
@@ -1367,15 +1630,24 @@ async def agent_chat(body: ChatRequest, request: Request):
     if not is_llm_configured():
         return JSONResponse(llm_not_configured_body(), status_code=428)
 
+    request_id = new_request_id()
+
     async def event_generator() -> AsyncIterator[str]:
+        token = _request_id_var.set(request_id)
+        logger.info("chat start")
         try:
             async for chunk in run_agent_loop(body.message.strip(), body.history):
                 if await request.is_disconnected():
+                    logger.warning("client disconnected")
                     break
                 yield chunk
+            else:
+                logger.info("chat done")
         except Exception as e:
             logger.exception("agent chat event_generator failed err=%s", type(e).__name__)
             yield format_server_error_sse(e)
+        finally:
+            _request_id_var.reset(token)
 
     return StreamingResponse(
         event_generator(),

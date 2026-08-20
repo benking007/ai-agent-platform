@@ -619,6 +619,19 @@
     const ctrl = new AbortController();
     state.abort = ctrl;
     let gotDelta = false;
+    let gotError = false;
+    const emptyReplyMsg = '模型未返回内容，请重试';
+    function pushEmptyReply() {
+      if (gotError) return;
+      gotError = true;
+      state.messages.push({
+        role: 'error',
+        content: emptyReplyMsg,
+        retryable: true,
+        ts: Date.now(),
+      });
+      setStatus('error', '出错');
+    }
     try {
       const resp = await fetch('/api/agent/chat', {
         method: 'POST',
@@ -661,7 +674,7 @@
             setStatus(st, data.text || STATUS_TEXT[st]);
             if (data.model) applyModelMeta(data.model);
           } else if (event === 'delta') {
-            gotDelta = true;
+            if (String(data.text || '').trim()) gotDelta = true;
             setStatus('streaming', '生成中');
             upsertAssistantDelta(data.text || '');
             renderChat();
@@ -669,6 +682,7 @@
             upsertTool(data);
             renderChat();
           } else if (event === 'error') {
+            gotError = true;
             const last = state.messages[state.messages.length - 1];
             if (last && last.role === 'assistant' && last.streaming && !last.content) {
               state.messages.pop();
@@ -692,12 +706,18 @@
             const last = state.messages[state.messages.length - 1];
             if (last && last.role === 'assistant') last.streaming = false;
             if (data.model) applyModelMeta(data.model);
-            setStatus('idle', '就绪');
+            if (!gotDelta && !gotError) {
+              pushEmptyReply();
+            } else if (!gotError) {
+              setStatus('idle', '就绪');
+            }
             renderChat();
           }
         });
       }
-      if (gotDelta) {
+      if (!gotDelta && !gotError) {
+        pushEmptyReply();
+      } else if (gotDelta) {
         const last = state.messages[state.messages.length - 1];
         if (last && last.role === 'assistant') last.streaming = false;
         if (state.status !== 'error') setStatus('idle', '就绪');
