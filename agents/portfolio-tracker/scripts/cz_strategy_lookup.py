@@ -53,10 +53,10 @@ finally:
 def get_v5_current_holdings() -> dict:
     """V5 最新 risk_on 期持仓。"""
     sql = """SELECT h.rb_date, rs.state, h.composite_rank, h.ts_code, h.name, h.g1, h.g2
-             FROM cz_strategy_holdings h
-             JOIN cz_strategy_risk_state rs ON h.rb_date = rs.rb_date
+             FROM cz_strategy_holdings_retired_20260820 h
+             JOIN cz_strategy_risk_state_retired_20260820 rs ON h.rb_date = rs.rb_date
              WHERE h.version = 'v5'
-               AND h.rb_date = (SELECT MAX(rb_date) FROM cz_strategy_holdings WHERE version='v5')
+               AND h.rb_date = (SELECT MAX(rb_date) FROM cz_strategy_holdings_retired_20260820 WHERE version='v5')
              ORDER BY h.composite_rank"""
     try:
         rows = _run_sql(sql)
@@ -85,11 +85,11 @@ def get_v5_current_holdings() -> dict:
 def get_v5_recent_changes() -> dict:
     """V5 最近一期调入 / 调出对比上期。"""
     sql = """SELECT version, rb_date, ts_code, name, composite_rank
-             FROM cz_strategy_holdings
+             FROM cz_strategy_holdings_retired_20260820
              WHERE version='v5'
                AND rb_date IN (
                    SELECT rb_date FROM (
-                       SELECT DISTINCT rb_date FROM cz_strategy_holdings
+                       SELECT DISTINCT rb_date FROM cz_strategy_holdings_retired_20260820
                        WHERE version='v5' ORDER BY rb_date DESC LIMIT 2
                    ) t
                )
