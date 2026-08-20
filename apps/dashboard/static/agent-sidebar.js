@@ -1230,4 +1230,23 @@
   } else {
     init();
   }
+
+  // 对外最小桥接：供 ask-agent.js 使用（不改动既有发送/多会话/SSE 逻辑）
+  window.AgentComposer = {
+    hasActiveSession: () => !!state.activeId,
+    ensureSession: () => ensureActiveSession(),
+    inject: (text) => {
+      const input = document.getElementById('agent-input');
+      if (!input) return false;
+      input.value = String(text || '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (!input.disabled) {
+        input.focus();
+        const n = input.value.length;
+        try { input.setSelectionRange(n, n); } catch (e) {}
+      }
+      return true;
+    },
+    send: (text) => sendMessage(text),
+  };
 })();

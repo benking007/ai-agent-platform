@@ -1,0 +1,26 @@
+.ask-agent-fab {
+  position: fixed;
+  z-index: 900;
+  padding: 8px 14px;
+  font-size: 13px;
+  line-height: 1;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  background: var(--bg-card, #fff);
+  color: var(--text, #1a1a1d);
+  border: 1px solid var(--border, #2a2a2e);
+  box-shadow: var(--shadow-lg, 0 8px 24px rgba(0, 0, 0, .15));
+  transition: transform .08s ease, box-shadow .08s ease;
+}
+
+.ask-agent-fab:hover {
+  transform: translateY(-1px);
+  border-color: var(--accent, #4c7dff);
+  color: var(--accent, #4c7dff);
+}
+
+.ask-agent-fab[hidden] {
+  display: none;
+}
