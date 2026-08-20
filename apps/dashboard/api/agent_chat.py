@@ -126,6 +126,8 @@ LLM_RETRY_JITTER_MAX = 1.2
 LLM_RETRY_MAX_MS = 5000
 # no-delta watchdog 须 < httpx 90s read，优先收口而非裸超时。
 LLM_WATCHDOG_S = 60.0
+# 长工具轮期间给 SSE 注释心跳，避免反向代理/浏览器把空闲流当断线。
+SSE_HEARTBEAT_S = 15.0
 TRANSIENT_HTTP_STATUSES = frozenset({408, 429, 503, 504})
 FINDATA_RETRY_TIMES = 1
 EMPTY_REPLY_MSG = "模型未返回内容，请重试"
@@ -182,7 +184,8 @@ ANALYST_PERSONA = """你是 dashboard 内嵌的「AI 金融分析师」。风格
 FINDATA_MANIFEST = """# fin-data 只读端点（本机 localhost:8000）
 
 参数规范（务必遵守，否则 400/404）：
-- ASPD 系列（/api/v1/aspd/*、/api/v1/composite/*）用 code=6位数字；Tushare 系列（/api/v1/tushare/*）用 ts_code=XXXX.SZ/.SH
+- ASPD 系列（/api/v1/aspd/*、/api/v1/composite/*）用 code=6位数字；A 股 Tushare（/api/v1/tushare/stock|fina|index/*）用 ts_code=XXXX.SZ/.SH
+- 美股 Tushare 用 ts_code=AAPL|SPY（字母代码，禁止 symbol=，禁止 /api/v1/us/*）
 - realtime/quotes 用 codes=sz300308 格式（深市 sz + 6 位，沪市 sh + 6 位）
 - 通用：GET 查询参数；limit 尽量 ≤50。日期多为 YYYYMMDD。
 
@@ -216,8 +219,16 @@ FINDATA_MANIFEST = """# fin-data 只读端点（本机 localhost:8000）
 - GET /api/v1/tushare/rate/shibor  Shibor
 - GET /api/v1/sources  数据源清单
 
-## 港股 / 美股 / ETF / 基金 / 期货 / 可转债
-- GET /api/v1/tushare/hk/*  GET /api/v1/tushare/us/*  GET /api/v1/tushare/etf/*
+## 美股 / 国际指数 / 黄金（昨晚美股+金价走这些；禁止 /api/v1/us/quote）
+- GET /api/v1/tushare/us/quote/daily  ts_code=AAPL|SPY, start_date, end_date  美股日线
+- GET /api/v1/tushare/us/basic  ts_code=AAPL  美股基础
+- GET /api/v1/tushare/index/quote/global  ts_code=SPX|IXIC|DJI  标普/纳指/道指
+- GET /api/v1/composite/us-sentiment  美股情绪+QDII
+- GET /api/v1/realtime/precious-metals  products=hf_XAU  伦敦金实时
+- GET /api/v1/tushare/spot/gold/daily  ts_code, start_date, end_date  上金所日线
+
+## 港股 / ETF / 基金 / 期货 / 可转债
+- GET /api/v1/tushare/hk/*  GET /api/v1/tushare/etf/*
 - GET /api/v1/tushare/fund/*  GET /api/v1/tushare/fut/*  GET /api/v1/tushare/opt/*
 - GET /api/v1/tushare/cb/*  GET /api/v1/web/*
 
@@ -345,6 +356,39 @@ SERVER_ERROR_CODE = "server_error"
 def format_sse(event: str, data: dict[str, Any]) -> str:
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     return f"event: {event}\ndata: {payload}\n\n"
+
+
+def format_sse_comment(text: str = "keepalive") -> str:
+    return f": {text}\n\n"
+
+
+async def iter_with_sse_heartbeat(
+    agen: AsyncIterator[str],
+    interval: float | None = None,
+) -> AsyncIterator[str]:
+    """在内层迭代空闲时产出 SSE 注释，防止代理把长思考当成断线。"""
+    gap = SSE_HEARTBEAT_S if interval is None else float(interval)
+    aiter = agen.__aiter__()
+    nxt: asyncio.Task[str] = asyncio.create_task(aiter.__anext__())
+    try:
+        while True:
+            done, _ = await asyncio.wait({nxt}, timeout=gap)
+            if not done:
+                yield format_sse_comment()
+                continue
+            try:
+                chunk = nxt.result()
+            except StopAsyncIteration:
+                return
+            yield chunk
+            nxt = asyncio.create_task(aiter.__anext__())
+    finally:
+        if not nxt.done():
+            nxt.cancel()
+            try:
+                await nxt
+            except (asyncio.CancelledError, StopAsyncIteration):
+                pass
 
 
 def format_server_error_sse(exc: BaseException) -> str:
@@ -552,7 +596,17 @@ def manifest_hint_for_path(path: str) -> str:
         if score > best_score:
             best_score = score
             best = stripped
-    return best
+    if best:
+        return best
+    low = norm.lower()
+    if low.startswith("/api/v1/us") or "/us/quote" in low:
+        return (
+            "GET /api/v1/tushare/us/quote/daily  ts_code=AAPL|SPY"
+            "（禁止 symbol= 与 /api/v1/us/*）"
+        )
+    if "gold" in low or "xau" in low or "precious" in low:
+        return "GET /api/v1/realtime/precious-metals  products=hf_XAU"
+    return ""
 
 
 # ─── 技能清单 / system prompt ──────────────────────────────
@@ -1023,7 +1077,11 @@ async def fin_data_query(
 ) -> dict[str, Any]:
     allowed, reason = is_readonly_allowed(method, path)
     if not allowed:
-        return {"ok": False, "error": reason}
+        out: dict[str, Any] = {"ok": False, "error": reason}
+        hint = manifest_hint_for_path(path)
+        if hint:
+            out["hint"] = hint
+        return out
     norm = normalize_api_path(path)
     assert norm is not None
     url = urljoin(get_fin_data_url() + "/", norm.lstrip("/"))
@@ -1303,23 +1361,17 @@ async def _stream_llm_turn_once(
                 )
                 return
             aiter = _iter_openai_sse_lines(resp).__aiter__()
-            try:
-                first = await asyncio.wait_for(aiter.__anext__(), timeout=LLM_WATCHDOG_S)
-            except StopAsyncIteration:
-                yield {"type": "stop"}
-                return
-            except asyncio.TimeoutError:
-                logger.warning("llm watchdog no-delta timeout=%.0fs", LLM_WATCHDOG_S)
-                yield {"type": "watchdog"}
-                return
-
-            async def _chunks() -> AsyncIterator[dict[str, Any]]:
-                yield first
-                async for item in aiter:
-                    yield item
-
             tool_acc: dict[int, dict[str, str]] = {}
-            async for chunk in _chunks():
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(aiter.__anext__(), timeout=LLM_WATCHDOG_S)
+                except StopAsyncIteration:
+                    yield {"type": "stop"}
+                    return
+                except asyncio.TimeoutError:
+                    logger.warning("llm watchdog no-delta timeout=%.0fs", LLM_WATCHDOG_S)
+                    yield {"type": "watchdog"}
+                    return
                 choices = chunk.get("choices") or []
                 if not choices:
                     continue
@@ -1343,7 +1395,6 @@ async def _stream_llm_turn_once(
                 if terminal is not None:
                     yield terminal
                     return
-            yield {"type": "stop"}
     except (httpx.RequestError, asyncio.CancelledError):
         raise
     except Exception as e:
@@ -1636,7 +1687,9 @@ async def agent_chat(body: ChatRequest, request: Request):
         token = _request_id_var.set(request_id)
         logger.info("chat start")
         try:
-            async for chunk in run_agent_loop(body.message.strip(), body.history):
+            async for chunk in iter_with_sse_heartbeat(
+                run_agent_loop(body.message.strip(), body.history),
+            ):
                 if await request.is_disconnected():
                     logger.warning("client disconnected")
                     break

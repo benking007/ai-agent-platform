@@ -37,6 +37,7 @@ from api.agent_chat import (  # noqa: E402
     SERVER_ERROR_CODE,
     SERVER_ERROR_MSG,
     SKILL_DESC_LIMIT,
+    SSE_HEARTBEAT_S,
     TOOL_RESULT_LIMIT,
     WATCHDOG_FINALIZE_HINT,
     _parse_tool_args,
@@ -51,10 +52,12 @@ from api.agent_chat import (  # noqa: E402
     context_is_critical,
     fin_data_query,
     format_sse,
+    format_sse_comment,
     get_llm_api_key,
     get_request_id,
     is_readonly_allowed,
     is_transient_http,
+    iter_with_sse_heartbeat,
     manifest_hint_for_path,
     messages_char_count,
     missing_key_message,
@@ -86,7 +89,16 @@ def test_prompt_contains_persona_and_manifest():
     assert "/api/v1/composite/onepage" in FINDATA_MANIFEST
     assert "ts_code=XXXX.SZ/.SH" in FINDATA_MANIFEST
     assert "codes=sz300308" in FINDATA_MANIFEST
+    assert "/api/v1/tushare/us/quote/daily" in FINDATA_MANIFEST
+    assert "ts_code=AAPL|SPY" in FINDATA_MANIFEST
+    assert "/api/v1/tushare/index/quote/global" in FINDATA_MANIFEST
+    assert "ts_code=SPX|IXIC|DJI" in FINDATA_MANIFEST
+    assert "/api/v1/realtime/precious-metals" in FINDATA_MANIFEST
+    assert "products=hf_XAU" in FINDATA_MANIFEST
+    assert "/api/v1/tushare/spot/gold/daily" in FINDATA_MANIFEST
+    assert "禁止 /api/v1/us/*" in FINDATA_MANIFEST or "禁止 /api/v1/us/quote" in FINDATA_MANIFEST
     assert MAX_TOOL_ROUNDS == 50
+    assert SSE_HEARTBEAT_S < LLM_WATCHDOG_S
     assert LLM_RETRY_TIMES == 1
     assert LLM_WATCHDOG_S < LLM_TIMEOUT_S
     assert TOOL_RESULT_LIMIT == 8000
@@ -115,6 +127,19 @@ def test_whitelist_allows_readonly_get():
     assert ok
     ok, _ = is_readonly_allowed("POST", "/api/v1/macro/query")
     assert ok
+    ok, _ = is_readonly_allowed("GET", "/api/v1/tushare/us/quote/daily")
+    assert ok
+    ok, _ = is_readonly_allowed("GET", "/api/v1/tushare/index/quote/global")
+    assert ok
+    ok, _ = is_readonly_allowed("GET", "/api/v1/realtime/precious-metals")
+    assert ok
+    ok, _ = is_readonly_allowed("GET", "/api/v1/tushare/spot/gold/daily")
+    assert ok
+    ok, _ = is_readonly_allowed("GET", "/api/v1/composite/us-sentiment")
+    assert ok
+    denied, reason = is_readonly_allowed("GET", "/api/v1/us/quote")
+    assert not denied
+    assert "白名单" in reason
 
 
 def test_whitelist_rejects_jobs_and_writes():
@@ -249,6 +274,15 @@ def test_manifest_hint_matches_eps_forecast_and_moneyflow():
     assert "code=" in mf
     onepage = manifest_hint_for_path("/api/v1/composite/onepage")
     assert "composite/onepage" in onepage
+    us_daily = manifest_hint_for_path("/api/v1/tushare/us/quote/daily")
+    assert "tushare/us/quote/daily" in us_daily
+    assert "ts_code=" in us_daily
+    gold = manifest_hint_for_path("/api/v1/realtime/precious-metals")
+    assert "precious-metals" in gold
+    assert "hf_XAU" in gold
+    alias = manifest_hint_for_path("/api/v1/us/quote")
+    assert "tushare/us/quote/daily" in alias
+    assert "symbol=" in alias
 
 
 def test_4xx_result_summary_includes_body_and_hint():
@@ -1236,6 +1270,47 @@ def test_no_delta_watchdog_triggers_finalize(monkeypatch: pytest.MonkeyPatch):
     assert "event: done" in blob
     assert "event: error" not in blob
     assert called["n"] == 2
+
+
+def test_stream_llm_watchdog_on_gap_after_first_token(monkeypatch: pytest.MonkeyPatch):
+    class GapResp(_HttpResp):
+        async def aiter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}'
+            await asyncio.sleep(30)
+            yield 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}'
+
+    monkeypatch.setattr("api.agent_chat.LLM_WATCHDOG_S", 0.05)
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.get_llm_base_url", lambda: "http://llm.test")
+    monkeypatch.setattr("api.agent_chat.get_llm_model", lambda: "deepseek-v4-flash")
+    client = _SeqStreamClient([lambda: GapResp(200)])
+    events = asyncio.run(_collect(stream_llm_turn(
+        client,  # type: ignore[arg-type]
+        [{"role": "user", "content": "hi"}],
+        tools=None,
+    )))
+    assert any(e.get("type") == "delta" and e.get("text") == "hi" for e in events)
+    assert any(e.get("type") == "watchdog" for e in events)
+
+
+def test_sse_heartbeat_emits_comment_while_idle():
+    async def slow():
+        await asyncio.sleep(0.12)
+        yield format_sse("status", {"state": "thinking"})
+        yield format_sse("done", {"ok": True})
+
+    chunks = asyncio.run(_collect(iter_with_sse_heartbeat(slow(), interval=0.04)))
+    blob = "".join(chunks)
+    assert ": keepalive" in blob
+    assert "event: done" in blob
+    assert format_sse_comment() in blob
+
+
+def test_us_alias_path_rejected_with_hint():
+    result = asyncio.run(fin_data_query("/api/v1/us/quote", params={"symbol": "SPY"}))
+    assert result["ok"] is False
+    assert "白名单" in result["error"]
+    assert "tushare/us/quote/daily" in result.get("hint", "")
 
 
 def test_stream_llm_watchdog_on_hang(monkeypatch: pytest.MonkeyPatch):

@@ -393,6 +393,11 @@ def test_sidebar_mounts_model_config_ui():
     assert "saveModelConfig" in js
     assert "renderModelBar" in js
     assert "ensureConfigured" in js
+    assert "composerPlaceholder" in js
+    assert "cfg.configured === true" in js
+    assert js.index("function composerPlaceholder") < js.index("请先配置大模型后再发送")
+    assert "无法确认大模型配置（网络错误），请重试" in js
+    assert "正在分析，请稍候" in js
     assert "/api/agent/providers" in js
     assert ".agent-modal-backdrop" in css
     assert ".agent-model-cfg-fab" in css

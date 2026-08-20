@@ -28,7 +28,13 @@
   };
 
   function isConfigured(cfg) {
-    return !!(cfg && cfg.configured);
+    return !!(cfg && cfg.configured === true);
+  }
+
+  function composerPlaceholder(configured) {
+    if (!configured) return '请先配置大模型后再发送';
+    if (state.sending) return '正在分析，请稍候…';
+    return '输入问题，Enter 换行，Shift+Enter 发送';
   }
 
   function isNetworkErr(err) {
@@ -52,17 +58,18 @@
     if (cfg) state.modelCfg = cfg;
     const bar = document.getElementById('agent-model-bar');
     if (bar) bar.textContent = formatModelBar(state.modelCfg);
-    setComposerEnabled(isConfigured(state.modelCfg) && !state.sending);
+    setComposerEnabled(true);
   }
 
   function setComposerEnabled(ok) {
+    const configured = isConfigured(state.modelCfg);
     const sendBtn = document.getElementById('agent-send');
     const input = document.getElementById('agent-input');
-    if (sendBtn) sendBtn.disabled = !ok || state.sending;
+    const canSend = Boolean(ok) && configured && !state.sending;
+    if (sendBtn) sendBtn.disabled = !canSend;
     if (input) {
-      input.placeholder = ok
-        ? '输入问题，Enter 换行，Shift+Enter 发送'
-        : '请先配置大模型后再发送';
+      input.disabled = !configured;
+      input.placeholder = composerPlaceholder(configured);
     }
   }
 
@@ -197,13 +204,13 @@
     try {
       const cfg = await loadConfig();
       const ok = isConfigured(cfg);
-      setComposerEnabled(ok && !state.sending);
+      setComposerEnabled(true);
       if (!ok && openIfMissing !== false) await openModelModal();
       return ok;
     } catch (err) {
-      setComposerEnabled(false);
-      if (openIfMissing !== false) await openModelModal();
-      return false;
+      err.configCheckFailed = true;
+      setComposerEnabled(isConfigured(state.modelCfg));
+      throw err;
     }
   }
 
@@ -605,9 +612,25 @@
     const sendBtn = document.getElementById('agent-send');
     const msg = String(text || '').trim();
     if (!msg || state.sending) return;
-    const ready = await ensureConfigured(true);
+    let ready = false;
+    try {
+      ready = await ensureConfigured(true);
+    } catch (err) {
+      state.messages.push({
+        role: 'error',
+        content: isNetworkErr(err)
+          ? '无法确认大模型配置（网络错误），请重试'
+          : ((err && err.message) ? err.message : '配置检查失败'),
+        retryable: true,
+        ts: Date.now(),
+      });
+      setStatus('error', '出错');
+      renderChat();
+      return;
+    }
     if (!ready) return;
     state.sending = true;
+    setComposerEnabled(true);
     state.lastUserText = msg;
     if (input) input.value = '';
     if (sendBtn) sendBtn.disabled = true;
@@ -739,8 +762,8 @@
     } finally {
       state.sending = false;
       state.abort = null;
-      if (sendBtn) sendBtn.disabled = false;
-      if (input) input.focus();
+      setComposerEnabled(true);
+      if (input && !input.disabled) input.focus();
       renderChat();
     }
   }
@@ -770,7 +793,7 @@
     bindModelConfig();
     setStatus('idle', '就绪');
     renderChat();
-    ensureConfigured(true).catch(() => renderModelBar(null));
+    ensureConfigured(true).catch(() => setComposerEnabled(isConfigured(state.modelCfg)));
   }
 
   if (document.readyState === 'loading') {
