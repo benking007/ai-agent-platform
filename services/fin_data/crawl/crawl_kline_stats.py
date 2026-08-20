@@ -3,13 +3,14 @@
 """
 全 A 股红 K 线统计爬虫
 
-架构：原始日线存 DB (daily_kline 表) → 基于 DB 本地计算统计 → 结果存 kline_stats 表
+架构：优先读 market.daily_kline（ops incremental 22:10 覆盖当日），
+缺口用 mirror_a_daily 补齐（新表 8 月中旬前覆盖不齐）→ 本地计算 → 双写 kline_stats
 
 日常模式（默认）：
-  1. 从 Tushare 获取今日全市场日线（1 次 API，~5000 条）
-  2. 写入 daily_kline 表
-  3. 从 daily_kline 表读取最近 30 天数据，本地计算红K统计
-  4. 结果写入 kline_stats 表
+  1. 从 market.daily_kline + mirror_a_daily 读最近 30 个交易日
+  2. 本地计算红K统计
+  3. 结果写入老 kline_stats 并 dual_write market.kline_stats
+调度应在 incremental 22:10 之后（默认 22:30）
 
 首次初始化用 scripts/init_kline_stats.py（获取30天历史日线入库）
 
@@ -69,11 +70,19 @@ def _strip_ts_suffix(value: str) -> str:
 
 
 def _load_local_stock_names() -> dict[str, str]:
-    """Prefer the local mirror table; Tushare token is only a fallback."""
+    """Prefer core.instruments; fall back to tushare_a_stock_basic."""
     try:
         from core.db import get_connection
         conn = get_connection()
         try:
+            rows = conn.execute(
+                "SELECT symbol, name FROM `core`.`instruments` "
+                "WHERE market IN ('SH','SZ','BJ') "
+                "AND name IS NOT NULL AND name <> ''"
+            ).fetchall()
+            out = {str(r["symbol"]).upper(): r["name"] for r in rows}
+            if out:
+                return out
             rows = conn.execute(
                 "SELECT ts_code, name FROM tushare_a_stock_basic "
                 "WHERE name IS NOT NULL AND name <> ''"
@@ -84,6 +93,133 @@ def _load_local_stock_names() -> dict[str, str]:
     except Exception as e:
         logger.warning("本地股票名称读取失败: %s", e)
         return {}
+
+
+# 新表某日行数达到该阈值才视为「全市场增量日」，冲突时覆盖 mirror
+FULL_DAY_MIN_ROWS = 3000
+
+
+def merge_daily_rows(
+    primary_rows: list[dict],
+    fill_rows: list[dict],
+    *,
+    full_day_min: int = FULL_DAY_MIN_ROWS,
+) -> tuple[list[dict], dict]:
+    """合并日线：完整增量日优先用 primary，稀疏日只补 mirror 缺失的键。"""
+
+    def _row_key(row: dict) -> tuple[str, str]:
+        return (
+            _trade_date_key(row.get("trade_date")),
+            str(row.get("ts_code") or "").strip().upper(),
+        )
+
+    primary_counts: dict[str, int] = {}
+    for row in primary_rows:
+        day = _trade_date_key(row.get("trade_date"))
+        if day:
+            primary_counts[day] = primary_counts.get(day, 0) + 1
+
+    merged: dict[tuple[str, str], dict] = {}
+    for row in fill_rows:
+        key = _row_key(row)
+        if key[0] and key[1]:
+            merged[key] = row
+
+    overlay = 0
+    sparse_fill = 0
+    for row in primary_rows:
+        key = _row_key(row)
+        if not (key[0] and key[1]):
+            continue
+        if primary_counts.get(key[0], 0) >= full_day_min:
+            merged[key] = row
+            overlay += 1
+        elif key not in merged:
+            merged[key] = row
+            sparse_fill += 1
+
+    meta = {
+        "primary": len(primary_rows),
+        "fill": len(fill_rows),
+        "merged": len(merged),
+        "overlay": overlay,
+        "primary_sparse_fill": sparse_fill,
+        "full_dates": sorted(d for d, n in primary_counts.items() if n >= full_day_min),
+    }
+    return list(merged.values()), meta
+
+
+def _collect_trade_date_keys(
+    conn, lookback: int, trade_date: str | None
+) -> list[str]:
+    """从新表 + mirror 收集最近 lookback+10 个交易日（YYYYMMDD）。"""
+    target_key = _trade_date_key(trade_date) if trade_date else ""
+    limit = lookback + 10
+    keys: set[str] = set()
+
+    if target_key:
+        target_iso = _trade_date_to_date_str(target_key)
+        new_rows = conn.execute(
+            "SELECT DISTINCT trade_date FROM `market`.`daily_kline` "
+            "WHERE trade_date <= %s ORDER BY trade_date DESC LIMIT %s",
+            (target_iso, limit),
+        ).fetchall()
+        mir_rows = conn.execute(
+            "SELECT DISTINCT trade_date FROM mirror_a_daily "
+            "WHERE trade_date <= %s ORDER BY trade_date DESC LIMIT %s",
+            (target_key, limit),
+        ).fetchall()
+    else:
+        new_rows = conn.execute(
+            "SELECT DISTINCT trade_date FROM `market`.`daily_kline` "
+            "ORDER BY trade_date DESC LIMIT %s",
+            (limit,),
+        ).fetchall()
+        mir_rows = conn.execute(
+            "SELECT DISTINCT trade_date FROM mirror_a_daily "
+            "ORDER BY trade_date DESC LIMIT %s",
+            (limit,),
+        ).fetchall()
+
+    for row in list(new_rows) + list(mir_rows):
+        key = _trade_date_key(row["trade_date"] if hasattr(row, "__getitem__") else row[0])
+        if key:
+            keys.add(key)
+    if target_key:
+        keys = {k for k in keys if k <= target_key}
+    return sorted(keys, reverse=True)[:limit]
+
+
+def _fetch_market_daily(conn, date_keys: list[str]) -> list[dict]:
+    if not date_keys:
+        return []
+    isos = [_trade_date_to_date_str(k) for k in date_keys]
+    placeholders = ",".join(["%s"] * len(isos))
+    rows = conn.execute(
+        f"SELECT i.symbol AS ts_code, i.code, i.name, "
+        f"k.trade_date, k.open, k.high, k.close, k.pct_chg, k.vol AS volume "
+        f"FROM `market`.`daily_kline` k "
+        f"JOIN `core`.`instruments` i ON i.id = k.instrument_id "
+        f"WHERE k.trade_date IN ({placeholders}) "
+        f"AND i.market IN ('SH','SZ','BJ') "
+        f"AND (i.is_index = 0 OR i.is_index IS NULL)",
+        isos,
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _fetch_mirror_daily(conn, date_keys: list[str]) -> list[dict]:
+    if not date_keys:
+        return []
+    placeholders = ",".join(["%s"] * len(date_keys))
+    rows = conn.execute(
+        f"SELECT ts_code, trade_date, open, high, close, pct_chg, vol AS volume "
+        f"FROM mirror_a_daily "
+        f"WHERE trade_date IN ({placeholders}) "
+        f"ORDER BY ts_code, trade_date ASC",
+        date_keys,
+    ).fetchall()
+    return [dict(r) for r in rows]
 
 
 # ================================================================
@@ -237,10 +373,10 @@ def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) ->
 
 def calc_stats_from_db(lookback: int = 30, trade_date: str | None = None) -> list[dict]:
     """
-    从 mirror_a_daily 表读取最近 N 天数据，计算红K统计。
-    
-    2026-07-21 改为读 mirror_a_daily（data_mirror 每日同步，数据新鲜），
-    不再依赖 daily_kline（Tushare token 问题导致停更 46 天）。
+    优先读 market.daily_kline，缺口用 mirror_a_daily 补齐，计算红K统计。
+
+    新表增量 22:10 已覆盖当日，但 8 月中旬前个股历史不齐；mirror 有完整回看窗口。
+    完整增量日（≥ FULL_DAY_MIN_ROWS）以新表为准，稀疏日不覆盖 mirror。
     """
     from core.db import init_db, get_connection
 
@@ -248,43 +384,25 @@ def calc_stats_from_db(lookback: int = 30, trade_date: str | None = None) -> lis
     conn = get_connection()
 
     try:
-        target_key = _trade_date_key(trade_date) if trade_date else ""
-        if target_key:
-            dates_rows = conn.execute(
-                "SELECT DISTINCT trade_date FROM mirror_a_daily "
-                "WHERE trade_date <= %s "
-                "ORDER BY trade_date DESC LIMIT %s",
-                (target_key, lookback + 10),
-            ).fetchall()
-        else:
-            dates_rows = conn.execute(
-                "SELECT DISTINCT trade_date FROM mirror_a_daily "
-                "ORDER BY trade_date DESC LIMIT %s",
-                (lookback + 10,)
-            ).fetchall()
-
-        if not dates_rows:
-            logger.error("mirror_a_daily 表无数据")
+        trade_dates = _collect_trade_date_keys(conn, lookback, trade_date)
+        if not trade_dates:
+            logger.error("market.daily_kline / mirror_a_daily 均无交易日")
             return []
 
-        trade_dates = [_trade_date_key(r["trade_date"]) for r in dates_rows]
         latest_trade_date = trade_dates[0]
         logger.info(
-            "mirror_a_daily 中有 %d 个交易日 (%s ~ %s)",
+            "候选交易日 %d 个 (%s ~ %s)",
             len(trade_dates), trade_dates[-1], trade_dates[0],
         )
 
-        placeholders = ",".join(["%s"] * len(trade_dates))
-        rows = conn.execute(
-            f"SELECT ts_code, trade_date, open, high, close, pct_chg, vol AS volume "
-            f"FROM mirror_a_daily "
-            f"WHERE trade_date IN ({placeholders}) "
-            f"ORDER BY ts_code, trade_date ASC",
-            trade_dates,
-        ).fetchall()
-
-        logger.info("读取 %d 条日线记录", len(rows))
-
+        primary_rows = _fetch_market_daily(conn, trade_dates)
+        fill_rows = _fetch_mirror_daily(conn, trade_dates)
+        rows, meta = merge_daily_rows(primary_rows, fill_rows)
+        logger.info(
+            "日线合并 primary=%s fill=%s merged=%s overlay=%s sparse_fill=%s full_dates=%s",
+            meta["primary"], meta["fill"], meta["merged"],
+            meta["overlay"], meta["primary_sparse_fill"], meta["full_dates"],
+        )
     finally:
         conn.close()
 
@@ -292,7 +410,7 @@ def calc_stats_from_db(lookback: int = 30, trade_date: str | None = None) -> lis
         return []
 
     # 转为 DataFrame 计算
-    df = pd.DataFrame([dict(r) for r in rows])
+    df = pd.DataFrame(rows)
     df["trade_date"] = df["trade_date"].map(_trade_date_key)
     df["ts_code"] = df["ts_code"].astype(str).str.upper()
     df["open"] = pd.to_numeric(df["open"], errors="coerce")
@@ -321,11 +439,19 @@ def calc_stats_from_db(lookback: int = 30, trade_date: str | None = None) -> lis
     df["volume_ratio"] = df["volume"] / df["volume_ma5"]
     df.loc[~(df["volume_ma5"] > 0), "volume_ratio"] = pd.NA
 
-    # mirror 表没有 code/name 列，从 ts_code 推导
-    if "code" not in df.columns:
+    if "code" not in df.columns or df["code"].isna().all():
         df["code"] = df["ts_code"].str.replace(r"\.[A-Z]+$", "", regex=True)
+    else:
+        df["code"] = df["code"].fillna("").astype(str)
+        missing_code = df["code"].str.strip() == ""
+        if missing_code.any():
+            df.loc[missing_code, "code"] = df.loc[missing_code, "ts_code"].str.replace(
+                r"\.[A-Z]+$", "", regex=True
+            )
     if "name" not in df.columns:
-        df["name"] = ""  
+        df["name"] = ""
+    else:
+        df["name"] = df["name"].fillna("") 
 
     # 最近 lookback 个交易日（用于红K天数和涨跌幅）
     recent_dates = sorted(trade_dates)[-lookback:]
@@ -479,18 +605,17 @@ def save_stats_to_json(stats: list[dict], date_str: str = None):
 
 def run_kline_crawl(trade_date: str = None, lookback: int = 30) -> list[dict]:
     """
-    日常定时任务入口（2026-07-21 重构）：
-    1. 从 mirror_a_daily 读最近30天 → 本地计算红K统计（不再调 Tushare）
-    2. 结果存入 kline_stats
+    日常定时任务入口：
+    1. 优先 market.daily_kline，缺口 mirror_a_daily → 本地计算红K
+    2. 结果存入 kline_stats（双写 market.kline_stats）
     """
     start_time = time.time()
     logger.info("=" * 50)
-    logger.info("开始红 K 线统计（数据源: mirror_a_daily）...")
+    logger.info("开始红 K 线统计（数据源: market.daily_kline + mirror_a_daily）...")
 
-    # 直接计算（mirror 表由 data_mirror cron 每天同步）
     stats = calc_stats_from_db(lookback=lookback, trade_date=trade_date)
     if not stats:
-        logger.warning("无统计结果（mirror_a_daily 可能为空）")
+        logger.warning("无统计结果（market.daily_kline / mirror_a_daily 可能为空）")
         return []
 
     # 补充股票名

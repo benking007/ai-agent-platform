@@ -32,8 +32,8 @@ DATA_SOURCES = [
     {"name": "emo_mover_interpret", "table": "text.opinion",        "date_col": "ts",          "label": "情绪异动解读",     "stale_days": 3, "fallback": ("emo_mover_interpret", "date"), "dual": True},
     {"name": "sentiment_popular",   "table": "flow.popularity",     "date_col": "date",        "label": "人气榜",           "stale_days": 3, "fallback": ("sentiment_popular", "date")},
     {"name": "daily_kline",         "table": "market.daily_kline",  "date_col": "trade_date",  "label": "A股日线",          "stale_days": 3},
-    {"name": "kline_stats",         "table": "market.kline_stats",    "date_col": "trade_date", "label": "红K线统计(A股)",   "stale_days": 7, "fallback": ("kline_stats", "date")},
-    {"name": "hk_kline_stats",     "table": "market.hk_kline_stats", "date_col": "trade_date", "label": "红K线统计(港股)",  "stale_days": 7, "fallback": ("hk_kline_stats", "date")},
+    {"name": "kline_stats",         "table": "market.kline_stats",    "date_col": "trade_date", "label": "红K线统计(A股)",   "stale_days": 3, "fallback": ("kline_stats", "date")},
+    {"name": "hk_kline_stats",     "table": "market.hk_kline_stats", "date_col": "trade_date", "label": "红K线统计(港股)",  "stale_days": 3, "fallback": ("hk_kline_stats", "date")},
 ]
 
 _DASHBOARD_CACHE_TTL_SECONDS = max(

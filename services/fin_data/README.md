@@ -123,7 +123,7 @@ sudo journalctl -u fin-data -f
 
 ```
 */15 9-16 * * 1-5  ... python3 crawl/crawl_ths_flash.py ...   # 同花快讯
-10 16 * * 1-5       ... python3 crawl/crawl_kline_stats.py ... # 红K统计（盘后）
+30 22 * * 1-5       ... python3 crawl/crawl_kline_stats.py ... # 红K统计（incremental 22:10 之后）
 */5  * * * *        ... python3 strategies/health_probe.py ... # 全量端点探针
 ```
 
