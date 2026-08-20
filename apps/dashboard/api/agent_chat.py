@@ -96,13 +96,19 @@ configure_agent_chat_file_log()
 router = APIRouter(prefix="/api/agent", tags=["agent-chat"])
 
 # ─── 可配置常量 ──────────────────────────────────────────
-MAX_TOOL_ROUNDS = 50
+# 50 轮 × 8K 工具结果会把第二轮顶到 39K 级上下文、合成 10 分钟级悬挂；
+# 30 轮足够多跳金融分析，且更早进入收口/压缩。
+MAX_TOOL_ROUNDS = 30
 HISTORY_LIMIT = 20
 ROUNDS_EXHAUSTED_HINT = "数据已尽力收集，基于现有数据总结如下。"
 # deepseek 上下文 1M token。中文约 1 token ≈ 1.5 字 → 1M token ≈ 1.5M 字符。
 # 800000 字符 ≈ 53 万 token，给输出、tools schema 与压缩轮留约 40%+ 边际。
 CONTEXT_BUDGET_CHARS = 800000
-CONTEXT_CRITICAL_RATIO = 0.8  # ≥ budget×ratio 时先主动压缩，而非直接丢弃
+CONTEXT_CRITICAL_RATIO = 0.6  # ≥ budget×ratio 时先主动压缩，第二轮前更早触发
+# 最终合成轮输出上限，防止 10 分钟级超长报告（约 1500–2000 token）。
+MAX_OUTPUT_TOKENS = 2000
+CLIENT_DISCONNECTED_NOTE = "连接已断开，已尽力完成当前产出"
+CLIENT_DISCONNECTED_CODE = "client_disconnected"
 MAX_COMPRESS_ROUNDS = 2  # 单独计数，不占用 MAX_TOOL_ROUNDS
 CONTEXT_TRIMMED_HINT = "上下文接近上限，已裁剪早期轮次"
 CONTEXT_COMPRESSED_HINT = "上下文接近上限，已压缩早期对话"
@@ -127,7 +133,7 @@ LLM_RETRY_MAX_MS = 5000
 # no-delta watchdog 须 < httpx 90s read，优先收口而非裸超时。
 LLM_WATCHDOG_S = 60.0
 # 长工具轮期间给 SSE 注释心跳，避免反向代理/浏览器把空闲流当断线。
-SSE_HEARTBEAT_S = 15.0
+SSE_HEARTBEAT_S = 10.0
 TRANSIENT_HTTP_STATUSES = frozenset({408, 429, 503, 504})
 FINDATA_RETRY_TIMES = 1
 EMPTY_REPLY_MSG = "模型未返回内容，请重试"
@@ -1274,6 +1280,9 @@ async def _finalize_with_collected_data(
     async for ev in stream_llm_turn(client, messages, tools=None):
         kind = ev.get("type")
         if kind == "error":
+            if ev.get("code") == "length" and streamed_any:
+                yield format_sse("delta", {"text": "\n\n（" + LENGTH_TRUNCATED_MSG + "）"})
+                break
             yield _sse_from_llm_error(ev)
             return
         if kind == "delta":
@@ -1349,52 +1358,64 @@ async def _stream_llm_turn_once(
     payload: dict[str, Any],
     headers: dict[str, str],
 ) -> AsyncIterator[dict[str, Any]]:
-    """单次 LLM 流式请求。transient HTTP / 网络错误向上抛或标 retryable。"""
+    """单次 LLM 流式请求。transient HTTP / 网络错误向上抛或标 retryable。
+
+    watchdog 从 client.stream 响应头等待覆盖到首个 chunk，之后仍逐 chunk 计时。
+    """
+    cm: Any = None
+    entered = False
     try:
-        async with client.stream("POST", url, json=payload, headers=headers) as resp:
-            if resp.status_code >= 400:
-                body = (await resp.aread()).decode("utf-8", "replace")
-                snippet = body[:300]
-                logger.warning("llm http_status=%s body_len=%s", resp.status_code, len(body))
-                yield _llm_http_error_event(
-                    resp.status_code, snippet, _retry_after_from_resp(resp),
-                )
+        cm = client.stream("POST", url, json=payload, headers=headers)
+        try:
+            resp = await asyncio.wait_for(cm.__aenter__(), timeout=LLM_WATCHDOG_S)
+            entered = True
+        except asyncio.TimeoutError:
+            logger.warning("llm watchdog first-byte timeout=%.0fs", LLM_WATCHDOG_S)
+            yield {"type": "watchdog"}
+            return
+        if resp.status_code >= 400:
+            body = (await resp.aread()).decode("utf-8", "replace")
+            snippet = body[:300]
+            logger.warning("llm http_status=%s body_len=%s", resp.status_code, len(body))
+            yield _llm_http_error_event(
+                resp.status_code, snippet, _retry_after_from_resp(resp),
+            )
+            return
+        aiter = _iter_openai_sse_lines(resp).__aiter__()
+        tool_acc: dict[int, dict[str, str]] = {}
+        while True:
+            try:
+                chunk = await asyncio.wait_for(aiter.__anext__(), timeout=LLM_WATCHDOG_S)
+            except StopAsyncIteration:
+                yield {"type": "stop"}
                 return
-            aiter = _iter_openai_sse_lines(resp).__aiter__()
-            tool_acc: dict[int, dict[str, str]] = {}
-            while True:
-                try:
-                    chunk = await asyncio.wait_for(aiter.__anext__(), timeout=LLM_WATCHDOG_S)
-                except StopAsyncIteration:
-                    yield {"type": "stop"}
-                    return
-                except asyncio.TimeoutError:
-                    logger.warning("llm watchdog no-delta timeout=%.0fs", LLM_WATCHDOG_S)
-                    yield {"type": "watchdog"}
-                    return
-                choices = chunk.get("choices") or []
-                if not choices:
-                    continue
-                choice = choices[0]
-                delta = choice.get("delta") or {}
-                finish = choice.get("finish_reason")
-                content = delta.get("content")
-                if content:
-                    yield {"type": "delta", "text": content}
-                for tc in delta.get("tool_calls") or []:
-                    idx = int(tc.get("index") or 0)
-                    slot = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
-                    if tc.get("id"):
-                        slot["id"] = tc["id"]
-                    fn = tc.get("function") or {}
-                    if fn.get("name"):
-                        slot["name"] += fn["name"]
-                    if fn.get("arguments"):
-                        slot["arguments"] += fn["arguments"]
-                terminal = _consume_finish_reason(finish, tool_acc)
-                if terminal is not None:
-                    yield terminal
-                    return
+            except asyncio.TimeoutError:
+                logger.warning("llm watchdog no-delta timeout=%.0fs", LLM_WATCHDOG_S)
+                yield {"type": "watchdog"}
+                return
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            choice = choices[0]
+            delta = choice.get("delta") or {}
+            finish = choice.get("finish_reason")
+            content = delta.get("content")
+            if content:
+                yield {"type": "delta", "text": content}
+            for tc in delta.get("tool_calls") or []:
+                idx = int(tc.get("index") or 0)
+                slot = tool_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                if tc.get("id"):
+                    slot["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    slot["name"] += fn["name"]
+                if fn.get("arguments"):
+                    slot["arguments"] += fn["arguments"]
+            terminal = _consume_finish_reason(finish, tool_acc)
+            if terminal is not None:
+                yield terminal
+                return
     except (httpx.RequestError, asyncio.CancelledError):
         raise
     except Exception as e:
@@ -1405,6 +1426,12 @@ async def _stream_llm_turn_once(
             "code": SERVER_ERROR_CODE,
             "detail": type(e).__name__,
         }
+    finally:
+        if cm is not None and entered:
+            try:
+                await cm.__aexit__(None, None, None)
+            except Exception:
+                pass
 
 
 async def stream_llm_turn(
@@ -1412,6 +1439,7 @@ async def stream_llm_turn(
     messages: list[dict[str, Any]],
     *,
     tools: list[dict[str, Any]] | None,
+    max_tokens: int | None = MAX_OUTPUT_TOKENS,
 ) -> AsyncIterator[dict[str, Any]]:
     """产出 {type: delta|tool_calls|error|watchdog, ...}。不把 key 放入任何 yield。"""
     key = get_llm_api_key()
@@ -1431,6 +1459,8 @@ async def stream_llm_turn(
         "stream": True,
         "temperature": 0.2,
     }
+    if max_tokens is not None:
+        payload["max_tokens"] = int(max_tokens)
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
@@ -1567,6 +1597,10 @@ async def run_agent_loop(
             async for ev in stream_llm_turn(client, messages, tools=TOOL_DEFINITIONS):
                 kind = ev.get("type")
                 if kind == "error":
+                    if ev.get("code") == "length" and streamed_any:
+                        yield format_sse("delta", {"text": "\n\n（" + LENGTH_TRUNCATED_MSG + "）"})
+                        tool_calls = None
+                        break
                     yield _sse_from_llm_error(ev)
                     return
                 if kind == "watchdog":
@@ -1692,6 +1726,13 @@ async def agent_chat(body: ChatRequest, request: Request):
             ):
                 if await request.is_disconnected():
                     logger.warning("client disconnected")
+                    yield format_sse("done", {
+                        "ok": True,
+                        "ts": int(time.time()),
+                        "model": get_llm_model_meta(),
+                        "note": CLIENT_DISCONNECTED_NOTE,
+                        "code": CLIENT_DISCONNECTED_CODE,
+                    })
                     break
                 yield chunk
             else:
@@ -1707,7 +1748,6 @@ async def agent_chat(body: ChatRequest, request: Request):
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
     )

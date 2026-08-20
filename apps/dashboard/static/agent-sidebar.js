@@ -37,11 +37,11 @@
     return '输入问题，Enter 换行，Shift+Enter 发送';
   }
 
-  function isNetworkErr(err) {
-    if (!err) return true;
+  function isNetworkErr(err, fromFetch) {
+    if (!err) return !!fromFetch;
     const name = err.name || '';
     const msg = String(err.message || '');
-    if (!msg) return true;
+    if (!msg) return !!fromFetch;
     if (name === 'NetworkError') return true;
     if (name === 'TypeError' && /fetch|network|Load failed/i.test(msg)) return true;
     return /Failed to fetch|NetworkError|network error|ERR_NETWORK|Load failed|ECONNRESET|ECONNREFUSED/i.test(msg);
@@ -588,7 +588,7 @@
   }
 
   function parseSseBuffer(buffer, onEvent) {
-    let buf = buffer;
+    let buf = String(buffer || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     let sep;
     while ((sep = buf.indexOf('\n\n')) >= 0) {
       const raw = buf.slice(0, sep);
@@ -612,25 +612,35 @@
     const sendBtn = document.getElementById('agent-send');
     const msg = String(text || '').trim();
     if (!msg || state.sending) return;
+    state.sending = true;
+    setComposerEnabled(true);
+    let reader = null;
+    const ctrl = new AbortController();
+    state.abort = ctrl;
     let ready = false;
     try {
       ready = await ensureConfigured(true);
     } catch (err) {
+      console.error(err);
       state.messages.push({
         role: 'error',
-        content: isNetworkErr(err)
-          ? '无法确认大模型配置（网络错误），请重试'
-          : ((err && err.message) ? err.message : '配置检查失败'),
+        content: isNetworkErr(err, true)
+          ? '网络连接中断，请重试；已收到的回答保留在会话中'
+          : ((err && err.message) ? err.message : '网络错误'),
         retryable: true,
         ts: Date.now(),
       });
       setStatus('error', '出错');
       renderChat();
       return;
+    } finally {
+      if (!ready) {
+        state.sending = false;
+        if (state.abort === ctrl) state.abort = null;
+        setComposerEnabled(true);
+      }
     }
     if (!ready) return;
-    state.sending = true;
-    setComposerEnabled(true);
     state.lastUserText = msg;
     if (input) input.value = '';
     if (sendBtn) sendBtn.disabled = true;
@@ -639,8 +649,6 @@
     setStatus('thinking', '思考中');
 
     const history = historyForRequest().slice(0, -1);
-    const ctrl = new AbortController();
-    state.abort = ctrl;
     let gotDelta = false;
     let gotError = false;
     const emptyReplyMsg = '模型未返回内容，请重试';
@@ -684,9 +692,10 @@
         setStatus('error', '出错');
         return;
       }
-      const reader = resp.body.getReader();
+      reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
+      let streamClosed = false;
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -735,8 +744,13 @@
               setStatus('idle', '就绪');
             }
             renderChat();
+            streamClosed = true;
           }
         });
+        if (streamClosed) {
+          try { await reader.cancel(); } catch (e) { /* ignore */ }
+          break;
+        }
       }
       if (!gotDelta && !gotError) {
         pushEmptyReply();
@@ -746,20 +760,25 @@
         if (state.status !== 'error') setStatus('idle', '就绪');
       }
     } catch (err) {
+      console.error(err);
       if (err && err.name === 'AbortError') {
         setStatus('idle', '已取消');
       } else {
         state.messages.push({
           role: 'error',
-          content: isNetworkErr(err)
+          content: isNetworkErr(err, true)
             ? '网络连接中断，请重试；已收到的回答保留在会话中'
-            : ((err && err.message) ? err.message : '网络错误'),
+            : ((err && err.message) ? err.message : '请求失败'),
           retryable: true,
           ts: Date.now(),
         });
         setStatus('error', '出错');
       }
     } finally {
+      if (reader && typeof reader.cancel === 'function') {
+        try { reader.cancel().catch(function () {}); } catch (e) { /* ignore */ }
+      }
+      try { ctrl.abort(); } catch (e) { /* ignore */ }
       state.sending = false;
       state.abort = null;
       setComposerEnabled(true);
@@ -793,6 +812,15 @@
     bindModelConfig();
     setStatus('idle', '就绪');
     renderChat();
+    function abortInFlight() {
+      if (state.abort) {
+        try { state.abort.abort(); } catch (e) { /* ignore */ }
+      }
+    }
+    window.addEventListener('pagehide', abortInFlight);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') abortInFlight();
+    });
     ensureConfigured(true).catch(() => setComposerEnabled(isConfigured(state.modelCfg)));
   }
 

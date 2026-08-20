@@ -8,6 +8,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,11 +27,14 @@ from api.agent_chat import (  # noqa: E402
     CONTEXT_TRIMMED_HINT,
     EMPTY_REPLY_MSG,
     FINDATA_MANIFEST,
+    CLIENT_DISCONNECTED_CODE,
+    CLIENT_DISCONNECTED_NOTE,
     LENGTH_TRUNCATED_MSG,
     LLM_RETRY_TIMES,
     LLM_TIMEOUT_S,
     LLM_WATCHDOG_S,
     MAX_COMPRESS_ROUNDS,
+    MAX_OUTPUT_TOKENS,
     MAX_TOOL_ROUNDS,
     RATE_LIMIT_MSG,
     ROUNDS_EXHAUSTED_HINT,
@@ -97,13 +101,17 @@ def test_prompt_contains_persona_and_manifest():
     assert "products=hf_XAU" in FINDATA_MANIFEST
     assert "/api/v1/tushare/spot/gold/daily" in FINDATA_MANIFEST
     assert "禁止 /api/v1/us/*" in FINDATA_MANIFEST or "禁止 /api/v1/us/quote" in FINDATA_MANIFEST
-    assert MAX_TOOL_ROUNDS == 50
+    assert MAX_TOOL_ROUNDS == 30
+    assert SSE_HEARTBEAT_S == 10.0
     assert SSE_HEARTBEAT_S < LLM_WATCHDOG_S
     assert LLM_RETRY_TIMES == 1
     assert LLM_WATCHDOG_S < LLM_TIMEOUT_S
     assert TOOL_RESULT_LIMIT == 8000
     assert CONTEXT_BUDGET_CHARS == 800000
-    assert CONTEXT_CRITICAL_RATIO == 0.8
+    assert CONTEXT_CRITICAL_RATIO == 0.6
+    assert MAX_OUTPUT_TOKENS == 2000
+    assert CLIENT_DISCONNECTED_CODE == "client_disconnected"
+    assert "连接已断开" in CLIENT_DISCONNECTED_NOTE
     assert MAX_COMPRESS_ROUNDS == 2
     assert SKILL_DESC_LIMIT == 120
     assert "fin-data-macro" in prompt
@@ -1402,6 +1410,10 @@ def test_event_generator_logs_client_disconnect(monkeypatch: pytest.MonkeyPatch,
     client = TestClient(app)
     resp = client.post("/api/agent/chat", json={"message": "最近一期CPI"})
     assert resp.status_code == 200
+    assert "event: done" in resp.text
+    assert CLIENT_DISCONNECTED_NOTE in resp.text
+    assert CLIENT_DISCONNECTED_CODE in resp.text
+    assert (resp.headers.get("connection") or "").lower() != "keep-alive"
     for h in ac.logger.handlers:
         h.flush()
     text = log_path.read_text(encoding="utf-8")
@@ -1479,3 +1491,93 @@ def test_bind_request_id_roundtrip():
     bind_request_id()
     assert get_request_id() != "deadbeef"
     assert len(get_request_id()) == 8
+
+
+def test_stream_llm_watchdog_covers_first_byte(monkeypatch: pytest.MonkeyPatch):
+    """client.stream 挂起（连响应头都未到）也必须被 watchdog 收口。"""
+
+    class HangEnter:
+        async def __aenter__(self):
+            await asyncio.sleep(30)
+            raise AssertionError("should have been cancelled by wait_for")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class FakeClient:
+        def stream(self, *a, **k):
+            return HangEnter()
+
+    monkeypatch.setattr("api.agent_chat.LLM_WATCHDOG_S", 0.05)
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.get_llm_base_url", lambda: "http://llm.test")
+    monkeypatch.setattr("api.agent_chat.get_llm_model", lambda: "deepseek-v4-flash")
+    events = asyncio.run(_collect(stream_llm_turn(
+        FakeClient(),  # type: ignore[arg-type]
+        [{"role": "user", "content": "hi"}],
+        tools=None,
+    )))
+    assert any(e.get("type") == "watchdog" for e in events)
+
+
+def test_stream_llm_turn_sends_max_tokens(monkeypatch: pytest.MonkeyPatch):
+    captured: dict[str, Any] = {}
+
+    class CaptureResp(_HttpResp):
+        pass
+
+    class FakeClient:
+        def stream(self, *a, **k):
+            captured["payload"] = k.get("json") or {}
+            return CaptureResp(200, lines=_ok_sse_lines("ok"))
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.get_llm_base_url", lambda: "http://llm.test")
+    monkeypatch.setattr("api.agent_chat.get_llm_model", lambda: "deepseek-v4-flash")
+    events = asyncio.run(_collect(stream_llm_turn(
+        FakeClient(),  # type: ignore[arg-type]
+        [{"role": "user", "content": "hi"}],
+        tools=None,
+    )))
+    assert captured["payload"].get("max_tokens") == MAX_OUTPUT_TOKENS
+    assert any(e.get("type") == "stop" for e in events)
+
+
+def test_frontend_connection_lifecycle_guards():
+    """前端无法单测的连接生命周期：用源码断言钉死。"""
+    js = (DASHBOARD_DIR / "static" / "agent-sidebar.js").read_text(encoding="utf-8")
+    send_fn = js.split("async function sendMessage", 1)[1]
+    sending_idx = send_fn.find("state.sending = true")
+    ensure_idx = send_fn.find("ensureConfigured")
+    assert 0 <= sending_idx < ensure_idx, "state.sending 必须前置到 ensureConfigured 之前"
+    assert "reader.cancel" in send_fn
+    assert "ctrl.abort()" in send_fn
+    assert "pagehide" in js
+    assert "visibilitychange" in js
+    assert "console.error" in send_fn
+    assert "replace(/\\r\\n/g" in js
+    done_slice = send_fn[send_fn.find("event === 'done'"):]
+    assert "streamClosed = true" in done_slice
+    assert "if (!err) return !!fromFetch" in js or "if (!err) return !!fromFetch;" in js
+    assert "keep-alive" not in js.lower() or "Connection" not in js
+
+
+def test_chat_response_omits_connection_keepalive(monkeypatch: pytest.MonkeyPatch):
+    async def fake_stream(client, messages, *, tools=None):
+        yield {"type": "delta", "text": "ok"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.is_llm_configured", lambda: True)
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    resp = client.post("/api/agent/chat", json={"message": "最近一期CPI"})
+    assert resp.status_code == 200
+    assert resp.headers.get("x-accel-buffering") == "no"
+    assert (resp.headers.get("connection") or "").lower() != "keep-alive"
