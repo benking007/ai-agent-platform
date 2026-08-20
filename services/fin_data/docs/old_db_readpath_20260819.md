@@ -1,5 +1,7 @@
 # fin-data 老库读取链路与下线建议（2026-08-19）
 
+> **现行单库架构见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)。本文为 2026-08-19 切读记录，保留原样。**
+
 分析范围：`routes/` `composite_routes/` `onepage/` `strategies/` `sentiment/` `industry_leaders/` + `core/db.py` `services/` `data_mirror/`。
 老库 = 默认 schema `fin-data` 平铺 48 张表（不含 `_bak_20260819`）。
 新库 = `core` 5 / `market` 3 / `fundamental` 6 / `flow` 13 / `text` 6 / `ops` 6。

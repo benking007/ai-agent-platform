@@ -61,7 +61,7 @@ from core.db import get_connection
 logger = logging.getLogger("crawl.aspd_announcements")
 
 UPSERT_SQL = (
-    "INSERT INTO `text`.`announcement` "
+    "INSERT INTO `text_announcement` "
     "(`ann_id`,`title`,`publish_date`,`instrument_id`,`type`,`url`,`content_summary`) "
     "VALUES (%s,%s,%s,%s,%s,%s,%s) "
     "ON DUPLICATE KEY UPDATE "

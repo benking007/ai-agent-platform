@@ -241,7 +241,7 @@ def _is_a_share_trade_day(conn, date_key: str) -> Optional[bool]:
     iso = _trade_date_to_date_str(date_key)
     try:
         row = conn.execute(
-            "SELECT is_trade_day FROM `core`.`trade_calendar` "
+            "SELECT is_trade_day FROM `core_trade_calendar` "
             "WHERE market IN ('SH','SZ') AND trade_date = %s LIMIT 1",
             (iso,),
         ).fetchone()
@@ -267,7 +267,7 @@ def _count_stored_day_rows(conn, date_key: str) -> dict:
     try:
         n_new = int(
             conn.execute(
-                "SELECT COUNT(*) AS n FROM `market`.`daily_kline` WHERE trade_date = %s",
+                "SELECT COUNT(*) AS n FROM `market_daily_kline` WHERE trade_date = %s",
                 (iso,),
             ).fetchone()["n"]
             or 0
@@ -363,7 +363,7 @@ def _fetch_tencent_batch_rows(date_key: str) -> list[dict]:
     conn = get_connection()
     try:
         inst = conn.execute(
-            "SELECT symbol, code, market FROM `core`.`instruments` "
+            "SELECT symbol, code, market FROM `core_instruments` "
             "WHERE market IN ('SH','SZ','BJ') AND (is_index = 0 OR is_index IS NULL)"
         ).fetchall()
     finally:
@@ -429,7 +429,7 @@ def _load_local_stock_names() -> dict[str, str]:
         conn = get_connection()
         try:
             rows = conn.execute(
-                "SELECT symbol, name FROM `core`.`instruments` "
+                "SELECT symbol, name FROM `core_instruments` "
                 "WHERE market IN ('SH','SZ','BJ') "
                 "AND name IS NOT NULL AND name <> ''"
             ).fetchall()
@@ -513,7 +513,7 @@ def _collect_trade_date_keys(
     if target_key:
         target_iso = _trade_date_to_date_str(target_key)
         new_rows = conn.execute(
-            "SELECT DISTINCT trade_date FROM `market`.`daily_kline` "
+            "SELECT DISTINCT trade_date FROM `market_daily_kline` "
             "WHERE trade_date <= %s ORDER BY trade_date DESC LIMIT %s",
             (target_iso, limit),
         ).fetchall()
@@ -524,7 +524,7 @@ def _collect_trade_date_keys(
         ).fetchall()
     else:
         new_rows = conn.execute(
-            "SELECT DISTINCT trade_date FROM `market`.`daily_kline` "
+            "SELECT DISTINCT trade_date FROM `market_daily_kline` "
             "ORDER BY trade_date DESC LIMIT %s",
             (limit,),
         ).fetchall()
@@ -551,8 +551,8 @@ def _fetch_market_daily(conn, date_keys: list[str]) -> list[dict]:
     rows = conn.execute(
         f"SELECT i.symbol AS ts_code, i.code, i.name, "
         f"k.trade_date, k.open, k.high, k.close, k.pct_chg, k.vol AS volume "
-        f"FROM `market`.`daily_kline` k "
-        f"JOIN `core`.`instruments` i ON i.id = k.instrument_id "
+        f"FROM `market_daily_kline` k "
+        f"JOIN `core_instruments` i ON i.id = k.instrument_id "
         f"WHERE k.trade_date IN ({placeholders}) "
         f"AND i.market IN ('SH','SZ','BJ') "
         f"AND (i.is_index = 0 OR i.is_index IS NULL)",

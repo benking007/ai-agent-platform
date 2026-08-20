@@ -18,7 +18,7 @@ def test_resolve_latest_skips_fallback_when_primary_present(monkeypatch):
     monkeypatch.setattr(hr, "_query_latest_date", fake_query)
     ds = {
         "name": "ths_flash",
-        "table": "text.news_flash",
+        "table": "text_news_flash",
         "fallback": ("ths_flash", "date"),
     }
     got = hr._resolve_latest(ds, "2026-08-19", conn=object())
@@ -37,7 +37,7 @@ def test_resolve_latest_queries_fallback_when_primary_empty(monkeypatch):
     monkeypatch.setattr(hr, "_query_latest_date", fake_query)
     ds = {
         "name": "ths_flash",
-        "table": "text.news_flash",
+        "table": "text_news_flash",
         "fallback": ("ths_flash", "date"),
     }
     got = hr._resolve_latest(ds, None, conn=object())
@@ -56,7 +56,7 @@ def test_resolve_latest_dual_always_queries_fallback(monkeypatch):
     monkeypatch.setattr(hr, "_query_latest_date", fake_query)
     ds = {
         "name": "emo_mover_interpret",
-        "table": "text.opinion",
+        "table": "text_opinion",
         "fallback": ("emo_mover_interpret", "date"),
         "dual": True,
     }

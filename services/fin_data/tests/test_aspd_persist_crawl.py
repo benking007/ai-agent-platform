@@ -75,9 +75,12 @@ class FakeConn:
         sql_u = " ".join(sql.split()).upper()
         if "INFORMATION_SCHEMA.TABLES" in sql_u:
             schema, table = (params or (None, None))[:2]
-            hit = f"{schema}.{table}" in self.tables
+            hit = (
+                table in self.tables
+                or f"{schema}.{table}" in self.tables
+            )
             return _FakeResult([{"TABLE_NAME": table}] if hit else [])
-        if "FROM `CORE`.`INSTRUMENTS`" in sql_u or "FROM CORE.INSTRUMENTS" in sql_u:
+        if "FROM `CORE_INSTRUMENTS`" in sql_u or "FROM CORE_INSTRUMENTS" in sql_u:
             return _FakeResult(self.instruments)
         return _FakeResult([])
 
@@ -190,7 +193,7 @@ def test_snapshot_history_skipped_when_table_missing():
 
 
 def test_snapshot_history_then_upsert_sql():
-    conn = FakeConn(tables=["fundamental.consensus_estimate_history"])
+    conn = FakeConn(tables=["fundamental_consensus_estimate_history"])
     rows = [(11, 2026, "ths", 1.06, None, None, None, None, 13)]
     assert snapshot_history(conn, rows, "2026-08-20") == 1
     hist_sql, hist_params = conn.executed[-1]

@@ -1,10 +1,8 @@
 -- Phase 1：core / market schema 建表（幂等，禁止 DROP/ALTER 老表）
 -- MySQL：CREATE SCHEMA ≡ CREATE DATABASE
 
-CREATE DATABASE IF NOT EXISTS `core` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE IF NOT EXISTS `market` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `core`.`instruments` (
+CREATE TABLE IF NOT EXISTS `core_instruments` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `symbol` VARCHAR(32) NOT NULL COMMENT '归一码 600000.SH / 00700.HK / AAPL.US',
   `code` VARCHAR(32) NOT NULL COMMENT '纯代码',
@@ -29,7 +27,7 @@ CREATE TABLE IF NOT EXISTS `core`.`instruments` (
   KEY `idx_instruments_list_status_market` (`list_status`, `market`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `core`.`exchanges` (
+CREATE TABLE IF NOT EXISTS `core_exchanges` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `code` VARCHAR(16) NOT NULL,
   `name` VARCHAR(64) DEFAULT NULL,
@@ -40,7 +38,7 @@ CREATE TABLE IF NOT EXISTS `core`.`exchanges` (
   UNIQUE KEY `uk_exchanges_code` (`code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `core`.`trade_calendar` (
+CREATE TABLE IF NOT EXISTS `core_trade_calendar` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `market` VARCHAR(8) NOT NULL,
   `trade_date` DATE NOT NULL,
@@ -50,7 +48,7 @@ CREATE TABLE IF NOT EXISTS `core`.`trade_calendar` (
   UNIQUE KEY `uk_trade_calendar_market_date` (`market`, `trade_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `core`.`industry_classification` (
+CREATE TABLE IF NOT EXISTS `core_industry_classification` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `standard` VARCHAR(16) NOT NULL COMMENT 'SW/CSI/GICS',
   `level` TINYINT NOT NULL COMMENT '1/2/3',
@@ -61,7 +59,7 @@ CREATE TABLE IF NOT EXISTS `core`.`industry_classification` (
   UNIQUE KEY `uk_industry_std_level_code` (`standard`, `level`, `code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `core`.`instrument_industry_map` (
+CREATE TABLE IF NOT EXISTS `core_instrument_industry_map` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `industry_id` BIGINT DEFAULT NULL,
@@ -73,7 +71,7 @@ CREATE TABLE IF NOT EXISTS `core`.`instrument_industry_map` (
   UNIQUE KEY `uk_inst_ind_map` (`instrument_id`, `standard`, `level`, `effective_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `market`.`daily_kline` (
+CREATE TABLE IF NOT EXISTS `market_daily_kline` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `trade_date` DATE NOT NULL,
@@ -93,7 +91,7 @@ CREATE TABLE IF NOT EXISTS `market`.`daily_kline` (
   KEY `idx_daily_kline_trade_date` (`trade_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `market`.`daily_basic` (
+CREATE TABLE IF NOT EXISTS `market_daily_basic` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `trade_date` DATE NOT NULL,
@@ -111,7 +109,7 @@ CREATE TABLE IF NOT EXISTS `market`.`daily_basic` (
   KEY `idx_daily_basic_trade_date` (`trade_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `market`.`adj_factor` (
+CREATE TABLE IF NOT EXISTS `market_adj_factor` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `trade_date` DATE NOT NULL,

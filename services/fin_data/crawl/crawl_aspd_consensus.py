@@ -56,11 +56,12 @@ except ImportError:  # 直跑 crawl/*.py 时 crawl 未必是包
         table_exists,
     )
 from core.db import get_connection
+from core.db_config import DB_NAME
 
 logger = logging.getLogger("crawl.aspd_consensus")
 
 UPSERT_SQL = (
-    "INSERT INTO `fundamental`.`consensus_estimate` "
+    "INSERT INTO `fundamental_consensus_estimate` "
     "(`instrument_id`,`forecast_year`,`source`,`eps`,`pe`,`pb`,"
     "`target_price`,`rating`,`analyst_count`) "
     "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
@@ -71,12 +72,12 @@ UPSERT_SQL = (
 )
 
 HISTORY_INSERT_SQL = (
-    "INSERT IGNORE INTO `fundamental`.`consensus_estimate_history` "
+    "INSERT IGNORE INTO `fundamental_consensus_estimate_history` "
     "(`instrument_id`,`forecast_year`,`source`,`eps`,`pe`,`pb`,"
     "`target_price`,`rating`,`analyst_count`,`snapshot_date`) "
     "SELECT `instrument_id`,`forecast_year`,`source`,`eps`,`pe`,`pb`,"
     "`target_price`,`rating`,`analyst_count`,%s "
-    "FROM `fundamental`.`consensus_estimate` "
+    "FROM `fundamental_consensus_estimate` "
     "WHERE `instrument_id`=%s AND `forecast_year`=%s AND `source`=%s"
 )
 
@@ -150,7 +151,7 @@ def snapshot_history(conn: Any, rows: list[tuple], snapshot_date: str) -> int:
     if not rows:
         return 0
     try:
-        if not table_exists(conn, "fundamental", "consensus_estimate_history"):
+        if not table_exists(conn, DB_NAME, "fundamental_consensus_estimate_history"):
             logger.info("consensus_estimate_history 不存在，跳过历史快照")
             return 0
     except Exception as exc:

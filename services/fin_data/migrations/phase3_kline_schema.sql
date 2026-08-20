@@ -1,9 +1,8 @@
 -- Phase 3 补充：红K kline_stats / hk_kline_stats 新表（幂等）
 -- 禁止 DROP/ALTER 任何老表；schema 已存在则只补缺表不重建。
 
-CREATE DATABASE IF NOT EXISTS `market` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `market`.`kline_stats` (
+CREATE TABLE IF NOT EXISTS `market_kline_stats` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `trade_date` DATE NOT NULL,
@@ -29,7 +28,7 @@ CREATE TABLE IF NOT EXISTS `market`.`kline_stats` (
   KEY `idx_kline_stats_date_change` (`trade_date`, `period_change_pct`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `market`.`hk_kline_stats` (
+CREATE TABLE IF NOT EXISTS `market_hk_kline_stats` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `trade_date` DATE NOT NULL,

@@ -133,7 +133,7 @@ def lookup_instrument_id(
 def load_a_share_instruments(conn: Any, listed_only: bool = True) -> list[dict]:
     """从 core.instruments 拉 A 股（SH/SZ/BJ，非指数）。"""
     sql = (
-        "SELECT id, code, market, symbol FROM `core`.`instruments` "
+        "SELECT id, code, market, symbol FROM `core_instruments` "
         "WHERE market IN ('SH','SZ','BJ') "
         "AND (is_index = 0 OR is_index IS NULL)"
     )

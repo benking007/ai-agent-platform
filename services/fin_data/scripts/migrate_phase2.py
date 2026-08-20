@@ -264,7 +264,7 @@ def count_table(cur, qualified: str) -> int:
 
 
 def describe_columns(cur, schema: str, table: str) -> list[str]:
-    cur.execute(f"DESCRIBE `{schema}`.`{table}`" if schema != DB_NAME else f"DESCRIBE `{table}`")
+    cur.execute(f"DESCRIBE `{schema}_{table}`" if schema != DB_NAME else f"DESCRIBE `{table}`")
     return [r["Field"] for r in cur.fetchall()]
 
 
@@ -323,7 +323,7 @@ def _parse_or_none(ts_code: str, default_market: Optional[str] = None) -> Option
 
 
 def load_symbol_ids(cur) -> dict[str, int]:
-    cur.execute("SELECT id, symbol FROM `core`.`instruments`")
+    cur.execute("SELECT id, symbol FROM `core_instruments`")
     return {r["symbol"]: int(r["id"]) for r in cur.fetchall()}
 
 
@@ -404,10 +404,10 @@ def print_precheck(cur) -> None:
         ("text", "opinion"),
         ("core", "instruments"),
     ):
-        if not table_exists(cur, schema, table):
+        if not table_exists(cur, DB_NAME, f"{schema}_{table}"):
             log(f"{schema}.{table}: ABSENT")
             continue
-        n = count_table(cur, f"`{schema}`.`{table}`")
+        n = count_table(cur, f"`{schema}_{table}`")
         log(f"{schema}.{table}: {n}")
 
 
@@ -492,7 +492,7 @@ def _row_to_fina_tuple(iid: int, row: dict) -> tuple:
 def migrate_fina_indicator(cur, conn, cache: dict[str, int], page_size: int) -> dict:
     stats: dict[str, Any] = {"sources": []}
     sql = (
-        "INSERT IGNORE INTO `fundamental`.`fina_indicator` "
+        "INSERT IGNORE INTO `fundamental_fina_indicator` "
         "(`instrument_id`,`end_date`,`ann_date`,`roe`,`roa`,`roe_dt`,`roe_waa`,"
         "`grossprofit_margin`,`netprofit_margin`,`ebit_of_gr`,`npta`,"
         "`debt_to_assets`,`current_ratio`,`quick_ratio`,`debt_to_eqt`,"
@@ -548,7 +548,7 @@ def migrate_fina_indicator(cur, conn, cache: dict[str, int], page_size: int) -> 
             "skipped": skipped_src, "error": err_src,
         })
         log(f"  {src}: old={old} processed={sel} skipped={skipped_src} error={err_src}")
-    new_cnt = count_table(cur, "`fundamental`.`fina_indicator`")
+    new_cnt = count_table(cur, "`fundamental_fina_indicator`")
     stats.update({
         "old_sum": old_sum, "new": new_cnt,
         "processed": processed, "skipped": skipped, "error": error,
@@ -599,14 +599,14 @@ def migrate_concept_topic(cur, conn, page_size: int) -> dict:
         if payload:
             _ins, sk = flush_ignore(
                 cur, conn,
-                "INSERT IGNORE INTO `flow`.`concept_topic` "
+                "INSERT IGNORE INTO `flow_concept_topic` "
                 "(`source`,`date`,`plate_code`,`plate_name`,`parent_name`,`drive_logic`,"
                 "`level`,`cons_total`,`score`,`factors_json`,`tags_json`) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 payload,
             )
             skipped += sk
-    new_cnt = count_table(cur, "`flow`.`concept_topic`")
+    new_cnt = count_table(cur, "`flow_concept_topic`")
     log(f"  concept_topic old={old} processed={processed} skipped={skipped} error={error} → new={new_cnt}")
     return {"source": src, "old": old, "new": new_cnt, "processed": processed, "skipped": skipped, "error": error}
 
@@ -615,7 +615,7 @@ def _load_old_topic_to_new(cur) -> dict[int, int]:
     cur.execute(
         "SELECT d.id AS old_id, t.id AS new_id "
         "FROM `yp_topic_daily` d "
-        "JOIN `flow`.`concept_topic` t "
+        "JOIN `flow_concept_topic` t "
         "ON t.source = d.source_id AND t.date = d.date AND t.plate_code = d.plate_code"
     )
     return {int(r["old_id"]): int(r["new_id"]) for r in cur.fetchall()}
@@ -625,7 +625,7 @@ def migrate_topic_stocks(cur, conn, cache: dict[str, int], page_size: int) -> di
     src = "yp_topic_stocks"
     if not table_exists(cur, DB_NAME, src):
         return {"source": src, "old": 0, "new": 0, "processed": 0, "skipped": 0, "error": 0, "note": "表不存在"}
-    if count_table(cur, "`flow`.`concept_topic`") == 0:
+    if count_table(cur, "`flow_concept_topic`") == 0:
         log("  topic_stocks: concept_topic 为空，跳过（需先迁 concept_topic）")
         return {"source": src, "old": count_table(cur, f"`{src}`"), "new": 0, "processed": 0, "skipped": 0, "error": 0, "note": "concept_topic 为空"}
     topic_map = _load_old_topic_to_new(cur)
@@ -657,7 +657,7 @@ def migrate_topic_stocks(cur, conn, cache: dict[str, int], page_size: int) -> di
         if payload:
             _ins, sk = flush_ignore(
                 cur, conn,
-                "INSERT IGNORE INTO `flow`.`topic_stocks` "
+                "INSERT IGNORE INTO `flow_topic_stocks` "
                 "(`topic_id`,`instrument_id`,`date`,`trade_date`,`reason`) "
                 "VALUES (%s,%s,%s,%s,%s)",
                 payload,
@@ -665,7 +665,7 @@ def migrate_topic_stocks(cur, conn, cache: dict[str, int], page_size: int) -> di
             skipped += sk
         if processed % 25000 < page_size:
             log(f"    topic_stocks 进度 processed={processed}")
-    new_cnt = count_table(cur, "`flow`.`topic_stocks`")
+    new_cnt = count_table(cur, "`flow_topic_stocks`")
     log(f"  topic_stocks old={old} processed={processed} skipped={skipped} error={error} → new={new_cnt}")
     return {"source": src, "old": old, "new": new_cnt, "processed": processed, "skipped": skipped, "error": error}
 
@@ -700,13 +700,13 @@ def migrate_stock_pool(cur, conn, cache: dict[str, int], page_size: int) -> dict
         if payload:
             _ins, sk = flush_ignore(
                 cur, conn,
-                "INSERT IGNORE INTO `flow`.`stock_pool` "
+                "INSERT IGNORE INTO `flow_stock_pool` "
                 "(`source`,`date`,`instrument_id`,`pool_type`,`reason`) "
                 "VALUES (%s,%s,%s,%s,%s)",
                 payload,
             )
             skipped += sk
-    new_cnt = count_table(cur, "`flow`.`stock_pool`")
+    new_cnt = count_table(cur, "`flow_stock_pool`")
     log(f"  stock_pool old={old} processed={processed} skipped={skipped} error={error} → new={new_cnt}")
     return {"source": src, "old": old, "new": new_cnt, "processed": processed, "skipped": skipped, "error": error}
 
@@ -760,14 +760,14 @@ def migrate_dragon_tiger(cur, conn, cache: dict[str, int], page_size: int) -> di
         if payload:
             _ins, sk = flush_ignore(
                 cur, conn,
-                "INSERT IGNORE INTO `flow`.`dragon_tiger` "
+                "INSERT IGNORE INTO `flow_dragon_tiger` "
                 "(`instrument_id`,`trade_date`,`seat_type`,`seq`,`seat_name`,"
                 "`buy_amt`,`sell_amt`,`net_buy`) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                 payload,
             )
             skipped += sk
-    new_cnt = count_table(cur, "`flow`.`dragon_tiger`")
+    new_cnt = count_table(cur, "`flow_dragon_tiger`")
     log(f"  dragon_tiger old={old} processed={processed} skipped={skipped} error={error} → new={new_cnt}")
     return {"source": src, "old": old, "new": new_cnt, "processed": processed, "skipped": skipped, "error": error}
 
@@ -804,13 +804,13 @@ def migrate_popularity(cur, conn, cache: dict[str, int], page_size: int) -> dict
         if payload:
             _ins, sk = flush_ignore(
                 cur, conn,
-                "INSERT IGNORE INTO `flow`.`popularity` "
+                "INSERT IGNORE INTO `flow_popularity` "
                 "(`instrument_id`,`date`,`rank`,`rank_diff`,`last_pct`,`circulation_value`) "
                 "VALUES (%s,%s,%s,%s,%s,%s)",
                 payload,
             )
             skipped += sk
-    new_cnt = count_table(cur, "`flow`.`popularity`")
+    new_cnt = count_table(cur, "`flow_popularity`")
     log(f"  popularity old={old} processed={processed} skipped={skipped} error={error} → new={new_cnt}")
     return {"source": src, "old": old, "new": new_cnt, "processed": processed, "skipped": skipped, "error": error}
 
@@ -854,20 +854,20 @@ def migrate_sentiment(cur, conn, page_size: int) -> dict:
         if payload:
             _ins, sk = flush_ignore(
                 cur, conn,
-                "INSERT IGNORE INTO `flow`.`sentiment` "
+                "INSERT IGNORE INTO `flow_sentiment` "
                 "(`date`,`time`,`composite_score`,`level`,`action`,`direction`,"
                 "`factors_json`,`advice_json`,`distribution_json`) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 payload,
             )
             skipped += sk
-    new_cnt = count_table(cur, "`flow`.`sentiment`")
+    new_cnt = count_table(cur, "`flow_sentiment`")
     log(f"  sentiment old={old} processed={processed} skipped={skipped} error={error} → new={new_cnt}")
     return {"source": src, "old": old, "new": new_cnt, "processed": processed, "skipped": skipped, "error": error}
 
 
 def migrate_news_flash(cur, conn, page_size: int) -> dict:
-    if not table_exists(cur, "text", "news_flash"):
+    if not table_exists(cur, DB_NAME, "text_news_flash"):
         log("  text.news_flash 未建，跳过 ths_flash（Phase 3）")
         old = count_table(cur, "`ths_flash`") if table_exists(cur, DB_NAME, "ths_flash") else 0
         return {
@@ -879,7 +879,7 @@ def migrate_news_flash(cur, conn, page_size: int) -> dict:
 
 
 def migrate_opinion(cur, conn, page_size: int) -> dict:
-    if not table_exists(cur, "text", "opinion"):
+    if not table_exists(cur, DB_NAME, "text_opinion"):
         log("  text.opinion 未建，跳过 emo_mover_interpret（Phase 3）")
         old = count_table(cur, "`emo_mover_interpret`") if table_exists(cur, DB_NAME, "emo_mover_interpret") else 0
         return {
@@ -950,46 +950,46 @@ def verify(cur) -> dict:
         ("text", "opinion"),
     ):
         key = f"{schema}.{table}"
-        if not table_exists(cur, schema, table):
+        if not table_exists(cur, DB_NAME, f"{schema}_{table}"):
             new_counts[key] = None
         else:
-            new_counts[key] = count_table(cur, f"`{schema}`.`{table}`")
+            new_counts[key] = count_table(cur, f"`{schema}_{table}`")
     for old, new_label in pairs:
         old_n = count_table(cur, f"`{old}`") if table_exists(cur, DB_NAME, old) else None
         out["counts"].append({"old_table": old, "old_rows": old_n, "new": new_label})
     out["new_counts"] = new_counts
 
-    if table_exists(cur, "fundamental", "fina_indicator"):
+    if table_exists(cur, DB_NAME, "fundamental_fina_indicator"):
         cur.execute(
             "SELECT i.symbol, f.end_date, f.ann_date, f.roe, f.roa, f.grossprofit_margin, f.basic_eps "
-            "FROM `fundamental`.`fina_indicator` f "
-            "JOIN `core`.`instruments` i ON i.id = f.instrument_id "
+            "FROM `fundamental_fina_indicator` f "
+            "JOIN `core_instruments` i ON i.id = f.instrument_id "
             "WHERE i.symbol='600519.SH' ORDER BY f.end_date DESC LIMIT 5"
         )
         out["samples"]["moutai"] = list(cur.fetchall())
 
-    if table_exists(cur, "flow", "concept_topic") and table_exists(cur, "flow", "topic_stocks"):
+    if table_exists(cur, DB_NAME, "flow_concept_topic") and table_exists(cur, DB_NAME, "flow_topic_stocks"):
         cur.execute(
             "SELECT t.date, t.plate_code, t.plate_name, COUNT(s.id) AS n "
-            "FROM `flow`.`concept_topic` t "
-            "JOIN `flow`.`topic_stocks` s ON s.topic_id = t.id "
+            "FROM `flow_concept_topic` t "
+            "JOIN `flow_topic_stocks` s ON s.topic_id = t.id "
             "GROUP BY t.id, t.date, t.plate_code, t.plate_name "
             "HAVING n > 0 ORDER BY t.date DESC, n DESC LIMIT 3"
         )
         out["samples"]["topics"] = list(cur.fetchall())
 
-    if table_exists(cur, "flow", "popularity"):
+    if table_exists(cur, DB_NAME, "flow_popularity"):
         cur.execute(
             "SELECT i.symbol, p.date, p.`rank`, p.last_pct "
-            "FROM `flow`.`popularity` p "
-            "JOIN `core`.`instruments` i ON i.id = p.instrument_id "
+            "FROM `flow_popularity` p "
+            "JOIN `core_instruments` i ON i.id = p.instrument_id "
             "ORDER BY p.date DESC, p.`rank` ASC LIMIT 3"
         )
         out["samples"]["popularity"] = list(cur.fetchall())
 
-    if table_exists(cur, "flow", "sentiment"):
+    if table_exists(cur, DB_NAME, "flow_sentiment"):
         cur.execute(
-            "SELECT date, time, composite_score, level, action FROM `flow`.`sentiment` "
+            "SELECT date, time, composite_score, level, action FROM `flow_sentiment` "
             "ORDER BY date DESC, time DESC LIMIT 3"
         )
         out["samples"]["sentiment"] = list(cur.fetchall())
@@ -1044,7 +1044,7 @@ def main() -> int:
         if not args.skip_backup:
             log("== 0) 备份本轮相关老表（已存在则跳过填充）==")
             for t in sources_for_tables(tables):
-                if t in ("ths_flash", "emo_mover_interpret") and not table_exists(cur, "text", "news_flash" if t == "ths_flash" else "opinion"):
+                if t in ("ths_flash", "emo_mover_interpret") and not table_exists(cur, DB_NAME, "text_news_flash" if t == "ths_flash" else "text_opinion"):
                     log(f"  跳过备份 {t}（对应新表未建，本轮不迁）")
                     continue
                 backups.append(backup_table(cur, conn, t))
@@ -1084,9 +1084,9 @@ def main() -> int:
         log("\n======== 未迁移表 ========")
         for name, reason in NOT_MIGRATED_REASON.items():
             log(f"  {name}: {reason}")
-        if not table_exists(cur, "text", "news_flash"):
+        if not table_exists(cur, DB_NAME, "text_news_flash"):
             log("  text.news_flash / ths_flash: text schema 未建，Phase 3")
-        if not table_exists(cur, "text", "opinion"):
+        if not table_exists(cur, DB_NAME, "text_opinion"):
             log("  text.opinion / emo_mover_interpret: text schema 未建，Phase 3")
         log(f"总耗时 {time.time()-t0:.1f}s")
         return 0

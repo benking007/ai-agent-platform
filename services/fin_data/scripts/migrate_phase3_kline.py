@@ -114,7 +114,7 @@ def count_table(cur, qualified: str) -> int:
 
 def describe_columns(cur, schema: str, table: str) -> list[str]:
     cur.execute(
-        f"DESCRIBE `{schema}`.`{table}`" if schema != DB_NAME else f"DESCRIBE `{table}`"
+        f"DESCRIBE `{schema}_{table}`" if schema != DB_NAME else f"DESCRIBE `{table}`"
     )
     return [r["Field"] for r in cur.fetchall()]
 
@@ -188,7 +188,7 @@ def lookup_iid(cache: dict[str, int], raw: Any, default_market: Optional[str] = 
 
 
 def load_symbol_ids(cur) -> dict[str, int]:
-    cur.execute("SELECT id, symbol FROM `core`.`instruments`")
+    cur.execute("SELECT id, symbol FROM `core_instruments`")
     return {r["symbol"]: int(r["id"]) for r in cur.fetchall()}
 
 
@@ -213,7 +213,7 @@ def exec_schema_sql(cur) -> list[tuple[str, str, bool, str]]:
     results = []
     for name, uk in EXPECTED_TABLES:
         schema, table = name.split(".", 1)
-        ok = table_exists(cur, schema, table)
+        ok = table_exists(cur, DB_NAME, f"{schema}_{table}")
         results.append((name, uk, ok, "created_or_exists" if ok else "MISSING"))
     return results
 
@@ -232,16 +232,16 @@ def print_precheck(cur) -> None:
     log("======== 新表 ========")
     for name, _uk in EXPECTED_TABLES:
         schema, table = name.split(".", 1)
-        if table_exists(cur, schema, table):
-            n = count_table(cur, f"`{schema}`.`{table}`")
-            cols = describe_columns(cur, schema, table)
+        if table_exists(cur, DB_NAME, f"{schema}_{table}"):
+            n = count_table(cur, f"`{schema}_{table}`")
+            cols = describe_columns(cur, DB_NAME, f"{schema}_{table}")
             log(f"  {name}: rows={n} cols={cols}")
         else:
             log(f"  {name}: ABSENT")
     log("======== instruments ========")
-    if table_exists(cur, "core", "instruments"):
+    if table_exists(cur, DB_NAME, "core_instruments"):
         cur.execute(
-            "SELECT market, COUNT(*) AS c FROM `core`.`instruments` GROUP BY market"
+            "SELECT market, COUNT(*) AS c FROM `core_instruments` GROUP BY market"
         )
         for r in cur.fetchall():
             log(f"  market={r['market']} n={r['c']}")
@@ -265,7 +265,7 @@ def migrate_a_share(cur, conn, cache: dict[str, int]) -> dict:
     skipped = 0
     last_id = 0
     sql = """
-        INSERT INTO `market`.`kline_stats` (
+        INSERT INTO `market_kline_stats` (
             instrument_id, trade_date, latest_close, latest_pct_chg,
             consecutive_red_days, red_days_in_period, period_days, period_change_pct,
             volume, volume_ma5, volume_ratio, natural_red_days,
@@ -314,7 +314,7 @@ def migrate_a_share(cur, conn, cache: dict[str, int]) -> dict:
             ))
         upserted += flush_upsert(cur, conn, sql, payload)
         write_progress(f"  kline_stats page last_id={last_id} upserted={upserted} skipped={skipped}")
-    new_n = count_table(cur, "`market`.`kline_stats`")
+    new_n = count_table(cur, "`market_kline_stats`")
     return {"old": old_n, "upserted": upserted, "skipped": skipped, "new": new_n}
 
 
@@ -326,7 +326,7 @@ def migrate_hk(cur, conn, cache: dict[str, int]) -> dict:
     skipped = 0
     last_id = 0
     sql = """
-        INSERT INTO `market`.`hk_kline_stats` (
+        INSERT INTO `market_hk_kline_stats` (
             instrument_id, trade_date, latest_close, latest_pct_chg,
             consecutive_red_days, red_days_in_period, period_days,
             period_change_pct, created_at
@@ -364,7 +364,7 @@ def migrate_hk(cur, conn, cache: dict[str, int]) -> dict:
             ))
         upserted += flush_upsert(cur, conn, sql, payload)
         write_progress(f"  hk_kline_stats page last_id={last_id} upserted={upserted} skipped={skipped}")
-    new_n = count_table(cur, "`market`.`hk_kline_stats`")
+    new_n = count_table(cur, "`market_hk_kline_stats`")
     return {"old": old_n, "upserted": upserted, "skipped": skipped, "new": new_n}
 
 
@@ -373,13 +373,13 @@ def verify(cur) -> dict:
     for old_t, new_t in (("kline_stats", "market.kline_stats"), ("hk_kline_stats", "market.hk_kline_stats")):
         schema, table = new_t.split(".", 1)
         old_n = count_table(cur, f"`{old_t}`") if table_exists(cur, DB_NAME, old_t) else 0
-        new_n = count_table(cur, f"`{schema}`.`{table}`") if table_exists(cur, schema, table) else 0
+        new_n = count_table(cur, f"`{schema}_{table}`") if table_exists(cur, DB_NAME, f"{schema}_{table}") else 0
         old_max = new_max = None
         if old_n:
             cur.execute(f"SELECT MAX(date) AS d FROM `{old_t}`")
             old_max = str((cur.fetchone() or {}).get("d") or "")
         if new_n:
-            cur.execute(f"SELECT MAX(trade_date) AS d FROM `{schema}`.`{table}`")
+            cur.execute(f"SELECT MAX(trade_date) AS d FROM `{schema}_{table}`")
             new_max = str((cur.fetchone() or {}).get("d") or "")
         out[old_t] = {"old": old_n, "new": new_n, "old_max": old_max, "new_max": new_max}
         log(f"  verify {old_t}: old={old_n} new={new_n} old_max={old_max} new_max={new_max}")

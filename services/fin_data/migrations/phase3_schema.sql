@@ -3,14 +3,12 @@
 -- 本轮只建表 + 迁 ths_flash / emo_mover_interpret；不实现任务引擎 / 巡检逻辑。
 -- MySQL：CREATE SCHEMA ≡ CREATE DATABASE
 
-CREATE DATABASE IF NOT EXISTS `text` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE IF NOT EXISTS `ops` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------------------
 -- text（非结构化 / 文本层，6 表）
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE IF NOT EXISTS `text`.`news_flash` (
+CREATE TABLE IF NOT EXISTS `text_news_flash` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `source` VARCHAR(24) NOT NULL,
   `seq` VARCHAR(64) NOT NULL,
@@ -24,7 +22,7 @@ CREATE TABLE IF NOT EXISTS `text`.`news_flash` (
   KEY `idx_news_flash_create_time` (`create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `text`.`opinion` (
+CREATE TABLE IF NOT EXISTS `text_opinion` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `source` VARCHAR(24) NOT NULL,
   `ts` DATETIME NOT NULL,
@@ -37,7 +35,7 @@ CREATE TABLE IF NOT EXISTS `text`.`opinion` (
   UNIQUE KEY `uk_opinion_source_ts_inst` (`source`, `ts`, `instrument_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `text`.`research_report` (
+CREATE TABLE IF NOT EXISTS `text_research_report` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `report_id` VARCHAR(64) NOT NULL,
   `title` VARCHAR(256) DEFAULT NULL,
@@ -52,7 +50,7 @@ CREATE TABLE IF NOT EXISTS `text`.`research_report` (
   UNIQUE KEY `uk_research_report_id` (`report_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `text`.`announcement` (
+CREATE TABLE IF NOT EXISTS `text_announcement` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `ann_id` VARCHAR(64) NOT NULL,
   `title` VARCHAR(256) DEFAULT NULL,
@@ -65,7 +63,7 @@ CREATE TABLE IF NOT EXISTS `text`.`announcement` (
   UNIQUE KEY `uk_announcement_ann_id` (`ann_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `text`.`onepage_cache` (
+CREATE TABLE IF NOT EXISTS `text_onepage_cache` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `page_type` VARCHAR(24) NOT NULL,
@@ -78,7 +76,7 @@ CREATE TABLE IF NOT EXISTS `text`.`onepage_cache` (
   UNIQUE KEY `uk_onepage_cache` (`instrument_id`, `page_type`, `version`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `text`.`strategy_signal` (
+CREATE TABLE IF NOT EXISTS `text_strategy_signal` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `strategy_id` VARCHAR(32) NOT NULL,
   `instrument_id` BIGINT NOT NULL,
@@ -96,7 +94,7 @@ CREATE TABLE IF NOT EXISTS `text`.`strategy_signal` (
 -- ops（任务 / 巡检表结构，6 表；本轮只建表，不写引擎）
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE IF NOT EXISTS `ops`.`jobs` (
+CREATE TABLE IF NOT EXISTS `ops_jobs` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `type` VARCHAR(16) NOT NULL COMMENT 'full_build/incremental/backfill/refresh',
   `scope` VARCHAR(64) DEFAULT NULL,
@@ -124,7 +122,7 @@ CREATE TABLE IF NOT EXISTS `ops`.`jobs` (
   KEY `idx_jobs_type_status` (`type`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `ops`.`job_steps` (
+CREATE TABLE IF NOT EXISTS `ops_job_steps` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `job_id` BIGINT NOT NULL,
   `step_name` VARCHAR(64) NOT NULL,
@@ -137,7 +135,7 @@ CREATE TABLE IF NOT EXISTS `ops`.`job_steps` (
   UNIQUE KEY `uk_job_steps_job_name` (`job_id`, `step_name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `ops`.`job_logs` (
+CREATE TABLE IF NOT EXISTS `ops_job_logs` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `job_id` BIGINT NOT NULL,
   `step_id` BIGINT DEFAULT NULL,
@@ -148,7 +146,7 @@ CREATE TABLE IF NOT EXISTS `ops`.`job_logs` (
   KEY `idx_job_logs_job_id` (`job_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `ops`.`quality_checks` (
+CREATE TABLE IF NOT EXISTS `ops_quality_checks` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `scope` VARCHAR(64) NOT NULL,
   `name` VARCHAR(64) NOT NULL,
@@ -161,7 +159,7 @@ CREATE TABLE IF NOT EXISTS `ops`.`quality_checks` (
   UNIQUE KEY `uk_quality_checks_scope_name` (`scope`, `name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `ops`.`quality_results` (
+CREATE TABLE IF NOT EXISTS `ops_quality_results` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `check_id` BIGINT NOT NULL,
   `run_at` DATETIME NOT NULL,
@@ -173,7 +171,7 @@ CREATE TABLE IF NOT EXISTS `ops`.`quality_results` (
   KEY `idx_quality_results_check_run` (`check_id`, `run_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `ops`.`quality_alerts` (
+CREATE TABLE IF NOT EXISTS `ops_quality_alerts` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `result_id` BIGINT NOT NULL,
   `level` VARCHAR(8) DEFAULT NULL,

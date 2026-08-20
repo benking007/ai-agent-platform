@@ -111,7 +111,7 @@ def _list_trade_dates(n: int, market: str = "SH") -> list[str]:
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT trade_date FROM `core`.`trade_calendar` "
+            "SELECT trade_date FROM `core_trade_calendar` "
             "WHERE market = %s AND is_trade_day = 1 "
             "AND trade_date BETWEEN %s AND %s ORDER BY trade_date ASC",
             (market, start, today),
@@ -157,22 +157,22 @@ def _check_coverage(check: dict) -> dict[str, Any]:
         cur = conn.cursor()
         extra = " AND is_index = 0" if exclude_index else ""
         cur.execute(
-            "SELECT COUNT(*) AS c FROM `core`.`instruments` "
+            "SELECT COUNT(*) AS c FROM `core_instruments` "
             f"WHERE list_status = %s AND market IN ({','.join(['%s'] * len(CN_MARKETS))}){extra}",
             (listed_status, *CN_MARKETS),
         )
         listed = int(cur.fetchone()["c"] or 0)
         cur.execute(
             "SELECT COUNT(DISTINCT k.instrument_id) AS c "
-            "FROM `market`.`daily_kline` k "
-            "JOIN `core`.`instruments` i ON i.id = k.instrument_id "
+            "FROM `market_daily_kline` k "
+            "JOIN `core_instruments` i ON i.id = k.instrument_id "
             f"WHERE i.list_status = %s AND i.market IN ({','.join(['%s'] * len(CN_MARKETS))}){extra}",
             (listed_status, *CN_MARKETS),
         )
         covered = int(cur.fetchone()["c"] or 0)
         cur.execute(
-            "SELECT i.symbol FROM `core`.`instruments` i "
-            "LEFT JOIN `market`.`daily_kline` k ON k.instrument_id = i.id "
+            "SELECT i.symbol FROM `core_instruments` i "
+            "LEFT JOIN `market_daily_kline` k ON k.instrument_id = i.id "
             f"WHERE i.list_status = %s AND i.market IN ({','.join(['%s'] * len(CN_MARKETS))}){extra} "
             "AND k.id IS NULL ORDER BY i.symbol LIMIT 30",
             (listed_status, *CN_MARKETS),
@@ -185,8 +185,8 @@ def _check_coverage(check: dict) -> dict[str, Any]:
             cur.execute(
                 "SELECT k.instrument_id, i.symbol, "
                 "GROUP_CONCAT(DATE_FORMAT(k.trade_date, '%%Y-%%m-%%d') ORDER BY k.trade_date) AS dates "
-                "FROM `market`.`daily_kline` k "
-                "JOIN `core`.`instruments` i ON i.id = k.instrument_id "
+                "FROM `market_daily_kline` k "
+                "JOIN `core_instruments` i ON i.id = k.instrument_id "
                 f"WHERE k.trade_date IN ({placeholders}) "
                 f"AND i.list_status = %s AND i.market IN ({','.join(['%s'] * len(CN_MARKETS))}){extra} "
                 "GROUP BY k.instrument_id, i.symbol",
@@ -251,7 +251,7 @@ def _check_freshness(check: dict) -> dict[str, Any]:
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT MAX(trade_date) AS d FROM `market`.`daily_kline`")
+        cur.execute("SELECT MAX(trade_date) AS d FROM `market_daily_kline`")
         row = cur.fetchone()
         max_td = _to_ymd(row["d"]) if row and row.get("d") else None
     finally:
@@ -301,7 +301,7 @@ def _check_completeness(check: dict) -> dict[str, Any]:
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT DISTINCT trade_date FROM `market`.`daily_kline` "
+            "SELECT DISTINCT trade_date FROM `market_daily_kline` "
             "ORDER BY trade_date DESC LIMIT %s",
             (lookback,),
         )
@@ -311,7 +311,7 @@ def _check_completeness(check: dict) -> dict[str, Any]:
             "SELECT COUNT(*) AS total, "
             "SUM(CASE WHEN `close` IS NULL OR `close` = 0 THEN 1 ELSE 0 END) AS bad_close, "
             "SUM(CASE WHEN vol IS NULL OR vol = 0 THEN 1 ELSE 0 END) AS bad_vol "
-            "FROM `market`.`daily_kline` WHERE trade_date >= %s",
+            "FROM `market_daily_kline` WHERE trade_date >= %s",
             (start,),
         )
         row = cur.fetchone() or {}
@@ -342,26 +342,26 @@ def _check_consistency(check: dict) -> dict[str, Any]:
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT COUNT(*) AS c FROM `core`.`instruments` "
+            "SELECT COUNT(*) AS c FROM `core_instruments` "
             f"WHERE symbol NOT REGEXP '{SYMBOL_RE}'"
         )
         invalid = int(cur.fetchone()["c"] or 0)
         cur.execute(
-            "SELECT COUNT(*) AS c FROM `core`.`instruments` i "
-            "LEFT JOIN `market`.`daily_kline` k ON k.instrument_id = i.id "
+            "SELECT COUNT(*) AS c FROM `core_instruments` i "
+            "LEFT JOIN `market_daily_kline` k ON k.instrument_id = i.id "
             "WHERE i.list_status = 'L' AND i.is_index = 0 "
             f"AND i.market IN ({','.join(['%s'] * len(CN_MARKETS))}) AND k.id IS NULL",
             CN_MARKETS,
         )
         listed_no_kline = int(cur.fetchone()["c"] or 0)
         cur.execute(
-            "SELECT COUNT(*) AS c FROM `market`.`daily_kline` k "
-            "LEFT JOIN `core`.`instruments` i ON i.id = k.instrument_id "
+            "SELECT COUNT(*) AS c FROM `market_daily_kline` k "
+            "LEFT JOIN `core_instruments` i ON i.id = k.instrument_id "
             "WHERE i.id IS NULL"
         )
         orphans = int(cur.fetchone()["c"] or 0)
         cur.execute(
-            "SELECT symbol FROM `core`.`instruments` "
+            "SELECT symbol FROM `core_instruments` "
             f"WHERE symbol NOT REGEXP '{SYMBOL_RE}' ORDER BY symbol LIMIT 10"
         )
         invalid_sample = [r["symbol"] for r in cur.fetchall() if r.get("symbol")]
@@ -398,7 +398,7 @@ def _check_interruption(check: dict) -> dict[str, Any]:
         cur = conn.cursor()
         cur.execute(
             "SELECT id, `type`, scope, heartbeat_at, started_at "
-            "FROM `ops`.`jobs` WHERE `status` = 'running' "
+            "FROM `ops_jobs` WHERE `status` = 'running' "
             "AND (heartbeat_at IS NULL OR heartbeat_at < DATE_SUB(NOW(), INTERVAL %s MINUTE)) "
             "ORDER BY id ASC LIMIT 50",
             (minutes,),
@@ -438,7 +438,7 @@ def _has_open_backfill(scope: str) -> bool:
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT id FROM `ops`.`jobs` "
+            "SELECT id FROM `ops_jobs` "
             "WHERE `type` = 'backfill' AND scope = %s "
             "AND `status` IN ('pending', 'running') "
             "LIMIT 1",

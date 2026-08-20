@@ -313,8 +313,8 @@ def _load_daily_kline(date: str, db_path: str | None) -> tuple[dict[str, dict], 
     rows = _query_rows(
         """
         SELECT i.symbol AS ts_code, i.code, k.pct_chg, k.amount
-          FROM `market`.`daily_kline` k
-          JOIN `core`.`instruments` i ON i.id = k.instrument_id
+          FROM `market_daily_kline` k
+          JOIN `core_instruments` i ON i.id = k.instrument_id
          WHERE k.trade_date = ?
            AND i.market IN ('SH', 'SZ', 'BJ')
         """,
@@ -353,7 +353,7 @@ def _load_rank_context(
     date_rows = _query_rows(
         """
         SELECT DISTINCT date
-          FROM `flow`.`concept_topic`
+          FROM `flow_concept_topic`
          WHERE source=? AND date<=?
          ORDER BY date DESC
          LIMIT 60
@@ -387,7 +387,7 @@ def _load_rank_context(
         rows = _query_rows(
             f"""
             SELECT date, plate_code, plate_name, cons_total, score
-              FROM `flow`.`concept_topic`
+              FROM `flow_concept_topic`
              WHERE source=? AND date IN ({placeholders})
             """,
             (source_id, *dates_desc),
@@ -634,7 +634,7 @@ def _persist_concept_topic_scores(items: list[dict], date: str, source_id: str) 
     try:
         cur = conn.executemany(
             """
-            UPDATE `flow`.`concept_topic`
+            UPDATE `flow_concept_topic`
                SET score=?, factors_json=?, tags_json=?
              WHERE source=? AND date=? AND plate_code=?
             """,

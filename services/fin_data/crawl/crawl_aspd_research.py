@@ -61,7 +61,7 @@ from core.db import get_connection
 logger = logging.getLogger("crawl.aspd_research")
 
 UPSERT_SQL = (
-    "INSERT INTO `text`.`research_report` "
+    "INSERT INTO `text_research_report` "
     "(`report_id`,`title`,`institution`,`author`,`rating`,"
     "`publish_date`,`instrument_id`,`pdf_path`,`summary_json`) "
     "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "

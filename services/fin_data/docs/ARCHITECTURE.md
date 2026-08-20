@@ -1,612 +1,335 @@
 # fin-data 架构说明
 
-## 1. 系统定位
-
-fin-data 是 OpenClaw 生态中的 **A 股金融数据聚合与智能分析服务**，负责从多个外部数据源采集、存储、查询金融数据，提供五因子市场情绪分析与操作建议，并通过 REST API 向 OpenClaw Agent 技能和 Web UI 提供统一的数据访问。
-
-**技术栈**：Python 3.11+ / FastAPI / SQLite / APScheduler / SnowNLP / jieba / AKShare
+> 更新：2026-08-21。权威口径为 **多库合并后单库**：RDS 上唯一业务库 `fin-data`，88 张表。
+> 表级字段见 [`DATA_DICTIONARY.md`](./DATA_DICTIONARY.md)。
+> 合并前盘点 / 引用地图 / 迁移过程文档保留原样，见文末「历史文档」。
 
 ---
 
-## 2. 分层架构
+## 1. 系统定位
+
+fin-data 是 OpenClaw 生态中的 **A 股金融数据聚合与智能分析服务**：从外部数据源采集、落库、查询，提供五因子情绪与策略观察，经 REST API 向 Agent 技能和 Web UI 提供统一访问。
+
+**技术栈**：Python 3.11+ / FastAPI / 阿里云 RDS MySQL 8.0 / APScheduler / SnowNLP / jieba / AKShare。本地 SQLite（`data/fin_data.db`）仅为 `DB_TYPE=sqlite` 回退，**生产未使用**。
+
+---
+
+## 2. 单库模型（权威）
+
+### 2.1 唯一业务库
+
+| 项 | 值 |
+|---|---|
+| 业务库 | **`fin-data` 唯一**（不再跨库访问独立 `core` / `market` / `fundamental` / `flow` / `text` / `ops` database） |
+| 表总数 | **88** = 40 张在用老表 + 41 张前缀新表 + 7 张 `cz_strategy_*_bak` |
+| 同 RDS 其它库 | `aoth` / `bzsites` / `gow64_lease` **不在** fin-data 合并范围，勿动 |
+| 源 6 库 | 合并时仍在实例上（禁触碰）；运行时读写已切到 `fin-data` 前缀表 |
+
+运行时 SQL 使用 `` `schema_table` ``（如 `` `core_instruments` ``），默认库已是 `fin-data`，不再写 `` `core`.`instruments` ``。
+
+### 2.2 88 张表构成
+
+| 分组 | 张数 | 说明 |
+|---|---:|---|
+| 前缀新表 `core_*` | 5 | 来源库 `core`：标的 / 交易所 / 日历 / 行业 |
+| 前缀新表 `market_*` | 5 | 来源库 `market`：日线 / 每日指标 / 复权 / 红 K（**不含** 老表 `market_calendar`） |
+| 前缀新表 `fundamental_*` | 6 | 来源库 `fundamental`：财务 / 一致预期 / F10 / 治理 |
+| 前缀新表 `flow_*` | 13 | 来源库 `flow`：题材 / 资金 / 龙虎 / 人气 / 情绪 |
+| 前缀新表 `text_*` | 6 | 来源库 `text`：快讯 / 研报 / 公告 / 观点 |
+| 前缀新表 `ops_*` | 6 | 来源库 `ops`：任务引擎 / 质量巡检 |
+| **前缀小计** | **41** | 2026-08-21 00:20 从 6 库 `CREATE TABLE … LIKE` + `INSERT … SELECT` 迁入 |
+| 在用老表 | 40 | 平铺名未改；crawl / mirror / 龙头 / 模拟盘 / cron / 美股温度等仍用 |
+| `cz_strategy_*_bak_20260820` | 7 | cz100 回测备份；误 DROP 后从归档恢复，**无原名表** |
+| **合计** | **88** | 2026-08-21 只读 `information_schema` 复核 |
+
+**易混名**：`market_calendar` 是模拟盘用的 **老表**（0 行），不是 `market` 库迁入的前缀表。`market` 库迁入的是 `market_daily_kline` / `market_daily_basic` / `market_adj_factor` / `market_kline_stats` / `market_hk_kline_stats`。
+
+### 2.3 前缀命名规范
+
+规则：原独立 schema（MySQL 中 schema ≡ database）的 `` `schema`.`table` `` → `` `fin-data`.`schema_table` ``。
+
+| 来源库 | 前缀 | 迁入后表名 |
+|---|---|---|
+| `core` | `core_` | `core_exchanges` `core_industry_classification` `core_instrument_industry_map` `core_instruments` `core_trade_calendar` |
+| `market` | `market_` | `market_adj_factor` `market_daily_basic` `market_daily_kline` `market_hk_kline_stats` `market_kline_stats` |
+| `fundamental` | `fundamental_` | `fundamental_consensus_estimate` `fundamental_corporate_governance` `fundamental_earnings_forecast` `fundamental_f10_profile` `fundamental_fina_indicator` `fundamental_financial_statement` |
+| `flow` | `flow_` | `flow_block_trade` `flow_concept_topic` `flow_dragon_tiger` `flow_hsgt_flow` `flow_institutional_holdings` `flow_macro_indicator` `flow_margin` `flow_money_flow` `flow_popularity` `flow_sector_daily` `flow_sentiment` `flow_stock_pool` `flow_topic_stocks` |
+| `text` | `text_` | `text_announcement` `text_news_flash` `text_onepage_cache` `text_opinion` `text_research_report` `text_strategy_signal` |
+| `ops` | `ops_` | `ops_job_logs` `ops_job_steps` `ops_jobs` `ops_quality_alerts` `ops_quality_checks` `ops_quality_results` |
+
+同名冲突 3 张（禁止覆盖在用老表）：
+
+| 源表 | 在用老表（保留） | 迁入目标 |
+|---|---|---|
+| `market.daily_kline` | `daily_kline` | `market_daily_kline` |
+| `market.kline_stats` | `kline_stats` | `market_kline_stats` |
+| `market.hk_kline_stats` | `hk_kline_stats` | `market_hk_kline_stats` |
+
+### 2.4 连接配置（密码脱敏）
+
+生产只有 **一条 MySQL 连接**。配置优先级：环境变量 > 项目 `.env` > 代码默认。systemd：`EnvironmentFile=-…/fin_data/.env`。
+
+| 项 | 值 | 来源 |
+|---|---|---|
+| DB_TYPE | `mysql` | `.env` |
+| host | `rm-bp1456x13rgh9413dio.mysql.rds.aliyuncs.com` | `.env` / `db_inventory.md` |
+| port | `3306`（`.env`）；RDS 内部 `@@port=3000` | 同上 |
+| user | `root` | `.env` |
+| password | `***` | `.env` `DB_PASSWORD` |
+| charset | `utf8mb4` | `.env` |
+| **DB_NAME** | **`fin-data`** | `.env` / `core/db_config.py` 默认 |
+| 实现 | `pymysql.connect(..., database=DB_NAME)` | `core/db_connection.py` |
+| 诊断 URL | `mysql+pymysql://root:***@rm-bp1456x13rgh9413dio.mysql.rds.aliyuncs.com:3306/fin-data?charset=utf8mb4` | `get_mysql_url()` |
+
+开关（`core/db_config.py`）：
+
+- `FIN_DATA_DUAL_WRITE` 默认 **开**：crawl 同时写前缀新表。
+- `FIN_DATA_LEGACY_WRITE` 默认 **关**：停旧表写入、只写新表。把 dual 设 0 会停新留旧，**禁止当收口手段**。
+
+合并范围外：
+
+| 配置 | 库 | 说明 |
+|---|---|---|
+| `DB_SQLITE_PATH` | `data/fin_data.db` | 生产 `DB_TYPE=mysql`，空占位 |
+| Yahoo 短 TTL | `/root/.fin-data/yahoo_cache.db` 或表 `yahoo_cdn` | 独立缓存 |
+| Dashboard 白猪 / agent-sessions | 不连 fin-data RDS | 见 `docs/db_ref_map.md` §2.2 |
+
+---
+
+## 3. 读写路径（合并后，前缀表已上线）
+
+约定：**R** 只读、**W** 只写、**RW** 读写。新表优先读失败/空则回退对应老表（`core/new_read.py` + `db.py` `_take_new_unless_cliff`）。`text_opinion` vs `emo_mover_interpret` 存在数量断崖，读路径可能回退老表。
+
+### 3.1 HTTP API
+
+Dashboard **不直连 RDS**，经 HTTP 打本服务。
+
+| 端点族 | 表族 | RW |
+|---|---|---|
+| `/api/v1/sources/ths_flash/*`、`/flash*` | 优先 `text_news_flash`，回退 `ths_flash` | R |
+| `/api/v1/sources/yp_topic/*` | 优先 `flow_concept_topic` / `flow_topic_stocks` + `core_instruments`，回退 `yp_topic_*` | R |
+| `/api/v1/sources/xuangubao_pool/*` | 优先 `flow_stock_pool` + `core_instruments`，回退 `xuangubao_pool` | R |
+| `/api/v1/sources/eastmoney_org_trade/*` | 优先 `flow_dragon_tiger` + `core_instruments`，回退 `eastmoney_org_trade` | R |
+| `/api/v1/sources/emo_mover_interpret/*` | 优先 `text_opinion`（断崖可回退 `emo_mover_interpret`） | R |
+| `/api/v1/sources/sentiment_popular/*` | 优先 `flow_popularity`，回退 `sentiment_popular` | R |
+| `/api/v1/sentiment/*` | 优先 `flow_sentiment`，回退 `sentiment_cache` | R |
+| `/api/v1/kline/*` | 优先 `market_kline_stats`，回退 `kline_stats` | R |
+| 日线查询（`db.py` / 题材评分） | 优先 `market_daily_kline` JOIN `core_instruments`，回退 `daily_kline` | R |
+| `/api/v1/industry-leaders/*` | 老表 `industry_categories` / `industry_leaders` / `industry_leader_history` | RW |
+| `/api/v1/paper-trade/*` | 老表 `paper_*` / `market_calendar` | RW |
+| `/api/v1/jobs/*` | `ops_jobs` / `ops_job_steps` / `ops_job_logs` | RW |
+| `/api/v1/quality/*` | `ops_quality_*`；巡检读 `core_instruments` / `core_trade_calendar` / `market_daily_kline` | RW |
+| `/api/v1/cron/*` | 老表 `cron_tasks` / `cron_logs` | RW |
+| Tushare `/quote/daily` 等 + `/api/v1/mirror/*` | 老表 `mirror_*`（读穿可补写） | RW |
+| `/api/v1/composite/us-temperature*` | 老表 `us_*` / `index_valuation_danjuan` | RW |
+| `/api/v1/redk/monitor*` | `market_kline_stats` + `paper_*` + `cron_*` | R |
+| realtime / aspd HTTP / finnhub / qieman / iwencai / web-quote | 多数 **不落库** | — |
+
+### 3.2 dashboard / health
+
+| 入口 | 表族 | RW |
+|---|---|---|
+| `/health` | 探活：API + 默认库连接 | R |
+| `/health/dashboard` | 新鲜度优先前缀表（见下），cron 读 `cron_tasks` / `cron_logs` | R |
+| 前端总览 / 搜索 / 策略 | 经上述 HTTP，不直连 | — |
+| 任务页 `page_jobs.js` | `/api/v1/jobs`、quality → `ops_*` | R |
+
+`routes/health_routes.py` `DATA_SOURCES`（前缀优先 + fallback 老表）：
+
+| name | 优先表 | fallback |
+|---|---|---|
+| ths_flash | `text_news_flash` | `ths_flash` |
+| yp_topic | `flow_concept_topic` | `yp_topic_daily` |
+| xuangubao_pool | `flow_stock_pool` | `xuangubao_pool` |
+| eastmoney_org_trade | `flow_dragon_tiger` | `eastmoney_org_trade` |
+| emo_mover_interpret | `text_opinion` | `emo_mover_interpret` |
+| sentiment_popular | `flow_popularity` | `sentiment_popular` |
+| daily_kline | `market_daily_kline` | （无 fallback） |
+| kline_stats | `market_kline_stats` | `kline_stats` |
+| hk_kline_stats | `market_hk_kline_stats` | `hk_kline_stats` |
+
+### 3.3 cron
+
+两套引擎，**不是**同一张表的双写：
+
+| 引擎 | 元数据 / 日志表 | 谁调度 |
+|---|---|---|
+| APScheduler 业务 cron | 老表 `cron_tasks` / `cron_logs` | `cron/scheduler.py` ← `app/main.py` |
+| ops incremental / quality | `ops_jobs` / `ops_job_steps` / `ops_job_logs`；quality 写 `ops_quality_*` | `_register_ops_cron` 15:10 / 16:40 / 22:10 / 23:30 |
+
+系统 live crontab（2026-08-20 备份）：7 条交易时段 `crawl_*.py` 已注释；仍可能启用 kline 22:30/22:40。以 `crontab -l` 为准，repo `cron/fin_data_crontab.txt` 可能漂移。
+
+### 3.4 crawl
+
+`FIN_DATA_DUAL_WRITE=1` 时，下列脚本写 **前缀新表**；`FIN_DATA_LEGACY_WRITE=0` 时默认不写对应老表。
+
+| 脚本 | 调度（约） | 写前缀表 | 对应老表（开关控制） |
+|---|---|---|---|
+| `crawl_ths_flash.py` | id≈1 `*/10` | `text_news_flash` | `ths_flash` |
+| `crawl_yp_topic.py` | id≈2 `*/15` | `flow_concept_topic` / `flow_topic_stocks` | `yp_topic_*` |
+| `crawl_xuangubao_pool.py` | id≈3 `*/19` | `flow_stock_pool` | `xuangubao_pool` |
+| `crawl_eastmoney_org_trade.py` | id≈4 `*/25` | `flow_dragon_tiger` | `eastmoney_org_trade` |
+| `crawl_emo_mover_interpret.py` | id≈5 `*/8` | `text_opinion` | `emo_mover_interpret` |
+| `crawl_sentiment_popular.py` | id≈6 `*/30` | `flow_popularity` | `sentiment_popular` |
+| `crawl_sentiment.py` | id≈8 盘中 | `flow_sentiment` | `sentiment_cache` |
+| `crawl_kline_stats.py` | id=9 + crontab 22:30 | 读 `core_trade_calendar` / `core_instruments` / `market_daily_kline`；写 `market_kline_stats` | `kline_stats`；计算仍可能读 `mirror_a_daily` |
+| `crawl_hk_kline_stats.py` | id=19 + crontab 22:40 | `market_hk_kline_stats` | `hk_kline_stats` |
+| `crawl_aspd_consensus.py` | `aspd_consensus_daily` | `fundamental_consensus_estimate`；读 `core_instruments` | — |
+| `crawl_aspd_research.py` | `aspd_research_daily` | `text_research_report` | — |
+| `crawl_aspd_announcements.py` | `aspd_announcements_daily` | `text_announcement` | — |
+| `crawl_aspd_f10.py` | `aspd_f10_daily` | `fundamental_f10_profile` | — |
+
+实现：`core/dual_write.py`（前缀表名）；ASPD 直接 INSERT 前缀表。
+
+### 3.5 jobs
+
+| 作业 | 调度 | 读 | 写 |
+|---|---|---|---|
+| incremental（日线/估值/复权） | 15:10 / 16:40 / 22:10 | `core_trade_calendar`（兜底 `tushare_trade_cal`）、`core_instruments` | `market_daily_kline` / `market_daily_basic` / `market_adj_factor` |
+| 任务状态 | 同上 | — | `ops_jobs` / `ops_job_steps` / `ops_job_logs` |
+| `data_mirror_daily_refresh` | 进程内 21:00 | Tushare 上游 | 老表 10 张 `mirror_*`（并行管线，**不是** dual_write） |
+
+`mirror_*` 与 `market_*` 并行：Tushare quote API 仍走镜像读穿，见 retire plan §3.10–3.13。
+
+### 3.6 quality
+
+| 模块 | 读 | 写 |
+|---|---|---|
+| `quality/quality_runner.py` | `core_instruments` / `core_trade_calendar`（兜底 `tushare_trade_cal`）/ `market_daily_kline` | 经 store 写结果 |
+| `quality/quality_store.py` | `ops_quality_checks` | `ops_quality_results` / `ops_quality_alerts` |
+| 调度 | `ops_quality_daily_check` 23:30 | 任务行进 `ops_jobs` |
+
+### 3.7 其它写入（仅老表 / 无前缀对应）
+
+| 模块 | 表 |
+|---|---|
+| `industry_leaders/*` | `industry_*` |
+| `services/paper_trade.py` | `paper_*` / `market_calendar` |
+| `composite_routes/us_temperature.py` | `us_*` / `index_valuation_danjuan` |
+| `clients/yahoo_finance_client.py` | `yahoo_cdn` |
+
+无运行时写入路径的前缀表（retire plan A/C 类，勿当「迁移失败」）：`fundamental_corporate_governance` / `fundamental_earnings_forecast` / `fundamental_financial_statement`；`flow_block_trade` / `flow_hsgt_flow` / `flow_institutional_holdings` / `flow_macro_indicator` / `flow_margin` / `flow_money_flow` / `flow_sector_daily`；`text_onepage_cache`（运行时走文件 `data/onepage_cache/`）；`text_strategy_signal`（dossier 实时拼装）。`fundamental_fina_indicator` 仅 Phase2 一次迁入，**无日常增量 INSERT**。
+
+---
+
+## 4. 多库合并迁移与清理历史
+
+### 4.1 时间线（CST）
+
+| 时刻 | 事件 | 证据 |
+|---|---|---|
+| 2026-08-19 | Phase1–3 新 schema 落地；部分老表 RENAME 为 `*_bak_20260819_archived` | `docs/old_db_readpath_20260819.md` |
+| 2026-08-20 19:22:41 | `fin-data` 启动（ASPD 任务窗口；retire plan 调查基线） | `systemctl` / retire plan |
+| 2026-08-20 22:50 左右 | `cz_strategy_*` 与 `tushare_sync_progress` 备份并 RENAME `_retired_20260820` / `_bak_20260820` | `db_inventory.md` |
+| 2026-08-20 22:52 / 23:16 / 23:44 | 数次服务启停 | `journalctl -u fin-data` |
+| 2026-08-21 00:14 | 合并前盘点：`fin-data` 94 表；6 领域库仍独立（41 表待迁） | `db_inventory.md` |
+| **2026-08-21 00:20:07–00:20:59** | **41 表迁入** `fin-data` 前缀表（52.8s，41/41 pass） | `reports/migration_20260820.md` |
+| **2026-08-21 00:21:01–00:28:00** | **54 张退役表** dump 到 `/root/fin_data_archive_20260820/` 后 DROP | `reports/cleanup_20260820.md` |
+| 2026-08-21 00:27:54 起 | 7 张 `cz_strategy_*_bak_20260820` 随 54 张清单被 DROP（dump 已校验） | cleanup 日志 |
+| 此后、重启前 | **7 张 bak 从归档恢复**（当前库内存在；无单独 restore 报告，见 §4.4） | 只读 `information_schema` |
+| **2026-08-21 00:36:00–00:36:16** | **服务重启**，上线前缀表读路径（`new_read` / `dual_write` / health `DATA_SOURCES`） | `ActiveEnterTimestamp=2026-08-21 00:36:16`；PID 43086 |
+
+### 4.2 41 表迁入
+
+- 方式：同实例 `CREATE TABLE … LIKE` + `INSERT INTO … SELECT *`；源库只读；在用老表未覆盖。
+- 冲突 3 表改名前缀，老 `daily_kline` / `kline_stats` / `hk_kline_stats` 行数迁移前后不变。
+- 对照表与迁入时 `COUNT(*)` 见 `reports/migration_20260820.md`。
+
+### 4.3 54 张退役表清理
+
+- 备份目录：**`/root/fin_data_archive_20260820/`**（仅 54 个 `.sql`，合计约 1.26 GiB）。
+- 过程日志：`/tmp/fin_data_cleanup_20260820.log`。
+- 清单：`*_bak_20260819_archived` / `*_copy`、`cz_strategy_*_{bak,retired}_20260820`、`tushare_sync_progress_{bak,retired}_20260820`。
+- 计划：52 张 DROP，2 张 `cz_strategy_{holdings,risk_state}_retired_20260820` 因 portfolio-tracker 引用而 SKIP；复核时这 2 张也不在库内（`remain_retired=[]`）。
+- **未 DROP** 在用 40 张；**未触碰** 源 6 库。
+
+### 4.4 7 张 `cz_strategy_*_bak` 误删后恢复
+
+cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文件在归档目录，行数见 cleanup 报告）。当前 `fin-data` 中这 7 张 **已存在**，原名 `cz_strategy_*` 与 `*_retired_20260820` **均不存在**。
+
+| 恢复后的表 | 归档文件 | dump 时 COUNT(*) |
+|---|---|---:|
+| `cz_strategy_holdings_bak_20260820` | `…/cz_strategy_holdings_bak_20260820.sql` | 9,161 |
+| `cz_strategy_index_calendar_bak_20260820` | 同名 `.sql` | 80 |
+| `cz_strategy_index_changes_bak_20260820` | 同名 `.sql` | 5,068 |
+| `cz_strategy_period_returns_bak_20260820` | 同名 `.sql` | 231 |
+| `cz_strategy_risk_state_bak_20260820` | 同名 `.sql` | 77 |
+| `cz_strategy_stock_returns_bak_20260820` | 同名 `.sql` | 14,727 |
+| `cz_strategy_versions_bak_20260820` | 同名 `.sql` | 3 |
+
+字段与用途同原 `cz_strategy_*`（见数据字典）。`agents/portfolio-tracker/scripts/cz_strategy_lookup.py` 仍写 `_retired_20260820` 表名——与当前库内 bak 名不一致，属历史文档已记载的引用漂移。
+
+### 4.5 服务重启上线
+
+代码侧前缀读/写已落地：`core/new_read.py`、`core/dual_write.py`、`jobs/handlers.py`、`jobs/job_manager.py`、`quality/*`、`routes/health_routes.py` 等使用 `` `text_news_flash` `` / `` `core_instruments` `` 等。
+
+当前进程：`fin-data.service` **2026-08-21 00:36:16 CST** 进入 active（本次合并后的前缀读路径上线重启）。
+
+---
+
+## 5. 分层架构（应用层）
 
 ```
 ┌─────────────────────────────────────────────────────────┐
 │                    技能层 (Skills)                        │
-│  fin-data-flash / fin-data-topic / fin-data-index / ... │
-│  （OpenClaw Agent 通过 HTTP 调用 API 层）                 │
+│  fin-data-*  （Agent 只打 HTTP，不直连 RDS）              │
 ├─────────────────────────────────────────────────────────┤
 │                    API 层 (FastAPI)                       │
-│  query_api.py ← app 入口                                 │
-│  ├── api_routes.py          通用数据源路由                 │
-│  ├── strategy_routes.py     策略路由                      │
-│  ├── sentiment_routes.py    情绪分析路由 🆕               │
-│  ├── industry_leaders/routes.py 行业龙头池路由 🆕          │
-│  ├── paper_trade_routes.py  模拟交易路由                   │
-│  ├── cron_routes.py         定时任务管理路由                │
-│  └── /static                Web UI                       │
+│  app/main.py ← 入口                                      │
+│  ├── 通用 sources / flash / kline / sentiment             │
+│  ├── strategy / industry-leaders / paper-trade            │
+│  ├── jobs / quality / cron                                │
+│  └── /static  Web UI                                      │
 ├─────────────────────────────────────────────────────────┤
-│                   查询/注册层 (Sources)                    │
-│  sources.py  ← 数据源注册表 + handler 工厂                │
-│  strategies/ ← 策略组合（跨数据源聚合）                     │
+│                 查询层 new_read + db 回退                  │
+│  前缀新表优先，空/失败/断崖回退老表                        │
 ├─────────────────────────────────────────────────────────┤
-│                 情绪分析层 (Sentiment) 🆕                  │
-│  sentiment/                                              │
-│  ├── analyzer.py      NLP 情感分析（SnowNLP + jieba）      │
-│  ├── scraper.py       社区帖子采集                         │
-│  ├── multi_factor.py  五因子模型 + 逆向投资建议             │
-│  ├── report_generator.py  HTML 可视化报告                  │
-│  └── templates/report.html                               │
-│  crawl_sentiment.py  ← 定时爬虫（纳入 cron 管理）          │
+│                    存储层                                  │
+│  唯一库 fin-data（88 表）                                  │
+│  db_connection.py  MySQL 适配 + 线程级连接池               │
 ├─────────────────────────────────────────────────────────┤
-│              行业龙头池 (Industry Leaders) 🆕              │
-│  industry_leaders/                                      │
-│  ├── schema.py      建表(3表) + 迁移                      │
-│  ├── store.py       CRUD / normalize / diff_pool         │
-│  ├── importer.py    4源加分+衰减+降级+ST检测+共振入池       │
-│  ├── backtest.py    策略回测脚本                           │
-│  ├── strategy_adapter.py  给现有策略增加龙头标签            │
-│  ├── routes.py      /api/v1/industry-leaders             │
-│  ├── exporter.py    JSON/CSV 导出                         │
-│  ├── cli.py         20+ 子命令                            │
-│  └── seeds/         12 个主题种子包（~1536 条龙头）         │
+│              采集 / 作业 / 质量                            │
+│  crawl_*  双写前缀表；jobs incremental 写 market_*         │
+│  data_mirror 写 mirror_*；quality 写 ops_quality_*        │
 ├─────────────────────────────────────────────────────────┤
-│                    存储层 (Database)                      │
-│  db.py ← SQLite 建表/读写（14 张表）                      │
-│  industry_leaders/schema.py ← industry_* 3 张表 🆕       │
-│  data/fin_data.db ← 数据库文件                            │
-│  data/{source}/*.json ← 爬虫原始 JSON 归档               │
-├─────────────────────────────────────────────────────────┤
-│                   采集层 (Crawlers)                       │
-│  crawl_ths_flash.py      同花快讯                         │
-│  crawl_yp_topic.py       优品题材                         │
-│  crawl_xuangubao_pool.py 选股通全                         │
-│  crawl_eastmoney_org_trade.py 东财机构买卖                │
-│  crawl_emo_mover_interpret.py 情绪异动                    │
-│  crawl_sentiment_popular.py   人气股                      │
-│  crawl_sentiment.py      情绪分析 🆕                      │
-├─────────────────────────────────────────────────────────┤
-│                  实时数据层 (Realtime)                     │
-│  realtime_quotes.py          腾讯实时行情                  │
-│  realtime_conditions.py      海通条件选股                  │
-│  realtime_precious_metals.py 贵金属价格                    │
-│  jin10_handler.py            金十数据 (MCP)               │
-│  （不经过 SQLite，直接从外部 API 获取并返回）               │
+│                  实时数据（多数不落库）                     │
+│  腾讯行情 / 海通选股 / 贵金属 / 金十 MCP / ASPD HTTP       │
 └─────────────────────────────────────────────────────────┘
 ```
 
----
-
-## 3. 核心模块职责
-
-| 文件 | 职责 | 行数 |
-|------|------|------|
-| `query_api.py` | FastAPI 应用入口，组装所有 router，启动/关闭生命周期 | ~490 |
-| `db.py` | SQLite 建表（SCHEMA_SQL）、连接管理、所有表的 CRUD 函数 | ~2000 |
-| `sources.py` | 数据源注册表（SOURCES dict）、handler 工厂、lazy 加载 | ~450 |
-| `api_routes.py` | 通用数据源 API 路由（`/api/v1/sources/{id}/...`） | ~120 |
-| `sentiment_routes.py` | 情绪分析 API 路由（`/api/v1/sentiment/...`） | ~170 |
-| `cron_store.py` | 定时任务持久化、SOURCE_COMMANDS 映射、任务执行 | ~300 |
-| `scheduler.py` | APScheduler 包装、从 DB 加载 cron 表达式 | ~65 |
-| `strategies/strategies.py` | 6 个策略算法（含 industry_leader_consensus 🆕） | ~440 |
-| `industry_leaders/` 🆕 | 行业龙头池子项目（schema/store/importer/routes/cli/seeds） | ~3500 |
-| `crawl_sentiment.py` | 情绪分析定时爬虫（五因子分析 → 写入 DB） | ~250 |
-| `sentiment/analyzer.py` | SnowNLP + jieba + 金融词典情感分析 | ~490 |
-| `sentiment/multi_factor.py` | 五因子模型 + 逆向投资操作建议生成 | ~550 |
-| `sentiment/scraper.py` | 社区帖子采集（含模拟数据降级） | ~560 |
-| `sentiment/report_generator.py` | Jinja2 HTML 可视化报告生成 | ~110 |
-| `paper_trade.py` | 模拟交易引擎（开仓、平仓、快照、信号记录） | ~1000 |
-| `jin10_handler.py` | 金十数据 MCP 客户端封装 | ~340 |
-| `crawl_*.py` (x6) | 各数据源爬虫脚本 | 各 100-250 |
-| `realtime_*.py` (x3) | 实时数据（不存储） | 各 100-300 |
-| `sync_to_db.py` | JSON 文件 → SQLite 同步工具 | ~100 |
+核心模块路径（相对 `services/fin_data`）：`app/main.py`、`core/db.py`、`core/db_connection.py`、`core/db_config.py`、`core/new_read.py`、`core/dual_write.py`、`clients/sources.py`、`cron/*`、`jobs/*`、`quality/*`、`crawl/*`、`industry_leaders/`、`sentiment/`、`data_mirror/`。
 
 ---
 
-## 4. 数据流
+## 6. 数据流（摘要）
 
-### 4.1 存储型数据源（7 个）
+**存储型（前缀优先）**：外部 API → `crawl_*.py`（JSON 归档 `data/{source}/` + upsert）→ dual_write 前缀表 → `new_read` / API → 技能 / UI。
 
-```
-外部网站 API
-    │
-    ▼
-crawl_*.py  ──── 定时爬取（APScheduler cron）
-    │
-    ├── 写入 data/{source}/YYYY-MM-DD.json（原始归档）
-    │
-    └── 写入 SQLite db.upsert_*()
-           │
-           ▼
-    db.list_by_date() / db.search() / ...
-           │
-           ▼
-    sources.py handler dict
-           │
-           ▼
-    api_routes.py  →  /api/v1/sources/{id}/list|search|dates|...
-           │
-           ▼
-    OpenClaw 技能 / Web UI
-```
+**增量行情**：`jobs.handlers` incremental → `market_daily_*` / `market_adj_factor`；镜像管线并行写 `mirror_*`。
 
-### 4.2 实时数据源（4 个）
+**实时型**：外部 API → `realtime_*.py` / MCP，**不写** 88 表（health_probe 只 GET）。
 
-```
-外部 API（腾讯行情 / 海通选股 / 贵金属 / 金十MCP）
-    │
-    ▼
-realtime_*.py / jin10_handler.py
-    │  （不写数据库，直接返回）
-    ▼
-query_api.py 路由  →  /api/v1/realtime/quotes|conditions|precious-metals
-    │                  /api/v1/sources/jin10/...
-    ▼
-OpenClaw 技能 / Web UI
-```
-
-### 4.3 策略层
-
-```
-多数据源查询结果
-    │
-    ▼
-strategies.py  ── 组合/排序/交叉/过滤
-    │
-    ▼
-strategy_routes.py  →  /api/v1/strategies/{strategy_id}
-```
-
-### 4.5 行业龙头池 🆕
-
-```
-手工种子 (seed pack)                 多数据源自动归集 (importer)
-        │                                    │
-        ▼                                    ▼
-  industry_leaders/store.py  ←──────────  industry_leaders/importer.py
-    │  CRUD / normalize / history              │
-    │                                          ├── yp_topic (题材=行业)
-    ├── industry_categories   (290 行业)       ├── org_trade (评分校准)
-    ├── industry_leaders      (1536 龙头)       ├── kline_stats (评分校准)
-    └── industry_leader_history (审计)          └── xuangubao (评分校准)
-        │                                    │
-        ▼                                    ├── daily_decay()      每日score衰减
-  routes.py                                  ├── auto_demote_and_retire()  降级/退池
-    │                                        ├── check_st_delist()  ST检测退池
-    ├── /api/v1/industry-leaders/...          ├── _try_auto_admit()  多源共振入池
-    ├── /backtest/consensus                  └── suggest_promote_auto_pool()  升格建议
-    └── /auto-pool/suggest
-        │
-        ▼
-  strategy_adapter.py → enrich_with_leader_tag() → 给 strategies/ 增维
-  strategies.py → run_industry_leader_consensus() → 综合评分策略
-  static/ → 前端 tab "行业龙头"
-```
-
-### 4.4 情绪分析层 🆕
-
-```
-社区帖子 + 同花顺快讯 + AKShare(北向/涨跌停/K线) + 策略数据(机构/情绪强度)
-    │
-    ▼
-crawl_sentiment.py  ──── 定时执行（交易时段每 15 分钟）
-    │
-    ├── sentiment/scraper.py       采集社区帖子
-    ├── sentiment/analyzer.py      NLP 情感分析
-    ├── sentiment/multi_factor.py  五因子模型评分
-    │       │
-    │       ├── 因子1: 社区情绪 (25%)  ← SnowNLP + 金融词典
-    │       ├── 因子2: 资金面 (20%)    ← AKShare 北向资金 + DB 机构龙虎榜
-    │       ├── 因子3: 市场面 (25%)    ← 涨跌停 + 涨跌家数 + 成交额 + 指数
-    │       ├── 因子4: 技术面 (15%)    ← 均线偏离 + 动能 + 波动率
-    │       └── 因子5: 情绪强度 (15%)  ← 涨停池规模 + 连板 + 题材集中度
-    │
-    ├── → 综合评分 → 逆向投资操作建议（恐慌买入/乐观减仓）
-    ├── → HTML 可视化报告
-    └── → 写入 SQLite sentiment_cache 表
-               │
-               ▼
-    sentiment_routes.py  →  /api/v1/sentiment/analysis|advice|factors|...
-               │
-               ▼
-    Agent 调用 / Web UI
-```
-
-**逆向投资逻辑：**
-
-| 综合分数 | 情绪等级 | 操作建议 | 投资逻辑 |
-|---------|---------|---------|---------|
-| 0.85+ | 极度乐观 | 🔴 减仓止盈 | "别人贪婪时恐惧" |
-| 0.70-0.85 | 乐观 | 🟠 逐步减仓 | 市场过热，锁定利润 |
-| 0.55-0.70 | 偏多 | 🟡 持股待涨 | 顺势持有 |
-| 0.45-0.55 | 中性 | ⚖️ 持仓观望 | 方向不明 |
-| 0.30-0.45 | 偏空 | 🟢 轻仓试探 | 小仓位试探 |
-| 0.15-0.30 | 恐慌 | 🟢 分批买入 | "别人恐惧时贪婪" |
-| 0-0.15 | 极度恐慌 | ⭐ 重仓买入 | 历史底部区域 |
+**策略 / 情绪 / 龙头**：策略读多源 API 结果；情绪写 `flow_sentiment`（及开关控制的 `sentiment_cache`）；龙头只写老 `industry_*`。
 
 ---
 
-## 5. 数据源注册机制
+## 7. 安全与凭证（摘要）
 
-**核心设计**：`sources.py` 中的 `SOURCES` 字典 + handler 工厂函数。
-
-```python
-# sources.py 注册模式
-SOURCES = {
-    "ths_flash": {
-        "id": "ths_flash",
-        "name": "同花快讯",
-        "description": "...",
-        "handlers": None,       # lazy — 首次访问时填充
-    },
-    "sentiment_analysis": {     # 🆕 情绪分析
-        "id": "sentiment_analysis",
-        "name": "市场情绪分析",
-        "description": "基于五因子模型的市场情绪分析，含操作建议",
-        "handlers": None,
-    },
-    ...
-}
-```
-
-**handler 标准接口**（每个数据源应实现）：
-
-| 方法 | 签名 | 必需 |
-|------|------|------|
-| `list_dates` | `() -> list[str]` | 是 |
-| `list_by_date` | `(date: str) -> list[dict]` | 是 |
-| `list_by_date_range` | `(start: str, end: str) -> list[dict]` | 是 |
-| `search` | `(keyword: str, limit: int) -> list[dict]` | 是 |
-| `get_latest` | `(limit: int) -> list[dict]` | 是 |
-| `count_by_date` | `(date: str) -> int` | 是 |
-| `get_by_id` | `(id: int) -> dict \| None` | 否 |
-| `list_premarket` | `(date: str) -> list[dict]` | 否 |
+- 管理写操作：`FIN_DATA_ADMIN_PASSWORD` + `X-Admin-Password`（cron CRUD/执行/日志、paper-trade 写）。
+- 第三方：`JIN10_MCP_TOKEN` 等只从 env 读。
+- 文档与日志中的 DB 密码一律 `***`。
 
 ---
 
-## 6. 数据库 Schema
+## 8. 相关文档
 
-SQLite 数据库 `data/fin_data.db`，包含 **17 张表**：
-
-**数据源表（7 张）**：
-| 表 | 数据源 | 主键策略 |
-|---|--------|---------|
-| `ths_flash` | 同花快讯 | id（来自上游） |
-| `yp_topic_daily` + `yp_topic_stocks` | 优品题材 | 自增 + UNIQUE |
-| `xuangubao_pool` | 选股通全 | 自增 + INDEX(date, pool_name) |
-| `eastmoney_org_trade` | 东财机构买卖 | 自增 + INDEX(date, secucode) |
-| `emo_mover_interpret` | 情绪异动 | 自增 + INDEX(date, symbol) |
-| `sentiment_popular` | 人气股 | 自增 + UNIQUE(date, symbol_code) |
-| `sentiment_cache` 🆕 | 情绪分析缓存 | 自增 + UNIQUE(date, time) |
-
-**模拟交易表（6 张）**：
-| 表 | 用途 |
-|---|------|
-| `market_calendar` | A 股交易日历 |
-| `paper_strategy_runs` | 策略运行批次 |
-| `paper_positions` | 持仓主表 |
-| `paper_trades` | 成交流水 |
-| `paper_position_snapshots` | 持仓快照 |
-| `paper_position_signals` | 信号命中记录 |
-
-**行业龙头池表（3 张）🆕**：
-| 表 | 用途 |
-|---|------|
-| `industry_categories` | 行业分类（一/二/三级，code 唯一） |
-| `industry_leaders` | 龙头池（tier/tag/source/score/listing/start_date/end_date） |
-| `industry_leader_history` | 入退池/升降级/衰减/pending 变更轨迹 |
-
-**定时任务表**：
-| 表 | 用途 |
-|---|------|
-| `cron_tasks` | 任务定义 |
-| `cron_logs` | 执行日志 |
-
----
-
-## 7. 定时任务机制
-
-```
-cron_store.py SOURCE_COMMANDS   →   定义每个数据源的爬虫命令
-        │
-        ▼
-scheduler.py APScheduler       →   按 cron 表达式定时触发
-        │
-        ▼
-cron_store.py run_task_impl()  →   subprocess 执行爬虫脚本
-        │
-        ▼
-crawl_*.py                     →   爬取数据 → 写入 JSON + SQLite
-```
-
-**已注册的爬虫命令：**
-
-| source_id | 命令 | 说明 |
-|-----------|------|------|
-| `ths_flash` | `crawl_ths_flash.py` | 同花顺快讯 |
-| `yp_topic` | `crawl_yp_topic.py` | 优品题材 |
-| `xuangubao_pool` | `crawl_xuangubao_pool.py` | 选股通全 |
-| `eastmoney_org_trade` | `crawl_eastmoney_org_trade.py` | 东财机构买卖 |
-| `emo_mover_interpret` | `crawl_emo_mover_interpret.py` | 情绪异动 |
-| `sentiment_popular` | `crawl_sentiment_popular.py` | 人气股 |
-| `sentiment_analysis` 🆕 | `crawl_sentiment.py` | 五因子情绪分析 |
-| `industry_leaders_daily` 🆕 | `importer.import_all(today)` 内嵌 | 龙头池每日归集（衰减→加分→ST→降级） |
-| `industry_leaders_weekly` 🆕 | pool-review 内嵌 | 龙头池周维护建议（dry-run） |
-
-建议 cron 表达式：
-- 情绪分析：`*/15 9-15 * * 1-5`（交易时段每 15 分钟）
-- 龙头日归集：`30 16 * * 1-5`（每日盘后）
-- 龙头周维护：`0 9 * * 1`（周一上午）
-
----
-
-## 8. 模拟交易子系统
-
-```
-paper_trade_scheduler.py          定时任务入口
-        │
-        ├── weekly_buy_job()      每周选股开仓
-        ├── daily_sell_job()       每日检查平仓
-        └── weekly_snapshot_job()  每周持仓快照
-              │
-              ▼
-paper_trade.py                    交易引擎
-```
-
----
-
-## 9. API 端点一览
-
-**数据源（通用路由）**：
-```
-GET /api/v1/sources                          列出所有数据源（含 sentiment_analysis）
-GET /api/v1/sources/{id}/dates               可用日期
-GET /api/v1/sources/{id}/list?date=           按日期查询
-GET /api/v1/sources/{id}/search?q=&limit=    关键词搜索
-GET /api/v1/sources/{id}/latest?limit=       最新 N 条
-```
-
-**情绪分析 🆕**：
-```
-GET  /api/v1/sentiment/analysis              完整五因子分析（核心接口）
-GET  /api/v1/sentiment/advice                仅返回操作建议（轻量）
-GET  /api/v1/sentiment/factors               五因子评分明细
-GET  /api/v1/sentiment/market                市场行情快照
-GET  /api/v1/sentiment/report/latest         最新报告信息
-GET  /api/v1/sentiment/report/download/{fn}  下载 HTML 报告
-POST /api/v1/sentiment/refresh               手动触发分析刷新
-```
-
-**实时数据**：
-```
-GET /api/v1/realtime/quotes
-GET /api/v1/realtime/conditions
-GET /api/v1/realtime/precious-metals
-```
-
-**策略**：
-```
-GET /api/v1/strategies
-GET /api/v1/strategies/{id}?date=&top=
-GET /api/v1/strategies/industry_leader_consensus?date=&industry=&listing=&limit=  🆕
-```
-
-**行业龙头池 🆕**：
-```
-GET    /api/v1/industry-leaders/categories
-POST   /api/v1/industry-leaders/categories
-GET    /api/v1/industry-leaders/categories/{code}?recursive=1&listing=
-GET    /api/v1/industry-leaders/leaders?industry=&tier=&tag=&listing=&active=&limit=
-POST   /api/v1/industry-leaders/leaders
-PATCH  /api/v1/industry-leaders/leaders/{id}
-DELETE /api/v1/industry-leaders/leaders/{id}
-GET    /api/v1/industry-leaders/leaders/{id}/history
-GET    /api/v1/industry-leaders/leaders/diff?from=&to=&industry=&listing=
-GET    /api/v1/industry-leaders/by-stock/{code}?listing=&active=
-POST   /api/v1/industry-leaders/import?source=all&date=
-GET    /api/v1/industry-leaders/export?fmt=json|csv
-GET    /api/v1/industry-leaders/backtest/consensus?start=&end=&industry=&top=&watch=
-GET    /api/v1/industry-leaders/auto-pool/suggest?min_score=&min_events=
-```
-
-**模拟交易**：
-```
-GET  /api/v1/paper-trade/overview
-GET  /api/v1/paper-trade/positions
-POST /api/v1/paper-trade/positions/refresh
-GET  /api/v1/paper-trade/trades
-```
-
-**定时任务**：
-```
-GET/POST     /api/v1/cron/tasks
-PATCH/DELETE /api/v1/cron/tasks/{id}
-POST         /api/v1/cron/tasks/{id}/run
-GET          /api/v1/cron/logs
-```
-
----
-
-## 10. 当前架构优势
-
-1. **handler 注册模式**：新数据源无需改路由代码，实现 handler dict 即可接入
-2. **lazy 加载**：handler 首次访问时才实例化，避免循环导入和启动开销
-3. **router 组合**：FastAPI 多 router 组装，各功能域独立
-4. **存储/实时分离**：需要存储的走 SQLite，实时数据直接透传
-5. **爬虫独立**：每个 `crawl_*.py` 是独立脚本，可单独调试和运行
-6. **策略可组合**：策略层从多数据源取数据交叉分析，与数据源解耦
-7. **情绪分析内嵌** 🆕：五因子模型直接调用 DB 和策略函数，不走 HTTP，零开销
-8. **缓存模式** 🆕：情绪分析结果缓存在 SQLite，API 读缓存 <10ms 响应
-9. **行业龙头池** 🆕：手工 + 4 源自动归集 + 衰减/降级/退池闭环 + 多源共振自动入池 + ST 自动检测 + 回测脚本 + 前端面板
-10. **MySQL 适配层** 🆕：`db_connection.py` 把 SQLite 风格 SQL 运行时透明适配到 MySQL（`?` → `%s`、`ON CONFLICT` → `ON DUPLICATE KEY UPDATE`、`excluded.x` → `VALUES(x)`、保留字列名反引号、DDL 前缀索引等）；线程级连接池复用 RDS 长连
-11. **管理操作闸门** 🆕：定时任务 CRUD/执行/日志、模拟交易写操作统一由 `FIN_DATA_ADMIN_PASSWORD` 保护，服务端 `Depends(require_admin_password)` + 前端 sessionStorage 缓存
-12. **金十 MCP 标准协议** 🆕：`jin10_handler.py` 直接走 MCP over HTTP（initialize → notifications/initialized → tools/call），SSE 响应 + `structuredContent` 优先，零外部 CLI 依赖
-
----
-
-## 11. 目录结构
-
-```
-fin-data/
-├── query_api.py                 # FastAPI 入口
-├── db.py                        # 数据库层（schema + CRUD，14 张表）
-├── db_connection.py             # 🆕 SQLite/MySQL 适配层 + 线程级连接池
-├── db_config.py                 # 🆕 DB 连接参数（读 .env）
-├── sources.py                   # 数据源注册表（11 个数据源，含 industry_leaders 🆕）
-├── api_routes.py                # 通用数据源路由
-├── sentiment_routes.py          # 🆕 情绪分析路由
-├── strategy_routes.py           # 策略路由
-├── paper_trade_routes.py        # 模拟交易路由（3 个写操作带密码闸门 🆕）
-├── cron_routes.py               # 定时任务路由 + require_admin_password 🆕
-├── cron_store.py                # 任务持久化与执行
-├── scheduler.py                 # APScheduler 包装
-├── paper_trade.py               # 模拟交易引擎
-├── paper_trade_scheduler.py     # 模拟交易定时任务
-├── sync_to_db.py                # JSON → DB 同步（SQLite / MySQL 双模式）
-├── crawl_ths_flash.py           # 爬虫：同花快讯
-├── crawl_yp_topic.py            # 爬虫：优品题材
-├── crawl_xuangubao_pool.py      # 爬虫：选股通全
-├── crawl_eastmoney_org_trade.py # 爬虫：东财机构买卖
-├── crawl_emo_mover_interpret.py # 爬虫：情绪异动
-├── crawl_sentiment_popular.py   # 爬虫：人气股
-├── crawl_sentiment.py           # 🆕 爬虫：情绪分析
-├── sentiment/                   # 🆕 情绪分析子包
-│   ├── __init__.py config.py analyzer.py scraper.py
-│   ├── multi_factor.py report_generator.py
-│   └── templates/report.html
-├── realtime_quotes.py           # 实时：腾讯行情
-├── realtime_conditions.py       # 实时：海通条件选股
-├── realtime_precious_metals.py  # 实时：贵金属
-├── jin10_handler.py             # 🆕 金十 MCP（标准 HTTP + SSE）
-├── tushare_handler.py           # Tushare 金融数据
-├── strategies/                  # 策略算法（6 个，含 industry_leader_consensus 🆕）
-│   └── strategies.py
-├── industry_leaders/            # 🆕 行业龙头池子项目
-│   ├── schema.py store.py importer.py exporter.py routes.py cli.py
-│   ├── strategy_adapter.py backtest.py
-│   └── seeds/ (12 个主题种子包)
-├── requirements.txt             # Python 依赖
-├── .env.example                 # FIN_DATA_ADMIN_PASSWORD /
-│                                #     JIN10_MCP_TOKEN / DB_* 等环境变量模板
-├── deploy.sh                    # 部署管理脚本（.env 手写解析器）
-├── data/                        # 数据文件（运行时生成）
-│   └── fin_data.db              # SQLite 模式的数据库
-├── static/                      # Web UI
-│   ├── new_index.html           # 🆕 Claude 风格 SPA 入口
-│   ├── new_app.js               # 🆕 SPA 路由 + api/apiAdmin/密码模态
-│   ├── new_style.css            # 🆕 Claude 暖色调 + 毛玻璃组件
-│   ├── page_dashboard.js        # 🆕 总览（指数/情绪/红K/快讯/热门题材）
-│   ├── page_search.js           # 🆕 7 源统一检索
-│   ├── page_strategy.js         # 🆕 策略观察池
-│   ├── page_conditions.js       # 🆕 条件选股
-│   ├── page_leaders.js          # 🆕 行业龙头
-│   ├── page_trade.js            # 🆕 模拟交易（含 3 个管理动作）
-│   ├── page_precious.js         # 🆕 贵金属行情
-│   ├── page_system.js           # 🆕 系统（定时任务 毛玻璃密码闸门 + 红K 排行）
-│   ├── index.html / app.js / style.css   # 旧版前端（保留在 /legacy 路径）
-│   └── paper_trade_snippet.*              # 旧版专用片段
-├── tests/                       # 测试
-├── scripts/                     # 辅助脚本（含 fix_yp_topic_dups.py 🆕 去重迁移）
-└── docs/                        # 文档
-```
-
----
-
-## 12. MySQL 迁移与适配层 🆕
-
-从 SQLite 单机迁移到阿里云 RDS MySQL，新增 `db_connection.py` 在**不改业务代码**的前提下做双后端兼容。
-
-### 12.1 SQL 风格适配（运行时）
-
-`_adapt_sql(sql, for_mysql=True)` 每次 `cursor.execute` 前把 SQL 从 SQLite 风格改写成 MySQL 风格：
-
-| SQLite 风格 | MySQL 目标 |
-|-------------|-----------|
-| `?` 占位符 | `%s` |
-| `INSERT OR REPLACE INTO` | `REPLACE INTO` |
-| `INSERT OR IGNORE INTO` | `INSERT IGNORE INTO` |
-| `ON CONFLICT(x) DO UPDATE SET c=excluded.c` | `ON DUPLICATE KEY UPDATE c=VALUES(c)` |
-| `substr(` | `SUBSTRING(` |
-| `date('now', '-N days')` | `DATE_SUB(CURDATE(), INTERVAL N DAY)` |
-| 保留字列名（`date` / `rank` / `status` …）| 自动反引号 |
-
-连接与 cursor 的 `execute` / `executemany` 双层都走这个适配，避免老代码里 `conn.cursor().execute("?,?,?")` 绕过连接级适配漏网。
-
-### 12.2 DDL 适配（建表/索引）
-
-`adapt_schema(sqlite_ddl)` 把 CREATE 语句改写成 MySQL 可执行版本：
-
-- `INTEGER PRIMARY KEY AUTOINCREMENT` → `INT AUTO_INCREMENT PRIMARY KEY`
-- `TEXT` → `VARCHAR(512)`（UNIQUE/索引涉及的列改 VARCHAR(191)）
-- 对 `TEXT DEFAULT CURRENT_TIMESTAMP` 整列改 `DATETIME DEFAULT CURRENT_TIMESTAMP`（MySQL 不允许 VARCHAR 默认 CURRENT_TIMESTAMP）
-- 表尾加 `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
-- `CREATE INDEX IF NOT EXISTS` → `CREATE INDEX`（MySQL < 8.0 不支持 IF NOT EXISTS）
-- `CREATE UNIQUE INDEX ... WHERE ...` → 剥掉 `WHERE`（MySQL 不支持过滤索引，业务层自行保证）
-- **给 CREATE INDEX 里引用的 VARCHAR 列自动加 `(191)` 前缀索引** —— 规避 utf8mb4 下 key-length 3072B 限制，对遗留 VARCHAR(512) 表也能建索引
-
-### 12.3 连接池
-
-远程 RDS 每次 TCP+TLS+auth 往返 100-500ms，业务层每个函数 `get_connection/close` 累积到秒级。
-
-`threading.local()` 线程级缓存连接：
-
-- 首次调用时真建
-- 复用前 `ping(reconnect=True)` 保活
-- `_MySQLConnectionWrapper.close()` 在 `pooled=True` 时**只 rollback 不真关**，连接回池
-- 坏连接自动剔除，下次 `get_connection` 重建
-
-FastAPI 的 anyio threadpool 里每个 worker 线程各自维护一个长连接，无需额外加锁；避免多线程共享 pymysql 连接造成协议状态错乱。
-
-### 12.4 DictCursor + 双访问行
-
-MySQL 用 `pymysql.cursors.DictCursor` 返回 dict 行。老代码大量 `r[0]` 位置访问（SQLite Row 风格）。`_MySQLCursorWrapper` 把每行包成 `_Row`（dict 子类），支持 `row[int]` 按插入顺序取值 + `row['col']`，无需改业务代码。
-
-### 12.5 DDL 去重
-
-`_SCHEMA_EXECUTED: set[int]` 进程级缓存，`execute_schema(SCHEMA_SQL)` 和 `conn.executescript(fragment)` 都走这个缓存，同一段 DDL 在一个进程里只真跑一次，避免 `_ensure_*_tables` 每次 DB 访问都打一圈网络往返。
-
----
-
-## 13. 安全与凭证 🆕
-
-### 13.1 管理密码
-
-环境变量 `FIN_DATA_ADMIN_PASSWORD` 保护所有"改状态"与"看敏感日志"的端点：
-
-```
-POST   /api/v1/cron/tasks                  新增任务
-PATCH  /api/v1/cron/tasks/{id}             编辑/启用停用
-DELETE /api/v1/cron/tasks/{id}             删除
-POST   /api/v1/cron/tasks/{id}/run         立即执行
-GET    /api/v1/cron/tasks                  列表（也保护）
-GET    /api/v1/cron/tasks/{id}
-GET    /api/v1/cron/tasks/{id}/logs
-GET    /api/v1/cron/logs
-GET    /api/v1/cron/logs/{id}
-
-POST   /api/v1/paper-trade/positions/refresh
-POST   /api/v1/paper-trade/runs/execute
-POST   /api/v1/paper-trade/runs/close-due
-```
-
-机制：
-- 客户端请求头 `X-Admin-Password` 携带
-- 服务端 `cron_routes.require_admin_password` 用 `hmac.compare_digest` 对比环境变量，防时序攻击
-- 环境变量未设置 → **503** `服务端未配置管理密码`（默认拒绝，而非默认放开）
-- 密码错 → **401**
-- 前端 `apiAdmin()` 首次触发时弹 Claude 风格模态收集密码，`sessionStorage` 缓存到关标签页；401 自动清缓存重问
-
-### 13.2 第三方凭证
-
-| 环境变量 | 用途 | 备注 |
-|---------|------|------|
-| `JIN10_MCP_TOKEN` | 金十数据 MCP Bearer token | 走标准 HTTP 协议，详见 §12 |
-| `JIN10_MCP_ENDPOINT` | 可选，覆盖默认 `https://mcp.jin10.com/mcp` | |
-
-情绪分析社区文本源为东方财富股吧/基金吧 + 同花顺快讯，**不再依赖雪球 Cookie，也不再降级到 mock 数据**。
-
-所有第三方凭证**只从 env 读**，不落盘 / 不入 git。
-
-### 13.3 `.env` 加载
-
-`deploy.sh cmd_start` 启动 uvicorn 前自己手写解析 `.env`（不走 `source .env`），避免 `;` / `=` / 空格等字符被 shell 误解释。systemd 单元则用 `EnvironmentFile=-${FIN_DATA_DIR}/.env`。
+| 文件 | 角色 |
+|---|---|
+| [`docs/DATA_DICTIONARY.md`](./DATA_DICTIONARY.md) | **本轮**单库 88 表数据字典 |
+| [`docs/db_ref_map.md`](./db_ref_map.md) | 合并前代码引用地图（历史，保留原样） |
+| [`docs/old_db_readpath_20260819.md`](./old_db_readpath_20260819.md) | 2026-08-19 老表读路径（历史） |
+| [`docs/DATABASE.md`](./DATABASE.md) | 老平铺表说明书（字段仍可用于老表） |
+| `../db_inventory.md` | 2026-08-21 00:14 合并前盘点（历史） |
+| `../reports/migration_20260820.md` | 41 表迁入对照 |
+| `../reports/cleanup_20260820.md` | 54 表清理 |
+| `../reports/old_db_retire_plan_20260820.md` | 双写收口 / 空表根因（方案，非执行记录） |

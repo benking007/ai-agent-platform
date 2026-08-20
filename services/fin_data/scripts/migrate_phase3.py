@@ -164,7 +164,7 @@ def count_table(cur, qualified: str) -> int:
 
 
 def describe_columns(cur, schema: str, table: str) -> list[str]:
-    cur.execute(f"DESCRIBE `{schema}`.`{table}`" if schema != DB_NAME else f"DESCRIBE `{table}`")
+    cur.execute(f"DESCRIBE `{schema}_{table}`" if schema != DB_NAME else f"DESCRIBE `{table}`")
     return [r["Field"] for r in cur.fetchall()]
 
 
@@ -253,7 +253,7 @@ def _lookup_iid(cache: dict[str, int], raw: Any, default_market: Optional[str] =
 
 
 def load_symbol_ids(cur) -> dict[str, int]:
-    cur.execute("SELECT id, symbol FROM `core`.`instruments`")
+    cur.execute("SELECT id, symbol FROM `core_instruments`")
     return {r["symbol"]: int(r["id"]) for r in cur.fetchall()}
 
 
@@ -305,7 +305,7 @@ def exec_schema_sql(cur, path: str) -> list[tuple[str, str, bool, str]]:
     results = []
     for name, uk in EXPECTED_TABLES:
         schema, table = name.split(".", 1)
-        ok = table_exists(cur, schema, table)
+        ok = table_exists(cur, DB_NAME, f"{schema}_{table}")
         results.append((name, uk, ok, "created_or_exists" if ok else "MISSING"))
     return results
 
@@ -367,10 +367,10 @@ def print_precheck(cur) -> None:
     log("\n======== 新表 ========")
     for name, _uk in EXPECTED_TABLES:
         schema, table = name.split(".", 1)
-        if not table_exists(cur, schema, table):
+        if not table_exists(cur, DB_NAME, f"{schema}_{table}"):
             log(f"{name}: ABSENT")
             continue
-        n = count_table(cur, f"`{schema}`.`{table}`")
+        n = count_table(cur, f"`{schema}_{table}`")
         log(f"{name}: {n}")
 
 
@@ -382,7 +382,7 @@ def migrate_news_flash(cur, conn, page_size: int) -> dict:
     processed = inserted = skipped = error = 0
     last_id = 0
     sql = (
-        "INSERT IGNORE INTO `text`.`news_flash` "
+        "INSERT IGNORE INTO `text_news_flash` "
         "(`source`,`seq`,`title`,`summary`,`create_time`,`stocks_json`,`tags_json`) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s)"
     )
@@ -422,7 +422,7 @@ def migrate_news_flash(cur, conn, page_size: int) -> dict:
         write_progress(
             f"  news_flash 进度 processed={processed}/{old} inserted~={inserted} last_id={last_id}"
         )
-    new_cnt = count_table(cur, "`text`.`news_flash`")
+    new_cnt = count_table(cur, "`text_news_flash`")
     log(f"  news_flash old={old} processed={processed} inserted={inserted} skipped={skipped} error={error} → new={new_cnt}")
     return {
         "source": src, "old": old, "new": new_cnt,
@@ -439,7 +439,7 @@ def migrate_opinion(cur, conn, cache: dict[str, int], page_size: int) -> dict:
     last_id = 0
     t0 = time.time()
     sql = (
-        "INSERT IGNORE INTO `text`.`opinion` "
+        "INSERT IGNORE INTO `text_opinion` "
         "(`source`,`ts`,`instrument_id`,`content`,`sentiment_score`,`mover_type`,`tags_json`) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s)"
     )
@@ -480,7 +480,7 @@ def migrate_opinion(cur, conn, cache: dict[str, int], page_size: int) -> dict:
                 f"inserted~={inserted} skipped={skipped} error={error} "
                 f"last_id={last_id} elapsed={time.time()-t0:.1f}s"
             )
-    new_cnt = count_table(cur, "`text`.`opinion`")
+    new_cnt = count_table(cur, "`text_opinion`")
     log(
         f"  opinion old={old} processed={processed} inserted={inserted} "
         f"skipped={skipped} error={error} → new={new_cnt} "
@@ -512,26 +512,26 @@ def verify(cur) -> dict:
     ]
     for name, _uk in EXPECTED_TABLES:
         schema, table = name.split(".", 1)
-        if not table_exists(cur, schema, table):
+        if not table_exists(cur, DB_NAME, f"{schema}_{table}"):
             out["new_counts"][name] = None
         else:
-            out["new_counts"][name] = count_table(cur, f"`{schema}`.`{table}`")
+            out["new_counts"][name] = count_table(cur, f"`{schema}_{table}`")
     for old, new_label in pairs:
         old_n = count_table(cur, f"`{old}`") if table_exists(cur, DB_NAME, old) else None
         out["counts"].append({"old_table": old, "old_rows": old_n, "new": new_label})
 
-    if table_exists(cur, "text", "news_flash"):
+    if table_exists(cur, DB_NAME, "text_news_flash"):
         cur.execute(
             "SELECT source, seq, title, create_time, stocks_json, tags_json "
-            "FROM `text`.`news_flash` ORDER BY create_time DESC LIMIT 1"
+            "FROM `text_news_flash` ORDER BY create_time DESC LIMIT 1"
         )
         out["samples"]["news_flash"] = cur.fetchone()
 
-    if table_exists(cur, "text", "opinion"):
+    if table_exists(cur, DB_NAME, "text_opinion"):
         cur.execute(
             "SELECT o.source, o.ts, i.symbol, o.mover_type, LEFT(o.content, 80) AS content "
-            "FROM `text`.`opinion` o "
-            "JOIN `core`.`instruments` i ON i.id = o.instrument_id "
+            "FROM `text_opinion` o "
+            "JOIN `core_instruments` i ON i.id = o.instrument_id "
             "WHERE i.symbol IN ('600127.SH','600519.SH','000001.SZ') "
             "ORDER BY o.ts DESC LIMIT 3"
         )
@@ -539,8 +539,8 @@ def verify(cur) -> dict:
         if not rows:
             cur.execute(
                 "SELECT o.source, o.ts, i.symbol, o.mover_type, LEFT(o.content, 80) AS content "
-                "FROM `text`.`opinion` o "
-                "JOIN `core`.`instruments` i ON i.id = o.instrument_id "
+                "FROM `text_opinion` o "
+                "JOIN `core_instruments` i ON i.id = o.instrument_id "
                 "ORDER BY o.ts DESC LIMIT 3"
             )
             rows = list(cur.fetchall())

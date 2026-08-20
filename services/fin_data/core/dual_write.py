@@ -122,7 +122,7 @@ def load_symbol_ids() -> dict[str, int]:
         return _IID_CACHE
     conn = _conn()
     try:
-        cur = conn.execute("SELECT id, symbol FROM `core`.`instruments`")
+        cur = conn.execute("SELECT id, symbol FROM `core_instruments`")
         cache = {str(r["symbol"]): int(r["id"]) for r in cur.fetchall()}
         _IID_CACHE = cache
         _IID_CACHE_TS = now
@@ -206,7 +206,7 @@ def write_news_flash(items: list[dict]) -> int:
     if not payload:
         return 0
     sql = """
-        INSERT INTO `text`.`news_flash`
+        INSERT INTO `text_news_flash`
             (`source`,`seq`,`title`,`summary`,`create_time`,`stocks_json`,`tags_json`)
         VALUES (?,?,?,?,?,?,?)
         ON DUPLICATE KEY UPDATE
@@ -254,7 +254,7 @@ def write_concept_topic(items: list[dict], date_str: str, source_id: str = "yp_t
     if not payload:
         return 0
     sql = """
-        INSERT INTO `flow`.`concept_topic`
+        INSERT INTO `flow_concept_topic`
             (`source`,`date`,`plate_code`,`plate_name`,`parent_name`,`drive_logic`,
              `level`,`cons_total`,`score`,`factors_json`,`tags_json`)
         VALUES (?,?,?,?,?,?,?,?,?,?,?)
@@ -281,7 +281,7 @@ def _lookup_new_topic_id(source: str, date_str: str, plate_code: str) -> Optiona
     conn = _conn()
     try:
         cur = conn.execute(
-            "SELECT id FROM `flow`.`concept_topic` "
+            "SELECT id FROM `flow_concept_topic` "
             "WHERE source=? AND date=? AND plate_code=? LIMIT 1",
             (source, date_str, plate_code),
         )
@@ -365,7 +365,7 @@ def write_topic_stocks(topic_id: int, date_str: str, stocks: list[dict]) -> int:
     if not payload:
         return 0
     sql = """
-        INSERT INTO `flow`.`topic_stocks`
+        INSERT INTO `flow_topic_stocks`
             (`topic_id`,`instrument_id`,`date`,`trade_date`,`reason`)
         VALUES (?,?,?,?,?)
         ON DUPLICATE KEY UPDATE
@@ -426,7 +426,7 @@ def write_stock_pool(date_str: str, pools: dict[str, list[dict]]) -> int:
     if not payload:
         return 0
     sql = """
-        INSERT INTO `flow`.`stock_pool`
+        INSERT INTO `flow_stock_pool`
             (`source`,`date`,`instrument_id`,`pool_type`,`reason`)
         VALUES (?,?,?,?,?)
         ON DUPLICATE KEY UPDATE
@@ -487,7 +487,7 @@ def write_dragon_tiger(date_str: str, items: list[dict]) -> int:
     if not payload:
         return 0
     sql = """
-        INSERT INTO `flow`.`dragon_tiger`
+        INSERT INTO `flow_dragon_tiger`
             (`instrument_id`,`trade_date`,`seat_type`,`seq`,`seat_name`,
              `buy_amt`,`sell_amt`,`net_buy`)
         VALUES (?,?,?,?,?,?,?,?)
@@ -534,7 +534,7 @@ def write_opinion(items: list[dict]) -> int:
     if not payload:
         return 0
     sql = """
-        INSERT INTO `text`.`opinion`
+        INSERT INTO `text_opinion`
             (`source`,`ts`,`instrument_id`,`content`,`sentiment_score`,`mover_type`,`tags_json`)
         VALUES (?,?,?,?,?,?,?)
         ON DUPLICATE KEY UPDATE
@@ -576,7 +576,7 @@ def write_popularity(date_str: str, items: list[dict]) -> int:
     if not payload:
         return 0
     sql = """
-        INSERT INTO `flow`.`popularity`
+        INSERT INTO `flow_popularity`
             (`instrument_id`,`date`,`rank`,`rank_diff`,`last_pct`,`circulation_value`)
         VALUES (?,?,?,?,?,?)
         ON DUPLICATE KEY UPDATE
@@ -618,7 +618,7 @@ def write_sentiment(data: dict) -> int:
         as_json(data.get("distribution") or data.get("distribution_json") or {}),
     )]
     sql = """
-        INSERT INTO `flow`.`sentiment`
+        INSERT INTO `flow_sentiment`
             (`date`,`time`,`composite_score`,`level`,`action`,`direction`,
              `factors_json`,`advice_json`,`distribution_json`)
         VALUES (?,?,?,?,?,?,?,?,?)
@@ -680,7 +680,7 @@ def write_kline_stats(stats: list[dict], date_str: str) -> int:
     if not payload:
         return 0
     sql = """
-        INSERT INTO `market`.`kline_stats` (
+        INSERT INTO `market_kline_stats` (
             `instrument_id`,`trade_date`,`latest_close`,`latest_pct_chg`,
             `consecutive_red_days`,`red_days_in_period`,`period_days`,`period_change_pct`,
             `volume`,`volume_ma5`,`volume_ratio`,`natural_red_days`,
@@ -739,7 +739,7 @@ def write_hk_kline_stats(stats: list[dict], date_str: str) -> int:
     if not payload:
         return 0
     sql = """
-        INSERT INTO `market`.`hk_kline_stats` (
+        INSERT INTO `market_hk_kline_stats` (
             `instrument_id`,`trade_date`,`latest_close`,`latest_pct_chg`,
             `consecutive_red_days`,`red_days_in_period`,`period_days`,
             `period_change_pct`,`created_at`

@@ -25,15 +25,15 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 STALE_THRESHOLD_DAYS = 3  # 超过 3 个自然日未更新 → stale
 
 DATA_SOURCES = [
-    {"name": "ths_flash",           "table": "text.news_flash",     "date_col": "create_time", "label": "同花顺快讯",       "stale_days": 3, "fallback": ("ths_flash", "date")},
-    {"name": "yp_topic",            "table": "flow.concept_topic",  "date_col": "date",        "label": "优品题材",         "stale_days": 3, "fallback": ("yp_topic_daily", "date")},
-    {"name": "xuangubao_pool",      "table": "flow.stock_pool",     "date_col": "date",        "label": "选股通全池",       "stale_days": 3, "fallback": ("xuangubao_pool", "date")},
-    {"name": "eastmoney_org_trade", "table": "flow.dragon_tiger",   "date_col": "trade_date",  "label": "机构交易席位",     "stale_days": 3, "fallback": ("eastmoney_org_trade", "date")},
-    {"name": "emo_mover_interpret", "table": "text.opinion",        "date_col": "ts",          "label": "情绪异动解读",     "stale_days": 3, "fallback": ("emo_mover_interpret", "date"), "dual": True},
-    {"name": "sentiment_popular",   "table": "flow.popularity",     "date_col": "date",        "label": "人气榜",           "stale_days": 3, "fallback": ("sentiment_popular", "date")},
-    {"name": "daily_kline",         "table": "market.daily_kline",  "date_col": "trade_date",  "label": "A股日线",          "stale_days": 3},
-    {"name": "kline_stats",         "table": "market.kline_stats",    "date_col": "trade_date", "label": "红K线统计(A股)",   "stale_days": 3, "fallback": ("kline_stats", "date")},
-    {"name": "hk_kline_stats",     "table": "market.hk_kline_stats", "date_col": "trade_date", "label": "红K线统计(港股)",  "stale_days": 3, "fallback": ("hk_kline_stats", "date")},
+    {"name": "ths_flash",           "table": "text_news_flash",     "date_col": "create_time", "label": "同花顺快讯",       "stale_days": 3, "fallback": ("ths_flash", "date")},
+    {"name": "yp_topic",            "table": "flow_concept_topic",  "date_col": "date",        "label": "优品题材",         "stale_days": 3, "fallback": ("yp_topic_daily", "date")},
+    {"name": "xuangubao_pool",      "table": "flow_stock_pool",     "date_col": "date",        "label": "选股通全池",       "stale_days": 3, "fallback": ("xuangubao_pool", "date")},
+    {"name": "eastmoney_org_trade", "table": "flow_dragon_tiger",   "date_col": "trade_date",  "label": "机构交易席位",     "stale_days": 3, "fallback": ("eastmoney_org_trade", "date")},
+    {"name": "emo_mover_interpret", "table": "text_opinion",        "date_col": "ts",          "label": "情绪异动解读",     "stale_days": 3, "fallback": ("emo_mover_interpret", "date"), "dual": True},
+    {"name": "sentiment_popular",   "table": "flow_popularity",     "date_col": "date",        "label": "人气榜",           "stale_days": 3, "fallback": ("sentiment_popular", "date")},
+    {"name": "daily_kline",         "table": "market_daily_kline",  "date_col": "trade_date",  "label": "A股日线",          "stale_days": 3},
+    {"name": "kline_stats",         "table": "market_kline_stats",    "date_col": "trade_date", "label": "红K线统计(A股)",   "stale_days": 3, "fallback": ("kline_stats", "date")},
+    {"name": "hk_kline_stats",     "table": "market_hk_kline_stats", "date_col": "trade_date", "label": "红K线统计(港股)",  "stale_days": 3, "fallback": ("hk_kline_stats", "date")},
 ]
 
 _DASHBOARD_CACHE_TTL_SECONDS = max(

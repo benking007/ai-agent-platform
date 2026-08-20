@@ -3,14 +3,12 @@
 -- 本轮只建表，不迁老表大表数据。
 -- MySQL：CREATE SCHEMA ≡ CREATE DATABASE
 
-CREATE DATABASE IF NOT EXISTS `fundamental` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE IF NOT EXISTS `flow` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------------------
 -- fundamental（基本面层，6 表）
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE IF NOT EXISTS `fundamental`.`financial_statement` (
+CREATE TABLE IF NOT EXISTS `fundamental_financial_statement` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `report_type` VARCHAR(8) NOT NULL COMMENT 'Q1/H1/Q3/年报',
@@ -25,7 +23,7 @@ CREATE TABLE IF NOT EXISTS `fundamental`.`financial_statement` (
   KEY `idx_fin_stmt_inst_end` (`instrument_id`, `end_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `fundamental`.`fina_indicator` (
+CREATE TABLE IF NOT EXISTS `fundamental_fina_indicator` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `end_date` DATE NOT NULL,
@@ -65,7 +63,7 @@ CREATE TABLE IF NOT EXISTS `fundamental`.`fina_indicator` (
   UNIQUE KEY `uk_fina_ind_inst_end` (`instrument_id`, `end_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `fundamental`.`earnings_forecast` (
+CREATE TABLE IF NOT EXISTS `fundamental_earnings_forecast` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `end_date` DATE NOT NULL,
@@ -79,7 +77,7 @@ CREATE TABLE IF NOT EXISTS `fundamental`.`earnings_forecast` (
   UNIQUE KEY `uk_earn_fcst` (`instrument_id`, `end_date`, `report_type`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `fundamental`.`consensus_estimate` (
+CREATE TABLE IF NOT EXISTS `fundamental_consensus_estimate` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `forecast_year` INT NOT NULL,
@@ -94,7 +92,7 @@ CREATE TABLE IF NOT EXISTS `fundamental`.`consensus_estimate` (
   UNIQUE KEY `uk_consensus` (`instrument_id`, `forecast_year`, `source`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `fundamental`.`f10_profile` (
+CREATE TABLE IF NOT EXISTS `fundamental_f10_profile` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `company_info_json` JSON DEFAULT NULL,
@@ -105,7 +103,7 @@ CREATE TABLE IF NOT EXISTS `fundamental`.`f10_profile` (
   UNIQUE KEY `uk_f10_profile_inst` (`instrument_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `fundamental`.`corporate_governance` (
+CREATE TABLE IF NOT EXISTS `fundamental_corporate_governance` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `event_type` VARCHAR(24) NOT NULL COMMENT 'holder_change/management/dividend/unlock/buyback/pledge',
@@ -119,7 +117,7 @@ CREATE TABLE IF NOT EXISTS `fundamental`.`corporate_governance` (
 -- flow（市场数据层，13 表）
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE IF NOT EXISTS `flow`.`money_flow` (
+CREATE TABLE IF NOT EXISTS `flow_money_flow` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `trade_date` DATE NOT NULL,
@@ -134,7 +132,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`money_flow` (
   KEY `idx_money_flow_trade_date` (`trade_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`margin` (
+CREATE TABLE IF NOT EXISTS `flow_margin` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `trade_date` DATE NOT NULL,
@@ -146,7 +144,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`margin` (
   UNIQUE KEY `uk_margin_inst_date` (`instrument_id`, `trade_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`hsgt_flow` (
+CREATE TABLE IF NOT EXISTS `flow_hsgt_flow` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `market` VARCHAR(8) NOT NULL,
   `trade_date` DATE NOT NULL,
@@ -158,7 +156,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`hsgt_flow` (
   UNIQUE KEY `uk_hsgt_mkt_date_dir` (`market`, `trade_date`, `direction`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`block_trade` (
+CREATE TABLE IF NOT EXISTS `flow_block_trade` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `trade_date` DATE NOT NULL,
@@ -171,7 +169,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`block_trade` (
   UNIQUE KEY `uk_block_trade` (`instrument_id`, `trade_date`, `seq`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`dragon_tiger` (
+CREATE TABLE IF NOT EXISTS `flow_dragon_tiger` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `trade_date` DATE NOT NULL,
@@ -186,7 +184,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`dragon_tiger` (
   KEY `idx_dragon_tiger_trade_date` (`trade_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`sector_daily` (
+CREATE TABLE IF NOT EXISTS `flow_sector_daily` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `industry_id` BIGINT NOT NULL,
   `trade_date` DATE NOT NULL,
@@ -202,7 +200,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`sector_daily` (
   UNIQUE KEY `uk_sector_daily` (`industry_id`, `trade_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`concept_topic` (
+CREATE TABLE IF NOT EXISTS `flow_concept_topic` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `source` VARCHAR(32) NOT NULL,
   `date` DATE NOT NULL,
@@ -219,7 +217,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`concept_topic` (
   UNIQUE KEY `uk_concept_topic` (`source`, `date`, `plate_code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`topic_stocks` (
+CREATE TABLE IF NOT EXISTS `flow_topic_stocks` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `topic_id` BIGINT NOT NULL,
   `instrument_id` BIGINT NOT NULL,
@@ -230,7 +228,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`topic_stocks` (
   UNIQUE KEY `uk_topic_stocks` (`topic_id`, `instrument_id`, `date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`stock_pool` (
+CREATE TABLE IF NOT EXISTS `flow_stock_pool` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `source` VARCHAR(32) NOT NULL,
   `date` DATE NOT NULL,
@@ -241,7 +239,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`stock_pool` (
   UNIQUE KEY `uk_stock_pool` (`source`, `date`, `instrument_id`, `pool_type`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`popularity` (
+CREATE TABLE IF NOT EXISTS `flow_popularity` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `date` DATE NOT NULL,
@@ -254,7 +252,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`popularity` (
   KEY `idx_popularity_date` (`date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`sentiment` (
+CREATE TABLE IF NOT EXISTS `flow_sentiment` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `date` DATE NOT NULL,
   `time` VARCHAR(16) NOT NULL,
@@ -269,7 +267,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`sentiment` (
   UNIQUE KEY `uk_sentiment_date_time` (`date`, `time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`institutional_holdings` (
+CREATE TABLE IF NOT EXISTS `flow_institutional_holdings` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `instrument_id` BIGINT NOT NULL,
   `report_date` DATE NOT NULL,
@@ -281,7 +279,7 @@ CREATE TABLE IF NOT EXISTS `flow`.`institutional_holdings` (
   UNIQUE KEY `uk_inst_hold` (`instrument_id`, `report_date`, `holder_type`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `flow`.`macro_indicator` (
+CREATE TABLE IF NOT EXISTS `flow_macro_indicator` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `source` VARCHAR(32) NOT NULL,
   `indicator_code` VARCHAR(32) NOT NULL,

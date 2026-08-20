@@ -256,7 +256,7 @@ def upsert(cur, conn, payload: list[tuple], dry_run: bool) -> dict:
     if dry_run or not payload:
         return stats
     sql = (
-        "INSERT INTO `core`.`instruments` "
+        "INSERT INTO `core_instruments` "
         "(`symbol`,`code`,`market`,`exchange`,`name`,`name_en`,"
         "`industry_l1`,`list_status`,`list_date`,`delist_date`,"
         "`currency`,`is_index`,`source_priority`) "
@@ -272,7 +272,7 @@ def upsert(cur, conn, payload: list[tuple], dry_run: bool) -> dict:
         "`source_priority`=LEAST(`source_priority`, VALUES(`source_priority`))"
     )
     before = {}
-    cur.execute("SELECT COUNT(*) c FROM `core`.`instruments`")
+    cur.execute("SELECT COUNT(*) c FROM `core_instruments`")
     before_n = int(cur.fetchone()["c"])
     for i in range(0, len(payload), 500):
         chunk = payload[i:i + 500]
@@ -285,7 +285,7 @@ def upsert(cur, conn, payload: list[tuple], dry_run: bool) -> dict:
             log(f"  upsert chunk fail: {ex}")
         if i == 0 or (i + 500) % 5000 < 500:
             log(f"  upsert progress {min(i + 500, len(payload))}/{len(payload)}")
-    cur.execute("SELECT COUNT(*) c FROM `core`.`instruments`")
+    cur.execute("SELECT COUNT(*) c FROM `core_instruments`")
     after_n = int(cur.fetchone()["c"])
     stats["inserted"] = max(0, after_n - before_n)
     stats["updated"] = max(0, len(payload) - stats["inserted"] - stats["error"])
@@ -296,7 +296,7 @@ def named_counts(cur) -> dict:
     cur.execute(
         "SELECT market, COUNT(*) c, "
         "SUM(name IS NOT NULL AND name<>'') named "
-        "FROM `core`.`instruments` WHERE market IN ('HK','US') GROUP BY market"
+        "FROM `core_instruments` WHERE market IN ('HK','US') GROUP BY market"
     )
     out = {r["market"]: {"total": int(r["c"]), "named": int(r["named"] or 0)} for r in cur.fetchall()}
     return out
@@ -308,7 +308,7 @@ def spot(cur, symbols: list[str]) -> list[dict]:
     ph = ",".join(["%s"] * len(symbols))
     cur.execute(
         "SELECT symbol, name, name_en, market, list_status, list_date, currency, source_priority "
-        f"FROM `core`.`instruments` WHERE symbol IN ({ph}) ORDER BY symbol",
+        f"FROM `core_instruments` WHERE symbol IN ({ph}) ORDER BY symbol",
         symbols,
     )
     return list(cur.fetchall())

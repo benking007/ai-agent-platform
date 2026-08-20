@@ -121,7 +121,7 @@ def seed_default_checks() -> int:
         cur = conn.cursor()
         for item in DEFAULT_CHECKS:
             cur.execute(
-                "INSERT IGNORE INTO `ops`.`quality_checks` "
+                "INSERT IGNORE INTO `ops_quality_checks` "
                 "(`scope`, `name`, `check_type`, `rule`, `threshold`, `schedule`, `enabled`) "
                 "VALUES (%s, %s, %s, %s, %s, %s, 1)",
                 (
@@ -147,7 +147,7 @@ def list_checks(*, enabled_only: bool = False) -> list[dict[str, Any]]:
         cur = conn.cursor()
         cur.execute(
             "SELECT id, scope, name, check_type, rule, threshold, schedule, enabled "
-            f"FROM `ops`.`quality_checks`{clause} ORDER BY id ASC"
+            f"FROM `ops_quality_checks`{clause} ORDER BY id ASC"
         )
         return [_row_check(r) for r in cur.fetchall()]
     finally:
@@ -168,7 +168,7 @@ def insert_result(
     try:
         cur = conn.cursor()
         cur.execute(
-            "INSERT INTO `ops`.`quality_results` "
+            "INSERT INTO `ops_quality_results` "
             "(`check_id`, `run_at`, `scope`, `result`, `score`, `details`) "
             "VALUES (%s, %s, %s, %s, %s, %s)",
             (int(check_id), run_at, scope, result, score, _dumps(details)),
@@ -205,8 +205,8 @@ def list_results(
         cur.execute(
             "SELECT r.id, r.check_id, r.run_at, r.scope, r.result, r.score, r.details, "
             "c.name, c.check_type, c.threshold "
-            "FROM `ops`.`quality_results` r "
-            "LEFT JOIN `ops`.`quality_checks` c ON c.id = r.check_id "
+            "FROM `ops_quality_results` r "
+            "LEFT JOIN `ops_quality_checks` c ON c.id = r.check_id "
             f"{clause} ORDER BY r.id DESC LIMIT %s",
             args + [limit],
         )
@@ -230,12 +230,12 @@ def latest_results_by_type() -> dict[str, dict[str, Any]]:
         cur.execute(
             "SELECT r.id, r.check_id, r.run_at, r.scope, r.result, r.score, r.details, "
             "c.name, c.check_type, c.threshold "
-            "FROM `ops`.`quality_results` r "
-            "JOIN `ops`.`quality_checks` c ON c.id = r.check_id "
+            "FROM `ops_quality_results` r "
+            "JOIN `ops_quality_checks` c ON c.id = r.check_id "
             "JOIN ("
             "  SELECT c2.check_type, MAX(r2.id) AS max_id "
-            "  FROM `ops`.`quality_results` r2 "
-            "  JOIN `ops`.`quality_checks` c2 ON c2.id = r2.check_id "
+            "  FROM `ops_quality_results` r2 "
+            "  JOIN `ops_quality_checks` c2 ON c2.id = r2.check_id "
             "  GROUP BY c2.check_type"
             ") t ON t.max_id = r.id "
             "ORDER BY c.check_type"
@@ -259,8 +259,8 @@ def has_alert_today(check_id: int, scope: str) -> bool:
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT a.id FROM `ops`.`quality_alerts` a "
-            "JOIN `ops`.`quality_results` r ON r.id = a.result_id "
+            "SELECT a.id FROM `ops_quality_alerts` a "
+            "JOIN `ops_quality_results` r ON r.id = a.result_id "
             "WHERE r.check_id = %s AND r.scope = %s AND DATE(r.run_at) = %s "
             "LIMIT 1",
             (int(check_id), scope, today),
@@ -283,7 +283,7 @@ def insert_alert(
     try:
         cur = conn.cursor()
         cur.execute(
-            "INSERT INTO `ops`.`quality_alerts` "
+            "INSERT INTO `ops_quality_alerts` "
             "(`result_id`, `level`, `message`, `channel`, `sent_at`, `status`) "
             "VALUES (%s, %s, %s, %s, %s, %s)",
             (int(result_id), (level or "warn")[:8], (message or "")[:512],
@@ -300,7 +300,7 @@ def mark_alert_sent(alert_id: int, status: str = "sent") -> None:
     try:
         cur = conn.cursor()
         cur.execute(
-            "UPDATE `ops`.`quality_alerts` SET status = %s, sent_at = %s WHERE id = %s",
+            "UPDATE `ops_quality_alerts` SET status = %s, sent_at = %s WHERE id = %s",
             (status, _now(), int(alert_id)),
         )
         conn.commit()
@@ -313,7 +313,7 @@ def count_pending_alerts() -> int:
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT COUNT(*) AS c FROM `ops`.`quality_alerts` WHERE status = 'pending'"
+            "SELECT COUNT(*) AS c FROM `ops_quality_alerts` WHERE status = 'pending'"
         )
         row = cur.fetchone()
         return int(row["c"]) if row else 0

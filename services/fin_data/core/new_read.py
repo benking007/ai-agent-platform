@@ -210,7 +210,7 @@ def list_news_flash_by_date(date_str: str) -> list[dict]:
             """
             SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
-              FROM `text`.`news_flash`
+              FROM `text_news_flash`
              WHERE source = 'ths_flash' AND DATE(create_time) = ?
              ORDER BY create_time ASC
              LIMIT ?
@@ -229,7 +229,7 @@ def list_news_flash_by_range(start_date: str, end_date: str) -> list[dict]:
             """
             SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
-              FROM `text`.`news_flash`
+              FROM `text_news_flash`
              WHERE source = 'ths_flash'
                AND DATE(create_time) >= ? AND DATE(create_time) <= ?
              ORDER BY create_time ASC
@@ -249,7 +249,7 @@ def list_news_flash_premarket(date_str: str) -> list[dict]:
             """
             SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
-              FROM `text`.`news_flash`
+              FROM `text_news_flash`
              WHERE source = 'ths_flash'
                AND DATE(create_time) = ?
                AND TIME(create_time) < '09:30:00'
@@ -272,7 +272,7 @@ def search_news_flash(keyword: str, limit: int = 100) -> list[dict]:
             """
             SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
-              FROM `text`.`news_flash`
+              FROM `text_news_flash`
              WHERE source = 'ths_flash'
                AND (title LIKE ? OR summary LIKE ?)
              ORDER BY create_time DESC
@@ -293,7 +293,7 @@ def get_news_flash_latest(limit: int = 20) -> list[dict]:
             """
             SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
-              FROM `text`.`news_flash`
+              FROM `text_news_flash`
              WHERE source = 'ths_flash'
              ORDER BY create_time DESC
              LIMIT ?
@@ -312,7 +312,7 @@ def get_news_flash_by_id(flash_id: int) -> Optional[dict]:
             """
             SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
-              FROM `text`.`news_flash`
+              FROM `text_news_flash`
              WHERE source = 'ths_flash' AND (id = ? OR seq = ?)
              LIMIT 1
             """,
@@ -330,7 +330,7 @@ def count_news_flash_by_date(date_str: str) -> int:
         cur = conn.execute(
             """
             SELECT COUNT(*) AS n
-              FROM `text`.`news_flash`
+              FROM `text_news_flash`
              WHERE source = 'ths_flash' AND DATE(create_time) = ?
             """,
             (date_str,),
@@ -347,7 +347,7 @@ def list_news_flash_dates() -> list[str]:
         cur = conn.execute(
             """
             SELECT DISTINCT DATE(create_time) AS d
-              FROM `text`.`news_flash`
+              FROM `text_news_flash`
              WHERE source = 'ths_flash' AND create_time IS NOT NULL
              ORDER BY d DESC
             """
@@ -417,8 +417,8 @@ def _attach_topic_stocks(
     cur = conn.execute(
         f"""
         SELECT s.topic_id, s.reason, i.code, i.name, i.market, i.symbol
-          FROM `flow`.`topic_stocks` s
-          JOIN `core`.`instruments` i ON i.id = s.instrument_id
+          FROM `flow_topic_stocks` s
+          JOIN `core_instruments` i ON i.id = s.instrument_id
          WHERE s.topic_id IN ({placeholders})
          {date_sql}
          ORDER BY s.topic_id ASC, i.symbol ASC
@@ -452,7 +452,7 @@ def list_concept_topic_dates(source_id: str = "yp_topic") -> list[str]:
         cur = conn.execute(
             """
             SELECT DISTINCT date
-              FROM `flow`.`concept_topic`
+              FROM `flow_concept_topic`
              WHERE source = ?
              ORDER BY date DESC
             """,
@@ -480,7 +480,7 @@ def list_concept_topic_by_date(
             f"""
             SELECT id, source, date, plate_code, plate_name, parent_name, drive_logic,
                    level, cons_total, score, factors_json, tags_json
-              FROM `flow`.`concept_topic`
+              FROM `flow_concept_topic`
              WHERE source = ? AND date = ?
              ORDER BY CASE WHEN score IS NULL THEN 1 ELSE 0 END,
                       score DESC, cons_total DESC, plate_name
@@ -518,9 +518,9 @@ def search_concept_topic(
             SELECT DISTINCT d.id, d.source, d.date, d.plate_code, d.plate_name,
                             d.parent_name, d.drive_logic, d.level, d.cons_total,
                             d.score, d.factors_json, d.tags_json
-              FROM `flow`.`concept_topic` d
-              LEFT JOIN `flow`.`topic_stocks` s ON d.id = s.topic_id
-              LEFT JOIN `core`.`instruments` i ON i.id = s.instrument_id
+              FROM `flow_concept_topic` d
+              LEFT JOIN `flow_topic_stocks` s ON d.id = s.topic_id
+              LEFT JOIN `core_instruments` i ON i.id = s.instrument_id
              WHERE d.source = ?
                AND (d.plate_name LIKE ? OR d.drive_logic LIKE ? OR i.name LIKE ?)
              ORDER BY d.date DESC, d.cons_total DESC
@@ -547,7 +547,7 @@ def get_concept_topic_detail(topic_id: int) -> Optional[dict]:
             """
             SELECT id, source, date, plate_code, plate_name, parent_name, drive_logic,
                    level, cons_total, score, factors_json, tags_json
-              FROM `flow`.`concept_topic`
+              FROM `flow_concept_topic`
              WHERE id = ?
              LIMIT 1
             """,
@@ -571,7 +571,7 @@ def count_concept_topic_by_date(date_str: str, source_id: str = "yp_topic") -> i
         cur = conn.execute(
             """
             SELECT COUNT(*) AS n
-              FROM `flow`.`concept_topic`
+              FROM `flow_concept_topic`
              WHERE source = ? AND date = ?
             """,
             (source_id, date_str),
@@ -623,7 +623,7 @@ def list_stock_pool_dates() -> list[str]:
         cur = conn.execute(
             """
             SELECT DISTINCT date
-              FROM `flow`.`stock_pool`
+              FROM `flow_stock_pool`
              WHERE source = 'xuangubao'
              ORDER BY date DESC
             """
@@ -644,8 +644,8 @@ def list_stock_pool_by_date(date_str: str, pool_name: Optional[str] = None) -> A
         cur = conn.execute(
             f"""
             SELECT p.date, p.pool_type, p.reason, i.symbol, i.code, i.name, i.market
-              FROM `flow`.`stock_pool` p
-              JOIN `core`.`instruments` i ON i.id = p.instrument_id
+              FROM `flow_stock_pool` p
+              JOIN `core_instruments` i ON i.id = p.instrument_id
              WHERE p.source = 'xuangubao' AND p.date = ?
              {extra}
              ORDER BY p.pool_type, i.symbol
@@ -681,8 +681,8 @@ def search_stock_pool(keyword: str, limit: int = 100) -> list[dict]:
         cur = conn.execute(
             """
             SELECT p.date, p.pool_type, p.reason, i.symbol, i.code, i.name, i.market
-              FROM `flow`.`stock_pool` p
-              JOIN `core`.`instruments` i ON i.id = p.instrument_id
+              FROM `flow_stock_pool` p
+              JOIN `core_instruments` i ON i.id = p.instrument_id
              WHERE p.source = 'xuangubao'
                AND (i.symbol LIKE ? OR i.code LIKE ? OR i.name LIKE ? OR p.reason LIKE ?)
              ORDER BY p.date DESC, p.pool_type, i.symbol
@@ -706,7 +706,7 @@ def count_stock_pool_by_date(date_str: str) -> int:
         cur = conn.execute(
             """
             SELECT COUNT(*) AS n
-              FROM `flow`.`stock_pool`
+              FROM `flow_stock_pool`
              WHERE source = 'xuangubao' AND date = ?
             """,
             (date_str,),
@@ -751,7 +751,7 @@ def list_dragon_tiger_dates() -> list[str]:
     conn = _conn()
     try:
         cur = conn.execute(
-            "SELECT DISTINCT trade_date FROM `flow`.`dragon_tiger` ORDER BY trade_date DESC"
+            "SELECT DISTINCT trade_date FROM `flow_dragon_tiger` ORDER BY trade_date DESC"
         )
         return [_iso_date(r["trade_date"]) for r in cur.fetchall() if r and r["trade_date"]]
     finally:
@@ -766,8 +766,8 @@ def list_dragon_tiger_by_date(date_str: str) -> list[dict]:
             SELECT t.trade_date, t.seat_type, t.seq, t.seat_name,
                    t.buy_amt, t.sell_amt, t.net_buy,
                    i.symbol, i.code, i.name, i.market
-              FROM `flow`.`dragon_tiger` t
-              JOIN `core`.`instruments` i ON i.id = t.instrument_id
+              FROM `flow_dragon_tiger` t
+              JOIN `core_instruments` i ON i.id = t.instrument_id
              WHERE t.trade_date = ?
              ORDER BY t.seq ASC, t.id ASC
             """,
@@ -787,8 +787,8 @@ def search_dragon_tiger(keyword: str, limit: int = 100) -> list[dict]:
             SELECT t.trade_date, t.seat_type, t.seq, t.seat_name,
                    t.buy_amt, t.sell_amt, t.net_buy,
                    i.symbol, i.code, i.name, i.market
-              FROM `flow`.`dragon_tiger` t
-              JOIN `core`.`instruments` i ON i.id = t.instrument_id
+              FROM `flow_dragon_tiger` t
+              JOIN `core_instruments` i ON i.id = t.instrument_id
              WHERE i.code LIKE ? OR i.name LIKE ? OR t.seat_name LIKE ?
              ORDER BY t.trade_date DESC, t.net_buy DESC
              LIMIT ?
@@ -807,7 +807,7 @@ def count_dragon_tiger_by_date(date_str: str) -> int:
     conn = _conn()
     try:
         cur = conn.execute(
-            "SELECT COUNT(*) AS n FROM `flow`.`dragon_tiger` WHERE trade_date = ?",
+            "SELECT COUNT(*) AS n FROM `flow_dragon_tiger` WHERE trade_date = ?",
             (date_str,),
         )
         row = cur.fetchone()
@@ -843,7 +843,7 @@ def list_opinion_dates() -> list[str]:
         cur = conn.execute(
             """
             SELECT DISTINCT DATE(ts) AS d
-              FROM `text`.`opinion`
+              FROM `text_opinion`
              WHERE source = 'emo_mover'
              ORDER BY d DESC
             """
@@ -873,8 +873,8 @@ def list_opinion_by_date(
             f"""
             SELECT o.ts, o.content, o.mover_type, o.tags_json, o.source,
                    i.symbol, i.name, DATE(o.ts) AS date
-              FROM `text`.`opinion` o
-              JOIN `core`.`instruments` i ON i.id = o.instrument_id
+              FROM `text_opinion` o
+              JOIN `core_instruments` i ON i.id = o.instrument_id
              WHERE o.source = 'emo_mover' AND DATE(o.ts) = ?
              {extra}
              ORDER BY o.ts ASC
@@ -903,8 +903,8 @@ def list_opinion_by_range(
             f"""
             SELECT o.ts, o.content, o.mover_type, o.tags_json, o.source,
                    i.symbol, i.name, DATE(o.ts) AS date
-              FROM `text`.`opinion` o
-              JOIN `core`.`instruments` i ON i.id = o.instrument_id
+              FROM `text_opinion` o
+              JOIN `core_instruments` i ON i.id = o.instrument_id
              WHERE o.source = 'emo_mover'
                AND DATE(o.ts) >= ? AND DATE(o.ts) <= ?
              {extra}
@@ -925,8 +925,8 @@ def search_opinion(keyword: str, limit: int = 100) -> list[dict]:
             """
             SELECT o.ts, o.content, o.mover_type, o.tags_json, o.source,
                    i.symbol, i.name, DATE(o.ts) AS date
-              FROM `text`.`opinion` o
-              JOIN `core`.`instruments` i ON i.id = o.instrument_id
+              FROM `text_opinion` o
+              JOIN `core_instruments` i ON i.id = o.instrument_id
              WHERE o.source = 'emo_mover'
                AND (o.content LIKE ? OR i.name LIKE ? OR i.symbol LIKE ?)
              ORDER BY o.ts DESC
@@ -945,7 +945,7 @@ def count_opinion_by_date(date_str: str) -> int:
         cur = conn.execute(
             """
             SELECT COUNT(*) AS n
-              FROM `text`.`opinion`
+              FROM `text_opinion`
              WHERE source = 'emo_mover' AND DATE(ts) = ?
             """,
             (date_str,),
@@ -979,7 +979,7 @@ def list_popularity_dates() -> list[str]:
     conn = _conn()
     try:
         cur = conn.execute(
-            "SELECT DISTINCT date FROM `flow`.`popularity` ORDER BY date DESC"
+            "SELECT DISTINCT date FROM `flow_popularity` ORDER BY date DESC"
         )
         return [_iso_date(r["date"]) for r in cur.fetchall() if r and r["date"]]
     finally:
@@ -993,8 +993,8 @@ def list_popularity_by_date(date_str: str) -> list[dict]:
             """
             SELECT p.date, p.rank, p.rank_diff, p.last_pct, p.circulation_value,
                    i.code, i.name
-              FROM `flow`.`popularity` p
-              JOIN `core`.`instruments` i ON i.id = p.instrument_id
+              FROM `flow_popularity` p
+              JOIN `core_instruments` i ON i.id = p.instrument_id
              WHERE p.date = ?
              ORDER BY p.rank ASC, i.code ASC
             """,
@@ -1013,8 +1013,8 @@ def search_popularity(keyword: str, limit: int = 100) -> list[dict]:
             """
             SELECT p.date, p.rank, p.rank_diff, p.last_pct, p.circulation_value,
                    i.code, i.name
-              FROM `flow`.`popularity` p
-              JOIN `core`.`instruments` i ON i.id = p.instrument_id
+              FROM `flow_popularity` p
+              JOIN `core_instruments` i ON i.id = p.instrument_id
              WHERE i.code LIKE ? OR i.name LIKE ? OR i.symbol LIKE ?
              ORDER BY p.date DESC, p.rank ASC
              LIMIT ?
@@ -1030,7 +1030,7 @@ def count_popularity_by_date(date_str: str) -> int:
     conn = _conn()
     try:
         cur = conn.execute(
-            "SELECT COUNT(*) AS n FROM `flow`.`popularity` WHERE date = ?",
+            "SELECT COUNT(*) AS n FROM `flow_popularity` WHERE date = ?",
             (date_str,),
         )
         row = cur.fetchone()
@@ -1078,7 +1078,7 @@ def get_sentiment_latest(limit: int = 1) -> list[dict]:
             """
             SELECT date, time, composite_score, level, action, direction,
                    factors_json, advice_json, distribution_json
-              FROM `flow`.`sentiment`
+              FROM `flow_sentiment`
              ORDER BY date DESC, time DESC
              LIMIT ?
             """,
@@ -1093,7 +1093,7 @@ def list_sentiment_dates() -> list[str]:
     conn = _conn()
     try:
         cur = conn.execute(
-            "SELECT DISTINCT date FROM `flow`.`sentiment` ORDER BY date DESC"
+            "SELECT DISTINCT date FROM `flow_sentiment` ORDER BY date DESC"
         )
         return [_iso_date(r["date"]) for r in cur.fetchall() if r and r["date"]]
     finally:
@@ -1107,7 +1107,7 @@ def list_sentiment_by_date(date_str: str) -> list[dict]:
             """
             SELECT date, time, composite_score, level, action, direction,
                    factors_json, advice_json, distribution_json
-              FROM `flow`.`sentiment`
+              FROM `flow_sentiment`
              WHERE date = ?
              ORDER BY time DESC
             """,
@@ -1126,7 +1126,7 @@ def search_sentiment(keyword: str, limit: int = 50) -> list[dict]:
             """
             SELECT date, time, composite_score, level, action, direction,
                    factors_json, advice_json, distribution_json
-              FROM `flow`.`sentiment`
+              FROM `flow_sentiment`
              WHERE level LIKE ? OR action LIKE ? OR direction LIKE ?
              ORDER BY date DESC, time DESC
              LIMIT ?
@@ -1142,7 +1142,7 @@ def count_sentiment_by_date(date_str: str) -> int:
     conn = _conn()
     try:
         cur = conn.execute(
-            "SELECT COUNT(*) AS n FROM `flow`.`sentiment` WHERE date = ?",
+            "SELECT COUNT(*) AS n FROM `flow_sentiment` WHERE date = ?",
             (date_str,),
         )
         row = cur.fetchone()
@@ -1239,8 +1239,8 @@ def _kline_select_sql(where_sql: str, order_sql: str, extra: str = "") -> str:
                k.natural_red_days, k.limit_up_days, k.pseudo_red_days,
                k.weighted_red_score, k.created_at,
                i.symbol AS ts_code, i.code, i.name
-          FROM `market`.`kline_stats` k
-          JOIN `core`.`instruments` i ON i.id = k.instrument_id
+          FROM `market_kline_stats` k
+          JOIN `core_instruments` i ON i.id = k.instrument_id
          {where_sql}
          {order_sql}
          {extra}
@@ -1251,7 +1251,7 @@ def list_kline_stats_dates() -> list[str]:
     conn = _conn()
     try:
         cur = conn.execute(
-            "SELECT DISTINCT trade_date FROM `market`.`kline_stats` ORDER BY trade_date DESC"
+            "SELECT DISTINCT trade_date FROM `market_kline_stats` ORDER BY trade_date DESC"
         )
         return [_iso_date(r["trade_date"]) for r in cur.fetchall() if r and r["trade_date"]]
     finally:
@@ -1262,7 +1262,7 @@ def get_kline_stats_latest_date() -> Optional[str]:
     conn = _conn()
     try:
         cur = conn.execute(
-            "SELECT trade_date FROM `market`.`kline_stats` ORDER BY trade_date DESC LIMIT 1"
+            "SELECT trade_date FROM `market_kline_stats` ORDER BY trade_date DESC LIMIT 1"
         )
         row = cur.fetchone()
         return _iso_date(row["trade_date"]) if row and row["trade_date"] else None
@@ -1357,7 +1357,7 @@ def count_kline_stats_by_date(
     conn = _conn()
     try:
         cur = conn.execute(
-            f"SELECT COUNT(*) AS n FROM `market`.`kline_stats` k {where_sql}",
+            f"SELECT COUNT(*) AS n FROM `market_kline_stats` k {where_sql}",
             params,
         )
         row = cur.fetchone()
@@ -1432,7 +1432,7 @@ def kline_stats_summary(date_str: str) -> Optional[dict]:
                 SUM(CASE WHEN consecutive_red_days >= 8 THEN 1 ELSE 0 END) as streak_8_plus,
                 MAX(period_change_pct) as max_change,
                 MIN(period_change_pct) as min_change
-              FROM `market`.`kline_stats`
+              FROM `market_kline_stats`
              WHERE trade_date = ?
             """,
             (date_str,),
@@ -1472,7 +1472,7 @@ def get_hk_kline_stats_latest_date() -> Optional[str]:
     conn = _conn()
     try:
         cur = conn.execute(
-            "SELECT trade_date FROM `market`.`hk_kline_stats` ORDER BY trade_date DESC LIMIT 1"
+            "SELECT trade_date FROM `market_hk_kline_stats` ORDER BY trade_date DESC LIMIT 1"
         )
         row = cur.fetchone()
         return _iso_date(row["trade_date"]) if row and row["trade_date"] else None

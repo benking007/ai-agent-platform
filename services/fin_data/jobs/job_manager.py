@@ -131,7 +131,7 @@ def create_job(
     try:
         cur = conn.cursor()
         cur.execute(
-            "INSERT INTO `ops`.`jobs` "
+            "INSERT INTO `ops_jobs` "
             "(`type`, `scope`, `status`, `progress`, `total`, `done`, "
             "`retry_count`, `max_retry`, `priority`, `depends_on`, `cron_expr`, `params`) "
             "VALUES (%s, %s, 'pending', 0, 0, 0, 0, %s, %s, %s, %s, %s)",
@@ -159,7 +159,7 @@ def get_job(job_id: int) -> Optional[dict[str, Any]]:
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT * FROM `ops`.`jobs` WHERE id = %s",
+            "SELECT * FROM `ops_jobs` WHERE id = %s",
             (int(job_id),),
         )
         row = cur.fetchone()
@@ -193,11 +193,11 @@ def list_jobs(
     conn = _conn()
     try:
         cur = conn.cursor()
-        cur.execute(f"SELECT COUNT(*) AS c FROM `ops`.`jobs`{clause}", args)
+        cur.execute(f"SELECT COUNT(*) AS c FROM `ops_jobs`{clause}", args)
         total = int(cur.fetchone()["c"])
         offset = (page - 1) * page_size
         cur.execute(
-            f"SELECT * FROM `ops`.`jobs`{clause} "
+            f"SELECT * FROM `ops_jobs`{clause} "
             "ORDER BY id DESC LIMIT %s OFFSET %s",
             args + [page_size, offset],
         )
@@ -249,7 +249,7 @@ def _set_status(
     try:
         cur = conn.cursor()
         cur.execute(
-            f"UPDATE `ops`.`jobs` SET {', '.join(sets)} WHERE id = %s",
+            f"UPDATE `ops_jobs` SET {', '.join(sets)} WHERE id = %s",
             args,
         )
         conn.commit()
@@ -264,7 +264,7 @@ def claim_next_pending(busy_scopes: set[str]) -> Optional[dict[str, Any]]:
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT * FROM `ops`.`jobs` WHERE `status` = 'pending' "
+            "SELECT * FROM `ops_jobs` WHERE `status` = 'pending' "
             "ORDER BY priority DESC, id ASC LIMIT 50"
         )
         candidates = [_row_to_job(r) for r in cur.fetchall()]
@@ -306,14 +306,14 @@ def _cas_status(job_id: int, from_status: str, to_status: str) -> bool:
         cur = conn.cursor()
         if to_status == "running":
             cur.execute(
-                "UPDATE `ops`.`jobs` SET `status` = %s, "
+                "UPDATE `ops_jobs` SET `status` = %s, "
                 "started_at = COALESCE(started_at, %s), heartbeat_at = %s "
                 "WHERE id = %s AND `status` = %s",
                 (to_status, now, now, job_id, from_status),
             )
         else:
             cur.execute(
-                "UPDATE `ops`.`jobs` SET `status` = %s "
+                "UPDATE `ops_jobs` SET `status` = %s "
                 "WHERE id = %s AND `status` = %s",
                 (to_status, job_id, from_status),
             )
@@ -349,7 +349,7 @@ def retry_job(job_id: int) -> dict[str, Any]:
     try:
         cur = conn.cursor()
         cur.execute(
-            "UPDATE `ops`.`jobs` SET `status` = 'pending', "
+            "UPDATE `ops_jobs` SET `status` = 'pending', "
             "retry_count = retry_count + 1, `error` = NULL, finished_at = NULL "
             "WHERE id = %s AND `status` = 'failed'",
             (int(job_id),),
@@ -397,7 +397,7 @@ def requeue_for_retry(job_id: int, error: str) -> Optional[dict[str, Any]]:
     try:
         cur = conn.cursor()
         cur.execute(
-            "UPDATE `ops`.`jobs` SET `status` = 'pending', "
+            "UPDATE `ops_jobs` SET `status` = 'pending', "
             "retry_count = retry_count + 1, `error` = %s, finished_at = NULL "
             "WHERE id = %s AND `status` = 'running'",
             (error[:4000], int(job_id)),
@@ -446,7 +446,7 @@ def update_progress(
     try:
         cur = conn.cursor()
         cur.execute(
-            f"UPDATE `ops`.`jobs` SET {', '.join(sets)} WHERE id = %s",
+            f"UPDATE `ops_jobs` SET {', '.join(sets)} WHERE id = %s",
             args,
         )
         conn.commit()
@@ -459,7 +459,7 @@ def update_heartbeat(job_id: int) -> None:
     try:
         cur = conn.cursor()
         cur.execute(
-            "UPDATE `ops`.`jobs` SET heartbeat_at = %s WHERE id = %s",
+            "UPDATE `ops_jobs` SET heartbeat_at = %s WHERE id = %s",
             (_now(), int(job_id)),
         )
         conn.commit()
@@ -487,7 +487,7 @@ def append_log(
     try:
         cur = conn.cursor()
         cur.execute(
-            "INSERT INTO `ops`.`job_logs` (job_id, step_id, `level`, message) "
+            "INSERT INTO `ops_job_logs` (job_id, step_id, `level`, message) "
             "VALUES (%s, %s, %s, %s)",
             (int(job_id), step_id, level, (message or "")[:4000]),
         )
@@ -509,7 +509,7 @@ def list_logs(
         cur = conn.cursor()
         cur.execute(
             "SELECT id, job_id, step_id, `level`, message, created_at "
-            "FROM `ops`.`job_logs` WHERE job_id = %s "
+            "FROM `ops_job_logs` WHERE job_id = %s "
             "ORDER BY id DESC LIMIT %s OFFSET %s",
             (int(job_id), limit, offset),
         )
@@ -541,7 +541,7 @@ def upsert_step(
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT id FROM `ops`.`job_steps` WHERE job_id = %s AND step_name = %s",
+            "SELECT id FROM `ops_job_steps` WHERE job_id = %s AND step_name = %s",
             (int(job_id), step_name),
         )
         row = cur.fetchone()
@@ -566,13 +566,13 @@ def upsert_step(
             if sets:
                 args.append(int(row["id"]))
                 cur.execute(
-                    f"UPDATE `ops`.`job_steps` SET {', '.join(sets)} WHERE id = %s",
+                    f"UPDATE `ops_job_steps` SET {', '.join(sets)} WHERE id = %s",
                     args,
                 )
                 conn.commit()
             return int(row["id"])
         cur.execute(
-            "INSERT INTO `ops`.`job_steps` "
+            "INSERT INTO `ops_job_steps` "
             "(job_id, step_name, `status`, progress, details, started_at) "
             "VALUES (%s, %s, %s, %s, %s, %s)",
             (
@@ -596,7 +596,7 @@ def list_steps(job_id: int) -> list[dict[str, Any]]:
         cur = conn.cursor()
         cur.execute(
             "SELECT id, job_id, step_name, `status`, progress, details, "
-            "started_at, finished_at FROM `ops`.`job_steps` "
+            "started_at, finished_at FROM `ops_job_steps` "
             "WHERE job_id = %s ORDER BY id ASC",
             (int(job_id),),
         )

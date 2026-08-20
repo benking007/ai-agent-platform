@@ -84,7 +84,7 @@ def _has_active_incremental_job() -> bool:
 
 
 def _enqueue_incremental_daily() -> None:
-    """盘后增量：写入 ops.jobs pending，由 worker 消费。三时段共用，在途则跳过。"""
+    """盘后增量：写入 ops_jobs pending，由 worker 消费。三时段共用，在途则跳过。"""
     import logging
     from jobs.job_manager import create_job
     from jobs.job_worker import wake_worker

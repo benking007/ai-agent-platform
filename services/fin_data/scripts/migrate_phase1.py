@@ -123,7 +123,7 @@ def sources_for_tables(tables: list[str]) -> list[str]:
 
 
 def describe_columns(cur, schema: str, table: str) -> list[str]:
-    cur.execute(f"DESCRIBE `{schema}`.`{table}`" if schema != DB_NAME else f"DESCRIBE `{table}`")
+    cur.execute(f"DESCRIBE `{schema}_{table}`" if schema != DB_NAME else f"DESCRIBE `{table}`")
     return [r["Field"] for r in cur.fetchall()]
 
 
@@ -169,10 +169,10 @@ def print_precheck(cur) -> None:
         ("market", "daily_basic"),
         ("market", "adj_factor"),
     ):
-        if not table_exists(cur, schema, table):
+        if not table_exists(cur, DB_NAME, f"{schema}_{table}"):
             log(f"{schema}.{table}: ABSENT")
             continue
-        n = count_table(cur, f"`{schema}`.`{table}`")
+        n = count_table(cur, f"`{schema}_{table}`")
         log(f"{schema}.{table}: {n}")
 
 
@@ -263,14 +263,14 @@ def exec_schema_sql(cur, path: str) -> list[tuple[str, str, bool, str]]:
 
     for name, uk in expected:
         schema, table = name.split(".", 1)
-        ok = table_exists(cur, schema, table)
+        ok = table_exists(cur, DB_NAME, f"{schema}_{table}")
         results.append((name, uk, ok, "created_or_exists" if ok else "MISSING"))
     return results
 
 
 def seed_exchanges(cur) -> int:
     cur.executemany(
-        "INSERT IGNORE INTO `core`.`exchanges` (`code`,`name`,`country`,`timezone`,`currency`) "
+        "INSERT IGNORE INTO `core_exchanges` (`code`,`name`,`country`,`timezone`,`currency`) "
         "VALUES (%s,%s,%s,%s,%s)",
         EXCHANGE_SEED,
     )
@@ -314,7 +314,7 @@ def backup_table(cur, conn, table: str) -> dict:
 
 
 def load_symbol_ids(cur) -> dict[str, int]:
-    cur.execute("SELECT id, symbol FROM `core`.`instruments`")
+    cur.execute("SELECT id, symbol FROM `core_instruments`")
     return {r["symbol"]: int(r["id"]) for r in cur.fetchall()}
 
 
@@ -343,7 +343,7 @@ def ensure_instruments(cur, conn, cache: dict[str, int], parsed_rows: list[dict]
             2,
         ))
     cur.executemany(
-        "INSERT IGNORE INTO `core`.`instruments` "
+        "INSERT IGNORE INTO `core_instruments` "
         "(`symbol`,`code`,`market`,`exchange`,`name`,`currency`,`is_index`,`source_priority`) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
         payload,
@@ -354,7 +354,7 @@ def ensure_instruments(cur, conn, cache: dict[str, int], parsed_rows: list[dict]
     for i in range(0, len(symbols), 1000):
         chunk = symbols[i:i + 1000]
         ph = ",".join(["%s"] * len(chunk))
-        cur.execute(f"SELECT id, symbol FROM `core`.`instruments` WHERE symbol IN ({ph})", chunk)
+        cur.execute(f"SELECT id, symbol FROM `core_instruments` WHERE symbol IN ({ph})", chunk)
         for r in cur.fetchall():
             if r["symbol"] not in cache:
                 created += 1
@@ -375,9 +375,9 @@ def _insert_instruments(cur, conn, payload: list[tuple]) -> tuple[int, int]:
     """返回 (inserted_or_updated, error)。rowcount: 1=insert 2=update。"""
     if not payload:
         return 0, 0
-    before = count_table(cur, "`core`.`instruments`")
+    before = count_table(cur, "`core_instruments`")
     cur.executemany(
-        "INSERT INTO `core`.`instruments` "
+        "INSERT INTO `core_instruments` "
         "(`symbol`,`code`,`market`,`exchange`,`name`,`name_en`,"
         "`industry_l1`,`industry_l2`,`industry_l3`,"
         "`list_status`,`list_date`,`delist_date`,`currency`,`is_index`,`source_priority`) "
@@ -392,7 +392,7 @@ def _insert_instruments(cur, conn, payload: list[tuple]) -> tuple[int, int]:
         payload,
     )
     conn.commit()
-    after = count_table(cur, "`core`.`instruments`")
+    after = count_table(cur, "`core_instruments`")
     inserted = max(0, after - before)
     skipped = max(0, len(payload) - inserted)
     return inserted, skipped
@@ -512,7 +512,7 @@ def migrate_instruments_from_basic(cur, conn, page_size: int) -> dict:
         inserted += ins
         skipped += sk
     extras = migrate_hk_us_basic(cur, conn, page_size)
-    new_cnt = count_table(cur, "`core`.`instruments`")
+    new_cnt = count_table(cur, "`core_instruments`")
     log(f"  instruments A股: processed={processed} inserted={inserted} skipped={skipped} error={error} new={new_cnt}")
     return {
         "source": src,
@@ -554,7 +554,7 @@ def migrate_trade_calendar(cur, conn, page_size: int) -> dict:
                         mkt = "SH"
                     payload.append((mkt, norm_date(r["trade_date"]), int(r["is_trade_day"] or 0), r.get("holiday_name")))
                 cur.executemany(
-                    "INSERT IGNORE INTO `core`.`trade_calendar` "
+                    "INSERT IGNORE INTO `core_trade_calendar` "
                     "(`market`,`trade_date`,`is_trade_day`,`holiday_name`) VALUES (%s,%s,%s,%s)",
                     payload,
                 )
@@ -589,13 +589,13 @@ def migrate_trade_calendar(cur, conn, page_size: int) -> dict:
                 payload.append((mkt, norm_date(r["cal_date"]), int(r.get("is_open") or 0), None))
             if payload:
                 cur.executemany(
-                    "INSERT IGNORE INTO `core`.`trade_calendar` "
+                    "INSERT IGNORE INTO `core_trade_calendar` "
                     "(`market`,`trade_date`,`is_trade_day`,`holiday_name`) VALUES (%s,%s,%s,%s)",
                     payload,
                 )
                 conn.commit()
         info["sources"].append("tushare_trade_cal")
-    info["new"] = count_table(cur, "`core`.`trade_calendar`")
+    info["new"] = count_table(cur, "`core_trade_calendar`")
     log(f"  trade_calendar: {info}")
     return info
 
@@ -615,7 +615,7 @@ def migrate_daily_kline(cur, conn, cache: dict[str, int], page_size: int) -> dic
         if not rows_payload:
             return 0
         cur.executemany(
-            "INSERT IGNORE INTO `market`.`daily_kline` "
+            "INSERT IGNORE INTO `market_daily_kline` "
             "(`instrument_id`,`trade_date`,`open`,`high`,`low`,`close`,"
             "`pre_close`,`change`,`pct_chg`,`vol`,`amount`,`vwap`,`cached_at`) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -759,7 +759,7 @@ def migrate_daily_kline(cur, conn, cache: dict[str, int], page_size: int) -> dic
         log(f"    mirror_us_daily selected={selected_us}")
     stats["mirror_us_daily"] = {"old": old_us, "selected": selected_us}
 
-    new_cnt = count_table(cur, "`market`.`daily_kline`")
+    new_cnt = count_table(cur, "`market_daily_kline`")
     old_sum = old_a + old_hk + old_us
     stats["new"] = new_cnt
     stats["old_sum"] = old_sum
@@ -806,7 +806,7 @@ def migrate_daily_basic(cur, conn, cache: dict[str, int], page_size: int) -> dic
             ))
         if payload:
             cur.executemany(
-                "INSERT IGNORE INTO `market`.`daily_basic` "
+                "INSERT IGNORE INTO `market_daily_basic` "
                 "(`instrument_id`,`trade_date`,`pe`,`pe_ttm`,`pb`,`ps`,`dv_ratio`,"
                 "`total_mv`,`circ_mv`,`turnover_rate`,`volume_ratio`) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -815,7 +815,7 @@ def migrate_daily_basic(cur, conn, cache: dict[str, int], page_size: int) -> dic
             conn.commit()
         if selected % 50000 < page_size:
             log(f"    daily_basic 进度 selected={selected}")
-    new_cnt = count_table(cur, "`market`.`daily_basic`")
+    new_cnt = count_table(cur, "`market_daily_basic`")
     log(f"  daily_basic old={old} selected={selected} → new={new_cnt}")
     return {"source": src, "old": old, "selected": selected, "new": new_cnt}
 
@@ -854,14 +854,14 @@ def migrate_adj_factor(cur, conn, cache: dict[str, int], page_size: int) -> dict
             payload.append((iid, norm_date(r["trade_date"]), r.get("adj_factor")))
         if payload:
             cur.executemany(
-                "INSERT IGNORE INTO `market`.`adj_factor` "
+                "INSERT IGNORE INTO `market_adj_factor` "
                 "(`instrument_id`,`trade_date`,`adj_factor`) VALUES (%s,%s,%s)",
                 payload,
             )
             conn.commit()
         if selected % 50000 < page_size:
             log(f"    adj_factor 进度 selected={selected}")
-    new_cnt = count_table(cur, "`market`.`adj_factor`")
+    new_cnt = count_table(cur, "`market_adj_factor`")
     log(f"  adj_factor old={old} selected={selected} → new={new_cnt}")
     return {"source": src, "old": old, "selected": selected, "new": new_cnt}
 
@@ -880,14 +880,14 @@ def verify(cur) -> dict:
         ("mirror_adj_factor", "market.adj_factor", "market.adj_factor"),
     ]
     new_counts = {
-        "core.instruments": count_table(cur, "`core`.`instruments`") if table_exists(cur, "core", "instruments") else 0,
-        "core.exchanges": count_table(cur, "`core`.`exchanges`") if table_exists(cur, "core", "exchanges") else 0,
-        "core.trade_calendar": count_table(cur, "`core`.`trade_calendar`") if table_exists(cur, "core", "trade_calendar") else 0,
-        "core.industry_classification": count_table(cur, "`core`.`industry_classification`") if table_exists(cur, "core", "industry_classification") else 0,
-        "core.instrument_industry_map": count_table(cur, "`core`.`instrument_industry_map`") if table_exists(cur, "core", "instrument_industry_map") else 0,
-        "market.daily_kline": count_table(cur, "`market`.`daily_kline`") if table_exists(cur, "market", "daily_kline") else 0,
-        "market.daily_basic": count_table(cur, "`market`.`daily_basic`") if table_exists(cur, "market", "daily_basic") else 0,
-        "market.adj_factor": count_table(cur, "`market`.`adj_factor`") if table_exists(cur, "market", "adj_factor") else 0,
+        "core.instruments": count_table(cur, "`core_instruments`") if table_exists(cur, DB_NAME, "core_instruments") else 0,
+        "core.exchanges": count_table(cur, "`core_exchanges`") if table_exists(cur, DB_NAME, "core_exchanges") else 0,
+        "core.trade_calendar": count_table(cur, "`core_trade_calendar`") if table_exists(cur, DB_NAME, "core_trade_calendar") else 0,
+        "core.industry_classification": count_table(cur, "`core_industry_classification`") if table_exists(cur, DB_NAME, "core_industry_classification") else 0,
+        "core.instrument_industry_map": count_table(cur, "`core_instrument_industry_map`") if table_exists(cur, DB_NAME, "core_instrument_industry_map") else 0,
+        "market.daily_kline": count_table(cur, "`market_daily_kline`") if table_exists(cur, DB_NAME, "market_daily_kline") else 0,
+        "market.daily_basic": count_table(cur, "`market_daily_basic`") if table_exists(cur, DB_NAME, "market_daily_basic") else 0,
+        "market.adj_factor": count_table(cur, "`market_adj_factor`") if table_exists(cur, DB_NAME, "market_adj_factor") else 0,
     }
     for old, new_label, new_qual in pairs:
         old_n = count_table(cur, f"`{old}`") if table_exists(cur, DB_NAME, old) else None
@@ -895,13 +895,13 @@ def verify(cur) -> dict:
     out["new_counts"] = new_counts
 
     cur.execute(
-        "SELECT symbol, code, market FROM `core`.`instruments` "
+        "SELECT symbol, code, market FROM `core_instruments` "
         "WHERE symbol IN ('600000.SH','000001.SZ','00700.HK','AAPL.US') ORDER BY symbol"
     )
     out["symbols"] = list(cur.fetchall())
 
     cur.execute(
-        "SELECT symbol, COUNT(*) c FROM `core`.`instruments` "
+        "SELECT symbol, COUNT(*) c FROM `core_instruments` "
         "WHERE symbol NOT REGEXP '^[A-Z0-9]+\\.(SH|SZ|BJ|HK|US)$' GROUP BY symbol LIMIT 10"
     )
     out["bad_symbols"] = list(cur.fetchall())
@@ -909,8 +909,8 @@ def verify(cur) -> dict:
     for sym in ("600000.SH", "00700.HK", "AAPL.US"):
         cur.execute(
             "SELECT i.symbol, k.trade_date, k.`close`, k.vol "
-            "FROM `market`.`daily_kline` k "
-            "JOIN `core`.`instruments` i ON i.id = k.instrument_id "
+            "FROM `market_daily_kline` k "
+            "JOIN `core_instruments` i ON i.id = k.instrument_id "
             "WHERE i.symbol=%s ORDER BY k.trade_date DESC LIMIT 2",
             (sym,),
         )

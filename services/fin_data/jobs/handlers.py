@@ -159,7 +159,7 @@ def _list_trade_dates(start: str, end: str, market: str = CN_CAL_MARKET) -> list
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT trade_date FROM `core`.`trade_calendar` "
+            "SELECT trade_date FROM `core_trade_calendar` "
             "WHERE market = %s AND is_trade_day = 1 "
             "AND trade_date BETWEEN %s AND %s ORDER BY trade_date ASC",
             (market, start, end),
@@ -211,13 +211,13 @@ def _max_kline_trade_date(markets: Optional[list[str]] = None) -> Optional[str]:
                     inst_markets.append(b)
             ph = ",".join(["%s"] * len(inst_markets))
             cur.execute(
-                "SELECT MAX(k.trade_date) AS mx FROM `market`.`daily_kline` k "
-                "JOIN `core`.`instruments` i ON i.id = k.instrument_id "
+                "SELECT MAX(k.trade_date) AS mx FROM `market_daily_kline` k "
+                "JOIN `core_instruments` i ON i.id = k.instrument_id "
                 f"WHERE i.market IN ({ph})",
                 inst_markets,
             )
         else:
-            cur.execute("SELECT MAX(trade_date) AS mx FROM `market`.`daily_kline`")
+            cur.execute("SELECT MAX(trade_date) AS mx FROM `market_daily_kline`")
         row = cur.fetchone()
         if not row or row.get("mx") is None:
             return None
@@ -281,7 +281,7 @@ def _lookup_instrument_id(ts_code: str) -> Optional[int]:
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT id FROM `core`.`instruments` WHERE symbol = %s LIMIT 1",
+            "SELECT id FROM `core_instruments` WHERE symbol = %s LIMIT 1",
             (symbol,),
         )
         row = cur.fetchone()
@@ -297,11 +297,11 @@ def _load_instrument_cache(markets: Optional[list[str]] = None) -> dict[str, int
         if markets:
             ph = ",".join(["%s"] * len(markets))
             cur.execute(
-                f"SELECT id, symbol FROM `core`.`instruments` WHERE market IN ({ph})",
+                f"SELECT id, symbol FROM `core_instruments` WHERE market IN ({ph})",
                 markets,
             )
         else:
-            cur.execute("SELECT id, symbol FROM `core`.`instruments`")
+            cur.execute("SELECT id, symbol FROM `core_instruments`")
         return {r["symbol"]: int(r["id"]) for r in cur.fetchall()}
     finally:
         conn.close()
@@ -327,7 +327,7 @@ def _executemany(sql: str, rows: list[tuple]) -> int:
 def _upsert_market_daily(rows: list[tuple]) -> int:
     """幂等写入 market.daily_kline。UNIQUE(instrument_id, trade_date)。"""
     sql = (
-        "INSERT INTO `market`.`daily_kline` "
+        "INSERT INTO `market_daily_kline` "
         "(`instrument_id`,`trade_date`,`open`,`high`,`low`,`close`,"
         "`pre_close`,`change`,`pct_chg`,`vol`,`amount`,`vwap`,`cached_at`) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
@@ -343,7 +343,7 @@ def _upsert_market_daily(rows: list[tuple]) -> int:
 
 def _upsert_daily_basic(rows: list[tuple]) -> int:
     sql = (
-        "INSERT INTO `market`.`daily_basic` "
+        "INSERT INTO `market_daily_basic` "
         "(`instrument_id`,`trade_date`,`pe`,`pe_ttm`,`pb`,`ps`,`dv_ratio`,"
         "`total_mv`,`circ_mv`,`turnover_rate`,`volume_ratio`) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
@@ -358,7 +358,7 @@ def _upsert_daily_basic(rows: list[tuple]) -> int:
 
 def _upsert_adj_factor(rows: list[tuple]) -> int:
     sql = (
-        "INSERT INTO `market`.`adj_factor` "
+        "INSERT INTO `market_adj_factor` "
         "(`instrument_id`,`trade_date`,`adj_factor`) VALUES (%s,%s,%s) "
         "ON DUPLICATE KEY UPDATE `adj_factor`=VALUES(`adj_factor`)"
     )

@@ -72,7 +72,7 @@ DEFAULT_PRIORITY_CODES = (
 )
 
 UPSERT_SQL = (
-    "INSERT INTO `fundamental`.`f10_profile` "
+    "INSERT INTO `fundamental_f10_profile` "
     "(`instrument_id`,`company_info_json`,`main_business`,"
     "`holder_info_json`,`management_json`) "
     "VALUES (%s,%s,%s,%s,%s) "

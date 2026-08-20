@@ -292,7 +292,7 @@ def _query_recent_ops(conn: Any) -> list[dict[str, Any]]:
 def _query_latest_kline_date(conn: Any) -> str | None:
     try:
         row = conn.execute(
-            "SELECT MAX(trade_date) AS latest_date FROM `market`.`kline_stats`"
+            "SELECT MAX(trade_date) AS latest_date FROM `market_kline_stats`"
         ).fetchone()
         if row and row["latest_date"]:
             return str(row["latest_date"])[:10]

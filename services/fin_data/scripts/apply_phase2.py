@@ -129,7 +129,7 @@ def exec_schema_sql(cur) -> list[tuple[str, str, bool, str]]:
     results = []
     for name, uk in EXPECTED:
         schema, table = name.split(".", 1)
-        ok = table_exists(cur, schema, table)
+        ok = table_exists(cur, DB_NAME, f"{schema}_{table}")
         results.append((name, uk, ok, "created_or_exists" if ok else "MISSING"))
     return results
 
@@ -287,7 +287,7 @@ def fill_sw_from_tushare(cur, conn) -> dict[str, Any]:
         if name is not None:
             name = str(name)[:64]
         cur.execute(
-            "INSERT IGNORE INTO `core`.`industry_classification` "
+            "INSERT IGNORE INTO `core_industry_classification` "
             "(`standard`, `level`, `code`, `name`, `parent_id`) "
             "VALUES (%s,%s,%s,%s,NULL)",
             ("SW", level, code[:16], name),
@@ -297,7 +297,7 @@ def fill_sw_from_tushare(cur, conn) -> dict[str, Any]:
 
     # parent_id：用 parent_code 归一后对同 standard 的上级 code 回填
     cur.execute(
-        "SELECT id, `level`, code FROM `core`.`industry_classification` WHERE standard='SW'"
+        "SELECT id, `level`, code FROM `core_industry_classification` WHERE standard='SW'"
     )
     by_code_level = {(r["code"], int(r["level"])): int(r["id"]) for r in cur.fetchall()}
     parent_updates = 0
@@ -311,7 +311,7 @@ def fill_sw_from_tushare(cur, conn) -> dict[str, Any]:
         parent_id = by_code_level.get((parent_code, level - 1))
         if child_id and parent_id:
             cur.execute(
-                "UPDATE `core`.`industry_classification` SET parent_id=%s "
+                "UPDATE `core_industry_classification` SET parent_id=%s "
                 "WHERE id=%s AND parent_id IS NULL",
                 (parent_id, child_id),
             )
@@ -330,7 +330,7 @@ def fill_sw_from_tushare(cur, conn) -> dict[str, Any]:
         if idx:
             idx_to_industry[(idx, level)] = ind
 
-    n_cls = count_table(cur, "`core`.`industry_classification`")
+    n_cls = count_table(cur, "`core_industry_classification`")
     out["classification_rows"] = n_cls
     out["inserted"] = inserted
     out["parent_updates"] = parent_updates
@@ -426,12 +426,12 @@ def fill_sw_member_map(cur, conn, call, idx_to_industry: Optional[dict] = None) 
         return info
 
     cur.execute(
-        "SELECT id, `level`, code FROM `core`.`industry_classification` WHERE standard='SW'"
+        "SELECT id, `level`, code FROM `core_industry_classification` WHERE standard='SW'"
     )
     by_code_level = {(r["code"], int(r["level"])): int(r["id"]) for r in cur.fetchall()}
 
     cur.execute(
-        "SELECT id, symbol, code, market FROM `core`.`instruments` "
+        "SELECT id, symbol, code, market FROM `core_instruments` "
         "WHERE market IN ('SH','SZ','BJ')"
     )
     inst_by_symbol: dict[str, int] = {}
@@ -481,7 +481,7 @@ def fill_sw_member_map(cur, conn, call, idx_to_industry: Optional[dict] = None) 
         mapped += _insert_map_batch(cur, batch)
         conn.commit()
 
-    n_map = count_table(cur, "`core`.`instrument_industry_map`")
+    n_map = count_table(cur, "`core_instrument_industry_map`")
     info["mapped"] = mapped
     info["skipped_inst"] = skipped_inst
     info["skipped_ind"] = skipped_ind
@@ -496,7 +496,7 @@ def fill_sw_member_map(cur, conn, call, idx_to_industry: Optional[dict] = None) 
 
 def _insert_map_batch(cur, batch: list[tuple]) -> int:
     cur.executemany(
-        "INSERT IGNORE INTO `core`.`instrument_industry_map` "
+        "INSERT IGNORE INTO `core_instrument_industry_map` "
         "(`instrument_id`, `industry_id`, `standard`, `level`, `effective_date`) "
         "VALUES (%s,%s,%s,%s,%s)",
         batch,
@@ -522,7 +522,7 @@ def fill_ind_fallback(cur, conn) -> dict[str, Any]:
         if level not in (1, 2, 3):
             level = 1
         cur.execute(
-            "INSERT IGNORE INTO `core`.`industry_classification` "
+            "INSERT IGNORE INTO `core_industry_classification` "
             "(`standard`, `level`, `code`, `name`, `parent_id`) "
             "VALUES (%s,%s,%s,%s,NULL)",
             ("IND", level, r["code"], (r["name"] or "")[:64]),
@@ -531,7 +531,7 @@ def fill_ind_fallback(cur, conn) -> dict[str, Any]:
     conn.commit()
 
     cur.execute(
-        "SELECT id, code FROM `core`.`industry_classification` WHERE standard='IND'"
+        "SELECT id, code FROM `core_industry_classification` WHERE standard='IND'"
     )
     id_by_code = {r["code"]: int(r["id"]) for r in cur.fetchall()}
     parent_updates = 0
@@ -540,14 +540,14 @@ def fill_ind_fallback(cur, conn) -> dict[str, Any]:
         if not parent or parent not in id_by_code or r["code"] not in id_by_code:
             continue
         cur.execute(
-            "UPDATE `core`.`industry_classification` SET parent_id=%s "
+            "UPDATE `core_industry_classification` SET parent_id=%s "
             "WHERE id=%s AND parent_id IS NULL",
             (id_by_code[parent], id_by_code[r["code"]]),
         )
         parent_updates += int(cur.rowcount or 0)
     conn.commit()
 
-    n_cls = count_table(cur, "`core`.`industry_classification`")
+    n_cls = count_table(cur, "`core_industry_classification`")
     out["inserted"] = inserted
     out["parent_updates"] = parent_updates
     out["classification_rows"] = n_cls
@@ -559,11 +559,11 @@ def fill_ind_fallback(cur, conn) -> dict[str, Any]:
         return out
 
     cur.execute(
-        "SELECT id, symbol, code, market FROM `core`.`instruments`"
+        "SELECT id, symbol, code, market FROM `core_instruments`"
     )
     inst_by_symbol = {str(r["symbol"]).upper(): int(r["id"]) for r in cur.fetchall()}
     inst_by_code_mkt = {}
-    cur.execute("SELECT id, code, market FROM `core`.`instruments`")
+    cur.execute("SELECT id, code, market FROM `core_instruments`")
     for r in cur.fetchall():
         inst_by_code_mkt[(str(r["code"]), str(r["market"]))] = int(r["id"])
 
@@ -605,7 +605,7 @@ def fill_ind_fallback(cur, conn) -> dict[str, Any]:
             skipped += 1
             continue
         cur.execute(
-            "SELECT `level` FROM `core`.`industry_classification` WHERE id=%s",
+            "SELECT `level` FROM `core_industry_classification` WHERE id=%s",
             (industry_id,),
         )
         lv_row = cur.fetchone()
@@ -620,49 +620,49 @@ def fill_ind_fallback(cur, conn) -> dict[str, Any]:
         mapped += _insert_map_batch(cur, batch)
         conn.commit()
 
-    n_map = count_table(cur, "`core`.`instrument_industry_map`")
+    n_map = count_table(cur, "`core_instrument_industry_map`")
     out["map"] = {"mapped": mapped, "skipped": skipped, "map_rows": n_map}
     log(f"  IND fallback map: inserted={mapped} skipped={skipped} total={n_map}")
     return out
 
 
 def verify(cur) -> None:
-    log("======== SHOW TABLES FROM fundamental ========")
-    cur.execute("SHOW TABLES FROM `fundamental`")
+    log("======== SHOW TABLES LIKE 'fundamental_%' ========")
+    cur.execute("SHOW TABLES LIKE %s", ("fundamental_%",))
     rows = cur.fetchall()
     key = list(rows[0].keys())[0] if rows else None
     names = [r[key] for r in rows] if key else []
     log(str(names))
     for t in names:
-        log(f"  fundamental.{t}: {count_table(cur, f'`fundamental`.`{t}`')}")
+        log(f"  {t}: {count_table(cur, f'`{t}`')}")
 
-    log("======== SHOW TABLES FROM flow ========")
-    cur.execute("SHOW TABLES FROM `flow`")
+    log("======== SHOW TABLES LIKE 'flow_%' ========")
+    cur.execute("SHOW TABLES LIKE %s", ("flow_%",))
     rows = cur.fetchall()
     key = list(rows[0].keys())[0] if rows else None
     names = [r[key] for r in rows] if key else []
     log(str(names))
     for t in names:
-        log(f"  flow.{t}: {count_table(cur, f'`flow`.`{t}`')}")
+        log(f"  {t}: {count_table(cur, f'`{t}`')}")
 
     log("======== 行业两表 ========")
     for schema, table in (
         ("core", "industry_classification"),
         ("core", "instrument_industry_map"),
     ):
-        n = count_table(cur, f"`{schema}`.`{table}`")
+        n = count_table(cur, f"`{schema}_{table}`")
         log(f"  {schema}.{table}: {n}")
-        cur.execute(f"SELECT * FROM `{schema}`.`{table}` LIMIT 5")
+        cur.execute(f"SELECT * FROM `{schema}_{table}` LIMIT 5")
         for r in cur.fetchall():
             log(f"    sample: {r}")
     cur.execute(
-        "SELECT standard, `level`, COUNT(*) n FROM `core`.`industry_classification` "
+        "SELECT standard, `level`, COUNT(*) n FROM `core_industry_classification` "
         "GROUP BY standard, `level` ORDER BY standard, `level`"
     )
     for r in cur.fetchall():
         log(f"  classification dist: {r}")
     cur.execute(
-        "SELECT standard, `level`, COUNT(*) n FROM `core`.`instrument_industry_map` "
+        "SELECT standard, `level`, COUNT(*) n FROM `core_instrument_industry_map` "
         "GROUP BY standard, `level` ORDER BY standard, `level`"
     )
     for r in cur.fetchall():
@@ -673,7 +673,7 @@ def show_uniques(cur) -> list[tuple[str, str, bool, str]]:
     results = []
     for name, uk in EXPECTED:
         schema, table = name.split(".", 1)
-        ok = table_exists(cur, schema, table)
+        ok = table_exists(cur, DB_NAME, f"{schema}_{table}")
         results.append((name, uk, ok, "ok" if ok else "MISSING"))
         log(f"  {name:42} {uk:56} {'OK' if ok else 'FAIL'}")
     return results

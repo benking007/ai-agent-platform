@@ -986,7 +986,7 @@ def upsert_yp_topic_daily(
                             ids2.append(0)
                             continue
                         cur2.execute(
-                            "SELECT id FROM `flow`.`concept_topic` WHERE source=? AND date=? AND plate_code=? LIMIT 1",
+                            "SELECT id FROM `flow_concept_topic` WHERE source=? AND date=? AND plate_code=? LIMIT 1",
                             (source_id, date_str, pc),
                         )
                         r2 = cur2.fetchone()
@@ -2936,7 +2936,7 @@ def list_daily_kline_dates(db_path: Optional[str] = None) -> list[str]:
     try:
         try:
             cur = conn.execute(
-                "SELECT DISTINCT trade_date FROM `market`.`daily_kline` ORDER BY trade_date DESC"
+                "SELECT DISTINCT trade_date FROM `market_daily_kline` ORDER BY trade_date DESC"
             )
             rows = [_iso_trade_date(r["trade_date"]) for r in cur.fetchall() if r and r["trade_date"]]
             if rows:
@@ -2966,8 +2966,8 @@ def get_daily_kline_by_code(
                 """
                 SELECT k.trade_date, i.symbol AS ts_code, i.code, i.name,
                        k.open, k.close, k.high, k.low, k.pct_chg, k.vol, k.amount
-                  FROM `market`.`daily_kline` k
-                  JOIN `core`.`instruments` i ON i.id = k.instrument_id
+                  FROM `market_daily_kline` k
+                  JOIN `core_instruments` i ON i.id = k.instrument_id
                  WHERE i.symbol = ? OR i.code = ?
                  ORDER BY k.trade_date DESC LIMIT ?
                 """,
@@ -3010,8 +3010,8 @@ def count_daily_kline_by_date(
             cur = conn.execute(
                 """
                 SELECT COUNT(*) AS n
-                  FROM `market`.`daily_kline` k
-                  JOIN `core`.`instruments` i ON i.id = k.instrument_id
+                  FROM `market_daily_kline` k
+                  JOIN `core_instruments` i ON i.id = k.instrument_id
                  WHERE k.trade_date = ?
                    AND i.market IN ('SH', 'SZ', 'BJ')
                 """,

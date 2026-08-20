@@ -1,675 +1,814 @@
-# fin-data 数据字典（Data Dictionary）
+# fin-data 数据字典（单库模型）
 
-> 自动生成：从 MySQL information_schema 抽取。更新日期：2026-08-20。
-> 覆盖：新标准 schema（core/market/fundamental/flow/text/ops，41 表）+ 旧库 fin-data（86 表，仅索引）。
-> 设计标准：见 /root/.agim-workspaces/agim/PROJECTS/fin-data-data-model-design.md
+> 更新：2026-08-21。覆盖唯一业务库 `fin-data` 全部 **88** 张表。
+> 架构与读写路径：[`ARCHITECTURE.md`](./ARCHITECTURE.md)。
+> 字段来源：本文件 2026-08-20 多 schema 抽取、`docs/DATABASE.md`、`data_mirror/_schema.py`、迁移/退役报告、建表 SQL。资料没有的标 **待补**，不编造。
+> 迁入时行数为 `reports/migration_20260820.md` 的 `COUNT(*)`（精确）；老表行数若引自 `db_inventory.md` 则为 InnoDB **估算**，已注明。
 
 ## 库结构概览
 
-| schema | 表数 | 说明 |
-|---|---|---|
-| core | 5 | 标的/交易所/日历/行业 |
-| market | 5 | 行情 |
-| fundamental | 6 | 基本面 |
-| flow | 13 | 市场数据/资金流 |
-| text | 6 | 文本/研报/公告/快讯 |
-| ops | 6 | 任务/巡检/模拟盘 |
-| fin-data | 86 | 旧库（迁移中，见文末索引） |
-
-## schema: core
-
-### core.exchanges（7 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| code | varchar(16) | NO | UNI |  |
-| name | varchar(64) | YES |  |  |
-| country | varchar(8) | YES |  |  |
-| timezone | varchar(64) | YES |  |  |
-| currency | varchar(8) | YES |  |  |
-
-### core.industry_classification（511 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| standard | varchar(16) | NO | MUL | SW/CSI/GICS |
-| level | tinyint | NO |  | 1/2/3 |
-| code | varchar(32) | NO |  |  |
-| name | varchar(128) | YES |  |  |
-| parent_id | bigint | YES |  |  |
-
-### core.instrument_industry_map（17636 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| industry_id | bigint | YES |  |  |
-| standard | varchar(16) | NO |  |  |
-| level | tinyint | NO |  |  |
-| effective_date | date | NO |  |  |
-| expire_date | date | YES |  |  |
-
-### core.instruments（35407 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| symbol | varchar(32) | NO | UNI | 归一码 600000.SH / 00700.HK / AAPL.US |
-| code | varchar(32) | NO | MUL | 纯代码 |
-| market | varchar(8) | NO |  | SH/SZ/BJ/HK/US |
-| exchange | varchar(16) | YES |  |  |
-| name | varchar(128) | YES | MUL |  |
-| name_en | varchar(128) | YES |  |  |
-| industry_l1 | varchar(64) | YES |  |  |
-| industry_l2 | varchar(64) | YES |  |  |
-| industry_l3 | varchar(64) | YES |  |  |
-| list_status | char(1) | YES | MUL | L上市/D退市/P暂停 |
-| list_date | date | YES |  |  |
-| delist_date | date | YES |  |  |
-| currency | varchar(8) | YES |  |  |
-| is_index | tinyint | NO |  |  |
-| source_priority | int | NO |  |  |
-| updated_at | datetime | NO |  |  |
-
-### core.trade_calendar（12418 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| market | varchar(8) | NO | MUL |  |
-| trade_date | date | NO |  |  |
-| is_trade_day | tinyint | NO |  |  |
-| holiday_name | varchar(64) | YES |  |  |
-
-## schema: market
-
-### market.adj_factor（321340 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| trade_date | date | NO | MUL |  |
-| adj_factor | double | YES |  |  |
-
-### market.daily_basic（363553 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| trade_date | date | NO | MUL |  |
-| pe | double | YES |  |  |
-| pe_ttm | double | YES |  |  |
-| pb | double | YES |  |  |
-| ps | double | YES |  |  |
-| dv_ratio | double | YES |  |  |
-| total_mv | double | YES |  |  |
-| circ_mv | double | YES |  |  |
-| turnover_rate | double | YES |  |  |
-| volume_ratio | double | YES |  |  |
-
-### market.daily_kline（446042 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| trade_date | date | NO | MUL |  |
-| open | double | YES |  |  |
-| high | double | YES |  |  |
-| low | double | YES |  |  |
-| close | double | YES |  |  |
-| pre_close | double | YES |  |  |
-| change | double | YES |  |  |
-| pct_chg | double | YES |  |  |
-| vol | double | YES |  |  |
-| amount | double | YES |  |  |
-| vwap | double | YES |  |  |
-| cached_at | datetime | YES |  |  |
-
-### market.hk_kline_stats（58652 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| trade_date | date | NO | MUL |  |
-| latest_close | double | YES |  |  |
-| latest_pct_chg | double | YES |  |  |
-| consecutive_red_days | int | NO |  |  |
-| red_days_in_period | int | NO |  |  |
-| period_days | int | NO |  |  |
-| period_change_pct | double | YES |  |  |
-| created_at | datetime | YES |  |  |
-
-### market.kline_stats（176971 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| trade_date | date | NO | MUL |  |
-| latest_close | double | YES |  |  |
-| latest_pct_chg | double | YES |  |  |
-| consecutive_red_days | int | NO |  |  |
-| red_days_in_period | int | NO |  |  |
-| period_days | int | NO |  |  |
-| period_change_pct | double | YES |  |  |
-| volume | double | YES |  |  |
-| volume_ma5 | double | YES |  |  |
-| volume_ratio | double | YES |  |  |
-| natural_red_days | int | NO |  |  |
-| limit_up_days | int | NO |  |  |
-| pseudo_red_days | int | NO |  |  |
-| weighted_red_score | double | YES |  |  |
-| created_at | datetime | YES |  |  |
-
-## schema: fundamental
-
-### fundamental.consensus_estimate（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| forecast_year | int | NO |  |  |
-| source | varchar(32) | NO |  |  |
-| eps | double | YES |  |  |
-| pe | double | YES |  |  |
-| pb | double | YES |  |  |
-| target_price | double | YES |  |  |
-| rating | varchar(16) | YES |  |  |
-| analyst_count | int | YES |  |  |
-
-### fundamental.corporate_governance（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| event_type | varchar(24) | NO |  | holder_change/management/dividend/unlock/buyback/pledge |
-| event_date | date | NO |  |  |
-| detail_json | json | YES |  |  |
-
-### fundamental.earnings_forecast（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| end_date | date | NO |  |  |
-| report_type | varchar(8) | NO |  |  |
-| type | varchar(16) | YES |  | 预增/预减/扭亏/首亏/续亏/续盈 |
-| change_min | double | YES |  |  |
-| change_max | double | YES |  |  |
-| netprofit_min | double | YES |  |  |
-| netprofit_max | double | YES |  |  |
-
-### fundamental.f10_profile（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | UNI |  |
-| company_info_json | json | YES |  |  |
-| main_business | text | YES |  |  |
-| holder_info_json | json | YES |  |  |
-| management_json | json | YES |  |  |
-
-### fundamental.fina_indicator（6687 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| end_date | date | NO |  |  |
-| ann_date | date | YES |  |  |
-| roe | double | YES |  |  |
-| roa | double | YES |  |  |
-| roe_dt | double | YES |  |  |
-| roe_waa | double | YES |  |  |
-| grossprofit_margin | double | YES |  |  |
-| netprofit_margin | double | YES |  |  |
-| ebit_of_gr | double | YES |  |  |
-| npta | double | YES |  |  |
-| debt_to_assets | double | YES |  |  |
-| current_ratio | double | YES |  |  |
-| quick_ratio | double | YES |  |  |
-| debt_to_eqt | double | YES |  |  |
-| inventory_turnover | double | YES |  |  |
-| ar_turnover | double | YES |  |  |
-| assets_turn | double | YES |  |  |
-| ca_turn | double | YES |  |  |
-| cashflow_ratio | double | YES |  |  |
-| ocfps | double | YES |  |  |
-| cfps | double | YES |  |  |
-| fcff | double | YES |  |  |
-| yoy_netprofit | double | YES |  |  |
-| yoy_revenue | double | YES |  |  |
-| netprofit_yoy | double | YES |  |  |
-| or_yoy | double | YES |  |  |
-| op_yoy | double | YES |  |  |
-| equity_yoy | double | YES |  |  |
-| basic_eps | double | YES |  |  |
-| dt_eps | double | YES |  |  |
-| bps | double | YES |  |  |
-| q_roe | double | YES |  |  |
-| cached_at | timestamp | YES |  |  |
-
-### fundamental.financial_statement（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| report_type | varchar(8) | NO |  | Q1/H1/Q3/年报 |
-| end_date | date | NO |  |  |
-| ann_date | date | YES |  |  |
-| statement_type | varchar(8) | NO |  | BS/IS/CF |
-| items_json | json | YES |  |  |
-| currency | varchar(8) | YES |  |  |
-| cached_at | timestamp | YES |  |  |
-
-## schema: flow
-
-### flow.block_trade（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| trade_date | date | NO |  |  |
-| seq | int | NO |  |  |
-| price | double | YES |  |  |
-| vol | double | YES |  |  |
-| amount | double | YES |  |  |
-| premium | double | YES |  |  |
-
-### flow.concept_topic（12410 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| source | varchar(32) | NO | MUL |  |
-| date | date | NO |  |  |
-| plate_code | varchar(24) | NO |  |  |
-| plate_name | varchar(64) | YES |  |  |
-| parent_name | varchar(64) | YES |  |  |
-| drive_logic | text | YES |  |  |
-| level | varchar(16) | YES |  |  |
-| cons_total | int | YES |  |  |
-| score | double | YES |  |  |
-| factors_json | json | YES |  |  |
-| tags_json | json | YES |  |  |
-
-### flow.dragon_tiger（5474 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| trade_date | date | NO | MUL |  |
-| seat_type | varchar(24) | NO |  |  |
-| seq | int | NO |  |  |
-| seat_name | varchar(64) | YES |  |  |
-| buy_amt | double | YES |  |  |
-| sell_amt | double | YES |  |  |
-| net_buy | double | YES |  |  |
-
-### flow.hsgt_flow（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| market | varchar(8) | NO | MUL |  |
-| trade_date | date | NO |  |  |
-| direction | varchar(16) | NO |  | north/south/ccass |
-| net_buy | double | YES |  |  |
-| buy | double | YES |  |  |
-| sell | double | YES |  |  |
-
-### flow.institutional_holdings（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| report_date | date | NO |  |  |
-| holder_type | varchar(32) | NO |  |  |
-| holding_shares | double | YES |  |  |
-| holding_ratio | double | YES |  |  |
-| resonance_level | varchar(16) | YES |  |  |
-
-### flow.macro_indicator（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| source | varchar(32) | NO | MUL |  |
-| indicator_code | varchar(32) | NO |  |  |
-| period | varchar(24) | NO |  |  |
-| value | double | YES |  |  |
-| unit | varchar(16) | YES |  |  |
-| country | varchar(16) | YES |  |  |
-| frequency | varchar(16) | YES |  |  |
-
-### flow.margin（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| trade_date | date | NO |  |  |
-| rzye | double | YES |  | 融资余额 |
-| rzmre | double | YES |  |  |
-| rqye | double | YES |  | 融券余额 |
-| rzche | double | YES |  |  |
-
-### flow.money_flow（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| trade_date | date | NO | MUL |  |
-| net_mf | double | YES |  |  |
-| main_net | double | YES |  |  |
-| super_net | double | YES |  |  |
-| large_net | double | YES |  |  |
-| mid_net | double | YES |  |  |
-| small_net | double | YES |  |  |
-
-### flow.popularity（10194 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| date | date | NO | MUL |  |
-| rank | int | YES |  |  |
-| rank_diff | int | YES |  |  |
-| last_pct | double | YES |  |  |
-| circulation_value | double | YES |  |  |
-
-### flow.sector_daily（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| industry_id | bigint | NO | MUL |  |
-| trade_date | date | NO |  |  |
-| open | double | YES |  |  |
-| high | double | YES |  |  |
-| low | double | YES |  |  |
-| close | double | YES |  |  |
-| vol | double | YES |  |  |
-| pe | double | YES |  |  |
-| pb | double | YES |  |  |
-| float_mv | double | YES |  |  |
-
-### flow.sentiment（264 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| date | date | NO | MUL |  |
-| time | varchar(16) | NO |  |  |
-| composite_score | double | YES |  |  |
-| level | varchar(16) | YES |  |  |
-| action | varchar(16) | YES |  |  |
-| direction | varchar(16) | YES |  |  |
-| factors_json | json | YES |  |  |
-| advice_json | json | YES |  |  |
-| distribution_json | json | YES |  |  |
-
-### flow.stock_pool（23928 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| source | varchar(32) | NO | MUL |  |
-| date | date | NO |  |  |
-| instrument_id | bigint | NO |  |  |
-| pool_type | varchar(24) | NO |  |  |
-| reason | varchar(128) | YES |  |  |
-
-### flow.topic_stocks（147132 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| topic_id | bigint | NO | MUL |  |
-| instrument_id | bigint | NO |  |  |
-| date | date | NO |  |  |
-| trade_date | date | YES |  |  |
-| reason | varchar(128) | YES |  |  |
-
-## schema: text
-
-### text.announcement（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| ann_id | varchar(64) | NO | UNI |  |
-| title | varchar(256) | YES |  |  |
-| publish_date | date | YES |  |  |
-| instrument_id | bigint | YES |  |  |
-| type | varchar(32) | YES |  |  |
-| url | varchar(256) | YES |  |  |
-| content_summary | text | YES |  |  |
-
-### text.news_flash（2802 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| source | varchar(24) | NO | MUL |  |
-| seq | varchar(64) | NO |  |  |
-| title | varchar(256) | YES |  |  |
-| summary | text | YES |  |  |
-| create_time | datetime | YES | MUL |  |
-| stocks_json | json | YES |  |  |
-| tags_json | json | YES |  |  |
-
-### text.onepage_cache（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| instrument_id | bigint | NO | MUL |  |
-| page_type | varchar(24) | NO |  |  |
-| version | varchar(16) | NO |  |  |
-| score_json | json | YES |  |  |
-| cards_json | json | YES |  |  |
-| llm_raw | json | YES |  |  |
-| generated_at | datetime | YES |  |  |
-
-### text.opinion（3521 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| source | varchar(24) | NO | MUL |  |
-| ts | datetime | NO |  |  |
-| instrument_id | bigint | NO |  |  |
-| content | text | YES |  |  |
-| sentiment_score | double | YES |  |  |
-| mover_type | varchar(32) | YES |  |  |
-| tags_json | json | YES |  |  |
-
-### text.research_report（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| report_id | varchar(64) | NO | UNI |  |
-| title | varchar(256) | YES |  |  |
-| institution | varchar(64) | YES |  |  |
-| author | varchar(64) | YES |  |  |
-| rating | varchar(16) | YES |  |  |
-| publish_date | date | YES |  |  |
-| instrument_id | bigint | YES |  |  |
-| pdf_path | varchar(256) | YES |  |  |
-| summary_json | json | YES |  |  |
-
-### text.strategy_signal（0 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| strategy_id | varchar(32) | NO | MUL |  |
-| instrument_id | bigint | NO |  |  |
-| signal_date | date | NO |  |  |
-| signal_type | varchar(24) | YES |  |  |
-| direction | varchar(8) | YES |  |  |
-| score | double | YES |  |  |
-| factors_json | json | YES |  |  |
-| raw_json | json | YES |  |  |
-
-## schema: ops
-
-### ops.job_logs（193 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| job_id | bigint | NO | MUL |  |
-| step_id | bigint | YES |  |  |
-| level | varchar(8) | YES |  |  |
-| message | text | YES |  |  |
-| created_at | datetime | NO |  |  |
-
-### ops.job_steps（16 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| job_id | bigint | NO | MUL |  |
-| step_name | varchar(64) | NO |  |  |
-| status | varchar(16) | YES |  |  |
-| progress | int | NO |  |  |
-| details | json | YES |  |  |
-| started_at | datetime | YES |  |  |
-| finished_at | datetime | YES |  |  |
-
-### ops.jobs（20 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| type | varchar(16) | NO | MUL | full_build/incremental/backfill/refresh |
-| scope | varchar(64) | YES |  |  |
-| status | varchar(16) | NO | MUL | pending/running/paused/failed/done/cancelled |
-| progress | int | NO |  | 0-100 |
-| total | int | NO |  |  |
-| done | int | NO |  |  |
-| error | text | YES |  |  |
-| last_cursor | json | YES |  |  |
-| processed_key | varchar(128) | YES |  |  |
-| retry_count | int | NO |  |  |
-| max_retry | int | NO |  |  |
-| priority | int | NO |  |  |
-| depends_on | json | YES |  |  |
-| cron_expr | varchar(64) | YES |  |  |
-| params | json | YES |  |  |
-| started_at | datetime | YES |  |  |
-| finished_at | datetime | YES |  |  |
-| heartbeat_at | datetime | YES |  |  |
-| log | mediumtext | YES |  |  |
-| created_at | datetime | NO |  |  |
-| updated_at | datetime | NO |  |  |
-
-### ops.quality_alerts（2 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| result_id | bigint | NO | MUL |  |
-| level | varchar(8) | YES |  |  |
-| message | varchar(512) | YES |  |  |
-| channel | varchar(32) | YES |  |  |
-| sent_at | datetime | YES |  |  |
-| status | varchar(16) | YES |  |  |
-
-### ops.quality_checks（5 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| scope | varchar(64) | NO | MUL |  |
-| name | varchar(64) | NO |  |  |
-| check_type | varchar(32) | NO |  | coverage/freshness/completeness/consistency/interruption |
-| rule | json | YES |  |  |
-| threshold | varchar(64) | YES |  |  |
-| schedule | varchar(64) | YES |  |  |
-| enabled | tinyint | NO |  |  |
-
-### ops.quality_results（60 行）
-
-| 列 | 类型 | 空 | 键 | 说明 |
-|---|---|---|---|---|
-| id | bigint | NO | PRI |  |
-| check_id | bigint | NO | MUL |  |
-| run_at | datetime | NO |  |  |
-| scope | varchar(64) | YES |  |  |
-| result | varchar(8) | NO |  | pass/fail/warn |
-| score | double | YES |  |  |
-| details | json | YES |  |  |
-
-## 旧库 fin-data（86 表，迁移目标见设计稿 §3.3）
-
-| 表 | 行数 | 迁移去向 |
-|---|---|---|
-| cron_logs | 7422 | ops.job_logs |
-| cron_tasks | 27 | ops.jobs(升级) |
-| cz_strategy_holdings | 9161 | — |
-| cz_strategy_index_calendar | 80 | — |
-| cz_strategy_index_changes | 5068 | — |
-| cz_strategy_period_returns | 231 | — |
-| cz_strategy_risk_state | 77 | — |
-| cz_strategy_stock_returns | 14727 | — |
-| cz_strategy_versions | 3 | — |
-| daily_kline | 373286 | market.daily_kline(合并) |
-| eastmoney_org_trade | 5266 | flow.dragon_tiger |
-| emo_mover_interpret | 413698 | text.opinion |
-| hk_kline_stats | 58652 | market.kline_stats |
-| index_valuation_danjuan | 2 | — |
-| industry_categories | 507 | — |
-| industry_leader_history | 218221 | — |
-| industry_leaders | 5675 | — |
-| kline_stats | 176971 | market.kline_stats |
-| market_calendar | 0 | core.trade_calendar |
-| mirror_a_daily | 362217 | — |
-| mirror_a_daily_basic | 358433 | market.daily_basic |
-| mirror_a_fina_indicator | 6721 | fundamental.fina_indicator |
-| mirror_adj_factor | 315783 | market.adj_factor |
-| mirror_fund_nav | 2874 | market.fund_nav |
-| mirror_hk_daily | 45028 | market.daily_kline |
-| mirror_hk_fina_indicator | 19 | fundamental.fina_indicator |
-| mirror_sw_sector_daily | 23839 | market.index_daily |
-| mirror_us_daily | 16590 | market.daily_kline |
-| mirror_us_fina_indicator | 2 | fundamental.fina_indicator |
-| paper_position_signals | 32 | — |
-| paper_position_snapshots | 3 | — |
-| paper_positions | 32 | — |
-| paper_strategy_runs | 21 | — |
-| paper_trades | 66 | — |
-| sentiment_cache | 242 | flow.sentiment |
-| sentiment_popular | 10063 | flow.popularity |
-| ths_flash | 2639 | text.news_flash |
-| tushare_a_stock_basic | 5837 | — |
-| tushare_sync_progress | 597 | — |
-| tushare_trade_cal | 12418 | — |
-| us_breadth_snapshots | 16 | — |
-| us_pe_percentile | 2 | — |
-| us_temperature_snapshots | 21 | — |
-| us_vix_percentile | 16 | — |
-| xuangubao_pool | 22999 | flow.stock_pool |
-| yahoo_cdn | 230 | — |
-| yp_topic_daily | 12210 | flow.concept_topic |
-| yp_topic_stocks | 142541 | flow.topic_stocks |
+| 分组 | 表数 | 说明 |
+|---|---:|---|
+| `core_*` | 5 | 标的 / 交易所 / 日历 / 行业（来源库 `core`） |
+| `market_*` | 5 | 行情 / 红 K（来源库 `market`；**不含** 老表 `market_calendar`） |
+| `fundamental_*` | 6 | 基本面 |
+| `flow_*` | 13 | 资金 / 题材 / 情绪 |
+| `text_*` | 6 | 快讯 / 研报 / 公告 / 观点 |
+| `ops_*` | 6 | 任务 / 巡检 |
+| 在用老表 | 40 | 平铺名，crawl / mirror / 运营等 |
+| `cz_strategy_*_bak_20260820` | 7 | cz100 回测备份（误删后恢复） |
+| **合计** | **88** | |
+
+---
+
+# A. 前缀新表（41）
+
+## A.1 core_*（5）
+
+### `core_exchanges`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 交易所字典 |
+| 来源 / 频率 | Phase1 种子写入；非常驻增量。迁入时 7 行 |
+| 关键字段 | `id` bigint PRI；`code` varchar(16) UNI；`name`；`country`；`timezone`；`currency` |
+
+### `core_industry_classification`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 行业分类树（申万等） |
+| 来源 / 频率 | `apply_phase2.py` 灌入。迁入时 511 行 |
+| 关键字段 | `id`；`standard` varchar(16)（SW/CSI/GICS）；`level` tinyint（1/2/3）；`code`；`name`；`parent_id` |
+
+### `core_instrument_industry_map`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 标的 ↔ 行业（含生效/失效日） |
+| 来源 / 频率 | `apply_phase2.py`。迁入时 17636 行 |
+| 关键字段 | `id`；`instrument_id`；`industry_id`；`standard`；`level`；`effective_date`；`expire_date` |
+
+### `core_instruments`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 标的主数据（A/港/美等） |
+| 来源 / 频率 | Phase1 自 `tushare_a_stock_basic` 等迁入；`fill_hk_us_basic.py`；dual_write / jobs / quality / crawl 只读。迁入时 35407 行 |
+| 关键字段 | `id`；`symbol` UNI（归一码 600000.SH / 00700.HK / AAPL.US）；`code`；`market`（SH/SZ/BJ/HK/US）；`exchange`；`name`；`name_en`；`industry_l1/l2/l3`；`list_status`（L/D/P）；`list_date`；`delist_date`；`currency`；`is_index`；`source_priority`；`updated_at` |
+
+### `core_trade_calendar`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 交易日历（jobs/quality/kline 优先读） |
+| 来源 / 频率 | Phase1 自 `tushare_trade_cal` / `market_calendar`。迁入时 12418 行。日常增量路径 **待补**（代码以读为主） |
+| 关键字段 | `id`；`market`；`trade_date`；`is_trade_day`；`holiday_name` |
+
+---
+
+## A.2 market_*（5）
+
+### `market_adj_factor`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 复权因子 |
+| 来源 / 频率 | Phase1 自 `mirror_adj_factor`；`jobs.handlers` incremental（15:10/16:40/22:10）upsert。迁入时 321340 行 |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`adj_factor` |
+
+### `market_daily_basic`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 每日估值/换手/市值 |
+| 来源 / 频率 | Phase1 自 `mirror_a_daily_basic`；incremental upsert。迁入时 363553 行 |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`pe`；`pe_ttm`；`pb`；`ps`；`dv_ratio`；`total_mv`；`circ_mv`；`turnover_rate`；`volume_ratio` |
+
+### `market_daily_kline`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 日线 OHLC（A/港/美合并模型）；API/题材/红K/quality 优先读 |
+| 来源 / 频率 | Phase1 自 `market.daily_kline`（含部分 mirror）；incremental upsert。迁入时 446050 行。与老表 `daily_kline` 并存 |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`open`；`high`；`low`；`close`；`pre_close`；`change`；`pct_chg`；`vol`；`amount`；`vwap`；`cached_at` |
+
+### `market_hk_kline_stats`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 港股红 K / 连续上涨统计 |
+| 来源 / 频率 | `crawl_hk_kline_stats.py` 双写（id=19 / crontab 22:40）。迁入时 61319 行 |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`latest_close`；`latest_pct_chg`；`consecutive_red_days`；`red_days_in_period`；`period_days`；`period_change_pct`；`created_at` |
+
+### `market_kline_stats`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | A 股红 K / 涨跌幅统计（kline API、dashboard、redk） |
+| 来源 / 频率 | `crawl_kline_stats.py` 双写（id=9 / crontab 22:30）。迁入时 176971 行 |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`latest_close`；`latest_pct_chg`；`consecutive_red_days`；`red_days_in_period`；`period_days`；`period_change_pct`；`volume`；`volume_ma5`；`volume_ratio`；`natural_red_days`；`limit_up_days`；`pseudo_red_days`；`weighted_red_score`；`created_at` |
+
+---
+
+## A.3 fundamental_*（6）
+
+### `fundamental_consensus_estimate`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 同花顺机构一致预期 EPS 等 |
+| 来源 / 频率 | `crawl_aspd_consensus.py`（`aspd_consensus_daily`，曾 19:30，全市场易超时）。迁入时 1228 行 |
+| 关键字段 | `id`；`instrument_id`；`forecast_year`；`source`；`eps`；`pe`；`pb`；`target_price`；`rating`；`analyst_count` |
+
+### `fundamental_corporate_governance`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 公司治理事件占位 |
+| 来源 / 频率 | **无写入路径**（retire plan A；Phase2「无对应老表」）。迁入时 0 行 |
+| 关键字段 | `id`；`instrument_id`；`event_type`（holder_change/management/dividend/unlock/buyback/pledge）；`event_date`；`detail_json` |
+
+### `fundamental_earnings_forecast`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 业绩预告（预增/预减等）占位 |
+| 来源 / 频率 | **无写入路径**（与 consensus 不是同一张表）。迁入时 0 行 |
+| 关键字段 | `id`；`instrument_id`；`end_date`；`report_type`；`type`；`change_min/max`；`netprofit_min/max` |
+
+### `fundamental_f10_profile`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | F10 公司资料 |
+| 来源 / 频率 | `crawl_aspd_f10.py`（`aspd_f10_daily`）。迁入时 23 行 |
+| 关键字段 | `id`；`instrument_id` UNI；`company_info_json`；`main_business`；`holder_info_json`；`management_json` |
+
+### `fundamental_fina_indicator`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 财务指标（ROE/ROA/毛利率等） |
+| 来源 / 频率 | Phase2 自 `mirror_*_fina_indicator` **一次迁入**；jobs **无增量 INSERT**。迁入时 6687 行。旧镜像 `MAX(end_date)` 曾为 20260630 |
+| 关键字段 | `id`；`instrument_id`；`end_date`；`ann_date`；`roe`；`roa`；`roe_dt`；`roe_waa`；`grossprofit_margin`；`netprofit_margin`；`ebit_of_gr`；`npta`；`debt_to_assets`；`current_ratio`；`quick_ratio`；`debt_to_eqt`；`inventory_turnover`；`ar_turnover`；`assets_turn`；`ca_turn`；`cashflow_ratio`；`ocfps`；`cfps`；`fcff`；`yoy_netprofit`；`yoy_revenue`；`netprofit_yoy`；`or_yoy`；`op_yoy`；`equity_yoy`；`basic_eps`；`dt_eps`；`bps`；`q_roe`；`cached_at` |
+
+### `fundamental_financial_statement`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 三大表 JSON 占位 |
+| 来源 / 频率 | **无写入路径**（三大表走 Tushare 实时 API）。迁入时 0 行 |
+| 关键字段 | `id`；`instrument_id`；`report_type`（Q1/H1/Q3/年报）；`end_date`；`ann_date`；`statement_type`（BS/IS/CF）；`items_json`；`currency`；`cached_at` |
+
+---
+
+## A.4 flow_*（13）
+
+### `flow_block_trade`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 大宗交易占位 |
+| 来源 / 频率 | **无写入路径**（Tushare block_trade 实时）。迁入时 0 行 |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`seq`；`price`；`vol`；`amount`；`premium` |
+
+### `flow_concept_topic`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 题材/概念日列表（对应老 `yp_topic_daily`） |
+| 来源 / 频率 | `crawl_yp_topic.py` 双写 `write_concept_topic`（约 `*/15`）。迁入时 12610 行。列与老表不完全兼容（缺 market/theme_date/raw_json） |
+| 关键字段 | `id`；`source`；`date`；`plate_code`；`plate_name`；`parent_name`；`drive_logic`；`level`；`cons_total`；`score`；`factors_json`；`tags_json` |
+
+### `flow_dragon_tiger`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 龙虎 / 机构席位（对应老 `eastmoney_org_trade`，列/主键不同） |
+| 来源 / 频率 | `crawl_eastmoney_org_trade.py` 双写（约 `*/25`）。迁入时 5474 行 |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`seat_type`；`seq`；`seat_name`；`buy_amt`；`sell_amt`；`net_buy` |
+
+### `flow_hsgt_flow`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 沪深港通资金占位 |
+| 来源 / 频率 | **无写入路径**（`realtime_hsgt_em` 不写库）。迁入时 0 行 |
+| 关键字段 | `id`；`market`；`trade_date`；`direction`（north/south/ccass）；`net_buy`；`buy`；`sell` |
+
+### `flow_institutional_holdings`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 机构持股 / 共振占位 |
+| 来源 / 频率 | **无写入路径**。迁入时 0 行 |
+| 关键字段 | `id`；`instrument_id`；`report_date`；`holder_type`；`holding_shares`；`holding_ratio`；`resonance_level` |
+
+### `flow_macro_indicator`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 宏观指标占位 |
+| 来源 / 频率 | **无写入路径**（宏观走实时/问财）。迁入时 0 行 |
+| 关键字段 | `id`；`source`；`indicator_code`；`period`；`value`；`unit`；`country`；`frequency` |
+
+### `flow_margin`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 两融占位 |
+| 来源 / 频率 | **无写入路径**（Tushare margin 实时）。迁入时 0 行 |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`rzye`（融资余额）；`rzmre`；`rqye`；`rzche` |
+
+### `flow_money_flow`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 个股资金流向占位 |
+| 来源 / 频率 | **无写入路径**（ASPD/Tushare moneyflow 实时）。迁入时 0 行 |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`net_mf`；`main_net`；`super_net`；`large_net`；`mid_net`；`small_net` |
+
+### `flow_popularity`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 人气榜（对应老 `sentiment_popular`） |
+| 来源 / 频率 | `crawl_sentiment_popular.py` 双写（约 `*/30`）。迁入时 10197 行 |
+| 关键字段 | `id`；`instrument_id`；`date`；`rank`；`rank_diff`；`last_pct`；`circulation_value` |
+
+### `flow_sector_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 行业日线占位 |
+| 来源 / 频率 | **无写入路径**（申万日线在老表 `mirror_sw_sector_daily`）。迁入时 0 行 |
+| 关键字段 | `id`；`industry_id`；`trade_date`；`open`；`high`；`low`；`close`；`vol`；`pe`；`pb`；`float_mv` |
+
+### `flow_sentiment`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 五因子情绪缓存（对应老 `sentiment_cache`） |
+| 来源 / 频率 | `crawl_sentiment.py` 双写（盘中约每 15 分钟）。迁入时 264 行 |
+| 关键字段 | `id`；`date`；`time`；`composite_score`；`level`；`action`；`direction`；`factors_json`；`advice_json`；`distribution_json` |
+
+### `flow_stock_pool`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 选股池（对应老 `xuangubao_pool`，instrument_id 模型不同） |
+| 来源 / 频率 | `crawl_xuangubao_pool.py` 双写（约 `*/19`）。迁入时 24233 行 |
+| 关键字段 | `id`；`source`；`date`；`instrument_id`；`pool_type`；`reason` |
+
+### `flow_topic_stocks`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 题材成分股（对应老 `yp_topic_stocks`） |
+| 来源 / 频率 | 随 `crawl_yp_topic.py` 双写。迁入时 151742 行。缺 stock_code/name/raw_json |
+| 关键字段 | `id`；`topic_id`；`instrument_id`；`date`；`trade_date`；`reason` |
+
+---
+
+## A.5 text_*（6）
+
+### `text_announcement`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 个股公告 |
+| 来源 / 频率 | `crawl_aspd_announcements.py`（`aspd_announcements_daily`）。迁入时 2437 行 |
+| 关键字段 | `id`；`ann_id` UNI；`title`；`publish_date`；`instrument_id`；`type`；`url`；`content_summary` |
+
+### `text_news_flash`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 快讯（对应老 `ths_flash`，列不同） |
+| 来源 / 频率 | `crawl_ths_flash.py` 双写（约 `*/10`）。迁入时 2820 行 |
+| 关键字段 | `id`；`source`；`seq`；`title`；`summary`；`create_time`；`stocks_json`；`tags_json` |
+
+### `text_onepage_cache`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 一页纸 LLM 缓存占位 |
+| 来源 / 频率 | **不落此表**；运行时文件 `data/onepage_cache/`（retire plan C）。迁入时 0 行 |
+| 关键字段 | `id`；`instrument_id`；`page_type`；`version`；`score_json`；`cards_json`；`llm_raw`；`generated_at` |
+
+### `text_opinion`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 异动/观点（对应老 `emo_mover_interpret`；历史远少于老表，读路径可能断崖回退） |
+| 来源 / 频率 | `crawl_emo_mover_interpret.py` 双写（约 `*/8`）。迁入时 3521 行 |
+| 关键字段 | `id`；`source`；`ts`；`instrument_id`；`content`；`sentiment_score`；`mover_type`；`tags_json` |
+
+### `text_research_report`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 研报列表 |
+| 来源 / 频率 | `crawl_aspd_research.py`（`aspd_research_daily`）。迁入时 17314 行 |
+| 关键字段 | `id`；`report_id` UNI；`title`；`institution`；`author`；`rating`；`publish_date`；`instrument_id`；`pdf_path`；`summary_json` |
+
+### `text_strategy_signal`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 策略信号落库占位 |
+| 来源 / 频率 | **不落库**；dossier 每次 HTTP 拉 strategies API。迁入时 0 行 |
+| 关键字段 | `id`；`strategy_id`；`instrument_id`；`signal_date`；`signal_type`；`direction`；`score`；`factors_json`；`raw_json` |
+
+---
+
+## A.6 ops_*（6）
+
+### `ops_job_logs`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 作业引擎日志（与 `cron_logs` 两套引擎） |
+| 来源 / 频率 | `jobs/job_manager.py` append。迁入时 223 行 |
+| 关键字段 | `id`；`job_id`；`step_id`；`level`；`message`；`created_at` |
+
+### `ops_job_steps`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 作业步骤 |
+| 来源 / 频率 | `job_manager.py`。迁入时 19 行 |
+| 关键字段 | `id`；`job_id`；`step_name`；`status`；`progress`；`details`；`started_at`；`finished_at` |
+
+### `ops_jobs`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 作业主表（incremental / quality 等） |
+| 来源 / 频率 | `job_manager.py` create/update；dashboard `/api/v1/jobs`。迁入时 23 行 |
+| 关键字段 | `id`；`type`（full_build/incremental/backfill/refresh）；`scope`；`status`（pending/running/paused/failed/done/cancelled）；`progress`；`total`；`done`；`error`；`last_cursor`；`processed_key`；`retry_count`；`max_retry`；`priority`；`depends_on`；`cron_expr`；`params`；`started_at`；`finished_at`；`heartbeat_at`；`log`；`created_at`；`updated_at` |
+
+### `ops_quality_alerts`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 质量巡检告警投递 |
+| 来源 / 频率 | `quality_store.py`。迁入时 3 行 |
+| 关键字段 | `id`；`result_id`；`level`；`message`；`channel`；`sent_at`；`status` |
+
+### `ops_quality_checks`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 巡检规则定义 |
+| 来源 / 频率 | `quality_store.py`（种子/配置）。迁入时 5 行 |
+| 关键字段 | `id`；`scope`；`name`；`check_type`（coverage/freshness/completeness/consistency/interruption）；`rule`；`threshold`；`schedule`；`enabled` |
+
+### `ops_quality_results`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 巡检运行结果 |
+| 来源 / 频率 | quality cron 23:30。迁入时 71 行 |
+| 关键字段 | `id`；`check_id`；`run_at`；`scope`；`result`（pass/fail/warn）；`score`；`details` |
+
+---
+
+# B. 在用老表（40）
+
+行数若标「估算」来自 2026-08-21 00:14 `db_inventory.md` 的 `TABLE_ROWS`。
+
+## B.1 双写旧源 / 行情平铺
+
+### `ths_flash`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 同花顺快讯原始明细 |
+| 来源 / 频率 | `crawl_ths_flash.py`（`FIN_DATA_LEGACY_WRITE` 控制是否写）。API 新表优先 + 回退本表 |
+| 关键字段 | `id`；`seq`；`title`；`summary`；`create_time`；`update_time`；`url`；`app_url`；`share_url`；`type`；`pic_url`；`source`；`read_amount`；`share_amount`；`stocks_json`；`fields_json`；`tags_json`；`date`；`created_at`（`docs/DATABASE.md`） |
+
+### `yp_topic_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 优品题材按日列表 |
+| 来源 / 频率 | `crawl_yp_topic.py`（legacy 开关） |
+| 关键字段 | `id`；`source_id`；`date`；`crawl_date`；`plate_code`；`plate_name`；`parent_name`；`drive_logic`；`level`；`cons_total`；`market`；`create_time_ts`；`update_time_ts`；`raw_json`；`created_at`。唯一键 `(source_id, date, plate_code)` |
+
+### `yp_topic_stocks`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 题材成分股 |
+| 来源 / 频率 | 随 yp_topic crawl |
+| 关键字段 | `id`；`topic_id`；`date`；`stock_code`；`stock_name`；`market`；`reason`；`rank`；`raw_json` |
+
+### `xuangubao_pool`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 选股宝涨跌池 |
+| 来源 / 频率 | `crawl_xuangubao_pool.py` |
+| 关键字段 | `id`；`date`；`pool_name`；`symbol`；`stock_chi_name`；`price`；`change_percent`；`limit_up_days`；`break_limit_up_times`；`first_limit_up`；`last_limit_up`；`surge_reason`；`rank`；`raw_json`；`created_at` |
+
+### `eastmoney_org_trade`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 东财机构买卖汇总 |
+| 来源 / 频率 | `crawl_eastmoney_org_trade.py` |
+| 关键字段 | `id`；`date`；`secucode`；`security_code`；`security_name_abbr`；`close_price`；`change_rate`；`buy_amt`；`sell_amt`；`net_buy_amt`；`explanation`；`market`；`buy_count`；`sell_count`；`rank`；`raw_json`；`created_at` |
+
+### `emo_mover_interpret`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 情绪异动解读（体量远大于 `text_opinion`） |
+| 来源 / 频率 | `crawl_emo_mover_interpret.py`。估算约 35 万行 |
+| 关键字段 | `id`；`ts`；`date`；`symbol`；`name`；`mover_type`；`title`；`content`；`tags_json`；`source`；`raw_json`；`created_at` |
+
+### `sentiment_popular`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 同花顺人气榜 TopN |
+| 来源 / 频率 | `crawl_sentiment_popular.py` |
+| 关键字段 | `id`；`date`；`symbol_code`；`symbol_name`；`circulation_value`；`last_price`；`last_pct`；`rank`；`rank_diff`；`update_time`；`raw_json`；`created_at`。UNIQUE `(date, symbol_code)`（`core/db.py` SCHEMA） |
+
+### `sentiment_cache`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 五因子情绪分析缓存 |
+| 来源 / 频率 | `crawl_sentiment.py`（交易时段约每 15 分钟） |
+| 关键字段 | `id`；`date`；`time`；`composite_score`；`level`；`action`；`direction`；`factors_json`；`advice_json`；`distribution_json`；`keywords_json`；`market_summary_json`；`dynamic_tips_json`；`report_filename`；`is_mock`；`post_count`；`flash_count`；`elapsed_seconds`；`created_at`。UNIQUE `(date, time)` |
+
+### `daily_kline`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 老平铺日线；读已优先 `market_daily_kline`。无独立增量 cron |
+| 来源 / 频率 | 历史写入；`db.upsert_daily_kline` 无 dual_write。迁入复核时 COUNT(*)=373286 |
+| 关键字段 | `id`；`trade_date`；`ts_code`；`code`；`name`；`open`；`close`；`high`；`low`；`pct_chg`；`vol`；`amount`；`created_at`。UNIQUE `(trade_date, ts_code)` |
+
+### `kline_stats`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 老 A 股红 K 表；API/health 优先 `market_kline_stats` |
+| 来源 / 频率 | `crawl_kline_stats.py`（legacy 开关）+ crontab 22:30 |
+| 关键字段 | `id`；`date`；`ts_code`；`code`；`name`；`latest_close`；`latest_pct_chg`；`consecutive_red_days`；`red_days_in_period`；`period_days`；`period_change_pct`；`volume`；`volume_ma5`；`volume_ratio`；`natural_red_days`；`limit_up_days`；`pseudo_red_days`；`weighted_red_score`；`created_at`。UNIQUE `(date, ts_code)`。注意新表日期列名为 `trade_date` |
+
+### `hk_kline_stats`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 老港股红 K；优先读 `market_hk_kline_stats` |
+| 来源 / 频率 | `crawl_hk_kline_stats.py` |
+| 关键字段 | `id`；`date`；`ts_code`；`code`；`name`；`latest_close`；`latest_pct_chg`；`consecutive_red_days`；`red_days_in_period`；`period_days`；`period_change_pct`；`created_at`。UNIQUE `(date, ts_code)` |
+
+---
+
+## B.2 Tushare 镜像（10）
+
+通用：`PRIMARY KEY (ts_code, trade_date)`（基金净值为 `nav_date`；财务为 `end_date`）；`cached_at`；`data_mirror` 21:00 cron + API 读穿可补写。字段对齐 Tushare 接口（`data_mirror/_schema.py`）。
+
+### `mirror_a_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | A 股日线镜像（不复权）；红 K 计算源之一 |
+| 来源 / 频率 | Tushare `daily`；data_mirror 日更 + 读穿 |
+| 关键字段 | `ts_code`；`trade_date`；`open`；`high`；`low`；`close`；`pre_close`；`change`；`pct_chg`；`vol`；`amount`；`cached_at` |
+
+### `mirror_a_daily_basic`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | A 股每日指标镜像 |
+| 来源 / 频率 | Tushare `daily_basic` |
+| 关键字段 | `ts_code`；`trade_date`；`close`；`turnover_rate`；`turnover_rate_f`；`volume_ratio`；`pe`；`pe_ttm`；`pb`；`ps`；`ps_ttm`；`dv_ratio`；`dv_ttm`；`total_share`；`float_share`；`free_share`；`total_mv`；`circ_mv`；`cached_at` |
+
+### `mirror_adj_factor`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 复权因子镜像 |
+| 来源 / 频率 | Tushare `adj_factor` |
+| 关键字段 | `ts_code`；`trade_date`；`adj_factor`；`cached_at` |
+
+### `mirror_hk_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 港股日线镜像 |
+| 来源 / 频率 | Tushare `hk_daily` |
+| 关键字段 | 同 `mirror_a_daily` 日线列 |
+
+### `mirror_us_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 美股日线镜像 |
+| 来源 / 频率 | Tushare `us_daily` |
+| 关键字段 | `ts_code`；`trade_date`；`close`；`open`；`high`；`low`；`pre_close`；`pct_change`；`vol`；`amount`；`vwap`；`cached_at` |
+
+### `mirror_fund_nav`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 公募基金净值镜像 |
+| 来源 / 频率 | Tushare `fund_nav` |
+| 关键字段 | `ts_code`；`nav_date`；`ann_date`；`unit_nav`；`accum_nav`；`accum_div`；`net_asset`；`total_netasset`；`adj_nav`；`update_flag`；`cached_at` |
+
+### `mirror_a_fina_indicator`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | A 股财务指标镜像（精简约 30 字段） |
+| 来源 / 频率 | Tushare；**日更 cron 排除** fina（`_cron.py`）；读穿偶发写。无对应新表增量 |
+| 关键字段 | `ts_code`；`end_date`；`ann_date`；`eps`；`dt_eps`；`basic_eps_yoy`；`bps`；`ocfps`；`cfps`；`gross_margin`；`grossprofit_margin`；`netprofit_margin`；`roe`；`roe_dt`；`roe_waa`；`roe_yearly`；`roe_yoy`；`roa`；`roa_yearly`；`ar_turn`；`assets_turn`；`debt_to_assets`；`current_ratio`；`quick_ratio`；`op_yoy`；`or_yoy`；`tr_yoy`；`netprofit_yoy`；`dt_netprofit_yoy`；`assets_yoy`；`eqt_yoy`；`cached_at` |
+
+### `mirror_hk_fina_indicator`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 港股财务指标镜像（精简） |
+| 来源 / 频率 | Tushare；读穿 |
+| 关键字段 | `ts_code`；`end_date`；`name`；`report_type`；`std_report_date`；`operate_income`；`operate_income_yoy`；`operate_income_qoq`；`gross_profit`；`gross_profit_yoy`；`gross_profit_ratio`；`holder_profit`；`holder_profit_yoy`；`basic_eps`；`diluted_eps`；`eps_ttm`；`bps`；`per_oi`；`per_netcash_operate`；`cached_at` |
+
+### `mirror_us_fina_indicator`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 美股财务指标镜像（精简） |
+| 来源 / 频率 | Tushare；读穿 |
+| 关键字段 | `ts_code`；`end_date`；`security_name_abbr`；`report_type`；`ind_type`；`date_type`；`currency`；`notice_date`；`operate_income`；`operate_income_yoy`；`gross_profit`；`gross_profit_yoy`；`parent_holder_netprofit`；`parent_holder_netprofit_yoy`；`basic_eps`；`diluted_eps`；`gross_profit_ratio`；`net_profit_ratio`；`roe_avg`；`roa`；`cached_at` |
+
+### `mirror_sw_sector_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 申万行业日线镜像（设计稿曾对应未建的 `market.index_daily`） |
+| 来源 / 频率 | Tushare `sw_daily` |
+| 关键字段 | `ts_code`；`trade_date`；`name`；`open`；`low`；`high`；`close`；`change`；`pct_change`；`vol`；`amount`；`pe`；`pb`；`float_mv`；`total_mv`；`cached_at` |
+
+---
+
+## B.3 行业龙头（3）
+
+来源：`industry_leaders/schema.py`；日归集 cron + 种子 pack。无对应前缀业务表。
+
+### `industry_categories`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 行业分类（运营树，与 `core_industry_classification` 不同源） |
+| 来源 / 频率 | 种子 / importer |
+| 关键字段 | `id`；`code` UNI；`name`；`parent_code`；`level`；`source`（manual/sw/em/yp_topic）；`description`；`created_at`；`updated_at` |
+
+### `industry_leaders`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 龙头池 |
+| 来源 / 频率 | 手工 + yp_topic/org_trade/kline/xuangubao/auto_consensus；日衰减/降级 |
+| 关键字段 | `id`；`industry_code`；`stock_code`；`stock_name`；`listing`（CN/HK）；`tier`；`tag`；`source`；`reason`；`score`；`start_date`；`end_date`；`extra_json`；`created_at`；`updated_at`。UNIQUE `(industry_code, stock_code, listing, start_date)` |
+
+### `industry_leader_history`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 入退池 / 升降级 / 衰减轨迹 |
+| 来源 / 频率 | 随龙头变更 |
+| 关键字段 | `id`；`leader_id`；`industry_code`；`stock_code`；`change_type`；`from_value`；`to_value`；`note`；`created_at` |
+
+---
+
+## B.4 模拟盘（6）
+
+来源：`paper_trade` 引擎 + cron（weekly_buy / daily_sell / snapshot）。`market_calendar` 0 行，实际日历走 `tushare_trade_cal` / `core_trade_calendar`。
+
+### `market_calendar`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 模拟盘交易日历（空） |
+| 来源 / 频率 | 设计给 paper_trade；当前 0 行 |
+| 关键字段 | `id`；`market`；`trade_date`；`is_trade_day`；`holiday_name`；`remark`；`created_at`；`updated_at`。UNIQUE `(market, trade_date)` |
+
+### `paper_strategy_runs`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 策略运行批次 |
+| 来源 / 频率 | paper_trade 开仓/执行 |
+| 关键字段 | `id`；`strategy_name`；`strategy_version`；`run_time`；`trade_date`；`is_trade_day`；`status`；`core_count`；`watch_count`；`skipped_count`；`report_path`；`raw_result_json`；`remark`；`created_at`；`updated_at` |
+
+### `paper_positions`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 持仓主表 |
+| 来源 / 频率 | paper_trade |
+| 关键字段 | `id`；`strategy_run_id`；`strategy_name`；`strategy_version`；`pool_type`；`symbol`；`stock_name`；`buy_signal_time`；`buy_time`；`buy_price`；`quantity`；`planned_sell_date`；`sell_*`；`holding_days`；`latest_price`；`latest/max/min_return_rate`；`signal_count`；`last_signal_time`；`benchmark_*`；`excess_return_rate`；`status`；`close_reason`；`price_source`；`remark`；`created_at`；`updated_at` |
+
+### `paper_trades`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 成交流水 |
+| 来源 / 频率 | 开平仓 |
+| 关键字段 | `id`；`position_id`；`side`；`symbol`；`stock_name`；`trade_time`；`price`；`quantity`；`amount`；`price_source`；`remark`；`created_at` |
+
+### `paper_position_snapshots`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 持仓快照 |
+| 来源 / 频率 | weekly_snapshot 等 |
+| 关键字段 | `id`；`position_id`；`snapshot_time`；`price`；`return_rate`；`holding_days`；`created_at` |
+
+### `paper_position_signals`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 信号命中 |
+| 来源 / 频率 | 策略信号写入 |
+| 关键字段 | `id`；`strategy_run_id`；`position_id`；`symbol`；`stock_name`；`pool_type`；`signal_time`；`action`；`signal_score`；`raw_signal_json`；`remark`；`created_at` |
+
+---
+
+## B.5 调度（2）
+
+### `cron_tasks`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | APScheduler 业务任务定义 |
+| 来源 / 频率 | `cron_store.init` / 管理 API 写；启动 `reload_jobs` |
+| 关键字段 | `id`；`source_id`；`label`；`cron_expr`；`enabled`；`created_at`；`updated_at` |
+
+### `cron_logs`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 业务 cron 执行日志（与 `ops_job_logs` 分离） |
+| 来源 / 频率 | 每次 `run_task_impl` |
+| 关键字段 | `id`；`task_id`；`started_at`；`finished_at`；`status`（running/success/failed）；`output`；`error_msg` |
+
+---
+
+## B.6 美股温度 / 蛋卷（5）
+
+来源：`composite_routes/us_temperature.py`；`danjuan_pe_refresh` 每月 1 日 04:00（id=27）。DDL：`migrations/20260730_*.sql`。
+
+### `us_temperature_snapshots`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 美股温度计快照 |
+| 来源 / 频率 | us_temperature 路由生成 |
+| 关键字段 | `id`；`index_code`（SPX/NDX）；`date`；`temperature`；`zone_label`；`quality_grade`；`is_stale`；`factors` JSON；`sentiment` JSON；`source_as_of_map` JSON；`generated_at`。UNIQUE `(index_code, date)` |
+
+### `us_breadth_snapshots`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 市场宽度 |
+| 来源 / 频率 | 同上 |
+| 关键字段 | `id`；`index_code`；`date`；`breadth_score`；`sample_size`；`target_size`；`coverage_pct`；`source`；`quality`；`generated_at` |
+
+### `us_pe_percentile`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | PE 10 年分位 |
+| 来源 / 频率 | 默认源标注 `multpl+yahoo` |
+| 关键字段 | `id`；`as_of_month`；`pe_value`；`percentile_10y`；`eps_value`；`source`；`generated_at` |
+
+### `us_vix_percentile`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | VIX 5 年分位 |
+| 来源 / 频率 | 默认源标注 `fred+yahoo` |
+| 关键字段 | `id`；`date`；`vix_value`；`percentile_5y`；`source`；`generated_at` |
+
+### `index_valuation_danjuan`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 蛋卷指数估值（仍月更，retire plan 默认不要归档） |
+| 来源 / 频率 | cron id=27 `0 4 1 * *`；上次 fetched 文档记载 2026-08-01 |
+| 关键字段 | `id`；`index_code`（NDX/SP500）；`pe_ttm`；`pe_percentile`；`pe_median`；`pe_opportunity`；`pe_danger`；`pe_history` JSON；`fetched_at`。UNIQUE `index_code` |
+
+---
+
+## B.7 其它老表（4）
+
+### `tushare_a_stock_basic`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | Tushare A 股基础列表；API **无读**；主数据在 `core_instruments`；crawl_kline 人名映射兜底 |
+| 来源 / 频率 | 历史 Tushare 同步；无退役标记 |
+| 关键字段 | 代码引用：`ts_code`、`name`。**完整列清单待补** |
+
+### `tushare_trade_cal`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | Tushare 交易日历兜底（jobs/quality/kline；优先 `core_trade_calendar`） |
+| 来源 / 频率 | 历史同步；文档记载 12418 行 |
+| 关键字段 | 代码引用：`exchange`、`cal_date`、`is_open`、`pretrade_date`。**完整列清单待补** |
+
+### `yahoo_cdn`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | Yahoo Finance 行情/缓存 |
+| 来源 / 频率 | `yahoo_finance_client.py` 读穿 INSERT |
+| 关键字段 | `id`；`symbol`；`range`；`interval`；`data_type`；`payload` JSON；`fetched_at`；`expires_at`。UNIQUE `(symbol, range, interval, data_type)` |
+
+说明：`tushare_sync_progress` 已于 2026-08-20 RENAME 退役并在 08-21 清理 DROP，**不在当前 88 表内**。仓外 `sync_lib.py` 仍可能写原名（retire plan）。
+
+---
+
+# C. `cz_strategy_*_bak_20260820`（7）
+
+用途：cz100 策略历史回测库的 **2026-08-20 备份表**。原名表已 RENAME 退役后被清理；bak 被误 DROP 后从 `/root/fin_data_archive_20260820/` 恢复。  
+来源 / 频率：一次性导入（`cz100/v5/migrate/migrate_to_fin_data.py`）；库内最后再平衡日文档为 `20260209`；**无运行时增量写**。  
+字段与原 `cz_strategy_*` 相同（`docs/DATABASE.md` §五）。
+
+### `cz_strategy_versions_bak_20260820`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 策略元信息备份（v1/v4/v5） |
+| dump 行数 | 3 |
+| 关键字段 | `version` PK；`description`；`first_rb` / `last_rb`；`n_periods`；`years`；`final_nav`；`cagr`；`max_drawdown`；CSI300/创业板基准指标；`alpha_*`；`sharpe` / `sortino` / `calmar`；`win_rate`；`is_live`；`locked_at` |
+
+### `cz_strategy_period_returns_bak_20260820`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 季度调仓收益备份 |
+| dump 行数 | 231（3×77） |
+| 关键字段 | `version`；`rb_date`；`next_rb`；`n_held`；`ret_strategy` / `ret_csi300` / `ret_chinext`；`nav_*`。PK `(version, rb_date)` |
+
+### `cz_strategy_holdings_bak_20260820`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 持仓明细备份（v4/v5；V5 仅 risk_on 期） |
+| dump 行数 | 9,161 |
+| 关键字段 | `version`；`rb_date`；`ts_code`；`name`；`composite_rank`；`g1`–`g4`；`total_mv`。PK `(version, rb_date, ts_code)` |
+
+### `cz_strategy_risk_state_bak_20260820`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | V5 风险开关备份 |
+| dump 行数 | 77 |
+| 关键字段 | `rb_date` PK；`next_rb`；`state`（risk_on/risk_off）；`csi_close`；`sma200`；`mom60d`；`ret_v4` / `ret_v5`；`diff`；`nav_v4` / `nav_v5` |
+
+### `cz_strategy_stock_returns_bak_20260820`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 单股期间收益备份 |
+| dump 行数 | 14,727 |
+| 关键字段 | `version`；`rb_date`；`ts_code`；`ret`。PK `(version, rb_date, ts_code)` |
+
+### `cz_strategy_index_changes_bak_20260820`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 980080 指数成分进出日志备份（与策略持仓口径不同） |
+| dump 行数 | 5,068 |
+| 关键字段 | `change_date`；`ts_code`；`name`；`event`（in/out）；`reason`。PK `(change_date, ts_code)` |
+
+### `cz_strategy_index_calendar_bak_20260820`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 指数调整日历 + tier 备份 |
+| dump 行数 | 80 |
+| 关键字段 | `rb_date` PK；`tier`（live/restated/simulated） |
+
+---
+
+# D. 待补项
+
+| 表 | 缺什么 |
+|---|---|
+| `tushare_a_stock_basic` | 完整列清单（仅代码引用 `ts_code` / `name`） |
+| `tushare_trade_cal` | 完整列清单（仅代码引用 `exchange` / `cal_date` / `is_open` / `pretrade_date`） |
+| `core_trade_calendar` | 合并后日常增量写入路径（有据仅「读优先」+ Phase1 迁入） |
+| 前缀空表 A 类 10 张 | 产品是否立项增量：非资料缺失，属无写入路径 |
+| 7 张 bak 恢复操作 | 无独立 restore 报告（仅有归档 dump + 当前表存在） |
+
+**不在 88 表、勿写入典**：`fundamental_consensus_estimate_history`（`db_ref_map` 曾列，未迁入）；`tushare_sync_progress`；原名 `cz_strategy_*`；已 DROP 的 54 张退役表。
