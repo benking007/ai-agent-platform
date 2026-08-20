@@ -36,10 +36,12 @@ SOURCE_COMMANDS = {
     "sentiment_analysis": [_PYTHON, "crawl/crawl_sentiment.py"],
     "kline_stats": [_PYTHON, "crawl/crawl_kline_stats.py"],
     "hk_kline_stats": [_PYTHON, "crawl/crawl_hk_kline_stats.py"],
-    "aspd_consensus_daily": [_PYTHON, "crawl/crawl_aspd_consensus.py"],
-    "aspd_research_daily": [_PYTHON, "crawl/crawl_aspd_research.py"],
-    "aspd_announcements_daily": [_PYTHON, "crawl/crawl_aspd_announcements.py"],
-    "aspd_f10_daily": [_PYTHON, "crawl/crawl_aspd_f10.py"],
+    # ASPD 四任务（2026-08-20 修复）：默认全市场 5512 只会在 run_task_impl 1800s 超时。
+    # 加 --limit 单批切片，脚本有 resume（state json），多日滚动扫完；勿传 --no-resume。
+    "aspd_consensus_daily": [_PYTHON, "crawl/crawl_aspd_consensus.py", "--limit", "800"],
+    "aspd_research_daily": [_PYTHON, "crawl/crawl_aspd_research.py", "--limit", "800"],
+    "aspd_announcements_daily": [_PYTHON, "crawl/crawl_aspd_announcements.py", "--limit", "800"],
+    "aspd_f10_daily": [_PYTHON, "crawl/crawl_aspd_f10.py", "--limit", "200"],
     "health_probe_full": [_PYTHON, "strategies/health_probe.py", "--tier", "full"],
     "yahoo_cache_preheat": [_PYTHON, "strategies/yahoo_preheat.py"],
     "us_temperature_daily_snapshot": [

@@ -47,6 +47,9 @@ def reload_jobs(db_path: Optional[str] = None) -> None:
                 id=job_id,
                 args=[t["id"]],
                 replace_existing=True,
+                # [2026-08-20] 业务 cron 增加 misfire 宽限：服务重启错过整点后 1h 内补火
+                # （此前 29/31/32 因错过整点 + 无宽限从未执行）
+                misfire_grace_time=3600,
             )
         except Exception as e:
             import logging
