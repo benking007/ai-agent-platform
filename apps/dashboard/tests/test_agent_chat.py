@@ -109,7 +109,7 @@ def test_prompt_contains_persona_and_manifest():
     assert TOOL_RESULT_LIMIT == 8000
     assert CONTEXT_BUDGET_CHARS == 800000
     assert CONTEXT_CRITICAL_RATIO == 0.6
-    assert MAX_OUTPUT_TOKENS == 2000
+    assert MAX_OUTPUT_TOKENS == 240000
     assert CLIENT_DISCONNECTED_CODE == "client_disconnected"
     assert "连接已断开" in CLIENT_DISCONNECTED_NOTE
     assert MAX_COMPRESS_ROUNDS == 2

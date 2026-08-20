@@ -105,8 +105,8 @@ ROUNDS_EXHAUSTED_HINT = "数据已尽力收集，基于现有数据总结如下�
 # 800000 字符 ≈ 53 万 token，给输出、tools schema 与压缩轮留约 40%+ 边际。
 CONTEXT_BUDGET_CHARS = 800000
 CONTEXT_CRITICAL_RATIO = 0.6  # ≥ budget×ratio 时先主动压缩，第二轮前更早触发
-# 最终合成轮输出上限，防止 10 分钟级超长报告（约 1500–2000 token）。
-MAX_OUTPUT_TOKENS = 2000
+# 最终合成轮输出上限（用户要求 24 万 token，与 1M 上下文窗口匹配；模型侧若拒绝过大值会回落）.
+MAX_OUTPUT_TOKENS = 240000
 CLIENT_DISCONNECTED_NOTE = "连接已断开，已尽力完成当前产出"
 CLIENT_DISCONNECTED_CODE = "client_disconnected"
 MAX_COMPRESS_ROUNDS = 2  # 单独计数，不占用 MAX_TOOL_ROUNDS
