@@ -34,7 +34,7 @@
     sessionList: [],
     activeId: null,
     sessionLoadToken: 0,
-    sessionsCollapsed: false,
+    sessionsCollapsed: true,
     bc: null,
   };
 
