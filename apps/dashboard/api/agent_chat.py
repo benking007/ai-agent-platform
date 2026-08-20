@@ -1701,6 +1701,16 @@ async def run_agent_loop(
                 return
             yield format_sse("status", {"state": "thinking", "text": "已取数，继续分析…"})
         yield format_sse("done", {"ok": True, "ts": int(time.time()), "model": get_llm_model_meta()})
+    except asyncio.CancelledError:
+        logger.warning("loop cancelled")
+        yield format_sse("done", {
+            "ok": False,
+            "ts": int(time.time()),
+            "model": get_llm_model_meta(),
+            "note": CLIENT_DISCONNECTED_NOTE,
+            "code": CLIENT_DISCONNECTED_CODE,
+        })
+        return
     except Exception as e:
         logger.exception("run_agent_loop failed err=%s", type(e).__name__)
         yield format_server_error_sse(e)
@@ -1854,7 +1864,7 @@ async def agent_chat(body: ChatRequest, request: Request):
                     logger.warning("client disconnected")
                     await flush_persist()
                     yield format_sse("done", {
-                        "ok": True,
+                        "ok": False,
                         "ts": int(time.time()),
                         "model": get_llm_model_meta(),
                         "note": CLIENT_DISCONNECTED_NOTE,
@@ -1866,6 +1876,26 @@ async def agent_chat(body: ChatRequest, request: Request):
             else:
                 await flush_persist()
                 logger.info("chat done")
+        except asyncio.CancelledError:
+            logger.warning("client cancelled")
+            try:
+                await flush_persist()
+            except Exception:
+                pass
+            try:
+                yield format_sse("done", {
+                    "ok": False,
+                    "ts": int(time.time()),
+                    "model": get_llm_model_meta(),
+                    "note": CLIENT_DISCONNECTED_NOTE,
+                    "code": CLIENT_DISCONNECTED_CODE,
+                    "session_id": session_id,
+                })
+            except (asyncio.CancelledError, GeneratorExit):
+                raise
+            except Exception:
+                pass
+            return
         except Exception as e:
             logger.exception("agent chat event_generator failed err=%s", type(e).__name__)
             yield format_server_error_sse(e)

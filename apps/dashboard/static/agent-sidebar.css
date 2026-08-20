@@ -372,6 +372,10 @@
   font-family: var(--font-sans);
 }
 .agent-send:hover { background: var(--accent-hover); }
+.agent-send.is-stop {
+  background: var(--danger);
+}
+.agent-send.is-stop:hover { filter: brightness(0.92); }
 .agent-send:disabled {
   opacity: 0.55;
   cursor: not-allowed;

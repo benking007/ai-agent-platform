@@ -1418,7 +1418,45 @@ def test_event_generator_logs_client_disconnect(monkeypatch: pytest.MonkeyPatch,
         h.flush()
     text = log_path.read_text(encoding="utf-8")
     assert "client disconnected" in text
+    assert '"ok":false' in resp.text.replace(" ", "")
     assert _re_rid(text)
+
+
+def test_run_agent_loop_cancelled_sends_done(monkeypatch: pytest.MonkeyPatch):
+    async def boom_cancel(client, messages, *, tools=None):
+        yield {"type": "delta", "text": "部分"}
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", boom_cancel)
+    chunks = asyncio.run(_collect(run_agent_loop("最近一期CPI", [])))
+    blob = "".join(chunks)
+    assert "event: done" in blob
+    assert CLIENT_DISCONNECTED_CODE in blob
+    assert CLIENT_DISCONNECTED_NOTE in blob
+    assert '"ok":false' in blob.replace(" ", "")
+
+
+def test_event_generator_cancelled_sends_done(monkeypatch: pytest.MonkeyPatch):
+    async def boom_cancel(*a, **k):
+        yield format_sse("delta", {"text": "x"})
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("api.agent_chat.is_llm_configured", lambda: True)
+    monkeypatch.setattr("api.agent_chat.run_agent_loop", boom_cancel)
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    resp = client.post("/api/agent/chat", json={"message": "最近一期CPI"})
+    assert resp.status_code == 200
+    compact = resp.text.replace(" ", "")
+    assert "event: done" in resp.text
+    assert CLIENT_DISCONNECTED_CODE in resp.text
+    assert '"ok":false' in compact
 
 
 def _re_rid(text: str) -> bool:
@@ -1554,6 +1592,13 @@ def test_frontend_connection_lifecycle_guards():
     assert "ctrl.abort()" in send_fn
     assert "pagehide" in js
     assert "visibilitychange" in js
+    vis = js.split("visibilitychange", 1)[1][:500]
+    assert "abortInFlight" not in vis
+    assert ".abort(" not in vis
+    assert "userAbort" in js
+    assert "已中断" in js
+    assert "abortInFlight('user')" in js
+    assert "停止" in js
     assert "console.error" in send_fn
     assert "replace(/\\r\\n/g" in js
     done_slice = send_fn[send_fn.find("event === 'done'"):]

@@ -27,6 +27,7 @@
     sending: false,
     messages: [],
     abort: null,
+    userAbort: false,
     lastUserText: '',
     modelCfg: null,
     providers: [],
@@ -93,8 +94,17 @@
     const configured = isConfigured(state.modelCfg);
     const sendBtn = document.getElementById('agent-send');
     const input = document.getElementById('agent-input');
-    const canSend = Boolean(ok) && configured && !state.sending;
-    if (sendBtn) sendBtn.disabled = !canSend;
+    if (sendBtn) {
+      if (state.sending) {
+        sendBtn.disabled = false;
+        sendBtn.textContent = '停止';
+        sendBtn.classList.add('is-stop');
+      } else {
+        sendBtn.disabled = !(Boolean(ok) && configured);
+        sendBtn.textContent = '发送';
+        sendBtn.classList.remove('is-stop');
+      }
+    }
     if (input) {
       input.disabled = !configured;
       input.placeholder = composerPlaceholder(configured);
@@ -377,9 +387,7 @@
 
   async function openSession(id) {
     if (!id || id === state.activeId) return;
-    if (state.sending && state.abort) {
-      try { state.abort.abort(); } catch (e) { /* ignore */ }
-    }
+    if (state.sending && state.abort) abortInFlight('session');
     const token = ++state.sessionLoadToken;
     setActiveId(id);
     renderSessionList();
@@ -806,6 +814,13 @@
     });
   }
 
+  function abortInFlight(reason) {
+    if (reason === 'user' || reason === 'session') state.userAbort = true;
+    if (state.abort) {
+      try { state.abort.abort(); } catch (e) { /* ignore */ }
+    }
+  }
+
   function setStatus(kind, text) {
     state.status = kind;
     const dot = document.getElementById('agent-status-dot');
@@ -984,10 +999,10 @@
 
   async function sendMessage(text) {
     const input = document.getElementById('agent-input');
-    const sendBtn = document.getElementById('agent-send');
     const msg = String(text || '').trim();
     if (!msg || state.sending) return;
     state.sending = true;
+    state.userAbort = false;
     setComposerEnabled(true);
     let reader = null;
     const ctrl = new AbortController();
@@ -1035,7 +1050,7 @@
     }
     state.lastUserText = msg;
     if (input) input.value = '';
-    if (sendBtn) sendBtn.disabled = true;
+    setComposerEnabled(true);
     currentMessages();
     state.messages.push({ role: 'user', content: msg, ts: Date.now() });
     renderChat();
@@ -1134,7 +1149,21 @@
             if (last && last.role === 'assistant') last.streaming = false;
             if (data.model) applyModelMeta(data.model);
             clearDraft(sessionId);
-            if (!gotDelta && !gotError) {
+            const disconnected = data.code === 'client_disconnected' || data.ok === false;
+            if (disconnected) {
+              if (state.userAbort) {
+                setStatus('idle', '已取消');
+              } else if (!gotError) {
+                gotError = true;
+                state.messages.push({
+                  role: 'error',
+                  content: data.note || '连接已中断，可重试；已收到的回答保留在会话中',
+                  retryable: true,
+                  ts: Date.now(),
+                });
+                setStatus('error', '已中断');
+              }
+            } else if (!gotDelta && !gotError) {
               pushEmptyReply();
             } else if (!gotError) {
               setStatus('idle', '就绪');
@@ -1160,7 +1189,22 @@
     } catch (err) {
       console.error(err);
       if (err && err.name === 'AbortError') {
-        setStatus('idle', '已取消');
+        const last = state.messages[state.messages.length - 1];
+        if (last && last.role === 'assistant') {
+          last.streaming = false;
+          last.incomplete = true;
+        }
+        if (state.userAbort) {
+          setStatus('idle', '已取消');
+        } else {
+          state.messages.push({
+            role: 'error',
+            content: '连接已中断，可重试；已收到的回答保留在会话中',
+            retryable: true,
+            ts: Date.now(),
+          });
+          setStatus('error', '已中断');
+        }
       } else {
         state.messages.push({
           role: 'error',
@@ -1188,7 +1232,15 @@
   function bindComposer() {
     const input = document.getElementById('agent-input');
     const sendBtn = document.getElementById('agent-send');
-    if (sendBtn) sendBtn.addEventListener('click', () => sendMessage(input && input.value));
+    if (sendBtn) {
+      sendBtn.addEventListener('click', () => {
+        if (state.sending) {
+          abortInFlight('user');
+          return;
+        }
+        sendMessage(input && input.value);
+      });
+    }
     if (input) {
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && e.shiftKey) {
@@ -1213,14 +1265,18 @@
     renderSessionList();
     renderChat();
     restoreOnLoad();
-    function abortInFlight() {
-      if (state.abort) {
-        try { state.abort.abort(); } catch (e) { /* ignore */ }
-      }
-    }
-    window.addEventListener('pagehide', abortInFlight);
+    window.addEventListener('pagehide', (ev) => {
+      // 保留监听（生命周期钉扎）；真卸载由浏览器回收 fetch，此处绝不 abort
+      void (ev && ev.persisted);
+    });
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') abortInFlight();
+      // 切标签 / 进后台不得 abort——这是「中途已取消」的主因
+      if (document.visibilityState === 'hidden' && state.sending) {
+        const label = document.getElementById('agent-status-text');
+        if (label && state.status !== 'error' && state.status !== 'idle') {
+          label.textContent = state.status === 'streaming' ? '后台生成中' : '后台分析中';
+        }
+      }
     });
     ensureConfigured(true).catch(() => setComposerEnabled(isConfigured(state.modelCfg)));
   }
