@@ -34,6 +34,8 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 import _repo_root  # noqa: F401
 import pandas as pd
 
+from core.db_config import FIN_DATA_LEGACY_WRITE
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -610,7 +612,7 @@ def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) ->
     # 用本地 tushare_trade_cal 表精准定位"最近一个开市日"。比之前的"按
     # 日历日盲扫 N 天"鲁棒得多 —— 长假/双休/调休都能正确识别。
     if trade_date is None:
-        from core.db import init_db, get_connection
+        from core.db import get_connection, init_db
         init_db()
         conn = get_connection()
         try:
@@ -922,51 +924,53 @@ def save_stats_to_db(stats: list[dict], date_str: str = None):
         date_str = _trade_date_to_date_str(stats[0]["latest_date"]) if stats else datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
     if not stats:
         return
-    from core.db import init_db, get_connection
-    init_db()
-    conn = get_connection()
-    try:
-        # 同步抓取阶段也可能让连接死掉
-        try:
-            inner = getattr(conn, "_conn", None)
-            if inner is not None:
-                inner.ping(reconnect=True)
-        except Exception:
-            pass
+    if FIN_DATA_LEGACY_WRITE:
+        from core.db import get_connection, init_db
 
-        created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-        rows = [
-            (date_str, item["ts_code"], item["code"], item.get("name", ""),
-             item["latest_close"], item["latest_pct_chg"],
-             item["consecutive_red_days"], item["red_days_in_period"],
-             item["period_days"], item["period_change_pct"],
-             item.get("volume"), item.get("volume_ma5"), item.get("volume_ratio"),
-             item.get("natural_red_days", item["red_days_in_period"]),
-             item.get("limit_up_days", 0), item.get("pseudo_red_days", 0),
-             item.get("weighted_red_score", 0), created_at)
-            for item in stats
-        ]
-        sql = """INSERT INTO kline_stats (
-            date, ts_code, code, name, latest_close, latest_pct_chg,
-            consecutive_red_days, red_days_in_period, period_days,
-            period_change_pct, volume, volume_ma5, volume_ratio,
-            natural_red_days, limit_up_days, pseudo_red_days, weighted_red_score,
-            created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
-        _KS_CHUNK = 500
+        init_db()
+        conn = get_connection()
         try:
-            conn.execute("DELETE FROM kline_stats WHERE date = ?", (date_str,))
-            for i in range(0, len(rows), _KS_CHUNK):
-                conn.executemany(sql, rows[i:i + _KS_CHUNK])
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        logger.info(f"kline_stats 写入 {len(rows)} 条 (date={date_str})")
-        from core.db import _dual
-        _dual("kline_stats", "write_kline_stats", stats, date_str)
-    finally:
-        conn.close()
+            # 同步抓取阶段也可能让连接死掉
+            try:
+                inner = getattr(conn, "_conn", None)
+                if inner is not None:
+                    inner.ping(reconnect=True)
+            except Exception:
+                pass
+
+            created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            rows = [
+                (date_str, item["ts_code"], item["code"], item.get("name", ""),
+                 item["latest_close"], item["latest_pct_chg"],
+                 item["consecutive_red_days"], item["red_days_in_period"],
+                 item["period_days"], item["period_change_pct"],
+                 item.get("volume"), item.get("volume_ma5"), item.get("volume_ratio"),
+                 item.get("natural_red_days", item["red_days_in_period"]),
+                 item.get("limit_up_days", 0), item.get("pseudo_red_days", 0),
+                 item.get("weighted_red_score", 0), created_at)
+                for item in stats
+            ]
+            sql = """INSERT INTO kline_stats (
+                date, ts_code, code, name, latest_close, latest_pct_chg,
+                consecutive_red_days, red_days_in_period, period_days,
+                period_change_pct, volume, volume_ma5, volume_ratio,
+                natural_red_days, limit_up_days, pseudo_red_days, weighted_red_score,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+            _KS_CHUNK = 500
+            try:
+                conn.execute("DELETE FROM kline_stats WHERE date = ?", (date_str,))
+                for i in range(0, len(rows), _KS_CHUNK):
+                    conn.executemany(sql, rows[i:i + _KS_CHUNK])
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            logger.info(f"kline_stats 写入 {len(rows)} 条 (date={date_str})")
+        finally:
+            conn.close()
+    from core.db import _dual
+    _dual("kline_stats", "write_kline_stats", stats, date_str)
 
 
 def save_stats_to_json(stats: list[dict], date_str: str = None):

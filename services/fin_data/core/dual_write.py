@@ -308,17 +308,27 @@ def _old_topic_meta(topic_id: int) -> Optional[dict]:
 
 
 def write_topic_stocks(topic_id: int, date_str: str, stocks: list[dict]) -> int:
-    """新表无 stock_code/name/raw_json：用 instruments 回填 instrument_id；查不到则跳过。"""
+    """新表无 stock_code/name/raw_json：用 instruments 回填 instrument_id；查不到则跳过。
+
+    停旧写模式（FIN_DATA_LEGACY_WRITE=0）下，topic_id 直接是新表 flow.concept_topic.id
+    （upsert_yp_topic_daily 已从新表反查返回），不再依赖旧表 yp_topic_daily。
+    """
     if not topic_id:
         return 0
     meta = _old_topic_meta(topic_id)
-    if not meta:
-        logger.warning("dual_write topic_stocks skip: old topic_id=%s not found", topic_id)
-        return 0
-    source = (meta.get("source_id") or "yp_topic").strip() or "yp_topic"
-    plate = str(meta.get("plate_code") or "").strip()
-    d = str(meta.get("date") or date_str)
-    new_tid = _lookup_new_topic_id(source, d, plate)
+    if meta:
+        source = (meta.get("source_id") or "yp_topic").strip() or "yp_topic"
+        plate = str(meta.get("plate_code") or "").strip()
+        d = str(meta.get("date") or date_str)
+        new_tid = _lookup_new_topic_id(source, d, plate)
+    else:
+        # 旧表无记录（停旧写）：topic_id 即新表 concept_topic.id
+        logger.info(
+            "dual_write topic_stocks new-mode: old topic_id=%s absent, treat as concept_topic id",
+            topic_id,
+        )
+        new_tid = topic_id
+        source, plate, d = "yp_topic", "", date_str
     if not new_tid:
         logger.warning(
             "dual_write topic_stocks skip: no concept_topic source=%s date=%s plate=%s",

@@ -24,6 +24,8 @@ from datetime import datetime
 import _repo_root  # noqa: F401
 import pandas as pd
 
+from core.db_config import FIN_DATA_LEGACY_WRITE
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -172,36 +174,38 @@ def save_stats_to_db(stats: list[dict], date_str: str = None):
         date_str = datetime.now().strftime("%Y-%m-%d")
     if not stats:
         return
-    from core.db import init_db, get_connection
-    init_db()
-    conn = get_connection()
-    try:
-        conn.execute("DELETE FROM hk_kline_stats WHERE date = %s", (date_str,))
-        conn.commit()
-        created_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
-        rows = [
-            (date_str, item["ts_code"], item["code"],
-             item["latest_close"], item["latest_pct_chg"],
-             item["consecutive_red_days"], item["red_days_in_period"],
-             item["period_days"], item["period_change_pct"], created_at)
-            for item in stats
-        ]
-        sql = (
-            "INSERT INTO hk_kline_stats ("
-            "date, ts_code, code, latest_close, latest_pct_chg, "
-            "consecutive_red_days, red_days_in_period, period_days, "
-            "period_change_pct, created_at"
-            ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
-        )
-        chunk = 500
-        for i in range(0, len(rows), chunk):
-            conn.executemany(sql, rows[i:i + chunk])
+    if FIN_DATA_LEGACY_WRITE:
+        from core.db import get_connection, init_db
+
+        init_db()
+        conn = get_connection()
+        try:
+            conn.execute("DELETE FROM hk_kline_stats WHERE date = %s", (date_str,))
             conn.commit()
-        logger.info("hk_kline_stats 写入 %d 条 (date=%s)", len(rows), date_str)
-        from core.db import _dual
-        _dual("hk_kline_stats", "write_hk_kline_stats", stats, date_str)
-    finally:
-        conn.close()
+            created_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            rows = [
+                (date_str, item["ts_code"], item["code"],
+                 item["latest_close"], item["latest_pct_chg"],
+                 item["consecutive_red_days"], item["red_days_in_period"],
+                 item["period_days"], item["period_change_pct"], created_at)
+                for item in stats
+            ]
+            sql = (
+                "INSERT INTO hk_kline_stats ("
+                "date, ts_code, code, latest_close, latest_pct_chg, "
+                "consecutive_red_days, red_days_in_period, period_days, "
+                "period_change_pct, created_at"
+                ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+            )
+            chunk = 500
+            for i in range(0, len(rows), chunk):
+                conn.executemany(sql, rows[i:i + chunk])
+                conn.commit()
+            logger.info("hk_kline_stats 写入 %d 条 (date=%s)", len(rows), date_str)
+        finally:
+            conn.close()
+    from core.db import _dual
+    _dual("hk_kline_stats", "write_hk_kline_stats", stats, date_str)
 
 
 def save_stats_to_json(stats: list[dict], date_str: str = None):

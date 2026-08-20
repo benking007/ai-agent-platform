@@ -10,8 +10,10 @@ import json
 import os
 import sqlite3
 from calendar import timegm
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+
+from core.db_config import FIN_DATA_LEGACY_WRITE
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
@@ -600,26 +602,28 @@ def upsert_items(items: list[dict], date_str: str, db_path: Optional[str] = None
     """
     if not items:
         return 0
-    conn = get_connection(db_path)
     n = 0
-    ok = False
-    try:
-        cur = conn.cursor()
-        sql = """
-        INSERT OR REPLACE INTO ths_flash (
-            id, seq, title, summary, create_time, update_time,
-            url, app_url, share_url, type, pic_url, source,
-            read_amount, share_amount, stocks_json, fields_json, tags_json,
-            date, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """
-        rows = [_item_to_row(it, date_str) for it in items]
-        cur.executemany(sql, rows)
-        conn.commit()
-        n = cur.rowcount
-        ok = True
-    finally:
-        conn.close()
+    ok = True
+    if FIN_DATA_LEGACY_WRITE or db_path is not None:
+        conn = get_connection(db_path)
+        ok = False
+        try:
+            cur = conn.cursor()
+            sql = """
+            INSERT OR REPLACE INTO ths_flash (
+                id, seq, title, summary, create_time, update_time,
+                url, app_url, share_url, type, pic_url, source,
+                read_amount, share_amount, stocks_json, fields_json, tags_json,
+                date, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """
+            rows = [_item_to_row(it, date_str) for it in items]
+            cur.executemany(sql, rows)
+            conn.commit()
+            n = cur.rowcount
+            ok = True
+        finally:
+            conn.close()
     if ok:
         _dual("news_flash", "write_news_flash", items, db_path=db_path)
     return n
@@ -888,82 +892,110 @@ def upsert_yp_topic_daily(
     """
     if not items:
         return []
-    conn = get_connection(db_path)
-    topic_ids: list[int] = []
-    ok = False
-    try:
-        _ensure_yp_topic_tables(conn)
-        cur = conn.cursor()
-        created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-        for it in items:
-            plate_code = str(it.get("sPlateCode", "") or "")
-            plate_name = it.get("sPlateName") or ""
-            if not plate_code or not plate_name:
-                topic_ids.append(0)
-                continue
-            # date：业务查询日期，用爬虫请求的 date_str，便于 Web 按“选择日期”查询。
-            # theme_date：题材日期，存接口 effectiveTime（YYYY-MM-DD），保留原始数据。
-            row_date = date_str
-            eff = it.get("effectiveTime")
-            theme_date = _yyyymmdd_to_date_str(eff) if eff else None
-            parent_name = it.get("parentName") or ""
-            drive_logic = it.get("driveLogic") or ""
-            level = it.get("iLevel")
-            cons_total = it.get("iConsTotal")
-            market = it.get("market")
-            create_ts = it.get("createTime")
-            update_ts = it.get("updateTime")
-            raw_json = json.dumps(it, ensure_ascii=False)
-            cur.execute(
-                """
-                INSERT INTO yp_topic_daily (
-                    source_id, date, crawl_date, theme_date, plate_code, plate_name, parent_name,
-                    drive_logic, level, cons_total, market,
-                    create_time_ts, update_time_ts, raw_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(source_id, date, plate_code) DO UPDATE SET
-                    plate_name=excluded.plate_name,
-                    parent_name=excluded.parent_name,
-                    drive_logic=excluded.drive_logic,
-                    level=excluded.level,
-                    cons_total=excluded.cons_total,
-                    market=excluded.market,
-                    theme_date=excluded.theme_date,
-                    create_time_ts=excluded.create_time_ts,
-                    update_time_ts=excluded.update_time_ts,
-                    raw_json=excluded.raw_json,
-                    created_at=excluded.created_at
-                """,
-                (
-                    source_id,
-                    row_date,
-                    date_str,
-                    theme_date,
-                    plate_code,
-                    plate_name,
-                    parent_name,
-                    drive_logic,
-                    level,
-                    cons_total,
-                    market,
-                    create_ts,
-                    update_ts,
-                    raw_json,
-                    created_at,
-                ),
-            )
-            conn.commit()
-            cur.execute(
-                "SELECT id FROM yp_topic_daily WHERE source_id=? AND date=? AND plate_code=?",
-                (source_id, row_date, plate_code),
-            )
-            row = cur.fetchone()
-            topic_ids.append(int(row[0]) if row else 0)
-        ok = True
-    finally:
-        conn.close()
+    topic_ids: list[int] = [0] * len(items)
+    ok = True
+    if FIN_DATA_LEGACY_WRITE or db_path is not None:
+        conn = get_connection(db_path)
+        topic_ids = []
+        ok = False
+        try:
+            _ensure_yp_topic_tables(conn)
+            cur = conn.cursor()
+            created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            for it in items:
+                plate_code = str(it.get("sPlateCode", "") or "")
+                plate_name = it.get("sPlateName") or ""
+                if not plate_code or not plate_name:
+                    topic_ids.append(0)
+                    continue
+                # date：业务查询日期，用爬虫请求的 date_str，便于 Web 按“选择日期”查询。
+                # theme_date：题材日期，存接口 effectiveTime（YYYY-MM-DD），保留原始数据。
+                row_date = date_str
+                eff = it.get("effectiveTime")
+                theme_date = _yyyymmdd_to_date_str(eff) if eff else None
+                parent_name = it.get("parentName") or ""
+                drive_logic = it.get("driveLogic") or ""
+                level = it.get("iLevel")
+                cons_total = it.get("iConsTotal")
+                market = it.get("market")
+                create_ts = it.get("createTime")
+                update_ts = it.get("updateTime")
+                raw_json = json.dumps(it, ensure_ascii=False)
+                cur.execute(
+                    """
+                    INSERT INTO yp_topic_daily (
+                        source_id, date, crawl_date, theme_date, plate_code, plate_name, parent_name,
+                        drive_logic, level, cons_total, market,
+                        create_time_ts, update_time_ts, raw_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_id, date, plate_code) DO UPDATE SET
+                        plate_name=excluded.plate_name,
+                        parent_name=excluded.parent_name,
+                        drive_logic=excluded.drive_logic,
+                        level=excluded.level,
+                        cons_total=excluded.cons_total,
+                        market=excluded.market,
+                        theme_date=excluded.theme_date,
+                        create_time_ts=excluded.create_time_ts,
+                        update_time_ts=excluded.update_time_ts,
+                        raw_json=excluded.raw_json,
+                        created_at=excluded.created_at
+                    """,
+                    (
+                        source_id,
+                        row_date,
+                        date_str,
+                        theme_date,
+                        plate_code,
+                        plate_name,
+                        parent_name,
+                        drive_logic,
+                        level,
+                        cons_total,
+                        market,
+                        create_ts,
+                        update_ts,
+                        raw_json,
+                        created_at,
+                    ),
+                )
+                conn.commit()
+                cur.execute(
+                    "SELECT id FROM yp_topic_daily WHERE source_id=? AND date=? AND plate_code=?",
+                    (source_id, row_date, plate_code),
+                )
+                row = cur.fetchone()
+                topic_ids.append(int(row[0]) if row else 0)
+            ok = True
+        finally:
+            conn.close()
     if ok:
         _dual("concept_topic", "write_concept_topic", items, date_str, source_id, db_path=db_path)
+        if not FIN_DATA_LEGACY_WRITE and db_path is None:
+            # 停旧写模式：旧表 yp_topic_daily 不写，无法从旧表拿 id。
+            # 从新表 flow.concept_topic 反查 id 返回，供 replace_yp_topic_stocks → write_topic_stocks 使用。
+            try:
+                conn2 = get_connection(db_path)
+                try:
+                    cur2 = conn2.cursor()
+                    ids2: list[int] = []
+                    for it in items:
+                        pc = str(it.get("sPlateCode", "") or "")
+                        pn = it.get("sPlateName") or ""
+                        if not pc or not pn:
+                            ids2.append(0)
+                            continue
+                        cur2.execute(
+                            "SELECT id FROM `flow`.`concept_topic` WHERE source=? AND date=? AND plate_code=? LIMIT 1",
+                            (source_id, date_str, pc),
+                        )
+                        r2 = cur2.fetchone()
+                        ids2.append(int(r2[0]) if r2 else 0)
+                    topic_ids = ids2
+                finally:
+                    conn2.close()
+            except Exception as e:
+                print(f"[yp_topic] 新表 id 反查失败，topic_stocks 将跳过: {e}")
     return topic_ids
 
 
@@ -979,69 +1011,71 @@ def replace_yp_topic_stocks(
     """
     if not topic_id:
         return 0
-    conn = get_connection(db_path)
     n = 0
-    ok = False
-    try:
-        _ensure_yp_topic_tables(conn)
-        cur = conn.cursor()
-        cur.execute(
-            "DELETE FROM yp_topic_stocks WHERE topic_id = ? AND date = ?",
-            (topic_id, date_str),
-        )
-        rows = []
-        for idx, it in enumerate(stocks):
-            stock_code = str(it.get("code", "") or "")
-            stock_name = it.get("name") or ""
-            if not stock_code or not stock_name:
-                continue
-            market = it.get("market")
-            reason = ""
-            m2 = it.get("m2") or {}
-            if isinstance(m2, dict):
-                v49 = m2.get("49")
-                if isinstance(v49, (list, tuple)) and len(v49) >= 2:
-                    reason = v49[1] or ""
-            raw_json = json.dumps(it, ensure_ascii=False)
-            rows.append(
-                (
-                    topic_id,
-                    date_str,
-                    stock_code,
-                    stock_name,
-                    market,
-                    reason,
-                    idx + 1,
-                    raw_json,
-                )
+    ok = True
+    if FIN_DATA_LEGACY_WRITE or db_path is not None:
+        conn = get_connection(db_path)
+        ok = False
+        try:
+            _ensure_yp_topic_tables(conn)
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM yp_topic_stocks WHERE topic_id = ? AND date = ?",
+                (topic_id, date_str),
             )
-        if not rows:
-            conn.commit()
-            ok = True
-            n = 0
-        else:
-            # 与 xuangubao_pool 同款防御：抓取阶段几十秒会让 RDS 连接死掉，
-            # executemany 前先 ping reconnect；同时分批 commit 防超时。
-            try:
-                inner = getattr(conn, "_conn", None)
-                if inner is not None:
-                    inner.ping(reconnect=True)
-            except Exception:
-                pass
-            _YPS_CHUNK = 200
-            sql = """
-                INSERT INTO yp_topic_stocks (
-                    topic_id, date, stock_code, stock_name,
-                    market, reason, rank, raw_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """
-            for i in range(0, len(rows), _YPS_CHUNK):
-                cur.executemany(sql, rows[i:i + _YPS_CHUNK])
+            rows = []
+            for idx, it in enumerate(stocks):
+                stock_code = str(it.get("code", "") or "")
+                stock_name = it.get("name") or ""
+                if not stock_code or not stock_name:
+                    continue
+                market = it.get("market")
+                reason = ""
+                m2 = it.get("m2") or {}
+                if isinstance(m2, dict):
+                    v49 = m2.get("49")
+                    if isinstance(v49, (list, tuple)) and len(v49) >= 2:
+                        reason = v49[1] or ""
+                raw_json = json.dumps(it, ensure_ascii=False)
+                rows.append(
+                    (
+                        topic_id,
+                        date_str,
+                        stock_code,
+                        stock_name,
+                        market,
+                        reason,
+                        idx + 1,
+                        raw_json,
+                    )
+                )
+            if not rows:
                 conn.commit()
-            n = len(rows)
-            ok = True
-    finally:
-        conn.close()
+                ok = True
+                n = 0
+            else:
+                # 与 xuangubao_pool 同款防御：抓取阶段几十秒会让 RDS 连接死掉，
+                # executemany 前先 ping reconnect；同时分批 commit 防超时。
+                try:
+                    inner = getattr(conn, "_conn", None)
+                    if inner is not None:
+                        inner.ping(reconnect=True)
+                except Exception:
+                    pass
+                _YPS_CHUNK = 200
+                sql = """
+                    INSERT INTO yp_topic_stocks (
+                        topic_id, date, stock_code, stock_name,
+                        market, reason, rank, raw_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """
+                for i in range(0, len(rows), _YPS_CHUNK):
+                    cur.executemany(sql, rows[i:i + _YPS_CHUNK])
+                    conn.commit()
+                n = len(rows)
+                ok = True
+        finally:
+            conn.close()
     if ok:
         _dual("topic_stocks", "write_topic_stocks", topic_id, date_str, stocks, db_path=db_path)
     return n
@@ -1448,91 +1482,93 @@ def upsert_xuangubao_pool_day(
     pools 格式：{"limit_up": [item, ...], "limit_up_broken": [...], ...}
     返回写入总行数。
     """
-    init_db(db_path)
-    conn = get_connection(db_path)
     n = 0
-    ok = False
-    try:
-        conn.execute("DELETE FROM xuangubao_pool WHERE date = ?", (date_str,))
-        created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-        rows: list[tuple] = []
-        for pool_name, items in pools.items():
-            if not items:
-                continue
-            for rank, it in enumerate(items):
-                symbol = (it.get("symbol") or "").strip()
-                name = (it.get("stock_chi_name") or "").strip()
-                if not symbol or not name:
+    ok = True
+    if FIN_DATA_LEGACY_WRITE or db_path is not None:
+        init_db(db_path)
+        conn = get_connection(db_path)
+        ok = False
+        try:
+            conn.execute("DELETE FROM xuangubao_pool WHERE date = ?", (date_str,))
+            created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            rows: list[tuple] = []
+            for pool_name, items in pools.items():
+                if not items:
                     continue
-                price = it.get("price")
-                change_percent = it.get("change_percent")
-                limit_up_days = it.get("limit_up_days")
-                break_limit_up_times = it.get("break_limit_up_times")
-                first_limit_up = it.get("first_limit_up")
-                last_limit_up = it.get("last_limit_up")
-                surge_reason = _xuangubao_surge_reason_text(it)
-                raw_json = json.dumps(it, ensure_ascii=False)
-                rows.append(
-                    (
-                        date_str,
-                        pool_name,
-                        symbol,
-                        name,
-                        price,
-                        change_percent,
-                        limit_up_days,
-                        break_limit_up_times,
-                        first_limit_up,
-                        last_limit_up,
-                        surge_reason,
-                        rank,
-                        raw_json,
-                        created_at,
+                for rank, it in enumerate(items):
+                    symbol = (it.get("symbol") or "").strip()
+                    name = (it.get("stock_chi_name") or "").strip()
+                    if not symbol or not name:
+                        continue
+                    price = it.get("price")
+                    change_percent = it.get("change_percent")
+                    limit_up_days = it.get("limit_up_days")
+                    break_limit_up_times = it.get("break_limit_up_times")
+                    first_limit_up = it.get("first_limit_up")
+                    last_limit_up = it.get("last_limit_up")
+                    surge_reason = _xuangubao_surge_reason_text(it)
+                    raw_json = json.dumps(it, ensure_ascii=False)
+                    rows.append(
+                        (
+                            date_str,
+                            pool_name,
+                            symbol,
+                            name,
+                            price,
+                            change_percent,
+                            limit_up_days,
+                            break_limit_up_times,
+                            first_limit_up,
+                            last_limit_up,
+                            surge_reason,
+                            rank,
+                            raw_json,
+                            created_at,
+                        )
                     )
+            if not rows:
+                # 当日 0 条时插入一条占位行，使该日期出现在可选日期列表中，便于 Web 查询
+                conn.execute(
+                    """
+                    INSERT INTO xuangubao_pool (
+                        date, pool_name, symbol, stock_chi_name, price, change_percent,
+                        limit_up_days, break_limit_up_times, first_limit_up, last_limit_up,
+                        surge_reason, rank, raw_json, created_at
+                    ) VALUES (?, '_empty', '', '(当日无数据)', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, '{}', ?)
+                    """,
+                    (date_str, created_at),
                 )
-        if not rows:
-            # 当日 0 条时插入一条占位行，使该日期出现在可选日期列表中，便于 Web 查询
-            conn.execute(
-                """
-                INSERT INTO xuangubao_pool (
-                    date, pool_name, symbol, stock_chi_name, price, change_percent,
-                    limit_up_days, break_limit_up_times, first_limit_up, last_limit_up,
-                    surge_reason, rank, raw_json, created_at
-                ) VALUES (?, '_empty', '', '(当日无数据)', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, '{}', ?)
-                """,
-                (date_str, created_at),
-            )
-            conn.commit()
-            n = 0
-            ok = True
-        else:
-            # 分批 upsert：全市场涨停池单日可能 800+ 行，单 statement 太大易撞
-            # MySQL write_timeout=30s（2026-06-06 task#3 25% 失败率已确认）
-            # 200 行/批 + 每批前 ping 保活（前面构造 rows + 抓取耗时几十秒可能让连接被
-            # RDS 断开，executemany 启动时 server has gone away），每批提交一次。
-            _XGB_CHUNK = 200
-            sql = """
-                INSERT INTO xuangubao_pool (
-                    date, pool_name, symbol, stock_chi_name, price, change_percent,
-                    limit_up_days, break_limit_up_times, first_limit_up, last_limit_up,
-                    surge_reason, rank, raw_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """
-            # 拿原始 pymysql 连接 ping reconnect（_MySQLConnectionWrapper._conn）
-            try:
-                inner = getattr(conn, "_conn", None)
-                if inner is not None:
-                    inner.ping(reconnect=True)
-            except Exception:
-                # ping 失败 → fall through，下面的 executemany 自然报错
-                pass
-            for i in range(0, len(rows), _XGB_CHUNK):
-                conn.executemany(sql, rows[i:i + _XGB_CHUNK])
                 conn.commit()
-            n = len(rows)
-            ok = True
-    finally:
-        conn.close()
+                n = 0
+                ok = True
+            else:
+                # 分批 upsert：全市场涨停池单日可能 800+ 行，单 statement 太大易撞
+                # MySQL write_timeout=30s（2026-06-06 task#3 25% 失败率已确认）
+                # 200 行/批 + 每批前 ping 保活（前面构造 rows + 抓取耗时几十秒可能让连接被
+                # RDS 断开，executemany 启动时 server has gone away），每批提交一次。
+                _XGB_CHUNK = 200
+                sql = """
+                    INSERT INTO xuangubao_pool (
+                        date, pool_name, symbol, stock_chi_name, price, change_percent,
+                        limit_up_days, break_limit_up_times, first_limit_up, last_limit_up,
+                        surge_reason, rank, raw_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """
+                # 拿原始 pymysql 连接 ping reconnect（_MySQLConnectionWrapper._conn）
+                try:
+                    inner = getattr(conn, "_conn", None)
+                    if inner is not None:
+                        inner.ping(reconnect=True)
+                except Exception:
+                    # ping 失败 → fall through，下面的 executemany 自然报错
+                    pass
+                for i in range(0, len(rows), _XGB_CHUNK):
+                    conn.executemany(sql, rows[i:i + _XGB_CHUNK])
+                    conn.commit()
+                n = len(rows)
+                ok = True
+        finally:
+            conn.close()
     if ok:
         _dual("stock_pool", "write_stock_pool", date_str, pools, db_path=db_path)
     return n
@@ -1672,71 +1708,73 @@ def upsert_eastmoney_org_trade_day(
     """
     if not items:
         return 0
-    init_db(db_path)
-    conn = get_connection(db_path)
     n = 0
-    ok = False
-    try:
-        conn.execute("DELETE FROM eastmoney_org_trade WHERE date = ?", (date_str,))
-        created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-        rows: list[tuple] = []
-        for idx, it in enumerate(items):
-            secucode = (it.get("SECUCODE") or "").strip()
-            security_code = (it.get("SECURITY_CODE") or "").strip()
-            security_name_abbr = (it.get("SECURITY_NAME_ABBR") or "").strip()
-            if not secucode or not security_code or not security_name_abbr:
-                continue
-            close_price = it.get("CLOSE_PRICE")
-            change_rate = it.get("CHANGE_RATE")
-            buy_amt = it.get("BUY_AMT")
-            sell_amt = it.get("SELL_AMT")
-            net_buy_amt = it.get("NET_BUY_AMT")
-            explanation = it.get("EXPLANATION") or ""
-            market = it.get("MARKET") or ""
-            buy_count = it.get("BUY_COUNT")
-            sell_count = it.get("SELL_COUNT")
-            raw_json = json.dumps(it, ensure_ascii=False)
-            rows.append(
-                (
-                    date_str,
-                    secucode,
-                    security_code,
-                    security_name_abbr,
-                    close_price,
-                    change_rate,
-                    buy_amt,
-                    sell_amt,
-                    net_buy_amt,
-                    explanation,
-                    market,
-                    buy_count,
-                    sell_count,
-                    idx,
-                    raw_json,
-                    created_at,
+    ok = True
+    if FIN_DATA_LEGACY_WRITE or db_path is not None:
+        init_db(db_path)
+        conn = get_connection(db_path)
+        ok = False
+        try:
+            conn.execute("DELETE FROM eastmoney_org_trade WHERE date = ?", (date_str,))
+            created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            rows: list[tuple] = []
+            for idx, it in enumerate(items):
+                secucode = (it.get("SECUCODE") or "").strip()
+                security_code = (it.get("SECURITY_CODE") or "").strip()
+                security_name_abbr = (it.get("SECURITY_NAME_ABBR") or "").strip()
+                if not secucode or not security_code or not security_name_abbr:
+                    continue
+                close_price = it.get("CLOSE_PRICE")
+                change_rate = it.get("CHANGE_RATE")
+                buy_amt = it.get("BUY_AMT")
+                sell_amt = it.get("SELL_AMT")
+                net_buy_amt = it.get("NET_BUY_AMT")
+                explanation = it.get("EXPLANATION") or ""
+                market = it.get("MARKET") or ""
+                buy_count = it.get("BUY_COUNT")
+                sell_count = it.get("SELL_COUNT")
+                raw_json = json.dumps(it, ensure_ascii=False)
+                rows.append(
+                    (
+                        date_str,
+                        secucode,
+                        security_code,
+                        security_name_abbr,
+                        close_price,
+                        change_rate,
+                        buy_amt,
+                        sell_amt,
+                        net_buy_amt,
+                        explanation,
+                        market,
+                        buy_count,
+                        sell_count,
+                        idx,
+                        raw_json,
+                        created_at,
+                    )
                 )
-            )
-        if not rows:
-            conn.commit()
-            n = 0
-            ok = True
-        else:
-            conn.executemany(
-                """
-                INSERT INTO eastmoney_org_trade (
-                    date, secucode, security_code, security_name_abbr,
-                    close_price, change_rate, buy_amt, sell_amt, net_buy_amt,
-                    explanation, market, buy_count, sell_count,
-                    rank, raw_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
-            )
-            conn.commit()
-            n = len(rows)
-            ok = True
-    finally:
-        conn.close()
+            if not rows:
+                conn.commit()
+                n = 0
+                ok = True
+            else:
+                conn.executemany(
+                    """
+                    INSERT INTO eastmoney_org_trade (
+                        date, secucode, security_code, security_name_abbr,
+                        close_price, change_rate, buy_amt, sell_amt, net_buy_amt,
+                        explanation, market, buy_count, sell_count,
+                        rank, raw_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+                conn.commit()
+                n = len(rows)
+                ok = True
+        finally:
+            conn.close()
     if ok:
         _dual("dragon_tiger", "write_dragon_tiger", date_str, items, db_path=db_path)
     return n
@@ -2170,62 +2208,64 @@ def upsert_sentiment_popular_day(
     """
     if not items:
         return 0
-    init_db(db_path)
-    conn = get_connection(db_path)
     n = 0
-    ok = False
-    try:
-        cur = conn.cursor()
-        created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-        rows: list[tuple] = []
-        for it in items:
-            symbol_code = str(it.get("symbol_code") or "").strip()
-            symbol_name = str(it.get("symbol_name") or "").strip()
-            if not symbol_code or not symbol_name:
-                continue
-            circulation_value = it.get("circulation_value")
-            last_price = it.get("last_price")
-            last_pct = it.get("last_pct")
-            rank = it.get("rank")
-            rank_diff = it.get("rank_diff")
-            update_time = it.get("update_time")
-            raw_json = json.dumps(it, ensure_ascii=False)
-            rows.append(
-                (
-                    date_str,
-                    symbol_code,
-                    symbol_name,
-                    circulation_value,
-                    last_price,
-                    last_pct,
-                    rank,
-                    rank_diff,
-                    update_time,
-                    raw_json,
-                    created_at,
+    ok = True
+    if FIN_DATA_LEGACY_WRITE or db_path is not None:
+        init_db(db_path)
+        conn = get_connection(db_path)
+        ok = False
+        try:
+            cur = conn.cursor()
+            created_at = datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            rows: list[tuple] = []
+            for it in items:
+                symbol_code = str(it.get("symbol_code") or "").strip()
+                symbol_name = str(it.get("symbol_name") or "").strip()
+                if not symbol_code or not symbol_name:
+                    continue
+                circulation_value = it.get("circulation_value")
+                last_price = it.get("last_price")
+                last_pct = it.get("last_pct")
+                rank = it.get("rank")
+                rank_diff = it.get("rank_diff")
+                update_time = it.get("update_time")
+                raw_json = json.dumps(it, ensure_ascii=False)
+                rows.append(
+                    (
+                        date_str,
+                        symbol_code,
+                        symbol_name,
+                        circulation_value,
+                        last_price,
+                        last_pct,
+                        rank,
+                        rank_diff,
+                        update_time,
+                        raw_json,
+                        created_at,
+                    )
                 )
-            )
-        if not rows:
-            conn.commit()
-            n = 0
-            ok = True
-        else:
-            cur.executemany(
-                """
-                INSERT OR REPLACE INTO sentiment_popular (
-                    date, symbol_code, symbol_name,
-                    circulation_value, last_price, last_pct,
-                    rank, rank_diff, update_time,
-                    raw_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
-            )
-            conn.commit()
-            n = cur.rowcount
-            ok = True
-    finally:
-        conn.close()
+            if not rows:
+                conn.commit()
+                n = 0
+                ok = True
+            else:
+                cur.executemany(
+                    """
+                    INSERT OR REPLACE INTO sentiment_popular (
+                        date, symbol_code, symbol_name,
+                        circulation_value, last_price, last_pct,
+                        rank, rank_diff, update_time,
+                        raw_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+                conn.commit()
+                n = cur.rowcount
+                ok = True
+        finally:
+            conn.close()
     if ok:
         _dual("popularity", "write_popularity", date_str, items, db_path=db_path)
     return n
@@ -2367,7 +2407,6 @@ def upsert_sentiment_cache(
     import json as _json
     from datetime import datetime as _dt
 
-    init_db(db_path)
     now = _dt.now()
     created_at = data.get("created_at") or now.isoformat(timespec="seconds")
     try:
@@ -2378,43 +2417,46 @@ def upsert_sentiment_cache(
     date_str = created_dt.strftime("%Y-%m-%d")
     time_str = created_dt.strftime("%H:%M")
 
-    conn = get_connection(db_path)
-    ok = False
-    try:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO sentiment_cache (
-                date, time, composite_score, level, action, direction,
-                factors_json, advice_json, distribution_json, keywords_json,
-                market_summary_json, dynamic_tips_json, report_filename,
-                is_mock, post_count, flash_count, elapsed_seconds, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                date_str,
-                time_str,
-                data.get("composite_score"),
-                data.get("level"),
-                data.get("advice", {}).get("action") if isinstance(data.get("advice"), dict) else data.get("action"),
-                data.get("advice", {}).get("direction") if isinstance(data.get("advice"), dict) else data.get("direction"),
-                _json.dumps(data.get("factors", {}), ensure_ascii=False),
-                _json.dumps(data.get("advice", {}), ensure_ascii=False),
-                _json.dumps(data.get("distribution", {}), ensure_ascii=False),
-                _json.dumps(data.get("keywords", []), ensure_ascii=False),
-                _json.dumps(data.get("market_summary", {}), ensure_ascii=False),
-                _json.dumps(data.get("dynamic_tips", []), ensure_ascii=False),
-                data.get("report_filename"),
-                1 if data.get("is_mock") else 0,
-                data.get("post_count", 0),
-                data.get("flash_count", 0),
-                data.get("elapsed_seconds"),
-                created_at,
-            ),
-        )
-        conn.commit()
-        ok = True
-    finally:
-        conn.close()
+    ok = True
+    if FIN_DATA_LEGACY_WRITE or db_path is not None:
+        init_db(db_path)
+        conn = get_connection(db_path)
+        ok = False
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO sentiment_cache (
+                    date, time, composite_score, level, action, direction,
+                    factors_json, advice_json, distribution_json, keywords_json,
+                    market_summary_json, dynamic_tips_json, report_filename,
+                    is_mock, post_count, flash_count, elapsed_seconds, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    date_str,
+                    time_str,
+                    data.get("composite_score"),
+                    data.get("level"),
+                    data.get("advice", {}).get("action") if isinstance(data.get("advice"), dict) else data.get("action"),
+                    data.get("advice", {}).get("direction") if isinstance(data.get("advice"), dict) else data.get("direction"),
+                    _json.dumps(data.get("factors", {}), ensure_ascii=False),
+                    _json.dumps(data.get("advice", {}), ensure_ascii=False),
+                    _json.dumps(data.get("distribution", {}), ensure_ascii=False),
+                    _json.dumps(data.get("keywords", []), ensure_ascii=False),
+                    _json.dumps(data.get("market_summary", {}), ensure_ascii=False),
+                    _json.dumps(data.get("dynamic_tips", []), ensure_ascii=False),
+                    data.get("report_filename"),
+                    1 if data.get("is_mock") else 0,
+                    data.get("post_count", 0),
+                    data.get("flash_count", 0),
+                    data.get("elapsed_seconds"),
+                    created_at,
+                ),
+            )
+            conn.commit()
+            ok = True
+        finally:
+            conn.close()
     if ok:
         _dual("sentiment", "write_sentiment", data, db_path=db_path)
 

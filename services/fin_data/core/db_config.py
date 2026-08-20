@@ -71,6 +71,10 @@ DB_SQLITE_PATH: str = os.environ.get(
 _DUAL_RAW = (os.environ.get("FIN_DATA_DUAL_WRITE") or "1").strip().lower()
 FIN_DATA_DUAL_WRITE: bool = _DUAL_RAW not in ("0", "false", "off", "no")
 
+# crawl 旧表写入开关。默认停旧写新；设为 1/true 可回滚到旧表写入。
+_LEGACY_RAW = (os.environ.get("FIN_DATA_LEGACY_WRITE") or "0").strip().lower()
+FIN_DATA_LEGACY_WRITE: bool = _LEGACY_RAW not in ("0", "false", "off", "no")
+
 
 def get_mysql_url() -> str:
     """返回 PyMySQL 连接 URL（用于诊断日志，密码脱敏）。"""

@@ -306,10 +306,16 @@ def test_run_consensus_upserts_with_mocked_db(monkeypatch):
 
 
 def test_cron_builtin_aspd_tasks():
-    assert cron_store.SOURCE_COMMANDS["aspd_consensus_daily"][-1].endswith("crawl_aspd_consensus.py")
-    assert cron_store.SOURCE_COMMANDS["aspd_research_daily"][-1].endswith("crawl_aspd_research.py")
-    assert cron_store.SOURCE_COMMANDS["aspd_announcements_daily"][-1].endswith("crawl_aspd_announcements.py")
-    assert cron_store.SOURCE_COMMANDS["aspd_f10_daily"][-1].endswith("crawl_aspd_f10.py")
+    # 2026-08-20：ASPD 四任务加了 --limit 切片（防 1800s 超时），命令含脚本路径 + 参数
+    assert "crawl/crawl_aspd_consensus.py" in cron_store.SOURCE_COMMANDS["aspd_consensus_daily"]
+    assert "crawl/crawl_aspd_research.py" in cron_store.SOURCE_COMMANDS["aspd_research_daily"]
+    assert "crawl/crawl_aspd_announcements.py" in cron_store.SOURCE_COMMANDS["aspd_announcements_daily"]
+    assert "crawl/crawl_aspd_f10.py" in cron_store.SOURCE_COMMANDS["aspd_f10_daily"]
+    # --limit 参数已配置（默认全市场会超时）
+    assert cron_store.SOURCE_COMMANDS["aspd_consensus_daily"][-1] == "800"
+    assert cron_store.SOURCE_COMMANDS["aspd_research_daily"][-1] == "800"
+    assert cron_store.SOURCE_COMMANDS["aspd_announcements_daily"][-1] == "800"
+    assert cron_store.SOURCE_COMMANDS["aspd_f10_daily"][-1] == "200"
     assert cron_store.BUILTIN_CRON_TASKS["aspd_consensus_daily"]["cron_expr"] == "30 19 * * 0-4"
     assert cron_store.BUILTIN_CRON_TASKS["aspd_research_daily"]["cron_expr"] == "30 18 * * 0-4"
     assert cron_store.BUILTIN_CRON_TASKS["aspd_announcements_daily"]["cron_expr"] == "0 19 * * 0-4"
