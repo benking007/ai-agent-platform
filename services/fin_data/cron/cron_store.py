@@ -135,6 +135,12 @@ SOURCE_SQLITE_FALLBACKS = {
 }
 
 BUILTIN_CRON_TASKS = {
+    # APScheduler CronTrigger：0=周一。30 15 * * 0-4 = 北京时间周一至周五 15:30。
+    "kline_stats": {
+        "label": "红K线统计（T日15:30 UTC+8）",
+        "cron_expr": "30 15 * * 0-4",
+        "enabled": 1,
+    },
     "redk_weekly_buy": {
         "label": "红K短波-周三盘中选股建仓",
         "cron_expr": "30 10 * * 2",

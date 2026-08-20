@@ -3,20 +3,21 @@
 """
 全 A 股红 K 线统计爬虫
 
-架构：优先读 market.daily_kline（ops incremental 22:10 覆盖当日），
-缺口用 mirror_a_daily 补齐（新表 8 月中旬前覆盖不齐）→ 本地计算 → 双写 kline_stats
+架构：统计日强制为跑批当天北京日期 T（UTC+8），禁止用 MAX(trade_date) 回退到 T-1。
+  1. 历史回看窗口读 market.daily_kline，缺口用 mirror_a_daily 补齐
+  2. T 日 K 线优先用已入库日线；15:30 时尚无 T 日日线时，
+     用东财 clist 收盘快照（腾讯 qt 校验日期 + 兜底）构造当日 K 线
+  3. 本地计算红K → 双写 kline_stats / market.kline_stats，date=T
 
-日常模式（默认）：
-  1. 从 market.daily_kline + mirror_a_daily 读最近 30 个交易日
-  2. 本地计算红K统计
-  3. 结果写入老 kline_stats 并 dual_write market.kline_stats
-调度应在 incremental 22:10 之后（默认 22:30）
+调度：APScheduler cron_tasks（Asia/Shanghai，0=周一）工作日 15:30
+  cron_expr = 30 15 * * 0-4
 
 首次初始化用 scripts/init_kline_stats.py（获取30天历史日线入库）
 
 用法:
-    python3 crawl_kline_stats.py                # 日常增量（1次API + 本地计算）
+    python3 crawl_kline_stats.py                # T 日增量（北京日期）
     python3 crawl_kline_stats.py --date 20260409  # 指定日期
+    python3 crawl_kline_stats.py --dry-run        # 只计算不写库
 """
 
 import argparse
@@ -26,8 +27,9 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
-BEIJING_TZ = timezone(timedelta(hours=8))
 from typing import Optional
+
+BEIJING_TZ = timezone(timedelta(hours=8))
 
 import _repo_root  # noqa: F401
 import pandas as pd
@@ -67,6 +69,355 @@ def _trade_date_to_date_str(value) -> str:
 
 def _strip_ts_suffix(value: str) -> str:
     return _TS_CODE_SUFFIX_RE.sub("", str(value or "").strip().upper())
+
+
+def _beijing_now() -> datetime:
+    return datetime.now(BEIJING_TZ)
+
+
+def _beijing_today_key() -> str:
+    """跑批当天北京日期，YYYYMMDD。"""
+    return _beijing_now().strftime("%Y%m%d")
+
+
+def _resolve_stats_trade_date(trade_date: str | None) -> str:
+    """统计日：显式 --date，否则强制北京今天。不接受 MAX(trade_date)。"""
+    if trade_date:
+        key = _trade_date_key(trade_date)
+        if len(key) == 8 and key.isdigit():
+            return key
+        raise ValueError(f"非法交易日: {trade_date!r}")
+    return _beijing_today_key()
+
+
+def _em_to_ts_code(code, market) -> str:
+    code = str(code or "").strip().zfill(6)
+    try:
+        mkt = int(market)
+    except (TypeError, ValueError):
+        mkt = 0
+    if mkt == 1:
+        return f"{code}.SH"
+    if code.startswith(("4", "8", "9")):
+        return f"{code}.BJ"
+    return f"{code}.SZ"
+
+
+def _tencent_symbol(code: str, market: str) -> str:
+    raw = str(code or "").strip()
+    mkt = str(market or "").strip().upper()
+    if raw.lower().startswith(("sh", "sz", "bj")):
+        return raw.lower()
+    six = _strip_ts_suffix(raw).zfill(6)
+    prefix = {"SH": "sh", "SZ": "sz", "BJ": "bj"}.get(mkt)
+    if prefix:
+        return prefix + six
+    if six.startswith(("6", "9")):
+        return "sh" + six
+    if six.startswith(("4", "8")):
+        return "bj" + six
+    return "sz" + six
+
+
+def _finite_number(value) -> Optional[float]:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        s = value.strip()
+        if not s or s in {"-", "--", "None", "null"}:
+            return None
+        value = s
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    if n != n:  # NaN
+        return None
+    return n
+
+
+def _quote_to_daily_row(
+    ts_code: str,
+    name: str,
+    open_: float,
+    high: float,
+    close: float,
+    pct_chg: float,
+    volume: float,
+    date_key: str,
+) -> dict:
+    return {
+        "ts_code": ts_code,
+        "code": _strip_ts_suffix(ts_code),
+        "name": name or "",
+        "trade_date": date_key,
+        "open": open_,
+        "high": high,
+        "close": close,
+        "pct_chg": pct_chg,
+        "volume": volume,
+    }
+
+
+def _rows_from_em_diff(diff_rows: list, date_key: str) -> list[dict]:
+    """东财 clist diff → 与 daily_kline 同构的 T 日 K 线（vol 单位：手）。"""
+    out: list[dict] = []
+    for raw in diff_rows or []:
+        close = _finite_number(raw.get("f2"))
+        open_ = _finite_number(raw.get("f17"))
+        high = _finite_number(raw.get("f15"))
+        low = _finite_number(raw.get("f16"))
+        if close is None or open_ is None or close <= 0 or open_ <= 0:
+            continue
+        if high is None:
+            high = max(open_, close)
+        if low is None:
+            low = min(open_, close)
+        pct = _finite_number(raw.get("f3"))
+        if pct is None:
+            prev = _finite_number(raw.get("f18"))
+            pct = ((close / prev) - 1) * 100 if prev and prev > 0 else 0.0
+        vol = _finite_number(raw.get("f5")) or 0.0
+        ts_code = _em_to_ts_code(raw.get("f12"), raw.get("f13"))
+        out.append(
+            _quote_to_daily_row(
+                ts_code,
+                str(raw.get("f14") or ""),
+                open_,
+                high,
+                close,
+                round(pct, 2),
+                vol,
+                date_key,
+            )
+        )
+    return out
+
+
+def _rows_from_tencent_items(items: list, date_key: str) -> list[dict]:
+    out: list[dict] = []
+    for it in items or []:
+        close = _finite_number(it.get("last"))
+        open_ = _finite_number(it.get("open"))
+        if close is None or open_ is None or close <= 0 or open_ <= 0:
+            continue
+        high = _finite_number(it.get("high")) or max(open_, close)
+        pct = _finite_number(it.get("change_percent"))
+        if pct is None:
+            prev = _finite_number(it.get("prev_close"))
+            pct = ((close / prev) - 1) * 100 if prev and prev > 0 else 0.0
+        code = str(it.get("code") or "").zfill(6)
+        symbol = str(it.get("symbol") or "")
+        if symbol.startswith("sh"):
+            ts_code = f"{code}.SH"
+        elif symbol.startswith("bj"):
+            ts_code = f"{code}.BJ"
+        else:
+            ts_code = f"{code}.SZ"
+        out.append(
+            _quote_to_daily_row(
+                ts_code,
+                str(it.get("name") or ""),
+                open_,
+                high,
+                close,
+                round(pct, 2),
+                _finite_number(it.get("volume")) or 0.0,
+                date_key,
+            )
+        )
+    return out
+
+
+def _tencent_item_is_tday(item: dict, date_key: str) -> bool:
+    iso = _trade_date_to_date_str(date_key)
+    time_str = str(item.get("time") or "")
+    return time_str[:10] == iso
+
+
+def _is_a_share_trade_day(conn, date_key: str) -> Optional[bool]:
+    iso = _trade_date_to_date_str(date_key)
+    try:
+        row = conn.execute(
+            "SELECT is_trade_day FROM `core`.`trade_calendar` "
+            "WHERE market IN ('SH','SZ') AND trade_date = %s LIMIT 1",
+            (iso,),
+        ).fetchone()
+        if row is not None:
+            return int(row["is_trade_day"]) == 1
+    except Exception as e:
+        logger.warning("core.trade_calendar 查询失败: %s", e)
+    try:
+        row = conn.execute(
+            "SELECT MAX(is_open) AS is_open FROM tushare_trade_cal WHERE cal_date = %s",
+            (iso,),
+        ).fetchone()
+        if row is not None and row["is_open"] is not None:
+            return int(row["is_open"]) == 1
+    except Exception as e:
+        logger.warning("tushare_trade_cal 查询失败: %s", e)
+    return None
+
+
+def _count_stored_day_rows(conn, date_key: str) -> dict:
+    iso = _trade_date_to_date_str(date_key)
+    n_new = n_mir = 0
+    try:
+        n_new = int(
+            conn.execute(
+                "SELECT COUNT(*) AS n FROM `market`.`daily_kline` WHERE trade_date = %s",
+                (iso,),
+            ).fetchone()["n"]
+            or 0
+        )
+    except Exception as e:
+        logger.warning("count market.daily_kline %s 失败: %s", date_key, e)
+    try:
+        n_mir = int(
+            conn.execute(
+                "SELECT COUNT(*) AS n FROM mirror_a_daily WHERE trade_date = %s",
+                (date_key,),
+            ).fetchone()["n"]
+            or 0
+        )
+    except Exception as e:
+        logger.warning("count mirror_a_daily %s 失败: %s", date_key, e)
+    return {"daily_kline": n_new, "mirror": n_mir, "max": max(n_new, n_mir)}
+
+
+def _verify_realtime_is_tday(date_key: str) -> bool:
+    """用腾讯指数/龙头股时间戳确认快照属于 T 日，避免节假日把 T-1 收盘当 T。"""
+    try:
+        from services.realtime_quotes import fetch_realtime_quotes
+
+        payload = fetch_realtime_quotes(["sh000001", "sz399001", "sh600519"], timeout=5)
+    except Exception as e:
+        logger.warning("腾讯 T 日时间戳校验失败: %s", e)
+        return False
+    items = payload.get("items") or []
+    matched = [it for it in items if _tencent_item_is_tday(it, date_key)]
+    if matched:
+        logger.info(
+            "腾讯行情日期校验通过: T=%s sample=%s",
+            date_key,
+            matched[0].get("time"),
+        )
+        return True
+    logger.error(
+        "腾讯行情时间戳不是 T 日 %s（got=%s），拒绝用隔夜快照冒充 T",
+        date_key,
+        [it.get("time") for it in items],
+    )
+    return False
+
+
+def _fetch_em_clist_rows(date_key: str, page_size: int = 100) -> list[dict]:
+    """东财全 A 收盘快照（push2 clist）。pz 实际上限 100。"""
+    from clients.aspd_em_client import em_get_json
+
+    url = "https://push2.eastmoney.com/api/qt/clist/get"
+    rows: list[dict] = []
+    pn = 1
+    total = None
+    while True:
+        data = em_get_json(
+            url,
+            params={
+                "pn": pn,
+                "pz": page_size,
+                "po": 1,
+                "np": 1,
+                "fltt": 2,
+                "invt": 2,
+                "fid": "f12",
+                "fs": "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048",
+                "fields": "f12,f13,f14,f2,f3,f5,f15,f16,f17,f18",
+            },
+            timeout=15,
+        )
+        block = data.get("data") or {}
+        if total is None:
+            total = int(block.get("total") or 0)
+        page_rows = _rows_from_em_diff(block.get("diff") or [], date_key)
+        rows.extend(page_rows)
+        logger.info(
+            "东财 clist T=%s page=%s got=%s accumulated=%s total=%s",
+            date_key, pn, len(page_rows), len(rows), total,
+        )
+        if not page_rows or (total and len(rows) >= total) or pn * page_size >= (total or 0) + page_size:
+            break
+        pn += 1
+        if pn > 120:
+            logger.error("东财 clist 分页超过 120，中止")
+            break
+    return rows
+
+
+def _fetch_tencent_batch_rows(date_key: str) -> list[dict]:
+    """腾讯 qt 按 instruments 批量拉全市场（东财失败时的兜底）。"""
+    from services.realtime_quotes import fetch_realtime_quotes
+    from core.db import get_connection
+
+    conn = get_connection()
+    try:
+        inst = conn.execute(
+            "SELECT symbol, code, market FROM `core`.`instruments` "
+            "WHERE market IN ('SH','SZ','BJ') AND (is_index = 0 OR is_index IS NULL)"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    symbols: list[str] = []
+    seen: set[str] = set()
+    for row in inst:
+        sym = _tencent_symbol(row.get("code") or row.get("symbol"), row.get("market"))
+        if sym and sym not in seen:
+            seen.add(sym)
+            symbols.append(sym)
+
+    items: list[dict] = []
+    batch = 80
+    for i in range(0, len(symbols), batch):
+        chunk = symbols[i:i + batch]
+        try:
+            payload = fetch_realtime_quotes(chunk, timeout=8)
+            items.extend(payload.get("items") or [])
+        except Exception as e:
+            logger.warning("腾讯 qt 批次 %s-%s 失败: %s", i, i + len(chunk), e)
+    tday_items = [it for it in items if _tencent_item_is_tday(it, date_key)]
+    logger.info(
+        "腾讯 qt T=%s symbols=%s quotes=%s tday=%s",
+        date_key, len(symbols), len(items), len(tday_items),
+    )
+    return _rows_from_tencent_items(tday_items, date_key)
+
+
+def fetch_tday_snapshot_rows(date_key: str) -> list[dict]:
+    """构造 T 日 K 线：东财 clist 优先，腾讯 qt 兜底。必须先通过 T 日时间戳校验。"""
+    if not _verify_realtime_is_tday(date_key):
+        return []
+    try:
+        rows = _fetch_em_clist_rows(date_key)
+    except Exception as e:
+        logger.warning("东财 clist 拉取失败，改腾讯 qt: %s", e)
+        rows = []
+    if len(rows) >= FULL_DAY_MIN_ROWS:
+        logger.info("T 日快照采用东财 clist: %s 条 date=%s", len(rows), date_key)
+        return rows
+    logger.warning("东财 clist 仅 %s 条（<%s），改用腾讯 qt", len(rows), FULL_DAY_MIN_ROWS)
+    try:
+        tencent_rows = _fetch_tencent_batch_rows(date_key)
+    except Exception as e:
+        logger.error("腾讯 qt 全市场拉取失败: %s", e)
+        tencent_rows = []
+    if len(tencent_rows) >= FULL_DAY_MIN_ROWS:
+        logger.info("T 日快照采用腾讯 qt: %s 条 date=%s", len(tencent_rows), date_key)
+        return tencent_rows
+    logger.error(
+        "无法构造 T 日 K 线：eastmoney=%s tencent=%s（均 <%s）",
+        len(rows), len(tencent_rows), FULL_DAY_MIN_ROWS,
+    )
+    return []
 
 
 def _load_local_stock_names() -> dict[str, str]:
@@ -263,10 +614,12 @@ def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) ->
         init_db()
         conn = get_connection()
         try:
-            # 1. 找 ≤ today 的最近开市日（双交易所有重复，DISTINCT）
+            # 1. 找 ≤ 北京今天 的最近开市日（双交易所有重复，DISTINCT）
+            beijing_today = _beijing_now().strftime("%Y-%m-%d")
             row = conn.execute(
                 "SELECT MAX(cal_date) AS d FROM tushare_trade_cal "
-                "WHERE is_open = 1 AND cal_date <= CURDATE()"
+                "WHERE is_open = 1 AND cal_date <= %s",
+                (beijing_today,),
             ).fetchone()
             latest_open = row["d"] if row and row["d"] else None
             if latest_open:
@@ -373,34 +726,64 @@ def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) ->
 
 def calc_stats_from_db(lookback: int = 30, trade_date: str | None = None) -> list[dict]:
     """
-    优先读 market.daily_kline，缺口用 mirror_a_daily 补齐，计算红K统计。
+    统计日强制为 T（北京今天或 --date），禁止用库内 MAX(trade_date) 当 date。
 
-    新表增量 22:10 已覆盖当日，但 8 月中旬前个股历史不齐；mirror 有完整回看窗口。
-    完整增量日（≥ FULL_DAY_MIN_ROWS）以新表为准，稀疏日不覆盖 mirror。
+    历史回看：market.daily_kline + mirror_a_daily。
+    T 日：入库日线够用则用之；否则用东财/腾讯收盘快照构造当日 K 线。
+    完整增量日（≥ FULL_DAY_MIN_ROWS）以 primary 为准，稀疏日不覆盖 mirror。
     """
     from core.db import init_db, get_connection
 
+    stats_key = _resolve_stats_trade_date(trade_date)
     init_db()
     conn = get_connection()
+    snapshot_rows: list[dict] = []
 
     try:
-        trade_dates = _collect_trade_date_keys(conn, lookback, trade_date)
-        if not trade_dates:
-            logger.error("market.daily_kline / mirror_a_daily 均无交易日")
+        open_flag = _is_a_share_trade_day(conn, stats_key)
+        if open_flag is False:
+            logger.error("%s 非 A 股交易日，拒绝用 T-1 冒充 T", stats_key)
             return []
 
-        latest_trade_date = trade_dates[0]
+        stored = _count_stored_day_rows(conn, stats_key)
         logger.info(
-            "候选交易日 %d 个 (%s ~ %s)",
-            len(trade_dates), trade_dates[-1], trade_dates[0],
+            "统计日 T=%s stored daily_kline=%s mirror=%s open=%s",
+            stats_key, stored["daily_kline"], stored["mirror"], open_flag,
+        )
+        if stored["max"] < FULL_DAY_MIN_ROWS:
+            logger.info(
+                "T 日 %s 日线未齐，改用收盘快照构造当日 K 线", stats_key
+            )
+            snapshot_rows = fetch_tday_snapshot_rows(stats_key)
+            if len(snapshot_rows) < FULL_DAY_MIN_ROWS:
+                logger.error(
+                    "无法获得 T 日 %s 全市场 K 线（snapshot=%s），"
+                    "拒绝回退 T-1 / 拒绝把旧日线标成 T",
+                    stats_key, len(snapshot_rows),
+                )
+                return []
+
+        hist_dates = _collect_trade_date_keys(conn, lookback, stats_key)
+        trade_dates = [stats_key] + [d for d in hist_dates if d != stats_key]
+        trade_dates = sorted(set(trade_dates), reverse=True)
+        if stats_key not in trade_dates:
+            trade_dates.insert(0, stats_key)
+
+        latest_trade_date = stats_key
+        logger.info(
+            "候选交易日 %d 个 (%s ~ %s) latest=T=%s",
+            len(trade_dates), trade_dates[-1], trade_dates[0], latest_trade_date,
         )
 
         primary_rows = _fetch_market_daily(conn, trade_dates)
         fill_rows = _fetch_mirror_daily(conn, trade_dates)
+        if snapshot_rows:
+            primary_rows = list(primary_rows) + snapshot_rows
         rows, meta = merge_daily_rows(primary_rows, fill_rows)
         logger.info(
-            "日线合并 primary=%s fill=%s merged=%s overlay=%s sparse_fill=%s full_dates=%s",
-            meta["primary"], meta["fill"], meta["merged"],
+            "日线合并 primary=%s fill=%s snapshot=%s merged=%s overlay=%s "
+            "sparse_fill=%s full_dates=%s",
+            meta["primary"], meta["fill"], len(snapshot_rows), meta["merged"],
             meta["overlay"], meta["primary_sparse_fill"], meta["full_dates"],
         )
     finally:
@@ -603,19 +986,37 @@ def save_stats_to_json(stats: list[dict], date_str: str = None):
 #  主流程
 # ================================================================
 
-def run_kline_crawl(trade_date: str = None, lookback: int = 30) -> list[dict]:
+def run_kline_crawl(
+    trade_date: str = None,
+    lookback: int = 30,
+    dry_run: bool = False,
+) -> list[dict]:
     """
     日常定时任务入口：
-    1. 优先 market.daily_kline，缺口 mirror_a_daily → 本地计算红K
-    2. 结果存入 kline_stats（双写 market.kline_stats）
+    1. 统计日 = 北京 T 日（或 --date），不接受库内最新日
+    2. T 日 K 线：入库日线优先，否则东财/腾讯收盘快照
+    3. 结果存入 kline_stats（双写 market.kline_stats），date=T
     """
     start_time = time.time()
+    stats_key = _resolve_stats_trade_date(trade_date)
+    date_str = _trade_date_to_date_str(stats_key)
     logger.info("=" * 50)
-    logger.info("开始红 K 线统计（数据源: market.daily_kline + mirror_a_daily）...")
+    logger.info(
+        "开始红 K 线统计 T=%s tz=UTC+8 dry_run=%s（日线 + 必要时收盘快照）...",
+        date_str, dry_run,
+    )
 
-    stats = calc_stats_from_db(lookback=lookback, trade_date=trade_date)
+    stats = calc_stats_from_db(lookback=lookback, trade_date=stats_key)
     if not stats:
-        logger.warning("无统计结果（market.daily_kline / mirror_a_daily 可能为空）")
+        logger.warning("无统计结果（T 日数据不可用或非交易日）")
+        return []
+
+    wrong = [s["ts_code"] for s in stats if str(s.get("latest_date")) != stats_key]
+    if wrong:
+        logger.error(
+            "统计结果 latest_date 不是 T=%s（样例 %s），拒绝落库，禁止把 T-1 标成 T",
+            stats_key, wrong[:5],
+        )
         return []
 
     # 补充股票名
@@ -631,12 +1032,14 @@ def run_kline_crawl(trade_date: str = None, lookback: int = 30) -> list[dict]:
         s["name"] = name_map.get(s["ts_code"], "") or s["code"]
     logger.info("股票名称: %d 只", len(name_map))
 
-    date_str = _trade_date_to_date_str(stats[0]["latest_date"])
-    save_stats_to_db(stats, date_str)
-    save_stats_to_json(stats, date_str)
+    if dry_run:
+        logger.info("dry-run：跳过写库/JSON date=%s count=%s", date_str, len(stats))
+    else:
+        save_stats_to_db(stats, date_str)
+        save_stats_to_json(stats, date_str)
 
     elapsed = round(time.time() - start_time, 1)
-    logger.info("全流程完成 (%.1fs)", elapsed)
+    logger.info("全流程完成 date=%s created_tz=+08:00 (%.1fs)", date_str, elapsed)
     return stats
 
 
@@ -645,12 +1048,15 @@ def run_kline_crawl(trade_date: str = None, lookback: int = 30) -> list[dict]:
 # ================================================================
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="全 A 股红 K 线统计（增量模式）")
-    parser.add_argument("--date", type=str, default=None, help="指定交易日期 YYYYMMDD（默认自动找最近交易日）")
+    parser = argparse.ArgumentParser(description="全 A 股红 K 线统计（T 日 / UTC+8）")
+    parser.add_argument("--date", type=str, default=None, help="指定交易日期 YYYYMMDD（默认北京今天，不用库内最新日）")
     parser.add_argument("--lookback", type=int, default=30, help="统计周期 (默认: 30)")
+    parser.add_argument("--dry-run", action="store_true", help="只计算不写库")
     args = parser.parse_args()
 
-    stats = run_kline_crawl(trade_date=args.date, lookback=args.lookback)
+    stats = run_kline_crawl(
+        trade_date=args.date, lookback=args.lookback, dry_run=args.dry_run
+    )
 
     if stats:
         print(f"\n✅ 统计完成: {len(stats)} 只")
