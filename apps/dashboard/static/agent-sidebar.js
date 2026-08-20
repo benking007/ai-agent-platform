@@ -10,6 +10,11 @@
   const DEFAULT_W = 420;
   const HISTORY_N = 20;
   const WIDTH_KEY = 'agent-sidebar-width';
+  const LS_LAST = 'agent-chat:last-session';
+  const LS_LIST = 'agent-chat:sessions';
+  const LS_DRAFT_PREFIX = 'agent-chat:draft:';
+  const DEFAULT_TITLE = '新会话';
+  const TITLE_MAX = 20;
   const STATUS_TEXT = {
     idle: '就绪',
     thinking: '思考中',
@@ -25,7 +30,30 @@
     lastUserText: '',
     modelCfg: null,
     providers: [],
+    sessions: {},
+    sessionList: [],
+    activeId: null,
+    sessionLoadToken: 0,
+    sessionsCollapsed: false,
+    bc: null,
   };
+
+  function currentMessages() {
+    const id = state.activeId;
+    if (!id) {
+      state.messages = [];
+      return state.messages;
+    }
+    if (!state.sessions[id]) state.sessions[id] = [];
+    state.messages = state.sessions[id];
+    return state.messages;
+  }
+
+  function setActiveId(id) {
+    state.activeId = id || null;
+    currentMessages();
+    saveLastSession(state.activeId);
+  }
 
   function isConfigured(cfg) {
     return !!(cfg && cfg.configured === true);
@@ -186,6 +214,344 @@
       throw err;
     }
     return data;
+  }
+
+  function lsGet(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw == null ? fallback : raw;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function lsSet(key, value) {
+    try { localStorage.setItem(key, value); } catch (e) { /* ignore quota */ }
+  }
+
+  function lsDel(key) {
+    try { localStorage.removeItem(key); } catch (e) { /* ignore */ }
+  }
+
+  function saveLastSession(id) {
+    if (id) lsSet(LS_LAST, id);
+    else lsDel(LS_LAST);
+  }
+
+  function cacheSessionList() {
+    try { lsSet(LS_LIST, JSON.stringify(state.sessionList || [])); } catch (e) { /* ignore */ }
+  }
+
+  function draftKey(sid) {
+    return LS_DRAFT_PREFIX + sid;
+  }
+
+  function writeDraft(sid) {
+    if (!sid) return;
+    const msgs = state.sessions[sid] || state.messages || [];
+    const last = msgs[msgs.length - 1];
+    if (!last || last.role !== 'assistant') return;
+    lsSet(draftKey(sid), JSON.stringify({
+      content: last.content || '',
+      incomplete: true,
+      ts: Date.now(),
+    }));
+  }
+
+  function clearDraft(sid) {
+    if (sid) lsDel(draftKey(sid));
+  }
+
+  function applyDraft(sid, messages) {
+    const raw = lsGet(draftKey(sid), '');
+    if (!raw) return messages;
+    let draft;
+    try { draft = JSON.parse(raw); } catch (e) { return messages; }
+    if (!draft || draft.done || !draft.incomplete) return messages;
+    const text = draft.content || '';
+    if (!text) return messages;
+    const last = messages[messages.length - 1];
+    if (last && last.role === 'assistant') {
+      if (text.length > (last.content || '').length) last.content = text;
+      last.incomplete = true;
+    } else {
+      messages.push({ role: 'assistant', content: text, incomplete: true, ts: draft.ts || Date.now() });
+    }
+    return messages;
+  }
+
+  function formatSessionTime(ms) {
+    const n = Number(ms);
+    if (!n) return '';
+    const d = new Date(n);
+    if (Number.isNaN(d.getTime())) return '';
+    const now = new Date();
+    const pad = (x) => (x < 10 ? '0' + x : '' + x);
+    if (d.toDateString() === now.toDateString()) {
+      return pad(d.getHours()) + ':' + pad(d.getMinutes());
+    }
+    return (d.getMonth() + 1) + '/' + d.getDate();
+  }
+
+  function autoTitleFrom(text) {
+    const s = String(text || '').replace(/\s+/g, ' ').trim();
+    return s ? s.slice(0, TITLE_MAX) : DEFAULT_TITLE;
+  }
+
+  function upsertSessionListItem(sess) {
+    if (!sess || !sess.id) return;
+    const next = (state.sessionList || []).filter((s) => s.id !== sess.id);
+    next.unshift(sess);
+    next.sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+    state.sessionList = next;
+    cacheSessionList();
+  }
+
+  function broadcast(type, payload) {
+    try {
+      if (state.bc) state.bc.postMessage(Object.assign({ type: type }, payload || {}));
+    } catch (e) { /* ignore */ }
+  }
+
+  function renderSessionList() {
+    const box = document.getElementById('agent-session-list');
+    const toggle = document.getElementById('agent-session-toggle');
+    if (!box) return;
+    if (state.sessionsCollapsed) box.classList.add('collapsed');
+    else box.classList.remove('collapsed');
+    if (toggle) toggle.setAttribute('aria-expanded', state.sessionsCollapsed ? 'false' : 'true');
+    const list = state.sessionList || [];
+    if (!list.length) {
+      box.innerHTML = '<div class="agent-session-empty">暂无会话。点击「新建会话」或直接提问。</div>';
+      return;
+    }
+    box.innerHTML = list.map((s) => {
+      const active = s.id === state.activeId ? ' active' : '';
+      const count = Number(s.message_count || 0);
+      const time = formatSessionTime(s.updated_at);
+      return (
+        '<div class="agent-session-item' + active + '" data-session-id="' + esc(s.id) + '">' +
+        '<div class="agent-session-item-main">' +
+        '<div class="agent-session-item-title">' + esc(s.title || DEFAULT_TITLE) + '</div>' +
+        '<div class="agent-session-item-meta">' + (count ? count + ' 条' : '空') + (time ? ' · ' + esc(time) : '') + '</div>' +
+        '</div>' +
+        '<button type="button" class="agent-session-item-del" data-session-del="' + esc(s.id) + '" title="删除" aria-label="删除">×</button>' +
+        '</div>'
+      );
+    }).join('');
+    box.querySelectorAll('[data-session-id]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        if (e.target && e.target.getAttribute && e.target.getAttribute('data-session-del')) return;
+        const id = el.getAttribute('data-session-id');
+        if (id) openSession(id);
+      });
+    });
+    box.querySelectorAll('[data-session-del]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-session-del');
+        if (id) deleteSession(id);
+      });
+    });
+  }
+
+  async function loadSessions() {
+    try {
+      const data = await fetchJson('/api/agent/sessions');
+      state.sessionList = Array.isArray(data) ? data : [];
+      cacheSessionList();
+      renderSessionList();
+      return state.sessionList;
+    } catch (err) {
+      const cached = lsGet(LS_LIST, '');
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) state.sessionList = parsed;
+        } catch (e) { /* ignore */ }
+      }
+      renderSessionList();
+      return state.sessionList;
+    }
+  }
+
+  async function openSession(id) {
+    if (!id || id === state.activeId) return;
+    if (state.sending && state.abort) {
+      try { state.abort.abort(); } catch (e) { /* ignore */ }
+    }
+    const token = ++state.sessionLoadToken;
+    setActiveId(id);
+    renderSessionList();
+    try {
+      const data = await fetchJson('/api/agent/sessions/' + encodeURIComponent(id));
+      if (token !== state.sessionLoadToken) return;
+      const msgs = Array.isArray(data.messages) ? data.messages : [];
+      applyDraft(id, msgs);
+      state.sessions[id] = msgs;
+      if (data.session) upsertSessionListItem(data.session);
+      currentMessages();
+      renderSessionList();
+      renderChat();
+      broadcast('session_switched', { id: id });
+    } catch (err) {
+      if (token !== state.sessionLoadToken) return;
+      console.error(err);
+      state.sessions[id] = state.sessions[id] || [];
+      currentMessages();
+      renderChat();
+    }
+  }
+
+  async function createSession() {
+    const data = await fetchJson('/api/agent/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const id = data && data.id;
+    if (!id) throw new Error('新建会话失败');
+    state.sessions[id] = [];
+    upsertSessionListItem(data);
+    setActiveId(id);
+    clearDraft(id);
+    renderSessionList();
+    renderChat();
+    broadcast('session_created', { id: id });
+    const input = document.getElementById('agent-input');
+    if (input && !input.disabled) input.focus();
+    return data;
+  }
+
+  async function deleteSession(id) {
+    if (!id) return;
+    if (!window.confirm('删除该会话？此操作不可恢复。')) return;
+    try {
+      await fetchJson('/api/agent/sessions/' + encodeURIComponent(id), { method: 'DELETE' });
+    } catch (err) {
+      console.error(err);
+      return;
+    }
+    delete state.sessions[id];
+    clearDraft(id);
+    state.sessionList = (state.sessionList || []).filter((s) => s.id !== id);
+    cacheSessionList();
+    broadcast('session_deleted', { id: id });
+    if (state.activeId === id) {
+      const next = state.sessionList[0];
+      if (next) await openSession(next.id);
+      else {
+        setActiveId(null);
+        state.messages = [];
+        renderChat();
+      }
+    }
+    renderSessionList();
+  }
+
+  async function ensureActiveSession() {
+    if (state.activeId) return state.activeId;
+    const created = await createSession();
+    return created.id;
+  }
+
+  async function maybeAutoTitle(userText) {
+    const sid = state.activeId;
+    if (!sid) return;
+    const item = (state.sessionList || []).find((s) => s.id === sid);
+    if (item && item.title && item.title !== DEFAULT_TITLE) return;
+    const title = autoTitleFrom(userText);
+    if (!title || title === DEFAULT_TITLE) return;
+    try {
+      const data = await fetchJson('/api/agent/sessions/' + encodeURIComponent(sid), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: title }),
+      });
+      if (data && data.session) upsertSessionListItem(data.session);
+      renderSessionList();
+    } catch (e) { /* ignore */ }
+  }
+
+  async function restoreOnLoad() {
+    const lastId = lsGet(LS_LAST, '') || '';
+    const token = ++state.sessionLoadToken;
+    let list = [];
+    let detail = null;
+    try {
+      const tasks = [fetchJson('/api/agent/sessions')];
+      if (lastId) {
+        tasks.push(fetchJson('/api/agent/sessions/' + encodeURIComponent(lastId)).catch(() => null));
+      } else {
+        tasks.push(Promise.resolve(null));
+      }
+      const pair = await Promise.all(tasks);
+      if (token !== state.sessionLoadToken) return;
+      list = Array.isArray(pair[0]) ? pair[0] : [];
+      detail = pair[1];
+    } catch (err) {
+      const cached = lsGet(LS_LIST, '');
+      try { list = cached ? JSON.parse(cached) : []; } catch (e) { list = []; }
+      if (!Array.isArray(list)) list = [];
+    }
+    state.sessionList = list;
+    cacheSessionList();
+    const ids = new Set(list.map((s) => s.id));
+    let pick = lastId && ids.has(lastId) ? lastId : (list[0] && list[0].id) || null;
+    if (pick && detail && detail.session && detail.session.id === pick) {
+      const msgs = Array.isArray(detail.messages) ? detail.messages : [];
+      applyDraft(pick, msgs);
+      state.sessions[pick] = msgs;
+      setActiveId(pick);
+    } else if (pick) {
+      setActiveId(pick);
+      try {
+        const data = await fetchJson('/api/agent/sessions/' + encodeURIComponent(pick));
+        if (token !== state.sessionLoadToken) return;
+        const msgs = Array.isArray(data.messages) ? data.messages : [];
+        applyDraft(pick, msgs);
+        state.sessions[pick] = msgs;
+        currentMessages();
+      } catch (e) {
+        state.sessions[pick] = state.sessions[pick] || [];
+        currentMessages();
+      }
+    } else {
+      setActiveId(null);
+      state.messages = [];
+    }
+    renderSessionList();
+    renderChat();
+  }
+
+  function bindSessionUi() {
+    const neu = document.getElementById('agent-session-new');
+    const toggle = document.getElementById('agent-session-toggle');
+    if (neu) {
+      neu.addEventListener('click', () => {
+        createSession().catch((err) => console.error(err));
+      });
+    }
+    if (toggle) {
+      toggle.addEventListener('click', () => {
+        state.sessionsCollapsed = !state.sessionsCollapsed;
+        renderSessionList();
+      });
+    }
+    try {
+      state.bc = new BroadcastChannel('agent-sessions');
+      state.bc.addEventListener('message', (ev) => {
+        const msg = ev && ev.data;
+        if (!msg || !msg.type) return;
+        loadSessions();
+      });
+    } catch (e) {
+      state.bc = null;
+    }
+    window.addEventListener('storage', (e) => {
+      if (!e || (e.key !== LS_LAST && e.key !== LS_LIST)) return;
+      loadSessions();
+    });
   }
 
   async function loadProviders() {
@@ -485,6 +851,11 @@
   function renderChat() {
     const box = document.getElementById('agent-chat');
     if (!box) return;
+    currentMessages();
+    if (!state.activeId && !(state.sessionList || []).length) {
+      box.innerHTML = '<div class="agent-empty">还没有会话。点击「新建会话」或直接提问开始。</div>';
+      return;
+    }
     if (!state.messages.length) {
       box.innerHTML = '<div class="agent-empty">问一句自然语言即可查本机金融数据，例如「最近一期 CPI」或「300308 前瞻 PE」。一切以数据为准，查不到会明说。</div>';
       return;
@@ -520,7 +891,11 @@
         `<div class="agent-msg-body">${body}</div>${extra}</div>`
       );
     }
-    box.innerHTML = parts.join('');
+    const incomplete = state.messages.some((m) => m.incomplete);
+    const hint = incomplete
+      ? '<div class="agent-draft-hint">上次回答可能未完整，可重试</div>'
+      : '';
+    box.innerHTML = hint + parts.join('');
     const retry = box.querySelector('[data-agent-retry]');
     if (retry) retry.addEventListener('click', () => sendMessage(state.lastUserText));
     scrollChat();
@@ -641,14 +1016,33 @@
       }
     }
     if (!ready) return;
+    try {
+      await ensureActiveSession();
+    } catch (err) {
+      console.error(err);
+      state.messages.push({
+        role: 'error',
+        content: '无法创建会话，请重试',
+        retryable: true,
+        ts: Date.now(),
+      });
+      setStatus('error', '出错');
+      renderChat();
+      state.sending = false;
+      if (state.abort === ctrl) state.abort = null;
+      setComposerEnabled(true);
+      return;
+    }
     state.lastUserText = msg;
     if (input) input.value = '';
     if (sendBtn) sendBtn.disabled = true;
+    currentMessages();
     state.messages.push({ role: 'user', content: msg, ts: Date.now() });
     renderChat();
     setStatus('thinking', '思考中');
 
     const history = historyForRequest().slice(0, -1);
+    const sessionId = state.activeId;
     let gotDelta = false;
     let gotError = false;
     const emptyReplyMsg = '模型未返回内容，请重试';
@@ -668,7 +1062,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ message: msg, history }),
+        body: JSON.stringify({ message: msg, history, session_id: sessionId }),
         signal: ctrl.signal,
       });
       const ct = resp.headers.get('content-type') || '';
@@ -709,6 +1103,7 @@
             if (String(data.text || '').trim()) gotDelta = true;
             setStatus('streaming', '生成中');
             upsertAssistantDelta(data.text || '');
+            writeDraft(sessionId);
             renderChat();
           } else if (event === 'tool') {
             upsertTool(data);
@@ -738,10 +1133,13 @@
             const last = state.messages[state.messages.length - 1];
             if (last && last.role === 'assistant') last.streaming = false;
             if (data.model) applyModelMeta(data.model);
+            clearDraft(sessionId);
             if (!gotDelta && !gotError) {
               pushEmptyReply();
             } else if (!gotError) {
               setStatus('idle', '就绪');
+              maybeAutoTitle(msg);
+              loadSessions();
             }
             renderChat();
             streamClosed = true;
@@ -810,8 +1208,11 @@
     initResize(sidebar);
     bindComposer();
     bindModelConfig();
+    bindSessionUi();
     setStatus('idle', '就绪');
+    renderSessionList();
     renderChat();
+    restoreOnLoad();
     function abortInFlight() {
       if (state.abort) {
         try { state.abort.abort(); } catch (e) { /* ignore */ }

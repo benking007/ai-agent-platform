@@ -26,6 +26,7 @@ from api.sse import router as sse_router
 from api.bgjob import router as bgjob_router
 from api.subtasks import router as subtasks_router
 from api.agent_chat import router as agent_chat_router
+from api.agent_sessions import router as agent_sessions_router
 from api.model_config import router as model_config_router
 
 logger = logging.getLogger("dashboard")
@@ -224,6 +225,7 @@ app.include_router(sse_router)
 app.include_router(bgjob_router)
 app.include_router(subtasks_router)
 app.include_router(agent_chat_router)
+app.include_router(agent_sessions_router)
 app.include_router(model_config_router)
 # CORS: controlled via DASHBOARD_CORS_ORIGINS env var. Defaults to same-origin
 # only (empty list = browser blocks cross-origin). The operator can whitelist

@@ -303,6 +303,7 @@ class ChatHistoryItem(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=8000)
     history: list[ChatHistoryItem] = Field(default_factory=list)
+    session_id: str | None = Field(default=None, max_length=64)
 
 
 # ─── Key / URL（永不把 key 写入日志或响应细节；不再读环境变量兜底） ─
@@ -1708,6 +1709,92 @@ async def run_agent_loop(
             await client.aclose()
 
 
+def _parse_sse_events(chunk: str) -> list[tuple[str, dict[str, Any]]]:
+    """从一段 SSE 文本拆出 (event, payload)。心跳注释忽略。"""
+    out: list[tuple[str, dict[str, Any]]] = []
+    buf = str(chunk or "").replace("\r\n", "\n").replace("\r", "\n")
+    parts = buf.split("\n\n")
+    for raw in parts:
+        if not raw.strip() or raw.lstrip().startswith(":"):
+            continue
+        event = "message"
+        data_lines: list[str] = []
+        for line in raw.split("\n"):
+            if line.startswith("event:"):
+                event = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+        if not data_lines:
+            continue
+        try:
+            payload = json.loads("\n".join(data_lines))
+        except json.JSONDecodeError:
+            payload = {}
+        if isinstance(payload, dict):
+            out.append((event, payload))
+    return out
+
+
+def _inject_session_id(chunk: str, session_id: str | None) -> str:
+    if not session_id or "event: done" not in chunk:
+        return chunk
+    rewritten: list[str] = []
+    changed = False
+    buf = str(chunk or "").replace("\r\n", "\n").replace("\r", "\n")
+    parts = buf.split("\n\n")
+    trailing = buf.endswith("\n\n")
+    for raw in parts:
+        if not raw.strip():
+            continue
+        if "event: done" not in raw:
+            rewritten.append(raw)
+            continue
+        event = "done"
+        data_lines: list[str] = []
+        for line in raw.split("\n"):
+            if line.startswith("event:"):
+                event = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+        try:
+            payload = json.loads("\n".join(data_lines)) if data_lines else {}
+        except json.JSONDecodeError:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        payload["session_id"] = session_id
+        rewritten.append(format_sse(event, payload).rstrip("\n"))
+        changed = True
+    if not changed:
+        return chunk
+    body = "\n\n".join(rewritten)
+    return body + ("\n\n" if trailing or True else "")
+
+
+async def _persist_chat_session(
+    session_id: str | None,
+    user_message: str,
+    assistant_text: str,
+    tool_calls: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+) -> None:
+    if not session_id:
+        return
+    try:
+        from api.agent_sessions import persist_chat_turn
+        await asyncio.to_thread(
+            persist_chat_turn,
+            session_id,
+            user_message,
+            assistant_text,
+            tool_calls=tool_calls or None,
+            tools=tools or None,
+            title_hint=user_message,
+        )
+    except Exception as e:
+        logger.warning("persist chat turn failed err=%s", type(e).__name__)
+
+
 @router.post("/chat")
 async def agent_chat(body: ChatRequest, request: Request):
     if not (body.message or "").strip():
@@ -1716,26 +1803,68 @@ async def agent_chat(body: ChatRequest, request: Request):
         return JSONResponse(llm_not_configured_body(), status_code=428)
 
     request_id = new_request_id()
+    session_id = (body.session_id or "").strip() or None
 
     async def event_generator() -> AsyncIterator[str]:
         token = _request_id_var.set(request_id)
         logger.info("chat start")
+        assistant_parts: list[str] = []
+        tool_calls_acc: list[dict[str, Any]] = []
+        tools_acc: list[dict[str, Any]] = []
+        persisted = False
+
+        async def flush_persist() -> None:
+            nonlocal persisted
+            if persisted or not session_id:
+                return
+            persisted = True
+            await _persist_chat_session(
+                session_id,
+                body.message.strip(),
+                "".join(assistant_parts),
+                tool_calls_acc,
+                tools_acc,
+            )
+
         try:
             async for chunk in iter_with_sse_heartbeat(
                 run_agent_loop(body.message.strip(), body.history),
             ):
+                for event, data in _parse_sse_events(chunk):
+                    if event == "delta":
+                        assistant_parts.append(str(data.get("text") or ""))
+                    elif event == "tool":
+                        tools_acc.append(data)
+                        tid = str(data.get("id") or data.get("name") or "")
+                        if data.get("status") == "start" and tid:
+                            tool_calls_acc.append({
+                                "id": tid,
+                                "type": "function",
+                                "function": {
+                                    "name": data.get("name") or "",
+                                    "arguments": json.dumps(
+                                        data.get("args") or {},
+                                        ensure_ascii=False,
+                                    ),
+                                },
+                            })
+                    elif event == "done":
+                        await flush_persist()
                 if await request.is_disconnected():
                     logger.warning("client disconnected")
+                    await flush_persist()
                     yield format_sse("done", {
                         "ok": True,
                         "ts": int(time.time()),
                         "model": get_llm_model_meta(),
                         "note": CLIENT_DISCONNECTED_NOTE,
                         "code": CLIENT_DISCONNECTED_CODE,
+                        "session_id": session_id,
                     })
                     break
-                yield chunk
+                yield _inject_session_id(chunk, session_id)
             else:
+                await flush_persist()
                 logger.info("chat done")
         except Exception as e:
             logger.exception("agent chat event_generator failed err=%s", type(e).__name__)
