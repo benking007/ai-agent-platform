@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import time
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterable
 from urllib.parse import urljoin
@@ -27,6 +28,51 @@ from api.model_config import (
 from api.skills import SKILLS_DIR
 
 logger = logging.getLogger("dashboard.agent_chat")
+
+# 应用日志默认不可见：uvicorn 走 stdout，unit 写入 /tmp/dashboard.log（非 journal）。
+# agent_chat 单独落盘，便于排查 SSE 裸断；禁止写入 API key / 完整对话明文。
+AGENT_CHAT_LOG_ENV = "DASHBOARD_AGENT_CHAT_LOG"
+DEFAULT_AGENT_CHAT_LOG = Path(os.path.expanduser("~/.system-dashboard/agent-chat.log"))
+_file_handler: RotatingFileHandler | None = None
+
+
+def configure_agent_chat_file_log(log_path: Path | str | None = None) -> Path | None:
+    """挂 rotating 文件日志（1MB × 3，0600）。可重复调用以指向测试目录。"""
+    global _file_handler
+    path = Path(log_path) if log_path else Path(
+        os.getenv(AGENT_CHAT_LOG_ENV) or DEFAULT_AGENT_CHAT_LOG
+    )
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            path,
+            maxBytes=1_000_000,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(name)s %(message)s"
+        ))
+        if _file_handler is not None:
+            logger.removeHandler(_file_handler)
+            try:
+                _file_handler.close()
+            except OSError:
+                pass
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        _file_handler = handler
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return path
+    except OSError as e:
+        logger.warning("agent-chat file log unavailable err=%s", type(e).__name__)
+        return None
+
+
+configure_agent_chat_file_log()
 
 router = APIRouter(prefix="/api/agent", tags=["agent-chat"])
 
@@ -254,9 +300,40 @@ def _fin_data_token() -> str:
 
 
 # ─── SSE ──────────────────────────────────────────────────
+SERVER_ERROR_MSG = "服务处理异常，请重试。"
+SERVER_ERROR_CODE = "server_error"
+
+
 def format_sse(event: str, data: dict[str, Any]) -> str:
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     return f"event: {event}\ndata: {payload}\n\n"
+
+
+def format_server_error_sse(exc: BaseException) -> str:
+    """任意异常 → SSE error。detail 只给类型名，不含路径/key。"""
+    return format_sse("error", {
+        "message": SERVER_ERROR_MSG,
+        "code": SERVER_ERROR_CODE,
+        "detail": type(exc).__name__,
+    })
+
+
+def _sse_from_llm_error(ev: dict[str, Any]) -> str:
+    data: dict[str, Any] = {"message": ev.get("message") or "大模型错误"}
+    if ev.get("code"):
+        data["code"] = ev["code"]
+    if ev.get("detail"):
+        data["detail"] = ev["detail"]
+    return format_sse("error", data)
+
+
+def _safe_fallback_messages(messages: Iterable[Any]) -> list[dict[str, Any]]:
+    return [m for m in messages if isinstance(m, dict)]
+
+
+def _log_messages_meta(tag: str, messages: Iterable[dict[str, Any]]) -> None:
+    msgs = list(messages)
+    logger.info("ctx %s msgs=%s chars=%s", tag, len(msgs), messages_char_count(msgs))
 
 
 # ─── 白名单 ────────────────────────────────────────────────
@@ -483,6 +560,15 @@ def _tool_call_ids(msg: dict[str, Any]) -> list[str]:
 
 
 def sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """保证发给 LLM 的 messages 满足 DeepSeek / OpenAI tool 协议。失败回退原消息。"""
+    try:
+        return _sanitize_messages_impl(messages)
+    except Exception as e:
+        logger.exception("sanitize_messages failed err=%s", type(e).__name__)
+        return _safe_fallback_messages(messages)
+
+
+def _sanitize_messages_impl(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """保证发给 LLM 的 messages 满足 DeepSeek / OpenAI tool 协议。
 
     - role=tool 必须带 tool_call_id，且能匹配「当前未闭合」assistant.tool_calls 中的 id；
@@ -588,6 +674,21 @@ def trim_messages_to_budget(
     messages: list[dict[str, Any]],
     budget: int | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
+    """超预算时按轮次丢弃最旧非 system 消息，必要时截断单条。失败回退原消息。"""
+    try:
+        return _trim_messages_to_budget_impl(messages, budget)
+    except Exception as e:
+        logger.exception("trim_messages_to_budget failed err=%s", type(e).__name__)
+        try:
+            return sanitize_messages(list(messages)), False
+        except Exception:
+            return _safe_fallback_messages(messages), False
+
+
+def _trim_messages_to_budget_impl(
+    messages: list[dict[str, Any]],
+    budget: int | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
     """超预算时按轮次丢弃最旧非 system 消息，必要时截断单条。
 
     丢弃单元是完整「user + assistant(tool_calls) + tool 回复」。
@@ -646,6 +747,22 @@ def trim_messages_to_budget(
 
 
 def append_within_budget(
+    messages: list[dict[str, Any]],
+    extra: list[dict[str, Any]],
+    budget: int | None = None,
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """把 extra 拼进 messages 并裁剪。失败回退原消息并标记 overflow。"""
+    try:
+        return _append_within_budget_impl(messages, extra, budget)
+    except Exception as e:
+        logger.exception("append_within_budget failed err=%s", type(e).__name__)
+        try:
+            return sanitize_messages(list(messages)), False, True
+        except Exception:
+            return _safe_fallback_messages(messages), False, True
+
+
+def _append_within_budget_impl(
     messages: list[dict[str, Any]],
     extra: list[dict[str, Any]],
     budget: int | None = None,
@@ -856,28 +973,36 @@ def _summarize_tool_result(result: dict[str, Any], *, path: str = "") -> str:
 
 
 async def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    if name == "fin_data_query":
-        path = str(arguments.get("path") or "")
-        result = await fin_data_query(
-            path,
-            str(arguments.get("method") or "GET"),
-            arguments.get("params") if isinstance(arguments.get("params"), dict) else None,
-            arguments.get("json_body") if isinstance(arguments.get("json_body"), dict) else None,
-        )
-        status = result.get("status")
-        if (
-            not result.get("ok")
-            and isinstance(status, int)
-            and status >= 400
-            and not result.get("hint")
-        ):
-            hint = manifest_hint_for_path(path)
-            if hint:
-                result["hint"] = hint
-        return result
-    if name == "read_skill":
-        return read_skill(str(arguments.get("slug") or ""))
-    return {"ok": False, "error": f"未知工具：{name}"}
+    try:
+        if name == "fin_data_query":
+            path = str(arguments.get("path") or "")
+            result = await fin_data_query(
+                path,
+                str(arguments.get("method") or "GET"),
+                arguments.get("params") if isinstance(arguments.get("params"), dict) else None,
+                arguments.get("json_body") if isinstance(arguments.get("json_body"), dict) else None,
+            )
+            status = result.get("status")
+            if (
+                not result.get("ok")
+                and isinstance(status, int)
+                and status >= 400
+                and not result.get("hint")
+            ):
+                hint = manifest_hint_for_path(path)
+                if hint:
+                    result["hint"] = hint
+            logger.info("tool name=%s ok=%s", name, result.get("ok"))
+            return result
+        if name == "read_skill":
+            result = read_skill(str(arguments.get("slug") or ""))
+            logger.info("tool name=%s ok=%s", name, result.get("ok"))
+            return result
+        logger.info("tool name=%s ok=False reason=unknown", name)
+        return {"ok": False, "error": f"未知工具：{name}"}
+    except Exception as e:
+        logger.exception("execute_tool unexpected name=%s err=%s", name, type(e).__name__)
+        return {"ok": False, "error": f"工具执行异常：{type(e).__name__}"}
 
 
 def _parse_tool_args(raw: str) -> dict[str, Any]:
@@ -886,6 +1011,7 @@ def _parse_tool_args(raw: str) -> dict[str, Any]:
         obj = json.loads(raw)
         return obj if isinstance(obj, dict) else {}
     except json.JSONDecodeError:
+        logger.warning("tool args json invalid chars=%s", len(raw))
         return {}
 
 
@@ -938,7 +1064,7 @@ async def _finalize_with_collected_data(
     async for ev in stream_llm_turn(client, messages, tools=None):
         kind = ev.get("type")
         if kind == "error":
-            yield format_sse("error", {"message": ev.get("message") or "大模型错误"})
+            yield _sse_from_llm_error(ev)
             return
         if kind == "delta":
             streamed_any = True
@@ -1056,6 +1182,14 @@ async def stream_llm_turn(
     except httpx.RequestError as e:
         logger.warning("llm network err=%s", type(e).__name__)
         yield {"type": "error", "message": "无法连接大模型服务，请检查网络或稍后重试。"}
+    except Exception as e:
+        logger.exception("stream_llm_turn unexpected err=%s", type(e).__name__)
+        yield {
+            "type": "error",
+            "message": "大模型返回异常，请重试。",
+            "code": SERVER_ERROR_CODE,
+            "detail": type(e).__name__,
+        }
 
 
 async def run_agent_loop(
@@ -1064,31 +1198,34 @@ async def run_agent_loop(
     *,
     llm_client: httpx.AsyncClient | None = None,
 ) -> AsyncIterator[str]:
-    if not get_llm_api_key():
-        yield format_sse("error", {
-            "message": missing_key_message(),
-            "code": LLM_NOT_CONFIGURED_CODE,
-        })
-        return
-
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": build_system_prompt()},
-        *_history_to_messages(history),
-        {"role": "user", "content": user_message},
-    ]
-    messages = sanitize_messages(messages)
-    messages, hist_trimmed = trim_messages_to_budget(messages)
-    messages = sanitize_messages(messages)
-    yield format_sse("status", {
-        "state": "thinking",
-        "text": CONTEXT_TRIMMED_HINT if hist_trimmed else "思考中…",
-        "model": get_llm_model_meta(),
-    })
-    own = llm_client is None
-    client = llm_client or httpx.AsyncClient(timeout=LLM_TIMEOUT_S)
-    trim_streak = 0
-    compress_used = 0
+    own = False
+    client: httpx.AsyncClient | None = None
     try:
+        if not get_llm_api_key():
+            yield format_sse("error", {
+                "message": missing_key_message(),
+                "code": LLM_NOT_CONFIGURED_CODE,
+            })
+            return
+
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": build_system_prompt()},
+            *_history_to_messages(history),
+            {"role": "user", "content": user_message},
+        ]
+        messages = sanitize_messages(messages)
+        messages, hist_trimmed = trim_messages_to_budget(messages)
+        messages = sanitize_messages(messages)
+        _log_messages_meta("start", messages)
+        yield format_sse("status", {
+            "state": "thinking",
+            "text": CONTEXT_TRIMMED_HINT if hist_trimmed else "思考中…",
+            "model": get_llm_model_meta(),
+        })
+        own = llm_client is None
+        client = llm_client or httpx.AsyncClient(timeout=LLM_TIMEOUT_S)
+        trim_streak = 0
+        compress_used = 0
         for round_i in range(MAX_TOOL_ROUNDS + 1):
             # 每轮开始先查临界值；压缩成功则本轮不再重复检查。压缩不占工具轮。
             if compress_used < MAX_COMPRESS_ROUNDS and context_is_critical(messages):
@@ -1121,6 +1258,7 @@ async def run_agent_loop(
                         "model": get_llm_model_meta(),
                     })
             messages = sanitize_messages(messages)
+            _log_messages_meta(f"round={round_i}", messages)
             if messages_char_count(messages) > CONTEXT_BUDGET_CHARS or trim_streak >= 2:
                 async for chunk in _finalize_with_collected_data(
                     client,
@@ -1138,7 +1276,7 @@ async def run_agent_loop(
             async for ev in stream_llm_turn(client, messages, tools=TOOL_DEFINITIONS):
                 kind = ev.get("type")
                 if kind == "error":
-                    yield format_sse("error", {"message": ev.get("message") or "大模型错误"})
+                    yield _sse_from_llm_error(ev)
                     return
                 if kind == "delta":
                     if not streamed_any:
@@ -1214,8 +1352,11 @@ async def run_agent_loop(
                 return
             yield format_sse("status", {"state": "thinking", "text": "已取数，继续分析…"})
         yield format_sse("done", {"ok": True, "ts": int(time.time()), "model": get_llm_model_meta()})
+    except Exception as e:
+        logger.exception("run_agent_loop failed err=%s", type(e).__name__)
+        yield format_server_error_sse(e)
     finally:
-        if own:
+        if own and client is not None:
             await client.aclose()
 
 
@@ -1233,8 +1374,8 @@ async def agent_chat(body: ChatRequest, request: Request):
                     break
                 yield chunk
         except Exception as e:
-            logger.exception("agent chat failed err=%s", type(e).__name__)
-            yield format_sse("error", {"message": "分析师内部错误，请稍后重试。"})
+            logger.exception("agent chat event_generator failed err=%s", type(e).__name__)
+            yield format_server_error_sse(e)
 
     return StreamingResponse(
         event_generator(),

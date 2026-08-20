@@ -27,13 +27,17 @@ from api.agent_chat import (  # noqa: E402
     MAX_COMPRESS_ROUNDS,
     MAX_TOOL_ROUNDS,
     ROUNDS_EXHAUSTED_HINT,
+    SERVER_ERROR_CODE,
+    SERVER_ERROR_MSG,
     SKILL_DESC_LIMIT,
     TOOL_RESULT_LIMIT,
+    _parse_tool_args,
     _skill_description,
     _summarize_tool_result,
     append_within_budget,
     build_system_prompt,
     compress_history,
+    configure_agent_chat_file_log,
     context_is_critical,
     fin_data_query,
     format_sse,
@@ -844,3 +848,153 @@ def test_two_round_history_with_complete_tools_legal(monkeypatch: pytest.MonkeyP
         for m in captured[0]
     )
     assert "连贯分析" in blob
+
+
+def _sse_error_payloads(chunks: list[str]) -> list[dict]:
+    out: list[dict] = []
+    for chunk in chunks:
+        if "event: error" not in chunk:
+            continue
+        raw = chunk.split("data: ", 1)[1].strip()
+        out.append(json.loads(raw))
+    return out
+
+
+def test_parse_tool_args_invalid_json_returns_empty():
+    assert _parse_tool_args("{not-json") == {}
+    assert _parse_tool_args("[1,2]") == {}
+    assert _parse_tool_args('{"path":"/x"}') == {"path": "/x"}
+
+
+def test_run_agent_loop_internal_exception_becomes_sse_error(monkeypatch: pytest.MonkeyPatch):
+    def boom(raw: str):
+        raise json.JSONDecodeError("bad", raw or "{}", 0)
+
+    async def fake_stream(client, messages, *, tools=None):
+        yield {
+            "type": "tool_calls",
+            "tool_calls": [{
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "fin_data_query", "arguments": "{not-json"},
+            }],
+        }
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+    monkeypatch.setattr("api.agent_chat._parse_tool_args", boom)
+
+    chunks = asyncio.run(_collect(run_agent_loop("最近一期CPI", [])))
+    blob = "".join(chunks)
+    errs = _sse_error_payloads(chunks)
+    assert errs, blob
+    assert errs[-1]["code"] == SERVER_ERROR_CODE
+    assert errs[-1]["detail"] == "JSONDecodeError"
+    assert SERVER_ERROR_MSG in errs[-1]["message"]
+    assert "sk-test" not in blob
+
+
+def test_execute_tool_unexpected_keeps_session(monkeypatch: pytest.MonkeyPatch):
+    called = {"n": 0}
+
+    async def boom_query(*a, **k):
+        raise RuntimeError("tool exploded")
+
+    async def fake_stream(client, messages, *, tools=None):
+        if tools and called["n"] == 0:
+            called["n"] += 1
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [{
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "fin_data_query",
+                        "arguments": json.dumps({"path": "/api/v1/macro/query"}),
+                    },
+                }],
+            }
+            return
+        yield {"type": "delta", "text": "工具失败后仍继续给出结论。"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: "sk-test")
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+    monkeypatch.setattr("api.agent_chat.fin_data_query", boom_query)
+
+    chunks = asyncio.run(_collect(run_agent_loop("最近一期CPI", [])))
+    blob = "".join(chunks)
+    assert "event: tool" in blob
+    assert "工具执行异常" in blob
+    assert "RuntimeError" in blob
+    assert "event: done" in blob
+    assert "工具失败后仍继续" in blob
+    assert SERVER_ERROR_CODE not in blob
+
+
+def test_event_generator_fallback_sse_error(monkeypatch: pytest.MonkeyPatch):
+    async def boom_loop(*a, **k):
+        raise RuntimeError("assembly boom")
+        if False:  # noqa: SIM114
+            yield ""
+
+    monkeypatch.setattr("api.agent_chat.is_llm_configured", lambda: True)
+    monkeypatch.setattr("api.agent_chat.run_agent_loop", boom_loop)
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    resp = client.post("/api/agent/chat", json={"message": "最近一期CPI"})
+    assert resp.status_code == 200
+    assert "event: error" in resp.text
+    payload = json.loads(resp.text.split("data: ", 1)[1].strip())
+    assert payload["code"] == SERVER_ERROR_CODE
+    assert payload["detail"] == "RuntimeError"
+    assert SERVER_ERROR_MSG in payload["message"]
+
+
+def test_agent_chat_log_omits_api_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    from api import agent_chat as ac
+
+    log_path = tmp_path / "agent-chat.log"
+    assert configure_agent_chat_file_log(log_path) == log_path
+    secret = "sk-super-secret-test-key-xyz"
+
+    async def fake_stream(client, messages, *, tools=None):
+        yield {"type": "delta", "text": "ok"}
+        yield {"type": "stop"}
+
+    monkeypatch.setattr("api.agent_chat.get_llm_api_key", lambda: secret)
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream)
+    chunks = asyncio.run(_collect(run_agent_loop("最近一期CPI", [])))
+    assert "event: done" in "".join(chunks)
+
+    def boom(raw: str):
+        raise RuntimeError("log-path-boom")
+
+    async def fake_stream_boom(client, messages, *, tools=None):
+        yield {
+            "type": "tool_calls",
+            "tool_calls": [{
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "fin_data_query", "arguments": "{}"},
+            }],
+        }
+
+    monkeypatch.setattr("api.agent_chat.stream_llm_turn", fake_stream_boom)
+    monkeypatch.setattr("api.agent_chat._parse_tool_args", boom)
+    chunks2 = asyncio.run(_collect(run_agent_loop("再问一次", [])))
+    assert SERVER_ERROR_CODE in "".join(chunks2)
+
+    for h in ac.logger.handlers:
+        h.flush()
+    text = log_path.read_text(encoding="utf-8")
+    assert secret not in text
+    assert "sk-super-secret" not in text
+    assert "run_agent_loop failed" in text
+    assert "RuntimeError" in text
+    assert "Authorization" not in text

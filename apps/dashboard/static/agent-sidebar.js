@@ -31,6 +31,16 @@
     return !!(cfg && cfg.configured);
   }
 
+  function isNetworkErr(err) {
+    if (!err) return true;
+    const name = err.name || '';
+    const msg = String(err.message || '');
+    if (!msg) return true;
+    if (name === 'NetworkError') return true;
+    if (name === 'TypeError' && /fetch|network|Load failed/i.test(msg)) return true;
+    return /Failed to fetch|NetworkError|network error|ERR_NETWORK|Load failed|ECONNRESET|ECONNREFUSED/i.test(msg);
+  }
+
   function formatModelBar(cfg) {
     if (!isConfigured(cfg)) return '未配置大模型';
     const label = cfg.label || cfg.provider || '已配置';
@@ -666,9 +676,13 @@
             if (data.code === 'llm_not_configured') {
               ensureConfigured(true);
             }
+            let errContent = data.message || '分析失败';
+            if (data.code === 'server_error' && data.detail) {
+              errContent = errContent + '（' + data.detail + '）';
+            }
             state.messages.push({
               role: 'error',
-              content: data.message || '分析失败',
+              content: errContent,
               retryable: true,
               ts: Date.now(),
             });
@@ -694,7 +708,9 @@
       } else {
         state.messages.push({
           role: 'error',
-          content: (err && err.message) ? err.message : '网络错误',
+          content: isNetworkErr(err)
+            ? '网络连接中断，请重试；已收到的回答保留在会话中'
+            : ((err && err.message) ? err.message : '网络错误'),
           retryable: true,
           ts: Date.now(),
         });
