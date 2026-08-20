@@ -38,6 +38,8 @@ SOURCE_COMMANDS = {
     "hk_kline_stats": [_PYTHON, "crawl/crawl_hk_kline_stats.py"],
     "aspd_consensus_daily": [_PYTHON, "crawl/crawl_aspd_consensus.py"],
     "aspd_research_daily": [_PYTHON, "crawl/crawl_aspd_research.py"],
+    "aspd_announcements_daily": [_PYTHON, "crawl/crawl_aspd_announcements.py"],
+    "aspd_f10_daily": [_PYTHON, "crawl/crawl_aspd_f10.py"],
     "health_probe_full": [_PYTHON, "strategies/health_probe.py", "--tier", "full"],
     "yahoo_cache_preheat": [_PYTHON, "strategies/yahoo_preheat.py"],
     "us_temperature_daily_snapshot": [
@@ -152,6 +154,17 @@ BUILTIN_CRON_TASKS = {
     "aspd_consensus_daily": {
         "label": "ASPD一致预期入库（每日19:30）",
         "cron_expr": "30 19 * * 0-4",
+        "enabled": 1,
+    },
+    # APScheduler 0=周一：0 19/20 * * 0-4 = 北京时间周一至周五 19:00 / 20:00
+    "aspd_announcements_daily": {
+        "label": "ASPD巨潮公告入库（每日19:00）",
+        "cron_expr": "0 19 * * 0-4",
+        "enabled": 1,
+    },
+    "aspd_f10_daily": {
+        "label": "ASPD F10公司资料入库（每日20:00）",
+        "cron_expr": "0 20 * * 0-4",
         "enabled": 1,
     },
     "redk_weekly_buy": {

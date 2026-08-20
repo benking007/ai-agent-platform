@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ASPD P0 持久化：consensus_estimate / research_report（mock client，不打真上游）。"""
+"""ASPD 持久化：P0 一致预期/研报 + P1 公告/F10（mock client，不打真上游）。"""
 from __future__ import annotations
 
 import os
@@ -31,6 +31,21 @@ from crawl_aspd_research import (  # noqa: E402
     map_research_record,
     run_research,
     upsert_research,
+)
+from crawl_aspd_announcements import (  # noqa: E402
+    UPSERT_SQL as ANN_UPSERT_SQL,
+    default_se_date,
+    map_announcement_record,
+    run_announcements,
+    upsert_announcements,
+)
+from crawl_aspd_f10 import (  # noqa: E402
+    UPSERT_SQL as F10_UPSERT_SQL,
+    extract_main_business,
+    map_f10_sections,
+    run_f10,
+    split_priority,
+    upsert_f10,
 )
 from cron import cron_store  # noqa: E402
 
@@ -293,10 +308,224 @@ def test_run_consensus_upserts_with_mocked_db(monkeypatch):
 def test_cron_builtin_aspd_tasks():
     assert cron_store.SOURCE_COMMANDS["aspd_consensus_daily"][-1].endswith("crawl_aspd_consensus.py")
     assert cron_store.SOURCE_COMMANDS["aspd_research_daily"][-1].endswith("crawl_aspd_research.py")
+    assert cron_store.SOURCE_COMMANDS["aspd_announcements_daily"][-1].endswith("crawl_aspd_announcements.py")
+    assert cron_store.SOURCE_COMMANDS["aspd_f10_daily"][-1].endswith("crawl_aspd_f10.py")
     assert cron_store.BUILTIN_CRON_TASKS["aspd_consensus_daily"]["cron_expr"] == "30 19 * * 0-4"
     assert cron_store.BUILTIN_CRON_TASKS["aspd_research_daily"]["cron_expr"] == "30 18 * * 0-4"
+    assert cron_store.BUILTIN_CRON_TASKS["aspd_announcements_daily"]["cron_expr"] == "0 19 * * 0-4"
+    assert cron_store.BUILTIN_CRON_TASKS["aspd_f10_daily"]["cron_expr"] == "0 20 * * 0-4"
     assert cron_store.BUILTIN_CRON_TASKS["aspd_consensus_daily"]["enabled"] == 1
     assert cron_store.BUILTIN_CRON_TASKS["aspd_research_daily"]["enabled"] == 1
+    assert cron_store.BUILTIN_CRON_TASKS["aspd_announcements_daily"]["enabled"] == 1
+    assert cron_store.BUILTIN_CRON_TASKS["aspd_f10_daily"]["enabled"] == 1
+
+
+def test_map_announcement_uses_adjunct_url_and_null_instrument():
+    row = map_announcement_record({
+        "anno_id": "1226234567",
+        "title": "2025年度持续督导跟踪报告",
+        "type": "持续督导",
+        "date": "2026-05-19",
+        "url": "https://www.cninfo.com.cn/new/disclosure/detail?annoId=1226234567",
+        "adjunct_url": "finalpage/2026-05-19/1226234567.PDF",
+    }, None)
+    assert row is not None
+    assert row[0] == "1226234567"
+    assert row[1] == "2025年度持续督导跟踪报告"
+    assert row[2] == "2026-05-19"
+    assert row[3] is None
+    assert row[4] == "持续督导"
+    assert row[5] == "finalpage/2026-05-19/1226234567.PDF"
+    assert row[6] is None
+    assert map_announcement_record({"title": "no id"}, 1) is None
+
+
+def test_default_se_date_window():
+    assert default_se_date(14, today="2026-08-20") == "2026-08-06~2026-08-20"
+    assert default_se_date(0, today="2026-08-20") == "2026-08-20~2026-08-20"
+
+
+def test_upsert_announcements_dedup_by_ann_id():
+    conn = FakeConn()
+    a = map_announcement_record({
+        "anno_id": "A1", "title": "t1", "date": "2026-08-01",
+        "adjunct_url": "p1.PDF",
+    }, 11)
+    b = map_announcement_record({
+        "anno_id": "A1", "title": "t2", "date": "2026-08-02",
+        "adjunct_url": "p2.PDF",
+    }, 22)
+    n = upsert_announcements(conn, [a, b])
+    assert n == 1
+    sql, payload = conn.executemany_calls[0]
+    assert sql == ANN_UPSERT_SQL
+    assert payload[0][0] == "A1"
+    assert payload[0][1] == "t2"
+    assert payload[0][3] == 22
+    assert payload[0][5] == "p2.PDF"
+    assert "ON DUPLICATE KEY UPDATE" in sql
+
+
+def test_run_announcements_dry_run_unlinked_ok(monkeypatch):
+    inst = [{"id": None, "code": "600519", "market": "SH", "symbol": "600519.SH"}]
+    monkeypatch.setattr(
+        "crawl_aspd_announcements._load_universe",
+        lambda codes, listed_only, limit: inst,
+    )
+
+    def fake_fetch(code):
+        assert code == "600519"
+        return [{
+            "anno_id": "ANN1",
+            "title": "demo",
+            "type": "",
+            "date": "2026-08-20",
+            "adjunct_url": "finalpage/2026-08-20/ANN1.PDF",
+        }]
+
+    stats = run_announcements(
+        codes=["600519"],
+        dry_run=True,
+        fetch_fn=fake_fetch,
+        sleeper=lambda _: None,
+        batch_interval=0,
+        request_interval=0,
+        resume=False,
+    )
+    assert stats["dry_run"] is True
+    assert stats["mapped"] == 1
+    assert stats["unlinked"] == 1
+    assert stats["upserted"] == 0
+    assert stats["sample"][0]["instrument_id"] is None
+    assert stats["sample"][0]["url"] == "finalpage/2026-08-20/ANN1.PDF"
+
+
+def test_run_announcements_upserts_with_mocked_db(monkeypatch):
+    inst = [{"id": 11, "code": "600519", "market": "SH", "symbol": "600519.SH"}]
+    monkeypatch.setattr(
+        "crawl_aspd_announcements._load_universe",
+        lambda codes, listed_only, limit: inst,
+    )
+    conn = FakeConn()
+    monkeypatch.setattr("crawl_aspd_announcements.get_connection", lambda: conn)
+
+    stats = run_announcements(
+        codes=["600519"],
+        dry_run=False,
+        fetch_fn=lambda _c: [{
+            "anno_id": "ANN2",
+            "title": "年报",
+            "date": "2026-08-19",
+            "adjunct_url": "x.PDF",
+        }],
+        sleeper=lambda _: None,
+        batch_interval=0,
+        request_interval=0,
+        resume=False,
+    )
+    assert stats["upserted"] == 1
+    assert conn.executemany_calls[0][1][0][0] == "ANN2"
+    assert conn.executemany_calls[0][1][0][3] == 11
+
+
+def test_map_f10_sections_nine_cats_to_four_cols():
+    sections = {
+        "公司概况": "☆公司概况☆ 主营业务:白酒酿造与销售。其余简介……",
+        "最新提示": "提示A",
+        "股东研究": "股东A",
+        "股本结构": "股本B",
+        "财务分析": "财务C",
+        "资本运作": "运作D",
+        "业内点评": "点评E",
+        "行业分析": "行业F",
+        "公司大事": "大事G",
+    }
+    row = map_f10_sections(11, sections)
+    assert row is not None
+    assert row[0] == 11
+    assert "公司概况" in (row[1] or "")
+    assert "最新提示" in (row[1] or "")
+    assert "白酒酿造" in (row[2] or "")
+    assert "股东研究" in (row[3] or "")
+    assert "财务分析" in (row[4] or "")
+    assert map_f10_sections(11, {}) is None
+    assert extract_main_business("经营范围：芯片设计与销售业务") == "芯片设计与销售业务"
+
+
+def test_split_priority_keeps_pool_first():
+    uni = [
+        {"code": "000001", "symbol": "000001.SZ"},
+        {"code": "688017", "symbol": "688017.SH"},
+        {"code": "600519", "symbol": "600519.SH"},
+    ]
+    pri, rest = split_priority(uni, ["600519", "000001"])
+    assert [r["code"] for r in pri] == ["600519", "000001"]
+    assert [r["code"] for r in rest] == ["688017"]
+
+
+def test_upsert_f10_dedup_by_instrument_id():
+    conn = FakeConn()
+    a = map_f10_sections(11, {"公司概况": "old"})
+    b = map_f10_sections(11, {"公司概况": "new", "股东研究": "holder"})
+    n = upsert_f10(conn, [a, b])
+    assert n == 1
+    sql, payload = conn.executemany_calls[0]
+    assert sql == F10_UPSERT_SQL
+    assert payload[0][0] == 11
+    assert "new" in (payload[0][1] or "")
+    assert "ON DUPLICATE KEY UPDATE" in sql
+
+
+def test_run_f10_dry_run_skips_no_id(monkeypatch):
+    inst = [{"id": None, "code": "600519", "market": "SH", "symbol": "600519.SH"}]
+    monkeypatch.setattr(
+        "crawl_aspd_f10._load_universe",
+        lambda codes, listed_only, limit: inst,
+    )
+    called = {"n": 0}
+
+    def fake_fetch(code):
+        called["n"] += 1
+        return {"公司概况": "x"}
+
+    stats = run_f10(
+        codes=["600519"],
+        dry_run=True,
+        fetch_fn=fake_fetch,
+        sleeper=lambda _: None,
+        batch_interval=0,
+        request_interval=0,
+        resume=False,
+    )
+    assert stats["skipped_no_id"] == 1
+    assert stats["mapped"] == 0
+    assert stats["upserted"] == 0
+    assert called["n"] == 0
+
+
+def test_run_f10_upserts_with_mocked_db(monkeypatch):
+    inst = [{"id": 11, "code": "600519", "market": "SH", "symbol": "600519.SH"}]
+    monkeypatch.setattr(
+        "crawl_aspd_f10._load_universe",
+        lambda codes, listed_only, limit: inst,
+    )
+    conn = FakeConn()
+    monkeypatch.setattr("crawl_aspd_f10.get_connection", lambda: conn)
+
+    stats = run_f10(
+        codes=["600519"],
+        dry_run=False,
+        fetch_fn=lambda _c: {"公司概况": "☆公司概况☆ 主营业务:白酒。", "股东研究": "H"},
+        sleeper=lambda _: None,
+        batch_interval=0,
+        request_interval=0,
+        resume=False,
+    )
+    assert stats["mapped"] == 1
+    assert stats["upserted"] == 1
+    row = conn.executemany_calls[0][1][0]
+    assert row[0] == 11
+    assert "白酒" in (row[2] or "")
 
 
 def test_rotate_and_resolve_codes():
