@@ -23,7 +23,7 @@ fin-data 是 OpenClaw 生态中的 **A 股金融数据聚合与智能分析服�
 | 业务库 | **`fin-data` 唯一**（不再跨库访问独立 `core` / `market` / `fundamental` / `flow` / `text` / `ops` database） |
 | 表总数 | **88** = 40 张在用老表 + 41 张前缀新表 + 7 张 `cz_strategy_*_bak` |
 | 同 RDS 其它库 | `aoth` / `bzsites` / `gow64_lease` **不在** fin-data 合并范围，勿动 |
-| 源 6 库 | 合并时仍在实例上（禁触碰）；运行时读写已切到 `fin-data` 前缀表 |
+| 源 6 库 | **已于 2026-08-21 01:30:41–01:30:48 CST 删除**（`core` / `market` / `fundamental` / `flow` / `text` / `ops`）；全库备份见 `/root/fin_data_archive_20260820/6dbs_full_backup_20260821.sql` |
 
 运行时 SQL 使用 `` `schema_table` ``（如 `` `core_instruments` ``），默认库已是 `fin-data`，不再写 `` `core`.`instruments` ``。
 
@@ -228,6 +228,9 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 | 2026-08-21 00:27:54 起 | 7 张 `cz_strategy_*_bak_20260820` 随 54 张清单被 DROP（dump 已校验） | cleanup 日志 |
 | 此后、重启前 | **7 张 bak 从归档恢复**（当前库内存在；无单独 restore 报告，见 §4.4） | 只读 `information_schema` |
 | **2026-08-21 00:36:00–00:36:16** | **服务重启**，上线前缀表读路径（`new_read` / `dual_write` / health `DATA_SOURCES`） | `ActiveEnterTimestamp=2026-08-21 00:36:16`；PID 43086 |
+| **2026-08-21 01:29:23–01:30:33** | 源 6 库全库 `mysqldump`（`--single-transaction --set-gtid-purged=OFF`） | `/root/fin_data_archive_20260820/6dbs_full_backup_20260821.sql`（177,523,942 B / 170 MiB；SHA256 `215acd3c7b93fc186294fad0333f1aef6931b14bf15703fdbb5fb6dba2e000bf`；6 `CREATE DATABASE` + 41 `CREATE TABLE`；`Dump completed`） |
+| **2026-08-21 01:30:41–01:30:48** | **逐库 DROP** `core` → `market` → `fundamental` → `flow` → `text` → `ops`（6/6 OK） | `information_schema.SCHEMATA` 仅余 `fin-data`（业务）+ `aoth`/`bzsites`/`gow64_lease`（范围外） |
+| **2026-08-21 01:30:48 之后** | 复核：`fin-data` **仍 88 表**；抽查 COUNT 与删除前一致；服务 6 端点 200；`cron_logs` id=94826（task 5）01:32:02–01:32:11 **success** | 见 §4.6 |
 
 ### 4.2 41 表迁入
 
@@ -264,6 +267,18 @@ cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文
 代码侧前缀读/写已落地：`core/new_read.py`、`core/dual_write.py`、`jobs/handlers.py`、`jobs/job_manager.py`、`quality/*`、`routes/health_routes.py` 等使用 `` `text_news_flash` `` / `` `core_instruments` `` 等。
 
 当前进程：`fin-data.service` **2026-08-21 00:36:16 CST** 进入 active（本次合并后的前缀读路径上线重启）。
+
+### 4.6 2026-08-21 删除 6 个单库
+
+| 项 | 值 |
+|---|---|
+| 删除时间 | **2026-08-21 01:30:41–01:30:48 CST**（逐库 `DROP DATABASE`，任一失败即停） |
+| 全库备份 | `/root/fin_data_archive_20260820/6dbs_full_backup_20260821.sql`（01:29:23–01:30:33；177,523,942 字节；SHA256 `215acd3c7b93fc186294fad0333f1aef6931b14bf15703fdbb5fb6dba2e000bf`） |
+| DROP 结果 | `core` / `market` / `fundamental` / `flow` / `text` / `ops` **6/6 OK**；`SCHEMATA` 已无这 6 名 |
+| 复核 | `fin-data` 表数 **88**；`core_instruments=35407`、`market_daily_kline=446050`、`text_news_flash=2820`、`flow_stock_pool=24233`、`flow_concept_topic=12610`、`ops_jobs=23`（与删除前 `COUNT(*)` 一致） |
+| 服务复测 | `/health`、`/health/dashboard`（`table`/`table_used` 均为单段前缀表名）、`/api/v1/kline/top`、`ths_flash`/`yp_topic` latest、`/api/v1/jobs` **全部 HTTP 200**，无 1146 |
+| cron 写入 | 删除后新增 `cron_logs` **id=94826**（task_id=5 / emo_mover）`2026-08-21T01:32:02+08:00` → `01:32:11` **success** |
+| 终态 | **`fin-data` 为唯一业务库，88 表**。未触碰 `fin-data` 任何表/数据；未改代码（本文档除外） |
 
 ---
 
