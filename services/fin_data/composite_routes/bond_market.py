@@ -67,6 +67,12 @@ US_CURVE_11 = (
 )
 FUT_MAP = (("T", "T.CFX"), ("TF", "TF.CFX"), ("TS", "TS.CFX"))
 ETF_SYMBOLS = ("TLT", "IEF", "SHY", "HYG", "LQD")
+ETF_QUOTE_RETRY = frozenset({"HYG", "LQD"})
+SRC_FUNDING_IWC = "问财源"
+Q_DR007_LATEST = "DR007 银行间质押式回购 7天 最新"
+Q_DR007_HIST = "银行间质押式回购加权利率 DR007 历史 30天"
+Q_POLICY_7D = "7天逆回购利率 最新"
+DR007_MACRO_ID = "L001619493"
 
 _cache: dict[str, dict[str, Any]] = {}
 _iwencai_sem = asyncio.Semaphore(IWENCAI_CONCURRENCY)
@@ -330,23 +336,31 @@ async def _fut_one(label: str, ts_code: str) -> dict[str, Any] | None:
 
 
 async def _web_quote(symbol: str, market: str = "US") -> dict[str, Any] | None:
-    payload = await _safe_get(
-        "/api/v1/web/quote",
-        {"symbol": symbol, "market": market},
-    )
-    if not isinstance(payload, dict) or payload.get("success") is False:
-        return None
-    price = _as_float(payload.get("price"))
-    if price is None:
-        return None
-    return {
-        "symbol": symbol,
-        "price": price,
-        "change_abs": _as_float(payload.get("change_abs")),
-        "change_pct": _as_float(payload.get("change_pct")),
-        "source": payload.get("source") or SRC_ETF,
-        "stale": bool(payload.get("_stale")),
-    }
+    """web/quote 单次；HYG/LQD 失败再延迟 2s 重试一次，避免整体拉长。"""
+    async def _once() -> dict[str, Any] | None:
+        payload = await _safe_get(
+            "/api/v1/web/quote",
+            {"symbol": symbol, "market": market},
+        )
+        if not isinstance(payload, dict) or payload.get("success") is False:
+            return None
+        price = _as_float(payload.get("price"))
+        if price is None:
+            return None
+        return {
+            "symbol": symbol,
+            "price": price,
+            "change_abs": _as_float(payload.get("change_abs")),
+            "change_pct": _as_float(payload.get("change_pct")),
+            "source": payload.get("source") or SRC_ETF,
+            "stale": bool(payload.get("_stale")),
+        }
+
+    out = await _once()
+    if out is None and symbol in ETF_QUOTE_RETRY:
+        await asyncio.sleep(2.0)
+        out = await _once()
+    return out
 
 
 async def _fx_block() -> dict[str, Any]:
@@ -394,6 +408,84 @@ async def _fx_block() -> dict[str, Any]:
     }
 
 
+def _funding_point(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    for row in _iwencai_rows(payload):
+        point = _row_point(row)
+        if point:
+            return point
+    return None
+
+
+async def _funding_block() -> dict[str, Any]:
+    """问财 DR007 + 7 天逆回购；单项失败置 null，不伪造；异常不拖垮 overview。"""
+    empty = {
+        "dr007_latest": None,
+        "dr007_hist": None,
+        "policy_rate": None,
+        "drift_bp": None,
+        "note": SRC_FUNDING_IWC,
+    }
+    try:
+        latest_p, hist_p, policy_p = await asyncio.gather(
+            _iwencai(Q_DR007_LATEST, page=1, limit=5),
+            _iwencai(Q_DR007_HIST, page=1, limit=10),
+            _iwencai(Q_POLICY_7D, page=1, limit=5),
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond funding gather fail err=%s", exc)
+        return empty
+
+    try:
+        latest_pt = _funding_point(latest_p)
+        dr007_latest = None
+        if latest_pt:
+            got_id = str(latest_pt.get("macro_id") or "")
+            if got_id and got_id != DR007_MACRO_ID:
+                log.info("bond dr007 id mismatch expect=%s got=%s", DR007_MACRO_ID, got_id)
+            dr007_latest = {"date": latest_pt["date"], "value": latest_pt["value"]}
+
+        hist: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for row in _iwencai_rows(hist_p):
+            point = _row_point(row)
+            if not point or point["date"] in seen:
+                continue
+            seen.add(point["date"])
+            hist.append({"date": point["date"], "value": point["value"]})
+        hist.sort(key=lambda x: x["date"], reverse=True)
+        hist = hist[:10]
+        dr007_hist = hist if hist else None
+
+        policy_pt = _funding_point(policy_p)
+        policy_rate = None
+        if policy_pt:
+            policy_rate = {
+                "date": policy_pt["date"],
+                "value": policy_pt["value"],
+                "name": policy_pt.get("name") or "七日逆回购利率",
+            }
+
+        drift_bp = None
+        if (
+            dr007_latest
+            and policy_rate
+            and dr007_latest.get("value") is not None
+            and policy_rate.get("value") is not None
+        ):
+            drift_bp = round((float(dr007_latest["value"]) - float(policy_rate["value"])) * 100.0, 1)
+
+        return {
+            "dr007_latest": dr007_latest,
+            "dr007_hist": dr007_hist,
+            "policy_rate": policy_rate,
+            "drift_bp": drift_bp,
+            "note": SRC_FUNDING_IWC,
+        }
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond funding parse fail err=%s", exc)
+        return empty
+
+
 async def _build_overview() -> dict[str, Any]:
     notes: list[str] = []
     cn_tasks = [_cn_latest(term, q, mid) for term, q, mid in CN_TERMS]
@@ -407,6 +499,7 @@ async def _build_overview() -> dict[str, Any]:
         fut_items,
         etf_items,
         fx,
+        funding,
     ) = await asyncio.gather(
         asyncio.gather(*cn_tasks),
         _cn_hist("国债收益率:10年", 30, max_pages=1),
@@ -417,6 +510,7 @@ async def _build_overview() -> dict[str, Any]:
         asyncio.gather(*[_fut_one(lbl, code) for lbl, code in FUT_MAP]),
         asyncio.gather(*[_web_quote(sym) for sym in ETF_SYMBOLS]),
         _fx_block(),
+        _funding_block(),
     )
 
     cn_curve = [p for p in cn_points if p]
@@ -468,9 +562,23 @@ async def _build_overview() -> dict[str, Any]:
         }
 
     futures = [x for x in fut_items if x]
-    etfs = [x for x in etf_items if x]
-    if len(etfs) < len(ETF_SYMBOLS):
-        notes.append(f"ETF 现价仅 {len(etfs)}/{len(ETF_SYMBOLS)} 只（web/quote 可能限频）")
+    etfs: list[dict[str, Any]] = []
+    for sym, q in zip(ETF_SYMBOLS, etf_items):
+        if q:
+            etfs.append(q)
+        elif sym in ETF_QUOTE_RETRY:
+            etfs.append({"symbol": sym, "available": False})
+    avail_etf = sum(1 for x in etfs if x.get("price") is not None)
+    if avail_etf < len(ETF_SYMBOLS):
+        notes.append(f"ETF 现价仅 {avail_etf}/{len(ETF_SYMBOLS)} 只（web/quote 可能限频）")
+    if not isinstance(funding, dict):
+        funding = {
+            "dr007_latest": None,
+            "dr007_hist": None,
+            "policy_rate": None,
+            "drift_bp": None,
+            "note": SRC_FUNDING_IWC,
+        }
     if not fx.get("usdcny"):
         notes.append("USDCNY web/quote 未拿到（常见 yfinance 限频）")
 
@@ -492,6 +600,7 @@ async def _build_overview() -> dict[str, Any]:
             "futures": futures,
             "etf": etfs,
             "fx": fx,
+            "funding": funding,
         },
         "sources": {
             "cn": SRC_CN,

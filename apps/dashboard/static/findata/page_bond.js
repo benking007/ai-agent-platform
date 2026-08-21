@@ -450,13 +450,15 @@
     var spread = (cn10 && cn10.value != null && us10 != null) ? (Number(cn10.value) - Number(us10)) : null;
     var tMain = findFut(futs, 'T');
     var tlt = findEtf(etfs, 'TLT');
+    var funding = items.funding || {};
+    var dr007 = funding.dr007_latest;
 
     var ticker = renderTicker([
       { label: '10Y 中债', value: cn10 ? dash(cn10.value, 4) + '%' : '—', target: 'bond-overview-card' },
       { label: '10Y 美债', value: us10 != null ? dash(us10, 2) + '%' : '—', target: 'bond-overview-card' },
       { label: '中美利差', value: spread != null ? dash(spread, 2) + 'pct' : '—', target: 'bond-intl-card' },
-      { label: 'DR007', value: '—', target: 'bond-overview-card' },
-      { label: 'Shibor 3M', value: sh['3m'] != null ? dash(sh['3m'], 4) + '%' : '—', target: 'bond-overview-card' },
+      { label: 'DR007', value: dr007 && dr007.value != null ? dash(dr007.value, 4) + '%' : '—', target: 'bond-funding-card' },
+      { label: 'Shibor 3M', value: sh['3m'] != null ? dash(sh['3m'], 4) + '%' : '—', target: 'bond-funding-card' },
       { label: 'T 主力', value: tMain && tMain.close != null ? dash(tMain.close, 3) : '—', chg: tMain && tMain.pct, target: 'bond-overview-card' },
       { label: 'TLT', value: tlt && tlt.change_pct != null ? chgText(tlt.change_pct, 2, '%') : '—', chg: tlt && tlt.change_pct, target: 'bond-intl-card' },
     ]);
@@ -503,6 +505,82 @@
     }
   }
 
+  function driftColor(bp) {
+    var n = Number(bp);
+    var c = themeColors();
+    if (!isFinite(n)) return '';
+    if (n > 30) return c.up;
+    if (n > 10) return '#C47B2B';
+    return c.down;
+  }
+
+  function renderFunding(list, data) {
+    var items = (data && data.items) || {};
+    var funding = items.funding || {};
+    var sh = items.shibor || {};
+    var lpr = items.lpr || {};
+    var futs = items.futures || [];
+    var tMain = findFut(futs, 'T');
+    var latest = funding.dr007_latest || null;
+    var pol = funding.policy_rate || null;
+    var drift = funding.drift_bp;
+    var hist = funding.dr007_hist || [];
+    var color = driftColor(drift);
+    var bigStyle = { fontSize: '28px', fontWeight: '700' };
+    if (color) bigStyle.color = color;
+    var big = el('div', {
+      id: 'bond-funding-dr007',
+      className: 'precious-card-price',
+      style: bigStyle,
+    }, latest && latest.value != null ? dash(latest.value, 4) + '%' : '—');
+    var polVal = pol && pol.value != null ? dash(pol.value, 1) + '%' : '—';
+    var driftTxt = (drift != null && isFinite(Number(drift)))
+      ? ((Number(drift) > 0 ? '+' : '') + dash(drift, 1) + 'bp')
+      : '—';
+    var sub = el('div', {
+      id: 'bond-funding-sub',
+      className: 'text-muted',
+      style: { fontSize: '12px', marginTop: '4px' },
+    }, '政策 7D OMO ' + polVal + ' · 偏离 ' + driftTxt + ' · 问财');
+    var dateStr = fmtDate((latest && latest.date) || (pol && pol.date) || '');
+    var metrics = twoCol([
+      metricCell('Shibor O/N', sh.on != null ? dash(sh.on, 4) + '%' : '—', null),
+      metricCell('Shibor 3M', sh['3m'] != null ? dash(sh['3m'], 4) + '%' : '—', null),
+      metricCell('LPR 1Y', lpr['1y'] != null ? dash(lpr['1y'], 2) + '%' : '—', null),
+      metricCell('LPR 5Y', lpr['5y'] != null ? dash(lpr['5y'], 2) + '%' : '—', null),
+      metricCell('T 主力', tMain && tMain.close != null ? dash(tMain.close, 3) : '—', tMain && tMain.pct, '%'),
+    ]);
+    var sparkHost = el('div', {
+      id: 'bond-funding-spark',
+      className: 'pm-echart-box',
+      style: { width: '100%', height: '140px' },
+    });
+    var body = el('div', {},
+      big,
+      sub,
+      el('div', { className: 'text-muted', style: { margin: '10px 0 4px', fontSize: '12px' } }, 'DR007 近 10 日'),
+      sparkHost,
+      metrics,
+      el('div', {
+        id: 'bond-funding-date',
+        className: 'text-muted',
+        style: { marginTop: '8px', fontSize: '12px' },
+      }, '数据日期 ' + (dateStr || '—'))
+    );
+    list.appendChild(sectionCard('bond-funding-card', '资金面与流动性',
+      el('span', { className: 'text-muted', style: { fontSize: '12px' } }, dateStr || ''),
+      body
+    ));
+    var chron = hist.slice().sort(function (a, b) {
+      return String(a.date).localeCompare(String(b.date));
+    });
+    if (chron.length) initBondChart(sparkHost, sparkOption(chron));
+    else {
+      sparkHost.textContent = '— DR007 近 10 日暂不可用';
+      sparkHost.className = 'text-muted';
+    }
+  }
+
   function renderIntl(list, data) {
     var items = (data && data.items) || {};
     var cn = items.cn_curve || [];
@@ -521,10 +599,17 @@
     var etfRows = el('div', { style: { marginTop: '8px' } });
     ['TLT', 'IEF', 'SHY', 'HYG', 'LQD'].forEach(function (sym) {
       var e = findEtf(etfs, sym);
-      var row = el('div', { style: { display: 'flex', justifyContent: 'space-between', padding: '4px 0', borderBottom: '1px solid var(--border, #eee)' } },
+      var unavailable = !!(e && e.available === false);
+      var priceTxt = (!unavailable && e && e.price != null) ? dash(e.price, 2) : '—';
+      var chgTxt = unavailable ? '' : ('  ' + (e ? chgText(e.change_pct, 2, '%') : '—'));
+      var rowAttrs = {
+        style: { display: 'flex', justifyContent: 'space-between', padding: '4px 0', borderBottom: '1px solid var(--border, #eee)' },
+      };
+      if (unavailable) rowAttrs.title = '限频未取到';
+      var row = el('div', rowAttrs,
         el('span', {}, sym),
-        el('span', { className: clsChg(e && e.change_pct) },
-          (e && e.price != null ? dash(e.price, 2) : '—') + '  ' + (e ? chgText(e.change_pct, 2, '%') : '—')
+        el('span', { className: unavailable ? 'text-muted' : clsChg(e && e.change_pct) },
+          priceTxt + chgTxt
         )
       );
       etfRows.appendChild(row);
@@ -787,6 +872,7 @@
       }
       if (fullRebuild) {
         renderOverview(list, data || { items: {} });
+        renderFunding(list, data || { items: {} });
         renderCurveCard(list);
         renderIntl(list, data || { items: {} });
         renderMacro(list);
@@ -806,6 +892,7 @@
         list.innerHTML = '';
         showError(list, '加载失败：' + err.message + '（卡片显示 —，未伪造数据）');
         renderOverview(list, { items: {}, date_label: '—' });
+        renderFunding(list, { items: {} });
         renderCurveCard(list);
         renderIntl(list, { items: {} });
         renderMacro(list);
