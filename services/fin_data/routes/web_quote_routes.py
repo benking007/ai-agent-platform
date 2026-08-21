@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import asyncio as _asyncio
+import json as _json
+import logging
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor as _TPE
@@ -22,6 +24,8 @@ from fastapi.responses import JSONResponse
 
 from core._error_utils import safe_error
 
+_log = logging.getLogger("fin-data.web_quote")
+
 # 独立线程池 — yfinance 是阻塞 IO
 _WEB_POOL = _TPE(max_workers=4, thread_name_prefix="web_quote")
 _WEB_TIMEOUT = 30.0
@@ -30,6 +34,15 @@ _HISTORY_TIMEOUT = 15.0
 _HIST_TTL_OK = 6 * 3600
 _HIST_TTL_FAIL = 10 * 60
 _hist_cache: dict[str, dict[str, Any]] = {}
+
+# 全局 yfinance 节流 + 429 退避（仅真正打上游时排队；缓存命中不占）
+YF_MIN_INTERVAL = 1.5
+_YF_COOLDOWN_BASE = 60.0
+_YF_COOLDOWN_CAP = 900.0
+_yf_throttle_lock = _asyncio.Lock()
+_last_yf_ts: float = 0.0
+_yf_cooldown_until: float = 0.0
+_yf_strikes: int = 0
 
 
 async def _run(fn, *args, timeout: float | None = None, **kwargs):
@@ -50,6 +63,124 @@ def _hist_cache_get(key: str) -> dict[str, Any] | None:
 
 def _hist_cache_put(key: str, data: dict[str, Any], ttl: float) -> None:
     _hist_cache[key] = {"ts": time.time(), "ttl": ttl, "data": data}
+
+
+def _cooldown_remaining() -> float:
+    return max(0.0, _yf_cooldown_until - time.time())
+
+
+def _yf_rate_snapshot(*, limited: bool) -> dict[str, Any]:
+    remaining = _cooldown_remaining()
+    return {
+        "limited": bool(limited),
+        "retry_after": math.ceil(remaining) if limited and remaining > 0 else 0,
+        "strikes": int(_yf_strikes),
+    }
+
+
+def _with_yf_rate(payload: Any, *, limited: bool | None = None) -> dict[str, Any]:
+    out = dict(payload) if isinstance(payload, dict) else {"success": False, "error": "invalid_result"}
+    is_limited = bool(limited) if limited is not None else (out.get("error") == "yf_rate_limited")
+    out["_yf_rate"] = _yf_rate_snapshot(limited=is_limited)
+    return out
+
+
+def _yf_limited_error(**extra: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "success": False,
+        "error": "yf_rate_limited",
+        "_yf_rate": _yf_rate_snapshot(limited=True),
+    }
+    out.update(extra)
+    return out
+
+
+def _is_yf_rate_limit_exc(exc: BaseException) -> bool:
+    name = type(exc).__name__
+    msg = str(exc)
+    if "RateLimit" in name or name in {"YFRateLimitError", "TooManyRequests"}:
+        return True
+    return "429" in msg or "TooManyRequests" in msg or "RateLimit" in msg
+
+
+def _result_indicates_rate_limit(data: Any) -> bool:
+    if not isinstance(data, dict):
+        return False
+    blob = " ".join(str(data.get(k) or "") for k in ("error", "_note"))
+    return (
+        "YFRateLimit" in blob
+        or "RateLimit" in blob
+        or "TooManyRequests" in blob
+        or "429" in blob
+    )
+
+
+def _record_yf_rate_limit() -> None:
+    global _yf_strikes, _yf_cooldown_until
+    _yf_strikes += 1
+    cooldown = min(_YF_COOLDOWN_BASE * (2 ** (_yf_strikes - 1)), _YF_COOLDOWN_CAP)
+    _yf_cooldown_until = time.time() + cooldown
+    _log.warning(
+        "yfinance rate limited: strikes=%s cooldown=%.0fs retry_after=%.0fs",
+        _yf_strikes,
+        cooldown,
+        _cooldown_remaining(),
+    )
+
+
+def _record_yf_success() -> None:
+    global _yf_strikes, _yf_cooldown_until
+    _yf_strikes = 0
+    _yf_cooldown_until = 0.0
+
+
+def _json_with_yf_rate(resp: JSONResponse) -> JSONResponse:
+    try:
+        body = _json.loads(resp.body)
+    except Exception:  # noqa: BLE001
+        return resp
+    if not isinstance(body, dict):
+        return resp
+    return JSONResponse(status_code=resp.status_code, content=_with_yf_rate(body))
+
+
+async def _throttled_yf_call(fn, *args, timeout: float | None = None, **kwargs):
+    """asyncio 层排队：先拿锁 → 退避检查 → 间隔补齐 → to_thread 调上游。
+
+    缓存命中不走本函数。退避期内不打上游。非 429 异常不累计 strikes。
+    """
+    global _last_yf_ts
+    async with _yf_throttle_lock:
+        remaining = _cooldown_remaining()
+        if remaining > 0:
+            return _yf_limited_error()
+        now = time.time()
+        wait = YF_MIN_INTERVAL - (now - _last_yf_ts)
+        if wait > 0:
+            await _asyncio.sleep(wait)
+        try:
+            result = await _run(fn, *args, timeout=timeout, **kwargs)
+        except _asyncio.TimeoutError:
+            _last_yf_ts = time.time()
+            raise
+        except Exception as exc:
+            _last_yf_ts = time.time()
+            if _is_yf_rate_limit_exc(exc):
+                _record_yf_rate_limit()
+                return _yf_limited_error()
+            raise
+        _last_yf_ts = time.time()
+        if _result_indicates_rate_limit(result):
+            _record_yf_rate_limit()
+            if isinstance(result, dict) and result.get("success"):
+                return result
+            out = dict(result) if isinstance(result, dict) else {}
+            out["success"] = False
+            out["error"] = "yf_rate_limited"
+            return out
+        if isinstance(result, dict) and result.get("success"):
+            _record_yf_success()
+        return result
 
 
 def _period_for_days(days: int) -> str:
@@ -137,6 +268,8 @@ def _fetch_yf_history(symbol: str, market: str, days: int) -> dict[str, Any]:
     try:
         hist = yf.Ticker(norm).history(period=period, auto_adjust=True)
     except Exception as exc:  # noqa: BLE001
+        if _is_yf_rate_limit_exc(exc):
+            raise
         last_err = f"{type(exc).__name__}: {str(exc)[:200]}"
         hist = None
     if hist is None or getattr(hist, "empty", True):
@@ -149,6 +282,8 @@ def _fetch_yf_history(symbol: str, market: str, days: int) -> dict[str, Any]:
                 threads=False,
             )
         except Exception as exc:  # noqa: BLE001
+            if _is_yf_rate_limit_exc(exc):
+                raise
             last_err = f"{type(exc).__name__}: {str(exc)[:200]}"
             hist = None
 
@@ -246,7 +381,9 @@ async def _fetch_hybrid(symbol: str, market: str) -> dict:
             return y
 
     if _fetch_yfinance is not None:
-        yf = await _run(_fetch_yfinance, symbol, market)
+        yf = await _throttled_yf_call(_fetch_yfinance, symbol, market)
+        if not isinstance(yf, dict):
+            yf = {"success": False, "error": "invalid_yfinance_result"}
         yf["_strategy"] = "yfinance_fallback"
         return yf
 
@@ -279,26 +416,35 @@ async def api_web_quote(
     if src not in {"auto", "google", "yahoo", "yfinance"}:
         return JSONResponse(
             status_code=400,
-            content={"error": "bad_source", "valid": ["auto", "google", "yahoo", "yfinance"]},
+            content=_with_yf_rate({"error": "bad_source", "valid": ["auto", "google", "yahoo", "yfinance"]}),
         )
     try:
         if src == "google":
             if _fetch_google is None:
-                return JSONResponse(status_code=503, content={"error": "google_finance_unavailable", "reason": "curl_cffi missing"})
-            return await _run(_fetch_google, symbol, market)
+                return JSONResponse(
+                    status_code=503,
+                    content=_with_yf_rate({"error": "google_finance_unavailable", "reason": "curl_cffi missing"}),
+                )
+            return _with_yf_rate(await _run(_fetch_google, symbol, market))
         if src == "yahoo":
             if _fetch_yahoo_v8 is None:
-                return JSONResponse(status_code=503, content={"error": "yahoo_finance_unavailable", "reason": "httpx client missing"})
-            return await _fetch_yahoo_quote(symbol, market)
+                return JSONResponse(
+                    status_code=503,
+                    content=_with_yf_rate({"error": "yahoo_finance_unavailable", "reason": "httpx client missing"}),
+                )
+            return _with_yf_rate(await _fetch_yahoo_quote(symbol, market))
         if src == "yfinance":
             if _fetch_yfinance is None:
-                return JSONResponse(status_code=503, content={"error": "yfinance_unavailable", "reason": "yfinance missing"})
-            return await _run(_fetch_yfinance, symbol, market)
-        return await _fetch_hybrid(symbol, market)
+                return JSONResponse(
+                    status_code=503,
+                    content=_with_yf_rate({"error": "yfinance_unavailable", "reason": "yfinance missing"}),
+                )
+            return _with_yf_rate(await _throttled_yf_call(_fetch_yfinance, symbol, market))
+        return _with_yf_rate(await _fetch_hybrid(symbol, market))
     except _asyncio.TimeoutError:
-        return JSONResponse(status_code=504, content={"error": "web_quote_timeout"})
+        return JSONResponse(status_code=504, content=_with_yf_rate({"error": "web_quote_timeout"}))
     except Exception as e:  # noqa: B902
-        return safe_error("web_quote_error", e, status=502)
+        return _json_with_yf_rate(safe_error("web_quote_error", e, status=502))
 
 
 @router.get("/history")
@@ -310,23 +456,23 @@ async def api_web_history(
     """yfinance 日线收盘价。成功 6h / 失败 10min 模块缓存。"""
     symbol = (symbol or "").strip()
     if not symbol:
-        return {
+        return _with_yf_rate({
             "success": False,
             "symbol": symbol,
             "error": "symbol_required",
             "points": [],
             "source": "yfinance history",
-        }
+        })
 
     cache_key = f"hist:{(market or 'US').upper()}:{symbol.upper()}:{int(days)}"
     cached = _hist_cache_get(cache_key)
     if cached is not None:
         out = dict(cached)
         out["_cached"] = True
-        return out
+        return _with_yf_rate(out)
 
     try:
-        result = await _run(
+        result = await _throttled_yf_call(
             _fetch_yf_history, symbol, market, int(days), timeout=_HISTORY_TIMEOUT
         )
     except _asyncio.TimeoutError:
@@ -338,6 +484,13 @@ async def api_web_history(
             "source": "yfinance history",
         }
     except Exception as e:  # noqa: B902
+        if _is_yf_rate_limit_exc(e):
+            _record_yf_rate_limit()
+            return _yf_limited_error(
+                symbol=symbol,
+                points=[],
+                source="yfinance history",
+            )
         result = {
             "success": False,
             "symbol": symbol,
@@ -355,6 +508,12 @@ async def api_web_history(
             "source": "yfinance history",
         }
 
+    if result.get("error") == "yf_rate_limited":
+        result.setdefault("symbol", symbol)
+        result.setdefault("points", [])
+        result.setdefault("source", "yfinance history")
+        return _with_yf_rate(result, limited=True)
+
     ttl = _HIST_TTL_OK if result.get("success") else _HIST_TTL_FAIL
     _hist_cache_put(cache_key, result, ttl)
-    return result
+    return _with_yf_rate(result)
