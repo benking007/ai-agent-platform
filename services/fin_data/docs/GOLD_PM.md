@@ -22,6 +22,8 @@
 | `au_wh_kg` / `au_wh_chg_kg` | DECIMAL(14,2)/(12,2) | 沪金仓单（千克）/ 日变化 |
 | `ag_wh_kg` / `ag_wh_chg_kg` | DECIMAL(14,2)/(12,2) | 沪银仓单（千克，多仓库合计）/ 日变化 |
 | `cftc_gold_net` / `cftc_as_of` | DECIMAL(14,2)/DATE | CFTC COMEX 金非商业净多 / 报告日 |
+| `gsr` / `xau_usd` / `xag_usd` | DECIMAL(8,2)/(10,2)/(8,3) | 金银比 / 伦敦金 USD/oz / 伦敦银 USD/oz（2026-08-21 新增，回填 933 行） |
+| `tips_10y` | DECIMAL(6,3) | 美 10Y TIPS 实际利率 %（2026-08-21 新增） |
 | `collected_at` / `source` | DATETIME / VARCHAR(64) | 采集时间 / 数据源标识 |
 
 - 来源：`crawl/crawl_gold_pm.py`（cron_tasks id=33，工作日 8:40，APScheduler 星期 0=周一）
@@ -106,6 +108,7 @@ tushare fut/wsr（仓单区间）       ─┘
 
 - 2026-08-21 修复：金矿背离指数相关 false→true（新增 /web/history 端点，指数源 tushare→GDX/GDXJ，commit 49d1679）；gold-cross-ratios 矿业指数并发限流（Semaphore(2)+source=yahoo+shield）
 - 2026-08-21 限频治理：yfinance 全局节流（1.5s 最小间隔）+ 429 指数退避（60s→15min 封顶、受限不打上游、缓存优先），_yf_rate 透出（commit 41b82ae）；金铜/金油国际口径恢复（HG=F 694.97 / CL=F 52.86）
+- 2026-08-21 持久化第三批：快照表加 4 列（gsr/xau_usd/xag_usd/tips_10y），FXCM+TIPS 回填 933 行（2023-04~2026-08-20）、DXY 历史 891 行；gold-context 分位改读库（冷 1.9s / 热 16ms，note 标「库，N 样本」）；gold-extra-history dxy 读库（0.41s）；gold_pm_freshness 巡检（cron id=35，工作日 9:30，过期 3 交易日钉钉告警）（commit b5c9cf7）
 
 ## 7. 相关文档
 
