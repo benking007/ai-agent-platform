@@ -58,6 +58,7 @@
 | `bond-overview` | 中债曲线 / 美债 / Shibor / LPR / 期货 / ETF / 汇率 / 资金 | 成功 30min；问财空 → 读 `bond_daily_snapshot`；库也空才 stale |
 | `bond-curve` | 中债 / 美债曲线 + 1 年 / 3 年前对比 | 成功 30min（本批不改读库） |
 | `bond-spreads` | 期限利差 + 中美 10Y | 成功 30min（本批不改读库） |
+| `bond-summary` | 数据形势总结（8 块规则解读：利率/曲线/资金/TIPS/期货） | 复用 bond-overview 缓存派生，不重复采集 |
 | `bond-news-sentiment` | 债市快讯情绪 | 独立缓存 |
 
 ## 5. 口径说明
