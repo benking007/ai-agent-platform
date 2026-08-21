@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -75,7 +77,33 @@ Q_POLICY_7D = "7天逆回购利率 最新"
 DR007_MACRO_ID = "L001619493"
 
 _cache: dict[str, dict[str, Any]] = {}
+# 成功数据额外保留 24h（内存 + 文件持久化），供问财额度受限/上游失败时 stale 回退（看板不空白）
+_last_ok: dict[str, dict[str, Any]] = {}
+_BOND_STALE_FILE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "bond_stale_cache.json"
+)
 _iwencai_sem = asyncio.Semaphore(IWENCAI_CONCURRENCY)
+
+
+def _load_stale_file() -> None:
+    """启动时加载文件 stale（问财每日限额：重启后仍可回退昨日成功数据）。"""
+    global _last_ok
+    try:
+        if os.path.exists(_BOND_STALE_FILE):
+            with open(_BOND_STALE_FILE, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            now = time.time()
+            loaded: dict[str, dict[str, Any]] = {}
+            for k, v in (raw or {}).items():
+                if isinstance(v, dict) and now - float(v.get("ts") or 0) <= 86400.0:
+                    loaded[k] = v
+            if loaded:
+                _last_ok = loaded
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_load_stale_file()
 
 
 def _today() -> str:
@@ -124,6 +152,24 @@ def _cache_get(key: str) -> Any | None:
 
 def _cache_put(key: str, data: Any, ttl: float) -> None:
     _cache[key] = {"ts": time.time(), "ttl": ttl, "data": data}
+    # 记录最近一次成功结果（不限 ttl，供 stale 回退，24h 内有效）
+    if isinstance(data, dict) and data.get("success", True) is not False:
+        _last_ok[key] = {"ts": time.time(), "data": data}
+        try:
+            with open(_BOND_STALE_FILE, "w", encoding="utf-8") as fh:
+                json.dump(_last_ok, fh, ensure_ascii=False)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _cache_stale(key: str, max_age: float = 86400.0) -> Any | None:
+    """返回 24h 内最近一次成功数据；无则 None。"""
+    ent = _last_ok.get(key)
+    if not ent:
+        return None
+    if time.time() - float(ent["ts"]) > max_age:
+        return None
+    return ent.get("data")
 
 
 def _with_cached_flag(data: dict[str, Any]) -> dict[str, Any]:
@@ -488,6 +534,7 @@ async def _funding_block() -> dict[str, Any]:
 
 async def _build_overview() -> dict[str, Any]:
     notes: list[str] = []
+    data_degraded = False
     cn_tasks = [_cn_latest(term, q, mid) for term, q, mid in CN_TERMS]
     (
         cn_points,
@@ -514,8 +561,14 @@ async def _build_overview() -> dict[str, Any]:
     )
 
     cn_curve = [p for p in cn_points if p]
+    # 问财核心块全空（额度受限/上游无数据）→ 标记降级，_cached_endpoint 回退 stale
+    funding_degraded = not (
+        (isinstance(funding, dict) and (funding.get("dr007_latest") or funding.get("policy_rate")))
+    )
     if len(cn_curve) < 5:
         notes.append(f"中债曲线仅拿到 {len(cn_curve)}/5 个期限")
+        if len(cn_curve) == 0 and funding_degraded:
+            data_degraded = True
     if len(cn_10y_hist) < 20:
         notes.append(f"中债10Y近30日序列仅 {len(cn_10y_hist)} 条（问财返回上限）")
 
@@ -579,6 +632,9 @@ async def _build_overview() -> dict[str, Any]:
             "drift_bp": None,
             "note": SRC_FUNDING_IWC,
         }
+    # 问财核心块全空（额度受限/上游无数据）→ 标记降级，_cached_endpoint 回退 stale（上面已判，此处仅兜底非 dict）
+    if len(cn_curve) == 0 and funding_degraded:
+        data_degraded = True
     if not fx.get("usdcny"):
         notes.append("USDCNY web/quote 未拿到（常见 yfinance 限频）")
 
@@ -612,6 +668,7 @@ async def _build_overview() -> dict[str, Any]:
         },
         "notes": notes,
         "disclaimer": "行情仅供参考。中债约当日 17:00 后更新；美债 Treasury T+1。",
+        "_degraded": data_degraded,
     }
 
 
@@ -797,10 +854,30 @@ async def _cached_endpoint(key: str, builder) -> dict[str, Any]:
         if not isinstance(data, dict):
             raise RuntimeError("empty builder result")
         ok = data.get("success", True) is not False
+        # 核心块降级（问财额度受限等）：优先 stale 回退上次成功数据，看板不空白
+        if data.get("_degraded") or (ok and data.get("_empty")):
+            stale = _cache_stale(key)
+            if stale is not None:
+                out = dict(stale)
+                notes = list(out.get("notes") or [])
+                notes.append("问财上游额度受限/暂无数据，展示 24h 内缓存（stale）")
+                out["notes"] = notes
+                out["_stale"] = True
+                _cache_put(key, out, TTL_FAIL)
+                return out
         _cache_put(key, data, TTL_OK if ok else TTL_FAIL)
         return data
     except Exception as exc:  # noqa: BLE001
         log.exception("bond endpoint fail key=%s", key)
+        stale = _cache_stale(key)
+        if stale is not None:
+            out = dict(stale)
+            notes = list(out.get("notes") or [])
+            notes.append("聚合失败，展示 24h 内缓存（stale）")
+            out["notes"] = notes
+            out["_stale"] = True
+            _cache_put(key, out, TTL_FAIL)
+            return out
         fail = {
             "success": False,
             "error": str(exc)[:300],
