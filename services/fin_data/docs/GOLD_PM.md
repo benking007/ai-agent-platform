@@ -96,11 +96,15 @@ tushare fut/wsr（仓单区间）       ─┘
 
 | 项 | 现状 |
 |---|---|
-| yfinance 限频 | HG=F/CL=F 超时 → 金铜/金油走国内口径；GDX 等矿业指数无国内替代，显示 --（国际口径代码保留，源恢复自动生效） |
+| yfinance 限频 | 间歇性限频（GDX 曾 10min 失败缓存后自动恢复）；金铜/金油在限频期走国内口径（SHFE/INE），矿业指数已生效（GDX/GDXJ 日线走 /web/history，冷启动偶发丢 GDXJ/SILJ，二次请求全齐） |
 | SLV 历史 | 仅 1 日（2026-08-21 起每日追加），走势图显示"历史数据积累中" |
 | CFTC | 周频（周五数据周二发布），有 1-2 天延迟；分位窗口 ≥30 周才有效 |
 | 周末新鲜度 | 快照 trade_date 超 1 天 → gold-market-extra 回落实时抓取并回写 |
 | 快讯过滤 | 包含词 16 个 + 排除词（金融/银行/基金/金银花），可能漏判语义（如"利好"类需词表补充） |
+
+## 8. 变更记录
+
+- 2026-08-21 修复：金矿背离指数相关 false→true（新增 /web/history 端点，指数源 tushare→GDX/GDXJ，commit 49d1679）；gold-cross-ratios 矿业指数并发限流（Semaphore(2)+source=yahoo+shield）
 
 ## 7. 相关文档
 
