@@ -105,7 +105,7 @@ def _row_to_dict(row: Any) -> Optional[dict[str, Any]]:
         if isinstance(val, Decimal):
             out[key] = float(val)
         elif isinstance(val, datetime):
-            if key in {"trade_date", "cftc_as_of"}:
+            if key in {"trade_date", "cftc_as_of", "report_date"}:
                 out[key] = val.strftime("%Y-%m-%d")
             else:
                 out[key] = val.isoformat(sep=" ")
@@ -451,6 +451,203 @@ def update_snapshot_cftc(noncomm_net: Any, report_date: Any, source: str = "cftc
             "source": latest.get("source") or source,
         }
     )
+
+
+COT_CREATE_SQL = """
+CREATE TABLE IF NOT EXISTS `gold_cot_weekly` (
+  `report_date` DATE NOT NULL,
+  `noncomm_long` DECIMAL(14,2) NULL,
+  `noncomm_short` DECIMAL(14,2) NULL,
+  `noncomm_net` DECIMAL(14,2) NULL,
+  `open_interest` DECIMAL(14,2) NULL,
+  `net_pct_in_window` DECIMAL(6,2) NULL,
+  `weekly_net_change` DECIMAL(14,2) NULL,
+  `window_samples` INT NULL,
+  `source` VARCHAR(64) NOT NULL DEFAULT 'socrata',
+  `updated_at` DATETIME NOT NULL,
+  PRIMARY KEY (`report_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='COMEX 黄金 CFTC COT 周持仓历史'
+"""
+
+
+def init_cot_table() -> None:
+    """幂等建表。走裸 pymysql，避开 _adapt_sql 把 DATE 类型误加成 `DATE`。"""
+    import pymysql
+    import pymysql.cursors
+    from core.db_config import (
+        DB_CHARSET,
+        DB_HOST,
+        DB_NAME,
+        DB_PASSWORD,
+        DB_PORT,
+        DB_USER,
+    )
+
+    raw = pymysql.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        user=DB_USER,
+        password=DB_PASSWORD,
+        database=DB_NAME,
+        charset=DB_CHARSET,
+        cursorclass=pymysql.cursors.DictCursor,
+        autocommit=False,
+        connect_timeout=15,
+        read_timeout=60,
+        write_timeout=60,
+    )
+    try:
+        cur = raw.cursor()
+        cur.execute(COT_CREATE_SQL)
+        raw.commit()
+    except Exception:
+        raw.rollback()
+        raise
+    finally:
+        raw.close()
+
+
+def upsert_cot_weekly(rows: Iterable[dict[str, Any]]) -> int:
+    """写入 COT 周序列。ON DUPLICATE KEY UPDATE 幂等。返回尝试写入行数。"""
+    payload: list[tuple] = []
+    now = _now_naive()
+    for raw in rows:
+        report_date = to_iso_date(raw.get("report_date"))
+        if not report_date:
+            continue
+        payload.append(
+            (
+                report_date,
+                _num(raw.get("noncomm_long")),
+                _num(raw.get("noncomm_short")),
+                _num(raw.get("noncomm_net")),
+                _num(raw.get("open_interest")),
+                _num(raw.get("net_pct_in_window")),
+                _num(raw.get("weekly_net_change")),
+                int(raw["window_samples"]) if raw.get("window_samples") is not None else None,
+                str(raw.get("source") or "socrata")[:64],
+                now,
+            )
+        )
+    if not payload:
+        return 0
+    sql = """
+        INSERT INTO gold_cot_weekly (
+            report_date, noncomm_long, noncomm_short, noncomm_net, open_interest,
+            net_pct_in_window, weekly_net_change, window_samples, source, updated_at
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE
+            noncomm_long = COALESCE(VALUES(noncomm_long), noncomm_long),
+            noncomm_short = COALESCE(VALUES(noncomm_short), noncomm_short),
+            noncomm_net = COALESCE(VALUES(noncomm_net), noncomm_net),
+            open_interest = COALESCE(VALUES(open_interest), open_interest),
+            net_pct_in_window = COALESCE(VALUES(net_pct_in_window), net_pct_in_window),
+            weekly_net_change = COALESCE(VALUES(weekly_net_change), weekly_net_change),
+            window_samples = COALESCE(VALUES(window_samples), window_samples),
+            source = VALUES(source),
+            updated_at = VALUES(updated_at)
+    """
+    conn = _get_conn()
+    try:
+        affected = 0
+        for i in range(0, len(payload), _BATCH):
+            chunk = payload[i : i + _BATCH]
+            cur = conn.executemany(sql, chunk)
+            affected += int(getattr(cur, "rowcount", 0) or 0)
+        conn.commit()
+        return affected
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_cot_series(days: int = 1100) -> list[dict[str, Any]]:
+    """按 report_date 升序返回窗口内完整序列，供分位 / 周变计算。"""
+    days = max(int(days or 1100), 1)
+    cutoff = (datetime.now(BEIJING_TZ).date() - timedelta(days=days)).strftime("%Y-%m-%d")
+    conn = _get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT report_date, noncomm_long, noncomm_short, noncomm_net, "
+            "open_interest, net_pct_in_window, weekly_net_change, window_samples, "
+            "source, updated_at "
+            "FROM gold_cot_weekly WHERE report_date >= %s "
+            "ORDER BY report_date ASC",
+            (cutoff,),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows or []:
+            item = _row_to_dict(row)
+            if item:
+                out.append(item)
+        return out
+    except Exception as exc:
+        log.warning("get_cot_series failed days=%s err=%s", days, exc)
+        return []
+    finally:
+        conn.close()
+
+
+def get_latest_cot() -> Optional[dict[str, Any]]:
+    conn = _get_conn()
+    try:
+        row = conn.execute(
+            "SELECT report_date, noncomm_long, noncomm_short, noncomm_net, "
+            "open_interest, net_pct_in_window, weekly_net_change, window_samples, "
+            "source, updated_at "
+            "FROM gold_cot_weekly ORDER BY report_date DESC LIMIT 1"
+        ).fetchone()
+        return _row_to_dict(row)
+    except Exception as exc:
+        log.warning("get_latest_cot failed: %s", exc)
+        return None
+    finally:
+        conn.close()
+
+
+def count_cot() -> int:
+    conn = _get_conn()
+    try:
+        row = conn.execute("SELECT COUNT(*) AS n FROM gold_cot_weekly").fetchone()
+        if not row:
+            return 0
+        return int(row["n"] if isinstance(row, dict) else row[0])
+    except Exception as exc:
+        log.warning("count_cot failed: %s", exc)
+        return 0
+    finally:
+        conn.close()
+
+
+def get_etf_history(product: str, days: int = 90) -> list[dict[str, Any]]:
+    """product=GLD/SLV，按 trade_date 升序返回最近 days 条持仓。"""
+    product = str(product or "").strip().upper()
+    days = max(1, min(int(days or 90), 500))
+    if product not in {"GLD", "SLV"}:
+        return []
+    conn = _get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT trade_date, tons, change_tons "
+            "FROM gold_etf_holdings_history "
+            "WHERE product = %s "
+            "ORDER BY trade_date DESC LIMIT %s",
+            (product, days),
+        ).fetchall()
+        rows = list(reversed(list(rows or [])))
+        out: list[dict[str, Any]] = []
+        for row in rows or []:
+            item = _row_to_dict(row)
+            if item:
+                out.append(item)
+        return out
+    except Exception as exc:
+        log.warning("get_etf_history failed product=%s days=%s err=%s", product, days, exc)
+        return []
+    finally:
+        conn.close()
 
 
 def holdings_stats() -> dict[str, Any]:

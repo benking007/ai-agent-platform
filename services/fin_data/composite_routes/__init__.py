@@ -32,6 +32,7 @@ from . import fund_overlap as _fund_overlap
 from . import gold_context as _gold_context
 from . import gold_market_extra as _gold_market_extra
 gold_market_extra = _gold_market_extra  # crawl: from composite_routes import gold_market_extra
+from . import gold_news_sentiment as _gold_news_sentiment
 from . import gold_miner_spread as _gold_miner
 from . import gold_spread as _gold_spread
 from . import hk_stock_dossier as _hk
@@ -67,6 +68,7 @@ router.include_router(_fund_overlap.router)
 router.include_router(_gold_spread.router)
 router.include_router(_gold_context.router)
 router.include_router(_gold_market_extra.router)
+router.include_router(_gold_news_sentiment.router)
 router.include_router(_gold_miner.router)
 router.include_router(_signals.router)
 router.include_router(_market_strategy.router)

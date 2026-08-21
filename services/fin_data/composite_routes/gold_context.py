@@ -103,67 +103,186 @@ async def _fetch_tips_10y(start: str, end: str) -> list[tuple[str, float]]:
     return [(it["date"], it["y10"]) for it in items if it.get("date") and it.get("y10") is not None]
 
 
-async def _fetch_cftc_cot_gold(years: int = 3) -> list[dict[str, Any]]:
-    """CFTC COMEX gold 周持仓数据，按 report_date 倒序。
-
-    返回字段：report_date / noncomm_long / noncomm_short / noncomm_net / open_interest
-    优先读 gold_pm_daily_snapshot 最新非空 cftc_gold_net；未命中才打 Socrata。
-    """
-    try:
-        from core.gold_pm_db import get_latest_cftc
-
-        cached = get_latest_cftc()
-        if cached and cached.get("cftc_gold_net") is not None:
-            return [{
-                "report_date": (cached.get("cftc_as_of") or "")[:10],
-                "noncomm_long": 0,
-                "noncomm_short": 0,
-                "noncomm_net": int(cached["cftc_gold_net"]),
-                "open_interest": 0,
-                "source": "db:gold_pm_daily_snapshot",
-            }]
-    except Exception:
-        pass
-
-    # cftc_contract_market_code='088691' = COMEX GOLD 主合约（与 MICRO GOLD '088695' 区分）
-    params = {
-        "$where": (
-            f"cftc_contract_market_code='088691' "
-            f"AND report_date_as_yyyy_mm_dd > '{(datetime.now() - timedelta(days=365*years)).strftime('%Y-%m-%d')}'"
-        ),
-        "$order": "report_date_as_yyyy_mm_dd DESC",
-        "$limit": 200,
-    }
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            r = await client.get(CFTC_API, params=params)
-            r.raise_for_status()
-            data = r.json()
-    except Exception:
-        return []
-    out = []
-    for it in data:
+def _parse_socrata_cot_rows(data: list[Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for it in data or []:
+        if not isinstance(it, dict):
+            continue
         try:
             nl = int(it.get("noncomm_positions_long_all") or 0)
             ns = int(it.get("noncomm_positions_short_all") or 0)
             oi = int(it.get("open_interest_all") or 0)
             out.append({
-                "report_date": it.get("report_date_as_yyyy_mm_dd", "")[:10],
+                "report_date": str(it.get("report_date_as_yyyy_mm_dd") or "")[:10],
                 "noncomm_long": nl,
                 "noncomm_short": ns,
                 "noncomm_net": nl - ns,
                 "open_interest": oi,
+                "source": "socrata",
             })
         except (TypeError, ValueError):
             continue
-    if out:
+    return [r for r in out if r.get("report_date")]
+
+
+async def fetch_socrata_cot_gold(*, days: int | None = None, years: int = 3) -> list[dict[str, Any]]:
+    """从 CFTC Socrata 拉 COMEX GOLD（088691）周持仓，按 report_date 倒序。"""
+    if days is not None:
+        cutoff = (datetime.now() - timedelta(days=max(int(days), 1))).strftime("%Y-%m-%d")
+        limit = 40
+    else:
+        cutoff = (datetime.now() - timedelta(days=365 * max(int(years), 1))).strftime("%Y-%m-%d")
+        limit = 200
+    params = {
+        "$where": (
+            f"cftc_contract_market_code='088691' "
+            f"AND report_date_as_yyyy_mm_dd > '{cutoff}'"
+        ),
+        "$order": "report_date_as_yyyy_mm_dd DESC",
+        "$limit": limit,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            r = await client.get(CFTC_API, params=params)
+            r.raise_for_status()
+            data = r.json()
+    except Exception:
+        return []
+    return _parse_socrata_cot_rows(data if isinstance(data, list) else [])
+
+
+def _annotate_cot_derived(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按 report_date 升序补 weekly_net_change / net_pct_in_window / window_samples。"""
+    if not rows:
+        return []
+    ordered = sorted(rows, key=lambda x: x.get("report_date") or "")
+    nets = [c.get("noncomm_net") for c in ordered if c.get("noncomm_net") is not None]
+    n = len(nets)
+    prev_net: float | None = None
+    out: list[dict[str, Any]] = []
+    for row in ordered:
+        item = dict(row)
+        net = item.get("noncomm_net")
+        if net is not None and prev_net is not None:
+            item["weekly_net_change"] = net - prev_net
+        else:
+            item.setdefault("weekly_net_change", None)
+        item["net_pct_in_window"] = _percentile_of(net, nets) if net is not None else None
+        item["window_samples"] = n
+        if net is not None:
+            prev_net = net
+        out.append(item)
+    return out
+
+
+def _cot_rows_from_db(series: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """库序列（升序）→ gold-context 消费的倒序结构。"""
+    annotated = _annotate_cot_derived(series)
+    desc = list(reversed(annotated))
+    out: list[dict[str, Any]] = []
+    for row in desc:
+        out.append({
+            "report_date": row.get("report_date") or "",
+            "noncomm_long": row.get("noncomm_long") or 0,
+            "noncomm_short": row.get("noncomm_short") or 0,
+            "noncomm_net": row.get("noncomm_net"),
+            "open_interest": row.get("open_interest") or 0,
+            "weekly_net_change": row.get("weekly_net_change"),
+            "net_pct_in_window": row.get("net_pct_in_window"),
+            "window_samples": row.get("window_samples"),
+            "source": row.get("source") or "db:gold_cot_weekly",
+        })
+    return out
+
+
+async def _persist_cot_rows(rows: list[dict[str, Any]]) -> int:
+    if not rows:
+        return 0
+    annotated = _annotate_cot_derived(rows)
+    # 分位依赖全窗口，写库时不覆盖；周变在批次内可算则写入
+    for item in annotated:
+        item["net_pct_in_window"] = None
+        item["window_samples"] = None
+    from core.gold_pm_db import upsert_cot_weekly
+
+    return upsert_cot_weekly(annotated)
+
+
+async def sync_cot_weekly(*, days: int = 60) -> dict[str, Any]:
+    """增量拉 Socrata 最近 N 天并 upsert。供 crawl 在快照写入之后调用。"""
+    from core.gold_pm_db import count_cot, init_cot_table
+
+    init_cot_table()
+    before = count_cot()
+    fetched = await fetch_socrata_cot_gold(days=days)
+    written = await _persist_cot_rows(fetched)
+    after = count_cot()
+    latest = fetched[0] if fetched else None
+    if latest:
         try:
             from core.gold_pm_db import update_snapshot_cftc
 
-            update_snapshot_cftc(out[0]["noncomm_net"], out[0]["report_date"])
+            update_snapshot_cftc(latest.get("noncomm_net"), latest.get("report_date"))
         except Exception:
             pass
-    return out
+    return {
+        "fetched": len(fetched),
+        "upserted": written,
+        "before": before,
+        "after": after,
+        "delta": after - before,
+    }
+
+
+async def _fetch_cftc_cot_gold(years: int = 3) -> list[dict[str, Any]]:
+    """CFTC COMEX gold 周持仓，按 report_date 倒序。
+
+    优先级：gold_cot_weekly ≥30 条 → 直接从库算分位/周变；
+    不足则 Socrata 拉 3 年并 INSERT IGNORE 写回，再用库序列计算。
+    """
+    from core.gold_pm_db import get_cot_series, init_cot_table
+
+    try:
+        init_cot_table()
+        series = get_cot_series(days=max(365 * years + 30, 1100))
+    except Exception:
+        series = []
+
+    if len(series) >= 30:
+        out = _cot_rows_from_db(series)
+        if out and out[0].get("noncomm_net") is not None:
+            try:
+                from core.gold_pm_db import update_snapshot_cftc
+
+                update_snapshot_cftc(out[0]["noncomm_net"], out[0]["report_date"])
+            except Exception:
+                pass
+        return out
+
+    pulled = await fetch_socrata_cot_gold(years=years)
+    if pulled:
+        try:
+            await _persist_cot_rows(pulled)
+        except Exception:
+            pass
+        try:
+            series = get_cot_series(days=max(365 * years + 30, 1100))
+        except Exception:
+            series = []
+        if series:
+            out = _cot_rows_from_db(series)
+        else:
+            out = _cot_rows_from_db(pulled)
+        if out and out[0].get("noncomm_net") is not None:
+            try:
+                from core.gold_pm_db import update_snapshot_cftc
+
+                update_snapshot_cftc(out[0]["noncomm_net"], out[0]["report_date"])
+            except Exception:
+                pass
+        return out
+
+    return []
 
 
 async def _fetch_fund_nav(ts_code: str, limit: int = 250) -> list[tuple[str, float]]:
@@ -370,10 +489,13 @@ async def gold_context(
     if cot and len(cot) >= 1:
         latest = cot[0]
         prev = cot[1] if len(cot) >= 2 else None
-        net_series = [c["noncomm_net"] for c in cot]
-        db_only = len(cot) == 1 and (latest.get("source") or "").startswith("db:")
-        net_pct = None if db_only else _percentile_of(latest["noncomm_net"], net_series)
-        net_chg = (latest["noncomm_net"] - prev["noncomm_net"]) if prev else None
+        net_series = [c["noncomm_net"] for c in cot if c.get("noncomm_net") is not None]
+        net_pct = latest.get("net_pct_in_window")
+        if net_pct is None and latest.get("noncomm_net") is not None:
+            net_pct = _percentile_of(latest["noncomm_net"], net_series)
+        net_chg = latest.get("weekly_net_change")
+        if net_chg is None and prev and latest.get("noncomm_net") is not None and prev.get("noncomm_net") is not None:
+            net_chg = latest["noncomm_net"] - prev["noncomm_net"]
         cot_flag = "MID"
         if net_pct is not None and net_pct >= PCT_HIGH:
             cot_flag = "CROWDED_LONG"
@@ -403,7 +525,7 @@ async def gold_context(
             "open_interest": latest["open_interest"],
             "weekly_net_change": net_chg,
             "net_pct_in_window": net_pct,
-            "window_samples": len(net_series),
+            "window_samples": latest.get("window_samples") or len(net_series),
             "flag": cot_flag,
             "note": cot_note,
         }

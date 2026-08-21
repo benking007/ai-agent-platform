@@ -17,6 +17,11 @@
   var _pollTimer = null;
   var _loading = false;
   var _lastPrices = {};                 // { product_key: last_price }  用于比对触发闪烁
+  var _moveBasePrices = {};             // 60 秒前价格快照，用于 ≥0.5% 异动归因
+  var _moveBaseAt = 0;
+  var _moveAlertAt = {};                // { up|down: ts } 同向 10 分钟防抖
+  var _moveBarTimer = null;
+  var _moveAttrSeq = 0;
   var _cardByKey = {};                  // { product_key: DOM }        复用卡片避免闪烁重建
   var _contextTimer = null;
   var _contextController = null;
@@ -76,6 +81,7 @@
       stopAuAuxRefresh();
       stopPmNewsRefresh();
       stopExtraRefresh();
+      hideMoveAttributionBar();
       _loading = false;
     };
   }
@@ -193,6 +199,7 @@
       }
     });
     list.append(grid);
+    if (!_moveBaseAt) snapshotMoveBase(Date.now());
   }
 
   function updateGrid(items) {
@@ -213,6 +220,94 @@
       }
       if (now != null) _lastPrices[key] = now;
     });
+    maybeCheckGoldMove();
+  }
+
+  function snapshotMoveBase(nowTs) {
+    var keys = ['hf_XAU', 'hf_XAG'];
+    var i;
+    for (i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (_lastPrices[k] != null) _moveBasePrices[k] = _lastPrices[k];
+    }
+    _moveBaseAt = nowTs || Date.now();
+  }
+
+  function maybeCheckGoldMove() {
+    var now = Date.now();
+    if (!_moveBaseAt) {
+      snapshotMoveBase(now);
+      return;
+    }
+    var keys = ['hf_XAU', 'hf_XAG'];
+    var best = null;
+    var i;
+    for (i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var base = _moveBasePrices[k];
+      var cur = _lastPrices[k];
+      if (base == null || cur == null || !Number.isFinite(base) || !Number.isFinite(cur) || base === 0) continue;
+      var pct = (cur - base) / base * 100;
+      if (Math.abs(pct) >= 0.5) {
+        if (!best || Math.abs(pct) > Math.abs(best.pct)) {
+          best = { pct: pct, dir: pct > 0 ? 'up' : 'down' };
+        }
+      }
+    }
+    if (best) {
+      var dir = best.dir;
+      if (!(_moveAlertAt[dir] && now - _moveAlertAt[dir] < 10 * 60 * 1000)) {
+        _moveAlertAt[dir] = now;
+        fetchMoveAttribution(Math.abs(best.pct), dir);
+      }
+    }
+    if (now - _moveBaseAt >= 60000) snapshotMoveBase(now);
+  }
+
+  function hideMoveAttributionBar() {
+    if (_moveBarTimer) { clearTimeout(_moveBarTimer); _moveBarTimer = null; }
+    var bar = $('gold-move-attribution-bar');
+    if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+  }
+
+  function showMoveAttributionBar(data) {
+    var page = document.getElementById('page-precious');
+    if (!page) return;
+    hideMoveAttributionBar();
+    var dir = data.direction === 'down' ? '下跌' : '上涨';
+    var pct = Number(data.move_pct);
+    var pctText = Number.isFinite(pct) ? pct.toFixed(2) + '%' : '--';
+    var drivers = data.drivers || [];
+    var bits = [];
+    var i;
+    for (i = 0; i < drivers.length && i < 4; i++) {
+      bits.push(drivers[i].title || drivers[i].detail || '');
+    }
+    var text = (data.note || ('金/银价' + dir + ' ' + pctText)) + (bits.length ? ' · ' + bits.join('；') : '');
+    var closeBtn = el('button', { className: 'btn btn-secondary btn-sm', type: 'button' }, '关闭');
+    var bar = el('div', { id: 'gold-move-attribution-bar', className: 'gold-move-attr-bar' },
+      el('span', { className: 'badge ' + (data.direction === 'down' ? 'badge-success' : 'badge-danger') }, dir + ' ' + pctText),
+      el('span', { className: 'gold-move-attr-text' }, text),
+      closeBtn
+    );
+    closeBtn.addEventListener('click', hideMoveAttributionBar);
+    var header = page.querySelector('.page-header');
+    if (header && header.nextSibling) page.insertBefore(bar, header.nextSibling);
+    else page.insertBefore(bar, page.firstChild);
+    _moveBarTimer = setTimeout(hideMoveAttributionBar, 5 * 60 * 1000);
+  }
+
+  function fetchMoveAttribution(movePct, direction) {
+    var seq = ++_moveAttrSeq;
+    api('composite/gold-move-attribution?move_pct=' + encodeURIComponent(movePct) +
+      '&direction=' + encodeURIComponent(direction) + '&minutes=60', { timeoutMs: 20000 })
+      .then(function (data) {
+        if (seq !== _moveAttrSeq) return;
+        showMoveAttributionBar(data || {});
+      })
+      .catch(function (err) {
+        console.error('[precious] move attribution error:', err);
+      });
   }
 
   function flashCard(card, cls) {
@@ -973,6 +1068,54 @@
     return parts.join(' ');
   }
 
+  function renderSparkline(values, opts) {
+    opts = opts || {};
+    var w = opts.width || 320;
+    var h = opts.height || 56;
+    var path = seriesPath(values, w, h, 6);
+    if (!path) return null;
+    var svg = svgNode('svg', {
+      viewBox: '0 0 ' + w + ' ' + h,
+      preserveAspectRatio: 'none',
+      class: 'gld-etf-sparkline au-fut-sparkline',
+      width: '100%',
+      height: String(h),
+      role: 'img',
+    });
+    svg.setAttribute('aria-label', opts.label || 'GLD 90 日持仓');
+    svg.appendChild(svgNode('path', {
+      d: path,
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1.8',
+      class: 'au-fut-line-close',
+    }));
+    return el('div', { className: 'gld-etf-chart au-fut-chart' },
+      el('div', { className: 'au-fut-legend text-muted' },
+        el('span', { className: 'au-fut-legend-close' }, opts.legend || 'GLD 持仓（吨）'),
+      ),
+      svg,
+    );
+  }
+
+  async function loadGldEtfSpark(box, seq) {
+    try {
+      var data = await api('composite/gold-etf-history?product=GLD&days=90', { timeoutMs: 15000 });
+      if (seq && seq !== _extraRequestSeq) return;
+      var points = (data && data.points) || [];
+      var tons = points.map(function (p) { return p.tons; });
+      var chart = renderSparkline(tons);
+      if (!chart || !box) return;
+      var old = box.querySelector('.gld-etf-chart');
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      var metrics = box.querySelector('.gold-miner-metrics');
+      if (metrics && metrics.nextSibling) box.insertBefore(chart, metrics.nextSibling);
+      else box.appendChild(chart);
+    } catch (err) {
+      console.error('[precious] gld etf history error:', err);
+    }
+  }
+
   function renderDualSparkline(closeArr, oiArr) {
     var closePath = seriesPath(closeArr, 320, 80, 6);
     var oiPath = seriesPath(oiArr, 320, 80, 6);
@@ -1028,20 +1171,25 @@
       showLoading(box);
     }
     try {
-      var data = await api('aspd/news/global?limit=50', {
+      var data = await api('composite/gold-news-sentiment?limit=20', {
         signal: _newsController.signal,
         timeoutMs: 15000,
       });
       if (seq !== _newsRequestSeq) return;
-      var records = (data && data.records) || [];
-      var filtered = records.filter(matchPmNews).slice(0, 20);
-      if (!filtered.length) {
+      var items = (data && data.items) || [];
+      if (!items.length) {
         if (meta) meta.textContent = '筛选后 0 条';
         showEmpty(box, '暂无匹配贵金属快讯');
         return;
       }
-      renderPmNews(box, filtered);
-      if (meta) meta.textContent = '匹配 ' + filtered.length + ' / ' + records.length + ' 条 · 每 30 秒更新';
+      renderPmNews(box, items);
+      var sum = (data && data.summary) || {};
+      if (meta) {
+        meta.textContent = '利多 ' + (sum.bullish || 0) +
+          ' / 利空 ' + (sum.bearish || 0) +
+          ' / 中性 ' + (sum.neutral || 0) +
+          ' · 每 30 秒更新';
+      }
     } catch (err) {
       if (seq !== _newsRequestSeq) return;
       console.error('[precious] pm news error:', err);
@@ -1066,13 +1214,23 @@
     return true;
   }
 
+  function newsVerdictCls(verdict) {
+    if (verdict === '利多') return 'badge-danger';
+    if (verdict === '利空') return 'badge-success';
+    return 'badge-muted';
+  }
+
   function renderPmNews(box, records) {
     box.innerHTML = '';
     var list = el('div', { className: 'pm-news-list' });
     records.forEach(function (item) {
       var summary = item.summary ? String(item.summary) : '';
+      var verdict = item.verdict || '中性';
       var row = el('div', { className: 'pm-news-item' + (summary ? ' pm-news-expandable' : '') },
-        el('div', { className: 'pm-news-time text-muted' }, item.time ? formatTime(item.time) : '--'),
+        el('div', { className: 'pm-news-time text-muted' },
+          el('span', {}, item.time ? formatTime(item.time) : '--'),
+          el('span', { className: 'badge ' + newsVerdictCls(verdict), style: { marginLeft: '8px' } }, verdict),
+        ),
         el('div', { className: 'pm-news-title' }, item.title || '--'),
         summary ? el('div', { className: 'pm-news-summary' }, summary) : null,
       );
@@ -1205,6 +1363,7 @@
       });
       if (seq !== _extraRequestSeq) return;
       renderGoldExtra(box, data || {});
+      loadGldEtfSpark(box, seq);
       if (meta) meta.textContent = '每 30 分钟更新';
     } catch (err) {
       if (seq !== _extraRequestSeq) return;

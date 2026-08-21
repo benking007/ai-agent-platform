@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 import _repo_root  # noqa: F401
 
 from composite_routes import gold_market_extra as gme
-from composite_routes.gold_context import _fetch_cftc_cot_gold
+from composite_routes.gold_context import _fetch_cftc_cot_gold, sync_cot_weekly
 from core.gold_pm_db import (
     get_latest_snapshot,
     holdings_stats,
@@ -159,6 +159,19 @@ async def _collect(trade_date: str | None) -> dict:
         source="crawl_gold_pm",
         override_date=trade_date,
     )
+    cot_sync: dict = {"fetched": 0, "upserted": 0, "before": 0, "after": 0, "delta": 0}
+    try:
+        cot_sync = await sync_cot_weekly(days=60)
+        logger.info(
+            "COT 同步 fetched=%s upserted=%s before=%s after=%s delta=%+s",
+            cot_sync.get("fetched"),
+            cot_sync.get("upserted"),
+            cot_sync.get("before"),
+            cot_sync.get("after"),
+            cot_sync.get("delta"),
+        )
+    except Exception as exc:
+        logger.warning("COT 同步失败（不阻断快照）: %s", exc)
     stats = holdings_stats()
     snap = get_latest_snapshot()
     return {
@@ -166,6 +179,7 @@ async def _collect(trade_date: str | None) -> dict:
         "gld_hist_rows": len(gld_rows),
         "slv_migrated": slv_n,
         "snapshot_date": snap_date,
+        "cot_sync": cot_sync,
         "holdings": stats,
         "snapshot": snap,
         "gld": {k: gld.get(k) for k in ("available", "tons", "change_tons", "date")},
@@ -206,7 +220,8 @@ def main() -> int:
     print(
         f"\n✅ gold_pm: GLD回填={summary['gld_hist_rows']} "
         f"SLV迁移={summary['slv_migrated']} "
-        f"快照={summary['snapshot_date']}"
+        f"快照={summary['snapshot_date']} "
+        f"COT={((summary.get('cot_sync') or {}).get('after'))}"
     )
     return 0
 

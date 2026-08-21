@@ -984,6 +984,27 @@ html[data-theme="dark"] .fd-scope .precious-card.flash-down {
   height: 80px;
 }
 
+.fd-scope .gld-etf-sparkline { height: 56px; }
+
+.fd-scope .gold-move-attr-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+}
+
+.fd-scope .gold-move-attr-text {
+  flex: 1;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.fd-scope .pm-news-time { display: flex; align-items: center; }
+
 .fd-scope .au-fut-line-close { color: var(--accent); }
 .fd-scope .au-fut-line-oi { color: var(--text-muted); opacity: 0.85; }
 

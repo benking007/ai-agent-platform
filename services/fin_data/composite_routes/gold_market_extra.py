@@ -537,6 +537,43 @@ def _response_from_snapshot(snap: dict) -> dict | None:
     return _payload(gld, slv, dxy, wh, db_hit=True)
 
 
+@router.get("/gold-etf-history")
+async def gold_etf_history(
+    product: str = Query("GLD", description="GLD / SLV"),
+    days: int = Query(90, ge=1, le=500),
+) -> dict:
+    """GLD/SLV 持仓历史曲线（读 gold_etf_holdings_history）。"""
+    product = (product or "GLD").strip().upper()
+    if product not in {"GLD", "SLV"}:
+        return {
+            "success": False,
+            "product": product,
+            "points": [],
+            "source": "db:gold_etf_holdings_history",
+            "error": "product must be GLD or SLV",
+        }
+    try:
+        from core.gold_pm_db import get_etf_history
+
+        rows = get_etf_history(product, days=days)
+    except Exception as exc:
+        log.warning("gold-etf-history failed product=%s days=%s err=%s", product, days, exc)
+        rows = []
+    points = []
+    for row in rows:
+        points.append({
+            "trade_date": row.get("trade_date"),
+            "tons": row.get("tons"),
+            "change_tons": row.get("change_tons"),
+        })
+    return {
+        "success": True,
+        "product": product,
+        "points": points,
+        "source": "db:gold_etf_holdings_history",
+    }
+
+
 @router.get("/gold-market-extra")
 async def gold_market_extra(trade_date: str | None = Query(default=None)) -> dict:
     """贵金属看板二期增强：ETF 持仓 + DXY + 上期所仓单（逐字段降级）。"""
