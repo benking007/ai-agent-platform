@@ -31,6 +31,7 @@ from . import fund_dossier as _fund
 from . import fund_overlap as _fund_overlap
 from . import gold_context as _gold_context
 from . import gold_market_extra as _gold_market_extra
+gold_market_extra = _gold_market_extra  # crawl: from composite_routes import gold_market_extra
 from . import gold_miner_spread as _gold_miner
 from . import gold_spread as _gold_spread
 from . import hk_stock_dossier as _hk

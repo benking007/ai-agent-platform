@@ -35,6 +35,7 @@ SOURCE_COMMANDS = {
     "paper_trade_weekly_snapshot": [_PYTHON, "-c", "from services.paper_trade_scheduler import weekly_snapshot_job; print(weekly_snapshot_job())"],
     "sentiment_analysis": [_PYTHON, "crawl/crawl_sentiment.py"],
     "kline_stats": [_PYTHON, "crawl/crawl_kline_stats.py"],
+    "gold_pm_daily": [_PYTHON, "crawl/crawl_gold_pm.py"],
     "hk_kline_stats": [_PYTHON, "crawl/crawl_hk_kline_stats.py"],
     # ASPD 四任务（2026-08-20 修复）：默认全市场 5512 只会在 run_task_impl 1800s 超时。
     # 加 --limit 单批切片，脚本有 resume（state json），多日滚动扫完；勿传 --no-resume。
@@ -199,6 +200,13 @@ BUILTIN_CRON_TASKS = {
     "danjuan_pe_refresh": {
         "label": "蛋卷PE估值刷新(NDX+SP500,每月)",
         "cron_expr": "0 4 1 * *",
+        "enabled": 1,
+    },
+    # 需求写 1-5=工作日；本仓库 APScheduler 0=周一，0-4 才是周一到周五。
+    # 周一 8:40 用于回填上周五美股 ETF 收盘持仓。
+    "gold_pm_daily": {
+        "label": "贵金属每日快照采集（GLD/SLV/DXY/仓单/CFTC）",
+        "cron_expr": "40 8 * * 0-4",
         "enabled": 1,
     },
 }

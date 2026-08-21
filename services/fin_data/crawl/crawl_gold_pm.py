@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""贵金属每日快照采集：GLD/SLV/DXY/上期所仓单/CFTC → MySQL。
+
+调度：APScheduler cron_tasks（Asia/Shanghai，0=周一）工作日 08:40
+  cron_expr = 40 8 * * 0-4
+
+用法:
+    python3 crawl/crawl_gold_pm.py
+    python3 crawl/crawl_gold_pm.py --date 20260820
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import sys
+from datetime import datetime, timezone
+
+import _repo_root  # noqa: F401
+
+from composite_routes import gold_market_extra as gme
+from composite_routes.gold_context import _fetch_cftc_cot_gold
+from core.gold_pm_db import (
+    get_latest_snapshot,
+    holdings_stats,
+    persist_live_bundle,
+    to_iso_date,
+    upsert_etf_holdings,
+)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("crawl_gold_pm")
+
+SLV_JSON = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "data",
+    "etf_slv_history.json",
+)
+
+
+def _as_ok(value, label: str) -> dict:
+    if isinstance(value, dict):
+        return value
+    logger.warning("%s fetch failed: %s", label, value)
+    return {"available": False, "error": str(value) if value else "err"}
+
+
+def _migrate_slv_json() -> int:
+    if not os.path.isfile(SLV_JSON):
+        logger.info("SLV json 不存在，跳过迁移: %s", SLV_JSON)
+        return 0
+    try:
+        with open(SLV_JSON, encoding="utf-8") as f:
+            hist = json.load(f)
+    except Exception as exc:
+        logger.error("读取 SLV json 失败: %s", exc)
+        raise
+    if not isinstance(hist, list):
+        logger.warning("SLV json 非 list，跳过")
+        return 0
+    rows: list[dict] = []
+    prev_tons = None
+    for ent in hist:
+        if not isinstance(ent, dict):
+            continue
+        as_of = to_iso_date(ent.get("as_of"))
+        try:
+            tons = float(ent["tons"]) if ent.get("tons") is not None else None
+        except (TypeError, ValueError):
+            tons = None
+        if not as_of or tons is None:
+            continue
+        change = round(tons - prev_tons, 2) if prev_tons is not None else None
+        rows.append(
+            {
+                "trade_date": as_of,
+                "product": "SLV",
+                "tons": tons,
+                "change_tons": change,
+                "source": "etf_slv_history.json",
+            }
+        )
+        prev_tons = tons
+    n = upsert_etf_holdings(rows) if rows else 0
+    os.remove(SLV_JSON)
+    logger.info("SLV json 迁移 %s 行并删除 %s", n, SLV_JSON)
+    return n
+
+
+async def _collect(trade_date: str | None) -> dict:
+    hist_fut = asyncio.create_task(gme.fetch_gld_full_history())
+    gld_fut = asyncio.create_task(gme._fetch_gld())
+    slv_fut = asyncio.create_task(gme._fetch_slv())
+    dxy_fut = asyncio.create_task(gme._fetch_dxy())
+    wh_fut = asyncio.create_task(gme._fetch_warehouse(None))
+    cot_fut = asyncio.create_task(_fetch_cftc_cot_gold(years=3))
+
+    hist, gld, slv, dxy, wh, cot = await asyncio.gather(
+        hist_fut, gld_fut, slv_fut, dxy_fut, wh_fut, cot_fut, return_exceptions=True
+    )
+    if isinstance(hist, Exception):
+        logger.error("GLD 全量历史失败: %s", hist)
+        hist = []
+    gld = _as_ok(gld, "GLD")
+    slv = _as_ok(slv, "SLV")
+    dxy = _as_ok(dxy, "DXY")
+    wh = _as_ok(wh, "warehouse")
+    if isinstance(cot, Exception):
+        logger.warning("CFTC 抓取失败（字段留空）: %s", cot)
+        cot = []
+
+    gld_rows = []
+    for item in hist or []:
+        if isinstance(item, (list, tuple)) and len(item) >= 5:
+            date_s, tons, change_tons, ounces, nav_usd = item[:5]
+        elif isinstance(item, dict):
+            date_s = item.get("date")
+            tons = item.get("tons")
+            change_tons = item.get("change_tons")
+            ounces = item.get("ounces")
+            nav_usd = item.get("nav_usd")
+        else:
+            continue
+        gld_rows.append(
+            {
+                "trade_date": date_s,
+                "product": "GLD",
+                "tons": tons,
+                "change_tons": change_tons,
+                "ounces": ounces,
+                "nav_usd": nav_usd,
+                "source": "SPDR historical-archive",
+            }
+        )
+    gld_inserted = upsert_etf_holdings(gld_rows)
+    logger.info(
+        "GLD 历史回填 parsed=%s inserted=%s（INSERT IGNORE 幂等）",
+        len(gld_rows),
+        gld_inserted,
+    )
+
+    slv_n = _migrate_slv_json()
+
+    latest_cot = cot[0] if isinstance(cot, list) and cot else None
+    snap_date = persist_live_bundle(
+        gld=gld,
+        slv=slv,
+        dxy=dxy,
+        warehouse=wh,
+        cftc=latest_cot,
+        source="crawl_gold_pm",
+        override_date=trade_date,
+    )
+    stats = holdings_stats()
+    snap = get_latest_snapshot()
+    return {
+        "gld_backfill": gld_inserted,
+        "gld_hist_rows": len(gld_rows),
+        "slv_migrated": slv_n,
+        "snapshot_date": snap_date,
+        "holdings": stats,
+        "snapshot": snap,
+        "gld": {k: gld.get(k) for k in ("available", "tons", "change_tons", "date")},
+        "slv": {k: slv.get(k) for k in ("available", "tons", "change_tons", "as_of")},
+        "dxy": {k: dxy.get(k) for k in ("available", "value", "change_pct", "trade_date")},
+        "cftc": (
+            {"noncomm_net": latest_cot.get("noncomm_net"), "report_date": latest_cot.get("report_date")}
+            if latest_cot
+            else None
+        ),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="贵金属每日快照采集")
+    parser.add_argument("--date", type=str, default=None, help="快照 trade_date（YYYYMMDD 或 YYYY-MM-DD）")
+    args = parser.parse_args()
+    logger.info("start crawl_gold_pm date=%s", args.date or "(from data)")
+    try:
+        summary = asyncio.run(_collect(args.date))
+    except Exception:
+        logger.exception("crawl_gold_pm 失败")
+        return 1
+    if not summary.get("snapshot_date"):
+        logger.error("快照未写入")
+        return 1
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "as_of": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                **summary,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+    )
+    print(
+        f"\n✅ gold_pm: GLD回填={summary['gld_hist_rows']} "
+        f"SLV迁移={summary['slv_migrated']} "
+        f"快照={summary['snapshot_date']}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

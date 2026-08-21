@@ -107,7 +107,24 @@ async def _fetch_cftc_cot_gold(years: int = 3) -> list[dict[str, Any]]:
     """CFTC COMEX gold 周持仓数据，按 report_date 倒序。
 
     返回字段：report_date / noncomm_long / noncomm_short / noncomm_net / open_interest
+    优先读 gold_pm_daily_snapshot 最新非空 cftc_gold_net；未命中才打 Socrata。
     """
+    try:
+        from core.gold_pm_db import get_latest_cftc
+
+        cached = get_latest_cftc()
+        if cached and cached.get("cftc_gold_net") is not None:
+            return [{
+                "report_date": (cached.get("cftc_as_of") or "")[:10],
+                "noncomm_long": 0,
+                "noncomm_short": 0,
+                "noncomm_net": int(cached["cftc_gold_net"]),
+                "open_interest": 0,
+                "source": "db:gold_pm_daily_snapshot",
+            }]
+    except Exception:
+        pass
+
     # cftc_contract_market_code='088691' = COMEX GOLD 主合约（与 MICRO GOLD '088695' 区分）
     params = {
         "$where": (
@@ -139,6 +156,13 @@ async def _fetch_cftc_cot_gold(years: int = 3) -> list[dict[str, Any]]:
             })
         except (TypeError, ValueError):
             continue
+    if out:
+        try:
+            from core.gold_pm_db import update_snapshot_cftc
+
+            update_snapshot_cftc(out[0]["noncomm_net"], out[0]["report_date"])
+        except Exception:
+            pass
     return out
 
 
@@ -343,12 +367,13 @@ async def gold_context(
 
     # 层 5：CFTC COT COMEX 黄金非商业净多
     cot_block: dict[str, Any] = {"available": False}
-    if cot and len(cot) >= 2:
+    if cot and len(cot) >= 1:
         latest = cot[0]
-        prev = cot[1]
+        prev = cot[1] if len(cot) >= 2 else None
         net_series = [c["noncomm_net"] for c in cot]
-        net_pct = _percentile_of(latest["noncomm_net"], net_series)
-        net_chg = latest["noncomm_net"] - prev["noncomm_net"]
+        db_only = len(cot) == 1 and (latest.get("source") or "").startswith("db:")
+        net_pct = None if db_only else _percentile_of(latest["noncomm_net"], net_series)
+        net_chg = (latest["noncomm_net"] - prev["noncomm_net"]) if prev else None
         cot_flag = "MID"
         if net_pct is not None and net_pct >= PCT_HIGH:
             cot_flag = "CROWDED_LONG"
@@ -362,11 +387,13 @@ async def gold_context(
                 f"COMEX 非商业净多 {latest['noncomm_net']:,} 张处低位（{net_pct}%）"
                 f" → 资金回避，逆向值博"
             )
-        else:
+        elif net_chg is not None:
             cot_note = (
                 f"COMEX 非商业净多 {latest['noncomm_net']:,} 张"
                 f"（{net_pct}% 分位 / 周变 {net_chg:+,}）"
             )
+        else:
+            cot_note = f"COMEX 非商业净多 {latest['noncomm_net']:,} 张（快照）"
         cot_block = {
             "available": True,
             "as_of": latest["report_date"],

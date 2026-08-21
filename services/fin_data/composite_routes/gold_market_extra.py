@@ -66,6 +66,7 @@ SLV_HIST_FILE = os.path.join(
 _TTL_ETF = 6 * 3600
 _TTL_DXY = 30 * 60
 _cache: dict[str, dict[str, Any]] = {}
+_gld_xlsx_lock = asyncio.Lock()
 
 
 def _cached_or(key: str, ttl: int) -> dict | None:
@@ -83,51 +84,133 @@ def _store(key: str, data: dict) -> None:
 
 # ---------- GLD：SPDR 官方 xlsx ----------
 
-def _parse_gld_xlsx(content: bytes) -> dict:
-    """解析 historical-archive xlsx，返回最新两日 Tonnes / Ounces / NAV。"""
+def _gld_cell_date(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d")
+    if hasattr(value, "strftime"):
+        try:
+            return value.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    s = str(value).strip()
+    if not s or s == "Date":
+        return None
+    for fmt in ("%d-%b-%Y", "%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    if len(s) >= 10 and s[4:5] == "-":
+        return s[:10]
+    return None
+
+
+def _gld_cell_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_gld_xlsx_history(content: bytes) -> list[dict[str, Any]]:
+    """解析 historical-archive 全量行：date / tons / change_tons / ounces / nav_usd。"""
     import io
 
     import openpyxl
 
     wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-    ws = wb["US GLD Historical Archive"]
-    rows: list[list[Any]] = []
-    for row in ws.iter_rows(values_only=True):
-        if row and row[0] is not None and row[0] != "Date":
-            rows.append(list(row))
-    wb.close()
-    if len(rows) < 2:
-        raise ValueError("GLD archive rows < 2")
-    # 列：Date, Closing Price, Ounces/Share, NAV..., Total Ounces, Tonnes, Total NAV
-    cur = rows[-1]
-    prev = rows[-2]
-    date_s = str(cur[0])
     try:
-        dt = datetime.strptime(date_s, "%d-%b-%Y")
-        date_iso = dt.strftime("%Y-%m-%d")
-    except ValueError:
-        date_iso = date_s
-    tons = float(cur[9]) if cur[9] is not None else None
-    prev_tons = float(prev[9]) if prev[9] is not None else None
+        ws = wb["US GLD Historical Archive"]
+        raw_rows: list[list[Any]] = []
+        for row in ws.iter_rows(values_only=True):
+            if row and row[0] is not None and row[0] != "Date":
+                raw_rows.append(list(row))
+    finally:
+        wb.close()
+    out: list[dict[str, Any]] = []
+    prev_tons: float | None = None
+    for raw in raw_rows:
+        date_iso = _gld_cell_date(raw[0])
+        if not date_iso:
+            continue
+        # 列：Date, Closing Price, Ounces/Share, NAV..., Total Ounces, Tonnes, Total NAV
+        tons = _gld_cell_float(raw[9]) if len(raw) > 9 else None
+        ounces = _gld_cell_float(raw[8]) if len(raw) > 8 else None
+        nav_usd = _gld_cell_float(raw[10]) if len(raw) > 10 else None
+        change = (
+            round(tons - prev_tons, 2)
+            if (tons is not None and prev_tons is not None)
+            else None
+        )
+        if tons is not None:
+            prev_tons = tons
+        out.append(
+            {
+                "date": date_iso,
+                "tons": tons,
+                "change_tons": change,
+                "ounces": ounces,
+                "nav_usd": nav_usd,
+            }
+        )
+    return out
+
+
+def fetch_gld_full_history_from_bytes(content: bytes) -> list[tuple]:
+    """返回全部 (date, tons, change_tons, ounces, nav_usd)。"""
+    return [
+        (r["date"], r["tons"], r["change_tons"], r["ounces"], r["nav_usd"])
+        for r in parse_gld_xlsx_history(content)
+        if r.get("date") and r.get("tons") is not None
+    ]
+
+
+def _parse_gld_xlsx(content: bytes) -> dict:
+    """解析 historical-archive xlsx，返回最新两日 Tonnes / Ounces / NAV。"""
+    hist = parse_gld_xlsx_history(content)
+    if len(hist) < 2:
+        raise ValueError("GLD archive rows < 2")
+    cur = hist[-1]
     return {
-        "available": tons is not None,
-        "tons": tons,
-        "change_tons": round(tons - prev_tons, 2) if (tons is not None and prev_tons is not None) else None,
-        "ounces": float(cur[8]) if cur[8] is not None else None,
-        "nav_usd": float(cur[10]) if cur[10] is not None else None,
-        "date": date_iso,
+        "available": cur.get("tons") is not None,
+        "tons": cur.get("tons"),
+        "change_tons": cur.get("change_tons"),
+        "ounces": cur.get("ounces"),
+        "nav_usd": cur.get("nav_usd"),
+        "date": cur.get("date"),
         "source": "SPDR api.spdrgoldshares.com historical-archive",
     }
+
+
+async def _download_gld_xlsx() -> bytes:
+    """下载 SPDR xlsx，模块级缓存，供当日快照与全量回填共用。"""
+    async with _gld_xlsx_lock:
+        cached = _cached_or("gld_xlsx", _TTL_ETF)
+        if cached and cached.get("bytes"):
+            return cached["bytes"]
+        async with httpx.AsyncClient(timeout=45, headers={"User-Agent": UA}) as client:
+            r = await client.get(SPDR_XLSX_URL)
+            r.raise_for_status()
+        _store("gld_xlsx", {"bytes": r.content})
+        return r.content
+
+
+async def fetch_gld_full_history() -> list[tuple]:
+    """一次下载，返回 SPDR 全量历史元组列表。"""
+    content = await _download_gld_xlsx()
+    return await asyncio.to_thread(fetch_gld_full_history_from_bytes, content)
 
 
 async def _fetch_gld() -> dict:
     cached = _cached_or("gld", _TTL_ETF)
     if cached:
         return cached
-    async with httpx.AsyncClient(timeout=30, headers={"User-Agent": UA}) as client:
-        r = await client.get(SPDR_XLSX_URL)
-        r.raise_for_status()
-    data = await asyncio.to_thread(_parse_gld_xlsx, r.content)
+    content = await _download_gld_xlsx()
+    data = await asyncio.to_thread(_parse_gld_xlsx, content)
     _store("gld", data)
     return data
 
@@ -198,21 +281,40 @@ async def _fetch_slv() -> dict:
         data = {"available": False, "error": "SLV tonnes not found in page", "source": ajax_url}
         _store("slv", data)
         return data
-    hist = _load_slv_history()
     change = None
-    if hist:
-        prev = hist[-1]
-        if prev.get("as_of") == as_of and prev.get("tons") is not None:
-            change = round(tons - float(prev["tons"]), 2)
+    wrote_db = False
+    try:
+        from core.gold_pm_db import get_etf_holding, get_prev_etf_tons, upsert_etf_holdings
+
+        db_prev = get_prev_etf_tons("SLV", as_of)
+        if db_prev is not None:
+            change = round(tons - db_prev, 2)
         else:
-            change = None  # 跨日：缺少前日基准，显示 --（次日自动补齐）
-    # 同日重复抓取时用上一次记录作为基准
-    for ent in reversed(hist):
-        if ent.get("as_of") == as_of and ent.get("tons") is not None:
-            change = round(tons - float(ent["tons"]), 2)
-            break
-    hist.append({"as_of": as_of, "tons": tons, "ts": datetime.now(timezone.utc).isoformat()})
-    _save_slv_history(hist)
+            same = get_etf_holding("SLV", as_of)
+            if same and same.get("change_tons") is not None:
+                change = float(same["change_tons"])
+        upsert_etf_holdings(
+            [
+                {
+                    "trade_date": as_of,
+                    "product": "SLV",
+                    "tons": tons,
+                    "change_tons": change,
+                    "source": "iShares product page SSR (Tonnes in Trust)",
+                }
+            ]
+        )
+        wrote_db = True
+    except Exception as exc:
+        log.warning("slv db path failed, fallback json: %s", exc)
+    if not wrote_db:
+        hist = _load_slv_history()
+        for ent in reversed(hist):
+            if ent.get("as_of") == as_of and ent.get("tons") is not None:
+                change = round(tons - float(ent["tons"]), 2)
+                break
+        hist.append({"as_of": as_of, "tons": tons, "ts": datetime.now(timezone.utc).isoformat()})
+        _save_slv_history(hist)
     data = {
         "available": True,
         "tons": tons,
@@ -334,22 +436,7 @@ async def _fetch_warehouse(trade_date: str | None) -> dict:
 
 # ---------- 主端点 ----------
 
-@router.get("/gold-market-extra")
-async def gold_market_extra(trade_date: str | None = Query(default=None)) -> dict:
-    """贵金属看板二期增强：ETF 持仓 + DXY + 上期所仓单（逐字段降级）。"""
-    gld_fut = asyncio.create_task(_fetch_gld())
-    slv_fut = asyncio.create_task(_fetch_slv())
-    dxy_fut = asyncio.create_task(_fetch_dxy())
-    wh_fut = asyncio.create_task(_fetch_warehouse(trade_date))
-
-    gld, slv, dxy, wh = await asyncio.gather(
-        gld_fut, slv_fut, dxy_fut, wh_fut, return_exceptions=True
-    )
-    gld = gld if isinstance(gld, dict) else {"available": False, "error": str(gld) if gld else "err"}
-    slv = slv if isinstance(slv, dict) else {"available": False, "error": str(slv) if slv else "err"}
-    dxy = dxy if isinstance(dxy, dict) else {"available": False, "error": str(dxy) if dxy else "err"}
-    wh = wh if isinstance(wh, dict) else {"available": False, "error": str(wh) if wh else "err"}
-
+def _build_interpretation(gld: dict, slv: dict, dxy: dict, wh: dict) -> list[str]:
     interpretation: list[str] = []
     g = gld.get("tons")
     if g is not None:
@@ -378,13 +465,115 @@ async def gold_market_extra(trade_date: str | None = Query(default=None)) -> dic
                 + (f"（{w.get('vol_chg_kg', 0):+,.0f}）" if w.get("vol_chg_kg") else "")
                 + f" · {w.get('trade_date', '')}"
             )
+    return interpretation
 
-    return {
+
+def _payload(gld: dict, slv: dict, dxy: dict, wh: dict, *, db_hit: bool = False) -> dict:
+    out = {
         "success": True,
         "as_of": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "etf": {"gld": gld, "slv": slv},
         "dxy": dxy,
         "warehouse": wh,
-        "interpretation": interpretation,
+        "interpretation": _build_interpretation(gld, slv, dxy, wh),
         "_hint": "ETF 持仓/仓单日更；DXY 30 分钟缓存；SLV 日变化首日无基准显示待更新",
+        "db_hit": db_hit,
     }
+    if db_hit:
+        out["source"] = "db:gold_pm_daily_snapshot"
+    return out
+
+
+def _response_from_snapshot(snap: dict) -> dict | None:
+    """用快照 + ETF 历史拼回前端兼容结构。"""
+    from core.gold_pm_db import get_etf_holding, to_yyyymmdd
+
+    trade_date = snap.get("trade_date")
+    ymd = to_yyyymmdd(trade_date) or ""
+    gld_h = get_etf_holding("GLD", trade_date) or get_etf_holding("GLD") or {}
+    slv_h = get_etf_holding("SLV", trade_date) or get_etf_holding("SLV") or {}
+    src = "db:gold_pm_daily_snapshot"
+    gld = {
+        "available": snap.get("gld_tons") is not None,
+        "tons": snap.get("gld_tons"),
+        "change_tons": snap.get("gld_tons_chg"),
+        "ounces": gld_h.get("ounces"),
+        "nav_usd": gld_h.get("nav_usd"),
+        "date": gld_h.get("trade_date") or trade_date,
+        "source": src,
+    }
+    slv = {
+        "available": snap.get("slv_tons") is not None,
+        "tons": snap.get("slv_tons"),
+        "change_tons": snap.get("slv_tons_chg"),
+        "as_of": slv_h.get("trade_date") or trade_date,
+        "net_assets_usd": None,
+        "source": src,
+    }
+    dxy = {
+        "available": snap.get("dxy") is not None,
+        "value": snap.get("dxy"),
+        "change_pct": snap.get("dxy_pct_chg"),
+        "trade_date": ymd,
+        "source": src,
+    }
+
+    def _wh(vol_key: str, chg_key: str) -> dict:
+        vol = snap.get(vol_key)
+        return {
+            "available": vol is not None,
+            "vol_kg": vol,
+            "vol_chg_kg": snap.get(chg_key),
+            "trade_date": ymd,
+            "unit": "千克",
+            "source": src,
+        } if vol is not None else {"available": False, "error": "empty", "source": src}
+
+    wh = {
+        "au": _wh("au_wh_kg", "au_wh_chg_kg"),
+        "ag": _wh("ag_wh_kg", "ag_wh_chg_kg"),
+        "trade_date": ymd,
+    }
+    return _payload(gld, slv, dxy, wh, db_hit=True)
+
+
+@router.get("/gold-market-extra")
+async def gold_market_extra(trade_date: str | None = Query(default=None)) -> dict:
+    """贵金属看板二期增强：ETF 持仓 + DXY + 上期所仓单（逐字段降级）。"""
+    try:
+        from core.gold_pm_db import (
+            get_latest_snapshot,
+            persist_live_bundle,
+            snapshot_daily_complete,
+            snapshot_is_fresh,
+        )
+
+        snap = get_latest_snapshot()
+        if snap and snapshot_is_fresh(snap.get("trade_date")) and snapshot_daily_complete(snap):
+            built = _response_from_snapshot(snap)
+            if built:
+                return built
+    except Exception as exc:
+        log.warning("gold-market-extra db path failed, fallback live: %s", exc)
+
+    gld_fut = asyncio.create_task(_fetch_gld())
+    slv_fut = asyncio.create_task(_fetch_slv())
+    dxy_fut = asyncio.create_task(_fetch_dxy())
+    wh_fut = asyncio.create_task(_fetch_warehouse(trade_date))
+
+    gld, slv, dxy, wh = await asyncio.gather(
+        gld_fut, slv_fut, dxy_fut, wh_fut, return_exceptions=True
+    )
+    gld = gld if isinstance(gld, dict) else {"available": False, "error": str(gld) if gld else "err"}
+    slv = slv if isinstance(slv, dict) else {"available": False, "error": str(slv) if slv else "err"}
+    dxy = dxy if isinstance(dxy, dict) else {"available": False, "error": str(dxy) if dxy else "err"}
+    wh = wh if isinstance(wh, dict) else {"available": False, "error": str(wh) if wh else "err"}
+
+    try:
+        persist_live_bundle(
+            gld=gld, slv=slv, dxy=dxy, warehouse=wh, source="gold-market-extra"
+        )
+    except Exception as exc:
+        log.warning("gold-market-extra persist failed: %s", exc)
+
+    return _payload(gld, slv, dxy, wh, db_hit=False)
