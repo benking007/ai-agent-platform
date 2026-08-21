@@ -1053,7 +1053,80 @@
     if (oldMetrics) box.replaceChild(metrics, oldMetrics);
     else box.insertBefore(metrics, box.firstChild);
 
+    var interpLines = buildAuFutInterp(latest, sorted);
+    var oldList = box.querySelector('.au-fut-interp');
+    var list = null;
+    if (interpLines.length) {
+      list = el('div', { className: 'gold-miner-messages au-fut-interp', style: { marginTop: '12px' } });
+      interpLines.slice(0, 4).forEach(function (line) {
+        list.append(el('div', {}, String(line)));
+      });
+    }
+    if (oldList && list) box.replaceChild(list, oldList);
+    else if (oldList && !list && oldList.parentNode) oldList.parentNode.removeChild(oldList);
+    else if (list) {
+      var chartEl = box.querySelector('[data-pm-chart-wrap="au-fut"]') || box.querySelector('.au-fut-chart');
+      if (chartEl) box.insertBefore(list, chartEl);
+      else box.appendChild(list);
+    }
+
     renderAuFutChart(box, dates, closes, ois);
+  }
+
+  function buildAuFutInterp(latest, sorted) {
+    var lines = [];
+    var oiChg = Number(latest.oi_chg);
+    var chg = Number(latest.change1);
+    var oi = Number(latest.oi);
+    var oiNearZero = Number.isFinite(oiChg) && (
+      oiChg === 0 ||
+      Math.abs(oiChg) < 1 ||
+      (Number.isFinite(oi) && oi > 0 && Math.abs(oiChg) / oi < 0.002)
+    );
+    var pxNearZero = Number.isFinite(chg) && Math.abs(chg) < 0.01;
+    if (Number.isFinite(oiChg) && Number.isFinite(chg)) {
+      if (oiNearZero || pxNearZero) {
+        lines.push('持仓变化有限，方向信号中性');
+      } else if (oiChg > 0 && chg > 0) {
+        lines.push('增仓上行：多头主动进场，趋势偏强');
+      } else if (oiChg > 0 && chg < 0) {
+        lines.push('增仓下行：空头施压，趋势偏弱');
+      } else if (oiChg < 0 && chg > 0) {
+        lines.push('减仓上行：空头回补推动，反弹持续性待观察');
+      } else if (oiChg < 0 && chg < 0) {
+        lines.push('减仓下行：多头离场，跌势或趋缓');
+      }
+    }
+
+    var finiteCloses = [];
+    var i;
+    for (i = 0; i < sorted.length; i++) {
+      var c = Number(sorted[i].close);
+      if (Number.isFinite(c)) finiteCloses.push(c);
+    }
+    var lastClose = Number(latest.close);
+    if (Number.isFinite(lastClose) && finiteCloses.length >= 2) {
+      var hi = Math.max.apply(null, finiteCloses);
+      var lo = Math.min.apply(null, finiteCloses);
+      var posPct = hi === lo ? 50 : (lastClose - lo) / (hi - lo) * 100;
+      if (posPct > 80) {
+        lines.push('收盘价处于近 30 日高位区（' + posPct.toFixed(0) + '%），追高需谨慎');
+      } else if (posPct < 20) {
+        lines.push('收盘价处于近 30 日低位区（' + posPct.toFixed(0) + '%）');
+      } else {
+        lines.push('收盘价处于近 30 日区间中部（' + posPct.toFixed(0) + '%）');
+      }
+    }
+
+    var settle = Number(latest.settle);
+    if (Number.isFinite(lastClose) && Number.isFinite(settle) && settle !== 0) {
+      var diff = lastClose - settle;
+      var diffPct = Math.abs(diff) / Math.abs(settle) * 100;
+      if (diffPct > 1) {
+        lines.push('收盘 vs 结算价偏离 ' + diff.toFixed(2) + ' 元（' + diffPct.toFixed(1) + '%），尾盘波动较大');
+      }
+    }
+    return lines;
   }
 
   var _pmCharts = [];
@@ -1753,6 +1826,39 @@
       minerRow.append(minerIndexCell(sym, miners[sym]));
     });
     box.append(minerRow);
+
+    var interpLines = [];
+    if (ctx && Number.isFinite(ratio)) {
+      var gsPct = Number(gsr.pct_in_window);
+      var gsFlag = gsr.flag ? String(gsr.flag) : '--';
+      var gsLine = '金银比 ' + fmtFixed(ratio, 2);
+      if (Number.isFinite(gsPct)) {
+        gsLine += '，处于 3 年 ' + fmtFixed(gsPct, 0) + '% 分位（' + gsFlag + '）';
+        if (gsPct < 20) gsLine += '（历史经验：<50 常对应牛市顶部区）';
+        else if (gsPct > 80) gsLine += '（>80 常对应工业需求疲软/衰退预期）';
+      } else {
+        gsLine += '（' + gsFlag + '）';
+      }
+      interpLines.push(gsLine);
+    }
+    var backendLines = cross.interpretation || [];
+    var bi;
+    for (bi = 0; bi < backendLines.length; bi++) {
+      if (backendLines[bi]) interpLines.push(String(backendLines[bi]));
+    }
+    if (_spxClose != null && Number.isFinite(goldUsd) && goldUsd > 0) {
+      interpLines.push(
+        '金/标普 ' + goldSpx + '：标普 ' + fmtFixed(_spxClose, 2) +
+        ' ÷ 伦敦金 ' + fmtFixed(goldUsd, 2) + '（比值上升=避险占优）'
+      );
+    }
+    if (interpLines.length) {
+      var interpList = el('div', { className: 'gold-miner-messages', style: { marginTop: '12px' } });
+      interpLines.slice(0, 5).forEach(function (line) {
+        interpList.append(el('div', {}, String(line)));
+      });
+      box.append(interpList);
+    }
   }
 
   function miniRatioCell(label, blk, fallbackNote) {

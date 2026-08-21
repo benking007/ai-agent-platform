@@ -291,6 +291,201 @@ def _cached_dom(product: str) -> dict[str, Any]:
     return _dom_unavailable("missing_cache")
 
 
+SERIES_LIMIT = 95
+SERIES_MIN_POINTS = 5
+SERIES_ITEM_TIMEOUT = 3.5
+
+
+def _percentile_of(value: float, series: list[float]) -> float | None:
+    """value 在 series 中的百分位（0-100，越大越靠上）。"""
+    if not series or value is None:
+        return None
+    below = sum(1 for x in series if x <= value)
+    return round(below / len(series) * 100, 1)
+
+
+def _series_cache_key(product: str) -> str:
+    return f"dom:daily{SERIES_LIMIT}:{product}"
+
+
+def _cached_series(product: str) -> dict[str, Any]:
+    cached = _cache_get(_series_cache_key(product))
+    if isinstance(cached, dict):
+        return cached
+    return {"available": False, "items": [], "error": "missing_cache"}
+
+
+async def _fetch_dom_daily_series(product: str) -> dict[str, Any]:
+    """主力日线 close 序列（limit=95），成功 6h / 失败 10min。单项失败独立降级。"""
+    cache_key = _series_cache_key(product)
+    cached = _cache_get(cache_key)
+    if isinstance(cached, dict):
+        return cached
+    ts_code = await _resolve_main_ts(product)
+    try:
+        data = await asyncio.wait_for(
+            fetch_json(
+                "/api/v1/tushare/fut/daily",
+                {"ts_code": ts_code, "limit": SERIES_LIMIT},
+            ),
+            timeout=SERIES_ITEM_TIMEOUT,
+        )
+        items = (data or {}).get("items") or []
+        rows: list[dict[str, Any]] = []
+        for row in items:
+            if not isinstance(row, dict):
+                continue
+            close = _as_float(row.get("close"))
+            date = row.get("trade_date")
+            if close is not None and close > 0 and date:
+                rows.append({"trade_date": str(date), "close": close})
+        if len(rows) >= SERIES_MIN_POINTS:
+            result = {"available": True, "ts_code": ts_code, "items": rows}
+            _cache_put(cache_key, result, TTL_YF_OK)
+            return result
+        result = {
+            "available": False,
+            "ts_code": ts_code,
+            "items": rows,
+            "error": "insufficient_rows",
+        }
+    except Exception as exc:  # noqa: BLE001
+        result = {
+            "available": False,
+            "ts_code": ts_code,
+            "items": [],
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    _cache_put(cache_key, result, TTL_YF_FAIL)
+    return result
+
+
+def _series_close_map(series: dict[str, Any] | None) -> dict[str, float]:
+    out: dict[str, float] = {}
+    if not series or not series.get("available"):
+        return out
+    for row in series.get("items") or []:
+        if not isinstance(row, dict):
+            continue
+        date = str(row.get("trade_date") or "")
+        close = _as_float(row.get("close"))
+        if date and close is not None and close > 0:
+            out[date] = close
+    return out
+
+
+def _interp_aligned_ratio(
+    name: str,
+    left_s: dict[str, Any] | None,
+    right_s: dict[str, Any] | None,
+    fn,
+    high: str,
+    low: str,
+    value_digits: int = 1,
+) -> str | None:
+    left = _series_close_map(left_s)
+    right = _series_close_map(right_s)
+    if not left or not right:
+        return None
+    vals: list[float] = []
+    for date in sorted(set(left) & set(right)):
+        try:
+            raw = fn(left[date], right[date])
+        except Exception:  # noqa: BLE001
+            continue
+        ratio = _as_float(raw)
+        if ratio is not None and ratio > 0:
+            vals.append(ratio)
+    if len(vals) > 90:
+        vals = vals[-90:]
+    if len(vals) < SERIES_MIN_POINTS:
+        return None
+    current = vals[-1]
+    pct = _percentile_of(current, vals)
+    if pct is None:
+        return None
+    base = f"{name} {current:.{value_digits}f}，处于近 90 日 {pct:.0f}% 分位"
+    if pct > 80:
+        return f"{base}（{high}）"
+    if pct < 20:
+        return f"{base}（{low}）"
+    return f"{base}（正常）"
+
+
+def _attach_interpretation(
+    payload: dict[str, Any],
+    au_s: dict[str, Any] | None,
+    cu_s: dict[str, Any] | None,
+    sc_s: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """顶层 interpretation: string[]；任一项失败跳过；至少 1 条才写入。"""
+    lines: list[str] = []
+    try:
+        line = _interp_aligned_ratio(
+            "金铜比",
+            au_s,
+            cu_s,
+            lambda au, cu: au / (cu / TON_TO_GRAM),
+            high="黄金相对铜强势，避险/滞胀交易",
+            low="工业需求回暖/风险偏好回升",
+        )
+        if line:
+            lines.append(line)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("gold-cross-ratios interp copper: %s", exc)
+    try:
+        line = _interp_aligned_ratio(
+            "金油比",
+            au_s,
+            sc_s,
+            lambda au, sc: au * TROY_OZ_GRAMS / sc,
+            high="地缘/通胀对冲溢价",
+            low="风险偏好回升",
+        )
+        if line:
+            lines.append(line)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("gold-cross-ratios interp oil: %s", exc)
+    try:
+        gp = ((payload.get("ratios") or {}).get("gold_platinum") or {})
+        value = _as_float(gp.get("value")) if gp.get("available") else None
+        if value is not None and value > 0:
+            lines.append(
+                f"金铂比 {value:.2f}（历史经验：>2.5 铂金相对低估，<1.5 铂金相对高估）"
+            )
+    except Exception as exc:  # noqa: BLE001
+        log.debug("gold-cross-ratios interp platinum: %s", exc)
+    if lines:
+        payload["interpretation"] = lines
+    return payload
+
+
+async def _await_series(
+    tasks: dict[str, asyncio.Task[dict[str, Any]]],
+    timeout: float,
+) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    if not tasks:
+        return out
+
+    async def _one(key: str, task: asyncio.Task[dict[str, Any]]) -> dict[str, Any]:
+        try:
+            val = await asyncio.wait_for(
+                asyncio.shield(task), timeout=max(0.15, timeout)
+            )
+            if isinstance(val, dict):
+                return val
+        except Exception as exc:  # noqa: BLE001
+            log.debug("gold-cross-ratios series await %s: %s", key, exc)
+        return _cached_series(key)
+
+    keys = list(tasks)
+    vals = await asyncio.gather(*[_one(k, tasks[k]) for k in keys])
+    for key, val in zip(keys, vals):
+        out[key] = val if isinstance(val, dict) else _cached_series(key)
+    return out
+
+
 def _yf_price_ok(quote: dict[str, Any]) -> float | None:
     if not quote.get("available"):
         return None
@@ -413,6 +608,11 @@ async def collect_gold_cross_ratios() -> dict[str, Any]:
     dom_tasks = {
         prod: asyncio.create_task(_fetch_dom_close(prod)) for prod in ("AU", "CU", "SC")
     }
+    # 90 日分位序列并行预取，不挤占主 payload 路径
+    series_tasks = {
+        prod: asyncio.create_task(_fetch_dom_daily_series(prod))
+        for prod in ("AU", "CU", "SC")
+    }
 
     try:
         pm = await asyncio.wait_for(asyncio.shield(pm_task), timeout=PM_TIMEOUT)
@@ -459,7 +659,15 @@ async def collect_gold_cross_ratios() -> dict[str, Any]:
 
     xau = _as_float(pm.get("hf_XAU"))
     xpt = _as_float(pm.get("hf_XPT"))
-    return _compose_payload(xau, xpt, quotes, au_dom, cu_dom, sc_dom)
+    payload = _compose_payload(xau, xpt, quotes, au_dom, cu_dom, sc_dom)
+    remain = OVERALL_TIMEOUT - (time.monotonic() - t0) - 0.15
+    series = await _await_series(series_tasks, timeout=max(0.2, remain))
+    return _attach_interpretation(
+        payload,
+        series.get("AU") or _cached_series("AU"),
+        series.get("CU") or _cached_series("CU"),
+        series.get("SC") or _cached_series("SC"),
+    )
 
 
 @router.get("/gold-cross-ratios")
@@ -483,11 +691,17 @@ async def gold_cross_ratios() -> dict[str, Any]:
             quotes[sym] = (
                 cached if isinstance(cached, dict) else _yf_unavailable("timeout")
             )
-        return _compose_payload(
+        payload = _compose_payload(
             xau,
             xpt,
             quotes,
             _cached_dom("AU"),
             _cached_dom("CU"),
             _cached_dom("SC"),
+        )
+        return _attach_interpretation(
+            payload,
+            _cached_series("AU"),
+            _cached_series("CU"),
+            _cached_series("SC"),
         )
