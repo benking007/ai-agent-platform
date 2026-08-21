@@ -538,6 +538,104 @@
     fillInterpHost($('bond-interp-us'), pickSummaryBlocks(blocks, 'us'), false);
   }
 
+  function pickMacroNum(obj, keys) {
+    if (!obj) return null;
+    var i, n;
+    for (i = 0; i < keys.length; i++) {
+      if (obj[keys[i]] == null || obj[keys[i]] === '') continue;
+      n = Number(obj[keys[i]]);
+      if (isFinite(n)) return n;
+    }
+    return null;
+  }
+
+  function applyMacroInterp(cpi, ppi, m2, sf) {
+    var host = $('bond-interp-macro');
+    if (!host) return;
+    var blocks = [];
+    var ppiVal = pickMacroNum(ppi, ['value']);
+    var cpiVal = pickMacroNum(cpi, ['value']);
+    var m2yoy = pickMacroNum(m2, ['m2_yoy', 'm2yoy']);
+    var m2lvl = pickMacroNum(m2, ['m2']);
+    var sfyoy = pickMacroNum(sf, ['inc_yoy', 'yoy', 'sf_yoy', 'inc_month_yoy']);
+    var sflvl = pickMacroNum(sf, ['inc_month']);
+    if (ppiVal != null) {
+      if (ppiVal <= 2) {
+        blocks.push({
+          card: 'macro', label: 'PPI', tone: 'bullish',
+          text: 'PPI ' + ppiVal.toFixed(1) + '% 低位，通胀温和，债市友好',
+        });
+      } else {
+        blocks.push({
+          card: 'macro', label: 'PPI', tone: 'neutral',
+          text: 'PPI ' + ppiVal.toFixed(1) + '%，通胀回升需关注',
+        });
+      }
+    }
+    if (cpiVal != null && cpiVal <= 2) {
+      blocks.push({
+        card: 'macro', label: 'CPI', tone: 'bullish',
+        text: 'CPI ' + cpiVal.toFixed(1) + '% 温和，实际利率为正，货币宽松空间仍在',
+      });
+    }
+    if (m2 && sf) {
+      var x = m2yoy != null ? m2yoy : m2lvl;
+      var y = sfyoy != null ? sfyoy : sflvl;
+      if (x != null && y != null) {
+        var tone = 'neutral';
+        if (m2yoy != null && sfyoy != null) {
+          if (sfyoy > m2yoy) tone = 'bearish';
+          else if (sfyoy < m2yoy) tone = 'bullish';
+        }
+        var xTxt = m2yoy != null ? (m2yoy.toFixed(1) + '%') : String(Math.round(m2lvl));
+        var yTxt = sfyoy != null ? (sfyoy.toFixed(1) + '%') : (String(Math.round(sflvl)) + '亿');
+        blocks.push({
+          card: 'macro', label: '社融', tone: tone,
+          text: 'M2 ' + xTxt + ' vs 社融 ' + yTxt + '：社融-M2 增速差反映融资需求',
+        });
+      }
+    }
+    if (!blocks.length) {
+      host.innerHTML = '';
+      host.appendChild(el('div', { className: 'text-muted' }, '—（宏观数据未更新）'));
+      return;
+    }
+    fillInterpHost(host, blocks, false);
+  }
+
+  function applyNewsInterp(sum) {
+    var host = $('bond-interp-news');
+    if (!host) return;
+    var bull = sum && sum.bullish != null ? Number(sum.bullish) : 0;
+    var bear = sum && sum.bearish != null ? Number(sum.bearish) : 0;
+    var neu = sum && sum.neutral != null ? Number(sum.neutral) : 0;
+    if (!isFinite(bull)) bull = 0;
+    if (!isFinite(bear)) bear = 0;
+    if (!isFinite(neu)) neu = 0;
+    var net = sum && sum.net_score != null ? Number(sum.net_score) : null;
+    var counts = '利空 ' + bear + ' 条/中性 ' + neu + ' 条/利多 ' + bull + ' 条';
+    var extra = (net != null && isFinite(net) && Math.abs(net) >= 15) ? '，情绪显著' : '';
+    var dom = sum && sum.dominant;
+    var block;
+    if (dom === '利空') {
+      block = {
+        card: 'news', label: '快讯情绪', tone: 'bearish',
+        text: '今日债券快讯情绪偏空（' + counts + '），关注风险因素' + extra,
+      };
+    } else if (dom === '利多') {
+      block = {
+        card: 'news', label: '快讯情绪', tone: 'bullish',
+        text: '今日债券快讯情绪偏多（' + counts + '），关注积极因素' + extra,
+      };
+    } else {
+      block = {
+        card: 'news', label: '快讯情绪', tone: 'neutral',
+        text: '今日快讯情绪中性（' + counts + '）' + extra,
+      };
+    }
+    fillInterpHost(host, [block], false);
+  }
+
   async function loadBondSummary() {
     try {
       var data = await api('composite/bond-summary', { timeoutMs: 20000 });
@@ -851,7 +949,8 @@
     var body = el('div', { id: 'bond-macro-body' });
     var card = sectionCard('bond-macro-card', '宏观政策',
       el('span', { className: 'text-muted', style: { fontSize: '12px' } }, '月度/季度数据 · CPI/PPI 无 tushare/macro 端点'),
-      body
+      body,
+      'macro'
     );
     list.appendChild(card);
     showLoading(body);
@@ -887,8 +986,10 @@
         macroCell('LPR 1Y/5Y', lpr ? (dash(lpr['1y'], 2) + ' / ' + dash(lpr['5y'], 2)) : '—', lpr ? ('日期 ' + fmtDate(lpr.date)) : ''),
         macroCell('GDP', gdp && gdp.gdp != null ? dash(gdp.gdp, 0) : '—', gdp ? ((gdp.quarter || '') + ' 同比 ' + dash(gdp.gdp_yoy, 1) + '%') : '季度'),
       ]));
+      applyMacroInterp(cpi, ppi, m2, sf);
     } catch (err) {
       showError(body, '宏观加载失败：' + err.message);
+      applyMacroInterp(null, null, null, null);
     }
   }
 
@@ -1002,10 +1103,12 @@
       if (seq !== _newsSeq) return;
       renderNews(box, filtered);
       applyNewsMeta(meta, data, filtered, rawCount, usedFallback);
+      applyNewsInterp((!usedFallback && data && data.summary) ? data.summary : null);
     } catch (err) {
       if (seq !== _newsSeq) return;
       if (meta) meta.textContent = '查询失败';
       if (fullRebuild) showError(box, '债券资讯加载失败：' + err.message);
+      applyNewsInterp(null);
     } finally {
       if (seq === _newsSeq) _newsController = null;
     }
@@ -1116,7 +1219,7 @@
     var btn = el('button', { className: 'btn btn-secondary btn-sm', id: 'bond-news-refresh-btn', type: 'button' }, '刷新');
     btn.addEventListener('click', function () { loadNews(true); });
     var body = el('div', { id: 'bond-news-content' });
-    list.appendChild(sectionCard('bond-news-card', '债券资讯', el('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, meta, btn), body));
+    list.appendChild(sectionCard('bond-news-card', '债券资讯', el('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, meta, btn), body, 'news'));
   }
 
   async function loadAll(fullRebuild) {

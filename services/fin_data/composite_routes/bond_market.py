@@ -1037,6 +1037,30 @@ def _summary_block(card: str, label: str, text: str, tone: str) -> dict[str, Any
     return {"card": card, "label": label, "text": text, "tone": tone}
 
 
+def _etf_move(etf_list: Any, symbol: str) -> float | None:
+    """ETF 涨跌：优先 change_pct / pct，其次 change；无则跳过。"""
+    if not isinstance(etf_list, list):
+        return None
+    for row in etf_list:
+        if not isinstance(row, dict):
+            continue
+        if symbol not in str(row.get("symbol") or ""):
+            continue
+        for key in ("change_pct", "pct", "change"):
+            val = _as_float(row.get(key))
+            if val is not None:
+                return val
+        return None
+    return None
+
+
+def _dxy_value(fx: dict[str, Any]) -> float | None:
+    raw = fx.get("dxy")
+    if isinstance(raw, dict):
+        return _as_float(raw.get("price") if raw.get("price") is not None else raw.get("value"))
+    return _as_float(raw)
+
+
 def _summary_blocks(items: dict[str, Any]) -> list[dict[str, Any]]:
     """规则解读：缺项跳过，数字全部来自 overview items，不编造。"""
     blocks: list[dict[str, Any]] = []
@@ -1045,6 +1069,10 @@ def _summary_blocks(items: dict[str, Any]) -> list[dict[str, Any]]:
     tips = items.get("us_trycr") if isinstance(items.get("us_trycr"), dict) else {}
     funding = items.get("funding") if isinstance(items.get("funding"), dict) else {}
     futures = items.get("futures")
+    shibor = items.get("shibor") if isinstance(items.get("shibor"), dict) else {}
+    lpr = items.get("lpr") if isinstance(items.get("lpr"), dict) else {}
+    fx = items.get("fx") if isinstance(items.get("fx"), dict) else {}
+    etf_list = items.get("etf")
 
     cn10 = _cn_term(cn, "10Y")
     cn2 = _cn_term(cn, "2Y")
@@ -1124,6 +1152,38 @@ def _summary_blocks(items: dict[str, Any]) -> list[dict[str, Any]]:
                 "bearish",
             ))
 
+    sh_on = _as_float(shibor.get("on"))
+    sh_3m = _as_float(shibor.get("3m"))
+    if sh_on is not None and sh_3m is not None:
+        sh_gap_bp = abs(sh_on - sh_3m) * 100.0
+        gap_txt = f"{sh_gap_bp:.1f}"
+        if sh_gap_bp <= 12:
+            blocks.append(_summary_block(
+                "funding",
+                "期限结构",
+                f"资金期限结构平稳（隔夜 vs 3M 差 {gap_txt}bp），短端无收紧迹象",
+                "neutral",
+            ))
+        else:
+            blocks.append(_summary_block(
+                "funding",
+                "期限结构",
+                f"期限利差走阔 {gap_txt}bp，资金面边际收紧预期",
+                "bearish",
+            ))
+
+    lpr_1y = _as_float(lpr.get("1y"))
+    lpr_5y = _as_float(lpr.get("5y"))
+    if lpr_1y is not None and lpr_5y is not None:
+        lpr_gap_bp = (lpr_5y - lpr_1y) * 100.0
+        if lpr_gap_bp <= 35:
+            blocks.append(_summary_block(
+                "funding",
+                "LPR",
+                f"LPR 期限息差窄（{lpr_gap_bp:.1f}bp），政策取向平坦化",
+                "neutral",
+            ))
+
     tips10 = _as_float(tips.get("y10"))
     if tips10 is not None:
         if tips10 >= 2:
@@ -1139,6 +1199,55 @@ def _summary_blocks(items: dict[str, Any]) -> list[dict[str, Any]]:
                 "实际利率",
                 f"TIPS 实际利率 {tips10:.2f}% 低位，利好金价",
                 "bullish",
+            ))
+
+    dxy = _dxy_value(fx)
+    if dxy is not None:
+        if dxy >= 100:
+            blocks.append(_summary_block(
+                "us",
+                "美元",
+                f"DXY {dxy:.2f} 高位，人民币资产承压，外资流出压力大",
+                "bearish",
+            ))
+        elif dxy >= 98:
+            blocks.append(_summary_block(
+                "us",
+                "美元",
+                f"DXY {dxy:.2f} 偏强，关注外资行为",
+                "neutral",
+            ))
+        else:
+            blocks.append(_summary_block(
+                "us",
+                "美元",
+                "美元走弱，人民币资产压力缓解",
+                "bullish",
+            ))
+
+    tlt_pct = _etf_move(etf_list, "TLT")
+    if tlt_pct is not None:
+        pct_txt = f"{tlt_pct:+.2f}"
+        if tlt_pct <= -1:
+            blocks.append(_summary_block(
+                "us",
+                "TLT",
+                f"TLT 近月 {pct_txt}%，美债长端走弱",
+                "bearish",
+            ))
+        elif tlt_pct >= 1:
+            blocks.append(_summary_block(
+                "us",
+                "TLT",
+                f"TLT 近月 {pct_txt}%，美债长端走强",
+                "bullish",
+            ))
+        else:
+            blocks.append(_summary_block(
+                "us",
+                "TLT",
+                f"TLT 近月 {pct_txt}%，美债长端中性",
+                "neutral",
             ))
 
     t_close = _fut_close(futures, "T")
