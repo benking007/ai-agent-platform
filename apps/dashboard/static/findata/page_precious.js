@@ -67,6 +67,7 @@
     bindPmNewsRefreshBtn();
     bindPmRatioRefreshBtn();
     bindExtraRefreshBtn();
+    bindPmVisibility();
     loadPrecious(true);  // 首次：重建所有卡片
     loadGoldMinerSpread();
     startContextRefresh();
@@ -83,6 +84,7 @@
       stopPmNewsRefresh();
       stopExtraRefresh();
       hideMoveAttributionBar();
+      disposePmCharts();
       _loading = false;
     };
   }
@@ -962,6 +964,7 @@
     var meta = $('au-fut-meta');
     if (!box) return;
     if (fullRebuild) {
+      disposePmChartsIn(box);
       if (meta) meta.textContent = '查询中…';
       showLoading(box);
     }
@@ -974,6 +977,7 @@
       if (seq && seq !== _auAuxRequestSeq) return;
       var rows = (data && (data.items || data.data)) || [];
       if (!rows.length) {
+        disposePmChartsIn(box);
         if (meta) meta.textContent = '共 0 条';
         showEmpty(box, '暂无沪金期货日线');
         return;
@@ -1007,9 +1011,21 @@
   }
 
   function renderAuFut(box, rows) {
-    box.innerHTML = '';
     var sorted = sortByTradeDate(rows);
     var latest = sorted[sorted.length - 1] || {};
+    var dates = [];
+    var closes = [];
+    var ois = [];
+    var i;
+    for (i = 0; i < sorted.length; i++) {
+      dates.push(fmtTradeDate(sorted[i].trade_date));
+      closes.push(toFiniteNum(sorted[i].close));
+      ois.push(toFiniteNum(sorted[i].oi));
+    }
+
+    var stale = box.querySelector('.state-loading, .state-empty, .state-error');
+    if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
+
     var metrics = el('div', { className: 'gold-miner-metrics au-fut-metrics' });
     metrics.append(
       metricCell('收盘', fmtFixed(latest.close, 2), latest.trade_date || '收盘'),
@@ -1023,12 +1039,399 @@
       el('span', { className: 'badge badge-muted' }, latest.change1 != null ? '涨跌 ' + signedFixed(latest.change1) : 'OI'),
     );
     metrics.append(oiCell);
-    box.append(metrics);
-    var chart = renderDualSparkline(
-      sorted.map(function (r) { return r.close; }),
-      sorted.map(function (r) { return r.oi; }),
-    );
-    if (chart) box.append(chart);
+    var oldMetrics = box.querySelector('.au-fut-metrics');
+    if (oldMetrics) box.replaceChild(metrics, oldMetrics);
+    else box.insertBefore(metrics, box.firstChild);
+
+    renderAuFutChart(box, dates, closes, ois);
+  }
+
+  var _pmCharts = [];
+  var _pmPendingEls = [];
+  var _pmResizeHandler = null;
+  var _pmVisObs = null;
+
+  function ensureEcharts() {
+    var e = window.echarts;
+    return (e && typeof e.init === 'function') ? e : null;
+  }
+
+  function toFiniteNum(v) {
+    var n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function fmtTradeDate(d) {
+    var s = String(d || '');
+    if (/^\d{8}$/.test(s)) return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8);
+    return s;
+  }
+
+  function shortTradeDate(d) {
+    var s = fmtTradeDate(d);
+    return s.length >= 10 ? s.slice(5) : s;
+  }
+
+  function pmThemeColors() {
+    var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    return {
+      accent: dark ? '#D97757' : '#C96442',
+      oi: dark ? '#86A789' : '#3F8559',
+      axis: dark ? '#A39E90' : '#8A8578',
+      split: dark ? '#3A3832' : '#E5E1D8',
+      tipBg: dark ? '#2A2824' : '#ffffff',
+      tipBorder: dark ? '#3A3832' : '#E5E1D8',
+      tipText: dark ? '#F5F3EE' : '#2D2B26',
+    };
+  }
+
+  function isPreciousVisible() {
+    var page = document.getElementById('page-precious');
+    if (!page || !page.classList.contains('page-active')) return false;
+    return page.offsetWidth > 0 || page.offsetHeight > 0;
+  }
+
+  function onPmHashChange() {
+    if (isPreciousVisible()) flushPmPendingAndResize();
+  }
+
+  function bindPmVisibility() {
+    if (_pmVisObs) return;
+    var page = document.getElementById('page-precious');
+    if (page && window.MutationObserver) {
+      _pmVisObs = new MutationObserver(function () {
+        if (isPreciousVisible()) flushPmPendingAndResize();
+      });
+      _pmVisObs.observe(page, { attributes: true, attributeFilter: ['class'] });
+    }
+    window.addEventListener('hashchange', onPmHashChange);
+  }
+
+  function queuePmPending(el) {
+    var i;
+    for (i = 0; i < _pmPendingEls.length; i++) {
+      if (_pmPendingEls[i] === el) return;
+    }
+    _pmPendingEls.push(el);
+  }
+
+  function flushPmPendingAndResize() {
+    var els = _pmPendingEls.slice();
+    _pmPendingEls = [];
+    var i;
+    for (i = 0; i < els.length; i++) {
+      try {
+        if (els[i] && typeof els[i]._pmApply === 'function') els[i]._pmApply();
+      } catch (err) {
+        console.error('[precious] echart pending init:', err);
+      }
+    }
+    resizePmCharts();
+  }
+
+  function resizePmCharts() {
+    var i;
+    for (i = 0; i < _pmCharts.length; i++) {
+      try {
+        if (_pmCharts[i] && !_pmCharts[i].isDisposed()) _pmCharts[i].resize();
+      } catch (e) { /* ignore disposed */ }
+    }
+  }
+
+  function ensurePmResizeListener() {
+    if (_pmResizeHandler) return;
+    _pmResizeHandler = function () { resizePmCharts(); };
+    window.addEventListener('resize', _pmResizeHandler);
+  }
+
+  function disposePmChartEl(node) {
+    var echartsLib = ensureEcharts();
+    if (!echartsLib || !node) return;
+    var inst = echartsLib.getInstanceByDom(node);
+    if (!inst) return;
+    try { inst.dispose(); } catch (e) { /* ignore */ }
+    _pmCharts = _pmCharts.filter(function (c) {
+      return c !== inst && c && !c.isDisposed();
+    });
+  }
+
+  function disposePmChartsIn(box) {
+    if (!box) return;
+    var hosts = box.querySelectorAll('.pm-echart-box');
+    var i;
+    for (i = 0; i < hosts.length; i++) disposePmChartEl(hosts[i]);
+  }
+
+  function disposePmCharts() {
+    var i;
+    for (i = 0; i < _pmCharts.length; i++) {
+      try {
+        if (_pmCharts[i] && !_pmCharts[i].isDisposed()) _pmCharts[i].dispose();
+      } catch (e) { /* ignore */ }
+    }
+    _pmCharts = [];
+    _pmPendingEls = [];
+    if (_pmResizeHandler) {
+      window.removeEventListener('resize', _pmResizeHandler);
+      _pmResizeHandler = null;
+    }
+    if (_pmVisObs) {
+      _pmVisObs.disconnect();
+      _pmVisObs = null;
+    }
+    window.removeEventListener('hashchange', onPmHashChange);
+  }
+
+  function initPmChart(el, option) {
+    var echartsLib = ensureEcharts();
+    if (!echartsLib || !el) return null;
+    bindPmVisibility();
+    function apply() {
+      var inst = echartsLib.getInstanceByDom(el);
+      if (!inst) {
+        inst = echartsLib.init(el);
+        _pmCharts.push(inst);
+        ensurePmResizeListener();
+      }
+      inst.setOption(option, true);
+      try { if (!inst.isDisposed()) inst.resize(); } catch (e) { /* ignore */ }
+      return inst;
+    }
+    el._pmApply = apply;
+    if (!isPreciousVisible()) {
+      queuePmPending(el);
+      return echartsLib.getInstanceByDom(el) || null;
+    }
+    return apply();
+  }
+
+  function buildAuFutOption(dates, closes, ois) {
+    var c = pmThemeColors();
+    var labels = [];
+    var i;
+    for (i = 0; i < dates.length; i++) labels.push(shortTradeDate(dates[i]));
+    return {
+      backgroundColor: 'transparent',
+      animation: false,
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: c.tipBg,
+        borderColor: c.tipBorder,
+        textStyle: { color: c.tipText, fontSize: 12 },
+        formatter: function (params) {
+          if (!params || !params.length) return '';
+          var idx = params[0].dataIndex;
+          var lines = [dates[idx] || params[0].axisValue];
+          var j;
+          for (j = 0; j < params.length; j++) {
+            var p = params[j];
+            var v = p.value;
+            lines.push(p.marker + p.seriesName + '：' + (v == null || v === '' ? '--' : v));
+          }
+          return lines.join('<br/>');
+        },
+      },
+      legend: {
+        data: ['收盘', 'OI'],
+        top: 0,
+        textStyle: { color: c.axis, fontSize: 11 },
+      },
+      grid: { top: 30, left: 50, right: 50, bottom: 30 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        boundaryGap: false,
+        axisLabel: { color: c.axis, fontSize: 10, rotate: 45, interval: 'auto' },
+        axisLine: { lineStyle: { color: c.split } },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: '收盘',
+          scale: true,
+          axisLabel: { color: c.axis, fontSize: 10 },
+          splitLine: { lineStyle: { color: c.split } },
+          nameTextStyle: { color: c.axis, fontSize: 10 },
+        },
+        {
+          type: 'value',
+          name: 'OI',
+          scale: true,
+          axisLabel: { color: c.axis, fontSize: 10 },
+          splitLine: { show: false },
+          nameTextStyle: { color: c.axis, fontSize: 10 },
+        },
+      ],
+      series: [
+        {
+          name: '收盘',
+          type: 'line',
+          yAxisIndex: 0,
+          data: closes,
+          showSymbol: false,
+          lineStyle: { width: 1.8, color: c.accent },
+          itemStyle: { color: c.accent },
+        },
+        {
+          name: 'OI',
+          type: 'line',
+          yAxisIndex: 1,
+          data: ois,
+          showSymbol: false,
+          lineStyle: { width: 1.4, color: c.oi },
+          itemStyle: { color: c.oi },
+        },
+      ],
+    };
+  }
+
+  function buildGldOption(dates, tons, changes) {
+    var echartsLib = ensureEcharts();
+    var c = pmThemeColors();
+    var labels = [];
+    var i;
+    for (i = 0; i < dates.length; i++) labels.push(shortTradeDate(dates[i]));
+    var areaColor = 'rgba(201, 100, 66, 0.22)';
+    if (echartsLib && echartsLib.graphic && echartsLib.graphic.LinearGradient) {
+      areaColor = new echartsLib.graphic.LinearGradient(0, 0, 0, 1, [
+        { offset: 0, color: 'rgba(201, 100, 66, 0.35)' },
+        { offset: 1, color: 'rgba(201, 100, 66, 0.02)' },
+      ]);
+    }
+    return {
+      backgroundColor: 'transparent',
+      animation: false,
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: c.tipBg,
+        borderColor: c.tipBorder,
+        textStyle: { color: c.tipText, fontSize: 12 },
+        formatter: function (params) {
+          var p = params && params[0];
+          if (!p) return '';
+          var idx = p.dataIndex;
+          var chg = changes[idx];
+          var chgText = chg == null ? '--' : ((chg >= 0 ? '+' : '') + chg.toFixed(2));
+          return (dates[idx] || p.axisValue) +
+            '<br/>持仓：' + (p.value == null ? '--' : p.value) + ' 吨' +
+            '<br/>日变化：' + chgText + ' 吨';
+        },
+      },
+      legend: { show: false },
+      grid: { top: 30, left: 50, right: 50, bottom: 30 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        boundaryGap: false,
+        axisLabel: { color: c.axis, fontSize: 10, rotate: 45, interval: 'auto' },
+        axisLine: { lineStyle: { color: c.split } },
+      },
+      yAxis: {
+        type: 'value',
+        scale: true,
+        axisLabel: { color: c.axis, fontSize: 10 },
+        splitLine: { lineStyle: { color: c.split } },
+      },
+      series: [
+        {
+          name: 'GLD 持仓',
+          type: 'line',
+          data: tons,
+          showSymbol: false,
+          lineStyle: { width: 1.8, color: c.accent },
+          itemStyle: { color: c.accent },
+          areaStyle: { color: areaColor },
+        },
+      ],
+    };
+  }
+
+  function renderAuFutChart(box, dates, closes, ois) {
+    if (ensureEcharts()) {
+      var wrap = box.querySelector('[data-pm-chart-wrap="au-fut"]');
+      var host;
+      if (!wrap) {
+        var oldSvg = box.querySelector('.au-fut-chart');
+        if (oldSvg && oldSvg.parentNode) oldSvg.parentNode.removeChild(oldSvg);
+        host = el('div', {
+          className: 'pm-echart-box',
+          dataset: { pmChart: 'au-fut' },
+          style: { height: '220px', width: '100%' },
+        });
+        wrap = el('div', {
+          className: 'au-fut-chart pm-echart-wrap',
+          dataset: { pmChartWrap: 'au-fut' },
+        }, host);
+        box.appendChild(wrap);
+      } else {
+        host = wrap.querySelector('.pm-echart-box');
+      }
+      initPmChart(host, buildAuFutOption(dates, closes, ois));
+      return;
+    }
+    var eWrap = box.querySelector('[data-pm-chart-wrap="au-fut"]');
+    if (eWrap) {
+      disposePmChartsIn(eWrap);
+      if (eWrap.parentNode) eWrap.parentNode.removeChild(eWrap);
+    }
+    var prev = box.querySelector('.au-fut-chart');
+    if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+    var chart = renderDualSparkline(closes, ois);
+    if (chart) box.appendChild(chart);
+  }
+
+  function renderGldEtfChart(box, points) {
+    if (!box) return;
+    var dates = [];
+    var tons = [];
+    var changes = [];
+    var i;
+    for (i = 0; i < points.length; i++) {
+      dates.push(fmtTradeDate(points[i].trade_date));
+      tons.push(toFiniteNum(points[i].tons));
+      changes.push(toFiniteNum(points[i].change_tons));
+    }
+    if (ensureEcharts()) {
+      var wrap = box.querySelector('[data-pm-chart-wrap="gld"]');
+      var host;
+      if (!wrap) {
+        var oldSvg = box.querySelector('.gld-etf-chart');
+        if (oldSvg && oldSvg.parentNode) oldSvg.parentNode.removeChild(oldSvg);
+        host = el('div', {
+          className: 'pm-echart-box',
+          dataset: { pmChart: 'gld' },
+          style: { height: '220px', width: '100%' },
+        });
+        wrap = el('div', {
+          className: 'gld-etf-chart au-fut-chart pm-echart-wrap',
+          dataset: { pmChartWrap: 'gld' },
+        },
+          el('div', { className: 'au-fut-legend text-muted' },
+            el('span', { className: 'au-fut-legend-close' }, 'GLD 持仓（吨）'),
+          ),
+          host,
+        );
+        var metrics = box.querySelector('.gold-miner-metrics');
+        if (metrics && metrics.nextSibling) box.insertBefore(wrap, metrics.nextSibling);
+        else box.appendChild(wrap);
+      } else {
+        host = wrap.querySelector('.pm-echart-box');
+      }
+      initPmChart(host, buildGldOption(dates, tons, changes));
+      return;
+    }
+    var eWrap = box.querySelector('[data-pm-chart-wrap="gld"]');
+    if (eWrap) {
+      disposePmChartsIn(eWrap);
+      if (eWrap.parentNode) eWrap.parentNode.removeChild(eWrap);
+    }
+    var chart = renderSparkline(tons);
+    if (!chart) return;
+    var old = box.querySelector('.gld-etf-chart');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var metrics2 = box.querySelector('.gold-miner-metrics');
+    if (metrics2 && metrics2.nextSibling) box.insertBefore(chart, metrics2.nextSibling);
+    else box.appendChild(chart);
   }
 
   function svgNode(tag, attrs) {
@@ -1104,14 +1507,7 @@
       var data = await api('composite/gold-etf-history?product=GLD&days=90', { timeoutMs: 15000 });
       if (seq && seq !== _extraRequestSeq) return;
       var points = (data && data.points) || [];
-      var tons = points.map(function (p) { return p.tons; });
-      var chart = renderSparkline(tons);
-      if (!chart || !box) return;
-      var old = box.querySelector('.gld-etf-chart');
-      if (old && old.parentNode) old.parentNode.removeChild(old);
-      var metrics = box.querySelector('.gold-miner-metrics');
-      if (metrics && metrics.nextSibling) box.insertBefore(chart, metrics.nextSibling);
-      else box.appendChild(chart);
+      renderGldEtfChart(box, points);
     } catch (err) {
       console.error('[precious] gld etf history error:', err);
     }
@@ -1411,6 +1807,7 @@
     _extraController = new AbortController();
     var seq = ++_extraRequestSeq;
     if (fullRebuild) {
+      disposePmChartsIn(box);
       if (meta) meta.textContent = '查询中…';
       showLoading(box);
     }
@@ -1442,8 +1839,11 @@
   }
 
   function renderGoldExtra(box, data) {
+    var gldWrap = box.querySelector('[data-pm-chart-wrap="gld"]');
+    if (gldWrap && gldWrap.parentNode) gldWrap.parentNode.removeChild(gldWrap);
     box.innerHTML = '';
     if (!data || data.error) {
+      if (gldWrap) disposePmChartsIn(gldWrap);
       showEmpty(box, (data && (data.detail || data.error)) || '暂无资金持仓数据');
       return;
     }
@@ -1489,6 +1889,7 @@
           : (ag.error || '不可用')),
     );
     box.append(metrics);
+    if (gldWrap) box.appendChild(gldWrap);
     var lines = data.interpretation || [];
     if (lines.length) {
       var list = el('div', { className: 'gold-miner-messages', style: { marginTop: '12px' } });

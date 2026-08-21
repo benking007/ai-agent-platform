@@ -969,6 +969,7 @@ html[data-theme="dark"] .precious-card.flash-down {
 .au-fut-legend-close::before { background: var(--accent); }
 .au-fut-legend-oi::before { background: var(--text-muted); }
 .au-fut-sparkline { display: block; width: 100%; height: 80px; }
+.pm-echart-box { width: 100%; height: 220px; }
 .gld-etf-sparkline { height: 56px; }
 .gold-move-attr-bar {
   display: flex;

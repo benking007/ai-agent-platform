@@ -984,6 +984,11 @@ html[data-theme="dark"] .fd-scope .precious-card.flash-down {
   height: 80px;
 }
 
+.fd-scope .pm-echart-box {
+  width: 100%;
+  height: 220px;
+}
+
 .fd-scope .gld-etf-sparkline { height: 56px; }
 
 .fd-scope .gold-move-attr-bar {
