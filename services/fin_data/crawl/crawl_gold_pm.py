@@ -23,7 +23,12 @@ from datetime import datetime, timezone
 import _repo_root  # noqa: F401
 
 from composite_routes import gold_market_extra as gme
-from composite_routes.gold_context import _fetch_cftc_cot_gold, sync_cot_weekly
+from composite_routes.gold_context import (
+    _fetch_cftc_cot_gold,
+    _fetch_spot_pair,
+    _fetch_tips_10y,
+    sync_cot_weekly,
+)
 from core.gold_pm_db import (
     get_latest_snapshot,
     holdings_stats,
@@ -44,6 +49,67 @@ SLV_JSON = os.path.join(
     "data",
     "etf_slv_history.json",
 )
+
+
+def _upsert_snapshot_metrics(
+    trade_date: str | None,
+    *,
+    gsr: float | None,
+    xau_usd: float | None,
+    xag_usd: float | None,
+    tips_10y: float | None,
+) -> bool:
+    """只补 4 列；获取失败的列保持原值（NULL 不覆盖）。"""
+    iso = to_iso_date(trade_date)
+    if not iso:
+        return False
+    from core.db import get_connection
+
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE gold_pm_daily_snapshot SET "
+            "gsr = COALESCE(%s, gsr), "
+            "xau_usd = COALESCE(%s, xau_usd), "
+            "xag_usd = COALESCE(%s, xag_usd), "
+            "tips_10y = COALESCE(%s, tips_10y) "
+            "WHERE trade_date = %s",
+            (gsr, xau_usd, xag_usd, tips_10y, iso),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+async def _fetch_core_metrics() -> dict:
+    """金银比/伦敦金/伦敦银走 realtime；TIPS 走 us-trycr 最新一条。失败列留 None。"""
+    xau = xag = gsr = tips = None
+    tips_date = None
+    try:
+        xau, xag = await _fetch_spot_pair()
+        if xau and xag and xag > 0:
+            gsr = round(xau / xag, 2)
+    except Exception as exc:
+        logger.warning("precious-metals 金银价失败: %s", exc)
+    try:
+        today = datetime.now(timezone.utc).strftime("%Y%m%d")
+        series = await _fetch_tips_10y("20230101", today)
+        if series:
+            sorted_tips = sorted(series, key=lambda x: x[0], reverse=True)
+            tips_date, tips = sorted_tips[0]
+    except Exception as exc:
+        logger.warning("us-trycr TIPS 失败: %s", exc)
+    return {
+        "gsr": gsr,
+        "xau_usd": round(xau, 2) if xau else None,
+        "xag_usd": round(xag, 3) if xag else None,
+        "tips_10y": round(float(tips), 3) if tips is not None else None,
+        "tips_date": tips_date,
+    }
 
 
 def _as_ok(value, label: str) -> dict:
@@ -102,9 +168,11 @@ async def _collect(trade_date: str | None) -> dict:
     dxy_fut = asyncio.create_task(gme._fetch_dxy())
     wh_fut = asyncio.create_task(gme._fetch_warehouse(None))
     cot_fut = asyncio.create_task(_fetch_cftc_cot_gold(years=3))
+    metrics_fut = asyncio.create_task(_fetch_core_metrics())
 
-    hist, gld, slv, dxy, wh, cot = await asyncio.gather(
-        hist_fut, gld_fut, slv_fut, dxy_fut, wh_fut, cot_fut, return_exceptions=True
+    hist, gld, slv, dxy, wh, cot, metrics = await asyncio.gather(
+        hist_fut, gld_fut, slv_fut, dxy_fut, wh_fut, cot_fut, metrics_fut,
+        return_exceptions=True,
     )
     if isinstance(hist, Exception):
         logger.error("GLD 全量历史失败: %s", hist)
@@ -116,6 +184,9 @@ async def _collect(trade_date: str | None) -> dict:
     if isinstance(cot, Exception):
         logger.warning("CFTC 抓取失败（字段留空）: %s", cot)
         cot = []
+    if isinstance(metrics, Exception):
+        logger.warning("核心指标抓取失败（4 列留空）: %s", metrics)
+        metrics = {}
 
     gld_rows = []
     for item in hist or []:
@@ -159,6 +230,26 @@ async def _collect(trade_date: str | None) -> dict:
         source="crawl_gold_pm",
         override_date=trade_date,
     )
+    metrics = metrics if isinstance(metrics, dict) else {}
+    if snap_date:
+        try:
+            _upsert_snapshot_metrics(
+                snap_date,
+                gsr=metrics.get("gsr"),
+                xau_usd=metrics.get("xau_usd"),
+                xag_usd=metrics.get("xag_usd"),
+                tips_10y=metrics.get("tips_10y"),
+            )
+            logger.info(
+                "snapshot metrics date=%s gsr=%s xau=%s xag=%s tips=%s",
+                snap_date,
+                metrics.get("gsr"),
+                metrics.get("xau_usd"),
+                metrics.get("xag_usd"),
+                metrics.get("tips_10y"),
+            )
+        except Exception as exc:
+            logger.warning("snapshot 4 列回写失败（不阻断）: %s", exc)
     cot_sync: dict = {"fetched": 0, "upserted": 0, "before": 0, "after": 0, "delta": 0}
     try:
         cot_sync = await sync_cot_weekly(days=60)
@@ -190,6 +281,12 @@ async def _collect(trade_date: str | None) -> dict:
             if latest_cot
             else None
         ),
+        "metrics": {
+            "gsr": metrics.get("gsr"),
+            "xau_usd": metrics.get("xau_usd"),
+            "xag_usd": metrics.get("xag_usd"),
+            "tips_10y": metrics.get("tips_10y"),
+        },
     }
 
 

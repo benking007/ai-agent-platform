@@ -653,7 +653,50 @@ def _history_etf(product: str, days: int) -> dict[str, Any]:
     return _history_payload(metric, days, points, "db:gold_etf_holdings_history")
 
 
+def _history_dxy_from_db(days: int) -> list[tuple[str, float]]:
+    """快照表 dxy 升序，取最近 days 条（trade_date ≤ 今天）。"""
+    today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT trade_date, dxy FROM gold_pm_daily_snapshot "
+                "WHERE dxy IS NOT NULL AND trade_date <= %s "
+                "ORDER BY trade_date DESC LIMIT %s",
+                (today, max(int(days), 1)),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:
+        log.warning("gold-extra-history dxy db failed: %s", exc)
+        return []
+    pairs: list[tuple[str, float]] = []
+    for row in reversed(list(rows or [])):
+        item = dict(row) if not isinstance(row, dict) else row
+        date = _to_iso_date(item.get("trade_date"))
+        val = item.get("dxy")
+        if not date or val is None:
+            continue
+        try:
+            pairs.append((date, float(val)))
+        except (TypeError, ValueError):
+            continue
+    return pairs
+
+
 async def _history_dxy(days: int) -> dict[str, Any]:
+    try:
+        pairs = await asyncio.to_thread(_history_dxy_from_db, days)
+        if len(pairs) >= 2:
+            return _history_payload(
+                "dxy", days, _points_from_pairs(pairs, ndigits=2),
+                "db:gold_pm_daily_snapshot",
+            )
+    except Exception as exc:
+        log.warning("gold-extra-history dxy db path failed: %s", exc)
+
     source = "FXCM 6-pair official weights"
 
     async def _one(code: str) -> tuple[str, dict[str, float]]:

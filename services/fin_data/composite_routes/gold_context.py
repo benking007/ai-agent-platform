@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -53,6 +54,179 @@ def _percentile_of(value: float, series: list[float]) -> float | None:
         return None
     below = sum(1 for x in series if x <= value)
     return round(below / len(series) * 100, 1)
+
+
+_DB_MIN_SAMPLES = 500
+_DB_BUNDLE_TTL = 60
+_db_bundle_cache: dict[str, Any] = {"ts": 0.0, "key": "", "data": None}
+
+
+def _parse_snapshot_rows(rows) -> dict[str, list]:
+    from core.gold_pm_db import to_iso_date
+
+    gsr: list[float] = []
+    xau: list[float] = []
+    xau_pairs: list[tuple[str, float]] = []
+    tips: list[tuple[str, float]] = []
+    for row in rows or []:
+        item = dict(row) if not isinstance(row, dict) else row
+        iso = to_iso_date(item.get("trade_date"))
+        if not iso:
+            continue
+        ymd = iso.replace("-", "")
+        g = item.get("gsr")
+        if g is not None:
+            try:
+                gsr.append(float(g))
+            except (TypeError, ValueError):
+                pass
+        x = item.get("xau_usd")
+        if x is not None:
+            try:
+                xv = float(x)
+                xau.append(xv)
+                xau_pairs.append((ymd, xv))
+            except (TypeError, ValueError):
+                pass
+        t = item.get("tips_10y")
+        if t is not None:
+            try:
+                tips.append((iso, float(t)))
+            except (TypeError, ValueError):
+                pass
+    return {"gsr": gsr, "xau": xau, "xau_pairs": xau_pairs, "tips": tips}
+
+
+def _parse_fund_nav_rows(rows) -> list[tuple[str, float]]:
+    out: list[tuple[str, float]] = []
+    for row in rows or []:
+        item = dict(row) if not isinstance(row, dict) else row
+        nav_date = str(item.get("nav_date") or "").replace("-", "")
+        try:
+            nav = float(item.get("unit_nav"))
+        except (TypeError, ValueError):
+            continue
+        if len(nav_date) >= 8:
+            out.append((nav_date[:8], nav))
+    return out
+
+
+def _parse_cot_rows(rows) -> list[dict[str, Any]]:
+    from core.gold_pm_db import to_iso_date
+
+    out: list[dict[str, Any]] = []
+    for row in rows or []:
+        item = dict(row) if not isinstance(row, dict) else row
+        rd = to_iso_date(item.get("report_date"))
+        if not rd:
+            continue
+        net = item.get("noncomm_net")
+        try:
+            net_v = float(net) if net is not None else None
+        except (TypeError, ValueError):
+            net_v = None
+        out.append({
+            "report_date": rd,
+            "noncomm_long": item.get("noncomm_long") or 0,
+            "noncomm_short": item.get("noncomm_short") or 0,
+            "noncomm_net": net_v,
+            "open_interest": item.get("open_interest") or 0,
+            "source": item.get("source") or "db:gold_cot_weekly",
+        })
+    return out
+
+
+def _load_gold_context_db(years: int, fund_code: str) -> dict[str, Any]:
+    """一次连接读快照指标 + 基金净值 + COT，避免多次打 RDS。"""
+    key = f"{int(years)}:{fund_code}"
+    now = time.time()
+    cached = _db_bundle_cache.get("data")
+    if (
+        cached
+        and _db_bundle_cache.get("key") == key
+        and now - float(_db_bundle_cache.get("ts") or 0) < _DB_BUNDLE_TTL
+    ):
+        return cached
+    empty = {
+        "metrics": {"gsr": [], "xau": [], "xau_pairs": [], "tips": []},
+        "fund": [],
+        "cot": [],
+    }
+    today = datetime.now(BJ_TZ).date()
+    start = today - timedelta(days=365 * max(int(years), 1))
+    cot_cut = today - timedelta(days=max(365 * max(int(years), 1) + 30, 1100))
+    try:
+        import pymysql
+        import pymysql.cursors
+        from core.db_config import (
+            DB_CHARSET,
+            DB_HOST,
+            DB_NAME,
+            DB_PASSWORD,
+            DB_PORT,
+            DB_USER,
+        )
+
+        conn = pymysql.connect(
+            host=DB_HOST,
+            port=DB_PORT,
+            user=DB_USER,
+            password=DB_PASSWORD,
+            database=DB_NAME,
+            charset=DB_CHARSET,
+            cursorclass=pymysql.cursors.DictCursor,
+            connect_timeout=5,
+            read_timeout=8,
+            write_timeout=8,
+        )
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT trade_date, gsr, xau_usd, tips_10y "
+                "FROM gold_pm_daily_snapshot "
+                "WHERE trade_date >= %s AND trade_date <= %s "
+                "ORDER BY trade_date ASC",
+                (start.isoformat(), today.isoformat()),
+            )
+            snap_rows = cur.fetchall()
+            cur.execute(
+                "SELECT nav_date, unit_nav FROM mirror_fund_nav "
+                "WHERE ts_code = %s AND unit_nav IS NOT NULL "
+                "ORDER BY nav_date DESC LIMIT 250",
+                (fund_code,),
+            )
+            fund_rows = cur.fetchall()
+            cur.execute(
+                "SELECT report_date, noncomm_long, noncomm_short, noncomm_net, "
+                "open_interest, source "
+                "FROM gold_cot_weekly WHERE report_date >= %s "
+                "ORDER BY report_date ASC",
+                (cot_cut.isoformat(),),
+            )
+            cot_rows = cur.fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return empty
+    data = {
+        "metrics": _parse_snapshot_rows(snap_rows),
+        "fund": _parse_fund_nav_rows(fund_rows),
+        "cot": _parse_cot_rows(cot_rows),
+    }
+    if data["metrics"]["gsr"] or data["cot"]:
+        _db_bundle_cache["ts"] = time.time()
+        _db_bundle_cache["key"] = key
+        _db_bundle_cache["data"] = data
+    return data
+
+
+def _load_snapshot_metrics(years: int) -> dict[str, list]:
+    """读快照近 N 年 gsr / xau_usd / tips_10y（trade_date ≤ 今天）。"""
+    return _load_gold_context_db(years, "001302.OF")["metrics"]
+
+
+async def _empty_list() -> list:
+    return []
 
 
 async def _fetch_spot_pair() -> tuple[float | None, float | None]:
@@ -285,17 +459,55 @@ async def _fetch_cftc_cot_gold(years: int = 3) -> list[dict[str, Any]]:
     return []
 
 
+def _load_fund_nav_from_db(ts_code: str, limit: int = 250) -> list[tuple[str, float]]:
+    """优先读 mirror_fund_nav，避免 gold-context 再打一遍 tushare HTTP。"""
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT nav_date, unit_nav FROM mirror_fund_nav "
+                "WHERE ts_code = %s AND unit_nav IS NOT NULL "
+                "ORDER BY nav_date DESC LIMIT %s",
+                (ts_code, max(int(limit), 1)),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return []
+    out: list[tuple[str, float]] = []
+    for row in rows or []:
+        item = dict(row) if not isinstance(row, dict) else row
+        nav_date = str(item.get("nav_date") or "").replace("-", "")
+        try:
+            nav = float(item.get("unit_nav"))
+        except (TypeError, ValueError):
+            continue
+        if len(nav_date) >= 8:
+            out.append((nav_date[:8], nav))
+    return out
+
+
 async def _fetch_fund_nav(ts_code: str, limit: int = 250) -> list[tuple[str, float]]:
-    """基金净值（含日期）。"""
+    """基金净值（含日期）。库优先，不足再回退 tushare HTTP。"""
+    db_rows = _load_fund_nav_from_db(ts_code, limit=limit)
+    if len(db_rows) >= 30:
+        return db_rows
     try:
         d = await fetch_json(
             "/api/v1/tushare/fund/nav",
             {"ts_code": ts_code, "limit": limit},
         )
     except Exception:
-        return []
+        return db_rows
     items = (d or {}).get("items") or []
-    return [(it["nav_date"], it["unit_nav"]) for it in items if it.get("nav_date") and it.get("unit_nav") is not None]
+    http_rows = [
+        (it["nav_date"], it["unit_nav"])
+        for it in items
+        if it.get("nav_date") and it.get("unit_nav") is not None
+    ]
+    return http_rows or db_rows
 
 
 def _correlation(xs: list[float], ys: list[float]) -> float | None:
@@ -347,22 +559,45 @@ async def gold_context(
     """黄金中长期分析论据聚合：金银比 + 金价分位 + 实际利率 + 基金跟踪。"""
     start = _back_yyyymmdd(window_years)
     end = _today_yyyymmdd()
-
-    (xau_rt, xag_rt), xau_hist, xag_hist, tips, fund_nav, cot = await asyncio.gather(
+    db_bundle, (xau_rt, xag_rt) = await asyncio.gather(
+        asyncio.to_thread(_load_gold_context_db, window_years, fund_code),
         _fetch_spot_pair(),
-        _fetch_fx_closes("XAUUSD.FXCM", start, end),
-        _fetch_fx_closes("XAGUSD.FXCM", start, end),
-        _fetch_tips_10y(start, end),
-        _fetch_fund_nav(fund_code, limit=250),
-        _fetch_cftc_cot_gold(years=window_years),
     )
+    dbm = db_bundle.get("metrics") or {"gsr": [], "xau": [], "xau_pairs": [], "tips": []}
+    fund_nav = db_bundle.get("fund") or []
+    cot_db = db_bundle.get("cot") or []
+    use_db_gsr = len(dbm["gsr"]) >= _DB_MIN_SAMPLES
+    use_db_xau = len(dbm["xau"]) >= _DB_MIN_SAMPLES
+    use_db_tips = len(dbm["tips"]) >= _DB_MIN_SAMPLES
+
+    need_xau = not use_db_xau
+    need_xag = not use_db_gsr
+    need_tips = not use_db_tips
+    need_fund = len(fund_nav) < 30
+    need_cot = len(cot_db) < 30
+    xau_hist: list[float] = []
+    xag_hist: list[float] = []
+    tips: list[tuple[str, float]] = []
+    cot: list[dict[str, Any]] = _cot_rows_from_db(cot_db) if not need_cot else []
+    if need_xau or need_xag or need_tips or need_fund or need_cot:
+        xau_hist, xag_hist, tips, fund_nav_http, cot_http = await asyncio.gather(
+            _fetch_fx_closes("XAUUSD.FXCM", start, end) if need_xau else _empty_list(),
+            _fetch_fx_closes("XAGUSD.FXCM", start, end) if need_xag else _empty_list(),
+            _fetch_tips_10y(start, end) if need_tips else _empty_list(),
+            _fetch_fund_nav(fund_code, limit=250) if need_fund else _empty_list(),
+            _fetch_cftc_cot_gold(years=window_years) if need_cot else _empty_list(),
+        )
+        if need_fund and fund_nav_http:
+            fund_nav = fund_nav_http
+        if need_cot and cot_http:
+            cot = cot_http
 
     # 层 1：金银比
     gs_block: dict[str, Any] = {"available": False}
     if xau_rt and xag_rt:
         ratio = round(xau_rt / xag_rt, 2)
-        ratio_hist = []
-        if xau_hist and xag_hist:
+        ratio_hist = list(dbm["gsr"]) if use_db_gsr else []
+        if not ratio_hist and xau_hist and xag_hist:
             n = min(len(xau_hist), len(xag_hist))
             ratio_hist = [
                 xau_hist[i] / xag_hist[i]
@@ -375,6 +610,8 @@ async def gold_context(
             flag, note = "BUBBLE_RISK", f"金银比 {ratio} < 50：白银相对超热，常见于牛市末段"
         elif ratio > GS_RATIO_HIGH:
             flag, note = "RECESSION_SIGNAL", f"金银比 {ratio} > 80：白银工业需求弱 / 经济衰退预期"
+        if use_db_gsr:
+            note = f"{note}（库，{len(ratio_hist)} 样本）"
         gs_block = {
             "available": True,
             "current_ratio": ratio,
@@ -388,35 +625,40 @@ async def gold_context(
 
     # 层 2：金价历史分位
     price_block: dict[str, Any] = {"available": False}
-    if xau_rt and xau_hist:
-        pct = _percentile_of(xau_rt, xau_hist)
+    xau_series = list(dbm["xau"]) if use_db_xau else list(xau_hist or [])
+    if xau_rt and xau_series:
+        pct = _percentile_of(xau_rt, xau_series)
         price_flag = "MID"
         if pct is not None and pct >= PCT_HIGH:
             price_flag = "HIGH"
         elif pct is not None and pct <= PCT_LOW:
             price_flag = "LOW"
+        price_note = (
+            f"价格 ${xau_rt:.0f} 处于 {window_years} 年窗口 {pct}% 分位"
+            if pct is not None else "分位计算失败"
+        )
+        if use_db_xau:
+            price_note = f"{price_note}（库，{len(xau_series)} 样本）"
         price_block = {
             "available": True,
             "current_usd_per_oz": xau_rt,
             "window_years": window_years,
-            "window_samples": len(xau_hist),
-            "min": round(min(xau_hist), 2),
-            "max": round(max(xau_hist), 2),
+            "window_samples": len(xau_series),
+            "min": round(min(xau_series), 2),
+            "max": round(max(xau_series), 2),
             "pct_in_window": pct,
             "flag": price_flag,
-            "note": (
-                f"价格 ${xau_rt:.0f} 处于 {window_years} 年窗口 {pct}% 分位"
-                if pct is not None else "分位计算失败"
-            ),
+            "note": price_note,
         }
 
     # 层 3：美 10Y TIPS 实际利率
     rate_block: dict[str, Any] = {"available": False}
-    if tips:
+    tips_pairs = list(dbm["tips"]) if use_db_tips else list(tips or [])
+    if tips_pairs:
         # tips sorted desc by date
-        sorted_tips = sorted(tips, key=lambda x: x[0], reverse=True)
+        sorted_tips = sorted(tips_pairs, key=lambda x: x[0], reverse=True)
         latest_date, latest_y10 = sorted_tips[0]
-        series = [v for _, v in tips]
+        series = [v for _, v in tips_pairs]
         pct = _percentile_of(latest_y10, series)
         # 实际利率与金价负相关 → 利率高分位 = 金价压力大
         rate_flag = "MID"
@@ -426,6 +668,8 @@ async def gold_context(
                 rate_flag, note = "BEARISH_FOR_GOLD", f"实际利率 {latest_y10}% 处高位（{pct}%）→ 金价中长期承压"
             elif pct <= PCT_LOW:
                 rate_flag, note = "BULLISH_FOR_GOLD", f"实际利率 {latest_y10}% 处低位（{pct}%）→ 金价中长期受益"
+        if use_db_tips:
+            note = f"{note}（库，{len(series)} 样本）"
         rate_block = {
             "available": True,
             "as_of": latest_date,
@@ -439,20 +683,22 @@ async def gold_context(
 
     # 层 4：001302 跟踪质量（NAV vs XAUUSD）
     corr_block: dict[str, Any] = {"available": False}
-    if fund_nav and xau_hist:
+    if fund_nav and (use_db_xau or xau_hist):
         # 把 XAUUSD 转成 (date, close) 序列，date 是 trade_date YYYYMMDD
-        try:
-            d = await fetch_json(
-                "/api/v1/tushare/fx/daily",
-                {"ts_code": "XAUUSD.FXCM", "start_date": start, "end_date": end, "limit": 1000},
-            )
-            xau_pairs = [
-                (it["trade_date"], it["bid_close"])
-                for it in (d or {}).get("items") or []
-                if it.get("trade_date") and it.get("bid_close")
-            ]
-        except Exception:
-            xau_pairs = []
+        xau_pairs: list[tuple[str, float]] = list(dbm["xau_pairs"]) if use_db_xau else []
+        if not xau_pairs:
+            try:
+                d = await fetch_json(
+                    "/api/v1/tushare/fx/daily",
+                    {"ts_code": "XAUUSD.FXCM", "start_date": start, "end_date": end, "limit": 1000},
+                )
+                xau_pairs = [
+                    (it["trade_date"], it["bid_close"])
+                    for it in (d or {}).get("items") or []
+                    if it.get("trade_date") and it.get("bid_close")
+                ]
+            except Exception:
+                xau_pairs = []
 
         if xau_pairs and fund_nav:
             a30, b30 = _align_pct_changes(fund_nav, xau_pairs, window=30)
