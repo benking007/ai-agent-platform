@@ -948,6 +948,32 @@ html[data-theme="dark"] .fd-scope .precious-card.flash-down {
   font-variant-numeric: tabular-nums;
 }
 
+.fd-scope .pm-metric-tab {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.fd-scope .pm-metric-tab:hover {
+  border-color: var(--accent-ring);
+}
+
+.fd-scope .pm-metric-tab.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+
+.fd-scope .pm-extra-chart-hint {
+  margin-top: 12px;
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
 .fd-scope .gold-macro-note {
   font-size: 11px;
   line-height: 1.45;

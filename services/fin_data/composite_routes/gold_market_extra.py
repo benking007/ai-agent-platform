@@ -47,6 +47,7 @@ UA = (
 )
 
 # DXY 官方权重公式的 6 个 FXCM 货币对
+DXY_BASE = 50.14348112
 DXY_PAIRS = [
     ("EURUSD.FXCM", -0.576),
     ("USDJPY.FXCM", 0.136),
@@ -55,6 +56,9 @@ DXY_PAIRS = [
     ("USDSEK.FXCM", 0.042),
     ("USDCHF.FXCM", 0.036),
 ]
+_HISTORY_METRICS = {"gld", "slv", "dxy", "au_wh", "ag_wh"}
+_HISTORY_NOTE = "历史数据积累中"
+_TTL_HISTORY = 30 * 60
 
 # SLV 历史记录文件（日变化 = 本次 - 上次抓取），放 fin-data data 目录
 SLV_HIST_FILE = os.path.join(
@@ -329,6 +333,60 @@ async def _fetch_slv() -> dict:
 
 # ---------- DXY：FXCM 六币种官方权重 ----------
 
+def _dxy_from_closes(closes: dict[str, float]) -> float:
+    """DXY = 50.14348112 × 六币种官方权重幂积。缺任一币种会抛 KeyError。"""
+    v = DXY_BASE
+    for code, w in DXY_PAIRS:
+        v *= closes[code] ** w
+    return v
+
+
+def _to_iso_date(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d")
+    s = str(value).strip()
+    if len(s) >= 10 and s[4:5] == "-" and s[7:8] == "-":
+        return s[:10]
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if len(digits) >= 8:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return None
+
+
+def _points_from_pairs(pairs: list[tuple[str, float]], *, ndigits: int = 2) -> list[dict[str, Any]]:
+    """pairs 已按日期升序；(date, value) → {date, value, change=当日-前日}。"""
+    out: list[dict[str, Any]] = []
+    prev: float | None = None
+    for date, value in pairs:
+        change = round(value - prev, ndigits) if prev is not None else None
+        out.append({"date": date, "value": value, "change": change})
+        prev = value
+    return out
+
+
+def _history_payload(
+    metric: str,
+    days: int,
+    points: list[dict[str, Any]],
+    source: str,
+    note: str | None = None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "success": True,
+        "metric": metric,
+        "days": days,
+        "points": points,
+        "source": source,
+    }
+    if note:
+        out["note"] = note
+    elif len(points) < 2:
+        out["note"] = _HISTORY_NOTE
+    return out
+
+
 async def _fetch_dxy() -> dict:
     cached = _cached_or("dxy", _TTL_DXY)
     if cached:
@@ -348,10 +406,7 @@ async def _fetch_dxy() -> dict:
 
     def calc(day_idx: int) -> float | None:
         try:
-            v = 50.14348112
-            for code, w in DXY_PAIRS:
-                v *= closes[code][day_idx] ** w
-            return v
+            return _dxy_from_closes({code: closes[code][day_idx] for code, _w in DXY_PAIRS})
         except Exception:
             return None
 
@@ -572,6 +627,136 @@ async def gold_etf_history(
         "points": points,
         "source": "db:gold_etf_holdings_history",
     }
+
+
+def _history_etf(product: str, days: int) -> dict[str, Any]:
+    from core.gold_pm_db import get_etf_history
+
+    metric = product.lower()
+    try:
+        rows = get_etf_history(product, days=days)
+    except Exception as exc:
+        log.warning("gold-extra-history etf failed product=%s days=%s err=%s", product, days, exc)
+        rows = []
+    points: list[dict[str, Any]] = []
+    for row in rows or []:
+        date = _to_iso_date(row.get("trade_date"))
+        tons = row.get("tons")
+        if not date or tons is None:
+            continue
+        chg = row.get("change_tons")
+        points.append({
+            "date": date,
+            "value": float(tons),
+            "change": None if chg is None else float(chg),
+        })
+    return _history_payload(metric, days, points, "db:gold_etf_holdings_history")
+
+
+async def _history_dxy(days: int) -> dict[str, Any]:
+    source = "FXCM 6-pair official weights"
+
+    async def _one(code: str) -> tuple[str, dict[str, float]]:
+        try:
+            d = await fetch_json(
+                "/api/v1/tushare/fx/daily",
+                {"ts_code": code, "limit": min(days + 40, 365 + 40)},
+            )
+            items = (d or {}).get("items") or []
+            out: dict[str, float] = {}
+            for it in items:
+                date = _to_iso_date(it.get("trade_date"))
+                close = it.get("bid_close")
+                if date and close is not None:
+                    out[date] = float(close)
+            return code, out
+        except Exception as exc:
+            log.warning("gold-extra-history dxy pair %s failed: %s", code, exc)
+            return code, {}
+
+    results = await asyncio.gather(*[_one(code) for code, _w in DXY_PAIRS])
+    by_code = {code: mapping for code, mapping in results}
+    if any(len(by_code.get(code) or {}) == 0 for code, _w in DXY_PAIRS):
+        return _history_payload("dxy", days, [], source)
+    common: set[str] | None = None
+    for code, _w in DXY_PAIRS:
+        keys = set(by_code[code].keys())
+        common = keys if common is None else common & keys
+    pairs: list[tuple[str, float]] = []
+    for date in sorted(common or []):
+        try:
+            value = round(_dxy_from_closes({c: by_code[c][date] for c, _w in DXY_PAIRS}), 2)
+            pairs.append((date, value))
+        except Exception:
+            continue
+    if len(pairs) > days:
+        pairs = pairs[-days:]
+    return _history_payload("dxy", days, _points_from_pairs(pairs, ndigits=2), source)
+
+
+async def _history_warehouse(symbol: str, metric: str, days: int) -> dict[str, Any]:
+    source = "SHFE fut/wsr"
+    today = datetime.now(timezone(timedelta(hours=8))).date()
+    start = (today - timedelta(days=days)).strftime("%Y%m%d")
+    end = today.strftime("%Y%m%d")
+    try:
+        d = await fetch_json(
+            "/api/v1/tushare/fut/wsr",
+            {
+                "symbol": symbol,
+                "start_date": start,
+                "end_date": end,
+                "limit": 6000,
+            },
+        )
+        items = (d or {}).get("items") or []
+    except Exception as exc:
+        log.warning("gold-extra-history warehouse %s failed: %s", symbol, exc)
+        return _history_payload(metric, days, [], source)
+    by_date: dict[str, float] = {}
+    for it in items:
+        date = _to_iso_date(it.get("trade_date"))
+        if not date:
+            continue
+        try:
+            vol = float(it.get("vol") or 0)
+        except (TypeError, ValueError):
+            continue
+        by_date[date] = by_date.get(date, 0.0) + vol
+    pairs = [(date, round(by_date[date], 2)) for date in sorted(by_date)]
+    return _history_payload(metric, days, _points_from_pairs(pairs, ndigits=2), source)
+
+
+@router.get("/gold-extra-history")
+async def gold_extra_history(
+    metric: str = Query("gld", description="gld|slv|dxy|au_wh|ag_wh"),
+    days: int = Query(90, ge=1, le=365),
+) -> dict:
+    """资金持仓与库存历史曲线：GLD/SLV/DXY/沪金仓单/沪银仓单。"""
+    metric = (metric or "gld").strip().lower()
+    if metric not in _HISTORY_METRICS:
+        return {
+            "success": False,
+            "metric": metric,
+            "days": days,
+            "points": [],
+            "source": "",
+            "note": "metric must be gld|slv|dxy|au_wh|ag_wh",
+        }
+    cache_key = f"extra_hist:{metric}:{days}"
+    cached = _cached_or(cache_key, _TTL_HISTORY)
+    if cached:
+        return cached
+    if metric in {"gld", "slv"}:
+        data = await asyncio.to_thread(_history_etf, metric.upper(), days)
+    elif metric == "dxy":
+        data = await _history_dxy(days)
+    elif metric == "au_wh":
+        data = await _history_warehouse("AU", "au_wh", days)
+    else:
+        data = await _history_warehouse("AG", "ag_wh", days)
+    _store(cache_key, data)
+    return data
 
 
 @router.get("/gold-market-extra")
