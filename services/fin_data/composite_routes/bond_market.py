@@ -1,6 +1,6 @@
 """/api/v1/composite/bond-* — 债券看板 MVP 聚合。
 
-全部走内部 HTTP（fetch_json / POST macro/query），不落库、不改既有端点。
+内部 HTTP（fetch_json / POST macro/query）+ 问财空时读 bond_daily_snapshot。
 模块级缓存：成功 30min / 失败 5min。问财并发 ≤4；单项失败置空，整体仍 200。
 
 数据源（已确认，禁止换源）：
@@ -18,7 +18,8 @@ import json
 import logging
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -462,6 +463,107 @@ def _funding_point(payload: dict[str, Any] | None) -> dict[str, Any] | None:
     return None
 
 
+_SNAP_CN_COLS = (
+    ("1Y", "cn_1y", "M005959894"),
+    ("2Y", "cn_2y", "L001618718"),
+    ("5Y", "cn_5y", "L001618546"),
+    ("10Y", "cn_10y", "M005959895"),
+    ("30Y", "cn_30y", "L001620157"),
+)
+
+
+def _snap_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, Decimal):
+        value = float(value)
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    if n != n:
+        return None
+    return n
+
+
+def _snap_iso(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d")
+    if isinstance(value, date):
+        return value.strftime("%Y-%m-%d")
+    s = str(value).strip()
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if len(digits) >= 8:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return None
+
+
+def _snapshot_db_latest() -> dict[str, Any] | None:
+    """读 bond_daily_snapshot 最新一行，转 items 同构的 cn_curve / funding。"""
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                "SELECT trade_date, cn_1y, cn_2y, cn_5y, cn_10y, cn_30y, "
+                "dr007, policy_rate, drift_bp, collected_at, `source` "
+                "FROM bond_daily_snapshot ORDER BY trade_date DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond snapshot db read fail err=%s", exc)
+        return None
+    if not row:
+        return None
+    data = dict(row) if not isinstance(row, dict) else row
+    trade_iso = _snap_iso(data.get("trade_date"))
+    if not trade_iso:
+        return None
+    trade_ymd = trade_iso.replace("-", "")
+    note = f"库，{trade_iso}"
+    cn_curve: list[dict[str, Any]] = []
+    for term, col, mid in _SNAP_CN_COLS:
+        val = _snap_float(data.get(col))
+        if val is None:
+            continue
+        cn_curve.append(
+            {
+                "term": term,
+                "value": val,
+                "date": trade_ymd,
+                "macro_id": mid,
+                "source": SRC_CN,
+                "note": note,
+            }
+        )
+    dr007_v = _snap_float(data.get("dr007"))
+    policy_v = _snap_float(data.get("policy_rate"))
+    funding = {
+        "dr007_latest": {"date": trade_ymd, "value": dr007_v} if dr007_v is not None else None,
+        "dr007_hist": None,
+        "policy_rate": (
+            {"date": trade_ymd, "value": policy_v, "name": "七日逆回购利率"}
+            if policy_v is not None
+            else None
+        ),
+        "drift_bp": _snap_float(data.get("drift_bp")),
+        "note": note,
+    }
+    has_funding = bool(funding["dr007_latest"] or funding["policy_rate"])
+    if not cn_curve and not has_funding:
+        return None
+    return {
+        "trade_date": trade_iso,
+        "cn_curve": cn_curve,
+        "funding": funding,
+        "note": note,
+    }
+
+
 async def _funding_block() -> dict[str, Any]:
     """问财 DR007 + 7 天逆回购；单项失败置 null，不伪造；异常不拖垮 overview。"""
     empty = {
@@ -561,10 +663,21 @@ async def _build_overview() -> dict[str, Any]:
     )
 
     cn_curve = [p for p in cn_points if p]
-    # 问财核心块全空（额度受限/上游无数据）→ 标记降级，_cached_endpoint 回退 stale
     funding_degraded = not (
         (isinstance(funding, dict) and (funding.get("dr007_latest") or funding.get("policy_rate")))
     )
+    snap = None
+    if len(cn_curve) == 0 and funding_degraded:
+        snap = _snapshot_db_latest()
+        if snap:
+            if snap.get("cn_curve"):
+                cn_curve = list(snap["cn_curve"])
+            if isinstance(snap.get("funding"), dict):
+                funding = snap["funding"]
+            notes.append(snap.get("note") or f"库，{snap.get('trade_date')}")
+            funding_degraded = not (
+                funding.get("dr007_latest") or funding.get("policy_rate")
+            )
     if len(cn_curve) < 5:
         notes.append(f"中债曲线仅拿到 {len(cn_curve)}/5 个期限")
         if len(cn_curve) == 0 and funding_degraded:
@@ -632,7 +745,7 @@ async def _build_overview() -> dict[str, Any]:
             "drift_bp": None,
             "note": SRC_FUNDING_IWC,
         }
-    # 问财核心块全空（额度受限/上游无数据）→ 标记降级，_cached_endpoint 回退 stale（上面已判，此处仅兜底非 dict）
+    # 问财空但库有 → 不算 degraded；库也空才降级回退 stale
     if len(cn_curve) == 0 and funding_degraded:
         data_degraded = True
     if not fx.get("usdcny"):

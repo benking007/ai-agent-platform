@@ -1,6 +1,6 @@
 # fin-data 数据字典（单库模型）
 
-> 更新：2026-08-21。覆盖唯一业务库 `fin-data` 全部 **91** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张，见 §F）。
+> 更新：2026-08-21。覆盖唯一业务库 `fin-data` 全部 **92** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张见 §F + `bond_daily_snapshot` 1 张见 §G）。
 > 架构与读写路径：[`ARCHITECTURE.md`](./ARCHITECTURE.md)。
 > 字段来源：本文件 2026-08-20 多 schema 抽取、`docs/DATABASE.md`、`data_mirror/_schema.py`、迁移/退役报告、建表 SQL。资料没有的标 **待补**，不编造。
 > 迁入时行数为 `reports/migration_20260820.md` 的 `COUNT(*)`（精确）；老表行数若引自 `db_inventory.md` 则为 InnoDB **估算**，已注明。
@@ -16,9 +16,10 @@
 | `text_*` | 6 | 快讯 / 研报 / 公告 / 观点 |
 | `ops_*` | 6 | 任务 / 巡检 |
 | `gold_*` | 3 | 贵金属每日快照 / ETF 持仓历史 / CFTC COT（2026-08-21 新增，见 §F） |
+| `bond_*` | 1 | 债券每日快照（2026-08-21 新增，见 §G） |
 | 在用老表 | 40 | 平铺名，crawl / mirror / 运营等 |
 | `cz_strategy_*_bak_20260820` | 7 | cz100 回测备份（误删后恢复） |
-| **合计** | **91** | |
+| **合计** | **92** | |
 
 ---
 
@@ -872,3 +873,17 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | 用途 | COMEX 金 CFTC COT 周持仓历史（Socrata 回填 155 行），支撑 gold-context 分位/周变 |
 | 来源 / 频率 | Socrata 公开 API；crawl_gold_pm.py 每日增量；周频数据 |
 | 关键字段 | `report_date` DATE PK；`noncomm_long`/`noncomm_short`/`noncomm_net`；`open_interest`；`net_pct_in_window`/`weekly_net_change`；`window_samples`；`updated_at` |
+
+---
+
+# G. 债券 bond_*（1，2026-08-21 新增）
+
+> 专题文档（采集链路 / 端点 / 口径 / 已知限制）：[`BOND_PM.md`](./BOND_PM.md)。
+
+### `bond_daily_snapshot`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 债券每日快照：中债即期 5 期限、美债 / TIPS、DR007 / 政策利率、Shibor / LPR、国债期货、DXY、中美 10Y 利差 |
+| 来源 / 频率 | `crawl/crawl_bond_daily.py` 工作日 8:40（cron_tasks source_id=`bond_daily`）；幂等 upsert |
+| 关键字段 | `trade_date` DATE PK；`cn_1y`/`cn_2y`/`cn_5y`/`cn_10y`/`cn_30y`；`us_y2`/`us_y5`/`us_y10`/`us_y30`/`us_tips_10y`；`dr007`/`policy_rate`/`drift_bp`；`shibor_on`/`shibor_3m`；`lpr_1y`/`lpr_5y`；`fut_t`/`fut_tf`/`fut_ts`；`dxy`；`cn_us_spread`；`collected_at`/`source` |

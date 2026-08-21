@@ -38,6 +38,9 @@ SOURCE_COMMANDS = {
     "gold_pm_daily": [_PYTHON, "crawl/crawl_gold_pm.py"],
     "gold_pm_freshness": [_PYTHON, "crawl/crawl_gold_pm_freshness.py"],
     "gold_daily_brief": [_PYTHON, "crawl/crawl_gold_daily_brief.py"],
+    "bond_daily": [_PYTHON, "crawl/crawl_bond_daily.py"],
+    "bond_freshness": [_PYTHON, "crawl/crawl_bond_freshness.py"],
+    "bond_daily_brief": [_PYTHON, "crawl/crawl_bond_daily_brief.py"],
     "hk_kline_stats": [_PYTHON, "crawl/crawl_hk_kline_stats.py"],
     # ASPD 四任务（2026-08-20 修复）：默认全市场 5512 只会在 run_task_impl 1800s 超时。
     # 加 --limit 单批切片，脚本有 resume（state json），多日滚动扫完；勿传 --no-resume。
@@ -219,6 +222,21 @@ BUILTIN_CRON_TASKS = {
     "gold_daily_brief": {
         "label": "贵金属每日晨报（08:50 工作日）",
         "cron_expr": "50 8 * * 0-4",
+        "enabled": 1,
+    },
+    "bond_daily": {
+        "label": "债券日快照（工作日 8:40）",
+        "cron_expr": "40 8 * * 0-4",
+        "enabled": 1,
+    },
+    "bond_freshness": {
+        "label": "债券快照新鲜度巡检（工作日 9:30）",
+        "cron_expr": "30 9 * * 0-4",
+        "enabled": 1,
+    },
+    "bond_daily_brief": {
+        "label": "债券晨报（工作日 8:55）",
+        "cron_expr": "55 8 * * 0-4",
         "enabled": 1,
     },
 }
