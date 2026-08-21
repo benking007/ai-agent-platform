@@ -1,0 +1,109 @@
+# 贵金属数据专题（GOLD_PM）
+
+> 更新：2026-08-21。覆盖贵金属看板的数据字典、采集链路、复合端点、口径与已知限制。
+> 相关页面：dashboard「贵金属行情」（apps/dashboard/static/findata/page_precious.js）。
+
+## 1. 定位
+
+贵金属模块是 dashboard「贵金属行情」页的数据底座：把**外部抓取、无稳定历史源**的数据
+（GLD/SLV ETF 持仓、DXY、上期所仓单、CFTC COT）持久化到 fin-data MySQL，形成每日快照
+与逐日历史；复合端点读库优先、抓取兜底，前端展示 10 个区块。
+
+## 2. 数据字典（3 张新表，2026-08-21）
+
+### `gold_pm_daily_snapshot` — 贵金属每日快照（每日一行，PK trade_date）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `trade_date` | DATE PK | 数据日期（取 GLD 数据日，YYYY-MM-DD） |
+| `gld_tons` / `gld_tons_chg` | DECIMAL(12,2)/(10,2) | GLD 持仓吨数 / 较上日变化 |
+| `slv_tons` / `slv_tons_chg` | DECIMAL(12,2)/(10,2) | SLV 持仓吨数 / 较上日变化 |
+| `dxy` / `dxy_pct_chg` | DECIMAL(8,3)/(8,3) | 美元指数（FXCM 六币种官方权重）/ 日涨跌% |
+| `au_wh_kg` / `au_wh_chg_kg` | DECIMAL(14,2)/(12,2) | 沪金仓单（千克）/ 日变化 |
+| `ag_wh_kg` / `ag_wh_chg_kg` | DECIMAL(14,2)/(12,2) | 沪银仓单（千克，多仓库合计）/ 日变化 |
+| `cftc_gold_net` / `cftc_as_of` | DECIMAL(14,2)/DATE | CFTC COMEX 金非商业净多 / 报告日 |
+| `collected_at` / `source` | DATETIME / VARCHAR(64) | 采集时间 / 数据源标识 |
+
+- 来源：`crawl/crawl_gold_pm.py`（cron_tasks id=33，工作日 8:40，APScheduler 星期 0=周一）
+- 写入：INSERT ... ON DUPLICATE KEY UPDATE（幂等）
+- 读取：`/api/v1/composite/gold-market-extra` 读库优先（db_hit=true），未命中才抓取并回写
+
+### `gold_etf_holdings_history` — ETF 持仓逐日历史（PK trade_date+product）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `trade_date` | DATE PK | 数据日期 |
+| `product` | VARCHAR(8) PK | GLD / SLV |
+| `tons` / `change_tons` | DECIMAL(12,2)/(10,2) | 持仓吨数 / 较上日变化 |
+| `ounces` | DECIMAL(20,2) | 总盎司（GLD 有，SLV 无） |
+| `nav_usd` | DECIMAL(20,2) | 总净值美元（GLD 有，SLV 无） |
+| `source` | VARCHAR(64) | SPDR historical-archive / iShares SSR |
+
+- GLD 全量回填 5471 行（2026-08-21）；SLV 自 2026-08-21 起每日追加（迁移自 data/etf_slv_history.json，json 已删除）
+- 读取：`/api/v1/composite/gold-etf-history?product=GLD&days=90`
+
+### `gold_cot_weekly` — CFTC COT 周持仓历史（PK report_date）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `report_date` | DATE PK | CFTC 报告日（周二发布、周五数据） |
+| `noncomm_long` / `noncomm_short` / `noncomm_net` | DECIMAL(14,2) | 非商业多/空/净持仓 |
+| `open_interest` | DECIMAL(14,2) | 总持仓 |
+| `net_pct_in_window` | DECIMAL(6,2) | 净多在窗口内百分位（≥30 条样本才计算） |
+| `weekly_net_change` | DECIMAL(14,2) | 较上周净多变化 |
+| `window_samples` / `source` | INT / VARCHAR(64) | 分位样本数 / socrata |
+| `updated_at` | DATETIME | 更新时间 |
+
+- 回填 155 行（2023-08 起，Socrata 公开 API 免 key）；crawl_gold_pm.py 每日增量同步
+- `gold-context` 的 CFTC 论据：读库计算分位/周变（≥30 条）→ 库不足才回退 Socrata 并回写
+
+## 3. 采集链路
+
+```
+外部源                                            采集任务                        MySQL               复合端点                    前端
+SPDR api.spdrgoldshares.com xlsx ─┐                                             ┌→ gold_pm_daily_snapshot ──┐
+iShares 产品页 SSR（cookie+ajax） ─┼→ crawl/crawl_gold_pm.py（工作日 8:40）→ 落库 ─┼→ gold_etf_holdings_history ─┼→ /api/v1/composite/* ─→ dashboard 贵金属页
+Socrata CFTC（每周增量）          ─┤                                             └→ gold_cot_weekly ─────────┘
+FXCM 六币种（DXY 计算）           ─┤
+tushare fut/wsr（仓单区间）       ─┘
+```
+
+- 采集幂等（INSERT IGNORE / ON DUPLICATE KEY UPDATE），可重复执行
+- 晨报：`crawl/crawl_gold_daily_brief.py`（cron_tasks id=34，工作日 8:50）→ reports/gold_daily_brief_YYYYMMDD.md + 钉钉推送（redk dispatch 机制，事件 key 幂等）
+
+## 4. 复合端点清单（/api/v1/composite/）
+
+| 端点 | 数据 | 缓存/读库 |
+|---|---|---|
+| `gold-market-extra` | GLD/SLV 持仓 + DXY + 金银仓单 + 解读 | 读库优先（当日快照），未命中抓取并回写；ETF/仓单 6h、DXY 30min |
+| `gold-etf-history` | ETF 持仓逐日序列（GLD/SLV，days≤500） | 库 |
+| `gold-extra-history` | 走势序列 gld/slv/dxy/au_wh/ag_wh（days≤365） | GLD/SLV 库；DXY FXCM 重算；仓单 fut/wsr 区间；30min |
+| `gold-cross-ratios` | 金铂/金铜/金油比 + 矿业指数 GDX/GDXJ/SIL/SILJ + 解读（金铜/金油 90 日分位） | yfinance 6h（限频 10min 失败缓存）；国内口径回退 SHFE/INE |
+| `gold-news-sentiment` | 快讯情绪打分（利多/利空/中性 + 词表匹配） | 60s |
+| `gold-move-attribution` | 异动归因（方向 + 情绪快讯 top3 + 宏观论据） | 无 |
+| `gold-context` | 中长期 5 层论据（金银比/价格分位/TIPS/CFTC/基金跟踪）+ 解读 | CFTC 读 gold_cot_weekly；其余实时 |
+| `gold-spread` / `gold-miner-spread` | 沪金内外盘价差 / 金矿股背离 | 实时 |
+
+## 5. 口径说明（重要）
+
+- **伦敦金/银/铂/钯**：USD/oz（FXCM 实时）；**上金所/沪金**：元/克（SGE push2 / SHFE 日线）
+- **DXY**：FXCM 六币种官方权重 = 50.14348112 × EURUSD^-0.576 × USDJPY^0.136 × GBPUSD^-0.119 × USDCAD^0.091 × USDSEK^0.042 × USDCHF^0.036
+- **金铜比（国内口径）**：沪金主力（元/克）÷ 沪铜主力（元/克=元/吨÷1e6），当前 ~9000 量级（1 克金 ≈ N 克铜）；**金油比（国内口径）**：沪金（元/盎司=元/克×31.1035）÷ INE SC 原油（元/桶）
+- **分位**：金银比 3 年分位（FXCM 历史）；金铜/金油 90 日分位（SHFE/INE 日线现算）；价格分位 3 年（FXCM XAUUSD）
+- 页面与晨报均标注口径，禁止混用
+
+## 6. 已知限制（2026-08-21）
+
+| 项 | 现状 |
+|---|---|
+| yfinance 限频 | HG=F/CL=F 超时 → 金铜/金油走国内口径；GDX 等矿业指数无国内替代，显示 --（国际口径代码保留，源恢复自动生效） |
+| SLV 历史 | 仅 1 日（2026-08-21 起每日追加），走势图显示"历史数据积累中" |
+| CFTC | 周频（周五数据周二发布），有 1-2 天延迟；分位窗口 ≥30 周才有效 |
+| 周末新鲜度 | 快照 trade_date 超 1 天 → gold-market-extra 回落实时抓取并回写 |
+| 快讯过滤 | 包含词 16 个 + 排除词（金融/银行/基金/金银花），可能漏判语义（如"利好"类需词表补充） |
+
+## 7. 相关文档
+
+- 表结构全量：`DATA_DICTIONARY.md`（§F gold_*）
+- 服务架构：`ARCHITECTURE.md`（§6.x 贵金属专题链路）
+- 看板方案与变更记录：`/root/.agim-workspaces/agim/PROJECTS/precious-dashboard-upgrade.md`

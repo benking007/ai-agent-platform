@@ -332,6 +332,8 @@ cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文
 
 **策略 / 情绪 / 龙头**：策略读多源 API 结果；情绪写 `flow_sentiment`（及开关控制的 `sentiment_cache`）；龙头只写老 `industry_*`。
 
+**贵金属专题（2026-08-21）**：外部抓取（SPDR xlsx / iShares SSR / Socrata CFTC / FXCM / tushare fut+wsr）→ `crawl/crawl_gold_pm.py`（工作日 8:40）→ `gold_pm_daily_snapshot` / `gold_etf_holdings_history` / `gold_cot_weekly` → `/api/v1/composite/gold-*` 读库优先（db_hit）→ dashboard 贵金属页；晨报 `crawl_gold_daily_brief.py`（8:50）→ reports/ + 钉钉推送。详见 [`GOLD_PM.md`](./GOLD_PM.md)。
+
 ---
 
 ## 7. 安全与凭证（摘要）

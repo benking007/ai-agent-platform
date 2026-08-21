@@ -1,6 +1,6 @@
 # fin-data 数据字典（单库模型）
 
-> 更新：2026-08-21。覆盖唯一业务库 `fin-data` 全部 **88** 张表。
+> 更新：2026-08-21。覆盖唯一业务库 `fin-data` 全部 **91** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张，见 §F）。
 > 架构与读写路径：[`ARCHITECTURE.md`](./ARCHITECTURE.md)。
 > 字段来源：本文件 2026-08-20 多 schema 抽取、`docs/DATABASE.md`、`data_mirror/_schema.py`、迁移/退役报告、建表 SQL。资料没有的标 **待补**，不编造。
 > 迁入时行数为 `reports/migration_20260820.md` 的 `COUNT(*)`（精确）；老表行数若引自 `db_inventory.md` 则为 InnoDB **估算**，已注明。
@@ -15,9 +15,10 @@
 | `flow_*` | 13 | 资金 / 题材 / 情绪 |
 | `text_*` | 6 | 快讯 / 研报 / 公告 / 观点 |
 | `ops_*` | 6 | 任务 / 巡检 |
+| `gold_*` | 3 | 贵金属每日快照 / ETF 持仓历史 / CFTC COT（2026-08-21 新增，见 §F） |
 | 在用老表 | 40 | 平铺名，crawl / mirror / 运营等 |
 | `cz_strategy_*_bak_20260820` | 7 | cz100 回测备份（误删后恢复） |
-| **合计** | **88** | |
+| **合计** | **91** | |
 
 ---
 
@@ -841,3 +842,33 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | crawl 行为 | `crawl/crawl_aspd_consensus.py`：`table_exists(..., fundamental_consensus_estimate_history)` 为假则 **跳过快照**（`snapshot_history` 打日志后 return 0），只保证当前值写入 `fundamental_consensus_estimate` |
 | 默认决策 | **维持现状、不补建** |
 | 若要历史快照 | 须由业务方提供 DDL 后再建；禁止在无 DDL 时臆造表结构 |
+
+---
+
+# F. 贵金属 gold_*（3，2026-08-21 新增）
+
+> 专题文档（采集链路 / 端点 / 口径 / 已知限制）：[`GOLD_PM.md`](./GOLD_PM.md)。
+
+### `gold_pm_daily_snapshot`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 贵金属每日快照：GLD/SLV 持仓吨数+变化、DXY、沪金/沪银仓单、CFTC 净多 |
+| 来源 / 频率 | `crawl/crawl_gold_pm.py` 工作日 8:40（cron_tasks id=33）；幂等 upsert |
+| 关键字段 | `trade_date` DATE PK；`gld_tons`/`gld_tons_chg`；`slv_tons`/`slv_tons_chg`；`dxy`/`dxy_pct_chg`；`au_wh_kg`/`au_wh_chg_kg`；`ag_wh_kg`/`ag_wh_chg_kg`；`cftc_gold_net`/`cftc_as_of`；`collected_at`/`source` |
+
+### `gold_etf_holdings_history`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | GLD/SLV ETF 持仓逐日历史（GLD 全量 5471 行回填，SLV 2026-08-21 起追加） |
+| 来源 / 频率 | 同上；GLD=SPDR historical-archive xlsx，SLV=iShares SSR |
+| 关键字段 | `trade_date`+`product` 复合 PK；`tons`/`change_tons`；`ounces`/`nav_usd`（GLD 有，SLV 无）；`source` |
+
+### `gold_cot_weekly`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | COMEX 金 CFTC COT 周持仓历史（Socrata 回填 155 行），支撑 gold-context 分位/周变 |
+| 来源 / 频率 | Socrata 公开 API；crawl_gold_pm.py 每日增量；周频数据 |
+| 关键字段 | `report_date` DATE PK；`noncomm_long`/`noncomm_short`/`noncomm_net`；`open_interest`；`net_pct_in_window`/`weekly_net_change`；`window_samples`；`updated_at` |
