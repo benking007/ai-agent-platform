@@ -1,6 +1,6 @@
 # fin-data 数据字典（单库模型）
 
-> 更新：2026-08-21。覆盖唯一业务库 `fin-data` 全部 **92** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张见 §F + `bond_daily_snapshot` 1 张见 §G）。
+> 更新：2026-08-21。覆盖唯一业务库 `fin-data` 全部 **94** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张见 §F + `bond_*` 3 张见 §G）。
 > 架构与读写路径：[`ARCHITECTURE.md`](./ARCHITECTURE.md)。
 > 字段来源：本文件 2026-08-20 多 schema 抽取、`docs/DATABASE.md`、`data_mirror/_schema.py`、迁移/退役报告、建表 SQL。资料没有的标 **待补**，不编造。
 > 迁入时行数为 `reports/migration_20260820.md` 的 `COUNT(*)`（精确）；老表行数若引自 `db_inventory.md` 则为 InnoDB **估算**，已注明。
@@ -16,10 +16,10 @@
 | `text_*` | 6 | 快讯 / 研报 / 公告 / 观点 |
 | `ops_*` | 6 | 任务 / 巡检 |
 | `gold_*` | 3 | 贵金属每日快照 / ETF 持仓历史 / CFTC COT（2026-08-21 新增，见 §F） |
-| `bond_*` | 1 | 债券每日快照（2026-08-21 新增，见 §G） |
+| `bond_*` | 3 | 债券每日快照 / 曲线历史 / ETF 日线（2026-08-21 新增，见 §G） |
 | 在用老表 | 40 | 平铺名，crawl / mirror / 运营等 |
 | `cz_strategy_*_bak_20260820` | 7 | cz100 回测备份（误删后恢复） |
-| **合计** | **92** | |
+| **合计** | **94** | |
 
 ---
 
@@ -876,7 +876,7 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 
 ---
 
-# G. 债券 bond_*（1，2026-08-21 新增）
+# G. 债券 bond_*（3，2026-08-21 新增）
 
 > 专题文档（采集链路 / 端点 / 口径 / 已知限制）：[`BOND_PM.md`](./BOND_PM.md)。
 
@@ -887,3 +887,19 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | 用途 | 债券每日快照：中债即期 5 期限、美债 / TIPS、DR007 / 政策利率、Shibor / LPR、国债期货、DXY、中美 10Y 利差 |
 | 来源 / 频率 | `crawl/crawl_bond_daily.py` 工作日 8:40（cron_tasks source_id=`bond_daily`）；幂等 upsert |
 | 关键字段 | `trade_date` DATE PK；`cn_1y`/`cn_2y`/`cn_5y`/`cn_10y`/`cn_30y`；`us_y2`/`us_y5`/`us_y10`/`us_y30`/`us_tips_10y`；`dr007`/`policy_rate`/`drift_bp`；`shibor_on`/`shibor_3m`；`lpr_1y`/`lpr_5y`；`fut_t`/`fut_tf`/`fut_ts`；`dxy`；`cn_us_spread`；`collected_at`/`source` |
+
+### `bond_curve_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 收益率曲线历史：中债 5 期限 + 美债 11 期限 + TIPS 10Y，支撑 curve 对比与 spreads 现算 |
+| 来源 / 频率 | `crawl_bond_daily` 每日与快照同事务写入；`backfill_bond_curve.py` 美债 2023-08 起回填，中债仅从 snapshot 复制 |
+| 关键字段 | `trade_date` DATE PK；`cn_1y`/`cn_2y`/`cn_5y`/`cn_10y`/`cn_30y`；`us_m1`/`us_m3`/`us_m6`/`us_y1`/`us_y2`/`us_y3`/`us_y5`/`us_y7`/`us_y10`/`us_y20`/`us_y30`；`us_tips_10y`；`collected_at`/`source` |
+
+### `bond_etf_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 债券 ETF 日线（TLT/IEF/SHY/HYG/LQD），解决 yfinance 限频时走势不可用 |
+| 来源 / 频率 | `crawl_bond_daily` 每日写入 overview etf[]；回填走 `/web/history`（days 上限 365） |
+| 关键字段 | `trade_date`+`symbol` 复合 PK；`close`；`change_pct` |

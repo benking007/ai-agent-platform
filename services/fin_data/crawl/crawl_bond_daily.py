@@ -72,6 +72,34 @@ SNAPSHOT_COLS = (
 )
 VALUE_COLS = [c for c in SNAPSHOT_COLS if c not in {"trade_date", "collected_at", "source"}]
 
+CURVE_US_API_TO_COL = (
+    ("m1", "us_m1"),
+    ("m3", "us_m3"),
+    ("m6", "us_m6"),
+    ("y1", "us_y1"),
+    ("y2", "us_y2"),
+    ("y3", "us_y3"),
+    ("y5", "us_y5"),
+    ("y7", "us_y7"),
+    ("y10", "us_y10"),
+    ("y20", "us_y20"),
+    ("y30", "us_y30"),
+)
+CURVE_COLS = (
+    "trade_date",
+    "cn_1y",
+    "cn_2y",
+    "cn_5y",
+    "cn_10y",
+    "cn_30y",
+    *[col for _api, col in CURVE_US_API_TO_COL],
+    "us_tips_10y",
+    "collected_at",
+    "source",
+)
+CURVE_VALUE_COLS = [c for c in CURVE_COLS if c not in {"trade_date", "collected_at", "source"}]
+ETF_SYMBOLS = ("TLT", "IEF", "SHY", "HYG", "LQD")
+
 
 def _as_float(value: Any) -> float | None:
     if value is None or value == "":
@@ -226,13 +254,44 @@ def map_overview(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
         row["cn_us_spread"] = round(float(row["cn_10y"]) - float(row["us_y10"]), 4)
 
     missing = [k for k in VALUE_COLS if row.get(k) is None]
-    return {"row": row, "missing": missing}
+
+    curve: dict[str, Any] = {k: None for k in CURVE_VALUE_COLS}
+    curve["trade_date"] = trade_date
+    curve["collected_at"] = row["collected_at"]
+    curve["source"] = source[:64]
+    for term, col in CN_TERM_COLS:
+        curve[col] = row.get(col)
+    for api, col in CURVE_US_API_TO_COL:
+        curve[col] = _as_float(us.get(api))
+    curve["us_tips_10y"] = row.get("us_tips_10y")
+
+    etf_rows: list[dict[str, Any]] = []
+    raw_etf = items.get("etf") if isinstance(items.get("etf"), list) else []
+    for item in raw_etf:
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("symbol") or "").strip().upper()
+        if symbol not in ETF_SYMBOLS:
+            continue
+        close = _as_float(item.get("price") if item.get("price") is not None else item.get("close"))
+        if close is None:
+            continue
+        chg = _as_float(
+            item.get("change_pct") if item.get("change_pct") is not None else item.get("pct")
+        )
+        etf_rows.append(
+            {
+                "trade_date": trade_date,
+                "symbol": symbol,
+                "close": close,
+                "change_pct": chg,
+            }
+        )
+
+    return {"row": row, "missing": missing, "curve": curve, "etf": etf_rows}
 
 
-def upsert_snapshot(row: dict[str, Any]) -> str:
-    trade_date = row.get("trade_date")
-    if not trade_date:
-        raise ValueError("bond_daily_snapshot 缺少 trade_date")
+def _upsert_snapshot(conn: Any, row: dict[str, Any]) -> None:
     placeholders = ", ".join(["%s"] * len(SNAPSHOT_COLS))
     col_sql = ", ".join(f"`{c}`" for c in SNAPSHOT_COLS)
     update_sql = ", ".join(
@@ -246,19 +305,82 @@ def upsert_snapshot(row: dict[str, Any]) -> str:
         f"INSERT INTO bond_daily_snapshot ({col_sql}) VALUES ({placeholders}) "
         f"ON DUPLICATE KEY UPDATE {update_sql}"
     )
-    params = tuple(row.get(c) for c in SNAPSHOT_COLS)
+    conn.execute(sql, tuple(row.get(c) for c in SNAPSHOT_COLS))
+
+
+def _upsert_curve(conn: Any, row: dict[str, Any]) -> None:
+    placeholders = ", ".join(["%s"] * len(CURVE_COLS))
+    col_sql = ", ".join(f"`{c}`" for c in CURVE_COLS)
+    update_sql = ", ".join(
+        f"`{c}` = COALESCE(VALUES(`{c}`), `{c}`)"
+        if c not in {"collected_at", "source"}
+        else f"`{c}` = VALUES(`{c}`)"
+        for c in CURVE_COLS
+        if c != "trade_date"
+    )
+    sql = (
+        f"INSERT INTO bond_curve_daily ({col_sql}) VALUES ({placeholders}) "
+        f"ON DUPLICATE KEY UPDATE {update_sql}"
+    )
+    conn.execute(sql, tuple(row.get(c) for c in CURVE_COLS))
+
+
+def _upsert_etf(conn: Any, row: dict[str, Any]) -> None:
+    sql = (
+        "INSERT INTO bond_etf_daily (`trade_date`, `symbol`, `close`, `change_pct`) "
+        "VALUES (%s, %s, %s, %s) "
+        "ON DUPLICATE KEY UPDATE "
+        "`close` = COALESCE(VALUES(`close`), `close`), "
+        "`change_pct` = COALESCE(VALUES(`change_pct`), `change_pct`)"
+    )
+    conn.execute(
+        sql,
+        (row.get("trade_date"), row.get("symbol"), row.get("close"), row.get("change_pct")),
+    )
+
+
+def persist_overview(
+    row: dict[str, Any],
+    curve: dict[str, Any] | None,
+    etf_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """同一事务写入 snapshot + curve + etf，幂等。"""
+    trade_date = row.get("trade_date")
+    if not trade_date:
+        raise ValueError("bond_daily_snapshot 缺少 trade_date")
     from core.db import get_connection
 
     conn = get_connection()
+    curve_written = 0
+    etf_written = 0
     try:
-        conn.execute(sql, params)
+        _upsert_snapshot(conn, row)
+        if curve and any(curve.get(c) is not None for c in CURVE_VALUE_COLS):
+            _upsert_curve(conn, curve)
+            curve_written = 1
+        for erow in etf_rows:
+            if not erow.get("symbol") or erow.get("close") is None:
+                continue
+            _upsert_etf(conn, erow)
+            etf_written += 1
         conn.commit()
-        return str(trade_date)
+        return {
+            "trade_date": str(trade_date),
+            "snapshot": 1,
+            "curve": curve_written,
+            "etf": etf_written,
+        }
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
+
+
+def upsert_snapshot(row: dict[str, Any]) -> str:
+    """兼容旧调用：只写快照。新路径请用 persist_overview。"""
+    out = persist_overview(row, None, [])
+    return str(out["trade_date"])
 
 
 def main() -> int:
@@ -290,6 +412,8 @@ def main() -> int:
     mapped = map_overview(payload, source=source)
     row = mapped["row"]
     missing = mapped["missing"]
+    curve = mapped.get("curve") if isinstance(mapped.get("curve"), dict) else None
+    etf_rows = mapped.get("etf") if isinstance(mapped.get("etf"), list) else []
     filled = [k for k in VALUE_COLS if row.get(k) is not None]
 
     if not filled:
@@ -314,7 +438,7 @@ def main() -> int:
         return 1
 
     try:
-        written = upsert_snapshot(row)
+        written = persist_overview(row, curve, etf_rows)
     except Exception:
         logger.exception("upsert 失败")
         return 1
@@ -322,8 +446,10 @@ def main() -> int:
     summary = {
         "ok": True,
         "as_of": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "trade_date": written,
-        "written": 1,
+        "trade_date": written["trade_date"],
+        "written": written["snapshot"],
+        "curve_written": written["curve"],
+        "etf_written": written["etf"],
         "source": source,
         "filled": filled,
         "missing": missing,
@@ -334,7 +460,9 @@ def main() -> int:
     }
     print(json.dumps(summary, ensure_ascii=False, default=str))
     print(
-        f"\n✅ bond_daily: trade_date={written} filled={len(filled)}/{len(VALUE_COLS)} "
+        f"\n✅ bond_daily: trade_date={written['trade_date']} "
+        f"filled={len(filled)}/{len(VALUE_COLS)} "
+        f"curve={written['curve']} etf={written['etf']} "
         f"missing={missing or '(none)'}"
     )
     return 0

@@ -115,19 +115,23 @@ def _recent_trade_days(n: int = STALE_TRADE_DAYS) -> list[date]:
     return _weekday_fallback(today, n)
 
 
-def _max_snapshot_date() -> date | None:
+def _max_table_date(table: str) -> date | None:
     from core.db import get_connection
 
     conn = get_connection()
     try:
         row = conn.execute(
-            "SELECT MAX(trade_date) AS mx FROM bond_daily_snapshot"
+            f"SELECT MAX(trade_date) AS mx FROM `{table}`"
         ).fetchone()
         if not row:
             return None
         return _as_date(row["mx"] if isinstance(row, dict) else row[0])
     finally:
         conn.close()
+
+
+def _max_snapshot_date() -> date | None:
+    return _max_table_date("bond_daily_snapshot")
 
 
 def main() -> int:
@@ -139,13 +143,23 @@ def main() -> int:
     expected = recent[0] if recent else _today()
     threshold = recent[-1] if recent else _today() - timedelta(days=5)
     latest = _max_snapshot_date()
+    curve_latest = _max_table_date("bond_curve_daily")
     latest_s = latest.isoformat() if latest else "N/A"
+    curve_s = curve_latest.isoformat() if curve_latest else "N/A"
     expected_s = expected.isoformat()
 
-    if latest is not None and latest >= threshold:
+    snap_ok = latest is not None and latest >= threshold
+    curve_ok = curve_latest is not None and curve_latest >= threshold
+    if snap_ok and curve_ok:
+        if args.dry_run:
+            print(
+                f"债券新鲜度正常：快照 {latest_s}，曲线 {curve_s}，期望 {expected_s}"
+            )
         return 0
 
-    text = f"债券快照数据过期：最新 {latest_s}，期望 {expected_s}"
+    text = (
+        f"债券数据过期：快照最新 {latest_s}，曲线最新 {curve_s}，期望 {expected_s}"
+    )
     logger.warning(text)
     if args.dry_run:
         print(text)

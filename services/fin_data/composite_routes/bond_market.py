@@ -1,6 +1,9 @@
 """/api/v1/composite/bond-* — 债券看板 MVP 聚合。
 
-内部 HTTP（fetch_json / POST macro/query）+ 问财空时读 bond_daily_snapshot。
+内部 HTTP（fetch_json / POST macro/query）+ 问财空时读库。
+bond-overview：问财空 → bond_daily_snapshot；funding.dr007_hist 空 → 快照序列。
+bond-curve：中债问财空 → bond_curve_daily；美债现查优先，1年/3年前对比优先读库。
+bond-spreads：中债/中美利差读 bond_curve_daily 现算，美债区间仍现查；读库失败回问财。
 模块级缓存：成功 30min / 失败 5min。问财并发 ≤4；单项失败置空，整体仍 200。
 
 数据源（已确认，禁止换源）：
@@ -564,6 +567,178 @@ def _snapshot_db_latest() -> dict[str, Any] | None:
     }
 
 
+_CURVE_US_DB = (
+    ("m1", "us_m1"),
+    ("m3", "us_m3"),
+    ("m6", "us_m6"),
+    ("y1", "us_y1"),
+    ("y2", "us_y2"),
+    ("y3", "us_y3"),
+    ("y5", "us_y5"),
+    ("y7", "us_y7"),
+    ("y10", "us_y10"),
+    ("y20", "us_y20"),
+    ("y30", "us_y30"),
+)
+
+
+def _curve_row_as_cn(data: dict[str, Any], trade_ymd: str, note: str) -> list[dict[str, Any]]:
+    cn_curve: list[dict[str, Any]] = []
+    for term, col, mid in _SNAP_CN_COLS:
+        val = _snap_float(data.get(col))
+        if val is None:
+            continue
+        cn_curve.append(
+            {
+                "term": term,
+                "value": val,
+                "date": trade_ymd,
+                "macro_id": mid,
+                "source": SRC_CN,
+                "note": note,
+            }
+        )
+    return cn_curve
+
+
+def _curve_row_as_us(data: dict[str, Any], trade_ymd: str, note: str) -> dict[str, Any] | None:
+    us_tycr: dict[str, Any] = {
+        "date": trade_ymd,
+        "source": SRC_US,
+        "note": note,
+    }
+    filled = 0
+    for api, col in _CURVE_US_DB:
+        val = _snap_float(data.get(col))
+        us_tycr[api] = val
+        if val is not None:
+            filled += 1
+    if filled == 0:
+        return None
+    return us_tycr
+
+
+def _curve_db_latest() -> dict[str, Any] | None:
+    """读 bond_curve_daily 最新行 → {cn_curve, us_tycr} 同构。"""
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                "SELECT trade_date, cn_1y, cn_2y, cn_5y, cn_10y, cn_30y, "
+                "us_m1, us_m3, us_m6, us_y1, us_y2, us_y3, us_y5, us_y7, "
+                "us_y10, us_y20, us_y30, us_tips_10y, collected_at, `source` "
+                "FROM bond_curve_daily ORDER BY trade_date DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond curve db latest fail err=%s", exc)
+        return None
+    if not row:
+        return None
+    data = dict(row) if not isinstance(row, dict) else row
+    trade_iso = _snap_iso(data.get("trade_date"))
+    if not trade_iso:
+        return None
+    trade_ymd = trade_iso.replace("-", "")
+    note = f"库，{trade_iso}"
+    cn_curve = _curve_row_as_cn(data, trade_ymd, note)
+    us_tycr = _curve_row_as_us(data, trade_ymd, note)
+    if not cn_curve and us_tycr is None:
+        return None
+    return {
+        "trade_date": trade_iso,
+        "cn_curve": cn_curve,
+        "us_tycr": us_tycr,
+        "us_tips_10y": _snap_float(data.get("us_tips_10y")),
+        "note": note,
+    }
+
+
+def _curve_db_rows(start_ymd: str | None = None, limit: int = 1200) -> list[dict[str, Any]]:
+    """读 bond_curve_daily 历史行；失败返回空，不抛。"""
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            if start_ymd:
+                iso = _snap_iso(start_ymd) or start_ymd
+                rows = conn.execute(
+                    "SELECT trade_date, cn_1y, cn_2y, cn_5y, cn_10y, cn_30y, "
+                    "us_m1, us_m3, us_m6, us_y1, us_y2, us_y3, us_y5, us_y7, "
+                    "us_y10, us_y20, us_y30, us_tips_10y "
+                    "FROM bond_curve_daily WHERE trade_date >= %s "
+                    "ORDER BY trade_date ASC LIMIT %s",
+                    (iso, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT trade_date, cn_1y, cn_2y, cn_5y, cn_10y, cn_30y, "
+                    "us_m1, us_m3, us_m6, us_y1, us_y2, us_y3, us_y5, us_y7, "
+                    "us_y10, us_y20, us_y30, us_tips_10y "
+                    "FROM bond_curve_daily ORDER BY trade_date ASC LIMIT %s",
+                    (int(limit),),
+                ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond curve db hist fail err=%s", exc)
+        return []
+    out: list[dict[str, Any]] = []
+    for row in rows or []:
+        data = dict(row) if not isinstance(row, dict) else row
+        iso = _snap_iso(data.get("trade_date"))
+        if not iso:
+            continue
+        item = dict(data)
+        item["trade_date"] = iso
+        item["date"] = iso.replace("-", "")
+        out.append(item)
+    return out
+
+
+def _db_series(rows: list[dict[str, Any]], col: str) -> list[dict[str, Any]]:
+    series: list[dict[str, Any]] = []
+    for row in rows:
+        d = _norm_date(row.get("date") or row.get("trade_date"))
+        v = _snap_float(row.get(col))
+        if d and v is not None:
+            series.append({"date": d, "value": v})
+    series.sort(key=lambda x: x["date"])
+    return series
+
+
+def _dr007_hist_from_snapshot(n: int = 30) -> list[dict[str, Any]] | None:
+    """读 bond_daily_snapshot.dr007 最近 n 行，填资金面迷你图。"""
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT trade_date, dr007 FROM bond_daily_snapshot "
+                "WHERE dr007 IS NOT NULL ORDER BY trade_date DESC LIMIT %s",
+                (int(n),),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond dr007 hist db fail err=%s", exc)
+        return None
+    hist: list[dict[str, Any]] = []
+    for row in rows or []:
+        data = dict(row) if not isinstance(row, dict) else row
+        d = _norm_date(data.get("trade_date"))
+        v = _snap_float(data.get("dr007"))
+        if d and v is not None:
+            hist.append({"date": d, "value": v})
+    hist.sort(key=lambda x: x["date"], reverse=True)
+    return hist or None
+
+
 async def _funding_block() -> dict[str, Any]:
     """问财 DR007 + 7 天逆回购；单项失败置 null，不伪造；异常不拖垮 overview。"""
     empty = {
@@ -745,6 +920,11 @@ async def _build_overview() -> dict[str, Any]:
             "drift_bp": None,
             "note": SRC_FUNDING_IWC,
         }
+    if not funding.get("dr007_hist"):
+        snap_hist = _dr007_hist_from_snapshot(30)
+        if snap_hist:
+            funding["dr007_hist"] = snap_hist
+            notes.append(f"dr007_hist 库 {len(snap_hist)} 点")
     # 问财空但库有 → 不算 degraded；库也空才降级回退 stale
     if len(cn_curve) == 0 and funding_degraded:
         data_degraded = True
@@ -802,6 +982,29 @@ def _nearest_row(rows: list[dict[str, Any]], target: str, date_key: str = "date"
     return best
 
 
+def _cn_compare_from_db(asof: str) -> tuple[list[dict[str, Any]], str | None]:
+    """中债 1年/3年前对比：库内 cn_* 够长才算，不够如实标注（不假装回填）。"""
+    rows = _curve_db_rows()
+    cn_rows = [r for r in rows if _snap_float(r.get("cn_10y")) is not None]
+    if len(cn_rows) < 250:
+        return [], f"中债历史仅每日积累，库内 {len(cn_rows)} 行 < 250，1年/3年前对比置空"
+    compare: list[dict[str, Any]] = []
+    for label, back_td in (("1年前", 250), ("3年前", 750)):
+        idx = -250 if back_td == 250 else -750
+        if len(cn_rows) < abs(idx):
+            continue
+        row = cn_rows[idx]
+        ymd = _norm_date(row.get("date") or row.get("trade_date"))
+        note = f"库，{_snap_iso(row.get('trade_date')) or ymd}"
+        pts = _curve_row_as_cn(row, ymd or asof, note)
+        if pts:
+            compare.append({
+                "label": label,
+                "points": [{"term": p["term"], "value": p["value"], "date": p.get("date")} for p in pts],
+            })
+    return compare, None
+
+
 async def _build_curve_cn() -> dict[str, Any]:
     notes: list[str] = []
     latest_list = await asyncio.gather(*[_cn_latest(t, q, mid) for t, q, mid in CN_TERMS])
@@ -809,22 +1012,36 @@ async def _build_curve_cn() -> dict[str, Any]:
         {"term": p["term"], "value": p["value"], "date": p.get("date")}
         for p in latest_list if p
     ]
+    if not points:
+        db = _curve_db_latest()
+        if db and db.get("cn_curve"):
+            points = [
+                {"term": p["term"], "value": p["value"], "date": p.get("date")}
+                for p in db["cn_curve"]
+            ]
+            notes.append(db.get("note") or "库")
     hist_pack = await asyncio.gather(*[
         _cn_hist(q, 750, max_pages=6) for _t, q, _mid in CN_TERMS
     ])
     min_len = min((len(h) for h in hist_pack), default=0)
     compare: list[dict[str, Any]] = []
+    asof = None
+    for p in points:
+        if p.get("date"):
+            asof = p["date"]
+            break
+    asof = asof or _today()
     if min_len < 250:
         notes.append(
-            f"问财历史条数不足（最少 {min_len} < 250），1年前/3年前对比置空"
+            f"问财历史条数不足（最少 {min_len} < 250），尝试读库对比"
         )
+        db_compare, db_note = _cn_compare_from_db(asof)
+        if db_compare:
+            compare = db_compare
+            notes.append("中债对比读库")
+        elif db_note:
+            notes.append(db_note)
     else:
-        asof = None
-        for p in points:
-            if p.get("date"):
-                asof = p["date"]
-                break
-        asof = asof or _today()
         for label, back_td in (("1年前", 250), ("3年前", 750)):
             tgt = _back(int(back_td * 1.5), asof)  # calendar approx; refine per series
             # 用交易日近似：取各序列第 -250 / -750 根（若够长）
@@ -870,30 +1087,65 @@ def _us_points(row: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 async def _build_curve_us() -> dict[str, Any]:
     notes: list[str] = []
-    rows = await _us_tycr_range(_back(1200), _today(), 2000)
-    latest = _newest_row(rows)
+    # 美债现查优先（tushare 无额度问题）；只拉近窗拿最新，避免大区间多次历史查询
+    live_rows = await _us_tycr_range(_back(21), _today(), 15)
+    latest = _newest_row(live_rows)
     points = _us_points(latest)
+    if not points:
+        db = _curve_db_latest()
+        if db and db.get("us_tycr"):
+            points = _us_points(db["us_tycr"])
+            notes.append(db.get("note") or "库")
     compare: list[dict[str, Any]] = []
-    asof = _norm_date((latest or {}).get("date")) or _today()
+    asof = _norm_date((latest or {}).get("date")) or (
+        points[0].get("date") if points else None
+    ) or _today()
+    db_rows = _curve_db_rows()
+    db_us = []
+    for row in db_rows:
+        mapped = {"date": _norm_date(row.get("date") or row.get("trade_date"))}
+        for api, col in _CURVE_US_DB:
+            mapped[api] = _snap_float(row.get(col))
+        if mapped["date"] and any(mapped.get(api) is not None for api, _col in _CURVE_US_DB):
+            db_us.append(mapped)
+    used_db_compare = False
+    missing_labels: list[str] = []
     for label, td in (("1年前", 250), ("3年前", 750)):
-        # 交易日近似：250/750 个日历日不够，用 365/1095
         cal = 365 if td == 250 else 1095
         tgt = _back(cal, asof)
-        row = _nearest_row(rows, tgt)
+        row = _nearest_row(db_us, tgt) if db_us else None
         c_points = _us_points(row)
         if c_points:
             compare.append({"label": label, "points": c_points})
+            used_db_compare = True
         else:
-            notes.append(f"{label}美债对比未对齐")
-    if not rows:
+            missing_labels.append(label)
+    # 库缺对比时才回退一次大区间现查（避免默认多次历史查询）
+    if missing_labels:
+        live_hist = await _us_tycr_range(_back(1200), _today(), 2000)
+        for label, td in (("1年前", 250), ("3年前", 750)):
+            if any(c.get("label") == label for c in compare):
+                continue
+            cal = 365 if td == 250 else 1095
+            tgt = _back(cal, asof)
+            row = _nearest_row(live_hist, tgt)
+            c_points = _us_points(row)
+            if c_points:
+                compare.append({"label": label, "points": c_points})
+            else:
+                notes.append(f"{label}美债对比未对齐")
+    if used_db_compare:
+        notes.append("库对比 T-365/T-1095")
+    if not live_rows and not points:
         notes.append("us-tycr 区间为空（T+1 当日无数据属正常）")
+    note = "；".join(notes) if notes else "美债现查 + 对比读库（T-365/T-1095）"
     return {
         "success": True,
         "curve": "us",
         "points": points,
         "compare": compare,
         "source": SRC_US,
-        "note": "；".join(notes) if notes else "美债对比为 T-365/T-1095 日历日近似（对应约 250/750 交易日）",
+        "note": note,
     }
 
 
@@ -915,15 +1167,41 @@ def _align_spread(
 async def _build_spreads(days: int) -> dict[str, Any]:
     notes: list[str] = []
     lookback = max(int(days), 30)
-    # 问财实测「近30」约 20+ 条；按天数请求，能拿多少算多少
-    h1, h2, h10, h30, us_rows = await asyncio.gather(
-        _cn_hist("国债收益率:1年", lookback, max_pages=2),
-        _cn_hist("国债收益率:2年", lookback, max_pages=2),
-        _cn_hist("国债收益率:10年", lookback, max_pages=2),
-        _cn_hist("国债收益率:30年", lookback, max_pages=2),
-        _us_tycr_range(_back(int(lookback * 2.2)), _today(), 400),
-    )
-    us_10y = []
+    start_ymd = _back(int(lookback * 2.2))
+    db_rows = _curve_db_rows(start_ymd, limit=800)
+    h1 = _db_series(db_rows, "cn_1y")
+    h2 = _db_series(db_rows, "cn_2y")
+    h10 = _db_series(db_rows, "cn_10y")
+    h30 = _db_series(db_rows, "cn_30y")
+    us_db = _db_series(db_rows, "us_y10")
+    used_db_cn = min(len(h1), len(h2), len(h10), len(h30)) >= 60
+    if not used_db_cn:
+        # 中债历史不够（仅每日积累）→ 回落问财原逻辑
+        h1_q, h2_q, h10_q, h30_q = await asyncio.gather(
+            _cn_hist("国债收益率:1年", lookback, max_pages=2),
+            _cn_hist("国债收益率:2年", lookback, max_pages=2),
+            _cn_hist("国债收益率:10年", lookback, max_pages=2),
+            _cn_hist("国债收益率:30年", lookback, max_pages=2),
+        )
+        if h1_q:
+            h1 = h1_q
+        if h2_q:
+            h2 = h2_q
+        if h10_q:
+            h10 = h10_q
+        if h30_q:
+            h30 = h30_q
+        notes.append(
+            f"中债库内不足 60 点（1Y/2Y/10Y/30Y={len(_db_series(db_rows,'cn_1y'))}/"
+            f"{len(_db_series(db_rows,'cn_2y'))}/{len(_db_series(db_rows,'cn_10y'))}/"
+            f"{len(_db_series(db_rows,'cn_30y'))}），回落问财"
+        )
+    else:
+        notes.append(f"中债利差库现算 {len(h10)} 点")
+
+    # 美债区间仍现查（可靠）；中美利差优先用库内 us_y10 与中债对齐
+    us_rows = await _us_tycr_range(_back(int(lookback * 2.2)), _today(), 400)
+    us_10y: list[dict[str, Any]] = []
     for row in us_rows:
         d = _norm_date(row.get("date"))
         v = _as_float(row.get("y10"))
@@ -934,7 +1212,15 @@ async def _build_spreads(days: int) -> dict[str, Any]:
     cn_10y_2y = _align_spread(h10, h2)
     cn_10y_1y = _align_spread(h10, h1)
     cn_30y_10y = _align_spread(h30, h10)
-    cn_us_10y = _align_spread(h10, us_10y)
+    cn_us_db = _align_spread(h10, us_db)
+    cn_us_live = _align_spread(h10, us_10y)
+    if len(cn_us_db) >= 60:
+        cn_us_10y = cn_us_db
+        notes.append(f"中美利差库现算 {len(cn_us_db)} 点")
+    else:
+        cn_us_10y = cn_us_live if len(cn_us_live) >= len(cn_us_db) else cn_us_db
+        if cn_us_db:
+            notes.append(f"中美利差库仅 {len(cn_us_db)} 点，对齐现查美债 {len(cn_us_10y)} 点")
 
     for name, series in (
         ("cn_10y_2y", cn_10y_2y),
@@ -942,8 +1228,8 @@ async def _build_spreads(days: int) -> dict[str, Any]:
         ("cn_30y_10y", cn_30y_10y),
         ("cn_us_10y", cn_us_10y),
     ):
-        if len(series) < 80:
-            notes.append(f"{name} 仅 {len(series)} 点（问财/对齐不足 80）")
+        if len(series) < 60:
+            notes.append(f"{name} 仅 {len(series)} 点（不足 60）")
 
     return {
         "success": True,
