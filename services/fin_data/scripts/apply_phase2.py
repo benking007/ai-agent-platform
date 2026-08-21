@@ -40,25 +40,25 @@ SW_EFFECTIVE = date(2021, 1, 1)
 IND_EFFECTIVE = date(2026, 4, 21)
 
 EXPECTED = [
-    ("fundamental.financial_statement", "UNIQUE(instrument_id, report_type, end_date, statement_type)"),
-    ("fundamental.fina_indicator", "UNIQUE(instrument_id, end_date)"),
-    ("fundamental.earnings_forecast", "UNIQUE(instrument_id, end_date, report_type)"),
-    ("fundamental.consensus_estimate", "UNIQUE(instrument_id, forecast_year, source)"),
-    ("fundamental.f10_profile", "UNIQUE(instrument_id)"),
-    ("fundamental.corporate_governance", "UNIQUE(instrument_id, event_type, event_date)"),
-    ("flow.money_flow", "UNIQUE(instrument_id, trade_date)"),
-    ("flow.margin", "UNIQUE(instrument_id, trade_date)"),
-    ("flow.hsgt_flow", "UNIQUE(market, trade_date, direction)"),
-    ("flow.block_trade", "UNIQUE(instrument_id, trade_date, seq)"),
-    ("flow.dragon_tiger", "UNIQUE(instrument_id, trade_date, seat_type, seq)"),
-    ("flow.sector_daily", "UNIQUE(industry_id, trade_date)"),
-    ("flow.concept_topic", "UNIQUE(source, date, plate_code)"),
-    ("flow.topic_stocks", "UNIQUE(topic_id, instrument_id, date)"),
-    ("flow.stock_pool", "UNIQUE(source, date, instrument_id, pool_type)"),
-    ("flow.popularity", "UNIQUE(instrument_id, date)"),
-    ("flow.sentiment", "UNIQUE(date, time)"),
-    ("flow.institutional_holdings", "UNIQUE(instrument_id, report_date, holder_type)"),
-    ("flow.macro_indicator", "UNIQUE(source, indicator_code, period)"),
+    ("fundamental_financial_statement", "UNIQUE(instrument_id, report_type, end_date, statement_type)"),
+    ("fundamental_fina_indicator", "UNIQUE(instrument_id, end_date)"),
+    ("fundamental_earnings_forecast", "UNIQUE(instrument_id, end_date, report_type)"),
+    ("fundamental_consensus_estimate", "UNIQUE(instrument_id, forecast_year, source)"),
+    ("fundamental_f10_profile", "UNIQUE(instrument_id)"),
+    ("fundamental_corporate_governance", "UNIQUE(instrument_id, event_type, event_date)"),
+    ("flow_money_flow", "UNIQUE(instrument_id, trade_date)"),
+    ("flow_margin", "UNIQUE(instrument_id, trade_date)"),
+    ("flow_hsgt_flow", "UNIQUE(market, trade_date, direction)"),
+    ("flow_block_trade", "UNIQUE(instrument_id, trade_date, seq)"),
+    ("flow_dragon_tiger", "UNIQUE(instrument_id, trade_date, seat_type, seq)"),
+    ("flow_sector_daily", "UNIQUE(industry_id, trade_date)"),
+    ("flow_concept_topic", "UNIQUE(source, date, plate_code)"),
+    ("flow_topic_stocks", "UNIQUE(topic_id, instrument_id, date)"),
+    ("flow_stock_pool", "UNIQUE(source, date, instrument_id, pool_type)"),
+    ("flow_popularity", "UNIQUE(instrument_id, date)"),
+    ("flow_sentiment", "UNIQUE(date, time)"),
+    ("flow_institutional_holdings", "UNIQUE(instrument_id, report_date, holder_type)"),
+    ("flow_macro_indicator", "UNIQUE(source, indicator_code, period)"),
 ]
 
 
@@ -128,8 +128,7 @@ def exec_schema_sql(cur) -> list[tuple[str, str, bool, str]]:
             raise
     results = []
     for name, uk in EXPECTED:
-        schema, table = name.split(".", 1)
-        ok = table_exists(cur, DB_NAME, f"{schema}_{table}")
+        ok = table_exists(cur, DB_NAME, name)
         results.append((name, uk, ok, "created_or_exists" if ok else "MISSING"))
     return results
 
@@ -651,7 +650,7 @@ def verify(cur) -> None:
         ("core", "instrument_industry_map"),
     ):
         n = count_table(cur, f"`{schema}_{table}`")
-        log(f"  {schema}.{table}: {n}")
+        log(f"  {schema}_{table}: {n}")
         cur.execute(f"SELECT * FROM `{schema}_{table}` LIMIT 5")
         for r in cur.fetchall():
             log(f"    sample: {r}")
@@ -672,8 +671,7 @@ def verify(cur) -> None:
 def show_uniques(cur) -> list[tuple[str, str, bool, str]]:
     results = []
     for name, uk in EXPECTED:
-        schema, table = name.split(".", 1)
-        ok = table_exists(cur, DB_NAME, f"{schema}_{table}")
+        ok = table_exists(cur, DB_NAME, name)
         results.append((name, uk, ok, "ok" if ok else "MISSING"))
         log(f"  {name:42} {uk:56} {'OK' if ok else 'FAIL'}")
     return results

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Phase 3 补充：建 market.kline_stats / market.hk_kline_stats，幂等迁入老表。
+"""Phase 3 补充：建 market_kline_stats / market_hk_kline_stats，幂等迁入老表。
 
 用法（在 services/fin_data 下）：
   python3 scripts/migrate_phase3_kline.py --precheck
@@ -45,8 +45,8 @@ SCHEMA_SQL = os.path.join(_FINDATA_ROOT, "migrations", "phase3_kline_schema.sql"
 PAGE_SIZE = 5000
 LOGICAL_TABLES = ("kline_stats", "hk_kline_stats")
 EXPECTED_TABLES = [
-    ("market.kline_stats", "UNIQUE(instrument_id, trade_date)"),
-    ("market.hk_kline_stats", "UNIQUE(instrument_id, trade_date)"),
+    ("market_kline_stats", "UNIQUE(instrument_id, trade_date)"),
+    ("market_hk_kline_stats", "UNIQUE(instrument_id, trade_date)"),
 ]
 
 
@@ -212,8 +212,7 @@ def exec_schema_sql(cur) -> list[tuple[str, str, bool, str]]:
         log(f"  DDL ok: {snippet}")
     results = []
     for name, uk in EXPECTED_TABLES:
-        schema, table = name.split(".", 1)
-        ok = table_exists(cur, DB_NAME, f"{schema}_{table}")
+        ok = table_exists(cur, DB_NAME, name)
         results.append((name, uk, ok, "created_or_exists" if ok else "MISSING"))
     return results
 
@@ -231,10 +230,9 @@ def print_precheck(cur) -> None:
         log(f"  {tbl}: rows={n} min={row.get('mn')} max={row.get('mx')} cols={cols}")
     log("======== 新表 ========")
     for name, _uk in EXPECTED_TABLES:
-        schema, table = name.split(".", 1)
-        if table_exists(cur, DB_NAME, f"{schema}_{table}"):
-            n = count_table(cur, f"`{schema}_{table}`")
-            cols = describe_columns(cur, DB_NAME, f"{schema}_{table}")
+        if table_exists(cur, DB_NAME, name):
+            n = count_table(cur, f"`{name}`")
+            cols = describe_columns(cur, DB_NAME, name)
             log(f"  {name}: rows={n} cols={cols}")
         else:
             log(f"  {name}: ABSENT")
@@ -246,7 +244,7 @@ def print_precheck(cur) -> None:
         for r in cur.fetchall():
             log(f"  market={r['market']} n={r['c']}")
     else:
-        log("  core.instruments ABSENT")
+        log("  core_instruments ABSENT")
 
 
 def flush_upsert(cur, conn, sql: str, payload: list) -> int:
@@ -370,16 +368,15 @@ def migrate_hk(cur, conn, cache: dict[str, int]) -> dict:
 
 def verify(cur) -> dict:
     out = {}
-    for old_t, new_t in (("kline_stats", "market.kline_stats"), ("hk_kline_stats", "market.hk_kline_stats")):
-        schema, table = new_t.split(".", 1)
+    for old_t, new_t in (("kline_stats", "market_kline_stats"), ("hk_kline_stats", "market_hk_kline_stats")):
         old_n = count_table(cur, f"`{old_t}`") if table_exists(cur, DB_NAME, old_t) else 0
-        new_n = count_table(cur, f"`{schema}_{table}`") if table_exists(cur, DB_NAME, f"{schema}_{table}") else 0
+        new_n = count_table(cur, f"`{new_t}`") if table_exists(cur, DB_NAME, new_t) else 0
         old_max = new_max = None
         if old_n:
             cur.execute(f"SELECT MAX(date) AS d FROM `{old_t}`")
             old_max = str((cur.fetchone() or {}).get("d") or "")
         if new_n:
-            cur.execute(f"SELECT MAX(trade_date) AS d FROM `{schema}_{table}`")
+            cur.execute(f"SELECT MAX(trade_date) AS d FROM `{new_t}`")
             new_max = str((cur.fetchone() or {}).get("d") or "")
         out[old_t] = {"old": old_n, "new": new_n, "old_max": old_max, "new_max": new_max}
         log(f"  verify {old_t}: old={old_n} new={new_n} old_max={old_max} new_max={new_max}")
@@ -387,7 +384,7 @@ def verify(cur) -> dict:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="迁移 kline_stats / hk_kline_stats 到 market.*")
+    ap = argparse.ArgumentParser(description="迁移 kline_stats / hk_kline_stats 到 market_*")
     ap.add_argument("--precheck", action="store_true")
     ap.add_argument("--verify-only", action="store_true")
     ap.add_argument("--tables", default="all")

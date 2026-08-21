@@ -174,7 +174,7 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 | `crawl_sentiment.py` | id≈8 盘中 | `flow_sentiment` | `sentiment_cache` |
 | `crawl_kline_stats.py` | id=9 + crontab 22:30 | 读 `core_trade_calendar` / `core_instruments` / `market_daily_kline`；写 `market_kline_stats` | `kline_stats`；计算仍可能读 `mirror_a_daily` |
 | `crawl_hk_kline_stats.py` | id=19 + crontab 22:40 | `market_hk_kline_stats` | `hk_kline_stats` |
-| `crawl_aspd_consensus.py` | `aspd_consensus_daily` | `fundamental_consensus_estimate`；读 `core_instruments` | — |
+| `crawl_aspd_consensus.py` | `aspd_consensus_daily` | `fundamental_consensus_estimate`；读 `core_instruments`。`fundamental_consensus_estimate_history` **不存在则跳过快照**（见 §3.8） | — |
 | `crawl_aspd_research.py` | `aspd_research_daily` | `text_research_report` | — |
 | `crawl_aspd_announcements.py` | `aspd_announcements_daily` | `text_announcement` | — |
 | `crawl_aspd_f10.py` | `aspd_f10_daily` | `fundamental_f10_profile` | — |
@@ -208,7 +208,13 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 | `composite_routes/us_temperature.py` | `us_*` / `index_valuation_danjuan` |
 | `clients/yahoo_finance_client.py` | `yahoo_cdn` |
 
-无运行时写入路径的前缀表（retire plan A/C 类，勿当「迁移失败」）：`fundamental_corporate_governance` / `fundamental_earnings_forecast` / `fundamental_financial_statement`；`flow_block_trade` / `flow_hsgt_flow` / `flow_institutional_holdings` / `flow_macro_indicator` / `flow_margin` / `flow_money_flow` / `flow_sector_daily`；`text_onepage_cache`（运行时走文件 `data/onepage_cache/`）；`text_strategy_signal`（dossier 实时拼装）。`fundamental_fina_indicator` 仅 Phase2 一次迁入，**无日常增量 INSERT**。
+**当前无写入路径**的前缀表（retire plan A/C 类，勿当「迁移失败」）：`fundamental_corporate_governance` / `fundamental_earnings_forecast` / `fundamental_financial_statement`；`flow_block_trade` / `flow_hsgt_flow` / `flow_institutional_holdings` / `flow_macro_indicator` / `flow_margin` / `flow_money_flow` / `flow_sector_daily`；`text_onepage_cache`（运行时走文件 `data/onepage_cache/`）；`text_strategy_signal`（dossier 实时拼装）。`fundamental_fina_indicator` 仅 Phase2 一次迁入，**无日常增量 INSERT**。
+
+### 3.8 决策：`fundamental_consensus_estimate_history`（2026-08-21）
+
+- 该表在 **fin-data 与已删除的源 `fundamental` 库均不存在**（未迁入，88 表不含）。
+- `crawl/crawl_aspd_consensus.py` 逻辑：`table_exists` 为假则 **跳过历史快照**，只保证当前值写入 `fundamental_consensus_estimate`。
+- **默认维持现状、不补建**。若业务需要历史快照，须由业务方提供 DDL 后再建。
 
 ---
 
@@ -226,7 +232,7 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 | **2026-08-21 00:20:07–00:20:59** | **41 表迁入** `fin-data` 前缀表（52.8s，41/41 pass） | `reports/migration_20260820.md` |
 | **2026-08-21 00:21:01–00:28:00** | **54 张退役表** dump 到 `/root/fin_data_archive_20260820/` 后 DROP | `reports/cleanup_20260820.md` |
 | 2026-08-21 00:27:54 起 | 7 张 `cz_strategy_*_bak_20260820` 随 54 张清单被 DROP（dump 已校验） | cleanup 日志 |
-| 此后、重启前 | **7 张 bak 从归档恢复**（当前库内存在；无单独 restore 报告，见 §4.4） | 只读 `information_schema` |
+| 此后、重启前 | **7 张 bak 从归档恢复**（恢复时间 **2026-08-21**；见 §4.4） | 归档 dump + 只读 `information_schema` |
 | **2026-08-21 00:36:00–00:36:16** | **服务重启**，上线前缀表读路径（`new_read` / `dual_write` / health `DATA_SOURCES`） | `ActiveEnterTimestamp=2026-08-21 00:36:16`；PID 43086 |
 | **2026-08-21 01:29:23–01:30:33** | 源 6 库全库 `mysqldump`（`--single-transaction --set-gtid-purged=OFF`） | `/root/fin_data_archive_20260820/6dbs_full_backup_20260821.sql`（177,523,942 B / 170 MiB；SHA256 `215acd3c7b93fc186294fad0333f1aef6931b14bf15703fdbb5fb6dba2e000bf`；6 `CREATE DATABASE` + 41 `CREATE TABLE`；`Dump completed`） |
 | **2026-08-21 01:30:41–01:30:48** | **逐库 DROP** `core` → `market` → `fundamental` → `flow` → `text` → `ops`（6/6 OK） | `information_schema.SCHEMATA` 仅余 `fin-data`（业务）+ `aoth`/`bzsites`/`gow64_lease`（范围外） |
@@ -248,7 +254,7 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 
 ### 4.4 7 张 `cz_strategy_*_bak` 误删后恢复
 
-cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文件在归档目录，行数见 cleanup 报告）。当前 `fin-data` 中这 7 张 **已存在**，原名 `cz_strategy_*` 与 `*_retired_20260820` **均不存在**。
+cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文件在归档目录）。**2026-08-21** 从 `/root/fin_data_archive_20260820/` 对应 dump 恢复。当前 `fin-data` 中这 7 张 **已存在**，原名 `cz_strategy_*` 与 `*_retired_20260820` **均不存在**。行数：holdings 9161 / index_calendar 80 / index_changes 5068 / period_returns 231 / risk_state 77 / stock_returns 14727 / versions 3。
 
 | 恢复后的表 | 归档文件 | dump 时 COUNT(*) |
 |---|---|---:|

@@ -62,7 +62,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 交易日历（jobs/quality/kline 优先读） |
-| 来源 / 频率 | Phase1 自 `tushare_trade_cal` / `market_calendar`。迁入时 12418 行。日常增量路径 **待补**（代码以读为主） |
+| 来源 / 频率 | Phase1 自 `tushare_trade_cal` / `market_calendar`。迁入时 12418 行。**读优先，仅 Phase1 迁入**：`crawl/` / `jobs/` 无 INSERT/UPDATE（仅 SELECT） |
 | 关键字段 | `id`；`market`；`trade_date`；`is_trade_day`；`holiday_name` |
 
 ---
@@ -126,7 +126,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 公司治理事件占位 |
-| 来源 / 频率 | **无写入路径**（retire plan A；Phase2「无对应老表」）。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**（retire plan A；Phase2「无对应老表」）。迁入时 0 行 |
 | 关键字段 | `id`；`instrument_id`；`event_type`（holder_change/management/dividend/unlock/buyback/pledge）；`event_date`；`detail_json` |
 
 ### `fundamental_earnings_forecast`
@@ -134,7 +134,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 业绩预告（预增/预减等）占位 |
-| 来源 / 频率 | **无写入路径**（与 consensus 不是同一张表）。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**（与 consensus 不是同一张表）。迁入时 0 行 |
 | 关键字段 | `id`；`instrument_id`；`end_date`；`report_type`；`type`；`change_min/max`；`netprofit_min/max` |
 
 ### `fundamental_f10_profile`
@@ -158,7 +158,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 三大表 JSON 占位 |
-| 来源 / 频率 | **无写入路径**（三大表走 Tushare 实时 API）。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**（三大表走 Tushare 实时 API）。迁入时 0 行 |
 | 关键字段 | `id`；`instrument_id`；`report_type`（Q1/H1/Q3/年报）；`end_date`；`ann_date`；`statement_type`（BS/IS/CF）；`items_json`；`currency`；`cached_at` |
 
 ---
@@ -170,7 +170,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 大宗交易占位 |
-| 来源 / 频率 | **无写入路径**（Tushare block_trade 实时）。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**（Tushare block_trade 实时）。迁入时 0 行 |
 | 关键字段 | `id`；`instrument_id`；`trade_date`；`seq`；`price`；`vol`；`amount`；`premium` |
 
 ### `flow_concept_topic`
@@ -194,7 +194,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 沪深港通资金占位 |
-| 来源 / 频率 | **无写入路径**（`realtime_hsgt_em` 不写库）。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**（`realtime_hsgt_em` 不写库）。迁入时 0 行 |
 | 关键字段 | `id`；`market`；`trade_date`；`direction`（north/south/ccass）；`net_buy`；`buy`；`sell` |
 
 ### `flow_institutional_holdings`
@@ -202,7 +202,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 机构持股 / 共振占位 |
-| 来源 / 频率 | **无写入路径**。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**。迁入时 0 行 |
 | 关键字段 | `id`；`instrument_id`；`report_date`；`holder_type`；`holding_shares`；`holding_ratio`；`resonance_level` |
 
 ### `flow_macro_indicator`
@@ -210,7 +210,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 宏观指标占位 |
-| 来源 / 频率 | **无写入路径**（宏观走实时/问财）。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**（宏观走实时/问财）。迁入时 0 行 |
 | 关键字段 | `id`；`source`；`indicator_code`；`period`；`value`；`unit`；`country`；`frequency` |
 
 ### `flow_margin`
@@ -218,7 +218,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 两融占位 |
-| 来源 / 频率 | **无写入路径**（Tushare margin 实时）。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**（Tushare margin 实时）。迁入时 0 行 |
 | 关键字段 | `id`；`instrument_id`；`trade_date`；`rzye`（融资余额）；`rzmre`；`rqye`；`rzche` |
 
 ### `flow_money_flow`
@@ -226,7 +226,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 个股资金流向占位 |
-| 来源 / 频率 | **无写入路径**（ASPD/Tushare moneyflow 实时）。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**（ASPD/Tushare moneyflow 实时）。迁入时 0 行 |
 | 关键字段 | `id`；`instrument_id`；`trade_date`；`net_mf`；`main_net`；`super_net`；`large_net`；`mid_net`；`small_net` |
 
 ### `flow_popularity`
@@ -242,7 +242,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 行业日线占位 |
-| 来源 / 频率 | **无写入路径**（申万日线在老表 `mirror_sw_sector_daily`）。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**（申万日线在老表 `mirror_sw_sector_daily`）。迁入时 0 行 |
 | 关键字段 | `id`；`industry_id`；`trade_date`；`open`；`high`；`low`；`close`；`vol`；`pe`；`pb`；`float_mv` |
 
 ### `flow_sentiment`
@@ -294,7 +294,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 一页纸 LLM 缓存占位 |
-| 来源 / 频率 | **不落此表**；运行时文件 `data/onepage_cache/`（retire plan C）。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**（不落此表；运行时文件 `data/onepage_cache/`，retire plan C）。迁入时 0 行 |
 | 关键字段 | `id`；`instrument_id`；`page_type`；`version`；`score_json`；`cards_json`；`llm_raw`；`generated_at` |
 
 ### `text_opinion`
@@ -318,7 +318,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 策略信号落库占位 |
-| 来源 / 频率 | **不落库**；dossier 每次 HTTP 拉 strategies API。迁入时 0 行 |
+| 来源 / 频率 | **当前无写入路径**（不落库；dossier 每次 HTTP 拉 strategies API）。迁入时 0 行 |
 | 关键字段 | `id`；`strategy_id`；`instrument_id`；`signal_date`；`signal_type`；`direction`；`score`；`factors_json`；`raw_json` |
 
 ---
@@ -715,7 +715,7 @@
 |---|---|
 | 用途 | Tushare A 股基础列表；API **无读**；主数据在 `core_instruments`；crawl_kline 人名映射兜底 |
 | 来源 / 频率 | 历史 Tushare 同步；无退役标记 |
-| 关键字段 | 代码引用：`ts_code`、`name`。**完整列清单待补** |
+| 关键字段 | 完整列（归档 dump `tushare_a_stock_basic_bak_20260819_archived.sql` 的 `CREATE TABLE … LIKE`，与在用表同结构；`migrations/phase*.sql` 与 `core/db.py` **无** 此老表建表）：`ts_code` varchar(12) PRI；`symbol`；`name`；`area`；`industry`；`cnspell`；`market`；`list_status`；`list_date`；`delist_date`；`is_hs`；`act_name`；`act_ent_type`；`updated_at`。代码引用：`migrate_phase1.py` SELECT `ts_code, symbol, name, industry, list_status, list_date, delist_date`；`crawl_kline_stats.py` `ts_code, name` |
 
 ### `tushare_trade_cal`
 
@@ -723,7 +723,7 @@
 |---|---|
 | 用途 | Tushare 交易日历兜底（jobs/quality/kline；优先 `core_trade_calendar`） |
 | 来源 / 频率 | 历史同步；文档记载 12418 行 |
-| 关键字段 | 代码引用：`exchange`、`cal_date`、`is_open`、`pretrade_date`。**完整列清单待补** |
+| 关键字段 | 完整列（归档 dump `tushare_trade_cal_bak_20260819_archived.sql` 的 `CREATE TABLE … LIKE`；`migrations/phase*.sql` 与 `core/db.py` **无** 此老表建表）：`exchange` varchar(8)；`cal_date` date；`is_open` tinyint；`pretrade_date` date；PRI `(exchange, cal_date)`。代码引用：`migrate_phase1.py` `exchange, cal_date, is_open`；`crawl_kline_stats.py` 另读 `pretrade_date`；`jobs/handlers.py` / `quality_runner.py` 读 `cal_date` |
 
 ### `yahoo_cdn`
 
@@ -739,9 +739,23 @@
 
 # C. `cz_strategy_*_bak_20260820`（7）
 
-用途：cz100 策略历史回测库的 **2026-08-20 备份表**。原名表已 RENAME 退役后被清理；bak 被误 DROP 后从 `/root/fin_data_archive_20260820/` 恢复。  
+用途：cz100 策略历史回测库的 **2026-08-20 备份表**。原名表已 RENAME 退役后被清理；bak 被误 DROP 后从归档恢复。  
 来源 / 频率：一次性导入（`cz100/v5/migrate/migrate_to_fin_data.py`）；库内最后再平衡日文档为 `20260209`；**无运行时增量写**。  
 字段与原 `cz_strategy_*` 相同（`docs/DATABASE.md` §五）。
+
+### 恢复说明（2026-08-21）
+
+cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/` 对应 dump 恢复（`CREATE TABLE` + 数据导入）。当前库内 7 张 bak 均在；原名 `cz_strategy_*` 与 `*_retired_20260820` 均不存在。
+
+| 表 | dump 文件 | 恢复行数 |
+|---|---|---:|
+| `cz_strategy_holdings_bak_20260820` | `/root/fin_data_archive_20260820/cz_strategy_holdings_bak_20260820.sql` | 9161 |
+| `cz_strategy_index_calendar_bak_20260820` | `/root/fin_data_archive_20260820/cz_strategy_index_calendar_bak_20260820.sql` | 80 |
+| `cz_strategy_index_changes_bak_20260820` | `/root/fin_data_archive_20260820/cz_strategy_index_changes_bak_20260820.sql` | 5068 |
+| `cz_strategy_period_returns_bak_20260820` | `/root/fin_data_archive_20260820/cz_strategy_period_returns_bak_20260820.sql` | 231 |
+| `cz_strategy_risk_state_bak_20260820` | `/root/fin_data_archive_20260820/cz_strategy_risk_state_bak_20260820.sql` | 77 |
+| `cz_strategy_stock_returns_bak_20260820` | `/root/fin_data_archive_20260820/cz_strategy_stock_returns_bak_20260820.sql` | 14727 |
+| `cz_strategy_versions_bak_20260820` | `/root/fin_data_archive_20260820/cz_strategy_versions_bak_20260820.sql` | 3 |
 
 ### `cz_strategy_versions_bak_20260820`
 
@@ -803,12 +817,27 @@
 
 # D. 待补项
 
-| 表 | 缺什么 |
-|---|---|
-| `tushare_a_stock_basic` | 完整列清单（仅代码引用 `ts_code` / `name`） |
-| `tushare_trade_cal` | 完整列清单（仅代码引用 `exchange` / `cal_date` / `is_open` / `pretrade_date`） |
-| `core_trade_calendar` | 合并后日常增量写入路径（有据仅「读优先」+ Phase1 迁入） |
-| 前缀空表 A 类 10 张 | 产品是否立项增量：非资料缺失，属无写入路径 |
-| 7 张 bak 恢复操作 | 无独立 restore 报告（仅有归档 dump + 当前表存在） |
+**无残留待补项**（2026-08-21 B1 已清零）。
 
-**不在 88 表、勿写入典**：`fundamental_consensus_estimate_history`（`db_ref_map` 曾列，未迁入）；`tushare_sync_progress`；原名 `cz_strategy_*`；已 DROP 的 54 张退役表。
+| 原待补 | 结论 |
+|---|---|
+| `tushare_a_stock_basic` 完整列 | 已据归档 dump `CREATE TABLE` 补全（`phase*.sql` / `core/db.py` 无建表） |
+| `tushare_trade_cal` 完整列 | 同上 |
+| `core_trade_calendar` 日常增量写 | **读优先，仅 Phase1 迁入** |
+| 12 张前缀空表 | **当前无写入路径**（`flow_block_trade` / `flow_hsgt_flow` / `flow_margin` / `flow_money_flow` / `flow_sector_daily` / `flow_institutional_holdings` / `flow_macro_indicator` / `fundamental_corporate_governance` / `fundamental_earnings_forecast` / `fundamental_financial_statement` / `text_onepage_cache` / `text_strategy_signal`） |
+| 7 张 `cz_strategy_*_bak` 恢复 | 已补 restore 说明（§C） |
+
+**不在 88 表、勿写入典**：`fundamental_consensus_estimate_history`（见 §E.1）；`tushare_sync_progress`；原名 `cz_strategy_*`；已 DROP 的 54 张退役表。
+
+---
+
+# E. 决策记录
+
+## E.1 `fundamental_consensus_estimate_history`（2026-08-21）
+
+| 项 | 结论 |
+|---|---|
+| 库内现状 | **fin-data 与源库均不存在**（`db_ref_map` 曾列 `fundamental.consensus_estimate_history`，未迁入；88 表不含） |
+| crawl 行为 | `crawl/crawl_aspd_consensus.py`：`table_exists(..., fundamental_consensus_estimate_history)` 为假则 **跳过快照**（`snapshot_history` 打日志后 return 0），只保证当前值写入 `fundamental_consensus_estimate` |
+| 默认决策 | **维持现状、不补建** |
+| 若要历史快照 | 须由业务方提供 DDL 后再建；禁止在无 DDL 时臆造表结构 |

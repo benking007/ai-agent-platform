@@ -69,26 +69,26 @@ SOURCE_FOR_LOGICAL = {
 }
 
 EXPECTED_TABLES = [
-    ("text.news_flash", "UNIQUE(source, seq)"),
-    ("text.opinion", "UNIQUE(source, ts, instrument_id)"),
-    ("text.research_report", "UNIQUE(report_id)"),
-    ("text.announcement", "UNIQUE(ann_id)"),
-    ("text.onepage_cache", "UNIQUE(instrument_id, page_type, version)"),
-    ("text.strategy_signal", "UNIQUE(strategy_id, instrument_id, signal_date)"),
-    ("ops.jobs", "PK(id) + INDEX(status) + INDEX(type, status)"),
-    ("ops.job_steps", "UNIQUE(job_id, step_name)"),
-    ("ops.job_logs", "PK(id) + INDEX(job_id)"),
-    ("ops.quality_checks", "UNIQUE(scope, name)"),
-    ("ops.quality_results", "PK(id) + INDEX(check_id, run_at)"),
-    ("ops.quality_alerts", "PK(id) + INDEX(result_id)"),
+    ("text_news_flash", "UNIQUE(source, seq)"),
+    ("text_opinion", "UNIQUE(source, ts, instrument_id)"),
+    ("text_research_report", "UNIQUE(report_id)"),
+    ("text_announcement", "UNIQUE(ann_id)"),
+    ("text_onepage_cache", "UNIQUE(instrument_id, page_type, version)"),
+    ("text_strategy_signal", "UNIQUE(strategy_id, instrument_id, signal_date)"),
+    ("ops_jobs", "PK(id) + INDEX(status) + INDEX(type, status)"),
+    ("ops_job_steps", "UNIQUE(job_id, step_name)"),
+    ("ops_job_logs", "PK(id) + INDEX(job_id)"),
+    ("ops_quality_checks", "UNIQUE(scope, name)"),
+    ("ops_quality_results", "PK(id) + INDEX(check_id, run_at)"),
+    ("ops_quality_alerts", "PK(id) + INDEX(result_id)"),
 ]
 
 NOT_MIGRATED = {
-    "text.research_report": "无对应老表，不迁",
-    "text.announcement": "无对应老表，不迁",
-    "text.onepage_cache": "无对应老表；LLM 正文仍走文件缓存",
-    "text.strategy_signal": "无对应老表，不迁",
-    "ops.*": "本轮只建表，任务引擎/巡检逻辑下一轮",
+    "text_research_report": "无对应老表，不迁",
+    "text_announcement": "无对应老表，不迁",
+    "text_onepage_cache": "无对应老表；LLM 正文仍走文件缓存",
+    "text_strategy_signal": "无对应老表，不迁",
+    "ops_*": "本轮只建表，任务引擎/巡检逻辑下一轮",
 }
 
 
@@ -304,8 +304,7 @@ def exec_schema_sql(cur, path: str) -> list[tuple[str, str, bool, str]]:
 
     results = []
     for name, uk in EXPECTED_TABLES:
-        schema, table = name.split(".", 1)
-        ok = table_exists(cur, DB_NAME, f"{schema}_{table}")
+        ok = table_exists(cur, DB_NAME, name)
         results.append((name, uk, ok, "created_or_exists" if ok else "MISSING"))
     return results
 
@@ -366,11 +365,10 @@ def print_precheck(cur) -> None:
 
     log("\n======== 新表 ========")
     for name, _uk in EXPECTED_TABLES:
-        schema, table = name.split(".", 1)
-        if not table_exists(cur, DB_NAME, f"{schema}_{table}"):
+        if not table_exists(cur, DB_NAME, name):
             log(f"{name}: ABSENT")
             continue
-        n = count_table(cur, f"`{schema}_{table}`")
+        n = count_table(cur, f"`{name}`")
         log(f"{name}: {n}")
 
 
@@ -507,15 +505,14 @@ def run_migrate(cur, conn, page_size: int, tables: list[str], cache: dict[str, i
 def verify(cur) -> dict:
     out: dict[str, Any] = {"counts": [], "samples": {}, "new_counts": {}}
     pairs = [
-        ("ths_flash", "text.news_flash"),
-        ("emo_mover_interpret", "text.opinion"),
+        ("ths_flash", "text_news_flash"),
+        ("emo_mover_interpret", "text_opinion"),
     ]
     for name, _uk in EXPECTED_TABLES:
-        schema, table = name.split(".", 1)
-        if not table_exists(cur, DB_NAME, f"{schema}_{table}"):
+        if not table_exists(cur, DB_NAME, name):
             out["new_counts"][name] = None
         else:
-            out["new_counts"][name] = count_table(cur, f"`{schema}_{table}`")
+            out["new_counts"][name] = count_table(cur, f"`{name}`")
     for old, new_label in pairs:
         old_n = count_table(cur, f"`{old}`") if table_exists(cur, DB_NAME, old) else None
         out["counts"].append({"old_table": old, "old_rows": old_n, "new": new_label})
@@ -621,9 +618,9 @@ def main() -> int:
         if not args.skip_idempotent and "opinion" in tables:
             log("== 幂等重跑 opinion 一张 ==")
             t1 = time.time()
-            before = counts_after.get("text.opinion")
+            before = counts_after.get("text_opinion")
             run_migrate(cur, conn, args.page_size, ["opinion"], cache)
-            after = verify(cur)["new_counts"].get("text.opinion")
+            after = verify(cur)["new_counts"].get("text_opinion")
             idempotent = {
                 "table": "opinion",
                 "before": before,

@@ -9,7 +9,7 @@
   python3 scripts/migrate_phase2.py --verify-only
   python3 scripts/migrate_phase2.py --tables popularity --skip-backup
 
-默认 --tables=all（可迁表；text.* 若 schema 未建则跳过）。
+默认 --tables=all（可迁表；text_* 若未建则跳过）。
 约束：只 INSERT 新表 + 老表备份；禁止 DROP/ALTER 老表、禁止删老表数据。
 """
 
@@ -868,7 +868,7 @@ def migrate_sentiment(cur, conn, page_size: int) -> dict:
 
 def migrate_news_flash(cur, conn, page_size: int) -> dict:
     if not table_exists(cur, DB_NAME, "text_news_flash"):
-        log("  text.news_flash 未建，跳过 ths_flash（Phase 3）")
+        log("  text_news_flash 未建，跳过 ths_flash（Phase 3）")
         old = count_table(cur, "`ths_flash`") if table_exists(cur, DB_NAME, "ths_flash") else 0
         return {
             "source": "ths_flash", "old": old, "new": None,
@@ -880,7 +880,7 @@ def migrate_news_flash(cur, conn, page_size: int) -> dict:
 
 def migrate_opinion(cur, conn, page_size: int) -> dict:
     if not table_exists(cur, DB_NAME, "text_opinion"):
-        log("  text.opinion 未建，跳过 emo_mover_interpret（Phase 3）")
+        log("  text_opinion 未建，跳过 emo_mover_interpret（Phase 3）")
         old = count_table(cur, "`emo_mover_interpret`") if table_exists(cur, DB_NAME, "emo_mover_interpret") else 0
         return {
             "source": "emo_mover_interpret", "old": old, "new": None,
@@ -925,17 +925,17 @@ def run_migrate(cur, conn, page_size: int, tables: list[str], cache: dict[str, i
 def verify(cur) -> dict:
     out: dict[str, Any] = {"counts": [], "samples": {}}
     pairs = [
-        ("mirror_a_fina_indicator", "fundamental.fina_indicator (三地合计)"),
-        ("mirror_hk_fina_indicator", "fundamental.fina_indicator (三地合计)"),
-        ("mirror_us_fina_indicator", "fundamental.fina_indicator (三地合计)"),
-        ("yp_topic_daily", "flow.concept_topic"),
-        ("yp_topic_stocks", "flow.topic_stocks"),
-        ("xuangubao_pool", "flow.stock_pool"),
-        ("eastmoney_org_trade", "flow.dragon_tiger"),
-        ("sentiment_popular", "flow.popularity"),
-        ("sentiment_cache", "flow.sentiment"),
-        ("ths_flash", "text.news_flash"),
-        ("emo_mover_interpret", "text.opinion"),
+        ("mirror_a_fina_indicator", "fundamental_fina_indicator (三地合计)"),
+        ("mirror_hk_fina_indicator", "fundamental_fina_indicator (三地合计)"),
+        ("mirror_us_fina_indicator", "fundamental_fina_indicator (三地合计)"),
+        ("yp_topic_daily", "flow_concept_topic"),
+        ("yp_topic_stocks", "flow_topic_stocks"),
+        ("xuangubao_pool", "flow_stock_pool"),
+        ("eastmoney_org_trade", "flow_dragon_tiger"),
+        ("sentiment_popular", "flow_popularity"),
+        ("sentiment_cache", "flow_sentiment"),
+        ("ths_flash", "text_news_flash"),
+        ("emo_mover_interpret", "text_opinion"),
     ]
     new_counts: dict[str, Any] = {}
     for schema, table in (
@@ -949,7 +949,7 @@ def verify(cur) -> dict:
         ("text", "news_flash"),
         ("text", "opinion"),
     ):
-        key = f"{schema}.{table}"
+        key = f"{schema}_{table}"
         if not table_exists(cur, DB_NAME, f"{schema}_{table}"):
             new_counts[key] = None
         else:
@@ -1085,9 +1085,9 @@ def main() -> int:
         for name, reason in NOT_MIGRATED_REASON.items():
             log(f"  {name}: {reason}")
         if not table_exists(cur, DB_NAME, "text_news_flash"):
-            log("  text.news_flash / ths_flash: text schema 未建，Phase 3")
+            log("  text_news_flash / ths_flash: text_* 未建，Phase 3")
         if not table_exists(cur, DB_NAME, "text_opinion"):
-            log("  text.opinion / emo_mover_interpret: text schema 未建，Phase 3")
+            log("  text_opinion / emo_mover_interpret: text_* 未建，Phase 3")
         log(f"总耗时 {time.time()-t0:.1f}s")
         return 0
     finally:

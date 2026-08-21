@@ -170,10 +170,10 @@ def print_precheck(cur) -> None:
         ("market", "adj_factor"),
     ):
         if not table_exists(cur, DB_NAME, f"{schema}_{table}"):
-            log(f"{schema}.{table}: ABSENT")
+            log(f"{schema}_{table}: ABSENT")
             continue
         n = count_table(cur, f"`{schema}_{table}`")
-        log(f"{schema}.{table}: {n}")
+        log(f"{schema}_{table}: {n}")
 
 
 def connect():
@@ -242,14 +242,14 @@ def exec_schema_sql(cur, path: str) -> list[tuple[str, str, bool, str]]:
         statements.append("\n".join(buf))
 
     expected = [
-        ("core.instruments", "UNIQUE(code,market) + UNIQUE(symbol)"),
-        ("core.exchanges", "UNIQUE(code)"),
-        ("core.trade_calendar", "UNIQUE(market, trade_date)"),
-        ("core.industry_classification", "UNIQUE(standard, level, code)"),
-        ("core.instrument_industry_map", "UNIQUE(instrument_id, standard, level, effective_date)"),
-        ("market.daily_kline", "UNIQUE(instrument_id, trade_date)"),
-        ("market.daily_basic", "UNIQUE(instrument_id, trade_date)"),
-        ("market.adj_factor", "UNIQUE(instrument_id, trade_date)"),
+        ("core_instruments", "UNIQUE(code,market) + UNIQUE(symbol)"),
+        ("core_exchanges", "UNIQUE(code)"),
+        ("core_trade_calendar", "UNIQUE(market, trade_date)"),
+        ("core_industry_classification", "UNIQUE(standard, level, code)"),
+        ("core_instrument_industry_map", "UNIQUE(instrument_id, standard, level, effective_date)"),
+        ("market_daily_kline", "UNIQUE(instrument_id, trade_date)"),
+        ("market_daily_basic", "UNIQUE(instrument_id, trade_date)"),
+        ("market_adj_factor", "UNIQUE(instrument_id, trade_date)"),
     ]
     results = []
     for stmt in statements:
@@ -262,8 +262,7 @@ def exec_schema_sql(cur, path: str) -> list[tuple[str, str, bool, str]]:
             raise
 
     for name, uk in expected:
-        schema, table = name.split(".", 1)
-        ok = table_exists(cur, DB_NAME, f"{schema}_{table}")
+        ok = table_exists(cur, DB_NAME, name)
         results.append((name, uk, ok, "created_or_exists" if ok else "MISSING"))
     return results
 
@@ -479,7 +478,7 @@ def migrate_hk_us_basic(cur, conn, page_size: int) -> list[dict]:
 
 
 def migrate_instruments_from_basic(cur, conn, page_size: int) -> dict:
-    """tushare_a_stock_basic → core.instruments；另探测 hk/us basic。"""
+    """tushare_a_stock_basic → core_instruments；另探测 hk/us basic。"""
     src = "tushare_a_stock_basic"
     if not table_exists(cur, DB_NAME, src):
         extra = migrate_hk_us_basic(cur, conn, page_size)
@@ -608,7 +607,7 @@ def _parse_or_none(ts_code: str, default_market: Optional[str] = None) -> Option
 
 
 def migrate_daily_kline(cur, conn, cache: dict[str, int], page_size: int) -> dict:
-    """daily_kline + mirror_hk_daily + mirror_us_daily → market.daily_kline。"""
+    """daily_kline + mirror_hk_daily + mirror_us_daily → market_daily_kline。"""
     stats = {}
 
     def flush_kline(rows_payload: list[tuple]) -> int:
@@ -870,24 +869,24 @@ def verify(cur) -> dict:
     out: dict[str, Any] = {"counts": [], "symbols": [], "joins": []}
 
     pairs = [
-        ("tushare_a_stock_basic", "core.instruments (含港美 stub)", None),
-        ("market_calendar", "core.trade_calendar", None),
-        ("tushare_trade_cal", "core.trade_calendar", None),
-        ("daily_kline", "market.daily_kline (三地合计)", None),
-        ("mirror_hk_daily", "market.daily_kline (三地合计)", None),
-        ("mirror_us_daily", "market.daily_kline (三地合计)", None),
-        ("mirror_a_daily_basic", "market.daily_basic", "market.daily_basic"),
-        ("mirror_adj_factor", "market.adj_factor", "market.adj_factor"),
+        ("tushare_a_stock_basic", "core_instruments (含港美 stub)", None),
+        ("market_calendar", "core_trade_calendar", None),
+        ("tushare_trade_cal", "core_trade_calendar", None),
+        ("daily_kline", "market_daily_kline (三地合计)", None),
+        ("mirror_hk_daily", "market_daily_kline (三地合计)", None),
+        ("mirror_us_daily", "market_daily_kline (三地合计)", None),
+        ("mirror_a_daily_basic", "market_daily_basic", "market_daily_basic"),
+        ("mirror_adj_factor", "market_adj_factor", "market_adj_factor"),
     ]
     new_counts = {
-        "core.instruments": count_table(cur, "`core_instruments`") if table_exists(cur, DB_NAME, "core_instruments") else 0,
-        "core.exchanges": count_table(cur, "`core_exchanges`") if table_exists(cur, DB_NAME, "core_exchanges") else 0,
-        "core.trade_calendar": count_table(cur, "`core_trade_calendar`") if table_exists(cur, DB_NAME, "core_trade_calendar") else 0,
-        "core.industry_classification": count_table(cur, "`core_industry_classification`") if table_exists(cur, DB_NAME, "core_industry_classification") else 0,
-        "core.instrument_industry_map": count_table(cur, "`core_instrument_industry_map`") if table_exists(cur, DB_NAME, "core_instrument_industry_map") else 0,
-        "market.daily_kline": count_table(cur, "`market_daily_kline`") if table_exists(cur, DB_NAME, "market_daily_kline") else 0,
-        "market.daily_basic": count_table(cur, "`market_daily_basic`") if table_exists(cur, DB_NAME, "market_daily_basic") else 0,
-        "market.adj_factor": count_table(cur, "`market_adj_factor`") if table_exists(cur, DB_NAME, "market_adj_factor") else 0,
+        "core_instruments": count_table(cur, "`core_instruments`") if table_exists(cur, DB_NAME, "core_instruments") else 0,
+        "core_exchanges": count_table(cur, "`core_exchanges`") if table_exists(cur, DB_NAME, "core_exchanges") else 0,
+        "core_trade_calendar": count_table(cur, "`core_trade_calendar`") if table_exists(cur, DB_NAME, "core_trade_calendar") else 0,
+        "core_industry_classification": count_table(cur, "`core_industry_classification`") if table_exists(cur, DB_NAME, "core_industry_classification") else 0,
+        "core_instrument_industry_map": count_table(cur, "`core_instrument_industry_map`") if table_exists(cur, DB_NAME, "core_instrument_industry_map") else 0,
+        "market_daily_kline": count_table(cur, "`market_daily_kline`") if table_exists(cur, DB_NAME, "market_daily_kline") else 0,
+        "market_daily_basic": count_table(cur, "`market_daily_basic`") if table_exists(cur, DB_NAME, "market_daily_basic") else 0,
+        "market_adj_factor": count_table(cur, "`market_adj_factor`") if table_exists(cur, DB_NAME, "market_adj_factor") else 0,
     }
     for old, new_label, new_qual in pairs:
         old_n = count_table(cur, f"`{old}`") if table_exists(cur, DB_NAME, old) else None
