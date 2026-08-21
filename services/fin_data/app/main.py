@@ -402,6 +402,13 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     except Exception as _exc:  # noqa: BLE001
         print(f"[query_api] finnhub_router not mounted: {_exc}", flush=True)
 
+    # 盈米 MCP 工具代理 API（/api/v1/qieman）
+    try:
+        from routes.qieman_routes import router as qieman_router
+        app.include_router(qieman_router)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[query_api] qieman_router not mounted: {_exc}", flush=True)
+
     # Tushare ETF API（/api/v1/tushare/etf）
     from routes.tushare_etf_routes import router as tushare_etf_router
     app.include_router(tushare_etf_router)

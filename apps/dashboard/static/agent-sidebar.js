@@ -764,14 +764,26 @@
     return out.join('\n');
   }
 
+  function looksLikeRawPipeTable(html) {
+    const s = String(html || '');
+    if (s.indexOf('<table') >= 0) return false;
+    return /\|[-:]{3,}\|/.test(s) || /(^|\n)\s*\|.+\|\s*(\n|$)/.test(s);
+  }
+
   function renderMd(md) {
     if (md == null) return '';
     if (typeof window.renderMarkdown === 'function') {
-      try { return window.renderMarkdown(md); } catch (e) { /* fall through */ }
+      try {
+        const html = window.renderMarkdown(md);
+        return looksLikeRawPipeTable(html) ? renderMarkdownTables(html) : html;
+      } catch (e) { /* fall through */ }
     }
+    const src = (typeof window.normalizeChatMarkdown === 'function')
+      ? window.normalizeChatMarkdown(md)
+      : String(md);
     const base = (window.dash && typeof window.dash.safeMarkdown === 'function')
-      ? window.dash.safeMarkdown(md)
-      : esc(md).replace(/\n/g, '<br>');
+      ? window.dash.safeMarkdown(src)
+      : esc(src).replace(/\n/g, '<br>');
     return renderMarkdownTables(base);
   }
 

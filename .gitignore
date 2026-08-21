@@ -16,3 +16,22 @@ agents/portfolio-tracker/positions.yaml
 agents/portfolio-tracker/theses.md
 agents/stock-tracker/data/holdings.json
 services/fin_data/data/web_quote_cache.db
+
+# 运行时数据 / 日志 / 备份（不入库）
+agents/*/data/*.log
+agents/*/data/*_state.json
+agents/*/data/gold_*.json
+agents/gold-intraday/data/
+agents/gold-intraday/reports/
+agents/gold-tracker/data/
+agents/gold-tracker/reports/
+agents/stock-tracker/data/reversal_cache/
+services/fin_data/crawl/data/
+services/fin_data/data/aspd_persist/
+services/fin_data/data/redk_reports/
+services/fin_data/data/redk_push_state.json
+services/fin_data/data/hk_kline_stats/
+services/fin_data/data/onepage_score_history/
+services/fin_data/.fix_backup_20260816/
+services/fin_data/cron/live_crontab_backup_*.txt
+services/fin_data/db_inventory.md

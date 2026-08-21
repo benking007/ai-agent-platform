@@ -32,11 +32,38 @@
     return SAFE_URL_RE.test(decodeHrefForCheck(raw));
   }
 
+  /**
+   * 中文模型常把 ATX / 列表 / 表格挤在同一行（##结论**正文、标题|表头|）。
+   * marked 按 CommonMark 需要 hash 后空格、表格独占行，否则会留下 ## / | / - 的「格式味」。
+   * 标准 markdown 应保持不变（幂等）。
+   */
+  function normalizeChatMarkdown(md) {
+    if (md == null) return '';
+    let s = String(md).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    s = s.replace(/([^\n#])(#{1,6}(?=[^\s#]| ))/g, '$1\n$2');
+    s = s.replace(/^(#{1,6})([^\s#])/gm, '$1 $2');
+    s = s.replace(/^(#{1,6} .+?)(\|[^\n]+\|)/gm, '$1\n$2');
+    s = s.replace(/^(#{1,6} .*?[\u4e00-\u9fff])(\d+\.(?!\d))/gm, '$1\n$2');
+    s = s.replace(/^(#{1,6} .*?[^\d\s-])-(?=[\u4e00-\u9fffA-Za-z])/gm, '$1\n-');
+    s = s.replace(/^(#{1,6} [^\n*]+?)(\*\*)/gm, '$1\n\n$2');
+    s = s.replace(/^-(?=[^\s-])/gm, '- ');
+    s = s.replace(/^>(?=[^\s>])/gm, '> ');
+    s = s.replace(/^(\d+\.)(?!\d)(?=\S)/gm, '$1 ');
+    // GFM：闭定界符前是。！？ 且后面接正文时 ** 无法闭合
+    s = s.replace(/\*\*([^*]+?)\*\*/g, function (full, inner) {
+      const m = inner.match(/^(.*?)([。，；：、！？,.!?;:…]+)$/);
+      if (m && m[1].trim()) return '**' + m[1] + '**' + m[2];
+      return full;
+    });
+    return s;
+  }
+
   function fallbackMarkdown(md) {
+    const src = normalizeChatMarkdown(md);
     if (window.dash && typeof window.dash.safeMarkdown === 'function') {
-      return window.dash.safeMarkdown(md);
+      return window.dash.safeMarkdown(src);
     }
-    return esc(md);
+    return esc(src);
   }
 
   function getMarkedApi() {
@@ -73,52 +100,64 @@
     }
   }
 
-  const markedApi = getMarkedApi();
-  if (!markedApi) {
-    window.renderMarkdown = fallbackMarkdown;
-    return;
+  let cachedRenderer = null;
+  let cachedApi = null;
+
+  function getSafeRenderer(markedApi) {
+    if (cachedRenderer && cachedApi === markedApi) return cachedRenderer;
+    const renderer = new markedApi.Renderer();
+    renderer.code = function (code, infostring) {
+      return renderCodeBlock(code, infostring);
+    };
+    renderer.html = function (html) {
+      return esc(html);
+    };
+    renderer.link = function (href, title, text) {
+      const url = String(href || '').trim();
+      const label = text == null ? '' : String(text);
+      if (!isSafeUrl(url)) return label;
+      let out = '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer"';
+      if (title) out += ' title="' + esc(title) + '"';
+      out += '>' + label + '</a>';
+      return out;
+    };
+    renderer.image = function (href, title, text) {
+      const url = String(href || '').trim();
+      const alt = text == null ? '' : String(text);
+      if (!isSafeUrl(url)) return alt;
+      let out = '<img src="' + esc(url) + '" alt="' + alt + '"';
+      if (title) out += ' title="' + esc(title) + '"';
+      out += '>';
+      return out;
+    };
+    cachedApi = markedApi;
+    cachedRenderer = renderer;
+    return renderer;
   }
 
-  const renderer = new markedApi.Renderer();
-
-  renderer.code = function (code, infostring) {
-    return renderCodeBlock(code, infostring);
-  };
-
-  renderer.html = function (html) {
-    return esc(html);
-  };
-
-  renderer.link = function (href, title, text) {
-    const url = String(href || '').trim();
-    const label = text == null ? '' : String(text);
-    if (!isSafeUrl(url)) return label;
-    let out = '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer"';
-    if (title) out += ' title="' + esc(title) + '"';
-    out += '>' + label + '</a>';
-    return out;
-  };
-
-  renderer.image = function (href, title, text) {
-    const url = String(href || '').trim();
-    const alt = text == null ? '' : String(text);
-    if (!isSafeUrl(url)) return alt;
-    let out = '<img src="' + esc(url) + '" alt="' + alt + '"';
-    if (title) out += ' title="' + esc(title) + '"';
-    out += '>';
-    return out;
-  };
+  window.normalizeChatMarkdown = normalizeChatMarkdown;
 
   window.renderMarkdown = function (md) {
     if (md == null || md === '') return '';
+    const src = normalizeChatMarkdown(md);
+    const markedApi = getMarkedApi();
+    if (!markedApi) {
+      if (window.dash && typeof window.dash.safeMarkdown === 'function') {
+        return window.dash.safeMarkdown(src);
+      }
+      return esc(src);
+    }
     try {
-      return markedApi.parse(String(md), {
+      return markedApi.parse(src, {
         gfm: true,
         breaks: true,
-        renderer: renderer,
+        renderer: getSafeRenderer(markedApi),
       });
     } catch (e) {
-      return fallbackMarkdown(md);
+      if (window.dash && typeof window.dash.safeMarkdown === 'function') {
+        return window.dash.safeMarkdown(src);
+      }
+      return esc(src);
     }
   };
 })();
