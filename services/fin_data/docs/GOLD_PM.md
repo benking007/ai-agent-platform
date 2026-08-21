@@ -105,6 +105,7 @@ tushare fut/wsr（仓单区间）       ─┘
 ## 8. 变更记录
 
 - 2026-08-21 修复：金矿背离指数相关 false→true（新增 /web/history 端点，指数源 tushare→GDX/GDXJ，commit 49d1679）；gold-cross-ratios 矿业指数并发限流（Semaphore(2)+source=yahoo+shield）
+- 2026-08-21 限频治理：yfinance 全局节流（1.5s 最小间隔）+ 429 指数退避（60s→15min 封顶、受限不打上游、缓存优先），_yf_rate 透出（commit 41b82ae）；金铜/金油国际口径恢复（HG=F 694.97 / CL=F 52.86）
 
 ## 7. 相关文档
 
