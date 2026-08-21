@@ -1,0 +1,390 @@
+"""/api/v1/composite/gold-market-extra — 贵金属看板二期增强聚合。
+
+一期 dashboard（page_precious.js）接入后，一次请求补齐三类缺口数据：
+
+1. ETF 持仓（GLD / SLV 吨数 + 日变化）
+   - GLD：SPDR 官方 API api.spdrgoldshares.com historical-archive xlsx（含 5k+ 日历史）
+   - SLV：iShares 产品页 SSR JSON 提取 Tonnes in Trust（页面无历史，日变化走本地历史文件）
+2. 美元指数 DXY：FXCM 六币种按官方权重计算（免 yfinance 限频）
+   DXY = 50.14348112 × EURUSD^-0.576 × USDJPY^0.136 × GBPUSD^-0.119 × USDCAD^0.091 × USDSEK^0.042 × USDCHF^0.036
+3. 上期所金银仓单：fut/wsr（AU 单仓汇总 / AG 多仓库合计）
+
+缓存策略（模块级 dict + TTL）：
+- GLD / SLV / 仓单：6 小时（官网日更，足够）
+- DXY：30 分钟
+任一字段失败独立降级为 {available: false, error}，不阻塞整体。
+
+输入：?trade_date=YYYYMMDD（可选，仓单日期；默认取沪金主力最新交易日）
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, Query
+
+from ._fetchers import fetch_json
+
+log = logging.getLogger("fin-data.gold-market-extra")
+
+router = APIRouter()
+
+SPDR_XLSX_URL = (
+    "https://api.spdrgoldshares.com/api/v1/historical-archive"
+    "?product=gld&exchange=NYSE&lang=en"
+)
+IShares_SLV_PAGE = "https://www.ishares.com/us/products/239855/ishares-silver-trust"
+UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+)
+
+# DXY 官方权重公式的 6 个 FXCM 货币对
+DXY_PAIRS = [
+    ("EURUSD.FXCM", -0.576),
+    ("USDJPY.FXCM", 0.136),
+    ("GBPUSD.FXCM", -0.119),
+    ("USDCAD.FXCM", 0.091),
+    ("USDSEK.FXCM", 0.042),
+    ("USDCHF.FXCM", 0.036),
+]
+
+# SLV 历史记录文件（日变化 = 本次 - 上次抓取），放 fin-data data 目录
+SLV_HIST_FILE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "data",
+    "etf_slv_history.json",
+)
+
+_TTL_ETF = 6 * 3600
+_TTL_DXY = 30 * 60
+_cache: dict[str, dict[str, Any]] = {}
+
+
+def _cached_or(key: str, ttl: int) -> dict | None:
+    ent = _cache.get(key)
+    if not ent:
+        return None
+    if time.time() - ent["ts"] > ttl:
+        return None
+    return ent["data"]
+
+
+def _store(key: str, data: dict) -> None:
+    _cache[key] = {"ts": time.time(), "data": data}
+
+
+# ---------- GLD：SPDR 官方 xlsx ----------
+
+def _parse_gld_xlsx(content: bytes) -> dict:
+    """解析 historical-archive xlsx，返回最新两日 Tonnes / Ounces / NAV。"""
+    import io
+
+    import openpyxl
+
+    wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    ws = wb["US GLD Historical Archive"]
+    rows: list[list[Any]] = []
+    for row in ws.iter_rows(values_only=True):
+        if row and row[0] is not None and row[0] != "Date":
+            rows.append(list(row))
+    wb.close()
+    if len(rows) < 2:
+        raise ValueError("GLD archive rows < 2")
+    # 列：Date, Closing Price, Ounces/Share, NAV..., Total Ounces, Tonnes, Total NAV
+    cur = rows[-1]
+    prev = rows[-2]
+    date_s = str(cur[0])
+    try:
+        dt = datetime.strptime(date_s, "%d-%b-%Y")
+        date_iso = dt.strftime("%Y-%m-%d")
+    except ValueError:
+        date_iso = date_s
+    tons = float(cur[9]) if cur[9] is not None else None
+    prev_tons = float(prev[9]) if prev[9] is not None else None
+    return {
+        "available": tons is not None,
+        "tons": tons,
+        "change_tons": round(tons - prev_tons, 2) if (tons is not None and prev_tons is not None) else None,
+        "ounces": float(cur[8]) if cur[8] is not None else None,
+        "nav_usd": float(cur[10]) if cur[10] is not None else None,
+        "date": date_iso,
+        "source": "SPDR api.spdrgoldshares.com historical-archive",
+    }
+
+
+async def _fetch_gld() -> dict:
+    cached = _cached_or("gld", _TTL_ETF)
+    if cached:
+        return cached
+    async with httpx.AsyncClient(timeout=30, headers={"User-Agent": UA}) as client:
+        r = await client.get(SPDR_XLSX_URL)
+        r.raise_for_status()
+    data = await asyncio.to_thread(_parse_gld_xlsx, r.content)
+    _store("gld", data)
+    return data
+
+
+# ---------- SLV：iShares 产品页 SSR ----------
+
+_SLV_TONNES_RE = re.compile(r'"label":"Tonnes in Trust".*?"formattedValue":"([\d,\.]+)"', re.S)
+_SLV_DATE_RE = re.compile(r'"formattedAsOfDate":"([A-Za-z]{3} \d{1,2}, \d{4})"')
+
+
+def _parse_slv_page(html: str) -> tuple[float | None, str | None]:
+    m = _SLV_TONNES_RE.search(html)
+    tons = float(m.group(1).replace(",", "")) if m else None
+    as_of = None
+    md = _SLV_DATE_RE.search(html)
+    if md:
+        try:
+            as_of = datetime.strptime(md.group(1), "%b %d, %Y").strftime("%Y-%m-%d")
+        except ValueError:
+            as_of = md.group(1)
+    return tons, as_of
+
+
+def _sub_days(date_yyyymmdd: str | None, days: int) -> str | None:
+    """YYYYMMDD 减 N 天；None 输入返回 None。"""
+    if not date_yyyymmdd:
+        return None
+    try:
+        dt = datetime.strptime(date_yyyymmdd, "%Y%m%d")
+        return (dt - timedelta(days=days)).strftime("%Y%m%d")
+    except ValueError:
+        return date_yyyymmdd
+
+
+def _load_slv_history() -> list[dict]:
+    try:
+        with open(SLV_HIST_FILE, "r", encoding="utf-8") as f:
+            import json
+
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def _save_slv_history(hist: list[dict]) -> None:
+    try:
+        import json
+
+        os.makedirs(os.path.dirname(SLV_HIST_FILE), exist_ok=True)
+        with open(SLV_HIST_FILE, "w", encoding="utf-8") as f:
+            json.dump(hist[-10:], f, ensure_ascii=False)
+    except Exception as exc:  # 历史文件写失败不致命
+        log.warning("slv history write failed: %s", exc)
+
+
+async def _fetch_slv() -> dict:
+    cached = _cached_or("slv", _TTL_ETF)
+    if cached:
+        return cached
+    # iShares 反爬：需先访问产品页拿 cookie，再从 ajax 端点取 SSR HTML
+    ajax_url = IShares_SLV_PAGE + "/1467271812596.ajax?fileType=csv&fileName=SLV_holdings"
+    async with httpx.AsyncClient(timeout=25, headers={"User-Agent": UA}) as client:
+        await client.get(IShares_SLV_PAGE)
+        r = await client.get(ajax_url)
+        r.raise_for_status()
+    tons, as_of = await asyncio.to_thread(_parse_slv_page, r.text)
+    if tons is None:
+        data = {"available": False, "error": "SLV tonnes not found in page", "source": ajax_url}
+        _store("slv", data)
+        return data
+    hist = _load_slv_history()
+    change = None
+    if hist:
+        prev = hist[-1]
+        if prev.get("as_of") == as_of and prev.get("tons") is not None:
+            change = round(tons - float(prev["tons"]), 2)
+        else:
+            change = None  # 跨日：缺少前日基准，显示 --（次日自动补齐）
+    # 同日重复抓取时用上一次记录作为基准
+    for ent in reversed(hist):
+        if ent.get("as_of") == as_of and ent.get("tons") is not None:
+            change = round(tons - float(ent["tons"]), 2)
+            break
+    hist.append({"as_of": as_of, "tons": tons, "ts": datetime.now(timezone.utc).isoformat()})
+    _save_slv_history(hist)
+    data = {
+        "available": True,
+        "tons": tons,
+        "change_tons": change,
+        "as_of": as_of,
+        "net_assets_usd": None,
+        "source": "iShares product page SSR (Tonnes in Trust)",
+    }
+    _store("slv", data)
+    return data
+
+
+# ---------- DXY：FXCM 六币种官方权重 ----------
+
+async def _fetch_dxy() -> dict:
+    cached = _cached_or("dxy", _TTL_DXY)
+    if cached:
+        return cached
+    closes: dict[str, list[float]] = {}
+    for code, _w in DXY_PAIRS:
+        try:
+            d = await fetch_json("/api/v1/tushare/fx/daily", {"ts_code": code, "limit": 2})
+            items = (d or {}).get("items") or []
+            closes[code] = [float(it["bid_close"]) for it in items if it.get("bid_close")]
+        except Exception as exc:
+            log.warning("dxy pair %s failed: %s", code, exc)
+    if len(closes) < 6:
+        data = {"available": False, "error": "FXCM pairs incomplete", "source": "FXCM"}
+        _store("dxy", data)
+        return data
+
+    def calc(day_idx: int) -> float | None:
+        try:
+            v = 50.14348112
+            for code, w in DXY_PAIRS:
+                v *= closes[code][day_idx] ** w
+            return v
+        except Exception:
+            return None
+
+    cur = calc(0)
+    prev = calc(1) if all(len(closes[c]) >= 2 for c, _ in DXY_PAIRS) else None
+    trade_date = None
+    try:
+        d0 = await fetch_json("/api/v1/tushare/fx/daily", {"ts_code": "EURUSD.FXCM", "limit": 1})
+        items = (d0 or {}).get("items") or []
+        trade_date = items[0].get("trade_date") if items else None
+    except Exception:
+        pass
+    data = {
+        "available": cur is not None,
+        "value": round(cur, 2) if cur is not None else None,
+        "change_pct": round((cur / prev - 1) * 100, 2) if (cur and prev) else None,
+        "trade_date": trade_date,
+        "source": "FXCM 6-pair official weights",
+    }
+    _store("dxy", data)
+    return data
+
+
+# ---------- 上期所仓单（fut/wsr） ----------
+
+async def _fetch_warehouse(trade_date: str | None) -> dict:
+    cached = _cached_or("warehouse", _TTL_ETF)
+    if cached:
+        return cached
+    out: dict[str, Any] = {}
+    # 未指定日期时取沪金主力最新交易日
+    if not trade_date:
+        try:
+            d = await fetch_json(
+                "/api/v1/tushare/fut/daily", {"ts_code": "AU2610.SHF", "limit": 1}
+            )
+            items = (d or {}).get("items") or []
+            if items:
+                trade_date = items[0].get("trade_date")
+        except Exception as exc:
+            log.warning("warehouse au main date failed: %s", exc)
+
+    def _agg(items: list[dict]) -> dict:
+        vol = sum(float(i.get("vol") or 0) for i in items)
+        chg = sum(float(i.get("vol_chg") or 0) for i in items)
+        return {"vol_kg": vol, "vol_chg_kg": chg, "n_warehouses": len(items)}
+
+    for sym, key in (("AU", "au"), ("AG", "ag")):
+        try:
+            # 仓单每日盘后更新：最新交易日可能为空，依次回退最多 4 个交易日
+            items: list[dict] = []
+            used_date = None
+            for back in range(0, 5):
+                d = await fetch_json(
+                    "/api/v1/tushare/fut/wsr",
+                    {"symbol": sym, "trade_date": _sub_days(trade_date, back)}
+                    if trade_date else {"symbol": sym},
+                )
+                got = (d or {}).get("items") or []
+                if got:
+                    items = got
+                    used_date = got[0].get("trade_date")
+                    break
+            if items:
+                agg = _agg(items)
+                out[key] = {
+                    "available": True,
+                    "vol_kg": agg["vol_kg"],
+                    "vol_chg_kg": agg["vol_chg_kg"],
+                    "trade_date": used_date,
+                    "unit": "千克",
+                    "source": "SHFE fut/wsr",
+                }
+            else:
+                out[key] = {"available": False, "error": "empty", "source": "SHFE fut/wsr"}
+        except Exception as exc:
+            out[key] = {"available": False, "error": str(exc), "source": "SHFE fut/wsr"}
+    out["trade_date"] = trade_date
+    _store("warehouse", out)
+    return out
+
+
+# ---------- 主端点 ----------
+
+@router.get("/gold-market-extra")
+async def gold_market_extra(trade_date: str | None = Query(default=None)) -> dict:
+    """贵金属看板二期增强：ETF 持仓 + DXY + 上期所仓单（逐字段降级）。"""
+    gld_fut = asyncio.create_task(_fetch_gld())
+    slv_fut = asyncio.create_task(_fetch_slv())
+    dxy_fut = asyncio.create_task(_fetch_dxy())
+    wh_fut = asyncio.create_task(_fetch_warehouse(trade_date))
+
+    gld, slv, dxy, wh = await asyncio.gather(
+        gld_fut, slv_fut, dxy_fut, wh_fut, return_exceptions=True
+    )
+    gld = gld if isinstance(gld, dict) else {"available": False, "error": str(gld) if gld else "err"}
+    slv = slv if isinstance(slv, dict) else {"available": False, "error": str(slv) if slv else "err"}
+    dxy = dxy if isinstance(dxy, dict) else {"available": False, "error": str(dxy) if dxy else "err"}
+    wh = wh if isinstance(wh, dict) else {"available": False, "error": str(wh) if wh else "err"}
+
+    interpretation: list[str] = []
+    g = gld.get("tons")
+    if g is not None:
+        interpretation.append(
+            f"GLD 持仓 {g:.2f} 吨（{gld.get('date', '')}）" +
+            (f"，较上日 {gld['change_tons']:+.2f} 吨" if gld.get("change_tons") is not None else "，日变化待更新")
+        )
+    s = slv.get("tons")
+    if s is not None:
+        interpretation.append(
+            f"SLV 持仓 {s:.2f} 吨（{slv.get('as_of', '')}）" +
+            (f"，较上日 {slv['change_tons']:+.2f} 吨" if slv.get("change_tons") is not None else "，日变化待更新")
+        )
+    dv = dxy.get("value")
+    if dv is not None:
+        interpretation.append(
+            f"美元指数 {dv:.2f}" +
+            (f"（{dxy['change_pct']:+.2f}%）" if dxy.get("change_pct") is not None else "") +
+            " — FXCM 六币种按官方权重计算"
+        )
+    for key, label in (("au", "沪金仓单"), ("ag", "沪银仓单")):
+        w = wh.get(key) or {}
+        if w.get("available"):
+            interpretation.append(
+                f"{label} {w.get('vol_kg', 0):,.0f} 千克"
+                + (f"（{w.get('vol_chg_kg', 0):+,.0f}）" if w.get("vol_chg_kg") else "")
+                + f" · {w.get('trade_date', '')}"
+            )
+
+    return {
+        "success": True,
+        "as_of": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "etf": {"gld": gld, "slv": slv},
+        "dxy": dxy,
+        "warehouse": wh,
+        "interpretation": interpretation,
+        "_hint": "ETF 持仓/仓单日更；DXY 30 分钟缓存；SLV 日变化首日无基准显示待更新",
+    }

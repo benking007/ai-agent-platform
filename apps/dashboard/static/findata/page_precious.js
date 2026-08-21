@@ -30,13 +30,20 @@
   var _auAuxController = null;
   var _auAuxRequestSeq = 0;
   var _auAuxActive = false;
+  var _auMainCode = null;               // 沪金主力合约（动态，取自 gold-spread.au_main_ts）
   var _newsTimer = null;
   var _newsController = null;
   var _newsRequestSeq = 0;
   var _newsActive = false;
+  var _extraTimer = null;
+  var _extraController = null;
+  var _extraRequestSeq = 0;
+  var _extraActive = false;
   var _goldContextCache = null;
   var _spxClose = null;
-  var PM_NEWS_KEYS = ['金', '银', '铂', '钯', '央行', '美联储', '非农', 'CPI', '利率', '美元', '通胀', '降息', '加息'];
+  var PM_NEWS_KEYS = ['黄金', '金价', '贵金属', '伦敦金', '白银', '银价', '铂金', '钯金', '央行', '美联储', '非农', 'CPI', '通胀', '降息', '加息', '金条'];
+  // 命中包含词但命中排除词时剔除（避免「金」误匹配金融/银行/基金等）
+  var PM_NEWS_EXCLUDE = ['金融', '银行', '基金', '金银花'];
 
   function fmtFixed(v, digits) {
     var n = Number(v);
@@ -53,6 +60,7 @@
     bindAuFutRefreshBtn();
     bindPmNewsRefreshBtn();
     bindPmRatioRefreshBtn();
+    bindExtraRefreshBtn();
     loadPrecious(true);  // 首次：重建所有卡片
     loadGoldMinerSpread();
     startContextRefresh();
@@ -60,12 +68,14 @@
     startMacroRefresh();
     startAuAuxRefresh();
     startPmNewsRefresh();
+    startExtraRefresh();
     return function cleanupPrecious() {
       stopPolling();
       stopContextRefresh();
       stopMacroRefresh();
       stopAuAuxRefresh();
       stopPmNewsRefresh();
+      stopExtraRefresh();
       _loading = false;
     };
   }
@@ -605,9 +615,10 @@
     if ($('gold-macro-content')) return;
     page.append(
       extraCard('gold-macro-card', '宏观驱动', 'gold-macro-meta', 'gold-macro-refresh-btn', 'gold-macro-content'),
-      extraCard('au-fut-card', '沪金期货主力 AU2610', 'au-fut-meta', 'au-fut-refresh-btn', 'au-fut-content'),
+      extraCard('au-fut-card', '沪金期货主力', 'au-fut-meta', 'au-fut-refresh-btn', 'au-fut-content'),
       extraCard('pm-news-card', '贵金属快讯', 'pm-news-meta', 'pm-news-refresh-btn', 'pm-news-content'),
       extraCard('pm-ratio-card', '比价', 'pm-ratio-meta', 'pm-ratio-refresh-btn', 'pm-ratio-content'),
+      extraCard('gold-extra-card', '资金持仓与库存', 'gold-extra-meta', 'gold-extra-refresh-btn', 'gold-extra-content'),
     );
   }
 
@@ -837,6 +848,19 @@
     if (seq === _auAuxRequestSeq) _auAuxController = null;
   }
 
+  // 从 gold-spread 取当前沪金主力合约（如 AU2610.SHF），失败返回 null
+  async function ensureAuMainCode(signal) {
+    if (_auMainCode) return _auMainCode;
+    try {
+      var d = await api('composite/gold-spread', { signal: signal, timeoutMs: 25000 });
+      var code = d && d.au_main_ts;
+      if (code && /^AU\d{4}\.SHF$/.test(code)) _auMainCode = code;
+    } catch (err) {
+      console.warn('[precious] fetch au main code failed:', err.message);
+    }
+    return _auMainCode;
+  }
+
   async function loadAuFut(fullRebuild, signal, seq) {
     var box = $('au-fut-content');
     var meta = $('au-fut-meta');
@@ -846,7 +870,8 @@
       showLoading(box);
     }
     try {
-      var data = await api('tushare/fut/daily?ts_code=AU2610.SHF&limit=30', {
+      var code = await ensureAuMainCode(signal) || 'AU2610.SHF';
+      var data = await api('tushare/fut/daily?ts_code=' + encodeURIComponent(code) + '&limit=30', {
         signal: signal,
         timeoutMs: 20000,
       });
@@ -858,7 +883,7 @@
         return;
       }
       renderAuFut(box, rows);
-      if (meta) meta.textContent = '最近 ' + rows.length + ' 个交易日 · 每 5 分钟更新';
+      if (meta) meta.textContent = code.replace('.SHF', '') + ' · 最近 ' + rows.length + ' 个交易日 · 每 5 分钟更新';
     } catch (err) {
       if (seq && seq !== _auAuxRequestSeq) return;
       console.error('[precious] au fut error:', err);
@@ -1030,10 +1055,15 @@
   function matchPmNews(item) {
     var text = String((item && item.title) || '') + String((item && item.summary) || '');
     var i;
+    var hit = false;
     for (i = 0; i < PM_NEWS_KEYS.length; i++) {
-      if (text.indexOf(PM_NEWS_KEYS[i]) !== -1) return true;
+      if (text.indexOf(PM_NEWS_KEYS[i]) !== -1) { hit = true; break; }
     }
-    return false;
+    if (!hit) return false;
+    for (i = 0; i < PM_NEWS_EXCLUDE.length; i++) {
+      if (text.indexOf(PM_NEWS_EXCLUDE[i]) !== -1) return false;
+    }
+    return true;
   }
 
   function renderPmNews(box, records) {
@@ -1123,6 +1153,153 @@
       ),
     );
     box.append(grid);
+  }
+
+  // ===== 资金持仓与库存（gold-market-extra：GLD/SLV ETF 持仓 + DXY + 上期所仓单） =====
+  var EXTRA_REFRESH_MS = 30 * 60 * 1000;
+
+  function bindExtraRefreshBtn() {
+    var btn = $('gold-extra-refresh-btn');
+    if (btn && !btn.dataset.bound) {
+      btn.addEventListener('click', function () { loadGoldExtra(true); });
+      btn.dataset.bound = '1';
+    }
+  }
+
+  function startExtraRefresh() {
+    stopExtraRefresh();
+    _extraActive = true;
+    loadGoldExtra(true).finally(scheduleExtraRefresh);
+  }
+
+  function stopExtraRefresh() {
+    _extraActive = false;
+    if (_extraTimer) { clearTimeout(_extraTimer); _extraTimer = null; }
+    _extraRequestSeq += 1;
+    if (_extraController) { _extraController.abort(); _extraController = null; }
+  }
+
+  function scheduleExtraRefresh() {
+    if (!_extraActive) return;
+    _extraTimer = setTimeout(function () {
+      _extraTimer = null;
+      loadGoldExtra(false).finally(scheduleExtraRefresh);
+    }, EXTRA_REFRESH_MS);
+  }
+
+  async function loadGoldExtra(fullRebuild) {
+    var box = $('gold-extra-content');
+    var meta = $('gold-extra-meta');
+    if (!box) return;
+    if (_extraController) _extraController.abort();
+    _extraController = new AbortController();
+    var seq = ++_extraRequestSeq;
+    if (fullRebuild) {
+      if (meta) meta.textContent = '查询中…';
+      showLoading(box);
+    }
+    try {
+      var data = await api('composite/gold-market-extra', {
+        signal: _extraController.signal,
+        timeoutMs: 30000,
+      });
+      if (seq !== _extraRequestSeq) return;
+      renderGoldExtra(box, data || {});
+      if (meta) meta.textContent = '每 30 分钟更新';
+    } catch (err) {
+      if (seq !== _extraRequestSeq) return;
+      console.error('[precious] gold extra error:', err);
+      if (meta) meta.textContent = '查询失败';
+      if (fullRebuild) showError(box, '资金持仓加载失败：' + err.message);
+    } finally {
+      if (seq === _extraRequestSeq) _extraController = null;
+    }
+  }
+
+  function fmtTons(v, digits) {
+    var n = Number(v);
+    return Number.isFinite(n) ? n.toLocaleString('zh-CN', {
+      minimumFractionDigits: digits == null ? 2 : digits,
+      maximumFractionDigits: digits == null ? 2 : digits,
+    }) : '--';
+  }
+
+  function renderGoldExtra(box, data) {
+    box.innerHTML = '';
+    if (!data || data.error) {
+      showEmpty(box, (data && (data.detail || data.error)) || '暂无资金持仓数据');
+      return;
+    }
+    var etf = data.etf || {};
+    var gld = etf.gld || {};
+    var slv = etf.slv || {};
+    var dxy = data.dxy || {};
+    var wh = data.warehouse || {};
+    var au = wh.au || {};
+    var ag = wh.ag || {};
+
+    var metrics = el('div', { className: 'gold-miner-metrics' });
+    metrics.append(
+      extraMetricCell('GLD 持仓',
+        gld.available ? fmtTons(gld.tons) + ' 吨' : '--',
+        gld.available ? tonFlag(gld.change_tons) : 'NA',
+        gld.available
+          ? ((gld.change_tons != null ? '较上日 ' + signedFixed(gld.change_tons) + ' 吨 · ' : '') + (gld.date || ''))
+          : (gld.error || '不可用')),
+      extraMetricCell('SLV 持仓',
+        slv.available ? fmtTons(slv.tons) + ' 吨' : '--',
+        slv.available ? tonFlag(slv.change_tons) : 'NA',
+        slv.available
+          ? ((slv.change_tons != null ? '较上日 ' + signedFixed(slv.change_tons) + ' 吨 · ' : '日变化待更新 · ') + (slv.as_of || ''))
+          : (slv.error || '不可用')),
+      extraMetricCell('美元指数',
+        dxy.available ? fmtFixed(dxy.value, 2) : '--',
+        dxy.available ? tonFlag(dxy.change_pct) : 'NA',
+        dxy.available
+          ? ((dxy.change_pct != null ? signedPctText(dxy.change_pct) + ' · ' : '') + (dxy.trade_date || ''))
+          : (dxy.error || '不可用')),
+      extraMetricCell('沪金仓单',
+        au.available ? fmtTons(au.vol_kg, 0) + ' 千克' : '--',
+        au.available ? tonFlag(au.vol_chg_kg) : 'NA',
+        au.available
+          ? ((au.vol_chg_kg != null ? signedFixed(au.vol_chg_kg) + ' · ' : '') + (au.trade_date || ''))
+          : (au.error || '不可用')),
+      extraMetricCell('沪银仓单',
+        ag.available ? fmtTons(ag.vol_kg, 0) + ' 千克' : '--',
+        ag.available ? tonFlag(ag.vol_chg_kg) : 'NA',
+        ag.available
+          ? ((ag.vol_chg_kg != null ? signedFixed(ag.vol_chg_kg) + ' · ' : '') + (ag.trade_date || ''))
+          : (ag.error || '不可用')),
+    );
+    box.append(metrics);
+    var lines = data.interpretation || [];
+    if (lines.length) {
+      var list = el('div', { className: 'gold-miner-messages', style: { marginTop: '12px' } });
+      lines.slice(0, 6).forEach(function (line) {
+        list.append(el('div', {}, String(line)));
+      });
+      box.append(list);
+    }
+  }
+
+  function extraMetricCell(label, value, flag, note) {
+    return el('div', { className: 'gold-miner-metric' },
+      el('div', { className: 'gold-miner-metric-label' }, label),
+      el('div', { className: 'gold-miner-metric-value' }, value),
+      el('div', { className: 'text-muted', style: { fontSize: '11px', marginTop: '2px' } }, note || ''),
+      el('span', { className: 'badge ' + (flag === 'OK' ? 'badge-success' : flag === 'WARN' ? 'badge-warning' : 'badge-muted') }, flag || 'NA'),
+    );
+  }
+
+  function tonFlag(v) {
+    var n = Number(v);
+    if (!Number.isFinite(n) || n === 0) return 'OK';
+    return n > 0 ? 'OK' : 'WARN';
+  }
+
+  function signedPctText(v) {
+    var n = Number(v);
+    return Number.isFinite(n) ? (n >= 0 ? '+' : '') + n.toFixed(2) + '%' : '--';
   }
 
   FD.registerPage('precious', init);
