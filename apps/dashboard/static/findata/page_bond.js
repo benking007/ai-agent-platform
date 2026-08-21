@@ -1,0 +1,838 @@
+/**
+ * fin-data 债券看板（MVP 阶段一）
+ * 后端：/api/v1/composite/bond-overview|bond-curve|bond-spreads
+ * 模式：IIFE + FD.registerPage('bond', init)，原生 ES5 风格（var / function / async）
+ * 色标：涨红跌绿（A 股习惯，收益率上行亦标红），全页一致
+ */
+(function () {
+  var FD = window.FD;
+  if (!FD) return;
+  var $ = FD.$, el = FD.el, api = FD.api;
+  var formatTime = FD.formatTime;
+  var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
+
+  var NEWS_POLL_MS = 60000;
+  var BOND_NEWS_KEYS = [
+    '国债', '利率债', '信用债', '央行', 'MLF', '逆回购', '降准', '降息',
+    'LPR', '美债', '收益率曲线', '地方债', '城投', '中票', '短融', '债券', '固收',
+  ];
+  var BOND_NEWS_EXCLUDE = ['金银花', '基金定投', '保险产品'];
+
+  var _charts = [];
+  var _pendingEls = [];
+  var _resizeHandler = null;
+  var _visObs = null;
+  var _newsTimer = null;
+  var _newsController = null;
+  var _newsSeq = 0;
+  var _curveKind = 'cn';
+  var _showCompare = true;
+  var _overview = null;
+
+  function dash(v, digits) {
+    if (v == null || v === '') return '—';
+    var n = Number(v);
+    if (!isFinite(n)) return '—';
+    return typeof digits === 'number' ? n.toFixed(digits) : String(n);
+  }
+
+  function clsChg(v) {
+    var n = Number(v);
+    if (!isFinite(n) || n === 0) return '';
+    return n > 0 ? 'up' : 'down';
+  }
+
+  function chgText(v, digits, suffix) {
+    if (v == null || v === '') return '—';
+    var n = Number(v);
+    if (!isFinite(n)) return '—';
+    var sign = n > 0 ? '+' : '';
+    return sign + n.toFixed(digits == null ? 2 : digits) + (suffix || '');
+  }
+
+  function fmtDate(d) {
+    var s = String(d || '');
+    if (/^\d{8}$/.test(s)) return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8);
+    return s || '—';
+  }
+
+  function findTerm(arr, term) {
+    if (!arr || !arr.length) return null;
+    var i;
+    for (i = 0; i < arr.length; i++) {
+      if (arr[i] && arr[i].term === term) return arr[i];
+    }
+    return null;
+  }
+
+  function findFut(arr, code) {
+    if (!arr || !arr.length) return null;
+    var i;
+    for (i = 0; i < arr.length; i++) {
+      if (arr[i] && arr[i].code === code) return arr[i];
+    }
+    return null;
+  }
+
+  function findEtf(arr, symbol) {
+    if (!arr || !arr.length) return null;
+    var i;
+    for (i = 0; i < arr.length; i++) {
+      if (arr[i] && String(arr[i].symbol).indexOf(symbol) === 0) return arr[i];
+    }
+    return null;
+  }
+
+  function themeColors() {
+    var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    return {
+      accent: dark ? '#D97757' : '#C96442',
+      line2: dark ? '#86A789' : '#3F8559',
+      line3: dark ? '#6B9BD1' : '#3D6FA8',
+      axis: dark ? '#A39E90' : '#8A8578',
+      split: dark ? '#3A3832' : '#E5E1D8',
+      tipBg: dark ? '#2A2824' : '#ffffff',
+      tipBorder: dark ? '#3A3832' : '#E5E1D8',
+      tipText: dark ? '#F5F3EE' : '#2D2B26',
+      up: dark ? '#D96464' : '#B23C3C',
+      down: dark ? '#5A9A6A' : '#3F8559',
+    };
+  }
+
+  function ensureEcharts() {
+    var e = window.echarts;
+    return (e && typeof e.init === 'function') ? e : null;
+  }
+
+  function isBondVisible() {
+    var page = document.getElementById('page-bond');
+    if (!page || !page.classList.contains('page-active')) return false;
+    return page.offsetWidth > 0 || page.offsetHeight > 0;
+  }
+
+  function onBondHashChange() {
+    if (isBondVisible()) flushPendingAndResize();
+  }
+
+  function bindVisibility() {
+    if (_visObs) return;
+    var page = document.getElementById('page-bond');
+    if (page && window.MutationObserver) {
+      _visObs = new MutationObserver(function () {
+        if (isBondVisible()) flushPendingAndResize();
+      });
+      _visObs.observe(page, { attributes: true, attributeFilter: ['class'] });
+    }
+    window.addEventListener('hashchange', onBondHashChange);
+  }
+
+  function queuePending(node) {
+    var i;
+    for (i = 0; i < _pendingEls.length; i++) {
+      if (_pendingEls[i] === node) return;
+    }
+    _pendingEls.push(node);
+  }
+
+  function flushPendingAndResize() {
+    var els = _pendingEls.slice();
+    _pendingEls = [];
+    var i;
+    for (i = 0; i < els.length; i++) {
+      try {
+        if (els[i] && typeof els[i]._pmApply === 'function') els[i]._pmApply();
+      } catch (err) {
+        console.error('[bond] echart pending init:', err);
+      }
+    }
+    resizeCharts();
+  }
+
+  function resizeCharts() {
+    var i;
+    for (i = 0; i < _charts.length; i++) {
+      try {
+        if (_charts[i] && !_charts[i].isDisposed()) _charts[i].resize();
+      } catch (e) { /* ignore */ }
+    }
+  }
+
+  function ensureResizeListener() {
+    if (_resizeHandler) return;
+    _resizeHandler = function () { resizeCharts(); };
+    window.addEventListener('resize', _resizeHandler);
+  }
+
+  function disposeChartEl(node) {
+    var lib = ensureEcharts();
+    if (!lib || !node) return;
+    var inst = lib.getInstanceByDom(node);
+    if (!inst) return;
+    try { inst.dispose(); } catch (e) { /* ignore */ }
+    _charts = _charts.filter(function (c) {
+      return c !== inst && c && !c.isDisposed();
+    });
+  }
+
+  function disposeCharts() {
+    var i;
+    for (i = 0; i < _charts.length; i++) {
+      try {
+        if (_charts[i] && !_charts[i].isDisposed()) _charts[i].dispose();
+      } catch (e) { /* ignore */ }
+    }
+    _charts = [];
+    _pendingEls = [];
+    if (_resizeHandler) {
+      window.removeEventListener('resize', _resizeHandler);
+      _resizeHandler = null;
+    }
+    if (_visObs) {
+      _visObs.disconnect();
+      _visObs = null;
+    }
+    window.removeEventListener('hashchange', onBondHashChange);
+  }
+
+  function initBondChart(node, option) {
+    var lib = ensureEcharts();
+    if (!lib || !node) return null;
+    bindVisibility();
+    function apply() {
+      var inst = lib.getInstanceByDom(node);
+      if (!inst) {
+        inst = lib.init(node);
+        _charts.push(inst);
+        ensureResizeListener();
+      }
+      inst.setOption(option, true);
+      try { if (!inst.isDisposed()) inst.resize(); } catch (e) { /* ignore */ }
+      return inst;
+    }
+    node._pmApply = apply;
+    if (!isBondVisible()) {
+      queuePending(node);
+      return lib.getInstanceByDom(node) || null;
+    }
+    return apply();
+  }
+
+  function metricCell(label, value, change, hint) {
+    var chgCls = clsChg(change);
+    var colorCls = chgCls === 'up' ? 'badge-danger' : (chgCls === 'down' ? 'badge-success' : 'badge-muted');
+    return el('div', { className: 'card', style: { padding: '10px 12px', minWidth: '0' } },
+      el('div', { className: 'text-muted', style: { fontSize: '12px' } }, label),
+      el('div', { className: 'precious-card-price ' + chgCls, style: { fontSize: '20px', fontWeight: '600' } }, value),
+      el('div', { className: 'precious-card-change ' + chgCls, style: { fontSize: '12px' } },
+        change == null || change === '' ? '—' : el('span', { className: 'badge ' + colorCls }, chgText(change, 2, hint || ''))
+      )
+    );
+  }
+
+  function ensureDom() {
+    var page = document.getElementById('page-bond');
+    if (!page) return null;
+    var list = $('bond-list');
+    if (list) return list;
+    list = el('div', { id: 'bond-list' });
+    page.appendChild(list);
+    return list;
+  }
+
+  function scrollToId(id) {
+    var node = document.getElementById(id);
+    if (node && node.scrollIntoView) node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function renderTicker(items) {
+    var bar = el('div', {
+      className: 'stat-grid',
+      style: { marginBottom: '12px', cursor: 'pointer' },
+    });
+    items.forEach(function (it) {
+      var chip = el('div', { className: 'card', style: { padding: '8px 10px' } },
+        el('div', { className: 'text-muted', style: { fontSize: '11px' } }, it.label),
+        el('div', { className: 'precious-card-price ' + clsChg(it.chg), style: { fontSize: '16px', fontWeight: '600' } }, it.value)
+      );
+      chip.addEventListener('click', function () { if (it.target) scrollToId(it.target); });
+      bar.appendChild(chip);
+    });
+    return bar;
+  }
+
+  function sparkOption(points) {
+    var c = themeColors();
+    var dates = [];
+    var vals = [];
+    var i;
+    for (i = 0; i < (points || []).length; i++) {
+      dates.push(fmtDate(points[i].date).slice(5));
+      vals.push(points[i].value);
+    }
+    return {
+      backgroundColor: 'transparent',
+      animation: false,
+      grid: { top: 8, left: 36, right: 8, bottom: 22 },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: c.tipBg,
+        borderColor: c.tipBorder,
+        textStyle: { color: c.tipText, fontSize: 12 },
+      },
+      xAxis: {
+        type: 'category',
+        data: dates,
+        boundaryGap: false,
+        axisLabel: { color: c.axis, fontSize: 10 },
+        axisLine: { lineStyle: { color: c.split } },
+      },
+      yAxis: {
+        type: 'value',
+        scale: true,
+        axisLabel: { color: c.axis, fontSize: 10 },
+        splitLine: { lineStyle: { color: c.split } },
+      },
+      series: [{
+        type: 'line',
+        data: vals,
+        showSymbol: false,
+        lineStyle: { color: c.accent, width: 1.6 },
+        areaStyle: { color: c.accent, opacity: 0.12 },
+      }],
+    };
+  }
+
+  function curveOption(mainPoints, compare, title) {
+    var c = themeColors();
+    var terms = [];
+    var i, j;
+    for (i = 0; i < (mainPoints || []).length; i++) terms.push(mainPoints[i].term);
+    var series = [{
+      name: '最新',
+      type: 'line',
+      data: (mainPoints || []).map(function (p) { return p.value; }),
+      symbol: 'circle',
+      symbolSize: 7,
+      lineStyle: { color: c.accent, width: 2 },
+      itemStyle: { color: c.accent },
+    }];
+    var colors = [c.line2, c.line3];
+    if (_showCompare && compare && compare.length) {
+      for (j = 0; j < compare.length; j++) {
+        var cmap = {};
+        var pts = compare[j].points || [];
+        for (i = 0; i < pts.length; i++) cmap[pts[i].term] = pts[i].value;
+        series.push({
+          name: compare[j].label || ('对比' + (j + 1)),
+          type: 'line',
+          data: terms.map(function (t) { return cmap[t] == null ? null : cmap[t]; }),
+          symbol: 'circle',
+          symbolSize: 5,
+          lineStyle: { color: colors[j % colors.length], width: 1.4, type: 'dashed' },
+          itemStyle: { color: colors[j % colors.length] },
+        });
+      }
+    }
+    return {
+      backgroundColor: 'transparent',
+      animation: false,
+      title: { text: title || '', left: 0, textStyle: { color: c.axis, fontSize: 12, fontWeight: 400 } },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: c.tipBg,
+        borderColor: c.tipBorder,
+        textStyle: { color: c.tipText, fontSize: 12 },
+      },
+      legend: { top: 0, textStyle: { color: c.axis, fontSize: 11 } },
+      grid: { top: 36, left: 44, right: 16, bottom: 28 },
+      xAxis: {
+        type: 'category',
+        data: terms,
+        axisLabel: { color: c.axis, fontSize: 11 },
+        axisLine: { lineStyle: { color: c.split } },
+      },
+      yAxis: {
+        type: 'value',
+        scale: true,
+        axisLabel: { color: c.axis, fontSize: 10, formatter: '{value}%' },
+        splitLine: { lineStyle: { color: c.split } },
+      },
+      series: series,
+    };
+  }
+
+  function spreadOption(spreads) {
+    var c = themeColors();
+    function pack(arr) {
+      var map = {};
+      var i;
+      for (i = 0; i < (arr || []).length; i++) map[arr[i].date] = arr[i].value;
+      return map;
+    }
+    var a = pack(spreads && spreads.cn_10y_2y);
+    var b = pack(spreads && spreads.cn_30y_10y);
+    var d = pack(spreads && spreads.cn_us_10y);
+    var dates = [];
+    var seen = {};
+    function addDates(arr) {
+      var i, dt;
+      for (i = 0; i < (arr || []).length; i++) {
+        dt = arr[i].date;
+        if (!seen[dt]) { seen[dt] = 1; dates.push(dt); }
+      }
+    }
+    addDates(spreads && spreads.cn_10y_2y);
+    addDates(spreads && spreads.cn_30y_10y);
+    addDates(spreads && spreads.cn_us_10y);
+    dates.sort();
+    var labels = dates.map(function (x) { return fmtDate(x).slice(5); });
+    return {
+      backgroundColor: 'transparent',
+      animation: false,
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: c.tipBg,
+        borderColor: c.tipBorder,
+        textStyle: { color: c.tipText, fontSize: 12 },
+      },
+      legend: {
+        data: ['10Y-2Y', '30Y-10Y', '中美10Y'],
+        top: 0,
+        textStyle: { color: c.axis, fontSize: 11 },
+      },
+      grid: { top: 30, left: 44, right: 16, bottom: 28 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLabel: { color: c.axis, fontSize: 10 },
+        axisLine: { lineStyle: { color: c.split } },
+      },
+      yAxis: {
+        type: 'value',
+        scale: true,
+        axisLabel: { color: c.axis, fontSize: 10 },
+        splitLine: { lineStyle: { color: c.split } },
+      },
+      series: [
+        { name: '10Y-2Y', type: 'line', showSymbol: false, data: dates.map(function (x) { return a[x] == null ? null : a[x]; }), lineStyle: { color: c.accent } },
+        { name: '30Y-10Y', type: 'line', showSymbol: false, data: dates.map(function (x) { return b[x] == null ? null : b[x]; }), lineStyle: { color: c.line2 } },
+        { name: '中美10Y', type: 'line', showSymbol: false, data: dates.map(function (x) { return d[x] == null ? null : d[x]; }), lineStyle: { color: c.line3 } },
+      ],
+    };
+  }
+
+  function twoCol(nodes) {
+    var wrap = el('div', { className: 'stat-grid' });
+    nodes.forEach(function (n) { if (n) wrap.appendChild(n); });
+    return wrap;
+  }
+
+  function sectionCard(id, title, extra, body) {
+    var head = el('div', { className: 'card-header' },
+      el('h4', { className: 'card-title' }, title),
+      extra || el('span')
+    );
+    return el('div', { className: 'card', id: id, style: { marginTop: '12px' } }, head, body);
+  }
+
+  function renderOverview(list, data) {
+    var items = (data && data.items) || {};
+    var cn = items.cn_curve || [];
+    var us = items.us_tycr || {};
+    var sh = items.shibor || {};
+    var lpr = items.lpr || {};
+    var futs = items.futures || [];
+    var etfs = items.etf || [];
+    var hist = items.cn_10y_hist || [];
+
+    var cn10 = findTerm(cn, '10Y');
+    var us10 = us.y10;
+    var spread = (cn10 && cn10.value != null && us10 != null) ? (Number(cn10.value) - Number(us10)) : null;
+    var tMain = findFut(futs, 'T');
+    var tlt = findEtf(etfs, 'TLT');
+
+    var ticker = renderTicker([
+      { label: '10Y 中债', value: cn10 ? dash(cn10.value, 4) + '%' : '—', target: 'bond-overview-card' },
+      { label: '10Y 美债', value: us10 != null ? dash(us10, 2) + '%' : '—', target: 'bond-overview-card' },
+      { label: '中美利差', value: spread != null ? dash(spread, 2) + 'pct' : '—', target: 'bond-intl-card' },
+      { label: 'DR007', value: '—', target: 'bond-overview-card' },
+      { label: 'Shibor 3M', value: sh['3m'] != null ? dash(sh['3m'], 4) + '%' : '—', target: 'bond-overview-card' },
+      { label: 'T 主力', value: tMain && tMain.close != null ? dash(tMain.close, 3) : '—', chg: tMain && tMain.pct, target: 'bond-overview-card' },
+      { label: 'TLT', value: tlt && tlt.change_pct != null ? chgText(tlt.change_pct, 2, '%') : '—', chg: tlt && tlt.change_pct, target: 'bond-intl-card' },
+    ]);
+
+    var cells = [];
+    ['1Y', '2Y', '5Y', '10Y', '30Y'].forEach(function (t) {
+      var p = findTerm(cn, t);
+      cells.push(metricCell('中债 ' + t, p ? dash(p.value, 4) + '%' : '—', null));
+    });
+    [['2Y', 'y2'], ['5Y', 'y5'], ['10Y', 'y10'], ['30Y', 'y30']].forEach(function (pair) {
+      cells.push(metricCell('美债 ' + pair[0], us[pair[1]] != null ? dash(us[pair[1]], 2) + '%' : '—', null));
+    });
+    [['o/n', 'on'], ['1W', '1w'], ['1M', '1m'], ['3M', '3m']].forEach(function (pair) {
+      cells.push(metricCell('Shibor ' + pair[0], sh[pair[1]] != null ? dash(sh[pair[1]], 4) + '%' : '—', null));
+    });
+    cells.push(metricCell('LPR 1Y', lpr['1y'] != null ? dash(lpr['1y'], 2) + '%' : '—', null));
+    cells.push(metricCell('LPR 5Y', lpr['5y'] != null ? dash(lpr['5y'], 2) + '%' : '—', null));
+    ['T', 'TF', 'TS'].forEach(function (code) {
+      var f = findFut(futs, code);
+      cells.push(metricCell(code + ' ' + ((f && f.ts_code) || '主力'), f && f.close != null ? dash(f.close, 3) : '—', f && f.pct, '%'));
+    });
+    ['TLT', 'IEF', 'SHY'].forEach(function (sym) {
+      var e = findEtf(etfs, sym);
+      cells.push(metricCell(sym, e && e.price != null ? dash(e.price, 2) : '—', e && e.change_pct, '%'));
+    });
+
+    var sparkHost = el('div', { className: 'pm-echart-box', style: { width: '100%', height: '160px' } });
+    var ovBody = el('div', {},
+      twoCol(cells),
+      el('div', { className: 'text-muted', style: { margin: '10px 0 4px', fontSize: '12px' } }, '10Y 中债近 30 日（问财，条数以实际返回为准）'),
+      sparkHost
+    );
+    var ov = sectionCard('bond-overview-card', '行情总览',
+      el('span', { className: 'text-muted', style: { fontSize: '12px' } }, data.date_label || ''),
+      ovBody
+    );
+
+    list.appendChild(ticker);
+    list.appendChild(ov);
+    if (hist.length) initBondChart(sparkHost, sparkOption(hist));
+    else {
+      sparkHost.textContent = '— 近 30 日序列暂不可用';
+      sparkHost.className = 'text-muted';
+    }
+  }
+
+  function renderIntl(list, data) {
+    var items = (data && data.items) || {};
+    var cn = items.cn_curve || [];
+    var us = items.us_tycr || {};
+    var etfs = items.etf || [];
+    var fx = items.fx || {};
+    var tips = items.us_trycr || {};
+    var cn10 = findTerm(cn, '10Y');
+    var us10 = us.y10;
+    var spread = (cn10 && cn10.value != null && us10 != null) ? (Number(cn10.value) - Number(us10)) : null;
+    var intlCells = [];
+    intlCells.push(metricCell('TIPS 10Y', tips.y10 != null ? dash(tips.y10, 2) + '%' : '—', null));
+    intlCells.push(metricCell('中美 10Y 利差', spread != null ? dash(spread, 2) + 'pct' : '—', null));
+    intlCells.push(metricCell('DXY', fx.dxy && fx.dxy.price != null ? dash(fx.dxy.price, 2) : '—', fx.dxy && fx.dxy.change_pct, '%'));
+    intlCells.push(metricCell('USDCNY', fx.usdcny && fx.usdcny.price != null ? dash(fx.usdcny.price, 4) : '—', fx.usdcny && fx.usdcny.change_pct, '%'));
+    var etfRows = el('div', { style: { marginTop: '8px' } });
+    ['TLT', 'IEF', 'SHY', 'HYG', 'LQD'].forEach(function (sym) {
+      var e = findEtf(etfs, sym);
+      var row = el('div', { style: { display: 'flex', justifyContent: 'space-between', padding: '4px 0', borderBottom: '1px solid var(--border, #eee)' } },
+        el('span', {}, sym),
+        el('span', { className: clsChg(e && e.change_pct) },
+          (e && e.price != null ? dash(e.price, 2) : '—') + '  ' + (e ? chgText(e.change_pct, 2, '%') : '—')
+        )
+      );
+      etfRows.appendChild(row);
+    });
+    list.appendChild(sectionCard('bond-intl-card', '美债国际',
+      el('span', { className: 'text-muted', style: { fontSize: '12px' } }, 'TIPS / 利差 / DXY / USDCNY'),
+      el('div', {}, twoCol(intlCells), etfRows)
+    ));
+  }
+
+  async function loadCurveInto(host, noteEl) {
+    showLoading(host);
+    try {
+      var data = await api('composite/bond-curve?curve=' + encodeURIComponent(_curveKind) + '&days=1', { timeoutMs: 45000 });
+      host.innerHTML = '';
+      var chartEl = el('div', { className: 'pm-echart-box', style: { width: '100%', height: '280px' } });
+      host.appendChild(chartEl);
+      var pts = (data && data.points) || [];
+      if (!pts.length) {
+        showEmpty(host, '曲线暂不可用');
+      } else {
+        initBondChart(chartEl, curveOption(pts, data.compare || [], _curveKind === 'us' ? '美债 11 点' : '中债 5 点'));
+      }
+      if (noteEl) noteEl.textContent = (data && data.note) ? data.note : (data && data.source ? data.source : '');
+    } catch (err) {
+      showError(host, '曲线加载失败：' + err.message);
+      if (noteEl) noteEl.textContent = '加载失败';
+    }
+  }
+
+  async function loadSpreadsInto(host, noteEl) {
+    showLoading(host);
+    try {
+      var data = await api('composite/bond-spreads?days=90', { timeoutMs: 45000 });
+      host.innerHTML = '';
+      var chartEl = el('div', { className: 'pm-echart-box', style: { width: '100%', height: '240px' } });
+      host.appendChild(chartEl);
+      var spreads = (data && data.spreads) || {};
+      var n = 0;
+      ['cn_10y_2y', 'cn_30y_10y', 'cn_us_10y'].forEach(function (k) {
+        if (spreads[k] && spreads[k].length) n += spreads[k].length;
+      });
+      if (!n) {
+        showEmpty(host, '利差序列暂不可用');
+      } else {
+        initBondChart(chartEl, spreadOption(spreads));
+      }
+      if (noteEl) noteEl.textContent = (data && data.note) ? data.note : '';
+    } catch (err) {
+      showError(host, '利差加载失败：' + err.message);
+    }
+  }
+
+  function renderCurveCard(list) {
+    var tabs = el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } });
+    var note = el('span', { className: 'text-muted', style: { fontSize: '12px' } });
+    var main = el('div', { id: 'bond-curve-main' });
+    var sub = el('div', { id: 'bond-spread-main', style: { marginTop: '8px' } });
+    function mkTab(kind, label) {
+      var btn = el('button', { className: 'btn btn-secondary btn-sm' + (_curveKind === kind ? ' btn-primary' : ''), type: 'button' }, label);
+      btn.addEventListener('click', function () {
+        _curveKind = kind;
+        var nodes = tabs.querySelectorAll('button');
+        var i;
+        for (i = 0; i < nodes.length; i++) {
+          if (nodes[i].dataset.kind) {
+            nodes[i].className = 'btn btn-secondary btn-sm' + (_curveKind === nodes[i].dataset.kind ? ' btn-primary' : '');
+          }
+        }
+        loadCurveInto(main, note);
+      });
+      btn.dataset.kind = kind;
+      return btn;
+    }
+    tabs.appendChild(mkTab('cn', '中债 5 点'));
+    tabs.appendChild(mkTab('us', '美债 11 点'));
+    var cmpBtn = el('button', { className: 'btn btn-secondary btn-sm', type: 'button' }, _showCompare ? '隐藏对比' : '显示对比');
+    cmpBtn.addEventListener('click', function () {
+      _showCompare = !_showCompare;
+      cmpBtn.textContent = _showCompare ? '隐藏对比' : '显示对比';
+      loadCurveInto(main, note);
+    });
+    tabs.appendChild(cmpBtn);
+    tabs.appendChild(note);
+    list.appendChild(sectionCard('bond-curve-card', '收益率曲线', tabs, el('div', {}, main, sub)));
+    loadCurveInto(main, note);
+    loadSpreadsInto(sub, note);
+  }
+
+  function pickMacroRow(payload) {
+    var items = (payload && payload.items) || [];
+    return items[0] || null;
+  }
+
+  // 问财宏观行 → {value, dateLabel}（时间字段可能是 '时间' 或 'date'）
+  function pickIwcRow(payload) {
+    var datas = (payload && payload.datas) || [];
+    var row = datas[0];
+    if (!row) { return null; }
+    var raw = row['指标值'] != null ? row['指标值'] : row.value;
+    var t = row['时间'] != null ? String(row['时间']) : (row.date || '');
+    return {
+      value: typeof raw === 'number' ? raw : parseFloat(String(raw).replace(/,/g, '').replace('%', '')),
+      dateLabel: t ? (t.slice(0, 4) + '-' + t.slice(4, 6)) : '—'
+    };
+  }
+
+  function macroCell(label, value, extra) {
+    return el('div', { className: 'card', style: { padding: '10px 12px' } },
+      el('div', { className: 'text-muted', style: { fontSize: '12px' } }, label),
+      el('div', { style: { fontSize: '18px', fontWeight: '600' } }, value == null || value === '' ? '—' : String(value)),
+      extra ? el('div', { className: 'text-muted', style: { fontSize: '12px' } }, extra) : null
+    );
+  }
+
+  async function renderMacro(list) {
+    var body = el('div', { id: 'bond-macro-body' });
+    var card = sectionCard('bond-macro-card', '宏观政策',
+      el('span', { className: 'text-muted', style: { fontSize: '12px' } }, '月度/季度数据 · CPI/PPI 无 tushare/macro 端点'),
+      body
+    );
+    list.appendChild(card);
+    showLoading(body);
+    try {
+      var now = new Date();
+      var y = now.getFullYear();
+      var startM = String(y - 1) + '01';
+      var endM = String(y) + (now.getMonth() + 1 < 10 ? '0' : '') + String(now.getMonth() + 1);
+      var startQ = String(y - 2) + 'Q1';
+      var endQ = String(y) + 'Q4';
+      var pack = await Promise.all([
+        api('tushare/macro/gdp?start_q=' + startQ + '&end_q=' + endQ + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
+        api('tushare/macro/sf?start_m=' + startM + '&end_m=' + endM + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
+        api('tushare/macro/m?start_m=' + startM + '&end_m=' + endM + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
+        api('tushare/macro/pmi?start_m=' + startM + '&end_m=' + endM + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
+        api('macro/query', { method: 'POST', body: JSON.stringify({ query: 'CPI同比 最新' }), timeoutMs: 15000 }).catch(function () { return null; }),
+        api('macro/query', { method: 'POST', body: JSON.stringify({ query: 'PPI同比 最新' }), timeoutMs: 15000 }).catch(function () { return null; }),
+      ]);
+      var gdp = pickMacroRow(pack[0]);
+      var sf = pickMacroRow(pack[1]);
+      var m2 = pickMacroRow(pack[2]);
+      var pmi = pickMacroRow(pack[3]);
+      var cpi = pickIwcRow(pack[4]);
+      var ppi = pickIwcRow(pack[5]);
+      var lpr = _overview && _overview.items && _overview.items.lpr;
+      body.innerHTML = '';
+      body.appendChild(twoCol([
+        macroCell('CPI', cpi ? dash(cpi.value, 1) + '%' : '—', cpi ? (cpi.dateLabel + ' 同比（问财）') : '问财未返回'),
+        macroCell('PPI', ppi ? dash(ppi.value, 1) + '%' : '—', ppi ? (ppi.dateLabel + ' 同比（问财）') : '问财未返回'),
+        macroCell('社融增量', sf && sf.inc_month != null ? dash(sf.inc_month, 0) + ' 亿' : '—', sf ? ('月份 ' + (sf.month || '—')) : ''),
+        macroCell('M2', m2 && m2.m2 != null ? dash(m2.m2, 0) : '—', m2 && m2.m2_mom != null ? ('环比 ' + chgText(m2.m2_mom, 2, '%')) : ''),
+        macroCell('PMI', pmi && (pmi.PMI010000 != null || pmi.pmi010000 != null) ? dash(pmi.PMI010000 != null ? pmi.PMI010000 : pmi.pmi010000, 1) : '—', pmi ? ('月份 ' + (pmi.MONTH || pmi.month || '—')) : ''),
+        macroCell('LPR 1Y/5Y', lpr ? (dash(lpr['1y'], 2) + ' / ' + dash(lpr['5y'], 2)) : '—', lpr ? ('日期 ' + fmtDate(lpr.date)) : ''),
+        macroCell('GDP', gdp && gdp.gdp != null ? dash(gdp.gdp, 0) : '—', gdp ? ((gdp.quarter || '') + ' 同比 ' + dash(gdp.gdp_yoy, 1) + '%') : '季度'),
+      ]));
+    } catch (err) {
+      showError(body, '宏观加载失败：' + err.message);
+    }
+  }
+
+  function matchNews(item) {
+    var text = String((item && item.title) || '') + String((item && item.summary) || '');
+    var i, hit = false;
+    for (i = 0; i < BOND_NEWS_KEYS.length; i++) {
+      if (text.indexOf(BOND_NEWS_KEYS[i]) !== -1) { hit = true; break; }
+    }
+    if (!hit) return false;
+    for (i = 0; i < BOND_NEWS_EXCLUDE.length; i++) {
+      if (text.indexOf(BOND_NEWS_EXCLUDE[i]) !== -1) return false;
+    }
+    return true;
+  }
+
+  function renderNews(box, records) {
+    box.innerHTML = '';
+    if (!records.length) {
+      showEmpty(box, '暂无匹配债券快讯');
+      return;
+    }
+    var list = el('div', { className: 'pm-news-list' });
+    records.forEach(function (item) {
+      list.appendChild(
+        el('div', { className: 'pm-news-item' },
+          el('div', { className: 'pm-news-time text-muted' }, item.time ? (formatTime ? formatTime(item.time) : item.time) : '—'),
+          el('div', { className: 'pm-news-title' }, item.title || '—'),
+          item.summary ? el('div', { className: 'text-muted', style: { fontSize: '12px' } }, String(item.summary).slice(0, 160)) : null
+        )
+      );
+    });
+    box.appendChild(list);
+  }
+
+  async function loadNews(fullRebuild) {
+    var box = $('bond-news-content');
+    var meta = $('bond-news-meta');
+    if (!box) return;
+    if (_newsController) _newsController.abort();
+    _newsController = new AbortController();
+    var seq = ++_newsSeq;
+    if (fullRebuild) {
+      if (meta) meta.textContent = '查询中…';
+      showLoading(box);
+    }
+    try {
+      var data = await api('aspd/news/global?limit=30', {
+        signal: _newsController.signal,
+        timeoutMs: 15000,
+      });
+      if (seq !== _newsSeq) return;
+      var records = (data && (data.records || data.items)) || [];
+      var filtered = records.filter(matchNews);
+      renderNews(box, filtered);
+      if (meta) meta.textContent = '筛选 ' + filtered.length + '/' + records.length + ' · 60s 刷新';
+    } catch (err) {
+      if (seq !== _newsSeq) return;
+      if (meta) meta.textContent = '查询失败';
+      if (fullRebuild) showError(box, '债券资讯加载失败：' + err.message);
+    } finally {
+      if (seq === _newsSeq) _newsController = null;
+    }
+  }
+
+  function startNews() {
+    stopNews();
+    loadNews(true);
+    _newsTimer = setInterval(function () { loadNews(false); }, NEWS_POLL_MS);
+  }
+
+  function stopNews() {
+    if (_newsTimer) { clearInterval(_newsTimer); _newsTimer = null; }
+    if (_newsController) { _newsController.abort(); _newsController = null; }
+  }
+
+  function renderNewsCard(list) {
+    var meta = el('span', { className: 'text-muted', id: 'bond-news-meta', style: { fontSize: '12px' } });
+    var btn = el('button', { className: 'btn btn-secondary btn-sm', id: 'bond-news-refresh-btn', type: 'button' }, '刷新');
+    btn.addEventListener('click', function () { loadNews(true); });
+    var body = el('div', { id: 'bond-news-content' });
+    list.appendChild(sectionCard('bond-news-card', '债券资讯', el('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, meta, btn), body));
+  }
+
+  async function loadAll(fullRebuild) {
+    var list = ensureDom();
+    var meta = $('bond-meta');
+    if (!list) return;
+    if (fullRebuild) {
+      disposeCharts();
+      bindVisibility();
+      list.innerHTML = '';
+      if (meta) meta.textContent = '查询中…';
+      showLoading(list);
+    }
+    try {
+      var data = await api('composite/bond-overview', { timeoutMs: 45000 });
+      _overview = data;
+      if (fullRebuild) list.innerHTML = '';
+      if (!data || data.success === false) {
+        if (meta) meta.textContent = '上游失败：' + ((data && (data.error || data.detail)) || '—');
+        if (fullRebuild) showEmpty(list, '债券总览暂不可用，指标将显示 —');
+      }
+      if (fullRebuild) {
+        renderOverview(list, data || { items: {} });
+        renderCurveCard(list);
+        renderIntl(list, data || { items: {} });
+        renderMacro(list);
+        renderNewsCard(list);
+        startNews();
+      }
+      if (meta) {
+        var notes = (data && data.notes) || [];
+        meta.textContent = (data && data.date_label ? data.date_label : '') +
+          (notes.length ? ' · ' + notes[0] : '') +
+          (data && data._cached ? ' · 缓存' : '');
+      }
+    } catch (err) {
+      console.error('[bond] load error:', err);
+      if (meta) meta.textContent = '查询失败';
+      if (fullRebuild) {
+        list.innerHTML = '';
+        showError(list, '加载失败：' + err.message + '（卡片显示 —，未伪造数据）');
+        renderOverview(list, { items: {}, date_label: '—' });
+        renderCurveCard(list);
+        renderIntl(list, { items: {} });
+        renderMacro(list);
+        renderNewsCard(list);
+        startNews();
+      }
+    }
+  }
+
+  function bindRefresh() {
+    var btn = $('bond-refresh-btn');
+    if (btn && !btn.dataset.bound) {
+      btn.addEventListener('click', function () { loadAll(true); });
+      btn.dataset.bound = '1';
+    }
+  }
+
+  function init() {
+    bindRefresh();
+    bindVisibility();
+    loadAll(true);
+    return function cleanupBond() {
+      stopNews();
+      disposeCharts();
+      _overview = null;
+    };
+  }
+
+  FD.registerPage('bond', init);
+})();

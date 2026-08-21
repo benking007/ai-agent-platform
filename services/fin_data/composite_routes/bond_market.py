@@ -1,0 +1,736 @@
+"""/api/v1/composite/bond-* — 债券看板 MVP 聚合。
+
+全部走内部 HTTP（fetch_json / POST macro/query），不落库、不改既有端点。
+模块级缓存：成功 30min / 失败 5min。问财并发 ≤4；单项失败置空，整体仍 200。
+
+数据源（已确认，禁止换源）：
+  中债即期：POST /api/v1/macro/query（问财）
+  美债：/tushare/rate/us-tycr + us-trycr（Treasury T+1）
+  资金：/tushare/rate/shibor + /lpr
+  期货：/tushare/fut/mapping + /fut/daily（T/TF/TS）
+  ETF / 汇率：/web/quote；DXY 可回退 gold-market-extra
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from fastapi import APIRouter, Query
+
+from ._fetchers import fetch_json, get_client
+
+log = logging.getLogger("fin-data.bond-market")
+
+router = APIRouter()
+
+BJ_TZ = timezone(timedelta(hours=8))
+TTL_OK = 30 * 60
+TTL_FAIL = 5 * 60
+IWENCAI_CONCURRENCY = 4
+
+SRC_CN = "问财/中债估值-即期"
+SRC_US = "Treasury T+1"
+SRC_US_TIPS = "Treasury T+1 TIPS"
+SRC_SHIBOR = "Tushare Shibor"
+SRC_LPR = "Tushare LPR"
+SRC_FUT = "Tushare 国债期货"
+SRC_ETF = "web/quote"
+SRC_FX = "web/quote"
+
+# 问财指标（macro_id 仅作校验/标注；查询走指标名，端点不支持按 id 过滤）
+CN_TERMS: list[tuple[str, str, str]] = [
+    ("1Y", "国债收益率:1年", "M005959894"),
+    ("2Y", "国债收益率:2年", "L001618718"),
+    ("5Y", "国债收益率:5年", "L001618546"),
+    ("10Y", "国债收益率:10年", "M005959895"),
+    ("30Y", "国债收益率:30年", "L001620157"),
+]
+US_CURVE_FIELDS = (
+    "m1", "m2", "m3", "m6", "y1", "y2", "y3", "y5", "y7", "y10", "y20", "y30",
+)
+US_CURVE_11 = (
+    ("1M", "m1"),
+    ("3M", "m3"),
+    ("6M", "m6"),
+    ("1Y", "y1"),
+    ("2Y", "y2"),
+    ("3Y", "y3"),
+    ("5Y", "y5"),
+    ("7Y", "y7"),
+    ("10Y", "y10"),
+    ("20Y", "y20"),
+    ("30Y", "y30"),
+)
+FUT_MAP = (("T", "T.CFX"), ("TF", "TF.CFX"), ("TS", "TS.CFX"))
+ETF_SYMBOLS = ("TLT", "IEF", "SHY", "HYG", "LQD")
+
+_cache: dict[str, dict[str, Any]] = {}
+_iwencai_sem = asyncio.Semaphore(IWENCAI_CONCURRENCY)
+
+
+def _today() -> str:
+    return datetime.now(BJ_TZ).strftime("%Y%m%d")
+
+
+def _back(days: int, base: str | None = None) -> str:
+    if base and len(base) == 8 and base.isdigit():
+        d = datetime.strptime(base, "%Y%m%d")
+    else:
+        d = datetime.now(BJ_TZ)
+    return (d - timedelta(days=days)).strftime("%Y%m%d")
+
+
+def _fmt_date_label(yyyymmdd: str | None) -> str:
+    s = str(yyyymmdd or _today())
+    if len(s) == 8 and s.isdigit():
+        return f"{s[0:4]}-{s[4:6]}-{s[6:8]}"
+    return s
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _norm_date(value: Any) -> str | None:
+    if value is None:
+        return None
+    s = str(value).strip().replace("-", "").replace("/", "")[:8]
+    return s if len(s) == 8 and s.isdigit() else None
+
+
+def _cache_get(key: str) -> Any | None:
+    ent = _cache.get(key)
+    if not ent:
+        return None
+    if time.time() - float(ent["ts"]) > float(ent["ttl"]):
+        return None
+    return ent.get("data")
+
+
+def _cache_put(key: str, data: Any, ttl: float) -> None:
+    _cache[key] = {"ts": time.time(), "ttl": ttl, "data": data}
+
+
+def _with_cached_flag(data: dict[str, Any]) -> dict[str, Any]:
+    out = dict(data)
+    out["_cached"] = True
+    return out
+
+
+async def _safe_get(path: str, params: dict[str, Any] | None = None) -> Any:
+    try:
+        return await fetch_json(path, params)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond GET fail path=%s err=%s", path, exc)
+        return None
+
+
+async def _iwencai(query: str, page: int = 1, limit: int = 10) -> dict[str, Any] | None:
+    """内部 POST /api/v1/macro/query。失败返回 None，不抛。"""
+    async with _iwencai_sem:
+        try:
+            client = await get_client()
+            resp = await client.post(
+                "/api/v1/macro/query",
+                json={"query": query, "page": page, "limit": limit},
+                timeout=30.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("bond iwencai fail q=%s err=%s", query[:80], exc)
+            return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("success") is False:
+        return None
+    return data
+
+
+def _iwencai_rows(payload: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+    datas = payload.get("datas")
+    return [row for row in datas if isinstance(row, dict)] if isinstance(datas, list) else []
+
+
+def _row_point(row: dict[str, Any]) -> dict[str, Any] | None:
+    value = _as_float(row.get("指标值"))
+    date = _norm_date(row.get("时间"))
+    if value is None or not date:
+        return None
+    return {
+        "date": date,
+        "value": value,
+        "macro_id": row.get("macro_id"),
+        "name": row.get("macro_name") or row.get("指标"),
+        "unit": row.get("单位") or "%",
+    }
+
+
+async def _cn_latest(term: str, query: str, macro_id: str) -> dict[str, Any] | None:
+    payload = await _iwencai(query, page=1, limit=5)
+    for row in _iwencai_rows(payload):
+        point = _row_point(row)
+        if not point:
+            continue
+        got_id = str(point.get("macro_id") or "")
+        if got_id and got_id != macro_id:
+            log.info("bond cn id mismatch term=%s expect=%s got=%s", term, macro_id, got_id)
+        return {
+            "term": term,
+            "value": point["value"],
+            "date": point["date"],
+            "macro_id": got_id or macro_id,
+            "source": SRC_CN,
+        }
+    return None
+
+
+async def _cn_hist(query_name: str, n_days: int, max_pages: int = 8) -> list[dict[str, Any]]:
+    """问财「近N个交易日 每天」。limit 上限 50，必要时翻页。"""
+    q = f"{query_name} 近{int(n_days)}个交易日 每天"
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    page = 1
+    while page <= max_pages:
+        payload = await _iwencai(q, page=page, limit=50)
+        rows = _iwencai_rows(payload)
+        if not rows:
+            break
+        for row in rows:
+            point = _row_point(row)
+            if not point or point["date"] in seen:
+                continue
+            seen.add(point["date"])
+            out.append({"date": point["date"], "value": point["value"]})
+        if not payload.get("has_more"):
+            break
+        page += 1
+    out.sort(key=lambda x: x["date"])
+    return out
+
+
+def _pick_latest_items(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+    items = payload.get("items")
+    if not isinstance(items, list):
+        return []
+    return [it for it in items if isinstance(it, dict)]
+
+
+def _newest_row(rows: list[dict[str, Any]], date_key: str = "date") -> dict[str, Any] | None:
+    if not rows:
+        return None
+    dated = [( _norm_date(r.get(date_key)) or "", r) for r in rows]
+    dated.sort(key=lambda x: x[0], reverse=True)
+    return dated[0][1] if dated[0][0] else rows[0]
+
+
+async def _us_tycr_range(start: str, end: str, limit: int = 400) -> list[dict[str, Any]]:
+    payload = await _safe_get(
+        "/api/v1/tushare/rate/us-tycr",
+        {"start_date": start, "end_date": end, "limit": limit},
+    )
+    return _pick_latest_items(payload)
+
+
+async def _us_trycr_latest() -> dict[str, Any] | None:
+    payload = await _safe_get(
+        "/api/v1/tushare/rate/us-trycr",
+        {"start_date": _back(21), "end_date": _today(), "limit": 10},
+    )
+    return _newest_row(_pick_latest_items(payload))
+
+
+async def _shibor_latest() -> dict[str, Any] | None:
+    payload = await _safe_get(
+        "/api/v1/tushare/rate/shibor",
+        {"start_date": _back(14), "end_date": _today(), "limit": 10},
+    )
+    return _newest_row(_pick_latest_items(payload))
+
+
+async def _lpr_latest() -> dict[str, Any] | None:
+    payload = await _safe_get(
+        "/api/v1/tushare/rate/lpr",
+        {"start_date": _back(120), "end_date": _today(), "limit": 10},
+    )
+    return _newest_row(_pick_latest_items(payload))
+
+
+async def _fut_one(label: str, ts_code: str) -> dict[str, Any] | None:
+    mapping = await _safe_get(
+        "/api/v1/tushare/fut/mapping",
+        {"ts_code": ts_code, "limit": 8},
+    )
+    rows = _pick_latest_items(mapping)
+    today = _today()
+    chosen = None
+    for row in rows:
+        td = _norm_date(row.get("trade_date"))
+        code = row.get("mapping_ts_code")
+        if not code:
+            continue
+        if td and td <= today:
+            chosen = row
+            break
+    if chosen is None:
+        chosen = rows[0] if rows else None
+    main_code = (chosen or {}).get("mapping_ts_code")
+    if not main_code:
+        return None
+    daily = await _safe_get(
+        "/api/v1/tushare/fut/daily",
+        {
+            "ts_code": main_code,
+            "start_date": _back(14),
+            "end_date": today,
+            "limit": 5,
+        },
+    )
+    bar = _newest_row(_pick_latest_items(daily), date_key="trade_date")
+    if not bar:
+        return {
+            "code": label,
+            "ts_code": main_code,
+            "close": None,
+            "change": None,
+            "pct": None,
+            "trade_date": _norm_date((chosen or {}).get("trade_date")),
+            "source": SRC_FUT,
+        }
+    close = _as_float(bar.get("close"))
+    pre = _as_float(bar.get("pre_close"))
+    chg = _as_float(bar.get("change1"))
+    if chg is None and close is not None and pre is not None:
+        chg = close - pre
+    pct = None
+    if chg is not None and pre:
+        pct = round(chg / pre * 100.0, 4)
+    return {
+        "code": label,
+        "ts_code": main_code,
+        "close": close,
+        "change": chg,
+        "pct": pct,
+        "trade_date": _norm_date(bar.get("trade_date")),
+        "source": SRC_FUT,
+    }
+
+
+async def _web_quote(symbol: str, market: str = "US") -> dict[str, Any] | None:
+    payload = await _safe_get(
+        "/api/v1/web/quote",
+        {"symbol": symbol, "market": market},
+    )
+    if not isinstance(payload, dict) or payload.get("success") is False:
+        return None
+    price = _as_float(payload.get("price"))
+    if price is None:
+        return None
+    return {
+        "symbol": symbol,
+        "price": price,
+        "change_abs": _as_float(payload.get("change_abs")),
+        "change_pct": _as_float(payload.get("change_pct")),
+        "source": payload.get("source") or SRC_ETF,
+        "stale": bool(payload.get("_stale")),
+    }
+
+
+async def _fx_block() -> dict[str, Any]:
+    dxy_web, usdcny, extra = await asyncio.gather(
+        _web_quote("DX-Y.NYB", "US"),
+        _web_quote("USDCNY=X", "US"),
+        _safe_get("/api/v1/composite/gold-market-extra"),
+    )
+    dxy: dict[str, Any] | None = None
+    extra_dxy = None
+    if isinstance(extra, dict):
+        raw = extra.get("dxy")
+        if isinstance(raw, dict) and raw.get("available") and _as_float(raw.get("value")) is not None:
+            extra_dxy = {
+                "symbol": "DXY",
+                "price": _as_float(raw.get("value")),
+                "change_pct": _as_float(raw.get("change_pct")),
+                "date": _norm_date(raw.get("trade_date")),
+                "source": raw.get("source") or "gold-market-extra",
+            }
+    # 优先较新的 gold-market-extra；web/quote 常为陈旧缓存
+    if extra_dxy:
+        dxy = extra_dxy
+    elif dxy_web:
+        dxy = {
+            "symbol": "DXY",
+            "price": dxy_web.get("price"),
+            "change_pct": dxy_web.get("change_pct"),
+            "source": dxy_web.get("source") or SRC_FX,
+            "stale": dxy_web.get("stale"),
+        }
+    fx_usdcny = None
+    if usdcny:
+        fx_usdcny = {
+            "symbol": "USDCNY",
+            "price": usdcny.get("price"),
+            "change_pct": usdcny.get("change_pct"),
+            "source": usdcny.get("source") or SRC_FX,
+        }
+    return {
+        "dxy": dxy,
+        "usdcny": fx_usdcny,
+        "source": SRC_FX,
+        "note": "DXY 优先 gold-market-extra，其次 web/quote；USDCNY 仅 web/quote",
+    }
+
+
+async def _build_overview() -> dict[str, Any]:
+    notes: list[str] = []
+    cn_tasks = [_cn_latest(term, q, mid) for term, q, mid in CN_TERMS]
+    (
+        cn_points,
+        cn_10y_hist,
+        us_rows,
+        us_tips,
+        shibor,
+        lpr,
+        fut_items,
+        etf_items,
+        fx,
+    ) = await asyncio.gather(
+        asyncio.gather(*cn_tasks),
+        _cn_hist("国债收益率:10年", 30, max_pages=1),
+        _us_tycr_range(_back(21), _today(), 15),
+        _us_trycr_latest(),
+        _shibor_latest(),
+        _lpr_latest(),
+        asyncio.gather(*[_fut_one(lbl, code) for lbl, code in FUT_MAP]),
+        asyncio.gather(*[_web_quote(sym) for sym in ETF_SYMBOLS]),
+        _fx_block(),
+    )
+
+    cn_curve = [p for p in cn_points if p]
+    if len(cn_curve) < 5:
+        notes.append(f"中债曲线仅拿到 {len(cn_curve)}/5 个期限")
+    if len(cn_10y_hist) < 20:
+        notes.append(f"中债10Y近30日序列仅 {len(cn_10y_hist)} 条（问财返回上限）")
+
+    us_row = _newest_row(us_rows)
+    us_tycr: dict[str, Any] | None = None
+    if us_row:
+        us_tycr = {
+            "date": _norm_date(us_row.get("date")),
+            "source": SRC_US,
+            "note": "当日无数据属正常（T+1）",
+        }
+        for field in US_CURVE_FIELDS:
+            us_tycr[field] = _as_float(us_row.get(field))
+
+    us_trycr = None
+    if us_tips:
+        us_trycr = {
+            "date": _norm_date(us_tips.get("date")),
+            "y10": _as_float(us_tips.get("y10")),
+            "y5": _as_float(us_tips.get("y5")),
+            "y20": _as_float(us_tips.get("y20")),
+            "y30": _as_float(us_tips.get("y30")),
+            "source": SRC_US_TIPS,
+        }
+
+    shibor_out = None
+    if shibor:
+        shibor_out = {
+            "date": _norm_date(shibor.get("date")),
+            "on": _as_float(shibor.get("on")),
+            "1w": _as_float(shibor.get("1w")),
+            "1m": _as_float(shibor.get("1m")),
+            "3m": _as_float(shibor.get("3m")),
+            "source": SRC_SHIBOR,
+        }
+
+    lpr_out = None
+    if lpr:
+        lpr_out = {
+            "date": _norm_date(lpr.get("date")),
+            "1y": _as_float(lpr.get("1y")),
+            "5y": _as_float(lpr.get("5y")),
+            "source": SRC_LPR,
+        }
+
+    futures = [x for x in fut_items if x]
+    etfs = [x for x in etf_items if x]
+    if len(etfs) < len(ETF_SYMBOLS):
+        notes.append(f"ETF 现价仅 {len(etfs)}/{len(ETF_SYMBOLS)} 只（web/quote 可能限频）")
+    if not fx.get("usdcny"):
+        notes.append("USDCNY web/quote 未拿到（常见 yfinance 限频）")
+
+    date_candidates = [p.get("date") for p in cn_curve if p.get("date")]
+    if us_tycr and us_tycr.get("date"):
+        date_candidates.append(us_tycr["date"])
+    date_label = _fmt_date_label(max(date_candidates) if date_candidates else _today())
+
+    return {
+        "success": True,
+        "date_label": date_label,
+        "items": {
+            "cn_curve": cn_curve,
+            "cn_10y_hist": cn_10y_hist,
+            "us_tycr": us_tycr,
+            "us_trycr": us_trycr,
+            "shibor": shibor_out,
+            "lpr": lpr_out,
+            "futures": futures,
+            "etf": etfs,
+            "fx": fx,
+        },
+        "sources": {
+            "cn": SRC_CN,
+            "us": SRC_US,
+            "funding": f"{SRC_SHIBOR} / {SRC_LPR}",
+            "futures": SRC_FUT,
+            "etf": SRC_ETF,
+            "fx": SRC_FX,
+        },
+        "notes": notes,
+        "disclaimer": "行情仅供参考。中债约当日 17:00 后更新；美债 Treasury T+1。",
+    }
+
+
+def _nearest_row(rows: list[dict[str, Any]], target: str, date_key: str = "date") -> dict[str, Any] | None:
+    best = None
+    best_abs = None
+    tgt = datetime.strptime(target, "%Y%m%d")
+    for row in rows:
+        ds = _norm_date(row.get(date_key))
+        if not ds:
+            continue
+        delta = abs((datetime.strptime(ds, "%Y%m%d") - tgt).days)
+        if best_abs is None or delta < best_abs:
+            best_abs = delta
+            best = row
+    if best is None or best_abs is None or best_abs > 10:
+        return None
+    return best
+
+
+async def _build_curve_cn() -> dict[str, Any]:
+    notes: list[str] = []
+    latest_list = await asyncio.gather(*[_cn_latest(t, q, mid) for t, q, mid in CN_TERMS])
+    points = [
+        {"term": p["term"], "value": p["value"], "date": p.get("date")}
+        for p in latest_list if p
+    ]
+    hist_pack = await asyncio.gather(*[
+        _cn_hist(q, 750, max_pages=6) for _t, q, _mid in CN_TERMS
+    ])
+    min_len = min((len(h) for h in hist_pack), default=0)
+    compare: list[dict[str, Any]] = []
+    if min_len < 250:
+        notes.append(
+            f"问财历史条数不足（最少 {min_len} < 250），1年前/3年前对比置空"
+        )
+    else:
+        asof = None
+        for p in points:
+            if p.get("date"):
+                asof = p["date"]
+                break
+        asof = asof or _today()
+        for label, back_td in (("1年前", 250), ("3年前", 750)):
+            tgt = _back(int(back_td * 1.5), asof)  # calendar approx; refine per series
+            # 用交易日近似：取各序列第 -250 / -750 根（若够长）
+            idx = -250 if back_td == 250 else -750
+            c_points = []
+            for (term, _q, _mid), series in zip(CN_TERMS, hist_pack):
+                if len(series) >= abs(idx):
+                    row = series[idx]
+                else:
+                    row = _nearest_row(series, tgt)
+                if row:
+                    c_points.append({"term": term, "value": row["value"], "date": row["date"]})
+            if c_points:
+                compare.append({"label": label, "points": c_points})
+        if not compare:
+            notes.append("历史窗口足够但未能对齐对比点")
+
+    return {
+        "success": True,
+        "curve": "cn",
+        "points": points,
+        "compare": compare,
+        "source": SRC_CN,
+        "note": "；".join(notes) if notes else "",
+    }
+
+
+def _us_points(row: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not row:
+        return []
+    out = []
+    for term, field in US_CURVE_11:
+        val = _as_float(row.get(field))
+        if val is None:
+            continue
+        out.append({
+            "term": term,
+            "value": val,
+            "date": _norm_date(row.get("date")),
+        })
+    return out
+
+
+async def _build_curve_us() -> dict[str, Any]:
+    notes: list[str] = []
+    rows = await _us_tycr_range(_back(1200), _today(), 2000)
+    latest = _newest_row(rows)
+    points = _us_points(latest)
+    compare: list[dict[str, Any]] = []
+    asof = _norm_date((latest or {}).get("date")) or _today()
+    for label, td in (("1年前", 250), ("3年前", 750)):
+        # 交易日近似：250/750 个日历日不够，用 365/1095
+        cal = 365 if td == 250 else 1095
+        tgt = _back(cal, asof)
+        row = _nearest_row(rows, tgt)
+        c_points = _us_points(row)
+        if c_points:
+            compare.append({"label": label, "points": c_points})
+        else:
+            notes.append(f"{label}美债对比未对齐")
+    if not rows:
+        notes.append("us-tycr 区间为空（T+1 当日无数据属正常）")
+    return {
+        "success": True,
+        "curve": "us",
+        "points": points,
+        "compare": compare,
+        "source": SRC_US,
+        "note": "；".join(notes) if notes else "美债对比为 T-365/T-1095 日历日近似（对应约 250/750 交易日）",
+    }
+
+
+def _align_spread(
+    left: list[dict[str, Any]],
+    right: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    rmap = {p["date"]: p["value"] for p in right if p.get("date") is not None and p.get("value") is not None}
+    out = []
+    for p in left:
+        d = p.get("date")
+        lv = p.get("value")
+        rv = rmap.get(d)
+        if d and lv is not None and rv is not None:
+            out.append({"date": d, "value": round(float(lv) - float(rv), 4)})
+    return out
+
+
+async def _build_spreads(days: int) -> dict[str, Any]:
+    notes: list[str] = []
+    lookback = max(int(days), 30)
+    # 问财实测「近30」约 20+ 条；按天数请求，能拿多少算多少
+    h1, h2, h10, h30, us_rows = await asyncio.gather(
+        _cn_hist("国债收益率:1年", lookback, max_pages=2),
+        _cn_hist("国债收益率:2年", lookback, max_pages=2),
+        _cn_hist("国债收益率:10年", lookback, max_pages=2),
+        _cn_hist("国债收益率:30年", lookback, max_pages=2),
+        _us_tycr_range(_back(int(lookback * 2.2)), _today(), 400),
+    )
+    us_10y = []
+    for row in us_rows:
+        d = _norm_date(row.get("date"))
+        v = _as_float(row.get("y10"))
+        if d and v is not None:
+            us_10y.append({"date": d, "value": v})
+    us_10y.sort(key=lambda x: x["date"])
+
+    cn_10y_2y = _align_spread(h10, h2)
+    cn_10y_1y = _align_spread(h10, h1)
+    cn_30y_10y = _align_spread(h30, h10)
+    cn_us_10y = _align_spread(h10, us_10y)
+
+    for name, series in (
+        ("cn_10y_2y", cn_10y_2y),
+        ("cn_10y_1y", cn_10y_1y),
+        ("cn_30y_10y", cn_30y_10y),
+        ("cn_us_10y", cn_us_10y),
+    ):
+        if len(series) < 80:
+            notes.append(f"{name} 仅 {len(series)} 点（问财/对齐不足 80）")
+
+    return {
+        "success": True,
+        "spreads": {
+            "cn_10y_2y": cn_10y_2y,
+            "cn_10y_1y": cn_10y_1y,
+            "cn_30y_10y": cn_30y_10y,
+            "cn_us_10y": cn_us_10y,
+        },
+        "source": f"{SRC_CN} + {SRC_US}",
+        "note": "；".join(notes) if notes else "",
+    }
+
+
+async def _cached_endpoint(key: str, builder) -> dict[str, Any]:
+    hit = _cache_get(key)
+    if isinstance(hit, dict):
+        return _with_cached_flag(hit)
+    try:
+        data = await builder()
+        if not isinstance(data, dict):
+            raise RuntimeError("empty builder result")
+        ok = data.get("success", True) is not False
+        _cache_put(key, data, TTL_OK if ok else TTL_FAIL)
+        return data
+    except Exception as exc:  # noqa: BLE001
+        log.exception("bond endpoint fail key=%s", key)
+        fail = {
+            "success": False,
+            "error": str(exc)[:300],
+            "items": {},
+            "points": [],
+            "compare": [],
+            "spreads": {},
+            "note": "聚合失败，未伪造数据",
+        }
+        _cache_put(key, fail, TTL_FAIL)
+        return fail
+
+
+@router.get("/bond-overview")
+async def bond_overview():
+    """债券看板总览：中债/美债/资金/期货/ETF/汇率。"""
+    return await _cached_endpoint("overview", _build_overview)
+
+
+@router.get("/bond-curve")
+async def bond_curve(
+    curve: str = Query("cn", description="cn | us"),
+    days: int = Query(1, description="1 | 30 | 90（主曲线始终取最新；对比窗口固定）"),
+):
+    """收益率曲线 + 1年前/3年前对比。"""
+    kind = (curve or "cn").strip().lower()
+    if kind not in {"cn", "us"}:
+        return {"success": False, "error": "curve 须为 cn 或 us", "points": [], "compare": []}
+    _ = days  # 主曲线取最新；对比按 T-250/T-750 近似，days 仅作兼容入参
+    key = f"curve:{kind}:{int(days)}"
+    if kind == "us":
+        return await _cached_endpoint(key, _build_curve_us)
+    return await _cached_endpoint(key, _build_curve_cn)
+
+
+@router.get("/bond-spreads")
+async def bond_spreads(
+    days: int = Query(90, ge=7, le=400, description="回溯日历窗口（问财按近N交易日）"),
+):
+    """期限利差 + 中美 10Y 利差逐日。"""
+    key = f"spreads:{int(days)}"
+    return await _cached_endpoint(key, lambda: _build_spreads(int(days)))

@@ -441,6 +441,7 @@ const NAV_ITEMS = [
   {
     key: 'bond', label: '债券', icon: '💵', shortLabel: '债券',
     children: [
+      { key: 'bond', label: '债券看板', icon: '💵', shortLabel: '看板' },
       { key: 'bond-query', label: '债券数据', icon: '🔎', shortLabel: '数据' },
     ],
   },
@@ -471,6 +472,7 @@ const PAGE_INIT = {
   'us-query': null,
   'hk-query': null,
   precious: null,
+  bond: null,
   ifund: null,
   resonance: null,
   'macro-query': null,

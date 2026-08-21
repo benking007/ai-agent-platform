@@ -521,6 +521,19 @@
                   </div>
                 </section>
 
+                <!-- 6.4 债券看板 -->
+                <section id="page-bond" class="page">
+                  <div class="page-header">
+                    <h3>债券看板</h3>
+                    <div style="display:flex; gap:8px; align-items:center">
+                      <span class="text-muted" id="bond-meta"></span>
+                      <button class="btn btn-secondary btn-sm" id="bond-refresh-btn">刷新</button>
+                    </div>
+                  </div>
+                  <div class="text-muted precious-disclaimer" id="bond-disclaimer">数据口径：中债=中债估值即期（问财源，约当日 17:00 后更新）；美债=Treasury（T+1）；变动色标涨红跌绿（收益率上行亦标红）。行情仅供参考，不构成投资建议。</div>
+                  <div id="bond-list"></div>
+                </section>
+
                 <!-- ASPD：A 股专业直连数据源 -->
                 <section id="page-aspd" class="page">
                   <div class="page-header">
@@ -735,7 +748,7 @@
   <script src="/static/pages/bgjob.js?v=2026042923"></script>
   <script src="/static/pages/subtasks.js?v=2026042923"></script>
   <!-- fin-data SPA modules（inline，dashboard 切到 #findata 时调 FD.init）-->
-  <script src="/static/findata/new_app.js?v=20260819jobs"></script>
+  <script src="/static/findata/new_app.js?v=20260821180000"></script>
   <script src="/static/findata/page_dashboard.js?v=20260729-dashboard1"></script>
   <script src="/static/findata/page_panorama.js?v=20260729-panorama1"></script>
   <script src="/static/findata/page_search.js?v=20260509a"></script>
@@ -747,6 +760,7 @@
   <script src="/static/findata/page_us_temp.js?v=20260730-v3"></script>
   <script src="/static/vendor/echarts.min.js?v=550"></script>
   <script src="/static/findata/page_precious.js?v=20260821173100"></script>
+  <script src="/static/findata/page_bond.js?v=20260821180500"></script>
   <script src="/static/findata/page_aspd.js?v=20260509a"></script>
 
   <script src="/static/findata/page_system.js?v=20260728-redk1"></script>

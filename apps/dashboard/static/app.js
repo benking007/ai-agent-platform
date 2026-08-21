@@ -22,6 +22,7 @@ const FINDATA_DEEP_LINK_PAGES = new Set([
   'trade',
   'us-temp',
   'precious',
+  'bond',
   'resonance',
   'us-query',
   'hk-query',
