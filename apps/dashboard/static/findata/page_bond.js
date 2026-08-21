@@ -1,6 +1,6 @@
 /**
  * fin-data 债券看板（MVP 阶段一）
- * 后端：/api/v1/composite/bond-overview|bond-curve|bond-spreads
+ * 后端：/api/v1/composite/bond-overview|bond-summary|bond-curve|bond-spreads|bond-news-sentiment
  * 模式：IIFE + FD.registerPage('bond', init)，原生 ES5 风格（var / function / async）
  * 色标：涨红跌绿（A 股习惯，收益率上行亦标红），全页一致
  */
@@ -12,6 +12,11 @@
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
 
   var NEWS_POLL_MS = 60000;
+  var OVERVIEW_POLL_MS = 60000;
+  var CN_10Y_ALERT_BP = 3;
+  var US_10Y_ALERT_BP = 5;
+  var MOVE_DEBOUNCE_MS = 10 * 60 * 1000;
+  var MOVE_BAR_MS = 60000;
   var BOND_NEWS_KEYS = [
     '国债', '利率债', '信用债', '央行', 'MLF', '逆回购', '降准', '降息',
     'LPR', '美债', '收益率曲线', '地方债', '城投', '中票', '短融', '债券', '固收',
@@ -25,9 +30,15 @@
   var _newsTimer = null;
   var _newsController = null;
   var _newsSeq = 0;
+  var _overviewTimer = null;
+  var _moveBarTimer = null;
+  var _moveAlertAt = {};
+  var _prevCn10y = null;
+  var _prevUs10y = null;
   var _curveKind = 'cn';
   var _showCompare = true;
   var _overview = null;
+  var _summary = null;
 
   function dash(v, digits) {
     if (v == null || v === '') return '—';
@@ -427,12 +438,115 @@
     return wrap;
   }
 
-  function sectionCard(id, title, extra, body) {
+  function sectionCard(id, title, extra, body, interpKey) {
     var head = el('div', { className: 'card-header' },
       el('h4', { className: 'card-title' }, title),
       extra || el('span')
     );
-    return el('div', { className: 'card', id: id, style: { marginTop: '12px' } }, head, body);
+    var interpEl = interpKey ? el('div', {
+      id: 'bond-interp-' + interpKey,
+      className: 'gold-miner-messages',
+      style: { marginTop: '0', marginBottom: '8px' },
+    }, el('div', { className: 'text-muted' }, '—')) : null;
+    return el('div', { className: 'card', id: id, style: { marginTop: '12px' } }, head, interpEl, body);
+  }
+
+  function toneColor(tone) {
+    var c = themeColors();
+    if (tone === 'bullish') return c.down;
+    if (tone === 'bearish') return c.up;
+    return c.axis;
+  }
+
+  function interpLine(block, compact) {
+    var tone = (block && block.tone) || 'neutral';
+    var label = (block && block.label) ? String(block.label) : '';
+    var text = (block && block.text) ? String(block.text) : '—';
+    var dot = el('span', {
+      style: {
+        display: 'inline-block',
+        width: '8px',
+        height: '8px',
+        borderRadius: '50%',
+        background: toneColor(tone),
+        marginRight: '6px',
+        marginTop: '4px',
+        flexShrink: '0',
+      },
+    });
+    return el('div', {
+      style: {
+        display: 'flex',
+        alignItems: 'flex-start',
+        fontSize: compact ? '12px' : '13px',
+        lineHeight: '1.45',
+      },
+    },
+      dot,
+      el('span', {},
+        label ? el('span', { style: { fontWeight: '600', marginRight: '4px' } }, label + '：') : null,
+        el('span', {}, text)
+      )
+    );
+  }
+
+  function pickSummaryBlocks(blocks, card) {
+    var out = [];
+    var i;
+    for (i = 0; i < (blocks || []).length; i++) {
+      if (blocks[i] && blocks[i].card === card) out.push(blocks[i]);
+    }
+    return out;
+  }
+
+  function fillInterpHost(host, blocks, compact) {
+    if (!host) return;
+    host.innerHTML = '';
+    if (!blocks || !blocks.length) {
+      host.appendChild(el('div', { className: 'text-muted' }, '—'));
+      return;
+    }
+    var i;
+    for (i = 0; i < blocks.length; i++) {
+      host.appendChild(interpLine(blocks[i], compact));
+    }
+  }
+
+  function applyBondSummary(summary) {
+    var blocks = (summary && summary.success !== false && summary.blocks) ? summary.blocks : [];
+    var sit = $('bond-situation-bar');
+    if (sit) {
+      sit.innerHTML = '';
+      sit.className = 'gold-miner-messages';
+      sit.appendChild(el('div', {
+        style: { fontWeight: '600', fontSize: '13px', marginBottom: '4px' },
+      }, '今日形势'));
+      var keys = ['overview', 'curve', 'funding', 'us'];
+      var i, j, picked, any = false;
+      for (i = 0; i < keys.length; i++) {
+        picked = pickSummaryBlocks(blocks, keys[i]);
+        for (j = 0; j < picked.length; j++) {
+          any = true;
+          sit.appendChild(interpLine(picked[j], true));
+        }
+      }
+      if (!any) sit.appendChild(el('div', { className: 'text-muted' }, '—'));
+    }
+    fillInterpHost($('bond-interp-overview'), pickSummaryBlocks(blocks, 'overview'), false);
+    fillInterpHost($('bond-interp-curve'), pickSummaryBlocks(blocks, 'curve'), false);
+    fillInterpHost($('bond-interp-funding'), pickSummaryBlocks(blocks, 'funding'), false);
+    fillInterpHost($('bond-interp-us'), pickSummaryBlocks(blocks, 'us'), false);
+  }
+
+  async function loadBondSummary() {
+    try {
+      var data = await api('composite/bond-summary', { timeoutMs: 20000 });
+      _summary = data;
+      applyBondSummary(data);
+    } catch (err) {
+      console.warn('[bond] summary skip:', err);
+      applyBondSummary(null);
+    }
   }
 
   function renderOverview(list, data) {
@@ -493,10 +607,16 @@
     );
     var ov = sectionCard('bond-overview-card', '行情总览',
       el('span', { className: 'text-muted', style: { fontSize: '12px' } }, data.date_label || ''),
-      ovBody
+      ovBody,
+      'overview'
     );
 
     list.appendChild(ticker);
+    list.appendChild(el('div', {
+      id: 'bond-situation-bar',
+      className: 'gold-miner-messages',
+      style: { marginBottom: '0' },
+    }, el('div', { className: 'text-muted' }, '今日形势')));
     list.appendChild(ov);
     if (hist.length) initBondChart(sparkHost, sparkOption(hist));
     else {
@@ -569,7 +689,8 @@
     );
     list.appendChild(sectionCard('bond-funding-card', '资金面与流动性',
       el('span', { className: 'text-muted', style: { fontSize: '12px' } }, dateStr || ''),
-      body
+      body,
+      'funding'
     ));
     var chron = hist.slice().sort(function (a, b) {
       return String(a.date).localeCompare(String(b.date));
@@ -616,7 +737,8 @@
     });
     list.appendChild(sectionCard('bond-intl-card', '美债国际',
       el('span', { className: 'text-muted', style: { fontSize: '12px' } }, 'TIPS / 利差 / DXY / USDCNY'),
-      el('div', {}, twoCol(intlCells), etfRows)
+      el('div', {}, twoCol(intlCells), etfRows),
+      'us'
     ));
   }
 
@@ -694,7 +816,7 @@
     });
     tabs.appendChild(cmpBtn);
     tabs.appendChild(note);
-    list.appendChild(sectionCard('bond-curve-card', '收益率曲线', tabs, el('div', {}, main, sub)));
+    list.appendChild(sectionCard('bond-curve-card', '收益率曲线', tabs, el('div', {}, main, sub), 'curve'));
     loadCurveInto(main, note);
     loadSpreadsInto(sub, note);
   }
@@ -783,6 +905,19 @@
     return true;
   }
 
+  function newsLabel(item) {
+    if (item && item.verdict) return item.verdict;
+    if (item && item.sentiment === 'bullish') return '利多';
+    if (item && item.sentiment === 'bearish') return '利空';
+    return '中性';
+  }
+
+  function newsVerdictCls(verdict) {
+    if (verdict === '利多') return 'badge-danger';
+    if (verdict === '利空') return 'badge-success';
+    return 'badge-muted';
+  }
+
   function renderNews(box, records) {
     box.innerHTML = '';
     if (!records.length) {
@@ -791,15 +926,44 @@
     }
     var list = el('div', { className: 'pm-news-list' });
     records.forEach(function (item) {
+      var verdict = newsLabel(item);
       list.appendChild(
         el('div', { className: 'pm-news-item' },
-          el('div', { className: 'pm-news-time text-muted' }, item.time ? (formatTime ? formatTime(item.time) : item.time) : '—'),
+          el('div', { className: 'pm-news-time text-muted' },
+            el('span', {}, item.time ? (formatTime ? formatTime(item.time) : item.time) : '—'),
+            el('span', { className: 'badge ' + newsVerdictCls(verdict), style: { marginLeft: '8px' } }, verdict)
+          ),
           el('div', { className: 'pm-news-title' }, item.title || '—'),
           item.summary ? el('div', { className: 'text-muted', style: { fontSize: '12px' } }, String(item.summary).slice(0, 160)) : null
         )
       );
     });
     box.appendChild(list);
+  }
+
+  function applyNewsMeta(meta, data, filtered, rawCount, viaFallback) {
+    if (!meta) return;
+    var sum = (data && data.summary) || {};
+    var filt = (data && data.filter) || {};
+    if (!viaFallback && data && data.success !== false) {
+      meta.textContent = '利多 ' + (sum.bullish || 0) +
+        ' / 利空 ' + (sum.bearish || 0) +
+        ' / 中性 ' + (sum.neutral || 0) +
+        ' · 筛选 ' + (filt.returned != null ? filt.returned : filtered.length) +
+        '/' + (filt.raw_count != null ? filt.raw_count : rawCount) +
+        ' · 60s 刷新';
+      return;
+    }
+    meta.textContent = '筛选 ' + filtered.length + '/' + rawCount + ' · 60s 刷新（兜底）';
+  }
+
+  async function loadNewsFallback(signal) {
+    var data = await api('aspd/news/global?limit=30', {
+      signal: signal,
+      timeoutMs: 15000,
+    });
+    var records = (data && (data.records || data.items)) || [];
+    return { records: records.filter(matchNews), rawCount: records.length };
   }
 
   async function loadNews(fullRebuild) {
@@ -814,15 +978,30 @@
       showLoading(box);
     }
     try {
-      var data = await api('aspd/news/global?limit=30', {
-        signal: _newsController.signal,
-        timeoutMs: 15000,
-      });
+      var usedFallback = false;
+      var filtered = [];
+      var rawCount = 0;
+      var data = null;
+      try {
+        data = await api('composite/bond-news-sentiment?limit=30', {
+          signal: _newsController.signal,
+          timeoutMs: 15000,
+        });
+      } catch (sentErr) {
+        data = null;
+      }
+      if (data && data.success !== false && data.items) {
+        filtered = data.items;
+        rawCount = (data.filter && data.filter.raw_count != null) ? data.filter.raw_count : filtered.length;
+      } else {
+        usedFallback = true;
+        var fb = await loadNewsFallback(_newsController.signal);
+        filtered = fb.records;
+        rawCount = fb.rawCount;
+      }
       if (seq !== _newsSeq) return;
-      var records = (data && (data.records || data.items)) || [];
-      var filtered = records.filter(matchNews);
       renderNews(box, filtered);
-      if (meta) meta.textContent = '筛选 ' + filtered.length + '/' + records.length + ' · 60s 刷新';
+      applyNewsMeta(meta, data, filtered, rawCount, usedFallback);
     } catch (err) {
       if (seq !== _newsSeq) return;
       if (meta) meta.textContent = '查询失败';
@@ -830,6 +1009,95 @@
     } finally {
       if (seq === _newsSeq) _newsController = null;
     }
+  }
+
+  function histDailyBp(hist) {
+    if (!hist || hist.length < 2) return null;
+    var rows = hist.slice().filter(function (r) {
+      return r && r.date && r.value != null && isFinite(Number(r.value));
+    }).sort(function (a, b) {
+      return String(a.date).localeCompare(String(b.date));
+    });
+    if (rows.length < 2) return null;
+    return (Number(rows[rows.length - 1].value) - Number(rows[rows.length - 2].value)) * 100;
+  }
+
+  function hideBondMoveBar() {
+    if (_moveBarTimer) { clearTimeout(_moveBarTimer); _moveBarTimer = null; }
+    var bar = $('bond-move-alert-bar');
+    if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+  }
+
+  function showBondMoveBar(text) {
+    var page = document.getElementById('page-bond');
+    if (!page) return;
+    hideBondMoveBar();
+    var closeBtn = el('button', { className: 'btn btn-secondary btn-sm', type: 'button' }, '关闭');
+    var bar = el('div', {
+      id: 'bond-move-alert-bar',
+      className: 'gold-move-attr-bar',
+      style: { background: '#FFF3CD', border: '1px solid #F0C36D', color: '#7A5B00' },
+    },
+      el('span', { className: 'badge badge-muted' }, '异动'),
+      el('span', { className: 'gold-move-attr-text' }, text),
+      closeBtn
+    );
+    closeBtn.addEventListener('click', hideBondMoveBar);
+    var header = page.querySelector('.page-header');
+    if (header && header.nextSibling) page.insertBefore(bar, header.nextSibling);
+    else page.insertBefore(bar, page.firstChild);
+    _moveBarTimer = setTimeout(hideBondMoveBar, MOVE_BAR_MS);
+  }
+
+  function maybeAlertMove(key, text) {
+    var now = Date.now();
+    if (_moveAlertAt[key] && now - _moveAlertAt[key] < MOVE_DEBOUNCE_MS) return;
+    _moveAlertAt[key] = now;
+    showBondMoveBar(text);
+  }
+
+  function fmtSignedBp(bp) {
+    var n = Number(bp);
+    if (!isFinite(n)) return '--';
+    var sign = n > 0 ? '+' : '';
+    return sign + n.toFixed(1) + 'bp';
+  }
+
+  function checkBondMoveAlert(data) {
+    var items = (data && data.items) || {};
+    var cn10 = findTerm(items.cn_curve || [], '10Y');
+    var us = items.us_tycr || {};
+    var cnBp = histDailyBp(items.cn_10y_hist || []);
+    if (cnBp == null && cn10 && cn10.value != null && _prevCn10y != null) {
+      cnBp = (Number(cn10.value) - _prevCn10y) * 100;
+    }
+    if (cnBp != null && isFinite(cnBp) && Math.abs(cnBp) >= CN_10Y_ALERT_BP) {
+      maybeAlertMove('cn10y', '10Y 中债日变动 ' + fmtSignedBp(cnBp) + '（问财）');
+    }
+    if (_prevUs10y != null && us && us.y10 != null && isFinite(Number(us.y10))) {
+      var usBp = (Number(us.y10) - _prevUs10y) * 100;
+      if (isFinite(usBp) && Math.abs(usBp) >= US_10Y_ALERT_BP) {
+        maybeAlertMove('us10y', '10Y 美债变动 ' + fmtSignedBp(usBp));
+      }
+    }
+    if (cn10 && cn10.value != null && isFinite(Number(cn10.value))) {
+      _prevCn10y = Number(cn10.value);
+    }
+    if (us && us.y10 != null && isFinite(Number(us.y10))) {
+      _prevUs10y = Number(us.y10);
+    }
+  }
+
+  function startOverviewPoll() {
+    stopOverviewPoll();
+    _overviewTimer = setInterval(function () {
+      if (!isBondVisible()) return;
+      loadAll(false);
+    }, OVERVIEW_POLL_MS);
+  }
+
+  function stopOverviewPoll() {
+    if (_overviewTimer) { clearInterval(_overviewTimer); _overviewTimer = null; }
   }
 
   function startNews() {
@@ -869,6 +1137,8 @@
       if (!data || data.success === false) {
         if (meta) meta.textContent = '上游失败：' + ((data && (data.error || data.detail)) || '—');
         if (fullRebuild) showEmpty(list, '债券总览暂不可用，指标将显示 —');
+      } else {
+        checkBondMoveAlert(data);
       }
       if (fullRebuild) {
         renderOverview(list, data || { items: {} });
@@ -878,7 +1148,9 @@
         renderMacro(list);
         renderNewsCard(list);
         startNews();
+        startOverviewPoll();
       }
+      await loadBondSummary();
       if (meta) {
         var notes = (data && data.notes) || [];
         meta.textContent = (data && data.date_label ? data.date_label : '') +
@@ -898,7 +1170,9 @@
         renderMacro(list);
         renderNewsCard(list);
         startNews();
+        startOverviewPoll();
       }
+      await loadBondSummary();
     }
   }
 
@@ -916,8 +1190,11 @@
     loadAll(true);
     return function cleanupBond() {
       stopNews();
+      stopOverviewPoll();
+      hideBondMoveBar();
       disposeCharts();
       _overview = null;
+      _summary = null;
     };
   }
 

@@ -1010,6 +1010,177 @@ async def bond_overview():
     return await _cached_endpoint("overview", _build_overview)
 
 
+def _cn_term(cn_curve: Any, term: str) -> float | None:
+    if not isinstance(cn_curve, list):
+        return None
+    for point in cn_curve:
+        if isinstance(point, dict) and point.get("term") == term:
+            return _as_float(point.get("value"))
+    return None
+
+
+def _fut_close(futures: Any, code: str) -> float | None:
+    if not isinstance(futures, list):
+        return None
+    for row in futures:
+        if isinstance(row, dict) and row.get("code") == code:
+            return _as_float(row.get("close"))
+    return None
+
+
+def _fmt_signed_bp(bp: float, digits: int = 0) -> str:
+    sign = "+" if bp > 0 else ""
+    return f"{sign}{bp:.{digits}f}bp"
+
+
+def _summary_block(card: str, label: str, text: str, tone: str) -> dict[str, Any]:
+    return {"card": card, "label": label, "text": text, "tone": tone}
+
+
+def _summary_blocks(items: dict[str, Any]) -> list[dict[str, Any]]:
+    """规则解读：缺项跳过，数字全部来自 overview items，不编造。"""
+    blocks: list[dict[str, Any]] = []
+    cn = items.get("cn_curve")
+    us = items.get("us_tycr") if isinstance(items.get("us_tycr"), dict) else {}
+    tips = items.get("us_trycr") if isinstance(items.get("us_trycr"), dict) else {}
+    funding = items.get("funding") if isinstance(items.get("funding"), dict) else {}
+    futures = items.get("futures")
+
+    cn10 = _cn_term(cn, "10Y")
+    cn2 = _cn_term(cn, "2Y")
+    cn30 = _cn_term(cn, "30Y")
+    us10 = _as_float(us.get("y10"))
+    us2 = _as_float(us.get("y2"))
+
+    if cn10 is not None and cn10 <= 2.0:
+        blocks.append(_summary_block(
+            "overview",
+            "利率水平",
+            f"10Y 中债 {cn10:.4f}% 处绝对低位（<2%），宽松周期定价充分，债牛延续但赔率收窄",
+            "neutral",
+        ))
+    if us10 is not None and us10 >= 4.5:
+        blocks.append(_summary_block(
+            "overview",
+            "利率水平",
+            f"美债 10Y {us10:.2f}% 高位，全球利率约束仍存",
+            "bearish",
+        ))
+    if cn10 is not None and us10 is not None:
+        spread = cn10 - us10
+        if spread <= -2.5:
+            blocks.append(_summary_block(
+                "overview",
+                "中美利差",
+                f"中美利差 {spread:.2f}pct 深度倒挂，人民币资产外资配置承压",
+                "bearish",
+            ))
+
+    if cn30 is not None and cn10 is not None and cn2 is not None:
+        s_30_10 = (cn30 - cn10) * 100.0
+        s_10_2 = (cn10 - cn2) * 100.0
+        if s_30_10 > 40 and s_10_2 > 30:
+            blocks.append(_summary_block(
+                "curve",
+                "曲线形态",
+                (
+                    f"国内曲线陡峭：长端定价弱增长+低通胀预期"
+                    f"（30Y-10Y={_fmt_signed_bp(s_30_10)}，10Y-2Y={_fmt_signed_bp(s_10_2)}）"
+                ),
+                "bullish",
+            ))
+    if us10 is not None and us2 is not None:
+        us_10_2 = (us10 - us2) * 100.0
+        if us_10_2 > 0:
+            blocks.append(_summary_block(
+                "curve",
+                "曲线形态",
+                f"美债曲线正常化（10Y-2Y={_fmt_signed_bp(us_10_2)}），衰退倒挂解除",
+                "neutral",
+            ))
+
+    drift = _as_float(funding.get("drift_bp"))
+    if drift is not None:
+        drift_txt = _fmt_signed_bp(drift, 1)
+        if drift <= 10:
+            blocks.append(_summary_block(
+                "funding",
+                "资金面",
+                f"DR007 偏离政策利率 {drift_txt}（≤10），资金面中性偏松，杠杆环境友好",
+                "bullish",
+            ))
+        elif drift <= 30:
+            blocks.append(_summary_block(
+                "funding",
+                "资金面",
+                f"DR007 偏离政策利率 {drift_txt}（10–30），资金面中性",
+                "neutral",
+            ))
+        else:
+            blocks.append(_summary_block(
+                "funding",
+                "资金面",
+                f"资金面偏紧，杠杆成本上升（DR007 偏离政策利率 {drift_txt}）",
+                "bearish",
+            ))
+
+    tips10 = _as_float(tips.get("y10"))
+    if tips10 is not None:
+        if tips10 >= 2:
+            blocks.append(_summary_block(
+                "us",
+                "实际利率",
+                f"TIPS 实际利率 {tips10:.2f}% 中高位，美债实际回报厚，压制金价与成长资产估值",
+                "bearish",
+            ))
+        elif tips10 < 1:
+            blocks.append(_summary_block(
+                "us",
+                "实际利率",
+                f"TIPS 实际利率 {tips10:.2f}% 低位，利好金价",
+                "bullish",
+            ))
+
+    t_close = _fut_close(futures, "T")
+    if t_close is not None and t_close >= 105:
+        blocks.append(_summary_block(
+            "overview",
+            "期货情绪",
+            f"T 主力 {t_close:.3f} 高位，市场对宽松定价充分，警惕利好出尽",
+            "neutral",
+        ))
+    return blocks
+
+
+async def _build_summary() -> dict[str, Any]:
+    """内部复用 /composite/bond-overview（及其 30min 缓存），不重复采集。"""
+    ov = await bond_overview()
+    if not isinstance(ov, dict) or ov.get("success") is False:
+        err = ""
+        if isinstance(ov, dict):
+            err = str(ov.get("error") or ov.get("note") or "")
+        return {
+            "success": False,
+            "date_label": ov.get("date_label") if isinstance(ov, dict) else None,
+            "blocks": [],
+            "note": err or "overview 失败，未生成解读",
+        }
+    items = ov.get("items") if isinstance(ov.get("items"), dict) else {}
+    notes = [str(n) for n in (ov.get("notes") or []) if n]
+    return {
+        "success": True,
+        "date_label": ov.get("date_label"),
+        "blocks": _summary_blocks(items),
+        "note": "；".join(notes) if notes else "",
+    }
+
+
+@router.get("/bond-summary")
+async def bond_summary():
+    """债券看板形势解读：规则生成，直接复用 overview 缓存，不单独采集。"""
+    return await _build_summary()
+
+
 @router.get("/bond-curve")
 async def bond_curve(
     curve: str = Query("cn", description="cn | us"),
