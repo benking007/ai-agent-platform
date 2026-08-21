@@ -1,6 +1,6 @@
 /**
  * fin-data 债券看板（MVP 阶段一）
- * 后端：/api/v1/composite/bond-overview|bond-summary|bond-curve|bond-spreads|bond-macro-ext|bond-news-sentiment
+ * 后端：/api/v1/composite/bond-overview|bond-summary|bond-curve|bond-credit-curve|bond-spreads|bond-macro-ext|bond-news-sentiment
  * 模式：IIFE + FD.registerPage('bond', init)，原生 ES5 风格（var / function / async）
  * 色标：涨红跌绿（A 股习惯，收益率上行亦标红），全页一致
  */
@@ -36,6 +36,7 @@
   var _prevCn10y = null;
   var _prevUs10y = null;
   var _curveKind = 'cn';
+  var _creditKind = 'mtn_aaa';
   var _showCompare = true;
   var _overview = null;
   var _summary = null;
@@ -799,11 +800,13 @@
     var sparkHost = el('div', { className: 'pm-echart-box', style: { width: '100%', height: '160px' } });
     var ovBody = el('div', {},
       twoCol(cells),
-      el('div', { className: 'text-muted', style: { margin: '10px 0 4px', fontSize: '12px' } }, '10Y 中债近 30 日（问财，条数以实际返回为准）'),
+      el('div', { className: 'text-muted', style: { margin: '10px 0 4px', fontSize: '12px' } }, '10Y 中债近 30 日（最新点=中债官网-到期；序列条数以实际上游返回为准）'),
       sparkHost
     );
     var ov = sectionCard('bond-overview-card', '行情总览',
-      el('span', { className: 'text-muted', style: { fontSize: '12px' } }, data.date_label || ''),
+      el('span', { className: 'text-muted', style: { fontSize: '12px' } },
+        (data.date_label || '') + ((data.sources && data.sources.cn) ? ' · ' + data.sources.cn : '')
+      ),
       ovBody,
       'overview'
     );
@@ -1016,6 +1019,192 @@
     list.appendChild(sectionCard('bond-curve-card', '收益率曲线', tabs, el('div', {}, main, sub), 'curve'));
     loadCurveInto(main, note);
     loadSpreadsInto(sub, note);
+  }
+
+  function termYears(term) {
+    var n = parseFloat(String(term || '').replace(/[Yy年]/g, ''));
+    return isFinite(n) ? n : 0;
+  }
+
+  function packTermMap(arr) {
+    var map = {};
+    var i;
+    for (i = 0; i < (arr || []).length; i++) {
+      if (arr[i] && arr[i].term) map[arr[i].term] = arr[i].value;
+    }
+    return map;
+  }
+
+  function unionTerms(govPts, creditPts) {
+    var terms = [];
+    var seen = {};
+    function add(arr) {
+      var i, t;
+      for (i = 0; i < (arr || []).length; i++) {
+        t = arr[i] && arr[i].term;
+        if (t && !seen[t]) { seen[t] = 1; terms.push(t); }
+      }
+    }
+    add(govPts);
+    add(creditPts);
+    terms.sort(function (a, b) { return termYears(a) - termYears(b); });
+    return terms;
+  }
+
+  function creditOption(govPts, creditPts) {
+    var c = themeColors();
+    var terms = unionTerms(govPts, creditPts);
+    var gmap = packTermMap(govPts);
+    var cmap = packTermMap(creditPts);
+    var spreads = terms.map(function (t) {
+      if (gmap[t] == null || cmap[t] == null) return null;
+      return Number(((Number(cmap[t]) - Number(gmap[t])) * 100).toFixed(1));
+    });
+    return {
+      backgroundColor: 'transparent',
+      animation: false,
+      title: { text: '信用债 vs 国债（中债官网-到期）', left: 0, textStyle: { color: c.axis, fontSize: 12, fontWeight: 400 } },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: c.tipBg,
+        borderColor: c.tipBorder,
+        textStyle: { color: c.tipText, fontSize: 12 },
+      },
+      legend: { top: 0, textStyle: { color: c.axis, fontSize: 11 } },
+      grid: { top: 36, left: 44, right: 48, bottom: 28 },
+      xAxis: {
+        type: 'category',
+        data: terms,
+        axisLabel: { color: c.axis, fontSize: 11 },
+        axisLine: { lineStyle: { color: c.split } },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          scale: true,
+          axisLabel: { color: c.axis, fontSize: 10, formatter: '{value}%' },
+          splitLine: { lineStyle: { color: c.split } },
+        },
+        {
+          type: 'value',
+          scale: true,
+          axisLabel: { color: c.axis, fontSize: 10, formatter: '{value}bp' },
+          splitLine: { show: false },
+        },
+      ],
+      series: [
+        {
+          name: '国债',
+          type: 'line',
+          data: terms.map(function (t) { return gmap[t] == null ? null : gmap[t]; }),
+          symbol: 'circle',
+          symbolSize: 6,
+          lineStyle: { color: c.line3, width: 1.6 },
+          itemStyle: { color: c.line3 },
+        },
+        {
+          name: '信用债',
+          type: 'line',
+          data: terms.map(function (t) { return cmap[t] == null ? null : cmap[t]; }),
+          symbol: 'circle',
+          symbolSize: 7,
+          lineStyle: { color: c.accent, width: 2 },
+          itemStyle: { color: c.accent },
+        },
+        {
+          name: '利差',
+          type: 'bar',
+          yAxisIndex: 1,
+          data: spreads,
+          barMaxWidth: 14,
+          itemStyle: { color: c.line2, opacity: 0.55 },
+        },
+      ],
+    };
+  }
+
+  function creditInterpText(govPts, creditPts) {
+    var gmap = packTermMap(govPts);
+    var cmap = packTermMap(creditPts);
+    var terms = unionTerms(govPts, creditPts);
+    var bps = [];
+    var i, t, bp;
+    for (i = 0; i < terms.length; i++) {
+      t = terms[i];
+      if (gmap[t] == null || cmap[t] == null) continue;
+      bps.push((Number(cmap[t]) - Number(gmap[t])) * 100);
+    }
+    if (!bps.length) {
+      return { tone: 'neutral', label: '信用利差', text: '利差暂不可算（缺并排期限）' };
+    }
+    var sum = 0;
+    for (i = 0; i < bps.length; i++) sum += bps[i];
+    var mean = sum / bps.length;
+    var y10 = (gmap['10Y'] != null && cmap['10Y'] != null)
+      ? (Number(cmap['10Y']) - Number(gmap['10Y'])) * 100
+      : null;
+    var ref = y10 != null ? y10 : mean;
+    var tone = 'neutral';
+    var judge = '中性';
+    if (ref > 80) { tone = 'bearish'; judge = '信用利差走阔，风险偏好谨慎'; }
+    else if (ref < 50) { tone = 'bullish'; judge = '信用利差压缩'; }
+    var y10txt = y10 != null ? dash(y10, 1) + 'bp' : '无10Y（短端）';
+    return {
+      tone: tone,
+      label: '信用利差',
+      text: '利差均值 ' + dash(mean, 1) + 'bp · 10Y 利差 ' + y10txt + ' → ' + judge,
+    };
+  }
+
+  async function loadCreditInto(host, noteEl) {
+    showLoading(host);
+    try {
+      var data = await api('composite/bond-credit-curve?curve=' + encodeURIComponent(_creditKind) + '&days=1', { timeoutMs: 45000 });
+      host.innerHTML = '';
+      var chartEl = el('div', { className: 'pm-echart-box', style: { width: '100%', height: '280px' } });
+      host.appendChild(chartEl);
+      var creditPts = (data && (data.credit_points || data.points)) || [];
+      var govPts = (data && data.gov_points) || [];
+      if (!creditPts.length) {
+        showEmpty(host, '信用曲线暂不可用');
+      } else {
+        initBondChart(chartEl, creditOption(govPts, creditPts));
+      }
+      if (noteEl) noteEl.textContent = (data && data.note) ? data.note : ((data && data.source) || '');
+      fillInterpHost($('bond-interp-credit'), [creditInterpText(govPts, creditPts)], false);
+    } catch (err) {
+      showError(host, '信用利差加载失败：' + err.message);
+      if (noteEl) noteEl.textContent = '加载失败';
+    }
+  }
+
+  function renderCreditCard(list) {
+    var tabs = el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } });
+    var note = el('span', { className: 'text-muted', style: { fontSize: '12px' } });
+    var main = el('div', { id: 'bond-credit-main' });
+    function mkTab(kind, label) {
+      var btn = el('button', { className: 'btn btn-secondary btn-sm' + (_creditKind === kind ? ' btn-primary' : ''), type: 'button' }, label);
+      btn.addEventListener('click', function () {
+        _creditKind = kind;
+        var nodes = tabs.querySelectorAll('button');
+        var i;
+        for (i = 0; i < nodes.length; i++) {
+          if (nodes[i].dataset.kind) {
+            nodes[i].className = 'btn btn-secondary btn-sm' + (_creditKind === nodes[i].dataset.kind ? ' btn-primary' : '');
+          }
+        }
+        loadCreditInto(main, note);
+      });
+      btn.dataset.kind = kind;
+      return btn;
+    }
+    tabs.appendChild(mkTab('mtn_aaa', '中票AAA'));
+    tabs.appendChild(mkTab('mtn_aaplus', '中票AA+'));
+    tabs.appendChild(mkTab('mtn_aa', '中票AA'));
+    tabs.appendChild(mkTab('chengtou_aaa', '城投AAA'));
+    tabs.appendChild(note);
+    list.appendChild(sectionCard('bond-credit-card', '信用利差', tabs, main, 'credit'));
+    loadCreditInto(main, note);
   }
 
   function pickMacroRow(payload) {
@@ -1539,7 +1728,7 @@
       cnBp = (Number(cn10.value) - _prevCn10y) * 100;
     }
     if (cnBp != null && isFinite(cnBp) && Math.abs(cnBp) >= CN_10Y_ALERT_BP) {
-      maybeAlertMove('cn10y', '10Y 中债日变动 ' + fmtSignedBp(cnBp) + '（问财）');
+      maybeAlertMove('cn10y', '10Y 中债日变动 ' + fmtSignedBp(cnBp) + '（中债官网-到期）');
     }
     if (_prevUs10y != null && us && us.y10 != null && isFinite(Number(us.y10))) {
       var usBp = (Number(us.y10) - _prevUs10y) * 100;
@@ -1611,6 +1800,7 @@
         renderOverview(list, data || { items: {} });
         renderFunding(list, data || { items: {} });
         renderCurveCard(list);
+        renderCreditCard(list);
         renderIntl(list, data || { items: {} });
         renderMacro(list);
         renderValCal(list);
@@ -1634,6 +1824,7 @@
         renderOverview(list, { items: {}, date_label: '—' });
         renderFunding(list, { items: {} });
         renderCurveCard(list);
+        renderCreditCard(list);
         renderIntl(list, { items: {} });
         renderMacro(list);
         renderValCal(list);

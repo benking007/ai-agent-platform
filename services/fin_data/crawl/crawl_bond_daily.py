@@ -85,6 +85,12 @@ CURVE_US_API_TO_COL = (
     ("y20", "us_y20"),
     ("y30", "us_y30"),
 )
+CREDIT_CURVE_COLS = (
+    ("cdb", 10.0, "cn_cdb_10y"),
+    ("mtn_aaa", 10.0, "cn_mtn_aaa_10y"),
+    ("mtn_aaplus", 5.0, "cn_mtn_aaplus_5y"),
+    ("mtn_aa", 5.0, "cn_mtn_aa_5y"),
+)
 CURVE_COLS = (
     "trade_date",
     "cn_1y",
@@ -92,6 +98,7 @@ CURVE_COLS = (
     "cn_5y",
     "cn_10y",
     "cn_30y",
+    *[col for _key, _term, col in CREDIT_CURVE_COLS],
     *[col for _api, col in CURVE_US_API_TO_COL],
     "us_tips_10y",
     "collected_at",
@@ -99,6 +106,13 @@ CURVE_COLS = (
 )
 CURVE_VALUE_COLS = [c for c in CURVE_COLS if c not in {"trade_date", "collected_at", "source"}]
 ETF_SYMBOLS = ("TLT", "IEF", "SHY", "HYG", "LQD")
+CN_OFFICIAL_TERM_COLS = (
+    (1.0, "cn_1y"),
+    (2.0, "cn_2y"),
+    (5.0, "cn_5y"),
+    (10.0, "cn_10y"),
+    (30.0, "cn_30y"),
+)
 
 
 def _as_float(value: Any) -> float | None:
@@ -291,6 +305,53 @@ def map_overview(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
     return {"row": row, "missing": missing, "curve": curve, "etf": etf_rows}
 
 
+def apply_chinabond_official(
+    row: dict[str, Any], curve: dict[str, Any] | None
+) -> tuple[dict[str, Any] | None, str | None]:
+    """用中债官网国债到期覆盖 cn_*；信用列只填官网有值的对应期限。失败返回 (None, err)。"""
+    try:
+        from composite_routes.bond_market import (
+            CHINABOND_CURVES,
+            SRC_CN_CB,
+            _chinabond_yc_with_meta,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return None, f"import chinabond helper fail: {exc}"
+    try:
+        gov_pts, asof = _chinabond_yc_with_meta(CHINABOND_CURVES["gov"], None)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("chinabond gov fail, keep overview cn_*: %s", exc)
+        return None, str(exc)[:200]
+    asof_iso = _norm_iso(asof) or row.get("trade_date") or _today_iso()
+    row["trade_date"] = asof_iso
+    filled = 0
+    for term, col in CN_OFFICIAL_TERM_COLS:
+        val = gov_pts.get(term)
+        if val is not None:
+            row[col] = float(val)
+            filled += 1
+    if curve is not None:
+        curve["trade_date"] = asof_iso
+        for term, col in CN_OFFICIAL_TERM_COLS:
+            curve[col] = row.get(col)
+        for key, term, col in CREDIT_CURVE_COLS:
+            yc_id = CHINABOND_CURVES.get(key)
+            if not yc_id:
+                curve[col] = None
+                continue
+            try:
+                pts, _asof = _chinabond_yc_with_meta(yc_id, None)
+                val = pts.get(term)
+                curve[col] = float(val) if val is not None else None
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("chinabond credit %s fail: %s", key, exc)
+                curve[col] = None
+        curve["source"] = SRC_CN_CB[:64]
+    if filled:
+        row["source"] = SRC_CN_CB[:64]
+    return {"filled": filled, "asof": asof_iso, "source": SRC_CN_CB}, None
+
+
 def _upsert_snapshot(conn: Any, row: dict[str, Any]) -> None:
     placeholders = ", ".join(["%s"] * len(SNAPSHOT_COLS))
     col_sql = ", ".join(f"`{c}`" for c in SNAPSHOT_COLS)
@@ -414,6 +475,17 @@ def main() -> int:
     missing = mapped["missing"]
     curve = mapped.get("curve") if isinstance(mapped.get("curve"), dict) else None
     etf_rows = mapped.get("etf") if isinstance(mapped.get("etf"), list) else []
+    cb_meta, cb_err = apply_chinabond_official(row, curve)
+    if cb_meta:
+        source = str(cb_meta.get("source") or source)
+        logger.info(
+            "chinabond official overlay asof=%s filled=%s",
+            cb_meta.get("asof"),
+            cb_meta.get("filled"),
+        )
+    elif cb_err:
+        logger.warning("chinabond overlay skipped, fallback overview: %s", cb_err)
+    missing = [k for k in VALUE_COLS if row.get(k) is None]
     filled = [k for k in VALUE_COLS if row.get(k) is not None]
 
     if not filled:

@@ -1,13 +1,15 @@
 """/api/v1/composite/bond-* — 债券看板 MVP 聚合。
 
 内部 HTTP（fetch_json / POST macro/query）+ 问财空时读库。
-bond-overview：问财空 → bond_daily_snapshot；funding.dr007_hist 空 → 快照序列。
-bond-curve：中债问财空 → bond_curve_daily；美债现查优先，1年/3年前对比优先读库。
+bond-overview：中债官网到期 → 问财即期 → bond_daily_snapshot；funding 空 → 快照序列。
+bond-curve：中债最新点走官网（失败回问财/库）；美债现查优先，1年/3年前对比优先读库。
+bond-credit-curve：中债官网信用债曲线 + 国债并排（利差现算）。
 bond-spreads：中债/中美利差读 bond_curve_daily 现算，美债区间仍现查；读库失败回问财。
 模块级缓存：成功 30min / 失败 5min。问财并发 ≤4；单项失败置空，整体仍 200。
 
-数据源（已确认，禁止换源）：
-  中债即期：POST /api/v1/macro/query（问财）
+数据源：
+  中债到期（主源）：中债官网 ycDetail / downBzqxDetail
+  中债即期（备用）：POST /api/v1/macro/query（问财）
   美债：/tushare/rate/us-tycr + us-trycr（Treasury T+1）
   资金：/tushare/rate/shibor + /lpr
   期货：/tushare/fut/mapping + /fut/daily（T/TF/TS）
@@ -17,14 +19,17 @@ bond-spreads：中债/中美利差读 bond_curve_daily 现算，美债区间仍�
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import os
+import re
 import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Query
 
 from ._fetchers import fetch_json, get_client
@@ -39,6 +44,7 @@ TTL_FAIL = 5 * 60
 IWENCAI_CONCURRENCY = 4
 
 SRC_CN = "问财/中债估值-即期"
+SRC_CN_CB = "中债官网-到期"
 SRC_US = "Treasury T+1"
 SRC_US_TIPS = "Treasury T+1 TIPS"
 SRC_SHIBOR = "Tushare Shibor"
@@ -79,6 +85,26 @@ Q_DR007_LATEST = "DR007 银行间质押式回购 7天 最新"
 Q_DR007_HIST = "银行间质押式回购加权利率 DR007 历史 30天"
 Q_POLICY_7D = "7天逆回购利率 最新"
 DR007_MACRO_ID = "L001619493"
+
+# 中债官网曲线（无 cookie / 无登录；ycDetail=最新 HTML，downBzqxDetail=历史 xlsx）
+CHINABOND_HOST = "https://yield.chinabond.com.cn"
+CHINABOND_CURVES: dict[str, str] = {
+    "gov": "2c9081e50a2f9606010a3068cae70001",
+    "cdb": "8a8b2ca037a7ca910137bfaa94fa5057",
+    "mtn_aaa": "2c9081880fa9d507010fb8505b393fe7",
+    "mtn_aaplus": "2c90818811d3f4ae0111e8b341f560e0",
+    "mtn_aa": "2c9081e50a2f9606010a30acdae40176",
+    "chengtou_aaa": "2c9081e91b55cc84011be3c53b710598",
+}
+CREDIT_CURVE_KEYS = ("mtn_aaa", "mtn_aaplus", "mtn_aa", "chengtou_aaa")
+CREDIT_SHORT_ONLY = frozenset({"mtn_aaplus", "mtn_aa", "chengtou_aaa"})
+CN_OVERVIEW_TERMS = (1.0, 2.0, 5.0, 10.0, 30.0)
+_CB_TD_RE = re.compile(r"<td>([0-9.]+)y</td>\s*<td>([0-9.]+)</td>", re.I)
+_CB_DATE_RE = re.compile(r"workTime=(\d{4}-\d{2}-\d{2})")
+_CB_HEADERS = {
+    "User-Agent": "Mozilla/5.0",
+    "Referer": "https://yield.chinabond.com.cn/",
+}
 
 # 宏观扩展（问财 5 指标；额度受限返回 None → 如实 null，不 stale 回填）
 MACRO_EXT_SPECS: list[tuple[str, str, str, str]] = [
@@ -152,6 +178,119 @@ def _norm_date(value: Any) -> str | None:
         return None
     s = str(value).strip().replace("-", "").replace("/", "")[:8]
     return s if len(s) == 8 and s.isdigit() else None
+
+
+def _term_label(term: float) -> str:
+    if abs(term - round(term)) < 1e-9:
+        return f"{int(round(term))}Y"
+    s = f"{term:.4f}".rstrip("0").rstrip(".")
+    return f"{s}Y"
+
+
+def _chinabond_url(path: str, yc_def_id: str, work_time: str | None) -> str:
+    wt = work_time or datetime.now(BJ_TZ).strftime("%Y-%m-%d")
+    return (
+        f"{CHINABOND_HOST}/cbweb-mn/yc/{path}"
+        f"?ycDefIds={yc_def_id}&zblx=txy&workTime={wt}"
+        f"&dxbj=&qxlx=&yqqxN=&yqqxK=&wrjxCBFlag=0&locale=zh_CN"
+    )
+
+
+def _parse_chinabond_html(text: str) -> tuple[dict[float, float], str | None]:
+    out: dict[float, float] = {}
+    for match in _CB_TD_RE.finditer(text or ""):
+        term = _as_float(match.group(1))
+        val = _as_float(match.group(2))
+        if term is None or val is None:
+            continue
+        out[float(term)] = float(val)
+    if not out:
+        raise RuntimeError("chinabond html 无有效期限")
+    dm = _CB_DATE_RE.search(text or "")
+    return out, (dm.group(1) if dm else None)
+
+
+def _parse_chinabond_xlsx(content: bytes) -> dict[float, float]:
+    import openpyxl
+
+    # read_only 流式只读会丢掉表头后两列（首行只看到「曲线名称」），必须全量加载
+    wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
+    try:
+        ws = wb.active
+        if ws is None:
+            raise RuntimeError("chinabond xlsx 无工作表")
+        out: dict[float, float] = {}
+        for row in ws.iter_rows(values_only=True):
+            if not row or len(row) < 3:
+                continue
+            term = _as_float(row[1])
+            val = _as_float(row[2])
+            if term is None or val is None:
+                continue
+            out[float(term)] = float(val)
+        if not out:
+            raise RuntimeError("chinabond xlsx 无有效期限")
+        return out
+    finally:
+        wb.close()
+
+
+def _chinabond_yc_with_meta(
+    yc_def_id: str, work_time: str | None = None
+) -> tuple[dict[float, float], str | None]:
+    """同步拉中债官网。work_time=None → ycDetail HTML；有日期 → xlsx。失败抛错。"""
+    if not yc_def_id:
+        raise RuntimeError("chinabond ycDefId 为空")
+    if work_time:
+        url = _chinabond_url("downBzqxDetail", yc_def_id, work_time)
+        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+            resp = client.post(url, headers=_CB_HEADERS)
+            resp.raise_for_status()
+            content = resp.content
+        if not content:
+            raise RuntimeError("chinabond xlsx 空响应")
+        return _parse_chinabond_xlsx(content), work_time
+    url = _chinabond_url("ycDetail", yc_def_id, None)
+    with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+        resp = client.post(url, headers=_CB_HEADERS)
+        resp.raise_for_status()
+        text = resp.text
+    return _parse_chinabond_html(text)
+
+
+def _chinabond_yc(yc_def_id: str, work_time: str | None = None) -> dict[float, float]:
+    """中债官网曲线 → {term_years: yield_pct}。失败抛错，由 _cached_endpoint 兜底。"""
+    points, _asof = _chinabond_yc_with_meta(yc_def_id, work_time)
+    return points
+
+
+def _points_from_cb_map(
+    points: dict[float, float], asof: str | None, terms: tuple[float, ...] | None = None
+) -> list[dict[str, Any]]:
+    ymd = _norm_date(asof) or _today()
+    keys = terms if terms is not None else tuple(sorted(points.keys()))
+    out: list[dict[str, Any]] = []
+    for term in keys:
+        val = points.get(term)
+        if val is None:
+            continue
+        out.append(
+            {
+                "term": _term_label(term),
+                "value": float(val),
+                "date": ymd,
+                "source": SRC_CN_CB,
+            }
+        )
+    return out
+
+
+def _cn_points_from_chinabond() -> list[dict[str, Any]]:
+    points, asof = _chinabond_yc_with_meta(CHINABOND_CURVES["gov"], None)
+    out = _points_from_cb_map(points, asof, CN_OVERVIEW_TERMS)
+    if not out:
+        raise RuntimeError("chinabond gov 缺 1/2/5/10/30Y")
+    return out
 
 
 def _cache_get(key: str) -> Any | None:
@@ -537,6 +676,7 @@ def _snapshot_db_latest() -> dict[str, Any] | None:
         return None
     trade_ymd = trade_iso.replace("-", "")
     note = f"库，{trade_iso}"
+    src = str(data.get("source") or "").strip() or SRC_CN
     cn_curve: list[dict[str, Any]] = []
     for term, col, mid in _SNAP_CN_COLS:
         val = _snap_float(data.get(col))
@@ -548,7 +688,7 @@ def _snapshot_db_latest() -> dict[str, Any] | None:
                 "value": val,
                 "date": trade_ymd,
                 "macro_id": mid,
-                "source": SRC_CN,
+                "source": src,
                 "note": note,
             }
         )
@@ -593,6 +733,7 @@ _CURVE_US_DB = (
 
 def _curve_row_as_cn(data: dict[str, Any], trade_ymd: str, note: str) -> list[dict[str, Any]]:
     cn_curve: list[dict[str, Any]] = []
+    src = str(data.get("source") or "").strip() or SRC_CN
     for term, col, mid in _SNAP_CN_COLS:
         val = _snap_float(data.get(col))
         if val is None:
@@ -603,7 +744,7 @@ def _curve_row_as_cn(data: dict[str, Any], trade_ymd: str, note: str) -> list[di
                 "value": val,
                 "date": trade_ymd,
                 "macro_id": mid,
-                "source": SRC_CN,
+                "source": src,
                 "note": note,
             }
         )
@@ -818,12 +959,19 @@ async def _funding_block() -> dict[str, Any]:
         return empty
 
 
+async def _cn_curve_official() -> list[dict[str, Any]] | None:
+    try:
+        return await asyncio.to_thread(_cn_points_from_chinabond)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("chinabond gov fail err=%s", exc)
+        return None
+
+
 async def _build_overview() -> dict[str, Any]:
     notes: list[str] = []
     data_degraded = False
-    cn_tasks = [_cn_latest(term, q, mid) for term, q, mid in CN_TERMS]
     (
-        cn_points,
+        cb_curve,
         cn_10y_hist,
         us_rows,
         us_tips,
@@ -834,7 +982,7 @@ async def _build_overview() -> dict[str, Any]:
         fx,
         funding,
     ) = await asyncio.gather(
-        asyncio.gather(*cn_tasks),
+        _cn_curve_official(),
         _cn_hist("国债收益率:10年", 30, max_pages=1),
         _us_tycr_range(_back(21), _today(), 15),
         _us_trycr_latest(),
@@ -846,7 +994,14 @@ async def _build_overview() -> dict[str, Any]:
         _funding_block(),
     )
 
-    cn_curve = [p for p in cn_points if p]
+    cn_from_cb = bool(cb_curve)
+    cn_curve = list(cb_curve or [])
+    if not cn_curve:
+        notes.append("中债官网失败，回落问财")
+        cn_points = await asyncio.gather(
+            *[_cn_latest(term, q, mid) for term, q, mid in CN_TERMS]
+        )
+        cn_curve = [p for p in cn_points if p]
     funding_degraded = not (
         (isinstance(funding, dict) and (funding.get("dr007_latest") or funding.get("policy_rate")))
     )
@@ -961,7 +1116,7 @@ async def _build_overview() -> dict[str, Any]:
             "funding": funding,
         },
         "sources": {
-            "cn": SRC_CN,
+            "cn": SRC_CN_CB if cn_from_cb else SRC_CN,
             "us": SRC_US,
             "funding": f"{SRC_SHIBOR} / {SRC_LPR}",
             "futures": SRC_FUT,
@@ -969,7 +1124,9 @@ async def _build_overview() -> dict[str, Any]:
             "fx": SRC_FX,
         },
         "notes": notes,
-        "disclaimer": "行情仅供参考。中债约当日 17:00 后更新；美债 Treasury T+1。",
+        "disclaimer": (
+            "行情仅供参考。中债=中债官网到期收益率（失败回落问财即期）；美债 Treasury T+1。"
+        ),
         "_degraded": data_degraded,
     }
 
@@ -1016,11 +1173,20 @@ def _cn_compare_from_db(asof: str) -> tuple[list[dict[str, Any]], str | None]:
 
 async def _build_curve_cn() -> dict[str, Any]:
     notes: list[str] = []
-    latest_list = await asyncio.gather(*[_cn_latest(t, q, mid) for t, q, mid in CN_TERMS])
+    src = SRC_CN_CB
+    cb_points = await _cn_curve_official()
     points = [
         {"term": p["term"], "value": p["value"], "date": p.get("date")}
-        for p in latest_list if p
+        for p in (cb_points or [])
     ]
+    if not points:
+        notes.append("中债官网失败，回落问财")
+        src = SRC_CN
+        latest_list = await asyncio.gather(*[_cn_latest(t, q, mid) for t, q, mid in CN_TERMS])
+        points = [
+            {"term": p["term"], "value": p["value"], "date": p.get("date")}
+            for p in latest_list if p
+        ]
     if not points:
         db = _curve_db_latest()
         if db and db.get("cn_curve"):
@@ -1029,6 +1195,7 @@ async def _build_curve_cn() -> dict[str, Any]:
                 for p in db["cn_curve"]
             ]
             notes.append(db.get("note") or "库")
+            src = str((db.get("cn_curve") or [{}])[0].get("source") or SRC_CN)
     hist_pack = await asyncio.gather(*[
         _cn_hist(q, 750, max_pages=6) for _t, q, _mid in CN_TERMS
     ])
@@ -1073,8 +1240,8 @@ async def _build_curve_cn() -> dict[str, Any]:
         "curve": "cn",
         "points": points,
         "compare": compare,
-        "source": SRC_CN,
-        "note": "；".join(notes) if notes else "",
+        "source": src,
+        "note": "；".join(notes) if notes else SRC_CN_CB,
     }
 
 
@@ -1690,6 +1857,50 @@ async def bond_macro_ext():
     return await _cached_endpoint("macro-ext", _build_macro_ext)
 
 
+async def _build_credit_curve(curve: str) -> dict[str, Any]:
+    """中债官网信用债曲线 + 国债并排。失败抛错，由 _cached_endpoint 兜底。"""
+    yc_id = CHINABOND_CURVES.get(curve)
+    if not yc_id:
+        raise RuntimeError(f"未知信用曲线 {curve}")
+    gov_err = ""
+    cr_err = ""
+    gov_pack: tuple[dict[float, float], str | None] | None = None
+    cr_pack: tuple[dict[float, float], str | None] | None = None
+    try:
+        gov_pack = await asyncio.to_thread(
+            _chinabond_yc_with_meta, CHINABOND_CURVES["gov"], None
+        )
+    except Exception as exc:  # noqa: BLE001
+        gov_err = str(exc)[:160]
+        log.warning("chinabond gov for credit fail err=%s", exc)
+    try:
+        cr_pack = await asyncio.to_thread(_chinabond_yc_with_meta, yc_id, None)
+    except Exception as exc:  # noqa: BLE001
+        cr_err = str(exc)[:160]
+        log.warning("chinabond credit fail curve=%s err=%s", curve, exc)
+    if not cr_pack or not cr_pack[0]:
+        raise RuntimeError(cr_err or f"chinabond {curve} 无数据")
+    cr_pts, cr_asof = cr_pack
+    gov_pts, gov_asof = gov_pack if gov_pack else ({}, None)
+    credit_points = _points_from_cb_map(cr_pts, cr_asof)
+    gov_points = _points_from_cb_map(gov_pts, gov_asof) if gov_pts else []
+    asof_label = cr_asof or gov_asof or _fmt_date_label(_today())
+    notes = [f"{asof_label} {SRC_CN_CB}".strip()]
+    if curve in CREDIT_SHORT_ONLY:
+        notes.append("官网仅发布短端")
+    if gov_err:
+        notes.append(f"国债并排失败：{gov_err}")
+    return {
+        "success": True,
+        "curve": curve,
+        "points": credit_points,
+        "gov_points": gov_points,
+        "credit_points": credit_points,
+        "source": SRC_CN_CB,
+        "note": "；".join(notes),
+    }
+
+
 @router.get("/bond-curve")
 async def bond_curve(
     curve: str = Query("cn", description="cn | us"),
@@ -1704,6 +1915,27 @@ async def bond_curve(
     if kind == "us":
         return await _cached_endpoint(key, _build_curve_us)
     return await _cached_endpoint(key, _build_curve_cn)
+
+
+@router.get("/bond-credit-curve")
+async def bond_credit_curve(
+    curve: str = Query("mtn_aaa", description="mtn_aaa | mtn_aaplus | mtn_aa | chengtou_aaa"),
+    days: int = Query(1, description="兼容入参；主曲线取官网最新"),
+):
+    """信用债到期曲线 + 与国债同期限并排（供利差计算）。"""
+    kind = (curve or "mtn_aaa").strip().lower()
+    if kind not in CREDIT_CURVE_KEYS:
+        return {
+            "success": False,
+            "error": "curve 须为 mtn_aaa|mtn_aaplus|mtn_aa|chengtou_aaa",
+            "curve": kind,
+            "points": [],
+            "gov_points": [],
+            "credit_points": [],
+        }
+    _ = days
+    key = f"credit:{kind}:{int(days)}"
+    return await _cached_endpoint(key, lambda: _build_credit_curve(kind))
 
 
 @router.get("/bond-spreads")
