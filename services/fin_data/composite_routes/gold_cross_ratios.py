@@ -35,7 +35,7 @@ TTL_PM = 60
 TTL_YF_OK = 6 * 3600
 TTL_YF_FAIL = 10 * 60
 OVERALL_TIMEOUT = 8.0
-YF_ITEM_TIMEOUT = 2.5
+YF_ITEM_TIMEOUT = 12.0  # yfinance 上游慢（常态 1-8s），2.5s 过紧会导致全部误判超时回退国内口径
 PM_TIMEOUT = 3.0
 DOM_ITEM_TIMEOUT = 2.5
 # 给国内回退预留时间（yfinance 单项已有 2.5s 上限）
@@ -43,6 +43,8 @@ YF_GATHER_BUDGET = max(0.4, OVERALL_TIMEOUT - 3.0)
 
 YF_SYMBOLS = ("HG=F", "CL=F", "GDX", "GDXJ", "SIL", "SILJ")
 MINER_SYMBOLS = ("GDX", "GDXJ", "SIL", "SILJ")
+# 矿业指数 4 只并发易被 yfinance 限流（SIL/SILJ 先超时）；限制并行度
+_YF_MINER_SEM = asyncio.Semaphore(2)
 
 # 1 金衡盎司 = 31.1035 克（沪金 元/克 → 元/盎司）
 TROY_OZ_GRAMS = 31.1035
@@ -165,14 +167,18 @@ def _yf_unavailable(error: str) -> dict[str, Any]:
     }
 
 
-async def _fetch_yf_quote(symbol: str) -> dict[str, Any]:
+async def _fetch_yf_quote_uncapped(symbol: str) -> dict[str, Any]:
     cache_key = f"yf:{symbol}"
     cached = _cache_get(cache_key)
     if isinstance(cached, dict):
         return cached
+    params: dict[str, Any] = {"symbol": symbol, "market": "US"}
+    # SIL/SILJ 的 Google 主路径常 10s+ 才 fallback；矿业 ETF 直走 Yahoo v8
+    if symbol in MINER_SYMBOLS:
+        params["source"] = "yahoo"
     try:
         raw = await asyncio.wait_for(
-            fetch_json("/api/v1/web/quote", {"symbol": symbol, "market": "US"}),
+            fetch_json("/api/v1/web/quote", params),
             timeout=YF_ITEM_TIMEOUT,
         )
     except Exception as exc:  # noqa: BLE001
@@ -198,6 +204,16 @@ async def _fetch_yf_quote(symbol: str) -> dict[str, Any]:
     }
     _cache_put(cache_key, result, TTL_YF_OK)
     return result
+
+
+async def _fetch_yf_quote(symbol: str) -> dict[str, Any]:
+    cached = _cache_get(f"yf:{symbol}")
+    if isinstance(cached, dict):
+        return cached
+    if symbol in MINER_SYMBOLS:
+        async with _YF_MINER_SEM:
+            return await _fetch_yf_quote_uncapped(symbol)
+    return await _fetch_yf_quote_uncapped(symbol)
 
 
 def _miner_block(quote: dict[str, Any]) -> dict[str, Any]:
@@ -621,7 +637,10 @@ async def collect_gold_cross_ratios() -> dict[str, Any]:
         pm = cached_pm if isinstance(cached_pm, dict) else {}
 
     async def _all_yf() -> dict[str, Any]:
-        values = await asyncio.gather(*yf_tasks.values(), return_exceptions=True)
+        values = await asyncio.gather(
+            *[asyncio.shield(t) for t in yf_tasks.values()],
+            return_exceptions=True,
+        )
         return dict(zip(yf_tasks.keys(), values))
 
     try:
@@ -641,7 +660,9 @@ async def collect_gold_cross_ratios() -> dict[str, Any]:
             continue
         err = "timeout" if val is None else f"{type(val).__name__}: {val}"
         quotes[sym] = _yf_unavailable(err)
-        _cache_put(f"yf:{sym}", quotes[sym], TTL_YF_FAIL)
+        # 总预算内未完成：不写 10min 失败缓存，让 shield 后台任务自行回填
+        if val is not None:
+            _cache_put(f"yf:{sym}", quotes[sym], TTL_YF_FAIL)
 
     remain = OVERALL_TIMEOUT - (time.monotonic() - t0) - 0.2
     hg_miss = not quotes.get("HG=F", {}).get("available")

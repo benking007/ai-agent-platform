@@ -4,7 +4,7 @@
 当相关性跌破阈值时报警——防止"金价高位横盘但金矿股阴跌"的损失。
 
 信号层次：
-  1. 金矿指数背离：XAUUSD vs 申万黄金Ⅲ (850515.SI) 滚动相关
+  1. 金矿指数背离：XAUUSD vs GDX（失败回退 GDXJ）滚动相关
   2. 个股背离：XAUUSD vs 赤峰/中金/西部/山金/湖南/恒邦 日涨跌幅相关
   3. 持仓基金跟踪：001302.OF NAV 与 XAUUSD 的 5/20/60 日相关
   4. 背离量级：当前累积偏离度（delta_pct）
@@ -42,8 +42,11 @@ MINER_STOCKS = [
     {"code": "002237.SZ", "name": "恒邦股份"},
 ]
 
-GOLD_INDEX = "850515.SI"   # 申万黄金Ⅲ
-GOLD_INDEX_NAME = "申万黄金Ⅲ"
+# 美股金矿 ETF：tushare index/quote 无覆盖，改走 /web/history（yfinance）
+GOLD_MINER_ETFS = [
+    {"code": "GDX", "name": "VanEck Gold Miners ETF"},
+    {"code": "GDXJ", "name": "VanEck Junior Gold Miners ETF"},
+]
 
 # 背离阈值
 CORR_DANGER = 0.3   # 严重背离
@@ -57,6 +60,32 @@ def _today_str() -> str:
 
 def _back_str(days: int) -> str:
     return (datetime.now(BJ_TZ) - timedelta(days=days)).strftime("%Y%m%d")
+
+
+def _to_iso_date(raw: Any) -> str:
+    """统一成 YYYY-MM-DD（兼容 tushare YYYYMMDD / yfinance ISO）。"""
+    s = str(raw or "").strip()
+    if len(s) >= 10 and s[4] == "-":
+        return s[:10]
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if len(digits) >= 8:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return ""
+
+
+def _align_closes(
+    left: list[tuple[str, float]],
+    right: list[tuple[str, float]],
+) -> tuple[list[float], list[float]]:
+    """按 YYYY-MM-DD 交集对齐，保持日期升序。"""
+    right_map = {d: c for d, c in right if d}
+    xs: list[float] = []
+    ys: list[float] = []
+    for date, close in left:
+        if date and date in right_map:
+            xs.append(close)
+            ys.append(right_map[date])
+    return xs, ys
 
 
 def _pct_change_series(prices: list[float]) -> list[float]:
@@ -100,18 +129,34 @@ def _cumulative_divergence(xau_pct: list[float], miner_pct: list[float]) -> floa
     return round(sum(miner_pct[-n:][i] - xau_pct[-n:][i] for i in range(n)) * 100, 2)
 
 
-async def _fetch_index_close(ts_code: str, start: str, end: str) -> list[float]:
-    """拉指数日线 close 序列。"""
+async def _fetch_web_history_points(symbol: str, days: int) -> list[tuple[str, float]]:
+    """拉 yfinance 日线 (date, close)；失败返回空，由 caller 降级 available=false。"""
     try:
         d = await fetch_json(
-            "/api/v1/tushare/index/quote/daily",
-            {"ts_code": ts_code, "start_date": start, "end_date": end, "limit": 200},
+            "/api/v1/web/history",
+            {"symbol": symbol, "market": "US", "days": int(days)},
         )
     except Exception:
         return []
-    items = (d or {}).get("items") or []
-    items.sort(key=lambda x: x.get("trade_date", ""))
-    return [it["close"] for it in items if it.get("close")]
+    if not isinstance(d, dict) or not d.get("success"):
+        return []
+    out: list[tuple[str, float]] = []
+    for row in d.get("points") or []:
+        if not isinstance(row, dict):
+            continue
+        date = _to_iso_date(row.get("date"))
+        close = row.get("close")
+        if not date or close is None:
+            continue
+        try:
+            price = float(close)
+        except (TypeError, ValueError):
+            continue
+        if price <= 0:
+            continue
+        out.append((date, price))
+    out.sort(key=lambda x: x[0])
+    return out
 
 
 async def _fetch_stock_close(ts_code: str, start: str, end: str) -> list[float]:
@@ -128,8 +173,8 @@ async def _fetch_stock_close(ts_code: str, start: str, end: str) -> list[float]:
     return [it["close"] for it in items if it.get("close")]
 
 
-async def _fetch_xau_close(start: str, end: str) -> list[float]:
-    """拉 XAUUSD 日线 bid_close。"""
+async def _fetch_xau_dated(start: str, end: str) -> list[tuple[str, float]]:
+    """拉 XAUUSD 日线 (YYYY-MM-DD, bid_close)。"""
     try:
         d = await fetch_json(
             "/api/v1/tushare/fx/daily",
@@ -138,8 +183,24 @@ async def _fetch_xau_close(start: str, end: str) -> list[float]:
     except Exception:
         return []
     items = (d or {}).get("items") or []
-    items.sort(key=lambda x: x.get("trade_date", ""))
-    return [it["bid_close"] for it in items if it.get("bid_close")]
+    dated: list[tuple[str, float]] = []
+    for it in items:
+        if not isinstance(it, dict) or not it.get("bid_close"):
+            continue
+        date = _to_iso_date(it.get("trade_date"))
+        if not date:
+            continue
+        try:
+            dated.append((date, float(it["bid_close"])))
+        except (TypeError, ValueError):
+            continue
+    dated.sort(key=lambda x: x[0])
+    return dated
+
+
+async def _fetch_xau_close(start: str, end: str) -> list[float]:
+    """拉 XAUUSD 日线 bid_close。"""
+    return [close for _, close in await _fetch_xau_dated(start, end)]
 
 
 async def _fetch_fund_nav_pct(ts_code: str, start: str, end: str) -> list[float]:
@@ -186,15 +247,20 @@ async def gold_miner_spread(
 ):
     """金价 vs 金矿股背离监控：金矿指数 + 个股 + 基金跟踪 + 综合告警。"""
     end = _today_str()
-    start = _back_str(window + 30)
+    # 90 个美股交易日 ≈ 130 日历日；多留缓冲以便与 GDX 日期对齐
+    start = _back_str(window + 80)
 
-    # 并发拉数据
-    xau_spot, xau_close, idx_close, fund_nav_pct = await asyncio.gather(
+    # 并发拉金价/基金；指数走 /web/history，GDX 与 GDXJ 串行以免 yfinance 并发限流
+    xau_spot, xau_dated, fund_nav_pct = await asyncio.gather(
         _fetch_xau_spot(),
-        _fetch_xau_close(start, end),
-        _fetch_index_close(GOLD_INDEX, start, end),
+        _fetch_xau_dated(start, end),
         _fetch_fund_nav_pct("001302.OF", start, end),
     )
+    xau_close = [close for _, close in xau_dated]
+    gdx_pts = await _fetch_web_history_points("GDX", window)
+    gdxj_pts: list[tuple[str, float]] = []
+    if len(gdx_pts) < 5:
+        gdxj_pts = await _fetch_web_history_points("GDXJ", window)
 
     # 个股 close
     stock_tasks = [_fetch_stock_close(s["code"], start, end) for s in MINER_STOCKS]
@@ -202,24 +268,31 @@ async def gold_miner_spread(
 
     # ─── 1) 金矿指数背离 ─────────────────────────────────────────────
     xau_pct = _pct_change_series(xau_close)
+    idx_meta = GOLD_MINER_ETFS[0]
+    idx_pts = gdx_pts
+    if len(gdx_pts) < 5 and gdxj_pts:
+        idx_meta = GOLD_MINER_ETFS[1]
+        idx_pts = gdxj_pts
+    idx_xau_close, idx_close = _align_closes(xau_dated, idx_pts)
+    idx_xau_pct = _pct_change_series(idx_xau_close)
     idx_pct = _pct_change_series(idx_close)
 
     idx_block: dict[str, Any] = {"available": False}
-    if xau_pct and idx_pct:
-        c5 = _rolling_corr(xau_pct, idx_pct, 5)
-        c20 = _rolling_corr(xau_pct, idx_pct, 20)
-        c60 = _rolling_corr(xau_pct, idx_pct, min(60, len(xau_pct)))
-        div = _cumulative_divergence(xau_pct, idx_pct)
+    if idx_xau_pct and idx_pct:
+        c5 = _rolling_corr(idx_xau_pct, idx_pct, 5)
+        c20 = _rolling_corr(idx_xau_pct, idx_pct, 20)
+        c60 = _rolling_corr(idx_xau_pct, idx_pct, min(60, len(idx_xau_pct)))
+        div = _cumulative_divergence(idx_xau_pct, idx_pct)
         idx_block = {
             "available": True,
-            "index_code": GOLD_INDEX,
-            "index_name": GOLD_INDEX_NAME,
+            "index_code": idx_meta["code"],
+            "index_name": idx_meta["name"],
             "corr_5d": c5,
             "corr_20d": c20,
             "corr_60d": c60,
             "corr_5d_flag": _corr_flag(c5),
             "cumulative_divergence_pct": div,
-            "n_samples": len(xau_pct),
+            "n_samples": len(idx_xau_pct),
             "note": _build_index_note(c5, div),
         }
 
