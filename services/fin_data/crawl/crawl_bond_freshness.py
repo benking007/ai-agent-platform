@@ -130,6 +130,44 @@ def _max_table_date(table: str) -> date | None:
         conn.close()
 
 
+def _last_two_snapshot_rows() -> list[dict[str, Any]]:
+    """快照表最近两行（升序），供合理性检查。"""
+    from core.db import get_connection
+
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT trade_date, cn_10y, dr007 FROM bond_daily_snapshot "
+            "ORDER BY trade_date DESC LIMIT 2"
+        ).fetchall()
+        return [dict(r) if not isinstance(r, dict) else r for r in (rows or [])][::-1]
+    finally:
+        conn.close()
+
+
+def _plausibility_issues() -> list[str]:
+    """单源指标日变动合理性：10Y 中债 >15bp、DR007 >50bp 视为异常告警。"""
+    rows = _last_two_snapshot_rows()
+    issues: list[str] = []
+    if len(rows) < 2:
+        return issues
+    prev, cur = rows[0], rows[1]
+    for col, label, max_bp in (("cn_10y", "10Y 中债", 15.0), ("dr007", "DR007", 50.0)):
+        try:
+            a = float(prev.get(col))
+            b = float(cur.get(col))
+        except (TypeError, ValueError):
+            continue
+        if a is None or b is None:
+            continue
+        bp = abs(b - a) * 100
+        if bp > max_bp:
+            issues.append(
+                f"{label} 日变动 {bp:.1f}bp（{prev.get('trade_date')} {a} → {cur.get('trade_date')} {b}），超出合理阈值 {max_bp:.0f}bp"
+            )
+    return issues
+
+
 def _max_snapshot_date() -> date | None:
     return _max_table_date("bond_daily_snapshot")
 
@@ -150,16 +188,18 @@ def main() -> int:
 
     snap_ok = latest is not None and latest >= threshold
     curve_ok = curve_latest is not None and curve_latest >= threshold
-    if snap_ok and curve_ok:
+    plaus = _plausibility_issues()
+    if snap_ok and curve_ok and not plaus:
         if args.dry_run:
             print(
                 f"债券新鲜度正常：快照 {latest_s}，曲线 {curve_s}，期望 {expected_s}"
             )
         return 0
 
-    text = (
-        f"债券数据过期：快照最新 {latest_s}，曲线最新 {curve_s}，期望 {expected_s}"
-    )
+    parts = [f"债券数据过期：快照最新 {latest_s}，曲线最新 {curve_s}，期望 {expected_s}"]
+    if plaus:
+        parts.append("合理性异常：" + "；".join(plaus))
+    text = "\n".join(parts)
     logger.warning(text)
     if args.dry_run:
         print(text)
