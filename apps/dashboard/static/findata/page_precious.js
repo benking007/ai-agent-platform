@@ -22,6 +22,21 @@
   var _contextController = null;
   var _contextRequestSeq = 0;
   var _contextActive = false;
+  var _macroTimer = null;
+  var _macroController = null;
+  var _macroRequestSeq = 0;
+  var _macroActive = false;
+  var _auAuxTimer = null;
+  var _auAuxController = null;
+  var _auAuxRequestSeq = 0;
+  var _auAuxActive = false;
+  var _newsTimer = null;
+  var _newsController = null;
+  var _newsRequestSeq = 0;
+  var _newsActive = false;
+  var _goldContextCache = null;
+  var _spxClose = null;
+  var PM_NEWS_KEYS = ['金', '银', '铂', '钯', '央行', '美联储', '非农', 'CPI', '利率', '美元', '通胀', '降息', '加息'];
 
   function fmtFixed(v, digits) {
     var n = Number(v);
@@ -33,13 +48,24 @@
     bindGoldMinerRefreshBtn();
     bindSgeRefreshBtn();
     bindGoldSpreadRefreshBtn();
+    ensurePreciousMvpDom();
+    bindMacroRefreshBtn();
+    bindAuFutRefreshBtn();
+    bindPmNewsRefreshBtn();
+    bindPmRatioRefreshBtn();
     loadPrecious(true);  // 首次：重建所有卡片
     loadGoldMinerSpread();
     startContextRefresh();
     startPolling();
+    startMacroRefresh();
+    startAuAuxRefresh();
+    startPmNewsRefresh();
     return function cleanupPrecious() {
       stopPolling();
       stopContextRefresh();
+      stopMacroRefresh();
+      stopAuAuxRefresh();
+      stopPmNewsRefresh();
       _loading = false;
     };
   }
@@ -563,6 +589,540 @@
   function fmtSignedPct(v) {
     var n = Number(v);
     return Number.isFinite(n) ? (n >= 0 ? '+' : '') + n.toFixed(2) + '%' : '--';
+  }
+
+  function ensurePreciousMvpDom() {
+    var page = document.getElementById('page-precious');
+    if (!page) return;
+    if (!$('precious-disclaimer')) {
+      var header = page.querySelector('.page-header');
+      var note = el('div', { id: 'precious-disclaimer', className: 'text-muted precious-disclaimer' },
+        '伦敦金 USD/oz · 上金所/沪金 元/克 · 数据仅供参考');
+      if (header && header.nextSibling) page.insertBefore(note, header.nextSibling);
+      else if (header) header.insertAdjacentElement('afterend', note);
+      else page.insertBefore(note, page.firstChild);
+    }
+    if ($('gold-macro-content')) return;
+    page.append(
+      extraCard('gold-macro-card', '宏观驱动', 'gold-macro-meta', 'gold-macro-refresh-btn', 'gold-macro-content'),
+      extraCard('au-fut-card', '沪金期货主力 AU2610', 'au-fut-meta', 'au-fut-refresh-btn', 'au-fut-content'),
+      extraCard('pm-news-card', '贵金属快讯', 'pm-news-meta', 'pm-news-refresh-btn', 'pm-news-content'),
+      extraCard('pm-ratio-card', '比价', 'pm-ratio-meta', 'pm-ratio-refresh-btn', 'pm-ratio-content'),
+    );
+  }
+
+  function extraCard(cardId, title, metaId, btnId, contentId) {
+    return el('div', { className: 'card', id: cardId, style: { marginTop: '12px' } },
+      el('div', { className: 'card-header' },
+        el('h4', { className: 'card-title' }, title),
+        el('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+          el('span', { className: 'text-muted', id: metaId }),
+          el('button', { className: 'btn btn-secondary btn-sm', id: btnId }, '刷新'),
+        ),
+      ),
+      el('div', { id: contentId }),
+    );
+  }
+
+  function bindOnce(id, handler) {
+    var btn = $(id);
+    if (btn && !btn.dataset.bound) {
+      btn.addEventListener('click', handler);
+      btn.dataset.bound = '1';
+    }
+  }
+
+  function bindMacroRefreshBtn() {
+    bindOnce('gold-macro-refresh-btn', function () { loadGoldMacro(true); });
+  }
+
+  function bindAuFutRefreshBtn() {
+    bindOnce('au-fut-refresh-btn', function () { loadAuFut(true); });
+  }
+
+  function bindPmNewsRefreshBtn() {
+    bindOnce('pm-news-refresh-btn', function () { loadPmNews(true); });
+  }
+
+  function bindPmRatioRefreshBtn() {
+    bindOnce('pm-ratio-refresh-btn', function () { loadPmRatio(true); });
+  }
+
+  function startMacroRefresh() {
+    stopMacroRefresh();
+    _macroActive = true;
+    loadGoldMacro(true).finally(scheduleMacroRefresh);
+  }
+
+  function stopMacroRefresh() {
+    _macroActive = false;
+    if (_macroTimer) { clearTimeout(_macroTimer); _macroTimer = null; }
+    _macroRequestSeq += 1;
+    if (_macroController) { _macroController.abort(); _macroController = null; }
+  }
+
+  function scheduleMacroRefresh() {
+    if (!_macroActive) return;
+    _macroTimer = setTimeout(function () {
+      _macroTimer = null;
+      loadGoldMacro(false).finally(scheduleMacroRefresh);
+    }, 30 * 60 * 1000);
+  }
+
+  function startAuAuxRefresh() {
+    stopAuAuxRefresh();
+    _auAuxActive = true;
+    loadAuAux(true).finally(scheduleAuAuxRefresh);
+  }
+
+  function stopAuAuxRefresh() {
+    _auAuxActive = false;
+    if (_auAuxTimer) { clearTimeout(_auAuxTimer); _auAuxTimer = null; }
+    _auAuxRequestSeq += 1;
+    if (_auAuxController) { _auAuxController.abort(); _auAuxController = null; }
+  }
+
+  function scheduleAuAuxRefresh() {
+    if (!_auAuxActive) return;
+    _auAuxTimer = setTimeout(function () {
+      _auAuxTimer = null;
+      loadAuAux(false).finally(scheduleAuAuxRefresh);
+    }, 5 * 60 * 1000);
+  }
+
+  function startPmNewsRefresh() {
+    stopPmNewsRefresh();
+    _newsActive = true;
+    loadPmNews(true).finally(schedulePmNewsRefresh);
+  }
+
+  function stopPmNewsRefresh() {
+    _newsActive = false;
+    if (_newsTimer) { clearTimeout(_newsTimer); _newsTimer = null; }
+    _newsRequestSeq += 1;
+    if (_newsController) { _newsController.abort(); _newsController = null; }
+  }
+
+  function schedulePmNewsRefresh() {
+    if (!_newsActive) return;
+    _newsTimer = setTimeout(function () {
+      _newsTimer = null;
+      loadPmNews(false).finally(schedulePmNewsRefresh);
+    }, 30 * 1000);
+  }
+
+  function flagBadgeCls(flag) {
+    var f = String(flag || '').toUpperCase();
+    if (f === 'DANGER') return 'badge-danger';
+    if (f === 'WARN') return 'badge-warning';
+    if (f === 'OK' || f === 'NORMAL') return 'badge-success';
+    return 'badge-muted';
+  }
+
+  function pctNote(pct) {
+    var n = Number(pct);
+    return Number.isFinite(n) ? '窗口分位 ' + fmtFixed(n, 2) + '%' : '';
+  }
+
+  function asOfNote(asOf) {
+    return asOf ? '截至 ' + formatTime(asOf) : '';
+  }
+
+  function joinNotes(parts) {
+    return parts.filter(function (s) { return !!s; }).join(' · ');
+  }
+
+  function macroMetricCell(label, value, flag, note) {
+    return el('div', { className: 'gold-miner-metric' },
+      el('div', { className: 'gold-miner-metric-label' }, label),
+      el('div', { className: 'gold-miner-metric-value' }, value),
+      el('span', { className: 'badge ' + flagBadgeCls(flag) }, flag || 'NA'),
+      note ? el('div', { className: 'text-muted gold-macro-note' }, note) : null,
+    );
+  }
+
+  async function loadGoldMacro(fullRebuild) {
+    var box = $('gold-macro-content');
+    var meta = $('gold-macro-meta');
+    if (!box) return;
+    if (_macroController) _macroController.abort();
+    _macroController = new AbortController();
+    var seq = ++_macroRequestSeq;
+    if (fullRebuild) {
+      if (meta) meta.textContent = '查询中…';
+      showLoading(box);
+    }
+    try {
+      var data = await api('composite/gold-context', {
+        signal: _macroController.signal,
+        timeoutMs: 20000,
+      });
+      if (seq !== _macroRequestSeq) return;
+      _goldContextCache = data || {};
+      renderGoldMacro(box, _goldContextCache);
+      if (meta) meta.textContent = '每 30 分钟更新';
+      renderPmRatio();
+    } catch (err) {
+      if (seq !== _macroRequestSeq) return;
+      console.error('[precious] gold-context error:', err);
+      if (meta) meta.textContent = '查询失败';
+      if (fullRebuild) showError(box, '宏观驱动加载失败：' + err.message);
+    } finally {
+      if (seq === _macroRequestSeq) _macroController = null;
+    }
+  }
+
+  function renderGoldMacro(box, data) {
+    box.innerHTML = '';
+    if (!data || data.error) {
+      showEmpty(box, (data && (data.detail || data.error)) || '暂无宏观驱动数据');
+      return;
+    }
+    var gsr = data.gold_silver_ratio || {};
+    var pp = data.price_percentile || {};
+    var rr = data.real_rate_tips_10y || {};
+    var cot = data.cftc_cot_gold || {};
+    var metrics = el('div', { className: 'gold-miner-metrics' });
+    metrics.append(
+      macroMetricCell(
+        '金银比',
+        fmtFixed(gsr.current_ratio, 2),
+        gsr.flag,
+        joinNotes([gsr.note, pctNote(gsr.pct_in_window)]),
+      ),
+      macroMetricCell(
+        '伦敦金分位',
+        fmtFixed(pp.current_usd_per_oz, 2) + ' USD/oz',
+        pp.flag,
+        pctNote(pp.pct_in_window),
+      ),
+      macroMetricCell(
+        '10Y TIPS 实际利率',
+        fmtFixed(rr.tips_10y_pct, 2) + '%',
+        rr.flag,
+        joinNotes([pctNote(rr.pct_in_window), asOfNote(rr.as_of)]),
+      ),
+      macroMetricCell(
+        'CFTC 非商业净持仓',
+        fmtFixed(cot.noncomm_net, 2),
+        cot.flag,
+        joinNotes([
+          Number.isFinite(Number(cot.weekly_net_change))
+            ? '周变动 ' + fmtFixed(cot.weekly_net_change, 2)
+            : '',
+          pctNote(cot.net_pct_in_window),
+          asOfNote(cot.as_of),
+        ]),
+      ),
+    );
+    box.append(metrics);
+    var lines = data.interpretation || [];
+    if (lines.length) {
+      var list = el('div', { className: 'gold-miner-messages', style: { marginTop: '12px' } });
+      lines.slice(0, 5).forEach(function (line) {
+        list.append(el('div', {}, String(line)));
+      });
+      box.append(list);
+    }
+  }
+
+  async function loadAuAux(fullRebuild) {
+    if (_auAuxController) _auAuxController.abort();
+    _auAuxController = new AbortController();
+    var seq = ++_auAuxRequestSeq;
+    await Promise.allSettled([
+      loadAuFut(fullRebuild, _auAuxController.signal, seq),
+      loadPmRatio(fullRebuild, _auAuxController.signal, seq),
+    ]);
+    if (seq === _auAuxRequestSeq) _auAuxController = null;
+  }
+
+  async function loadAuFut(fullRebuild, signal, seq) {
+    var box = $('au-fut-content');
+    var meta = $('au-fut-meta');
+    if (!box) return;
+    if (fullRebuild) {
+      if (meta) meta.textContent = '查询中…';
+      showLoading(box);
+    }
+    try {
+      var data = await api('tushare/fut/daily?ts_code=AU2610.SHF&limit=30', {
+        signal: signal,
+        timeoutMs: 20000,
+      });
+      if (seq && seq !== _auAuxRequestSeq) return;
+      var rows = (data && (data.items || data.data)) || [];
+      if (!rows.length) {
+        if (meta) meta.textContent = '共 0 条';
+        showEmpty(box, '暂无沪金期货日线');
+        return;
+      }
+      renderAuFut(box, rows);
+      if (meta) meta.textContent = '最近 ' + rows.length + ' 个交易日 · 每 5 分钟更新';
+    } catch (err) {
+      if (seq && seq !== _auAuxRequestSeq) return;
+      console.error('[precious] au fut error:', err);
+      if (meta) meta.textContent = '查询失败';
+      if (fullRebuild) showError(box, '沪金期货加载失败：' + err.message);
+    }
+  }
+
+  function sortByTradeDate(rows) {
+    return rows.slice().sort(function (a, b) {
+      return String(a.trade_date || '').localeCompare(String(b.trade_date || ''));
+    });
+  }
+
+  function signedCls(v) {
+    var n = Number(v);
+    if (!Number.isFinite(n) || n === 0) return 'text-flat';
+    return n > 0 ? 'rise' : 'fall';
+  }
+
+  function signedFixed(v) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return '--';
+    return (n >= 0 ? '+' : '') + n.toFixed(2);
+  }
+
+  function renderAuFut(box, rows) {
+    box.innerHTML = '';
+    var sorted = sortByTradeDate(rows);
+    var latest = sorted[sorted.length - 1] || {};
+    var metrics = el('div', { className: 'gold-miner-metrics au-fut-metrics' });
+    metrics.append(
+      metricCell('收盘', fmtFixed(latest.close, 2), latest.trade_date || '收盘'),
+      metricCell('结算', fmtFixed(latest.settle, 2), '结算'),
+      metricCell('成交量', fmtFixed(latest.vol, 2), 'VOL'),
+      metricCell('持仓量 OI', fmtFixed(latest.oi, 2), 'OI'),
+    );
+    var oiCell = el('div', { className: 'gold-miner-metric' },
+      el('div', { className: 'gold-miner-metric-label' }, 'OI 变化'),
+      el('div', { className: 'gold-miner-metric-value ' + signedCls(latest.oi_chg) }, signedFixed(latest.oi_chg)),
+      el('span', { className: 'badge badge-muted' }, latest.change1 != null ? '涨跌 ' + signedFixed(latest.change1) : 'OI'),
+    );
+    metrics.append(oiCell);
+    box.append(metrics);
+    var chart = renderDualSparkline(
+      sorted.map(function (r) { return r.close; }),
+      sorted.map(function (r) { return r.oi; }),
+    );
+    if (chart) box.append(chart);
+  }
+
+  function svgNode(tag, attrs) {
+    var node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      if (attrs[k] != null) node.setAttribute(k, String(attrs[k]));
+    });
+    return node;
+  }
+
+  function seriesPath(values, width, height, padY) {
+    var arr = [];
+    var i;
+    for (i = 0; i < values.length; i++) {
+      var n = Number(values[i]);
+      arr.push(Number.isFinite(n) ? n : null);
+    }
+    var finite = arr.filter(function (n) { return n != null; });
+    if (finite.length < 2) return '';
+    var min = Math.min.apply(null, finite);
+    var max = Math.max.apply(null, finite);
+    var span = max - min || 1;
+    var innerH = height - padY * 2;
+    var n = arr.length;
+    var parts = [];
+    var started = false;
+    for (i = 0; i < n; i++) {
+      if (arr[i] == null) continue;
+      var x = (i / (n - 1)) * width;
+      var y = padY + (1 - (arr[i] - min) / span) * innerH;
+      if (!started) {
+        parts.push('M' + x.toFixed(2) + ' ' + y.toFixed(2));
+        started = true;
+      } else {
+        parts.push('L' + x.toFixed(2) + ' ' + y.toFixed(2));
+      }
+    }
+    return parts.join(' ');
+  }
+
+  function renderDualSparkline(closeArr, oiArr) {
+    var closePath = seriesPath(closeArr, 320, 80, 6);
+    var oiPath = seriesPath(oiArr, 320, 80, 6);
+    if (!closePath && !oiPath) return null;
+    var svg = svgNode('svg', {
+      viewBox: '0 0 320 80',
+      preserveAspectRatio: 'none',
+      class: 'au-fut-sparkline',
+      width: '100%',
+      height: '80',
+      role: 'img',
+    });
+    svg.setAttribute('aria-label', '沪金 30 日收盘价与持仓量');
+    if (oiPath) {
+      var oiEl = svgNode('path', {
+        d: oiPath,
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': '1.4',
+        class: 'au-fut-line-oi',
+      });
+      svg.appendChild(oiEl);
+    }
+    if (closePath) {
+      var closeEl = svgNode('path', {
+        d: closePath,
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': '1.8',
+        class: 'au-fut-line-close',
+      });
+      svg.appendChild(closeEl);
+    }
+    var wrap = el('div', { className: 'au-fut-chart' },
+      el('div', { className: 'au-fut-legend text-muted' },
+        el('span', { className: 'au-fut-legend-close' }, '收盘价'),
+        el('span', { className: 'au-fut-legend-oi' }, '持仓量 OI'),
+      ),
+      svg,
+    );
+    return wrap;
+  }
+
+  async function loadPmNews(fullRebuild) {
+    var box = $('pm-news-content');
+    var meta = $('pm-news-meta');
+    if (!box) return;
+    if (_newsController) _newsController.abort();
+    _newsController = new AbortController();
+    var seq = ++_newsRequestSeq;
+    if (fullRebuild) {
+      if (meta) meta.textContent = '查询中…';
+      showLoading(box);
+    }
+    try {
+      var data = await api('aspd/news/global?limit=50', {
+        signal: _newsController.signal,
+        timeoutMs: 15000,
+      });
+      if (seq !== _newsRequestSeq) return;
+      var records = (data && data.records) || [];
+      var filtered = records.filter(matchPmNews).slice(0, 20);
+      if (!filtered.length) {
+        if (meta) meta.textContent = '筛选后 0 条';
+        showEmpty(box, '暂无匹配贵金属快讯');
+        return;
+      }
+      renderPmNews(box, filtered);
+      if (meta) meta.textContent = '匹配 ' + filtered.length + ' / ' + records.length + ' 条 · 每 30 秒更新';
+    } catch (err) {
+      if (seq !== _newsRequestSeq) return;
+      console.error('[precious] pm news error:', err);
+      if (meta) meta.textContent = '查询失败';
+      if (fullRebuild) showError(box, '贵金属快讯加载失败：' + err.message);
+    } finally {
+      if (seq === _newsRequestSeq) _newsController = null;
+    }
+  }
+
+  function matchPmNews(item) {
+    var text = String((item && item.title) || '') + String((item && item.summary) || '');
+    var i;
+    for (i = 0; i < PM_NEWS_KEYS.length; i++) {
+      if (text.indexOf(PM_NEWS_KEYS[i]) !== -1) return true;
+    }
+    return false;
+  }
+
+  function renderPmNews(box, records) {
+    box.innerHTML = '';
+    var list = el('div', { className: 'pm-news-list' });
+    records.forEach(function (item) {
+      var summary = item.summary ? String(item.summary) : '';
+      var row = el('div', { className: 'pm-news-item' + (summary ? ' pm-news-expandable' : '') },
+        el('div', { className: 'pm-news-time text-muted' }, item.time ? formatTime(item.time) : '--'),
+        el('div', { className: 'pm-news-title' }, item.title || '--'),
+        summary ? el('div', { className: 'pm-news-summary' }, summary) : null,
+      );
+      if (summary) {
+        row.addEventListener('click', function () {
+          row.classList.toggle('open');
+        });
+      }
+      list.append(row);
+    });
+    box.append(list);
+  }
+
+  async function loadPmRatio(fullRebuild, signal, seq) {
+    var box = $('pm-ratio-content');
+    var meta = $('pm-ratio-meta');
+    if (!box) return;
+    if (fullRebuild) {
+      if (meta) meta.textContent = '查询中…';
+      showLoading(box);
+    }
+    try {
+      var data = await api('tushare/index/quote/global?ts_code=SPX&limit=2', {
+        signal: signal,
+        timeoutMs: 20000,
+      });
+      if (seq && seq !== _auAuxRequestSeq) return;
+      var rows = (data && (data.items || data.data)) || [];
+      var sorted = sortByTradeDate(rows);
+      var latest = sorted.length ? sorted[sorted.length - 1] : {};
+      var close = latest.close != null ? Number(latest.close) : null;
+      _spxClose = Number.isFinite(close) ? close : null;
+      renderPmRatio();
+      if (meta) meta.textContent = latest.trade_date ? ('标普 ' + latest.trade_date + ' · 每 5 分钟更新') : '每 5 分钟更新';
+    } catch (err) {
+      if (seq && seq !== _auAuxRequestSeq) return;
+      console.error('[precious] pm ratio error:', err);
+      if (meta) meta.textContent = '查询失败';
+      if (fullRebuild) showError(box, '比价加载失败：' + err.message);
+      else renderPmRatio();
+    }
+  }
+
+  function renderPmRatio() {
+    var box = $('pm-ratio-content');
+    if (!box) return;
+    var ctx = _goldContextCache || null;
+    var gsr = (ctx && ctx.gold_silver_ratio) || {};
+    var pp = (ctx && ctx.price_percentile) || {};
+    var goldUsd = Number(pp.current_usd_per_oz);
+    var ratio = Number(gsr.current_ratio);
+    var goldSilver = ctx ? fmtFixed(ratio, 2) : '--';
+    var goldSilverNote = ctx
+      ? joinNotes([pctNote(gsr.pct_in_window), gsr.flag ? String(gsr.flag) : ''])
+      : '等待宏观驱动数据';
+    var goldSpx = '--';
+    var goldSpxNote = '标普收盘 / 伦敦金 USD/oz · 每单位标普对应多少盎司金';
+    if (_spxClose == null) {
+      goldSpxNote = ctx ? '等待标普收盘价' : '等待宏观驱动与标普数据';
+    } else if (!Number.isFinite(goldUsd) || goldUsd === 0) {
+      goldSpxNote = '等待伦敦金价格（宏观驱动）';
+    } else {
+      goldSpx = fmtFixed(_spxClose / goldUsd, 2);
+      goldSpxNote = '标普 ' + fmtFixed(_spxClose, 2) + ' / 伦敦金 ' +
+        fmtFixed(goldUsd, 2) + ' · 每单位标普约合 ' + goldSpx + ' 盎司金';
+    }
+    box.innerHTML = '';
+    var grid = el('div', { className: 'pm-ratio-grid' },
+      el('div', { className: 'card pm-ratio-card' },
+        el('div', { className: 'pm-ratio-label text-muted' }, '金银比'),
+        el('div', { className: 'pm-ratio-value' }, goldSilver),
+        el('div', { className: 'pm-ratio-note text-muted' }, goldSilverNote || '金价 / 银价'),
+      ),
+      el('div', { className: 'card pm-ratio-card' },
+        el('div', { className: 'pm-ratio-label text-muted' }, '金 / 标普比价'),
+        el('div', { className: 'pm-ratio-value' }, goldSpx),
+        el('div', { className: 'pm-ratio-note text-muted' }, goldSpxNote),
+      ),
+    );
+    box.append(grid);
   }
 
   FD.registerPage('precious', init);

@@ -938,6 +938,78 @@ html[data-theme="dark"] .precious-card.flash-down {
   font-variant-numeric: tabular-nums;
 }
 
+.precious-disclaimer {
+  font-size: 12px;
+  margin: -10px 0 16px;
+  letter-spacing: 0.01em;
+}
+
+.gold-macro-note {
+  font-size: 11px;
+  line-height: 1.45;
+  margin-top: 4px;
+}
+
+.au-fut-chart { margin-top: 12px; }
+.au-fut-legend {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.au-fut-legend-close::before,
+.au-fut-legend-oi::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 2px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.au-fut-legend-close::before { background: var(--accent); }
+.au-fut-legend-oi::before { background: var(--text-muted); }
+.au-fut-sparkline { display: block; width: 100%; height: 80px; }
+.au-fut-line-close { color: var(--accent); }
+.au-fut-line-oi { color: var(--text-muted); opacity: 0.85; }
+
+.pm-news-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 420px;
+  overflow: auto;
+}
+.pm-news-item { padding: 8px 10px; border-radius: var(--radius-sm); }
+.pm-news-expandable { cursor: pointer; }
+.pm-news-expandable:hover { background: var(--bg-hover); }
+.pm-news-time { font-size: 11px; margin-bottom: 2px; }
+.pm-news-title { font-size: 13px; line-height: 1.45; color: var(--text); }
+.pm-news-summary {
+  display: none;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-soft);
+}
+.pm-news-item.open .pm-news-summary { display: block; }
+
+.pm-ratio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.pm-ratio-card { margin-bottom: 0; padding: 16px 18px; }
+.pm-ratio-label { font-size: 12px; margin-bottom: 6px; }
+.pm-ratio-value {
+  font-family: var(--font-serif);
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.pm-ratio-note { font-size: 12px; line-height: 1.5; margin-top: 8px; }
+
 /* ---------- Bottom nav (mobile) ---------- */
 .bottom-nav { display: none; }
 

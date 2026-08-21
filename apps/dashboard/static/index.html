@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>🎛️ fin-Agent 控制台</title>
   <link rel="stylesheet" href="/static/style.css?v=20260731-ifund1">
-  <link rel="stylesheet" href="/static/findata/embedded.css?v=20260818token">
+  <link rel="stylesheet" href="/static/findata/embedded.css?v=20260821110100">
   <link rel="stylesheet" href="/static/agent-sidebar.css?v=20260820md2">
   <link rel="stylesheet" href="/static/ask-agent.css?v=20260819">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github.min.css">
@@ -467,7 +467,48 @@
                       <button class="btn btn-secondary btn-sm" id="precious-refresh-btn">刷新</button>
                     </div>
                   </div>
+                  <div class="text-muted precious-disclaimer" id="precious-disclaimer">伦敦金 USD/oz · 上金所/沪金 元/克 · 数据仅供参考</div>
                   <div id="precious-list"></div>
+                  <div class="card" id="gold-macro-card" style="margin-top: 12px;">
+                    <div class="card-header">
+                      <h4 class="card-title">宏观驱动</h4>
+                      <div style="display:flex; gap:8px; align-items:center">
+                        <span class="text-muted" id="gold-macro-meta"></span>
+                        <button class="btn btn-secondary btn-sm" id="gold-macro-refresh-btn">刷新</button>
+                      </div>
+                    </div>
+                    <div id="gold-macro-content"></div>
+                  </div>
+                  <div class="card" id="au-fut-card" style="margin-top: 12px;">
+                    <div class="card-header">
+                      <h4 class="card-title">沪金期货主力 AU2610</h4>
+                      <div style="display:flex; gap:8px; align-items:center">
+                        <span class="text-muted" id="au-fut-meta"></span>
+                        <button class="btn btn-secondary btn-sm" id="au-fut-refresh-btn">刷新</button>
+                      </div>
+                    </div>
+                    <div id="au-fut-content"></div>
+                  </div>
+                  <div class="card" id="pm-news-card" style="margin-top: 12px;">
+                    <div class="card-header">
+                      <h4 class="card-title">贵金属快讯</h4>
+                      <div style="display:flex; gap:8px; align-items:center">
+                        <span class="text-muted" id="pm-news-meta"></span>
+                        <button class="btn btn-secondary btn-sm" id="pm-news-refresh-btn">刷新</button>
+                      </div>
+                    </div>
+                    <div id="pm-news-content"></div>
+                  </div>
+                  <div class="card" id="pm-ratio-card" style="margin-top: 12px;">
+                    <div class="card-header">
+                      <h4 class="card-title">比价</h4>
+                      <div style="display:flex; gap:8px; align-items:center">
+                        <span class="text-muted" id="pm-ratio-meta"></span>
+                        <button class="btn btn-secondary btn-sm" id="pm-ratio-refresh-btn">刷新</button>
+                      </div>
+                    </div>
+                    <div id="pm-ratio-content"></div>
+                  </div>
                 </section>
 
                 <!-- ASPD：A 股专业直连数据源 -->
@@ -694,7 +735,7 @@
   <script src="/static/findata/page_trade.js?v=20260728b"></script>
   <script src="/static/findata/page_jobs.js?v=20260819jobs"></script>
   <script src="/static/findata/page_us_temp.js?v=20260730-v3"></script>
-  <script src="/static/findata/page_precious.js?v=20260728b"></script>
+  <script src="/static/findata/page_precious.js?v=20260821110100"></script>
   <script src="/static/findata/page_aspd.js?v=20260509a"></script>
 
   <script src="/static/findata/page_system.js?v=20260728-redk1"></script>

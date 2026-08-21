@@ -901,6 +901,160 @@ html[data-theme="dark"] .fd-scope .precious-card.flash-down {
   margin-top: 2px;
 }
 
+.fd-scope .precious-disclaimer {
+  font-size: 12px;
+  margin: -10px 0 16px;
+  letter-spacing: 0.01em;
+}
+
+.fd-scope .gold-miner-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-soft);
+  font-size: 13px;
+  margin-bottom: 12px;
+  background: var(--bg-subtle);
+}
+
+.fd-scope .gold-miner-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.fd-scope .gold-miner-metric {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--bg-subtle);
+}
+
+.fd-scope .gold-miner-metric-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.fd-scope .gold-miner-metric-value {
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.15;
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-scope .gold-macro-note {
+  font-size: 11px;
+  line-height: 1.45;
+  margin-top: 4px;
+}
+
+.fd-scope .au-fut-chart {
+  margin-top: 12px;
+}
+
+.fd-scope .au-fut-legend {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.fd-scope .au-fut-legend-close::before,
+.fd-scope .au-fut-legend-oi::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 2px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.fd-scope .au-fut-legend-close::before { background: var(--accent); }
+.fd-scope .au-fut-legend-oi::before { background: var(--text-muted); }
+
+.fd-scope .au-fut-sparkline {
+  display: block;
+  width: 100%;
+  height: 80px;
+}
+
+.fd-scope .au-fut-line-close { color: var(--accent); }
+.fd-scope .au-fut-line-oi { color: var(--text-muted); opacity: 0.85; }
+
+.fd-scope .pm-news-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 420px;
+  overflow: auto;
+}
+
+.fd-scope .pm-news-item {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+}
+
+.fd-scope .pm-news-expandable { cursor: pointer; }
+.fd-scope .pm-news-expandable:hover { background: var(--bg-hover); }
+
+.fd-scope .pm-news-time {
+  font-size: 11px;
+  margin-bottom: 2px;
+}
+
+.fd-scope .pm-news-title {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.fd-scope .pm-news-summary {
+  display: none;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-soft);
+}
+
+.fd-scope .pm-news-item.open .pm-news-summary { display: block; }
+
+.fd-scope .pm-ratio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.fd-scope .pm-ratio-card {
+  margin-bottom: 0;
+  padding: 16px 18px;
+}
+
+.fd-scope .pm-ratio-label {
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.fd-scope .pm-ratio-value {
+  font-family: var(--font-serif);
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.fd-scope .pm-ratio-note {
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 8px;
+}
+
 /* ---------- Bottom nav (mobile) ---------- */
 .fd-scope .bottom-nav { display: none; }
 
