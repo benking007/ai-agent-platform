@@ -91,6 +91,8 @@ CREDIT_CURVE_COLS = (
     ("mtn_aaplus", 5.0, "cn_mtn_aaplus_5y"),
     ("mtn_aa", 5.0, "cn_mtn_aa_5y"),
 )
+CREDIT_LONG_TYPES = ("cdb", "mtn_aaa", "mtn_aaplus", "mtn_aa", "chengtou_aaa")
+SRC_MACRO = "问财"
 CURVE_COLS = (
     "trade_date",
     "cn_1y",
@@ -307,8 +309,9 @@ def map_overview(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
 
 def apply_chinabond_official(
     row: dict[str, Any], curve: dict[str, Any] | None
-) -> tuple[dict[str, Any] | None, str | None]:
-    """用中债官网国债到期覆盖 cn_*；信用列只填官网有值的对应期限。失败返回 (None, err)。"""
+) -> tuple[dict[str, Any] | None, str | None, list[dict[str, Any]]]:
+    """用中债官网国债到期覆盖 cn_*；同时拉 5 条信用曲线全期限。失败返回 (None, err, [])。"""
+    credit_rows: list[dict[str, Any]] = []
     try:
         from composite_routes.bond_market import (
             CHINABOND_CURVES,
@@ -316,12 +319,12 @@ def apply_chinabond_official(
             _chinabond_yc_with_meta,
         )
     except Exception as exc:  # noqa: BLE001
-        return None, f"import chinabond helper fail: {exc}"
+        return None, f"import chinabond helper fail: {exc}", []
     try:
         gov_pts, asof = _chinabond_yc_with_meta(CHINABOND_CURVES["gov"], None)
     except Exception as exc:  # noqa: BLE001
         logger.warning("chinabond gov fail, keep overview cn_*: %s", exc)
-        return None, str(exc)[:200]
+        return None, str(exc)[:200], []
     asof_iso = _norm_iso(asof) or row.get("trade_date") or _today_iso()
     row["trade_date"] = asof_iso
     filled = 0
@@ -330,26 +333,49 @@ def apply_chinabond_official(
         if val is not None:
             row[col] = float(val)
             filled += 1
+    wide_by_key = {key: (term, col) for key, term, col in CREDIT_CURVE_COLS}
+    collected_at = row.get("collected_at") or _now_naive()
     if curve is not None:
         curve["trade_date"] = asof_iso
         for term, col in CN_OFFICIAL_TERM_COLS:
             curve[col] = row.get(col)
-        for key, term, col in CREDIT_CURVE_COLS:
-            yc_id = CHINABOND_CURVES.get(key)
-            if not yc_id:
-                curve[col] = None
-                continue
-            try:
-                pts, _asof = _chinabond_yc_with_meta(yc_id, None)
-                val = pts.get(term)
-                curve[col] = float(val) if val is not None else None
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("chinabond credit %s fail: %s", key, exc)
-                curve[col] = None
         curve["source"] = SRC_CN_CB[:64]
+    for key in CREDIT_LONG_TYPES:
+        yc_id = CHINABOND_CURVES.get(key)
+        if not yc_id:
+            continue
+        try:
+            pts, cr_asof = _chinabond_yc_with_meta(yc_id, None)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chinabond credit %s fail, skip long row: %s", key, exc)
+            if curve is not None and key in wide_by_key:
+                curve[wide_by_key[key][1]] = None
+            continue
+        cr_iso = _norm_iso(cr_asof) or asof_iso
+        if curve is not None and key in wide_by_key:
+            term, col = wide_by_key[key]
+            val = pts.get(term)
+            curve[col] = float(val) if val is not None else None
+        for term, val in pts.items():
+            if val is None:
+                continue
+            credit_rows.append(
+                {
+                    "trade_date": cr_iso,
+                    "curve_type": key,
+                    "term": float(term),
+                    "yield_val": float(val),
+                    "source": SRC_CN_CB[:32],
+                    "collected_at": collected_at,
+                }
+            )
     if filled:
         row["source"] = SRC_CN_CB[:64]
-    return {"filled": filled, "asof": asof_iso, "source": SRC_CN_CB}, None
+    return (
+        {"filled": filled, "asof": asof_iso, "source": SRC_CN_CB, "credit_n": len(credit_rows)},
+        None,
+        credit_rows,
+    )
 
 
 def _upsert_snapshot(conn: Any, row: dict[str, Any]) -> None:
@@ -400,6 +426,53 @@ def _upsert_etf(conn: Any, row: dict[str, Any]) -> None:
     )
 
 
+def _upsert_credit(conn: Any, row: dict[str, Any]) -> None:
+    sql = (
+        "INSERT INTO bond_curve_credit "
+        "(`trade_date`, `curve_type`, `term`, `yield_val`, `source`, `collected_at`) "
+        "VALUES (%s, %s, %s, %s, %s, %s) "
+        "ON DUPLICATE KEY UPDATE "
+        "`yield_val`=VALUES(`yield_val`), "
+        "`source`=VALUES(`source`), "
+        "`collected_at`=VALUES(`collected_at`)"
+    )
+    conn.execute(
+        sql,
+        (
+            row.get("trade_date"),
+            row.get("curve_type"),
+            row.get("term"),
+            row.get("yield_val"),
+            (row.get("source") or "")[:32],
+            row.get("collected_at"),
+        ),
+    )
+
+
+def _upsert_macro(conn: Any, row: dict[str, Any]) -> None:
+    sql = (
+        "INSERT INTO bond_macro_daily "
+        "(`trade_date`, `indicator`, `value`, `unit`, `source`, `collected_at`) "
+        "VALUES (%s, %s, %s, %s, %s, %s) "
+        "ON DUPLICATE KEY UPDATE "
+        "`value`=COALESCE(VALUES(`value`), `value`), "
+        "`unit`=VALUES(`unit`), "
+        "`source`=VALUES(`source`), "
+        "`collected_at`=VALUES(`collected_at`)"
+    )
+    conn.execute(
+        sql,
+        (
+            row.get("trade_date"),
+            row.get("indicator"),
+            row.get("value"),
+            (row.get("unit") or "")[:8],
+            (row.get("source") or SRC_MACRO)[:32],
+            row.get("collected_at"),
+        ),
+    )
+
+
 def persist_overview(
     row: dict[str, Any],
     curve: dict[str, Any] | None,
@@ -434,6 +507,85 @@ def persist_overview(
     except Exception:
         conn.rollback()
         raise
+    finally:
+        conn.close()
+
+
+def persist_credit_rows(rows: list[dict[str, Any]]) -> int:
+    """官网信用长表幂等写入；失败不抛给主流程。"""
+    if not rows:
+        return 0
+    from core.db import get_connection
+
+    conn = get_connection()
+    n = 0
+    try:
+        for row in rows:
+            if not row.get("trade_date") or not row.get("curve_type") or row.get("yield_val") is None:
+                continue
+            _upsert_credit(conn, row)
+            n += 1
+        conn.commit()
+        return n
+    except Exception:
+        conn.rollback()
+        logger.exception("bond_curve_credit upsert 失败，不阻塞主采集")
+        return 0
+    finally:
+        conn.close()
+
+
+def _macro_item_trade_date(item: dict[str, Any], fallback: str) -> str | None:
+    return _norm_iso(item.get("date")) or _norm_iso(fallback) or _today_iso()
+
+
+def map_macro_ext(payload: dict[str, Any], *, fallback_date: str) -> list[dict[str, Any]]:
+    """只落问财成功值；读库回退（note 含「库」）不重复写入。"""
+    items = payload.get("items") if isinstance(payload.get("items"), list) else []
+    now = _now_naive()
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "").strip()
+        val = _as_float(item.get("value"))
+        if not key or val is None:
+            continue
+        note = str(item.get("note") or "")
+        if "库" in note:
+            continue
+        out.append(
+            {
+                "trade_date": _macro_item_trade_date(item, fallback_date),
+                "indicator": key[:32],
+                "value": val,
+                "unit": str(item.get("unit") or "")[:8],
+                "source": SRC_MACRO,
+                "collected_at": now,
+            }
+        )
+    return out
+
+
+def persist_macro_rows(rows: list[dict[str, Any]]) -> int:
+    if not rows:
+        return 0
+    from core.db import get_connection
+
+    conn = get_connection()
+    n = 0
+    try:
+        for row in rows:
+            if not row.get("trade_date") or not row.get("indicator"):
+                continue
+            _upsert_macro(conn, row)
+            n += 1
+        conn.commit()
+        return n
+    except Exception:
+        conn.rollback()
+        logger.exception("bond_macro_daily upsert 失败，不阻塞主采集")
+        return 0
     finally:
         conn.close()
 
@@ -475,16 +627,18 @@ def main() -> int:
     missing = mapped["missing"]
     curve = mapped.get("curve") if isinstance(mapped.get("curve"), dict) else None
     etf_rows = mapped.get("etf") if isinstance(mapped.get("etf"), list) else []
-    cb_meta, cb_err = apply_chinabond_official(row, curve)
+    cb_meta, cb_err, credit_rows = apply_chinabond_official(row, curve)
     if cb_meta:
         source = str(cb_meta.get("source") or source)
         logger.info(
-            "chinabond official overlay asof=%s filled=%s",
+            "chinabond official overlay asof=%s filled=%s credit_pts=%s",
             cb_meta.get("asof"),
             cb_meta.get("filled"),
+            cb_meta.get("credit_n"),
         )
     elif cb_err:
         logger.warning("chinabond overlay skipped, fallback overview: %s", cb_err)
+        credit_rows = []
     missing = [k for k in VALUE_COLS if row.get(k) is None]
     filled = [k for k in VALUE_COLS if row.get(k) is not None]
 
@@ -515,6 +669,26 @@ def main() -> int:
         logger.exception("upsert 失败")
         return 1
 
+    credit_written = 0
+    try:
+        credit_written = persist_credit_rows(credit_rows)
+    except Exception:
+        logger.exception("credit persist 未预期异常")
+
+    macro_written = 0
+    try:
+        macro_payload = fetch_json("/api/v1/composite/bond-macro-ext")
+        if isinstance(macro_payload, dict) and macro_payload.get("success") is not False:
+            macro_rows = map_macro_ext(macro_payload, fallback_date=str(written["trade_date"]))
+            macro_written = persist_macro_rows(macro_rows)
+        else:
+            logger.warning(
+                "bond-macro-ext 无成功值，跳过宏观落库: %s",
+                (macro_payload or {}).get("error") if isinstance(macro_payload, dict) else "invalid",
+            )
+    except Exception:
+        logger.exception("宏观采集失败，不阻塞主采集")
+
     summary = {
         "ok": True,
         "as_of": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -522,6 +696,8 @@ def main() -> int:
         "written": written["snapshot"],
         "curve_written": written["curve"],
         "etf_written": written["etf"],
+        "credit_written": credit_written,
+        "macro_written": macro_written,
         "source": source,
         "filled": filled,
         "missing": missing,
@@ -535,6 +711,7 @@ def main() -> int:
         f"\n✅ bond_daily: trade_date={written['trade_date']} "
         f"filled={len(filled)}/{len(VALUE_COLS)} "
         f"curve={written['curve']} etf={written['etf']} "
+        f"credit={credit_written} macro={macro_written} "
         f"missing={missing or '(none)'}"
     )
     return 0

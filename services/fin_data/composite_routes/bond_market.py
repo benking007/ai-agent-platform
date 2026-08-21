@@ -1,10 +1,11 @@
 """/api/v1/composite/bond-* — 债券看板 MVP 聚合。
 
 内部 HTTP（fetch_json / POST macro/query）+ 问财空时读库。
-bond-overview：中债官网到期 → 问财即期 → bond_daily_snapshot；funding 空 → 快照序列。
-bond-curve：中债最新点走官网（失败回问财/库）；美债现查优先，1年/3年前对比优先读库。
+bond-overview：中债官网到期 → 问财即期 → bond_curve_daily（cn）；funding 空 → 快照 dr007/政策。
+bond-curve：中债最新点走官网（失败回问财/曲线表）；美债现查优先，1年/3年前对比优先读库。
 bond-credit-curve：中债官网信用债曲线 + 国债并排（利差现算）。
 bond-spreads：中债/中美利差读 bond_curve_daily 现算，美债区间仍现查；读库失败回问财。
+bond-macro-ext：问财失败 → bond_macro_daily 最新各 indicator（note 标「库，date」）。
 模块级缓存：成功 30min / 失败 5min。问财并发 ≤4；单项失败置空，整体仍 200。
 
 数据源：
@@ -108,6 +109,8 @@ _CB_HEADERS = {
 
 # 宏观扩展（问财 5 指标；额度受限返回 None → 如实 null，不 stale 回填）
 MACRO_EXT_SPECS: list[tuple[str, str, str, str]] = [
+    ("cpi", "CPI", "CPI同比 最新", "%"),
+    ("ppi", "PPI", "PPI同比 最新", "%"),
     ("iavg", "工业增加值", "规模以上工业增加值同比 最新", "%"),
     ("retail", "社零", "社会消费品零售总额同比 最新", "%"),
     ("fai", "固投", "固定资产投资完成额 累计同比 最新", "%"),
@@ -235,27 +238,63 @@ def _parse_chinabond_xlsx(content: bytes) -> dict[float, float]:
         wb.close()
 
 
-def _chinabond_yc_with_meta(
-    yc_def_id: str, work_time: str | None = None
-) -> tuple[dict[float, float], str | None]:
-    """同步拉中债官网。work_time=None → ycDetail HTML；有日期 → xlsx。失败抛错。"""
-    if not yc_def_id:
-        raise RuntimeError("chinabond ycDefId 为空")
-    if work_time:
-        url = _chinabond_url("downBzqxDetail", yc_def_id, work_time)
-        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
-            resp = client.post(url, headers=_CB_HEADERS)
-            resp.raise_for_status()
-            content = resp.content
-        if not content:
-            raise RuntimeError("chinabond xlsx 空响应")
-        return _parse_chinabond_xlsx(content), work_time
-    url = _chinabond_url("ycDetail", yc_def_id, None)
+def _prev_weekday(d: date | None = None) -> date:
+    cur = d or datetime.now(BJ_TZ).date()
+    if d is None and cur.weekday() >= 5:
+        cur = cur - timedelta(days=1)
+    else:
+        cur = cur - timedelta(days=1)
+    while cur.weekday() >= 5:
+        cur -= timedelta(days=1)
+    return cur
+
+
+def _chinabond_xlsx(yc_def_id: str, work_time: str) -> dict[float, float]:
+    url = _chinabond_url("downBzqxDetail", yc_def_id, work_time)
     with httpx.Client(timeout=20.0, follow_redirects=True) as client:
         resp = client.post(url, headers=_CB_HEADERS)
         resp.raise_for_status()
-        text = resp.text
-    return _parse_chinabond_html(text)
+        content = resp.content
+    if not content:
+        raise RuntimeError("chinabond xlsx 空响应")
+    return _parse_chinabond_xlsx(content)
+
+
+def _chinabond_yc_with_meta(
+    yc_def_id: str, work_time: str | None = None
+) -> tuple[dict[float, float], str | None]:
+    """同步拉中债官网。work_time=None → ycDetail HTML，失败回退最近交易日 xlsx。"""
+    if not yc_def_id:
+        raise RuntimeError("chinabond ycDefId 为空")
+    if work_time:
+        return _chinabond_xlsx(yc_def_id, work_time), work_time
+    html_err = ""
+    try:
+        url = _chinabond_url("ycDetail", yc_def_id, None)
+        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+            resp = client.post(url, headers=_CB_HEADERS)
+            resp.raise_for_status()
+            text = resp.text
+        return _parse_chinabond_html(text)
+    except Exception as exc:  # noqa: BLE001
+        html_err = str(exc)[:160]
+        log.warning("chinabond html fail, try last weekday xlsx err=%s", exc)
+    today = datetime.now(BJ_TZ).date()
+    candidates = []
+    if today.weekday() < 5:
+        candidates.append(today)
+    candidates.append(_prev_weekday(today))
+    last_err = html_err or "html 无数据"
+    for d in candidates:
+        iso = d.isoformat()
+        try:
+            pts = _chinabond_xlsx(yc_def_id, iso)
+            if pts:
+                return pts, iso
+        except Exception as exc:  # noqa: BLE001
+            last_err = str(exc)[:160]
+            continue
+    raise RuntimeError(f"chinabond 无数据: {last_err}")
 
 
 def _chinabond_yc(yc_def_id: str, work_time: str | None = None) -> dict[float, float]:
@@ -652,15 +691,14 @@ def _snap_iso(value: Any) -> str | None:
 
 
 def _snapshot_db_latest() -> dict[str, Any] | None:
-    """读 bond_daily_snapshot 最新一行，转 items 同构的 cn_curve / funding。"""
+    """读 bond_daily_snapshot 最新一行的 funding（dr007/政策）。不再读 cn_*。"""
     try:
         from core.db import get_connection
 
         conn = get_connection()
         try:
             row = conn.execute(
-                "SELECT trade_date, cn_1y, cn_2y, cn_5y, cn_10y, cn_30y, "
-                "dr007, policy_rate, drift_bp, collected_at, `source` "
+                "SELECT trade_date, dr007, policy_rate, drift_bp, collected_at, `source` "
                 "FROM bond_daily_snapshot ORDER BY trade_date DESC LIMIT 1"
             ).fetchone()
         finally:
@@ -676,22 +714,6 @@ def _snapshot_db_latest() -> dict[str, Any] | None:
         return None
     trade_ymd = trade_iso.replace("-", "")
     note = f"库，{trade_iso}"
-    src = str(data.get("source") or "").strip() or SRC_CN
-    cn_curve: list[dict[str, Any]] = []
-    for term, col, mid in _SNAP_CN_COLS:
-        val = _snap_float(data.get(col))
-        if val is None:
-            continue
-        cn_curve.append(
-            {
-                "term": term,
-                "value": val,
-                "date": trade_ymd,
-                "macro_id": mid,
-                "source": src,
-                "note": note,
-            }
-        )
     dr007_v = _snap_float(data.get("dr007"))
     policy_v = _snap_float(data.get("policy_rate"))
     funding = {
@@ -706,11 +728,10 @@ def _snapshot_db_latest() -> dict[str, Any] | None:
         "note": note,
     }
     has_funding = bool(funding["dr007_latest"] or funding["policy_rate"])
-    if not cn_curve and not has_funding:
+    if not has_funding:
         return None
     return {
         "trade_date": trade_iso,
-        "cn_curve": cn_curve,
         "funding": funding,
         "note": note,
     }
@@ -1005,14 +1026,17 @@ async def _build_overview() -> dict[str, Any]:
     funding_degraded = not (
         (isinstance(funding, dict) and (funding.get("dr007_latest") or funding.get("policy_rate")))
     )
-    snap = None
-    if len(cn_curve) == 0 and funding_degraded:
+    if len(cn_curve) == 0:
+        db = _curve_db_latest()
+        if db and db.get("cn_curve"):
+            cn_curve = list(db["cn_curve"])
+            notes.append(db.get("note") or f"库，{db.get('trade_date')}")
+            src = str((db.get("cn_curve") or [{}])[0].get("source") or SRC_CN_CB)
+            cn_from_cb = SRC_CN_CB in src
+    if funding_degraded:
         snap = _snapshot_db_latest()
-        if snap:
-            if snap.get("cn_curve"):
-                cn_curve = list(snap["cn_curve"])
-            if isinstance(snap.get("funding"), dict):
-                funding = snap["funding"]
+        if snap and isinstance(snap.get("funding"), dict):
+            funding = snap["funding"]
             notes.append(snap.get("note") or f"库，{snap.get('trade_date')}")
             funding_degraded = not (
                 funding.get("dr007_latest") or funding.get("policy_rate")
@@ -1125,7 +1149,7 @@ async def _build_overview() -> dict[str, Any]:
         },
         "notes": notes,
         "disclaimer": (
-            "行情仅供参考。中债=中债官网到期收益率（失败回落问财即期）；美债 Treasury T+1。"
+            "行情仅供参考。中债=中债官网到期收益率（失败回落问财即期，再读曲线表）；美债 Treasury T+1。"
         ),
         "_degraded": data_degraded,
     }
@@ -1815,30 +1839,77 @@ def _macro_ext_null_item(key: str, label: str, unit: str, note: str) -> dict[str
     }
 
 
-async def _build_macro_ext() -> dict[str, Any]:
-    """问财 5 指标聚合。失败项 value/date/macro_id 为 null；全失败 success=False。
+def _macro_db_latest_map() -> dict[str, dict[str, Any]]:
+    """bond_macro_daily 各 indicator 最新一行。失败返回空，不抛。"""
+    try:
+        from core.db import get_connection
 
-    不设 _degraded/_empty，避免 _cached_endpoint 用 24h stale 回填（额度受限须如实 null）。
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT t.indicator, t.trade_date, t.value, t.unit, t.source "
+                "FROM bond_macro_daily t "
+                "INNER JOIN ("
+                "  SELECT indicator, MAX(trade_date) AS trade_date "
+                "  FROM bond_macro_daily GROUP BY indicator"
+                ") m ON t.indicator = m.indicator AND t.trade_date = m.trade_date"
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond macro db read fail err=%s", exc)
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows or []:
+        data = dict(row) if not isinstance(row, dict) else row
+        key = str(data.get("indicator") or "").strip()
+        if key:
+            out[key] = data
+    return out
+
+
+async def _build_macro_ext() -> dict[str, Any]:
+    """问财指标聚合。失败项读 bond_macro_daily；库也空才 null。
+
+    不设 _degraded/_empty，避免 _cached_endpoint 用 24h stale 回填。
     """
     pairs = await asyncio.gather(*[
         _macro_ext_one(key, label, query, unit)
         for key, label, query, unit in MACRO_EXT_SPECS
     ])
+    db_map = _macro_db_latest_map()
     items: list[dict[str, Any]] = []
     notes: list[str] = []
     any_ok = False
     for spec, (item, err) in zip(MACRO_EXT_SPECS, pairs):
         key, label, _query, unit = spec
         if item is None:
-            reason = err or "问财额度受限"
-            items.append(_macro_ext_null_item(key, label, unit, reason))
-            if reason not in notes:
-                notes.append(reason)
-            notes.append(f"{label}：{reason}")
+            db = db_map.get(key)
+            db_val = _snap_float((db or {}).get("value")) if db else None
+            if db is not None and db_val is not None:
+                iso = _snap_iso(db.get("trade_date")) or ""
+                items.append(
+                    {
+                        "key": key,
+                        "label": label,
+                        "date": _norm_date(iso) or _norm_date(db.get("trade_date")),
+                        "value": db_val,
+                        "unit": (db.get("unit") or unit) or unit,
+                        "macro_id": None,
+                        "note": f"库，{iso}" if iso else "库",
+                    }
+                )
+                any_ok = True
+                notes.append(f"{label}：库，{iso}" if iso else f"{label}：库")
+            else:
+                reason = err or "问财额度受限"
+                items.append(_macro_ext_null_item(key, label, unit, reason))
+                if reason not in notes:
+                    notes.append(reason)
+                notes.append(f"{label}：{reason}")
         else:
             items.append(item)
             any_ok = True
-    # 去重：保留总述 + 分项
     uniq: list[str] = []
     for n in notes:
         if n not in uniq:
@@ -1853,7 +1924,7 @@ async def _build_macro_ext() -> dict[str, Any]:
 
 @router.get("/bond-macro-ext")
 async def bond_macro_ext():
-    """宏观扩展：工业增加值/社零/固投/M1/新增贷款。问财聚合，缓存 30min/失败 5min。"""
+    """宏观扩展：CPI/PPI/工业增加值/社零/固投/M1/新增贷款。问财失败读库。"""
     return await _cached_endpoint("macro-ext", _build_macro_ext)
 
 

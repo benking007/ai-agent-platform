@@ -1244,6 +1244,19 @@
     return null;
   }
 
+  function extItemAsIwc(item) {
+    if (!item || item.value == null || !isFinite(Number(item.value))) return null;
+    return {
+      value: Number(item.value),
+      dateLabel: item.date ? fmtDate(item.date) : '—',
+      note: item.note || '',
+    };
+  }
+
+  function macroSrcTag(note) {
+    return note && String(note).indexOf('库') >= 0 ? '库' : '问财';
+  }
+
   function extMacroCell(ext, key, label, digits) {
     var item = pickExtItem(ext, key);
     var notes = (ext && ext.notes) || [];
@@ -1253,7 +1266,8 @@
     }
     var unit = item.unit || '';
     var valTxt = dash(item.value, digits) + (unit === '%' ? '%' : (unit ? ' ' + unit : ''));
-    return macroCell(label, valTxt, item.date ? (fmtDate(item.date) + '（问财）') : '');
+    var tag = macroSrcTag(item.note);
+    return macroCell(label, valTxt, item.date ? (fmtDate(item.date) + '（' + tag + '）') : '');
   }
 
   function fetchMacroPack() {
@@ -1277,8 +1291,8 @@
         sf: pickMacroRow(pack[1]),
         m2: pickMacroRow(pack[2]),
         pmi: pickMacroRow(pack[3]),
-        cpi: pickIwcRow(pack[4]),
-        ppi: pickIwcRow(pack[5]),
+        cpi: pickIwcRow(pack[4]) || extItemAsIwc(pickExtItem(pack[6], 'cpi')),
+        ppi: pickIwcRow(pack[5]) || extItemAsIwc(pickExtItem(pack[6], 'ppi')),
         ext: pack[6],
       };
     });
@@ -1307,8 +1321,8 @@
       var cn10y = pickCn10y();
       body.innerHTML = '';
       body.appendChild(twoCol([
-        macroCell('CPI', cpi ? dash(cpi.value, 1) + '%' : '—', cpi ? (cpi.dateLabel + ' 同比（问财）') : '问财未返回'),
-        macroCell('PPI', ppi ? dash(ppi.value, 1) + '%' : '—', ppi ? (ppi.dateLabel + ' 同比（问财）') : '问财未返回'),
+        macroCell('CPI', cpi ? dash(cpi.value, 1) + '%' : '—', cpi ? (cpi.dateLabel + ' 同比（' + macroSrcTag(cpi.note) + '）') : '问财未返回'),
+        macroCell('PPI', ppi ? dash(ppi.value, 1) + '%' : '—', ppi ? (ppi.dateLabel + ' 同比（' + macroSrcTag(ppi.note) + '）') : '问财未返回'),
         macroCell('社融增量', sf && sf.inc_month != null ? dash(sf.inc_month, 0) + ' 亿' : '—', sf ? ('月份 ' + (sf.month || '—')) : ''),
         macroCell('M2', m2 && m2.m2 != null ? dash(m2.m2, 0) : '—', m2 && m2.m2_mom != null ? ('环比 ' + chgText(m2.m2_mom, 2, '%')) : ''),
         macroCell('PMI', pmi && (pmi.PMI010000 != null || pmi.pmi010000 != null) ? dash(pmi.PMI010000 != null ? pmi.PMI010000 : pmi.pmi010000, 1) : '—', pmi ? ('月份 ' + (pmi.MONTH || pmi.month || '—')) : ''),
