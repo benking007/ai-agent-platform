@@ -56,9 +56,49 @@ DXY_PAIRS = [
     ("USDSEK.FXCM", 0.042),
     ("USDCHF.FXCM", 0.036),
 ]
-_HISTORY_METRICS = {"gld", "slv", "dxy", "au_wh", "ag_wh"}
+_HISTORY_METRICS = {
+    "gld",
+    "slv",
+    "dxy",
+    "au_wh",
+    "ag_wh",
+    "gsr",
+    "xau_usd",
+    "xag_usd",
+    "tips_10y",
+    "cftc_gold_net",
+}
+_SNAPSHOT_COL_NDIGITS = {
+    "dxy": 2,
+    "gsr": 2,
+    "xau_usd": 2,
+    "xag_usd": 3,
+    "tips_10y": 3,
+    "cftc_gold_net": 0,
+}
 _HISTORY_NOTE = "历史数据积累中"
 _TTL_HISTORY = 30 * 60
+_SNAPSHOT_ITEM_FIELDS = (
+    "trade_date",
+    "gld_tons",
+    "gld_tons_chg",
+    "slv_tons",
+    "slv_tons_chg",
+    "dxy",
+    "dxy_pct_chg",
+    "au_wh_kg",
+    "au_wh_chg_kg",
+    "ag_wh_kg",
+    "ag_wh_chg_kg",
+    "cftc_gold_net",
+    "cftc_as_of",
+    "gsr",
+    "xau_usd",
+    "xag_usd",
+    "tips_10y",
+    "source",
+    "collected_at",
+)
 
 # SLV 历史记录文件（日变化 = 本次 - 上次抓取），放 fin-data data 目录
 SLV_HIST_FILE = os.path.join(
@@ -653,8 +693,10 @@ def _history_etf(product: str, days: int) -> dict[str, Any]:
     return _history_payload(metric, days, points, "db:gold_etf_holdings_history")
 
 
-def _history_dxy_from_db(days: int) -> list[tuple[str, float]]:
-    """快照表 dxy 升序，取最近 days 条（trade_date ≤ 今天）。"""
+def _history_snapshot_col(days: int, col: str) -> list[tuple[str, float]]:
+    """快照表某列升序，取最近 days 条（trade_date ≤ 今天、col IS NOT NULL）。"""
+    if col not in _SNAPSHOT_COL_NDIGITS:
+        return []
     today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
     try:
         from core.db import get_connection
@@ -662,21 +704,21 @@ def _history_dxy_from_db(days: int) -> list[tuple[str, float]]:
         conn = get_connection()
         try:
             rows = conn.execute(
-                "SELECT trade_date, dxy FROM gold_pm_daily_snapshot "
-                "WHERE dxy IS NOT NULL AND trade_date <= %s "
+                f"SELECT trade_date, `{col}` AS val FROM gold_pm_daily_snapshot "
+                f"WHERE `{col}` IS NOT NULL AND trade_date <= %s "
                 "ORDER BY trade_date DESC LIMIT %s",
                 (today, max(int(days), 1)),
             ).fetchall()
         finally:
             conn.close()
     except Exception as exc:
-        log.warning("gold-extra-history dxy db failed: %s", exc)
+        log.warning("gold-extra-history snapshot col=%s db failed: %s", col, exc)
         return []
     pairs: list[tuple[str, float]] = []
     for row in reversed(list(rows or [])):
         item = dict(row) if not isinstance(row, dict) else row
         date = _to_iso_date(item.get("trade_date"))
-        val = item.get("dxy")
+        val = item.get("val")
         if not date or val is None:
             continue
         try:
@@ -684,6 +726,24 @@ def _history_dxy_from_db(days: int) -> list[tuple[str, float]]:
         except (TypeError, ValueError):
             continue
     return pairs
+
+
+def _history_dxy_from_db(days: int) -> list[tuple[str, float]]:
+    """快照表 dxy 升序，取最近 days 条（trade_date ≤ 今天）。"""
+    return _history_snapshot_col(days, "dxy")
+
+
+def _history_snapshot_metric(metric: str, days: int) -> dict[str, Any]:
+    ndigits = _SNAPSHOT_COL_NDIGITS.get(metric, 2)
+    pairs = _history_snapshot_col(days, metric)
+    if len(pairs) < 2:
+        return _history_payload(metric, days, [], "db:gold_pm_daily_snapshot")
+    return _history_payload(
+        metric,
+        days,
+        _points_from_pairs(pairs, ndigits=ndigits),
+        "db:gold_pm_daily_snapshot",
+    )
 
 
 async def _history_dxy(days: int) -> dict[str, Any]:
@@ -772,10 +832,13 @@ async def _history_warehouse(symbol: str, metric: str, days: int) -> dict[str, A
 
 @router.get("/gold-extra-history")
 async def gold_extra_history(
-    metric: str = Query("gld", description="gld|slv|dxy|au_wh|ag_wh"),
+    metric: str = Query(
+        "gld",
+        description="gld|slv|dxy|au_wh|ag_wh|gsr|xau_usd|xag_usd|tips_10y|cftc_gold_net",
+    ),
     days: int = Query(90, ge=1, le=365),
 ) -> dict:
-    """资金持仓与库存历史曲线：GLD/SLV/DXY/沪金仓单/沪银仓单。"""
+    """资金持仓与库存历史曲线：GLD/SLV/DXY/仓单 + 金银比/伦敦金银/TIPS/CFTC。"""
     metric = (metric or "gld").strip().lower()
     if metric not in _HISTORY_METRICS:
         return {
@@ -784,7 +847,7 @@ async def gold_extra_history(
             "days": days,
             "points": [],
             "source": "",
-            "note": "metric must be gld|slv|dxy|au_wh|ag_wh",
+            "note": "metric must be gld|slv|dxy|au_wh|ag_wh|gsr|xau_usd|xag_usd|tips_10y|cftc_gold_net",
         }
     cache_key = f"extra_hist:{metric}:{days}"
     cached = _cached_or(cache_key, _TTL_HISTORY)
@@ -796,10 +859,179 @@ async def gold_extra_history(
         data = await _history_dxy(days)
     elif metric == "au_wh":
         data = await _history_warehouse("AU", "au_wh", days)
-    else:
+    elif metric == "ag_wh":
         data = await _history_warehouse("AG", "ag_wh", days)
+    else:
+        data = await asyncio.to_thread(_history_snapshot_metric, metric, days)
     _store(cache_key, data)
     return data
+
+
+def _cell_num(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _cell_dt(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    s = str(value).strip()
+    return s or None
+
+
+def _cot_history_from_db(days: int) -> list[dict[str, Any]]:
+    """gold_cot_weekly 升序，取最近 days 条。"""
+    today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT report_date, noncomm_long, noncomm_short, noncomm_net, "
+                "open_interest, net_pct_in_window, weekly_net_change "
+                "FROM gold_cot_weekly WHERE report_date <= %s "
+                "ORDER BY report_date DESC LIMIT %s",
+                (today, max(int(days), 1)),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:
+        log.warning("gold-cot-history db failed: %s", exc)
+        return []
+    points: list[dict[str, Any]] = []
+    for row in reversed(list(rows or [])):
+        item = dict(row) if not isinstance(row, dict) else row
+        date = _to_iso_date(item.get("report_date"))
+        if not date:
+            continue
+        points.append(
+            {
+                "date": date,
+                "noncomm_long": _cell_num(item.get("noncomm_long")),
+                "noncomm_short": _cell_num(item.get("noncomm_short")),
+                "noncomm_net": _cell_num(item.get("noncomm_net")),
+                "open_interest": _cell_num(item.get("open_interest")),
+                "net_pct_in_window": _cell_num(item.get("net_pct_in_window")),
+                "weekly_net_change": _cell_num(item.get("weekly_net_change")),
+            }
+        )
+    return points
+
+
+@router.get("/gold-cot-history")
+async def gold_cot_history(
+    days: int = Query(156, ge=1, le=500),
+) -> dict:
+    """CFTC COT 周持仓全历史（读 gold_cot_weekly）。"""
+    cache_key = f"cot_hist:{days}"
+    cached = _cached_or(cache_key, _TTL_HISTORY)
+    if cached:
+        return cached
+    points = await asyncio.to_thread(_cot_history_from_db, days)
+    data = {
+        "success": True,
+        "metric": "cot",
+        "days": days,
+        "points": points,
+        "source": "db:gold_cot_weekly",
+    }
+    _store(cache_key, data)
+    return data
+
+
+def _parse_query_date(raw: str | None, default: str) -> str:
+    iso = _to_iso_date(raw) if raw else None
+    return iso or default
+
+
+def _snapshot_items_from_db(start_date: str, end_date: str, limit: int) -> list[dict[str, Any]]:
+    cols = ", ".join(
+        f"`{name}`" if name == "source" else name for name in _SNAPSHOT_ITEM_FIELDS
+    )
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                f"SELECT {cols} FROM gold_pm_daily_snapshot "
+                "WHERE trade_date >= %s AND trade_date <= %s "
+                "ORDER BY trade_date DESC LIMIT %s",
+                (start_date, end_date, max(int(limit), 1)),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:
+        log.warning("gold-snapshot db failed: %s", exc)
+        return []
+    items: list[dict[str, Any]] = []
+    date_keys = {"trade_date", "cftc_as_of"}
+    num_keys = {
+        "gld_tons",
+        "gld_tons_chg",
+        "slv_tons",
+        "slv_tons_chg",
+        "dxy",
+        "dxy_pct_chg",
+        "au_wh_kg",
+        "au_wh_chg_kg",
+        "ag_wh_kg",
+        "ag_wh_chg_kg",
+        "cftc_gold_net",
+        "gsr",
+        "xau_usd",
+        "xag_usd",
+        "tips_10y",
+    }
+    for row in list(rows or []):
+        item = dict(row) if not isinstance(row, dict) else row
+        out: dict[str, Any] = {}
+        for key in _SNAPSHOT_ITEM_FIELDS:
+            val = item.get(key)
+            if key in date_keys:
+                out[key] = _to_iso_date(val)
+            elif key == "collected_at":
+                out[key] = _cell_dt(val)
+            elif key in num_keys:
+                out[key] = _cell_num(val)
+            else:
+                out[key] = None if val is None else str(val)
+        items.append(out)
+    return items
+
+
+@router.get("/gold-snapshot")
+async def gold_snapshot(
+    start_date: str | None = Query(default=None, description="YYYY-MM-DD，默认 end-30 天"),
+    end_date: str | None = Query(default=None, description="YYYY-MM-DD，默认今天"),
+    limit: int = Query(100, ge=1, le=500),
+) -> dict:
+    """快照表原始行：按日期范围 / 条数查询（读 gold_pm_daily_snapshot）。"""
+    today = datetime.now(timezone(timedelta(hours=8))).date()
+    end_iso = _parse_query_date(end_date, today.isoformat())
+    try:
+        end_dt = datetime.strptime(end_iso, "%Y-%m-%d").date()
+    except ValueError:
+        end_dt = today
+        end_iso = today.isoformat()
+    start_default = (end_dt - timedelta(days=30)).isoformat()
+    start_iso = _parse_query_date(start_date, start_default)
+    if start_iso > end_iso:
+        start_iso, end_iso = end_iso, start_iso
+    items = await asyncio.to_thread(_snapshot_items_from_db, start_iso, end_iso, limit)
+    return {
+        "success": True,
+        "count": len(items),
+        "items": items,
+        "source": "db:gold_pm_daily_snapshot",
+    }
 
 
 @router.get("/gold-market-extra")

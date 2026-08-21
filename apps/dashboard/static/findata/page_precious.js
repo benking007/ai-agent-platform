@@ -52,6 +52,10 @@
     dxy: { title: '美元指数', unit: '' },
     au_wh: { title: '沪金仓单', unit: '千克' },
     ag_wh: { title: '沪银仓单', unit: '千克' },
+    gsr: { title: '金银比', unit: '' },
+    xau_usd: { title: '伦敦金', unit: '美元/盎司' },
+    xag_usd: { title: '伦敦银', unit: '美元/盎司' },
+    tips_10y: { title: 'TIPS 10Y', unit: '%' },
   };
   var _goldContextCache = null;
   var _crossCache = null;
@@ -2016,6 +2020,10 @@
           ? ((ag.vol_chg_kg != null ? signedFixed(ag.vol_chg_kg) + ' · ' : '') + (ag.trade_date || ''))
           : (ag.error || '不可用'),
         'ag_wh'),
+      extraMetricCell('金银比', '--', 'NA', '点击查看走势', 'gsr'),
+      extraMetricCell('伦敦金', '--', 'NA', '点击查看走势', 'xau_usd'),
+      extraMetricCell('伦敦银', '--', 'NA', '点击查看走势', 'xag_usd'),
+      extraMetricCell('TIPS 10Y', '--', 'NA', '点击查看走势', 'tips_10y'),
     );
     box.append(metrics);
     if (chartWrap) box.appendChild(chartWrap);
