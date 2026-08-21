@@ -45,6 +45,7 @@
   var _extraRequestSeq = 0;
   var _extraActive = false;
   var _goldContextCache = null;
+  var _crossCache = null;
   var _spxClose = null;
   var PM_NEWS_KEYS = ['黄金', '金价', '贵金属', '伦敦金', '白银', '银价', '铂金', '钯金', '央行', '美联储', '非农', 'CPI', '通胀', '降息', '加息', '金条'];
   // 命中包含词但命中排除词时剔除（避免「金」误匹配金融/银行/基金等）
@@ -1244,6 +1245,19 @@
     box.append(list);
   }
 
+  function fetchCrossRatios(signal, seq) {
+    api('composite/gold-cross-ratios', { signal: signal, timeoutMs: 10000 })
+      .then(function (data) {
+        if (seq && seq !== _auAuxRequestSeq) return;
+        _crossCache = data || {};
+        renderPmRatio();
+      })
+      .catch(function (err) {
+        if (seq && seq !== _auAuxRequestSeq) return;
+        console.error('[precious] gold-cross-ratios error:', err);
+      });
+  }
+
   async function loadPmRatio(fullRebuild, signal, seq) {
     var box = $('pm-ratio-content');
     var meta = $('pm-ratio-meta');
@@ -1252,6 +1266,7 @@
       if (meta) meta.textContent = '查询中…';
       showLoading(box);
     }
+    fetchCrossRatios(signal, seq);
     try {
       var data = await api('tushare/index/quote/global?ts_code=SPX&limit=2', {
         signal: signal,
@@ -1311,6 +1326,49 @@
       ),
     );
     box.append(grid);
+
+    var cross = _crossCache || {};
+    var ratios = cross.ratios || {};
+    var miners = cross.miners || {};
+    var sub = el('div', { className: 'gold-miner-metrics', style: { marginTop: '12px' } });
+    sub.append(
+      miniRatioCell('金铂比', ratios.gold_platinum, 'XAU / XPT'),
+      miniRatioCell('金铜比', ratios.gold_copper, 'XAU / HG=F'),
+      miniRatioCell('金油比', ratios.gold_oil, 'XAU / CL=F'),
+    );
+    box.append(sub);
+
+    var minerRow = el('div', { className: 'gold-miner-metrics', style: { marginTop: '12px' } });
+    ['GDX', 'GDXJ', 'SIL', 'SILJ'].forEach(function (sym) {
+      minerRow.append(minerIndexCell(sym, miners[sym]));
+    });
+    box.append(minerRow);
+  }
+
+  function miniRatioCell(label, blk, fallbackNote) {
+    blk = blk || {};
+    var value = blk.available ? fmtFixed(blk.value, 2) : '--';
+    var note = blk.available
+      ? (blk.note || fallbackNote)
+      : (blk.error || blk.note || fallbackNote || '暂不可用');
+    return el('div', { className: 'gold-miner-metric' },
+      el('div', { className: 'gold-miner-metric-label' }, label),
+      el('div', { className: 'gold-miner-metric-value' }, value),
+      el('div', { className: 'text-muted', style: { fontSize: '11px' } }, note),
+    );
+  }
+
+  function minerIndexCell(sym, blk) {
+    blk = blk || {};
+    var price = blk.available ? fmtFixed(blk.price, 2) : '--';
+    var pct = Number(blk.change_percent);
+    var cls = blk.available ? signedCls(pct) : 'text-flat';
+    var pctText = blk.available && Number.isFinite(pct) ? signedPctText(pct) : (blk.error || '--');
+    return el('div', { className: 'gold-miner-metric' },
+      el('div', { className: 'gold-miner-metric-label' }, sym),
+      el('div', { className: 'gold-miner-metric-value ' + cls }, price),
+      el('div', { className: 'precious-card-change ' + cls }, pctText),
+    );
   }
 
   // ===== 资金持仓与库存（gold-market-extra：GLD/SLV ETF 持仓 + DXY + 上期所仓单） =====

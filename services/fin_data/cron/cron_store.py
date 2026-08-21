@@ -36,6 +36,7 @@ SOURCE_COMMANDS = {
     "sentiment_analysis": [_PYTHON, "crawl/crawl_sentiment.py"],
     "kline_stats": [_PYTHON, "crawl/crawl_kline_stats.py"],
     "gold_pm_daily": [_PYTHON, "crawl/crawl_gold_pm.py"],
+    "gold_daily_brief": [_PYTHON, "crawl/crawl_gold_daily_brief.py"],
     "hk_kline_stats": [_PYTHON, "crawl/crawl_hk_kline_stats.py"],
     # ASPD 四任务（2026-08-20 修复）：默认全市场 5512 只会在 run_task_impl 1800s 超时。
     # 加 --limit 单批切片，脚本有 resume（state json），多日滚动扫完；勿传 --no-resume。
@@ -207,6 +208,11 @@ BUILTIN_CRON_TASKS = {
     "gold_pm_daily": {
         "label": "贵金属每日快照采集（GLD/SLV/DXY/仓单/CFTC）",
         "cron_expr": "40 8 * * 0-4",
+        "enabled": 1,
+    },
+    "gold_daily_brief": {
+        "label": "贵金属每日晨报（08:50 工作日）",
+        "cron_expr": "50 8 * * 0-4",
         "enabled": 1,
     },
 }
