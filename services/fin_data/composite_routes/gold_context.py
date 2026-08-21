@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -26,6 +27,8 @@ import httpx
 from fastapi import APIRouter, Query
 
 from ._fetchers import fetch_json
+
+log = logging.getLogger("fin-data.gold-context")
 
 router = APIRouter()
 
@@ -207,6 +210,15 @@ def _load_gold_context_db(years: int, fund_code: str) -> dict[str, Any]:
         finally:
             conn.close()
     except Exception:
+        # 读库失败：优先返回过期缓存（stale ≤ 30min），避免回退外部慢路径（Socrata 20s+）
+        stale = _db_bundle_cache.get("data") if _db_bundle_cache else None
+        if stale is not None and (time.time() - _db_bundle_cache.get("ts", 0)) <= 1800:
+            log.warning(
+                "gold_context read_db failed, serving stale cache "
+                "(age=%.0fs)",
+                time.time() - _db_bundle_cache.get("ts", 0),
+            )
+            return stale
         return empty
     data = {
         "metrics": _parse_snapshot_rows(snap_rows),
@@ -559,10 +571,21 @@ async def gold_context(
     """黄金中长期分析论据聚合：金银比 + 金价分位 + 实际利率 + 基金跟踪。"""
     start = _back_yyyymmdd(window_years)
     end = _today_yyyymmdd()
-    db_bundle, (xau_rt, xag_rt) = await asyncio.gather(
-        asyncio.to_thread(_load_gold_context_db, window_years, fund_code),
-        _fetch_spot_pair(),
-    )
+    try:
+        db_bundle, (xau_rt, xag_rt) = await asyncio.wait_for(
+            asyncio.gather(
+                asyncio.to_thread(_load_gold_context_db, window_years, fund_code),
+                _fetch_spot_pair(),
+            ),
+            timeout=12,
+        )
+    except asyncio.TimeoutError:
+        # 读库+实时源超时：回退 stale 缓存，避免 20s+ 外部慢路径
+        stale = _db_bundle_cache.get("data") if _db_bundle_cache else None
+        if stale is not None:
+            log.warning("gold_context gather timeout, serving stale cache")
+            return stale
+        return {"success": False, "error": "gold_context timeout", "detail": "读库与实时源超时，请稍后重试"}
     dbm = db_bundle.get("metrics") or {"gsr": [], "xau": [], "xau_pairs": [], "tips": []}
     fund_nav = db_bundle.get("fund") or []
     cot_db = db_bundle.get("cot") or []
@@ -580,13 +603,20 @@ async def gold_context(
     tips: list[tuple[str, float]] = []
     cot: list[dict[str, Any]] = _cot_rows_from_db(cot_db) if not need_cot else []
     if need_xau or need_xag or need_tips or need_fund or need_cot:
-        xau_hist, xag_hist, tips, fund_nav_http, cot_http = await asyncio.gather(
-            _fetch_fx_closes("XAUUSD.FXCM", start, end) if need_xau else _empty_list(),
-            _fetch_fx_closes("XAGUSD.FXCM", start, end) if need_xag else _empty_list(),
-            _fetch_tips_10y(start, end) if need_tips else _empty_list(),
-            _fetch_fund_nav(fund_code, limit=250) if need_fund else _empty_list(),
-            _fetch_cftc_cot_gold(years=window_years) if need_cot else _empty_list(),
-        )
+        try:
+            xau_hist, xag_hist, tips, fund_nav_http, cot_http = await asyncio.wait_for(
+                asyncio.gather(
+                    _fetch_fx_closes("XAUUSD.FXCM", start, end) if need_xau else _empty_list(),
+                    _fetch_fx_closes("XAGUSD.FXCM", start, end) if need_xag else _empty_list(),
+                    _fetch_tips_10y(start, end) if need_tips else _empty_list(),
+                    _fetch_fund_nav(fund_code, limit=250) if need_fund else _empty_list(),
+                    _fetch_cftc_cot_gold(years=window_years) if need_cot else _empty_list(),
+                ),
+                timeout=10,
+            )
+        except asyncio.TimeoutError:
+            log.warning("gold_context external gather timeout, using db-only/empty")
+            xau_hist, xag_hist, tips, fund_nav_http, cot_http = [], [], [], [], []
         if need_fund and fund_nav_http:
             fund_nav = fund_nav_http
         if need_cot and cot_http:
