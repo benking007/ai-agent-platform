@@ -1,6 +1,6 @@
 /**
  * fin-data 债券看板（MVP 阶段一）
- * 后端：/api/v1/composite/bond-overview|bond-summary|bond-curve|bond-spreads|bond-news-sentiment
+ * 后端：/api/v1/composite/bond-overview|bond-summary|bond-curve|bond-spreads|bond-macro-ext|bond-news-sentiment
  * 模式：IIFE + FD.registerPage('bond', init)，原生 ES5 风格（var / function / async）
  * 色标：涨红跌绿（A 股习惯，收益率上行亦标红），全页一致
  */
@@ -39,6 +39,7 @@
   var _showCompare = true;
   var _overview = null;
   var _summary = null;
+  var _macroPackPromise = null;
 
   function dash(v, digits) {
     if (v == null || v === '') return '—';
@@ -549,7 +550,74 @@
     return null;
   }
 
-  function applyMacroInterp(cpi, ppi, m2, sf) {
+  function pickCn10y() {
+    var items = _overview && _overview.items;
+    var cn = items && items.cn_curve;
+    var p = findTerm(cn, '10Y');
+    if (!p || p.value == null) return null;
+    var n = Number(p.value);
+    return isFinite(n) ? n : null;
+  }
+
+  function pickUsdcny() {
+    var fx = _overview && _overview.items && _overview.items.fx;
+    if (!fx || !fx.usdcny) return null;
+    var n = Number(fx.usdcny.price);
+    return isFinite(n) ? n : null;
+  }
+
+  function cpiLagNote(cpi) {
+    if (!cpi) return '数据缺失';
+    var raw = cpi.dateLabel || cpi.date || '';
+    var s = String(raw).replace(/-/g, '').replace(/\//g, '');
+    if (s.length < 6) return '数据滞后';
+    var y = parseInt(s.slice(0, 4), 10);
+    var m = parseInt(s.slice(4, 6), 10);
+    if (!y || !m) return '数据滞后';
+    var now = new Date();
+    var lag = (now.getFullYear() - y) * 12 + (now.getMonth() + 1 - m);
+    if (lag > 2) return '滞后至 ' + y + '-' + (m < 10 ? '0' : '') + m;
+    return '';
+  }
+
+  function realRateInfo(cn10y, infl, kind) {
+    if (cn10y == null || infl == null || !isFinite(Number(infl))) return null;
+    var rr = cn10y - Number(infl);
+    var tone = 'neutral';
+    var text;
+    if (rr <= 0) {
+      tone = 'bullish';
+      text = '10Y-' + kind + ' 实际利率 ' + rr.toFixed(2) + '%，实际利率为负/低位，债市友好';
+    } else if (rr > 1) {
+      tone = 'neutral';
+      text = '10Y-' + kind + ' 实际利率 ' + rr.toFixed(2) + '%，实际利率中性';
+    } else {
+      tone = 'bullish';
+      text = '10Y-' + kind + ' 实际利率 ' + rr.toFixed(2) + '%，实际利率偏低，债市偏友好';
+    }
+    return { rr: rr, tone: tone, text: text };
+  }
+
+  function fxLinkInfo(cn10y, usdcny) {
+    if (usdcny == null) {
+      return { text: 'USDCNY —（汇率暂缺）', tone: 'neutral', missing: true };
+    }
+    var tone = 'neutral';
+    var text;
+    if (usdcny > 7.2) {
+      tone = 'bearish';
+      text = 'USDCNY ' + usdcny.toFixed(4) + ' 升破 7.2，人民币贬值压力，外资流出债市承压';
+    } else if (usdcny < 7.0) {
+      tone = 'bullish';
+      text = 'USDCNY ' + usdcny.toFixed(4) + ' <7.0，人民币偏强，债市外资友好';
+    } else {
+      text = 'USDCNY ' + usdcny.toFixed(4) + ' 处于 7.0–7.2，汇率中性';
+    }
+    if (cn10y != null) text = '10Y 中债 ' + cn10y.toFixed(4) + '% vs ' + text;
+    return { text: text, tone: tone, missing: false, usdcny: usdcny };
+  }
+
+  function applyMacroInterp(cpi, ppi, m2, sf, cn10y) {
     var host = $('bond-interp-macro');
     if (!host) return;
     var blocks = [];
@@ -595,11 +663,42 @@
         });
       }
     }
+    var ppiRr = realRateInfo(cn10y, ppiVal, 'PPI');
+    if (ppiRr) {
+      blocks.push({ card: 'macro', label: 'PPI实际利率', tone: ppiRr.tone, text: ppiRr.text });
+    }
+    var cpiRr = realRateInfo(cn10y, cpiVal, 'CPI');
+    if (cpiRr) {
+      var lag = cpiLagNote(cpi);
+      blocks.push({
+        card: 'macro', label: 'CPI口径实际利率', tone: cpiRr.tone,
+        text: cpiRr.text + (lag ? '（CPI ' + lag + '）' : ''),
+      });
+    }
     if (!blocks.length) {
       host.innerHTML = '';
       host.appendChild(el('div', { className: 'text-muted' }, '—（宏观数据未更新）'));
       return;
     }
+    fillInterpHost(host, blocks, false);
+  }
+
+  function applyValuationInterp(cpi, ppi, cn10y, usdcny) {
+    var host = $('bond-interp-valuation');
+    if (!host) return;
+    var blocks = [];
+    var ppiRr = realRateInfo(cn10y, pickMacroNum(ppi, ['value']), 'PPI');
+    if (ppiRr) blocks.push({ card: 'valuation', label: '实际利率', tone: ppiRr.tone, text: ppiRr.text });
+    var cpiRr = realRateInfo(cn10y, pickMacroNum(cpi, ['value']), 'CPI');
+    if (cpiRr) {
+      var lag = cpiLagNote(cpi);
+      blocks.push({
+        card: 'valuation', label: 'CPI口径', tone: cpiRr.tone,
+        text: cpiRr.text + (lag ? '（CPI ' + lag + '）' : ''),
+      });
+    }
+    var fx = fxLinkInfo(cn10y, usdcny);
+    blocks.push({ card: 'valuation', label: '债汇', tone: fx.tone, text: fx.text });
     fillInterpHost(host, blocks, false);
   }
 
@@ -937,12 +1036,63 @@
     };
   }
 
-  function macroCell(label, value, extra) {
-    return el('div', { className: 'card', style: { padding: '10px 12px' } },
+  function macroCell(label, value, extra, tip) {
+    var attrs = { className: 'card', style: { padding: '10px 12px' } };
+    if (tip) attrs.title = tip;
+    return el('div', attrs,
       el('div', { className: 'text-muted', style: { fontSize: '12px' } }, label),
       el('div', { style: { fontSize: '18px', fontWeight: '600' } }, value == null || value === '' ? '—' : String(value)),
       extra ? el('div', { className: 'text-muted', style: { fontSize: '12px' } }, extra) : null
     );
+  }
+
+  function pickExtItem(ext, key) {
+    var items = (ext && ext.items) || [];
+    var i;
+    for (i = 0; i < items.length; i++) {
+      if (items[i] && items[i].key === key) return items[i];
+    }
+    return null;
+  }
+
+  function extMacroCell(ext, key, label, digits) {
+    var item = pickExtItem(ext, key);
+    var notes = (ext && ext.notes) || [];
+    if (!item || item.value == null || !isFinite(Number(item.value))) {
+      var reason = (item && item.note) || notes[0] || '问财未返回';
+      return macroCell(label, '—', '', reason);
+    }
+    var unit = item.unit || '';
+    var valTxt = dash(item.value, digits) + (unit === '%' ? '%' : (unit ? ' ' + unit : ''));
+    return macroCell(label, valTxt, item.date ? (fmtDate(item.date) + '（问财）') : '');
+  }
+
+  function fetchMacroPack() {
+    var now = new Date();
+    var y = now.getFullYear();
+    var startM = String(y - 1) + '01';
+    var endM = String(y) + (now.getMonth() + 1 < 10 ? '0' : '') + String(now.getMonth() + 1);
+    var startQ = String(y - 2) + 'Q1';
+    var endQ = String(y) + 'Q4';
+    return Promise.all([
+      api('tushare/macro/gdp?start_q=' + startQ + '&end_q=' + endQ + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
+      api('tushare/macro/sf?start_m=' + startM + '&end_m=' + endM + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
+      api('tushare/macro/m?start_m=' + startM + '&end_m=' + endM + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
+      api('tushare/macro/pmi?start_m=' + startM + '&end_m=' + endM + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
+      api('macro/query', { method: 'POST', body: JSON.stringify({ query: 'CPI同比 最新' }), timeoutMs: 15000 }).catch(function () { return null; }),
+      api('macro/query', { method: 'POST', body: JSON.stringify({ query: 'PPI同比 最新' }), timeoutMs: 15000 }).catch(function () { return null; }),
+      api('composite/bond-macro-ext', { timeoutMs: 20000 }).catch(function () { return null; }),
+    ]).then(function (pack) {
+      return {
+        gdp: pickMacroRow(pack[0]),
+        sf: pickMacroRow(pack[1]),
+        m2: pickMacroRow(pack[2]),
+        pmi: pickMacroRow(pack[3]),
+        cpi: pickIwcRow(pack[4]),
+        ppi: pickIwcRow(pack[5]),
+        ext: pack[6],
+      };
+    });
   }
 
   async function renderMacro(list) {
@@ -954,28 +1104,18 @@
     );
     list.appendChild(card);
     showLoading(body);
+    _macroPackPromise = fetchMacroPack();
     try {
-      var now = new Date();
-      var y = now.getFullYear();
-      var startM = String(y - 1) + '01';
-      var endM = String(y) + (now.getMonth() + 1 < 10 ? '0' : '') + String(now.getMonth() + 1);
-      var startQ = String(y - 2) + 'Q1';
-      var endQ = String(y) + 'Q4';
-      var pack = await Promise.all([
-        api('tushare/macro/gdp?start_q=' + startQ + '&end_q=' + endQ + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
-        api('tushare/macro/sf?start_m=' + startM + '&end_m=' + endM + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
-        api('tushare/macro/m?start_m=' + startM + '&end_m=' + endM + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
-        api('tushare/macro/pmi?start_m=' + startM + '&end_m=' + endM + '&limit=3', { timeoutMs: 20000 }).catch(function () { return null; }),
-        api('macro/query', { method: 'POST', body: JSON.stringify({ query: 'CPI同比 最新' }), timeoutMs: 15000 }).catch(function () { return null; }),
-        api('macro/query', { method: 'POST', body: JSON.stringify({ query: 'PPI同比 最新' }), timeoutMs: 15000 }).catch(function () { return null; }),
-      ]);
-      var gdp = pickMacroRow(pack[0]);
-      var sf = pickMacroRow(pack[1]);
-      var m2 = pickMacroRow(pack[2]);
-      var pmi = pickMacroRow(pack[3]);
-      var cpi = pickIwcRow(pack[4]);
-      var ppi = pickIwcRow(pack[5]);
+      var pack = await _macroPackPromise;
+      var gdp = pack.gdp;
+      var sf = pack.sf;
+      var m2 = pack.m2;
+      var pmi = pack.pmi;
+      var cpi = pack.cpi;
+      var ppi = pack.ppi;
+      var ext = pack.ext;
       var lpr = _overview && _overview.items && _overview.items.lpr;
+      var cn10y = pickCn10y();
       body.innerHTML = '';
       body.appendChild(twoCol([
         macroCell('CPI', cpi ? dash(cpi.value, 1) + '%' : '—', cpi ? (cpi.dateLabel + ' 同比（问财）') : '问财未返回'),
@@ -985,11 +1125,235 @@
         macroCell('PMI', pmi && (pmi.PMI010000 != null || pmi.pmi010000 != null) ? dash(pmi.PMI010000 != null ? pmi.PMI010000 : pmi.pmi010000, 1) : '—', pmi ? ('月份 ' + (pmi.MONTH || pmi.month || '—')) : ''),
         macroCell('LPR 1Y/5Y', lpr ? (dash(lpr['1y'], 2) + ' / ' + dash(lpr['5y'], 2)) : '—', lpr ? ('日期 ' + fmtDate(lpr.date)) : ''),
         macroCell('GDP', gdp && gdp.gdp != null ? dash(gdp.gdp, 0) : '—', gdp ? ((gdp.quarter || '') + ' 同比 ' + dash(gdp.gdp_yoy, 1) + '%') : '季度'),
+        extMacroCell(ext, 'iavg', '工业增加值', 1),
+        extMacroCell(ext, 'retail', '社零', 1),
+        extMacroCell(ext, 'fai', '固投', 1),
+        extMacroCell(ext, 'm1', 'M1', 1),
+        extMacroCell(ext, 'loan', '新增贷款', 0),
       ]));
-      applyMacroInterp(cpi, ppi, m2, sf);
+      applyMacroInterp(cpi, ppi, m2, sf, cn10y);
     } catch (err) {
       showError(body, '宏观加载失败：' + err.message);
-      applyMacroInterp(null, null, null, null);
+      applyMacroInterp(null, null, null, null, pickCn10y());
+    }
+  }
+
+  function pad2(n) {
+    return (n < 10 ? '0' : '') + n;
+  }
+
+  function lastWeekdayOfMonth(y, m) {
+    var d = new Date(y, m, 0);
+    var w = d.getDay();
+    if (w === 0) d.setDate(d.getDate() - 2);
+    else if (w === 6) d.setDate(d.getDate() - 1);
+    return d;
+  }
+
+  function addMonthsNum(y, m, n) {
+    var t = y * 12 + (m - 1) + n;
+    return { y: Math.floor(t / 12), m: (t % 12) + 1 };
+  }
+
+  function fmtYmd(d) {
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+
+  function nextReleaseText(kind) {
+    var t = new Date();
+    var y = t.getFullYear();
+    var m = t.getMonth() + 1;
+    var day = t.getDate();
+    var nxt;
+    if (kind === 'pmi') {
+      var end = lastWeekdayOfMonth(y, m);
+      if (t.getTime() > end.getTime()) {
+        nxt = addMonthsNum(y, m, 1);
+        end = lastWeekdayOfMonth(nxt.y, nxt.m);
+      }
+      return fmtYmd(end) + '（月末最后交易日）';
+    }
+    if (kind === 'cpi' || kind === 'ppi') {
+      if (day < 9) return y + '-' + pad2(m) + '-09 前后';
+      nxt = addMonthsNum(y, m, 1);
+      return nxt.y + '-' + pad2(nxt.m) + '-09 前后';
+    }
+    if (kind === 'sf' || kind === 'm2') {
+      if (day <= 15) return y + '-' + pad2(m) + '-10~15';
+      nxt = addMonthsNum(y, m, 1);
+      return nxt.y + '-' + pad2(nxt.m) + '-10~15';
+    }
+    if (kind === 'gdp') {
+      var months = [1, 4, 7, 10];
+      var i, yy, mm;
+      for (i = 0; i < 8; i++) {
+        yy = y + Math.floor((m - 1 + i) / 12);
+        mm = ((m - 1 + i) % 12) + 1;
+        if (months.indexOf(mm) < 0) continue;
+        if (i === 0 && day > 17) continue;
+        return yy + '-' + pad2(mm) + '-17 前后';
+      }
+    }
+    return '—';
+  }
+
+  function parseDataDate(raw) {
+    if (raw == null || raw === '') return { text: '—', sort: 0 };
+    var q = String(raw).match(/^(\d{4})Q([1-4])$/i);
+    if (q) {
+      return { text: q[1] + 'Q' + q[2], sort: parseInt(q[1], 10) * 100 + parseInt(q[2], 10) * 3 };
+    }
+    var s = String(raw).replace(/-/g, '').replace(/\//g, '');
+    if (/^\d{8}$/.test(s)) {
+      return { text: s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8), sort: parseInt(s, 10) };
+    }
+    if (/^\d{6}$/.test(s)) {
+      return { text: s.slice(0, 4) + '-' + s.slice(4, 6), sort: parseInt(s + '01', 10) };
+    }
+    if (/^\d{4}-\d{2}$/.test(String(raw))) {
+      return { text: String(raw), sort: parseInt(String(raw).replace('-', '') + '01', 10) };
+    }
+    return { text: String(raw), sort: 0 };
+  }
+
+  function calDir(kind, val) {
+    if (val == null || !isFinite(Number(val))) return { tone: 'neutral', text: '对债市中性' };
+    var n = Number(val);
+    if (kind === 'ppi') {
+      return n <= 2 ? { tone: 'bullish', text: '对债市利多' } : { tone: 'neutral', text: '对债市中性' };
+    }
+    if (kind === 'cpi') {
+      return n <= 2 ? { tone: 'bullish', text: '对债市利多' } : { tone: 'bearish', text: '对债市利空' };
+    }
+    if (kind === 'pmi') {
+      if (n < 50) return { tone: 'bullish', text: '对债市利多' };
+      if (n > 50) return { tone: 'bearish', text: '对债市利空' };
+      return { tone: 'neutral', text: '对债市中性' };
+    }
+    return { tone: 'neutral', text: '对债市中性' };
+  }
+
+  function buildCalendarRows(pack) {
+    var pmiVal = pack.pmi ? pickMacroNum(pack.pmi, ['PMI010000', 'pmi010000']) : null;
+    var rows = [
+      { kind: 'cpi', label: 'CPI', dateRaw: pack.cpi && pack.cpi.dateLabel, val: pickMacroNum(pack.cpi, ['value']) },
+      { kind: 'ppi', label: 'PPI', dateRaw: pack.ppi && pack.ppi.dateLabel, val: pickMacroNum(pack.ppi, ['value']) },
+      { kind: 'pmi', label: 'PMI', dateRaw: pack.pmi && (pack.pmi.MONTH || pack.pmi.month), val: pmiVal },
+      { kind: 'sf', label: '社融', dateRaw: pack.sf && pack.sf.month, val: pickMacroNum(pack.sf, ['inc_yoy', 'yoy', 'sf_yoy']) },
+      { kind: 'm2', label: 'M2', dateRaw: pack.m2 && (pack.m2.month || pack.m2.MONTH), val: pickMacroNum(pack.m2, ['m2_yoy', 'm2yoy']) },
+      { kind: 'gdp', label: 'GDP', dateRaw: pack.gdp && pack.gdp.quarter, val: pickMacroNum(pack.gdp, ['gdp_yoy']) },
+    ];
+    var i, parsed;
+    for (i = 0; i < rows.length; i++) {
+      parsed = parseDataDate(rows[i].dateRaw);
+      rows[i].dateText = parsed.text;
+      rows[i].sort = parsed.sort;
+      rows[i].next = nextReleaseText(rows[i].kind);
+      rows[i].dir = calDir(rows[i].kind, rows[i].val);
+    }
+    var dated = [];
+    var undated = [];
+    for (i = 0; i < rows.length; i++) {
+      if (rows[i].sort) dated.push(rows[i]);
+      else undated.push(rows[i]);
+    }
+    dated.sort(function (a, b) { return b.sort - a.sort; });
+    var out = dated.slice(0, 4);
+    i = 0;
+    while (out.length < 4 && i < undated.length) {
+      out.push(undated[i]);
+      i++;
+    }
+    var soonest = null;
+    for (i = 0; i < rows.length; i++) {
+      if (!soonest || String(rows[i].next) < String(soonest.next)) soonest = rows[i];
+    }
+    if (soonest) {
+      var dup = false;
+      for (i = 0; i < out.length; i++) {
+        if (out[i].kind === soonest.kind) { dup = true; break; }
+      }
+      if (!dup) out.push(soonest);
+    }
+    return out;
+  }
+
+  function valMetric(label, value, extra) {
+    return el('div', { style: { marginBottom: '10px' } },
+      el('div', { className: 'text-muted', style: { fontSize: '12px' } }, label),
+      el('div', { style: { fontSize: '18px', fontWeight: '600' } }, value == null || value === '' ? '—' : String(value)),
+      extra ? el('div', { className: 'text-muted', style: { fontSize: '12px', marginTop: '2px' } }, extra) : null
+    );
+  }
+
+  async function renderValCal(list) {
+    var body = el('div', { id: 'bond-valcal-body' });
+    list.appendChild(sectionCard(
+      'bond-valcal-card',
+      '比价与日历',
+      el('span', { className: 'text-muted', style: { fontSize: '12px' } }, '10Y-PPI/CPI · 债汇 · 公布惯例'),
+      body,
+      'valuation'
+    ));
+    showLoading(body);
+    try {
+      var pack = _macroPackPromise ? await _macroPackPromise : { cpi: null, ppi: null, sf: null, m2: null, pmi: null, gdp: null };
+      var cn10y = pickCn10y();
+      var usdcny = pickUsdcny();
+      var ppiVal = pickMacroNum(pack.ppi, ['value']);
+      var cpiVal = pickMacroNum(pack.cpi, ['value']);
+      var ppiRr = realRateInfo(cn10y, ppiVal, 'PPI');
+      var cpiRr = realRateInfo(cn10y, cpiVal, 'CPI');
+      var fx = fxLinkInfo(cn10y, usdcny);
+      var left = el('div', { style: { flex: '1', minWidth: '240px' } },
+        el('div', { style: { fontWeight: '600', fontSize: '13px', marginBottom: '8px' } }, '比价'),
+        valMetric(
+          '10Y-PPI 实际利率',
+          ppiRr ? (ppiRr.rr.toFixed(2) + '%') : '—',
+          ppiRr ? ppiRr.text : (cn10y == null ? '缺 10Y' : '缺 PPI')
+        ),
+        valMetric(
+          '10Y-CPI 实际利率',
+          cpiRr ? (cpiRr.rr.toFixed(2) + '%') : '—',
+          (cpiRr ? cpiRr.text : (cn10y == null ? '缺 10Y' : '缺 CPI')) + (cpiLagNote(pack.cpi) ? ' · CPI ' + cpiLagNote(pack.cpi) : '')
+        ),
+        valMetric(
+          '债汇联动',
+          (cn10y != null ? dash(cn10y, 4) + '%' : '—') + ' / ' + (usdcny != null ? dash(usdcny, 4) : '—'),
+          fx.missing ? 'USDCNY —' : fx.text
+        )
+      );
+      var calRows = buildCalendarRows(pack);
+      var table = el('div', {});
+      table.appendChild(el('div', {
+        className: 'text-muted',
+        style: { display: 'flex', fontSize: '11px', marginBottom: '6px', gap: '8px' },
+      },
+        el('span', { style: { flex: '1.1' } }, '指标'),
+        el('span', { style: { flex: '1.2' } }, '数据日期'),
+        el('span', { style: { flex: '1.6' } }, '下次预计'),
+        el('span', { style: { flex: '1' } }, '方向')
+      ));
+      calRows.forEach(function (row) {
+        table.appendChild(el('div', {
+          style: { display: 'flex', fontSize: '12px', lineHeight: '1.6', gap: '8px', alignItems: 'flex-start' },
+        },
+          el('span', { style: { flex: '1.1', fontWeight: '600' } }, row.label),
+          el('span', { style: { flex: '1.2' } }, row.dateText || '—'),
+          el('span', { style: { flex: '1.6' } }, row.next || '—'),
+          el('span', { style: { flex: '1', color: toneColor(row.dir.tone) } }, row.dir.text)
+        ));
+      });
+      var right = el('div', { style: { flex: '1', minWidth: '260px' } },
+        el('div', { style: { fontWeight: '600', fontSize: '13px', marginBottom: '8px' } }, '宏观数据日历'),
+        table
+      );
+      body.innerHTML = '';
+      body.appendChild(el('div', { style: { display: 'flex', gap: '20px', flexWrap: 'wrap' } }, left, right));
+      applyValuationInterp(pack.cpi, pack.ppi, cn10y, usdcny);
+    } catch (err) {
+      showError(body, '比价日历加载失败：' + err.message);
+      applyValuationInterp(null, null, pickCn10y(), pickUsdcny());
     }
   }
 
@@ -1249,6 +1613,7 @@
         renderCurveCard(list);
         renderIntl(list, data || { items: {} });
         renderMacro(list);
+        renderValCal(list);
         renderNewsCard(list);
         startNews();
         startOverviewPoll();
@@ -1271,6 +1636,7 @@
         renderCurveCard(list);
         renderIntl(list, { items: {} });
         renderMacro(list);
+        renderValCal(list);
         renderNewsCard(list);
         startNews();
         startOverviewPoll();

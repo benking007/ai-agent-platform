@@ -80,6 +80,15 @@ Q_DR007_HIST = "银行间质押式回购加权利率 DR007 历史 30天"
 Q_POLICY_7D = "7天逆回购利率 最新"
 DR007_MACRO_ID = "L001619493"
 
+# 宏观扩展（问财 5 指标；额度受限返回 None → 如实 null，不 stale 回填）
+MACRO_EXT_SPECS: list[tuple[str, str, str, str]] = [
+    ("iavg", "工业增加值", "规模以上工业增加值同比 最新", "%"),
+    ("retail", "社零", "社会消费品零售总额同比 最新", "%"),
+    ("fai", "固投", "固定资产投资完成额 累计同比 最新", "%"),
+    ("m1", "M1", "M1同比 最新", "%"),
+    ("loan", "新增贷款", "新增人民币贷款 最新", "亿"),
+]
+
 _cache: dict[str, dict[str, Any]] = {}
 # 成功数据额外保留 24h（内存 + 文件持久化），供问财额度受限/上游失败时 stale 回退（看板不空白）
 _last_ok: dict[str, dict[str, Any]] = {}
@@ -1574,6 +1583,111 @@ async def _build_summary() -> dict[str, Any]:
 async def bond_summary():
     """债券看板形势解读：规则生成，直接复用 overview 缓存，不单独采集。"""
     return await _build_summary()
+
+
+def _as_float_loose(value: Any) -> float | None:
+    if isinstance(value, str):
+        value = value.replace(",", "").replace("%", "").strip()
+    return _as_float(value)
+
+
+def _norm_date_macro(value: Any) -> str | None:
+    n = _norm_date(value)
+    if n:
+        return n
+    s = str(value or "").strip().replace("-", "").replace("/", "")
+    if len(s) == 6 and s.isdigit():
+        return s + "01"
+    return None
+
+
+def _macro_ext_point(row: dict[str, Any], default_unit: str) -> dict[str, Any] | None:
+    value = _as_float_loose(row.get("指标值") if row.get("指标值") is not None else row.get("value"))
+    if value is None:
+        return None
+    raw_date = row.get("时间") if row.get("时间") is not None else row.get("date")
+    return {
+        "date": _norm_date_macro(raw_date),
+        "value": value,
+        "macro_id": row.get("macro_id"),
+        "unit": row.get("单位") or default_unit,
+    }
+
+
+async def _macro_ext_one(
+    key: str, label: str, query: str, default_unit: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """单项问财。payload is None（额度受限/上游失败）→ (None, 问财额度受限)，不伪造。"""
+    payload = await _iwencai(query, page=1, limit=5)
+    if payload is None:
+        return None, "问财额度受限"
+    for row in _iwencai_rows(payload):
+        point = _macro_ext_point(row, default_unit)
+        if not point:
+            continue
+        return {
+            "key": key,
+            "label": label,
+            "date": point["date"],
+            "value": point["value"],
+            "unit": point["unit"],
+            "macro_id": point.get("macro_id"),
+        }, None
+    return None, "问财未返回有效行"
+
+
+def _macro_ext_null_item(key: str, label: str, unit: str, note: str) -> dict[str, Any]:
+    return {
+        "key": key,
+        "label": label,
+        "date": None,
+        "value": None,
+        "unit": unit,
+        "macro_id": None,
+        "note": note,
+    }
+
+
+async def _build_macro_ext() -> dict[str, Any]:
+    """问财 5 指标聚合。失败项 value/date/macro_id 为 null；全失败 success=False。
+
+    不设 _degraded/_empty，避免 _cached_endpoint 用 24h stale 回填（额度受限须如实 null）。
+    """
+    pairs = await asyncio.gather(*[
+        _macro_ext_one(key, label, query, unit)
+        for key, label, query, unit in MACRO_EXT_SPECS
+    ])
+    items: list[dict[str, Any]] = []
+    notes: list[str] = []
+    any_ok = False
+    for spec, (item, err) in zip(MACRO_EXT_SPECS, pairs):
+        key, label, _query, unit = spec
+        if item is None:
+            reason = err or "问财额度受限"
+            items.append(_macro_ext_null_item(key, label, unit, reason))
+            if reason not in notes:
+                notes.append(reason)
+            notes.append(f"{label}：{reason}")
+        else:
+            items.append(item)
+            any_ok = True
+    # 去重：保留总述 + 分项
+    uniq: list[str] = []
+    for n in notes:
+        if n not in uniq:
+            uniq.append(n)
+    return {
+        "success": any_ok,
+        "date_label": _fmt_date_label(_today()),
+        "items": items,
+        "notes": uniq,
+    }
+
+
+@router.get("/bond-macro-ext")
+async def bond_macro_ext():
+    """宏观扩展：工业增加值/社零/固投/M1/新增贷款。问财聚合，缓存 30min/失败 5min。"""
+    return await _cached_endpoint("macro-ext", _build_macro_ext)
 
 
 @router.get("/bond-curve")
