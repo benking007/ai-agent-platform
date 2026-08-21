@@ -86,6 +86,14 @@ tushare fut/wsr（仓单区间）       ─┘
 | `gold-context` | 中长期 5 层论据（金银比/价格分位/TIPS/CFTC/基金跟踪）+ 解读 | CFTC 读 gold_cot_weekly；其余实时 |
 | `gold-spread` / `gold-miner-spread` | 沪金内外盘价差 / 金矿股背离 | 实时 |
 
+### 2026-08-21 新增（API 全面打通，commit bfe3de9）
+
+| 端点 | 数据 | 说明 |
+|---|---|---|
+| `gold-extra-history?metric=gsr/xau_usd/xag_usd/tips_10y/cftc_gold_net` | 快照表历史序列 | 与既有 gld/slv/dxy/au_wh/ag_wh 并列；cftc 列当前仅 1 条非空（周序列见 gold-cot-history） |
+| `gold-cot-history?days=156` | CFTC 周持仓全历史 | 含 noncomm_long/short/net/open_interest/weekly_net_change/net_pct_in_window（列当前为空，分位由读取端现算） |
+| `gold-snapshot?start_date&end_date&limit` | 快照表原始行（19 字段） | 默认最近 30 天，limit≤500，供运维/回溯 |
+
 ## 5. 口径说明（重要）
 
 - **伦敦金/银/铂/钯**：USD/oz（FXCM 实时）；**上金所/沪金**：元/克（SGE push2 / SHFE 日线）
