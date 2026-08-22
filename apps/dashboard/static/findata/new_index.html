@@ -460,6 +460,19 @@
           </div>
         </section>
 
+        <!-- 6.35 宏观分析 -->
+        <section id="page-macro-board" class="page">
+          <div class="page-header">
+            <h3>宏观分析</h3>
+            <div style="display:flex; gap:8px; align-items:center">
+              <span class="text-muted" id="macro-board-meta"></span>
+              <button class="btn btn-secondary btn-sm" id="macro-board-refresh-btn">刷新</button>
+            </div>
+          </div>
+          <div class="text-muted precious-disclaimer" id="macro-board-disclaimer">口径：中国未季调 / 美国季调。宏观数据存在修订（初值/修正值）。行情仅供参考，不构成投资建议。</div>
+          <div id="macro-board-list"></div>
+        </section>
+
         <!-- 6.4 债券看板 -->
         <section id="page-bond" class="page">
           <div class="page-header">
@@ -586,7 +599,7 @@
   </nav>
 
   <!-- 脚本加载（v 用于破坏旧浏览器缓存，每次重大更新递增） -->
-  <script src="/static/findata/new_app.js?v=20260821180000"></script>
+  <script src="/static/findata/new_app.js?v=20260822104500"></script>
   <script src="/static/findata/page_dashboard.js?v=20260816220000"></script>
   <script src="/static/findata/page_panorama.js?v=20260816220000"></script>
   <script src="/static/findata/page_search.js?v=20260816220000"></script>
@@ -600,6 +613,7 @@
   <script src="/static/vendor/echarts.min.js?v=550"></script>
   <script src="/static/findata/page_precious.js?v=20260821173100"></script>
   <script src="/static/findata/page_bond.js?v=20260822020000"></script>
+  <script src="/static/findata/page_macro.js?v=20260822104500"></script>
   <script src="/static/findata/page_system.js?v=20260816220000"></script>
   <script src="/static/findata/page_resonance.js"></script>
   <script src="/static/findata/page_onepage.js?v=20260818token"></script>

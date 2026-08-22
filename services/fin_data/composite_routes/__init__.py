@@ -37,6 +37,8 @@ from . import gold_cross_ratios as _gold_cross_ratios
 from . import gold_miner_spread as _gold_miner
 from . import gold_spread as _gold_spread
 from . import bond_market as _bond_market
+from . import bond_news_sentiment as _bond_news_sentiment
+from . import macro_dashboard as _macro_dashboard
 from . import hk_stock_dossier as _hk
 from . import industry_dossier as _industry
 from . import market_dossier as _market
@@ -74,6 +76,8 @@ router.include_router(_gold_news_sentiment.router)
 router.include_router(_gold_cross_ratios.router)
 router.include_router(_gold_miner.router)
 router.include_router(_bond_market.router)
+router.include_router(_bond_news_sentiment.router)
+router.include_router(_macro_dashboard.router)
 router.include_router(_signals.router)
 router.include_router(_market_strategy.router)
 if _HAS_WATCHLIST:

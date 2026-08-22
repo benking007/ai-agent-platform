@@ -428,6 +428,7 @@ const NAV_ITEMS = [
   {
     key: 'macro', label: '宏观', icon: '🌐', shortLabel: '宏观',
     children: [
+      { key: 'macro-board', label: '宏观分析', icon: '🌐', shortLabel: '分析' },
       { key: 'resonance',   label: '国家队监控', icon: '🛡️', shortLabel: 'ETF' },
       { key: 'macro-query', label: '宏观数据',   icon: '🔎', shortLabel: '数据' },
     ],
@@ -475,6 +476,7 @@ const PAGE_INIT = {
   bond: null,
   ifund: null,
   resonance: null,
+  'macro-board': null,
   'macro-query': null,
   'bond-query': null,
   jobs: null,
