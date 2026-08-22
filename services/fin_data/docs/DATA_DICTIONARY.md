@@ -959,3 +959,33 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | 关键字段 | `id` BIGINT AUTO_INCREMENT PK；`q` VARCHAR(200)；`constraints` JSON；`candidates_top` JSON（top5 `code`+`score`）；`action` VARCHAR(16)（like\|dislike\|reshuffle）；`fund_code` VARCHAR(10) NULL（like/dislike 时指定）；`picked_at` DATETIME；`created_at` DATETIME 默认 now。索引：`INDEX(q)`、`INDEX(picked_at)` |
 
 详见 [`FUND_PM.md`](./FUND_PM.md)。勿把 ifund `funds` / `fund_details` 写入本典（库不在 fin-data MySQL）。
+
+---
+
+# J. A 股市场看板（2026-08-22）
+
+### `a_share_market_snapshot`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | A 股市场看板 **6** 端点预聚合 JSON。读链 = 内存 30min → 当日快照 → 实时聚合 |
+| 来源 / 频率 | `crawl/crawl_a_share.py` 工作日 16:30（cron_tasks `a_share_market_snapshot`，`30 16 * * 0-4`）；端点 miss 时实时回写（失败仅日志） |
+| 关键字段 | `id` PK；`snap_date` VARCHAR(10)；`endpoint` VARCHAR(40)：`overview/indices/sectors/flows/sentiment/news`；`payload` JSON；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
+
+### `a_share_breadth_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | A 股每日一行宽度：涨跌家数 / 成交额（亿）/ 站上 MA20 比例 / 20·60·250 日新高新低。历史累积供趋势与 20 日均量 |
+| 来源 / 频率 | crawl 步骤 A：tushare `daily` 聚合 up/down/flat/amount + limit list 涨跌停家数；步骤 B：`market_daily_kline` 窗口聚合（不在端点算）。同 `trade_date` 合并 upsert |
+| 关键字段 | `trade_date` VARCHAR(10) PK；`up_count`/`down_count`/`flat_count`；`limit_up`/`limit_down`；`amount_total` DECIMAL 亿；`breadth20` DECIMAL(6,4)；`new_high20`/`new_low20`/`new_high60`/`new_low60`/`new_high250`/`new_low250`；`updated_at` |
+
+### `index_valuation_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 8 宽基（上证/深成/创业板/科创50/沪深300/中证500/中证1000/上证50）近 3 年估值日线，供 PE/PB 分位 |
+| 来源 / 频率 | crawl 步骤 C：tushare `index_dailybasic`。首跑 `start=20230822`，后续近 14 日增量 upsert |
+| 关键字段 | `ts_code` VARCHAR(12)；`trade_date` VARCHAR(10)；`pe`/`pe_ttm`/`pb`；`total_mv`（万元，tushare 原口径）；`turnover_rate`；`updated_at`。唯一键 `(ts_code, trade_date)` |
+
+详见 [`A_SHARE_PM.md`](./A_SHARE_PM.md)。

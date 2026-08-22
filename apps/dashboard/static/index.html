@@ -608,6 +608,19 @@
                   <div id="resonance-root" class="resonance-native-root"></div>
                 </section>
 
+                <!-- A股 · 市场看板 -->
+                <section id="page-a-share-market" class="page">
+                  <div class="page-header">
+                    <h3>A股市场</h3>
+                    <div style="display:flex; gap:8px; align-items:center">
+                      <span class="text-muted" id="a-share-meta"></span>
+                      <button class="btn btn-secondary btn-sm" id="a-share-refresh-btn">刷新</button>
+                    </div>
+                  </div>
+                  <div class="text-muted precious-disclaimer" id="a-share-disclaimer">口径：温度计=情绪30%+涨跌比20%+涨停20%+量能15%+北向15%，缺项重归一。上游失败留空。不构成投资建议。</div>
+                  <div id="a-share-list"></div>
+                </section>
+
                 <!-- 基金 · 市场看板 -->
                 <section id="page-fund-market" class="page">
                   <div class="page-header">
@@ -774,7 +787,7 @@
   <script src="/static/pages/bgjob.js?v=2026042923"></script>
   <script src="/static/pages/subtasks.js?v=2026042923"></script>
   <!-- fin-data SPA modules（inline，dashboard 切到 #findata 时调 FD.init）-->
-  <script src="/static/findata/new_app.js?v=20260822125600"></script>
+  <script src="/static/findata/new_app.js?v=20260822180000"></script>
   <script src="/static/findata/page_dashboard.js?v=20260729-dashboard1"></script>
   <script src="/static/findata/page_panorama.js?v=20260729-panorama1"></script>
   <script src="/static/findata/page_search.js?v=20260509a"></script>
@@ -788,6 +801,7 @@
   <script src="/static/findata/page_precious.js?v=20260821173100"></script>
   <script src="/static/findata/page_bond.js?v=20260822020000"></script>
   <script src="/static/findata/page_macro.js?v=20260822153500"></script>
+  <script src="/static/findata/page_a_share.js?v=20260822180000"></script>
   <script src="/static/findata/page_fund_market.js?v=20260822160000"></script>
   <script src="/static/findata/page_aspd.js?v=20260509a"></script>
 

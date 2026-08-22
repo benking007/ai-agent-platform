@@ -395,6 +395,7 @@ const NAV_ITEMS = [
   {
     key: 'a-share', label: 'A股', icon: '📈', shortLabel: 'A股',
     children: [
+      { key: 'a-share-market', label: 'A股市场', icon: '📊', shortLabel: '市场' },
       { key: 'dashboard',  label: '总览',     icon: '📊', shortLabel: '总览' },
       { key: 'panorama',   label: '数据全景', icon: '🗂️', shortLabel: '全景' },
       { key: 'search',     label: '检索',     icon: '🔍', shortLabel: '检索' },
@@ -461,6 +462,7 @@ const DEFAULT_PAGE = 'dashboard';
 /* ===== 页面初始化钩子 ===== */
 
 const PAGE_INIT = {
+  'a-share-market': null,
   dashboard: null,
   onepage: null,
   panorama: null,
