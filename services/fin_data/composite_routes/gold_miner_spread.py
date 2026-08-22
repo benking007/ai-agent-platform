@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -130,33 +131,61 @@ def _cumulative_divergence(xau_pct: list[float], miner_pct: list[float]) -> floa
 
 
 async def _fetch_web_history_points(symbol: str, days: int) -> list[tuple[str, float]]:
-    """拉 yfinance 日线 (date, close)；失败返回空，由 caller 降级 available=false。"""
-    try:
-        d = await fetch_json(
-            "/api/v1/web/history",
-            {"symbol": symbol, "market": "US", "days": int(days)},
-        )
-    except Exception:
-        return []
-    if not isinstance(d, dict) or not d.get("success"):
-        return []
-    out: list[tuple[str, float]] = []
-    for row in d.get("points") or []:
-        if not isinstance(row, dict):
-            continue
-        date = _to_iso_date(row.get("date"))
-        close = row.get("close")
-        if not date or close is None:
-            continue
+    """拉 yfinance 日线 (date, close)；ReadTimeout/429 重试一次；仍失败返回空。"""
+    for attempt in (1, 2):
         try:
-            price = float(close)
-        except (TypeError, ValueError):
-            continue
-        if price <= 0:
-            continue
-        out.append((date, price))
-    out.sort(key=lambda x: x[0])
-    return out
+            d = await fetch_json(
+                "/api/v1/web/history",
+                {"symbol": symbol, "market": "US", "days": int(days)},
+            )
+            if isinstance(d, dict) and d.get("success"):
+                out: list[tuple[str, float]] = []
+                for row in d.get("points") or []:
+                    if not isinstance(row, dict):
+                        continue
+                    date = _to_iso_date(row.get("date"))
+                    close = row.get("close")
+                    if not date or close is None:
+                        continue
+                    try:
+                        price = float(close)
+                    except (TypeError, ValueError):
+                        continue
+                    if price <= 0:
+                        continue
+                    out.append((date, price))
+                out.sort(key=lambda x: x[0])
+                return out
+            if attempt == 1:
+                await asyncio.sleep(2.0)
+        except Exception:
+            if attempt == 1:
+                await asyncio.sleep(2.0)
+    return []
+
+
+async def _fetch_tencent_price(symbol: str) -> dict[str, Any] | None:
+    """腾讯现价兜底：usGDX / usGDXJ。返回 {price, change_pct, date} 或 None。"""
+    try:
+        d = await fetch_json("/api/v1/realtime/quotes", {"symbols": "us" + symbol})
+    except Exception:
+        return None
+    items = (d or {}).get("items") or []
+    it = None
+    if isinstance(items, dict):
+        it = items.get("us" + symbol)
+    elif isinstance(items, list):
+        it = items[0] if items else None
+    if not it:
+        return None
+    try:
+        return {
+            "price": float(it.get("last") or it.get("price")),
+            "change_pct": it.get("change_percent") or it.get("change_pct"),
+            "date": it.get("time") or it.get("date") or "",
+        }
+    except (TypeError, ValueError):
+        return None
 
 
 async def _fetch_stock_close(ts_code: str, start: str, end: str) -> list[float]:
@@ -241,11 +270,29 @@ def _corr_flag(corr: float | None) -> str:
     return "OK"
 
 
+# 端点缓存（成功 30min / 失败 5min）——yfinance 上游抖动频繁，页面轮询不应重复触发
+_CACHE: dict[str, tuple[float, dict[str, Any], bool]] = {}
+
+
+def _cached_spread(window: int) -> dict[str, Any] | None:
+    hit = _CACHE.get(f"miner-{window}")
+    if not hit:
+        return None
+    ts, data, ok = hit
+    ttl = 1800 if ok else 300
+    if time.time() - ts < ttl:
+        return data
+    return None
+
+
 @router.get("/gold-miner-spread")
 async def gold_miner_spread(
     window: int = Query(90, ge=30, le=365, description="历史窗口天数"),
 ):
     """金价 vs 金矿股背离监控：金矿指数 + 个股 + 基金跟踪 + 综合告警。"""
+    cached = _cached_spread(window)
+    if cached is not None:
+        return cached
     end = _today_str()
     # 90 个美股交易日 ≈ 130 日历日；多留缓冲以便与 GDX 日期对齐
     start = _back_str(window + 80)
@@ -366,7 +413,17 @@ async def gold_miner_spread(
             f"（偏离 {sb.get('cumulative_divergence_pct')}%）"
         )
 
-    return {
+    # ─── GDX/GDXJ 历史全失败时，腾讯现价兜底（相关性不可算，但页面有价可看）───
+    if not idx_block.get("available"):
+        q = await _fetch_tencent_price("GDX")
+        if q:
+            idx_block["available"] = False
+            idx_block["index_code"] = "GDX"
+            idx_block["last_price"] = q["price"]
+            idx_block["last_change_pct"] = q["change_pct"]
+            idx_block["note"] = f"yfinance 历史拉取超时，展示腾讯现价 {q['price']}（{q.get('change_pct', '')}%）"
+
+    resp = {
         "scope": "金价 vs 金矿股背离监控",
         "as_of": datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
         "xau_spot_usd_per_oz": xau_spot,
@@ -390,6 +447,8 @@ async def gold_miner_spread(
             "此时应考虑减仓金矿股、保留纯黄金敞口。"
         ),
     }
+    _CACHE[f"miner-{window}"] = (time.time(), resp, True)
+    return resp
 
 
 def _build_index_note(c5: float | None, div: float) -> str:
