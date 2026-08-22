@@ -166,12 +166,14 @@ FINCOND_SPECS = [
 ]
 
 LEADING_SPECS = [
-    ("cn_macro_monthly", "pmi", "中国官方制造业PMI", "cn", NOTE_CN),
-    ("us_macro_monthly", "ism_mfg", "美国ISM制造业PMI", "us", NOTE_US + "；FRED NAPM，无则跳过"),
+    ("cn_macro_monthly", "pmi", "中国官方制造业PMI", "cn", NOTE_CN + "；官方制造业PMI"),
+    ("us_macro_monthly", "ism_mfg", "美国ISM制造业PMI", "us", NOTE_US + "；TradingEconomics manufacturing-pmi"),
+    ("us_macro_monthly", "ism_nfm", "美国ISM服务业PMI", "us", NOTE_US + "；TradingEconomics services-pmi"),
     ("us_macro_monthly", "umich_sentiment", "密歇根消费者信心", "us", NOTE_US + "；UMCSENT"),
     ("us_macro_monthly", "t10y2y", "美债10Y-2Y", "us", NOTE_US),
     ("us_macro_monthly", "t10y3m", "美债10Y-3M", "us", NOTE_US),
-    ("us_macro_monthly", "oecd_cli_us", "OECD美国领先指标", "us", "USALOLITONOSTSAM；无则跳过"),
+    ("us_macro_monthly", "oecd_cli_us", "OECD美国领先指标", "us", "FRED 旧值保留；OECD SDMX 无则跳过"),
+    ("cn_macro_monthly", "oecd_cli_cn", "OECD中国领先指标", "cn", "OECD SDMX；无则跳过"),
 ]
 
 HEATMAP_SPECS = [
@@ -514,8 +516,11 @@ def _prefer_dxy(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return items
 
 
-def _oecd_cn_note(notes: list[str]) -> None:
-    notes.append("OECD 中国 CLI：无 FRED 序列，跳过")
+def _oecd_cn_note(notes: list[str], items: list[dict[str, Any]] | None = None) -> None:
+    oecd_cn = next((it for it in (items or []) if it.get("indicator") == "oecd_cli_cn"), None)
+    if oecd_cn and oecd_cn.get("latest"):
+        return
+    notes.append("OECD 中国 CLI：SDMX 9-key 结构错误，跳过")
 
 
 async def _build_external() -> dict[str, Any]:
@@ -566,13 +571,17 @@ async def _build_leading() -> dict[str, Any]:
     }
     data["inversion"] = inv
     notes = list(data.get("notes") or [])
-    _oecd_cn_note(notes)
-    ism = next((it for it in data.get("items") or [] if it.get("indicator") == "ism_mfg"), None)
+    items = list(data.get("items") or [])
+    _oecd_cn_note(notes, items)
+    ism = next((it for it in items if it.get("indicator") == "ism_mfg"), None)
     if ism and not ism.get("latest"):
-        notes.append("ISM：FRED NAPM 不可用，ISM 官网许可跳过")
-    oecd = next((it for it in data.get("items") or [] if it.get("indicator") == "oecd_cli_us"), None)
+        notes.append("ISM：TradingEconomics 解析失败或页面无有效点")
+    ism_n = next((it for it in items if it.get("indicator") == "ism_nfm"), None)
+    if ism_n and not ism_n.get("latest"):
+        notes.append("ISM 服务业：TradingEconomics 解析失败或页面无有效点")
+    oecd = next((it for it in items if it.get("indicator") == "oecd_cli_us"), None)
     if oecd and not oecd.get("latest"):
-        notes.append("OECD 美国 CLI：FRED USALOLITONOSTSAM 不存在或空，跳过")
+        notes.append("OECD 美国 CLI：FRED 旧值空且 OECD SDMX 失败，跳过")
     uniq: list[str] = []
     for n in notes:
         if n not in uniq:

@@ -11,6 +11,7 @@ import csv
 import io
 import logging
 import os
+import re
 from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -113,6 +114,35 @@ def _as_float(v: Any) -> float | None:
     if n != n:  # NaN
         return None
     return n
+
+
+def _row_get(row: dict[str, Any], *names: str) -> Any:
+    """大小写不敏感取值（tushare cn_pmi 返回 MONTH / PMI020101）。"""
+    if not row:
+        return None
+    lower = {str(k).lower(): v for k, v in row.items()}
+    for name in names:
+        if name.lower() in lower:
+            return lower[name.lower()]
+    return None
+
+
+def _shift_month(d: date, months: int) -> date:
+    y = d.year
+    m = d.month + months
+    while m > 12:
+        y += 1
+        m -= 12
+    while m < 1:
+        y -= 1
+        m += 12
+    return date(y, m, 1)
+
+
+def _iter_months(n: int, end: date | None = None) -> list[date]:
+    now = datetime.now(BJ_TZ)
+    cur = end or date(now.year, now.month, 1)
+    return [_shift_month(cur, -i) for i in range(max(1, int(n)))]
 
 
 def _as_date(v: Any) -> date | None:
@@ -440,6 +470,8 @@ def ingest_fred_one(spec: tuple[str, str, str, str, str, bool]) -> dict[str, Any
 def ingest_us_all() -> dict[str, Any]:
     results = [ingest_fred_one(spec) for spec in US_SERIES]
     overlay = _ingest_us_overlays()
+    overlay.append(ingest_us_ism())
+    overlay.append(ingest_oecd_cli())
     ok = [r for r in results if r.get("ok")]
     fail = [r for r in results if not r.get("ok")]
     return {
@@ -550,22 +582,256 @@ def _ingest_cn_from_tushare() -> list[dict[str, Any]]:
         batch.append(("sf_yoy", d, v, "%", "tushare"))
     n = upsert_rows("cn_macro_monthly", batch) if batch else 0
     notes.append({"ok": n > 0 or not sf_rows, "source": "tushare/sf", "rows": n, "skipped": n == 0})
-
-    pmi_rows = _tushare_records("cn_pmi", start_m="201801", end_m=end_m)
-    batch = []
-    for row in pmi_rows:
-        d = _as_date(row.get("month"))
-        v = _as_float(row.get("pmi010000") or row.get("pmi"))
-        if d is None or v is None:
-            continue
-        batch.append(("pmi", date(d.year, d.month, 1), v, "指数", "tushare"))
-    n = upsert_rows("cn_macro_monthly", batch) if batch else 0
-    notes.append({"ok": n > 0, "source": "tushare/pmi", "rows": n})
     return notes
+
+
+# tushare cn_pmi：区间必须带 start_m/end_m；单月 YYYYMM01=YYYYMM01 常 0 行，回退 YYYYMM。
+# 官方制造业 PMI 存 PMI020101（不是 PMI010000）。
+CN_PMI_FIELDS: list[tuple[str, tuple[str, ...]]] = [
+    ("pmi", ("PMI020101", "pmi020101")),
+    ("pmi_production", ("PMI020301", "pmi020301")),
+    ("pmi_new_orders", ("PMI020202", "pmi020202")),
+]
+
+
+def _pmi_rows_to_batch(rows: list[dict[str, Any]]) -> list[tuple[str, date, float, str, str]]:
+    batch: list[tuple[str, date, float, str, str]] = []
+    for row in rows:
+        d = _as_date(_row_get(row, "MONTH", "month", "m"))
+        if d is None:
+            continue
+        d = date(d.year, d.month, 1)
+        for dest, keys in CN_PMI_FIELDS:
+            v = _as_float(_row_get(row, *keys))
+            if v is None:
+                continue
+            batch.append((dest, d, v, "%", "tushare"))
+    return batch
+
+
+def ingest_cn_pmi(months: int = 36) -> dict[str, Any]:
+    """按月拉取近 N 个月官方 PMI，幂等写入 cn_macro_monthly。"""
+    batch: list[tuple[str, date, float, str, str]] = []
+    fetched = 0
+    empty_months = 0
+    for d in _iter_months(months):
+        ymd = d.strftime("%Y%m01")
+        ym = d.strftime("%Y%m")
+        rows = _tushare_records("cn_pmi", start_m=ymd, end_m=ymd)
+        if not rows:
+            rows = _tushare_records("cn_pmi", start_m=ym, end_m=ym)
+        if not rows:
+            empty_months += 1
+            continue
+        fetched += len(rows)
+        batch.extend(_pmi_rows_to_batch(rows))
+    pmi_n = len({(ind, dt) for ind, dt, *_ in batch if ind == "pmi"})
+    if pmi_n < 30:
+        start = _iter_months(months)[-1].strftime("%Y%m01")
+        end = _iter_months(1)[0].strftime("%Y%m01")
+        extra = _tushare_records("cn_pmi", start_m=start, end_m=end)
+        batch.extend(_pmi_rows_to_batch(extra))
+        fetched += len(extra)
+    n = upsert_rows("cn_macro_monthly", batch) if batch else 0
+    pmi_n = len({dt for ind, dt, *_ in batch if ind == "pmi"})
+    return {
+        "ok": pmi_n > 0,
+        "source": "tushare/pmi",
+        "rows": n,
+        "pmi_months": pmi_n,
+        "fetched": fetched,
+        "empty_months": empty_months,
+        "note": "官方制造业PMI PMI020101",
+    }
+
+
+TE_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+TE_HEADERS = {
+    "User-Agent": TE_UA,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+TE_ISM_PAGES: list[tuple[str, str]] = [
+    ("ism_mfg", "https://tradingeconomics.com/united-states/manufacturing-pmi"),
+    ("ism_nfm", "https://tradingeconomics.com/united-states/services-pmi"),
+]
+_TE_MONTHS = {
+    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6, "jul": 7, "aug": 8,
+    "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+_TE_TO_FROM = re.compile(
+    r"to\s+(\d+(?:\.\d+)?)\s+points\s+in\s+([A-Za-z]+)"
+    r".{0,48}from\s+(\d+(?:\.\d+)?)\s+points\s+in\s+([A-Za-z]+)\s+of\s+(\d{4})",
+    re.IGNORECASE | re.DOTALL,
+)
+_TE_TABLE_ROW = re.compile(
+    r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(20\d{2})"
+    r"</td>\s*<td[^>]*>\s*(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+OECD_CLI_URL = (
+    "https://sdmx.oecd.org/public/rest/v1/data/OECD.SDD.STES,DSD_STES@DF_CLI,4.0/"
+    "USA+CHN.LI.CPI.POP.M/all?startPeriod=2026-01&format=csvfile"
+)
+
+
+def _month_name_to_num(name: str) -> int | None:
+    return _TE_MONTHS.get(str(name or "").strip().lower())
+
+
+def _te_extract_text_region(html: str) -> str:
+    """只取 meta description / #stats / #historical-desc，避开页眉导航数字。"""
+    chunks: list[str] = []
+    meta = re.search(
+        r'name=["\']description["\']\s+content=["\']([^"\']+)["\']', html, re.IGNORECASE
+    )
+    if not meta:
+        meta = re.search(
+            r'content=["\']([^"\']+)["\']\s+name=["\']description["\']', html, re.IGNORECASE
+        )
+    if meta:
+        chunks.append(meta.group(1))
+    for block_id in ("stats", "historical-desc", "description"):
+        m = re.search(
+            rf'id=["\']{block_id}["\'][^>]*>([\s\S]{{0,4000}}?)</(?:div|section|h2)>',
+            html,
+            re.IGNORECASE,
+        )
+        if m:
+            chunks.append(re.sub(r"<[^>]+>", " ", m.group(1)))
+    return " \n ".join(chunks) if chunks else ""
+
+
+def parse_te_pmi_points(html: str) -> list[tuple[date, float]]:
+    """从 TE 指标页解析最新值 + 上期；有历史表则多取。失败返回空。"""
+    if not html:
+        return []
+    region = _te_extract_text_region(html)
+    points: dict[date, float] = {}
+    m = _TE_TO_FROM.search(region)
+    if m:
+        latest_v = _as_float(m.group(1))
+        prev_v = _as_float(m.group(3))
+        latest_m = _month_name_to_num(m.group(2))
+        prev_m = _month_name_to_num(m.group(4))
+        year = int(m.group(5))
+        if latest_v is not None and prev_v is not None and latest_m and prev_m:
+            prev_d = date(year, prev_m, 1)
+            latest_year = year if latest_m >= prev_m else year + 1
+            latest_d = date(latest_year, latest_m, 1)
+            points[prev_d] = prev_v
+            points[latest_d] = latest_v
+    # 仅在 <table> 内扫日期→数值，避开页眉导航数字
+    for tb in re.findall(r"<table[\s\S]{0,20000}?</table>", html, re.IGNORECASE):
+        if not re.search(r"20\d{2}", tb):
+            continue
+        for row in _TE_TABLE_ROW.finditer(tb):
+            mon = _month_name_to_num(row.group(1))
+            year = int(row.group(2))
+            val = _as_float(row.group(3))
+            if mon and val is not None:
+                points[date(year, mon, 1)] = val
+    return sorted(points.items(), key=lambda x: x[0])
+
+
+def _fetch_te_html(url: str) -> str:
+    with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+        resp = client.get(url, headers=TE_HEADERS)
+        resp.raise_for_status()
+        return resp.text or ""
+
+
+def ingest_us_ism() -> dict[str, Any]:
+    """解析 TradingEconomics 制造业/服务业 PMI 页，写入 ism_mfg / ism_nfm。失败空、不阻塞。"""
+    notes: list[dict[str, Any]] = []
+    total = 0
+    for indicator, url in TE_ISM_PAGES:
+        try:
+            html = _fetch_te_html(url)
+            pts = parse_te_pmi_points(html)
+            rows = [(indicator, d, v, "%", "tradingeconomics") for d, v in pts]
+            n = upsert_rows("us_macro_monthly", rows) if rows else 0
+            total += n
+            latest = pts[-1] if pts else None
+            notes.append(
+                {
+                    "ok": n > 0,
+                    "indicator": indicator,
+                    "source": "tradingeconomics",
+                    "rows": n,
+                    "latest": {"date": latest[0].isoformat(), "value": latest[1]} if latest else None,
+                    "url": url,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("TE ISM parse skip indicator=%s err=%s", indicator, exc)
+            notes.append(
+                {
+                    "ok": False,
+                    "indicator": indicator,
+                    "source": "tradingeconomics",
+                    "rows": 0,
+                    "error": str(exc)[:200],
+                }
+            )
+    return {"ok": total > 0, "source": "tradingeconomics", "rows": total, "items": notes}
+
+
+def ingest_oecd_cli() -> dict[str, Any]:
+    """最后一次试 OECD SDMX CLI；9-key 结构错误则放弃，不覆盖 FRED 已有 oecd_cli_us。"""
+    try:
+        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+            resp = client.get(
+                OECD_CLI_URL,
+                headers={"User-Agent": TE_UA, "Accept": "text/csv,*/*"},
+            )
+        if resp.status_code >= 400:
+            return {
+                "ok": False,
+                "source": "oecd-sdmx",
+                "rows": 0,
+                "error": f"HTTP {resp.status_code} {(resp.text or '')[:160]}",
+            }
+        text = resp.text or ""
+        if "REF_AREA" not in text[:200] and "LOCATION" not in text[:200]:
+            return {
+                "ok": False,
+                "source": "oecd-sdmx",
+                "rows": 0,
+                "error": f"非 CSV 或结构错误：{text[:160]}",
+            }
+        reader = csv.DictReader(io.StringIO(text))
+        have_us = {p["date"] for p in read_series("us_macro_monthly", "oecd_cli_us")}
+        batch: list[tuple[str, date, float, str, str]] = []
+        for row in reader:
+            area = str(_row_get(row, "REF_AREA", "LOCATION", "area") or "").upper()
+            d = _as_date(_row_get(row, "TIME_PERIOD", "TIME", "obs_date"))
+            v = _as_float(_row_get(row, "OBS_VALUE", "value", "Value"))
+            if d is None or v is None:
+                continue
+            d = date(d.year, d.month, 1)
+            if area in {"USA", "US"}:
+                if d.isoformat() in have_us:
+                    continue
+                batch.append(("oecd_cli_us", d, v, "指数", "oecd-sdmx"))
+            elif area in {"CHN", "CN", "CHINA"}:
+                batch.append(("oecd_cli_cn", d, v, "指数", "oecd-sdmx"))
+        n = upsert_rows("us_macro_monthly", [r for r in batch if r[0] == "oecd_cli_us"]) if batch else 0
+        n += upsert_rows("cn_macro_monthly", [r for r in batch if r[0] == "oecd_cli_cn"]) if batch else 0
+        return {"ok": n > 0, "source": "oecd-sdmx", "rows": n}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("OECD CLI skip err=%s", exc)
+        return {"ok": False, "source": "oecd-sdmx", "rows": 0, "error": str(exc)[:200]}
 
 
 def ingest_cn_all() -> dict[str, Any]:
     notes = _ingest_cn_from_bond() + _ingest_cn_from_tushare()
+    notes.append(ingest_cn_pmi())
     notes.extend(_ingest_cn_from_iwencai())
     notes.extend(_ingest_cn_overlays())
     return {"notes": notes}
