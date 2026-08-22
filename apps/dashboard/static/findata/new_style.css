@@ -1336,3 +1336,15 @@ body.embedded .bottom-nav { display: none !important; }
   overflow: hidden;
   background: #f5f7fb;
 }
+
+/* 基金名称 → ifund 详情弹窗 */
+.fund-link {
+  cursor: pointer;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+.fund-link:hover {
+  color: var(--accent);
+}

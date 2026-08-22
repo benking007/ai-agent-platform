@@ -32,7 +32,8 @@ class IfundInlineEmbedTest(unittest.TestCase):
     def test_ifund_exposes_memory_router_embed_entry(self) -> None:
         embed_source = (IFUND_FRONTEND_DIR / "src" / "embed.tsx").read_text()
         self.assertIn("createMemoryRouter", embed_source)
-        self.assertIn("<EmbeddedApp router={router} />", embed_source)
+        self.assertIn("<EmbeddedApp router={router} detailChannel={detailChannel} />", embed_source)
+        self.assertIn("detailChannel", embed_source)
         self.assertIn("export function mountIfundApp", embed_source)
 
         vite_config = (IFUND_FRONTEND_DIR / "vite.config.ts").read_text()

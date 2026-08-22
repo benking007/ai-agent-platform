@@ -389,6 +389,105 @@ window.FD = {
   todayStr,
 };
 
+/* ===== 基金名称 → ifund 详情弹窗（隐藏 host + CustomEvent 通道） ===== */
+var IFUND_DETAIL_CHANNEL = 'ifund:open-detail:host';
+var IFUND_PENDING_KEY = '__ifundPending_' + IFUND_DETAIL_CHANNEL;
+var IFUND_EMBED_URL = '/ifund/assets/ifund-embed.js';
+var IFUND_CSS_URL = '/ifund/assets/ifund.css';
+
+function normalizeFundCode(code) {
+  if (code == null) return '';
+  var s = String(code).replace(/^\s+|\s+$/g, '');
+  if (!s || s === '—' || s === '-') return '';
+  var m = s.match(/^(\d{6})(?:\.[A-Za-z]+)?$/);
+  return m ? m[1] : s;
+}
+
+function ensureIfundEmbedStyles() {
+  if (document.querySelector('link[data-ifund-embed]')) return;
+  var link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = IFUND_CSS_URL;
+  link.dataset.ifundEmbed = 'true';
+  document.head.appendChild(link);
+}
+
+function ensureIfundDetailHost() {
+  var host = document.getElementById('ifund-detail-host');
+  if (host) return host;
+  host = document.createElement('div');
+  host.id = 'ifund-detail-host';
+  host.style.display = 'none';
+  document.body.appendChild(host);
+  return host;
+}
+
+function dispatchIfundDetail(code) {
+  window[IFUND_PENDING_KEY] = code;
+  window.dispatchEvent(new CustomEvent(IFUND_DETAIL_CHANNEL, { detail: { code: code } }));
+}
+
+function fundLink(code, name) {
+  var text = (name == null || name === '') ? '—' : String(name);
+  var normalized = normalizeFundCode(code);
+  if (!normalized) return text;
+  return el('span', {
+    className: 'fund-link',
+    title: '查看基金详情 ' + normalized,
+    dataset: { fundCode: normalized },
+  }, text);
+}
+
+function bindFundLinkDelegation(container) {
+  if (!container || container._fundLinkBound) return;
+  container._fundLinkBound = true;
+  container.addEventListener('click', function (e) {
+    var t = e.target;
+    if (!t || typeof t.closest !== 'function') return;
+    var hit = t.closest('[data-fund-code]');
+    if (!hit || !container.contains(hit)) return;
+    var code = hit.getAttribute('data-fund-code');
+    if (!code) return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.FD.showFundDetail(code);
+  });
+}
+
+window.FD.normalizeFundCode = normalizeFundCode;
+window.FD.fundLink = fundLink;
+window.FD.bindFundLinkDelegation = bindFundLinkDelegation;
+window.FD.showFundDetail = function (code) {
+  var normalized = normalizeFundCode(code);
+  if (!normalized) return;
+  var host = ensureIfundDetailHost();
+  ensureIfundEmbedStyles();
+  dispatchIfundDetail(normalized);
+  if (host._ifundHandle) return;
+  if (host._ifundLoading) {
+    host._ifundLoading.then(function () { dispatchIfundDetail(normalized); });
+    return;
+  }
+  host._ifundLoading = import(IFUND_EMBED_URL)
+    .then(function (mod) {
+      if (!host._ifundHandle) {
+        host._ifundHandle = mod.mountIfundApp(host, {
+          router: 'memory',
+          basePath: '/ifund',
+          initialPath: '/ifund',
+          detailChannel: IFUND_DETAIL_CHANNEL,
+        });
+      }
+      dispatchIfundDetail(normalized);
+    })
+    .catch(function (err) {
+      console.error('[FD.showFundDetail] mount failed', err);
+    })
+    .finally(function () {
+      host._ifundLoading = null;
+    });
+};
+
 /* ===== 导航配置 ===== */
 
 const NAV_ITEMS = [

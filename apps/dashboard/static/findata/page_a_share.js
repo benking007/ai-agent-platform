@@ -11,6 +11,7 @@
   if (!FD) return;
   var $ = FD.$, el = FD.el, api = FD.api;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
+  var fundLink = FD.fundLink || function (code, name) { return name || '—'; };
 
   var _tab = 'overview';
   var _charts = [];
@@ -559,13 +560,13 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, 'ETF 份额流入'),
       simpleTable(['代码', '名称', '份额变动'], inflow.map(function (r) {
-        return [r.ts_code || r.fund_code || '—', r.name || '—', dash(r.share_chg, 2)];
+        return [r.ts_code || r.fund_code || '—', fundLink(r.ts_code || r.fund_code, r.name || '—'), dash(r.share_chg, 2)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, 'ETF 份额流出'),
       simpleTable(['代码', '名称', '份额变动'], outflow.map(function (r) {
-        return [r.ts_code || r.fund_code || '—', r.name || '—', dash(r.share_chg, 2)];
+        return [r.ts_code || r.fund_code || '—', fundLink(r.ts_code || r.fund_code, r.name || '—'), dash(r.share_chg, 2)];
       }))
     ));
     host.appendChild(noteLine(data.note));
@@ -1158,6 +1159,7 @@
         tabBar.appendChild(btn);
       }
     }
+    if (FD.bindFundLinkDelegation) FD.bindFundLinkDelegation(list);
     list.appendChild(tabBar);
     list.appendChild(el('div', { id: 'as-pane-overview' }));
     list.appendChild(el('div', { id: 'as-pane-indices', style: { display: 'none' } }));

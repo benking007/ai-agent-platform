@@ -1465,3 +1465,15 @@ html[data-theme="dark"] .fd-scope .cron-lock-overlay {
   overflow: hidden;
   background: #f5f7fb;
 }
+
+/* 基金名称 → ifund 详情弹窗 */
+.fd-scope .fund-link {
+  cursor: pointer;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+.fd-scope .fund-link:hover {
+  color: var(--accent);
+}

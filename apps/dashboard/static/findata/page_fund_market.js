@@ -9,6 +9,7 @@
   if (!FD) return;
   var $ = FD.$, el = FD.el, api = FD.api;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
+  var fundLink = FD.fundLink || function (code, name) { return name || '—'; };
 
   var _tab = 'overview';
   var _period = '1y';
@@ -390,7 +391,7 @@
       return [
         String(idx + 1),
         r.fund_code || '—',
-        r.name || '—',
+        fundLink(r.fund_code, r.name || '—'),
         r.category || r.type || '—',
         r.company || '—',
         dash(r.scale, 2),
@@ -421,7 +422,7 @@
       metricCard('tushare ETF', data.tushare_etf_count == null ? '—' : dash(data.tushare_etf_count, 0), '对照')
     ));
     var topRows = (data.top20 || []).map(function (r) {
-      return [r.fund_code || '—', r.name || '—', r.type || '—', r.company || '—', dash(r.scale, 2)];
+      return [r.fund_code || '—', fundLink(r.fund_code, r.name || '—'), r.type || '—', r.company || '—', dash(r.scale, 2)];
     });
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '规模 Top20'),
@@ -429,7 +430,7 @@
     ));
     var flowRows = function (arr) {
       return (arr || []).map(function (r) {
-        return [r.ts_code || '—', r.name || '—', dash(r.share_from, 2), dash(r.share_to, 2), dash(r.share_chg, 2), (r.date_from || '') + '→' + (r.date_to || '')];
+        return [r.ts_code || '—', fundLink(r.ts_code || r.fund_code, r.name || '—'), dash(r.share_from, 2), dash(r.share_to, 2), dash(r.share_chg, 2), (r.date_from || '') + '→' + (r.date_to || '')];
       });
     };
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
@@ -463,7 +464,7 @@
       simpleTable(['类别', '只数', '规模(亿)'], catRows)
     ));
     var newRows = (data.new_issues || []).map(function (r) {
-      return [r.establish_date || '—', r.fund_code || '—', r.name || '—', r.category || r.type || '—', r.company || '—', dash(r.scale, 2)];
+      return [r.establish_date || '—', r.fund_code || '—', fundLink(r.fund_code, r.name || '—'), r.category || r.type || '—', r.company || '—', dash(r.scale, 2)];
     });
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '新发明细'),
@@ -471,7 +472,7 @@
     ));
     var flowRows = function (arr) {
       return (arr || []).map(function (r) {
-        return [r.ts_code || '—', r.name || '—', dash(r.share_chg, 2), (r.date_from || '') + '→' + (r.date_to || '')];
+        return [r.ts_code || '—', fundLink(r.ts_code || r.fund_code, r.name || '—'), dash(r.share_chg, 2), (r.date_from || '') + '→' + (r.date_to || '')];
       });
     };
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
@@ -625,7 +626,7 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '风格基金（每风格最多 10）'),
       simpleTable(['代码', '名称', '公司', '主导风格', '风格占比%', '规模(亿)'], (data.top_style_funds || []).map(function (r) {
-        return [r.fund_code || '—', r.name || '—', r.company || '—', r.style || '—', dash(r.style_pct, 2), dash(r.scale, 2)];
+        return [r.fund_code || '—', fundLink(r.fund_code, r.name || '—'), r.company || '—', r.style || '—', dash(r.style_pct, 2), dash(r.scale, 2)];
       }))
     ));
     host.appendChild(noteLine(data.note));
@@ -658,6 +659,16 @@
     host.appendChild(noteLine(data.note));
   }
 
+  function maybeFundMarkdownCell(text) {
+    if (text == null) return '—';
+    if (typeof text !== 'string') return text;
+    var raw = text.replace(/^\*+|\*+$/g, '').replace(/^\s+|\s+$/g, '');
+    if (/^\d{6}(?:\.[A-Za-z]+)?$/.test(raw)) return fundLink(raw, raw);
+    var m = raw.match(/^(.+?)\s*[（(](\d{6})[）)]\s*$/);
+    if (m) return fundLink(m[2], raw);
+    return text;
+  }
+
   function appendMarkdown(host, md) {
     var wrap = el('div', { className: 'fm-md', style: { fontSize: '13px', lineHeight: '1.75' } });
     var lines = String(md || '').split('\n');
@@ -672,7 +683,9 @@
       if (cells[1] && cells[1].every(function (c) { return /^:?-+:?$/.test(c) || c === '---' || c.indexOf('---') === 0; })) {
         start = 2;
       }
-      var rows = cells.slice(start);
+      var rows = cells.slice(start).map(function (row) {
+        return row.map(function (cell) { return maybeFundMarkdownCell(cell); });
+      });
       wrap.appendChild(simpleTable(headers, rows));
       tableBuf = [];
     }
@@ -747,7 +760,7 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '赛道押注基金 Top20'),
       simpleTable(['代码', '名称', '公司', '规模(亿)', '押注赛道', '占比%', '持有市值'], (data.theme_funds || []).map(function (r) {
-        return [r.fund_code || '—', r.name || '—', r.company || '—', dash(r.scale, 2), r.theme || '—', dash(r.theme_pct, 2), dash(r.theme_mv, 2)];
+        return [r.fund_code || '—', fundLink(r.fund_code, r.name || '—'), r.company || '—', dash(r.scale, 2), r.theme || '—', dash(r.theme_pct, 2), dash(r.theme_mv, 2)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
@@ -867,6 +880,7 @@
         tabBar.appendChild(btn);
       }
     }
+    if (FD.bindFundLinkDelegation) FD.bindFundLinkDelegation(list);
     list.appendChild(tabBar);
 
     list.appendChild(el('div', { id: 'fm-pane-overview' }));
@@ -1142,7 +1156,9 @@
   function renderAiPickCard(row) {
     var r = row || {};
     var card = el('div', { className: 'card', style: { marginTop: '10px', padding: '12px' } });
-    card.appendChild(el('div', { style: { fontSize: '16px', fontWeight: '600' } }, (r.name || '—') + '  ' + (r.fund_code || '')));
+    card.appendChild(el('div', { style: { fontSize: '16px', fontWeight: '600' } },
+      fundLink(r.fund_code, (r.name || '—') + (r.fund_code ? '  ' + r.fund_code : ''))
+    ));
     card.appendChild(el('div', { className: 'text-muted', style: { fontSize: '12px', marginTop: '4px' } },
       (r.fund_type || '—') + ' · ' + (r.company || '—')));
     card.appendChild(scoreBar(r.score));
