@@ -2,11 +2,14 @@
 
 读链：进程内 30min 缓存 → 当日 fund_market_snapshot → ifund 实时聚合。
 聚合成功后幂等回写快照（失败仅日志）。聚合函数在 core.fund_market。
+并发模型：快照/缓存命中走事件循环；实时聚合（SQLite + tushare HTTP）经
+asyncio.to_thread 进线程池，避免单 worker 堵死事件循环。
 异常一律 200 + {success:false, note}，不抛 500。
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any
@@ -88,12 +91,12 @@ async def _cached_endpoint(key: str, builder, snapshot_endpoint: str | None = No
             _cache_put(key, snap, TTL_OK)
             return snap
     try:
-        data = await builder()
+        data = await asyncio.to_thread(builder)
         if not isinstance(data, dict):
             raise RuntimeError("empty builder result")
         ok = data.get("success", True) is not False
         if ok:
-            _write_snapshot(snapshot_endpoint, data)
+            await asyncio.to_thread(_write_snapshot, snapshot_endpoint, data)
         _cache_put(key, data, TTL_OK if ok else TTL_FAIL)
         return data
     except Exception as exc:  # noqa: BLE001

@@ -51,7 +51,7 @@ async def _run_one(endpoint: str, force: bool) -> dict:
             "written": False,
         }
     t0 = time.time()
-    data = await build_endpoint(endpoint)
+    data = build_endpoint(endpoint)
     elapsed = round(time.time() - t0, 3)
     ok = isinstance(data, dict) and data.get("success") is not False
     written = False

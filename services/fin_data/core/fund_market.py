@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
+
+import httpx
 
 log = logging.getLogger("fin-data.fund-market")
 
@@ -99,12 +102,18 @@ def _safe_tushare(data: Any) -> tuple[list[dict[str, Any]], str | None]:
     return items, None
 
 
-async def fetch_tushare(path: str, params: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], str | None]:
+def fetch_tushare(path: str, params: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], str | None]:
+    """同步打本机 tushare 路由。须在线程池内调用，避免单 worker 回环占死事件循环。"""
     try:
-        from composite_routes._fetchers import fetch_json
-
-        raw = await fetch_json(path, params or {})
-        return _safe_tushare(raw)
+        base = os.getenv("FIN_DATA_INTERNAL_BASE_URL", "http://127.0.0.1:8000")
+        with httpx.Client(
+            base_url=base,
+            timeout=httpx.Timeout(20.0, connect=3.0),
+            follow_redirects=True,
+        ) as client:
+            r = client.get(path, params=params or {})
+            r.raise_for_status()
+            return _safe_tushare(r.json())
     except Exception as exc:  # noqa: BLE001
         return [], f"tushare {path} 不可用：{str(exc)[:180]}"
 
@@ -447,10 +456,8 @@ def build_overview_sync() -> dict[str, Any]:
         conn.close()
 
 
-async def build_overview() -> dict[str, Any]:
-    import asyncio
-
-    return await asyncio.to_thread(build_overview_sync)
+def build_overview() -> dict[str, Any]:
+    return build_overview_sync()
 
 
 # ---------------------------------------------------------------------------
@@ -502,10 +509,8 @@ def build_types_sync() -> dict[str, Any]:
         conn.close()
 
 
-async def build_types() -> dict[str, Any]:
-    import asyncio
-
-    return await asyncio.to_thread(build_types_sync)
+def build_types() -> dict[str, Any]:
+    return build_types_sync()
 
 
 # ---------------------------------------------------------------------------
@@ -583,10 +588,8 @@ def build_performance_sync(type_key: str | None, period: str, sort: str, limit: 
         conn.close()
 
 
-async def build_performance(type_key: str | None, period: str, sort: str, limit: int) -> dict[str, Any]:
-    import asyncio
-
-    return await asyncio.to_thread(build_performance_sync, type_key, period, sort, limit)
+def build_performance(type_key: str | None, period: str, sort: str, limit: int) -> dict[str, Any]:
+    return build_performance_sync(type_key, period, sort, limit)
 
 
 # ---------------------------------------------------------------------------
@@ -635,10 +638,8 @@ def build_etf_ifund_sync() -> dict[str, Any]:
         conn.close()
 
 
-async def build_etf() -> dict[str, Any]:
-    import asyncio
-
-    base = await asyncio.to_thread(build_etf_ifund_sync)
+def build_etf() -> dict[str, Any]:
+    base = build_etf_ifund_sync()
     notes: list[str] = [
         "ETF/指数口径：fund_details.fund_type 含 ETF/指数 或名称含 ETF（含联接基金）",
         "规模为最新披露亿元，非实时",
@@ -647,7 +648,7 @@ async def build_etf() -> dict[str, Any]:
     outflow: list[dict[str, Any]] = []
     tushare_etf_n = None
 
-    etf_items, etf_err = await fetch_tushare("/api/v1/tushare/etf/basic", {"limit": 5000})
+    etf_items, etf_err = fetch_tushare("/api/v1/tushare/etf/basic", {"limit": 5000})
     if etf_err:
         notes.append(f"tushare etf/basic：{etf_err}")
     elif etf_items:
@@ -659,7 +660,7 @@ async def build_etf() -> dict[str, Any]:
     end = date.today()
     start = end - timedelta(days=10)
     start_s, end_s = start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
-    share_items, share_err = await fetch_tushare(
+    share_items, share_err = fetch_tushare(
         "/api/v1/tushare/etf/share-size",
         {"start_date": start_s, "end_date": end_s, "limit": 2000},
     )
@@ -668,7 +669,7 @@ async def build_etf() -> dict[str, Any]:
         if share_err:
             notes.append(f"tushare etf/share-size：{share_err}")
         codes = ",".join(x["ts_code"] for x in base["top20"][:8])
-        share_items, share_err2 = await fetch_tushare(
+        share_items, share_err2 = fetch_tushare(
             "/api/v1/tushare/fund/share",
             {"ts_code": codes, "start_date": start_s, "end_date": end_s, "limit": 2000},
         )
@@ -738,19 +739,17 @@ def build_new_issues_sync(since: str) -> list[dict[str, Any]]:
         conn.close()
 
 
-async def build_flows() -> dict[str, Any]:
-    import asyncio
-
+def build_flows() -> dict[str, Any]:
     since_d = date.today() - timedelta(days=90)
     since = since_d.isoformat()
     notes: list[str] = []
 
-    ifund_new = await asyncio.to_thread(build_new_issues_sync, since)
+    ifund_new = build_new_issues_sync(since)
     notes.append(f"新发主源 ifund fund_details.establish_date ≥ {since}，共 {len(ifund_new)} 只")
 
     ts_new: list[dict[str, Any]] = []
     for market in ("E", "O"):
-        items, err = await fetch_tushare(
+        items, err = fetch_tushare(
             "/api/v1/tushare/fund/basic",
             {
                 "market": market,
@@ -783,7 +782,7 @@ async def build_flows() -> dict[str, Any]:
 
     end = date.today()
     start = end - timedelta(days=10)
-    share_items, share_err = await fetch_tushare(
+    share_items, share_err = fetch_tushare(
         "/api/v1/tushare/fund/share",
         {
             "start_date": start.strftime("%Y%m%d"),
@@ -826,23 +825,23 @@ async def build_flows() -> dict[str, Any]:
     }
 
 
-async def build_endpoint(endpoint: str) -> dict[str, Any]:
-    """采集脚本入口：5 个规范端点（performance 用默认参数）。"""
+def build_endpoint(endpoint: str) -> dict[str, Any]:
+    """采集脚本入口：5 个规范端点（performance 用默认参数）。纯同步，线程内调用。"""
     if endpoint == "overview":
-        return await build_overview()
+        return build_overview()
     if endpoint == "types":
-        return await build_types()
+        return build_types()
     if endpoint == "performance":
-        return await build_performance(
+        return build_performance(
             DEFAULT_PERF["type"],
             DEFAULT_PERF["period"],
             DEFAULT_PERF["sort"],
             int(DEFAULT_PERF["limit"]),
         )
     if endpoint == "etf":
-        return await build_etf()
+        return build_etf()
     if endpoint == "flows":
-        return await build_flows()
+        return build_flows()
     raise ValueError(f"unknown endpoint={endpoint}")
 
 
