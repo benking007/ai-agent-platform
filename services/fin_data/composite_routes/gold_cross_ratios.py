@@ -167,6 +167,36 @@ def _yf_unavailable(error: str) -> dict[str, Any]:
     }
 
 
+async def _fetch_tencent_miner(symbol: str) -> dict[str, Any]:
+    """腾讯现价兜底：web/quote（Yahoo）失败时用 qt 实时价。"""
+    try:
+        raw = await asyncio.wait_for(
+            fetch_json("/api/v1/realtime/quotes", {"symbols": "us" + symbol}),
+            timeout=PM_TIMEOUT,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _yf_unavailable(f"tencent: {type(exc).__name__}")
+    items = (raw or {}).get("items") or []
+    it = items[0] if isinstance(items, list) and items else (
+        items.get("us" + symbol) if isinstance(items, dict) else None
+    )
+    if not it:
+        return _yf_unavailable("tencent: no_item")
+    try:
+        price = _as_float(it.get("last") or it.get("price"))
+        chg = _as_float(it.get("change_percent") or it.get("change_pct"))
+    except (TypeError, ValueError):
+        return _yf_unavailable("tencent: bad_value")
+    if price is None:
+        return _yf_unavailable("tencent: no_price")
+    return {
+        "available": True,
+        "price": price,
+        "change_percent": chg,
+        "source": "tencent",
+    }
+
+
 async def _fetch_yf_quote_uncapped(symbol: str) -> dict[str, Any]:
     cache_key = f"yf:{symbol}"
     cached = _cache_get(cache_key)
@@ -183,19 +213,32 @@ async def _fetch_yf_quote_uncapped(symbol: str) -> dict[str, Any]:
         )
     except Exception as exc:  # noqa: BLE001
         result = _yf_unavailable(f"{type(exc).__name__}: {exc}")
-        _cache_put(cache_key, result, TTL_YF_FAIL)
+        # 矿业 ETF：Yahoo 失败 → 腾讯现价兜底
+        if symbol in MINER_SYMBOLS:
+            fb = await _fetch_tencent_miner(symbol)
+            if fb.get("available"):
+                result = fb
+        _cache_put(cache_key, result, TTL_YF_FAIL if not result.get("available") else TTL_YF_OK)
         return result
     if not isinstance(raw, dict) or raw.get("success") is False or raw.get("error"):
         err = str(
             (raw or {}).get("error") or (raw or {}).get("detail") or "web_quote_failed"
         )
         result = _yf_unavailable(err)
-        _cache_put(cache_key, result, TTL_YF_FAIL)
+        if symbol in MINER_SYMBOLS:
+            fb = await _fetch_tencent_miner(symbol)
+            if fb.get("available"):
+                result = fb
+        _cache_put(cache_key, result, TTL_YF_FAIL if not result.get("available") else TTL_YF_OK)
         return result
     price, chg = _quote_to_price(raw)
     if price is None:
         result = _yf_unavailable("no_price")
-        _cache_put(cache_key, result, TTL_YF_FAIL)
+        if symbol in MINER_SYMBOLS:
+            fb = await _fetch_tencent_miner(symbol)
+            if fb.get("available"):
+                result = fb
+        _cache_put(cache_key, result, TTL_YF_FAIL if not result.get("available") else TTL_YF_OK)
         return result
     result = {
         "available": True,
@@ -649,6 +692,7 @@ async def collect_gold_cross_ratios() -> dict[str, Any]:
         raw_quotes = {}
 
     quotes: dict[str, dict[str, Any]] = {}
+    missing_miners: list[str] = []
     for sym in YF_SYMBOLS:
         val = raw_quotes.get(sym)
         if isinstance(val, dict):
@@ -663,6 +707,19 @@ async def collect_gold_cross_ratios() -> dict[str, Any]:
         # 总预算内未完成：不写 10min 失败缓存，让 shield 后台任务自行回填
         if val is not None:
             _cache_put(f"yf:{sym}", quotes[sym], TTL_YF_FAIL)
+        # 矿业 ETF：Yahoo gather 超时 → 腾讯现价并行兜底（主流程，不依赖 shield 回填）
+        if sym in MINER_SYMBOLS:
+            missing_miners.append(sym)
+
+    if missing_miners:
+        tc_results = await asyncio.gather(
+            *[asyncio.shield(_fetch_tencent_miner(sym)) for sym in missing_miners],
+            return_exceptions=True,
+        )
+        for sym, val in zip(missing_miners, tc_results):
+            if isinstance(val, dict) and val.get("available"):
+                quotes[sym] = val
+                _cache_put(f"yf:{sym}", val, TTL_YF_OK)
 
     remain = OVERALL_TIMEOUT - (time.monotonic() - t0) - 0.2
     hg_miss = not quotes.get("HG=F", {}).get("available")
