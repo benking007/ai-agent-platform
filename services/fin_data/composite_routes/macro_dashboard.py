@@ -1,7 +1,8 @@
-"""/api/v1/composite/macro-* — 宏观分析看板阶段 1。
+"""/api/v1/composite/macro-* — 宏观分析看板阶段 1+2。
 
 读库优先；库空则实时拉 FRED/汇聚中国宏观并落库；实时失败空+note。
 模块级缓存：成功 30min / 失败 5min。口径：美国季调 / 中国未季调。
+阶段 2：fiscal / property / external / fincond / leading。
 """
 
 from __future__ import annotations
@@ -15,8 +16,10 @@ from fastapi import APIRouter
 from core.macro_store import (
     ensure_cn_if_empty,
     ensure_us_if_empty,
+    inversion_monitor,
     latest_map,
     pack_indicator,
+    percentile_1y,
     read_series,
 )
 
@@ -97,6 +100,86 @@ OVERVIEW_CARDS = [
         ("us", "ffr_target", "联邦基金利率"),
         ("us", "t10y2y", "10Y-2Y"),
     ]),
+    ("fiscal", "财政", [
+        ("us", "fiscal_deficit", "联邦赤字"),
+        ("us", "gov_debt", "联邦债务"),
+        ("cn", "fiscal_rev", "一般公共预算收入同比"),
+        ("cn", "gov_fund_rev", "政府性基金收入同比"),
+    ]),
+    ("property", "房地产", [
+        ("us", "housing_start", "新屋开工"),
+        ("us", "mortgage_30y", "30年抵押利率"),
+        ("cn", "house_sales_yoy", "商品房销售面积同比"),
+        ("cn", "house_inv_yoy", "开发投资同比"),
+    ]),
+]
+
+FISCAL_SPECS = [
+    ("cn_macro_monthly", "fiscal_rev", "中国一般公共预算收入同比", "cn", NOTE_CN),
+    ("cn_macro_monthly", "fiscal_exp", "中国一般公共预算支出同比", "cn", NOTE_CN),
+    ("cn_macro_monthly", "gov_fund_rev", "中国政府性基金收入同比", "cn", NOTE_CN),
+    ("us_macro_monthly", "fiscal_receipts", "美国联邦财政收入", "us", NOTE_US),
+    ("us_macro_monthly", "fiscal_outlays", "美国联邦财政支出", "us", NOTE_US),
+    ("us_macro_monthly", "fiscal_deficit", "美国联邦财政赤字", "us", NOTE_US + "；负值=赤字；FRED MTSDS133FMS"),
+    ("us_macro_monthly", "gov_debt", "美国联邦政府债务", "us", NOTE_US),
+]
+
+PROPERTY_SPECS = [
+    ("cn_macro_monthly", "house_sales_yoy", "中国商品房销售面积同比", "cn", NOTE_CN),
+    ("cn_macro_monthly", "house_inv_yoy", "中国房地产开发投资同比", "cn", NOTE_CN),
+    ("us_macro_monthly", "housing_start", "美国新屋开工", "us", NOTE_US),
+    ("us_macro_monthly", "permits", "美国营建许可", "us", NOTE_US),
+    ("us_macro_monthly", "new_home_sales", "美国新屋销售", "us", NOTE_US),
+    ("us_macro_monthly", "existing_home_sales", "美国成屋销售", "us", NOTE_US),
+    ("us_macro_monthly", "case_shiller_20", "Case-Shiller 20城房价", "us", NOTE_US),
+    ("us_macro_monthly", "mortgage_30y", "美国30年抵押利率", "us", NOTE_US + "；周频取月末"),
+]
+
+EXTERNAL_SPECS = [
+    ("cn_macro_monthly", "export_yoy", "中国出口同比", "cn", NOTE_CN),
+    ("cn_macro_monthly", "import_yoy", "中国进口同比", "cn", NOTE_CN),
+    ("cn_macro_monthly", "usdcny", "USDCNY", "cn", "实时/缓存，三级降级"),
+    ("us_macro_monthly", "trade_balance", "美国贸易差额", "us", NOTE_US + "；负值=逆差"),
+    ("us_macro_monthly", "current_account", "美国经常账户", "us", NOTE_US + "；季频；IEABC（BOPBCA 已停更）"),
+    ("us_macro_monthly", "dxy", "美元指数 DXY", "us", "优先 gold-extra；FRED DTWEXBGS 备"),
+    ("us_macro_monthly", "dxy_fred", "FRED 广义美元指数", "us", "DTWEXBGS"),
+]
+
+FINCOND_SPECS = [
+    ("cn_macro_monthly", "hs300", "沪深300", "cn", "tushare 指数日线"),
+    ("cn_macro_monthly", "cn_10y", "中国10Y国债", "cn", "中债官网到期"),
+    ("cn_macro_monthly", "cn_credit_spread", "中国AAA信用利差", "cn", "中债 MTN AAA 10Y-国债10Y"),
+    ("cn_macro_monthly", "usdcny", "USDCNY", "cn", "实时/缓存"),
+    ("us_macro_monthly", "sp500", "标普500", "us", NOTE_US),
+    ("us_macro_monthly", "nasdaq", "纳斯达克综合", "us", NOTE_US),
+    ("us_macro_monthly", "ig_spread", "美国IG信用利差", "us", "ICE BofA OAS"),
+    ("us_macro_monthly", "hy_spread", "美国HY信用利差", "us", "ICE BofA OAS"),
+    ("us_macro_monthly", "vix", "VIX", "us", "CBOE / FRED VIXCLS"),
+    ("us_macro_monthly", "nfci", "芝加哥联储NFCI", "us", "周频"),
+    ("us_macro_monthly", "t10y2y", "美债10Y-2Y", "us", NOTE_US),
+]
+
+LEADING_SPECS = [
+    ("cn_macro_monthly", "pmi", "中国官方制造业PMI", "cn", NOTE_CN),
+    ("us_macro_monthly", "ism_mfg", "美国ISM制造业PMI", "us", NOTE_US + "；FRED NAPM，无则跳过"),
+    ("us_macro_monthly", "umich_sentiment", "密歇根消费者信心", "us", NOTE_US + "；UMCSENT"),
+    ("us_macro_monthly", "t10y2y", "美债10Y-2Y", "us", NOTE_US),
+    ("us_macro_monthly", "t10y3m", "美债10Y-3M", "us", NOTE_US),
+    ("us_macro_monthly", "oecd_cli_us", "OECD美国领先指标", "us", "USALOLITONOSTSAM；无则跳过"),
+]
+
+HEATMAP_SPECS = [
+    ("cn_macro_monthly", "hs300", "沪深300", "cn", "low"),
+    ("cn_macro_monthly", "cn_10y", "中国10Y", "cn", "high"),
+    ("cn_macro_monthly", "cn_credit_spread", "中国信用利差", "cn", "high"),
+    ("cn_macro_monthly", "usdcny", "USDCNY", "cn", "high"),
+    ("us_macro_monthly", "sp500", "标普500", "us", "low"),
+    ("us_macro_monthly", "nasdaq", "纳指", "us", "low"),
+    ("us_macro_monthly", "ig_spread", "IG利差", "us", "high"),
+    ("us_macro_monthly", "hy_spread", "HY利差", "us", "high"),
+    ("us_macro_monthly", "vix", "VIX", "us", "high"),
+    ("us_macro_monthly", "nfci", "NFCI", "us", "high"),
+    ("us_macro_monthly", "t10y2y", "10Y-2Y", "us", "low"),
 ]
 
 
@@ -221,6 +304,15 @@ def _build_tags(cn: dict[str, dict[str, Any]], us: dict[str, dict[str, Any]]) ->
         tags.append("利率高位")
     if cn_m1 is not None and cn_m1 < 0:
         tags.append("资金活化不足")
+    us_deficit = _latest_val(us, "fiscal_deficit")
+    if us_deficit is not None and us_deficit < 0:
+        tags.append("美国财政赤字")
+    cn_house = _latest_val(cn, "house_inv_yoy")
+    if cn_house is not None and cn_house < 0:
+        tags.append("房地产拖累")
+    us_t10y3m = _latest_val(us, "t10y3m")
+    if us_t10y3m is not None and us_t10y3m < 0 and "曲线倒挂" not in tags:
+        tags.append("曲线倒挂")
     return tags
 
 
@@ -355,5 +447,120 @@ async def macro_money():
     return await _cached_endpoint("money", lambda: _async_module(MONEY_SPECS))
 
 
+@router.get("/macro-fiscal")
+async def macro_fiscal():
+    return await _cached_endpoint("fiscal", lambda: _async_module(FISCAL_SPECS))
+
+
+@router.get("/macro-property")
+async def macro_property():
+    return await _cached_endpoint("property", lambda: _async_module(PROPERTY_SPECS))
+
+
+@router.get("/macro-external")
+async def macro_external():
+    return await _cached_endpoint("external", _build_external)
+
+
+@router.get("/macro-fincond")
+async def macro_fincond():
+    return await _cached_endpoint("fincond", _build_fincond)
+
+
+@router.get("/macro-leading")
+async def macro_leading():
+    return await _cached_endpoint("leading", _build_leading)
+
+
 async def _async_module(specs: list[tuple[str, str, str, str, str]]) -> dict[str, Any]:
     return _build_module(specs)
+
+
+def _prefer_dxy(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """DXY 优先 gold-extra 落库的 dxy；空则用 FRED dxy_fred 并标注。"""
+    by_key = {it.get("indicator"): it for it in items}
+    dxy = by_key.get("dxy")
+    fred = by_key.get("dxy_fred")
+    if dxy and dxy.get("latest"):
+        return items
+    if fred and fred.get("latest"):
+        clone = dict(fred)
+        clone["indicator"] = "dxy"
+        clone["label"] = "美元指数（FRED 广义，备）"
+        clone["note"] = (clone.get("note") or "") + "；gold-extra DXY 库空，FRED DTWEXBGS 备"
+        out = []
+        for it in items:
+            if it.get("indicator") == "dxy":
+                out.append(clone)
+            else:
+                out.append(it)
+        return out
+    return items
+
+
+def _oecd_cn_note(notes: list[str]) -> None:
+    notes.append("OECD 中国 CLI：无 FRED 序列，跳过")
+
+
+async def _build_external() -> dict[str, Any]:
+    data = _build_module(EXTERNAL_SPECS)
+    data["items"] = _prefer_dxy(list(data.get("items") or []))
+    return data
+
+
+def _heatmap_rows() -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for table, indicator, label, country, tight_when in HEATMAP_SPECS:
+        pack = percentile_1y(table, indicator)
+        rows.append(
+            {
+                "indicator": indicator,
+                "label": label,
+                "country": country,
+                "value": pack.get("value"),
+                "percentile": pack.get("percentile"),
+                "n": pack.get("n"),
+                "unit": pack.get("unit") or "",
+                "date": pack.get("date"),
+                "tight_when": tight_when,
+                "note": pack.get("note") or "",
+            }
+        )
+    return rows
+
+
+async def _build_fincond() -> dict[str, Any]:
+    data = _build_module(FINCOND_SPECS)
+    heatmap = _heatmap_rows()
+    data["heatmap"] = heatmap
+    heat_ok = any(r.get("percentile") is not None for r in heatmap)
+    if not heat_ok:
+        notes = list(data.get("notes") or [])
+        notes.append("金融条件热力图：1年分位样本不足或库空")
+        data["notes"] = notes
+        data["note"] = "；".join(notes)
+    return data
+
+
+async def _build_leading() -> dict[str, Any]:
+    data = _build_module(LEADING_SPECS)
+    inv = {
+        "t10y2y": inversion_monitor("t10y2y"),
+        "t10y3m": inversion_monitor("t10y3m"),
+    }
+    data["inversion"] = inv
+    notes = list(data.get("notes") or [])
+    _oecd_cn_note(notes)
+    ism = next((it for it in data.get("items") or [] if it.get("indicator") == "ism_mfg"), None)
+    if ism and not ism.get("latest"):
+        notes.append("ISM：FRED NAPM 不可用，ISM 官网许可跳过")
+    oecd = next((it for it in data.get("items") or [] if it.get("indicator") == "oecd_cli_us"), None)
+    if oecd and not oecd.get("latest"):
+        notes.append("OECD 美国 CLI：FRED USALOLITONOSTSAM 不存在或空，跳过")
+    uniq: list[str] = []
+    for n in notes:
+        if n not in uniq:
+            uniq.append(n)
+    data["notes"] = uniq
+    data["note"] = "；".join(uniq)
+    return data

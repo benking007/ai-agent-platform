@@ -1,6 +1,7 @@
 /**
- * fin-data 宏观分析看板（阶段 1 MVP）
- * 后端：/api/v1/composite/macro-overview|macro-growth|macro-inflation|macro-employment|macro-money
+ * fin-data 宏观分析看板（阶段 1+2）
+ * 后端：/api/v1/composite/macro-overview|growth|inflation|employment|money
+ *                 |fiscal|property|external|fincond|leading
  * 模式：IIFE + FD.registerPage('macro-board', init)，原生 ES5
  */
 (function () {
@@ -21,6 +22,11 @@
     { key: 'inflation', label: '通胀', path: 'composite/macro-inflation' },
     { key: 'employment', label: '就业', path: 'composite/macro-employment' },
     { key: 'money', label: '货币信用', path: 'composite/macro-money' },
+    { key: 'fiscal', label: '财政', path: 'composite/macro-fiscal' },
+    { key: 'property', label: '房地产', path: 'composite/macro-property' },
+    { key: 'external', label: '外部部门', path: 'composite/macro-external' },
+    { key: 'fincond', label: '金融条件', path: 'composite/macro-fincond' },
+    { key: 'leading', label: '领先预期', path: 'composite/macro-leading' },
   ];
 
   var CARD_GROUPS = [
@@ -29,6 +35,8 @@
     { key: 'employment', label: '就业' },
     { key: 'money', label: '货币' },
     { key: 'rate', label: '利率' },
+    { key: 'fiscal', label: '财政' },
+    { key: 'property', label: '房地产' },
   ];
 
   function dash(v, digits) {
@@ -284,6 +292,8 @@
     var chartEl = $('macro-module-chart');
     var meta = $('macro-module-meta');
     if (meta) meta.textContent = (data && data.note) || '';
+    renderHeatmap(data && data.heatmap);
+    renderInversion(data && data.inversion);
     if (!chartEl) return;
     if (!data || !data.items || !data.items.length) {
       showEmpty(chartEl, '暂无序列');
@@ -292,6 +302,136 @@
     chartEl.innerHTML = '';
     chartEl.style.height = '360px';
     initMacroChart(chartEl, chartOption(data.items));
+  }
+
+  function heatColor(pct, tightWhen) {
+    if (pct == null || !isFinite(Number(pct))) return '#8A8578';
+    var n = Number(pct);
+    var tight = tightWhen === 'low' ? (100 - n) : n;
+    if (tight >= 75) return '#B45309';
+    if (tight >= 50) return '#C96442';
+    if (tight >= 25) return '#3F8559';
+    return '#3D6FA8';
+  }
+
+  function renderHeatmap(rows) {
+    var host = $('macro-fincond-heat');
+    if (!host) return;
+    host.innerHTML = '';
+    if (!rows || !rows.length) {
+      host.style.display = 'none';
+      return;
+    }
+    host.style.display = '';
+    host.appendChild(el('div', { style: { fontWeight: '600', fontSize: '13px', marginBottom: '8px' } },
+      '金融条件热力图（1 年分位）'));
+    var chartEl = el('div', { id: 'macro-heat-chart', style: { height: '280px' } });
+    host.appendChild(chartEl);
+    var c = themeColors();
+    var yLabels = [];
+    var data = [];
+    var i, r, pct;
+    for (i = 0; i < rows.length; i++) {
+      r = rows[i];
+      yLabels.push((r.country === 'us' ? '美 ' : '中 ') + (r.label || r.indicator));
+      pct = r.percentile == null ? null : Number(r.percentile);
+      data.push({
+        value: [0, i, pct],
+        itemStyle: { color: heatColor(pct, r.tight_when) },
+      });
+    }
+    initMacroChart(chartEl, {
+      tooltip: {
+        trigger: 'item',
+        backgroundColor: c.tipBg,
+        borderColor: c.tipBorder,
+        textStyle: { color: c.tipText, fontSize: 12 },
+        formatter: function (p) {
+          var idx = p && p.value ? p.value[1] : -1;
+          var row = rows[idx] || {};
+          var pv = row.percentile == null ? '—' : dash(row.percentile, 1) + '%';
+          return (row.label || '') + '<br/>分位 ' + pv +
+            '<br/>值 ' + dash(row.value, 2) + (row.unit ? ' ' + row.unit : '') +
+            '<br/>' + (row.note || '');
+        },
+      },
+      grid: { left: 110, right: 24, top: 12, bottom: 28 },
+      xAxis: {
+        type: 'category',
+        data: ['1年分位'],
+        axisLabel: { color: c.axis },
+        splitLine: { show: false },
+      },
+      yAxis: {
+        type: 'category',
+        data: yLabels,
+        axisLabel: { color: c.axis, fontSize: 11 },
+      },
+      visualMap: {
+        min: 0,
+        max: 100,
+        calculable: false,
+        orient: 'horizontal',
+        left: 'center',
+        bottom: 0,
+        text: ['高', '低'],
+        textStyle: { color: c.axis, fontSize: 11 },
+        inRange: { color: ['#3D6FA8', '#3F8559', '#C96442', '#B45309'] },
+      },
+      series: [{
+        type: 'heatmap',
+        data: data,
+        label: {
+          show: true,
+          formatter: function (p) {
+            return p.value && p.value[2] != null ? Number(p.value[2]).toFixed(0) : '—';
+          },
+          color: '#fff',
+          fontSize: 11,
+        },
+      }],
+    });
+  }
+
+  function renderInversion(inv) {
+    var host = $('macro-leading-inversion');
+    if (!host) return;
+    host.innerHTML = '';
+    if (!inv || (!inv.t10y2y && !inv.t10y3m)) {
+      host.style.display = 'none';
+      return;
+    }
+    host.style.display = '';
+    host.appendChild(el('div', { style: { fontWeight: '600', fontSize: '13px', marginBottom: '8px' } },
+      '收益率曲线倒挂监控'));
+    var grid = el('div', { className: 'stat-grid' });
+    var keys = [
+      { k: 't10y2y', label: '10Y-2Y' },
+      { k: 't10y3m', label: '10Y-3M' },
+    ];
+    var i, spec, row, inverted, badge;
+    for (i = 0; i < keys.length; i++) {
+      spec = keys[i];
+      row = inv[spec.k] || {};
+      inverted = row.inverted === true;
+      badge = inverted ? 'badge-danger' : 'badge-success';
+      grid.appendChild(el('div', { className: 'card', style: { padding: '10px 12px' } },
+        el('div', { className: 'text-muted', style: { fontSize: '12px' } }, spec.label),
+        el('div', { style: { fontSize: '20px', fontWeight: '600' } },
+          dash(row.current, 2) + ' pp'
+        ),
+        el('div', { style: { marginTop: '4px' } },
+          el('span', { className: 'badge ' + badge }, inverted ? '倒挂' : '未倒挂')
+        ),
+        el('div', { className: 'text-muted', style: { fontSize: '11px', marginTop: '6px' } },
+          '深度 ' + dash(row.depth, 2) + 'pp · 连续 ' +
+          (row.days == null ? '—' : String(row.days)) + ' 天' +
+          (row.since ? '（自 ' + row.since + '）' : '')
+        ),
+        el('div', { className: 'text-muted', style: { fontSize: '11px' } }, row.note || '')
+      ));
+    }
+    host.appendChild(grid);
   }
 
   async function loadOverview() {
@@ -374,6 +514,8 @@
       tabBar.appendChild(btn);
     }
     list.appendChild(tabBar);
+    list.appendChild(el('div', { id: 'macro-leading-inversion', className: 'card', style: { marginTop: '12px', display: 'none', padding: '12px' } }));
+    list.appendChild(el('div', { id: 'macro-fincond-heat', className: 'card', style: { marginTop: '12px', display: 'none', padding: '12px' } }));
     list.appendChild(el('div', { className: 'card', style: { marginTop: '12px' } },
       el('div', { className: 'card-header' },
         el('h4', { className: 'card-title' }, '模块趋势'),

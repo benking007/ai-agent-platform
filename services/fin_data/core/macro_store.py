@@ -50,7 +50,41 @@ US_SERIES: list[tuple[str, str, str, str, str, bool]] = [
     ("retail_sales_mom", "RSAFS", "m", "mom", "%", False),
     ("industrial_prod_yoy", "INDPRO", "m", "yoy", "%", False),
     ("umich_sentiment", "UMCSENT", "m", "raw", "指数", False),
-    ("t10y2y", "T10Y2Y", "d", "month_end", "pp", False),
+    ("t10y2y", "T10Y2Y", "d", "keep", "pp", False),
+    # —— 阶段 2：财政 / 房地产 / 外部 / 金融条件 / 领先 ——
+    ("fiscal_receipts", "MTSR133FMS", "m", "raw", "百万美元", False),
+    ("fiscal_outlays", "MTSO133FMS", "m", "raw", "百万美元", False),
+    ("fiscal_deficit", "MTSDS133FMS", "m", "raw", "百万美元", False),
+    ("gov_debt", "GFDEBTN", "q", "raw", "百万美元", False),
+    ("housing_start", "HOUST", "m", "raw", "千套", False),
+    ("permits", "PERMIT", "m", "raw", "千套", False),
+    ("new_home_sales", "HSN1F", "m", "raw", "千套", False),
+    ("existing_home_sales", "EXHOSLUSM495S", "m", "raw", "套", True),
+    ("case_shiller_20", "CSUSHPINSA", "m", "raw", "指数", False),
+    ("mortgage_30y", "MORTGAGE30US", "w", "month_end", "%", False),
+    ("trade_balance", "BOPGSTB", "m", "raw", "百万美元", False),
+    ("current_account", "IEABC", "q", "raw", "百万美元", False),
+    ("dxy_fred", "DTWEXBGS", "d", "keep", "指数", False),
+    ("ig_spread", "BAMLC0A0CM", "d", "keep", "pp", False),
+    ("hy_spread", "BAMLH0A0HYM2", "d", "keep", "pp", False),
+    ("vix", "VIXCLS", "d", "keep", "指数", False),
+    ("nfci", "NFCI", "w", "keep", "指数", False),
+    ("sp500", "SP500", "d", "keep", "指数", False),
+    ("nasdaq", "NASDAQCOM", "d", "keep", "指数", False),
+    ("t10y3m", "T10Y3M", "d", "keep", "pp", False),
+    ("oecd_cli_us", "USALOLITONOSTSAM", "m", "raw", "指数", True),
+]
+
+# 中国阶段 2：问财语义试探。额度受限 / 无行 → 如实空，不伪造。
+CN_IWENCAI_SPECS: list[tuple[str, str, str]] = [
+    ("fiscal_rev", "全国一般公共预算收入 同比 最新", "%"),
+    ("fiscal_exp", "全国一般公共预算支出 同比 最新", "%"),
+    ("gov_fund_rev", "政府性基金收入 同比 最新", "%"),
+    ("export_yoy", "出口金额同比 最新", "%"),
+    ("import_yoy", "进口金额同比 最新", "%"),
+    ("house_sales_yoy", "商品房销售面积同比 最新", "%"),
+    ("house_inv_yoy", "房地产开发投资同比 最新", "%"),
+    ("pboc_assets", "央行总资产 最新", "亿"),
 ]
 
 BOND_MACRO_MAP = {
@@ -171,7 +205,7 @@ def _fetch_fred_api(series_id: str, start: str, key: str) -> list[tuple[date, fl
 def _fetch_fred_csv(series_id: str, start: str) -> list[tuple[date, float]]:
     url = f"{FRED_CSV}?id={series_id}&cosd={start}"
     with httpx.Client(timeout=30.0, follow_redirects=True) as client:
-        resp = client.get(url, headers={"User-Agent": "fin-data-macro/1.0"})
+        resp = client.get(url, headers={"User-Agent": "fin-data-macro/1.0"}, timeout=12.0)
         resp.raise_for_status()
         text = resp.text
     if "DATE" not in text[:80] and "observation_date" not in text[:80]:
@@ -207,6 +241,8 @@ def _month_end_series(points: list[tuple[date, float]]) -> list[tuple[date, floa
 def _apply_transform(
     points: list[tuple[date, float]], freq: str, transform: str
 ) -> list[tuple[date, float]]:
+    if transform == "keep":
+        return list(points)
     if transform == "month_end":
         return _month_end_series(points)
     pts = list(points)
@@ -264,19 +300,21 @@ def upsert_rows(
         "`source`=VALUES(`source`), "
         "`collected_at`=VALUES(`collected_at`)"
     )
+    payload = [(ind[:32], d, v, unit, src, "初值", now, now) for ind, d, v, unit, src in items]
     conn = get_connection()
-    n = 0
     try:
-        for ind, d, v, unit, src in items:
-            conn.execute(sql, (ind[:32], d, v, unit, src, "初值", now, now))
-            n += 1
+        if hasattr(conn, "executemany"):
+            conn.executemany(sql, payload)
+        else:
+            for row in payload:
+                conn.execute(sql, row)
         conn.commit()
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
-    return n
+    return len(payload)
 
 
 def read_series(table: str, indicator: str, limit: int = 240) -> list[dict[str, Any]]:
@@ -289,7 +327,9 @@ def read_series(table: str, indicator: str, limit: int = 240) -> list[dict[str, 
         try:
             rows = conn.execute(
                 f"SELECT indicator, obs_date, value, unit, source, revision, reported_at, collected_at "
-                f"FROM {table} WHERE indicator=%s ORDER BY obs_date ASC LIMIT %s",
+                f"FROM (SELECT indicator, obs_date, value, unit, source, revision, reported_at, collected_at "
+                f"FROM {table} WHERE indicator=%s ORDER BY obs_date DESC LIMIT %s) t "
+                f"ORDER BY obs_date ASC",
                 (indicator, int(limit)),
             ).fetchall()
         finally:
@@ -399,12 +439,14 @@ def ingest_fred_one(spec: tuple[str, str, str, str, str, bool]) -> dict[str, Any
 
 def ingest_us_all() -> dict[str, Any]:
     results = [ingest_fred_one(spec) for spec in US_SERIES]
+    overlay = _ingest_us_overlays()
     ok = [r for r in results if r.get("ok")]
     fail = [r for r in results if not r.get("ok")]
     return {
         "ok_count": len(ok),
         "fail_count": len(fail),
         "results": results,
+        "overlays": overlay,
     }
 
 
@@ -524,10 +566,12 @@ def _ingest_cn_from_tushare() -> list[dict[str, Any]]:
 
 def ingest_cn_all() -> dict[str, Any]:
     notes = _ingest_cn_from_bond() + _ingest_cn_from_tushare()
+    notes.extend(_ingest_cn_from_iwencai())
+    notes.extend(_ingest_cn_overlays())
     return {"notes": notes}
 
 
-def ensure_us_if_empty(min_indicators: int = 8) -> list[str]:
+def ensure_us_if_empty(min_indicators: int = 28) -> list[str]:
     n_ind, _ = count_indicators("us_macro_monthly")
     if n_ind >= min_indicators:
         return []
@@ -599,4 +643,261 @@ def pack_indicator(
         "yoy": yoy,
         "unit": latest.get("unit") or "",
         "note": note,
+    }
+
+
+def _iwencai_query(query: str) -> tuple[list[dict[str, Any]], str | None]:
+    """同步问财。失败返回 ([], reason)，不抛、不伪造。"""
+    try:
+        from routes.iwencai_macro_routes import query_macro
+    except Exception as exc:  # noqa: BLE001
+        return [], f"问财模块不可用：{str(exc)[:80]}"
+    try:
+        payload = query_macro(query=query, page=1, limit=5)
+    except Exception as exc:  # noqa: BLE001
+        return [], f"问财额度受限或调用失败：{str(exc)[:120]}"
+    if not isinstance(payload, dict):
+        return [], "问财响应无法解析"
+    if "datas" not in payload:
+        return [], "问财额度受限"
+    datas = payload.get("datas")
+    if not isinstance(datas, list) or not datas:
+        return [], "问财未返回有效行"
+    rows = [row for row in datas if isinstance(row, dict)]
+    if not rows:
+        return [], "问财未返回有效行"
+    return rows, None
+
+
+def _iwencai_point(row: dict[str, Any]) -> tuple[date | None, float | None]:
+    raw_d = row.get("时间") if row.get("时间") is not None else row.get("date")
+    raw_v = row.get("指标值") if row.get("指标值") is not None else row.get("value")
+    return _as_date(raw_d), _as_float(raw_v)
+
+
+def _ingest_cn_from_iwencai() -> list[dict[str, Any]]:
+    notes: list[dict[str, Any]] = []
+    have = latest_map("cn_macro_monthly")
+    for indicator, query, unit in CN_IWENCAI_SPECS:
+        if have.get(indicator) and have[indicator].get("value") is not None:
+            notes.append({"ok": True, "indicator": indicator, "source": "问财/库", "skipped": "已有"})
+            continue
+        rows, err = _iwencai_query(query)
+        if err:
+            notes.append({"ok": False, "indicator": indicator, "source": "问财", "error": err})
+            continue
+        batch: list[tuple[str, date, float, str, str]] = []
+        for row in rows:
+            d, v = _iwencai_point(row)
+            if d is None or v is None:
+                continue
+            batch.append((indicator, date(d.year, d.month, 1), v, unit, "问财"))
+        if not batch:
+            notes.append({"ok": False, "indicator": indicator, "source": "问财", "error": "问财未返回有效行"})
+            continue
+        n = upsert_rows("cn_macro_monthly", batch)
+        notes.append({"ok": n > 0, "indicator": indicator, "source": "问财", "rows": n})
+    return notes
+
+
+def _sql_rows(sql: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(sql, args).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("macro sql fail err=%s", exc)
+        return []
+    out: list[dict[str, Any]] = []
+    for row in rows or []:
+        out.append(dict(row) if not isinstance(row, dict) else row)
+    return out
+
+
+def _ingest_dxy_from_gold() -> dict[str, Any]:
+    rows = _sql_rows(
+        "SELECT trade_date, dxy FROM gold_pm_daily_snapshot "
+        "WHERE dxy IS NOT NULL ORDER BY trade_date ASC"
+    )
+    batch: list[tuple[str, date, float, str, str]] = []
+    for row in rows:
+        d = _as_date(row.get("trade_date"))
+        v = _as_float(row.get("dxy"))
+        if d is None or v is None:
+            continue
+        batch.append(("dxy", d, v, "指数", "gold-extra"))
+    n = upsert_rows("us_macro_monthly", batch) if batch else 0
+    return {"ok": n > 0, "indicator": "dxy", "source": "gold-extra", "rows": n}
+
+
+def _ingest_usdcny_from_cache() -> dict[str, Any]:
+    rows = _sql_rows(
+        "SELECT price, fetched_at, source FROM realtime_quote_cache WHERE symbol='USDCNY'"
+    )
+    if not rows:
+        return {"ok": False, "indicator": "usdcny", "source": "quote-cache", "error": "库空"}
+    row = rows[0]
+    v = _as_float(row.get("price"))
+    d = _as_date(row.get("fetched_at")) or date.today()
+    if v is None:
+        return {"ok": False, "indicator": "usdcny", "source": "quote-cache", "error": "无有效价"}
+    src = str(row.get("source") or "quote-cache")[:32]
+    n = upsert_rows("cn_macro_monthly", [("usdcny", d, v, "CNY", src)])
+    return {"ok": n > 0, "indicator": "usdcny", "source": src, "rows": n}
+
+
+def _ingest_us_overlays() -> list[dict[str, Any]]:
+    notes = [_ingest_dxy_from_gold()]
+    return notes
+
+
+def _ingest_cn_10y() -> dict[str, Any]:
+    rows = _sql_rows(
+        "SELECT trade_date, cn_10y FROM bond_curve_daily "
+        "WHERE cn_10y IS NOT NULL ORDER BY trade_date ASC"
+    )
+    batch: list[tuple[str, date, float, str, str]] = []
+    for row in rows:
+        d = _as_date(row.get("trade_date"))
+        v = _as_float(row.get("cn_10y"))
+        if d is None or v is None:
+            continue
+        batch.append(("cn_10y", d, v, "%", "中债官网"))
+    n = upsert_rows("cn_macro_monthly", batch) if batch else 0
+    return {"ok": n > 0, "indicator": "cn_10y", "source": "中债官网", "rows": n}
+
+
+def _ingest_cn_credit_spread() -> dict[str, Any]:
+    rows = _sql_rows(
+        "SELECT c.trade_date, c.yield_val AS credit, d.cn_10y AS gov "
+        "FROM bond_curve_credit c "
+        "JOIN bond_curve_daily d ON c.trade_date=d.trade_date "
+        "WHERE c.curve_type='mtn_aaa' AND ABS(c.term-10)<0.01 "
+        "AND d.cn_10y IS NOT NULL ORDER BY c.trade_date ASC"
+    )
+    batch: list[tuple[str, date, float, str, str]] = []
+    for row in rows:
+        d = _as_date(row.get("trade_date"))
+        credit = _as_float(row.get("credit"))
+        gov = _as_float(row.get("gov"))
+        if d is None or credit is None or gov is None:
+            continue
+        batch.append(("cn_credit_spread", d, (credit - gov) * 100.0, "bp", "中债利差"))
+    n = upsert_rows("cn_macro_monthly", batch) if batch else 0
+    return {"ok": n > 0, "indicator": "cn_credit_spread", "source": "中债利差", "rows": n}
+
+
+def _ingest_cn_hs300() -> dict[str, Any]:
+    now = datetime.now(BJ_TZ)
+    end = now.strftime("%Y%m%d")
+    rows = _tushare_records("index_daily", ts_code="000300.SH", start_date="20180101", end_date=end)
+    batch: list[tuple[str, date, float, str, str]] = []
+    for row in rows:
+        d = _as_date(row.get("trade_date"))
+        v = _as_float(row.get("close"))
+        if d is None or v is None:
+            continue
+        batch.append(("hs300", d, v, "点", "tushare"))
+    n = upsert_rows("cn_macro_monthly", batch) if batch else 0
+    return {"ok": n > 0, "indicator": "hs300", "source": "tushare", "rows": n}
+
+
+def _ingest_cn_overlays() -> list[dict[str, Any]]:
+    return [
+        _ingest_cn_10y(),
+        _ingest_cn_credit_spread(),
+        _ingest_cn_hs300(),
+        _ingest_usdcny_from_cache(),
+    ]
+
+
+def percentile_1y(table: str, indicator: str) -> dict[str, Any]:
+    """最近约 1 年样本的当前值分位（0-100）。样本不足返回 None。"""
+    pts = read_series(table, indicator, limit=400)
+    if not pts:
+        return {"indicator": indicator, "percentile": None, "n": 0, "value": None, "note": "库空"}
+    latest = pts[-1]
+    latest_d = _as_date(latest.get("date"))
+    if latest_d is None:
+        return {"indicator": indicator, "percentile": None, "n": 0, "value": None, "note": "日期无效"}
+    cutoff = latest_d - timedelta(days=365)
+    window = [p for p in pts if (_as_date(p.get("date")) or date.min) >= cutoff]
+    vals = [float(p["value"]) for p in window if p.get("value") is not None]
+    cur = _as_float(latest.get("value"))
+    if cur is None or len(vals) < 8:
+        return {
+            "indicator": indicator,
+            "percentile": None,
+            "n": len(vals),
+            "value": cur,
+            "date": latest.get("date"),
+            "note": f"样本不足 n={len(vals)}",
+        }
+    below = sum(1 for v in vals if v <= cur)
+    pct = round(100.0 * below / len(vals), 1)
+    return {
+        "indicator": indicator,
+        "percentile": pct,
+        "n": len(vals),
+        "value": cur,
+        "date": latest.get("date"),
+        "unit": latest.get("unit") or "",
+        "note": f"1年分位 n={len(vals)}，{latest.get('date')}",
+    }
+
+
+def inversion_monitor(indicator: str) -> dict[str, Any]:
+    """收益率曲线倒挂：当前值、深度、连续倒挂天数。读日频 keep 序列。"""
+    pts = read_series("us_macro_monthly", indicator, limit=900)
+    if not pts:
+        return {
+            "indicator": indicator,
+            "inverted": None,
+            "current": None,
+            "depth": None,
+            "days": None,
+            "since": None,
+            "note": "库空",
+        }
+    latest = pts[-1]
+    cur = _as_float(latest.get("value"))
+    if cur is None:
+        return {
+            "indicator": indicator,
+            "inverted": None,
+            "current": None,
+            "depth": None,
+            "days": None,
+            "since": None,
+            "note": "无有效值",
+        }
+    inverted = cur < 0
+    depth = round(abs(cur), 4) if inverted else 0.0
+    days = 0
+    since = None
+    if inverted:
+        for p in reversed(pts):
+            v = _as_float(p.get("value"))
+            if v is None or v >= 0:
+                break
+            days += 1
+            since = p.get("date")
+    return {
+        "indicator": indicator,
+        "inverted": inverted,
+        "current": cur,
+        "depth": depth,
+        "days": days,
+        "since": since,
+        "date": latest.get("date"),
+        "unit": latest.get("unit") or "pp",
+        "note": (
+            f"倒挂 {days} 天，深度 {depth}pp，自 {since}"
+            if inverted
+            else f"未倒挂，当前 {cur}pp，{latest.get('date')}"
+        ),
     }
