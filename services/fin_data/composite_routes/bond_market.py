@@ -16,7 +16,8 @@ bond-macro-ext：bond_macro_daily 各 indicator 最新值优先；缺项才问�
   美债：/tushare/rate/us-tycr + us-trycr（Treasury T+1）
   资金：/tushare/rate/shibor + /lpr
   期货：/tushare/fut/mapping + /fut/daily（T/TF/TS）
-  ETF / 汇率：/web/quote；DXY 可回退 gold-market-extra
+  ETF / 汇率：/web/quote（yahoo）→ 腾讯 realtime/quotes → realtime_quote_cache
+  DXY：yahoo → gold-market-extra → DB；USDCNY：yahoo → 腾讯 whUSDCNY → DB
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ import httpx
 from fastapi import APIRouter, Query
 
 from ._fetchers import fetch_json, get_client
+from core.quote_cache import cache_quote, read_quote_cache
 
 log = logging.getLogger("fin-data.bond-market")
 
@@ -83,6 +85,11 @@ US_CURVE_11 = (
 FUT_MAP = (("T", "T.CFX"), ("TF", "TF.CFX"), ("TS", "TS.CFX"))
 ETF_SYMBOLS = ("TLT", "IEF", "SHY", "HYG", "LQD")
 ETF_QUOTE_RETRY = frozenset({"HYG", "LQD"})
+# yfinance 并发易被限流（LQD 实测超时）；并行度 2，失败走腾讯/DB
+_YF_BOND_SEM = asyncio.Semaphore(2)
+YF_ITEM_TIMEOUT = 8.0
+TC_ITEM_TIMEOUT = 3.0
+GOLD_EXTRA_TIMEOUT = 8.0
 SRC_FUNDING_IWC = "问财源"
 Q_DR007_LATEST = "DR007 银行间质押式回购 7天 最新"
 Q_DR007_HIST = "银行间质押式回购加权利率 DR007 历史 30天"
@@ -579,76 +586,241 @@ async def _fut_one(label: str, ts_code: str) -> dict[str, Any] | None:
     }
 
 
-async def _web_quote(symbol: str, market: str = "US") -> dict[str, Any] | None:
-    """web/quote 单次；HYG/LQD 失败再延迟 2s 重试一次，避免整体拉长。"""
-    async def _once() -> dict[str, Any] | None:
-        payload = await _safe_get(
-            "/api/v1/web/quote",
-            {"symbol": symbol, "market": market},
-        )
-        if not isinstance(payload, dict) or payload.get("success") is False:
-            return None
-        price = _as_float(payload.get("price"))
-        if price is None:
-            return None
-        return {
-            "symbol": symbol,
-            "price": price,
-            "change_abs": _as_float(payload.get("change_abs")),
-            "change_pct": _as_float(payload.get("change_pct")),
-            "source": payload.get("source") or SRC_ETF,
-            "stale": bool(payload.get("_stale")),
-        }
+def _quote_ok(
+    symbol: str,
+    price: Any,
+    change_pct: Any,
+    source: str,
+    **extra: Any,
+) -> dict[str, Any]:
+    return {
+        "symbol": symbol,
+        "price": price,
+        "change_pct": _as_float(change_pct),
+        "source": source,
+        "available": True,
+        **extra,
+    }
 
-    out = await _once()
+
+def _quote_miss(symbol: str) -> dict[str, Any]:
+    return {"symbol": symbol, "available": False}
+
+
+def _quote_from_cache_row(symbol: str, row: dict[str, Any]) -> dict[str, Any]:
+    """DB 兜底：source 标 db_cache:原source，note 带 fetched_at，不伪装新鲜。"""
+    src = str(row.get("source") or "unknown")
+    fetched = str(row.get("fetched_at") or "")
+    return {
+        "symbol": symbol,
+        "price": row.get("price"),
+        "change_pct": row.get("change_pct"),
+        "source": f"db_cache:{src}",
+        "available": True,
+        "note": f"DB缓存 {fetched}".strip(),
+    }
+
+
+def _tencent_item(raw: Any, tencent_sym: str) -> dict[str, Any] | None:
+    items = (raw or {}).get("items") or []
+    it = None
+    if isinstance(items, dict):
+        it = items.get(tencent_sym)
+    elif isinstance(items, list):
+        for cand in items:
+            if isinstance(cand, dict) and str(cand.get("symbol") or "") == tencent_sym:
+                it = cand
+                break
+        if it is None and items and isinstance(items[0], dict):
+            it = items[0]
+    if not isinstance(it, dict):
+        return None
+    price = _as_float(it.get("last") or it.get("price"))
+    if price is None or price <= 0:
+        return None
+    return {
+        "price": price,
+        "change_pct": _as_float(it.get("change_percent") or it.get("change_pct")),
+    }
+
+
+async def _yf_quote_once(symbol: str, market: str = "US") -> dict[str, Any] | None:
+    """单次 web/quote。超时/失败返回 None，不做 HYG/LQD 重试（后面有腾讯/DB）。"""
+    try:
+        payload = await asyncio.wait_for(
+            fetch_json("/api/v1/web/quote", {"symbol": symbol, "market": market}),
+            timeout=YF_ITEM_TIMEOUT,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond yf quote fail %s: %s", symbol, exc)
+        return None
+    if not isinstance(payload, dict) or payload.get("success") is False:
+        return None
+    price = _as_float(payload.get("price"))
+    if price is None or price <= 0:
+        return None
+    return {
+        "symbol": symbol,
+        "price": price,
+        "change_abs": _as_float(payload.get("change_abs")),
+        "change_pct": _as_float(payload.get("change_pct")),
+        "source": payload.get("source") or "yahoo",
+        "stale": bool(payload.get("_stale")),
+        "available": True,
+    }
+
+
+async def _web_quote(symbol: str, market: str = "US") -> dict[str, Any] | None:
+    """兼容旧调用：单次 yahoo；HYG/LQD 失败再延迟 2s 重试一次。"""
+    out = await _yf_quote_once(symbol, market)
     if out is None and symbol in ETF_QUOTE_RETRY:
         await asyncio.sleep(2.0)
-        out = await _once()
+        out = await _yf_quote_once(symbol, market)
     return out
 
 
-async def _fx_block() -> dict[str, Any]:
-    dxy_web, usdcny, extra = await asyncio.gather(
-        _web_quote("DX-Y.NYB", "US"),
-        _web_quote("USDCNY=X", "US"),
-        _safe_get("/api/v1/composite/gold-market-extra"),
+async def _fetch_tencent_us(symbol: str) -> dict[str, Any] | None:
+    tencent_sym = "us" + symbol
+    try:
+        raw = await asyncio.wait_for(
+            fetch_json("/api/v1/realtime/quotes", {"symbols": tencent_sym}),
+            timeout=TC_ITEM_TIMEOUT,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond tencent etf fail %s: %s", symbol, exc)
+        return None
+    got = _tencent_item(raw, tencent_sym)
+    if not got:
+        return None
+    return _quote_ok(symbol, got["price"], got["change_pct"], "tencent")
+
+
+async def _fetch_tencent_usdcny() -> dict[str, Any] | None:
+    try:
+        raw = await asyncio.wait_for(
+            fetch_json("/api/v1/realtime/quotes", {"symbols": "whUSDCNY"}),
+            timeout=TC_ITEM_TIMEOUT,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond tencent usdcny fail: %s", exc)
+        return None
+    got = _tencent_item(raw, "whUSDCNY")
+    if not got:
+        return None
+    return _quote_ok("USDCNY", got["price"], got["change_pct"], "tencent")
+
+
+async def _fetch_gold_extra() -> Any:
+    try:
+        return await asyncio.wait_for(
+            fetch_json("/api/v1/composite/gold-market-extra"),
+            timeout=GOLD_EXTRA_TIMEOUT,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond gold-extra fail: %s", exc)
+        return None
+
+
+async def _etf_quote(symbol: str) -> dict[str, Any]:
+    """ETF 三级降级：yahoo → 腾讯 us{symbol} → DB。成功即 cache_quote 落库。"""
+    try:
+        async with _YF_BOND_SEM:
+            yf = await _yf_quote_once(symbol)
+        if yf and yf.get("price") is not None:
+            src = str(yf.get("source") or "yahoo")
+            await cache_quote(symbol, yf["price"], yf.get("change_pct"), src)
+            return yf
+        tc = await _fetch_tencent_us(symbol)
+        if tc:
+            await cache_quote(symbol, tc["price"], tc.get("change_pct"), "tencent")
+            return tc
+        cached = await read_quote_cache(symbol)
+        if cached and cached.get("price"):
+            return _quote_from_cache_row(symbol, cached)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond etf quote fail %s: %s", symbol, exc)
+        try:
+            cached = await read_quote_cache(symbol)
+            if cached and cached.get("price"):
+                return _quote_from_cache_row(symbol, cached)
+        except Exception:  # noqa: BLE001
+            pass
+    return _quote_miss(symbol)
+
+
+def _dxy_from_gold_extra(extra: Any) -> dict[str, Any] | None:
+    if not isinstance(extra, dict):
+        return None
+    raw = extra.get("dxy")
+    if not isinstance(raw, dict) or not raw.get("available"):
+        return None
+    price = _as_float(raw.get("value") if raw.get("value") is not None else raw.get("price"))
+    if price is None or price <= 0:
+        return None
+    return _quote_ok(
+        "DXY",
+        price,
+        raw.get("change_pct"),
+        "gold-extra",
+        date=_norm_date(raw.get("trade_date")),
     )
-    dxy: dict[str, Any] | None = None
-    extra_dxy = None
-    if isinstance(extra, dict):
-        raw = extra.get("dxy")
-        if isinstance(raw, dict) and raw.get("available") and _as_float(raw.get("value")) is not None:
-            extra_dxy = {
-                "symbol": "DXY",
-                "price": _as_float(raw.get("value")),
-                "change_pct": _as_float(raw.get("change_pct")),
-                "date": _norm_date(raw.get("trade_date")),
-                "source": raw.get("source") or "gold-market-extra",
-            }
-    # 优先较新的 gold-market-extra；web/quote 常为陈旧缓存
-    if extra_dxy:
-        dxy = extra_dxy
-    elif dxy_web:
-        dxy = {
-            "symbol": "DXY",
-            "price": dxy_web.get("price"),
-            "change_pct": dxy_web.get("change_pct"),
-            "source": dxy_web.get("source") or SRC_FX,
-            "stale": dxy_web.get("stale"),
-        }
-    fx_usdcny = None
-    if usdcny:
-        fx_usdcny = {
-            "symbol": "USDCNY",
-            "price": usdcny.get("price"),
-            "change_pct": usdcny.get("change_pct"),
-            "source": usdcny.get("source") or SRC_FX,
-        }
+
+
+async def _fx_block() -> dict[str, Any]:
+    """DXY: yahoo → gold-extra → DB；USDCNY: yahoo → 腾讯 → DB。不互相阻塞。"""
+    dxy_web, usdcny_web, extra = await asyncio.gather(
+        _yf_quote_once("DX-Y.NYB", "US"),
+        _yf_quote_once("USDCNY=X", "US"),
+        _fetch_gold_extra(),
+    )
+
+    dxy: dict[str, Any]
+    if dxy_web and dxy_web.get("price") is not None:
+        src = str(dxy_web.get("source") or "yahoo")
+        await cache_quote("DXY", dxy_web["price"], dxy_web.get("change_pct"), src)
+        dxy = _quote_ok(
+            "DXY",
+            dxy_web["price"],
+            dxy_web.get("change_pct"),
+            src,
+            stale=dxy_web.get("stale"),
+        )
+    else:
+        extra_dxy = _dxy_from_gold_extra(extra)
+        if extra_dxy:
+            await cache_quote("DXY", extra_dxy["price"], extra_dxy.get("change_pct"), "gold-extra")
+            dxy = extra_dxy
+        else:
+            cached = await read_quote_cache("DXY")
+            if cached and cached.get("price"):
+                dxy = _quote_from_cache_row("DXY", cached)
+            else:
+                dxy = _quote_miss("DXY")
+
+    fx_usdcny: dict[str, Any]
+    if usdcny_web and usdcny_web.get("price") is not None:
+        src = str(usdcny_web.get("source") or "yahoo")
+        await cache_quote(
+            "USDCNY", usdcny_web["price"], usdcny_web.get("change_pct"), src, currency="CNY"
+        )
+        fx_usdcny = _quote_ok("USDCNY", usdcny_web["price"], usdcny_web.get("change_pct"), src)
+    else:
+        tc = await _fetch_tencent_usdcny()
+        if tc:
+            await cache_quote("USDCNY", tc["price"], tc.get("change_pct"), "tencent", currency="CNY")
+            fx_usdcny = tc
+        else:
+            cached = await read_quote_cache("USDCNY")
+            if cached and cached.get("price"):
+                fx_usdcny = _quote_from_cache_row("USDCNY", cached)
+            else:
+                fx_usdcny = _quote_miss("USDCNY")
+
     return {
         "dxy": dxy,
         "usdcny": fx_usdcny,
         "source": SRC_FX,
-        "note": "DXY 优先 gold-market-extra，其次 web/quote；USDCNY 仅 web/quote",
+        "note": "DXY: yahoo→gold-extra→DB；USDCNY: yahoo→腾讯 whUSDCNY→DB",
     }
 
 
@@ -1283,7 +1455,7 @@ async def _build_overview() -> dict[str, Any]:
         _shibor_latest(),
         _lpr_latest(),
         asyncio.gather(*[_fut_one(lbl, code) for lbl, code in FUT_MAP]),
-        asyncio.gather(*[_web_quote(sym) for sym in ETF_SYMBOLS]),
+        asyncio.gather(*[_etf_quote(sym) for sym in ETF_SYMBOLS]),
         _fx_block(),
         _funding_block(),
     )
@@ -1366,13 +1538,13 @@ async def _build_overview() -> dict[str, Any]:
     futures = [x for x in fut_items if x]
     etfs: list[dict[str, Any]] = []
     for sym, q in zip(ETF_SYMBOLS, etf_items):
-        if q:
+        if isinstance(q, dict):
             etfs.append(q)
-        elif sym in ETF_QUOTE_RETRY:
+        else:
             etfs.append({"symbol": sym, "available": False})
     avail_etf = sum(1 for x in etfs if x.get("price") is not None)
     if avail_etf < len(ETF_SYMBOLS):
-        notes.append(f"ETF 现价仅 {avail_etf}/{len(ETF_SYMBOLS)} 只（web/quote 可能限频）")
+        notes.append(f"ETF 现价仅 {avail_etf}/{len(ETF_SYMBOLS)} 只（yahoo/腾讯/DB 均未取到）")
     if not isinstance(funding, dict):
         funding = {
             "dr007_latest": None,
@@ -1389,8 +1561,9 @@ async def _build_overview() -> dict[str, Any]:
     # 问财空但库有 → 不算 degraded；库也空才降级回退 stale
     if len(cn_curve) == 0 and funding_degraded:
         data_degraded = True
-    if not fx.get("usdcny"):
-        notes.append("USDCNY web/quote 未拿到（常见 yfinance 限频）")
+    usdcny_blk = fx.get("usdcny") if isinstance(fx, dict) else None
+    if not (isinstance(usdcny_blk, dict) and usdcny_blk.get("price") is not None):
+        notes.append("USDCNY yahoo/腾讯/DB 均未拿到")
 
     date_candidates = [p.get("date") for p in cn_curve if p.get("date")]
     if us_tycr and us_tycr.get("date"):

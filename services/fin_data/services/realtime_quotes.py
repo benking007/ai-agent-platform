@@ -152,21 +152,38 @@ def fetch_realtime_quotes(symbols: Optional[List[str]] = None, timeout: float = 
             continue
 
         fields = data_part.split("~")
-        # 重要字段至少需要到 35
-        if len(fields) < 35:
+        # A/美股标准盘口 ≥35 段；外汇(310) 等短报价 ≥4 段（第 4 段=现价）
+        if len(fields) < 4:
             continue
 
         name = fields[1]
         code = fields[2]
         last = _parse_float(fields[3])
-        prev_close = _parse_float(fields[4])
-        open_price = _parse_float(fields[5])
-        volume = _parse_int(fields[6])
-        high = _parse_float(fields[33]) if len(fields) > 33 else 0.0
-        low = _parse_float(fields[34]) if len(fields) > 34 else 0.0
-        change = _parse_float(fields[31]) if len(fields) > 31 else 0.0
-        change_percent = _parse_float(fields[32]) if len(fields) > 32 else 0.0
-        time_str = _parse_time_str(fields[30]) if len(fields) > 30 else ""
+        if len(fields) >= 35:
+            prev_close = _parse_float(fields[4])
+            open_price = _parse_float(fields[5])
+            volume = _parse_int(fields[6])
+            high = _parse_float(fields[33])
+            low = _parse_float(fields[34])
+            change = _parse_float(fields[31])
+            change_percent = _parse_float(fields[32])
+            time_str = _parse_time_str(fields[30])
+        else:
+            # 外汇短格式（已验证 whUSDCNY）：
+            # 310~名称~代码~现价~0~YYYYMMDDhhmmss~...~涨跌额(12)~涨跌幅%(13)~...
+            # 更短行回退：倒数第 2=涨跌额，倒数第 1=涨跌幅
+            prev_close = _parse_float(fields[4]) if len(fields) > 4 else 0.0
+            open_price = _parse_float(fields[6]) if len(fields) > 6 else 0.0
+            volume = 0
+            high = _parse_float(fields[7]) if len(fields) > 7 else 0.0
+            low = _parse_float(fields[8]) if len(fields) > 8 else 0.0
+            if len(fields) >= 14:
+                change = _parse_float(fields[12])
+                change_percent = _parse_float(fields[13])
+            else:
+                change = _parse_float(fields[-2]) if len(fields) >= 6 else 0.0
+                change_percent = _parse_float(fields[-1]) if len(fields) >= 5 else 0.0
+            time_str = _parse_time_str(fields[5]) if len(fields) > 5 else ""
 
         item = QuoteItem(
             symbol=symbol,
