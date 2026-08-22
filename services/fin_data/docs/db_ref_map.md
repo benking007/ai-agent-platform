@@ -1,6 +1,6 @@
 # fin-data 多库 → 单库 代码引用地图
 
-> **现行单库架构（88 表、前缀读路径已上线）见 [`ARCHITECTURE.md`](./ARCHITECTURE.md) / [`DATA_DICTIONARY.md`](./DATA_DICTIONARY.md)。本文为合并前引用地图，保留原样。**
+> **现行单库架构（97 表、前缀读路径已上线）见 [`ARCHITECTURE.md`](./ARCHITECTURE.md) / [`DATA_DICTIONARY.md`](./DATA_DICTIONARY.md)。本文为合并前引用地图，保留原样——它不是数据字典，**全库唯一数据字典为 `DATA_DICTIONARY.md`**（含本文提及的新 6 schema 41 表 + 老表 + gold/bond/缓存表）；`DATABASE.md` 为旧版平铺表说明书（历史参考）。
 >
 > 生成：2026-08-21（只读扫描，未改业务代码、未写库）
 > 目标：把 RDS 上独立 schema（MySQL 的 `CREATE DATABASE`）`core` / `market` / `fundamental` / `flow` / `text` / `ops` 合并进默认库 `fin-data`，表名加前缀，例如 `core.instruments` → `fin-data.core_instruments`。

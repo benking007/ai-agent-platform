@@ -1,6 +1,6 @@
 # fin-data 数据字典（单库模型）
 
-> 更新：2026-08-22。覆盖唯一业务库 `fin-data` 全部 **96** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张见 §F + `bond_*` 5 张见 §G）。
+> 更新：2026-08-22。覆盖唯一业务库 `fin-data` 全部 **97** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张见 §F + 2026-08-21~22 新增 `bond_*` 5 张见 §G + 2026-08-22 新增 `realtime_quote_cache` 1 张见 §H）。
 > 架构与读写路径：[`ARCHITECTURE.md`](./ARCHITECTURE.md)。
 > 字段来源：本文件 2026-08-20 多 schema 抽取、`docs/DATABASE.md`、`data_mirror/_schema.py`、迁移/退役报告、建表 SQL。资料没有的标 **待补**，不编造。
 > 迁入时行数为 `reports/migration_20260820.md` 的 `COUNT(*)`（精确）；老表行数若引自 `db_inventory.md` 则为 InnoDB **估算**，已注明。
@@ -17,9 +17,10 @@
 | `ops_*` | 6 | 任务 / 巡检 |
 | `gold_*` | 3 | 贵金属每日快照 / ETF 持仓历史 / CFTC COT（2026-08-21 新增，见 §F） |
 | `bond_*` | 5 | 债券快照 / 曲线历史 / 信用长表 / 宏观日表 / ETF 日线（2026-08-21~22 新增，见 §G） |
+| `realtime_quote_cache` | 1 | 实时报价 DB 缓存（贵金属/债券 yfinance 依赖三级降级末档，2026-08-22 新增，见 §H） |
 | 在用老表 | 40 | 平铺名，crawl / mirror / 运营等 |
 | `cz_strategy_*_bak_20260820` | 7 | cz100 回测备份（误删后恢复） |
-| **合计** | **94** | |
+| **合计** | **97** | |
 
 ---
 
@@ -920,3 +921,18 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | 用途 | 债券 ETF 日线（TLT/IEF/SHY/HYG/LQD），解决 yfinance 限频时走势不可用 |
 | 来源 / 频率 | `crawl_bond_daily` 每日写入 overview etf[]；回填走 `/web/history`（days 上限 365） |
 | 关键字段 | `trade_date`+`symbol` 复合 PK；`close`；`change_pct` |
+
+---
+
+# H. 实时报价缓存 `realtime_quote_cache`（1，2026-08-22 新增）
+
+> 三级降级末档（实时 A → 实时 B → **DB 缓存**），确保页面有数据。
+> 读写辅助：`core/quote_cache.py`（`cache_quote` / `read_quote_cache`；写失败仅日志不阻塞）。
+
+### `realtime_quote_cache`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 实时报价 DB 缓存：贵金属矿股（GDX/GDXJ/SIL/SILJ）+ 债券 ETF（TLT/IEF/SHY/HYG/LQD）+ USDCNY/DXY；任一实时源成功即落库，全源失败时读此表兜底（source 标 `db_cache:<原源>` + fetched_at，不伪装新鲜） |
+| 来源 / 频率 | `gold_cross_ratios._fetch_yf_quote_uncapped` / `gold_miner_spread` / `bond_market._etf_quote`、`_fx_block` 成功时 upsert；读取无 TTL（兜底语义） |
+| 关键字段 | `symbol` VARCHAR(24) PK（GDX / TLT / USDCNY / DXY 等原文大写）；`price` DECIMAL(12,4)；`change_pct` DECIMAL(8,4)；`currency` 默认 USD；`source`（yahoo/tencent/gold-extra/db_cache:*）；`fetched_at` DATETIME；`note` |

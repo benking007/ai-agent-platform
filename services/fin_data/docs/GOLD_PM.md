@@ -1,6 +1,6 @@
 # 贵金属数据专题（GOLD_PM）
 
-> 更新：2026-08-21。覆盖贵金属看板的数据字典、采集链路、复合端点、口径与已知限制。
+> 更新：2026-08-22。覆盖贵金属看板的数据字典、采集链路、复合端点、口径与已知限制。
 > 相关页面：dashboard「贵金属行情」（apps/dashboard/static/findata/page_precious.js）。
 
 ## 1. 定位
@@ -8,8 +8,12 @@
 贵金属模块是 dashboard「贵金属行情」页的数据底座：把**外部抓取、无稳定历史源**的数据
 （GLD/SLV ETF 持仓、DXY、上期所仓单、CFTC COT）持久化到 fin-data MySQL，形成每日快照
 与逐日历史；复合端点读库优先、抓取兜底，前端展示 10 个区块。
+**实时报价三级降级（2026-08-22 起）**：Yahoo → 腾讯 → DB 缓存（`realtime_quote_cache`，
+见数据字典 §H），确保矿股 ETF / 伦敦金等页面数据不空。
 
-## 2. 数据字典（3 张新表，2026-08-21）
+## 2. 数据字典（gold_* 3 张新表 + 共享缓存表，2026-08-21~22）
+
+> `realtime_quote_cache`（GDX/GDXJ/SIL/SILJ 等实时报价 DB 缓存）字段见 [`DATA_DICTIONARY.md`](./DATA_DICTIONARY.md) §H。
 
 ### `gold_pm_daily_snapshot` — 贵金属每日快照（每日一行，PK trade_date）
 
@@ -80,7 +84,8 @@ tushare fut/wsr（仓单区间）       ─┘
 | `gold-market-extra` | GLD/SLV 持仓 + DXY + 金银仓单 + 解读 | 读库优先（当日快照），未命中抓取并回写；ETF/仓单 6h、DXY 30min |
 | `gold-etf-history` | ETF 持仓逐日序列（GLD/SLV，days≤500） | 库 |
 | `gold-extra-history` | 走势序列 gld/slv/dxy/au_wh/ag_wh（days≤365） | GLD/SLV 库；DXY FXCM 重算；仓单 fut/wsr 区间；30min |
-| `gold-cross-ratios` | 金铂/金铜/金油比 + 矿业指数 GDX/GDXJ/SIL/SILJ + 解读（金铜/金油 90 日分位） | yfinance 6h（限频 10min 失败缓存）；国内口径回退 SHFE/INE |
+| `gold-cross-ratios` | 金铂/金铜/金油比 + 矿业指数 GDX/GDXJ/SIL/SILJ + 解读（金铜/金油 90 日分位） | 矿业 ETF 三级降级（Yahoo→腾讯→DB）；金铜/金油国内口径回退 SHFE/INE；成功缓存 6h |
+| `gold-market-extra` | GLD/SLV 持仓 + DXY + 金银仓单 + 解读 + **伦敦金/银现价**（2026-08-22 补值，前端格子不再 '--'） | 读库优先（当日快照），未命中抓取并回写；xau_usd/xag_usd 走 precious-metals → 快照表 |
 | `gold-news-sentiment` | 快讯情绪打分（利多/利空/中性 + 词表匹配） | 60s |
 | `gold-move-attribution` | 异动归因（方向 + 情绪快讯 top3 + 宏观论据） | 无 |
 | `gold-context` | 中长期 5 层论据（金银比/价格分位/TIPS/CFTC/基金跟踪）+ 解读 | CFTC 读 gold_cot_weekly；其余实时 |
@@ -106,7 +111,7 @@ tushare fut/wsr（仓单区间）       ─┘
 
 | 项 | 现状 |
 |---|---|
-| yfinance 限频 | 间歇性限频（GDX 曾 10min 失败缓存后自动恢复）；金铜/金油在限频期走国内口径（SHFE/INE），矿业指数已生效（GDX/GDXJ 日线走 /web/history，冷启动偶发丢 GDXJ/SILJ，二次请求全齐） |
+| yfinance 限频 | **已三级降级（2026-08-22）**：矿业 ETF（GDX/GDXJ/SIL/SILJ）+ 债券 ETF + USDCNY/DXY 走 Yahoo→腾讯/gold-extra→`realtime_quote_cache` DB 兜底，页面不再空白；金铜/金油限频期仍走国内口径（SHFE/INE） |
 | SLV 历史 | 仅 1 日（2026-08-21 起每日追加），走势图显示"历史数据积累中" |
 | CFTC | 周频（周五数据周二发布），有 1-2 天延迟；分位窗口 ≥30 周才有效 |
 | 周末新鲜度 | 快照 trade_date 超 1 天 → gold-market-extra 回落实时抓取并回写 |
@@ -114,6 +119,7 @@ tushare fut/wsr（仓单区间）       ─┘
 
 ## 8. 变更记录
 
+- 2026-08-22 实时缓存层：`realtime_quote_cache` 表 + `core/quote_cache.py`；gold-cross-ratios / gold-miner-spread 三级降级（Yahoo→腾讯→DB，source/fetched_at 如实标注）；gold-market-extra 补 xau_usd/xag_usd（precious-metals→快照表）；资金持仓卡伦敦金/银/金银比格子补实时值（commit 261290b）
 - 2026-08-21 修复：金矿背离指数相关 false→true（新增 /web/history 端点，指数源 tushare→GDX/GDXJ，commit 49d1679）；gold-cross-ratios 矿业指数并发限流（Semaphore(2)+source=yahoo+shield）
 - 2026-08-21 限频治理：yfinance 全局节流（1.5s 最小间隔）+ 429 指数退避（60s→15min 封顶、受限不打上游、缓存优先），_yf_rate 透出（commit 41b82ae）；金铜/金油国际口径恢复（HG=F 694.97 / CL=F 52.86）
 - 2026-08-21 持久化第三批：快照表加 4 列（gsr/xau_usd/xag_usd/tips_10y），FXCM+TIPS 回填 933 行（2023-04~2026-08-20）、DXY 历史 891 行；gold-context 分位改读库（冷 1.9s / 热 16ms，note 标「库，N 样本」）；gold-extra-history dxy 读库（0.41s）；gold_pm_freshness 巡检（cron id=35，工作日 9:30，过期 3 交易日钉钉告警）（commit b5c9cf7）

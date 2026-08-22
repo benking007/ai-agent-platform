@@ -7,6 +7,7 @@
 
 债券模块是 dashboard 债券页的数据底座：中债主源为**官网到期收益率**；问财即期仅作官网失败备用。
 **查询策略（2026-08-22 起）：日频数据库优先**——`bond_curve_daily` / `bond_curve_credit` / `bond_macro_daily` 库新鲜（<3 自然日）直接读库，实时源（官网/tushare/问财）仅补缺并幂等落库；盘中数据（期货/Shibor/美债现价）保持实时。
+**yfinance 依赖项三级降级（2026-08-22 起）**：ETF 5 只实时价 / USDCNY / DXY —— Yahoo → 腾讯（USDCNY 走 whUSDCNY；DXY 无腾讯源走 gold-extra）→ DB 缓存（`realtime_quote_cache`，见数据字典 §H），全源失败才 available=false。
 宏观问财额度受限时读 `bond_macro_daily`（note 标「库，date」），库也空才 null。
 
 **读取端 cn 一律走 `bond_curve_daily`（到期口径）**，不再读 `bond_daily_snapshot.cn_*`（快照 cn 列仅历史兼容）。
@@ -107,7 +108,7 @@ backfill_bond_credit.py ── 近 30 交易日 xlsx ──► bond_curve_credit
 
 | 端点 | 数据 | 缓存/读库 |
 |---|---|---|
-| `bond-overview` | 中债曲线 / 美债 / Shibor / LPR / 期货 / ETF / 汇率 / 资金 | 成功 30min；cn 官网→问财→**曲线表**；funding 空→快照；`dr007_hist`→快照 30 行；盘中块保持实时 |
+| `bond-overview` | 中债曲线 / 美债 / Shibor / LPR / 期货 / ETF / 汇率 / 资金 | 成功 30min；cn 官网→问财→**曲线表**；funding 空→快照；`dr007_hist`→快照 30 行；**ETF/USDCNY/DXY 三级降级（Yahoo→腾讯/gold-extra→realtime_quote_cache）** |
 | `bond-curve` | 中债 / 美债曲线 + 1 年 / 3 年前对比 | 成功 30min；**库优先**（`bond_curve_daily` <3 日）；库陈旧 → 官网/tushare 现查并落库 |
 | `bond-spreads` | 期限利差 + 中美 10Y | 成功 30min；读 `bond_curve_daily` 现算（约 131 点） |
 | `bond-macro-ext` | CPI/PPI/工业增加值/社零/固投/M1/新增贷款 | **库优先**（`bond_macro_daily`）；缺项才问财并落库 |
@@ -138,6 +139,7 @@ backfill_bond_credit.py ── 近 30 交易日 xlsx ──► bond_curve_credit
 | ETF 回填窗口 | `/web/history` days 上限 365（1 年） |
 | 周末新鲜度 | 工作日才采集；MAX(trade_date) 落后 3 个交易日告警；周末官网 HTML 空回退最近交易日 xlsx |
 | loan 指标 | 问财与库均空（前端"—"），待问财额度恢复后采集积累 |
+| ETF 实时价 / USDCNY / DXY | yfinance 限频已三级降级（腾讯/gold-extra/DB 缓存）；DXY 无腾讯源，二级走 gold-extra |
 
 ## 7. 相关文档
 
