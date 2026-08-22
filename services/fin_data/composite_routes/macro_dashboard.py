@@ -1,8 +1,8 @@
-"""/api/v1/composite/macro-* — 宏观分析看板阶段 1+2。
+"""/api/v1/composite/macro-* — 宏观分析看板阶段 1+2+3。
 
 读库优先；库空则实时拉 FRED/汇聚中国宏观并落库；实时失败空+note。
 模块级缓存：成功 30min / 失败 5min。口径：美国季调 / 中国未季调。
-阶段 2：fiscal / property / external / fincond / leading。
+阶段 3：评分 / 美林时钟 / 异动归因 / 简报入口（规则引擎，无 LLM）。
 """
 
 from __future__ import annotations
@@ -11,8 +11,14 @@ import logging
 import time
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
+from core.macro_diagnostics import (
+    diagnose_all,
+    interpret_policy_news,
+    latest_brief,
+    scan_attribution,
+)
 from core.macro_store import (
     ensure_cn_if_empty,
     ensure_us_if_empty,
@@ -282,81 +288,20 @@ def _card_item(country: str, indicator: str, label: str, mmap: dict[str, dict[st
 
 
 def _build_tags(cn: dict[str, dict[str, Any]], us: dict[str, dict[str, Any]]) -> list[str]:
-    tags: list[str] = []
-    cn_ppi = _latest_val(cn, "ppi_yoy")
-    cn_cpi = _latest_val(cn, "cpi_yoy")
-    us_unemp_chg = _yoy_change("us_macro_monthly", "unemp_rate")
-    us_t10y2y = _latest_val(us, "t10y2y")
-    us_core_pce = _latest_val(us, "core_pce_yoy")
-    us_ffr = _latest_val(us, "ffr_target")
-    cn_m1 = _latest_val(cn, "m1_yoy")
-    if cn_ppi is not None and cn_ppi < 0:
-        tags.append("通缩压力")
-    if cn_cpi is not None and cn_cpi < 1:
-        tags.append("内需不足")
-    if us_unemp_chg is not None and us_unemp_chg > 0:
-        tags.append("就业降温")
-    if us_t10y2y is not None and us_t10y2y < 0:
-        tags.append("曲线倒挂")
-    if us_core_pce is not None and us_core_pce > 2.5:
-        tags.append("美国通胀韧性")
-    if us_ffr is not None and us_ffr >= 4.0:
-        tags.append("利率高位")
-    if cn_m1 is not None and cn_m1 < 0:
-        tags.append("资金活化不足")
-    us_deficit = _latest_val(us, "fiscal_deficit")
-    if us_deficit is not None and us_deficit < 0:
-        tags.append("美国财政赤字")
-    cn_house = _latest_val(cn, "house_inv_yoy")
-    if cn_house is not None and cn_house < 0:
-        tags.append("房地产拖累")
-    us_t10y3m = _latest_val(us, "t10y3m")
-    if us_t10y3m is not None and us_t10y3m < 0 and "曲线倒挂" not in tags:
-        tags.append("曲线倒挂")
-    return tags
+    from core.macro_diagnostics import build_problem_tags
+
+    return build_problem_tags(cn, us)
 
 
 def _build_summary(
     cn: dict[str, dict[str, Any]],
     us: dict[str, dict[str, Any]],
     tags: list[str],
+    matrix: dict[str, Any] | None = None,
 ) -> str:
-    bits: list[str] = []
-    cn_gdp = _latest_val(cn, "gdp_yoy")
-    cn_cpi = _latest_val(cn, "cpi_yoy")
-    cn_ppi = _latest_val(cn, "ppi_yoy")
-    cn_m2 = _latest_val(cn, "m2_yoy")
-    us_gdp = _latest_val(us, "gdp_qoq_ann")
-    us_cpi = _latest_val(us, "cpi_yoy")
-    us_unemp = _latest_val(us, "unemp_rate")
-    us_ffr = _latest_val(us, "ffr_target")
-    if cn_gdp is not None:
-        bits.append(f"中国GDP同比{cn_gdp:.1f}%")
-    if cn_cpi is not None and cn_ppi is not None:
-        bits.append(f"CPI/PPI同比{cn_cpi:.1f}%/{cn_ppi:.1f}%")
-    elif cn_cpi is not None:
-        bits.append(f"CPI同比{cn_cpi:.1f}%")
-    if cn_m2 is not None:
-        bits.append(f"M2同比{cn_m2:.1f}%")
-    if us_gdp is not None:
-        bits.append(f"美国GDP环比折年{us_gdp:.1f}%")
-    if us_cpi is not None:
-        bits.append(f"CPI同比{us_cpi:.1f}%")
-    if us_unemp is not None:
-        bits.append(f"失业率{us_unemp:.1f}%")
-    if us_ffr is not None:
-        bits.append(f"联邦基金利率{us_ffr:.2f}%")
-    head = "；".join(bits) if bits else "中美核心宏观数据暂缺"
-    tag_txt = "当前标签：" + "、".join(tags) if tags else "未触发问题标签"
-    text = (
-        f"{head}。口径：中国未季调、美国季调。{tag_txt}。"
-        "数据来自官方序列落库，修订覆盖初值；仅供研究参考，不构成投资建议。"
-    )
-    if len(text) < 100:
-        text += "增长看GDP与工业/零售，通胀看CPI与核心PCE，就业看非农与失业率，货币看社融/M2与美联储资产负债表。"
-    if len(text) > 200:
-        text = text[:200]
-    return text
+    from core.macro_diagnostics import build_summary
+
+    return build_summary(cn, us, tags, matrix)
 
 
 def _ensure_db() -> list[str]:
@@ -378,20 +323,38 @@ async def _build_overview() -> dict[str, Any]:
             mmap = cn if country == "cn" else us
             items.append(_card_item(country, indicator, lab, mmap, table))
         cards[key] = items
-    tags = _build_tags(cn, us)
-    summary = _build_summary(cn, us, tags)
+    try:
+        diag = diagnose_all()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("macro diagnose_all fail err=%s", exc)
+        diag = {}
+        extra.append(f"诊断降级：{str(exc)[:120]}")
+    tags = list(diag.get("tags") or _build_tags(cn, us))
+    summary = str(diag.get("summary") or _build_summary(cn, us, tags, diag.get("matrix")))
     any_ok = any(
         it.get("value") is not None
         for group in cards.values()
         for it in group
     )
-    notes = ["读库优先", f"{NOTE_CN} / {NOTE_US}"]
+    notes = ["读库优先", f"{NOTE_CN} / {NOTE_US}", "阶段3规则引擎"]
     notes.extend(extra)
+    if diag.get("deficit_ratio") and diag["deficit_ratio"].get("note"):
+        notes.append(str(diag["deficit_ratio"]["note"]))
     return {
         "success": any_ok,
         "cards": cards,
         "tags": tags,
         "summary": summary,
+        "score": diag.get("score"),
+        "level": diag.get("level"),
+        "dimension_scores": diag.get("dimension_scores"),
+        "radar": diag.get("radar"),
+        "matrix": diag.get("matrix"),
+        "us": {"score": (diag.get("us") or {}).get("score"), "level": (diag.get("us") or {}).get("level"),
+               "radar": (diag.get("us") or {}).get("radar"), "matrix": (diag.get("us") or {}).get("matrix")},
+        "cn": {"score": (diag.get("cn") or {}).get("score"), "level": (diag.get("cn") or {}).get("level"),
+               "radar": (diag.get("cn") or {}).get("radar"), "matrix": (diag.get("cn") or {}).get("matrix")},
+        "brief": latest_brief(),
         "notes": notes,
         "note": "；".join(notes),
     }
@@ -423,8 +386,61 @@ def _build_module(specs: list[tuple[str, str, str, str, str]]) -> dict[str, Any]
 
 @router.get("/macro-overview")
 async def macro_overview():
-    """中美双列核心指标卡 + 问题标签 + 规则摘要。"""
+    """中美双列核心指标卡 + 问题标签 + 规则摘要 + 评分/象限。"""
     return await _cached_endpoint("overview", _build_overview)
+
+
+@router.get("/macro-diagnostics")
+async def macro_diagnostics():
+    """5 维评分 + 美林时钟（规则引擎）。"""
+    return await _cached_endpoint("diagnostics", _build_diagnostics)
+
+
+@router.get("/macro-attribution")
+async def macro_attribution(days: int = Query(7, ge=1, le=31)):
+    """近 N 日超阈值异动 + 关联快讯。"""
+    return await _cached_endpoint(f"attribution:{int(days)}", lambda: _build_attribution(days))
+
+
+@router.get("/macro-brief")
+async def macro_brief():
+    """最新宏观简报入口（落盘 reports/macro_brief_*.md）。"""
+    pack = latest_brief()
+    pack["success"] = bool(pack.get("available"))
+    return pack
+
+
+async def _build_diagnostics() -> dict[str, Any]:
+    extra = _ensure_db()
+    diag = diagnose_all()
+    diag["success"] = diag.get("score") is not None or bool((diag.get("matrix") or {}).get("us") or (diag.get("matrix") or {}).get("cn"))
+    notes = list(diag.get("notes") or []) if isinstance(diag.get("notes"), list) else []
+    notes.extend(extra)
+    diag["notes"] = notes
+    diag["note"] = "；".join(str(n) for n in notes if n) or "规则引擎评分"
+    return diag
+
+
+async def _build_attribution(days: int) -> dict[str, Any]:
+    extra = _ensure_db()
+    news: list[dict[str, Any]] = []
+    try:
+        from ._fetchers import fetch_json
+
+        raw = await fetch_json("/api/v1/aspd/news/global", {"limit": 50, "page_size": 50})
+        news = [r for r in (raw or {}).get("records") or [] if isinstance(r, dict)]
+    except Exception as exc:  # noqa: BLE001
+        log.warning("attribution news fail err=%s", exc)
+    data = scan_attribution(days=days, news_records=news)
+    policy = interpret_policy_news(news, top=5)
+    data["policy"] = policy
+    notes = list(data.get("notes") or [])
+    notes.extend(extra)
+    if not news:
+        notes.append("快讯源空或拉取失败，异动未关联新闻")
+    data["notes"] = notes
+    data["note"] = "；".join(str(n) for n in notes if n) or data.get("note") or ""
+    return data
 
 
 @router.get("/macro-growth")

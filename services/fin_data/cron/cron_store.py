@@ -38,6 +38,7 @@ SOURCE_COMMANDS = {
     "gold_pm_daily": [_PYTHON, "crawl/crawl_gold_pm.py"],
     "gold_pm_freshness": [_PYTHON, "crawl/crawl_gold_pm_freshness.py"],
     "gold_daily_brief": [_PYTHON, "crawl/crawl_gold_daily_brief.py"],
+    "macro_daily_brief": [_PYTHON, "crawl/crawl_macro_brief.py"],
     "bond_daily": [_PYTHON, "crawl/crawl_bond_daily.py"],
     "fred_macro_daily": [_PYTHON, "crawl/crawl_fred_macro.py"],
     "bond_freshness": [_PYTHON, "crawl/crawl_bond_freshness.py"],
@@ -243,6 +244,11 @@ BUILTIN_CRON_TASKS = {
     "fred_macro_daily": {
         "label": "宏观看板采集（每日 8:45，FRED+中国汇聚）",
         "cron_expr": "45 8 * * *",
+        "enabled": 1,
+    },
+    "macro_daily_brief": {
+        "label": "宏观每日简报（08:55）",
+        "cron_expr": "55 8 * * *",
         "enabled": 1,
     },
 }

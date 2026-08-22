@@ -1,7 +1,8 @@
 /**
- * fin-data 宏观分析看板（阶段 1+2）
+ * fin-data 宏观分析看板（阶段 1+2+3）
  * 后端：/api/v1/composite/macro-overview|growth|inflation|employment|money
  *                 |fiscal|property|external|fincond|leading
+ *                 |attribution|diagnostics|brief
  * 模式：IIFE + FD.registerPage('macro-board', init)，原生 ES5
  */
 (function () {
@@ -27,6 +28,7 @@
     { key: 'external', label: '外部部门', path: 'composite/macro-external' },
     { key: 'fincond', label: '金融条件', path: 'composite/macro-fincond' },
     { key: 'leading', label: '领先预期', path: 'composite/macro-leading' },
+    { key: 'attribution', label: '异动', path: 'composite/macro-attribution' },
   ];
 
   var CARD_GROUPS = [
@@ -208,6 +210,169 @@
     );
   }
 
+  function renderScoreBoard(data) {
+    var host = $('macro-score-board');
+    if (!host) return;
+    host.innerHTML = '';
+    if (!data) {
+      host.style.display = 'none';
+      return;
+    }
+    host.style.display = '';
+    var us = data.us || {};
+    var cn = data.cn || {};
+    var mx = data.matrix || {};
+    var usMx = mx.us || us.matrix || {};
+    var cnMx = mx.cn || cn.matrix || {};
+    var grid = el('div', { className: 'stat-grid' });
+    function badgeCard(title, score, level, text) {
+      var lv = level || '—';
+      var cls = (lv === '过热' || lv === '滞胀') ? 'badge-danger'
+        : (lv === '复苏' ? 'badge-success' : 'badge-muted');
+      return el('div', { className: 'card', style: { padding: '10px 12px' } },
+        el('div', { className: 'text-muted', style: { fontSize: '12px' } }, title),
+        el('div', { style: { fontSize: '22px', fontWeight: '600' } }, dash(score, 1)),
+        el('div', { style: { marginTop: '4px' } },
+          el('span', { className: 'badge ' + cls }, lv)
+        ),
+        el('div', { className: 'text-muted', style: { fontSize: '11px', marginTop: '6px' } }, text || '')
+      );
+    }
+    grid.appendChild(badgeCard('综合评分', data.score, data.level, '中美分位均值 · 规则引擎'));
+    grid.appendChild(badgeCard('中国象限', cn.score, cnMx.quadrant || cn.level, cnMx.text || cnMx.note || ''));
+    grid.appendChild(badgeCard('美国象限', us.score, usMx.quadrant || us.level, usMx.text || usMx.note || ''));
+    host.appendChild(grid);
+    var charts = el('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginTop: '12px' } });
+    var radarEl = el('div', { id: 'macro-radar-chart', style: { height: '260px' } });
+    var quadEl = el('div', { id: 'macro-quad-chart', style: { height: '260px' } });
+    charts.appendChild(radarEl);
+    charts.appendChild(quadEl);
+    host.appendChild(charts);
+    renderRadar(radarEl, data);
+    renderQuadrant(quadEl, usMx, cnMx);
+    var brief = data.brief || {};
+    if (brief.available && brief.url) {
+      host.appendChild(el('div', { style: { marginTop: '8px', fontSize: '12px' } },
+        el('a', { href: brief.url, target: '_blank', rel: 'noopener' },
+          '今日简报 ' + (brief.filename || brief.date || '')
+        )
+      ));
+    } else {
+      host.appendChild(el('div', { className: 'text-muted', style: { marginTop: '8px', fontSize: '12px' } },
+        (brief.note || '简报尚未生成') + ' · 每日 08:55 落盘'
+      ));
+    }
+  }
+
+  function renderRadar(node, data) {
+    if (!node || !data) return;
+    var usR = (data.us && data.us.radar) || (data.radar && data.radar.us) || {};
+    var cnR = (data.cn && data.cn.radar) || (data.radar && data.radar.cn) || {};
+    var inds = usR.indicators || cnR.indicators || ['增长', '通胀', '就业', '货币信用', '外部'];
+    function nums(arr) {
+      var out = [];
+      var i, n;
+      for (i = 0; i < inds.length; i++) {
+        n = arr && arr[i] != null ? Number(arr[i]) : 0;
+        out.push(isFinite(n) ? n : 0);
+      }
+      return out;
+    }
+    var c = themeColors();
+    initMacroChart(node, {
+      tooltip: { backgroundColor: c.tipBg, borderColor: c.tipBorder, textStyle: { color: c.tipText, fontSize: 12 } },
+      legend: { data: ['中国', '美国'], textStyle: { color: c.axis, fontSize: 11 } },
+      radar: {
+        indicator: inds.map(function (name) { return { name: name, max: 100 }; }),
+        axisName: { color: c.axis, fontSize: 11 },
+        splitLine: { lineStyle: { color: c.split } },
+        splitArea: { areaStyle: { color: ['transparent', 'transparent'] } },
+      },
+      series: [{
+        type: 'radar',
+        data: [
+          { name: '中国', value: nums(cnR.values), lineStyle: { color: c.line2 } },
+          { name: '美国', value: nums(usR.values), lineStyle: { color: c.accent } },
+        ],
+      }],
+    });
+  }
+
+  function renderQuadrant(node, usMx, cnMx) {
+    if (!node) return;
+    var c = themeColors();
+    function pt(mx, name) {
+      if (!mx || mx.growth_delta == null || mx.inflation_delta == null) return null;
+      return {
+        name: name + ' ' + (mx.quadrant || ''),
+        value: [Number(mx.growth_delta), Number(mx.inflation_delta)],
+      };
+    }
+    var data = [];
+    var a = pt(cnMx, '中国');
+    var b = pt(usMx, '美国');
+    if (a) data.push(a);
+    if (b) data.push(b);
+    initMacroChart(node, {
+      tooltip: { backgroundColor: c.tipBg, borderColor: c.tipBorder, textStyle: { color: c.tipText, fontSize: 12 } },
+      grid: { left: 48, right: 16, top: 28, bottom: 32 },
+      xAxis: {
+        type: 'value', name: '增长Δ',
+        axisLabel: { color: c.axis },
+        splitLine: { lineStyle: { color: c.split } },
+        axisLine: { lineStyle: { color: c.axis } },
+      },
+      yAxis: {
+        type: 'value', name: '通胀Δ',
+        axisLabel: { color: c.axis },
+        splitLine: { lineStyle: { color: c.split } },
+        axisLine: { lineStyle: { color: c.axis } },
+      },
+      series: [{
+        type: 'scatter',
+        symbolSize: 16,
+        data: data,
+        itemStyle: { color: c.accent },
+        label: { show: true, formatter: '{b}', color: c.axis, fontSize: 11, position: 'right' },
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          lineStyle: { type: 'dashed', color: c.axis },
+          data: [{ xAxis: 0 }, { yAxis: 0 }],
+        },
+      }],
+    });
+  }
+
+  function renderAttrList(host, items, note) {
+    if (!host) return;
+    host.innerHTML = '';
+    host.appendChild(el('div', { style: { fontWeight: '600', fontSize: '13px', marginBottom: '8px' } },
+      '数据异动'));
+    if (note) {
+      host.appendChild(el('div', { className: 'text-muted', style: { fontSize: '12px', marginBottom: '8px' } }, note));
+    }
+    if (!items || !items.length) {
+      host.appendChild(el('div', { className: 'text-muted' }, '近 7 日无超阈值异动'));
+      return;
+    }
+    var i, it, chg, news0;
+    for (i = 0; i < items.length; i++) {
+      it = items[i];
+      chg = it.change == null ? null : Number(it.change);
+      news0 = (it.news && it.news[0] && it.news[0].title) ? it.news[0].title : '';
+      host.appendChild(el('div', { className: 'card', style: { padding: '8px 10px', marginBottom: '6px' } },
+        el('div', { style: { fontSize: '13px' } },
+          (it.country === 'us' ? '美 · ' : '中 · ') + (it.label || it.indicator) +
+          '  ' + dash(it.value, 2) + '（Δ' + (chg == null ? '—' : ((chg > 0 ? '+' : '') + dash(chg, 2))) + '）'
+        ),
+        el('div', { className: 'text-muted', style: { fontSize: '11px' } },
+          (it.note || '') + (news0 ? ' · ' + news0 : '')
+        )
+      ));
+    }
+  }
+
   function renderOverview(data) {
     var host = $('macro-overview-cards');
     if (!host) return;
@@ -294,6 +459,16 @@
     if (meta) meta.textContent = (data && data.note) || '';
     renderHeatmap(data && data.heatmap);
     renderInversion(data && data.inversion);
+    if (data && data.kind === 'attribution') {
+      var attrHost = $('macro-attr-panel');
+      if (attrHost) attrHost.style.display = '';
+      if (chartEl) chartEl.style.display = 'none';
+      renderAttrList(attrHost, data.items, data.note);
+      return;
+    }
+    var attrHost2 = $('macro-attr-panel');
+    if (attrHost2 && _tab !== 'attribution') attrHost2.style.display = 'none';
+    if (chartEl) chartEl.style.display = '';
     if (!chartEl) return;
     if (!data || !data.items || !data.items.length) {
       showEmpty(chartEl, '暂无序列');
@@ -445,9 +620,20 @@
       if (meta) {
         meta.textContent = (data && data._cached ? '缓存 · ' : '') + ((data && data.note) || '');
       }
+      renderScoreBoard(data);
       renderTags(data && data.tags);
       if (summary) summary.textContent = (data && data.summary) || '—';
       renderOverview(data);
+      var peek = $('macro-attr-peek');
+      if (peek) {
+        try {
+          var attr = await api('composite/macro-attribution?days=7', { timeoutMs: 30000 });
+          renderAttrList(peek, attr && attr.items, attr && attr.note);
+        } catch (e2) {
+          peek.innerHTML = '';
+          peek.appendChild(el('div', { className: 'text-muted' }, '异动列表暂不可用'));
+        }
+      }
     } catch (err) {
       if (tags) showError(tags, '总览加载失败：' + err.message);
       if (cards) showError(cards, '总览加载失败：' + err.message);
@@ -488,6 +674,7 @@
 
   function buildShell(list) {
     list.innerHTML = '';
+    list.appendChild(el('div', { className: 'card', style: { marginBottom: '12px', padding: '12px' }, id: 'macro-score-board' }));
     list.appendChild(el('div', { className: 'card', style: { marginBottom: '12px' } },
       el('div', { className: 'card-header' },
         el('h4', { className: 'card-title' }, '问题标签'),
@@ -500,6 +687,7 @@
       el('div', { id: 'macro-summary', style: { fontSize: '13px', lineHeight: '1.7' } })
     ));
     list.appendChild(el('div', { id: 'macro-overview-cards' }));
+    list.appendChild(el('div', { id: 'macro-attr-peek', className: 'card', style: { margin: '12px 0', padding: '12px' } }));
     var tabBar = el('div', { className: 'tabs', id: 'macro-module-tabs' });
     var i, btn;
     for (i = 0; i < TABS.length; i++) {
@@ -521,6 +709,7 @@
         el('h4', { className: 'card-title' }, '模块趋势'),
         el('span', { className: 'text-muted', id: 'macro-module-meta', style: { fontSize: '12px' } })
       ),
+      el('div', { id: 'macro-attr-panel', style: { display: 'none' } }),
       el('div', { id: 'macro-module-chart', style: { height: '360px' } })
     ));
   }

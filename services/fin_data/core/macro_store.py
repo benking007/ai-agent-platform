@@ -850,6 +850,47 @@ def percentile_1y(table: str, indicator: str) -> dict[str, Any]:
     }
 
 
+def recently_touched(table: str, days: int = 7) -> list[dict[str, Any]]:
+    """近 N 日 collected_at / reported_at 有写入的指标（不伪造）。"""
+    if table not in {"us_macro_monthly", "cn_macro_monthly"}:
+        return []
+    cutoff = _now() - timedelta(days=max(1, int(days)))
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                f"SELECT indicator, MAX(obs_date) AS obs_date, "
+                f"MAX(collected_at) AS collected_at, MAX(reported_at) AS reported_at "
+                f"FROM {table} "
+                f"WHERE collected_at>=%s OR reported_at>=%s "
+                f"GROUP BY indicator",
+                (cutoff, cutoff),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("macro recently_touched fail table=%s err=%s", table, exc)
+        return []
+    out: list[dict[str, Any]] = []
+    for row in rows or []:
+        data = dict(row) if not isinstance(row, dict) else row
+        key = str(data.get("indicator") or "").strip()
+        if not key:
+            continue
+        d = _as_date(data.get("obs_date"))
+        out.append(
+            {
+                "indicator": key,
+                "obs_date": d.isoformat() if d else None,
+                "collected_at": str(data.get("collected_at") or ""),
+                "reported_at": str(data.get("reported_at") or ""),
+            }
+        )
+    return out
+
+
 def inversion_monitor(indicator: str) -> dict[str, Any]:
     """收益率曲线倒挂：当前值、深度、连续倒挂天数。读日频 keep 序列。"""
     pts = read_series("us_macro_monthly", indicator, limit=900)
