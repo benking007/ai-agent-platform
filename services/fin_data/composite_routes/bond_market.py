@@ -1,11 +1,13 @@
 """/api/v1/composite/bond-* — 债券看板 MVP 聚合。
 
-内部 HTTP（fetch_json / POST macro/query）+ 问财空时读库。
-bond-overview：中债官网到期 → 问财即期 → bond_curve_daily（cn）；funding 空 → 快照 dr007/政策。
-bond-curve：中债最新点走官网（失败回问财/曲线表）；美债现查优先，1年/3年前对比优先读库。
-bond-credit-curve：中债官网信用债曲线 + 国债并排（利差现算）。
-bond-spreads：中债/中美利差读 bond_curve_daily 现算，美债区间仍现查；读库失败回问财。
-bond-macro-ext：问财失败 → bond_macro_daily 最新各 indicator（note 标「库，date」）。
+日频端点库优先：库新鲜（<3 自然日）直接用库，实时源仅补缺/更新。
+bond-overview：cn 走曲线表/官网（保持）；funding 读库（保持）；期货/Shibor/美债仍实时。
+bond-curve cn：bond_curve_daily 到期口径（source 含中债官网）新鲜则用库，否则官网+落库。
+bond-curve us：us_* 新鲜则用库，否则 tushare us-tycr 现查+落库。
+bond-credit-curve：bond_curve_credit 新鲜则用库+同日国债，否则官网+落库。
+bond-spreads：中债/中美利差读 bond_curve_daily 现算，美债区间仍现查。
+bond-macro-ext：bond_macro_daily 各 indicator 最新值优先；缺项才问财并落库。
+历史：bond-credit-spread-history / bond-macro-history / bond-etf-history 纯库查询。
 模块级缓存：成功 30min / 失败 5min。问财并发 ≤4；单项失败置空，整体仍 200。
 
 数据源：
@@ -98,8 +100,13 @@ CHINABOND_CURVES: dict[str, str] = {
     "chengtou_aaa": "2c9081e91b55cc84011be3c53b710598",
 }
 CREDIT_CURVE_KEYS = ("mtn_aaa", "mtn_aaplus", "mtn_aa", "chengtou_aaa")
+CREDIT_HISTORY_CURVES = ("mtn_aaa", "mtn_aaplus", "mtn_aa", "chengtou_aaa", "cdb")
+CREDIT_HISTORY_TERMS = (1, 2, 5, 10, 30)
 CREDIT_SHORT_ONLY = frozenset({"mtn_aaplus", "mtn_aa", "chengtou_aaa"})
 CN_OVERVIEW_TERMS = (1.0, 2.0, 5.0, 10.0, 30.0)
+CN_TERM_COL = {1: "cn_1y", 2: "cn_2y", 5: "cn_5y", 10: "cn_10y", 30: "cn_30y"}
+DB_FRESH_DAYS = 3
+MACRO_HISTORY_KEYS = ("cpi", "ppi", "iavg", "retail", "fai", "m1", "loan")
 _CB_TD_RE = re.compile(r"<td>([0-9.]+)y</td>\s*<td>([0-9.]+)</td>", re.I)
 _CB_DATE_RE = re.compile(r"workTime=(\d{4}-\d{2}-\d{2})")
 _CB_HEADERS = {
@@ -789,24 +796,36 @@ def _curve_row_as_us(data: dict[str, Any], trade_ymd: str, note: str) -> dict[st
     return us_tycr
 
 
-def _curve_db_latest() -> dict[str, Any] | None:
-    """读 bond_curve_daily 最新行 → {cn_curve, us_tycr} 同构。"""
-    try:
-        from core.db import get_connection
+_CURVE_SELECT_SQL = (
+    "SELECT trade_date, cn_1y, cn_2y, cn_5y, cn_10y, cn_30y, "
+    "us_m1, us_m3, us_m6, us_y1, us_y2, us_y3, us_y5, us_y7, "
+    "us_y10, us_y20, us_y30, us_tips_10y, collected_at, `source` "
+    "FROM bond_curve_daily "
+)
 
-        conn = get_connection()
-        try:
-            row = conn.execute(
-                "SELECT trade_date, cn_1y, cn_2y, cn_5y, cn_10y, cn_30y, "
-                "us_m1, us_m3, us_m6, us_y1, us_y2, us_y3, us_y5, us_y7, "
-                "us_y10, us_y20, us_y30, us_tips_10y, collected_at, `source` "
-                "FROM bond_curve_daily ORDER BY trade_date DESC LIMIT 1"
-            ).fetchone()
-        finally:
-            conn.close()
-    except Exception as exc:  # noqa: BLE001
-        log.warning("bond curve db latest fail err=%s", exc)
+
+def _now_naive() -> datetime:
+    return datetime.now(BJ_TZ).replace(tzinfo=None)
+
+
+def _db_age_days(trade_iso: str | None) -> int | None:
+    iso = _snap_iso(trade_iso)
+    if not iso:
         return None
+    try:
+        d = datetime.strptime(iso, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    return (datetime.now(BJ_TZ).date() - d).days
+
+
+def _db_is_fresh(trade_iso: str | None, max_age: int = DB_FRESH_DAYS) -> bool:
+    """库最新交易日距今 < max_age 个自然日则视为新鲜。"""
+    age = _db_age_days(trade_iso)
+    return age is not None and age < max_age
+
+
+def _curve_row_pack(row: Any) -> dict[str, Any] | None:
     if not row:
         return None
     data = dict(row) if not isinstance(row, dict) else row
@@ -826,6 +845,260 @@ def _curve_db_latest() -> dict[str, Any] | None:
         "us_tips_10y": _snap_float(data.get("us_tips_10y")),
         "note": note,
     }
+
+
+def _curve_db_fetchone(sql: str, args: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            row = conn.execute(sql, args).fetchone()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond curve db fetch fail err=%s", exc)
+        return None
+    return _curve_row_pack(row)
+
+
+def _curve_db_latest() -> dict[str, Any] | None:
+    """读 bond_curve_daily 最新行 → {cn_curve, us_tycr} 同构。"""
+    return _curve_db_fetchone(_CURVE_SELECT_SQL + "ORDER BY trade_date DESC LIMIT 1")
+
+
+def _curve_db_latest_cn_official() -> dict[str, Any] | None:
+    """到期口径：source 含「中债官网」且 cn_* 有值的最新行。"""
+    return _curve_db_fetchone(
+        _CURVE_SELECT_SQL
+        + "WHERE cn_10y IS NOT NULL AND `source` LIKE %s "
+        + "ORDER BY trade_date DESC LIMIT 1",
+        ("%中债官网%",),
+    )
+
+
+def _curve_db_latest_us() -> dict[str, Any] | None:
+    """us_* 有值的最新行。"""
+    return _curve_db_fetchone(
+        _CURVE_SELECT_SQL + "WHERE us_y10 IS NOT NULL ORDER BY trade_date DESC LIMIT 1"
+    )
+
+
+def _curve_db_on_date(trade_iso: str | None) -> dict[str, Any] | None:
+    iso = _snap_iso(trade_iso)
+    if not iso:
+        return None
+    return _curve_db_fetchone(_CURVE_SELECT_SQL + "WHERE trade_date=%s LIMIT 1", (iso,))
+
+
+def _gov_points_on_date(trade_iso: str | None) -> list[dict[str, Any]]:
+    pack = _curve_db_on_date(trade_iso)
+    if not pack:
+        return []
+    return [
+        {"term": p["term"], "value": p["value"], "date": p.get("date")}
+        for p in (pack.get("cn_curve") or [])
+    ]
+
+
+def _credit_db_pack(curve: str) -> dict[str, Any] | None:
+    """bond_curve_credit 该品种最新交易日全期限 + 同日国债。"""
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            head = conn.execute(
+                "SELECT MAX(trade_date) AS trade_date FROM bond_curve_credit "
+                "WHERE curve_type=%s",
+                (curve,),
+            ).fetchone()
+            if not head:
+                return None
+            iso = _snap_iso((head if isinstance(head, dict) else dict(head)).get("trade_date"))
+            if not iso:
+                return None
+            rows = conn.execute(
+                "SELECT term, yield_val, `source` FROM bond_curve_credit "
+                "WHERE curve_type=%s AND trade_date=%s ORDER BY term",
+                (curve, iso),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond credit db latest fail curve=%s err=%s", curve, exc)
+        return None
+    credit_points: list[dict[str, Any]] = []
+    ymd = iso.replace("-", "")
+    for row in rows or []:
+        data = dict(row) if not isinstance(row, dict) else row
+        term = _snap_float(data.get("term"))
+        val = _snap_float(data.get("yield_val"))
+        if term is None or val is None:
+            continue
+        credit_points.append(
+            {
+                "term": _term_label(float(term)),
+                "value": float(val),
+                "date": ymd,
+                "source": str(data.get("source") or SRC_CN_CB),
+            }
+        )
+    if not credit_points:
+        return None
+    return {
+        "trade_date": iso,
+        "credit_points": credit_points,
+        "gov_points": _gov_points_on_date(iso),
+        "note": f"库，{iso}",
+    }
+
+
+def _db_write(sql: str, args: tuple[Any, ...]) -> bool:
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            conn.execute(sql, args)
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond db write fail err=%s", exc)
+        return False
+
+
+def _persist_cn_curve_points(points: list[dict[str, Any]]) -> None:
+    """官网/现查中债点写入 bond_curve_daily（只补 cn_*，不覆盖 us_*）。"""
+    col_map = {"1Y": "cn_1y", "2Y": "cn_2y", "5Y": "cn_5y", "10Y": "cn_10y", "30Y": "cn_30y"}
+    vals: dict[str, float] = {}
+    trade = None
+    src = SRC_CN_CB
+    for point in points or []:
+        col = col_map.get(str(point.get("term") or ""))
+        val = _as_float(point.get("value"))
+        if not col or val is None:
+            continue
+        vals[col] = float(val)
+        trade = trade or _snap_iso(point.get("date"))
+        src = str(point.get("source") or src)[:64] or SRC_CN_CB
+    if not vals or not trade:
+        return
+    cols = ["trade_date", *vals.keys(), "source", "collected_at"]
+    placeholders = ", ".join(["%s"] * len(cols))
+    col_sql = ", ".join(f"`{c}`" for c in cols)
+    updates = [
+        f"`{c}`=COALESCE(VALUES(`{c}`), `{c}`)"
+        for c in vals
+    ]
+    updates.append("`source`=VALUES(`source`)")
+    updates.append("`collected_at`=VALUES(`collected_at`)")
+    args = (trade, *vals.values(), src, _now_naive())
+    _db_write(
+        f"INSERT INTO bond_curve_daily ({col_sql}) VALUES ({placeholders}) "
+        f"ON DUPLICATE KEY UPDATE {', '.join(updates)}",
+        args,
+    )
+
+
+def _persist_us_tycr_row(row: dict[str, Any] | None) -> None:
+    if not row:
+        return
+    trade = _snap_iso(row.get("date"))
+    if not trade:
+        return
+    vals: dict[str, float] = {}
+    for api, col in _CURVE_US_DB:
+        val = _as_float(row.get(api))
+        if val is not None:
+            vals[col] = float(val)
+    if not vals:
+        return
+    cols = ["trade_date", *vals.keys(), "source", "collected_at"]
+    placeholders = ", ".join(["%s"] * len(cols))
+    col_sql = ", ".join(f"`{c}`" for c in cols)
+    updates = [f"`{c}`=COALESCE(VALUES(`{c}`), `{c}`)" for c in vals]
+    updates.append("`collected_at`=VALUES(`collected_at`)")
+    args = (trade, *vals.values(), SRC_US, _now_naive())
+    _db_write(
+        f"INSERT INTO bond_curve_daily ({col_sql}) VALUES ({placeholders}) "
+        f"ON DUPLICATE KEY UPDATE {', '.join(updates)}",
+        args,
+    )
+
+
+def _persist_credit_points(curve: str, points: list[dict[str, Any]], asof: str | None) -> None:
+    iso = _snap_iso(asof)
+    if not iso:
+        for point in points or []:
+            iso = _snap_iso(point.get("date"))
+            if iso:
+                break
+    if not iso or not points:
+        return
+    now = _now_naive()
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        n = 0
+        try:
+            for point in points:
+                raw = point.get("term")
+                if isinstance(raw, str):
+                    term = _as_float(raw.replace("Y", "").replace("y", "").replace("年", ""))
+                else:
+                    term = _as_float(raw)
+                val = _as_float(point.get("value"))
+                if term is None or val is None:
+                    continue
+                conn.execute(
+                    "INSERT INTO bond_curve_credit "
+                    "(`trade_date`, `curve_type`, `term`, `yield_val`, `source`, `collected_at`) "
+                    "VALUES (%s, %s, %s, %s, %s, %s) "
+                    "ON DUPLICATE KEY UPDATE "
+                    "`yield_val`=VALUES(`yield_val`), "
+                    "`source`=VALUES(`source`), "
+                    "`collected_at`=VALUES(`collected_at`)",
+                    (iso, curve, float(term), float(val), SRC_CN_CB[:32], now),
+                )
+                n += 1
+            if n:
+                conn.commit()
+            else:
+                conn.rollback()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond credit persist fail curve=%s err=%s", curve, exc)
+
+
+def _persist_macro_item(item: dict[str, Any]) -> None:
+    key = str(item.get("key") or "").strip()
+    val = _as_float(item.get("value"))
+    iso = _snap_iso(item.get("date"))
+    if not key or val is None or not iso:
+        return
+    unit = str(item.get("unit") or "")[:8]
+    _db_write(
+        "INSERT INTO bond_macro_daily "
+        "(`trade_date`, `indicator`, `value`, `unit`, `source`, `collected_at`) "
+        "VALUES (%s, %s, %s, %s, %s, %s) "
+        "ON DUPLICATE KEY UPDATE "
+        "`value`=COALESCE(VALUES(`value`), `value`), "
+        "`unit`=VALUES(`unit`), "
+        "`source`=VALUES(`source`), "
+        "`collected_at`=VALUES(`collected_at`)",
+        (iso, key[:32], float(val), unit, "问财", _now_naive()),
+    )
 
 
 def _curve_db_rows(start_ymd: str | None = None, limit: int = 1200) -> list[dict[str, Any]]:
@@ -1198,22 +1471,35 @@ def _cn_compare_from_db(asof: str) -> tuple[list[dict[str, Any]], str | None]:
 async def _build_curve_cn() -> dict[str, Any]:
     notes: list[str] = []
     src = SRC_CN_CB
-    cb_points = await _cn_curve_official()
-    points = [
-        {"term": p["term"], "value": p["value"], "date": p.get("date")}
-        for p in (cb_points or [])
-    ]
-    if not points:
-        notes.append("中债官网失败，回落问财")
-        src = SRC_CN
-        latest_list = await asyncio.gather(*[_cn_latest(t, q, mid) for t, q, mid in CN_TERMS])
+    db = _curve_db_latest_cn_official()
+    points: list[dict[str, Any]] = []
+    if db and db.get("cn_curve") and _db_is_fresh(db.get("trade_date")):
         points = [
             {"term": p["term"], "value": p["value"], "date": p.get("date")}
-            for p in latest_list if p
+            for p in db["cn_curve"]
         ]
-    if not points:
-        db = _curve_db_latest()
-        if db and db.get("cn_curve"):
+        notes.append(db.get("note") or f"库，{db.get('trade_date')}")
+        src = str((db.get("cn_curve") or [{}])[0].get("source") or SRC_CN_CB)
+    else:
+        if db and db.get("trade_date"):
+            notes.append(f"库最新 {db.get('trade_date')} 超 {DB_FRESH_DAYS} 日，官网补缺")
+        cb_points = await _cn_curve_official()
+        points = [
+            {"term": p["term"], "value": p["value"], "date": p.get("date")}
+            for p in (cb_points or [])
+        ]
+        if points:
+            notes.append(SRC_CN_CB)
+            _persist_cn_curve_points(cb_points or [])
+        if not points:
+            notes.append("中债官网失败，回落问财")
+            src = SRC_CN
+            latest_list = await asyncio.gather(*[_cn_latest(t, q, mid) for t, q, mid in CN_TERMS])
+            points = [
+                {"term": p["term"], "value": p["value"], "date": p.get("date")}
+                for p in latest_list if p
+            ]
+        if not points and db and db.get("cn_curve"):
             points = [
                 {"term": p["term"], "value": p["value"], "date": p.get("date")}
                 for p in db["cn_curve"]
@@ -1287,14 +1573,22 @@ def _us_points(row: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 async def _build_curve_us() -> dict[str, Any]:
     notes: list[str] = []
-    # 美债现查优先（tushare 无额度问题）；只拉近窗拿最新，避免大区间多次历史查询
-    live_rows = await _us_tycr_range(_back(21), _today(), 15)
-    latest = _newest_row(live_rows)
-    points = _us_points(latest)
-    if not points:
-        db = _curve_db_latest()
-        if db and db.get("us_tycr"):
-            points = _us_points(db["us_tycr"])
+    live_rows: list[dict[str, Any]] = []
+    db = _curve_db_latest_us()
+    latest: dict[str, Any] | None = None
+    if db and db.get("us_tycr") and _db_is_fresh(db.get("trade_date")):
+        latest = db["us_tycr"]
+        points = _us_points(latest)
+        notes.append(db.get("note") or f"库，{db.get('trade_date')}")
+    else:
+        live_rows = await _us_tycr_range(_back(21), _today(), 15)
+        latest = _newest_row(live_rows)
+        points = _us_points(latest)
+        if points:
+            _persist_us_tycr_row(latest)
+        if not points and db and db.get("us_tycr"):
+            latest = db["us_tycr"]
+            points = _us_points(latest)
             notes.append(db.get("note") or "库")
     compare: list[dict[str, Any]] = []
     asof = _norm_date((latest or {}).get("date")) or (
@@ -1869,47 +2163,56 @@ def _macro_db_latest_map() -> dict[str, dict[str, Any]]:
 
 
 async def _build_macro_ext() -> dict[str, Any]:
-    """问财指标聚合。失败项读 bond_macro_daily；库也空才 null。
+    """库优先：bond_macro_daily 各 indicator 最新值；缺项才问财并落库。
 
     不设 _degraded/_empty，避免 _cached_endpoint 用 24h stale 回填。
     """
-    pairs = await asyncio.gather(*[
-        _macro_ext_one(key, label, query, unit)
-        for key, label, query, unit in MACRO_EXT_SPECS
-    ])
     db_map = _macro_db_latest_map()
     items: list[dict[str, Any]] = []
     notes: list[str] = []
-    any_ok = False
-    for spec, (item, err) in zip(MACRO_EXT_SPECS, pairs):
-        key, label, _query, unit = spec
-        if item is None:
-            db = db_map.get(key)
-            db_val = _snap_float((db or {}).get("value")) if db else None
-            if db is not None and db_val is not None:
-                iso = _snap_iso(db.get("trade_date")) or ""
-                items.append(
-                    {
-                        "key": key,
-                        "label": label,
-                        "date": _norm_date(iso) or _norm_date(db.get("trade_date")),
-                        "value": db_val,
-                        "unit": (db.get("unit") or unit) or unit,
-                        "macro_id": None,
-                        "note": f"库，{iso}" if iso else "库",
-                    }
-                )
-                any_ok = True
-                notes.append(f"{label}：库，{iso}" if iso else f"{label}：库")
-            else:
+    missing: list[tuple[str, str, str, str]] = []
+    for key, label, query, unit in MACRO_EXT_SPECS:
+        db = db_map.get(key)
+        db_val = _snap_float((db or {}).get("value")) if db else None
+        if db is not None and db_val is not None:
+            iso = _snap_iso(db.get("trade_date")) or ""
+            items.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "date": _norm_date(iso) or _norm_date(db.get("trade_date")),
+                    "value": db_val,
+                    "unit": (db.get("unit") or unit) or unit,
+                    "macro_id": None,
+                    "note": f"库，{iso}" if iso else "库",
+                }
+            )
+            notes.append(f"{label}：库，{iso}" if iso else f"{label}：库")
+        else:
+            missing.append((key, label, query, unit))
+    if missing:
+        if not db_map:
+            notes.append("宏观库空，问财全量")
+        pairs = await asyncio.gather(*[
+            _macro_ext_one(key, label, query, unit)
+            for key, label, query, unit in missing
+        ])
+        for spec, (item, err) in zip(missing, pairs):
+            key, label, _query, unit = spec
+            if item is None:
                 reason = err or "问财额度受限"
                 items.append(_macro_ext_null_item(key, label, unit, reason))
                 if reason not in notes:
                     notes.append(reason)
                 notes.append(f"{label}：{reason}")
-        else:
-            items.append(item)
-            any_ok = True
+            else:
+                if "note" not in item:
+                    item["note"] = "问财"
+                items.append(item)
+                _persist_macro_item(item)
+    by_key = {it["key"]: it for it in items if isinstance(it, dict) and it.get("key")}
+    ordered = [by_key[k] for k, _lab, _q, _u in MACRO_EXT_SPECS if k in by_key]
+    any_ok = any(_as_float(it.get("value")) is not None for it in ordered)
     uniq: list[str] = []
     for n in notes:
         if n not in uniq:
@@ -1917,22 +2220,36 @@ async def _build_macro_ext() -> dict[str, Any]:
     return {
         "success": any_ok,
         "date_label": _fmt_date_label(_today()),
-        "items": items,
+        "items": ordered,
         "notes": uniq,
     }
 
 
 @router.get("/bond-macro-ext")
 async def bond_macro_ext():
-    """宏观扩展：CPI/PPI/工业增加值/社零/固投/M1/新增贷款。问财失败读库。"""
+    """宏观扩展：CPI/PPI/工业增加值/社零/固投/M1/新增贷款。库优先，缺项问财。"""
     return await _cached_endpoint("macro-ext", _build_macro_ext)
 
 
 async def _build_credit_curve(curve: str) -> dict[str, Any]:
-    """中债官网信用债曲线 + 国债并排。失败抛错，由 _cached_endpoint 兜底。"""
+    """信用债曲线 + 国债并排。库新鲜直接用；否则官网实时并落库。"""
     yc_id = CHINABOND_CURVES.get(curve)
     if not yc_id:
         raise RuntimeError(f"未知信用曲线 {curve}")
+    db = _credit_db_pack(curve)
+    if db and db.get("credit_points") and _db_is_fresh(db.get("trade_date")):
+        notes = [db.get("note") or f"库，{db.get('trade_date')}"]
+        if curve in CREDIT_SHORT_ONLY:
+            notes.append("官网仅发布短端")
+        return {
+            "success": True,
+            "curve": curve,
+            "points": db["credit_points"],
+            "gov_points": db.get("gov_points") or [],
+            "credit_points": db["credit_points"],
+            "source": "库",
+            "note": "；".join(notes),
+        }
     gov_err = ""
     cr_err = ""
     gov_pack: tuple[dict[float, float], str | None] | None = None
@@ -1950,6 +2267,17 @@ async def _build_credit_curve(curve: str) -> dict[str, Any]:
         cr_err = str(exc)[:160]
         log.warning("chinabond credit fail curve=%s err=%s", curve, exc)
     if not cr_pack or not cr_pack[0]:
+        if db and db.get("credit_points"):
+            notes = [db.get("note") or "库", f"官网失败回落库：{cr_err or '无数据'}"]
+            return {
+                "success": True,
+                "curve": curve,
+                "points": db["credit_points"],
+                "gov_points": db.get("gov_points") or [],
+                "credit_points": db["credit_points"],
+                "source": "库",
+                "note": "；".join(notes),
+            }
         raise RuntimeError(cr_err or f"chinabond {curve} 无数据")
     cr_pts, cr_asof = cr_pack
     gov_pts, gov_asof = gov_pack if gov_pack else ({}, None)
@@ -1957,10 +2285,13 @@ async def _build_credit_curve(curve: str) -> dict[str, Any]:
     gov_points = _points_from_cb_map(gov_pts, gov_asof) if gov_pts else []
     asof_label = cr_asof or gov_asof or _fmt_date_label(_today())
     notes = [f"{asof_label} {SRC_CN_CB}".strip()]
+    if db and db.get("trade_date"):
+        notes.append(f"库最新 {db.get('trade_date')} 超 {DB_FRESH_DAYS} 日，官网补缺")
     if curve in CREDIT_SHORT_ONLY:
         notes.append("官网仅发布短端")
     if gov_err:
         notes.append(f"国债并排失败：{gov_err}")
+    _persist_credit_points(curve, credit_points, cr_asof)
     return {
         "success": True,
         "curve": curve,
@@ -2016,3 +2347,234 @@ async def bond_spreads(
     """期限利差 + 中美 10Y 利差逐日。"""
     key = f"spreads:{int(days)}"
     return await _cached_endpoint(key, lambda: _build_spreads(int(days)))
+
+
+def _history_fail(error: str, **extra: Any) -> dict[str, Any]:
+    out = {"success": False, "error": error, "note": error, "points": []}
+    out.update(extra)
+    return out
+
+
+def _build_credit_spread_history(curve: str, term: int, days: int) -> dict[str, Any]:
+    """纯库：信用 vs 国债利差序列。cdb 用宽表 cn_cdb_10y vs cn_10y。"""
+    start_iso = _snap_iso(_back(max(int(days), 1)))
+    points: list[dict[str, Any]] = []
+    note = ""
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            if curve == "cdb":
+                if term != 10:
+                    return {
+                        "success": True,
+                        "curve": curve,
+                        "term": term,
+                        "points": [],
+                        "note": "cdb 仅支持 term=10（cn_cdb_10y vs cn_10y）",
+                    }
+                rows = conn.execute(
+                    "SELECT trade_date, cn_cdb_10y AS credit, cn_10y AS gov "
+                    "FROM bond_curve_daily "
+                    "WHERE cn_cdb_10y IS NOT NULL AND cn_10y IS NOT NULL "
+                    "AND trade_date >= %s ORDER BY trade_date ASC",
+                    (start_iso,),
+                ).fetchall()
+            else:
+                gov_col = CN_TERM_COL.get(int(term))
+                if not gov_col:
+                    return _history_fail("term 须为 1|2|5|10|30", curve=curve, term=term)
+                rows = conn.execute(
+                    f"SELECT c.trade_date, c.yield_val AS credit, d.`{gov_col}` AS gov "
+                    "FROM bond_curve_credit c "
+                    "JOIN bond_curve_daily d ON c.trade_date=d.trade_date "
+                    "WHERE c.curve_type=%s AND ABS(c.term-%s)<0.01 "
+                    f"AND d.`{gov_col}` IS NOT NULL AND c.trade_date>=%s "
+                    "ORDER BY c.trade_date ASC",
+                    (curve, float(term), start_iso),
+                ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond credit spread hist fail curve=%s err=%s", curve, exc)
+        return {
+            "success": True,
+            "curve": curve,
+            "term": term,
+            "points": [],
+            "note": f"库查询失败：{str(exc)[:160]}",
+        }
+    for row in rows or []:
+        data = dict(row) if not isinstance(row, dict) else row
+        d = _norm_date(data.get("trade_date"))
+        credit = _snap_float(data.get("credit"))
+        gov = _snap_float(data.get("gov"))
+        if not d or credit is None or gov is None:
+            continue
+        points.append(
+            {
+                "date": d,
+                "credit": float(credit),
+                "gov": float(gov),
+                "spread_bp": round((float(credit) - float(gov)) * 100.0, 4),
+            }
+        )
+    if points:
+        note = f"库，{len(points)} 点 {curve} {term}Y"
+    else:
+        note = f"库无 {curve} {term}Y 利差序列"
+    return {
+        "success": True,
+        "curve": curve,
+        "term": term,
+        "points": points,
+        "note": note,
+    }
+
+
+def _build_macro_history(indicator: str, limit: int) -> dict[str, Any]:
+    points: list[dict[str, Any]] = []
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT trade_date, value, `source` FROM bond_macro_daily "
+                "WHERE indicator=%s ORDER BY trade_date DESC LIMIT %s",
+                (indicator, int(limit)),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond macro hist fail ind=%s err=%s", indicator, exc)
+        return {
+            "success": True,
+            "indicator": indicator,
+            "points": [],
+            "note": f"库查询失败：{str(exc)[:160]}",
+        }
+    for row in rows or []:
+        data = dict(row) if not isinstance(row, dict) else row
+        d = _norm_date(data.get("trade_date"))
+        val = _snap_float(data.get("value"))
+        if not d or val is None:
+            continue
+        points.append(
+            {
+                "date": d,
+                "value": float(val),
+                "source": str(data.get("source") or ""),
+            }
+        )
+    note = f"库，{len(points)} 行 {indicator}" if points else f"库无 {indicator} 历史"
+    return {
+        "success": True,
+        "indicator": indicator,
+        "points": points,
+        "note": note,
+    }
+
+
+def _build_etf_history(symbol: str, days: int) -> dict[str, Any]:
+    points: list[dict[str, Any]] = []
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT trade_date, close, change_pct FROM bond_etf_daily "
+                "WHERE symbol=%s ORDER BY trade_date DESC LIMIT %s",
+                (symbol, int(days)),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond etf hist fail symbol=%s err=%s", symbol, exc)
+        return {
+            "success": True,
+            "symbol": symbol,
+            "points": [],
+            "note": f"库查询失败：{str(exc)[:160]}",
+        }
+    for row in reversed(list(rows or [])):
+        data = dict(row) if not isinstance(row, dict) else row
+        d = _norm_date(data.get("trade_date"))
+        close = _snap_float(data.get("close"))
+        if not d or close is None:
+            continue
+        points.append(
+            {
+                "date": d,
+                "close": float(close),
+                "change_pct": _snap_float(data.get("change_pct")),
+            }
+        )
+    note = f"库，{len(points)} 行 {symbol}" if points else f"库无 {symbol} 历史"
+    return {
+        "success": True,
+        "symbol": symbol,
+        "points": points,
+        "note": note,
+    }
+
+
+async def _as_async(data: dict[str, Any]) -> dict[str, Any]:
+    return data
+
+
+@router.get("/bond-credit-spread-history")
+async def bond_credit_spread_history(
+    curve: str = Query("mtn_aaa", description="mtn_aaa|mtn_aaplus|mtn_aa|chengtou_aaa|cdb"),
+    term: int = Query(10, description="1|2|5|10|30"),
+    days: int = Query(250, ge=1, le=2000, description="回溯日历天数"),
+):
+    """信用利差历史（库优先，纯库）。cdb 用 cn_cdb_10y vs cn_10y。"""
+    kind = (curve or "mtn_aaa").strip().lower()
+    if kind not in CREDIT_HISTORY_CURVES:
+        return _history_fail(
+            "curve 须为 mtn_aaa|mtn_aaplus|mtn_aa|chengtou_aaa|cdb",
+            curve=kind,
+            term=term,
+        )
+    if int(term) not in CREDIT_HISTORY_TERMS:
+        return _history_fail("term 须为 1|2|5|10|30", curve=kind, term=term)
+    key = f"credit-spread-hist:{kind}:{int(term)}:{int(days)}"
+    return await _cached_endpoint(
+        key, lambda: _as_async(_build_credit_spread_history(kind, int(term), int(days)))
+    )
+
+
+@router.get("/bond-macro-history")
+async def bond_macro_history(
+    indicator: str = Query("cpi", description="cpi|ppi|iavg|retail|fai|m1|loan"),
+    limit: int = Query(24, ge=1, le=240, description="倒序行数"),
+):
+    """宏观指标历史（纯库）。"""
+    key_ind = (indicator or "cpi").strip().lower()
+    if key_ind not in MACRO_HISTORY_KEYS:
+        return _history_fail(
+            "indicator 须为 cpi|ppi|iavg|retail|fai|m1|loan",
+            indicator=key_ind,
+        )
+    key = f"macro-hist:{key_ind}:{int(limit)}"
+    return await _cached_endpoint(
+        key, lambda: _as_async(_build_macro_history(key_ind, int(limit)))
+    )
+
+
+@router.get("/bond-etf-history")
+async def bond_etf_history(
+    symbol: str = Query("TLT", description="TLT|IEF|SHY|HYG|LQD"),
+    days: int = Query(250, ge=1, le=2000, description="最近交易日条数"),
+):
+    """美债 ETF 历史（纯库）。"""
+    sym = (symbol or "TLT").strip().upper()
+    if sym not in ETF_SYMBOLS:
+        return _history_fail("symbol 须为 TLT|IEF|SHY|HYG|LQD", symbol=sym)
+    key = f"etf-hist:{sym}:{int(days)}"
+    return await _cached_endpoint(
+        key, lambda: _as_async(_build_etf_history(sym, int(days)))
+    )

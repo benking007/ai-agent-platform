@@ -1,6 +1,6 @@
 /**
  * fin-data 债券看板（MVP 阶段一）
- * 后端：/api/v1/composite/bond-overview|bond-summary|bond-curve|bond-credit-curve|bond-spreads|bond-macro-ext|bond-news-sentiment
+ * 后端：/api/v1/composite/bond-overview|bond-summary|bond-curve|bond-credit-curve|bond-spreads|bond-macro-ext|bond-news-sentiment|bond-credit-spread-history|bond-macro-history|bond-etf-history
  * 模式：IIFE + FD.registerPage('bond', init)，原生 ES5 风格（var / function / async）
  * 色标：涨红跌绿（A 股习惯，收益率上行亦标红），全页一致
  */
@@ -1123,6 +1123,111 @@
     };
   }
 
+  function pickHistoryTerm(creditPts) {
+    var allowed = { 1: 1, 2: 1, 5: 1, 10: 1, 30: 1 };
+    var max = 0;
+    var i, y, rounded;
+    for (i = 0; i < (creditPts || []).length; i++) {
+      y = termYears(creditPts[i] && creditPts[i].term);
+      rounded = Math.round(y);
+      if (allowed[rounded] && Math.abs(y - rounded) < 0.05 && rounded > max) max = rounded;
+    }
+    return max;
+  }
+
+  function creditSpreadHistOption(points, currentBp) {
+    var c = themeColors();
+    var dates = [];
+    var vals = [];
+    var i, lastIdx;
+    for (i = 0; i < (points || []).length; i++) {
+      dates.push(fmtDate(points[i].date).slice(5));
+      vals.push(points[i].spread_bp);
+    }
+    lastIdx = vals.length ? (vals.length - 1) : 0;
+    var mark = [];
+    if (vals.length && currentBp != null && isFinite(Number(currentBp))) {
+      mark.push({
+        name: '当前',
+        coord: [dates[lastIdx], vals[lastIdx]],
+        value: Number(currentBp),
+        symbol: 'circle',
+        symbolSize: 8,
+        itemStyle: { color: c.accent },
+        label: {
+          show: true,
+          formatter: dash(currentBp, 1) + 'bp',
+          color: c.tipText,
+          fontSize: 11,
+        },
+      });
+    }
+    return {
+      backgroundColor: 'transparent',
+      animation: false,
+      title: { text: '利差历史', left: 0, textStyle: { color: c.axis, fontSize: 12, fontWeight: 400 } },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: c.tipBg,
+        borderColor: c.tipBorder,
+        textStyle: { color: c.tipText, fontSize: 12 },
+        valueFormatter: function (v) { return v == null ? '—' : (Number(v).toFixed(1) + 'bp'); },
+      },
+      grid: { top: 28, left: 44, right: 16, bottom: 22 },
+      xAxis: {
+        type: 'category',
+        data: dates,
+        boundaryGap: false,
+        axisLabel: { color: c.axis, fontSize: 10 },
+        axisLine: { lineStyle: { color: c.split } },
+      },
+      yAxis: {
+        type: 'value',
+        scale: true,
+        axisLabel: { color: c.axis, fontSize: 10, formatter: '{value}bp' },
+        splitLine: { lineStyle: { color: c.split } },
+      },
+      series: [{
+        type: 'line',
+        data: vals,
+        showSymbol: false,
+        lineStyle: { color: c.accent, width: 1.6 },
+        areaStyle: { color: c.accent, opacity: 0.10 },
+        markPoint: mark.length ? { data: mark } : undefined,
+      }],
+    };
+  }
+
+  async function loadCreditSpreadHistory(host, curve, term) {
+    if (!host) return;
+    if (!term) {
+      host.textContent = '—';
+      host.className = 'text-muted';
+      return;
+    }
+    try {
+      var data = await api(
+        'composite/bond-credit-spread-history?curve=' + encodeURIComponent(curve) +
+          '&term=' + encodeURIComponent(String(term)) + '&days=250',
+        { timeoutMs: 20000 }
+      );
+      var pts = (data && data.points) || [];
+      if (!pts.length) {
+        host.textContent = '—';
+        host.className = 'text-muted';
+        return;
+      }
+      var last = pts[pts.length - 1];
+      var currentBp = last && last.spread_bp != null ? Number(last.spread_bp) : null;
+      host.className = 'pm-echart-box';
+      initBondChart(host, creditSpreadHistOption(pts, currentBp));
+    } catch (err) {
+      console.warn('[bond] credit spread history skip:', err);
+      host.textContent = '—';
+      host.className = 'text-muted';
+    }
+  }
+
   function creditInterpText(govPts, creditPts) {
     var gmap = packTermMap(govPts);
     var cmap = packTermMap(creditPts);
@@ -1169,6 +1274,22 @@
         showEmpty(host, '信用曲线暂不可用');
       } else {
         initBondChart(chartEl, creditOption(govPts, creditPts));
+      }
+      var histTerm = pickHistoryTerm(creditPts);
+      var histCap = el('div', {
+        className: 'text-muted',
+        style: { margin: '10px 0 4px', fontSize: '12px' },
+      }, histTerm ? ('利差历史 ' + histTerm + 'Y（库）') : '利差历史 —');
+      var histHost = el('div', {
+        className: 'pm-echart-box',
+        style: { width: '100%', height: '160px' },
+      });
+      host.appendChild(histCap);
+      host.appendChild(histHost);
+      if (histTerm) loadCreditSpreadHistory(histHost, _creditKind, histTerm);
+      else {
+        histHost.textContent = '—';
+        histHost.className = 'text-muted';
       }
       if (noteEl) noteEl.textContent = (data && data.note) ? data.note : ((data && data.source) || '');
       fillInterpHost($('bond-interp-credit'), [creditInterpText(govPts, creditPts)], false);
