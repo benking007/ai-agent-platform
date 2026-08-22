@@ -158,6 +158,16 @@
     bindVisibility();
     function apply() {
       var inst = lib.getInstanceByDom(node);
+      var w = node.clientWidth, h = node.clientHeight;
+      if (!w || !h) {
+        // 容器尚无尺寸（页面刚切换/布局未完成）：不 init，等可见后 flush；
+        // 若 class 无变化（observer 不触发），250ms 后自检一次
+        queuePending(node);
+        setTimeout(function () {
+          try { if (node._pmApply) node._pmApply(); } catch (e) { /* ignore */ }
+        }, 250);
+        return null;
+      }
       if (!inst) {
         inst = lib.init(node);
         _charts.push(inst);
@@ -165,11 +175,26 @@
       }
       inst.setOption(option, true);
       try { if (!inst.isDisposed()) inst.resize(); } catch (e) { /* ignore */ }
+      // 自愈：容器 0 尺寸时 init 会导致 painter 无 canvas（resize 无法恢复），dispose 重建
+      if (!node.querySelector('canvas') && !node.querySelector('svg')) {
+        try { inst.dispose(); } catch (e2) { /* ignore */ }
+        inst = lib.init(node);
+        _charts.push(inst);
+        inst.setOption(option, true);
+        try { inst.resize(); } catch (e3) { /* ignore */ }
+      }
       return inst;
     }
     node._pmApply = apply;
     if (!isMacroVisible()) {
       queuePending(node);
+      // 直达 #macro-board 时 hashchange 早于监听，observer 可能漏触发；轮询重试兜底
+      setTimeout(function () {
+        try { if (node._pmApply) node._pmApply(); } catch (e) { /* ignore */ }
+      }, 250);
+      setTimeout(function () {
+        try { if (node._pmApply) node._pmApply(); } catch (e) { /* ignore */ }
+      }, 1000);
       return lib.getInstanceByDom(node) || null;
     }
     return apply();
@@ -474,6 +499,11 @@
       showEmpty(chartEl, '暂无序列');
       return;
     }
+    // 先 dispose 旧实例（DOM 仍完整，dispose 安全），再让 initMacroChart 全新 init
+    try {
+      var oldInst = window.echarts && window.echarts.getInstanceByDom(chartEl);
+      if (oldInst && !oldInst.isDisposed()) oldInst.dispose();
+    } catch (eOld) { /* ignore */ }
     chartEl.innerHTML = '';
     chartEl.style.height = '360px';
     initMacroChart(chartEl, chartOption(data.items));
@@ -648,7 +678,10 @@
     }
     if (!spec) return;
     var chartEl = $('macro-module-chart');
-    if (chartEl) showLoading(chartEl);
+    var meta = $('macro-module-meta');
+    if (meta) meta.textContent = '加载中…';
+    // 注意：不对 chartEl 调 showLoading/清空 innerHTML——会删除 ECharts canvas 且实例未 dispose，
+    // 悬空实例后续 init 会抛错。loading 提示走 meta。
     try {
       var data = _moduleCache[key] || await api(spec.path, { timeoutMs: 45000 });
       _moduleCache[key] = data;
