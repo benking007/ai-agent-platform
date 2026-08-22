@@ -28,6 +28,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from ._fetchers import fetch_json
+from core.quote_cache import cache_quote, read_quote_cache
 
 router = APIRouter()
 
@@ -413,15 +414,39 @@ async def gold_miner_spread(
             f"（偏离 {sb.get('cumulative_divergence_pct')}%）"
         )
 
-    # ─── GDX/GDXJ 历史全失败时，腾讯现价兜底（相关性不可算，但页面有价可看）───
+    # 历史末点仅在缓存为空时落库，避免冲掉已有实时涨跌幅
+    if gdx_pts and not await read_quote_cache("GDX"):
+        _last_d, last_px = gdx_pts[-1]
+        await cache_quote("GDX", last_px, None, "yahoo")
+    if gdxj_pts and not await read_quote_cache("GDXJ"):
+        _last_d, last_px = gdxj_pts[-1]
+        await cache_quote("GDXJ", last_px, None, "yahoo")
+
+    # ─── GDX/GDXJ 历史全失败时：腾讯现价 → DB 缓存（相关性不可算，但页面有价可看）───
     if not idx_block.get("available"):
         q = await _fetch_tencent_price("GDX")
-        if q:
+        if q and q.get("price"):
             idx_block["available"] = False
             idx_block["index_code"] = "GDX"
             idx_block["last_price"] = q["price"]
             idx_block["last_change_pct"] = q["change_pct"]
-            idx_block["note"] = f"yfinance 历史拉取超时，展示腾讯现价 {q['price']}（{q.get('change_pct', '')}%）"
+            idx_block["source"] = "tencent"
+            idx_block["note"] = (
+                f"yfinance 历史拉取超时，展示腾讯现价 {q['price']}"
+                f"（{q.get('change_pct', '')}%）"
+            )
+            await cache_quote("GDX", q["price"], q.get("change_pct"), "tencent")
+        else:
+            cached = await read_quote_cache("GDX")
+            if cached and cached.get("price"):
+                fetched = cached.get("fetched_at") or ""
+                src = cached.get("source") or "unknown"
+                idx_block["available"] = False
+                idx_block["index_code"] = "GDX"
+                idx_block["last_price"] = cached["price"]
+                idx_block["last_change_pct"] = cached.get("change_pct")
+                idx_block["source"] = f"db_cache:{src}"
+                idx_block["note"] = f"DB缓存 {fetched}"
 
     resp = {
         "scope": "金价 vs 金矿股背离监控",

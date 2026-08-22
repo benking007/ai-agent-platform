@@ -24,6 +24,7 @@ from typing import Any
 from fastapi import APIRouter
 
 from ._fetchers import fetch_json
+from core.quote_cache import cache_quote, db_cache_quote_result, read_quote_cache
 
 log = logging.getLogger("fin-data.gold-cross-ratios")
 
@@ -197,6 +198,30 @@ async def _fetch_tencent_miner(symbol: str) -> dict[str, Any]:
     }
 
 
+def _miner_mem_ttl(result: dict[str, Any]) -> float:
+    """DB 缓存不伪装新鲜：短 TTL，便于尽快重试 Yahoo/腾讯。"""
+    src = str(result.get("source") or "")
+    if not result.get("available"):
+        return TTL_YF_FAIL
+    if src.startswith("db_cache:"):
+        return TTL_YF_FAIL
+    return TTL_YF_OK
+
+
+async def _after_yf_fail(symbol: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Yahoo 失败：腾讯 → DB 缓存。成功路径 cache_quote 落库。"""
+    if symbol not in MINER_SYMBOLS:
+        return result
+    fb = await _fetch_tencent_miner(symbol)
+    if fb.get("available"):
+        await cache_quote(symbol, fb.get("price"), fb.get("change_percent"), "tencent")
+        return fb
+    cached = await read_quote_cache(symbol)
+    if cached and cached.get("price"):
+        return db_cache_quote_result(cached)
+    return result
+
+
 async def _fetch_yf_quote_uncapped(symbol: str) -> dict[str, Any]:
     cache_key = f"yf:{symbol}"
     cached = _cache_get(cache_key)
@@ -212,39 +237,31 @@ async def _fetch_yf_quote_uncapped(symbol: str) -> dict[str, Any]:
             timeout=YF_ITEM_TIMEOUT,
         )
     except Exception as exc:  # noqa: BLE001
-        result = _yf_unavailable(f"{type(exc).__name__}: {exc}")
-        # 矿业 ETF：Yahoo 失败 → 腾讯现价兜底
-        if symbol in MINER_SYMBOLS:
-            fb = await _fetch_tencent_miner(symbol)
-            if fb.get("available"):
-                result = fb
-        _cache_put(cache_key, result, TTL_YF_FAIL if not result.get("available") else TTL_YF_OK)
+        result = await _after_yf_fail(
+            symbol, _yf_unavailable(f"{type(exc).__name__}: {exc}")
+        )
+        _cache_put(cache_key, result, _miner_mem_ttl(result))
         return result
     if not isinstance(raw, dict) or raw.get("success") is False or raw.get("error"):
         err = str(
             (raw or {}).get("error") or (raw or {}).get("detail") or "web_quote_failed"
         )
-        result = _yf_unavailable(err)
-        if symbol in MINER_SYMBOLS:
-            fb = await _fetch_tencent_miner(symbol)
-            if fb.get("available"):
-                result = fb
-        _cache_put(cache_key, result, TTL_YF_FAIL if not result.get("available") else TTL_YF_OK)
+        result = await _after_yf_fail(symbol, _yf_unavailable(err))
+        _cache_put(cache_key, result, _miner_mem_ttl(result))
         return result
     price, chg = _quote_to_price(raw)
     if price is None:
-        result = _yf_unavailable("no_price")
-        if symbol in MINER_SYMBOLS:
-            fb = await _fetch_tencent_miner(symbol)
-            if fb.get("available"):
-                result = fb
-        _cache_put(cache_key, result, TTL_YF_FAIL if not result.get("available") else TTL_YF_OK)
+        result = await _after_yf_fail(symbol, _yf_unavailable("no_price"))
+        _cache_put(cache_key, result, _miner_mem_ttl(result))
         return result
     result = {
         "available": True,
         "price": price,
         "change_percent": chg,
+        "source": "yahoo",
     }
+    if symbol in MINER_SYMBOLS:
+        await cache_quote(symbol, price, chg, "yahoo")
     _cache_put(cache_key, result, TTL_YF_OK)
     return result
 
@@ -261,11 +278,16 @@ async def _fetch_yf_quote(symbol: str) -> dict[str, Any]:
 
 def _miner_block(quote: dict[str, Any]) -> dict[str, Any]:
     if quote.get("available"):
-        return {
+        out: dict[str, Any] = {
             "price": quote.get("price"),
             "change_percent": quote.get("change_percent"),
             "available": True,
         }
+        if quote.get("source"):
+            out["source"] = quote["source"]
+        if quote.get("note"):
+            out["note"] = quote["note"]
+        return out
     return {
         "price": None,
         "change_percent": None,
@@ -716,10 +738,25 @@ async def collect_gold_cross_ratios() -> dict[str, Any]:
             *[asyncio.shield(_fetch_tencent_miner(sym)) for sym in missing_miners],
             return_exceptions=True,
         )
+        still_missing: list[str] = []
         for sym, val in zip(missing_miners, tc_results):
             if isinstance(val, dict) and val.get("available"):
                 quotes[sym] = val
                 _cache_put(f"yf:{sym}", val, TTL_YF_OK)
+                await cache_quote(
+                    sym, val.get("price"), val.get("change_percent"), "tencent"
+                )
+            else:
+                still_missing.append(sym)
+        if still_missing:
+            db_rows = await asyncio.gather(
+                *[read_quote_cache(sym) for sym in still_missing],
+                return_exceptions=True,
+            )
+            for sym, row in zip(still_missing, db_rows):
+                if isinstance(row, dict) and row.get("price"):
+                    quotes[sym] = db_cache_quote_result(row)
+                    _cache_put(f"yf:{sym}", quotes[sym], TTL_YF_FAIL)
 
     remain = OVERALL_TIMEOUT - (time.monotonic() - t0) - 0.2
     hg_miss = not quotes.get("HG=F", {}).get("available")

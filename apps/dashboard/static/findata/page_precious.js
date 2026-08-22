@@ -1982,6 +1982,14 @@
     var wh = data.warehouse || {};
     var au = wh.au || {};
     var ag = wh.ag || {};
+    var xau = data.xau_usd || {};
+    var xag = data.xag_usd || {};
+    var xauPx = Number(xau.price);
+    var xagPx = Number(xag.price);
+    var xauOk = !!xau.available && Number.isFinite(xauPx) && xauPx > 0;
+    var xagOk = !!xag.available && Number.isFinite(xagPx) && xagPx > 0;
+    var gsrVal = (xauOk && xagOk) ? (xauPx / xagPx) : null;
+    var gsrOk = gsrVal != null && Number.isFinite(gsrVal);
 
     var metrics = el('div', { className: 'gold-miner-metrics' });
     metrics.append(
@@ -2020,9 +2028,25 @@
           ? ((ag.vol_chg_kg != null ? signedFixed(ag.vol_chg_kg) + ' · ' : '') + (ag.trade_date || ''))
           : (ag.error || '不可用'),
         'ag_wh'),
-      extraMetricCell('金银比', '--', 'NA', '点击查看走势', 'gsr'),
-      extraMetricCell('伦敦金', '--', 'NA', '点击查看走势', 'xau_usd'),
-      extraMetricCell('伦敦银', '--', 'NA', '点击查看走势', 'xag_usd'),
+      extraMetricCell('金银比',
+        gsrOk ? fmtFixed(gsrVal, 2) : '--',
+        gsrOk ? 'OK' : 'NA',
+        gsrOk ? '伦敦金/伦敦银 · 点击查看走势' : '点击查看走势',
+        'gsr'),
+      extraMetricCell('伦敦金',
+        xauOk ? (fmtFixed(xau.price, 2) + ' USD/oz') : '--',
+        xauOk ? tonFlag(xau.change_pct) : 'NA',
+        xauOk
+          ? ((xau.change_pct != null ? signedPctText(xau.change_pct) + ' · ' : '') + (xau.note || '点击查看走势'))
+          : (xau.note || '点击查看走势'),
+        'xau_usd'),
+      extraMetricCell('伦敦银',
+        xagOk ? (fmtFixed(xag.price, 2) + ' USD/oz') : '--',
+        xagOk ? tonFlag(xag.change_pct) : 'NA',
+        xagOk
+          ? ((xag.change_pct != null ? signedPctText(xag.change_pct) + ' · ' : '') + (xag.note || '点击查看走势'))
+          : (xag.note || '点击查看走势'),
+        'xag_usd'),
       extraMetricCell('TIPS 10Y', '--', 'NA', '点击查看走势', 'tips_10y'),
     );
     box.append(metrics);

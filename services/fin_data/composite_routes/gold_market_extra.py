@@ -563,6 +563,119 @@ def _build_interpretation(gld: dict, slv: dict, dxy: dict, wh: dict) -> list[str
     return interpretation
 
 
+def _spot_block(
+    *,
+    available: bool,
+    price: float | None = None,
+    change_pct: float | None = None,
+    note: str = "",
+) -> dict[str, Any]:
+    return {
+        "available": bool(available and price is not None and price > 0),
+        "price": price if (price is not None and price > 0) else None,
+        "change_pct": change_pct,
+        "note": note,
+    }
+
+
+def _read_snapshot_xau_xag() -> dict[str, Any]:
+    """最新一行含 xau_usd / xag_usd 的快照（失败返回空 dict）。"""
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                "SELECT xau_usd, xag_usd, trade_date FROM gold_pm_daily_snapshot "
+                "WHERE xau_usd IS NOT NULL OR xag_usd IS NOT NULL "
+                "ORDER BY trade_date DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("gold-market-extra snapshot xau/xag read failed: %s", exc)
+        return {}
+    if not row:
+        return {}
+    item = dict(row) if not isinstance(row, dict) else row
+    out: dict[str, Any] = {}
+    for key in ("xau_usd", "xag_usd"):
+        val = _cell_num(item.get(key))
+        if val is not None and val > 0:
+            out[key] = val
+    out["trade_date"] = _to_iso_date(item.get("trade_date"))
+    return out
+
+
+async def _fetch_xau_xag_spots() -> tuple[dict[str, Any], dict[str, Any]]:
+    """伦敦金/银：realtime/precious-metals → gold_pm_daily_snapshot → 不可用。"""
+    xau = _spot_block(available=False, note="precious-metals unavailable")
+    xag = _spot_block(available=False, note="precious-metals unavailable")
+    try:
+        data = await asyncio.wait_for(
+            fetch_json(
+                "/api/v1/realtime/precious-metals",
+                {"products": "hf_XAU,hf_XAG"},
+            ),
+            timeout=3.0,
+        )
+        for item in (data or {}).get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("product_key") or "")
+            price = _cell_num(item.get("current_price"))
+            chg = _cell_num(item.get("change_percent") or item.get("change_pct"))
+            if key == "hf_XAU" and price is not None and price > 0:
+                xau = _spot_block(
+                    available=True,
+                    price=price,
+                    change_pct=chg,
+                    note="realtime/precious-metals",
+                )
+            elif key == "hf_XAG" and price is not None and price > 0:
+                xag = _spot_block(
+                    available=True,
+                    price=price,
+                    change_pct=chg,
+                    note="realtime/precious-metals",
+                )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("gold-market-extra precious-metals failed: %s", exc)
+
+    if xau.get("available") and xag.get("available"):
+        return xau, xag
+
+    snap = await asyncio.to_thread(_read_snapshot_xau_xag)
+    trade_date = snap.get("trade_date") or ""
+    snap_note = f"DB快照 {trade_date} gold_pm_daily_snapshot".strip()
+    if not xau.get("available") and snap.get("xau_usd"):
+        xau = _spot_block(
+            available=True,
+            price=float(snap["xau_usd"]),
+            change_pct=None,
+            note=snap_note,
+        )
+    elif not xau.get("available"):
+        xau = _spot_block(available=False, note="xau_usd unavailable")
+    if not xag.get("available") and snap.get("xag_usd"):
+        xag = _spot_block(
+            available=True,
+            price=float(snap["xag_usd"]),
+            change_pct=None,
+            note=snap_note,
+        )
+    elif not xag.get("available"):
+        xag = _spot_block(available=False, note="xag_usd unavailable")
+    return xau, xag
+
+
+async def _attach_pm_spots(payload: dict[str, Any]) -> dict[str, Any]:
+    xau, xag = await _fetch_xau_xag_spots()
+    payload["xau_usd"] = xau
+    payload["xag_usd"] = xag
+    return payload
+
+
 def _payload(gld: dict, slv: dict, dxy: dict, wh: dict, *, db_hit: bool = False) -> dict:
     out = {
         "success": True,
@@ -570,6 +683,8 @@ def _payload(gld: dict, slv: dict, dxy: dict, wh: dict, *, db_hit: bool = False)
         "etf": {"gld": gld, "slv": slv},
         "dxy": dxy,
         "warehouse": wh,
+        "xau_usd": _spot_block(available=False, note="pending"),
+        "xag_usd": _spot_block(available=False, note="pending"),
         "interpretation": _build_interpretation(gld, slv, dxy, wh),
         "_hint": "ETF 持仓/仓单日更；DXY 30 分钟缓存；SLV 日变化首日无基准显示待更新",
         "db_hit": db_hit,
@@ -1049,7 +1164,7 @@ async def gold_market_extra(trade_date: str | None = Query(default=None)) -> dic
         if snap and snapshot_is_fresh(snap.get("trade_date")) and snapshot_daily_complete(snap):
             built = _response_from_snapshot(snap)
             if built:
-                return built
+                return await _attach_pm_spots(built)
     except Exception as exc:
         log.warning("gold-market-extra db path failed, fallback live: %s", exc)
 
@@ -1073,4 +1188,4 @@ async def gold_market_extra(trade_date: str | None = Query(default=None)) -> dic
     except Exception as exc:
         log.warning("gold-market-extra persist failed: %s", exc)
 
-    return _payload(gld, slv, dxy, wh, db_hit=False)
+    return await _attach_pm_spots(_payload(gld, slv, dxy, wh, db_hit=False))
