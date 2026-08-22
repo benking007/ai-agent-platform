@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""A 股市场看板预聚合：宽度/估值落表 + 11 端点 → a_share_market_snapshot。
+"""A 股市场看板预聚合：宽度/估值落表 + 15 端点 → a_share_market_snapshot。
 
 调度：APScheduler cron_tasks（Asia/Shanghai，0=周一）工作日 16:30
   cron_expr = 30 16 * * 0-4

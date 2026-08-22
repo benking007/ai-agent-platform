@@ -1,12 +1,12 @@
 # A 股市场看板（A_SHARE_PM）
 
-> 更新：2026-08-22。阶段 2：11 个 composite 端点 + 宽度表破净/低价列 + 前端 11 tab。
+> 更新：2026-08-22。阶段 3：15 个 composite 端点 + 前端 15 tab（含 AI 洞察 4 tab）。
 > 并发模型：同步聚合走线程池。读链：**进程内 30min 缓存 → 当日 `a_share_market_snapshot` → 实时聚合**。
 > 不写 ifund。上游失败该项 `null` + `note`，不伪造。
 
 ## 1. 定位
 
-把 A 股盘面做成市场级只读视图：指数/涨跌家数/温度计、宽基估值分位、申万一涨跌榜、北向/两融/龙虎榜/大宗/ETF、涨跌停与宽度、资讯三列；阶段 2 增加个股筛选、龙虎榜深度、估值风险、供需行动、智能洞察。
+把 A 股盘面做成市场级只读视图：指数/涨跌家数/温度计、宽基估值分位、申万一涨跌榜、北向/两融/龙虎榜/大宗/ETF、涨跌停与宽度、资讯三列；阶段 2 增加个股筛选、龙虎榜深度、估值风险、供需行动、智能洞察；阶段 3 增加 AI 日报 / 涨停复盘 / 行业轮动地图 / 情绪周期（规则生成，可选 DeepSeek 润色）。
 大表聚合（`market_daily_kline` 宽度/新高新低 + `market_daily_basic` 破净/低价）只在 crawl 落表，端点只读。
 
 相关页面：dashboard「A股」→「A股市场」（`page_a_share.js`）。
@@ -34,7 +34,7 @@
 | 本地 | `text_news_flash` / `text_announcement` / `text_research_report` | 资讯三列 | 只读 |
 | 本地 | `bond_curve_daily.cn_10y` | 风险溢价 | 只读 |
 | 情绪 | `/api/v1/sentiment/analysis` | composite_score 温度计 30% | 否 |
-| fin-data MySQL | `a_share_market_snapshot` | 6 端点预聚合 JSON | cron / 实时回写 |
+| fin-data MySQL | `a_share_market_snapshot` | 15 端点预聚合 JSON | cron / 实时回写 |
 | fin-data MySQL | `a_share_breadth_daily` | 每日一行宽度 | crawl |
 | fin-data MySQL | `index_valuation_daily` | 8 指数近 3 年估值 | crawl |
 
@@ -51,7 +51,7 @@ GET /a-share-*
 ```
 
 - 表：`a_share_market_snapshot`（`UNIQUE(snap_date, endpoint)`）
-- 11 键：`overview` / `indices` / `sectors` / `flows` / `sentiment` / `news` / `screener` / `dragon_tiger` / `valuation_risk` / `supply_demand` / `insights`
+- 15 键：`overview` / `indices` / `sectors` / `flows` / `sentiment` / `news` / `screener` / `dragon_tiger` / `valuation_risk` / `supply_demand` / `insights` / `ai_daily_brief` / `ai_limit_review` / `ai_rotation_map` / `ai_sentiment_cycle`
 - 宽度/估值不在端点现算；端点读表，缺则 tushare daily 兜底**不回写**
 
 ## 4. 预热
@@ -64,7 +64,7 @@ GET /a-share-*
 | 步骤 A | tushare daily → up/down/flat/amount + 涨跌停家数 → `a_share_breadth_daily` |
 | 步骤 B | `market_daily_kline` 窗口聚合 → breadth20 / 新高新低；**追加** `market_daily_basic` 破净/低价<3/<5（同日合并写） |
 | 步骤 C | 8 指数 `index_dailybasic`：首跑 `start=20230822`，后续近 14 日增量 |
-| 步骤 D | 调 11 builder → 快照；screener 快照=默认无过滤 top30 市值 |
+| 步骤 D | 调 15 builder → 快照；screener 快照=默认无过滤 top30 市值；AI 4 端点收盘后自动生成 |
 
 ## 5. 端点（`/api/v1/composite/`）
 
@@ -81,6 +81,10 @@ GET /a-share-*
 | `/a-share-valuation-risk` | 破净/低价<3/<5（breadth 当日列）+ 31 行业 PE 分位热力图 + 指数 PE 分位 + 股债性价比 `100/pe_ttm−10Y` |
 | `/a-share-supply-demand` | 未来 30 日 IPO（`new_share`）/ 解禁（`share_float`×最新 close）/ 近 10 日增减持 / 近 30 日回购 |
 | `/a-share-insights` | 申万一近 5 日排名变化 mover + 昨日涨停今日均涨/红盘率 + 宽度近 20 日序列 + 今日涨停 top10/连板分布 |
+| `/a-share-ai-daily-brief` | 规则 6 节 markdown：今日概览 / 资金动向 / 行业轮动 / 涨停复盘摘要 / 供需动态 / 风险与关注。复用 overview/flows/sentiment/supply_demand/insights 快照或实时聚合。`summary_llm` 可选 DeepSeek 压成 100–150 字；5s 超时不重试，失败 `null` + note，`llm_used=false`，主流程不挂 |
+| `/a-share-ai-limit-review` | 涨停池 top20（名称/行业/封单/开板/连板）+ 连板天梯 2–7 板 + 炸板率=炸板/(涨停+炸板) + 最强板块 top5 + 昨涨停今表现（均涨/红盘率） |
+| `/a-share-ai-rotation-map` | `mirror_sw_sector_daily` 近 60 交易日（不足则用现有历史+note）→ 申万一 1/5/20/60 日涨幅与排名矩阵 + 近 20 日排名升/降 top5 + 近 20 日涨幅相对全行业均值的强/弱 |
+| `/a-share-ai-sentiment-cycle` | 温度计 0–100 映射极冷/偏冷/中性/偏热/极热（历史仅 1 日则 note「温度计历史自今日累积」）+ 宽基近 3 年 PE_TTM 分位（低/中低/中/中高/高）+ 宽度 + 拐点规则（温度计&lt;20 且宽度&lt;10% 极冷；温度计&gt;80 极热；估值分位&gt;80% 且宽度&lt;20% 高位风险；估值分位&lt;20% 低位机会；否则「无拐点信号」） |
 
 ## 6. 温度计（0–100，规则透明）
 
@@ -117,12 +121,16 @@ GET /a-share-*
 - 250 日窗口不足的标的不计入 250 日新高新低
 - tushare / 实时失败：该项 null + note
 - 北向 intraday 盘后 `status=3` 归零 → 改走 `/realtime/hsgt` 日频
+- AI 日报 LLM：`DEEPSEEK_API_KEY` 缺失 / 5s 超时 / 空响应 → `summary_llm=null`、`llm_used=false` + note「LLM 摘要降级：…」，6 节规则正文仍返回。不重试。超时读 `FIN_DATA_AI_PICK_LLM_TIMEOUT`（默认 5），token 读 `DEEPSEEK_MAX_TOKENS`（默认 400）
+- 温度计历史 / 宽度仅 1 日：情绪周期 note「温度计历史自今日累积」；行业日线不足 60 日：轮动地图按现有历史 + note
 
 ## 10. 前端
 
 - `apps/dashboard/static/findata/page_a_share.js`，`FD.registerPage('a-share-market', init)`
 - 导航：A股分类第一项「A股市场」
-- 3 组 11 tab：市场（总览/指数估值/行业）+ 资金与情绪（流向含 ETF/情绪/资讯）+ 筛选与深度（筛选/龙虎榜/估值风险/供需/洞察）
+- 4 组 15 tab：市场（总览/指数估值/行业）+ 资金与情绪（流向含 ETF/情绪/资讯）+ 筛选与深度（筛选/龙虎榜/估值风险/供需/洞察）+ AI 洞察（智能日报/涨停复盘/轮动地图/情绪周期）
 - ECharts PE / 情绪折线：先 dispose 再 init，不对图表容器 innerHTML 清空后复用旧实例
 - 行业估值热力图：色阶表格（蓝低红高），非 ECharts heatmap
-- 静态资源版本 `?v=20260822193000`（`index.html` + `new_index.html`）
+- AI 日报：6 节列表渲染 + LLM 摘要卡（无 marked）；轮动矩阵按名次色阶
+- 静态资源版本 `?v=20260822220000`（`index.html` + `new_index.html`）
+- AI 端点前端 `timeoutMs=45000`（LLM 5s 含在聚合线程内，不阻塞事件循环）

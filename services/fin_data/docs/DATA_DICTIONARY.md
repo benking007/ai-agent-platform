@@ -968,9 +968,9 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 
 | 项 | 内容 |
 |---|---|
-| 用途 | A 股市场看板 **11** 端点预聚合 JSON。读链 = 内存 30min → 当日快照 → 实时聚合 |
+| 用途 | A 股市场看板 **15** 端点预聚合 JSON。读链 = 内存 30min → 当日快照 → 实时聚合 |
 | 来源 / 频率 | `crawl/crawl_a_share.py` 工作日 16:30（cron_tasks `a_share_market_snapshot`，`30 16 * * 0-4`）；端点 miss 时实时回写（失败仅日志） |
-| 关键字段 | `id` PK；`snap_date` VARCHAR(10)；`endpoint` VARCHAR(40)：`overview/indices/sectors/flows/sentiment/news/screener/dragon_tiger/valuation_risk/supply_demand/insights`；`payload` JSON；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
+| 关键字段 | `id` PK；`snap_date` VARCHAR(10)；`endpoint` VARCHAR(40)：`overview/indices/sectors/flows/sentiment/news/screener/dragon_tiger/valuation_risk/supply_demand/insights` + 阶段 3 `ai_daily_brief/ai_limit_review/ai_rotation_map/ai_sentiment_cycle`；`payload` JSON；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
 
 ### `a_share_breadth_daily`
 
