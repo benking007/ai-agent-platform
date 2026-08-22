@@ -936,3 +936,17 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | 用途 | 实时报价 DB 缓存：贵金属矿股（GDX/GDXJ/SIL/SILJ）+ 债券 ETF（TLT/IEF/SHY/HYG/LQD）+ USDCNY/DXY；任一实时源成功即落库，全源失败时读此表兜底（source 标 `db_cache:<原源>` + fetched_at，不伪装新鲜） |
 | 来源 / 频率 | `gold_cross_ratios._fetch_yf_quote_uncapped` / `gold_miner_spread` / `bond_market._etf_quote`、`_fx_block` 成功时 upsert；读取无 TTL（兜底语义） |
 | 关键字段 | `symbol` VARCHAR(24) PK（GDX / TLT / USDCNY / DXY 等原文大写）；`price` DECIMAL(12,4)；`change_pct` DECIMAL(8,4)；`currency` 默认 USD；`source`（yahoo/tencent/gold-extra/db_cache:*）；`fetched_at` DATETIME；`note` |
+
+---
+
+# I. 基金市场看板（2026-08-22）
+
+### `fund_market_snapshot`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 基金市场看板 5 端点预聚合 JSON；读链 = 内存 30min → 当日快照 → ifund 实时 |
+| 来源 / 频率 | `crawl/crawl_fund_market.py` 工作日 08:42（cron_tasks `fund_market_snapshot`，`42 8 * * 0-4`）；端点 miss 时实时回写（失败仅日志） |
+| 关键字段 | `id` PK；`snap_date` DATE；`endpoint` VARCHAR(32)（overview/types/performance/etf/flows）；`payload` JSON；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
+
+详见 [`FUND_PM.md`](./FUND_PM.md)。勿把 ifund `funds` / `fund_details` 写入本典（库不在 fin-data MySQL）。

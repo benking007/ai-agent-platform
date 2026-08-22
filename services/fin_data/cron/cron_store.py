@@ -40,6 +40,7 @@ SOURCE_COMMANDS = {
     "gold_daily_brief": [_PYTHON, "crawl/crawl_gold_daily_brief.py"],
     "macro_daily_brief": [_PYTHON, "crawl/crawl_macro_brief.py"],
     "bond_daily": [_PYTHON, "crawl/crawl_bond_daily.py"],
+    "fund_market_snapshot": [_PYTHON, "crawl/crawl_fund_market.py"],
     "fred_macro_daily": [_PYTHON, "crawl/crawl_fred_macro.py"],
     "bond_freshness": [_PYTHON, "crawl/crawl_bond_freshness.py"],
     "bond_daily_brief": [_PYTHON, "crawl/crawl_bond_daily_brief.py"],
@@ -229,6 +230,12 @@ BUILTIN_CRON_TASKS = {
     "bond_daily": {
         "label": "债券日快照（工作日 8:40）",
         "cron_expr": "40 8 * * 0-4",
+        "enabled": 1,
+    },
+    "fund_market_snapshot": {
+        # APScheduler 0=周一：0-4 = 周一到周五。需求 1-5 在本仓库会变成周二~周六。
+        "label": "fund_market_snapshot",
+        "cron_expr": "42 8 * * 0-4",
         "enabled": 1,
     },
     "bond_freshness": {

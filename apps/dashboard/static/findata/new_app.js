@@ -422,6 +422,7 @@ const NAV_ITEMS = [
   {
     key: 'fund', label: '基金', icon: '🧺', shortLabel: '基金',
     children: [
+      { key: 'fund-market', label: '基金市场', icon: '📊', shortLabel: '市场' },
       { key: 'ifund', label: 'iFund', icon: '🧺', shortLabel: 'iFund' },
     ],
   },
@@ -474,6 +475,7 @@ const PAGE_INIT = {
   'hk-query': null,
   precious: null,
   bond: null,
+  'fund-market': null,
   ifund: null,
   resonance: null,
   'macro-board': null,

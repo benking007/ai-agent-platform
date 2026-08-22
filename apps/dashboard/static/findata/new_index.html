@@ -486,6 +486,19 @@
           <div id="bond-list"></div>
         </section>
 
+        <!-- 6.45 基金市场 -->
+        <section id="page-fund-market" class="page">
+          <div class="page-header">
+            <h3>基金市场</h3>
+            <div style="display:flex; gap:8px; align-items:center">
+              <span class="text-muted" id="fund-market-meta"></span>
+              <button class="btn btn-secondary btn-sm" id="fund-market-refresh-btn">刷新</button>
+            </div>
+          </div>
+          <div class="text-muted precious-disclaimer" id="fund-market-disclaimer">口径：规模为 ifund 最新披露（亿元，非实时）。权益占比=股票+混合。ETF/资金流无数据时如实留空。不构成投资建议。</div>
+          <div id="fund-market-list"></div>
+        </section>
+
         <!-- 6.5 任务管理 -->
         <section id="page-jobs" class="page">
           <div class="page-header">
@@ -599,7 +612,7 @@
   </nav>
 
   <!-- 脚本加载（v 用于破坏旧浏览器缓存，每次重大更新递增） -->
-  <script src="/static/findata/new_app.js?v=20260822104500"></script>
+  <script src="/static/findata/new_app.js?v=20260822125600"></script>
   <script src="/static/findata/page_dashboard.js?v=20260816220000"></script>
   <script src="/static/findata/page_panorama.js?v=20260816220000"></script>
   <script src="/static/findata/page_search.js?v=20260816220000"></script>
@@ -614,6 +627,7 @@
   <script src="/static/findata/page_precious.js?v=20260821173100"></script>
   <script src="/static/findata/page_bond.js?v=20260822020000"></script>
   <script src="/static/findata/page_macro.js?v=20260822153500"></script>
+  <script src="/static/findata/page_fund_market.js?v=20260822133000"></script>
   <script src="/static/findata/page_system.js?v=20260816220000"></script>
   <script src="/static/findata/page_resonance.js"></script>
   <script src="/static/findata/page_onepage.js?v=20260818token"></script>
