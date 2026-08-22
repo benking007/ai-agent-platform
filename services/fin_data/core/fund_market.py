@@ -2454,6 +2454,8 @@ def build_daily_brief() -> dict[str, Any]:
 
 AI_PICK_Q_MAX = 200
 AI_PICK_LLM_TIMEOUT_DEFAULT = 5.0
+AI_PICK_FEEDBACK_ACTIONS = frozenset({"like", "dislike", "reshuffle"})
+AI_PICK_EXPLAIN_MAX_CHARS = 150
 AI_PICK_SECTOR_TTL = 30 * 60
 AI_PICK_BASE_SCORE = 40.0
 AI_PICK_SECTOR_MAX = 20.0
@@ -2709,6 +2711,71 @@ def _constraints_public(c: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def insert_ai_pick_feedback(
+    q: str,
+    constraints: Any,
+    candidates_top: Any,
+    action: str,
+    fund_code: str | None = None,
+    picked_at: datetime | str | None = None,
+) -> int:
+    """同步写入 fin-data.ai_pick_feedback。失败抛异常，由路由映射 500。"""
+    text = (q or "").strip()
+    act = (action or "").strip().lower()
+    if not text:
+        raise ValueError("q 不能为空")
+    if len(text) > AI_PICK_Q_MAX:
+        text = text[:AI_PICK_Q_MAX]
+    if act not in AI_PICK_FEEDBACK_ACTIONS:
+        raise ValueError("action 必须是 like|dislike|reshuffle")
+    code = (fund_code or "").strip() or None
+    if code and len(code) > 10:
+        code = code[:10]
+    if isinstance(picked_at, datetime):
+        picked = picked_at
+    elif isinstance(picked_at, str) and picked_at.strip():
+        picked = picked_at.strip()[:19]
+    else:
+        picked = now_naive()
+    try:
+        cons_json = json.dumps(
+            constraints if constraints is not None else [],
+            ensure_ascii=False,
+            default=str,
+        )
+        cand_json = json.dumps(
+            candidates_top if candidates_top is not None else [],
+            ensure_ascii=False,
+            default=str,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"constraints/candidates_top 无法序列化：{exc}") from exc
+    conn = _get_conn()
+    try:
+        cur = conn.execute(
+            "INSERT INTO ai_pick_feedback "
+            "(q, constraints, candidates_top, action, fund_code, picked_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (text, cons_json, cand_json, act, code, picked),
+        )
+        conn.commit()
+        row_id = int(getattr(cur, "lastrowid", 0) or 0)
+        if row_id <= 0:
+            raise RuntimeError("反馈写入成功但未返回 id")
+        return row_id
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _extract_json_obj(text: str) -> dict[str, Any] | None:
     raw = (text or "").strip()
     if not raw:
@@ -2732,38 +2799,26 @@ def _extract_json_obj(text: str) -> dict[str, Any] | None:
     return None
 
 
-def _llm_enhance_ai_pick(q: str, rule: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
-    """DeepSeek 增强解析。失败/超时降级纯规则，不抛。"""
-    merged = dict(rule)
-    merged["weights"] = dict(rule.get("weights") or AI_PICK_DEFAULT_WEIGHTS)
-    merged["_sources"] = dict(rule.get("_sources") or {})
+def _ai_pick_llm_chat(
+    system: str,
+    user: str,
+    *,
+    max_tokens: int = 800,
+    temperature: float = 0.1,
+) -> tuple[str | None, str | None]:
+    """DeepSeek chat。独立 5s 超时，失败返回 (None, reason)，不抛。"""
     timeout = _ai_pick_llm_timeout()
     if timeout <= 0:
-        return merged, "LLM 解析不可用，降级规则引擎"
+        return None, "timeout_disabled"
     api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
-        return merged, "LLM 解析不可用，降级规则引擎"
+        return None, "no_key"
     base_url = (os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").strip().rstrip("/")
     model = (os.getenv("DEEPSEEK_MODEL") or "deepseek-chat").strip() or "deepseek-chat"
-    public_rule = {k: rule.get(k) for k in AI_PICK_CONSTRAINT_KEYS}
-    system = (
-        "你是基金约束解析器。只输出一个 JSON 对象，不要解释、不要 markdown。"
-        "字段：fund_type, scale_min, vol_max, dd_max, ret_min, ret_period, "
-        "sectors, style, tenure_min, hold_period, weights。"
-        "fund_type 只能是 股票型/混合型/债券型/货币/指数/ETF/QDII/FOF/REITs/商品 或空字符串。"
-        "ret_period 只能是 1m/3m/6m/1y/3y/5y/ytd。"
-        "sectors 为字符串数组。weights 为 {return,stability,sector,scale} 且和为 1。"
-        "无法判断的字段留空（null / \"\" / []）。不要编造用户没说的数字。"
-    )
-    user = (
-        f"用户原话：{q}\n"
-        f"规则引擎已解析：{json.dumps(public_rule, ensure_ascii=False)}\n"
-        "请输出同构 JSON，补全或修正规则结果。"
-    )
     payload: dict[str, Any] = {
         "model": model,
-        "temperature": 0.1,
-        "max_tokens": 800,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
@@ -2785,18 +2840,43 @@ def _llm_enhance_ai_pick(q: str, rule: dict[str, Any]) -> tuple[dict[str, Any], 
             body = r.json()
         choices = body.get("choices") if isinstance(body, dict) else None
         if not isinstance(choices, list) or not choices:
-            return merged, "LLM 解析不可用，降级规则引擎"
+            return None, "empty_choices"
         message = choices[0].get("message") if isinstance(choices[0], dict) else {}
         content = (message or {}).get("content") if isinstance(message, dict) else ""
         if isinstance(content, list):
             content = "".join(
                 str(it.get("text", "")) if isinstance(it, dict) else str(it) for it in content
             )
-        obj = _extract_json_obj(str(content or ""))
-        if not obj:
-            return merged, "LLM 解析不可用，降级规则引擎"
+        text = str(content or "").strip()
+        return (text or None), (None if text else "empty_content")
     except Exception as exc:  # noqa: BLE001
         log.info("ai-pick LLM fallback: %s", str(exc)[:180])
+        return None, str(exc)[:120]
+
+
+def _llm_enhance_ai_pick(q: str, rule: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """DeepSeek 增强解析。失败/超时降级纯规则，不抛。"""
+    merged = dict(rule)
+    merged["weights"] = dict(rule.get("weights") or AI_PICK_DEFAULT_WEIGHTS)
+    merged["_sources"] = dict(rule.get("_sources") or {})
+    public_rule = {k: rule.get(k) for k in AI_PICK_CONSTRAINT_KEYS}
+    system = (
+        "你是基金约束解析器。只输出一个 JSON 对象，不要解释、不要 markdown。"
+        "字段：fund_type, scale_min, vol_max, dd_max, ret_min, ret_period, "
+        "sectors, style, tenure_min, hold_period, weights。"
+        "fund_type 只能是 股票型/混合型/债券型/货币/指数/ETF/QDII/FOF/REITs/商品 或空字符串。"
+        "ret_period 只能是 1m/3m/6m/1y/3y/5y/ytd。"
+        "sectors 为字符串数组。weights 为 {return,stability,sector,scale} 且和为 1。"
+        "无法判断的字段留空（null / \"\" / []）。不要编造用户没说的数字。"
+    )
+    user = (
+        f"用户原话：{q}\n"
+        f"规则引擎已解析：{json.dumps(public_rule, ensure_ascii=False)}\n"
+        "请输出同构 JSON，补全或修正规则结果。"
+    )
+    content, _err = _ai_pick_llm_chat(system, user, max_tokens=800, temperature=0.1)
+    obj = _extract_json_obj(content or "")
+    if not obj:
         return merged, "LLM 解析不可用，降级规则引擎"
 
     def _num(v: Any) -> float | None:
@@ -2857,6 +2937,58 @@ def _llm_enhance_ai_pick(q: str, rule: dict[str, Any]) -> tuple[dict[str, Any], 
         merged[key] = val
         merged["_sources"][key] = "llm"
     return merged, None
+
+
+def _constraint_summary(c: dict[str, Any]) -> str:
+    pub = _constraints_public(c)
+    if not pub:
+        return "无显式约束"
+    parts: list[str] = []
+    for item in pub:
+        val = item.get("value")
+        if isinstance(val, (dict, list)):
+            val = json.dumps(val, ensure_ascii=False)
+        parts.append(f"{item.get('key')}={val}")
+    return "；".join(parts)
+
+
+def _llm_explain_ai_pick(
+    q: str,
+    constraint: dict[str, Any],
+    candidates: list[dict[str, Any]],
+) -> tuple[str | None, str | None]:
+    """候选打分后的组合解读。失败/超时 → (None, 组合解读不可用)。"""
+    top3 = candidates[:3]
+    if not top3:
+        return None, "组合解读不可用"
+    lines: list[str] = []
+    for i, item in enumerate(top3, 1):
+        lines.append(
+            f"{i}. {item.get('name') or '—'}（{item.get('fund_type') or '—'}）"
+            f" 1y收益{_reason_num(item.get('return_1y'))}%"
+            f" 波动{_reason_num(item.get('volatility_1y'))}%"
+            f" 回撤{_reason_num(_dd_abs(item.get('max_drawdown_1y')))}%"
+        )
+    system = (
+        "你是基金组合解读助手。只用 3-5 句中文、总共不超过 150 字。"
+        "必须覆盖：这批推荐的整体特征、组合搭配逻辑、风险提示、一句话建议持有期或适合人群。"
+        "只输出纯文本，不要 markdown、不要标题、不要编号。"
+        "不要编造用户或列表里没有的数字，不要给出具体买入价或收益承诺。"
+    )
+    user = (
+        f"用户需求：{q}\n"
+        f"约束摘要：{_constraint_summary(constraint)}\n"
+        f"Top3 候选：\n" + "\n".join(lines)
+    )
+    content, _err = _ai_pick_llm_chat(system, user, max_tokens=220, temperature=0.3)
+    if not content:
+        return None, "组合解读不可用"
+    text = re.sub(r"\s+", " ", content).strip()
+    if not text:
+        return None, "组合解读不可用"
+    if len(text) > AI_PICK_EXPLAIN_MAX_CHARS:
+        text = text[:AI_PICK_EXPLAIN_MAX_CHARS].rstrip()
+    return text, None
 
 
 def _match_fund_type(fund_type: str | None, constraint: str | None, default_equity: bool) -> bool:
@@ -3114,6 +3246,7 @@ def build_ai_pick(q: str, top_n: int = 10) -> dict[str, Any]:
             "constraints": [],
             "count": 0,
             "candidates": [],
+            "explain": None,
             "note": "q 不能为空",
         }
 
@@ -3141,6 +3274,7 @@ def build_ai_pick(q: str, top_n: int = 10) -> dict[str, Any]:
             "constraints": _constraints_public(constraint),
             "count": 0,
             "candidates": [],
+            "explain": None,
             "note": "；".join(notes),
         }
 
@@ -3208,6 +3342,7 @@ def build_ai_pick(q: str, top_n: int = 10) -> dict[str, Any]:
             "constraints": _constraints_public(constraint),
             "count": 0,
             "candidates": [],
+            "explain": None,
             "note": "；".join(notes),
         }
 
@@ -3335,6 +3470,10 @@ def build_ai_pick(q: str, top_n: int = 10) -> dict[str, Any]:
             }
         )
 
+    explain, explain_note = _llm_explain_ai_pick(text, constraint, candidates)
+    if explain_note:
+        notes.append(explain_note)
+
     notes.append(
         f"硬筛选后 {len(pool)} 只，输出 top {len(candidates)}；"
         f"打分=基础{AI_PICK_BASE_SCORE:g}+收益/稳健分位×权重（池 {AI_PICK_RET_STAB_POOL:g}）"
@@ -3350,6 +3489,7 @@ def build_ai_pick(q: str, top_n: int = 10) -> dict[str, Any]:
         "constraints": _constraints_public(constraint),
         "count": len(pool),
         "candidates": candidates,
+        "explain": explain,
         "note": "；".join(notes),
     }
 

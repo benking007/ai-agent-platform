@@ -6,6 +6,7 @@
 asyncio.to_thread 进线程池，避免单 worker 堵死事件循环。
 异常一律 200 + {success:false, note}，不抛 500。
 AI 选基 POST 例外：空 q / 超 200 字 → 400；无快照、无 30min 缓存。
+反馈 POST 例外：非法 action / 空 q → 400；写库失败 → 500 + note（不吞错）。
 """
 
 from __future__ import annotations
@@ -16,9 +17,11 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from core.fund_market import (
+    AI_PICK_FEEDBACK_ACTIONS,
     AI_PICK_Q_MAX,
     PERIOD_MAP,
     annotate_from_snapshot,
@@ -36,6 +39,7 @@ from core.fund_market import (
     build_report,
     build_style,
     build_types,
+    insert_ai_pick_feedback,
     is_default_performance,
     read_snapshot,
     upsert_snapshot,
@@ -245,5 +249,50 @@ async def fund_market_ai_pick(body: FundMarketAiPickIn):
             "constraints": [],
             "count": 0,
             "candidates": [],
+            "explain": None,
             "note": "选基失败，未伪造数据",
         }
+
+
+class FundMarketAiFeedbackIn(BaseModel):
+    q: str = ""
+    constraints: Any = None
+    candidates_top: Any = None
+    action: str = ""
+    fund_code: str | None = None
+    picked_at: str | None = None
+
+
+@router.post("/fund-market-ai-feedback")
+async def fund_market_ai_feedback(body: FundMarketAiFeedbackIn):
+    """AI 选基反馈落库。写 fin-data.ai_pick_feedback，to_thread 同步提交。"""
+    q = (body.q or "").strip()
+    action = (body.action or "").strip().lower()
+    if not q:
+        raise HTTPException(status_code=400, detail="q 不能为空")
+    if len(q) > AI_PICK_Q_MAX:
+        raise HTTPException(status_code=400, detail=f"q 不能超过 {AI_PICK_Q_MAX} 字")
+    if action not in AI_PICK_FEEDBACK_ACTIONS:
+        raise HTTPException(status_code=400, detail="action 必须是 like|dislike|reshuffle")
+    try:
+        row_id = await asyncio.to_thread(
+            insert_ai_pick_feedback,
+            q,
+            body.constraints,
+            body.candidates_top,
+            action,
+            body.fund_code,
+            body.picked_at,
+        )
+        return {"success": True, "id": row_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)[:300]) from exc
+    except Exception as exc:  # noqa: BLE001
+        log.exception("fund-market ai-feedback write fail")
+        return JSONResponse(
+            status_code=500,
+            content={
+                "success": False,
+                "note": f"反馈写入失败：{str(exc)[:300]}",
+            },
+        )

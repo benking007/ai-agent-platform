@@ -1,6 +1,6 @@
 /**
  * fin-data 基金市场看板（阶段 3）
- * 后端：/api/v1/composite/fund-market-{overview|types|performance|etf|flows|companies|holdings|style|managers|report|ai-themes|ai-herding|daily-brief} + POST fund-market-ai-pick
+ * 后端：/api/v1/composite/fund-market-{overview|types|performance|etf|flows|companies|holdings|style|managers|report|ai-themes|ai-herding|daily-brief} + POST fund-market-ai-pick / fund-market-ai-feedback
  * 模式：IIFE + FD.registerPage('fund-market', init)，原生 ES5
  * ECharts：先 dispose 再动 DOM，禁止对图表容器 innerHTML 清空后再复用旧实例
  */
@@ -51,6 +51,9 @@
   ];
   var TABS = TAB_GROUPS[0].tabs.concat(TAB_GROUPS[1].tabs, TAB_GROUPS[2].tabs);
   var PANE_KEYS = TABS.map(function (t) { return t.key; });
+  var AI_PICK_HISTORY_KEY = 'fm_ai_pick_history';
+  var AI_PICK_HISTORY_MAX = 5;
+  var _aiPickLast = null;
 
   var PERIODS = [
     { key: '1m', label: '1月' },
@@ -921,17 +924,128 @@
     ta.setAttribute('maxlength', '200');
     ta.setAttribute('placeholder', '例如：稳健的债券基金，规模5亿以上');
     box.appendChild(ta);
+    box.appendChild(el('div', {
+      className: 'text-muted',
+      style: { fontSize: '12px', marginTop: '8px' }
+    }, '最近查询'));
+    box.appendChild(el('div', { id: 'fm-ai-pick-history', style: { marginTop: '4px' } }));
     var row = el('div', { className: 'form-row', style: { gap: '8px', marginTop: '8px', flexWrap: 'wrap' } });
     var btn = el('button', { id: 'fm-ai-pick-btn', className: 'btn btn-primary btn-sm', type: 'button' }, '开始选基');
     var again = el('button', { id: 'fm-ai-pick-again', className: 'btn btn-secondary btn-sm', type: 'button' }, '换一批');
     btn.addEventListener('click', function () { loadAiPick(false); });
-    again.addEventListener('click', function () { loadAiPick(true); });
+    again.addEventListener('click', function () { onAiPickReshuffle(); });
     row.appendChild(btn);
     row.appendChild(again);
     box.appendChild(row);
     pane.appendChild(box);
     pane.appendChild(el('div', { id: 'fm-ai-pick-result' }));
+    renderAiPickHistory();
     return pane;
+  }
+
+  function readAiPickHistory() {
+    try {
+      var raw = localStorage.getItem(AI_PICK_HISTORY_KEY);
+      var arr = raw ? JSON.parse(raw) : [];
+      if (!arr || !arr.length) return [];
+      return arr.slice(0, AI_PICK_HISTORY_MAX);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveAiPickHistory(q) {
+    var text = String(q || '').replace(/^\s+|\s+$/g, '');
+    if (!text) return;
+    var list = readAiPickHistory();
+    var next = [{ q: text, ts: Date.now() }];
+    var i;
+    for (i = 0; i < list.length; i++) {
+      if (list[i] && list[i].q !== text) next.push(list[i]);
+    }
+    next = next.slice(0, AI_PICK_HISTORY_MAX);
+    try {
+      localStorage.setItem(AI_PICK_HISTORY_KEY, JSON.stringify(next));
+    } catch (e) { /* quota / private mode */ }
+    renderAiPickHistory();
+  }
+
+  function renderAiPickHistory() {
+    var host = $('fm-ai-pick-history');
+    if (!host) return;
+    host.innerHTML = '';
+    var list = readAiPickHistory();
+    if (!list.length) {
+      host.appendChild(el('div', { className: 'text-muted', style: { fontSize: '12px' } }, '暂无记录'));
+      return;
+    }
+    var i;
+    for (i = 0; i < list.length; i++) {
+      (function (item) {
+        var chip = el('button', {
+          className: 'btn btn-secondary btn-sm',
+          type: 'button',
+          style: { marginRight: '6px', marginTop: '4px', maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis' }
+        }, item.q || '');
+        chip.addEventListener('click', function () {
+          var ta = $('fm-ai-pick-q');
+          if (ta) ta.value = item.q || '';
+        });
+        host.appendChild(chip);
+      })(list[i]);
+    }
+  }
+
+  function candidatesTopFrom(data) {
+    var list = (data && data.candidates) || [];
+    var out = [];
+    var i, row;
+    for (i = 0; i < list.length && i < 5; i++) {
+      row = list[i] || {};
+      out.push({ code: row.fund_code || '', score: row.score });
+    }
+    return out;
+  }
+
+  function rememberAiPick(data, q) {
+    _aiPickLast = {
+      q: q,
+      constraints: (data && data.constraints) || [],
+      candidates_top: candidatesTopFrom(data),
+      picked_at: (data && data.fetch_time) || ''
+    };
+  }
+
+  function sendAiPickFeedback(payload, silent) {
+    var p = api('composite/fund-market-ai-feedback', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 8000
+    });
+    if (silent) {
+      p.then(function () {}, function () {});
+      return p;
+    }
+    return p;
+  }
+
+  function feedbackPayload(action, fundCode) {
+    var last = _aiPickLast || {};
+    return {
+      q: last.q || '',
+      constraints: last.constraints || [],
+      candidates_top: last.candidates_top || [],
+      action: action,
+      fund_code: fundCode || null,
+      picked_at: last.picked_at || ''
+    };
+  }
+
+  function onAiPickReshuffle() {
+    if (_aiPickLast && _aiPickLast.q) {
+      sendAiPickFeedback(feedbackPayload('reshuffle', null), true);
+    }
+    loadAiPick(true);
   }
 
   function constraintBadge(src) {
@@ -996,6 +1110,15 @@
     }
     host.appendChild(cCard);
 
+    if (data.explain) {
+      var expCard = el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } });
+      expCard.appendChild(el('h4', { className: 'card-title' }, 'AI 组合解读'));
+      expCard.appendChild(el('div', { style: { fontSize: '13px', lineHeight: '1.7', marginTop: '6px' } }, String(data.explain)));
+      host.appendChild(expCard);
+    } else if (data.note && String(data.note).indexOf('组合解读不可用') >= 0) {
+      host.appendChild(el('div', { className: 'text-muted', style: { fontSize: '12px', marginTop: '8px' } }, '组合解读不可用'));
+    }
+
     var list = data.candidates || [];
     host.appendChild(el('div', { className: 'text-muted', style: { fontSize: '12px', margin: '10px 0 4px' } },
       '候选 ' + dash(data.count, 0) + ' 只，展示 ' + list.length + ' 只'));
@@ -1035,6 +1158,33 @@
       for (i = 0; i < reasons.length; i++) ul.appendChild(el('li', {}, String(reasons[i])));
     }
     card.appendChild(ul);
+    var fb = el('div', { className: 'form-row', style: { gap: '8px', marginTop: '10px', flexWrap: 'wrap' } });
+    var likeBtn = el('button', { className: 'btn btn-secondary btn-sm', type: 'button' }, '👍');
+    var dislikeBtn = el('button', { className: 'btn btn-secondary btn-sm', type: 'button' }, '👎');
+    likeBtn.setAttribute('data-action', 'like');
+    dislikeBtn.setAttribute('data-action', 'dislike');
+    function markChosen(action) {
+      likeBtn.disabled = true;
+      dislikeBtn.disabled = true;
+      likeBtn.style.opacity = action === 'like' ? '1' : '0.45';
+      dislikeBtn.style.opacity = action === 'dislike' ? '1' : '0.45';
+    }
+    function onVote(action) {
+      if (!_aiPickLast || !_aiPickLast.q) return;
+      var payload = feedbackPayload(action, r.fund_code || '');
+      sendAiPickFeedback(payload, false).then(function () {
+        markChosen(action);
+      }).catch(function (err) {
+        var msg = el('div', { className: 'text-muted', style: { fontSize: '12px', marginTop: '6px' } },
+          '反馈失败：' + (err && err.message ? err.message : '写入失败'));
+        card.appendChild(msg);
+      });
+    }
+    likeBtn.addEventListener('click', function () { onVote('like'); });
+    dislikeBtn.addEventListener('click', function () { onVote('dislike'); });
+    fb.appendChild(likeBtn);
+    fb.appendChild(dislikeBtn);
+    card.appendChild(fb);
     return card;
   }
 
@@ -1057,6 +1207,8 @@
         body: JSON.stringify({ q: q, top_n: 10 }),
         timeoutMs: 45000
       });
+      saveAiPickHistory(q);
+      rememberAiPick(data, q);
       renderAiPick(data);
     } catch (err) {
       if (host) showError(host, 'AI 选基失败：' + err.message);

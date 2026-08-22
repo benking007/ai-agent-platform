@@ -1,7 +1,7 @@
 # 基金市场看板（FUND_PM）
 
-> 更新：2026-08-22。阶段 3 AI 化 + **AI 选基**（阶段 1 规则+打分，阶段 2 DeepSeek 约束解析）。
-> 13 个看板端点仍是规则引擎 + 快照读链；**AI 选基**为交互式 POST，无快照、无 30min 缓存。
+> 更新：2026-08-22。阶段 3 AI 化 + **AI 选基**（规则+打分 + DeepSeek 约束解析 + 组合解读 + 反馈落库）。
+> 13 个看板端点仍是规则引擎 + 快照读链；**AI 选基**为交互式 POST，无快照、无 30min 缓存。反馈表在 fin-data 自有库。
 > 并发模型：同步聚合走线程池。读链（除 AI 选基）：**进程内 30min 缓存 → 当日 `fund_market_snapshot` → ifund 实时聚合**。
 
 ## 1. 定位
@@ -25,6 +25,7 @@
 | tushare | `/api/v1/tushare/fund/basic` | 近 90 天成立对照（E+O） | 否 |
 | tushare | `/api/v1/tushare/stock/daily-basic` | 重仓股流通市值 / PE_TTM / PB | 否 |
 | fin-data MySQL | `fund_market_snapshot` | 13 端点预聚合 JSON | cron / 实时回写 |
+| fin-data MySQL | `ai_pick_feedback` | AI 选基 👍/👎/换一批 | 用户点击写入 |
 
 打开方式：
 
@@ -88,9 +89,10 @@ uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级�
 | GET | `/fund-market-ai-themes` | 同上 | 赛道押注基金 top20 / 拥挤赛道 top20 / 相对市场偏离 top10（规则引擎） |
 | GET | `/fund-market-ai-herding` | 同上 | 抱团股 top20 / 赛道抱团 top15 / 预警信号（规则引擎） |
 | GET | `/fund-market-daily-brief` | 同上 | 日报 markdown + sections；拼装快照，不新采集 |
-| POST | `/fund-market-ai-pick` | **无快照 / 无 30min 缓存**（交互式；同 q 亦不做短缓存） | 自然语言选基：规则 NLU + DeepSeek 增强 → 硬筛选 → 多因子打分。body `{q, top_n?≤20 默认10}`，`q` 空或 >200 字 → 400 |
+| POST | `/fund-market-ai-pick` | **无快照 / 无 30min 缓存**（交互式；同 q 亦不做短缓存） | 自然语言选基：规则 NLU + DeepSeek 增强 → 硬筛选 → 多因子打分 + 组合解读。body `{q, top_n?≤20 默认10}`，`q` 空或 >200 字 → 400 |
+| POST | `/fund-market-ai-feedback` | 无缓存 | 反馈落库。body `{q, constraints, candidates_top, action, fund_code?}`；`action∈{like,dislike,reshuffle}` + `q` 非空；成功 `{success,id}`；写库失败 **500 + note**（不吞错） |
 
-响应形态：`{success, note, source, ...}`。快照命中带 `source=db_snapshot` 与 `fetched_at`。异常不抛 500（AI 选基空 q 除外，返回 400）。
+响应形态：`{success, note, source, ...}`。快照命中带 `source=db_snapshot` 与 `fetched_at`。看板聚合异常不抛 500。AI 选基空 q → 400；反馈非法 action / 空 q → 400；反馈写库失败 → 500。
 
 ### 5.1 阶段 2 口径
 
@@ -177,15 +179,35 @@ uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级�
 
 **硬筛选**：类型、规模、`volatility_1y`、`max_drawdown_1y`（绝对值）、`establish_date`≤today-1y（默认成立满 1 年）、`ret_min`、`tenure_min`。无匹配 → `count=0` + note，不伪造。
 
-**LLM**
+**LLM**（一次选基最多 2 次，各自独立 5s 超时降级，封装 `_ai_pick_llm_chat`）
 - 规则 NLU 先行，再把原文 + 规则 JSON 交给 DeepSeek chat（thinking 关闭，5s 超时，`FIN_DATA_AI_PICK_LLM_TIMEOUT` 可覆盖；httpx connect/read 同超时、不重试）
 - LLM 非空字段覆盖规则，`source=llm`
 - 无 key / 超时 / 非 JSON → 纯规则，`note` 含「LLM 解析不可用，降级规则引擎」
+- 候选 top5 打分后第二次调用生成 `explain`（输入：q + top3 名/类型/1y 收益/波动/回撤 + 约束摘要；输出 3–5 句、≤150 字：整体特征 / 搭配逻辑 / 风险提示 / 持有期或人群）。超时或失败 → `explain=null` + note「组合解读不可用」，不伪造
+
+### 5.4 AI 选基反馈（`POST /fund-market-ai-feedback`）
+
+写 **fin-data 自有库** 表 `ai_pick_feedback`（migrations/20260822_ai_pick_feedback.sql），**不写 ifund**。路由 `asyncio.to_thread(insert_ai_pick_feedback)`，同步 pymysql 提交。无鉴权（内网 dashboard）。
+
+| 字段 | 说明 |
+|---|---|
+| `id` | BIGINT AUTO_INCREMENT PK |
+| `q` | VARCHAR(200) |
+| `constraints` | JSON，当时解析出的约束 |
+| `candidates_top` | JSON，当时 top5 的 code+score |
+| `action` | `like` / `dislike` / `reshuffle` |
+| `fund_code` | VARCHAR(10) NULL，like/dislike 时指定 |
+| `picked_at` | 对应选基结果时间 |
+| `created_at` | 写入时间，默认 now |
+| 索引 | `INDEX(q)`、`INDEX(picked_at)` |
+
+写库失败返回 500 + `{success:false, note}`，不吞错。
 
 **口径**
 - 只读 ifund；规模亿元为最新披露；持仓季报截面（页面标注「数据截至 {quarter}」）
 - 理由模板引用真实数值（波动/回撤/收益分位/赛道占比/规模/经理任期）
 - 页面显著提示：历史业绩不代表未来表现，基金投资有风险
+- 最近查询历史仅前端 `localStorage` key `fm_ai_pick_history`（最近 5 条 `{q, ts}`），不落库
 
 ## 6. 9 大类映射（`fund_details.fund_type` 关键词，先后即优先级）
 
@@ -215,11 +237,12 @@ uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级�
 
 - `apps/dashboard/static/findata/page_fund_market.js`，`FD.registerPage('fund-market', init)`
 - tab 分组：市场 5 + 增强 5 + **AI 洞察**（赛道押注 / 抱团预警 / 日报 / **AI 选基**）
-- 表格沿用 `simpleTable`；周报/日报把 markdown 转成 h3/h4/table；抱团信号卡片 warn 橙 / info 蓝；AI 选基为约束芯片 + 结果卡片（评分条 / 指标 / 理由）
+- 表格沿用 `simpleTable`；周报/日报把 markdown 转成 h3/h4/table；抱团信号卡片 warn 橙 / info 蓝；AI 选基为约束芯片 + AI 组合解读 + 结果卡片（评分条 / 指标 / 理由 / 👍👎）
 - ECharts 先 dispose 再动 DOM；赛道集中度柱状 Y 轴为「只」
-- api `timeoutMs` 默认 45000，持仓/风格/经理/周报/AI 60000，AI 选基 POST 30000；失败 `showError`
-- AI 选基不进 `refreshAll`（交互式：textarea + 开始选基 / 换一批）
-- 双 HTML 引入：`new_index.html` + `index.html`，`?v=20260822150000`
+- api `timeoutMs` 默认 45000，持仓/风格/经理/周报/AI 60000，AI 选基 POST 45000；失败 `showError`
+- AI 选基不进 `refreshAll`（交互式：textarea + 开始选基 / 换一批）；换一批 fire-and-forget 记 `reshuffle`，失败静默
+- 最近查询 chips：`localStorage.fm_ai_pick_history` 最近 5 条，点击回填输入框
+- 双 HTML 引入：`new_index.html` + `index.html`，`?v=20260822160000`
 
 ## 9. 已知限制
 

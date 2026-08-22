@@ -1,6 +1,6 @@
 # fin-data 数据字典（单库模型）
 
-> 更新：2026-08-22。覆盖唯一业务库 `fin-data` 全部 **97** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张见 §F + 2026-08-21~22 新增 `bond_*` 5 张见 §G + 2026-08-22 新增 `realtime_quote_cache` 1 张见 §H）。
+> 更新：2026-08-22。覆盖唯一业务库 `fin-data` 全部 **98** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张见 §F + 2026-08-21~22 新增 `bond_*` 5 张见 §G + 2026-08-22 新增 `realtime_quote_cache` 1 张见 §H + 2026-08-22 新增 `ai_pick_feedback` 1 张见 §I）。
 > 架构与读写路径：[`ARCHITECTURE.md`](./ARCHITECTURE.md)。
 > 字段来源：本文件 2026-08-20 多 schema 抽取、`docs/DATABASE.md`、`data_mirror/_schema.py`、迁移/退役报告、建表 SQL。资料没有的标 **待补**，不编造。
 > 迁入时行数为 `reports/migration_20260820.md` 的 `COUNT(*)`（精确）；老表行数若引自 `db_inventory.md` 则为 InnoDB **估算**，已注明。
@@ -18,9 +18,10 @@
 | `gold_*` | 3 | 贵金属每日快照 / ETF 持仓历史 / CFTC COT（2026-08-21 新增，见 §F） |
 | `bond_*` | 5 | 债券快照 / 曲线历史 / 信用长表 / 宏观日表 / ETF 日线（2026-08-21~22 新增，见 §G） |
 | `realtime_quote_cache` | 1 | 实时报价 DB 缓存（贵金属/债券 yfinance 依赖三级降级末档，2026-08-22 新增，见 §H） |
+| `ai_pick_feedback` | 1 | AI 选基用户反馈（👍/👎/换一批），2026-08-22 新增，见 §I |
 | 在用老表 | 40 | 平铺名，crawl / mirror / 运营等 |
 | `cz_strategy_*_bak_20260820` | 7 | cz100 回测备份（误删后恢复） |
-| **合计** | **97** | |
+| **合计** | **98** | |
 
 ---
 
@@ -945,8 +946,16 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 基金市场看板 **13** 端点预聚合 JSON（**无新表**；`endpoint` 键扩展）；读链 = 内存 30min → 当日快照 → ifund 实时。**AI 选基**（`POST /fund-market-ai-pick`）不写本表、无新表，实时读 ifund |
+| 用途 | 基金市场看板 **13** 端点预聚合 JSON（`endpoint` 键扩展）；读链 = 内存 30min → 当日快照 → ifund 实时。**AI 选基**（`POST /fund-market-ai-pick`）不写本表，实时读 ifund |
 | 来源 / 频率 | `crawl/crawl_fund_market.py` 工作日 08:42（cron_tasks `fund_market_snapshot`，`42 8 * * 0-4`）；端点 miss 时实时回写（失败仅日志） |
 | 关键字段 | `id` PK；`snap_date` DATE；`endpoint` VARCHAR(32)：阶段 1 `overview/types/performance/etf/flows` + 阶段 2 `companies/holdings/style/managers/report` + 阶段 3 `ai_themes/ai_herding/daily_brief`；`payload` JSON；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
+
+### `ai_pick_feedback`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | AI 选基用户反馈（👍 like / 👎 dislike / 换一批 reshuffle）。供后续分析，不参与打分。写 **fin-data 自有库**，**不写 ifund** |
+| 来源 / 频率 | 前端点击 → `POST /api/v1/composite/fund-market-ai-feedback` → `insert_ai_pick_feedback`（`asyncio.to_thread` + 同步提交）。无鉴权（内网 dashboard） |
+| 关键字段 | `id` BIGINT AUTO_INCREMENT PK；`q` VARCHAR(200)；`constraints` JSON；`candidates_top` JSON（top5 `code`+`score`）；`action` VARCHAR(16)（like\|dislike\|reshuffle）；`fund_code` VARCHAR(10) NULL（like/dislike 时指定）；`picked_at` DATETIME；`created_at` DATETIME 默认 now。索引：`INDEX(q)`、`INDEX(picked_at)` |
 
 详见 [`FUND_PM.md`](./FUND_PM.md)。勿把 ifund `funds` / `fund_details` 写入本典（库不在 fin-data MySQL）。
