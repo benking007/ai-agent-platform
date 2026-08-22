@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -20,6 +21,7 @@ from core.macro_diagnostics import (
     scan_attribution,
 )
 from core.macro_store import (
+    count_indicators,
     ensure_cn_if_empty,
     ensure_us_if_empty,
     inversion_monitor,
@@ -589,3 +591,237 @@ async def _build_leading() -> dict[str, Any]:
     data["notes"] = uniq
     data["note"] = "；".join(uniq)
     return data
+
+
+def _norm_country(country: str) -> tuple[str, str] | None:
+    c = (country or "").strip().lower()
+    if c not in {"us", "cn"}:
+        return None
+    return c, ("cn_macro_monthly" if c == "cn" else "us_macro_monthly")
+
+
+def _probe_table(table: str) -> str | None:
+    """连通性探测。失败返回错误串，成功返回 None。不吞掉读库异常。"""
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        return str(exc)[:200]
+    return None
+
+
+def _indicator_meta(table: str) -> dict[str, dict[str, Any]]:
+    """每指标点数 + 最近 collected_at（latest_map 不含这两列）。"""
+    try:
+        from core.db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                f"SELECT indicator, COUNT(*) AS n, MAX(collected_at) AS collected_at "
+                f"FROM {table} GROUP BY indicator"
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("macro indicator meta fail table=%s err=%s", table, exc)
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows or []:
+        data = dict(row) if not isinstance(row, dict) else row
+        key = str(data.get("indicator") or "").strip()
+        if not key:
+            continue
+        out[key] = {
+            "points": int(data.get("n") or 0),
+            "collected_at": str(data.get("collected_at") or ""),
+        }
+    return out
+
+
+def _month_lag(latest_date: str | None) -> int:
+    """当前月 − 最新 obs 月的自然月差；无法解析或为负时按 0。"""
+    if not latest_date:
+        return 0
+    try:
+        y = int(str(latest_date)[:4])
+        m = int(str(latest_date)[5:7])
+    except (TypeError, ValueError):
+        return 0
+    now = datetime.now()
+    return max(0, (now.year - y) * 12 + (now.month - m))
+
+
+async def _build_macro_series(country: str, indicator: str, limit: int) -> dict[str, Any]:
+    parsed = _norm_country(country)
+    if not parsed:
+        return {
+            "success": False,
+            "country": country,
+            "indicator": indicator,
+            "unit": "",
+            "points": [],
+            "note": "country 仅支持 us 或 cn",
+        }
+    c, table = parsed
+    err = _probe_table(table)
+    if err:
+        return {
+            "success": False,
+            "country": c,
+            "indicator": indicator,
+            "unit": "",
+            "points": [],
+            "note": f"读库失败：{err}",
+        }
+    lim = max(1, min(int(limit or 240), 1200))
+    pts = read_series(table, indicator, lim)
+    if not pts:
+        return {
+            "success": True,
+            "country": c,
+            "indicator": indicator,
+            "unit": "",
+            "points": [],
+            "note": f"指标 {indicator} 不存在或无数据",
+        }
+    return {
+        "success": True,
+        "country": c,
+        "indicator": indicator,
+        "unit": str(pts[0].get("unit") or ""),
+        "points": pts,
+        "note": "",
+    }
+
+
+async def _build_macro_indicators(country: str) -> dict[str, Any]:
+    parsed = _norm_country(country)
+    if not parsed:
+        return {
+            "success": False,
+            "country": country,
+            "items": [],
+            "note": "country 仅支持 us 或 cn",
+        }
+    c, table = parsed
+    err = _probe_table(table)
+    if err:
+        return {
+            "success": False,
+            "country": c,
+            "items": [],
+            "note": f"读库失败：{err}",
+        }
+    mmap = latest_map(table)
+    n_ind, _n_row = count_indicators(table)
+    meta = _indicator_meta(table)
+    keys = sorted(mmap.keys()) if mmap else sorted(meta.keys())
+    if n_ind == 0 and not keys:
+        return {"success": True, "country": c, "items": []}
+    items: list[dict[str, Any]] = []
+    for key in keys:
+        row = mmap.get(key) or {}
+        info = meta.get(key) or {}
+        items.append(
+            {
+                "indicator": key,
+                "label": key,
+                "unit": str(row.get("unit") or ""),
+                "latest_date": row.get("date") or "",
+                "latest_value": row.get("value"),
+                "points": int(info.get("points") or 0),
+                "source": str(row.get("source") or ""),
+                "collected_at": str(info.get("collected_at") or ""),
+            }
+        )
+    return {"success": True, "country": c, "items": items}
+
+
+async def _build_macro_freshness(country: str, months: int) -> dict[str, Any]:
+    parsed = _norm_country(country)
+    m = max(0, min(int(months if months is not None else 6), 36))
+    if not parsed:
+        return {
+            "success": False,
+            "country": country,
+            "months": m,
+            "items": [],
+            "note": "country 仅支持 us 或 cn",
+        }
+    c, table = parsed
+    err = _probe_table(table)
+    if err:
+        return {
+            "success": False,
+            "country": c,
+            "months": m,
+            "items": [],
+            "note": f"读库失败：{err}",
+        }
+    mmap = latest_map(table)
+    items: list[dict[str, Any]] = []
+    for key, row in mmap.items():
+        latest_date = row.get("date")
+        has_point = bool(latest_date) and row.get("value") is not None
+        if not has_point:
+            items.append(
+                {
+                    "indicator": key,
+                    "latest_date": latest_date or "",
+                    "lag_months": 0,
+                    "status": "empty",
+                    "latest_value": None,
+                    "unit": "",
+                    "source": "",
+                }
+            )
+            continue
+        lag = _month_lag(str(latest_date))
+        items.append(
+            {
+                "indicator": key,
+                "latest_date": latest_date,
+                "lag_months": lag,
+                "status": "fresh" if lag <= m else "stale",
+                "latest_value": row.get("value"),
+                "unit": row.get("unit") or "",
+                "source": row.get("source") or "",
+            }
+        )
+    items.sort(key=lambda it: int(it.get("lag_months") or 0), reverse=True)
+    return {"success": True, "country": c, "months": m, "items": items}
+
+
+@router.get("/macro-series")
+async def macro_series(
+    country: str = Query("us"),
+    indicator: str = Query(..., min_length=1),
+    limit: int = Query(240, ge=1, le=1200),
+):
+    """原始历史序列（只读库，不触发采集）。"""
+    key = f"series:{(country or '').strip().lower()}:{indicator}:{int(limit)}"
+    return await _cached_endpoint(key, lambda: _build_macro_series(country, indicator, int(limit)))
+
+
+@router.get("/macro-indicators")
+async def macro_indicators(country: str = Query("us")):
+    """指标目录（只读库）。"""
+    key = f"indicators:{(country or '').strip().lower()}"
+    return await _cached_endpoint(key, lambda: _build_macro_indicators(country))
+
+
+@router.get("/macro-freshness")
+async def macro_freshness(
+    country: str = Query("us"),
+    months: int = Query(6, ge=0, le=36),
+):
+    """数据新鲜度（只读库）。lag ≤ months 为 fresh。"""
+    key = f"freshness:{(country or '').strip().lower()}:{int(months)}"
+    return await _cached_endpoint(key, lambda: _build_macro_freshness(country, int(months)))
+
