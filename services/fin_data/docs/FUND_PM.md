@@ -1,12 +1,12 @@
 # 基金市场看板（FUND_PM）
 
-> 更新：2026-08-22。阶段 2 增强：公司 / 持仓 / 风格 / 经理 / 周报 5 端点 + 前端 10 tab。
-> 并发模型沿用阶段 3：同步聚合走线程池。读链：**进程内 30min 缓存 → 当日 `fund_market_snapshot` → ifund 实时聚合**。快照缺失不伪造，回退实时计算。
+> 更新：2026-08-22。阶段 3 AI 化：赛道押注 / 抱团预警 / 日报 3 端点 + 前端 13 tab（市场 / 增强 / AI 洞察）。
+> 规则引擎（非 LLM）。并发模型：同步聚合走线程池。读链：**进程内 30min 缓存 → 当日 `fund_market_snapshot` → ifund 实时聚合**。快照缺失不伪造，回退实时计算。
 
 ## 1. 定位
 
 基金市场看板把 **ifund SQLite**（`/root/workspace/ifund/backend/data.db`）做成市场级只读视图：
-总规模、类型结构、业绩/风险榜、指数/ETF、新发与份额流、公司分析、持仓赛道、风格、基金经理、周报。
+总规模、类型结构、业绩/风险榜、指数/ETF、新发与份额流、公司分析、持仓赛道、风格、基金经理、周报、赛道押注、抱团预警、日报。
 主源只读直连（`mode=ro`，禁止写）；tushare 仅补 ETF 名单对照、份额序列、重仓股市值/PE。补缺失败**如实 note，不伪造**。
 
 相关页面：dashboard「基金」→「基金市场」（`page_fund_market.js`）。
@@ -16,14 +16,14 @@
 | 源 | 路径 / 表 | 用途 | 写？ |
 |---|---|---|---|
 | ifund SQLite | `funds` / `fund_details` / `fund_types` | 总数、规模、类型、业绩、新发、公司 | **只读** |
-| ifund SQLite | `fund_holdings`（必须 `quarter=` 过滤） | 持仓赛道 / 风格重仓股 | **只读** |
+| ifund SQLite | `fund_holdings`（必须 `quarter=` 过滤） | 持仓赛道 / 风格重仓股 / AI 赛道与抱团 | **只读** |
 | ifund SQLite | `stock_industry` | 申万一/二级映射；未命中归「未分类」 | **只读** |
 | ifund SQLite | `fund_manager_tenure`（`is_current=1`） | 在任经理任期 / 任期收益 | **只读** |
 | tushare | `/api/v1/tushare/etf/basic` | ETF 只数对照 | 否 |
 | tushare | `/api/v1/tushare/etf/share-size`、`/fund/share` | 近 10 日份额变动 | 否 |
 | tushare | `/api/v1/tushare/fund/basic` | 近 90 天成立对照（E+O） | 否 |
 | tushare | `/api/v1/tushare/stock/daily-basic` | 重仓股流通市值 / PE_TTM / PB | 否 |
-| fin-data MySQL | `fund_market_snapshot` | 10 端点预聚合 JSON | cron / 实时回写 |
+| fin-data MySQL | `fund_market_snapshot` | 13 端点预聚合 JSON | cron / 实时回写 |
 
 打开方式：
 
@@ -46,7 +46,7 @@ GET /fund-market-*
 ```
 
 - 表：`fund_market_snapshot`（`id` PK、`UNIQUE(snap_date, endpoint)`、`payload` JSON、`fetched_at`）
-- 10 行/日：`overview` / `types` / `performance`（默认 1y/return/20）/ `etf` / `flows` / `companies` / `holdings` / `style` / `managers` / `report`
+- 13 行/日：阶段 1/2 共 10 键 + `ai_themes` / `ai_herding` / `daily_brief`
 - 非默认业绩参数不读、不写快照，仍走实时 + 内存缓存
 - 写失败不阻塞；快照缺失回退实时，不伪造
 
@@ -84,6 +84,9 @@ uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级�
 | GET | `/fund-market-style` | 同上 | 重仓股 top50 经 tushare daily_basic 标大中小盘 × 价值/均衡/成长；风格基金 |
 | GET | `/fund-market-managers` | 同上 | `is_current=1` 经理榜 top30（规模 / 只数 / 任期 / 任期收益）+ 画像 |
 | GET | `/fund-market-report` | 同上 | 周报 markdown + sections；只读快照/已有聚合，不新采集 |
+| GET | `/fund-market-ai-themes` | 同上 | 赛道押注基金 top20 / 拥挤赛道 top20 / 相对市场偏离 top10（规则引擎） |
+| GET | `/fund-market-ai-herding` | 同上 | 抱团股 top20 / 赛道抱团 top15 / 预警信号（规则引擎） |
+| GET | `/fund-market-daily-brief` | 同上 | 日报 markdown + sections；拼装快照，不新采集 |
 
 响应形态：`{success, note, source, ...}`。快照命中带 `source=db_snapshot` 与 `fetched_at`。异常不抛 500。
 
@@ -115,6 +118,33 @@ uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级�
 - 拼装 overview / types / performance / etf / flows / companies 的快照或现场聚合。
 - 输出 `markdown` + `sections[]`；不另采 tushare。
 
+### 5.2 阶段 3 口径（规则引擎，非 LLM）
+
+响应均带 `rules` 字段，阈值写死可解释。`ai_themes` / `ai_herding` 共享一次「最新完整季股票持仓 + stock_industry + fund_details」内存集，禁止无 `quarter=` 全表扫。
+
+**赛道押注（ai_themes）**
+- 每只基金按 `sw_l2` 聚合 `hold_market_value`；top1 赛道占比 = 该赛道市值 / 该基金股票总市值。
+- **押注基金**：top1 占比 ≥ **40%** 且 `fund_details.scale` ≥ **5 亿**；输出按规模 top20（代码/名称/公司/规模/押注赛道/占比/持有市值）。
+- **拥挤赛道**：某赛道占比 ≥ **30%** 的基金数 top20。
+- **市场参照**：全市场 sw_l2 市值占比 top20；偏离 = 押注基金合计该赛道占比 − 市场占比，取 top10（从大到小）。
+- 仅股票持仓；未分类不剔除；市值原文未换算。
+
+**抱团预警（ai_herding）**
+- 重仓宇宙 = 持有市值 top50；再按持有基金数排序取 top20（含行业）。
+- 赛道抱团指数：`重仓基金数（占比≥30%）× 平均占比`，sw_l2 top15。
+- 信号（`level=warn|info`）：
+  1. 重仓 top50 中持有基金数 ≥ **200** 的股票只数（≥1 → warn）
+  2. 市值前 3 个 sw_l2 合计 ≥ **60%** → 高度集中
+  3. 抱团 top5 全部来自同一非空 sw_l1 → 行业抱团
+
+**日报（daily_brief）**
+- 只拼装当日快照（overview/types/performance/etf/flows/companies/report/ai_themes/ai_herding），缺失当场聚合，不另采。
+- 章节：市场总览 / 今日要点（类型变化或当日结构 + 业绩 top5 + 新发资金流）/ AI 洞察（拥挤赛道 top3 + 信号优先 warn 的 top3）/ 风险提示。
+- 风险阈值：权益占比 ≥ **30%**；CR10 ≥ **40%**；拥挤赛道（重仓基金 ≥ **10**）数量 ≥ **5**。
+- 类型变化：回看近 3 日 `types` 快照比规模；无则如实 note，不伪造涨跌。
+
+限制：规则不是预测；持仓为季报截面；不构成投资建议。
+
 ## 6. 9 大类映射（`fund_details.fund_type` 关键词，先后即优先级）
 
 1. **REITs** ← `REIT` / `房地产信托`
@@ -142,10 +172,11 @@ uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级�
 ## 8. 前端
 
 - `apps/dashboard/static/findata/page_fund_market.js`，`FD.registerPage('fund-market', init)`
-- tab 分组：市场（总览 / 类型结构 / 业绩风险 / 指数基金 / 资金流）+ 增强（公司分析 / 持仓赛道 / 风格 / 基金经理 / 周报）
-- 表格沿用 `simpleTable`；周报把 markdown 转成 h3/h4/table；ECharts 先 dispose 再动 DOM
-- api `timeoutMs` 默认 45000，持仓/风格/经理/周报 60000；失败 `showError`
-- 双 HTML 引入：`new_index.html` + `index.html`，`?v=20260822135000`
+- tab 分组：市场 5 + 增强 5 + **AI 洞察**（赛道押注 / 抱团预警 / 日报）
+- 表格沿用 `simpleTable`；周报/日报把 markdown 转成 h3/h4/table；抱团信号卡片 warn 橙 / info 蓝
+- ECharts 先 dispose 再动 DOM；赛道集中度柱状 Y 轴为「只」
+- api `timeoutMs` 默认 45000，持仓/风格/经理/周报/AI 60000；失败 `showError`
+- 双 HTML 引入：`new_index.html` + `index.html`，`?v=20260822143000`
 
 ## 9. 已知限制
 

@@ -32,10 +32,22 @@ ENDPOINTS = (
     "style",
     "managers",
     "report",
+    "ai_themes",
+    "ai_herding",
+    "daily_brief",
 )
 DEFAULT_PERF = {"type": None, "period": "1y", "sort": "return", "limit": 20}
 HOLDINGS_MIN_STOCK_ROWS = 10000
 CIRC_MV_YI_WAN = 10000.0  # tushare daily_basic circ_mv/total_mv 单位：万元；1 亿 = 10000 万元
+THEME_BET_MIN_PCT = 40.0
+THEME_BET_MIN_SCALE = 5.0
+THEME_CONCENTRATED_PCT = 30.0
+HERDING_FUND_WARN = 200
+TOP3_L2_CONCENTRATE_PCT = 60.0
+EQUITY_RISK_PCT = 30.0
+CR10_RISK_PCT = 40.0
+CROWDED_THEME_MIN_FUNDS = 10
+CROWDED_THEME_COUNT_WARN = 5
 
 CATEGORIES = ("股票", "混合", "债券", "货币", "QDII", "FOF", "REITs", "商品", "指数")
 EQUITY_CATS = ("股票", "混合")
@@ -285,6 +297,12 @@ def payload_row_hint(endpoint: str, data: dict[str, Any]) -> int:
     if endpoint == "managers":
         return len(data.get("top30") or [])
     if endpoint == "report":
+        return len(data.get("sections") or [])
+    if endpoint == "ai_themes":
+        return len(data.get("theme_funds") or [])
+    if endpoint == "ai_herding":
+        return len(data.get("signals") or [])
+    if endpoint == "daily_brief":
         return len(data.get("sections") or [])
     return 0
 
@@ -1771,8 +1789,663 @@ def build_report() -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------------------
+# AI 洞察（规则引擎，非 LLM）：共享最新季股票持仓 + 行业映射
+# ---------------------------------------------------------------------------
+
+_AI_HOLDINGS_DS: dict[str, Any] | None = None
+
+
+def _norm_sw(v: Any) -> str:
+    s = str(v or "").strip()
+    return s if s else "未分类"
+
+
+def _load_ai_holdings_dataset() -> dict[str, Any]:
+    """最新完整季股票持仓 + 行业映射 + 基金规模。进程内复用，避免重复全表扫。"""
+    global _AI_HOLDINGS_DS
+    if _AI_HOLDINGS_DS is not None:
+        return _AI_HOLDINGS_DS
+
+    conn = _connect()
+    try:
+        quarter, stock_type, notes = _pick_holdings_quarter(conn)
+        if not quarter:
+            ds = {
+                "quarter": None,
+                "stock_type": stock_type,
+                "notes": notes,
+                "rows": [],
+                "industry": {},
+                "funds": {},
+                "row_count": 0,
+            }
+            _AI_HOLDINGS_DS = ds
+            return ds
+
+        where_sql, params = _holdings_stock_where(quarter, stock_type)
+        hold_rows = conn.execute(
+            f"""
+            SELECT h.fund_code, h.asset_code, h.asset_name,
+                   h.hold_market_value, h.hold_ratio
+            FROM fund_holdings h
+            WHERE {where_sql}
+            """,
+            params,
+        ).fetchall()
+        rows = [
+            (
+                str(r["fund_code"] or ""),
+                str(r["asset_code"] or ""),
+                str(r["asset_name"] or ""),
+                _f(r["hold_market_value"]),
+                _f(r["hold_ratio"]),
+            )
+            for r in hold_rows
+        ]
+
+        industry: dict[str, tuple[str, str, str]] = {}
+        for r in conn.execute(
+            "SELECT stock_code, stock_name, sw_l1, sw_l2 FROM stock_industry"
+        ).fetchall():
+            code = str(r["stock_code"] or "").strip()
+            if not code:
+                continue
+            industry[code] = (
+                str(r["stock_name"] or ""),
+                _norm_sw(r["sw_l1"]),
+                _norm_sw(r["sw_l2"]),
+            )
+
+        funds: dict[str, tuple[str | None, str | None, float | None]] = {}
+        for r in conn.execute(
+            "SELECT fund_code, fund_name, fund_company, scale FROM fund_details"
+        ).fetchall():
+            funds[str(r["fund_code"] or "")] = (
+                r["fund_name"],
+                r["fund_company"],
+                _f(r["scale"]),
+            )
+
+        notes.append(
+            f"AI 共享集 quarter={quarter} 股票持仓 {len(rows)} 行 / "
+            f"行业映射 {len(industry)} / fund_details {len(funds)}"
+        )
+        ds = {
+            "quarter": str(quarter),
+            "stock_type": stock_type,
+            "notes": notes,
+            "rows": rows,
+            "industry": industry,
+            "funds": funds,
+            "row_count": len(rows),
+        }
+        _AI_HOLDINGS_DS = ds
+        return ds
+    finally:
+        conn.close()
+
+
+def _empty_ai_payload(kind: str, notes: list[str]) -> dict[str, Any]:
+    base = {
+        "success": True,
+        "fetch_time": now_iso(),
+        "source": "ifund_sqlite_ro",
+        "quarter": None,
+        "note": "；".join(notes) if notes else "无持仓数据，未伪造",
+    }
+    if kind == "themes":
+        base.update(
+            {
+                "theme_funds": [],
+                "crowded_themes": [],
+                "market_l2": [],
+                "deviation_top10": [],
+                "rules": {},
+            }
+        )
+    else:
+        base.update({"herding_top20": [], "theme_herding": [], "signals": [], "rules": {}})
+    return base
+
+
+def _ai_theme_rules() -> dict[str, Any]:
+    return {
+        "engine": "rule",
+        "llm": False,
+        "holding_type": "stock",
+        "theme_bet": (
+            f"每只基金按 sw_l2 聚合持有市值；top1 赛道市值/该基金股票总市值 "
+            f"≥ {THEME_BET_MIN_PCT:g}% 且规模 ≥ {THEME_BET_MIN_SCALE:g} 亿 → 赛道押注基金"
+        ),
+        "crowded": (
+            f"重仓某赛道（该赛道市值/该基金股票总市值 ≥ {THEME_CONCENTRATED_PCT:g}%）"
+            "的基金数，取 top20"
+        ),
+        "market": "全市场 sw_l2 持有市值占比 top20（仅股票持仓）",
+        "deviation": "押注基金合计的赛道市值占比 − 全市场该赛道占比，取偏离 top10（从大到小）",
+        "scale_unit": "亿",
+        "mv_field": "hold_market_value 原文未换算",
+    }
+
+
+def _ai_herding_rules() -> dict[str, Any]:
+    return {
+        "engine": "rule",
+        "llm": False,
+        "holding_type": "stock",
+        "herding_stocks": "重仓 top50（按持有市值）再按持有基金数排序，取 top20",
+        "theme_herding": (
+            f"sw_l2 综合分 = 重仓基金数（占比≥{THEME_CONCENTRATED_PCT:g}%）× 这些基金平均占比"
+        ),
+        "signals": {
+            "heavy_herding_ge200": f"重仓 top50 中持有基金数 ≥ {HERDING_FUND_WARN} 的股票只数",
+            "top3_l2_concentrate": f"市值前 3 个 sw_l2 合计占股票总市值 ≥ {TOP3_L2_CONCENTRATE_PCT:g}%",
+            "same_l1_top5": "抱团 top5 股票全部来自同一 sw_l1",
+        },
+    }
+
+
+def build_ai_themes() -> dict[str, Any]:
+    ds = _load_ai_holdings_dataset()
+    notes = list(ds.get("notes") or [])
+    quarter = ds.get("quarter")
+    rules = _ai_theme_rules()
+    if not quarter or not ds.get("rows"):
+        out = _empty_ai_payload("themes", notes)
+        out["rules"] = rules
+        return out
+
+    industry: dict[str, tuple[str, str, str]] = ds["industry"]
+    funds: dict[str, tuple[str | None, str | None, float | None]] = ds["funds"]
+    fund_l2: dict[str, dict[str, float]] = {}
+    fund_total: dict[str, float] = {}
+    market_l2_mv: dict[str, float] = {}
+    market_l2_l1: dict[str, str] = {}
+    market_total = 0.0
+
+    for fund_code, asset_code, _name, mv, _ratio in ds["rows"]:
+        if not fund_code or mv is None or mv <= 0:
+            continue
+        _iname, sw_l1, sw_l2 = industry.get(asset_code) or ("", "未分类", "未分类")
+        fl = fund_l2.setdefault(fund_code, {})
+        fl[sw_l2] = fl.get(sw_l2, 0.0) + mv
+        fund_total[fund_code] = fund_total.get(fund_code, 0.0) + mv
+        market_l2_mv[sw_l2] = market_l2_mv.get(sw_l2, 0.0) + mv
+        if sw_l2 not in market_l2_l1:
+            market_l2_l1[sw_l2] = sw_l1
+        market_total += mv
+
+    theme_funds: list[dict[str, Any]] = []
+    concentrated: dict[str, list[float]] = {}
+    for fc, total in fund_total.items():
+        if total <= 0:
+            continue
+        top_theme, top_mv = max(fund_l2[fc].items(), key=lambda kv: kv[1])
+        top_pct = top_mv / total * 100
+        name, company, scale = funds.get(fc) or (None, None, None)
+        if top_pct >= THEME_BET_MIN_PCT and scale is not None and scale >= THEME_BET_MIN_SCALE:
+            theme_funds.append(
+                {
+                    "fund_code": fc,
+                    "name": name,
+                    "company": company,
+                    "scale": _round(scale, 2),
+                    "theme": top_theme,
+                    "theme_pct": round(top_pct, 2),
+                    "theme_mv": _round(top_mv, 2),
+                    "sw_l1": market_l2_l1.get(top_theme) or "未分类",
+                }
+            )
+        for theme, tmv in fund_l2[fc].items():
+            tpct = tmv / total * 100
+            if tpct >= THEME_CONCENTRATED_PCT:
+                concentrated.setdefault(theme, []).append(tpct)
+
+    theme_funds.sort(key=lambda x: float(x["scale"] or 0), reverse=True)
+    theme_top20 = theme_funds[:20]
+
+    crowded_themes = []
+    for theme, pcts in concentrated.items():
+        crowded_themes.append(
+            {
+                "sw_l2": theme,
+                "sw_l1": market_l2_l1.get(theme) or "未分类",
+                "concentrated_funds": len(pcts),
+                "avg_pct": round(sum(pcts) / len(pcts), 2) if pcts else None,
+            }
+        )
+    crowded_themes.sort(key=lambda x: int(x["concentrated_funds"] or 0), reverse=True)
+    crowded_top20 = crowded_themes[:20]
+
+    market_l2 = []
+    for theme, mv in market_l2_mv.items():
+        market_l2.append(
+            {
+                "sw_l2": theme,
+                "sw_l1": market_l2_l1.get(theme) or "未分类",
+                "market_value": _round(mv, 2),
+                "pct": round(mv / market_total * 100, 2) if market_total else None,
+            }
+        )
+    market_l2.sort(key=lambda x: float(x["market_value"] or 0), reverse=True)
+    market_top20 = market_l2[:20]
+    market_pct = {x["sw_l2"]: float(x["pct"] or 0) for x in market_l2}
+
+    bet_l2_mv: dict[str, float] = {}
+    bet_total = 0.0
+    bet_codes = {x["fund_code"] for x in theme_funds}
+    for fc in bet_codes:
+        for theme, mv in fund_l2.get(fc, {}).items():
+            bet_l2_mv[theme] = bet_l2_mv.get(theme, 0.0) + mv
+            bet_total += mv
+    deviation = []
+    if bet_total > 0:
+        for theme, mv in bet_l2_mv.items():
+            bet_pct = mv / bet_total * 100
+            mkt = market_pct.get(theme, 0.0)
+            deviation.append(
+                {
+                    "sw_l2": theme,
+                    "sw_l1": market_l2_l1.get(theme) or "未分类",
+                    "bet_pct": round(bet_pct, 2),
+                    "market_pct": round(mkt, 2),
+                    "deviation": round(bet_pct - mkt, 2),
+                }
+            )
+        deviation.sort(key=lambda x: float(x["deviation"] or 0), reverse=True)
+    deviation_top10 = deviation[:10]
+
+    below_pct = sum(1 for x in theme_funds if float(x.get("theme_pct") or 0) < THEME_BET_MIN_PCT)
+    notes.append(
+        f"赛道押注基金 {len(theme_funds)} 只（top1≥{THEME_BET_MIN_PCT:g}% 且规模≥{THEME_BET_MIN_SCALE:g}亿），"
+        f"输出规模 top20；拥挤赛道 {len(crowded_themes)} 个；"
+        f"占比阈值校验：入选清单低于 {THEME_BET_MIN_PCT:g}% 的 {below_pct} 只"
+    )
+    notes.append("仅股票持仓；规模为 fund_details.scale 最新披露亿元；未分类未剔除")
+    return {
+        "success": True,
+        "fetch_time": now_iso(),
+        "source": "ifund_sqlite_ro",
+        "quarter": quarter,
+        "row_count": int(ds.get("row_count") or 0),
+        "theme_fund_count": len(theme_funds),
+        "theme_funds": theme_top20,
+        "crowded_themes": crowded_top20,
+        "market_l2": market_top20,
+        "deviation_top10": deviation_top10,
+        "rules": rules,
+        "note": "；".join(notes),
+    }
+
+
+def build_ai_herding() -> dict[str, Any]:
+    ds = _load_ai_holdings_dataset()
+    notes = list(ds.get("notes") or [])
+    quarter = ds.get("quarter")
+    rules = _ai_herding_rules()
+    if not quarter or not ds.get("rows"):
+        out = _empty_ai_payload("herding", notes)
+        out["rules"] = rules
+        return out
+
+    industry: dict[str, tuple[str, str, str]] = ds["industry"]
+    stock_mv: dict[str, float] = {}
+    stock_funds: dict[str, set[str]] = {}
+    stock_name: dict[str, str] = {}
+    fund_l2: dict[str, dict[str, float]] = {}
+    fund_total: dict[str, float] = {}
+    market_l2_mv: dict[str, float] = {}
+    market_l2_l1: dict[str, str] = {}
+    market_total = 0.0
+
+    for fund_code, asset_code, asset_name, mv, _ratio in ds["rows"]:
+        if not fund_code or not asset_code:
+            continue
+        stock_funds.setdefault(asset_code, set()).add(fund_code)
+        if asset_name and not stock_name.get(asset_code):
+            stock_name[asset_code] = asset_name
+        if mv is None or mv <= 0:
+            continue
+        stock_mv[asset_code] = stock_mv.get(asset_code, 0.0) + mv
+        _iname, sw_l1, sw_l2 = industry.get(asset_code) or ("", "未分类", "未分类")
+        fl = fund_l2.setdefault(fund_code, {})
+        fl[sw_l2] = fl.get(sw_l2, 0.0) + mv
+        fund_total[fund_code] = fund_total.get(fund_code, 0.0) + mv
+        market_l2_mv[sw_l2] = market_l2_mv.get(sw_l2, 0.0) + mv
+        if sw_l2 not in market_l2_l1:
+            market_l2_l1[sw_l2] = sw_l1
+        market_total += mv
+
+    ranked_stocks = sorted(stock_mv.items(), key=lambda kv: kv[1], reverse=True)
+    top50_codes = [c for c, _mv in ranked_stocks[:50]]
+    herding_rows = []
+    for code in top50_codes:
+        _iname, sw_l1, sw_l2 = industry.get(code) or ("", "未分类", "未分类")
+        herding_rows.append(
+            {
+                "asset_code": code,
+                "asset_name": stock_name.get(code) or _iname or None,
+                "funds": len(stock_funds.get(code) or []),
+                "market_value": _round(stock_mv.get(code), 2),
+                "sw_l1": sw_l1,
+                "sw_l2": sw_l2,
+            }
+        )
+    herding_rows.sort(key=lambda x: int(x["funds"] or 0), reverse=True)
+    herding_top20 = herding_rows[:20]
+
+    concentrated: dict[str, list[float]] = {}
+    for fc, total in fund_total.items():
+        if total <= 0:
+            continue
+        for theme, tmv in fund_l2[fc].items():
+            tpct = tmv / total * 100
+            if tpct >= THEME_CONCENTRATED_PCT:
+                concentrated.setdefault(theme, []).append(tpct)
+    theme_herding = []
+    for theme, pcts in concentrated.items():
+        n = len(pcts)
+        avg_pct = sum(pcts) / n if n else 0.0
+        theme_herding.append(
+            {
+                "sw_l2": theme,
+                "sw_l1": market_l2_l1.get(theme) or "未分类",
+                "concentrated_funds": n,
+                "avg_pct": round(avg_pct, 2),
+                "score": round(n * avg_pct, 2),
+            }
+        )
+    theme_herding.sort(key=lambda x: float(x["score"] or 0), reverse=True)
+    theme_herding_top15 = theme_herding[:15]
+
+    ge200 = sum(1 for x in herding_rows if int(x["funds"] or 0) >= HERDING_FUND_WARN)
+    l2_sorted = sorted(market_l2_mv.items(), key=lambda kv: kv[1], reverse=True)
+    top3_mv = sum(mv for _t, mv in l2_sorted[:3])
+    top3_pct = round(top3_mv / market_total * 100, 2) if market_total else None
+    top3_names = [t for t, _mv in l2_sorted[:3]]
+    top5 = herding_top20[:5]
+    top5_l1 = [x.get("sw_l1") or "未分类" for x in top5]
+    same_l1 = bool(top5) and len(top5) >= 5 and len(set(top5_l1)) == 1 and top5_l1[0] != "未分类"
+
+    signals: list[dict[str, Any]] = []
+    signals.append(
+        {
+            "code": "heavy_herding_ge200",
+            "level": "warn" if ge200 >= 1 else "info",
+            "message": (
+                f"重仓 top50 中持有基金数≥{HERDING_FUND_WARN} 的股票 {ge200} 只"
+                + ("，抱团偏高" if ge200 >= 1 else "")
+            ),
+            "value": ge200,
+        }
+    )
+    if top3_pct is None:
+        signals.append(
+            {
+                "code": "top3_l2_concentrate",
+                "level": "info",
+                "message": "股票总市值为空，无法判定赛道集中度",
+                "value": None,
+            }
+        )
+    else:
+        hi = top3_pct >= TOP3_L2_CONCENTRATE_PCT
+        signals.append(
+            {
+                "code": "top3_l2_concentrate",
+                "level": "warn" if hi else "info",
+                "message": (
+                    f"市值前 3 赛道（{'、'.join(top3_names) or '—'}）合计 {top3_pct}%"
+                    + ("，高度集中" if hi else f"，低于 {TOP3_L2_CONCENTRATE_PCT:g}% 阈值")
+                ),
+                "value": top3_pct,
+            }
+        )
+    if len(top5) < 5:
+        signals.append(
+            {
+                "code": "same_l1_top5",
+                "level": "info",
+                "message": f"抱团股不足 5 只（{len(top5)}），无法判定行业抱团",
+                "value": None,
+            }
+        )
+    else:
+        signals.append(
+            {
+                "code": "same_l1_top5",
+                "level": "warn" if same_l1 else "info",
+                "message": (
+                    f"抱团 top5 全部来自申万一「{top5_l1[0]}」，行业抱团"
+                    if same_l1
+                    else f"抱团 top5 申万一分散：{'、'.join(dict.fromkeys(top5_l1))}"
+                ),
+                "value": top5_l1[0] if same_l1 else None,
+            }
+        )
+
+    notes.append(
+        f"重仓宇宙 {len(herding_rows)} 只；抱团 top20 按持有基金数；"
+        f"赛道抱团 {len(theme_herding)} 个 sw_l2，输出 top15；信号 {len(signals)} 条"
+    )
+    return {
+        "success": True,
+        "fetch_time": now_iso(),
+        "source": "ifund_sqlite_ro",
+        "quarter": quarter,
+        "row_count": int(ds.get("row_count") or 0),
+        "herding_top20": herding_top20,
+        "theme_herding": theme_herding_top15,
+        "signals": signals,
+        "rules": rules,
+        "note": "；".join(notes),
+    }
+
+
+def build_daily_brief() -> dict[str, Any]:
+    ov = _snap_or_build("overview", build_overview)
+    types = _snap_or_build("types", build_types)
+    perf = _snap_or_build(
+        "performance",
+        lambda: build_performance(
+            DEFAULT_PERF["type"],
+            DEFAULT_PERF["period"],
+            DEFAULT_PERF["sort"],
+            int(DEFAULT_PERF["limit"]),
+        ),
+    )
+    etf = _snap_or_build("etf", build_etf)
+    flows = _snap_or_build("flows", build_flows)
+    companies = _snap_or_build("companies", build_companies)
+    report = _snap_or_build("report", build_report)
+    themes = _snap_or_build("ai_themes", build_ai_themes)
+    herding = _snap_or_build("ai_herding", build_ai_herding)
+
+    sources = {
+        "overview": ov.get("_from"),
+        "types": types.get("_from"),
+        "performance": perf.get("_from"),
+        "etf": etf.get("_from"),
+        "flows": flows.get("_from"),
+        "companies": companies.get("_from"),
+        "report": report.get("_from"),
+        "ai_themes": themes.get("_from"),
+        "ai_herding": herding.get("_from"),
+    }
+
+    def _s(v: Any, nd: int | None = 2) -> str:
+        if v is None or v == "":
+            return "—"
+        if nd is None:
+            return str(v)
+        try:
+            return f"{float(v):.{nd}f}"
+        except (TypeError, ValueError):
+            return str(v)
+
+    snap_date = today_bj().isoformat()
+    overview_txt = (
+        f"公募名单 {_s(ov.get('fund_total'), 0)} 只，有规模 {_s(ov.get('funds_with_scale'), 0)} 只，"
+        f"合计规模 {_s(ov.get('total_scale'))} 亿元。"
+        f"主动权益（股票+混合）占比 {_s(ov.get('equity_pct'))}%，"
+        f"货币占比 {_s(ov.get('money_pct'))}%，"
+        f"规模前 10 公司集中度 {_s(ov.get('head_concentration_pct'))}%。"
+        f"公司 CR5 {_s(companies.get('cr5_pct'))}% / CR10 {_s(companies.get('cr10_pct'))}%。"
+    )
+
+    type_hint = "无近日 types 快照，仅描述当日结构，未伪造变化。"
+    prev = None
+    for back in range(1, 4):
+        prev = read_snapshot("types", today_bj() - timedelta(days=back))
+        if prev and isinstance(prev.get("payload"), dict):
+            type_hint = f"对照 {today_bj() - timedelta(days=back)} types 快照。"
+            break
+        prev = None
+    focus = []
+    today_map = {x.get("category"): x for x in (types.get("categories") or []) if x.get("category")}
+    if prev:
+        prev_map = {
+            x.get("category"): x
+            for x in (prev["payload"].get("categories") or [])
+            if isinstance(x, dict) and x.get("category")
+        }
+        deltas = []
+        for name in ("股票", "混合", "债券", "货币", "指数"):
+            a = _f((today_map.get(name) or {}).get("scale"))
+            b = _f((prev_map.get(name) or {}).get("scale"))
+            if a is None or b is None:
+                continue
+            deltas.append(f"{name}规模 {_s(b)}→{_s(a)} 亿（{round(a - b, 2):+.2f}）")
+        type_hint = type_hint + (" " + "；".join(deltas) if deltas else " 可比类别规模变化字段不足。")
+    else:
+        for name in ("货币", "债券", "股票", "混合"):
+            hit = today_map.get(name)
+            if hit:
+                focus.append(
+                    f"{name}规模 {_s(hit.get('scale'))} 亿（{_s(hit.get('count'), 0)} 只），"
+                    f"平均 1 年收益 {_s(hit.get('avg_return_1y'))}%"
+                )
+        type_hint = type_hint + (" " + "；".join(focus) if focus else "")
+
+    perf_items = list(perf.get("items") or [])[:5]
+    perf_txt = _md_table(
+        ["代码", "名称", "类型", "1年收益%", "回撤%", "夏普"],
+        [
+            [
+                str(r.get("fund_code") or ""),
+                str(r.get("name") or ""),
+                str(r.get("category") or r.get("type") or ""),
+                _s(r.get("return")),
+                _s(r.get("drawdown")),
+                _s(r.get("sharpe")),
+            ]
+            for r in perf_items
+        ],
+    )
+    flows_txt = (
+        f"近 90 天 ifund 新发 {_s(flows.get('new_count'), 0)} 只（自 {flows.get('since') or '—'}）；"
+        f"tushare 对照 {_s(flows.get('tushare_new_count'), 0)} 只。"
+        f"份额流入 {len(flows.get('share_inflow') or [])} 条 / 流出 {len(flows.get('share_outflow') or [])} 条。"
+        f"ETF/指数 {_s(etf.get('etf_count'), 0)} 只，规模 {_s(etf.get('etf_scale'))} 亿。"
+    )
+
+    crowded = list(themes.get("crowded_themes") or [])
+    theme_bits = []
+    for r in crowded[:3]:
+        theme_bits.append(
+            f"{r.get('sw_l2') or '—'}（重仓基金 { _s(r.get('concentrated_funds'), 0) } 只，"
+            f"平均占比 {_s(r.get('avg_pct'))}%）"
+        )
+    if not theme_bits:
+        theme_bits.append("无拥挤赛道（未伪造）")
+    sigs = list(herding.get("signals") or [])
+    sigs.sort(key=lambda x: 0 if x.get("level") == "warn" else 1)
+    sig_bits = []
+    for s in sigs[:3]:
+        sig_bits.append(f"[{s.get('level') or 'info'}] {s.get('message') or ''}")
+    if not sig_bits:
+        sig_bits.append("无抱团信号（未伪造）")
+    ai_txt = "押注/拥挤赛道 top3：" + "；".join(theme_bits) + "。抱团预警：" + "；".join(sig_bits)
+
+    risks = []
+    eq = _f(ov.get("equity_pct"))
+    if eq is not None and eq >= EQUITY_RISK_PCT:
+        risks.append(f"主动权益占比 {_s(eq)}% ≥ {EQUITY_RISK_PCT:g}%，波动可能高于固收主导结构")
+    elif eq is not None:
+        risks.append(f"主动权益占比 {_s(eq)}%，结构偏固收/货币")
+    cr10 = _f(companies.get("cr10_pct")) or _f(ov.get("head_concentration_pct"))
+    if cr10 is not None and cr10 >= CR10_RISK_PCT:
+        risks.append(f"头部公司 CR10={_s(cr10)}% ≥ {CR10_RISK_PCT:g}%，规模集中度偏高")
+    crowded_n = sum(
+        1 for r in crowded if int(r.get("concentrated_funds") or 0) >= CROWDED_THEME_MIN_FUNDS
+    )
+    if crowded_n >= CROWDED_THEME_COUNT_WARN:
+        risks.append(
+            f"拥挤赛道（重仓基金≥{CROWDED_THEME_MIN_FUNDS}）{crowded_n} 个 "
+            f"≥ {CROWDED_THEME_COUNT_WARN}，赛道拥挤面偏宽"
+        )
+    elif crowded:
+        risks.append(
+            f"拥挤赛道（重仓基金≥{CROWDED_THEME_MIN_FUNDS}）{crowded_n} 个，未达数量阈值"
+        )
+    if not risks:
+        risks.append("未见规则触发的额外风险项；规模为披露口径，非实时")
+
+    rules = {
+        "engine": "rule",
+        "llm": False,
+        "assemble": "只拼装当日快照/已有聚合，不新采集",
+        "type_change": "有近日 types 快照则比规模变化，否则只描述当日结构",
+        "ai_summary": "拥挤赛道 top3 + 抱团信号优先 warn 的 top3",
+        "risk": {
+            "equity_pct": f">= {EQUITY_RISK_PCT:g}%",
+            "cr10_pct": f">= {CR10_RISK_PCT:g}%",
+            "crowded_themes": (
+                f"重仓基金≥{CROWDED_THEME_MIN_FUNDS} 的赛道数 ≥ {CROWDED_THEME_COUNT_WARN}"
+            ),
+        },
+    }
+    sections = [
+        {"id": "overview", "title": "市场总览", "text": overview_txt},
+        {"id": "today", "title": "今日要点", "text": f"{type_hint}\n\n{perf_txt}\n\n{flows_txt}"},
+        {"id": "ai", "title": "AI 洞察摘要", "text": ai_txt},
+        {"id": "risk", "title": "风险提示", "text": "；".join(risks)},
+    ]
+    md = (
+        f"# 基金市场日报（{snap_date}）\n\n"
+        f"## 市场总览\n\n{overview_txt}\n\n"
+        f"## 今日要点\n\n{type_hint}\n\n"
+        f"### 业绩榜 top5（1y）\n\n{perf_txt}\n\n"
+        f"### 新发与资金流\n\n{flows_txt}\n\n"
+        f"## AI 洞察摘要\n\n{ai_txt}\n\n"
+        f"## 风险提示\n\n- " + "\n- ".join(risks) + "\n"
+    )
+    used_live = [k for k, v in sources.items() if v == "live"]
+    note = (
+        "日报只拼装已有快照/聚合，规则引擎非 LLM；"
+        + (
+            f"下列端点快照缺失、当场聚合：{', '.join(used_live)}；"
+            if used_live
+            else "全部读自当日快照；"
+        )
+        + "规模为 ifund 最新披露；不构成投资建议。"
+    )
+    return {
+        "success": True,
+        "fetch_time": now_iso(),
+        "source": "snapshot_or_aggregate",
+        "snap_date": snap_date,
+        "sections": sections,
+        "markdown": md,
+        "inputs": sources,
+        "rules": rules,
+        "note": note,
+    }
+
+
 def build_endpoint(endpoint: str) -> dict[str, Any]:
-    """采集脚本入口：10 个规范端点（performance 用默认参数）。纯同步，线程内调用。"""
+    """采集脚本入口：13 个规范端点（performance 用默认参数）。纯同步，线程内调用。"""
     if endpoint == "overview":
         return build_overview()
     if endpoint == "types":
@@ -1798,6 +2471,12 @@ def build_endpoint(endpoint: str) -> dict[str, Any]:
         return build_managers()
     if endpoint == "report":
         return build_report()
+    if endpoint == "ai_themes":
+        return build_ai_themes()
+    if endpoint == "ai_herding":
+        return build_ai_herding()
+    if endpoint == "daily_brief":
+        return build_daily_brief()
     raise ValueError(f"unknown endpoint={endpoint}")
 
 

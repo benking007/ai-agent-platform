@@ -19,7 +19,10 @@ from fastapi import APIRouter, Query
 from core.fund_market import (
     PERIOD_MAP,
     annotate_from_snapshot,
+    build_ai_herding,
+    build_ai_themes,
     build_companies,
+    build_daily_brief,
     build_etf,
     build_flows,
     build_holdings,
@@ -191,3 +194,21 @@ async def fund_market_managers():
 async def fund_market_report():
     """基金市场周报：读快照拼装 markdown + sections，不新采集。"""
     return await _cached_endpoint("report", build_report, "report")
+
+
+@router.get("/fund-market-ai-themes")
+async def fund_market_ai_themes():
+    """赛道押注识别（规则引擎）：押注基金 / 拥挤赛道 / 相对市场偏离。"""
+    return await _cached_endpoint("ai_themes", build_ai_themes, "ai_themes")
+
+
+@router.get("/fund-market-ai-herding")
+async def fund_market_ai_herding():
+    """抱团预警（规则引擎）：重仓抱团 / 赛道抱团指数 / 预警信号。"""
+    return await _cached_endpoint("ai_herding", build_ai_herding, "ai_herding")
+
+
+@router.get("/fund-market-daily-brief")
+async def fund_market_daily_brief():
+    """基金市场日报：读快照拼装 markdown + sections，规则引擎非 LLM。"""
+    return await _cached_endpoint("daily_brief", build_daily_brief, "daily_brief")
