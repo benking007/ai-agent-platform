@@ -6,8 +6,8 @@
 ## 1. 定位
 
 债券模块是 dashboard 债券页的数据底座：中债主源为**官网到期收益率**；问财即期仅作官网失败备用。
+**查询策略（2026-08-22 起）：日频数据库优先**——`bond_curve_daily` / `bond_curve_credit` / `bond_macro_daily` 库新鲜（<3 自然日）直接读库，实时源（官网/tushare/问财）仅补缺并幂等落库；盘中数据（期货/Shibor/美债现价）保持实时。
 宏观问财额度受限时读 `bond_macro_daily`（note 标「库，date」），库也空才 null。
-美债走 Tushare（无额度问题）：最新点现查，1 年 / 3 年前对比与利差历史优先读 `bond_curve_daily`。
 
 **读取端 cn 一律走 `bond_curve_daily`（到期口径）**，不再读 `bond_daily_snapshot.cn_*`（快照 cn 列仅历史兼容）。
 快照表仍承担 DR007 / 政策利率 / 资金面序列。
@@ -107,11 +107,14 @@ backfill_bond_credit.py ── 近 30 交易日 xlsx ──► bond_curve_credit
 
 | 端点 | 数据 | 缓存/读库 |
 |---|---|---|
-| `bond-overview` | 中债曲线 / 美债 / Shibor / LPR / 期货 / ETF / 汇率 / 资金 | 成功 30min；cn 官网→问财→**曲线表**；funding 空→快照；`dr007_hist`→快照 30 行 |
-| `bond-curve` | 中债 / 美债曲线 + 1 年 / 3 年前对比 | 成功 30min；中债官网→问财→`bond_curve_daily` |
-| `bond-spreads` | 期限利差 + 中美 10Y | 成功 30min；读 `bond_curve_daily` 现算 |
-| `bond-macro-ext` | CPI/PPI/工业增加值/社零/固投/M1/新增贷款 | 问财失败读 `bond_macro_daily` |
-| `bond-credit-curve` | 信用债到期 + 国债并排 | 官网实时 |
+| `bond-overview` | 中债曲线 / 美债 / Shibor / LPR / 期货 / ETF / 汇率 / 资金 | 成功 30min；cn 官网→问财→**曲线表**；funding 空→快照；`dr007_hist`→快照 30 行；盘中块保持实时 |
+| `bond-curve` | 中债 / 美债曲线 + 1 年 / 3 年前对比 | 成功 30min；**库优先**（`bond_curve_daily` <3 日）；库陈旧 → 官网/tushare 现查并落库 |
+| `bond-spreads` | 期限利差 + 中美 10Y | 成功 30min；读 `bond_curve_daily` 现算（约 131 点） |
+| `bond-macro-ext` | CPI/PPI/工业增加值/社零/固投/M1/新增贷款 | **库优先**（`bond_macro_daily`）；缺项才问财并落库 |
+| `bond-credit-curve` | 信用债到期 + 国债并排 | **库优先**（`bond_curve_credit` + 曲线表同日 cn）；库陈旧 → 官网现查 |
+| `bond-credit-spread-history` | 信用利差历史序列（curve+term） | 纯库查询：长表 JOIN 曲线表现算 `spread_bp`；成功 30min |
+| `bond-macro-history` | 宏观历史（indicator） | 纯库查询 `bond_macro_daily`；成功 30min |
+| `bond-etf-history` | ETF 日线历史（symbol） | 纯库查询 `bond_etf_daily`；成功 30min |
 | `bond-summary` | 形势解读 | 复用 overview 缓存 |
 
 ## 5. 口径说明
@@ -127,12 +130,14 @@ backfill_bond_credit.py ── 近 30 交易日 xlsx ──► bond_curve_credit
 
 | 项 | 现状 |
 |---|---|
-| 问财日额度 | 中债 / DR007 / 宏观扩展依赖 8:40 窗口 + 读库 |
-| 宏观历史 | **只从当日采集积累**，不假装问财回填 |
-| 信用长表回填 | 近 30 交易日；节假日官网空表则跳过 |
-| 中债 1 年 / 3 年前对比 | 曲线表 cn 行 < 250 则置空并 note |
-| ETF 回填窗口 | `/web/history` days 上限 365 |
-| 周末新鲜度 | 工作日才采集；MAX(trade_date) 落后 3 个交易日告警 |
+| 问财日额度 | 中债 / DR007 / 宏观扩展依赖 8:40 窗口 + 读库；中债主源已切官网（无额度问题） |
+| 宏观历史 | **只从当日采集积累**（2026-08-21 起），不假装问财回填 |
+| 信用长表历史 | 2026-07-13 起（30 交易日回填 + 每日采集）；信用利差历史随积累变厚 |
+| 中债 1 年 / 3 年前对比 | ✅ 已可用（官网 3 年回填，曲线表 cn ~800 行） |
+| 信用债品种 | 仅 5 品种（国开/中票 AAA/AA+/AA/城投 AAA）；AA+/AA/城投仅短端（官网发布范围） |
+| ETF 回填窗口 | `/web/history` days 上限 365（1 年） |
+| 周末新鲜度 | 工作日才采集；MAX(trade_date) 落后 3 个交易日告警；周末官网 HTML 空回退最近交易日 xlsx |
+| loan 指标 | 问财与库均空（前端"—"），待问财额度恢复后采集积累 |
 
 ## 7. 相关文档
 
