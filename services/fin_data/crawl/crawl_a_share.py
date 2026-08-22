@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""A 股市场看板预聚合：宽度/估值落表 + 6 端点 → a_share_market_snapshot。
+"""A 股市场看板预聚合：宽度/估值落表 + 11 端点 → a_share_market_snapshot。
 
 调度：APScheduler cron_tasks（Asia/Shanghai，0=周一）工作日 16:30
   cron_expr = 30 16 * * 0-4
@@ -25,6 +25,7 @@ from core.a_share_market import (
     ENDPOINTS,
     INDEX_TS_CODES,
     VALUATION_FIRST_START,
+    aggregate_basic_stats,
     aggregate_daily_breadth,
     aggregate_kline_breadth,
     build_endpoint,
@@ -92,42 +93,65 @@ def _step_a(trade_date: str) -> dict:
 def _step_b(trade_date: str) -> dict:
     t0 = time.time()
     data, err = aggregate_kline_breadth(trade_date)
-    out = {"step": "B_kline", "ok": False, "elapsed_s": 0.0, "note": err}
-    if err or not data:
+    basic, berr = aggregate_basic_stats(trade_date)
+    notes: list[str] = []
+    td = ymd_iso((data or {}).get("trade_date")) or ymd_iso((basic or {}).get("trade_date")) or trade_date
+    fields: dict = {}
+    if data:
+        fields.update(
+            {
+                "breadth20": data.get("breadth20"),
+                "new_high20": data.get("new_high20"),
+                "new_low20": data.get("new_low20"),
+                "new_high60": data.get("new_high60"),
+                "new_low60": data.get("new_low60"),
+                "new_high250": data.get("new_high250"),
+                "new_low250": data.get("new_low250"),
+            }
+        )
+        notes.extend(data.get("notes") or [])
+    elif err:
+        notes.append(str(err))
+        logger.warning("step B kline fail: %s", err)
+    if basic:
+        fields.update(
+            {
+                "pb_below1": basic.get("pb_below1"),
+                "low_price3": basic.get("low_price3"),
+                "low_price5": basic.get("low_price5"),
+            }
+        )
+    elif berr:
+        notes.append(str(berr))
+        logger.warning("step B basic fail: %s", berr)
+    out = {"step": "B_kline", "ok": False, "elapsed_s": 0.0, "note": "；".join(notes) or None}
+    if not fields:
         out["elapsed_s"] = round(time.time() - t0, 3)
-        logger.warning("step B fail: %s", err)
         return out
-    td = ymd_iso(data.get("trade_date")) or trade_date
-    written = upsert_breadth(
-        td,
-        {
-            "breadth20": data.get("breadth20"),
-            "new_high20": data.get("new_high20"),
-            "new_low20": data.get("new_low20"),
-            "new_high60": data.get("new_high60"),
-            "new_low60": data.get("new_low60"),
-            "new_high250": data.get("new_high250"),
-            "new_low250": data.get("new_low250"),
-        },
-    )
+    written = upsert_breadth(td, fields)
     out.update(
         {
             "ok": True,
             "written": written,
             "trade_date": td,
-            "sample": data.get("sample"),
-            "breadth20": data.get("breadth20"),
-            "new_high20": data.get("new_high20"),
-            "new_low20": data.get("new_low20"),
+            "sample": (data or {}).get("sample") or (basic or {}).get("sample"),
+            "breadth20": (data or {}).get("breadth20"),
+            "new_high20": (data or {}).get("new_high20"),
+            "new_low20": (data or {}).get("new_low20"),
+            "pb_below1": (basic or {}).get("pb_below1"),
+            "low_price3": (basic or {}).get("low_price3"),
+            "low_price5": (basic or {}).get("low_price5"),
             "elapsed_s": round(time.time() - t0, 3),
-            "note": "；".join(data.get("notes") or []) or None,
+            "note": "；".join(notes) or None,
         }
     )
     logger.info(
-        "step B ok date=%s breadth20=%s nh20=%s written=%s",
+        "step B ok date=%s breadth20=%s pb_below1=%s low3=%s low5=%s written=%s",
         td,
-        data.get("breadth20"),
-        data.get("new_high20"),
+        (data or {}).get("breadth20"),
+        (basic or {}).get("pb_below1"),
+        (basic or {}).get("low_price3"),
+        (basic or {}).get("low_price5"),
         written,
     )
     return out

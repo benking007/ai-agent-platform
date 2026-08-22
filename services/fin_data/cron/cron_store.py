@@ -41,6 +41,7 @@ SOURCE_COMMANDS = {
     "macro_daily_brief": [_PYTHON, "crawl/crawl_macro_brief.py"],
     "bond_daily": [_PYTHON, "crawl/crawl_bond_daily.py"],
     "fund_market_snapshot": [_PYTHON, "crawl/crawl_fund_market.py"],
+    "a_share_market_snapshot": [_PYTHON, "crawl/crawl_a_share.py"],
     "fred_macro_daily": [_PYTHON, "crawl/crawl_fred_macro.py"],
     "bond_freshness": [_PYTHON, "crawl/crawl_bond_freshness.py"],
     "bond_daily_brief": [_PYTHON, "crawl/crawl_bond_daily_brief.py"],
@@ -236,6 +237,12 @@ BUILTIN_CRON_TASKS = {
         # APScheduler 0=周一：0-4 = 周一到周五。需求 1-5 在本仓库会变成周二~周六。
         "label": "fund_market_snapshot",
         "cron_expr": "42 8 * * 0-4",
+        "enabled": 1,
+    },
+    "a_share_market_snapshot": {
+        # 需求写 1-5=工作日；本仓库 APScheduler 0=周一，0-4 才是周一到周五 16:30。
+        "label": "a_share_market_snapshot",
+        "cron_expr": "30 16 * * 0-4",
         "enabled": 1,
     },
     "bond_freshness": {

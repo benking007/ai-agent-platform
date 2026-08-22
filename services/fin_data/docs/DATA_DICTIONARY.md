@@ -968,17 +968,17 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 
 | 项 | 内容 |
 |---|---|
-| 用途 | A 股市场看板 **6** 端点预聚合 JSON。读链 = 内存 30min → 当日快照 → 实时聚合 |
+| 用途 | A 股市场看板 **11** 端点预聚合 JSON。读链 = 内存 30min → 当日快照 → 实时聚合 |
 | 来源 / 频率 | `crawl/crawl_a_share.py` 工作日 16:30（cron_tasks `a_share_market_snapshot`，`30 16 * * 0-4`）；端点 miss 时实时回写（失败仅日志） |
-| 关键字段 | `id` PK；`snap_date` VARCHAR(10)；`endpoint` VARCHAR(40)：`overview/indices/sectors/flows/sentiment/news`；`payload` JSON；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
+| 关键字段 | `id` PK；`snap_date` VARCHAR(10)；`endpoint` VARCHAR(40)：`overview/indices/sectors/flows/sentiment/news/screener/dragon_tiger/valuation_risk/supply_demand/insights`；`payload` JSON；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
 
 ### `a_share_breadth_daily`
 
 | 项 | 内容 |
 |---|---|
-| 用途 | A 股每日一行宽度：涨跌家数 / 成交额（亿）/ 站上 MA20 比例 / 20·60·250 日新高新低。历史累积供趋势与 20 日均量 |
-| 来源 / 频率 | crawl 步骤 A：tushare `daily` 聚合 up/down/flat/amount + limit list 涨跌停家数；步骤 B：`market_daily_kline` 窗口聚合（不在端点算）。同 `trade_date` 合并 upsert |
-| 关键字段 | `trade_date` VARCHAR(10) PK；`up_count`/`down_count`/`flat_count`；`limit_up`/`limit_down`；`amount_total` DECIMAL 亿；`breadth20` DECIMAL(6,4)；`new_high20`/`new_low20`/`new_high60`/`new_low60`/`new_high250`/`new_low250`；`updated_at` |
+| 用途 | A 股每日一行宽度：涨跌家数 / 成交额（亿）/ 站上 MA20 比例 / 20·60·250 日新高新低 / 破净与低价股家数。历史累积供趋势与 20 日均量 |
+| 来源 / 频率 | crawl 步骤 A：tushare `daily` 聚合 up/down/flat/amount + limit list 涨跌停家数；步骤 B：`market_daily_kline` 窗口聚合 + `market_daily_basic` 破净/低价（不在端点算）。同 `trade_date` 合并 upsert |
+| 关键字段 | `trade_date` VARCHAR(10) PK；`up_count`/`down_count`/`flat_count`；`limit_up`/`limit_down`；`amount_total` DECIMAL 亿；`breadth20` DECIMAL(6,4)；`new_high20`/`new_low20`/`new_high60`/`new_low60`/`new_high250`/`new_low250`；`pb_below1` 破净家数（PB>0 且 PB<1）；`low_price3` 收盘<3 元家数；`low_price5` 收盘<5 元家数（收盘来自同日 `market_daily_kline`）；`updated_at` |
 
 ### `index_valuation_daily`
 

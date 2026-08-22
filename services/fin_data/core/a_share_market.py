@@ -20,7 +20,32 @@ log = logging.getLogger("fin-data.a-share-market")
 
 BJ_TZ = timezone(timedelta(hours=8))
 
-ENDPOINTS = ("overview", "indices", "sectors", "flows", "sentiment", "news")
+ENDPOINTS = (
+    "overview",
+    "indices",
+    "sectors",
+    "flows",
+    "sentiment",
+    "news",
+    "screener",
+    "dragon_tiger",
+    "valuation_risk",
+    "supply_demand",
+    "insights",
+)
+
+# 申万一（SW2021）中文名，与 core_industry_classification / 前端下拉一致
+SW_L1_NAMES: tuple[str, ...] = (
+    "农林牧渔", "基础化工", "钢铁", "有色金属", "电子", "汽车",
+    "家用电器", "食品饮料", "纺织服饰", "轻工制造", "医药生物",
+    "公用事业", "交通运输", "房地产", "商贸零售", "社会服务",
+    "银行", "非银金融", "综合", "建筑材料", "建筑装饰", "电力设备",
+    "机械设备", "国防军工", "计算机", "传媒", "通信", "煤炭",
+    "石油石化", "环保", "美容护理",
+)
+
+# tushare daily_basic.total_mv 单位：万元；1 亿 = 10000 万元
+MV_WAN_PER_YI = 10000.0
 
 INDEX_UNIVERSE: tuple[dict[str, str], ...] = (
     {"ts_code": "000001.SH", "symbol": "sh000001", "name": "上证指数"},
@@ -168,6 +193,24 @@ def fetch_tushare(
             return _safe_tushare(r.json())
     except Exception as exc:  # noqa: BLE001
         return [], f"tushare {path} 不可用：{str(exc)[:180]}"
+
+
+def fetch_tushare_api(api_name: str, **kwargs: Any) -> tuple[list[dict[str, Any]], str | None]:
+    """直连 tushare 连接池（无 HTTP 路由的接口：new_share / stk_holdertrade / hm_detail）。"""
+    try:
+        from clients.tushare_client_pool import TushareSkillUnavailable
+        from routes.tushare.routes_util import call as ts_call
+        from routes.tushare.routes_util import df_to_records
+    except Exception as exc:  # noqa: BLE001
+        return [], f"tushare 客户端不可用：{str(exc)[:180]}"
+    try:
+        df = ts_call(api_name, **kwargs)
+        rows = df_to_records(df)
+        return rows if isinstance(rows, list) else [], None
+    except TushareSkillUnavailable as exc:
+        return [], str(exc)[:240]
+    except Exception as exc:  # noqa: BLE001
+        return [], f"tushare {api_name} 不可用：{str(exc)[:180]}"
 
 
 def fetch_json(
@@ -490,6 +533,9 @@ def upsert_breadth(trade_date: str, fields: dict[str, Any]) -> bool:
         "new_low60",
         "new_high250",
         "new_low250",
+        "pb_below1",
+        "low_price3",
+        "low_price5",
     ]
     data = {k: fields.get(k) for k in cols if k in fields}
     if not data:
@@ -571,19 +617,22 @@ def upsert_valuation_rows(rows: list[dict[str, Any]]) -> int:
         log.warning("valuation write connect fail: %s", exc)
         return 0
     try:
+        sql = (
+            "INSERT INTO index_valuation_daily "
+            "(ts_code, trade_date, pe, pe_ttm, pb, total_mv, turnover_rate, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON DUPLICATE KEY UPDATE "
+            "pe=VALUES(pe), pe_ttm=VALUES(pe_ttm), pb=VALUES(pb), "
+            "total_mv=VALUES(total_mv), turnover_rate=VALUES(turnover_rate), "
+            "updated_at=VALUES(updated_at)"
+        )
+        batch: list[tuple] = []
         for r in rows:
             ts = str(r.get("ts_code") or "").strip()
             td = ymd_iso(r.get("trade_date"))
             if not ts or not td:
                 continue
-            conn.execute(
-                "INSERT INTO index_valuation_daily "
-                "(ts_code, trade_date, pe, pe_ttm, pb, total_mv, turnover_rate, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON DUPLICATE KEY UPDATE "
-                "pe=VALUES(pe), pe_ttm=VALUES(pe_ttm), pb=VALUES(pb), "
-                "total_mv=VALUES(total_mv), turnover_rate=VALUES(turnover_rate), "
-                "updated_at=VALUES(updated_at)",
+            batch.append(
                 (
                     ts,
                     td,
@@ -593,10 +642,17 @@ def upsert_valuation_rows(rows: list[dict[str, Any]]) -> int:
                     _f(r.get("total_mv")),
                     _f(r.get("turnover_rate")),
                     now_naive(),
-                ),
+                )
             )
-            written += 1
-        conn.commit()
+            if len(batch) >= 200:  # 分批：远程 RDS 大事务易超时
+                conn.executemany(sql, batch)
+                conn.commit()
+                written += len(batch)
+                batch = []
+        if batch:
+            conn.executemany(sql, batch)
+            conn.commit()
+            written += len(batch)
         return written
     except Exception as exc:  # noqa: BLE001
         try:
@@ -827,6 +883,39 @@ def aggregate_kline_breadth(trade_date: str | None = None) -> tuple[dict[str, An
         "new_low250": nl250,
         "sample": n,
         "notes": notes,
+    }, None
+
+
+def aggregate_basic_stats(trade_date: str) -> tuple[dict[str, Any] | None, str | None]:
+    """market_daily_basic 当日：破净 / 低价<3 / 低价<5。收盘价来自同日 kline。走 trade_date 索引。"""
+    iso = ymd_iso(trade_date)
+    if not iso:
+        return None, "trade_date 无效"
+    row = _query_one(
+        """
+        SELECT
+          SUM(CASE WHEN b.pb IS NOT NULL AND b.pb > 0 AND b.pb < 1 THEN 1 ELSE 0 END) AS pb_below1,
+          SUM(CASE WHEN k.close IS NOT NULL AND k.close > 0 AND k.close < 3 THEN 1 ELSE 0 END) AS low_price3,
+          SUM(CASE WHEN k.close IS NOT NULL AND k.close > 0 AND k.close < 5 THEN 1 ELSE 0 END) AS low_price5,
+          COUNT(*) AS n
+        FROM market_daily_basic b
+        JOIN core_instruments i ON i.id = b.instrument_id
+        LEFT JOIN market_daily_kline k
+          ON k.instrument_id = b.instrument_id AND k.trade_date = b.trade_date
+        WHERE b.trade_date = ?
+          AND i.market IN ('SH','SZ','BJ')
+          AND (i.is_index = 0 OR i.is_index IS NULL)
+        """,
+        (iso,),
+    )
+    if not row or not row.get("n"):
+        return None, f"market_daily_basic {iso} 无行"
+    return {
+        "trade_date": iso,
+        "pb_below1": _i(row.get("pb_below1")),
+        "low_price3": _i(row.get("low_price3")),
+        "low_price5": _i(row.get("low_price5")),
+        "sample": _i(row.get("n")),
     }, None
 
 
@@ -1432,6 +1521,8 @@ def build_indices() -> dict[str, Any]:
                 "points": points,
             }
         )
+    heatmap, hn = _industry_heatmap()
+    notes.extend(hn)
     return {
         "success": True,
         "as_of": now_iso(),
@@ -1442,6 +1533,7 @@ def build_indices() -> dict[str, Any]:
             "level": "<20 低 / 20-40 中低 / 40-60 中 / 60-80 中高 / >80 高",
             "risk_premium": "100/pe_ttm − 10Y国债（百分点）；10Y 来自 bond_curve_daily.cn_10y",
         },
+        "industry_heatmap": heatmap,
         "note": "；".join([x for x in notes if x]) or None,
     }
 
@@ -1466,6 +1558,72 @@ def _sw_l1_codes() -> tuple[set[str], str | None]:
     if len(codes) >= 20:
         return codes, None
     return set(SW_L1_FALLBACK), err or "申万一分类不足，改用内置 31 行业"
+
+
+def _industry_heatmap() -> tuple[list[dict[str, Any]], list[str]]:
+    """申万一 PE/PB 自身近 3 年分位，供热力图。不调 industry-valuation 成分股聚合。"""
+    notes: list[str] = []
+    latest = _query_one("SELECT MAX(trade_date) AS d FROM mirror_sw_sector_daily")
+    raw_date = str((latest or {}).get("d") or "").strip()
+    sector_date = ymd_iso(raw_date)
+    if not raw_date:
+        notes.append("mirror_sw_sector_daily 空，行业热力图缺")
+        return [], notes
+    l1, l1err = _sw_l1_codes()
+    if l1err:
+        notes.append(l1err)
+    date_keys = tuple({x for x in (raw_date, sector_date, ymd_compact(raw_date)) if x})
+    placeholders = ",".join(["?"] * len(l1))
+    date_ph = ",".join(["?"] * len(date_keys))
+    rows = _query_all(
+        f"SELECT ts_code, name, trade_date, pct_change, change, "
+        f"pe, pb FROM mirror_sw_sector_daily "
+        f"WHERE trade_date IN ({date_ph}) AND ts_code IN ({placeholders})",
+        (*date_keys, *sorted(l1)),
+    )
+    if not rows:
+        notes.append("行业热力图按 L1 代码未命中")
+        return [], notes
+    hist_start_iso = (today_bj() - timedelta(days=366 * 3)).isoformat()
+    hist_start_c = hist_start_iso.replace("-", "")
+    hist = _query_all(
+        f"SELECT ts_code, pe, pb FROM mirror_sw_sector_daily "
+        f"WHERE ts_code IN ({placeholders}) AND (trade_date >= ? OR trade_date >= ?)",
+        (*sorted(l1), hist_start_iso, hist_start_c),
+    )
+    pe_map: dict[str, list[float]] = {}
+    pb_map: dict[str, list[float]] = {}
+    for r in hist:
+        ts = str(r.get("ts_code") or "")
+        pe = _f(r.get("pe"))
+        pb = _f(r.get("pb"))
+        if pe and pe > 0:
+            pe_map.setdefault(ts, []).append(pe)
+        if pb and pb > 0:
+            pb_map.setdefault(ts, []).append(pb)
+    items = []
+    for r in rows:
+        ts = str(r.get("ts_code") or "")
+        pe = _f(r.get("pe"))
+        pb = _f(r.get("pb"))
+        items.append(
+            {
+                "ts_code": ts,
+                "name": r.get("name"),
+                "pe": _round(pe, 2),
+                "pb": _round(pb, 2),
+                "pe_pctile": _pctile(pe_map.get(ts) or [], pe) if pe else None,
+                "pb_pctile": _pctile(pb_map.get(ts) or [], pb) if pb else None,
+                "pct_chg": _round(
+                    _f(r.get("pct_change") if r.get("pct_change") is not None else r.get("change")),
+                    2,
+                ),
+                "sector_date": sector_date,
+            }
+        )
+    items.sort(key=lambda x: (x.get("pe_pctile") is None, x.get("pe_pctile") or 0))
+    notes.append("行业估值热力图=mirror_sw_sector_daily 近 3 年自身 PE 分位（指数级，非成分股聚合）")
+    return items, notes
 
 
 def build_sectors() -> dict[str, Any]:
@@ -1654,6 +1812,19 @@ def build_flows() -> dict[str, Any]:
         else:
             notes.append("大宗当日空")
 
+    etf, eerr = fetch_json("/api/v1/composite/fund-market-etf", timeout=12.0)
+    etf_view = None
+    if eerr or not isinstance(etf, dict) or etf.get("success") is False:
+        notes.append(eerr or "ETF 资金端点失败")
+    else:
+        etf_view = {
+            "etf_count": etf.get("etf_count"),
+            "etf_scale": _round(etf.get("etf_scale"), 2),
+            "share_inflow": (etf.get("share_inflow") or [])[:8],
+            "share_outflow": (etf.get("share_outflow") or [])[:8],
+            "note": etf.get("note"),
+        }
+
     return {
         "success": True,
         "as_of": now_iso(),
@@ -1663,6 +1834,7 @@ def build_flows() -> dict[str, Any]:
         "margin": margin,
         "dragon_tiger": {"trade_date": dt_date, "items": dragon},
         "block_trade": blocks,
+        "etf": etf_view,
         "note": "；".join([x for x in notes if x]) or None,
     }
 
@@ -1837,6 +2009,837 @@ def build_news() -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------------------
+# 阶段 2 builders
+# ---------------------------------------------------------------------------
+
+def _latest_basic_date() -> str | None:
+    row = _query_one("SELECT MAX(trade_date) AS d FROM market_daily_basic")
+    return ymd_iso((row or {}).get("d"))
+
+
+def _prev_trade_date(trade_date: str | None) -> str | None:
+    iso = ymd_iso(trade_date)
+    if not iso:
+        return None
+    row = _query_one(
+        "SELECT MAX(trade_date) AS d FROM market_daily_kline WHERE trade_date < ?",
+        (iso,),
+    )
+    return ymd_iso((row or {}).get("d")) if row else None
+
+
+def _latest_closes(symbols: list[str]) -> dict[str, float]:
+    """最近一日 close，按 symbol。空列表返回 {}。"""
+    codes = [str(s).strip() for s in symbols if s]
+    if not codes:
+        return {}
+    latest = _query_one("SELECT MAX(trade_date) AS d FROM market_daily_kline")
+    td = ymd_iso((latest or {}).get("d"))
+    if not td:
+        return {}
+    out: dict[str, float] = {}
+    chunk = 400
+    for i in range(0, len(codes), chunk):
+        part = codes[i : i + chunk]
+        ph = ",".join(["?"] * len(part))
+        rows = _query_all(
+            f"SELECT i.symbol, k.close FROM market_daily_kline k "
+            f"JOIN core_instruments i ON i.id = k.instrument_id "
+            f"WHERE k.trade_date = ? AND i.symbol IN ({ph})",
+            (td, *part),
+        )
+        for r in rows:
+            cl = _f(r.get("close"))
+            sym = str(r.get("symbol") or "")
+            if sym and cl is not None:
+                out[sym] = cl
+    return out
+
+
+def normalize_screener_filters(raw: dict[str, Any] | None) -> dict[str, Any]:
+    src = raw or {}
+    industry = str(src.get("industry") or "").strip()
+    top_n = _i(src.get("top_n")) or 30
+    if top_n < 1:
+        top_n = 30
+    if top_n > 100:
+        top_n = 100
+    sort = str(src.get("sort") or "mv").strip().lower()
+    if sort not in ("mv", "pct"):
+        sort = "mv"
+    return {
+        "industry": industry or None,
+        "min_mv": _f(src.get("min_mv")),
+        "max_mv": _f(src.get("max_mv")),
+        "min_pe": _f(src.get("min_pe")),
+        "max_pe": _f(src.get("max_pe")),
+        "min_pct": _f(src.get("min_pct")),
+        "max_pct": _f(src.get("max_pct")),
+        "min_turnover": _f(src.get("min_turnover")),
+        "max_turnover": _f(src.get("max_turnover")),
+        "top_n": top_n,
+        "sort": sort,
+    }
+
+
+def is_default_screener(filters: dict[str, Any] | None) -> bool:
+    f = normalize_screener_filters(filters)
+    return (
+        f["industry"] is None
+        and f["min_mv"] is None
+        and f["max_mv"] is None
+        and f["min_pe"] is None
+        and f["max_pe"] is None
+        and f["min_pct"] is None
+        and f["max_pct"] is None
+        and f["min_turnover"] is None
+        and f["max_turnover"] is None
+        and f["top_n"] == 30
+        and f["sort"] == "mv"
+    )
+
+
+def build_screener(filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    notes: list[str] = []
+    f = normalize_screener_filters(filters)
+    trade_date = _latest_basic_date()
+    if not trade_date:
+        return {
+            "success": True,
+            "as_of": now_iso(),
+            "trade_date": None,
+            "filters": f,
+            "industries": list(SW_L1_NAMES),
+            "items": [],
+            "note": "market_daily_basic 无交易日",
+        }
+    clauses = [
+        "b.trade_date = ?",
+        "i.market IN ('SH','SZ','BJ')",
+        "(i.is_index = 0 OR i.is_index IS NULL)",
+    ]
+    params: list[Any] = [trade_date]
+    if f["industry"]:
+        clauses.append("c.name = ?")
+        params.append(f["industry"])
+    if f["min_mv"] is not None:
+        clauses.append("b.total_mv >= ?")
+        params.append(f["min_mv"] * MV_WAN_PER_YI)
+    if f["max_mv"] is not None:
+        clauses.append("b.total_mv <= ?")
+        params.append(f["max_mv"] * MV_WAN_PER_YI)
+    if f["min_pe"] is not None:
+        clauses.append("b.pe_ttm >= ?")
+        params.append(f["min_pe"])
+    if f["max_pe"] is not None:
+        clauses.append("b.pe_ttm <= ?")
+        params.append(f["max_pe"])
+    if f["min_turnover"] is not None:
+        clauses.append("b.turnover_rate >= ?")
+        params.append(f["min_turnover"])
+    if f["max_turnover"] is not None:
+        clauses.append("b.turnover_rate <= ?")
+        params.append(f["max_turnover"])
+    if f["min_pct"] is not None:
+        clauses.append("k.pct_chg >= ?")
+        params.append(f["min_pct"])
+    if f["max_pct"] is not None:
+        clauses.append("k.pct_chg <= ?")
+        params.append(f["max_pct"])
+    order = "k.pct_chg DESC" if f["sort"] == "pct" else "b.total_mv DESC"
+    sql = f"""
+        SELECT i.symbol, i.name, c.name AS industry, k.close, k.pct_chg,
+               b.pe_ttm, b.pb, b.total_mv, b.turnover_rate
+        FROM market_daily_basic b
+        JOIN core_instruments i ON i.id = b.instrument_id
+        LEFT JOIN market_daily_kline k
+          ON k.instrument_id = b.instrument_id AND k.trade_date = b.trade_date
+        LEFT JOIN core_instrument_industry_map m
+          ON m.instrument_id = i.id AND m.standard = 'SW' AND m.level = 1
+        LEFT JOIN core_industry_classification c ON c.id = m.industry_id
+        WHERE {' AND '.join(clauses)}
+        ORDER BY {order}
+        LIMIT ?
+    """
+    params.append(int(f["top_n"]))
+    rows = _query_all(sql, tuple(params))
+    items = []
+    for r in rows:
+        items.append(
+            {
+                "ts_code": r.get("symbol"),
+                "name": r.get("name"),
+                "industry": r.get("industry"),
+                "close": _round(r.get("close"), 2),
+                "pct_chg": _round(r.get("pct_chg"), 2),
+                "pe_ttm": _round(r.get("pe_ttm"), 2),
+                "pb": _round(r.get("pb"), 2),
+                "total_mv_yi": _round((_f(r.get("total_mv")) or 0) / MV_WAN_PER_YI, 2),
+                "turnover_rate": _round(r.get("turnover_rate"), 2),
+            }
+        )
+    notes.append(
+        "筛选走 market_daily_basic.trade_date 索引 + 申万一 map（standard=SW,level=1）；"
+        "市值单位亿=total_mv万元/10000"
+    )
+    if f["industry"] and f["industry"] not in SW_L1_NAMES:
+        notes.append(f"行业「{f['industry']}」不在内置 31 个申万一名称中，仍按原名匹配")
+    if not items:
+        notes.append("筛选无结果")
+    return {
+        "success": True,
+        "as_of": now_iso(),
+        "trade_date": trade_date,
+        "filters": f,
+        "industries": list(SW_L1_NAMES),
+        "count": len(items),
+        "items": items,
+        "note": "；".join(notes) or None,
+    }
+
+
+def build_dragon_tiger() -> dict[str, Any]:
+    notes: list[str] = []
+    drow = _query_one("SELECT MAX(trade_date) AS d FROM flow_dragon_tiger")
+    dt_date = ymd_iso((drow or {}).get("d"))
+    summary: dict[str, Any] | None = None
+    if not dt_date:
+        notes.append("flow_dragon_tiger 空")
+    else:
+        agg = _query_one(
+            """
+            SELECT COUNT(DISTINCT t.instrument_id) AS n,
+                   SUM(t.net_buy) AS net_buy,
+                   SUM(t.buy_amt) AS buy_amt,
+                   SUM(t.sell_amt) AS sell_amt
+            FROM flow_dragon_tiger t
+            WHERE t.trade_date = ?
+            """,
+            (dt_date,),
+        )
+        updown = _query_one(
+            """
+            SELECT
+              SUM(CASE WHEN k.pct_chg > 1e-9 THEN 1 ELSE 0 END) AS up_n,
+              SUM(CASE WHEN k.pct_chg < -1e-9 THEN 1 ELSE 0 END) AS down_n,
+              SUM(CASE WHEN k.pct_chg IS NULL OR ABS(k.pct_chg) <= 1e-9 THEN 1 ELSE 0 END) AS flat_n
+            FROM (
+              SELECT DISTINCT instrument_id FROM flow_dragon_tiger WHERE trade_date = ?
+            ) t
+            LEFT JOIN market_daily_kline k
+              ON k.instrument_id = t.instrument_id AND k.trade_date = ?
+            """,
+            (dt_date, dt_date),
+        )
+        if not updown or (
+            _i((updown or {}).get("up_n")) is None
+            and _query_one(
+                "SELECT 1 AS x FROM market_daily_kline WHERE trade_date = ? LIMIT 1",
+                (dt_date,),
+            )
+            is None
+        ):
+            notes.append(f"龙虎榜日 {dt_date} 无对应日线，涨跌分布未算")
+        summary = {
+            "trade_date": dt_date,
+            "count": _i((agg or {}).get("n")),
+            "net_buy_yi": _round((_f((agg or {}).get("net_buy")) or 0) / 1e8, 2),
+            "buy_yi": _round((_f((agg or {}).get("buy_amt")) or 0) / 1e8, 2),
+            "sell_yi": _round((_f((agg or {}).get("sell_amt")) or 0) / 1e8, 2),
+            "up_n": _i((updown or {}).get("up_n")),
+            "down_n": _i((updown or {}).get("down_n")),
+            "flat_n": _i((updown or {}).get("flat_n")),
+            "note": "flow_dragon_tiger 按标的去重；金额单位元÷1e8=亿；seat_name 实为上榜理由",
+        }
+
+    orow = _query_one("SELECT MAX(date) AS d FROM eastmoney_org_trade")
+    org_date = ymd_iso((orow or {}).get("d"))
+    org_items: list[dict[str, Any]] = []
+    org_net = None
+    if not org_date:
+        notes.append("eastmoney_org_trade 空")
+    else:
+        org_items_raw = _query_all(
+            "SELECT secucode, security_name_abbr, net_buy_amt, buy_amt, sell_amt, "
+            "close_price, change_rate, explanation "
+            "FROM eastmoney_org_trade WHERE date = ? "
+            "ORDER BY net_buy_amt DESC LIMIT 15",
+            (org_date,),
+        )
+        org_sum = _query_one(
+            "SELECT SUM(net_buy_amt) AS net FROM eastmoney_org_trade WHERE date = ?",
+            (org_date,),
+        )
+        org_net = _round((_f((org_sum or {}).get("net")) or 0) / 1e8, 2)
+        for r in org_items_raw:
+            org_items.append(
+                {
+                    "ts_code": r.get("secucode"),
+                    "name": r.get("security_name_abbr"),
+                    "net_buy_yi": _round((_f(r.get("net_buy_amt")) or 0) / 1e8, 2),
+                    "buy_yi": _round((_f(r.get("buy_amt")) or 0) / 1e8, 2),
+                    "sell_yi": _round((_f(r.get("sell_amt")) or 0) / 1e8, 2),
+                    "close": _round(r.get("close_price"), 2),
+                    "pct_chg": _round(r.get("change_rate"), 2),
+                    "explanation": r.get("explanation"),
+                }
+            )
+        if org_date != dt_date:
+            notes.append(f"机构席位表截至 {org_date}")
+
+    org_trend: list[dict[str, Any]] = []
+    trend_rows = _query_all(
+        "SELECT date, SUM(net_buy_amt) AS net, COUNT(*) AS n "
+        "FROM eastmoney_org_trade GROUP BY date ORDER BY date DESC LIMIT 5"
+    )
+    for r in reversed(trend_rows):
+        org_trend.append(
+            {
+                "date": ymd_iso(r.get("date")),
+                "net_buy_yi": _round((_f(r.get("net")) or 0) / 1e8, 2),
+                "count": _i(r.get("n")),
+            }
+        )
+
+    youzi: list[dict[str, Any]] = []
+    youzi_top = None
+    hm_date = ymd_compact(dt_date) or ymd_compact(org_date)
+    if hm_date:
+        items, err = fetch_tushare_api("hm_detail", trade_date=hm_date)
+        if err:
+            items2, err2 = fetch_tushare(
+                "/api/v1/tushare/flow/hm-detail",
+                {"trade_date": hm_date, "limit": 2000},
+                timeout=25.0,
+            )
+            if err2:
+                notes.append(
+                    f"游资明细不可用（本地 seat_name 为上榜理由，非营业部）：{err}；{err2}"
+                )
+            else:
+                items = items2
+        if items:
+            by: dict[str, float] = {}
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                name = str(it.get("hm_name") or it.get("exalter") or it.get("hm_orgs") or "").strip()
+                if not name:
+                    continue
+                net = _f(it.get("net_amount") if it.get("net_amount") is not None else it.get("net_buy"))
+                if net is None:
+                    buy = _f(it.get("buy_amount") if it.get("buy_amount") is not None else it.get("buy")) or 0.0
+                    sell = _f(it.get("sell_amount") if it.get("sell_amount") is not None else it.get("sell")) or 0.0
+                    net = buy - sell
+                by[name] = by.get(name, 0.0) + net
+            ranked = sorted(by.items(), key=lambda x: x[1], reverse=True)
+            youzi = [
+                {"name": n, "net_buy_yi": _round(v / 1e8, 2)}
+                for n, v in ranked[:10]
+            ]
+            if youzi:
+                youzi_top = youzi[0]
+            notes.append(f"游资席位来自 tushare hm_detail {ymd_iso(hm_date)}，按游资名聚合净买额（元÷1e8）")
+        if not youzi:
+            items2, err2 = fetch_tushare(
+                "/api/v1/tushare/flow/top-inst",
+                {"trade_date": hm_date, "limit": 6000},
+                timeout=25.0,
+            )
+            if err2:
+                notes.append(f"top_inst 兜底失败：{err2}")
+            elif items2:
+                by2: dict[str, float] = {}
+                for it in items2:
+                    if not isinstance(it, dict):
+                        continue
+                    name = str(it.get("exalter") or "").strip()
+                    if not name or "机构专用" in name:
+                        continue
+                    net = _f(it.get("net_buy"))
+                    if net is None:
+                        continue
+                    by2[name] = by2.get(name, 0.0) + net
+                ranked2 = sorted(by2.items(), key=lambda x: x[1], reverse=True)
+                youzi = [
+                    {"name": n, "net_buy_yi": _round(v / 1e8, 2)}
+                    for n, v in ranked2[:10]
+                ]
+                if youzi:
+                    youzi_top = youzi[0]
+                    notes.append(
+                        f"游资/营业部来自 tushare top_inst {ymd_iso(hm_date)}"
+                        "（hm_detail 无权限），已排除机构专用，净买额元÷1e8"
+                    )
+            else:
+                notes.append(f"tushare top_inst {ymd_iso(hm_date)} 空")
+
+    return {
+        "success": True,
+        "as_of": now_iso(),
+        "trade_date": dt_date,
+        "summary": summary,
+        "org_date": org_date,
+        "org_net_yi": org_net,
+        "org_items": org_items,
+        "org_trend": org_trend,
+        "youzi": youzi,
+        "youzi_top": youzi_top,
+        "note": "；".join([x for x in notes if x]) or None,
+    }
+
+
+def build_valuation_risk() -> dict[str, Any]:
+    notes: list[str] = []
+    trade_date, n0 = resolve_trade_date()
+    notes.extend(n0)
+    breadth = read_breadth(trade_date) if trade_date else None
+    if not breadth:
+        breadth = read_latest_breadth()
+        if breadth:
+            notes.append(f"宽度表当日缺，改用 {breadth.get('trade_date')}")
+    if breadth and breadth.get("trade_date"):
+        trade_date = ymd_iso(breadth.get("trade_date")) or trade_date
+    cheap = {
+        "pb_below1": _i((breadth or {}).get("pb_below1")) if breadth else None,
+        "low_price3": _i((breadth or {}).get("low_price3")) if breadth else None,
+        "low_price5": _i((breadth or {}).get("low_price5")) if breadth else None,
+    }
+    if cheap["pb_below1"] is None:
+        notes.append("破净/低价列尚未由 crawl 回写")
+
+    heatmap, hn = _industry_heatmap()
+    notes.extend(hn)
+
+    y10, y10_date = fetch_cn_10y()
+    if y10 is None:
+        notes.append("10Y 国债缺失，股债性价比未算")
+    idx_rows = []
+    for ts, name in (("000300.SH", "沪深300"), ("000001.SH", "上证指数")):
+        latest = _query_one(
+            "SELECT trade_date, pe, pe_ttm, pb FROM index_valuation_daily "
+            "WHERE ts_code = ? ORDER BY trade_date DESC LIMIT 1",
+            (ts,),
+        )
+        hist = _query_all(
+            "SELECT pe, pe_ttm FROM index_valuation_daily WHERE ts_code = ?",
+            (ts,),
+        )
+        pe_hist = [_f(r.get("pe_ttm")) or _f(r.get("pe")) for r in hist]
+        pe_hist = [v for v in pe_hist if v is not None and v > 0]
+        pe_ttm = _f((latest or {}).get("pe_ttm"))
+        pe = _f((latest or {}).get("pe"))
+        pe_for = pe_ttm if pe_ttm and pe_ttm > 0 else pe
+        ey = _round(100.0 / pe_for, 2) if pe_for and pe_for > 0 else None
+        rp = _round(ey - y10, 2) if ey is not None and y10 is not None else None
+        idx_rows.append(
+            {
+                "ts_code": ts,
+                "name": name,
+                "pe": _round(pe, 2),
+                "pe_ttm": _round(pe_ttm, 2),
+                "pb": _round((latest or {}).get("pb"), 2),
+                "pe_pctile": _pctile(pe_hist, pe_for) if pe_for else None,
+                "earnings_yield_pct": ey,
+                "cn_10y_pct": y10,
+                "equity_bond_spread_pct": rp,
+                "val_date": ymd_iso((latest or {}).get("trade_date")) if latest else None,
+            }
+        )
+        if latest:
+            break
+    if not any(r.get("pe_ttm") or r.get("pe") for r in idx_rows):
+        notes.append("index_valuation_daily 空，指数 PE 分位缺")
+
+    hs = next((r for r in idx_rows if r.get("ts_code") == "000300.SH"), idx_rows[0] if idx_rows else {})
+    return {
+        "success": True,
+        "as_of": now_iso(),
+        "trade_date": trade_date,
+        "cheap_stats": cheap,
+        "industry_heatmap": heatmap,
+        "index_valuation": idx_rows,
+        "equity_bond": {
+            "name": hs.get("name"),
+            "pe_ttm": hs.get("pe_ttm"),
+            "earnings_yield_pct": hs.get("earnings_yield_pct"),
+            "cn_10y_pct": y10,
+            "cn_10y_date": y10_date,
+            "spread_pct": hs.get("equity_bond_spread_pct"),
+            "rule": "股债性价比 = 100/pe_ttm − 10Y国债（百分点）",
+        },
+        "note": "；".join([x for x in notes if x]) or None,
+    }
+
+
+def build_supply_demand() -> dict[str, Any]:
+    notes: list[str] = []
+    today = today_bj()
+    start = today.strftime("%Y%m%d")
+    end30 = (today + timedelta(days=30)).strftime("%Y%m%d")
+    start10 = (today - timedelta(days=10)).strftime("%Y%m%d")
+    start_rep = (today - timedelta(days=30)).strftime("%Y%m%d")
+
+    ipo_items: list[dict[str, Any]] = []
+    ipo, ipo_err = fetch_tushare_api("new_share", start_date=start, end_date=end30)
+    if ipo_err:
+        notes.append(ipo_err)
+        ipo = []
+    for it in ipo:
+        if not isinstance(it, dict):
+            continue
+        ipo_items.append(
+            {
+                "ts_code": it.get("ts_code"),
+                "sub_code": it.get("sub_code"),
+                "name": it.get("name"),
+                "ipo_date": ymd_iso(it.get("ipo_date")),
+                "issue_date": ymd_iso(it.get("issue_date")),
+                "price": _round(it.get("price"), 2),
+                "pe": _round(it.get("pe"), 2),
+                "funds_yi": _round((_f(it.get("funds")) or 0) / MV_WAN_PER_YI, 2),
+                "market_amount": _round(it.get("market_amount"), 2),
+                "amount": _round(it.get("amount"), 2),
+                "limit_amount": _round(it.get("limit_amount"), 2),
+                "ballot": _round(it.get("ballot"), 4),
+            }
+        )
+    ipo_items.sort(key=lambda x: x.get("ipo_date") or "9999")
+    if not ipo_items and not ipo_err:
+        notes.append("未来 30 日 new_share 空")
+
+    floats, ferr = fetch_tushare(
+        "/api/v1/tushare/fina/share-float",
+        {"start_date": start, "end_date": end30, "limit": 2000},
+        timeout=30.0,
+    )
+    if ferr:
+        notes.append(ferr)
+        floats = []
+    codes = [str(it.get("ts_code") or "") for it in floats if isinstance(it, dict)]
+    closes = _latest_closes(codes)
+    float_rows = []
+    total_mv = 0.0
+    mv_hit = 0
+    for it in floats:
+        if not isinstance(it, dict):
+            continue
+        ts = str(it.get("ts_code") or "")
+        sh = _f(it.get("float_share"))
+        px = closes.get(ts)
+        mv_yi = None
+        if sh is not None and px is not None:
+            # float_share 单位=股 × 元 / 1e8 = 亿（tushare share_float 的 float_share 是股）
+            mv_yi = sh * px / 1e8
+            total_mv += mv_yi
+            mv_hit += 1
+        float_rows.append(
+            {
+                "ts_code": ts,
+                "name": it.get("holder_name"),
+                "float_date": ymd_iso(it.get("float_date")),
+                "float_share": _round(sh, 2),
+                "float_ratio": _round(it.get("float_ratio"), 4),
+                "share_type": it.get("share_type"),
+                "close": _round(px, 2),
+                "float_mv_yi": _round(mv_yi, 2),
+            }
+        )
+    float_rows.sort(key=lambda x: x.get("float_mv_yi") or 0, reverse=True)
+    codes_u = {r["ts_code"] for r in float_rows if r.get("ts_code")}
+    if floats and mv_hit < len(codes_u):
+        notes.append(f"解禁市值：{len(codes_u) - mv_hit} 只缺最新收盘，未计入合计")
+
+    holders, herr = fetch_tushare_api("stk_holdertrade", start_date=start10, end_date=start)
+    if herr:
+        notes.append(herr)
+        holders = []
+    holder_rows = []
+    for it in holders:
+        if not isinstance(it, dict):
+            continue
+        vol = _f(it.get("change_vol"))
+        px = _f(it.get("avg_price"))
+        amt = None
+        if vol is not None and px is not None:
+            amt = vol * px / MV_WAN_PER_YI
+        holder_rows.append(
+            {
+                "ts_code": it.get("ts_code"),
+                "name": it.get("holder_name"),
+                "ann_date": ymd_iso(it.get("ann_date")),
+                "in_de": it.get("in_de"),
+                "change_vol": _round(vol, 2),
+                "change_ratio": _round(it.get("change_ratio"), 4),
+                "avg_price": _round(px, 2),
+                "amount_yi": _round(amt, 2),
+            }
+        )
+    de_rows = [x for x in holder_rows if str(x.get("in_de") or "").upper() == "DE"]
+    in_rows = [x for x in holder_rows if str(x.get("in_de") or "").upper() == "IN"]
+    de_rows.sort(key=lambda x: abs(x.get("amount_yi") or 0), reverse=True)
+    in_rows.sort(key=lambda x: abs(x.get("amount_yi") or 0), reverse=True)
+    if not holder_rows and not herr:
+        notes.append("近 10 日 stk_holdertrade 空")
+
+    reps, rerr = fetch_tushare(
+        "/api/v1/tushare/fina/repurchase",
+        {"start_date": start_rep, "end_date": start, "limit": 2000},
+        timeout=30.0,
+    )
+    if rerr:
+        notes.append(rerr)
+        reps = []
+    rep_rows = []
+    for it in reps:
+        if not isinstance(it, dict):
+            continue
+        amt = _f(it.get("amount") if it.get("amount") is not None else it.get("vol"))
+        # tushare repurchase.amount 多为万元
+        amt_yi = amt / MV_WAN_PER_YI if amt is not None else None
+        rep_rows.append(
+            {
+                "ts_code": it.get("ts_code"),
+                "ann_date": ymd_iso(it.get("ann_date") or it.get("end_date")),
+                "end_date": ymd_iso(it.get("end_date")),
+                "amount_yi": _round(amt_yi, 2),
+                "proc": it.get("proc") or it.get("progress"),
+            }
+        )
+    rep_rows.sort(key=lambda x: x.get("amount_yi") or 0, reverse=True)
+    if not rep_rows and not rerr:
+        notes.append("近 30 日回购空")
+
+    return {
+        "success": True,
+        "as_of": now_iso(),
+        "window": {"ipo": f"{ymd_iso(start)}~{ymd_iso(end30)}", "holder": "近10日", "repurchase": "近30日"},
+        "ipo": {"count": len(ipo_items), "items": ipo_items[:30]},
+        "unlock": {
+            "count": len(codes_u),
+            "float_mv_yi": _round(total_mv, 2) if mv_hit else None,
+            "items": float_rows[:5],
+        },
+        "holder_trade": {
+            "de_count": len(de_rows),
+            "in_count": len(in_rows),
+            "de_top": de_rows[:5],
+            "in_top": in_rows[:5],
+            "unit": "change_vol万股×均价元/10000=亿",
+        },
+        "repurchase": {
+            "count": len(rep_rows),
+            "items": rep_rows[:5],
+            "unit": "amount万元/10000=亿",
+        },
+        "note": "；".join([x for x in notes if x]) or None,
+    }
+
+
+def build_insights() -> dict[str, Any]:
+    notes: list[str] = []
+    trade_date, n0 = resolve_trade_date()
+    notes.extend(n0)
+    l1, l1err = _sw_l1_codes()
+    if l1err:
+        notes.append(l1err)
+    dates_rows = _query_all(
+        "SELECT DISTINCT trade_date FROM mirror_sw_sector_daily ORDER BY trade_date DESC LIMIT 8"
+    )
+    dates = [ymd_iso(r.get("trade_date")) for r in dates_rows]
+    dates = [d for d in dates if d]
+    mover_up: list[dict[str, Any]] = []
+    mover_down: list[dict[str, Any]] = []
+    if len(dates) < 2:
+        notes.append("行业日线不足 2 日，轮动未算")
+    else:
+        d0 = dates[0]
+        d5 = dates[min(4, len(dates) - 1)]
+        keys0 = tuple({x for x in (d0, d0.replace("-", ""), ymd_compact(d0)) if x})
+        keys5 = tuple({x for x in (d5, d5.replace("-", ""), ymd_compact(d5)) if x})
+        ph = ",".join(["?"] * len(l1))
+        ph0 = ",".join(["?"] * len(keys0))
+        ph5 = ",".join(["?"] * len(keys5))
+        rows0 = _query_all(
+            f"SELECT ts_code, name, pct_change, change FROM mirror_sw_sector_daily "
+            f"WHERE trade_date IN ({ph0}) AND ts_code IN ({ph})",
+            (*keys0, *sorted(l1)),
+        )
+        rows5 = _query_all(
+            f"SELECT ts_code, name, pct_change, change FROM mirror_sw_sector_daily "
+            f"WHERE trade_date IN ({ph5}) AND ts_code IN ({ph})",
+            (*keys5, *sorted(l1)),
+        )
+
+        def _pct(r: dict[str, Any]) -> float | None:
+            return _f(r.get("pct_change") if r.get("pct_change") is not None else r.get("change"))
+
+        def _rank_map(rows: list[dict[str, Any]]) -> dict[str, tuple[int, dict[str, Any]]]:
+            scored = [( _pct(r), r) for r in rows if _pct(r) is not None]
+            scored.sort(key=lambda x: x[0], reverse=True)
+            return {str(r.get("ts_code") or ""): (i + 1, r) for i, (_, r) in enumerate(scored)}
+
+        m0 = _rank_map(rows0)
+        m5 = _rank_map(rows5)
+        movers = []
+        for ts, (rk0, r0) in m0.items():
+            if ts not in m5:
+                continue
+            rk5, r5 = m5[ts]
+            delta = rk5 - rk0  # 正=排名上升（数字变小）
+            movers.append(
+                {
+                    "ts_code": ts,
+                    "name": r0.get("name") or r5.get("name"),
+                    "rank_now": rk0,
+                    "rank_prev": rk5,
+                    "rank_delta": delta,
+                    "pct_now": _round(_pct(r0), 2),
+                    "pct_prev": _round(_pct(r5), 2),
+                    "from_date": d5,
+                    "to_date": d0,
+                }
+            )
+        movers.sort(key=lambda x: x["rank_delta"], reverse=True)
+        mover_up = [x for x in movers if x["rank_delta"] > 0][:5]
+        mover_down = [x for x in movers if x["rank_delta"] < 0]
+        mover_down.sort(key=lambda x: x["rank_delta"])
+        mover_down = mover_down[:5]
+        if not movers:
+            notes.append("行业轮动：两日 L1 无法对齐")
+
+    prev = _prev_trade_date(trade_date)
+    yday: dict[str, Any] | None = None
+    if not trade_date or not prev:
+        notes.append("无昨/今日交易日，涨停次日表现未算")
+    else:
+        y_items, yerr = fetch_tushare(
+            "/api/v1/tushare/stock/limit/list",
+            {"trade_date": ymd_compact(prev), "limit_type": "U", "limit": 6000},
+            timeout=30.0,
+        )
+        if yerr:
+            notes.append(yerr)
+        elif not y_items:
+            notes.append(f"limit_list_d {prev} 涨停空")
+        else:
+            codes = [str(it.get("ts_code") or "") for it in y_items if isinstance(it, dict) and it.get("ts_code")]
+            ph = ",".join(["?"] * len(codes)) if codes else ""
+            today_rows = []
+            if codes:
+                today_rows = _query_all(
+                    f"SELECT i.symbol, i.name, k.pct_chg FROM market_daily_kline k "
+                    f"JOIN core_instruments i ON i.id = k.instrument_id "
+                    f"WHERE k.trade_date = ? AND i.symbol IN ({ph})",
+                    (trade_date, *codes),
+                )
+            pcts = []
+            red = 0
+            detail = []
+            for r in today_rows:
+                p = _f(r.get("pct_chg"))
+                if p is None:
+                    continue
+                pcts.append(p)
+                if p > 1e-9:
+                    red += 1
+                detail.append(
+                    {
+                        "ts_code": r.get("symbol"),
+                        "name": r.get("name"),
+                        "pct_chg": _round(p, 2),
+                    }
+                )
+            detail.sort(key=lambda x: x.get("pct_chg") or -999, reverse=True)
+            yday = {
+                "prev_date": prev,
+                "trade_date": trade_date,
+                "limit_up_n": len(codes),
+                "matched": len(pcts),
+                "avg_pct": _round(sum(pcts) / len(pcts), 2) if pcts else None,
+                "red_rate": _round(red / len(pcts), 4) if pcts else None,
+                "top5": detail[:5],
+            }
+            if len(pcts) < len(codes):
+                notes.append(f"昨日涨停 {len(codes)} 只，今日日线命中 {len(pcts)}")
+
+    hist = _query_all(
+        "SELECT trade_date, up_count, down_count, limit_up, breadth20 "
+        "FROM a_share_breadth_daily ORDER BY trade_date DESC LIMIT 20"
+    )
+    series = []
+    for r in reversed(hist):
+        up = _f(r.get("up_count"))
+        down = _f(r.get("down_count"))
+        ratio = None
+        if up is not None and down is not None and (up + down) > 0:
+            ratio = _round(up / (up + down), 4)
+        series.append(
+            {
+                "date": ymd_iso(r.get("trade_date")),
+                "up_count": _i(r.get("up_count")),
+                "down_count": _i(r.get("down_count")),
+                "limit_up": _i(r.get("limit_up")),
+                "breadth20": _round(r.get("breadth20"), 4),
+                "up_down_ratio": ratio,
+            }
+        )
+    if len(series) < 5:
+        notes.append(f"情绪趋势仅 {len(series)} 日（不足 20）")
+
+    limit_board: dict[str, Any] = {"items": [], "dist": []}
+    if trade_date:
+        u_items, uerr = fetch_tushare(
+            "/api/v1/tushare/stock/limit/list",
+            {"trade_date": ymd_compact(trade_date), "limit_type": "U", "limit": 6000},
+            timeout=30.0,
+        )
+        if uerr:
+            notes.append(uerr)
+        else:
+            rows = []
+            dist: dict[int, int] = {}
+            for it in u_items:
+                if not isinstance(it, dict):
+                    continue
+                n = _i(it.get("limit_times") if it.get("limit_times") is not None else it.get("nums"))
+                if n is not None:
+                    bucket = n if n < 5 else 5
+                    dist[bucket] = dist.get(bucket, 0) + 1
+                rows.append(
+                    {
+                        "ts_code": it.get("ts_code"),
+                        "name": it.get("name"),
+                        "industry": it.get("industry"),
+                        "close": _round(it.get("close"), 2),
+                        "pct_chg": _round(it.get("pct_chg"), 2),
+                        "amount": _round(it.get("amount"), 2),
+                        "fd_amount": _round(it.get("fd_amount"), 2),
+                        "limit_times": n,
+                        "up_stat": it.get("up_stat"),
+                    }
+                )
+            rows.sort(key=lambda x: x.get("amount") or 0, reverse=True)
+            limit_board["items"] = rows[:10]
+            limit_board["dist"] = [
+                {"nums": k, "label": (f"{k}板" if k < 5 else "5板+"), "count": dist[k]}
+                for k in sorted(dist.keys())
+            ]
+            limit_board["count"] = len(rows)
+
+    return {
+        "success": True,
+        "as_of": now_iso(),
+        "trade_date": trade_date,
+        "rotation": {"up": mover_up, "down": mover_down},
+        "yesterday_limit": yday,
+        "emotion_trend": series,
+        "limit_review": limit_board,
+        "note": "；".join([x for x in notes if x]) or None,
+    }
+
+
 def build_endpoint(endpoint: str) -> dict[str, Any]:
     mapping = {
         "overview": build_overview,
@@ -1845,6 +2848,11 @@ def build_endpoint(endpoint: str) -> dict[str, Any]:
         "flows": build_flows,
         "sentiment": build_sentiment,
         "news": build_news,
+        "screener": build_screener,
+        "dragon_tiger": build_dragon_tiger,
+        "valuation_risk": build_valuation_risk,
+        "supply_demand": build_supply_demand,
+        "insights": build_insights,
     }
     fn = mapping.get(endpoint)
     if not fn:
@@ -1872,4 +2880,14 @@ def payload_row_hint(endpoint: str, data: dict[str, Any]) -> int:
         return int(lim.get("up") or 0)
     if endpoint == "news":
         return len(data.get("flash") or []) + len(data.get("announcements") or []) + len(data.get("research") or [])
+    if endpoint == "screener":
+        return int(data.get("count") or len(data.get("items") or []))
+    if endpoint == "dragon_tiger":
+        return int(((data.get("summary") or {}).get("count") or 0))
+    if endpoint == "valuation_risk":
+        return len(data.get("industry_heatmap") or [])
+    if endpoint == "supply_demand":
+        return int(((data.get("ipo") or {}).get("count") or 0))
+    if endpoint == "insights":
+        return len((data.get("emotion_trend") or []))
     return 0

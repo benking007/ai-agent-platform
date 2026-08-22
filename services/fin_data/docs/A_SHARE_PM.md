@@ -1,13 +1,13 @@
 # A 股市场看板（A_SHARE_PM）
 
-> 更新：2026-08-22。阶段 1 MVP：6 个 composite 端点 + 2 张日频落表 + 前端 6 tab。
+> 更新：2026-08-22。阶段 2：11 个 composite 端点 + 宽度表破净/低价列 + 前端 11 tab。
 > 并发模型：同步聚合走线程池。读链：**进程内 30min 缓存 → 当日 `a_share_market_snapshot` → 实时聚合**。
 > 不写 ifund。上游失败该项 `null` + `note`，不伪造。
 
 ## 1. 定位
 
-把 A 股盘面做成市场级只读视图：指数/涨跌家数/温度计、宽基估值分位、申万一涨跌榜、北向/两融/龙虎榜/大宗、涨跌停与宽度、资讯三列。
-大表聚合（`market_daily_kline` 宽度/新高新低）只在 crawl 落表，端点只读。
+把 A 股盘面做成市场级只读视图：指数/涨跌家数/温度计、宽基估值分位、申万一涨跌榜、北向/两融/龙虎榜/大宗/ETF、涨跌停与宽度、资讯三列；阶段 2 增加个股筛选、龙虎榜深度、估值风险、供需行动、智能洞察。
+大表聚合（`market_daily_kline` 宽度/新高新低 + `market_daily_basic` 破净/低价）只在 crawl 落表，端点只读。
 
 相关页面：dashboard「A股」→「A股市场」（`page_a_share.js`）。
 
@@ -25,7 +25,12 @@
 | 大宗 | `/api/v1/tushare/flow/block-trade` | 当日 top10 | 否 |
 | 本地 | `market_daily_kline` + `core_instruments` | 宽度 / 新高新低（crawl） | 只读 |
 | 本地 | `mirror_sw_sector_daily` | 申万一涨跌榜 + PE/PB | 只读 |
-| 本地 | `flow_dragon_tiger` | 龙虎榜净买 top10 | 只读 |
+| 本地 | `flow_dragon_tiger` | 龙虎榜上榜家数/净买（seat_name=上榜理由） | 只读 |
+| 本地 | `eastmoney_org_trade` | 机构净买个股 + 近 5 日趋势 | 只读 |
+| 本地 | `core_instrument_industry_map` + `core_industry_classification` | 申万一筛选映射（SW/L1） | 只读 |
+| 本地 | `market_daily_basic` | 筛选 PE/PB/市值/换手；crawl 破净/低价 | 只读 |
+| tushare | `new_share` / `share_float` / `stk_holdertrade` / `repurchase` / `hm_detail` | IPO / 解禁 / 增减持 / 回购 / 游资 | 否 |
+| 基金看板 | `/api/v1/composite/fund-market-etf` | 资金流向 tab ETF 份额 | 否 |
 | 本地 | `text_news_flash` / `text_announcement` / `text_research_report` | 资讯三列 | 只读 |
 | 本地 | `bond_curve_daily.cn_10y` | 风险溢价 | 只读 |
 | 情绪 | `/api/v1/sentiment/analysis` | composite_score 温度计 30% | 否 |
@@ -46,7 +51,7 @@ GET /a-share-*
 ```
 
 - 表：`a_share_market_snapshot`（`UNIQUE(snap_date, endpoint)`）
-- 6 键：`overview` / `indices` / `sectors` / `flows` / `sentiment` / `news`
+- 11 键：`overview` / `indices` / `sectors` / `flows` / `sentiment` / `news` / `screener` / `dragon_tiger` / `valuation_risk` / `supply_demand` / `insights`
 - 宽度/估值不在端点现算；端点读表，缺则 tushare daily 兜底**不回写**
 
 ## 4. 预热
@@ -57,9 +62,9 @@ GET /a-share-*
 | cron | `cron_tasks.source_id=a_share_market_snapshot` |
 | 表达式 | `30 16 * * 0-4`（本仓库 APScheduler 0=周一，即工作日 16:30） |
 | 步骤 A | tushare daily → up/down/flat/amount + 涨跌停家数 → `a_share_breadth_daily` |
-| 步骤 B | `market_daily_kline` 窗口聚合 → breadth20 / 新高新低（同日合并写） |
+| 步骤 B | `market_daily_kline` 窗口聚合 → breadth20 / 新高新低；**追加** `market_daily_basic` 破净/低价<3/<5（同日合并写） |
 | 步骤 C | 8 指数 `index_dailybasic`：首跑 `start=20230822`，后续近 14 日增量 |
-| 步骤 D | 调 6 builder → 快照 |
+| 步骤 D | 调 11 builder → 快照；screener 快照=默认无过滤 top30 市值 |
 
 ## 5. 端点（`/api/v1/composite/`）
 
@@ -71,6 +76,11 @@ GET /a-share-*
 | `/a-share-flows` | 北向 / 十大 / 两融 / 龙虎榜 / 大宗；主力资金市场级排行暂缺 |
 | `/a-share-sentiment` | 涨跌停/炸板、连板分布、最强板块、宽度、温度计因子明细 |
 | `/a-share-news` | 快讯 / 公告 / 研报 各 10 条 |
+| `/a-share-screener` | 个股筛选。query：`industry`（申万一中文名）/`min_mv`/`max_mv`（亿）/`min_pe`/`max_pe`/`min_pct`/`max_pct`/`min_turnover`/`max_turnover`/`top_n`/`sort=mv\|pct`。SQL 走 `market_daily_basic.trade_date` 索引 + SW L1 map。默认条件走快照；带过滤实时查。无结果 `items=[]` + note |
+| `/a-share-dragon-tiger` | 上榜家数/涨跌分布/净买合计 + 机构净买 top + 游资（tushare `hm_detail`，本地 seat_name 非营业部）+ 近 5 日机构趋势 |
+| `/a-share-valuation-risk` | 破净/低价<3/<5（breadth 当日列）+ 31 行业 PE 分位热力图 + 指数 PE 分位 + 股债性价比 `100/pe_ttm−10Y` |
+| `/a-share-supply-demand` | 未来 30 日 IPO（`new_share`）/ 解禁（`share_float`×最新 close）/ 近 10 日增减持 / 近 30 日回购 |
+| `/a-share-insights` | 申万一近 5 日排名变化 mover + 昨日涨停今日均涨/红盘率 + 宽度近 20 日序列 + 今日涨停 top10/连板分布 |
 
 ## 6. 温度计（0–100，规则透明）
 
@@ -112,4 +122,7 @@ GET /a-share-*
 
 - `apps/dashboard/static/findata/page_a_share.js`，`FD.registerPage('a-share-market', init)`
 - 导航：A股分类第一项「A股市场」
-- ECharts PE 折线：先 dispose 再 init，不对图表容器 innerHTML 清空后复用旧实例
+- 3 组 11 tab：市场（总览/指数估值/行业）+ 资金与情绪（流向含 ETF/情绪/资讯）+ 筛选与深度（筛选/龙虎榜/估值风险/供需/洞察）
+- ECharts PE / 情绪折线：先 dispose 再 init，不对图表容器 innerHTML 清空后复用旧实例
+- 行业估值热力图：色阶表格（蓝低红高），非 ECharts heatmap
+- 静态资源版本 `?v=20260822193000`（`index.html` + `new_index.html`）

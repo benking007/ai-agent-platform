@@ -9,20 +9,28 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from core.a_share_market import (
     annotate_from_snapshot,
+    build_dragon_tiger,
     build_flows,
     build_indices,
+    build_insights,
     build_news,
     build_overview,
+    build_screener,
     build_sectors,
     build_sentiment,
+    build_supply_demand,
+    build_valuation_risk,
+    is_default_screener,
+    normalize_screener_filters,
     read_snapshot,
     upsert_snapshot,
 )
@@ -142,3 +150,62 @@ async def a_share_sentiment():
 async def a_share_news():
     """快讯 / 公告 / 研报 各最新 10 条。"""
     return await _cached_endpoint("news", build_news, "news")
+
+
+@router.get("/a-share-screener")
+async def a_share_screener(
+    industry: str = Query("", description="申万一级行业名，如 有色金属"),
+    min_mv: str = Query("", description="最低总市值（亿）"),
+    max_mv: str = Query("", description="最高总市值（亿）"),
+    min_pe: str = Query("", description="最低 PE_TTM"),
+    max_pe: str = Query("", description="最高 PE_TTM"),
+    min_pct: str = Query("", description="最低当日涨跌%"),
+    max_pct: str = Query("", description="最高当日涨跌%"),
+    min_turnover: str = Query("", description="最低换手%"),
+    max_turnover: str = Query("", description="最高换手%"),
+    top_n: str = Query("30", description="返回条数，默认 30，最大 100"),
+    sort: str = Query("mv", description="mv=总市值降序 / pct=涨跌幅降序"),
+):
+    """个股筛选：daily_basic 当日 + 申万一行业。默认条件走快照。"""
+    filters = normalize_screener_filters(
+        {
+            "industry": industry,
+            "min_mv": min_mv,
+            "max_mv": max_mv,
+            "min_pe": min_pe,
+            "max_pe": max_pe,
+            "min_pct": min_pct,
+            "max_pct": max_pct,
+            "min_turnover": min_turnover,
+            "max_turnover": max_turnover,
+            "top_n": top_n,
+            "sort": sort,
+        }
+    )
+    key = "screener:" + json.dumps(filters, sort_keys=True, ensure_ascii=False)
+    snap = "screener" if is_default_screener(filters) else None
+    return await _cached_endpoint(key, lambda: build_screener(filters), snap)
+
+
+@router.get("/a-share-dragon-tiger")
+async def a_share_dragon_tiger():
+    """龙虎榜聚合 + 机构净买 + 游资席位 + 近 5 日机构趋势。"""
+    return await _cached_endpoint("dragon_tiger", build_dragon_tiger, "dragon_tiger")
+
+
+@router.get("/a-share-valuation-risk")
+async def a_share_valuation_risk():
+    """破净/低价 + 行业估值热力图 + 指数 PE 分位 + 股债性价比。"""
+    return await _cached_endpoint("valuation_risk", build_valuation_risk, "valuation_risk")
+
+
+@router.get("/a-share-supply-demand")
+async def a_share_supply_demand():
+    """IPO 申购日历 / 解禁 / 增减持 / 回购。"""
+    return await _cached_endpoint("supply_demand", build_supply_demand, "supply_demand")
+
+
+@router.get("/a-share-insights")
+async def a_share_insights():
+    """行业轮动 / 昨日涨停今日表现 / 情绪趋势 / 涨停复盘。"""
+    return await _cached_endpoint("insights", build_insights, "insights")
