@@ -1,7 +1,8 @@
 /**
- * fin-data 基金市场看板（阶段 1 MVP）
- * 后端：/api/v1/composite/fund-market-overview|types|performance|etf|flows
+ * fin-data 基金市场看板（阶段 2）
+ * 后端：/api/v1/composite/fund-market-{overview|types|performance|etf|flows|companies|holdings|style|managers|report}
  * 模式：IIFE + FD.registerPage('fund-market', init)，原生 ES5
+ * ECharts：先 dispose 再动 DOM，禁止对图表容器 innerHTML 清空后再复用旧实例
  */
 (function () {
   var FD = window.FD;
@@ -17,13 +18,30 @@
   var _resizeHandler = null;
   var _visObs = null;
 
-  var TABS = [
-    { key: 'overview', label: '总览' },
-    { key: 'types', label: '类型结构' },
-    { key: 'performance', label: '业绩风险' },
-    { key: 'etf', label: '指数基金' },
-    { key: 'flows', label: '资金流' }
+  var TAB_GROUPS = [
+    {
+      title: '市场',
+      tabs: [
+        { key: 'overview', label: '总览' },
+        { key: 'types', label: '类型结构' },
+        { key: 'performance', label: '业绩风险' },
+        { key: 'etf', label: '指数基金' },
+        { key: 'flows', label: '资金流' }
+      ]
+    },
+    {
+      title: '增强',
+      tabs: [
+        { key: 'companies', label: '公司分析' },
+        { key: 'holdings', label: '持仓赛道' },
+        { key: 'style', label: '风格' },
+        { key: 'managers', label: '基金经理' },
+        { key: 'report', label: '周报' }
+      ]
+    }
   ];
+  var TABS = TAB_GROUPS[0].tabs.concat(TAB_GROUPS[1].tabs);
+  var PANE_KEYS = TABS.map(function (t) { return t.key; });
 
   var PERIODS = [
     { key: '1m', label: '1月' },
@@ -122,6 +140,16 @@
     if (_resizeHandler) return;
     _resizeHandler = function () { resizeCharts(); };
     window.addEventListener('resize', _resizeHandler);
+  }
+
+  function disposeNodeChart(node) {
+    var lib = ensureEcharts();
+    if (!lib || !node) return;
+    try {
+      var inst = lib.getInstanceByDom(node);
+      if (inst && !inst.isDisposed()) inst.dispose();
+      _charts = _charts.filter(function (c) { return c !== inst; });
+    } catch (e) { /* ignore */ }
   }
 
   function disposeCharts() {
@@ -305,6 +333,7 @@
   function renderTypes(data) {
     var host = $('fm-pane-types');
     if (!host) return;
+    disposeNodeChart($('fm-type-chart'));
     host.innerHTML = '';
     if (!data || data.success === false) {
       showError(host, (data && (data.note || data.error)) || '类型结构加载失败');
@@ -444,6 +473,234 @@
     host.appendChild(noteLine(data.note));
   }
 
+  function renderCompanies(data) {
+    var host = $('fm-pane-companies');
+    if (!host) return;
+    disposeNodeChart($('fm-co-chart'));
+    host.innerHTML = '';
+    if (!data || data.success === false) {
+      showError(host, (data && (data.note || data.error)) || '公司分析加载失败');
+      return;
+    }
+    host.appendChild(el('div', { className: 'stat-grid', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' } },
+      metricCard('基金公司', dash(data.company_count, 0) + ' 家', '有公司名'),
+      metricCard('合计规模', dash(data.total_scale, 2) + ' 亿', '最新披露'),
+      metricCard('CR5', dash(data.cr5_pct, 2) + '%', '规模前 5 / 总规模'),
+      metricCard('CR10', dash(data.cr10_pct, 2) + '%', '规模前 10 / 总规模')
+    ));
+    var rows = (data.top20 || []).map(function (r, idx) {
+      var line = (r.product_line || []).map(function (p) {
+        return (p.category || '') + ' ' + dash(p.count, 0);
+      }).join('；');
+      return [
+        String(idx + 1),
+        r.fund_company || '—',
+        dash(r.count, 0),
+        dash(r.scale, 2),
+        dash(r.avg_return_1y, 2),
+        dash(r.avg_return_3y, 2),
+        dash(r.avg_sharpe_1y, 2),
+        line || '—'
+      ];
+    });
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '公司 Top20'),
+      simpleTable(['#', '公司', '只数', '规模(亿)', '平均1年%', '平均3年%', '平均夏普', '产品线 top5'], rows)
+    ));
+    var chartCard = el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '规模柱状（Top10）'),
+      el('div', { id: 'fm-co-chart', style: { height: '320px' } })
+    );
+    host.appendChild(chartCard);
+    host.appendChild(noteLine(data.note));
+    var top10 = (data.top20 || []).slice(0, 10);
+    initBarChart(
+      $('fm-co-chart'),
+      top10.map(function (r) { return r.fund_company || ''; }),
+      top10.map(function (r) { return Number(r.scale) || 0; })
+    );
+  }
+
+  function renderHoldings(data) {
+    var host = $('fm-pane-holdings');
+    if (!host) return;
+    disposeNodeChart($('fm-hold-chart'));
+    host.innerHTML = '';
+    if (!data || data.success === false) {
+      showError(host, (data && (data.note || data.error)) || '持仓赛道加载失败');
+      return;
+    }
+    host.appendChild(el('div', { className: 'stat-grid', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' } },
+      metricCard('持仓季', data.quarter || '—', '股票 ' + dash(data.row_count, 0) + ' 行'),
+      metricCard('覆盖基金', dash(data.fund_count, 0) + ' 只', '股票 ' + dash(data.asset_count, 0) + ' 只'),
+      metricCard('未分类', dash(data.unmapped_count, 0) + ' 只', '无行业映射')
+    ));
+    var l1 = data.industry_l1 || [];
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '申万一行业配置'),
+      simpleTable(['行业', '持有市值', '基金数', '股票数', '占比%'], l1.map(function (r) {
+        return [r.sw_l1 || '—', dash(r.market_value, 2), dash(r.funds, 0), dash(r.assets, 0), dash(r.pct, 2)];
+      }))
+    ));
+    var chartCard = el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '行业市值柱状'),
+      el('div', { id: 'fm-hold-chart', style: { height: '320px' } })
+    );
+    host.appendChild(chartCard);
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '赛道热度（申万二 top20）'),
+      simpleTable(['二级', '一级', '持有市值', '基金数', '占比%'], (data.hot_l2 || []).map(function (r) {
+        return [r.sw_l2 || '—', r.sw_l1 || '—', dash(r.market_value, 2), dash(r.funds, 0), dash(r.pct, 2)];
+      }))
+    ));
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '重仓股 Top50'),
+      simpleTable(['代码', '名称', '持有市值', '持有基金数', '占比%'], (data.top50 || []).map(function (r) {
+        return [r.asset_code || '—', r.asset_name || '—', dash(r.market_value, 2), dash(r.funds, 0), dash(r.pct, 2)];
+      }))
+    ));
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '抱团度 Top20'),
+      simpleTable(['代码', '名称', '持有基金数', '持有市值'], (data.herding_top20 || []).map(function (r) {
+        return [r.asset_code || '—', r.asset_name || '—', dash(r.funds, 0), dash(r.market_value, 2)];
+      }))
+    ));
+    host.appendChild(noteLine(data.note));
+    var chartSrc = l1.filter(function (r) { return r.sw_l1 && r.sw_l1 !== '未分类'; }).slice(0, 12);
+    initBarChart(
+      $('fm-hold-chart'),
+      chartSrc.map(function (r) { return r.sw_l1; }),
+      chartSrc.map(function (r) { return Number(r.market_value) || 0; })
+    );
+  }
+
+  function renderStyle(data) {
+    var host = $('fm-pane-style');
+    if (!host) return;
+    host.innerHTML = '';
+    if (!data || data.success === false) {
+      showError(host, (data && (data.note || data.error)) || '风格加载失败');
+      return;
+    }
+    host.appendChild(el('div', { className: 'stat-grid', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' } },
+      metricCard('持仓季', data.quarter || '—', 'trade_date ' + (data.trade_date || '—')),
+      metricCard('已标注', dash(data.annotated_count, 0) + ' / ' + dash((data.top50 || []).length, 0), 'tushare daily_basic')
+    ));
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '风格分布（数量 / 市值）'),
+      simpleTable(['风格', '只数', '持有市值', '占比%'], (data.distribution || []).map(function (r) {
+        return [r.key || '—', dash(r.count, 0), dash(r.market_value, 2), dash(r.pct, 2)];
+      }))
+    ));
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '市值风格'),
+      simpleTable(['档位', '只数', '持有市值', '占比%'], (data.size_distribution || []).map(function (r) {
+        return [r.key || '—', dash(r.count, 0), dash(r.market_value, 2), dash(r.pct, 2)];
+      }))
+    ));
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '估值风格'),
+      simpleTable(['档位', '只数', '持有市值', '占比%'], (data.value_distribution || []).map(function (r) {
+        return [r.key || '—', dash(r.count, 0), dash(r.market_value, 2), dash(r.pct, 2)];
+      }))
+    ));
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '重仓股风格标注'),
+      simpleTable(['代码', '名称', '风格', '流通市值(万)', 'PE_TTM', '持有市值'], (data.top50 || []).map(function (r) {
+        return [r.asset_code || '—', r.asset_name || '—', r.style || '—', dash(r.circ_mv, 2), dash(r.pe_ttm, 2), dash(r.market_value, 2)];
+      }))
+    ));
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '风格基金（每风格最多 10）'),
+      simpleTable(['代码', '名称', '公司', '主导风格', '风格占比%', '规模(亿)'], (data.top_style_funds || []).map(function (r) {
+        return [r.fund_code || '—', r.name || '—', r.company || '—', r.style || '—', dash(r.style_pct, 2), dash(r.scale, 2)];
+      }))
+    ));
+    host.appendChild(noteLine(data.note));
+  }
+
+  function renderManagers(data) {
+    var host = $('fm-pane-managers');
+    if (!host) return;
+    host.innerHTML = '';
+    if (!data || data.success === false) {
+      showError(host, (data && (data.note || data.error)) || '基金经理加载失败');
+      return;
+    }
+    host.appendChild(el('div', { className: 'stat-grid', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' } },
+      metricCard('在任经理', dash(data.manager_count, 0) + ' 人', 'tenure 段 ' + dash(data.current_tenure_rows, 0)),
+      metricCard('在管≥5只', dash(data.managers_ge5, 0) + ' 人', '按 tenure 基金数')
+    ));
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '平均任期分布'),
+      simpleTable(['区间', '人数'], (data.tenure_distribution || []).map(function (r) {
+        return [r.bucket || '—', dash(r.count, 0)];
+      }))
+    ));
+    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+      el('h4', { className: 'card-title' }, '经理榜 Top30'),
+      simpleTable(['经理', '管理规模(亿)', '在管基金', '平均任期天', '最佳任期收益%', '最新任期收益%'], (data.top30 || []).map(function (r) {
+        return [r.manager || '—', dash(r.scale, 2), dash(r.fund_count, 0), dash(r.avg_tenure_days, 0), dash(r.best_tenure_return, 2), dash(r.latest_tenure_return, 2)];
+      }))
+    ));
+    host.appendChild(noteLine(data.note));
+  }
+
+  function appendMarkdown(host, md) {
+    var wrap = el('div', { className: 'fm-md', style: { fontSize: '13px', lineHeight: '1.75' } });
+    var lines = String(md || '').split('\n');
+    var i, line, tableBuf = [];
+    function flushTable() {
+      if (!tableBuf.length) return;
+      var cells = tableBuf.map(function (ln) {
+        return ln.replace(/^\|/, '').replace(/\|$/, '').split('|').map(function (c) { return c.trim(); });
+      });
+      var headers = cells[0] || [];
+      var start = 1;
+      if (cells[1] && cells[1].every(function (c) { return /^:?-+:?$/.test(c) || c === '---' || c.indexOf('---') === 0; })) {
+        start = 2;
+      }
+      var rows = cells.slice(start);
+      wrap.appendChild(simpleTable(headers, rows));
+      tableBuf = [];
+    }
+    for (i = 0; i < lines.length; i++) {
+      line = lines[i];
+      if (line.indexOf('|') === 0) {
+        tableBuf.push(line);
+        continue;
+      }
+      flushTable();
+      if (!line) continue;
+      if (line.indexOf('# ') === 0) {
+        wrap.appendChild(el('h3', { className: 'card-title', style: { margin: '12px 0 8px' } }, line.replace(/^#+\s*/, '')));
+      } else if (line.indexOf('## ') === 0 || line.indexOf('### ') === 0) {
+        wrap.appendChild(el('h4', { className: 'card-title', style: { margin: '12px 0 8px' } }, line.replace(/^#+\s*/, '')));
+      } else if (line.indexOf('- ') === 0) {
+        wrap.appendChild(el('div', { style: { paddingLeft: '12px' } }, '• ' + line.slice(2)));
+      } else {
+        wrap.appendChild(el('div', {}, line));
+      }
+    }
+    flushTable();
+    host.appendChild(wrap);
+  }
+
+  function renderReport(data) {
+    var host = $('fm-pane-report');
+    if (!host) return;
+    host.innerHTML = '';
+    if (!data || data.success === false) {
+      showError(host, (data && (data.note || data.error)) || '周报加载失败');
+      return;
+    }
+    var card = el('div', { className: 'card', style: { padding: '12px' } });
+    if (data.markdown) appendMarkdown(card, data.markdown);
+    else card.appendChild(el('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '13px' } }, '暂无周报'));
+    host.appendChild(card);
+    host.appendChild(noteLine(data.note));
+  }
+
   function showTab(key) {
     _tab = key;
     var tabs = $('fm-tabs');
@@ -455,29 +712,34 @@
         else btns[i].classList.remove('active');
       }
     }
-    var panes = ['overview', 'types', 'performance', 'etf', 'flows'];
+    var panes = PANE_KEYS;
     var j, node;
     for (j = 0; j < panes.length; j++) {
       node = $('fm-pane-' + panes[j]);
       if (node) node.style.display = panes[j] === key ? '' : 'none';
     }
-    if (key === 'types') flushPendingAndResize();
+    if (key === 'types' || key === 'companies' || key === 'holdings') flushPendingAndResize();
   }
 
   function buildShell(list) {
     list.innerHTML = '';
-    var tabBar = el('div', { className: 'tabs', id: 'fm-tabs' });
-    var i, btn;
-    for (i = 0; i < TABS.length; i++) {
-      btn = el('button', {
-        className: 'tab-item' + (TABS[i].key === _tab ? ' active' : ''),
-        type: 'button'
-      }, TABS[i].label);
-      btn.setAttribute('data-tab', TABS[i].key);
-      btn.addEventListener('click', (function (k) {
-        return function () { showTab(k); };
-      })(TABS[i].key));
-      tabBar.appendChild(btn);
+    var tabBar = el('div', { id: 'fm-tabs', style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' } });
+    var g, i, btn, grp, label;
+    for (g = 0; g < TAB_GROUPS.length; g++) {
+      grp = TAB_GROUPS[g];
+      label = el('span', { className: 'text-muted', style: { fontSize: '11px', marginLeft: g ? '10px' : '0', marginRight: '4px' } }, grp.title);
+      tabBar.appendChild(label);
+      for (i = 0; i < grp.tabs.length; i++) {
+        btn = el('button', {
+          className: 'tab-item' + (grp.tabs[i].key === _tab ? ' active' : ''),
+          type: 'button'
+        }, grp.tabs[i].label);
+        btn.setAttribute('data-tab', grp.tabs[i].key);
+        btn.addEventListener('click', (function (k) {
+          return function () { showTab(k); };
+        })(grp.tabs[i].key));
+        tabBar.appendChild(btn);
+      }
     }
     list.appendChild(tabBar);
 
@@ -513,6 +775,11 @@
 
     list.appendChild(el('div', { id: 'fm-pane-etf', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'fm-pane-flows', style: { display: 'none' } }));
+    list.appendChild(el('div', { id: 'fm-pane-companies', style: { display: 'none' } }));
+    list.appendChild(el('div', { id: 'fm-pane-holdings', style: { display: 'none' } }));
+    list.appendChild(el('div', { id: 'fm-pane-style', style: { display: 'none' } }));
+    list.appendChild(el('div', { id: 'fm-pane-managers', style: { display: 'none' } }));
+    list.appendChild(el('div', { id: 'fm-pane-report', style: { display: 'none' } }));
   }
 
   async function loadOverview() {
@@ -571,13 +838,75 @@
     }
   }
 
+  async function loadCompanies() {
+    var host = $('fm-pane-companies');
+    if (host) showLoading(host, '加载公司分析…');
+    try {
+      var data = await api('composite/fund-market-companies', { timeoutMs: 45000 });
+      renderCompanies(data);
+    } catch (err) {
+      if (host) showError(host, '公司分析失败：' + err.message);
+    }
+  }
+
+  async function loadHoldings() {
+    var host = $('fm-pane-holdings');
+    if (host) showLoading(host, '加载持仓赛道…');
+    try {
+      var data = await api('composite/fund-market-holdings', { timeoutMs: 60000 });
+      renderHoldings(data);
+    } catch (err) {
+      if (host) showError(host, '持仓赛道失败：' + err.message);
+    }
+  }
+
+  async function loadStyle() {
+    var host = $('fm-pane-style');
+    if (host) showLoading(host, '加载风格…');
+    try {
+      var data = await api('composite/fund-market-style', { timeoutMs: 60000 });
+      renderStyle(data);
+    } catch (err) {
+      if (host) showError(host, '风格失败：' + err.message);
+    }
+  }
+
+  async function loadManagers() {
+    var host = $('fm-pane-managers');
+    if (host) showLoading(host, '加载基金经理…');
+    try {
+      var data = await api('composite/fund-market-managers', { timeoutMs: 60000 });
+      renderManagers(data);
+    } catch (err) {
+      if (host) showError(host, '基金经理失败：' + err.message);
+    }
+  }
+
+  async function loadReport() {
+    var host = $('fm-pane-report');
+    if (host) showLoading(host, '加载周报…');
+    try {
+      var data = await api('composite/fund-market-report', { timeoutMs: 60000 });
+      renderReport(data);
+    } catch (err) {
+      if (host) showError(host, '周报失败：' + err.message);
+    }
+  }
+
   async function refreshAll() {
     setMeta('加载中…');
-    await loadOverview();
-    await loadTypes();
-    await loadPerformance();
-    await loadEtf();
-    await loadFlows();
+    await Promise.all([
+      loadOverview(),
+      loadTypes(),
+      loadPerformance(),
+      loadEtf(),
+      loadFlows(),
+      loadCompanies(),
+      loadHoldings(),
+      loadStyle(),
+      loadManagers(),
+      loadReport()
+    ]);
     showTab(_tab);
   }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""基金市场看板预聚合：5 端点 → fund_market_snapshot。
+"""基金市场看板预聚合：10 端点 → fund_market_snapshot。
 
 调度：APScheduler cron_tasks（Asia/Shanghai，0=周一）工作日 08:42
   cron_expr = 42 8 * * 0-4
@@ -91,7 +91,7 @@ async def _run_all(force: bool) -> list[dict]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="预聚合基金市场看板 5 端点并落库")
+    parser = argparse.ArgumentParser(description="预聚合基金市场看板 10 端点并落库")
     parser.add_argument("--force", action="store_true", help="忽略当日已有快照，强制重跑")
     args = parser.parse_args()
     snap_date = today_bj().isoformat()

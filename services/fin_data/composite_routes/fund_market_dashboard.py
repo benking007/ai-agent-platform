@@ -19,10 +19,15 @@ from fastapi import APIRouter, Query
 from core.fund_market import (
     PERIOD_MAP,
     annotate_from_snapshot,
+    build_companies,
     build_etf,
     build_flows,
+    build_holdings,
+    build_managers,
     build_overview,
     build_performance,
+    build_report,
+    build_style,
     build_types,
     is_default_performance,
     read_snapshot,
@@ -156,3 +161,33 @@ async def fund_market_etf():
 async def fund_market_flows():
     """新发（近 90 天）+ 可选份额申赎推算。"""
     return await _cached_endpoint("flows", build_flows, "flows")
+
+
+@router.get("/fund-market-companies")
+async def fund_market_companies():
+    """公司维度：在管只数 / 规模 / 平均收益 / CR5·CR10 / top20。"""
+    return await _cached_endpoint("companies", build_companies, "companies")
+
+
+@router.get("/fund-market-holdings")
+async def fund_market_holdings():
+    """最新完整季股票持仓：行业配置 / 重仓 top50 / 赛道热度 / 抱团度。"""
+    return await _cached_endpoint("holdings", build_holdings, "holdings")
+
+
+@router.get("/fund-market-style")
+async def fund_market_style():
+    """重仓股风格（市值×估值）+ 风格基金。tushare 不可用则空 + note。"""
+    return await _cached_endpoint("style", build_style, "style")
+
+
+@router.get("/fund-market-managers")
+async def fund_market_managers():
+    """在任经理聚合：规模 / 在管只数 / 任期 / 任期收益榜。"""
+    return await _cached_endpoint("managers", build_managers, "managers")
+
+
+@router.get("/fund-market-report")
+async def fund_market_report():
+    """基金市场周报：读快照拼装 markdown + sections，不新采集。"""
+    return await _cached_endpoint("report", build_report, "report")

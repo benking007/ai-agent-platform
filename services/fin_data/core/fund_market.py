@@ -21,8 +21,21 @@ log = logging.getLogger("fin-data.fund-market")
 BJ_TZ = timezone(timedelta(hours=8))
 IFUND_DB_URI = "file:/root/workspace/ifund/backend/data.db?mode=ro"
 
-ENDPOINTS = ("overview", "types", "performance", "etf", "flows")
+ENDPOINTS = (
+    "overview",
+    "types",
+    "performance",
+    "etf",
+    "flows",
+    "companies",
+    "holdings",
+    "style",
+    "managers",
+    "report",
+)
 DEFAULT_PERF = {"type": None, "period": "1y", "sort": "return", "limit": 20}
+HOLDINGS_MIN_STOCK_ROWS = 10000
+CIRC_MV_YI_WAN = 10000.0  # tushare daily_basic circ_mv/total_mv 单位：万元；1 亿 = 10000 万元
 
 CATEGORIES = ("股票", "混合", "债券", "货币", "QDII", "FOF", "REITs", "商品", "指数")
 EQUITY_CATS = ("股票", "混合")
@@ -129,6 +142,60 @@ def guess_ts_code(code: str) -> str:
     return f"{c}.OF"
 
 
+def guess_stock_ts_code(code: str) -> str:
+    c = (code or "").strip().upper()
+    if not c:
+        return ""
+    if "." in c:
+        return c
+    if len(c) == 5:
+        return f"{c}.HK"
+    if c.startswith(("6", "5", "9")):
+        return f"{c}.SH"
+    if c.startswith(("8", "4")):
+        return f"{c}.BJ"
+    return f"{c}.SZ"
+
+
+def split_names(raw: Any) -> list[str]:
+    s = str(raw or "").replace(",", " ").replace("、", " ").replace("/", " ")
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in s.split():
+        name = part.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+    return out
+
+
+def size_bucket(circ_mv: Any, total_mv: Any = None) -> str:
+    """流通市值（万元）→ 大盘/中盘/小盘。>500 亿大盘，50–500 中盘，<50 小盘。"""
+    mv = _f(circ_mv)
+    if mv is None:
+        mv = _f(total_mv)
+    if mv is None:
+        return "未知"
+    yi = mv / CIRC_MV_YI_WAN
+    if yi > 500:
+        return "大盘"
+    if yi >= 50:
+        return "中盘"
+    return "小盘"
+
+
+def value_bucket(pe_ttm: Any) -> str:
+    pe = _f(pe_ttm)
+    if pe is None:
+        return "未知"
+    if pe < 15:
+        return "价值"
+    if pe <= 30:
+        return "均衡"
+    return "成长"
+
+
 def share_delta_rows(items: list[dict[str, Any]], share_keys: tuple[str, ...]) -> list[dict[str, Any]]:
     by: dict[str, list[dict[str, Any]]] = {}
     for it in items:
@@ -209,6 +276,16 @@ def payload_row_hint(endpoint: str, data: dict[str, Any]) -> int:
         return int(data.get("etf_count") or 0)
     if endpoint == "flows":
         return int(data.get("new_count") or 0)
+    if endpoint == "companies":
+        return len(data.get("top20") or [])
+    if endpoint == "holdings":
+        return len(data.get("top50") or [])
+    if endpoint == "style":
+        return int(data.get("annotated_count") or len(data.get("top50") or []))
+    if endpoint == "managers":
+        return len(data.get("top30") or [])
+    if endpoint == "report":
+        return len(data.get("sections") or [])
     return 0
 
 
@@ -825,8 +902,877 @@ def build_flows() -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------------------
+# 公司分析
+# ---------------------------------------------------------------------------
+
+def build_companies() -> dict[str, Any]:
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+              fund_company,
+              COUNT(*) AS n,
+              SUM(CASE WHEN scale IS NOT NULL THEN scale ELSE 0 END) AS scale,
+              AVG(return_1y) AS avg_ret_1y,
+              AVG(return_3y) AS avg_ret_3y,
+              AVG(sharpe_1y) AS avg_sharpe_1y
+            FROM fund_details
+            WHERE fund_company IS NOT NULL AND TRIM(fund_company) != ''
+            GROUP BY fund_company
+            ORDER BY scale DESC
+            """
+        ).fetchall()
+        total_scale = sum(float(r["scale"] or 0) for r in rows)
+        items = [
+            {
+                "fund_company": r["fund_company"],
+                "count": int(r["n"] or 0),
+                "scale": _round(r["scale"], 2),
+                "avg_return_1y": _round(r["avg_ret_1y"], 2),
+                "avg_return_3y": _round(r["avg_ret_3y"], 2),
+                "avg_sharpe_1y": _round(r["avg_sharpe_1y"], 2),
+            }
+            for r in rows
+        ]
+        cr5_scale = sum(float(x["scale"] or 0) for x in items[:5])
+        cr10_scale = sum(float(x["scale"] or 0) for x in items[:10])
+        cr5 = round(cr5_scale / total_scale * 100, 2) if total_scale else None
+        cr10 = round(cr10_scale / total_scale * 100, 2) if total_scale else None
+
+        top20_names = [x["fund_company"] for x in items[:20]]
+        line_map: dict[str, list[dict[str, Any]]] = {n: [] for n in top20_names}
+        if top20_names:
+            ph = ",".join("?" * len(top20_names))
+            line_rows = conn.execute(
+                f"""
+                SELECT fund_company, {TYPE_CASE_SQL} AS category, COUNT(*) AS n,
+                       SUM(CASE WHEN scale IS NOT NULL THEN scale ELSE 0 END) AS scale
+                FROM fund_details
+                WHERE fund_company IN ({ph})
+                GROUP BY fund_company, category
+                ORDER BY fund_company, n DESC
+                """,
+                top20_names,
+            ).fetchall()
+            for r in line_rows:
+                slot = line_map.get(r["fund_company"])
+                if slot is None or len(slot) >= 5:
+                    continue
+                slot.append(
+                    {
+                        "category": r["category"],
+                        "count": int(r["n"] or 0),
+                        "scale": _round(r["scale"], 2),
+                    }
+                )
+        for x in items[:20]:
+            x["product_line"] = line_map.get(x["fund_company"]) or []
+
+        note = (
+            "公司名为 ifund fund_details.fund_company 原文；"
+            "规模为最新披露亿元，非实时；"
+            "收益/夏普为该公司简单平均（忽略空值）；"
+            "产品线按 9 大类映射取该公司 top5；"
+            f"CR5/CR10 = 规模前 5/10 公司合计 / 有公司名合计规模 {round(total_scale, 2)} 亿。"
+        )
+        return {
+            "success": True,
+            "fetch_time": now_iso(),
+            "source": "ifund_sqlite_ro",
+            "company_count": len(items),
+            "total_scale": _round(total_scale, 2),
+            "cr5_pct": cr5,
+            "cr10_pct": cr10,
+            "top20": items[:20],
+            "note": note,
+        }
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# 持仓赛道
+# ---------------------------------------------------------------------------
+
+def _pick_holdings_quarter(conn: sqlite3.Connection) -> tuple[str | None, bool, list[str]]:
+    notes: list[str] = []
+    types = [
+        str(r[0])
+        for r in conn.execute(
+            "SELECT DISTINCT holding_type FROM fund_holdings WHERE holding_type IS NOT NULL"
+        ).fetchall()
+    ]
+    notes.append("holding_type 取值：" + ("、".join(types) if types else "无"))
+    use_stock = "stock" in types
+    if use_stock:
+        notes.append("股票持仓按 holding_type='stock' 过滤（已确认字段为 stock/bond，非中文）")
+    else:
+        notes.append("未找到 holding_type=stock，不过滤类型，仅要求 asset_code 非空")
+
+    row = conn.execute("SELECT MAX(quarter) AS q FROM fund_holdings").fetchone()
+    max_q = row["q"] if row else None
+    if not max_q:
+        return None, use_stock, notes + ["fund_holdings 无 quarter"]
+
+    if use_stock:
+        n_max = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM fund_holdings WHERE quarter=? AND holding_type='stock'",
+                (max_q,),
+            ).fetchone()[0]
+        )
+    else:
+        n_max = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM fund_holdings WHERE quarter=?",
+                (max_q,),
+            ).fetchone()[0]
+        )
+
+    if n_max >= HOLDINGS_MIN_STOCK_ROWS:
+        notes.append(f"持仓季={max_q}（MAX(quarter)），{n_max} 行")
+        return str(max_q), use_stock, notes
+
+    alt = None
+    if use_stock:
+        alt = conn.execute(
+            """
+            SELECT quarter, COUNT(*) AS n
+            FROM fund_holdings
+            WHERE holding_type='stock'
+            GROUP BY quarter
+            HAVING n >= ?
+            ORDER BY quarter DESC
+            LIMIT 1
+            """,
+            (HOLDINGS_MIN_STOCK_ROWS,),
+        ).fetchone()
+    if alt:
+        notes.append(
+            f"MAX(quarter)={max_q} 仅 {n_max} 行（披露未完成），改用最近完整季 {alt['quarter']}（{int(alt['n'])} 行）"
+        )
+        return str(alt["quarter"]), use_stock, notes
+    notes.append(f"持仓季={max_q}，仅 {n_max} 行，无更完整季度可回退")
+    return str(max_q), use_stock, notes
+
+
+def _holdings_stock_where(quarter: str, stock_type: bool) -> tuple[str, list[Any]]:
+    where = [
+        "h.quarter = ?",
+        "h.asset_code IS NOT NULL",
+        "TRIM(h.asset_code) != ''",
+    ]
+    params: list[Any] = [quarter]
+    if stock_type:
+        where.append("h.holding_type = 'stock'")
+    return " AND ".join(where), params
+
+
+def build_holdings() -> dict[str, Any]:
+    conn = _connect()
+    try:
+        quarter, stock_type, notes = _pick_holdings_quarter(conn)
+        if not quarter:
+            return {
+                "success": True,
+                "fetch_time": now_iso(),
+                "source": "ifund_sqlite_ro",
+                "quarter": None,
+                "industry_l1": [],
+                "industry_l2": [],
+                "hot_l2": [],
+                "top50": [],
+                "herding_top20": [],
+                "unmapped_count": 0,
+                "note": "；".join(notes),
+            }
+        where_sql, params = _holdings_stock_where(quarter, stock_type)
+
+        tot = conn.execute(
+            f"SELECT COUNT(*) AS n, SUM(h.hold_market_value) AS mv, "
+            f"COUNT(DISTINCT h.fund_code) AS funds, COUNT(DISTINCT h.asset_code) AS assets "
+            f"FROM fund_holdings h WHERE {where_sql}",
+            params,
+        ).fetchone()
+        total_mv = float(tot["mv"] or 0)
+        total_rows = int(tot["n"] or 0)
+
+        l1_rows = conn.execute(
+            f"""
+            SELECT
+              CASE
+                WHEN s.sw_l1 IS NULL OR TRIM(s.sw_l1) = '' THEN '未分类'
+                ELSE s.sw_l1
+              END AS sw_l1,
+              SUM(h.hold_market_value) AS mv,
+              COUNT(DISTINCT h.fund_code) AS funds,
+              COUNT(DISTINCT h.asset_code) AS assets
+            FROM fund_holdings h
+            LEFT JOIN stock_industry s ON s.stock_code = h.asset_code
+            WHERE {where_sql}
+            GROUP BY sw_l1
+            ORDER BY mv DESC
+            """,
+            params,
+        ).fetchall()
+        industry_l1 = [
+            {
+                "sw_l1": r["sw_l1"],
+                "market_value": _round(r["mv"], 2),
+                "funds": int(r["funds"] or 0),
+                "assets": int(r["assets"] or 0),
+                "pct": round(float(r["mv"] or 0) / total_mv * 100, 2) if total_mv else None,
+            }
+            for r in l1_rows
+        ]
+
+        l2_rows = conn.execute(
+            f"""
+            SELECT
+              CASE
+                WHEN s.sw_l2 IS NULL OR TRIM(s.sw_l2) = '' THEN '未分类'
+                ELSE s.sw_l2
+              END AS sw_l2,
+              CASE
+                WHEN s.sw_l1 IS NULL OR TRIM(s.sw_l1) = '' THEN '未分类'
+                ELSE s.sw_l1
+              END AS sw_l1,
+              SUM(h.hold_market_value) AS mv,
+              COUNT(DISTINCT h.fund_code) AS funds,
+              COUNT(DISTINCT h.asset_code) AS assets
+            FROM fund_holdings h
+            LEFT JOIN stock_industry s ON s.stock_code = h.asset_code
+            WHERE {where_sql}
+            GROUP BY sw_l2, sw_l1
+            ORDER BY mv DESC
+            """,
+            params,
+        ).fetchall()
+        industry_l2 = [
+            {
+                "sw_l2": r["sw_l2"],
+                "sw_l1": r["sw_l1"],
+                "market_value": _round(r["mv"], 2),
+                "funds": int(r["funds"] or 0),
+                "assets": int(r["assets"] or 0),
+                "pct": round(float(r["mv"] or 0) / total_mv * 100, 2) if total_mv else None,
+            }
+            for r in l2_rows
+        ]
+        hot_l2 = [x for x in industry_l2 if x["sw_l2"] != "未分类"][:20]
+
+        stock_rows = conn.execute(
+            f"""
+            SELECT h.asset_code,
+                   MAX(h.asset_name) AS asset_name,
+                   SUM(h.hold_market_value) AS mv,
+                   COUNT(DISTINCT h.fund_code) AS funds
+            FROM fund_holdings h
+            WHERE {where_sql}
+            GROUP BY h.asset_code
+            ORDER BY mv DESC
+            """,
+            params,
+        ).fetchall()
+        top50 = [
+            {
+                "asset_code": r["asset_code"],
+                "asset_name": r["asset_name"],
+                "market_value": _round(r["mv"], 2),
+                "funds": int(r["funds"] or 0),
+                "pct": round(float(r["mv"] or 0) / total_mv * 100, 2) if total_mv else None,
+            }
+            for r in stock_rows[:50]
+        ]
+        herding = sorted(stock_rows, key=lambda r: int(r["funds"] or 0), reverse=True)[:20]
+        herding_top20 = [
+            {
+                "asset_code": r["asset_code"],
+                "asset_name": r["asset_name"],
+                "funds": int(r["funds"] or 0),
+                "market_value": _round(r["mv"], 2),
+            }
+            for r in herding
+        ]
+
+        unmapped = next((x for x in industry_l1 if x["sw_l1"] == "未分类"), None)
+        unmapped_count = int(unmapped["assets"]) if unmapped else 0
+        notes.append(
+            f"quarter={quarter} 股票持仓 {total_rows} 行 / {int(tot['funds'] or 0)} 只基金 / "
+            f"{int(tot['assets'] or 0)} 只股票；持有市值为 hold_market_value 原文未换算"
+        )
+        notes.append(
+            f"行业映射 JOIN stock_industry.stock_code=asset_code；未分类 {unmapped_count} 只，未伪造"
+        )
+        return {
+            "success": True,
+            "fetch_time": now_iso(),
+            "source": "ifund_sqlite_ro",
+            "quarter": quarter,
+            "row_count": total_rows,
+            "fund_count": int(tot["funds"] or 0),
+            "asset_count": int(tot["assets"] or 0),
+            "total_market_value": _round(total_mv, 2),
+            "unmapped_count": unmapped_count,
+            "industry_l1": industry_l1,
+            "industry_l2": industry_l2[:40],
+            "hot_l2": hot_l2,
+            "top50": top50,
+            "herding_top20": herding_top20,
+            "note": "；".join(notes),
+        }
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# 风格
+# ---------------------------------------------------------------------------
+
+def _latest_trade_ymd(conn: sqlite3.Connection) -> str | None:
+    today = today_bj().isoformat()
+    queries = (
+        "SELECT MAX(trade_date) AS d FROM trade_dates WHERE trade_date <= ?",
+        "SELECT MAX(trade_date) AS d FROM fund_details WHERE trade_date <= ?",
+    )
+    for sql in queries:
+        try:
+            row = conn.execute(sql, (today,)).fetchone()
+        except sqlite3.Error:
+            continue
+        d = str((row["d"] if row else "") or "").replace("-", "")[:8]
+        if len(d) == 8 and d.isdigit():
+            return d
+    return None
+
+
+def _daily_basic_map(trade_ymd: str | None, ts_codes: list[str]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    notes: list[str] = []
+    by_code: dict[str, dict[str, Any]] = {}
+    params: dict[str, Any] = {
+        "fields": "ts_code,trade_date,circ_mv,total_mv,pe_ttm,pb",
+        "limit": 6000,
+    }
+    if trade_ymd:
+        params["trade_date"] = trade_ymd
+        items, err = fetch_tushare("/api/v1/tushare/stock/daily-basic", params)
+        if err:
+            notes.append(f"tushare daily-basic trade_date={trade_ymd}：{err}")
+            items = []
+        elif not items:
+            notes.append(f"tushare daily-basic trade_date={trade_ymd} 返回空，未伪造")
+        else:
+            notes.append(f"tushare daily-basic trade_date={trade_ymd} 返回 {len(items)} 行")
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            code = str(it.get("ts_code") or "")
+            if code:
+                by_code[code] = it
+    if not by_code and ts_codes:
+        # 回退：按代码分批（避免单次超长）
+        chunk = ts_codes[:30]
+        items, err = fetch_tushare(
+            "/api/v1/tushare/stock/daily-basic",
+            {
+                "ts_code": ",".join(chunk),
+                "fields": "ts_code,trade_date,circ_mv,total_mv,pe_ttm,pb",
+                "limit": 2000,
+            },
+        )
+        if err:
+            notes.append(f"tushare daily-basic ts_code 回退：{err}")
+        elif not items:
+            notes.append("tushare daily-basic ts_code 回退返回空，未伪造")
+        else:
+            notes.append(f"tushare daily-basic ts_code 回退 {len(items)} 行")
+            for it in items:
+                if isinstance(it, dict) and it.get("ts_code"):
+                    by_code[str(it["ts_code"])] = it
+    return by_code, notes
+
+
+def build_style() -> dict[str, Any]:
+    snap = read_snapshot("holdings")
+    if snap and isinstance(snap.get("payload"), dict) and snap["payload"].get("success") is not False:
+        hold = snap["payload"]
+        notes = ["持仓取当日 holdings 快照"]
+    else:
+        hold = build_holdings()
+        notes = [hold.get("note") or "持仓现场聚合"]
+    top50 = list(hold.get("top50") or [])
+    quarter = hold.get("quarter")
+    if not top50:
+        notes.append("无重仓股，风格分布留空")
+        return {
+            "success": True,
+            "fetch_time": now_iso(),
+            "source": "ifund_sqlite_ro + tushare_optional",
+            "quarter": quarter,
+            "annotated_count": 0,
+            "distribution": [],
+            "size_distribution": [],
+            "value_distribution": [],
+            "top50": [],
+            "top_style_funds": [],
+            "note": "；".join(str(x) for x in notes if x),
+        }
+
+    conn = _connect()
+    try:
+        trade_ymd = _latest_trade_ymd(conn)
+        ts_codes = [guess_stock_ts_code(x.get("asset_code") or "") for x in top50]
+        ts_codes = [c for c in ts_codes if c]
+        basic_map, ts_notes = _daily_basic_map(trade_ymd, ts_codes)
+        notes.extend(ts_notes)
+
+        annotated = 0
+        for row in top50:
+            ts = guess_stock_ts_code(row.get("asset_code") or "")
+            info = basic_map.get(ts) or {}
+            circ = info.get("circ_mv")
+            total = info.get("total_mv")
+            pe = info.get("pe_ttm")
+            size = size_bucket(circ, total) if info else "未知"
+            value = value_bucket(pe) if info else "未知"
+            if info:
+                annotated += 1
+            row["ts_code"] = ts
+            row["circ_mv"] = _round(circ, 2)
+            row["total_mv"] = _round(total, 2)
+            row["pe_ttm"] = _round(pe, 2)
+            row["pb"] = _round(info.get("pb"), 2)
+            row["size"] = size
+            row["value"] = value
+            row["style"] = f"{size}{value}" if size != "未知" or value != "未知" else "未知"
+
+        def _agg(key: str) -> list[dict[str, Any]]:
+            acc: dict[str, dict[str, Any]] = {}
+            for r in top50:
+                k = r.get(key) or "未知"
+                slot = acc.setdefault(k, {"key": k, "count": 0, "market_value": 0.0})
+                slot["count"] += 1
+                slot["market_value"] += float(r.get("market_value") or 0)
+            total = sum(x["market_value"] for x in acc.values())
+            out = list(acc.values())
+            for x in out:
+                x["market_value"] = _round(x["market_value"], 2)
+                x["pct"] = round(float(x["market_value"] or 0) / total * 100, 2) if total else None
+            out.sort(key=lambda x: float(x["market_value"] or 0), reverse=True)
+            return out
+
+        size_dist = _agg("size")
+        value_dist = _agg("value")
+        combo_dist = _agg("style")
+
+        top_style_funds: list[dict[str, Any]] = []
+        style_of = {r["asset_code"]: r.get("style") or "未知" for r in top50}
+        codes = [r["asset_code"] for r in top50 if r.get("asset_code")]
+        if codes and quarter and annotated:
+            stock_type = True
+            where_sql, params = _holdings_stock_where(str(quarter), stock_type)
+            ph = ",".join("?" * len(codes))
+            fund_rows = conn.execute(
+                f"""
+                SELECT h.fund_code, h.asset_code, h.hold_market_value, h.hold_ratio,
+                       d.fund_name, d.fund_company, d.scale
+                FROM fund_holdings h
+                LEFT JOIN fund_details d ON d.fund_code = h.fund_code
+                WHERE {where_sql} AND h.asset_code IN ({ph})
+                """,
+                [*params, *codes],
+            ).fetchall()
+            by_fund: dict[str, dict[str, Any]] = {}
+            for r in fund_rows:
+                fc = r["fund_code"]
+                slot = by_fund.setdefault(
+                    fc,
+                    {
+                        "fund_code": fc,
+                        "name": r["fund_name"],
+                        "company": r["fund_company"],
+                        "scale": _round(r["scale"], 2),
+                        "weights": {},
+                        "total": 0.0,
+                    },
+                )
+                w = float(r["hold_market_value"] if r["hold_market_value"] is not None else r["hold_ratio"] or 0)
+                st = style_of.get(r["asset_code"]) or "未知"
+                slot["weights"][st] = slot["weights"].get(st, 0.0) + w
+                slot["total"] += w
+            ranked: list[dict[str, Any]] = []
+            for slot in by_fund.values():
+                if slot["total"] <= 0:
+                    continue
+                best_k, best_v = max(slot["weights"].items(), key=lambda kv: kv[1])
+                ranked.append(
+                    {
+                        "fund_code": slot["fund_code"],
+                        "name": slot["name"],
+                        "company": slot["company"],
+                        "scale": slot["scale"],
+                        "style": best_k,
+                        "style_pct": round(best_v / slot["total"] * 100, 2),
+                    }
+                )
+            ranked.sort(key=lambda x: float(x["style_pct"] or 0), reverse=True)
+            # 每个风格最多 10 只
+            used: dict[str, int] = {}
+            for item in ranked:
+                st = item["style"]
+                if used.get(st, 0) >= 10:
+                    continue
+                used[st] = used.get(st, 0) + 1
+                top_style_funds.append(item)
+            notes.append(
+                f"风格基金按重仓股（top50）市值权重归类，每风格最多 10 只；覆盖 {len(by_fund)} 只基金"
+            )
+        elif not annotated:
+            notes.append("tushare 不可用或无标注，风格分布/风格基金留空，未伪造")
+
+        notes.append(
+            "市值风格：流通市值>500亿大盘、50–500中盘、<50小盘（tushare circ_mv 万元）；"
+            "估值风格：PE_TTM<15价值、15–30均衡、>30成长，缺失归未知"
+        )
+        return {
+            "success": True,
+            "fetch_time": now_iso(),
+            "source": "ifund_sqlite_ro + tushare_optional",
+            "quarter": quarter,
+            "trade_date": trade_ymd,
+            "annotated_count": annotated,
+            "distribution": combo_dist,
+            "size_distribution": size_dist,
+            "value_distribution": value_dist,
+            "top50": top50,
+            "top_style_funds": top_style_funds[:60],
+            "note": "；".join(str(x) for x in notes if x),
+        }
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# 基金经理
+# ---------------------------------------------------------------------------
+
+def _tenure_bucket(days: Any) -> str:
+    n = _f(days)
+    if n is None:
+        return "未知"
+    if n < 365:
+        return "<1年"
+    if n < 365 * 3:
+        return "1-3年"
+    if n < 365 * 5:
+        return "3-5年"
+    return "≥5年"
+
+
+def build_managers() -> dict[str, Any]:
+    conn = _connect()
+    try:
+        tenures = conn.execute(
+            """
+            SELECT fund_code, managers, tenure_days, tenure_return, start_date, end_date
+            FROM fund_manager_tenure
+            WHERE is_current = 1
+            """
+        ).fetchall()
+        details = conn.execute(
+            """
+            SELECT fund_code, fund_manager, scale
+            FROM fund_details
+            """
+        ).fetchall()
+
+        # fund_details.fund_manager 按分词累加规模（精确 token）
+        scale_token: dict[str, float] = {}
+        funds_token: dict[str, set[str]] = {}
+        for r in details:
+            for name in split_names(r["fund_manager"]):
+                scale_token[name] = scale_token.get(name, 0.0) + float(r["scale"] or 0)
+                funds_token.setdefault(name, set()).add(r["fund_code"])
+
+        # 经理维度：拆 managers（共管空格分隔）
+        agg: dict[str, dict[str, Any]] = {}
+        for r in tenures:
+            names = split_names(r["managers"])
+            for name in names:
+                slot = agg.setdefault(
+                    name,
+                    {
+                        "manager": name,
+                        "funds": set(),
+                        "tenure_days": [],
+                        "returns": [],
+                        "latest": None,
+                    },
+                )
+                slot["funds"].add(r["fund_code"])
+                if r["tenure_days"] is not None:
+                    slot["tenure_days"].append(int(r["tenure_days"]))
+                if r["tenure_return"] is not None:
+                    slot["returns"].append(float(r["tenure_return"]))
+                start = str(r["start_date"] or "")
+                prev = slot["latest"]
+                if prev is None or start >= str(prev.get("start") or ""):
+                    slot["latest"] = {
+                        "start": start,
+                        "return": _round(r["tenure_return"], 2),
+                        "fund_code": r["fund_code"],
+                    }
+
+        # LIKE 回退：tenure 名未出现在分词里时，按子串匹配 fund_manager
+        like_hits = 0
+        like_over = 0
+        detail_pairs = [(r["fund_code"], str(r["fund_manager"] or ""), float(r["scale"] or 0)) for r in details]
+        for name, slot in agg.items():
+            if name in scale_token:
+                slot["scale"] = scale_token[name]
+                slot["like_funds"] = len(funds_token.get(name) or [])
+                continue
+            sc = 0.0
+            hit_codes: set[str] = set()
+            for code, text, scale in detail_pairs:
+                if name and name in text:
+                    sc += scale
+                    hit_codes.add(code)
+                    if text.count(name) and any(
+                        other != name and name in other for other in split_names(text)
+                    ):
+                        like_over += 1
+            if hit_codes:
+                like_hits += 1
+            slot["scale"] = sc
+            slot["like_funds"] = len(hit_codes)
+
+        top_rows = []
+        for name, slot in agg.items():
+            days = slot["tenure_days"]
+            rets = slot["returns"]
+            top_rows.append(
+                {
+                    "manager": name,
+                    "scale": _round(slot.get("scale"), 2),
+                    "fund_count": len(slot["funds"]),
+                    "avg_tenure_days": round(sum(days) / len(days)) if days else None,
+                    "best_tenure_return": _round(max(rets), 2) if rets else None,
+                    "latest_tenure_return": (slot["latest"] or {}).get("return"),
+                    "like_fund_count": slot.get("like_funds"),
+                }
+            )
+        top_rows.sort(key=lambda x: float(x["scale"] or 0), reverse=True)
+
+        ge5 = sum(1 for x in top_rows if int(x["fund_count"] or 0) >= 5)
+        buckets = {"<1年": 0, "1-3年": 0, "3-5年": 0, "≥5年": 0, "未知": 0}
+        for x in top_rows:
+            buckets[_tenure_bucket(x["avg_tenure_days"])] += 1
+        tenure_dist = [{"bucket": k, "count": v} for k, v in buckets.items()]
+
+        note = (
+            f"fund_manager_tenure is_current=1 共 {len(tenures)} 段、拆出 {len(agg)} 个经理名（共管空格分隔）；"
+            "管理规模按 fund_details.fund_manager 分词匹配，未命中再 LIKE 子串；"
+            f"LIKE 回退命中 {like_hits} 人"
+            + (f"，短名可能误伤更长名（约 {like_over} 次）" if like_over else "")
+            + "；字符串匹配有误差，未伪造。"
+        )
+        return {
+            "success": True,
+            "fetch_time": now_iso(),
+            "source": "ifund_sqlite_ro",
+            "current_tenure_rows": len(tenures),
+            "manager_count": len(agg),
+            "managers_ge5": ge5,
+            "tenure_distribution": tenure_dist,
+            "top30": top_rows[:30],
+            "note": note,
+        }
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# 周报（读快照 / 已有聚合，不新采集）
+# ---------------------------------------------------------------------------
+
+def _snap_or_build(endpoint: str, builder) -> dict[str, Any]:
+    snap = read_snapshot(endpoint)
+    if snap and isinstance(snap.get("payload"), dict) and snap["payload"].get("success") is not False:
+        payload = dict(snap["payload"])
+        payload["_from"] = "snapshot"
+        return payload
+    data = builder()
+    if isinstance(data, dict):
+        data["_from"] = "live"
+    return data if isinstance(data, dict) else {"success": False, "note": f"{endpoint} 无数据"}
+
+
+def _md_table(headers: list[str], rows: list[list[str]]) -> str:
+    if not rows:
+        return "（无）"
+    line1 = "| " + " | ".join(headers) + " |"
+    line2 = "| " + " | ".join("---" for _ in headers) + " |"
+    body = "\n".join("| " + " | ".join(r) + " |" for r in rows)
+    return f"{line1}\n{line2}\n{body}"
+
+
+def build_report() -> dict[str, Any]:
+    ov = _snap_or_build("overview", build_overview)
+    types = _snap_or_build("types", build_types)
+    perf = _snap_or_build(
+        "performance",
+        lambda: build_performance(
+            DEFAULT_PERF["type"],
+            DEFAULT_PERF["period"],
+            DEFAULT_PERF["sort"],
+            int(DEFAULT_PERF["limit"]),
+        ),
+    )
+    etf = _snap_or_build("etf", build_etf)
+    flows = _snap_or_build("flows", build_flows)
+    companies = _snap_or_build("companies", build_companies)
+
+    sources = {
+        "overview": ov.get("_from"),
+        "types": types.get("_from"),
+        "performance": perf.get("_from"),
+        "etf": etf.get("_from"),
+        "flows": flows.get("_from"),
+        "companies": companies.get("_from"),
+    }
+
+    def _s(v: Any, nd: int | None = 2) -> str:
+        if v is None or v == "":
+            return "—"
+        if nd is None:
+            return str(v)
+        try:
+            return f"{float(v):.{nd}f}"
+        except (TypeError, ValueError):
+            return str(v)
+
+    overview_txt = (
+        f"公募名单 { _s(ov.get('fund_total'), 0) } 只，有规模 { _s(ov.get('funds_with_scale'), 0) } 只，"
+        f"合计规模 { _s(ov.get('total_scale')) } 亿元。"
+        f"主动权益（股票+混合）占比 { _s(ov.get('equity_pct')) }%，"
+        f"货币占比 { _s(ov.get('money_pct')) }%，"
+        f"规模前 10 公司集中度 { _s(ov.get('head_concentration_pct')) }%。"
+        f"公司 CR5 { _s(companies.get('cr5_pct')) }% / CR10 { _s(companies.get('cr10_pct')) }%。"
+    )
+
+    cat_rows = []
+    for r in types.get("categories") or []:
+        if not r.get("count"):
+            continue
+        cat_rows.append(
+            [
+                str(r.get("category") or ""),
+                _s(r.get("count"), 0),
+                _s(r.get("scale")),
+                _s(r.get("avg_return_1y")),
+            ]
+        )
+    focus = []
+    for name in ("货币", "债券", "股票", "混合"):
+        hit = next((x for x in (types.get("categories") or []) if x.get("category") == name), None)
+        if hit:
+            focus.append(
+                f"{name}规模 {_s(hit.get('scale'))} 亿（{ _s(hit.get('count'), 0) } 只），"
+                f"平均 1 年收益 {_s(hit.get('avg_return_1y'))}%"
+            )
+    types_txt = "；".join(focus) if focus else "类型结构暂无有效分类。"
+
+    perf_items = list(perf.get("items") or [])[:5]
+    perf_tbl = _md_table(
+        ["代码", "名称", "类型", "1年收益%", "回撤%", "夏普"],
+        [
+            [
+                str(r.get("fund_code") or ""),
+                str(r.get("name") or ""),
+                str(r.get("category") or r.get("type") or ""),
+                _s(r.get("return")),
+                _s(r.get("drawdown")),
+                _s(r.get("sharpe")),
+            ]
+            for r in perf_items
+        ],
+    )
+
+    flows_txt = (
+        f"近 90 天 ifund 新发 { _s(flows.get('new_count'), 0) } 只（自 {flows.get('since') or '—'}）；"
+        f"tushare 对照 { _s(flows.get('tushare_new_count'), 0) } 只。"
+        f"份额流入 {len(flows.get('share_inflow') or [])} 条 / 流出 {len(flows.get('share_outflow') or [])} 条"
+        "（近 10 日首末差，无序列则空）。"
+    )
+    etf_txt = (
+        f"ETF/指数 { _s(etf.get('etf_count'), 0) } 只，合计规模 { _s(etf.get('etf_scale')) } 亿；"
+        f"tushare ETF 对照 { _s(etf.get('tushare_etf_count'), 0) if etf.get('tushare_etf_count') is not None else '—'}。"
+    )
+
+    risks = []
+    eq = _f(ov.get("equity_pct"))
+    if eq is not None and eq >= 30:
+        risks.append(f"主动权益占比 {_s(eq)}%，波动可能高于固收主导结构")
+    elif eq is not None:
+        risks.append(f"主动权益占比 {_s(eq)}%，结构偏固收/货币")
+    cr10 = _f(companies.get("cr10_pct")) or _f(ov.get("head_concentration_pct"))
+    if cr10 is not None and cr10 >= 40:
+        risks.append(f"头部公司 CR10={_s(cr10)}%，规模集中度偏高")
+    rets = [_f(r.get("return")) for r in perf_items]
+    rets = [x for x in rets if x is not None]
+    if len(rets) >= 2 and (max(rets) - min(rets)) >= 20:
+        risks.append(f"业绩榜 top5 收益极差 {round(max(rets) - min(rets), 2)} 个百分点，分化明显")
+    if not (etf.get("share_inflow") or etf.get("share_outflow") or flows.get("share_inflow")):
+        risks.append("份额申赎序列缺失，资金流结论不可外推")
+    if not risks:
+        risks.append("未见规则触发的额外风险项；规模为披露口径，非实时")
+
+    snap_date = today_bj().isoformat()
+    sections = [
+        {"id": "overview", "title": "总览摘要", "text": overview_txt},
+        {"id": "types", "title": "类型结构", "text": types_txt},
+        {"id": "performance", "title": "业绩榜 top5", "text": perf_tbl},
+        {"id": "flows", "title": "新发与资金流", "text": flows_txt},
+        {"id": "etf", "title": "ETF 要点", "text": etf_txt},
+        {"id": "risk", "title": "风险提示", "text": "；".join(risks)},
+    ]
+    md = (
+        f"# 基金市场周报（{snap_date}）\n\n"
+        f"## 总览摘要\n\n{overview_txt}\n\n"
+        f"## 类型结构\n\n{types_txt}\n\n"
+        f"{_md_table(['类别', '数量', '规模(亿)', '平均1年收益%'], cat_rows[:10])}\n\n"
+        f"## 业绩榜 top5（默认 1y / 收益）\n\n{perf_tbl}\n\n"
+        f"## 新发与资金流\n\n{flows_txt}\n\n"
+        f"## ETF 要点\n\n{etf_txt}\n\n"
+        f"## 风险提示\n\n- " + "\n- ".join(risks) + "\n"
+    )
+    used_live = [k for k, v in sources.items() if v == "live"]
+    note = (
+        "周报只拼装已有快照/聚合，不新采集；"
+        + (
+            f"下列端点快照缺失、当场聚合：{', '.join(used_live)}；"
+            if used_live
+            else "全部读自当日快照；"
+        )
+        + "规模为 ifund 最新披露；不构成投资建议。"
+    )
+    return {
+        "success": True,
+        "fetch_time": now_iso(),
+        "source": "snapshot_or_aggregate",
+        "snap_date": snap_date,
+        "sections": sections,
+        "markdown": md,
+        "inputs": sources,
+        "note": note,
+    }
+
+
 def build_endpoint(endpoint: str) -> dict[str, Any]:
-    """采集脚本入口：5 个规范端点（performance 用默认参数）。纯同步，线程内调用。"""
+    """采集脚本入口：10 个规范端点（performance 用默认参数）。纯同步，线程内调用。"""
     if endpoint == "overview":
         return build_overview()
     if endpoint == "types":
@@ -842,6 +1788,16 @@ def build_endpoint(endpoint: str) -> dict[str, Any]:
         return build_etf()
     if endpoint == "flows":
         return build_flows()
+    if endpoint == "companies":
+        return build_companies()
+    if endpoint == "holdings":
+        return build_holdings()
+    if endpoint == "style":
+        return build_style()
+    if endpoint == "managers":
+        return build_managers()
+    if endpoint == "report":
+        return build_report()
     raise ValueError(f"unknown endpoint={endpoint}")
 
 
