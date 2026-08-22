@@ -13,6 +13,37 @@
   var PREFIX = '/api/findata'; // dashboard 反代前缀
   var IFRAME_SRC = PREFIX + '/onepage?code=600519';
   var DOWNLOAD_URL = PREFIX + '/onepage/download?code=';
+  var _loadReportFn = null;
+
+  function fireInput(node) {
+    if (!node) return;
+    try {
+      var ev = document.createEvent('HTMLEvents');
+      ev.initEvent('input', true, false);
+      node.dispatchEvent(ev);
+    } catch (e) { /* ignore */ }
+  }
+
+  function onepageReady() {
+    return !!(document.getElementById('onepage-code') && typeof _loadReportFn === 'function');
+  }
+
+  function onepageLoad(code) {
+    var c = String(code == null ? '' : code).replace(/^\s+|\s+$/g, '');
+    if (!/^\d{6}$/.test(c)) return false;
+    var input = document.getElementById('onepage-code');
+    if (!input) return false;
+    input.value = c;
+    fireInput(input);
+    if (typeof _loadReportFn === 'function') {
+      _loadReportFn(c);
+      return true;
+    }
+    return false;
+  }
+
+  window.FD.onepageLoad = onepageLoad;
+  window.FD.onepageReady = onepageReady;
 
   function ensureRoot() {
     var root = document.getElementById('page-onepage');
@@ -198,6 +229,7 @@
       window.open(DOWNLOAD_URL + code, '_blank');
     }
 
+    _loadReportFn = loadReport;
     loadBtn.addEventListener('click', function () { loadReport(); });
     dlBtn.addEventListener('click', downloadReport);
     input.addEventListener('keydown', function (e) {
@@ -230,6 +262,7 @@
     return function cleanupOnepage() {
       window.removeEventListener('message', onFrameMessage);
       frame.src = 'about:blank';
+      if (_loadReportFn === loadReport) _loadReportFn = null;
     };
   }
 

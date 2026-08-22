@@ -129,9 +129,10 @@ GET /a-share-*
 - `apps/dashboard/static/findata/page_a_share.js`，`FD.registerPage('a-share-market', init)`
 - 导航：A股分类第一项「A股市场」
 - 4 组 15 tab：市场（总览/指数估值/行业）+ 资金与情绪（流向含 ETF/情绪/资讯）+ 筛选与深度（筛选/龙虎榜/估值风险/供需/洞察）+ AI 洞察（智能日报/涨停复盘/轮动地图/情绪周期）
-- 资金流向 tab 的 ETF 份额流入/流出名称可点，走 `FD.showFundDetail` 弹出 ifund 详情（供需行动 IPO 是股票，不加基金链接）
+- 资金流向 tab 的 ETF 份额流入/流出名称可点，走 `FD.showFundDetail` 弹出 ifund 详情
+- **股票名称/代码可点**：个股筛选 / 资金流向个股表 / 龙虎榜机构表 / 情绪最高板 / 供需（IPO/解禁代码/减持代码/回购代码）/ 涨停复盘池 / 智能洞察涨停复盘 / AI 日报行内 `名称(代码)` 带 `data-stock-code`，点击确认后跳转「个股报告」(`#onepage`) 并自动填码加载。行业轮动与估值风险无个股，不加链接。
 - ECharts PE / 情绪折线：先 dispose 再 init，不对图表容器 innerHTML 清空后复用旧实例
 - 行业估值热力图：色阶表格（蓝低红高），非 ECharts heatmap
 - AI 日报：6 节列表渲染 + LLM 摘要卡（无 marked）；轮动矩阵按名次色阶
-- 静态资源版本 `?v=20260822230000`（`index.html` + `new_index.html`）
+- 静态资源版本 `?v=20260822231000`（`index.html` + `new_index.html`）
 - AI 端点前端 `timeoutMs=45000`（LLM 5s 含在聚合线程内，不阻塞事件循环）

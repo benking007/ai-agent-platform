@@ -12,6 +12,40 @@
   var $ = FD.$, el = FD.el, api = FD.api;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
   var fundLink = FD.fundLink || function (code, name) { return name || '—'; };
+  var stockLink = FD.stockLink || function (code, name) { return name || '—'; };
+
+  function stockName(code, name) {
+    return stockLink(code, (name == null || name === '') ? (code || '—') : name);
+  }
+
+  function linkifyStockText(text) {
+    var raw = String(text == null ? '' : text);
+    if (!raw) return raw;
+    var m = raw.match(/^(.+?)\s*[（(](\d{6})[）)]\s*$/);
+    if (m) return stockLink(m[2], raw);
+    var trimmed = raw.replace(/^\s+|\s+$/g, '');
+    if (/^\d{6}(?:\.[A-Za-z]+)?$/.test(trimmed)) return stockLink(trimmed, raw);
+    var re = /([^\s，、。；;:：]{1,20})[（(](\d{6})[）)]|((?:00|30|60|68|83|87|88)\d{4})(?!\d)/g;
+    var last = 0;
+    var parts = [];
+    var hit;
+    var found = false;
+    while ((hit = re.exec(raw))) {
+      found = true;
+      if (hit.index > last) parts.push(raw.slice(last, hit.index));
+      if (hit[2]) parts.push(stockLink(hit[2], hit[0]));
+      else parts.push(stockLink(hit[3], hit[3]));
+      last = hit.index + hit[0].length;
+    }
+    if (!found) return raw;
+    if (last < raw.length) parts.push(raw.slice(last));
+    var wrap = el('span', {});
+    var i;
+    for (i = 0; i < parts.length; i++) {
+      wrap.appendChild(typeof parts[i] === 'string' ? document.createTextNode(parts[i]) : parts[i]);
+    }
+    return wrap;
+  }
 
   var _tab = 'overview';
   var _charts = [];
@@ -531,19 +565,19 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '北向十大成交'),
       simpleTable(['代码', '名称', '涨跌%', '净买'], (data.hsgt_top10 || []).map(function (r) {
-        return [r.ts_code || '—', r.name || '—', el('span', { className: clsChg(r.pct_chg) }, signed(r.pct_chg, 2)), dash(r.net_amount, 2)];
+        return [stockName(r.ts_code, r.ts_code || '—'), stockName(r.ts_code, r.name || '—'), el('span', { className: clsChg(r.pct_chg) }, signed(r.pct_chg, 2)), dash(r.net_amount, 2)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '龙虎榜净买 Top10'),
       simpleTable(['代码', '名称', '净买', '买入', '卖出'], dt.map(function (r) {
-        return [r.ts_code || '—', r.name || '—', dash(r.net_buy, 2), dash(r.buy_amt, 2), dash(r.sell_amt, 2)];
+        return [stockName(r.ts_code, r.ts_code || '—'), stockName(r.ts_code, r.name || '—'), dash(r.net_buy, 2), dash(r.buy_amt, 2), dash(r.sell_amt, 2)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '大宗成交 Top10'),
       simpleTable(['代码', '名称', '成交额', '买方', '卖方'], bk.map(function (r) {
-        return [r.ts_code || '—', r.name || '—', dash(r.amount, 2), r.buyer || '—', r.seller || '—'];
+        return [stockName(r.ts_code, r.ts_code || '—'), stockName(r.ts_code, r.name || '—'), dash(r.amount, 2), r.buyer || '—', r.seller || '—'];
       }))
     ));
     var etf = data.etf || {};
@@ -610,7 +644,7 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '最高板'),
       simpleTable(['代码', '名称', '连板'], ((data.ladder && data.ladder.top) || []).map(function (r) {
-        return [r.ts_code || '—', r.name || '—', dash(r.nums, 0)];
+        return [stockName(r.ts_code, r.ts_code || '—'), stockName(r.ts_code, r.name || '—'), dash(r.nums, 0)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
@@ -713,8 +747,8 @@
     if (go) go.addEventListener('click', function () { loadScreener(true); });
     var rows = (data.items || []).map(function (r) {
       return [
-        r.ts_code || '—',
-        r.name || '—',
+        stockName(r.ts_code, r.ts_code || '—'),
+        stockName(r.ts_code, r.name || '—'),
         r.industry || '—',
         dash(r.close, 2),
         el('span', { className: clsChg(r.pct_chg) }, signed(r.pct_chg, 2)),
@@ -753,7 +787,7 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '机构净买 Top'),
       simpleTable(['代码', '名称', '净买亿', '涨跌%', '理由'], (data.org_items || []).map(function (r) {
-        return [r.ts_code || '—', r.name || '—', signed(r.net_buy_yi, 2), el('span', { className: clsChg(r.pct_chg) }, signed(r.pct_chg, 2)), r.explanation || '—'];
+        return [stockName(r.ts_code, r.ts_code || '—'), stockName(r.ts_code, r.name || '—'), signed(r.net_buy_yi, 2), el('span', { className: clsChg(r.pct_chg) }, signed(r.pct_chg, 2)), r.explanation || '—'];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
@@ -822,25 +856,25 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, 'IPO 申购日历'),
       simpleTable(['名称', '申购日', '发行价', 'PE', '募资亿'], (ipo.items || []).map(function (r) {
-        return [r.name || r.ts_code || '—', r.ipo_date || '—', dash(r.price, 2), dash(r.pe, 1), dash(r.funds_yi, 2)];
+        return [stockName(r.ts_code, r.name || r.ts_code || '—'), r.ipo_date || '—', dash(r.price, 2), dash(r.pe, 1), dash(r.funds_yi, 2)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '解禁 Top5'),
       simpleTable(['代码', '持有人', '解禁日', '解禁市值亿'], (un.items || []).map(function (r) {
-        return [r.ts_code || '—', r.name || '—', r.float_date || '—', dash(r.float_mv_yi, 2)];
+        return [stockName(r.ts_code, r.ts_code || '—'), r.name || '—', r.float_date || '—', dash(r.float_mv_yi, 2)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '减持金额 Top5'),
       simpleTable(['代码', '股东', '公告日', '金额亿'], (ht.de_top || []).map(function (r) {
-        return [r.ts_code || '—', r.name || '—', r.ann_date || '—', dash(r.amount_yi, 2)];
+        return [stockName(r.ts_code, r.ts_code || '—'), r.name || '—', r.ann_date || '—', dash(r.amount_yi, 2)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '回购 Top5'),
       simpleTable(['代码', '公告日', '金额亿', '进度'], (rp.items || []).map(function (r) {
-        return [r.ts_code || '—', r.ann_date || '—', dash(r.amount_yi, 2), r.proc || '—'];
+        return [stockName(r.ts_code, r.ts_code || '—'), r.ann_date || '—', dash(r.amount_yi, 2), r.proc || '—'];
       }))
     ));
     host.appendChild(noteLine(data.note));
@@ -899,7 +933,7 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '涨停板复盘 Top10'),
       simpleTable(['代码', '名称', '行业', '连板', '成交额'], ((data.limit_review && data.limit_review.items) || []).map(function (r) {
-        return [r.ts_code || '—', r.name || '—', r.industry || '—', dash(r.limit_times, 0), dash(r.amount, 0)];
+        return [stockName(r.ts_code, r.ts_code || '—'), stockName(r.ts_code, r.name || '—'), r.industry || '—', dash(r.limit_times, 0), dash(r.amount, 0)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
@@ -922,7 +956,7 @@
     if (data.summary_llm) {
       host.appendChild(el('div', { className: 'card', style: { padding: '12px', marginBottom: '12px' } },
         el('h4', { className: 'card-title' }, 'LLM 摘要' + (data.llm_used ? ' · DeepSeek' : '')),
-        el('div', { style: { fontSize: '13px', lineHeight: '1.7' } }, data.summary_llm)
+        el('div', { style: { fontSize: '13px', lineHeight: '1.7' } }, linkifyStockText(data.summary_llm))
       ));
     } else {
       host.appendChild(el('div', { className: 'card', style: { padding: '12px', marginBottom: '12px' } },
@@ -937,7 +971,7 @@
       sec = secs[i] || {};
       ul = el('ul', { style: { margin: '0', paddingLeft: '18px', lineHeight: '1.7', fontSize: '13px' } });
       for (j = 0; j < (sec.lines || []).length; j++) {
-        li = el('li', {}, String(sec.lines[j]));
+        li = el('li', {}, linkifyStockText(sec.lines[j]));
         ul.appendChild(li);
       }
       host.appendChild(el('div', { className: 'card', style: { padding: '12px', marginTop: i ? '10px' : '0' } },
@@ -977,7 +1011,7 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '涨停池 Top20'),
       simpleTable(['名称', '行业', '封单', '开板', '连板'], (pools.up || []).map(function (r) {
-        return [r.name || r.ts_code || '—', r.industry || '—', dash(r.fd_amount, 0), dash(r.open_times, 0), dash(r.limit_times, 0)];
+        return [stockName(r.ts_code, r.name || r.ts_code || '—'), r.industry || '—', dash(r.fd_amount, 0), dash(r.open_times, 0), dash(r.limit_times, 0)];
       }))
     ));
     var keys = ['2板', '3板', '4板', '5板', '6板', '7板'];

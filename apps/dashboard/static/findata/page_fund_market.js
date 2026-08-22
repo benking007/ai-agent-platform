@@ -10,6 +10,11 @@
   var $ = FD.$, el = FD.el, api = FD.api;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
   var fundLink = FD.fundLink || function (code, name) { return name || '—'; };
+  var stockLink = FD.stockLink || function (code, name) { return name || '—'; };
+
+  function stockName(code, name) {
+    return stockLink(code, (name == null || name === '') ? (code || '—') : name);
+  }
 
   var _tab = 'overview';
   var _period = '1y';
@@ -569,13 +574,13 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '重仓股 Top50'),
       simpleTable(['代码', '名称', '持有市值', '持有基金数', '占比%'], (data.top50 || []).map(function (r) {
-        return [r.asset_code || '—', r.asset_name || '—', dash(r.market_value, 2), dash(r.funds, 0), dash(r.pct, 2)];
+        return [stockName(r.asset_code, r.asset_code || '—'), stockName(r.asset_code, r.asset_name || '—'), dash(r.market_value, 2), dash(r.funds, 0), dash(r.pct, 2)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '抱团度 Top20'),
       simpleTable(['代码', '名称', '持有基金数', '持有市值'], (data.herding_top20 || []).map(function (r) {
-        return [r.asset_code || '—', r.asset_name || '—', dash(r.funds, 0), dash(r.market_value, 2)];
+        return [stockName(r.asset_code, r.asset_code || '—'), stockName(r.asset_code, r.asset_name || '—'), dash(r.funds, 0), dash(r.market_value, 2)];
       }))
     ));
     host.appendChild(noteLine(data.note));
@@ -620,7 +625,7 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '重仓股风格标注'),
       simpleTable(['代码', '名称', '风格', '流通市值(万)', 'PE_TTM', '持有市值'], (data.top50 || []).map(function (r) {
-        return [r.asset_code || '—', r.asset_name || '—', r.style || '—', dash(r.circ_mv, 2), dash(r.pe_ttm, 2), dash(r.market_value, 2)];
+        return [stockName(r.asset_code, r.asset_code || '—'), stockName(r.asset_code, r.asset_name || '—'), r.style || '—', dash(r.circ_mv, 2), dash(r.pe_ttm, 2), dash(r.market_value, 2)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
@@ -813,7 +818,7 @@
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '抱团股 Top20'),
       simpleTable(['代码', '名称', '持有基金数', '持有市值', '行业'], (data.herding_top20 || []).map(function (r) {
-        return [r.asset_code || '—', r.asset_name || '—', dash(r.funds, 0), dash(r.market_value, 2), (r.sw_l1 || '—') + ' / ' + (r.sw_l2 || '—')];
+        return [stockName(r.asset_code, r.asset_code || '—'), stockName(r.asset_code, r.asset_name || '—'), dash(r.funds, 0), dash(r.market_value, 2), (r.sw_l1 || '—') + ' / ' + (r.sw_l2 || '—')];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },

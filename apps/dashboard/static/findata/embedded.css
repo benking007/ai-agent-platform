@@ -1466,14 +1466,31 @@ html[data-theme="dark"] .fd-scope .cron-lock-overlay {
   background: #f5f7fb;
 }
 
-/* 基金名称 → ifund 详情弹窗 */
-.fd-scope .fund-link {
+/* 基金名称 → ifund 详情弹窗；股票名称 → 个股报告 */
+.fd-scope .fund-link,
+.fd-scope .stock-link {
   cursor: pointer;
   color: inherit;
   text-decoration: underline;
   text-decoration-style: dotted;
   text-underline-offset: 2px;
 }
-.fd-scope .fund-link:hover {
+.fd-scope .fund-link:hover,
+.fd-scope .stock-link:hover {
   color: var(--accent);
+}
+.fd-scope .fd-page-hint {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 600;
+  max-width: 90%;
+  padding: 10px 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  color: var(--text);
 }

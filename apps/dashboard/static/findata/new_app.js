@@ -444,13 +444,25 @@ function bindFundLinkDelegation(container) {
   container.addEventListener('click', function (e) {
     var t = e.target;
     if (!t || typeof t.closest !== 'function') return;
-    var hit = t.closest('[data-fund-code]');
-    if (!hit || !container.contains(hit)) return;
-    var code = hit.getAttribute('data-fund-code');
-    if (!code) return;
-    e.preventDefault();
-    e.stopPropagation();
-    window.FD.showFundDetail(code);
+    var fundHit = t.closest('[data-fund-code]');
+    if (fundHit && container.contains(fundHit)) {
+      var fcode = fundHit.getAttribute('data-fund-code');
+      if (fcode) {
+        e.preventDefault();
+        e.stopPropagation();
+        window.FD.showFundDetail(fcode);
+        return;
+      }
+    }
+    var stockHit = t.closest('[data-stock-code]');
+    if (stockHit && container.contains(stockHit)) {
+      var scode = stockHit.getAttribute('data-stock-code');
+      if (!scode) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var sname = stockHit.getAttribute('data-stock-name') || (stockHit.textContent || '').replace(/^\s+|\s+$/g, '');
+      window.FD.showStockAnalysis(scode, sname);
+    }
   });
 }
 
@@ -486,6 +498,164 @@ window.FD.showFundDetail = function (code) {
     .finally(function () {
       host._ifundLoading = null;
     });
+};
+
+/* ===== 股票名称 → 个股报告（确认模态 + hash #onepage） ===== */
+
+function normalizeStockCode(code) {
+  if (code == null) return '';
+  var s = String(code).replace(/^\s+|\s+$/g, '');
+  if (!s || s === '—' || s === '-') return '';
+  var m = s.match(/^(\d{6})(?:\.[A-Za-z]+)?$/);
+  return m ? m[1] : '';
+}
+
+function stockLink(code, name) {
+  var text = (name == null || name === '') ? '—' : String(name);
+  var normalized = normalizeStockCode(code);
+  if (!normalized) return text;
+  return el('span', {
+    className: 'stock-link',
+    title: '个股分析 ' + normalized,
+    dataset: { stockCode: normalized, stockName: text },
+  }, text);
+}
+
+function showPageHint(message) {
+  var existing = document.getElementById('fd-page-hint');
+  if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+  var box = document.createElement('div');
+  box.id = 'fd-page-hint';
+  box.className = 'fd-page-hint';
+  box.textContent = message;
+  mountOverlay(box);
+  setTimeout(function () {
+    if (box.parentNode) box.parentNode.removeChild(box);
+  }, 4000);
+}
+
+function confirmBox(message, onOk, onCancel, title) {
+  var backdrop = document.createElement('div');
+  backdrop.className = 'modal-backdrop show';
+
+  var header = document.createElement('div');
+  header.className = 'modal-header';
+  var h3 = document.createElement('h3');
+  h3.textContent = title || '确认';
+  header.appendChild(h3);
+
+  var body = document.createElement('div');
+  body.className = 'modal-body';
+  body.style.cssText = 'font-size:14px;line-height:1.6;color:var(--text)';
+  body.textContent = message || '';
+
+  var okBtn = document.createElement('button');
+  okBtn.className = 'btn btn-primary';
+  okBtn.type = 'button';
+  okBtn.textContent = '确认';
+
+  var cancelBtn = document.createElement('button');
+  cancelBtn.className = 'btn btn-secondary';
+  cancelBtn.type = 'button';
+  cancelBtn.textContent = '取消';
+
+  var footer = document.createElement('div');
+  footer.className = 'modal-footer';
+  footer.appendChild(cancelBtn);
+  footer.appendChild(okBtn);
+
+  var modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.style.maxWidth = '420px';
+  modal.appendChild(header);
+  modal.appendChild(body);
+  modal.appendChild(footer);
+  backdrop.appendChild(modal);
+
+  var closed = false;
+  function close(ok) {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey);
+    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    if (ok) {
+      if (typeof onOk === 'function') onOk();
+    } else if (typeof onCancel === 'function') {
+      onCancel();
+    }
+  }
+  function onKey(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close(false);
+    }
+  }
+  okBtn.addEventListener('click', function () { close(true); });
+  cancelBtn.addEventListener('click', function () { close(false); });
+  backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(false); });
+  document.addEventListener('keydown', onKey);
+  mountOverlay(backdrop);
+  setTimeout(function () { okBtn.focus(); }, 50);
+}
+
+function waitOnepageThenLoad(code) {
+  var tries = 0;
+  function tick() {
+    tries += 1;
+    try {
+      if (window.FD.onepageReady && window.FD.onepageReady()) {
+        var ok = window.FD.onepageLoad(code);
+        if (!ok) showPageHint('个股报告未能加载 ' + code);
+        return;
+      }
+    } catch (err) {
+      console.error('[FD.showStockAnalysis] load failed', err);
+      showPageHint('个股报告加载失败：' + (err && err.message ? err.message : String(err)));
+      return;
+    }
+    if (tries >= 40) {
+      console.error('[FD.showStockAnalysis] timeout waiting for onepage');
+      showPageHint('个股报告页未就绪（超时），请稍后重试');
+      return;
+    }
+    setTimeout(tick, 200);
+  }
+  tick();
+}
+
+function goToStockOnepage(code) {
+  try {
+    var current = location.hash.replace(/^#/, '').split('?')[0];
+    if (current !== 'onepage') {
+      if (typeof window.switchPage === 'function') {
+        var findataPage = document.getElementById('page-findata');
+        if (findataPage && !findataPage.classList.contains('active')) {
+          window.switchPage('findata');
+        }
+      }
+      navigateTo('onepage');
+    }
+    waitOnepageThenLoad(code);
+  } catch (err) {
+    console.error('[FD.showStockAnalysis]', err);
+    showPageHint('跳转个股报告失败：' + (err && err.message ? err.message : String(err)));
+  }
+}
+
+window.FD.normalizeStockCode = normalizeStockCode;
+window.FD.stockLink = stockLink;
+window.FD.confirmBox = confirmBox;
+window.FD.bindStockLinkDelegation = bindFundLinkDelegation;
+window.FD.showStockAnalysis = function (code, name) {
+  var normalized = normalizeStockCode(code);
+  if (!normalized) return;
+  var displayName = (name && String(name).replace(/^\s+|\s+$/g, '')) || normalized;
+  confirmBox(
+    '是否对 ' + displayName + '（' + normalized + '）进行个股分析？',
+    function () { goToStockOnepage(normalized); },
+    null,
+    '个股分析'
+  );
 };
 
 /* ===== 导航配置 ===== */
@@ -965,7 +1135,7 @@ function loadOnepageModule() {
 
   window.__FD_ONEPAGE_MODULE_PROMISE = new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = '/static/findata/page_onepage.js?v=20260818token';
+    script.src = '/static/findata/page_onepage.js?v=20260822231000';
     script.async = false;
     script.onload = resolve;
     script.onerror = () => reject(new Error('OnePage 页面脚本加载失败'));

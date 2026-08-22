@@ -239,11 +239,12 @@ uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级�
 - tab 分组：市场 5 + 增强 5 + **AI 洞察**（赛道押注 / 抱团预警 / 日报 / **AI 选基**）
 - 表格沿用 `simpleTable`；周报/日报把 markdown 转成 h3/h4/table；抱团信号卡片 warn 橙 / info 蓝；AI 选基为约束芯片 + AI 组合解读 + 结果卡片（评分条 / 指标 / 理由 / 👍👎）
 - **基金名称可点**：业绩榜 / ETF / 资金流 / 风格基金 / 赛道押注 / AI 选基候选卡（及周报/日报表格里的 `名称(代码)` / 6 位代码格）带 `data-fund-code`，点击走 `FD.showFundDetail` 弹出 ifund 详情弹窗（隐藏 host + `ifund:open-detail:host`），当前页不跳转
+- **重仓股名称可点**：持仓赛道 Top50 / 抱团度 / 风格重仓股 / AI 抱团股带 `data-stock-code`，点击确认后跳转「个股报告」(`#onepage`) 并自动填码加载
 - ECharts 先 dispose 再动 DOM；赛道集中度柱状 Y 轴为「只」
 - api `timeoutMs` 默认 45000，持仓/风格/经理/周报/AI 60000，AI 选基 POST 45000；失败 `showError`
 - AI 选基不进 `refreshAll`（交互式：textarea + 开始选基 / 换一批）；换一批 fire-and-forget 记 `reshuffle`，失败静默
 - 最近查询 chips：`localStorage.fm_ai_pick_history` 最近 5 条，点击回填输入框
-- 双 HTML 引入：`new_index.html` + `index.html`，`?v=20260822230000`
+- 双 HTML 引入：`new_index.html` + `index.html`，`?v=20260822231000`
 
 ## 9. 已知限制
 
