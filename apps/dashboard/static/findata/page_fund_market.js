@@ -1,6 +1,6 @@
 /**
  * fin-data 基金市场看板（阶段 3）
- * 后端：/api/v1/composite/fund-market-{overview|types|performance|etf|flows|companies|holdings|style|managers|report|ai-themes|ai-herding|daily-brief}
+ * 后端：/api/v1/composite/fund-market-{overview|types|performance|etf|flows|companies|holdings|style|managers|report|ai-themes|ai-herding|daily-brief} + POST fund-market-ai-pick
  * 模式：IIFE + FD.registerPage('fund-market', init)，原生 ES5
  * ECharts：先 dispose 再动 DOM，禁止对图表容器 innerHTML 清空后再复用旧实例
  */
@@ -44,7 +44,8 @@
       tabs: [
         { key: 'ai-themes', label: '赛道押注' },
         { key: 'ai-herding', label: '抱团预警' },
-        { key: 'daily-brief', label: '日报' }
+        { key: 'daily-brief', label: '日报' },
+        { key: 'ai-pick', label: 'AI 选基' }
       ]
     }
   ];
@@ -247,7 +248,7 @@
         )
       ));
       page.appendChild(el('div', { className: 'text-muted precious-disclaimer', id: 'fund-market-disclaimer' },
-        '口径：规模为 ifund 最新披露（亿元，非实时）。权益占比=股票+混合。ETF/资金流无数据时如实留空。不构成投资建议。'
+        '口径：规模为 ifund 最新披露（亿元，非实时）。权益占比=股票+混合。ETF/资金流无数据时如实留空。历史业绩不代表未来表现，基金投资有风险，不构成投资建议。'
       ));
       page.appendChild(el('div', { id: 'fund-market-list' }));
       container.appendChild(page);
@@ -905,6 +906,161 @@
     list.appendChild(el('div', { id: 'fm-pane-ai-themes', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'fm-pane-ai-herding', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'fm-pane-daily-brief', style: { display: 'none' } }));
+    list.appendChild(buildAiPickPane());
+  }
+
+  function buildAiPickPane() {
+    var pane = el('div', { id: 'fm-pane-ai-pick', style: { display: 'none' } });
+    var box = el('div', { className: 'card', style: { padding: '12px' } });
+    box.appendChild(el('h4', { className: 'card-title' }, '用自然语言描述需求'));
+    var ta = el('textarea', {
+      id: 'fm-ai-pick-q',
+      className: 'form-input',
+      style: { width: '100%', minHeight: '72px', resize: 'vertical', marginTop: '8px' }
+    });
+    ta.setAttribute('maxlength', '200');
+    ta.setAttribute('placeholder', '例如：稳健的债券基金，规模5亿以上');
+    box.appendChild(ta);
+    var row = el('div', { className: 'form-row', style: { gap: '8px', marginTop: '8px', flexWrap: 'wrap' } });
+    var btn = el('button', { id: 'fm-ai-pick-btn', className: 'btn btn-primary btn-sm', type: 'button' }, '开始选基');
+    var again = el('button', { id: 'fm-ai-pick-again', className: 'btn btn-secondary btn-sm', type: 'button' }, '换一批');
+    btn.addEventListener('click', function () { loadAiPick(false); });
+    again.addEventListener('click', function () { loadAiPick(true); });
+    row.appendChild(btn);
+    row.appendChild(again);
+    box.appendChild(row);
+    pane.appendChild(box);
+    pane.appendChild(el('div', { id: 'fm-ai-pick-result' }));
+    return pane;
+  }
+
+  function constraintBadge(src) {
+    var llm = src === 'llm';
+    return el('span', {
+      className: 'text-muted',
+      style: {
+        fontSize: '11px',
+        marginLeft: '6px',
+        padding: '1px 6px',
+        borderRadius: '8px',
+        background: llm ? 'rgba(99,102,241,0.16)' : 'rgba(136,136,136,0.16)',
+        color: llm ? '#6366F1' : ''
+      }
+    }, llm ? 'llm' : 'rule');
+  }
+
+  function scoreBar(score) {
+    var n = Number(score);
+    if (!isFinite(n)) n = 0;
+    if (n < 0) n = 0;
+    if (n > 100) n = 100;
+    var wrap = el('div', { style: { marginTop: '8px' } });
+    wrap.appendChild(el('div', { className: 'text-muted', style: { fontSize: '12px' } }, '评分 ' + n.toFixed(1)));
+    var track = el('div', {
+      style: { height: '8px', borderRadius: '4px', background: 'rgba(136,136,136,0.2)', overflow: 'hidden', marginTop: '4px' }
+    });
+    track.appendChild(el('div', {
+      style: { width: n + '%', height: '100%', background: themeColors().accent }
+    }));
+    wrap.appendChild(track);
+    return wrap;
+  }
+
+  function renderAiPick(data) {
+    var host = $('fm-ai-pick-result');
+    if (!host) return;
+    host.innerHTML = '';
+    if (!data || data.success === false) {
+      showError(host, (data && (data.note || data.error)) || '选基失败');
+      return;
+    }
+    var cons = data.constraints || [];
+    var cCard = el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } });
+    cCard.appendChild(el('h4', { className: 'card-title' }, '解析出的约束'));
+    if (!cons.length) {
+      cCard.appendChild(el('div', { className: 'text-muted', style: { fontSize: '13px', marginTop: '6px' } }, '未解析出显式条件，按默认权益类 + 成立满 1 年筛选'));
+    } else {
+      var wrap = el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' } });
+      var i, item, val, chip;
+      for (i = 0; i < cons.length; i++) {
+        item = cons[i] || {};
+        val = item.value;
+        if (val && typeof val === 'object') val = JSON.stringify(val);
+        chip = el('div', {
+          style: { padding: '6px 10px', borderRadius: '8px', background: 'rgba(136,136,136,0.12)', fontSize: '13px' }
+        }, String(item.key || '') + ' = ' + String(val == null ? '—' : val));
+        chip.appendChild(constraintBadge(item.source));
+        wrap.appendChild(chip);
+      }
+      cCard.appendChild(wrap);
+    }
+    host.appendChild(cCard);
+
+    var list = data.candidates || [];
+    host.appendChild(el('div', { className: 'text-muted', style: { fontSize: '12px', margin: '10px 0 4px' } },
+      '候选 ' + dash(data.count, 0) + ' 只，展示 ' + list.length + ' 只'));
+    if (!list.length) {
+      host.appendChild(el('div', { className: 'card', style: { padding: '12px' } },
+        el('div', { className: 'text-muted' }, (data.note || '无匹配基金') + '（未伪造）')
+      ));
+    } else {
+      var k;
+      for (k = 0; k < list.length; k++) {
+        host.appendChild(renderAiPickCard(list[k]));
+      }
+    }
+    host.appendChild(noteLine(data.note));
+    host.appendChild(el('div', {
+      className: 'card',
+      style: { marginTop: '12px', padding: '10px 12px', borderLeft: '3px solid #E39402', background: 'rgba(227,148,2,0.10)', fontSize: '13px', lineHeight: '1.6' }
+    }, '历史业绩不代表未来表现，基金投资有风险，请根据自身风险承受能力谨慎决策。持仓数据截至 ' + (data.quarter || '2026Q2') + '，推荐逻辑见上方约束回显。'));
+  }
+
+  function renderAiPickCard(row) {
+    var r = row || {};
+    var card = el('div', { className: 'card', style: { marginTop: '10px', padding: '12px' } });
+    card.appendChild(el('div', { style: { fontSize: '16px', fontWeight: '600' } }, (r.name || '—') + '  ' + (r.fund_code || '')));
+    card.appendChild(el('div', { className: 'text-muted', style: { fontSize: '12px', marginTop: '4px' } },
+      (r.fund_type || '—') + ' · ' + (r.company || '—')));
+    card.appendChild(scoreBar(r.score));
+    card.appendChild(el('div', { className: 'text-muted', style: { fontSize: '12px', marginTop: '8px', lineHeight: '1.6' } },
+      '1y收益 ' + dash(r.return_1y, 2) + '% · 波动 ' + dash(r.volatility_1y, 2) + '% · 回撤 ' + dash(r.max_drawdown_1y, 2) +
+      '% · 夏普 ' + dash(r.sharpe_1y, 2) + ' · 规模 ' + dash(r.scale, 2) + ' 亿'));
+    var reasons = r.reasons || [];
+    var ul = el('ul', { style: { margin: '8px 0 0 18px', padding: 0, fontSize: '13px', lineHeight: '1.6' } });
+    var i;
+    if (!reasons.length) {
+      ul.appendChild(el('li', { className: 'text-muted' }, '无引用理由'));
+    } else {
+      for (i = 0; i < reasons.length; i++) ul.appendChild(el('li', {}, String(reasons[i])));
+    }
+    card.appendChild(ul);
+    return card;
+  }
+
+  async function loadAiPick(again) {
+    var host = $('fm-ai-pick-result');
+    var ta = $('fm-ai-pick-q');
+    var q = ta && ta.value ? String(ta.value).replace(/^\s+|\s+$/g, '') : '';
+    if (!q) {
+      if (host) showError(host, '请先输入选基需求');
+      return;
+    }
+    if (q.length > 200) {
+      if (host) showError(host, '需求不能超过 200 字');
+      return;
+    }
+    if (host) showLoading(host, again ? '换一批…' : '正在解析并筛选…');
+    try {
+      var data = await api('composite/fund-market-ai-pick', {
+        method: 'POST',
+        body: JSON.stringify({ q: q, top_n: 10 }),
+        timeoutMs: 45000
+      });
+      renderAiPick(data);
+    } catch (err) {
+      if (host) showError(host, 'AI 选基失败：' + err.message);
+    }
   }
 
   async function loadOverview() {

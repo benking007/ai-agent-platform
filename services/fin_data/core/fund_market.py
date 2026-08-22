@@ -7,10 +7,13 @@
 
 from __future__ import annotations
 
+import bisect
 import json
 import logging
 import os
+import re
 import sqlite3
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -2441,6 +2444,913 @@ def build_daily_brief() -> dict[str, Any]:
         "inputs": sources,
         "rules": rules,
         "note": note,
+    }
+
+
+# ---------------------------------------------------------------------------
+# AI 选基：规则 NLU（先行）+ DeepSeek 增强 + 硬筛选 + 多因子打分
+# 交互式，不进 snapshot / 30min 端点缓存。赛道映射 30min 模块缓存。
+# ---------------------------------------------------------------------------
+
+AI_PICK_Q_MAX = 200
+AI_PICK_LLM_TIMEOUT_DEFAULT = 5.0
+AI_PICK_SECTOR_TTL = 30 * 60
+AI_PICK_BASE_SCORE = 40.0
+AI_PICK_SECTOR_MAX = 20.0
+AI_PICK_SCALE_MAX = 5.0
+AI_PICK_RET_STAB_POOL = 35.0
+AI_PICK_DEFAULT_WEIGHTS = {
+    "return": 0.35,
+    "stability": 0.35,
+    "sector": 0.20,
+    "scale": 0.10,
+}
+AI_PICK_RET_FIELDS = {
+    "1m": "return_1m",
+    "3m": "return_3m",
+    "6m": "return_6m",
+    "1y": "return_1y",
+    "3y": "return_3y",
+    "5y": "return_5y",
+    "ytd": "return_ytd",
+}
+AI_PICK_TYPE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("REITs", ("reits", "reit", "房地产信托")),
+    ("QDII", ("qdii",)),
+    ("FOF", ("fof",)),
+    ("ETF", ("etf",)),
+    ("货币", ("货币型", "货币基金", "货基")),
+    ("商品", ("商品型", "商品基金")),
+    ("指数", ("指数型", "指数基金")),
+    ("债券型", ("债券型", "债券基金", "债基", "纯债")),
+    ("混合型", ("混合型", "混合基金")),
+    ("股票型", ("股票型", "股票基金")),
+)
+AI_PICK_SECTORS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("半导体", ("半导体", "芯片", "集成电路", "元件")),
+    ("新能源", ("新能源", "光伏", "风电", "电池", "锂电", "储能", "电力设备")),
+    ("医药", ("医药", "生物制品", "医疗", "中药", "化学制药")),
+    ("科技", ("科技", "计算机", "软件", "互联网", "IT服务")),
+    ("通信", ("通信", "通信设备", "运营商")),
+    ("电子", ("电子", "光学光电子", "消费电子")),
+    ("军工", ("军工", "国防", "航空装备")),
+    ("银行", ("银行",)),
+    ("券商", ("证券", "券商", "非银")),
+    ("消费", ("消费", "食品饮料", "白酒", "零售", "家电")),
+    ("红利", ("红利", "高股息", "煤炭", "石化")),
+    ("AI", ("AI", "人工智能", "算力", "智算", "计算机", "软件开发", "半导体")),
+)
+AI_PICK_CONSTRAINT_KEYS = (
+    "fund_type",
+    "scale_min",
+    "vol_max",
+    "dd_max",
+    "ret_min",
+    "ret_period",
+    "sectors",
+    "style",
+    "tenure_min",
+    "hold_period",
+    "weights",
+)
+
+_AI_PICK_SECTOR_CACHE: dict[str, Any] | None = None
+_AI_PICK_SECTOR_TS = 0.0
+
+
+def _ai_pick_llm_timeout() -> float:
+    raw = os.getenv("FIN_DATA_AI_PICK_LLM_TIMEOUT", str(AI_PICK_LLM_TIMEOUT_DEFAULT))
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return AI_PICK_LLM_TIMEOUT_DEFAULT
+
+
+def _blank_ai_pick_constraint() -> dict[str, Any]:
+    return {
+        "fund_type": None,
+        "scale_min": None,
+        "vol_max": None,
+        "dd_max": None,
+        "ret_min": None,
+        "ret_period": "1y",
+        "sectors": [],
+        "style": None,
+        "tenure_min": None,
+        "hold_period": None,
+        "weights": dict(AI_PICK_DEFAULT_WEIGHTS),
+        "_sources": {},
+    }
+
+
+def _renorm_weights(weights: dict[str, float]) -> dict[str, float]:
+    out = {k: max(0.0, float(weights.get(k, 0) or 0)) for k in AI_PICK_DEFAULT_WEIGHTS}
+    total = sum(out.values())
+    if total <= 0:
+        return dict(AI_PICK_DEFAULT_WEIGHTS)
+    return {k: round(v / total, 4) for k, v in out.items()}
+
+
+def _apply_weight_nudge(weights: dict[str, float], ret_delta: float, stab_delta: float) -> None:
+    weights["return"] = float(weights.get("return") or 0) + ret_delta
+    weights["stability"] = float(weights.get("stability") or 0) + stab_delta
+
+
+def parse_ai_pick_rules(q: str) -> dict[str, Any]:
+    """规则 NLU。返回约束 dict（含 _sources）。"""
+    c = _blank_ai_pick_constraint()
+    src: dict[str, str] = {}
+    text = (q or "").strip()
+    low = text.lower()
+
+    for ftype, keys in AI_PICK_TYPE_PATTERNS:
+        hit = False
+        for key in keys:
+            if key.isascii():
+                if key in low:
+                    hit = True
+                    break
+            elif key in text:
+                hit = True
+                break
+        if hit:
+            c["fund_type"] = ftype
+            src["fund_type"] = "rule"
+            break
+
+    if re.search(r"不要太小|别太小|规模不能太小", text):
+        c["scale_min"] = 5.0
+        src["scale_min"] = "rule"
+    elif re.search(r"规模大|大一点规模|规模大一点", text):
+        c["scale_min"] = 50.0
+        src["scale_min"] = "rule"
+    m_scale = re.search(r"(?:规模|大于|>|超过|至少)?\s*(\d+(?:\.\d+)?)\s*亿", text)
+    if m_scale:
+        c["scale_min"] = float(m_scale.group(1))
+        src["scale_min"] = "rule"
+
+    if re.search(r"稳健|波动小|波动不要太大|不要太波动|低波动|别太激进|不要太激进", text):
+        c["vol_max"] = 15.0
+        src["vol_max"] = "rule"
+        _apply_weight_nudge(c["weights"], -0.15, 0.15)
+        src["weights"] = "rule"
+    m_vol = re.search(r"波动(?:率)?\s*(?:低于|小于|<|≤|不超过)?\s*(\d+(?:\.\d+)?)\s*%?", text)
+    if m_vol:
+        c["vol_max"] = float(m_vol.group(1))
+        src["vol_max"] = "rule"
+
+    m_dd = re.search(
+        r"(?:能承受|承受|回撤(?:不超过|低于|小于|<)?)\s*(\d+(?:\.\d+)?)\s*%?\s*回撤?",
+        text,
+    )
+    if not m_dd:
+        m_dd = re.search(r"回撤\s*(\d+(?:\.\d+)?)\s*%", text)
+    if m_dd:
+        c["dd_max"] = float(m_dd.group(1))
+        src["dd_max"] = "rule"
+
+    m_ret = re.search(
+        r"(?:年化|收益(?:率)?)\s*(?:达到|超过|大于|>)?\s*(\d+(?:\.\d+)?)\s*%",
+        text,
+    )
+    if not m_ret:
+        m_ret = re.search(r"(\d+(?:\.\d+)?)\s*%\s*以上", text)
+    if m_ret:
+        c["ret_min"] = float(m_ret.group(1))
+        src["ret_min"] = "rule"
+        src["ret_period"] = "rule"
+
+    if re.search(r"近\s*3\s*年|三年", text):
+        c["ret_period"] = "3y"
+        src["ret_period"] = "rule"
+    elif re.search(r"近\s*5\s*年|五年", text):
+        c["ret_period"] = "5y"
+        src["ret_period"] = "rule"
+    elif re.search(r"今年|ytd", text, re.I):
+        c["ret_period"] = "ytd"
+        src["ret_period"] = "rule"
+    elif re.search(r"近\s*6\s*月|半年", text):
+        c["ret_period"] = "6m"
+        src["ret_period"] = "rule"
+    elif re.search(r"近\s*3\s*月|季度", text):
+        c["ret_period"] = "3m"
+        src["ret_period"] = "rule"
+    elif re.search(r"近\s*1\s*月|一个月", text):
+        c["ret_period"] = "1m"
+        src["ret_period"] = "rule"
+
+    if re.search(r"高收益|成长性", text):
+        _apply_weight_nudge(c["weights"], 0.15, -0.15)
+        src["weights"] = "rule"
+        if "成长" in text and not c.get("style"):
+            c["style"] = "成长"
+            src["style"] = "rule"
+    elif re.search(r"收益好", text):
+        _apply_weight_nudge(c["weights"], 0.10, -0.10)
+        src["weights"] = "rule"
+
+    hits: list[tuple[int, str]] = []
+    for name, _aliases in AI_PICK_SECTORS:
+        if name == "AI":
+            m = re.search(r"(?<![A-Za-z])AI(?![A-Za-z])|人工智能|算力", text, re.I)
+            if m:
+                hits.append((m.start(), name))
+        else:
+            pos = text.find(name)
+            if pos >= 0:
+                hits.append((pos, name))
+    if hits:
+        hits.sort(key=lambda x: x[0])
+        c["sectors"] = [name for _pos, name in hits]
+        src["sectors"] = "rule"
+
+    if re.search(r"大盘", text):
+        c["style"] = "大盘"
+        src["style"] = "rule"
+    elif re.search(r"小盘", text):
+        c["style"] = "小盘"
+        src["style"] = "rule"
+    elif re.search(r"价值", text):
+        c["style"] = "价值"
+        src["style"] = "rule"
+    elif re.search(r"成长", text) and not c.get("style"):
+        c["style"] = "成长"
+        src["style"] = "rule"
+
+    m_ten = re.search(r"(?:任职|从业|管理)\s*(\d+(?:\.\d+)?)\s*年", text)
+    if m_ten:
+        c["tenure_min"] = float(m_ten.group(1))
+        src["tenure_min"] = "rule"
+
+    if re.search(r"长期持有|长期", text):
+        c["hold_period"] = "长期（建议≥3年）"
+        src["hold_period"] = "rule"
+    elif re.search(r"短期|1年以内", text):
+        c["hold_period"] = "短期（1年以内）"
+        src["hold_period"] = "rule"
+
+    c["weights"] = _renorm_weights(c["weights"])
+    c["_sources"] = src
+    return c
+
+
+def _constraints_public(c: dict[str, Any]) -> list[dict[str, Any]]:
+    src = c.get("_sources") or {}
+    out: list[dict[str, Any]] = []
+    for key in AI_PICK_CONSTRAINT_KEYS:
+        val = c.get(key)
+        if val is None or val == "" or val == []:
+            continue
+        if key == "ret_period" and "ret_period" not in src and c.get("ret_min") is None:
+            continue
+        if key == "weights" and "weights" not in src:
+            continue
+        out.append({"key": key, "value": val, "source": src.get(key) or "rule"})
+    return out
+
+
+def _extract_json_obj(text: str) -> dict[str, Any] | None:
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
+    if fence:
+        raw = fence.group(1).strip()
+    try:
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else None
+    except json.JSONDecodeError:
+        pass
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            obj = json.loads(raw[start : end + 1])
+            return obj if isinstance(obj, dict) else None
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
+def _llm_enhance_ai_pick(q: str, rule: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """DeepSeek 增强解析。失败/超时降级纯规则，不抛。"""
+    merged = dict(rule)
+    merged["weights"] = dict(rule.get("weights") or AI_PICK_DEFAULT_WEIGHTS)
+    merged["_sources"] = dict(rule.get("_sources") or {})
+    timeout = _ai_pick_llm_timeout()
+    if timeout <= 0:
+        return merged, "LLM 解析不可用，降级规则引擎"
+    api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    if not api_key:
+        return merged, "LLM 解析不可用，降级规则引擎"
+    base_url = (os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").strip().rstrip("/")
+    model = (os.getenv("DEEPSEEK_MODEL") or "deepseek-chat").strip() or "deepseek-chat"
+    public_rule = {k: rule.get(k) for k in AI_PICK_CONSTRAINT_KEYS}
+    system = (
+        "你是基金约束解析器。只输出一个 JSON 对象，不要解释、不要 markdown。"
+        "字段：fund_type, scale_min, vol_max, dd_max, ret_min, ret_period, "
+        "sectors, style, tenure_min, hold_period, weights。"
+        "fund_type 只能是 股票型/混合型/债券型/货币/指数/ETF/QDII/FOF/REITs/商品 或空字符串。"
+        "ret_period 只能是 1m/3m/6m/1y/3y/5y/ytd。"
+        "sectors 为字符串数组。weights 为 {return,stability,sector,scale} 且和为 1。"
+        "无法判断的字段留空（null / \"\" / []）。不要编造用户没说的数字。"
+    )
+    user = (
+        f"用户原话：{q}\n"
+        f"规则引擎已解析：{json.dumps(public_rule, ensure_ascii=False)}\n"
+        "请输出同构 JSON，补全或修正规则结果。"
+    )
+    payload: dict[str, Any] = {
+        "model": model,
+        "temperature": 0.1,
+        "max_tokens": 800,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    if "deepseek" in model.lower() or "deepseek" in base_url.lower():
+        payload["thinking"] = {"type": "disabled"}
+    try:
+        with httpx.Client(timeout=httpx.Timeout(timeout, connect=timeout, read=timeout)) as client:
+            r = client.post(
+                f"{base_url}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+            r.raise_for_status()
+            body = r.json()
+        choices = body.get("choices") if isinstance(body, dict) else None
+        if not isinstance(choices, list) or not choices:
+            return merged, "LLM 解析不可用，降级规则引擎"
+        message = choices[0].get("message") if isinstance(choices[0], dict) else {}
+        content = (message or {}).get("content") if isinstance(message, dict) else ""
+        if isinstance(content, list):
+            content = "".join(
+                str(it.get("text", "")) if isinstance(it, dict) else str(it) for it in content
+            )
+        obj = _extract_json_obj(str(content or ""))
+        if not obj:
+            return merged, "LLM 解析不可用，降级规则引擎"
+    except Exception as exc:  # noqa: BLE001
+        log.info("ai-pick LLM fallback: %s", str(exc)[:180])
+        return merged, "LLM 解析不可用，降级规则引擎"
+
+    def _num(v: Any) -> float | None:
+        n = _f(v)
+        return n
+
+    def _str(v: Any) -> str | None:
+        if v is None:
+            return None
+        s = str(v).strip()
+        return s or None
+
+    overrides: list[tuple[str, Any]] = []
+    ft = _str(obj.get("fund_type"))
+    if ft:
+        overrides.append(("fund_type", ft))
+    for key in ("scale_min", "vol_max", "dd_max", "ret_min", "tenure_min"):
+        n = _num(obj.get(key))
+        if n is not None:
+            overrides.append((key, n))
+    rp = _str(obj.get("ret_period"))
+    if rp and rp.lower() in AI_PICK_RET_FIELDS:
+        overrides.append(("ret_period", rp.lower()))
+    secs = obj.get("sectors")
+    if isinstance(secs, list):
+        cleaned = []
+        seen: set[str] = set()
+        for item in secs:
+            name = str(item or "").strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            cleaned.append(name)
+        if cleaned:
+            overrides.append(("sectors", cleaned))
+    st = _str(obj.get("style"))
+    if st:
+        overrides.append(("style", st))
+    hp = _str(obj.get("hold_period"))
+    if hp:
+        overrides.append(("hold_period", hp))
+    wobj = obj.get("weights")
+    if isinstance(wobj, dict):
+        w = {
+            "return": _f(wobj.get("return")),
+            "stability": _f(wobj.get("stability")),
+            "sector": _f(wobj.get("sector")),
+            "scale": _f(wobj.get("scale")),
+        }
+        if any(v is not None for v in w.values()):
+            base = dict(merged["weights"])
+            for k, v in w.items():
+                if v is not None:
+                    base[k] = v
+            overrides.append(("weights", _renorm_weights(base)))
+
+    for key, val in overrides:
+        merged[key] = val
+        merged["_sources"][key] = "llm"
+    return merged, None
+
+
+def _match_fund_type(fund_type: str | None, constraint: str | None, default_equity: bool) -> bool:
+    ft = str(fund_type or "").strip()
+    if constraint:
+        key = constraint
+        if key in ("股票型", "混合型", "债券型"):
+            return ft.startswith(key)
+        if key == "ETF":
+            return "ETF" in ft.upper()
+        if key == "指数":
+            return "指数" in ft or "ETF" in ft.upper()
+        if key == "REITs":
+            return "REIT" in ft.upper() or "房地产信托" in ft
+        if key == "QDII":
+            return "QDII" in ft.upper() and "非QDII" not in ft
+        if key == "FOF":
+            return "FOF" in ft.upper()
+        if key == "货币":
+            return "货币" in ft
+        if key == "商品":
+            return "商品" in ft
+        return ft.startswith(key) or key in ft
+    if default_equity:
+        return ft.startswith("股票型") or ft.startswith("混合型") or ft.startswith("股票") or ft.startswith("混合")
+    return True
+
+
+def _dd_abs(v: Any) -> float | None:
+    n = _f(v)
+    if n is None:
+        return None
+    return abs(n)
+
+
+def _parse_establish(raw: Any) -> date | None:
+    if raw is None or raw == "":
+        return None
+    s = str(raw).strip()[:10]
+    for fmt in ("%Y-%m-%d", "%Y%m%d"):
+        try:
+            return datetime.strptime(s.replace("/", "-") if fmt == "%Y-%m-%d" else s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _load_ai_pick_sector_map() -> dict[str, Any]:
+    """基金×sw_l2 市值占比。复用 ai_themes 持仓读取，30min 失效。"""
+    global _AI_PICK_SECTOR_CACHE, _AI_PICK_SECTOR_TS
+    now = time.time()
+    if _AI_PICK_SECTOR_CACHE is not None and now - _AI_PICK_SECTOR_TS < AI_PICK_SECTOR_TTL:
+        return _AI_PICK_SECTOR_CACHE
+
+    ds = _load_ai_holdings_dataset()
+    industry: dict[str, tuple[str, str, str]] = ds.get("industry") or {}
+    l3_map: dict[str, str] = {}
+    conn = _connect()
+    try:
+        for r in conn.execute("SELECT stock_code, sw_l3 FROM stock_industry"):
+            code = str(r["stock_code"] or "").strip()
+            if code:
+                l3_map[code] = _norm_sw(r["sw_l3"])
+    finally:
+        conn.close()
+
+    fund_l2: dict[str, dict[str, float]] = {}
+    fund_total: dict[str, float] = {}
+    fund_labels: dict[str, dict[str, float]] = {}
+    for fund_code, asset_code, _name, mv, _ratio in ds.get("rows") or []:
+        if not fund_code or mv is None or mv <= 0:
+            continue
+        _iname, sw_l1, sw_l2 = industry.get(asset_code) or ("", "未分类", "未分类")
+        sw_l3 = l3_map.get(asset_code) or "未分类"
+        fund_l2.setdefault(fund_code, {})
+        fund_l2[fund_code][sw_l2] = fund_l2[fund_code].get(sw_l2, 0.0) + mv
+        fund_total[fund_code] = fund_total.get(fund_code, 0.0) + mv
+        labels = fund_labels.setdefault(fund_code, {})
+        for lab in (sw_l1, sw_l2, sw_l3):
+            if lab and lab != "未分类":
+                labels[lab] = labels.get(lab, 0.0) + mv
+
+    pct_map: dict[str, dict[str, Any]] = {}
+    for fc, total in fund_total.items():
+        if total <= 0:
+            continue
+        l2_pct = {k: v / total * 100 for k, v in fund_l2.get(fc, {}).items()}
+        top = max(l2_pct.items(), key=lambda kv: kv[1]) if l2_pct else (None, 0.0)
+        pct_map[fc] = {
+            "l2_pct": l2_pct,
+            "label_mv": fund_labels.get(fc) or {},
+            "total": total,
+            "top_l2": top[0],
+            "top_pct": top[1],
+        }
+
+    cache = {
+        "quarter": ds.get("quarter"),
+        "notes": list(ds.get("notes") or []),
+        "funds": pct_map,
+    }
+    _AI_PICK_SECTOR_CACHE = cache
+    _AI_PICK_SECTOR_TS = now
+    return cache
+
+
+def _sector_keywords(sectors: list[str]) -> list[str]:
+    keys: list[str] = []
+    seen: set[str] = set()
+    alias_map = {name: aliases for name, aliases in AI_PICK_SECTORS}
+    for sec in sectors:
+        for token in (sec, *alias_map.get(sec, ())):
+            t = str(token or "").strip()
+            if not t or t in seen:
+                continue
+            seen.add(t)
+            keys.append(t)
+    return keys
+
+
+def _sector_match(fund_map: dict[str, Any] | None, sectors: list[str]) -> tuple[float, str | None, float]:
+    """返回 (匹配市值占比%, 主匹配 sw_l2, 该 sw_l2 占比)。"""
+    if not fund_map or not sectors:
+        return 0.0, None, 0.0
+    keys = _sector_keywords(sectors)
+    if not keys:
+        return 0.0, None, 0.0
+    label_mv: dict[str, float] = fund_map.get("label_mv") or {}
+    total = float(fund_map.get("total") or 0)
+    if total <= 0:
+        return 0.0, None, 0.0
+    matched = 0.0
+    best_lab = None
+    best_mv = 0.0
+    for lab, mv in label_mv.items():
+        hit = False
+        for key in keys:
+            if key.isascii():
+                if key.lower() in lab.lower():
+                    hit = True
+                    break
+            elif key in lab:
+                hit = True
+                break
+        if hit:
+            matched += mv
+            if mv > best_mv:
+                best_mv = mv
+                best_lab = lab
+    l2_pct = fund_map.get("l2_pct") or {}
+    top_l2 = None
+    top_l2_pct = 0.0
+    if best_lab and best_lab in l2_pct:
+        top_l2, top_l2_pct = best_lab, float(l2_pct[best_lab])
+    else:
+        for lab, pct in l2_pct.items():
+            for key in keys:
+                if key in lab and pct > top_l2_pct:
+                    top_l2, top_l2_pct = lab, float(pct)
+    return matched / total * 100, top_l2, top_l2_pct
+
+
+def _pctile_sorted(sorted_vals: list[float], x: float, higher_better: bool) -> float:
+    n = len(sorted_vals)
+    if n <= 0:
+        return 0.5
+    if higher_better:
+        i = bisect.bisect_right(sorted_vals, x)
+        return i / n
+    i = bisect.bisect_left(sorted_vals, x)
+    return (n - i) / n
+
+
+def _load_ai_pick_universe() -> tuple[list[dict[str, Any]], dict[str, float], str | None]:
+    """fund_details 全量 + 在任经理最长任期（年）。"""
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            """
+            SELECT fund_code, fund_name, fund_type, fund_company, fund_manager,
+                   scale, establish_date,
+                   return_1m, return_3m, return_6m, return_1y, return_3y, return_5y, return_ytd,
+                   volatility_1y, max_drawdown_1y, sharpe_1y
+            FROM fund_details
+            """
+        ).fetchall()
+        tenures = conn.execute(
+            """
+            SELECT fund_code, MAX(tenure_days) AS tenure_days
+            FROM fund_manager_tenure
+            WHERE is_current = 1
+            GROUP BY fund_code
+            """
+        ).fetchall()
+        tenure_years = {
+            str(r["fund_code"] or ""): float(r["tenure_days"]) / 365.0
+            for r in tenures
+            if r["tenure_days"] is not None
+        }
+        details = []
+        for r in rows:
+            details.append(
+                {
+                    "fund_code": str(r["fund_code"] or ""),
+                    "name": r["fund_name"],
+                    "fund_type": r["fund_type"],
+                    "company": r["fund_company"],
+                    "manager": r["fund_manager"],
+                    "scale": _f(r["scale"]),
+                    "establish_date": r["establish_date"],
+                    "return_1m": _f(r["return_1m"]),
+                    "return_3m": _f(r["return_3m"]),
+                    "return_6m": _f(r["return_6m"]),
+                    "return_1y": _f(r["return_1y"]),
+                    "return_3y": _f(r["return_3y"]),
+                    "return_5y": _f(r["return_5y"]),
+                    "return_ytd": _f(r["return_ytd"]),
+                    "volatility_1y": _f(r["volatility_1y"]),
+                    "max_drawdown_1y": _f(r["max_drawdown_1y"]),
+                    "sharpe_1y": _f(r["sharpe_1y"]),
+                }
+            )
+        return details, tenure_years, None
+    except sqlite3.Error as exc:
+        return [], {}, f"ifund 读取失败：{exc}"
+    finally:
+        conn.close()
+
+
+def _scale_points(scale: float | None) -> float:
+    if scale is None:
+        return 0.0
+    if scale >= 50:
+        return AI_PICK_SCALE_MAX
+    if scale <= 1:
+        return 0.0
+    return AI_PICK_SCALE_MAX * (scale - 1.0) / 49.0
+
+
+def _reason_num(v: Any, nd: int = 2) -> str:
+    n = _f(v)
+    if n is None:
+        return "—"
+    return f"{n:.{nd}f}"
+
+
+def build_ai_pick(q: str, top_n: int = 10) -> dict[str, Any]:
+    """自然语言选基。纯同步，须在 to_thread 内调用。"""
+    notes: list[str] = []
+    text = (q or "").strip()
+    n = max(1, min(20, int(top_n or 10)))
+    if not text:
+        return {
+            "success": False,
+            "constraints": [],
+            "count": 0,
+            "candidates": [],
+            "note": "q 不能为空",
+        }
+
+    rule = parse_ai_pick_rules(text)
+    constraint, llm_note = _llm_enhance_ai_pick(text, rule)
+    if llm_note:
+        notes.append(llm_note)
+    else:
+        notes.append("约束由规则引擎 + DeepSeek 合并（LLM 覆盖标 llm）")
+
+    default_equity = constraint.get("fund_type") is None
+    if default_equity:
+        notes.append("未指定类型，候选限定为权益类（股票型/混合型 前缀）")
+
+    cutoff = today_bj() - timedelta(days=365)
+    ret_period = str(constraint.get("ret_period") or "1y")
+    ret_field = AI_PICK_RET_FIELDS.get(ret_period, "return_1y")
+    details, tenure_years, load_err = _load_ai_pick_universe()
+    if load_err:
+        notes.append(load_err)
+        return {
+            "success": True,
+            "fetch_time": now_iso(),
+            "source": "ifund_sqlite_ro",
+            "constraints": _constraints_public(constraint),
+            "count": 0,
+            "candidates": [],
+            "note": "；".join(notes),
+        }
+
+    sector_ds = _load_ai_pick_sector_map()
+    sector_funds = sector_ds.get("funds") or {}
+    quarter = sector_ds.get("quarter")
+    if quarter:
+        notes.append(f"持仓口径截至 {quarter}（股票持仓）")
+    sectors = list(constraint.get("sectors") or [])
+
+    skipped = {"type": 0, "age": 0, "scale": 0, "vol": 0, "dd": 0, "ret": 0, "tenure": 0}
+    pool: list[dict[str, Any]] = []
+    for row in details:
+        if not _match_fund_type(row.get("fund_type"), constraint.get("fund_type"), default_equity):
+            skipped["type"] += 1
+            continue
+        est = _parse_establish(row.get("establish_date"))
+        if est is None or est > cutoff:
+            skipped["age"] += 1
+            continue
+        scale = row.get("scale")
+        scale_min = constraint.get("scale_min")
+        if scale_min is not None and (scale is None or scale < float(scale_min)):
+            skipped["scale"] += 1
+            continue
+        vol_max = constraint.get("vol_max")
+        vol = row.get("volatility_1y")
+        if vol_max is not None and (vol is None or vol > float(vol_max)):
+            skipped["vol"] += 1
+            continue
+        dd_max = constraint.get("dd_max")
+        dd = _dd_abs(row.get("max_drawdown_1y"))
+        if dd_max is not None and (dd is None or dd > float(dd_max)):
+            skipped["dd"] += 1
+            continue
+        ret_min = constraint.get("ret_min")
+        ret_v = row.get(ret_field)
+        if ret_min is not None and (ret_v is None or ret_v < float(ret_min)):
+            skipped["ret"] += 1
+            continue
+        tenure_min = constraint.get("tenure_min")
+        years = tenure_years.get(row["fund_code"])
+        if tenure_min is not None and (years is None or years < float(tenure_min)):
+            skipped["tenure"] += 1
+            continue
+        match_pct, match_l2, match_l2_pct = _sector_match(sector_funds.get(row["fund_code"]), sectors)
+        item = dict(row)
+        item["tenure_years"] = years
+        item["sector_pct"] = match_pct
+        item["sector_l2"] = match_l2
+        item["sector_l2_pct"] = match_l2_pct
+        item["ret_value"] = ret_v
+        pool.append(item)
+
+    if not pool:
+        notes.append(
+            "无匹配基金（未伪造）。过滤："
+            + "、".join(f"{k}={v}" for k, v in skipped.items() if v)
+        )
+        return {
+            "success": True,
+            "fetch_time": now_iso(),
+            "source": "ifund_sqlite_ro",
+            "quarter": quarter,
+            "constraints": _constraints_public(constraint),
+            "count": 0,
+            "candidates": [],
+            "note": "；".join(notes),
+        }
+
+    rets = sorted(v for v in (x.get("ret_value") for x in pool) if v is not None)
+    vols = sorted(v for v in (x.get("volatility_1y") for x in pool) if v is not None)
+    dds = sorted(v for v in (_dd_abs(x.get("max_drawdown_1y")) for x in pool) if v is not None)
+    weights = _renorm_weights(constraint.get("weights") or AI_PICK_DEFAULT_WEIGHTS)
+    w_ret = float(weights["return"])
+    w_stab = float(weights["stability"])
+    w_den = w_ret + w_stab
+    if w_den <= 0:
+        w_den = 1.0
+
+    scored: list[dict[str, Any]] = []
+    for item in pool:
+        ret_v = item.get("ret_value")
+        vol = item.get("volatility_1y")
+        dd = _dd_abs(item.get("max_drawdown_1y"))
+        ret_p = _pctile_sorted(rets, ret_v, True) if ret_v is not None else 0.0
+        vol_p = _pctile_sorted(vols, vol, False) if vol is not None else 0.0
+        dd_p = _pctile_sorted(dds, dd, False) if dd is not None else 0.0
+        if vol is not None and dd is not None:
+            stab_p = (vol_p + dd_p) / 2.0
+        elif vol is not None:
+            stab_p = vol_p
+        elif dd is not None:
+            stab_p = dd_p
+        else:
+            stab_p = 0.0
+        ret_stab = AI_PICK_RET_STAB_POOL * (w_ret * ret_p + w_stab * stab_p) / w_den
+        sector_pts = min(AI_PICK_SECTOR_MAX, float(item.get("sector_pct") or 0) * AI_PICK_SECTOR_MAX / 100.0)
+        scale_pts = _scale_points(item.get("scale"))
+        score = AI_PICK_BASE_SCORE + ret_stab + sector_pts + scale_pts
+        score = max(0.0, min(100.0, round(score, 2)))
+        item["score"] = score
+        item["ret_pctile"] = round(ret_p * 100, 1)
+        item["stab_pctile"] = round(stab_p * 100, 1)
+        scored.append(item)
+
+    scored.sort(key=lambda x: float(x.get("score") or 0), reverse=True)
+    top = scored[:n]
+
+    candidates = []
+    for item in top:
+        reasons: list[str] = []
+        vol = item.get("volatility_1y")
+        vol_max = constraint.get("vol_max")
+        if vol is not None and vol_max is not None:
+            if vol <= float(vol_max):
+                reasons.append(
+                    f"近 1 年年化波动率 { _reason_num(vol) }%，低于您要求的 { _reason_num(vol_max) }%"
+                )
+            else:
+                reasons.append(
+                    f"近 1 年年化波动率 { _reason_num(vol) }%"
+                )
+        elif vol is not None:
+            reasons.append(f"近 1 年年化波动率 { _reason_num(vol) }%")
+
+        dd = _dd_abs(item.get("max_drawdown_1y"))
+        dd_max = constraint.get("dd_max")
+        if dd is not None and dd_max is not None:
+            reasons.append(
+                f"近 1 年最大回撤 { _reason_num(dd) }%，未超过您能承受的 { _reason_num(dd_max) }%"
+            )
+        elif dd is not None:
+            reasons.append(f"近 1 年最大回撤 { _reason_num(dd) }%")
+
+        ret_v = item.get("ret_value")
+        if ret_v is not None:
+            period_label = {
+                "1m": "近 1 月",
+                "3m": "近 3 月",
+                "6m": "近 6 月",
+                "1y": "近 1 年",
+                "3y": "近 3 年",
+                "5y": "近 5 年",
+                "ytd": "今年以来",
+            }.get(ret_period, "近 1 年")
+            peer = max(0.1, round(100.0 - float(item.get("ret_pctile") or 0), 1))
+            reasons.append(
+                f"{period_label}收益 { _reason_num(ret_v) }%，同类前 { _reason_num(peer, 1) }%"
+            )
+
+        if sectors and item.get("sector_l2") and item.get("sector_l2_pct"):
+            reasons.append(
+                f"重仓 {item['sector_l2']} 板块占股票持仓 { _reason_num(item['sector_l2_pct']) }%，"
+                f"匹配您关注的{'/'.join(sectors)}"
+            )
+        elif sectors and item.get("sector_pct"):
+            reasons.append(
+                f"股票持仓中与 {'/'.join(sectors)} 相关市值占比 { _reason_num(item['sector_pct']) }%"
+            )
+
+        if item.get("scale") is not None:
+            reasons.append(f"规模 { _reason_num(item['scale']) } 亿")
+
+        years = item.get("tenure_years")
+        manager = split_names(item.get("manager"))
+        manager_s = "、".join(manager[:2]) if manager else None
+        if years is not None and manager_s:
+            reasons.append(f"基金经理 {manager_s} 任职 { _reason_num(years, 1) } 年")
+        elif years is not None:
+            reasons.append(f"现任经理任职 { _reason_num(years, 1) } 年")
+
+        if constraint.get("hold_period"):
+            reasons.append(f"持有期建议：{constraint['hold_period']}")
+
+        if constraint.get("style") and constraint["style"] in str(item.get("name") or ""):
+            reasons.append(f"名称含「{constraint['style']}」，呼应风格偏好")
+
+        candidates.append(
+            {
+                "fund_code": item.get("fund_code"),
+                "name": item.get("name"),
+                "fund_type": item.get("fund_type"),
+                "company": item.get("company"),
+                "scale": _round(item.get("scale"), 2),
+                "return_1y": _round(item.get("return_1y"), 2),
+                "volatility_1y": _round(item.get("volatility_1y"), 2),
+                "max_drawdown_1y": _round(item.get("max_drawdown_1y"), 2),
+                "sharpe_1y": _round(item.get("sharpe_1y"), 2),
+                "score": item.get("score"),
+                "reasons": reasons,
+            }
+        )
+
+    notes.append(
+        f"硬筛选后 {len(pool)} 只，输出 top {len(candidates)}；"
+        f"打分=基础{AI_PICK_BASE_SCORE:g}+收益/稳健分位×权重（池 {AI_PICK_RET_STAB_POOL:g}）"
+        f"+赛道最高{AI_PICK_SECTOR_MAX:g}+规模最高{AI_PICK_SCALE_MAX:g}；默认成立满 1 年；"
+        "历史业绩不代表未来表现，不构成投资建议"
+    )
+    return {
+        "success": True,
+        "fetch_time": now_iso(),
+        "source": "ifund_sqlite_ro",
+        "quarter": quarter,
+        "q": text,
+        "constraints": _constraints_public(constraint),
+        "count": len(pool),
+        "candidates": candidates,
+        "note": "；".join(notes),
     }
 
 

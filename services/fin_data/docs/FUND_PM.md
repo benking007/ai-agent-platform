@@ -1,12 +1,13 @@
 # 基金市场看板（FUND_PM）
 
-> 更新：2026-08-22。阶段 3 AI 化：赛道押注 / 抱团预警 / 日报 3 端点 + 前端 13 tab（市场 / 增强 / AI 洞察）。
-> 规则引擎（非 LLM）。并发模型：同步聚合走线程池。读链：**进程内 30min 缓存 → 当日 `fund_market_snapshot` → ifund 实时聚合**。快照缺失不伪造，回退实时计算。
+> 更新：2026-08-22。阶段 3 AI 化 + **AI 选基**（阶段 1 规则+打分，阶段 2 DeepSeek 约束解析）。
+> 13 个看板端点仍是规则引擎 + 快照读链；**AI 选基**为交互式 POST，无快照、无 30min 缓存。
+> 并发模型：同步聚合走线程池。读链（除 AI 选基）：**进程内 30min 缓存 → 当日 `fund_market_snapshot` → ifund 实时聚合**。
 
 ## 1. 定位
 
 基金市场看板把 **ifund SQLite**（`/root/workspace/ifund/backend/data.db`）做成市场级只读视图：
-总规模、类型结构、业绩/风险榜、指数/ETF、新发与份额流、公司分析、持仓赛道、风格、基金经理、周报、赛道押注、抱团预警、日报。
+总规模、类型结构、业绩/风险榜、指数/ETF、新发与份额流、公司分析、持仓赛道、风格、基金经理、周报、赛道押注、抱团预警、日报、自然语言选基。
 主源只读直连（`mode=ro`，禁止写）；tushare 仅补 ETF 名单对照、份额序列、重仓股市值/PE。补缺失败**如实 note，不伪造**。
 
 相关页面：dashboard「基金」→「基金市场」（`page_fund_market.js`）。
@@ -87,8 +88,9 @@ uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级�
 | GET | `/fund-market-ai-themes` | 同上 | 赛道押注基金 top20 / 拥挤赛道 top20 / 相对市场偏离 top10（规则引擎） |
 | GET | `/fund-market-ai-herding` | 同上 | 抱团股 top20 / 赛道抱团 top15 / 预警信号（规则引擎） |
 | GET | `/fund-market-daily-brief` | 同上 | 日报 markdown + sections；拼装快照，不新采集 |
+| POST | `/fund-market-ai-pick` | **无快照 / 无 30min 缓存**（交互式；同 q 亦不做短缓存） | 自然语言选基：规则 NLU + DeepSeek 增强 → 硬筛选 → 多因子打分。body `{q, top_n?≤20 默认10}`，`q` 空或 >200 字 → 400 |
 
-响应形态：`{success, note, source, ...}`。快照命中带 `source=db_snapshot` 与 `fetched_at`。异常不抛 500。
+响应形态：`{success, note, source, ...}`。快照命中带 `source=db_snapshot` 与 `fetched_at`。异常不抛 500（AI 选基空 q 除外，返回 400）。
 
 ### 5.1 阶段 2 口径
 
@@ -145,6 +147,46 @@ uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级�
 
 限制：规则不是预测；持仓为季报截面；不构成投资建议。
 
+### 5.3 AI 选基（`POST /fund-market-ai-pick`）
+
+交互式，**不写 `fund_market_snapshot`、不进 30min 内存缓存**。路由 `asyncio.to_thread(build_ai_pick)`；DeepSeek 同步 httpx（8s 超时）也在该线程内，失败降级纯规则，不阻塞事件循环。
+
+**参数**
+- `q`（必填，≤200 字）：自然语言
+- `top_n`（可选，1–20，默认 10）
+
+**约束字段**（`constraints[] = {key, value, source: rule|llm}`）
+- `fund_type`：股票型 / 混合型 / 债券型 / 货币 / 指数 / ETF / QDII / FOF / REITs / 商品。显式类型按 `fund_details.fund_type` **前缀**（股票型/混合型/债券型）或关键词匹配；未提类型 → 权益类（股票型+混合型），note 说明
+- `scale_min`：亿元下限（「5亿以上」「不要太小」→5）
+- `vol_max`：近 1 年年化波动率上限（「稳健/波动小」→15）
+- `dd_max`：近 1 年最大回撤上限（绝对值，%）
+- `ret_min` + `ret_period`：`1m|3m|6m|1y|3y|5y|ytd`，对照 `return_*`
+- `sectors[]`：新能源 / 医药 / 科技 / AI / 半导体 / 消费 / 红利 / 军工 / 通信 / 电子 / 银行 / 券商 …
+- `style`：大盘 / 小盘 / 价值 / 成长
+- `tenure_min`：在任经理最短任职年（`fund_manager_tenure.is_current=1`）
+- `hold_period`：长期 / 短期建议（不硬筛）
+- `weights`：`return / stability / sector / scale`
+
+**打分（0–100）**
+- 基础分 40
+- 收益/稳健分位池 35：候选池内 `ret_period` 收益高分位、波动/回撤低分位，按权重分配
+- 赛道分最高 20：2026Q2（或最新完整季）股票持仓中，sectors 关键词匹配 sw_l1/l2/l3 的市值占比 ×20
+- 规模分最高 5：>50 亿满分，1–50 亿线性
+- 默认权重 收益 0.35 / 稳健 0.35 / 赛道 0.2 / 规模 0.1；出现「波动/稳健」稳健 +0.15 并扣收益；「高收益/成长性」相反
+- 赛道映射预构建为内存 dict，**30min 失效**，复用 `ai_themes` 持仓读取，禁止每次全表扫
+
+**硬筛选**：类型、规模、`volatility_1y`、`max_drawdown_1y`（绝对值）、`establish_date`≤today-1y（默认成立满 1 年）、`ret_min`、`tenure_min`。无匹配 → `count=0` + note，不伪造。
+
+**LLM**
+- 规则 NLU 先行，再把原文 + 规则 JSON 交给 DeepSeek chat（thinking 关闭，5s 超时，`FIN_DATA_AI_PICK_LLM_TIMEOUT` 可覆盖；httpx connect/read 同超时、不重试）
+- LLM 非空字段覆盖规则，`source=llm`
+- 无 key / 超时 / 非 JSON → 纯规则，`note` 含「LLM 解析不可用，降级规则引擎」
+
+**口径**
+- 只读 ifund；规模亿元为最新披露；持仓季报截面（页面标注「数据截至 {quarter}」）
+- 理由模板引用真实数值（波动/回撤/收益分位/赛道占比/规模/经理任期）
+- 页面显著提示：历史业绩不代表未来表现，基金投资有风险
+
 ## 6. 9 大类映射（`fund_details.fund_type` 关键词，先后即优先级）
 
 1. **REITs** ← `REIT` / `房地产信托`
@@ -172,11 +214,12 @@ uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级�
 ## 8. 前端
 
 - `apps/dashboard/static/findata/page_fund_market.js`，`FD.registerPage('fund-market', init)`
-- tab 分组：市场 5 + 增强 5 + **AI 洞察**（赛道押注 / 抱团预警 / 日报）
-- 表格沿用 `simpleTable`；周报/日报把 markdown 转成 h3/h4/table；抱团信号卡片 warn 橙 / info 蓝
+- tab 分组：市场 5 + 增强 5 + **AI 洞察**（赛道押注 / 抱团预警 / 日报 / **AI 选基**）
+- 表格沿用 `simpleTable`；周报/日报把 markdown 转成 h3/h4/table；抱团信号卡片 warn 橙 / info 蓝；AI 选基为约束芯片 + 结果卡片（评分条 / 指标 / 理由）
 - ECharts 先 dispose 再动 DOM；赛道集中度柱状 Y 轴为「只」
-- api `timeoutMs` 默认 45000，持仓/风格/经理/周报/AI 60000；失败 `showError`
-- 双 HTML 引入：`new_index.html` + `index.html`，`?v=20260822143000`
+- api `timeoutMs` 默认 45000，持仓/风格/经理/周报/AI 60000，AI 选基 POST 30000；失败 `showError`
+- AI 选基不进 `refreshAll`（交互式：textarea + 开始选基 / 换一批）
+- 双 HTML 引入：`new_index.html` + `index.html`，`?v=20260822150000`
 
 ## 9. 已知限制
 

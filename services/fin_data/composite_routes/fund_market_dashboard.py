@@ -5,6 +5,7 @@
 并发模型：快照/缓存命中走事件循环；实时聚合（SQLite + tushare HTTP）经
 asyncio.to_thread 进线程池，避免单 worker 堵死事件循环。
 异常一律 200 + {success:false, note}，不抛 500。
+AI 选基 POST 例外：空 q / 超 200 字 → 400；无快照、无 30min 缓存。
 """
 
 from __future__ import annotations
@@ -14,12 +15,15 @@ import logging
 import time
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from core.fund_market import (
+    AI_PICK_Q_MAX,
     PERIOD_MAP,
     annotate_from_snapshot,
     build_ai_herding,
+    build_ai_pick,
     build_ai_themes,
     build_companies,
     build_daily_brief,
@@ -212,3 +216,34 @@ async def fund_market_ai_herding():
 async def fund_market_daily_brief():
     """基金市场日报：读快照拼装 markdown + sections，规则引擎非 LLM。"""
     return await _cached_endpoint("daily_brief", build_daily_brief, "daily_brief")
+
+
+class FundMarketAiPickIn(BaseModel):
+    q: str = ""
+    top_n: int | None = Field(default=10, ge=1, le=20)
+
+
+@router.post("/fund-market-ai-pick")
+async def fund_market_ai_pick(body: FundMarketAiPickIn):
+    """自然语言选基。交互式：to_thread，无快照、无 30min 缓存。"""
+    q = (body.q or "").strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="q 不能为空")
+    if len(q) > AI_PICK_Q_MAX:
+        raise HTTPException(status_code=400, detail=f"q 不能超过 {AI_PICK_Q_MAX} 字")
+    top_n = 10 if body.top_n is None else int(body.top_n)
+    try:
+        data = await asyncio.to_thread(build_ai_pick, q, top_n)
+        if not isinstance(data, dict):
+            raise RuntimeError("empty builder result")
+        return data
+    except Exception as exc:  # noqa: BLE001
+        log.exception("fund-market ai-pick fail")
+        return {
+            "success": False,
+            "error": str(exc)[:300],
+            "constraints": [],
+            "count": 0,
+            "candidates": [],
+            "note": "选基失败，未伪造数据",
+        }

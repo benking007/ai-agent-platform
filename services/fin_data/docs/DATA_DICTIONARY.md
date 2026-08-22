@@ -945,7 +945,7 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 基金市场看板 **13** 端点预聚合 JSON（**无新表**；`endpoint` 键扩展）；读链 = 内存 30min → 当日快照 → ifund 实时 |
+| 用途 | 基金市场看板 **13** 端点预聚合 JSON（**无新表**；`endpoint` 键扩展）；读链 = 内存 30min → 当日快照 → ifund 实时。**AI 选基**（`POST /fund-market-ai-pick`）不写本表、无新表，实时读 ifund |
 | 来源 / 频率 | `crawl/crawl_fund_market.py` 工作日 08:42（cron_tasks `fund_market_snapshot`，`42 8 * * 0-4`）；端点 miss 时实时回写（失败仅日志） |
 | 关键字段 | `id` PK；`snap_date` DATE；`endpoint` VARCHAR(32)：阶段 1 `overview/types/performance/etf/flows` + 阶段 2 `companies/holdings/style/managers/report` + 阶段 3 `ai_themes/ai_herding/daily_brief`；`payload` JSON；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
 
