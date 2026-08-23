@@ -1162,13 +1162,13 @@
   function pmThemeColors() {
     var dark = document.documentElement.getAttribute('data-theme') === 'dark';
     return {
-      accent: dark ? '#D97757' : '#C96442',
-      oi: dark ? '#86A789' : '#3F8559',
-      axis: dark ? '#A39E90' : '#8A8578',
-      split: dark ? '#3A3832' : '#E5E1D8',
-      tipBg: dark ? '#2A2824' : '#ffffff',
-      tipBorder: dark ? '#3A3832' : '#E5E1D8',
-      tipText: dark ? '#F5F3EE' : '#2D2B26',
+      accent: dark ? '#1677FF' : '#1677FF',
+      oi: dark ? '#3C8618' : '#389E0D',
+      axis: dark ? '#7D7D7D' : '#8C8C8C',
+      split: dark ? '#424242' : '#D9D9D9',
+      tipBg: dark ? '#1F1F1F' : '#ffffff',
+      tipBorder: dark ? '#424242' : '#D9D9D9',
+      tipText: dark ? '#E5E5E5' : '#1F1F1F',
     };
   }
 
@@ -1378,11 +1378,11 @@
     var labels = [];
     var i;
     for (i = 0; i < dates.length; i++) labels.push(shortTradeDate(dates[i]));
-    var areaColor = 'rgba(201, 100, 66, 0.22)';
+    var areaColor = 'rgba(22, 119, 255, 0.22)';
     if (echartsLib && echartsLib.graphic && echartsLib.graphic.LinearGradient) {
       areaColor = new echartsLib.graphic.LinearGradient(0, 0, 0, 1, [
-        { offset: 0, color: 'rgba(201, 100, 66, 0.35)' },
-        { offset: 1, color: 'rgba(201, 100, 66, 0.02)' },
+        { offset: 0, color: 'rgba(22, 119, 255, 0.35)' },
+        { offset: 1, color: 'rgba(22, 119, 255, 0.02)' },
       ]);
     }
     return {

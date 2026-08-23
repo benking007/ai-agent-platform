@@ -6,55 +6,57 @@
 /* ---------- Palette ---------- */
 :root {
   color-scheme: light;
-  /* Warm neutrals (Claude cream) */
-  --bg-app:        #F5F3EE;          /* page bg — warm cream */
-  --bg-sidebar:    #F0EEE6;          /* sidebar — slightly darker cream */
-  --bg-card:       #FFFFFF;          /* pure card */
-  --bg-subtle:     #FAF8F3;          /* inset/muted surface */
-  --bg-hover:      #EDE9DE;          /* hover tint */
+  /* Neutrals — Ant Design light */
+  --bg-app:        #F5F5F5;          /* antd colorBgLayout */
+  --bg-sidebar:    #FFFFFF;          /* antd Menu light bg */
+  --bg-card:       #FFFFFF;          /* antd colorBgContainer */
+  --bg-subtle:     #FAFAFA;          /* antd fill secondary */
+  --bg-hover:      #F5F5F5;          /* antd controlItemBgHover */
 
-  /* Text (warm greys, no cold blue) */
-  --text:          #2D2B26;
-  --text-soft:     #5B584F;
-  --text-muted:    #8A8578;
+  /* Text — antd colorText levels */
+  --text:          rgba(0, 0, 0, 0.88);
+  --text-soft:     rgba(0, 0, 0, 0.65);
+  --text-muted:    rgba(0, 0, 0, 0.45);
 
-  /* Accent — Claude terracotta */
-  --accent:        #C96442;          /* primary */
-  --accent-hover:  #B24F30;
-  --accent-soft:   rgba(201, 100, 66, 0.12);
-  --accent-ring:   rgba(201, 100, 66, 0.22);
+  /* Accent — antd colorPrimary #1677ff */
+  --accent:        #1677FF;          /* primary */
+  --accent-hover:  #4096FF;
+  --accent-soft:   rgba(22, 119, 255, 0.10);
+  --accent-ring:   rgba(22, 119, 255, 0.22);
 
-  /* Semantics */
-  --success:       #5E8E4E;          /* warm green */
-  --warning:       #C48B27;
-  --danger:        #B23C3C;
+  /* Semantics — antd success/warning/error */
+  --success:       #52C41A;
+  --warning:       #FAAD14;
+  --danger:        #FF4D4F;
 
   /* A-share convention: red up, green down */
-  --rise:          #C43A3A;
-  --fall:          #3F8559;
+  --rise:          #F5222D;
+  --fall:          #389E0D;
 
-  /* Borders & dividers */
-  --border:        #E5E1D8;
-  --border-soft:   #EDE9DE;
+  /* Borders & dividers — antd colorBorder */
+  --border:        #D9D9D9;
+  --border-soft:   #F0F0F0;
 
-  /* Elevation */
-  --shadow-sm:     0 1px 2px rgba(45, 43, 38, 0.04);
-  --shadow:        0 2px 8px rgba(45, 43, 38, 0.06);
-  --shadow-lg:     0 8px 24px rgba(45, 43, 38, 0.10);
+  /* Elevation — antd boxShadow tokens */
+  --shadow-sm:     0 1px 2px 0 rgba(0, 0, 0, 0.03), 0 1px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px 0 rgba(0, 0, 0, 0.02);
+  --shadow:        0 6px 16px 0 rgba(0, 0, 0, 0.08), 0 3px 6px -4px rgba(0, 0, 0, 0.12), 0 9px 28px 8px rgba(0, 0, 0, 0.05);
+  --shadow-lg:     0 12px 32px 8px rgba(0, 0, 0, 0.10), 0 8px 16px -4px rgba(0, 0, 0, 0.08);
 
   /* Layout */
   --sidebar-w:     232px;
   --topbar-h:      56px;
-  --radius-sm:     6px;
-  --radius:        10px;
-  --radius-lg:     14px;
+  --radius-sm:     6px;              /* antd borderRadius */
+  --radius:        8px;              /* antd borderRadiusLG */
+  --radius-lg:     12px;
 
   /* Motion */
   --t: 0.18s ease;
 
   /* Typography */
-  --font-sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
-               "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+               "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB",
+               "Microsoft YaHei", "Noto Sans", sans-serif,
+               "Apple Color Emoji", "Segoe UI Emoji";
   --font-serif: "Copernicus", "Source Serif 4", "Iowan Old Style",
                 "Apple Garamond", "Baskerville", "Times New Roman", Georgia,
                 "Songti SC", "Noto Serif SC", serif;
@@ -63,33 +65,33 @@
 
 html[data-theme="dark"] {
   color-scheme: dark;
-  --bg-app:        #262624;
-  --bg-sidebar:    #1F1E1C;
-  --bg-card:       #2F2D2A;
-  --bg-subtle:     #2A2826;
-  --bg-hover:      #38352F;
+  --bg-app:        #000000;          /* antd colorBgLayout */
+  --bg-sidebar:    #141414;          /* antd colorBgContainer */
+  --bg-card:       #141414;          /* antd colorBgContainer */
+  --bg-subtle:     #1F1F1F;          /* antd colorBgElevated */
+  --bg-hover:      #262626;          /* antd controlItemBgHover */
 
-  --text:          #EDE9E0;
-  --text-soft:     #B8B3A7;
-  --text-muted:    #8A8578;
+  --text:          rgba(255, 255, 255, 0.85);
+  --text-soft:     rgba(255, 255, 255, 0.65);
+  --text-muted:    rgba(255, 255, 255, 0.45);
 
-  --accent:        #D97757;
-  --accent-hover:  #E18C70;
-  --accent-soft:   rgba(217, 119, 87, 0.15);
-  --accent-ring:   rgba(217, 119, 87, 0.28);
+  --accent:        #1677FF;
+  --accent-hover:  #4096FF;
+  --accent-soft:   rgba(22, 119, 255, 0.18);
+  --accent-ring:   rgba(22, 119, 255, 0.30);
 
-  --success:       #7AAE66;
-  --warning:       #D9A542;
-  --danger:        #D96464;
-  --rise:          #E25555;
-  --fall:          #5CA373;
+  --success:       #49AA19;
+  --warning:       #D89614;
+  --danger:        #DC4446;
+  --rise:          #E84749;          /* A股涨 · antd dark red */
+  --fall:          #3C8618;          /* A股跌 · antd dark green */
 
-  --border:        #3D3B38;
-  --border-soft:   #363431;
+  --border:        #424242;          /* antd colorBorder */
+  --border-soft:   #303030;          /* antd colorBorderSecondary */
 
-  --shadow-sm:     0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow:        0 2px 8px rgba(0, 0, 0, 0.32);
-  --shadow-lg:     0 10px 28px rgba(0, 0, 0, 0.45);
+  --shadow-sm:     0 1px 2px 0 rgba(0, 0, 0, 0.45);
+  --shadow:        0 6px 16px 0 rgba(0, 0, 0, 0.24), 0 3px 6px -4px rgba(0, 0, 0, 0.32), 0 9px 28px 8px rgba(0, 0, 0, 0.20);
+  --shadow-lg:     0 12px 32px 8px rgba(0, 0, 0, 0.40);
 }
 
 /* ---------- Reset ---------- */
@@ -243,7 +245,7 @@ img { max-width: 100%; display: block; }
   gap: 16px;
 }
 html[data-theme="dark"] .topbar {
-  background: rgba(38, 38, 36, 0.82);
+  background: rgba(0, 0, 0, 0.82);
 }
 
 .topbar-left  { display: flex; align-items: center; gap: 12px; }
@@ -568,6 +570,8 @@ textarea:focus {
 .data-table tbody tr { transition: background var(--t); }
 .data-table tbody tr:hover { background: var(--bg-subtle); }
 .data-table tr.row-stripe { background: var(--bg-subtle); }
+.ant-table { font-size: 13px; }
+.ant-table-tbody > tr.row-stripe > td { background: var(--bg-subtle); }
 .data-table tr.expand-row td {
   background: var(--bg-subtle);
   font-size: 12px;
@@ -590,12 +594,12 @@ textarea:focus {
   white-space: nowrap;
 }
 .badge-primary { background: var(--accent-soft);             color: var(--accent-hover); }
-.badge-success { background: rgba(94, 142, 78, 0.14);        color: var(--success); }
-.badge-danger  { background: rgba(178, 60, 60, 0.12);        color: var(--danger); }
-.badge-warning { background: rgba(196, 139, 39, 0.15);       color: var(--warning); }
-html[data-theme="dark"] .badge-success { background: rgba(122, 174, 102, 0.18); }
-html[data-theme="dark"] .badge-danger  { background: rgba(217, 100, 100, 0.18); }
-html[data-theme="dark"] .badge-warning { background: rgba(217, 165, 66, 0.18); }
+.badge-success { background: rgba(82, 196, 26, 0.12);        color: var(--success); }
+.badge-danger  { background: rgba(255, 77, 79, 0.12);        color: var(--danger); }
+.badge-warning { background: rgba(250, 173, 20, 0.12);       color: var(--warning); }
+html[data-theme="dark"] .badge-success { background: rgba(73, 169, 25, 0.18); }
+html[data-theme="dark"] .badge-danger  { background: rgba(220, 68, 70, 0.18); }
+html[data-theme="dark"] .badge-warning { background: rgba(216, 150, 20, 0.18); }
 
 /* ---------- Rise / Fall ---------- */
 .rise, .text-up   { color: var(--rise) !important; }
@@ -604,8 +608,8 @@ html[data-theme="dark"] .badge-warning { background: rgba(217, 165, 66, 0.18); }
 .text-muted       { color: var(--text-muted) !important; }
 
 /* ---------- Tier (industry leaders) ---------- */
-.tier-1 { color: #B24F30; font-weight: 700; }
-.tier-2 { color: #C48B27; font-weight: 600; }
+.tier-1 { color: var(--accent-hover); font-weight: 700; }
+.tier-2 { color: var(--warning); font-weight: 600; }
 .tier-3 { color: var(--text-soft); font-weight: 500; }
 
 /* ---------- Progress bar ---------- */

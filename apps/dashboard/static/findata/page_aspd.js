@@ -137,7 +137,7 @@
     if (!/^\d{6}$/.test(code)) { alert('代码必须 6 位数字'); return; }
     var btn = $('aspd-research-btn');
     btn.disabled = true; btn.textContent = '查询中...';
-    showResults('研报列表 · ' + code, '', '<div class="state-loading">加载中...</div>');
+    showResults('研报列表 · ' + code, '', '<div class="state-loading"></div>');
     try {
       var data = await api('aspd/research/reports?code=' + code + '&max_pages=' + pages);
       if (seq !== requestSeq) return;
@@ -203,7 +203,7 @@
     if (!/^\d{6}$/.test(code)) { alert('代码必须 6 位数字'); return; }
     var btn = $('aspd-anns-btn');
     btn.disabled = true; btn.textContent = '查询中...';
-    showResults('公告 · ' + code, '', '<div class="state-loading">加载中...</div>');
+    showResults('公告 · ' + code, '', '<div class="state-loading"></div>');
     try {
       var url = 'aspd/announcements?code=' + code + '&page_size=' + ps;
       if (key) url += '&search_key=' + encodeURIComponent(key);
@@ -254,7 +254,7 @@
     if (!/^\d{6}$/.test(code)) { alert('代码必须 6 位数字'); return; }
     var btn = $('aspd-eps-btn');
     btn.disabled = true; btn.textContent = '查询中...';
-    showResults('一致预期 EPS · ' + code, '', '<div class="state-loading">加载中...</div>');
+    showResults('一致预期 EPS · ' + code, '', '<div class="state-loading"></div>');
     try {
       var data = await api('aspd/eps-forecast?code=' + code);
       if (seq !== requestSeq) return;
@@ -320,7 +320,7 @@
     if (!/^\d{6}$/.test(code)) { alert('代码必须 6 位数字'); return; }
     var btn = $('aspd-f10-btn');
     btn.disabled = true; btn.textContent = '加载中...';
-    showResults('F10 · ' + code + ' / ' + cat, '', '<div class="state-loading">通达信 TCP 7709 读取中...</div>');
+    showResults('F10 · ' + code + ' / ' + cat, '', '<div class="state-loading"></div>');
     try {
       var url = 'aspd/f10?code=' + code +
         '&categories=' + encodeURIComponent(cat) +
@@ -370,7 +370,7 @@
     if (!codes) { alert('请输入代码'); return; }
     var btn = $('aspd-quote-btn');
     btn.disabled = true; btn.textContent = '查询中...';
-    showResults('五档实时盘口', '', '<div class="state-loading">通达信 TCP 7709 查询中...</div>');
+    showResults('五档实时盘口', '', '<div class="state-loading"></div>');
     try {
       var data = await api('aspd/quote/realtime?codes=' + encodeURIComponent(codes));
       if (seq !== requestSeq) return;
@@ -427,7 +427,7 @@
     if (!/^\d{6}$/.test(code)) { alert('代码必须 6 位数字'); return; }
     var btn = $('aspd-trans-btn');
     btn.disabled = true; btn.textContent = '查询中...';
-    showResults('逐笔成交 · ' + code, '', '<div class="state-loading">通达信 TCP 7709 查询中...</div>');
+    showResults('逐笔成交 · ' + code, '', '<div class="state-loading"></div>');
     try {
       var data = await api('aspd/transaction/recent?codes=' + encodeURIComponent(code) +
         '&offset=' + encodeURIComponent(offset));
@@ -483,7 +483,7 @@
     var btn = $('aspd-mf-btn');
     btn.disabled = true; btn.textContent = '查询中...';
     var title = '资金流 · ' + code + ' / ' + (gran === 'minute' ? '分钟' : '日级 120');
-    showResults(title, '', '<div class="state-loading">加载中...</div>');
+    showResults(title, '', '<div class="state-loading"></div>');
     try {
       var path = gran === 'minute' ? 'aspd/moneyflow/minute' : 'aspd/moneyflow/daily120';
       var data = await api(path + '?code=' + code);
@@ -523,7 +523,7 @@
     if (sourcesLoaded) return;
     var box = $('aspd-sources-content');
     if (!box) return;
-    box.innerHTML = '<div class="state-loading">加载中...</div>';
+    box.innerHTML = '<div class="state-loading"></div>';
     try {
       var data = await api('aspd/sources');
       var endpoints = (data && data.endpoints) || [];

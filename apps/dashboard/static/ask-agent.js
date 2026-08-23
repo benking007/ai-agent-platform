@@ -151,6 +151,15 @@
     if (sel) sel.removeAllRanges();
     if (!text) return;
 
+    // 若右侧 AI 金融分析师处于收起态，先自动展开（不挤占中间内容 → 悬浮可收起）
+    try {
+      if (window.AgentComposer && typeof window.AgentComposer.expand === 'function') {
+        window.AgentComposer.expand();
+      }
+    } catch (err) {
+      if (window.console) console.warn('[ask-agent] expand failed:', err);
+    }
+
     var finalText = truncate(text);
 
     if (window.AgentComposer && typeof window.AgentComposer.inject === 'function') {

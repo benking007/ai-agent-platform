@@ -86,13 +86,13 @@
   function themeColors() {
     var dark = document.documentElement.getAttribute('data-theme') === 'dark';
     return {
-      accent: dark ? '#D97757' : '#C96442',
-      line2: dark ? '#86A789' : '#3F8559',
-      axis: dark ? '#A39E90' : '#8A8578',
-      split: dark ? '#3A3832' : '#E5E1D8',
-      tipBg: dark ? '#2A2824' : '#ffffff',
-      tipBorder: dark ? '#3A3832' : '#E5E1D8',
-      tipText: dark ? '#F5F3EE' : '#2D2B26'
+      accent: dark ? '#1677FF' : '#1677FF',
+      line2: dark ? '#3C8618' : '#389E0D',
+      axis: dark ? '#7D7D7D' : '#8C8C8C',
+      split: dark ? '#424242' : '#D9D9D9',
+      tipBg: dark ? '#1F1F1F' : '#ffffff',
+      tipBorder: dark ? '#424242' : '#D9D9D9',
+      tipText: dark ? '#E5E5E5' : '#1F1F1F'
     };
   }
 
@@ -291,13 +291,13 @@
       tbody.appendChild(el('tr', {}, empty));
     } else {
       for (i = 0; i < rows.length; i++) {
-        tr = el('tr', {});
+        tr = el('tr', { className: i % 2 ? 'row-stripe' : '' });
         for (j = 0; j < rows[i].length; j++) tr.appendChild(el('td', {}, rows[i][j]));
         tbody.appendChild(tr);
       }
     }
     return el('div', { style: { overflowX: 'auto' } },
-      el('table', { className: 'table' }, thead, tbody)
+      el('table', { className: 'data-table' }, thead, tbody)
     );
   }
 

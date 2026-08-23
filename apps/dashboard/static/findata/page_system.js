@@ -1085,7 +1085,7 @@
         container.append(el('h5', { style: { fontSize: '12px', color: 'var(--danger)', marginTop: '10px' } }, '错误'));
         container.append(el('pre', {
           style: {
-            background: 'rgba(178, 60, 60, 0.08)',
+            background: 'rgba(255, 77, 79, 0.08)',
             padding: '10px 12px',
             borderRadius: '6px',
             fontSize: '12px',

@@ -1,5 +1,8 @@
 /**
  * Docs page - recursive document browser and multi-format preview.
+ *
+ * 数据链路（单源）：docsState.listCache / fileCache，仍由 ensureDirectoryLoaded / ensureFileLoaded 填充。
+ * React 已挂载 → renderDocsReact() 只读同一份 state；否则走原 renderDocTree / renderPreviewShell。
  */
 
 let docsCurrentPath = '';
@@ -33,7 +36,61 @@ const docsState = {
   fileCache: new Map(),
   filePromises: new Map(),
   entryByPath: new Map(),
+  previewError: null,
 };
+
+let docsReactEnabled = false;
+let _docsReactSetState = null;
+const _docsReactCache = { tick: 0, error: null, loading: false };
+
+function setDocsViewMode(mode) {
+  const native = document.getElementById('docs-native-root');
+  const host = document.querySelector('#page-docs > .page-container');
+  if (mode === 'react') {
+    if (native) native.style.display = 'none';
+    if (host) {
+      host.style.display = '';
+      host.style.padding = '0';
+      host.style.flex = 'none';
+    }
+  } else {
+    if (native) native.style.display = '';
+    if (host) host.style.display = 'none';
+  }
+}
+
+function docsUseReact() {
+  if (docsReactEnabled && renderDocsReact()) {
+    setDocsViewMode('react');
+    return true;
+  }
+  return false;
+}
+
+function renderDocsReact() {
+  if (typeof _docsReactSetState === 'function') {
+    _docsReactCache.tick += 1;
+    _docsReactSetState({
+      tick: _docsReactCache.tick,
+      error: _docsReactCache.error,
+      loading: _docsReactCache.loading,
+    });
+    return true;
+  }
+  return false;
+}
+
+function getDocsAntdRuntime() {
+  try {
+    const rt = (window.FD && window.FD.antd) || window.__FD_ANTD || {};
+    const React = rt.React || window.React;
+    const antd = rt.antd || window.antd;
+    if (React && antd && typeof React.createElement === 'function' && React.Component) {
+      return { React: React, antd: antd };
+    }
+  } catch (err) { /* vendor 未就绪 */ }
+  return null;
+}
 
 async function loadDocs() {
   ensureDocsStyles();
@@ -48,8 +105,12 @@ async function loadDocs() {
   }
 
   docsState.initialized = true;
-  treeEl.innerHTML = '<div class="loading"><span class="spinner"></span>加载目录...</div>';
-  previewEl.innerHTML = '<div class="doc-preview-empty">加载目录...</div>';
+  _docsReactCache.loading = true;
+  _docsReactCache.error = null;
+  if (!(docsReactEnabled && renderDocsReact())) {
+    treeEl.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+    previewEl.innerHTML = '<div class="doc-preview-empty">加载目录...</div>';
+  }
 
   try {
     const rootData = await ensureDirectoryLoaded(DOCS_ROOT_PATH);
@@ -70,8 +131,16 @@ async function loadDocs() {
         console.warn('Failed to preload docs directory:', entry.path, error);
       }
     }));
+    _docsReactCache.loading = false;
     renderDocBrowser();
   } catch (error) {
+    _docsReactCache.loading = false;
+    _docsReactCache.error = error;
+    if (docsReactEnabled && renderDocsReact()) {
+      setDocsViewMode('react');
+      return;
+    }
+    setDocsViewMode('native');
     treeEl.innerHTML = `<p style="color:var(--danger);padding:12px;font-size:13px">加载失败: ${escapeHtml(error.message)}</p>`;
     previewEl.innerHTML = `<div class="doc-preview-empty">加载失败: ${escapeHtml(error.message)}</div>`;
   }
@@ -135,6 +204,11 @@ async function selectDirectory(path, options) {
 }
 
 function renderDocBrowser() {
+  if (docsReactEnabled && renderDocsReact()) {
+    setDocsViewMode('react');
+    return;
+  }
+  setDocsViewMode('native');
   renderDocTree();
   if (docsState.selectedType === 'file') {
     const cachedFile = docsState.fileCache.get(docsState.selectedPath);
@@ -145,6 +219,7 @@ function renderDocBrowser() {
 }
 
 function renderDocTree() {
+  if (docsUseReact()) return;
   const treeEl = getDocTreeEl();
   if (!treeEl) return;
 
@@ -237,11 +312,13 @@ function createTreeStatusRow(text, depth) {
 }
 
 function renderDirectoryPanel(path) {
+  docsState.previewError = null;
+  if (docsUseReact()) return;
   const normalizedPath = normalizePath(path);
   const directoryData = docsState.listCache.get(normalizedPath);
 
   if (!directoryData) {
-    renderPreviewShell(buildBreadcrumbs(null, normalizedPath), '目录', createLoadingNode('加载目录...'));
+    renderPreviewShell(buildBreadcrumbs(null, normalizedPath), '目录', createLoadingNode());
     return;
   }
 
@@ -309,10 +386,14 @@ function createFileListRow(entry) {
 }
 
 function renderFileLoading(entry) {
-  renderPreviewShell(buildFileBreadcrumbs(null, entry), '文件', createLoadingNode('加载文件...'));
+  docsState.previewError = null;
+  if (docsUseReact()) return;
+  renderPreviewShell(buildFileBreadcrumbs(null, entry), '文件', createLoadingNode());
 }
 
 function renderFilePreview(file) {
+  docsState.previewError = null;
+  if (docsUseReact()) return;
   const body = document.createElement('div');
   const ext = getExtension(file.name || file.path);
   const content = file.content == null ? '' : String(file.content);
@@ -344,6 +425,7 @@ function renderFilePreview(file) {
 }
 
 function renderUnsupportedFile(entry) {
+  if (docsUseReact()) return;
   const file = normalizeFileData(entry || {}, entry ? entry.path : '', entry || {});
   const body = document.createElement('div');
   body.className = 'doc-unsupported';
@@ -360,6 +442,8 @@ function renderUnsupportedFile(entry) {
 }
 
 function renderFileError(entry, error) {
+  docsState.previewError = { type: 'file', path: entry && entry.path, message: (error && error.message) || String(error) };
+  if (docsUseReact()) return;
   const body = document.createElement('div');
   body.className = 'doc-error-box';
   body.textContent = `读取失败: ${error.message}`;
@@ -367,6 +451,8 @@ function renderFileError(entry, error) {
 }
 
 function renderDirectoryError(path, error) {
+  docsState.previewError = { type: 'dir', path: path, message: (error && error.message) || String(error) };
+  if (docsUseReact()) return;
   const body = document.createElement('div');
   body.className = 'doc-error-box';
   body.textContent = `加载失败: ${error.message}`;
@@ -419,7 +505,7 @@ function renderPreviewShell(crumbs, metaText, bodyNode) {
   previewEl.replaceChildren(header, body);
 }
 
-function createLoadingNode(text) {
+function createLoadingNode(text = '') {
   const loading = document.createElement('div');
   loading.className = 'loading doc-loading';
   loading.innerHTML = `<span class="spinner"></span>${escapeHtml(text)}`;
@@ -638,7 +724,7 @@ function highlightCodeLine(line, language) {
 
 function highlightMarkdownCodeBlocks() {
   if (!window.hljs || !window.hljs.highlightElement) return;
-  document.querySelectorAll('#doc-preview .doc-md-preview pre code').forEach((code) => {
+  document.querySelectorAll('#doc-preview .doc-md-preview pre code, .fd-docs-react .doc-md-preview pre code').forEach((code) => {
     try {
       window.hljs.highlightElement(code);
     } catch (error) {
@@ -696,7 +782,7 @@ function parseCsv(content) {
 }
 
 function enhanceMarkdownTables() {
-  document.querySelectorAll('#doc-preview .doc-md-preview table').forEach((table) => {
+  document.querySelectorAll('#doc-preview .doc-md-preview table, .fd-docs-react .doc-md-preview table').forEach((table) => {
     if (table.parentElement && table.parentElement.classList.contains('md-table-wrap')) return;
     const wrap = document.createElement('div');
     wrap.className = 'md-table-wrap';
@@ -968,3 +1054,299 @@ function formatSize(bytes) {
 }
 
 window.renderMarkdown = renderMarkdown;
+
+function docsTreeKey(path) {
+  return path === '' || path == null ? '__root__' : path;
+}
+
+function docsPathFromKey(key) {
+  return key === '__root__' ? DOCS_ROOT_PATH : key;
+}
+
+function buildDocsTreeData() {
+  function childrenOf(path) {
+    const dir = docsState.listCache.get(normalizePath(path));
+    if (!dir) return undefined;
+    return sortEntries(dir.entries).map(function (entry) {
+      const node = {
+        key: docsTreeKey(entry.path),
+        title: entry.name,
+        isLeaf: entry.type !== 'dir',
+        entry: entry,
+      };
+      if (entry.type === 'dir' && docsState.expandedPaths.has(entry.path)) {
+        const kids = childrenOf(entry.path);
+        if (kids) node.children = kids;
+      }
+      return node;
+    });
+  }
+  return [{
+    key: '__root__',
+    title: 'root',
+    isLeaf: false,
+    entry: { name: 'root', path: DOCS_ROOT_PATH, type: 'dir' },
+    children: docsState.expandedPaths.has(DOCS_ROOT_PATH) ? (childrenOf(DOCS_ROOT_PATH) || []) : undefined,
+  }];
+}
+
+function createDocsPageClass(React, antd) {
+  const h = React.createElement;
+  const Card = antd.Card;
+  const Table = antd.Table;
+  const Tree = antd.Tree;
+  const Spin = antd.Spin;
+  const Empty = antd.Empty;
+  const Alert = antd.Alert;
+  const Breadcrumb = antd.Breadcrumb;
+  const Tag = antd.Tag;
+
+  function DocsPage(props) {
+    React.Component.call(this, props);
+    this.state = {
+      tick: _docsReactCache.tick,
+      error: _docsReactCache.error,
+      loading: _docsReactCache.loading,
+    };
+    this.onTreeSelect = this.onTreeSelect.bind(this);
+    this.onTreeExpand = this.onTreeExpand.bind(this);
+  }
+  DocsPage.prototype = Object.create(React.Component.prototype);
+  DocsPage.prototype.constructor = DocsPage;
+
+  DocsPage.prototype.componentDidMount = function () {
+    const self = this;
+    _docsReactSetState = function (next) { self.setState(next); };
+    if (window.FD) window.FD.renderDocsReact = renderDocsReact;
+    setDocsViewMode('react');
+    this.setState({
+      tick: _docsReactCache.tick,
+      error: _docsReactCache.error,
+      loading: _docsReactCache.loading,
+    });
+    this.highlightPreview();
+  };
+
+  DocsPage.prototype.componentDidUpdate = function () {
+    this.highlightPreview();
+  };
+
+  DocsPage.prototype.componentWillUnmount = function () {
+    if (_docsReactSetState) _docsReactSetState = null;
+    setDocsViewMode('native');
+  };
+
+  DocsPage.prototype.highlightPreview = function () {
+    try {
+      enhanceMarkdownTables();
+      highlightMarkdownCodeBlocks();
+    } catch (err) { /* highlight 可选 */ }
+  };
+
+  DocsPage.prototype.onTreeSelect = function (keys, info) {
+    const entry = info && info.node && info.node.entry;
+    if (!entry || entry.type === 'dir') {
+      selectDirectory(entry ? entry.path : DOCS_ROOT_PATH, { toggle: true });
+      return;
+    }
+    loadDocContent(entry.path, entry);
+  };
+
+  DocsPage.prototype.onTreeExpand = function (keys) {
+    const next = new Set();
+    (keys || []).forEach(function (k) { next.add(docsPathFromKey(k)); });
+    next.add(DOCS_ROOT_PATH);
+    docsState.expandedPaths = next;
+    renderDocBrowser();
+    (keys || []).forEach(function (k) {
+      const path = docsPathFromKey(k);
+      if (!docsState.listCache.has(path) && !docsState.listPromises.has(path)) {
+        ensureDirectoryLoaded(path).then(function () { renderDocBrowser(); }).catch(function (err) {
+          renderDirectoryError(path, err);
+        });
+      }
+    });
+  };
+
+  DocsPage.prototype.renderPreview = function () {
+    const previewError = docsState.previewError;
+    if (previewError) {
+      return h(Alert, {
+        type: 'error',
+        showIcon: true,
+        message: previewError.type === 'dir' ? '目录加载失败' : '文件读取失败',
+        description: previewError.message || '未知错误',
+      });
+    }
+
+    if (docsState.selectedType === 'file') {
+      const file = docsState.fileCache.get(docsState.selectedPath);
+      const entry = docsState.entryByPath.get(docsState.selectedPath) || { path: docsState.selectedPath, name: basename(docsState.selectedPath), type: 'file' };
+      if (!file) {
+        if (!isPreviewSupported(entry)) {
+          return h('div', { className: 'doc-unsupported' },
+            h('h4', null, '暂不支持预览'),
+            h('div', null, '名称: ' + (entry.name || '未知文件')),
+            h('div', null, '大小: ' + (entry.size != null ? formatSize(entry.size) : '—'))
+          );
+        }
+        return h(Spin, { tip: '读取文件…' }, h('div', { style: { minHeight: 80 } }));
+      }
+      const ext = getExtension(file.name || file.path);
+      const content = file.content == null ? '' : String(file.content);
+      if (DOCS_MARKDOWN_EXTENSIONS.has(ext)) {
+        return h('div', { className: 'md-preview doc-md-preview', dangerouslySetInnerHTML: { __html: renderMarkdown(content) } });
+      }
+      if (ext === '.csv') {
+        return h('div', { dangerouslySetInnerHTML: { __html: renderCsv(content) } });
+      }
+      if (DOCS_TEXT_EXTENSIONS.has(ext)) {
+        return h('div', { dangerouslySetInnerHTML: { __html: renderTextWithLineNumbers(content, ext) } });
+      }
+      return h('div', { className: 'doc-unsupported' },
+        h('h4', null, '暂不支持预览'),
+        h('div', null, file.name || basename(file.path))
+      );
+    }
+
+    const dir = docsState.listCache.get(normalizePath(docsState.currentPath));
+    if (!dir) {
+      return h(Spin, { tip: '加载目录…' }, h('div', { style: { minHeight: 80 } }));
+    }
+    const entries = sortEntries(dir.entries);
+    if (!entries.length) {
+      return h(Empty, { description: '目录为空', image: Empty.PRESENTED_IMAGE_SIMPLE });
+    }
+    const rows = entries.map(function (e, idx) {
+      return {
+        key: e.path || String(idx),
+        name: e.name,
+        type: e.type,
+        size: e.type === 'file' && e.size != null ? formatSize(e.size) : '—',
+        modified: formatModified(e.modified),
+        entry: e,
+      };
+    });
+    return h(Table, {
+      size: 'small',
+      pagination: false,
+      dataSource: rows,
+      columns: [
+        { title: '名称', dataIndex: 'name', key: 'name', render: function (text, row) {
+          return (row.type === 'dir' ? '📁 ' : '📄 ') + text;
+        } },
+        { title: '类型', dataIndex: 'type', key: 'type', width: 80, render: function (t) {
+          return h(Tag, null, t === 'dir' ? '目录' : '文件');
+        } },
+        { title: '大小', dataIndex: 'size', key: 'size', width: 110 },
+        { title: '修改时间', dataIndex: 'modified', key: 'modified', width: 180 },
+      ],
+      onRow: function (row) {
+        return {
+          style: { cursor: 'pointer' },
+          onClick: function () {
+            if (row.entry.type === 'dir') selectDirectory(row.entry.path, { expandOnly: true });
+            else loadDocContent(row.entry.path, row.entry);
+          },
+        };
+      },
+      locale: { emptyText: h(Empty, { description: '目录为空', image: Empty.PRESENTED_IMAGE_SIMPLE }) },
+    });
+  };
+
+  DocsPage.prototype.render = function () {
+    if (this.state.loading && !docsState.listCache.has(DOCS_ROOT_PATH) && !this.state.error) {
+      return h('div', { style: { minHeight: 200, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+        h(Spin, { tip: '加载文档目录…' }, h('div', { style: { minHeight: 80 } }))
+      );
+    }
+    if (this.state.error && !docsState.listCache.has(DOCS_ROOT_PATH)) {
+      return h(Alert, {
+        type: 'error',
+        showIcon: true,
+        message: '文档目录加载失败',
+        description: String((this.state.error && this.state.error.message) || this.state.error || '未知错误'),
+      });
+    }
+
+    const selectedKey = docsTreeKey(docsState.selectedPath);
+    const expandedKeys = Array.from(docsState.expandedPaths).map(docsTreeKey);
+    const crumbs = docsState.selectedType === 'file'
+      ? buildFileBreadcrumbs(docsState.fileCache.get(docsState.selectedPath), docsState.entryByPath.get(docsState.selectedPath) || { path: docsState.selectedPath })
+      : buildBreadcrumbs(docsState.listCache.get(docsState.currentPath), docsState.currentPath);
+    const dir = docsState.listCache.get(normalizePath(docsState.currentPath));
+    const entries = dir ? sortEntries(dir.entries) : [];
+    const metaText = docsState.selectedType === 'file'
+      ? (function () {
+        const file = docsState.fileCache.get(docsState.selectedPath);
+        return file ? buildFileMeta(file) : '文件';
+      })()
+      : (dir ? (entries.filter(function (e) { return e.type === 'dir'; }).length + ' 个目录 · ' + entries.filter(function (e) { return e.type === 'file'; }).length + ' 个文件') : '目录');
+
+    return h('div', { className: 'fd-docs-react' },
+      h('div', { className: 'page-header' }, h('h3', null, '📄 文档预览')),
+      h('div', { style: { display: 'flex', gap: 16, minHeight: 560, alignItems: 'stretch' } },
+        h(Card, { size: 'small', title: '目录', style: { width: 300, flex: '0 0 300px', overflow: 'auto' } },
+          h(Tree, {
+            treeData: buildDocsTreeData(),
+            selectedKeys: [selectedKey],
+            expandedKeys: expandedKeys,
+            onSelect: this.onTreeSelect,
+            onExpand: this.onTreeExpand,
+            showLine: true,
+            blockNode: true,
+          })
+        ),
+        h(Card, {
+          size: 'small',
+          style: { flex: 1, minWidth: 0 },
+          title: h(Breadcrumb, {
+            items: crumbs.map(function (c) {
+              return {
+                title: h('span', {
+                  style: { cursor: 'pointer' },
+                  onClick: function () {
+                    if (c.type === 'file') loadDocContent(c.path);
+                    else selectDirectory(c.path || DOCS_ROOT_PATH, { expandOnly: true });
+                  },
+                }, c.name),
+              };
+            }),
+          }),
+          extra: h('span', { style: { fontSize: 12, color: 'rgba(0,0,0,0.45)' } }, metaText),
+        }, this.renderPreview())
+      )
+    );
+  };
+
+  return DocsPage;
+}
+
+function tryRegisterDocsReactPage() {
+  const reg = window.FD && window.FD.registerReactPage;
+  if (typeof reg !== 'function') return false;
+  if (docsReactEnabled) return true;
+  const rt = getDocsAntdRuntime();
+  if (!rt) return false;
+  try {
+    const DocsPage = createDocsPageClass(rt.React, rt.antd);
+    reg('docs', DocsPage);
+    if (window.FD) window.FD.renderDocsReact = renderDocsReact;
+    docsReactEnabled = true;
+    return true;
+  } catch (err) {
+    docsReactEnabled = false;
+    if (window.console) console.warn('[docs] registerReactPage 失败，回退原生', err);
+    return false;
+  }
+}
+
+(function bootDocsReact() {
+  if (tryRegisterDocsReactPage()) return;
+  let tries = 20;
+  const timer = setInterval(function () {
+    tries -= 1;
+    if (tryRegisterDocsReactPage() || tries <= 0) clearInterval(timer);
+  }, 300);
+})();
+

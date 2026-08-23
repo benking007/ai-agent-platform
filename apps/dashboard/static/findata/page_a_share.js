@@ -125,13 +125,13 @@
   function themeColors() {
     var dark = document.documentElement.getAttribute('data-theme') === 'dark';
     return {
-      accent: dark ? '#D97757' : '#C96442',
-      line2: dark ? '#86A789' : '#3F8559',
-      axis: dark ? '#A39E90' : '#8A8578',
-      split: dark ? '#3A3832' : '#E5E1D8',
-      tipBg: dark ? '#2A2824' : '#ffffff',
-      tipBorder: dark ? '#3A3832' : '#E5E1D8',
-      tipText: dark ? '#F5F3EE' : '#2D2B26'
+      accent: dark ? '#1677FF' : '#1677FF',
+      line2: dark ? '#3C8618' : '#389E0D',
+      axis: dark ? '#7D7D7D' : '#8C8C8C',
+      split: dark ? '#424242' : '#D9D9D9',
+      tipBg: dark ? '#1F1F1F' : '#ffffff',
+      tipBorder: dark ? '#424242' : '#D9D9D9',
+      tipText: dark ? '#E5E5E5' : '#1F1F1F'
     };
   }
 
@@ -330,13 +330,13 @@
       tbody.appendChild(el('tr', {}, empty));
     } else {
       for (i = 0; i < rows.length; i++) {
-        tr = el('tr', {});
+        tr = el('tr', { className: i % 2 ? 'row-stripe' : '' });
         for (j = 0; j < rows[i].length; j++) tr.appendChild(el('td', {}, rows[i][j]));
         tbody.appendChild(tr);
       }
     }
     return el('div', { style: { overflowX: 'auto' } },
-      el('table', { className: 'table' }, thead, tbody)
+      el('table', { className: 'data-table' }, thead, tbody)
     );
   }
 
@@ -348,11 +348,11 @@
     var n = Number(pctile);
     if (!isFinite(n)) return 'transparent';
     n = Math.max(0, Math.min(100, n));
-    if (n < 20) return 'rgba(59,130,246,0.28)';
-    if (n < 40) return 'rgba(134,167,137,0.28)';
-    if (n < 60) return 'rgba(163,158,144,0.22)';
-    if (n < 80) return 'rgba(217,119,87,0.32)';
-    return 'rgba(192,57,43,0.38)';
+    if (n < 20) return 'rgba(22,119,255,0.28)';
+    if (n < 40) return 'rgba(82,196,26,0.28)';
+    if (n < 60) return 'rgba(140,140,140,0.22)';
+    if (n < 80) return 'rgba(250,140,22,0.32)';
+    return 'rgba(255,77,79,0.38)';
   }
 
   function heatGrid(items) {
@@ -370,7 +370,7 @@
           padding: '8px 10px',
           borderRadius: '6px',
           background: heatColor(pct),
-          border: '1px solid var(--border, #E5E1D8)'
+          border: '1px solid var(--border, #D9D9D9)'
         }
       },
         el('div', { style: { fontSize: '12px', fontWeight: '600' } }, it.name || it.ts_code || '—'),
@@ -397,7 +397,7 @@
         el('div', { style: {
           width: n + '%',
           height: '100%',
-          background: n < 30 ? '#3B82F6' : (n < 55 ? '#86A789' : (n < 70 ? '#D97757' : '#C0392B')),
+          background: n < 30 ? '#4096FF' : (n < 55 ? '#52C41A' : (n < 70 ? '#FA8C16' : '#FF4D4F')),
           borderRadius: '8px'
         } })
       ),
@@ -1093,10 +1093,10 @@
   }
 
   function signalColor(level) {
-    if (level === '极冷' || level === '低位机会') return 'rgba(59,130,246,0.22)';
-    if (level === '极热' || level === '高位风险') return 'rgba(192,57,43,0.22)';
-    if (level === '无') return 'rgba(163,158,144,0.18)';
-    return 'rgba(134,167,137,0.22)';
+    if (level === '极冷' || level === '低位机会') return 'rgba(22,119,255,0.22)';
+    if (level === '极热' || level === '高位风险') return 'rgba(255,77,79,0.22)';
+    if (level === '无') return 'rgba(140,140,140,0.18)';
+    return 'rgba(82,196,26,0.22)';
   }
 
   function renderAiCycle(data) {

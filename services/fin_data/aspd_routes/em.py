@@ -324,12 +324,61 @@ def aspd_moneyflow_daily120(
             source="eastmoney.push2his.fflow",
         )
     except EmHttpError as e:
+        # 东财 push2his.fflow 对本机 IP 风控（502/断连），退避无效 → 切 Tushare moneyflow 兜底
         log.warning(
-            "aspd.moneyflow.daily120.upstream_failed code=%s err=%s status=%s",
+            "aspd.moneyflow.daily120.upstream_failed code=%s err=%s status=%s → tushare fallback",
             code, e, e.status_code,
         )
+        rows = _tushare_moneyflow_daily(code, limit=120)
+        if rows:
+            return {"code": code, "unit": "元", "records": rows, "fallback_source": "tushare"}
         return service_unavailable(str(e), source="eastmoney.push2his.fflow", url=e.url)
 
     klines = ((data.get("data") or {}).get("klines")) or []
     rows = parse_fflow_klines(klines)
     return {"code": code, "unit": "元", "records": rows}
+
+
+def _tushare_moneyflow_daily(code: str, limit: int = 120) -> list[dict[str, Any]]:
+    """Tushare moneyflow 日级资金流兜底（东财不可达时）。
+
+    输出结构与 parse_fflow_klines 对齐：{time, main_net, small_net, mid_net, large_net, super_net}。
+    Tushare net_*_amount 单位是万元，转成元（×10000）与东财口径一致。
+    """
+    from datetime import datetime as _dt, timedelta as _td
+
+    from routes.tushare.routes_util import call as _ts_call
+    from routes.tushare.routes_util import df_to_records as _df_to_records
+
+    ts_code = f"{code}.SH" if code.startswith("6") else f"{code}.SZ"
+    end = _dt.now().strftime("%Y%m%d")
+    start = (_dt.now() - _td(days=210)).strftime("%Y%m%d")
+    try:
+        df = _ts_call("moneyflow", ts_code=ts_code, start_date=start, end_date=end)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("moneyflow tushare fallback fail code=%s err=%r", code, exc)
+        return []
+    rows = _df_to_records(df)
+    rows.sort(key=lambda r: str(r.get("trade_date") or ""), reverse=True)
+
+    def _wan_to_yuan(v: Any) -> float:
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return 0.0
+        return f * 10000.0
+
+    def _net(buy_key: str, sell_key: str) -> float:
+        return _wan_to_yuan(r.get(buy_key)) - _wan_to_yuan(r.get(sell_key))
+
+    out: list[dict[str, Any]] = []
+    for r in rows[:limit]:
+        out.append({
+            "time": str(r.get("trade_date") or ""),
+            "main_net": _wan_to_yuan(r.get("net_mf_amount")),
+            "small_net": _net("buy_sm_amount", "sell_sm_amount"),
+            "mid_net": _net("buy_md_amount", "sell_md_amount"),
+            "large_net": _net("buy_lg_amount", "sell_lg_amount"),
+            "super_net": _net("buy_elg_amount", "sell_elg_amount"),
+        })
+    return out

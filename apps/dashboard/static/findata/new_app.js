@@ -280,14 +280,101 @@ function formatTime(dateStr) {
   });
 }
 
-function showLoading(container) {
+function getAntdRuntime() {
+  try {
+    const rt = (window.FD && window.FD.antd) || window.__FD_ANTD;
+    const R = (rt && rt.React) || window.React;
+    const RD = (rt && rt.ReactDOM) || window.ReactDOM;
+    const antdLib = (rt && rt.antd) || window.antd;
+    if (R && RD && antdLib && typeof R.createElement === 'function' && typeof RD.createRoot === 'function') {
+      return { React: R, ReactDOM: RD, antd: antdLib };
+    }
+  } catch (err) { /* vendor 未就绪则走原生回退 */ }
+  return null;
+}
+
+function disposeAntdStateRoot(target) {
+  if (!target) return;
+  if (target.__fdAntdStateRoot) {
+    try { target.__fdAntdStateRoot.unmount(); } catch (err) { /* ignore */ }
+    target.__fdAntdStateRoot = null;
+  }
+  if (target.__fdTableRoot) {
+    try { target.__fdTableRoot.unmount(); } catch (err) { /* ignore */ }
+    target.__fdTableRoot = null;
+  }
+}
+
+function antdThemeProps(antdLib) {
+  const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+  const algorithm = antdLib.theme
+    ? (dark ? antdLib.theme.darkAlgorithm : antdLib.theme.defaultAlgorithm)
+    : undefined;
+  return {
+    locale: (antdLib.locales && antdLib.locales.zh_CN) || undefined,
+    theme: algorithm ? { algorithm: algorithm } : undefined,
+  };
+}
+
+function renderAntdState(target, className, vnode) {
+  const rt = getAntdRuntime();
+  if (!rt) return false;
+  try {
+    disposeAntdStateRoot(target);
+    target.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = className;
+    const host = document.createElement('div');
+    wrap.appendChild(host);
+    target.appendChild(wrap);
+    const root = rt.ReactDOM.createRoot(host);
+    target.__fdAntdStateRoot = root;
+    const h = rt.React.createElement;
+    root.render(h(rt.antd.ConfigProvider, antdThemeProps(rt.antd), vnode));
+    return true;
+  } catch (err) {
+    disposeAntdStateRoot(target);
+    if (window.console) console.warn('[fin-data] antd state fallback:', err);
+    return false;
+  }
+}
+
+function showLoading(container, message) {
   const target = typeof container === 'string' ? $(container) : container;
   if (!target) return;
+  const tip = message || '加载中…';
+  try {
+    const rt = getAntdRuntime();
+    if (rt && rt.antd.Spin) {
+      const h = rt.React.createElement;
+      // 统一加载效果：仅 spinner，不显示下方 tip 文字
+      const ok = renderAntdState(
+        target,
+        'state-loading',
+        h(rt.antd.Spin, { size: 'large' },
+          h('div', { style: { minHeight: 48, minWidth: 48 } }),
+        ),
+      );
+      if (ok) {
+        const wrap = target.querySelector('.state-loading');
+        if (wrap && !wrap.querySelector('.spinner')) {
+          const sp = document.createElement('span');
+          sp.className = 'spinner';
+          sp.setAttribute('aria-hidden', 'true');
+          sp.style.display = 'none';
+          wrap.insertBefore(sp, wrap.firstChild);
+        }
+        return;
+      }
+    }
+  } catch (err) {
+    if (window.console) console.warn('[fin-data] antd showLoading fallback:', err);
+  }
+  disposeAntdStateRoot(target);
   target.innerHTML = '';
   target.append(
     el('div', { className: 'state-loading' },
       el('span', { className: 'spinner' }),
-      el('span', {}, '加载中…'),
     ),
   );
 }
@@ -295,6 +382,21 @@ function showLoading(container) {
 function showEmpty(container, message = '暂无数据') {
   const target = typeof container === 'string' ? $(container) : container;
   if (!target) return;
+  try {
+    const rt = getAntdRuntime();
+    if (rt && rt.antd.Empty) {
+      const h = rt.React.createElement;
+      const ok = renderAntdState(
+        target,
+        'state-empty',
+        h(rt.antd.Empty, { description: message }),
+      );
+      if (ok) return;
+    }
+  } catch (err) {
+    if (window.console) console.warn('[fin-data] antd showEmpty fallback:', err);
+  }
+  disposeAntdStateRoot(target);
   target.innerHTML = '';
   target.append(el('div', { className: 'state-empty' }, message));
 }
@@ -302,13 +404,134 @@ function showEmpty(container, message = '暂无数据') {
 function showError(container, message = '加载失败') {
   const target = typeof container === 'string' ? $(container) : container;
   if (!target) return;
+  try {
+    const rt = getAntdRuntime();
+    const Alert = rt && rt.antd.Alert;
+    const Result = rt && rt.antd.Result;
+    if (rt && (Alert || Result)) {
+      const h = rt.React.createElement;
+      const vnode = Alert
+        ? h(Alert, { type: 'error', showIcon: true, message: message })
+        : h(Result, { status: 'error', title: message });
+      const ok = renderAntdState(target, 'state-error', vnode);
+      if (ok) return;
+    }
+  } catch (err) {
+    if (window.console) console.warn('[fin-data] antd showError fallback:', err);
+  }
+  disposeAntdStateRoot(target);
   target.innerHTML = '';
   target.append(el('div', { className: 'state-error' }, message));
 }
 
-function renderTable(container, columns, data, options = {}) {
+function makeFdDomCell(React) {
+  return function FdDomCell(props) {
+    const hostRef = React.useRef(null);
+    const effect = React.useLayoutEffect || React.useEffect;
+    effect(function () {
+      const host = hostRef.current;
+      if (!host) return;
+      while (host.firstChild) host.removeChild(host.firstChild);
+      if (props.node) host.appendChild(props.node);
+    }, [props.node]);
+    return React.createElement('span', { ref: hostRef, className: 'fd-antd-cell-host' });
+  };
+}
+
+function toAntdCellChild(h, React, FdDomCell, content) {
+  if (content == null || content === false) return '';
+  const t = typeof content;
+  if (t === 'string' || t === 'number' || t === 'boolean') return content;
+  if (content && typeof content === 'object' && content.$$typeof) return content;
+  if (typeof Node !== 'undefined' && content instanceof Node) {
+    return h(FdDomCell, { node: content });
+  }
+  return String(content);
+}
+
+function renderTableAntd(target, columns, data, options) {
+  const rt = getAntdRuntime();
+  const Table = rt && rt.antd && rt.antd.Table;
+  if (!rt || !Table) return false;
+  try {
+    disposeAntdStateRoot(target);
+    target.innerHTML = '';
+    const host = document.createElement('div');
+    host.className = options.className || '';
+    target.appendChild(host);
+    const root = rt.ReactDOM.createRoot(host);
+    target.__fdTableRoot = root;
+    const h = rt.React.createElement;
+    const FdDomCell = makeFdDomCell(rt.React);
+    const cols = Array.isArray(columns) ? columns : [];
+    const rows = Array.isArray(data) ? data : [];
+    const dataSource = rows.map(function (row, rowIdx) {
+      return { __fdRaw: row, __fdRowIdx: rowIdx, key: 'fd-row-' + rowIdx };
+    });
+    const antdCols = cols.map(function (col, colIdx) {
+      return {
+        key: (col && col.key != null ? String(col.key) : 'col') + '-' + colIdx,
+        dataIndex: col && col.key,
+        title: col ? col.label : '',
+        width: col && col.width ? col.width : undefined,
+        align: (col && col.align) || 'left',
+        render: function (_value, record) {
+          const rowIdx = record && record.__fdRowIdx != null ? record.__fdRowIdx : 0;
+          const rawRow = record && record.__fdRaw;
+          const safeRow = rawRow && typeof rawRow === 'object' ? rawRow : {};
+          const raw = safeRow[col && col.key];
+          let content = raw ?? '';
+          try {
+            content = col && col.render ? col.render(raw, safeRow, rowIdx) : content;
+          } catch (err) {
+            console.error('[fin-data] table cell render error:', {
+              column: col && col.key,
+              row: safeRow,
+              error: err,
+            });
+            content = '--';
+          }
+          return toAntdCellChild(h, rt.React, FdDomCell, content);
+        },
+      };
+    });
+    const tableProps = {
+      size: 'small',
+      pagination: false,
+      columns: antdCols,
+      dataSource: dataSource,
+      className: options.className || undefined,
+      rowClassName: function (_record, index) {
+        return index % 2 === 1 ? 'row-stripe' : '';
+      },
+      locale: { emptyText: options.emptyText || '暂无数据' },
+    };
+    if (options.onRowClick) {
+      tableProps.onRow = function (record) {
+        return {
+          onClick: function () {
+            const rawRow = record && record.__fdRaw;
+            const safeRow = rawRow && typeof rawRow === 'object' ? rawRow : {};
+            const rowIdx = record && record.__fdRowIdx != null ? record.__fdRowIdx : 0;
+            options.onRowClick(safeRow, rowIdx);
+          },
+          style: { cursor: 'pointer' },
+        };
+      };
+    }
+    root.render(h(rt.antd.ConfigProvider, antdThemeProps(rt.antd), h(Table, tableProps)));
+    return true;
+  } catch (err) {
+    disposeAntdStateRoot(target);
+    if (window.console) console.warn('[fin-data] antd table fallback:', err);
+    return false;
+  }
+}
+
+function renderTableNative(container, columns, data, options = {}) {
   const target = typeof container === 'string' ? $(container) : container;
   if (!target) return;
+  disposeAntdStateRoot(target);
   target.innerHTML = '';
 
   const rows = Array.isArray(data) ? data : [];
@@ -367,6 +590,13 @@ function renderTable(container, columns, data, options = {}) {
   });
   table.append(tbody);
   target.append(table);
+}
+
+function renderTable(container, columns, data, options = {}) {
+  const target = typeof container === 'string' ? $(container) : container;
+  if (!target) return;
+  if (renderTableAntd(target, columns, data, options)) return;
+  renderTableNative(target, columns, data, options);
 }
 
 /* ===== 导出全局工具 ===== */
@@ -679,6 +909,7 @@ const NAV_ITEMS = [
   {
     key: 'us', label: '美股', icon: '🇺🇸', shortLabel: '美股',
     children: [
+      { key: 'us-board', label: '美股看板', icon: '📊', shortLabel: '看板' },
       { key: 'us-temp',  label: '美股温度', icon: '🌡️', shortLabel: '温度' },
       { key: 'us-query', label: '美股数据', icon: '🔎', shortLabel: '数据' },
     ],
@@ -686,6 +917,7 @@ const NAV_ITEMS = [
   {
     key: 'hk', label: '港股', icon: '🇭🇰', shortLabel: '港股',
     children: [
+      { key: 'hk-board', label: '港股看板', icon: '📊', shortLabel: '看板' },
       { key: 'hk-query', label: '港股数据', icon: '🔎', shortLabel: '数据' },
     ],
   },
@@ -720,6 +952,7 @@ const NAV_ITEMS = [
   {
     key: 'manage', label: '管理', icon: '⚙️', shortLabel: '管理',
     children: [
+      { key: 'data-board', label: '数据大盘', icon: '📊', shortLabel: '大盘' },
       { key: 'jobs', label: '任务', icon: '📋', shortLabel: '任务' },
       { key: 'system', label: '系统', icon: '⚙️', shortLabel: '系统' },
     ],
@@ -741,8 +974,10 @@ const PAGE_INIT = {
   conditions: null,
   leaders: null,
   trade: null,
+  'us-board': null,
   'us-temp': null,
   'us-query': null,
+  'hk-board': null,
   'hk-query': null,
   precious: null,
   bond: null,
@@ -752,6 +987,7 @@ const PAGE_INIT = {
   'macro-board': null,
   'macro-query': null,
   'bond-query': null,
+  'data-board': null,
   jobs: null,
   system: null,
 };
@@ -1184,7 +1420,7 @@ function loadJobsModule() {
   }
   window.__FD_JOBS_MODULE_PROMISE = new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = '/static/findata/page_jobs.js?v=20260819jobs';
+    script.src = '/static/findata/page_jobs.js?v=20260822jobs2';
     script.async = false;
     script.onload = resolve;
     script.onerror = () => reject(new Error('任务页脚本加载失败'));
@@ -1195,6 +1431,60 @@ function loadJobsModule() {
 loadJobsModule().catch((error) => {
   console.error('[fin-data] jobs module load failed:', error);
 });
+
+function loadDataBoardModule() {
+  if (window.__FD_DATABOARD_MODULE_PROMISE) return window.__FD_DATABOARD_MODULE_PROMISE;
+  const existing = Array.from(document.scripts).find((script) => {
+    return (script.src || '').includes('/static/findata/page_data_board.js');
+  });
+  if (existing) {
+    window.__FD_DATABOARD_MODULE_PROMISE = Promise.resolve();
+    return window.__FD_DATABOARD_MODULE_PROMISE;
+  }
+  window.__FD_DATABOARD_MODULE_PROMISE = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/static/findata/page_data_board.js?v=20260823dbv2';
+    script.async = false;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error('数据大盘脚本加载失败'));
+    document.head.appendChild(script);
+  });
+  return window.__FD_DATABOARD_MODULE_PROMISE;
+}
+loadDataBoardModule().catch((error) => {
+  console.error('[fin-data] data-board module load failed:', error);
+});
+
+function isDataBoardHash() {
+  return location.hash.replace(/^#/, '').split('?')[0] === 'data-board';
+}
+
+function bootstrapDataBoardDeepLink() {
+  if (!isDataBoardHash()) return;
+  loadDataBoardModule()
+    .then(() => {
+      if (typeof window.switchPage === 'function') {
+        var findataPage = document.getElementById('page-findata');
+        if (findataPage && !findataPage.classList.contains('active')) {
+          window.switchPage('findata');
+          return;
+        }
+      }
+      if (window.FD && typeof window.FD.init === 'function') {
+        window.FD.init();
+      }
+    })
+    .catch((error) => {
+      console.error('[fin-data] data-board deep-link bootstrap failed:', error);
+    });
+}
+
+window.addEventListener('hashchange', bootstrapDataBoardDeepLink);
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bootstrapDataBoardDeepLink, { once: true });
+} else {
+  bootstrapDataBoardDeepLink();
+}
 
 // 不再自动 init —— dashboard 在切到 fin-data page 时调 window.FD.init()。
 // 保留 idempotent 标志，多次调用只生效一次。
@@ -1241,3 +1531,6 @@ window.FD.refreshCurrentPage = function () {
   }
   activatePage(page);
 };
+
+// phase-B: antd Menu 数据源（fd-antd.js 使用）——放在文件末尾，确保 const NAV_ITEMS 已初始化
+window.FD.NAV_ITEMS = NAV_ITEMS;

@@ -20,6 +20,87 @@
   let marketPulseRequestSeq = 0;
   let marketPulseActive = false;
 
+  function getDashAntd() {
+    try {
+      var rt = (window.FD && window.FD.antd) || window.__FD_ANTD || {};
+      var React = rt.React || window.React;
+      var ReactDOM = rt.ReactDOM || window.ReactDOM;
+      var antd = rt.antd || window.antd;
+      if (React && ReactDOM && antd
+        && typeof React.createElement === 'function'
+        && typeof ReactDOM.createRoot === 'function') {
+        return { React: React, ReactDOM: ReactDOM, antd: antd };
+      }
+    } catch (err) { /* vendor 未就绪则走原生回退 */ }
+    return null;
+  }
+
+  function dashAntdTheme(antdLib) {
+    var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    var algorithm = antdLib.theme
+      ? (dark ? antdLib.theme.darkAlgorithm : antdLib.theme.defaultAlgorithm)
+      : undefined;
+    return {
+      locale: (antdLib.locales && antdLib.locales.zh_CN) || undefined,
+      theme: algorithm ? { algorithm: algorithm } : undefined,
+    };
+  }
+
+  function quoteTone(change) {
+    var n = Number(change);
+    if (!isFinite(n) || n === 0) return { color: undefined, className: '' };
+    if (n > 0) return { color: 'var(--rise)', className: 'rise' };
+    return { color: 'var(--fall)', className: 'fall' };
+  }
+
+  function pctTone(pct) {
+    var cls = pct && pct.className;
+    if (cls === 'text-up' || cls === 'rise') return 'var(--rise)';
+    if (cls === 'text-down' || cls === 'fall') return 'var(--fall)';
+    return undefined;
+  }
+
+  function disposeDashAntdRoot(target) {
+    if (!target) return;
+    if (target.__fdAntdRoot) {
+      try { target.__fdAntdRoot.unmount(); } catch (err) { /* ignore */ }
+      target.__fdAntdRoot = null;
+    }
+    if (target.__fdAntdStateRoot) {
+      try { target.__fdAntdStateRoot.unmount(); } catch (err) { /* ignore */ }
+      target.__fdAntdStateRoot = null;
+    }
+    if (target.__fdTableRoot) {
+      try { target.__fdTableRoot.unmount(); } catch (err) { /* ignore */ }
+      target.__fdTableRoot = null;
+    }
+    target.__fdAntdMount = null;
+    target.__fdAntdPaint = null;
+  }
+
+  function ensureDashAntdRoot(target) {
+    var rt = getDashAntd();
+    if (!rt || !target) return null;
+    if (target.__fdAntdRoot && target.__fdAntdMount && target.contains(target.__fdAntdMount)) {
+      return { rt: rt, root: target.__fdAntdRoot };
+    }
+    disposeDashAntdRoot(target);
+    try {
+      target.innerHTML = '';
+      var mount = document.createElement('div');
+      mount.className = 'fd-dash-antd-host';
+      target.appendChild(mount);
+      var root = rt.ReactDOM.createRoot(mount);
+      target.__fdAntdRoot = root;
+      target.__fdAntdMount = mount;
+      return { rt: rt, root: root };
+    } catch (err) {
+      disposeDashAntdRoot(target);
+      if (window.console) console.warn('[dashboard] antd root fallback:', err);
+      return null;
+    }
+  }
+
   function initDashboard() {
     startIndicesAutoRefresh();
     loadAggregator();
@@ -31,7 +112,14 @@
     loadHotTopics();
     startMarketPulseAutoRefresh();
     updateTime();
+    // 主题切换（data-theme → antd darkAlgorithm）联动：重取数据触发 antd root 重渲
+    window.addEventListener('fd-theme-change', themeRepaint);
     return cleanupDashboard;
+  }
+
+  function themeRepaint() {
+    loadIndices({ showInitialLoading: false, silent: true });
+    loadAggregator();
   }
 
   /* ---- 1. 四大指数行情 ---- */
@@ -43,6 +131,79 @@
       second: '2-digit',
       hour12: false,
     });
+  }
+
+  function paintIndicesToolbarAntd() {
+    var toolbar = $('dashboard-indices-toolbar');
+    var paint = toolbar && toolbar.__fdAntdPaint;
+    if (typeof paint !== 'function') return false;
+    try {
+      paint();
+      return true;
+    } catch (err) {
+      if (window.console) console.warn('[dashboard] antd toolbar paint fallback:', err);
+      return false;
+    }
+  }
+
+  function mountIndicesToolbarAntd(toolbar) {
+    var rt = getDashAntd();
+    var Tag = rt && rt.antd.Tag;
+    var Button = rt && rt.antd.Button;
+    if (!rt || !Tag || !Button || !toolbar) return false;
+    if (toolbar.dataset.antdMounted === '1' && typeof toolbar.__fdAntdPaint === 'function') return true;
+    try {
+      Array.prototype.forEach.call(toolbar.children, function (child) {
+        if (child.className !== 'fd-dash-toolbar-antd') child.style.display = 'none';
+      });
+      var mount = toolbar.querySelector('.fd-dash-toolbar-antd');
+      if (!mount) {
+        mount = document.createElement('div');
+        mount.className = 'fd-dash-toolbar-antd';
+        mount.style.display = 'inline-flex';
+        mount.style.alignItems = 'center';
+        mount.style.gap = '8px';
+        mount.style.flexWrap = 'wrap';
+        toolbar.appendChild(mount);
+      }
+      if (toolbar.__fdAntdRoot) {
+        try { toolbar.__fdAntdRoot.unmount(); } catch (err) { /* ignore */ }
+      }
+      var root = rt.ReactDOM.createRoot(mount);
+      toolbar.__fdAntdRoot = root;
+      var h = rt.React.createElement;
+      function paint() {
+        root.render(h(rt.antd.ConfigProvider, dashAntdTheme(rt.antd),
+          h('span', {
+            style: { display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+          },
+            h(Tag, { color: indicesActive ? 'success' : 'default' },
+              indicesActive ? '自动刷新中' : '自动刷新暂停'),
+            h('span', {
+              className: 'text-muted',
+              style: { fontSize: 12, fontVariantNumeric: 'tabular-nums' },
+            }, indicesRefreshing ? '刷新中…' : (indicesLastRefresh ? ('上次 ' + indicesLastRefresh) : '上次 --')),
+            h(Button, {
+              size: 'small',
+              loading: !!indicesRefreshing,
+              disabled: !!indicesRefreshing,
+              onClick: function () { refreshIndicesNow(); },
+            }, indicesRefreshing ? '刷新中…' : '刷新'),
+          ),
+        ));
+      }
+      toolbar.__fdAntdPaint = paint;
+      paint();
+      toolbar.dataset.antdMounted = '1';
+      return true;
+    } catch (err) {
+      Array.prototype.forEach.call(toolbar.children, function (child) {
+        if (child.className === 'fd-dash-toolbar-antd') return;
+        child.style.display = '';
+      });
+      if (window.console) console.warn('[dashboard] antd toolbar fallback:', err);
+      return false;
+    }
   }
 
   function ensureIndicesToolbar() {
@@ -75,8 +236,8 @@
           title: '刷新指数行情',
         }, '刷新'),
       );
-      // 挂到 header 的 auto-container 中，与标题水平对齐
-      var autoHdr = document.getElementById('dashboard-indices-auto-container');
+      // 挂到 header 的 auto-container 中，与标题水平对齐（fd-scope 内查询，避开壳总览）
+      var autoHdr = $('dashboard-indices-auto-container');
       if (autoHdr) {
         autoHdr.innerHTML = '';
         autoHdr.appendChild(toolbar);
@@ -89,9 +250,10 @@
     if (refreshBtn) {
       refreshBtn.onclick = function () { refreshIndicesNow(); };
     }
+    mountIndicesToolbarAntd(toolbar);
   }
 
-  function updateIndicesToolbar() {
+  function updateIndicesToolbarNative() {
     const badge = $('dashboard-indices-auto-badge');
     if (badge) {
       badge.className = indicesActive ? 'badge badge-success' : 'badge badge-muted';
@@ -110,6 +272,11 @@
       refreshBtn.disabled = indicesRefreshing;
       refreshBtn.textContent = indicesRefreshing ? '刷新中…' : '刷新';
     }
+  }
+
+  function updateIndicesToolbar() {
+    updateIndicesToolbarNative();
+    paintIndicesToolbarAntd();
   }
 
   function clearIndicesTimer() {
@@ -152,9 +319,17 @@
   }
 
   function cleanupDashboard() {
+    window.removeEventListener('fd-theme-change', themeRepaint);
     cleanupIndicesRefresh();
     cleanupHotTopicsLoad();
     cleanupMarketPulseRefresh();
+    disposeDashAntdRoot($('dashboard-indices'));
+    disposeDashAntdRoot($('dashboard-aggregator-content'));
+    var toolbar = $('dashboard-indices-toolbar');
+    if (toolbar) {
+      disposeDashAntdRoot(toolbar);
+      toolbar.dataset.antdMounted = '';
+    }
   }
 
   function refreshIndicesNow() {
@@ -163,7 +338,7 @@
     loadIndices({ showInitialLoading: false }).finally(scheduleNextIndicesRefresh);
   }
 
-  function renderIndices(container, items) {
+  function renderIndicesNative(container, items) {
     container.innerHTML = '';
     items.forEach(function (item) {
       const change = Number(item.change) || 0;
@@ -185,6 +360,67 @@
       );
     });
     container.dataset.hasIndexData = '1';
+  }
+
+  function renderIndicesAntd(container, items) {
+    var host = ensureDashAntdRoot(container);
+    if (!host) return false;
+    var rt = host.rt;
+    var Statistic = rt.antd.Statistic;
+    var Card = rt.antd.Card;
+    if (!Statistic) return false;
+    try {
+      var mount = container.__fdAntdMount;
+      if (mount) {
+        mount.style.display = 'grid';
+        mount.style.gridTemplateColumns = 'repeat(auto-fit, minmax(180px, 1fr))';
+        mount.style.gap = '14px';
+        mount.style.gridColumn = '1 / -1';
+        mount.style.width = '100%';
+      }
+      var h = rt.React.createElement;
+      var cards = items.map(function (item, idx) {
+        var change = Number(item.change) || 0;
+        var tone = quoteTone(change);
+        var pct = formatPctValue(item.changePercent || item.change_percent);
+        var sign = change >= 0 ? '+' : '';
+        var changeText = sign + Number(change).toFixed(2) + ' (' + pct.text + ')';
+        var lastPrice = item.last != null ? item.last : item.price;
+        var value = lastPrice != null && lastPrice !== '' && isFinite(Number(lastPrice))
+          ? Number(lastPrice)
+          : '--';
+        var body = [
+          h(Statistic, {
+            title: item.name || '--',
+            value: value,
+            precision: value === '--' ? undefined : 2,
+            valueStyle: { color: tone.color, fontVariantNumeric: 'tabular-nums' },
+          }),
+          h('div', {
+            className: tone.className,
+            style: { marginTop: 4, fontSize: 12, fontWeight: 600, color: tone.color || undefined },
+          }, changeText),
+        ];
+        if (Card) {
+          return h(Card, { key: 'idx-' + idx, size: 'small', bordered: true }, body);
+        }
+        return h('div', { key: 'idx-' + idx, className: 'stat-card' }, body);
+      });
+      host.root.render(h(rt.antd.ConfigProvider, dashAntdTheme(rt.antd),
+        h(rt.React.Fragment, null, cards),
+      ));
+      container.dataset.hasIndexData = '1';
+      return true;
+    } catch (err) {
+      if (window.console) console.warn('[dashboard] antd indices fallback:', err);
+      return false;
+    }
+  }
+
+  function renderIndices(container, items) {
+    if (renderIndicesAntd(container, items)) return;
+    disposeDashAntdRoot(container);
+    renderIndicesNative(container, items);
   }
 
   async function loadIndices(options) {
@@ -334,29 +570,76 @@
     );
   }
 
-  function renderAggregator(container, results) {
+  function pickLeadQuote(quotes, preferred) {
+    var i;
+    if (preferred && preferred.length) {
+      for (i = 0; i < quotes.length; i++) {
+        var usSymbol = String(pickFirst(quotes[i], ['symbol', 'code']) || '').toUpperCase();
+        if (preferred.indexOf(usSymbol) >= 0) return quotes[i];
+      }
+    }
+    return quotes[0] || {};
+  }
+
+  function quotePct(item, keys) {
+    var pct = formatPctValue(pickFirst(item, keys));
+    if ((!pct || pct.text === '--' || pct.text === '0.00%') && item && item.current_price) {
+      var refPrice = item.last_close || item.settlement;
+      if (refPrice && refPrice > 0) {
+        var calcPct = ((item.current_price - refPrice) / refPrice) * 100;
+        pct = {
+          text: (calcPct >= 0 ? '+' : '') + calcPct.toFixed(2) + '%',
+          className: calcPct >= 0 ? 'text-up' : 'text-down',
+        };
+      }
+    }
+    return pct;
+  }
+
+  function buildAggregatorModel(results) {
     var cnQuotes = normalizedItems(settledValue(results, 0));
     var hkQuotes = normalizedItems(settledValue(results, 2));
     var metals = normalizedItems(settledValue(results, 3));
     var usQuotes = normalizedItems(settledValue(results, 4));
-
     var cnLead = cnQuotes[0] || {};
     var hkLead = hkQuotes[0] || {};
     var metalLead = metals[0] || {};
-    var usLead = null;
-    for (var i = 0; i < usQuotes.length; i++) {
-      var usSymbol = String(pickFirst(usQuotes[i], ['symbol', 'code']) || '').toUpperCase();
-      if (usSymbol === 'USINX' || usSymbol === '.INX' || usSymbol === 'SPX') {
-        usLead = usQuotes[i];
-        break;
-      }
-    }
-    usLead = usLead || usQuotes[0] || {};
-    var cnPct = formatPctValue(pickFirst(cnLead, ['changePercent', 'change_percent', 'change_pct', 'pct_chg']));
-    var hkPct = formatPctValue(pickFirst(hkLead, ['changePercent', 'change_percent', 'change_pct', 'pct_chg']));
-    var metalPct = formatPctValue(pickFirst(metalLead, ['change_percent', 'change_pct']));
-    var usPct = formatPctValue(pickFirst(usLead, ['changePercent', 'change_percent', 'change_pct', 'pct_chg']));
+    var usLead = pickLeadQuote(usQuotes, ['USINX', '.INX', 'SPX']);
+    return {
+      metrics: [
+        {
+          title: pickFirst(cnLead, ['name']) || '上证指数',
+          value: pickFirst(cnLead, ['last', 'price', 'current_price']),
+          pct: quotePct(cnLead, ['changePercent', 'change_percent', 'change_pct', 'pct_chg']),
+        },
+        {
+          title: pickFirst(hkLead, ['name']) || '恒生指数',
+          value: pickFirst(hkLead, ['last', 'price', 'current_price']),
+          pct: quotePct(hkLead, ['changePercent', 'change_percent', 'change_pct', 'pct_chg']),
+        },
+        {
+          title: pickFirst(usLead, ['name']) || '标普500',
+          value: pickFirst(usLead, ['last', 'price', 'current_price', 'close']),
+          pct: quotePct(usLead, ['changePercent', 'change_percent', 'change_pct', 'pct_chg']),
+        },
+        {
+          title: pickFirst(metalLead, ['name']) || '伦敦金',
+          value: pickFirst(metalLead, ['current_price', 'last', 'price']),
+          pct: quotePct(metalLead, ['change_percent', 'change_pct']),
+        },
+      ],
+      panels: [
+        { title: 'A股指数', rows: cnQuotes, emptyText: '暂无指数' },
+        { title: '港股指数', rows: hkQuotes, emptyText: '暂无港股指数' },
+        { title: '美股指数', rows: usQuotes.slice(0, 3), emptyText: '暂无美股指数' },
+        { title: '贵金属', rows: metals, emptyText: '暂无贵金属' },
+      ],
+      failed: settledErrorCount([results[0], results[2], results[3], results[4]]),
+    };
+  }
 
+  function renderAggregatorNative(container, results) {
+    var model = buildAggregatorModel(results);
     container.innerHTML = '';
 
     var metrics = el('div', {
@@ -367,52 +650,134 @@
         marginBottom: '14px',
       },
     });
-    metrics.append(
-      aggregatorMetric(
-        pickFirst(cnLead, ['name']) || '上证指数',
-        formatNumber(pickFirst(cnLead, ['last', 'price', 'current_price']), 2),
-        cnPct.text,
-        cnPct.className ? '' : null,
-      ),
-      aggregatorMetric(
-        pickFirst(hkLead, ['name']) || '恒生指数',
-        formatNumber(pickFirst(hkLead, ['last', 'price', 'current_price']), 2),
-        hkPct.text,
-        hkPct.className ? '' : null,
-      ),
-      aggregatorMetric(
-        pickFirst(usLead, ['name']) || '标普500',
-        formatNumber(pickFirst(usLead, ['last', 'price', 'current_price', 'close']), 2),
-        usPct.text,
-        usPct.className ? '' : null,
-      ),
-      aggregatorMetric(
-        pickFirst(metalLead, ['name']) || '伦敦金',
-        formatNumber(pickFirst(metalLead, ['current_price', 'last', 'price']), 2),
-        metalPct.text,
-        metalPct.className ? '' : null,
-      ),
-    );
-
-    var detail = el('div', {
-      className: 'dashboard-aggregator-detail',
+    model.metrics.forEach(function (m) {
+      metrics.append(aggregatorMetric(
+        m.title,
+        formatNumber(m.value, 2),
+        m.pct.text,
+        m.pct.className ? '' : null,
+      ));
     });
-    detail.append(
-      compactPanel('A股指数', cnQuotes.map(miniQuoteRow), '暂无指数'),
-      compactPanel('港股指数', hkQuotes.map(miniQuoteRow), '暂无港股指数'),
-      compactPanel('美股指数', usQuotes.slice(0, 3).map(miniQuoteRow), '暂无美股指数'),
-      compactPanel('贵金属', metals.map(miniQuoteRow), '暂无贵金属'),
-    );
+
+    var detail = el('div', { className: 'dashboard-aggregator-detail' });
+    model.panels.forEach(function (p) {
+      detail.append(compactPanel(p.title, p.rows.map(miniQuoteRow), p.emptyText));
+    });
 
     container.append(metrics, detail);
 
-    var failed = settledErrorCount([results[0], results[2], results[3], results[4]]);
-    if (failed) {
+    if (model.failed) {
       container.append(el('div', {
         className: 'text-muted',
         style: { fontSize: '12px', marginTop: '10px' },
-      }, failed + ' 个端点暂不可用，已展示可用数据'));
+      }, model.failed + ' 个端点暂不可用，已展示可用数据'));
     }
+  }
+
+  function miniQuoteRowAntd(h, item) {
+    var name = pickFirst(item, ['name', 'symbol', 'code']) || '--';
+    var price = pickFirst(item, ['last', 'price', 'current_price', 'close']);
+    var pct = quotePct(item, ['changePercent', 'change_percent', 'change_pct', 'pct_chg']);
+    return h('div', {
+      style: {
+        display: 'grid',
+        gridTemplateColumns: 'minmax(72px, 1fr) minmax(66px, 82px) minmax(58px, 72px)',
+        gap: 8,
+        alignItems: 'center',
+        padding: '6px 0',
+        borderBottom: '1px solid var(--border)',
+        fontSize: 13,
+      },
+    },
+      h('span', { style: { color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, name),
+      h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, formatNumber(price, 2)),
+      h('span', {
+        className: pct.className,
+        style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: pctTone(pct) },
+      }, pct.text),
+    );
+  }
+
+  function renderAggregatorAntd(container, results) {
+    var host = ensureDashAntdRoot(container);
+    if (!host) return false;
+    var rt = host.rt;
+    var Statistic = rt.antd.Statistic;
+    var Card = rt.antd.Card;
+    var Empty = rt.antd.Empty;
+    if (!Statistic || !Card) return false;
+    try {
+      var model = buildAggregatorModel(results);
+      var h = rt.React.createElement;
+      var metricCards = model.metrics.map(function (m, idx) {
+        var color = pctTone(m.pct);
+        var num = m.value != null && m.value !== '' && isFinite(Number(m.value)) ? Number(m.value) : '--';
+        return h(Card, { key: 'agg-m-' + idx, size: 'small', bordered: true },
+          h(Statistic, {
+            title: m.title,
+            value: num,
+            precision: num === '--' ? undefined : 2,
+            valueStyle: { color: color, fontVariantNumeric: 'tabular-nums' },
+          }),
+          h('div', {
+            className: m.pct.className || '',
+            style: { marginTop: 4, fontSize: 12, color: color || 'var(--text-muted)' },
+          }, m.pct.text),
+        );
+      });
+      var panels = model.panels.map(function (p, idx) {
+        var body;
+        if (!p.rows.length) {
+          body = Empty
+            ? h(Empty, { description: p.emptyText || '暂无数据', image: Empty.PRESENTED_IMAGE_SIMPLE })
+            : h('div', { className: 'state-empty', style: { padding: '14px 10px' } }, p.emptyText || '暂无数据');
+        } else {
+          body = p.rows.map(function (row, ridx) {
+            return h('div', { key: 'row-' + ridx }, miniQuoteRowAntd(h, row));
+          });
+        }
+        return h(Card, {
+          key: 'agg-p-' + idx,
+          size: 'small',
+          bordered: true,
+          title: p.title,
+          bodyStyle: { padding: '8px 12px' },
+          headStyle: { minHeight: 36, fontSize: 12 },
+        }, body);
+      });
+      var children = [
+        h('div', {
+          key: 'agg-metrics',
+          style: {
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+            gap: 14,
+            marginBottom: 14,
+          },
+        }, metricCards),
+        h('div', { key: 'agg-detail', className: 'dashboard-aggregator-detail' }, panels),
+      ];
+      if (model.failed) {
+        children.push(h('div', {
+          key: 'agg-failed',
+          className: 'text-muted',
+          style: { fontSize: 12, marginTop: 10 },
+        }, model.failed + ' 个端点暂不可用，已展示可用数据'));
+      }
+      host.root.render(h(rt.antd.ConfigProvider, dashAntdTheme(rt.antd),
+        h('div', null, children),
+      ));
+      return true;
+    } catch (err) {
+      if (window.console) console.warn('[dashboard] antd aggregator fallback:', err);
+      return false;
+    }
+  }
+
+  function renderAggregator(container, results) {
+    if (renderAggregatorAntd(container, results)) return;
+    disposeDashAntdRoot(container);
+    renderAggregatorNative(container, results);
   }
 
   function renderPopularPanel(popularData) {

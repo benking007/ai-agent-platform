@@ -1,0 +1,163 @@
+"""美股日线镜像补数（Google Finance 源）——us_daily Tushare 无权限的替代。
+
+策略：
+  - 常用池（S&P100 核心 + 热门中概 + 常用 ETF，~130 只）逐只拉 Google Finance 页面
+    （window=1Y 日线），解析 [open, close, high, low, datetime, volume]，upsert 到
+    mirror_us_daily（ts_code 为纯代码，如 AAPL / BABA / SPY）。
+  - 一次覆盖最近 1 年日线，天然补齐 07-29 至今缺口；之后每日盘后跑一次即可增量。
+  - 限流保护：每只间隔 1.2~2s 随机，失败重试 2 次；单只失败跳过不中断。
+
+依赖：requests；复用 data_mirror._cache._upsert_mirror 落库（PYTHONPATH 需含 fin_data 根）。
+用法：.venv/bin/python3 scripts/backfill_us_daily_google.py [--limit 5] [--symbols AAPL,MSFT]
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import random
+import re
+import sys
+import time
+from datetime import datetime
+
+import requests
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from data_mirror._cache import _upsert_mirror, ensure_mirror_tables_inner  # noqa: E402
+from data_mirror._schema import TABLE_COLS  # noqa: E402
+
+UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+URL = "https://www.google.com/finance/quote/{sym}:{exch}?window=1Y"
+# 收盘时间戳：日线行 = [open, close, high, low, "YYYY-MM-DDTHH:MM:SS-04:00", volume]
+ROW_RE = re.compile(
+    r"\[(\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?),"
+    r"\"(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}-04:00\",(\d+)\]"
+)
+
+# 交易所映射（Google Finance 需带交易所后缀；映射错误 → 解析 0 行自动跳过）
+_EXCH_ETF = {"SPY", "QQQ", "DIA", "IWM", "EEM", "VTI", "VOO", "GLD", "SLV", "TLT",
+             "IEF", "HYG", "LQD", "XLE", "XLF", "XLV", "XLI", "XLY", "XLP", "XLU",
+             "XLK", "XLB", "XLRE", "SMH", "SOXX", "ARKK", "TQQQ", "SQQQ", "KWEB",
+             "FXI", "MCHI"}
+_EXCH_NYSE = {"BRK.B", "BABA", "YUMC", "XOM", "JPM", "V", "WMT", "PG", "KO", "MCD",
+              "DIS", "BA", "CAT", "GE", "GS", "MS", "BAC", "WFC", "CVX", "PFE",
+              "MRK", "ABT", "T", "VZ", "UNH", "HD", "NEE", "DUK", "SO", "PM",
+              "MO", "LOW", "AXP", "BLK", "MMC", "LMT", "COP", "CVS", "CMCSA",
+              "ELV", "CI", "SCHW", "TJX", "PYPL", "HON", "LLY", "IBM", "RTX",
+              "DE", "UNP", "GS", "MA", "ORCL", "ABBV", "TMO", "ACN", "SBUX",
+              "NKE", "ADP", "CB", "MDLZ", "MO", "UPS", "GILD", "DHR", "SPGI",
+              "BMY", "UBER", "MDT", "SYK", "TDG", "ZTS", "NIO", "XPEV", "BEKE",
+              "TME", "NOW"}
+
+
+def exchange_of(sym: str) -> str:
+    if sym in _EXCH_ETF:
+        return "NYSEARCA"
+    if sym in _EXCH_NYSE:
+        return "NYSE"
+    return "NASDAQ"
+
+# 常用池：S&P100 核心权重 + 热门中概 + 常用 ETF（ts_code 纯代码）
+US_POOL = [
+    # S&P100 权重核心
+    "AAPL", "MSFT", "NVDA", "GOOGL", "GOOG", "AMZN", "META", "AVGO", "TSLA", "BRK.B",
+    "LLY", "JPM", "V", "UNH", "XOM", "MA", "COST", "WMT", "PG", "HD",
+    "NFLX", "CRM", "ORCL", "BAC", "ABBV", "CVX", "MRK", "KO", "PEP", "ADBE",
+    "TMO", "AMD", "WFC", "LIN", "ACN", "CSCO", "MCD", "ABT", "GE", "QCOM",
+    "DHR", "TXN", "IBM", "AMGN", "NEE", "CAT", "PM", "INTU", "RTX", "VZ",
+    "DIS", "AXP", "ISRG", "SPGI", "PFE", "GS", "LOW", "NOW", "BMY", "MS",
+    "UNP", "T", "UBER", "BLK", "PLTR", "HON", "AMAT", "MDT", "SYK", "NKE",
+    "SBUX", "DE", "MMC", "LMT", "GILD", "ADP", "MU", "ADI", "CMCSA", "CB",
+    "ELV", "CI", "BA", "COP", "CVS", "MDLZ", "SCHW", "INTC", "MO", "SO",
+    "DUK", "PYPL", "BKNG", "REGN", "VRTX", "ZTS", "TDG", "TJX", "KLAC", "LRCX",
+    # 热门中概 / 亚太
+    "BABA", "PDD", "JD", "BIDU", "NIO", "LI", "XPEV", "TME", "BILI", "BEKE",
+    "YUMC", "KWEB", "FXI", "MCHI",
+    # 常用 ETF
+    "SPY", "QQQ", "DIA", "IWM", "EEM", "VTI", "VOO", "GLD", "SLV", "TLT",
+    "IEF", "HYG", "LQD", "XLE", "XLF", "XLV", "XLI", "XLY", "XLP", "XLU",
+    "XLK", "XLB", "XLRE", "SMH", "SOXX", "ARKK", "TQQQ", "SQQQ",
+]
+
+
+def fetch_daily(sym: str, session: requests.Session) -> list[dict]:
+    url = URL.format(sym=sym, exch=exchange_of(sym))
+    last_err = None
+    for attempt in range(3):
+        try:
+            r = session.get(url, timeout=25)
+            if r.status_code != 200:
+                last_err = f"HTTP {r.status_code}"
+                time.sleep(2 + random.uniform(0, 2))
+                continue
+            rows = []
+            for m in ROW_RE.findall(r.text):
+                o, c, h, l, d, v = float(m[0]), float(m[1]), float(m[2]), float(m[3]), m[4], int(m[5])
+                rows.append({
+                    "ts_code": sym, "trade_date": d.replace("-", ""),
+                    "open": o, "close": c, "high": h, "low": l,
+                    "pre_close": None, "pct_change": None, "vol": float(v),
+                    "amount": None, "vwap": None,
+                })
+            # 按日期去重 + 排序（升序），计算 pre_close / pct_change
+            seen: dict[str, dict] = {}
+            for row in rows:
+                seen[row["trade_date"]] = row
+            ordered = sorted(seen.values(), key=lambda x: x["trade_date"])
+            for i, row in enumerate(ordered):
+                if i > 0:
+                    prev = ordered[i - 1]["close"]
+                    row["pre_close"] = prev
+                    row["pct_change"] = round((row["close"] - prev) / prev * 100.0, 4)
+            if not ordered:
+                last_err = "no rows parsed"
+                time.sleep(2 + random.uniform(0, 2))
+                continue
+            return ordered
+        except Exception as exc:  # noqa: BLE001
+            last_err = f"{type(exc).__name__}: {str(exc)[:80]}"
+            time.sleep(2 + random.uniform(0, 2))
+    print(f"  [skip] {sym} failed: {last_err}", flush=True)
+    return []
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--symbols", default="", help="逗号分隔，覆盖默认池")
+    ap.add_argument("--limit", type=int, default=0, help="只处理前 N 只（调试）")
+    args = ap.parse_args()
+
+    symbols = [s.strip() for s in args.symbols.split(",") if s.strip()] or US_POOL
+    if args.limit:
+        symbols = symbols[: args.limit]
+
+    ensure_mirror_tables_inner()
+    table, cols = TABLE_COLS["us_daily"]
+    session = requests.Session()
+    session.headers.update({"User-Agent": UA})
+
+    total_rows = 0
+    ok = 0
+    t0 = time.time()
+    print(f"[us-daily-google] pool={len(symbols)} table={table}", flush=True)
+    for i, sym in enumerate(symbols, 1):
+        rows = fetch_daily(sym, session)
+        if rows:
+            wrote = _upsert_mirror(table, cols, rows)
+            total_rows += wrote
+            ok += 1
+            last = rows[-1]
+            print(f"[{i}/{len(symbols)}] {sym}: {len(rows)} rows -> {last['trade_date']} "
+                  f"close={last['close']} (wrote {wrote})", flush=True)
+        time.sleep(1.0 + random.uniform(0.2, 1.0))
+    print(f"[us-daily-google] done ok={ok}/{len(symbols)} rows={total_rows} "
+          f"elapsed={time.time() - t0:.0f}s", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

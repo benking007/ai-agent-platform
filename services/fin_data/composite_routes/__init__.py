@@ -49,6 +49,9 @@ from . import stock_dossier as _stock
 from . import stock_signals_dossier as _signals
 from . import us_stock_dossier as _us
 from . import us_sentiment as _us_sentiment
+from . import us_market_board as _us_market_board
+from . import hk_market_board as _hk_market_board
+from . import data_board as _data_board
 try:
     from . import watchlist_calendar as _watchlist_calendar
     _HAS_WATCHLIST = True
@@ -69,6 +72,9 @@ router.include_router(_commodity.router)
 router.include_router(_hk.router)
 router.include_router(_us.router)
 router.include_router(_us_sentiment.router)
+router.include_router(_us_market_board.router)
+router.include_router(_hk_market_board.router)
+router.include_router(_data_board.router)
 router.include_router(_fund.router)
 router.include_router(_fund_overlap.router)
 router.include_router(_gold_spread.router)

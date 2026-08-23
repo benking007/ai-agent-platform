@@ -57,14 +57,14 @@
   function themeColors() {
     var dark = document.documentElement.getAttribute('data-theme') === 'dark';
     return {
-      accent: dark ? '#D97757' : '#C96442',
-      line2: dark ? '#86A789' : '#3F8559',
-      line3: dark ? '#6B9BD1' : '#3D6FA8',
-      axis: dark ? '#A39E90' : '#8A8578',
-      split: dark ? '#3A3832' : '#E5E1D8',
-      tipBg: dark ? '#2A2824' : '#ffffff',
-      tipBorder: dark ? '#3A3832' : '#E5E1D8',
-      tipText: dark ? '#F5F3EE' : '#2D2B26',
+      accent: dark ? '#1677FF' : '#1677FF',
+      line2: dark ? '#3C8618' : '#389E0D',
+      line3: dark ? '#4096FF' : '#1677FF',
+      axis: dark ? '#7D7D7D' : '#8C8C8C',
+      split: dark ? '#424242' : '#D9D9D9',
+      tipBg: dark ? '#1F1F1F' : '#ffffff',
+      tipBorder: dark ? '#424242' : '#D9D9D9',
+      tipText: dark ? '#E5E5E5' : '#1F1F1F',
     };
   }
 
@@ -441,7 +441,7 @@
 
   function chartOption(items) {
     var c = themeColors();
-    var colors = [c.accent, c.line2, c.line3, '#B45309', '#7C3AED', '#0F766E'];
+    var colors = [c.accent, c.line2, c.line3, '#FAAD14', '#722ED1', '#13C2C2'];
     var series = [];
     var i, it, pts, j;
     for (i = 0; i < (items || []).length; i++) {
@@ -510,13 +510,13 @@
   }
 
   function heatColor(pct, tightWhen) {
-    if (pct == null || !isFinite(Number(pct))) return '#8A8578';
+    if (pct == null || !isFinite(Number(pct))) return '#8C8C8C';
     var n = Number(pct);
     var tight = tightWhen === 'low' ? (100 - n) : n;
-    if (tight >= 75) return '#B45309';
-    if (tight >= 50) return '#C96442';
-    if (tight >= 25) return '#3F8559';
-    return '#3D6FA8';
+    if (tight >= 75) return '#FAAD14';
+    if (tight >= 50) return '#1677FF';
+    if (tight >= 25) return '#389E0D';
+    return '#4096FF';
   }
 
   function renderHeatmap(rows) {
@@ -581,7 +581,7 @@
         bottom: 0,
         text: ['高', '低'],
         textStyle: { color: c.axis, fontSize: 11 },
-        inRange: { color: ['#3D6FA8', '#3F8559', '#C96442', '#B45309'] },
+        inRange: { color: ['#4096FF', '#52C41A', '#FA8C16', '#FAAD14'] },
       },
       series: [{
         type: 'heatmap',

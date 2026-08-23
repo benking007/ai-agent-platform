@@ -802,8 +802,38 @@
     return width;
   }
 
-  function initResize(sidebar) {
-    const handle = sidebar.querySelector('.agent-resize-handle');
+  const COLLAPSED_KEY = 'agent-sidebar-collapsed';
+
+  function setCollapsed(collapsed) {
+    document.body.classList.toggle('agent-collapsed', !!collapsed);
+    const btn = document.getElementById('agent-sidebar-collapse-btn');
+    const fab = document.getElementById('agent-sidebar-open-fab');
+    if (btn) {
+      btn.textContent = collapsed ? '«' : '»';
+      btn.title = collapsed ? '展开' : '收起';
+    }
+    if (fab) fab.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    try {
+      localStorage.setItem(COLLAPSED_KEY, collapsed ? '1' : '0');
+    } catch (e) { /* ignore */ }
+  }
+
+  function bindCollapse() {
+    const collapseBtn = document.getElementById('agent-sidebar-collapse-btn');
+    if (collapseBtn) {
+      collapseBtn.addEventListener('click', () => setCollapsed(true));
+    }
+    const fab = document.getElementById('agent-sidebar-open-fab');
+    if (fab) {
+      fab.addEventListener('click', () => setCollapsed(false));
+    }
+    // 恢复上次收起状态
+    let collapsed = false;
+    try { collapsed = localStorage.getItem(COLLAPSED_KEY) === '1'; } catch (e) {}
+    if (collapsed) setCollapsed(true);
+  }
+
+  function initResize(sidebar) {    const handle = sidebar.querySelector('.agent-resize-handle');
     if (!handle) return;
     let dragging = false;
     handle.addEventListener('mousedown', (e) => {
@@ -1276,6 +1306,7 @@
     setStatus('idle', '就绪');
     renderSessionList();
     renderChat();
+    bindCollapse();
     restoreOnLoad();
     window.addEventListener('pagehide', (ev) => {
       // 保留监听（生命周期钉扎）；真卸载由浏览器回收 fetch，此处绝不 abort
@@ -1316,5 +1347,9 @@
       return true;
     },
     send: (text) => sendMessage(text),
+    // 收起/展开（供 ask-agent.js「问问分析师」自动展开等）
+    setCollapsed: (collapsed) => setCollapsed(collapsed),
+    expand: () => setCollapsed(false),
+    isCollapsed: () => document.body.classList.contains('agent-collapsed'),
   };
 })();

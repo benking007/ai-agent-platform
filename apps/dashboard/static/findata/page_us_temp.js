@@ -361,7 +361,7 @@
   function getOfflineStyles() {
     var componentStyle = document.getElementById('fd-us-temp-style');
     return [
-      ':root{--bg-app:#F5F3EE;--bg-card:#FFFFFF;--bg-subtle:#FAF8F3;--bg-hover:#EDE9DE;--text:#2D2B26;--text-soft:#5B584F;--text-muted:#8A8578;--accent:#C96442;--accent-hover:#B24F30;--accent-soft:rgba(201,100,66,0.12);--success:#5E8E4E;--warning:#C48B27;--danger:#B23C3C;--rise:#C43A3A;--fall:#3F8559;--border:#E5E1D8;--border-soft:#EDE9DE;--shadow-sm:0 1px 2px rgba(45,43,38,0.04);--shadow:0 2px 8px rgba(45,43,38,0.06);--radius-sm:6px;--radius:10px;--font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;--font-serif:"Iowan Old Style","Apple Garamond","Baskerville","Times New Roman",Georgia,"Songti SC","Noto Serif SC",serif}',
+      ':root{--bg-app:#F5F5F5;--bg-card:#FFFFFF;--bg-subtle:#FAFAFA;--bg-hover:#F5F5F5;--text:rgba(0,0,0,0.88);--text-soft:rgba(0,0,0,0.65);--text-muted:rgba(0,0,0,0.45);--accent:#1677FF;--accent-hover:#4096FF;--accent-soft:rgba(22,119,255,0.10);--success:#52C41A;--warning:#FAAD14;--danger:#FF4D4F;--rise:#F5222D;--fall:#389E0D;--border:#D9D9D9;--border-soft:#F0F0F0;--shadow-sm:0 1px 2px 0 rgba(0,0,0,0.03),0 1px 6px -1px rgba(0,0,0,0.02),0 2px 4px 0 rgba(0,0,0,0.02);--shadow:0 6px 16px 0 rgba(0,0,0,0.08),0 3px 6px -4px rgba(0,0,0,0.12),0 9px 28px 8px rgba(0,0,0,0.05);--radius-sm:6px;--radius:8px;--font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans",sans-serif;--font-serif:"Iowan Old Style","Apple Garamond","Baskerville","Times New Roman",Georgia,"Songti SC","Noto Serif SC",serif}',
       '*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}',
       'html{font-size:16px;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}',
       'body.fd-scope{min-height:100vh;background:var(--bg-app);color:var(--text);font-family:var(--font-sans);font-size:14px;line-height:1.55}',
@@ -390,7 +390,7 @@
       '.fd-scope .stat-card-value{font-family:var(--font-serif);font-size:24px;font-weight:600;letter-spacing:0;color:var(--text);font-variant-numeric:tabular-nums}',
       '.fd-scope .stat-card-change{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}',
       '.fd-scope .badge{display:inline-flex;align-items:center;padding:2px 9px;font-size:11px;font-weight:600;border-radius:999px;line-height:1.7;background:var(--bg-hover);color:var(--text-soft);white-space:nowrap}',
-      '.fd-scope .badge-warning{background:rgba(196,139,39,0.15);color:var(--warning)}',
+      '.fd-scope .badge-warning{background:rgba(250,173,20,0.15);color:var(--warning)}',
       '.fd-scope .text-up{color:var(--rise)!important}.fd-scope .text-down{color:var(--fall)!important}.fd-scope .text-muted{color:var(--text-muted)!important}',
       '.fd-scope .progress{height:6px;background:var(--bg-hover);border-radius:999px;overflow:hidden}',
       '.fd-scope .progress-bar{height:100%;background:var(--accent);border-radius:999px}',

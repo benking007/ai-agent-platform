@@ -1,18 +1,74 @@
 /**
  * Agents Page — Agent 可视化面板
- * 展示 Agent 定义、状态、调度、执行历史、产出
+ *
+ * 数据链路（单源）：loadAgents() 独占 /api/agents/list + execution/status + redk status。
+ * React 已挂载 → renderAgentsReact(cache)；否则 agentsRenderNative。
+ * RedK 监控卡 HTML 仍由 _buildRedkCard 生成（按钮 onclick 全局函数），刷新走同一缓存。
  */
 
 let _agentExecData = null;
 let _redkStatusData = null;
 let _redkTimers = [];
 let _redkRefreshInFlight = false;
+let _agentsListData = null;
+let agentsReactEnabled = false;
+let _agentsReactSetState = null;
+const _agentsReactCache = { agents: null, exec: null, redk: null, error: null, loading: false };
+let _agentsDetail = { open: false, name: '', kind: '', loading: false, error: null, data: null };
 
 const REDK_STATUS_URL = '/api/findata/api/v1/redk-short-wave/status';
 
+function setAgentsViewMode(mode) {
+  const native = document.getElementById('agents-native-root');
+  const host = document.querySelector('#page-agents > .page-container');
+  if (mode === 'react') {
+    if (native) native.style.display = 'none';
+    if (host) {
+      host.style.display = '';
+      host.style.padding = '0';
+      host.style.flex = 'none';
+    }
+  } else {
+    if (native) native.style.display = '';
+    if (host) host.style.display = 'none';
+  }
+}
+
+function renderAgentsReact() {
+  if (typeof _agentsReactSetState === 'function') {
+    _agentsReactSetState({
+      agents: _agentsReactCache.agents,
+      exec: _agentsReactCache.exec,
+      redk: _agentsReactCache.redk,
+      error: _agentsReactCache.error,
+      loading: _agentsReactCache.loading,
+      detail: Object.assign({}, _agentsDetail),
+    });
+    return true;
+  }
+  return false;
+}
+
+function getAgentsAntdRuntime() {
+  try {
+    const rt = (window.FD && window.FD.antd) || window.__FD_ANTD || {};
+    const React = rt.React || window.React;
+    const antd = rt.antd || window.antd;
+    if (React && antd && typeof React.createElement === 'function' && React.Component) {
+      return { React: React, antd: antd };
+    }
+  } catch (err) { /* vendor 未就绪 */ }
+  return null;
+}
+
 async function loadAgents() {
   const el = document.getElementById('agents-page-inner');
-  el.innerHTML = '<div class="loading"><span class="spinner"></span>加载中...</div>';
+  if (el && !(agentsReactEnabled && _agentsReactSetState)) {
+    el.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+  } else {
+    _agentsReactCache.loading = true;
+    renderAgentsReact();
+  }
   _redkClearTimers();
 
   try {
@@ -24,33 +80,64 @@ async function loadAgents() {
     const d = await agentsResp.json();
     _agentExecData = await execResp.json();
     _redkStatusData = await _redkReadResponse(redkResp);
+    _agentsListData = d;
+    _agentsReactCache.agents = d;
+    _agentsReactCache.exec = _agentExecData;
+    _agentsReactCache.redk = _redkStatusData;
+    _agentsReactCache.error = d && d.error ? d.error : null;
+    _agentsReactCache.loading = false;
 
-    if (d.error) { el.innerHTML = `<p style="color:var(--danger)">${d.error}</p>`; return; }
-
-    // ── 执行状态概要栏 ──
-    let statusBar = '<div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:16px">';
-    const ej = _agentExecData.jobs || {};
-    const activeCount = Object.values(ej).filter(j => j.isRunning).length;
-    const totalRuns = Object.values(ej).reduce((s, j) => s + (j.total || 0), 0);
-    statusBar += `<div class="badge badge-ok">🟢 调度运行: ${activeCount > 0 ? activeCount + ' 个进行中' : '空闲'}</div>`;
-    statusBar += `<div class="badge">📊 累计执行: ${totalRuns} 次</div>`;
-    statusBar += '</div>';
-
-    // ── Agent 卡片 ──
-    let cardsHtml = _buildRedkCard(_redkStatusData);
-    if (!d.agents.length) {
-      cardsHtml += '<p style="color:var(--text-muted);padding:20px">无活跃 Agent</p>';
-    }
-    for (const a of d.agents) {
-      const state = _getAgentState(a, ej);
-      cardsHtml += _buildAgentCard(a, state);
+    if (d.error) {
+      if (agentsReactEnabled && renderAgentsReact()) {
+        setAgentsViewMode('react');
+        return;
+      }
+      setAgentsViewMode('native');
+      if (el) el.innerHTML = `<p style="color:var(--danger)">${d.error}</p>`;
+      return;
     }
 
-    el.innerHTML = statusBar + cardsHtml;
+    if (agentsReactEnabled && renderAgentsReact()) {
+      setAgentsViewMode('react');
+      _redkStartTimers();
+      return;
+    }
+    setAgentsViewMode('native');
+    agentsRenderNative(d, _agentExecData, _redkStatusData);
     _redkStartTimers();
   } catch (e) {
-    el.innerHTML = `<p style="color:var(--danger)">加载失败: ${e.message}</p>`;
+    _agentsReactCache.error = e;
+    _agentsReactCache.loading = false;
+    if (agentsReactEnabled && renderAgentsReact()) {
+      setAgentsViewMode('react');
+      return;
+    }
+    setAgentsViewMode('native');
+    if (el) el.innerHTML = `<p style="color:var(--danger)">加载失败: ${e.message}</p>`;
   }
+}
+
+function agentsRenderNative(d, execData, redkData) {
+  const el = document.getElementById('agents-page-inner');
+  if (!el) return;
+  let statusBar = '<div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:16px">';
+  const ej = (execData && execData.jobs) || {};
+  const activeCount = Object.values(ej).filter(j => j.isRunning).length;
+  const totalRuns = Object.values(ej).reduce((s, j) => s + (j.total || 0), 0);
+  statusBar += `<div class="badge badge-ok">🟢 调度运行: ${activeCount > 0 ? activeCount + ' 个进行中' : '空闲'}</div>`;
+  statusBar += `<div class="badge">📊 累计执行: ${totalRuns} 次</div>`;
+  statusBar += '</div>';
+
+  let cardsHtml = _buildRedkCard(redkData);
+  const agents = (d && d.agents) || [];
+  if (!agents.length) {
+    cardsHtml += '<p style="color:var(--text-muted);padding:20px">无活跃 Agent</p>';
+  }
+  for (const a of agents) {
+    const state = _getAgentState(a, ej);
+    cardsHtml += _buildAgentCard(a, state);
+  }
+  el.innerHTML = statusBar + cardsHtml;
 }
 
 async function _redkReadResponse(resp) {
@@ -84,13 +171,17 @@ async function _redkRefreshCard() {
     return;
   }
   const wrap = document.getElementById('redk-monitor-card-wrap');
-  if (!wrap) return;
+  if (!wrap && !(agentsReactEnabled && _agentsReactSetState)) return;
   _redkRefreshInFlight = true;
   try {
     _redkStatusData = await _redkReadResponse(await fetch(REDK_STATUS_URL));
+    _agentsReactCache.redk = _redkStatusData;
+    if (agentsReactEnabled && renderAgentsReact()) return;
     wrap.outerHTML = _buildRedkCard(_redkStatusData);
   } catch (e) {
     _redkStatusData = { error: e.message || String(e) };
+    _agentsReactCache.redk = _redkStatusData;
+    if (agentsReactEnabled && renderAgentsReact()) return;
     wrap.outerHTML = _buildRedkCard(_redkStatusData);
   } finally {
     _redkRefreshInFlight = false;
@@ -448,7 +539,9 @@ function _buildAgentCard(a, state) {
 // ── 详情 ──
 
 async function loadAgentDetail(name) {
+  if (await _agentsOpenReactDetail(name, 'status')) return;
   const el = document.getElementById(`agent-detail-${name}`);
+  if (!el) return;
   el.innerHTML = '<div class="loading-sm"><span class="spinner"></span></div>';
   try {
     const resp = await fetch(`/api/agents/${encodeURIComponent(name)}/status`);
@@ -510,7 +603,9 @@ function _agentRenderFileList(name, kind, items, emptyText) {
 }
 
 async function loadAgentReports(name) {
+  if (await _agentsOpenReactDetail(name, 'report')) return;
   const el = document.getElementById(`agent-detail-${name}`);
+  if (!el) return;
   el.innerHTML = '<div class="loading-sm"><span class="spinner"></span></div>';
   try {
     const resp = await fetch(`/api/agents/${encodeURIComponent(name)}/reports?limit=15`);
@@ -520,7 +615,9 @@ async function loadAgentReports(name) {
 }
 
 async function loadAgentSessions(name) {
+  if (await _agentsOpenReactDetail(name, 'session')) return;
   const el = document.getElementById(`agent-detail-${name}`);
+  if (!el) return;
   el.innerHTML = '<div class="loading-sm"><span class="spinner"></span></div>';
   try {
     const resp = await fetch(`/api/agents/${encodeURIComponent(name)}/status`);
@@ -530,7 +627,9 @@ async function loadAgentSessions(name) {
 }
 
 async function loadAgentData(name) {
+  if (await _agentsOpenReactDetail(name, 'data')) return;
   const el = document.getElementById(`agent-detail-${name}`);
+  if (!el) return;
   el.innerHTML = '<div class="loading-sm"><span class="spinner"></span></div>';
   try {
     const resp = await fetch(`/api/agents/${encodeURIComponent(name)}/status`);
@@ -603,3 +702,281 @@ function _agentOpenData(agent, fname, displayName) {
     mode: /\.md$/i.test(displayName) ? 'md' : 'text',
   });
 }
+
+async function _agentsOpenReactDetail(name, kind) {
+  if (!(agentsReactEnabled && _agentsReactSetState)) return false;
+  _agentsDetail = { open: true, name: name, kind: kind, loading: true, error: null, data: null };
+  renderAgentsReact();
+  try {
+    let data = null;
+    if (kind === 'report') {
+      const resp = await fetch(`/api/agents/${encodeURIComponent(name)}/reports?limit=15`);
+      data = await resp.json();
+    } else {
+      const resp = await fetch(`/api/agents/${encodeURIComponent(name)}/status`);
+      data = await resp.json();
+    }
+    if (data && data.error) {
+      _agentsDetail = { open: true, name: name, kind: kind, loading: false, error: data.error, data: null };
+    } else {
+      _agentsDetail = { open: true, name: name, kind: kind, loading: false, error: null, data: data };
+    }
+    renderAgentsReact();
+  } catch (e) {
+    _agentsDetail = { open: true, name: name, kind: kind, loading: false, error: (e && e.message) || String(e), data: null };
+    renderAgentsReact();
+  }
+  return true;
+}
+
+function _agentsCloseDetail() {
+  _agentsDetail = { open: false, name: '', kind: '', loading: false, error: null, data: null };
+  renderAgentsReact();
+}
+
+function createAgentsPageClass(React, antd) {
+  const h = React.createElement;
+  const Statistic = antd.Statistic;
+  const Card = antd.Card;
+  const Table = antd.Table;
+  const Badge = antd.Badge;
+  const Tag = antd.Tag;
+  const Spin = antd.Spin;
+  const Empty = antd.Empty;
+  const Alert = antd.Alert;
+  const Button = antd.Button;
+  const Space = antd.Space;
+  const Modal = antd.Modal;
+  const Row = antd.Row;
+  const Col = antd.Col;
+  const List = antd.List;
+
+  function AgentsPage(props) {
+    React.Component.call(this, props);
+    this.state = {
+      agents: _agentsReactCache.agents,
+      exec: _agentsReactCache.exec,
+      redk: _agentsReactCache.redk,
+      error: _agentsReactCache.error,
+      loading: _agentsReactCache.loading || (!_agentsReactCache.agents && !_agentsReactCache.error),
+      detail: Object.assign({}, _agentsDetail),
+    };
+  }
+  AgentsPage.prototype = Object.create(React.Component.prototype);
+  AgentsPage.prototype.constructor = AgentsPage;
+
+  AgentsPage.prototype.componentDidMount = function () {
+    const self = this;
+    _agentsReactSetState = function (next) { self.setState(next); };
+    if (window.FD) window.FD.renderAgentsReact = renderAgentsReact;
+    setAgentsViewMode('react');
+    if (_agentsReactCache.agents || _agentsReactCache.error) {
+      this.setState({
+        agents: _agentsReactCache.agents,
+        exec: _agentsReactCache.exec,
+        redk: _agentsReactCache.redk,
+        error: _agentsReactCache.error,
+        loading: false,
+        detail: Object.assign({}, _agentsDetail),
+      });
+    }
+  };
+
+  AgentsPage.prototype.componentWillUnmount = function () {
+    if (_agentsReactSetState) _agentsReactSetState = null;
+    setAgentsViewMode('native');
+  };
+
+  AgentsPage.prototype.renderDetailBody = function (detail) {
+    if (detail.loading) {
+      return h(Spin, { tip: '加载详情…' }, h('div', { style: { minHeight: 64 } }));
+    }
+    if (detail.error) {
+      return h(Alert, { type: 'error', showIcon: true, message: String(detail.error) });
+    }
+    const data = detail.data || {};
+    if (detail.kind === 'status') {
+      const fields = data.keyFields && typeof data.keyFields === 'object'
+        ? Object.keys(data.keyFields).map(function (k) {
+          return h('div', { key: k }, k + ': ' + (data.keyFields[k] || '—'));
+        })
+        : [];
+      return h('div', { style: { fontSize: 13 } },
+        h('div', null, '描述: ' + (data.description || '—')),
+        h('div', null, '模型: ' + (data.model || '—') + ' · 模式: ' + (data.mode || '—')),
+        fields.length ? h('div', { style: { marginTop: 8 } }, h('b', null, '关键字段'), fields) : null,
+        h('div', { style: { marginTop: 8 } }, 'Sections: ' + ((data.sections || []).join(' · ') || '—'))
+      );
+    }
+    const items = detail.kind === 'report' ? (data.reports || [])
+      : detail.kind === 'session' ? (data.sessions || [])
+      : (data.dataFiles || []);
+    const emptyText = detail.kind === 'report' ? '暂无报告' : detail.kind === 'session' ? '暂无会话记录' : '暂无数据文件';
+    if (!items.length) return h(Empty, { description: emptyText, image: Empty.PRESENTED_IMAGE_SIMPLE });
+    const agentName = detail.name;
+    return h(List, {
+      size: 'small',
+      dataSource: items,
+      renderItem: function (item) {
+        return h(List.Item, {
+          actions: [h(Button, {
+            size: 'small',
+            type: 'link',
+            onClick: function () {
+              if (detail.kind === 'report') _agentOpenReport(encodeURIComponent(agentName), encodeURIComponent(item.name), item.name);
+              else if (detail.kind === 'session') _agentOpenSession(encodeURIComponent(agentName), encodeURIComponent(item.name), item.name);
+              else _agentOpenData(encodeURIComponent(agentName), encodeURIComponent(item.name), item.name);
+            },
+          }, '打开')],
+        }, item.name + ' · ' + _agentFmtMeta(item));
+      },
+    });
+  };
+
+  AgentsPage.prototype.render = function () {
+    const wrap = this.state.agents || {};
+    const error = this.state.error;
+    const loading = this.state.loading;
+    const exec = this.state.exec || {};
+    const ej = exec.jobs || {};
+    const agents = Array.isArray(wrap.agents) ? wrap.agents : [];
+    const tableLocale = { emptyText: h(Empty, { description: '无活跃 Agent', image: Empty.PRESENTED_IMAGE_SIMPLE }) };
+
+    if (loading && !this.state.agents && !error) {
+      return h('div', { style: { minHeight: 200, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+        h(Spin, { tip: '加载策略Agent…' }, h('div', { style: { minHeight: 80 } }))
+      );
+    }
+
+    if (error && !agents.length) {
+      return h(Alert, {
+        type: 'error',
+        showIcon: true,
+        message: '策略Agent 加载失败',
+        description: String((error && error.message) || error || '未知错误'),
+      });
+    }
+
+    const activeCount = Object.values(ej).filter(function (j) { return j && j.isRunning; }).length;
+    const totalRuns = Object.values(ej).reduce(function (s, j) { return s + ((j && j.total) || 0); }, 0);
+    const rows = agents.map(function (a, idx) {
+      const state = _getAgentState(a, ej);
+      return {
+        key: a.name || String(idx),
+        name: a.displayName || a.name || '未命名',
+        rawName: a.name,
+        running: state.running,
+        statusText: state.running ? '执行中' : (a.hasContext ? '就绪' : '待激活'),
+        mode: a.mode || '—',
+        model: a.model || '—',
+        hasContext: !!a.hasContext,
+        reportCount: a.reportCount || 0,
+        sessionCount: a.sessionCount || 0,
+        total: state.total || 0,
+        successRate: state.successRate || 0,
+        desc: a.description || '',
+        jobs: a.jobSchedules || [],
+      };
+    });
+    const columns = [
+      { title: '名称', dataIndex: 'name', key: 'name', render: function (text, row) {
+        return h('div', null,
+          h('div', { style: { fontWeight: 600 } }, text),
+          row.desc ? h('div', { style: { fontSize: 12, color: 'rgba(0,0,0,0.45)' } }, row.desc) : null
+        );
+      } },
+      { title: '状态', dataIndex: 'statusText', key: 'status', width: 100, render: function (text, row) {
+        return h(Badge, { status: row.running ? 'processing' : (row.hasContext ? 'success' : 'default'), text: text });
+      } },
+      { title: '模式', dataIndex: 'mode', key: 'mode', width: 90, render: function (t) { return h(Tag, null, t); } },
+      { title: '模型', dataIndex: 'model', key: 'model', ellipsis: true },
+      { title: 'context', dataIndex: 'hasContext', key: 'ctx', width: 90, render: function (has) {
+        return h(Tag, { color: has ? 'success' : 'warning' }, has ? '有' : '无');
+      } },
+      { title: '报告/会话', key: 'rs', width: 100, render: function (_, row) {
+        return row.reportCount + ' / ' + row.sessionCount;
+      } },
+      { title: '操作', key: 'act', width: 280, render: function (_, row) {
+        return h(Space, { wrap: true, size: 4 },
+          h(Button, { size: 'small', onClick: function () { loadAgentDetail(row.rawName); } }, '上下文'),
+          h(Button, { size: 'small', onClick: function () { loadAgentReports(row.rawName); } }, '报告'),
+          h(Button, { size: 'small', onClick: function () { loadAgentSessions(row.rawName); } }, '会话'),
+          h(Button, { size: 'small', onClick: function () { loadAgentData(row.rawName); } }, '数据')
+        );
+      } },
+    ];
+    const detail = this.state.detail || {};
+    const detailTitle = detail.kind === 'report' ? '报告列表'
+      : detail.kind === 'session' ? '会话列表'
+      : detail.kind === 'data' ? '数据文件'
+      : '上下文详情';
+
+    return h('div', { className: 'fd-agents-react' },
+      h('div', { className: 'page-header' }, h('h3', null, '🤖 策略Agent 监控')),
+      error ? h(Alert, {
+        type: 'warning', showIcon: true, message: '最近一次刷新失败，展示缓存数据',
+        description: String((error && error.message) || error), style: { marginBottom: 16 },
+      }) : null,
+      h(Row, { gutter: [16, 16] },
+        h(Col, { xs: 12, sm: 8 },
+          h(Card, { size: 'small' },
+            h(Statistic, { title: '调度运行', value: activeCount > 0 ? activeCount : '空闲', suffix: activeCount > 0 ? '个进行中' : '' })
+          )
+        ),
+        h(Col, { xs: 12, sm: 8 },
+          h(Card, { size: 'small' }, h(Statistic, { title: '累计执行', value: totalRuns }))
+        ),
+        h(Col, { xs: 12, sm: 8 },
+          h(Card, { size: 'small' }, h(Statistic, { title: 'Agent 数', value: agents.length }))
+        )
+      ),
+      this.state.redk ? h('div', {
+        style: { marginTop: 16 },
+        dangerouslySetInnerHTML: { __html: _buildRedkCard(this.state.redk) },
+      }) : null,
+      h(Card, { title: '策略Agent 列表', size: 'small', style: { marginTop: 16 } },
+        rows.length
+          ? h(Table, { size: 'small', columns: columns, dataSource: rows, pagination: false, locale: tableLocale })
+          : h(Empty, { description: '无活跃 Agent', image: Empty.PRESENTED_IMAGE_SIMPLE })
+      ),
+      h(Modal, {
+        title: (detail.name || '') + ' · ' + detailTitle,
+        open: !!detail.open,
+        onCancel: _agentsCloseDetail,
+        footer: h(Button, { onClick: _agentsCloseDetail }, '关闭'),
+        width: 720,
+      }, this.renderDetailBody(detail))
+    );
+  };
+
+  return AgentsPage;
+}
+
+function tryRegisterAgentsReactPage() {
+  const reg = window.FD && window.FD.registerReactPage;
+  if (typeof reg !== 'function') return false;
+  if (agentsReactEnabled) return true;
+  const rt = getAgentsAntdRuntime();
+  if (!rt) return false;
+  try {
+    const AgentsPage = createAgentsPageClass(rt.React, rt.antd);
+    reg('agents', AgentsPage);
+    if (window.FD) window.FD.renderAgentsReact = renderAgentsReact;
+    agentsReactEnabled = true;
+    return true;
+  } catch (err) {
+    agentsReactEnabled = false;
+    if (window.console) console.warn('[agents] registerReactPage 失败，回退原生', err);
+    return false;
+  }
+}
+
+(function bootAgentsReact() {
+  if (tryRegisterAgentsReactPage()) return;
+  let tries = 20;
+  const timer = setInterval(function () {
+    tries -= 1;
+    if (tryRegisterAgentsReactPage() || tries <= 0) clearInterval(timer);
+  }, 300);
+})();
+

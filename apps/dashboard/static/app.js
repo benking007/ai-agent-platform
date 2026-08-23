@@ -6,7 +6,6 @@ const PAGES = [
   { id: 'dashboard', icon: '📊', label: '总览' },
   { id: 'findata',   icon: '💹', label: 'fin-data' },
   { id: 'agents',    icon: '🤖', label: '策略Agent' },
-  { id: 'cron',      icon: '⏰', label: '任务' },
   { id: 'skills',    icon: '🧩', label: '技能' },
   { id: 'docs',      icon: '📄', label: '文档' },
   { id: 'system',    icon: '⚙️', label: '系统' },
@@ -31,6 +30,7 @@ const FINDATA_DEEP_LINK_PAGES = new Set([
   'macro-board',
   'ifund',
   'jobs',
+  'data-board',
 ]);
 
 let currentPage = 'dashboard';
@@ -156,10 +156,6 @@ function switchPage(pageId) {
   if (pageId === 'dashboard') loadDashboard();
   if (pageId === 'docs') loadDocs();
   if (pageId === 'agents') loadAgents();
-  if (pageId === 'cron') loadCron();
-  if (pageId === 'sessions') loadSessionsMemory();
-  if (pageId === 'bgjob') loadBgjob();
-  if (pageId === 'subtasks') loadSubtasks();
   if (pageId === 'skills') loadSkills();
   if (pageId === 'system') loadSystem();
   if (pageId === 'findata') loadFindata();
@@ -239,8 +235,6 @@ function refreshCurrentPage() {
   const p = currentPage;
   if (p === 'dashboard') loadDashboard();
   else if (p === 'agents') loadAgents();
-  else if (p === 'cron') loadCron();
-  else if (p === 'sessions') loadSessionsMemory();
   else if (p === 'skills') loadSkills();
   else if (p === 'docs') loadDocs();
   else if (p === 'system') loadSystem();

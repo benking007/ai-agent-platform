@@ -4,19 +4,26 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>🎛️ fin-Agent 控制台</title>
-  <link rel="stylesheet" href="/static/style.css?v=20260731-ifund1">
-  <link rel="stylesheet" href="/static/findata/embedded.css?v=20260822231000">
-  <link rel="stylesheet" href="/static/agent-sidebar.css?v=20260820md2">
+  <link rel="stylesheet" href="/static/style.css?v=20260822st3">
+  <link rel="stylesheet" href="/static/findata/embedded.css?v=20260822-antd12">
+  <link rel="stylesheet" href="/static/agent-sidebar.css?v=20260822as2">
   <link rel="stylesheet" href="/static/ask-agent.css?v=20260819">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github.min.css">
 </head>
 <body>
   <!-- Sidebar -->
   <aside class="sidebar" id="sidebar">
-    <button class="sidebar-toggle-btn" id="sidebar-toggle-btn" title="折叠侧栏" onclick="toggleSidebar()"><span class="toggle-icon">&#x2039;</span></button>
     <div class="sidebar-header">
-      <h1 class="sidebar-logo">🎛️ fin-Agent</h1>
+      <h1 class="sidebar-logo">💰 AI理财工作台</h1>
       <p class="sidebar-subtitle">全系统监控面板</p>
+      <button class="sidebar-toggle-btn" id="sidebar-toggle-btn" title="折叠侧栏" onclick="toggleSidebar()" aria-label="折叠/展开侧栏">
+        <span class="toggle-icon toggle-icon-fold" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/><polyline points="15,9 18,12 15,15"/></svg>
+        </span>
+        <span class="toggle-icon toggle-icon-unfold" aria-hidden="true" hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="10" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/><polyline points="18,9 15,12 18,15"/></svg>
+        </span>
+      </button>
     </div>
     <nav class="sidebar-nav" id="sidebar-nav"></nav>
     <div class="sidebar-footer">
@@ -45,11 +52,14 @@
     <div class="page-container" id="dashboard-page-container">
       <!-- Dashboard -->
       <section id="page-dashboard" class="page active">
+        <div class="page-container" style="display:none;padding:0;flex:none"></div>
+        <div id="dashboard-native-root">
         <div class="page-header"><h3>系统总览</h3><span class="text-muted" id="dashboard-time"></span></div>
         <div class="stat-grid" id="stat-grid"></div>
         <div class="dashboard-grid">
           <div class="card"><h4 class="card-title">🤖 策略Agent</h4><div id="agents-list"></div></div>
           <div class="card"><h4 class="card-title">⏰ Cron 最近运行</h4><div id="cron-recent"></div></div>
+        </div>
         </div>
         <div class="card"><h4 class="card-title">🔗 快捷入口</h4>
           <div style="display:flex;gap:10px;flex-wrap:wrap">
@@ -65,53 +75,41 @@
 
       <!-- Agents -->
       <section id="page-agents" class="page">
+        <div class="page-container" style="display:none;padding:0;flex:none"></div>
+        <div id="agents-native-root">
         <div class="page-header"><h3>🤖 策略Agent 监控</h3></div>
         <div id="agents-page-inner"></div>
-      </section>
-
-      <!-- Cron -->
-      <section id="page-cron" class="page">
-        <div class="page-header"><h3>⏰ 任务调度</h3></div>
-        <div id="cron-page-inner"></div>
-      </section>
-
-      <!-- Sessions -->
-      <section id="page-sessions" class="page">
-        <div class="page-header"><h3>📋 会话管理</h3></div>
-        <div id="sessions-page-inner"></div>
-      </section>
-
-      <!-- Bgjob -->
-      <section id="page-bgjob" class="page">
-        <div class="page-header"><h3>🎯 后台任务</h3></div>
-        <div id="bgjob-page-inner"></div>
-      </section>
-
-      <!-- Subtasks -->
-      <section id="page-subtasks" class="page">
-        <div class="page-header"><h3>📨 子任务</h3></div>
-        <div id="subtasks-page-inner"></div>
+        </div>
       </section>
 
       <!-- Skills -->
       <section id="page-skills" class="page">
+        <div class="page-container" style="display:none;padding:0;flex:none"></div>
+        <div id="skills-native-root">
         <div class="page-header"><h3>🧩 技能清单</h3></div>
         <div id="skills-page-inner"></div>
+        </div>
       </section>
 
       <!-- Docs -->
       <section id="page-docs" class="page">
+        <div class="page-container" style="display:none;padding:0;flex:none"></div>
+        <div id="docs-native-root">
         <div class="page-header"><h3>📄 文档预览</h3></div>
         <div class="doc-layout">
           <div class="doc-tree" id="doc-tree"><div class="loading"><span class="spinner"></span>加载目录...</div></div>
           <div class="doc-preview" id="doc-preview"><div class="doc-preview-empty">← 选择左侧文件预览</div></div>
         </div>
+        </div>
       </section>
 
       <!-- System -->
       <section id="page-system" class="page">
+        <div class="page-container" style="display:none;padding:0;flex:none"></div>
+        <div id="system-native-root">
         <div class="page-header"><h3>⚙️ 系统</h3></div>
         <div id="system-page-inner"></div>
+        </div>
       </section>
 
       <!-- fin-data SPA（inline 嵌入，不再 iframe；CSS / DOM 通过 .fd-scope 容器隔离） -->
@@ -413,11 +411,25 @@
                 </section>
 
                 <!-- 5.4 任务管理 -->
+                <!-- 数据大盘 -->
+                <section id="page-data-board" class="page">
+                  <div class="page-header">
+                    <h3>数据大盘</h3>
+                    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-left:auto">
+                      <span id="data-board-meta" style="color:var(--text-muted); font-size:12px">加载中…</span>
+                      <button class="btn btn-secondary btn-sm" id="data-board-refresh-btn">刷新</button>
+                    </div>
+                  </div>
+                  <div id="data-board-root"></div>
+                </section>
+
                 <section id="page-jobs" class="page">
                   <div class="page-header">
                     <h3>任务管理</h3>
                     <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-left:auto">
-                      <button class="btn btn-secondary btn-sm" id="jobs-refresh-btn">刷新</button>
+                      <span id="jobs-refresh-host">
+                        <button class="btn btn-secondary btn-sm" id="jobs-refresh-btn">刷新</button>
+                      </span>
                       <button class="btn btn-secondary btn-sm" id="jobs-run-quality-btn">跑巡检</button>
                       <button class="btn btn-primary btn-sm" id="jobs-new-backfill-btn">新建 backfill</button>
                     </div>
@@ -425,6 +437,7 @@
                   <div class="stat-grid" id="jobs-quality-overview"></div>
                   <div class="card" style="margin-top:12px">
                     <div class="form-row" style="gap:8px; margin-bottom:12px; flex-wrap:wrap">
+                      <span id="jobs-filter-status-host">
                       <select id="jobs-filter-status" class="form-input" style="width:140px">
                         <option value="">全部状态</option>
                         <option value="pending">pending</option>
@@ -434,6 +447,8 @@
                         <option value="failed">failed</option>
                         <option value="cancelled">cancelled</option>
                       </select>
+                      </span>
+                      <span id="jobs-filter-type-host">
                       <select id="jobs-filter-type" class="form-input" style="width:140px">
                         <option value="">全部类型</option>
                         <option value="backfill">backfill</option>
@@ -441,9 +456,36 @@
                         <option value="full_build">full_build</option>
                         <option value="refresh">refresh</option>
                       </select>
+                      </span>
                     </div>
                     <div id="jobs-list"></div>
                   </div>
+                </section>
+
+                <!-- 5.4 美股看板 -->
+                <section id="page-us-board" class="page">
+                  <div class="page-header">
+                    <h3>美股看板</h3>
+                    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+                      <span class="text-muted" id="us-board-meta"></span>
+                      <button class="btn btn-secondary btn-sm" id="us-board-refresh-btn">刷新</button>
+                    </div>
+                  </div>
+                  <div class="text-muted precious-disclaimer" id="us-board-disclaimer">数据仅供参考，不构成投资建议</div>
+                  <div id="us-board-root"></div>
+                </section>
+
+                <!-- 5.44 港股看板 -->
+                <section id="page-hk-board" class="page">
+                  <div class="page-header">
+                    <h3>港股看板</h3>
+                    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+                      <span class="text-muted" id="hk-board-meta"></span>
+                      <button class="btn btn-secondary btn-sm" id="hk-board-refresh-btn">刷新</button>
+                    </div>
+                  </div>
+                  <div class="text-muted precious-disclaimer" id="hk-board-disclaimer">数据仅供参考，不构成投资建议。港股无涨跌幅限制，波动可能剧烈。</div>
+                  <div id="hk-board-root"></div>
                 </section>
 
                 <!-- 5.5 美股温度 -->
@@ -715,6 +757,7 @@
     <div class="agent-sidebar-header">
       <div class="agent-sidebar-title-row">
         <div class="agent-sidebar-title">AI 金融分析师</div>
+        <button type="button" class="agent-sidebar-collapse-btn" id="agent-sidebar-collapse-btn" title="收起" aria-label="收起">»</button>
         <button type="button" class="agent-model-cfg-btn" id="agent-model-cfg-btn" title="大模型配置" aria-label="大模型配置">⚙</button>
       </div>
       <div class="agent-status">
@@ -737,6 +780,8 @@
       <div class="agent-model-bar" id="agent-model-bar" title="点击配置大模型" role="button" tabindex="0">未配置大模型</div>
     </div>
   </aside>
+
+  <button type="button" class="agent-sidebar-open-fab" id="agent-sidebar-open-fab" title="展开 AI 金融分析师" aria-label="展开 AI 金融分析师">AI 金融分析师</button>
 
   <button type="button" class="agent-model-cfg-fab" id="agent-model-cfg-fab" title="大模型配置" aria-label="大模型配置">⚙</button>
   <div class="agent-modal-backdrop" id="agent-model-modal" hidden>
@@ -774,43 +819,47 @@
 
   <script src="/static/common.js?v=20260501"></script>
   <script src="/static/vendor/marked.min.js?v=20260820md2"></script>
-  <script src="/static/app.js?v=20260818token"></script>
-  <script src="/static/pages/dashboard.js?v=20260728d"></script>
-  <script src="/static/pages/agents.js?v=20260813153329"></script>
+  <script src="/static/app.js?v=20260823db4"></script>
+  <script src="/static/pages/dashboard.js?v=20260822-antd12"></script>
+  <script src="/static/pages/agents.js?v=20260822c31"></script>
   <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/lib/common.min.js"></script>
-  <script src="/static/pages/docs.js?v=20260728-docs1"></script>
+  <script src="/static/pages/docs.js?v=20260822c31"></script>
   <script src="/static/md_render.js?v=20260820md2"></script>
-  <script src="/static/pages/cron.js?v=2026042722"></script>
-  <script src="/static/pages/memory.js?v=2026042722"></script>
-  <script src="/static/pages/system.js?v=2026042722"></script>
-  <script src="/static/pages/skills.js?v=2026042722"></script>
-  <script src="/static/pages/bgjob.js?v=2026042923"></script>
-  <script src="/static/pages/subtasks.js?v=2026042923"></script>
+  <script src="/static/pages/system.js?v=20260822ld1"></script>
+  <script src="/static/pages/skills.js?v=20260822c33"></script>
   <!-- fin-data SPA modules（inline，dashboard 切到 #findata 时调 FD.init）-->
-  <script src="/static/findata/new_app.js?v=20260822231000"></script>
-  <script src="/static/findata/page_dashboard.js?v=20260729-dashboard1"></script>
+  <script src="/static/vendor/react.production.min.js?v=20260822-antd12"></script>
+  <script src="/static/vendor/react-dom.production.min.js?v=20260822-antd12"></script>
+  <script src="/static/vendor/dayjs.min.js?v=20260822-antd12"></script>
+  <script src="/static/vendor/antd-with-locales.min.js?v=20260822-antd12"></script>
+  <script src="/static/fd-antd.js?v=20260822-antd13"></script>
+  <script src="/static/findata/new_app.js?v=20260823db4"></script>
+  <script src="/static/findata/page_dashboard.js?v=20260822fd4"></script>
   <script src="/static/findata/page_panorama.js?v=20260729-panorama1"></script>
   <script src="/static/findata/page_search.js?v=20260509a"></script>
   <script src="/static/findata/page_strategy.js?v=20260728b"></script>
   <script src="/static/findata/page_conditions.js?v=20260509a"></script>
   <script src="/static/findata/page_leaders.js?v=20260728b"></script>
   <script src="/static/findata/page_trade.js?v=20260728b"></script>
-  <script src="/static/findata/page_jobs.js?v=20260819jobs"></script>
-  <script src="/static/findata/page_us_temp.js?v=20260730-v3"></script>
+  <script src="/static/findata/page_jobs.js?v=20260822jobs4-antd12"></script>
+  <script src="/static/findata/page_data_board.js?v=20260823dbv2"></script>
+  <script src="/static/findata/page_us_board.js?v=20260822usb1"></script>
+  <script src="/static/findata/page_hk_board.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_us_temp.js?v=20260822-antd12"></script>
   <script src="/static/vendor/echarts.min.js?v=550"></script>
-  <script src="/static/findata/page_precious.js?v=20260821173100"></script>
-  <script src="/static/findata/page_bond.js?v=20260822020000"></script>
-  <script src="/static/findata/page_macro.js?v=20260822153500"></script>
-  <script src="/static/findata/page_a_share.js?v=20260822231000"></script>
-  <script src="/static/findata/page_fund_market.js?v=20260822231000"></script>
-  <script src="/static/findata/page_aspd.js?v=20260509a"></script>
+  <script src="/static/findata/page_precious.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_bond.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_macro.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_a_share.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_fund_market.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_aspd.js?v=20260822ld1"></script>
 
-  <script src="/static/findata/page_system.js?v=20260728-redk1"></script>
+  <script src="/static/findata/page_system.js?v=20260822-antd12"></script>
   <script src="/static/findata/page_resonance.js?v=20260728a"></script>
   <script src="/static/findata/page_query.js?v=20260731-query1"></script>
   <script src="/static/findata/page_ifund.js?v=20260731-inline1"></script>
   <script src="/static/findata/page_onepage.js?v=20260822231000"></script>
-  <script src="/static/agent-sidebar.js?v=20260820md2"></script>
-  <script src="/static/ask-agent.js?v=20260819"></script>
+  <script src="/static/agent-sidebar.js?v=20260822as2"></script>
+  <script src="/static/ask-agent.js?v=20260822as1"></script>
 </body>
 </html>

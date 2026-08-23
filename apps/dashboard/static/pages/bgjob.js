@@ -1,23 +1,78 @@
 /**
  * bgjob Page — 后台任务管理面板
- * 列表 + 详情展开 + 启动/裁剪/命令 Modal + 通知（手动刷新）
+ *
+ * 数据链路（单源）：_bgjobRefresh() 独占 /api/bgjob/list。
+ * React 已挂载 → renderBgjobReact(cache)；否则 bgjobRenderNative。
+ * 详情 / 裁剪 / 命令 / 日志弹窗仍走原函数，React 表格只消费同一份缓存。
  */
 
 let _bgjobData = null;
 let _bgjobPrevStatuses = {};
 const _bgjobDetailOpen = {};
+const _bgjobDetailCache = {};
 let _bgjobSource = 'all';   // 'all' | 'opencode' | 'claude' | 'codex'
 let _bgjobStatusFilter = ''; // '' | 'running' | 'completed' | ...
+let bgjobReactEnabled = false;
+let _bgjobReactSetState = null;
+const _bgjobReactCache = { data: null, error: null, loading: false };
 
 // ── 入口 ──
 
+function setBgjobViewMode(mode) {
+  const native = document.getElementById('bgjob-native-root');
+  const host = document.querySelector('#page-bgjob > .page-container');
+  if (mode === 'react') {
+    if (native) native.style.display = 'none';
+    if (host) {
+      host.style.display = '';
+      host.style.padding = '0';
+      host.style.flex = 'none';
+    }
+  } else {
+    if (native) native.style.display = '';
+    if (host) host.style.display = 'none';
+  }
+}
+
+function renderBgjobReact() {
+  if (typeof _bgjobReactSetState === 'function') {
+    _bgjobReactSetState({
+      data: _bgjobReactCache.data,
+      error: _bgjobReactCache.error,
+      loading: _bgjobReactCache.loading,
+      source: _bgjobSource,
+      statusFilter: _bgjobStatusFilter,
+      detailOpen: Object.assign({}, _bgjobDetailOpen),
+      details: Object.assign({}, _bgjobDetailCache),
+    });
+    return true;
+  }
+  return false;
+}
+
+function getBgjobAntdRuntime() {
+  try {
+    const rt = (window.FD && window.FD.antd) || window.__FD_ANTD || {};
+    const React = rt.React || window.React;
+    const antd = rt.antd || window.antd;
+    if (React && antd && typeof React.createElement === 'function' && React.Component) {
+      return { React: React, antd: antd };
+    }
+  } catch (err) { /* vendor 未就绪 */ }
+  return null;
+}
+
 async function loadBgjob() {
   const el = document.getElementById('bgjob-page-inner');
-  el.innerHTML = '<div class="loading"><span class="spinner"></span>加载中...</div>';
+  if (el && !(bgjobReactEnabled && _bgjobReactSetState)) {
+    el.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+  }
   await _bgjobRefresh();
 }
 
 async function _bgjobRefresh() {
+  _bgjobReactCache.loading = true;
+  renderBgjobReact();
   try {
     const params = new URLSearchParams();
     params.set('source', _bgjobSource);
@@ -26,10 +81,26 @@ async function _bgjobRefresh() {
     const data = await resp.json();
     if (data.error) { _renderBgjobError(data.error); return; }
     _bgjobData = data;
+    _bgjobReactCache.data = data;
+    _bgjobReactCache.error = null;
+    _bgjobReactCache.loading = false;
     _bgjobRender();
   } catch (e) {
     console.error('bgjob refresh error', e);
+    _renderBgjobError(e && e.message ? e.message : '刷新失败');
   }
+}
+
+function _renderBgjobError(msg) {
+  _bgjobReactCache.error = msg;
+  _bgjobReactCache.loading = false;
+  if (bgjobReactEnabled && renderBgjobReact()) {
+    setBgjobViewMode('react');
+    return;
+  }
+  setBgjobViewMode('native');
+  const el = document.getElementById('bgjob-page-inner');
+  if (el) el.innerHTML = '<p style="color:var(--danger);padding:20px">' + _esc(msg) + '</p>';
 }
 
 function _bgjobSourceLabel(src) {
@@ -48,7 +119,35 @@ function _bgjobApi(path, jid, src, init) {
 // ── 渲染 ──
 
 function _bgjobRender() {
+  if (bgjobReactEnabled && renderBgjobReact()) {
+    setBgjobViewMode('react');
+    _bgjobNotifyTransitions();
+    for (const jid of Object.keys(_bgjobDetailOpen)) {
+      if (_bgjobDetailOpen[jid]) _bgjobLoadDetail(jid);
+    }
+    return;
+  }
+  setBgjobViewMode('native');
+  bgjobRenderNative();
+}
+
+function _bgjobNotifyTransitions() {
+  const jobs = (_bgjobData && _bgjobData.jobs) || [];
+  for (const j of jobs) {
+    const prev = _bgjobPrevStatuses[j.id];
+    if (prev && prev !== j.status) {
+      if (j.status === 'completed') _toast(`✅ ${j.name} 已完成`);
+      if (j.status === 'failed') _toast(`❌ ${j.name} 失败`);
+      if (j.status === 'killed') _toast(`⏹️ ${j.name} 已终止`);
+      if (j.status === 'paused') _toast(`⏸️ ${j.name} 已暂停`);
+    }
+    _bgjobPrevStatuses[j.id] = j.status;
+  }
+}
+
+function bgjobRenderNative() {
   const el = document.getElementById('bgjob-page-inner');
+  if (!el || !_bgjobData) return;
   const { jobs, stats } = _bgjobData;
 
   let html = _buildBgjobStats(stats);
@@ -70,17 +169,7 @@ function _bgjobRender() {
   }
   el.innerHTML = html;
 
-  // Check status transitions for toast
-  for (const j of jobs) {
-    const prev = _bgjobPrevStatuses[j.id];
-    if (prev && prev !== j.status) {
-      if (j.status === 'completed') _toast(`✅ ${j.name} 已完成`);
-      if (j.status === 'failed') _toast(`❌ ${j.name} 失败`);
-      if (j.status === 'killed') _toast(`⏹️ ${j.name} 已终止`);
-      if (j.status === 'paused') _toast(`⏸️ ${j.name} 已暂停`);
-    }
-    _bgjobPrevStatuses[j.id] = j.status;
-  }
+  _bgjobNotifyTransitions();
 
   // Re-open detail panels that were open. _bgjobLoadDetail's `dataset.loaded`
   // gate is fresh on every rebuild, so the open detail will be re-fetched
@@ -179,7 +268,8 @@ function _bgjobStatusBadge(s) {
 async function _bgjobToggleDetail(jid, src) {
   if (_bgjobDetailOpen[jid]) {
     _bgjobDetailOpen[jid] = false;
-    document.getElementById('bgjob-detail-' + jid).style.display = 'none';
+    const row = document.getElementById('bgjob-detail-' + jid);
+    if (row) row.style.display = 'none';
     _bgjobRender();
     return;
   }
@@ -194,18 +284,26 @@ function _bgjobLookupSource(jid) {
 }
 
 async function _bgjobLoadDetail(jid) {
+  if (_bgjobDetailCache[jid] && bgjobReactEnabled && _bgjobReactSetState) {
+    renderBgjobReact();
+    return;
+  }
   const inner = document.getElementById('bgjob-detail-inner-' + jid);
-  if (!inner || inner.dataset.loaded) return;
-  inner.dataset.loaded = '1';
+  if (inner && inner.dataset.loaded && !(bgjobReactEnabled && _bgjobReactSetState)) return;
+  if (inner) inner.dataset.loaded = '1';
   const src = _bgjobLookupSource(jid);
   try {
     const [sr, tr] = await Promise.all([
       _bgjobApi('/api/bgjob/status/' + jid, jid, src).then(r => r.json()),
       _bgjobApi('/api/bgjob/tail/' + jid + '?lines=30', jid, src).then(r => r.json()),
     ]);
+    _bgjobDetailCache[jid] = { meta: sr, log: tr.text || '' };
+    if (bgjobReactEnabled && renderBgjobReact()) return;
     _bgjobRenderDetail(jid, sr, tr.text || '');
   } catch (e) {
-    inner.innerHTML = '<p style="color:var(--danger)">加载失败</p>';
+    _bgjobDetailCache[jid] = { error: '加载失败' };
+    if (bgjobReactEnabled && renderBgjobReact()) return;
+    if (inner) inner.innerHTML = '<p style="color:var(--danger)">加载失败</p>';
   }
 }
 
@@ -317,6 +415,7 @@ async function _bgjobRemove(jid) {
   const src = _bgjobLookupSource(jid);
   await _bgjobApi('/api/bgjob/jobs/' + jid + '?force=true', jid, src, { method: 'DELETE' });
   delete _bgjobDetailOpen[jid];
+  delete _bgjobDetailCache[jid];
   _bgjobRefresh();
 }
 
@@ -450,6 +549,13 @@ function _formatBytes(b) {
 }
 
 function _toast(msg) {
+  try {
+    const rt = getBgjobAntdRuntime();
+    if (rt && rt.antd && rt.antd.message && typeof rt.antd.message.info === 'function') {
+      rt.antd.message.info(msg);
+      return;
+    }
+  } catch (err) { /* fallback native toast */ }
   const existing = document.querySelector('.bgjob-toast');
   if (existing) existing.remove();
   const t = document.createElement('div');
@@ -459,3 +565,283 @@ function _toast(msg) {
   document.body.appendChild(t);
   setTimeout(() => { t.style.opacity = '0'; t.style.transition = 'opacity 0.5s'; setTimeout(() => t.remove(), 500); }, 5000);
 }
+
+function _bgjobStatusAntd(s) {
+  const map = {
+    running: { status: 'processing', color: 'blue', text: 'running' },
+    paused: { status: 'warning', color: 'orange', text: 'paused' },
+    completed: { status: 'success', color: 'green', text: 'completed' },
+    failed: { status: 'error', color: 'red', text: 'failed' },
+    killed: { status: 'default', color: 'default', text: 'killed' },
+  };
+  return map[s] || { status: 'default', color: 'default', text: s || '?' };
+}
+
+function createBgjobPageClass(React, antd) {
+  const h = React.createElement;
+  const Statistic = antd.Statistic;
+  const Card = antd.Card;
+  const Table = antd.Table;
+  const Badge = antd.Badge;
+  const Tag = antd.Tag;
+  const Spin = antd.Spin;
+  const Empty = antd.Empty;
+  const Alert = antd.Alert;
+  const Button = antd.Button;
+  const Space = antd.Space;
+  const Row = antd.Row;
+  const Col = antd.Col;
+  const Progress = antd.Progress;
+
+  function BgjobPage(props) {
+    React.Component.call(this, props);
+    this.state = {
+      data: _bgjobReactCache.data,
+      error: _bgjobReactCache.error,
+      loading: _bgjobReactCache.loading || (!_bgjobReactCache.data && !_bgjobReactCache.error),
+      source: _bgjobSource,
+      statusFilter: _bgjobStatusFilter,
+      detailOpen: Object.assign({}, _bgjobDetailOpen),
+      details: Object.assign({}, _bgjobDetailCache),
+    };
+    this.onExpand = this.onExpand.bind(this);
+  }
+  BgjobPage.prototype = Object.create(React.Component.prototype);
+  BgjobPage.prototype.constructor = BgjobPage;
+
+  BgjobPage.prototype.componentDidMount = function () {
+    const self = this;
+    _bgjobReactSetState = function (next) { self.setState(next); };
+    if (window.FD) window.FD.renderBgjobReact = renderBgjobReact;
+    setBgjobViewMode('react');
+    if (_bgjobReactCache.data || _bgjobReactCache.error) {
+      this.setState({
+        data: _bgjobReactCache.data,
+        error: _bgjobReactCache.error,
+        loading: false,
+        source: _bgjobSource,
+        statusFilter: _bgjobStatusFilter,
+        detailOpen: Object.assign({}, _bgjobDetailOpen),
+        details: Object.assign({}, _bgjobDetailCache),
+      });
+    }
+  };
+
+  BgjobPage.prototype.componentWillUnmount = function () {
+    if (_bgjobReactSetState) _bgjobReactSetState = null;
+    setBgjobViewMode('native');
+  };
+
+  BgjobPage.prototype.onExpand = function (expanded, row) {
+    _bgjobToggleDetail(row.id, row.source);
+  };
+
+  BgjobPage.prototype.renderDetail = function (row) {
+    const pack = this.state.details[row.id];
+    if (!pack) {
+      return h(Spin, { tip: '加载详情…' }, h('div', { style: { minHeight: 48 } }));
+    }
+    if (pack.error) {
+      return h(Alert, { type: 'error', showIcon: true, message: pack.error });
+    }
+    const meta = pack.meta || {};
+    const logText = pack.log || '';
+    const prog = meta.progress;
+    const res = meta.resources;
+    const nodes = [];
+    nodes.push(h('div', { key: 'meta', style: { marginBottom: 8 } },
+      h('b', null, meta.name || row.name),
+      ' ',
+      h('code', { style: { fontSize: 10 } }, meta.id || row.id),
+      h('div', { style: { marginTop: 4, fontSize: 13, color: 'rgba(0,0,0,0.45)' } },
+        '启动: ' + (meta.started_at || '-') ,
+        meta.ended_at ? h('span', null, h('br'), '结束: ' + meta.ended_at) : null,
+        (meta.exit_code !== null && meta.exit_code !== undefined) ? h('span', null, h('br'), '退出码: ' + meta.exit_code) : null,
+        meta.pid ? h('span', null, h('br'), 'PID: ' + meta.pid) : null
+      )
+    ));
+    if (prog && prog.total) {
+      const pct = Math.round(prog.done / prog.total * 100);
+      nodes.push(h('div', { key: 'prog', style: { marginBottom: 8 } },
+        h('div', { style: { fontSize: 12 } }, (prog.stage || '') + ' ' + (prog.label || '')),
+        h(Progress, { percent: pct, size: 'small' }),
+        h('small', null, (prog.done || 0).toLocaleString() + ' / ' + (prog.total || 0).toLocaleString()
+          + (prog.eta_sec ? ' · ETA ' + _formatSec(prog.eta_sec) : ''))
+      ));
+    }
+    if (res) {
+      const cpuTime = Number(res.cpu_time);
+      nodes.push(h('div', { key: 'res', style: { fontSize: 12, color: 'rgba(0,0,0,0.45)', marginBottom: 8 } },
+        'CPU ' + (Number.isFinite(cpuTime) ? cpuTime.toFixed(1) : '0.0') + 's · RSS '
+        + _formatBytes((res.rss_kb || 0) * 1024) + ' · State ' + (res.state || '?')
+      ));
+    }
+    if (logText) {
+      nodes.push(h('div', { key: 'log', style: { marginBottom: 8 } },
+        h(Space, null,
+          h('b', { style: { fontSize: 13 } }, '日志末尾'),
+          h(Button, { size: 'small', onClick: function () { _bgjobShowLogModal(row.id); } }, '查看全文')
+        ),
+        h('pre', { style: { background: 'rgba(0,0,0,0.04)', padding: 8, borderRadius: 4, maxHeight: 240, overflow: 'auto', fontSize: 11, marginTop: 4 } }, logText)
+      ));
+    }
+    const acts = [];
+    if (meta.status === 'running') {
+      acts.push(h(Button, { key: 'p', size: 'small', onClick: function () { _bgjobPause(meta.id); } }, '暂停'));
+      acts.push(h(Button, { key: 'k', size: 'small', danger: true, onClick: function () { _bgjobKill(meta.id); } }, '终止'));
+    } else if (meta.status === 'paused') {
+      acts.push(h(Button, { key: 'r', size: 'small', type: 'primary', onClick: function () { _bgjobResume(meta.id); } }, '继续'));
+      acts.push(h(Button, { key: 'k', size: 'small', danger: true, onClick: function () { _bgjobKill(meta.id); } }, '终止'));
+    } else {
+      acts.push(h(Button, { key: 'rs', size: 'small', type: 'primary', onClick: function () { _bgjobRestart(meta.id); } }, '重启'));
+    }
+    acts.push(h(Button, { key: 'rm', size: 'small', danger: true, onClick: function () { _bgjobRemove(meta.id); } }, '删除'));
+    nodes.push(h(Space, { key: 'acts', wrap: true }, acts));
+    return h('div', { style: { padding: '4px 0' } }, nodes);
+  };
+
+  BgjobPage.prototype.render = function () {
+    const data = this.state.data || {};
+    const error = this.state.error;
+    const loading = this.state.loading;
+    const stats = data.stats || {};
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    const tableLocale = { emptyText: h(Empty, { description: '暂无后台任务', image: Empty.PRESENTED_IMAGE_SIMPLE }) };
+
+    if (loading && !this.state.data && !error) {
+      return h('div', { style: { minHeight: 200, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+        h(Spin, { tip: '加载后台任务…' }, h('div', { style: { minHeight: 80 } }))
+      );
+    }
+
+    if (error && !this.state.data) {
+      return h(Alert, { type: 'error', showIcon: true, message: '后台任务加载失败', description: String(error) });
+    }
+
+    const statusFilters = [
+      ['全部', ''],
+      ['运行', 'running'],
+      ['暂停', 'paused'],
+      ['完成', 'completed'],
+      ['失败', 'failed'],
+      ['终止', 'killed'],
+    ];
+    const sources = [
+      ['全部', 'all'],
+      ['opencode', 'opencode'],
+      ['claude', 'claude'],
+      ['codex', 'codex'],
+    ];
+    const rows = jobs.map(function (j) {
+      return {
+        key: j.id,
+        id: j.id,
+        shortId: j.id && j.id.length > 16 ? '...' + j.id.slice(-13) : j.id,
+        name: j.name,
+        source: j.source || 'opencode',
+        status: j.status,
+        progress: j.progress || (j.status === 'completed' ? '100%' : (j.status === 'running' ? '...' : '-')),
+        pid: j.pid && j.pid !== '-' ? j.pid : '-',
+        started_at: j.started_at,
+      };
+    });
+    const self = this;
+    const columns = [
+      { title: 'ID', dataIndex: 'shortId', key: 'id', width: 110, render: function (t) { return h('code', null, t); } },
+      { title: '名称', dataIndex: 'name', key: 'name' },
+      { title: '来源', dataIndex: 'source', key: 'source', width: 100, render: function (src) {
+        const color = src === 'claude' ? 'purple' : src === 'codex' ? 'default' : 'orange';
+        return h(Tag, { color: color }, src);
+      } },
+      { title: '状态', dataIndex: 'status', key: 'status', width: 120, render: function (s) {
+        const meta = _bgjobStatusAntd(s);
+        return h(Badge, { status: meta.status, text: meta.text });
+      } },
+      { title: '进度', dataIndex: 'progress', key: 'progress', width: 140 },
+      { title: 'PID', dataIndex: 'pid', key: 'pid', width: 80 },
+    ];
+    const expandedKeys = Object.keys(this.state.detailOpen || {}).filter(function (k) { return self.state.detailOpen[k]; });
+
+    return h('div', { className: 'fd-bgjob-react' },
+      h('div', { className: 'page-header' }, h('h3', null, '🎯 后台任务')),
+      error ? h(Alert, {
+        type: 'warning', showIcon: true, message: '最近一次刷新失败，展示缓存数据',
+        description: String(error), style: { marginBottom: 16 },
+      }) : null,
+      h(Row, { gutter: [16, 16] },
+        h(Col, { xs: 12, sm: 6 }, h(Card, { size: 'small' }, h(Statistic, { title: '运行中', value: stats.running || 0, valueStyle: { color: '#1677ff' } }))),
+        h(Col, { xs: 12, sm: 6 }, h(Card, { size: 'small' }, h(Statistic, { title: '今日完成', value: stats.today_completed || 0, valueStyle: { color: '#52c41a' } }))),
+        h(Col, { xs: 12, sm: 6 }, h(Card, { size: 'small' }, h(Statistic, { title: '失败', value: stats.failed || 0, valueStyle: { color: '#ff4d4f' } }))),
+        h(Col, { xs: 12, sm: 6 }, h(Card, { size: 'small' }, h(Statistic, { title: '累计', value: stats.total || 0 })))
+      ),
+      h(Space, { wrap: true, style: { marginTop: 16, marginBottom: 8 } },
+        statusFilters.map(function (pair) {
+          return h(Button, {
+            key: 'st-' + pair[1],
+            size: 'small',
+            type: self.state.statusFilter === pair[1] ? 'primary' : 'default',
+            onClick: function () { _bgjobFilter(pair[1]); },
+          }, pair[0]);
+        }),
+        h('span', { style: { color: 'rgba(0,0,0,0.45)', fontSize: 12 } }, '来源'),
+        sources.map(function (pair) {
+          return h(Button, {
+            key: 'src-' + pair[1],
+            size: 'small',
+            type: self.state.source === pair[1] ? 'primary' : 'default',
+            onClick: function () { _bgjobSwitchSource(pair[1]); },
+          }, pair[0]);
+        }),
+        h(Button, { size: 'small', onClick: function () { _bgjobRefresh(); } }, '刷新'),
+        h(Button, { size: 'small', onClick: function () { _bgjobShowPruneModal(); } }, '裁剪'),
+        h(Button, { size: 'small', onClick: function () { _bgjobShowCmdModal(); } }, '命令速查')
+      ),
+      h(Card, { size: 'small', style: { marginTop: 8 } },
+        h(Table, {
+          size: 'small',
+          columns: columns,
+          dataSource: rows,
+          pagination: false,
+          locale: tableLocale,
+          loading: loading,
+          expandable: {
+            expandedRowKeys: expandedKeys,
+            onExpand: this.onExpand,
+            expandedRowRender: function (row) { return self.renderDetail(row); },
+          },
+        })
+      )
+    );
+  };
+
+  return BgjobPage;
+}
+
+function tryRegisterBgjobReactPage() {
+  const reg = window.FD && window.FD.registerReactPage;
+  if (typeof reg !== 'function') return false;
+  if (bgjobReactEnabled) return true;
+  const rt = getBgjobAntdRuntime();
+  if (!rt) return false;
+  try {
+    const BgjobPage = createBgjobPageClass(rt.React, rt.antd);
+    reg('bgjob', BgjobPage);
+    if (window.FD) window.FD.renderBgjobReact = renderBgjobReact;
+    bgjobReactEnabled = true;
+    return true;
+  } catch (err) {
+    bgjobReactEnabled = false;
+    if (window.console) console.warn('[bgjob] registerReactPage 失败，回退原生', err);
+    return false;
+  }
+}
+
+(function bootBgjobReact() {
+  if (tryRegisterBgjobReactPage()) return;
+  let tries = 20;
+  const timer = setInterval(function () {
+    tries -= 1;
+    if (tryRegisterBgjobReactPage() || tries <= 0) clearInterval(timer);
+  }, 300);
+})();
+

@@ -99,16 +99,16 @@
   function themeColors() {
     var dark = document.documentElement.getAttribute('data-theme') === 'dark';
     return {
-      accent: dark ? '#D97757' : '#C96442',
-      line2: dark ? '#86A789' : '#3F8559',
-      line3: dark ? '#6B9BD1' : '#3D6FA8',
-      axis: dark ? '#A39E90' : '#8A8578',
-      split: dark ? '#3A3832' : '#E5E1D8',
-      tipBg: dark ? '#2A2824' : '#ffffff',
-      tipBorder: dark ? '#3A3832' : '#E5E1D8',
-      tipText: dark ? '#F5F3EE' : '#2D2B26',
-      up: dark ? '#D96464' : '#B23C3C',
-      down: dark ? '#5A9A6A' : '#3F8559',
+      accent: dark ? '#1677FF' : '#1677FF',
+      line2: dark ? '#3C8618' : '#389E0D',
+      line3: dark ? '#4096FF' : '#1677FF',
+      axis: dark ? '#7D7D7D' : '#8C8C8C',
+      split: dark ? '#424242' : '#D9D9D9',
+      tipBg: dark ? '#1F1F1F' : '#ffffff',
+      tipBorder: dark ? '#424242' : '#D9D9D9',
+      tipText: dark ? '#E5E5E5' : '#1F1F1F',
+      up: dark ? '#DC4446' : '#FF4D4F',
+      down: dark ? '#3C8618' : '#389E0D',
     };
   }
 

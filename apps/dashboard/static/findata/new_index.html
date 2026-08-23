@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>fin-data · 财经数据后台</title>
-  <link rel="stylesheet" href="/static/findata/new_style.css?v=20260822231000">
+  <link rel="stylesheet" href="/static/findata/new_style.css?v=20260822st3">
 </head>
 <body class="fd-scope">
   <div class="app">
@@ -364,6 +364,32 @@
           </div>
         </section>
 
+        <!-- 5.4 美股看板 -->
+        <section id="page-us-board" class="page">
+          <div class="page-header">
+            <h3>美股看板</h3>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+              <span class="text-muted" id="us-board-meta"></span>
+              <button class="btn btn-secondary btn-sm" id="us-board-refresh-btn">刷新</button>
+            </div>
+          </div>
+          <div class="text-muted precious-disclaimer" id="us-board-disclaimer">数据仅供参考，不构成投资建议</div>
+          <div id="us-board-root"></div>
+        </section>
+
+        <!-- 5.44 港股看板 -->
+        <section id="page-hk-board" class="page">
+          <div class="page-header">
+            <h3>港股看板</h3>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+              <span class="text-muted" id="hk-board-meta"></span>
+              <button class="btn btn-secondary btn-sm" id="hk-board-refresh-btn">刷新</button>
+            </div>
+          </div>
+          <div class="text-muted precious-disclaimer" id="hk-board-disclaimer">数据仅供参考，不构成投资建议。港股无涨跌幅限制，波动可能剧烈。</div>
+          <div id="hk-board-root"></div>
+        </section>
+
         <!-- 5.5 美股温度 -->
         <section id="page-us-temp" class="page">
           <div class="page-header">
@@ -546,6 +572,18 @@
           </div>
         </section>
 
+        <!-- 数据大盘 -->
+        <section id="page-data-board" class="page">
+          <div class="page-header">
+            <h3>数据大盘</h3>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-left:auto">
+              <span id="data-board-meta" style="color:var(--text-muted); font-size:12px">加载中…</span>
+              <button class="btn btn-secondary btn-sm" id="data-board-refresh-btn">刷新</button>
+            </div>
+          </div>
+          <div id="data-board-root"></div>
+        </section>
+
         <!-- 7. 系统管理 -->
         <section id="page-system" class="page">
           <div class="page-header">
@@ -625,24 +663,32 @@
   </nav>
 
   <!-- 脚本加载（v 用于破坏旧浏览器缓存，每次重大更新递增） -->
-  <script src="/static/findata/new_app.js?v=20260822231000"></script>
-  <script src="/static/findata/page_dashboard.js?v=20260816220000"></script>
+  <script src="/static/vendor/react.production.min.js?v=20260822-antd12"></script>
+  <script src="/static/vendor/react-dom.production.min.js?v=20260822-antd12"></script>
+  <script src="/static/vendor/dayjs.min.js?v=20260822-antd12"></script>
+  <script src="/static/vendor/antd-with-locales.min.js?v=20260822-antd12"></script>
+  <script src="/static/fd-antd.js?v=20260822-antd13"></script>
+  <script src="/static/findata/new_app.js?v=20260823db4"></script>
+  <script src="/static/findata/page_dashboard.js?v=20260822fd4"></script>
   <script src="/static/findata/page_panorama.js?v=20260816220000"></script>
   <script src="/static/findata/page_search.js?v=20260816220000"></script>
-  <script src="/static/findata/page_aspd.js?v=20260816220000"></script>
+  <script src="/static/findata/page_aspd.js?v=20260822ld1"></script>
   <script src="/static/findata/page_strategy.js?v=20260816220000"></script>
   <script src="/static/findata/page_conditions.js?v=20260816220000"></script>
   <script src="/static/findata/page_leaders.js?v=20260816220000"></script>
   <script src="/static/findata/page_trade.js?v=20260816220000"></script>
-  <script src="/static/findata/page_jobs.js?v=20260819jobs"></script>
-  <script src="/static/findata/page_us_temp.js?v=20260816220000"></script>
+  <script src="/static/findata/page_jobs.js?v=20260822jobs4"></script>
+  <script src="/static/findata/page_data_board.js?v=20260823dbv2"></script>
+  <script src="/static/findata/page_us_board.js?v=20260822usb1"></script>
+  <script src="/static/findata/page_hk_board.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_us_temp.js?v=20260822-antd12"></script>
   <script src="/static/vendor/echarts.min.js?v=550"></script>
-  <script src="/static/findata/page_precious.js?v=20260821173100"></script>
-  <script src="/static/findata/page_bond.js?v=20260822020000"></script>
-  <script src="/static/findata/page_macro.js?v=20260822153500"></script>
-  <script src="/static/findata/page_a_share.js?v=20260822231000"></script>
-  <script src="/static/findata/page_fund_market.js?v=20260822231000"></script>
-  <script src="/static/findata/page_system.js?v=20260816220000"></script>
+  <script src="/static/findata/page_precious.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_bond.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_macro.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_a_share.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_fund_market.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_system.js?v=20260822-antd12"></script>
   <script src="/static/findata/page_resonance.js"></script>
   <script src="/static/findata/page_onepage.js?v=20260822231000"></script>
   <script>
