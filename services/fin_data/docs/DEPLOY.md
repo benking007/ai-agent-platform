@@ -58,6 +58,11 @@ FIN_DATA_ADMIN_PASSWORD=please-change-me
 JIN10_MCP_TOKEN=
 # 可选：覆盖端点
 # JIN10_MCP_ENDPOINT=https://mcp.jin10.com/mcp
+
+# ── XTick 补充源（白银档；token 填 api.xtick.top 签发值）──
+XTICK_TOKEN=
+# 可选：覆盖端点（默认 http://api.xtick.top）
+# XTICK_BASE_URL=http://api.xtick.top
 ```
 
 > 如需在本地开发使用 SQLite，设置 `DB_TYPE=sqlite` 即可，其他凭证可留空（对应功能会降级，不会崩）。
@@ -69,6 +74,7 @@ JIN10_MCP_TOKEN=
 | `DB_*` | 启动失败 | 必须 |
 | `FIN_DATA_ADMIN_PASSWORD` | 定时任务/交易写操作端点 503；前端可读，但点击提示 | 必须 |
 | `JIN10_MCP_TOKEN` | 金十检索和实时行情返回空列表 | 必须 |
+| `XTICK_TOKEN` / `XTICK_BASE_URL` | XTick 实时读穿端点 502、crawl 任务失败（`clients/xtick_client.py` 构造时即校验 token） | 必须 |
 
 ### 2.4 初始化数据库
 
@@ -155,6 +161,21 @@ curl -X POST http://localhost:8000/api/v1/cron/tasks \
   -d '{"source_id":"stock_tracker_leader_pick","cron_expr":"25 15 * * 1-5","label":"龙头选股(数据准备)"}'
 ```
 
+**XTick cron（2026-08-23 接入，id 43–50，已内置在 `cron/cron_store.py`）**：
+
+| source_id | id | 表达式 | 状态 |
+|---|---|---|---|
+| `xtick_news` | 43 | `*/10 9-15 * * 0-4` 多源新闻 | 已启用但 **NO_PERM**（留待升级） |
+| `xtick_limitboard` | 44 | `*/5 9-11,13-14 * * 0-4` 涨跌停/炸板 | 已启用但 **NO_PERM** |
+| `xtick_emotion` | 45 | `*/5 9-11,13-14 * * 0-4` 打板情绪 | 无权限停用 |
+| `xtick_auction` | 46 | `26 9 * * 0-4` 集合竞价详情 | 无权限停用 |
+| `xtick_minute1m` | 47 | `40 15 * * 0-4` 1m 分钟K落库 | **启用** |
+| `xtick_moneyflow` | 48 | `40 15 * * 0-4` 个股资金流 | 无权限停用 |
+| `xtick_amount` | 49 | `40 15 * * 0-4` 成交统计 | **启用** |
+| `xtick_fundamental` | 50 | `0 9 * * 0` 股东面周增量（回看近 7 天） | **启用** |
+
+> **启用/停用持久化**：XTick cron 的 `enabled` 由 `cron/cron_store.py` 的 `BUILTIN_CRON_TASKS` 默认值决定；服务启动时 `_ensure_builtin_cron_tasks` 会按默认值重置，**PATCH /api/v1/cron/tasks/{id} 的改动重启后失效**。要改启用状态须改代码默认值并重启。
+
 ## 四、日常运维
 
 ### 4.1 服务管理
@@ -195,6 +216,31 @@ python3 -m industry_leaders.cli diff 2026-04-01 2026-04-21 --summary
 python3 -m industry_leaders.cli export --fmt csv > leaders.csv
 ```
 
+### 4.4 XTick 建表与验证（2026-08-23）
+
+```bash
+# 建表（幂等）：migrations/20260823_xtick_*.sql；执行脚本可参考 scripts/apply_xtick_high_freq.py 的模式
+mysql -h "$DB_HOST" -u"$DB_USER" -p"$DB_PASSWORD" fin-data < migrations/20260823_xtick_amount_stat.sql
+mysql -h "$DB_HOST" -u"$DB_USER" -p"$DB_PASSWORD" fin-data < migrations/20260823_xtick_fundamental.sql
+
+# 验证 5 张新表
+SELECT TABLE_NAME FROM information_schema.TABLES
+WHERE TABLE_SCHEMA='fin-data' AND TABLE_NAME IN
+('market_amount_stat','fundamental_shareholder_count','fundamental_top_holder',
+ 'fundamental_top_flow_holder','fundamental_share_capital');
+
+# 手动采集（在 services/fin_data 下，需 .env 配好 XTICK_TOKEN）
+.venv/bin/python3 crawl/crawl_xtick.py --task minute1m --trade-date 2026-08-23
+.venv/bin/python3 crawl/crawl_xtick.py --task amount
+.venv/bin/python3 crawl/crawl_xtick.py --task shareholdercount --start-date 2026-08-16
+
+# 验证 API
+curl "http://localhost:8000/api/v1/xtick/amount"
+curl "http://localhost:8000/api/v1/xtick/deep?symbol=600000"
+```
+
+**重启注意**：XTick 采集直写 MySQL（不走 dual_write 开关）；token 改动后必须重启（`bash deploy.sh restart`）；cron 启用状态改动见 §三 的持久化说明（改 `cron_store.py` 默认值）。
+
 ## 五、数据库配置说明
 
 ### 5.1 配置文件 `.env`
@@ -209,6 +255,8 @@ python3 -m industry_leaders.cli export --fmt csv > leaders.csv
 | `DB_PASSWORD` | 密码 | — |
 | `DB_CHARSET` | 字符集 | `utf8mb4` |
 | `DB_SQLITE_PATH` | SQLite 路径 | `data/fin_data.db` |
+| `XTICK_TOKEN` | XTick 白银档 token（api.xtick.top） | — |
+| `XTICK_BASE_URL` | XTick 端点覆盖 | `http://api.xtick.top` |
 
 ### 5.2 双后端兼容
 
@@ -260,6 +308,8 @@ FLUSH PRIVILEGES;
 | 热门题材显示重复 | 唯一索引历史上没建成功导致数据累积 | `python3 scripts/fix_yp_topic_dups.py` 预览 → `--apply` 去重 + 重建索引 |
 | 单个 HTTP 请求耗时 >10s | 可能没拉最新代码导致无连接池 | 确认 `git log -1` 指向最新 main；清 `__pycache__` 后 `bash deploy.sh restart` |
 | 龙头池为空 | `python3 -m industry_leaders.cli leader-list` | 执行 seed-pack 初始化 |
+| `/api/v1/xtick/*` 返回 502 或 crawl 报 NO_PERM / XTickError | XTick token 无效 / 权限不足 | 检查 `.env` `XTICK_TOKEN`；白银档无 `core/*`、`hot/*`、`quant/*` 权限（news/limitboard 等 NO_PERM 留待升级） |
+| cron 里 XTick 任务状态与 PATCH 设置不一致 | `_ensure_builtin_cron_tasks` 启动时按 `BUILTIN_CRON_TASKS` 默认值重置 | 改 `cron/cron_store.py` 默认值后重启 |
 
 ### 7.1 常用手动命令
 

@@ -2,10 +2,10 @@
 
 ## 📊 技能统计
 
-**更新时间**: 2026-04-07  
-**总技能数**: 8个数据源  
-**CLI工具数**: 8个  
-**API端点**: 8个数据源，每个支持5-8个操作
+**更新时间**: 2026-08-23  
+**总技能数**: 11个数据源（原 8 + fin-data-xtick / fin-data-xtick-live / fin-data-us-market）  
+**CLI工具数**: 8个（XTick 与美股大盘走 fin-data HTTP，无独立 CLI）  
+**API端点**: 8个数据源，每个支持5-8个操作；XTick 另提供 /api/v1/xtick/* 9 端点
 
 ---
 
@@ -81,6 +81,28 @@
   - 220+ 接口文档索引检索
 - **状态**: ✅ 新增完成
 
+### 9. XTick 补充源-落库 (fin-data-xtick) ⭐ NEW
+- **类型**: 分钟K + 盘口（落库 + 实时）
+- **数据源**: XTick（api.xtick.top，白银档）
+- **存储**: MySQL（`market_minute_kline` 1m 分钟K 落库；五档盘口实时读穿不落库）
+- **CLI**: `crawl/crawl_xtick.py`（多任务：minute1m / amount / shareholdercount / topholder / topflowholder / sharecapital）
+- **主要功能**: 全市场 1 分钟K线落库查询、实时五档盘口、成交统计、股东面（股东数/十大股东/十大流通股东/股本）
+- **状态**: ✅ 新增完成（2026-08-23）
+
+### 10. XTick 补充源-实时读穿 (fin-data-xtick-live) ⭐ NEW
+- **类型**: 实时行情读穿
+- **数据源**: XTick（白银档）
+- **存储**: 不落库（`/api/v1/xtick/deep|quote|minute-rt|kline-market|history|indicator`）
+- **主要功能**: 实时五档盘口、实时分钟K、实时日K、多周期K线（≤31 天）、五档历史按日、50+ 服务端技术指标（macd/rsi/ema/bbands…）
+- **状态**: ✅ 新增完成（2026-08-23）
+
+### 11. 美股大盘聚合 (fin-data-us-market) ⭐ NEW
+- **类型**: 美股大盘 / 温度 / 情绪
+- **数据源**: 腾讯实时 / Tushare / FRED / CBOE / SSGA / 蛋卷 / 东财 7×24
+- **存储**: composite 层聚合（`/api/v1/composite/us-market-board/*` 等 8 端点），缓存落库
+- **主要功能**: 美股一览看板、AI 市场回顾、美股温度（估值/200 日线宽度/波动/回撤五因子）、Put-Call 比、信用利差、SPY 持仓、美股情绪与 QDII 风险因子
+- **状态**: ✅ 新增完成
+
 ---
 
 ## 🔢 技能分布统计
@@ -150,6 +172,7 @@
 
 | 日期 | 数据源数 | 新增数据源 | 备注 |
 |------|---------|-----------|------|
+| 2026-08-23 | 11 | fin-data-xtick / fin-data-xtick-live / fin-data-us-market | XTick 补充源（落库 + 实时读穿）+ 美股大盘聚合 |
 | 2026-04-07 | 8 | Tushare 金融数据 | Skillhub 安装并纳入金融数据库索引 |
 | 2026-03-29 | 7 | 金十数据 | 轻量化MCP集成 |
 | (之前) | 6 | - | 原有fin-data系统 |

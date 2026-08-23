@@ -513,3 +513,17 @@ def my_sensitive_op(...): ...
 3. 如果工具失败，上层用 `_safe()` 包装返回默认值（`[]` 或 `{}`），避免整个 HTTP 500
 
 环境变量：`JIN10_MCP_TOKEN`（Bearer 后面的 token 本身，不带 "Bearer " 前缀，适配器会处理）；`JIN10_MCP_ENDPOINT` 可选覆盖。
+
+
+---
+
+## 8. XTick 风格补充源接入先例（2026-08-23）🆕
+
+XTick（http://api.xtick.top，白银档）是不走 `sources.py` 注册表的另一类接入范式：**专用前缀路由 + MySQL 直写 + `BUILTIN_CRON_TASKS` 内置 cron**。新增「补充源」可照此拆分（先例文件：`clients/xtick_client.py` / `crawl/crawl_xtick.py` / `routes/xtick_routes.py` / `migrations/20260823_xtick_*.sql`）：
+
+1. **客户端** `clients/xtick_client.py`：异步 httpx 封装；构造时从 env 读 `XTICK_TOKEN` / `XTICK_BASE_URL`（缺失即抛错）；`request_interval` 全局限速（默认 0.35s）；异常封装为 `XTickRequestError` / `XTickHistoryWindowError`，路由层转 502。
+2. **采集** `crawl/crawl_xtick.py`：单脚本多任务（`--task`：`minute1m` / `amount` / `shareholdercount` / `topholder` / `topflowholder` / `sharecapital` / `news` / `limitboard` / `emotion` / `auction` / `moneyflow` / `all`），`--trade-date` / `--fund-limit` / `--start-date` 等参数；MySQL 直写（`pymysql` + `ON DUPLICATE KEY UPDATE` 幂等 upsert），**不走 `core/dual_write.py`**。
+3. **建表** `migrations/20260823_xtick_*.sql`：`CREATE TABLE IF NOT EXISTS` 幂等；执行脚本参考 `scripts/apply_xtick_high_freq.py`（拆语句执行 + 执行后按 `EXPECTED` 校验）。
+4. **路由** `routes/xtick_routes.py`：`APIRouter(prefix="/api/v1/xtick")`；落库查询走 `core.db.get_connection`，读穿端点直连上游并加 5 秒 TTL 内存缓存；symbol 归一（`000001` / `600000.SH` / `sh600000` / `hk00700`…）与 type 映射（1=A 股 2=指数 3=港股 4=ETF 5=可转债）。
+5. **cron**：`cron_store.py` 的 `SOURCE_COMMANDS`（命令映射）+ `BUILTIN_CRON_TASKS`（label / cron_expr / enabled 默认值）。**坑**：`_ensure_builtin_cron_tasks` 在服务启动时按默认值 UPDATE 覆盖 cron_tasks，**PATCH API 改 enabled 重启即被重置**——要持久化启用状态必须改 `BUILTIN_CRON_TASKS` 默认值。
+6. **权限**：上游按档位给权限，接入前先确认可用接口清单；无权限的任务仍可注册但会失败（白银档 `core/*` / `hot/*` / `quant/*` 为 NO_PERM，`news` / `limitboard` 任务留待升级）。

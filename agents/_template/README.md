@@ -62,7 +62,7 @@ cp /root/.claude/agents/_template.md /root/.claude/agents/$NEW.md
 
 在 `/root/.config/opencode/cron/jobs.json` 里加 entry，`agentId` 填新 agent 的 name。
 
-如果有数据准备脚本（类似 stock-tracker 的 red_k_pick.py），脚本放 `services/fin_data/` 里更合适，输出路径用相对路径指向 `agents/$NEW/data/`。
+如果有数据准备脚本（类似 stock-tracker 的 `scripts/reversal_lib.py` / `red_k_pick.py`），脚本放 `services/fin_data/` 或 agent 自身 `scripts/` 里更合适，输出路径用相对路径指向 `agents/$NEW/data/`。
 
 ### Step 6：在仓库根 README / 全局 CLAUDE.md 里登记
 
@@ -77,7 +77,7 @@ dashboard 会自动从 ai-agent-platform/agents/ 扫到，不需要单独配置�
 
 并非所有 subagent 都需要走这套流程。
 
-- **长期跟踪类**：有持久状态（持仓、观察池、累计统计、跨会话记忆），如 `stock-tracker` / `ash-daily`。**用这个模板，迁入 ai-agent-platform 真源**。
+- **长期跟踪类**：有持久状态（持仓、观察池、累计统计、跨会话记忆），如 `stock-tracker` / `gold-tracker` / `gold-intraday`。**用这个模板，迁入 ai-agent-platform 真源**。
 - **一次性 / 工具型 subagent**（Claude Code 内置如 Explore / general-purpose / Plan / code-reviewer）：无状态文件，召唤时即生即灭。直接用 Agent 工具的 `subagent_type` 调用，不在 `agents/` 目录里。
 
 判断：会不会写 `context.md`？会写就用模板；不会写就不要。
@@ -85,4 +85,4 @@ dashboard 会自动从 ai-agent-platform/agents/ 扫到，不需要单独配置�
 ## 参考实例
 
 - `agents/stock-tracker/`：完整长期跟踪 agent（含 sessions / reports / data / scripts / 双写 fin-data paper_trade），架构文档在 `ARCHITECTURE.md`
-- `agents/ash-daily/`：精简长期跟踪 agent（仅 AGENT/context/MEMORY，subagent 模式）
+- `agents/gold-tracker/`：黄金基本面按日跟踪 agent（四模块加权评分 + 日报推送），与 `gold-intraday`（短线择时）互补

@@ -4,8 +4,10 @@ fin-data 是一个面向 AI Agent 与 Web 工作台的金融数据聚合、存�
 
 - 语言/框架：Python 3.11+ / FastAPI / uvicorn
 - 数据库：MySQL（阿里云 RDS，生产）或 SQLite（开发回退），经 `core/db_connection.py` 双后端透明适配
-- 定时任务：APScheduler（进程内）+ 系统 crontab（`cron/fin_data_crontab.txt`）
+- 定时任务：APScheduler（进程内，`cron/cron_store.py` 管理 `cron_tasks` 表）+ 系统 crontab（`cron/fin_data_crontab.txt`）
 - 部署：`deploy.sh`（前台 PID / systemd 双模式）
+
+**XTick 补充数据源（2026-08 接入，白银档）**：在 Tushare/腾讯/ASPD 之外引入 XTick 行情源，补齐分钟级与股东/股本数据。能力边界如实标注：白银档**无 `hot/*`（新闻/涨跌停/情绪/资金流/竞价）与 `core` 分笔权限**，可用「行情 + 盯盘 + 财务」组。已接入：1m 分钟K 落库（`market_minute_kline`，约 141.8 万行）、五档实时读穿（`/api/v1/xtick/deep`，不落库）、成交统计（`market_amount_stat`）、股东数+十大股东+十大流通+股本 4 表（周度增量）、9 个 `/api/v1/xtick/*` 端点、50+ 服务端计算指标。详见 §5.1 / §5.2。
 
 ## 1. 架构定位
 
@@ -71,7 +73,7 @@ python3 -m venv .venv
 
 # 3. 配置环境变量
 cp .env.example .env
-vi .env          # 填写 DB_* / FIN_DATA_ADMIN_PASSWORD / JIN10_MCP_TOKEN 等
+vi .env          # 填写 DB_* / FIN_DATA_ADMIN_PASSWORD / JIN10_MCP_TOKEN / XTICK_TOKEN 等
 
 # 4. 初始化数据库
 .venv/bin/python3 -c "from core.db import init_db; init_db()"
@@ -129,6 +131,21 @@ sudo journalctl -u fin-data -f
 
 进程内另有 APScheduler（`cron/cron_store.py` + `cron/scheduler.py`），通过 `/api/v1/cron/*` 管理动态任务（含 `data_mirror` 每日盘后增量、`industry_leaders` 每日归集等）。任务定义持久化于 `cron_tasks` 表。
 
+**XTick 系列（2026-08-23 注册，id 43–50）**：
+
+| id | source_id | 调度 | 状态 |
+|----|-----------|------|------|
+| 43 | `xtick_news` | `*/10 9-15 * * 0-4`（多源新闻） | 启用 |
+| 44 | `xtick_limitboard` | `*/5 9-11,13-14 * * 0-4`（涨跌停/炸板） | 启用 |
+| 45 | `xtick_emotion` | `*/5 9-11,13-14 * * 0-4`（打板情绪） | 停用（白银档无权限） |
+| 46 | `xtick_auction` | `26 9 * * 0-4`（集合竞价） | 停用（白银档无权限） |
+| 47 | `xtick_minute1m` | `40 15 * * 0-4`（1m K 落库） | **启用** |
+| 48 | `xtick_moneyflow` | `40 15 * * 0-4`（个股资金流） | 停用（白银档无权限） |
+| 49 | `xtick_amount` | `40 15 * * 0-4`（成交统计） | **启用** |
+| 50 | `xtick_fundamental` | `0 9 * * 0`（股东数/十大股东/十大流通/股本，周度） | **启用** |
+
+> 备注：45/46/48 因白银档无 `hot/*` 与 `core` 权限停用；47/49/50 为当前有效数据链路（1m K / 成交统计 / 股东股本周增量）。
+
 ### 4.4 日志位置
 
 | 日志 | 路径 |
@@ -156,8 +173,17 @@ sudo journalctl -u fin-data -f
 | `industry_leaders` | 行业龙头股池 | SQLite/MySQL |
 | `jin10` | 金十数据（MCP，实时） | 无持久化 |
 | `tushare_finance` | Tushare 金融数据库 | 实时 API |
+| `xtick` | XTick 补充源（白银档：1m K / 五档 / 成交统计 / 股东股本） | MySQL/SQLite |
 
-数据源客户端（`clients/`）另含：Tushare（`tushare_handler.py` / `tushare_client_pool.py`）、Yahoo/Google 网页行情（`web_quote_yf.py` / `web_quote_google.py` / `yahoo_finance_client.py`）、宏观与海外（`fred_client.py` / `cboe_pcr_client.py` / `spy_holdings_client.py`）、金十（`jin10_handler.py`）、ASPD A股直连（`aspd_em_client.py` / `aspd_ths_client.py` / `aspd_cninfo_client.py` / `aspd_mootdx_client.py` 等）。
+数据源客户端（`clients/`）另含：Tushare（`tushare_handler.py` / `tushare_client_pool.py`）、Yahoo/Google 网页行情（`web_quote_yf.py` / `web_quote_google.py` / `yahoo_finance_client.py`）、宏观与海外（`fred_client.py` / `cboe_pcr_client.py` / `spy_holdings_client.py`）、金十（`jin10_handler.py`）、ASPD A股直连（`aspd_em_client.py` / `aspd_ths_client.py` / `aspd_cninfo_client.py` / `aspd_mootdx_client.py` 等）、**XTick**（`xtick_client.py`，token 取环境变量 `XTICK_TOKEN`）。
+
+#### XTick 补充源（白银档，2026-08-23 接入）
+
+- **定位**：Tushare 限频 / ASPD 无分钟级的补充源；采集入口 `crawl/crawl_xtick.py`，实时读穿端点 `routes/xtick_routes.py`（前缀 `/api/v1/xtick`，共 **9 个端点**）。
+- **权限边界（如实标注）**：白银档**无** `hot/*`（新闻/涨跌停/情绪/资金流/竞价）与 `core` 分笔权限；可用「行情 + 盯盘 + 财务」组。因此 hot 系任务（news/limitboard/emotion/auction/moneyflow）在 `cron_tasks` 中**默认停用或降级**，核心启用的是 1m K / 成交统计 / 股东股本。
+- **已落库表**：`market_minute_kline`（1m K，约 141.8 万行）、`market_amount_stat`（全市场成交额/涨跌家数）、`fundamental_shareholder_count` / `fundamental_top_holder` / `fundamental_top_flow_holder` / `fundamental_share_capital`（股东户数/十大股东/十大流通/股本 4 表，周度增量）。DDL 见 `migrations/20260823_xtick_*.sql`。
+- **实时读穿（不落库）**：`/api/v1/xtick/deep` 五档盘口（5s TTL 缓存）、`/api/v1/xtick/quote`、`/minute-rt`、`/kline-market`、`/history`、`/indicator`（50+ 服务端计算指标，如 macd/rsi/ema/bbands/sma，参数透传）。
+- **symbol 归一**：支持 `000001` / `600000.SH` / `hk00700` / `00700.HK` / `sh000001` 等常见写法；XTick type：1=A股 2=指数 3=港股 4=ETF 5=可转债。
 
 ### 5.2 API 端点分类
 
@@ -177,7 +203,9 @@ sudo journalctl -u fin-data -f
 | 策略 | `/api/v1/strategies/*` | 机构共识、情绪强度、共振等 |
 | 策略 | `/api/v1/industry-leaders/*` | 行业龙头池 CRUD、归集、回测、导出 |
 | 决策 | `/api/v1/decision` | 投资决策模型 |
+| 行情 | `/api/v1/xtick/*` | XTick 补充源：deep/quote/kline-1m/amount/fundamental/minute-rt/kline-market/history/indicator 9 端点 |
 | 综述 | `/api/v1/composite/*` | dossier 家族：stock/fund/hk/us/market/industry/gold/commodity 等 |
+| 综述 | 聚合层增强（2026-08） | `stock-dossier` 增 shareholders（股东户数/十大股东/十大流通/股本，读 `xtick/fundamental`）；`market-dossier` 增 breadth（全市场成交额/涨跌家数，读 `xtick/amount`）；`hk quote_5d` 增 XTick `kline-market` 兜底（Tushare `hk_daily` 限频时自动降级） |
 | 综述 | `/api/v1/composite/onepage` | 个股投研 OnePage（五维评分 + 直连 LLM 解读） |
 | 模拟交易 | `/api/v1/paper-trade/*` | 持仓、成交、快照、信号 |
 | 回测 | `/api/v1/us-backtest/*` | 美股牛熊回测 |

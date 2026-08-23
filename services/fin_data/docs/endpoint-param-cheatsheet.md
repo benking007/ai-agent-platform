@@ -238,3 +238,20 @@ grep -rn "/realtime/quotes" /root/workspace/ai-agent-platform/services/fin_data/
 | 个股精确财务 | 原子 `fina-statement` + `fina-indicator` 各 1 次 | `dossier` 会一次拿多余字段 |
 
 → 综述用 **入口型**；精确字段用 **原子型**。
+
+
+---
+
+### XTick 补充源（/api/v1/xtick，2026-08-23 新增）
+
+| 端点 | 主参数 | 备注 |
+|---|---|---|
+| `GET /api/v1/xtick/deep` | `symbol` | 实时五档读穿，5 秒缓存，不落库；`symbol` 支持 `000001`/`600000.SH`/`sh600000`/`hk00700` |
+| `GET /api/v1/xtick/quote` | `symbol` | 实时日K快照，不落库 |
+| `GET /api/v1/xtick/kline-1m` | `symbol`, `date`, `limit` | 落库读 `market_minute_kline`（2026-08-23 起增量） |
+| `GET /api/v1/xtick/amount` | `date`（可选） | 落库读 `market_amount_stat`，缺省取最新一天 |
+| `GET /api/v1/xtick/fundamental` | `symbol`, `limit` | 股东户数/十大股东/十大流通股东/股本 |
+| `GET /api/v1/xtick/minute-rt` | `symbol`, `fq` | 实时分钟K，5 秒缓存，不落库 |
+| `GET /api/v1/xtick/kline-market` | `symbol`, `period`, `fq`, `start_date`, `end_date` | 多周期K读穿，历史窗口 ≤31 天 |
+| `GET /api/v1/xtick/history` | `symbol`, `trade_date` | 五档历史按日读穿，单股/日可达数千条，勿批量落库 |
+| `GET /api/v1/xtick/indicator` | `symbol`, `name`, 透传 `fq`/`period`/`startDate`/`endDate`/`inReal`/`scale`/`round`/`optIn*` | 50+ 技术指标（服务端计算） |

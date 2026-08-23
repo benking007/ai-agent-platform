@@ -1,11 +1,33 @@
 # OpenClaw System Dashboard
 
-OpenClaw 系统监控面板，提供统一的 Web UI 查看插件、技能、Cron 任务、子 Agent、内存、白猪系统、系统资源等运行状态。
+OpenClaw 系统监控面板，提供统一的 Web UI 查看插件、技能、Cron 任务、子 Agent、内存、白猪系统、系统资源等运行状态。**同时内嵌 fin-data 金融数据前端（fin-Agent 财经面板）**，与系统管理页共用 `:8001`。
 
 - **端口**: `8001`（独立服务，与 fin-data `:8000` 分开）
 - **技术栈**: Python [FastAPI](https://fastapi.tiangolo.com/) + 纯 HTML/CSS/JS（无构建步骤）
 - **启动**: `python3 server.py`（自动加载所有 API 路由）
 - **访问**: `http://localhost:8001`
+
+---
+
+## 页面地图（fin-data 财经面板，static/findata/）
+
+fin-data 前端已并入 dashboard（2026-05 起，`b523da2`），由 `static/findata/new_index.html` + `new_app.js` 组成 SPA，侧边导航按市场分类，入口 `http://localhost:8001/#/<分类>/<页面>`。页面脚本按 `page_*.js` 组织：
+
+| 分类 | 页面 | 脚本 |
+|------|------|------|
+| **A股** | A股市场看板（指数/温度计/轮动/涨停复盘/情绪周期/智能日报） | `page_a_share.js` |
+| A股 | 总览 / 数据全景 | `page_dashboard.js` / `page_panorama.js` |
+| A股 | 检索 / ASPD 直连 / 条件选股 | `page_search.js` / `page_aspd.js` / `page_conditions.js` |
+| A股 | 策略 / 龙头 / 个股报告(OnePage) / 交易 | `page_strategy.js` / `page_leaders.js` / `page_onepage.js` / `page_trade.js` |
+| **美股** | 美股看板 / 美股温度 / 美股数据 | `page_us_board.js` / `page_us_temp.js` / `page_query.js` |
+| **港股** | 港股看板 / 港股数据 | `page_hk_board.js` / `page_query.js` |
+| **基金** | 基金市场看板 / iFund | `page_fund_market.js` / `page_ifund.js` |
+| **宏观** | 宏观分析 / 国家队监控(共振) / 宏观数据 | `page_macro.js` / `page_resonance.js` / `page_query.js` |
+| **商品** | 贵金属（沪金主力/资金持仓/库存/比价） | `page_precious.js` |
+| **债券** | 债券看板 / 债券数据 | `page_bond.js` / `page_query.js` |
+| **管理** | 数据大盘 / 任务 / 系统 | `page_data_board.js` / `page_jobs.js` / `page_system.js` |
+
+> 财经面板请求经 `server.py` 的 `/api/findata/*` 反向代理回 fin-data `:8000`；交互细节见 fin-data 侧 `docs/`（另一份文档，本 README 不重复）。系统管理页（总览/白猪/Agents/Cron/记忆/技能/文档/系统）见下文「功能页面」。
 
 ---
 
@@ -181,8 +203,8 @@ extensions/system-dashboard/
 
 ### 启动
 ```bash
-cd /root/.openclaw/extensions/system-dashboard
-source /root/.openclaw/extensions/fin-data/.venv/bin/activate
+cd /root/workspace/ai-agent-platform/apps/dashboard
+source /root/workspace/ai-agent-platform/services/fin_data/.venv/bin/activate
 nohup python3 server.py > /tmp/dashboard.log 2>&1 &
 ```
 
@@ -190,8 +212,8 @@ nohup python3 server.py > /tmp/dashboard.log 2>&1 &
 ```bash
 kill $(lsof -t -i:8001) 2>/dev/null
 sleep 1
-cd /root/.openclaw/extensions/system-dashboard && \
-  source /root/.openclaw/extensions/fin-data/.venv/bin/activate && \
+cd /root/workspace/ai-agent-platform/apps/dashboard && \
+  source /root/workspace/ai-agent-platform/services/fin_data/.venv/bin/activate && \
   nohup python3 server.py > /tmp/dashboard.log 2>&1 &
 ```
 

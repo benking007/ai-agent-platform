@@ -31,7 +31,7 @@ git 行为：**只存设计层面的内容**；每日的 context 备份、策略
 
 ## 当前生效策略
 
-**red-k-pick v1.0** — 见 `AGENT.md` 顶部说明。
+**reversal-v2 方案 A（超跌反转）** — 2026-06-17 启用 v2、2026-08-04 启用方案 A（150 亿 + vol<1.2 + 业绩双增 + MACD 金叉确认）。red-k-pick v1.0 已于 2026-06-17 暂停。完整文档见 `reports/reversal_v2_strategy.md`，当前说明见 `AGENT.md` 顶部。
 
 ## 重要纪律：持仓变更必须双写
 

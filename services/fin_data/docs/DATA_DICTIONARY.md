@@ -1,6 +1,6 @@
 # fin-data 数据字典（单库模型）
 
-> 更新：2026-08-22。覆盖唯一业务库 `fin-data` 全部 **98** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张见 §F + 2026-08-21~22 新增 `bond_*` 5 张见 §G + 2026-08-22 新增 `realtime_quote_cache` 1 张见 §H + 2026-08-22 新增 `ai_pick_feedback` 1 张见 §I）。
+> 更新：2026-08-23。覆盖唯一业务库 `fin-data` 全部 **103** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张见 §F + 2026-08-21~22 新增 `bond_*` 5 张见 §G + 2026-08-22 新增 `realtime_quote_cache` 1 张见 §H + 2026-08-22 新增 `ai_pick_feedback` 1 张见 §I + 2026-08-23 新增 XTick 高频 5 张见 §K）。
 > 架构与读写路径：[`ARCHITECTURE.md`](./ARCHITECTURE.md)。
 > 字段来源：本文件 2026-08-20 多 schema 抽取、`docs/DATABASE.md`、`data_mirror/_schema.py`、迁移/退役报告、建表 SQL。资料没有的标 **待补**，不编造。
 > 迁入时行数为 `reports/migration_20260820.md` 的 `COUNT(*)`（精确）；老表行数若引自 `db_inventory.md` 则为 InnoDB **估算**，已注明。
@@ -10,10 +10,10 @@
 | 分组 | 表数 | 说明 |
 |---|---:|---|
 | `core_*` | 5 | 标的 / 交易所 / 日历 / 行业（来源库 `core`） |
-| `market_*` | 5 | 行情 / 红 K（来源库 `market`；**不含** 老表 `market_calendar`） |
+| `market_*` | 9 | 行情 / 红 K（来源库 `market`；**不含** 老表 `market_calendar`）+ XTick 分钟K/竞价/涨跌停/情绪 |
 | `fundamental_*` | 6 | 基本面 |
 | `flow_*` | 13 | 资金 / 题材 / 情绪 |
-| `text_*` | 6 | 快讯 / 研报 / 公告 / 观点 |
+| `text_*` | 7 | 快讯 / 研报 / 公告 / 观点 / 多源新闻 |
 | `ops_*` | 6 | 任务 / 巡检 |
 | `gold_*` | 3 | 贵金属每日快照 / ETF 持仓历史 / CFTC COT（2026-08-21 新增，见 §F） |
 | `bond_*` | 5 | 债券快照 / 曲线历史 / 信用长表 / 宏观日表 / ETF 日线（2026-08-21~22 新增，见 §G） |
@@ -21,11 +21,11 @@
 | `ai_pick_feedback` | 1 | AI 选基用户反馈（👍/👎/换一批），2026-08-22 新增，见 §I |
 | 在用老表 | 40 | 平铺名，crawl / mirror / 运营等 |
 | `cz_strategy_*_bak_20260820` | 7 | cz100 回测备份（误删后恢复） |
-| **合计** | **98** | |
+| **合计** | **103** | |
 
 ---
 
-# A. 前缀新表（41）
+# A. 前缀新表（46）
 
 ## A.1 core_*（5）
 
@@ -71,7 +71,7 @@
 
 ---
 
-## A.2 market_*（5）
+## A.2 market_*（9）
 
 ### `market_adj_factor`
 
@@ -112,6 +112,38 @@
 | 用途 | A 股红 K / 涨跌幅统计（kline API、dashboard、redk） |
 | 来源 / 频率 | `crawl_kline_stats.py` 双写（id=9 / crontab 22:30）。迁入时 176971 行 |
 | 关键字段 | `id`；`instrument_id`；`trade_date`；`latest_close`；`latest_pct_chg`；`consecutive_red_days`；`red_days_in_period`；`period_days`；`period_change_pct`；`volume`；`volume_ma5`；`volume_ratio`；`natural_red_days`；`limit_up_days`；`pseudo_red_days`；`weighted_red_score`；`created_at` |
+
+### `market_minute_kline`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 分钟 K 线（本次只落 1m；`period`/`fq` 列保留扩展） |
+| 来源 / 频率 | XTick `/doc/hot/dayupdate?dataType=1m`；交易日 15:40（`xtick_minute1m`，默认停用） |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`ts`；`period`（1m/5m/15m/30m/1h）；`open`/`high`/`low`/`close`；`vol`；`amount`；`fq`（1不复权 2前复权）；`cached_at`。唯一键 `(instrument_id, period, fq, ts)` |
+
+### `market_auction_detail`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 集合竞价逐笔详情（9:15-9:25） |
+| 来源 / 频率 | XTick `/doc/hot/dayupdate?dataType=bid`（szm/shm/cyb/kcb/bj）；交易日 09:26（`xtick_auction`，默认停用） |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`ts` DATETIME(3)；`price`；`jjl` 累计竞价量；`jje` 累计竞价额；`nol`/`noe` 未匹配量额；`trend`；`cached_at`。唯一键 `(instrument_id, trade_date, ts)` |
+
+### `market_limit_board_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 涨跌停 / 炸板 / 连板天梯 |
+| 来源 / 频率 | XTick `/doc/hot/board` flag=1/2/3；交易日盘中每 5 分钟（`xtick_limitboard`，默认停用） |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`flag`（1涨停 2跌停 3炸板）；`days` 连板数；`count`；`first_time`/`last_time`；`price`/`amount`；`bv1`/`sv1`/`bp1`/`sp1`；`cached_at`。唯一键 `(instrument_id, trade_date, flag)` |
+
+### `market_auction_emotion_daily`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 打板情绪 / 晋级率（全市场单行/日） |
+| 来源 / 频率 | XTick `/doc/hot/emotion`；交易日盘中每 5 分钟（`xtick_emotion`，默认停用） |
+| 关键字段 | `trade_date` PK；`ztlbnum`/`ztnum`/`dtnum`/`zbnum`/`mhigh`；`jjl` 竞价量占比%；`zbl` 炸板率%；`jj1t2`…`jj5tn` 晋级率；`zb1t2`…`zb5tn` 炸板晋级；`updated_at`；`cached_at` |
 
 ---
 
@@ -229,9 +261,9 @@
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 个股资金流向占位 |
-| 来源 / 频率 | **当前无写入路径**（ASPD/Tushare moneyflow 实时）。迁入时 0 行 |
-| 关键字段 | `id`；`instrument_id`；`trade_date`；`net_mf`；`main_net`；`super_net`；`large_net`；`mid_net`；`small_net` |
+| 用途 | 个股资金流向（特大/大/中/小单净额，单位元） |
+| 来源 / 频率 | XTick `/doc/hot/timemoney` per-stock；交易日 15:40（`xtick_moneyflow`，默认停用）。表结构未改 |
+| 关键字段 | `id`；`instrument_id`；`trade_date`；`net_mf`（买卖合计净额）；`main_net`（特大+大）；`super_net`/`large_net`/`mid_net`/`small_net`。唯一键 `(instrument_id, trade_date)` |
 
 ### `flow_popularity`
 
@@ -275,7 +307,7 @@
 
 ---
 
-## A.5 text_*（6）
+## A.5 text_*（7）
 
 ### `text_announcement`
 
@@ -324,6 +356,14 @@
 | 用途 | 策略信号落库占位 |
 | 来源 / 频率 | **当前无写入路径**（不落库；dossier 每次 HTTP 拉 strategies API）。迁入时 0 行 |
 | 关键字段 | `id`；`strategy_id`；`instrument_id`；`signal_date`；`signal_type`；`direction`；`score`；`factors_json`；`raw_json` |
+
+### `text_news_multi_source`
+
+| 项 | 内容 |
+|---|---|
+| 用途 | 多源财经新闻（新浪/财联社/格隆汇/华尔街见闻/凤凰/同花顺/东财/雪球等） |
+| 来源 / 频率 | XTick `/doc/hot/news`；交易日盘中每 10 分钟增量（`xtick_news`，默认停用） |
+| 关键字段 | `id`；`plat_id`；`plat_name`；`news_id`；`pub_time`；`title`；`info`；`url`；`cached_at`。唯一键 `(plat_id, news_id)` |
 
 ---
 
@@ -828,7 +868,7 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | `tushare_a_stock_basic` 完整列 | 已据归档 dump `CREATE TABLE` 补全（`phase*.sql` / `core/db.py` 无建表） |
 | `tushare_trade_cal` 完整列 | 同上 |
 | `core_trade_calendar` 日常增量写 | **读优先，仅 Phase1 迁入** |
-| 12 张前缀空表 | **当前无写入路径**（`flow_block_trade` / `flow_hsgt_flow` / `flow_margin` / `flow_money_flow` / `flow_sector_daily` / `flow_institutional_holdings` / `flow_macro_indicator` / `fundamental_corporate_governance` / `fundamental_earnings_forecast` / `fundamental_financial_statement` / `text_onepage_cache` / `text_strategy_signal`） |
+| 11 张前缀空表 | **当前无写入路径**（`flow_block_trade` / `flow_hsgt_flow` / `flow_margin` / `flow_sector_daily` / `flow_institutional_holdings` / `flow_macro_indicator` / `fundamental_corporate_governance` / `fundamental_earnings_forecast` / `fundamental_financial_statement` / `text_onepage_cache` / `text_strategy_signal`）。`flow_money_flow` 已由 XTick `xtick_moneyflow` 写入，见 §A.4 / §K |
 | 7 张 `cz_strategy_*_bak` 恢复 | 已补 restore 说明（§C） |
 
 **不在 88 表、勿写入典**：`fundamental_consensus_estimate_history`（见 §E.1）；`tushare_sync_progress`；原名 `cz_strategy_*`；已 DROP 的 54 张退役表。
@@ -989,3 +1029,33 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | 关键字段 | `ts_code` VARCHAR(12)；`trade_date` VARCHAR(10)；`pe`/`pe_ttm`/`pb`；`total_mv`（万元，tushare 原口径）；`turnover_rate`；`updated_at`。唯一键 `(ts_code, trade_date)` |
 
 详见 [`A_SHARE_PM.md`](./A_SHARE_PM.md)。
+
+---
+
+# K. XTick 高频补充源（2026-08-23）
+
+5 张新表 + 复用 `flow_money_flow`。采集入口 `crawl/crawl_xtick.py`，客户端 `clients/xtick_client.py`。DDL：`migrations/20260823_xtick_high_freq.sql`。
+
+| 表 | 用途 | cron（默认 enabled=0） |
+|---|---|---|
+| `market_minute_kline` | 1 分钟 K | `xtick_minute1m` `40 15 * * 0-4` |
+| `market_auction_detail` | 集合竞价逐笔 | `xtick_auction` `26 9 * * 0-4` |
+| `market_limit_board_daily` | 涨跌停/炸板 | `xtick_limitboard` `*/5 9-11,13-14 * * 0-4` |
+| `market_auction_emotion_daily` | 打板情绪 | `xtick_emotion` `*/5 9-11,13-14 * * 0-4` |
+| `text_news_multi_source` | 多源新闻 | `xtick_news` `*/10 9-15 * * 0-4` |
+| `flow_money_flow`（复用） | 个股资金流 | `xtick_moneyflow` `40 15 * * 0-4` |
+
+字段细节见 §A.2 / §A.4 / §A.5 对应条目。不回填历史，从接入日起增量积累。
+
+**2026-08-23 晚间追加**（白银档对齐后新增 5 表）：
+
+| 表 | 用途 | cron |
+|---|---|---|
+| `market_amount_stat` | 全市场成交额/涨跌家数（/doc/order/amount） | `xtick_amount` `40 15 * * 0-4`（已启用） |
+| `fundamental_shareholder_count` | 股东户数（/doc/holdernum） | `xtick_fundamental` `0 9 * * 0`（已启用，周度） |
+| `fundamental_top_holder` | 十大股东（/doc/topholder） | 同上 |
+| `fundamental_top_flow_holder` | 十大流通股东（/doc/topflowholder） | 同上 |
+| `fundamental_share_capital` | 股本表（/doc/capital） | 同上 |
+
+DDL：`migrations/20260823_xtick_amount_stat.sql`、`migrations/20260823_xtick_fundamental.sql`。
+接入背景：白银档无 hot/*（新闻/涨跌停/情绪/资金流/竞价）与 core 分笔权限；可用的行情+盯盘+财务组中，1m K 与五档实时（读穿端点 /api/v1/xtick/deep，不落库）已接，本批补财务四表与成交统计。

@@ -1,6 +1,6 @@
 # fin-data 架构说明
 
-> 更新：2026-08-21。权威口径为 **多库合并后单库**：RDS 上唯一业务库 `fin-data`，88 张表。
+> 更新：2026-08-23。权威口径为 **多库合并后单库**：RDS 上唯一业务库 `fin-data`，88 张基线表 → **90+ 张**（2026-08-23 XTick 补充源新增 5 张，见 §2.5；另 1m 分钟K 表 `market_minute_kline` 此前已在）。
 > 表级字段见 [`DATA_DICTIONARY.md`](./DATA_DICTIONARY.md)。
 > 合并前盘点 / 引用地图 / 迁移过程文档保留原样，见文末「历史文档」。
 
@@ -21,7 +21,7 @@ fin-data 是 OpenClaw 生态中的 **A 股金融数据聚合与智能分析服�
 | 项 | 值 |
 |---|---|
 | 业务库 | **`fin-data` 唯一**（不再跨库访问独立 `core` / `market` / `fundamental` / `flow` / `text` / `ops` database） |
-| 表总数 | **88** = 40 张在用老表 + 41 张前缀新表 + 7 张 `cz_strategy_*_bak` |
+| 表总数 | **90+** = 40 张在用老表 + 41 张前缀新表 + 7 张 `cz_strategy_*_bak`（88 基线）+ 2026-08-23 XTick 新增 5 张（见 §2.5） |
 | 同 RDS 其它库 | `aoth` / `bzsites` / `gow64_lease` **不在** fin-data 合并范围，勿动 |
 | 源 6 库 | **已于 2026-08-21 01:30:41–01:30:48 CST 删除**（`core` / `market` / `fundamental` / `flow` / `text` / `ops`）；全库备份见 `/root/fin_data_archive_20260820/6dbs_full_backup_20260821.sql` |
 
@@ -40,7 +40,9 @@ fin-data 是 OpenClaw 生态中的 **A 股金融数据聚合与智能分析服�
 | **前缀小计** | **41** | 2026-08-21 00:20 从 6 库 `CREATE TABLE … LIKE` + `INSERT … SELECT` 迁入 |
 | 在用老表 | 40 | 平铺名未改；crawl / mirror / 龙头 / 模拟盘 / cron / 美股温度等仍用 |
 | `cz_strategy_*_bak_20260820` | 7 | cz100 回测备份；误 DROP 后从归档恢复，**无原名表** |
-| **合计** | **88** | 2026-08-21 只读 `information_schema` 复核 |
+| **合计** | **88** | 2026-08-21 只读 `information_schema` 复核（基线，不含后续新增） |
+
+**2026-08-23 新增（XTick 补充源，+5）**：`market_amount_stat`（全市场成交统计，单日单行）+ `fundamental_shareholder_count` / `fundamental_top_holder` / `fundamental_top_flow_holder` / `fundamental_share_capital`（股东面 4 表，低频披露型、周度增量）。DDL 见 `migrations/20260823_xtick_*.sql`（幂等）。全库合计 **90+**；全量表级字段以 [`DATA_DICTIONARY.md`](./DATA_DICTIONARY.md) 为准。
 
 **易混名**：`market_calendar` 是模拟盘用的 **老表**（0 行），不是 `market` 库迁入的前缀表。`market` 库迁入的是 `market_daily_kline` / `market_daily_basic` / `market_adj_factor` / `market_kline_stats` / `market_hk_kline_stats`。
 
@@ -96,6 +98,23 @@ fin-data 是 OpenClaw 生态中的 **A 股金融数据聚合与智能分析服�
 
 ---
 
+## 2.5 XTick 补充数据源（2026-08-23）
+
+XTick（http://api.xtick.top，**白银档**）作为 Tushare / ASPD 之外的补充数据源接入，token 存 `.env`（`XTICK_TOKEN` / `XTICK_BASE_URL`）。补齐：分钟级行情、成交统计、股东面（低频）与实时读穿（五档 / 分钟 / 多周期 / 技术指标）。
+
+| 层 | 组件 |
+|---|---|
+| 客户端 | `clients/xtick_client.py`：异步 httpx，`request_interval` 全局限速（默认 0.35s），异常封装（`XTickRequestError` / `XTickHistoryWindowError`） |
+| 采集 | `crawl/crawl_xtick.py`：单脚本多任务 CLI，`--task` 取值 `minute1m`（1m 分钟K）/ `amount`（成交统计）/ `shareholdercount` / `topholder` / `topflowholder` / `sharecapital`（股东面）/ `news` / `limitboard` / `emotion` / `auction` / `moneyflow` / `all`；`--trade-date` / `--fund-limit` / `--start-date` 等参数；MySQL 直写（幂等 upsert） |
+| 新表（5） | `market_amount_stat`、`fundamental_shareholder_count`、`fundamental_top_holder`、`fundamental_top_flow_holder`、`fundamental_share_capital`（DDL：`migrations/20260823_xtick_*.sql`，幂等；另 1m 分钟K 表 `market_minute_kline` 此前已在） |
+| API | `routes/xtick_routes.py`，前缀 `/api/v1/xtick`，9 端点（见 [`DB-API.md`](./DB-API.md) §九）：`deep` 五档读穿 / `quote` 日K快照 / `kline-1m` 1m 分钟K落库 / `amount` 成交统计 / `fundamental` 股东面 / `minute-rt` order/minute 实时 / `kline-market` 多周期 / `history` 五档历史按日读穿 / `indicator` 50+ 技术指标 |
+| cron | 新增 8 个（id 43–50）：`xtick_minute1m`(47，1m 落库) / `xtick_amount`(49，15:40 成交统计) / `xtick_fundamental`(50，周日 09:00 回看 7 天) 启用；`news`(43) / `limitboard`(44) 已启用但无权限（NO_PERM，留待升级）；`emotion`(45) / `auction`(46) / `moneyflow`(48) 无权限停用。**启用持久化必须改 `cron/cron_store.py` 的 `BUILTIN_CRON_TASKS` 默认值**（PATCH API 会被 `_ensure_builtin_cron_tasks` 启动时重置） |
+| 权限矩阵（白银档） | 可用：`stockinfo` / `calendar`（限 2026-07-23 后）/ `kline-minute` / `kline-market` / `holdernum` / `gaap` / `topholder` / `topflowholder` / `capital` / `order-day` / `order-minute` / `order-deep` / `order-history` / `order-amount` / `order-fqkline` / 全部技术指标；**NO_PERM**：`core/*`、`hot/*`（含 news/board/dayupdate）、`quant/*` |
+
+聚合层增强：composite `stock-dossier` 加 `shareholders` 字段（XTick 股东面）、`market-dossier` 加 `breadth` 字段（成交统计）、`hk-stock-dossier` `quote_5d` XTick 兜底（Tushare 限频时）。
+
+---
+
 ## 3. 读写路径（合并后，前缀表已上线）
 
 约定：**R** 只读、**W** 只写、**RW** 读写。新表优先读失败/空则回退对应老表（`core/new_read.py` + `db.py` `_take_new_unless_cliff`）。`text_opinion` vs `emo_mover_interpret` 存在数量断崖，读路径可能回退老表。
@@ -123,6 +142,7 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 | Tushare `/quote/daily` 等 + `/api/v1/mirror/*` | 老表 `mirror_*`（读穿可补写） | RW |
 | `/api/v1/composite/us-temperature*` | 老表 `us_*` / `index_valuation_danjuan` | RW |
 | `/api/v1/redk/monitor*` | `market_kline_stats` + `paper_*` + `cron_*` | R |
+| `/api/v1/xtick/*`（9 端点） | 落库读：`market_minute_kline` / `market_amount_stat` / `fundamental_*` 4 表；读穿不落库：五档 / 分钟 / 多周期 / 历史 / 指标 | R |
 | realtime / aspd HTTP / finnhub / qieman / iwencai / web-quote | 多数 **不落库** | — |
 
 ### 3.2 dashboard / health
@@ -157,6 +177,8 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 | APScheduler 业务 cron | 老表 `cron_tasks` / `cron_logs` | `cron/scheduler.py` ← `app/main.py` |
 | ops incremental / quality | `ops_jobs` / `ops_job_steps` / `ops_job_logs`；quality 写 `ops_quality_*` | `_register_ops_cron` 15:10 / 16:40 / 22:10 / 23:30 |
 
+**XTick cron（2026-08-23，id 43–50，8 个内置任务）**：`xtick_minute1m`(47，1m 落库) / `xtick_amount`(49，15:40 成交统计) / `xtick_fundamental`(50，周日 09:00 回看近 7 天) 启用；`news`(43) / `limitboard`(44) 已启用但无权限（NO_PERM，留待升级）；`emotion`(45) / `auction`(46) / `moneyflow`(48) 无权限停用。**注意：启用/停用必须改 `cron/cron_store.py` 的 `BUILTIN_CRON_TASKS` 默认值持久化**——PATCH API 的改动会在服务启动时被 `_ensure_builtin_cron_tasks` 重置。
+
 系统 live crontab（2026-08-20 备份）：7 条交易时段 `crawl_*.py` 已注释；仍可能启用 kline 22:30/22:40。以 `crontab -l` 为准，repo `cron/fin_data_crontab.txt` 可能漂移。
 
 ### 3.4 crawl
@@ -178,6 +200,7 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 | `crawl_aspd_research.py` | `aspd_research_daily` | `text_research_report` | — |
 | `crawl_aspd_announcements.py` | `aspd_announcements_daily` | `text_announcement` | — |
 | `crawl_aspd_f10.py` | `aspd_f10_daily` | `fundamental_f10_profile` | — |
+| `crawl_xtick.py`（XTick，2026-08-23） | `xtick_minute1m` / `xtick_amount` / `xtick_fundamental` 等 8 任务 | `market_minute_kline` / `market_amount_stat` / `fundamental_shareholder_count` / `fundamental_top_holder` / `fundamental_top_flow_holder` / `fundamental_share_capital`（MySQL 直写，**不走** dual_write） | — |
 
 实现：`core/dual_write.py`（前缀表名）；ASPD 直接 INSERT 前缀表。
 
@@ -315,6 +338,7 @@ cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文
 ├─────────────────────────────────────────────────────────┤
 │                  实时数据（多数不落库）                     │
 │  腾讯行情 / 海通选股 / 贵金属 / 金十 MCP / ASPD HTTP       │
+│  XTick（白银档）：五档/分钟/多周期/历史/指标 读穿           │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -330,6 +354,8 @@ cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文
 
 **实时型**：外部 API → `realtime_*.py` / MCP，**不写** 88 表（health_probe 只 GET）。
 
+**XTick 补充源（2026-08-23）**：`clients/xtick_client.py`（异步 httpx + `request_interval` 限速）→ `crawl/crawl_xtick.py` 多任务采集（`minute1m` 1m 分钟K / `amount` 成交统计 / `shareholdercount` / `topholder` / `topflowholder` / `sharecapital` 股东面）→ 5 张新表（`market_amount_stat` + `fundamental_*` 4 张）；读穿类端点（五档 / 分钟 / 多周期 / 历史 / 指标）直连上游不落库。composite 聚合增强：`stock-dossier.shareholders`（XTick 股东面）、`market-dossier.breadth`（成交统计）、`hk-stock-dossier.quote_5d`（Tushare 限频时 XTick 兜底）。
+
 **策略 / 情绪 / 龙头**：策略读多源 API 结果；情绪写 `flow_sentiment`（及开关控制的 `sentiment_cache`）；龙头只写老 `industry_*`。
 
 **贵金属专题（2026-08-21）**：外部抓取（SPDR xlsx / iShares SSR / Socrata CFTC / FXCM / tushare fut+wsr）→ `crawl/crawl_gold_pm.py`（工作日 8:40）→ `gold_pm_daily_snapshot` / `gold_etf_holdings_history` / `gold_cot_weekly` → `/api/v1/composite/gold-*` 读库优先（db_hit）→ dashboard 贵金属页；晨报 `crawl_gold_daily_brief.py`（8:50）→ reports/ + 钉钉推送。详见 [`GOLD_PM.md`](./GOLD_PM.md)。
@@ -339,7 +365,7 @@ cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文
 ## 7. 安全与凭证（摘要）
 
 - 管理写操作：`FIN_DATA_ADMIN_PASSWORD` + `X-Admin-Password`（cron CRUD/执行/日志、paper-trade 写）。
-- 第三方：`JIN10_MCP_TOKEN` 等只从 env 读。
+- 第三方：`JIN10_MCP_TOKEN`、`XTICK_TOKEN` / `XTICK_BASE_URL`（XTick 白银档，默认 `http://api.xtick.top`）等只从 env 读。
 - 文档与日志中的 DB 密码一律 `***`。
 
 ---
