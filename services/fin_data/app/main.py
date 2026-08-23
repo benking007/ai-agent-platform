@@ -395,6 +395,13 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     except Exception as _exc:  # noqa: BLE001
         print(f"[query_api] web_quote_router not mounted: {_exc}", flush=True)
 
+    # XTick 补充源实时端点（/api/v1/xtick/*）— 五档/实时日K，不落库
+    try:
+        from routes.xtick_routes import router as xtick_router
+        app.include_router(xtick_router)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[query_api] xtick_router not mounted: {_exc}", flush=True)
+
     # Finnhub 海外数据 API（/api/v1/finnhub）
     try:
         from routes.finnhub_routes import router as finnhub_router

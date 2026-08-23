@@ -121,6 +121,23 @@ SOURCE_COMMANDS = {
     # 每日凌晨 3:00 跑表清理：按 cleanup_config.json 的 retention_days 删除旧行，
     # 跑完执行 OPTIMIZE TABLE 把磁盘还给 OS。--apply 启用真实清理。
     "cleanup_tables": [_PYTHON, "scripts/cleanup_tables.py", "--apply"],
+    # XTick 补充源（2026-08-23）：默认停用，父代理验证后再 enabled=1
+    "xtick_news": [_PYTHON, "crawl/crawl_xtick.py", "--task", "news"],
+    "xtick_limitboard": [_PYTHON, "crawl/crawl_xtick.py", "--task", "limitboard"],
+    "xtick_emotion": [_PYTHON, "crawl/crawl_xtick.py", "--task", "emotion"],
+    "xtick_auction": [_PYTHON, "crawl/crawl_xtick.py", "--task", "auction"],
+    "xtick_minute1m": [_PYTHON, "crawl/crawl_xtick.py", "--task", "minute1m"],
+    "xtick_moneyflow": [_PYTHON, "crawl/crawl_xtick.py", "--task", "moneyflow"],
+    "xtick_amount": [_PYTHON, "crawl/crawl_xtick.py", "--task", "amount"],
+    # 周度基本面增量：4 个任务串行，start-date 近 7 天回看
+    "xtick_fundamental": [
+        "/bin/bash", "-lc",
+        (
+            f"cd {os.path.dirname(os.path.abspath(__file__))}/.. && "
+            f"for t in shareholdercount topholder topflowholder sharecapital; do "
+            f"{_PYTHON} crawl/crawl_xtick.py --task $t --start-date $(date -d '7 days ago' +%F) || true; done"
+        ),
+    ],
     # 每 5 分钟全量 GET/HEAD 探活。脚本带 X-Fin-Data-Probe: 1，
     # query_api 的 usage_stats 中间件会跳过这类监控流量。
     "health_probe": [_PYTHON, "strategies/health_probe.py", "--tier", "safe"],
@@ -263,6 +280,46 @@ BUILTIN_CRON_TASKS = {
     "macro_daily_brief": {
         "label": "宏观每日简报（08:55）",
         "cron_expr": "55 8 * * *",
+        "enabled": 1,
+    },
+    "xtick_news": {
+        "label": "XTick多源新闻（交易日盘中每10分钟）",
+        "cron_expr": "*/10 9-15 * * 0-4",
+        "enabled": 1,
+    },
+    "xtick_limitboard": {
+        "label": "XTick涨跌停/炸板（交易日盘中每5分钟）",
+        "cron_expr": "*/5 9-11,13-14 * * 0-4",
+        "enabled": 1,
+    },
+    "xtick_emotion": {
+        "label": "XTick打板情绪（交易日盘中每5分钟）",
+        "cron_expr": "*/5 9-11,13-14 * * 0-4",
+        "enabled": 0,
+    },
+    "xtick_auction": {
+        "label": "XTick集合竞价详情（交易日09:26）",
+        "cron_expr": "26 9 * * 0-4",
+        "enabled": 0,
+    },
+    "xtick_minute1m": {
+        "label": "XTick 1分钟K线（交易日15:40）",
+        "cron_expr": "40 15 * * 0-4",
+        "enabled": 1,
+    },
+    "xtick_moneyflow": {
+        "label": "XTick个股资金流（交易日15:40）",
+        "cron_expr": "40 15 * * 0-4",
+        "enabled": 0,
+    },
+    "xtick_amount": {
+        "label": "XTick成交统计（交易日15:40）",
+        "cron_expr": "40 15 * * 0-4",
+        "enabled": 1,
+    },
+    "xtick_fundamental": {
+        "label": "XTick基本面周增量（股东数/十大股东/流通股东/股本，周日09:00）",
+        "cron_expr": "0 9 * * 0",
         "enabled": 1,
     },
 }

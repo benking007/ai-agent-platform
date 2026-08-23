@@ -32,11 +32,11 @@ router = APIRouter()
 
 VALID_FIELDS = {
     "quote", "fundamentals", "moneyflow_5d", "announcements",
-    "research", "eps_forecast", "f10_summary", "financials",
+    "research", "eps_forecast", "f10_summary", "financials", "shareholders",
 }
 PRESETS = {
     "basic":         ["quote", "fundamentals", "moneyflow_5d", "announcements"],
-    "fundamentals":  ["quote", "fundamentals", "financials", "eps_forecast", "research"],
+    "fundamentals":  ["quote", "fundamentals", "financials", "eps_forecast", "research", "shareholders"],
     "trading":       ["quote", "fundamentals", "moneyflow_5d", "research"],
     "full":          sorted(VALID_FIELDS),
 }
@@ -144,6 +144,29 @@ async def _fetch_moneyflow_5d(code: str) -> dict[str, Any]:
             for r in last5
         ],
         "_source": "aspd/moneyflow/daily120 (东财 push2his)",
+    }
+
+
+async def _fetch_shareholders(code: str) -> dict[str, Any]:
+    """XTick 股东面：股东户数 / 十大股东 / 十大流通股东 / 股本（周度增量）。"""
+    data = await fetch_json("/api/v1/xtick/fundamental", {"symbol": code, "limit": 6})
+    if not data or not isinstance(data, dict):
+        return {"error": "no_data", "source": "xtick/fundamental"}
+    if data.get("symbol") is None and data.get("shareholder_count") is None:
+        return {"error": "no_data", "source": "xtick/fundamental"}
+    counts = data.get("shareholder_count") or []
+    capital = data.get("share_capital") or []
+    latest_count = counts[0] if counts else None
+    latest_capital = capital[0] if capital else None
+    return {
+        "holder_count_latest": latest_count,
+        "holder_count_trend": [
+            {"report_date": c.get("report_date"), "holder": c.get("holder")} for c in counts
+        ],
+        "share_capital_latest": latest_capital,
+        "top_holder_latest": (data.get("top_holder") or [])[:10],
+        "top_flow_holder_latest": (data.get("top_flow_holder") or [])[:10],
+        "_source": "xtick/fundamental (XTick 白银档，周度增量)",
     }
 
 
@@ -266,6 +289,7 @@ _FETCHER_MAP: dict[str, tuple[Any, str]] = {
     "eps_forecast":  (_fetch_eps_forecast, "aspd/eps-forecast"),
     "f10_summary":   (_fetch_f10_summary, "aspd/f10 (mootdx)"),
     "financials":    (_fetch_financials, "tushare/fina/income+bs+cf"),
+    "shareholders":  (_fetch_shareholders, "xtick/fundamental"),
 }
 
 

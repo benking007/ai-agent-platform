@@ -24,7 +24,7 @@ from ._fetchers import fetch_json, gather_fields
 
 router = APIRouter()
 
-VALID_FIELDS = {"indices", "hsgt_north", "sector_top", "topics", "sentiment", "flash"}
+VALID_FIELDS = {"indices", "hsgt_north", "sector_top", "topics", "sentiment", "flash", "breadth"}
 PRESETS = {
     "basic": sorted(VALID_FIELDS),       # 默认全拉
     "minimal": ["indices", "sentiment"], # 只看大势和情绪
@@ -121,7 +121,7 @@ async def _fetch_sector_top() -> dict[str, Any]:
     valid = [it for it in items if it.get("pct_change") is not None]
     valid.sort(key=lambda x: -(x.get("pct_change") or 0))
     return {
-        "trade_date": items[0].get("trade_date") if items else today,
+        "trade_date": items[0].get("trade_date") if items else trade_date,
         "total_sectors": len(items),
         "top5_up": [
             {"name": it.get("name"), "code": it.get("index_code"),
@@ -213,6 +213,27 @@ async def _fetch_flash() -> dict[str, Any]:
     }
 
 
+async def _fetch_breadth() -> dict[str, Any]:
+    """全市场成交额/涨跌家数（XTick /doc/order/amount 落库 market_amount_stat）。
+    端点 date 缺省时自动取库中最新一天。"""
+    data = await fetch_json("/api/v1/xtick/amount", {})
+    if not data or not data.get("found"):
+        return {"error": "no_data", "source": "xtick/amount"}
+    return {
+        "trade_date": data.get("trade_date"),
+        "szcje": data.get("szcje"),
+        "shcje": data.get("shcje"),
+        "bjcje": data.get("bjcje"),
+        "hscje": data.get("hscje"),
+        "hsjcje": data.get("hsjcje"),
+        "up": data.get("up"),
+        "down": data.get("down"),
+        "fair": data.get("fair"),
+        "up_down_ratio": round((data.get("up") or 0) / max((data.get("down") or 1), 1), 2),
+        "_source": "xtick/amount (XTick 成交统计)",
+    }
+
+
 _FETCHER_MAP: dict[str, tuple[Any, str]] = {
     "indices":    (_fetch_indices, "realtime/quotes"),
     "hsgt_north": (_fetch_hsgt_north, "tushare/flow/hsgt/top10"),
@@ -220,6 +241,7 @@ _FETCHER_MAP: dict[str, tuple[Any, str]] = {
     "topics":     (_fetch_topics, "sources/yp_topic"),
     "sentiment":  (_fetch_sentiment, "sentiment/analysis"),
     "flash":      (_fetch_flash, "sources/ths_flash"),
+    "breadth":    (_fetch_breadth, "xtick/amount"),
 }
 
 
