@@ -227,6 +227,9 @@ def test_last_completed_trade_date_weekday_fallback(monkeypatch):
     assert last_completed_trade_date(datetime(2026, 8, 22, 16, 0)) == "2026-08-21"
     assert last_completed_trade_date(datetime(2026, 8, 21, 14, 59)) == "2026-08-20"
     assert last_completed_trade_date(datetime(2026, 8, 21, 15, 0)) == "2026-08-21"
+    # 17:30 cutoff：17:00 eod 仍会落到上一交易日，故 crawl 默认不改 cutoff。
+    assert last_completed_trade_date(datetime(2026, 8, 24, 17, 0), cutoff="17:30") == "2026-08-21"
+    assert last_completed_trade_date(datetime(2026, 8, 24, 17, 30), cutoff="17:30") == "2026-08-24"
 
 
 def test_step_b_missing_idempotent():

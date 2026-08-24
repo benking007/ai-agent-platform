@@ -3285,46 +3285,101 @@ def build_dragon_tiger() -> dict[str, Any]:
             "note": "flow_dragon_tiger 按标的去重；金额单位元÷1e8=亿；seat_name 实为上榜理由",
         }
 
-    orow = _query_one("SELECT MAX(date) AS d FROM eastmoney_org_trade")
-    org_date = ymd_iso((orow or {}).get("d"))
+    # 机构席位优先 flow_dragon_tiger（seat_type=机构；旧表本就是机构买卖榜）。
+    # 日期用库表 MAX（数据就绪），不用 last_completed_trade_date：17:30 cutoff
+    # 会让现有 17:00 eod 抓到上一交易日。
     org_items: list[dict[str, Any]] = []
     org_net = None
-    if not org_date:
-        notes.append("eastmoney_org_trade 空")
-    else:
+    org_from_flow = False
+    orow = _query_one(
+        "SELECT MAX(trade_date) AS d FROM flow_dragon_tiger WHERE seat_type = '机构'"
+    )
+    org_date = ymd_iso((orow or {}).get("d"))
+    if org_date:
         org_items_raw = _query_all(
-            "SELECT secucode, security_name_abbr, net_buy_amt, buy_amt, sell_amt, "
-            "close_price, change_rate, explanation "
-            "FROM eastmoney_org_trade WHERE date = ? "
-            "ORDER BY net_buy_amt DESC LIMIT 15",
-            (org_date,),
+            """
+            SELECT i.symbol AS ts_code, i.name,
+                   t.net_buy, t.buy_amt, t.sell_amt, t.seat_name,
+                   k.close, k.pct_chg
+            FROM flow_dragon_tiger t
+            JOIN core_instruments i ON i.id = t.instrument_id
+            LEFT JOIN market_daily_kline k
+              ON k.instrument_id = t.instrument_id AND k.trade_date = ?
+            WHERE t.trade_date = ? AND t.seat_type = '机构'
+            ORDER BY t.net_buy DESC LIMIT 15
+            """,
+            (org_date, org_date),
         )
         org_sum = _query_one(
-            "SELECT SUM(net_buy_amt) AS net FROM eastmoney_org_trade WHERE date = ?",
+            "SELECT SUM(net_buy) AS net FROM flow_dragon_tiger "
+            "WHERE trade_date = ? AND seat_type = '机构'",
             (org_date,),
         )
-        org_net = _round((_f((org_sum or {}).get("net")) or 0) / 1e8, 2)
-        for r in org_items_raw:
-            org_items.append(
-                {
-                    "ts_code": r.get("secucode"),
-                    "name": r.get("security_name_abbr"),
-                    "net_buy_yi": _round((_f(r.get("net_buy_amt")) or 0) / 1e8, 2),
-                    "buy_yi": _round((_f(r.get("buy_amt")) or 0) / 1e8, 2),
-                    "sell_yi": _round((_f(r.get("sell_amt")) or 0) / 1e8, 2),
-                    "close": _round(r.get("close_price"), 2),
-                    "pct_chg": _round(r.get("change_rate"), 2),
-                    "explanation": r.get("explanation"),
-                }
+        if org_items_raw:
+            org_from_flow = True
+            org_net = _round((_f((org_sum or {}).get("net")) or 0) / 1e8, 2)
+            for r in org_items_raw:
+                org_items.append(
+                    {
+                        "ts_code": r.get("ts_code"),
+                        "name": r.get("name"),
+                        "net_buy_yi": _round((_f(r.get("net_buy")) or 0) / 1e8, 2),
+                        "buy_yi": _round((_f(r.get("buy_amt")) or 0) / 1e8, 2),
+                        "sell_yi": _round((_f(r.get("sell_amt")) or 0) / 1e8, 2),
+                        "close": _round(r.get("close"), 2),
+                        "pct_chg": _round(r.get("pct_chg"), 2),
+                        "explanation": r.get("seat_name"),
+                    }
+                )
+            if org_date != dt_date:
+                notes.append(f"机构席位表截至 {org_date}")
+
+    if not org_from_flow:
+        orow = _query_one("SELECT MAX(date) AS d FROM eastmoney_org_trade")
+        org_date = ymd_iso((orow or {}).get("d"))
+        if not org_date:
+            notes.append("eastmoney_org_trade 空")
+        else:
+            org_items_raw = _query_all(
+                "SELECT secucode, security_name_abbr, net_buy_amt, buy_amt, sell_amt, "
+                "close_price, change_rate, explanation "
+                "FROM eastmoney_org_trade WHERE date = ? "
+                "ORDER BY net_buy_amt DESC LIMIT 15",
+                (org_date,),
             )
-        if org_date != dt_date:
-            notes.append(f"机构席位表截至 {org_date}")
+            org_sum = _query_one(
+                "SELECT SUM(net_buy_amt) AS net FROM eastmoney_org_trade WHERE date = ?",
+                (org_date,),
+            )
+            org_net = _round((_f((org_sum or {}).get("net")) or 0) / 1e8, 2)
+            for r in org_items_raw:
+                org_items.append(
+                    {
+                        "ts_code": r.get("secucode"),
+                        "name": r.get("security_name_abbr"),
+                        "net_buy_yi": _round((_f(r.get("net_buy_amt")) or 0) / 1e8, 2),
+                        "buy_yi": _round((_f(r.get("buy_amt")) or 0) / 1e8, 2),
+                        "sell_yi": _round((_f(r.get("sell_amt")) or 0) / 1e8, 2),
+                        "close": _round(r.get("close_price"), 2),
+                        "pct_chg": _round(r.get("change_rate"), 2),
+                        "explanation": r.get("explanation"),
+                    }
+                )
+            if org_date != dt_date:
+                notes.append(f"机构席位表截至 {org_date}")
 
     org_trend: list[dict[str, Any]] = []
-    trend_rows = _query_all(
-        "SELECT date, SUM(net_buy_amt) AS net, COUNT(*) AS n "
-        "FROM eastmoney_org_trade GROUP BY date ORDER BY date DESC LIMIT 5"
-    )
+    if org_from_flow:
+        trend_rows = _query_all(
+            "SELECT trade_date AS date, SUM(net_buy) AS net, COUNT(*) AS n "
+            "FROM flow_dragon_tiger WHERE seat_type = '机构' "
+            "GROUP BY trade_date ORDER BY trade_date DESC LIMIT 5"
+        )
+    else:
+        trend_rows = _query_all(
+            "SELECT date, SUM(net_buy_amt) AS net, COUNT(*) AS n "
+            "FROM eastmoney_org_trade GROUP BY date ORDER BY date DESC LIMIT 5"
+        )
     for r in reversed(trend_rows):
         org_trend.append(
             {

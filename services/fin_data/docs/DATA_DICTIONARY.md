@@ -222,7 +222,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 龙虎 / 机构席位（对应老 `eastmoney_org_trade`，列/主键不同） |
-| 来源 / 频率 | `crawl_eastmoney_org_trade.py` 双写（约 `*/25`）。迁入时 5474 行 |
+| 来源 / 频率 | 写入方=`crawl_eastmoney_org_trade.py` → `dual_write.write_dragon_tiger`（约 `*/25` + 工作日 17:00 eod；幂等 ON DUPLICATE）。`seat_type`=游资/机构（说明含「游资」才标游资，否则机构）。旧表 `eastmoney_org_trade` 已退役（停写 2026-08-20）。迁入时 5474 行 |
 | 关键字段 | `id`；`instrument_id`；`trade_date`；`seat_type`；`seq`；`seat_name`；`buy_amt`；`sell_amt`；`net_buy` |
 
 ### `flow_hsgt_flow`
@@ -461,8 +461,8 @@
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 东财机构买卖汇总 |
-| 来源 / 频率 | `crawl_eastmoney_org_trade.py` |
+| 用途 | 东财机构买卖汇总（读链 fallback） |
+| 来源 / 频率 | 已退役停写（2026-08-20，`FIN_DATA_LEGACY_WRITE=off`）。现写入方=`flow_dragon_tiger` via `crawl_eastmoney_org_trade` / `dual_write`。本表仅作 `build_dragon_tiger` org_items 回退 |
 | 关键字段 | `id`；`date`；`secucode`；`security_code`；`security_name_abbr`；`close_price`；`change_rate`；`buy_amt`；`sell_amt`；`net_buy_amt`；`explanation`；`market`；`buy_count`；`sell_count`；`rank`；`raw_json`；`created_at` |
 
 ### `emo_mover_interpret`
@@ -1012,6 +1012,7 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 4. **degraded**：`ai_daily_brief*` payload 若 `degraded=true`（LLM 摘要降级），`snapshot_usable` 判不可用，不复用该快照。
 5. **探针防回写**：请求带 `probe=1` / `X-FinProbe` / `X-Fin-Data-Probe` 时 `_should_write_snapshot=false`，health_probe miss 不得回写收盘快照。
 6. **时区**：`as_of` / `_fmt_fetched` / `now_iso` 一律 `+08:00`（`BJ_TZ`），例如 `2026-08-24 16:30:00+08:00`。
+7. **读写分离**：`upsert_snapshot` 白名单=`ENDPOINTS`（收盘 15 key，不含 preview/evening）；`read_snapshot` / `read_latest_snapshot` 白名单=`SNAPSHOT_READ_KEYS`=`ENDPOINTS + BRIEF_SNAPSHOT_KEYS`，放行 `ai_daily_brief_preview` / `ai_daily_brief_evening`。preview/evening 由 crawl `_upsert_named_snapshot` 写入，不走 `upsert_snapshot`。
 
 ### `a_share_market_snapshot`
 

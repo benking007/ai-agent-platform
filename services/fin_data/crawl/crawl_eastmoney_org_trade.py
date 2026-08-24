@@ -123,6 +123,16 @@ def main() -> int:
     n = upsert_eastmoney_org_trade_day(date_str, items)
     print(f"[eastmoney_org_trade] upsert {n} rows into DB")
     if items:
+        # is_enabled() 只看 DUAL_WRITE + mysql + 无 db_path，不看 LEGACY。
+        # upsert 在 LEGACY=off 时 return 0（老表行数），_dual→maybe 成功时仍可能已写新表；
+        # 此处绕过 maybe，直接 write_dragon_tiger，保证 T 日进入 flow_dragon_tiger。
+        try:
+            from core.dual_write import write_dragon_tiger
+
+            n_flow = write_dragon_tiger(date_str, items)
+            print(f"[eastmoney_org_trade] flow_dragon_tiger upsert {n_flow} rows")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[eastmoney_org_trade] flow_dragon_tiger write failed: {exc}")
         try:
             _refresh_dragon_tiger_snapshot()
         except Exception as exc:  # noqa: BLE001
