@@ -7,6 +7,8 @@
  *   其余 tab 60s；hidden/非 a-share hash 跳过。init 幂等，不重复注册 interval
  * 模式：IIFE + FD.registerPage('a-share-market', init)，原生 ES5
  * ECharts：先 dispose 再动 DOM，禁止对图表容器 innerHTML 清空后再复用旧实例
+ * 2026-08-24：行业/筛选/洞察 freshness 角标从响应 note/as_of 提取（不硬编码日期）；
+ *   智能日报三版本（盘初/收盘/盘后）优先展示最新 stage + 生成时间，可切换
  */
 (function () {
   var FD = window.FD;
@@ -57,7 +59,12 @@
   var _asRefreshTimer = null;
   var _asRefreshMs = 0;
   var _asRefreshWarned = false;
+  var _briefStage = '';
+  var _briefCache = {};
   var QUOTE_TABS = { overview: true, indices: true, sentiment: true };
+  var BRIEF_STAGE_LABEL = { preview: '盘初', close: '收盘', evening: '盘后' };
+  var BRIEF_STAGE_RANK = { preview: 1, close: 2, evening: 3 };
+  var BRIEF_STAGE_KEYS = ['preview', 'close', 'evening'];
 
   var TAB_GROUPS = [
     {
@@ -334,9 +341,40 @@
     return list;
   }
 
-  function metricCard(label, value, sub, cls) {
+  function cornerBadge(text, kind) {
+    var live = kind === 'live';
+    return el('span', {
+      className: 'badge ' + (live ? 'badge-primary' : 'badge-muted') + ' as-corner-badge',
+      style: {
+        fontSize: '11px',
+        marginLeft: '6px',
+        padding: '1px 7px',
+        borderRadius: '10px',
+        background: live ? 'rgba(22,119,255,0.12)' : 'rgba(140,140,140,0.16)',
+        color: live ? '#1677FF' : '#8C8C8C',
+        whiteSpace: 'nowrap',
+        fontWeight: '600'
+      }
+    }, text || '');
+  }
+
+  function titleWithBadge(text, badge, kind) {
+    var row = el('h4', {
+      className: 'card-title',
+      style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }
+    }, text);
+    if (badge) row.appendChild(cornerBadge(badge, kind));
+    return row;
+  }
+
+  function metricCard(label, value, sub, cls, badge, badgeKind) {
+    var lab = el('div', {
+      className: 'text-muted',
+      style: { fontSize: '12px', display: 'flex', alignItems: 'center', flexWrap: 'wrap' }
+    }, label);
+    if (badge) lab.appendChild(cornerBadge(badge, badgeKind));
     return el('div', { className: 'card', style: { padding: '10px 12px', minWidth: '0' } },
-      el('div', { className: 'text-muted', style: { fontSize: '12px' } }, label),
+      lab,
       el('div', { className: 'precious-card-price ' + (cls || ''), style: { fontSize: '20px', fontWeight: '600' } }, value),
       el('div', { className: 'text-muted ' + (cls || ''), style: { fontSize: '11px', marginTop: '4px' } }, sub || '')
     );
@@ -368,6 +406,110 @@
 
   function noteLine(text) {
     return el('div', { className: 'text-muted', style: { fontSize: '12px', marginTop: '8px', lineHeight: '1.6' } }, text || '');
+  }
+
+  function extractYmd(text) {
+    var s = String(text == null ? '' : text);
+    var m = s.match(/(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+    m = s.match(/(\d{4}\/\d{1,2}\/\d{1,2})/);
+    if (m) {
+      var p = m[1].split('/');
+      return p[0] + '-' + (p[1].length < 2 ? '0' + p[1] : p[1]) + '-' + (p[2].length < 2 ? '0' + p[2] : p[2]);
+    }
+    m = s.match(/(\d{8})/);
+    if (m) return m[1].slice(0, 4) + '-' + m[1].slice(4, 6) + '-' + m[1].slice(6, 8);
+    return '';
+  }
+
+  function pickFreshnessClause(note, hintRe) {
+    var raw = String(note == null ? '' : note);
+    if (!raw) return '';
+    var parts = raw.split(/[；;]/);
+    var i, p;
+    for (i = 0; i < parts.length; i++) {
+      p = String(parts[i] || '').replace(/^\s+|\s+$/g, '');
+      if (p && hintRe.test(p)) return p;
+    }
+    p = raw.replace(/^\s+|\s+$/g, '');
+    if (p && p.length <= 48 && hintRe.test(p)) return p;
+    return '';
+  }
+
+  function sectorStampText(data) {
+    var note = data && data.note ? String(data.note) : '';
+    var hit = pickFreshnessClause(note, /行业截至|16:30|行业数据截至/);
+    if (hit) return hit;
+    var d = (data && data.sector_date) || extractYmd(note) || extractYmd(data && data.as_of);
+    if (d) return '行业截至 ' + d + ' · 当日 16:30 更新';
+    return '行业数据日频 · 当日 16:30 更新';
+  }
+
+  function screenerStampText(data) {
+    var note = data && data.note ? String(data.note) : '';
+    var hit = pickFreshnessClause(note, /估值\/财务截至|财务\/估值截至|T\+1|行情非当日/);
+    if (hit) return hit;
+    var d = (data && (data.basic_date || data.trade_date)) || extractYmd(note) || extractYmd(data && data.as_of);
+    if (d) return '估值/财务截至 ' + d + '（T+1）· 行情非当日';
+    return '估值/财务截至 —（T+1）· 行情非当日';
+  }
+
+  function freshnessStamp(text) {
+    return el('div', {
+      className: 'text-muted as-freshness-stamp',
+      style: { fontSize: '12px', margin: '0 0 8px', lineHeight: '1.5' }
+    }, text || '');
+  }
+
+  function briefStageOf(data) {
+    var s = data && (data.stage || data.brief_stage);
+    if (s === 'preview' || s === 'close' || s === 'evening') return s;
+    var blob = String((data && (data.title || data.note || data.brief_md)) || '');
+    if (blob.indexOf('盘初') >= 0) return 'preview';
+    if (blob.indexOf('盘后') >= 0 || blob.indexOf('定稿') >= 0) return 'evening';
+    if (blob.indexOf('收盘') >= 0) return 'close';
+    return '';
+  }
+
+  function briefTimeOf(data) {
+    return (data && (data.generated_at || data.as_of || data.fetched_at)) || '';
+  }
+
+  function briefVersionText(data) {
+    var stage = briefStageOf(data);
+    var label = stage && BRIEF_STAGE_LABEL[stage] ? ('版本：' + BRIEF_STAGE_LABEL[stage]) : '';
+    var t = briefTimeOf(data);
+    if (label && t) return label + ' · ' + t;
+    if (label) return label;
+    if (t) return '数据时间 ' + t;
+    return '数据时间 —';
+  }
+
+  function sameBrief(a, b) {
+    if (!a || !b) return false;
+    return String(a.as_of || '') === String(b.as_of || '') &&
+      String(a.generated_at || '') === String(b.generated_at || '') &&
+      String(a.summary_llm || '') === String(b.summary_llm || '') &&
+      String(a.brief_md || '').slice(0, 80) === String(b.brief_md || '').slice(0, 80);
+  }
+
+  function pickLatestBrief(list) {
+    var best = null;
+    var bestRank = -1;
+    var bestT = '';
+    var i, d, rank, t;
+    for (i = 0; i < (list || []).length; i++) {
+      d = list[i];
+      if (!d || d.success === false) continue;
+      rank = BRIEF_STAGE_RANK[briefStageOf(d)] || 0;
+      t = briefTimeOf(d);
+      if (!best || rank > bestRank || (rank === bestRank && t && t > bestT)) {
+        best = d;
+        bestRank = rank;
+        bestT = t;
+      }
+    }
+    return best;
   }
 
   function heatColor(pctile) {
@@ -666,6 +808,7 @@
         ];
       });
     }
+    host.appendChild(freshnessStamp(sectorStampText(data)));
     host.appendChild(el('div', { className: 'card', style: { padding: '12px' } },
       el('h4', { className: 'card-title' }, '涨幅 Top10（截至 ' + (data.sector_date || '—') + '）'),
       simpleTable(['行业', '涨跌%', '成交额', 'PE', 'PB', 'PE分位'], mapRows(data.top10))
@@ -866,6 +1009,7 @@
       if (inds[i] === curInd) opt.selected = true;
       sel.appendChild(opt);
     }
+    host.appendChild(freshnessStamp(screenerStampText(data)));
     var form = el('div', { className: 'card', style: { padding: '12px' } },
       el('h4', { className: 'card-title' }, '筛选条件（交易日 ' + (data.trade_date || '—') + '）'),
       el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' } },
@@ -1030,29 +1174,34 @@
     }
     var rot = data.rotation || {};
     var yd = data.yesterday_limit || {};
+    var live = !!(data && data.intraday);
+    var yLive = live || !!(yd && yd.intraday);
+    var limLive = live || !!(data.limit_review && data.limit_review.intraday);
     host.appendChild(el('div', {
       className: 'stat-grid',
       style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }
     },
       metricCard('昨涨停今表现', yd.avg_pct != null ? signed(yd.avg_pct, 2) + '%' : '—',
-        '红盘率 ' + (yd.red_rate != null ? dash(yd.red_rate * 100, 1) + '%' : '—') + ' · ' + (yd.prev_date || '')),
+        '红盘率 ' + (yd.red_rate != null ? dash(yd.red_rate * 100, 1) + '%' : '—') + ' · ' + (yd.prev_date || ''),
+        '', yLive ? '盘中实时' : '', yLive ? 'live' : ''),
       metricCard('昨涨停家数', countOrDash(yd.limit_up_n), '今日命中 ' + countOrDash(yd.matched)),
-      metricCard('涨停复盘', countOrDash(data.limit_review && data.limit_review.count) + ' 家', data.trade_date || '')
+      metricCard('涨停复盘', countOrDash(data.limit_review && data.limit_review.count) + ' 家', data.trade_date || '',
+        '', limLive ? '盘中实时' : '', limLive ? 'live' : '')
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '行业轮动（排名上升）'),
+      titleWithBadge('行业轮动（排名上升）', '日频'),
       simpleTable(['行业', '今日排名', '5日前', '名次Δ', '今日涨跌%'], (rot.up || []).map(function (r) {
         return [r.name || '—', dash(r.rank_now, 0), dash(r.rank_prev, 0), signed(r.rank_delta, 0), signed(r.pct_now, 2)];
       }))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '行业轮动（排名下降）'),
+      titleWithBadge('行业轮动（排名下降）', '日频'),
       simpleTable(['行业', '今日排名', '5日前', '名次Δ', '今日涨跌%'], (rot.down || []).map(function (r) {
         return [r.name || '—', dash(r.rank_now, 0), dash(r.rank_prev, 0), signed(r.rank_delta, 0), signed(r.pct_now, 2)];
       }))
     ));
     var chartCard = el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '情绪趋势（近 20 日）'),
+      titleWithBadge('情绪趋势（近 20 日）', '日频'),
       el('div', { id: 'as-emotion-chart', style: { height: '280px' } })
     );
     host.appendChild(chartCard);
@@ -1092,6 +1241,36 @@
       showError(host, (data && (data.note || data.error)) || '智能日报加载失败');
       return;
     }
+    var curStage = briefStageOf(data) || _briefStage || '';
+    var switchBar = el('div', {
+      style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '10px' }
+    });
+    switchBar.appendChild(el('div', { className: 'text-muted', style: { fontSize: '12px' } }, briefVersionText(data)));
+    var keys = [];
+    var k;
+    for (k = 0; k < BRIEF_STAGE_KEYS.length; k++) {
+      if (_briefCache[BRIEF_STAGE_KEYS[k]]) keys.push(BRIEF_STAGE_KEYS[k]);
+    }
+    if (keys.length > 1) {
+      var si, btn, sk;
+      for (si = 0; si < keys.length; si++) {
+        sk = keys[si];
+        btn = el('button', {
+          className: 'btn btn-sm' + (sk === curStage ? ' btn-primary' : ''),
+          type: 'button'
+        }, BRIEF_STAGE_LABEL[sk] || sk);
+        btn.setAttribute('data-brief-stage', sk);
+        btn.addEventListener('click', (function (stageKey) {
+          return function () {
+            _briefStage = stageKey;
+            if (_briefCache[stageKey]) renderAiBrief(_briefCache[stageKey]);
+            else loadAiBrief(false);
+          };
+        })(sk));
+        switchBar.appendChild(btn);
+      }
+    }
+    host.appendChild(switchBar);
     if (data.summary_llm) {
       host.appendChild(el('div', { className: 'card', style: { padding: '12px', marginBottom: '12px' } },
         el('h4', { className: 'card-title' }, 'LLM 摘要' + (data.llm_used ? ' · DeepSeek' : '')),
@@ -1119,7 +1298,7 @@
       ));
     }
     host.appendChild(el('div', { className: 'text-muted', style: { fontSize: '12px', marginTop: '8px' } },
-      '生成 ' + (data.as_of || data.fetched_at || '—') + (data.trade_date ? ' · 交易日 ' + data.trade_date : '')));
+      briefVersionText(data) + (data.trade_date ? ' · 交易日 ' + data.trade_date : '')));
     host.appendChild(noteLine(data.note));
   }
 
@@ -1501,11 +1680,56 @@
     }
   }
 
+  async function fetchBriefByStage(stage) {
+    var path = stage
+      ? ('composite/a-share-ai-daily-brief?stage=' + encodeURIComponent(stage))
+      : 'composite/a-share-ai-daily-brief';
+    try {
+      return await api(path, { timeoutMs: 45000 });
+    } catch (err) {
+      return null;
+    }
+  }
+
   async function loadAiBrief(quiet) {
     var host = $('as-pane-ai-brief');
     if (host && !quiet) showLoading(host, '加载智能日报…');
     try {
-      renderAiBrief(await api('composite/a-share-ai-daily-brief', { timeoutMs: 45000 }));
+      var main = await api('composite/a-share-ai-daily-brief', { timeoutMs: 45000 });
+      var list = [];
+      var i, extra, st, shown, cached, canProbe;
+      if (main && main.success !== false) list.push(main);
+      if (main && main.versions && main.versions.length) {
+        for (i = 0; i < main.versions.length; i++) {
+          if (main.versions[i] && main.versions[i].success !== false) list.push(main.versions[i]);
+        }
+      }
+      canProbe = !!(main && (main.stage || main.brief_stage ||
+        (main.available_stages && main.available_stages.length) ||
+        (main.versions && main.versions.length)));
+      if (canProbe) {
+        extra = await Promise.all([
+          fetchBriefByStage('preview'),
+          fetchBriefByStage('close'),
+          fetchBriefByStage('evening')
+        ]);
+        for (i = 0; i < extra.length; i++) {
+          if (extra[i] && extra[i].success !== false) list.push(extra[i]);
+        }
+      }
+      _briefCache = {};
+      for (i = 0; i < list.length; i++) {
+        st = briefStageOf(list[i]) || (list[i] === main ? 'close' : '');
+        if (!st) continue;
+        cached = _briefCache[st];
+        if (!cached || !sameBrief(cached, list[i])) _briefCache[st] = list[i];
+      }
+      shown = (_briefStage && _briefCache[_briefStage]) || pickLatestBrief(list) || main;
+      if (shown && shown.success !== false) {
+        st = briefStageOf(shown);
+        if (st) _briefStage = st;
+      }
+      renderAiBrief(shown);
     } catch (err) {
       if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '智能日报失败');

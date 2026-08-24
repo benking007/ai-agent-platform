@@ -39,9 +39,11 @@ from core.a_share_market import (
     build_supply_demand,
     build_valuation_risk,
     is_default_screener,
+    is_empty_sectors_payload,
     is_intraday_session,
     normalize_screener_filters,
     read_snapshot,
+    snapshot_usable,
     upsert_snapshot,
 )
 
@@ -83,13 +85,16 @@ def _try_snapshot(endpoint: str) -> dict[str, Any] | None:
     if not snap:
         return None
     payload = snap.get("payload")
-    if not isinstance(payload, dict) or payload.get("success") is False:
+    if not snapshot_usable(endpoint, payload if isinstance(payload, dict) else None):
         return None
     return annotate_from_snapshot(payload, str(snap.get("fetched_at") or ""))
 
 
 def _write_snapshot(endpoint: str | None, data: dict[str, Any]) -> None:
     if not endpoint:
+        return
+    if endpoint == "sectors" and is_empty_sectors_payload(data):
+        log.info("a-share snapshot write skipped empty sectors")
         return
     try:
         upsert_snapshot(endpoint, data)
@@ -234,13 +239,29 @@ async def a_share_supply_demand():
 
 @router.get("/a-share-insights")
 async def a_share_insights():
-    """行业轮动 / 昨日涨停今日表现 / 情绪趋势 / 涨停复盘。"""
-    return await _cached_endpoint("insights", build_insights, "insights")
+    """行业轮动 / 昨日涨停今日表现 / 情绪趋势 / 涨停复盘。盘中跳过快照。"""
+    return await _cached_endpoint("insights", build_insights, "insights", intraday=True)
 
 
 @router.get("/a-share-ai-daily-brief")
-async def a_share_ai_daily_brief():
-    """AI 市场日报：6 节规则 markdown + 可选 DeepSeek 摘要（5s 超时降级）。"""
+async def a_share_ai_daily_brief(stage: str = Query("close", pattern="^(close|preview|evening)$")):
+    """AI 市场日报：6 节规则 markdown + 可选 DeepSeek 摘要（5s 超时降级）。
+
+    stage: close（默认收盘版）/ preview（盘初预览）/ evening（盘后定稿）。
+    preview/evening 读 crawler 写入的独立快照 key；未生成时回退收盘版并注明。
+    """
+    if stage in ("preview", "evening"):
+        snap = _try_snapshot(f"ai_daily_brief_{stage}")
+        if snap is not None:
+            snap = dict(snap)
+            snap["stage"] = stage
+            return snap
+        data = await _cached_endpoint("ai_daily_brief", build_ai_daily_brief, "ai_daily_brief")
+        if isinstance(data, dict) and not data.get("success") is False:
+            data = dict(data)
+            data["stage"] = "close"
+            data["note"] = f"{(data.get('note') or '')}；{stage} 版尚未生成，当前展示收盘版"
+        return data
     return await _cached_endpoint("ai_daily_brief", build_ai_daily_brief, "ai_daily_brief")
 
 

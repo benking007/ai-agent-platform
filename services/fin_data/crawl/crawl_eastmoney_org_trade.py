@@ -8,19 +8,20 @@
 
 用法：
   python3 crawl_eastmoney_org_trade.py --date 2026-03-10
-  python3 crawl_eastmoney_org_trade.py              # 默认为当日
+  python3 crawl_eastmoney_org_trade.py              # 默认最近已完成交易日
   python3 crawl_eastmoney_org_trade.py --no-verify-ssl
 """
 
 import argparse
 import json
 import os
-from datetime import date, datetime, timezone, timedelta
+from datetime import datetime
 from typing import Any
 
 import requests
 
 import _repo_root  # noqa: F401
+from core.a_share_market import last_completed_trade_date
 from core.db import BEIJING_TZ, upsert_eastmoney_org_trade_day
 
 
@@ -31,16 +32,11 @@ def _project_root() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _today_beijing_str() -> str:
-    now = datetime.now(BEIJING_TZ)
-    return now.strftime("%Y-%m-%d")
-
-
 def fetch_org_trade(date_str: str, verify_ssl: bool = True) -> list[dict]:
     """
     调用东财 datacenter 接口，返回指定交易日的机构买卖明细列表（result.data）。
     接口要求精确 filter：TRADE_DATE='YYYY-MM-DD 00:00:00'。
-    当请求日为当日且接口返回 0 条时，改为不传 filter 取最新一页，取其中最新日期的数据并记为请求日（与选股通全一致）。
+    当日未出数返回空列表，不再把上一交易日复制记为请求日。
     """
     headers = {
         "User-Agent": "Mozilla/5.0 (compatible; fin-data-bot/1.0)",
@@ -65,24 +61,7 @@ def fetch_org_trade(date_str: str, verify_ssl: bool = True) -> list[dict]:
     items = result.get("data") or []
     if not isinstance(items, list):
         items = []
-    today = _today_beijing_str()
-    if len(items) == 0 and date_str == today:
-        # 当日接口常未出数：不传 filter，按 TRADE_DATE 降序取一页，用最新日期的数据记为当日
-        params.pop("filter", None)
-        params["sortColumns"] = "TRADE_DATE,NET_BUY_AMT,SECURITY_CODE"
-        params["sortTypes"] = "-1,-1,1"
-        resp2 = requests.get(API_URL, params=params, headers=headers, timeout=15, verify=verify_ssl)
-        resp2.raise_for_status()
-        data2 = resp2.json()
-        all_items = (data2.get("result") or {}).get("data") or []
-        if not isinstance(all_items, list):
-            return []
-        if not all_items:
-            return []
-        # 取第一条的 TRADE_DATE 作为“最新日期”，只保留该日期的记录
-        latest_raw = (all_items[0].get("TRADE_DATE") or "").strip()
-        latest_date = latest_raw[:10] if len(latest_raw) >= 10 else ""
-        items = [x for x in all_items if (x.get("TRADE_DATE") or "").startswith(latest_date)]
+    # 当日未出数不再把上一交易日复制记为请求日（否则 8/24=8/23 克隆）
     return items
 
 
@@ -107,7 +86,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="机构买卖（东财）抓取脚本")
     ap.add_argument(
         "--date",
-        help="交易日期 YYYY-MM-DD，默认当天（北京时）",
+        help="交易日期 YYYY-MM-DD；默认最近已完成交易日（15:00 前=上一交易日）",
     )
     ap.add_argument(
         "--no-verify-ssl",
@@ -116,7 +95,7 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    date_str = args.date or _today_beijing_str()
+    date_str = args.date or last_completed_trade_date()
     verify_ssl = not args.no_verify_ssl
 
     print(f"[eastmoney_org_trade] fetching date={date_str} verify_ssl={verify_ssl}")

@@ -55,21 +55,25 @@ GET /a-share-*
 
 - 表：`a_share_market_snapshot`（`UNIQUE(snap_date, endpoint)`）
 - 15 键：`overview` / `indices` / `sectors` / `flows` / `sentiment` / `news` / `screener` / `dragon_tiger` / `valuation_risk` / `supply_demand` / `insights` / `ai_daily_brief` / `ai_limit_review` / `ai_rotation_map` / `ai_sentiment_cycle`
+- 日报三节点额外键（不覆盖收盘 `ai_daily_brief`）：`ai_daily_brief_preview` / `ai_daily_brief_evening`
 - **盘中启用端点**：`overview` / `sentiment` / `flows`（`_cached_endpoint(..., intraday=True)`）
 - 宽度/估值不在端点现算；端点读表，缺则 tushare daily 兜底**不回写**
-- 快照语义不变：收盘定稿。16:30 cron（`crawl_a_share.py`）仍写当日快照。盘中窗口外回落原逻辑。
+- 快照语义不变：收盘定稿。16:30 cron（`crawl_a_share.py --stage close`）仍写当日 15 端点快照。盘初 preview / 盘后 evening 只写独立日报 key。盘中窗口外回落原逻辑。
 
 ## 4. 预热
 
 | 项 | 内容 |
 |---|---|
-| 脚本 | `crawl/crawl_a_share.py`（`--force` 重跑） |
-| cron | `cron_tasks.source_id=a_share_market_snapshot` |
-| 表达式 | `30 16 * * 0-4`（本仓库 APScheduler 0=周一，即工作日 16:30） |
-| 步骤 A | tushare daily → up/down/flat/amount + 涨跌停家数 → `a_share_breadth_daily` |
-| 步骤 B | `market_daily_kline` 窗口聚合 → breadth20 / 新高新低；**追加** `market_daily_basic` 破净/低价<3/<5（同日合并写） |
-| 步骤 C | 8 指数 `index_dailybasic`：首跑 `start=20230822`，后续近 14 日增量 |
-| 步骤 D | 调 15 builder → 快照；screener 快照=默认无过滤 top30 市值；AI 4 端点收盘后自动生成 |
+| 脚本 | `crawl/crawl_a_share.py`（`--force` 重跑；`--stage preview\|close\|evening`，默认 close） |
+| cron | 三节点：`a_share_market_preview` / `a_share_market_snapshot` / `a_share_market_evening` |
+| 表达式 | preview `5 9 * * 0-4`（09:05）；close `30 16 * * 0-4`（16:30）；evening `35 20 * * 0-4`（20:35）。APScheduler 0=周一 |
+| 步骤 A | tushare daily → up/down/flat/amount + 涨跌停家数 → `a_share_breadth_daily`（仅 close） |
+| 步骤 B | `market_daily_kline` 窗口聚合 → breadth20 / 新高新低；**追加** `market_daily_basic` 破净/低价<3/<5（同日合并写）。close + evening |
+| 步骤 C | 8 指数 `index_dailybasic`：首跑 `start=20230822`，后续近 14 日增量。close + evening |
+| 步骤 D | 调 15 builder → 快照；screener 快照=默认无过滤 top30 市值；AI 4 端点收盘后自动生成（仅 close） |
+| preview | 只 build overview/news（不写收盘 15 key）+ `build_ai_daily_brief` → `ai_daily_brief_preview`，标题「（盘初预览）」，note「盘初版·数据截至 09:05」 |
+| evening | 重跑 LLM + 刷新 B/C 长周期表 → `ai_daily_brief_evening`，标题「（盘后定稿）」 |
+| LLM | 复用现有 5s 超时不重试；失败 `summary_llm=null` + note，主流程不挂 |
 
 ## 5. 端点（`/api/v1/composite/`）
 
@@ -86,7 +90,7 @@ GET /a-share-*
 | `/a-share-valuation-risk` | 破净/低价<3/<5（breadth 当日列）+ 31 行业 PE 分位热力图 + 指数 PE 分位 + 股债性价比 `100/pe_ttm−10Y` |
 | `/a-share-supply-demand` | 未来 30 日 IPO（`new_share`）/ 解禁（`share_float`×最新 close）/ 近 10 日增减持 / 近 30 日回购 |
 | `/a-share-insights` | 申万一近 5 日排名变化 mover + 昨日涨停今日均涨/红盘率 + 宽度近 20 日序列 + 今日涨停 top10/连板分布 |
-| `/a-share-ai-daily-brief` | 规则 6 节 markdown：今日概览 / 资金动向 / 行业轮动 / 涨停复盘摘要 / 供需动态 / 风险与关注。复用 overview/flows/sentiment/supply_demand/insights 快照或实时聚合。`summary_llm` 可选 DeepSeek 压成 100–150 字；5s 超时不重试，失败 `null` + note，`llm_used=false`，主流程不挂 |
+| `/a-share-ai-daily-brief` | 规则 6 节 markdown：今日概览 / 资金动向 / 行业轮动 / 涨停复盘摘要 / 供需动态 / 风险与关注。复用 overview/flows/sentiment/supply_demand/insights 快照或实时聚合。`summary_llm` 可选 DeepSeek 压成 100–150 字；5s 超时不重试，失败 `null` + note，`llm_used=false`，主流程不挂。三节点 payload 带 `stage`/`generated_at`/`title`；独立 key `ai_daily_brief_preview` / `ai_daily_brief` / `ai_daily_brief_evening`。读链 `?stage=` 由并行任务接 |
 | `/a-share-ai-limit-review` | 涨停池 top20（名称/行业/封单/开板/连板）+ 连板天梯 2–7 板 + 炸板率=炸板/(涨停+炸板) + 最强板块 top5 + 昨涨停今表现（均涨/红盘率） |
 | `/a-share-ai-rotation-map` | `mirror_sw_sector_daily` 近 60 交易日（不足则用现有历史+note）→ 申万一 1/5/20/60 日涨幅与排名矩阵 + 近 20 日排名升/降 top5 + 近 20 日涨幅相对全行业均值的强/弱 |
 | `/a-share-ai-sentiment-cycle` | 温度计 0–100 映射极冷/偏冷/中性/偏热/极热（历史仅 1 日则 note「温度计历史自今日累积」）+ 宽基近 3 年 PE_TTM 分位（低/中低/中/中高/高）+ 宽度 + 拐点规则（温度计&lt;20 且宽度&lt;10% 极冷；温度计&gt;80 极热；估值分位&gt;80% 且宽度&lt;20% 高位风险；估值分位&lt;20% 低位机会；否则「无拐点信号」） |
@@ -156,6 +160,8 @@ GET /a-share-*
 - ECharts PE / 情绪折线：先 dispose 再 init，不对图表容器 innerHTML 清空后复用旧实例
 - 行业估值热力图：色阶表格（蓝低红高），非 ECharts heatmap
 - AI 日报：6 节列表渲染 + LLM 摘要卡（无 marked）；轮动矩阵按名次色阶
+- **freshness 角标**（响应字段驱动，不硬编码日期）：行业 tab 从 `note`/`as_of`/`sector_date` 提取「行业截至 {日} · 当日 16:30 更新」；个股筛选条件区上方从 screener `note`/`trade_date` 提取「估值/财务截至 {日}（T+1）· 行情非当日」；洞察 tab 昨涨停/涨停复盘在 `intraday=true` 时标「盘中实时」，轮动/趋势标「日频」。解析失败回退通用文案
+- **智能日报三版本**：展示「版本：盘初/收盘/盘后 + 生成时间」（读 `stage`/`generated_at`/`as_of`）；无 stage 则只显示数据时间。三份并存时优先最新 stage，可小切换。`?stage=` 仅在默认响应已带 stage 时探测，避免旧端点重复打 LLM
 - **盘中自动刷新**：交易日 09:15–16:15 启动 `setInterval` 60s 调 `refreshAll`（quiet，不闪 loading）；`document.hidden` 或 hash 不含 `a-share` 时跳过当次、不清 interval。页头徽标「数据时间 {data_time} · 自动刷新中 60s」（只在 overview 盘中且有 `data_time` 时显示）。刷新失败 `console.warn` 一次，不打断。
-- 静态资源版本 `?v=20260824100000`（`index.html` + `new_index.html`）
+- 静态资源版本 `?v=20260824100000`（`index.html` + `new_index.html`；由 parent 统一 bump）
 - AI 端点前端 `timeoutMs=45000`（LLM 5s 含在聚合线程内，不阻塞事件循环）

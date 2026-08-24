@@ -322,7 +322,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 快讯（对应老 `ths_flash`，列不同） |
-| 来源 / 频率 | `crawl_ths_flash.py` 双写（约 `*/10`）。迁入时 2820 行 |
+| 来源 / 频率 | `crawl_ths_flash.py`（APScheduler `*/10`，默认只写本表）。`/a-share-news` 与 sources API 优先读本表。迁入时 2820 行 |
 | 关键字段 | `id`；`source`；`seq`；`title`；`summary`；`create_time`；`stocks_json`；`tags_json` |
 
 ### `text_onepage_cache`
@@ -430,7 +430,7 @@
 | 项 | 内容 |
 |---|---|
 | 用途 | 同花顺快讯原始明细 |
-| 来源 / 频率 | `crawl_ths_flash.py`（`FIN_DATA_LEGACY_WRITE` 控制是否写）。API 新表优先 + 回退本表 |
+| 来源 / 频率 | `crawl_ths_flash.py`（仅 `FIN_DATA_LEGACY_WRITE=1` 时写）。2026-08-20 后默认停写；今日快讯看 `text_news_flash`。API 新表优先 + 回退本表 |
 | 关键字段 | `id`；`seq`；`title`；`summary`；`create_time`；`update_time`；`url`；`app_url`；`share_url`；`type`；`pic_url`；`source`；`read_amount`；`share_amount`；`stocks_json`；`fields_json`；`tags_json`；`date`；`created_at`（`docs/DATABASE.md`） |
 
 ### `yp_topic_daily`
@@ -1008,9 +1008,9 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 
 | 项 | 内容 |
 |---|---|
-| 用途 | A 股市场看板 **15** 端点预聚合 JSON。读链 = 内存 30min → 当日快照 → 实时聚合 |
-| 来源 / 频率 | `crawl/crawl_a_share.py` 工作日 16:30（cron_tasks `a_share_market_snapshot`，`30 16 * * 0-4`）；端点 miss 时实时回写（失败仅日志） |
-| 关键字段 | `id` PK；`snap_date` VARCHAR(10)；`endpoint` VARCHAR(40)：`overview/indices/sectors/flows/sentiment/news/screener/dragon_tiger/valuation_risk/supply_demand/insights` + 阶段 3 `ai_daily_brief/ai_limit_review/ai_rotation_map/ai_sentiment_cycle`；`payload` JSON；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
+| 用途 | A 股市场看板 **15** 端点预聚合 JSON + 智能日报三版本独立 key。读链 = 内存 30min → 当日快照 → 实时聚合 |
+| 来源 / 频率 | `crawl/crawl_a_share.py --stage`：preview 工作日 09:05（`a_share_market_preview`，`5 9 * * 0-4`，只写 `ai_daily_brief_preview`）；close 16:30（`a_share_market_snapshot`，`30 16 * * 0-4`，15 端点）；evening 20:35（`a_share_market_evening`，`35 20 * * 0-4`，只写 `ai_daily_brief_evening` + 刷新 B/C 长周期表）。端点 miss 时实时回写（失败仅日志） |
+| 关键字段 | `id` PK；`snap_date` VARCHAR(10)；`endpoint` VARCHAR(40)：`overview/indices/sectors/flows/sentiment/news/screener/dragon_tiger/valuation_risk/supply_demand/insights` + 阶段 3 `ai_daily_brief/ai_limit_review/ai_rotation_map/ai_sentiment_cycle` + 三节点 `ai_daily_brief_preview/ai_daily_brief_evening`；`payload` JSON（日报另含 `stage`/`generated_at`/`title`）；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
 
 ### `a_share_breadth_daily`
 

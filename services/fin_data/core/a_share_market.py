@@ -80,16 +80,34 @@ SW_L1_FALLBACK = (
     "801970.SI", "801980.SI",
 )
 
+# 原 5 因子按比例缩到 0.75，腾出 0.25 给指数涨跌
 THERMOMETER_WEIGHTS = {
-    "sentiment": 0.30,
-    "up_down": 0.20,
-    "limit_up": 0.20,
-    "amount": 0.15,
-    "hsgt": 0.15,
+    "sentiment": 0.225,
+    "up_down": 0.15,
+    "limit_up": 0.15,
+    "amount": 0.1125,
+    "hsgt": 0.1125,
+    "index": 0.25,
 }
+THERMOMETER_FACTOR_LABELS = {
+    "sentiment": "情绪分",
+    "up_down": "涨跌比",
+    "limit_up": "涨停家数",
+    "amount": "成交额/20日均",
+    "hsgt": "北向净流入",
+    "index": "指数涨跌",
+}
+INDEX_THERMO_CODES = ("000001.SH", "399001.SZ", "399006.SZ")
+INDEX_SCALE_PCT = 2.5  # ±2.5% → 0/100
 LIMIT_UP_SCALE = 80.0  # 80 家涨停 → 该因子 100
 HSGT_SCALE_YI = 200.0  # ±200 亿 → 0/100，0 亿 → 50
 VALUATION_FIRST_START = "20230822"
+XGB_LIMIT_UP_ALIASES = {
+    "涨停池": "limit_up",
+    "跌停池": "limit_down",
+    "炸板": "limit_up_broken",
+    "limit_up_broken": "limit_up_broken",
+}
 
 # tushare daily.amount 单位：千元；1 亿 = 100000 千元
 AMOUNT_QIAN_PER_YI = 100000.0
@@ -137,6 +155,80 @@ def session_trade_date(now: datetime | None = None) -> str:
     if dt.tzinfo is not None:
         dt = dt.replace(tzinfo=None)
     return dt.date().isoformat()
+
+
+def _naive_bj(now: datetime | None = None) -> datetime:
+    dt = now if now is not None else datetime.now(BJ_TZ)
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(BJ_TZ).replace(tzinfo=None)
+    return dt
+
+
+def _weekday_prev_open(d: date) -> date:
+    cur = d - timedelta(days=1)
+    while int(cur.weekday()) >= 5:
+        cur -= timedelta(days=1)
+    return cur
+
+
+def _is_open_trade_date(d: date) -> bool:
+    """优先交易日历表；失败则 weekday<5。"""
+    iso = d.isoformat()
+    compact = iso.replace("-", "")
+    row = _query_one(
+        "SELECT is_trade_day FROM core_trade_calendar "
+        "WHERE market IN ('SH','SZ') AND trade_date IN (?, ?) LIMIT 1",
+        (iso, compact),
+    )
+    if row and row.get("is_trade_day") is not None:
+        try:
+            return int(row["is_trade_day"]) == 1
+        except (TypeError, ValueError):
+            pass
+    row = _query_one(
+        "SELECT MAX(is_open) AS is_open FROM tushare_trade_cal WHERE cal_date IN (?, ?)",
+        (iso, compact),
+    )
+    if row and row.get("is_open") is not None:
+        try:
+            return int(row["is_open"]) == 1
+        except (TypeError, ValueError):
+            pass
+    return int(d.weekday()) < 5
+
+
+def _prev_open_trade_date(d: date) -> str:
+    iso = d.isoformat()
+    compact = iso.replace("-", "")
+    row = _query_one(
+        "SELECT MAX(trade_date) AS d FROM core_trade_calendar "
+        "WHERE market IN ('SH','SZ') AND is_trade_day = 1 AND trade_date < ?",
+        (iso,),
+    )
+    got = ymd_iso((row or {}).get("d"))
+    if got:
+        return got
+    row = _query_one(
+        "SELECT MAX(cal_date) AS d FROM tushare_trade_cal "
+        "WHERE is_open = 1 AND cal_date < ?",
+        (compact,),
+    )
+    got = ymd_iso((row or {}).get("d"))
+    if got:
+        return got
+    return _weekday_prev_open(d).isoformat()
+
+
+def last_completed_trade_date(now: datetime | None = None) -> str:
+    """最近已完成交易日：当日 15:00 前=上一交易日；15:00 后=当日（若开市）。"""
+    dt = _naive_bj(now)
+    today = dt.date()
+    hm = int(dt.hour) * 60 + int(dt.minute)
+    if hm < 15 * 60:
+        return _prev_open_trade_date(today)
+    if _is_open_trade_date(today):
+        return today.isoformat()
+    return _prev_open_trade_date(today)
 
 
 def _quote_data_time(quotes: list[dict[str, Any]]) -> str | None:
@@ -437,6 +529,32 @@ def fetch_tushare_latest_trade_date(
     return [], None, last_err
 
 
+def is_empty_sectors_payload(payload: dict[str, Any] | None) -> bool:
+    """sectors 成功但无行业项：空 items / count=0 / 空 top10+bottom10。"""
+    if not isinstance(payload, dict):
+        return True
+    items = payload.get("items")
+    if isinstance(items, list):
+        return len(items) == 0
+    try:
+        count = int(payload.get("count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    top10 = payload.get("top10") or []
+    bottom10 = payload.get("bottom10") or []
+    if count == 0 and not top10 and not bottom10:
+        return True
+    return not top10 and not bottom10
+
+
+def snapshot_usable(endpoint: str, payload: dict[str, Any] | None) -> bool:
+    if not isinstance(payload, dict) or payload.get("success") is False:
+        return False
+    if endpoint == "sectors" and is_empty_sectors_payload(payload):
+        return False
+    return True
+
+
 def upsert_snapshot(
     endpoint: str,
     payload: dict[str, Any],
@@ -445,6 +563,9 @@ def upsert_snapshot(
     """幂等 upsert。失败仅日志，返回 False。"""
     ep = (endpoint or "").strip()
     if ep not in ENDPOINTS or not isinstance(payload, dict):
+        return False
+    if ep == "sectors" and is_empty_sectors_payload(payload):
+        log.info("a_share_market_snapshot skip empty sectors")
         return False
     d = snap_date or today_bj()
     try:
@@ -932,11 +1053,20 @@ def _xgb_pools_for_date(trade_date: str) -> tuple[dict[str, list[dict[str, Any]]
         return {}, "涨跌停日期无效"
     rows = _query_all(
         "SELECT pool_name, symbol, stock_chi_name, price, change_percent, "
-        "limit_up_days, break_limit_up_times, rank FROM xuangubao_pool "
+        "limit_up_days, break_limit_up_times, rank, surge_reason, raw_json "
+        "FROM xuangubao_pool "
         "WHERE date IN (?, ?) AND pool_name != '_empty' "
         "ORDER BY pool_name, rank",
         (iso, iso.replace("-", "")),
     )
+    if not rows:
+        rows = _query_all(
+            "SELECT pool_name, symbol, stock_chi_name, price, change_percent, "
+            "limit_up_days, break_limit_up_times, rank FROM xuangubao_pool "
+            "WHERE date IN (?, ?) AND pool_name != '_empty' "
+            "ORDER BY pool_name, rank",
+            (iso, iso.replace("-", "")),
+        )
     pools: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         if not isinstance(r, dict):
@@ -944,6 +1074,7 @@ def _xgb_pools_for_date(trade_date: str) -> tuple[dict[str, list[dict[str, Any]]
         pn = str(r.get("pool_name") or "")
         if not pn:
             continue
+        pn = XGB_LIMIT_UP_ALIASES.get(pn, pn)
         pools.setdefault(pn, []).append(r)
     if pools:
         return pools, None
@@ -983,6 +1114,43 @@ def fetch_limit_counts(trade_date: str) -> tuple[dict[str, int | None], list[str
     return out, notes
 
 
+def _limit_reason(it: dict[str, Any]) -> str | None:
+    """涨停原因：surge_reason 文本，或 raw_json 内 stock_reason / related_plates。"""
+    sr = it.get("surge_reason")
+    if isinstance(sr, str) and sr.strip():
+        return sr.strip()[:200]
+    raw = it.get("raw_json")
+    obj: Any = None
+    if isinstance(raw, dict):
+        obj = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            obj = None
+    if isinstance(sr, dict):
+        obj = sr if obj is None else {**sr, **(obj if isinstance(obj, dict) else {})}
+        src = sr
+    elif isinstance(obj, dict):
+        src = obj.get("surge_reason") if isinstance(obj.get("surge_reason"), dict) else obj
+    else:
+        src = None
+    if isinstance(src, dict):
+        parts = [str(src.get("stock_reason") or "").strip()]
+        plates = src.get("related_plates") or []
+        if isinstance(plates, list) and plates and isinstance(plates[0], dict):
+            parts.append(str(plates[0].get("plate_reason") or plates[0].get("name") or "").strip())
+        text = " | ".join(p for p in parts if p)
+        if text:
+            return text[:200]
+    if isinstance(obj, dict):
+        for k in ("reason", "limit_reason", "concept", "stock_reason"):
+            v = obj.get(k)
+            if v and str(v).strip() and not isinstance(v, (dict, list)):
+                return str(v).strip()[:200]
+    return None
+
+
 def fetch_limit_pool_items(trade_date: str, kind: str) -> list[dict[str, Any]]:
     """选股通名单；price/连板多为 null，只保证代码/名称。kind=limit_up/limit_down/limit_z。"""
     pools, _err = _xgb_pools_for_date(trade_date)
@@ -1003,9 +1171,69 @@ def fetch_limit_pool_items(trade_date: str, kind: str) -> list[dict[str, Any]]:
                 "pct_chg": _round(it.get("change_percent"), 2),
                 "amount": None,
                 "price": _round(it.get("price"), 2),
+                "reason": _limit_reason(it),
             }
         )
     return out
+
+
+def _to_qq_symbol(code: str | None) -> str | None:
+    """A 股代码 → 腾讯 qt symbol（sh600519 / sz000001）。港股前缀不转换。"""
+    s = str(code or "").strip()
+    if not s:
+        return None
+    low = s.lower()
+    if low.startswith(("sh", "sz", "bj")) and len(low) >= 8:
+        return low
+    if "." in s:
+        num, mkt = s.split(".", 1)
+        digits = "".join(c for c in num if c.isdigit())[-6:]
+        mkt_u = mkt.upper()
+        if len(digits) == 6 and mkt_u == "SH":
+            return f"sh{digits}"
+        if len(digits) == 6 and mkt_u == "SZ":
+            return f"sz{digits}"
+        if len(digits) == 6 and mkt_u == "BJ":
+            return f"bj{digits}"
+    digits = "".join(c for c in s if c.isdigit())
+    if len(digits) >= 6:
+        digits = digits[-6:]
+        if digits.startswith("6"):
+            return f"sh{digits}"
+        if digits.startswith(("4", "8", "9")):
+            return f"bj{digits}"
+        return f"sz{digits}"
+    return None
+
+
+def fetch_stock_quotes(symbols: list[str]) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """批量 /api/v1/realtime/quotes。返回 {qq_symbol: item}。"""
+    qq: list[str] = []
+    for s in symbols:
+        q = _to_qq_symbol(s)
+        if q:
+            qq.append(q)
+    qq = list(dict.fromkeys(qq))
+    out: dict[str, dict[str, Any]] = {}
+    err: str | None = None
+    chunk = 80
+    for i in range(0, len(qq), chunk):
+        part = qq[i : i + chunk]
+        data, e = fetch_json(
+            "/api/v1/realtime/quotes",
+            {"symbols": ",".join(part)},
+            timeout=8.0,
+        )
+        if e:
+            err = e
+            continue
+        items = (data or {}).get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            continue
+        for it in items:
+            if isinstance(it, dict) and it.get("symbol"):
+                out[str(it["symbol"])] = it
+    return out, err
 
 
 def aggregate_kline_breadth(trade_date: str | None = None) -> tuple[dict[str, Any] | None, str | None]:
@@ -1195,6 +1423,28 @@ def _hsgt_score(net_yi: float | None) -> float | None:
     return _clip(50.0 + net_yi / HSGT_SCALE_YI * 50.0)
 
 
+def _index_score(pct: float | None) -> float | None:
+    """r% → 50+(r/2.5)*50；-2.5→0、0→50、+2.5→100，clip。"""
+    if pct is None:
+        return None
+    return _clip(50.0 + (pct / INDEX_SCALE_PCT) * 50.0)
+
+
+def _index_mean_pct(quotes: list[dict[str, Any]] | None) -> float | None:
+    vals: list[float] = []
+    for q in quotes or []:
+        if not isinstance(q, dict):
+            continue
+        if q.get("ts_code") not in INDEX_THERMO_CODES:
+            continue
+        p = _f(q.get("pct_chg"))
+        if p is not None:
+            vals.append(p)
+    if not vals:
+        return None
+    return sum(vals) / len(vals)
+
+
 def compute_thermometer(
     *,
     sentiment: float | None,
@@ -1204,6 +1454,8 @@ def compute_thermometer(
     amount: float | None,
     amount_avg20: float | None,
     hsgt_net: float | None,
+    index_pct: float | None = None,
+    stale: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any]:
     raw = {
         "sentiment": sentiment,
@@ -1211,11 +1463,13 @@ def compute_thermometer(
         "limit_up": _limit_up_score(limit_up),
         "amount": _amount_score(amount, amount_avg20),
         "hsgt": _hsgt_score(hsgt_net),
+        "index": _index_score(index_pct),
     }
+    stale_keys = set(stale or ())
     used: dict[str, float] = {}
     missing: list[str] = []
     for k, w in THERMOMETER_WEIGHTS.items():
-        if raw[k] is None:
+        if raw[k] is None or k in stale_keys:
             missing.append(k)
         else:
             used[k] = w
@@ -1229,23 +1483,23 @@ def compute_thermometer(
         for k, w in THERMOMETER_WEIGHTS.items():
             w_used = used.get(k)
             w_eff = (w_used / total_w) if w_used is not None else None
-            contrib = (raw[k] * w_eff) if (raw[k] is not None and w_eff) else None
+            # 昨值/缺项：不计入 used，weight_used=0
+            if k in stale_keys or raw[k] is None:
+                w_eff = None
+                contrib = None
+            else:
+                contrib = (raw[k] * w_eff) if (raw[k] is not None and w_eff) else None
             if contrib is not None:
                 acc += contrib
             factors.append(
                 {
                     "key": k,
-                    "label": {
-                        "sentiment": "情绪分",
-                        "up_down": "涨跌比",
-                        "limit_up": "涨停家数",
-                        "amount": "成交额/20日均",
-                        "hsgt": "北向净流入",
-                    }[k],
+                    "label": THERMOMETER_FACTOR_LABELS.get(k, k),
                     "weight": w,
-                    "weight_used": _round(w_eff, 4) if w_eff is not None else None,
+                    "weight_used": _round(w_eff, 4) if w_eff is not None else (0.0 if k in stale_keys else None),
                     "raw": _round(raw[k], 2),
                     "contrib": _round(contrib, 2),
+                    "stale": k in stale_keys,
                 }
             )
         score = _round(_clip(acc), 1)
@@ -1254,20 +1508,30 @@ def compute_thermometer(
             factors.append(
                 {
                     "key": k,
-                    "label": k,
+                    "label": THERMOMETER_FACTOR_LABELS.get(k, k),
                     "weight": w,
-                    "weight_used": None,
-                    "raw": None,
+                    "weight_used": 0.0 if k in stale_keys else None,
+                    "raw": _round(raw[k], 2),
                     "contrib": None,
+                    "stale": k in stale_keys,
                 }
             )
     note_parts = []
     if missing:
-        note_parts.append(
-            "温度计缺项 "
-            + ",".join(missing)
-            + "，已按剩余权重重归一"
-        )
+        stale_hit = [k for k in missing if k in stale_keys]
+        miss_hit = [k for k in missing if k not in stale_keys]
+        if stale_hit:
+            note_parts.append(
+                "温度计昨值不计 "
+                + ",".join(stale_hit)
+                + "，已按剩余权重重归一"
+            )
+        if miss_hit:
+            note_parts.append(
+                "温度计缺项 "
+                + ",".join(miss_hit)
+                + "，已按剩余权重重归一"
+            )
     level = thermometer_level(score)
     return {
         "score": score,
@@ -1276,12 +1540,13 @@ def compute_thermometer(
         "renormalized": renorm,
         "missing": missing,
         "rules": {
-            "sentiment": "composite_score：0–1 则 ×100，已是 0–100 保持，权重 30%",
-            "up_down": "上涨/(上涨+下跌)*100，权重 20%",
-            "limit_up": f"min(100, 涨停家数/{int(LIMIT_UP_SCALE)}*100)，权重 20%",
-            "amount": "50+(成交额/20日均-1)*50，夹到 0-100，权重 15%；20 日均不含当日且至少 5 日",
-            "hsgt": f"50+北向净流入亿/{int(HSGT_SCALE_YI)}*50，夹到 0-100，权重 15%",
-            "missing": "缺项按剩余权重重归一，不伪造",
+            "sentiment": "composite_score：0–1 则 ×100，已是 0–100 保持，权重 22.5%",
+            "up_down": "上涨/(上涨+下跌)*100，权重 15%；盘中昨值不计",
+            "limit_up": f"min(100, 涨停家数/{int(LIMIT_UP_SCALE)}*100)，权重 15%",
+            "amount": "50+(成交额/20日均-1)*50，夹到 0-100，权重 11.25%；盘中昨值不计",
+            "hsgt": f"50+北向净流入亿/{int(HSGT_SCALE_YI)}*50，夹到 0-100，权重 11.25%；盘中昨值不计",
+            "index": f"上证+深成+创业板涨跌%均值，50+(r/{INDEX_SCALE_PCT})*50，权重 25%",
+            "missing": "缺项/昨值按剩余权重重归一，不伪造",
         },
         "note": "；".join(note_parts) if note_parts else None,
     }
@@ -1348,8 +1613,8 @@ def build_summary(
     text = "，".join(parts) + "。"
     if len(text) < 100:
         extra = (
-            "口径：温度计=情绪30%+涨跌比20%+涨停20%+量能15%+北向15%，"
-            "缺项重归一；数据未到项已留空。"
+            "口径：温度计=指数25%+情绪22.5%+涨跌比15%+涨停15%+量能11.25%+北向11.25%，"
+            "盘中昨值不计，缺项重归一。"
         )
         text = text.rstrip("。") + "。" + extra
     return text[:200]
@@ -1604,6 +1869,7 @@ def build_overview() -> dict[str, Any]:
         notes.append(qerr)
     data_time = _quote_data_time(quotes)
 
+    stale: set[str] = set()
     if live:
         trade_date = session_trade_date()
         fb = _close_fallback("overview")
@@ -1617,6 +1883,7 @@ def build_overview() -> dict[str, Any]:
             down = _i(fb_br.get("down_count"))
             flat = _i(fb_br.get("flat_count"))
             amount = _f(fb_br.get("amount_total"))
+            stale.update({"up_down", "amount"})
         else:
             up = _i(live_daily.get("up_count"))
             down = _i(live_daily.get("down_count"))
@@ -1632,6 +1899,7 @@ def build_overview() -> dict[str, Any]:
         notes.append("宽度为昨日收盘")
         hsgt = fb.get("hsgt")
         notes.append("北向为上一交易日")
+        stale.add("hsgt")
         hsgt_net = _f((hsgt or {}).get("north_money_yi"))
         margin, merr = fetch_margin(trade_date) if trade_date else (None, "无交易日，两融未查")
         if merr:
@@ -1679,6 +1947,8 @@ def build_overview() -> dict[str, Any]:
         amount=amount,
         amount_avg20=avg20,
         hsgt_net=hsgt_net,
+        index_pct=_index_mean_pct(quotes),
+        stale=stale,
     )
     if thermo.get("note"):
         notes.append(thermo["note"])
@@ -1926,19 +2196,20 @@ def build_sectors() -> dict[str, Any]:
     latest = _query_one("SELECT MAX(trade_date) AS d FROM mirror_sw_sector_daily")
     raw_date = str((latest or {}).get("d") or "").strip()
     sector_date = ymd_iso(raw_date)
-    today = today_bj().isoformat()
     if not raw_date:
         notes.append("mirror_sw_sector_daily 空")
+        notes.append("行业数据截至 —（当日 16:30 更新，盘中无实时行业源）")
         return {
             "success": True,
             "as_of": now_iso(),
             "sector_date": None,
+            "count": 0,
+            "items": [],
             "top10": [],
             "bottom10": [],
             "note": "；".join(notes),
         }
-    if sector_date and sector_date < today:
-        notes.append(f"行业数据截至 {sector_date}（当日 {today} 尚未入库）")
+    notes.append(f"行业数据截至 {sector_date}（当日 16:30 更新，盘中无实时行业源）")
     l1, l1err = _sw_l1_codes()
     if l1err:
         notes.append(l1err)
@@ -2006,6 +2277,7 @@ def build_sectors() -> dict[str, Any]:
         "as_of": now_iso(),
         "sector_date": sector_date,
         "count": len(items),
+        "items": items,
         "top10": ranked[:10],
         "bottom10": list(reversed(ranked[-10:])) if ranked else [],
         "note": "；".join([x for x in notes if x]) or None,
@@ -2242,6 +2514,7 @@ def build_sentiment() -> dict[str, Any]:
                 for it in items[:10]
                 if isinstance(it, dict)
             ]
+    stale: set[str] = set()
     if live:
         fb = _close_fallback("sentiment")
         fb_br = fb.get("breadth") or {}
@@ -2254,6 +2527,7 @@ def build_sentiment() -> dict[str, Any]:
             down = _i(fb_br.get("down_count"))
             flat = _i(fb_br.get("flat_count"))
             amount = _f(fb_br.get("amount_total"))
+            stale.update({"up_down", "amount"})
         else:
             up = _i(live_daily.get("up_count"))
             down = _i(live_daily.get("down_count"))
@@ -2268,6 +2542,7 @@ def build_sentiment() -> dict[str, Any]:
         new_high250 = _i(fb_br.get("new_high250"))
         new_low250 = _i(fb_br.get("new_low250"))
         hsgt = fb.get("hsgt")
+        stale.add("hsgt")
         avg20 = amount_ma20(trade_date)
         if counts.get("limit_up") is None and counts.get("limit_down") is None:
             notes.append("涨跌停家数空（不记 0）")
@@ -2292,6 +2567,9 @@ def build_sentiment() -> dict[str, Any]:
     sent_score, sent_level, serr = _sentiment_score()
     if serr:
         notes.append(serr)
+    quotes, qerr = fetch_index_quotes()
+    if qerr:
+        notes.append(qerr)
     thermo = compute_thermometer(
         sentiment=sent_score,
         up=up,
@@ -2300,6 +2578,8 @@ def build_sentiment() -> dict[str, Any]:
         amount=amount,
         amount_avg20=avg20,
         hsgt_net=_f((hsgt or {}).get("north_money_yi")),
+        index_pct=_index_mean_pct(quotes),
+        stale=stale,
     )
     if thermo.get("note"):
         notes.append(thermo["note"])
@@ -2619,9 +2899,33 @@ def build_screener(filters: dict[str, Any] | None = None) -> dict[str, Any]:
             }
         )
     notes.append(
+        f"财务/估值截至 {trade_date}，行情非当日更新（T+1）"
+    )
+    notes.append(
         "筛选走 market_daily_basic.trade_date 索引 + 申万一 map（standard=SW,level=1）；"
         "市值单位亿=total_mv万元/10000"
     )
+    if items:
+        quotes, qerr = fetch_stock_quotes([str(it.get("ts_code") or "") for it in items])
+        if qerr:
+            notes.append(f"实时价叠加失败：{qerr}")
+        else:
+            n_ov = 0
+            for it in items:
+                qq = _to_qq_symbol(str(it.get("ts_code") or ""))
+                q = quotes.get(qq or "") if qq else None
+                if not q:
+                    continue
+                last = _round(q.get("last"), 2)
+                pct = _round(q.get("change_percent"), 2)
+                if last is not None:
+                    it["last"] = last
+                if pct is not None:
+                    it["change_pct"] = pct
+                if last is not None or pct is not None:
+                    n_ov += 1
+            if n_ov:
+                notes.append(f"已叠加 {n_ov} 只腾讯实时 last/change_pct")
     if f["industry"] and f["industry"] not in SW_L1_NAMES:
         notes.append(f"行业「{f['industry']}」不在内置 31 个申万一名称中，仍按原名匹配")
     if not items:
@@ -3076,10 +3380,74 @@ def build_supply_demand() -> dict[str, Any]:
     }
 
 
+def _yesterday_limit_live(prev: str, today: str) -> tuple[dict[str, Any] | None, list[str]]:
+    """昨涨停今表现：选股通昨涨停池 + 腾讯实时涨跌。失败个股保持昨值+note。"""
+    notes: list[str] = []
+    pools, err = _xgb_pools_for_date(prev)
+    src = list(pools.get("limit_up") or [])
+    if not src:
+        notes.append(err or f"选股通涨停池 {prev} 空")
+        return None, notes
+    detail: list[dict[str, Any]] = []
+    for it in src:
+        if not isinstance(it, dict):
+            continue
+        detail.append(
+            {
+                "ts_code": it.get("symbol") or it.get("ts_code"),
+                "name": it.get("stock_chi_name") or it.get("name"),
+                "pct_chg": _round(it.get("change_percent"), 2),
+                "yest_pct": _round(it.get("change_percent"), 2),
+                "price": _round(it.get("price"), 2),
+            }
+        )
+    quotes, qerr = fetch_stock_quotes([str(x.get("ts_code") or "") for x in detail])
+    if qerr:
+        notes.append(f"昨涨停实时报价失败：{qerr}")
+    fail_n = 0
+    pcts: list[float] = []
+    red = 0
+    for d in detail:
+        qq = _to_qq_symbol(str(d.get("ts_code") or ""))
+        q = quotes.get(qq or "") if qq else None
+        live_pct = _round((q or {}).get("change_percent"), 2) if q else None
+        if live_pct is not None:
+            d["pct_chg"] = live_pct
+            d["last"] = _round(q.get("last"), 2)
+            d["live"] = True
+        else:
+            d["note"] = "实时报价失败，保持昨值"
+            fail_n += 1
+        p = _f(d.get("pct_chg"))
+        if p is None:
+            continue
+        pcts.append(p)
+        if p > 1e-9:
+            red += 1
+    if fail_n:
+        notes.append(f"昨涨停 {fail_n} 只实时报价失败，已保持昨值")
+    detail.sort(key=lambda x: x.get("pct_chg") if x.get("pct_chg") is not None else -999, reverse=True)
+    notes.append(f"昨涨停今表现来自选股通 {prev} + 腾讯实时")
+    return {
+        "prev_date": prev,
+        "trade_date": today,
+        "limit_up_n": len(detail),
+        "matched": len(detail) - fail_n,
+        "avg_pct": _round(sum(pcts) / len(pcts), 2) if pcts else None,
+        "red_rate": _round(red / len(pcts), 4) if pcts else None,
+        "top5": detail[:5],
+        "items": detail,
+    }, notes
+
+
 def build_insights() -> dict[str, Any]:
     notes: list[str] = []
-    trade_date, n0 = resolve_trade_date()
-    notes.extend(n0)
+    live = is_intraday_session()
+    if live:
+        trade_date = session_trade_date()
+    else:
+        trade_date, n0 = resolve_trade_date()
+        notes.extend(n0)
     l1, l1err = _sw_l1_codes()
     if l1err:
         notes.append(l1err)
@@ -3147,10 +3515,21 @@ def build_insights() -> dict[str, Any]:
         mover_down = mover_down[:5]
         if not movers:
             notes.append("行业轮动：两日 L1 无法对齐")
+    notes.append("行业轮动/情绪趋势为日频（无实时行业源）")
 
-    prev = _prev_trade_date(trade_date)
+    prev = None
+    if trade_date:
+        try:
+            prev = _prev_open_trade_date(date.fromisoformat(trade_date))
+        except ValueError:
+            prev = _prev_trade_date(trade_date)
+        if not prev:
+            prev = _prev_trade_date(trade_date)
     yday: dict[str, Any] | None = None
-    if not trade_date or not prev:
+    if live and trade_date and prev:
+        yday, yn = _yesterday_limit_live(prev, trade_date)
+        notes.extend(yn)
+    elif not trade_date or not prev:
         notes.append("无昨/今日交易日，涨停次日表现未算")
     else:
         y_items, yerr = fetch_tushare(
@@ -3232,38 +3611,50 @@ def build_insights() -> dict[str, Any]:
         xgb_counts, xln = fetch_limit_counts(trade_date)
         notes.extend(xln)
         limit_board["count"] = xgb_counts.get("limit_up")
-        u_items, uerr = fetch_tushare(
-            "/api/v1/tushare/stock/limit/list",
-            {"trade_date": ymd_compact(trade_date), "limit_type": "U", "limit": 6000},
-            timeout=30.0,
-        )
-        if uerr:
-            notes.append(uerr)
-        rows = []
+        rows: list[dict[str, Any]] = []
         dist: dict[int, int] = {}
-        for it in u_items or []:
-            if not isinstance(it, dict):
-                continue
-            n = _i(it.get("limit_times") if it.get("limit_times") is not None else it.get("nums"))
-            if n is not None:
-                bucket = n if n < 5 else 5
-                dist[bucket] = dist.get(bucket, 0) + 1
-            rows.append(
-                {
-                    "ts_code": it.get("ts_code"),
-                    "name": it.get("name"),
-                    "industry": it.get("industry"),
-                    "close": _round(it.get("close"), 2),
-                    "pct_chg": _round(it.get("pct_chg"), 2),
-                    "amount": _round(it.get("amount"), 2),
-                    "fd_amount": _round(it.get("fd_amount"), 2),
-                    "limit_times": n,
-                    "up_stat": it.get("up_stat"),
-                }
-            )
-        if not rows:
+        if live:
             rows = fetch_limit_pool_items(trade_date, "limit_up")
-        rows.sort(key=lambda x: x.get("amount") or 0, reverse=True)
+            for it in rows:
+                n = _i(it.get("limit_times"))
+                if n is not None:
+                    bucket = n if n < 5 else 5
+                    dist[bucket] = dist.get(bucket, 0) + 1
+            if rows:
+                notes.append(f"涨停复盘来自选股通 {trade_date}")
+            else:
+                notes.append(f"选股通 {trade_date} 涨停池空，涨停复盘保持空名单")
+        else:
+            u_items, uerr = fetch_tushare(
+                "/api/v1/tushare/stock/limit/list",
+                {"trade_date": ymd_compact(trade_date), "limit_type": "U", "limit": 6000},
+                timeout=30.0,
+            )
+            if uerr:
+                notes.append(uerr)
+            for it in u_items or []:
+                if not isinstance(it, dict):
+                    continue
+                n = _i(it.get("limit_times") if it.get("limit_times") is not None else it.get("nums"))
+                if n is not None:
+                    bucket = n if n < 5 else 5
+                    dist[bucket] = dist.get(bucket, 0) + 1
+                rows.append(
+                    {
+                        "ts_code": it.get("ts_code"),
+                        "name": it.get("name"),
+                        "industry": it.get("industry"),
+                        "close": _round(it.get("close"), 2),
+                        "pct_chg": _round(it.get("pct_chg"), 2),
+                        "amount": _round(it.get("amount"), 2),
+                        "fd_amount": _round(it.get("fd_amount"), 2),
+                        "limit_times": n,
+                        "up_stat": it.get("up_stat"),
+                    }
+                )
+            if not rows:
+                rows = fetch_limit_pool_items(trade_date, "limit_up")
+        rows.sort(key=lambda x: x.get("amount") or x.get("limit_times") or 0, reverse=True)
         limit_board["items"] = rows[:10]
         limit_board["dist"] = [
             {"nums": k, "label": (f"{k}板" if k < 5 else "5板+"), "count": dist[k]}
@@ -3272,7 +3663,7 @@ def build_insights() -> dict[str, Any]:
         if limit_board["count"] is None:
             notes.append("涨停复盘家数空（不记 0）")
 
-    return {
+    out: dict[str, Any] = {
         "success": True,
         "as_of": now_iso(),
         "trade_date": trade_date,
@@ -3282,6 +3673,9 @@ def build_insights() -> dict[str, Any]:
         "limit_review": limit_board,
         "note": "；".join([x for x in notes if x]) or None,
     }
+    if live:
+        out["intraday"] = True
+    return out
 
 
 # ---------------------------------------------------------------------------

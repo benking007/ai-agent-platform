@@ -41,7 +41,9 @@ SOURCE_COMMANDS = {
     "macro_daily_brief": [_PYTHON, "crawl/crawl_macro_brief.py"],
     "bond_daily": [_PYTHON, "crawl/crawl_bond_daily.py"],
     "fund_market_snapshot": [_PYTHON, "crawl/crawl_fund_market.py"],
-    "a_share_market_snapshot": [_PYTHON, "crawl/crawl_a_share.py"],
+    "a_share_market_snapshot": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "close"],
+    "a_share_market_preview": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "preview"],
+    "a_share_market_evening": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "evening"],
     "fred_macro_daily": [_PYTHON, "crawl/crawl_fred_macro.py"],
     "bond_freshness": [_PYTHON, "crawl/crawl_bond_freshness.py"],
     "bond_daily_brief": [_PYTHON, "crawl/crawl_bond_daily_brief.py"],
@@ -256,10 +258,22 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "42 8 * * 0-4",
         "enabled": 1,
     },
+    "a_share_market_preview": {
+        # APScheduler 0=周一：5 9 * * 0-4 = 工作日 09:05 盘初预览（不写收盘快照）。
+        "label": "A股智能日报-盘初预览（工作日 09:05）",
+        "cron_expr": "5 9 * * 0-4",
+        "enabled": 1,
+    },
     "a_share_market_snapshot": {
         # 需求写 1-5=工作日；本仓库 APScheduler 0=周一，0-4 才是周一到周五 16:30。
-        "label": "a_share_market_snapshot",
+        "label": "A股市场快照-收盘版（工作日 16:30）",
         "cron_expr": "30 16 * * 0-4",
+        "enabled": 1,
+    },
+    "a_share_market_evening": {
+        # APScheduler 0=周一：35 20 * * 0-4 = 工作日 20:35 盘后定稿。
+        "label": "A股智能日报-盘后定稿（工作日 20:35）",
+        "cron_expr": "35 20 * * 0-4",
         "enabled": 1,
     },
     "bond_freshness": {
