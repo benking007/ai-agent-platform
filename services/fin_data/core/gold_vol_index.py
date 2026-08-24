@@ -684,6 +684,45 @@ def _load_xau_spot_series(limit: int = SPOT_SQL_LIMIT) -> tuple[list[dict[str, A
     return items, None
 
 
+def _fetch_realtime_xau(timeout: float = 5.0) -> tuple[float | None, str | None]:
+    """内部实时现货：realtime/precious-metals hf_XAU current_price。返回 (px, asof_iso)。"""
+    try:
+        import httpx
+
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.get(
+                "http://127.0.0.1:8000/api/v1/realtime/precious-metals"
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        for it in data.get("items") or []:
+            if it.get("product_key") in ("hf_XAU", "XAU", "xau_usd"):
+                px = _f(it.get("current_price"))
+                if px and px > 0:
+                    return px, str(it.get("as_of") or data.get("timestamp") or "")
+        return None, None
+    except Exception as exc:  # noqa: BLE001
+        log.warning("gold-vol-index fetch realtime xau failed: %s", exc)
+        return None, None
+
+
+def _append_intraday_spot(series: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str | None]:
+    """若库表最新日期 < 今日，用实时盘中价补尾（标注 intraday）。返回 (series, intraday_note)。"""
+    today = _today()
+    last = None
+    for row in reversed(series):
+        if isinstance(row, dict) and row.get("trade_date"):
+            last = str(row["trade_date"])[:10]
+            break
+    if last and last >= today.isoformat():
+        return series, None
+    px, _asof = _fetch_realtime_xau()
+    if px is None:
+        return series, None
+    series = list(series) + [{"trade_date": today.isoformat(), "xau_usd": px, "intraday": True}]
+    return series, f"{today.isoformat()} 为实时盘中价（{px:,.2f} USD/oz）"
+
+
 def _parse_chain_json(chain_json: Any) -> tuple[Any | None, Any | None, Any | None, str | None]:
     """返回 (option_chain, rates, current_date, error)。"""
     if chain_json is None or chain_json == "":
@@ -721,6 +760,7 @@ def build_gold_vol_index(
 ) -> dict[str, Any]:
     """端点主函数：默认 realized_proxy；带 option_chain / chain_json 则走 full_gvz。"""
     errors: list[str] = []
+    intraday_note: str | None = None
     series: list[dict[str, Any]] = []
     if prices is not None:
         parsed = realized_vol_30d(prices, window=window)
@@ -732,6 +772,7 @@ def build_gold_vol_index(
         series, db_err = _load_xau_spot_series(limit=limit)
         if db_err:
             errors.append(db_err)
+        series, intraday_note = _append_intraday_spot(series)
         parsed = realized_vol_30d(
             [row.get("xau_usd") for row in series],
             window=window,
@@ -771,6 +812,8 @@ def build_gold_vol_index(
     note = ANNUAL_NOTE
     if method == "realized_proxy":
         note = ANNUAL_NOTE + " 当前无可用期权链（CBOE GLD / Yahoo crumb / Tushare SHFE 均不可得）。"
+    if intraday_note and method == "realized_proxy":
+        note = note + " " + intraday_note
 
     payload: dict[str, Any] = {
         "success": parsed.get("realized_30d") is not None or method == "full_gvz",

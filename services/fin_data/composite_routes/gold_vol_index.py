@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -19,5 +20,8 @@ async def gold_vol_index(
     chain_json: str | None = Query(None, description="urlencoded JSON 期权链，有则走 full_gvz"),
     window: int = Query(30, ge=2, le=252),
 ) -> dict[str, Any]:
-    """伦敦金 GVZ：默认 realized_proxy；?chain_json= 走完整算法。"""
-    return build_gold_vol_index(window=window, chain_json=chain_json)
+    """伦敦金 GVZ：默认 realized_proxy；?chain_json= 走完整算法。
+
+    build 内含阻塞 httpx（实时现货补尾），必须 to_thread 避免阻塞 event loop。
+    """
+    return await asyncio.to_thread(build_gold_vol_index, window=window, chain_json=chain_json)
