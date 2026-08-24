@@ -487,6 +487,16 @@
             </div>
             <div id="pm-ratio-content"></div>
           </div>
+          <div class="card" id="pm-vol-card" style="margin-top: 12px;">
+            <div class="card-header">
+              <h4 class="card-title">金价波动率指数</h4>
+              <div style="display:flex; gap:8px; align-items:center">
+                <span class="text-muted" id="pm-vol-meta"></span>
+                <button class="btn btn-secondary btn-sm" id="pm-vol-refresh-btn">刷新</button>
+              </div>
+            </div>
+            <div id="pm-vol-content"></div>
+          </div>
           <div class="card" id="gold-extra-card" style="margin-top: 12px;">
             <div class="card-header">
               <h4 class="card-title">资金持仓与库存</h4>
@@ -700,7 +710,7 @@
   <script src="/static/findata/page_hk_board.js?v=20260824130000"></script>
   <script src="/static/findata/page_us_temp.js?v=20260822-antd12"></script>
   <script src="/static/vendor/echarts.min.js?v=550"></script>
-  <script src="/static/findata/page_precious.js?v=20260824f18"></script>
+  <script src="/static/findata/page_precious.js?v=20260824vol2"></script>
   <script src="/static/findata/page_bond.js?v=20260824f18"></script>
   <script src="/static/findata/page_macro.js?v=20260824f18"></script>
   <script src="/static/findata/page_a_share.js?v=20260824180000"></script>

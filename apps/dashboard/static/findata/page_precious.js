@@ -8,6 +8,7 @@
  * - 顶栏数据时间 + 「自动刷新中」徽标；自动刷新失败静默
  * - 价格变化时给卡片加红/绿闪烁背景（A 股习惯：红涨绿跌）
  */
+
 (function () {
   var FD = window.FD;
   var $ = FD.$, el = FD.el, api = FD.api;
@@ -883,6 +884,7 @@
       extraCard('au-fut-card', '沪金期货主力', 'au-fut-meta', 'au-fut-refresh-btn', 'au-fut-content'),
       extraCard('pm-news-card', '贵金属快讯', 'pm-news-meta', 'pm-news-refresh-btn', 'pm-news-content'),
       extraCard('pm-ratio-card', '比价', 'pm-ratio-meta', 'pm-ratio-refresh-btn', 'pm-ratio-content'),
+      extraCard('pm-vol-card', '金价波动率指数', 'pm-vol-meta', 'pm-vol-refresh-btn', 'pm-vol-content'),
       extraCard('gold-extra-card', '资金持仓与库存', 'gold-extra-meta', 'gold-extra-refresh-btn', 'gold-extra-content'),
     );
   }
@@ -942,6 +944,7 @@
 
   function bindPmRatioRefreshBtn() {
     bindOnce('pm-ratio-refresh-btn', function () { loadPmRatio(true); });
+    bindOnce('pm-vol-refresh-btn', function () { loadGoldVol(true); });
   }
 
   function startMacroRefresh() {
@@ -1129,6 +1132,7 @@
     await Promise.allSettled([
       loadAuFut(fullRebuild, _auAuxController.signal, seq),
       loadPmRatio(fullRebuild, _auAuxController.signal, seq),
+      loadGoldVol(fullRebuild, _auAuxController.signal, seq),
     ]);
     if (seq === _auAuxRequestSeq) _auAuxController = null;
   }
@@ -2062,6 +2066,51 @@
       el('div', { className: 'gold-miner-metric-value ' + cls }, price),
       el('div', { className: 'precious-card-change ' + cls }, pctText),
     );
+  }
+
+  // ===== 金价波动率指数（gold-vol-index：已实现波动率代理 + 预留 GVZ 隐含） =====
+  async function loadGoldVol(fullRebuild, signal, seq) {
+    var box = $('pm-vol-content');
+    var meta = $('pm-vol-meta');
+    if (!box) return;
+    if (fullRebuild) showLoading(box, '计算金价波动率…');
+    try {
+      var data = await api('composite/gold-vol-index', { signal: signal, timeoutMs: 12000 });
+      if (meta) {
+        meta.textContent = '数据截至 ' + (data.data_as_of || '--') + ' · 源 ' + ((data.sources && data.sources.gold_spot) || '');
+      }
+      box.innerHTML = '';
+      var main = data.realized_30d;
+      var mainEl = el('div', { className: 'gold-miner-metric' },
+        el('div', { className: 'gold-miner-metric-label' }, '30日已实现波动率（年化）'),
+        el('div', { className: 'gold-miner-metric-value' }, (main != null ? Number(main).toFixed(2) + '%' : '--')),
+        el('div', { className: 'precious-card-change text-muted' }, '数据截至 ' + (data.data_as_of || '--')),
+      );
+      box.append(mainEl);
+      var stats = [
+        ['20日', data.realized_20d], ['60日', data.realized_60d],
+        ['EWMA(0.94)', data.ewma_30d],
+      ];
+      var row = el('div', { style: { display: 'flex', gap: '12px', flexWrap: 'wrap', marginTop: '8px' } });
+      stats.forEach(function (it) {
+        row.append(el('span', { className: 'text-muted' },
+          it[0] + ' ' + (it[1] != null ? Number(it[1]).toFixed(2) + '%' : '--')));
+      });
+      box.append(row);
+      if (data.gvz != null) {
+        box.append(el('div', { className: 'precious-card-change', style: { marginTop: '6px' } },
+          'GVZ 指数 ' + Number(data.gvz).toFixed(2) + '（隐含波动率，期权链）'));
+      } else {
+        box.append(el('div', { className: 'text-muted', style: { marginTop: '6px', fontSize: '12px' } },
+          '隐含 GVZ（期权链）暂不可得：' + ((data.sources && data.sources.option_chain) || '无源') + ' · 当前为已实现波动率代理'));
+      }
+      if (data.note) {
+        box.append(el('div', { className: 'text-muted', style: { marginTop: '4px', fontSize: '12px' } }, data.note));
+      }
+    } catch (err) {
+      console.error('[precious] gold-vol-index error:', err);
+      if (fullRebuild) showError(box, '金价波动率加载失败：' + err.message);
+    }
   }
 
   // ===== 资金持仓与库存（gold-market-extra：GLD/SLV ETF 持仓 + DXY + 上期所仓单） =====
