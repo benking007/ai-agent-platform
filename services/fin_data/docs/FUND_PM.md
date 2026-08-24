@@ -244,7 +244,8 @@ uvicorn **单 worker**。快照 / 内存缓存命中走事件循环（毫秒级�
 - api `timeoutMs` 默认 45000，持仓/风格/经理/周报/AI 60000，AI 选基 POST 45000；失败 `showError`
 - AI 选基不进 `refreshAll`（交互式：textarea + 开始选基 / 换一批）；换一批 fire-and-forget 记 `reshuffle`，失败静默
 - 最近查询 chips：`localStorage.fm_ai_pick_history` 最近 5 条，点击回填输入框
-- 双 HTML 引入：`new_index.html` + `index.html`，`?v=20260822231000`
+- 双 HTML 引入：`new_index.html` + `index.html`，脚本 `?v=20260824100000`
+- **低频自动刷新（2026-08-24）**：工作日 09:00–17:30 每 5 分钟只 reload 当前 tab（复用既有 `load*`）；`document.hidden` / 切走 / hash 非 `#fund-market` 跳过；失败静默。ETF tab 无场内实时价，不单独 60 秒。AI 选基不进自动刷新。徽标 `#fund-market-refresh-badge`：「数据时间 {as_of|fetched_at|fetch_time} · 每 5 分钟自动刷新」。调试：`window.__fdFundRefresh`；`#fund-market?refresh_ms=20000` 可缩短间隔。手动「刷新」仍走 `refreshAll`。
 
 ## 9. 已知限制
 

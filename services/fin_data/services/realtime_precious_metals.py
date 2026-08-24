@@ -121,16 +121,17 @@ def fetch_realtime_precious_metals(
     if not keys:
         keys = DEFAULT_PRODUCT_KEYS
 
-    # 进程级短 TTL 缓存（0.8s）
-    # 前端 1s 轮询时保护上游（黄金价格网）不被高频打爆；对同一组 keys
-    # 在 TTL 内直接返回上一次结果，几乎无感知延迟。
+    # 进程级短 TTL（60s）：对齐贵金属页 60s 轮询 + 总览卡并打。
+    # 同一组 keys 在 TTL 内复用上次结果，避免黄金价格网被多端点打爆。
     import time as _time
     global _PM_CACHE
     cache_key = tuple(sorted(keys))
     now = _time.time()
     cached = _PM_CACHE.get(cache_key)
     if cached and (now - cached[0]) < _PM_CACHE_TTL:
-        return cached[1]
+        hit = dict(cached[1])
+        hit["_cached"] = True
+        return hit
 
     try:
         resp = requests.get(DATA_URL, timeout=timeout)
@@ -168,6 +169,7 @@ def fetch_realtime_precious_metals(
         "items": items,
         "data": data,
         "total_products": len(items),
+        "_cached": False,
     }
     _PM_CACHE[cache_key] = (now, result)
     return result
@@ -175,7 +177,7 @@ def fetch_realtime_precious_metals(
 
 # ---- 进程级 TTL 缓存 ----
 _PM_CACHE: Dict[tuple, tuple] = {}
-_PM_CACHE_TTL = 0.8  # 秒
+_PM_CACHE_TTL = 60.0  # 秒；盘中 60s 短缓存，与前端 setInterval 对齐
 
 
 __all__ = [

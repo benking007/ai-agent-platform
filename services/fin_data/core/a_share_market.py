@@ -94,6 +94,11 @@ VALUATION_FIRST_START = "20230822"
 # tushare daily.amount 单位：千元；1 亿 = 100000 千元
 AMOUNT_QIAN_PER_YI = 100000.0
 
+# 盘中窗口：本地周一至五 09:15–16:15（含端点）。用 datetime.now()。
+INTRADAY_START_MIN = 9 * 60 + 15
+INTRADAY_END_MIN = 16 * 60 + 15
+TTL_INTRADAY = 60
+
 
 def today_bj() -> date:
     return datetime.now(BJ_TZ).date()
@@ -105,6 +110,35 @@ def now_naive() -> datetime:
 
 def now_iso() -> str:
     return now_naive().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def is_intraday_session(now: datetime | None = None) -> bool:
+    """交易日盘中窗口：本地周一至五 09:15–16:15。用 datetime.now()。"""
+    dt = now if now is not None else datetime.now()
+    if dt.tzinfo is not None:
+        dt = dt.replace(tzinfo=None)
+    if int(dt.weekday()) >= 5:
+        return False
+    hm = int(dt.hour) * 60 + int(dt.minute)
+    return INTRADAY_START_MIN <= hm <= INTRADAY_END_MIN
+
+
+def session_trade_date(now: datetime | None = None) -> str:
+    """盘中用本地日历日（不回落到宽度表最新日）。"""
+    dt = now if now is not None else datetime.now()
+    if dt.tzinfo is not None:
+        dt = dt.replace(tzinfo=None)
+    return dt.date().isoformat()
+
+
+def _quote_data_time(quotes: list[dict[str, Any]]) -> str | None:
+    for q in quotes or []:
+        if not isinstance(q, dict):
+            continue
+        t = q.get("time")
+        if t is not None and str(t).strip():
+            return str(t).strip()
+    return None
 
 
 def ymd_iso(v: Any) -> str | None:
@@ -303,6 +337,96 @@ def annotate_from_snapshot(payload: dict[str, Any], fetched_at: str) -> dict[str
     out["source"] = "db_snapshot"
     out["fetched_at"] = fetched_at
     return out
+
+
+def read_latest_snapshot(endpoint: str) -> dict[str, Any] | None:
+    """最近一日快照（盘中回落昨收定稿）。返回 {payload, fetched_at, snap_date}。"""
+    ep = (endpoint or "").strip()
+    if ep not in ENDPOINTS:
+        return None
+    try:
+        conn = _get_conn()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("a_share_market_snapshot latest connect fail: %s", exc)
+        return None
+    try:
+        row = conn.execute(
+            "SELECT payload, fetched_at, snap_date FROM a_share_market_snapshot "
+            "WHERE endpoint = ? ORDER BY snap_date DESC LIMIT 1",
+            (ep,),
+        ).fetchone()
+        if not row:
+            return None
+        item = dict(row) if not isinstance(row, dict) else row
+        payload = _parse_payload(item.get("payload"))
+        if not payload:
+            return None
+        return {
+            "payload": payload,
+            "fetched_at": _fmt_fetched(item.get("fetched_at")),
+            "snap_date": ymd_iso(item.get("snap_date")),
+        }
+    except Exception as exc:  # noqa: BLE001
+        log.warning("a_share_market_snapshot latest fail endpoint=%s: %s", ep, exc)
+        return None
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _close_fallback(endpoint: str) -> dict[str, Any]:
+    """昨收定稿：最新宽度行 + 对应端点快照字段。不伪造。"""
+    snap = read_latest_snapshot(endpoint)
+    payload = (snap or {}).get("payload") if snap else None
+    if not isinstance(payload, dict):
+        payload = {}
+    br = read_latest_breadth() or {}
+    snap_br = payload.get("breadth") if isinstance(payload.get("breadth"), dict) else {}
+    merged = dict(snap_br)
+    for k, v in br.items():
+        if v is not None:
+            merged[k] = v
+    return {
+        "payload": payload,
+        "breadth": merged,
+        "hsgt": payload.get("hsgt") if isinstance(payload.get("hsgt"), dict) else None,
+        "snap_date": (snap or {}).get("snap_date"),
+        "breadth_date": ymd_iso(br.get("trade_date")) if br else None,
+    }
+
+
+def fetch_tushare_latest_trade_date(
+    path: str,
+    *,
+    extra: dict[str, Any] | None = None,
+    days: int = 10,
+    timeout: float = 20.0,
+    limit: int = 200,
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
+    """从本地今天往回找最近有行的交易日。返回 (items, trade_date_iso, err)。"""
+    extra = extra or {}
+    today = datetime.now().date()
+    last_err: str | None = None
+    for back in range(0, days):
+        d = today - timedelta(days=back)
+        if d.weekday() >= 5:
+            continue
+        params: dict[str, Any] = {
+            "trade_date": d.strftime("%Y%m%d"),
+            "limit": extra.get("limit", limit),
+        }
+        for k, v in extra.items():
+            if k != "limit":
+                params[k] = v
+        items, err = fetch_tushare(path, params, timeout=timeout)
+        if err:
+            last_err = err
+            continue
+        if items:
+            return items, d.isoformat(), None
+    return [], None, last_err
 
 
 def upsert_snapshot(
@@ -1375,34 +1499,74 @@ def _breadth_or_live(trade_date: str | None) -> tuple[dict[str, Any] | None, lis
 
 def build_overview() -> dict[str, Any]:
     notes: list[str] = []
-    trade_date, n0 = resolve_trade_date()
-    notes.extend(n0)
+    live = is_intraday_session()
     quotes, qerr = fetch_index_quotes()
     if qerr:
         notes.append(qerr)
-    breadth, bn = _breadth_or_live(trade_date)
-    notes.extend(bn)
-    if breadth and breadth.get("trade_date"):
-        trade_date = ymd_iso(breadth.get("trade_date")) or trade_date
+    data_time = _quote_data_time(quotes)
 
-    limit_up = _i(breadth.get("limit_up")) if breadth else None
-    limit_down = _i(breadth.get("limit_down")) if breadth else None
-    if limit_up is None and trade_date:
+    if live:
+        trade_date = session_trade_date()
+        fb = _close_fallback("overview")
+        fb_br = fb.get("breadth") or {}
+        live_daily, derr = aggregate_daily_breadth(trade_date)
+        if derr or not live_daily:
+            notes.append("涨跌家数为盘前值")
+            if derr:
+                notes.append(f"tushare daily 当日失败：{derr}")
+            up = _i(fb_br.get("up_count"))
+            down = _i(fb_br.get("down_count"))
+            flat = _i(fb_br.get("flat_count"))
+            amount = _f(fb_br.get("amount_total"))
+        else:
+            up = _i(live_daily.get("up_count"))
+            down = _i(live_daily.get("down_count"))
+            flat = _i(live_daily.get("flat_count"))
+            amount = _f(live_daily.get("amount_total"))
         counts, ln = fetch_limit_counts(trade_date)
         notes.extend(ln)
         limit_up = counts.get("limit_up")
         limit_down = counts.get("limit_down")
+        if limit_up is None:
+            limit_up = _i(fb_br.get("limit_up"))
+            notes.append("涨停数为盘前值")
+        if limit_down is None:
+            limit_down = _i(fb_br.get("limit_down"))
+        breadth20 = _f(fb_br.get("breadth20"))
+        notes.append("宽度为昨日收盘")
+        hsgt = fb.get("hsgt")
+        notes.append("北向为上一交易日")
+        hsgt_net = _f((hsgt or {}).get("north_money_yi"))
+        margin, merr = fetch_margin(trade_date) if trade_date else (None, "无交易日，两融未查")
+        if merr:
+            notes.append(merr)
+    else:
+        trade_date, n0 = resolve_trade_date()
+        notes.extend(n0)
+        breadth, bn = _breadth_or_live(trade_date)
+        notes.extend(bn)
+        if breadth and breadth.get("trade_date"):
+            trade_date = ymd_iso(breadth.get("trade_date")) or trade_date
+        limit_up = _i(breadth.get("limit_up")) if breadth else None
+        limit_down = _i(breadth.get("limit_down")) if breadth else None
+        if limit_up is None and trade_date:
+            counts, ln = fetch_limit_counts(trade_date)
+            notes.extend(ln)
+            limit_up = counts.get("limit_up")
+            limit_down = counts.get("limit_down")
+        hsgt, herr = fetch_hsgt_net()
+        if herr:
+            notes.append(herr)
+        hsgt_net = _f((hsgt or {}).get("north_money_yi"))
+        margin, merr = fetch_margin(trade_date) if trade_date else (None, "无交易日，两融未查")
+        if merr:
+            notes.append(merr)
+        amount = _f((breadth or {}).get("amount_total"))
+        flat = _i((breadth or {}).get("flat_count")) if breadth else None
+        up = _i((breadth or {}).get("up_count")) if breadth else None
+        down = _i((breadth or {}).get("down_count")) if breadth else None
+        breadth20 = _f((breadth or {}).get("breadth20")) if breadth else None
 
-    hsgt, herr = fetch_hsgt_net()
-    if herr:
-        notes.append(herr)
-    hsgt_net = _f((hsgt or {}).get("north_money_yi"))
-
-    margin, merr = fetch_margin(trade_date) if trade_date else (None, "无交易日，两融未查")
-    if merr:
-        notes.append(merr)
-
-    amount = _f((breadth or {}).get("amount_total"))
     avg20 = amount_ma20(trade_date)
     if avg20 is None:
         notes.append("成交额 20 日均不足 5 日，温度计量能因子缺省")
@@ -1411,8 +1575,6 @@ def build_overview() -> dict[str, Any]:
     if serr:
         notes.append(serr)
 
-    up = _i((breadth or {}).get("up_count"))
-    down = _i((breadth or {}).get("down_count"))
     thermo = compute_thermometer(
         sentiment=sent_score,
         up=up,
@@ -1435,9 +1597,9 @@ def build_overview() -> dict[str, Any]:
         thermo=thermo,
         up=up,
         down=down,
-        breadth20=_f((breadth or {}).get("breadth20")),
+        breadth20=breadth20,
     )
-    return {
+    out: dict[str, Any] = {
         "success": True,
         "as_of": now_iso(),
         "trade_date": trade_date,
@@ -1445,12 +1607,12 @@ def build_overview() -> dict[str, Any]:
         "breadth": {
             "up_count": up,
             "down_count": down,
-            "flat_count": _i((breadth or {}).get("flat_count")),
+            "flat_count": flat,
             "limit_up": limit_up,
             "limit_down": limit_down,
             "amount_total": _round(amount, 2),
             "amount_avg20": _round(avg20, 2),
-            "breadth20": _round((breadth or {}).get("breadth20"), 4) if breadth else None,
+            "breadth20": _round(breadth20, 4) if breadth20 is not None else None,
         },
         "hsgt": hsgt,
         "margin": margin,
@@ -1459,6 +1621,10 @@ def build_overview() -> dict[str, Any]:
         "summary": summary,
         "note": "；".join([x for x in notes if x]) or None,
     }
+    if live:
+        out["intraday"] = True
+        out["data_time"] = data_time
+    return out
 
 
 def build_indices() -> dict[str, Any]:
@@ -1724,43 +1890,114 @@ def build_sectors() -> dict[str, Any]:
     }
 
 
+def _map_hsgt_top10(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "ts_code": it.get("ts_code"),
+            "name": it.get("name"),
+            "close": _round(it.get("close"), 2),
+            "pct_chg": _round(it.get("pct_change") if it.get("pct_change") is not None else it.get("pct_chg"), 2),
+            "net_amount": _round(it.get("net_amount"), 2),
+            "amount": _round(it.get("amount"), 2),
+            "market_type": it.get("market_type"),
+        }
+        for it in items[:10]
+        if isinstance(it, dict)
+    ]
+
+
+def _map_block_trade(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    scored = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        scored.append(
+            {
+                "ts_code": it.get("ts_code"),
+                "name": it.get("name"),
+                "price": _round(it.get("price"), 2),
+                "amount": _round(it.get("amount"), 2),
+                "vol": _round(it.get("vol"), 2),
+                "buyer": it.get("buyer"),
+                "seller": it.get("seller"),
+            }
+        )
+    scored.sort(key=lambda x: x.get("amount") or 0, reverse=True)
+    return scored[:10]
+
+
 def build_flows() -> dict[str, Any]:
     notes: list[str] = ["主力资金市场级排行暂缺（东财直连受限），个股级走 ASPD"]
+    live = is_intraday_session()
     trade_date, n0 = resolve_trade_date()
     notes.extend(n0)
-    hsgt, herr = fetch_hsgt_net()
-    if herr:
-        notes.append(herr)
-        hsgt = None
-    top10 = None
-    if trade_date:
-        items, err = fetch_tushare(
-            "/api/v1/tushare/flow/hsgt/top10",
-            {"trade_date": ymd_compact(trade_date), "limit": 20},
-            timeout=20.0,
-        )
-        if err:
-            notes.append(err)
-        elif items:
-            top10 = [
-                {
-                    "ts_code": it.get("ts_code"),
-                    "name": it.get("name"),
-                    "close": _round(it.get("close"), 2),
-                    "pct_chg": _round(it.get("pct_change") if it.get("pct_change") is not None else it.get("pct_chg"), 2),
-                    "net_amount": _round(it.get("net_amount"), 2),
-                    "amount": _round(it.get("amount"), 2),
-                    "market_type": it.get("market_type"),
-                }
-                for it in items[:10]
-                if isinstance(it, dict)
-            ]
+    if live:
+        notes.append("盘中无免费实时资金源，两融/北向/龙虎榜/大宗为最新可用日")
+        trade_date = session_trade_date()
+        fb = _close_fallback("flows")
+        hsgt = fb.get("hsgt")
+        hsgt_date = ymd_iso((hsgt or {}).get("trade_date")) or fb.get("snap_date")
+        if hsgt_date:
+            notes.append(f"北向截至 {hsgt_date}")
         else:
+            notes.append("北向为上一交易日")
+        items, top_date, top_err = fetch_tushare_latest_trade_date(
+            "/api/v1/tushare/flow/hsgt/top10", extra={"limit": 20}
+        )
+        top10 = _map_hsgt_top10(items) if items else None
+        if top_err and not items:
+            notes.append(top_err)
+        elif top_date:
+            notes.append(f"北向十大截至 {top_date}")
+        elif not items:
             notes.append("北向十大成交空")
+        items, blk_date, blk_err = fetch_tushare_latest_trade_date(
+            "/api/v1/tushare/flow/block-trade", extra={"limit": 200}
+        )
+        blocks = _map_block_trade(items) if items else []
+        if blk_err and not items:
+            notes.append(blk_err)
+        elif blk_date:
+            notes.append(f"大宗截至 {blk_date}")
+        elif not items:
+            notes.append("大宗最新日空")
+    else:
+        hsgt, herr = fetch_hsgt_net()
+        if herr:
+            notes.append(herr)
+            hsgt = None
+        top10 = None
+        blocks = []
+        if trade_date:
+            items, err = fetch_tushare(
+                "/api/v1/tushare/flow/hsgt/top10",
+                {"trade_date": ymd_compact(trade_date), "limit": 20},
+                timeout=20.0,
+            )
+            if err:
+                notes.append(err)
+            elif items:
+                top10 = _map_hsgt_top10(items)
+            else:
+                notes.append("北向十大成交空")
+            items, err = fetch_tushare(
+                "/api/v1/tushare/flow/block-trade",
+                {"trade_date": ymd_compact(trade_date), "limit": 200},
+                timeout=20.0,
+            )
+            if err:
+                notes.append(err)
+            elif items:
+                blocks = _map_block_trade(items)
+            else:
+                notes.append("大宗当日空")
+
     margin, merr = fetch_margin(trade_date) if trade_date else (None, "无交易日")
     if merr:
         notes.append(merr)
         margin = None
+    elif margin and margin.get("trade_date"):
+        notes.append(f"两融截至 {margin.get('trade_date')}")
 
     dt_date = None
     drow = _query_one("SELECT MAX(trade_date) AS d FROM flow_dragon_tiger")
@@ -1789,36 +2026,6 @@ def build_flows() -> dict[str, Any]:
     else:
         notes.append("flow_dragon_tiger 空")
 
-    blocks = []
-    if trade_date:
-        items, err = fetch_tushare(
-            "/api/v1/tushare/flow/block-trade",
-            {"trade_date": ymd_compact(trade_date), "limit": 200},
-            timeout=20.0,
-        )
-        if err:
-            notes.append(err)
-        elif items:
-            scored = []
-            for it in items:
-                if not isinstance(it, dict):
-                    continue
-                scored.append(
-                    {
-                        "ts_code": it.get("ts_code"),
-                        "name": it.get("name"),
-                        "price": _round(it.get("price"), 2),
-                        "amount": _round(it.get("amount"), 2),
-                        "vol": _round(it.get("vol"), 2),
-                        "buyer": it.get("buyer"),
-                        "seller": it.get("seller"),
-                    }
-                )
-            scored.sort(key=lambda x: x.get("amount") or 0, reverse=True)
-            blocks = scored[:10]
-        else:
-            notes.append("大宗当日空")
-
     etf, eerr = fetch_json("/api/v1/composite/fund-market-etf", timeout=12.0)
     etf_view = None
     if eerr or not isinstance(etf, dict) or etf.get("success") is False:
@@ -1832,7 +2039,7 @@ def build_flows() -> dict[str, Any]:
             "note": etf.get("note"),
         }
 
-    return {
+    out: dict[str, Any] = {
         "success": True,
         "as_of": now_iso(),
         "trade_date": trade_date,
@@ -1844,12 +2051,19 @@ def build_flows() -> dict[str, Any]:
         "etf": etf_view,
         "note": "；".join([x for x in notes if x]) or None,
     }
+    if live:
+        out["intraday"] = True
+    return out
 
 
 def build_sentiment() -> dict[str, Any]:
     notes: list[str] = []
-    trade_date, n0 = resolve_trade_date()
-    notes.extend(n0)
+    live = is_intraday_session()
+    if live:
+        trade_date = session_trade_date()
+    else:
+        trade_date, n0 = resolve_trade_date()
+        notes.extend(n0)
     counts, ln = fetch_limit_counts(trade_date) if trade_date else ({}, ["无交易日"])
     notes.extend(ln)
     ladder: dict[str, Any] = {"dist": [], "top": []}
@@ -1906,20 +2120,60 @@ def build_sentiment() -> dict[str, Any]:
                 for it in items[:10]
                 if isinstance(it, dict)
             ]
-    breadth, bn = _breadth_or_live(trade_date)
-    notes.extend(bn)
-    amount = _f((breadth or {}).get("amount_total"))
-    avg20 = amount_ma20(trade_date or (breadth or {}).get("trade_date"))
-    hsgt, herr = fetch_hsgt_net()
-    if herr:
-        notes.append(herr)
+    if live:
+        fb = _close_fallback("sentiment")
+        fb_br = fb.get("breadth") or {}
+        live_daily, derr = aggregate_daily_breadth(trade_date) if trade_date else (None, "无交易日")
+        if derr or not live_daily:
+            notes.append("涨跌家数为盘前值")
+            if derr:
+                notes.append(f"tushare daily 当日失败：{derr}")
+            up = _i(fb_br.get("up_count"))
+            down = _i(fb_br.get("down_count"))
+            flat = _i(fb_br.get("flat_count"))
+            amount = _f(fb_br.get("amount_total"))
+        else:
+            up = _i(live_daily.get("up_count"))
+            down = _i(live_daily.get("down_count"))
+            flat = _i(live_daily.get("flat_count"))
+            amount = _f(live_daily.get("amount_total"))
+        notes.append("新高新低/宽度为昨日收盘")
+        breadth20 = _f(fb_br.get("breadth20"))
+        new_high20 = _i(fb_br.get("new_high20"))
+        new_low20 = _i(fb_br.get("new_low20"))
+        new_high60 = _i(fb_br.get("new_high60"))
+        new_low60 = _i(fb_br.get("new_low60"))
+        new_high250 = _i(fb_br.get("new_high250"))
+        new_low250 = _i(fb_br.get("new_low250"))
+        hsgt = fb.get("hsgt")
+        avg20 = amount_ma20(trade_date)
+        if counts.get("limit_up") is None:
+            notes.append("涨停数为盘前值")
+    else:
+        breadth, bn = _breadth_or_live(trade_date)
+        notes.extend(bn)
+        amount = _f((breadth or {}).get("amount_total"))
+        avg20 = amount_ma20(trade_date or (breadth or {}).get("trade_date"))
+        hsgt, herr = fetch_hsgt_net()
+        if herr:
+            notes.append(herr)
+        up = _i((breadth or {}).get("up_count"))
+        down = _i((breadth or {}).get("down_count"))
+        flat = _i((breadth or {}).get("flat_count"))
+        breadth20 = _f((breadth or {}).get("breadth20")) if breadth else None
+        new_high20 = _i((breadth or {}).get("new_high20")) if breadth else None
+        new_low20 = _i((breadth or {}).get("new_low20")) if breadth else None
+        new_high60 = _i((breadth or {}).get("new_high60")) if breadth else None
+        new_low60 = _i((breadth or {}).get("new_low60")) if breadth else None
+        new_high250 = _i((breadth or {}).get("new_high250")) if breadth else None
+        new_low250 = _i((breadth or {}).get("new_low250")) if breadth else None
     sent_score, sent_level, serr = _sentiment_score()
     if serr:
         notes.append(serr)
     thermo = compute_thermometer(
         sentiment=sent_score,
-        up=_i((breadth or {}).get("up_count")),
-        down=_i((breadth or {}).get("down_count")),
+        up=up,
+        down=down,
         limit_up=counts.get("limit_up"),
         amount=amount,
         amount_avg20=avg20,
@@ -1927,7 +2181,7 @@ def build_sentiment() -> dict[str, Any]:
     )
     if thermo.get("note"):
         notes.append(thermo["note"])
-    return {
+    out: dict[str, Any] = {
         "success": True,
         "as_of": now_iso(),
         "trade_date": trade_date,
@@ -1939,22 +2193,25 @@ def build_sentiment() -> dict[str, Any]:
         "ladder": ladder,
         "strongest_boards": cpt,
         "breadth": {
-            "up_count": _i((breadth or {}).get("up_count")),
-            "down_count": _i((breadth or {}).get("down_count")),
-            "flat_count": _i((breadth or {}).get("flat_count")),
+            "up_count": up,
+            "down_count": down,
+            "flat_count": flat,
             "amount_total": _round(amount, 2),
-            "breadth20": _round((breadth or {}).get("breadth20"), 4) if breadth else None,
-            "new_high20": _i((breadth or {}).get("new_high20")),
-            "new_low20": _i((breadth or {}).get("new_low20")),
-            "new_high60": _i((breadth or {}).get("new_high60")),
-            "new_low60": _i((breadth or {}).get("new_low60")),
-            "new_high250": _i((breadth or {}).get("new_high250")),
-            "new_low250": _i((breadth or {}).get("new_low250")),
+            "breadth20": _round(breadth20, 4) if breadth20 is not None else None,
+            "new_high20": new_high20,
+            "new_low20": new_low20,
+            "new_high60": new_high60,
+            "new_low60": new_low60,
+            "new_high250": new_high250,
+            "new_low250": new_low250,
         },
         "thermometer": thermo,
         "sentiment_level": sent_level,
         "note": "；".join([x for x in notes if x]) or None,
     }
+    if live:
+        out["intraday"] = True
+    return out
 
 
 def build_news() -> dict[str, Any]:

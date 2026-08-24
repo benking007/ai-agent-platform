@@ -1,7 +1,9 @@
 """/api/v1/composite/a-share-* — A 股市场看板。
 
-读链：进程内 30min 缓存 → 当日 a_share_market_snapshot → 实时聚合。
-聚合成功后幂等回写快照（失败仅日志）。聚合函数在 core.a_share_market。
+读链：进程内缓存 → 当日 a_share_market_snapshot → 实时聚合。
+盘中（intraday=True 且周一至五 09:15–16:15）：跳过快照、不写快照、内存 TTL 60s。
+盘后：30min 内存缓存 → 快照优先 → 实时聚合并幂等回写。
+聚合函数在 core.a_share_market。
 并发模型：快照/缓存命中走事件循环；实时聚合经 asyncio.to_thread。
 异常一律 200 + {success:false, note}，不抛 500。
 """
@@ -17,6 +19,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from core.a_share_market import (
+    TTL_INTRADAY,
     annotate_from_snapshot,
     build_ai_daily_brief,
     build_ai_limit_review,
@@ -34,6 +37,7 @@ from core.a_share_market import (
     build_supply_demand,
     build_valuation_risk,
     is_default_screener,
+    is_intraday_session,
     normalize_screener_filters,
     read_snapshot,
     upsert_snapshot,
@@ -91,11 +95,23 @@ def _write_snapshot(endpoint: str | None, data: dict[str, Any]) -> None:
         log.warning("a-share snapshot write skipped endpoint=%s: %s", endpoint, exc)
 
 
-async def _cached_endpoint(key: str, builder, snapshot_endpoint: str | None = None) -> dict[str, Any]:
+async def _cached_endpoint(
+    key: str,
+    builder,
+    snapshot_endpoint: str | None = None,
+    *,
+    intraday: bool = False,
+) -> dict[str, Any]:
+    """盘中（intraday 且窗口内）：内存 60s 实时，跳过快照读写。
+    盘后：快照优先 + 成功回写，内存 TTL_OK=30min。
+    """
+    in_session = bool(intraday) and is_intraday_session()
     hit = _cache_get(key)
     if isinstance(hit, dict):
-        return _with_cached_flag(hit)
-    if snapshot_endpoint:
+        hit_live = hit.get("intraday") is True
+        if in_session == hit_live:
+            return _with_cached_flag(hit)
+    if snapshot_endpoint and not in_session:
         snap = _try_snapshot(snapshot_endpoint)
         if snap is not None:
             _cache_put(key, snap, TTL_OK)
@@ -105,9 +121,10 @@ async def _cached_endpoint(key: str, builder, snapshot_endpoint: str | None = No
         if not isinstance(data, dict):
             raise RuntimeError("empty builder result")
         ok = data.get("success", True) is not False
-        if ok:
+        if ok and not in_session:
             await asyncio.to_thread(_write_snapshot, snapshot_endpoint, data)
-        _cache_put(key, data, TTL_OK if ok else TTL_FAIL)
+        ttl = (TTL_INTRADAY if in_session else TTL_OK) if ok else TTL_FAIL
+        _cache_put(key, data, ttl)
         return data
     except Exception as exc:  # noqa: BLE001
         log.exception("a-share endpoint fail key=%s", key)
@@ -123,7 +140,7 @@ async def _cached_endpoint(key: str, builder, snapshot_endpoint: str | None = No
 @router.get("/a-share-overview")
 async def a_share_overview():
     """市场总览：8 指数 + 涨跌家数 + 北向/两融 + 温度计 + 规则摘要。"""
-    return await _cached_endpoint("overview", build_overview, "overview")
+    return await _cached_endpoint("overview", build_overview, "overview", intraday=True)
 
 
 @router.get("/a-share-indices")
@@ -141,13 +158,13 @@ async def a_share_sectors():
 @router.get("/a-share-flows")
 async def a_share_flows():
     """北向 / 两融 / 龙虎榜 / 大宗。主力资金市场级排行暂缺。"""
-    return await _cached_endpoint("flows", build_flows, "flows")
+    return await _cached_endpoint("flows", build_flows, "flows", intraday=True)
 
 
 @router.get("/a-share-sentiment")
 async def a_share_sentiment():
     """涨跌停 / 连板天梯 / 宽度新高新低 / 温度计因子。"""
-    return await _cached_endpoint("sentiment", build_sentiment, "sentiment")
+    return await _cached_endpoint("sentiment", build_sentiment, "sentiment", intraday=True)
 
 
 @router.get("/a-share-news")

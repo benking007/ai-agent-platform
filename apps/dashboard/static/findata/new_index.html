@@ -407,6 +407,7 @@
           <div class="page-header">
             <h3>贵金属行情</h3>
             <div style="display:flex; gap:8px; align-items:center">
+              <span id="precious-auto-badge" class="badge badge-muted">自动刷新暂停</span>
               <span class="text-muted" id="precious-meta"></span>
               <button class="btn btn-secondary btn-sm" id="precious-refresh-btn">刷新</button>
             </div>
@@ -492,6 +493,7 @@
             <h3>宏观分析</h3>
             <div style="display:flex; gap:8px; align-items:center">
               <span class="text-muted" id="macro-board-meta"></span>
+              <span class="badge badge-muted" id="macro-refresh-badge">每 5 分钟自动刷新</span>
               <button class="btn btn-secondary btn-sm" id="macro-board-refresh-btn">刷新</button>
             </div>
           </div>
@@ -505,6 +507,7 @@
             <h3>债券看板</h3>
             <div style="display:flex; gap:8px; align-items:center">
               <span class="text-muted" id="bond-meta"></span>
+              <span class="badge badge-muted" id="bond-refresh-badge">每 5 分钟自动刷新</span>
               <button class="btn btn-secondary btn-sm" id="bond-refresh-btn">刷新</button>
             </div>
           </div>
@@ -518,6 +521,7 @@
             <h3>A股市场</h3>
             <div style="display:flex; gap:8px; align-items:center">
               <span class="text-muted" id="a-share-meta"></span>
+              <span id="a-share-data-time" class="a-share-live-badge" style="display:none;font-size:12px;padding:2px 8px;border-radius:10px;background:rgba(22,119,255,0.12);color:#1677FF;white-space:nowrap"></span>
               <button class="btn btn-secondary btn-sm" id="a-share-refresh-btn">刷新</button>
             </div>
           </div>
@@ -531,6 +535,7 @@
             <h3>基金市场</h3>
             <div style="display:flex; gap:8px; align-items:center">
               <span class="text-muted" id="fund-market-meta"></span>
+              <span class="badge badge-muted" id="fund-market-refresh-badge">每 5 分钟自动刷新</span>
               <button class="btn btn-secondary btn-sm" id="fund-market-refresh-btn">刷新</button>
             </div>
           </div>
@@ -683,11 +688,11 @@
   <script src="/static/findata/page_hk_board.js?v=20260822-antd12"></script>
   <script src="/static/findata/page_us_temp.js?v=20260822-antd12"></script>
   <script src="/static/vendor/echarts.min.js?v=550"></script>
-  <script src="/static/findata/page_precious.js?v=20260822-antd12"></script>
-  <script src="/static/findata/page_bond.js?v=20260822-antd12"></script>
-  <script src="/static/findata/page_macro.js?v=20260822-antd12"></script>
-  <script src="/static/findata/page_a_share.js?v=20260822-antd12"></script>
-  <script src="/static/findata/page_fund_market.js?v=20260822-antd12"></script>
+  <script src="/static/findata/page_precious.js?v=20260824100000"></script>
+  <script src="/static/findata/page_bond.js?v=20260824100000"></script>
+  <script src="/static/findata/page_macro.js?v=20260824100000"></script>
+  <script src="/static/findata/page_a_share.js?v=20260824100000"></script>
+  <script src="/static/findata/page_fund_market.js?v=20260824100000"></script>
   <script src="/static/findata/page_system.js?v=20260822-antd12"></script>
   <script src="/static/findata/page_resonance.js"></script>
   <script src="/static/findata/page_onepage.js?v=20260822231000"></script>

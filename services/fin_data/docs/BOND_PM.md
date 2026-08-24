@@ -141,7 +141,16 @@ backfill_bond_credit.py ── 近 30 交易日 xlsx ──► bond_curve_credit
 | loan 指标 | 问财与库均空（前端"—"），待问财额度恢复后采集积累 |
 | ETF 实时价 / USDCNY / DXY | yfinance 限频已三级降级（腾讯/gold-extra/DB 缓存）；DXY 无腾讯源，二级走 gold-extra |
 
-## 7. 相关文档
+## 7. 前端刷新（2026-08-24）
+
+- 页面：`apps/dashboard/static/findata/page_bond.js`，hash `#bond`
+- 徽标：`#bond-refresh-badge`，文案「数据时间 {as_of|fetched_at|date_label} · 每 5 分钟自动刷新」（无时间字段则只显示刷新说明）
+- 低频：工作日 09:00–17:30 每 5 分钟 `loadAll(false)`；`document.hidden` / 切走本页 / hash 非 `#bond` 时跳过
+- 盘中：总览已含 DR007 / Shibor / 期货 / ETF 现价，保留既有 60 秒 `_overviewTimer`（同样受 hidden / 时段 / hash 约束）
+- 资讯：既有 60 秒新闻轮询不变；手动「刷新」仍走 `loadAll(true)`
+- 调试：`window.__fdBondRefresh`；hash `?refresh_ms=20000` 可临时缩短低频间隔（10s–600s）
+
+## 8. 相关文档
 
 - 表结构全量：`DATA_DICTIONARY.md`（§G bond_*）
 - 方案与验收：`~/.agim-workspaces/agim/PROJECTS/bond-governance.md`

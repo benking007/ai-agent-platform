@@ -1,10 +1,11 @@
 /**
  * fin-data 贵金属行情页（实时查询）
- * 后端：/api/v1/realtime/precious-metals（服务端带 0.8s TTL 缓存）
+ * 后端：/api/v1/realtime/precious-metals（服务端 60s 短缓存）
  * 数据源：黄金价格网 res.huangjinjiage.com.cn/jin.js
  *
  * 特性
- * - 进入页面后 1 秒轮询自动刷新；离开页面立刻停止
+ * - 活跃时段（工作日 9:00–次日 3:00）60s 自动刷新；document.hidden / 切走暂停
+ * - 顶栏数据时间 + 「自动刷新中」徽标；自动刷新失败静默
  * - 价格变化时给卡片加红/绿闪烁背景（A 股习惯：红涨绿跌）
  */
 (function () {
@@ -13,8 +14,10 @@
   var formatTime = FD.formatTime;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
 
-  var POLL_MS = 1000;                   // 轮询间隔
+  var POLL_MS = 60000;                  // 盘中 60s 轮询，对齐服务端短缓存
   var _pollTimer = null;
+  var _pollVisHandler = null;
+  var _pollHashHandler = null;
   var _loading = false;
   var _lastPrices = {};                 // { product_key: last_price }  用于比对触发闪烁
   var _moveBasePrices = {};             // 60 秒前价格快照，用于 ≥0.5% 异动归因
@@ -81,6 +84,8 @@
     bindPmRatioRefreshBtn();
     bindExtraRefreshBtn();
     bindPmVisibility();
+    bindPreciousPollVisibility();
+    ensurePreciousAutoBadge();
     loadPrecious(true);  // 首次：重建所有卡片
     loadGoldMinerSpread();
     startContextRefresh();
@@ -91,6 +96,7 @@
     startExtraRefresh();
     return function cleanupPrecious() {
       stopPolling();
+      unbindPreciousPollVisibility();
       stopContextRefresh();
       stopMacroRefresh();
       stopAuAuxRefresh();
@@ -103,17 +109,89 @@
     };
   }
 
+  /* 工作日 9:00–次日 3:00 视为活跃（伦敦金可全天、T+D 夜盘到 2:30，简化口径） */
+  function isPreciousActiveHours(now) {
+    now = now || new Date();
+    var day = now.getDay();
+    var minutes = now.getHours() * 60 + now.getMinutes();
+    if (day >= 1 && day <= 5 && minutes >= 9 * 60) return true;
+    if (day >= 2 && day <= 6 && minutes < 3 * 60) return true;
+    return false;
+  }
+
+  function isPreciousPageVisible() {
+    var page = document.getElementById('page-precious');
+    if (!page || !page.classList.contains('page-active')) return false;
+    if (typeof document.hidden === 'boolean' && document.hidden) return false;
+    return page.offsetWidth > 0 || page.offsetHeight > 0;
+  }
+
+  function shouldAutoRefresh() {
+    return isPreciousPageVisible() && isPreciousActiveHours();
+  }
+
+  function ensurePreciousAutoBadge() {
+    if ($('precious-auto-badge')) return;
+    var meta = $('precious-meta');
+    var badge = el('span', { id: 'precious-auto-badge', className: 'badge badge-muted' }, '自动刷新暂停');
+    if (meta && meta.parentNode) meta.parentNode.insertBefore(badge, meta);
+  }
+
+  function updatePreciousAutoBadge(active) {
+    ensurePreciousAutoBadge();
+    var badge = $('precious-auto-badge');
+    if (!badge) return;
+    var on = !!active;
+    badge.className = on ? 'badge badge-success' : 'badge badge-muted';
+    badge.textContent = on ? '自动刷新中' : '自动刷新暂停';
+  }
+
   function startPolling() {
     stopPolling();
+    if (!shouldAutoRefresh()) {
+      updatePreciousAutoBadge(false);
+      return;
+    }
     _pollTimer = setInterval(function () {
+      if (!shouldAutoRefresh()) {
+        stopPolling();
+        updatePreciousAutoBadge(false);
+        return;
+      }
       loadPrecious(false);
     }, POLL_MS);
+    updatePreciousAutoBadge(true);
   }
 
   function stopPolling() {
     if (_pollTimer) {
       clearInterval(_pollTimer);
       _pollTimer = null;
+    }
+  }
+
+  function bindPreciousPollVisibility() {
+    if (!_pollVisHandler) {
+      _pollVisHandler = function () {
+        if (shouldAutoRefresh()) loadPrecious(false);
+        startPolling();
+      };
+      document.addEventListener('visibilitychange', _pollVisHandler);
+    }
+    if (!_pollHashHandler) {
+      _pollHashHandler = function () { startPolling(); };
+      window.addEventListener('hashchange', _pollHashHandler);
+    }
+  }
+
+  function unbindPreciousPollVisibility() {
+    if (_pollVisHandler) {
+      document.removeEventListener('visibilitychange', _pollVisHandler);
+      _pollVisHandler = null;
+    }
+    if (_pollHashHandler) {
+      window.removeEventListener('hashchange', _pollHashHandler);
+      _pollHashHandler = null;
     }
   }
 
@@ -183,10 +261,25 @@
 
       if (meta) {
         var ts = data.timestamp ? formatTime(data.timestamp) : '';
+        var itemTs = '';
+        var i;
+        for (i = 0; i < items.length; i++) {
+          if (items[i] && items[i].update_time) { itemTs = items[i].update_time; break; }
+        }
+        var now = new Date();
+        var hh = now.getHours();
+        var mm = now.getMinutes();
+        var ss = now.getSeconds();
+        var pad = function (n) { return n < 10 ? '0' + n : String(n); };
+        var localTs = pad(hh) + ':' + pad(mm) + ':' + pad(ss);
         meta.textContent = '共 ' + items.length + ' 条' +
           (data.source ? ' · 来源 ' + data.source : '') +
-          (ts ? ' · 更新于 ' + ts : '');
+          (ts ? ' · 数据时间 ' + ts : '') +
+          (itemTs ? ' · 盘口 ' + itemTs : '') +
+          (data._cached ? ' · 缓存' : '') +
+          ' · 上次刷新 ' + localTs;
       }
+      updatePreciousAutoBadge(shouldAutoRefresh());
 
       if (fullRebuild || Object.keys(_cardByKey).length === 0) {
         rebuildGrid(list, items);
@@ -195,8 +288,10 @@
       }
     } catch (err) {
       console.error('[precious] load error:', err);
-      if (meta) meta.textContent = '查询失败';
-      if (fullRebuild) showError(list, '加载失败：' + err.message);
+      if (fullRebuild) {
+        if (meta) meta.textContent = '查询失败';
+        showError(list, '加载失败：' + err.message);
+      }
     } finally {
       _loading = false;
     }

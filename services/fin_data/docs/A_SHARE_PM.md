@@ -1,8 +1,8 @@
 # A 股市场看板（A_SHARE_PM）
 
-> 更新：2026-08-22。阶段 3：15 个 composite 端点 + 前端 15 tab（含 AI 洞察 4 tab）。
-> 并发模型：同步聚合走线程池。读链：**进程内 30min 缓存 → 当日 `a_share_market_snapshot` → 实时聚合**。
-> 不写 ifund。上游失败该项 `null` + `note`，不伪造。
+> 更新：2026-08-24。盘中实时模式：overview / sentiment / flows 交易日 09:15–16:15 跳过快照、60s 内存缓存、不写快照。
+> 阶段 3：15 个 composite 端点 + 前端 15 tab（含 AI 洞察 4 tab）。
+> 并发模型：同步聚合走线程池。读链见 §3。不写 ifund。上游失败该项 `null` + `note`，不伪造。
 
 ## 1. 定位
 
@@ -43,16 +43,21 @@
 ```
 GET /a-share-*
   │
-  ├─ 进程内 _cache（成功 30min / 失败 5min）命中 → _cached=true
-  ├─ 当日 a_share_market_snapshot (snap_date, endpoint) 命中
-  │     → source=db_snapshot + fetched_at
+  ├─ 盘中（intraday=True 且本地周一至五 09:15–16:15，datetime.now()）
+  │     进程内 _cache 60s（仅接受 payload.intraday=true）→ _cached=true
+  │     跳过 _try_snapshot；构建成功不 _write_snapshot
+  ├─ 盘后 / 非 intraday 端点
+  │     进程内 _cache（成功 30min / 失败 5min，不接受盘中 payload）
+  │     当日 a_share_market_snapshot → source=db_snapshot + fetched_at
   └─ miss → core.a_share_market 实时聚合
-        → 成功则幂等 upsert 快照（失败仅日志）
+        → 盘后成功则幂等 upsert 快照（失败仅日志）；盘中不写
 ```
 
 - 表：`a_share_market_snapshot`（`UNIQUE(snap_date, endpoint)`）
 - 15 键：`overview` / `indices` / `sectors` / `flows` / `sentiment` / `news` / `screener` / `dragon_tiger` / `valuation_risk` / `supply_demand` / `insights` / `ai_daily_brief` / `ai_limit_review` / `ai_rotation_map` / `ai_sentiment_cycle`
+- **盘中启用端点**：`overview` / `sentiment` / `flows`（`_cached_endpoint(..., intraday=True)`）
 - 宽度/估值不在端点现算；端点读表，缺则 tushare daily 兜底**不回写**
+- 快照语义不变：收盘定稿。16:30 cron（`crawl_a_share.py`）仍写当日快照。盘中窗口外回落原逻辑。
 
 ## 4. 预热
 
@@ -124,7 +129,23 @@ GET /a-share-*
 - AI 日报 LLM：`DEEPSEEK_API_KEY` 缺失 / 5s 超时 / 空响应 → `summary_llm=null`、`llm_used=false` + note「LLM 摘要降级：…」，6 节规则正文仍返回。不重试。超时读 `FIN_DATA_AI_PICK_LLM_TIMEOUT`（默认 5），token 读 `DEEPSEEK_MAX_TOKENS`（默认 400）
 - 温度计历史 / 宽度仅 1 日：情绪周期 note「温度计历史自今日累积」；行业日线不足 60 日：轮动地图按现有历史 + note
 
-## 10. 前端
+## 10. 盘中实时（overview / sentiment / flows）
+
+窗口：本地时区周一至五 **09:15–16:15**（`datetime.now()`，含端点）。窗口外三端点回落 §3 盘后链。
+
+| 字段 | 盘中源 | 失败回落 |
+|---|---|---|
+| 8 指数 last / change_percent / time | 腾讯 `/api/v1/realtime/quotes` | note，不伪造 |
+| 涨跌家数 + 成交额 | tushare daily 当日（与 crawl 步骤 A 同路径） | 昨收快照/宽度行 + note「涨跌家数为盘前值」 |
+| 涨停/炸板/跌停 | tushare `limit/list` 当日 | 昨收 + note |
+| 温度计 | 实时涨跌比 + 当日涨停 + 成交额；宽度用昨日 breadth | note「宽度为昨日收盘」 |
+| 北向 | 盘中无当日值 | 昨收快照 + note「北向为上一交易日」 |
+| 两融 / 龙虎榜 / 大宗 | 本地表或 tushare **最新可用日**（无免费盘中源） | note 标注日期 |
+| 新高新低 / 宽度 | 昨日 breadth 行 | note「新高新低/宽度为昨日收盘」 |
+
+响应标记：`intraday: true`；overview 另给 `data_time`（腾讯 quotes 的 `time`）。盘中**不写** `a_share_market_snapshot`。
+
+## 11. 前端
 
 - `apps/dashboard/static/findata/page_a_share.js`，`FD.registerPage('a-share-market', init)`
 - 导航：A股分类第一项「A股市场」
@@ -134,5 +155,6 @@ GET /a-share-*
 - ECharts PE / 情绪折线：先 dispose 再 init，不对图表容器 innerHTML 清空后复用旧实例
 - 行业估值热力图：色阶表格（蓝低红高），非 ECharts heatmap
 - AI 日报：6 节列表渲染 + LLM 摘要卡（无 marked）；轮动矩阵按名次色阶
-- 静态资源版本 `?v=20260822231000`（`index.html` + `new_index.html`）
+- **盘中自动刷新**：交易日 09:15–16:15 启动 `setInterval` 60s 调 `refreshAll`（quiet，不闪 loading）；`document.hidden` 或 hash 不含 `a-share` 时跳过当次、不清 interval。页头徽标「数据时间 {data_time} · 自动刷新中 60s」（只在 overview 盘中且有 `data_time` 时显示）。刷新失败 `console.warn` 一次，不打断。
+- 静态资源版本 `?v=20260824100000`（`index.html` + `new_index.html`）
 - AI 端点前端 `timeoutMs=45000`（LLM 5s 含在聚合线程内，不阻塞事件循环）

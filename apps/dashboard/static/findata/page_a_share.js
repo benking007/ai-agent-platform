@@ -3,6 +3,7 @@
  * 后端：/api/v1/composite/a-share-{overview|indices|sectors|flows|sentiment|news
  *   |screener|dragon-tiger|valuation-risk|supply-demand|insights
  *   |ai-daily-brief|ai-limit-review|ai-rotation-map|ai-sentiment-cycle}
+ * 盘中：交易日 09:15–16:15 每 60s refreshAll；hidden/非 a-share hash 跳过
  * 模式：IIFE + FD.registerPage('a-share-market', init)，原生 ES5
  * ECharts：先 dispose 再动 DOM，禁止对图表容器 innerHTML 清空后再复用旧实例
  */
@@ -52,6 +53,8 @@
   var _pendingEls = [];
   var _resizeHandler = null;
   var _visObs = null;
+  var _asRefreshTimer = null;
+  var _asRefreshWarned = false;
 
   var TAB_GROUPS = [
     {
@@ -292,6 +295,19 @@
         el('h3', {}, 'A股市场'),
         el('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
           el('span', { className: 'text-muted', id: 'a-share-meta' }),
+          el('span', {
+            id: 'a-share-data-time',
+            className: 'a-share-live-badge',
+            style: {
+              display: 'none',
+              fontSize: '12px',
+              padding: '2px 8px',
+              borderRadius: '10px',
+              background: 'rgba(22,119,255,0.12)',
+              color: '#1677FF',
+              whiteSpace: 'nowrap'
+            }
+          }),
           el('button', { className: 'btn btn-secondary btn-sm', id: 'a-share-refresh-btn' }, '刷新')
         )
       ));
@@ -385,6 +401,54 @@
   function setMeta(text) {
     var meta = $('a-share-meta');
     if (meta) meta.textContent = text || '';
+  }
+
+  function isIntradayWindow() {
+    var d = new Date();
+    var wd = d.getDay();
+    if (wd === 0 || wd === 6) return false;
+    var m = d.getHours() * 60 + d.getMinutes();
+    return m >= (9 * 60 + 15) && m <= (16 * 60 + 15);
+  }
+
+  function isAShareRelatedHash() {
+    var h = String(location.hash || '').toLowerCase();
+    return h.indexOf('a-share') !== -1;
+  }
+
+  function shouldSkipAutoRefresh() {
+    if (document.hidden) return true;
+    if (!isAShareRelatedHash()) return true;
+    return false;
+  }
+
+  function updateLiveBadge(data) {
+    var badge = $('a-share-data-time');
+    if (!badge) return;
+    if (data && data.intraday && data.data_time && isIntradayWindow()) {
+      badge.style.display = '';
+      badge.textContent = '数据时间 ' + data.data_time + ' · 自动刷新中 60s';
+    } else {
+      badge.style.display = 'none';
+      badge.textContent = '';
+    }
+  }
+
+  function startIntradayAutoRefresh() {
+    if (_asRefreshTimer) return;
+    if (!isIntradayWindow()) return;
+    _asRefreshTimer = setInterval(function () {
+      if (!isIntradayWindow()) return;
+      if (shouldSkipAutoRefresh()) return;
+      refreshAll(true);
+    }, 60000);
+  }
+
+  function stopIntradayAutoRefresh() {
+    if (_asRefreshTimer) {
+      clearInterval(_asRefreshTimer);
+      _asRefreshTimer = null;
+    }
   }
 
   function thermoBar(score, level) {
@@ -1214,68 +1278,75 @@
 
   function metaFrom(data) {
     if (!data) return '';
-    var src = data.source === 'db_snapshot' ? '快照' : (data._cached ? '缓存' : '实时');
+    var src = data.intraday ? '盘中实时' : (data.source === 'db_snapshot' ? '快照' : (data._cached ? '缓存' : '实时'));
     return src + (data.fetched_at ? ' · ' + data.fetched_at : '') + (data.trade_date ? ' · 交易日 ' + data.trade_date : '');
   }
 
-  async function loadOverview() {
+  async function loadOverview(quiet) {
     var host = $('as-pane-overview');
-    if (host) showLoading(host, '加载总览…');
+    if (host && !quiet) showLoading(host, '加载总览…');
     try {
       var data = await api('composite/a-share-overview', { timeoutMs: 45000 });
       renderOverview(data);
       setMeta(metaFrom(data));
+      updateLiveBadge(data);
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '总览失败');
     }
   }
 
-  async function loadIndices() {
+  async function loadIndices(quiet) {
     var host = $('as-pane-indices');
-    if (host) showLoading(host, '加载指数估值…');
+    if (host && !quiet) showLoading(host, '加载指数估值…');
     try {
       renderIndices(await api('composite/a-share-indices', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '指数估值失败');
     }
   }
 
-  async function loadSectors() {
+  async function loadSectors(quiet) {
     var host = $('as-pane-sectors');
-    if (host) showLoading(host, '加载行业…');
+    if (host && !quiet) showLoading(host, '加载行业…');
     try {
       renderSectors(await api('composite/a-share-sectors', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '行业失败');
     }
   }
 
-  async function loadFlows() {
+  async function loadFlows(quiet) {
     var host = $('as-pane-flows');
-    if (host) showLoading(host, '加载资金…');
+    if (host && !quiet) showLoading(host, '加载资金…');
     try {
       renderFlows(await api('composite/a-share-flows', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '资金失败');
     }
   }
 
-  async function loadSentiment() {
+  async function loadSentiment(quiet) {
     var host = $('as-pane-sentiment');
-    if (host) showLoading(host, '加载情绪…');
+    if (host && !quiet) showLoading(host, '加载情绪…');
     try {
       renderSentiment(await api('composite/a-share-sentiment', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '情绪失败');
     }
   }
 
-  async function loadNews() {
+  async function loadNews(quiet) {
     var host = $('as-pane-news');
-    if (host) showLoading(host, '加载资讯…');
+    if (host && !quiet) showLoading(host, '加载资讯…');
     try {
       renderNews(await api('composite/a-share-news', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '资讯失败');
     }
   }
@@ -1299,114 +1370,131 @@
     return 'composite/a-share-screener' + (q.length ? '?' + q.join('&') : '');
   }
 
-  async function loadScreener(fromForm) {
+  async function loadScreener(fromForm, quiet) {
     var host = $('as-pane-screener');
-    if (host && !fromForm) showLoading(host, '加载筛选…');
+    if (host && !fromForm && !quiet) showLoading(host, '加载筛选…');
     try {
       renderScreener(await api(screenerPath(!!fromForm), { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '筛选失败');
     }
   }
 
-  async function loadDragonTiger() {
+  async function loadDragonTiger(quiet) {
     var host = $('as-pane-dragon-tiger');
-    if (host) showLoading(host, '加载龙虎榜…');
+    if (host && !quiet) showLoading(host, '加载龙虎榜…');
     try {
       renderDragonTiger(await api('composite/a-share-dragon-tiger', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '龙虎榜失败');
     }
   }
 
-  async function loadValuationRisk() {
+  async function loadValuationRisk(quiet) {
     var host = $('as-pane-valuation-risk');
-    if (host) showLoading(host, '加载估值风险…');
+    if (host && !quiet) showLoading(host, '加载估值风险…');
     try {
       renderValuationRisk(await api('composite/a-share-valuation-risk', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '估值风险失败');
     }
   }
 
-  async function loadSupplyDemand() {
+  async function loadSupplyDemand(quiet) {
     var host = $('as-pane-supply-demand');
-    if (host) showLoading(host, '加载供需…');
+    if (host && !quiet) showLoading(host, '加载供需…');
     try {
       renderSupplyDemand(await api('composite/a-share-supply-demand', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '供需失败');
     }
   }
 
-  async function loadInsights() {
+  async function loadInsights(quiet) {
     var host = $('as-pane-insights');
-    if (host) showLoading(host, '加载洞察…');
+    if (host && !quiet) showLoading(host, '加载洞察…');
     try {
       renderInsights(await api('composite/a-share-insights', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '洞察失败');
     }
   }
 
-  async function loadAiBrief() {
+  async function loadAiBrief(quiet) {
     var host = $('as-pane-ai-brief');
-    if (host) showLoading(host, '加载智能日报…');
+    if (host && !quiet) showLoading(host, '加载智能日报…');
     try {
       renderAiBrief(await api('composite/a-share-ai-daily-brief', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '智能日报失败');
     }
   }
 
-  async function loadAiLimit() {
+  async function loadAiLimit(quiet) {
     var host = $('as-pane-ai-limit');
-    if (host) showLoading(host, '加载涨停复盘…');
+    if (host && !quiet) showLoading(host, '加载涨停复盘…');
     try {
       renderAiLimit(await api('composite/a-share-ai-limit-review', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '涨停复盘失败');
     }
   }
 
-  async function loadAiRotation() {
+  async function loadAiRotation(quiet) {
     var host = $('as-pane-ai-rotation');
-    if (host) showLoading(host, '加载轮动地图…');
+    if (host && !quiet) showLoading(host, '加载轮动地图…');
     try {
       renderAiRotation(await api('composite/a-share-ai-rotation-map', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '轮动地图失败');
     }
   }
 
-  async function loadAiCycle() {
+  async function loadAiCycle(quiet) {
     var host = $('as-pane-ai-cycle');
-    if (host) showLoading(host, '加载情绪周期…');
+    if (host && !quiet) showLoading(host, '加载情绪周期…');
     try {
       renderAiCycle(await api('composite/a-share-ai-sentiment-cycle', { timeoutMs: 45000 }));
     } catch (err) {
+      if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '情绪周期失败');
     }
   }
 
-  function refreshAll() {
-    return Promise.all([
-      loadOverview(),
-      loadIndices(),
-      loadSectors(),
-      loadFlows(),
-      loadSentiment(),
-      loadNews(),
-      loadScreener(false),
-      loadDragonTiger(),
-      loadValuationRisk(),
-      loadSupplyDemand(),
-      loadInsights(),
-      loadAiBrief(),
-      loadAiLimit(),
-      loadAiRotation(),
-      loadAiCycle()
+  function refreshAll(quiet) {
+    var q = !!quiet;
+    var p = Promise.all([
+      loadOverview(q),
+      loadIndices(q),
+      loadSectors(q),
+      loadFlows(q),
+      loadSentiment(q),
+      loadNews(q),
+      loadScreener(false, q),
+      loadDragonTiger(q),
+      loadValuationRisk(q),
+      loadSupplyDemand(q),
+      loadInsights(q),
+      loadAiBrief(q),
+      loadAiLimit(q),
+      loadAiRotation(q),
+      loadAiCycle(q)
     ]);
+    if (!q) return p;
+    return p.then(undefined, function (err) {
+      if (!_asRefreshWarned) {
+        _asRefreshWarned = true;
+        console.warn('[a-share] auto refresh fail', err);
+      }
+    });
   }
 
   function init() {
@@ -1419,7 +1507,9 @@
       btn.addEventListener('click', function () { refreshAll(); });
     }
     refreshAll();
+    startIntradayAutoRefresh();
     return function cleanup() {
+      stopIntradayAutoRefresh();
       disposeCharts();
     };
   }

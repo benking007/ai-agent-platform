@@ -17,6 +17,118 @@
   var _visObs = null;
   var _tab = 'growth';
   var _moduleCache = {};
+  var SLOW_REFRESH_MS = 5 * 60 * 1000;
+  var _slowTimer = null;
+  var _silentRefresh = false;
+  var _lastAsOf = '';
+  var _slowTickCount = 0;
+
+  var apiRaw = FD.api;
+  api = function (path, opts) {
+    return apiRaw(path, opts).then(function (data) {
+      try { noteAsOf(data); } catch (e) { /* ignore */ }
+      return data;
+    });
+  };
+
+  function resolveIntervalMs(defaultMs) {
+    try {
+      var raw = ((location.hash.split('?')[1] || location.search || '') + '').replace(/^\?/, '');
+      var m = /(?:^|&)refresh_ms=(\d+)/.exec(raw);
+      if (m) {
+        var n = parseInt(m[1], 10);
+        if (n >= 10000 && n <= 600000) return n;
+      }
+    } catch (e) { /* ignore */ }
+    return defaultMs;
+  }
+
+  function inRefreshWindow() {
+    var now = new Date();
+    var day = now.getDay();
+    if (day === 0 || day === 6) return false;
+    var minutes = now.getHours() * 60 + now.getMinutes();
+    return minutes >= 9 * 60 && minutes <= 17 * 60 + 30;
+  }
+
+  function pageHidden() {
+    return !!(document.hidden || document.visibilityState === 'hidden');
+  }
+
+  function hashOnPage(pageKey) {
+    var h = (location.hash || '').replace(/^#/, '').split('?')[0];
+    return h === pageKey;
+  }
+
+  function pickAsOf(data) {
+    if (!data || typeof data !== 'object') return '';
+    var v = data.as_of || data.fetched_at || data.fetch_time || data.date_label || '';
+    return v ? String(v) : '';
+  }
+
+  function noteAsOf(data) {
+    var v = pickAsOf(data);
+    if (v) _lastAsOf = v;
+    paintRefreshBadge();
+  }
+
+  function formatRefreshBadge(asOf) {
+    var hint = '每 5 分钟自动刷新';
+    if (asOf) return '数据时间 ' + asOf + ' · ' + hint;
+    return hint;
+  }
+
+  function ensureRefreshBadge() {
+    var node = $('macro-refresh-badge');
+    if (node) return node;
+    node = el('span', { className: 'badge badge-muted', id: 'macro-refresh-badge', style: { fontSize: '12px' } });
+    var after = $('macro-board-meta');
+    if (after && after.parentNode) after.parentNode.insertBefore(node, after.nextSibling);
+    return node;
+  }
+
+  function paintRefreshBadge() {
+    var node = ensureRefreshBadge();
+    if (!node) return;
+    node.textContent = formatRefreshBadge(_lastAsOf);
+  }
+
+  function canAutoRefresh() {
+    if (pageHidden()) return false;
+    if (!isMacroVisible()) return false;
+    if (!hashOnPage('macro-board')) return false;
+    if (!inRefreshWindow()) return false;
+    return true;
+  }
+
+  function onSlowTick() {
+    if (!canAutoRefresh()) return;
+    _slowTickCount += 1;
+    _silentRefresh = true;
+    Promise.resolve(refreshAll()).then(function () {
+      _silentRefresh = false;
+    }, function () {
+      _silentRefresh = false;
+    });
+  }
+
+  function startSlowRefresh() {
+    if (_slowTimer) return;
+    paintRefreshBadge();
+    _slowTimer = setInterval(onSlowTick, resolveIntervalMs(SLOW_REFRESH_MS));
+    try {
+      window.__fdMacroRefresh = {
+        slowMs: resolveIntervalMs(SLOW_REFRESH_MS),
+        getSlowTimer: function () { return _slowTimer; },
+        getTickCount: function () { return _slowTickCount; },
+        tick: onSlowTick
+      };
+    } catch (e) { /* ignore */ }
+  }
+
+  function stopSlowRefresh() {
+    if (_slowTimer) { clearInterval(_slowTimer); _slowTimer = null; }
+  }
 
   var TABS = [
     { key: 'growth', label: '增长', path: 'composite/macro-growth' },
@@ -644,7 +756,7 @@
     var summary = $('macro-summary');
     var cards = $('macro-overview-cards');
     var meta = $('macro-board-meta');
-    if (cards) showLoading(cards);
+    if (cards && !_silentRefresh) showLoading(cards);
     try {
       var data = await api('composite/macro-overview', { timeoutMs: 45000 });
       if (meta) {
@@ -665,6 +777,10 @@
         }
       }
     } catch (err) {
+      if (_silentRefresh) {
+        console.error('[macro] silent refresh overview:', err);
+        return;
+      }
       if (tags) showError(tags, '总览加载失败：' + err.message);
       if (cards) showError(cards, '总览加载失败：' + err.message);
     }
@@ -679,7 +795,7 @@
     if (!spec) return;
     var chartEl = $('macro-module-chart');
     var meta = $('macro-module-meta');
-    if (meta) meta.textContent = '加载中…';
+    if (meta && !_silentRefresh) meta.textContent = '加载中…';
     // 注意：不对 chartEl 调 showLoading/清空 innerHTML——会删除 ECharts canvas 且实例未 dispose，
     // 悬空实例后续 init 会抛错。loading 提示走 meta。
     try {
@@ -687,6 +803,10 @@
       _moduleCache[key] = data;
       renderModule(data);
     } catch (err) {
+      if (_silentRefresh) {
+        console.error('[macro] silent refresh module:', err);
+        return;
+      }
       if (chartEl) showError(chartEl, '模块加载失败：' + err.message);
     }
   }
@@ -758,11 +878,19 @@
     if (!list) return;
     buildShell(list);
     var btn = $('macro-board-refresh-btn');
-    if (btn) btn.addEventListener('click', refreshAll);
+    if (btn && !btn.dataset.bound) {
+      btn.addEventListener('click', refreshAll);
+      btn.dataset.bound = '1';
+    }
+    startSlowRefresh();
     refreshAll();
     return function () {
+      stopSlowRefresh();
       disposeCharts();
-      if (btn) btn.removeEventListener('click', refreshAll);
+      if (btn && btn.dataset.bound) {
+        btn.removeEventListener('click', refreshAll);
+        delete btn.dataset.bound;
+      }
     };
   }
 

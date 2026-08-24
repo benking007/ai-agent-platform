@@ -60,6 +60,148 @@
   var AI_PICK_HISTORY_KEY = 'fm_ai_pick_history';
   var AI_PICK_HISTORY_MAX = 5;
   var _aiPickLast = null;
+  var SLOW_REFRESH_MS = 5 * 60 * 1000;
+  var _slowTimer = null;
+  var _silentRefresh = false;
+  var _lastAsOf = '';
+  var _slowTickCount = 0;
+
+  var apiRaw = FD.api;
+  var showLoadingRaw = FD.showLoading;
+  var showErrorRaw = FD.showError;
+  api = function (path, opts) {
+    return apiRaw(path, opts).then(function (data) {
+      try { noteAsOf(data); } catch (e) { /* ignore */ }
+      return data;
+    });
+  };
+  showLoading = function (node, msg) {
+    if (_silentRefresh) return;
+    return showLoadingRaw(node, msg);
+  };
+  showError = function (node, msg) {
+    if (_silentRefresh) {
+      console.error('[fund-market] silent refresh:', msg);
+      return;
+    }
+    return showErrorRaw(node, msg);
+  };
+
+  function resolveIntervalMs(defaultMs) {
+    try {
+      var raw = ((location.hash.split('?')[1] || location.search || '') + '').replace(/^\?/, '');
+      var m = /(?:^|&)refresh_ms=(\d+)/.exec(raw);
+      if (m) {
+        var n = parseInt(m[1], 10);
+        if (n >= 10000 && n <= 600000) return n;
+      }
+    } catch (e) { /* ignore */ }
+    return defaultMs;
+  }
+
+  function inRefreshWindow() {
+    var now = new Date();
+    var day = now.getDay();
+    if (day === 0 || day === 6) return false;
+    var minutes = now.getHours() * 60 + now.getMinutes();
+    return minutes >= 9 * 60 && minutes <= 17 * 60 + 30;
+  }
+
+  function pageHidden() {
+    return !!(document.hidden || document.visibilityState === 'hidden');
+  }
+
+  function hashOnPage(pageKey) {
+    var h = (location.hash || '').replace(/^#/, '').split('?')[0];
+    return h === pageKey;
+  }
+
+  function pickAsOf(data) {
+    if (!data || typeof data !== 'object') return '';
+    var v = data.as_of || data.fetched_at || data.fetch_time || data.date_label || '';
+    return v ? String(v) : '';
+  }
+
+  function noteAsOf(data) {
+    var v = pickAsOf(data);
+    if (v) _lastAsOf = v;
+    paintRefreshBadge();
+  }
+
+  function formatRefreshBadge(asOf) {
+    var hint = '每 5 分钟自动刷新';
+    if (asOf) return '数据时间 ' + asOf + ' · ' + hint;
+    return hint;
+  }
+
+  function ensureRefreshBadge() {
+    var node = $('fund-market-refresh-badge');
+    if (node) return node;
+    node = el('span', { className: 'badge badge-muted', id: 'fund-market-refresh-badge', style: { fontSize: '12px' } });
+    var after = $('fund-market-meta');
+    if (after && after.parentNode) after.parentNode.insertBefore(node, after.nextSibling);
+    return node;
+  }
+
+  function paintRefreshBadge() {
+    var node = ensureRefreshBadge();
+    if (!node) return;
+    node.textContent = formatRefreshBadge(_lastAsOf);
+  }
+
+  function canAutoRefresh() {
+    if (pageHidden()) return false;
+    if (!isPageVisible()) return false;
+    if (!hashOnPage('fund-market')) return false;
+    if (!inRefreshWindow()) return false;
+    return true;
+  }
+
+  function loadCurrentTab() {
+    if (_tab === 'overview') return loadOverview();
+    if (_tab === 'types') return loadTypes();
+    if (_tab === 'performance') return loadPerformance();
+    if (_tab === 'etf') return loadEtf();
+    if (_tab === 'flows') return loadFlows();
+    if (_tab === 'companies') return loadCompanies();
+    if (_tab === 'holdings') return loadHoldings();
+    if (_tab === 'style') return loadStyle();
+    if (_tab === 'managers') return loadManagers();
+    if (_tab === 'report') return loadReport();
+    if (_tab === 'ai-themes') return loadAiThemes();
+    if (_tab === 'ai-herding') return loadAiHerding();
+    if (_tab === 'daily-brief') return loadDailyBrief();
+    return Promise.resolve();
+  }
+
+  function onSlowTick() {
+    if (!canAutoRefresh()) return;
+    _slowTickCount += 1;
+    _silentRefresh = true;
+    Promise.resolve(loadCurrentTab()).then(function () {
+      _silentRefresh = false;
+    }, function () {
+      _silentRefresh = false;
+    });
+  }
+
+  function startSlowRefresh() {
+    if (_slowTimer) return;
+    paintRefreshBadge();
+    _slowTimer = setInterval(onSlowTick, resolveIntervalMs(SLOW_REFRESH_MS));
+    try {
+      window.__fdFundRefresh = {
+        slowMs: resolveIntervalMs(SLOW_REFRESH_MS),
+        getSlowTimer: function () { return _slowTimer; },
+        getTickCount: function () { return _slowTickCount; },
+        tick: onSlowTick
+      };
+    } catch (e) { /* ignore */ }
+  }
+
+  function stopSlowRefresh() {
+    if (_slowTimer) { clearInterval(_slowTimer); _slowTimer = null; }
+  }
 
   var PERIODS = [
     { key: '1m', label: '1月' },
@@ -1405,11 +1547,19 @@
     if (!list) return;
     buildShell(list);
     var btn = $('fund-market-refresh-btn');
-    if (btn) btn.addEventListener('click', refreshAll);
+    if (btn && !btn.dataset.bound) {
+      btn.addEventListener('click', refreshAll);
+      btn.dataset.bound = '1';
+    }
+    startSlowRefresh();
     refreshAll();
     return function () {
+      stopSlowRefresh();
       disposeCharts();
-      if (btn) btn.removeEventListener('click', refreshAll);
+      if (btn && btn.dataset.bound) {
+        btn.removeEventListener('click', refreshAll);
+        delete btn.dataset.bound;
+      }
     };
   }
 
