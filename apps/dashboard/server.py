@@ -914,7 +914,7 @@ _HOP_HEADERS = {
 
 _findata_client: httpx.AsyncClient | None = None
 _PROXY_IDEMPOTENT_METHODS = {"GET", "HEAD", "OPTIONS"}
-_PROXY_RETRY_STATUSES = {502, 503, 504}
+_PROXY_RETRY_STATUSES = {502, 503, 504, 554}
 
 
 def _env_float(name: str, default: float) -> float:

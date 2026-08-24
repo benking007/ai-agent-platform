@@ -111,6 +111,19 @@ async function api(path, options = {}) {
   } finally {
     clearTimeout(timer);
   }
+  if (!resp.ok && resp.status >= 500 && !finalOptions.__retried) {
+    // 瞬时 5xx（反代重启窗口/upstream 抖动）自动重试一次
+    finalOptions.__retried = true;
+    try {
+      await new Promise(function (r) { setTimeout(r, 1500); });
+      resp = await fetch(url, finalOptions);
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('API 请求超时，请检查网络或稍后重试');
+      }
+      throw new Error('网络请求失败：' + (err && err.message ? err.message : '请检查连接'));
+    }
+  }
   if (!resp.ok) {
     let body = '';
     let detail = '';
