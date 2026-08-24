@@ -810,7 +810,7 @@
     }
     host.appendChild(freshnessStamp(sectorStampText(data)));
     host.appendChild(el('div', { className: 'card', style: { padding: '12px' } },
-      el('h4', { className: 'card-title' }, '涨幅 Top10（截至 ' + (data.sector_date || '—') + '）'),
+      el('h4', { className: 'card-title' }, '涨幅 Top10（' + ((data.sector_realtime ? '盘中实时' : '截至 ' + (data.sector_date || '—'))) + '）'),
       simpleTable(['行业', '涨跌%', '成交额', 'PE', 'PB', 'PE分位'], mapRows(data.top10))
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },

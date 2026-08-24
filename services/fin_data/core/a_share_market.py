@@ -2209,6 +2209,8 @@ def _industry_heatmap() -> tuple[list[dict[str, Any]], list[str]]:
 
 def build_sectors() -> dict[str, Any]:
     notes: list[str] = []
+    live_sectors = is_intraday_session()
+    rt_ok = False
     latest = _query_one("SELECT MAX(trade_date) AS d FROM mirror_sw_sector_daily")
     raw_date = str((latest or {}).get("d") or "").strip()
     sector_date = ymd_iso(raw_date)
@@ -2225,7 +2227,7 @@ def build_sectors() -> dict[str, Any]:
             "bottom10": [],
             "note": "；".join(notes),
         }
-    notes.append(f"行业数据截至 {sector_date}（当日 16:30 更新，盘中无实时行业源）")
+    notes.append(f"行业数据截至 {sector_date}（日频 PE/PB 分位；盘中涨跌幅为实时聚合）")
     l1, l1err = _sw_l1_codes()
     if l1err:
         notes.append(l1err)
@@ -2285,6 +2287,71 @@ def build_sectors() -> dict[str, Any]:
                 "close": _round(r.get("close"), 2),
             }
         )
+    if live_sectors:
+        realtime_by_name: dict[str, dict[str, Any]] = {}
+        try:
+            from services.realtime_market_breadth import fetch_market_breadth
+            mb = fetch_market_breadth()
+            for s in (mb or {}).get("sectors") or []:
+                if isinstance(s, dict) and s.get("name"):
+                    realtime_by_name[str(s["name"])] = s
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"行业实时聚合失败：{exc}")
+        if realtime_by_name:
+            merged = []
+            seen: set[str] = set()
+            for r in rows:
+                ts = str(r.get("ts_code") or "")
+                pe, pb = _f(r.get("pe")), _f(r.get("pb"))
+                name = str(r.get("name") or "")
+                rt = realtime_by_name.get(name)
+                if rt:
+                    seen.add(name)
+                merged.append(
+                    {
+                        "ts_code": ts,
+                        "name": name,
+                        "pct_chg": _round(_f(rt.get("pct")) if rt else _pct_of(r), 2),
+                        "amount": _round(_f(rt.get("amount_yi")) * 1e4 if rt else r.get("amount"), 2),
+                        "pe": _round(pe, 2),
+                        "pb": _round(pb, 2),
+                        "pe_pctile": _pctile(pe_map.get(ts) or [], pe) if pe else None,
+                        "pb_pctile": _pctile(pb_map.get(ts) or [], pb) if pb else None,
+                        "close": _round(r.get("close"), 2),
+                        "up": (rt or {}).get("up"),
+                        "down": (rt or {}).get("down"),
+                        "count": (rt or {}).get("count"),
+                        "leaders": (rt or {}).get("leaders"),
+                    }
+                )
+            # 实时聚合有而 mirror 缺失的行业（新股映射等）
+            for name, rt in realtime_by_name.items():
+                if name in seen:
+                    continue
+                merged.append(
+                    {
+                        "ts_code": None,
+                        "name": name,
+                        "pct_chg": _round(_f(rt.get("pct")), 2),
+                        "amount": _round(_f(rt.get("amount_yi")) * 1e4, 2),
+                        "pe": None,
+                        "pb": None,
+                        "pe_pctile": None,
+                        "pb_pctile": None,
+                        "close": None,
+                        "up": rt.get("up"),
+                        "down": rt.get("down"),
+                        "count": rt.get("count"),
+                        "leaders": rt.get("leaders"),
+                    }
+                )
+            items = merged
+            rt_ok = True
+            notes.append(
+                f"行业涨跌幅为盘中实时（申万 L1 等权聚合，腾讯全市场）；PE/PB 分位与收盘价截至 {sector_date}"
+            )
+        else:
+            notes.append("行业实时聚合无数据，使用 {sector_date} 日频")
     ranked = [x for x in items if x.get("pct_chg") is not None]
     ranked.sort(key=lambda x: x["pct_chg"], reverse=True)
     notes.append("行业 PE/PB 分位按 mirror_sw_sector_daily 近 3 年自身历史；未调用 industry-valuation 成分股聚合（过重）")
@@ -2292,6 +2359,7 @@ def build_sectors() -> dict[str, Any]:
         "success": True,
         "as_of": now_iso(),
         "sector_date": sector_date,
+        "sector_realtime": bool(rt_ok),
         "count": len(items),
         "items": items,
         "top10": ranked[:10],

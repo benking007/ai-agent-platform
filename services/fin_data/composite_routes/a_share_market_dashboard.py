@@ -160,8 +160,8 @@ async def a_share_indices():
 
 @router.get("/a-share-sectors")
 async def a_share_sectors():
-    """申万一行业涨跌榜 + PE/PB 自身历史分位。"""
-    return await _cached_endpoint("sectors", build_sectors, "sectors")
+    """申万一行业涨跌榜 + PE/PB 自身历史分位。盘中走实时聚合（腾讯全市场等权），日频分位不变。"""
+    return await _cached_endpoint("sectors", build_sectors, "sectors", intraday=True, ttl_intraday=60)
 
 
 @router.get("/a-share-flows")

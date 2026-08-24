@@ -88,6 +88,38 @@ def _load_universe() -> list[str]:
     return symbols
 
 
+def _load_sw_l1_map() -> dict[str, str]:
+    """沪深 A 股 symbol(code) -> 申万 L1 行业名（core_instrument_industry_map 当前有效映射），24h 缓存。"""
+    now = time.time()
+    with _universe_lock:
+        cached = _universe_cache.get("sw_map")
+        if cached and now - _universe_cache.get("sw_map_ts", 0.0) < 24 * 3600:
+            return cached
+    m: dict[str, str] = {}
+    if get_connection is not None:
+        try:
+            with get_connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT ci.code, c.name FROM core_instruments ci "
+                    "JOIN core_instrument_industry_map im ON im.instrument_id = ci.id "
+                    "AND im.standard='SW' AND im.level=1 AND im.expire_date IS NULL "
+                    "JOIN core_industry_classification c ON c.id = im.industry_id "
+                    "WHERE ci.list_status='L' AND ci.market IN ('SH','SZ')"
+                )
+                for row in cur.fetchall():
+                    code = str(row.get("code") or "")
+                    name = str(row.get("name") or "")
+                    if len(code) == 6 and name:
+                        m[code] = name
+        except Exception:
+            m = {}
+    with _universe_lock:
+        _universe_cache["sw_map"] = m
+        _universe_cache["sw_map_ts"] = now
+    return m
+
+
 def _fetch_batch(symbols: list[str]) -> list[dict[str, Any]]:
     if fetch_realtime_quotes is None:
         return []
@@ -154,12 +186,68 @@ def fetch_market_breadth(force: bool = False, ttl: float | None = None) -> dict[
         "limit_down": limit_down,
         "amount_yi": round(amount_wan / 1e4, 1),
         "elapsed_s": round(elapsed, 1),
+        "sectors": _aggregate_sectors(results, symbols),
         "_cached": False,
     }
     with _lock:
         _cache = dict(result)
         _cache["_at"] = now
     return result
+
+
+def _aggregate_sectors(batches: list[list[dict[str, Any]]], symbols: list[str]) -> list[dict[str, Any]]:
+    """按申万 L1 聚合实时行业涨跌：等权均涨跌幅 + 涨跌家数 + 成交额 + 领涨前 3。"""
+    sw_map = _load_sw_l1_map()
+    if not sw_map:
+        return []
+    idx = 0
+    code_of: dict[str, str] = {}
+    for sym in symbols:
+        code_of[sym[2:]] = sym  # 6 位 code -> symbol
+    acc: dict[str, dict[str, Any]] = {}
+    for batch_items in batches:
+        for it in batch_items:
+            sym = str(it.get("symbol") or "")
+            code = sym[2:]
+            name = sw_map.get(code)
+            if not name:
+                continue
+            pct = _num(it.get("change_percent"))
+            last = _num(it.get("last"))
+            prev = _num(it.get("prev_close"))
+            amt = _num(it.get("amount"))
+            g = acc.setdefault(
+                name,
+                {"name": name, "count": 0, "up": 0, "down": 0, "flat": 0,
+                 "pct_sum": 0.0, "amount_wan": 0.0, "leaders": []},
+            )
+            g["count"] += 1
+            if last > prev and prev > 0:
+                g["up"] += 1
+            elif last < prev and prev > 0:
+                g["down"] += 1
+            elif prev > 0:
+                g["flat"] += 1
+            g["pct_sum"] += pct
+            g["amount_wan"] += amt
+            g["leaders"].append({"code": code, "symbol": sym, "pct": pct})
+    out: list[dict[str, Any]] = []
+    for name, g in acc.items():
+        leaders = sorted(g["leaders"], key=lambda x: x["pct"], reverse=True)[:3]
+        out.append(
+            {
+                "name": name,
+                "count": g["count"],
+                "up": g["up"],
+                "down": g["down"],
+                "flat": g["flat"],
+                "pct": round(g["pct_sum"] / g["count"], 2) if g["count"] else None,
+                "amount_yi": round(g["amount_wan"] / 1e4, 1),
+                "leaders": leaders,
+            }
+        )
+    out.sort(key=lambda x: (x["pct"] if x["pct"] is not None else -999), reverse=True)
+    return out
 
 
 def _num(v: Any) -> float:
