@@ -1874,21 +1874,37 @@ def build_overview() -> dict[str, Any]:
         trade_date = session_trade_date()
         fb = _close_fallback("overview")
         fb_br = fb.get("breadth") or {}
-        live_daily, derr = aggregate_daily_breadth(trade_date)
-        if derr or not live_daily:
-            notes.append("涨跌家数为盘前值")
-            if derr:
-                notes.append(f"tushare daily 当日失败：{derr}")
-            up = _i(fb_br.get("up_count"))
-            down = _i(fb_br.get("down_count"))
-            flat = _i(fb_br.get("flat_count"))
-            amount = _f(fb_br.get("amount_total"))
-            stale.update({"up_down", "amount"})
-        else:
-            up = _i(live_daily.get("up_count"))
-            down = _i(live_daily.get("down_count"))
-            flat = _i(live_daily.get("flat_count"))
-            amount = _f(live_daily.get("amount_total"))
+        up = down = flat = None
+        amount: float | None = None
+        # ① 腾讯全市场实时（首选：tushare 当日盘中不出数已反复验证）
+        try:
+            from services.realtime_market_breadth import fetch_market_breadth
+            mb = fetch_market_breadth()
+            if mb and mb.get("success") is not False and mb.get("up") is not None:
+                up = _i(mb.get("up"))
+                down = _i(mb.get("down"))
+                flat = _i(mb.get("flat"))
+                amount = _f(mb.get("amount_yi"))
+                notes.append("涨跌家数/成交额为实时（腾讯全市场）")
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"市场实时统计失败：{exc}")
+        if up is None:
+            # ② tushare 当日（盘后早期可能有值）
+            live_daily, derr = aggregate_daily_breadth(trade_date)
+            if derr or not live_daily:
+                notes.append("涨跌家数为盘前值")
+                if derr:
+                    notes.append(f"tushare daily 当日失败：{derr}")
+                up = _i(fb_br.get("up_count"))
+                down = _i(fb_br.get("down_count"))
+                flat = _i(fb_br.get("flat_count"))
+                amount = _f(fb_br.get("amount_total"))
+                stale.update({"up_down", "amount"})
+            else:
+                up = _i(live_daily.get("up_count"))
+                down = _i(live_daily.get("down_count"))
+                flat = _i(live_daily.get("flat_count"))
+                amount = _f(live_daily.get("amount_total"))
         counts, ln = fetch_limit_counts(trade_date)
         notes.extend(ln)
         limit_up = counts.get("limit_up")
@@ -2518,15 +2534,30 @@ def build_sentiment() -> dict[str, Any]:
     if live:
         fb = _close_fallback("sentiment")
         fb_br = fb.get("breadth") or {}
-        live_daily, derr = aggregate_daily_breadth(trade_date) if trade_date else (None, "无交易日")
-        if derr or not live_daily:
-            notes.append("涨跌家数为盘前值")
-            if derr:
-                notes.append(f"tushare daily 当日失败：{derr}")
-            up = _i(fb_br.get("up_count"))
-            down = _i(fb_br.get("down_count"))
-            flat = _i(fb_br.get("flat_count"))
-            amount = _f(fb_br.get("amount_total"))
+        up = down = flat = None
+        amount: float | None = None
+        # ① 腾讯全市场实时（首选）
+        try:
+            from services.realtime_market_breadth import fetch_market_breadth
+            mb = fetch_market_breadth()
+            if mb and mb.get("success") is not False and mb.get("up") is not None:
+                up = _i(mb.get("up"))
+                down = _i(mb.get("down"))
+                flat = _i(mb.get("flat"))
+                amount = _f(mb.get("amount_yi"))
+                notes.append("涨跌家数/成交额为实时（腾讯全市场）")
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"市场实时统计失败：{exc}")
+        if up is None:
+            live_daily, derr = aggregate_daily_breadth(trade_date) if trade_date else (None, "无交易日")
+            if derr or not live_daily:
+                notes.append("涨跌家数为盘前值")
+                if derr:
+                    notes.append(f"tushare daily 当日失败：{derr}")
+                up = _i(fb_br.get("up_count"))
+                down = _i(fb_br.get("down_count"))
+                flat = _i(fb_br.get("flat_count"))
+                amount = _f(fb_br.get("amount_total"))
             stale.update({"up_down", "amount"})
         else:
             up = _i(live_daily.get("up_count"))

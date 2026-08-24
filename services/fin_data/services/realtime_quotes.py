@@ -43,6 +43,7 @@ class QuoteItem:
     volume: int
     time: str
     raw_type: str
+    amount: float = 0.0  # 成交额（万元，fields[37]；短格式为 0）
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -59,6 +60,7 @@ class QuoteItem:
             "volume": self.volume,
             "time": self.time,
             "raw_type": self.raw_type,
+            "amount": self.amount,
         }
 
 
@@ -199,6 +201,7 @@ def fetch_realtime_quotes(symbols: Optional[List[str]] = None, timeout: float = 
             volume=volume,
             time=time_str,
             raw_type=_detect_raw_type(symbol),
+            amount=_parse_float(fields[37]) if len(fields) > 37 else 0.0,
         )
         items.append(item)
 

@@ -61,6 +61,11 @@ except Exception:
     fetch_hsgt_history = None  # type: ignore[assignment]
     fetch_hsgt_realtime_kamt = None  # type: ignore[assignment]
 
+try:
+    from services.realtime_market_breadth import fetch_market_breadth
+except Exception:
+    fetch_market_breadth = None  # type: ignore[assignment]
+
 
 router = APIRouter(prefix="/api/v1/realtime", tags=["realtime"])
 
@@ -253,3 +258,16 @@ async def api_realtime_hsgt_intraday():
         return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
     except Exception as e:  # noqa: B902
         return safe_error("realtime_hsgt_upstream_error", e, status=502)
+
+
+@router.get("/market-breadth")
+async def api_realtime_market_breadth():
+    """全市场涨跌家数 + 两市成交额（腾讯批量实时，60s 缓存）。tushare 当日盘中不出数的补位源。"""
+    if fetch_market_breadth is None:
+        return JSONResponse(status_code=503, content={"error": "realtime_market_breadth_unavailable"})
+    try:
+        return await _run_realtime(fetch_market_breadth)
+    except _asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
+    except Exception as e:  # noqa: B902
+        return safe_error("realtime_market_breadth_upstream_error", e, status=502)
