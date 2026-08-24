@@ -114,7 +114,7 @@
   function clsChg(v) {
     var n = Number(v);
     if (!isFinite(n) || n === 0) return '';
-    return n > 0 ? 'up' : 'down';
+    return n > 0 ? 'rise' : 'fall';
   }
 
   function signed(v, digits) {
@@ -328,7 +328,7 @@
     return el('div', { className: 'card', style: { padding: '10px 12px', minWidth: '0' } },
       el('div', { className: 'text-muted', style: { fontSize: '12px' } }, label),
       el('div', { className: 'precious-card-price ' + (cls || ''), style: { fontSize: '20px', fontWeight: '600' } }, value),
-      el('div', { className: 'text-muted', style: { fontSize: '11px', marginTop: '4px' } }, sub || '')
+      el('div', { className: 'text-muted ' + (cls || ''), style: { fontSize: '11px', marginTop: '4px' } }, sub || '')
     );
   }
 
@@ -470,18 +470,27 @@
     return wrap;
   }
 
+  var _prevIdxClose = {};
   function indexStrip(indices) {
     var grid = el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' } });
-    var i, it, pct;
+    var i, it, pct, cls, card, sym;
     for (i = 0; i < (indices || []).length; i++) {
       it = indices[i];
       pct = it.pct_chg;
-      grid.appendChild(metricCard(
+      cls = clsChg(pct);
+      sym = it.symbol || it.ts_code || it.name || ('i' + i);
+      card = metricCard(
         it.name || it.ts_code || '—',
         dash(it.last, 2),
-        signed(pct, 2) + '%',
-        clsChg(pct)
-      ));
+        signed(it.change, 2) + '  ' + signed(pct, 2) + '%',
+        cls
+      );
+      // 行情卡片数据更新时闪一下（值变化才闪；涨闪红/跌闪绿，复用贵金属 flash 动画）
+      if (_prevIdxClose[sym] != null && Number(it.last) !== _prevIdxClose[sym]) {
+        card.classList.add(Number(it.change) >= 0 ? 'flash-up' : 'flash-down');
+      }
+      _prevIdxClose[sym] = Number(it.last);
+      grid.appendChild(card);
     }
     if (!indices || !indices.length) {
       grid.appendChild(el('div', { className: 'text-muted' }, '指数实时暂缺'));

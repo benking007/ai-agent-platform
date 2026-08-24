@@ -828,6 +828,8 @@ html[data-theme="dark"] .badge-warning { background: rgba(216, 150, 20, 0.18); }
 /* 价格变化闪烁：A 股习惯 红涨绿跌 */
 .precious-card.flash-up   { animation: flashUp   0.9s ease-out; }
 .precious-card.flash-down { animation: flashDown 0.9s ease-out; }
+.card.flash-up   { animation: flashUp   0.9s ease-out; }
+.card.flash-down { animation: flashDown 0.9s ease-out; }
 
 @keyframes flashUp {
   0%   { background: rgba(196, 58, 58, 0.28); box-shadow: 0 0 0 2px rgba(196, 58, 58, 0.4), var(--shadow); }
