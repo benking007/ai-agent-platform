@@ -41,6 +41,7 @@ from core.a_share_market import (
     build_endpoint,
     fetch_index_dailybasic_range,
     fetch_limit_counts,
+    last_completed_trade_date,
     now_iso,
     now_naive,
     payload_row_hint,
@@ -451,6 +452,14 @@ def main() -> int:
         now_iso(),
     )
     trade_date, notes = resolve_trade_date()
+    # close=当日收盘：15:00 后 last_completed=今日。resolve 只看宽度表最新行，
+    # 会被午夜占位 / 上一日定稿钉在上一交易日，导致 16:30 覆盖后仍写旧 trade_date。
+    if args.stage == "close":
+        close_td = last_completed_trade_date()
+        if close_td:
+            if trade_date and close_td != trade_date:
+                notes.append(f"close 用 last_completed_trade_date {close_td}（覆盖 resolve {trade_date}）")
+            trade_date = close_td
     if not trade_date:
         logger.error("no trade_date: %s", notes)
         print(json.dumps({"ok": False, "stage": args.stage, "note": notes}, ensure_ascii=False))

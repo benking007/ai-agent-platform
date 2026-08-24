@@ -41,7 +41,8 @@ SOURCE_COMMANDS = {
     "macro_daily_brief": [_PYTHON, "crawl/crawl_macro_brief.py"],
     "bond_daily": [_PYTHON, "crawl/crawl_bond_daily.py"],
     "fund_market_snapshot": [_PYTHON, "crawl/crawl_fund_market.py"],
-    "a_share_market_snapshot": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "close"],
+    # 16:30 close 必须覆盖同日午夜占位行（health_probe miss 回写 / 上一交易日定稿）
+    "a_share_market_snapshot": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "close", "--force"],
     "a_share_market_preview": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "preview"],
     "a_share_market_evening": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "evening"],
     "fred_macro_daily": [_PYTHON, "crawl/crawl_fred_macro.py"],
