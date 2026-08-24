@@ -27,9 +27,14 @@ fin-data 是 OpenClaw 生态中的 **A 股金融数据聚合与智能分析服�
 
 运行时 SQL 使用 `` `schema_table` ``（如 `` `core_instruments` ``），默认库已是 `fin-data`，不再写 `` `core`.`instruments` ``。
 
-### 2.2 88 张表构成
+### 2.1.x 时区与交易日期规范（2026-08-24）
 
-| 分组 | 张数 | 说明 |
+- **全局时区=UTC+8（北京）**：所有对外时间字段（`as_of`/`fetched_at`/`now_iso`/`timestamp`）统一带 `+08:00` 偏移；禁止输出 UTC `Z`（贵金属看板曾实测 UTC Z，差 8h，已修复）；美股源（cboe/spy）保留 UTC 并标注。
+- **当前时刻工具**：`core/_timeutil.py`（`BJ_TZ` 常量 + `beijing_now_iso()`）；禁止裸 `datetime.now()` / `date.today()`（绑宿主时区，宿主改 TZ 即错）。
+- **A股交易日期**：`core/trade_date.py`（2026-08-24 集中）——`today_bj`/`now_naive`/`now_iso`/`is_intraday_session`(09:15-16:15)/`session_trade_date`/`last_completed_trade_date(cutoff="15:00"|"17:30")`/`resolve_trade_date`（数据就绪口径）；`core/a_share_market.py` 顶部 re-export 兼容旧调用。
+- **快照**：`a_share_market_snapshot` 去重键 `(snap_date, endpoint)`；upsert 仅 15 收盘 key，读 `SNAPSHOT_READ_KEYS` 放行 `ai_daily_brief_preview`/`_evening`（读写分离）；LLM 降级 payload `degraded=true` → `snapshot_usable` 拒绝；探针请求带 `?probe=1` 防盘后回写占位。
+
+### 2.2 88 张表构成| 分组 | 张数 | 说明 |
 |---|---:|---|
 | 前缀新表 `core_*` | 5 | 来源库 `core`：标的 / 交易所 / 日历 / 行业 |
 | 前缀新表 `market_*` | 5 | 来源库 `market`：日线 / 每日指标 / 复权 / 红 K（**不含** 老表 `market_calendar`） |

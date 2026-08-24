@@ -161,8 +161,17 @@ curl -X POST http://localhost:8000/api/v1/cron/tasks \
   -d '{"source_id":"stock_tracker_leader_pick","cron_expr":"25 15 * * 1-5","label":"龙头选股(数据准备)"}'
 ```
 
-**XTick cron（2026-08-23 接入，id 43–50，已内置在 `cron/cron_store.py`）**：
+**A股看板 cron（2026-08-24 对齐，`cron/cron_store.py` 内置）**：
 
+| id | source_id | 表达式 | 作用 |
+|---|---|---|---|
+| 42 | snapshot | `30 16 * * 0-4` | 收盘快照：crawl_a_share --stage close --force（覆盖同日探针占位行；15 端点成功≠False 才写） |
+| 51 | preview | `5 9 * * 0-4` | 盘前预览：写 `ai_daily_brief_preview`（读链已放行） |
+| 52 | evening | `35 20 * * 0-4` | 晚报：写 `ai_daily_brief_evening` + 刷新 B/C 表 |
+| 53 | eastmoney_org_trade_eod | `0 17 * * 0-4` | 龙虎榜 T 日：抓东财机构买卖→写 flow_dragon_tiger（dual_write）+ dragon_tiger 快照 |
+| 23/24 | health_probe | `*/5` / `0 * * *` | 探针：--tier safe 只打轻端点；probe 请求带 `?probe=1` 跳过快照回写（防午夜占位） |
+
+**XTick cron（2026-08-23 接入，id 43–50，已内置在 `cron/cron_store.py`）**：
 | source_id | id | 表达式 | 状态 |
 |---|---|---|---|
 | `xtick_news` | 43 | `*/10 9-15 * * 0-4` 多源新闻 | 已启用但 **NO_PERM**（留待升级） |

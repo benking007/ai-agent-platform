@@ -9,6 +9,16 @@
 
 ---
 
+## 时间格式统一规范（2026-08-24 起）
+
+- **所有对外时间字段一律 UTC+8（北京时间）并带显式偏移 `+08:00`**：`as_of` / `fetched_at` / `now_iso` / `fetch_time` / `timestamp` 等统一为 `YYYY-MM-DD HH:MM:SS+08:00` 或 ISO `YYYY-MM-DDTHH:MM:SS+08:00`。
+- **禁止输出 UTC `Z` 结尾**（贵金属 gold-market-extra 曾实测吐 UTC Z，差 8h，已修复）；美股数据源（cboe/spy/yahoo 内部缓存）可保留 UTC，但对外标注说明。
+- naïve 无偏移字符串一律视为**北京墙钟**（前端 parseTimeStr 按 +08:00 解释，不做时区换算）。
+- 当前时刻获取：`core/_timeutil.py`（`BJ_TZ` / `beijing_now_iso`）与 `core/trade_date.py`（A股日期口径，见下），**不得使用裸 `datetime.now()` / `date.today()`**（绑宿主时区）。
+- A股交易日期：统一走 `core/trade_date.py`——`today_bj()` / `now_naive()` / `now_iso()` / `is_intraday_session()` / `session_trade_date()` / `last_completed_trade_date(cutoff="15:00"|"17:30")` / `resolve_trade_date()`；`core/a_share_market.py` 保留 re-export 兼容。
+
+
+
 ## 一、Python API（db.py）
 
 所有函数均支持可选参数 `db_path: Optional[str]`，默认指向 `data/fin_data.db`。

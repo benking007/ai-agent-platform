@@ -213,6 +213,12 @@ description: 查询我的数据源。支持按日期查询、关键词搜索。
 
 # fin-data-my-source
 
+## 日期与时区开发约定（2026-08-24 起强制）
+
+- **一律用北京时间（UTC+8）**：当前时刻用 `core/_timeutil.py` 的 `BJ_TZ` / `beijing_now_iso()`；A股日期用 `core/trade_date.py`（`today_bj`/`session_trade_date`/`is_intraday_session`/`last_completed_trade_date(cutoff=...)`）。**禁止**裸 `datetime.now()` / `date.today()`（绑宿主，改 TZ 即错）。
+- **对外时间字段必须带 `+08:00`**（`as_of`/`fetched_at`/`fetch_time`…）；naïve 字符串视为北京墙钟；前端 `parseTimeStr` 只按 +08:00 解释。
+- 日期逻辑优先级：库表数据就绪口径（MAX）> `resolve_trade_date` > `last_completed_trade_date`；龙虎榜/两融等 T 日数据用 cutoff="17:30" 或库表 MAX，**不要**用默认 15:00 切日。
+
 ## 使用方式
 HTTP 调用 fin-data API：
 - 按日期: GET http://localhost:8000/api/v1/sources/my_source/list?date=YYYY-MM-DD
