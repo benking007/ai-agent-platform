@@ -836,15 +836,48 @@
     var m = data.margin || {};
     var dt = (data.dragon_tiger && data.dragon_tiger.items) || [];
     var bk = data.block_trade || [];
+    var dts = data.dates || {};
+    // 主力资金（盘中实时·同花顺）
+    var ff = data.fund_flow || null;
     host.appendChild(el('div', {
       className: 'stat-grid',
       style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' }
     },
-      metricCard('北向净流入', signed(h.north_money_yi, 1) + ' 亿', '沪 ' + dash(h.hgt_yi, 1) + ' / 深 ' + dash(h.sgt_yi, 1)),
-      metricCard('融资余额', dash(m.rzye_yi, 0) + ' 亿', '融券 ' + dash(m.rqye_yi, 0)),
-      metricCard('龙虎榜', dash(dt.length, 0) + ' 条', (data.dragon_tiger && data.dragon_tiger.trade_date) || '—'),
-      metricCard('大宗 Top', dash(bk.length, 0) + ' 笔', data.trade_date || '')
+      metricCard('北向净流入', signed(h.north_money_yi, 1) + ' 亿', '沪 ' + dash(h.hgt_yi, 1) + ' / 深 ' + dash(h.sgt_yi, 1) + ' · 截至 ' + (dts.hsgt || '—')),
+      metricCard('融资余额', dash(m.rzye_yi, 0) + ' 亿', '融券 ' + dash(m.rqye_yi, 0) + ' · 截至 ' + (dts.margin || '—')),
+      metricCard('龙虎榜', dash(dt.length, 0) + ' 条', '截至 ' + (dts.dragon || '—')),
+      metricCard('大宗 Top', dash(bk.length, 0) + ' 笔', '截至 ' + (dts.block || '—'))
     ));
+    if (ff) {
+      host.appendChild(el('div', {
+        className: 'stat-grid',
+        style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px', marginTop: '12px' }
+      },
+        metricCard('主力净流入', signed(ff.market_net_yi, 1) + ' 亿', '同花顺 · 盘中实时'),
+        metricCard('主力流入', dash(ff.market_inflow_yi, 1) + ' 亿', '覆盖 ' + dash(ff.count, 0) + ' 只'),
+        metricCard('主力流出', dash(ff.market_outflow_yi, 1) + ' 亿', '净额 = 超大单+大单')
+      ));
+      host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+        el('h4', { className: 'card-title' }, '主力净流入 Top10（盘中实时）'),
+        simpleTable(['代码', '名称', '涨跌%', '净流入', '成交额', '换手'], ff.top_in.map(function (r) {
+          return [r.code, stockName(r.code, r.name || '—'), el('span', { className: clsChg(r.pct >= 0 ? 'rise' : 'fall') }, signed(r.pct, 2)), signed(r.net_yi, 2) + ' 亿', dash(r.amount_yi, 2) + ' 亿', dash(r.turnover, 2) + '%'];
+        }))
+      ));
+      host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+        el('h4', { className: 'card-title' }, '主力净流出 Top10（盘中实时）'),
+        simpleTable(['代码', '名称', '涨跌%', '净流出', '成交额', '换手'], ff.top_out.map(function (r) {
+          return [r.code, stockName(r.code, r.name || '—'), el('span', { className: clsChg(r.pct >= 0 ? 'rise' : 'fall') }, signed(r.pct, 2)), signed(r.net_yi, 2) + ' 亿', dash(r.amount_yi, 2) + ' 亿', dash(r.turnover, 2) + '%'];
+        }))
+      ));
+      var s = ff.sectors || {};
+      host.appendChild(el('div', {
+        className: 'stat-grid',
+        style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px', marginTop: '12px' }
+      },
+        metricCard('行业净流入前5', (s.top_in || []).map(function (x) { return x.name; }).join(' · ') || '—', '申万 L1 聚合'),
+        metricCard('行业净流出前5', (s.top_out || []).map(function (x) { return x.name; }).join(' · ') || '—', '申万 L1 聚合')
+      ));
+    }
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '北向十大成交'),
       simpleTable(['代码', '名称', '涨跌%', '净买'], (data.hsgt_top10 || []).map(function (r) {

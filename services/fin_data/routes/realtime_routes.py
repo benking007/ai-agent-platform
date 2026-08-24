@@ -66,6 +66,11 @@ try:
 except Exception:
     fetch_market_breadth = None  # type: ignore[assignment]
 
+try:
+    from services.realtime_market_flow import fetch_market_flow
+except Exception:
+    fetch_market_flow = None  # type: ignore[assignment]
+
 
 router = APIRouter(prefix="/api/v1/realtime", tags=["realtime"])
 
@@ -271,3 +276,18 @@ async def api_realtime_market_breadth():
         return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
     except Exception as e:  # noqa: B902
         return safe_error("realtime_market_breadth_upstream_error", e, status=502)
+
+
+@router.get("/market-flow")
+async def api_realtime_market_flow():
+    """全市场主力资金流（同花顺即时，5200+ 只，120s 缓存）。akshare 拉取约 16s，超时给 45s。"""
+    if fetch_market_flow is None:
+        return JSONResponse(status_code=503, content={"error": "realtime_market_flow_unavailable"})
+    loop = _asyncio.get_running_loop()
+    try:
+        fut = loop.run_in_executor(_REALTIME_POOL, fetch_market_flow)
+        return await _asyncio.wait_for(fut, timeout=45.0)
+    except _asyncio.TimeoutError:
+        return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
+    except Exception as e:  # noqa: B902
+        return safe_error("realtime_market_flow_upstream_error", e, status=502)

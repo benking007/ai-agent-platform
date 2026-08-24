@@ -2408,13 +2408,26 @@ def _map_block_trade(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def build_flows() -> dict[str, Any]:
-    notes: list[str] = ["主力资金市场级排行暂缺（东财直连受限），个股级走 ASPD"]
+    notes: list[str] = []
     live = is_intraday_session()
+    fund_flow: dict[str, Any] | None = None
+    block_date: str | None = None
     trade_date, n0 = resolve_trade_date()
     notes.extend(n0)
     if live:
-        notes.append("盘中无免费实时资金源，两融/北向/龙虎榜/大宗为最新可用日")
+        notes.append("主力资金盘中实时（同花顺全市场）；两融/北向/龙虎榜/大宗为最新可用日")
         trade_date = session_trade_date()
+        # 主力资金：同花顺全市场即时（120s 缓存）；失败不伪造
+        try:
+            from services.realtime_market_flow import fetch_market_flow
+            ff = fetch_market_flow()
+            if ff and ff.get("success") is not False:
+                fund_flow = ff
+                notes.append("主力资金为盘中实时（同花顺全市场）")
+            else:
+                notes.append("主力资金实时源不可用（同花顺），暂缺")
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"主力资金实时源异常：{exc}")
         fb = _close_fallback("flows")
         hsgt = fb.get("hsgt")
         hsgt_date = ymd_iso((hsgt or {}).get("trade_date")) or fb.get("snap_date")
@@ -2440,6 +2453,7 @@ def build_flows() -> dict[str, Any]:
             notes.append(blk_err)
         elif blk_date:
             notes.append(f"大宗截至 {blk_date}")
+            block_date = blk_date
         elif not items:
             notes.append("大宗最新日空")
     else:
@@ -2470,6 +2484,7 @@ def build_flows() -> dict[str, Any]:
                 notes.append(err)
             elif items:
                 blocks = _map_block_trade(items)
+                block_date = trade_date
             else:
                 notes.append("大宗当日空")
 
@@ -2530,6 +2545,14 @@ def build_flows() -> dict[str, Any]:
         "dragon_tiger": {"trade_date": dt_date, "items": dragon},
         "block_trade": blocks,
         "etf": etf_view,
+        "fund_flow": fund_flow,
+        "dates": {
+            "hsgt": ymd_iso((hsgt or {}).get("trade_date")),
+            "margin": ymd_iso((margin or {}).get("trade_date")),
+            "dragon": dt_date,
+            "block": block_date,
+            "fund_flow": None if not fund_flow else "盘中实时",
+        },
         "note": "；".join([x for x in notes if x]) or None,
     }
     if live:
