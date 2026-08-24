@@ -725,15 +725,15 @@
     ));
     host.appendChild(el('div', { style: { marginTop: '12px' } }, thermoBar(th.score, th.level)));
     var lim = data.limit || {};
-    var ladder = lim.ladder || {};
-    var topList = ladder.top || [];
+    var ladder = data.ladder || (data.limit && data.limit.ladder) || null;
+    var topList = (ladder && ladder.top) || [];
     host.appendChild(el('div', {
       className: 'stat-grid',
       style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', marginTop: '12px' }
     },
       metricCard('涨停', countOrDash(lim.up), '炸板 ' + countOrDash(lim.zha)),
       metricCard('跌停', countOrDash(lim.down), ''),
-      metricCard('连板高度', (ladder.highest != null && ladder.highest !== '') ? (dash(ladder.highest, 0) + ' 板') : '—', topList.length ? ('最高板 ' + topList.length + ' 只') : '')
+      metricCard('连板高度', (ladder && ladder.highest != null && ladder.highest !== '') ? (dash(ladder.highest, 0) + ' 板') : '—', topList.length ? ('最高板 ' + topList.length + ' 只') : '')
     ));
     host.appendChild(el('div', {
       className: 'text-muted',
