@@ -16,8 +16,9 @@ bond-macro-ext：bond_macro_daily 各 indicator 最新值优先；缺项才问�
   美债：/tushare/rate/us-tycr + us-trycr（Treasury T+1）
   资金：/tushare/rate/shibor + /lpr
   期货：/tushare/fut/mapping + /fut/daily（T/TF/TS）
-  ETF / 汇率：/web/quote（yahoo）→ 腾讯 realtime/quotes → realtime_quote_cache
-  DXY：yahoo → gold-market-extra → DB；USDCNY：yahoo → 腾讯 whUSDCNY → DB
+  ETF / 汇率：腾讯 realtime/quotes（TLT=usTLT、USDCNY=whUSDCNY）→ yahoo → realtime_quote_cache
+  DXY：yahoo → gold-market-extra → DB
+  盘中 overlay（60s）：A 股债券 ETF / 交易所回购 / TLT / USDCNY；失败 null+note，不伪造
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ router = APIRouter()
 BJ_TZ = timezone(timedelta(hours=8))
 TTL_OK = 30 * 60
 TTL_FAIL = 5 * 60
+TTL_INTRADAY = 60
 IWENCAI_CONCURRENCY = 4
 
 SRC_CN = "问财/中债估值-即期"
@@ -85,6 +87,24 @@ US_CURVE_11 = (
 FUT_MAP = (("T", "T.CFX"), ("TF", "TF.CFX"), ("TS", "TS.CFX"))
 ETF_SYMBOLS = ("TLT", "IEF", "SHY", "HYG", "LQD")
 ETF_QUOTE_RETRY = frozenset({"HYG", "LQD"})
+# 已验证腾讯盘中源（qt.gtimg.cn 200）；字段 TTL 走 overlay 60s
+BOND_CN_ETF = (
+    ("sh511010", "国债ETF"),
+    ("sh511260", "十年国债ETF"),
+    ("sh511090", "30年国债ETF"),
+    ("sh511220", "城投债ETF"),
+)
+REPO_INTRADAY = (
+    ("sh204001", "GC001"),
+    ("sh204007", "GC007"),
+    ("sz131810", "R-001"),
+    ("sz131800", "R-007"),
+)
+INTRADAY_TC_SYMBOLS = (
+    tuple(code for code, _ in BOND_CN_ETF)
+    + tuple(code for code, _ in REPO_INTRADAY)
+    + ("usTLT", "whUSDCNY")
+)
 # yfinance 并发易被限流（LQD 实测超时）；并行度 2，失败走腾讯/DB
 _YF_BOND_SEM = asyncio.Semaphore(2)
 YF_ITEM_TIMEOUT = 8.0
@@ -710,6 +730,191 @@ async def _fetch_tencent_usdcny() -> dict[str, Any] | None:
     return _quote_ok("USDCNY", got["price"], got["change_pct"], "tencent")
 
 
+def _tencent_items_by_symbol(raw: Any) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    items = (raw or {}).get("items") or []
+    if isinstance(items, dict):
+        seq = items.values()
+    elif isinstance(items, list):
+        seq = items
+    else:
+        return out
+    for cand in seq:
+        if not isinstance(cand, dict):
+            continue
+        sym = str(cand.get("symbol") or "")
+        if not sym:
+            continue
+        last = _as_float(cand.get("last") or cand.get("price"))
+        if last is None or last <= 0:
+            continue
+        out[sym] = {
+            "code": sym,
+            "name": str(cand.get("name") or ""),
+            "last": last,
+            "change_pct": _as_float(cand.get("change_percent") or cand.get("change_pct")),
+            "source": "tencent",
+        }
+    return out
+
+
+async def _fetch_tencent_batch(symbols: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+    try:
+        raw = await asyncio.wait_for(
+            fetch_json("/api/v1/realtime/quotes", {"symbols": ",".join(symbols)}),
+            timeout=TC_ITEM_TIMEOUT + 2.0,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond tencent batch fail: %s", exc)
+        return {}
+    return _tencent_items_by_symbol(raw)
+
+
+def _bond_etf_row(code: str, fallback_name: str, got: dict[str, Any] | None) -> dict[str, Any]:
+    if got and got.get("last") is not None:
+        return {
+            "code": code,
+            "name": got.get("name") or fallback_name,
+            "last": got["last"],
+            "change_pct": got.get("change_pct"),
+            "source": "tencent",
+            "available": True,
+        }
+    return {
+        "code": code,
+        "name": fallback_name,
+        "last": None,
+        "change_pct": None,
+        "available": False,
+        "note": "腾讯未返回，不伪造",
+    }
+
+
+def _repo_row(code: str, fallback_name: str, got: dict[str, Any] | None) -> dict[str, Any]:
+    if got and got.get("last") is not None:
+        return {
+            "code": code,
+            "name": got.get("name") or fallback_name,
+            "last": got["last"],
+            "source": "tencent",
+            "available": True,
+        }
+    return {
+        "code": code,
+        "name": fallback_name,
+        "last": None,
+        "available": False,
+        "note": "腾讯未返回，不伪造",
+    }
+
+
+def _merge_intraday_fields(data: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    """把 60s 盘中字段写进 overview（不改日频曲线/TIPS/LPR）。"""
+    out = dict(data)
+    items = dict(out.get("items") or {})
+    items["bond_etf"] = list(overlay.get("bond_etf") or [])
+    items["repo_interday"] = list(overlay.get("repo_interday") or [])
+    tlt = overlay.get("tlt")
+    if isinstance(tlt, dict) and tlt.get("price") is not None:
+        etfs = []
+        replaced = False
+        for row in items.get("etf") or []:
+            if isinstance(row, dict) and str(row.get("symbol") or "").startswith("TLT"):
+                etfs.append(tlt)
+                replaced = True
+            else:
+                etfs.append(row)
+        if not replaced:
+            etfs.insert(0, tlt)
+        items["etf"] = etfs
+    usdcny = overlay.get("usdcny")
+    if isinstance(usdcny, dict) and usdcny.get("price") is not None:
+        fx = dict(items.get("fx") or {})
+        fx["usdcny"] = usdcny
+        items["fx"] = fx
+    out["items"] = items
+    notes = list(out.get("notes") or [])
+    for note in overlay.get("notes") or []:
+        if note and note not in notes:
+            notes.append(note)
+    out["notes"] = notes
+    sources = dict(out.get("sources") or {})
+    sources["intraday"] = "tencent 60s overlay"
+    out["sources"] = sources
+    return out
+
+
+async def _build_intraday_overlay() -> dict[str, Any]:
+    hit = _cache_get("overview:intraday")
+    if isinstance(hit, dict):
+        return hit
+    quotes = await _fetch_tencent_batch(INTRADAY_TC_SYMBOLS)
+    notes: list[str] = []
+    bond_etf = [_bond_etf_row(code, name, quotes.get(code)) for code, name in BOND_CN_ETF]
+    repo = [_repo_row(code, name, quotes.get(code)) for code, name in REPO_INTRADAY]
+    if not any(row.get("available") for row in bond_etf):
+        notes.append("A股债券 ETF 腾讯未返回")
+    if not any(row.get("available") for row in repo):
+        notes.append("交易所回购腾讯未返回")
+
+    tlt: dict[str, Any] | None = None
+    us_tlt = quotes.get("usTLT")
+    if us_tlt and us_tlt.get("last") is not None:
+        tlt = _quote_ok("TLT", us_tlt["last"], us_tlt.get("change_pct"), "tencent")
+        await cache_quote("TLT", tlt["price"], tlt.get("change_pct"), "tencent")
+    else:
+        yf = await _yf_quote_once("TLT")
+        if yf and yf.get("price") is not None:
+            src = str(yf.get("source") or "yahoo")
+            await cache_quote("TLT", yf["price"], yf.get("change_pct"), src)
+            tlt = yf
+        else:
+            cached = await read_quote_cache("TLT")
+            if cached and cached.get("price"):
+                tlt = _quote_from_cache_row("TLT", cached)
+            else:
+                notes.append("TLT 腾讯/yahoo/DB 均未拿到")
+
+    usdcny: dict[str, Any] | None = None
+    wh = quotes.get("whUSDCNY")
+    if wh and wh.get("last") is not None:
+        usdcny = _quote_ok("USDCNY", wh["last"], wh.get("change_pct"), "tencent")
+        await cache_quote("USDCNY", usdcny["price"], usdcny.get("change_pct"), "tencent", currency="CNY")
+    else:
+        yf = await _yf_quote_once("USDCNY=X", "US")
+        if yf and yf.get("price") is not None:
+            src = str(yf.get("source") or "yahoo")
+            await cache_quote("USDCNY", yf["price"], yf.get("change_pct"), src, currency="CNY")
+            usdcny = _quote_ok("USDCNY", yf["price"], yf.get("change_pct"), src)
+        else:
+            cached = await read_quote_cache("USDCNY")
+            if cached and cached.get("price"):
+                usdcny = _quote_from_cache_row("USDCNY", cached)
+            else:
+                notes.append("USDCNY 腾讯/yahoo/DB 均未拿到")
+
+    overlay = {
+        "bond_etf": bond_etf,
+        "repo_interday": repo,
+        "tlt": tlt,
+        "usdcny": usdcny,
+        "notes": notes,
+    }
+    _cache_put("overview:intraday", overlay, TTL_INTRADAY)
+    return overlay
+
+
+async def _overlay_intraday(data: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        return data
+    try:
+        overlay = await _build_intraday_overlay()
+        return _merge_intraday_fields(data, overlay)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("bond overview intraday overlay fail: %s", exc)
+        return data
+
+
 async def _fetch_gold_extra() -> Any:
     try:
         return await asyncio.wait_for(
@@ -722,18 +927,24 @@ async def _fetch_gold_extra() -> Any:
 
 
 async def _etf_quote(symbol: str) -> dict[str, Any]:
-    """ETF 三级降级：yahoo → 腾讯 us{symbol} → DB。成功即 cache_quote 落库。"""
+    """ETF 降级：TLT 腾讯 usTLT → yahoo → DB；其余 yahoo → 腾讯 → DB。"""
     try:
+        if symbol == "TLT":
+            tc = await _fetch_tencent_us(symbol)
+            if tc:
+                await cache_quote(symbol, tc["price"], tc.get("change_pct"), "tencent")
+                return tc
         async with _YF_BOND_SEM:
             yf = await _yf_quote_once(symbol)
         if yf and yf.get("price") is not None:
             src = str(yf.get("source") or "yahoo")
             await cache_quote(symbol, yf["price"], yf.get("change_pct"), src)
             return yf
-        tc = await _fetch_tencent_us(symbol)
-        if tc:
-            await cache_quote(symbol, tc["price"], tc.get("change_pct"), "tencent")
-            return tc
+        if symbol != "TLT":
+            tc = await _fetch_tencent_us(symbol)
+            if tc:
+                await cache_quote(symbol, tc["price"], tc.get("change_pct"), "tencent")
+                return tc
         cached = await read_quote_cache(symbol)
         if cached and cached.get("price"):
             return _quote_from_cache_row(symbol, cached)
@@ -767,10 +978,10 @@ def _dxy_from_gold_extra(extra: Any) -> dict[str, Any] | None:
 
 
 async def _fx_block() -> dict[str, Any]:
-    """DXY: yahoo → gold-extra → DB；USDCNY: yahoo → 腾讯 → DB。不互相阻塞。"""
-    dxy_web, usdcny_web, extra = await asyncio.gather(
+    """DXY: yahoo → gold-extra → DB；USDCNY: 腾讯 whUSDCNY → yahoo → DB。不互相阻塞。"""
+    dxy_web, usdcny_tc, extra = await asyncio.gather(
         _yf_quote_once("DX-Y.NYB", "US"),
-        _yf_quote_once("USDCNY=X", "US"),
+        _fetch_tencent_usdcny(),
         _fetch_gold_extra(),
     )
 
@@ -798,17 +1009,19 @@ async def _fx_block() -> dict[str, Any]:
                 dxy = _quote_miss("DXY")
 
     fx_usdcny: dict[str, Any]
-    if usdcny_web and usdcny_web.get("price") is not None:
-        src = str(usdcny_web.get("source") or "yahoo")
+    if usdcny_tc and usdcny_tc.get("price") is not None:
         await cache_quote(
-            "USDCNY", usdcny_web["price"], usdcny_web.get("change_pct"), src, currency="CNY"
+            "USDCNY", usdcny_tc["price"], usdcny_tc.get("change_pct"), "tencent", currency="CNY"
         )
-        fx_usdcny = _quote_ok("USDCNY", usdcny_web["price"], usdcny_web.get("change_pct"), src)
+        fx_usdcny = usdcny_tc
     else:
-        tc = await _fetch_tencent_usdcny()
-        if tc:
-            await cache_quote("USDCNY", tc["price"], tc.get("change_pct"), "tencent", currency="CNY")
-            fx_usdcny = tc
+        usdcny_web = await _yf_quote_once("USDCNY=X", "US")
+        if usdcny_web and usdcny_web.get("price") is not None:
+            src = str(usdcny_web.get("source") or "yahoo")
+            await cache_quote(
+                "USDCNY", usdcny_web["price"], usdcny_web.get("change_pct"), src, currency="CNY"
+            )
+            fx_usdcny = _quote_ok("USDCNY", usdcny_web["price"], usdcny_web.get("change_pct"), src)
         else:
             cached = await read_quote_cache("USDCNY")
             if cached and cached.get("price"):
@@ -820,7 +1033,7 @@ async def _fx_block() -> dict[str, Any]:
         "dxy": dxy,
         "usdcny": fx_usdcny,
         "source": SRC_FX,
-        "note": "DXY: yahoo→gold-extra→DB；USDCNY: yahoo→腾讯 whUSDCNY→DB",
+        "note": "DXY: yahoo→gold-extra→DB；USDCNY: 腾讯 whUSDCNY→yahoo→DB",
     }
 
 
@@ -1563,7 +1776,7 @@ async def _build_overview() -> dict[str, Any]:
         data_degraded = True
     usdcny_blk = fx.get("usdcny") if isinstance(fx, dict) else None
     if not (isinstance(usdcny_blk, dict) and usdcny_blk.get("price") is not None):
-        notes.append("USDCNY yahoo/腾讯/DB 均未拿到")
+        notes.append("USDCNY 腾讯/yahoo/DB 均未拿到")
 
     date_candidates = [p.get("date") for p in cn_curve if p.get("date")]
     if us_tycr and us_tycr.get("date"):
@@ -1959,8 +2172,9 @@ async def _cached_endpoint(key: str, builder) -> dict[str, Any]:
 
 @router.get("/bond-overview")
 async def bond_overview():
-    """债券看板总览：中债/美债/资金/期货/ETF/汇率。"""
-    return await _cached_endpoint("overview", _build_overview)
+    """债券看板总览：中债/美债/资金/期货/ETF/汇率；盘中字段 60s overlay。"""
+    data = await _cached_endpoint("overview", _build_overview)
+    return await _overlay_intraday(data)
 
 
 def _cn_term(cn_curve: Any, term: str) -> float | None:

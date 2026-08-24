@@ -1,7 +1,8 @@
 """/api/v1/composite/a-share-* — A 股市场看板。
 
 读链：进程内缓存 → 当日 a_share_market_snapshot → 实时聚合。
-盘中（intraday=True 且周一至五 09:15–16:15）：跳过快照、不写快照、内存 TTL 60s。
+盘中（intraday=True 且周一至五 09:15–16:15）：跳过快照、不写快照。
+行情敏感（overview/indices/sentiment/flows）内存 TTL 15s；news 60s。
 盘后：30min 内存缓存 → 快照优先 → 实时聚合并幂等回写。
 聚合函数在 core.a_share_market。
 并发模型：快照/缓存命中走事件循环；实时聚合经 asyncio.to_thread。
@@ -20,6 +21,7 @@ from fastapi import APIRouter, Query
 
 from core.a_share_market import (
     TTL_INTRADAY,
+    TTL_INTRADAY_NEWS,
     annotate_from_snapshot,
     build_ai_daily_brief,
     build_ai_limit_review,
@@ -101,9 +103,10 @@ async def _cached_endpoint(
     snapshot_endpoint: str | None = None,
     *,
     intraday: bool = False,
+    ttl_intraday: float | None = None,
 ) -> dict[str, Any]:
-    """盘中（intraday 且窗口内）：内存 60s 实时，跳过快照读写。
-    盘后：快照优先 + 成功回写，内存 TTL_OK=30min。
+    """盘中（intraday 且窗口内）：内存短 TTL 实时，跳过快照读写。
+    行情敏感默认 15s，资讯 60s。盘后：快照优先 + 成功回写，内存 TTL_OK=30min。
     """
     in_session = bool(intraday) and is_intraday_session()
     hit = _cache_get(key)
@@ -123,7 +126,8 @@ async def _cached_endpoint(
         ok = data.get("success", True) is not False
         if ok and not in_session:
             await asyncio.to_thread(_write_snapshot, snapshot_endpoint, data)
-        ttl = (TTL_INTRADAY if in_session else TTL_OK) if ok else TTL_FAIL
+        live_ttl = TTL_INTRADAY if ttl_intraday is None else float(ttl_intraday)
+        ttl = (live_ttl if in_session else TTL_OK) if ok else TTL_FAIL
         _cache_put(key, data, ttl)
         return data
     except Exception as exc:  # noqa: BLE001
@@ -145,8 +149,8 @@ async def a_share_overview():
 
 @router.get("/a-share-indices")
 async def a_share_indices():
-    """8 宽基实时行情 + 近 3 年 PE/PB 分位 + 风险溢价。"""
-    return await _cached_endpoint("indices", build_indices, "indices")
+    """8 宽基实时行情 + 近 3 年 PE/PB 分位 + 风险溢价。盘中跳过快照。"""
+    return await _cached_endpoint("indices", build_indices, "indices", intraday=True)
 
 
 @router.get("/a-share-sectors")
@@ -169,8 +173,10 @@ async def a_share_sentiment():
 
 @router.get("/a-share-news")
 async def a_share_news():
-    """快讯 / 公告 / 研报 各最新 10 条。"""
-    return await _cached_endpoint("news", build_news, "news")
+    """快讯 / 公告 / 研报 各最新 10 条。盘中读 ths_flash + ASPD，TTL 60s。"""
+    return await _cached_endpoint(
+        "news", build_news, "news", intraday=True, ttl_intraday=TTL_INTRADAY_NEWS
+    )
 
 
 @router.get("/a-share-screener")

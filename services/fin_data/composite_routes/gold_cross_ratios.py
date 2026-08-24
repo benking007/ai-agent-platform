@@ -4,7 +4,8 @@
 
 缓存：
 - 金银铂本地源（precious-metals）60s
-- yfinance / web-quote 相关 6h
+- 矿股现价（GDX/GDXJ/SIL/SILJ）：美股时段腾讯 us* 优先，TTL 60s；非美股时段 yahoo 6h
+- 铜油 yfinance / web-quote 仍 6h
 - yfinance 失败结果缓存 10 分钟，避免 429 连环重打
 - 国内期货主力（mapping + daily）成功 6h / 失败 10min
 
@@ -35,6 +36,7 @@ BJ_TZ = timezone(timedelta(hours=8))
 TTL_PM = 60
 TTL_YF_OK = 6 * 3600
 TTL_YF_FAIL = 10 * 60
+TTL_MINER_LIVE = 60
 OVERALL_TIMEOUT = 8.0
 YF_ITEM_TIMEOUT = 12.0  # yfinance 上游慢（常态 1-8s），2.5s 过紧会导致全部误判超时回退国内口径
 PM_TIMEOUT = 3.0
@@ -198,13 +200,27 @@ async def _fetch_tencent_miner(symbol: str) -> dict[str, Any]:
     }
 
 
+def _us_equity_session(now: datetime | None = None) -> bool:
+    """美股常规时段粗口径（北京 21:00–次日 05:00，周一晚–周六晨）。"""
+    now = now or datetime.now(BJ_TZ)
+    wd = now.weekday()
+    minutes = now.hour * 60 + now.minute
+    if wd <= 4 and minutes >= 21 * 60:
+        return True
+    if 1 <= wd <= 5 and minutes < 5 * 60:
+        return True
+    return False
+
+
 def _miner_mem_ttl(result: dict[str, Any]) -> float:
-    """DB 缓存不伪装新鲜：短 TTL，便于尽快重试 Yahoo/腾讯。"""
+    """矿股现价：美股时段 60s；非时段 yahoo 6h；DB 缓存不伪装新鲜。"""
     src = str(result.get("source") or "")
     if not result.get("available"):
         return TTL_YF_FAIL
     if src.startswith("db_cache:"):
         return TTL_YF_FAIL
+    if src == "tencent" or _us_equity_session():
+        return TTL_MINER_LIVE
     return TTL_YF_OK
 
 
@@ -227,6 +243,12 @@ async def _fetch_yf_quote_uncapped(symbol: str) -> dict[str, Any]:
     cached = _cache_get(cache_key)
     if isinstance(cached, dict):
         return cached
+    if symbol in MINER_SYMBOLS and _us_equity_session():
+        tc = await _fetch_tencent_miner(symbol)
+        if tc.get("available"):
+            await cache_quote(symbol, tc.get("price"), tc.get("change_percent"), "tencent")
+            _cache_put(cache_key, tc, TTL_MINER_LIVE)
+            return tc
     params: dict[str, Any] = {"symbol": symbol, "market": "US"}
     # SIL/SILJ 的 Google 主路径常 10s+ 才 fallback；矿业 ETF 直走 Yahoo v8
     if symbol in MINER_SYMBOLS:
@@ -262,6 +284,8 @@ async def _fetch_yf_quote_uncapped(symbol: str) -> dict[str, Any]:
     }
     if symbol in MINER_SYMBOLS:
         await cache_quote(symbol, price, chg, "yahoo")
+        _cache_put(cache_key, result, _miner_mem_ttl(result))
+        return result
     _cache_put(cache_key, result, TTL_YF_OK)
     return result
 
@@ -742,7 +766,7 @@ async def collect_gold_cross_ratios() -> dict[str, Any]:
         for sym, val in zip(missing_miners, tc_results):
             if isinstance(val, dict) and val.get("available"):
                 quotes[sym] = val
-                _cache_put(f"yf:{sym}", val, TTL_YF_OK)
+                _cache_put(f"yf:{sym}", val, _miner_mem_ttl(val))
                 await cache_quote(
                     sym, val.get("price"), val.get("change_percent"), "tencent"
                 )

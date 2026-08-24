@@ -4,7 +4,8 @@
 但走本地 fin-data 数据栈（免 Alpha Vantage、免 yfinance 限频）。
 
 价差信号（"沪金溢价"）：
-  等效美元金价 = AU 主力 close (¥/g) × 31.1035 / USDCNH bid_close
+  等效美元金价 = AU 主力 close (¥/g) × 31.1035 / 汇率
+  汇率腿：腾讯 whUSDCNY 实时优先，日频 USDCNH.FXCM 作 fallback
   spread_usd   = au_in_usd_per_oz - gc_usd_per_oz
   - > +10 USD/oz：国内需求强劲（实物买盘 / 央行 / 进口配额紧）—— 通常利多金价
   - < -5 USD/oz：套利窗口或国内疲软
@@ -92,6 +93,59 @@ async def _fetch_au_daily(au_ts: str, trade_date: str | None) -> dict[str, Any] 
         return None
     items = (d or {}).get("items") or []
     return items[0] if items else None
+
+
+async def _fetch_usdcny_live() -> dict[str, Any] | None:
+    """腾讯 whUSDCNY 实时汇率；失败返回 None，由日频 USDCNH 兜底。"""
+    try:
+        d = await fetch_json("/api/v1/realtime/quotes", {"symbols": "whUSDCNY"})
+    except Exception:
+        return None
+    items = (d or {}).get("items") or []
+    it = None
+    if isinstance(items, dict):
+        it = items.get("whUSDCNY")
+    elif isinstance(items, list):
+        for cand in items:
+            if isinstance(cand, dict) and str(cand.get("symbol") or "") == "whUSDCNY":
+                it = cand
+                break
+        if it is None and items and isinstance(items[0], dict):
+            it = items[0]
+    if not isinstance(it, dict):
+        return None
+    try:
+        last = float(it.get("last") or it.get("price") or 0)
+    except (TypeError, ValueError):
+        return None
+    if last <= 0:
+        return None
+    chg = it.get("change_percent") or it.get("change_pct")
+    try:
+        change_pct = float(chg) if chg is not None else None
+    except (TypeError, ValueError):
+        change_pct = None
+    return {
+        "available": True,
+        "rate": last,
+        "change_pct": change_pct,
+        "source": "tencent:whUSDCNY",
+        "time": it.get("time") or "",
+    }
+
+
+def _fx_rate(live: dict[str, Any] | None, daily: dict[str, Any] | None) -> tuple[float | None, str]:
+    if live and live.get("rate"):
+        return float(live["rate"]), "tencent:whUSDCNY"
+    if daily:
+        bid = daily.get("bid_close") or daily.get("ask_close") or daily.get("close")
+        try:
+            n = float(bid) if bid is not None else 0.0
+        except (TypeError, ValueError):
+            n = 0.0
+        if n > 0:
+            return n, "tushare:USDCNH"
+    return None, ""
 
 
 async def _fetch_usdcnh(trade_date: str | None) -> dict[str, Any] | None:
@@ -237,46 +291,47 @@ async def gold_spread(
             "detail": "无法解析 AU 主力合约",
         }
 
-    au_daily, fx_daily, gc_rt, xau_rt, au9999_rt, holdings = await asyncio.gather(
+    au_daily, fx_live, fx_daily, gc_rt, xau_rt, au9999_rt, holdings = await asyncio.gather(
         _fetch_au_daily(au_main, trade_date),
+        _fetch_usdcny_live(),
         _fetch_usdcnh(trade_date),
         _fetch_gc_realtime(),
         _fetch_xau_usd(),
         _fetch_au9999(),
         _fetch_holding_top20(trade_date),
     )
+    fx_rate, fx_src = _fx_rate(fx_live, fx_daily)
 
     # 主信号：Au99.99 现货 vs hf_XAU 伦敦金 spot（真"沪金溢价"，无 contango）
     spread_block: dict[str, Any] = {"available": False}
-    if au9999_rt and xau_rt and fx_daily:
-        usdcnh = fx_daily.get("bid_close") or fx_daily.get("ask_close")
-        if usdcnh:
-            au_spot_in_usd_per_oz = round(au9999_rt * TROY_OZ_PER_G / usdcnh, 2)
-            spread_usd = round(au_spot_in_usd_per_oz - xau_rt, 2)
-            spread_pct = round(spread_usd / xau_rt * 100, 3)
-            spread_block = {
-                "available": True,
-                "basis": "Au99.99 spot ¥/g vs hf_XAU spot USD/oz (real premium, no contango)",
-                "au9999_cny_per_g": au9999_rt,
-                "usdcnh": usdcnh,
-                "au_equiv_usd_per_oz": au_spot_in_usd_per_oz,
-                "xau_usd_per_oz": xau_rt,
-                "spread_usd_per_oz": spread_usd,
-                "spread_pct": spread_pct,
-                "flag": _spread_flag(spread_usd),
-                "thresholds": {
-                    "high_premium": PREMIUM_HIGH,
-                    "discount_low": DISCOUNT_LOW,
-                },
-            }
+    if au9999_rt and xau_rt and fx_rate:
+        au_spot_in_usd_per_oz = round(au9999_rt * TROY_OZ_PER_G / fx_rate, 2)
+        spread_usd = round(au_spot_in_usd_per_oz - xau_rt, 2)
+        spread_pct = round(spread_usd / xau_rt * 100, 3)
+        spread_block = {
+            "available": True,
+            "basis": "Au99.99 spot ¥/g vs hf_XAU spot USD/oz (real premium, no contango)",
+            "au9999_cny_per_g": au9999_rt,
+            "usdcnh": fx_rate,
+            "fx_rate": fx_rate,
+            "fx_source": fx_src,
+            "au_equiv_usd_per_oz": au_spot_in_usd_per_oz,
+            "xau_usd_per_oz": xau_rt,
+            "spread_usd_per_oz": spread_usd,
+            "spread_pct": spread_pct,
+            "flag": _spread_flag(spread_usd),
+            "thresholds": {
+                "high_premium": PREMIUM_HIGH,
+                "discount_low": DISCOUNT_LOW,
+            },
+        }
 
     # 辅助：AU 主力期货 vs GC（含 contango，仅作参考）
     fut_spread_block: dict[str, Any] = {"available": False}
-    if au_daily and fx_daily and gc_rt:
+    if au_daily and fx_rate and gc_rt:
         au_close = au_daily.get("close")
-        usdcnh = fx_daily.get("bid_close") or fx_daily.get("ask_close")
-        if au_close and usdcnh:
-            au_fut_in_usd = round(au_close * TROY_OZ_PER_G / usdcnh, 2)
+        if au_close:
+            au_fut_in_usd = round(au_close * TROY_OZ_PER_G / fx_rate, 2)
             fut_spread = round(au_fut_in_usd - gc_rt, 2)
             fut_spread_block = {
                 "available": True,
@@ -285,6 +340,7 @@ async def gold_spread(
                 "au_fut_equiv_usd_per_oz": au_fut_in_usd,
                 "gc_usd_per_oz": gc_rt,
                 "fut_spread_usd_per_oz": fut_spread,
+                "fx_source": fx_src,
             }
 
     oi_summary = _summarize_holdings(holdings)
@@ -311,7 +367,9 @@ async def gold_spread(
         "au9999_spot_cny_per_g": au9999_rt,
         "xau_spot_usd_per_oz": xau_rt,
         "gc_fut_usd_per_oz": gc_rt,
+        "usdcny": fx_live or {"available": False, "_note": "whUSDCNY 未取到"},
         "usdcnh": fx_daily or {"available": False, "_note": "未取到 USDCNH"},
+        "fx_source": fx_src or "unavailable",
         "spread": spread_block,
         "fut_spread_ref": fut_spread_block,
         "oi_summary": oi_summary,

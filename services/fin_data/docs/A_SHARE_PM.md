@@ -31,7 +31,7 @@
 | 本地 | `market_daily_basic` | 筛选 PE/PB/市值/换手；crawl 破净/低价 | 只读 |
 | tushare | `new_share` / `share_float` / `stk_holdertrade` / `repurchase` / `hm_detail` | IPO / 解禁 / 增减持 / 回购 / 游资 | 否 |
 | 基金看板 | `/api/v1/composite/fund-market-etf` | 资金流向 tab ETF 份额 | 否 |
-| 本地 | `text_news_flash` / `text_announcement` / `text_research_report` | 资讯三列 | 只读 |
+| 本地 | `text_news_flash`（优先）/ 老表 `ths_flash` 回退 / `text_announcement` / `text_research_report` | 资讯三列快讯+公告+研报 | 只读 |
 | 本地 | `bond_curve_daily.cn_10y` | 风险溢价 | 只读 |
 | 情绪 | `/api/v1/sentiment/analysis` | composite_score 温度计 30% | 否 |
 | fin-data MySQL | `a_share_market_snapshot` | 15 端点预聚合 JSON | cron / 实时回写 |
@@ -121,6 +121,7 @@ GET /a-share-*
 ## 9. 缺口 note（如实）
 
 - 主力资金市场级排行暂缺（东财直连受限），个股级走 ASPD
+- 快讯：`crawl_ths_flash.py` 在 `FIN_DATA_LEGACY_WRITE=0` 时只写 `text_news_flash`（`/a-share-news` 新表优先）。老表 `ths_flash` 停更属预期，不是采集挂了。上游问财/同花顺不可用时快讯可空，全球资讯仍走 ASPD `/api/v1/aspd/news/global`，不伪造。失败可在 `cron_logs`（source_id=`ths_flash`）和 `crawl/data/ths_flash/state.json` 的 `last_error` 观察。
 - 行业日线常 T+1：note「行业数据截至 X」
 - 成交额 20 日均不足 5 日：量能因子缺省并重归一
 - 250 日窗口不足的标的不计入 250 日新高新低

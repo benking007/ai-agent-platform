@@ -11,18 +11,68 @@
   var formatTime = FD.formatTime;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
 
-  var POLL_MS = 60000;
+  var OVERVIEW_POLL_MS = 60000;
+  var QUOTE_POLL_MS = 5000;
   var API_TIMEOUT = 30000;
+  var QUOTE_TIMEOUT = 8000;
   var NEWS_LIMIT = 8;
 
-  var _pollTimer = null;
+  var QUOTE_INDEX = [
+    { key: 'DJI', symbol: 'usDJI' },
+    { key: 'SPX', symbol: 'usINX' },
+    { key: 'IXIC', symbol: 'usIXIC' },
+    { key: 'NDX', symbol: 'usNDX' },
+    { key: 'RUT', symbol: 'usIWM' },
+    { key: 'SOX', symbol: 'usSMH' }
+  ];
+  var QUOTE_SECTORS = [
+    'usXLK', 'usXLF', 'usXLE', 'usXLV', 'usXLY', 'usXLP',
+    'usXLI', 'usXLU', 'usXLRE', 'usXLC', 'usXLB'
+  ];
+  var QUOTE_EXTRA = ['usTLT', 'usHYG'];
+  var STOCK_POOL = [
+    'usAAPL', 'usMSFT', 'usNVDA', 'usGOOGL', 'usAMZN', 'usMETA',
+    'usTSLA', 'usAVGO', 'usJPM', 'usLLY', 'usBRK.B', 'usWMT', 'usXOM', 'usNFLX'
+  ];
+
+  var _overviewTimer = null;
+  var _quoteTimer = null;
+  var _quotePollMs = QUOTE_POLL_MS;
   var _visHandler = null;
   var _hashHandler = null;
   var _visObs = null;
   var _loadSeq = 0;
+  var _quoteSeq = 0;
   var _overview = null;
+  var _liveQuotes = null;
   var _aiSummary = null;
   var _aiTried = false;
+
+  function quoteSymbolList() {
+    var out = [];
+    var i;
+    for (i = 0; i < QUOTE_INDEX.length; i++) out.push(QUOTE_INDEX[i].symbol);
+    for (i = 0; i < QUOTE_SECTORS.length; i++) out.push(QUOTE_SECTORS[i]);
+    for (i = 0; i < QUOTE_EXTRA.length; i++) out.push(QUOTE_EXTRA[i]);
+    for (i = 0; i < STOCK_POOL.length; i++) out.push(STOCK_POOL[i]);
+    return out;
+  }
+
+  var QUOTE_SYMBOLS = quoteSymbolList().join(',');
+
+  function isUsMarketOpenLocal() {
+    if (_overview && typeof _overview.market_open === 'boolean') return !!_overview.market_open;
+    var now = new Date();
+    var wd = now.getDay();
+    var hm = now.getHours() * 60 + now.getMinutes();
+    if (hm >= 21 * 60 + 30) return wd === 0 || (wd >= 1 && wd <= 5);
+    if (hm < 4 * 60) return wd >= 1 && wd <= 6;
+    return false;
+  }
+
+  function currentQuotePollMs() {
+    return isUsMarketOpenLocal() ? QUOTE_POLL_MS : OVERVIEW_POLL_MS;
+  }
 
   function dash(v, digits) {
     if (v == null || v === '') return '—';
@@ -102,17 +152,32 @@
   }
 
   function startPoll() {
-    stopPoll();
-    _pollTimer = setInterval(function () {
-      if (!isBoardVisible()) return;
-      loadBoard(false, false);
-    }, POLL_MS);
+    if (!_overviewTimer) {
+      _overviewTimer = setInterval(function () {
+        if (isBoardVisible()) loadBoard(false, false);
+      }, OVERVIEW_POLL_MS);
+    }
+    var want = currentQuotePollMs();
+    if (_quoteTimer && _quotePollMs !== want) {
+      clearInterval(_quoteTimer);
+      _quoteTimer = null;
+    }
+    if (!_quoteTimer) {
+      _quotePollMs = want;
+      _quoteTimer = setInterval(function () {
+        if (isBoardVisible()) loadQuotes();
+      }, _quotePollMs);
+    }
   }
 
   function stopPoll() {
-    if (_pollTimer) {
-      clearInterval(_pollTimer);
-      _pollTimer = null;
+    if (_overviewTimer) {
+      clearInterval(_overviewTimer);
+      _overviewTimer = null;
+    }
+    if (_quoteTimer) {
+      clearInterval(_quoteTimer);
+      _quoteTimer = null;
     }
   }
 
@@ -212,6 +277,13 @@
     document.head.appendChild(style);
   }
 
+  function mmdd(v) {
+    var s = String(v || '');
+    if (s.length >= 10 && s.charAt(4) === '-') return s.slice(5, 10);
+    if (s.length >= 8 && /^\d{8}/.test(s)) return s.slice(4, 6) + '-' + s.slice(6, 8);
+    return s;
+  }
+
   function renderMeta(data) {
     var meta = $('us-board-meta');
     if (!meta) return;
@@ -220,8 +292,16 @@
       return;
     }
     var parts = [];
-    if (data.us_trade_date) parts.push('数据日期 ' + data.us_trade_date);
-    parts.push(data.market_open ? '盘中' : '已收盘');
+    if (data.market_open) {
+      parts.push('行情实时');
+      if (data.daily_as_of) parts.push('日线截至 ' + mmdd(data.daily_as_of));
+    } else {
+      if (data.us_trade_date) parts.push('数据日期 ' + data.us_trade_date);
+      parts.push('已收盘');
+      if (data.daily_as_of && data.daily_as_of !== data.us_trade_date) {
+        parts.push('日线截至 ' + mmdd(data.daily_as_of));
+      }
+    }
     if (data.as_of) {
       var asOf = formatTime ? formatTime(data.as_of) : data.as_of;
       parts.push('刷新 ' + asOf);
@@ -427,20 +507,120 @@
     return box;
   }
 
-  function renderBoard(root, data, ai) {
+  function quoteMap(resp) {
+    var map = {};
+    var list = arrOf(resp && resp.items);
+    var i, it, sym;
+    for (i = 0; i < list.length; i++) {
+      it = list[i];
+      sym = it && it.symbol;
+      if (sym) map[sym] = it;
+    }
+    return map;
+  }
+
+  function buildLiveStocks(map) {
+    var rows = [];
+    var i, tsym, q, pct, price;
+    for (i = 0; i < STOCK_POOL.length; i++) {
+      tsym = STOCK_POOL[i];
+      q = map[tsym];
+      if (!q) continue;
+      pct = Number(q.change_percent);
+      price = Number(q.last);
+      if (!isFinite(pct) || !isFinite(price)) continue;
+      rows.push({
+        symbol: tsym.slice(2),
+        name: q.name || tsym.slice(2),
+        price: price,
+        change_pct: pct
+      });
+    }
+    rows.sort(function (a, b) { return b.change_pct - a.change_pct; });
+    return {
+      gainers: rows.slice(0, 5),
+      losers: rows.length >= 5 ? rows.slice(-5).reverse() : rows.slice().reverse()
+    };
+  }
+
+  function applyLiveQuotes(data, quotesResp) {
+    if (!data || !quotesResp) return data;
+    var map = quoteMap(quotesResp);
+    var items = itemsOf(data);
+    var indices = arrOf(items.indices);
+    var i, it, q, spxPct, sectors, tsym, rel;
+    spxPct = null;
+    for (i = 0; i < indices.length; i++) {
+      it = indices[i];
+      q = it && map[it.symbol];
+      if (q) {
+        if (q.last != null) it.price = q.last;
+        if (q.change != null) it.change = q.change;
+        if (q.change_percent != null) it.change_pct = q.change_percent;
+      }
+      if (it && it.key === 'SPX') spxPct = Number(it.change_pct);
+    }
+    sectors = arrOf(items.sectors);
+    for (i = 0; i < sectors.length; i++) {
+      it = sectors[i];
+      tsym = it && it.symbol ? ('us' + it.symbol) : '';
+      q = tsym ? map[tsym] : null;
+      if (!q) continue;
+      if (q.last != null) it.price = q.last;
+      if (q.change_percent != null) it.change_pct = q.change_percent;
+      if (isFinite(spxPct) && q.change_percent != null) {
+        rel = Number(q.change_percent) - spxPct;
+        it.rel_spx = Math.round(rel * 100) / 100;
+      }
+    }
+    var liveStocks = buildLiveStocks(map);
+    if (liveStocks.gainers && liveStocks.gainers.length) items.stocks = liveStocks;
+    if (items.rates) {
+      if (map.usTLT && map.usTLT.change_percent != null) items.rates.tlt_pct = map.usTLT.change_percent;
+      if (map.usHYG && map.usHYG.change_percent != null) items.rates.hyg_pct = map.usHYG.change_percent;
+    }
+    return data;
+  }
+
+  function mergedOverview() {
+    if (!_overview) return null;
+    if (!_liveQuotes) return _overview;
+    return applyLiveQuotes(_overview, _liveQuotes);
+  }
+
+  function fillSlot(id, node) {
+    var slot = document.getElementById(id);
+    if (!slot) return;
+    slot.innerHTML = '';
+    if (node) slot.appendChild(node);
+  }
+
+  function renderBoard(root, data, ai, quoteOnly) {
     var items = itemsOf(data);
     renderMeta(data);
-    root.innerHTML = '';
-    root.appendChild(el('div', { className: 'us-board' },
-      renderAiCard(data, ai),
-      renderIndices(items),
-      renderStatus(items),
-      renderSectors(items),
-      renderStocks(items),
-      renderRates(items),
-      renderNews(items),
-      renderNotes(data)
-    ));
+    if (!root.querySelector('.us-board')) {
+      root.innerHTML = '';
+      root.appendChild(el('div', { className: 'us-board' },
+        el('div', { id: 'us-board-ai-slot' }),
+        el('div', { id: 'us-board-idx-slot' }),
+        el('div', { id: 'us-board-status-slot' }),
+        el('div', { id: 'us-board-sec-slot' }),
+        el('div', { id: 'us-board-stk-slot' }),
+        el('div', { id: 'us-board-rates-slot' }),
+        el('div', { id: 'us-board-news-slot' }),
+        el('div', { id: 'us-board-notes-slot' })
+      ));
+    }
+    if (!quoteOnly) {
+      fillSlot('us-board-ai-slot', renderAiCard(data, ai));
+      fillSlot('us-board-status-slot', renderStatus(items));
+      fillSlot('us-board-news-slot', renderNews(items));
+      fillSlot('us-board-notes-slot', renderNotes(data));
+    }
+    fillSlot('us-board-idx-slot', renderIndices(items));
+    fillSlot('us-board-sec-slot', renderSectors(items));
+    fillSlot('us-board-stk-slot', renderStocks(items));
+    fillSlot('us-board-rates-slot', renderRates(items));
   }
 
   async function loadBoard(withAi, showSpin) {
@@ -467,7 +647,7 @@
         return;
       }
       _overview = ov;
-      renderBoard(root, _overview, _aiSummary);
+      renderBoard(root, mergedOverview(), _aiSummary, false);
     } catch (err) {
       if (seq !== _loadSeq) return;
       console.error('[us-board] overview error:', err);
@@ -485,16 +665,32 @@
         if (seq !== _loadSeq) return;
         _aiTried = true;
         _aiSummary = ai;
-        renderBoard(root, _overview, _aiSummary);
+        renderBoard(root, mergedOverview(), _aiSummary, false);
       } catch (err) {
         if (seq !== _loadSeq) return;
         console.error('[us-board] ai-summary error:', err);
         _aiTried = true;
         _aiSummary = { success: false, note: 'AI 回顾加载失败，已改用规则摘要' };
-        renderBoard(root, _overview, _aiSummary);
+        renderBoard(root, mergedOverview(), _aiSummary, false);
       }
     }
     syncPoll();
+  }
+
+  async function loadQuotes() {
+    var root = $('us-board-root');
+    if (!root || !_overview) return;
+    var seq = ++_quoteSeq;
+    try {
+      var resp = await api('realtime/quotes?symbols=' + QUOTE_SYMBOLS, { timeoutMs: QUOTE_TIMEOUT });
+      if (seq !== _quoteSeq) return;
+      if (!resp || !arrOf(resp.items).length) return;
+      _liveQuotes = resp;
+      renderBoard(root, mergedOverview(), _aiSummary, true);
+    } catch (err) {
+      if (seq !== _quoteSeq) return;
+      console.error('[us-board] quotes error:', err);
+    }
   }
 
   function bindRefresh() {

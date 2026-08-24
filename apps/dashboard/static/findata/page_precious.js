@@ -47,6 +47,9 @@
   var _extraController = null;
   var _extraRequestSeq = 0;
   var _extraActive = false;
+  var _minerTimer = null;
+  var MINER_POLL_MS = 60000;
+  var _lastPmItems = [];
   var _extraChartMetric = 'gld';
   var _extraChartSeq = 0;
   var EXTRA_METRIC_META = {
@@ -74,10 +77,10 @@
 
   function init() {
     bindRefreshBtn();
-    bindGoldMinerRefreshBtn();
     bindSgeRefreshBtn();
     bindGoldSpreadRefreshBtn();
     ensurePreciousMvpDom();
+    bindGoldMinerRefreshBtn();
     bindMacroRefreshBtn();
     bindAuFutRefreshBtn();
     bindPmNewsRefreshBtn();
@@ -94,6 +97,7 @@
     startAuAuxRefresh();
     startPmNewsRefresh();
     startExtraRefresh();
+    startMinerPoll();
     return function cleanupPrecious() {
       stopPolling();
       unbindPreciousPollVisibility();
@@ -102,6 +106,7 @@
       stopAuAuxRefresh();
       stopPmNewsRefresh();
       stopExtraRefresh();
+      stopMinerPoll();
       hideMoveAttributionBar();
       disposePmCharts();
       _extraChartMetric = 'gld';
@@ -286,6 +291,8 @@
       } else {
         updateGrid(items);
       }
+      _lastPmItems = items;
+      overlayExtraSpots(items);
     } catch (err) {
       console.error('[precious] load error:', err);
       if (fullRebuild) {
@@ -698,18 +705,68 @@
     return (n >= 0 ? '+' : '') + n.toFixed(2) + ' USD/oz';
   }
 
-  async function loadGoldMinerSpread(btn) {
+  function startMinerPoll() {
+    stopMinerPoll();
+    _minerTimer = setInterval(function () {
+      if (!isPreciousPageVisible()) return;
+      loadGoldMinerSpread(null, { silent: true });
+      fetchCrossRatios();
+    }, MINER_POLL_MS);
+  }
+
+  function stopMinerPoll() {
+    if (_minerTimer) { clearInterval(_minerTimer); _minerTimer = null; }
+  }
+
+  function overlayExtraSpots(items) {
+    var xau = null;
+    var xag = null;
+    var i;
+    for (i = 0; i < (items || []).length; i++) {
+      if (!items[i]) continue;
+      if (items[i].product_key === 'hf_XAU') xau = items[i];
+      if (items[i].product_key === 'hf_XAG') xag = items[i];
+    }
+    patchExtraSpotTab('xau_usd', xau);
+    patchExtraSpotTab('xag_usd', xag);
+  }
+
+  function patchExtraSpotTab(metric, item) {
+    var box = $('gold-extra-content');
+    if (!box || !item || item.current_price == null) return;
+    var tab = box.querySelector('[data-extra-metric="' + metric + '"]');
+    if (!tab) return;
+    var price = Number(item.current_price);
+    if (!Number.isFinite(price)) return;
+    var pct = item.change_percent;
+    var valEl = tab.querySelector('.gold-miner-metric-value');
+    var noteEl = tab.querySelector('.text-muted');
+    var badge = tab.querySelector('.badge');
+    if (valEl) valEl.textContent = fmtFixed(price, 2) + ' USD/oz';
+    if (noteEl) {
+      noteEl.textContent = (pct != null && !isNaN(pct) ? signedPctText(pct) + ' · ' : '') +
+        'realtime/precious-metals overlay';
+    }
+    if (badge) {
+      badge.className = 'badge ' + (Number(pct) < 0 ? 'badge-warning' : 'badge-success');
+      badge.textContent = Number.isFinite(Number(pct)) ? tonFlag(pct) : 'OK';
+    }
+  }
+
+  async function loadGoldMinerSpread(btn, opts) {
     var box = $('gold-miner-spread-content');
     if (!box) return;
+    opts = opts || {};
+    var silent = !!opts.silent;
     var origText = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '刷新中…'; }
-    showLoading(box);
+    if (!silent) showLoading(box);
     try {
       var data = await api('composite/gold-miner-spread?window=90', { timeoutMs: 18000 });
       renderGoldMinerSpread(box, data || {});
     } catch (err) {
       console.error('[precious] gold miner spread error:', err);
-      showError(box, '金矿背离数据加载失败：' + err.message);
+      if (!silent) showError(box, '金矿背离数据加载失败：' + err.message);
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = origText || '刷新'; }
     }
@@ -819,6 +876,7 @@
       else if (header) header.insertAdjacentElement('afterend', note);
       else page.insertBefore(note, page.firstChild);
     }
+    ensureGoldMinerSpreadCard(page);
     if ($('gold-macro-content')) return;
     page.append(
       extraCard('gold-macro-card', '宏观驱动', 'gold-macro-meta', 'gold-macro-refresh-btn', 'gold-macro-content'),
@@ -827,6 +885,26 @@
       extraCard('pm-ratio-card', '比价', 'pm-ratio-meta', 'pm-ratio-refresh-btn', 'pm-ratio-content'),
       extraCard('gold-extra-card', '资金持仓与库存', 'gold-extra-meta', 'gold-extra-refresh-btn', 'gold-extra-content'),
     );
+  }
+
+  function ensureGoldMinerSpreadCard(page) {
+    if ($('gold-miner-spread-content')) return;
+    var card = el('div', { className: 'card', id: 'gold-miner-spread-card', style: { marginTop: '12px' } },
+      el('div', { className: 'card-header' },
+        el('h4', { className: 'card-title' }, '金矿股 vs 金价背离'),
+        el('button', { className: 'btn btn-secondary btn-sm', id: 'gold-miner-refresh-btn' }, '刷新'),
+      ),
+      el('div', { id: 'gold-miner-spread-content' }),
+    );
+    var list = $('precious-list');
+    var sge = $('sge-spot-card');
+    var anchor = sge || list;
+    if (anchor && anchor.parentNode === page) {
+      if (anchor.nextSibling) page.insertBefore(card, anchor.nextSibling);
+      else page.appendChild(card);
+    } else {
+      page.appendChild(card);
+    }
   }
 
   function extraCard(cardId, title, metaId, btnId, contentId) {
@@ -2145,6 +2223,7 @@
       extraMetricCell('TIPS 10Y', '--', 'NA', '点击查看走势', 'tips_10y'),
     );
     box.append(metrics);
+    overlayExtraSpots(_lastPmItems);
     if (chartWrap) box.appendChild(chartWrap);
     if (hint) box.appendChild(hint);
     var lines = data.interpretation || [];

@@ -12,17 +12,69 @@
   var formatTime = FD.formatTime;
   var showLoading = FD.showLoading, showEmpty = FD.showEmpty, showError = FD.showError;
 
-  var POLL_MS = 60000;
+  var OVERVIEW_POLL_MS = 60000;
+  var QUOTE_POLL_MS = 5000;
   var API_TIMEOUT = 30000;
+  var QUOTE_TIMEOUT = 8000;
 
-  var _pollTimer = null;
+  var QUOTE_INDEX = [
+    { key: 'HSI', symbol: 'hkHSI', name: '恒生指数' },
+    { key: 'HSTECH', symbol: 'hkHSTECH', name: '恒生科技' },
+    { key: 'HSCEI', symbol: 'hkHSCEI', name: '国企指数' }
+  ];
+  var QUOTE_VHSI = 'hkVHSI';
+  var QUOTE_USDHKD = 'whUSDHKD';
+  var SECTOR_POOL = {
+    '科技': ['hk00700', 'hk09988', 'hk03690', 'hk01810', 'hk09618', 'hk01024'],
+    '金融': ['hk00005', 'hk01299', 'hk00939', 'hk02318', 'hk00388'],
+    '能源': ['hk00883', 'hk00857', 'hk00386'],
+    '医药': ['hk02269', 'hk01093', 'hk06160'],
+    '消费': ['hk02020', 'hk02331', 'hk09633'],
+    '地产': ['hk00016', 'hk00012', 'hk01109'],
+    '电信公用': ['hk00941', 'hk00728', 'hk00002']
+  };
+  var STOCK_POOL = [
+    'hk00700', 'hk09988', 'hk03690', 'hk01810', 'hk09618', 'hk01024',
+    'hk00005', 'hk01299', 'hk00939', 'hk02318', 'hk00388',
+    'hk00883', 'hk00857', 'hk00386', 'hk02269', 'hk01093', 'hk06160',
+    'hk02020', 'hk02331', 'hk09633', 'hk00016', 'hk00012', 'hk01109',
+    'hk00941', 'hk00728', 'hk00002', 'hk09999', 'hk09626', 'hk09888'
+  ];
+
+  var _overviewTimer = null;
+  var _quoteTimer = null;
   var _visHandler = null;
   var _hashHandler = null;
   var _visObs = null;
   var _loadSeq = 0;
+  var _quoteSeq = 0;
   var _overview = null;
+  var _liveQuotes = null;
   var _aiSummary = null;
   var _aiTried = false;
+
+  function quoteSymbolList() {
+    var seen = {};
+    var out = [];
+    function add(sym) {
+      if (!sym || seen[sym]) return;
+      seen[sym] = 1;
+      out.push(sym);
+    }
+    var i, name, members;
+    for (i = 0; i < QUOTE_INDEX.length; i++) add(QUOTE_INDEX[i].symbol);
+    add(QUOTE_VHSI);
+    add(QUOTE_USDHKD);
+    for (name in SECTOR_POOL) {
+      if (!Object.prototype.hasOwnProperty.call(SECTOR_POOL, name)) continue;
+      members = SECTOR_POOL[name];
+      for (i = 0; i < members.length; i++) add(members[i]);
+    }
+    for (i = 0; i < STOCK_POOL.length; i++) add(STOCK_POOL[i]);
+    return out;
+  }
+
+  var QUOTE_SYMBOLS = quoteSymbolList().join(',');
 
   function dash(v, digits) {
     if (v == null || v === '') return '—';
@@ -84,16 +136,26 @@
   }
 
   function startPoll() {
-    if (_pollTimer) return;
-    _pollTimer = setInterval(function () {
-      if (isBoardVisible()) loadBoard(false, false);
-    }, POLL_MS);
+    if (!_overviewTimer) {
+      _overviewTimer = setInterval(function () {
+        if (isBoardVisible()) loadBoard(false, false);
+      }, OVERVIEW_POLL_MS);
+    }
+    if (!_quoteTimer) {
+      _quoteTimer = setInterval(function () {
+        if (isBoardVisible()) loadQuotes();
+      }, QUOTE_POLL_MS);
+    }
   }
 
   function stopPoll() {
-    if (_pollTimer) {
-      clearInterval(_pollTimer);
-      _pollTimer = null;
+    if (_overviewTimer) {
+      clearInterval(_overviewTimer);
+      _overviewTimer = null;
+    }
+    if (_quoteTimer) {
+      clearInterval(_quoteTimer);
+      _quoteTimer = null;
     }
   }
 
@@ -188,6 +250,13 @@
     document.head.appendChild(style);
   }
 
+  function mmdd(v) {
+    var s = String(v || '');
+    if (s.length >= 10 && s.charAt(4) === '-') return s.slice(5, 10);
+    if (s.length >= 8 && /^\d{8}/.test(s)) return s.slice(4, 6) + '-' + s.slice(6, 8);
+    return s;
+  }
+
   function renderMeta(data) {
     var meta = $('hk-board-meta');
     if (!meta) return;
@@ -196,7 +265,15 @@
       return;
     }
     var parts = [];
-    if (data.hk_trade_date) parts.push('数据日期 ' + data.hk_trade_date);
+    if (data.market_open) {
+      parts.push('行情实时');
+      if (data.daily_as_of) parts.push('日线截至 ' + mmdd(data.daily_as_of));
+    } else {
+      if (data.hk_trade_date) parts.push('数据日期 ' + data.hk_trade_date);
+      if (data.daily_as_of && data.daily_as_of !== data.hk_trade_date) {
+        parts.push('日线截至 ' + mmdd(data.daily_as_of));
+      }
+    }
     if (data.as_of) {
       var asOf = formatTime ? formatTime(data.as_of) : data.as_of;
       parts.push('刷新 ' + asOf);
@@ -454,19 +531,132 @@
     );
   }
 
-  function renderBoard(root, data, ai) {
+  function quoteMap(resp) {
+    var map = {};
+    var list = arrOf(resp && resp.items);
+    var i, it, sym;
+    for (i = 0; i < list.length; i++) {
+      it = list[i];
+      sym = it && it.symbol;
+      if (sym) map[sym] = it;
+    }
+    return map;
+  }
+
+  function buildLiveSectors(map) {
+    var out = [];
+    var name, members, i, pcts, total, q, pct;
+    for (name in SECTOR_POOL) {
+      if (!Object.prototype.hasOwnProperty.call(SECTOR_POOL, name)) continue;
+      members = SECTOR_POOL[name];
+      pcts = [];
+      total = 0;
+      for (i = 0; i < members.length; i++) {
+        q = map[members[i]];
+        pct = q ? Number(q.change_percent) : NaN;
+        if (isFinite(pct)) {
+          pcts.push(pct);
+          total += pct;
+        }
+      }
+      out.push({
+        name: name,
+        change_pct: pcts.length ? Math.round(total / pcts.length * 100) / 100 : null,
+        member_count: pcts.length || members.length,
+        avg: pcts.length ? true : null
+      });
+    }
+    return out;
+  }
+
+  function buildLiveStocks(map) {
+    var rows = [];
+    var i, tsym, q, pct, price;
+    for (i = 0; i < STOCK_POOL.length; i++) {
+      tsym = STOCK_POOL[i];
+      q = map[tsym];
+      if (!q) continue;
+      pct = Number(q.change_percent);
+      price = Number(q.last);
+      if (!isFinite(pct) || !isFinite(price)) continue;
+      rows.push({
+        symbol: tsym.slice(2),
+        name: q.name || tsym.slice(2),
+        price: price,
+        change_pct: pct
+      });
+    }
+    rows.sort(function (a, b) { return b.change_pct - a.change_pct; });
+    return {
+      gainers: rows.slice(0, 5),
+      losers: rows.length >= 5 ? rows.slice(-5).reverse() : rows.slice().reverse()
+    };
+  }
+
+  function applyLiveQuotes(data, quotesResp) {
+    if (!data || !quotesResp) return data;
+    var map = quoteMap(quotesResp);
+    var items = itemsOf(data);
+    var indices = arrOf(items.indices);
+    var i, it, q;
+    for (i = 0; i < indices.length; i++) {
+      it = indices[i];
+      q = it && map[it.symbol];
+      if (!q) continue;
+      if (q.last != null) it.price = q.last;
+      if (q.change != null) it.change = q.change;
+      if (q.change_percent != null) it.change_pct = q.change_percent;
+    }
+    var liveSectors = buildLiveSectors(map);
+    var liveStocks = buildLiveStocks(map);
+    if (liveSectors.some(function (s) { return s.change_pct != null; })) items.sectors = liveSectors;
+    if (liveStocks.gainers && liveStocks.gainers.length) items.stocks = liveStocks;
+    if (items.sentiment && map[QUOTE_VHSI] && map[QUOTE_VHSI].last != null) {
+      items.sentiment.vhsi = map[QUOTE_VHSI].last;
+    }
+    if (items.rates && map[QUOTE_USDHKD] && map[QUOTE_USDHKD].last != null) {
+      items.rates.usd_hkd = map[QUOTE_USDHKD].last;
+    }
+    return data;
+  }
+
+  function mergedOverview() {
+    if (!_overview) return null;
+    if (!_liveQuotes) return _overview;
+    return applyLiveQuotes(_overview, _liveQuotes);
+  }
+
+  function fillSlot(id, node) {
+    var slot = document.getElementById(id);
+    if (!slot) return;
+    slot.innerHTML = '';
+    if (node) slot.appendChild(node);
+  }
+
+  function renderBoard(root, data, ai, quoteOnly) {
     var items = itemsOf(data);
     renderMeta(data);
-    root.innerHTML = '';
-    root.appendChild(el('div', { className: 'hk-board' },
-      renderAiCard(data, ai),
-      renderIndices(items),
-      renderStatus(items),
-      renderSectors(items),
-      renderStocks(items),
-      renderNews(items),
-      renderNotes(data)
-    ));
+    if (!root.querySelector('.hk-board')) {
+      root.innerHTML = '';
+      root.appendChild(el('div', { className: 'hk-board' },
+        el('div', { id: 'hk-board-ai-slot' }),
+        el('div', { id: 'hk-board-idx-slot' }),
+        el('div', { id: 'hk-board-status-slot' }),
+        el('div', { id: 'hk-board-sec-slot' }),
+        el('div', { id: 'hk-board-stk-slot' }),
+        el('div', { id: 'hk-board-news-slot' }),
+        el('div', { id: 'hk-board-notes-slot' })
+      ));
+    }
+    if (!quoteOnly) {
+      fillSlot('hk-board-ai-slot', renderAiCard(data, ai));
+      fillSlot('hk-board-news-slot', renderNews(items));
+      fillSlot('hk-board-notes-slot', renderNotes(data));
+    }
+    fillSlot('hk-board-idx-slot', renderIndices(items));
+    fillSlot('hk-board-status-slot', renderStatus(items));
+    fillSlot('hk-board-sec-slot', renderSectors(items));
+    fillSlot('hk-board-stk-slot', renderStocks(items));
   }
 
   async function loadBoard(withAi, showSpin) {
@@ -493,7 +683,7 @@
         return;
       }
       _overview = ov;
-      renderBoard(root, _overview, _aiSummary);
+      renderBoard(root, mergedOverview(), _aiSummary, false);
     } catch (err) {
       if (seq !== _loadSeq) return;
       console.error('[hk-board] overview error:', err);
@@ -511,16 +701,32 @@
         if (seq !== _loadSeq) return;
         _aiTried = true;
         _aiSummary = ai;
-        renderBoard(root, _overview, _aiSummary);
+        renderBoard(root, mergedOverview(), _aiSummary, false);
       } catch (err) {
         if (seq !== _loadSeq) return;
         console.error('[hk-board] ai-summary error:', err);
         _aiTried = true;
         _aiSummary = { success: false, note: 'AI 回顾加载失败，已改用规则摘要' };
-        renderBoard(root, _overview, _aiSummary);
+        renderBoard(root, mergedOverview(), _aiSummary, false);
       }
     }
     syncPoll();
+  }
+
+  async function loadQuotes() {
+    var root = $('hk-board-root');
+    if (!root || !_overview) return;
+    var seq = ++_quoteSeq;
+    try {
+      var resp = await api('realtime/quotes?symbols=' + QUOTE_SYMBOLS, { timeoutMs: QUOTE_TIMEOUT });
+      if (seq !== _quoteSeq) return;
+      if (!resp || !arrOf(resp.items).length) return;
+      _liveQuotes = resp;
+      renderBoard(root, mergedOverview(), _aiSummary, true);
+    } catch (err) {
+      if (seq !== _quoteSeq) return;
+      console.error('[hk-board] quotes error:', err);
+    }
   }
 
   function bindRefresh() {

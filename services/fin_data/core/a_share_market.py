@@ -97,7 +97,15 @@ AMOUNT_QIAN_PER_YI = 100000.0
 # 盘中窗口：本地周一至五 09:15–16:15（含端点）。用 datetime.now()。
 INTRADAY_START_MIN = 9 * 60 + 15
 INTRADAY_END_MIN = 16 * 60 + 15
-TTL_INTRADAY = 60
+TTL_INTRADAY = 15  # 行情敏感：overview / indices / sentiment / flows
+TTL_INTRADAY_NEWS = 60
+
+# 选股通池名 → 看板涨跌停键。空列表不得记 0。
+XGB_POOL_KEYS = {
+    "limit_up": "limit_up",
+    "limit_down": "limit_down",
+    "limit_z": "limit_up_broken",
+}
 
 
 def today_bj() -> date:
@@ -899,24 +907,105 @@ def _aggregate_daily_from_kline(trade_date: str) -> tuple[dict[str, Any] | None,
     }, None
 
 
-def fetch_limit_counts(trade_date: str) -> tuple[dict[str, int | None], list[str]]:
-    compact = ymd_compact(trade_date)
+def counts_from_xgb_pools(pools: dict[str, Any] | None) -> tuple[dict[str, int | None], list[str]]:
+    """空列表 / 缺池 → None，禁止 0 冒充。有名单才记 len。"""
     out: dict[str, int | None] = {"limit_up": None, "limit_down": None, "limit_z": None}
     notes: list[str] = []
-    if not compact:
+    src = pools if isinstance(pools, dict) else {}
+    any_hit = False
+    for key, pname in XGB_POOL_KEYS.items():
+        items = src.get(pname)
+        if isinstance(items, list) and items:
+            out[key] = len(items)
+            any_hit = True
+        else:
+            out[key] = None
+    if not any_hit:
+        notes.append("选股通涨跌停池为空，家数记空不记 0")
+    return out, notes
+
+
+def _xgb_pools_for_date(trade_date: str) -> tuple[dict[str, list[dict[str, Any]]], str | None]:
+    """优先直查 xuangubao_pool 本地表；空则走 db API（新表优先 + 老表回退）。"""
+    iso = ymd_iso(trade_date)
+    if not iso:
+        return {}, "涨跌停日期无效"
+    rows = _query_all(
+        "SELECT pool_name, symbol, stock_chi_name, price, change_percent, "
+        "limit_up_days, break_limit_up_times, rank FROM xuangubao_pool "
+        "WHERE date IN (?, ?) AND pool_name != '_empty' "
+        "ORDER BY pool_name, rank",
+        (iso, iso.replace("-", "")),
+    )
+    pools: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        pn = str(r.get("pool_name") or "")
+        if not pn:
+            continue
+        pools.setdefault(pn, []).append(r)
+    if pools:
+        return pools, None
+    try:
+        from core.db import list_xuangubao_pool_by_date
+
+        data = list_xuangubao_pool_by_date(iso)
+    except Exception as exc:  # noqa: BLE001
+        return {}, f"选股通 xuangubao_pool 不可用：{str(exc)[:180]}"
+    if isinstance(data, dict):
+        raw = data.get("pools") or {}
+        if isinstance(raw, dict) and raw:
+            return raw, None
+    return {}, f"选股通 xuangubao_pool {iso} 无池数据"
+
+
+def fetch_limit_counts(trade_date: str) -> tuple[dict[str, int | None], list[str]]:
+    """盘中涨跌停/炸板家数：选股通 xuangubao_pool。取不到 → null + note，禁止空列表记 0。"""
+    out: dict[str, int | None] = {"limit_up": None, "limit_down": None, "limit_z": None}
+    notes: list[str] = []
+    iso = ymd_iso(trade_date)
+    if not iso:
         notes.append("涨跌停日期无效")
         return out, notes
-    for key, lt in (("limit_up", "U"), ("limit_down", "D"), ("limit_z", "Z")):
-        items, err = fetch_tushare(
-            "/api/v1/tushare/stock/limit/list",
-            {"trade_date": compact, "limit_type": lt, "limit": 6000},
-            timeout=30.0,
-        )
-        if err:
-            notes.append(err)
-            continue
-        out[key] = len(items)
+    pools, err = _xgb_pools_for_date(iso)
+    if err:
+        notes.append(err)
+        notes.append("涨跌停家数空（不记 0）")
+        return out, notes
+    out, cn = counts_from_xgb_pools(pools)
+    notes.extend(cn)
+    if any(v is not None for v in out.values()):
+        notes.append("涨跌停家数来自选股通 xuangubao_pool")
+        missing = [k for k, v in out.items() if v is None]
+        if missing:
+            notes.append("选股通缺 " + ",".join(missing) + "，记空不记 0")
     return out, notes
+
+
+def fetch_limit_pool_items(trade_date: str, kind: str) -> list[dict[str, Any]]:
+    """选股通名单；price/连板多为 null，只保证代码/名称。kind=limit_up/limit_down/limit_z。"""
+    pools, _err = _xgb_pools_for_date(trade_date)
+    pname = XGB_POOL_KEYS.get(kind, kind)
+    items = pools.get(pname) or []
+    out: list[dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        out.append(
+            {
+                "ts_code": it.get("symbol") or it.get("ts_code"),
+                "name": it.get("stock_chi_name") or it.get("name"),
+                "industry": it.get("industry"),
+                "fd_amount": None,
+                "open_times": _i(it.get("break_limit_up_times")),
+                "limit_times": _i(it.get("limit_up_days")),
+                "pct_chg": _round(it.get("change_percent"), 2),
+                "amount": None,
+                "price": _round(it.get("price"), 2),
+            }
+        )
+    return out
 
 
 def aggregate_kline_breadth(trade_date: str | None = None) -> tuple[dict[str, Any] | None, str | None]:
@@ -1054,17 +1143,27 @@ def aggregate_basic_stats(trade_date: str) -> tuple[dict[str, Any] | None, str |
 # 温度计 / 摘要
 # ---------------------------------------------------------------------------
 
+def normalize_sentiment_score(score: float | None) -> float | None:
+    """情绪分刻度：0–1 → ×100；已是 0–100 保持。禁止把 0.48 当 0–100 原值。"""
+    if score is None:
+        return None
+    if score < 0:
+        return 0.0
+    if score <= 1.0:
+        return _round(_clip(score * 100.0), 2)
+    if score > 100:
+        return 100.0
+    return _round(score, 2)
+
+
 def _sentiment_score() -> tuple[float | None, str | None, str | None]:
     data, err = fetch_json("/api/v1/sentiment/analysis", timeout=8.0)
     if err or not isinstance(data, dict):
         return None, None, err or "情绪分析无数据"
-    score = _f(data.get("composite_score"))
-    if score is None:
+    raw = _f(data.get("composite_score"))
+    if raw is None:
         return None, data.get("level"), "情绪 composite_score 空"
-    if score < 0:
-        score = 0.0
-    if score > 100:
-        score = 100.0
+    score = normalize_sentiment_score(raw)
     return score, data.get("level"), None
 
 
@@ -1177,7 +1276,7 @@ def compute_thermometer(
         "renormalized": renorm,
         "missing": missing,
         "rules": {
-            "sentiment": "composite_score 原值 0-100，权重 30%",
+            "sentiment": "composite_score：0–1 则 ×100，已是 0–100 保持，权重 30%",
             "up_down": "上涨/(上涨+下跌)*100，权重 20%",
             "limit_up": f"min(100, 涨停家数/{int(LIMIT_UP_SCALE)}*100)，权重 20%",
             "amount": "50+(成交额/20日均-1)*50，夹到 0-100，权重 15%；20 日均不含当日且至少 5 日",
@@ -1527,11 +1626,8 @@ def build_overview() -> dict[str, Any]:
         notes.extend(ln)
         limit_up = counts.get("limit_up")
         limit_down = counts.get("limit_down")
-        if limit_up is None:
-            limit_up = _i(fb_br.get("limit_up"))
-            notes.append("涨停数为盘前值")
-        if limit_down is None:
-            limit_down = _i(fb_br.get("limit_down"))
+        if limit_up is None and limit_down is None:
+            notes.append("涨跌停家数空（不记 0）")
         breadth20 = _f(fb_br.get("breadth20"))
         notes.append("宽度为昨日收盘")
         hsgt = fb.get("hsgt")
@@ -1627,8 +1723,19 @@ def build_overview() -> dict[str, Any]:
     return out
 
 
+def _md_slash(iso: str | None) -> str | None:
+    d = ymd_iso(iso)
+    if not d or len(d) < 10:
+        return None
+    try:
+        return f"{int(d[5:7])}/{int(d[8:10])}"
+    except (TypeError, ValueError):
+        return d
+
+
 def build_indices() -> dict[str, Any]:
     notes: list[str] = []
+    live = is_intraday_session()
     quotes, qerr = fetch_index_quotes()
     if qerr:
         notes.append(qerr)
@@ -1679,7 +1786,9 @@ def build_indices() -> dict[str, Any]:
                 "ts_code": ts,
                 "name": meta["name"],
                 "last": q.get("last"),
+                "change": q.get("change"),
                 "pct_chg": q.get("pct_chg"),
+                "time": q.get("time"),
                 "pe": _round(pe, 2),
                 "pe_ttm": _round(pe_ttm, 2),
                 "pb": _round(pb, 2),
@@ -1696,7 +1805,14 @@ def build_indices() -> dict[str, Any]:
         )
     heatmap, hn = _industry_heatmap()
     notes.extend(hn)
-    return {
+    val_dates = [r.get("val_date") for r in rows if r.get("val_date")]
+    val_latest = max(val_dates) if val_dates else None
+    if live and val_latest:
+        slash = _md_slash(val_latest)
+        notes.append(f"估值截至 {slash}，行情实时" if slash else "估值日频，行情实时")
+    elif live:
+        notes.append("估值日频，行情实时")
+    out: dict[str, Any] = {
         "success": True,
         "as_of": now_iso(),
         "cn_10y": {"value": y10, "date": y10_date},
@@ -1705,10 +1821,16 @@ def build_indices() -> dict[str, Any]:
             "pctile": "当前 PE_TTM（缺则 PE）在近 3 年日线中的百分位 = count(hist<=x)/n*100",
             "level": "<20 低 / 20-40 中低 / 40-60 中 / 60-80 中高 / >80 高",
             "risk_premium": "100/pe_ttm − 10Y国债（百分点）；10Y 来自 bond_curve_daily.cn_10y",
+            "quote": "last/change/pct_chg/time 腾讯实时；PE/PB/分位/风险溢价日频",
         },
         "industry_heatmap": heatmap,
+        "val_date": val_latest,
         "note": "；".join([x for x in notes if x]) or None,
     }
+    if live:
+        out["intraday"] = True
+        out["data_time"] = _quote_data_time(quotes)
+    return out
 
 
 def _sw_l1_codes() -> tuple[set[str], str | None]:
@@ -2147,8 +2269,8 @@ def build_sentiment() -> dict[str, Any]:
         new_low250 = _i(fb_br.get("new_low250"))
         hsgt = fb.get("hsgt")
         avg20 = amount_ma20(trade_date)
-        if counts.get("limit_up") is None:
-            notes.append("涨停数为盘前值")
+        if counts.get("limit_up") is None and counts.get("limit_down") is None:
+            notes.append("涨跌停家数空（不记 0）")
     else:
         breadth, bn = _breadth_or_live(trade_date)
         notes.extend(bn)
@@ -2214,12 +2336,49 @@ def build_sentiment() -> dict[str, Any]:
     return out
 
 
+def _flash_time(v: Any) -> str | None:
+    if v is None:
+        return None
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(v, (int, float)) and v > 1e9:
+        try:
+            return datetime.fromtimestamp(int(v), BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")
+        except (OSError, OverflowError, ValueError):
+            return None
+    s = str(v).strip()
+    if not s:
+        return None
+    return s[:19] if len(s) >= 19 else s
+
+
 def build_news() -> dict[str, Any]:
     notes: list[str] = []
+    live = is_intraday_session()
+    # 新表优先：crawl 在 FIN_DATA_LEGACY_WRITE=0 时只写 text_news_flash，
+    # 老表 ths_flash 会停在历史切片。先读老表会把今日快讯挡掉。
     flash = _query_all(
         "SELECT title, summary, create_time FROM text_news_flash "
         "ORDER BY create_time DESC LIMIT 10"
     )
+    if flash:
+        notes.append("快讯来自 text_news_flash")
+    else:
+        flash = _query_all(
+            "SELECT title, summary, create_time FROM ths_flash "
+            "ORDER BY create_time DESC LIMIT 10"
+        )
+        if flash:
+            notes.append("text_news_flash 空，回退 ths_flash")
+        else:
+            notes.append("快讯空")
+    if flash:
+        latest_flash = _flash_time(flash[0].get("create_time")) or ""
+        today = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
+        if latest_flash[:10] and latest_flash[:10] < today:
+            notes.append(
+                f"快讯最新 {latest_flash[:10]}，滞后于今日；全球资讯走 ASPD"
+            )
     anns = _query_all(
         "SELECT title, type, publish_date, url FROM text_announcement "
         "ORDER BY publish_date DESC, id DESC LIMIT 10"
@@ -2228,28 +2387,41 @@ def build_news() -> dict[str, Any]:
         "SELECT title, institution, rating, author, publish_date "
         "FROM text_research_report ORDER BY publish_date DESC, id DESC LIMIT 10"
     )
-    if not flash:
-        notes.append("快讯空")
     if not anns:
         notes.append("公告空")
     if not reports:
         notes.append("研报空")
 
-    def _ts(v: Any) -> str | None:
-        if v is None:
-            return None
-        if isinstance(v, datetime):
-            return v.strftime("%Y-%m-%d %H:%M:%S")
-        s = str(v)
-        return s[:19] if len(s) >= 19 else s
+    global_news: list[dict[str, Any]] = []
+    gdata, gerr = fetch_json("/api/v1/aspd/news/global", {"page_size": 10}, timeout=12.0)
+    if gerr:
+        notes.append(gerr)
+    elif isinstance(gdata, dict):
+        recs = gdata.get("records") or gdata.get("items") or []
+        if isinstance(recs, list):
+            for it in recs[:10]:
+                if not isinstance(it, dict):
+                    continue
+                global_news.append(
+                    {
+                        "title": it.get("title"),
+                        "summary": it.get("summary"),
+                        "time": it.get("time") or it.get("showtime") or it.get("ctime"),
+                    }
+                )
+        if global_news:
+            notes.append("全球资讯来自 /api/v1/aspd/news/global")
+        else:
+            notes.append("ASPD 全球资讯空")
 
-    return {
+    out: dict[str, Any] = {
         "success": True,
         "as_of": now_iso(),
         "flash": [
-            {"title": r.get("title"), "summary": r.get("summary"), "time": _ts(r.get("create_time"))}
+            {"title": r.get("title"), "summary": r.get("summary"), "time": _flash_time(r.get("create_time"))}
             for r in flash
         ],
+        "global": global_news,
         "announcements": [
             {
                 "title": r.get("title"),
@@ -2271,6 +2443,9 @@ def build_news() -> dict[str, Any]:
         ],
         "note": "；".join(notes) or None,
     }
+    if live:
+        out["intraday"] = True
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -3052,8 +3227,11 @@ def build_insights() -> dict[str, Any]:
     if len(series) < 5:
         notes.append(f"情绪趋势仅 {len(series)} 日（不足 20）")
 
-    limit_board: dict[str, Any] = {"items": [], "dist": []}
+    limit_board: dict[str, Any] = {"items": [], "dist": [], "count": None}
     if trade_date:
+        xgb_counts, xln = fetch_limit_counts(trade_date)
+        notes.extend(xln)
+        limit_board["count"] = xgb_counts.get("limit_up")
         u_items, uerr = fetch_tushare(
             "/api/v1/tushare/stock/limit/list",
             {"trade_date": ymd_compact(trade_date), "limit_type": "U", "limit": 6000},
@@ -3061,36 +3239,38 @@ def build_insights() -> dict[str, Any]:
         )
         if uerr:
             notes.append(uerr)
-        else:
-            rows = []
-            dist: dict[int, int] = {}
-            for it in u_items:
-                if not isinstance(it, dict):
-                    continue
-                n = _i(it.get("limit_times") if it.get("limit_times") is not None else it.get("nums"))
-                if n is not None:
-                    bucket = n if n < 5 else 5
-                    dist[bucket] = dist.get(bucket, 0) + 1
-                rows.append(
-                    {
-                        "ts_code": it.get("ts_code"),
-                        "name": it.get("name"),
-                        "industry": it.get("industry"),
-                        "close": _round(it.get("close"), 2),
-                        "pct_chg": _round(it.get("pct_chg"), 2),
-                        "amount": _round(it.get("amount"), 2),
-                        "fd_amount": _round(it.get("fd_amount"), 2),
-                        "limit_times": n,
-                        "up_stat": it.get("up_stat"),
-                    }
-                )
-            rows.sort(key=lambda x: x.get("amount") or 0, reverse=True)
-            limit_board["items"] = rows[:10]
-            limit_board["dist"] = [
-                {"nums": k, "label": (f"{k}板" if k < 5 else "5板+"), "count": dist[k]}
-                for k in sorted(dist.keys())
-            ]
-            limit_board["count"] = len(rows)
+        rows = []
+        dist: dict[int, int] = {}
+        for it in u_items or []:
+            if not isinstance(it, dict):
+                continue
+            n = _i(it.get("limit_times") if it.get("limit_times") is not None else it.get("nums"))
+            if n is not None:
+                bucket = n if n < 5 else 5
+                dist[bucket] = dist.get(bucket, 0) + 1
+            rows.append(
+                {
+                    "ts_code": it.get("ts_code"),
+                    "name": it.get("name"),
+                    "industry": it.get("industry"),
+                    "close": _round(it.get("close"), 2),
+                    "pct_chg": _round(it.get("pct_chg"), 2),
+                    "amount": _round(it.get("amount"), 2),
+                    "fd_amount": _round(it.get("fd_amount"), 2),
+                    "limit_times": n,
+                    "up_stat": it.get("up_stat"),
+                }
+            )
+        if not rows:
+            rows = fetch_limit_pool_items(trade_date, "limit_up")
+        rows.sort(key=lambda x: x.get("amount") or 0, reverse=True)
+        limit_board["items"] = rows[:10]
+        limit_board["dist"] = [
+            {"nums": k, "label": (f"{k}板" if k < 5 else "5板+"), "count": dist[k]}
+            for k in sorted(dist.keys())
+        ]
+        if limit_board["count"] is None:
+            notes.append("涨停复盘家数空（不记 0）")
 
     return {
         "success": True,
@@ -3489,9 +3669,16 @@ def build_ai_limit_review() -> dict[str, Any]:
     up_items: list[dict[str, Any]] = []
     z_items: list[dict[str, Any]] = []
     down_n: int | None = None
+    up_n: int | None = None
+    z_n: int | None = None
     if not trade_date:
         notes.append("无交易日，涨停复盘未算")
     else:
+        xgb_counts, xln = fetch_limit_counts(trade_date)
+        notes.extend(xln)
+        up_n = xgb_counts.get("limit_up")
+        down_n = xgb_counts.get("limit_down")
+        z_n = xgb_counts.get("limit_z")
         compact = ymd_compact(trade_date)
         u_raw, uerr = fetch_tushare(
             "/api/v1/tushare/stock/limit/list",
@@ -3500,28 +3687,30 @@ def build_ai_limit_review() -> dict[str, Any]:
         )
         if uerr:
             notes.append(uerr)
-        else:
-            for it in u_raw:
-                if not isinstance(it, dict):
-                    continue
-                up_items.append(
-                    {
-                        "ts_code": it.get("ts_code"),
-                        "name": it.get("name"),
-                        "industry": it.get("industry"),
-                        "fd_amount": _round(
-                            it.get("fd_amount") if it.get("fd_amount") is not None else it.get("limit_amount"),
-                            2,
-                        ),
-                        "open_times": _i(it.get("open_times") if it.get("open_times") is not None else it.get("open_num")),
-                        "limit_times": _i(
-                            it.get("limit_times") if it.get("limit_times") is not None else it.get("nums")
-                        ),
-                        "pct_chg": _round(it.get("pct_chg"), 2),
-                        "amount": _round(it.get("amount"), 2),
-                    }
-                )
+        for it in u_raw or []:
+            if not isinstance(it, dict):
+                continue
+            up_items.append(
+                {
+                    "ts_code": it.get("ts_code"),
+                    "name": it.get("name"),
+                    "industry": it.get("industry"),
+                    "fd_amount": _round(
+                        it.get("fd_amount") if it.get("fd_amount") is not None else it.get("limit_amount"),
+                        2,
+                    ),
+                    "open_times": _i(it.get("open_times") if it.get("open_times") is not None else it.get("open_num")),
+                    "limit_times": _i(
+                        it.get("limit_times") if it.get("limit_times") is not None else it.get("nums")
+                    ),
+                    "pct_chg": _round(it.get("pct_chg"), 2),
+                    "amount": _round(it.get("amount"), 2),
+                }
+            )
+        if up_items:
             up_items.sort(key=lambda x: x.get("fd_amount") or x.get("amount") or 0, reverse=True)
+        else:
+            up_items = fetch_limit_pool_items(trade_date, "limit_up")
         z_raw, zerr = fetch_tushare(
             "/api/v1/tushare/stock/limit/list",
             {"trade_date": compact, "limit_type": "Z", "limit": 6000},
@@ -3529,34 +3718,27 @@ def build_ai_limit_review() -> dict[str, Any]:
         )
         if zerr:
             notes.append(zerr)
-        else:
-            for it in z_raw:
-                if not isinstance(it, dict):
-                    continue
-                z_items.append(
-                    {
-                        "ts_code": it.get("ts_code"),
-                        "name": it.get("name"),
-                        "industry": it.get("industry"),
-                        "fd_amount": _round(it.get("fd_amount"), 2),
-                        "open_times": _i(it.get("open_times") if it.get("open_times") is not None else it.get("open_num")),
-                        "limit_times": _i(
-                            it.get("limit_times") if it.get("limit_times") is not None else it.get("nums")
-                        ),
-                        "pct_chg": _round(it.get("pct_chg"), 2),
-                        "amount": _round(it.get("amount"), 2),
-                    }
-                )
+        for it in z_raw or []:
+            if not isinstance(it, dict):
+                continue
+            z_items.append(
+                {
+                    "ts_code": it.get("ts_code"),
+                    "name": it.get("name"),
+                    "industry": it.get("industry"),
+                    "fd_amount": _round(it.get("fd_amount"), 2),
+                    "open_times": _i(it.get("open_times") if it.get("open_times") is not None else it.get("open_num")),
+                    "limit_times": _i(
+                        it.get("limit_times") if it.get("limit_times") is not None else it.get("nums")
+                    ),
+                    "pct_chg": _round(it.get("pct_chg"), 2),
+                    "amount": _round(it.get("amount"), 2),
+                }
+            )
+        if z_items:
             z_items.sort(key=lambda x: x.get("amount") or 0, reverse=True)
-        d_raw, derr = fetch_tushare(
-            "/api/v1/tushare/stock/limit/list",
-            {"trade_date": compact, "limit_type": "D", "limit": 6000},
-            timeout=20.0,
-        )
-        if derr:
-            notes.append(derr)
         else:
-            down_n = len(d_raw)
+            z_items = fetch_limit_pool_items(trade_date, "limit_z")
 
     ladder_dist: dict[str, int] = {f"{n}板": 0 for n in range(2, 8)}
     ladder_top: list[dict[str, Any]] = []
@@ -3609,18 +3791,18 @@ def build_ai_limit_review() -> dict[str, Any]:
     yday, yn = _yesterday_limit_perf(trade_date)
     notes.extend(yn)
 
-    up_n = len(up_items)
-    z_n = len(z_items)
-    denom = up_n + z_n
-    break_rate = _round(z_n / denom, 4) if denom > 0 else None
+    if up_n is not None and z_n is not None and (up_n + z_n) > 0:
+        break_rate = _round(z_n / (up_n + z_n), 4)
+    else:
+        break_rate = None
 
     return {
         "success": True,
         "as_of": now_iso(),
         "trade_date": trade_date,
-        "limit_up_count": up_n if trade_date else None,
+        "limit_up_count": up_n,
         "limit_down_count": down_n,
-        "break_count": z_n if trade_date else None,
+        "break_count": z_n,
         "break_rate": break_rate,
         "ladder": ladder_dist,
         "ladder_top": ladder_top,

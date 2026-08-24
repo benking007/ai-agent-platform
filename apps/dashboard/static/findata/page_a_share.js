@@ -3,7 +3,8 @@
  * 后端：/api/v1/composite/a-share-{overview|indices|sectors|flows|sentiment|news
  *   |screener|dragon-tiger|valuation-risk|supply-demand|insights
  *   |ai-daily-brief|ai-limit-review|ai-rotation-map|ai-sentiment-cycle}
- * 盘中：交易日 09:15–16:15 每 60s refreshAll；hidden/非 a-share hash 跳过
+ * 盘中：交易日 09:15–16:15；行情 tab（总览/指数/情绪）5s 刷当前 tab，
+ *   其余 tab 60s；hidden/非 a-share hash 跳过。init 幂等，不重复注册 interval
  * 模式：IIFE + FD.registerPage('a-share-market', init)，原生 ES5
  * ECharts：先 dispose 再动 DOM，禁止对图表容器 innerHTML 清空后再复用旧实例
  */
@@ -54,7 +55,9 @@
   var _resizeHandler = null;
   var _visObs = null;
   var _asRefreshTimer = null;
+  var _asRefreshMs = 0;
   var _asRefreshWarned = false;
+  var QUOTE_TABS = { overview: true, indices: true, sentiment: true };
 
   var TAB_GROUPS = [
     {
@@ -109,6 +112,13 @@
     var n = Number(v);
     if (!isFinite(n)) return String(v);
     return typeof digits === 'number' ? n.toFixed(digits) : String(n);
+  }
+
+  function countOrDash(v) {
+    if (v == null || v === '') return '—';
+    var n = Number(v);
+    if (!isFinite(n)) return '—';
+    return String(n);
   }
 
   function clsChg(v) {
@@ -422,26 +432,78 @@
     return false;
   }
 
+  function isQuoteTab(key) {
+    return !!QUOTE_TABS[key];
+  }
+
+  function refreshIntervalMs() {
+    if (!isIntradayWindow()) return 0;
+    return isQuoteTab(_tab) ? 5000 : 60000;
+  }
+
   function updateLiveBadge(data) {
     var badge = $('a-share-data-time');
     if (!badge) return;
     if (data && data.intraday && data.data_time && isIntradayWindow()) {
       badge.style.display = '';
-      badge.textContent = '数据时间 ' + data.data_time + ' · 自动刷新中 60s';
+      badge.textContent = '数据时间 ' + data.data_time + ' · 自动刷新中 ' + (isQuoteTab(_tab) ? '5s' : '60s');
     } else {
       badge.style.display = 'none';
       badge.textContent = '';
     }
   }
 
+  function pollActiveTab(quiet) {
+    var q = !!quiet;
+    if (_tab === 'overview') return loadOverview(q);
+    if (_tab === 'indices') return loadIndices(q);
+    if (_tab === 'sentiment') return loadSentiment(q);
+    if (_tab === 'flows') return loadFlows(q);
+    if (_tab === 'news') return loadNews(q);
+    if (_tab === 'sectors') return loadSectors(q);
+    if (_tab === 'screener') return loadScreener(false, q);
+    if (_tab === 'dragon-tiger') return loadDragonTiger(q);
+    if (_tab === 'valuation-risk') return loadValuationRisk(q);
+    if (_tab === 'supply-demand') return loadSupplyDemand(q);
+    if (_tab === 'insights') return loadInsights(q);
+    if (_tab === 'ai-brief') return loadAiBrief(q);
+    if (_tab === 'ai-limit') return loadAiLimit(q);
+    if (_tab === 'ai-rotation') return loadAiRotation(q);
+    if (_tab === 'ai-cycle') return loadAiCycle(q);
+    return null;
+  }
+
+  function tickAutoRefresh() {
+    if (!isIntradayWindow()) {
+      stopIntradayAutoRefresh();
+      return;
+    }
+    if (shouldSkipAutoRefresh()) return;
+    var p = pollActiveTab(true);
+    if (p && typeof p.then === 'function') {
+      p.then(undefined, function (err) {
+        if (!_asRefreshWarned) {
+          _asRefreshWarned = true;
+          console.warn('[a-share] auto refresh fail', err);
+        }
+      });
+    }
+  }
+
+  function ensureIntradayRefresh() {
+    var ms = refreshIntervalMs();
+    if (!ms) {
+      stopIntradayAutoRefresh();
+      return;
+    }
+    if (_asRefreshTimer && _asRefreshMs === ms) return;
+    stopIntradayAutoRefresh();
+    _asRefreshMs = ms;
+    _asRefreshTimer = setInterval(tickAutoRefresh, ms);
+  }
+
   function startIntradayAutoRefresh() {
-    if (_asRefreshTimer) return;
-    if (!isIntradayWindow()) return;
-    _asRefreshTimer = setInterval(function () {
-      if (!isIntradayWindow()) return;
-      if (shouldSkipAutoRefresh()) return;
-      refreshAll(true);
-    }, 60000);
+    ensureIntradayRefresh();
   }
 
   function stopIntradayAutoRefresh() {
@@ -449,6 +511,7 @@
       clearInterval(_asRefreshTimer);
       _asRefreshTimer = null;
     }
+    _asRefreshMs = 0;
   }
 
   function thermoBar(score, level) {
@@ -516,7 +579,7 @@
       style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px', marginTop: '12px' }
     },
       metricCard('上涨 / 下跌', dash(b.up_count, 0) + ' / ' + dash(b.down_count, 0), '平 ' + dash(b.flat_count, 0)),
-      metricCard('涨停 / 跌停', dash(b.limit_up, 0) + ' / ' + dash(b.limit_down, 0), '家'),
+      metricCard('涨停 / 跌停', countOrDash(b.limit_up) + ' / ' + countOrDash(b.limit_down), '家'),
       metricCard('两市成交', dash(b.amount_total, 0) + ' 亿', b.amount_avg20 != null ? '20日均 ' + dash(b.amount_avg20, 0) : '20日均不足'),
       metricCard('北向净流入', signed(h.north_money_yi, 1) + ' 亿', h.trade_date || ''),
       metricCard('融资余额', dash(m.rzye_yi, 0) + ' 亿', m.trade_date || ''),
@@ -694,8 +757,8 @@
       className: 'stat-grid',
       style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }
     },
-      metricCard('涨停', dash(lim.up, 0), '炸板 ' + dash(lim.zha, 0)),
-      metricCard('跌停', dash(lim.down, 0), ''),
+      metricCard('涨停', countOrDash(lim.up), '炸板 ' + countOrDash(lim.zha)),
+      metricCard('跌停', countOrDash(lim.down), ''),
       metricCard('20日新高/低', dash(b.new_high20, 0) + ' / ' + dash(b.new_low20, 0), '60日 ' + dash(b.new_high60, 0) + '/' + dash(b.new_low60, 0)),
       metricCard('250日新高/低', dash(b.new_high250, 0) + ' / ' + dash(b.new_low250, 0), '宽度 ' + (b.breadth20 != null ? dash(b.breadth20 * 100, 1) + '%' : '—'))
     ));
@@ -745,6 +808,9 @@
       );
     }
     grid.appendChild(col('快讯', (data.flash || []).map(function (r) {
+      return [r.time || '—', r.title || '—'];
+    }), ['时间', '标题']));
+    grid.appendChild(col('全球资讯', (data.global || []).map(function (r) {
       return [r.time || '—', r.title || '—'];
     }), ['时间', '标题']));
     grid.appendChild(col('公告', (data.announcements || []).map(function (r) {
@@ -970,8 +1036,8 @@
     },
       metricCard('昨涨停今表现', yd.avg_pct != null ? signed(yd.avg_pct, 2) + '%' : '—',
         '红盘率 ' + (yd.red_rate != null ? dash(yd.red_rate * 100, 1) + '%' : '—') + ' · ' + (yd.prev_date || '')),
-      metricCard('昨涨停家数', dash(yd.limit_up_n, 0), '今日命中 ' + dash(yd.matched, 0)),
-      metricCard('涨停复盘', dash((data.limit_review && data.limit_review.count), 0) + ' 家', data.trade_date || '')
+      metricCard('昨涨停家数', countOrDash(yd.limit_up_n), '今日命中 ' + countOrDash(yd.matched)),
+      metricCard('涨停复盘', countOrDash(data.limit_review && data.limit_review.count) + ' 家', data.trade_date || '')
     ));
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '行业轮动（排名上升）'),
@@ -1074,8 +1140,8 @@
       className: 'stat-grid',
       style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }
     },
-      metricCard('涨停', dash(data.limit_up_count, 0) + ' 家', '跌停 ' + dash(data.limit_down_count, 0)),
-      metricCard('炸板率', br != null ? dash(br * 100, 1) + '%' : '—', '炸板 ' + dash(data.break_count, 0)),
+      metricCard('涨停', countOrDash(data.limit_up_count) + ' 家', '跌停 ' + countOrDash(data.limit_down_count)),
+      metricCard('炸板率', br != null ? dash(br * 100, 1) + '%' : '—', '炸板 ' + countOrDash(data.break_count)),
       metricCard('连板最高', highest != null ? String(highest) + ' 板' : '—', top.length ? ((top[0].name || '') + '') : ''),
       metricCard('昨涨停今表现', yd.avg_pct != null ? signed(yd.avg_pct, 2) + '%' : '—',
         '红盘率 ' + (yd.up_ratio != null ? dash(yd.up_ratio * 100, 1) + '%' : '—'))
@@ -1244,6 +1310,7 @@
       if (node) node.style.display = PANE_KEYS[j] === key ? '' : 'none';
     }
     if (key === 'indices' || key === 'insights') flushPendingAndResize();
+    ensureIntradayRefresh();
   }
 
   function buildShell(list) {

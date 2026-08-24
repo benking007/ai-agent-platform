@@ -51,12 +51,26 @@ def create_ssl_ctx(verify: bool):
     return ctx
 
 
-def fetch_page(seq: int, tag_id: int = -21101, verify_ssl: bool = True) -> dict:
+def fetch_page(seq: int, tag_id: int = -21101, verify_ssl: bool = True, retries: int = 3) -> dict:
     url = f"{API_URL}?seq={seq}&tagId={tag_id}"
     req = Request(url, headers={"Referer": REFERER, "User-Agent": USER_AGENT})
     ctx = create_ssl_ctx(verify_ssl)
-    with urlopen(req, timeout=15, context=ctx) as resp:
-        return json.loads(resp.read().decode())
+    last_err = None
+    for attempt in range(max(1, retries)):
+        try:
+            with urlopen(req, timeout=15, context=ctx) as resp:
+                return json.loads(resp.read().decode())
+        except HTTPError as e:
+            last_err = e
+            if e.code not in (429, 500, 502, 503, 504) or attempt >= retries - 1:
+                raise
+            time.sleep(min(30, (2 ** attempt) * 2))
+        except URLError as e:
+            last_err = e
+            if attempt >= retries - 1:
+                raise
+            time.sleep(min(30, (2 ** attempt) * 2))
+    raise RuntimeError(f"请求失败: {last_err}")
 
 
 def ts_to_date_str(create_time_ts: int) -> str:
@@ -73,11 +87,14 @@ def load_state() -> dict:
         return json.load(f)
 
 
-def save_state(last_crawl_date: str, last_run: str):
+def save_state(last_crawl_date: str, last_run: str, last_error: str = ""):
     os.makedirs(_data_dir(), exist_ok=True)
     path = _state_path()
+    payload = {"last_crawl_date": last_crawl_date, "last_run": last_run}
+    if last_error:
+        payload["last_error"] = last_error
     with open(path, "w", encoding="utf-8") as f:
-        json.dump({"last_crawl_date": last_crawl_date, "last_run": last_run}, f, ensure_ascii=False, indent=2)
+        json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
 def load_daily(date_str: str) -> list:
@@ -189,6 +206,14 @@ def main():
         )
     except Exception as e:
         print("抓取失败:", e)
+        try:
+            save_state(
+                last_crawl_date or state.get("last_crawl_date", ""),
+                datetime.now(BEIJING_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+                last_error=str(e),
+            )
+        except Exception:
+            pass
         return 1
 
     # 更新状态：已覆盖到的最大日期；并将更新过的日期同步到 SQLite（Web UI 从库查）

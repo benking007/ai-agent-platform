@@ -22,7 +22,8 @@
   新闻         东财 7×24 全球快讯关键词过滤（aspd/news/global）
   AI 回顾     DeepSeek（复用 onepage.interpret._call_llm，失败降级规则文）
 
-缓存：overview 成功 5min / 失败 60s；ai-summary 成功 30min / 失败 120s。
+缓存：overview 盘中成功 30s / 盘后成功 5min / 失败 60s；ai-summary 成功 30min / 失败 120s。
+交易日：盘中 us_trade_date = 美股交易日历会话日；Tushare 日线末日只放 daily_as_of。
 """
 
 from __future__ import annotations
@@ -37,6 +38,13 @@ from typing import Any
 import httpx
 from fastapi import APIRouter
 
+from core.overseas_session import (
+    is_us_market_open,
+    overview_ttl,
+    resolve_session_trade_date,
+    tencent_quote_date,
+    us_session_date,
+)
 from ._fetchers import fetch_json
 from onepage.interpret import _call_llm
 
@@ -45,13 +53,13 @@ log = logging.getLogger("fin-data.us-market-board")
 router = APIRouter()
 
 BJ_TZ = timezone(timedelta(hours=8))
-TTL_OK = 5 * 60
-TTL_FAIL = 60
 SUMMARY_TTL_OK = 30 * 60
 SUMMARY_TTL_FAIL = 2 * 60
+_CAL_TTL = 6 * 3600
 
 _CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _SUMMARY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_US_CAL_CACHE: tuple[float, list[str]] = (0.0, [])
 
 # 腾讯实时符号
 TENCENT_INDICES = [
@@ -138,12 +146,32 @@ def _date_text(d: Any) -> str:
     return s
 
 
-def _is_us_market_open(now: datetime) -> bool:
-    """粗判美股是否盘中（北京 21:30–04:00 周一至周五，夏令时）。仅用于标注，不精确。"""
-    if now.weekday() >= 5:
-        return False
-    hm = now.hour * 100 + now.minute
-    return 2130 <= hm or hm < 400
+async def _fetch_us_open_dates() -> list[str]:
+    """美股交易日历开市日（内存缓存 6h）。失败返回旧缓存或空。"""
+    global _US_CAL_CACHE
+    at, cached = _US_CAL_CACHE
+    if cached and time.time() - at < _CAL_TTL:
+        return cached
+    now = _now_bj()
+    start = (now - timedelta(days=40)).strftime("%Y%m%d")
+    end = (now + timedelta(days=1)).strftime("%Y%m%d")
+    try:
+        d = await fetch_json(
+            "/api/v1/tushare/us/trade-cal",
+            {"start_date": start, "end_date": end, "is_open": "1"},
+        )
+        out: list[str] = []
+        for it in (d or {}).get("items") or []:
+            raw = (it or {}).get("cal_date") or (it or {}).get("trade_date")
+            s = str(raw or "")
+            if len(s) >= 8 and s[:8].isdigit():
+                out.append(f"{s[0:4]}-{s[4:6]}-{s[6:8]}")
+        if out:
+            _US_CAL_CACHE = (time.time(), out)
+            return out
+    except Exception as exc:  # noqa: BLE001
+        log.warning("us-board tradecal fail: %s", exc)
+    return cached
 
 
 async def _fetch_tencent(symbols: list[str]) -> dict[str, dict[str, Any]]:
@@ -531,9 +559,12 @@ async def _build_overview() -> dict[str, Any]:
             log.warning("us-board news fail: %s", exc)
             return []
 
-    tencent, history, (vix_obs, dxy_obs), pcr, temp, rates, news = await asyncio.gather(
+    async def _cal_task():
+        return await _fetch_us_open_dates()
+
+    tencent, history, (vix_obs, dxy_obs), pcr, temp, rates, news, open_dates = await asyncio.gather(
         _tencent_task(), _hist_task(), _fred_task(), _pcr_task(),
-        _temp_task(), _rates_task(), _news_task(),
+        _temp_task(), _rates_task(), _news_task(), _cal_task(),
     )
 
     # ---- VIX：FRED 最新 + 5 年分位 ----
@@ -630,31 +661,59 @@ async def _build_overview() -> dict[str, Any]:
     blocks = _build_blocks(items)
 
     notes = [
-        "指数/ETF/个股：腾讯行情（收盘后为最近收盘价）",
+        "指数/ETF/个股：腾讯行情（盘中实时；收盘后为最近收盘价）",
         "VIX/美元指数：FRED（T+1 或滞后数日）",
         "Put/Call：CBOE 日度（T+1）",
         "美债：Tushare Treasury（T+1）",
         "费城半导体为 SMH ETF 代理",
     ]
-    us_date = None
+    daily_as_of = None
     if history.get("SPX"):
-        us_date = _date_text(history["SPX"][-1].get("trade_date"))
+        daily_as_of = _date_text(history["SPX"][-1].get("trade_date"))
+    session = us_session_date(now)
+    clock_open = is_us_market_open(now)
+    cal_today_open = (session in set(open_dates)) if open_dates else None
+    market_open = bool(clock_open and (cal_today_open is not False))
+    us_trade_date = resolve_session_trade_date(
+        session_date=session,
+        market_open=market_open,
+        open_dates=open_dates,
+        daily_as_of=daily_as_of,
+        quote_date=tencent_quote_date(tencent, "usINX"),
+    )
     return {
         "success": True,
         "as_of": now.strftime("%Y-%m-%d %H:%M:%S"),
-        "us_trade_date": us_date,
-        "market_open": _is_us_market_open(now),
+        "us_trade_date": us_trade_date,
+        "daily_as_of": daily_as_of,
+        "market_open": market_open,
         "items": items,
         "blocks": blocks,
         "notes": notes,
-        "meta": {"sources": ["tencent", "tushare", "fred", "cboe", "eastmoney"], "generated_at": now.isoformat()},
+        "meta": {
+            "sources": ["tencent", "tushare", "fred", "cboe", "eastmoney"],
+            "generated_at": now.isoformat(),
+            "quote_mode": "live" if market_open else "close",
+            "daily_as_of": daily_as_of,
+        },
     }
+
+
+def _overview_cached() -> dict[str, Any] | None:
+    hit = _CACHE.get("overview")
+    if not hit:
+        return None
+    at, payload = hit
+    ok = isinstance(payload, dict) and payload.get("success") is not False
+    if time.time() - at > overview_ttl(ok, is_us_market_open()):
+        return None
+    return payload
 
 
 @router.get("/us-market-board/overview")
 async def us_market_board_overview():
     """美股市场一览看板聚合数据 + 规则解读。"""
-    cached = _cache_get(_CACHE, "overview", TTL_OK)
+    cached = _overview_cached()
     if cached is not None:
         return cached
     try:
@@ -662,9 +721,6 @@ async def us_market_board_overview():
     except Exception as exc:  # noqa: BLE001
         log.exception("us-board overview build failed")
         payload = {"success": False, "error": str(exc)[:300]}
-    if payload.get("success") is False:
-        _cache_put(_CACHE, "overview", payload)
-        return payload
     _cache_put(_CACHE, "overview", payload)
     return payload
 
@@ -719,7 +775,7 @@ async def _build_ai_summary() -> dict[str, Any]:
     block_text = "；".join(f"{b.get('label')}:{b.get('text')}" for b in blocks if isinstance(b, dict))
 
     context_lines = [
-        f"数据日期：{date_label}（美东收盘）",
+        f"数据日期：{date_label}（{'美股盘中' if ov.get('market_open') else '美东收盘'}）",
         "指数（当日/5日/20日%）：" + "，".join(
             f"{i.get('name')} {_as_float(i.get('price')) or '--'} ({_as_float(i.get('change_pct')) or 0:+.2f}%/{_as_float(i.get('pct_5d')) or 0:+.2f}%/{_as_float(i.get('pct_20d')) or 0:+.2f}%)"
             for i in (items.get("indices") or []) if isinstance(i, dict) and i.get("key") in ("DJI", "SPX", "IXIC", "NDX", "RUT", "SOX")

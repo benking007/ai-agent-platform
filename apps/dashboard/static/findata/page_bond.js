@@ -97,7 +97,7 @@
   }
 
   function formatRefreshBadge(asOf) {
-    var hint = '每 5 分钟自动刷新';
+    var hint = '总览 60 秒 · 整页 5 分钟';
     if (asOf) return '数据时间 ' + asOf + ' · ' + hint;
     return hint;
   }
@@ -208,6 +208,37 @@
       if (arr[i] && String(arr[i].symbol).indexOf(symbol) === 0) return arr[i];
     }
     return null;
+  }
+
+  function findByCode(arr, code) {
+    if (!arr || !arr.length) return null;
+    var i;
+    for (i = 0; i < arr.length; i++) {
+      if (arr[i] && String(arr[i].code) === String(code)) return arr[i];
+    }
+    return null;
+  }
+
+  function futPrevCloseNote(f) {
+    var td = f && (f.trade_date || f.date);
+    var s = String(td || '').replace(/-/g, '');
+    if (/^\d{8}$/.test(s)) {
+      return '昨收 ' + parseInt(s.slice(4, 6), 10) + '/' + parseInt(s.slice(6, 8), 10) + '（无盘中源）';
+    }
+    return '昨收（无盘中源）';
+  }
+
+  function replaceSection(id, node, list) {
+    var old = document.getElementById(id);
+    if (old) {
+      var hosts = old.querySelectorAll('.pm-echart-box');
+      var i;
+      for (i = 0; i < hosts.length; i++) disposeChartEl(hosts[i]);
+      if (old.parentNode) old.parentNode.replaceChild(node, old);
+      return node;
+    }
+    if (list) list.appendChild(node);
+    return node;
   }
 
   function themeColors() {
@@ -373,6 +404,7 @@
 
   function renderTicker(items) {
     var bar = el('div', {
+      id: 'bond-ticker',
       className: 'stat-grid',
       style: { marginBottom: '12px', cursor: 'pointer' },
     });
@@ -885,7 +917,7 @@
       { label: '中美利差', value: spread != null ? dash(spread, 2) + 'pct' : '—', target: 'bond-intl-card' },
       { label: 'DR007', value: dr007 && dr007.value != null ? dash(dr007.value, 4) + '%' : '—', target: 'bond-funding-card' },
       { label: 'Shibor 3M', value: sh['3m'] != null ? dash(sh['3m'], 4) + '%' : '—', target: 'bond-funding-card' },
-      { label: 'T 主力', value: tMain && tMain.close != null ? dash(tMain.close, 3) : '—', chg: tMain && tMain.pct, target: 'bond-overview-card' },
+      { label: 'T 主力 ' + futPrevCloseNote(tMain), value: tMain && tMain.close != null ? dash(tMain.close, 3) : '—', chg: tMain && tMain.pct, target: 'bond-overview-card' },
       { label: 'TLT', value: tlt && tlt.change_pct != null ? chgText(tlt.change_pct, 2, '%') : '—', chg: tlt && tlt.change_pct, target: 'bond-intl-card' },
     ]);
 
@@ -904,11 +936,27 @@
     cells.push(metricCell('LPR 5Y', lpr['5y'] != null ? dash(lpr['5y'], 2) + '%' : '—', null));
     ['T', 'TF', 'TS'].forEach(function (code) {
       var f = findFut(futs, code);
-      cells.push(metricCell(code + ' ' + ((f && f.ts_code) || '主力'), f && f.close != null ? dash(f.close, 3) : '—', f && f.pct, '%'));
+      cells.push(metricCell(
+        code + ' ' + ((f && f.ts_code) || '主力') + ' · ' + futPrevCloseNote(f),
+        f && f.close != null ? dash(f.close, 3) : '—',
+        f && f.pct,
+        '%'
+      ));
     });
     ['TLT', 'IEF', 'SHY'].forEach(function (sym) {
       var e = findEtf(etfs, sym);
       cells.push(metricCell(sym, e && e.price != null ? dash(e.price, 2) : '—', e && e.change_pct, '%'));
+    });
+    var cnEtfs = items.bond_etf || [];
+    ['sh511010', 'sh511260', 'sh511090', 'sh511220'].forEach(function (code) {
+      var e = findByCode(cnEtfs, code);
+      var nm = (e && e.name) ? e.name : code;
+      cells.push(metricCell(
+        nm,
+        e && e.last != null ? dash(e.last, 3) : '—',
+        e && e.change_pct,
+        '%'
+      ));
     });
 
     var sparkHost = el('div', { className: 'pm-echart-box', style: { width: '100%', height: '160px' } });
@@ -925,13 +973,15 @@
       'overview'
     );
 
-    list.appendChild(ticker);
-    list.appendChild(el('div', {
-      id: 'bond-situation-bar',
-      className: 'gold-miner-messages',
-      style: { marginBottom: '0' },
-    }, el('div', { className: 'text-muted' }, '今日形势')));
-    list.appendChild(ov);
+    replaceSection('bond-ticker', ticker, list);
+    if (!$('bond-situation-bar')) {
+      list.appendChild(el('div', {
+        id: 'bond-situation-bar',
+        className: 'gold-miner-messages',
+        style: { marginBottom: '0' },
+      }, el('div', { className: 'text-muted' }, '今日形势')));
+    }
+    replaceSection('bond-overview-card', ov, list);
     if (hist.length) initBondChart(sparkHost, sparkOption(hist));
     else {
       sparkHost.textContent = '— 近 30 日序列暂不可用';
@@ -982,8 +1032,18 @@
       metricCell('Shibor 3M', sh['3m'] != null ? dash(sh['3m'], 4) + '%' : '—', null),
       metricCell('LPR 1Y', lpr['1y'] != null ? dash(lpr['1y'], 2) + '%' : '—', null),
       metricCell('LPR 5Y', lpr['5y'] != null ? dash(lpr['5y'], 2) + '%' : '—', null),
-      metricCell('T 主力', tMain && tMain.close != null ? dash(tMain.close, 3) : '—', tMain && tMain.pct, '%'),
+      metricCell('T 主力 · ' + futPrevCloseNote(tMain), tMain && tMain.close != null ? dash(tMain.close, 3) : '—', tMain && tMain.pct, '%'),
     ]);
+    var repos = items.repo_interday || [];
+    ['sh204001', 'sh204007', 'sz131810', 'sz131800'].forEach(function (code) {
+      var r = findByCode(repos, code);
+      var nm = (r && r.name) ? r.name : code;
+      metrics.appendChild(metricCell(
+        nm,
+        r && r.last != null ? dash(r.last, 3) + '%' : '—',
+        null
+      ));
+    });
     var sparkHost = el('div', {
       id: 'bond-funding-spark',
       className: 'pm-echart-box',
@@ -1001,11 +1061,11 @@
         style: { marginTop: '8px', fontSize: '12px' },
       }, '数据日期 ' + (dateStr || '—'))
     );
-    list.appendChild(sectionCard('bond-funding-card', '资金面与流动性',
+    replaceSection('bond-funding-card', sectionCard('bond-funding-card', '资金面与流动性',
       el('span', { className: 'text-muted', style: { fontSize: '12px' } }, dateStr || ''),
       body,
       'funding'
-    ));
+    ), list);
     var chron = hist.slice().sort(function (a, b) {
       return String(a.date).localeCompare(String(b.date));
     });
@@ -1030,7 +1090,12 @@
     intlCells.push(metricCell('TIPS 10Y', tips.y10 != null ? dash(tips.y10, 2) + '%' : '—', null));
     intlCells.push(metricCell('中美 10Y 利差', spread != null ? dash(spread, 2) + 'pct' : '—', null));
     intlCells.push(metricCell('DXY', fx.dxy && fx.dxy.price != null ? dash(fx.dxy.price, 2) : '—', fx.dxy && fx.dxy.change_pct, '%'));
-    intlCells.push(metricCell('USDCNY', fx.usdcny && fx.usdcny.price != null ? dash(fx.usdcny.price, 4) : '—', fx.usdcny && fx.usdcny.change_pct, '%'));
+    intlCells.push(metricCell(
+      'USDCNY' + (fx.usdcny && fx.usdcny.source ? ' · ' + fx.usdcny.source : ''),
+      fx.usdcny && fx.usdcny.price != null ? dash(fx.usdcny.price, 4) : '—',
+      fx.usdcny && fx.usdcny.change_pct,
+      '%'
+    ));
     var etfRows = el('div', { style: { marginTop: '8px' } });
     ['TLT', 'IEF', 'SHY', 'HYG', 'LQD'].forEach(function (sym) {
       var e = findEtf(etfs, sym);
@@ -1049,11 +1114,11 @@
       );
       etfRows.appendChild(row);
     });
-    list.appendChild(sectionCard('bond-intl-card', '美债国际',
+    replaceSection('bond-intl-card', sectionCard('bond-intl-card', '美债国际',
       el('span', { className: 'text-muted', style: { fontSize: '12px' } }, 'TIPS / 利差 / DXY / USDCNY'),
       el('div', {}, twoCol(intlCells), etfRows),
       'us'
-    ));
+    ), list);
   }
 
   async function loadCurveInto(host, noteEl) {
@@ -2059,6 +2124,10 @@
         renderNewsCard(list);
         startNews();
         startOverviewPoll();
+      } else if ($('bond-overview-card')) {
+        renderOverview(list, data || { items: {} });
+        renderFunding(list, data || { items: {} });
+        renderIntl(list, data || { items: {} });
       }
       await loadBondSummary();
       if (meta) {

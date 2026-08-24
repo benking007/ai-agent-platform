@@ -22,7 +22,9 @@
   新闻         东财 7×24 快讯关键词过滤（aspd/news/global）
   AI 回顾     DeepSeek（复用 onepage.interpret._call_llm，失败降级规则文）
 
-缓存：overview 成功 5min / 失败 60s；ai-summary 成功 30min / 失败 120s。
+缓存：overview 盘中成功 30s / 盘后成功 5min / 失败 60s；ai-summary 成功 30min / 失败 120s。
+交易日：盘中 hk_trade_date = 港股交易日历今日（腾讯 time 为空不阻塞）；
+        Tushare 恒指日线末日只放 daily_as_of。
 """
 
 from __future__ import annotations
@@ -37,6 +39,13 @@ from typing import Any
 import httpx
 from fastapi import APIRouter
 
+from core.overseas_session import (
+    hk_session_date,
+    is_hk_market_open,
+    overview_ttl,
+    resolve_session_trade_date,
+    tencent_quote_date,
+)
 from ._fetchers import fetch_json
 from onepage.interpret import _call_llm
 
@@ -45,13 +54,13 @@ log = logging.getLogger("fin-data.hk-market-board")
 router = APIRouter()
 
 BJ_TZ = timezone(timedelta(hours=8))
-TTL_OK = 5 * 60
-TTL_FAIL = 60
 SUMMARY_TTL_OK = 30 * 60
 SUMMARY_TTL_FAIL = 2 * 60
+_CAL_TTL = 6 * 3600
 
 _CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _SUMMARY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_HK_CAL_CACHE: tuple[float, list[str]] = (0.0, [])
 
 # 腾讯实时符号
 TENCENT_INDICES = [
@@ -170,6 +179,34 @@ async def _fetch_tencent(symbols: list[str]) -> dict[str, dict[str, Any]]:
         if sym in symbols:
             out[sym] = it
     return out
+
+
+async def _fetch_hk_open_dates() -> list[str]:
+    """港股交易日历开市日（内存缓存 6h）。失败返回旧缓存或空。"""
+    global _HK_CAL_CACHE
+    at, cached = _HK_CAL_CACHE
+    if cached and time.time() - at < _CAL_TTL:
+        return cached
+    now = _now_bj()
+    start = (now - timedelta(days=40)).strftime("%Y%m%d")
+    end = now.strftime("%Y%m%d")
+    try:
+        d = await fetch_json(
+            "/api/v1/tushare/hk/trade-cal",
+            {"start_date": start, "end_date": end, "is_open": "1"},
+        )
+        out: list[str] = []
+        for it in (d or {}).get("items") or []:
+            raw = (it or {}).get("cal_date") or (it or {}).get("trade_date")
+            s = str(raw or "")
+            if len(s) >= 8 and s[:8].isdigit():
+                out.append(f"{s[0:4]}-{s[4:6]}-{s[6:8]}")
+        if out:
+            _HK_CAL_CACHE = (time.time(), out)
+            return out
+    except Exception as exc:  # noqa: BLE001
+        log.warning("hk-board tradecal fail: %s", exc)
+    return cached
 
 
 async def _fetch_hsi_history(start: str, end: str) -> list[dict[str, Any]]:
@@ -598,8 +635,12 @@ async def _build_overview() -> dict[str, Any]:
             log.warning("hk-board news fail: %s", exc)
             return []
 
-    tencent, hsi_hist, (ggt_daily, ggt_top10), rates, dxy, news = await asyncio.gather(
-        _tencent_task(), _hist_task(), _ggt_task(), _rates_task(), _dxy_task(), _news_task(),
+    async def _cal_task():
+        return await _fetch_hk_open_dates()
+
+    tencent, hsi_hist, (ggt_daily, ggt_top10), rates, dxy, news, open_dates = await asyncio.gather(
+        _tencent_task(), _hist_task(), _ggt_task(), _rates_task(),
+        _dxy_task(), _news_task(), _cal_task(),
     )
 
     indices = _build_index_items(tencent, hsi_hist)
@@ -635,28 +676,57 @@ async def _build_overview() -> dict[str, Any]:
     blocks = _build_blocks(items)
 
     notes = [
-        "指数/个股/外汇：腾讯行情（收盘后为最近收盘价）",
+        "指数/个股/外汇：腾讯行情（盘中实时；收盘后为最近收盘价）",
         "南向资金：Tushare 港股通（T+1 口径，沪+深合并，单位亿港元）",
         "板块为代表性成分股涨跌幅均值代理，非官方行业指数",
         "卖空比例 / AH溢价 / 涨跌家数暂无免费数据源（二期）",
         "港股无涨跌幅限制，波动可能剧烈，注意风险",
     ]
-    us_date = _date_text(hsi_hist[-1].get("trade_date")) if hsi_hist else None
+    daily_as_of = _date_text(hsi_hist[-1].get("trade_date")) if hsi_hist else None
+    session = hk_session_date(now)
+    clock_open = is_hk_market_open(now)
+    cal_today_open = (session in set(open_dates)) if open_dates else None
+    market_open = bool(clock_open and (cal_today_open is not False))
+    hk_trade_date = resolve_session_trade_date(
+        session_date=session,
+        market_open=market_open,
+        open_dates=open_dates,
+        daily_as_of=daily_as_of,
+        quote_date=tencent_quote_date(tencent, "hkHSI"),
+    )
     return {
         "success": True,
         "as_of": now.strftime("%Y-%m-%d %H:%M:%S"),
-        "hk_trade_date": us_date,
+        "hk_trade_date": hk_trade_date,
+        "daily_as_of": daily_as_of,
+        "market_open": market_open,
         "items": items,
         "blocks": blocks,
         "notes": notes,
-        "meta": {"sources": ["tencent", "tushare", "fred", "eastmoney"], "generated_at": now.isoformat()},
+        "meta": {
+            "sources": ["tencent", "tushare", "fred", "eastmoney"],
+            "generated_at": now.isoformat(),
+            "quote_mode": "live" if market_open else "close",
+            "daily_as_of": daily_as_of,
+        },
     }
+
+
+def _overview_cached() -> dict[str, Any] | None:
+    hit = _CACHE.get("overview")
+    if not hit:
+        return None
+    at, payload = hit
+    ok = isinstance(payload, dict) and payload.get("success") is not False
+    if time.time() - at > overview_ttl(ok, is_hk_market_open()):
+        return None
+    return payload
 
 
 @router.get("/hk-market-board/overview")
 async def hk_market_board_overview():
     """港股市场全貌看板聚合数据 + 规则解读。"""
-    cached = _cache_get(_CACHE, "overview", TTL_OK)
+    cached = _overview_cached()
     if cached is not None:
         return cached
     try:
@@ -709,7 +779,7 @@ async def _build_ai_summary() -> dict[str, Any]:
     block_text = "；".join(f"{b.get('label')}:{b.get('text')}" for b in blocks if isinstance(b, dict))
 
     context_lines = [
-        f"数据日期：{date_label}（港股收盘）",
+        f"数据日期：{date_label}（{'港股盘中' if ov.get('market_open') else '港股收盘'}）",
         "指数：" + "，".join(
             f"{i.get('name')} {_as_float(i.get('price')) or '--'} ({_as_float(i.get('change_pct')) or 0:+.2f}%)"
             for i in (items.get("indices") or []) if isinstance(i, dict)
