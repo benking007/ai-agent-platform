@@ -192,7 +192,8 @@ def test_empty_sectors_snapshot_fallback():
     assert is_empty_sectors_payload(empty) is True
     assert snapshot_usable("sectors", empty) is False
     assert snapshot_usable("sectors", {"success": True, "top10": [{"n": 1}], "count": 1}) is True
-    assert snapshot_usable("overview", {"success": True}) is True
+    assert snapshot_usable("overview", {"success": True, "limit": {}}) is True
+    assert snapshot_usable("overview", {"success": True}) is False
     assert snapshot_usable("sectors", {"success": False, "items": [{"n": 1}]}) is False
 
 

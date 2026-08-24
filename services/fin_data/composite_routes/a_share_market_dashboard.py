@@ -206,7 +206,7 @@ async def a_share_screener(
     top_n: str = Query("30", description="返回条数，默认 30，最大 100"),
     sort: str = Query("mv", description="mv=总市值降序 / pct=涨跌幅降序"),
 ):
-    """个股筛选：daily_basic 当日 + 申万一行业。默认条件走快照。"""
+    """个股筛选：daily_basic 财务 T+1 + 申万一行业；盘中/有报价时叠加实时 last/change_pct。"""
     filters = normalize_screener_filters(
         {
             "industry": industry,
@@ -224,7 +224,9 @@ async def a_share_screener(
     )
     key = "screener:" + json.dumps(filters, sort_keys=True, ensure_ascii=False)
     snap = "screener" if is_default_screener(filters) else None
-    return await _cached_endpoint(key, lambda: build_screener(filters), snap)
+    return await _cached_endpoint(
+        key, lambda: build_screener(filters), snap, intraday=True, ttl_intraday=300
+    )
 
 
 @router.get("/a-share-dragon-tiger")

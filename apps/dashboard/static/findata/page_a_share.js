@@ -3,7 +3,7 @@
  * 后端：/api/v1/composite/a-share-{overview|indices|sectors|flows|sentiment|news
  *   |screener|dragon-tiger|valuation-risk|supply-demand|insights
  *   |ai-daily-brief|ai-limit-review|ai-rotation-map|ai-sentiment-cycle}
- * 盘中：交易日 09:15–16:15；行情 tab（总览/指数/情绪）5s 刷当前 tab，
+ * 盘中：交易日 09:15–16:15；行情 tab（总览/指数）5s 刷当前 tab，
  *   其余 tab 60s；hidden/非 a-share hash 跳过。init 幂等，不重复注册 interval
  * 模式：IIFE + FD.registerPage('a-share-market', init)，原生 ES5
  * ECharts：先 dispose 再动 DOM，禁止对图表容器 innerHTML 清空后再复用旧实例
@@ -61,7 +61,7 @@
   var _asRefreshWarned = false;
   var _briefStage = '';
   var _briefCache = {};
-  var QUOTE_TABS = { overview: true, indices: true, sentiment: true };
+  var QUOTE_TABS = { overview: true, indices: true };
   var BRIEF_STAGE_LABEL = { preview: '盘初', close: '收盘', evening: '盘后' };
   var BRIEF_STAGE_RANK = { preview: 1, close: 2, evening: 3 };
   var BRIEF_STAGE_KEYS = ['preview', 'close', 'evening'];
@@ -79,7 +79,6 @@
       title: '资金与情绪',
       tabs: [
         { key: 'flows', label: '资金流向' },
-        { key: 'sentiment', label: '情绪广度' },
         { key: 'news', label: '资讯事件' }
       ]
     },
@@ -87,8 +86,6 @@
       title: '筛选与深度',
       tabs: [
         { key: 'screener', label: '个股筛选' },
-        { key: 'dragon-tiger', label: '龙虎榜' },
-        { key: 'valuation-risk', label: '估值风险' },
         { key: 'supply-demand', label: '供需行动' },
         { key: 'insights', label: '智能洞察' }
       ]
@@ -98,8 +95,7 @@
       tabs: [
         { key: 'ai-brief', label: '智能日报' },
         { key: 'ai-limit', label: '涨停复盘' },
-        { key: 'ai-rotation', label: '轮动地图' },
-        { key: 'ai-cycle', label: '情绪周期' }
+        { key: 'ai-rotation', label: '轮动地图' }
       ]
     }
   ];
@@ -603,19 +599,15 @@
     var q = !!quiet;
     if (_tab === 'overview') return loadOverview(q);
     if (_tab === 'indices') return loadIndices(q);
-    if (_tab === 'sentiment') return loadSentiment(q);
     if (_tab === 'flows') return loadFlows(q);
     if (_tab === 'news') return loadNews(q);
     if (_tab === 'sectors') return loadSectors(q);
     if (_tab === 'screener') return loadScreener(false, q);
-    if (_tab === 'dragon-tiger') return loadDragonTiger(q);
-    if (_tab === 'valuation-risk') return loadValuationRisk(q);
     if (_tab === 'supply-demand') return loadSupplyDemand(q);
     if (_tab === 'insights') return loadInsights(q);
     if (_tab === 'ai-brief') return loadAiBrief(q);
     if (_tab === 'ai-limit') return loadAiLimit(q);
     if (_tab === 'ai-rotation') return loadAiRotation(q);
-    if (_tab === 'ai-cycle') return loadAiCycle(q);
     return null;
   }
 
@@ -732,6 +724,36 @@
       metricCard('站上20日均', b.breadth20 != null ? dash(b.breadth20 * 100, 1) + '%' : '—', '宽度')
     ));
     host.appendChild(el('div', { style: { marginTop: '12px' } }, thermoBar(th.score, th.level)));
+    var lim = data.limit || {};
+    var ladder = lim.ladder || {};
+    var topList = ladder.top || [];
+    host.appendChild(el('div', {
+      className: 'stat-grid',
+      style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', marginTop: '12px' }
+    },
+      metricCard('涨停', countOrDash(lim.up), '炸板 ' + countOrDash(lim.zha)),
+      metricCard('跌停', countOrDash(lim.down), ''),
+      metricCard('连板高度', (ladder.highest != null && ladder.highest !== '') ? (dash(ladder.highest, 0) + ' 板') : '—', topList.length ? ('最高板 ' + topList.length + ' 只') : '')
+    ));
+    host.appendChild(el('div', {
+      className: 'text-muted',
+      style: { fontSize: '12px', marginTop: '8px' }
+    }, '20日新高/低 ' + dash(b.new_high20, 0) + '/' + dash(b.new_low20, 0) +
+      ' · 宽度 ' + (b.breadth20 != null ? dash(b.breadth20 * 100, 1) + '%' : '—') +
+      ' · 60日新高/低 ' + dash(b.new_high60, 0) + '/' + dash(b.new_low60, 0) +
+      ' · 250日新高/低 ' + dash(b.new_high250, 0) + '/' + dash(b.new_low250, 0)));
+    if (topList.length) {
+      host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
+        el('h4', { className: 'card-title' }, '连板高度'),
+        simpleTable(['代码', '名称', '连板'], topList.map(function (r) {
+          return [
+            stockName(r.ts_code, r.ts_code || '—'),
+            stockName(r.ts_code, r.name || '—'),
+            dash(r.days != null ? r.days : r.nums, 0)
+          ];
+        }))
+      ));
+    }
     host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
       el('h4', { className: 'card-title' }, '市场摘要'),
       el('div', { style: { fontSize: '13px', lineHeight: '1.7' } }, data.summary || '—')
@@ -922,56 +944,6 @@
     host.appendChild(noteLine(data.note));
   }
 
-  function renderSentiment(data) {
-    var host = $('as-pane-sentiment');
-    if (!host) return;
-    host.innerHTML = '';
-    if (!data || data.success === false) {
-      showError(host, (data && (data.note || data.error)) || '情绪加载失败');
-      return;
-    }
-    var lim = data.limit || {};
-    var b = data.breadth || {};
-    var th = data.thermometer || {};
-    host.appendChild(el('div', {
-      className: 'stat-grid',
-      style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }
-    },
-      metricCard('涨停', countOrDash(lim.up), '炸板 ' + countOrDash(lim.zha)),
-      metricCard('跌停', countOrDash(lim.down), ''),
-      metricCard('20日新高/低', dash(b.new_high20, 0) + ' / ' + dash(b.new_low20, 0), '60日 ' + dash(b.new_high60, 0) + '/' + dash(b.new_low60, 0)),
-      metricCard('250日新高/低', dash(b.new_high250, 0) + ' / ' + dash(b.new_low250, 0), '宽度 ' + (b.breadth20 != null ? dash(b.breadth20 * 100, 1) + '%' : '—'))
-    ));
-    host.appendChild(el('div', { style: { marginTop: '12px' } }, thermoBar(th.score, th.level)));
-    var facRows = (th.factors || []).map(function (f) {
-      return [f.label || f.key, dash((f.weight_used != null ? f.weight_used : f.weight) * 100, 1) + '%', dash(f.raw, 1), dash(f.contrib, 1)];
-    });
-    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '温度计因子'),
-      simpleTable(['因子', '权重', '原始分', '贡献'], facRows)
-    ));
-    var ladder = (data.ladder && data.ladder.dist) || [];
-    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '连板天梯'),
-      simpleTable(['连板', '家数'], ladder.map(function (r) {
-        return [String(r.nums) + ' 板', dash(r.count, 0)];
-      }))
-    ));
-    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '最高板'),
-      simpleTable(['代码', '名称', '连板'], ((data.ladder && data.ladder.top) || []).map(function (r) {
-        return [stockName(r.ts_code, r.ts_code || '—'), stockName(r.ts_code, r.name || '—'), dash(r.nums, 0)];
-      }))
-    ));
-    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '最强板块'),
-      simpleTable(['板块', '涨停数', '成分'], (data.strongest_boards || []).map(function (r) {
-        return [r.name || r.ts_code || '—', dash(r.up_nums, 0), dash(r.cons_nums, 0)];
-      }))
-    ));
-    host.appendChild(noteLine(data.note));
-  }
-
   function renderNews(data) {
     var host = $('as-pane-news');
     if (!host) return;
@@ -1048,7 +1020,7 @@
     }
     host.appendChild(freshnessStamp(screenerStampText(data)));
     var form = el('div', { className: 'card', style: { padding: '12px' } },
-      el('h4', { className: 'card-title' }, '筛选条件（交易日 ' + (data.trade_date || '—') + '）'),
+      el('h4', { className: 'card-title' }, '筛选条件（行情实时 · 财务/估值截至 ' + (data.trade_date || '—') + '，T+1）'),
       el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' } },
         sel,
         inputEl('as-sc-min-mv', '市值min亿', keep.min_mv || f.min_mv),
@@ -1083,73 +1055,6 @@
       simpleTable(['代码', '名称', '行业', '收盘', '涨跌%', 'PE_TTM', 'PB', '市值亿', '换手%'], rows)
     ));
     host.appendChild(noteLine('口径：申万一 + daily_basic 当日。' + (data.note || '')));
-  }
-
-  function renderDragonTiger(data) {
-    var host = $('as-pane-dragon-tiger');
-    if (!host) return;
-    host.innerHTML = '';
-    if (!data || data.success === false) {
-      showError(host, (data && (data.note || data.error)) || '龙虎榜加载失败');
-      return;
-    }
-    var s = data.summary || {};
-    var yt = data.youzi_top || {};
-    host.appendChild(el('div', {
-      className: 'stat-grid',
-      style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }
-    },
-      metricCard('上榜家数', dash(s.count, 0), (s.trade_date || '') + ' 涨' + dash(s.up_n, 0) + '/跌' + dash(s.down_n, 0)),
-      metricCard('机构净买合计', signed(data.org_net_yi, 2) + ' 亿', data.org_date || ''),
-      metricCard('游资净买 Top', yt.name || '—', signed(yt.net_buy_yi, 2) + ' 亿'),
-      metricCard('近5日机构', dash((data.org_trend || []).length, 0) + ' 日', '趋势见下表')
-    ));
-    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '机构净买 Top'),
-      simpleTable(['代码', '名称', '净买亿', '涨跌%', '理由'], (data.org_items || []).map(function (r) {
-        return [stockName(r.ts_code, r.ts_code || '—'), stockName(r.ts_code, r.name || '—'), signed(r.net_buy_yi, 2), el('span', { className: clsChg(r.pct_chg) }, signed(r.pct_chg, 2)), r.explanation || '—'];
-      }))
-    ));
-    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '游资席位'),
-      simpleTable(['游资/席位', '净买亿'], (data.youzi || []).map(function (r) {
-        return [r.name || '—', signed(r.net_buy_yi, 2)];
-      }))
-    ));
-    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '近 5 日机构净买'),
-      simpleTable(['日期', '净买亿', '家数'], (data.org_trend || []).map(function (r) {
-        return [r.date || '—', signed(r.net_buy_yi, 2), dash(r.count, 0)];
-      }))
-    ));
-    host.appendChild(noteLine(data.note));
-  }
-
-  function renderValuationRisk(data) {
-    var host = $('as-pane-valuation-risk');
-    if (!host) return;
-    host.innerHTML = '';
-    if (!data || data.success === false) {
-      showError(host, (data && (data.note || data.error)) || '估值风险加载失败');
-      return;
-    }
-    var c = data.cheap_stats || {};
-    var eb = data.equity_bond || {};
-    host.appendChild(el('div', {
-      className: 'stat-grid',
-      style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }
-    },
-      metricCard('破净', dash(c.pb_below1, 0) + ' 家', 'PB<1'),
-      metricCard('低价<3元', dash(c.low_price3, 0) + ' 家', data.trade_date || ''),
-      metricCard('低价<5元', dash(c.low_price5, 0) + ' 家', ''),
-      metricCard('股债性价比', eb.spread_pct != null ? dash(eb.spread_pct, 2) + 'pp' : '—',
-        (eb.name || '') + ' EY ' + dash(eb.earnings_yield_pct, 2) + ' − 10Y ' + dash(eb.cn_10y_pct, 2))
-    ));
-    host.appendChild(el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '行业估值热力图（PE 分位）'),
-      heatGrid(data.industry_heatmap)
-    ));
-    host.appendChild(noteLine(data.note));
   }
 
   function renderSupplyDemand(data) {
@@ -1447,68 +1352,6 @@
     host.appendChild(noteLine(data.note));
   }
 
-  function signalColor(level) {
-    if (level === '极冷' || level === '低位机会') return 'rgba(22,119,255,0.22)';
-    if (level === '极热' || level === '高位风险') return 'rgba(255,77,79,0.22)';
-    if (level === '无') return 'rgba(140,140,140,0.18)';
-    return 'rgba(82,196,26,0.22)';
-  }
-
-  function renderAiCycle(data) {
-    var host = $('as-pane-ai-cycle');
-    if (!host) return;
-    host.innerHTML = '';
-    if (!data || data.success === false) {
-      showError(host, (data && (data.note || data.error)) || '情绪周期加载失败');
-      return;
-    }
-    var th = data.thermometer || {};
-    var val = data.valuation || {};
-    var br = data.breadth || {};
-    host.appendChild(el('div', { style: { marginBottom: '12px' } }, thermoBar(th.score, th.level)));
-    host.appendChild(el('div', {
-      className: 'stat-grid',
-      style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }
-    },
-      metricCard('估值位置', val.level || '—', val.percentile != null ? '分位 ' + dash(val.percentile, 1) + '%' : ''),
-      metricCard('宽度', br.breadth20 != null ? dash(br.breadth20 * 100, 1) + '%' : '—', '站上20日均线')
-    ));
-    var idxs = val.indices || [];
-    var box = el('div', { className: 'card', style: { marginTop: '12px', padding: '12px' } },
-      el('h4', { className: 'card-title' }, '指数估值分位')
-    );
-    var j, it, pct, bar;
-    for (j = 0; j < idxs.length; j++) {
-      it = idxs[j];
-      pct = Number(it.percentile);
-      if (!isFinite(pct)) pct = 0;
-      bar = el('div', { style: { marginTop: '8px' } },
-        el('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '12px' } },
-          el('span', {}, it.name || it.ts_code || '—'),
-          el('span', { className: 'text-muted' }, 'PE ' + dash(it.pe_ttm, 2) + ' · ' + dash(it.percentile, 1) + '%')
-        ),
-        el('div', { style: { height: '8px', background: 'var(--bg-soft, #eee)', borderRadius: '6px', overflow: 'hidden', marginTop: '4px' } },
-          el('div', { style: { width: Math.max(0, Math.min(100, pct)) + '%', height: '100%', background: heatColor(pct) } })
-        )
-      );
-      box.appendChild(bar);
-    }
-    host.appendChild(box);
-    var sigWrap = el('div', { style: { marginTop: '12px', display: 'grid', gap: '8px' } });
-    var s, sigs = data.signals || [];
-    for (s = 0; s < sigs.length; s++) {
-      sigWrap.appendChild(el('div', {
-        className: 'card',
-        style: { padding: '10px 12px', background: signalColor(sigs[s].level) }
-      },
-        el('div', { style: { fontSize: '12px', fontWeight: '600' } }, sigs[s].level || sigs[s].type || '信号'),
-        el('div', { style: { fontSize: '13px', marginTop: '4px' } }, sigs[s].text || '')
-      ));
-    }
-    host.appendChild(sigWrap);
-    host.appendChild(noteLine(data.note));
-  }
-
   function showTab(key) {
     _tab = key;
     var tabs = $('as-tabs');
@@ -1555,17 +1398,13 @@
     list.appendChild(el('div', { id: 'as-pane-indices', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'as-pane-sectors', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'as-pane-flows', style: { display: 'none' } }));
-    list.appendChild(el('div', { id: 'as-pane-sentiment', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'as-pane-news', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'as-pane-screener', style: { display: 'none' } }));
-    list.appendChild(el('div', { id: 'as-pane-dragon-tiger', style: { display: 'none' } }));
-    list.appendChild(el('div', { id: 'as-pane-valuation-risk', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'as-pane-supply-demand', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'as-pane-insights', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'as-pane-ai-brief', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'as-pane-ai-limit', style: { display: 'none' } }));
     list.appendChild(el('div', { id: 'as-pane-ai-rotation', style: { display: 'none' } }));
-    list.appendChild(el('div', { id: 'as-pane-ai-cycle', style: { display: 'none' } }));
   }
 
   function metaFrom(data) {
@@ -1621,17 +1460,6 @@
     }
   }
 
-  async function loadSentiment(quiet) {
-    var host = $('as-pane-sentiment');
-    if (host && !quiet) showLoading(host, '加载情绪…');
-    try {
-      renderSentiment(await api('composite/a-share-sentiment', { timeoutMs: 45000 }));
-    } catch (err) {
-      if (quiet) throw err;
-      if (host) showError(host, (err && err.message) || '情绪失败');
-    }
-  }
-
   async function loadNews(quiet) {
     var host = $('as-pane-news');
     if (host && !quiet) showLoading(host, '加载资讯…');
@@ -1670,28 +1498,6 @@
     } catch (err) {
       if (quiet) throw err;
       if (host) showError(host, (err && err.message) || '筛选失败');
-    }
-  }
-
-  async function loadDragonTiger(quiet) {
-    var host = $('as-pane-dragon-tiger');
-    if (host && !quiet) showLoading(host, '加载龙虎榜…');
-    try {
-      renderDragonTiger(await api('composite/a-share-dragon-tiger', { timeoutMs: 45000 }));
-    } catch (err) {
-      if (quiet) throw err;
-      if (host) showError(host, (err && err.message) || '龙虎榜失败');
-    }
-  }
-
-  async function loadValuationRisk(quiet) {
-    var host = $('as-pane-valuation-risk');
-    if (host && !quiet) showLoading(host, '加载估值风险…');
-    try {
-      renderValuationRisk(await api('composite/a-share-valuation-risk', { timeoutMs: 45000 }));
-    } catch (err) {
-      if (quiet) throw err;
-      if (host) showError(host, (err && err.message) || '估值风险失败');
     }
   }
 
@@ -1795,17 +1601,6 @@
     }
   }
 
-  async function loadAiCycle(quiet) {
-    var host = $('as-pane-ai-cycle');
-    if (host && !quiet) showLoading(host, '加载情绪周期…');
-    try {
-      renderAiCycle(await api('composite/a-share-ai-sentiment-cycle', { timeoutMs: 45000 }));
-    } catch (err) {
-      if (quiet) throw err;
-      if (host) showError(host, (err && err.message) || '情绪周期失败');
-    }
-  }
-
   function refreshAll(quiet) {
     var q = !!quiet;
     var p = Promise.all([
@@ -1813,17 +1608,13 @@
       loadIndices(q),
       loadSectors(q),
       loadFlows(q),
-      loadSentiment(q),
       loadNews(q),
       loadScreener(false, q),
-      loadDragonTiger(q),
-      loadValuationRisk(q),
       loadSupplyDemand(q),
       loadInsights(q),
       loadAiBrief(q),
       loadAiLimit(q),
-      loadAiRotation(q),
-      loadAiCycle(q)
+      loadAiRotation(q)
     ]);
     if (!q) return p;
     return p.then(undefined, function (err) {
