@@ -268,16 +268,25 @@ async def a_share_ai_daily_brief(stage: str = Query("close", pattern="^(close|pr
 @router.get("/a-share-ai-limit-review")
 async def a_share_ai_limit_review():
     """涨停板复盘：涨停池 / 连板天梯 / 炸板率 / 题材 / 昨涨停今表现。"""
-    return await _cached_endpoint("ai_limit_review", build_ai_limit_review, "ai_limit_review")
+    return await _cached_endpoint(
+        "ai_limit_review", build_ai_limit_review, "ai_limit_review",
+        intraday=True, ttl_intraday=60,
+    )
 
 
 @router.get("/a-share-ai-rotation-map")
 async def a_share_ai_rotation_map():
     """申万一近 1/5/20/60 日涨幅排名矩阵 + 流入/流出方向。"""
-    return await _cached_endpoint("ai_rotation_map", build_ai_rotation_map, "ai_rotation_map")
+    return await _cached_endpoint(
+        "ai_rotation_map", build_ai_rotation_map, "ai_rotation_map",
+        intraday=True, ttl_intraday=60,
+    )
 
 
 @router.get("/a-share-ai-sentiment-cycle")
 async def a_share_ai_sentiment_cycle():
     """情绪周期：温度计 / 估值分位 / 宽度 / 拐点信号。"""
-    return await _cached_endpoint("ai_sentiment_cycle", build_ai_sentiment_cycle, "ai_sentiment_cycle")
+    return await _cached_endpoint(
+        "ai_sentiment_cycle", build_ai_sentiment_cycle, "ai_sentiment_cycle",
+        intraday=True, ttl_intraday=60,
+    )

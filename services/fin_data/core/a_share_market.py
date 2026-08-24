@@ -135,12 +135,12 @@ def now_naive() -> datetime:
 
 
 def now_iso() -> str:
-    return now_naive().strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")
 
 
 def is_intraday_session(now: datetime | None = None) -> bool:
     """交易日盘中窗口：本地周一至五 09:15–16:15。用 datetime.now()。"""
-    dt = now if now is not None else datetime.now()
+    dt = now if now is not None else datetime.now(BJ_TZ)
     if dt.tzinfo is not None:
         dt = dt.replace(tzinfo=None)
     if int(dt.weekday()) >= 5:
@@ -151,7 +151,7 @@ def is_intraday_session(now: datetime | None = None) -> bool:
 
 def session_trade_date(now: datetime | None = None) -> str:
     """盘中用本地日历日（不回落到宽度表最新日）。"""
-    dt = now if now is not None else datetime.now()
+    dt = now if now is not None else datetime.now(BJ_TZ)
     if dt.tzinfo is not None:
         dt = dt.replace(tzinfo=None)
     return dt.date().isoformat()
@@ -394,7 +394,7 @@ def _parse_payload(raw: Any) -> dict[str, Any] | None:
 
 def _fmt_fetched(v: Any) -> str:
     if isinstance(v, datetime):
-        return v.strftime("%Y-%m-%d %H:%M:%S")
+        return v.strftime("%Y-%m-%d %H:%M:%S+08:00")
     return str(v or "")
 
 
@@ -507,7 +507,7 @@ def fetch_tushare_latest_trade_date(
 ) -> tuple[list[dict[str, Any]], str | None, str | None]:
     """从本地今天往回找最近有行的交易日。返回 (items, trade_date_iso, err)。"""
     extra = extra or {}
-    today = datetime.now().date()
+    today = today_bj()
     last_err: str | None = None
     for back in range(0, days):
         d = today - timedelta(days=back)
@@ -1151,6 +1151,92 @@ def _limit_reason(it: dict[str, Any]) -> str | None:
     return None
 
 
+def _xgb_primary_plate(it: dict[str, Any]) -> str | None:
+    """选股通同题材/同板块主键：related_plates 首项 > industry > surge_reason。"""
+    sr = it.get("surge_reason")
+    raw = it.get("raw_json")
+    obj: Any = None
+    if isinstance(raw, dict):
+        obj = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            obj = None
+    src: Any = None
+    if isinstance(sr, dict):
+        src = sr
+    elif isinstance(obj, dict):
+        src = obj.get("surge_reason") if isinstance(obj.get("surge_reason"), dict) else obj
+    if isinstance(src, dict):
+        plates = src.get("related_plates") or []
+        if isinstance(plates, list):
+            for p in plates:
+                if isinstance(p, dict):
+                    nm = str(p.get("name") or p.get("plate_reason") or "").strip()
+                    if nm:
+                        return nm[:40]
+                elif p and str(p).strip():
+                    return str(p).strip()[:40]
+        for k in ("stock_reason", "plate_reason", "concept"):
+            v = src.get(k)
+            if v and str(v).strip() and not isinstance(v, (dict, list)):
+                return str(v).strip()[:40]
+    if it.get("industry"):
+        return str(it["industry"]).strip()[:40]
+    if isinstance(sr, str) and sr.strip():
+        return sr.strip().split("|")[0].strip()[:40]
+    return None
+
+
+def _ladder_from_xgb(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """按 limit_up_days / limit_times 分布构建连板天梯（与 tushare limit/step 字段对齐）。"""
+    dist: dict[int, int] = {}
+    rows: list[dict[str, Any]] = []
+    for it in items:
+        n = _i(it.get("limit_times") if it.get("limit_times") is not None else it.get("limit_up_days"))
+        if n is None or n < 1:
+            continue
+        dist[n] = dist.get(n, 0) + 1
+        rows.append({"ts_code": it.get("ts_code"), "name": it.get("name"), "nums": n})
+    rows.sort(key=lambda x: x.get("nums") or 0, reverse=True)
+    return {
+        "dist": [{"nums": k, "count": dist[k]} for k in sorted(dist.keys())],
+        "top": rows[:5],
+        "highest": rows[0]["nums"] if rows else None,
+    }
+
+
+def _strongest_boards_from_xgb(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按同题材/同板块涨停家数聚合最强板块（字段对齐 tushare limit/cpt）。"""
+    buckets: dict[str, dict[str, Any]] = {}
+    for it in items:
+        name = _xgb_primary_plate(it)
+        if not name:
+            continue
+        b = buckets.setdefault(
+            name,
+            {
+                "ts_code": None,
+                "name": name,
+                "days": 0,
+                "up_stat": None,
+                "cons_nums": 0,
+                "up_nums": 0,
+            },
+        )
+        b["up_nums"] = int(b["up_nums"] or 0) + 1
+        b["cons_nums"] = int(b["cons_nums"] or 0) + 1
+        n = _i(it.get("limit_times") if it.get("limit_times") is not None else it.get("limit_up_days")) or 0
+        if n > int(b["days"] or 0):
+            b["days"] = n
+    return sorted(
+        buckets.values(),
+        key=lambda x: (x.get("up_nums") or 0, x.get("days") or 0),
+        reverse=True,
+    )[:10]
+
+
 def fetch_limit_pool_items(trade_date: str, kind: str) -> list[dict[str, Any]]:
     """选股通名单；price/连板多为 null，只保证代码/名称。kind=limit_up/limit_down/limit_z。"""
     pools, _err = _xgb_pools_for_date(trade_date)
@@ -1718,6 +1804,24 @@ def fetch_hsgt_net() -> tuple[dict[str, Any] | None, str | None]:
     return payload, None
 
 
+def _live_hsgt_with_fallback(
+    fb_hsgt: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, list[str], bool]:
+    """盘中北向：先 fetch_hsgt_net（realtime/hsgt），失败回退昨值快照。
+
+    返回 (hsgt, notes, used_fallback)。成功判定：north_money_yi 非 None（0 亿算成功）。
+    """
+    notes: list[str] = []
+    hsgt, herr = fetch_hsgt_net()
+    if hsgt and _f(hsgt.get("north_money_yi")) is not None:
+        notes.append("北向为盘中实时（realtime hsgt/net）")
+        return hsgt, notes, False
+    if herr:
+        notes.append(herr)
+    notes.append("北向实时失败，回退上一交易日快照")
+    return fb_hsgt, notes, True
+
+
 def _pick_hsgt_north(day: dict[str, Any]) -> float | None:
     for k in ("north_money_yi", "north_net", "northbound", "hgt_sgt_net"):
         v = _f(day.get(k))
@@ -1913,9 +2017,10 @@ def build_overview() -> dict[str, Any]:
             notes.append("涨跌停家数空（不记 0）")
         breadth20 = _f(fb_br.get("breadth20"))
         notes.append("宽度为昨日收盘")
-        hsgt = fb.get("hsgt")
-        notes.append("北向为上一交易日")
-        stale.add("hsgt")
+        hsgt, hn, hsgt_stale = _live_hsgt_with_fallback(fb.get("hsgt"))
+        notes.extend(hn)
+        if hsgt_stale:
+            stale.add("hsgt")
         hsgt_net = _f((hsgt or {}).get("north_money_yi"))
         margin, merr = fetch_margin(trade_date) if trade_date else (None, "无交易日，两融未查")
         if merr:
@@ -2415,7 +2520,7 @@ def build_flows() -> dict[str, Any]:
     trade_date, n0 = resolve_trade_date()
     notes.extend(n0)
     if live:
-        notes.append("主力资金盘中实时（同花顺全市场）；两融/北向/龙虎榜/大宗为最新可用日")
+        notes.append("主力资金盘中实时（同花顺全市场）；两融/龙虎榜/大宗为最新可用日")
         trade_date = session_trade_date()
         # 主力资金：同花顺全市场即时（120s 缓存）；失败不伪造
         try:
@@ -2429,12 +2534,12 @@ def build_flows() -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             notes.append(f"主力资金实时源异常：{exc}")
         fb = _close_fallback("flows")
-        hsgt = fb.get("hsgt")
-        hsgt_date = ymd_iso((hsgt or {}).get("trade_date")) or fb.get("snap_date")
-        if hsgt_date:
-            notes.append(f"北向截至 {hsgt_date}")
-        else:
-            notes.append("北向为上一交易日")
+        hsgt, hn, hsgt_stale = _live_hsgt_with_fallback(fb.get("hsgt"))
+        notes.extend(hn)
+        if hsgt_stale:
+            hsgt_date = ymd_iso((hsgt or {}).get("trade_date")) or fb.get("snap_date")
+            if hsgt_date:
+                notes.append(f"北向截至 {hsgt_date}")
         items, top_date, top_err = fetch_tushare_latest_trade_date(
             "/api/v1/tushare/flow/hsgt/top10", extra={"limit": 20}
         )
@@ -2624,6 +2729,30 @@ def build_sentiment() -> dict[str, Any]:
                 for it in items[:10]
                 if isinstance(it, dict)
             ]
+    if live and trade_date:
+        tushare_ladder_ok = bool(ladder.get("dist"))
+        tushare_cpt_ok = bool(cpt)
+        if not tushare_ladder_ok or not tushare_cpt_ok:
+            xgb_items = fetch_limit_pool_items(trade_date, "limit_up")
+            if xgb_items:
+                if not tushare_ladder_ok:
+                    xgb_ladder = _ladder_from_xgb(xgb_items)
+                    if xgb_ladder.get("dist"):
+                        ladder = xgb_ladder
+                        notes.append("连板天梯来自选股通 xuangubao_pool（tushare limit/step 当日空）")
+                    else:
+                        notes.append("选股通涨停池无连板分布，连板天梯保持空")
+                if not tushare_cpt_ok:
+                    xgb_cpt = _strongest_boards_from_xgb(xgb_items)
+                    if xgb_cpt:
+                        cpt = xgb_cpt
+                        notes.append("最强板块来自选股通题材聚合（tushare limit/cpt 当日空）")
+            elif not tushare_ladder_ok and not tushare_cpt_ok:
+                notes.append(f"选股通 {trade_date} 涨停池空，连板/最强板块保持空")
+        if tushare_ladder_ok:
+            notes.append("连板天梯来自 tushare limit/step")
+        if tushare_cpt_ok:
+            notes.append("最强板块来自 tushare limit/cpt")
     stale: set[str] = set()
     if live:
         fb = _close_fallback("sentiment")
@@ -3565,6 +3694,28 @@ def _yesterday_limit_live(prev: str, today: str) -> tuple[dict[str, Any] | None,
     }, notes
 
 
+def _live_sw_sector_1d() -> tuple[dict[str, float], str | None]:
+    """盘中申万 L1 等权 1 日涨跌：{行业名: pct}。失败返回 ({}, err)。"""
+    try:
+        from services.realtime_market_breadth import fetch_market_breadth
+        mb = fetch_market_breadth()
+    except Exception as exc:  # noqa: BLE001
+        return {}, f"行业实时聚合失败：{exc}"
+    if not mb or mb.get("success") is False:
+        return {}, "行业实时聚合无数据"
+    out: dict[str, float] = {}
+    for s in mb.get("sectors") or []:
+        if not isinstance(s, dict):
+            continue
+        name = s.get("name")
+        pct = _f(s.get("pct"))
+        if name and pct is not None:
+            out[str(name)] = pct
+    if not out:
+        return {}, "行业实时聚合无数据"
+    return out, None
+
+
 def build_insights() -> dict[str, Any]:
     notes: list[str] = []
     live = is_intraday_session()
@@ -3577,17 +3728,19 @@ def build_insights() -> dict[str, Any]:
     if l1err:
         notes.append(l1err)
     dates_rows = _query_all(
-        "SELECT DISTINCT trade_date FROM mirror_sw_sector_daily ORDER BY trade_date DESC LIMIT 8"
+        "SELECT DISTINCT trade_date FROM mirror_sw_sector_daily ORDER BY trade_date DESC LIMIT 25"
     )
     dates = [ymd_iso(r.get("trade_date")) for r in dates_rows]
     dates = [d for d in dates if d]
     mover_up: list[dict[str, Any]] = []
     mover_down: list[dict[str, Any]] = []
+    movers: list[dict[str, Any]] = []
     if len(dates) < 2:
         notes.append("行业日线不足 2 日，轮动未算")
     else:
         d0 = dates[0]
-        d5 = dates[min(4, len(dates) - 1)]
+        # 窗口与 rotation-map 统一为 20 日（2026-08-24 loop 修复）
+        d5 = dates[min(19, len(dates) - 1)]
         keys0 = tuple({x for x in (d0, d0.replace("-", ""), ymd_compact(d0)) if x})
         keys5 = tuple({x for x in (d5, d5.replace("-", ""), ymd_compact(d5)) if x})
         ph = ",".join(["?"] * len(l1))
@@ -3640,7 +3793,32 @@ def build_insights() -> dict[str, Any]:
         mover_down = mover_down[:5]
         if not movers:
             notes.append("行业轮动：两日 L1 无法对齐")
-    notes.append("行业轮动/情绪趋势为日频（无实时行业源）")
+    live_1d_ok = False
+    if live and movers:
+        live_pcts, lerr = _live_sw_sector_1d()
+        if live_pcts:
+            scored_live = sorted(live_pcts.items(), key=lambda x: x[1], reverse=True)
+            live_rank = {name: i + 1 for i, (name, _) in enumerate(scored_live)}
+            for m in movers:
+                nm = str(m.get("name") or "")
+                if nm not in live_pcts:
+                    continue
+                m["pct_now"] = _round(live_pcts[nm], 2)
+                m["rank_now"] = live_rank.get(nm)
+                if m.get("rank_prev") is not None and m["rank_now"] is not None:
+                    m["rank_delta"] = m["rank_prev"] - m["rank_now"]
+                m["pct1d_live"] = True
+            movers.sort(key=lambda x: x["rank_delta"] if x.get("rank_delta") is not None else -999, reverse=True)
+            mover_up = [x for x in movers if (x.get("rank_delta") or 0) > 0][:5]
+            mover_down = [x for x in movers if (x.get("rank_delta") or 0) < 0]
+            mover_down.sort(key=lambda x: x["rank_delta"])
+            mover_down = mover_down[:5]
+            live_1d_ok = True
+            notes.append("1 日行业涨跌为盘中实时（等权）")
+        elif lerr:
+            notes.append(lerr)
+    if not live_1d_ok:
+        notes.append("行业轮动/情绪趋势为日频（无实时行业源）")
 
     prev = None
     if trade_date:
@@ -3909,18 +4087,8 @@ def _fmt_num(v: Any, nd: int = 2, suffix: str = "") -> str:
 
 
 def _cycle_thermo_level(score: float | None) -> str | None:
-    """情绪周期专用：极冷/偏冷/中性/偏热/极热。"""
-    if score is None:
-        return None
-    if score < 20:
-        return "极冷"
-    if score < 40:
-        return "偏冷"
-    if score < 60:
-        return "中性"
-    if score < 80:
-        return "偏热"
-    return "极热"
+    """与 overview 温度计档位统一（复用 thermometer_level）。"""
+    return thermometer_level(score)
 
 
 def _yesterday_limit_perf(trade_date: str | None) -> tuple[dict[str, Any] | None, list[str]]:
@@ -4343,6 +4511,7 @@ def build_ai_limit_review() -> dict[str, Any]:
 
 def build_ai_rotation_map() -> dict[str, Any]:
     notes: list[str] = []
+    live = is_intraday_session()
     trade_date, n0 = resolve_trade_date()
     notes.extend(n0)
     l1, l1err = _sw_l1_codes()
@@ -4477,6 +4646,20 @@ def build_ai_rotation_map() -> dict[str, Any]:
     if max_n and max_n < 60:
         notes.append(f"申万一最长序列 {max_n} 日（不足 60），60 日涨幅按现有历史计算")
 
+    live_1d_names: set[str] = set()
+    if live:
+        live_pcts, lerr = _live_sw_sector_1d()
+        if live_pcts:
+            for x in items:
+                ind = str(x.get("industry") or "")
+                if ind in live_pcts:
+                    x["pct1d"] = _round(live_pcts[ind], 2)
+                    live_1d_names.add(ind)
+            if live_1d_names:
+                notes.append("1 日行业涨跌为盘中实时（等权）")
+        elif lerr:
+            notes.append(lerr)
+
     def _rank_field(field: str) -> dict[str, int]:
         scored = [( _f(x.get(field)), x) for x in items if _f(x.get(field)) is not None]
         scored.sort(key=lambda t: t[0], reverse=True)
@@ -4498,20 +4681,21 @@ def build_ai_rotation_map() -> dict[str, Any]:
             state = None
         else:
             state = "强" if p20 >= mean20 else "弱"
-        matrix.append(
-            {
-                "industry": ind,
-                "r1d": r1.get(ind),
-                "r5d": r5.get(ind),
-                "r20d": r20.get(ind),
-                "r60d": r60.get(ind),
-                "pct1d": x.get("pct1d"),
-                "pct5d": x.get("pct5d"),
-                "pct20d": x.get("pct20d"),
-                "pct60d": x.get("pct60d"),
-                "state": state,
-            }
-        )
+        row: dict[str, Any] = {
+            "industry": ind,
+            "r1d": r1.get(ind),
+            "r5d": r5.get(ind),
+            "r20d": r20.get(ind),
+            "r60d": r60.get(ind),
+            "pct1d": x.get("pct1d"),
+            "pct5d": x.get("pct5d"),
+            "pct20d": x.get("pct20d"),
+            "pct60d": x.get("pct60d"),
+            "state": state,
+        }
+        if ind in live_1d_names:
+            row["pct1d_live"] = True
+        matrix.append(row)
 
     # 近 20 日 rank 升幅：用 1 日排名 vs 约 20 日前的 1 日排名
     rank_now = r1
@@ -4571,7 +4755,7 @@ def build_ai_rotation_map() -> dict[str, Any]:
         notes.append("轮动方向：无法计算排名变化")
 
     matrix.sort(key=lambda x: (x.get("r1d") is None, x.get("r1d") or 999))
-    return {
+    out: dict[str, Any] = {
         "success": True,
         "as_of": now_iso(),
         "trade_date": sector_date or trade_date,
@@ -4582,13 +4766,34 @@ def build_ai_rotation_map() -> dict[str, Any]:
         "hist_days": len(use_dates),
         "note": "；".join([x for x in notes if x]) or None,
     }
+    if live:
+        out["intraday"] = True
+    return out
 
 
 def build_ai_sentiment_cycle() -> dict[str, Any]:
     notes: list[str] = []
-    overview, e1 = _snapshot_or_build("overview", build_overview)
-    if e1:
-        notes.append(e1)
+    overview = None
+    if is_intraday_session():
+        try:
+            live_ov = build_overview()
+            if isinstance(live_ov, dict) and live_ov.get("success") is not False:
+                overview = live_ov
+                notes.append("盘中走实时温度计（不读 overview 快照）")
+            else:
+                notes.append("盘中实时温度计失败，回退快照")
+                overview, e1 = _snapshot_or_build("overview", build_overview)
+                if e1:
+                    notes.append(e1)
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"盘中实时温度计失败，回退快照：{str(exc)[:120]}")
+            overview, e1 = _snapshot_or_build("overview", build_overview)
+            if e1:
+                notes.append(e1)
+    else:
+        overview, e1 = _snapshot_or_build("overview", build_overview)
+        if e1:
+            notes.append(e1)
     trade_date = ymd_iso((overview or {}).get("trade_date"))
     if not trade_date:
         trade_date, n0 = resolve_trade_date()
@@ -4596,7 +4801,7 @@ def build_ai_sentiment_cycle() -> dict[str, Any]:
 
     thermo_src = (overview or {}).get("thermometer") or {}
     score = _f(thermo_src.get("score"))
-    cycle_level = _cycle_thermo_level(score)
+    cycle_level = thermometer_level(score)
     hist_n = 0
     brow = _query_one("SELECT COUNT(*) AS n FROM a_share_breadth_daily WHERE up_count IS NOT NULL")
     hist_n = _i((brow or {}).get("n")) or 0
