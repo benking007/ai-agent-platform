@@ -68,7 +68,7 @@
   }
 
   function inRefreshWindow() {
-    var now = new Date();
+    var now = bjNow();
     var day = now.getDay();
     if (day === 0 || day === 6) return false;
     var minutes = now.getHours() * 60 + now.getMinutes();

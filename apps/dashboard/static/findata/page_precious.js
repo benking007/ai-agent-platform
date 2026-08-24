@@ -116,7 +116,7 @@
 
   /* 工作日 9:00–次日 3:00 视为活跃（伦敦金可全天、T+D 夜盘到 2:30，简化口径） */
   function isPreciousActiveHours(now) {
-    now = now || new Date();
+    now = now || bjNow();
     var day = now.getDay();
     var minutes = now.getHours() * 60 + now.getMinutes();
     if (day >= 1 && day <= 5 && minutes >= 9 * 60) return true;

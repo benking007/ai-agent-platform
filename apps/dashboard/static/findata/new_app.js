@@ -275,17 +275,53 @@ function formatPctValue(n) {
   return { text, className };
 }
 
+// 北京墙钟 Date（刷新窗口/交易日「按 UTC+8 判断」用；本地时钟平移到北京值）
+function bjNow() {
+  return new Date(Date.now() + (480 - new Date().getTimezoneOffset()) * 60000);
+}
+
+// 时间解析：后端已统一输出 +08:00 偏移（ISO 或 "YYYY-MM-DD HH:MM:SS+08:00"）。
+// 兼容旧格式：naive 无偏移字符串按北京墙钟解释；Z 按 UTC 转北京；YYYYMMDD 用切片。
+function parseTimeStr(s) {
+  if (s == null || s === '') return null;
+  if (typeof s === 'number') return new Date(s <= 1e12 ? s * 1000 : s);
+  const str = String(s).trim();
+  if (!str) return null;
+  // 纯日期（YYYYMMDD / YYYY-MM-DD / YYYY/MM/DD）→ 直接切片，避免时区歧义
+  if (/^\d{8}$/.test(str)) return { date: str.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3') };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str) || /^\d{4}\/\d{2}\/\d{2}$/.test(str)) {
+    return { date: str.slice(0, 10) };
+  }
+  // 带偏移（+08:00 / +0800 / Z）→ 标准 Date
+  if (/[T ]\d{2}:\d{2}/.test(str) && /[+-]\d{2}:?\d{2}$|Z$/.test(str)) {
+    const d = new Date(str);
+    return isNaN(d) ? null : d;
+  }
+  // naive 无偏移 → 按北京墙钟构造（旧 Safari 对 "YYYY-MM-DD HH:MM:SS" 解析为 Invalid/UTC）
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})/);
+  if (m) {
+    // 北京时间 = UTC+8
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 8, +m[5], +m[6]));
+    return isNaN(d) ? null : d;
+  }
+  return null;
+}
+
 function formatDate(dateStr) {
-  if (!dateStr) return '--';
-  const d = new Date(dateStr);
-  if (isNaN(d)) return String(dateStr);
+  if (dateStr == null || dateStr === '') return '--';
+  const p = parseTimeStr(dateStr);
+  if (!p) return String(dateStr);
+  if (p.date) return p.date;
+  const d = p;
   return d.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
 }
 
 function formatTime(dateStr) {
-  if (!dateStr) return '--';
-  const d = new Date(typeof dateStr === 'number' ? dateStr * 1000 : dateStr);
-  if (isNaN(d)) return String(dateStr);
+  if (dateStr == null || dateStr === '') return '--';
+  const p = parseTimeStr(dateStr);
+  if (!p) return String(dateStr);
+  if (p.date) return p.date;
+  const d = p;
   return d.toLocaleString('zh-CN', {
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit',
