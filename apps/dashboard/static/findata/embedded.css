@@ -628,6 +628,8 @@ html[data-theme="dark"] .fd-scope .badge-warning { background: rgba(217, 165, 66
 /* ---------- Rise / Fall ---------- */
 .fd-scope .rise, .fd-scope .text-up { color: var(--rise) !important; }
 .fd-scope .fall, .fd-scope .text-down { color: var(--fall) !important; }
+.fd-scope .text-muted.rise { color: var(--rise) !important; }
+.fd-scope .text-muted.fall { color: var(--fall) !important; }
 .fd-scope .text-flat { color: var(--text-muted) !important; }
 .fd-scope .text-muted { color: var(--text-muted) !important; }
 

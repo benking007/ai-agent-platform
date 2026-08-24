@@ -604,6 +604,9 @@ html[data-theme="dark"] .badge-warning { background: rgba(216, 150, 20, 0.18); }
 /* ---------- Rise / Fall ---------- */
 .rise, .text-up   { color: var(--rise) !important; }
 .fall, .text-down { color: var(--fall) !important; }
+.text-muted.rise  { color: var(--rise) !important; }
+.text-muted.fall  { color: var(--fall) !important; }
+/* .text-muted 单独 !important 定义在下面，双 class 规则在此保证涨跌色优先 */
 .text-flat        { color: var(--text-muted) !important; }
 .text-muted       { color: var(--text-muted) !important; }
 
