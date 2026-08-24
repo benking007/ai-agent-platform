@@ -16,6 +16,7 @@ from fastapi import APIRouter
 from fastapi.responses import FileResponse, JSONResponse
 
 from core._error_utils import safe_error
+from core._timeutil import BJ_TZ
 
 from core.db import get_sentiment_cache_latest
 from sentiment import config
@@ -53,7 +54,7 @@ def _get_latest_cache() -> tuple[dict | None, str | None]:
     try:
         created_at = data.get("created_at")
         gen_time = created_at if isinstance(created_at, datetime) else datetime.fromisoformat(str(created_at or ""))
-        now_dt = datetime.now(gen_time.tzinfo) if gen_time.tzinfo else datetime.now()
+        now_dt = datetime.now(gen_time.tzinfo) if gen_time.tzinfo else datetime.now(BJ_TZ).replace(tzinfo=None)
         age = (now_dt - gen_time).total_seconds()
         if age > 3600:
             warning = f"缓存已过期 ({int(age / 60)} 分钟前生成)，数据仅供参考"

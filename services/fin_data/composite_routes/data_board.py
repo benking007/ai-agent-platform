@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter
 
+from core._timeutil import BJ_TZ
 from core.db_connection import get_connection
 
 log = logging.getLogger("fin-data.data-board")
@@ -405,7 +406,7 @@ def data_board_overview() -> dict[str, Any]:
     })
 
     payload: dict[str, Any] = {
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00"),
         "benchmark_date": benchmark,
         "domains": domains,
         "tasks": _tasks_section(),

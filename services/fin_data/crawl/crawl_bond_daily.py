@@ -691,7 +691,7 @@ def main() -> int:
 
     summary = {
         "ok": True,
-        "as_of": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "as_of": datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
         "trade_date": written["trade_date"],
         "written": written["snapshot"],
         "curve_written": written["curve"],

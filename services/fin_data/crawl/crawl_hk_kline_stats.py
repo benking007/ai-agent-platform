@@ -24,6 +24,8 @@ from datetime import datetime
 import _repo_root  # noqa: F401
 import pandas as pd
 
+from core._timeutil import BJ_TZ
+
 from core.db_config import FIN_DATA_LEGACY_WRITE
 
 logging.basicConfig(
@@ -182,7 +184,7 @@ def save_stats_to_db(stats: list[dict], date_str: str = None):
         try:
             conn.execute("DELETE FROM hk_kline_stats WHERE date = %s", (date_str,))
             conn.commit()
-            created_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            created_at = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")
             rows = [
                 (date_str, item["ts_code"], item["code"],
                  item["latest_close"], item["latest_pct_chg"],

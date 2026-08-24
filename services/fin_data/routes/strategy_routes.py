@@ -98,7 +98,9 @@ def api_industry_leader_consensus(
 def _latest_weekday() -> str:
     from datetime import datetime, timedelta
 
-    d = datetime.now()
+    from core._timeutil import BJ_TZ
+
+    d = datetime.now(BJ_TZ)
     while d.weekday() >= 5:
         d -= timedelta(days=1)
     return d.strftime("%Y-%m-%d")

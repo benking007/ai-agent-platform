@@ -33,6 +33,7 @@ _PCR_CACHE: tuple[float, dict[str, Any]] | None = None
 
 
 def _generated_at() -> str:
+    # 对外 generated_at：UTC 时间戳（美股源按 UTC 日，非北京时区）
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
@@ -255,6 +256,7 @@ def _mock_pcr_payload(reason: str) -> dict[str, Any]:
     pcr_ratio = 0.95
     return {
         "success": True,
+        # date：UTC 日历日（美股 T+1 样本，非北京日）
         "date": (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat(),
         "total_put_volume": 0,
         "total_call_volume": 0,
@@ -292,6 +294,7 @@ async def fetch_latest_pcr() -> dict[str, Any]:
         latest = None
         source_url = None
         for days_back in range(1, 4):
+            # 回退日期按 UTC 日历日（Cboe 美股交易日）
             fallback_date = (datetime.now(timezone.utc).date() - timedelta(days=days_back)).isoformat()
             try:
                 latest = await _fetch_html_for_date(fallback_date, timeout=10.0)
@@ -324,6 +327,7 @@ async def fetch_latest_pcr() -> dict[str, Any]:
 
     payload = {
         "success": True,
+        # date：Cboe 美股交易日，按 UTC 日历日
         "date": latest.get("date"),
         "total_put_volume": latest.get("total_put_volume"),
         "total_call_volume": latest.get("total_call_volume"),

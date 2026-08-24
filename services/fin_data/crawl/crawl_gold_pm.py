@@ -18,9 +18,11 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 
 import _repo_root  # noqa: F401
+
+from core._timeutil import BJ_TZ
 
 from composite_routes import gold_market_extra as gme
 from composite_routes.gold_context import (
@@ -96,7 +98,7 @@ async def _fetch_core_metrics() -> dict:
     except Exception as exc:
         logger.warning("precious-metals 金银价失败: %s", exc)
     try:
-        today = datetime.now(timezone.utc).strftime("%Y%m%d")
+        today = datetime.now(BJ_TZ).strftime("%Y%m%d")
         series = await _fetch_tips_10y("20230101", today)
         if series:
             sorted_tips = sorted(series, key=lambda x: x[0], reverse=True)
@@ -307,7 +309,7 @@ def main() -> int:
         json.dumps(
             {
                 "ok": True,
-                "as_of": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "as_of": datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
                 **summary,
             },
             ensure_ascii=False,

@@ -9,6 +9,8 @@ import logging
 from datetime import datetime
 from typing import Optional
 
+from core._timeutil import BJ_TZ
+
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse  # noqa: F401
 
@@ -106,7 +108,7 @@ def api_score_stock(
         from decision_model.integrated_model import _fetch_data_for_date
         from decision_model.scorer import score_single_stock
 
-        date_str = date or datetime.now().strftime("%Y-%m-%d")
+        date_str = date or datetime.now(BJ_TZ).strftime("%Y-%m-%d")
         stock_name = stock_code  # 兜底
 
         sources = _fetch_data_for_date(date_str)

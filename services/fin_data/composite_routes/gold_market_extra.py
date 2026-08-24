@@ -31,6 +31,7 @@ import httpx
 from fastapi import APIRouter, Query
 
 from ._fetchers import fetch_json
+from core._timeutil import BJ_TZ
 
 log = logging.getLogger("fin-data.gold-market-extra")
 
@@ -357,7 +358,7 @@ async def _fetch_slv() -> dict:
             if ent.get("as_of") == as_of and ent.get("tons") is not None:
                 change = round(tons - float(ent["tons"]), 2)
                 break
-        hist.append({"as_of": as_of, "tons": tons, "ts": datetime.now(timezone.utc).isoformat()})
+        hist.append({"as_of": as_of, "tons": tons, "ts": datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")})
         _save_slv_history(hist)
     data = {
         "available": True,
@@ -679,7 +680,7 @@ async def _attach_pm_spots(payload: dict[str, Any]) -> dict[str, Any]:
 def _payload(gld: dict, slv: dict, dxy: dict, wh: dict, *, db_hit: bool = False) -> dict:
     out = {
         "success": True,
-        "as_of": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "as_of": datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
         "etf": {"gld": gld, "slv": slv},
         "dxy": dxy,
         "warehouse": wh,

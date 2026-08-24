@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -24,6 +24,7 @@ _FINDATA_ROOT = os.path.dirname(_HERE)
 if _FINDATA_ROOT not in sys.path:
     sys.path.insert(0, _FINDATA_ROOT)
 
+from core._timeutil import BJ_TZ  # noqa: E402
 from core.db_config import (  # noqa: E402
     DB_CHARSET,
     DB_HOST,
@@ -162,7 +163,7 @@ def main() -> int:
         return 2
 
     rows: list[tuple] = []
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")
     for date in dates:
         xau_v = xau.get(date)
         xag_v = xag.get(date)

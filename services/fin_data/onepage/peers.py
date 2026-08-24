@@ -13,10 +13,12 @@ import math
 import os
 import time
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
+
+from core._timeutil import BJ_TZ
 
 from .calculator import cross_sectional_percentile
 
@@ -395,13 +397,13 @@ async def _fetch_peer_snapshot(
         if len(trade_date) == 10:
             trade_date = trade_date.replace("-", "")
         if not (len(trade_date) == 8 and trade_date.isdigit()):
-            trade_date = datetime.now(timezone.utc).strftime("%Y%m%d")
+            trade_date = datetime.now(BJ_TZ).strftime("%Y%m%d")
 
         basics: list[dict[str, Any]] = []
         for candidate in (
             trade_date,
-            (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y%m%d"),
-            (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y%m%d"),
+            (datetime.now(BJ_TZ) - timedelta(days=1)).strftime("%Y%m%d"),
+            (datetime.now(BJ_TZ) - timedelta(days=2)).strftime("%Y%m%d"),
         ):
             basic_payload = await _get_json(
                 client,

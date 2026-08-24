@@ -20,6 +20,7 @@ from core.symbol_utils import SymbolError, infer_cn_market, parse_ts_code
 logger = logging.getLogger("fin_data.dual_write")
 
 BEIJING = timezone(timedelta(hours=8))
+BJ_TZ = BEIJING
 YP_MARKET_MAP = {0: "SZ", 1: "SH", 7: "BJ"}
 _IID_CACHE: Optional[dict[str, int]] = None
 _IID_CACHE_TS = 0.0
@@ -598,11 +599,11 @@ def write_popularity(date_str: str, items: list[dict]) -> int:
 
 
 def write_sentiment(data: dict) -> int:
-    created_at = data.get("created_at") or datetime.now().isoformat(timespec="seconds")
+    created_at = data.get("created_at") or datetime.now(BJ_TZ).isoformat(timespec="seconds")
     try:
         created_dt = datetime.fromisoformat(str(created_at))
     except (TypeError, ValueError):
-        created_dt = datetime.now()
+        created_dt = datetime.now(BJ_TZ)
     date_str = created_dt.strftime("%Y-%m-%d")
     time_str = created_dt.strftime("%H:%M")
     advice = data.get("advice") if isinstance(data.get("advice"), dict) else {}

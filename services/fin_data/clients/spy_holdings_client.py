@@ -42,6 +42,7 @@ _MA200_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 def _generated_at() -> str:
+    # 对外 generated_at：UTC 时间戳（美股持仓源按 UTC 日）
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 

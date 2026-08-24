@@ -1008,7 +1008,7 @@ def _ingest_usdcny_from_cache() -> dict[str, Any]:
         return {"ok": False, "indicator": "usdcny", "source": "quote-cache", "error": "库空"}
     row = rows[0]
     v = _as_float(row.get("price"))
-    d = _as_date(row.get("fetched_at")) or date.today()
+    d = _as_date(row.get("fetched_at")) or datetime.now(BJ_TZ).date()
     if v is None:
         return {"ok": False, "indicator": "usdcny", "source": "quote-cache", "error": "无有效价"}
     src = str(row.get("source") or "quote-cache")[:32]

@@ -14,6 +14,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query
 
+from core._timeutil import BJ_TZ
 from core.macro_diagnostics import (
     diagnose_all,
     interpret_policy_news,
@@ -346,6 +347,7 @@ async def _build_overview() -> dict[str, Any]:
         notes.append(str(diag["deficit_ratio"]["note"]))
     return {
         "success": any_ok,
+        "as_of": datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
         "cards": cards,
         "tags": tags,
         "summary": summary,
@@ -653,7 +655,7 @@ def _month_lag(latest_date: str | None) -> int:
         m = int(str(latest_date)[5:7])
     except (TypeError, ValueError):
         return 0
-    now = datetime.now()
+    now = datetime.now(BJ_TZ)
     return max(0, (now.year - y) * 12 + (now.month - m))
 
 

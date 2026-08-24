@@ -24,6 +24,8 @@ from urllib.parse import quote as _url_quote
 
 import httpx
 
+from core._timeutil import BJ_TZ
+
 try:
     from curl_cffi import requests as _curl_requests
 except Exception:  # noqa: BLE001
@@ -141,6 +143,7 @@ def _cache_disabled() -> bool:
 
 
 def _utcnow_naive() -> datetime:
+    # 内部缓存 TTL 用 UTC naive，勿与 BJ naive 混比
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
@@ -471,7 +474,7 @@ def _read_cache(
     if expires_at is None:
         return None
 
-    now = _utcnow_naive()
+    now = _utcnow_naive()  # 内部缓存 TTL 用 UTC naive，勿与 BJ naive 混比
     if expires_at <= now and not allow_stale:
         return None
 
@@ -501,7 +504,7 @@ def _write_cache(
     conn = None
     backend = "unknown"
     try:
-        now = _utcnow_naive()
+        now = _utcnow_naive()  # 内部缓存 TTL 用 UTC naive，勿与 BJ naive 混比
         expires_at = now + timedelta(seconds=ttl_sec)
         payload = json.dumps(_clean_cache_payload(data), ensure_ascii=False, separators=(",", ":"))
 
@@ -976,7 +979,7 @@ async def fetch_quote(
     out = parse_yahoo_meta(meta, timestamps, quotes)
     out["symbol"] = normalize_yahoo_symbol(out.get("symbol") or norm_sym, market)
     out["requested_symbol"] = symbol
-    out["_fetched_at"] = datetime.now(timezone.utc).isoformat()
+    out["_fetched_at"] = datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
 
     if range != "1d":
         out["history"] = parse_yahoo_history(meta, timestamps, quotes, interval)

@@ -90,7 +90,7 @@ def now_naive() -> datetime:
 
 
 def now_iso() -> str:
-    return now_naive().strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")
 
 
 def _connect() -> sqlite3.Connection:
@@ -341,8 +341,15 @@ def _parse_payload(raw: Any) -> dict[str, Any] | None:
 
 def _fmt_fetched(v: Any) -> str:
     if isinstance(v, datetime):
-        return v.strftime("%Y-%m-%d %H:%M:%S")
-    return str(v or "")
+        return v.strftime("%Y-%m-%d %H:%M:%S+08:00")
+    s = str(v or "").strip()
+    if not s:
+        return ""
+    if s.endswith("+08:00") or s.endswith("Z") or s.endswith("+00:00"):
+        return s
+    if len(s) >= 19 and s[4] == "-" and s[10] in {" ", "T"}:
+        return f"{s[:10]} {s[11:19]}+08:00"
+    return s
 
 
 def read_snapshot(endpoint: str, snap_date: date | None = None) -> dict[str, Any] | None:
@@ -383,6 +390,8 @@ def annotate_from_snapshot(payload: dict[str, Any], fetched_at: str) -> dict[str
     out = dict(payload)
     out["source"] = "db_snapshot"
     out["fetched_at"] = fetched_at
+    if out.get("fetch_time"):
+        out["fetch_time"] = _fmt_fetched(out["fetch_time"])
     return out
 
 
@@ -755,7 +764,7 @@ def build_etf() -> dict[str, Any]:
     else:
         notes.append("tushare etf/basic 返回空，未伪造")
 
-    end = date.today()
+    end = today_bj()
     start = end - timedelta(days=10)
     start_s, end_s = start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
     share_items, share_err = fetch_tushare(
@@ -838,7 +847,7 @@ def build_new_issues_sync(since: str) -> list[dict[str, Any]]:
 
 
 def build_flows() -> dict[str, Any]:
-    since_d = date.today() - timedelta(days=90)
+    since_d = today_bj() - timedelta(days=90)
     since = since_d.isoformat()
     notes: list[str] = []
 
@@ -878,7 +887,7 @@ def build_flows() -> dict[str, Any]:
     elif "tushare fund/basic" not in "；".join(notes):
         notes.append("tushare fund/basic 近 90 天无匹配成立日，未伪造")
 
-    end = date.today()
+    end = today_bj()
     start = end - timedelta(days=10)
     share_items, share_err = fetch_tushare(
         "/api/v1/tushare/fund/share",

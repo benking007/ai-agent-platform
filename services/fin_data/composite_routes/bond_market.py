@@ -1785,6 +1785,7 @@ async def _build_overview() -> dict[str, Any]:
 
     return {
         "success": True,
+        "as_of": datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
         "date_label": date_label,
         "items": {
             "cn_curve": cn_curve,

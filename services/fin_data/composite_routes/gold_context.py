@@ -314,10 +314,10 @@ def _parse_socrata_cot_rows(data: list[Any]) -> list[dict[str, Any]]:
 async def fetch_socrata_cot_gold(*, days: int | None = None, years: int = 3) -> list[dict[str, Any]]:
     """从 CFTC Socrata 拉 COMEX GOLD（088691）周持仓，按 report_date 倒序。"""
     if days is not None:
-        cutoff = (datetime.now() - timedelta(days=max(int(days), 1))).strftime("%Y-%m-%d")
+        cutoff = (datetime.now(BJ_TZ) - timedelta(days=max(int(days), 1))).strftime("%Y-%m-%d")
         limit = 40
     else:
-        cutoff = (datetime.now() - timedelta(days=365 * max(int(years), 1))).strftime("%Y-%m-%d")
+        cutoff = (datetime.now(BJ_TZ) - timedelta(days=365 * max(int(years), 1))).strftime("%Y-%m-%d")
         limit = 200
     params = {
         "$where": (
@@ -831,6 +831,7 @@ async def gold_context(
         "scope": "黄金中长期分析论据：金银比 + 金价分位 + 实际利率 + 基金跟踪",
         "window_years": window_years,
         "as_of": end,
+        "as_of_time": datetime.now(BJ_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00"),
         "gold_silver_ratio": gs_block,
         "price_percentile": price_block,
         "real_rate_tips_10y": rate_block,
