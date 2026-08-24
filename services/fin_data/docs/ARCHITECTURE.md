@@ -365,6 +365,8 @@ cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文
 
 **贵金属专题（2026-08-21）**：外部抓取（SPDR xlsx / iShares SSR / Socrata CFTC / FXCM / tushare fut+wsr）→ `crawl/crawl_gold_pm.py`（工作日 8:40）→ `gold_pm_daily_snapshot` / `gold_etf_holdings_history` / `gold_cot_weekly` → `/api/v1/composite/gold-*` 读库优先（db_hit）→ dashboard 贵金属页；晨报 `crawl_gold_daily_brief.py`（8:50）→ reports/ + 钉钉推送。详见 [`GOLD_PM.md`](./GOLD_PM.md)。
 
+**金价波动率指数（2026-08-24）**：`core/gold_vol_index.py`（纯 math/bisect，无外部依赖）实现 CBOE VIX 方差复制法（GVZ 完整算法 + Black-76 OTC 扩展 + realized proxy 三窗口/EWMA）→ `composite_routes/gold_vol_index.py`（**async handler 必须 `asyncio.to_thread`**——build 内含阻塞 httpx 实时补尾，同步调用会卡 event loop）→ `GET /api/v1/composite/gold-vol-index` → 贵金属页「金价波动率指数」卡。数据：`gold_pm_daily_snapshot.xau_usd`（FXCM）+ 实时盘中价补尾（`realtime/precious-metals` hf_XAU）；期权链（CBOE GLD / Yahoo crumb / Tushare SHFE）当前均不可得，`gvz=null` 如实标注。详见 [`GOLD_PM.md`](./GOLD_PM.md) §8.5。
+
 ---
 
 ## 7. 安全与凭证（摘要）

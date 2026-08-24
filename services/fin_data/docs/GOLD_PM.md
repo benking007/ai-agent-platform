@@ -90,6 +90,7 @@ tushare fut/wsr（仓单区间）       ─┘
 | `gold-move-attribution` | 异动归因（方向 + 情绪快讯 top3 + 宏观论据） | 无 |
 | `gold-context` | 中长期 5 层论据（金银比/价格分位/TIPS/CFTC/基金跟踪）+ 解读 | CFTC 读 gold_cot_weekly；其余实时 |
 | `gold-spread` / `gold-miner-spread` | 沪金内外盘价差 / 金矿股背离 | 实时 |
+| `gold-vol-index` | 金价波动率指数：30 日已实现波动率（代理）+ 预留完整 GVZ（CBOE 方差复制） | 库（gold_pm_daily_snapshot.xau_usd）+ 实时盘中价补尾 |
 
 ### 2026-08-21 新增（API 全面打通，commit bfe3de9）
 
@@ -128,7 +129,28 @@ tushare fut/wsr（仓单区间）       ─┘
 
 活跃时段简化口径：伦敦金近 24h，黄金 T+D 日盘 9:00–15:30 + 夜盘 21:00–2:30；统一按工作日 9:00–次日 3:00 刷，周末/其余时段不刷。
 
+## 8.5 金价波动率指数（2026-08-24 新增，commit 507944f / 4f1cf7b）
+
+**端点**：`GET /api/v1/composite/gold-vol-index`（可选 `?window=30`、`?chain_json=<urlencoded JSON>`）
+
+**两种方法**：
+| method | 触发 | 说明 |
+|---|---|---|
+| `realized_proxy`（默认） | 无 chain_json | 已实现波动率：对数收益二阶矩年化 `100·√(252·E[r²])`，输出 20/30/60 日 + EWMA(λ=0.94)；当前无期权链，作为 GVZ 代理 |
+| `full_gvz` | 带 `chain_json` | 完整 CBOE VIX 方差复制法（`core/gold_vol_index.py`）：近月（T>7 天最短）/次月 → F=K+e^{rT}(C−P) → K0 → ΔK 规则 → σ²=(2e^{rT}/T)·Σ−(1/T)(F/K0−1)² → var30 线性插值 → GVZ=100·√σ²₃₀；含 Black-76 OTC 扩展（ATM+RR25+BF25 重构 smile） |
+
+**实时补尾机制**：默认路径读 `gold_pm_daily_snapshot.xau_usd`（最近 65 日非空）后，若最新日期 < 今日则调 `realtime/precious-metals`（hf_XAU）追加今日盘中点，payload 的 `note` 标注「YYYY-MM-DD 为实时盘中价」，`data_as_of` 更新为今日。
+
+**实现注意（重要）**：`build_gold_vol_index` 内含阻塞 httpx（实时补尾自调用 127.0.0.1:8000），**handler 必须 `asyncio.to_thread`**（若写 `async def` 直接同步调用会卡死 event loop——实测本端点曾因此长期返回旧值；同 a_share_market_dashboard 模式）。
+
+**数据源现状（诚实标注）**：CBOE GLD 期权链无源 / Yahoo v7 options 被 crumb 拦截 / Tushare SHFE 期权无权限 → `gvz` 字段为 null，卡片显示代理值；一旦期权链可用（`chain_json` 接口已预留）自动切 `full_gvz`。
+
+**文档 §7 数值示例验证**：单测用合成链对齐 F≈2502.35 / K0=2500 / σ1²=0.0356±0.001 / σ2²=0.0382±0.001 / GVZ≈19.21（公式本身与示例分别断言——文档示例 sum=0.000182 代入得 0.00532 系笔误，测试两者皆覆盖）。
+
 ## 9. 变更记录
+
+- 2026-08-24 波动率指数数据修复：gold_pm_daily_snapshot 补写 8/22(4608.07)/8/23(4656.5)（FXCM 日线，先前缺失导致面板停在 8/20）；引擎加 `_append_intraday_spot` 实时补尾；修复 async handler 阻塞 httpx 自调用卡 event loop（to_thread）；实测 30 日 23.95%（含 8/24 盘中 4670.29）（commit 4f1cf7b）
+- 2026-08-24 波动率指数上线：`core/gold_vol_index.py`（810 行，纯 math/bisect）+ composite 端点 + 单测 9 个（全量 500 passed）；贵金属面板「金价波动率指数」卡（比价卡后，静态 HTML + loadGoldVol + 刷新按钮，双 HTML）（commit 507944f / d6205a0）
 
 - 2026-08-24 盘中刷新：`realtime/precious-metals` TTL 0.8s→60s（命中标 `_cached`）；贵金属页 1s 轮询改为活跃时段 60s + hidden 暂停 + 「自动刷新中」徽标
 - 2026-08-22 实时缓存层：`realtime_quote_cache` 表 + `core/quote_cache.py`；gold-cross-ratios / gold-miner-spread 三级降级（Yahoo→腾讯→DB，source/fetched_at 如实标注）；gold-market-extra 补 xau_usd/xag_usd（precious-metals→快照表）；资金持仓卡伦敦金/银/金银比格子补实时值（commit 261290b）

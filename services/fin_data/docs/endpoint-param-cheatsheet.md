@@ -80,6 +80,7 @@ NAV Δ ≈ Σ(top10 个股权重% × 个股当日涨跌幅%) / 100
 | `/composite/fund-overlap` | `codes` | 多基金 |
 | `/composite/gold-spread` | `trade_date` | 沪伦金价差 |
 | `/composite/gold-context` | `window_years`, `fund_code` | 黄金 5 层论据 |
+| `/composite/gold-vol-index` | `window`（默认 30）, `chain_json`（urlencoded，可选） | 金价波动率指数：默认 realized_proxy，带 chain_json 走完整 GVZ |
 | `/composite/stock-signals` | `code` 或 `ts_code`, `days`, `sources` | 单股信号雷达 |
 | `/composite/market-strategy` | `date`, `top_n` | 大盘策略综述 |
 | `/composite/watchlist-calendar` | `codes` | 多观察 |
