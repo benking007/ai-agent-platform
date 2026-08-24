@@ -1,6 +1,6 @@
 # fin-data 数据字典（单库模型）
 
-> 更新：2026-08-23。覆盖唯一业务库 `fin-data` 全部 **103** 张表（88 基线 + 2026-08-21 新增 `gold_*` 3 张见 §F + 2026-08-21~22 新增 `bond_*` 5 张见 §G + 2026-08-22 新增 `realtime_quote_cache` 1 张见 §H + 2026-08-22 新增 `ai_pick_feedback` 1 张见 §I + 2026-08-23 新增 XTick 高频 5 张见 §K）。
+> 更新：2026-08-24。表数与线上一致（`information_schema` BASE TABLE = 114）。历史口径：88 基线 + `gold_*` 3（§F）+ `bond_*` 5（§G）+ `realtime_quote_cache` 1（§H）+ `ai_pick_feedback` 1（§I）+ XTick 高频 5（§K）+ A 股看板 3（§J）等；以线上为准。
 > 架构与读写路径：[`ARCHITECTURE.md`](./ARCHITECTURE.md)。
 > 字段来源：本文件 2026-08-20 多 schema 抽取、`docs/DATABASE.md`、`data_mirror/_schema.py`、迁移/退役报告、建表 SQL。资料没有的标 **待补**，不编造。
 > 迁入时行数为 `reports/migration_20260820.md` 的 `COUNT(*)`（精确）；老表行数若引自 `db_inventory.md` 则为 InnoDB **估算**，已注明。
@@ -21,7 +21,7 @@
 | `ai_pick_feedback` | 1 | AI 选基用户反馈（👍/👎/换一批），2026-08-22 新增，见 §I |
 | 在用老表 | 40 | 平铺名，crawl / mirror / 运营等 |
 | `cz_strategy_*_bak_20260820` | 7 | cz100 回测备份（误删后恢复） |
-| **合计** | **103** | |
+| **合计** | **与线上一致（114）** | |
 
 ---
 
@@ -1002,22 +1002,31 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 
 ---
 
-# J. A 股市场看板（2026-08-22）
+# J. A 股市场看板（2026-08-24）
+
+读链（`composite_routes/a_share_market_dashboard.py` `_cached_endpoint`）：
+
+1. **盘中**（`intraday=True` 且周一至五 09:15–16:15，`BJ_TZ`）：进程内短 TTL → 跳过快照、不回写。
+2. **盘后 / 非 intraday**：进程内 30min → 当日 `a_share_market_snapshot`（`snapshot_usable`）→ miss 则实时聚合。
+3. **`?stage=preview|evening`**（仅 `/a-share-ai-daily-brief`）：先读独立 key `ai_daily_brief_preview` / `ai_daily_brief_evening`；未生成回退收盘 `ai_daily_brief` 并 note。
+4. **degraded**：`ai_daily_brief*` payload 若 `degraded=true`（LLM 摘要降级），`snapshot_usable` 判不可用，不复用该快照。
+5. **探针防回写**：请求带 `probe=1` / `X-FinProbe` / `X-Fin-Data-Probe` 时 `_should_write_snapshot=false`，health_probe miss 不得回写收盘快照。
+6. **时区**：`as_of` / `_fmt_fetched` / `now_iso` 一律 `+08:00`（`BJ_TZ`），例如 `2026-08-24 16:30:00+08:00`。
 
 ### `a_share_market_snapshot`
 
 | 项 | 内容 |
 |---|---|
-| 用途 | A 股市场看板 **15** 端点预聚合 JSON + 智能日报三版本独立 key。读链 = 内存 30min → 当日快照 → 实时聚合 |
-| 来源 / 频率 | `crawl/crawl_a_share.py --stage`：preview 工作日 09:05（`a_share_market_preview`，`5 9 * * 0-4`，只写 `ai_daily_brief_preview`）；close 16:30（`a_share_market_snapshot`，`30 16 * * 0-4`，15 端点）；evening 20:35（`a_share_market_evening`，`35 20 * * 0-4`，只写 `ai_daily_brief_evening` + 刷新 B/C 长周期表）。端点 miss 时实时回写（失败仅日志） |
-| 关键字段 | `id` PK；`snap_date` VARCHAR(10)；`endpoint` VARCHAR(40)：`overview/indices/sectors/flows/sentiment/news/screener/dragon_tiger/valuation_risk/supply_demand/insights` + 阶段 3 `ai_daily_brief/ai_limit_review/ai_rotation_map/ai_sentiment_cycle` + 三节点 `ai_daily_brief_preview/ai_daily_brief_evening`；`payload` JSON（日报另含 `stage`/`generated_at`/`title`）；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
+| 用途 | A 股市场看板 **15+2** key 预聚合 JSON。收盘 15 键 + 日报独立 key `ai_daily_brief_preview` / `ai_daily_brief_evening`（不进 close 白名单，读链走 `SNAPSHOT_READ_KEYS`） |
+| 来源 / 频率 | `crawl/crawl_a_share.py --stage`：preview 工作日 09:05（`a_share_market_preview`，`5 9 * * 0-4`，只写 `ai_daily_brief_preview`）；close 16:30 **`--force`**（`a_share_market_snapshot`，`30 16 * * 0-4`，覆盖 15 端点，避免午夜占位/探针脏行）；evening 20:35（`a_share_market_evening`，`35 20 * * 0-4`，只写 `ai_daily_brief_evening` + 幂等刷新 B/C）。盘后 miss 回写：非探针且非盘中；失败仅日志 |
+| 关键字段 | `id` PK；`snap_date` VARCHAR(10)；`endpoint` VARCHAR(40)：收盘 15 = `overview/indices/sectors/flows/sentiment/news/screener/dragon_tiger/valuation_risk/supply_demand/insights` + `ai_daily_brief/ai_limit_review/ai_rotation_map/ai_sentiment_cycle`；+2 = `ai_daily_brief_preview/ai_daily_brief_evening`。`payload` JSON（日报含 `stage`/`generated_at`/`title`/`degraded`）；`fetched_at` DATETIME。唯一键 `(snap_date, endpoint)` |
 
 ### `a_share_breadth_daily`
 
 | 项 | 内容 |
 |---|---|
 | 用途 | A 股每日一行宽度：涨跌家数 / 成交额（亿）/ 站上 MA20 比例 / 20·60·250 日新高新低 / 破净与低价股家数。历史累积供趋势与 20 日均量 |
-| 来源 / 频率 | crawl 步骤 A：tushare `daily` 聚合 up/down/flat/amount + limit list 涨跌停家数；步骤 B：`market_daily_kline` 窗口聚合 + `market_daily_basic` 破净/低价（不在端点算）。同 `trade_date` 合并 upsert |
+| 来源 / 频率 | crawl 步骤 A：tushare `daily` 聚合 up/down/flat/amount + 选股通涨跌停家数；步骤 B：`market_daily_kline` 窗口聚合 + `market_daily_basic` 破净/低价（不在端点算）。close 用 `last_completed_trade_date`（15:00 后=当日），避免 `resolve_trade_date` 钉在宽度表旧行。步骤 B **幂等**：10 列已齐且非 `--force` 则跳过。同 `trade_date` 合并 upsert |
 | 关键字段 | `trade_date` VARCHAR(10) PK；`up_count`/`down_count`/`flat_count`；`limit_up`/`limit_down`；`amount_total` DECIMAL 亿；`breadth20` DECIMAL(6,4)；`new_high20`/`new_low20`/`new_high60`/`new_low60`/`new_high250`/`new_low250`；`pb_below1` 破净家数（PB>0 且 PB<1）；`low_price3` 收盘<3 元家数；`low_price5` 收盘<5 元家数（收盘来自同日 `market_daily_kline`）；`updated_at` |
 
 ### `index_valuation_daily`

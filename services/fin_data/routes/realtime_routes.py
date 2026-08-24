@@ -23,13 +23,24 @@ from core._error_utils import safe_error
 # ─── 独立线程池：仅服务于 /api/v1/realtime/* ─────────────────
 _REALTIME_POOL = _TPE(max_workers=8, thread_name_prefix="realtime")
 _REALTIME_TIMEOUT = float(os.getenv("FIN_DATA_REALTIME_TIMEOUT", "10"))
+_REALTIME_TIMEOUTS: dict[str, float] = {
+    "market-breadth": 45.0,
+    "market-flow": 45.0,
+}
 
 
-async def _run_realtime(fn, *args, **kwargs):
-    """把同步上游调用 schedule 到独立池 + 强制超时上限。"""
+def _timeout_for(name: str | None) -> float:
+    if name and name in _REALTIME_TIMEOUTS:
+        return float(_REALTIME_TIMEOUTS[name])
+    return float(_REALTIME_TIMEOUT)
+
+
+async def _run_realtime(fn, *args, name: str | None = None, timeout: float | None = None, **kwargs):
+    """把同步上游调用 schedule 到独立池 + 按端点名取超时。"""
     loop = _asyncio.get_running_loop()
     fut = loop.run_in_executor(_REALTIME_POOL, lambda: fn(*args, **kwargs))
-    return await _asyncio.wait_for(fut, timeout=_REALTIME_TIMEOUT)
+    limit = float(timeout) if timeout is not None else _timeout_for(name)
+    return await _asyncio.wait_for(fut, timeout=limit)
 
 
 # ─── 上游 fetcher：可选 import，缺失时端点返回 503 ───────────
@@ -270,10 +281,8 @@ async def api_realtime_market_breadth():
     """全市场涨跌家数 + 两市成交额（腾讯批量实时，60s 缓存）。tushare 当日盘中不出数的补位源。"""
     if fetch_market_breadth is None:
         return JSONResponse(status_code=503, content={"error": "realtime_market_breadth_unavailable"})
-    loop = _asyncio.get_running_loop()
     try:
-        fut = loop.run_in_executor(_REALTIME_POOL, fetch_market_breadth)
-        return await _asyncio.wait_for(fut, timeout=45.0)
+        return await _run_realtime(fetch_market_breadth, name="market-breadth")
     except _asyncio.TimeoutError:
         return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
     except Exception as e:  # noqa: B902
@@ -285,10 +294,8 @@ async def api_realtime_market_flow():
     """全市场主力资金流（同花顺即时，5200+ 只，120s 缓存）。akshare 拉取约 16s，超时给 45s。"""
     if fetch_market_flow is None:
         return JSONResponse(status_code=503, content={"error": "realtime_market_flow_unavailable"})
-    loop = _asyncio.get_running_loop()
     try:
-        fut = loop.run_in_executor(_REALTIME_POOL, fetch_market_flow)
-        return await _asyncio.wait_for(fut, timeout=45.0)
+        return await _run_realtime(fetch_market_flow, name="market-flow")
     except _asyncio.TimeoutError:
         return JSONResponse(status_code=504, content={"error": "realtime_upstream_timeout"})
     except Exception as e:  # noqa: B902

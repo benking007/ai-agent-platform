@@ -15,9 +15,10 @@ import asyncio
 import json
 import logging
 import time
+from contextvars import ContextVar
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from core.a_share_market import (
     TTL_INTRADAY,
@@ -50,12 +51,36 @@ from core.a_share_market import (
 
 log = logging.getLogger("fin-data.a-share-market")
 
-router = APIRouter()
+_PROBE_FLAG: ContextVar[bool] = ContextVar("a_share_probe_flag", default=False)
 
 TTL_OK = 30 * 60
 TTL_FAIL = 5 * 60
 
 _cache: dict[str, dict[str, Any]] = {}
+
+
+def _request_is_probe(request: Request) -> bool:
+    if str(request.query_params.get("probe") or "") == "1":
+        return True
+    headers = request.headers
+    return headers.get("X-FinProbe") == "1" or headers.get("X-Fin-Data-Probe") == "1"
+
+
+async def _bind_probe_flag(request: Request) -> None:
+    _PROBE_FLAG.set(_request_is_probe(request))
+
+
+def _is_probe_request() -> bool:
+    return bool(_PROBE_FLAG.get())
+
+
+def _should_write_snapshot(ok: bool, in_session: bool, is_probe: bool | None = None) -> bool:
+    """盘后成功回写：ok 且非盘中且非探针。"""
+    probe = _is_probe_request() if is_probe is None else bool(is_probe)
+    return bool(ok) and (not in_session) and (not probe)
+
+
+router = APIRouter(dependencies=[Depends(_bind_probe_flag)])
 
 
 def clear_memory_cache() -> None:
@@ -133,7 +158,7 @@ async def _cached_endpoint(
         if not isinstance(data, dict):
             raise RuntimeError("empty builder result")
         ok = data.get("success", True) is not False
-        if ok and not in_session:
+        if _should_write_snapshot(ok, in_session):
             await asyncio.to_thread(_write_snapshot, snapshot_endpoint, data)
         live_ttl = TTL_INTRADAY if ttl_intraday is None else float(ttl_intraday)
         ttl = (live_ttl if in_session else TTL_OK) if ok else TTL_FAIL
@@ -178,7 +203,7 @@ async def a_share_flows():
     return await _cached_endpoint("flows", build_flows, "flows", intraday=True)
 
 
-@router.get("/a-share-sentiment")
+@router.get("/a-share-sentiment", deprecated=True)
 async def a_share_sentiment():
     """涨跌停 / 连板天梯 / 宽度新高新低 / 温度计因子。"""
     return await _cached_endpoint("sentiment", build_sentiment, "sentiment", intraday=True)
@@ -229,13 +254,13 @@ async def a_share_screener(
     )
 
 
-@router.get("/a-share-dragon-tiger")
+@router.get("/a-share-dragon-tiger", deprecated=True)
 async def a_share_dragon_tiger():
     """龙虎榜聚合 + 机构净买 + 游资席位 + 近 5 日机构趋势。"""
     return await _cached_endpoint("dragon_tiger", build_dragon_tiger, "dragon_tiger")
 
 
-@router.get("/a-share-valuation-risk")
+@router.get("/a-share-valuation-risk", deprecated=True)
 async def a_share_valuation_risk():
     """破净/低价 + 行业估值热力图 + 指数 PE 分位 + 股债性价比。"""
     return await _cached_endpoint("valuation_risk", build_valuation_risk, "valuation_risk")
@@ -293,7 +318,7 @@ async def a_share_ai_rotation_map():
     )
 
 
-@router.get("/a-share-ai-sentiment-cycle")
+@router.get("/a-share-ai-sentiment-cycle", deprecated=True)
 async def a_share_ai_sentiment_cycle():
     """情绪周期：温度计 / 估值分位 / 宽度 / 拐点信号。"""
     return await _cached_endpoint(

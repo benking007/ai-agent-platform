@@ -38,6 +38,13 @@ ENDPOINTS = (
     "ai_sentiment_cycle",
 )
 
+# 三节点日报的独立快照 key：crawl 写入，不进收盘 15 键，避免 close 轮次误写。
+BRIEF_SNAPSHOT_KEYS = (
+    "ai_daily_brief_preview",
+    "ai_daily_brief_evening",
+)
+SNAPSHOT_READ_KEYS = ENDPOINTS + BRIEF_SNAPSHOT_KEYS
+
 AI_BRIEF_LLM_TIMEOUT_DEFAULT = 5.0
 AI_BRIEF_LLM_MAX_TOKENS_DEFAULT = 400
 
@@ -127,108 +134,65 @@ XGB_POOL_KEYS = {
 
 
 def today_bj() -> date:
-    return datetime.now(BJ_TZ).date()
+    from core.trade_date import today_bj as _f
+
+    return _f()
 
 
 def now_naive() -> datetime:
-    return datetime.now(BJ_TZ).replace(tzinfo=None)
+    from core.trade_date import now_naive as _f
+
+    return _f()
 
 
 def now_iso() -> str:
-    return datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")
+    from core.trade_date import now_iso as _f
+
+    return _f()
 
 
 def is_intraday_session(now: datetime | None = None) -> bool:
-    """交易日盘中窗口：本地周一至五 09:15–16:15。用 datetime.now()。"""
-    dt = now if now is not None else datetime.now(BJ_TZ)
-    if dt.tzinfo is not None:
-        dt = dt.replace(tzinfo=None)
-    if int(dt.weekday()) >= 5:
-        return False
-    hm = int(dt.hour) * 60 + int(dt.minute)
-    return INTRADAY_START_MIN <= hm <= INTRADAY_END_MIN
+    from core.trade_date import is_intraday_session as _f
+
+    return _f(now)
 
 
 def session_trade_date(now: datetime | None = None) -> str:
-    """盘中用本地日历日（不回落到宽度表最新日）。"""
-    dt = now if now is not None else datetime.now(BJ_TZ)
-    if dt.tzinfo is not None:
-        dt = dt.replace(tzinfo=None)
-    return dt.date().isoformat()
+    from core.trade_date import session_trade_date as _f
+
+    return _f(now)
 
 
 def _naive_bj(now: datetime | None = None) -> datetime:
-    dt = now if now is not None else datetime.now(BJ_TZ)
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(BJ_TZ).replace(tzinfo=None)
-    return dt
+    from core.trade_date import _naive_bj as _f
+
+    return _f(now)
 
 
 def _weekday_prev_open(d: date) -> date:
-    cur = d - timedelta(days=1)
-    while int(cur.weekday()) >= 5:
-        cur -= timedelta(days=1)
-    return cur
+    from core.trade_date import _weekday_prev_open as _f
+
+    return _f(d)
 
 
 def _is_open_trade_date(d: date) -> bool:
-    """优先交易日历表；失败则 weekday<5。"""
-    iso = d.isoformat()
-    compact = iso.replace("-", "")
-    row = _query_one(
-        "SELECT is_trade_day FROM core_trade_calendar "
-        "WHERE market IN ('SH','SZ') AND trade_date IN (?, ?) LIMIT 1",
-        (iso, compact),
-    )
-    if row and row.get("is_trade_day") is not None:
-        try:
-            return int(row["is_trade_day"]) == 1
-        except (TypeError, ValueError):
-            pass
-    row = _query_one(
-        "SELECT MAX(is_open) AS is_open FROM tushare_trade_cal WHERE cal_date IN (?, ?)",
-        (iso, compact),
-    )
-    if row and row.get("is_open") is not None:
-        try:
-            return int(row["is_open"]) == 1
-        except (TypeError, ValueError):
-            pass
-    return int(d.weekday()) < 5
+    from core.trade_date import _is_open_trade_date as _f
+
+    return _f(d)
 
 
 def _prev_open_trade_date(d: date) -> str:
-    iso = d.isoformat()
-    compact = iso.replace("-", "")
-    row = _query_one(
-        "SELECT MAX(trade_date) AS d FROM core_trade_calendar "
-        "WHERE market IN ('SH','SZ') AND is_trade_day = 1 AND trade_date < ?",
-        (iso,),
-    )
-    got = ymd_iso((row or {}).get("d"))
-    if got:
-        return got
-    row = _query_one(
-        "SELECT MAX(cal_date) AS d FROM tushare_trade_cal "
-        "WHERE is_open = 1 AND cal_date < ?",
-        (compact,),
-    )
-    got = ymd_iso((row or {}).get("d"))
-    if got:
-        return got
-    return _weekday_prev_open(d).isoformat()
+    from core.trade_date import _prev_open_trade_date as _f
+
+    return _f(d)
 
 
-def last_completed_trade_date(now: datetime | None = None) -> str:
-    """最近已完成交易日：当日 15:00 前=上一交易日；15:00 后=当日（若开市）。"""
-    dt = _naive_bj(now)
-    today = dt.date()
-    hm = int(dt.hour) * 60 + int(dt.minute)
-    if hm < 15 * 60:
-        return _prev_open_trade_date(today)
-    if _is_open_trade_date(today):
-        return today.isoformat()
-    return _prev_open_trade_date(today)
+def last_completed_trade_date(
+    now: datetime | None = None, cutoff: str = "15:00"
+) -> str:
+    from core.trade_date import last_completed_trade_date as _f
+
+    return _f(now, cutoff)
 
 
 def _quote_data_time(quotes: list[dict[str, Any]]) -> str | None:
@@ -401,7 +365,7 @@ def _fmt_fetched(v: Any) -> str:
 def read_snapshot(endpoint: str, snap_date: date | None = None) -> dict[str, Any] | None:
     """读当日某端点快照。返回 {payload, fetched_at}；无行/失败返回 None。"""
     ep = (endpoint or "").strip()
-    if ep not in ENDPOINTS:
+    if ep not in SNAPSHOT_READ_KEYS:
         return None
     d = snap_date or today_bj()
     try:
@@ -442,7 +406,7 @@ def annotate_from_snapshot(payload: dict[str, Any], fetched_at: str) -> dict[str
 def read_latest_snapshot(endpoint: str) -> dict[str, Any] | None:
     """最近一日快照（盘中回落昨收定稿）。返回 {payload, fetched_at, snap_date}。"""
     ep = (endpoint or "").strip()
-    if ep not in ENDPOINTS:
+    if ep not in SNAPSHOT_READ_KEYS:
         return None
     try:
         conn = _get_conn()
@@ -549,6 +513,9 @@ def is_empty_sectors_payload(payload: dict[str, Any] | None) -> bool:
 
 def snapshot_usable(endpoint: str, payload: dict[str, Any] | None) -> bool:
     if not isinstance(payload, dict) or payload.get("success") is False:
+        return False
+    # LLM 降级快照不可复用；内存 30min 缓存不受影响，到期后会重建。
+    if str(endpoint).startswith("ai_daily_brief") and payload.get("degraded") is True:
         return False
     if endpoint == "sectors" and is_empty_sectors_payload(payload):
         return False
@@ -4347,6 +4314,7 @@ def build_ai_daily_brief() -> dict[str, Any]:
     summary_llm = None
     llm_used = False
     llm_err = None
+    degraded = False
     content, llm_err = _ai_brief_llm_chat(
         "你是A股盘面编辑。根据给定的6节事实，用100-150字写一段中文摘要。"
         "只改写、不编造数字；不要投资建议；不要标题。",
@@ -4357,6 +4325,7 @@ def build_ai_daily_brief() -> dict[str, Any]:
         llm_used = True
     elif llm_err:
         notes.append(f"LLM 摘要降级：{llm_err}")
+        degraded = True
 
     return {
         "success": True,
@@ -4366,6 +4335,7 @@ def build_ai_daily_brief() -> dict[str, Any]:
         "sections": sections,
         "summary_llm": summary_llm,
         "llm_used": llm_used,
+        "degraded": degraded,
         "note": "；".join([x for x in notes if x]) or None,
     }
 

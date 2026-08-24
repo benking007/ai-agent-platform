@@ -45,6 +45,7 @@ from core.a_share_market import (
     now_iso,
     now_naive,
     payload_row_hint,
+    read_breadth,
     resolve_trade_date,
     snapshot_exists,
     today_bj,
@@ -73,6 +74,20 @@ STAGE_NOTE = {
     "close": None,
     "evening": None,
 }
+
+# 步骤 B 落表列：缺任一即视为未完成，close/evening 须重跑（幂等）。
+STEP_B_FIELDS = (
+    "breadth20",
+    "new_high20",
+    "new_low20",
+    "new_high60",
+    "new_low60",
+    "new_high250",
+    "new_low250",
+    "pb_below1",
+    "low_price3",
+    "low_price5",
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -119,6 +134,31 @@ def _step_a(trade_date: str) -> dict:
         written,
     )
     return out
+
+
+def _step_b_missing(row: dict | None) -> bool:
+    """True = 步骤 B 列未齐，close/evening 不能跳过。"""
+    if not row:
+        return True
+    return any(row.get(k) is None for k in STEP_B_FIELDS)
+
+
+def _run_step_b(trade_date: str, *, force: bool = False) -> dict:
+    """close/evening 幂等入口：B 列已齐且非 --force 则跳过。"""
+    if not force:
+        row = read_breadth(trade_date)
+        if not _step_b_missing(row):
+            logger.info("skip step B date=%s (fields complete, use --force)", trade_date)
+            return {
+                "step": "B_kline",
+                "ok": True,
+                "skipped": True,
+                "written": False,
+                "trade_date": trade_date,
+                "elapsed_s": 0.0,
+                "note": "步骤 B 已齐，幂等跳过",
+            }
+    return _step_b(trade_date)
 
 
 def _step_b(trade_date: str) -> dict:
@@ -222,7 +262,7 @@ def _step_c(force: bool) -> dict:
 
 
 def _upsert_named_snapshot(endpoint: str, payload: dict[str, Any], snap_date=None) -> bool:
-    """写任意 snapshot key。preview/evening 不在 ENDPOINTS 白名单，不能走 upsert_snapshot。"""
+    """写任意 snapshot key。preview/evening 不在收盘 ENDPOINTS，读链走 SNAPSHOT_READ_KEYS。"""
     ep = (endpoint or "").strip()
     if not ep or not isinstance(payload, dict):
         return False
@@ -398,7 +438,7 @@ def _run_preview() -> dict[str, Any]:
 
 def _run_evening(force: bool, trade_date: str) -> dict[str, Any]:
     """盘后定稿：刷新长周期表（B/C）+ 重跑 LLM，写 ai_daily_brief_evening。"""
-    step_b = _step_b(trade_date)
+    step_b = _run_step_b(trade_date, force=force)
     step_c = _step_c(force)
     t0 = time.time()
     brief = _build_brief("evening")
@@ -518,7 +558,7 @@ def main() -> int:
         return 0 if (ok_n > 0 or evening["step_b"].get("ok") or evening["step_c"].get("ok")) else 2
 
     step_a = _step_a(trade_date)
-    step_b = _step_b(trade_date)
+    step_b = _run_step_b(trade_date, force=args.force)
     step_c = _step_c(args.force)
     step_d = _step_d(args.force, "close")
 

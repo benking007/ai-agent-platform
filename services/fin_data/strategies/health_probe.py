@@ -211,8 +211,44 @@ def is_external_api(path: str) -> bool:
             return True
     return False
 
+
+# safe 档只打本地轻端点（源目录 / aspd 观察态 / 进程健康），不打 composite a-share。
+SAFE_TIER_PREFIXES = (
+    "/health",
+    "/api/v1/health",
+    "/api/v1/sources",
+    "/api/v1/aspd/health",
+)
+A_SHARE_COMPOSITE_PREFIX = "/api/v1/composite/a-share"
+
+
+def is_safe_tier_path(path: str) -> bool:
+    """safe 档白名单：轻量本地端点，排除外部配额与 a-share composite。"""
+    p = path or ""
+    if p.startswith(A_SHARE_COMPOSITE_PREFIX):
+        return False
+    if is_external_api(p):
+        return False
+    for prefix in SAFE_TIER_PREFIXES:
+        if p == prefix or p.startswith(prefix + "/") or p.startswith(prefix):
+            return True
+    return False
+
+
+def filter_endpoints_by_tier(endpoints: list[dict[str, Any]], tier: str) -> list[dict[str, Any]]:
+    """--tier=safe 过滤；full 原样返回。"""
+    if tier != "safe":
+        return list(endpoints)
+    kept: list[dict[str, Any]] = []
+    for ep in endpoints:
+        path = str(ep.get("path") or ep.get("path_template") or "")
+        if is_safe_tier_path(path):
+            kept.append(ep)
+    return kept
+
+
 def discover(base_url: str, timeout: float) -> list[dict[str, Any]]:
-    headers = {PROBE_HEADER: "1", "User-Agent": "fin-data-health-probe/1.0"}
+    headers = {PROBE_HEADER: "1", "X-FinProbe": "1", "User-Agent": "fin-data-health-probe/1.0"}
     url = base_url.rstrip("/") + "/openapi.json"
     resp = requests.get(url, headers=headers, timeout=timeout)
     resp.raise_for_status()
@@ -251,7 +287,8 @@ def classify(status: int | None, error: str | None) -> str:
 
 def probe_one(base_url: str, endpoint: dict[str, Any], timeout: float, headers: dict[str, str]) -> dict[str, Any]:
     path = endpoint["path"]
-    query = endpoint.get("query") or {}
+    query = dict(endpoint.get("query") or {})
+    query.setdefault("probe", "1")
     url = base_url.rstrip("/") + path
     if query:
         url += "?" + urlencode(query)
@@ -322,6 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     base_url = args.base_url.rstrip("/")
     headers = {
         PROBE_HEADER: "1",
+        "X-FinProbe": "1",
         "User-Agent": "fin-data-health-probe/1.0",
     }
     admin_password = os.getenv("FIN_DATA_ADMIN_PASSWORD")
@@ -329,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
         headers["X-Admin-Password"] = admin_password
 
     endpoints = discover(base_url, args.timeout)
+    endpoints = filter_endpoints_by_tier(endpoints, args.tier)
     if args.limit and args.limit > 0:
         endpoints = endpoints[: args.limit]
 
@@ -356,6 +395,7 @@ def main(argv: list[str] | None = None) -> int:
         "http_5xx": counts.get("5xx", 0),
         "timeout": counts.get("timeout", 0),
         "error": counts.get("error", 0),
+        "tier": args.tier,
     }
     if not args.no_write:
         write_outputs(results, summary)

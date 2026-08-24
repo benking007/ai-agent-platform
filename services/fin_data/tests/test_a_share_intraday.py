@@ -7,6 +7,9 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.a_share_market import (
+    BRIEF_SNAPSHOT_KEYS,
+    ENDPOINTS,
+    SNAPSHOT_READ_KEYS,
     TTL_INTRADAY,
     TTL_INTRADAY_NEWS,
     _index_score,
@@ -197,6 +200,26 @@ def test_empty_sectors_snapshot_fallback():
     assert snapshot_usable("sectors", {"success": False, "items": [{"n": 1}]}) is False
 
 
+def test_brief_snapshot_keys_readable_not_in_close_set():
+    assert len(ENDPOINTS) == 15
+    assert "ai_daily_brief_preview" not in ENDPOINTS
+    assert "ai_daily_brief_evening" not in ENDPOINTS
+    assert BRIEF_SNAPSHOT_KEYS == ("ai_daily_brief_preview", "ai_daily_brief_evening")
+    assert "ai_daily_brief_preview" in SNAPSHOT_READ_KEYS
+    assert "ai_daily_brief_evening" in SNAPSHOT_READ_KEYS
+
+
+def test_ai_daily_brief_degraded_snapshot_unusable():
+    ok = {"success": True, "sections": [{"title": "x"}], "degraded": False}
+    assert snapshot_usable("ai_daily_brief", ok) is True
+    assert snapshot_usable("ai_daily_brief_preview", ok) is True
+    bad = {"success": True, "sections": [{"title": "x"}], "degraded": True, "note": "LLM 摘要降级：401"}
+    assert snapshot_usable("ai_daily_brief", bad) is False
+    assert snapshot_usable("ai_daily_brief_evening", bad) is False
+    legacy = {"success": True, "sections": [{"title": "x"}]}
+    assert snapshot_usable("ai_daily_brief", legacy) is True
+
+
 def test_last_completed_trade_date_weekday_fallback(monkeypatch):
     monkeypatch.setattr("core.a_share_market._query_one", lambda *a, **k: None)
     assert last_completed_trade_date(datetime(2026, 8, 24, 10, 0)) == "2026-08-21"
@@ -204,6 +227,40 @@ def test_last_completed_trade_date_weekday_fallback(monkeypatch):
     assert last_completed_trade_date(datetime(2026, 8, 22, 16, 0)) == "2026-08-21"
     assert last_completed_trade_date(datetime(2026, 8, 21, 14, 59)) == "2026-08-20"
     assert last_completed_trade_date(datetime(2026, 8, 21, 15, 0)) == "2026-08-21"
+
+
+def test_step_b_missing_idempotent():
+    from crawl.crawl_a_share import STEP_B_FIELDS, _step_b_missing
+
+    assert _step_b_missing(None) is True
+    assert _step_b_missing({}) is True
+    complete = {k: 1 for k in STEP_B_FIELDS}
+    assert _step_b_missing(complete) is False
+    partial = dict(complete)
+    partial["breadth20"] = None
+    assert _step_b_missing(partial) is True
+    partial["breadth20"] = 0.15
+    partial["pb_below1"] = None
+    assert _step_b_missing(partial) is True
+
+
+def test_deprecated_a_share_tabs_openapi():
+    from fastapi import FastAPI
+
+    from composite_routes.a_share_market_dashboard import router
+
+    app = FastAPI()
+    app.include_router(router)
+    schema = app.openapi()
+    deprecated = (
+        "/a-share-sentiment",
+        "/a-share-dragon-tiger",
+        "/a-share-valuation-risk",
+        "/a-share-ai-sentiment-cycle",
+    )
+    for path in deprecated:
+        assert schema["paths"][path]["get"]["deprecated"] is True
+    assert schema["paths"]["/a-share-overview"]["get"].get("deprecated") is not True
 
 
 def test_to_qq_symbol_a_share():
