@@ -28,6 +28,7 @@ SOURCE_COMMANDS = {
     "yp_topic": [_PYTHON, "crawl/crawl_yp_topic.py"],
     "xuangubao_pool": [_PYTHON, "crawl/crawl_xuangubao_pool.py"],
     "eastmoney_org_trade": [_PYTHON, "crawl/crawl_eastmoney_org_trade.py"],
+    "eastmoney_org_trade_eod": [_PYTHON, "crawl/crawl_eastmoney_org_trade.py"],
     "emo_mover_interpret": [_PYTHON, "crawl/crawl_emo_mover_interpret.py"],
     "sentiment_popular": [_PYTHON, "crawl/crawl_sentiment_popular.py"],
     "paper_trade_weekly_buy": [_PYTHON, "-c", "from services.paper_trade_scheduler import weekly_buy_job; print(weekly_buy_job())"],
@@ -269,6 +270,12 @@ BUILTIN_CRON_TASKS = {
         # 需求写 1-5=工作日；本仓库 APScheduler 0=周一，0-4 才是周一到周五 16:30。
         "label": "A股市场快照-收盘版（工作日 16:30）",
         "cron_expr": "30 16 * * 0-4",
+        "enabled": 1,
+    },
+    "eastmoney_org_trade_eod": {
+        # 16:30 收盘快照时东财机构买卖常未出齐；17:00 再抓 T 日并写 dragon_tiger 快照。
+        "label": "东财机构买卖-盘后T日刷新（工作日 17:00）",
+        "cron_expr": "0 17 * * 0-4",
         "enabled": 1,
     },
     "a_share_market_evening": {

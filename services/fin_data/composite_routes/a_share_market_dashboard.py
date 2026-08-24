@@ -43,6 +43,7 @@ from core.a_share_market import (
     is_intraday_session,
     normalize_screener_filters,
     read_snapshot,
+    sectors_snapshot_fresh,
     snapshot_usable,
     upsert_snapshot,
 )
@@ -122,8 +123,11 @@ async def _cached_endpoint(
     if snapshot_endpoint and not in_session:
         snap = _try_snapshot(snapshot_endpoint)
         if snap is not None:
-            _cache_put(key, snap, TTL_OK)
-            return snap
+            if snapshot_endpoint == "sectors" and not sectors_snapshot_fresh(snap):
+                log.info("a-share sectors snapshot stale, rebuild from tencent aggregate")
+            else:
+                _cache_put(key, snap, TTL_OK)
+                return snap
     try:
         data = await asyncio.to_thread(builder)
         if not isinstance(data, dict):
@@ -160,7 +164,11 @@ async def a_share_indices():
 
 @router.get("/a-share-sectors")
 async def a_share_sectors():
-    """申万一行业涨跌榜 + PE/PB 自身历史分位。盘中走实时聚合（腾讯全市场等权），日频分位不变。"""
+    """申万一行业涨跌榜 + PE/PB 自身历史分位。
+
+    涨跌幅 / 涨跌家数 / 成交额：腾讯全市场等权聚合优先（盘中实时，盘后=当日收盘聚合）。
+    镜像表 mirror_sw_sector_daily 只补 PE/PB 分位。盘后若快照 sector_date 落后则重建。
+    """
     return await _cached_endpoint("sectors", build_sectors, "sectors", intraday=True, ttl_intraday=60)
 
 

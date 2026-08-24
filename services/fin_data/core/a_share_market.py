@@ -555,6 +555,22 @@ def snapshot_usable(endpoint: str, payload: dict[str, Any] | None) -> bool:
     return True
 
 
+def sectors_snapshot_fresh(payload: dict[str, Any] | None) -> bool:
+    """sectors 快照的涨跌幅日期须覆盖最近已完成交易日，否则盘后会钉住镜像表旧日。"""
+    if not snapshot_usable("sectors", payload):
+        return False
+    snap_date = ymd_iso((payload or {}).get("sector_date"))
+    if not snap_date:
+        return True
+    try:
+        expected = last_completed_trade_date()
+    except Exception:  # noqa: BLE001
+        return True
+    if not expected:
+        return True
+    return snap_date >= expected
+
+
 def upsert_snapshot(
     endpoint: str,
     payload: dict[str, Any],
@@ -2318,61 +2334,49 @@ def build_sectors() -> dict[str, Any]:
     rt_ok = False
     latest = _query_one("SELECT MAX(trade_date) AS d FROM mirror_sw_sector_daily")
     raw_date = str((latest or {}).get("d") or "").strip()
-    sector_date = ymd_iso(raw_date)
-    if not raw_date:
-        notes.append("mirror_sw_sector_daily 空")
-        notes.append("行业数据截至 —（当日 16:30 更新，盘中无实时行业源）")
-        return {
-            "success": True,
-            "as_of": now_iso(),
-            "sector_date": None,
-            "count": 0,
-            "items": [],
-            "top10": [],
-            "bottom10": [],
-            "note": "；".join(notes),
-        }
-    if live_sectors:
-        notes.append(f"行业涨跌幅盘中实时（申万 L1 等权聚合）；PE/PB 分位截至 {sector_date}")
-    else:
-        notes.append(f"行业数据截至 {sector_date}（当日 16:30 更新，盘中无实时行业源）")
+    valuation_date = ymd_iso(raw_date)
+    sector_date = valuation_date
     l1, l1err = _sw_l1_codes()
     if l1err:
         notes.append(l1err)
-    date_keys = tuple({x for x in (raw_date, sector_date, ymd_compact(raw_date)) if x})
-    placeholders = ",".join(["?"] * len(l1))
-    date_ph = ",".join(["?"] * len(date_keys))
-    rows = _query_all(
-        f"SELECT ts_code, name, trade_date, pct_change, change, "
-        f"amount, pe, pb, close FROM mirror_sw_sector_daily "
-        f"WHERE trade_date IN ({date_ph}) AND ts_code IN ({placeholders})",
-        (*date_keys, *sorted(l1)),
-    )
-    if not rows:
+    rows: list[dict[str, Any]] = []
+    pe_map: dict[str, list[float]] = {}
+    pb_map: dict[str, list[float]] = {}
+    if not raw_date:
+        notes.append("mirror_sw_sector_daily 空，PE/PB 分位缺")
+    else:
+        date_keys = tuple({x for x in (raw_date, valuation_date, ymd_compact(raw_date)) if x})
+        placeholders = ",".join(["?"] * len(l1))
+        date_ph = ",".join(["?"] * len(date_keys))
         rows = _query_all(
             f"SELECT ts_code, name, trade_date, pct_change, change, "
             f"amount, pe, pb, close FROM mirror_sw_sector_daily "
-            f"WHERE trade_date IN ({date_ph})",
-            date_keys,
+            f"WHERE trade_date IN ({date_ph}) AND ts_code IN ({placeholders})",
+            (*date_keys, *sorted(l1)),
         )
-        notes.append("按 L1 代码未命中，回退该日全表（可能含 L2/L3）")
-    hist_start_iso = (today_bj() - timedelta(days=366 * 3)).isoformat()
-    hist_start_c = hist_start_iso.replace("-", "")
-    hist = _query_all(
-        f"SELECT ts_code, pe, pb FROM mirror_sw_sector_daily "
-        f"WHERE ts_code IN ({placeholders}) AND (trade_date >= ? OR trade_date >= ?)",
-        (*sorted(l1), hist_start_iso, hist_start_c),
-    )
-    pe_map: dict[str, list[float]] = {}
-    pb_map: dict[str, list[float]] = {}
-    for r in hist:
-        ts = str(r.get("ts_code") or "")
-        pe = _f(r.get("pe"))
-        pb = _f(r.get("pb"))
-        if pe and pe > 0:
-            pe_map.setdefault(ts, []).append(pe)
-        if pb and pb > 0:
-            pb_map.setdefault(ts, []).append(pb)
+        if not rows:
+            rows = _query_all(
+                f"SELECT ts_code, name, trade_date, pct_change, change, "
+                f"amount, pe, pb, close FROM mirror_sw_sector_daily "
+                f"WHERE trade_date IN ({date_ph})",
+                date_keys,
+            )
+            notes.append("按 L1 代码未命中，回退该日全表（可能含 L2/L3）")
+        hist_start_iso = (today_bj() - timedelta(days=366 * 3)).isoformat()
+        hist_start_c = hist_start_iso.replace("-", "")
+        hist = _query_all(
+            f"SELECT ts_code, pe, pb FROM mirror_sw_sector_daily "
+            f"WHERE ts_code IN ({placeholders}) AND (trade_date >= ? OR trade_date >= ?)",
+            (*sorted(l1), hist_start_iso, hist_start_c),
+        )
+        for r in hist:
+            ts = str(r.get("ts_code") or "")
+            pe = _f(r.get("pe"))
+            pb = _f(r.get("pb"))
+            if pe and pe > 0:
+                pe_map.setdefault(ts, []).append(pe)
+            if pb and pb > 0:
+                pb_map.setdefault(ts, []).append(pb)
 
     def _pct_of(r: dict[str, Any]) -> float | None:
         return _f(r.get("pct_change") if r.get("pct_change") is not None else r.get("change"))
@@ -2395,71 +2399,94 @@ def build_sectors() -> dict[str, Any]:
                 "close": _round(r.get("close"), 2),
             }
         )
-    if live_sectors:
-        realtime_by_name: dict[str, dict[str, Any]] = {}
-        try:
-            from services.realtime_market_breadth import fetch_market_breadth
-            mb = fetch_market_breadth()
-            for s in (mb or {}).get("sectors") or []:
-                if isinstance(s, dict) and s.get("name"):
-                    realtime_by_name[str(s["name"])] = s
-        except Exception as exc:  # noqa: BLE001
-            notes.append(f"行业实时聚合失败：{exc}")
-        if realtime_by_name:
-            merged = []
-            seen: set[str] = set()
-            for r in rows:
-                ts = str(r.get("ts_code") or "")
-                pe, pb = _f(r.get("pe")), _f(r.get("pb"))
-                name = str(r.get("name") or "")
-                rt = realtime_by_name.get(name)
-                if rt:
-                    seen.add(name)
-                merged.append(
-                    {
-                        "ts_code": ts,
-                        "name": name,
-                        "pct_chg": _round(_f(rt.get("pct")) if rt else _pct_of(r), 2),
-                        "amount": _round(_f(rt.get("amount_yi")) * 1e4 if rt else r.get("amount"), 2),
-                        "pe": _round(pe, 2),
-                        "pb": _round(pb, 2),
-                        "pe_pctile": _pctile(pe_map.get(ts) or [], pe) if pe else None,
-                        "pb_pctile": _pctile(pb_map.get(ts) or [], pb) if pb else None,
-                        "close": _round(r.get("close"), 2),
-                        "up": (rt or {}).get("up"),
-                        "down": (rt or {}).get("down"),
-                        "count": (rt or {}).get("count"),
-                        "leaders": (rt or {}).get("leaders"),
-                    }
-                )
-            # 实时聚合有而 mirror 缺失的行业（新股映射等）
-            for name, rt in realtime_by_name.items():
-                if name in seen:
-                    continue
-                merged.append(
-                    {
-                        "ts_code": None,
-                        "name": name,
-                        "pct_chg": _round(_f(rt.get("pct")), 2),
-                        "amount": _round(_f(rt.get("amount_yi")) * 1e4, 2),
-                        "pe": None,
-                        "pb": None,
-                        "pe_pctile": None,
-                        "pb_pctile": None,
-                        "close": None,
-                        "up": rt.get("up"),
-                        "down": rt.get("down"),
-                        "count": rt.get("count"),
-                        "leaders": rt.get("leaders"),
-                    }
-                )
-            items = merged
-            rt_ok = True
+    # 聚合优先：盘中/盘后都用腾讯等权当日值；镜像表只补 PE/PB 分位与收盘价。
+    realtime_by_name: dict[str, dict[str, Any]] = {}
+    try:
+        from services.realtime_market_breadth import fetch_market_breadth
+        mb = fetch_market_breadth()
+        for s in (mb or {}).get("sectors") or []:
+            if isinstance(s, dict) and s.get("name"):
+                realtime_by_name[str(s["name"])] = s
+    except Exception as exc:  # noqa: BLE001
+        notes.append(f"行业实时聚合失败：{exc}")
+    if realtime_by_name:
+        merged = []
+        seen: set[str] = set()
+        for r in rows:
+            ts = str(r.get("ts_code") or "")
+            pe, pb = _f(r.get("pe")), _f(r.get("pb"))
+            name = str(r.get("name") or "")
+            rt = realtime_by_name.get(name)
+            if rt:
+                seen.add(name)
+            merged.append(
+                {
+                    "ts_code": ts,
+                    "name": name,
+                    "pct_chg": _round(_f(rt.get("pct")) if rt else _pct_of(r), 2),
+                    "amount": _round(_f(rt.get("amount_yi")) * 1e4 if rt else r.get("amount"), 2),
+                    "pe": _round(pe, 2),
+                    "pb": _round(pb, 2),
+                    "pe_pctile": _pctile(pe_map.get(ts) or [], pe) if pe else None,
+                    "pb_pctile": _pctile(pb_map.get(ts) or [], pb) if pb else None,
+                    "close": _round(r.get("close"), 2),
+                    "up": (rt or {}).get("up"),
+                    "down": (rt or {}).get("down"),
+                    "count": (rt or {}).get("count"),
+                    "leaders": (rt or {}).get("leaders"),
+                }
+            )
+        for name, rt in realtime_by_name.items():
+            if name in seen:
+                continue
+            merged.append(
+                {
+                    "ts_code": None,
+                    "name": name,
+                    "pct_chg": _round(_f(rt.get("pct")), 2),
+                    "amount": _round(_f(rt.get("amount_yi")) * 1e4, 2),
+                    "pe": None,
+                    "pb": None,
+                    "pe_pctile": None,
+                    "pb_pctile": None,
+                    "close": None,
+                    "up": rt.get("up"),
+                    "down": rt.get("down"),
+                    "count": rt.get("count"),
+                    "leaders": rt.get("leaders"),
+                }
+            )
+        items = merged
+        rt_ok = bool(live_sectors)
+        sector_date = last_completed_trade_date() if not live_sectors else session_trade_date()
+        val_label = _md_slash(valuation_date) or valuation_date or "—"
+        if live_sectors:
+            notes.append(f"行业涨跌幅盘中实时（申万 L1 等权聚合）；PE/PB 分位截至 {val_label}")
             notes.append(
-                f"行业涨跌幅为盘中实时（申万 L1 等权聚合，腾讯全市场）；PE/PB 分位与收盘价截至 {sector_date}"
+                f"行业涨跌幅为盘中实时（申万 L1 等权聚合，腾讯全市场）；PE/PB 分位与收盘价截至 {val_label}"
             )
         else:
-            notes.append("行业实时聚合无数据，使用 {sector_date} 日频")
+            notes.append(f"行业涨跌幅当日收盘聚合（申万 L1 等权）；PE/PB 分位截至 {val_label}")
+            notes.append(
+                f"行业涨跌幅为当日收盘聚合（申万 L1 等权聚合，腾讯全市场）；PE/PB 分位与收盘价截至 {val_label}"
+            )
+    elif not items:
+        notes.append("行业数据截至 —（腾讯聚合无数据且镜像表空/未命中）")
+        return {
+            "success": True,
+            "as_of": now_iso(),
+            "sector_date": None,
+            "sector_realtime": False,
+            "count": 0,
+            "items": [],
+            "top10": [],
+            "bottom10": [],
+            "note": "；".join(notes),
+        }
+    else:
+        notes.append(
+            f"行业实时聚合无数据，涨跌幅回退镜像表 {valuation_date}；PE/PB 分位截至 {_md_slash(valuation_date) or valuation_date}"
+        )
     ranked = [x for x in items if x.get("pct_chg") is not None]
     ranked.sort(key=lambda x: x["pct_chg"], reverse=True)
     notes.append("行业 PE/PB 分位按 mirror_sw_sector_daily 近 3 年自身历史；未调用 industry-valuation 成分股聚合（过重）")

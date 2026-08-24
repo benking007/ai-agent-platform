@@ -65,6 +65,21 @@ def fetch_org_trade(date_str: str, verify_ssl: bool = True) -> list[dict]:
     return items
 
 
+def _refresh_dragon_tiger_snapshot() -> None:
+    """抓取成功后幂等写 dragon_tiger 快照，并清看板进程内缓存（同进程才生效）。"""
+    from core.a_share_market import build_dragon_tiger, upsert_snapshot
+
+    written = upsert_snapshot("dragon_tiger", build_dragon_tiger())
+    print(f"[eastmoney_org_trade] dragon_tiger snapshot upsert={written}")
+    try:
+        from composite_routes.a_share_market_dashboard import clear_memory_cache
+
+        clear_memory_cache()
+        print("[eastmoney_org_trade] cleared a-share memory cache")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[eastmoney_org_trade] memory cache clear skipped: {exc}")
+
+
 def save_to_file(date_str: str, items: list[dict]) -> str:
     """写入 data/eastmoney_org_trade/YYYY-MM-DD.json，返回文件路径。"""
     root = _project_root()
@@ -107,6 +122,11 @@ def main() -> int:
 
     n = upsert_eastmoney_org_trade_day(date_str, items)
     print(f"[eastmoney_org_trade] upsert {n} rows into DB")
+    if items:
+        try:
+            _refresh_dragon_tiger_snapshot()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[eastmoney_org_trade] dragon_tiger snapshot refresh failed: {exc}")
     return 0
 
 
