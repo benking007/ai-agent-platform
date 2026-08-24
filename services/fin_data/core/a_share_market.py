@@ -2227,7 +2227,10 @@ def build_sectors() -> dict[str, Any]:
             "bottom10": [],
             "note": "；".join(notes),
         }
-    notes.append(f"行业数据截至 {sector_date}（日频 PE/PB 分位；盘中涨跌幅为实时聚合）")
+    if live_sectors:
+        notes.append(f"行业涨跌幅盘中实时（申万 L1 等权聚合）；PE/PB 分位截至 {sector_date}")
+    else:
+        notes.append(f"行业数据截至 {sector_date}（当日 16:30 更新，盘中无实时行业源）")
     l1, l1err = _sw_l1_codes()
     if l1err:
         notes.append(l1err)

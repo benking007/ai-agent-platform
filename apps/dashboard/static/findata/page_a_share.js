@@ -438,6 +438,10 @@
 
   function sectorStampText(data) {
     var note = data && data.note ? String(data.note) : '';
+    if (data && data.sector_realtime) {
+      var d = (data && data.sector_date) || extractYmd(note) || '';
+      return '行业涨跌幅盘中实时 · PE/PB 分位截至 ' + (d || '—');
+    }
     var hit = pickFreshnessClause(note, /行业截至|16:30|行业数据截至/);
     if (hit) return hit;
     var d = (data && data.sector_date) || extractYmd(note) || extractYmd(data && data.as_of);
