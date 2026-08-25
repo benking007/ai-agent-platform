@@ -256,3 +256,23 @@ grep -rn "/realtime/quotes" /root/workspace/ai-agent-platform/services/fin_data/
 | `GET /api/v1/xtick/kline-market` | `symbol`, `period`, `fq`, `start_date`, `end_date` | 多周期K读穿，历史窗口 ≤31 天 |
 | `GET /api/v1/xtick/history` | `symbol`, `trade_date` | 五档历史按日读穿，单股/日可达数千条，勿批量落库 |
 | `GET /api/v1/xtick/indicator` | `symbol`, `name`, 透传 `fq`/`period`/`startDate`/`endDate`/`inReal`/`scale`/`round`/`optIn*` | 50+ 技术指标（服务端计算） |
+
+---
+
+### 中国经济资金流动全景图（/api/v1/composite/macro-economy-flow，2026-08-25 完善）
+
+| 端点 | 主参数 | 说明 |
+|---|---|---|
+| `GET /api/v1/composite/macro-economy-flow` | `year`（可选） | 全景图全量数据（nodes/edges/directives/reports），缺省取最新切片；响应含 `availableYears`；30min 缓存 |
+| `GET /api/v1/composite/macro-economy-flow/manual` | `year`（可选） | 人工维护清单：nodes 含 stats 的 `auto/manual/key` 标记 + 每节点 `overridden{tagline,role}` + `manualOverrides`；无切片时 `success:false` + 中文错误 |
+| `GET /api/v1/composite/macro-economy-flow/compare` | `from_year`, `to_year` | 跨年对比（flowDiffs + statDiffs），需 ≥2 个切片 |
+| `POST /api/v1/composite/macro-economy-flow/manual` | body `{year, updates:[...]}` | 写人工覆盖层（`data/economy_flow/manual_overrides_<year>.json`），原子写 + 文件锁；支持修正 `{node,label,value}`、录入（label 不存在时新增）、叙事 `{node, field:'tagline'\|'role', value}`、回滚 `{op:'revert', node, label}` |
+
+**覆盖层规则（铁律）**：
+1. 修正/录入**不直接改切片 JSON**，写入 `manual_overrides_<year>.json`，读取时叠加——可回滚、可审计。
+2. **自动化字段（stats 带 `key`）不可人工覆盖**：POST 拒绝（「自动化字段不可人工覆盖」），前端只读。
+3. label ≤80 字、value ≤500 字；`updates` 每项必须是对象；空列表报错。
+4. 删除覆盖层文件即还原切片原值；`op:revert` 删除单条覆盖。
+5. 写入用 `mkstemp` + `fsync` + `os.replace`（原子），POST/revert 加 `fcntl.flock` 防并发丢更新。
+
+**前端**：dashboard（0.0.0.0:8001）→ fin-data → 宏观 →「全景·人工维护」（`#economy-flow-manual` 深链直达）；配色跟随 dark/light 主题（CSS 变量，勿硬编码颜色）。

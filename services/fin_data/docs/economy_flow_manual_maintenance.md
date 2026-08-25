@@ -6,6 +6,26 @@
 
 ---
 
+## 〇、dashboard 人工维护页面（推荐入口）
+
+**入口**：dashboard（0.0.0.0:8001）→ fin-data → 宏观 →「全景·人工维护」（深链 `#economy-flow-manual`）
+
+**功能**（后端 `composite_routes/macro_economy_flow.py` + 前端 `static/findata/page_economy_flow_manual.js`）：
+- 年份下拉（读 `availableYears`，多切片可切换）
+- 17 主体卡片：stats 表格（自动化字段只读、人工字段可修正）+ 叙事字段（tagline/role 可保存）
+- 录入新字段（节点内重名会 confirm「将覆盖已有指标」）
+- 已覆盖行显示「恢复原值」（`op:revert` 回滚单条）
+- 刷新/保存带 loading、成功/失败 toast；错误为中文提示
+
+**覆盖层机制（铁律）**：
+1. 修正/录入**不直接改切片**，写入 `data/economy_flow/manual_overrides_<year>.json`（含 source/updatedAt/kind 审计字段），读取时叠加——可回滚、可审计。
+2. **自动化字段（stats 带 `key`）不可人工覆盖**：前端只读 + 后端 POST 双重拦截。
+3. 写入原子（mkstemp+fsync+os.replace）+ `fcntl.flock` 文件锁，防并发连点丢更新。
+4. 删除覆盖层文件即整体还原；`op:revert` 删除单条。
+5. 覆盖后 stats 保留 `key`（`auto=true` 仍只读）；叙事覆盖走 `kind:tagline/role`，GET 的 `overridden` 标记生效。
+
+**维护节奏提示**：人工修订优先走本页面（免手动改 JSON、防口径污染）；大版本定稿（年度 `--force` 刷切片）后如无覆盖需求可清空覆盖层。
+
 ## 一、已自动化字段（无需人工，cron 自动快照）
 
 | key | 节点 | 字段 | 数据源 |
