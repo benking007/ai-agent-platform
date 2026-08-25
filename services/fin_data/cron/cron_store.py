@@ -47,6 +47,14 @@ SOURCE_COMMANDS = {
     "a_share_market_preview": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "preview"],
     "a_share_market_evening": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "evening"],
     "fred_macro_daily": [_PYTHON, "crawl/crawl_fred_macro.py"],
+    "economy_flow_year_snapshot": [
+        _PYTHON, "-c",
+        "import sys, datetime; "
+        "sys.path.insert(0, '.'); "
+        "from scripts.build_economy_flow_year import build; "
+        "y = datetime.date.today().year - 1; "
+        "print(build(y))",
+    ],
     "bond_freshness": [_PYTHON, "crawl/crawl_bond_freshness.py"],
     "bond_daily_brief": [_PYTHON, "crawl/crawl_bond_daily_brief.py"],
     "hk_kline_stats": [_PYTHON, "crawl/crawl_hk_kline_stats.py"],
@@ -342,6 +350,14 @@ BUILTIN_CRON_TASKS = {
     "xtick_fundamental": {
         "label": "XTick基本面周增量（股东数/十大股东/流通股东/股本，周日09:00）",
         "cron_expr": "0 9 * * 0",
+        "enabled": 1,
+    },
+    "economy_flow_year_snapshot": {
+        # 每年 1 月 5 日 09:00（北京时间）生成上一自然年切片骨架：
+        # A 类字段（M2/社融/GDP/利率/汇率等）自动快照，B/C/D 人工字段沿用模板，待人工修订。
+        # 脚本幂等：目标切片已存在时默认跳过（历史定稿不可覆盖）。
+        "label": "资金流全景图-年度切片生成（每年1月5日 09:00）",
+        "cron_expr": "0 9 5 1 *",
         "enabled": 1,
     },
 }

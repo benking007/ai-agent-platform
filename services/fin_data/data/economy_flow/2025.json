@@ -5,7 +5,8 @@
   "description": "节点=经济主体；边=年度资金流量（亿元）；虚线=政策指令。数据为公开统计快照（2025 年度/年末），来源：财政部、人民银行、统计局。",
   "maxAmount": 400000,
   "year": 2025,
-  "yearLabel": "2025 年度 / 2025 年末"
+  "yearLabel": "2025 年度 / 2025 年末",
+  "autoUpdatedAt": "2026-08-25T16:52:42"
  },
  "nodes": [
   {
@@ -17,7 +18,9 @@
    "stats": [
     {
      "label": "经济总量 GDP",
-     "value": "140.19 万亿（2025，+5.0%）"
+     "value": "140.19 万亿（2025，+5.0%）",
+     "key": "gdp",
+     "source": "tushare gdp"
     },
     {
      "label": "财政赤字率",
@@ -80,11 +83,15 @@
    "stats": [
     {
      "label": "M2（广义货币）",
-     "value": "340.3 万亿（2025 末，+8.5%）"
+     "value": "340.3 万亿（2025 末，+8.5%）",
+     "key": "m2_balance",
+     "source": "tushare cn_m"
     },
     {
      "label": "社融存量",
-     "value": "442.1 万亿（2025 末）"
+     "value": "442.1 万亿（2025 末）",
+     "key": "sf_stock",
+     "source": "tushare cn_sf"
     },
     {
      "label": "加权平均存准率",

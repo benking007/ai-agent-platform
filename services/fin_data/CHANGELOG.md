@@ -100,3 +100,10 @@
 - 新增 `composite_routes/macro_economy_flow.py`：`GET /api/v1/composite/macro-economy-flow`（无参=全量，`?subject=<id>`=单主体流入/流出/解读），30min 缓存，只读静态 JSON。
 - dashboard 宏观分类新增「资金流动全景」页：React 应用构建产物部署至 `apps/dashboard/static/findata/economy_flow/`，`static/index.html` 加 iframe section，`new_app.js` 加导航项。
 - 更新 skill `fin-data-macro-dashboard`（资金流动全景图端点章节 + 典型问法 + 口径注意）。
+
+## 2026-08-25 · 资金流全景图：年度切片自动化（工作区未提交）
+
+- 新增 `scripts/build_economy_flow_year.py`：年度切片生成脚本——A 类字段（M2/社融/GDP/10Y/汇率，tushare cn_m/cn_sf + cn_macro_monthly）自动快照并打 key；B/C/D 人工字段沿用模板；目标切片已存在默认跳过（防覆盖）。
+- cron `economy_flow_year_snapshot`（id 54）：每年 1 月 5 日 09:00 生成上一年切片骨架。
+- 端点 `macro-economy-flow` 全量响应新增 `availableYears`；新增 `macro-economy-flow/compare?from_year=&to_year=`（资金流金额 + 节点 stats 跨年对比）。
+- 前端 React 应用改造：数据改从 fin-data API 拉取（/api/findata 反代），新增年度切换器，API 不可用时回退内置 2025 快照；重新构建部署至 dashboard。
