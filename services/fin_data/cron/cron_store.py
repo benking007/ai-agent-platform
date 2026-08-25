@@ -49,6 +49,7 @@ SOURCE_COMMANDS = {
     "fred_macro_daily": [_PYTHON, "crawl/crawl_fred_macro.py"],
     "mof_fiscal_yearly": [_PYTHON, "crawl/crawl_mof_fiscal.py"],
     "annual_macro_yearly": [_PYTHON, "crawl/crawl_annual_macro.py"],
+    "insurance_assets_yearly": [_PYTHON, "crawl/crawl_insurance_assets.py"],
     "economy_flow_year_snapshot": [
         _PYTHON, "-c",
         "import sys, datetime; "
@@ -369,6 +370,13 @@ BUILTIN_CRON_TASKS = {
         # 完成后需人工执行 build_economy_flow_year.py --force 把 B 类值刷入切片。
         "label": "财政部年度财政收支爬取（每年2月1日 09:30）",
         "cron_expr": "30 9 1 2 *",
+        "enabled": 1,
+    },
+    "insurance_assets_yearly": {
+        # 险资配置年度数据（金融监管总局披露，经济日报转载）2 月底发布；
+        # 3 月 1 日 10:30 抓取落盘 insurance_assets_<year>.json。
+        "label": "险资配置年度数据爬取（每年3月1日 10:30）",
+        "cron_expr": "30 10 1 3 *",
         "enabled": 1,
     },
     "annual_macro_yearly": {

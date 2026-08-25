@@ -121,3 +121,10 @@
 - build_economy_flow_year.py 增 _annual_macro：external.外汇储备/货物贸易顺差、insurance.原保险保费收入自动更新打 key（fx_reserve/trade_surplus/insurance_premium）。
 - cron：annual_macro_yearly（id 56，每年 2 月 1 日 10:00 爬取）。
 - 2025.json：3 个字段核对官方口径打 key，数值零污染（保费文本补年份统一格式）。
+
+## 2026-08-25 · 资金流全景图：B 类剩余缺口（险资配置）接入
+
+- 新增 crawl/crawl_insurance_assets.py：险资配置年度数据爬取（金融监管总局披露，经济日报 ce.cn 转载；nfra 官网为 SPA 不可直接抓）。命中：资金运用余额 38.5 万亿(+15.7%)、债券 18.7 万亿(50.4%)、股票+基金 5.7 万亿(15.4%，股票 3.73/基金 1.97)，落盘 insurance_assets_2025.json。
+- build 脚本增 _insurance_assets：资金运用余额/债券配置/股票+基金配置自动更新打 key（insurance_balance/insurance_bond/insurance_equity）。
+- cron：insurance_assets_yearly（id 57，每年 3 月 1 日 10:30）。
+- 2025.json：债券 19.4→18.7 万亿、股票基金 5.9→5.7 万亿（对齐官方精确口径）；存款配置 8.2% 无官方源留人工。

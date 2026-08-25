@@ -260,6 +260,51 @@ def _annual_macro(year: int) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _insurance_assets(year: int) -> dict[str, dict[str, Any]]:
+    """B 类：从 crawl_insurance_assets.py 落盘的 insurance_assets_<year>.json 读险资配置。
+
+    返回 key → {value, key, source}；无数据文件或字段缺失时返回空 dict。
+    """
+    path = os.path.join(DATA_DIR, f"insurance_assets_{year}.json")
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+    except Exception:
+        return {}
+
+    out: dict[str, dict[str, Any]] = {}
+    src = "金融监管总局（经济日报转载）"
+
+    bal = d.get("asset_balance_wy")
+    if bal:
+        yoy = d.get("asset_balance_yoy_pct")
+        yoy_txt = f"，+{yoy:.1f}%" if yoy and yoy > 0 else (f"，{yoy:.1f}%" if yoy is not None else "")
+        out["insurance_balance"] = {
+            "value": f"{bal:.1f} 万亿（{year} 末{yoy_txt}）",
+            "key": "insurance_balance",
+            "source": src,
+        }
+    bond = d.get("bond_wy")
+    bond_pct = d.get("bond_pct")
+    if bond and bond_pct:
+        out["insurance_bond"] = {
+            "value": f"{bond_pct:.1f}%（约 {bond:.1f} 万亿）",
+            "key": "insurance_bond",
+            "source": src,
+        }
+    eq = d.get("equity_fund_wy")
+    eq_pct = d.get("equity_fund_pct")
+    if eq and eq_pct:
+        out["insurance_equity"] = {
+            "value": f"{eq_pct:.1f}%（约 {eq:.1f} 万亿）",
+            "key": "insurance_equity",
+            "source": src,
+        }
+    return out
+
+
 # label 子串 → (key, 取值器)
 LABEL_MAP: list[tuple[str, str, Any]] = [
     ("M2（广义货币）", "m2_balance", _tushare_m),
@@ -279,6 +324,10 @@ LABEL_MAP: list[tuple[str, str, Any]] = [
     ("外汇储备", "fx_reserve", _annual_macro),
     ("货物贸易顺差", "trade_surplus", _annual_macro),
     ("原保险保费收入", "insurance_premium", _annual_macro),
+    # B 类：险资配置（insurance_assets_<year>.json，crawl_insurance_assets.py 生成）
+    ("资金运用余额", "insurance_balance", _insurance_assets),
+    ("债券配置", "insurance_bond", _insurance_assets),
+    ("股票 + 基金配置", "insurance_equity", _insurance_assets),
 ]
 
 
