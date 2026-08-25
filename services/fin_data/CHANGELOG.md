@@ -107,3 +107,10 @@
 - cron `economy_flow_year_snapshot`（id 54）：每年 1 月 5 日 09:00 生成上一年切片骨架。
 - 端点 `macro-economy-flow` 全量响应新增 `availableYears`；新增 `macro-economy-flow/compare?from_year=&to_year=`（资金流金额 + 节点 stats 跨年对比）。
 - 前端 React 应用改造：数据改从 fin-data API 拉取（/api/findata 反代），新增年度切换器，API 不可用时回退内置 2025 快照；重新构建部署至 dashboard。
+
+## 2026-08-25 · 资金流全景图：compare 前端视图 + B 类字段接财政部
+
+- 前端：新增「跨年对比」页（ComparePage，Sidebar 第三导航），调用 /compare 端点展示资金流金额变化与指标变化，年份下拉自动读取 availableYears；源码纳入 apps/dashboard/static/findata/economy_flow_src/（避免再丢失）。
+- B 类字段接入财政部官网数据：新增 crawl/crawl_mof_fiscal.py（列表页定位年度收支页 → 双通道抓取：直连重试 + r.jina.ai 回退 → 正则解析 → 落盘 data/economy_flow/mof_fiscal_<year>.json）；build_economy_flow_year.py 增 _mof_fiscal 取值器（一般公共预算收入/支出、税收收入、土地出让收入），打 key=fiscal_revenue/fiscal_expense/fiscal_tax/land_sale。
+- cron：mof_fiscal_yearly（id 55，每年 2 月 1 日 09:30 爬财政部年度收支）。
+- 2025.json：4 个 B 类字段已由人工值核对为财政部官方口径并打 key（税收收入补充官方同比 +0.8%）。

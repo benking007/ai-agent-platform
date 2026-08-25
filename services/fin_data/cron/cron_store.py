@@ -47,6 +47,7 @@ SOURCE_COMMANDS = {
     "a_share_market_preview": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "preview"],
     "a_share_market_evening": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "evening"],
     "fred_macro_daily": [_PYTHON, "crawl/crawl_fred_macro.py"],
+    "mof_fiscal_yearly": [_PYTHON, "crawl/crawl_mof_fiscal.py"],
     "economy_flow_year_snapshot": [
         _PYTHON, "-c",
         "import sys, datetime; "
@@ -358,6 +359,15 @@ BUILTIN_CRON_TASKS = {
         # 脚本幂等：目标切片已存在时默认跳过（历史定稿不可覆盖）。
         "label": "资金流全景图-年度切片生成（每年1月5日 09:00）",
         "cron_expr": "0 9 5 1 *",
+        "enabled": 1,
+    },
+    "mof_fiscal_yearly": {
+        # 财政部年度收支数据 1 月下旬发布；2 月 1 日 09:30 抓取并落盘
+        # data/economy_flow/mof_fiscal_<year>.json（B 类字段数据源）。
+        # 注意：切片生成（1 月 5 日）早于财政数据发布，故本任务在切片生成后运行，
+        # 完成后需人工执行 build_economy_flow_year.py --force 把 B 类值刷入切片。
+        "label": "财政部年度财政收支爬取（每年2月1日 09:30）",
+        "cron_expr": "30 9 1 2 *",
         "enabled": 1,
     },
 }

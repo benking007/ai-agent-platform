@@ -1,0 +1,16 @@
+{
+  "year": 2025,
+  "source": "财政部官网-财政收支情况",
+  "parsedAt": "2026-08-25T17:17:37+08:00",
+  "general_revenue": 216045.0,
+  "general_revenue_yoy": -1.7,
+  "tax_revenue": 176363.0,
+  "tax_revenue_yoy": 0.8,
+  "non_tax_revenue": 39682.0,
+  "general_expense": 287395.0,
+  "general_expense_yoy": 1.0,
+  "fund_revenue": 57704.0,
+  "land_sale": 41518.0,
+  "land_sale_yoy": -14.7,
+  "gov_fund_expense": 112874.0
+}

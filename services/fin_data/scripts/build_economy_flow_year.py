@@ -160,6 +160,63 @@ def _cn_macro(indicator: str, year: int) -> dict[str, dict[str, Any]] | None:
     }
 
 
+def _mof_fiscal(year: int) -> dict[str, dict[str, Any]]:
+    """B 类：从 crawl_mof_fiscal.py 落盘的 mof_fiscal_<year>.json 读财政部年度收支。
+
+    返回 key → {value, key, source}；无数据文件时返回空 dict（不覆盖人工值）。
+    金额单位：亿元 → 万亿（保留 2 位）；同比为官方口径百分数。
+    """
+    path = os.path.join(DATA_DIR, f"mof_fiscal_{year}.json")
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+    except Exception:
+        return {}
+
+    out: dict[str, dict[str, Any]] = {}
+    src = f"财政部官网 {year} 年度收支"
+
+    def yoy_text(v: float | None) -> str:
+        if v is None:
+            return ""
+        return f"，{'+' if v > 0 else ''}{v:.1f}%"
+
+    def wanyi(v: float | None) -> str:
+        return f"{v / 10000:.2f} 万亿" if v is not None else "—"
+
+    rev = d.get("general_revenue")
+    if rev:
+        out["fiscal_revenue"] = {
+            "value": f"{wanyi(rev)}（{year}{yoy_text(d.get('general_revenue_yoy'))}）",
+            "key": "fiscal_revenue",
+            "source": src,
+        }
+    tax = d.get("tax_revenue")
+    if tax:
+        out["fiscal_tax"] = {
+            "value": f"{wanyi(tax)}（{year}{yoy_text(d.get('tax_revenue_yoy'))}）",
+            "key": "fiscal_tax",
+            "source": src,
+        }
+    exp = d.get("general_expense")
+    if exp:
+        out["fiscal_expense"] = {
+            "value": f"{wanyi(exp)}（{year}{yoy_text(d.get('general_expense_yoy'))}）",
+            "key": "fiscal_expense",
+            "source": src,
+        }
+    land = d.get("land_sale")
+    if land:
+        out["land_sale"] = {
+            "value": f"{wanyi(land)}（{year}{yoy_text(d.get('land_sale_yoy'))}）",
+            "key": "land_sale",
+            "source": src,
+        }
+    return out
+
+
 # label 子串 → (key, 取值器)
 LABEL_MAP: list[tuple[str, str, Any]] = [
     ("M2（广义货币）", "m2_balance", _tushare_m),
@@ -170,6 +227,11 @@ LABEL_MAP: list[tuple[str, str, Any]] = [
     ("经济总量 GDP", "gdp", _tushare_gdp),
     ("10 年期收益率", "cn_10y", lambda y: _cn_macro("cn_10y", y)),
     ("人民币汇率", "usdcny", lambda y: _cn_macro("usdcny", y)),
+    # B 类：财政部官网年度收支（mof_fiscal_<year>.json，crawl_mof_fiscal.py 生成）
+    ("一般公共预算收入", "fiscal_revenue", _mof_fiscal),
+    ("税收收入", "fiscal_tax", _mof_fiscal),
+    ("一般公共预算支出", "fiscal_expense", _mof_fiscal),
+    ("土地出让收入", "land_sale", _mof_fiscal),
 ]
 
 
