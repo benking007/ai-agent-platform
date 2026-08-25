@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -64,7 +65,7 @@ def _resolve_year(year: int | None) -> tuple[int | None, str | None]:
 
 
 def _load(year: int) -> dict[str, Any] | None:
-    """读取指定年度切片数据。失败返回 None，不伪造。"""
+    """读取指定年度切片数据（含人工覆盖层）。失败返回 None，不伪造。"""
     path = os.path.join(_DATA_DIR, f"{year}.json")
     try:
         if not os.path.exists(path):
@@ -76,10 +77,73 @@ def _load(year: int) -> dict[str, Any] | None:
             log.error("economy_flow data malformed: %s", path)
             return None
         data.setdefault("meta", {})["year"] = year
+        _apply_overrides(data, year)
         return data
     except Exception as exc:  # noqa: BLE001
         log.exception("economy_flow load fail year=%s: %s", year, exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# 人工维护覆盖层：data/economy_flow/manual_overrides_<year>.json
+# 修正/录入人工字段（C 类估算、D 类叙事）时写入覆盖层，不直接改切片，
+# 避免破坏历史定稿；读取时叠加。结构：
+#   {"year": 2025, "overrides": { "<nodeId>": { "<label>": {"value": "...", "source": "...", "updatedAt": "..."} } }}
+# ---------------------------------------------------------------------------
+
+def _overrides_path(year: int) -> str:
+    return os.path.join(_DATA_DIR, f"manual_overrides_{year}.json")
+
+
+def _load_overrides(year: int) -> dict[str, Any]:
+    path = _overrides_path(year)
+    try:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and isinstance(data.get("overrides"), dict):
+                return data["overrides"]
+    except Exception as exc:  # noqa: BLE001
+        log.exception("manual_overrides load fail year=%s: %s", year, exc)
+    return {}
+
+
+def _apply_overrides(data: dict[str, Any], year: int) -> None:
+    """把覆盖层叠加进切片：同 label 替换 value，新 label 追加到节点 stats 末尾。"""
+    overrides = _load_overrides(year)
+    if not overrides:
+        return
+    nodes = {n.get("id"): n for n in (data.get("nodes") or [])}
+    for node_id, fields in overrides.items():
+        node = nodes.get(node_id)
+        if not node or not isinstance(fields, dict):
+            continue
+        stats = node.setdefault("stats", [])
+        stats_by_label = {s.get("label"): s for s in stats}
+        for label, meta in fields.items():
+            if not isinstance(meta, dict) or "value" not in meta:
+                continue
+            if label in stats_by_label:
+                stats_by_label[label]["value"] = meta["value"]
+                stats_by_label[label]["manual"] = True
+                stats_by_label[label].pop("key", None)
+            else:
+                stats.append({"label": label, "value": meta["value"], "manual": True})
+
+
+def _save_overrides(year: int, overrides: dict[str, Any]) -> bool:
+    """原子写覆盖层（临时文件 + rename），失败不破坏原文件。"""
+    path = _overrides_path(year)
+    payload = {"year": year, "overrides": overrides}
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.exception("manual_overrides save fail year=%s: %s", year, exc)
+        return False
 
 
 _cache: dict[str, dict[str, Any]] = {}
@@ -280,3 +344,110 @@ async def macro_economy_flow_compare(
     data = _build_compare(from_year, to_year)
     _cache_put(key, data, TTL_OK if data.get("success", True) else TTL_FAIL)
     return data
+
+
+def _build_manual(year: int) -> dict[str, Any]:
+    """人工维护清单：全部 stats（含自动/人工标记）+ 叙事字段 + 当前覆盖层。"""
+    data = _load(year)
+    if data is None:
+        return {
+            "success": False,
+            "error": f"economy_flow {year} 年度切片缺失或损坏",
+            "note": f"数据文件缺失（data/economy_flow/{year}.json）",
+        }
+    nodes: list[dict[str, Any]] = []
+    for n in (data.get("nodes") or []):
+        nodes.append(
+            {
+                "id": n.get("id"),
+                "name": n.get("name"),
+                "tagline": n.get("tagline"),
+                "role": n.get("role"),
+                "stats": [
+                    {
+                        "label": s.get("label"),
+                        "value": s.get("value"),
+                        "auto": bool(s.get("key")),
+                        "key": s.get("key"),
+                        "manual": bool(s.get("manual")),
+                    }
+                    for s in (n.get("stats") or [])
+                ],
+            }
+        )
+    overrides = _load_overrides(year)
+    return {
+        "success": True,
+        "year": year,
+        "nodes": nodes,
+        "flows": [
+            {
+                "source": f.get("source"),
+                "target": f.get("target"),
+                "label": f.get("label"),
+                "amount": f.get("amount"),
+                "note": f.get("note"),
+            }
+            for f in (data.get("flows") or [])
+        ],
+        "directives": data.get("directives") or [],
+        "reports": data.get("reports") or {},
+        "manualOverrides": overrides,
+        "note": "auto=true 为自动化字段（勿改）；其余为人工维护字段，可修正/录入",
+    }
+
+
+@router.get("/macro-economy-flow/manual")
+async def macro_economy_flow_manual(
+    year: int | None = Query(None, ge=2000, le=2100),
+):
+    """人工维护清单：列出全部人工字段（C 类估算 + D 类叙事），支持前端编辑。"""
+    actual_year, year_err = _resolve_year(year)
+    if year_err:
+        return {"success": False, "error": year_err, "availableYears": _available_years()}
+    return _build_manual(actual_year)
+
+
+@router.post("/macro-economy-flow/manual")
+async def macro_economy_flow_manual_save(payload: dict):
+    """保存人工修正/录入：body = {"year": 2025, "updates": [{"node": "moF", "label": "国债发行", "value": "约 17 万亿"}, ...]}
+
+    写入 manual_overrides_<year>.json 覆盖层（不直接改切片）；清缓存使读取立即生效。
+    覆盖层按 nodeId + label 定位：同 label 修正 value，新 label 追加为新字段。
+    """
+    year = payload.get("year")
+    updates = payload.get("updates")
+    if not isinstance(year, int) or not isinstance(updates, list) or not updates:
+        return {"success": False, "error": "需要 year(整数) 与 updates(非空列表)"}
+    if year not in _available_years():
+        return {"success": False, "error": f"无 {year} 年度切片；可用年份: {_available_years()}"}
+
+    # 校验节点存在
+    data = _load(year)
+    valid_ids = {n.get("id") for n in (data or {}).get("nodes") or []}
+    overrides = _load_overrides(year)
+    applied: list[dict[str, Any]] = []
+    for u in updates:
+        node_id = str(u.get("node", "")).strip()
+        label = str(u.get("label", "")).strip()
+        value = str(u.get("value", "")).strip()
+        if node_id not in valid_ids:
+            return {"success": False, "error": f"未知节点 {node_id}；有效: {sorted(valid_ids)}"}
+        if not label or not value:
+            return {"success": False, "error": f"node={node_id} 的 label/value 不能为空"}
+        overrides.setdefault(node_id, {})[label] = {
+            "value": value,
+            "source": "dashboard 人工维护",
+            "updatedAt": datetime.now().isoformat(timespec="seconds"),
+        }
+        applied.append({"node": node_id, "label": label, "value": value})
+
+    if not _save_overrides(year, overrides):
+        return {"success": False, "error": "覆盖层写入失败"}
+    _cache.clear()
+    return {
+        "success": True,
+        "year": year,
+        "applied": applied,
+        "note": "已写入人工覆盖层；自动化字段不受影响",
+    }
