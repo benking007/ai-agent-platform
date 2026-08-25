@@ -132,7 +132,22 @@ async function api(path, options = {}) {
       body = text;
       try {
         const j = JSON.parse(text);
-        detail = j.detail || j.error || '';
+        if (Array.isArray(j.detail)) {
+          detail = j.detail.map(function (item) {
+            if (typeof item === 'string') return item;
+            if (!item || typeof item !== 'object') return '';
+            var loc = Array.isArray(item.loc) ? item.loc.join('.') : '';
+            var msg = item.msg || item.message || '';
+            if (String(loc).toLowerCase().indexOf('year') !== -1) {
+              return '年份无效：' + (msg || '超出范围');
+            }
+            return msg || loc;
+          }).filter(Boolean).join('；') || j.error || '';
+        } else if (j.detail && typeof j.detail === 'object') {
+          detail = j.detail.msg || j.detail.message || j.error || '';
+        } else {
+          detail = j.detail || j.error || '';
+        }
       } catch (_) { /* not JSON */ }
     } catch (_) { /* network */ }
     const err = new Error(`API ${resp.status}: ${detail || body || resp.statusText || '请求失败'}`);

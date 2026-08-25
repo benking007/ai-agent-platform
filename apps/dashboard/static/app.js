@@ -31,6 +31,8 @@ const FINDATA_DEEP_LINK_PAGES = new Set([
   'ifund',
   'jobs',
   'data-board',
+  'economy-flow',
+  'economy-flow-manual',
 ]);
 
 let currentPage = 'dashboard';

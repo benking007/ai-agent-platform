@@ -9,9 +9,49 @@
   var FD = window.FD;
   if (!FD) return;
   var el = FD.el;
-  var api = FD.api;
+  var apiRaw = FD.api;
 
   var MANUAL_PATH = '/api/v1/composite/macro-economy-flow/manual';
+
+  function formatApiDetail(detail) {
+    if (detail == null || detail === '') return '';
+    if (typeof detail === 'string') return detail;
+    if (Array.isArray(detail)) {
+      return detail.map(function (item) {
+        if (typeof item === 'string') return item;
+        if (!item || typeof item !== 'object') return '';
+        var loc = Array.isArray(item.loc) ? item.loc.join('.') : '';
+        var msg = item.msg || item.message || '';
+        if (String(loc).toLowerCase().indexOf('year') !== -1) {
+          return '年份无效：' + (msg || '超出范围');
+        }
+        return msg || loc;
+      }).filter(Boolean).join('；');
+    }
+    if (typeof detail === 'object') {
+      return detail.msg || detail.message || detail.error || '';
+    }
+    return String(detail);
+  }
+
+  function api(path, options) {
+    return apiRaw(path, options).catch(function (err) {
+      var mapped = '';
+      if (err && err.status === 422) {
+        try {
+          var j = JSON.parse(err.body || '');
+          mapped = formatApiDetail(j && j.detail);
+        } catch (_) { /* ignore */ }
+      }
+      if (mapped) {
+        var wrapped = new Error(mapped);
+        wrapped.status = err.status;
+        wrapped.body = err.body;
+        throw wrapped;
+      }
+      throw err;
+    });
+  }
 
   function init() {
     var root = document.getElementById('economy-flow-manual-root');
@@ -38,22 +78,42 @@
     function loadYears() {
       api('/composite/macro-economy-flow/manual')
         .then(function (d) {
-          if (!d || !d.year) return;
           yearSel.innerHTML = '';
-          var opt = document.createElement('option');
-          opt.value = d.year;
-          opt.textContent = d.year + ' 年';
-          yearSel.appendChild(opt);
+          if (!d || d.success === false) {
+            list.innerHTML = '';
+            list.appendChild(showError((d && d.error) || '暂无年度切片'));
+            return;
+          }
+          var years = (d.availableYears && d.availableYears.length)
+            ? d.availableYears
+            : (d.year ? [d.year] : []);
+          if (!years.length) {
+            list.innerHTML = '';
+            list.appendChild(showError('暂无年度切片'));
+            return;
+          }
+          years.forEach(function (y) {
+            var opt = document.createElement('option');
+            opt.value = y;
+            opt.textContent = y + ' 年';
+            if (Number(y) === Number(d.year)) opt.selected = true;
+            yearSel.appendChild(opt);
+          });
           loadList();
         })
         .catch(function (err) {
           list.innerHTML = '';
-          list.appendChild(showError(String((err && err.message) || err)));
+          list.appendChild(showError(String((err && err.message) || err || '暂无年度切片')));
         });
     }
 
     function loadList() {
       var year = yearSel.value;
+      if (!year) {
+        list.innerHTML = '';
+        list.appendChild(showError('暂无年度切片'));
+        return;
+      }
       list.innerHTML = '';
       list.appendChild(el('div', { style: 'color:#5c6575;padding:12px' }, '加载中…'));
       api(MANUAL_PATH + '?year=' + year)
@@ -103,6 +163,11 @@
       return c;
     }
 
+    function isOverridden(overrides, nodeId, label) {
+      var nodeOv = overrides[nodeId];
+      return !!(nodeOv && typeof nodeOv === 'object' && nodeOv[label] && nodeOv[label].value !== undefined);
+    }
+
     function buildNodeCard(n, overrides) {
       var card = el('div', {
         className: 'efm-node-card',
@@ -112,31 +177,49 @@
         style: 'padding:10px 14px;background:#181a1f;border-bottom:1px solid #2a2a2e;font-weight:600;color:#d7dce6;display:flex;justify-content:space-between;align-items:center',
       });
       head.appendChild(el('span', {}, n.name + '（' + n.id + '）'));
-      var tagline = n.tagline ? el('span', { style: 'font-weight:400;color:#7d8798;font-size:12px' }, n.tagline) : null;
-      if (tagline) head.appendChild(tagline);
+      if (n.tagline) {
+        head.appendChild(el('span', { style: 'font-weight:400;color:#7d8798;font-size:12px' }, n.tagline));
+      }
       card.appendChild(head);
 
-      // tagline / role 修正
+      var narrOver = n.overridden || {};
       var narr = el('div', { style: 'padding:10px 14px;border-bottom:1px solid #1e2026' });
       narr.appendChild(
         el('div', { style: 'font-size:12px;color:#7d8798;margin-bottom:6px' }, '叙事字段（D 类，人工）'),
       );
       [['tagline', '定位语'], ['role', '职能描述']].forEach(function (pair) {
-        var key = pair[0], label = pair[1];
+        var key = pair[0];
+        var label = pair[1];
         var input = el('input', {
           value: n[key] || '',
           placeholder: label + '（可留空不改）',
-          style: 'width:100%;margin-bottom:6px;padding:5px 8px;border-radius:6px;border:1px solid #2a2a2e;background:#1c1c1e;color:#d7dce6;font-size:12px',
+          style: 'width:100%;margin-bottom:0;padding:5px 8px;border-radius:6px;border:1px solid #2a2a2e;background:#1c1c1e;color:#d7dce6;font-size:12px',
         });
         input.dataset.kind = 'node';
         input.dataset.node = n.id;
         input.dataset.label = key;
-        narr.appendChild(
-          el('div', { style: 'display:flex;align-items:center;gap:8px' },
-            el('span', { style: 'color:#9aa4b5;font-size:12px;width:56px;flex-shrink:0' }, label),
-            input,
-          ),
+        input.dataset.original = n[key] || '';
+        var saveBtn = el('button', {
+          style: 'padding:3px 10px;border-radius:6px;border:1px solid #3a6ea5;background:#1c2a3a;color:#9ec5ff;cursor:pointer;font-size:12px;flex-shrink:0',
+        }, '保存');
+        saveBtn.addEventListener('click', function () {
+          saveNarrative(saveBtn, input, key);
+        });
+        var narrRow = el('div', { style: 'display:flex;align-items:center;gap:8px;margin-bottom:6px' },
+          el('span', { style: 'color:#9aa4b5;font-size:12px;width:56px;flex-shrink:0' }, label),
+          input,
+          saveBtn,
         );
+        if (narrOver[key] || isOverridden(overrides, n.id, key)) {
+          var revNarr = el('button', {
+            style: 'padding:3px 10px;border-radius:6px;border:1px solid #5a4a2a;background:#2a2418;color:#e0b34e;cursor:pointer;font-size:12px;flex-shrink:0',
+          }, '恢复原值');
+          revNarr.addEventListener('click', function () {
+            revertOne(revNarr, n.id, key);
+          });
+          narrRow.appendChild(revNarr);
+        }
+        narr.appendChild(narrRow);
       });
       card.appendChild(narr);
 
@@ -181,12 +264,14 @@
         input.dataset.node = n.id;
         input.dataset.label = s.label;
         input.dataset.original = s.value || '';
+        input.dataset.auto = s.auto ? '1' : '';
         var tdIn = td('');
         tdIn.appendChild(input);
         tr.appendChild(tdIn);
 
         // 状态/保存
         var tdSave = td('');
+        var actions = el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center' });
         if (!s.auto) {
           var btn = el('button', {
             style: 'padding:3px 10px;border-radius:6px;border:1px solid #3a6ea5;background:#1c2a3a;color:#9ec5ff;cursor:pointer;font-size:12px',
@@ -194,11 +279,20 @@
           btn.addEventListener('click', function () {
             saveOne(btn, input);
           });
-          tdSave.appendChild(btn);
+          actions.appendChild(btn);
         } else {
-          tdSave.textContent = '自动';
-          tdSave.style.color = '#5c6575';
+          actions.appendChild(el('span', { style: 'color:#5c6575' }, '自动'));
         }
+        if (isOverridden(overrides, n.id, s.label)) {
+          var rev = el('button', {
+            style: 'padding:3px 10px;border-radius:6px;border:1px solid #5a4a2a;background:#2a2418;color:#e0b34e;cursor:pointer;font-size:12px',
+          }, '恢复原值');
+          rev.addEventListener('click', function () {
+            revertOne(rev, n.id, s.label);
+          });
+          actions.appendChild(rev);
+        }
+        tdSave.appendChild(actions);
         tr.appendChild(tdSave);
 
         tbody.appendChild(tr);
@@ -218,6 +312,13 @@
           toast('请填写指标名与新值', 'warn');
           return;
         }
+        var exists = (n.stats || []).some(function (s) { return s.label === label; });
+        var autoHit = (n.stats || []).some(function (s) { return s.label === label && s.auto; });
+        if (autoHit) {
+          toast('自动化字段不可人工覆盖', 'warn');
+          return;
+        }
+        if (exists && !window.confirm('将覆盖已有指标')) return;
         addBtn.disabled = true;
         addBtn.textContent = '保存中…';
         api(MANUAL_PATH, {
@@ -248,6 +349,42 @@
       return card;
     }
 
+    function saveNarrative(btn, input, field) {
+      var node = input.dataset.node;
+      var value = input.value.trim();
+      if (!value) {
+        toast('叙事内容不能为空', 'warn');
+        return;
+      }
+      if (value === (input.dataset.original || '')) {
+        toast('值未变化', 'warn');
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = '保存中…';
+      api(MANUAL_PATH, {
+        method: 'POST',
+        body: JSON.stringify({
+          year: Number(yearSel.value),
+          updates: [{ node: node, field: field, value: value }],
+        }),
+      }).then(function (r) {
+        btn.disabled = false;
+        btn.textContent = '保存';
+        if (r && r.success) {
+          toast('已保存：' + node + ' · ' + field, 'ok');
+          input.dataset.original = value;
+          loadList();
+        } else {
+          toast((r && r.error) || '保存失败', 'warn');
+        }
+      }).catch(function (err) {
+        btn.disabled = false;
+        btn.textContent = '保存';
+        toast(String((err && err.message) || err), 'warn');
+      });
+    }
+
     function saveOne(btn, input) {
       var node = input.dataset.node;
       var label = input.dataset.label;
@@ -259,6 +396,9 @@
       if (value === input.dataset.original) {
         toast('值未变化', 'warn');
         return;
+      }
+      if (input.disabled || input.dataset.auto === '1') {
+        if (!window.confirm('该字段为自动化字段，确认仍要覆盖？')) return;
       }
       btn.disabled = true;
       btn.textContent = '保存中…';
@@ -278,6 +418,28 @@
       }).catch(function (err) {
         btn.disabled = false;
         btn.textContent = '保存';
+        toast(String((err && err.message) || err), 'warn');
+      });
+    }
+
+    function revertOne(btn, node, label) {
+      btn.disabled = true;
+      btn.textContent = '回滚中…';
+      api(MANUAL_PATH, {
+        method: 'POST',
+        body: JSON.stringify({ year: Number(yearSel.value), op: 'revert', node: node, label: label }),
+      }).then(function (r) {
+        btn.disabled = false;
+        btn.textContent = '恢复原值';
+        if (r && r.success) {
+          toast('已恢复：' + node + ' · ' + label, 'ok');
+          loadList();
+        } else {
+          toast((r && r.error) || '回滚失败', 'warn');
+        }
+      }).catch(function (err) {
+        btn.disabled = false;
+        btn.textContent = '恢复原值';
         toast(String((err && err.message) || err), 'warn');
       });
     }
@@ -314,6 +476,11 @@
     function showError(msg) {
       return el('div', { style: 'padding:16px;color:#e08a8a;border:1px solid #3a2a2a;border-radius:8px;background:#1a1414' }, msg);
     }
+
+    return function cleanupEconomyFlowManual() {
+      var box = document.getElementById('efm-toast');
+      if (box && box.parentNode) box.parentNode.removeChild(box);
+    };
   }
 
   window.FD.registerPage('economy-flow-manual', init);

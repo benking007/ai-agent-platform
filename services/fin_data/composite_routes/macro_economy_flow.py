@@ -17,12 +17,15 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
+import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Any
+from typing import Any, Iterator
 
 from fastapi import APIRouter, Query
 
@@ -64,8 +67,20 @@ def _resolve_year(year: int | None) -> tuple[int | None, str | None]:
     return year, None
 
 
-def _load(year: int) -> dict[str, Any] | None:
-    """读取指定年度切片数据（含人工覆盖层）。失败返回 None，不伪造。"""
+_NARRATIVE_FIELDS = frozenset({"tagline", "role"})
+_LABEL_MAX = 80
+_VALUE_MAX = 500
+
+
+def _year_invalid_msg(years: list[int] | None = None) -> str:
+    years = _available_years() if years is None else years
+    if not years:
+        return "暂无年度切片"
+    return "年份无效：可用 " + "、".join(str(y) for y in years)
+
+
+def _load_slice(year: int) -> dict[str, Any] | None:
+    """读取指定年度切片（不含覆盖层）。失败返回 None，不伪造。"""
     path = os.path.join(_DATA_DIR, f"{year}.json")
     try:
         if not os.path.exists(path):
@@ -77,11 +92,19 @@ def _load(year: int) -> dict[str, Any] | None:
             log.error("economy_flow data malformed: %s", path)
             return None
         data.setdefault("meta", {})["year"] = year
-        _apply_overrides(data, year)
         return data
     except Exception as exc:  # noqa: BLE001
         log.exception("economy_flow load fail year=%s: %s", year, exc)
         return None
+
+
+def _load(year: int) -> dict[str, Any] | None:
+    """读取指定年度切片数据（含人工覆盖层）。失败返回 None，不伪造。"""
+    data = _load_slice(year)
+    if data is None:
+        return None
+    _apply_overrides(data, year)
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -109,7 +132,7 @@ def _load_overrides(year: int) -> dict[str, Any]:
 
 
 def _apply_overrides(data: dict[str, Any], year: int) -> None:
-    """把覆盖层叠加进切片：同 label 替换 value，新 label 追加到节点 stats 末尾。"""
+    """把覆盖层叠加进切片：同 label 替换 value（保留 key），新 label 追加；tagline/role 写节点顶层。"""
     overrides = _load_overrides(year)
     if not overrides:
         return
@@ -123,27 +146,65 @@ def _apply_overrides(data: dict[str, Any], year: int) -> None:
         for label, meta in fields.items():
             if not isinstance(meta, dict) or "value" not in meta:
                 continue
+            if label in _NARRATIVE_FIELDS:
+                node[label] = meta["value"]
+                continue
             if label in stats_by_label:
                 stats_by_label[label]["value"] = meta["value"]
                 stats_by_label[label]["manual"] = True
-                stats_by_label[label].pop("key", None)
             else:
                 stats.append({"label": label, "value": meta["value"], "manual": True})
 
 
 def _save_overrides(year: int, overrides: dict[str, Any]) -> bool:
-    """原子写覆盖层（临时文件 + rename），失败不破坏原文件。"""
+    """原子写覆盖层：mkstemp + fsync + os.replace，失败不破坏原文件。"""
     path = _overrides_path(year)
     payload = {"year": year, "overrides": overrides}
-    tmp = path + ".tmp"
+    fd: int | None = None
+    tmp: str | None = None
     try:
-        with open(tmp, "w", encoding="utf-8") as fh:
+        fd, tmp = tempfile.mkstemp(
+            prefix=f".manual_overrides_{year}_",
+            suffix=".tmp",
+            dir=_DATA_DIR,
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = None
             json.dump(payload, fh, ensure_ascii=False, indent=1)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
+        tmp = None
         return True
     except Exception as exc:  # noqa: BLE001
         log.exception("manual_overrides save fail year=%s: %s", year, exc)
         return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None and os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+@contextmanager
+def _overrides_lock(year: int) -> Iterator[None]:
+    """覆盖层文件锁，防止连点保存丢更新。"""
+    lock_path = os.path.join(_DATA_DIR, f".manual_overrides_{year}.lock")
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
 
 
 _cache: dict[str, dict[str, Any]] = {}
@@ -349,20 +410,29 @@ async def macro_economy_flow_compare(
 def _build_manual(year: int) -> dict[str, Any]:
     """人工维护清单：全部 stats（含自动/人工标记）+ 叙事字段 + 当前覆盖层。"""
     data = _load(year)
+    years = _available_years()
     if data is None:
         return {
             "success": False,
             "error": f"economy_flow {year} 年度切片缺失或损坏",
+            "availableYears": years,
             "note": f"数据文件缺失（data/economy_flow/{year}.json）",
         }
+    overrides = _load_overrides(year)
     nodes: list[dict[str, Any]] = []
     for n in (data.get("nodes") or []):
+        node_id = n.get("id")
+        node_ov = overrides.get(node_id) if isinstance(overrides.get(node_id), dict) else {}
         nodes.append(
             {
-                "id": n.get("id"),
+                "id": node_id,
                 "name": n.get("name"),
                 "tagline": n.get("tagline"),
                 "role": n.get("role"),
+                "overridden": {
+                    "tagline": isinstance(node_ov.get("tagline"), dict) and "value" in node_ov["tagline"],
+                    "role": isinstance(node_ov.get("role"), dict) and "value" in node_ov["role"],
+                },
                 "stats": [
                     {
                         "label": s.get("label"),
@@ -375,10 +445,10 @@ def _build_manual(year: int) -> dict[str, Any]:
                 ],
             }
         )
-    overrides = _load_overrides(year)
     return {
         "success": True,
         "year": year,
+        "availableYears": years,
         "nodes": nodes,
         "flows": [
             {
@@ -399,51 +469,123 @@ def _build_manual(year: int) -> dict[str, Any]:
 
 @router.get("/macro-economy-flow/manual")
 async def macro_economy_flow_manual(
-    year: int | None = Query(None, ge=2000, le=2100),
+    year: int | None = Query(None),
 ):
     """人工维护清单：列出全部人工字段（C 类估算 + D 类叙事），支持前端编辑。"""
+    years = _available_years()
+    if year is not None and (not isinstance(year, int) or year < 2000 or year > 2100 or year not in years):
+        return {"success": False, "error": _year_invalid_msg(years), "availableYears": years}
     actual_year, year_err = _resolve_year(year)
     if year_err:
-        return {"success": False, "error": year_err, "availableYears": _available_years()}
+        return {"success": False, "error": _year_invalid_msg(years), "availableYears": years}
     return _build_manual(actual_year)
+
+
+def _stat_is_auto(node: dict[str, Any], label: str) -> bool:
+    for s in (node.get("stats") or []):
+        if s.get("label") == label and s.get("key"):
+            return True
+    return False
+
+
+def _revert_override(year: int, node_id: str, label: str) -> dict[str, Any]:
+    with _overrides_lock(year):
+        overrides = _load_overrides(year)
+        node_ov = overrides.get(node_id)
+        if not isinstance(node_ov, dict) or label not in node_ov:
+            return {"success": False, "error": f"{node_id} · {label} 没有可回滚的覆盖项"}
+        node_ov.pop(label, None)
+        if not node_ov:
+            overrides.pop(node_id, None)
+        if not _save_overrides(year, overrides):
+            return {"success": False, "error": "覆盖层写入失败"}
+    _cache.clear()
+    return {
+        "success": True,
+        "year": year,
+        "reverted": {"node": node_id, "label": label},
+        "note": "已回滚该覆盖项",
+    }
 
 
 @router.post("/macro-economy-flow/manual")
 async def macro_economy_flow_manual_save(payload: dict):
-    """保存人工修正/录入：body = {"year": 2025, "updates": [{"node": "moF", "label": "国债发行", "value": "约 17 万亿"}, ...]}
+    """保存人工修正/录入，或回滚覆盖项。
 
-    写入 manual_overrides_<year>.json 覆盖层（不直接改切片）；清缓存使读取立即生效。
-    覆盖层按 nodeId + label 定位：同 label 修正 value，新 label 追加为新字段。
+    保存：{"year": 2025, "updates": [{"node": "moF", "label": "国债发行", "value": "约 17 万亿"}, ...]}
+    叙事：{"year": 2025, "updates": [{"node": "moF", "field": "tagline", "value": "..."}]}
+    回滚：{"year": 2025, "op": "revert", "node": "moF", "label": "国债发行"}
     """
     year = payload.get("year")
+    years = _available_years()
+    if not isinstance(year, int):
+        return {"success": False, "error": "需要 year(整数)"}
+    if year not in years:
+        return {"success": False, "error": _year_invalid_msg(years)}
+
+    if str(payload.get("op") or "").strip() == "revert":
+        node_id = str(payload.get("node") or "").strip()
+        label = str(payload.get("label") or payload.get("field") or "").strip()
+        if not node_id or not label:
+            return {"success": False, "error": "revert 需要 node 与 label"}
+        return _revert_override(year, node_id, label)
+
     updates = payload.get("updates")
-    if not isinstance(year, int) or not isinstance(updates, list) or not updates:
+    if not isinstance(updates, list) or not updates:
         return {"success": False, "error": "需要 year(整数) 与 updates(非空列表)"}
-    if year not in _available_years():
-        return {"success": False, "error": f"无 {year} 年度切片；可用年份: {_available_years()}"}
 
-    # 校验节点存在
-    data = _load(year)
-    valid_ids = {n.get("id") for n in (data or {}).get("nodes") or []}
-    overrides = _load_overrides(year)
+    raw = _load_slice(year)
+    if raw is None:
+        return {"success": False, "error": f"economy_flow {year} 年度切片缺失或损坏"}
+    nodes_by_id = {n.get("id"): n for n in (raw.get("nodes") or [])}
+    valid_ids = set(nodes_by_id)
     applied: list[dict[str, Any]] = []
-    for u in updates:
-        node_id = str(u.get("node", "")).strip()
-        label = str(u.get("label", "")).strip()
-        value = str(u.get("value", "")).strip()
-        if node_id not in valid_ids:
-            return {"success": False, "error": f"未知节点 {node_id}；有效: {sorted(valid_ids)}"}
-        if not label or not value:
-            return {"success": False, "error": f"node={node_id} 的 label/value 不能为空"}
-        overrides.setdefault(node_id, {})[label] = {
-            "value": value,
-            "source": "dashboard 人工维护",
-            "updatedAt": datetime.now().isoformat(timespec="seconds"),
-        }
-        applied.append({"node": node_id, "label": label, "value": value})
 
-    if not _save_overrides(year, overrides):
-        return {"success": False, "error": "覆盖层写入失败"}
+    with _overrides_lock(year):
+        overrides = _load_overrides(year)
+        for u in updates:
+            if not isinstance(u, dict):
+                return {"success": False, "error": "updates 每项必须是对象"}
+            node_id = str(u.get("node") or "").strip()
+            field = str(u.get("field") or u.get("kind") or "").strip()
+            label = str(u.get("label") or "").strip()
+            value = "" if u.get("value") is None else str(u.get("value")).strip()
+            if node_id not in valid_ids:
+                return {"success": False, "error": f"未知节点 {node_id}；有效: {sorted(valid_ids)}"}
+
+            narr_key = field if field in _NARRATIVE_FIELDS else (label if label in _NARRATIVE_FIELDS else "")
+            if narr_key:
+                if not value:
+                    return {"success": False, "error": f"node={node_id} 的 {narr_key} 不能为空"}
+                if len(value) > _VALUE_MAX:
+                    return {"success": False, "error": f"{narr_key} 长度不能超过 {_VALUE_MAX}"}
+                overrides.setdefault(node_id, {})[narr_key] = {
+                    "value": value,
+                    "source": "dashboard 人工维护",
+                    "updatedAt": datetime.now().isoformat(timespec="seconds"),
+                    "kind": narr_key,
+                }
+                applied.append({"node": node_id, "field": narr_key, "value": value})
+                continue
+
+            if not label or not value:
+                return {"success": False, "error": f"node={node_id} 的 label/value 不能为空"}
+            if len(label) > _LABEL_MAX:
+                return {"success": False, "error": f"label 长度不能超过 {_LABEL_MAX}"}
+            if len(value) > _VALUE_MAX:
+                return {"success": False, "error": f"value 长度不能超过 {_VALUE_MAX}"}
+            node = nodes_by_id.get(node_id) or {}
+            if _stat_is_auto(node, label):
+                return {"success": False, "error": "自动化字段不可人工覆盖"}
+            overrides.setdefault(node_id, {})[label] = {
+                "value": value,
+                "source": "dashboard 人工维护",
+                "updatedAt": datetime.now().isoformat(timespec="seconds"),
+            }
+            applied.append({"node": node_id, "label": label, "value": value})
+
+        if not _save_overrides(year, overrides):
+            return {"success": False, "error": "覆盖层写入失败"}
     _cache.clear()
     return {
         "success": True,
