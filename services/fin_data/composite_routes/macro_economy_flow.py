@@ -32,31 +32,57 @@ router = APIRouter()
 TTL_OK = 30 * 60
 TTL_FAIL = 5 * 60
 
-_DATA_PATH = os.path.join(
+_DATA_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "data",
     "economy_flow",
-    "economy_flow_data.json",
 )
 
-_cache: dict[str, dict[str, Any]] = {}
 
-
-def _load() -> dict[str, Any] | None:
-    """读取静态数据文件。失败返回 None，不伪造。"""
+def _available_years() -> list[int]:
+    """可用年度切片列表（按文件名 <year>.json 识别，降序）。"""
+    years: list[int] = []
     try:
-        if not os.path.exists(_DATA_PATH):
-            log.error("economy_flow data missing: %s", _DATA_PATH)
+        for fn in os.listdir(_DATA_DIR):
+            if fn.endswith(".json") and fn[:-5].isdigit():
+                years.append(int(fn[:-5]))
+    except OSError:
+        pass
+    return sorted(years, reverse=True)
+
+
+def _resolve_year(year: int | None) -> tuple[int | None, str | None]:
+    """把请求年份解析为实际切片。返回 (实际年份, 错误说明)。"""
+    years = _available_years()
+    if not years:
+        return None, "无可用年度切片（data/economy_flow/<year>.json 缺失）"
+    if year is None:
+        return years[0], None
+    if year not in years:
+        return None, f"无 {year} 年度切片；可用年份: {years}"
+    return year, None
+
+
+def _load(year: int) -> dict[str, Any] | None:
+    """读取指定年度切片数据。失败返回 None，不伪造。"""
+    path = os.path.join(_DATA_DIR, f"{year}.json")
+    try:
+        if not os.path.exists(path):
+            log.error("economy_flow data missing: %s", path)
             return None
-        with open(_DATA_PATH, "r", encoding="utf-8") as fh:
+        with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
         if not isinstance(data, dict) or not data.get("nodes"):
-            log.error("economy_flow data malformed: %s", _DATA_PATH)
+            log.error("economy_flow data malformed: %s", path)
             return None
+        data.setdefault("meta", {})["year"] = year
         return data
     except Exception as exc:  # noqa: BLE001
-        log.exception("economy_flow load fail: %s", exc)
+        log.exception("economy_flow load fail year=%s: %s", year, exc)
         return None
+
+
+_cache: dict[str, dict[str, Any]] = {}
 
 
 def _cache_get(key: str) -> dict[str, Any] | None:
@@ -79,35 +105,36 @@ def _with_cached_flag(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _build_full() -> dict[str, Any]:
-    data = _load()
+def _build_full(year: int) -> dict[str, Any]:
+    data = _load(year)
     if data is None:
         return {
             "success": False,
-            "error": "economy_flow 数据文件缺失或损坏，未伪造数据",
-            "note": "数据文件缺失（data/economy_flow/economy_flow_data.json）",
+            "error": f"economy_flow {year} 年度切片缺失或损坏，未伪造数据",
+            "note": f"数据文件缺失（data/economy_flow/{year}.json）",
         }
     meta = dict(data.get("meta") or {})
-    meta["dataFile"] = os.path.basename(_DATA_PATH)
+    meta["dataFile"] = f"{year}.json"
     return {
         "success": True,
+        "year": year,
         "meta": meta,
         "nodes": data.get("nodes") or [],
         "categoryMeta": data.get("categoryMeta") or {},
         "flows": data.get("flows") or [],
         "directives": data.get("directives") or [],
         "reports": data.get("reports") or {},
-        "note": "静态快照（2025 年度/年末），非实时采集；税收 17.64 万亿含个税 1.62 万亿（居民→财政）+ 企税/增值税 16.02 万亿（民企→财政），不可相加",
+        "note": f"静态快照（{meta.get('yearLabel') or f'{year} 年度'}），非实时采集；税收 17.64 万亿含个税 1.62 万亿（居民→财政）+ 企税/增值税 16.02 万亿（民企→财政），不可相加",
     }
 
 
-def _build_subject(subject: str) -> dict[str, Any]:
-    data = _load()
+def _build_subject(subject: str, year: int) -> dict[str, Any]:
+    data = _load(year)
     if data is None:
         return {
             "success": False,
-            "error": "economy_flow 数据文件缺失或损坏，未伪造数据",
-            "note": "数据文件缺失（data/economy_flow/economy_flow_data.json）",
+            "error": f"economy_flow {year} 年度切片缺失或损坏，未伪造数据",
+            "note": f"数据文件缺失（data/economy_flow/{year}.json）",
         }
     nodes: list[dict[str, Any]] = data.get("nodes") or []
     flows: list[dict[str, Any]] = data.get("flows") or []
@@ -126,6 +153,7 @@ def _build_subject(subject: str) -> dict[str, Any]:
     )
     return {
         "success": True,
+        "year": year,
         "node": node,
         "inflow": inflow,
         "outflow": outflow,
@@ -137,19 +165,25 @@ def _build_subject(subject: str) -> dict[str, Any]:
 
 
 @router.get("/macro-economy-flow")
-async def macro_economy_flow(subject: str | None = Query(None)):
-    """中国经济资金流动全景图。subject 缺省返回全量；给 id 返回单主体视图。"""
+async def macro_economy_flow(
+    subject: str | None = Query(None),
+    year: int | None = Query(None, ge=2000, le=2100),
+):
+    """中国经济资金流动全景图。year 缺省用最新切片；subject 缺省返回全量。"""
+    actual_year, year_err = _resolve_year(year)
+    if year_err:
+        return {"success": False, "error": year_err, "availableYears": _available_years()}
     if subject:
-        key = f"subject:{subject.strip()}"
+        key = f"subject:{actual_year}:{subject.strip()}"
         hit = _cache_get(key)
         if isinstance(hit, dict):
             return _with_cached_flag(hit)
-        data = _build_subject(subject.strip())
+        data = _build_subject(subject.strip(), actual_year)
     else:
-        key = "full"
+        key = f"full:{actual_year}"
         hit = _cache_get(key)
         if isinstance(hit, dict):
             return _with_cached_flag(hit)
-        data = _build_full()
+        data = _build_full(actual_year)
     _cache_put(key, data, TTL_OK if data.get("success", True) else TTL_FAIL)
     return data
