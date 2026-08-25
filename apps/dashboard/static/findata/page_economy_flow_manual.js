@@ -59,9 +59,9 @@
     root.innerHTML = '';
     root.appendChild(
       el('div', { className: 'efm-toolbar' },
-        el('select', { id: 'efm-year', style: 'padding:4px 8px;border-radius:6px;border:1px solid #2a2a2e;background:#1c1c1e;color:#d7dce6' }),
-        el('button', { id: 'efm-reload', style: 'margin-left:8px;padding:4px 12px;border-radius:6px;border:1px solid #3a6ea5;background:#1c2a3a;color:#9ec5ff;cursor:pointer' }, '刷新'),
-        el('span', { style: 'margin-left:12px;color:#5c6575;font-size:12px' }, '修正/录入写入人工覆盖层（manual_overrides_<year>.json），不直接改切片；自动化字段只读'),
+        el('select', { id: 'efm-year', style: 'padding:4px 8px;border-radius:6px;border:1px solid var(--border-soft);background:var(--bg-subtle);color:var(--text)' }),
+        el('button', { id: 'efm-reload', style: 'margin-left:8px;padding:4px 12px;border-radius:6px;border:1px solid var(--accent);background:var(--accent-soft);color:var(--accent-hover);cursor:pointer' }, '刷新'),
+        el('span', { style: 'margin-left:12px;color:var(--text-muted);font-size:12px' }, '修正/录入写入人工覆盖层（manual_overrides_<year>.json），不直接改切片；自动化字段只读'),
       ),
     );
     var list = el('div', { id: 'efm-list', style: 'margin-top:12px' });
@@ -115,7 +115,7 @@
         return;
       }
       list.innerHTML = '';
-      list.appendChild(el('div', { style: 'color:#5c6575;padding:12px' }, '加载中…'));
+      list.appendChild(el('div', { style: 'color:var(--text-muted);padding:12px' }, '加载中…'));
       api(MANUAL_PATH + '?year=' + year)
         .then(function (d) {
           renderList(d);
@@ -143,7 +143,7 @@
         });
       });
       list.appendChild(
-        el('div', { className: 'efm-summary', style: 'padding:10px 12px;background:#14161a;border:1px solid #2a2a2e;border-radius:8px;margin-bottom:12px;color:#9aa4b5;font-size:13px' },
+        el('div', { className: 'efm-summary', style: 'padding:10px 12px;background:var(--bg-card);border:1px solid var(--border-soft);border-radius:8px;margin-bottom:12px;color:var(--text-soft);font-size:13px' },
           '共 ' + nodes.length + ' 个主体 · 人工字段 ' + manualCount + ' 条（可修正/录入）· 自动化字段 ' + countAuto(nodes) + ' 条（只读）',
         ),
       );
@@ -171,21 +171,21 @@
     function buildNodeCard(n, overrides) {
       var card = el('div', {
         className: 'efm-node-card',
-        style: 'border:1px solid #2a2a2e;border-radius:10px;margin-bottom:14px;background:#121418;overflow:hidden',
+        style: 'border:1px solid var(--border-soft);border-radius:10px;margin-bottom:14px;background:var(--bg-card);overflow:hidden',
       });
       var head = el('div', {
-        style: 'padding:10px 14px;background:#181a1f;border-bottom:1px solid #2a2a2e;font-weight:600;color:#d7dce6;display:flex;justify-content:space-between;align-items:center',
+        style: 'padding:10px 14px;background:var(--bg-subtle);border-bottom:1px solid var(--border-soft);font-weight:600;color:var(--text);display:flex;justify-content:space-between;align-items:center',
       });
       head.appendChild(el('span', {}, n.name + '（' + n.id + '）'));
       if (n.tagline) {
-        head.appendChild(el('span', { style: 'font-weight:400;color:#7d8798;font-size:12px' }, n.tagline));
+        head.appendChild(el('span', { style: 'font-weight:400;color:var(--text-muted);font-size:12px' }, n.tagline));
       }
       card.appendChild(head);
 
       var narrOver = n.overridden || {};
-      var narr = el('div', { style: 'padding:10px 14px;border-bottom:1px solid #1e2026' });
+      var narr = el('div', { style: 'padding:10px 14px;border-bottom:1px solid var(--border-soft)' });
       narr.appendChild(
-        el('div', { style: 'font-size:12px;color:#7d8798;margin-bottom:6px' }, '叙事字段（D 类，人工）'),
+        el('div', { style: 'font-size:12px;color:var(--text-muted);margin-bottom:6px' }, '叙事字段（D 类，人工）'),
       );
       [['tagline', '定位语'], ['role', '职能描述']].forEach(function (pair) {
         var key = pair[0];
@@ -193,26 +193,26 @@
         var input = el('input', {
           value: n[key] || '',
           placeholder: label + '（可留空不改）',
-          style: 'width:100%;margin-bottom:0;padding:5px 8px;border-radius:6px;border:1px solid #2a2a2e;background:#1c1c1e;color:#d7dce6;font-size:12px',
+          style: 'width:100%;margin-bottom:0;padding:5px 8px;border-radius:6px;border:1px solid var(--border-soft);background:var(--bg-subtle);color:var(--text);font-size:12px',
         });
         input.dataset.kind = 'node';
         input.dataset.node = n.id;
         input.dataset.label = key;
         input.dataset.original = n[key] || '';
         var saveBtn = el('button', {
-          style: 'padding:3px 10px;border-radius:6px;border:1px solid #3a6ea5;background:#1c2a3a;color:#9ec5ff;cursor:pointer;font-size:12px;flex-shrink:0',
+          style: 'padding:3px 10px;border-radius:6px;border:1px solid var(--accent);background:var(--accent-soft);color:var(--accent-hover);cursor:pointer;font-size:12px;flex-shrink:0',
         }, '保存');
         saveBtn.addEventListener('click', function () {
           saveNarrative(saveBtn, input, key);
         });
         var narrRow = el('div', { style: 'display:flex;align-items:center;gap:8px;margin-bottom:6px' },
-          el('span', { style: 'color:#9aa4b5;font-size:12px;width:56px;flex-shrink:0' }, label),
+          el('span', { style: 'color:var(--text-soft);font-size:12px;width:56px;flex-shrink:0' }, label),
           input,
           saveBtn,
         );
         if (narrOver[key] || isOverridden(overrides, n.id, key)) {
           var revNarr = el('button', {
-            style: 'padding:3px 10px;border-radius:6px;border:1px solid #5a4a2a;background:#2a2418;color:#e0b34e;cursor:pointer;font-size:12px;flex-shrink:0',
+            style: 'padding:3px 10px;border-radius:6px;border:1px solid var(--warning);background:var(--bg-subtle);color:var(--warning);cursor:pointer;font-size:12px;flex-shrink:0',
           }, '恢复原值');
           revNarr.addEventListener('click', function () {
             revertOne(revNarr, n.id, key);
@@ -236,27 +236,27 @@
       var tbody = el('tbody');
       stats.forEach(function (s) {
         var tr = document.createElement('tr');
-        tr.style.borderTop = '1px solid #1e2026';
+        tr.style.borderTop = '1px solid var(--border-soft)';
 
         // 指标名
         var tdName = td(s.label);
         if (s.auto) {
-          tdName.style.color = '#5c6575';
+          tdName.style.color = 'var(--text-muted)';
           tdName.title = '自动化字段（key=' + (s.key || '') + '），只读';
         } else {
-          tdName.style.color = '#e0b34e';
+          tdName.style.color = 'var(--warning)';
         }
         tr.appendChild(tdName);
 
         // 当前值
         var tdVal = td(s.value || '');
-        tdVal.style.color = '#9aa4b5';
+        tdVal.style.color = 'var(--text-soft)';
         tr.appendChild(tdVal);
 
         // 新值输入
         var input = el('input', {
           placeholder: s.auto ? '（自动化，只读）' : (s.value || '输入新值'),
-          style: 'width:96%;padding:5px 8px;border-radius:6px;border:1px solid #2a2a2e;background:#1c1c1e;color:#d7dce6;font-size:12px',
+          style: 'width:96%;padding:5px 8px;border-radius:6px;border:1px solid var(--border-soft);background:var(--bg-subtle);color:var(--text);font-size:12px',
         });
         input.disabled = !!s.auto;
         if (s.auto) input.style.opacity = '0.5';
@@ -274,18 +274,18 @@
         var actions = el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center' });
         if (!s.auto) {
           var btn = el('button', {
-            style: 'padding:3px 10px;border-radius:6px;border:1px solid #3a6ea5;background:#1c2a3a;color:#9ec5ff;cursor:pointer;font-size:12px',
+            style: 'padding:3px 10px;border-radius:6px;border:1px solid var(--accent);background:var(--accent-soft);color:var(--accent-hover);cursor:pointer;font-size:12px',
           }, '保存');
           btn.addEventListener('click', function () {
             saveOne(btn, input);
           });
           actions.appendChild(btn);
         } else {
-          actions.appendChild(el('span', { style: 'color:#5c6575' }, '自动'));
+          actions.appendChild(el('span', { style: 'color:var(--text-muted)' }, '自动'));
         }
         if (isOverridden(overrides, n.id, s.label)) {
           var rev = el('button', {
-            style: 'padding:3px 10px;border-radius:6px;border:1px solid #5a4a2a;background:#2a2418;color:#e0b34e;cursor:pointer;font-size:12px',
+            style: 'padding:3px 10px;border-radius:6px;border:1px solid var(--warning);background:var(--bg-subtle);color:var(--warning);cursor:pointer;font-size:12px',
           }, '恢复原值');
           rev.addEventListener('click', function () {
             revertOne(rev, n.id, s.label);
@@ -301,10 +301,10 @@
       card.appendChild(tbl);
 
       // 录入新字段
-      var addRow = el('div', { style: 'padding:8px 14px;border-top:1px solid #1e2026;display:flex;gap:8px;align-items:center;flex-wrap:wrap' });
-      var addLabel = el('input', { placeholder: '新指标名（录入）', style: 'width:180px;padding:5px 8px;border-radius:6px;border:1px solid #2a2a2e;background:#1c1c1e;color:#d7dce6;font-size:12px' });
-      var addValue = el('input', { placeholder: '新值', style: 'width:240px;padding:5px 8px;border-radius:6px;border:1px solid #2a2a2e;background:#1c1c1e;color:#d7dce6;font-size:12px' });
-      var addBtn = el('button', { style: 'padding:5px 12px;border-radius:6px;border:1px solid #3a6ea5;background:#1c2a3a;color:#9ec5ff;cursor:pointer;font-size:12px' }, '录入新字段');
+      var addRow = el('div', { style: 'padding:8px 14px;border-top:1px solid var(--border-soft);display:flex;gap:8px;align-items:center;flex-wrap:wrap' });
+      var addLabel = el('input', { placeholder: '新指标名（录入）', style: 'width:180px;padding:5px 8px;border-radius:6px;border:1px solid var(--border-soft);background:var(--bg-subtle);color:var(--text);font-size:12px' });
+      var addValue = el('input', { placeholder: '新值', style: 'width:240px;padding:5px 8px;border-radius:6px;border:1px solid var(--border-soft);background:var(--bg-subtle);color:var(--text);font-size:12px' });
+      var addBtn = el('button', { style: 'padding:5px 12px;border-radius:6px;border:1px solid var(--accent);background:var(--accent-soft);color:var(--accent-hover);cursor:pointer;font-size:12px' }, '录入新字段');
       addBtn.addEventListener('click', function () {
         var label = addLabel.value.trim();
         var value = addValue.value.trim();
@@ -447,7 +447,7 @@
     function th(t, w) {
       var c = document.createElement('th');
       c.textContent = t;
-      c.style.cssText = 'text-align:left;padding:6px 10px;color:#7d8798;font-weight:600;width:' + w;
+      c.style.cssText = 'text-align:left;padding:6px 10px;color:var(--text-muted);font-weight:600;width:' + w;
       return c;
     }
 
@@ -464,9 +464,9 @@
         box = el('div', { id: 'efm-toast', style: 'position:fixed;top:70px;right:24px;z-index:9999;padding:10px 16px;border-radius:8px;font-size:13px;transition:opacity .3s' });
         document.body.appendChild(box);
       }
-      box.style.background = kind === 'ok' ? '#1c3a2a' : '#3a1c1c';
-      box.style.border = '1px solid ' + (kind === 'ok' ? '#2f6a45' : '#6a2f2f');
-      box.style.color = kind === 'ok' ? '#7ddba0' : '#e08a8a';
+      box.style.background = kind === 'ok' ? 'var(--bg-subtle)' : 'var(--bg-subtle)';
+      box.style.border = '1px solid ' + (kind === 'ok' ? 'var(--success)' : 'var(--danger)');
+      box.style.color = kind === 'ok' ? 'var(--success)' : 'var(--danger)';
       box.textContent = msg;
       box.style.opacity = '1';
       clearTimeout(box._t);
@@ -474,7 +474,7 @@
     }
 
     function showError(msg) {
-      return el('div', { style: 'padding:16px;color:#e08a8a;border:1px solid #3a2a2a;border-radius:8px;background:#1a1414' }, msg);
+      return el('div', { style: 'padding:16px;color:var(--danger);border:1px solid var(--border);border-radius:8px;background:var(--bg-card)' }, msg);
     }
 
     return function cleanupEconomyFlowManual() {
