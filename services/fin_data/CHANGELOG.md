@@ -93,3 +93,10 @@
 - 新增迁移 `migrations/20260823_xtick_high_freq.sql` / `_amount_stat.sql` / `_fundamental.sql`（5 表 + 复用 flow_money_flow；白银档无 hot/core 权限，如实标注）。
 - `cron/cron_store.py` 注册 XTick 系列任务（id 43–50）；47（1m K 落库）/ 49（成交统计）/ 50（股东股本周增量）已启用，45/46/48 因白银档无权限停用。
 - 聚合层增强：`composite_routes/stock_dossier.py` 增 shareholders（股东户数/十大股东/十大流通/股本，读 xtick/fundamental）；`market_dossier.py` 增 breadth（全市场成交额/涨跌家数，读 xtick/amount）；`hk_stock_dossier.py` quote_5d 增 XTick kline-market 兜底（Tushare hk_daily 限频时自动降级）。
+
+## 2026-08-25 · cn-economy-flow 整合（工作区未提交）
+
+- 整合 GitHub 开源项目 cn-economy-flow（中国经济资金流动全景图）进宏观板块：`data/economy_flow/economy_flow_data.json`（17 节点/41 资金流边/2 政策指令/5 主体解读报告 + 居民痛感 + 耐心资本，2025 年度公开统计快照）。
+- 新增 `composite_routes/macro_economy_flow.py`：`GET /api/v1/composite/macro-economy-flow`（无参=全量，`?subject=<id>`=单主体流入/流出/解读），30min 缓存，只读静态 JSON。
+- dashboard 宏观分类新增「资金流动全景」页：React 应用构建产物部署至 `apps/dashboard/static/findata/economy_flow/`，`static/index.html` 加 iframe section，`new_app.js` 加导航项。
+- 更新 skill `fin-data-macro-dashboard`（资金流动全景图端点章节 + 典型问法 + 口径注意）。

@@ -981,6 +981,7 @@ const NAV_ITEMS = [
     key: 'macro', label: '宏观', icon: '🌐', shortLabel: '宏观',
     children: [
       { key: 'macro-board', label: '宏观分析', icon: '🌐', shortLabel: '分析' },
+      { key: 'economy-flow', label: '资金流动全景', icon: '🔄', shortLabel: '全景' },
       { key: 'resonance',   label: '国家队监控', icon: '🛡️', shortLabel: 'ETF' },
       { key: 'macro-query', label: '宏观数据',   icon: '🔎', shortLabel: '数据' },
     ],
@@ -1034,6 +1035,7 @@ const PAGE_INIT = {
   ifund: null,
   resonance: null,
   'macro-board': null,
+  'economy-flow': null,
   'macro-query': null,
   'bond-query': null,
   'data-board': null,
