@@ -217,6 +217,49 @@ def _mof_fiscal(year: int) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _annual_macro(year: int) -> dict[str, dict[str, Any]]:
+    """B 类：从 crawl_annual_macro.py 落盘的 annual_macro_<year>.json 读外储/顺差/保费。
+
+    返回 key → {value, key, source}；无数据文件或字段缺失时返回空 dict。
+    """
+    path = os.path.join(DATA_DIR, f"annual_macro_{year}.json")
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+    except Exception:
+        return {}
+
+    out: dict[str, dict[str, Any]] = {}
+    src = "官方年度数据（外管局/海关/金融监管总局）"
+
+    fx = d.get("fx_reserve_usd")
+    if fx:
+        out["fx_reserve"] = {
+            "value": f"{fx / 10000:.2f} 万亿美元（{year} 末）",
+            "key": "fx_reserve",
+            "source": src,
+        }
+    surplus = d.get("trade_surplus_wy")
+    if surplus:
+        out["trade_surplus"] = {
+            "value": f"{surplus:.2f} 万亿（{year}）",
+            "key": "trade_surplus",
+            "source": src,
+        }
+    prem = d.get("insurance_premium_wy")
+    if prem:
+        yoy = d.get("insurance_premium_yoy_pct")
+        yoy_txt = f"，+{yoy:.1f}%" if yoy and yoy > 0 else (f"，{yoy:.1f}%" if yoy is not None else "")
+        out["insurance_premium"] = {
+            "value": f"{prem:.1f} 万亿（{year}{yoy_txt}）",
+            "key": "insurance_premium",
+            "source": src,
+        }
+    return out
+
+
 # label 子串 → (key, 取值器)
 LABEL_MAP: list[tuple[str, str, Any]] = [
     ("M2（广义货币）", "m2_balance", _tushare_m),
@@ -232,6 +275,10 @@ LABEL_MAP: list[tuple[str, str, Any]] = [
     ("税收收入", "fiscal_tax", _mof_fiscal),
     ("一般公共预算支出", "fiscal_expense", _mof_fiscal),
     ("土地出让收入", "land_sale", _mof_fiscal),
+    # B 类：外储/顺差/保费（annual_macro_<year>.json，crawl_annual_macro.py 生成）
+    ("外汇储备", "fx_reserve", _annual_macro),
+    ("货物贸易顺差", "trade_surplus", _annual_macro),
+    ("原保险保费收入", "insurance_premium", _annual_macro),
 ]
 
 

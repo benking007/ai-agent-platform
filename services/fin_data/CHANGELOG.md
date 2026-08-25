@@ -114,3 +114,10 @@
 - B 类字段接入财政部官网数据：新增 crawl/crawl_mof_fiscal.py（列表页定位年度收支页 → 双通道抓取：直连重试 + r.jina.ai 回退 → 正则解析 → 落盘 data/economy_flow/mof_fiscal_<year>.json）；build_economy_flow_year.py 增 _mof_fiscal 取值器（一般公共预算收入/支出、税收收入、土地出让收入），打 key=fiscal_revenue/fiscal_expense/fiscal_tax/land_sale。
 - cron：mof_fiscal_yearly（id 55，每年 2 月 1 日 09:30 爬财政部年度收支）。
 - 2025.json：4 个 B 类字段已由人工值核对为财政部官方口径并打 key（税收收入补充官方同比 +0.8%）。
+
+## 2026-08-25 · 资金流全景图：B 类字段补齐（外储/顺差/保费）
+
+- 新增 crawl/crawl_annual_macro.py：外储（外管局 SAFE 新闻稿）、贸易顺差（海关年度发布会 gov.cn 转载）、保费（金融监管总局数据转载）年度数据爬取，r.jina.ai 抓取 + 正则解析，落盘 data/economy_flow/annual_macro_<year>.json；3/3 命中（33579 亿美元 / 8.51 万亿 / 6.12 万亿+7.43%）。
+- build_economy_flow_year.py 增 _annual_macro：external.外汇储备/货物贸易顺差、insurance.原保险保费收入自动更新打 key（fx_reserve/trade_surplus/insurance_premium）。
+- cron：annual_macro_yearly（id 56，每年 2 月 1 日 10:00 爬取）。
+- 2025.json：3 个字段核对官方口径打 key，数值零污染（保费文本补年份统一格式）。

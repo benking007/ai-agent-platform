@@ -1,0 +1,15 @@
+{
+  "year": 2025,
+  "parsedAt": "2026-08-25T17:24:04+08:00",
+  "fx_reserve_usd": 33579.0,
+  "fx_reserve_url": "https://www.safe.gov.cn/safe/2026/0107/27020.html",
+  "fx_reserve_mtd_pct": null,
+  "trade_export_wy": 26.99,
+  "trade_import_wy": 18.48,
+  "trade_surplus_wy": 8.51,
+  "trade_url": "https://www.gov.cn/lianbo/202601/content_7054775.htm",
+  "insurance_premium_wy": 6.12,
+  "insurance_premium_yoy_pct": 7.43,
+  "insurance_asset_wy": null,
+  "insurance_url": "https://insurance.jrj.com.cn/2026/02/02142655528184.shtml"
+}

@@ -48,6 +48,7 @@ SOURCE_COMMANDS = {
     "a_share_market_evening": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "evening"],
     "fred_macro_daily": [_PYTHON, "crawl/crawl_fred_macro.py"],
     "mof_fiscal_yearly": [_PYTHON, "crawl/crawl_mof_fiscal.py"],
+    "annual_macro_yearly": [_PYTHON, "crawl/crawl_annual_macro.py"],
     "economy_flow_year_snapshot": [
         _PYTHON, "-c",
         "import sys, datetime; "
@@ -368,6 +369,13 @@ BUILTIN_CRON_TASKS = {
         # 完成后需人工执行 build_economy_flow_year.py --force 把 B 类值刷入切片。
         "label": "财政部年度财政收支爬取（每年2月1日 09:30）",
         "cron_expr": "30 9 1 2 *",
+        "enabled": 1,
+    },
+    "annual_macro_yearly": {
+        # 外储/顺差/保费年度数据 1-2 月陆续发布；2 月 1 日 10:00 抓取并落盘
+        # data/economy_flow/annual_macro_<year>.json（B 类字段数据源）。
+        "label": "外储/顺差/保费年度数据爬取（每年2月1日 10:00）",
+        "cron_expr": "0 10 1 2 *",
         "enabled": 1,
     },
 }
