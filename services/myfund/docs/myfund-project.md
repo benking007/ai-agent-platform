@@ -1,0 +1,148 @@
+# myfund 项目档案
+
+> 归档时间：2026-08-26（验收轮 C 文档收尾）
+> 状态：一期（M1–M5）验收完成，遗留项进入后续迭代
+> 上游文档：`myfund-prd.md`（PRD v0.1）、`portwise-ui-visual-analysis.md`（UI 视觉规范）、
+> `myfund-acceptance-plan.md`（验收计划 + 执行摘要）、`myfund-acceptance-a-backend.md` / `-a-frontend.md` / `-b.md` / `-c.md`（验收结果）
+
+---
+
+## 1. 项目目标与一期范围
+
+myfund 是面向个人投资者的 AI 投研监控产品，构建于 ai-agent-platform 仓库 fin-data 数据服务之上，
+核心体验为「自然语言提问 + 免写代码」：一句话获得 AI 结构化投研解读，把盯盘/条件提醒/定时复盘配置成后台自动化任务。
+
+一期（M1–M5）范围：
+
+| 模块 | 一期状态 | 说明 |
+|---|---|---|
+| 自选股 | ✅ 完成 | 自选 CRUD + 看板行情（一次批量拉取实时行情） |
+| 自选基金 | ✅ 完成 | 自选 CRUD + 净值看板（fund/nav + fund/basic 拼装） |
+| 快速诊断 chat | ✅ 完成 | 个股/基金自然语言诊断 + AI 报告（真实 agim harness + bgjob，非降级态） |
+| 自动化 | ✅ 基础完成 | W1–W6 任务配置 CRUD（`/api/automations`）；**调度执行未接入**（遗留） |
+| 消息通道 | ⏳ 占位 | wechat/email/telegram 配置 CRUD（`/api/channels`），不接真实推送 |
+| 注册/登录 | ✅ 完成 | 本地用户名密码（PBKDF2）+ Google OAuth（未配置凭据时 501 占位） |
+| 订阅 | ⏳ 占位 | subscription 表 + 权益字段占位，无计费/支付 |
+
+一期不包含：真实多渠道推送、交易/下单、付费计费、港股/美股深度诊断、移动端原生 App。
+
+## 2. 架构与落盘位置
+
+```
+apps/myfund-web (SPA, Vite + React)
+   │ HTTPS/JSON (JWT Bearer)
+services/myfund (FastAPI :8010)        ← 业务 API / 鉴权 / 自选 / 自动化 / chat 编排
+   ├─ SQLite 单文件库 (data/myfund.db)   ← user / watchlist_item / automation_task /
+   │                                        message_channel / chat_session / subscription
+   └─ fin-data :8000 (数据源, 免鉴权仅本机)  ← 行情 / dossier / 基金 / 搜索
+   └─ agim CLI + bgjob (chat 诊断引擎)      ← 进程外复用生产 AgentHarness（只读）
+```
+
+| 组件 | 路径 | 说明 |
+|---|---|---|
+| 后端 | `services/myfund/` | FastAPI + SQLite + JWT；`app/main.py` 入口（lifespan 自动建表），模块：auth / watchlist / automation / channels / proxy / chat / config / db |
+| 前端 | `apps/myfund-web/` | Vite + React SPA；路由 /login /register / /chat /automations /settings；dev 代理 `/api → localhost:8010` |
+| chat 诊断入口 | `services/myfund/scripts/agim_ask.mjs` | standalone Node 脚本，直接 import agim 仓库 dist 产物（`dist/core/llm/registry.js` loadFromConfig + `dist/plugins/agents/agim-agent/factory.js` nativeAgentAdapter），复用生产 AgentHarness 装配，非交互单轮诊断 |
+| 数据源 | `services/fin_data`（:8000） | 行情/诊断/基金/搜索全部经它代理；不暴露公网 |
+| 部署脚本 | `services/myfund/deploy.sh` | install / start / stop / restart / status / health / logs / systemd-install |
+
+端口约定：8000 = fin-data（已有勿动）；**8010 = services/myfund**（8002 被 resonance.service 占用，已迁移）；前端 dev 由 Vite 配置。
+
+## 3. 关键决定记录
+
+| # | 决定 | 理由 / 备注 |
+|---|---|---|
+| D1 | 端口 8010（非 PRD 草案的 8002） | 8002 被 resonance.service 常驻占用；README/.env.example/deploy.sh/config.py 已全部对齐 8010 |
+| D2 | chat 采用 standalone 脚本 `agim_ask.mjs` 复用 AgentHarness | 进程外复用，不侵入 agim 仓库；脚本直接 import agim dist 生产装配；agim 仓库 cli 改动已回退（工作树干净） |
+| D3 | PBKDF2 迭代 260000 | 对齐 PRD 10.3「≥260000」；验收轮 A 当场修复（120000→260000），verify 从存储串读迭代数，旧哈希兼容 |
+| D4 | 重试 ≤3 次、指数退避 2s/4s/8s | M3-06 崩溃自恢复；`MYFUND_CHAT_RETRY_MAX=3` / `MYFUND_CHAT_RETRY_BASE_BACKOFF=2` 可覆盖；每次 attempt/backoff/原因写入 bgjob 日志 |
+| D5 | 熔断阈值 5 / 冷却 60s | M3-07：连续失败 ≥5 次 → POST /api/chat 503 且不创建 job；冷却窗口内任一成功即重置；`MYFUND_CHAT_BREAKER_THRESHOLD=5` / `MYFUND_CHAT_BREAKER_COOLDOWN=60` |
+| D6 | 长消息上限 8000 | PRD 未定义长度上限，验收规范取 8000；超长 Pydantic 422，避免打爆 harness |
+| D7 | fund-dossier 禁用 | 上游 `composite/fund-dossier` 稳定 500；基金诊断用 fund/nav + fund/basic 拼装 |
+| D8 | AGIM_NODE 默认 bun | 本机 PATH 首位 node 为 /snap/bin/node，stdout 重定向到文件时静默零输出；bun 1.3.14 实测正常；部署差异可 `MYFUND_AGIM_NODE=node` 覆盖 |
+| D9 | Google OAuth 占位 | 未配置 GOOGLE_CLIENT_ID/SECRET 时返回 501；state/CSRF 与 302 逻辑已就绪，待真实凭据 |
+| D10 | SQLite 无 Alembic | 首次启动 lifespan 自动建表（幂等），替代 PRD 的 Alembic 迁移 |
+
+## 4. 验收结论
+
+| 轮次 | 结果 | 关键结论 |
+|---|---|---|
+| 轮 A 后端 | 23 PASS / 2 FAIL（已修复）/ 1 条件通过 / 3 N/A（29 项） | M1 7/7、跨切面 4/4；M3 非降级态（真实 harness + 真实 bgjob + 真实数据）；FAIL 为 M3-06/M3-07，轮 B 实现后通过；当场修复 chat 未知 job_id 404、PBKDF2 260000。`myfund-acceptance-a-backend.md` |
+| 轮 A 前端 | 7/7 PASS | 构建/代理/路由/页面/组件/风格 token/preview 全过。`myfund-acceptance-a-frontend.md` |
+| 轮 B | 10/10 PASS | B01–B10：fin-data 不可达降级、token 篡改/过期、输入边界 422、automations/channels 枚举 404、重复 watchlist 409、长消息 422、并发 3×chat 全 done、重试+熔断（含 env 覆盖验证）、全链路回归。`myfund-acceptance-b.md` |
+| 轮 C | 以 `myfund-acceptance-c.md` 为准 | 另一条线执行中（消息通道占位/订阅/端到端回归/NFR）；本文档落盘时尚未完结，结果以该文件为准 |
+
+总体判定：一期功能与稳定性验收通过（M3-06/M3-07 已在轮 B 转绿）；跨切面红线全 PASS。
+
+## 5. 遗留与后续（M4/M5 + 观察项）
+
+| # | 遗留项 | 状态/建议 |
+|---|---|---|
+| L1 | 自动化调度执行（APScheduler）未实现 | `/api/automations` 仅配置 CRUD；定时触发（W1/W3/W4/W6 至少其一跑通）+ 结果回看待 M4 落地 |
+| L2 | 消息通道真实推送未接 | 一期仅配置占位（GET/PUT /api/channels）；email/Webhook/IM 实际发送后续版本 |
+| L3 | 订阅（支付）未做 | subscription 表 + 权益字段占位；计费/支付不在一期 |
+| L4 | Google OAuth 需真实凭据 | 当前 501 占位；配置 GOOGLE_CLIENT_ID/SECRET 后走完整 302 + state/CSRF 链路 |
+| L5 | fin-data composite dossier 上游 6s 超时 | stock-dossier 主路径字段级为上游超时（Tushare 受限）；已有原子回退（`_try_composite` 失败触发）；可增强「全字段 error 载荷」识别强制走回退 |
+| L6 | 8001 fin_data 旧实例建议清理 | 验收轮 A X-04 观察项：本机 8001 有 fin_data 旧实例绑 0.0.0.0，非 myfund 配置，建议运营侧清理 |
+| L7 | node 环境建议 | 默认 bun 跑 agim_ask.mjs；部署机若有真实 node 可 `MYFUND_AGIM_NODE=node` 覆盖（snap node 重定向失效问题） |
+| L8 | chat job 归属校验 | `GET /api/chat/jobs/{id}` 未校验 job 归属（任何登录用户可凭 job_id 查他人任务）；验收轮 B 遗留，建议加固 |
+| L9 | 熔断计数依赖轮询触达终态 | 无人轮询则终态不计入失败计数；与 POST 侧熔断组合在真实场景足够，非主动探测 |
+| L10 | 历史 chat_session 未回填终态 | 轮 A 前创建的 running 快照未回填；如需可做一次性回填 |
+| L11 | 前端 Dashboard handleAdd 仅本地 state | 未调后端 watchlist API；与后端联动待后续迭代 |
+
+## 6. 部署说明摘要
+
+### deploy.sh 用法
+
+```bash
+cd services/myfund
+cp .env.example .env          # JWT_SECRET 必改；按需改其余
+bash deploy.sh install        # 建 venv + 装依赖 + 初始化 DB（幂等）
+bash deploy.sh start          # 后台启动 0.0.0.0:8010（PID 模式，健康检查就绪）
+bash deploy.sh health         # /api/health 探活（HTTP 200 + JSON）
+bash deploy.sh stop|restart|status|logs
+bash deploy.sh systemd-install # 安装为 systemd 服务（Restart=always，EnvironmentFile=.env）
+```
+
+前置依赖：Python 3（venv）+ 本机 `AGIM_HOME/scripts/bgjob`（chat 启用时，先 `agim start` 安装 wrapper）+ fin-data :8000 在跑。
+
+### 环境变量表（全部见 `.env.example`）
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `FIN_DATA_BASE_URL` | `http://127.0.0.1:8000` | fin-data 上游基址 |
+| `MYFUND_AGIM_ENABLED` | `0` | 1 时 POST /api/chat 真正后台执行 |
+| `AGIM_HOME` | `~/.agim` | bgjob wrapper 目录 |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 空 | 未配置时 Google OAuth 501 |
+| `GOOGLE_REDIRECT_URI` | `http://127.0.0.1:8010/api/auth/oauth/google/callback` | 与 config.py 默认一致 |
+| `JWT_SECRET` | dev 默认 | 生产必改（`openssl rand -hex 32`） |
+| `DB_PATH` | `services/myfund/data/myfund.db` | SQLite 路径 |
+| `MYFUND_CHAT_RETRY_MAX` | `3` | 内层命令最大尝试次数（含首次） |
+| `MYFUND_CHAT_RETRY_BASE_BACKOFF` | `2` | 指数退避基数（秒） |
+| `MYFUND_CHAT_BREAKER_THRESHOLD` | `5` | 熔断阈值（连续失败次数） |
+| `MYFUND_CHAT_BREAKER_COOLDOWN` | `60` | 熔断冷却（秒） |
+| `AGIM_CLI_ENTRY` | `scripts/agim_ask.mjs` | AGIM 诊断入口（可覆盖） |
+| `MYFUND_AGIM_NODE` | `bun` | 运行入口的 JS 运行时（可覆盖为 node） |
+
+chat 启用三步：`agim start`（装 bgjob wrapper）→ `.env` 设 `MYFUND_AGIM_ENABLED=1` → `bash deploy.sh restart`。
+
+
+---
+
+## v1.1 更名与优化
+
+- **更名时间**：2026-08-26（UTC+8），工作区文档批量处理。
+- **更名范围**：产品名 PortWise → myfund；目录 services/portwise → services/myfund、apps/portwise-web → apps/myfund-web；数据库文件 portwise.db → myfund.db；前端 token 键 portwise_token → myfund_token；bgjob slug `portwise-dx-*` → `myfund-dx-*`；环境变量 `PORTWISE_*` → `MYFUND_*`（含 AGIM_ENABLED / CHAT_RETRY_MAX / CHAT_RETRY_BASE_BACKOFF / CHAT_BREAKER_THRESHOLD / CHAT_BREAKER_COOLDOWN / AGIM_NODE）；本档案及 PRD / 验收文档按新文件名归档（myfund-*.md）。
+- **不变项**：端口 8010、API 路径 `/api/*`、健康检查路径不变。
+- **文档侧**：仅本工作区 PROJECTS/ 下文档更名与内容对齐；`portwise-ui-visual-analysis.md` 保留原名（截图品牌名），文首已加说明「截图中产品名 PortWise 为视觉参考品牌，实际产品已更名 myfund」。
+- **代码侧**：/root/workspace/ai-agent-platform 的代码更名、CR 与优化由另一条线（cursor）执行，进度与结论以其 FINAL 为准，本文档不代述。
+
+### 回归结论（更名 + CR 后，2026-08-26）
+
+后端全量回归 R01–R11 **11/11 PASS**（真实服务 :8010 + 真实 chat 链路），详见 `myfund-acceptance-regression-backend.md`：
+
+- R01–R08 基础面全过：health（service=myfund）/ 注册登录 me / watchlist 增查删 + 409 / quote/batch 双标（600519+00700）/ stock dossier composite 主路径 / fund dossier nav+basic / automations CRUD / channels PUT+GET。
+- R09 真实 chat 全流程通过：POST 202 → bgjob 轮询 done（约 74s）→ 日志 `{"ok":true,"answer":…}` 含现价 1311.21、PE-TTM 20.13 等事实数据；越权隔离（R10）与输入边界（R11）全过。
+- 顺手项：`GET /api/chat/jobs/{id}` 增加 `answer` 字段（解析日志 JSON，无则 null），仅改 `app/chat.py`；重跑 R09 验证 answer 正常返回（str，653 字符，含价格/估值事实）。
+
+遗留观察：回归测试账号留在 `data/myfund.db`（可删库重建）；服务回归期间以 bgjob 守护运行、已停。

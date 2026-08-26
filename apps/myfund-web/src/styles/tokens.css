@@ -1,0 +1,293 @@
+/* ============================================================
+   myfund 风格 Token — 与 myfund-ui-visual-analysis.md 对齐
+   主绿 #00BD7D 系 · 浅色极简 · 涨绿跌红 · 小到中圆角 · 宽松留白
+   ============================================================ */
+
+:root {
+  /* 品牌/强调色 */
+  --primary: #00BD7D;          /* 主强调绿 */
+  --primary-hover: #00A86F;    /* 主绿 hover（加深） */
+  --primary-light: #38C995;    /* 浅一级绿 */
+  --primary-lighter: #57CFA1;  /* 更浅绿（hover 底色/徽章） */
+  --primary-active: #50AE80;   /* 侧栏激活绿 */
+  --primary-soft: rgba(0, 189, 125, 0.10); /* 绿色极浅底（选中/hover） */
+
+  /* 背景层级（由外到内） */
+  --bg: #FCFCFC;               /* 页面背景 */
+  --content-bg: #FAFAFA;       /* 主内容区 */
+  --topbar: #FEFEFE;           /* 顶栏 */
+  --sidebar: #F7F7F7;          /* 侧栏 */
+  --card-bg: #FFFFFF;          /* 卡片白底 */
+
+  /* 描边/分隔 */
+  --border: #E7E7E8;
+
+  /* 文字层级 */
+  --text-main: #141414;        /* 主文字/近黑 */
+  --text-strong: #0A0A0A;      /* 大标题/徽标 */
+  --text-sub: #707070;         /* 次级文字 */
+  --text-muted: #9C9C9C;       /* 弱化/占位 */
+
+  /* 输入框 */
+  --input-bg: #F2F2F2;
+  --input-border: #E3E3E3;
+
+  /* 涨跌语义：涨=绿（主色系），跌=红（与主绿同饱和度的红） */
+  --up: #00BD7D;
+  --up-bg: rgba(0, 189, 125, 0.10);
+  --down: #E5484D;
+  --down-bg: rgba(229, 72, 77, 0.10);
+
+  /* 圆角 / 阴影 */
+  --radius-sm: 8px;
+  --radius: 10px;              /* 卡片/弹窗统一圆角 */
+  --radius-lg: 12px;
+  --shadow-card: 0 1px 3px rgba(20, 20, 20, 0.05), 0 1px 2px rgba(20, 20, 20, 0.04);
+  --shadow-modal: 0 12px 32px rgba(20, 20, 20, 0.14), 0 2px 8px rgba(20, 20, 20, 0.08);
+
+  /* 布局尺寸 */
+  --sidebar-w: 250px;
+  --topbar-h: 60px;
+  --gap: 16px;
+
+  /* 字体 */
+  --font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+}
+
+/* ---------- 基础重置 ---------- */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text-main);
+  font-family: var(--font-family);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 {
+  margin: 0;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+input,
+textarea,
+select {
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--text-main);
+}
+
+a {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* ---------- 通用工具类 ---------- */
+.text-main { color: var(--text-main); }
+.text-sub { color: var(--text-sub); }
+.text-muted { color: var(--text-muted); }
+
+.up { color: var(--up); }
+.down { color: var(--down); }
+
+.card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+}
+
+/* 主按钮：实心绿 */
+.btn-primary {
+  background: var(--primary);
+  color: #fff;
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 9px 18px;
+  font-size: 14px;
+  font-weight: 500;
+  transition: background 0.15s ease;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* 次按钮：浅灰底/描边 */
+.btn-secondary {
+  background: var(--card-bg);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 9px 18px;
+  font-size: 14px;
+  transition: background 0.15s ease;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--content-bg);
+}
+
+/* 幽灵/文字按钮 */
+.btn-ghost {
+  background: transparent;
+  color: var(--text-sub);
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font-size: 14px;
+}
+
+.btn-ghost:hover {
+  background: var(--input-bg);
+  color: var(--text-main);
+}
+
+/* 输入框 */
+.input {
+  width: 100%;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.input::placeholder {
+  color: var(--text-muted);
+}
+
+.input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+/* 涨跌色徽章 */
+.pill-up,
+.pill-down {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pill-up {
+  color: var(--up);
+  background: var(--up-bg);
+}
+
+.pill-down {
+  color: var(--down);
+  background: var(--down-bg);
+}
+
+/* 标签（表单 label） */
+.field-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-sub);
+  margin-bottom: 6px;
+}
+
+/* 遮罩 + 居中模态 */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(177, 177, 177, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+}
+
+.modal-card {
+  background: var(--card-bg);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  width: 460px;
+  max-width: calc(100vw - 32px);
+  padding: 28px;
+}
+
+/* 顶栏 + 侧栏布局容器 */
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-body {
+  display: flex;
+  flex: 1;
+}
+
+.app-main {
+  flex: 1;
+  background: var(--content-bg);
+  padding: 24px 28px;
+  min-width: 0;
+}
+
+.page-title {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.page-sub {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+/* 表格风格列表（自选看板行） */
+.list-card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+/* 空态 */
+.empty-state {
+  text-align: center;
+  padding: 64px 24px;
+  color: var(--text-muted);
+}
+
+.empty-state .empty-title {
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--text-sub);
+  margin-bottom: 6px;
+}
