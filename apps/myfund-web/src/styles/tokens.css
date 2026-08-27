@@ -1,21 +1,20 @@
 /* ============================================================
-   myfund 风格 Token — 与 myfund-ui-visual-analysis.md 对齐
-   主绿 #00BD7D 系 · 浅色极简 · 涨绿跌红 · 小到中圆角 · 宽松留白
+   myfund 风格 Token — 灰黑系
+   浅灰底 + 黑胶囊主按钮 · 涨跌红涨绿跌
    ============================================================ */
 
 :root {
-  /* 品牌/强调色 */
-  --primary: #00BD7D;          /* 主强调绿 */
-  --primary-hover: #00A86F;    /* 主绿 hover（加深） */
-  --primary-light: #38C995;    /* 浅一级绿 */
-  --primary-lighter: #57CFA1;  /* 更浅绿（hover 底色/徽章） */
-  --primary-active: #50AE80;   /* 侧栏激活绿 */
-  --primary-soft: rgba(0, 189, 125, 0.10); /* 绿色极浅底（选中/hover） */
+  /* 品牌/强调色（灰黑） */
+  --primary: #111111;          /* 主按钮黑 */
+  --primary-hover: #333333;    /* 主按钮 hover */
+  --primary-light: #3F3F40;    /* 浅一级深灰 */
+  --primary-lighter: #707070;  /* 更浅灰（描边强调） */
+  --primary-active: #141414;   /* 侧栏激活深灰/黑 */
+  --primary-soft: rgba(20, 20, 20, 0.06); /* 极浅灰底（选中/hover） */
 
   /* 背景层级（由外到内） */
   --bg: #FCFCFC;               /* 页面背景 */
   --content-bg: #FAFAFA;       /* 主内容区 */
-  --topbar: #FEFEFE;           /* 顶栏 */
   --sidebar: #F7F7F7;          /* 侧栏 */
   --card-bg: #FFFFFF;          /* 卡片白底 */
 
@@ -32,13 +31,17 @@
   --input-bg: #F2F2F2;
   --input-border: #E3E3E3;
 
-  /* 涨跌语义：涨=绿（主色系），跌=红（与主绿同饱和度的红） */
-  --up: #00BD7D;
-  --up-bg: rgba(0, 189, 125, 0.10);
-  --down: #E5484D;
-  --down-bg: rgba(229, 72, 77, 0.10);
+  /* 涨跌语义：红涨绿跌（中国市场习惯） */
+  --up: #E0352B;
+  --up-bg: rgba(224, 53, 43, 0.10);
+  --down: #118A3C;
+  --down-bg: rgba(17, 138, 60, 0.12);
+  /* 错误 / 危险（与跌色解耦，避免报错被染成绿色） */
+  --danger: #E0352B;
+  --danger-bg: rgba(224, 53, 43, 0.10);
 
   /* 圆角 / 阴影 */
+  --radius-pill: 999px;
   --radius-sm: 8px;
   --radius: 10px;              /* 卡片/弹窗统一圆角 */
   --radius-lg: 12px;
@@ -46,9 +49,9 @@
   --shadow-modal: 0 12px 32px rgba(20, 20, 20, 0.14), 0 2px 8px rgba(20, 20, 20, 0.08);
 
   /* 布局尺寸 */
-  --sidebar-w: 250px;
-  --topbar-h: 60px;
+  --sidebar-w: 288px;
   --gap: 16px;
+  --page-max-width: 1200px; /* 主内容居中；AppShell/main 本身不设 max-width（chat 需撑满） */
 
   /* 字体 */
   --font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
@@ -118,15 +121,19 @@ a:hover {
   box-shadow: var(--shadow-card);
 }
 
-/* 主按钮：实心绿 */
+/* 主按钮：黑色胶囊 */
 .btn-primary {
   background: var(--primary);
   color: #fff;
   border: none;
-  border-radius: var(--radius-sm);
-  padding: 9px 18px;
+  border-radius: var(--radius-pill);
+  padding: 0 26px;
+  height: 42px;
   font-size: 14px;
   font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   transition: background 0.15s ease;
 }
 
@@ -139,14 +146,18 @@ a:hover {
   cursor: not-allowed;
 }
 
-/* 次按钮：浅灰底/描边 */
+/* 次按钮：浅灰底 + 灰描边 + 深灰文字，胶囊 */
 .btn-secondary {
-  background: var(--card-bg);
+  background: var(--input-bg);
   color: var(--text-main);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 9px 18px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-pill);
+  padding: 0 24px;
+  height: 42px;
   font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   transition: background 0.15s ease;
 }
 
@@ -233,34 +244,62 @@ a:hover {
   background: var(--card-bg);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-modal);
-  width: 460px;
+  width: 520px;
   max-width: calc(100vw - 32px);
-  padding: 28px;
+  padding: 40px 44px 36px;
+  max-height: calc(100vh - 48px);
+  overflow: auto;
 }
 
-/* 顶栏 + 侧栏布局容器 */
+/* 纯左右两栏（无顶栏） */
 .app-shell {
   min-height: 100vh;
   display: flex;
-  flex-direction: column;
-}
-
-.app-body {
-  display: flex;
-  flex: 1;
+  flex-direction: row;
 }
 
 .app-main {
   flex: 1;
   background: var(--content-bg);
-  padding: 24px 28px;
+  padding: 32px 40px 48px;
   min-width: 0;
+  min-height: 100vh;
+}
+
+/* 页内内容居中：复用 --page-max-width，避免各页再叠一套 max-width */
+.page-wrap {
+  width: 100%;
+  max-width: var(--page-max-width);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.app-main:has(.chat-stream) {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: #fff;
+}
+
+/* chat 页显式布局锁定（不依赖 :has 兼容性）：
+   主区 = 100vh 列布局，消息区内部滚动，输入条固定底部 */
+.app-main-chat {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  background: #fff;
 }
 
 .page-title {
-  font-size: 22px;
-  font-weight: 600;
+  font-size: 28px;
+  font-weight: 700;
   color: var(--text-strong);
+  letter-spacing: -0.4px;
 }
 
 .page-sub {

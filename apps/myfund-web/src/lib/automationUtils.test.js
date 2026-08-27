@@ -1,0 +1,351 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_TZ,
+  RUNS_PAGE_SIZE,
+  emptyPromptSections,
+  formatRunTime,
+  fromSchedule,
+  isConflictError,
+  isFinishedRunStatus,
+  hasNewFinishedRun,
+  MANUAL_RUN_POLL,
+  shouldStopManualRunPoll,
+  withExecutingFlag,
+  isPaused,
+  joinPromptSections,
+  normalizeAutomationList,
+  normalizeRunsPayload,
+  runTaskDisplayName,
+  parsePromptSections,
+  displayPromptText,
+  promptBlocks,
+  runStatusLabel,
+  runStatusTone,
+  runsPageOffset,
+  isWaitingUser,
+  isWaitingProposal,
+  normalizeRunPending,
+  normalizeRunProposal,
+  buildProposalPayload,
+  proposalSuccessToast,
+  buildConfirmPayload,
+  buildSupplementPayload,
+  confirmSuccessToast,
+  stripAskUserBlock,
+  artifactOutputName,
+  supplementSuccessToast,
+  SUPPLEMENT_MAX_LEN,
+  scheduleText,
+  splitTime,
+  taskStatusLabel,
+  taskStatusTone,
+  templateBadge,
+  toSchedule,
+} from './automationUtils.js';
+
+describe('toSchedule / fromSchedule', () => {
+  it('maps daily / interval / weekly / custom / once', () => {
+    assert.deepEqual(toSchedule('repeat', 'daily', '18:00'), {
+      schedule_type: 'daily',
+      schedule_value: '18:00',
+    });
+    assert.deepEqual(toSchedule('repeat', '30m', '08:30'), {
+      schedule_type: 'interval',
+      schedule_value: '30m',
+    });
+    assert.deepEqual(toSchedule('repeat', 'hourly', '08:30'), {
+      schedule_type: 'interval',
+      schedule_value: '1h',
+    });
+    assert.deepEqual(toSchedule('repeat', 'weekly', '09:30', ['1', '3']), {
+      schedule_type: 'cron',
+      schedule_value: '30 9 * * 1,3',
+    });
+    assert.deepEqual(toSchedule('repeat', 'custom', '08:30', ['1'], '15 7 * * *'), {
+      schedule_type: 'cron',
+      schedule_value: '15 7 * * *',
+    });
+    assert.deepEqual(toSchedule('once', 'daily', '07:05'), {
+      schedule_type: 'daily',
+      schedule_value: '07:05',
+    });
+  });
+
+  it('round-trips daily / 30m / weekly cron', () => {
+    const daily = toSchedule('repeat', 'daily', '18:00');
+    assert.equal(fromSchedule(daily.schedule_type, daily.schedule_value).freq, 'daily');
+    assert.equal(fromSchedule(daily.schedule_type, daily.schedule_value).time, '18:00');
+
+    const interval = toSchedule('repeat', '30m');
+    assert.equal(fromSchedule(interval.schedule_type, interval.schedule_value).freq, '30m');
+
+    const weekly = toSchedule('repeat', 'weekly', '18:00', ['1', '5']);
+    const back = fromSchedule(weekly.schedule_type, weekly.schedule_value);
+    assert.equal(back.freq, 'weekly');
+    assert.equal(back.time, '18:00');
+    assert.deepEqual(back.weekdays, ['1', '5']);
+  });
+
+  it('clamps time parts', () => {
+    assert.deepEqual(splitTime('25:99'), { hh: '23', mm: '59' });
+    assert.deepEqual(splitTime(''), { hh: '08', mm: '30' });
+  });
+});
+
+describe('scheduleText', () => {
+  it('formats daily / interval with timezone', () => {
+    assert.equal(
+      scheduleText({ schedule_type: 'daily', schedule_value: '18:00' }),
+      `每天 18:00 · ${DEFAULT_TZ}`,
+    );
+    assert.equal(
+      scheduleText({ schedule_type: 'interval', schedule_value: '30m' }),
+      `每 30 分钟 · ${DEFAULT_TZ}`,
+    );
+  });
+});
+
+describe('prompt sections', () => {
+  it('parses four-block headings', () => {
+    const parsed = parsePromptSections(
+      '【目标】盯盘\n【任务内容】复盘自选\n【自检方式】核对来源\n【输出约束】不做买卖建议',
+    );
+    assert.equal(parsed.hasSections, true);
+    assert.equal(parsed.goal, '盯盘');
+    assert.equal(parsed.content, '复盘自选');
+    assert.equal(parsed.check, '核对来源');
+    assert.equal(parsed.output, '不做买卖建议');
+  });
+
+  it('keeps prompt as one display string (no section split)', () => {
+    const md = '## 目标\n盯盘\n\n## 任务内容\n复盘';
+    assert.equal(displayPromptText(md, 'desc'), md);
+    const blocks = promptBlocks(md, 'desc');
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0].key, 'prompt');
+    assert.equal(blocks[0].text, md);
+  });
+
+  it('uses description when prompt empty, else empty', () => {
+    assert.equal(displayPromptText('', '简要说明'), '简要说明');
+    assert.equal(displayPromptText(null, ''), '');
+    assert.deepEqual(promptBlocks('', '简要说明'), [
+      { key: 'prompt', title: '任务提示词', text: '简要说明' },
+    ]);
+    assert.deepEqual(promptBlocks('', ''), []);
+  });
+
+  it('joins sections in canonical markers', () => {
+    const text = joinPromptSections({
+      goal: 'A',
+      content: 'B',
+      check: 'C',
+      output: 'D',
+    });
+    const parsed = parsePromptSections(text);
+    assert.equal(parsed.goal, 'A');
+    assert.equal(parsed.content, 'B');
+    assert.equal(parsed.check, 'C');
+    assert.equal(parsed.output, 'D');
+    assert.deepEqual(emptyPromptSections(), { goal: '', content: '', check: '', output: '' });
+  });
+});
+
+describe('status + runs helpers', () => {
+  it('labels paused / running / pending', () => {
+    assert.equal(isPaused({ enabled: false }), true);
+    assert.equal(isPaused({ enabled: true, status: 'active' }), false);
+    assert.equal(taskStatusLabel({ enabled: true, status: 'active' }), '检测中');
+    assert.equal(taskStatusLabel({ enabled: false }), '已暂停');
+    assert.equal(taskStatusLabel({ enabled: true, status: 'running' }), '检测中');
+    assert.equal(taskStatusLabel({ executing: true, enabled: true, status: 'active' }), '执行中');
+    assert.equal(taskStatusTone({ executing: true }), 'running');
+    assert.equal(runStatusLabel('running'), '运行中');
+    assert.equal(taskStatusTone({ status: 'pending_approval' }), 'pending');
+    assert.equal(taskStatusTone({ enabled: true }), 'running');
+  });
+
+  it('manual-run poll: 202 helpers + executing flag', () => {
+    assert.equal(MANUAL_RUN_POLL.initialDelayMs, 3000);
+    assert.equal(MANUAL_RUN_POLL.intervalMs, 5000);
+    assert.equal(MANUAL_RUN_POLL.maxTimes, 10);
+    assert.equal(isFinishedRunStatus('success'), true);
+    assert.equal(isFinishedRunStatus('failed'), true);
+    assert.equal(isFinishedRunStatus('waiting_user'), true);
+    assert.equal(isFinishedRunStatus('running'), false);
+    const known = new Set([1]);
+    assert.equal(
+      hasNewFinishedRun(
+        [{ id: 1, task_id: 9, status: 'success' }, { id: 2, task_id: 9, status: 'success' }],
+        9,
+        known,
+      ),
+      true,
+    );
+    assert.equal(hasNewFinishedRun([{ id: 1, task_id: 9, status: 'success' }], 9, known), false);
+    assert.equal(shouldStopManualRunPoll({ runs: [], taskId: 9, knownIds: known, count: 10 }), true);
+    assert.equal(shouldStopManualRunPoll({ runs: [], taskId: 9, knownIds: known, count: 1 }), false);
+    assert.equal(withExecutingFlag({ id: 3, status: 'active' }, new Set([3])).executing, true);
+    assert.equal(withExecutingFlag({ id: 3, status: 'active' }, new Set([4])).executing, undefined);
+  });
+
+  it('run status tones and labels', () => {
+    assert.equal(runStatusTone('success'), 'success');
+    assert.equal(runStatusTone('failed'), 'failed');
+    assert.equal(runStatusLabel('success'), '成功');
+    assert.equal(runStatusLabel('failed'), '失败');
+    assert.equal(runStatusTone('waiting_user'), 'waiting');
+    assert.equal(runStatusTone('waiting_proposal'), 'waiting');
+    assert.equal(runStatusTone('confirmed'), 'confirmed');
+    assert.equal(runStatusLabel('waiting_user'), '待确认');
+    assert.equal(runStatusLabel('waiting_proposal'), '待批准');
+    assert.equal(runStatusLabel('confirmed'), '已确认');
+    assert.equal(runStatusLabel('WAITING_USER'), '待确认');
+    assert.equal(runStatusLabel('WAITING_PROPOSAL'), '待批准');
+  });
+
+  it('detects waiting_user and normalizes pending / confirm payload', () => {
+    assert.equal(isWaitingUser({ status: 'waiting_user' }), true);
+    assert.equal(isWaitingUser({ status: 'success' }), false);
+    assert.equal(isWaitingUser('waiting_user'), true);
+    assert.equal(isWaitingProposal({ status: 'waiting_proposal' }), true);
+    assert.equal(isWaitingProposal({ status: 'waiting_user' }), false);
+    assert.equal(isWaitingProposal('waiting_proposal'), true);
+    assert.deepEqual(
+      normalizeRunProposal({
+        proposal: {
+          name: '盯住AAPL',
+          task_type: 'W1_WATCH_TIME',
+          schedule_type: 'daily',
+          schedule_value: '04:30',
+          description: 'desc',
+          symbols: ['AAPL'],
+          timezone: 'Asia/Shanghai',
+        },
+      }),
+      {
+        name: '盯住AAPL',
+        task_type: 'W1_WATCH_TIME',
+        schedule_type: 'daily',
+        schedule_value: '04:30',
+        description: 'desc',
+        symbols: ['AAPL'],
+        timezone: 'Asia/Shanghai',
+      },
+    );
+    assert.equal(normalizeRunProposal({ proposal: null }), null);
+    assert.deepEqual(buildProposalPayload('apply'), { action: 'apply' });
+    assert.deepEqual(buildProposalPayload('ignore'), { action: 'ignore' });
+    assert.equal(proposalSuccessToast('apply', 'updated'), '已采纳，任务已按提案更新');
+    assert.equal(proposalSuccessToast('apply', 'created'), '已采纳，任务已按提案创建');
+    assert.equal(proposalSuccessToast('ignore'), '已忽略');
+    assert.equal(normalizeRunPending({ pending: null }), null);
+    assert.deepEqual(
+      normalizeRunPending({
+        pending: { question: '选哪条？', choices: ['A', 'B'], allow_custom: true },
+      }),
+      { question: '选哪条？', choices: ['A', 'B'], allow_custom: true },
+    );
+    assert.deepEqual(buildConfirmPayload(' 同意 ', true), { answer: '同意', rerun: true });
+    assert.equal(confirmSuccessToast(false), '已确认');
+    assert.equal(confirmSuccessToast(true), '已确认，任务重新运行中。新执行结果将出现在列表');
+    assert.deepEqual(buildSupplementPayload('  标的 600519  ', true), {
+      content: '标的 600519',
+      rerun: true,
+    });
+    assert.equal(buildSupplementPayload('x'.repeat(SUPPLEMENT_MAX_LEN + 8), false).content.length, SUPPLEMENT_MAX_LEN);
+    assert.equal(supplementSuccessToast(false), '已补充');
+    assert.equal(supplementSuccessToast(true), '已补充，任务重新运行中。新执行结果将出现在列表');
+    assert.equal(supplementSuccessToast(true, 'busy'), '任务运行中，稍后可查看');
+  });
+
+  it('template badge from task_type', () => {
+    assert.equal(templateBadge('W5_INDUSTRY_CHAIN'), 'W5');
+    assert.equal(templateBadge('custom'), '');
+  });
+
+  it('paginates runs 20/page', () => {
+    assert.deepEqual(runsPageOffset(0), { limit: RUNS_PAGE_SIZE, offset: 0 });
+    assert.deepEqual(runsPageOffset(2), { limit: 20, offset: 40 });
+  });
+
+  it('normalizes list / runs payloads and 409', () => {
+    assert.deepEqual(normalizeAutomationList({ items: [{ id: 1 }] }), [{ id: 1 }]);
+    assert.deepEqual(normalizeAutomationList([{ id: 2 }]), [{ id: 2 }]);
+    assert.deepEqual(normalizeRunsPayload({ runs: [{ id: 'r' }], total: 9 }), {
+      runs: [{ id: 'r' }],
+      total: 9,
+    });
+    assert.equal(isConflictError({ status: 409 }), true);
+    assert.equal(isConflictError({ status: 500 }), false);
+  });
+
+  it('prefers task_name snapshot, falls back to name, else 已删除任务', () => {
+    assert.equal(runTaskDisplayName({ task_name: '快照名', name: '旧名' }), '快照名');
+    assert.equal(runTaskDisplayName({ name: '兼容名' }), '兼容名');
+    assert.equal(runTaskDisplayName({ task_name: null, name: null }), '已删除任务');
+    assert.equal(runTaskDisplayName({ task_name: '', name: '  ' }), '已删除任务');
+    assert.equal(runTaskDisplayName({}), '已删除任务');
+  });
+
+  it('formats local MM-DD HH:mm', () => {
+    assert.equal(formatRunTime(''), '—');
+    const out = formatRunTime('2026-08-27T10:05:00+08:00');
+    assert.match(out, /^\d{2}-\d{2} \d{2}:\d{2}$/);
+  });
+});
+
+describe('stripAskUserBlock', () => {
+  const bare = '{"ask_user":{"question":"选哪条？","choices":["A","B"],"allow_custom":true}}';
+  const fenced = '```json\n' + bare + '\n```';
+
+  it('strips a bare ask_user block', () => {
+    const src = `# 报告\n正文\n\n${bare}\n`;
+    const out = stripAskUserBlock(src);
+    assert.equal(out.includes('ask_user'), false);
+    assert.match(out, /正文/);
+  });
+
+  it('strips a fenced ask_user block', () => {
+    const src = `结论如下\n\n${fenced}\n`;
+    const out = stripAskUserBlock(src);
+    assert.equal(out.includes('ask_user'), false);
+    assert.equal(out.includes('```'), false);
+    assert.match(out, /结论如下/);
+  });
+
+  it('leaves content without a matching block', () => {
+    const src = '# 报告\n{"foo":1}\n```json\n{"ok":true}\n```';
+    assert.equal(stripAskUserBlock(src), src);
+    assert.equal(stripAskUserBlock(''), '');
+    assert.equal(stripAskUserBlock(null), '');
+  });
+
+  it('strips only matching blocks when several JSON chunks exist', () => {
+    const src = [
+      '前言',
+      '{"keep":true}',
+      '```json',
+      '{"ok":1}',
+      '```',
+      bare,
+      '```json',
+      '{"ask_user":{"question":"再确认？","choices":["是"],"allow_custom":false}}',
+      '```',
+      '尾声',
+    ].join('\n');
+    const out = stripAskUserBlock(src);
+    assert.equal(out.includes('ask_user'), false);
+    assert.match(out, /前言/);
+    assert.match(out, /\{\"keep\":true\}/);
+    assert.match(out, /\{\"ok\":1\}/);
+    assert.match(out, /尾声/);
+  });
+
+  it('reads basename for lookup output_name', () => {
+    assert.equal(artifactOutputName('reports/2026/w6.md'), 'w6.md');
+    assert.equal(artifactOutputName('w6.md'), 'w6.md');
+    assert.equal(artifactOutputName(''), '');
+  });
+});

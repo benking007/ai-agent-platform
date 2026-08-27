@@ -1,0 +1,641 @@
+# -*- coding: utf-8 -*-
+"""tasksdk 稳定字段映射层。每个公开方法的 docstring 写明所用端点。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+_CN_TZ = timezone(timedelta(hours=8))
+
+from .errors import DataError
+from .fin_data_client import FinDataClient
+from .ifund_client import IfundClient
+from .symbols import a_share_digits, bare_code, tencent_symbol, ts_code, web_symbol
+
+_QUOTE_KEYS = (
+    "symbol",
+    "name",
+    "last",
+    "prev_close",
+    "change",
+    "change_percent",
+    "time",
+    "source",
+)
+
+
+def _client(client: FinDataClient | None) -> FinDataClient:
+    return client or FinDataClient()
+
+
+def _ifund(client: IfundClient | None) -> IfundClient:
+    return client or IfundClient()
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _norm_date(value: Any) -> str | None:
+    text = _as_str(value)
+    if not text:
+        return None
+    compact = text.replace("-", "")[:8]
+    if len(compact) == 8 and compact.isdigit():
+        return f"{compact[:4]}-{compact[4:6]}-{compact[6:8]}"
+    return text[:10]
+
+
+def _first_item(payload: Any, *keys: str) -> dict[str, Any] | None:
+    if isinstance(payload, dict):
+        for key in keys or ("items", "records", "data"):
+            rows = payload.get(key)
+            if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                return rows[0]
+            if isinstance(rows, dict) and rows:
+                first = next(iter(rows.values()), None)
+                if isinstance(first, dict):
+                    return first
+        if any(k in payload for k in ("last", "price", "current_price", "symbol")):
+            return payload
+    if isinstance(payload, list) and payload and isinstance(payload[0], dict):
+        return payload[0]
+    return None
+
+
+def _rows(payload: Any, *keys: str) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        return [r for r in payload if isinstance(r, dict)]
+    if not isinstance(payload, dict):
+        return []
+    for key in keys or ("items", "records", "data"):
+        rows = payload.get(key)
+        if isinstance(rows, list):
+            return [r for r in rows if isinstance(r, dict)]
+    return []
+
+
+def _date_window(days: int) -> tuple[str, str]:
+    end = datetime.now(_CN_TZ).date()
+    start = end - timedelta(days=max(int(days * 1.8) + 14, days))
+    return start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
+
+
+def quote(
+    symbol: str,
+    market: str = "A",
+    *,
+    client: FinDataClient | None = None,
+) -> dict[str, Any]:
+    """最新报价。
+
+    A 股：``GET /api/v1/realtime/quotes``（腾讯 qt.gtimg.cn，免 key）。
+    港股 / 美股：``GET /api/v1/web/quote``（Google/Yahoo/yfinance hybrid）。
+    返回 ``{symbol,name,last,prev_close,change,change_percent,time,source}``。
+    """
+    http = _client(client)
+    mkt = (market or "A").upper()
+    if mkt in {"A", "CN", "INDEX"}:
+        tencent = tencent_symbol(symbol, "A")
+        payload = http.get(
+            "/api/v1/realtime/quotes",
+            {"symbols": tencent},
+            source="/api/v1/realtime/quotes",
+        )
+        item = _first_item(payload, "items")
+        if not item:
+            raise DataError("empty quote items", source="/api/v1/realtime/quotes")
+        return {
+            "symbol": item.get("symbol") or tencent,
+            "name": item.get("name"),
+            "last": _as_float(item.get("last")),
+            "prev_close": _as_float(item.get("prev_close")),
+            "change": _as_float(item.get("change")),
+            "change_percent": _as_float(item.get("change_percent")),
+            "time": item.get("time") or payload.get("fetched_at"),
+            "source": payload.get("source") or "qt.gtimg.cn",
+        }
+    web_mkt = "HK" if mkt == "HK" else "US"
+    web_sym = web_symbol(symbol, web_mkt)
+    payload = http.get(
+        "/api/v1/web/quote",
+        {"symbol": web_sym, "market": web_mkt},
+        source="/api/v1/web/quote",
+    )
+    if isinstance(payload, dict) and payload.get("success") is False:
+        raise DataError(
+            str(payload.get("error") or "web quote failed"),
+            source="/api/v1/web/quote",
+        )
+    last = _as_float((payload or {}).get("price") or (payload or {}).get("last"))
+    prev = _as_float(
+        (payload or {}).get("previous_close") or (payload or {}).get("prev_close")
+    )
+    change = _as_float((payload or {}).get("change"))
+    pct = _as_float(
+        (payload or {}).get("change_pct") or (payload or {}).get("change_percent")
+    )
+    return {
+        "symbol": (payload or {}).get("symbol") or web_sym,
+        "name": (payload or {}).get("name")
+        or (payload or {}).get("longname")
+        or (payload or {}).get("shortname"),
+        "last": last,
+        "prev_close": prev,
+        "change": change,
+        "change_percent": pct,
+        "time": (payload or {}).get("time")
+        or (payload or {}).get("regular_market_time"),
+        "source": (payload or {}).get("source")
+        or (payload or {}).get("_strategy")
+        or "web/quote",
+    }
+
+
+def kline(
+    symbol: str,
+    market: str = "A",
+    days: int = 250,
+    *,
+    client: FinDataClient | None = None,
+) -> list[dict[str, Any]]:
+    """日 K。返回 ``[{date,open,high,low,close,volume}]``，按日期升序。
+
+    A：``GET /api/v1/tushare/stock/quote/daily``（不复权；优先 mirror_a_daily）。
+    港：``GET /api/v1/tushare/hk/quote/daily``（hk_daily 1 次/分钟，走镜像）。
+    美：``GET /api/v1/tushare/us/quote/daily``。
+    """
+    http = _client(client)
+    mkt = (market or "A").upper()
+    start, end = _date_window(int(days))
+    limit = max(int(days), 1)
+    if mkt == "HK":
+        path = "/api/v1/tushare/hk/quote/daily"
+        params = {
+            "ts_code": ts_code(symbol, "HK"),
+            "start_date": start,
+            "end_date": end,
+            "limit": limit,
+        }
+    elif mkt == "US":
+        path = "/api/v1/tushare/us/quote/daily"
+        params = {
+            "ts_code": ts_code(symbol, "US"),
+            "start_date": start,
+            "end_date": end,
+            "limit": limit,
+        }
+    else:
+        path = "/api/v1/tushare/stock/quote/daily"
+        params = {
+            "ts_code": ts_code(symbol, "A"),
+            "start_date": start,
+            "end_date": end,
+            "limit": limit,
+        }
+    payload = http.get(path, params, source=path)
+    rows = _rows(payload, "items")
+    mapped: list[dict[str, Any]] = []
+    for row in rows:
+        mapped.append(
+            {
+                "date": _norm_date(row.get("trade_date") or row.get("date")),
+                "open": _as_float(row.get("open")),
+                "high": _as_float(row.get("high")),
+                "low": _as_float(row.get("low")),
+                "close": _as_float(row.get("close")),
+                "volume": _as_float(
+                    row.get("vol") if row.get("vol") is not None else row.get("volume")
+                ),
+            }
+        )
+    mapped = [r for r in mapped if r.get("date")]
+    mapped.sort(key=lambda r: r["date"] or "")
+    return mapped[-limit:]
+
+
+def money_flow(
+    symbol: str,
+    *,
+    client: FinDataClient | None = None,
+) -> dict[str, Any]:
+    """个股日级资金流。``GET /api/v1/aspd/moneyflow/daily120``（东财；失败走 Tushare moneyflow）。"""
+    http = _client(client)
+    code = a_share_digits(symbol)
+    path = "/api/v1/aspd/moneyflow/daily120"
+    payload = http.get(path, {"code": code}, source=path)
+    records = _rows(payload, "records")
+    return {
+        "symbol": payload.get("code") if isinstance(payload, dict) else code,
+        "unit": (payload or {}).get("unit") if isinstance(payload, dict) else "元",
+        "records": records,
+        "source": (
+            (payload.get("fallback_source") if isinstance(payload, dict) else None)
+            or "aspd.moneyflow.daily120"
+        ),
+    }
+
+
+def announcements(
+    symbol: str,
+    page_size: int = 30,
+    *,
+    client: FinDataClient | None = None,
+) -> dict[str, Any]:
+    """巨潮公告。``GET /api/v1/aspd/announcements``（cninfo，免 Tushare key）。"""
+    http = _client(client)
+    code = a_share_digits(symbol)
+    path = "/api/v1/aspd/announcements"
+    payload = http.get(path, {"code": code, "page_size": page_size}, source=path)
+    return {
+        "symbol": (payload or {}).get("code") if isinstance(payload, dict) else code,
+        "count": (payload or {}).get("count")
+        if isinstance(payload, dict)
+        else len(_rows(payload, "records")),
+        "records": _rows(payload, "records"),
+        "source": "aspd.announcements",
+    }
+
+
+def news(
+    page_size: int = 50,
+    *,
+    client: FinDataClient | None = None,
+) -> dict[str, Any]:
+    """东财 7×24。``GET /api/v1/aspd/news/global``（免 key）。"""
+    http = _client(client)
+    path = "/api/v1/aspd/news/global"
+    payload = http.get(path, {"page_size": page_size}, source=path)
+    return {
+        "count": (payload or {}).get("count") if isinstance(payload, dict) else None,
+        "records": _rows(payload, "records"),
+        "source": "aspd.news.global",
+    }
+
+
+def fundamentals(
+    symbol: str,
+    market: str = "A",
+    *,
+    client: FinDataClient | None = None,
+) -> dict[str, Any]:
+    """财务指标最新一期。
+
+    A：``GET /api/v1/tushare/fina/indicator``（Tushare 积分；优先 mirror）。
+    港：``GET /api/v1/tushare/hk/fina/indicator``。
+    美：``GET /api/v1/tushare/us/fina/indicator``。
+    """
+    http = _client(client)
+    mkt = (market or "A").upper()
+    if mkt == "HK":
+        path = "/api/v1/tushare/hk/fina/indicator"
+        params = {"ts_code": ts_code(symbol, "HK"), "limit": 4}
+    elif mkt == "US":
+        path = "/api/v1/tushare/us/fina/indicator"
+        params = {"ts_code": ts_code(symbol, "US"), "limit": 4}
+    else:
+        path = "/api/v1/tushare/fina/indicator"
+        params = {"ts_code": ts_code(symbol, "A"), "limit": 4}
+    payload = http.get(path, params, source=path)
+    item = _first_item(payload, "items") or {}
+    return {
+        "symbol": item.get("ts_code")
+        or ts_code(symbol, mkt if mkt in {"HK", "US"} else "A"),
+        "end_date": _norm_date(item.get("end_date") or item.get("period")),
+        "roe": _as_float(item.get("roe")),
+        "roa": _as_float(item.get("roa")),
+        "gross_margin": _as_float(
+            item.get("grossprofit_margin") or item.get("gross_margin")
+        ),
+        "net_margin": _as_float(item.get("netprofit_margin") or item.get("net_margin")),
+        "debt_to_assets": _as_float(item.get("debt_to_assets")),
+        "source": path,
+        "raw": item,
+    }
+
+
+def research(
+    symbol: str,
+    max_pages: int = 2,
+    *,
+    client: FinDataClient | None = None,
+) -> dict[str, Any]:
+    """东财研报列表。``GET /api/v1/aspd/research/reports``（免 Tushare key）。"""
+    http = _client(client)
+    code = a_share_digits(symbol)
+    path = "/api/v1/aspd/research/reports"
+    payload = http.get(path, {"code": code, "max_pages": max_pages}, source=path)
+    return {
+        "symbol": (payload or {}).get("code") if isinstance(payload, dict) else code,
+        "total": (payload or {}).get("total") if isinstance(payload, dict) else None,
+        "records": _rows(payload, "records"),
+        "source": "aspd.research.reports",
+    }
+
+
+def gold(*, client: FinDataClient | None = None) -> dict[str, Any]:
+    """伦敦金现货。``GET /api/v1/realtime/precious-metals?products=hf_XAU``（黄金价格网，免 key）。
+
+    返回 ``{symbol,name,last,change_percent,source}``。
+    """
+    http = _client(client)
+    path = "/api/v1/realtime/precious-metals"
+    payload = http.get(path, {"products": "hf_XAU"}, source=path)
+    if isinstance(payload, dict) and payload.get("success") is False:
+        raise DataError(
+            str(
+                payload.get("error") or payload.get("detail") or "gold upstream failed"
+            ),
+            source=path,
+        )
+    item = _first_item(payload, "items")
+    if not item:
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if isinstance(data, dict):
+            item = data.get("hf_XAU") if isinstance(data.get("hf_XAU"), dict) else None
+    if not item:
+        raise DataError("empty gold items", source=path)
+    return {
+        "symbol": item.get("product_key") or "hf_XAU",
+        "name": item.get("name") or "伦敦金",
+        "last": _as_float(item.get("current_price") or item.get("last")),
+        "change_percent": _as_float(item.get("change_percent")),
+        "source": (
+            (payload.get("source") if isinstance(payload, dict) else None)
+            or "黄金价格网"
+        ),
+    }
+
+
+def _pick_cn_yield(curve: Any, term: str) -> float | None:
+    if not isinstance(curve, list):
+        return None
+    for point in curve:
+        if (
+            isinstance(point, dict)
+            and str(point.get("term") or "").upper() == term.upper()
+        ):
+            return _as_float(
+                point.get("value") or point.get("yield") or point.get("rate")
+            )
+    return None
+
+
+def _bond_from_overview(payload: Any) -> dict[str, Any]:
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, dict):
+        items = payload if isinstance(payload, dict) else {}
+    cn = items.get("cn_curve")
+    us = items.get("us_tycr") if isinstance(items.get("us_tycr"), dict) else {}
+    funding = items.get("funding") if isinstance(items.get("funding"), dict) else {}
+    shibor = items.get("shibor") if isinstance(items.get("shibor"), dict) else {}
+    lpr = items.get("lpr") if isinstance(items.get("lpr"), dict) else {}
+    dr007 = (
+        funding.get("dr007_latest")
+        if isinstance(funding.get("dr007_latest"), dict)
+        else {}
+    )
+    return {
+        "yield_cn_10y": _pick_cn_yield(cn, "10Y"),
+        "yield_cn_2y": _pick_cn_yield(cn, "2Y"),
+        "yield_cn_30y": _pick_cn_yield(cn, "30Y"),
+        "yield_us_10y": _as_float(us.get("y10")),
+        "yield_us_2y": _as_float(us.get("y2")),
+        "dr007": _as_float(dr007.get("value")),
+        "shibor_on": _as_float(shibor.get("on") or shibor.get("ON")),
+        "lpr_1y": _as_float(lpr.get("y1") or lpr.get("1y")),
+        "source": "/api/v1/composite/bond-overview",
+    }
+
+
+def _latest_tushare_value(rows: list[dict[str, Any]], *keys: str) -> float | None:
+    if not rows:
+        return None
+    newest = max(rows, key=lambda r: str(r.get("trade_date") or r.get("date") or ""))
+    for key in keys:
+        val = _as_float(newest.get(key))
+        if val is not None:
+            return val
+    return None
+
+
+def bond(*, client: FinDataClient | None = None) -> dict[str, Any]:
+    """中美 10Y 国债收益率等。优先 ``GET /api/v1/composite/bond-overview``；
+    失败再拆 ``GET /api/v1/tushare/rate/yc-cb`` + ``/us-tycr``。缺字段为 None。
+    """
+    http = _client(client)
+    out = {
+        "yield_cn_10y": None,
+        "yield_cn_2y": None,
+        "yield_cn_30y": None,
+        "yield_us_10y": None,
+        "yield_us_2y": None,
+        "dr007": None,
+        "shibor_on": None,
+        "lpr_1y": None,
+        "source": None,
+    }
+    errors: list[str] = []
+    try:
+        payload = http.get(
+            "/api/v1/composite/bond-overview", source="/api/v1/composite/bond-overview"
+        )
+        mapped = _bond_from_overview(payload)
+        for key, val in mapped.items():
+            if val is not None:
+                out[key] = val
+        out["source"] = mapped.get("source")
+    except DataError as exc:
+        errors.append(str(exc))
+
+    if out["yield_cn_10y"] is None:
+        start, end = _date_window(21)
+        try:
+            cn = http.get(
+                "/api/v1/tushare/rate/yc-cb",
+                {
+                    "ts_code": "1001.CB",
+                    "curve_term": 10.0,
+                    "start_date": start,
+                    "end_date": end,
+                    "limit": 20,
+                },
+                source="/api/v1/tushare/rate/yc-cb",
+            )
+            out["yield_cn_10y"] = _latest_tushare_value(
+                _rows(cn, "items"), "yield", "rate", "curve_yield"
+            )
+            out["source"] = (
+                (out["source"] or "") + "+yc-cb"
+                if out["source"]
+                else "/api/v1/tushare/rate/yc-cb"
+            )
+        except DataError as exc:
+            errors.append(str(exc))
+    if out["yield_us_10y"] is None:
+        start, end = _date_window(21)
+        try:
+            us = http.get(
+                "/api/v1/tushare/rate/us-tycr",
+                {"start_date": start, "end_date": end, "fields": "y2,y10", "limit": 20},
+                source="/api/v1/tushare/rate/us-tycr",
+            )
+            rows = _rows(us, "items")
+            out["yield_us_10y"] = _latest_tushare_value(rows, "y10")
+            if out["yield_us_2y"] is None:
+                out["yield_us_2y"] = _latest_tushare_value(rows, "y2")
+            out["source"] = (
+                (out["source"] or "") + "+us-tycr"
+                if out["source"]
+                else "/api/v1/tushare/rate/us-tycr"
+            )
+        except DataError as exc:
+            errors.append(str(exc))
+
+    if out["source"] is None and errors:
+        raise DataError("; ".join(errors), source="bond")
+    return out
+
+
+def _fund_from_ifund(code: str, ifund: IfundClient) -> dict[str, Any] | None:
+    try:
+        detail = ifund.detail(code)
+    except DataError:
+        detail = None
+    name = None
+    nav = None
+    acc_nav = None
+    nav_date = None
+    if isinstance(detail, dict):
+        name = detail.get("name") or detail.get("fund_name")
+        nav = _as_float(
+            detail.get("nav") or detail.get("unit_nav") or detail.get("nav_unit")
+        )
+        acc_nav = _as_float(
+            detail.get("acc_nav") or detail.get("accum_nav") or detail.get("nav_acc")
+        )
+        nav_date = _norm_date(
+            detail.get("nav_date") or detail.get("trade_date") or detail.get("date")
+        )
+    try:
+        series = ifund.nav(code, limit=4)
+    except DataError:
+        series = None
+    rows = _rows(series, "items") if series is not None else []
+    if rows:
+        last = rows[-1]
+        nav_date = _norm_date(last.get("date")) or nav_date
+        # ifund /nav 的 nav 字段实际是累计净值（acc_nav 优先）
+        series_val = _as_float(last.get("nav"))
+        if acc_nav is None:
+            acc_nav = series_val
+        if nav is None:
+            nav = series_val
+    if name is None and nav is None and acc_nav is None:
+        return None
+    return {
+        "code": code,
+        "name": name,
+        "nav": nav,
+        "acc_nav": acc_nav,
+        "date": nav_date,
+        "source": "ifund",
+    }
+
+
+def _fund_from_tushare(code: str, http: FinDataClient) -> dict[str, Any]:
+    ts = ts_code(code, "FUND")
+    path = "/api/v1/tushare/fund/nav"
+    payload = http.get(path, {"ts_code": ts, "limit": 8}, source=path)
+    rows = _rows(payload, "items")
+    newest = None
+    if rows:
+        newest = max(
+            rows,
+            key=lambda r: str(
+                r.get("nav_date") or r.get("end_date") or r.get("trade_date") or ""
+            ),
+        )
+    name = None
+    try:
+        basic = http.get(
+            "/api/v1/tushare/fund/basic",
+            {"ts_code": ts, "market": "O", "limit": 1},
+            source="/api/v1/tushare/fund/basic",
+        )
+        bitem = _first_item(basic, "items")
+        if bitem:
+            name = bitem.get("name") or bitem.get("fund_name")
+    except DataError:
+        name = None
+    if not newest and not name:
+        raise DataError("empty fund nav", source=path)
+    newest = newest or {}
+    return {
+        "code": bare_code(code),
+        "name": name,
+        "nav": _as_float(newest.get("unit_nav") or newest.get("nav")),
+        "acc_nav": _as_float(newest.get("accum_nav") or newest.get("acc_nav")),
+        "date": _norm_date(
+            newest.get("nav_date") or newest.get("end_date") or newest.get("trade_date")
+        ),
+        "source": path,
+    }
+
+
+def fund(
+    nav: str | None = None,
+    code: str | None = None,
+    *,
+    client: FinDataClient | None = None,
+    ifund: IfundClient | None = None,
+) -> dict[str, Any]:
+    """基金净值。``fund(nav="000001")`` → ``{code,name,nav,acc_nav,date}``。
+
+    优先 iFund ``GET /api/fund/{code}`` + ``/nav``（需 ``MYFUND_IFUND_TOKEN``）；
+    无 token / 失败则 ``GET /api/v1/tushare/fund/nav`` + ``/basic``。
+    """
+    raw = (nav or code or "").strip()
+    if not raw:
+        raise DataError("fund code required", source="tasksdk.fund")
+    fund_code = _digits_or_code(raw)
+    ifund_client = _ifund(ifund)
+    mapped = _fund_from_ifund(fund_code, ifund_client)
+    if mapped and (mapped.get("nav") is not None or mapped.get("acc_nav") is not None):
+        return mapped
+    return _fund_from_tushare(fund_code, _client(client))
+
+
+def _digits_or_code(symbol: str) -> str:
+    body = bare_code(symbol)
+    digits = "".join(ch for ch in body if ch.isdigit())
+    return digits.zfill(6) if digits else body
+
+
+__all__ = [
+    "QUOTE_KEYS",
+    "announcements",
+    "bond",
+    "fund",
+    "fundamentals",
+    "gold",
+    "kline",
+    "money_flow",
+    "news",
+    "quote",
+    "research",
+]
+QUOTE_KEYS = _QUOTE_KEYS

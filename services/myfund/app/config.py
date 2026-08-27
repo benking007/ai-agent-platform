@@ -29,8 +29,36 @@ JWT_SECRET = os.getenv("JWT_SECRET", "myfund-dev-secret-change-me")
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_DAYS = 7
 
+# 对外访问基址（飞书 OAuth 回调 / 扫码授权 URL）。生产须公网 HTTPS。
+MYFUND_PUBLIC_BASE_URL = (
+    os.getenv("MYFUND_PUBLIC_BASE_URL")
+    or os.getenv("APP_BASE_URL")
+    or "http://127.0.0.1:8010"
+).rstrip("/")
+APP_BASE_URL = MYFUND_PUBLIC_BASE_URL
+APP_SECRET = os.getenv("APP_SECRET") or os.getenv("MYFUND_APP_SECRET") or JWT_SECRET
+
 # SQLite
 DB_PATH = os.getenv("DB_PATH", str(SERVICE_DIR / "data" / "myfund.db"))
+
+# 对话附件（uuid 文件名，目录自动创建；不进 git）
+UPLOAD_DIR = Path(os.getenv("MYFUND_UPLOAD_DIR", str(SERVICE_DIR / "data" / "uploads")))
+UPLOAD_MAX_BYTES = int(os.getenv("MYFUND_UPLOAD_MAX_BYTES", str(20 * 1024 * 1024)))
+
+# 任务脚本包根：{TASKS_ROOT}/{task_id}/task.json + scripts/
+# 可用 MYFUND_TASKS_ROOT 覆盖；默认 services/myfund/data/tasks
+def tasks_root() -> Path:
+    return Path(os.getenv("MYFUND_TASKS_ROOT", str(SERVICE_DIR / "data" / "tasks")))
+
+
+TASKS_ROOT = Path(os.getenv("MYFUND_TASKS_ROOT", str(SERVICE_DIR / "data" / "tasks")))
+TASK_SCRIPTS_TEMPLATE_DIR = SERVICE_DIR / "templates" / "task_scripts"
+
+# 每用户产物根：{ARTIFACTS_ROOT}/{user_id}/artifacts/
+# 自动化/报告文档经 POST /api/artifacts 落盘；首次访问自动建目录。不进 git（data/）。
+ARTIFACTS_ROOT = Path(
+    os.getenv("MYFUND_ARTIFACTS_ROOT", str(SERVICE_DIR / "data" / "workspaces"))
+)
 
 # Google OAuth（未配置时 Google 通道返回 501，第一期走用户名密码）
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
@@ -55,9 +83,41 @@ CHAT_RETRY_BASE_BACKOFF = int(os.getenv("MYFUND_CHAT_RETRY_BASE_BACKOFF", "2"))
 CHAT_BREAKER_THRESHOLD = int(os.getenv("MYFUND_CHAT_BREAKER_THRESHOLD", "5"))
 CHAT_BREAKER_COOLDOWN = int(os.getenv("MYFUND_CHAT_BREAKER_COOLDOWN", "60"))
 
-# AGIM 诊断入口与 JS 运行时（集中配置，chat.py 不再自行读环境变量）
+# AGIM 诊断入口与 JS 运行时（集中配置，chat.py / automation_runner 共用）
 AGIM_CLI_ENTRY = os.getenv("AGIM_CLI_ENTRY", str(SERVICE_DIR / "scripts" / "agim_ask.mjs"))
 AGIM_NODE = os.getenv("MYFUND_AGIM_NODE", "bun")
+
+# 自动化调度循环（asyncio，无 APScheduler）。单测请设 MYFUND_SCHEDULER_ENABLED=0
+# 以免 TestClient lifespan 扫到 enabled interval 任务并真调 agim。
+SCHEDULER_ENABLED = _env_bool("MYFUND_SCHEDULER_ENABLED", True)
+SCHEDULER_INTERVAL_SEC = int(os.getenv("MYFUND_SCHEDULER_INTERVAL_SEC", "30"))
+
+# 微信 iLink：全局 bot_token（单 bot 多用户）。优先环境变量，其次 ~/.agim/wechat-credentials.json
+MYFUND_WECHAT_BOT_TOKEN = os.getenv("MYFUND_WECHAT_BOT_TOKEN", "").strip()
+MYFUND_ILINK_BASE_URL = os.getenv(
+    "MYFUND_ILINK_BASE_URL", "https://ilinkai.weixin.qq.com"
+).rstrip("/")
+# 后台 getUpdates 轮询。未显式设置时：MYFUND_SCHEDULER_ENABLED=0（单测惯例）则关闭。
+MYFUND_WECHAT_POLL_ENABLED = _env_bool("MYFUND_WECHAT_POLL_ENABLED", True)
+
+# QQ 官方机器人（q.qq.com 个人实名入驻）。通道 config 优先，环境变量作占位/回退。
+MYFUND_QQ_APP_ID = os.getenv("MYFUND_QQ_APP_ID", "").strip()
+MYFUND_QQ_CLIENT_SECRET = os.getenv("MYFUND_QQ_CLIENT_SECRET", "").strip()
+MYFUND_QQ_GROUP_OPENID = os.getenv("MYFUND_QQ_GROUP_OPENID", "").strip()
+
+# 投资问询输入门禁（chat.py 层）。密码/密钥/验证码与 rm/删掉 从严；
+# 文件/脚本类另见 CHAT_GATE_FILE_RE。命中一律 400。
+CHAT_GATE_STRICT_RE = (
+    r"密码|密钥|验证码|\bsecret\b|\btoken\b|命令行|删掉|\brm\s|sudo|退钱|转帐|转账"
+)
+CHAT_GATE_FILE_RE = (
+    r"修改.{0,16}(配置|文件)|配置文件|执行.{0,24}(脚本|命令|python|bash|shell)"
+    r"|python\s*脚本|写(入|到).{0,10}文件"
+)
+CHAT_GATE_DENIED = "该请求不在投资问询范围内，已拦截"
+
+# 对话式提案：chat 解析到 {"proposal":...} 后落库 pending_approval
+PROPOSAL_ENABLED = _env_bool("MYFUND_PROPOSAL_ENABLED", True)
 
 # 上游 HTTP 超时（秒）
 HTTP_TIMEOUT = float(os.getenv("MYFUND_HTTP_TIMEOUT", "5"))

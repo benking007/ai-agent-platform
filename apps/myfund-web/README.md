@@ -47,8 +47,7 @@ apps/myfund-web/
     │   ├── tokens.css      # 设计 Token（颜色/圆角/阴影/涨跌色）
     │   └── components.css  # 组件样式
     ├── components/
-    │   ├── Sidebar.jsx     # 左栏：自选/诊断/自动化/消息渠道 + 底部用户块
-    │   ├── Topbar.jsx      # logo「myfund」+ 搜索占位 + Pro 徽标
+    │   ├── Sidebar.jsx     # 左栏：logo + 导航 + 最近 + 底部用户块
     │   ├── AddSymbolModal.jsx  # 「添加股票」居中模态
     │   ├── QuoteRow.jsx    # 列表行：名称+代码+现价+涨跌幅（涨绿跌红）
     │   ├── ChatPanel.jsx   # 聊天面板 + 标的上下文 chips
@@ -74,6 +73,6 @@ JWT 存于 `localStorage.myfund_token`，所有请求自动带 `Authorization: B
 
 ## 风格 Token 摘要
 
-主色 `--primary: #00BD7D`（hover `#00A86F`，浅级 `#38C995/#57CFA1`，侧栏激活 `#50AE80`）；背景 `--bg #FCFCFC`、`--content-bg #FAFAFA`、`--topbar #FEFEFE`、`--sidebar #F7F7F7`；描边 `--border #E7E7E8`；文字 `#141414 / #707070 / #9C9C9C`；输入框 `#F2F2F2 + #E3E3E3`；卡片白底、圆角 10px、淡阴影；涨 `#00BD7D` 跌 `#E5484D`（同饱和度红）。
+主色 `--primary: #111111`（hover `#333333`）；背景 `--bg #FCFCFC`、`--content-bg #FAFAFA`、`--sidebar #F7F7F7`；描边 `--border #E7E7E8`；文字 `#141414 / #707070 / #9C9C9C`；输入框 `#F2F2F2 + #E3E3E3`；卡片白底、圆角 10px、淡阴影。
 
 详见 `src/styles/tokens.css`。

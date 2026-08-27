@@ -1,0 +1,42 @@
+# -*- coding: utf-8 -*-
+"""myfund 任务脚本数据面 SDK（白名单）。
+
+任务脚本只允许通过本包取数，禁止裸网络。底层只打本机 fin-data(:8000)
+与 iFund(:8003)。公开方法字段契约固定，供调度框架另一 lane 依赖。
+"""
+
+from __future__ import annotations
+
+from . import calc
+from .api import (
+    announcements,
+    bond,
+    fund,
+    fundamentals,
+    gold,
+    kline,
+    money_flow,
+    news,
+    quote,
+    research,
+)
+from .errors import DataError
+from .fin_data_client import FinDataClient
+from .ifund_client import IfundClient
+
+__all__ = [
+    "DataError",
+    "FinDataClient",
+    "IfundClient",
+    "announcements",
+    "bond",
+    "calc",
+    "fund",
+    "fundamentals",
+    "gold",
+    "kline",
+    "money_flow",
+    "news",
+    "quote",
+    "research",
+]

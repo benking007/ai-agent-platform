@@ -1,0 +1,216 @@
+import { useState } from 'react';
+import AppShell from '../components/AppShell.jsx';
+import CommandBar, { PromptPreview } from '../components/CommandBar.jsx';
+import ChatStream from '../components/ChatStream.jsx';
+import useChatFlow from '../hooks/useChatFlow.js';
+import {
+  HOME_TABS,
+  TASK_TEMPLATES,
+  VAR_DEFAULTS,
+  appendPlainText,
+  emptySegments,
+  labelForVar,
+  splitPromptParts,
+  templateToSegments,
+} from '../data/templates.js';
+
+function TabIcon({ id }) {
+  const common = { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 };
+  if (id === 'star') {
+    return (
+      <svg {...common}>
+        <path d="M8 2.2l1.6 3.3 3.6.5-2.6 2.5.6 3.6L8 10.5 4.8 12.1l.6-3.6L2.8 6l3.6-.5L8 2.2z" />
+      </svg>
+    );
+  }
+  if (id === 'trend') {
+    return (
+      <svg {...common}>
+        <path d="M2.5 11.5l3.5-3.5 2.2 2.2 5.3-5.7" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (id === 'doc') {
+    return (
+      <svg {...common}>
+        <rect x="4" y="2.5" width="8" height="11" rx="1.2" />
+        <path d="M6 6h4M6 8.5h4M6 11h2.5" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (id === 'wave') {
+    return (
+      <svg {...common}>
+        <path d="M2 8c1.4-3 2.6-3 4 0s2.6 3 4 0 2.6-3 4 0" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (id === 'shield') {
+    return (
+      <svg {...common}>
+        <path d="M8 2.5l5 2v4.2c0 3-2.1 4.8-5 5.8-2.9-1-5-2.8-5-5.8V4.5l5-2z" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common}>
+      <circle cx="7" cy="7" r="4.2" />
+      <path d="M10.2 10.2L13 13" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function CardIcon({ id }) {
+  const common = { width: 22, height: 22, viewBox: '0 0 22 22', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 };
+  if (id === 'W1') {
+    return (
+      <svg {...common}>
+        <circle cx="11" cy="11" r="7.5" />
+        <path d="M11 7v4.2L14 13" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (id === 'W2') {
+    return (
+      <svg {...common}>
+        <path d="M5 16.5l1-4L14.8 3.7a1.6 1.6 0 012.3 2.2L8.3 14.7 5 16.5z" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (id === 'W3') {
+    return (
+      <svg {...common}>
+        <path d="M5 16V6M5 16l4-5 3 3 5-7" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (id === 'W4') {
+    return (
+      <svg {...common}>
+        <rect x="4" y="5" width="14" height="12" rx="1.5" />
+        <path d="M4 9h14M8 5v-1.5M14 5V3.5" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (id === 'W5') {
+    return (
+      <svg {...common}>
+        <path d="M4 16l5-5 3 2 6-7" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="4" cy="16" r="1.2" fill="currentColor" />
+        <circle cx="18" cy="6" r="1.2" fill="currentColor" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common}>
+      <path d="M6 4h10v14H6z" />
+      <path d="M8.5 8h5M8.5 11h5M8.5 14h3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function cardPreviewParts(tpl) {
+  return splitPromptParts(tpl.prompt || tpl.desc).map((p) => (
+    p.type === 'var' ? { ...p, label: labelForVar(p.key, VAR_DEFAULTS) } : p
+  ));
+}
+
+export default function NewTask() {
+  const [tab, setTab] = useState('watch');
+  const [draft, setDraft] = useState('');
+  const [segments, setSegments] = useState(emptySegments);
+  const [focusNonce, setFocusNonce] = useState(0);
+  const {
+    messages,
+    sending,
+    diagnosing,
+    statusLines,
+    chips,
+    handleSend,
+    model,
+    setModel,
+  } = useChatFlow();
+
+  const inConversation = messages.length > 0 || diagnosing;
+
+  const fillTemplate = (tpl) => {
+    setSegments(templateToSegments(tpl.prompt || tpl.desc, VAR_DEFAULTS));
+    setFocusNonce((n) => n + 1);
+  };
+
+  return (
+    <AppShell>
+      {!inConversation && (
+        <div className="home-hero">
+          <h1 className="hero-title">先从持仓风险开始？</h1>
+        </div>
+      )}
+
+      {!inConversation && (
+        <div className="home-command">
+          <CommandBar
+            variant="hero"
+            segments={segments}
+            onSegmentsChange={setSegments}
+            focusNonce={focusNonce}
+            onSubmit={(text, attachments) => {
+              setSegments(emptySegments());
+              handleSend(text, attachments);
+            }}
+            disabled={sending}
+            model={model}
+            onModelChange={setModel}
+          />
+          <div className="home-pills">
+            {HOME_TABS.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                className={`home-pill${tab === t.key ? ' active' : ''}`}
+                onClick={() => setTab(t.key)}
+              >
+                <TabIcon id={t.icon} />
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {inConversation ? (
+        <ChatStream
+          messages={messages}
+          onSend={handleSend}
+          disabled={sending}
+          diagnosing={diagnosing}
+          statusLines={statusLines}
+          contextChips={chips}
+          draft={draft}
+          onDraftChange={setDraft}
+          model={model}
+          onModelChange={setModel}
+        />
+      ) : (
+        <div className="template-grid">
+          {TASK_TEMPLATES.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              className="template-card"
+              onClick={() => fillTemplate(tpl)}
+            >
+              <div className="template-card-top">
+                <span className="template-icon">
+                  <CardIcon id={tpl.id} />
+                </span>
+                <span className="template-arrow" aria-hidden="true">→</span>
+              </div>
+              <h3 className="template-title">{tpl.title}</h3>
+              <PromptPreview parts={cardPreviewParts(tpl)} />
+            </button>
+          ))}
+        </div>
+      )}
+    </AppShell>
+  );
+}

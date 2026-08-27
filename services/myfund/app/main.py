@@ -1,27 +1,54 @@
 # -*- coding: utf-8 -*-
 """myfund 后端入口（FastAPI，端口 8010）。"""
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from . import config
+from .artifacts import router as artifacts_router
 from .auth import router as auth_router
 from .auth import user_router
 from .automation import router as automation_router
 from .channels import router as channels_router
 from .chat import router as chat_router
 from .db import init_db
+from .notify import ADAPTER_REGISTRY
+from .notify import router as notify_router
 from .proxy import close_http_client
 from .proxy import router as proxy_router
+from .scheduler import scheduler_loop
 from .watchlist import router as watchlist_router
+from .watchlist import search_router as watchlist_search_router
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # 首次启动自动建表（幂等）；退出时关闭复用的 httpx 客户端
     init_db()
-    yield
-    await close_http_client()
+    sched = None
+    if config.SCHEDULER_ENABLED:
+        sched = asyncio.create_task(scheduler_loop())
+    wechat = ADAPTER_REGISTRY.get("wechat")
+    if wechat is not None and hasattr(wechat, "start"):
+        wechat.start()
+    try:
+        yield
+    finally:
+        if wechat is not None and hasattr(wechat, "stop"):
+            stop = wechat.stop()
+            if asyncio.iscoroutine(stop):
+                try:
+                    await stop
+                except asyncio.CancelledError:
+                    pass
+        if sched is not None:
+            sched.cancel()
+            try:
+                await sched
+            except asyncio.CancelledError:
+                pass
+        await close_http_client()
 
 
 app = FastAPI(
@@ -34,18 +61,66 @@ app = FastAPI(
 
 @app.get("/api/health")
 def health():
+    build_id = None
+    try:
+        assets = FRONTEND_DIST / "assets"
+        if assets.is_dir():
+            js = sorted(assets.glob("index-*.js"))
+            if js:
+                build_id = js[-1].stem.replace("index-", "")
+    except Exception:
+        pass
     return {
         "status": "ok",
         "service": "myfund",
         "fin_data_base_url": config.FIN_DATA_BASE_URL,
         "agim_enabled": config.MYFUND_AGIM_ENABLED,
+        "frontend_build": build_id,
     }
 
 
 app.include_router(auth_router, prefix="/api")
 app.include_router(user_router, prefix="/api")
 app.include_router(watchlist_router, prefix="/api")
+app.include_router(watchlist_search_router, prefix="/api")
 app.include_router(automation_router)  # 路由内已含 /api/automations 前缀
-app.include_router(channels_router)    # 路由内已含 /api/channels 前缀
+app.include_router(channels_router)    # 旧 PUT /api/channels/{type}（message_channel 占位）
+app.include_router(notify_router)      # 新 GET/POST/PATCH /api/channels + test/unbind
 app.include_router(proxy_router)  # 路由内已含 /api 前缀
 app.include_router(chat_router)   # 路由内已含 /api 前缀
+app.include_router(artifacts_router)  # 路由内已含 /api/artifacts 前缀
+
+# ---- 前端静态伺服（无域名/无 nginx 时单端口 8010 直接可用）----
+from pathlib import Path
+
+from fastapi.responses import FileResponse, JSONResponse
+
+FRONTEND_DIST = (
+    Path(__file__).resolve().parent.parent.parent.parent
+    / "apps" / "myfund-web" / "dist"
+)
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def spa_fallback(full_path: str):
+    if full_path.startswith("api/"):
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    if not FRONTEND_DIST.is_dir():
+        return JSONResponse(
+            {"detail": "前端未构建：请先 cd apps/myfund-web && npm run build"},
+            status_code=404,
+        )
+    target = (FRONTEND_DIST / full_path).resolve()
+    if target.is_file() and target.is_relative_to(FRONTEND_DIST.resolve()):
+        # 指纹资源（assets/* 文件名含 hash）可长缓存；其余静态文件短缓存
+        headers = {}
+        if full_path.startswith("assets/"):
+            headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            headers["Cache-Control"] = "no-cache"
+        return FileResponse(target, headers=headers)
+    # SPA fallback：index.html 必须 no-cache，避免发版后 CDN/浏览器引用旧资源白屏
+    return FileResponse(
+        FRONTEND_DIST / "index.html",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )

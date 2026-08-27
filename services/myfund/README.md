@@ -16,7 +16,8 @@ services/myfund/
 │   ├── auth.py        # 注册 / 登录 / JWT / Google OAuth / /api/user/me
 │   ├── watchlist.py   # 自选列表 CRUD（stock / fund）
 │   ├── automation.py  # 自动化任务 CRUD（/api/automations，W1–W6 模板）
-│   ├── channels.py    # 消息通道配置占位（/api/channels，wechat/email/telegram）
+│   ├── channels.py    # 旧 PUT /api/channels/{type}（message_channel 占位）
+│   ├── notify.py      # 消息通道 CRUD + email/飞书/钉钉/微信/QQ 投递 + outbox
 │   ├── proxy.py       # fin-data 代理（quote / dossier，含 composite 回退）
 │   └── chat.py        # AGIM 快速诊断（bgjob 后台执行）+ 任务状态 + 重试/熔断
 ├── scripts/
@@ -65,6 +66,9 @@ python3 -m venv .venv
 | `MYFUND_CHAT_BREAKER_COOLDOWN` | `60` | 熔断冷却窗口（秒），窗口内任一成功即重置 |
 | `AGIM_CLI_ENTRY` | `scripts/agim_ask.mjs` | AGIM 诊断入口（可覆盖为任意等价 CLI，须接受 `--prompt/--json/--timeout`） |
 | `MYFUND_AGIM_NODE` | `bun` | 运行 agim 入口的 JS 运行时（见下方说明） |
+| `MYFUND_WECHAT_BOT_TOKEN` | 空 | 微信 iLink 全局 bot_token（也可 `~/.agim/wechat-credentials.json`） |
+| `MYFUND_PUBLIC_BASE_URL` / `APP_BASE_URL` | `http://127.0.0.1:8010` | 对外访问基址（飞书 OAuth 回调 / 二维码授权 URL；**生产须公网 HTTPS**） |
+| `MYFUND_QQ_APP_ID` / `MYFUND_QQ_CLIENT_SECRET` / `MYFUND_QQ_GROUP_OPENID` | 空 | QQ 官方机器人凭据占位；设置页表单优先 |
 
 ## 端点清单
 
@@ -88,18 +92,25 @@ python3 -m venv .venv
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/automations` | 我的任务列表（新→旧） |
-| POST | `/api/automations` | 创建 `{name, task_type, schedule_type, schedule_value, symbols?, enabled?}`（201）；task_type/schedule_type 非法 422 |
-| PATCH | `/api/automations/{id}` | 部分更新（仅本人；无字段 400，不存在 404） |
+| POST | `/api/automations` | 创建 `{name, task_type, schedule_type, schedule_value, symbols?, enabled?, notify_channel?}`（201）；task_type/schedule_type 非法 422；`notify_channel` 非法平台 400。未传时从 prompt「推送渠道/通知渠道/推送到」解析 |
+| PATCH | `/api/automations/{id}` | 部分更新（仅本人；无字段 400，不存在 404）；可改 `notify_channel`（非法 400） |
 | DELETE | `/api/automations/{id}` | 删除（仅本人，204；不存在 404） |
 
 > task_type：W1_WATCH_TIME / W2_WATCH_REASON / W3_CONDITION / W4_PORTFOLIO_REVIEW / W5_INDUSTRY_CHAIN / W6_SCHEDULED_REPORT；
 > schedule_type：cron / interval / daily。一期仅配置 CRUD，**调度执行未接入**（见项目档案遗留）。
 
-### 消息通道（均需 JWT，一期配置占位，不接真实推送）
+### 消息通道（均需 JWT）
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/channels` | 当前用户全部通道；未配置时补齐默认三条 wechat/email/telegram（enabled=false） |
-| PUT | `/api/channels/{type}` | 更新或创建 `{enabled, config?}`；type 仅 wechat/email/telegram（非法 422） |
+| GET | `/api/channels` | 当前用户通道 `[{id,platform,enabled,is_default,bindings,config_meta}]`；密钥脱敏，不含 authCode/appSecret/bot_token |
+| POST | `/api/channels` | 创建 `{platform,config}`；`(user_id,platform)` 已存在则 409。email 自动按 recipients 生成 binding |
+| PATCH | `/api/channels/{id}` | `{enabled?}` 独立开关；`{is_default:true}` 先清该用户其它默认再置本通道（唯一）；`{config?}` 整体覆盖（仅本人；非本人 404） |
+| POST | `/api/channels/{id}/test` | 写 outbox（kind=test）并同步投递；email 按 recipient、飞书/钉钉 webhook POST 一次；微信无 context 返回 200 + expired（不 500）；QQ 走官方机器人 HTTP API |
+| POST | `/api/channels/{id}/bind-start` | 微信：调 iLink get_bot_qrcode，返回 `{qr_url, session, qr_data_url?}`；无全局 bot_token 则 409。飞书 `app_oauth`：`{authorize_url, qr_data_url?}`；`webhook` 模式 400；无 appId/appSecret 409。钉钉 400 |
+| GET | `/api/channels/{id}/bind-status` | 微信：wait / scaned / confirmed / expired。飞书 oauth：`ready` / `bound`（有 binding=bound） |
+| GET | `/api/channels/feishu/callback` | 飞书 OAuth 回调（**无 JWT**）：校验 HMAC `state`，换 token 写 binding，302 `/settings/notifications?feishu=bound\|failed` |
+| POST | `/api/channels/{id}/unbind` | `{binding_id}` 删除绑定 |
+| PUT | `/api/channels/{type}` | **兼容旧设置页**：UPSERT `message_channel`；type 仅 wechat/email/telegram（非法 422） |
 
 ### fin-data 代理
 | 方法 | 路径 | 说明 |
@@ -123,6 +134,33 @@ python3 -m venv .venv
 
 - 数据库：SQLite（`data/myfund.db`），首次启动自动建表；`user` / `watchlist_item` / `automation_task` /
   `message_channel` / `chat_session` 为第一期表，`subscription` 为订阅占位表。
+  消息通道正式表：`notification_channel`（含 `is_default`）/ `notification_binding` / `notification_outbox`。
+  任务表 `automation_task.notify_channel` 存平台名（wechat/feishu/dingtalk/email/qq），v1 无任务级开关。
+- **通知决策链（v1）**：`send_notification(user_id, kind, payload, task_notify_channel=)`
+  1. 任务指定渠道存在且 enabled → 用之（reason=`task`）
+  2. 否则用户默认渠道（`is_default=1` 且 enabled）→ 用之（reason=`default`）
+  3. 否则按启用通道优先级 wechat > dingtalk > feishu > email > qq 取首个（reason=`priority`）
+  4. 无 enabled 通道 → 不写 outbox（reason=`no_channel`）
+  主渠道失败则降级：默认渠道 → 其余 enabled 按优先级逐个试；微信 `expired`（30 分钟窗口）视为不可达，不再重试微信。
+  每次尝试按 binding 写 outbox；任一成功即 `sent`；全部失败 `failed` 并汇总 `last_error`。
+  任务执行收尾（success/failed/waiting_user/waiting_proposal）推送 `kind=run_{status}`，payload 含 task_name / summary(≤120) / `/artifacts?path=&run_id=` / pending。
+- **通道密钥**：`config` 入库原文（无 Fernet 依赖）；API 回传仅 `config_meta`（recipients 数量 / 有无 webhook 等），
+  `authCode` / `appSecret` / `bot_token` / `secret` / `clientSecret` 永不回传。后续升级应用层加密。
+- **QQ 官方机器人接入**（本批代码 + 配置占位 + mock 单测；真实凭据后续实测）：
+  1. 打开 [q.qq.com](https://q.qq.com) 用个人实名入驻，创建机器人，取得 AppID / Token / AppSecret。
+  2. 将机器人拉进目标 QQ 群，记录该群 `group_openid`。
+  3. 环境变量（也可在设置页 QQ 卡表单填写，表单优先）：`MYFUND_QQ_APP_ID`、`MYFUND_QQ_CLIENT_SECRET`、`MYFUND_QQ_GROUP_OPENID`。
+  4. 取 token：`POST https://bots.qq.com/app/getAppAccessToken`（JSON `{appId, clientSecret}` → `{access_token}`，缓存 2h）；推送：`POST https://api.sgroup.qq.com/v2/groups/{group_openid}/messages`（`msg_type=0` 文本）。
+  5. 设置页 QQ 卡已启用（AppID / ClientSecret / 群 openid + 测试按钮），标注「需官方机器人凭据」。
+- **飞书两种模式**：
+  1. **Webhook（默认）**：自定义机器人 URL + 可选加签 `secret`，投递 `POST webhook` 文本消息；无需扫码绑定。
+  2. **扫码绑定（`mode=app_oauth`）**：自建应用 OAuth。设置页填 `appId` / `appSecret` →「保存并生成二维码」→ 扫码授权。
+     - 授权 URL：`https://open.feishu.cn/open-apis/authen/v1/authorize`（`scope=contact:user.base:readonly`，`state={channel_id}.{hmac_sha1[:16]}`）。
+     - 回调：`GET {MYFUND_PUBLIC_BASE_URL}/api/channels/feishu/callback?code=&state=`（无 JWT，凭 HMAC 定位 channel）→ 换 `user_access_token` 写 binding（`open_id` / `name`）→ 302 设置页。
+     - 投递：`app_access_token`（缓存 2h，401 重取一次）+ `POST /open-apis/im/v1/messages?receive_id_type=open_id`。
+     - **生产前置**：飞书开放平台「安全设置 → 重定向 URL」须登记公网 **HTTPS** 回调域名；本机 `127.0.0.1` 仅开发自测。
+- **微信二维码**：`bind-status` / `bind-start` 在首次 confirmed 前返回 `qr_data_url`（后端优先 python `qrcode`，否则 subprocess 调 agim 的 npm `qrcode`；都没有则降级为文本链接）。全局 token：`MYFUND_WECHAT_BOT_TOKEN` 或 `~/.agim/wechat-credentials.json`。
+- **agim_ask `--role`**：`creator` 生成四段任务提示词；`executor` 供已批准自动化任务执行（保留投资分析，去掉「任务构建者」人格，禁止输出 `ask_user` / `proposal`）。对话诊断（`chat.py`）不传 `--role`，仍走 INVEST 沙箱。`automation_runner.run_automation_task` 固定传 `--role executor`。
 - AGIM 诊断通道：`run_agim_diagnosis()` 拼装 `bgjob start <slug> -- bash -c '<内层脚本>'` 命令后台执行
   （见 `app/chat.py`）。内层脚本运行 `scripts/agim_ask.mjs`——standalone Node 脚本，直接 import agim 仓库
   已编译产物（`dist/core/llm/registry.js` 的 loadFromConfig + `dist/plugins/agents/agim-agent/factory.js`

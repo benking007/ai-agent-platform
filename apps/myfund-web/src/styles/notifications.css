@@ -1,0 +1,271 @@
+/* 设置 / 消息通知：豆腐块通道卡 + 黑胶囊 toggle */
+
+.ntf-page {
+  padding-bottom: 40px;
+}
+
+.ntf-tabs {
+  margin: 8px 0 22px;
+}
+
+.ntf-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 18px;
+}
+
+@media (min-width: 700px) {
+  .ntf-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1440px) {
+  .ntf-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.ntf-card {
+  background: #fff;
+  border: none;
+  border-radius: 16px;
+  padding: 20px 20px 18px;
+  box-shadow: 0 1px 3px rgba(20, 20, 20, 0.05);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 168px;
+}
+
+.ntf-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ntf-card-ident {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ntf-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: #111;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ntf-icon svg {
+  display: block;
+}
+
+.ntf-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ntf-card-title {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.ntf-default-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 8px;
+  background: #111;
+  color: #fff;
+}
+
+.ntf-default-btn {
+  height: 34px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.ntf-default-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ntf-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 3px 10px;
+  background: #ececec;
+  color: #666;
+}
+
+.ntf-badge.is-bound {
+  background: #111;
+  color: #fff;
+}
+
+.ntf-badge.is-configuring {
+  background: #111;
+  color: #fff;
+}
+
+.ntf-hint {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--text-sub);
+  line-height: 1.65;
+}
+
+.ntf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.ntf-actions .btn-secondary,
+.ntf-actions .btn-primary {
+  height: 34px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+.ntf-form {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ntf-field-error {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.ntf-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ntf-switch-row .field-label {
+  margin-bottom: 0;
+}
+
+.ntf-recipients {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ntf-recipient {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ntf-recipient .input {
+  flex: 1;
+}
+
+.ntf-notify {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: auto;
+  padding-top: 16px;
+}
+
+.ntf-notify-copy .setting-name {
+  font-size: 14px;
+}
+
+.ntf-notify-copy .setting-desc {
+  font-size: 12px;
+}
+
+.ntf-toggle.is-disabled {
+  opacity: 0.45;
+}
+
+.ntf-toggle.is-disabled .switch-slider {
+  cursor: not-allowed;
+}
+
+.ntf-load-error {
+  margin-bottom: 14px;
+}
+
+.ntf-bind {
+  margin-top: 12px;
+}
+
+.ntf-qr-img {
+  width: 180px;
+  height: 180px;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.ntf-qr-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ntf-qr-link {
+  word-break: break-all;
+  font-size: 13px;
+  color: var(--primary, #111);
+}
+
+.ntf-bind-status {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ntf-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ntf-mode-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid #ddd;
+  background: #fff;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ntf-mode-btn.is-on {
+  background: #111;
+  color: #fff;
+  border-color: #111;
+}

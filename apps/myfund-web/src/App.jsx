@@ -2,9 +2,11 @@ import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { getToken } from './api/client.js';
 import Login from './pages/Login.jsx';
 import Register from './pages/Register.jsx';
-import Dashboard from './pages/Dashboard.jsx';
+import NewTask from './pages/NewTask.jsx';
+import Watchlist from './pages/Watchlist.jsx';
 import Chat from './pages/Chat.jsx';
 import Automations from './pages/Automations.jsx';
+import Artifacts from './pages/Artifacts.jsx';
 import Settings from './pages/Settings.jsx';
 
 function RequireAuth({ children }) {
@@ -24,7 +26,15 @@ export default function App() {
         path="/"
         element={
           <RequireAuth>
-            <Dashboard />
+            <NewTask />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/watchlist"
+        element={
+          <RequireAuth>
+            <Watchlist />
           </RequireAuth>
         }
       />
@@ -45,7 +55,23 @@ export default function App() {
         }
       />
       <Route
+        path="/artifacts"
+        element={
+          <RequireAuth>
+            <Artifacts />
+          </RequireAuth>
+        }
+      />
+      <Route
         path="/settings"
+        element={
+          <RequireAuth>
+            <Settings />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/settings/notifications"
         element={
           <RequireAuth>
             <Settings />

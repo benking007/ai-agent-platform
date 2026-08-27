@@ -15,19 +15,64 @@ CREATE TABLE IF NOT EXISTS user (
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS watchlist_group (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    sort       INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_watchlist_group_user ON watchlist_group(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_watchlist_group_one_default
+    ON watchlist_group(user_id) WHERE is_default = 1;
+
 CREATE TABLE IF NOT EXISTS watchlist_item (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
-    type       TEXT NOT NULL CHECK (type IN ('stock', 'fund')),
+    type       TEXT NOT NULL CHECK (type IN ('stock', 'hk', 'us', 'fund')),
     symbol     TEXT NOT NULL,
     name       TEXT NOT NULL DEFAULT '',
     market     TEXT,
+    exchange   TEXT,
+    group_id   INTEGER REFERENCES watchlist_group(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE (user_id, type, symbol)
+    UNIQUE (user_id, symbol)
 );
 CREATE INDEX IF NOT EXISTS idx_watchlist_item_user_type ON watchlist_item(user_id, type);
+CREATE INDEX IF NOT EXISTS idx_watchlist_item_group ON watchlist_item(group_id);
+
+CREATE TABLE IF NOT EXISTS security_catalog (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    code     TEXT NOT NULL,
+    name     TEXT NOT NULL DEFAULT '',
+    type     TEXT NOT NULL CHECK (type IN ('stock', 'hk', 'us', 'fund')),
+    market   TEXT NOT NULL CHECK (market IN ('CN', 'HK', 'US')),
+    exchange TEXT NOT NULL,
+    kw       TEXT NOT NULL DEFAULT '',
+    UNIQUE (code, type)
+);
+CREATE INDEX IF NOT EXISTS idx_security_catalog_kw ON security_catalog(kw);
+
+CREATE TABLE IF NOT EXISTS quote_cache (
+    symbol     TEXT PRIMARY KEY,
+    item_id    INTEGER,
+    name       TEXT,
+    price      REAL,
+    change     REAL,
+    change_pct REAL,
+    market_cap REAL,
+    day_high   REAL,
+    day_low    REAL,
+    high_52w   REAL,
+    low_52w    REAL,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_quote_cache_item ON quote_cache(item_id);
 
 -- 三期：自动化任务（正式 schema，取代二期占位表）
+-- 四期：status 状态机 + proposal/clarification JSON + 审批时间
 CREATE TABLE IF NOT EXISTS automation_task (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id       INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
@@ -45,9 +90,60 @@ CREATE TABLE IF NOT EXISTS automation_task (
     schedule_value TEXT NOT NULL,
     symbols       TEXT NOT NULL DEFAULT '[]',
     enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    status        TEXT NOT NULL DEFAULT 'draft' CHECK (status IN (
+                      'draft',
+                      'pending_approval',
+                      'active',
+                      'paused',
+                      'rejected',
+                      'completed'
+                  )),
+    proposal      TEXT NOT NULL DEFAULT '{}',
+    clarification TEXT NOT NULL DEFAULT '[]',
+    timezone      TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+    approved_at   TEXT,
+    rejected_reason TEXT NOT NULL DEFAULT '',
+    prompt        TEXT,
+    notify_channel TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_automation_task_user ON automation_task(user_id);
+
+CREATE TABLE IF NOT EXISTS automation_run (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id      INTEGER,
+    user_id      INTEGER,
+    task_name    TEXT,
+    status       TEXT NOT NULL CHECK (status IN (
+                     'success', 'failed', 'running', 'waiting_user',
+                     'waiting_proposal', 'confirmed'
+                 )),
+    trigger      TEXT NOT NULL DEFAULT 'schedule',
+    started_at   TEXT,
+    finished_at  TEXT,
+    output_path  TEXT,
+    output_name  TEXT,
+    error        TEXT,
+    pending_question TEXT,
+    pending_choices  TEXT,
+    confirm_answer   TEXT,
+    confirmed_at     TEXT,
+    pending_proposal TEXT,
+    proposal_status  TEXT,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_automation_run_task ON automation_run(task_id);
+CREATE INDEX IF NOT EXISTS idx_automation_run_user ON automation_run(user_id);
+
+CREATE TABLE IF NOT EXISTS automation_confirm (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id    INTEGER,
+    run_id     INTEGER,
+    question   TEXT,
+    answer     TEXT,
+    created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_automation_confirm_task ON automation_confirm(task_id);
 
 -- 三期：消息通道配置（user_id + channel_type 唯一）
 CREATE TABLE IF NOT EXISTS message_channel (
@@ -60,6 +156,50 @@ CREATE TABLE IF NOT EXISTS message_channel (
     UNIQUE (user_id, channel_type)
 );
 
+CREATE TABLE IF NOT EXISTS notification_channel (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    platform   TEXT NOT NULL CHECK (platform IN (
+                   'wechat', 'feishu', 'dingtalk', 'email', 'qq'
+               )),
+    enabled    INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    config     TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, platform)
+);
+CREATE INDEX IF NOT EXISTS idx_notification_channel_user ON notification_channel(user_id);
+
+CREATE TABLE IF NOT EXISTS notification_binding (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id       INTEGER NOT NULL REFERENCES notification_channel(id) ON DELETE CASCADE,
+    platform         TEXT NOT NULL,
+    platform_user_id TEXT NOT NULL,
+    display_name     TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (channel_id, platform_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_notification_binding_channel ON notification_binding(channel_id);
+
+CREATE TABLE IF NOT EXISTS notification_outbox (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    channel_id    INTEGER REFERENCES notification_channel(id) ON DELETE SET NULL,
+    binding_id    INTEGER REFERENCES notification_binding(id) ON DELETE SET NULL,
+    kind          TEXT NOT NULL,
+    payload       TEXT NOT NULL DEFAULT '{}',
+    status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN (
+                      'pending', 'sent', 'failed', 'expired'
+                  )),
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    last_error    TEXT,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    sent_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notification_outbox_user ON notification_outbox(user_id);
+CREATE INDEX IF NOT EXISTS idx_notification_outbox_status ON notification_outbox(status);
+
 CREATE TABLE IF NOT EXISTS subscription (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id           INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
@@ -70,15 +210,31 @@ CREATE TABLE IF NOT EXISTS subscription (
 );
 
 CREATE TABLE IF NOT EXISTS chat_session (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
-    job_id     TEXT,
-    message    TEXT NOT NULL,
-    symbols    TEXT,
-    status     TEXT NOT NULL DEFAULT 'pending',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id        INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    job_id         TEXT,
+    message        TEXT NOT NULL,
+    symbols        TEXT,
+    status         TEXT NOT NULL DEFAULT 'pending',
+    name           TEXT,
+    is_pinned      INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
+    is_archived    INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+    updated_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    automation_id  INTEGER REFERENCES automation_task(id) ON DELETE SET NULL,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_chat_session_user_job ON chat_session(user_id, job_id);
+CREATE INDEX IF NOT EXISTS idx_chat_session_user_list ON chat_session(user_id, is_archived, is_pinned, updated_at);
+
+CREATE TABLE IF NOT EXISTS chat_message (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES chat_session(id) ON DELETE CASCADE,
+    role       TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content    TEXT NOT NULL,
+    events     TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_message_session ON chat_message(session_id, id);
 """
 
 
@@ -101,11 +257,37 @@ _EXPECTED_COLUMNS = {
     "automation_task": {
         "id", "user_id", "name", "description", "task_type",
         "schedule_type", "schedule_value", "symbols", "enabled", "created_at",
+        "status", "proposal", "clarification", "timezone", "approved_at",
+        "rejected_reason",
     },
     "message_channel": {
         "id", "user_id", "channel_type", "config_json", "enabled", "created_at",
     },
 }
+
+# chat_session 有 chat_message 外键，缺列用 ALTER 补，避免 DROP 级联删消息。
+_CHAT_SESSION_EXTRA_COLUMNS = {
+    "name": "TEXT",
+    "is_pinned": "INTEGER NOT NULL DEFAULT 0",
+    "is_archived": "INTEGER NOT NULL DEFAULT 0",
+    "updated_at": "TEXT",
+    "automation_id": "INTEGER",
+}
+
+
+def _migrate_chat_session_columns(conn: sqlite3.Connection) -> None:
+    """为已有 chat_session 补会话管理列；新库由 SCHEMA 直接建齐。"""
+    rows = conn.execute("PRAGMA table_info(chat_session)").fetchall()
+    if not rows:
+        return
+    actual = {r[1] for r in rows}
+    for col, decl in _CHAT_SESSION_EXTRA_COLUMNS.items():
+        if col not in actual:
+            conn.execute(f"ALTER TABLE chat_session ADD COLUMN {col} {decl}")
+    conn.execute(
+        "UPDATE chat_session SET updated_at = COALESCE(updated_at, created_at, datetime('now')) "
+        "WHERE updated_at IS NULL OR updated_at = ''"
+    )
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -118,11 +300,349 @@ def _migrate(conn: sqlite3.Connection) -> None:
         actual = {r[1] for r in rows}
         if not expected.issubset(actual):
             conn.execute(f"DROP TABLE IF EXISTS {table}")
+    _migrate_chat_session_columns(conn)
+
+
+def _watchlist_item_needs_rebuild(conn: sqlite3.Connection) -> bool:
+    """老库 watchlist_item 缺 group_id/exchange，或 type/唯一约束仍是一期定义。"""
+    rows = conn.execute("PRAGMA table_info(watchlist_item)").fetchall()
+    if not rows:
+        return False
+    cols = {r[1] for r in rows}
+    if "group_id" not in cols or "exchange" not in cols:
+        return True
+    sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='watchlist_item'"
+    ).fetchone()
+    sql = (sql_row[0] if sql_row else "") or ""
+    if "hk" not in sql or "UNIQUE (user_id, type, symbol)" in sql:
+        return True
+    return False
+
+
+def _rebuild_watchlist_item(conn: sqlite3.Connection) -> None:
+    """重建 watchlist_item：扩 type、加 group_id/exchange、唯一约束改为 (user_id, symbol)。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(watchlist_item)").fetchall()}
+    select_exchange = "exchange" if "exchange" in cols else "NULL"
+    select_group = "group_id" if "group_id" in cols else "NULL"
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(
+        """
+        CREATE TABLE watchlist_item_new (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+            type       TEXT NOT NULL CHECK (type IN ('stock', 'hk', 'us', 'fund')),
+            symbol     TEXT NOT NULL,
+            name       TEXT NOT NULL DEFAULT '',
+            market     TEXT,
+            exchange   TEXT,
+            group_id   INTEGER REFERENCES watchlist_group(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE (user_id, symbol)
+        )
+        """
+    )
+    conn.execute(
+        f"""
+        INSERT INTO watchlist_item_new
+            (id, user_id, type, symbol, name, market, exchange, group_id, created_at)
+        SELECT id, user_id, type, symbol, name, market, {select_exchange}, {select_group}, created_at
+        FROM watchlist_item
+        """
+    )
+    conn.execute("DROP TABLE watchlist_item")
+    conn.execute("ALTER TABLE watchlist_item_new RENAME TO watchlist_item")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_watchlist_item_user_type ON watchlist_item(user_id, type)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_watchlist_item_group ON watchlist_item(group_id)"
+    )
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _backfill_watchlist_groups(conn: sqlite3.Connection) -> None:
+    """老数据：每用户建默认组，把 group_id 为空的条目归入默认组。"""
+    user_ids = [
+        r[0]
+        for r in conn.execute(
+            "SELECT DISTINCT user_id FROM watchlist_item WHERE group_id IS NULL"
+        ).fetchall()
+    ]
+    orphans = [
+        r[0]
+        for r in conn.execute(
+            "SELECT id FROM user WHERE id NOT IN (SELECT user_id FROM watchlist_group)"
+            " AND id IN (SELECT DISTINCT user_id FROM watchlist_item)"
+        ).fetchall()
+    ]
+    for uid in sorted(set(user_ids + orphans)):
+        row = conn.execute(
+            "SELECT id FROM watchlist_group WHERE user_id = ? AND is_default = 1",
+            (uid,),
+        ).fetchone()
+        if row is None:
+            cur = conn.execute(
+                "INSERT INTO watchlist_group (user_id, name, is_default, sort) "
+                "VALUES (?, '默认', 1, 0)",
+                (uid,),
+            )
+            gid = cur.lastrowid
+        else:
+            gid = row[0]
+        conn.execute(
+            "UPDATE watchlist_item SET group_id = ? WHERE user_id = ? AND group_id IS NULL",
+            (gid, uid),
+        )
+
+
+def _migrate_watchlist(conn: sqlite3.Connection) -> None:
+    """自选分组改造：新库走 SCHEMA；老库 ALTER/重建 + 默认组回填。"""
+    if _watchlist_item_needs_rebuild(conn):
+        _rebuild_watchlist_item(conn)
+    else:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(watchlist_item)").fetchall()}
+        if cols and "group_id" not in cols:
+            conn.execute("ALTER TABLE watchlist_item ADD COLUMN group_id INTEGER")
+        if cols and "exchange" not in cols:
+            conn.execute("ALTER TABLE watchlist_item ADD COLUMN exchange TEXT")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_watchlist_item_group ON watchlist_item(group_id)"
+        )
+    _backfill_watchlist_groups(conn)
 
 
 def init_db() -> None:
-    """首次启动自动建表（幂等，可重复调用）。"""
+    """首次启动自动建表（幂等，可重复调用）。
+
+    注意顺序：老库 watchlist_item 的列迁移必须先于 SCHEMA 执行，
+    SCHEMA 内含依赖 group_id 的索引创建；SCHEMA 之后再做默认组回填。
+    """
     _ensure_data_dir()
     with get_conn() as conn:
         _migrate(conn)
+        _migrate_watchlist_item_columns(conn)
         conn.executescript(SCHEMA)
+        _backfill_watchlist_groups(conn)
+        _migrate_automation_runtime(conn)
+        _migrate_notification_tables(conn)
+
+
+_AUTOMATION_RUN_CONFIRM_COLUMNS = {
+    "pending_question": "TEXT",
+    "pending_choices": "TEXT",
+    "confirm_answer": "TEXT",
+    "confirmed_at": "TEXT",
+    "pending_proposal": "TEXT",
+    "proposal_status": "TEXT",
+}
+
+_AUTOMATION_RUN_STATUSES_SQL = (
+    "status TEXT NOT NULL CHECK (status IN ("
+    "'success', 'failed', 'running', 'waiting_user', "
+    "'waiting_proposal', 'confirmed'))"
+)
+
+
+def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
+    """幂等：老库 automation_task 补 prompt / notify_channel；automation_run 补 task_name / 确认列；
+    扩 status CHECK；建 automation_confirm。
+
+    不把这些列放进 _EXPECTED_COLUMNS，避免缺列时 DROP 整表丢数据。
+    """
+    rows = conn.execute("PRAGMA table_info(automation_task)").fetchall()
+    cols = {r[1] for r in rows}
+    if cols and "prompt" not in cols:
+        conn.execute("ALTER TABLE automation_task ADD COLUMN prompt TEXT")
+    if cols and "notify_channel" not in cols:
+        conn.execute("ALTER TABLE automation_task ADD COLUMN notify_channel TEXT")
+    run_cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()
+    }
+    if run_cols and "task_name" not in run_cols:
+        conn.execute("ALTER TABLE automation_run ADD COLUMN task_name TEXT")
+        run_cols.add("task_name")
+    for col, decl in _AUTOMATION_RUN_CONFIRM_COLUMNS.items():
+        if run_cols and col not in run_cols:
+            conn.execute(f"ALTER TABLE automation_run ADD COLUMN {col} {decl}")
+            run_cols.add(col)
+    if run_cols:
+        _rebuild_automation_run_if_status_stale(conn)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS automation_confirm ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "task_id INTEGER, run_id INTEGER, question TEXT, answer TEXT, created_at TEXT)"
+    )
+    _relax_automation_confirm_run_id(conn)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_run_task ON automation_run(task_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_run_user ON automation_run(user_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_confirm_task ON automation_confirm(task_id)"
+    )
+
+
+def _relax_automation_confirm_run_id(conn: sqlite3.Connection) -> None:
+    """幂等：若旧库 automation_confirm.run_id 为 NOT NULL，重建为可空（补充信息无 run）。"""
+    info = conn.execute("PRAGMA table_info(automation_confirm)").fetchall()
+    if not info:
+        return
+    run_col = next((r for r in info if r[1] == "run_id"), None)
+    if run_col is None or int(run_col[3] or 0) == 0:
+        return
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(
+        "CREATE TABLE automation_confirm_new ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "task_id INTEGER, run_id INTEGER, question TEXT, answer TEXT, created_at TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO automation_confirm_new "
+        "(id, task_id, run_id, question, answer, created_at) "
+        "SELECT id, task_id, run_id, question, answer, created_at FROM automation_confirm"
+    )
+    conn.execute("DROP TABLE automation_confirm")
+    conn.execute("ALTER TABLE automation_confirm_new RENAME TO automation_confirm")
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
+    """SQLite 无法 ALTER CHECK：老库缺 waiting_user / waiting_proposal 时重建。"""
+    sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_run'"
+    ).fetchone()
+    sql = (sql_row[0] if sql_row else "") or ""
+    if "waiting_user" in sql and "waiting_proposal" in sql:
+        return
+    cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()
+    }
+    if not cols:
+        return
+
+    def src(name: str, fallback: str = "NULL") -> str:
+        return name if name in cols else fallback
+
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(
+        f"""
+        CREATE TABLE automation_run_new (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id      INTEGER,
+            user_id      INTEGER,
+            task_name    TEXT,
+            {_AUTOMATION_RUN_STATUSES_SQL},
+            trigger      TEXT NOT NULL DEFAULT 'schedule',
+            started_at   TEXT,
+            finished_at  TEXT,
+            output_path  TEXT,
+            output_name  TEXT,
+            error        TEXT,
+            pending_question TEXT,
+            pending_choices  TEXT,
+            confirm_answer   TEXT,
+            confirmed_at     TEXT,
+            pending_proposal TEXT,
+            proposal_status  TEXT,
+            created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """
+    )
+    conn.execute(
+        f"""
+        INSERT INTO automation_run_new (
+            id, task_id, user_id, task_name, status, trigger,
+            started_at, finished_at, output_path, output_name, error,
+            pending_question, pending_choices, confirm_answer, confirmed_at,
+            pending_proposal, proposal_status, created_at
+        )
+        SELECT
+            id, {src("task_id")}, {src("user_id")}, {src("task_name")},
+            status, {src("trigger", "'schedule'")},
+            {src("started_at")}, {src("finished_at")},
+            {src("output_path")}, {src("output_name")}, {src("error")},
+            {src("pending_question")}, {src("pending_choices")},
+            {src("confirm_answer")}, {src("confirmed_at")},
+            {src("pending_proposal")}, {src("proposal_status")},
+            {src("created_at", "datetime('now')")}
+        FROM automation_run
+        """
+    )
+    conn.execute("DROP TABLE automation_run")
+    conn.execute("ALTER TABLE automation_run_new RENAME TO automation_run")
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
+_NOTIFICATION_DDL = """
+CREATE TABLE IF NOT EXISTS notification_channel (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    platform   TEXT NOT NULL CHECK (platform IN (
+                   'wechat', 'feishu', 'dingtalk', 'email', 'qq'
+               )),
+    enabled    INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    config     TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, platform)
+);
+CREATE INDEX IF NOT EXISTS idx_notification_channel_user ON notification_channel(user_id);
+
+CREATE TABLE IF NOT EXISTS notification_binding (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id       INTEGER NOT NULL REFERENCES notification_channel(id) ON DELETE CASCADE,
+    platform         TEXT NOT NULL,
+    platform_user_id TEXT NOT NULL,
+    display_name     TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (channel_id, platform_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_notification_binding_channel ON notification_binding(channel_id);
+
+CREATE TABLE IF NOT EXISTS notification_outbox (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    channel_id    INTEGER REFERENCES notification_channel(id) ON DELETE SET NULL,
+    binding_id    INTEGER REFERENCES notification_binding(id) ON DELETE SET NULL,
+    kind          TEXT NOT NULL,
+    payload       TEXT NOT NULL DEFAULT '{}',
+    status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN (
+                      'pending', 'sent', 'failed', 'expired'
+                  )),
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    last_error    TEXT,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    sent_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notification_outbox_user ON notification_outbox(user_id);
+CREATE INDEX IF NOT EXISTS idx_notification_outbox_status ON notification_outbox(status);
+"""
+
+
+def _migrate_notification_tables(conn: sqlite3.Connection) -> None:
+    """幂等：建 notification_channel / binding / outbox；老表补 is_default。"""
+    conn.executescript(_NOTIFICATION_DDL)
+    cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(notification_channel)").fetchall()
+    }
+    if cols and "is_default" not in cols:
+        conn.execute(
+            "ALTER TABLE notification_channel "
+            "ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0"
+        )
+
+
+def _migrate_watchlist_item_columns(conn: sqlite3.Connection) -> None:
+    """仅在 SCHEMA 之前做老表列结构迁移（不建组表、不回填）。"""
+    if _watchlist_item_needs_rebuild(conn):
+        _rebuild_watchlist_item(conn)
+    else:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(watchlist_item)").fetchall()}
+        if cols and "group_id" not in cols:
+            conn.execute("ALTER TABLE watchlist_item ADD COLUMN group_id INTEGER")
+        if cols and "exchange" not in cols:
+            conn.execute("ALTER TABLE watchlist_item ADD COLUMN exchange TEXT")

@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
-"""自选列表（第一期核心）：stock / fund 两类，按 (user_id, type, symbol) 去重。"""
+"""自选分组 / 条目 / 本地搜索 / 行情缓存。"""
 from __future__ import annotations
 
+import asyncio
+import re
+import sqlite3
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -9,73 +12,440 @@ from pydantic import BaseModel, Field
 
 from .auth import get_current_user
 from .db import get_conn
+from .quotes import is_stale, refresh_quotes_for_items
 
 router = APIRouter(prefix="/watchlist", tags=["watchlist"])
+search_router = APIRouter(tags=["search"])
+
+_DEFAULT_GROUP_NAME = "默认"
+_ITEM_TYPES = ("stock", "hk", "us", "fund")
+
+
+class GroupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+
+class GroupPatch(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    is_default: Optional[bool] = None
 
 
 class WatchlistIn(BaseModel):
-    type: str = Field(pattern="^(stock|fund)$")
     symbol: str = Field(min_length=1, max_length=32)
     name: str = Field(default="", max_length=128)
+    type: str = Field(pattern="^(stock|hk|us|fund)$")
     market: Optional[str] = Field(default=None, max_length=16)
+    exchange: Optional[str] = Field(default=None, max_length=16)
+    group_id: Optional[int] = None
+
+
+def _group_dict(row, item_count: int | None = None) -> dict:
+    data = {
+        "id": row["id"],
+        "name": row["name"],
+        "is_default": bool(row["is_default"]),
+        "item_count": (
+            item_count
+            if item_count is not None
+            else int(row["item_count"] if "item_count" in row.keys() else 0)
+        ),
+    }
+    return data
+
+
+def _item_dict(row) -> dict:
+    return {
+        "id": row["id"],
+        "symbol": row["symbol"],
+        "name": row["name"],
+        "type": row["type"],
+        "market": row["market"],
+        "exchange": row["exchange"] if "exchange" in row.keys() else None,
+        "group_id": row["group_id"],
+    }
+
+
+def _group_item_count(conn, group_id: int) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM watchlist_item WHERE group_id = ?", (group_id,)
+    ).fetchone()
+    return int(row["n"] if row else 0)
+
+
+def ensure_default_group(conn, user_id: int) -> dict:
+    row = conn.execute(
+        "SELECT id, name, is_default FROM watchlist_group "
+        "WHERE user_id = ? AND is_default = 1",
+        (user_id,),
+    ).fetchone()
+    if row:
+        return dict(row)
+    # 已有组但无默认：把 sort 最小的升为默认
+    any_row = conn.execute(
+        "SELECT id, name, is_default FROM watchlist_group "
+        "WHERE user_id = ? ORDER BY sort, id LIMIT 1",
+        (user_id,),
+    ).fetchone()
+    if any_row:
+        conn.execute(
+            "UPDATE watchlist_group SET is_default = 1 WHERE id = ? AND user_id = ?",
+            (any_row["id"], user_id),
+        )
+        return {"id": any_row["id"], "name": any_row["name"], "is_default": 1}
+    cur = conn.execute(
+        "INSERT INTO watchlist_group (user_id, name, is_default, sort) VALUES (?, ?, 1, 0)",
+        (user_id, _DEFAULT_GROUP_NAME),
+    )
+    return {"id": cur.lastrowid, "name": _DEFAULT_GROUP_NAME, "is_default": 1}
+
+
+def _get_owned_group(conn, user_id: int, group_id: int):
+    row = conn.execute(
+        "SELECT id, name, is_default, sort FROM watchlist_group "
+        "WHERE id = ? AND user_id = ?",
+        (group_id, user_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="分组不存在")
+    return row
+
+
+def _catalog_lookup(conn, symbol: str, type_: str | None = None):
+    raw = (symbol or "").strip()
+    if not raw:
+        return None
+    body = re.sub(r"^(sh|sz|bj|hk|us)", "", raw, flags=re.I)
+    body = body.split(".")[0]
+    candidates = {raw, raw.upper(), raw.lower(), body, body.upper(), body.lower()}
+    if body.isdigit() and type_ == "hk":
+        candidates.add(body.zfill(5))
+    params = list(candidates)
+    sql = (
+        f"SELECT id, code, name, type, market, exchange FROM security_catalog "
+        f"WHERE lower(code) IN ({','.join('?' * len(params))})"
+    )
+    args: list = [c.lower() for c in params]
+    if type_:
+        sql += " AND type = ?"
+        args.append(type_)
+    sql += " LIMIT 1"
+    return conn.execute(sql, args).fetchone()
+
+
+@router.get("/groups")
+def list_groups(user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        ensure_default_group(conn, user["id"])
+        rows = conn.execute(
+            """
+            SELECT g.id, g.name, g.is_default,
+                   (SELECT COUNT(*) FROM watchlist_item i WHERE i.group_id = g.id) AS item_count
+            FROM watchlist_group g
+            WHERE g.user_id = ?
+            ORDER BY g.is_default DESC, g.sort, g.id
+            """,
+            (user["id"],),
+        ).fetchall()
+    return {"groups": [_group_dict(r) for r in rows]}
+
+
+@router.post("/groups", status_code=201)
+def create_group(body: GroupCreate, user: dict = Depends(get_current_user)):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="name 不能为空")
+    with get_conn() as conn:
+        ensure_default_group(conn, user["id"])
+        exists = conn.execute(
+            "SELECT id FROM watchlist_group WHERE user_id = ? AND name = ?",
+            (user["id"], name),
+        ).fetchone()
+        if exists:
+            raise HTTPException(status_code=409, detail="分组名称已存在")
+        sort_row = conn.execute(
+            "SELECT COALESCE(MAX(sort), 0) AS s FROM watchlist_group WHERE user_id = ?",
+            (user["id"],),
+        ).fetchone()
+        try:
+            cur = conn.execute(
+                "INSERT INTO watchlist_group (user_id, name, is_default, sort) "
+                "VALUES (?, ?, 0, ?)",
+                (user["id"], name, int(sort_row["s"]) + 1),
+            )
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="分组名称已存在")
+        gid = cur.lastrowid
+        row = conn.execute(
+            "SELECT id, name, is_default FROM watchlist_group WHERE id = ?", (gid,)
+        ).fetchone()
+    return _group_dict(row, item_count=0)
+
+
+@router.patch("/groups/{group_id}")
+def patch_group(group_id: int, body: GroupPatch, user: dict = Depends(get_current_user)):
+    if body.name is None and body.is_default is None:
+        raise HTTPException(status_code=400, detail="至少提供 name 或 is_default")
+    with get_conn() as conn:
+        row = _get_owned_group(conn, user["id"], group_id)
+        if body.name is not None:
+            name = body.name.strip()
+            if not name:
+                raise HTTPException(status_code=400, detail="name 不能为空")
+            dup = conn.execute(
+                "SELECT id FROM watchlist_group WHERE user_id = ? AND name = ? AND id != ?",
+                (user["id"], name, group_id),
+            ).fetchone()
+            if dup:
+                raise HTTPException(status_code=409, detail="分组名称已存在")
+            try:
+                conn.execute(
+                    "UPDATE watchlist_group SET name = ? WHERE id = ? AND user_id = ?",
+                    (name, group_id, user["id"]),
+                )
+            except sqlite3.IntegrityError:
+                raise HTTPException(status_code=409, detail="分组名称已存在")
+        if body.is_default is True:
+            conn.execute(
+                "UPDATE watchlist_group SET is_default = 0 WHERE user_id = ?",
+                (user["id"],),
+            )
+            conn.execute(
+                "UPDATE watchlist_group SET is_default = 1 WHERE id = ? AND user_id = ?",
+                (group_id, user["id"]),
+            )
+        elif body.is_default is False and row["is_default"]:
+            raise HTTPException(status_code=400, detail="至少保留一个默认分组")
+        updated = conn.execute(
+            """
+            SELECT g.id, g.name, g.is_default,
+                   (SELECT COUNT(*) FROM watchlist_item i WHERE i.group_id = g.id) AS item_count
+            FROM watchlist_group g WHERE g.id = ?
+            """,
+            (group_id,),
+        ).fetchone()
+    return _group_dict(updated)
+
+
+@router.delete("/groups/{group_id}", status_code=204)
+def delete_group(group_id: int, user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        row = _get_owned_group(conn, user["id"], group_id)
+        if row["is_default"]:
+            raise HTTPException(status_code=403, detail="默认分组不可删除")
+        item_ids = [
+            r[0]
+            for r in conn.execute(
+                "SELECT id FROM watchlist_item WHERE group_id = ? AND user_id = ?",
+                (group_id, user["id"]),
+            ).fetchall()
+        ]
+        if item_ids:
+            placeholders = ",".join("?" * len(item_ids))
+            conn.execute(
+                f"DELETE FROM quote_cache WHERE item_id IN ({placeholders})", item_ids
+            )
+            conn.execute(
+                "DELETE FROM quote_cache WHERE symbol IN "
+                "(SELECT symbol FROM watchlist_item WHERE group_id = ?) "
+                "AND symbol NOT IN (SELECT symbol FROM watchlist_item WHERE group_id != ?)",
+                (group_id, group_id),
+            )
+            conn.execute(
+                "DELETE FROM watchlist_item WHERE group_id = ? AND user_id = ?",
+                (group_id, user["id"]),
+            )
+        conn.execute(
+            "DELETE FROM watchlist_group WHERE id = ? AND user_id = ?",
+            (group_id, user["id"]),
+        )
+    return None
+
+
+@router.get("/quotes")
+async def list_quotes(
+    group_id: Optional[int] = Query(default=None),
+    user: dict = Depends(get_current_user),
+):
+    with get_conn() as conn:
+        if group_id is None:
+            group = ensure_default_group(conn, user["id"])
+            group_id = group["id"]
+        else:
+            _get_owned_group(conn, user["id"], group_id)
+        items = conn.execute(
+            """
+            SELECT wi.id, wi.symbol, wi.name, wi.type, wi.market, wi.exchange, wi.group_id,
+                   qc.price, qc.change, qc.change_pct, qc.market_cap,
+                   qc.day_high, qc.day_low, qc.high_52w, qc.low_52w, qc.updated_at
+            FROM watchlist_item wi
+            LEFT JOIN quote_cache qc ON qc.symbol = wi.symbol
+            WHERE wi.user_id = ? AND wi.group_id = ?
+            ORDER BY wi.id
+            """,
+            (user["id"], group_id),
+        ).fetchall()
+        payload_items = []
+        need_refresh = False
+        latest = None
+        refresh_src = []
+        for r in items:
+            stale_row = is_stale(r["updated_at"])
+            if stale_row:
+                need_refresh = True
+            if r["updated_at"] and (latest is None or r["updated_at"] > latest):
+                latest = r["updated_at"]
+            payload_items.append(
+                {
+                    "id": r["id"],
+                    "symbol": r["symbol"],
+                    "name": r["name"],
+                    "price": r["price"],
+                    "change": r["change"],
+                    "change_pct": r["change_pct"],
+                    "market_cap": r["market_cap"],
+                    "day_high": r["day_high"],
+                    "day_low": r["day_low"],
+                    "high_52w": r["high_52w"],
+                    "low_52w": r["low_52w"],
+                    "updated_at": r["updated_at"],
+                }
+            )
+            refresh_src.append(dict(r))
+
+    stale = bool(items) and need_refresh
+    if stale:
+        asyncio.create_task(refresh_quotes_for_items(refresh_src, with_52w=True))
+    return {"updated_at": latest, "stale": stale, "items": payload_items}
 
 
 @router.get("")
 def list_watchlist(
-    type: Optional[str] = Query(default=None, pattern="^(stock|fund)$"),
+    group_id: Optional[int] = Query(default=None),
     user: dict = Depends(get_current_user),
 ):
-    """查询自选列表；type 可选（stock|fund），不传返回全部。"""
-    sql = (
-        "SELECT id, type, symbol, name, market, created_at "
-        "FROM watchlist_item WHERE user_id = ?"
-    )
-    args = [user["id"]]
-    if type is not None:
-        sql += " AND type = ?"
-        args.append(type)
-    sql += " ORDER BY created_at DESC, id DESC"
     with get_conn() as conn:
-        rows = conn.execute(sql, args).fetchall()
-    return {"items": [dict(r) for r in rows]}
+        if group_id is None:
+            g = ensure_default_group(conn, user["id"])
+            group_id = g["id"]
+        group_row = _get_owned_group(conn, user["id"], group_id)
+        count = _group_item_count(conn, group_id)
+        rows = conn.execute(
+            "SELECT id, symbol, name, type, market, exchange, group_id "
+            "FROM watchlist_item WHERE user_id = ? AND group_id = ? "
+            "ORDER BY id",
+            (user["id"], group_id),
+        ).fetchall()
+    return {
+        "group": _group_dict(group_row, item_count=count),
+        "items": [_item_dict(r) for r in rows],
+    }
 
 
 @router.post("", status_code=201)
 def add_watchlist(body: WatchlistIn, user: dict = Depends(get_current_user)):
-    """添加自选（按 user+type+symbol 去重，重复返回 409）。"""
     symbol = body.symbol.strip()
     if not symbol:
         raise HTTPException(status_code=400, detail="symbol 不能为空")
+    if body.type not in _ITEM_TYPES:
+        raise HTTPException(status_code=400, detail="type 仅支持 stock|hk|us|fund")
+    name = (body.name or "").strip()
+    market = body.market
+    exchange = body.exchange
     with get_conn() as conn:
+        cat = _catalog_lookup(conn, symbol, body.type)
+        if cat is None:
+            cat = _catalog_lookup(conn, symbol, None)
+        if cat is not None:
+            name = cat["name"] or name
+            exchange = cat["exchange"] or exchange
+            if not market:
+                market = cat["market"]
+        if group_id := body.group_id:
+            _get_owned_group(conn, user["id"], group_id)
+        else:
+            group_id = ensure_default_group(conn, user["id"])["id"]
         exists = conn.execute(
-            "SELECT id FROM watchlist_item WHERE user_id = ? AND type = ? AND symbol = ?",
-            (user["id"], body.type, symbol),
+            "SELECT id FROM watchlist_item WHERE user_id = ? AND symbol = ?",
+            (user["id"], symbol),
         ).fetchone()
         if exists:
             raise HTTPException(status_code=409, detail="该标的已在自选列表中")
-        cur = conn.execute(
-            "INSERT INTO watchlist_item (user_id, type, symbol, name, market) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (user["id"], body.type, symbol, body.name.strip(), body.market),
-        )
+        try:
+            cur = conn.execute(
+                "INSERT INTO watchlist_item "
+                "(user_id, type, symbol, name, market, exchange, group_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (user["id"], body.type, symbol, name, market, exchange, group_id),
+            )
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="该标的已在自选列表中")
         item_id = cur.lastrowid
-    return {
-        "id": item_id,
-        "type": body.type,
-        "symbol": symbol,
-        "name": body.name.strip(),
-        "market": body.market,
-    }
+        row = conn.execute(
+            "SELECT id, symbol, name, type, market, exchange, group_id "
+            "FROM watchlist_item WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+    return _item_dict(row)
 
 
 @router.delete("/{item_id}", status_code=204)
 def delete_watchlist(item_id: int, user: dict = Depends(get_current_user)):
-    """删除自选（仅限本人条目，否则 404）。"""
     with get_conn() as conn:
-        cur = conn.execute(
+        row = conn.execute(
+            "SELECT id, symbol FROM watchlist_item WHERE id = ? AND user_id = ?",
+            (item_id, user["id"]),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="自选条目不存在")
+        conn.execute("DELETE FROM quote_cache WHERE item_id = ?", (item_id,))
+        others = conn.execute(
+            "SELECT 1 FROM watchlist_item WHERE symbol = ? AND id != ?",
+            (row["symbol"], item_id),
+        ).fetchone()
+        if others is None:
+            conn.execute("DELETE FROM quote_cache WHERE symbol = ?", (row["symbol"],))
+        conn.execute(
             "DELETE FROM watchlist_item WHERE id = ? AND user_id = ?",
             (item_id, user["id"]),
         )
-        if cur.rowcount == 0:
-            raise HTTPException(status_code=404, detail="自选条目不存在")
     return None
+
+
+@search_router.get("/search/local")
+def search_local(
+    q: str = Query(..., min_length=1, max_length=64),
+    limit: int = Query(10, ge=1, le=50),
+    user: dict = Depends(get_current_user),
+):
+    """本地 security_catalog 模糊搜索。纯 SQL，绝不调 fin-data。"""
+    raw = q.strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="q 不能为空")
+    like = f"%{raw.lower()}%"
+    prefix = f"{raw.lower()}%"
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT code, name, type, market, exchange
+            FROM security_catalog
+            WHERE type != 'fund' AND (kw LIKE ? OR lower(code) LIKE ? OR lower(name) LIKE ?)
+            ORDER BY
+                CASE WHEN lower(code) LIKE ? THEN 0 ELSE 1 END,
+                CASE WHEN lower(name) LIKE ? THEN 0 ELSE 1 END,
+                code
+            LIMIT ?
+            """,
+            (like, like, like, prefix, like, limit),
+        ).fetchall()
+    return {
+        "items": [
+            {
+                "code": r["code"],
+                "name": r["name"],
+                "type": r["type"],
+                "market": r["market"],
+                "exchange": r["exchange"],
+            }
+            for r in rows
+        ]
+    }

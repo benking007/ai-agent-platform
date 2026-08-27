@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
-"""消息通道配置（需 JWT）。
+"""消息通道旧占位（需 JWT）。
 
-- GET /api/channels            当前用户全部通道；未配置时返回默认三条
-                               wechat / email / telegram（enabled=false）
 - PUT /api/channels/{type}     更新或创建 {enabled, config?}；type 枚举校验（非法 422）
 
 表 message_channel：user_id + channel_type 唯一（UPSERT）。
-一期只做配置占位，不接真实推送。
+真实通道 CRUD / 投递见 app.notify（notification_* 三表）。
+本模块仅保留 PUT，避免设置页开关 404；GET 已由 notify 接管。
 """
 from __future__ import annotations
 
@@ -22,7 +21,6 @@ from .db import get_conn
 router = APIRouter(prefix="/api/channels", tags=["channels"])
 
 ChannelType = Literal["wechat", "email", "telegram"]
-DEFAULT_CHANNELS: tuple = ("wechat", "email", "telegram")
 
 
 class ChannelPut(BaseModel):
@@ -37,30 +35,6 @@ def _row_to_dict(row) -> dict:
         "config": json.loads(row["config_json"] or "{}"),
         "created_at": row["created_at"],
     }
-
-
-@router.get("")
-def list_channels(user: dict = Depends(get_current_user)):
-    """当前用户全部通道。未配置的通道以默认三条（enabled=false）补齐返回。"""
-    with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT * FROM message_channel WHERE user_id = ?", (user["id"],)
-        ).fetchall()
-    configured = {r["channel_type"]: _row_to_dict(r) for r in rows}
-    result = []
-    for ctype in DEFAULT_CHANNELS:
-        if ctype in configured:
-            result.append(configured[ctype])
-        else:
-            result.append(
-                {
-                    "channel_type": ctype,
-                    "enabled": False,
-                    "config": {},
-                    "created_at": None,
-                }
-            )
-    return result
 
 
 @router.put("/{channel_type}")

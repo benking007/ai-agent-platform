@@ -15,11 +15,22 @@ stock dossier 走三层可用性策略（上游聚合端点内部子查询慢，
 from __future__ import annotations
 
 import asyncio
+import re
+from datetime import date, timedelta
 
 import httpx
 from fastapi import APIRouter, HTTPException, Path, Query
 
 from . import config
+
+_PERIOD_MAP = {
+    "1": "1m",
+    "5": "5m",
+    "15": "15m",
+    "30": "30m",
+    "60": "1h",
+}
+_BARS_PER_DAY = {"1": 240, "5": 48, "15": 16, "30": 8, "60": 4}
 
 router = APIRouter(tags=["proxy"])
 
@@ -91,6 +102,151 @@ async def quote_batch(
     if len(parts) > 80:
         raise HTTPException(status_code=400, detail="symbols 最多 80 个")
     return await _proxy_get("/api/v1/realtime/quotes", {"symbols": ",".join(parts)})
+
+
+def _to_xtick_symbol(symbol: str) -> str:
+    """sh600519 / 600519.SH / 600519 / hk00700 → xtick 可识别形式。"""
+    s = symbol.strip()
+    low = s.lower()
+    if low.startswith(("sh", "sz", "bj", "hk", "us")):
+        return low
+    if "." in s:
+        code, mkt = s.split(".", 1)
+        mapped = {"SH": "sh", "SZ": "sz", "BJ": "bj", "HK": "hk"}.get(mkt.upper())
+        return f"{mapped}{code}" if mapped else s
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if len(digits) == 6:
+        return f"sh{digits}" if digits[0] in "569" else f"sz{digits}"
+    if len(digits) == 5:
+        return f"hk{digits}"
+    return s
+
+
+def _map_kline_rows(rows: list, limit: int) -> list[dict]:
+    items: list[dict] = []
+    for row in rows[-limit:]:
+        if not isinstance(row, dict):
+            continue
+        items.append(
+            {
+                "t": row.get("time"),
+                "o": row.get("open"),
+                "h": row.get("high"),
+                "l": row.get("low"),
+                "c": row.get("close"),
+                "v": row.get("volume"),
+            }
+        )
+    return items
+
+
+@router.get("/api/kline")
+async def kline(
+    symbol: str = Query(..., min_length=1, max_length=32),
+    period: str = Query("5", description="分钟周期：1 / 5 / 15 / 30 / 60"),
+    limit: int = Query(80, ge=1, le=500),
+):
+    """代理 fin-data GET /api/v1/xtick/kline-market（多周期分钟 K）。"""
+    key = str(period).strip()
+    xtick_period = _PERIOD_MAP.get(key)
+    if not xtick_period:
+        raise HTTPException(status_code=400, detail="period 仅支持 1/5/15/30/60")
+    per_day = _BARS_PER_DAY.get(key, 48)
+    days = min(31, max(3, (limit // per_day) + 3))
+    end = date.today()
+    start = end - timedelta(days=days)
+    data = await _proxy_get(
+        "/api/v1/xtick/kline-market",
+        {
+            "symbol": _to_xtick_symbol(symbol),
+            "period": xtick_period,
+            "fq": 1,
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+        },
+        timeout=15,
+    )
+    rows = data.get("rows") if isinstance(data, dict) else None
+    items = _map_kline_rows(rows if isinstance(rows, list) else [], limit)
+    return {
+        "symbol": symbol,
+        "period": key,
+        "source": "xtick/kline-market",
+        "items": items,
+        "count": len(items),
+    }
+
+
+def _map_basic_items(data) -> list[dict]:
+    raw = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        ts_code = str(row.get("ts_code") or "")
+        symbol = str(row.get("symbol") or ts_code.split(".")[0] or "")
+        if not symbol:
+            continue
+        out.append(
+            {
+                "symbol": symbol,
+                "name": row.get("name") or "",
+                "ts_code": ts_code,
+                "market": row.get("market") or "",
+            }
+        )
+    return out
+
+
+@router.get("/api/search")
+async def search_symbols(
+    q: str = Query(..., min_length=1, max_length=64),
+    limit: int = Query(10, ge=1, le=50),
+):
+    """代理 fin-data 代码/名称反查：A 股 stock/basic + 港股 hk/basic。"""
+    raw = q.strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="q 不能为空")
+    body = re.sub(r"^(sh|sz|bj|hk|us)", "", raw, flags=re.I)
+    body = body.replace(".", "").strip()
+    items: list[dict] = []
+    source = "tushare/stock/basic"
+
+    if re.fullmatch(r"\d{6}", body):
+        suffixes = [".SH", ".SZ"]
+        if body.startswith(("4", "8")):
+            suffixes.append(".BJ")
+        for suffix in suffixes:
+            data = await _proxy_get(
+                "/api/v1/tushare/stock/basic",
+                {"ts_code": f"{body}{suffix}", "limit": 1},
+            )
+            items.extend(_map_basic_items(data))
+            if items:
+                break
+    elif re.fullmatch(r"\d{5}", body) or raw.lower().startswith("hk"):
+        hk = body.zfill(5) if body.isdigit() else body
+        data = await _proxy_get(
+            "/api/v1/tushare/hk/basic",
+            {"ts_code": f"{hk}.HK", "limit": 1},
+        )
+        items.extend(_map_basic_items(data))
+        source = "tushare/hk/basic"
+    else:
+        data = await _proxy_get(
+            "/api/v1/tushare/stock/basic",
+            {"name": raw, "limit": limit},
+        )
+        items.extend(_map_basic_items(data))
+
+    return {
+        "q": raw,
+        "source": source,
+        "items": items[:limit],
+        "count": min(len(items), limit),
+    }
 
 
 @router.get("/api/dossier/stock/{code}")
@@ -304,3 +460,86 @@ async def dossier_fund(code: str = Path(..., min_length=1, max_length=32)):
             timeout=_DOSSIER_TIMEOUT,
         )
     return {"code": code, "nav": nav, "basic": basic}
+
+
+def _digits6(code: str) -> str:
+    m = re.search(r"(\d{6})", code or "")
+    return m.group(1) if m else ""
+
+
+@router.get("/api/moneyflow")
+async def moneyflow(
+    code: str = Query(..., min_length=1, max_length=16),
+    granularity: str = Query("daily", description="daily | minute"),
+):
+    """透传 fin-data ASPD 资金流：daily120（默认）或盘中 minute。"""
+    symbol = _digits6(code)
+    if not symbol:
+        raise HTTPException(status_code=400, detail="code 必须含 6 位 A 股代码")
+    gran = (granularity or "daily").strip().lower()
+    path = "/api/v1/aspd/moneyflow/minute" if gran == "minute" else "/api/v1/aspd/moneyflow/daily120"
+    try:
+        data = await _proxy_get(path, {"code": symbol}, timeout=20)
+    except HTTPException:
+        if gran == "minute":
+            data = await _proxy_get("/api/v1/aspd/moneyflow/daily120", {"code": symbol}, timeout=20)
+            if isinstance(data, dict):
+                data = {**data, "fallback_from": "minute_unavailable"}
+        else:
+            raise
+    return {"code": symbol, "granularity": gran, "source": f"fin-data{path}", "data": data}
+
+
+@router.get("/api/research")
+async def research(
+    code: str = Query(..., min_length=1, max_length=16),
+    max_pages: int = Query(1, ge=1, le=5),
+):
+    """透传 fin-data ASPD 研报列表。"""
+    symbol = _digits6(code)
+    if not symbol:
+        raise HTTPException(status_code=400, detail="code 必须含 6 位 A 股代码")
+    data = await _proxy_get(
+        "/api/v1/aspd/research/reports",
+        {"code": symbol, "max_pages": max_pages},
+        timeout=20,
+    )
+    return {"code": symbol, "source": "fin-data/api/v1/aspd/research/reports", "data": data}
+
+
+@router.get("/api/news")
+async def news(
+    source: str = Query("flash", description="flash | global"),
+    limit: int = Query(8, ge=1, le=50),
+    q: str = Query("", max_length=64),
+):
+    """透传同花快讯或东财 7×24 全球资讯。"""
+    src = (source or "flash").strip().lower()
+    if src == "global":
+        data = await _proxy_get("/api/v1/aspd/news/global", {"limit": limit}, timeout=15)
+        return {"source": "fin-data/api/v1/aspd/news/global", "data": data}
+    if q.strip():
+        data = await _proxy_get("/api/v1/sources/ths_flash/search", {"q": q.strip(), "limit": limit})
+        return {"source": "fin-data/api/v1/sources/ths_flash/search", "data": data}
+    data = await _proxy_get("/api/v1/sources/ths_flash/latest", {"limit": limit})
+    return {"source": "fin-data/api/v1/sources/ths_flash/latest", "data": data}
+
+
+@router.get("/api/fund/nav")
+async def fund_nav(
+    ts_code: str = Query(..., min_length=1, max_length=32),
+    limit: int = Query(5, ge=1, le=50),
+):
+    """透传公募/场内基金净值。"""
+    data = await _proxy_get("/api/v1/tushare/fund/nav", {"ts_code": ts_code, "limit": limit})
+    return {"ts_code": ts_code, "source": "fin-data/api/v1/tushare/fund/nav", "data": data}
+
+
+@router.get("/api/etf/daily")
+async def etf_daily(
+    ts_code: str = Query(..., min_length=1, max_length=32),
+    limit: int = Query(5, ge=1, le=50),
+):
+    """透传 ETF 日线。"""
+    data = await _proxy_get("/api/v1/tushare/etf/daily", {"ts_code": ts_code, "limit": limit})
+    return {"ts_code": ts_code, "source": "fin-data/api/v1/tushare/etf/daily", "data": data}

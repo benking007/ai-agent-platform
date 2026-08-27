@@ -1,0 +1,2113 @@
+# -*- coding: utf-8 -*-
+"""消息通道：配置 CRUD + 适配器投递 + outbox（JWT 当前用户）。
+
+密钥入库原文、回传脱敏（authCode / appSecret / bot_token / secret / clientSecret 永不回传）。
+后续升级应用层加密。qq 走官方机器人 HTTP API（凭据占位，单测 mock）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import os
+import smtplib
+import sqlite3
+import subprocess
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+from email.mime.text import MIMEText
+from io import BytesIO
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional, Protocol, runtime_checkable
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field, StrictBool
+
+from . import config
+from .auth import get_current_user
+from .db import get_conn
+
+router = APIRouter(prefix="/api/channels", tags=["channels"])
+
+Platform = Literal["wechat", "feishu", "dingtalk", "email", "qq"]
+PLATFORM_PRIORITY = ("wechat", "dingtalk", "feishu", "email", "qq")
+VALID_PLATFORMS = frozenset(PLATFORM_PRIORITY)
+NOTIFY_CHANNEL_KEYWORDS = ("推送渠道", "通知渠道", "推送到")
+NOTIFY_CHANNEL_ALIASES = {
+    "微信": "wechat",
+    "wechat": "wechat",
+    "ilink": "wechat",
+    "飞书": "feishu",
+    "feishu": "feishu",
+    "钉钉": "dingtalk",
+    "dingtalk": "dingtalk",
+    "丁丁": "dingtalk",
+    "邮件": "email",
+    "邮箱": "email",
+    "email": "email",
+    "mail": "email",
+    "smtp": "email",
+    "qq": "qq",
+}
+MAX_DELIVERIES = 20
+PLACEHOLDER_HINT = "该平台适配器尚未实现，后续版本支持"
+ILINK_SESSION_EXPIRED = -14
+CONTEXT_TTL_SEC = 30 * 60
+WECHAT_EXPIRED_HINT = "微信 30 分钟激活窗口已过期，请先给机器人发一条消息后再试"
+WECHAT_NO_TOKEN_HINT = (
+    "微信 bot_token 未配置（MYFUND_WECHAT_BOT_TOKEN 或 ~/.agim/wechat-credentials.json）"
+)
+ILINK_CHANNEL_VERSION = "1.0.0"
+QQ_TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
+QQ_API_BASE = "https://api.sgroup.qq.com"
+QQ_TOKEN_TTL_SEC = 2 * 60 * 60
+QQ_NO_GROUP_HINT = "未配置群 openid（groupOpenId），请先填写 QQ 官方机器人所在群的开放 ID"
+QQ_NO_CRED_HINT = "缺少 appId / clientSecret（通道配置或 MYFUND_QQ_APP_ID / MYFUND_QQ_CLIENT_SECRET）"
+FEISHU_AUTHORIZE_URL = "https://open.feishu.cn/open-apis/authen/v1/authorize"
+FEISHU_OAUTH_TOKEN_URL = "https://open.feishu.cn/open-apis/authen/v2/oauth/token"
+FEISHU_APP_TOKEN_URL = "https://open.feishu.cn/open-apis/auth/v3/app_access_token/internal"
+FEISHU_IM_MESSAGE_URL = "https://open.feishu.cn/open-apis/im/v1/messages"
+FEISHU_OAUTH_SCOPE = "contact:user.base:readonly"
+FEISHU_TOKEN_TTL_SEC = 2 * 60 * 60
+FEISHU_WEBHOOK_NO_BIND = "webhook 模式无需扫码绑定"
+FEISHU_OAUTH_NEED_APP = "请先配置 appId/appSecret 并切换扫码绑定模式"
+FEISHU_OAUTH_UNBOUND = "未绑定飞书用户，请先扫码授权"
+_QR_NODE_SCRIPT = (
+    "import QRCode from 'qrcode';"
+    "const t = process.env.MYFUND_QR_TEXT || '';"
+    "process.stdout.write(await QRCode.toDataURL(t));"
+)
+
+# ---------------------------------------------------------------------------
+# Domain
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Message:
+    title: str
+    body: str = ""
+    link: str = ""
+
+    def text(self) -> str:
+        parts = [p for p in (self.body, self.link) if p]
+        return "\n".join(parts) if parts else self.title
+
+
+@dataclass
+class SendResult:
+    ok: bool
+    error: Optional[str] = None
+    detail: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Channel:
+    id: int
+    user_id: int
+    platform: str
+    enabled: bool
+    config: Dict[str, Any]
+    is_default: bool = False
+
+
+@dataclass
+class Binding:
+    id: Optional[int]
+    channel_id: int
+    platform: str
+    platform_user_id: str
+    display_name: str
+
+
+@runtime_checkable
+class ChannelAdapter(Protocol):
+    def send(
+        self, channel: Channel, binding: Optional[Binding], message: Message
+    ) -> SendResult: ...
+
+
+def feishu_webhook_sign(timestamp: str, secret: str) -> str:
+    """飞书自定义机器人加签：HMAC-SHA256(key=timestamp\\nsecret)，空消息，Base64。"""
+    string_to_sign = f"{timestamp}\n{secret}"
+    digest = hmac.new(string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()
+    return base64.b64encode(digest).decode("utf-8")
+
+
+def public_base_url() -> str:
+    return (
+        os.getenv("MYFUND_PUBLIC_BASE_URL")
+        or os.getenv("APP_BASE_URL")
+        or getattr(config, "APP_BASE_URL", "")
+        or "http://127.0.0.1:8010"
+    ).rstrip("/")
+
+
+def _app_secret() -> str:
+    return (
+        os.getenv("APP_SECRET")
+        or os.getenv("MYFUND_APP_SECRET")
+        or getattr(config, "APP_SECRET", "")
+        or getattr(config, "JWT_SECRET", "")
+        or "myfund-dev-secret-change-me"
+    )
+
+
+def feishu_oauth_state(channel_id: int, secret: Optional[str] = None) -> str:
+    """state = {channel_id}.{hmac_sha1_hex(channel_id, APP_SECRET)[:16]}"""
+    key = (secret if secret is not None else _app_secret()).encode("utf-8")
+    digest = hmac.new(key, str(int(channel_id)).encode("utf-8"), hashlib.sha1).hexdigest()
+    return f"{int(channel_id)}.{digest[:16]}"
+
+
+def parse_feishu_oauth_state(state: str, secret: Optional[str] = None) -> Optional[int]:
+    raw = str(state or "").strip()
+    if "." not in raw:
+        return None
+    cid_s, _sig = raw.split(".", 1)
+    if not cid_s.isdigit():
+        return None
+    expected = feishu_oauth_state(int(cid_s), secret)
+    if not hmac.compare_digest(raw, expected):
+        return None
+    return int(cid_s)
+
+
+def feishu_callback_redirect(base_url: str) -> str:
+    return f"{base_url.rstrip('/')}/api/channels/feishu/callback"
+
+
+def feishu_authorize_url(channel: Channel, base_url: str) -> str:
+    """纯函数：飞书自建应用 OAuth 授权 URL（state 含 channel_id + HMAC）。"""
+    cfg = channel.config or {}
+    app_id = str(cfg.get("appId") or cfg.get("app_id") or "").strip()
+    redirect = feishu_callback_redirect(base_url)
+    params = {
+        "app_id": app_id,
+        "redirect_uri": redirect,
+        "scope": FEISHU_OAUTH_SCOPE,
+        "state": feishu_oauth_state(channel.id),
+    }
+    return f"{FEISHU_AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
+
+
+def _feishu_credentials(cfg: Dict[str, Any]) -> tuple[str, str]:
+    data = cfg or {}
+    app_id = str(data.get("appId") or data.get("app_id") or "").strip()
+    secret = str(data.get("appSecret") or data.get("app_secret") or "").strip()
+    return app_id, secret
+
+
+def _feishu_mode(cfg: Dict[str, Any]) -> str:
+    return str((cfg or {}).get("mode") or "webhook").strip() or "webhook"
+
+
+def dingtalk_webhook_sign(timestamp: str, secret: str) -> str:
+    """钉钉自定义机器人加签：HMAC-SHA256(key=secret, msg=timestamp\\nsecret) → Base64 → urlencode。"""
+    string_to_sign = f"{timestamp}\n{secret}"
+    digest = hmac.new(
+        secret.encode("utf-8"),
+        string_to_sign.encode("utf-8"),
+        digestmod=hashlib.sha256,
+    ).digest()
+    return urllib.parse.quote_plus(base64.b64encode(digest).decode("utf-8"))
+
+
+def _webhook_url(config: Dict[str, Any]) -> str:
+    cfg = config or {}
+    return str(cfg.get("webhook") or cfg.get("webhookUrl") or cfg.get("webhook_url") or "").strip()
+
+
+def _normalize_webhook_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(config or {})
+    url = _webhook_url(out)
+    if url:
+        out["webhook"] = url
+    if not out.get("mode"):
+        out["mode"] = "webhook"
+    return out
+
+
+def _ilink_base_url() -> str:
+    return (
+        os.getenv("MYFUND_ILINK_BASE_URL")
+        or getattr(config, "MYFUND_ILINK_BASE_URL", "")
+        or "https://ilinkai.weixin.qq.com"
+    ).rstrip("/")
+
+
+def _wechat_poll_enabled() -> bool:
+    explicit = os.getenv("MYFUND_WECHAT_POLL_ENABLED")
+    if explicit is not None and explicit.strip() != "":
+        return explicit.strip().lower() in ("1", "true", "yes", "on")
+    sched = os.getenv("MYFUND_SCHEDULER_ENABLED")
+    if sched is not None and sched.strip().lower() in ("0", "false", "no", "off"):
+        return False
+    return True
+
+
+def resolve_wechat_bot_token() -> Optional[str]:
+    env = (
+        os.getenv("MYFUND_WECHAT_BOT_TOKEN")
+        or getattr(config, "MYFUND_WECHAT_BOT_TOKEN", "")
+        or ""
+    ).strip()
+    if env:
+        return env
+    path = Path(getattr(config, "AGIM_HOME", os.path.expanduser("~/.agim"))) / "wechat-credentials.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    token = str(data.get("bot_token") or "").strip()
+    return token or None
+
+
+def _ilink_auth_headers(token: str) -> Dict[str, str]:
+    uin = int.from_bytes(os.urandom(4), "big")
+    return {
+        "Content-Type": "application/json",
+        "AuthorizationType": "ilink_bot_token",
+        "Authorization": f"Bearer {token}",
+        "X-WECHAT-UIN": base64.b64encode(str(uin).encode("utf-8")).decode("utf-8"),
+    }
+
+
+def _is_expired(result: SendResult) -> bool:
+    return bool(result.detail.get("status") == "expired")
+
+
+def _result_status(result: SendResult) -> str:
+    if result.ok:
+        return "sent"
+    if _is_expired(result):
+        return "expired"
+    return "failed"
+
+
+def _smtp_error_code(exc: BaseException) -> Optional[int]:
+    code = getattr(exc, "smtp_code", None)
+    try:
+        return int(code) if code is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _smtp_error_text(exc: BaseException) -> str:
+    """Map SMTP/socket failures to readable Chinese; unmapped keep original."""
+    raw = (str(exc) or "").strip() or exc.__class__.__name__
+    code = _smtp_error_code(exc)
+    if isinstance(exc, smtplib.SMTPAuthenticationError) or code in (432, 454, 530, 534, 535):
+        return "认证失败，请检查授权码"
+    if isinstance(exc, smtplib.SMTPRecipientsRefused) or (
+        isinstance(exc, smtplib.SMTPResponseException)
+        and not isinstance(exc, smtplib.SMTPSenderRefused)
+        and code in (511, 550, 551, 553)
+    ):
+        return "收件人无效"
+    if isinstance(
+        exc,
+        (
+            smtplib.SMTPConnectError,
+            smtplib.SMTPServerDisconnected,
+            TimeoutError,
+            ConnectionError,
+            BrokenPipeError,
+        ),
+    ) or code in (421,):
+        return "SMTP 连接失败，请检查地址/端口/SSL 设置"
+    if isinstance(exc, OSError):
+        return "SMTP 连接失败，请检查地址/端口/SSL 设置"
+    return raw
+
+
+class EmailAdapter:
+    def send(
+        self, channel: Channel, binding: Optional[Binding], message: Message
+    ) -> SendResult:
+        cfg = channel.config or {}
+        to_addr = (binding.platform_user_id if binding else "") or ""
+        if not to_addr:
+            recips = _email_recipients(cfg)
+            to_addr = recips[0] if recips else ""
+        if not to_addr:
+            return SendResult(ok=False, error="无收件人")
+        host = str(cfg.get("smtpHost") or "").strip()
+        if not host:
+            return SendResult(ok=False, error="缺少 smtpHost")
+        from_addr = str(cfg.get("fromAddr") or "").strip()
+        if not from_addr:
+            return SendResult(ok=False, error="缺少 fromAddr")
+        use_ssl = bool(cfg.get("useSSL", True))
+        try:
+            port = int(cfg.get("smtpPort") or (465 if use_ssl else 587))
+        except (TypeError, ValueError):
+            return SendResult(ok=False, error="smtpPort 非法")
+        auth_code = str(cfg.get("authCode") or "")
+        msg = MIMEText(message.text(), "plain", "utf-8")
+        msg["Subject"] = message.title or "myfund 通知"
+        msg["From"] = from_addr
+        msg["To"] = to_addr
+        try:
+            smtp: smtplib.SMTP
+            if use_ssl:
+                smtp = smtplib.SMTP_SSL(host, port, timeout=15)
+            else:
+                smtp = smtplib.SMTP(host, port, timeout=15)
+                smtp.starttls()
+            try:
+                if auth_code:
+                    smtp.login(from_addr, auth_code)
+                smtp.sendmail(from_addr, [to_addr], msg.as_string())
+            finally:
+                try:
+                    smtp.quit()
+                except Exception:
+                    pass
+            return SendResult(ok=True, detail={"recipient": to_addr})
+        except Exception as exc:
+            return SendResult(ok=False, error=_smtp_error_text(exc))
+
+
+class FeishuWebhookAdapter:
+    """飞书：webhook 自定义机器人 + 自建应用 OAuth（open_id 发消息）。"""
+
+    def __init__(self) -> None:
+        self._app_access_token: Optional[str] = None
+        self._token_app_id: str = ""
+        self._token_expires_at: float = 0.0
+
+    def invalidate_token(self) -> None:
+        self._app_access_token = None
+        self._token_app_id = ""
+        self._token_expires_at = 0.0
+
+    def _token_fresh(self, app_id: str) -> bool:
+        return bool(
+            self._app_access_token
+            and self._token_app_id == app_id
+            and time.time() < self._token_expires_at
+        )
+
+    def _store_token(self, app_id: str, token: str, expires_in: Any) -> None:
+        try:
+            ttl = int(expires_in)
+        except (TypeError, ValueError):
+            ttl = FEISHU_TOKEN_TTL_SEC
+        if ttl <= 0:
+            ttl = FEISHU_TOKEN_TTL_SEC
+        ttl = min(ttl, FEISHU_TOKEN_TTL_SEC)
+        self._app_access_token = token
+        self._token_app_id = app_id
+        self._token_expires_at = time.time() + max(ttl - 60, 1)
+
+    def fetch_app_access_token(self, app_id: str, app_secret: str) -> str:
+        payload = {"app_id": app_id, "app_secret": app_secret}
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.post(FEISHU_APP_TOKEN_URL, json=payload)
+        try:
+            body = resp.json()
+        except Exception:
+            body = {}
+        if resp.status_code >= 400:
+            raise RuntimeError(f"feishu token HTTP {resp.status_code}")
+        data = body.get("data") if isinstance(body.get("data"), dict) else body
+        token = str(
+            (data or {}).get("app_access_token")
+            or (body or {}).get("app_access_token")
+            or ""
+        ).strip()
+        if not token:
+            raise RuntimeError(str((body or {}).get("msg") or "feishu 无 app_access_token"))
+        expire = (data or {}).get("expire") or (body or {}).get("expire") or FEISHU_TOKEN_TTL_SEC
+        self._store_token(app_id, token, expire)
+        return token
+
+    def ensure_app_access_token(self, app_id: str, app_secret: str, force: bool = False) -> str:
+        if not force and self._token_fresh(app_id):
+            return str(self._app_access_token)
+        return self.fetch_app_access_token(app_id, app_secret)
+
+    def _post_im_text(self, token: str, open_id: str, text: str) -> httpx.Response:
+        payload = {
+            "receive_id": open_id,
+            "msg_type": "text",
+            "content": json.dumps({"text": text}, ensure_ascii=False),
+        }
+        headers = {"Authorization": f"Bearer {token}"}
+        with httpx.Client(timeout=10.0) as client:
+            return client.post(
+                FEISHU_IM_MESSAGE_URL,
+                params={"receive_id_type": "open_id"},
+                json=payload,
+                headers=headers,
+            )
+
+    def _send_oauth(
+        self, channel: Channel, binding: Optional[Binding], message: Message
+    ) -> SendResult:
+        cfg = channel.config or {}
+        app_id, app_secret = _feishu_credentials(cfg)
+        if not app_id or not app_secret:
+            return SendResult(ok=False, error=FEISHU_OAUTH_NEED_APP)
+        open_id = str(binding.platform_user_id if binding else "").strip()
+        if not open_id:
+            return SendResult(ok=False, error=FEISHU_OAUTH_UNBOUND)
+        text = message.text() or message.title
+        try:
+            token = self.ensure_app_access_token(app_id, app_secret)
+            resp = self._post_im_text(token, open_id, text)
+            if resp.status_code == 401:
+                self.invalidate_token()
+                token = self.ensure_app_access_token(app_id, app_secret, force=True)
+                resp = self._post_im_text(token, open_id, text)
+            try:
+                body = resp.json()
+            except Exception:
+                body = {"text": (resp.text or "")[:200]}
+            if resp.status_code >= 400:
+                err = ""
+                if isinstance(body, dict):
+                    err = str(body.get("msg") or body.get("message") or "")
+                return SendResult(
+                    ok=False,
+                    error=err or f"feishu HTTP {resp.status_code}",
+                    detail={"status_code": resp.status_code},
+                )
+            code = body.get("code") if isinstance(body, dict) else None
+            if code not in (None, 0):
+                return SendResult(
+                    ok=False,
+                    error=str(body.get("msg") or body.get("message") or f"feishu code={code}"),
+                    detail={"code": code},
+                )
+            return SendResult(ok=True, detail={"status_code": resp.status_code})
+        except Exception as exc:
+            return SendResult(ok=False, error=str(exc) or exc.__class__.__name__)
+
+    def send(
+        self, channel: Channel, binding: Optional[Binding], message: Message
+    ) -> SendResult:
+        cfg = channel.config or {}
+        if _feishu_mode(cfg) == "app_oauth":
+            return self._send_oauth(channel, binding, message)
+        webhook = _webhook_url(cfg)
+        if not webhook:
+            return SendResult(ok=False, error="缺少 webhook")
+        payload: Dict[str, Any] = {
+            "msg_type": "text",
+            "content": {"text": message.text() or message.title},
+        }
+        secret = str(cfg.get("secret") or "")
+        if secret:
+            ts = str(int(time.time()))
+            payload["timestamp"] = ts
+            payload["sign"] = feishu_webhook_sign(ts, secret)
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                resp = client.post(webhook, json=payload)
+            body: Any
+            try:
+                body = resp.json()
+            except Exception:
+                body = {"text": (resp.text or "")[:200]}
+            if resp.status_code >= 400:
+                return SendResult(
+                    ok=False,
+                    error=f"webhook HTTP {resp.status_code}",
+                    detail={"status_code": resp.status_code},
+                )
+            code = body.get("code") if isinstance(body, dict) else None
+            if code not in (None, 0):
+                return SendResult(
+                    ok=False,
+                    error=str(body.get("msg") or f"feishu code={code}"),
+                    detail={"code": code},
+                )
+            return SendResult(ok=True, detail={"status_code": resp.status_code})
+        except Exception as exc:
+            return SendResult(ok=False, error=str(exc) or exc.__class__.__name__)
+
+
+FeishuAdapter = FeishuWebhookAdapter
+
+
+class DingtalkWebhookAdapter:
+    def send(
+        self, channel: Channel, binding: Optional[Binding], message: Message
+    ) -> SendResult:
+        cfg = channel.config or {}
+        webhook = _webhook_url(cfg)
+        if not webhook:
+            return SendResult(ok=False, error="缺少 webhook")
+        secret = str(cfg.get("secret") or "")
+        url = webhook
+        if secret:
+            ts = str(int(time.time() * 1000))
+            sign = dingtalk_webhook_sign(ts, secret)
+            sep = "&" if "?" in url else "?"
+            url = f"{url}{sep}timestamp={ts}&sign={sign}"
+        payload: Dict[str, Any] = {
+            "msgtype": "text",
+            "text": {"content": message.text() or message.title},
+        }
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                resp = client.post(url, json=payload)
+            try:
+                body = resp.json()
+            except Exception:
+                body = {"text": (resp.text or "")[:200]}
+            if resp.status_code >= 400:
+                return SendResult(
+                    ok=False,
+                    error=f"webhook HTTP {resp.status_code}",
+                    detail={"status_code": resp.status_code},
+                )
+            errcode = body.get("errcode") if isinstance(body, dict) else None
+            if errcode not in (None, 0):
+                return SendResult(
+                    ok=False,
+                    error=str(body.get("errmsg") or f"dingtalk errcode={errcode}"),
+                    detail={"errcode": errcode},
+                )
+            return SendResult(ok=True, detail={"status_code": resp.status_code})
+        except Exception as exc:
+            return SendResult(ok=False, error=str(exc) or exc.__class__.__name__)
+
+
+def _qq_group_openid(cfg: Dict[str, Any], binding: Optional[Binding] = None) -> str:
+    if binding and str(binding.platform_user_id or "").strip():
+        return str(binding.platform_user_id).strip()
+    data = cfg or {}
+    return str(
+        data.get("groupOpenId")
+        or data.get("group_openid")
+        or os.getenv("MYFUND_QQ_GROUP_OPENID")
+        or getattr(config, "MYFUND_QQ_GROUP_OPENID", "")
+        or ""
+    ).strip()
+
+
+def _qq_credentials(cfg: Dict[str, Any]) -> tuple[str, str]:
+    data = cfg or {}
+    app_id = str(
+        data.get("appId")
+        or data.get("app_id")
+        or os.getenv("MYFUND_QQ_APP_ID")
+        or getattr(config, "MYFUND_QQ_APP_ID", "")
+        or ""
+    ).strip()
+    secret = str(
+        data.get("clientSecret")
+        or data.get("client_secret")
+        or os.getenv("MYFUND_QQ_CLIENT_SECRET")
+        or getattr(config, "MYFUND_QQ_CLIENT_SECRET", "")
+        or ""
+    ).strip()
+    return app_id, secret
+
+
+class QqOfficialAdapter:
+    """QQ 官方机器人：getAppAccessToken + 群文本消息。凭据可走通道 config 或环境变量。"""
+
+    def __init__(self) -> None:
+        self._access_token: Optional[str] = None
+        self._token_app_id: str = ""
+        self._token_expires_at: float = 0.0
+
+    def invalidate_token(self) -> None:
+        self._access_token = None
+        self._token_app_id = ""
+        self._token_expires_at = 0.0
+
+    def _token_fresh(self, app_id: str) -> bool:
+        return bool(
+            self._access_token
+            and self._token_app_id == app_id
+            and time.time() < self._token_expires_at
+        )
+
+    def _store_token(self, app_id: str, token: str, expires_in: Any) -> None:
+        try:
+            ttl = int(expires_in)
+        except (TypeError, ValueError):
+            ttl = QQ_TOKEN_TTL_SEC
+        if ttl <= 0:
+            ttl = QQ_TOKEN_TTL_SEC
+        ttl = min(ttl, QQ_TOKEN_TTL_SEC)
+        self._access_token = token
+        self._token_app_id = app_id
+        self._token_expires_at = time.time() + max(ttl - 60, 1)
+
+    def fetch_access_token(self, app_id: str, client_secret: str) -> str:
+        payload = {"appId": app_id, "clientSecret": client_secret}
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.post(QQ_TOKEN_URL, json=payload)
+        try:
+            body = resp.json()
+        except Exception:
+            body = {}
+        if resp.status_code >= 400:
+            raise RuntimeError(f"qq token HTTP {resp.status_code}")
+        token = str((body or {}).get("access_token") or "").strip()
+        if not token:
+            raise RuntimeError(str((body or {}).get("message") or "qq token 无 access_token"))
+        self._store_token(app_id, token, (body or {}).get("expires_in") or QQ_TOKEN_TTL_SEC)
+        return token
+
+    def ensure_access_token(self, app_id: str, client_secret: str, force: bool = False) -> str:
+        if not force and self._token_fresh(app_id):
+            return str(self._access_token)
+        return self.fetch_access_token(app_id, client_secret)
+
+    def _auth_headers(self, app_id: str, token: str) -> Dict[str, str]:
+        return {
+            "Authorization": f"QQBot {token}",
+            "X-Union-Appid": app_id,
+        }
+
+    def _post_group_message(
+        self, app_id: str, token: str, group_openid: str, text: str
+    ) -> httpx.Response:
+        url = f"{QQ_API_BASE}/v2/groups/{group_openid}/messages"
+        payload = {"msg_type": 0, "content": text}
+        with httpx.Client(timeout=10.0) as client:
+            return client.post(url, json=payload, headers=self._auth_headers(app_id, token))
+
+    def send(
+        self, channel: Channel, binding: Optional[Binding], message: Message
+    ) -> SendResult:
+        cfg = channel.config or {}
+        app_id, secret = _qq_credentials(cfg)
+        if not app_id or not secret:
+            return SendResult(ok=False, error=QQ_NO_CRED_HINT)
+        group_openid = _qq_group_openid(cfg, binding)
+        if not group_openid:
+            return SendResult(ok=False, error=QQ_NO_GROUP_HINT)
+        text = message.text() or message.title
+        try:
+            token = self.ensure_access_token(app_id, secret)
+            resp = self._post_group_message(app_id, token, group_openid, text)
+            if resp.status_code == 401:
+                self.invalidate_token()
+                token = self.ensure_access_token(app_id, secret, force=True)
+                resp = self._post_group_message(app_id, token, group_openid, text)
+            try:
+                body = resp.json()
+            except Exception:
+                body = {"text": (resp.text or "")[:200]}
+            if resp.status_code >= 400:
+                err = ""
+                if isinstance(body, dict):
+                    err = str(body.get("message") or body.get("msg") or "")
+                return SendResult(
+                    ok=False,
+                    error=err or f"qq HTTP {resp.status_code}",
+                    detail={"status_code": resp.status_code},
+                )
+            code = body.get("code") if isinstance(body, dict) else None
+            if code not in (None, 0):
+                return SendResult(
+                    ok=False,
+                    error=str(body.get("message") or body.get("msg") or f"qq code={code}"),
+                    detail={"code": code},
+                )
+            return SendResult(ok=True, detail={"status_code": resp.status_code})
+        except Exception as exc:
+            return SendResult(ok=False, error=str(exc) or exc.__class__.__name__)
+
+
+def _resolve_agim_qrcode_lib() -> Optional[Path]:
+    hints: List[str] = []
+    raw = (os.getenv("AGIM_LIB") or "").strip()
+    if raw:
+        hints.append(raw)
+    hints.extend(
+        [
+            "/root/workspace/agim/node_modules",
+            "/root/workspace/agim",
+        ]
+    )
+    for hint in hints:
+        path = Path(hint)
+        if (path / "qrcode" / "package.json").exists():
+            return path
+        nested = path / "node_modules"
+        if (nested / "qrcode" / "package.json").exists():
+            return nested
+    return None
+
+
+def _render_qr_via_python(qr_url: str) -> Optional[str]:
+    try:
+        import qrcode  # type: ignore
+    except Exception:
+        return None
+    try:
+        img = qrcode.make(qr_url)
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/png;base64,{b64}" if b64 else None
+    except Exception:
+        return None
+
+
+def _node_qr_cmd(exe: str) -> List[str]:
+    name = Path(exe).name.lower()
+    if name in ("bun", "bun.exe"):
+        return [exe, "-e", _QR_NODE_SCRIPT]
+    return [exe, "--input-type=module", "-e", _QR_NODE_SCRIPT]
+
+
+def _render_qr_via_node(qr_url: str) -> Optional[str]:
+    lib = _resolve_agim_qrcode_lib()
+    if lib is None:
+        return None
+    env = dict(os.environ)
+    env["MYFUND_QR_TEXT"] = qr_url
+    env["NODE_PATH"] = str(lib)
+    env["AGIM_LIB"] = str(lib)
+    cwd = str(lib.parent)
+    seen: set[str] = set()
+    candidates = [
+        (os.getenv("MYFUND_AGIM_NODE") or getattr(config, "AGIM_NODE", "") or "").strip(),
+        "bun",
+        "node",
+    ]
+    for exe in candidates:
+        if not exe or exe in seen:
+            continue
+        seen.add(exe)
+        try:
+            proc = subprocess.run(
+                _node_qr_cmd(exe),
+                env=env,
+                cwd=cwd,
+                capture_output=True,
+                timeout=8,
+                text=True,
+            )
+        except Exception:
+            continue
+        out = (proc.stdout or "").strip()
+        if proc.returncode == 0 and out.startswith("data:image"):
+            return out
+    return None
+
+
+def render_qr_data_url(qr_url: Optional[str]) -> Optional[str]:
+    """把绑定链接渲成 data URL。无 python/node qrcode 时返回 None，不抛错。"""
+    text = str(qr_url or "").strip()
+    if not text:
+        return None
+    try:
+        return _render_qr_via_python(text) or _render_qr_via_node(text)
+    except Exception:
+        return None
+
+
+class WechatIlinkAdapter:
+    """iLink 微信 Bot：全局 bot_token + 用户扫码绑定 ilink_user_id + 30 分钟 context。"""
+
+    def __init__(self) -> None:
+        self._context: Dict[str, Dict[str, Any]] = {}
+        self._running = False
+        self._task: Optional[asyncio.Task[Any]] = None
+        self._cursor = ""
+
+    @property
+    def base_url(self) -> str:
+        return _ilink_base_url()
+
+    def set_context(
+        self,
+        user_id: str,
+        token: str,
+        expires_at: Optional[float] = None,
+    ) -> None:
+        now = time.time()
+        self._context[str(user_id)] = {
+            "token": token,
+            "expires_at": float(expires_at) if expires_at is not None else now + CONTEXT_TTL_SEC,
+        }
+
+    def get_context(self, user_id: str) -> Optional[str]:
+        row = self._context.get(str(user_id))
+        if not row:
+            return None
+        if time.time() >= float(row.get("expires_at") or 0):
+            self._context.pop(str(user_id), None)
+            return None
+        return str(row.get("token") or "") or None
+
+    def clear_context(self, user_id: Optional[str] = None) -> None:
+        if user_id is None:
+            self._context.clear()
+            return
+        self._context.pop(str(user_id), None)
+
+    def ingest_updates(self, payload: Dict[str, Any]) -> None:
+        for msg in payload.get("msgs") or []:
+            if not isinstance(msg, dict):
+                continue
+            uid = str(msg.get("from_user_id") or "").strip()
+            tok = str(msg.get("context_token") or "").strip()
+            if uid and tok:
+                self.set_context(uid, tok)
+
+    def start_bind(self) -> Dict[str, str]:
+        url = f"{self.base_url}/ilink/bot/get_bot_qrcode"
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.get(url, params={"bot_type": "3"})
+            resp.raise_for_status()
+            body = resp.json()
+        qr_url = str(
+            body.get("qrcode_img_content") or body.get("qrUrl") or body.get("qr_url") or ""
+        ).strip()
+        session = str(body.get("qrcode") or body.get("session") or "").strip()
+        if not qr_url or not session:
+            raise RuntimeError("iLink 未返回二维码")
+        return {"qr_url": qr_url, "session": session}
+
+    def poll_bind(self, session: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/ilink/bot/get_qrcode_status"
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.get(
+                url,
+                params={"qrcode": session},
+                headers={"iLink-App-ClientVersion": "1"},
+            )
+            resp.raise_for_status()
+            body = resp.json()
+        status = str(body.get("status") or "wait")
+        out: Dict[str, Any] = {"status": status}
+        if status == "confirmed":
+            uid = str(body.get("ilink_user_id") or "").strip()
+            out["ilink_user_id"] = uid
+            out["display_name"] = str(body.get("display_name") or uid)
+        return out
+
+    def send(
+        self, channel: Channel, binding: Optional[Binding], message: Message
+    ) -> SendResult:
+        cfg = channel.config or {}
+        user_id = (
+            (binding.platform_user_id if binding else "")
+            or str(cfg.get("ilink_user_id") or "")
+        ).strip()
+        if not user_id:
+            return SendResult(
+                ok=False,
+                error="未绑定微信用户，请先扫码绑定",
+                detail={"status": "expired"},
+            )
+        context_token = self.get_context(user_id)
+        if not context_token:
+            return SendResult(
+                ok=False,
+                error=WECHAT_EXPIRED_HINT,
+                detail={"status": "expired"},
+            )
+        bot_token = resolve_wechat_bot_token()
+        if not bot_token:
+            return SendResult(ok=False, error=WECHAT_NO_TOKEN_HINT)
+        payload = {
+            "msg": {
+                "from_user_id": "",
+                "to_user_id": user_id,
+                "client_id": f"myfund:{int(time.time() * 1000)}",
+                "message_type": 2,
+                "message_state": 2,
+                "context_token": context_token,
+                "item_list": [
+                    {
+                        "type": 1,
+                        "text_item": {
+                            "text": (message.text() or message.title).replace("\n", "\r\n")
+                        },
+                    }
+                ],
+            },
+            "base_info": {"channel_version": ILINK_CHANNEL_VERSION},
+        }
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    f"{self.base_url}/ilink/bot/sendmessage",
+                    json=payload,
+                    headers=_ilink_auth_headers(bot_token),
+                )
+            try:
+                body = resp.json()
+            except Exception:
+                body = {}
+            if resp.status_code >= 400:
+                return SendResult(
+                    ok=False,
+                    error=f"ilink HTTP {resp.status_code}",
+                    detail={"status_code": resp.status_code},
+                )
+            ret = body.get("ret") if isinstance(body, dict) else None
+            if ret == ILINK_SESSION_EXPIRED:
+                self.clear_context(user_id)
+                return SendResult(
+                    ok=False,
+                    error="SESSION_EXPIRED",
+                    detail={"status": "expired", "ret": ret},
+                )
+            if ret not in (None, 0):
+                return SendResult(
+                    ok=False,
+                    error=str(body.get("errmsg") or f"ilink ret={ret}"),
+                    detail={"ret": ret},
+                )
+            return SendResult(ok=True, detail={"ret": ret})
+        except Exception as exc:
+            return SendResult(ok=False, error=str(exc) or exc.__class__.__name__)
+
+    def start(self) -> None:
+        if self._task is not None or self._running:
+            return
+        if not _wechat_poll_enabled():
+            return
+        if not resolve_wechat_bot_token():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._running = True
+        self._task = loop.create_task(self._poll_loop())
+
+    async def stop(self) -> None:
+        self._running = False
+        task = self._task
+        self._task = None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    async def _poll_loop(self) -> None:
+        last_hb = 0.0
+        while self._running:
+            try:
+                token = resolve_wechat_bot_token()
+                if token:
+                    body = await self._async_get_updates(token)
+                    ret = body.get("ret") if isinstance(body, dict) else None
+                    if ret == ILINK_SESSION_EXPIRED:
+                        self._cursor = ""
+                    elif ret in (None, 0):
+                        self.ingest_updates(body)
+                        buf = body.get("get_updates_buf")
+                        if buf is not None:
+                            self._cursor = str(buf)
+                    now = time.time()
+                    if now - last_hb >= 60:
+                        last_hb = now
+                        await self._async_ping(token)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+            await asyncio.sleep(5)
+
+    async def _async_get_updates(self, token: str) -> Dict[str, Any]:
+        payload = {
+            "get_updates_buf": self._cursor,
+            "base_info": {"channel_version": ILINK_CHANNEL_VERSION},
+        }
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(
+                f"{self.base_url}/ilink/bot/getupdates",
+                json=payload,
+                headers=_ilink_auth_headers(token),
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        return data if isinstance(data, dict) else {}
+
+    async def _async_ping(self, token: str) -> None:
+        uid = next(iter(self._context), "")
+        if not uid:
+            return
+        payload = {
+            "ilink_user_id": uid,
+            "base_info": {"channel_version": ILINK_CHANNEL_VERSION},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                await client.post(
+                    f"{self.base_url}/ilink/bot/getconfig",
+                    json=payload,
+                    headers=_ilink_auth_headers(token),
+                )
+        except Exception:
+            return
+
+
+class AdapterRegistry:
+    def __init__(self) -> None:
+        self._adapters: Dict[str, ChannelAdapter] = {
+            "email": EmailAdapter(),
+            "feishu": FeishuWebhookAdapter(),
+            "dingtalk": DingtalkWebhookAdapter(),
+            "wechat": WechatIlinkAdapter(),
+            "qq": QqOfficialAdapter(),
+        }
+
+    def get(self, platform: str) -> Optional[ChannelAdapter]:
+        return self._adapters.get(platform)
+
+    def set(self, platform: str, adapter: Optional[ChannelAdapter]) -> None:
+        if adapter is None:
+            self._adapters.pop(platform, None)
+        else:
+            self._adapters[platform] = adapter
+
+
+ADAPTER_REGISTRY = AdapterRegistry()
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _parse_config(raw: Any) -> Dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _email_recipients(config: Dict[str, Any]) -> List[str]:
+    recips = config.get("recipients") or []
+    if not isinstance(recips, list):
+        return []
+    out: List[str] = []
+    seen: set[str] = set()
+    for item in recips:
+        addr = str(item or "").strip()
+        key = addr.lower()
+        if addr and key not in seen:
+            seen.add(key)
+            out.append(addr)
+    return out
+
+
+def _validate_config(platform: str, config: Dict[str, Any]) -> None:
+    if platform == "email":
+        recips = _email_recipients(config)
+        if not recips:
+            raise HTTPException(status_code=422, detail="email 通道需要 recipients")
+        if not str(config.get("smtpHost") or "").strip():
+            raise HTTPException(status_code=422, detail="email 通道需要 smtpHost")
+        if not str(config.get("fromAddr") or "").strip():
+            raise HTTPException(status_code=422, detail="email 通道需要 fromAddr")
+        port = config.get("smtpPort")
+        if port is not None:
+            try:
+                int(port)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail="smtpPort 非法") from None
+    elif platform == "feishu":
+        mode = _feishu_mode(config)
+        if mode == "app_oauth":
+            app_id, app_secret = _feishu_credentials(config)
+            if not app_id or not app_secret:
+                raise HTTPException(
+                    status_code=422, detail="feishu 扫码绑定模式需要 appId/appSecret"
+                )
+        elif mode != "webhook":
+            raise HTTPException(
+                status_code=422, detail="feishu 仅支持 mode=webhook 或 mode=app_oauth"
+            )
+        elif not _webhook_url(config):
+            raise HTTPException(
+                status_code=422, detail="feishu webhook 通道需要 webhook"
+            )
+    elif platform == "dingtalk":
+        mode = config.get("mode") or "webhook"
+        if mode != "webhook":
+            raise HTTPException(
+                status_code=422, detail="dingtalk 本批仅支持 mode=webhook"
+            )
+        if not _webhook_url(config):
+            raise HTTPException(
+                status_code=422, detail="dingtalk webhook 通道需要 webhook"
+            )
+    elif platform == "qq":
+        app_id, secret = _qq_credentials(config)
+        group = _qq_group_openid(config)
+        if not app_id:
+            raise HTTPException(
+                status_code=422, detail="qq 通道需要 appId（或环境变量 MYFUND_QQ_APP_ID）"
+            )
+        if not secret:
+            raise HTTPException(
+                status_code=422,
+                detail="qq 通道需要 clientSecret（或环境变量 MYFUND_QQ_CLIENT_SECRET）",
+            )
+        if not group:
+            raise HTTPException(
+                status_code=422,
+                detail="qq 通道需要 groupOpenId（或环境变量 MYFUND_QQ_GROUP_OPENID）",
+            )
+
+
+def config_meta(platform: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    """仅公开非密字段；密钥只暴露有无。"""
+    if platform == "email":
+        return {
+            "recipient_count": len(_email_recipients(config)),
+            "has_auth_code": bool(config.get("authCode")),
+            "has_webhook": False,
+            "smtp_host": config.get("smtpHost"),
+            "smtp_port": config.get("smtpPort"),
+            "use_ssl": config.get("useSSL"),
+            "from_addr": config.get("fromAddr"),
+        }
+    if platform == "feishu":
+        app_id, app_secret = _feishu_credentials(config)
+        return {
+            "mode": _feishu_mode(config),
+            "has_webhook": bool(_webhook_url(config)),
+            "has_secret": bool(config.get("secret")),
+            "has_app_id": bool(app_id),
+            "has_app_secret": bool(app_secret),
+            "app_id": app_id,
+            "recipient_count": 0,
+        }
+    if platform == "dingtalk":
+        return {
+            "mode": config.get("mode") or "webhook",
+            "has_webhook": bool(_webhook_url(config)),
+            "has_secret": bool(config.get("secret")),
+            "recipient_count": 0,
+        }
+    if platform == "wechat":
+        return {
+            "supported": True,
+            "bound": bool(config.get("ilink_user_id")),
+            "has_qr_session": bool(config.get("qr_session")),
+            "recipient_count": 0,
+            "has_webhook": False,
+        }
+    if platform == "qq":
+        group = _qq_group_openid(config)
+        return {
+            "supported": True,
+            "app_id": str(config.get("appId") or config.get("app_id") or ""),
+            "has_client_secret": bool(config.get("clientSecret") or config.get("client_secret")),
+            "group_openid": group,
+            "has_group_openid": bool(group),
+            "recipient_count": 1 if group else 0,
+            "has_webhook": False,
+        }
+    return {
+        "recipient_count": 0,
+        "has_webhook": bool(_webhook_url(config)),
+        "supported": False,
+    }
+
+
+def _row_channel(row: sqlite3.Row) -> Channel:
+    keys = row.keys() if hasattr(row, "keys") else []
+    return Channel(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        platform=row["platform"],
+        enabled=bool(row["enabled"]),
+        config=_parse_config(row["config"]),
+        is_default=bool(row["is_default"]) if "is_default" in keys else False,
+    )
+
+
+def _row_binding(row: sqlite3.Row) -> Binding:
+    return Binding(
+        id=int(row["id"]),
+        channel_id=int(row["channel_id"]),
+        platform=row["platform"],
+        platform_user_id=row["platform_user_id"],
+        display_name=row["display_name"] or "",
+    )
+
+
+def _public_channel(channel: Channel, bindings: List[Binding]) -> Dict[str, Any]:
+    return {
+        "id": channel.id,
+        "platform": channel.platform,
+        "channel_type": channel.platform,
+        "enabled": channel.enabled,
+        "is_default": bool(channel.is_default),
+        "bindings": [
+            {
+                "id": b.id,
+                "platform_user_id": b.platform_user_id,
+                "display_name": b.display_name,
+            }
+            for b in bindings
+        ],
+        "config_meta": config_meta(channel.platform, channel.config),
+    }
+
+
+def _load_channel(conn: sqlite3.Connection, channel_id: int, user_id: int) -> Channel:
+    row = conn.execute(
+        "SELECT * FROM notification_channel WHERE id = ? AND user_id = ?",
+        (channel_id, user_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="通道不存在")
+    return _row_channel(row)
+
+
+def _load_bindings(conn: sqlite3.Connection, channel_id: int) -> List[Binding]:
+    rows = conn.execute(
+        "SELECT * FROM notification_binding WHERE channel_id = ? ORDER BY id",
+        (channel_id,),
+    ).fetchall()
+    return [_row_binding(r) for r in rows]
+
+
+def _sync_email_bindings(
+    conn: sqlite3.Connection, channel_id: int, recipients: List[str]
+) -> None:
+    wanted = {addr.lower(): addr for addr in recipients}
+    existing = conn.execute(
+        "SELECT id, platform_user_id FROM notification_binding WHERE channel_id = ?",
+        (channel_id,),
+    ).fetchall()
+    have = {str(r["platform_user_id"]).lower(): int(r["id"]) for r in existing}
+    for key, addr in wanted.items():
+        if key not in have:
+            conn.execute(
+                "INSERT INTO notification_binding "
+                "(channel_id, platform, platform_user_id, display_name) "
+                "VALUES (?, 'email', ?, ?)",
+                (channel_id, addr, addr),
+            )
+    for key, bid in have.items():
+        if key not in wanted:
+            conn.execute("DELETE FROM notification_binding WHERE id = ?", (bid,))
+
+
+def _sync_qq_binding(conn: sqlite3.Connection, channel_id: int, group_openid: str) -> None:
+    group_openid = (group_openid or "").strip()
+    existing = conn.execute(
+        "SELECT id FROM notification_binding WHERE channel_id = ? ORDER BY id",
+        (channel_id,),
+    ).fetchall()
+    if not group_openid:
+        for row in existing:
+            conn.execute("DELETE FROM notification_binding WHERE id = ?", (int(row["id"]),))
+        return
+    if existing:
+        first_id = int(existing[0]["id"])
+        conn.execute(
+            "UPDATE notification_binding SET platform = 'qq', "
+            "platform_user_id = ?, display_name = ? WHERE id = ?",
+            (group_openid, group_openid, first_id),
+        )
+        for row in existing[1:]:
+            conn.execute("DELETE FROM notification_binding WHERE id = ?", (int(row["id"]),))
+        return
+    conn.execute(
+        "INSERT INTO notification_binding "
+        "(channel_id, platform, platform_user_id, display_name) "
+        "VALUES (?, 'qq', ?, ?)",
+        (channel_id, group_openid, group_openid),
+    )
+
+
+def _alias_to_platform(token: str) -> Optional[str]:
+    raw = (token or "").strip()
+    if not raw:
+        return None
+    mapped = NOTIFY_CHANNEL_ALIASES.get(raw) or NOTIFY_CHANNEL_ALIASES.get(raw.lower())
+    if mapped:
+        return mapped
+    if raw.lower() in VALID_PLATFORMS:
+        return raw.lower()
+    return None
+
+
+def extract_notify_channel(prompt: Optional[str]) -> Optional[str]:
+    """从 prompt 解析「推送渠道/通知渠道/推送到」后的渠道名。无关键词或无效值返回 None。"""
+    text = "" if prompt is None else str(prompt)
+    if not text:
+        return None
+    aliases = tuple(
+        sorted(NOTIFY_CHANNEL_ALIASES.items(), key=lambda kv: len(kv[0]), reverse=True)
+    )
+    for kw in NOTIFY_CHANNEL_KEYWORDS:
+        pos = text.find(kw)
+        if pos < 0:
+            continue
+        rest = text[pos + len(kw) :].lstrip(" \t\r\n：:=，,、.-")
+        if not rest:
+            return None
+        rest_lower = rest.lower()
+        for alias, platform in aliases:
+            if alias.isascii():
+                if rest_lower.startswith(alias.lower()):
+                    return platform
+            elif rest.startswith(alias):
+                return platform
+        return None
+    return None
+
+
+def pick_notify_channel(
+    explicit: Optional[str], prompt: Optional[str]
+) -> Optional[str]:
+    """表单 notify_channel 非空优先；否则从 prompt 解析。"""
+    text = "" if explicit is None else str(explicit).strip()
+    if text:
+        return text
+    return extract_notify_channel(prompt)
+
+
+def coerce_notify_channel(value: Any) -> str:
+    """合法平台或别名 → canonical；非法 raise HTTPException 400。"""
+    text = "" if value is None else str(value).strip()
+    mapped = _alias_to_platform(text)
+    if mapped:
+        return mapped
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"非法通知渠道: {text or '(空)'}，"
+            "可选 wechat / feishu / dingtalk / email / qq"
+        ),
+    )
+
+
+def resolve_channel(
+    user_id: int,
+    task_notify_channel: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> tuple:
+    """决策链：任务指定 → 默认渠道 → 优先级首个 enabled → no_channel。
+
+    返回 (channel_id | None, reason)。
+    """
+
+    def _run(c: sqlite3.Connection):
+        rows = c.execute(
+            "SELECT * FROM notification_channel WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+        channels = [_row_channel(r) for r in rows]
+        enabled = [ch for ch in channels if ch.enabled]
+        if not enabled:
+            return None, "no_channel"
+        wanted = _alias_to_platform(task_notify_channel or "")
+        if wanted:
+            for ch in enabled:
+                if ch.platform == wanted:
+                    return ch.id, "task"
+        for ch in enabled:
+            if ch.is_default:
+                return ch.id, "default"
+        by_plat = {ch.platform: ch for ch in enabled}
+        for plat in PLATFORM_PRIORITY:
+            if plat in by_plat:
+                return by_plat[plat].id, "priority"
+        return enabled[0].id, "priority"
+
+    if conn is not None:
+        return _run(conn)
+    with get_conn() as owned:
+        return _run(owned)
+
+
+def _channel_targets(
+    conn: sqlite3.Connection, channel: Channel
+) -> List[Optional[Binding]]:
+    bindings = _load_bindings(conn, channel.id)
+    if channel.platform == "email":
+        return list(bindings) or [None]
+    if channel.platform in ("feishu", "dingtalk", "wechat", "qq"):
+        return [bindings[0] if bindings else None]
+    return list(bindings) or [None]
+
+
+def _ordered_fallback_channels(
+    channels: List[Channel], primary_id: Optional[int]
+) -> List[Channel]:
+    """指定主渠道 → 默认 → 优先级，去重且仅 enabled。"""
+    enabled = [c for c in channels if c.enabled]
+    seen: set = set()
+    ordered: List[Channel] = []
+
+    def _add(ch: Optional[Channel]) -> None:
+        if ch is None or ch.id in seen:
+            return
+        seen.add(ch.id)
+        ordered.append(ch)
+
+    by_id = {c.id: c for c in enabled}
+    if primary_id is not None:
+        _add(by_id.get(primary_id))
+    for c in enabled:
+        if c.is_default:
+            _add(c)
+    by_plat = {c.platform: c for c in enabled}
+    for plat in PLATFORM_PRIORITY:
+        _add(by_plat.get(plat))
+    for c in enabled:
+        _add(c)
+    return ordered
+
+
+def _message_from_payload(payload: Dict[str, Any]) -> Message:
+    return Message(
+        title=str(payload.get("title") or "myfund 通知"),
+        body=str(payload.get("body") or ""),
+        link=str(payload.get("link") or ""),
+    )
+
+
+def _insert_outbox(
+    conn: sqlite3.Connection,
+    user_id: int,
+    channel_id: int,
+    binding_id: Optional[int],
+    kind: str,
+    payload: Dict[str, Any],
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO notification_outbox "
+        "(user_id, channel_id, binding_id, kind, payload, status, attempt_count) "
+        "VALUES (?, ?, ?, ?, ?, 'pending', 0)",
+        (
+            user_id,
+            channel_id,
+            binding_id,
+            kind,
+            json.dumps(payload, ensure_ascii=False),
+        ),
+    )
+    return int(cur.lastrowid)
+
+
+def _mark_outbox(conn: sqlite3.Connection, outbox_id: int, result: SendResult) -> None:
+    status = _result_status(result)
+    if status == "sent":
+        conn.execute(
+            "UPDATE notification_outbox SET status = 'sent', attempt_count = attempt_count + 1, "
+            "last_error = NULL, sent_at = datetime('now') WHERE id = ?",
+            (outbox_id,),
+        )
+        return
+    conn.execute(
+        "UPDATE notification_outbox SET status = ?, attempt_count = attempt_count + 1, "
+        "last_error = ?, sent_at = NULL WHERE id = ?",
+        (status, (result.error or "发送失败")[:500], outbox_id),
+    )
+
+
+def _deliver_one(
+    conn: sqlite3.Connection,
+    outbox_id: int,
+    channel: Channel,
+    binding: Optional[Binding],
+    message: Message,
+) -> SendResult:
+    adapter = ADAPTER_REGISTRY.get(channel.platform)
+    if adapter is None:
+        result = SendResult(ok=False, error=PLACEHOLDER_HINT)
+        _mark_outbox(conn, outbox_id, result)
+        return result
+    result = adapter.send(channel, binding, message)
+    _mark_outbox(conn, outbox_id, result)
+    return result
+
+
+def _record_delivery(
+    conn: sqlite3.Connection,
+    user_id: int,
+    channel: Channel,
+    binding: Optional[Binding],
+    kind: str,
+    payload: Dict[str, Any],
+    message: Message,
+    sent: List[Dict[str, Any]],
+) -> SendResult:
+    oid = _insert_outbox(
+        conn,
+        user_id,
+        channel.id,
+        binding.id if binding else None,
+        kind,
+        payload,
+    )
+    result = _deliver_one(conn, oid, channel, binding, message)
+    item: Dict[str, Any] = {
+        "outbox_id": oid,
+        "channel_id": channel.id,
+        "platform": channel.platform,
+        "ok": result.ok,
+        "status": _result_status(result),
+        "error": result.error,
+    }
+    if binding is not None:
+        item["recipient"] = binding.platform_user_id
+    sent.append(item)
+    return result
+
+
+def _deliver_channel(
+    conn: sqlite3.Connection,
+    user_id: int,
+    channel: Channel,
+    kind: str,
+    payload: Dict[str, Any],
+    message: Message,
+    sent: List[Dict[str, Any]],
+) -> tuple:
+    """投递一个通道全部 binding。返回 (any_ok, wechat_expired)。"""
+    any_ok = False
+    wechat_expired = False
+    for binding in _channel_targets(conn, channel):
+        if len(sent) >= MAX_DELIVERIES:
+            break
+        result = _record_delivery(
+            conn, user_id, channel, binding, kind, payload, message, sent
+        )
+        if result.ok:
+            any_ok = True
+        if channel.platform == "wechat" and _is_expired(result):
+            wechat_expired = True
+    return any_ok, wechat_expired
+
+
+def send_notification(
+    user_id: int,
+    kind: str,
+    payload: Dict[str, Any],
+    channel_id: Optional[int] = None,
+    ignore_enabled: bool = False,
+    task_notify_channel: Optional[str] = None,
+) -> Dict[str, Any]:
+    """组装 Message，resolve 主渠道投递；失败则按默认/优先级降级（单次 ≤20）。
+
+    channel_id 指定时（测试通道）只打该通道，不走决策链。
+    """
+    message = _message_from_payload(payload)
+    sent: List[Dict[str, Any]] = []
+    reason = ""
+    targeted = channel_id is not None
+    with get_conn() as conn:
+        if targeted:
+            row = conn.execute(
+                "SELECT * FROM notification_channel WHERE id = ? AND user_id = ?",
+                (channel_id, user_id),
+            ).fetchone()
+            channels = [_row_channel(row)] if row else []
+            if not ignore_enabled:
+                channels = [c for c in channels if c.enabled]
+            for channel in channels:
+                _deliver_channel(conn, user_id, channel, kind, payload, message, sent)
+        else:
+            rows = conn.execute(
+                "SELECT * FROM notification_channel WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            all_channels = [_row_channel(r) for r in rows]
+            primary_id, reason = resolve_channel(
+                user_id, task_notify_channel, conn
+            )
+            if primary_id is None:
+                return {"ok": False, "sent": [], "reason": reason}
+            skip_wechat = False
+            for channel in _ordered_fallback_channels(all_channels, primary_id):
+                if skip_wechat and channel.platform == "wechat":
+                    continue
+                any_ok, wechat_expired = _deliver_channel(
+                    conn, user_id, channel, kind, payload, message, sent
+                )
+                if wechat_expired:
+                    skip_wechat = True
+                if any_ok:
+                    break
+            if sent and not any(x["ok"] for x in sent):
+                errors = [str(x.get("error") or "") for x in sent if x.get("error")]
+                summary = " | ".join(e for e in errors if e)[:500]
+                if summary:
+                    conn.execute(
+                        "UPDATE notification_outbox SET last_error = ? WHERE id = ?",
+                        (summary, sent[-1]["outbox_id"]),
+                    )
+                    sent[-1]["error"] = summary
+                reason = "all_failed"
+    if targeted:
+        ok = bool(sent) and all(x["ok"] for x in sent)
+    else:
+        ok = bool(sent) and any(x["ok"] for x in sent)
+    out: Dict[str, Any] = {"ok": ok, "sent": sent}
+    if reason:
+        out["reason"] = reason
+    if not ok:
+        first_err = next((x.get("error") for x in sent if x.get("error")), None)
+        if first_err:
+            out["error"] = first_err
+    return out
+
+
+# ---------------------------------------------------------------------------
+# API models
+# ---------------------------------------------------------------------------
+
+
+class ChannelCreate(BaseModel):
+    platform: Platform
+    config: Dict[str, Any] = Field(default_factory=dict)
+    enabled: Optional[StrictBool] = True
+
+
+class ChannelPatch(BaseModel):
+    enabled: Optional[StrictBool] = None
+    config: Optional[Dict[str, Any]] = None
+    is_default: Optional[StrictBool] = None
+
+
+class UnbindBody(BaseModel):
+    binding_id: int
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+
+@router.get("")
+def list_channels(user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM notification_channel WHERE user_id = ? ORDER BY id",
+            (user["id"],),
+        ).fetchall()
+        out = []
+        for row in rows:
+            channel = _row_channel(row)
+            out.append(_public_channel(channel, _load_bindings(conn, channel.id)))
+    return out
+
+
+@router.post("", status_code=201)
+def create_channel(body: ChannelCreate, user: dict = Depends(get_current_user)):
+    config = dict(body.config or {})
+    if body.platform in ("feishu", "dingtalk"):
+        config = _normalize_webhook_config(config)
+    _validate_config(body.platform, config)
+    enabled = 1 if (body.enabled is None or body.enabled) else 0
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO notification_channel (user_id, platform, enabled, config) "
+                "VALUES (?, ?, ?, ?)",
+                (
+                    user["id"],
+                    body.platform,
+                    enabled,
+                    json.dumps(config, ensure_ascii=False),
+                ),
+            )
+            channel_id = int(cur.lastrowid)
+            if body.platform == "email":
+                _sync_email_bindings(conn, channel_id, _email_recipients(config))
+            elif body.platform == "qq":
+                _sync_qq_binding(conn, channel_id, _qq_group_openid(config))
+            channel = _load_channel(conn, channel_id, user["id"])
+            return _public_channel(channel, _load_bindings(conn, channel_id))
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail="该平台通道已存在") from None
+
+
+@router.patch("/{channel_id}")
+def patch_channel(
+    channel_id: int, body: ChannelPatch, user: dict = Depends(get_current_user)
+):
+    patch = body.model_dump(exclude_unset=True)
+    if not patch:
+        raise HTTPException(status_code=400, detail="未提供任何更新字段")
+    with get_conn() as conn:
+        channel = _load_channel(conn, channel_id, user["id"])
+        sets: List[str] = ["updated_at = datetime('now')"]
+        args: List[Any] = []
+        if "enabled" in patch and patch["enabled"] is not None:
+            sets.append("enabled = ?")
+            args.append(1 if patch["enabled"] else 0)
+        if "is_default" in patch and patch["is_default"] is not None:
+            if patch["is_default"]:
+                conn.execute(
+                    "UPDATE notification_channel SET is_default = 0 WHERE user_id = ?",
+                    (user["id"],),
+                )
+                sets.append("is_default = ?")
+                args.append(1)
+            else:
+                sets.append("is_default = ?")
+                args.append(0)
+        if "config" in patch and patch["config"] is not None:
+            config = dict(patch["config"] or {})
+            if channel.platform in ("feishu", "dingtalk"):
+                config = _normalize_webhook_config(config)
+            _validate_config(channel.platform, config)
+            sets.append("config = ?")
+            args.append(json.dumps(config, ensure_ascii=False))
+            if channel.platform == "email":
+                _sync_email_bindings(conn, channel.id, _email_recipients(config))
+            elif channel.platform == "qq":
+                _sync_qq_binding(conn, channel.id, _qq_group_openid(config))
+        args.append(channel.id)
+        conn.execute(
+            f"UPDATE notification_channel SET {', '.join(sets)} WHERE id = ?",
+            args,
+        )
+        channel = _load_channel(conn, channel_id, user["id"])
+        return _public_channel(channel, _load_bindings(conn, channel.id))
+
+
+@router.post("/{channel_id}/test")
+def test_channel(channel_id: int, user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        channel = _load_channel(conn, channel_id, user["id"])
+    adapter = ADAPTER_REGISTRY.get(channel.platform)
+    if adapter is None:
+        payload = {
+            "title": "myfund 通道测试",
+            "body": "这是一条测试消息",
+            "link": "",
+        }
+        result = send_notification(
+            user["id"], "test", payload, channel_id=channel.id, ignore_enabled=True
+        )
+        raise HTTPException(
+            status_code=501,
+            detail={"message": PLACEHOLDER_HINT, **result},
+        )
+    payload = {
+        "title": "myfund 通道测试",
+        "body": "这是一条测试消息",
+        "link": "",
+    }
+    return send_notification(
+        user["id"], "test", payload, channel_id=channel.id, ignore_enabled=True
+    )
+
+
+def _upsert_feishu_binding(
+    conn: sqlite3.Connection,
+    channel_id: int,
+    platform_user_id: str,
+    display_name: str,
+) -> None:
+    existing = conn.execute(
+        "SELECT id FROM notification_binding WHERE channel_id = ? ORDER BY id",
+        (channel_id,),
+    ).fetchall()
+    if existing:
+        first_id = int(existing[0]["id"])
+        conn.execute(
+            "UPDATE notification_binding SET platform = 'feishu', "
+            "platform_user_id = ?, display_name = ? WHERE id = ?",
+            (platform_user_id, display_name, first_id),
+        )
+        for row in existing[1:]:
+            conn.execute("DELETE FROM notification_binding WHERE id = ?", (int(row["id"]),))
+        return
+    conn.execute(
+        "INSERT INTO notification_binding "
+        "(channel_id, platform, platform_user_id, display_name) "
+        "VALUES (?, 'feishu', ?, ?)",
+        (channel_id, platform_user_id, display_name),
+    )
+
+
+def _load_channel_by_id(conn: sqlite3.Connection, channel_id: int) -> Optional[Channel]:
+    row = conn.execute(
+        "SELECT * FROM notification_channel WHERE id = ?",
+        (channel_id,),
+    ).fetchone()
+    return _row_channel(row) if row is not None else None
+
+
+def _feishu_settings_redirect(status: str, err: Optional[str] = None) -> RedirectResponse:
+    base = public_base_url()
+    qs = f"feishu={status}"
+    if err:
+        qs = f"{qs}&err={urllib.parse.quote(str(err)[:32])}"
+    return RedirectResponse(url=f"{base}/settings/notifications?{qs}", status_code=302)
+
+
+def _unwrap_feishu_token_body(body: Any) -> Dict[str, Any]:
+    if not isinstance(body, dict):
+        return {}
+    data = body.get("data")
+    if isinstance(data, dict):
+        merged = dict(body)
+        merged.update(data)
+        return merged
+    return body
+
+
+def exchange_feishu_user_token(
+    code: str, app_id: str, app_secret: str, redirect_uri: str
+) -> Dict[str, str]:
+    payload = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "app_id": app_id,
+        "app_secret": app_secret,
+        "redirect_uri": redirect_uri,
+    }
+    with httpx.Client(timeout=10.0) as client:
+        resp = client.post(FEISHU_OAUTH_TOKEN_URL, json=payload)
+    try:
+        body = resp.json()
+    except Exception:
+        body = {}
+    if resp.status_code >= 400:
+        raise RuntimeError("token")
+    data = _unwrap_feishu_token_body(body)
+    if data.get("code") not in (None, 0):
+        raise RuntimeError("token")
+    open_id = str(data.get("open_id") or "").strip()
+    if not open_id:
+        raise RuntimeError("user")
+    name = str(data.get("name") or open_id).strip()
+    return {"open_id": open_id, "name": name}
+
+
+def _feishu_bind_start(channel: Channel) -> Dict[str, Any]:
+    mode = _feishu_mode(channel.config)
+    if mode == "webhook":
+        raise HTTPException(status_code=400, detail=FEISHU_WEBHOOK_NO_BIND)
+    if mode != "app_oauth":
+        raise HTTPException(status_code=400, detail="该平台不支持扫码绑定")
+    app_id, app_secret = _feishu_credentials(channel.config)
+    if not app_id or not app_secret:
+        raise HTTPException(status_code=409, detail=FEISHU_OAUTH_NEED_APP)
+    base = public_base_url()
+    authorize_url = feishu_authorize_url(channel, base)
+    out: Dict[str, Any] = {
+        "authorize_url": authorize_url,
+        "redirect_uri": feishu_callback_redirect(base),
+    }
+    qr_data_url = render_qr_data_url(authorize_url)
+    if qr_data_url:
+        out["qr_data_url"] = qr_data_url
+    return out
+
+
+def _upsert_wechat_binding(
+    conn: sqlite3.Connection,
+    channel_id: int,
+    platform_user_id: str,
+    display_name: str,
+) -> None:
+    existing = conn.execute(
+        "SELECT id FROM notification_binding WHERE channel_id = ? ORDER BY id",
+        (channel_id,),
+    ).fetchall()
+    if existing:
+        first_id = int(existing[0]["id"])
+        conn.execute(
+            "UPDATE notification_binding SET platform = 'wechat', "
+            "platform_user_id = ?, display_name = ? WHERE id = ?",
+            (platform_user_id, display_name, first_id),
+        )
+        for row in existing[1:]:
+            conn.execute("DELETE FROM notification_binding WHERE id = ?", (int(row["id"]),))
+        return
+    conn.execute(
+        "INSERT INTO notification_binding "
+        "(channel_id, platform, platform_user_id, display_name) "
+        "VALUES (?, 'wechat', ?, ?)",
+        (channel_id, platform_user_id, display_name),
+    )
+
+
+@router.get("/feishu/callback")
+def feishu_oauth_callback(code: Optional[str] = None, state: Optional[str] = None):
+    """飞书 OAuth 回调：无 JWT，凭 HMAC state 定位 channel 并写 binding。"""
+    channel_id = parse_feishu_oauth_state(str(state or ""))
+    if channel_id is None:
+        raise HTTPException(status_code=403, detail="invalid state")
+    if not str(code or "").strip():
+        return _feishu_settings_redirect("failed", "code")
+    with get_conn() as conn:
+        channel = _load_channel_by_id(conn, channel_id)
+        if channel is None or channel.platform != "feishu":
+            return _feishu_settings_redirect("failed", "channel")
+        if _feishu_mode(channel.config) != "app_oauth":
+            return _feishu_settings_redirect("failed", "mode")
+        app_id, app_secret = _feishu_credentials(channel.config)
+        if not app_id or not app_secret:
+            return _feishu_settings_redirect("failed", "app")
+        redirect_uri = feishu_callback_redirect(public_base_url())
+        try:
+            info = exchange_feishu_user_token(
+                str(code).strip(), app_id, app_secret, redirect_uri
+            )
+        except RuntimeError as exc:
+            return _feishu_settings_redirect("failed", str(exc) or "token")
+        except Exception:
+            return _feishu_settings_redirect("failed", "token")
+        open_id = info["open_id"]
+        name = info["name"]
+        _upsert_feishu_binding(conn, channel.id, open_id, name)
+    return _feishu_settings_redirect("bound")
+
+
+@router.post("/{channel_id}/bind-start")
+def bind_start(channel_id: int, user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        channel = _load_channel(conn, channel_id, user["id"])
+        if channel.platform == "dingtalk":
+            raise HTTPException(status_code=400, detail="钉钉 webhook 无需绑定")
+        if channel.platform == "feishu":
+            return _feishu_bind_start(channel)
+        if channel.platform != "wechat":
+            raise HTTPException(status_code=400, detail="该平台不支持扫码绑定")
+        if not resolve_wechat_bot_token():
+            raise HTTPException(status_code=409, detail=WECHAT_NO_TOKEN_HINT)
+        adapter = ADAPTER_REGISTRY.get("wechat")
+        if not isinstance(adapter, WechatIlinkAdapter):
+            raise HTTPException(status_code=501, detail=PLACEHOLDER_HINT)
+        try:
+            data = adapter.start_bind()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=str(exc) or "iLink 获取二维码失败"
+            ) from exc
+        cfg = dict(channel.config or {})
+        cfg["qr_session"] = data["session"]
+        cfg["qr_url"] = data["qr_url"]
+        conn.execute(
+            "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+            "WHERE id = ?",
+            (json.dumps(cfg, ensure_ascii=False), channel.id),
+        )
+    qr_data_url = render_qr_data_url(data["qr_url"])
+    out: Dict[str, Any] = {"qr_url": data["qr_url"], "session": data["session"]}
+    if qr_data_url:
+        out["qr_data_url"] = qr_data_url
+    return out
+
+
+@router.get("/{channel_id}/bind-status")
+def bind_status(channel_id: int, user: dict = Depends(get_current_user)):
+    with get_conn() as conn:
+        channel = _load_channel(conn, channel_id, user["id"])
+        if channel.platform == "feishu":
+            if _feishu_mode(channel.config) != "app_oauth":
+                raise HTTPException(status_code=400, detail=FEISHU_WEBHOOK_NO_BIND)
+            bindings = _load_bindings(conn, channel.id)
+            if bindings:
+                return {
+                    "status": "bound",
+                    "platform_user_id": bindings[0].platform_user_id,
+                    "display_name": bindings[0].display_name,
+                }
+            return {"status": "ready"}
+        if channel.platform != "wechat":
+            raise HTTPException(status_code=400, detail="该平台不支持扫码绑定")
+        session = str((channel.config or {}).get("qr_session") or "").strip()
+        stored_qr = str((channel.config or {}).get("qr_url") or "").strip()
+        if not session:
+            bindings = _load_bindings(conn, channel.id)
+            if bindings:
+                return {
+                    "status": "confirmed",
+                    "display_name": bindings[0].display_name,
+                    "platform_user_id": bindings[0].platform_user_id,
+                }
+            return {"status": "expired"}
+        adapter = ADAPTER_REGISTRY.get("wechat")
+        if not isinstance(adapter, WechatIlinkAdapter):
+            raise HTTPException(status_code=501, detail=PLACEHOLDER_HINT)
+        try:
+            data = adapter.poll_bind(session)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=str(exc) or "iLink 查询绑定状态失败"
+            ) from exc
+        status = str(data.get("status") or "wait")
+        if status == "confirmed":
+            uid = str(data.get("ilink_user_id") or "").strip()
+            if not uid:
+                raise HTTPException(status_code=502, detail="iLink 未返回 ilink_user_id")
+            name = str(data.get("display_name") or uid)
+            _upsert_wechat_binding(conn, channel.id, uid, name)
+            cfg = dict(channel.config or {})
+            cfg["ilink_user_id"] = uid
+            cfg.pop("qr_session", None)
+            cfg.pop("qr_url", None)
+            conn.execute(
+                "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+                "WHERE id = ?",
+                (json.dumps(cfg, ensure_ascii=False), channel.id),
+            )
+            return {
+                "status": "confirmed",
+                "display_name": name,
+                "platform_user_id": uid,
+            }
+        if status == "expired":
+            cfg = dict(channel.config or {})
+            cfg.pop("qr_session", None)
+            cfg.pop("qr_url", None)
+            conn.execute(
+                "UPDATE notification_channel SET config = ?, updated_at = datetime('now') "
+                "WHERE id = ?",
+                (json.dumps(cfg, ensure_ascii=False), channel.id),
+            )
+            return {"status": status}
+        out: Dict[str, Any] = {"status": status}
+        if stored_qr:
+            out["qr_url"] = stored_qr
+            qr_data_url = render_qr_data_url(stored_qr)
+            if qr_data_url:
+                out["qr_data_url"] = qr_data_url
+        return out
+
+
+@router.post("/{channel_id}/unbind")
+def unbind_channel(
+    channel_id: int, body: UnbindBody, user: dict = Depends(get_current_user)
+):
+    with get_conn() as conn:
+        _load_channel(conn, channel_id, user["id"])
+        row = conn.execute(
+            "SELECT id FROM notification_binding WHERE id = ? AND channel_id = ?",
+            (body.binding_id, channel_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="绑定不存在")
+        conn.execute(
+            "DELETE FROM notification_binding WHERE id = ?", (body.binding_id,)
+        )
+    return {"ok": True, "binding_id": body.binding_id}

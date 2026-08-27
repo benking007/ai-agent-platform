@@ -1,5 +1,6 @@
 # myfund 后端依赖（保持精简，无编译依赖）
 fastapi>=0.100.0
 uvicorn[standard]>=0.22.0
+python-multipart>=0.0.9
 pyjwt>=2.8.0
 httpx>=0.24.0
