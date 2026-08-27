@@ -5,6 +5,7 @@ import AutomationCreateWizard from '../components/AutomationCreateWizard.jsx';
 import AutomationDetailModal from '../components/AutomationDetailModal.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import SupplementModal from '../components/SupplementModal.jsx';
+import TaskSchedulerModal from '../components/TaskSchedulerModal.jsx';
 import { automationsApi } from '../api/client.js';
 import {
   BUILDING_POLL_INTERVAL_MS,
@@ -42,6 +43,7 @@ export default function Automations() {
   const [error, setError] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [detail, setDetail] = useState(null);
+  const [selectedTaskId, setSelectedTaskId] = useState(null);
   const [confirm, setConfirm] = useState(null);
   const [supplementRun, setSupplementRun] = useState(null);
   const [toast, setToast] = useState('');
@@ -358,6 +360,13 @@ export default function Automations() {
                             <button
                               type="button"
                               className="btn-ghost"
+                              onClick={() => setSelectedTaskId(row.id)}
+                            >
+                              调度器
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-ghost"
                               disabled={locked}
                               title={lockTitle}
                               onClick={() => openDetail(row)}
@@ -590,6 +599,12 @@ export default function Automations() {
             loadTasks();
             showToast('任务已创建');
           }}
+        />
+
+        <TaskSchedulerModal
+          open={selectedTaskId != null}
+          task={rows.find((r) => Number(r.id) === Number(selectedTaskId)) || null}
+          onClose={() => setSelectedTaskId(null)}
         />
 
         <AutomationDetailModal

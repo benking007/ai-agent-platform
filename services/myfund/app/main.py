@@ -15,6 +15,7 @@ from .chat import router as chat_router
 from .db import init_db
 from .notify import ADAPTER_REGISTRY
 from .notify import router as notify_router
+from .package_view import router as package_view_router
 from .proxy import close_http_client
 from .proxy import router as proxy_router
 from .scheduler import scheduler_loop
@@ -84,6 +85,7 @@ app.include_router(user_router, prefix="/api")
 app.include_router(watchlist_router, prefix="/api")
 app.include_router(watchlist_search_router, prefix="/api")
 app.include_router(automation_router)  # 路由内已含 /api/automations 前缀
+app.include_router(package_view_router)  # 任务包只读 tree/file
 app.include_router(channels_router)    # 旧 PUT /api/channels/{type}（message_channel 占位）
 app.include_router(notify_router)      # 新 GET/POST/PATCH /api/channels + test/unbind
 app.include_router(proxy_router)  # 路由内已含 /api 前缀

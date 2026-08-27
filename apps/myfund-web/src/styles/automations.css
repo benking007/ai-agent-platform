@@ -1035,3 +1035,265 @@ button.auto-run-status {
     min-width: 0;
   }
 }
+
+/* ---- 调度器只读预览弹窗 ---- */
+:root {
+  --tok-kw: #6d28d9;
+  --tok-str: #0f766e;
+  --tok-com: #9ca3af;
+  --tok-num: #c2410c;
+  --tok-fn: #1d4ed8;
+  --tok-pun: #6b7280;
+  --tok-key: #be185d;
+  --tok-dec: #7c3aed;
+  --tok-md-h: #1d4ed8;
+  --tok-md-b: #111827;
+  --tok-md-c: #0f766e;
+  --tok-md-li: #6b7280;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tok-kw: #c4b5fd;
+    --tok-str: #5eead4;
+    --tok-com: #9ca3af;
+    --tok-num: #fdba74;
+    --tok-fn: #93c5fd;
+    --tok-pun: #9ca3af;
+    --tok-key: #f9a8d4;
+    --tok-dec: #ddd6fe;
+    --tok-md-h: #93c5fd;
+    --tok-md-b: #f3f4f6;
+    --tok-md-c: #5eead4;
+    --tok-md-li: #9ca3af;
+  }
+}
+
+.modal-card.sched-modal {
+  position: relative;
+  width: 1040px;
+  max-width: min(1040px, calc(100vw - 32px));
+  padding: 28px 28px 24px;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
+}
+
+.sched-modal > .wl-close-circle {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 1;
+}
+
+.sched-modal-head {
+  padding-right: 40px;
+  margin-bottom: 16px;
+}
+
+.sched-modal .modal-title {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.sched-empty {
+  min-height: 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--text-sub);
+  gap: 16px;
+}
+
+.sched-empty p {
+  margin: 0;
+}
+
+.sched-split {
+  display: flex;
+  min-height: 420px;
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--card-bg);
+}
+
+.sched-tree-pane {
+  width: 240px;
+  flex: 0 0 240px;
+  border-right: 1px solid var(--border);
+  overflow: auto;
+  padding: 10px 8px;
+  background: var(--content-bg);
+}
+
+.sched-tree-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 10px;
+}
+
+.sched-tree-pane > .sched-tree-list {
+  padding-left: 0;
+}
+
+.sched-tree-node {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.sched-tree-node:hover {
+  background: var(--primary-soft);
+}
+
+.sched-tree-node.is-on {
+  background: var(--primary-soft);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.sched-tree-caret {
+  width: 12px;
+  flex: 0 0 12px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.sched-tree-caret-file {
+  visibility: hidden;
+}
+
+.sched-tree-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sched-tree-size {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.sched-preview-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--card-bg);
+}
+
+.sched-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  min-height: 40px;
+}
+
+.sched-preview-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.sched-copy {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.sched-muted,
+.sched-preview-msg {
+  padding: 16px;
+  color: var(--text-sub);
+  font-size: 13px;
+}
+
+.sched-code {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.sched-gutter {
+  flex: 0 0 auto;
+  text-align: right;
+  padding: 12px 8px 12px 12px;
+  color: var(--text-muted);
+  user-select: none;
+  border-right: 1px solid var(--border);
+  background: var(--content-bg);
+}
+
+.sched-pre {
+  margin: 0;
+  padding: 12px 16px;
+  flex: 1;
+  white-space: pre;
+  overflow: visible;
+}
+
+.sched-pre code {
+  font-family: inherit;
+}
+
+.tok-kw { color: var(--tok-kw); font-weight: 600; }
+.tok-str { color: var(--tok-str); }
+.tok-com { color: var(--tok-com); font-style: italic; }
+.tok-num { color: var(--tok-num); }
+.tok-fn { color: var(--tok-fn); }
+.tok-pun { color: var(--tok-pun); }
+.tok-key { color: var(--tok-key); }
+.tok-dec { color: var(--tok-dec); }
+.tok-md-h { color: var(--tok-md-h); font-weight: 700; }
+.tok-md-b { color: var(--tok-md-b); font-weight: 700; }
+.tok-md-c { color: var(--tok-md-c); }
+.tok-md-li { color: var(--tok-md-li); }
+
+@media (max-width: 767px) {
+  .modal-card.sched-modal {
+    width: auto;
+    padding: 20px 16px 16px;
+  }
+
+  .sched-split {
+    flex-direction: column;
+    min-height: 360px;
+  }
+
+  .sched-tree-pane {
+    width: 100%;
+    flex: 0 0 auto;
+    max-height: 160px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+}

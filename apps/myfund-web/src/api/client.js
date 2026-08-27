@@ -258,6 +258,9 @@ export const automationsApi = {
       content,
       rerun: Boolean(rerun),
     }),
+  packageTree: (id) => api.get(`/automations/${id}/package/tree`),
+  packageFile: (id, path) =>
+    api.get(`/automations/${id}/package/file?path=${encodeURIComponent(path)}`),
 };
 
 // 产物文档（按用户隔离的 artifacts 目录）
