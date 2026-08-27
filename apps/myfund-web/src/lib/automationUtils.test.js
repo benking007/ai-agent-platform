@@ -48,6 +48,7 @@ import {
   canOpenAutomationDetail,
   canMutateAutomation,
   canRunAutomation,
+  canRebuildAutomation,
   hasBuildingTasks,
 } from './automationUtils.js';
 
@@ -197,6 +198,9 @@ describe('status + runs helpers', () => {
     assert.equal(canMutateAutomation({ status: 'failed' }), true);
     assert.equal(canRunAutomation({ status: 'building' }), false);
     assert.equal(canRunAutomation({ status: 'failed' }), false);
+    assert.equal(canRebuildAutomation({ status: 'failed' }), true);
+    assert.equal(canRebuildAutomation({ status: 'building' }), false);
+    assert.equal(canRebuildAutomation({ status: 'active' }), false);
     assert.equal(canRunAutomation({ status: 'active', enabled: true }), true);
 
     assert.equal(hasBuildingTasks([{ status: 'active' }, { status: 'building' }]), true);

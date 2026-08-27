@@ -12,6 +12,7 @@ import {
   RUNS_PAGE_SIZE,
   canMutateAutomation,
   canOpenAutomationDetail,
+  canRebuildAutomation,
   canRunAutomation,
   formatRunTime,
   hasBuildingTasks,
@@ -189,6 +190,17 @@ export default function Automations() {
       startRunsPoll(row.id, known);
     } catch (err) {
       showToast(err.message || '立即运行失败');
+    }
+  };
+
+  const rebuildFromCard = async (row) => {
+    if (!canRebuildAutomation(row)) return;
+    try {
+      await automationsApi.rebuild(row.id);
+      showToast('已重新开始构建，请稍候');
+      await loadTasks({ silent: true });
+    } catch (err) {
+      showToast(err.message || '重建失败');
     }
   };
 
@@ -370,6 +382,15 @@ export default function Automations() {
                             >
                               执行
                             </button>
+                            {canRebuildAutomation(row) && (
+                              <button
+                                type="button"
+                                className="btn-ghost"
+                                onClick={() => rebuildFromCard(row)}
+                              >
+                                重建
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="btn-ghost"

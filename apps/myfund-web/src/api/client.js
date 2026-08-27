@@ -230,6 +230,7 @@ export const automationsApi = {
   remove: (id) => api.del(`/automations/${id}`),
   approve: (id) => api.post(`/automations/${id}/approve`, {}),
   reject: (id, reason) => api.post(`/automations/${id}/reject`, reason ? { reason } : {}),
+  rebuild: (id) => api.post(`/automations/${id}/rebuild`, {}),
   run: (id) => api.post(`/automations/${id}/run`, {}),
   generate: (payload) => api.post('/automations/generate', payload),
   listRuns: ({ task_id, limit, offset } = {}) => {

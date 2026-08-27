@@ -63,6 +63,10 @@ export function canRunAutomation(row) {
   return !isBuilding(row) && !isBuildFailed(row);
 }
 
+export function canRebuildAutomation(row) {
+  return isBuildFailed(row);
+}
+
 export function hasBuildingTasks(rows) {
   return (Array.isArray(rows) ? rows : []).some(isBuilding);
 }
