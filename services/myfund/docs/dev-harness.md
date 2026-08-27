@@ -9,7 +9,7 @@
 
 | 场景 | 命令 | 何时用 |
 |---|---|---|
-| 后端全量单测（22 模块，子进程隔离） | `./run_tests.sh` | 改了 `app/` 或 `tests/`；提交 / 派工结束前 |
+| 后端全量单测（24 模块，子进程隔离） | `./run_tests.sh` | 改了 `app/` 或 `tests/`；提交 / 派工结束前 |
 | 单文件 / 单模块 | `./run_tests.sh app/tests/test_build_planner.py` 或 `.venv/bin/python -m unittest app.tests.test_build_planner -q` | 只动一个模块，先快速红绿 |
 | Ruff lint（忽略存量风格 UP009 等） | `.venv/bin/ruff check app --select E,F --ignore UP009,E402,E501,F401,F841` | 新增/改 Python 后；与 `verify.sh` 阶段 1 一致 |
 | Ruff 格式检查 | `.venv/bin/ruff format --check app` | 看现有树是否已格式化；**存量约 30+ 文件未对齐，勿借此批量改应用代码** |

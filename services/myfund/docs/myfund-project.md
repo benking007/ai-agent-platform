@@ -19,8 +19,8 @@ myfund 是面向个人投资者的 AI 投研监控产品，构建于 ai-agent-pl
 | 自选股 | ✅ 完成 | 自选 CRUD + 看板行情（一次批量拉取实时行情） |
 | 自选基金 | ✅ 完成 | 自选 CRUD + 净值看板（fund/nav + fund/basic 拼装） |
 | 快速诊断 chat | ✅ 完成 | 个股/基金自然语言诊断 + AI 报告（真实 agim harness + bgjob，非降级态） |
-| 自动化 | ✅ 基础完成 | W1–W6 任务配置 CRUD（`/api/automations`）；**调度执行未接入**（遗留） |
-| 消息通道 | ⏳ 占位 | wechat/email/telegram 配置 CRUD（`/api/channels`），不接真实推送 |
+| 自动化 | ✅ 完整（v1.2） | 异步创建 + 状态机 + 脚本化执行 + 通知闭环（详见「v1.2 迭代记录」） |
+| 消息通道 | ✅ 完整（v1.2） | 5 通道（邮件/飞书/钉钉/微信/QQ）+ 绑定/扫码/outbox/决策链 |
 | 注册/登录 | ✅ 完成 | 本地用户名密码（PBKDF2）+ Google OAuth（未配置凭据时 501 占位） |
 | 订阅 | ⏳ 占位 | subscription 表 + 权益字段占位，无计费/支付 |
 
@@ -146,3 +146,43 @@ chat 启用三步：`agim start`（装 bgjob wrapper）→ `.env` 设 `MYFUND_AG
 - 顺手项：`GET /api/chat/jobs/{id}` 增加 `answer` 字段（解析日志 JSON，无则 null），仅改 `app/chat.py`；重跑 R09 验证 answer 正常返回（str，653 字符，含价格/估值事实）。
 
 遗留观察：回归测试账号留在 `data/myfund.db`（可删库重建）；服务回归期间以 bgjob 守护运行、已停。
+
+## v1.2 自动化完整化与脚本化（2026-08-27）
+
+### 本批完成
+
+| 能力 | 说明 |
+|---|---|
+| 异步创建收口 | 任何入口（自定义/模板/chat 提案批准/run-proposal 新建）→ 立即 201 `building` → 后台构建（prompt + 任务包，10min 超时）→ `active`/`failed`（可 rebuild） |
+| 任务状态机 | `ALLOWED_TRANSITIONS` 集中校验：draft/pending_approval/building/active/paused/failed/rejected/completed；非法迁移 409；调度仅扫 `enabled=1 AND status=active` |
+| 任务脚本化（M1/M2） | 任务包 `data/tasks/{id}/`（task.json + scripts/）；脚本协议 stdout 单行 JSON；tasksdk 数据面白名单（fin-data 8000 + iFund 8003）；creator 规划自动生成包（LLM 抽参数 + 模板组装 + py_compile + dry-run） |
+| 推送体系 | 5 通道投递 + outbox + 决策链（任务指定>默认>优先级）；executor 人格（禁 ask_user/proposal）+ summarize 提炼（IM 只推结论、无链接、不截断）；产物有效性校验（半成品不标成功） |
+| 调度器查看器 | 任务卡「调度器」→ 弹窗（左任务包目录树 / 右只读代码着色预览）；后端只读 API（归属校验 + realpath 防穿越 + 白名单 + 256KB） |
+| 编码 harness | `scripts/verify.sh`（ruff+单测+前端 build+node 测试一站式）、`scripts/smoke_e2e.sh`（8010 端到端冒烟）、`docs/dev-harness.md` |
+
+### 新增关键决定
+
+| # | 决定 | 理由 |
+|---|---|---|
+| D11 | 创建全部异步（building 状态） | 生成 prompt/任务包耗时，同步会卡 UI；构建中禁编辑/执行/删除/详情（409） |
+| D12 | 脚本仅 tasksdk + 标准库（决策 A） | 安全白名单：禁裸网络/写文件；脚本更新走 creator 重规划 |
+| D13 | judge 单轮（role=judge 空工具面） | 语义条件判读不探索；解析不出 hit 当未命中静默 |
+| D14 | failed 任务可 rebuild | `POST /{id}/rebuild` → building 重新构建（前端卡片已加按钮） |
+| D15 | 模板预写 prompt 优先 | 模板创建省一次 LLM 调用；无模板才由 creator 生成 |
+| D16 | 构建超时 10min → failed | 防进程重启后 building 永挂；`build_started_at` 列（老库 ALTER 兼容） |
+
+### 验收摘要（2026-08-27）
+
+- 后端单测 **24 模块全绿**（`./run_tests.sh`）；前端 `node --test` **91/91**；`verify.sh` 全量 PASS（58s）
+- `smoke_e2e.sh` 6/6 PASS（health → 登录 → 创建 → 立即 building → ≤90s active → prompt 非空 → 清理）
+- 真实端到端：任务「盯住苹果股票的价格」创建 → building（详情/run 409 ✓）→ active + prompt 1746 字 + 任务包自动落盘（params 抽取全对：AAPL/US/below/300/30m）
+- 安全实测：package/file 路径穿越 → 400；他人任务 → 404
+- git：`7782ab8`（通知体系+M1）、`ce55f56`（异步创建+M2）、`96d3d1a`（原子化收口+harness）、`544d3c8`（调度器查看器）、`4763a24`（重建按钮）、`d0624xx`（文档完善）
+
+### 遗留
+
+- `rejected_reason` 同时承载构建错误（计划加独立 `error` 列或前缀约定）
+- `ruff format` 存量 ~32 文件未对齐（verify 计 WARN 不挡门禁；后续单独 format chore）
+- 前端「重建」按钮已上；chat 提案卡片 building 轮询已上（列表接口绕开详情 409）
+- 真实通道凭据（邮件/飞书/QQ/微信激活）实测暂缓，待凭据到位
+- 旧任务（无脚本包）仍走 LLM harness 路径，M4 迁移可后续批量做

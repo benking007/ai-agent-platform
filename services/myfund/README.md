@@ -1,7 +1,7 @@
 # myfund 后端
 
-自选股 / 自选基金 + 诊断自动化（第一期后端）。FastAPI 服务，端口 **8010**
-（原 8002 已被 resonance.service 常驻占用，故迁移至 8010；PRD 8.3 中的 8002 以实际部署为准），
+自选股 / 自选基金 + 自动化任务（异步创建 → 脚本化执行 → 多通道通知）后端。
+FastAPI 服务，端口 **8010**（原 8002 已被 resonance.service 常驻占用，故迁移至 8010；PRD 8.3 中的 8002 以实际部署为准），
 金融数据全部由 fin-data 服务（`services/fin_data`，端口 8000）代理提供。
 
 ## 目录结构
@@ -10,19 +10,34 @@
 services/myfund/
 ├── app/
 │   ├── __init__.py
-│   ├── main.py        # FastAPI 入口（lifespan 自动建表）
-│   ├── config.py      # 环境变量配置（端口/上游/JWT/重试/熔断等）
-│   ├── db.py          # SQLite 建表 + 连接工具
-│   ├── auth.py        # 注册 / 登录 / JWT / Google OAuth / /api/user/me
-│   ├── watchlist.py   # 自选列表 CRUD（stock / fund）
-│   ├── automation.py  # 自动化任务 CRUD（/api/automations，W1–W6 模板）
-│   ├── channels.py    # 旧 PUT /api/channels/{type}（message_channel 占位）
-│   ├── notify.py      # 消息通道 CRUD + email/飞书/钉钉/微信/QQ 投递 + outbox
-│   ├── proxy.py       # fin-data 代理（quote / dossier，含 composite 回退）
-│   └── chat.py        # AGIM 快速诊断（bgjob 后台执行）+ 任务状态 + 重试/熔断
+│   ├── main.py          # FastAPI 入口（lifespan 自动建表）
+│   ├── config.py        # 环境变量配置（端口/上游/JWT/重试/熔断/tasks_root 等）
+│   ├── db.py            # SQLite 建表 + 连接工具 + 老库迁移/重建
+│   ├── auth.py          # 注册 / 登录 / JWT / Google OAuth / /api/user/me
+│   ├── watchlist.py     # 自选列表 CRUD（stock / fund）
+│   ├── automation.py    # 自动化任务：CRUD + 异步创建 + 状态机 + run/confirm/approve/rebuild
+│   ├── automation_runner.py  # 调度执行器：LLM harness（executor/summarize 角色）+ 通知收尾
+│   ├── scripts_runner.py     # 任务脚本化执行：task.json pipeline → subprocess 脚本链
+│   ├── build_service.py      # 异步构建：submit_build / run_build / 构建超时巡检
+│   ├── build_planner.py      # creator 规划：生成 prompt + 抽取参数 + 组装任务包（M2）
+│   ├── package_view.py       # 任务包只读浏览 API（目录树 / 文件内容，含安全防护）
+│   ├── scheduler.py     # 调度 tick（30s 扫描 due 任务 → 触发执行/构建巡检）
+│   ├── tasksdk/         # 数据面白名单 SDK（fin-data 8000 + ifund 8003，供任务脚本使用）
+│   ├── channels.py      # 旧 PUT /api/channels/{type}（message_channel 占位）
+│   ├── notify.py        # 消息通道 CRUD + email/飞书/钉钉/微信/QQ 投递 + outbox + 决策链
+│   ├── proxy.py         # fin-data 代理（quote / dossier，含 composite 回退）
+│   ├── chat.py          # AGIM 快速诊断（bgjob 后台执行）+ 任务状态 + 重试/熔断
+│   └── tests/           # 单测（24 模块，./run_tests.sh）
 ├── scripts/
-│   └── agim_ask.mjs   # AGIM 诊断入口：standalone 脚本，复用 agim dist 生产装配
-├── data/              # myfund.db（首次启动自动创建）
+│   ├── agim_ask.mjs     # AGIM 诊断入口（--role creator/executor/summarize）
+│   ├── verify.sh        # 编码质量门禁（ruff + 单测 + 前端 build + node 测试）
+│   └── smoke_e2e.sh     # 8010 端到端冒烟（health→登录→创建→building→active→清理）
+├── templates/task_scripts/   # 任务脚本模板库（fetch_*/compute_*/render_report/_common）
+├── docs/                # 文档（dev-harness / fin-data-endpoints / 验收 / 架构等）
+├── data/
+│   ├── myfund.db        # SQLite（首次启动自动创建）
+│   ├── workspaces/{user_id}/artifacts/   # 任务产物
+│   └── tasks/{task_id}/ # 任务脚本包（task.json + scripts/，见「任务脚本化」）
 ├── requirements.txt
 ├── .env.example
 ├── deploy.sh
@@ -54,6 +69,9 @@ python3 -m venv .venv
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `FIN_DATA_BASE_URL` | `http://127.0.0.1:8000` | fin-data 上游基址 |
+| `MYFUND_FIN_DATA_BASE` | 同 `FIN_DATA_BASE_URL` | tasksdk 的 fin-data 基址（优先） |
+| `MYFUND_IFUND_TOKEN` | 空 | iFund（:8003）PAT/JWT；无 token 时 fund() 回退 Tushare |
+| `MYFUND_TASKS_ROOT` | `data/tasks` | 任务脚本包根目录（每个任务一个子目录） |
 | `MYFUND_AGIM_ENABLED` | `0` | 1 时 POST /api/chat 真正后台执行 agim CLI |
 | `AGIM_HOME` | `~/.agim` | agim 安装目录（bgjob wrapper 位于 `${AGIM_HOME}/scripts/bgjob`） |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 空 | 未配置时 Google OAuth 返回 501 |
@@ -69,6 +87,52 @@ python3 -m venv .venv
 | `MYFUND_WECHAT_BOT_TOKEN` | 空 | 微信 iLink 全局 bot_token（也可 `~/.agim/wechat-credentials.json`） |
 | `MYFUND_PUBLIC_BASE_URL` / `APP_BASE_URL` | `http://127.0.0.1:8010` | 对外访问基址（飞书 OAuth 回调 / 二维码授权 URL；**生产须公网 HTTPS**） |
 | `MYFUND_QQ_APP_ID` / `MYFUND_QQ_CLIENT_SECRET` / `MYFUND_QQ_GROUP_OPENID` | 空 | QQ 官方机器人凭据占位；设置页表单优先 |
+| `MYFUND_SMOKE_USER` / `MYFUND_SMOKE_PASS` | 空 | `scripts/smoke_e2e.sh` 冒烟凭据（不写死） |
+
+## 任务脚本化（核心机制）
+
+每个任务可有**脚本包** `{MYFUND_TASKS_ROOT}/{task_id}/`，由创建时的异步构建自动生成（M2 creator 规划）：
+
+```
+data/tasks/{task_id}/
+├── task.json          # pipeline 声明：{pipeline, judge, needs_harness, timeout_sec, retry, params}
+├── scripts/           # fetch_*.py / compute_*.py / render_report.py / _common.py
+├── README.md          # 生成说明
+└── .last_output.json  # 最近一次脚本快照（调试/模板渲染用）
+```
+
+**脚本协议**：
+- 入口：`python scripts/<stage>.py --task-id N --date YYYY-MM-DD [--param k=v]`
+- stdout 仅一行 JSON：`{"ok": true, "data": {...}}` 或 `{"ok": false, "error": "..."}`；日志走 stderr
+- 超时默认 60s（task.json 可配），失败重试 1 次
+- 依赖仅限 **tasksdk + 标准库**（禁裸网络/写文件——安全白名单）
+
+**执行决策**（`scripts_runner.py`）：
+| 场景 | 行为 |
+|------|------|
+| 硬条件未命中 / judge 未命中 | 静默记 run（0 LLM），写快照 |
+| 命中 + `needs_harness=false` | 模板渲染输出 → 产物 → 通知 |
+| 命中 + `needs_harness=true` | 快照注入 → executor LLM 润色 → 产物 → 通知 |
+| pipeline 失败 | 硬条件任务静默 failed；分析任务推送失败原因 |
+
+**tasksdk**（`app/tasksdk/`）：`quote / kline / money_flow / announcements / news / fundamentals / research / gold / bond / fund / calc`；
+覆盖 A 股（腾讯实时/ASPD/东财）、美股、港股、指数、黄金、债券（中债/美债收益率）、基金（iFund :8003 + Tushare 兜底）、期货期权、宏观。
+数据源清单见 `docs/fin-data-endpoints.md`。
+
+**任务状态机**（`automation.py` 集中校验，非法迁移 409）：
+```
+draft → building | pending_approval | rejected
+pending_approval → building | rejected
+building → active | failed
+active → paused | completed
+paused → active | completed
+failed → building          # 仅 rebuild
+rejected / completed → ∅
+```
+
+**异步创建收口**：自定义 / 模板 / chat 提案批准 / run-proposal 新建——任何入口创建任务都
+立即落库 `status=building` → 后台构建（生成 prompt + 任务包，10 分钟超时）→ `active`；构建失败 `failed`（可 rebuild）。
+构建期间 PATCH / DELETE / run / 详情返回 409。
 
 ## 端点清单
 
@@ -91,13 +155,27 @@ python3 -m venv .venv
 ### 自动化任务（均需 JWT）
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/automations` | 我的任务列表（新→旧） |
-| POST | `/api/automations` | 创建 `{name, task_type, schedule_type, schedule_value, symbols?, enabled?, notify_channel?}`（201）；task_type/schedule_type 非法 422；`notify_channel` 非法平台 400。未传时从 prompt「推送渠道/通知渠道/推送到」解析 |
-| PATCH | `/api/automations/{id}` | 部分更新（仅本人；无字段 400，不存在 404）；可改 `notify_channel`（非法 400） |
-| DELETE | `/api/automations/{id}` | 删除（仅本人，204；不存在 404） |
+| GET | `/api/automations` | 我的任务列表（新→旧，含 status 供轮询） |
+| POST | `/api/automations` | **异步创建**：立即 201 `{id, status: "building"}`；后台生成 prompt + 任务包 → active/failed。body：`{name, task_type, schedule_type, schedule_value, symbols?, enabled?, notify_channel?, prompt?, template_id?}`；task_type/schedule_type 非法 422；notify_channel 非法平台 400 |
+| GET | `/api/automations/{id}` | 详情；building 时 409 |
+| PATCH | `/api/automations/{id}` | 部分更新（仅本人；building 409；无字段 400，不存在 404） |
+| DELETE | `/api/automations/{id}` | 删除（仅本人，204；building 409；不存在 404） |
+| POST | `/api/automations/{id}/run` | 立即执行（building 409；并发防抖 409；202 异步返回） |
+| POST | `/api/automations/{id}/rebuild` | 重建（仅 failed；→ building 重新构建） |
+| POST | `/api/automations/{id}/approve` | 批准提案（pending_approval → building + 异步构建） |
+| POST | `/api/automations/{id}/reject` | 拒绝提案（pending_approval → rejected） |
+| POST | `/api/automations/generate` | 仅生成 prompt（不落库；前端已不依赖，保留兼容） |
+| GET | `/api/automations/{id}/package/tree` | 任务包文件树 `{exists, files:[{path,size}]}`；无包 exists:false；排除 __pycache__/*.pyc |
+| GET | `/api/automations/{id}/package/file?path=` | 任务包文件内容（**只读**：realpath 越界 400、256KB 上限、白名单 .py/.json/.md/.txt/.log、二进制 415；他人任务 404） |
+| GET | `/api/automations/runs?task_id=&limit=&offset=` | 运行记录列表 |
+| POST | `/api/automations/runs/{id}/confirm` | 确认项应答（`{answer, rerun}`）→ 重跑 |
+| POST | `/api/automations/runs/{id}/proposal` | run 产物提案 apply/reject |
+| POST | `/api/automations/tasks/{id}/supplement` | 补充材料后重跑（`{content, rerun}`） |
+| GET | `/api/automations/runs/lookup?run_id=&output_name=` | 按 run_id / 产物名查 run |
+| DELETE | `/api/automations/runs/{id}` | 删除 run |
 
-> task_type：W1_WATCH_TIME / W2_WATCH_REASON / W3_CONDITION / W4_PORTFOLIO_REVIEW / W5_INDUSTRY_CHAIN / W6_SCHEDULED_REPORT；
-> schedule_type：cron / interval / daily。一期仅配置 CRUD，**调度执行未接入**（见项目档案遗留）。
+> task_type：W1_WATCH_TIME / W2_WATCH_REASON / W3_CONDITION / W4_PORTFOLIO_REVIEW / W5_INDUSTRY_CHAIN / W6_SCHEDULED_REPORT
+> schedule_type：cron / interval / daily。调度 tick 30s 扫 due 任务（仅 `enabled=1 AND status=active`）。
 
 ### 消息通道（均需 JWT）
 | 方法 | 路径 | 说明 |
@@ -128,13 +206,25 @@ python3 -m venv .venv
 ### 其他
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/health` | 健康检查（status / service / fin_data_base_url / agim_enabled） |
+| GET | `/api/health` | 健康检查（status / service / fin_data_base_url / agim_enabled / frontend_build） |
+
+## 编码验证（harness）
+
+```bash
+cd services/myfund
+bash scripts/verify.sh            # 一站式门禁：ruff + 后端单测 + 前端 build + node 测试
+bash scripts/verify.sh --python-only   # 仅后端
+bash scripts/verify.sh --web-only      # 仅前端
+MYFUND_SMOKE_USER=… MYFUND_SMOKE_PASS=… bash scripts/smoke_e2e.sh  # 8010 端到端冒烟
+```
+详见 `docs/dev-harness.md`（含模板脚本开发流程：py_compile → --dry-run → 单测）。
 
 ## 说明
 
 - 数据库：SQLite（`data/myfund.db`），首次启动自动建表；`user` / `watchlist_item` / `automation_task` /
   `message_channel` / `chat_session` 为第一期表，`subscription` 为订阅占位表。
   消息通道正式表：`notification_channel`（含 `is_default`）/ `notification_binding` / `notification_outbox`。
+  运行记录：`automation_run`（status/trigger/output/confirm/proposal 全链路）。
   任务表 `automation_task.notify_channel` 存平台名（wechat/feishu/dingtalk/email/qq），v1 无任务级开关。
 - **通知决策链（v1）**：`send_notification(user_id, kind, payload, task_notify_channel=)`
   1. 任务指定渠道存在且 enabled → 用之（reason=`task`）
@@ -144,6 +234,9 @@ python3 -m venv .venv
   主渠道失败则降级：默认渠道 → 其余 enabled 按优先级逐个试；微信 `expired`（30 分钟窗口）视为不可达，不再重试微信。
   每次尝试按 binding 写 outbox；任一成功即 `sent`；全部失败 `failed` 并汇总 `last_error`。
   任务执行收尾（success/failed/waiting_user/waiting_proposal）推送 `kind=run_{status}`，payload 含 task_name / summary(≤120) / `/artifacts?path=&run_id=` / pending。
+  推送口径：**提案不推 IM**；IM 只推大模型提炼的正文结论（summarize 角色），不带产物链接、不硬截断。
+- **推送人话化**：`--role executor`（执行人格，禁 ask_user/proposal）；`--role summarize`（推送前 LLM 提炼 ≤400 字结论）；
+  产物有效性校验（<200 字或占位词 → failed「执行未产出有效结论」），杜绝「已被取消」式困惑推送。
 - **通道密钥**：`config` 入库原文（无 Fernet 依赖）；API 回传仅 `config_meta`（recipients 数量 / 有无 webhook 等），
   `authCode` / `appSecret` / `bot_token` / `secret` / `clientSecret` 永不回传。后续升级应用层加密。
 - **QQ 官方机器人接入**（本批代码 + 配置占位 + mock 单测；真实凭据后续实测）：
@@ -160,7 +253,7 @@ python3 -m venv .venv
      - 投递：`app_access_token`（缓存 2h，401 重取一次）+ `POST /open-apis/im/v1/messages?receive_id_type=open_id`。
      - **生产前置**：飞书开放平台「安全设置 → 重定向 URL」须登记公网 **HTTPS** 回调域名；本机 `127.0.0.1` 仅开发自测。
 - **微信二维码**：`bind-status` / `bind-start` 在首次 confirmed 前返回 `qr_data_url`（后端优先 python `qrcode`，否则 subprocess 调 agim 的 npm `qrcode`；都没有则降级为文本链接）。全局 token：`MYFUND_WECHAT_BOT_TOKEN` 或 `~/.agim/wechat-credentials.json`。
-- **agim_ask `--role`**：`creator` 生成四段任务提示词；`executor` 供已批准自动化任务执行（保留投资分析，去掉「任务构建者」人格，禁止输出 `ask_user` / `proposal`）。对话诊断（`chat.py`）不传 `--role`，仍走 INVEST 沙箱。`automation_runner.run_automation_task` 固定传 `--role executor`。
+- **agim_ask `--role`**：`creator` 生成四段任务提示词 + 参数抽取；`executor` 供已批准自动化任务执行（保留投资分析，去掉「任务构建者」人格，禁止输出 `ask_user` / `proposal`）；`summarize` 推送前提炼。对话诊断（`chat.py`）不传 `--role`，仍走 INVEST 沙箱。
 - AGIM 诊断通道：`run_agim_diagnosis()` 拼装 `bgjob start <slug> -- bash -c '<内层脚本>'` 命令后台执行
   （见 `app/chat.py`）。内层脚本运行 `scripts/agim_ask.mjs`——standalone Node 脚本，直接 import agim 仓库
   已编译产物（`dist/core/llm/registry.js` 的 loadFromConfig + `dist/plugins/agents/agim-agent/factory.js`
@@ -174,3 +267,12 @@ python3 -m venv .venv
   attempt/backoff/原因）；连续失败 ≥`MYFUND_CHAT_BREAKER_THRESHOLD` 次触发熔断（503，冷却
   `MYFUND_CHAT_BREAKER_COOLDOWN` 秒，窗口内任一成功即重置）。
 - 依赖保持精简（fastapi / uvicorn / pyjwt / httpx），无编译依赖。
+
+## 相关文档
+
+- `docs/dev-harness.md` —— 编码验证工具与模板脚本开发流程
+- `docs/fin-data-endpoints.md` —— fin-data / iFund 数据源端点清单（tasksdk 数据面）
+- `docs/myfund-project.md` —— 项目档案（目标/进度/关键决定）
+- `docs/myfund-prd.md` —— 产品需求
+- `docs/myfund-acceptance-*.md` —— 验收记录
+- 架构设计（任务脚本化/异步创建）：`PROJECTS/myfund-task-scripts-architecture.md`（agim 工作区）
