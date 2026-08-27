@@ -224,26 +224,24 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_create_fallback_generates_prompt(monkeypatch):
-    """create 兜底：请求不带 prompt 时自动调任务创建者生成（保证任务必有提示词）。"""
+def test_create_no_longer_calls_generate(monkeypatch):
+    """create 不再同步 generate；无 prompt 也直接落库 building。"""
     from unittest.mock import MagicMock, patch
     import sys
     sys.path.insert(0, ".")
-    from app.automation import create_automation, AutomationCreate
-
-    calls = {}
-
-    def fake_generate(req):
-        calls["req"] = req
-        return "## 目标\n兜底生成\n## 任务内容\n\n## 自检方式\n\n## 输出约束\n"
+    from app.automation import AutomationCreate
 
     fake_user = {"id": 9999}
 
-    # 直接调用 create_automation 需要注入依赖，用 TestClient 走 API 更稳；此处仅验证函数级调用
     import app.automation as auto_mod
     with patch.object(auto_mod, "Depends", lambda x: fake_user), \
-         patch.object(auto_mod, "insert_automation", MagicMock(return_value={"id": 1})), \
-         patch("app.automation_creator.generate_task_prompt", fake_generate):
+         patch.object(
+             auto_mod,
+             "insert_automation",
+             MagicMock(return_value={"id": 1, "status": "building"}),
+         ), \
+         patch("app.build_service.submit_build") as mock_submit, \
+         patch("app.automation_creator.generate_task_prompt") as mock_gen:
         body = AutomationCreate(
             name="兜底测试",
             description="无 prompt 创建",
@@ -253,5 +251,6 @@ def test_create_fallback_generates_prompt(monkeypatch):
             prompt="",
         )
         result = auto_mod.create_automation(body, fake_user)
-        assert calls.get("req", {}).get("name") == "兜底测试"
+        mock_gen.assert_not_called()
+        mock_submit.assert_called_once_with(1)
         assert result["id"] == 1

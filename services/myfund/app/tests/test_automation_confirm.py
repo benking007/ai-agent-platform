@@ -59,6 +59,7 @@ from app.automation_runner import (  # noqa: E402
 )
 from app.db import _migrate_automation_runtime, get_conn, init_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.tests import activate_created, post_automation_ready  # noqa: E402
 
 
 class _Proc:
@@ -238,10 +239,10 @@ class ConfirmApiTests(unittest.TestCase):
         cls.other = {"Authorization": f"Bearer {b.json()['token']}"}
 
     def _create_task(self, name="确认任务"):
-        res = self.client.post(
-            "/api/automations",
-            headers=self.headers,
-            json={
+        res = post_automation_ready(
+            self.client,
+            self.headers,
+            {
                 "name": name,
                 "description": "确认回流",
                 "task_type": "W6_SCHEDULED_REPORT",
@@ -253,7 +254,7 @@ class ConfirmApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(res.status_code, 201, res.text)
-        return res.json()
+        return activate_created(res.json())
 
     def _insert_waiting_run(
         self, task_id: int, question="是否继续?", choices=None, output_name=None
@@ -616,10 +617,10 @@ class LookupRunApiTests(unittest.TestCase):
         ).fetchone()["id"]
 
     def _create_task(self, name="lookup任务"):
-        res = self.client.post(
-            "/api/automations",
-            headers=self.headers,
-            json={
+        res = post_automation_ready(
+            self.client,
+            self.headers,
+            {
                 "name": name,
                 "description": "lookup",
                 "task_type": "W6_SCHEDULED_REPORT",
@@ -631,7 +632,7 @@ class LookupRunApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(res.status_code, 201, res.text)
-        return res.json()
+        return activate_created(res.json())
 
     def _insert_run(
         self,

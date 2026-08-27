@@ -11,7 +11,7 @@
 - POST   /api/automations/tasks/{task_id}/supplement 主动补充上下文（可选 rerun）
 - POST   /api/automations/generate           生成详细任务 prompt（不落库）
 - GET    /api/automations/{id}               单条（仅本人）
-- POST   /api/automations                    创建任务（支持 prompt / status=pending_approval）
+- POST   /api/automations                    创建任务（立即 201 status=building；prompt 可选）
 - PATCH  /api/automations/{id}               部分更新（含 prompt / enabled）
 - DELETE /api/automations/{id}               删除（仅本人）
 - POST   /api/automations/{id}/run           立即运行（202 Accepted，trigger=manual）
@@ -57,6 +57,8 @@ TaskStatus = Literal[
     "paused",
     "rejected",
     "completed",
+    "building",
+    "failed",
 ]
 
 TASK_TYPES = {
@@ -75,7 +77,13 @@ STATUSES = {
     "paused",
     "rejected",
     "completed",
+    "building",
+    "failed",
 }
+BUILDING_DETAIL = "任务构建中"
+_SKIP_ASYNC_BUILD = frozenset(
+    {"pending_approval", "draft", "rejected", "completed"}
+)
 TERMINAL_STATUSES = {"rejected", "completed"}
 
 # 四段式 AGENT_PROMPT：目标 / 任务内容 / 自检方式 / 输出约束
@@ -484,6 +492,18 @@ def _get_task_or_404(conn, task_id: int, user_id: int):
     return row
 
 
+def _task_status(row) -> str:
+    keys = row.keys() if hasattr(row, "keys") else []
+    if "status" in keys and row["status"]:
+        return str(row["status"])
+    return "active"
+
+
+def _raise_if_building(row) -> None:
+    if _task_status(row) == "building":
+        raise HTTPException(status_code=409, detail=BUILDING_DETAIL)
+
+
 def insert_automation(
     user_id: int,
     *,
@@ -515,7 +535,7 @@ def insert_automation(
         enabled = False
     elif resolved == "active":
         enabled = True
-    elif resolved in ("paused", "rejected", "draft", "completed"):
+    elif resolved in ("paused", "rejected", "draft", "completed", "failed"):
         enabled = False
     tz = (timezone or "Asia/Shanghai").strip() or "Asia/Shanghai"
     with get_conn() as conn:
@@ -585,24 +605,17 @@ def list_automations(user: dict = Depends(get_current_user)):
 
 @router.post("", status_code=201)
 def create_automation(body: AutomationCreate, user: dict = Depends(get_current_user)):
-    """创建自动化任务。task_type/schedule_type 非法值由校验层返回 422。
-    prompt 兜底：请求未带 prompt（旧版前端/生成失败/超时）时自动调任务创建者生成，保证任务必含四段式提示词。"""
+    """创建自动化任务。立即 201（status=building），prompt 在后台构建。
+    body.prompt 仍接受但不必须；不再同步调用 generate。
+    pending_approval / draft / rejected / completed 走原同步落库（兼容提案流）。"""
     prompt = body.prompt.strip() if body.prompt else ""
-    if not prompt:
-        from .automation_creator import generate_task_prompt
-        prompt = generate_task_prompt(
-            {
-                "name": body.name,
-                "description": body.description,
-                "task_type": body.task_type,
-                "symbols": body.symbols,
-            }
-        )
     from .notify import coerce_notify_channel, pick_notify_channel
 
     picked = pick_notify_channel(body.notify_channel, prompt)
     notify_channel = coerce_notify_channel(picked) if picked else None
-    return insert_automation(
+    skip_build = body.status in _SKIP_ASYNC_BUILD
+    status = body.status if skip_build else "building"
+    created = insert_automation(
         user["id"],
         name=body.name,
         description=body.description,
@@ -611,13 +624,18 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
         schedule_value=body.schedule_value,
         symbols=body.symbols,
         enabled=body.enabled,
-        status=body.status,
+        status=status,
         proposal=body.proposal,
         clarification=body.clarification,
         timezone=body.timezone,
         prompt=prompt,
         notify_channel=notify_channel,
     )
+    if not skip_build:
+        from .build_service import submit_build
+
+        submit_build(created["id"])
+    return created
 
 
 @router.get("/templates")
@@ -989,7 +1007,8 @@ async def run_automation_now(task_id: int, user: dict = Depends(get_current_user
     from .automation_runner import is_task_running, run_automation_task
 
     with get_conn() as conn:
-        _get_task_or_404(conn, task_id, user["id"])
+        row = _get_task_or_404(conn, task_id, user["id"])
+        _raise_if_building(row)
     if is_task_running(task_id):
         raise HTTPException(status_code=409, detail="任务正在运行中")
 
@@ -1053,9 +1072,10 @@ def reject_automation(
 
 @router.get("/{task_id}")
 def get_automation(task_id: int, user: dict = Depends(get_current_user)):
-    """单条任务（仅本人）。"""
+    """单条任务（仅本人）。building 时 409，请走列表轮询。"""
     with get_conn() as conn:
         row = _get_task_or_404(conn, task_id, user["id"])
+        _raise_if_building(row)
     return _row_to_dict(row)
 
 
@@ -1083,6 +1103,7 @@ def patch_automation(
 
     with get_conn() as conn:
         row = _get_task_or_404(conn, task_id, user["id"])
+        _raise_if_building(row)
         current_status = row["status"] if "status" in row.keys() else "active"
         if current_status in TERMINAL_STATUSES:
             raise HTTPException(status_code=409, detail="已结束任务不可修改")
@@ -1115,8 +1136,9 @@ def patch_automation(
 
 @router.delete("/{task_id}", status_code=204)
 def delete_automation(task_id: int, user: dict = Depends(get_current_user)):
-    """删除（仅本人）。不存在/非本人返回 404。"""
+    """删除（仅本人）。不存在/非本人返回 404；building 返回 409。"""
     with get_conn() as conn:
-        _get_task_or_404(conn, task_id, user["id"])
+        row = _get_task_or_404(conn, task_id, user["id"])
+        _raise_if_building(row)
         conn.execute("DELETE FROM automation_task WHERE id = ?", (task_id,))
     return None

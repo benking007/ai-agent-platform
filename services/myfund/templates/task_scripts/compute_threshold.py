@@ -27,7 +27,38 @@ def _load_json(raw: str) -> dict:
     return obj if isinstance(obj, dict) else {}
 
 
-def _params() -> dict:
+def _coerce(value: str):
+    text = value.strip()
+    if text.lower() in {"true", "false"}:
+        return text.lower() == "true"
+    try:
+        if "." in text:
+            return float(text)
+        return int(text)
+    except ValueError:
+        return text
+
+
+def _apply_cli_params(params: dict, raw_list) -> dict:
+    for item in raw_list or []:
+        text = str(item).strip()
+        if not text:
+            continue
+        if text.startswith("{"):
+            try:
+                extra = json.loads(text)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(extra, dict):
+                params.update(extra)
+            continue
+        if "=" in text:
+            key, val = text.split("=", 1)
+            params[key.strip()] = _coerce(val)
+    return params
+
+
+def _params(cli_params=None) -> dict:
     params = _load_json(os.environ.get("MYFUND_TASK_PARAMS") or "{}")
     task_dir = os.environ.get("MYFUND_TASK_DIR") or ""
     path = os.path.join(task_dir, "task.json") if task_dir else ""
@@ -39,9 +70,11 @@ def _params() -> dict:
             if isinstance(file_params, dict):
                 merged = dict(file_params)
                 merged.update(params)
-                return merged
+                params = merged
         except (ValueError, TypeError, OSError):
             pass
+    if cli_params:
+        _apply_cli_params(params, cli_params)
     return params
 
 
@@ -103,8 +136,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="compute hard-condition threshold")
     parser.add_argument("--task-id", required=True)
     parser.add_argument("--date", required=True)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--param", action="append", default=[])
     args = parser.parse_args()
-    params = _params()
+    params = _params(args.param)
     snapshot = _snapshot()
     snapshot.update({k: v for k, v in params.items() if k not in snapshot})
     print(f"compute_threshold task={args.task_id} date={args.date}", file=sys.stderr)

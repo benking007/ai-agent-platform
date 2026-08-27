@@ -3,8 +3,11 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { automationsApi } from '../api/client.js';
 import {
+  canMutateAutomation,
+  canRunAutomation,
   displayPromptText,
   fromSchedule,
+  isBuilding,
   isConflictError,
   scheduleText,
   taskStatusLabel,
@@ -67,6 +70,10 @@ export default function AutomationDetailModal({
   const badge = templateBadge(row.task_type);
   const promptView = displayPromptText(row.prompt, row.description);
   const paused = tone === 'paused';
+  const building = isBuilding(row);
+  const canMutate = canMutateAutomation(row);
+  const canRun = canRunAutomation(row);
+  const lockTitle = building ? '任务构建中' : !canRun ? '构建失败，不可执行' : undefined;
 
   const patchForm = (partial) => setForm((prev) => ({ ...prev, ...partial }));
 
@@ -96,7 +103,8 @@ export default function AutomationDetailModal({
       onUpdated?.(next);
       setEditing(false);
     } catch (err) {
-      setError(err.message || '保存失败');
+      if (isConflictError(err)) setError(building ? '任务构建中' : err.message || '保存失败');
+      else setError(err.message || '保存失败');
     } finally {
       setSaving(false);
     }
@@ -109,7 +117,8 @@ export default function AutomationDetailModal({
       const next = await automationsApi.update(row.id, { enabled: !row.enabled });
       onUpdated?.(next);
     } catch (err) {
-      setError(err.message || '更新失败');
+      if (isConflictError(err)) setError(building ? '任务构建中' : err.message || '更新失败');
+      else setError(err.message || '更新失败');
     } finally {
       setSaving(false);
     }
@@ -122,7 +131,7 @@ export default function AutomationDetailModal({
       const data = await automationsApi.run(row.id);
       onRan?.(data, row);
     } catch (err) {
-      if (isConflictError(err)) setError('任务正在运行中');
+      if (isConflictError(err)) setError(building ? '任务构建中' : '任务正在运行中');
       else if (Number(err?.status) === 404) setError(err.message || '任务不存在');
       else setError(err.message || '立即运行失败');
     } finally {
@@ -227,22 +236,46 @@ export default function AutomationDetailModal({
         )}
 
         <div className="auto-detail-actions">
-          <button type="button" className="btn-primary" onClick={runNow} disabled={running || saving}>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={runNow}
+            disabled={!canRun || running || saving}
+            title={!canRun ? lockTitle : undefined}
+          >
             {running ? '触发中…' : '立即运行'}
           </button>
-          <button type="button" className="btn-secondary" onClick={toggleEnabled} disabled={saving}>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={toggleEnabled}
+            disabled={!canMutate || saving}
+            title={building ? '任务构建中' : undefined}
+          >
             {paused ? '启用' : '暂停'}
           </button>
           {editing ? (
-            <button type="button" className="btn-secondary" onClick={save} disabled={saving}>
+            <button type="button" className="btn-secondary" onClick={save} disabled={!canMutate || saving}>
               {saving ? '保存中…' : '保存'}
             </button>
           ) : (
-            <button type="button" className="btn-secondary" onClick={() => setEditing(true)}>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setEditing(true)}
+              disabled={!canMutate}
+              title={building ? '任务构建中' : undefined}
+            >
               编辑
             </button>
           )}
-          <button type="button" className="btn-danger-outline" onClick={() => onAskDelete?.(row)}>
+          <button
+            type="button"
+            className="btn-danger-outline"
+            onClick={() => onAskDelete?.(row)}
+            disabled={!canMutate}
+            title={building ? '任务构建中' : undefined}
+          >
             删除
           </button>
         </div>

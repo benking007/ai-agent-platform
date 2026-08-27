@@ -10,11 +10,41 @@
 | 依赖 | 仅 **tasksdk + 标准库**。tasksdk 未部署时模板内置 mock，保证离线可跑 |
 | 环境变量 | `MYFUND_TASK_DIR` / `MYFUND_TASK_SNAPSHOT` / `MYFUND_TASK_PARAMS` |
 
+可选参数：`--dry-run`（试跑，无副作用）、`--param key=value`（覆盖环境/task.json 参数）。
+
 ## fetch_quote.py
 
 调用 `tasksdk.quote(symbol, market)`，把 `{last,pct,pe,mcap,symbol,market}` 写入 `data`。
 
 标的来自 `task.json` 的 `params.symbol` / `params.market`（默认 `000426.SZ` / `A`）。
+
+## fetch_kline.py
+
+`tasksdk.kline(symbol, market, days)`，输出 `{symbol,market,kline,count}`。
+
+## fetch_moneyflow.py
+
+`tasksdk.money_flow(symbol)`，输出资金流记录。
+
+## fetch_news.py
+
+`tasksdk.news(page_size)`，输出 7×24 资讯。
+
+## fetch_industry.py
+
+产业链快照：`quote` + `news` + 可选 `industry` / `fundamentals`，并把 `last` 提到顶层供阈值比较。
+
+## fetch_multi.py
+
+多标的 `quote` + `news`，供定时研报。`params.symbols` 或 `params.symbol`。
+
+## compute_event.py
+
+事件/时间窗：`trigger_words` 词表扫快照，或 `window_start`/`window_end`（HH:MM）。输出 `{hit,detail}`。
+
+## render_report.py
+
+把快照拼成研报草稿，默认 `hit=true`（定时报告总是产出）。
 
 ## compute_threshold.py
 

@@ -53,6 +53,7 @@ def tearDownModule():
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.automation import render_task_prompt  # noqa: E402
+from app.tests import activate_created, post_automation_ready  # noqa: E402
 from app.automation_runner import (  # noqa: E402
     _running,
     build_ask_argv,
@@ -243,9 +244,9 @@ class AutomationApiTests(unittest.TestCase):
             "enabled": extra.pop("enabled", True),
         }
         body.update(extra)
-        res = self.client.post("/api/automations", headers=self.headers, json=body)
+        res = post_automation_ready(self.client, self.headers, body)
         self.assertEqual(res.status_code, 201, res.text)
-        return res.json()
+        return activate_created(res.json())
 
     def test_list_returns_full_prompt(self):
         prompt = (

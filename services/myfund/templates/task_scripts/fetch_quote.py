@@ -64,7 +64,38 @@ def _load_tasksdk():
     return _Mock()
 
 
-def _params() -> dict:
+def _coerce(value: str):
+    text = value.strip()
+    if text.lower() in {"true", "false"}:
+        return text.lower() == "true"
+    try:
+        if "." in text:
+            return float(text)
+        return int(text)
+    except ValueError:
+        return text
+
+
+def _apply_cli_params(params: dict, raw_list) -> dict:
+    for item in raw_list or []:
+        text = str(item).strip()
+        if not text:
+            continue
+        if text.startswith("{"):
+            try:
+                extra = json.loads(text)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(extra, dict):
+                params.update(extra)
+            continue
+        if "=" in text:
+            key, val = text.split("=", 1)
+            params[key.strip()] = _coerce(val)
+    return params
+
+
+def _params(cli_params=None) -> dict:
     raw = os.environ.get("MYFUND_TASK_PARAMS") or "{}"
     try:
         params = json.loads(raw)
@@ -82,9 +113,11 @@ def _params() -> dict:
             if isinstance(file_params, dict):
                 merged = dict(file_params)
                 merged.update(params)
-                return merged
+                params = merged
         except (ValueError, TypeError, OSError):
             pass
+    if cli_params:
+        _apply_cli_params(params, cli_params)
     return params
 
 
@@ -92,12 +125,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="fetch quote via tasksdk")
     parser.add_argument("--task-id", required=True)
     parser.add_argument("--date", required=True)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--param", action="append", default=[])
     args = parser.parse_args()
-    params = _params()
+    params = _params(args.param)
     symbol = str(params.get("symbol") or "000426.SZ")
     market = str(params.get("market") or "A")
     print(
-        f"fetch_quote task={args.task_id} date={args.date} symbol={symbol}",
+        f"fetch_quote task={args.task_id} date={args.date} symbol={symbol} dry={args.dry_run}",
         file=sys.stderr,
     )
     sdk = _load_tasksdk()

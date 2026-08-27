@@ -53,6 +53,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.automation_runner import extract_ask_user, extract_proposal, run_automation_task  # noqa: E402
 from app.db import _migrate_automation_runtime, get_conn, init_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.tests import activate_created, post_automation_ready  # noqa: E402
 
 
 class _Proc:
@@ -185,9 +186,9 @@ class ProposalApiTests(unittest.TestCase):
             "prompt": "## 目标\n提案回流\n## 任务内容\nx\n## 自检方式\ny\n## 输出约束\nz",
         }
         payload.update(extra)
-        res = self.client.post("/api/automations", headers=self.headers, json=payload)
+        res = post_automation_ready(self.client, self.headers, payload)
         self.assertEqual(res.status_code, 201, res.text)
-        return res.json()
+        return activate_created(res.json())
 
     def _insert_waiting_proposal(self, task_id, *, proposal=None, status="waiting_proposal"):
         prop = proposal if proposal is not None else PROP_OBJ["proposal"]

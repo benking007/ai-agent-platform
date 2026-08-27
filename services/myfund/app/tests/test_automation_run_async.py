@@ -44,6 +44,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.db import init_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.tests import activate_created, post_automation_ready  # noqa: E402
 
 
 class ManualRunAcceptedTests(unittest.TestCase):
@@ -78,9 +79,9 @@ class ManualRunAcceptedTests(unittest.TestCase):
             "enabled": extra.pop("enabled", True),
         }
         body.update(extra)
-        res = self.client.post("/api/automations", headers=self.headers, json=body)
+        res = post_automation_ready(self.client, self.headers, body)
         self.assertEqual(res.status_code, 201, res.text)
-        return res.json()
+        return activate_created(res.json())
 
     def test_run_returns_202_immediately_and_calls_runner(self):
         created = self._create(name="202受理")

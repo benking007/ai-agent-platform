@@ -52,6 +52,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.automation_runner import _running  # noqa: E402
 from app.db import _migrate_automation_runtime, get_conn, init_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.tests import activate_created, post_automation_ready  # noqa: E402
 
 
 class MigrateConfirmRunIdNullableTests(unittest.TestCase):
@@ -122,10 +123,10 @@ class SupplementApiTests(unittest.TestCase):
         cls.other = {"Authorization": f"Bearer {b.json()['token']}"}
 
     def _create_task(self, name="补充任务"):
-        res = self.client.post(
-            "/api/automations",
-            headers=self.headers,
-            json={
+        res = post_automation_ready(
+            self.client,
+            self.headers,
+            {
                 "name": name,
                 "description": "补充回流",
                 "task_type": "W6_SCHEDULED_REPORT",
@@ -137,7 +138,7 @@ class SupplementApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(res.status_code, 201, res.text)
-        return res.json()
+        return activate_created(res.json())
 
     def _user_id(self):
         me = self.client.get("/api/user/me", headers=self.headers)

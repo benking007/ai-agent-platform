@@ -42,6 +42,13 @@ import {
   taskStatusTone,
   templateBadge,
   toSchedule,
+  BUILDING_POLL_INTERVAL_MS,
+  isBuilding,
+  isBuildFailed,
+  canOpenAutomationDetail,
+  canMutateAutomation,
+  canRunAutomation,
+  hasBuildingTasks,
 } from './automationUtils.js';
 
 describe('toSchedule / fromSchedule', () => {
@@ -164,6 +171,37 @@ describe('status + runs helpers', () => {
     assert.equal(runStatusLabel('running'), '运行中');
     assert.equal(taskStatusTone({ status: 'pending_approval' }), 'pending');
     assert.equal(taskStatusTone({ enabled: true }), 'running');
+  });
+
+  it('maps building / failed status and action gates', () => {
+    assert.equal(BUILDING_POLL_INTERVAL_MS, 5000);
+    assert.equal(isBuilding({ status: 'building' }), true);
+    assert.equal(isBuilding({ status: 'BUILDING' }), true);
+    assert.equal(isBuilding({ status: 'active' }), false);
+    assert.equal(isBuildFailed({ status: 'failed' }), true);
+    assert.equal(isBuildFailed({ status: 'FAILED' }), true);
+    assert.equal(isBuildFailed({ status: 'active' }), false);
+
+    assert.equal(taskStatusLabel({ status: 'building', enabled: true }), '创建中');
+    assert.equal(taskStatusLabel({ status: 'building', enabled: false }), '创建中');
+    assert.equal(taskStatusLabel({ status: 'building', executing: true }), '创建中');
+    assert.equal(taskStatusTone({ status: 'building' }), 'building');
+    assert.equal(taskStatusLabel({ status: 'failed', enabled: true }), '构建失败');
+    assert.equal(taskStatusLabel({ status: 'failed', enabled: false }), '构建失败');
+    assert.equal(taskStatusTone({ status: 'failed' }), 'failed');
+
+    assert.equal(canOpenAutomationDetail({ status: 'building' }), false);
+    assert.equal(canOpenAutomationDetail({ status: 'failed' }), true);
+    assert.equal(canOpenAutomationDetail({ status: 'active' }), true);
+    assert.equal(canMutateAutomation({ status: 'building' }), false);
+    assert.equal(canMutateAutomation({ status: 'failed' }), true);
+    assert.equal(canRunAutomation({ status: 'building' }), false);
+    assert.equal(canRunAutomation({ status: 'failed' }), false);
+    assert.equal(canRunAutomation({ status: 'active', enabled: true }), true);
+
+    assert.equal(hasBuildingTasks([{ status: 'active' }, { status: 'building' }]), true);
+    assert.equal(hasBuildingTasks([{ status: 'active' }, { status: 'failed' }]), false);
+    assert.equal(hasBuildingTasks([]), false);
   });
 
   it('manual-run poll: 202 helpers + executing flag', () => {

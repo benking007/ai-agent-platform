@@ -40,6 +40,33 @@ export const MANUAL_RUN_POLL = {
   maxTimes: 10,
 };
 
+/** 列表存在 building 任务时的刷新间隔 */
+export const BUILDING_POLL_INTERVAL_MS = 5000;
+
+export function isBuilding(row) {
+  return String(row?.status || '').toLowerCase() === 'building';
+}
+
+export function isBuildFailed(row) {
+  return String(row?.status || '').toLowerCase() === 'failed';
+}
+
+export function canOpenAutomationDetail(row) {
+  return !isBuilding(row);
+}
+
+export function canMutateAutomation(row) {
+  return !isBuilding(row);
+}
+
+export function canRunAutomation(row) {
+  return !isBuilding(row) && !isBuildFailed(row);
+}
+
+export function hasBuildingTasks(rows) {
+  return (Array.isArray(rows) ? rows : []).some(isBuilding);
+}
+
 const HEADING_TO_KEY = {
   目标: 'goal',
   任务内容: 'content',
@@ -191,6 +218,8 @@ export function isPaused(row) {
 
 export function taskStatusLabel(row) {
   if (!row) return '已暂停';
+  if (isBuilding(row)) return '创建中';
+  if (isBuildFailed(row)) return '构建失败';
   if (row.executing) return '执行中';
   if (row.status === 'pending_approval') return '待批准';
   if (row.status === 'running') return '检测中';
@@ -198,8 +227,10 @@ export function taskStatusLabel(row) {
   return '检测中';
 }
 
-/** running | paused | pending */
+/** running | paused | pending | building | failed */
 export function taskStatusTone(row) {
+  if (isBuilding(row)) return 'building';
+  if (isBuildFailed(row)) return 'failed';
   if (row?.executing) return 'running';
   if (row?.status === 'pending_approval') return 'pending';
   if (row?.status === 'running') return 'running';

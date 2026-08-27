@@ -96,7 +96,9 @@ CREATE TABLE IF NOT EXISTS automation_task (
                       'active',
                       'paused',
                       'rejected',
-                      'completed'
+                      'completed',
+                      'building',
+                      'failed'
                   )),
     proposal      TEXT NOT NULL DEFAULT '{}',
     clarification TEXT NOT NULL DEFAULT '[]',
@@ -437,6 +439,12 @@ _AUTOMATION_RUN_CONFIRM_COLUMNS = {
     "proposal_status": "TEXT",
 }
 
+_AUTOMATION_TASK_STATUSES_SQL = (
+    "status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ("
+    "'draft', 'pending_approval', 'active', 'paused', "
+    "'rejected', 'completed', 'building', 'failed'))"
+)
+
 _AUTOMATION_RUN_STATUSES_SQL = (
     "status TEXT NOT NULL CHECK (status IN ("
     "'success', 'failed', 'running', 'waiting_user', "
@@ -444,9 +452,80 @@ _AUTOMATION_RUN_STATUSES_SQL = (
 )
 
 
+def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
+    """SQLite 无法 ALTER CHECK：老库缺 building / failed 时重建 automation_task。"""
+    sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_task'"
+    ).fetchone()
+    sql = (sql_row[0] if sql_row else "") or ""
+    if "building" in sql and "'failed'" in sql:
+        return
+    cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()
+    }
+    if not cols or "status" not in cols:
+        return
+
+    def src(name: str, fallback: str = "NULL") -> str:
+        return name if name in cols else fallback
+
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(
+        f"""
+        CREATE TABLE automation_task_new (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id       INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+            name          TEXT NOT NULL,
+            description   TEXT NOT NULL DEFAULT '',
+            task_type     TEXT NOT NULL,
+            schedule_type TEXT NOT NULL,
+            schedule_value TEXT NOT NULL,
+            symbols       TEXT NOT NULL DEFAULT '[]',
+            enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+            {_AUTOMATION_TASK_STATUSES_SQL},
+            proposal      TEXT NOT NULL DEFAULT '{{}}',
+            clarification TEXT NOT NULL DEFAULT '[]',
+            timezone      TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+            approved_at   TEXT,
+            rejected_reason TEXT NOT NULL DEFAULT '',
+            prompt        TEXT,
+            notify_channel TEXT,
+            created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """
+    )
+    conn.execute(
+        f"""
+        INSERT INTO automation_task_new (
+            id, user_id, name, description, task_type, schedule_type,
+            schedule_value, symbols, enabled, status, proposal, clarification,
+            timezone, approved_at, rejected_reason, prompt, notify_channel,
+            created_at
+        )
+        SELECT
+            id, {src("user_id")}, {src("name")}, {src("description", "''")},
+            {src("task_type")}, {src("schedule_type")}, {src("schedule_value")},
+            {src("symbols", "'[]'")}, {src("enabled", "1")},
+            status, {src("proposal", "'{{}}'")}, {src("clarification", "'[]'")},
+            COALESCE({src("timezone", "'Asia/Shanghai'")}, 'Asia/Shanghai'),
+            {src("approved_at")},
+            COALESCE({src("rejected_reason", "''")}, ''),
+            {src("prompt")}, {src("notify_channel")},
+            COALESCE({src("created_at", "datetime('now')")}, datetime('now'))
+        FROM automation_task
+        """
+    )
+    conn.execute("DROP TABLE automation_task")
+    conn.execute("ALTER TABLE automation_task_new RENAME TO automation_task")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_task_user ON automation_task(user_id)"
+    )
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
 def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
-    """幂等：老库 automation_task 补 prompt / notify_channel；automation_run 补 task_name / 确认列；
-    扩 status CHECK；建 automation_confirm。
+    """幂等：老库 automation_task 补 prompt / notify_channel；扩 status CHECK
+    （building / failed）；automation_run 补 task_name / 确认列；建 automation_confirm。
 
     不把这些列放进 _EXPECTED_COLUMNS，避免缺列时 DROP 整表丢数据。
     """
@@ -456,6 +535,8 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE automation_task ADD COLUMN prompt TEXT")
     if cols and "notify_channel" not in cols:
         conn.execute("ALTER TABLE automation_task ADD COLUMN notify_channel TEXT")
+    if cols:
+        _rebuild_automation_task_if_status_stale(conn)
     run_cols = {
         r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()
     }

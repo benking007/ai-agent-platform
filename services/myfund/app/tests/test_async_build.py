@@ -1,0 +1,286 @@
+# -*- coding: utf-8 -*-
+"""异步创建：201 building + 后台 build + 409 防护 + 状态机。"""
+from __future__ import annotations
+
+import os
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+_prev_db = os.environ.get("DB_PATH")
+_prev_sched = os.environ.get("MYFUND_SCHEDULER_ENABLED")
+os.environ["DB_PATH"] = _db.name
+os.environ["MYFUND_AGIM_ENABLED"] = "0"
+os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
+
+
+def setUpModule():
+    os.environ["DB_PATH"] = _db.name
+    os.environ["MYFUND_AGIM_ENABLED"] = "0"
+    os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
+
+
+def tearDownModule():
+    if _prev_db is None:
+        os.environ.pop("DB_PATH", None)
+    else:
+        os.environ["DB_PATH"] = _prev_db
+    if _prev_sched is None:
+        os.environ.pop("MYFUND_SCHEDULER_ENABLED", None)
+    else:
+        os.environ["MYFUND_SCHEDULER_ENABLED"] = _prev_sched
+
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.build_service import run_build, submit_build  # noqa: E402
+from app.db import _migrate_automation_runtime, init_db  # noqa: E402
+from app.main import app  # noqa: E402
+
+
+class AsyncBuildApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        cls._cm = TestClient(app)
+        cls.client = cls._cm.__enter__()
+        a = cls.client.post(
+            "/api/auth/register",
+            json={"username": "async_build_owner", "password": "pass1234"},
+        )
+        if a.status_code >= 400:
+            a = cls.client.post(
+                "/api/auth/login",
+                json={"username": "async_build_owner", "password": "pass1234"},
+            )
+        cls.headers = {"Authorization": f"Bearer {a.json()['token']}"}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._cm.__exit__(None, None, None)
+
+    def setUp(self):
+        import app.build_service as bs
+
+        with bs._lock:
+            bs._started.clear()
+
+    def _create_payload(self, **extra):
+        body = {
+            "name": extra.pop("name", "异步创建"),
+            "description": extra.pop("description", "后台构建"),
+            "task_type": extra.pop("task_type", "W6_SCHEDULED_REPORT"),
+            "schedule_type": extra.pop("schedule_type", "daily"),
+            "schedule_value": extra.pop("schedule_value", "08:30"),
+            "symbols": extra.pop("symbols", ["600519"]),
+            "enabled": extra.pop("enabled", True),
+        }
+        body.update(extra)
+        return body
+
+    def _create_building(self, **extra):
+        with patch("app.build_service.submit_build"):
+            res = self.client.post(
+                "/api/automations",
+                headers=self.headers,
+                json=self._create_payload(**extra),
+            )
+        self.assertEqual(res.status_code, 201, res.text)
+        return res.json()
+
+    def test_create_returns_201_building_without_generate(self):
+        with patch("app.automation_creator.generate_task_prompt") as mock_gen, patch(
+            "app.build_service.submit_build"
+        ) as mock_submit:
+            res = self.client.post(
+                "/api/automations",
+                headers=self.headers,
+                json=self._create_payload(name="无prompt创建"),
+            )
+        self.assertEqual(res.status_code, 201, res.text)
+        body = res.json()
+        self.assertIn("id", body)
+        self.assertEqual(body["status"], "building")
+        mock_gen.assert_not_called()
+        mock_submit.assert_called_once_with(body["id"])
+
+    def test_building_conflicts_and_list_contains_task(self):
+        created = self._create_building(name="构建中冲突")
+        tid = created["id"]
+        self.assertEqual(created["status"], "building")
+
+        patched = self.client.patch(
+            f"/api/automations/{tid}",
+            headers=self.headers,
+            json={"name": "改名"},
+        )
+        self.assertEqual(patched.status_code, 409, patched.text)
+        self.assertIn("构建中", patched.json()["detail"])
+
+        deleted = self.client.delete(f"/api/automations/{tid}", headers=self.headers)
+        self.assertEqual(deleted.status_code, 409, deleted.text)
+        self.assertIn("构建中", deleted.json()["detail"])
+
+        ran = self.client.post(f"/api/automations/{tid}/run", headers=self.headers)
+        self.assertEqual(ran.status_code, 409, ran.text)
+        self.assertIn("构建中", ran.json()["detail"])
+
+        detail = self.client.get(f"/api/automations/{tid}", headers=self.headers)
+        self.assertEqual(detail.status_code, 409, detail.text)
+        self.assertIn("构建中", detail.json()["detail"])
+
+        listed = self.client.get("/api/automations", headers=self.headers)
+        self.assertEqual(listed.status_code, 200)
+        found = next(r for r in listed.json() if r["id"] == tid)
+        self.assertEqual(found["status"], "building")
+        self.assertEqual(found["name"], "构建中冲突")
+
+    def test_run_build_success_writes_prompt_and_active(self):
+        created = self._create_building(name="构建成功", prompt="")
+
+        def fake_gen(task_row):
+            self.assertEqual(int(task_row["id"]), created["id"])
+            return "## 目标\n后台生成\n## 任务内容\nx\n## 自检方式\ny\n## 输出约束\nz"
+
+        def fake_plan(task_row):
+            return {"ok": True}
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_gen, fake_plan),
+        ):
+            run_build(created["id"])
+
+        listed = self.client.get("/api/automations", headers=self.headers)
+        found = next(r for r in listed.json() if r["id"] == created["id"])
+        self.assertEqual(found["status"], "active")
+        self.assertIn("后台生成", found["prompt"])
+
+        detail = self.client.get(
+            f"/api/automations/{created['id']}", headers=self.headers
+        )
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["status"], "active")
+
+    def test_run_build_generate_error_marks_failed(self):
+        created = self._create_building(name="构建失败")
+
+        def boom(task_row):
+            raise RuntimeError("planner boom")
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(boom, lambda row: None),
+        ):
+            run_build(created["id"])
+
+        listed = self.client.get("/api/automations", headers=self.headers)
+        found = next(r for r in listed.json() if r["id"] == created["id"])
+        self.assertEqual(found["status"], "failed")
+        self.assertIn("planner boom", found.get("rejected_reason") or "")
+
+    def test_run_build_plan_failure_does_not_block_active(self):
+        created = self._create_building(name="规划失败不阻断")
+
+        def fake_gen(task_row):
+            return "## 目标\n仍应激活"
+
+        def fake_plan(task_row):
+            raise RuntimeError("plan missing templates")
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_gen, fake_plan),
+        ):
+            run_build(created["id"])
+
+        listed = self.client.get("/api/automations", headers=self.headers)
+        found = next(r for r in listed.json() if r["id"] == created["id"])
+        self.assertEqual(found["status"], "active")
+        self.assertIn("仍应激活", found["prompt"])
+
+    def test_submit_build_is_idempotent(self):
+        created = self._create_building(name="只构建一次")
+        calls = []
+
+        def fake_run(task_id):
+            calls.append(task_id)
+
+        with patch("app.build_service.run_build", side_effect=fake_run):
+            first = submit_build(created["id"])
+            second = submit_build(created["id"])
+        self.assertTrue(first)
+        self.assertFalse(second)
+        deadline = time.time() + 2.0
+        while time.time() < deadline and not calls:
+            time.sleep(0.02)
+        self.assertEqual(calls, [created["id"]])
+
+    def test_collect_due_skips_building(self):
+        from app.automation_runner import collect_due_task_ids
+
+        created = self._create_building(
+            name="调度应跳过",
+            schedule_type="daily",
+            schedule_value="08:30",
+            enabled=True,
+        )
+        now = datetime(2026, 8, 27, 9, 0, 0)
+        due = collect_due_task_ids(now=now)
+        self.assertNotIn(created["id"], due)
+
+
+class MigrateTaskStatusTests(unittest.TestCase):
+    def test_migrate_expands_status_check_for_building(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE automation_task ("
+            "id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT, "
+            "description TEXT DEFAULT '', task_type TEXT, schedule_type TEXT, "
+            "schedule_value TEXT, symbols TEXT DEFAULT '[]', enabled INTEGER, "
+            "status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ("
+            "'draft','pending_approval','active','paused','rejected','completed'"
+            ")), proposal TEXT DEFAULT '{}', clarification TEXT DEFAULT '[]', "
+            "timezone TEXT, approved_at TEXT, rejected_reason TEXT DEFAULT '', "
+            "created_at TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE automation_run ("
+            "id INTEGER PRIMARY KEY, task_id INTEGER, user_id INTEGER, "
+            "status TEXT, trigger TEXT, started_at TEXT, finished_at TEXT, "
+            "output_path TEXT, output_name TEXT, error TEXT, created_at TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO automation_task "
+            "(id, user_id, name, task_type, schedule_type, schedule_value, enabled, status) "
+            "VALUES (1, 1, 'old', 'W6_SCHEDULED_REPORT', 'daily', '08:30', 1, 'active')"
+        )
+        _migrate_automation_runtime(conn)
+        conn.execute(
+            "UPDATE automation_task SET status='building' WHERE id=1"
+        )
+        row = conn.execute(
+            "SELECT status FROM automation_task WHERE id=1"
+        ).fetchone()
+        self.assertEqual(row["status"], "building")
+        conn.execute("UPDATE automation_task SET status='failed' WHERE id=1")
+        row2 = conn.execute(
+            "SELECT status FROM automation_task WHERE id=1"
+        ).fetchone()
+        self.assertEqual(row2["status"], "failed")
+        conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

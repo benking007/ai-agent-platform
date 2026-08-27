@@ -53,6 +53,7 @@ from app.db import (  # noqa: E402
     init_db,
 )
 from app.main import app  # noqa: E402
+from app.tests import activate_created, post_automation_ready  # noqa: E402
 from app.notify import (  # noqa: E402
     ADAPTER_REGISTRY,
     CONTEXT_TTL_SEC,
@@ -1384,10 +1385,10 @@ class NotifyDecisionTests(unittest.TestCase):
             "## 目标\n测\n## 任务内容\nx\n## 自检方式\ny\n## 输出约束\nz\n"
             "推送到微信"
         )
-        created = self.client.post(
-            "/api/automations",
-            headers=self.headers,
-            json={
+        created = post_automation_ready(
+            self.client,
+            self.headers,
+            {
                 "name": "渠道任务",
                 "description": "测",
                 "task_type": "W6_SCHEDULED_REPORT",
@@ -1399,14 +1400,14 @@ class NotifyDecisionTests(unittest.TestCase):
         )
         self.assertEqual(created.status_code, 201, created.text)
         self.assertEqual(created.json()["notify_channel"], "email")
-        tid = created.json()["id"]
+        tid = activate_created(created.json())["id"]
         got = self.client.get(f"/api/automations/{tid}", headers=self.headers)
         self.assertEqual(got.json()["notify_channel"], "email")
 
-        parsed = self.client.post(
-            "/api/automations",
-            headers=self.headers,
-            json={
+        parsed = post_automation_ready(
+            self.client,
+            self.headers,
+            {
                 "name": "解析渠道",
                 "task_type": "W6_SCHEDULED_REPORT",
                 "schedule_type": "daily",
@@ -1416,11 +1417,12 @@ class NotifyDecisionTests(unittest.TestCase):
         )
         self.assertEqual(parsed.status_code, 201, parsed.text)
         self.assertEqual(parsed.json()["notify_channel"], "wechat")
+        activate_created(parsed.json())
 
-        legal_unbound = self.client.post(
-            "/api/automations",
-            headers=self.headers,
-            json={
+        legal_unbound = post_automation_ready(
+            self.client,
+            self.headers,
+            {
                 "name": "未配置平台",
                 "task_type": "W6_SCHEDULED_REPORT",
                 "schedule_type": "daily",
@@ -1431,11 +1433,12 @@ class NotifyDecisionTests(unittest.TestCase):
         )
         self.assertEqual(legal_unbound.status_code, 201, legal_unbound.text)
         self.assertEqual(legal_unbound.json()["notify_channel"], "qq")
+        activate_created(legal_unbound.json())
 
-        bad = self.client.post(
-            "/api/automations",
-            headers=self.headers,
-            json={
+        bad = post_automation_ready(
+            self.client,
+            self.headers,
+            {
                 "name": "非法渠道",
                 "task_type": "W6_SCHEDULED_REPORT",
                 "schedule_type": "daily",
@@ -1480,10 +1483,10 @@ class NotifyDecisionTests(unittest.TestCase):
             "银锡涨价加并购催化，但上方 42-43 元有套牢盘。\n" * 3
         )
         mock_send.return_value = {"ok": True, "sent": []}
-        created = self.client.post(
-            "/api/automations",
-            headers=self.headers,
-            json={
+        created = post_automation_ready(
+            self.client,
+            self.headers,
+            {
                 "name": "runner通知",
                 "task_type": "W6_SCHEDULED_REPORT",
                 "schedule_type": "daily",
@@ -1493,7 +1496,7 @@ class NotifyDecisionTests(unittest.TestCase):
             },
         )
         self.assertEqual(created.status_code, 201, created.text)
-        out = run_automation_task(created.json()["id"], "manual")
+        out = run_automation_task(activate_created(created.json())["id"], "manual")
         self.assertEqual(out["status"], "success")
         self.assertEqual(mock_send.call_count, 1)
         args, kwargs = mock_send.call_args

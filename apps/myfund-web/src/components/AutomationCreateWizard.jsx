@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { automationsApi } from '../api/client.js';
 import { TASK_TEMPLATES } from '../data/templates.js';
 import { toSchedule } from '../lib/automationUtils.js';
-import { appendChannelHint, normalizeNotifyChannel, platformDisplayName } from '../lib/channelUtils.js';
+import { normalizeNotifyChannel } from '../lib/channelUtils.js';
 import NotifyChannelSelect from './NotifyChannelSelect.jsx';
 import ScheduleFields from './ScheduleFields.jsx';
 
@@ -19,7 +19,6 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
   const [cronExpr, setCronExpr] = useState('0 8 * * *');
   const [enabled, setEnabled] = useState(true);
   const [notifyChannel, setNotifyChannel] = useState('');
-  const [promptText, setPromptText] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -36,7 +35,6 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
     setCronExpr('0 8 * * *');
     setEnabled(true);
     setNotifyChannel('');
-    setPromptText('');
     setError('');
     setSaving(false);
   };
@@ -70,7 +68,6 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
     setCronExpr('0 8 * * *');
     setEnabled(true);
     setNotifyChannel('');
-    setPromptText('');
     setPhase('form');
     setError('');
   };
@@ -87,15 +84,8 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
     setCronExpr('0 8 * * *');
     setEnabled(true);
     setNotifyChannel('');
-    setPromptText('');
     setPhase('form');
     setError('');
-  };
-
-  const changeNotifyChannel = (next) => {
-    const platform = next || '';
-    setNotifyChannel(platform);
-    setPromptText((prev) => appendChannelHint(prev, platform ? platformDisplayName(platform) : ''));
   };
 
   const submit = async () => {
@@ -109,36 +99,21 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
     }
     setSaving(true);
     setError('');
-    let prompt = '';
-    let promptFailed = false;
-    try {
-      const data = await automationsApi.generate({
-        name: name.trim(),
-        description: description.trim(),
-        task_type: template?.task_type,
-        symbols: [],
-      });
-      prompt = data?.prompt || '';
-    } catch {
-      promptFailed = true;
-      prompt = '';
-    }
+    // 自定义创建未选模板时，任务类型用默认 W6（定时研究报告）；模板创建继承模板类型
+    const taskType = template?.task_type ?? 'W6_SCHEDULED_REPORT';
     try {
       const { schedule_type, schedule_value } = toSchedule(planType, freq, time, weekdays, cronExpr);
-      const channelLabel = notifyChannel ? platformDisplayName(notifyChannel) : '';
-      const hinted = appendChannelHint(prompt || promptText, channelLabel);
       const row = await automationsApi.create({
         name: name.trim(),
         description: description.trim(),
-        prompt: hinted,
-        task_type: template?.task_type,
+        task_type: taskType,
         symbols: [],
         schedule_type,
         schedule_value,
         enabled,
         notify_channel: normalizeNotifyChannel(notifyChannel),
       });
-      onCreated?.(row, { promptFailed });
+      onCreated?.(row);
       onClose?.();
     } catch (err) {
       setError(err.message || '创建失败');
@@ -234,19 +209,8 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
                 id="acw-notify"
                 value={notifyChannel}
                 disabled={saving}
-                onChange={changeNotifyChannel}
+                onChange={(next) => setNotifyChannel(next || '')}
               />
-              <div className="field-block">
-                <label className="field-label" htmlFor="acw-prompt">任务提示词</label>
-                <textarea
-                  id="acw-prompt"
-                  className="input input-area auto-prompt-textarea"
-                  rows={6}
-                  value={promptText}
-                  onChange={(e) => setPromptText(e.target.value)}
-                  placeholder="创建时会自动生成提示词；选定渠道后会在末尾追加推送行。"
-                />
-              </div>
               <ScheduleFields
                 planType={planType}
                 setPlanType={setPlanType}
@@ -285,7 +249,7 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
                   返回
                 </button>
                 <button type="button" className="btn-primary" onClick={submit} disabled={saving}>
-                  {saving ? '任务创建者正在撰写提示词…' : '立即创建'}
+                  {saving ? '创建中…' : '立即创建'}
                 </button>
               </div>
             </div>

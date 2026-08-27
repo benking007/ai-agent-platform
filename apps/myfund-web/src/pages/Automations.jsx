@@ -7,9 +7,15 @@ import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import SupplementModal from '../components/SupplementModal.jsx';
 import { automationsApi } from '../api/client.js';
 import {
+  BUILDING_POLL_INTERVAL_MS,
   MANUAL_RUN_POLL,
   RUNS_PAGE_SIZE,
+  canMutateAutomation,
+  canOpenAutomationDetail,
+  canRunAutomation,
   formatRunTime,
+  hasBuildingTasks,
+  isBuilding,
   isWaitingUser,
   isWaitingProposal,
   normalizeAutomationList,
@@ -52,17 +58,22 @@ export default function Automations() {
     window.setTimeout(() => setToast(''), 2800);
   };
 
-  const loadTasks = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const loadTasks = useCallback(async ({ silent } = {}) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const data = await automationsApi.list();
       setRows(normalizeAutomationList(data));
+      if (!silent) setError('');
     } catch (err) {
-      setError(err.message || '任务列表加载失败');
-      setRows([]);
+      if (!silent) {
+        setError(err.message || '任务列表加载失败');
+        setRows([]);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -92,6 +103,15 @@ export default function Automations() {
   useEffect(() => {
     if (tab === 'runs') loadRuns(runsPage);
   }, [tab, loadRuns, runsPage]);
+
+  const pollingBuilding = hasBuildingTasks(rows);
+  useEffect(() => {
+    if (!pollingBuilding) return undefined;
+    const intervalId = window.setInterval(() => {
+      loadTasks({ silent: true });
+    }, BUILDING_POLL_INTERVAL_MS);
+    return () => window.clearInterval(intervalId);
+  }, [pollingBuilding, loadTasks]);
 
   useEffect(() => () => {
     pollTimersRef.current.forEach((id) => {
@@ -153,7 +173,24 @@ export default function Automations() {
     pollTimersRef.current.push(delayId);
   }, [loadRuns]);
 
-  const openDetail = (row) => setDetail(row);
+  const openDetail = (row) => {
+    if (!canOpenAutomationDetail(row)) return;
+    setDetail(row);
+  };
+
+  const runFromCard = async (row) => {
+    if (!canRunAutomation(row)) return;
+    try {
+      await automationsApi.run(row.id);
+      const known = runs.filter((r) => Number(r.task_id) === Number(row.id)).map((r) => r.id);
+      showToast('已开始执行，请稍候查看执行结果');
+      setTab('runs');
+      setRunsPage(0);
+      startRunsPoll(row.id, known);
+    } catch (err) {
+      showToast(err.message || '立即运行失败');
+    }
+  };
 
   const handleUpdated = (next) => {
     if (!next?.id) {
@@ -256,20 +293,30 @@ export default function Automations() {
             )}
             {rows.length > 0 && (
               (() => {
-                const active = rows.filter((r) => r.enabled);
-                const paused = rows.filter((r) => !r.enabled);
+                const buildingRows = rows.filter((r) => isBuilding(r));
+                const rest = rows.filter((r) => !isBuilding(r));
+                const active = rest.filter((r) => r.enabled);
+                const paused = rest.filter((r) => !r.enabled);
                 const renderGrid = (list) => (
                   <div className="auto-grid">
                     {list.map((raw) => {
                       const row = withExecutingFlag(raw, executingIds);
                       const tone = taskStatusTone(row);
                       const badge = templateBadge(row.task_type);
+                      const building = isBuilding(row);
+                      const locked = !canOpenAutomationDetail(row);
+                      const canMutate = canMutateAutomation(row);
+                      const canRun = canRunAutomation(row);
+                      const lockTitle = building ? '任务构建中' : undefined;
+                      const runLockTitle = building ? '任务构建中' : !canRun ? '构建失败，不可执行' : undefined;
                       return (
                         <article
                           key={row.id}
-                          className="auto-tofu"
+                          className={`auto-tofu${building ? ' is-building' : ''}${tone === 'failed' ? ' is-build-failed' : ''}`}
                           role="button"
-                          tabIndex={0}
+                          tabIndex={locked ? -1 : 0}
+                          aria-disabled={locked || undefined}
+                          title={lockTitle}
                           onClick={() => openDetail(row)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
@@ -280,11 +327,59 @@ export default function Automations() {
                         >
                           <div className="auto-tofu-top">
                             <h3 className="auto-tofu-title">{row.name}</h3>
-                            <span className={`auto-status-badge is-${tone}`}>{taskStatusLabel(row)}</span>
+                            <span className={`auto-status-badge is-${tone}`}>
+                              {building && (
+                                <span className="auto-status-dots" aria-hidden="true">
+                                  <i /><i /><i />
+                                </span>
+                              )}
+                              {taskStatusLabel(row)}
+                            </span>
                           </div>
+                          {building && (
+                            <p className="auto-tofu-building-hint">构建中，稍后自动生效</p>
+                          )}
                           <p className="auto-tofu-desc">{row.description || '暂无描述'}</p>
                           <div className="auto-tofu-plan">{scheduleText(row)}</div>
                           {badge && <span className="auto-tpl-badge">{badge}</span>}
+                          <div className="auto-tofu-ops" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              className="btn-ghost"
+                              disabled={locked}
+                              title={lockTitle}
+                              onClick={() => openDetail(row)}
+                            >
+                              详情
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-ghost"
+                              disabled={!canMutate}
+                              title={lockTitle}
+                              onClick={() => openDetail(row)}
+                            >
+                              编辑
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-ghost"
+                              disabled={!canRun}
+                              title={runLockTitle}
+                              onClick={() => runFromCard(row)}
+                            >
+                              执行
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-ghost"
+                              disabled={!canMutate}
+                              title={lockTitle}
+                              onClick={() => askDeleteTask(row)}
+                            >
+                              删除
+                            </button>
+                          </div>
                         </article>
                       );
                     })}
@@ -292,6 +387,12 @@ export default function Automations() {
                 );
                 return (
                   <>
+                    {buildingRows.length > 0 && (
+                      <div className="auto-group">
+                        <div className="auto-group-title">创建中 <em>{buildingRows.length}</em></div>
+                        {renderGrid(buildingRows)}
+                      </div>
+                    )}
                     {active.length > 0 && (
                       <div className="auto-group">
                         <div className="auto-group-title">检测中 <em>{active.length}</em></div>
@@ -464,13 +565,9 @@ export default function Automations() {
         <AutomationCreateWizard
           open={createOpen}
           onClose={() => setCreateOpen(false)}
-          onCreated={(_row, meta) => {
+          onCreated={() => {
             loadTasks();
-            showToast(
-              meta?.promptFailed
-                ? '提示词生成失败，任务已创建（无详细提示词）'
-                : '任务已创建',
-            );
+            showToast('任务已创建');
           }}
         />
 

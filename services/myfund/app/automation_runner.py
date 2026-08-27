@@ -812,7 +812,8 @@ def collect_due_task_ids(now: Optional[datetime] = None) -> list[int]:
     due: list[int] = []
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM automation_task WHERE enabled = 1"
+            "SELECT * FROM automation_task WHERE enabled = 1 "
+            "AND IFNULL(status, 'active') NOT IN ('building', 'failed')"
         ).fetchall()
     for row in rows:
         try:
