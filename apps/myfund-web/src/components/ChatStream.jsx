@@ -18,6 +18,8 @@ const PROPOSAL_STATUS_LABEL = {
   paused: '已暂停',
   draft: '草稿',
   completed: '已完成',
+  building: '创建中',
+  failed: '构建失败',
 };
 
 const SCHEDULER_LIVE = false;
@@ -409,6 +411,29 @@ function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_appr
       cancelled = true;
     };
   }, [proposalId]);
+
+  // 构建中（building）详情接口返回 409，改走列表接口轮询直至 active/failed
+  useEffect(() => {
+    if (!proposalId || status !== 'building') return undefined;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      automationsApi
+        .list()
+        .then((list) => {
+          const row = Array.isArray(list)
+            ? list.find((x) => Number(x.id) === Number(proposalId))
+            : null;
+          if (!row || cancelled) return;
+          if (row.status !== 'building') setStatus(row.status);
+          setTask((prev) => ({ ...prev, ...row, ...(row.proposal || {}) }));
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [proposalId, status]);
 
   const run = async (fn, next) => {
     if (!proposalId || busy) return;

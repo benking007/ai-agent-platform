@@ -299,22 +299,27 @@ class ProposalApiTests(unittest.TestCase):
         run_id = self._insert_waiting_proposal(task["id"])
         deleted = self.client.delete(f"/api/automations/{task['id']}", headers=self.headers)
         self.assertEqual(deleted.status_code, 204)
-        res = self.client.post(
-            f"/api/automations/runs/{run_id}/proposal",
-            headers=self.headers,
-            json={"action": "apply"},
-        )
+        with patch("app.build_service.submit_build") as mock_submit:
+            res = self.client.post(
+                f"/api/automations/runs/{run_id}/proposal",
+                headers=self.headers,
+                json={"action": "apply"},
+            )
         self.assertEqual(res.status_code, 200, res.text)
         body = res.json()
         self.assertTrue(body["ok"])
         self.assertEqual(body["applied"], "created")
         self.assertNotEqual(body["task_id"], task["id"])
-        created = self.client.get(
+        mock_submit.assert_called_once_with(int(body["task_id"]))
+        listed = self.client.get("/api/automations", headers=self.headers)
+        self.assertEqual(listed.status_code, 200)
+        created = next(r for r in listed.json() if r["id"] == body["task_id"])
+        self.assertEqual(created["name"], "盯住AAPL至苹果新品发布会")
+        self.assertEqual(created["status"], "building")
+        detail = self.client.get(
             f"/api/automations/{body['task_id']}", headers=self.headers
         )
-        self.assertEqual(created.status_code, 200)
-        self.assertEqual(created.json()["name"], "盯住AAPL至苹果新品发布会")
-        self.assertTrue(created.json()["prompt"])
+        self.assertEqual(detail.status_code, 409)
 
     def test_ignore_marks_status(self):
         task = self._create_task(name="忽略提案")

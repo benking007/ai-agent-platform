@@ -6,16 +6,19 @@ import json
 import logging
 import threading
 from collections.abc import Callable
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Any, Optional
 
 from .db import get_conn
 
 logger = logging.getLogger("myfund.build_service")
 
-_lock = threading.Lock()
-_started: set[int] = set()
+BUILD_TIMEOUT = timedelta(minutes=10)
 
-PlannerFn = Callable[[dict], Any]
+_lock = threading.Lock()
+_started: dict[int, datetime] = {}
+
+PlannerFn = Callable[..., Any]
 
 
 def _load_planner() -> tuple[PlannerFn, PlannerFn]:
@@ -39,23 +42,77 @@ def _row_to_task(row) -> dict:
     return data
 
 
+def _has_column(conn, name: str) -> bool:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)")}
+    return name in cols
+
+
+def _parse_dt(raw: Any) -> Optional[datetime]:
+    from .scheduler import parse_dt
+
+    return parse_dt(raw)
+
+
+def _stamp_build_started(task_id: int, when: datetime) -> None:
+    stamp = when.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with get_conn() as conn:
+            if not _has_column(conn, "build_started_at"):
+                return
+            conn.execute(
+                "UPDATE automation_task SET build_started_at = ? WHERE id = ?",
+                (stamp, int(task_id)),
+            )
+    except Exception:
+        logger.exception("stamp build_started_at failed task_id=%s", task_id)
+
+
+def _clear_started_sql(conn) -> str:
+    return ", build_started_at = NULL" if _has_column(conn, "build_started_at") else ""
+
+
 def _write_failed(task_id: int, error: str) -> None:
     msg = (error or "构建失败")[:500]
     with get_conn() as conn:
+        extra = _clear_started_sql(conn)
         conn.execute(
             "UPDATE automation_task SET status = 'failed', enabled = 0, "
-            "rejected_reason = ? WHERE id = ? AND status = 'building'",
+            f"rejected_reason = ?{extra} WHERE id = ? AND status = 'building'",
             (msg, int(task_id)),
         )
 
 
 def _write_active(task_id: int, prompt: str) -> None:
     with get_conn() as conn:
+        extra = _clear_started_sql(conn)
         conn.execute(
-            "UPDATE automation_task SET status = 'active', prompt = ?, "
-            "rejected_reason = '' WHERE id = ? AND status = 'building'",
+            "UPDATE automation_task SET status = 'active', enabled = 1, prompt = ?, "
+            f"rejected_reason = ''{extra} WHERE id = ? AND status = 'building'",
             (prompt, int(task_id)),
         )
+
+
+def _resolve_template_prompt(task: dict) -> Optional[str]:
+    from .automation import lookup_template_prompt
+
+    tid = task.get("template_id")
+    proposal = task.get("proposal")
+    if isinstance(proposal, str):
+        try:
+            proposal = json.loads(proposal)
+        except (ValueError, TypeError):
+            proposal = {}
+    if isinstance(proposal, dict) and not tid:
+        tid = proposal.get("_template_id") or proposal.get("template_id")
+    if not tid:
+        return None
+    return lookup_template_prompt(str(tid))
+
+
+def reset_started(task_id: int) -> None:
+    """允许同一任务再次 submit_build（rebuild / 超时）。"""
+    with _lock:
+        _started.pop(int(task_id), None)
 
 
 def run_build(task_id: int) -> None:
@@ -77,8 +134,12 @@ def run_build(task_id: int) -> None:
             logger.exception("load planner failed task_id=%s", tid)
             _write_failed(tid, str(exc))
             return
+        template_prompt = _resolve_template_prompt(task)
         try:
-            prompt = generate_prompt(task)
+            try:
+                prompt = generate_prompt(task, template_prompt=template_prompt)
+            except TypeError:
+                prompt = generate_prompt(task)
         except Exception as exc:
             logger.exception("generate_prompt failed task_id=%s", tid)
             _write_failed(tid, str(exc))
@@ -103,11 +164,53 @@ def run_build(task_id: int) -> None:
 
 
 def submit_build(task_id: int) -> bool:
-    """启动后台构建线程。同任务仅一次，重复调用返回 False。"""
+    """启动后台构建线程。同任务仅一次，重复调用返回 False。记录 build_started_at。"""
     tid = int(task_id)
+    now = datetime.now()
     with _lock:
         if tid in _started:
             return False
-        _started.add(tid)
+        _started[tid] = now
+    _stamp_build_started(tid, now)
     threading.Thread(target=run_build, args=(tid,), daemon=True).start()
     return True
+
+
+def expire_stale_builds(now: Optional[datetime] = None) -> int:
+    """building 超过 10 分钟 → failed（error=构建超时）。返回过期条数。"""
+    now = now or datetime.now()
+    expired = 0
+    with get_conn() as conn:
+        has_started = _has_column(conn, "build_started_at")
+        select = "id, created_at"
+        if has_started:
+            select += ", build_started_at"
+        rows = conn.execute(
+            f"SELECT {select} FROM automation_task WHERE status = 'building'"
+        ).fetchall()
+        extra = ", build_started_at = NULL" if has_started else ""
+        for row in rows:
+            tid = int(row["id"])
+            started = None
+            with _lock:
+                mem = _started.get(tid)
+            if isinstance(mem, datetime):
+                started = mem
+            if started is None and has_started:
+                started = _parse_dt(row["build_started_at"])
+            if started is None:
+                started = _parse_dt(row["created_at"])
+            if started is None:
+                continue
+            if now - started < BUILD_TIMEOUT:
+                continue
+            cur = conn.execute(
+                "UPDATE automation_task SET status = 'failed', enabled = 0, "
+                f"rejected_reason = ?{extra} WHERE id = ? AND status = 'building'",
+                ("构建超时", tid),
+            )
+            if cur.rowcount:
+                expired += 1
+                with _lock:
+                    _started.pop(tid, None)
+    return expired

@@ -15,8 +15,9 @@
 - PATCH  /api/automations/{id}               部分更新（含 prompt / enabled）
 - DELETE /api/automations/{id}               删除（仅本人）
 - POST   /api/automations/{id}/run           立即运行（202 Accepted，trigger=manual）
-- POST   /api/automations/{id}/approve       pending_approval → active
+- POST   /api/automations/{id}/approve       pending_approval → building（异步构建）
 - POST   /api/automations/{id}/reject        pending_approval → rejected
+- POST   /api/automations/{id}/rebuild       failed → building（重新构建）
 
 校验：task_type / schedule_type 为枚举（非法值 422）；enabled 只接受 true/false
 （StrictBool，字符串 "true"/数字 1 一律 422）；symbols 为 JSON 字符串数组。
@@ -85,6 +86,20 @@ _SKIP_ASYNC_BUILD = frozenset(
     {"pending_approval", "draft", "rejected", "completed"}
 )
 TERMINAL_STATUSES = {"rejected", "completed"}
+
+# 合法状态迁移。building 只允许从 draft / pending_approval / failed（rebuild）进入。
+# active → building 不做（禁止「重启构建」）。
+ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
+    "draft": frozenset({"building", "pending_approval", "rejected"}),
+    "pending_approval": frozenset({"building", "rejected"}),
+    "building": frozenset({"active", "failed"}),
+    "active": frozenset({"paused", "completed"}),
+    "paused": frozenset({"active", "completed"}),
+    "failed": frozenset({"building"}),
+    "rejected": frozenset(),
+    "completed": frozenset(),
+}
+RUNNABLE_STATUSES = frozenset({"active", "paused"})
 
 # 四段式 AGENT_PROMPT：目标 / 任务内容 / 自检方式 / 输出约束
 # 占位符 {name} {description} {symbols}
@@ -265,6 +280,7 @@ class AutomationCreate(BaseModel):
     timezone: str = Field(default="Asia/Shanghai", max_length=64)
     prompt: Optional[str] = ""
     notify_channel: Optional[str] = None
+    template_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class AutomationPatch(BaseModel):
@@ -278,6 +294,7 @@ class AutomationPatch(BaseModel):
     timezone: Optional[str] = Field(default=None, max_length=64)
     prompt: Optional[str] = None
     notify_channel: Optional[str] = None
+    status: Optional[TaskStatus] = None
 
 
 class GenerateBody(BaseModel):
@@ -504,6 +521,48 @@ def _raise_if_building(row) -> None:
         raise HTTPException(status_code=409, detail=BUILDING_DETAIL)
 
 
+def can_transition(src: str, dst: str) -> bool:
+    return dst in ALLOWED_TRANSITIONS.get(src or "", frozenset())
+
+
+def assert_transition(src: str, dst: str) -> None:
+    """非法迁移 → 409。"""
+    if not can_transition(src, dst):
+        raise HTTPException(
+            status_code=409,
+            detail=f"非法状态迁移: {src} → {dst}",
+        )
+
+
+def _raise_if_not_runnable(row) -> None:
+    _raise_if_building(row)
+    status = _task_status(row)
+    if status not in RUNNABLE_STATUSES:
+        raise HTTPException(status_code=409, detail=f"当前状态不可执行: {status}")
+
+
+def lookup_template_prompt(template_id: Optional[str]) -> Optional[str]:
+    """按 template_id（通常等于 task_type）取模板预写 prompt。无则 None。"""
+    key = (template_id or "").strip()
+    if not key:
+        return None
+    for item in TASK_TEMPLATES:
+        if item.get("task_type") == key or str(item.get("id") or "") == key:
+            raw = (item.get("prompt") or "").strip()
+            return raw or None
+    raw = (AGENT_PROMPTS.get(key) or "").strip()
+    return raw or None
+
+
+def merge_template_id(proposal: Optional[dict], template_id: Optional[str]) -> dict:
+    """把 template_id 写入 proposal JSON，避免加列。"""
+    data = dict(proposal or {})
+    tid = (template_id or "").strip()
+    if tid:
+        data["_template_id"] = tid
+    return data
+
+
 def insert_automation(
     user_id: int,
     *,
@@ -615,6 +674,7 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
     notify_channel = coerce_notify_channel(picked) if picked else None
     skip_build = body.status in _SKIP_ASYNC_BUILD
     status = body.status if skip_build else "building"
+    proposal = merge_template_id(body.proposal, body.template_id)
     created = insert_automation(
         user["id"],
         name=body.name,
@@ -625,7 +685,7 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
         symbols=body.symbols,
         enabled=body.enabled,
         status=status,
-        proposal=body.proposal,
+        proposal=proposal,
         clarification=body.clarification,
         timezone=body.timezone,
         prompt=prompt,
@@ -790,6 +850,13 @@ async def confirm_run(
             raise HTTPException(status_code=409, detail="当前记录不待确认")
         question = row["pending_question"] or ""
         task_id = row["task_id"]
+        if task_id is not None:
+            task_row = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ? AND user_id = ?",
+                (int(task_id), user["id"]),
+            ).fetchone()
+            if task_row is not None:
+                _raise_if_building(task_row)
         conn.execute(
             "UPDATE automation_run SET status = 'confirmed', confirm_answer = ?, "
             "confirmed_at = ? WHERE id = ? AND user_id = ?",
@@ -871,6 +938,7 @@ def decide_run_proposal(
             ).fetchone()
 
         if task is not None:
+            _raise_if_building(task)
             conn.execute(
                 "UPDATE automation_task SET name = ?, description = ?, task_type = ?, "
                 "schedule_type = ?, schedule_value = ?, symbols = ?, timezone = ? "
@@ -896,18 +964,8 @@ def decide_run_proposal(
             return {"ok": True, "applied": "updated", "task_id": int(task["id"])}
         create_fields = fields
 
-    prompt = (create_fields["prompt"] or "").strip()
-    if not prompt:
-        from .automation_creator import generate_task_prompt
+    from .build_service import submit_build
 
-        prompt = generate_task_prompt(
-            {
-                "name": create_fields["name"],
-                "description": create_fields["description"],
-                "task_type": create_fields["task_type"],
-                "symbols": create_fields["symbols"],
-            }
-        )
     created = insert_automation(
         user["id"],
         name=create_fields["name"],
@@ -917,8 +975,11 @@ def decide_run_proposal(
         schedule_value=create_fields["schedule_value"],
         symbols=create_fields["symbols"],
         timezone=create_fields["timezone"],
-        prompt=prompt,
+        prompt=(create_fields["prompt"] or "").strip(),
+        status="building",
+        enabled=True,
     )
+    submit_build(int(created["id"]))
     with get_conn() as conn:
         conn.execute(
             "UPDATE automation_run SET status = 'confirmed', "
@@ -1008,7 +1069,7 @@ async def run_automation_now(task_id: int, user: dict = Depends(get_current_user
 
     with get_conn() as conn:
         row = _get_task_or_404(conn, task_id, user["id"])
-        _raise_if_building(row)
+        _raise_if_not_runnable(row)
     if is_task_running(task_id):
         raise HTTPException(status_code=409, detail="任务正在运行中")
 
@@ -1030,13 +1091,15 @@ async def run_automation_now(task_id: int, user: dict = Depends(get_current_user
 
 @router.post("/{task_id}/approve")
 def approve_automation(task_id: int, user: dict = Depends(get_current_user)):
-    """pending_approval → active；记录 approved_at。其它状态 409。"""
+    """pending_approval → building + submit_build。响应不等待构建。其它状态 409。"""
     with get_conn() as conn:
         row = _get_task_or_404(conn, task_id, user["id"])
-        if row["status"] != "pending_approval":
+        current = _task_status(row)
+        if current != "pending_approval":
             raise HTTPException(status_code=409, detail="仅待批准任务可以批准")
+        assert_transition(current, "building")
         conn.execute(
-            "UPDATE automation_task SET status = 'active', enabled = 1, "
+            "UPDATE automation_task SET status = 'building', enabled = 0, "
             "approved_at = datetime('now'), rejected_reason = '' "
             "WHERE id = ? AND user_id = ?",
             (task_id, user["id"]),
@@ -1044,6 +1107,33 @@ def approve_automation(task_id: int, user: dict = Depends(get_current_user)):
         row = conn.execute(
             "SELECT * FROM automation_task WHERE id = ?", (task_id,)
         ).fetchone()
+    from .build_service import submit_build
+
+    submit_build(int(task_id))
+    return _row_to_dict(row)
+
+
+@router.post("/{task_id}/rebuild")
+def rebuild_automation(task_id: int, user: dict = Depends(get_current_user)):
+    """failed → building + submit_build。仅构建失败任务可重试。"""
+    from .build_service import reset_started, submit_build
+
+    with get_conn() as conn:
+        row = _get_task_or_404(conn, task_id, user["id"])
+        current = _task_status(row)
+        if current != "failed":
+            raise HTTPException(status_code=409, detail="仅构建失败任务可以重新构建")
+        assert_transition(current, "building")
+        conn.execute(
+            "UPDATE automation_task SET status = 'building', enabled = 0, "
+            "rejected_reason = '' WHERE id = ? AND user_id = ?",
+            (task_id, user["id"]),
+        )
+        row = conn.execute(
+            "SELECT * FROM automation_task WHERE id = ?", (task_id,)
+        ).fetchone()
+    reset_started(int(task_id))
+    submit_build(int(task_id))
     return _row_to_dict(row)
 
 
@@ -1057,8 +1147,10 @@ def reject_automation(
     reason = (body.reason if body else None) or ""
     with get_conn() as conn:
         row = _get_task_or_404(conn, task_id, user["id"])
-        if row["status"] != "pending_approval":
+        current = _task_status(row)
+        if current != "pending_approval":
             raise HTTPException(status_code=409, detail="仅待批准任务可以拒绝")
+        assert_transition(current, "rejected")
         conn.execute(
             "UPDATE automation_task SET status = 'rejected', enabled = 0, "
             "rejected_reason = ? WHERE id = ? AND user_id = ?",
@@ -1104,14 +1196,20 @@ def patch_automation(
     with get_conn() as conn:
         row = _get_task_or_404(conn, task_id, user["id"])
         _raise_if_building(row)
-        current_status = row["status"] if "status" in row.keys() else "active"
+        current_status = _task_status(row)
         if current_status in TERMINAL_STATUSES:
             raise HTTPException(status_code=409, detail="已结束任务不可修改")
         if current_status == "pending_approval" and "enabled" in updates:
             raise HTTPException(status_code=409, detail="待批准任务请先批准或拒绝")
 
+        if "status" in updates and updates["status"] is not None:
+            assert_transition(current_status, str(updates["status"]))
+
         if "enabled" in updates and current_status in ("active", "paused"):
-            updates["status"] = "active" if updates["enabled"] else "paused"
+            next_status = "active" if updates["enabled"] else "paused"
+            if current_status != next_status:
+                assert_transition(current_status, next_status)
+            updates["status"] = next_status
 
         set_sql, values = [], []
         for key, val in updates.items():

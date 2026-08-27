@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS automation_task (
     rejected_reason TEXT NOT NULL DEFAULT '',
     prompt        TEXT,
     notify_channel TEXT,
+    build_started_at TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_automation_task_user ON automation_task(user_id);
@@ -490,6 +491,7 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             rejected_reason TEXT NOT NULL DEFAULT '',
             prompt        TEXT,
             notify_channel TEXT,
+            build_started_at TEXT,
             created_at    TEXT NOT NULL DEFAULT (datetime('now'))
         )
         """
@@ -500,7 +502,7 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             id, user_id, name, description, task_type, schedule_type,
             schedule_value, symbols, enabled, status, proposal, clarification,
             timezone, approved_at, rejected_reason, prompt, notify_channel,
-            created_at
+            build_started_at, created_at
         )
         SELECT
             id, {src("user_id")}, {src("name")}, {src("description", "''")},
@@ -511,6 +513,7 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             {src("approved_at")},
             COALESCE({src("rejected_reason", "''")}, ''),
             {src("prompt")}, {src("notify_channel")},
+            {src("build_started_at")},
             COALESCE({src("created_at", "datetime('now')")}, datetime('now'))
         FROM automation_task
         """
@@ -537,6 +540,9 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE automation_task ADD COLUMN notify_channel TEXT")
     if cols:
         _rebuild_automation_task_if_status_stale(conn)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()}
+    if cols and "build_started_at" not in cols:
+        conn.execute("ALTER TABLE automation_task ADD COLUMN build_started_at TEXT")
     run_cols = {
         r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()
     }

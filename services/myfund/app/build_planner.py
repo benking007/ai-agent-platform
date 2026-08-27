@@ -100,10 +100,28 @@ def _assemble_need(task: Mapping[str, Any]) -> str:
     )
 
 
-def generate_prompt(task_row: Mapping[str, Any]) -> str:
-    """调 agim_ask --role creator 生成四段式 prompt。失败抛异常。"""
+def generate_prompt(
+    task_row: Mapping[str, Any], template_prompt: Optional[str] = None
+) -> str:
+    """生成四段式 prompt。template_prompt 非空则渲染模板、不调 LLM。失败抛异常。"""
+    from .automation import render_task_prompt
     from .automation_creator import extract_four_sections
     from .automation_runner import invoke_agim_ask
+
+    hint = (template_prompt or "").strip() or str(
+        (task_row or {}).get("template_prompt") or ""
+    ).strip()
+    if hint:
+        text = render_task_prompt(
+            str((task_row or {}).get("task_type") or ""),
+            name=str((task_row or {}).get("name") or ""),
+            description=str((task_row or {}).get("description") or ""),
+            symbols=_symbols_of(task_row or {}),
+            template=hint,
+        )
+        if "通知渠道" not in text and "推送渠道" not in text:
+            text = text.rstrip() + f"\n- 通知渠道：{_notify_label(task_row)}\n"
+        return text
 
     need = _assemble_need(task_row or {})
     result = invoke_agim_ask(need, backend="flash", role="creator")

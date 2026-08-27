@@ -95,6 +95,14 @@ class GeneratePromptTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             generate_prompt(_task())
 
+    @patch("app.automation_runner.invoke_agim_ask")
+    def test_template_prompt_skips_llm(self, mock_ask):
+        out = generate_prompt(_task(), template_prompt=FOUR)
+        mock_ask.assert_not_called()
+        self.assertIn("## 目标", out)
+        self.assertIn("兴业银锡跌破 38.6", out)
+        self.assertIn("通知渠道", out)
+
 
 class PlanTaskPackageTests(unittest.TestCase):
     def tearDown(self):

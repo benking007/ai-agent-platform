@@ -18,6 +18,8 @@ os.environ["MYFUND_AGIM_ENABLED"] = "0"
 os.environ["MYFUND_PROPOSAL_ENABLED"] = "1"
 os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
+from unittest.mock import patch  # noqa: E402
+
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.chat import (  # noqa: E402
@@ -153,11 +155,14 @@ class ProposalApiTests(unittest.TestCase):
         ).json()
         task_id = created["id"]
 
-        ok = self.client.post(f"/api/automations/{task_id}/approve", headers=self.headers)
+        with patch("app.build_service.submit_build") as mock_submit:
+            ok = self.client.post(
+                f"/api/automations/{task_id}/approve", headers=self.headers
+            )
         self.assertEqual(ok.status_code, 200, ok.text)
-        self.assertEqual(ok.json()["status"], "active")
-        self.assertTrue(ok.json()["enabled"])
+        self.assertEqual(ok.json()["status"], "building")
         self.assertTrue(ok.json()["approved_at"])
+        mock_submit.assert_called_once_with(task_id)
 
         again = self.client.post(f"/api/automations/{task_id}/approve", headers=self.headers)
         self.assertIn(again.status_code, (400, 409))

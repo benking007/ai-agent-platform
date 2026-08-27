@@ -200,7 +200,9 @@ async def scheduler_loop() -> None:
 
 async def _tick() -> None:
     from .automation_runner import collect_due_task_ids, run_automation_task
+    from .build_service import expire_stale_builds
 
+    await asyncio.to_thread(expire_stale_builds)
     due = await asyncio.to_thread(collect_due_task_ids)
     if not due:
         return
