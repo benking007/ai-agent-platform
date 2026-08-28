@@ -194,6 +194,18 @@ export function checkInputGate(text) {
   return { ok: true };
 }
 
+/**
+ * 按角色决定是否执行输入门禁。
+ * executor / summarize：输入为已批准任务 prompt + 白名单脚本数据快照（确定性产物），
+ * 门禁会误伤数据中的常见英文词（如资讯标题 Token、secret 等），跳过；
+ * 对话诊断（INVEST 默认）与 creator：输入来自用户，保留门禁。
+ */
+export function gateForRole(role, text) {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'executor' || r === 'summarize') return { ok: true };
+  return checkInputGate(text);
+}
+
 /** 前端/CLI 分层别名 → agim llmBackends.name（config.json，只读不改）。 */
 export const BACKEND_NAME_BY_ALIAS = {
   pro: 'deepseek-v4-pro',
@@ -874,7 +886,7 @@ async function main() {
     return 0;
   }
 
-  const gate = checkInputGate(args.prompt);
+  const gate = gateForRole(args.role, args.prompt);
   if (!gate.ok) {
     throwObject({ ok: false, error: gate.error, stage: 'gate' });
   }
