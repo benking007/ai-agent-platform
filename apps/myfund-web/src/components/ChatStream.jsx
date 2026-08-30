@@ -1,25 +1,33 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { extractAskUser, isAskUserAnswered } from '../lib/askUser.js';
+import { extractTodoItems, resolveTodoStepStates } from '../lib/todoPlan.js';
+import { Link } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { automationsApi, chatApi } from '../api/client.js';
+import { artifactsApi, automationsApi, chatApi } from '../api/client.js';
 import {
   classifyEvents,
   formatCollapsedHead,
   formatTraceLine,
+  humanToolName,
+  looksLikeJson,
+  minifyTracePayload,
   reasonSummary,
-  stripTracePrefix,
+  splitTracePayload,
 } from '../traceEvents.js';
 import CommandBar from './CommandBar.jsx';
+import { translate, useTranslation } from '../lib/i18n.js';
+import '../styles/analysis-artifact.css';
 
 const PROPOSAL_STATUS_LABEL = {
-  pending_approval: '待批准',
-  active: '已启用',
-  rejected: '已拒绝',
-  paused: '已暂停',
-  draft: '草稿',
-  completed: '已完成',
-  building: '创建中',
-  failed: '构建失败',
+  pending_approval: 'chat.statusPending',
+  active: 'chat.statusActive',
+  rejected: 'chat.statusRejected',
+  paused: 'automations.paused',
+  draft: 'common.unknown',
+  completed: 'automations.created',
+  building: 'chat.statusBuilding',
+  failed: 'automations.failed',
 };
 
 const SCHEDULER_LIVE = false;
@@ -90,6 +98,7 @@ export function parseAttachmentMarkers(content) {
 }
 
 function AuthThumb({ fileId, alt, className }) {
+  const { t } = useTranslation();
   const [src, setSrc] = useState('');
   useEffect(() => {
     if (!fileId) return undefined;
@@ -105,11 +114,12 @@ function AuthThumb({ fileId, alt, className }) {
       if (url) URL.revokeObjectURL(url);
     };
   }, [fileId]);
-  if (!src) return <span className="msg-attach-fallback">{alt || '图片'}</span>;
+  if (!src) return <span className="msg-attach-fallback">{alt || t('chat.image')}</span>;
   return <img className={className || 'msg-attach-thumb'} src={src} alt={alt || ''} />;
 }
 
 function UserBubble({ message }) {
+  const { t } = useTranslation();
   const parsed = parseAttachmentMarkers(message?.content);
   const live = Array.isArray(message?.attachments) ? message.attachments : [];
   const liveImages = live.filter((a) => a.kind === 'image');
@@ -125,20 +135,227 @@ function UserBubble({ message }) {
         <div className="msg-attach-row">
           {images.map((img, idx) => (
             img.previewUrl
-              ? <img key={img.id || img.previewUrl || idx} className="msg-attach-thumb" src={img.previewUrl} alt={img.name || '图片'} />
-              : <AuthThumb key={img.id || idx} fileId={img.id} alt={img.name || '图片'} />
+              ? <img key={img.id || img.previewUrl || idx} className="msg-attach-thumb" src={img.previewUrl} alt={img.name || t('chat.image')} />
+              : <AuthThumb key={img.id || idx} fileId={img.id} alt={img.name || t('chat.image')} />
           ))}
         </div>
       )}
       {files.length > 0 && (
         <div className="msg-attach-files">
           {files.map((f, idx) => (
-            <span key={f.id || f.name || idx} className="msg-attach-file">📁 {f.name || '文件'}</span>
+            <span key={f.id || f.name || idx} className="msg-attach-file">📁 {f.name || t('chat.file')}</span>
           ))}
         </div>
       )}
       {text ? text : null}
     </div>
+  );
+}
+
+function artifactFromEvents(events) {
+  for (const event of [...(events || [])].reverse()) {
+    if (event?.kind === 'artifact' && event.md_rel && event.html_rel) {
+      return {
+        title: event.title || '分析报告',
+        md_rel: event.md_rel,
+        html_rel: event.html_rel,
+      };
+    }
+  }
+  return null;
+}
+
+export function extractArtifactMeta(message) {
+  if (message?.artifact?.md_rel && message?.artifact?.html_rel) {
+    return message.artifact;
+  }
+  return artifactFromEvents(message?.events);
+}
+
+const SOURCE_HEADING_RE = /^\s{0,3}(?:#{1,6}\s*)?(?:\*\*)?主要公开来源\s*[:：]?\s*(?:\*\*)?\s*$/;
+const MARKDOWN_HEADING_RE = /^\s{0,3}#{1,6}\s+/;
+
+function splitMarkdownSources(markdown) {
+  const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
+  const start = lines.findIndex((line) => SOURCE_HEADING_RE.test(line));
+  if (start < 0) return { body: String(markdown || ''), sources: '' };
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (MARKDOWN_HEADING_RE.test(lines[i])) {
+      end = i;
+      break;
+    }
+  }
+  return {
+    body: [...lines.slice(0, start), ...lines.slice(end)].join('\n').trim(),
+    sources: lines.slice(start + 1, end).join('\n').trim(),
+  };
+}
+
+function ArtifactMarkdown({ content }) {
+  const { t } = useTranslation();
+  const { body, sources } = splitMarkdownSources(content);
+  return (
+    <div className="analysis-artifact-markdown markdown-body">
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
+      {sources && (
+        <details className="analysis-source-card" open>
+          <summary>{t('chat.publicSources')}</summary>
+          <div className="analysis-source-list">
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{sources}</ReactMarkdown>
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function ArtifactDownload({ path, label }) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const download = async () => {
+    if (!path || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch(artifactsApi.fileUrl(path));
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = String(path).split('/').pop() || 'analysis-artifact';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (downloadError) {
+      setError(downloadError.message || t('chat.artifactDownloadFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <span className="analysis-artifact-download-wrap">
+      <button type="button" className="analysis-artifact-download" onClick={download} disabled={busy}>
+        {busy ? t('common.loading') : label}
+      </button>
+      {error && <span className="analysis-artifact-inline-error">{error}</span>}
+    </span>
+  );
+}
+
+function AnalysisArtifactCard({ artifact }) {
+  const { t } = useTranslation();
+  const [tab, setTab] = useState('md');
+  const [expanded, setExpanded] = useState(false);
+  const [markdown, setMarkdown] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const mdPath = artifact?.md_rel || '';
+  const htmlPath = artifact?.html_rel || '';
+  const iframeRef = useRef(null);
+
+  // HTML iframe 高度自适应内容：未展开 clamp(420, 900)，展开 clamp(800, 4200)
+  const resizeHtml = useCallback((isExpanded) => {
+    const el = iframeRef.current;
+    if (!el) return;
+    try {
+      const doc = el.contentDocument;
+      if (doc && doc.body) {
+        const h = Math.min(Math.max(doc.body.scrollHeight, isExpanded ? 800 : 420), isExpanded ? 6000 : 1400);
+        el.style.height = `${h}px`;
+      }
+    } catch {
+      /* 跨源兜底：保持 CSS 高度 */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'html') resizeHtml(expanded);
+  }, [tab, expanded, resizeHtml]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setTab('md');
+    setExpanded(false);
+    setMarkdown('');
+    setError('');
+    if (!mdPath) return undefined;
+    setLoading(true);
+    artifactsApi.read(mdPath)
+      .then((data) => {
+        if (!cancelled) setMarkdown(typeof data?.content === 'string' ? data.content : '');
+      })
+      .catch((readError) => {
+        if (!cancelled) setError(readError.message || t('chat.artifactReadFailed'));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [mdPath, t]);
+
+  if (!mdPath || !htmlPath) return null;
+  return (
+    <section className="analysis-artifact-card" aria-label={t('chat.analysisArtifact')}>
+      <div className="analysis-artifact-head">
+        <div className="analysis-artifact-title-wrap">
+          <span className="analysis-artifact-kicker">{t('chat.analysisArtifact')}</span>
+          <h4 className="analysis-artifact-title">{artifact.title || t('chat.analysisReport')}</h4>
+          <div className="analysis-artifact-badges" aria-label={t('chat.artifactTypes')}>
+            <span className="analysis-artifact-badge">MD</span>
+            <span className="analysis-artifact-badge">HTML</span>
+          </div>
+        </div>
+        <Link
+          className="analysis-artifact-open"
+          to={`/artifacts?path=${encodeURIComponent(mdPath)}`}
+        >
+          {t('chat.openArtifact')}
+        </Link>
+      </div>
+
+      <div className="analysis-artifact-tabs" role="tablist" aria-label={t('chat.artifactPreviewMode')}>
+        <button type="button" role="tab" aria-selected={tab === 'md'} className={tab === 'md' ? 'is-active' : ''} onClick={() => setTab('md')}>
+          {t('chat.markdownPreview')}
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'html'} className={tab === 'html' ? 'is-active' : ''} onClick={() => setTab('html')}>
+          {t('chat.htmlPreview')}
+        </button>
+      </div>
+
+      <div className={`analysis-artifact-preview${tab === 'html' && expanded ? ' is-expanded' : ''}`}>
+        {tab === 'md' ? (
+          loading ? <div className="analysis-artifact-state">{t('common.loading')}</div>
+            : error ? <div className="analysis-artifact-error">{error}</div>
+              : <ArtifactMarkdown content={markdown} />
+        ) : (
+          <iframe
+            key={htmlPath}
+            ref={iframeRef}
+            className="analysis-artifact-iframe"
+            src={artifactsApi.fileUrl(htmlPath)}
+            title={artifact.title || t('chat.htmlPreview')}
+            sandbox="allow-same-origin"
+            onLoad={() => resizeHtml(expanded)}
+          />
+        )}
+      </div>
+
+      <div className="analysis-artifact-actions">
+        <ArtifactDownload path={mdPath} label={t('chat.downloadMarkdown')} />
+        <ArtifactDownload path={htmlPath} label={t('chat.downloadHtml')} />
+        {tab === 'html' && (
+          <button type="button" className="analysis-artifact-expand" onClick={() => setExpanded((value) => !value)}>
+            {expanded ? t('chat.collapseHtml') : t('chat.expandHtml')}
+          </button>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -172,31 +389,15 @@ export function extractProposalMeta(message) {
   return null;
 }
 
+export { extractAskUser, isAskUserAnswered } from '../lib/askUser.js';
+
 export function extractClarification(message) {
-  if (message?.clarification && message.clarification.question) {
-    return {
-      question: message.clarification.question,
-      choices: Array.isArray(message.clarification.choices) ? message.clarification.choices : [],
-      allow_custom: message.clarification.allow_custom !== false,
-    };
-  }
-  const events = Array.isArray(message?.events) ? message.events : [];
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const ev = events[i];
-    if (ev && (ev.kind === 'clarification' || ev.question)) {
-      const question = ev.question || ev.text;
-      if (!question) continue;
-      return {
-        question,
-        choices: Array.isArray(ev.choices) ? ev.choices : [],
-        allow_custom: ev.allow_custom !== false,
-      };
-    }
-  }
-  return null;
+  return extractAskUser(message);
 }
 
-export function formatScheduleLabel(proposal = {}) {
+export { extractTodoItems, parseTodoItems, resolveTodoStepStates } from '../lib/todoPlan.js';
+
+export function formatScheduleLabel(proposal = {}, language = 'zh') {
   const type = String(proposal.schedule_type || '').trim();
   const value = String(proposal.schedule_value || '').trim();
   const tz = proposal.timezone || 'Asia/Shanghai';
@@ -206,20 +407,20 @@ export function formatScheduleLabel(proposal = {}) {
     if (m) {
       const n = m[1];
       const unit = (m[2] || 'm').toLowerCase();
-      if (unit.startsWith('h')) return `每 ${n} 小时 · ${tz}`;
-      if (unit.startsWith('d')) return `每 ${n} 天 · ${tz}`;
-      return `每 ${n} 分钟 · ${tz}`;
+      if (unit.startsWith('h')) return translate('chat.scheduleEveryHour', { n, timezone: tz }, language);
+      if (unit.startsWith('d')) return translate('chat.scheduleEveryDay', { n, timezone: tz }, language);
+      return translate('chat.scheduleEveryMinute', { n, timezone: tz }, language);
     }
-    return `每 ${value} · ${tz}`;
+    return translate('chat.scheduleEvery', { value, timezone: tz }, language);
   }
   if (type === 'daily' || (type === 'cron' && /^\d{1,2}:\d{2}$/.test(value))) {
-    return `每天 ${value} · ${tz}`;
+    return translate('chat.scheduleDaily', { value, timezone: tz }, language);
   }
   if (type === 'cron') return `${value} · ${tz}`;
   return `${type} ${value} · ${tz}`;
 }
 
-export function formatCreatedAt(raw) {
+export function formatCreatedAt(raw, language = 'zh') {
   if (!raw) return '';
   const s = String(raw).trim();
   const iso = /[zZ]|[+-]\d{2}:?\d{2}$/.test(s)
@@ -229,7 +430,7 @@ export function formatCreatedAt(raw) {
       : `${s.replace(' ', 'T')}Z`;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return s;
-  const fmt = new Intl.DateTimeFormat('zh-CN', {
+  const fmt = new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'zh-CN', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
     month: 'numeric',
@@ -239,22 +440,24 @@ export function formatCreatedAt(raw) {
     hour12: false,
   });
   const map = Object.fromEntries(fmt.formatToParts(d).map((p) => [p.type, p.value]));
-  return `${map.year}年${Number(map.month)}月${Number(map.day)}日 ${map.hour}:${map.minute} UTC+8`;
+  return language === 'en'
+    ? `${map.month}/${map.day}/${map.year} ${map.hour}:${map.minute} UTC+8`
+    : `${map.year}年${Number(map.month)}月${Number(map.day)}日 ${map.hour}:${map.minute} UTC+8`;
 }
 
-export function formatRuntimeSchedule(proposal = {}) {
-  const friendly = formatScheduleLabel(proposal);
-  if (friendly) return `定时：${friendly}`;
-  const created = formatCreatedAt(proposal.created_at);
+export function formatRuntimeSchedule(proposal = {}, language = 'zh') {
+  const friendly = formatScheduleLabel(proposal, language);
+  if (friendly) return translate('chat.schedule', { value: friendly }, language);
+  const created = formatCreatedAt(proposal.created_at, language);
   return created
-    ? `定时：等待计划执行（调度器待上线） · ${created}`
-    : '定时：等待计划执行（调度器待上线）';
+    ? translate('chat.schedule', { value: `${translate('chat.scheduleWaiting', {}, language)} · ${created}` }, language)
+    : translate('chat.schedule', { value: translate('chat.scheduleWaiting', {}, language) }, language);
 }
 
 function visibleEvents(events) {
   return (Array.isArray(events) ? events : []).filter((ev) => {
     const kind = ev?.kind || ev?.type;
-    return kind !== 'proposal' && kind !== 'clarification';
+    return kind !== 'proposal' && kind !== 'clarification' && kind !== 'ask_user' && kind !== 'todo' && kind !== 'todo_step';
   });
 }
 
@@ -287,42 +490,54 @@ function CardGlyph() {
 }
 
 function IconBtn({ label, onClick, href }) {
+  const { t } = useTranslation();
   const inner = (
     <>
       {label === 'copy' ? <CopyIcon /> : <ExternalIcon />}
-      <span className="sr-only">{label === 'copy' ? '复制' : '打开任务页'}</span>
+      <span className="sr-only">{label === 'copy' ? t('chat.copy') : t('chat.openTask')}</span>
     </>
   );
   if (href) {
     return (
-      <a className="proposal-icon-btn" href={href} target="_blank" rel="noreferrer" title="打开任务页">
+      <a className="proposal-icon-btn" href={href} target="_blank" rel="noreferrer" title={t('chat.openTask')}>
         {inner}
       </a>
     );
   }
   return (
-    <button type="button" className="proposal-icon-btn" onClick={onClick} title="复制卡片文本">
+    <button type="button" className="proposal-icon-btn" onClick={onClick} title={t('chat.copyTaskText')}>
       {inner}
     </button>
   );
 }
 
 function ClarificationCard({ clarification, disabled = false, onReply }) {
+  const { t } = useTranslation();
   const [custom, setCustom] = useState('');
   const [busy, setBusy] = useState(false);
   const choices = clarification.choices || [];
   const allowCustom = clarification.allow_custom !== false;
 
-  const send = (text) => {
+  const send = async (text) => {
     const value = String(text || '').trim();
     if (!value || disabled || busy) return;
     setBusy(true);
-    onReply(value);
+    try {
+      await Promise.resolve(onReply(value, { ask_user_answer: value }));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
-    <div className={`ask-card${disabled ? ' answered' : ''}`}>
-      <div className="ask-card-question">{clarification.question}</div>
+    <div className={`proposal-card ask-card${disabled ? ' answered' : ''}`} data-testid="ask-user-card">
+      <div className="proposal-card-head">
+        <div className="proposal-card-title-row">
+          <CardGlyph />
+          <h4 className="proposal-card-title">{t('chat.askUserTitle')}</h4>
+        </div>
+      </div>
+      <p className="proposal-card-desc ask-card-question">{clarification.question}</p>
       {choices.length > 0 && (
         <div className="ask-card-choices">
           {choices.map((c) => (
@@ -351,11 +566,11 @@ function ClarificationCard({ clarification, disabled = false, onReply }) {
             type="text"
             value={custom}
             disabled={disabled || busy}
-            placeholder="自定义答复"
+            placeholder={t('chat.customReply')}
             onChange={(e) => setCustom(e.target.value)}
           />
           <button type="submit" className="btn-secondary" disabled={disabled || busy || !custom.trim()}>
-            发送
+            {t('chat.send')}
           </button>
         </form>
       )}
@@ -363,12 +578,68 @@ function ClarificationCard({ clarification, disabled = false, onReply }) {
   );
 }
 
+function TodoCheckIcon() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d="M2.2 6.2l2.6 2.6 5-5.2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function todoStateLabel(state, t) {
+  if (state === 'running') return t('chat.todoStepRunning');
+  if (state === 'done') return t('chat.todoStepDone');
+  if (state === 'pending') return t('chat.todoStepPending');
+  return '';
+}
+
+function TodoPlan({ items = [], stepStates = [] }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(true);
+  if (!items.length) return null;
+  return (
+    <div className="todo-plan" data-testid="todo-plan">
+      <button
+        type="button"
+        className={`todo-plan-toggle${open ? ' open' : ''}`}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="todo-plan-chevron">›</span>
+        <span>{t('chat.todoPlan')}</span>
+        <span className="todo-plan-count">{t('chat.todoCount', { count: items.length })}</span>
+      </button>
+      {open && (
+        <ol className="todo-plan-list">
+          {items.map((step, idx) => {
+            const state = stepStates[idx] || 'static';
+            return (
+              <li
+                key={`${idx}-${step}`}
+                className={`todo-plan-item is-${state}`}
+                data-todo-step={idx + 1}
+                data-todo-state={state}
+                aria-label={todoStateLabel(state, t) || undefined}
+              >
+                <span className={`todo-plan-idx is-${state}`} aria-hidden="true">
+                  {state === 'done' ? <TodoCheckIcon /> : state === 'running' ? null : idx + 1}
+                </span>
+                <span className="todo-plan-text">{step}</span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}
+
 function RuntimeCard({ proposal = {} }) {
-  const name = proposal.name || '自动化任务';
-  const schedule = formatRuntimeSchedule(proposal);
+  const { t, language } = useTranslation();
+  const name = proposal.name || t('chat.autoTask');
+  const schedule = formatRuntimeSchedule(proposal, language);
   const running = SCHEDULER_LIVE
-    ? 'myfund 正在运行这个自动化任务。'
-    : '等待调度器上线';
+    ? t('chat.runningTask')
+    : t('chat.schedulerPending');
   return (
     <div className="proposal-card run-card">
       <div className="proposal-card-head">
@@ -385,6 +656,7 @@ function RuntimeCard({ proposal = {} }) {
 }
 
 function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_approval' }) {
+  const { t, language } = useTranslation();
   const [status, setStatus] = useState(initialStatus);
   const [task, setTask] = useState(proposal);
   const [busy, setBusy] = useState(false);
@@ -444,7 +716,7 @@ function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_appr
       setStatus(row?.status || next);
       if (row) setTask((prev) => ({ ...prev, ...row, ...(row.proposal || {}) }));
     } catch (err) {
-      setError(err.message || '操作失败');
+      setError(err.message || t('chat.actionFailed'));
     } finally {
       setBusy(false);
     }
@@ -454,14 +726,14 @@ function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_appr
   const enabled = status === 'active';
   const rejected = status === 'rejected';
   const tz = task.timezone || proposal.timezone || 'Asia/Shanghai';
-  const name = task.name || proposal.name || '自动化提案';
+  const name = task.name || proposal.name || t('chat.autoProposal');
   const description = task.description || proposal.description || '';
 
   const copyText = async () => {
     const lines = [
       name,
-      PROPOSAL_STATUS_LABEL[status] || status,
-      `自定义计划 · ${tz}`,
+      t(PROPOSAL_STATUS_LABEL[status] || 'common.unknown'),
+      t('chat.customPlan', { timezone: tz }),
       description,
     ].filter(Boolean);
     try {
@@ -469,13 +741,13 @@ function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_appr
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
-      setError('复制失败');
+      setError(t('chat.copyFailed'));
     }
   };
 
   return (
     <>
-      <div className={`proposal-card${rejected ? ' rejected' : ''}${enabled ? ' enabled' : ''}`}>
+      <div className={`proposal-card${rejected ? ' rejected' : ''}${enabled ? ' enabled' : ''}`} data-testid="proposal-card">
         <div className="proposal-card-head">
           <div className="proposal-card-title-row">
             <CardGlyph />
@@ -483,7 +755,7 @@ function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_appr
           </div>
           <div className="proposal-card-meta">
             <span className={`status-badge${pending || rejected ? ' pending muted' : ''}${enabled ? ' enabled' : ''}`}>
-              {PROPOSAL_STATUS_LABEL[status] || status}
+              {t(PROPOSAL_STATUS_LABEL[status] || 'common.unknown')}
             </span>
             {enabled && (
               <>
@@ -493,9 +765,9 @@ function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_appr
             )}
           </div>
         </div>
-        <div className="proposal-card-plan">自定义计划 · {tz}</div>
+        <div className="proposal-card-plan">{t('chat.customPlan', { timezone: tz })}</div>
         {description && <p className="proposal-card-desc">{description}</p>}
-        {copied && <div className="proposal-copied">已复制</div>}
+        {copied && <div className="proposal-copied">{t('chat.copied')}</div>}
         {pending && (
           <div className="proposal-card-actions">
             <button
@@ -504,7 +776,7 @@ function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_appr
               disabled={busy}
               onClick={() => run(automationsApi.approve, 'active')}
             >
-              批准
+              {t('chat.approve')}
             </button>
             <button
               type="button"
@@ -512,7 +784,7 @@ function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_appr
               disabled={busy}
               onClick={() => run(automationsApi.reject, 'rejected')}
             >
-              拒绝
+              {t('chat.reject')}
             </button>
           </div>
         )}
@@ -540,7 +812,7 @@ export function formatTraceClock(ms) {
 }
 
 function formatCompactParams(detail) {
-  const s = String(detail || '').trim();
+  const s = minifyTracePayload(detail);
   if (!s) return '';
   try {
     const obj = JSON.parse(s);
@@ -553,22 +825,11 @@ function formatCompactParams(detail) {
   return s;
 }
 
-function humanToolName(label, text) {
-  const low = String(label || '').toLowerCase();
-  if (/call_agent|subagent|子代理/i.test(label || '')) return '子代理并行分析';
-  if (/research|研报/i.test(low)) return '分析研报';
-  if (/news|资讯|flash/i.test(low)) return '检索资讯';
-  if (/web_search|(?:^|_)search/i.test(low)) return '检索资讯';
-  if (/web_fetch|fetch/i.test(low)) return '读取网页';
-  if (/moneyflow|资金流/i.test(low)) return '查询资金流';
-  if (/hk_kline|(?:^|_)kline|日k/i.test(low)) return '查询日K';
-  if (/quote|行情|realtime/i.test(low)) return '查询行情';
-  if (/fund_nav|etf|净值/i.test(low)) return '查询基金';
-  if (/dossier|综述/i.test(low)) return '查询综述';
-  if (/catalog|目录/i.test(low)) return '查询目录';
-  const fromText = stripTracePrefix(text);
-  const verb = fromText.split(/\s+/)[0];
-  return verb || '查询';
+function opRowPayload(item) {
+  const fromDetail = splitTracePayload(item.detail);
+  if (fromDetail.payload) return fromDetail.payload;
+  const fromText = splitTracePayload(item.text);
+  return fromText.payload || (looksLikeJson(item.detail) ? item.detail : '');
 }
 
 function totalDurationMs(items) {
@@ -603,10 +864,11 @@ function WandIcon() {
 }
 
 function TraceThinkRow({ item }) {
+  const { t } = useTranslation();
   const full = item.detail || item.text;
-  const summary = reasonSummary(full) || full || '分析中…';
+  const summary = reasonSummary(full) || full || t('chat.analyzing');
   return (
-    <div className="msg-trace-think" title={full}>
+    <div className="msg-trace-think msg-trace-enter" title={full}>
       <span className="msg-trace-think-icon" aria-hidden="true">{item.icon || '✨'}</span>
       <span className="msg-trace-think-text">{summary}</span>
     </div>
@@ -614,76 +876,147 @@ function TraceThinkRow({ item }) {
 }
 
 function TraceOpRow({ item }) {
-  const name = humanToolName(item.label, item.text);
-  const params = formatCompactParams(item.detail);
+  const { t } = useTranslation();
+  const split = splitTracePayload(item.detail || item.text);
+  const name = humanToolName(item.label, item.text, t) || split.title || t('chat.queryQuote');
+  const payload = opRowPayload(item);
+  const params = formatCompactParams(payload || (looksLikeJson(item.detail) ? item.detail : ''));
+  const stacked = Boolean(params && looksLikeJson(payload || params));
   const dur = formatTraceClock(item.durationMs);
   const title = item.detail || item.text;
   return (
-    <div className="msg-trace-op" title={title}>
+    <div
+      className={`msg-trace-op msg-trace-enter${stacked ? ' has-payload' : ''}`}
+      data-trace-op={name}
+      title={title}
+    >
       <span className="msg-trace-op-icon" aria-hidden="true">{item.icon || '🔍'}</span>
       <div className="msg-trace-op-body">
         <div className="msg-trace-op-name">{name}</div>
-        {params ? <div className="msg-trace-op-params">{params}</div> : null}
+        {params ? (
+          <div className={stacked ? 'msg-trace-op-payload' : 'msg-trace-op-params'} data-testid="trace-op-payload">
+            {params}
+          </div>
+        ) : null}
       </div>
       {dur ? <span className="msg-trace-op-dur">{dur}</span> : null}
     </div>
   );
 }
 
+const TRACE_RENDER_LIMIT = 200;
+
 function AssistantTrace({ events, fallbackLines = [], live = false }) {
-  const source = visibleEvents(events?.length ? events : fallbackLines);
-  const { items, reasoning, operations, latest } = classifyEvents(source);
+  const { t } = useTranslation();
+  const raw = events?.length ? events : fallbackLines;
+  const todoItems = extractTodoItems(raw);
+  const stepStates = resolveTodoStepStates(todoItems, raw, { live });
+  const source = visibleEvents(raw);
+  const classified = classifyEvents(source, t);
+  const hiddenCount = Math.max(0, classified.items.length - TRACE_RENDER_LIMIT);
+  const items = hiddenCount
+    ? classified.items.slice(-TRACE_RENDER_LIMIT)
+    : classified.items;
+  const { reasoning, operations, latest } = classified;
   const [open, setOpen] = useState(false);
+  const [opPulse, setOpPulse] = useState(false);
+  const prevOpN = useRef(0);
   const reasonN = reasoning.length;
   const opN = operations.length;
   const foldable = items.length > 1;
-  const latestLine = latest ? (latest.collapsed || formatCollapsedHead(latest)) : '';
+  const latestLine = latest ? (latest.collapsed || formatCollapsedHead(latest, undefined, t)) : '';
   const clock = formatTraceClock(totalDurationMs(items));
-  const countBits = [`推理 ${reasonN}`, `操作 ${opN}`];
-  if (clock) countBits.push(clock);
+  const topics = [];
+  const seenTopics = new Set();
+  for (const op of operations) {
+    const name = humanToolName(op.label, op.text, t);
+    if (!name || seenTopics.has(name)) continue;
+    seenTopics.add(name);
+    topics.push(name);
+  }
 
-  if (!items.length && !latestLine) {
+  useEffect(() => {
+    if (opN > prevOpN.current) {
+      setOpPulse(true);
+      const timer = window.setTimeout(() => setOpPulse(false), 420);
+      prevOpN.current = opN;
+      return () => window.clearTimeout(timer);
+    }
+    prevOpN.current = opN;
+    return undefined;
+  }, [opN]);
+
+  if (!items.length && !latestLine && !todoItems.length) {
     if (!live) return null;
     return (
       <div className="msg-status-line">
         <WandIcon />
-        <span>推理 · 分析中…</span>
+        <span>{t('chat.analyzing')}</span>
       </div>
     );
   }
 
   const head = (
-    <span className="trace-head">
-      <span className="trace-latest">{latestLine}</span>
-      <span className="trace-counts">{countBits.join(' · ')}</span>
+    <span className="trace-head" data-testid="trace-dynamic">
+      {latestLine ? (
+        <span key={latestLine} className="trace-latest trace-latest-enter">{latestLine}</span>
+      ) : null}
+      {topics.length > 0 && (
+        <span className="trace-topics">
+          {topics.slice(0, 3).map((name) => (
+            <span key={name} className="trace-topic" data-trace-topic={name}>{`#${name}`}</span>
+          ))}
+        </span>
+      )}
+      <span className="trace-counts">
+        <span>{t('chat.reasoningCount', { count: reasonN })}</span>
+        <span className="trace-count-sep"> · </span>
+        <span className={opPulse ? 'trace-count-num is-pulse' : 'trace-count-num'} data-op-count={opN}>
+          {t('chat.operationCount', { count: opN })}
+        </span>
+        {clock ? (
+          <>
+            <span className="trace-count-sep"> · </span>
+            <span>{clock}</span>
+          </>
+        ) : null}
+      </span>
     </span>
   );
 
   return (
-    <div className="msg-trace">
-      {foldable ? (
-        <button
-          type="button"
-          className={`msg-trace-toggle${open ? ' open' : ''}`}
-          title="展开全部步骤"
-          onClick={() => setOpen((v) => !v)}
-        >
-          <span className="msg-trace-chevron">›</span>
-          {head}
-        </button>
-      ) : (
-        <div className="msg-trace-toggle static">{head}</div>
-      )}
-      {open && (
-        <div className="msg-trace-list">
-          {items.map((it, i) => (
-            it.kind === 'op'
-              ? <TraceOpRow key={`${it.kind}-${it.label || it.text}-${i}`} item={it} />
-              : <TraceThinkRow key={`${it.kind}-${it.text}-${i}`} item={it} />
-          ))}
-        </div>
-      )}
-    </div>
+    <>
+      <TodoPlan items={todoItems} stepStates={stepStates} />
+      <div className="msg-trace">
+        {foldable ? (
+          <button
+            type="button"
+            className={`msg-trace-toggle${open ? ' open' : ''}`}
+            title={t('chat.expandSteps')}
+            onClick={() => setOpen((v) => !v)}
+          >
+            <span className="msg-trace-chevron">›</span>
+            {head}
+          </button>
+        ) : (
+          <div className="msg-trace-toggle static">{head}</div>
+        )}
+        {open && (
+          <div className="msg-trace-list">
+            {hiddenCount > 0 ? (
+              <div className="msg-trace-collapsed" data-testid="trace-collapsed">
+                {t('chat.traceCollapsed', { count: hiddenCount })}
+              </div>
+            ) : null}
+            {items.map((it, i) => (
+              it.kind === 'op'
+                ? <TraceOpRow key={`${it.kind}-${it.label || it.text}-${i}`} item={it} />
+                : <TraceThinkRow key={`${it.kind}-${it.text}-${i}`} item={it} />
+            ))}
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -699,7 +1032,11 @@ export default function ChatStream({
   showComposer = true,
   model,
   onModelChange,
+  sessionId = null,
+  running = false,
+  onStop,
 }) {
+  const { t } = useTranslation();
   const [innerDraft, setInnerDraft] = useState('');
   const draft = draftProp !== undefined ? draftProp : innerDraft;
   const setDraft = onDraftChange || setInnerDraft;
@@ -710,18 +1047,19 @@ export default function ChatStream({
     listRef.current.scrollTop = listRef.current.scrollHeight;
   }, [messages, statusLines, diagnosing]);
 
-  const submit = (text, attachments) => {
-    onSend(text, attachments);
+  const submit = (text, attachments, extras) => {
+    const sent = onSend(text, attachments, extras);
     setDraft('');
+    return sent;
   };
 
   return (
-    <div className="chat-stream">
-      <div className="chat-messages" ref={listRef}>
+    <div className="chat-stream" data-testid="chat-stream">
+      <div className="chat-messages" ref={listRef} data-testid="chat-messages">
         {messages.length === 0 && !diagnosing && (
-          <div className="empty-state">
-            <div className="empty-title">开始一次拆解</div>
-            <div>输入股票或基金代码，myfund 会给出分段解读报告。</div>
+          <div className="empty-state" data-testid="chat-empty-state">
+            <div className="empty-title">{t('chat.startBreakdown')}</div>
+            <div>{t('chat.startHint')}</div>
           </div>
         )}
 
@@ -741,14 +1079,18 @@ export default function ChatStream({
                 </div>
               )}
               {(() => {
-                const clar = extractClarification(m);
-                const answered = messages.slice(i + 1).some((x) => x.role === 'user');
+                const clar = extractAskUser(m);
+                const answered = isAskUserAnswered(m, messages.slice(i + 1));
                 if (!clar) return null;
                 return (
                   <ClarificationCard
+                    key={`ask-${i}-${clar.question}`}
                     clarification={clar}
                     disabled={disabled || answered}
-                    onReply={submit}
+                    onReply={(value, extras) => submit(value, undefined, {
+                      ...extras,
+                      forceSessionId: m.session_id || sessionId,
+                    })}
                   />
                 );
               })()}
@@ -762,6 +1104,10 @@ export default function ChatStream({
                     initialStatus={meta.status}
                   />
                 );
+              })()}
+              {(() => {
+                const artifact = extractArtifactMeta(m);
+                return artifact ? <AnalysisArtifactCard artifact={artifact} /> : null;
               })()}
             </div>
           )
@@ -784,6 +1130,8 @@ export default function ChatStream({
             disabled={disabled}
             model={model}
             onModelChange={onModelChange}
+            running={running}
+            onStop={onStop}
           />
         </div>
       )}

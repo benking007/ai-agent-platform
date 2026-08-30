@@ -7,6 +7,7 @@ import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import SupplementModal from '../components/SupplementModal.jsx';
 import TaskSchedulerModal from '../components/TaskSchedulerModal.jsx';
 import { automationsApi } from '../api/client.js';
+import { useTranslation } from '../lib/i18n.js';
 import {
   BUILDING_POLL_INTERVAL_MS,
   MANUAL_RUN_POLL,
@@ -37,6 +38,7 @@ import '../styles/automations.css';
 
 export default function Automations() {
   const navigate = useNavigate();
+  const { t } = useTranslation();
   const [tab, setTab] = useState('tasks');
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -72,13 +74,13 @@ export default function Automations() {
       if (!silent) setError('');
     } catch (err) {
       if (!silent) {
-        setError(err.message || '任务列表加载失败');
+        setError(err.message || t('automations.loadFailed'));
         setRows([]);
       }
     } finally {
       if (!silent) setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   const loadRuns = useCallback(async (page = 0) => {
     setRunsLoading(true);
@@ -91,13 +93,13 @@ export default function Automations() {
       setRunsTotal(next.total);
       setRunsPage(page);
     } catch (err) {
-      setRunsError(err.message || '执行结果加载失败');
+      setRunsError(err.message || t('automations.runsLoadFailed'));
       setRuns([]);
       setRunsTotal(0);
     } finally {
       setRunsLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     loadTasks();
@@ -186,12 +188,12 @@ export default function Automations() {
     try {
       await automationsApi.run(row.id);
       const known = runs.filter((r) => Number(r.task_id) === Number(row.id)).map((r) => r.id);
-      showToast('已开始执行，请稍候查看执行结果');
+      showToast(t('automations.runStarted'));
       setTab('runs');
       setRunsPage(0);
       startRunsPoll(row.id, known);
     } catch (err) {
-      showToast(err.message || '立即运行失败');
+      showToast(err.message || t('automations.runFailed'));
     }
   };
 
@@ -199,10 +201,10 @@ export default function Automations() {
     if (!canRebuildAutomation(row)) return;
     try {
       await automationsApi.rebuild(row.id);
-      showToast('已重新开始构建，请稍候');
+      showToast(t('automations.rebuildStarted'));
       await loadTasks({ silent: true });
     } catch (err) {
-      showToast(err.message || '重建失败');
+      showToast(err.message || t('automations.rebuildFailed'));
     }
   };
 
@@ -217,10 +219,10 @@ export default function Automations() {
 
   const askDeleteTask = (row) => {
     setConfirm({
-      title: '删除自动化',
-      message: `确定删除「${row.name}」吗？此操作不可恢复。`,
+      title: t('automations.deleteTitle'),
+      message: t('automations.deleteConfirmWithName', { name: row.name }),
       danger: true,
-      confirmText: '删除',
+      confirmText: t('common.delete'),
       onConfirm: async () => {
         await automationsApi.remove(row.id);
         setRows((prev) => prev.filter((r) => r.id !== row.id));
@@ -231,10 +233,10 @@ export default function Automations() {
 
   const askDeleteRun = (run) => {
     setConfirm({
-      title: '删除执行记录',
-      message: `确定删除「${runTaskDisplayName(run)}」的这次执行记录吗？`,
+      title: t('automations.deleteRunTitle'),
+      message: t('automations.deleteRunConfirm', { name: runTaskDisplayName(run, t) }),
       danger: true,
-      confirmText: '删除',
+      confirmText: t('common.delete'),
       onConfirm: async () => {
         await automationsApi.deleteRun(run.id);
         await loadRuns(runsPage);
@@ -251,11 +253,11 @@ export default function Automations() {
       <div className="page-wrap auto-page">
         <div className="dashboard-header">
           <div>
-            <h1 className="page-title">自动化</h1>
-            <p className="page-sub">定时执行非交互式研究任务，并查看每次运行结果。</p>
+            <h1 className="page-title">{t('automations.title')}</h1>
+            <p className="page-sub">{t('automations.subtitle')}</p>
           </div>
           <button type="button" className="btn-primary" onClick={() => setCreateOpen(true)}>
-            + 新建自动化
+            + {t('automations.new')}
           </button>
         </div>
 
@@ -268,7 +270,7 @@ export default function Automations() {
               className={`auto-tab${tab === 'tasks' ? ' is-on' : ''}`}
               onClick={() => setTab('tasks')}
             >
-              自动化
+              {t('automations.title')}
             </button>
             <button
               type="button"
@@ -277,7 +279,7 @@ export default function Automations() {
               className={`auto-tab${tab === 'runs' ? ' is-on' : ''}`}
               onClick={() => setTab('runs')}
             >
-              执行结果
+              {t('automations.runs')}
             </button>
           </div>
           {tab === 'runs' && (
@@ -287,7 +289,7 @@ export default function Automations() {
               onClick={() => loadRuns(runsPage)}
               disabled={runsLoading}
             >
-              {runsLoading ? '刷新中…' : '刷新'}
+              {runsLoading ? t('automations.refreshing') : t('common.refresh')}
             </button>
           )}
         </div>
@@ -295,13 +297,13 @@ export default function Automations() {
         {tab === 'tasks' && (
           <>
             {error && <div className="sample-note" style={{ marginBottom: 12 }}>{error}</div>}
-            {loading && rows.length === 0 && <div className="empty-state">加载任务中…</div>}
+            {loading && rows.length === 0 && <div className="empty-state">{t('automations.loading')}</div>}
             {!loading && rows.length === 0 && !error && (
               <div className="auto-empty">
-                <div className="empty-title">暂无自动化任务</div>
-                <p>从模板或自定义创建后，myfund 会按计划独立执行。</p>
+                <div className="empty-title">{t('automations.empty')}</div>
+                <p>{t('automations.emptyHint')}</p>
                 <button type="button" className="btn-primary" onClick={() => setCreateOpen(true)}>
-                  + 新建自动化
+                  + {t('automations.new')}
                 </button>
               </div>
             )}
@@ -321,8 +323,8 @@ export default function Automations() {
                       const locked = !canOpenAutomationDetail(row);
                       const canMutate = canMutateAutomation(row);
                       const canRun = canRunAutomation(row);
-                      const lockTitle = building ? '任务构建中' : undefined;
-                      const runLockTitle = building ? '任务构建中' : !canRun ? '构建失败，不可执行' : undefined;
+                      const lockTitle = building ? t('chat.taskBuilding') : undefined;
+                      const runLockTitle = building ? t('chat.taskBuilding') : !canRun ? t('chat.buildFailed') : undefined;
                       return (
                         <article
                           key={row.id}
@@ -347,14 +349,14 @@ export default function Automations() {
                                   <i /><i /><i />
                                 </span>
                               )}
-                              {taskStatusLabel(row)}
+                              {taskStatusLabel(row, t)}
                             </span>
                           </div>
                           {building && (
-                            <p className="auto-tofu-building-hint">构建中，稍后自动生效</p>
+                            <p className="auto-tofu-building-hint">{t('automations.buildingHint')}</p>
                           )}
-                          <p className="auto-tofu-desc">{row.description || '暂无描述'}</p>
-                          <div className="auto-tofu-plan">{scheduleText(row)}</div>
+                          <p className="auto-tofu-desc">{row.description || t('automations.noDescription')}</p>
+                          <div className="auto-tofu-plan">{scheduleText(row, t)}</div>
                           {badge && <span className="auto-tpl-badge">{badge}</span>}
                           <div className="auto-tofu-ops" onClick={(e) => e.stopPropagation()}>
                             <button
@@ -362,7 +364,7 @@ export default function Automations() {
                               className="btn-ghost"
                               onClick={() => setSelectedTaskId(row.id)}
                             >
-                              调度器
+                              {t('automations.scheduler')}
                             </button>
                             <button
                               type="button"
@@ -371,7 +373,7 @@ export default function Automations() {
                               title={lockTitle}
                               onClick={() => openDetail(row)}
                             >
-                              详情
+                              {t('common.details')}
                             </button>
                             <button
                               type="button"
@@ -380,7 +382,7 @@ export default function Automations() {
                               title={lockTitle}
                               onClick={() => openDetail(row)}
                             >
-                              编辑
+                              {t('common.edit')}
                             </button>
                             <button
                               type="button"
@@ -389,7 +391,7 @@ export default function Automations() {
                               title={runLockTitle}
                               onClick={() => runFromCard(row)}
                             >
-                              执行
+                              {t('automations.run')}
                             </button>
                             {canRebuildAutomation(row) && (
                               <button
@@ -397,7 +399,7 @@ export default function Automations() {
                                 className="btn-ghost"
                                 onClick={() => rebuildFromCard(row)}
                               >
-                                重建
+                                {t('automations.rebuild')}
                               </button>
                             )}
                             <button
@@ -407,7 +409,7 @@ export default function Automations() {
                               title={lockTitle}
                               onClick={() => askDeleteTask(row)}
                             >
-                              删除
+                              {t('common.delete')}
                             </button>
                           </div>
                         </article>
@@ -419,19 +421,19 @@ export default function Automations() {
                   <>
                     {buildingRows.length > 0 && (
                       <div className="auto-group">
-                        <div className="auto-group-title">创建中 <em>{buildingRows.length}</em></div>
+                        <div className="auto-group-title">{t('automations.building')} <em>{buildingRows.length}</em></div>
                         {renderGrid(buildingRows)}
                       </div>
                     )}
                     {active.length > 0 && (
                       <div className="auto-group">
-                        <div className="auto-group-title">检测中 <em>{active.length}</em></div>
+                        <div className="auto-group-title">{t('automations.checking')} <em>{active.length}</em></div>
                         {renderGrid(active)}
                       </div>
                     )}
                     {paused.length > 0 && (
                       <div className="auto-group">
-                        <div className="auto-group-title">已暂停 <em>{paused.length}</em></div>
+                        <div className="auto-group-title">{t('automations.paused')} <em>{paused.length}</em></div>
                         {renderGrid(paused)}
                       </div>
                     )}
@@ -445,11 +447,11 @@ export default function Automations() {
         {tab === 'runs' && (
           <>
             {runsError && <div className="sample-note" style={{ marginBottom: 12 }}>{runsError}</div>}
-            {runsLoading && runs.length === 0 && <div className="empty-state">加载执行结果中…</div>}
+            {runsLoading && runs.length === 0 && <div className="empty-state">{t('automations.runsLoading')}</div>}
             {!runsLoading && runs.length === 0 && !runsError && (
               <div className="auto-empty">
-                <div className="empty-title">暂无执行结果</div>
-                <p>立即运行或等待计划触发后，记录会出现在这里。</p>
+                <div className="empty-title">{t('automations.noRuns')}</div>
+                <p>{t('automations.noRunsHint')}</p>
               </div>
             )}
             {runs.length > 0 && (
@@ -457,11 +459,11 @@ export default function Automations() {
                 <table className="auto-table">
                   <thead>
                     <tr>
-                      <th>任务名称</th>
-                      <th>执行时间</th>
-                      <th>状态</th>
-                      <th>产物文件</th>
-                      <th>操作</th>
+                      <th>{t('automations.taskName')}</th>
+                      <th>{t('automations.runTime')}</th>
+                      <th>{t('automations.status')}</th>
+                      <th>{t('automations.artifactFile')}</th>
+                      <th>{t('common.actions')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -474,7 +476,7 @@ export default function Automations() {
                       return (
                         <tr key={run.id} className={needsAction ? (waitingProposal ? 'is-waiting-proposal' : 'is-waiting-user') : undefined}>
                           <td>
-                            <div className="auto-run-name">{runTaskDisplayName(run)}</div>
+                            <div className="auto-run-name">{runTaskDisplayName(run, t)}</div>
                             {badge && <span className="auto-tpl-badge sm">{badge}</span>}
                           </td>
                           <td>{formatRunTime(run.started_at)}</td>
@@ -490,12 +492,12 @@ export default function Automations() {
                                   navigate(`/artifacts?${q.toString()}`);
                                 }}
                               >
-                                {runStatusLabel(run.status)}
+                                {runStatusLabel(run.status, t)}
                               </button>
                             ) : (
                               <span className={`auto-run-status is-${tone}`}>
                                 {(tone === 'running' || tone === 'muted') && <i />}
-                                {runStatusLabel(run.status)}
+                                {runStatusLabel(run.status, t)}
                               </span>
                             )}
                           </td>
@@ -517,7 +519,7 @@ export default function Automations() {
                                     navigate(`/artifacts?${q.toString()}`);
                                   }}
                                 >
-                                  去确认
+                                  {t('automations.goConfirm')}
                                 </button>
                               )}
                               {waitingProposal && (
@@ -531,7 +533,7 @@ export default function Automations() {
                                     navigate(`/artifacts?${q.toString()}`);
                                   }}
                                 >
-                                  去批准
+                                  {t('automations.goApprove')}
                                 </button>
                               )}
                               {waiting && run.task_id != null && (
@@ -540,7 +542,7 @@ export default function Automations() {
                                   className="btn-secondary auto-run-supplement-btn"
                                   onClick={() => setSupplementRun(run)}
                                 >
-                                  askuser 补充
+                                  {t('automations.askUserSupplement')}
                                 </button>
                               )}
                               <button
@@ -554,10 +556,10 @@ export default function Automations() {
                                   navigate(`/artifacts?${q.toString()}`);
                                 }}
                               >
-                                查看结果
+                                {t('automations.viewResult')}
                               </button>
                               <button type="button" className="btn-ghost" onClick={() => askDeleteRun(run)}>
-                                删除
+                                {t('common.delete')}
                               </button>
                             </div>
                           </td>
@@ -573,7 +575,7 @@ export default function Automations() {
                     disabled={!canPrev || runsLoading}
                     onClick={() => setRunsPage((p) => Math.max(0, p - 1))}
                   >
-                    上一页
+                    {t('common.previous')}
                   </button>
                   <span className="auto-pager-info">
                     {runsPage + 1} / {pageCount}
@@ -584,7 +586,7 @@ export default function Automations() {
                     disabled={!canNext || runsLoading}
                     onClick={() => setRunsPage((p) => p + 1)}
                   >
-                    下一页
+                    {t('common.next')}
                   </button>
                 </div>
               </div>
@@ -597,7 +599,7 @@ export default function Automations() {
           onClose={() => setCreateOpen(false)}
           onCreated={() => {
             loadTasks();
-            showToast('任务已创建');
+            showToast(t('automations.created'));
           }}
         />
 
@@ -617,7 +619,7 @@ export default function Automations() {
             const taskId = row?.id;
             const known = runs.filter((r) => Number(r.task_id) === Number(taskId)).map((r) => r.id);
             setDetail(null);
-            showToast('已开始执行，请稍候查看执行结果');
+            showToast(t('automations.runStarted'));
             setTab('runs');
             setRunsPage(0);
             startRunsPoll(taskId, known);
@@ -637,9 +639,9 @@ export default function Automations() {
 
         <ConfirmDialog
           open={!!confirm}
-          title={confirm?.title || '确认'}
+          title={confirm?.title || t('common.confirm')}
           message={confirm?.message || ''}
-          confirmText={confirm?.confirmText || '确定'}
+          confirmText={confirm?.confirmText || t('common.confirm')}
           danger={!!confirm?.danger}
           onClose={() => setConfirm(null)}
           onConfirm={confirm?.onConfirm || (async () => {})}

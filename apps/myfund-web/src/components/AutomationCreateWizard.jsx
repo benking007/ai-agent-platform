@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
 import { automationsApi } from '../api/client.js';
 import { TASK_TEMPLATES } from '../data/templates.js';
+import { localizeTemplate } from '../lib/templateCopy.js';
 import { toSchedule } from '../lib/automationUtils.js';
 import { normalizeNotifyChannel } from '../lib/channelUtils.js';
+import { useTranslation } from '../lib/i18n.js';
 import NotifyChannelSelect from './NotifyChannelSelect.jsx';
 import ScheduleFields from './ScheduleFields.jsx';
 
 export default function AutomationCreateWizard({ open, onClose, onCreated }) {
+  const { t } = useTranslation();
   const [phase, setPhase] = useState('pick');
   const [mode, setMode] = useState(null);
   const [template, setTemplate] = useState(null);
@@ -90,11 +93,11 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
 
   const submit = async () => {
     if (!name.trim()) {
-      setError('请填写任务名称');
+      setError(t('automations.taskNameRequired'));
       return;
     }
     if (freq === 'custom' && !String(cronExpr || '').trim()) {
-      setError('请填写 cron 表达式');
+      setError(t('automations.cronRequired'));
       return;
     }
     setSaving(true);
@@ -116,41 +119,41 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
       onCreated?.(row);
       onClose?.();
     } catch (err) {
-      setError(err.message || '创建失败');
+      setError(err.message || t('automations.createFailed'));
     } finally {
       setSaving(false);
     }
   };
 
   const title = phase === 'pick'
-    ? '新建自动化'
+    ? t('automations.createTitle')
     : mode === 'template'
-      ? `从模板创建${template ? ` · ${template.id}` : ''}`
-      : '自定义创建';
+      ? `${t('automations.fromTemplate')}${template ? ` · ${template.id}` : ''}`
+      : t('automations.customCreate');
 
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-card auto-create-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 className="modal-title">{title}</h2>
-          <button type="button" className="wl-close-circle" onClick={onClose} aria-label="关闭">
+          <button type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>
             ×
           </button>
         </div>
 
         {phase === 'pick' && (
           <>
-            <p className="wizard-lead">选择从模板起步，或完全自定义任务说明。</p>
+            <p className="wizard-lead">{t('automations.pickHint')}</p>
             <div className="auto-create-pick">
               <button type="button" className="auto-create-pick-card" onClick={() => setPhase('templates')}>
-                <div className="auto-create-pick-kicker">推荐</div>
-                <h3>从模板创建</h3>
-                <p>W1–W6 内置研究任务，预填名称、说明与推荐计划。</p>
+                <div className="auto-create-pick-kicker">{t('automations.recommended')}</div>
+                <h3>{t('automations.fromTemplate')}</h3>
+                <p>{t('automations.templateHint')}</p>
               </button>
               <button type="button" className="auto-create-pick-card" onClick={startCustom}>
                 <div className="auto-create-pick-kicker">DIY</div>
-                <h3>自定义创建</h3>
-                <p>自己写名称与简要说明，确认后立即创建。</p>
+                <h3>{t('automations.customCreate')}</h3>
+                <p>{t('automations.customHint')}</p>
               </button>
             </div>
           </>
@@ -158,9 +161,11 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
 
         {phase === 'templates' && (
           <>
-            <p className="wizard-lead">点选一张模板，进入预填表单。</p>
+            <p className="wizard-lead">{t('automations.selectTemplateHint')}</p>
             <div className="auto-tpl-list">
-              {TASK_TEMPLATES.map((tpl) => (
+              {TASK_TEMPLATES.map((tpl) => {
+                const displayTpl = localizeTemplate(tpl, t);
+                return (
                 <button
                   key={tpl.id}
                   type="button"
@@ -169,15 +174,16 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
                 >
                   <span className="auto-tpl-badge">{tpl.id}</span>
                   <span className="auto-tpl-copy">
-                    <strong>{tpl.title}</strong>
-                    <em>{tpl.desc}</em>
+                    <strong>{displayTpl.title}</strong>
+                    <em>{displayTpl.desc}</em>
                   </span>
-                  <span className="auto-tpl-plan">{tpl.scheduleHint || '每天'}</span>
+                  <span className="auto-tpl-plan">{displayTpl.scheduleHint || t('automations.daily')}</span>
                 </button>
-              ))}
+                );
+              })}
             </div>
             <div className="modal-actions">
-              <button type="button" className="btn-secondary" onClick={() => setPhase('pick')}>返回</button>
+              <button type="button" className="btn-secondary" onClick={() => setPhase('pick')}>{t('common.back')}</button>
             </div>
           </>
         )}
@@ -186,17 +192,17 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
           <>
             <p className="wizard-lead">
               {mode === 'template'
-                ? '已按模板预填，可修改后立即创建。'
-                : '填写名称、说明与计划后立即创建。'}
+                ? t('automations.templatePrefillHint')
+                : t('automations.customFormHint')}
             </p>
             {error && <div className="auth-error">{error}</div>}
             <div className="form-stack">
               <div className="field-block">
-                <label className="field-label" htmlFor="acw-name">名称</label>
+                <label className="field-label" htmlFor="acw-name">{t('automations.name')}</label>
                 <input id="acw-name" className="input" value={name} onChange={(e) => setName(e.target.value)} />
               </div>
               <div className="field-block">
-                <label className="field-label" htmlFor="acw-desc">简要说明</label>
+                <label className="field-label" htmlFor="acw-desc">{t('automations.shortDescription')}</label>
                 <textarea
                   id="acw-desc"
                   className="input input-area"
@@ -226,7 +232,7 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
               />
               <div className="field-block">
                 <div className="field-switch">
-                  <label className="field-label" htmlFor="acw-enabled" style={{ marginBottom: 0 }}>启用自动化</label>
+                  <label className="field-label" htmlFor="acw-enabled" style={{ marginBottom: 0 }}>{t('automations.enabled')}</label>
                   <label className="switch">
                     <input
                       id="acw-enabled"
@@ -246,10 +252,10 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
                   onClick={() => setPhase(mode === 'template' ? 'templates' : 'pick')}
                   disabled={saving}
                 >
-                  返回
+                  {t('common.back')}
                 </button>
                 <button type="button" className="btn-primary" onClick={submit} disabled={saving}>
-                  {saving ? '创建中…' : '立即创建'}
+                  {saving ? t('automations.creating') : t('automations.createNow')}
                 </button>
               </div>
             </div>

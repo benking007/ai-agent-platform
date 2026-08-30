@@ -1,22 +1,24 @@
 import { useEffect, useState } from 'react';
 import { searchLocalApi } from '../api/client.js';
+import { useTranslation } from '../lib/i18n.js';
 import '../styles/watchlist.css';
 
-const TYPE_LABEL = {
-  stock: '股票',
-  fund: '基金',
-  hk: '港股',
-  us: '美股',
+const TYPE_LABEL_KEY = {
+  stock: 'watchlist.stock',
+  fund: 'watchlist.fund',
+  hk: 'watchlist.hk',
+  us: 'watchlist.us',
 };
 
-export function typeBadge(type, market) {
+export function typeBadge(type, market, translateLabel) {
   const t = String(type || '').toLowerCase();
-  if (TYPE_LABEL[t]) return TYPE_LABEL[t];
+  const label = (key, fallback) => translateLabel ? translateLabel(key) : fallback;
+  if (TYPE_LABEL_KEY[t]) return label(TYPE_LABEL_KEY[t], t);
   const m = String(market || '').toLowerCase();
-  if (m === 'hk' || m === 'hkex') return '港股';
-  if (m === 'us' || m === 'nasdaq' || m === 'nyse') return '美股';
-  if (t === 'etf' || m === 'fund') return '基金';
-  return type || '股票';
+  if (m === 'hk' || m === 'hkex') return label('watchlist.hk', '港股');
+  if (m === 'us' || m === 'nasdaq' || m === 'nyse') return label('watchlist.us', '美股');
+  if (t === 'etf' || m === 'fund') return label('watchlist.fund', '基金');
+  return type || label('watchlist.stock', '股票');
 }
 
 function SearchIcon() {
@@ -28,7 +30,13 @@ function SearchIcon() {
   );
 }
 
-export default function AddSymbolModal({ open, onClose, onAdd }) {
+function isFundCode(value) {
+  return /^\d{6}$/.test(String(value || '').trim());
+}
+
+export default function AddSymbolModal({ open, onClose, onAdd, type }) {
+  const { t } = useTranslation();
+  const isFund = type === 'fund';
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState(null);
   const [results, setResults] = useState([]);
@@ -71,44 +79,48 @@ export default function AddSymbolModal({ open, onClose, onAdd }) {
     setSearchError('');
     const t = setTimeout(async () => {
       try {
-        const data = await searchLocalApi.search(q, 10);
-        setResults(Array.isArray(data?.items) ? data.items : []);
+        const data = await searchLocalApi.search(q, 10, isFund ? 'fund' : undefined);
+        const items = Array.isArray(data?.items) ? data.items : [];
+        setResults(isFund ? items.filter((s) => String(s.type || '').toLowerCase() === 'fund') : items);
         setSearchError('');
       } catch (err) {
         setResults([]);
         const status = err?.status;
         if (status === 401) {
-          setSearchError(err.message || '登录已失效，请重新登录');
+          setSearchError(err.message || t('auth.sessionExpired'));
         } else if (status === 0) {
-          setSearchError(err.message || '网络请求失败');
+          setSearchError(err.message || t('common.networkError'));
         } else {
-          setSearchError(err.message || '搜索失败，请稍后重试');
+          setSearchError(err.message || t('watchlist.searchFailed'));
         }
       } finally {
         setSearching(false);
       }
     }, 300);
     return () => clearTimeout(t);
-  }, [query, open]);
+  }, [query, open, isFund]);
 
   if (!open) return null;
 
+  const typedFund = isFund && !picked && isFundCode(query);
+  const canSubmit = !!picked || typedFund;
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!picked) return;
+    if (!canSubmit) return;
     setError('');
     setSubmitting(true);
     try {
       await onAdd({
-        symbol: picked.code,
-        name: picked.name || '',
-        type: picked.type || 'stock',
-        market: picked.market || '',
-        exchange: picked.exchange || '',
+        symbol: picked?.code || query.trim(),
+        name: picked?.name || '',
+        type: isFund ? 'fund' : (picked?.type || 'stock'),
+        market: picked?.market || (isFund ? 'CN' : ''),
+        exchange: picked?.exchange || '',
       });
       onClose();
     } catch (err) {
-      setError(err.message || '添加失败，请稍后再试');
+      setError(err.message || t('watchlist.addFailed'));
       setSubmitting(false);
     }
   };
@@ -118,25 +130,25 @@ export default function AddSymbolModal({ open, onClose, onAdd }) {
       <div className="modal-card wl-add-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
-            <h2 className="modal-title">添加股票</h2>
+            <h2 className="modal-title">{isFund ? t('watchlist.addFund') : t('watchlist.addStock')}</h2>
           </div>
-          <button className="wl-close-circle" onClick={onClose} aria-label="关闭" type="button">
+          <button className="wl-close-circle" onClick={onClose} aria-label={t('common.close')} type="button">
             ×
           </button>
         </div>
-        <p className="modal-desc">将股票代码保存到当前列表。</p>
+        <p className="modal-desc">{isFund ? t('watchlist.addFundHint') : t('watchlist.addStockHint')}</p>
 
         {error && <div className="auth-error">{error}</div>}
 
         <form onSubmit={handleSubmit}>
           <label className="field-label" htmlFor="wl-symbol-input">
-            股票代码
+            {isFund ? t('watchlist.fundCode') : t('watchlist.stockCode')}
           </label>
           <div className="wl-search-wrap">
             <input
               id="wl-symbol-input"
               className="input wl-search-input"
-              placeholder="输入代码或名称"
+              placeholder={t('watchlist.symbolSearchPlaceholder')}
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -153,13 +165,13 @@ export default function AddSymbolModal({ open, onClose, onAdd }) {
           {query.trim() && (
             <ul className="wl-suggest">
               {searching && results.length === 0 && !searchError && (
-                <li className="wl-suggest-empty">搜索中…</li>
+                <li className="wl-suggest-empty">{t('common.loading')}</li>
               )}
               {!searching && searchError && (
                 <li className="wl-suggest-empty">{searchError}</li>
               )}
               {!searching && !searchError && results.length === 0 && (
-                <li className="wl-suggest-empty">没有匹配的标的</li>
+                <li className="wl-suggest-empty">{t('watchlist.noMatches')}</li>
               )}
               {results.map((s) => {
                 const on = picked?.code === s.code && picked?.exchange === s.exchange;
@@ -172,7 +184,7 @@ export default function AddSymbolModal({ open, onClose, onAdd }) {
                     >
                       <div className="wl-suggest-top">
                         <strong>{s.code}</strong>
-                        <span className="wl-type-badge">{typeBadge(s.type, s.market)}</span>
+                        <span className="wl-type-badge">{typeBadge(s.type, s.market, t)}</span>
                         <span className="wl-exch">{s.exchange || s.market || ''}</span>
                       </div>
                       <div className="wl-suggest-name">{s.name || '—'}</div>
@@ -183,16 +195,14 @@ export default function AddSymbolModal({ open, onClose, onAdd }) {
             </ul>
           )}
 
-          <p className="modal-help">
-            搜索并选择支持的 A 股、港股、美股或 ETF/ADR/OTC 标的。
-          </p>
+          <p className="modal-help">{isFund ? t('watchlist.supportedFunds') : t('watchlist.supportedSymbols')}</p>
 
           <div className="modal-actions">
             <button type="button" className="btn-secondary" onClick={onClose} disabled={submitting}>
-              取消
+              {t('common.cancel')}
             </button>
-            <button type="submit" className="btn-primary" disabled={!picked || submitting}>
-              {submitting ? '添加中…' : '添加股票'}
+            <button type="submit" className="btn-primary" disabled={!canSubmit || submitting}>
+              {submitting ? t('watchlist.adding') : isFund ? t('watchlist.addFund') : t('watchlist.addStock')}
             </button>
           </div>
         </form>

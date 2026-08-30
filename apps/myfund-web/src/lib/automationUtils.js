@@ -1,26 +1,26 @@
 /** 自动化页：计划映射 / prompt 展示 / 状态与时间格式（纯函数，供页面与 node:test）。 */
 
 export const PLAN_OPTIONS = [
-  { value: 'repeat', label: '重复执行' },
-  { value: 'once', label: '单次执行' },
+  { value: 'repeat', label: '重复执行', labelKey: 'automations.repeat' },
+  { value: 'once', label: '单次执行', labelKey: 'automations.once' },
 ];
 
 export const FREQ_OPTIONS = [
-  { value: 'daily', label: '每天' },
-  { value: 'weekly', label: '每周' },
-  { value: '30m', label: '每 30 分钟' },
-  { value: 'hourly', label: '每小时' },
-  { value: 'custom', label: '自定义' },
+  { value: 'daily', label: '每天', labelKey: 'automations.daily' },
+  { value: 'weekly', label: '每周', labelKey: 'automations.weekly' },
+  { value: '30m', label: '每 30 分钟', labelKey: 'automations.every30m' },
+  { value: 'hourly', label: '每小时', labelKey: 'automations.hourly' },
+  { value: 'custom', label: '自定义', labelKey: 'automations.custom' },
 ];
 
 export const WEEKDAYS = [
-  { value: '1', label: '周一' },
-  { value: '2', label: '周二' },
-  { value: '3', label: '周三' },
-  { value: '4', label: '周四' },
-  { value: '5', label: '周五' },
-  { value: '6', label: '周六' },
-  { value: '0', label: '周日' },
+  { value: '1', label: '周一', labelKey: 'automations.mon' },
+  { value: '2', label: '周二', labelKey: 'automations.tue' },
+  { value: '3', label: '周三', labelKey: 'automations.wed' },
+  { value: '4', label: '周四', labelKey: 'automations.thu' },
+  { value: '5', label: '周五', labelKey: 'automations.fri' },
+  { value: '6', label: '周六', labelKey: 'automations.sat' },
+  { value: '0', label: '周日', labelKey: 'automations.sun' },
 ];
 
 export const PROMPT_SECTIONS = [
@@ -141,17 +141,24 @@ export function fromSchedule(scheduleType, scheduleValue) {
   return { ...base, freq: 'daily', time: `${hh}:${mm}` };
 }
 
-export function scheduleText(row = {}) {
+export function scheduleText(row = {}, translateLabel) {
+  const tr = translateLabel || ((key, values) => {
+    if (key === 'automations.every30mSchedule') return `每 30 分钟 · ${values.timezone}`;
+    if (key === 'automations.everyHourSchedule') return `每小时 · ${values.timezone}`;
+    if (key === 'automations.everySchedule') return `每 ${values.value || '—'} · ${values.timezone}`;
+    if (key === 'automations.dailySchedule') return `每天 ${values.value || '—'} · ${values.timezone}`;
+    return `cron ${values.value || '—'} · ${values.timezone}`;
+  });
   const tz = row.timezone || DEFAULT_TZ;
   const type = row.schedule_type;
   const value = row.schedule_value;
   if (type === 'interval') {
-    if (value === '30m') return `每 30 分钟 · ${tz}`;
-    if (value === '1h') return `每小时 · ${tz}`;
-    return `每 ${value || '—'} · ${tz}`;
+    if (value === '30m') return tr('automations.every30mSchedule', { timezone: tz });
+    if (value === '1h') return tr('automations.everyHourSchedule', { timezone: tz });
+    return tr('automations.everySchedule', { value, timezone: tz });
   }
-  if (type === 'daily') return `每天 ${value || '—'} · ${tz}`;
-  if (type === 'cron') return `cron ${value || '—'} · ${tz}`;
+  if (type === 'daily') return tr('automations.dailySchedule', { value, timezone: tz });
+  if (type === 'cron') return tr('automations.cronSchedule', { value, timezone: tz });
   if (!type && !value) return `— · ${tz}`;
   return `${type || ''} ${value || ''} · ${tz}`.trim();
 }
@@ -220,15 +227,19 @@ export function isPaused(row) {
   return false;
 }
 
-export function taskStatusLabel(row) {
-  if (!row) return '已暂停';
-  if (isBuilding(row)) return '创建中';
-  if (isBuildFailed(row)) return '构建失败';
-  if (row.executing) return '执行中';
-  if (row.status === 'pending_approval') return '待批准';
-  if (row.status === 'running') return '检测中';
-  if (isPaused(row)) return '已暂停';
-  return '检测中';
+export function taskStatusLabel(row, translateLabel) {
+  const labels = translateLabel ? {
+    paused: translateLabel('automations.paused'), building: translateLabel('chat.statusBuilding'), failed: translateLabel('automations.failed'),
+    executing: translateLabel('automations.executing'), pending: translateLabel('chat.statusPending'), checking: translateLabel('automations.checking'),
+  } : { paused: '已暂停', building: '创建中', failed: '构建失败', executing: '执行中', pending: '待批准', checking: '检测中' };
+  if (!row) return labels.paused;
+  if (isBuilding(row)) return labels.building;
+  if (isBuildFailed(row)) return labels.failed;
+  if (row.executing) return labels.executing;
+  if (row.status === 'pending_approval') return labels.pending;
+  if (row.status === 'running') return labels.checking;
+  if (isPaused(row)) return labels.paused;
+  return labels.checking;
 }
 
 /** running | paused | pending | building | failed */
@@ -286,8 +297,18 @@ export function runStatusTone(status) {
   return 'muted';
 }
 
-export function runStatusLabel(status) {
+export function runStatusLabel(status, translateLabel) {
   const s = String(status || '').toLowerCase();
+  if (translateLabel) {
+    if (s === 'waiting_user') return translateLabel('automations.waitingConfirm');
+    if (s === 'waiting_proposal') return translateLabel('chat.statusPending');
+    if (s === 'confirmed') return translateLabel('automations.confirmed');
+    const tone = runStatusTone(status);
+    if (tone === 'success') return translateLabel('automations.success');
+    if (tone === 'failed') return translateLabel('automations.failure');
+    if (tone === 'running') return translateLabel('automations.running');
+    return status || '—';
+  }
   if (s === 'waiting_user') return '待确认';
   if (s === 'waiting_proposal') return '待批准';
   if (s === 'confirmed') return '已确认';
@@ -334,7 +355,12 @@ export function buildProposalPayload(action) {
   return { action: action === 'ignore' ? 'ignore' : 'apply' };
 }
 
-export function proposalSuccessToast(action, applied) {
+export function proposalSuccessToast(action, applied, translateLabel) {
+  if (translateLabel) {
+    if (action === 'ignore') return translateLabel('automationProposal.ignored');
+    if (applied === 'created') return translateLabel('automationProposal.appliedCreated');
+    return translateLabel('automationProposal.appliedUpdated');
+  }
   if (action === 'ignore') return '已忽略';
   if (applied === 'created') return '已采纳，任务已按提案创建';
   return '已采纳，任务已按提案更新';
@@ -371,7 +397,15 @@ export function buildConfirmPayload(answer, rerun) {
   };
 }
 
-export function confirmSuccessToast(rerun, skipReason) {
+export function confirmSuccessToast(rerun, skipReason, translateLabel) {
+  if (translateLabel) {
+    if (rerun) {
+      return skipReason
+        ? translateLabel('automationConfirm.confirmedWithoutRerun', { reason: skipReason })
+        : translateLabel('automationConfirm.confirmedAndRerunning');
+    }
+    return translateLabel('automationConfirm.confirmed');
+  }
   if (rerun) {
     const extra = skipReason ? `（${skipReason}）` : '。新执行结果将出现在列表';
     return `已确认，任务重新运行中${extra}`;
@@ -421,7 +455,15 @@ export function buildSupplementPayload(content, rerun) {
   };
 }
 
-export function supplementSuccessToast(rerun, skipReason) {
+export function supplementSuccessToast(rerun, skipReason, translateLabel) {
+  if (translateLabel) {
+    if (rerun) {
+      return skipReason
+        ? translateLabel('automationSupplement.running')
+        : translateLabel('automationSupplement.supplementedAndRerunning');
+    }
+    return translateLabel('automationSupplement.supplemented');
+  }
   if (rerun) {
     if (skipReason) return '任务运行中，稍后可查看';
     return '已补充，任务重新运行中。新执行结果将出现在列表';
@@ -454,9 +496,9 @@ export function normalizeRunsPayload(data) {
 }
 
 /** 优先快照 task_name，兼容旧字段 name；都空则视为任务已删。 */
-export function runTaskDisplayName(run) {
+export function runTaskDisplayName(run, translateLabel) {
   const name = String(run?.task_name ?? run?.name ?? '').trim();
-  return name || '已删除任务';
+  return name || (translateLabel ? translateLabel('automations.deletedTask') : '已删除任务');
 }
 
 export function isConflictError(err) {

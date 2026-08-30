@@ -1,6 +1,7 @@
 import SparkChart, { makeSampleSeries } from './SparkChart.jsx';
+import { useTranslation } from '../lib/i18n.js';
 
-function splitSections(text) {
+function splitSections(text, t) {
   const raw = String(text || '').trim();
   if (!raw) return [];
   const parts = raw.split(/\n{2,}/).filter(Boolean);
@@ -13,23 +14,24 @@ function splitSections(text) {
     });
   }
   return [
-    { title: '发生了什么', body: raw },
-    { title: '今天观察什么', body: '结合盘面与事件，关注量价是否延续、以及是否出现与逻辑相悖的信号。' },
+    { title: t('report.whatHappened'), body: raw },
+    { title: t('report.whatToWatch'), body: t('report.whatToWatchBody') },
   ];
 }
 
-export default function ReportView({ title = '诊断报告', content, symbol }) {
-  const sections = splitSections(content);
+export default function ReportView({ title, content, symbol }) {
+  const { t } = useTranslation();
+  const sections = splitSections(content, t);
   const series = makeSampleSeries(100, 28);
 
   return (
     <article className="report-view">
       <header className="report-head">
         <div>
-          <h2 className="report-title">{title}</h2>
+          <h2 className="report-title">{title || t('report.title')}</h2>
           {symbol && <div className="page-sub">{symbol}</div>}
         </div>
-        <span className="status-badge">已完成</span>
+        <span className="status-badge">{t('report.completed')}</span>
       </header>
 
       {sections.map((s) => (
@@ -40,14 +42,14 @@ export default function ReportView({ title = '诊断报告', content, symbol }) 
       ))}
 
       <section className="report-section">
-        <h3 className="report-h">支撑数据</h3>
+        <h3 className="report-h">{t('report.supportingData')}</h3>
         <div className="chart-card compact">
           <SparkChart symbol={symbol} series={series} type="line" height={140} />
         </div>
       </section>
 
       <p className="report-disclaimer">
-        本解读只说明发生了什么、为何重要、今天观察什么，不构成买卖建议。
+        {t('report.disclaimer')}
       </p>
     </article>
   );

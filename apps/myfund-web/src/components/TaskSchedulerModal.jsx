@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { automationsApi } from '../api/client.js';
 import { highlightCode, langFromPath } from '../lib/highlight.js';
+import { useTranslation } from '../lib/i18n.js';
 
 function formatSize(n) {
   const size = Number(n) || 0;
@@ -82,6 +83,7 @@ function TreeBranch({ node, selected, collapsed, onToggle, onSelect }) {
 }
 
 export default function TaskSchedulerModal({ open, task, onClose }) {
+  const { t } = useTranslation();
   const taskId = task?.id;
   const taskName = task?.name || '';
   const [treeLoading, setTreeLoading] = useState(false);
@@ -138,7 +140,7 @@ export default function TaskSchedulerModal({ open, task, onClose }) {
       .catch((err) => {
         if (cancelled) return;
         setExists(true);
-        setTreeError(err?.message || '目录加载失败');
+        setTreeError(err?.message || t('scheduler.directoryLoadFailed'));
       })
       .finally(() => {
         if (!cancelled) setTreeLoading(false);
@@ -166,7 +168,7 @@ export default function TaskSchedulerModal({ open, task, onClose }) {
       setContent(data?.content ?? '');
     } catch (err) {
       setContent('');
-      setFileError(err?.message || '文件读取失败');
+      setFileError(err?.message || t('scheduler.fileReadFailed'));
     } finally {
       setFileLoading(false);
     }
@@ -199,24 +201,24 @@ export default function TaskSchedulerModal({ open, task, onClose }) {
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-card sched-modal" onClick={(e) => e.stopPropagation()}>
-        <button type="button" className="wl-close-circle" onClick={onClose} aria-label="关闭">
+        <button type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>
           ×
         </button>
         <div className="modal-header sched-modal-head">
-          <h2 className="modal-title">调度器 · {taskName}</h2>
+          <h2 className="modal-title">{t('scheduler.title')} · {taskName}</h2>
         </div>
 
         {emptyPackage ? (
           <div className="sched-empty">
-            <p>该任务暂无脚本调度包（未启用脚本化调度）</p>
+            <p>{t('scheduler.noPackage')}</p>
             <button type="button" className="btn-secondary" onClick={onClose}>
-              关闭
+              {t('common.close')}
             </button>
           </div>
         ) : (
           <div className="sched-split">
             <aside className="sched-tree-pane">
-              {treeLoading && <div className="sched-muted">目录加载中…</div>}
+              {treeLoading && <div className="sched-muted">{t('scheduler.directoryLoading')}</div>}
               {treeError && <div className="auth-error">{treeError}</div>}
               {!treeLoading && !treeError && (
                 <TreeBranch
@@ -230,17 +232,17 @@ export default function TaskSchedulerModal({ open, task, onClose }) {
             </aside>
             <section className="sched-preview-pane">
               <div className="sched-preview-bar">
-                <span className="sched-preview-path">{selected || '选择左侧文件预览'}</span>
+                <span className="sched-preview-path">{selected || t('scheduler.selectFilePreview')}</span>
                 {selected && (
                   <button type="button" className="btn-ghost sched-copy" onClick={copyPath}>
-                    {copied ? '已复制' : '复制路径'}
+                    {copied ? t('chat.copied') : t('scheduler.copyPath')}
                   </button>
                 )}
               </div>
-              {fileLoading && <div className="sched-muted sched-preview-msg">文件加载中…</div>}
+              {fileLoading && <div className="sched-muted sched-preview-msg">{t('scheduler.fileLoading')}</div>}
               {!fileLoading && fileError && <div className="auth-error sched-preview-msg">{fileError}</div>}
               {!fileLoading && !fileError && selected && (
-                <div className="sched-code" role="region" aria-label="只读代码预览">
+                <div className="sched-code" role="region" aria-label={t('scheduler.readOnlyPreview')}>
                   <div className="sched-gutter" aria-hidden="true">
                     {lines.map((_, idx) => (
                       <div key={idx} className="sched-ln">
@@ -254,7 +256,7 @@ export default function TaskSchedulerModal({ open, task, onClose }) {
                 </div>
               )}
               {!fileLoading && !fileError && !selected && (
-                <div className="sched-muted sched-preview-msg">从左侧目录选择文件</div>
+                <div className="sched-muted sched-preview-msg">{t('scheduler.selectFile')}</div>
               )}
             </section>
           </div>

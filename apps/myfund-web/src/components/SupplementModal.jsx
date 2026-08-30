@@ -6,11 +6,10 @@ import {
   runTaskDisplayName,
   supplementSuccessToast,
 } from '../lib/automationUtils.js';
-
-const HINT = '补充 ask_user 待确认所需信息，将写入任务提示词，后续调度/手动运行都会带上';
-const PLACEHOLDER = '例如：标的改为 600519.SH，监控频率改为每 30 分钟';
+import { useTranslation } from '../lib/i18n.js';
 
 export default function SupplementModal({ open, run, onClose, onSupplemented, onFailed }) {
+  const { t } = useTranslation();
   const [content, setContent] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -35,11 +34,11 @@ export default function SupplementModal({ open, run, onClose, onSupplemented, on
 
   const submit = async (rerun) => {
     if (!trimmed) {
-      setError('请输入补充信息');
+      setError(t('automationSupplement.required'));
       return;
     }
     if (trimmed.length > SUPPLEMENT_MAX_LEN) {
-      setError(`补充信息不能超过 ${SUPPLEMENT_MAX_LEN} 字`);
+      setError(t('automationSupplement.maxLength', { count: SUPPLEMENT_MAX_LEN }));
       return;
     }
     setSaving(true);
@@ -51,12 +50,12 @@ export default function SupplementModal({ open, run, onClose, onSupplemented, on
       const toast = started
         ? supplementSuccessToast(true, resp?.skip_reason)
         : resp?.skip_reason
-          ? '任务运行中，稍后可查看'
-          : supplementSuccessToast(false);
+          ? t('automationSupplement.running')
+          : supplementSuccessToast(false, undefined, t);
       onSupplemented?.({ toast, rerun, resp });
       onClose?.();
     } catch (err) {
-      const message = err.message || '补充失败';
+      const message = err.message || t('automationSupplement.failed');
       setError(message);
       onFailed?.(message);
       setSaving(false);
@@ -67,18 +66,18 @@ export default function SupplementModal({ open, run, onClose, onSupplemented, on
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-card wl-dialog auto-supplement-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2 className="modal-title">askuser 补充</h2>
-          <button type="button" className="wl-close-circle" onClick={onClose} aria-label="关闭">
+          <h2 className="modal-title">{t('automationSupplement.title')}</h2>
+          <button type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>
             ×
           </button>
         </div>
-        <p className="modal-desc">{HINT}</p>
+        <p className="modal-desc">{t('automationSupplement.hint')}</p>
         <p className="auto-supplement-task">{title}</p>
         <textarea
           className="input input-area auto-supplement-textarea"
           rows={5}
           maxLength={SUPPLEMENT_MAX_LEN}
-          placeholder={PLACEHOLDER}
+          placeholder={t('automationSupplement.placeholder')}
           value={content}
           onChange={(e) => {
             setError('');
@@ -98,7 +97,7 @@ export default function SupplementModal({ open, run, onClose, onSupplemented, on
             onClick={() => submit(false)}
             disabled={!canSubmit}
           >
-            {saving ? '处理中…' : '仅补充'}
+            {saving ? t('common.submitting') : t('automationSupplement.onlySupplement')}
           </button>
           <button
             type="button"
@@ -106,7 +105,7 @@ export default function SupplementModal({ open, run, onClose, onSupplemented, on
             onClick={() => submit(true)}
             disabled={!canSubmit}
           >
-            {saving ? '处理中…' : '补充并重新运行'}
+            {saving ? t('common.submitting') : t('automationSupplement.supplementAndRerun')}
           </button>
         </div>
       </div>

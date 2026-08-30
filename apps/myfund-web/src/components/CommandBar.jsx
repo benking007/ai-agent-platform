@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { chatApi, MODEL_OPTIONS, persistModel, readStoredModel } from '../api/client.js';
+import {
+  chatApi,
+  getToken,
+  MODEL_OPTIONS,
+  modelsApi,
+  persistModel,
+  readStoredModel,
+} from '../api/client.js';
 import { ensureTextSegment, removeSegment, serializeSegments, updateTextSegment } from '../data/templates.js';
 import { isImeComposing, shouldPlaceCaretOnEditorClick, shouldResetEditableText } from '../lib/composerIme.js';
+import { useTranslation } from '../lib/i18n.js';
 
 function placeCaretEnd(el) {
   if (!el) return;
@@ -118,6 +126,7 @@ function ChipEditor({
   focusNonce,
   onPaste,
 }) {
+  const { t } = useTranslation();
   const rootRef = useRef(null);
   const safeSegments = ensureTextSegment(segments);
   const text = serializeSegments(safeSegments);
@@ -175,7 +184,7 @@ function ChipEditor({
             <button
               type="button"
               className="var-chip-x"
-              aria-label={`删除 ${seg.label}`}
+              aria-label={t('chat.deleteVariable', { label: seg.label })}
               disabled={disabled}
               onClick={(e) => {
                 e.preventDefault();
@@ -228,10 +237,55 @@ export function PromptPreview({ parts }) {
   );
 }
 
-function ModelPicker({ model, onChange, disabled }) {
+function modelValue(option) {
+  return option?.value ?? option?.id;
+}
+
+function isAutoModelKey(key) {
+  return String(key || '').toLowerCase().includes('auto');
+}
+
+function normalizeModelOptions(payload, translateLabel) {
+  const items = Array.isArray(payload) ? payload : payload?.items;
+  if (!Array.isArray(items)) throw new Error(translateLabel?.('chat.responseInvalid') || 'Invalid model response');
+  const options = items
+    .filter((item) => item
+      && item.enabled !== false
+      && item.enabled !== 0
+      && item.enabled !== '0'
+      && String(item.key || '').trim())
+    .map((item) => {
+      const key = String(item.key).trim();
+      const isAuto = isAutoModelKey(key);
+      return {
+        id: key,
+        value: key,
+        label: String(item.name || (isAuto
+          ? (translateLabel?.('chat.autoModel') || 'Auto')
+          : key)),
+        isAuto,
+        sortOrder: Number(item.sort_order),
+      };
+    });
+  if (!options.length) throw new Error(translateLabel?.('chat.noModel') || 'No model available');
+  return options.sort((left, right) => (
+    (Number.isFinite(left.sortOrder) ? left.sortOrder : 0)
+      - (Number.isFinite(right.sortOrder) ? right.sortOrder : 0)
+    || left.label.localeCompare(right.label)
+  ));
+}
+
+function ModelPicker({ model, onChange, disabled, options = MODEL_OPTIONS }) {
+  const { t } = useTranslation();
+  const optionLabel = (option) => option?.isAuto ? t('chat.autoModel') : option?.label;
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
-  const current = MODEL_OPTIONS.find((o) => o.id === model) || MODEL_OPTIONS[0];
+  const current = options.find((option) => modelValue(option) === model) || {
+    id: model,
+    value: model,
+    label: isAutoModelKey(model) ? t('chat.autoModel') : model,
+    isAuto: isAutoModelKey(model),
+  };
 
   useEffect(() => {
     if (!open) return undefined;
@@ -256,36 +310,44 @@ function ModelPicker({ model, onChange, disabled }) {
         className="command-bar-badge command-bar-badge-btn"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label="选择模型"
+        aria-label={`${t('chat.model')}`}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
       >
-        {current.label}
+        {optionLabel(current)}
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M2 3.5 L5 6.5 L8 3.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
         </svg>
       </button>
       {open ? (
-        <ul className="command-model-menu" role="listbox" aria-label="模型">
-          {MODEL_OPTIONS.map((opt) => (
-            <li key={opt.id}>
+        <ul className="command-model-menu" role="listbox" aria-label={t('chat.model')}>
+          {options.map((opt) => (
+            <li key={modelValue(opt)}>
               <button
                 type="button"
                 role="option"
-                aria-selected={opt.id === model}
-                className={opt.id === model ? 'is-active' : ''}
+                aria-selected={modelValue(opt) === model}
+                className={modelValue(opt) === model ? 'is-active' : ''}
                 onClick={() => {
-                  onChange(opt.id);
+                  onChange(modelValue(opt));
                   setOpen(false);
                 }}
               >
-                {opt.label}
+                {optionLabel(opt)}
               </button>
             </li>
           ))}
         </ul>
       ) : null}
     </div>
+  );
+}
+
+function StopIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor" />
+    </svg>
   );
 }
 
@@ -301,11 +363,15 @@ export default function CommandBar({
   focusNonce = 0,
   model: modelProp,
   onModelChange,
+  running = false,
+  onStop,
 }) {
-  const hint = placeholder || (variant === 'dock' ? '回复新的指令…' : '问问股票、趋势或异动…');
+  const { t } = useTranslation();
+  const hint = placeholder || (variant === 'dock' ? t('chat.placeholder') : t('chat.placeholder'));
   const chipMode = Array.isArray(segments) && typeof onSegmentsChange === 'function';
   const plain = chipMode ? serializeSegments(segments) : String(value || '');
   const [innerModel, setInnerModel] = useState(readStoredModel);
+  const [modelOptions, setModelOptions] = useState(MODEL_OPTIONS);
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [uploading, setUploading] = useState(false);
@@ -319,6 +385,23 @@ export default function CommandBar({
     setInnerModel(next);
     if (typeof onModelChange === 'function') onModelChange(next);
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!getToken()) return undefined;
+
+    modelsApi.list()
+      .then((payload) => {
+        if (!cancelled) setModelOptions(normalizeModelOptions(payload, t));
+      })
+      .catch(() => {
+        if (!cancelled) setModelOptions(MODEL_OPTIONS);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [t]);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -366,7 +449,7 @@ export default function CommandBar({
         } catch (err) {
           setAttachments((prev) => prev.filter((a) => a.tempId !== tempId));
           if (previewUrl) URL.revokeObjectURL(previewUrl);
-          setAttachError(err?.message || '上传失败');
+          setAttachError(err?.message || t('common.operationFailed'));
         }
       }
     } finally {
@@ -376,9 +459,41 @@ export default function CommandBar({
 
   const onPaste = (e) => {
     const files = collectPasteFiles(e.clipboardData);
-    if (!files.length) return;
+    if (files.length) {
+      e.preventDefault();
+      addFiles(files, files.every((f) => f.type.startsWith('image/')) ? 'image' : 'file');
+      return;
+    }
+    // 纯文本粘贴：剥离富文本格式（字体/颜色/图片等一律丢弃），只保留 text/plain
+    const text = e.clipboardData?.getData('text/plain') ?? '';
+    if (!text) return;
     e.preventDefault();
-    addFiles(files, files.every((f) => f.type.startsWith('image/')) ? 'image' : 'file');
+    const el = e.currentTarget;
+    if (el && el.tagName === 'INPUT') {
+      // 原生 input：在光标处插入纯文本
+      const start = el.selectionStart ?? el.value.length;
+      const end = el.selectionEnd ?? el.value.length;
+      const next = el.value.slice(0, start) + text + el.value.slice(end);
+      onChange(next);
+      // 光标移动到插入后位置
+      requestAnimationFrame(() => {
+        try {
+          el.setSelectionRange(start + text.length, start + text.length);
+        } catch (_) {
+          /* 忽略 */
+        }
+      });
+      return;
+    }
+    // contentEditable：光标处插入纯文本（execCommand 保留 IME/撤销栈语义）
+    const sel = window.getSelection && window.getSelection();
+    if (sel && sel.rangeCount && el.contains(sel.anchorNode)) {
+      document.execCommand('insertText', false, text);
+    } else {
+      el.textContent = (el.textContent || '') + text;
+      placeCaretEnd(el);
+    }
+    if (typeof onChange === 'function') onChange(el.textContent || '');
   };
 
   const removeAttach = (key) => {
@@ -391,6 +506,7 @@ export default function CommandBar({
 
   const readyAtts = attachments.filter((a) => a.id && !a.uploading);
   const canSend = !disabled && !uploading && (plain.trim() || readyAtts.length);
+  const showStop = Boolean(running && typeof onStop === 'function');
 
   const submit = () => {
     const text = plain.trim();
@@ -401,7 +517,7 @@ export default function CommandBar({
       name: a.name,
       previewUrl: a.previewUrl,
     }));
-    onSubmit(text || (payload.length ? '请查看附件' : ''), payload);
+    onSubmit(text || (payload.length ? t('chat.viewAttachment') : ''), payload);
     attachments.forEach((a) => {
       if (a.previewUrl && !payload.some((p) => p.previewUrl === a.previewUrl)) {
         URL.revokeObjectURL(a.previewUrl);
@@ -414,27 +530,27 @@ export default function CommandBar({
   return (
     <div className="command-bar-attach-wrap">
       {attachments.length > 0 && (
-        <div className="attach-chips" aria-label="待发送附件">
+        <div className="attach-chips" aria-label={t('chat.pendingAttachments')}>
           {attachments.map((a) => {
             const key = a.id || a.tempId;
             return (
               <div key={key} className={`attach-chip${a.uploading ? ' is-uploading' : ''}`}>
                 {a.kind === 'image' && a.previewUrl ? (
-                  <img className="attach-chip-thumb" src={a.previewUrl} alt={a.name || '图片'} />
+                  <img className="attach-chip-thumb" src={a.previewUrl} alt={a.name || t('chat.image')} />
                 ) : (
                   <>
                     <span className="attach-chip-file" aria-hidden="true">📁</span>
                     {a.uploading ? (
-                      <span className="attach-chip-name">上传中…</span>
+                      <span className="attach-chip-name">{t('chat.uploading')}</span>
                     ) : (
-                      <span className="attach-chip-name">{a.name || '附件'}</span>
+                      <span className="attach-chip-name">{a.name || t('chat.attachment')}</span>
                     )}
                   </>
                 )}
                 <button
                   type="button"
                   className="attach-chip-x"
-                  aria-label={`删除 ${a.name || '附件'}`}
+                  aria-label={t('chat.removeAttachment', { name: a.name || t('chat.attachment') })}
                   disabled={disabled}
                   onClick={() => removeAttach(key)}
                 >
@@ -451,7 +567,7 @@ export default function CommandBar({
           <button
             type="button"
             className="command-bar-plus"
-            aria-label="添加附件"
+            aria-label={t('chat.addAttachment')}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             disabled={disabled}
@@ -462,7 +578,7 @@ export default function CommandBar({
             </svg>
           </button>
           {menuOpen ? (
-            <ul className="attach-menu" role="menu" aria-label="添加附件">
+            <ul className="attach-menu" role="menu" aria-label={t('chat.addAttachment')}>
               <li>
                 <button
                   type="button"
@@ -473,7 +589,7 @@ export default function CommandBar({
                   }}
                 >
                   <PhotoIcon />
-                  图片
+                  {t('chat.image')}
                 </button>
               </li>
               <li>
@@ -486,7 +602,7 @@ export default function CommandBar({
                   }}
                 >
                   <FolderIcon />
-                  文件
+                  {t('chat.file')}
                 </button>
               </li>
             </ul>
@@ -536,17 +652,26 @@ export default function CommandBar({
             spellCheck={false}
           />
         )}
-        <ModelPicker model={model} onChange={setModel} disabled={disabled} />
+        <ModelPicker
+          model={model}
+          onChange={setModel}
+          disabled={disabled}
+          options={modelOptions}
+        />
         <button
           type="button"
-          className="command-send"
-          onClick={submit}
-          disabled={!canSend}
-          aria-label="发送"
+          className={showStop ? 'command-send command-send-stop' : 'command-send'}
+          onClick={showStop ? onStop : submit}
+          disabled={showStop ? false : !canSend}
+          aria-label={showStop ? t('chat.stop') : t('chat.send')}
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path d="M8 12.5V3.5M8 3.5L3.5 8M8 3.5L12.5 8" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
+          {showStop ? (
+            <StopIcon />
+          ) : (
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path d="M8 12.5V3.5M8 3.5L3.5 8M8 3.5L12.5 8" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
         </button>
       </div>
     </div>

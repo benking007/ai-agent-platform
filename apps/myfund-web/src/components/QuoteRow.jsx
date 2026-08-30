@@ -1,4 +1,7 @@
+import { useTranslation } from '../lib/i18n.js';
+
 export default function QuoteRow({ item, onDelete, onSelect, active = false }) {
+  const { t } = useTranslation();
   const pct = Number(item.changePct ?? 0);
   const isUp = pct >= 0;
   const price = item.price !== undefined && item.price !== null ? Number(item.price).toFixed(2) : '—';
@@ -27,8 +30,8 @@ export default function QuoteRow({ item, onDelete, onSelect, active = false }) {
             e.stopPropagation();
             onDelete();
           }}
-          title="从自选列表删除"
-          aria-label={`删除 ${item.name || item.code}`}
+          title={t('watchlist.removeFromList')}
+          aria-label={t('common.delete')}
         >
           ×
         </button>

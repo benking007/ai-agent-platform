@@ -33,7 +33,7 @@
   display: inline-flex;
   align-items: center;
   border: none;
-  background: #f2f2f2;
+  background: var(--input-bg);
   color: var(--text-sub);
   font-size: 13px;
   font-weight: 500;
@@ -43,13 +43,13 @@
 }
 
 .auto-tab:hover {
-  background: #ebebeb;
+  background: var(--border);
   color: var(--text-main);
 }
 
 .auto-tab.is-on {
   background: var(--primary);
-  color: #fff;
+  color: var(--on-primary);
 }
 
 .auto-grid {
@@ -68,7 +68,7 @@
   gap: 8px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-weak, #8a8f98);
+  color: var(--text-muted);
   margin-bottom: 12px;
   letter-spacing: 0.02em;
 }
@@ -76,8 +76,8 @@
 .auto-group-title em {
   font-style: normal;
   font-weight: 600;
-  color: var(--text-weak, #8a8f98);
-  background: var(--bg-weak, #f2f3f5);
+  color: var(--text-muted);
+  background: var(--input-bg);
   border-radius: 999px;
   padding: 1px 7px;
   font-size: 12px;
@@ -97,13 +97,13 @@
 
 .auto-tofu {
   text-align: left;
-  background: #fff;
+  background: var(--card-bg);
   border: none;
   border-radius: 16px;
   padding: 20px 20px 18px;
   cursor: pointer;
   color: inherit;
-  box-shadow: 0 1px 3px rgba(20, 20, 20, 0.05);
+  box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
   min-height: 168px;
@@ -111,7 +111,7 @@
 }
 
 .auto-tofu:hover {
-  box-shadow: 0 4px 12px rgba(20, 20, 20, 0.08);
+  box-shadow: var(--shadow-modal);
 }
 
 .auto-tofu-top {
@@ -149,7 +149,7 @@
   margin-top: auto;
   padding-top: 16px;
   font-size: 12px;
-  color: #888;
+  color: var(--text-muted);
 }
 
 .auto-status-badge {
@@ -161,24 +161,24 @@
   font-weight: 600;
   line-height: 1.2;
   padding: 3px 10px;
-  background: #111;
-  color: #fff;
+  background: var(--primary);
+  color: var(--on-primary);
 }
 
 .auto-status-badge.is-paused,
 .auto-status-badge.is-pending {
-  background: #ececec;
-  color: #666;
+  background: var(--border);
+  color: var(--text-sub);
 }
 
 .auto-status-badge.is-failed {
-  background: #fde8ea;
-  color: #d1242f;
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 .auto-status-badge.is-building {
-  background: #111;
-  color: #fff;
+  background: var(--primary);
+  color: var(--on-primary);
 }
 
 .auto-status-dots {
@@ -215,7 +215,7 @@
 }
 
 .auto-tofu.is-building:hover {
-  box-shadow: 0 1px 3px rgba(20, 20, 20, 0.05);
+  box-shadow: var(--shadow-card);
 }
 
 .auto-tofu-ops {
@@ -239,7 +239,7 @@
 .auto-tofu-building-hint {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #888;
+  color: var(--text-muted);
 }
 
 .auto-tpl-badge {
@@ -250,8 +250,8 @@
   width: fit-content;
   height: fit-content;
   line-height: 1.2;
-  background: #f2f2f2;
-  color: #666;
+  background: var(--input-bg);
+  color: var(--text-sub);
   border-radius: 7px;
   font-size: 11px;
   font-weight: 600;
@@ -272,9 +272,9 @@
 }
 
 .auto-empty {
-  background: #fff;
+  background: var(--card-bg);
   border-radius: 16px;
-  box-shadow: 0 1px 3px rgba(20, 20, 20, 0.05);
+  box-shadow: var(--shadow-card);
   padding: 48px 24px;
   text-align: center;
 }
@@ -340,7 +340,7 @@
 
 .auto-prompt-block,
 .auto-prompt-empty {
-  background: #f7f7f7;
+  background: var(--sidebar);
   border-radius: 12px;
   padding: 14px 16px;
 }
@@ -353,7 +353,7 @@
 
 .auto-prompt-empty {
   font-size: 14px;
-  color: #888;
+  color: var(--text-muted);
   line-height: 1.7;
 }
 
@@ -366,8 +366,8 @@
 
 .btn-danger-outline {
   background: transparent;
-  color: #d1242f;
-  border: 1px solid #d1242f;
+  color: var(--danger);
+  border: 1px solid var(--danger);
   border-radius: var(--radius-pill);
   padding: 0 22px;
   height: 42px;
@@ -389,24 +389,24 @@
 
 .auto-create-pick-card {
   text-align: left;
-  background: #fff;
+  background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: 16px;
   padding: 22px 20px;
   cursor: pointer;
   color: inherit;
   font: inherit;
-  box-shadow: 0 1px 3px rgba(20, 20, 20, 0.04);
+  box-shadow: var(--shadow-card);
 }
 
 .auto-create-pick-card:hover {
-  border-color: #ccc;
-  box-shadow: 0 4px 12px rgba(20, 20, 20, 0.08);
+  border-color: var(--border);
+  box-shadow: var(--shadow-modal);
 }
 
 .auto-create-pick-kicker {
   font-size: 12px;
-  color: #888;
+  color: var(--text-muted);
   margin-bottom: 8px;
 }
 
@@ -436,7 +436,7 @@
   gap: 12px;
   align-items: center;
   text-align: left;
-  background: #fff;
+  background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 12px 14px;
@@ -446,7 +446,7 @@
 }
 
 .auto-tpl-row:hover {
-  background: #fafafa;
+  background: var(--content-bg);
 }
 
 .auto-tpl-copy {
@@ -462,7 +462,7 @@
 .auto-tpl-copy em {
   font-style: normal;
   font-size: 12px;
-  color: #888;
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -470,16 +470,16 @@
 
 .auto-tpl-plan {
   font-size: 12px;
-  color: #888;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
 .auto-table-card {
-  background: #fff;
+  background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: 16px;
   overflow: hidden;
-  box-shadow: 0 1px 3px rgba(20, 20, 20, 0.05);
+  box-shadow: var(--shadow-card);
 }
 
 .auto-table {
@@ -491,15 +491,15 @@
   text-align: left;
   font-size: 12px;
   font-weight: 500;
-  color: #999;
+  color: var(--text-muted);
   padding: 12px 16px;
   border-bottom: 1px solid var(--border);
-  background: #fff;
+  background: var(--card-bg);
 }
 
 .auto-table td {
   padding: 14px 16px;
-  border-bottom: 1px solid #f2f2f2;
+  border-bottom: 1px solid var(--input-bg);
   vertical-align: middle;
   font-size: 14px;
 }
@@ -509,22 +509,22 @@
 }
 
 .auto-table tbody tr:hover td {
-  background: #fafafa;
+  background: var(--content-bg);
 }
 
 .auto-table tbody tr.is-waiting-user td,
 .auto-table tbody tr.is-waiting-proposal td {
-  background: #fff8e8;
+  background: var(--gold-bg);
 }
 
 .auto-table tbody tr.is-waiting-user:hover td,
 .auto-table tbody tr.is-waiting-proposal:hover td {
-  background: #fff3d6;
+  background: var(--gold-bg-strong);
 }
 
 .auto-table tbody tr.is-waiting-user td:first-child,
 .auto-table tbody tr.is-waiting-proposal td:first-child {
-  box-shadow: inset 3px 0 0 #b8860b;
+  box-shadow: inset 3px 0 0 var(--gold);
 }
 
 .auto-run-name {
@@ -543,23 +543,23 @@
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  background: #999;
+  background: var(--text-muted);
 }
 
 .auto-run-status.is-success {
-  color: #1a7f37;
+  color: var(--down);
 }
 
 .auto-run-status.is-success i {
-  background: #1a7f37;
+  background: var(--down);
 }
 
 .auto-run-status.is-failed {
-  color: #d1242f;
+  color: var(--danger);
 }
 
 .auto-run-status.is-failed i {
-  background: #d1242f;
+  background: var(--danger);
 }
 
 .auto-run-status.is-waiting,
@@ -575,22 +575,22 @@
 }
 
 .auto-run-status.is-waiting {
-  background: #b8860b;
-  color: #fff;
+  background: var(--gold);
+  color: var(--on-primary);
   cursor: pointer;
 }
 
 .auto-run-status.is-confirmed {
-  background: #ececec;
-  color: #111;
+  background: var(--border);
+  color: var(--text-main);
 }
 
 .auto-run-status.is-success {
-  background: #e6f4ea;
+  background: var(--down-bg);
 }
 
 .auto-run-status.is-failed {
-  background: #fde8ea;
+  background: var(--danger-bg);
 }
 
 .auto-run-status.is-waiting i,
@@ -618,7 +618,7 @@ button.auto-run-status {
 }
 
 .auto-run-confirm-btn {
-  color: #8a6d3b;
+  color: var(--gold-fg);
   font-weight: 600;
 }
 
@@ -627,14 +627,14 @@ button.auto-run-status {
   padding: 0 10px;
   font-size: 12px;
   font-weight: 400;
-  color: #888;
-  background: #f7f7f7;
-  border-color: #e6e6e6;
+  color: var(--text-muted);
+  background: var(--sidebar);
+  border-color: var(--border);
 }
 
 .auto-run-supplement-btn:hover:not(:disabled) {
-  background: #f0f0f0;
-  color: #666;
+  background: var(--content-bg);
+  color: var(--text-sub);
 }
 
 .auto-supplement-modal .modal-title {
@@ -646,7 +646,7 @@ button.auto-run-status {
 .auto-supplement-task {
   margin: 0 0 10px;
   font-size: 12px;
-  color: #888;
+  color: var(--text-muted);
 }
 
 .auto-supplement-textarea {
@@ -657,7 +657,7 @@ button.auto-run-status {
   margin-top: 6px;
   text-align: right;
   font-size: 12px;
-  color: #999;
+  color: var(--text-muted);
 }
 
 .auto-confirm-modal .modal-title {
@@ -681,20 +681,20 @@ button.auto-run-status {
   padding: 10px 12px;
   border: 1px solid var(--input-border);
   border-radius: 12px;
-  background: #fafafa;
+  background: var(--content-bg);
   cursor: pointer;
 }
 
 .auto-confirm-choice.is-on,
 .auto-confirm-custom.is-on {
-  border-color: #b8860b;
-  background: #fff8e8;
+  border-color: var(--gold);
+  background: var(--gold-bg);
 }
 
 .auto-confirm-choice input,
 .auto-confirm-custom > input[type='radio'] {
   margin-top: 3px;
-  accent-color: #b8860b;
+  accent-color: var(--gold);
 }
 
 .auto-confirm-custom {
@@ -721,15 +721,15 @@ button.auto-run-status {
 
 .auto-pager-info {
   font-size: 13px;
-  color: #888;
+  color: var(--text-muted);
 }
 
 .auto-toast {
   position: fixed;
   right: 24px;
   bottom: 24px;
-  background: #111;
-  color: #fff;
+  background: var(--primary);
+  color: var(--on-primary);
   border-radius: 999px;
   padding: 10px 18px;
   font-size: 13px;
@@ -753,7 +753,7 @@ button.auto-run-status {
   border: none;
   border-radius: 999px;
   background: transparent;
-  color: #666;
+  color: var(--text-sub);
   font-size: 16px;
   line-height: 1;
   display: inline-flex;
@@ -764,7 +764,7 @@ button.auto-run-status {
 }
 
 .wl-close-circle:hover {
-  background: #f2f2f2;
+  background: var(--input-bg);
 }
 
 .auto-detail-modal > .wl-close-circle {
@@ -822,8 +822,8 @@ button.auto-run-status {
   max-width: 760px;
   box-sizing: border-box;
   border-radius: 12px;
-  background: #f7f7f7;
-  border: 1px solid #ececec;
+  background: var(--sidebar);
+  border: 1px solid var(--border);
   box-shadow: none;
 }
 
@@ -832,7 +832,7 @@ button.auto-run-status {
   font-size: 16px;
   font-weight: 600;
   line-height: 1.3;
-  color: #141414;
+  color: var(--text-main);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -843,7 +843,7 @@ button.auto-run-status {
   margin: 4px 0 10px;
   font-size: 13px;
   line-height: 1.3;
-  color: #666;
+  color: var(--text-sub);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -860,7 +860,7 @@ button.auto-run-status {
   min-height: 36px;
   padding: 8px 12px;
   border-radius: 8px;
-  background: #f3f3f3;
+  background: var(--content-bg);
   box-shadow: none;
 }
 
@@ -881,8 +881,8 @@ button.auto-run-status {
 
 .art-confirm-card .auto-confirm-choice.is-on,
 .art-confirm-card .auto-confirm-custom.is-on {
-  border-color: #b8860b;
-  background: #fff8e8;
+  border-color: var(--gold);
+  background: var(--gold-bg);
 }
 
 .art-confirm-card .auto-confirm-custom {
@@ -892,7 +892,7 @@ button.auto-run-status {
   margin-bottom: 0;
   padding: 8px 12px;
   border-radius: 8px;
-  background: #f3f3f3;
+  background: var(--content-bg);
   box-shadow: none;
 }
 
@@ -918,7 +918,7 @@ button.auto-run-status {
   z-index: 3;
   margin-top: 8px;
   padding-top: 10px;
-  background: linear-gradient(180deg, rgba(247, 247, 247, 0) 0%, #f7f7f7 28%, #f7f7f7 100%);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--sidebar) 0%, transparent) 0%, var(--sidebar) 28%, var(--sidebar) 100%);
 }
 
 .art-confirm-card-error {
@@ -952,8 +952,8 @@ button.auto-run-status {
   max-width: 760px;
   box-sizing: border-box;
   border-radius: 8px;
-  background: #f3f3f3;
-  color: #666;
+  background: var(--content-bg);
+  color: var(--text-sub);
   font-size: 13px;
 }
 
@@ -974,14 +974,14 @@ button.auto-run-status {
 .art-proposal-k {
   font-size: 12px;
   line-height: 20px;
-  color: #888;
+  color: var(--text-muted);
 }
 
 .art-proposal-v {
   min-width: 0;
   font-size: 14px;
   line-height: 20px;
-  color: #141414;
+  color: var(--text-main);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -998,7 +998,7 @@ button.auto-run-status {
   height: 22px;
   padding: 0 8px;
   border-radius: 999px;
-  background: #ececec;
+  background: var(--border);
   font-size: 12px;
   line-height: 1;
 }
@@ -1009,7 +1009,7 @@ button.auto-run-status {
   -webkit-box-orient: vertical;
   overflow: hidden;
   white-space: pre-wrap;
-  color: #444;
+  color: var(--text-main);
 }
 
 @media (max-width: 767px) {
@@ -1052,21 +1052,19 @@ button.auto-run-status {
   --tok-md-li: #6b7280;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --tok-kw: #c4b5fd;
-    --tok-str: #5eead4;
-    --tok-com: #9ca3af;
-    --tok-num: #fdba74;
-    --tok-fn: #93c5fd;
-    --tok-pun: #9ca3af;
-    --tok-key: #f9a8d4;
-    --tok-dec: #ddd6fe;
-    --tok-md-h: #93c5fd;
-    --tok-md-b: #f3f4f6;
-    --tok-md-c: #5eead4;
-    --tok-md-li: #9ca3af;
-  }
+html[data-theme='dark'] {
+  --tok-kw: #c4b5fd;
+  --tok-str: #5eead4;
+  --tok-com: #9ca3af;
+  --tok-num: #fdba74;
+  --tok-fn: #93c5fd;
+  --tok-pun: #9ca3af;
+  --tok-key: #f9a8d4;
+  --tok-dec: #ddd6fe;
+  --tok-md-h: #93c5fd;
+  --tok-md-b: #f3f4f6;
+  --tok-md-c: #5eead4;
+  --tok-md-li: #9ca3af;
 }
 
 .modal-card.sched-modal {

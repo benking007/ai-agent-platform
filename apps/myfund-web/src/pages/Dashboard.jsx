@@ -4,6 +4,7 @@ import QuoteRow from '../components/QuoteRow.jsx';
 import AddSymbolModal from '../components/AddSymbolModal.jsx';
 import SparkChart from '../components/SparkChart.jsx';
 import { marketApi, watchlistApi } from '../api/client.js';
+import { useTranslation } from '../lib/i18n.js';
 
 const DEFAULT_WATCHLIST = {
   stocks: [
@@ -45,6 +46,7 @@ function toRow(it) {
 }
 
 function WatchBoard({ item }) {
+  const { t } = useTranslation();
   const pct = Number(item.changePct ?? 0);
   const isUp = pct >= 0;
   const price = item.price != null ? Number(item.price).toFixed(2) : '—';
@@ -67,30 +69,30 @@ function WatchBoard({ item }) {
 
       <div className="metric-grid">
         <div className="metric-card">
-          <div className="field-label">现价</div>
+          <div className="field-label">{t('dashboard.currentPrice')}</div>
           <div className="metric-value">{price}</div>
         </div>
         <div className="metric-card">
-          <div className="field-label">涨跌幅</div>
+          <div className="field-label">{t('dashboard.changePct')}</div>
           <div className={`metric-value ${isUp ? 'up' : 'down'}`}>
             {isUp ? '▲' : '▼'} {isUp ? '+' : ''}
             {pct.toFixed(2)}%
           </div>
         </div>
         <div className="metric-card">
-          <div className="field-label">周期</div>
-          <div className="metric-value">5 分钟</div>
+          <div className="field-label">{t('dashboard.period')}</div>
+          <div className="metric-value">{t('dashboard.fiveMinutes')}</div>
         </div>
         <div className="metric-card">
-          <div className="field-label">均线</div>
+          <div className="field-label">{t('dashboard.movingAverage')}</div>
           <div className="metric-value">MA5</div>
         </div>
       </div>
 
       <div className="chart-card">
         <div className="chart-card-head">
-          <span>价格 · K 线</span>
-          <span className="text-muted">▲ 深色 / ▼ 浅灰 · 虚线 MA5</span>
+          <span>{t('dashboard.priceKline')}</span>
+          <span className="text-muted">{t('dashboard.chartLegend')}</span>
         </div>
         <SparkChart symbol={item.code} type="candle" height={240} period={5} />
       </div>
@@ -99,6 +101,7 @@ function WatchBoard({ item }) {
 }
 
 export default function Dashboard() {
+  const { t } = useTranslation();
   const [tab, setTab] = useState('stocks');
   const [modalOpen, setModalOpen] = useState(false);
   const [rows, setRows] = useState(DEFAULT_WATCHLIST.stocks);
@@ -139,12 +142,12 @@ export default function Dashboard() {
         setRows(fallback);
         setIsSample(true);
         setSelectedCode(fallback[0]?.code || null);
-        setLoadError(`自选列表加载失败：${err.message || '网络错误'}。当前显示示例数据。`);
+        setLoadError(t('dashboard.loadFailed', { message: err.message || t('common.networkError') }));
       } finally {
         setLoading(false);
       }
     },
-    [enrichQuotes],
+    [enrichQuotes, t],
   );
 
   useEffect(() => {
@@ -162,7 +165,7 @@ export default function Dashboard() {
       await watchlistApi.remove(id);
       setRows((prev) => prev.filter((r) => r.id !== id));
     } catch (err) {
-      setActionError(`删除失败：${err.message || '网络错误'}`);
+      setActionError(t('dashboard.deleteFailed', { message: err.message || t('common.networkError') }));
     }
   };
 
@@ -170,20 +173,20 @@ export default function Dashboard() {
     <AppShell>
       <div className="dashboard-header">
         <div>
-          <h1 className="page-title">自选股</h1>
-          <p className="page-sub">保存希望 myfund 持续关注的标的。</p>
+          <h1 className="page-title">{t('dashboard.title')}</h1>
+          <p className="page-sub">{t('dashboard.subtitle')}</p>
         </div>
         <button className="btn-primary" onClick={() => setModalOpen(true)}>
-          + 添加标的
+          + {t('dashboard.addSymbol')}
         </button>
       </div>
 
       <div className="content-tabs">
         <button type="button" className={`content-tab${tab === 'stocks' ? ' active' : ''}`} onClick={() => setTab('stocks')}>
-          自选股
+          {t('dashboard.stocks')}
         </button>
         <button type="button" className={`content-tab${tab === 'funds' ? ' active' : ''}`} onClick={() => setTab('funds')}>
-          自选基金
+          {t('dashboard.funds')}
         </button>
       </div>
 
@@ -193,10 +196,10 @@ export default function Dashboard() {
         <div className="list-card">
           {isSample && (
             <div className="sample-note" style={{ padding: '10px 20px', borderBottom: '1px solid var(--border)' }}>
-              {loadError || '行情接口暂不可用，以下为示例数据'}
+              {loadError || t('dashboard.quoteUnavailable')}
             </div>
           )}
-          {loading && rows.length === 0 && <div className="empty-state">加载自选列表中…</div>}
+          {loading && rows.length === 0 && <div className="empty-state">{t('dashboard.loadingList')}</div>}
           {rows.map((item) => (
             <QuoteRow
               key={item.id != null ? item.id : `${tab}-${item.code}`}
@@ -208,8 +211,8 @@ export default function Dashboard() {
           ))}
           {!loading && rows.length === 0 && (
             <div className="empty-state">
-              <div className="empty-title">列表为空</div>
-              <div>点击右上角「+ 添加标的」加入第一只标的。</div>
+              <div className="empty-title">{t('dashboard.emptyTitle')}</div>
+              <div>{t('dashboard.emptyHint')}</div>
             </div>
           )}
         </div>
@@ -219,7 +222,7 @@ export default function Dashboard() {
 
       <AddSymbolModal
         open={modalOpen}
-        typeLabel="标的"
+        typeLabel={t('dashboard.symbolLabel')}
         onClose={() => setModalOpen(false)}
         onAdd={handleAdd}
       />

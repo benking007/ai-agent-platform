@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from '../lib/i18n.js';
 
 export default function ConfirmDialog({
   open,
   title,
   message,
-  confirmText = '确定',
+  confirmText,
   danger = false,
   className = '',
   onClose,
   onConfirm,
 }) {
+  const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -33,7 +35,7 @@ export default function ConfirmDialog({
       await onConfirm();
       onClose();
     } catch (err) {
-      setError(err.message || '操作失败');
+      setError(err.message || t('common.operationFailed'));
       setSaving(false);
     }
   };
@@ -43,7 +45,7 @@ export default function ConfirmDialog({
       <div className={`modal-card wl-dialog ${className}`.trim()} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 className="modal-title">{title}</h2>
-          <button type="button" className="wl-close-circle" onClick={onClose} aria-label="关闭">
+          <button type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>
             ×
           </button>
         </div>
@@ -51,7 +53,7 @@ export default function ConfirmDialog({
         {error && <div className="auth-error">{error}</div>}
         <div className="modal-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
-            取消
+            {t('common.cancel')}
           </button>
           <button
             type="button"
@@ -59,7 +61,7 @@ export default function ConfirmDialog({
             onClick={go}
             disabled={saving}
           >
-            {saving ? '处理中…' : confirmText}
+            {saving ? t('common.submitting') : (confirmText || t('common.confirm'))}
           </button>
         </div>
       </div>

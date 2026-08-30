@@ -5,6 +5,7 @@
  */
 import { useEffect, useState } from 'react';
 import { marketApi, toMarketSymbol } from '../api/client.js';
+import { useTranslation } from '../lib/i18n.js';
 
 export function makeSampleSeries(base = 100, n = 42) {
   const out = [];
@@ -42,6 +43,7 @@ export default function SparkChart({
   height = 220,
   showMa = true,
 }) {
+  const { t } = useTranslation();
   const [bars, setBars] = useState(() => toOHLC(series));
   const [sample, setSample] = useState(!symbol);
   const [loading, setLoading] = useState(!!symbol);
@@ -86,7 +88,7 @@ export default function SparkChart({
 
   const data = bars;
   if (!loading && data.length === 0) {
-    return <div className="chart-empty">暂无序列</div>;
+    return <div className="chart-empty">{t('chart.noSeries')}</div>;
   }
 
   const w = 640;
@@ -113,11 +115,11 @@ export default function SparkChart({
 
   return (
     <div className="spark-wrap">
-      {sample && <span className="chart-sample-tag">示例数据</span>}
+      {sample && <span className="chart-sample-tag">{t('chart.sampleData')}</span>}
       {loading && data.length === 0 ? (
-        <div className="chart-empty">加载 K 线…</div>
+        <div className="chart-empty">{t('chart.loadingKline')}</div>
       ) : (
-        <svg className="spark-chart" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label="价格图">
+        <svg className="spark-chart" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label={t('chart.priceChart')}>
           {type === 'line' ? (
             <path d={line} fill="none" stroke="var(--up)" strokeWidth="2" />
           ) : (

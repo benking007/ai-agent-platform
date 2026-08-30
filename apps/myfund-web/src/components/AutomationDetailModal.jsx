@@ -16,10 +16,9 @@ import {
   toSchedule,
 } from '../lib/automationUtils.js';
 import { appendChannelHint, normalizeNotifyChannel, platformDisplayName } from '../lib/channelUtils.js';
+import { useTranslation } from '../lib/i18n.js';
 import NotifyChannelSelect from './NotifyChannelSelect.jsx';
 import ScheduleFields from './ScheduleFields.jsx';
-
-const EMPTY_PROMPT_HINT = '暂无任务提示词（可从模板或自定义生成）';
 
 function hydrateForm(row) {
   const sched = fromSchedule(row?.schedule_type, row?.schedule_value);
@@ -40,6 +39,7 @@ export default function AutomationDetailModal({
   onRan,
   onAskDelete,
 }) {
+  const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState(() => hydrateForm(row));
   const [error, setError] = useState('');
@@ -73,13 +73,13 @@ export default function AutomationDetailModal({
   const building = isBuilding(row);
   const canMutate = canMutateAutomation(row);
   const canRun = canRunAutomation(row);
-  const lockTitle = building ? '任务构建中' : !canRun ? '构建失败，不可执行' : undefined;
+  const lockTitle = building ? t('chat.taskBuilding') : !canRun ? t('chat.buildFailed') : undefined;
 
   const patchForm = (partial) => setForm((prev) => ({ ...prev, ...partial }));
 
   const save = async () => {
     if (!form.name.trim()) {
-      setError('请填写任务名称');
+      setError(t('automations.taskNameRequired'));
       return;
     }
     setSaving(true);
@@ -103,8 +103,8 @@ export default function AutomationDetailModal({
       onUpdated?.(next);
       setEditing(false);
     } catch (err) {
-      if (isConflictError(err)) setError(building ? '任务构建中' : err.message || '保存失败');
-      else setError(err.message || '保存失败');
+      if (isConflictError(err)) setError(building ? t('chat.taskBuilding') : err.message || t('automations.saveFailed'));
+      else setError(err.message || t('automations.saveFailed'));
     } finally {
       setSaving(false);
     }
@@ -117,8 +117,8 @@ export default function AutomationDetailModal({
       const next = await automationsApi.update(row.id, { enabled: !row.enabled });
       onUpdated?.(next);
     } catch (err) {
-      if (isConflictError(err)) setError(building ? '任务构建中' : err.message || '更新失败');
-      else setError(err.message || '更新失败');
+      if (isConflictError(err)) setError(building ? t('chat.taskBuilding') : err.message || t('automations.updateFailed'));
+      else setError(err.message || t('automations.updateFailed'));
     } finally {
       setSaving(false);
     }
@@ -131,9 +131,9 @@ export default function AutomationDetailModal({
       const data = await automationsApi.run(row.id);
       onRan?.(data, row);
     } catch (err) {
-      if (isConflictError(err)) setError(building ? '任务构建中' : '任务正在运行中');
-      else if (Number(err?.status) === 404) setError(err.message || '任务不存在');
-      else setError(err.message || '立即运行失败');
+      if (isConflictError(err)) setError(building ? t('chat.taskBuilding') : t('chat.taskRunning'));
+      else if (Number(err?.status) === 404) setError(err.message || t('chat.taskMissing'));
+      else setError(err.message || t('automations.runFailed'));
     } finally {
       setRunning(false);
     }
@@ -142,7 +142,7 @@ export default function AutomationDetailModal({
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-card auto-detail-modal" onClick={(e) => e.stopPropagation()}>
-        <button type="button" className="wl-close-circle" onClick={onClose} aria-label="关闭">
+        <button type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>
           ×
         </button>
         <div className="modal-header auto-detail-head">
@@ -156,7 +156,7 @@ export default function AutomationDetailModal({
             ) : (
               <h2 className="modal-title">{row.name}</h2>
             )}
-            <span className={`auto-status-badge is-${tone}`}>{taskStatusLabel(row)}</span>
+            <span className={`auto-status-badge is-${tone}`}>{taskStatusLabel(row, t)}</span>
           </div>
           {badge && <div className="auto-detail-tpl"><span className="auto-tpl-badge">{badge}</span></div>}
         </div>
@@ -166,7 +166,7 @@ export default function AutomationDetailModal({
         {editing ? (
           <div className="form-stack">
             <div className="field-block">
-              <label className="field-label" htmlFor="ad-desc">描述</label>
+              <label className="field-label" htmlFor="ad-desc">{t('automations.description')}</label>
               <textarea
                 id="ad-desc"
                 className="input input-area"
@@ -190,14 +190,14 @@ export default function AutomationDetailModal({
               }}
             />
             <div className="field-block">
-              <label className="field-label" htmlFor="ad-prompt">任务提示词</label>
+              <label className="field-label" htmlFor="ad-prompt">{t('automations.prompt')}</label>
               <textarea
                 id="ad-prompt"
                 className="input input-area auto-prompt-textarea"
                 rows={12}
                 value={form.promptText}
                 onChange={(e) => patchForm({ promptText: e.target.value })}
-                placeholder={EMPTY_PROMPT_HINT}
+                placeholder={t('automations.noPrompt')}
               />
             </div>
             <ScheduleFields
@@ -225,12 +225,12 @@ export default function AutomationDetailModal({
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{promptView}</ReactMarkdown>
                 </div>
               ) : (
-                <div className="auto-prompt-empty">{EMPTY_PROMPT_HINT}</div>
+                <div className="auto-prompt-empty">{t('automations.noPrompt')}</div>
               )}
             </div>
             <div className="auto-detail-plan">
-              <div className="field-label">执行计划</div>
-              <div className="summary-value">{scheduleText(row)}</div>
+              <div className="field-label">{t('automations.plan')}</div>
+              <div className="summary-value">{scheduleText(row, t)}</div>
             </div>
           </>
         )}
@@ -243,20 +243,20 @@ export default function AutomationDetailModal({
             disabled={!canRun || running || saving}
             title={!canRun ? lockTitle : undefined}
           >
-            {running ? '触发中…' : '立即运行'}
+            {running ? t('automations.triggering') : t('automations.runNow')}
           </button>
           <button
             type="button"
             className="btn-secondary"
             onClick={toggleEnabled}
             disabled={!canMutate || saving}
-            title={building ? '任务构建中' : undefined}
+            title={building ? t('chat.taskBuilding') : undefined}
           >
-            {paused ? '启用' : '暂停'}
+            {paused ? t('automations.enable') : t('automations.pause')}
           </button>
           {editing ? (
             <button type="button" className="btn-secondary" onClick={save} disabled={!canMutate || saving}>
-              {saving ? '保存中…' : '保存'}
+              {saving ? t('automations.saving') : t('automations.save')}
             </button>
           ) : (
             <button
@@ -264,9 +264,9 @@ export default function AutomationDetailModal({
               className="btn-secondary"
               onClick={() => setEditing(true)}
               disabled={!canMutate}
-              title={building ? '任务构建中' : undefined}
+              title={building ? t('chat.taskBuilding') : undefined}
             >
-              编辑
+              {t('automations.edit')}
             </button>
           )}
           <button
@@ -274,9 +274,9 @@ export default function AutomationDetailModal({
             className="btn-danger-outline"
             onClick={() => onAskDelete?.(row)}
             disabled={!canMutate}
-            title={building ? '任务构建中' : undefined}
+            title={building ? t('chat.taskBuilding') : undefined}
           >
-            删除
+            {t('common.delete')}
           </button>
         </div>
       </div>

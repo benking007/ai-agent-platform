@@ -8,10 +8,10 @@ import {
   templateBadge,
   truncateProposalDesc,
 } from '../lib/automationUtils.js';
-
-const HINT = '执行者建议按以下参数创建/更新任务';
+import { useTranslation } from '../lib/i18n.js';
 
 export default function RunProposalCard({ run, proposal: proposalProp, onResolved }) {
+  const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const proposal = proposalProp || normalizeRunProposal(run);
@@ -30,10 +30,10 @@ export default function RunProposalCard({ run, proposal: proposalProp, onResolve
     setError('');
     try {
       const resp = await automationsApi.decideProposal(run.id, buildProposalPayload(action));
-      const toast = proposalSuccessToast(action, resp?.applied);
+      const toast = proposalSuccessToast(action, resp?.applied, t);
       onResolved?.({ toast, action, resp, proposalStatus: action === 'ignore' ? 'ignored' : 'applied' });
     } catch (err) {
-      setError(err.message || '处理失败');
+      setError(err.message || t('common.operationFailed'));
       setSaving(false);
     }
   };
@@ -41,27 +41,27 @@ export default function RunProposalCard({ run, proposal: proposalProp, onResolve
   return (
     <div className="art-confirm-card art-proposal-card">
       <div className="art-confirm-card-main">
-        <h3 className="art-confirm-card-title">任务提案</h3>
-        <p className="art-confirm-card-desc">{HINT}</p>
+        <h3 className="art-confirm-card-title">{t('automationProposal.title')}</h3>
+        <p className="art-confirm-card-desc">{t('automationProposal.hint')}</p>
         <div className="art-proposal-fields">
           <div className="art-proposal-row">
-            <span className="art-proposal-k">名称</span>
+            <span className="art-proposal-k">{t('automations.name')}</span>
             <span className="art-proposal-v">{proposal.name || '—'}</span>
           </div>
           <div className="art-proposal-row">
-            <span className="art-proposal-k">类型</span>
+            <span className="art-proposal-k">{t('automations.type')}</span>
             <span className="art-proposal-v">
               {badge && <span className="auto-tpl-badge sm">{badge}</span>}
               <span>{proposal.task_type || '—'}</span>
             </span>
           </div>
           <div className="art-proposal-row">
-            <span className="art-proposal-k">频率</span>
+            <span className="art-proposal-k">{t('automations.frequency')}</span>
             <span className="art-proposal-v">{freq}</span>
           </div>
           {proposal.symbols.length > 0 && (
             <div className="art-proposal-row">
-              <span className="art-proposal-k">标的</span>
+                <span className="art-proposal-k">{t('dashboard.symbolLabel')}</span>
               <span className="art-proposal-v art-proposal-chips">
                 {proposal.symbols.map((sym) => (
                   <span key={sym} className="art-proposal-chip">{sym}</span>
@@ -71,7 +71,7 @@ export default function RunProposalCard({ run, proposal: proposalProp, onResolve
           )}
           {desc && (
             <div className="art-proposal-row art-proposal-row-desc">
-              <span className="art-proposal-k">描述</span>
+              <span className="art-proposal-k">{t('automations.description')}</span>
               <span className="art-proposal-v art-proposal-desc">{desc}</span>
             </div>
           )}
@@ -86,7 +86,7 @@ export default function RunProposalCard({ run, proposal: proposalProp, onResolve
             onClick={() => submit('apply')}
             disabled={saving}
           >
-            {saving ? '处理中…' : '采纳并更新/创建'}
+            {saving ? t('common.submitting') : t('automationProposal.apply')}
           </button>
           <button
             type="button"
@@ -94,7 +94,7 @@ export default function RunProposalCard({ run, proposal: proposalProp, onResolve
             onClick={() => submit('ignore')}
             disabled={saving}
           >
-            {saving ? '处理中…' : '忽略'}
+            {saving ? t('common.submitting') : t('automationProposal.ignore')}
           </button>
         </div>
       </div>

@@ -1,18 +1,23 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import AppShell from '../components/AppShell.jsx';
 import CommandBar, { PromptPreview } from '../components/CommandBar.jsx';
 import ChatStream from '../components/ChatStream.jsx';
 import useChatFlow from '../hooks/useChatFlow.js';
+import { templatesApi } from '../api/client.js';
 import {
   HOME_TABS,
   TASK_TEMPLATES,
-  VAR_DEFAULTS,
-  appendPlainText,
   emptySegments,
   labelForVar,
+  normalizeTemplate,
   splitPromptParts,
+  templateVarDefaults,
   templateToSegments,
 } from '../data/templates.js';
+import { localizeTemplate } from '../lib/templateCopy.js';
+import { pickHeroBenefitKey } from '../lib/heroBenefits.js';
+import { useTranslation } from '../lib/i18n.js';
+import '../styles/templates.css';
 
 function TabIcon({ id }) {
   const common = { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 };
@@ -110,39 +115,97 @@ function CardIcon({ id }) {
 }
 
 function cardPreviewParts(tpl) {
+  const defaults = templateVarDefaults(tpl);
   return splitPromptParts(tpl.prompt || tpl.desc).map((p) => (
-    p.type === 'var' ? { ...p, label: labelForVar(p.key, VAR_DEFAULTS) } : p
+    p.type === 'var' ? { ...p, label: labelForVar(p.key, defaults) } : p
   ));
 }
 
+function localTemplateTitle(tpl, t) {
+  const key = {
+    W1: 'home.templateW1Title',
+    W2: 'home.templateW2Title',
+    W3: 'home.templateW3Title',
+    W4: 'home.templateW4Title',
+    W5: 'home.templateW5Title',
+    W6: 'home.templateW6Title',
+  }[tpl.id];
+  return key ? t(key) : tpl.title;
+}
+
+function TemplateSkeleton() {
+  return (
+    <div className="template-skeleton" aria-hidden="true">
+      <span className="template-skeleton-line short" />
+      <span className="template-skeleton-line title" />
+      <span className="template-skeleton-line" />
+      <span className="template-skeleton-line" />
+    </div>
+  );
+}
+
 export default function NewTask() {
+  const { t } = useTranslation();
+  const [heroKey] = useState(() => pickHeroBenefitKey());
   const [tab, setTab] = useState('watch');
+  const [templates, setTemplates] = useState(TASK_TEMPLATES);
+  const [templatesLoading, setTemplatesLoading] = useState(true);
   const [draft, setDraft] = useState('');
   const [segments, setSegments] = useState(emptySegments);
   const [focusNonce, setFocusNonce] = useState(0);
   const {
     messages,
     sending,
+    running,
     diagnosing,
     statusLines,
     chips,
     handleSend,
+    handleStop,
+    sessionId,
     model,
     setModel,
   } = useChatFlow();
 
+  useEffect(() => {
+    let cancelled = false;
+    templatesApi.list()
+      .then((data) => {
+        const items = Array.isArray(data) ? data : data?.items;
+        if (!Array.isArray(items)) throw new Error(t('home.templateResponseInvalid'));
+        if (!cancelled) {
+          setTemplates(items.map(normalizeTemplate).filter((tpl) => tpl.enabled !== false));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTemplates(TASK_TEMPLATES);
+      })
+      .finally(() => {
+        if (!cancelled) setTemplatesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const inConversation = messages.length > 0 || diagnosing;
 
+  const visibleTemplates = useMemo(() => {
+    if (!templates.some((tpl) => tpl.category)) return templates;
+    return templates.filter((tpl) => !tpl.category || tpl.category === tab);
+  }, [tab, templates]);
+
   const fillTemplate = (tpl) => {
-    setSegments(templateToSegments(tpl.prompt || tpl.desc, VAR_DEFAULTS));
+    const displayTpl = localizeTemplate(tpl, t);
+    setSegments(templateToSegments(displayTpl.prompt || displayTpl.desc, templateVarDefaults(displayTpl)));
     setFocusNonce((n) => n + 1);
   };
 
   return (
     <AppShell>
       {!inConversation && (
-        <div className="home-hero">
-          <h1 className="hero-title">先从持仓风险开始？</h1>
+        <div className="home-hero" data-testid="home-hero">
+          <h1 className="hero-title" data-testid="home-hero-title">{t(heroKey)}</h1>
         </div>
       )}
 
@@ -162,15 +225,15 @@ export default function NewTask() {
             onModelChange={setModel}
           />
           <div className="home-pills">
-            {HOME_TABS.map((t) => (
+            {HOME_TABS.map((tabItem) => (
               <button
-                key={t.key}
+                key={tabItem.key}
                 type="button"
-                className={`home-pill${tab === t.key ? ' active' : ''}`}
-                onClick={() => setTab(t.key)}
+                className={`home-pill${tab === tabItem.key ? ' active' : ''}`}
+                onClick={() => setTab(tabItem.key)}
               >
-                <TabIcon id={t.icon} />
-                {t.label}
+                <TabIcon id={tabItem.icon} />
+                {t(`home.tab${tabItem.key[0].toUpperCase()}${tabItem.key.slice(1)}`)}
               </button>
             ))}
           </div>
@@ -189,26 +252,44 @@ export default function NewTask() {
           onDraftChange={setDraft}
           model={model}
           onModelChange={setModel}
+          sessionId={sessionId}
+          running={running}
+          onStop={handleStop}
         />
       ) : (
         <div className="template-grid">
-          {TASK_TEMPLATES.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              className="template-card"
-              onClick={() => fillTemplate(tpl)}
-            >
-              <div className="template-card-top">
-                <span className="template-icon">
-                  <CardIcon id={tpl.id} />
-                </span>
-                <span className="template-arrow" aria-hidden="true">→</span>
-              </div>
-              <h3 className="template-title">{tpl.title}</h3>
-              <PromptPreview parts={cardPreviewParts(tpl)} />
-            </button>
-          ))}
+          {templatesLoading ? (
+              <div className="template-loading" role="status" aria-label={t('home.templatesLoading')}>
+              {Array.from({ length: 3 }, (_, index) => <TemplateSkeleton key={index} />)}
+            </div>
+          ) : visibleTemplates.length > 0 ? (
+            visibleTemplates.map((tpl) => {
+              const displayTpl = localizeTemplate(tpl, t);
+              return (
+              <button
+                key={tpl.id}
+                type="button"
+                className="template-card"
+                onClick={() => fillTemplate(tpl)}
+              >
+                <div className="template-card-top">
+                  <span className="template-icon">
+                    <CardIcon id={displayTpl.id} />
+                  </span>
+                  <span className="template-arrow" aria-hidden="true">→</span>
+                </div>
+                <h3 className="template-title">{displayTpl.title || localTemplateTitle(displayTpl, t)}</h3>
+                <PromptPreview parts={splitPromptParts(displayTpl.prompt || displayTpl.desc).map((part) => (
+                  part.type === 'var'
+                    ? { ...part, label: labelForVar(part.key, templateVarDefaults(displayTpl)) }
+                    : part
+                ))} />
+              </button>
+              );
+            })
+          ) : (
+            <div className="template-empty">{t('home.templatesEmpty')}</div>
+          )}
         </div>
       )}
     </AppShell>

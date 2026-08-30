@@ -2,6 +2,7 @@
 
 export const SIDEBAR_COLLAPSED_KEY = 'myfund.sidebar.collapsed';
 export const SIDEBAR_WIDTH_KEY = 'myfund.sidebar.width';
+export const SIDEBAR_ADMIN_OPEN_KEY = 'myfund_sidebar_admin_open';
 export const SIDEBAR_MOBILE_MQ = '(max-width: 767px)';
 export const SIDEBAR_RAIL_W = 64;
 export const SIDEBAR_MIN = 240;
@@ -64,6 +65,25 @@ export function readSidebarWidthPref(storage) {
 export function writeSidebarWidthPref(storage, width) {
   try {
     storage?.setItem?.(SIDEBAR_WIDTH_KEY, String(clampSidebarWidth(width)));
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
+/** 管理分组默认收起；仅 '1' / 'true' 视为展开。 */
+export function readSidebarAdminOpenPref(storage) {
+  try {
+    const v = storage?.getItem?.(SIDEBAR_ADMIN_OPEN_KEY);
+    return v === '1' || v === 'true';
+  } catch {
+    /* private mode / disabled storage */
+  }
+  return false;
+}
+
+export function writeSidebarAdminOpenPref(storage, open) {
+  try {
+    storage?.setItem?.(SIDEBAR_ADMIN_OPEN_KEY, open ? '1' : '0');
   } catch {
     /* ignore quota / private mode */
   }

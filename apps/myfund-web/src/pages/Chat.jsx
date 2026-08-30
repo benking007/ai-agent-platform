@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
 import ChatStream from '../components/ChatStream.jsx';
 import useChatFlow from '../hooks/useChatFlow.js';
+import { normalizeSessionId } from '../lib/chatSession.js';
 
 export default function Chat() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -11,11 +12,13 @@ export default function Chat() {
   const {
     messages,
     sending,
+    running,
     diagnosing,
     statusLines,
     sessionId,
     chips,
     handleSend,
+    handleStop,
     model,
     setModel,
   } = useChatFlow({ preset, initialSessionId });
@@ -24,7 +27,9 @@ export default function Chat() {
     // 仅在 URL 尚无 session 参数时补充（新会话创建后首次同步）；
     // URL 已有 session 参数（用户/侧栏导航）时绝不覆盖，避免用旧 sessionId 回写 URL。
     if (!sessionId) return;
-    if (searchParams.get('session')) return;
+    const urlSid = normalizeSessionId(searchParams.get('session'));
+    if (urlSid === sessionId) return;
+    if (urlSid) return;
     const next = new URLSearchParams(searchParams);
     next.set('session', String(sessionId));
     setSearchParams(next, { replace: true });
@@ -41,6 +46,9 @@ export default function Chat() {
         contextChips={chips}
         model={model}
         onModelChange={setModel}
+        sessionId={sessionId || normalizeSessionId(initialSessionId)}
+        running={running}
+        onStop={handleStop}
       />
     </AppShell>
   );

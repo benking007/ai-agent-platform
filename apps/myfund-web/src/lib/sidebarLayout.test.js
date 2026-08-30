@@ -4,6 +4,7 @@ import { ART_COLLAPSED_KEY } from './artifactsLayout.js';
 import {
   RAIL_HIDDEN,
   RAIL_VISIBLE,
+  SIDEBAR_ADMIN_OPEN_KEY,
   SIDEBAR_COLLAPSED_KEY,
   SIDEBAR_DEFAULT,
   SIDEBAR_MAX,
@@ -13,6 +14,7 @@ import {
   SIDEBAR_WIDTH_KEY,
   clampSidebarWidth,
   initialSidebarCollapsed,
+  readSidebarAdminOpenPref,
   readSidebarCollapsedPref,
   readSidebarWidthPref,
   shouldPersistSidebarCollapsed,
@@ -25,6 +27,7 @@ import {
   sidebarShellClassNames,
   sidebarWidthFromDrag,
   sidebarWidthPx,
+  writeSidebarAdminOpenPref,
   writeSidebarCollapsedPref,
   writeSidebarWidthPref,
 } from './sidebarLayout.js';
@@ -66,6 +69,20 @@ describe('sidebar storage key isolation', () => {
     assert.equal(storage.getItem(ART_COLLAPSED_KEY), '0');
     assert.equal(storage.getItem(SIDEBAR_COLLAPSED_KEY), '1');
     assert.equal(storage.getItem(SIDEBAR_WIDTH_KEY), '360');
+  });
+
+  it('admin group defaults collapsed and uses a dedicated persist key', () => {
+    assert.equal(SIDEBAR_ADMIN_OPEN_KEY, 'myfund_sidebar_admin_open');
+    assert.notEqual(SIDEBAR_ADMIN_OPEN_KEY, SIDEBAR_COLLAPSED_KEY);
+    assert.equal(readSidebarAdminOpenPref(memStorage()), false);
+    assert.equal(readSidebarAdminOpenPref(memStorage({ [SIDEBAR_ADMIN_OPEN_KEY]: '0' })), false);
+    assert.equal(readSidebarAdminOpenPref(memStorage({ [SIDEBAR_ADMIN_OPEN_KEY]: '1' })), true);
+    const storage = memStorage({ [SIDEBAR_COLLAPSED_KEY]: '1' });
+    writeSidebarAdminOpenPref(storage, true);
+    assert.equal(storage.getItem(SIDEBAR_ADMIN_OPEN_KEY), '1');
+    assert.equal(storage.getItem(SIDEBAR_COLLAPSED_KEY), '1');
+    writeSidebarAdminOpenPref(storage, false);
+    assert.equal(storage.getItem(SIDEBAR_ADMIN_OPEN_KEY), '0');
   });
 });
 

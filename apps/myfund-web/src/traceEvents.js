@@ -1,3 +1,5 @@
+import { translate } from './lib/i18n.js';
+
 const COLLAPSED_BODY_MAX = 12;
 const REASON_MIN_CHARS = 6;
 const PLACEHOLDER_REASON_RE = /^(?:分析[:：]\s*(?:思考(?:研究)?)?|思考)$/u;
@@ -13,6 +15,74 @@ export function stripTracePrefix(text) {
     .replace(/^(推理|操作)\s*[·•.\-—]?\s*/u, '')
     .replace(/^正在/u, '')
     .trim();
+}
+
+const JSONISH_RE = /^\s*[\{\[]/;
+
+export function looksLikeJson(s) {
+  const raw = String(s || '').trim();
+  if (!raw || !JSONISH_RE.test(raw)) return false;
+  try {
+    const obj = JSON.parse(raw);
+    return obj !== null && typeof obj === 'object';
+  } catch {
+    return JSONISH_RE.test(raw) && raw.length > 8;
+  }
+}
+
+/** 拆 `# 检索资讯\\n{json}` / 纯 JSON / 普通文本，避免 `#` 与 payload 糊成一行。 */
+export function splitTracePayload(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { title: '', payload: '' };
+  const heading = s.match(/^#+\s*([^\n]*)\n+([\s\S]+)$/);
+  if (heading) {
+    return { title: heading[1].trim(), payload: heading[2].trim() };
+  }
+  if (s === '#' || /^#+\s*$/.test(s)) return { title: '', payload: '' };
+  if (looksLikeJson(s)) return { title: '', payload: s };
+  const nl = s.indexOf('\n');
+  if (nl !== -1) {
+    const first = s.slice(0, nl).trim().replace(/^#+\s*/, '');
+    const rest = s.slice(nl + 1).trim();
+    if (looksLikeJson(rest)) return { title: first, payload: rest };
+  }
+  return { title: s, payload: '' };
+}
+
+export function minifyTracePayload(s) {
+  const raw = String(s || '').trim();
+  if (!raw) return '';
+  try {
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj === 'object') return JSON.stringify(obj);
+  } catch {
+    // 非 JSON
+  }
+  return raw.replace(/\s+/g, ' ').trim();
+}
+
+export function humanToolName(label, text, translateLabel = translate) {
+  const low = String(label || '').toLowerCase();
+  if (/call_agent|subagent|子代理/i.test(label || '')) return translateLabel('chat.parallelAnalysis');
+  if (/research|研报/i.test(low)) return translateLabel('chat.analyzeResearch');
+  if (/announce|公告/i.test(low)) return translateLabel('chat.searchNews');
+  if (/news|资讯|flash/i.test(low)) return translateLabel('chat.searchNews');
+  if (/web_search|(?:^|_)search/i.test(low)) return translateLabel('chat.searchNews');
+  if (/web_fetch|fetch/i.test(low)) return translateLabel('chat.readWeb');
+  if (/moneyflow|资金流/i.test(low)) return translateLabel('chat.queryMoneyFlow');
+  if (/hk_kline|(?:^|_)kline|日k/i.test(low)) return translateLabel('chat.queryKline');
+  if (/quote|行情|realtime/i.test(low)) return translateLabel('chat.queryQuote');
+  if (/fund_nav|etf|净值/i.test(low)) return translateLabel('chat.queryFund');
+  if (/dossier|综述/i.test(low)) return translateLabel('chat.queryDossier');
+  if (/catalog|目录/i.test(low)) return translateLabel('chat.queryCatalog');
+  const { title } = splitTracePayload(stripTracePrefix(text));
+  if (title && !looksLikeJson(title) && title !== '#') {
+    const verb = title.split(/\s+/).find((tok) => tok && tok !== '#' && !looksLikeJson(tok));
+    if (verb) return verb;
+  }
+  const lab = String(label || '').trim();
+  if (lab && lab.length <= 40 && !looksLikeJson(lab)) return lab;
+  return translateLabel('chat.queryQuote');
 }
 
 /** 推理一句话摘要：取首句/首短语，截断至 maxChars。 */
@@ -83,6 +153,8 @@ export function eventKind(ev) {
   const type = typeof rec === 'object' && rec ? String(rec.type || rec.kind || rec.event || rec.role || '') : '';
   const text = eventText(rec);
   const blob = `${type} ${text}`;
+  if (/^todo_step$/i.test(type)) return 'todo_step';
+  if (/^todo$/i.test(type)) return 'todo';
   if (/^(reason|reflect|think)/i.test(type)) return 'reason';
   if (/^(op|tool|skill|agent|action|call)/i.test(type)) return 'op';
   if (/^操作\s*[·•]/.test(text) || /查询行情|检索资讯|分析研报|读取网页|查询资金流|查询日K|子代理|正在查询|正在检索|正在读取/.test(text)) {
@@ -92,31 +164,45 @@ export function eventKind(ev) {
   return 'reason';
 }
 
-export function formatTraceLine(ev) {
+function opHeadlineText(rec, body, translateLabel) {
+  const { title } = splitTracePayload(body);
+  const name = humanToolName(rec?.label, body, translateLabel);
+  if (name && !looksLikeJson(name) && name !== '#') return name;
+  if (title && !looksLikeJson(title) && title !== '#') return title;
+  return translateLabel('chat.traceOperationRunning');
+}
+
+export function formatTraceLine(ev, translateLabel = translate) {
   const rec = coerceEvent(ev);
   const kind = eventKind(rec);
   const raw = eventText(rec);
   const body = stripTracePrefix(raw);
-  if (!body) return kind === 'op' ? '操作 · 执行中' : '推理 · 分析中…';
+  if (!body) return kind === 'op'
+    ? translateLabel('chat.traceOperationRunning')
+    : translateLabel('chat.analyzing');
   const icon = inferIcon(kind, body, rec?.icon);
-  const prefix = kind === 'op' ? '操作' : '推理';
+  const prefix = kind === 'op' ? translateLabel('chat.traceOperation') : translateLabel('chat.traceReason');
   if (kind === 'reason') {
     const summary = reasonSummary(body);
-    return `${prefix} · ${icon} ${summary || '分析中…'}`;
+    return `${prefix} · ${icon} ${summary || translateLabel('chat.analyzing')}`;
   }
-  return `${prefix} · ${icon} ${body}`;
+  return `${prefix} · ${icon} ${opHeadlineText(rec, body, translateLabel)}`;
 }
 
 /** 折叠头：icon + 约 12 字 + …（推理只取一句话摘要） */
-export function formatCollapsedHead(ev, maxChars = COLLAPSED_BODY_MAX) {
+export function formatCollapsedHead(ev, maxChars = COLLAPSED_BODY_MAX, translateLabel = translate) {
   const rec = coerceEvent(ev);
   const kind = eventKind(rec);
   const raw = eventText(rec);
   const body = stripTracePrefix(raw);
-  if (!body) return kind === 'op' ? '操作 · 执行中' : '推理 · 分析中…';
+  if (!body) return kind === 'op'
+    ? translateLabel('chat.traceOperationRunning')
+    : translateLabel('chat.analyzing');
   const icon = inferIcon(kind, body, rec?.icon);
-  const prefix = kind === 'op' ? '操作' : '推理';
-  const short = kind === 'reason' ? reasonSummary(body, maxChars) : clipChars(body, maxChars);
+  const prefix = kind === 'op' ? translateLabel('chat.traceOperation') : translateLabel('chat.traceReason');
+  const short = kind === 'reason'
+    ? reasonSummary(body, maxChars)
+    : clipChars(opHeadlineText(rec, body, translateLabel), maxChars);
   return `${prefix} · ${icon} ${short}`;
 }
 
@@ -135,7 +221,7 @@ function pickLongerItem(prev, next) {
  * 分类 + 去占位 + 连续思考合并（相同或互为前缀保留更长一条）。
  * 推理 N / 操作 M 按合并后的 distinct 条目计数。
  */
-export function classifyEvents(events = []) {
+export function classifyEvents(events = [], translateLabel = translate) {
   const mapped = (Array.isArray(events) ? events : []).map((ev) => {
     const rec = coerceEvent(ev);
     const text = eventText(rec);
@@ -144,15 +230,16 @@ export function classifyEvents(events = []) {
       text,
       kind,
       icon: inferIcon(kind, text, rec?.icon),
-      display: formatTraceLine(rec),
-      collapsed: formatCollapsedHead(rec),
+      display: formatTraceLine(rec, translateLabel),
+      collapsed: formatCollapsedHead(rec, COLLAPSED_BODY_MAX, translateLabel),
       label: rec?.label || '',
       detail: rec?.detail || '',
       durationMs: rec?.durationMs,
       ts: rec?.ts,
       status: rec?.status,
     };
-  }).filter((x) => x.text)
+  }).filter((x) => x.kind !== 'todo' && x.kind !== 'todo_step')
+    .filter((x) => x.text)
     .filter((x) => x.kind !== 'reason' || !isPlaceholderReason(x.text));
 
   const items = [];

@@ -6,14 +6,14 @@ import {
   normalizeRunPending,
   runTaskDisplayName,
 } from '../lib/automationUtils.js';
-
-const HINT = '执行结果需要你确认后继续';
+import { useTranslation } from '../lib/i18n.js';
 
 function emptyDraft() {
   return { source: 'choice', selected: '', custom: '' };
 }
 
 export default function RunConfirmCard({ run, pending: pendingProp, onConfirmed }) {
+  const { t } = useTranslation();
   const [draft, setDraft] = useState(emptyDraft);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -21,7 +21,7 @@ export default function RunConfirmCard({ run, pending: pendingProp, onConfirmed 
   const pending = pendingProp || normalizeRunPending(run);
   const choices = pending?.choices || [];
   const allowCustom = pending?.allow_custom ?? (!choices.length);
-  const question = pending?.question || `确认「${runTaskDisplayName(run)}」的执行结果`;
+  const question = pending?.question || t('automationConfirm.question', { name: runTaskDisplayName(run) });
 
   useEffect(() => {
     setDraft(emptyDraft());
@@ -48,7 +48,7 @@ export default function RunConfirmCard({ run, pending: pendingProp, onConfirmed 
 
   const submit = async (rerun) => {
     if (!answer) {
-      setError('请选择或输入确认内容');
+      setError(t('automationConfirm.answerRequired'));
       return;
     }
     setSaving(true);
@@ -58,13 +58,13 @@ export default function RunConfirmCard({ run, pending: pendingProp, onConfirmed 
       const resp = await automationsApi.confirmRun(run.id, payload);
       const started = rerun && resp?.rerun_started !== false;
       const toast = started
-        ? '任务重新运行中'
+        ? t('automationConfirm.rerunning')
         : resp?.skip_reason
-          ? `已确认（未重新运行：${resp.skip_reason}）`
-          : confirmSuccessToast(false);
+          ? t('automationConfirm.confirmedWithoutRerun', { reason: resp.skip_reason })
+          : confirmSuccessToast(false, undefined, t);
       onConfirmed?.({ toast, rerun, resp, answer });
     } catch (err) {
-      setError(err.message || '确认失败');
+      setError(err.message || t('automationConfirm.failed'));
       setSaving(false);
     }
   };
@@ -73,10 +73,10 @@ export default function RunConfirmCard({ run, pending: pendingProp, onConfirmed 
     <div className="art-confirm-card">
       <div className="art-confirm-card-main">
         <h3 className="art-confirm-card-title">{question}</h3>
-        <p className="art-confirm-card-desc">{HINT}</p>
+        <p className="art-confirm-card-desc">{t('automationConfirm.hint')}</p>
 
         {choices.length > 0 && (
-          <div className="auto-confirm-choices" role="radiogroup" aria-label="确认选项">
+          <div className="auto-confirm-choices" role="radiogroup" aria-label={t('automationConfirm.choices')}>
             {choices.map((choice) => {
               const checked = draft.source === 'choice' && draft.selected === choice;
               return (
@@ -104,11 +104,11 @@ export default function RunConfirmCard({ run, pending: pendingProp, onConfirmed 
               checked={draft.source === 'custom'}
               onChange={pickCustom}
             />
-            <span>自定义输入</span>
+            <span>{t('automationConfirm.customInput')}</span>
             <textarea
               className="input input-area art-confirm-card-input"
               rows={2}
-              placeholder="输入你的确认内容"
+              placeholder={t('automationConfirm.inputPlaceholder')}
               value={draft.custom}
               onFocus={pickCustom}
               onChange={(e) => setDraft((prev) => ({ ...prev, source: 'custom', custom: e.target.value }))}
@@ -126,7 +126,7 @@ export default function RunConfirmCard({ run, pending: pendingProp, onConfirmed 
             onClick={() => submit(true)}
             disabled={!canSubmit}
           >
-            {saving ? '处理中…' : '确认并重新运行'}
+            {saving ? t('common.submitting') : t('automationConfirm.confirmAndRerun')}
           </button>
           <button
             type="button"
@@ -134,7 +134,7 @@ export default function RunConfirmCard({ run, pending: pendingProp, onConfirmed 
             onClick={() => submit(false)}
             disabled={!canSubmit}
           >
-            {saving ? '处理中…' : '只确认'}
+            {saving ? t('common.submitting') : t('automationConfirm.confirmOnly')}
           </button>
         </div>
       </div>

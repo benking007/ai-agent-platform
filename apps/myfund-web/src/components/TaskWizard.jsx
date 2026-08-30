@@ -6,34 +6,43 @@ import {
   WEEKDAYS,
   toSchedule,
 } from '../lib/automationUtils.js';
+import { useTranslation } from '../lib/i18n.js';
 
 export { toSchedule } from '../lib/automationUtils.js';
 
+function presetConditionsOf(template) {
+  const raw = template?.card_config?.conditions || template?.conditions || [];
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item) => item && item.key && item.key !== 'custom');
+}
+
 const ACTION_OPTIONS = [
-  { value: 'brief', label: '生成解读提醒' },
-  { value: 'notify', label: '仅推送通知' },
+  { value: 'brief', labelKey: 'automations.actionBrief' },
+  { value: 'notify', labelKey: 'automations.actionNotify' },
 ];
 
-function scheduleSummary({ planType, freq, time, weekdays, cronExpr, enabled }) {
-  const freqLabel = FREQ_OPTIONS.find((f) => f.value === freq)?.label || freq;
+function scheduleSummary({ planType, freq, time, weekdays, cronExpr, enabled }, translateLabel) {
+  const freqOption = FREQ_OPTIONS.find((f) => f.value === freq);
+  const freqLabel = freqOption ? translateLabel(freqOption.labelKey) : freq;
   const { schedule_type, schedule_value } = toSchedule(planType, freq, time, weekdays, cronExpr);
   let when = `${freqLabel} ${time}`;
   if (freq === 'weekly') {
-    const labels = WEEKDAYS.filter((d) => (weekdays || []).includes(d.value)).map((d) => d.label);
-    when = `每周 ${labels.join('、') || '周一'} ${time}`;
+    const labels = WEEKDAYS.filter((d) => (weekdays || []).includes(d.value)).map((d) => translateLabel(d.labelKey));
+    when = `${translateLabel('automations.weekly')} ${labels.join(translateLabel('common.listSeparator')) || translateLabel('automations.mon')} ${time}`;
   } else if (freq === '30m') {
-    when = '每 30 分钟';
+    when = translateLabel('automations.every30m');
   } else if (freq === 'hourly') {
-    when = '每小时第 0 分';
+    when = translateLabel('automations.hourlyZeroMinute');
   } else if (freq === 'custom') {
-    when = `cron ${schedule_value}`;
+    when = translateLabel('automations.cronSchedule', { value: schedule_value, timezone: '' }).replace(/ · $/, '');
   } else if (planType === 'once') {
-    when = `单次 ${time}`;
+    when = `${translateLabel('automations.once')} ${time}`;
   }
   return { when, schedule_type, schedule_value, enabled };
 }
 
 export default function TaskWizard({ open, template, onClose, onCreated }) {
+  const { t } = useTranslation();
   const [step, setStep] = useState('form');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -47,6 +56,7 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
   const [logic, setLogic] = useState('AND');
   const [action, setAction] = useState('brief');
   const [conds, setConds] = useState({});
+  const [customCondition, setCustomCondition] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [created, setCreated] = useState(null);
@@ -66,10 +76,11 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
     setLogic('AND');
     setAction('brief');
     const next = {};
-    (template.conditions || []).forEach((c, i) => {
+    presetConditionsOf(template).forEach((c, i) => {
       next[c.key] = i < 2;
     });
     setConds(next);
+    setCustomCondition('');
     setError('');
     setSaving(false);
     setCreated(null);
@@ -87,6 +98,9 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
   if (!open || !template) return null;
 
   const isW3 = template.task_type === 'W3_CONDITION';
+  const conditionList = presetConditionsOf(template);
+  const rawConditions = template.card_config?.conditions || template.conditions || [];
+  const hasConditions = isW3 || conditionList.length > 0 || (Array.isArray(rawConditions) && rawConditions.length > 0);
   const showFreq = planType === 'repeat';
   const showTime = planType === 'once' || freq === 'daily' || freq === 'weekly';
   const showWeekly = showFreq && freq === 'weekly';
@@ -95,14 +109,18 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
   const showCustom = showFreq && freq === 'custom';
 
   const buildDescription = () => {
-    if (!isW3) return description.trim();
-    const picked = (template.conditions || []).filter((c) => conds[c.key]).map((c) => c.label);
+    if (!hasConditions) return description.trim();
+    const picked = conditionList.filter((c) => conds[c.key]).map((c) => c.label);
     const extra = picked.length
-      ? `\n触发条件（${logic}）：${picked.join(` ${logic} `)}。动作：${
-          ACTION_OPTIONS.find((a) => a.value === action)?.label || action
-        }。`
+      ? `\n${t('automations.conditionSummary', {
+        logic,
+        conditions: picked.join(` ${logic} `),
+        action: ACTION_OPTIONS.find((a) => a.value === action) ? t(ACTION_OPTIONS.find((a) => a.value === action).labelKey) : action,
+      })}`
       : '';
-    return `${description.trim()}${extra}`;
+    const custom = customCondition.trim();
+    const customExtra = custom ? `\n${t('automations.customConditionSummary', { text: custom })}` : '';
+    return `${description.trim()}${extra}${customExtra}`;
   };
 
   const toggleDay = (value) => {
@@ -118,12 +136,15 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
   const submit = async () => {
     setError('');
     if (showCustom && !String(cronExpr || '').trim()) {
-      setError('请填写 cron 表达式');
+      setError(t('automations.cronRequired'));
       return;
     }
     setSaving(true);
     try {
       const { schedule_type, schedule_value } = toSchedule(planType, freq, time, weekdays, cronExpr);
+      const preset = conditionList.filter((c) => conds[c.key]).map((c) => c.key);
+      const custom = customCondition.trim();
+      const conditions = hasConditions ? { preset, custom } : undefined;
       const row = await automationsApi.create({
         name: name.trim() || template.defaultName,
         description: buildDescription(),
@@ -133,12 +154,13 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
         symbols: Array.isArray(template.symbols) ? template.symbols : [],
         enabled,
         timezone: template.timezone || 'Asia/Shanghai',
+        ...(conditions ? { conditions, params: { conditions } } : {}),
       });
       setCreated(row);
       setStep('success');
       onCreated?.(row);
     } catch (err) {
-      setError(err.message || '创建失败');
+      setError(err.message || t('automations.createFailed'));
     } finally {
       setSaving(false);
     }
@@ -147,10 +169,10 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
   const goNext = (e) => {
     e.preventDefault();
     if (!name.trim()) {
-      setError('请填写任务名称');
+      setError(t('automations.taskNameRequired'));
       return;
     }
-    if (isW3 && step === 'form') {
+    if (hasConditions && step === 'form') {
       setError('');
       setStep('conditions');
       return;
@@ -158,9 +180,11 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
     submit();
   };
 
-  const freqLabel = FREQ_OPTIONS.find((f) => f.value === freq)?.label || freq;
-  const planLabel = PLAN_OPTIONS.find((p) => p.value === planType)?.label || planType;
-  const summary = scheduleSummary({ planType, freq, time, weekdays, cronExpr, enabled });
+  const freqOption = FREQ_OPTIONS.find((f) => f.value === freq);
+  const planOption = PLAN_OPTIONS.find((p) => p.value === planType);
+  const freqLabel = freqOption ? t(freqOption.labelKey) : freq;
+  const planLabel = planOption ? t(planOption.labelKey) : planType;
+  const summary = scheduleSummary({ planType, freq, time, weekdays, cronExpr, enabled }, t);
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -168,11 +192,11 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
         <div className="modal-header">
           <div>
             <h2 className="modal-title">
-              {step === 'success' ? created?.name || name : step === 'conditions' ? '条件配置' : '创建自动化'}
+              {step === 'success' ? created?.name || name : step === 'conditions' ? t('automations.conditions') : t('automations.createTitle')}
             </h2>
-            {step === 'success' && <span className="status-badge">已创建</span>}
+            {step === 'success' && <span className="status-badge">{t('automations.created')}</span>}
           </div>
-          <button className="modal-close" onClick={onClose} aria-label="关闭">
+          <button className="modal-close" onClick={onClose} aria-label={t('common.close')}>
             ×
           </button>
         </div>
@@ -180,16 +204,16 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
         {step === 'form' && (
           <>
             <p className="wizard-lead">
-              myfund 会独立执行这个任务，不会等待输入或审批。
+              {t('automations.independentHint')}
             </p>
             {error && <div className="auth-error">{error}</div>}
             <form onSubmit={goNext} className="form-stack">
               <div className="field-block">
-                <label className="field-label" htmlFor="wiz-name">名称</label>
+                <label className="field-label" htmlFor="wiz-name">{t('automations.name')}</label>
                 <input id="wiz-name" className="input" value={name} onChange={(e) => setName(e.target.value)} />
               </div>
               <div className="field-block">
-                <label className="field-label" htmlFor="wiz-desc">任务说明</label>
+                <label className="field-label" htmlFor="wiz-desc">{t('automations.description')}</label>
                 <textarea
                   id="wiz-desc"
                   className="input input-area"
@@ -197,25 +221,25 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                 />
-                <p className="modal-help">请写成无需追问即可独立完成的完整任务。</p>
+                <p className="modal-help">{t('automations.descriptionHint')}</p>
               </div>
               <div className="field-block">
-                <label className="field-label" htmlFor="wiz-plan">计划类型</label>
+                <label className="field-label" htmlFor="wiz-plan">{t('automations.scheduleType')}</label>
                 <div className="select-wrap">
                   <select id="wiz-plan" className="input select-input" value={planType} onChange={(e) => setPlanType(e.target.value)}>
                     {PLAN_OPTIONS.map((o) => (
-                      <option key={o.value} value={o.value}>{o.label}</option>
+                      <option key={o.value} value={o.value}>{t(o.labelKey)}</option>
                     ))}
                   </select>
                 </div>
               </div>
               {showFreq && (
                 <div className="field-block">
-                  <label className="field-label" htmlFor="wiz-freq">执行频率</label>
+                  <label className="field-label" htmlFor="wiz-freq">{t('automations.frequency')}</label>
                   <div className="select-wrap">
                     <select id="wiz-freq" className="input select-input" value={freq} onChange={(e) => setFreq(e.target.value)}>
                       {FREQ_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>{o.label}</option>
+                        <option key={o.value} value={o.value}>{t(o.labelKey)}</option>
                       ))}
                     </select>
                   </div>
@@ -223,7 +247,7 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
               )}
               {showWeekly && (
                 <div className="field-block">
-                  <span className="field-label">星期几</span>
+                  <span className="field-label">{t('automations.weekdays')}</span>
                   <div className="chip-row">
                     {WEEKDAYS.map((d) => (
                       <button
@@ -232,7 +256,7 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
                         className={`chip${weekdays.includes(d.value) ? ' on' : ''}`}
                         onClick={() => toggleDay(d.value)}
                       >
-                        {d.label}
+                        {t(d.labelKey)}
                       </button>
                     ))}
                   </div>
@@ -240,28 +264,28 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
               )}
               {showTime && (
                 <div className="field-block">
-                  <label className="field-label" htmlFor="wiz-time">时间</label>
+                  <label className="field-label" htmlFor="wiz-time">{t('automations.time')}</label>
                   <div className="time-wrap">
                     <input id="wiz-time" className="input" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
                   </div>
-                  <p className="modal-help">时区固定 Asia/Shanghai。</p>
+                  <p className="modal-help">{t('automations.timezoneHint')}</p>
                 </div>
               )}
               {showInterval30 && (
                 <div className="field-block">
-                  <label className="field-label" htmlFor="wiz-start">开始时间（可选）</label>
+                  <label className="field-label" htmlFor="wiz-start">{t('automations.startTimeOptional')}</label>
                   <div className="time-wrap">
                     <input id="wiz-start" className="input" type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />
                   </div>
-                  <p className="modal-help">每 30 分钟执行一次。开始时间仅作说明，调度按 interval=30m。</p>
+                  <p className="modal-help">{t('automations.startTimeHint')}</p>
                 </div>
               )}
               {showHourly && (
-                <p className="modal-help">每小时第 0 分执行（interval=1h）。时区 Asia/Shanghai。</p>
+                <p className="modal-help">{t('automations.hourlyHint')}</p>
               )}
               {showCustom && (
                 <div className="field-block">
-                  <label className="field-label" htmlFor="wiz-cron">cron 表达式</label>
+                  <label className="field-label" htmlFor="wiz-cron">{t('automations.cron')}</label>
                   <input
                     id="wiz-cron"
                     className="input"
@@ -269,12 +293,12 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
                     onChange={(e) => setCronExpr(e.target.value)}
                     placeholder="0 8 * * *"
                   />
-                  <p className="modal-help">五段 cron（分 时 日 月 周），时区固定 Asia/Shanghai。</p>
+                  <p className="modal-help">{t('automations.cronHint')}</p>
                 </div>
               )}
               <div className="field-block">
                 <div className="field-switch">
-                  <label className="field-label" htmlFor="wiz-enabled" style={{ marginBottom: 0 }}>启用自动化</label>
+                  <label className="field-label" htmlFor="wiz-enabled" style={{ marginBottom: 0 }}>{t('automations.enabled')}</label>
                   <label className="switch">
                     <input
                       id="wiz-enabled"
@@ -287,9 +311,9 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
                 </div>
               </div>
               <div className="modal-actions">
-                <button type="button" className="btn-secondary" onClick={onClose}>取消</button>
+                <button type="button" className="btn-secondary" onClick={onClose}>{t('common.cancel')}</button>
                 <button type="submit" className="btn-primary" disabled={saving}>
-                  {isW3 ? '下一步：条件' : saving ? '创建中…' : '创建任务'}
+                  {hasConditions ? t('automations.nextConditions') : saving ? t('automations.creating') : t('automations.createTask')}
                 </button>
               </div>
             </form>
@@ -298,10 +322,10 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
 
         {step === 'conditions' && (
           <>
-            <p className="wizard-lead">满足以下条件时触发，可用 AND / OR 组合。</p>
+            <p className="wizard-lead">{t('automations.conditionsHint')}</p>
             {error && <div className="auth-error">{error}</div>}
             <div className="cond-list">
-              {(template.conditions || []).map((c) => (
+              {conditionList.map((c) => (
                 <label key={c.key} className={`cond-item${conds[c.key] ? ' on' : ''}`}>
                   <input
                     type="checkbox"
@@ -313,7 +337,17 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
               ))}
             </div>
             <div className="field-block">
-              <span className="field-label">逻辑连接</span>
+              <label className="field-label" htmlFor="wiz-custom-cond">{t('automations.customCondition')}</label>
+              <input
+                id="wiz-custom-cond"
+                className="input"
+                value={customCondition}
+                onChange={(e) => setCustomCondition(e.target.value)}
+                placeholder={t('automations.customConditionPlaceholder')}
+              />
+            </div>
+            <div className="field-block">
+              <span className="field-label">{t('automations.logic')}</span>
               <div className="logic-row">
                 {['AND', 'OR'].map((v) => (
                   <button
@@ -328,19 +362,19 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
               </div>
             </div>
             <div className="field-block">
-              <label className="field-label" htmlFor="wiz-action">触发动作</label>
+              <label className="field-label" htmlFor="wiz-action">{t('automations.triggerAction')}</label>
               <div className="select-wrap">
                 <select id="wiz-action" className="input select-input" value={action} onChange={(e) => setAction(e.target.value)}>
                   {ACTION_OPTIONS.map((o) => (
-                    <option key={o.value} value={o.value}>{o.label}</option>
+                    <option key={o.value} value={o.value}>{t(o.labelKey)}</option>
                   ))}
                 </select>
               </div>
             </div>
             <div className="modal-actions">
-              <button type="button" className="btn-secondary" onClick={() => setStep('form')}>返回</button>
+              <button type="button" className="btn-secondary" onClick={() => setStep('form')}>{t('common.back')}</button>
               <button type="button" className="btn-primary" onClick={submit} disabled={saving}>
-                {saving ? '创建中…' : '创建任务'}
+                {saving ? t('automations.creating') : t('automations.createTask')}
               </button>
             </div>
           </>
@@ -349,24 +383,24 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
         {step === 'success' && (
           <>
             <p className="wizard-lead">
-              已创建{created?.enabled === false ? '（未启用）' : ''}，可在「自动化」页查看。{summary.when} · Asia/Shanghai
+              {t('automations.createdHint')}{created?.enabled === false ? ` (${t('automations.disabledParenthetical')})` : ''} {summary.when} · Asia/Shanghai
             </p>
             <div className="summary-block">
-              <div className="field-label">任务说明</div>
+              <div className="field-label">{t('automations.description')}</div>
               <p className="summary-text">{created?.description || description}</p>
             </div>
             <div className="summary-grid">
               <div>
-                <div className="field-label">计划类型</div>
+                <div className="field-label">{t('automations.scheduleType')}</div>
                 <div className="summary-value">{planLabel}</div>
               </div>
               <div>
-                <div className="field-label">执行频率</div>
+                <div className="field-label">{t('automations.frequency')}</div>
                 <div className="summary-value">{freqLabel}{showTime ? ` ${time}` : ''}</div>
               </div>
             </div>
             <div className="modal-actions">
-              <button type="button" className="btn-primary" onClick={onClose}>完成</button>
+              <button type="button" className="btn-primary" onClick={onClose}>{t('automations.finish')}</button>
             </div>
           </>
         )}

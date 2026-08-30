@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { chatApi, notifySessionsChanged, persistModel, readStoredModel } from '../api/client.js';
-import { isPlaceholderReason, reasonTextsRelated } from '../traceEvents.js';
+import { normalizeSessionId, resolveSendSessionId, shouldApplyUrlSession } from '../lib/chatSession.js';
+import { shouldFailPollTimeout } from '../lib/chatPoll.js';
+import { eventsFromStatus } from '../lib/liveEvents.js';
+import { mergeAskUser } from '../lib/askUser.js';
+import { translate, useTranslation } from '../lib/i18n.js';
 
 const POLL_INTERVAL_MS = 5000;
 const MAX_POLL_TICKS = 60;
 const SESSION_KEY = 'myfund_chat_session';
 
 export function getContextChips() {
-  const codes = ['600519 贵州茅台', '00700', 'AAPL', '510300'];
+  const codes = ['600519', '00700', 'AAPL', '510300'];
   try {
     const raw = localStorage.getItem('myfund_watchlist');
     if (raw) {
@@ -55,122 +59,112 @@ function tailSnippet(logTail, maxLines = 6, maxChars = 600) {
   return out;
 }
 
-export function friendlyChatError(err) {
+export function friendlyChatError(err, translateLabel = translate) {
   if (err?.status === 400) {
-    return err.message || '该请求不在投资问询范围内，已拦截';
+    return err.message || translateLabel('chat.scopeError');
   }
-  if (err?.status === 503) return '诊断服务暂不可用（服务繁忙或熔断中），请稍后再试。';
-  if (err?.status === 501) return '诊断通道未启用，请联系管理员开启。';
-  if (err?.status === 422) return '请求无法处理：消息不能为空且不超过 8000 字。';
-  if (err?.status === 401) return '登录已过期，请重新登录后再试。';
-  return `诊断请求失败：${err?.message || '服务暂不可用'}`;
+  if (err?.status === 503) return translateLabel('chat.diagnosisUnavailable');
+  if (err?.status === 501) return translateLabel('chat.diagnosisDisabled');
+  if (err?.status === 422) return translateLabel('chat.requestInvalid');
+  if (err?.status === 401) return translateLabel('chat.authExpired');
+  return translateLabel('chat.diagnosisRequestFailed', { message: err?.message || translateLabel('chat.serviceUnavailable') });
 }
 
-function formatResult(status) {
+function formatResult(status, translateLabel = translate) {
   if (status?.status === 'done' || status?.status === 'ok') {
     const answer = extractAnswer(status);
     if (answer) return answer;
-    if (status?.clarification?.question) return '';
+    if (status?.ask_user?.question || status?.clarification?.question) return '';
     const tail = tailSnippet(status.log_tail);
     return tail
-      ? `诊断已完成，但未能从日志提取答案文本。\n\n日志尾部：\n${tail}`
-      : '诊断已完成，但未返回答案文本。';
+      ? `${translateLabel('chat.completedNoAnswerFromLog')}\n\n${translateLabel('chat.logTail')}\n${tail}`
+      : translateLabel('chat.completedNoAnswer');
   }
   const tail = tailSnippet(status?.log_tail);
   return tail
-    ? `诊断失败：任务未成功完成。\n\n日志尾部：\n${tail}`
-    : '诊断失败：任务未成功完成。';
+    ? `${translateLabel('chat.failedWithLog')}\n\n${translateLabel('chat.logTail')}\n${tail}`
+    : translateLabel('chat.failed');
 }
 
-function pickEventFields(obj) {
-  if (!obj || typeof obj !== 'object') return { text: '' };
-  const kind = obj.kind === 'op' || obj.kind === 'reason' ? obj.kind : obj.kind;
+function artifactFromEvents(events) {
+  for (const event of [...(events || [])].reverse()) {
+    if (event?.kind === 'artifact' && event.md_rel && event.html_rel) {
+      return {
+        title: event.title || '分析报告',
+        md_rel: event.md_rel,
+        html_rel: event.html_rel,
+      };
+    }
+  }
+  return null;
+}
+
+function mapHistoryMessage(m, sid) {
+  const evs = m.events || [];
+  const proposalEv = [...evs].reverse().find((e) => e && e.proposal_id);
+  const clarEv = [...evs].reverse().find((e) => e && (e.kind === 'clarification' || e.kind === 'ask_user' || e.question));
+  const askUser = clarEv
+    ? {
+      question: clarEv.question || clarEv.text,
+      choices: clarEv.choices || [],
+      allow_custom: clarEv.allow_custom !== false,
+      answered: !!clarEv.answered,
+    }
+    : undefined;
   return {
-    kind,
-    text: obj.text || obj.label || obj.message || obj.name || '',
-    icon: obj.icon,
-    label: obj.label,
-    status: obj.status,
-    detail: obj.detail,
-    durationMs: obj.durationMs,
-    ts: obj.ts,
+    role: m.role,
+    content: m.content,
+    events: evs,
+    artifact: m.artifact || artifactFromEvents(evs),
+    proposal_id: proposalEv?.proposal_id,
+    proposal: proposalEv?.proposal,
+    proposal_status: proposalEv?.status,
+    ask_user: askUser,
+    clarification: askUser,
+    session_id: m.session_id || sid || undefined,
   };
 }
 
-function parseLiveEvent(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return null;
-  if (s.startsWith('{')) {
-    try {
-      const obj = JSON.parse(s);
-      if (obj && typeof obj === 'object' && (obj.text || obj.kind)) {
-        return pickEventFields(obj);
-      }
-    } catch {
-      // 旧版纯文本
-    }
-  }
-  return { text: s };
+function assistantMessageFromJob(result, translateLabel = translate, sid) {
+  const ev = eventsFromStatus(result);
+  return {
+    role: 'assistant',
+    content: formatResult(result, translateLabel),
+    events: result?.events || ev,
+    proposal_id: result?.proposal_id,
+    proposal: result?.proposal,
+    proposal_status: result?.proposal_status,
+    ask_user: mergeAskUser(result?.ask_user || result?.clarification, { events: result?.events || ev }),
+    clarification: mergeAskUser(result?.ask_user || result?.clarification, { events: result?.events || ev }),
+    artifact: result?.artifact || artifactFromEvents(result?.events || ev),
+    session_id: result?.session_id || sid || undefined,
+  };
 }
 
-function compactLiveEvents(list) {
-  const out = [];
-  for (const ev of list || []) {
-    if (!ev || !ev.text) continue;
-    const kind = ev.kind || ev.type;
-    if (kind === 'proposal' || kind === 'clarification' || kind === 'denied') continue;
-    const isReason = kind === 'reason' || kind === 'reflect' || kind === 'status' || !kind;
-    if (isReason && isPlaceholderReason(ev.text)) continue;
-    const last = out[out.length - 1];
-    if (
-      last
-      && isReason
-      && (last.kind === 'reason' || last.kind === 'reflect' || last.kind === 'status' || !last.kind)
-      && reasonTextsRelated(last.text, ev.text)
-    ) {
-      if (String(ev.text).length >= String(last.text || '').length) out[out.length - 1] = ev;
-      continue;
-    }
-    out.push(ev);
-  }
-  return out;
+const TERMINAL_JOB = new Set(['done', 'failed', 'stopped']);
+
+export function shouldResumeJob({ status, jobId, hasAssistant, alreadyResumed }) {
+  if (!jobId || alreadyResumed) return false;
+  if (status === 'stopped') return false;
+  if (status === 'running') return true;
+  if ((status === 'failed' || status === 'done') && !hasAssistant) return true;
+  return false;
 }
 
-function eventsFromStatus(status) {
-  if (Array.isArray(status?.events) && status.events.length) {
-    return compactLiveEvents(status.events
-      .filter((e) => {
-        const kind = e?.kind || e?.type;
-        return kind !== 'proposal' && kind !== 'clarification' && kind !== 'denied';
-      })
-      .map((e) => {
-        if (typeof e === 'string') return parseLiveEvent(e);
-        const nested = typeof e.text === 'string' ? parseLiveEvent(e.text) : null;
-        if (nested && nested.kind && nested.text !== e.text) {
-          return pickEventFields({ ...e, ...nested });
-        }
-        return pickEventFields(e);
-      }).filter((e) => e && e.text));
+function clearTimer(timerRef) {
+  if (timerRef.current) {
+    clearTimeout(timerRef.current);
+    timerRef.current = null;
   }
-  const tail = String(status?.log_tail || '');
-  const lines = [];
-  for (const line of tail.split('\n')) {
-    if (line.includes('[agim_ask] event ')) {
-      const rec = parseLiveEvent(line.replace(/^.*\[agim_ask\] event\s+/, '').trim());
-      if (rec) lines.push(rec);
-    }
-  }
-  return compactLiveEvents(lines);
 }
 
 export default function useChatFlow({ preset = '', initialSessionId = null } = {}) {
+  const { t } = useTranslation();
   const [messages, setMessages] = useState([]);
   const [sending, setSending] = useState(false);
   const [diagnosing, setDiagnosing] = useState(false);
   const [statusLines, setStatusLines] = useState([]);
-  const [sessionId, setSessionId] = useState(() => (
-    initialSessionId ? Number(initialSessionId) : null
-  ));
+  const [sessionId, setSessionId] = useState(() => normalizeSessionId(initialSessionId));
   const [chips] = useState(getContextChips);
   const [model, setModelState] = useState(readStoredModel);
   const setModel = (id) => {
@@ -178,8 +172,14 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
   };
   const timerRef = useRef(null);
   const mountedRef = useRef(true);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const sentPreset = useRef(false);
   const loadedSession = useRef(false);
+  // 同一 sessionId 只 resume 一次，避免与 handleSend 在途轮询重复
+  const runningResumed = useRef(false);
+  const stoppingRef = useRef(false);
+  const pollCtlRef = useRef(null);
   // 会话代际：切换会话时递增，作废旧会话的在途异步回填（历史加载/任务轮询）
   const genRef = useRef(0);
 
@@ -187,21 +187,28 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (timerRef.current) clearTimeout(timerRef.current);
+      clearTimer(timerRef);
     };
   }, []);
 
   useEffect(() => {
-    const next = initialSessionId ? Number(initialSessionId) : null;
-    if (!next || Number.isNaN(next) || next === sessionId) return;
+    // 只响应 URL / 外部传入的 session 变化。handleSend 自己写入的 sessionId
+    // 不能当切换：否则会清空刚插入的 user 消息，闪回 empty-state。
+    const urlSession = normalizeSessionId(initialSessionId);
+    if (!shouldApplyUrlSession(urlSession, sessionIdRef.current)) return;
     genRef.current += 1;
-    setSessionId(next);
+    clearTimer(timerRef);
+    setSessionId(urlSession);
+    sessionIdRef.current = urlSession;
     setMessages([]);
     setStatusLines([]);
     setSending(false);
     setDiagnosing(false);
     loadedSession.current = false;
-  }, [initialSessionId, sessionId]);
+    runningResumed.current = false;
+    stoppingRef.current = false;
+    pollCtlRef.current = null;
+  }, [initialSessionId]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -212,64 +219,50 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     }
   }, [sessionId]);
 
-  useEffect(() => {
-    if (loadedSession.current || !sessionId || messages.length > 0) return;
-    loadedSession.current = true;
-    const myGen = genRef.current;
-    chatApi
-      .session(sessionId)
-      .then((data) => {
-        if (!mountedRef.current || genRef.current !== myGen || !data?.messages?.length) return;
-        setMessages(
-          data.messages.map((m) => {
-            const evs = m.events || [];
-            const proposalEv = [...evs].reverse().find((e) => e && e.proposal_id);
-            const clarEv = [...evs].reverse().find((e) => e && (e.kind === 'clarification' || e.question));
-            return {
-              role: m.role,
-              content: m.content,
-              events: evs,
-              proposal_id: proposalEv?.proposal_id,
-              proposal: proposalEv?.proposal,
-              proposal_status: proposalEv?.status,
-              clarification: clarEv
-                ? {
-                  question: clarEv.question || clarEv.text,
-                  choices: clarEv.choices || [],
-                  allow_custom: clarEv.allow_custom !== false,
-                }
-                : undefined,
-            };
-          }),
-        );
-      })
-      .catch(() => {
-        // 历史加载失败不打断新对话
-      });
-  }, [sessionId, messages.length]);
-
   const pollJob = (jobId, pollGen) =>
     new Promise((resolve, reject) => {
       let ticks = 0;
+      const finish = (status) => {
+        if (pollCtlRef.current?.jobId === jobId) pollCtlRef.current = null;
+        resolve(status);
+      };
+      const fail = (err) => {
+        if (pollCtlRef.current?.jobId === jobId) pollCtlRef.current = null;
+        reject(err);
+      };
+      pollCtlRef.current = {
+        jobId,
+        resolve: (status) => finish(status),
+        reject: (err) => fail(err),
+      };
       const tick = async () => {
         if (!mountedRef.current) return;
+        if (stoppingRef.current) {
+          finish({ status: 'stopped', job_id: jobId, session_id: sessionIdRef.current });
+          return;
+        }
         if (genRef.current !== pollGen) {
-          reject(new Error('会话已切换，任务结果已丢弃'));
+          fail(new Error(t('chat.sessionSwitched')));
           return;
         }
         ticks += 1;
         try {
           const status = await chatApi.status(jobId);
+          if (stoppingRef.current) {
+            finish({ status: 'stopped', job_id: jobId, session_id: sessionIdRef.current });
+            return;
+          }
           if (genRef.current !== pollGen) {
-            reject(new Error('会话已切换，任务结果已丢弃'));
+            fail(new Error(t('chat.sessionSwitched')));
             return;
           }
           const live = eventsFromStatus(status);
           if (live.length) setStatusLines(live);
-          if (status?.proposal_id || status?.clarification) {
+          if (status?.proposal_id || status?.clarification || status?.ask_user || status?.artifact) {
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== 'assistant') return prev;
+              const askUser = mergeAskUser(status.ask_user || status.clarification, last);
               return prev.map((m, i) => (
                 i === prev.length - 1
                   ? {
@@ -277,72 +270,152 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
                     proposal_id: status.proposal_id || m.proposal_id,
                     proposal: status.proposal || m.proposal,
                     proposal_status: status.proposal_status || m.proposal_status,
-                    clarification: status.clarification || m.clarification,
+                    ask_user: askUser || m.ask_user,
+                    clarification: askUser || m.clarification,
+                    artifact: status.artifact || m.artifact || artifactFromEvents(status.events),
                   }
                   : m
               ));
             });
           }
-          if (status?.status === 'done' || status?.status === 'failed') {
-            resolve(status);
+          notifySessionsChanged();
+          if (TERMINAL_JOB.has(status?.status)) {
+            finish(status);
             return;
           }
-          if (ticks >= MAX_POLL_TICKS) {
-            reject(new Error('诊断超时（约 5 分钟），请稍后重试或查看任务日志。'));
+          if (shouldFailPollTimeout(ticks, MAX_POLL_TICKS, status?.status)) {
+            fail(new Error(t('chat.diagnosisTimeout')));
             return;
           }
           timerRef.current = setTimeout(tick, POLL_INTERVAL_MS);
         } catch (err) {
-          reject(err);
+          fail(err);
         }
       };
       tick();
     });
 
-  const handleSend = async (text, attachments = []) => {
+  const applyJobResult = (result, pollGen, sid) => {
+    if (genRef.current !== pollGen || !mountedRef.current) return false;
+    setMessages((prev) => [...prev, assistantMessageFromJob(result, t, sid)]);
+    setStatusLines([]);
+    if (TERMINAL_JOB.has(result?.status)) {
+      notifySessionsChanged();
+    }
+    return true;
+  };
+
+  const resumeJob = async (jobId, pollGen) => {
+    if (runningResumed.current) return;
+    runningResumed.current = true;
+    stoppingRef.current = false;
+    setSending(true);
+    setDiagnosing(true);
+    setStatusLines([t('chat.analyzing')]);
+    try {
+      const result = await pollJob(jobId, pollGen);
+      if (result?.status === 'stopped' || stoppingRef.current) {
+        if (mountedRef.current && genRef.current === pollGen) {
+          setStatusLines([]);
+          notifySessionsChanged();
+        }
+        return;
+      }
+      if (!applyJobResult(result, pollGen, sessionIdRef.current)) return;
+    } catch (err) {
+      if (!mountedRef.current || genRef.current !== pollGen || stoppingRef.current) return;
+      setMessages((prev) => [...prev, { role: 'assistant', content: friendlyChatError(err, t) }]);
+      setStatusLines([]);
+      notifySessionsChanged();
+    } finally {
+      if (mountedRef.current && genRef.current === pollGen) {
+        setSending(false);
+        setDiagnosing(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (loadedSession.current || !sessionId) return;
+    loadedSession.current = true;
+    const myGen = genRef.current;
+    chatApi
+      .session(sessionId)
+      .then((data) => {
+        if (!mountedRef.current || genRef.current !== myGen) return;
+        const mapped = (data?.messages || []).map((m) => mapHistoryMessage(m, sessionId));
+        if (mapped.length) setMessages(mapped);
+        const hasAssistant = mapped.some((m) => m.role === 'assistant');
+        if (shouldResumeJob({
+          status: data?.status,
+          jobId: data?.job_id,
+          hasAssistant,
+          alreadyResumed: runningResumed.current,
+        })) {
+          resumeJob(data.job_id, myGen);
+        }
+      })
+      .catch((err) => {
+        if (!mountedRef.current || genRef.current !== myGen) return;
+        if (err?.status === 404) {
+          setMessages([]);
+          return;
+        }
+        // 历史加载失败不打断新对话
+      });
+    // resumeJob / pollJob 与 gen 绑定，仅随 sessionId 触发一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
+
+  const handleSend = async (text, attachments = [], extras = {}) => {
     const sendGen = genRef.current;
+    runningResumed.current = true;
+    stoppingRef.current = false;
     const atts = (attachments || []).filter((a) => a && a.id);
-    const userMsg = { role: 'user', content: text, attachments: atts };
+    const askAnswer = extras?.ask_user_answer;
+    const boundSid = resolveSendSessionId(sessionIdRef.current, extras?.forceSessionId);
+    const userMsg = { role: 'user', content: text, attachments: atts, session_id: boundSid };
     setMessages((prev) => [...prev, userMsg]);
     setSending(true);
     setDiagnosing(true);
-    setStatusLines(['推理 · 分析中…']);
+    setStatusLines([t('chat.analyzing')]);
 
     try {
-      const data = await chatApi.send({
+      const payload = {
         message: text,
         model,
         symbols: chips.map((c) => String(c).split(/\s+/)[0]).filter(Boolean),
-        session_id: sessionId || undefined,
+        session_id: boundSid,
         attachments: atts.map((a) => ({ id: a.id, kind: a.kind || 'file', name: a.name })),
-      });
+      };
+      if (askAnswer) payload.ask_user_answer = askAnswer;
+      const data = await chatApi.send(payload);
       if (genRef.current !== sendGen) return;
       if (data?.session_id) {
-        setSessionId(data.session_id);
-        notifySessionsChanged();
+        const sid = normalizeSessionId(data.session_id);
+        if (sid) {
+          loadedSession.current = true;
+          sessionIdRef.current = sid;
+          setSessionId(sid);
+          notifySessionsChanged();
+        }
       }
       const jobId = data?.job_id;
-      if (!jobId) throw new Error('后端未返回 job_id');
+      if (!jobId) throw new Error(t('chat.jobIdMissing'));
       const result = await pollJob(jobId, sendGen);
-      if (genRef.current !== sendGen || !mountedRef.current) return;
-      const ev = eventsFromStatus(result);
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: formatResult(result),
-          events: result?.events || ev,
-          proposal_id: result?.proposal_id,
-          proposal: result?.proposal,
-          proposal_status: result?.proposal_status,
-          clarification: result?.clarification,
-        },
-      ]);
-      setStatusLines([]);
+      if (result?.status === 'stopped' || stoppingRef.current) {
+        if (mountedRef.current && genRef.current === sendGen) {
+          setStatusLines([]);
+          notifySessionsChanged();
+        }
+        return;
+      }
+      if (!applyJobResult(result, sendGen, data?.session_id || boundSid)) return;
     } catch (err) {
-      if (!mountedRef.current || genRef.current !== sendGen) return;
-      setMessages((prev) => [...prev, { role: 'assistant', content: friendlyChatError(err) }]);
+      if (!mountedRef.current || genRef.current !== sendGen || stoppingRef.current) return;
+      setMessages((prev) => [...prev, { role: 'assistant', content: friendlyChatError(err, t) }]);
       setStatusLines([]);
+      notifySessionsChanged();
     } finally {
       if (mountedRef.current && genRef.current === sendGen) {
         setSending(false);
@@ -360,9 +433,36 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preset]);
 
+  const handleStop = async () => {
+    stoppingRef.current = true;
+    clearTimer(timerRef);
+    const ctl = pollCtlRef.current;
+    if (ctl) {
+      ctl.resolve({ status: 'stopped', job_id: ctl.jobId, session_id: sessionIdRef.current });
+    }
+    try {
+      const sid = sessionIdRef.current;
+      if (sid) await chatApi.stop(sid);
+    } catch {
+      // 后端 stop 无条件置终态；失败也本地结束轮询，避免按钮卡死
+    }
+    if (mountedRef.current) {
+      setMessages((prev) => {
+        const last = prev[prev.length - 1];
+        if (last?.role === 'assistant' && last?.content) return prev;
+        return [...prev, { role: 'assistant', content: t('chat.stopped'), status: 'stopped' }];
+      });
+      setSending(false);
+      setDiagnosing(false);
+      setStatusLines([]);
+      notifySessionsChanged();
+    }
+  };
+
   return {
     messages,
     sending,
+    running: sending,
     diagnosing,
     statusLines,
     sessionId,
@@ -370,5 +470,6 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     model,
     setModel,
     handleSend,
+    handleStop,
   };
 }

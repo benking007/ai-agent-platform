@@ -31,6 +31,28 @@
   --input-bg: #F2F2F2;
   --input-border: #E3E3E3;
 
+  /* primary 背景上的前景（dark 下 primary 为浅色，文字须深） */
+  --on-primary: #ffffff;
+  --on-primary-muted: rgba(255, 255, 255, 0.70);
+  --on-primary-soft: rgba(255, 255, 255, 0.08);
+  --on-primary-border: rgba(255, 255, 255, 0.15);
+
+  /* 代码 / 预格式化块（浅色模式也是深底浅字） */
+  --code-bg: #111111;
+  --code-fg: #ffffff;
+
+  /* 金色强调（待确认 / 等待用户等） */
+  --gold: #b8860b;
+  --gold-bg: #fff8e8;
+  --gold-bg-strong: #fff3d6;
+  --gold-fg: #8a6d3b;
+
+  /* 遮罩 / 骨架屏 */
+  --overlay: rgba(177, 177, 177, 0.55);
+  --overlay-strong: rgba(20, 20, 20, 0.32);
+  --skel-from: #ececec;
+  --skel-mid: #f6f6f6;
+
   /* 涨跌语义：红涨绿跌（中国市场习惯） */
   --up: #E0352B;
   --up-bg: rgba(224, 53, 43, 0.10);
@@ -58,6 +80,49 @@
     'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
 }
 
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --primary: #f4f4f5;
+  --primary-hover: #ffffff;
+  --primary-light: #d4d4d8;
+  --primary-lighter: #a1a1aa;
+  --primary-active: #ffffff;
+  --primary-soft: rgba(255, 255, 255, 0.10);
+  --bg: #101010;
+  --content-bg: #151515;
+  --sidebar: #111111;
+  --card-bg: #1d1d1f;
+  --border: #363638;
+  --text-main: #eeeeef;
+  --text-strong: #ffffff;
+  --text-sub: #b4b4b8;
+  --text-muted: #85858c;
+  --input-bg: #262628;
+  --input-border: #414145;
+  --on-primary: #111111;
+  --on-primary-muted: rgba(17, 17, 17, 0.68);
+  --on-primary-soft: rgba(17, 17, 17, 0.08);
+  --on-primary-border: rgba(17, 17, 17, 0.18);
+  --code-bg: #0d0d0f;
+  --code-fg: #e6e6e6;
+  --gold: #e0b84a;
+  --gold-bg: rgba(224, 184, 74, 0.16);
+  --gold-bg-strong: rgba(224, 184, 74, 0.28);
+  --gold-fg: #e8c96a;
+  --overlay: rgba(0, 0, 0, 0.55);
+  --overlay-strong: rgba(0, 0, 0, 0.48);
+  --skel-from: #2a2a2c;
+  --skel-mid: #3a3a3c;
+  --up: #ff6b61;
+  --up-bg: rgba(255, 107, 97, 0.16);
+  --down: #50d890;
+  --down-bg: rgba(80, 216, 144, 0.16);
+  --danger: #ff6b61;
+  --danger-bg: rgba(255, 107, 97, 0.16);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28), 0 1px 2px rgba(0, 0, 0, 0.22);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+
 /* ---------- 基础重置 ---------- */
 * {
   box-sizing: border-box;
@@ -76,6 +141,7 @@ body {
   font-size: 14px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  transition: background-color 0.18s ease, color 0.18s ease;
 }
 
 h1, h2, h3, h4 {
@@ -124,7 +190,7 @@ a:hover {
 /* 主按钮：黑色胶囊 */
 .btn-primary {
   background: var(--primary);
-  color: #fff;
+  color: var(--on-primary);
   border: none;
   border-radius: var(--radius-pill);
   padding: 0 26px;
@@ -233,7 +299,7 @@ a:hover {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(177, 177, 177, 0.55);
+  background: var(--overlay);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -280,7 +346,7 @@ a:hover {
   flex-direction: column;
   height: 100vh;
   overflow: hidden;
-  background: #fff;
+  background: var(--content-bg);
 }
 
 /* chat 页显式布局锁定（不依赖 :has 兼容性）：
@@ -292,7 +358,7 @@ a:hover {
   height: 100vh;
   min-height: 0;
   overflow: hidden;
-  background: #fff;
+  background: var(--content-bg);
 }
 
 .page-title {

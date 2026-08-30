@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import AppShell from '../components/AppShell.jsx';
-import { channelsApi } from '../api/client.js';
+import { channelsApi, readCachedUser, userApi } from '../api/client.js';
+import { useTranslation } from '../lib/i18n.js';
 import {
   FEISHU_OAUTH_HINT,
   QQ_CREDENTIAL_HINT,
@@ -39,7 +40,15 @@ import {
 import '../styles/automations.css';
 import '../styles/notifications.css';
 
-const TABS = [{ id: 'notifications', label: '消息通知' }];
+const TABS = [
+  { id: 'notifications', labelKey: 'settings.notifications' },
+  { id: 'persona', labelKey: 'settings.persona' },
+];
+
+function personaFromUser(user) {
+  const value = user?.preferences?.agent_persona;
+  return typeof value === 'string' ? value : '';
+}
 
 function PlatformIcon({ platform }) {
   const common = { width: 18, height: 18, viewBox: '0 0 18 18', fill: 'none', 'aria-hidden': true };
@@ -103,6 +112,7 @@ function Toggle({ checked, disabled, onChange, label }) {
 }
 
 function EmailForm({ form, errors, busy, onChange, onSave, onCancel }) {
+  const { t } = useTranslation();
   const set = (patch) => onChange({ ...form, ...patch });
   return (
     <form
@@ -113,36 +123,36 @@ function EmailForm({ form, errors, busy, onChange, onSave, onCancel }) {
       }}
     >
       <div>
-        <label className="field-label" htmlFor="ntf-smtp-host">SMTP 地址</label>
+        <label className="field-label" htmlFor="ntf-smtp-host">{t('settings.smtpHost')}</label>
         <input id="ntf-smtp-host" className="input" value={form.smtpHost} onChange={(e) => set({ smtpHost: e.target.value })} required />
         {errors.smtpHost && <div className="ntf-field-error">{errors.smtpHost}</div>}
       </div>
       <div>
-        <label className="field-label" htmlFor="ntf-smtp-port">SMTP 端口</label>
+        <label className="field-label" htmlFor="ntf-smtp-port">{t('settings.smtpPort')}</label>
         <input id="ntf-smtp-port" className="input" type="number" min="1" max="65535" value={form.smtpPort} onChange={(e) => set({ smtpPort: e.target.value })} required />
         {errors.smtpPort && <div className="ntf-field-error">{errors.smtpPort}</div>}
       </div>
       <div className="ntf-switch-row">
-        <label className="field-label" htmlFor="ntf-smtp-ssl">使用 SSL</label>
+        <label className="field-label" htmlFor="ntf-smtp-ssl">{t('settings.useSsl')}</label>
         <Toggle
           checked={!!form.useSSL}
           disabled={false}
-          label="使用 SSL"
+          label={t('settings.useSsl')}
           onChange={() => set({ useSSL: !form.useSSL })}
         />
       </div>
       <div>
-        <label className="field-label" htmlFor="ntf-from">发件地址</label>
+        <label className="field-label" htmlFor="ntf-from">{t('settings.fromAddress')}</label>
         <input id="ntf-from" className="input" type="email" value={form.fromAddr} onChange={(e) => set({ fromAddr: e.target.value })} required />
         {errors.fromAddr && <div className="ntf-field-error">{errors.fromAddr}</div>}
       </div>
       <div>
-        <label className="field-label" htmlFor="ntf-auth">授权码</label>
+        <label className="field-label" htmlFor="ntf-auth">{t('settings.authCode')}</label>
         <input id="ntf-auth" className="input" type="password" autoComplete="new-password" value={form.authCode} onChange={(e) => set({ authCode: e.target.value })} required />
         {errors.authCode && <div className="ntf-field-error">{errors.authCode}</div>}
       </div>
       <div>
-        <div className="field-label">收件人</div>
+        <div className="field-label">{t('settings.recipients')}</div>
         <div className="ntf-recipients">
           {form.recipients.map((addr, idx) => (
             <div key={`rcp-${idx}`} className="ntf-recipient">
@@ -158,25 +168,26 @@ function EmailForm({ form, errors, busy, onChange, onSave, onCancel }) {
                 }}
               />
               <button type="button" className="btn-ghost" onClick={() => set({ recipients: removeRecipient(form.recipients, idx) })}>
-                删除
+                {t('common.delete')}
               </button>
             </div>
           ))}
         </div>
         {errors.recipients && <div className="ntf-field-error">{errors.recipients}</div>}
         <button type="button" className="btn-ghost" onClick={() => set({ recipients: addRecipient(form.recipients) })}>
-          + 添加收件人
+          + {t('settings.addRecipient')}
         </button>
       </div>
       <div className="ntf-actions">
-        <button type="submit" className="btn-primary" disabled={busy}>{busy ? '保存中…' : '保存'}</button>
-        <button type="button" className="btn-secondary" disabled={busy} onClick={onCancel}>取消</button>
+        <button type="submit" className="btn-primary" disabled={busy}>{busy ? t('common.saving') : t('common.save')}</button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={onCancel}>{t('common.cancel')}</button>
       </div>
     </form>
   );
 }
 
 function FeishuForm({ form, errors, busy, platform, qr, onChange, onSave, onCancel }) {
+  const { t } = useTranslation();
   const set = (patch) => onChange({ ...form, ...patch });
   const isFeishu = platform === 'feishu';
   const oauth = isFeishu && form.mode === 'app_oauth';
@@ -192,7 +203,7 @@ function FeishuForm({ form, errors, busy, platform, qr, onChange, onSave, onCanc
       }}
     >
       {isFeishu && (
-        <div className="ntf-mode" role="group" aria-label="飞书绑定模式">
+        <div className="ntf-mode" role="group" aria-label={t('settings.bindMode')}>
           <button
             type="button"
             className={`ntf-mode-btn${form.mode !== 'app_oauth' ? ' is-on' : ''}`}
@@ -205,13 +216,13 @@ function FeishuForm({ form, errors, busy, platform, qr, onChange, onSave, onCanc
             className={`ntf-mode-btn${oauth ? ' is-on' : ''}`}
             onClick={() => set({ mode: 'app_oauth' })}
           >
-            扫码绑定
+            {t('settings.scanBind')}
           </button>
         </div>
       )}
       {oauth ? (
         <>
-          <p className="ntf-hint">{FEISHU_OAUTH_HINT}</p>
+          <p className="ntf-hint">{t('settings.feishuOauthHint')}</p>
           <div>
             <label className="field-label" htmlFor="ntf-feishu-appid">App ID</label>
             <input id="ntf-feishu-appid" className="input" value={form.appId} onChange={(e) => set({ appId: e.target.value })} required />
@@ -223,14 +234,14 @@ function FeishuForm({ form, errors, busy, platform, qr, onChange, onSave, onCanc
             {errors.appSecret && <div className="ntf-field-error">{errors.appSecret}</div>}
           </div>
           {qrDataUrl ? (
-            <img className="ntf-qr-img" src={qrDataUrl} alt="飞书授权二维码" />
+            <img className="ntf-qr-img" src={qrDataUrl} alt={t('settings.feishuQrAlt')} />
           ) : authorizeUrl ? (
             <a className="ntf-qr-link" href={authorizeUrl} target="_blank" rel="noreferrer">{authorizeUrl}</a>
           ) : null}
           {(qrDataUrl || authorizeUrl) && (
-            <p className="ntf-hint">扫码授权后自动完成绑定{redirectUri ? `。回调：${redirectUri}` : ''}</p>
+            <p className="ntf-hint">{t('settings.qrHint')}{redirectUri ? ` ${t('settings.callback')}: ${redirectUri}` : ''}</p>
           )}
-          {qr?.status === 'bound' && <div className="ntf-bind-status">绑定成功</div>}
+          {qr?.status === 'bound' && <div className="ntf-bind-status">{t('settings.bound')}</div>}
         </>
       ) : (
         <>
@@ -240,22 +251,23 @@ function FeishuForm({ form, errors, busy, platform, qr, onChange, onSave, onCanc
             {errors.webhookUrl && <div className="ntf-field-error">{errors.webhookUrl}</div>}
           </div>
           <div>
-            <label className="field-label" htmlFor="ntf-feishu-secret">签名密钥（可选）</label>
+            <label className="field-label" htmlFor="ntf-feishu-secret">{t('settings.optionalSecret')}</label>
             <input id="ntf-feishu-secret" className="input" type="password" autoComplete="new-password" value={form.secret} onChange={(e) => set({ secret: e.target.value })} />
           </div>
         </>
       )}
       <div className="ntf-actions">
         <button type="submit" className="btn-primary" disabled={busy}>
-          {busy ? '处理中…' : (oauth ? '保存并生成二维码' : '保存')}
+          {busy ? t('settings.processing') : (oauth ? t('settings.saveAndQr') : t('common.save'))}
         </button>
-        <button type="button" className="btn-secondary" disabled={busy} onClick={onCancel}>取消</button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={onCancel}>{t('common.cancel')}</button>
       </div>
     </form>
   );
 }
 
 function QqForm({ form, errors, busy, onChange, onSave, onCancel }) {
+  const { t } = useTranslation();
   const set = (patch) => onChange({ ...form, ...patch });
   return (
     <form
@@ -265,7 +277,7 @@ function QqForm({ form, errors, busy, onChange, onSave, onCancel }) {
         onSave();
       }}
     >
-      <p className="ntf-hint">{QQ_CREDENTIAL_HINT}</p>
+      <p className="ntf-hint">{t('settings.qqCredentialHint')}</p>
       <div>
         <label className="field-label" htmlFor="ntf-qq-appid">AppID</label>
         <input id="ntf-qq-appid" className="input" value={form.appId} onChange={(e) => set({ appId: e.target.value })} required />
@@ -277,45 +289,46 @@ function QqForm({ form, errors, busy, onChange, onSave, onCancel }) {
         {errors.clientSecret && <div className="ntf-field-error">{errors.clientSecret}</div>}
       </div>
       <div>
-        <label className="field-label" htmlFor="ntf-qq-group">群 openid</label>
+        <label className="field-label" htmlFor="ntf-qq-group">{t('settings.groupOpenId')}</label>
         <input id="ntf-qq-group" className="input" value={form.groupOpenId} onChange={(e) => set({ groupOpenId: e.target.value })} required />
         {errors.groupOpenId && <div className="ntf-field-error">{errors.groupOpenId}</div>}
       </div>
       <div className="ntf-actions">
-        <button type="submit" className="btn-primary" disabled={busy}>{busy ? '保存中…' : '保存'}</button>
-        <button type="button" className="btn-secondary" disabled={busy} onClick={onCancel}>取消</button>
+        <button type="submit" className="btn-primary" disabled={busy}>{busy ? t('common.saving') : t('common.save')}</button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={onCancel}>{t('common.cancel')}</button>
       </div>
     </form>
   );
 }
 
 function WechatBindPanel({ bind, busy, onRefresh, onClose }) {
+  const { t } = useTranslation();
   const qrUrl = String(bind?.qr_url || '').trim();
   const qrDataUrl = String(bind?.qr_data_url || '').trim();
   return (
     <div className="ntf-form ntf-bind">
       {bind?.error && <div className="ntf-field-error">{bind.error}</div>}
       {qrDataUrl ? (
-        <img className="ntf-qr-img" src={qrDataUrl} alt="微信绑定二维码" />
+        <img className="ntf-qr-img" src={qrDataUrl} alt={t('settings.wechatQrAlt')} />
       ) : qrUrl ? (
         <div className="ntf-qr-fallback">
-          <div className="field-label">二维码地址</div>
-          <p className="ntf-hint">{WECHAT_QR_FALLBACK_HINT}</p>
+          <div className="field-label">{t('settings.qrAddress')}</div>
+          <p className="ntf-hint">{t('settings.wechatQrFallbackHint')}</p>
           <a className="ntf-qr-link" href={qrUrl} target="_blank" rel="noreferrer">
             {qrUrl}
           </a>
         </div>
       ) : null}
-      <div className="ntf-bind-status">{bindStatusLabel(bind?.status)}</div>
+      <div className="ntf-bind-status">{bindStatusLabel(bind?.status, t)}</div>
       {bind?.status === 'confirmed' && bind?.displayName && (
-        <p className="ntf-hint">已绑定。推送需在 30 分钟激活窗口内。</p>
+        <p className="ntf-hint">{t('settings.wechatBoundHint')}</p>
       )}
       <div className="ntf-actions">
         <button type="button" className="btn-primary" disabled={busy} onClick={onRefresh}>
-          {busy ? '处理中…' : bind?.status === 'expired' || bind?.error ? '重新获取' : '刷新二维码'}
+          {busy ? t('settings.processing') : bind?.status === 'expired' || bind?.error ? t('settings.getQrAgain') : t('settings.refreshQr')}
         </button>
         <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>
-          关闭
+          {t('common.close')}
         </button>
       </div>
     </div>
@@ -323,11 +336,13 @@ function WechatBindPanel({ bind, busy, onRefresh, onClose }) {
 }
 
 function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, emailErrors, feishuErrors, qqErrors, bind, feishuQr, onToggle, onOpenConfig, onCloseConfig, onChangeEmail, onChangeFeishu, onChangeQq, onSave, onTest, onRefreshBind, onSetDefault }) {
+  const { t } = useTranslation();
   const configured = isChannelConfigured(item);
   const status = channelStatus({ configured, configuring });
   const displayName = bindingDisplayName(item);
-  const badge = channelStatusLabel(status, displayName);
+  const badge = channelStatusLabel(status, displayName, t);
   const comingSoon = item.kind === 'coming_soon';
+  const name = t(`settings.platform.${item.id}`);
 
   return (
     <article className="ntf-card">
@@ -337,8 +352,8 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
             <PlatformIcon platform={item.id} />
           </span>
           <div className="ntf-card-title-row">
-            <h3 className="ntf-card-title">{item.name}</h3>
-            {item.isDefault && <span className="ntf-default-badge">默认</span>}
+            <h3 className="ntf-card-title">{name}</h3>
+            {item.isDefault && <span className="ntf-default-badge">{t('common.default')}</span>}
           </div>
         </div>
         <span className={`ntf-badge${status === 'unconfigured' ? '' : ` is-${status}`}`}>{badge}</span>
@@ -347,9 +362,9 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
       {(comingSoon || item.kind === 'wechat' || item.kind === 'qq') && (
         <p className="ntf-hint">
           {item.kind === 'wechat'
-            ? WECHAT_WINDOW_HINT
+            ? t('settings.wechatWindowHint')
             : item.kind === 'qq'
-              ? (item.credentialHint || QQ_CREDENTIAL_HINT)
+              ? t('settings.qqCredentialHint')
               : item.comingSoonText}
         </p>
       )}
@@ -358,12 +373,12 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
         <div className="ntf-actions">
           <button type="button" className="btn-secondary" onClick={onOpenConfig}>
             {item.kind === 'wechat'
-              ? (configured ? '重新绑定' : '绑定微信')
-              : (configured ? '修改配置' : '配置')}
+              ? (configured ? t('settings.rebind') : t('settings.bindWechat'))
+              : (configured ? t('settings.editConfiguration') : t('settings.configure'))}
           </button>
           {configured && (
             <button type="button" className="btn-secondary" disabled={busy} onClick={onTest}>
-              测试通知
+              {t('settings.test')}
             </button>
           )}
           {canSetAsDefault(item) && (
@@ -373,7 +388,7 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
               disabled={isSetDefaultDisabled(item) || busy}
               onClick={onSetDefault}
             >
-              设为默认
+              {t('settings.setDefault')}
             </button>
           )}
         </div>
@@ -422,13 +437,13 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
 
       <div className="ntf-notify">
         <div className="ntf-notify-copy">
-          <div className="setting-name">接收消息通知</div>
-          <div className="setting-desc">{configured ? '开启后接收自动化任务通知' : '请先完成配置'}</div>
+          <div className="setting-name">{t('settings.receiveNotifications')}</div>
+          <div className="setting-desc">{configured ? t('settings.receiveNotificationsHint') : t('settings.configureFirst')}</div>
         </div>
         <Toggle
           checked={!!item.enabled}
           disabled={isToggleDisabled(item) || busy}
-          label={`${item.name}接收消息通知`}
+          label={`${name} ${t('settings.receiveNotifications')}`}
           onChange={onToggle}
         />
       </div>
@@ -437,7 +452,12 @@ function ChannelCard({ item, configuring, busy, emailForm, feishuForm, qqForm, e
 }
 
 export default function Settings() {
+  const { t } = useTranslation();
   const [tab, setTab] = useState('notifications');
+  const [persona, setPersona] = useState(() => personaFromUser(readCachedUser()));
+  const [personaLoading, setPersonaLoading] = useState(false);
+  const [personaSaving, setPersonaSaving] = useState(false);
+  const [personaError, setPersonaError] = useState('');
   const [rows, setRows] = useState([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -467,23 +487,44 @@ export default function Settings() {
       setError('');
     } catch (err) {
       setRows([]);
-      setError(apiErrorText(err, '渠道加载失败'));
+      setError(apiErrorText(err, t('settings.loadFailed')));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     load();
   }, [load]);
 
   useEffect(() => {
+    let cancelled = false;
+    setPersonaLoading(true);
+    userApi.me()
+      .then((user) => {
+        if (!cancelled) {
+          setPersona(personaFromUser(user));
+          setPersonaError('');
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setPersonaError(apiErrorText(err, t('settings.personaLoadFailed')));
+      })
+      .finally(() => {
+        if (!cancelled) setPersonaLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [t]);
+
+  useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const flag = params.get('feishu');
-    if (flag === 'bound') showToast('绑定成功');
+    if (flag === 'bound') showToast(t('settings.bound'));
     else if (flag === 'failed') {
       const err = params.get('err');
-      showToast(err ? `绑定失败（${err}）` : '绑定失败');
+      showToast(err ? t('settings.bindFailedWithReason', { reason: err }) : t('settings.bindFailed'));
     }
     if (flag) {
       const url = new URL(window.location.href);
@@ -491,7 +532,7 @@ export default function Settings() {
       url.searchParams.delete('err');
       window.history.replaceState({}, '', `${url.pathname}${url.search}`);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (!bindState.channelId || !['wait', 'scaned'].includes(bindState.status)) return undefined;
@@ -507,7 +548,7 @@ export default function Settings() {
           qr_data_url: next === 'confirmed' ? '' : (data?.qr_data_url || prev.qr_data_url),
         }));
         if (next === 'confirmed') {
-          showToast('微信已绑定');
+          showToast(t('settings.wechatBound'));
           load();
         }
       } catch {
@@ -515,7 +556,7 @@ export default function Settings() {
       }
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [bindState.channelId, bindState.status, load]);
+  }, [bindState.channelId, bindState.status, load, t]);
 
   useEffect(() => {
     if (!feishuPoll.channelId || feishuPoll.status !== 'polling') return undefined;
@@ -526,7 +567,7 @@ export default function Settings() {
         const data = await channelsApi.bindStatus(feishuPoll.channelId);
         if (String(data?.status || '') === 'bound') {
           const boundOpenId = data?.platform_user_id || 'open_id';
-          showToast(`绑定成功（${boundOpenId}）`);
+          showToast(t('settings.bindSuccessWithId', { id: boundOpenId }));
           setFeishuQr((prev) => ({ ...prev, status: 'bound' }));
           setFeishuPoll({ channelId: null, status: '' });
           load();
@@ -538,7 +579,7 @@ export default function Settings() {
       if (n >= 20) setFeishuPoll({ channelId: null, status: '' });
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [feishuPoll.channelId, feishuPoll.status, load]);
+  }, [feishuPoll.channelId, feishuPoll.status, load, t]);
 
   const cards = mergeChannelCatalog(rows);
 
@@ -568,7 +609,7 @@ export default function Settings() {
         qr_url: '',
         qr_data_url: '',
         session: '',
-        error: apiErrorText(err, '绑定启动失败'),
+        error: apiErrorText(err, t('settings.bindStartFailed')),
         channelId: item.channelId,
         displayName: '',
       });
@@ -595,17 +636,17 @@ export default function Settings() {
   const saveChannel = async (item) => {
     let config;
     if (item.kind === 'email') {
-      const result = validateEmailForm(emailForm);
+      const result = validateEmailForm(emailForm, t);
       setEmailErrors(result.errors);
       if (!result.ok) return;
       config = toEmailConfig(emailForm);
     } else if (item.kind === 'webhook') {
-      const result = validateFeishuForm(feishuForm, item.id);
+      const result = validateFeishuForm(feishuForm, item.id, t);
       setFeishuErrors(result.errors);
       if (!result.ok) return;
       config = toFeishuConfig(feishuForm, item.id);
     } else if (item.kind === 'qq') {
-      const result = validateQqForm(qqForm);
+      const result = validateQqForm(qqForm, t);
       setQqErrors(result.errors);
       if (!result.ok) return;
       config = toQqConfig(qqForm);
@@ -631,15 +672,15 @@ export default function Settings() {
           status: 'ready',
         });
         setFeishuPoll({ channelId, status: 'polling' });
-        showToast('请使用飞书扫码授权');
+        showToast(t('settings.feishuScanHint'));
         await load();
         return;
       }
       setOpenId(null);
-      showToast('配置已保存');
+      showToast(t('settings.configurationSaved'));
       await load();
     } catch (err) {
-      showToast(apiErrorText(err, '保存失败'));
+      showToast(apiErrorText(err, t('common.operationFailed')));
     } finally {
       setBusyId('');
     }
@@ -648,17 +689,17 @@ export default function Settings() {
   const toggleEnabled = async (item) => {
     if (isToggleDisabled(item)) {
       if (item.kind !== 'coming_soon') openConfig(item);
-      else showToast('该通道即将上线，请先完成配置');
+      else showToast(t('settings.comingSoonHint'));
       return;
     }
     const next = !item.enabled;
     setBusyId(item.id);
     try {
       await channelsApi.update(item.channelId, { enabled: next });
-      showToast(enabledToastText(next));
+      showToast(enabledToastText(next, t));
       await load();
     } catch (err) {
-      showToast(apiErrorText(err, '开关更新失败'));
+      showToast(apiErrorText(err, t('settings.toggleFailed')));
     } finally {
       setBusyId('');
     }
@@ -669,9 +710,9 @@ export default function Settings() {
     setBusyId(item.id);
     try {
       const data = await channelsApi.test(item.channelId);
-      showToast(testToastText(true, extractApiDetail(data)));
+      showToast(testToastText(true, extractApiDetail(data), t));
     } catch (err) {
-      showToast(testToastText(false, apiErrorText(err, '')));
+      showToast(testToastText(false, apiErrorText(err, ''), t));
     } finally {
       setBusyId('');
     }
@@ -682,30 +723,47 @@ export default function Settings() {
     setBusyId(item.id);
     try {
       await channelsApi.update(item.channelId, { is_default: true });
-      showToast(defaultChannelToastText());
+      showToast(defaultChannelToastText(t));
       await load();
     } catch (err) {
-      showToast(apiErrorText(err, '设为默认失败'));
+      showToast(apiErrorText(err, t('settings.defaultFailed')));
     } finally {
       setBusyId('');
+    }
+  };
+
+  const savePersona = async () => {
+    setPersonaSaving(true);
+    setPersonaError('');
+    try {
+      const value = persona.trim();
+      const result = await userApi.patchPreferences({
+        agent_persona: value || null,
+      });
+      setPersona(personaFromUser(result));
+      showToast(t('settings.personaSaved'));
+    } catch (err) {
+      setPersonaError(apiErrorText(err, t('settings.personaSaveFailed')));
+    } finally {
+      setPersonaSaving(false);
     }
   };
 
   return (
     <AppShell>
       <div className="page-wrap ntf-page">
-        <h1 className="page-title">设置</h1>
-        <p className="page-sub">管理账号相关选项。消息通知用于接收自动化任务推送。</p>
+        <h1 className="page-title">{t('settings.title')}</h1>
+        <p className="page-sub">{t('settings.subtitle')}</p>
 
         <div className="auto-tabs ntf-tabs">
-          {TABS.map((t) => (
+          {TABS.map((tabItem) => (
             <button
-              key={t.id}
+              key={tabItem.id}
               type="button"
-              className={`auto-tab${tab === t.id ? ' is-on' : ''}`}
-              onClick={() => setTab(t.id)}
+              className={`auto-tab${tab === tabItem.id ? ' is-on' : ''}`}
+              onClick={() => setTab(tabItem.id)}
             >
-              {t.label}
+              {t(tabItem.labelKey)}
             </button>
           ))}
         </div>
@@ -713,7 +771,7 @@ export default function Settings() {
         {tab === 'notifications' && (
           <>
             {error && <div className="sample-note ntf-load-error">{error}</div>}
-            {loading && <p className="page-sub ntf-load-error">加载通道中…</p>}
+            {loading && <p className="page-sub ntf-load-error">{t('settings.loadingChannels')}</p>}
             <div className="ntf-grid">
               {cards.map((item) => (
                 <ChannelCard
@@ -748,6 +806,41 @@ export default function Settings() {
               ))}
             </div>
           </>
+        )}
+        {tab === 'persona' && (
+          <section className="ntf-card settings-persona-card">
+            <div className="ntf-card-top">
+              <div>
+                <h2 className="ntf-card-title">{t('settings.personaTitle')}</h2>
+                <p className="ntf-hint">{t('settings.personaHint')}</p>
+              </div>
+            </div>
+            <div className="ntf-form">
+              <label className="field-label" htmlFor="agent-persona">
+                {t('settings.personaLabel')}
+              </label>
+              <textarea
+                id="agent-persona"
+                className="input"
+                rows="8"
+                maxLength="2000"
+                value={persona}
+                placeholder={t('settings.personaPlaceholder')}
+                aria-describedby="agent-persona-hint"
+                disabled={personaLoading || personaSaving}
+                onChange={(event) => setPersona(event.target.value)}
+              />
+              <p id="agent-persona-hint" className="ntf-hint">
+                {t('settings.personaLength', { count: persona.length })}
+              </p>
+              {personaError && <div className="ntf-field-error">{personaError}</div>}
+              <div className="ntf-actions">
+                <button type="button" className="btn-primary" disabled={personaLoading || personaSaving} onClick={savePersona}>
+                  {personaSaving ? t('common.saving') : t('settings.savePersona')}
+                </button>
+              </div>
+            </div>
+          </section>
         )}
       </div>
       {toast && <div className="auto-toast">{toast}</div>}

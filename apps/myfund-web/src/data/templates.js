@@ -9,6 +9,17 @@ export const VAR_DEFAULTS = {
   时区: '北京时间',
 };
 
+export const TEMPLATE_CATEGORIES = [
+  { key: 'watch', label: '盯盘', icon: 'star' },
+  { key: 'selfstock', label: '股票自选策略', icon: 'star' },
+  { key: 'fund', label: '基金自选策略', icon: 'trend' },
+  { key: 'overview', label: '快速概览', icon: 'trend' },
+  { key: 'fundamental', label: '基本面', icon: 'doc' },
+  { key: 'tech', label: '技术', icon: 'wave' },
+  { key: 'discover', label: '发现', icon: 'shield' },
+  { key: 'market', label: '市场', icon: 'search' },
+];
+
 export const TASK_TEMPLATES = [
   {
     id: 'W1',
@@ -147,6 +158,59 @@ export function splitPromptParts(prompt = '') {
 
 export function labelForVar(key, defaults = VAR_DEFAULTS) {
   return defaults[key] ?? key;
+}
+
+export function mergeVarDefaults(varDefaults) {
+  if (!varDefaults || typeof varDefaults !== 'object' || Array.isArray(varDefaults)) {
+    return { ...VAR_DEFAULTS };
+  }
+  return { ...VAR_DEFAULTS, ...varDefaults };
+}
+
+export function templateVarDefaults(template) {
+  return mergeVarDefaults(template?.var_defaults);
+}
+
+/** 将模板 API 响应补齐为新任务页可以直接消费的结构。 */
+export function normalizeTemplate(template = {}) {
+  const rawSchedule = template.schedule;
+  const schedule = rawSchedule && typeof rawSchedule === 'object' && !Array.isArray(rawSchedule)
+    ? rawSchedule
+    : {};
+  const prompt = String(template.prompt ?? template.desc ?? '');
+  const defaults = mergeVarDefaults(template.var_defaults);
+  const chips = [];
+
+  for (const part of splitPromptParts(prompt)) {
+    if (part.type === 'var' && !chips.some((chip) => chip.key === part.key)) {
+      chips.push({ key: part.key, label: labelForVar(part.key, defaults) });
+    }
+  }
+
+  const sortOrder = Number(template.sort_order);
+  return {
+    ...template,
+    id: template.id ?? template.key ?? template.task_type,
+    key: template.key ?? '',
+    task_type: template.task_type || template.key || 'CUSTOM',
+    category: template.category || '',
+    title: template.title || template.key || '未命名模板',
+    desc: template.desc || '',
+    prompt,
+    var_defaults: template.var_defaults && typeof template.var_defaults === 'object'
+      ? template.var_defaults
+      : {},
+    schedule,
+    enabled: template.enabled !== false,
+    sort_order: Number.isFinite(sortOrder) ? sortOrder : 0,
+    chips: chips.map((chip) => chip.label),
+    defaultName: template.defaultName || template.title || template.key || '新任务',
+    defaultDesc: template.defaultDesc || template.desc || '',
+    planType: schedule.planType ?? template.planType ?? '',
+    freq: schedule.freq ?? template.freq ?? '',
+    time: schedule.time ?? template.time ?? '',
+    scheduleHint: template.scheduleHint || '',
+  };
 }
 
 export function emptySegments() {

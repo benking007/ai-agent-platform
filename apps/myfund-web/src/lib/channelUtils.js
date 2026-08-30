@@ -23,6 +23,16 @@ export const BIND_STATUS_LABEL = {
   bound: '绑定成功',
 };
 
+const BIND_STATUS_KEY = {
+  wait: 'settings.bindWaitingScan',
+  scaned: 'settings.bindScanned',
+  confirmed: 'settings.bound',
+  expired: 'settings.bindExpired',
+  loading: 'settings.qrLoading',
+  ready: 'settings.waitingAuthorization',
+  bound: 'settings.bound',
+};
+
 export const PLATFORMS = [
   { id: 'wechat', name: '微信', kind: 'wechat', comingSoonText: WECHAT_WINDOW_HINT },
   { id: 'feishu', name: '飞书', kind: 'webhook' },
@@ -79,8 +89,9 @@ export function isChannelConfigured(item) {
   return true;
 }
 
-export function bindStatusLabel(status) {
+export function bindStatusLabel(status, translateLabel) {
   const key = String(status || '').trim();
+  if (translateLabel && BIND_STATUS_KEY[key]) return translateLabel(BIND_STATUS_KEY[key]);
   return BIND_STATUS_LABEL[key] || key;
 }
 
@@ -100,7 +111,12 @@ export function shortDisplayName(name, max = 20) {
   return `…${s.slice(-(max - 1))}`;
 }
 
-export function channelStatusLabel(status, displayName) {
+export function channelStatusLabel(status, displayName, translateLabel) {
+  if (translateLabel) {
+    if (status === 'configuring') return translateLabel('settings.configuring');
+    if (status === 'bound') return translateLabel('settings.bound');
+    return translateLabel('settings.channelNotConfigured');
+  }
   if (status === 'configuring') return '配置中';
   if (status === 'bound') return '已绑定';
   return '未配置';
@@ -143,16 +159,17 @@ export function emailFormFromMeta(meta) {
   };
 }
 
-export function validateEmailForm(form) {
+export function validateEmailForm(form, translateLabel) {
+  const msg = (key, fallback, values) => (translateLabel ? translateLabel(key, values) : fallback);
   const errors = {};
-  if (!String(form?.smtpHost || '').trim()) errors.smtpHost = '请填写 SMTP 地址';
+  if (!String(form?.smtpHost || '').trim()) errors.smtpHost = msg('settings.emailSmtpRequired', '请填写 SMTP 地址');
   const port = Number(form?.smtpPort);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) errors.smtpPort = '请填写有效端口';
-  if (!EMAIL_RE.test(String(form?.fromAddr || '').trim())) errors.fromAddr = '请填写有效发件地址';
-  if (!String(form?.authCode || '').trim()) errors.authCode = '请填写授权码';
+  if (!Number.isInteger(port) || port < 1 || port > 65535) errors.smtpPort = msg('settings.emailPortInvalid', '请填写有效端口');
+  if (!EMAIL_RE.test(String(form?.fromAddr || '').trim())) errors.fromAddr = msg('settings.emailFromInvalid', '请填写有效发件地址');
+  if (!String(form?.authCode || '').trim()) errors.authCode = msg('settings.emailAuthRequired', '请填写授权码');
   const recipients = (form?.recipients || []).map((r) => String(r).trim());
-  if (!recipients.length || recipients.some((r) => !r)) errors.recipients = '每位收件人必填';
-  else if (recipients.some((r) => !EMAIL_RE.test(r))) errors.recipients = '收件人邮箱格式不正确';
+  if (!recipients.length || recipients.some((r) => !r)) errors.recipients = msg('settings.recipientRequired', '每位收件人必填');
+  else if (recipients.some((r) => !EMAIL_RE.test(r))) errors.recipients = msg('settings.recipientInvalid', '收件人邮箱格式不正确');
   return { ok: Object.keys(errors).length === 0, errors };
 }
 
@@ -182,16 +199,17 @@ export function feishuFormFromMeta(meta) {
   };
 }
 
-export function validateFeishuForm(form, platform) {
+export function validateFeishuForm(form, platform, translateLabel) {
+  const msg = (key, fallback) => (translateLabel ? translateLabel(key) : fallback);
   const errors = {};
   if (platform !== 'dingtalk' && form?.mode === 'app_oauth') {
-    if (!String(form?.appId || '').trim()) errors.appId = '请填写 App ID';
-    if (!String(form?.appSecret || '').trim()) errors.appSecret = '请填写 App Secret';
+    if (!String(form?.appId || '').trim()) errors.appId = msg('settings.appIdRequired', '请填写 App ID');
+    if (!String(form?.appSecret || '').trim()) errors.appSecret = msg('settings.appSecretRequired', '请填写 App Secret');
     return { ok: Object.keys(errors).length === 0, errors };
   }
   const url = String(form?.webhookUrl || '').trim();
-  if (!url) errors.webhookUrl = '请填写 Webhook URL';
-  else if (!/^https:\/\//i.test(url)) errors.webhookUrl = 'Webhook URL 须以 https:// 开头';
+  if (!url) errors.webhookUrl = msg('settings.webhookRequired', '请填写 Webhook URL');
+  else if (!/^https:\/\//i.test(url)) errors.webhookUrl = msg('settings.webhookHttps', 'Webhook URL 须以 https:// 开头');
   return { ok: Object.keys(errors).length === 0, errors };
 }
 
@@ -225,11 +243,12 @@ export function qqFormFromMeta(meta) {
   };
 }
 
-export function validateQqForm(form) {
+export function validateQqForm(form, translateLabel) {
+  const msg = (key, fallback) => (translateLabel ? translateLabel(key) : fallback);
   const errors = {};
-  if (!String(form?.appId || '').trim()) errors.appId = '请填写 AppID';
-  if (!String(form?.clientSecret || '').trim()) errors.clientSecret = '请填写 ClientSecret';
-  if (!String(form?.groupOpenId || '').trim()) errors.groupOpenId = '请填写群 openid';
+  if (!String(form?.appId || '').trim()) errors.appId = msg('settings.appIdRequired', '请填写 AppID');
+  if (!String(form?.clientSecret || '').trim()) errors.clientSecret = msg('settings.clientSecretRequired', '请填写 ClientSecret');
+  if (!String(form?.groupOpenId || '').trim()) errors.groupOpenId = msg('settings.groupOpenIdRequired', '请填写群 openid');
   return { ok: Object.keys(errors).length === 0, errors };
 }
 
@@ -265,13 +284,15 @@ export function extractApiDetail(data) {
   return '';
 }
 
-export function testToastText(ok, detail) {
+export function testToastText(ok, detail, translateLabel) {
   const extra = String(detail || '').trim();
+  if (translateLabel) return translateLabel(ok ? 'settings.testSent' : 'settings.testFailed', { detail: extra ? `: ${extra}` : '' });
   if (ok) return extra ? `测试通知已发送：${extra}` : '测试通知已发送';
   return extra ? `测试通知失败：${extra}` : '测试通知失败';
 }
 
-export function enabledToastText(enabled) {
+export function enabledToastText(enabled, translateLabel) {
+  if (translateLabel) return translateLabel(enabled ? 'settings.notificationsEnabled' : 'settings.notificationsDisabled');
   return enabled ? '已开启接收消息通知' : '已关闭接收消息通知';
 }
 
@@ -310,7 +331,8 @@ export function normalizeNotifyChannel(value) {
   return id || null;
 }
 
-export function defaultChannelToastText() {
+export function defaultChannelToastText(translateLabel) {
+  if (translateLabel) return translateLabel('settings.defaultChannelSaved');
   return '已设为默认通知渠道';
 }
 

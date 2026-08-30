@@ -3,6 +3,16 @@
 // - 鉴权：JWT 存 localStorage（key: myfund_token），请求自动带 Authorization: Bearer
 
 const TOKEN_KEY = 'myfund_token';
+const USER_STORAGE_KEY = 'myfund_user';
+const PUBLIC_AVATAR_URL = '/api/user/avatar';
+// 旧版把服务器绝对路径写入 avatar_url，<img src> 无法加载。
+const FILESYSTEM_AVATAR_RE = /^(?:[A-Za-z]:[\\/]|\\\\|\/(?:root|home|var|tmp|opt|usr|mnt|srv|data)\/)/;
+
+export const DEFAULT_USER_PREFERENCES = {
+  theme: 'light',
+  language: 'zh',
+  agent_persona: '',
+};
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY);
@@ -20,7 +30,74 @@ export function clearToken() {
   localStorage.removeItem(TOKEN_KEY);
 }
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+let _sessionExpiredHandled = false;
+
+/** 单测用：重置 401 只处理一次的守卫。 */
+export function resetSessionExpiredGuardForTests() {
+  _sessionExpiredHandled = false;
+}
+
+/**
+ * 鉴权接口 401：清掉本地登录态并跳转登录页（只触发一次，避免轮询风暴）。
+ * @returns {boolean} 是否是本次调用实际执行了清理
+ */
+export function handleAuthExpired(options = {}) {
+  if (_sessionExpiredHandled) return false;
+  _sessionExpiredHandled = true;
+  const storage = options.storage
+    || (typeof localStorage !== 'undefined' ? localStorage : null);
+  if (storage) {
+    const keys = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (key && key.startsWith('myfund_')) keys.push(key);
+    }
+    keys.forEach((key) => storage.removeItem(key));
+  }
+  const loginUrl = '/login?expired=1';
+  const assign = options.assign || ((url) => {
+    if (typeof window === 'undefined' || !window.location) return;
+    const path = window.location.pathname || '';
+    if (path === '/login') return;
+    window.location.assign(url);
+  });
+  assign(loginUrl);
+  return true;
+}
+
+/** 判断 avatar_url 是否可作为 <img src>；本地绝对路径一律视为不可用。 */
+export function isAccessibleAvatarUrl(url) {
+  if (url == null) return false;
+  const value = String(url).trim();
+  if (!value) return false;
+  if (FILESYSTEM_AVATAR_RE.test(value) || value.includes('/data/uploads/')) return false;
+  if (value.startsWith('http://') || value.startsWith('https://')) return true;
+  return value.startsWith('/') && !value.startsWith('//');
+}
+
+/**
+ * 相对路径头像拼 token 与防缓存参数。
+ * 未登录不拼 token；绝对路径返回空串，由 UI 回退文字头像。
+ */
+export function resolveAvatarImageSrc(avatarUrl, options = {}) {
+  if (!isAccessibleAvatarUrl(avatarUrl)) return '';
+  const params = new URLSearchParams();
+  const fileQs = options.fileQs || options.avatar_file_qs;
+  if (fileQs) {
+    const signed = new URLSearchParams(String(fileQs));
+    signed.forEach((value, key) => params.set(key, value));
+  } else if (options.token) {
+    params.set('token', String(options.token));
+  }
+  if (options.version != null && String(options.version) !== '') {
+    params.set('v', String(options.version));
+  }
+  const query = params.toString();
+  if (!query) return avatarUrl;
+  return `${avatarUrl}${String(avatarUrl).includes('?') ? '&' : '?'}${query}`;
+}
+
+const API_BASE = import.meta.env?.VITE_API_BASE || '/api';
 
 export class ApiError extends Error {
   constructor(message, status, data) {
@@ -68,7 +145,13 @@ export async function apiFetch(path, options = {}) {
     } catch {
       // 非 JSON 响应体
     }
-    const message = (data && (data.message || data.error || data.detail)) || `请求失败（HTTP ${res.status}）`;
+    const rawDetail = data && (data.message || data.error || data.detail);
+    const message = Array.isArray(rawDetail)
+      ? (rawDetail[0]?.msg || rawDetail[0]?.message || rawDetail[0] || `请求失败（HTTP ${res.status}）`)
+      : (typeof rawDetail === 'string' && rawDetail ? rawDetail : `请求失败（HTTP ${res.status}）`);
+    if (res.status === 401 && auth) {
+      handleAuthExpired();
+    }
     throw new ApiError(message, res.status, data);
   }
 
@@ -90,10 +173,18 @@ export const api = {
   del: (path, options) => apiFetch(path, { ...options, method: 'DELETE' }),
 };
 
-// 认证接口
+// 认证接口（登录/注册/验证码均为公开接口，不带 JWT）
 export const authApi = {
-  login: (payload) => api.post('/auth/login', payload),
-  register: (payload) => api.post('/auth/register', payload),
+  captcha: () => api.get('/auth/captcha', { auth: false }),
+  login: (payload) => api.post('/auth/login', payload, { auth: false }),
+  register: (payload) => api.post('/auth/register', payload, { auth: false }),
+  registerVerify: (payload) => api.post('/auth/register/verify', payload, { auth: false }),
+  loginCode: (payload) => api.post('/auth/login/code', payload, { auth: false }),
+  loginCodeVerify: (payload) => api.post('/auth/login/code/verify', payload, { auth: false }),
+  forgot: (payload) => api.post('/auth/forgot', payload, { auth: false }),
+  reset: (payload) => api.post('/auth/reset', payload, { auth: false }),
+  googleBind: (payload) => api.post('/auth/oauth/google/bind', payload, { auth: false }),
+  googleExchange: (payload) => api.post('/auth/oauth/google/exchange', payload, { auth: false }),
   oauthGoogleUrl: () => `${API_BASE}/auth/oauth/google`,
   // 后端没有 /auth/logout 端点（JWT 无状态）：前端本地清理所有 myfund_* 即可
   logout: () => {
@@ -103,13 +194,141 @@ export const authApi = {
   },
 };
 
+function normalizeInteger(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.trunc(number) : undefined;
+}
+
+/** 统一解析 /user/me，兼容直接返回用户对象或 { user } 包装。 */
+export function normalizeUserResponse(payload) {
+  const data = payload?.data && typeof payload.data === 'object' ? payload.data : null;
+  const nestedUser = payload?.user ?? data?.user;
+  const candidate = nestedUser ?? data ?? payload;
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return {};
+  const normalized = { ...candidate };
+  const rawRole = candidate.role ?? payload?.role ?? data?.role;
+  const role = rawRole === 'admin' || rawRole === 'user'
+    ? rawRole
+    : undefined;
+  const rawBalance = candidate.balance ?? data?.balance ?? payload?.balance;
+  const balance = normalizeInteger(rawBalance);
+  if (balance !== undefined) normalized.balance = balance;
+  normalized.preferences = {
+    ...DEFAULT_USER_PREFERENCES,
+    ...(candidate.preferences && typeof candidate.preferences === 'object' ? candidate.preferences : {}),
+  };
+  if (normalized.preferences.theme !== 'dark') normalized.preferences.theme = 'light';
+  if (normalized.preferences.language !== 'en') normalized.preferences.language = 'zh';
+  if (typeof normalized.preferences.agent_persona !== 'string') normalized.preferences.agent_persona = '';
+  normalized.avatar_type = candidate.avatar_type === 'image' ? 'image' : 'text';
+  normalized.avatar_text = candidate.avatar_text ?? '';
+  normalized.avatar_color = candidate.avatar_color || '#111111';
+  const rawAvatarUrl = candidate.avatar_url ?? null;
+  normalized.avatar_url = isAccessibleAvatarUrl(rawAvatarUrl) ? rawAvatarUrl : null;
+  normalized.display_name = candidate.display_name ?? candidate.name ?? candidate.username ?? '';
+  normalized.google_sub = candidate.google_sub ?? null;
+  return role ? { ...normalized, role } : normalized;
+}
+
+export function readCachedUser() {
+  try {
+    const raw = localStorage.getItem(USER_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return normalizeUserResponse(parsed);
+  } catch {
+    return {};
+  }
+}
+
+export const USER_CHANGED = 'myfund-user-changed';
+
+export function notifyUserChanged() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(USER_CHANGED));
+  }
+}
+
+export function cacheUser(user) {
+  const current = readCachedUser();
+  const next = { ...current, ...normalizeUserResponse(user) };
+  const balance = normalizeInteger(next.balance);
+  if (balance !== undefined) next.balance = balance;
+  try {
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // 忽略本地存储错误
+  }
+  notifyUserChanged();
+  return next;
+}
+
+/** 登录/注册验证成功后写入 token + myfund_user，兼容 email/username。无 token 返回 null。 */
+export function persistAuthSession(data, fallbackName = '') {
+  const token = data?.token || data?.access_token || data?.jwt;
+  if (!token) return null;
+  setToken(token);
+  const username = typeof data?.username === 'string' ? data.username.trim() : '';
+  const email = typeof data?.email === 'string' ? data.email.trim() : '';
+  const name = username || email || String(fallbackName || '').trim();
+  cacheUser({
+    id: data?.id,
+    email,
+    username,
+    name,
+    display_name: name,
+    balance: data?.balance,
+  });
+  return token;
+}
+
+async function uploadUserAvatar(file) {
+  const body = new FormData();
+  body.append('file', file);
+  const result = await api.post('/user/avatar', body);
+  const rawUrl = result?.avatar_url ?? result?.url ?? PUBLIC_AVATAR_URL;
+  const avatarUrl = isAccessibleAvatarUrl(rawUrl) ? rawUrl : PUBLIC_AVATAR_URL;
+  const avatarUpdatedAt = Date.now();
+  cacheUser({
+    avatar_type: 'image',
+    avatar_url: avatarUrl,
+    avatar_updated_at: avatarUpdatedAt,
+  });
+  return { ...result, avatar_type: 'image', avatar_url: avatarUrl, avatar_updated_at: avatarUpdatedAt };
+}
+
+export const userApi = {
+  me: () => api.get('/user/me').then((payload) => cacheUser(payload)),
+  profile: () => api.get('/user/me').then((payload) => cacheUser(payload)),
+  patch: (payload) => api.patch('/user/me', payload).then((response) => cacheUser(response)),
+  patchPreferences: (preferences) => api.patch('/user/me', { preferences }).then((response) => cacheUser(response)),
+  password: (payload) => api.put('/user/password', payload),
+  changePassword: (payload) => api.put('/user/password', payload),
+  avatar: (file) => uploadUserAvatar(file),
+  uploadAvatar: (file) => uploadUserAvatar(file),
+  points: () => api.get('/user/points'),
+  pointsSummary: () => api.get('/user/points'),
+  transactions: (filters = {}) => {
+    const params = new URLSearchParams();
+    ['type', 'date_from', 'date_to', 'min_points', 'max_points', 'page', 'page_size'].forEach((key) => {
+      if (filters[key] !== undefined && filters[key] !== null && String(filters[key]) !== '') {
+        params.set(key, String(filters[key]));
+      }
+    });
+    const query = params.toString();
+    return api.get(`/user/points/transactions${query ? `?${query}` : ''}`);
+  },
+};
+
 // 自选列表接口（与后端 watchlist.py 契约一致：type/symbol/name/market/group_id）
 export const watchlistApi = {
   list: (type) => api.get(`/watchlist?type=${encodeURIComponent(type)}`),
-  listByGroup: (groupId) =>
-    groupId != null
-      ? api.get(`/watchlist?group_id=${encodeURIComponent(groupId)}`)
-      : api.get('/watchlist'),
+  listByGroup: (groupId, type) => {
+    const params = [];
+    if (groupId != null) params.push(`group_id=${encodeURIComponent(groupId)}`);
+    if (type) params.push(`type=${encodeURIComponent(type)}`);
+    return api.get(`/watchlist${params.length ? `?${params.join('&')}` : ''}`);
+  },
   add: (payload) => api.post('/watchlist', payload),
   remove: (id) => api.del(`/watchlist/${id}`),
 };
@@ -121,16 +340,221 @@ export const watchlistGroupApi = {
   remove: (id) => api.del(`/watchlist/groups/${id}`),
 };
 
+/** 解析 /templates 列表；card_config 原样透传（引导卡渲染依赖该字段）。 */
+export function parseTemplatesList(data) {
+  const items = Array.isArray(data) ? data : data?.items ?? data?.templates;
+  if (!Array.isArray(items)) return [];
+  return items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const raw = item.card_config;
+    const card_config = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+    return { ...item, card_config };
+  });
+}
+
+// 策略模板管理接口（模板写操作由后端校验 admin 权限）
+export const templatesApi = {
+  list: (category) => {
+    const query = category ? `?category=${encodeURIComponent(category)}` : '';
+    return api.get(`/templates${query}`);
+  },
+  create: (payload) => api.post('/templates', payload),
+  update: (id, payload) => api.put(`/templates/${encodeURIComponent(id)}`, payload),
+  remove: (id) => api.del(`/templates/${encodeURIComponent(id)}`),
+};
+
+// 模型管理接口；列表对已登录用户开放，写操作由后端校验 admin 权限。
+export const modelsApi = {
+  list: () => api.get('/models'),
+  create: (payload) => api.post('/models', payload),
+  update: (id, payload) => api.put(`/models/${encodeURIComponent(id)}`, payload),
+  remove: (id) => api.del(`/models/${encodeURIComponent(id)}`),
+};
+
+// Agent harness 约束文件管理接口；所有操作由后端校验 admin 权限。
+export const agentsFilesApi = {
+  list: () => api.get('/admin/agents-files'),
+  get: (role) => api.get(`/admin/agents-files/${encodeURIComponent(role)}`),
+  update: (role, content) => api.put(`/admin/agents-files/${encodeURIComponent(role)}`, { content }),
+};
+
+// 分析框架指南管理接口；所有操作由后端校验 admin 权限。
+export const guidesFilesApi = {
+  list: () => api.get('/admin/guides-files'),
+  get: (name) => api.get(`/admin/guides-files/${encodeURIComponent(name)}`),
+  update: (name, content) => api.put(`/admin/guides-files/${encodeURIComponent(name)}`, { content }),
+};
+
+// 全局硬约束文件管理接口；所有操作由后端校验 admin 权限。
+export const hardRulesApi = {
+  get: () => api.get('/admin/hard-rules'),
+  update: (content) => api.put('/admin/hard-rules', { content }),
+};
+
+// fin-data / iFund 数据索引管理接口；所有操作由后端校验 admin 权限。
+export const indexFilesApi = {
+  get: () => api.get('/admin/index-files'),
+  update: (content) => api.put('/admin/index-files', { content }),
+};
+
+// 管理员用户与点数接口。
+// list 契约：{ items, total }；兼容旧版裸数组或仅有 items。
+// stats 契约：GET /api/admin/users/stats（与 list 同属 admin 命名空间）。
+export const adminUsersApi = {
+  list: ({ q, limit, offset } = {}) => {
+    const params = new URLSearchParams();
+    if (q != null && String(q).trim()) params.set('q', String(q).trim());
+    if (limit != null) params.set('limit', String(limit));
+    if (offset != null) params.set('offset', String(offset));
+    const query = params.toString();
+    return api.get(`/admin/users${query ? `?${query}` : ''}`);
+  },
+  stats: () => api.get('/admin/users/stats'),
+  patch: (id, payload) => api.patch(`/admin/users/${encodeURIComponent(id)}`, payload),
+  points: (id, payload) => api.post(`/admin/users/${encodeURIComponent(id)}/points`, payload),
+};
+
 export const searchLocalApi = {
-  search: (q, limit = 10) =>
-    api.get(`/search/local?q=${encodeURIComponent(q)}&limit=${limit}`),
+  search: (q, limit = 10, type) => {
+    const params = new URLSearchParams();
+    params.set('q', q);
+    params.set('limit', String(limit));
+    if (type) params.set('type', String(type));
+    return api.get(`/search/local?${params.toString()}`);
+  },
+};
+
+const MOCK_FUND_DISCLAIMER =
+  '净值估算仅供参考，实际涨跌幅以基金公司公布为准，不构成投资建议';
+
+/** 后端 /watchlist/funds 未就绪时的联调样例（仅 404/501/网络失败时回退） */
+const MOCK_FUND_WATCHLIST = {
+  updated_at: '2026-08-29T15:00:00+08:00',
+  stale: true,
+  items: [
+    {
+      id: 'mock-000001',
+      code: '000001',
+      name: '华夏成长',
+      nav: 1.2345,
+      nav_date: '2026-08-28',
+      change: 0.0123,
+      change_pct: 1.01,
+      ret_3m: 4.56,
+      ret_6m: 8.12,
+      ret_12m: 15.3,
+      est: {
+        est_change_pct: 0.32,
+        est_time: '14:52',
+        strategy: 'equity',
+        alpha: 0.85,
+        confidence: 0.65,
+        bias: 0.42,
+        extra_note: '',
+        breakdown: { top10: 0.21, industry: 0.08, market_adj: 0.03, bond: 0, cash: 0, fx: 0 },
+        disclaimer: MOCK_FUND_DISCLAIMER,
+      },
+    },
+    {
+      id: 'mock-110022',
+      code: '110022',
+      name: '易方达消费行业',
+      nav: 3.8912,
+      nav_date: '2026-08-28',
+      change: -0.0241,
+      change_pct: -0.62,
+      ret_3m: -2.18,
+      ret_6m: 6.44,
+      ret_12m: 21.07,
+      est: {
+        est_change_pct: -0.18,
+        est_time: '14:52',
+        strategy: 'sector',
+        alpha: 1,
+        confidence: 0.75,
+        breakdown: { top10: -0.12, industry: -0.09, market_adj: 0.03, bond: 0, cash: 0, fx: 0 },
+        disclaimer: MOCK_FUND_DISCLAIMER,
+      },
+    },
+    {
+      id: 'mock-000216',
+      code: '000216',
+      name: '华安黄金易ETF联接A',
+      nav: 2.156,
+      nav_date: '2026-08-28',
+      change: 0.018,
+      change_pct: 0.84,
+      ret_3m: 7.21,
+      ret_6m: 18.55,
+      ret_12m: 32.4,
+      est: {
+        est_change_pct: 0.41,
+        est_time: '16:14',
+        strategy: 'gold',
+        confidence: 0.8,
+        extra_note: '盘中估算，以基金公司晚间公布净值为准',
+        breakdown: { top10: 0, industry: 0, market_adj: 0, bond: 0, cash: 0.01, fx: 0.02 },
+        disclaimer: MOCK_FUND_DISCLAIMER,
+      },
+    },
+    {
+      id: 'mock-003003',
+      code: '003003',
+      name: '华夏现金增利货币A',
+      nav: 1.0001,
+      nav_date: '2026-08-29',
+      change: 0.0001,
+      change_pct: 0.01,
+      ret_3m: 0.42,
+      ret_6m: 0.85,
+      ret_12m: 1.71,
+      est: null,
+    },
+  ],
+};
+
+function shouldFallbackFundList(err) {
+  return err?.status === 404 || err?.status === 501 || err?.status === 0;
+}
+
+/** 列表 / 单只估算 JSON 原样透传（bias / extra_note / alpha / confidence 等新字段无需再解析）。 */
+export const watchlistFundsApi = {
+  list: async (groupId) => {
+    const path =
+      groupId != null
+        ? `/watchlist/funds?group_id=${encodeURIComponent(groupId)}`
+        : '/watchlist/funds';
+    try {
+      return await api.get(path);
+    } catch (err) {
+      if (shouldFallbackFundList(err)) {
+        return { ...MOCK_FUND_WATCHLIST, mock: true };
+      }
+      throw err;
+    }
+  },
+  estimate: async (code) => {
+    try {
+      return await api.get(`/watchlist/funds/${encodeURIComponent(code)}/estimate`);
+    } catch (err) {
+      if (shouldFallbackFundList(err)) {
+        const hit = MOCK_FUND_WATCHLIST.items.find((x) => x.code === String(code));
+        return hit?.est
+          ? { code: String(code), ...hit.est }
+          : { code: String(code), error: 'unavailable' };
+      }
+      throw err;
+    }
+  },
 };
 
 export const watchlistQuotesApi = {
-  list: (groupId) =>
-    groupId != null
-      ? api.get(`/watchlist/quotes?group_id=${encodeURIComponent(groupId)}`)
-      : api.get('/watchlist/quotes'),
+  list: (groupId, type) => {
+    const params = [];
+    if (groupId != null) params.push(`group_id=${encodeURIComponent(groupId)}`);
+    if (type) params.push(`type=${encodeURIComponent(type)}`);
+    return api.get(`/watchlist/quotes${params.length ? `?${params.join('&')}` : ''}`);
+  },
 };
 
 // 行情 / 诊断接口
@@ -163,15 +587,15 @@ export function toMarketSymbol(code) {
 
 export const MODEL_STORAGE_KEY = 'myfund_model';
 export const MODEL_OPTIONS = [
-  { id: 'flash', label: 'myfund flash' },
-  { id: 'pro', label: 'myfund Pro' },
-  { id: 'auto', label: '自动' },
+  { id: 'flash', value: 'flash', label: 'myfund flash' },
+  { id: 'pro', value: 'pro', label: 'myfund Pro' },
+  { id: 'auto', value: 'auto', label: '自动', isAuto: true },
 ];
 
 export function readStoredModel() {
   try {
     const raw = localStorage.getItem(MODEL_STORAGE_KEY);
-    if (raw === 'pro' || raw === 'flash' || raw === 'auto') return raw;
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
   } catch {
     // 忽略
   }
@@ -179,7 +603,7 @@ export function readStoredModel() {
 }
 
 export function persistModel(id) {
-  const next = id === 'pro' || id === 'flash' || id === 'auto' ? id : 'flash';
+  const next = String(id ?? '').trim() || 'flash';
   try {
     localStorage.setItem(MODEL_STORAGE_KEY, next);
   } catch {
@@ -212,8 +636,9 @@ export const chatApi = {
     if (!res.ok) throw new ApiError(`附件读取失败（HTTP ${res.status}）`, res.status, null);
     return res.blob();
   },
-  // 轮询诊断任务状态：{ job_id, session_id, status, answer, events, clarification?, proposal_id? }
+  // 轮询诊断任务状态：{ job_id, session_id, status, answer, events, ask_user?, clarification?, proposal_id? }
   status: (jobId) => api.get(`/chat/jobs/${encodeURIComponent(jobId)}`),
+  stop: (sessionId) => api.post(`/chat/sessions/${encodeURIComponent(sessionId)}/stop`, {}),
   session: (sessionId) => api.get(`/chat/sessions/${encodeURIComponent(sessionId)}`),
   listSessions: () => api.get('/chat/sessions'),
   patchSession: (sessionId, payload) =>

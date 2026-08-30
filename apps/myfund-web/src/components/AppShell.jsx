@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Sidebar from './Sidebar.jsx';
+import { useTranslation } from '../lib/i18n.js';
 import {
   SIDEBAR_MAX,
   SIDEBAR_MIN,
@@ -137,6 +138,7 @@ function useSidebarFabScrollIdle(enabled) {
 }
 
 export default function AppShell({ children, mainClassName = '' }) {
+  const { t } = useTranslation();
   const mobile = useMobileSidebar();
   const [collapsed, setCollapsed] = useState(() => initialSidebarCollapsed({
     isMobile: typeof window !== 'undefined' && window.matchMedia(SIDEBAR_MOBILE_MQ).matches,
@@ -231,7 +233,7 @@ export default function AppShell({ children, mainClassName = '' }) {
         <button
           type="button"
           className={`sidebar-fab${fabHidden ? ' is-hidden' : ''}`}
-          aria-label="打开侧栏"
+          aria-label={t('nav.expandSidebar')}
           aria-expanded="false"
           onClick={() => {
             wakeFab();
@@ -245,7 +247,7 @@ export default function AppShell({ children, mainClassName = '' }) {
         <button
           type="button"
           className="sidebar-mask"
-          aria-label="关闭侧栏"
+          aria-label={t('common.close')}
           onClick={() => setCollapsedAndMaybePersist(true)}
         />
       )}
@@ -263,7 +265,7 @@ export default function AppShell({ children, mainClassName = '' }) {
           className="sidebar-resize"
           role="separator"
           aria-orientation="vertical"
-          aria-label="调节侧栏宽度"
+          aria-label={t('common.adjustWidth')}
           aria-valuemin={SIDEBAR_MIN}
           aria-valuemax={SIDEBAR_MAX}
           aria-valuenow={sidebarWidth}

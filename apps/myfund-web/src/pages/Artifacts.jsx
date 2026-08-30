@@ -29,6 +29,7 @@ import {
   treeWidthPx,
   writeCollapsedPref,
 } from '../lib/artifactsLayout.js';
+import { useTranslation } from '../lib/i18n.js';
 import '../styles/artifacts.css';
 import '../styles/automations.css';
 
@@ -116,10 +117,12 @@ function TreeNode({ node, depth, selected, expanded, onPick, onToggle }) {
           <span className="art-chevron-gap" />
         )}
         <FileGlyph ext={ext} dir={isDir} />
-        <span className="art-node-name">{node.name}</span>
-        {node.mtime != null && (
-          <span className="art-node-mtime">{fmtMtime(node.mtime)}</span>
-        )}
+        <span className="art-node-main">
+          <span className="art-node-name">{node.name}</span>
+          {node.mtime != null && (
+            <span className="art-node-mtime">{fmtMtime(node.mtime)}</span>
+          )}
+        </span>
       </button>
       {isDir && open && (node.children || []).map((child) => (
         <TreeNode
@@ -137,6 +140,7 @@ function TreeNode({ node, depth, selected, expanded, onPick, onToggle }) {
 }
 
 function PreviewBody({ file, read }) {
+  const { t } = useTranslation();
   const ext = (read?.ext || extOf(file?.name || '')).toLowerCase();
   if (read?.isBinary || IMG_EXTS.has(ext)) {
     return (
@@ -162,16 +166,27 @@ function PreviewBody({ file, read }) {
     return (
       <iframe
         className="art-preview-html"
-        sandbox="allow-scripts"
+        sandbox="allow-same-origin"
         srcDoc={read.content || ''}
         title={file.name}
+        onLoad={(e) => {
+          try {
+            const doc = e.currentTarget.contentDocument;
+            if (doc && doc.body) {
+              const h = Math.min(Math.max(doc.body.scrollHeight, 420), 5200);
+              e.currentTarget.style.height = `${h}px`;
+            }
+          } catch {
+            /* cross-origin 兜底：保持 CSS min-height */
+          }
+        }}
       />
     );
   }
   if (CODE_EXTS.has(ext)) {
     return <pre className="art-code">{read.content || ''}</pre>;
   }
-  return <div className="art-preview-empty">该类型暂不支持预览</div>;
+  return <div className="art-preview-empty">{t('artifacts.unsupported')}</div>;
 }
 
 function useMobileArtifacts() {
@@ -188,6 +203,7 @@ function useMobileArtifacts() {
 }
 
 export default function Artifacts() {
+  const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
   const pendingPathRef = useRef(readArtifactsPathQuery(location.search));
@@ -247,12 +263,12 @@ export default function Artifacts() {
         );
       });
     } catch (err) {
-      setError(err.message || '产物目录加载失败');
+      setError(err.message || t('artifacts.treeLoadFailed'));
       setTree({ root: 'artifacts', children: [] });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   const pick = useCallback(async (node, { keepRunId = false } = {}) => {
     if (!keepRunId && readArtifactsRunIdQuery(location.search) != null) {
@@ -271,12 +287,12 @@ export default function Artifacts() {
       const data = await artifactsApi.read(node.path);
       setRead(data);
     } catch (err) {
-      setError(err.message || '读取失败');
+      setError(err.message || t('artifacts.readFailed'));
       setRead(null);
     } finally {
       setReading(false);
     }
-  }, [location.pathname, location.search, navigate]);
+  }, [location.pathname, location.search, navigate, t]);
 
   useEffect(() => {
     loadTree();
@@ -295,14 +311,14 @@ export default function Artifacts() {
       });
       pick(node, { keepRunId: true });
     } else {
-      setError((prev) => prev || `未找到产物：${path}`);
+      setError((prev) => prev || t('artifacts.notFound', { path }));
     }
     pendingPathRef.current = '';
     const nextSearch = stripPathQuery(location.search);
     if (location.search !== nextSearch) {
       navigate({ pathname: location.pathname, search: nextSearch }, { replace: true });
     }
-  }, [loading, tree, pick, navigate, location.pathname, location.search]);
+  }, [loading, tree, pick, navigate, location.pathname, location.search, t]);
 
   useEffect(() => {
     if (!selected || selected.type !== 'file') {
@@ -346,16 +362,16 @@ export default function Artifacts() {
   }, []);
 
   const crumbs = useMemo(() => {
-    if (!selected?.path) return [{ label: '产物', path: '' }];
+    if (!selected?.path) return [{ label: t('artifacts.title'), path: '' }];
     const parts = selected.path.split('/').filter(Boolean);
-    const items = [{ label: '产物', path: '' }];
+    const items = [{ label: t('artifacts.title'), path: '' }];
     let acc = '';
     parts.forEach((p) => {
       acc = acc ? `${acc}/${p}` : p;
       items.push({ label: p, path: acc });
     });
     return items;
-  }, [selected]);
+  }, [selected, t]);
 
   const goCrumb = (path) => {
     if (!path) {
@@ -423,15 +439,15 @@ export default function Artifacts() {
               <button
                 type="button"
                 className="art-icon-btn"
-                aria-label="打开目录"
+                aria-label={t('common.openDirectory')}
                 onClick={() => setCollapsedAndMaybePersist(false)}
               >
                 <FileGlyph dir />
               </button>
             )}
             <div>
-              <h1 className="page-title">产物</h1>
-              <nav className="art-crumb" aria-label="路径">
+              <h1 className="page-title">{t('artifacts.title')}</h1>
+              <nav className="art-crumb" aria-label={t('artifacts.path')}>
                 {crumbs.map((c, i) => (
                   <span key={`${c.path}-${i}`}>
                     {i > 0 && <span className="art-crumb-sep">/</span>}
@@ -444,7 +460,7 @@ export default function Artifacts() {
             </div>
           </div>
           <button type="button" className="art-refresh" onClick={loadTree} disabled={loading}>
-            刷新
+            {t('artifacts.refresh')}
           </button>
         </div>
 
@@ -462,7 +478,7 @@ export default function Artifacts() {
             <button
               type="button"
               className="art-mask"
-              aria-label="关闭目录"
+              aria-label={t('common.closeDirectory')}
               onClick={() => setCollapsedAndMaybePersist(true)}
             />
           )}
@@ -477,7 +493,7 @@ export default function Artifacts() {
                   <button
                     type="button"
                     className="art-icon-btn"
-                    aria-label="展开目录"
+                    aria-label={t('common.expandDirectory')}
                     onClick={() => setCollapsedAndMaybePersist(false)}
                   >
                     <FileGlyph dir />
@@ -486,7 +502,7 @@ export default function Artifacts() {
                 <button
                   type="button"
                   className="art-icon-btn"
-                  aria-label={collapsed ? '展开目录' : '收起目录'}
+                  aria-label={collapsed ? t('common.expandDirectory') : t('common.collapseDirectory')}
                   onClick={() => setCollapsedAndMaybePersist(!collapsed)}
                 >
                   {collapsed ? '»' : '«'}
@@ -499,7 +515,7 @@ export default function Artifacts() {
                       <i /><i /><i /><i /><i />
                     </div>
                   )}
-                  {!loading && empty && <div className="art-tree-empty">暂无产物</div>}
+                  {!loading && empty && <div className="art-tree-empty">{t('artifacts.empty')}</div>}
                   {!loading && !empty && children.map((node) => (
                     <TreeNode
                       key={node.path}
@@ -521,7 +537,7 @@ export default function Artifacts() {
               className="art-resize"
               role="separator"
               aria-orientation="vertical"
-              aria-label="调节目录宽度"
+              aria-label={t('artifacts.directoryWidth')}
               aria-valuemin={200}
               aria-valuemax={420}
               aria-valuenow={treeWidth}
@@ -535,7 +551,7 @@ export default function Artifacts() {
 
           <section className="art-preview">
             {!fileSelected && (
-              <div className="art-preview-empty">从左侧选择一个文件</div>
+              <div className="art-preview-empty">{t('artifacts.selectFile')}</div>
             )}
             {fileSelected && (
               <>
@@ -578,19 +594,19 @@ export default function Artifacts() {
                   )}
                   {showConfirmDone && (
                     <div className="art-confirm-done">
-                      已确认：{confirmRun.confirm_answer || '—'}
+                      {t('artifacts.confirm', { answer: confirmRun.confirm_answer || '—' })}
                     </div>
                   )}
                   {showProposalDone && (
                     <div className="art-confirm-done art-proposal-done">
-                      {proposalStatus === 'ignored' ? '已忽略' : '已采纳'}
+                      {proposalStatus === 'ignored' ? t('chat.ignored') : t('chat.applied')}
                     </div>
                   )}
                   <div className="art-preview-body">
-                    {reading && <div className="art-preview-empty">加载中…</div>}
+                    {reading && <div className="art-preview-empty">{t('artifacts.loading')}</div>}
                     {!reading && read && <PreviewBody file={selected} read={read} />}
                     {!reading && !read && error && (
-                      <div className="art-preview-empty">无法预览该文件</div>
+                      <div className="art-preview-empty">{t('artifacts.unablePreview')}</div>
                     )}
                   </div>
                 </div>
