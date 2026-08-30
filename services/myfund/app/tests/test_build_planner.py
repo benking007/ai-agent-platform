@@ -76,7 +76,7 @@ def _llm_ok(answer):
 
 
 class GeneratePromptTests(unittest.TestCase):
-    @patch("app.automation_runner.invoke_agim_ask")
+    @patch("app.automation_runner.invoke_agent")
     def test_four_sections_role_creator_and_notify_hint(self, mock_ask):
         mock_ask.return_value = _llm_ok(FOUR)
         out = generate_prompt(_task())
@@ -89,13 +89,22 @@ class GeneratePromptTests(unittest.TestCase):
         kwargs = mock_ask.call_args
         self.assertEqual(kwargs.kwargs.get("role") or kwargs[1].get("role"), "creator")
 
-    @patch("app.automation_runner.invoke_agim_ask")
+    @patch("app.automation_runner.invoke_agent")
     def test_llm_failure_raises(self, mock_ask):
         mock_ask.return_value = {"ok": False, "answer": "", "error": "boom"}
         with self.assertRaises(RuntimeError):
             generate_prompt(_task())
 
-    @patch("app.automation_runner.invoke_agim_ask")
+    @patch("app.automation_runner.invoke_agent")
+    def test_missing_headings_falls_back_to_template(self, mock_ask):
+        mock_ask.return_value = _llm_ok("随便写点没有四段标题的话")
+        out = generate_prompt(_task())
+        self.assertIn("目标", out)
+        self.assertIn("任务内容", out)
+        self.assertIn("自检方式", out)
+        self.assertIn("输出约束", out)
+
+    @patch("app.automation_runner.invoke_agent")
     def test_template_prompt_skips_llm(self, mock_ask):
         out = generate_prompt(_task(), template_prompt=FOUR)
         mock_ask.assert_not_called()
@@ -112,9 +121,12 @@ class PlanTaskPackageTests(unittest.TestCase):
         dest2 = Path(_tasks) / "202"
         if dest2.exists():
             shutil.rmtree(dest2, ignore_errors=True)
+        dest3 = Path(_tasks) / "303"
+        if dest3.exists():
+            shutil.rmtree(dest3, ignore_errors=True)
 
     @patch("app.build_planner._dry_run_fetch", return_value={"ok": True})
-    @patch("app.automation_runner.invoke_agim_ask")
+    @patch("app.automation_runner.invoke_agent")
     def test_mock_llm_writes_package_and_params(self, mock_ask, _dry):
         mock_ask.return_value = _llm_ok(json.dumps(LLM_PARAMS, ensure_ascii=False))
         out = plan_task_package(_task())
@@ -161,7 +173,7 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertTrue(payload["data"]["hit"])
 
-    @patch("app.automation_runner.invoke_agim_ask")
+    @patch("app.automation_runner.invoke_agent")
     def test_llm_missing_params_not_planned(self, mock_ask):
         mock_ask.return_value = _llm_ok(
             json.dumps({"symbol": None, "threshold": None}, ensure_ascii=False)
@@ -182,7 +194,7 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertEqual((dest / "README.md").read_text(encoding="utf-8"), "hand-made")
 
     @patch("app.build_planner._dry_run_fetch", return_value={"ok": True})
-    @patch("app.automation_runner.invoke_agim_ask")
+    @patch("app.automation_runner.invoke_agent")
     def test_py_compile_failure_not_planned(self, mock_ask, _dry):
         mock_ask.return_value = _llm_ok(json.dumps(LLM_PARAMS, ensure_ascii=False))
 
@@ -196,7 +208,7 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertFalse((Path(_tasks) / "101").exists())
 
     @patch("app.build_planner._dry_run_fetch")
-    @patch("app.automation_runner.invoke_agim_ask")
+    @patch("app.automation_runner.invoke_agent")
     def test_dry_run_failure_not_planned(self, mock_ask, mock_dry):
         mock_ask.return_value = _llm_ok(json.dumps(LLM_PARAMS, ensure_ascii=False))
         mock_dry.return_value = {"ok": False, "error": "upstream timeout"}
@@ -212,7 +224,7 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertFalse(out["planned"])
 
     @patch("app.build_planner._dry_run_fetch", return_value={"ok": True})
-    @patch("app.automation_runner.invoke_agim_ask")
+    @patch("app.automation_runner.invoke_agent")
     def test_w1_pipeline_event_and_judge(self, mock_ask, _dry):
         mock_ask.return_value = _llm_ok(
             json.dumps(
@@ -245,6 +257,44 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertEqual(pkg["params"]["symbol"], "AAPL")
         self.assertEqual(pkg["params"]["market"], "US")
         self.assertTrue((Path(out["package_path"]) / "scripts" / "compute_event.py").is_file())
+
+    def test_f1_copies_preset_scripts_and_injects_user_id(self):
+        dest = Path(_tasks) / "303"
+        if dest.exists():
+            shutil.rmtree(dest, ignore_errors=True)
+        out = plan_task_package(
+            _task(
+                tid=303,
+                task_type="F1_FUND_PREVIEW",
+                name="基金盘前解读",
+                description="穿透早报",
+                symbols=[],
+                user_id=7,
+            )
+        )
+        self.assertTrue(out["planned"], out)
+        pkg = json.loads(
+            (Path(out["package_path"]) / "task.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            pkg["pipeline"],
+            [
+                "fetch_watchlist_funds.py",
+                "fetch_fund_profiles.py",
+                "fetch_market_quotes.py",
+                "compute_exposure.py",
+                "render_report.py",
+            ],
+        )
+        self.assertIsNone(pkg["judge"])
+        self.assertTrue(pkg["needs_harness"])
+        self.assertEqual(pkg["harness_role"], "executor")
+        self.assertEqual(pkg["timeout_sec"], 180)
+        self.assertEqual(pkg["params"]["user_id"], 7)
+        self.assertTrue(
+            (Path(out["package_path"]) / "scripts" / "fetch_watchlist_funds.py").is_file()
+        )
+        self.assertTrue((Path(out["package_path"]) / "scripts" / "_common.py").is_file())
 
 
 if __name__ == "__main__":

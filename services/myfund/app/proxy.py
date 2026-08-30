@@ -19,9 +19,10 @@ import re
 from datetime import date, timedelta
 
 import httpx
-from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from . import config
+from .auth import get_current_user
 
 _PERIOD_MAP = {
     "1": "1m",
@@ -32,7 +33,7 @@ _PERIOD_MAP = {
 }
 _BARS_PER_DAY = {"1": 240, "5": 48, "15": 16, "30": 8, "60": 4}
 
-router = APIRouter(tags=["proxy"])
+router = APIRouter(tags=["proxy"], dependencies=[Depends(get_current_user)])
 
 _TIMEOUT = config.HTTP_TIMEOUT
 _DOSSIER_TIMEOUT = config.HTTP_DOSSIER_TIMEOUT
@@ -195,9 +196,76 @@ def _map_basic_items(data) -> list[dict]:
                 "name": row.get("name") or "",
                 "ts_code": ts_code,
                 "market": row.get("market") or "",
+                "type": "stock",
             }
         )
     return out
+
+
+def _map_etf_items(data) -> list[dict]:
+    raw = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        ts_code = str(row.get("ts_code") or "")
+        symbol = str(row.get("symbol") or ts_code.split(".")[0] or "")
+        if not symbol:
+            continue
+        exchange = str(row.get("exchange") or "")
+        if not exchange and "." in ts_code:
+            exchange = ts_code.split(".")[-1]
+        out.append(
+            {
+                "symbol": symbol,
+                "name": row.get("csname") or row.get("extname") or row.get("name") or "",
+                "ts_code": ts_code,
+                "market": exchange or "CN",
+                "type": "fund",
+            }
+        )
+    return out
+
+
+async def _search_etf_by_code(body: str) -> list[dict]:
+    for suffix in (".SH", ".SZ"):
+        data = await _proxy_get(
+            "/api/v1/tushare/etf/basic",
+            {"ts_code": f"{body}{suffix}", "list_status": "L", "limit": 1},
+        )
+        items = _map_etf_items(data)
+        if items:
+            return items
+    return []
+
+
+async def _search_etf_by_name(raw: str, limit: int) -> list[dict]:
+    needle = raw.lower()
+    matched: list[dict] = []
+    seen: set[str] = set()
+    for exchange in ("SH", "SZ"):
+        try:
+            data = await _proxy_get(
+                "/api/v1/tushare/etf/basic",
+                {"exchange": exchange, "list_status": "L", "limit": 5000},
+            )
+        except HTTPException:
+            continue
+        for item in _map_etf_items(data):
+            key = str(item.get("ts_code") or item.get("symbol") or "")
+            name = str(item.get("name") or "").lower()
+            symbol = str(item.get("symbol") or "").lower()
+            if needle not in name and needle not in symbol:
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            matched.append(item)
+            if len(matched) >= limit:
+                return matched
+    return matched
 
 
 @router.get("/api/search")
@@ -205,7 +273,7 @@ async def search_symbols(
     q: str = Query(..., min_length=1, max_length=64),
     limit: int = Query(10, ge=1, le=50),
 ):
-    """代理 fin-data 代码/名称反查：A 股 stock/basic + 港股 hk/basic。"""
+    """代理 fin-data 代码/名称反查：A 股 stock/basic + 场内 etf/basic + 港股 hk/basic。"""
     raw = q.strip()
     if not raw:
         raise HTTPException(status_code=400, detail="q 不能为空")
@@ -226,6 +294,10 @@ async def search_symbols(
             items.extend(_map_basic_items(data))
             if items:
                 break
+        if not items:
+            items.extend(await _search_etf_by_code(body))
+            if items:
+                source = "tushare/etf/basic"
     elif re.fullmatch(r"\d{5}", body) or raw.lower().startswith("hk"):
         hk = body.zfill(5) if body.isdigit() else body
         data = await _proxy_get(
@@ -235,11 +307,18 @@ async def search_symbols(
         items.extend(_map_basic_items(data))
         source = "tushare/hk/basic"
     else:
+        stock_limit = max(1, (limit + 1) // 2)
+        etf_limit = max(1, limit - stock_limit)
         data = await _proxy_get(
             "/api/v1/tushare/stock/basic",
-            {"name": raw, "limit": limit},
+            {"name": raw, "limit": stock_limit},
         )
         items.extend(_map_basic_items(data))
+        remain = max(etf_limit, limit - len(items))
+        etf_items = await _search_etf_by_name(raw, remain)
+        if etf_items:
+            items.extend(etf_items)
+            source = "tushare/stock/basic+etf/basic"
 
     return {
         "q": raw,

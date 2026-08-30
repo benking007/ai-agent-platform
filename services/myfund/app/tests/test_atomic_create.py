@@ -173,7 +173,7 @@ class AtomicCreateTests(unittest.TestCase):
         with patch(
             "app.build_service._load_planner",
             return_value=(real_gen, lambda row: {"ok": True}),
-        ), patch("app.automation_runner.invoke_agim_ask") as mock_ask:
+        ), patch("app.automation_runner.invoke_agent") as mock_ask:
             run_build(tid)
         mock_ask.assert_not_called()
 

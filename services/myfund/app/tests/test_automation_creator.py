@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
-"""任务创建者：subprocess 参数、成功四段、失败降级、generate API 走 creator。"""
+"""任务创建者：invoke_agent(role=creator)、成功四段、失败降级、generate API。"""
 from __future__ import annotations
 
-import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,26 +41,13 @@ def tearDownModule():
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.automation_creator import (  # noqa: E402
-    ASK_TIMEOUT_SEC,
     assemble_user_need,
-    build_creator_argv,
     extract_four_sections,
     fallback_task_prompt,
     generate_task_prompt,
 )
 from app.db import init_db  # noqa: E402
 from app.main import app  # noqa: E402
-
-
-class _Proc:
-    def __init__(self, stdout="", stderr="", returncode=0):
-        self.stdout = stdout
-        self.stderr = stderr
-        self.returncode = returncode
-
-
-def _ok_json(answer: str) -> str:
-    return json.dumps({"ok": True, "answer": answer, "tookMs": 12}, ensure_ascii=False)
 
 
 FOUR = (
@@ -96,34 +81,22 @@ class AssembleAndExtractTests(unittest.TestCase):
         self.assertEqual(extract_four_sections("随便写点"), "")
 
 
-class CreatorArgvTests(unittest.TestCase):
-    def test_argv_contains_role_creator(self):
-        argv = build_creator_argv("写一个监测茅台异动的任务")
-        self.assertIn("--role", argv)
-        self.assertEqual(argv[argv.index("--role") + 1], "creator")
-        self.assertIn("--json", argv)
-        self.assertIn("--prompt", argv)
-        self.assertEqual(argv[argv.index("--timeout") + 1], str(ASK_TIMEOUT_SEC))
-
-
 class GenerateTaskPromptTests(unittest.TestCase):
-    @patch("app.automation_creator.subprocess.run")
-    def test_success_four_sections_and_role(self, mock_run):
-        mock_run.return_value = _Proc(_ok_json(FOUR))
+    @patch("app.automation_runner.invoke_agent")
+    def test_success_four_sections_and_role(self, mock_ask):
+        mock_ask.return_value = {"ok": True, "answer": FOUR, "error": ""}
         out = generate_task_prompt(REQ)
         self.assertIn("目标", out)
         self.assertIn("任务内容", out)
         self.assertIn("自检方式", out)
         self.assertIn("输出约束", out)
         self.assertIn("监测茅台异动", out)
-        argv = mock_run.call_args[0][0]
-        self.assertIn("--role", argv)
-        self.assertEqual(argv[argv.index("--role") + 1], "creator")
-        self.assertIn("--json", argv)
+        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "creator")
+        self.assertEqual(mock_ask.call_args.kwargs.get("backend"), "flash")
 
-    @patch("app.automation_creator.subprocess.run")
-    def test_timeout_falls_back_to_template(self, mock_run):
-        mock_run.side_effect = subprocess.TimeoutExpired(cmd="x", timeout=180)
+    @patch("app.automation_runner.invoke_agent")
+    def test_timeout_falls_back_to_template(self, mock_ask):
+        mock_ask.side_effect = RuntimeError("timeout")
         out = generate_task_prompt(REQ)
         self.assertTrue(out)
         self.assertIn("目标", out)
@@ -132,26 +105,24 @@ class GenerateTaskPromptTests(unittest.TestCase):
         self.assertIn("输出约束", out)
         self.assertIn("600519", out)
 
-    @patch("app.automation_creator.subprocess.run")
-    def test_nonzero_exit_falls_back(self, mock_run):
-        mock_run.return_value = _Proc("", returncode=2)
+    @patch("app.automation_runner.invoke_agent")
+    def test_nonzero_exit_falls_back(self, mock_ask):
+        mock_ask.return_value = {"ok": False, "answer": "", "error": "exit=2"}
         out = generate_task_prompt(REQ)
         self.assertTrue(out)
         self.assertIn("目标", out)
         self.assertIn("输出约束", out)
 
-    @patch("app.automation_creator.subprocess.run")
-    def test_ok_false_falls_back(self, mock_run):
-        mock_run.return_value = _Proc(
-            json.dumps({"ok": False, "error": "model down"}), returncode=0
-        )
+    @patch("app.automation_runner.invoke_agent")
+    def test_ok_false_falls_back(self, mock_ask):
+        mock_ask.return_value = {"ok": False, "answer": "", "error": "model down"}
         out = generate_task_prompt(REQ)
         self.assertTrue(out)
         self.assertIn("任务内容", out)
 
-    @patch("app.automation_creator.subprocess.run")
-    def test_empty_answer_falls_back(self, mock_run):
-        mock_run.return_value = _Proc(_ok_json("   "))
+    @patch("app.automation_runner.invoke_agent")
+    def test_empty_answer_falls_back(self, mock_ask):
+        mock_ask.return_value = {"ok": True, "answer": "   ", "error": ""}
         out = generate_task_prompt(REQ)
         self.assertTrue(out)
         self.assertIn("自检方式", out)
@@ -182,9 +153,9 @@ class GenerateApiUsesCreatorTests(unittest.TestCase):
             )
         cls.headers = {"Authorization": f"Bearer {a.json()['token']}"}
 
-    @patch("app.automation_creator.subprocess.run")
-    def test_generate_api_invokes_creator_role(self, mock_run):
-        mock_run.return_value = _Proc(_ok_json(FOUR))
+    @patch("app.automation_runner.invoke_agent")
+    def test_generate_api_invokes_creator_role(self, mock_ask):
+        mock_ask.return_value = {"ok": True, "answer": FOUR, "error": ""}
         res = self.client.post(
             "/api/automations/generate",
             headers=self.headers,
@@ -199,15 +170,13 @@ class GenerateApiUsesCreatorTests(unittest.TestCase):
         prompt = res.json()["prompt"]
         self.assertIn("目标", prompt)
         self.assertIn("任务内容", prompt)
-        argv = mock_run.call_args[0][0]
-        self.assertIn("--role", argv)
-        self.assertEqual(argv[argv.index("--role") + 1], "creator")
+        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "creator")
         listed = self.client.get("/api/automations", headers=self.headers).json()
         self.assertFalse(any(r.get("name") == "监测茅台异动" for r in listed))
 
-    @patch("app.automation_creator.subprocess.run")
-    def test_generate_api_never_500_on_failure(self, mock_run):
-        mock_run.side_effect = RuntimeError("boom")
+    @patch("app.automation_runner.invoke_agent")
+    def test_generate_api_never_500_on_failure(self, mock_ask):
+        mock_ask.side_effect = RuntimeError("boom")
         res = self.client.post(
             "/api/automations/generate",
             headers=self.headers,

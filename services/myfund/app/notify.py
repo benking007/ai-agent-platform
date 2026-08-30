@@ -61,7 +61,7 @@ ILINK_SESSION_EXPIRED = -14
 CONTEXT_TTL_SEC = 30 * 60
 WECHAT_EXPIRED_HINT = "微信 30 分钟激活窗口已过期，请先给机器人发一条消息后再试"
 WECHAT_NO_TOKEN_HINT = (
-    "微信 bot_token 未配置（MYFUND_WECHAT_BOT_TOKEN 或 ~/.agim/wechat-credentials.json）"
+    "微信 bot_token 未配置（MYFUND_WECHAT_BOT_TOKEN 或 data/wechat-credentials.json）"
 )
 ILINK_CHANNEL_VERSION = "1.0.0"
 QQ_TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
@@ -252,15 +252,7 @@ def _wechat_poll_enabled() -> bool:
     return True
 
 
-def resolve_wechat_bot_token() -> Optional[str]:
-    env = (
-        os.getenv("MYFUND_WECHAT_BOT_TOKEN")
-        or getattr(config, "MYFUND_WECHAT_BOT_TOKEN", "")
-        or ""
-    ).strip()
-    if env:
-        return env
-    path = Path(getattr(config, "AGIM_HOME", os.path.expanduser("~/.agim"))) / "wechat-credentials.json"
+def _read_wechat_token_file(path: Path) -> Optional[str]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
@@ -269,6 +261,28 @@ def resolve_wechat_bot_token() -> Optional[str]:
         return None
     token = str(data.get("bot_token") or "").strip()
     return token or None
+
+
+def resolve_wechat_bot_token() -> Optional[str]:
+    """环境变量 > data/wechat-credentials.json > 旧 ~/.agim 路径（不强依赖）。"""
+    env = (
+        os.getenv("MYFUND_WECHAT_BOT_TOKEN")
+        or getattr(config, "MYFUND_WECHAT_BOT_TOKEN", "")
+        or ""
+    ).strip()
+    if env:
+        return env
+    override = (os.getenv("MYFUND_WECHAT_CREDENTIALS_PATH") or "").strip()
+    if override:
+        token = _read_wechat_token_file(Path(override))
+        if token:
+            return token
+    data_path = Path(getattr(config, "SERVICE_DIR", Path("."))) / "data" / "wechat-credentials.json"
+    token = _read_wechat_token_file(data_path)
+    if token:
+        return token
+    legacy = Path.home() / ".agim" / "wechat-credentials.json"
+    return _read_wechat_token_file(legacy)
 
 
 def _ilink_auth_headers(token: str) -> Dict[str, str]:
@@ -726,17 +740,11 @@ class QqOfficialAdapter:
             return SendResult(ok=False, error=str(exc) or exc.__class__.__name__)
 
 
-def _resolve_agim_qrcode_lib() -> Optional[Path]:
+def _resolve_qrcode_node_lib() -> Optional[Path]:
     hints: List[str] = []
-    raw = (os.getenv("AGIM_LIB") or "").strip()
+    raw = (os.getenv("MYFUND_QRCODE_NODE_PATH") or "").strip()
     if raw:
         hints.append(raw)
-    hints.extend(
-        [
-            "/root/workspace/agim/node_modules",
-            "/root/workspace/agim",
-        ]
-    )
     for hint in hints:
         path = Path(hint)
         if (path / "qrcode" / "package.json").exists():
@@ -770,17 +778,16 @@ def _node_qr_cmd(exe: str) -> List[str]:
 
 
 def _render_qr_via_node(qr_url: str) -> Optional[str]:
-    lib = _resolve_agim_qrcode_lib()
+    lib = _resolve_qrcode_node_lib()
     if lib is None:
         return None
     env = dict(os.environ)
     env["MYFUND_QR_TEXT"] = qr_url
     env["NODE_PATH"] = str(lib)
-    env["AGIM_LIB"] = str(lib)
     cwd = str(lib.parent)
     seen: set[str] = set()
     candidates = [
-        (os.getenv("MYFUND_AGIM_NODE") or getattr(config, "AGIM_NODE", "") or "").strip(),
+        (os.getenv("MYFUND_NODE") or "").strip(),
         "bun",
         "node",
     ]

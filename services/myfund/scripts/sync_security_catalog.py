@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""全量同步 security_catalog：A 股 / 港股 / 美股 / 公募基金。
+"""全量同步 security_catalog：A 股 / 港股 / 美股 / 场内 ETF。
 
 独立运行：
   FIN_DATA_BASE_URL=http://127.0.0.1:8000 python3 scripts/sync_security_catalog.py
 
+基金只入库场内 ETF（etf/basic，exchange=SH/SZ），场外基金不入库。
 上游 404 / 无权限：该市场跳过，不中断。
 """
 from __future__ import annotations
@@ -141,20 +142,73 @@ def map_us(row: dict) -> dict | None:
     }
 
 
-def map_fund(row: dict) -> dict | None:
+def map_etf(row: dict) -> dict | None:
     ts_code = str(row.get("ts_code") or "")
     code = _code_from_ts(ts_code, str(row.get("symbol") or ""))
     if not code:
         return None
-    name = str(row.get("name") or "")
+    suffix = ts_code.split(".")[-1].upper() if "." in ts_code else ""
+    raw_ex = str(row.get("exchange") or suffix or "").upper()
+    if raw_ex in {"SSE", "XSHG"}:
+        raw_ex = "SH"
+    elif raw_ex in {"SZSE", "XSHE"}:
+        raw_ex = "SZ"
+    if raw_ex not in {"SH", "SZ"}:
+        raw_ex = suffix if suffix in {"SH", "SZ"} else "SH"
+    name = str(row.get("csname") or row.get("extname") or row.get("name") or "")
     return {
         "code": code,
         "name": name,
         "type": "fund",
         "market": "CN",
-        "exchange": "FUND",
+        "exchange": raw_ex,
         "kw": _kw(code, name),
     }
+
+
+def _fetch_listed_etfs(client: httpx.Client) -> list[dict]:
+    """SH / SZ 各拉一页 list_status=L；单页触顶 5000 时按 ts_code 前缀补拉。"""
+    rows: list[dict] = []
+    prefixes = {
+        "SH": ("50", "51", "52", "56", "58"),
+        "SZ": ("15", "16"),
+    }
+    for exchange in ("SH", "SZ"):
+        page = _fetch(
+            client,
+            "/api/v1/tushare/etf/basic",
+            {"exchange": exchange, "list_status": "L", "limit": 5000},
+        )
+        if not page:
+            continue
+        if len(page) < 5000:
+            rows.extend(page)
+            continue
+        print(
+            f"WARN etf/basic exchange={exchange}: hit limit 5000, retry by ts_code prefix",
+            file=sys.stderr,
+        )
+        seen = {str(r.get("ts_code") or "") for r in page}
+        rows.extend(page)
+        for prefix in prefixes[exchange]:
+            extra = _fetch(
+                client,
+                "/api/v1/tushare/etf/basic",
+                {
+                    "exchange": exchange,
+                    "list_status": "L",
+                    "limit": 5000,
+                    "ts_code": prefix,
+                },
+            )
+            if not extra:
+                continue
+            for row in extra:
+                key = str(row.get("ts_code") or "")
+                if key and key not in seen:
+                    seen.add(key)
+                    rows.append(row)
+    return rows
 
 
 def _upsert_many(rows: list[dict]) -> None:
@@ -199,34 +253,15 @@ def main() -> int:
                     mapped.append(item)
                     stats["us"] += 1
 
-        funds = None
-        for path in (
-            "/api/v1/tushare/fund/basic",
-            "/api/v1/fund/basic",
-            "/api/v1/fund/info",
-        ):
-            funds = _fetch(client, path, {"limit": 15000})
-            if funds is not None:
-                if funds:
-                    break
-                # 空列表也算端点存在，不再试下一个
-                break
+        funds = _fetch_listed_etfs(client)
         if funds:
             seen_fund = set()
             for row in funds:
-                item = map_fund(row)
+                item = map_etf(row)
                 if item and item["code"] not in seen_fund:
                     seen_fund.add(item["code"])
                     mapped.append(item)
                     stats["funds"] += 1
-            extra = _fetch(client, "/api/v1/tushare/fund/basic", {"limit": 15000, "market": "O"})
-            if extra:
-                for row in extra:
-                    item = map_fund(row)
-                    if item and item["code"] not in seen_fund:
-                        seen_fund.add(item["code"])
-                        mapped.append(item)
-                        stats["funds"] += 1
 
     _upsert_many(mapped)
     stats["total"] = len(mapped)

@@ -11,6 +11,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -249,8 +250,10 @@ def run_task_with_scripts(
         _safe_artifact_stem,
         _stamp,
         _summarize_error,
+        charge_automation_run,
+        charge_llm_result,
         compose_final_prompt,
-        invoke_agim_ask,
+        invoke_agent,
     )
 
     started = _now_local()
@@ -262,6 +265,9 @@ def run_task_with_scripts(
     output_name = None
     error = None
     status = "failed"
+    charge_result = None
+    charge_prompt = ""
+    charge_answer = ""
 
     def _finish(st: str, err: Optional[str], notify: bool) -> dict:
         finished_at = _now_text()
@@ -277,6 +283,15 @@ def run_task_with_scripts(
             error=err,
             task_name=task_name,
         )
+        if st == "success" and charge_result and charge_answer:
+            charge_automation_run(
+                user_id=uid,
+                run_id=run_id,
+                model_key=str(charge_result.get("model") or "flash"),
+                usage=charge_result.get("usage"),
+                prompt=charge_prompt,
+                answer=charge_answer,
+            )
         if notify and task is not None:
             _notify_run_result(
                 task, st, run_id, output_path, output_name, err
@@ -350,11 +365,24 @@ def run_task_with_scripts(
             f"说明：{task.get('description') or ''}\n\n"
             f"{_snapshot_hint(snapshot)}"
         )
-        verdict = invoke_agim_ask(judge_prompt, backend="flash", role="judge")
+        verdict = invoke_agent(judge_prompt, backend="flash", role="judge", user_id=uid)
         if not verdict.get("ok"):
             error = _summarize_error(str(verdict.get("error") or "judge 失败"))
             notify = not _is_hard_condition(pkg)
             return _finish("failed", error, notify=notify)
+        if verdict.get("answer"):
+            try:
+                judge_started_at = started_at or str(time.time())
+                charge_llm_result(
+                    uid,
+                    verdict,
+                    judge_prompt,
+                    ref_id=f"judge:{task_id}:{judge_started_at}",
+                )
+            except Exception:
+                logger.exception(
+                    "charge judge points failed task_id=%s user_id=%s", task_id, uid
+                )
         parsed_hit = _parse_judge_hit(str(verdict.get("answer") or ""))
         if parsed_hit is None or not parsed_hit:
             return _finish("success", None, notify=False)
@@ -370,7 +398,7 @@ def run_task_with_scripts(
             prompt = f"{prompt}\n\n{extra}"
         prompt = f"{prompt}\n\n{_snapshot_hint(snapshot)}"
         role = str(pkg.get("harness_role") or "executor")
-        result = invoke_agim_ask(prompt, backend="flash", role=role)
+        result = invoke_agent(prompt, backend="flash", role=role, user_id=uid)
         if not (result.get("ok") and result.get("answer")):
             error = _summarize_error(str(result.get("error") or "无 answer"))
             return _finish("failed", error, notify=True)
@@ -378,6 +406,9 @@ def run_task_with_scripts(
         if not _is_valid_output(content):
             error = "执行未产出有效结论（数据链路超时或输出为过程占位说明），本次不推送成功摘要"
             return _finish("failed", error, notify=True)
+        charge_result = result
+        charge_prompt = prompt
+        charge_answer = content
     else:
         content = _render_template(task, pkg, snapshot)
 

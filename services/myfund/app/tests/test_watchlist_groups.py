@@ -34,7 +34,10 @@ def tearDownModule():
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.db import get_conn, init_db  # noqa: E402
+from app.fund_estimate import refresh_fund_row  # noqa: E402
+from app.fund_nav import refresh_fund_rows  # noqa: E402
 from app.main import app  # noqa: E402
+from app.watchlist import _catalog_lookup  # noqa: E402
 
 
 def _seed_catalog(code, name, type_="stock", market="CN", exchange="XSHG"):
@@ -205,12 +208,19 @@ class WatchlistGroupTests(unittest.TestCase):
         _seed_catalog("600519", "贵州茅台", "stock", "CN", "XSHG")
         _seed_catalog("000001", "平安银行", "stock", "CN", "XSHE")
         _seed_catalog("00700", "腾讯控股", "hk", "HK", "HKEX")
+        _seed_catalog("588200", "嘉实上证科创板芯片ETF", "fund", "CN", "SH")
         with patch("app.proxy._proxy_get", new_callable=AsyncMock) as mock_proxy:
             by_code = self.client.get(
                 "/api/search/local?q=600519", headers=self.headers
             )
             by_name = self.client.get(
                 "/api/search/local?q=茅台", headers=self.headers
+            )
+            by_etf = self.client.get(
+                "/api/search/local?q=588200", headers=self.headers
+            )
+            by_etf_name = self.client.get(
+                "/api/search/local?q=科创板芯片", headers=self.headers
             )
             mock_proxy.assert_not_called()
         self.assertEqual(by_code.status_code, 200, by_code.text)
@@ -220,6 +230,75 @@ class WatchlistGroupTests(unittest.TestCase):
         self.assertEqual(by_name.status_code, 200, by_name.text)
         names = [x["name"] for x in by_name.json()["items"]]
         self.assertTrue(any("茅台" in n for n in names))
+        self.assertEqual(by_etf.status_code, 200, by_etf.text)
+        etf_items = by_etf.json()["items"]
+        self.assertTrue(any(x["code"] == "588200" and x["type"] == "fund" for x in etf_items))
+        self.assertEqual(by_etf_name.status_code, 200, by_etf_name.text)
+        self.assertTrue(
+            any(x["code"] == "588200" for x in by_etf_name.json()["items"])
+        )
+
+    def test_fund_add_does_not_fallback_to_other_catalog_type(self):
+        _seed_catalog("009999", "股票冲突名", "stock", "CN", "XSHE")
+        gid = self._default_id()
+        res = self.client.post(
+            "/api/watchlist",
+            json={"symbol": "009999", "name": "", "type": "fund", "group_id": gid},
+            headers=self.headers,
+        )
+        self.assertEqual(res.status_code, 201, res.text)
+        item = res.json()
+        self.assertEqual(item["name"], "")
+        self.assertIsNone(item["market"])
+        self.assertIsNone(item["exchange"])
+        with get_conn() as conn:
+            self.assertIsNone(_catalog_lookup(conn, "009999", "fund"))
+
+    def test_fund_local_search_uses_ifund_and_maps_contract(self):
+        payload = {
+            "items": [
+                {
+                    "code": "000051",
+                    "name": "华夏沪深300ETF联接A",
+                    "fund_type": "non_stock",
+                }
+            ]
+        }
+        with patch("app.watchlist.IfundClient", create=True) as client_cls:
+            client_cls.return_value.list_funds.return_value = payload
+            res = self.client.get(
+                "/api/search/local?q=沪深300&type=fund&limit=10",
+                headers=self.headers,
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(
+            res.json()["items"],
+            [
+                {
+                    "code": "000051",
+                    "name": "华夏沪深300ETF联接A",
+                    "type": "fund",
+                    "market": None,
+                    "exchange": None,
+                }
+            ],
+        )
+        client_cls.return_value.list_funds.assert_called_once_with(
+            skip=0, limit=10, keyword="沪深300"
+        )
+
+    def test_fund_local_search_unavailable_returns_empty(self):
+        with patch("app.watchlist.IfundClient", create=True) as client_cls:
+            client_cls.return_value.list_funds.side_effect = OSError("ifund down")
+            res = self.client.get(
+                "/api/search/local?q=沪深300&type=fund",
+                headers=self.headers,
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json(), {"items": []})
+        client_cls.return_value.list_funds.assert_called_once_with(
+            skip=0, limit=10, keyword="沪深300"
+        )
 
     def test_add_item_catalog_fill_and_duplicate_409(self):
         _seed_catalog("600519", "贵州茅台", "stock", "CN", "XSHG")
@@ -300,6 +379,65 @@ class WatchlistGroupTests(unittest.TestCase):
             found = next(x for x in data["items"] if x["symbol"] == "000001")
             self.assertEqual(found["price"], 11.0)
             self.assertTrue(mock_refresh.called)
+
+
+class FundNameRefreshTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        init_db()
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO user (username, password_hash) VALUES (?, ?)",
+                ("fund_name_owner", "test-hash"),
+            )
+            user_id = conn.execute(
+                "SELECT id FROM user WHERE username = ?", ("fund_name_owner",)
+            ).fetchone()["id"]
+            conn.execute(
+                "INSERT OR IGNORE INTO watchlist_group (user_id, name, is_default, sort) "
+                "VALUES (?, ?, 1, 0)",
+                (user_id, "基金名称测试"),
+            )
+            group_id = conn.execute(
+                "SELECT id FROM watchlist_group WHERE user_id = ? AND name = ?",
+                (user_id, "基金名称测试"),
+            ).fetchone()["id"]
+            conn.execute(
+                "INSERT OR REPLACE INTO watchlist_item "
+                "(user_id, type, symbol, name, market, exchange, group_id) "
+                "VALUES (?, 'fund', ?, ?, NULL, NULL, ?)",
+                (user_id, "009998", "平安银行", group_id),
+            )
+            self.item = dict(
+                conn.execute(
+                    "SELECT id, symbol, name FROM watchlist_item "
+                    "WHERE user_id = ? AND symbol = ?",
+                    (user_id, "009998"),
+                ).fetchone()
+            )
+
+    async def test_refresh_fund_row_prefers_ifund_name(self):
+        with (
+            patch(
+                "app.fund_estimate.load_nav_history",
+                new=AsyncMock(return_value={"code": "009998"}),
+            ),
+            patch(
+                "app.fund_estimate.estimate",
+                new=AsyncMock(return_value={"name": "华夏成长"}),
+            ),
+        ):
+            result = await refresh_fund_row("009998", name="平安银行")
+        self.assertEqual(result["nav"]["name"], "华夏成长")
+
+    async def test_refresh_fund_rows_updates_watchlist_name(self):
+        result = {"nav": {"name": "华夏成长"}, "est": {"name": "华夏成长"}}
+        with patch("app.fund_nav.refresh_fund_row", new=AsyncMock(return_value=result)):
+            await refresh_fund_rows([self.item])
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT name FROM watchlist_item WHERE id = ?", (self.item["id"],)
+            ).fetchone()
+        self.assertEqual(row["name"], "华夏成长")
 
 
 if __name__ == "__main__":

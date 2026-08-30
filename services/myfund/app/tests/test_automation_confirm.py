@@ -463,17 +463,15 @@ class ConfirmApiTests(unittest.TestCase):
             ).fetchone()["status"]
         self.assertEqual(status, "confirmed")
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_runner_captures_ask_user_as_waiting(self, mock_run):
+    @patch("app.automation_runner.invoke_agent")
+    def test_runner_captures_ask_user_as_waiting(self, mock_ask):
         answer = "# 报告\n" + json.dumps(ASK_OBJ, ensure_ascii=False)
-        mock_run.return_value = _Proc(_ok_json(answer))
+        mock_ask.return_value = {"ok": True, "answer": answer, "error": ""}
         task = self._create_task(name="捕获ask")
         out = run_automation_task(task["id"], "manual")
         self.assertFalse(out.get("skipped"))
         self.assertEqual(out["status"], "waiting_user")
-        argv = mock_run.call_args[0][0]
-        self.assertIn("--role", argv)
-        self.assertEqual(argv[argv.index("--role") + 1], "executor")
+        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "executor")
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, pending_question, pending_choices FROM automation_run "
@@ -484,11 +482,9 @@ class ConfirmApiTests(unittest.TestCase):
         self.assertEqual(row["pending_question"], "是否继续跟踪茅台?")
         self.assertEqual(json.loads(row["pending_choices"]), ["继续", "暂停", "结束"])
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_runner_failed_does_not_parse_ask_user(self, mock_run):
-        mock_run.return_value = _Proc(
-            json.dumps({"ok": False, "error": "boom"}), returncode=1
-        )
+    @patch("app.automation_runner.invoke_agent")
+    def test_runner_failed_does_not_parse_ask_user(self, mock_ask):
+        mock_ask.return_value = {"ok": False, "answer": "", "error": "boom"}
         task = self._create_task(name="失败不解析")
         out = run_automation_task(task["id"], "manual")
         self.assertEqual(out["status"], "failed")

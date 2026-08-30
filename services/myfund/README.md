@@ -32,6 +32,7 @@ services/myfund/
 │   ├── agim_ask.mjs     # AGIM 诊断入口（--role creator/executor/summarize）
 │   ├── verify.sh        # 编码质量门禁（ruff + 单测 + 前端 build + node 测试）
 │   └── smoke_e2e.sh     # 8010 端到端冒烟（health→登录→创建→building→active→清理）
+├── skills/              # fin-data 方法论 SKILL.md 副本（H3；见下方同步命令）
 ├── templates/task_scripts/   # 任务脚本模板库（fetch_*/compute_*/render_report/_common）
 ├── docs/                # 文档（dev-harness / fin-data-endpoints / 验收 / 架构等）
 ├── data/
@@ -44,6 +45,15 @@ services/myfund/
 └── README.md
 ```
 
+## Agent skills（方法论副本）
+
+`skills/` 为 `/root/workspace/skills/fin-data-*` 的本地副本（约 80 个 `SKILL.md`）。
+myfund 不读工作区别的 skill 目录。同步（低频、手动）：
+
+```bash
+cp -r /root/workspace/skills/fin-data-* skills/
+```
+
 ## 快速启动
 
 ```bash
@@ -54,6 +64,9 @@ bash deploy.sh start        # 后台启动（0.0.0.0:8010）
 bash deploy.sh health       # 健康检查
 # 其他：stop / restart / status / logs / systemd-install
 ```
+
+> **生产部署现状（2026-08-30 起）：systemd 托管** `myfund.service`（非 deploy.sh / nohup / bgjob）。
+> 崩溃自动拉起（Restart=always，实测 kill 后 3s 自愈）+ 开机自启。运维细节见 `docs/myfund-ops.md`。
 
 手工启动（前台调试）：
 
@@ -119,6 +132,47 @@ data/tasks/{task_id}/
 覆盖 A 股（腾讯实时/ASPD/东财）、美股、港股、指数、黄金、债券（中债/美债收益率）、基金（iFund :8003 + Tushare 兜底）、期货期权、宏观。
 数据源清单见 `docs/fin-data-endpoints.md`。
 
+### 区间收益率口径标准（唯一计算入口）
+
+**所有区间收益/收益率计算一律走 `app/returns.py` 公共模块**（`interval_return` / `period_returns` / `nav_change` / `annualized`），禁止各处自行实现。HTTP 入口：`GET /api/fund/{code}/returns?period=3m,6m,12m,1y,ytd&nav_type=fq&as_of=YYYY-MM-DD`。
+
+口径（已标准化的约定）：
+
+- **默认 `nav_type=fq`（前复权单位净值，对齐蚂蚁/天天等平台）**：`fq = accum_nav - C`，`C = 最新累计每份分红 = accum_latest - unit_latest`（iFund 无 unit 时补拉 Tushare 取单位净值；C 缺失退回累计净值口径）。000001 验证：12m = +25.02%（平台显示 25.01%）
+- `nav_type=accum`：累计净值口径（含历史分红基数，涨幅被摊薄，如 000001 12m 仅 +7.28%）
+- `nav_type=unit`：原始单位净值（**严格只认 unit_nav**，iFund 无该字段时返回 None，不回落 accum）
+- 基准点**按日历月回退**（8/28 的 3 个月前 = 5/28），**禁止用自然日 90/180/365 回退**（曾因 5/29 大跌日误取基准导致收益率正负翻转）；`days=` 仅作兼容保留
+- 基准/最新点取「≤ 目标日**最近**净值点」（非交易日自动前移）；历史不足对应期限返回 `None`
+- `1y` = 日历 12 个月；`ytd` = 当年 1/1 前最近净值（上年年末）
+- 年化：`(1+r)^(365/days)-1`
+
+### 数据源优先级约束（公募基金）
+
+**所有公募基金数据一律以 iFund（:8003）为主要数据源**：权威类型（`/api/fund/list` 的 `type` 字段）、详情、持仓、净值（三净值 `unit_nav`/`accum_nav`/`adj_nav`）、仓位（`position_stock/position_bond`）；Tushare（fin-data :8000）仅作补充/兜底（季报全持仓、净值交叉验证），且 `fund/nav` 走 fin-data `data_mirror` 本地镜像（生产 0 远程调用）。已踩坑（禁止回退）：
+
+- iFund detail 的 `fund_type` 恒为 `non_stock` 无区分度，权威类型在 list 接口 `type`
+- `classify_strategy`：fund_class（list.type）优先，名称关键词兜底；QDII 判断只扫名称/类型，禁止扫基准（基准含「恒生×10%」的 A 股基金会误判 QDII）
+- Tushare `fund/basic` 在 fin-data 仅局部缓存（如 000628 查不到），不可作类型主源
+- Tushare 基金代码一律 `{code}.OF`（禁止按 A 股规则判 SH/SZ——519981 会被误判 .SH）
+- `fund_holdings` 不可用作 ETF 血缘证据（联接基金季报穿透股票/债券，不含目标 ETF）
+
+### 净值估算（摘要）
+
+估算入口 `app/fund_estimate.py`，**完整口径见 `docs/myfund-estimation.md`**。要点：
+
+- **最近交易日锚定**：iFund `trade_dates` 表 + `GET /api/trade-dates/latest`；非交易日不返回空，基于最近交易日行情估算
+- **ETF 联接血缘优先**：`fund_etf_linkage` 表命中且场内 ETF 行情可用 → `est = etf涨幅 × 0.95`（confidence 0.9），优先级高于 equity/sector/gold
+- 策略九类：passive / gold / qdii / enhanced / sector / equity / fof / bond / money
+- 黄金：名含「上海金」→ T+D（**拒绝夜盘价**，用 15:30 收盘缓存 `gold_close_cache` 表）；否则 AU9999；非交易时段回落最近交易日实际涨幅（标注 disclaimer）
+- 区间收益优先 `adj_nav` 序列，C = accum − unit；iFund 滞后时 Tushare 补最新缺失点（002963 逐位对齐天天）
+
+### 实时刷新与缓存（自选页）
+
+- 自选股 15s 固定轮询、自选基金 20s 轮询；后端 `STALE_SECONDS=45`（quotes.py），过期异步刷新腾讯行情
+- **行情底色条**：与上一轮次对比，涨→红底渐隐、跌→绿底渐隐（`wl-flash-up/down`）
+- **52 周高低 1h TTL 缓存**（`_52W_CACHE`）：防止每 45s 重算拉上游（XTick / Tushare etf_daily）
+- Tushare 限流影响面：估算 mirror 回退 / 软失败降级；仅 `/api/search` 可能 502（基金搜索走 iFund 不受影响）
+
 **任务状态机**（`automation.py` 集中校验，非法迁移 409）：
 ```
 draft → building | pending_approval | rejected
@@ -151,6 +205,15 @@ rejected / completed → ∅
 | GET | `/api/watchlist?type=stock\|fund` | 查询自选（type 可选） |
 | POST | `/api/watchlist` | 添加 `{type, symbol, name?, market?}`，按 user+type+symbol 去重（重复 409） |
 | DELETE | `/api/watchlist/{id}` | 删除本人自选条目（不存在/非本人 404） |
+
+### 基金区间收益率（均需 JWT）
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/fund/{code}/returns` | 区间收益率（唯一标准，见「区间收益率口径标准」）；参数 `period=3m,6m,12m,1y,ytd`（默认 3m,6m,12m）、`nav_type=accum\|unit`、`as_of=YYYY-MM-DD` |
+| GET | `/api/fund/{code}/estimate` | 净值估算（口径见 `docs/myfund-estimation.md`） |
+| GET | `/api/fund/{code}/linkage` | ETF 联接血缘（iFund `fund_etf_linkage` 表，经代理） |
+| GET | `/api/trade-dates/latest` | 最近交易日（估算时间锚点） |
+| GET | `/api/fund-linkage/count` | 血缘匹配统计（high/medium/未匹配） |
 
 ### 自动化任务（均需 JWT）
 | 方法 | 路径 | 说明 |
@@ -206,7 +269,7 @@ rejected / completed → ∅
 ### 其他
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/health` | 健康检查（status / service / fin_data_base_url / agim_enabled / frontend_build） |
+| GET | `/api/health` | 健康检查（生产仅 status / frontend_build；`MYFUND_DEBUG=1` 才带 service / fin_data_base_url） |
 
 ## 编码验证（harness）
 
@@ -272,6 +335,9 @@ MYFUND_SMOKE_USER=… MYFUND_SMOKE_PASS=… bash scripts/smoke_e2e.sh  # 8010 �
 
 - `docs/dev-harness.md` —— 编码验证工具与模板脚本开发流程
 - `docs/fin-data-endpoints.md` —— fin-data / iFund 数据源端点清单（tasksdk 数据面）
+- `docs/myfund-architecture.md` —— **系统架构**（拓扑/模块职责/核心数据流/存储/安全）
+- `docs/myfund-estimation.md` —— **净值估算口径**（策略路由 / 最近交易日锚定 / 黄金规则 / ETF 血缘 / 兜底链）
+- `docs/myfund-ops.md` —— **运维手册**（systemd 部署 / 发布流程 / 缓存限流 / 实时刷新）
 - `docs/myfund-project.md` —— 项目档案（目标/进度/关键决定）
 - `docs/myfund-prd.md` —— 产品需求
 - `docs/myfund-acceptance-*.md` —— 验收记录

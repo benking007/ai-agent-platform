@@ -625,13 +625,97 @@ def _digits_or_code(symbol: str) -> str:
     return digits.zfill(6) if digits else body
 
 
+def fund_detail(
+    code: str,
+    *,
+    ifund: IfundClient | None = None,
+) -> dict[str, Any]:
+    """基金详情。``GET iFund /api/fund/{code}``。"""
+    raw = _digits_or_code(code)
+    payload = _ifund(ifund).detail(raw)
+    if not isinstance(payload, dict):
+        raise DataError("empty fund detail", source=f"/api/fund/{raw}")
+    return payload
+
+
+def fund_holdings(
+    code: str,
+    *,
+    ifund: IfundClient | None = None,
+) -> dict[str, Any]:
+    """前十大/季度持仓。``GET iFund /api/fund/{code}/holdings``。"""
+    raw = _digits_or_code(code)
+    payload = _ifund(ifund).holdings(raw)
+    rows = _rows(payload, "holdings", "items", "records")
+    asof = None
+    if isinstance(payload, dict):
+        asof = payload.get("quarter") or payload.get("end_date") or payload.get("period")
+    return {
+        "code": raw,
+        "holdings": rows,
+        "asof": asof,
+        "source": "ifund.holdings",
+    }
+
+
+def fund_portfolio(
+    code: str,
+    *,
+    client: FinDataClient | None = None,
+) -> dict[str, Any]:
+    """全持仓。``GET /api/v1/tushare/fund/portfolio``。"""
+    http = _client(client)
+    ts = ts_code(code, "FUND")
+    path = "/api/v1/tushare/fund/portfolio"
+    payload = http.get(path, {"ts_code": ts, "limit": 80}, source=path)
+    return {
+        "code": bare_code(code),
+        "ts_code": ts,
+        "items": _rows(payload, "items"),
+        "source": path,
+    }
+
+
+def index_sector(
+    src: str = "sw",
+    *,
+    ts_code_value: str | None = None,
+    trade_date: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    client: FinDataClient | None = None,
+) -> dict[str, Any]:
+    """行业指数日行情。``GET /api/v1/tushare/index/sector/{sw|ci|dc|ths}``。"""
+    kind = (src or "sw").strip().lower()
+    if kind not in {"sw", "ci", "dc", "ths"}:
+        kind = "sw"
+    http = _client(client)
+    path = f"/api/v1/tushare/index/sector/{kind}"
+    params = {
+        "ts_code": ts_code_value,
+        "trade_date": trade_date,
+        "start_date": start_date,
+        "end_date": end_date,
+    }
+    payload = http.get(path, params, source=path)
+    return {
+        "src": kind,
+        "items": _rows(payload, "items"),
+        "source": path,
+    }
+
+
 __all__ = [
     "QUOTE_KEYS",
     "announcements",
     "bond",
     "fund",
+    "fund_detail",
+    "fund_holdings",
+    "fund_portfolio",
     "fundamentals",
     "gold",
+    "index_sector",
     "kline",
     "money_flow",
     "news",

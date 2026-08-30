@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable
 
@@ -13,8 +14,11 @@ from .proxy import _proxy_get, _to_xtick_symbol
 
 logger = logging.getLogger(__name__)
 
-STALE_SECONDS = 600  # 10 分钟
+STALE_SECONDS = 45  # 盘中行情过期阈值（45 秒），前端按此轮询实现异步实时刷新
 _KLINE_GAP = 1.0 / 3.0  # 52w 限速 3 次/秒
+_52W_TTL_SECONDS = 3600  # 52 周高低是日线级数据，盘中不变：1 小时 TTL 复用，避免每次 45s 刷新重拉上游
+_52W_CACHE: dict[str, tuple[float, float | None, float | None]] = {}
+_52W_LOCK = asyncio.Lock()
 
 
 def now_iso() -> str:
@@ -76,13 +80,29 @@ def to_quote_symbol(
     return s
 
 
-def is_cn_equity(type_: str, market: str | None = None) -> bool:
-    """仅 A 股拉 52 周；港股 / 美股留空。"""
-    if type_ in ("hk", "us"):
-        return False
-    if (market or "").upper() in ("HK", "US"):
-        return False
-    return type_ == "stock"
+def quote_kind(type_: str, market: str | None = None) -> str:
+    """watchlist 行 → 行情类别：stock（A股）/ hk（港股）/ us（美股）/ fund（基金）。"""
+    t = (type_ or "").strip().lower()
+    mkt = (market or "").upper()
+    if t in ("hk", "us"):
+        return t
+    if mkt in ("HK", "US"):
+        return mkt.lower()
+    if t == "fund":
+        return "fund"
+    return "stock"
+
+
+def is_otc_fund(symbol: str | None) -> bool:
+    """场外基金：symbol 带 .OF（大小写不敏感）。"""
+    return ".of" in (symbol or "").lower()
+
+
+def is_52w_eligible(type_: str, market: str | None = None, symbol: str | None = None) -> bool:
+    """A 股/港股/美股都拉 52 周；场内 ETF（type=fund 且不含 .OF）也拉；场外基金不拉。"""
+    if quote_kind(type_, market) != "fund":
+        return True
+    return bool(symbol) and not is_otc_fund(symbol)
 
 
 def _num(value: Any) -> float | None:
@@ -153,29 +173,17 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
     return _index_quotes(payload)
 
 
-async def fetch_52w(symbol: str) -> tuple[float | None, float | None]:
-    """A 股 52 周高低：优先 xtick 日 K；失败留空。"""
-    end = date.today()
-    start = end - timedelta(days=400)
-    try:
-        data = await _proxy_get(
-            "/api/v1/xtick/kline-market",
-            {
-                "symbol": _to_xtick_symbol(symbol),
-                "period": "1d",
-                "fq": 1,
-                "start_date": start.isoformat(),
-                "end_date": end.isoformat(),
-                "limit": 250,
-            },
-            timeout=15,
-        )
-    except Exception as exc:  # noqa: BLE001 - 上游失败不阻断实时价
-        logger.info("52w kline skip %s: %s", symbol, exc)
-        return None, None
-    rows = data.get("rows") if isinstance(data, dict) else None
-    if not isinstance(rows, list) or not rows:
-        return None, None
+def _etf_ts_codes(symbol: str) -> list[str]:
+    """场内 ETF → Tushare ts_code 候选（按交易所前缀试 SH/SZ）。"""
+    digits = "".join(ch for ch in (symbol or "") if ch.isdigit())
+    if len(digits) != 6:
+        return []
+    primary = "SH" if digits[0] in "569" else "SZ"
+    secondary = "SZ" if primary == "SH" else "SH"
+    return [f"{digits}.{primary}", f"{digits}.{secondary}"]
+
+
+def _extrema_hl(rows: list) -> tuple[float | None, float | None]:
     highs: list[float] = []
     lows: list[float] = []
     for row in rows[-250:]:
@@ -190,6 +198,112 @@ async def fetch_52w(symbol: str) -> tuple[float | None, float | None]:
     if not highs or not lows:
         return None, None
     return max(highs), min(lows)
+
+
+async def _fetch_52w_etf_daily(
+    symbol: str, start: date, end: date
+) -> tuple[float | None, float | None]:
+    """xtick 对 ETF 无日线时，走 tushare etf/daily（实测 588200.SH 有 high/low）。"""
+    codes = _etf_ts_codes(symbol)
+    for i, ts_code in enumerate(codes):
+        if i:
+            await asyncio.sleep(1.5)
+        try:
+            data = await _proxy_get(
+                "/api/v1/tushare/etf/daily",
+                {
+                    "ts_code": ts_code,
+                    "start_date": start.strftime("%Y%m%d"),
+                    "end_date": end.strftime("%Y%m%d"),
+                    "limit": 250,
+                },
+                timeout=15,
+            )
+        except Exception as exc:  # noqa: BLE001 - 上游失败不阻断实时价
+            logger.info("52w etf daily skip %s: %s", ts_code, exc)
+            continue
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list) or not items:
+            continue
+        hi, lo = _extrema_hl(items)
+        if hi is not None:
+            return hi, lo
+    return None, None
+
+
+async def fetch_52w(symbol: str, kind: str = "stock") -> tuple[float | None, float | None]:
+    """52 周高低：A 股/港股走 xtick 日 K；美股走 web/history；场内 ETF 先 xtick 再 etf/daily。
+
+    kind: stock（A股，默认）/ hk（港股 xtick 同样支持）/ us（美股 web/history）/ fund（场内 ETF）。
+    1 小时 TTL 缓存复用（52w 是日线级数据，盘中不变），避免 45s 实时刷新反复打上游。
+    """
+    cache_key = f"{kind}:{symbol}"
+    now = time.monotonic()
+    async with _52W_LOCK:
+        hit = _52W_CACHE.get(cache_key)
+        if hit and now - hit[0] < _52W_TTL_SECONDS:
+            return hit[1], hit[2]
+    hi, lo = await _fetch_52w_uncached(symbol, kind)
+    async with _52W_LOCK:
+        _52W_CACHE[cache_key] = (time.monotonic(), hi, lo)
+    return hi, lo
+
+
+async def _fetch_52w_uncached(symbol: str, kind: str) -> tuple[float | None, float | None]:
+    end = date.today()
+    start = end - timedelta(days=400)
+    if kind == "us":
+        try:
+            body = re.sub(r"^(sh|sz|bj|hk|us)", "", (symbol or "").strip(), flags=re.I)
+            data = await _proxy_get(
+                "/api/v1/web/history",
+                {"symbol": body, "market": "US", "days": 365},
+                timeout=20,
+            )
+        except Exception as exc:  # noqa: BLE001 - 上游失败不阻断实时价
+            logger.info("52w us history skip %s: %s", symbol, exc)
+            return None, None
+        points = data.get("points") if isinstance(data, dict) else None
+        if not isinstance(points, list) or not points:
+            return None, None
+        closes: list[float] = []
+        for p in points:
+            if isinstance(p, dict):
+                n = _num(p.get("close") if p.get("close") is not None else p.get("c"))
+                if n is not None:
+                    closes.append(n)
+        if not closes:
+            return None, None
+        return max(closes), min(closes)
+    try:
+        if kind == "hk":
+            digits = "".join(ch for ch in (symbol or "") if ch.isdigit()).zfill(5)
+            xtick_symbol = f"hk{digits}" if digits else _to_xtick_symbol(symbol)
+        else:
+            xtick_symbol = _to_xtick_symbol(symbol)
+        data = await _proxy_get(
+            "/api/v1/xtick/kline-market",
+            {
+                "symbol": xtick_symbol,
+                "period": "1d",
+                "fq": 1,
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "limit": 250,
+            },
+            timeout=15,
+        )
+    except Exception as exc:  # noqa: BLE001 - 上游失败不阻断实时价
+        logger.info("52w kline skip %s: %s", symbol, exc)
+        data = {}
+    rows = data.get("rows") if isinstance(data, dict) else None
+    if isinstance(rows, list) and rows:
+        hi, lo = _extrema_hl(rows)
+        if hi is not None:
+            return hi, lo
+    if kind == "fund":
+        return await _fetch_52w_etf_daily(symbol, start, end)
+    return None, None
 
 
 def _row_from_quote(item: dict, quote: dict | None, high_52w, low_52w) -> dict:
@@ -237,13 +351,17 @@ async def refresh_quotes_for_items(
     with get_conn() as conn:
         for it in items:
             high_52w = low_52w = None
-            if with_52w and is_cn_equity(it.get("type") or "stock", it.get("market")):
+            kind = quote_kind(it.get("type") or "stock", it.get("market"))
+            if with_52w and is_52w_eligible(
+                it.get("type") or "stock", it.get("market"), it.get("symbol")
+            ):
                 if rate_limit_52w:
                     await asyncio.sleep(_KLINE_GAP)
-                high_52w, low_52w = await fetch_52w(it["symbol"])
+                high_52w, low_52w = await fetch_52w(it["symbol"], kind)
                 if high_52w is not None:
                     w52_ok += 1
-            quote = qmap.get(key_of[it["id"]])
+            key = (key_of[it["id"]] or "").strip().lower()
+            quote = qmap.get(key)
             upsert_quote_row(conn, _row_from_quote(it, quote, high_52w, low_52w))
     return {"refreshed": len(items), "failed": 0, "w52": w52_ok}
 

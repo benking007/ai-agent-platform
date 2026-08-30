@@ -1,0 +1,1187 @@
+# -*- coding: utf-8 -*-
+"""自建 function-calling agent 循环。事件字段与 chat.py 解析对齐：kind / text / icon / label。"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import mimetypes
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .agent_prompts import (
+    NO_TOOLS_ROLES,
+    AgentsConstraintsError,
+    canonicalize_role,
+    clean_answer,
+    gate_for_role,
+    load_agents_constraints as _load_agents_constraints,
+    resolve_system_prompt,
+)
+from .agent_tools import (
+    TOOL_REGISTRY,
+    openai_tools,
+    register_ifund_mcp,
+    register_user_data_mcp,
+)
+from .llm import LLMError, chat_completion
+
+logger = logging.getLogger(__name__)
+
+CONTEXT_CHAR_LIMIT = 1_000_000
+COMPRESS_CHAR_LIMIT = 240_000
+HISTORY_CHAR_LIMIT = 24_000
+HISTORY_ITEM_CHAR_LIMIT = 6_000
+SYSTEM_CHAR_BUDGET = 40_000
+HISTORY_CHAR_BUDGET = 100_000
+_HISTORY_TRUNCATE_NOTE = "\n…[已截断]"
+TOOL_PREVIEW_CHARS = 400
+_NUM_LINE_RE = re.compile(r"[\d.%％]+")
+TOOL_ARGS_CHAR_LIMIT = 80
+COMPRESS_SUMMARY_PREFIX = "[上下文压缩]"
+COMPRESS_SUMMARY_NOTE = "[上下文压缩] 已压缩 {n} 轮工具调用（{m} 次）："
+IMAGE_MAX_BYTES = 8 * 1024 * 1024
+
+# 确定性快照/参考数据：同一 run_agent 内同参结果不变，重复注入只会挤掉上下文。
+# 实时行情 / 搜索 / 新闻 / 研报 / 健康检查等易变工具绝不入此集合。
+DEDUP_TOOLS = frozenset(
+    {
+        "watchlist_funds",
+        "watchlist_list",
+        "watchlist_groups",
+        "load_analysis_guide",
+        "ifund_detail",
+        "ifund_holdings",
+        "ifund_list",
+        "fund_basic",
+        "fund_portfolio",
+    }
+)
+LIVE_TOOL_PREFIXES = ("quote_", "news", "web_search", "web_fetch", "web_quote")
+LIVE_TOOLS = frozenset(
+    {
+        "agim_now",
+        "news",
+        "moneyflow",
+        "research",
+        "announcements",
+        "kline_a_daily",
+        "kline_hk_daily",
+        "fund_nav",
+        "ifund_nav",
+    }
+)
+DEDUP_PLACEHOLDER = (
+    "[该工具同一参数已调用过，结果相同，勿重复调用；需要新数据请换参数]"
+)
+LOOP_GUARD_STREAK = 3
+LOOP_GUARD_ANSWER = "已达分析上限，为避免重复取数已提前结束"
+LOOP_GUARD_FINISH_REASON = "loop_guard"
+_IMAGE_MARKER_RE = re.compile(r"\[图片附件[:：]")
+_IMAGE_PATH_RE = re.compile(r"\[图片附件[:：]\s*([^\]\n]+)\]")
+_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+# AgentEvent.kind 全集。与 chat.py `_is_reason_event` 的兼容关系：
+#   tool      → 显式非 reason（工具活动）
+#   thinking  → 显式 reason（实质文本保留；「分析中」3 字被 ≥6 过滤）
+#   answer    → 显式非 reason（终答走 payload.answer）
+#   error     → 显式非 reason（门禁/运行失败）
+#   todo      → 显式非 reason（循环前计划快照）
+#   todo_step → 显式非 reason（仅本轮执行过工具时：index=进行中步 1-based，N+1=全完成；纯对话轮不发）
+EVENT_KINDS = ("thinking", "tool", "answer", "error", "todo", "todo_step")
+EventCallback = Callable[["AgentEvent"], Any]
+TODO_PLAN_SYSTEM = (
+    "你是执行计划助手。根据用户请求产出 3-6 步简短执行计划。"
+    "只输出一个 JSON 数组，例如 [\"确认标的\",\"核对阈值\",\"给出结论\"]，"
+    "不要 markdown，不要解释。"
+)
+_TODO_ARRAY_RE = re.compile(r"\[[\s\S]*\]")
+
+_MAX_TOKENS_BY_KEY = {
+    "pro": 8192,
+    "flash": 4096,
+    "vision": 4096,
+}
+
+
+class AgentError(Exception):
+    """角色约束文件缺失或不可读。调用方应视为配置错误，不要当普通回答。"""
+
+    def __init__(self, message: str) -> None:
+        self.message = (message or "agent error").strip()[:400]
+        super().__init__(self.message)
+
+
+@dataclass
+class AgentEvent:
+    kind: str
+    text: str
+    icon: str | None = None
+    label: str | None = None
+    items: list | None = None
+    index: int | None = None
+    total: int | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        payload = {
+            "kind": self.kind,
+            "text": self.text,
+            "icon": self.icon,
+            "label": self.label,
+        }
+        if self.items is not None:
+            payload["items"] = self.items
+        if self.index is not None:
+            payload["index"] = self.index
+        if self.total is not None:
+            payload["total"] = self.total
+        return payload
+
+
+def _empty_usage() -> dict[str, int]:
+    return {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+    }
+
+
+@dataclass
+class AgentResult:
+    answer: str
+    events: list[AgentEvent] = field(default_factory=list)
+    usage: dict = field(default_factory=_empty_usage)
+    tool_calls: list[str] = field(default_factory=list)
+    finish_reason: str = ""
+    error: str | None = None
+
+
+def load_agents_constraints(role: str) -> str:
+    """读取 AGENTS.{role}.md 全文；文件缺失必须失败（对齐 agent_prompts）。"""
+    try:
+        return _load_agents_constraints(role)
+    except AgentsConstraintsError as exc:
+        raise AgentError(exc.message) from exc
+
+
+def _output_cap(backend_key: str) -> int:
+    key = (backend_key or "").strip().lower()
+    if key in _MAX_TOKENS_BY_KEY:
+        return _MAX_TOKENS_BY_KEY[key]
+    if "vision" in key or "flash" in key:
+        return 4096
+    if "pro" in key:
+        return 8192
+    return 4096
+
+
+def _build_system_prompt(
+    role: str,
+    persona: str | None,
+    symbols: Iterable[str] | None,
+) -> str:
+    try:
+        text = resolve_system_prompt(role, persona)
+    except AgentsConstraintsError as exc:
+        raise AgentError(exc.message) from exc
+    extras: list[str] = []
+    if symbols:
+        cleaned = [str(s).strip() for s in symbols if str(s).strip()]
+        if cleaned:
+            extras.append("关联标的: " + ", ".join(cleaned))
+    if extras:
+        text = text + "\n\n" + "\n\n".join(extras)
+    return text
+
+
+def _tools_payload(allowlist: list[str] | None) -> list[dict[str, Any]]:
+    payload = openai_tools()
+    if allowlist is None:
+        return payload
+    allowed = set(allowlist)
+    return [item for item in payload if item.get("function", {}).get("name") in allowed]
+
+
+def _preview(text: str, limit: int = TOOL_PREVIEW_CHARS) -> str:
+    raw = text or ""
+    if len(raw) <= limit:
+        return raw
+    head = raw[:limit]
+    extra: list[str] = []
+    used = 0
+    for ln in raw.splitlines():
+        if not _NUM_LINE_RE.search(ln):
+            continue
+        if ln in head:
+            continue
+        clip = ln[:220]
+        extra.append(clip)
+        used += len(clip) + 1
+        if used >= 400:
+            break
+    if extra:
+        return head.rstrip() + "\n" + "\n".join(extra) + "…"
+    return raw[: limit - 1] + "…"
+
+
+def _message_chars(message: dict[str, Any]) -> int:
+    total = 0
+    content = message.get("content")
+    if isinstance(content, str):
+        total += len(content)
+    elif content is not None:
+        try:
+            total += len(json.dumps(content, ensure_ascii=False))
+        except (TypeError, ValueError):
+            total += len(str(content))
+    tool_calls = message.get("tool_calls")
+    if tool_calls:
+        try:
+            total += len(json.dumps(tool_calls, ensure_ascii=False))
+        except (TypeError, ValueError):
+            total += len(str(tool_calls))
+    return total
+
+
+def _messages_chars(messages: list[dict[str, Any]]) -> int:
+    return sum(_message_chars(m) for m in messages)
+
+
+def _clip_history_content(content: str) -> str:
+    """单条历史超 HISTORY_ITEM_CHAR_LIMIT 时保留头部并注明截断。"""
+    raw = content or ""
+    if len(raw) <= HISTORY_ITEM_CHAR_LIMIT:
+        return raw
+    return raw[:HISTORY_ITEM_CHAR_LIMIT] + _HISTORY_TRUNCATE_NOTE
+
+
+def _prepare_history(history: list[dict] | None) -> list[dict[str, str]]:
+    """只保留 user/assistant 文本轮；先截超长单条，再从最近往前吃满预算。"""
+    if not history:
+        return []
+    cleaned: list[dict[str, str]] = []
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        content = item.get("content")
+        if content is None:
+            continue
+        if not isinstance(content, str):
+            content = str(content)
+        if not content.strip():
+            continue
+        cleaned.append({"role": role, "content": _clip_history_content(content)})
+
+    selected: list[dict[str, str]] = []
+    total = 0
+    for item in reversed(cleaned):
+        n = len(item["content"])
+        if selected and total + n > HISTORY_CHAR_LIMIT:
+            break
+        selected.append(item)
+        total += n
+    selected.reverse()
+    return selected
+
+
+def _is_tool_call_assistant(message: dict[str, Any]) -> bool:
+    return message.get("role") == "assistant" and bool(message.get("tool_calls"))
+
+
+def _is_compress_summary(message: dict[str, Any]) -> bool:
+    if message.get("role") != "assistant" or message.get("tool_calls"):
+        return False
+    content = message.get("content")
+    return isinstance(content, str) and content.startswith(COMPRESS_SUMMARY_PREFIX)
+
+
+def _iter_tool_pairs(messages: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    pairs: list[tuple[int, int]] = []
+    i = 0
+    n = len(messages)
+    while i < n:
+        if _is_tool_call_assistant(messages[i]):
+            end = i + 1
+            while end < n and messages[end].get("role") == "tool":
+                end += 1
+            pairs.append((i, end))
+            i = end
+            continue
+        i += 1
+    return pairs
+
+
+def _oldest_tool_pair(
+    messages: list[dict[str, Any]], *, protect_latest: bool = True
+) -> tuple[int, int] | None:
+    pairs = _iter_tool_pairs(messages)
+    if not pairs:
+        return None
+    if protect_latest and len(pairs) >= 2:
+        return pairs[0]
+    if protect_latest:
+        return None
+    return pairs[0]
+
+
+def _shrink_pair_tool_content(
+    messages: list[dict[str, Any]], start: int, end: int
+) -> bool:
+    """保留 assistant.tool_calls 元数据，只压缩 tool content。"""
+    changed = False
+    for i in range(start + 1, end):
+        msg = messages[i]
+        if msg.get("role") != "tool":
+            continue
+        content = "" if msg.get("content") is None else str(msg.get("content"))
+        preview = _preview(content)
+        if preview != content:
+            messages[i] = {**msg, "content": preview}
+            changed = True
+    return changed
+
+
+def _apply_budget_caps(messages: list[dict[str, Any]]) -> None:
+    """system / history 单独预算，避免固定开销先占满 1M。"""
+    if not messages:
+        return
+    if messages[0].get("role") == "system":
+        sys_c = "" if messages[0].get("content") is None else str(messages[0]["content"])
+        if len(sys_c) > SYSTEM_CHAR_BUDGET:
+            logger.warning(
+                "system prompt over budget %s > %s, trimming",
+                len(sys_c),
+                SYSTEM_CHAR_BUDGET,
+            )
+            note = "\n…[system 已精简]"
+            messages[0]["content"] = sys_c[: SYSTEM_CHAR_BUDGET - len(note)] + note
+
+    hist_idxs = [
+        i
+        for i, msg in enumerate(messages)
+        if i > 0
+        and msg.get("role") in ("user", "assistant")
+        and not msg.get("tool_calls")
+    ]
+    if len(hist_idxs) <= 1:
+        return
+    last_user = hist_idxs[-1]
+    older = hist_idxs[:-1]
+    total = 0
+    for i in older:
+        total += _message_chars(messages[i])
+    if total <= HISTORY_CHAR_BUDGET:
+        return
+    drop: list[int] = []
+    for i in older:
+        if total <= HISTORY_CHAR_BUDGET:
+            break
+        total -= _message_chars(messages[i])
+        drop.append(i)
+    for i in reversed(drop):
+        if i != last_user:
+            del messages[i]
+
+
+def _format_tool_args_short(args: Any) -> str:
+    raw = _normalize_tool_params(args)
+    if len(raw) <= TOOL_ARGS_CHAR_LIMIT:
+        return raw
+    return raw[: TOOL_ARGS_CHAR_LIMIT - 1] + "…"
+
+
+def _summarize_tool_line(name: str, args: Any, result: str) -> str:
+    preview = _preview(result or "", TOOL_PREVIEW_CHARS)
+    return f"- {name}({_format_tool_args_short(args)}) → {preview}"
+
+
+def _build_compress_summary(n_rounds: int, lines: list[str]) -> str:
+    header = COMPRESS_SUMMARY_NOTE.format(n=n_rounds, m=len(lines))
+    if not lines:
+        return header
+    return header + "\n" + "\n".join(lines)
+
+
+_COMPRESS_HEADER_RE = re.compile(
+    r"^\[上下文压缩\] 已压缩 (\d+) 轮工具调用（(\d+) 次）：\n?"
+)
+
+
+def _parse_compress_summary(content: str) -> tuple[int, list[str]]:
+    text = content or ""
+    match = _COMPRESS_HEADER_RE.match(text)
+    if not match:
+        return 1, []
+    n_rounds = int(match.group(1))
+    rest = text[match.end() :]
+    lines = [ln for ln in rest.splitlines() if ln.startswith("- ")]
+    return n_rounds, lines
+
+
+def _pair_summary_lines(pair_msgs: list[dict[str, Any]]) -> list[str]:
+    assistant = pair_msgs[0]
+    result_by_id: dict[str, str] = {}
+    leftovers: list[str] = []
+    call_ids: set[str] = set()
+    for tc in assistant.get("tool_calls") or []:
+        if isinstance(tc, dict) and tc.get("id"):
+            call_ids.add(str(tc.get("id")))
+    for item in pair_msgs[1:]:
+        cid = str(item.get("tool_call_id") or "")
+        body = "" if item.get("content") is None else str(item.get("content"))
+        if cid and cid in call_ids:
+            result_by_id[cid] = body
+        else:
+            leftovers.append(body)
+    lines: list[str] = []
+    leftover_i = 0
+    for tc in assistant.get("tool_calls") or []:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        name = str((fn or {}).get("name") or "unknown")
+        args = _parse_arguments((fn or {}).get("arguments"))
+        cid = str(tc.get("id") or "")
+        result = result_by_id.get(cid, "")
+        if not result and leftover_i < len(leftovers):
+            result = leftovers[leftover_i]
+            leftover_i += 1
+        lines.append(_summarize_tool_line(name, args, result))
+    while leftover_i < len(leftovers):
+        lines.append(_summarize_tool_line("tool", {}, leftovers[leftover_i]))
+        leftover_i += 1
+    return lines
+
+
+def _compress_pair_at(messages: list[dict[str, Any]], start: int, end: int) -> None:
+    lines = _pair_summary_lines(messages[start:end])
+    if start > 0 and _is_compress_summary(messages[start - 1]):
+        n_old, old_lines = _parse_compress_summary(
+            str(messages[start - 1].get("content") or "")
+        )
+        messages[start - 1]["content"] = _build_compress_summary(
+            n_old + 1, old_lines + lines
+        )
+        del messages[start:end]
+        return
+    messages[start:end] = [
+        {"role": "assistant", "content": _build_compress_summary(1, lines)}
+    ]
+
+
+def _oldest_compress_summary_index(messages: list[dict[str, Any]]) -> int | None:
+    for i, msg in enumerate(messages):
+        if _is_compress_summary(msg):
+            return i
+    return None
+
+
+def _drop_first_orphan_tool(messages: list[dict[str, Any]]) -> bool:
+    expecting = False
+    for i, msg in enumerate(messages):
+        if _is_tool_call_assistant(msg):
+            expecting = True
+            continue
+        if msg.get("role") == "tool":
+            if not expecting:
+                del messages[i]
+                return True
+            continue
+        expecting = False
+    return False
+
+
+def _drop_orphan_tools(messages: list[dict[str, Any]]) -> None:
+    while _drop_first_orphan_tool(messages):
+        pass
+
+
+def _manage_context(
+    messages: list[dict[str, Any]],
+    compress_limit: int = COMPRESS_CHAR_LIMIT,
+    hard_limit: int = CONTEXT_CHAR_LIMIT,
+) -> None:
+    """两级上下文：超过 compress_limit 把最老工具轮压成摘要；仍超 hard_limit 才硬删。
+
+    唯一一轮也可压缩 tool content（保留 tool_calls）。摘要保留工具名 + 参数 + 结果预览。
+    """
+    _apply_budget_caps(messages)
+    while _messages_chars(messages) > compress_limit:
+        prev = _messages_chars(messages)
+        pair = _oldest_tool_pair(messages, protect_latest=True)
+        if pair is not None:
+            _compress_pair_at(messages, pair[0], pair[1])
+        else:
+            pairs = _iter_tool_pairs(messages)
+            if not pairs or not _shrink_pair_tool_content(
+                messages, pairs[0][0], pairs[0][1]
+            ):
+                break
+        if _messages_chars(messages) >= prev:
+            break
+
+    while _messages_chars(messages) > hard_limit:
+        prev = _messages_chars(messages)
+        pair = _oldest_tool_pair(messages, protect_latest=True)
+        if pair is not None:
+            del messages[pair[0] : pair[1]]
+        else:
+            pairs = _iter_tool_pairs(messages)
+            if pairs and _shrink_pair_tool_content(messages, pairs[0][0], pairs[0][1]):
+                pass
+            else:
+                idx = _oldest_compress_summary_index(messages)
+                if idx is not None:
+                    del messages[idx]
+                elif not _drop_first_orphan_tool(messages):
+                    break
+        if _messages_chars(messages) >= prev:
+            break
+
+    _drop_orphan_tools(messages)
+
+
+def _trim_old_tool_pairs(
+    messages: list[dict[str, Any]], limit: int = CONTEXT_CHAR_LIMIT
+) -> None:
+    """兼容旧名：走两级上下文管理（压缩优先，limit 仅作硬上限）。"""
+    _manage_context(messages, hard_limit=limit)
+
+
+def _add_usage(acc: dict[str, int], piece: Any) -> None:
+    if not isinstance(piece, dict):
+        return
+
+    def _tok(*keys: str) -> int:
+        for key in keys:
+            if key not in piece or isinstance(piece[key], bool):
+                continue
+            try:
+                value = int(piece[key])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if value >= 0:
+                return value
+        return 0
+
+    prompt = _tok("prompt_tokens", "input_tokens", "promptTokens", "input")
+    completion = _tok("completion_tokens", "output_tokens", "completionTokens", "output")
+    total = _tok("total_tokens", "totalTokens")
+    if total <= 0:
+        total = prompt + completion
+    acc["prompt_tokens"] += prompt
+    acc["completion_tokens"] += completion
+    acc["total_tokens"] += total
+    acc["input_tokens"] += prompt
+    acc["output_tokens"] += completion
+
+
+def _normalize_tool_params(args: Any) -> str:
+    """归一化工具参数，供去重键与循环签名使用。不可 JSON 序列化时降级为 str。"""
+    try:
+        return json.dumps(args, sort_keys=True, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(args)
+
+
+def _tool_call_sig(name: str, args: Any) -> tuple[str, str]:
+    return (name, _normalize_tool_params(args))
+
+
+def _round_tool_signature(calls: list[dict[str, Any]]) -> tuple[tuple[str, str], ...]:
+    """一轮内全部工具调用的有序签名（按 name+归一化参数排序，与调用顺序无关）。"""
+    return tuple(
+        sorted(_tool_call_sig(c["function"]["name"], c.get("_args") or {}) for c in calls)
+    )
+
+
+def _is_live_tool(name: str) -> bool:
+    raw = str(name or "")
+    if raw in LIVE_TOOLS or raw in DEDUP_TOOLS:
+        return raw in LIVE_TOOLS
+    return raw.startswith(LIVE_TOOL_PREFIXES) or raw.startswith("quote_")
+
+
+def _round_is_live(calls: list[dict[str, Any]]) -> bool:
+    names = [c["function"]["name"] for c in calls if isinstance(c.get("function"), dict)]
+    if not names:
+        return False
+    return all(_is_live_tool(n) for n in names)
+
+
+def _maybe_dedup_tool_result(
+    name: str,
+    args: Any,
+    result_text: str,
+    seen: dict[tuple[str, str], str],
+) -> str:
+    """DEDUP_TOOLS 同参第二次起只保留占位，避免大文本再次注入。"""
+    if name not in DEDUP_TOOLS:
+        return result_text
+    key = _tool_call_sig(name, args)
+    if key in seen:
+        return DEDUP_PLACEHOLDER
+    seen[key] = result_text
+    return result_text
+
+
+def _parse_arguments(raw: Any) -> dict[str, Any]:
+    if raw is None or raw == "":
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return {"_raw": raw}
+        return parsed if isinstance(parsed, dict) else {"_raw": parsed}
+    return {}
+
+
+def _normalize_tool_calls(raw: Any) -> list[dict[str, Any]]:
+    if not raw:
+        return []
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if isinstance(item.get("function"), dict) else None
+        name = ""
+        arguments: Any = {}
+        if fn:
+            name = str(fn.get("name") or "").strip()
+            arguments = fn.get("arguments")
+        else:
+            name = str(item.get("name") or "").strip()
+            arguments = item.get("arguments") or item.get("args")
+        if not name:
+            continue
+        call_id = str(item.get("id") or item.get("tool_call_id") or f"call_{len(out) + 1}")
+        out.append(
+            {
+                "id": call_id,
+                "type": item.get("type") or "function",
+                "function": {
+                    "name": name,
+                    "arguments": arguments
+                    if isinstance(arguments, str)
+                    else json.dumps(arguments or {}, ensure_ascii=False),
+                },
+                "_args": _parse_arguments(arguments),
+            }
+        )
+    return out
+
+
+async def _run_handler(
+    name: str,
+    arguments: dict[str, Any],
+    allowlist: list[str] | None,
+    context: dict[str, Any] | None = None,
+) -> tuple[str, str | None]:
+    """执行 ToolSpec.handler；异常收成错误文本。返回 (result_text, icon)。
+
+    context.user_id 注入为 args['_user_id']，不改 handler 签名（现有工具忽略多余键）。
+    """
+    if allowlist is not None and name not in allowlist:
+        return f"未知工具: {name}", None
+    spec = TOOL_REGISTRY.get(name)
+    if spec is None:
+        return f"未知工具: {name}", None
+    call_args = dict(arguments)
+    if context and context.get("user_id") is not None:
+        call_args["_user_id"] = context["user_id"]
+    try:
+        result = await spec.handler(call_args)
+        return ("" if result is None else str(result)), (spec.icon or None)
+    except Exception as exc:  # noqa: BLE001 - 工具异常不得打断循环
+        return f"工具执行失败: {exc}", (spec.icon or None)
+
+
+def extract_image_paths(
+    prompt: str, extra: Iterable[str] | None = None
+) -> list[str]:
+    """从 ``[图片附件：绝对路径]`` 与 extra 收集去重后的本地路径。"""
+    found = [
+        m.group(1).strip()
+        for m in _IMAGE_PATH_RE.finditer(prompt or "")
+        if m.group(1).strip()
+    ]
+    if extra:
+        found.extend(str(p).strip() for p in extra if str(p).strip())
+    seen: set[str] = set()
+    out: list[str] = []
+    for path in found:
+        if path in seen:
+            continue
+        seen.add(path)
+        out.append(path)
+    return out
+
+
+def _image_mime(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in _IMAGE_MIME:
+        return _IMAGE_MIME[ext]
+    guessed, _ = mimetypes.guess_type(path.name)
+    if guessed and guessed.startswith("image/"):
+        return guessed
+    return "image/png"
+
+
+def _encode_image_part(path_s: str) -> dict[str, Any] | None:
+    path = Path(path_s)
+    try:
+        if not path.is_file():
+            logger.warning("vision image missing: %s", path_s)
+            return None
+        size = path.stat().st_size
+        if size <= 0 or size > IMAGE_MAX_BYTES:
+            logger.warning("vision image skipped (size=%s): %s", size, path_s)
+            return None
+        raw = path.read_bytes()
+    except OSError as exc:
+        logger.warning("vision image unreadable %s: %s", path_s, exc)
+        return None
+    b64 = base64.b64encode(raw).decode("ascii")
+    mime = _image_mime(path)
+    return {
+        "type": "image_url",
+        "image_url": {"url": f"data:{mime};base64,{b64}"},
+    }
+
+
+def _user_message_content(
+    prompt: str, image_paths: list[str] | None
+) -> str | list[dict[str, Any]]:
+    paths = extract_image_paths(prompt, image_paths)
+    parts = [_encode_image_part(p) for p in paths]
+    encoded = [p for p in parts if p]
+    if not encoded:
+        return prompt
+    return [{"type": "text", "text": prompt}, *encoded]
+
+
+def parse_todo_items(raw: str) -> list[str] | None:
+    """解析规划模型输出为 2–6 步；失败返回 None。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
+    candidates = [text]
+    match = _TODO_ARRAY_RE.search(text)
+    if match:
+        candidates.append(match.group(0))
+    for blob in candidates:
+        try:
+            obj = json.loads(blob)
+        except (ValueError, TypeError):
+            continue
+        items = None
+        if isinstance(obj, list):
+            items = obj
+        elif isinstance(obj, dict):
+            for key in ("items", "steps", "plan", "todo"):
+                if isinstance(obj.get(key), list):
+                    items = obj[key]
+                    break
+        if not items:
+            continue
+        out = [str(x).strip()[:80] for x in items if str(x).strip()]
+        if len(out) < 2:
+            return None
+        return out[:6]
+    return None
+
+
+async def plan_todo_items(user_prompt: str) -> list[str] | None:
+    """flash 非流式规划；失败静默返回 None。"""
+    prompt = (user_prompt or "").strip()
+    if not prompt:
+        return None
+    try:
+        resp = await chat_completion(
+            "flash",
+            [
+                {"role": "system", "content": TODO_PLAN_SYSTEM},
+                {"role": "user", "content": prompt[:2000]},
+            ],
+            stream=False,
+            max_tokens=400,
+        )
+    except Exception:
+        logger.debug("todo plan skipped", exc_info=True)
+        return None
+    if not isinstance(resp, dict):
+        return None
+    return parse_todo_items(str(resp.get("content") or ""))
+
+
+def _emit(
+    events: list[AgentEvent],
+    kind: str,
+    text: str,
+    *,
+    icon: str | None = None,
+    label: str | None = None,
+    items: list | None = None,
+    index: int | None = None,
+    total: int | None = None,
+    on_event: EventCallback | None = None,
+) -> None:
+    ev = AgentEvent(
+        kind=kind,
+        text=text,
+        icon=icon,
+        label=label,
+        items=items,
+        index=index,
+        total=total,
+    )
+    events.append(ev)
+    if on_event is None:
+        return
+    try:
+        on_event(ev)
+    except Exception:
+        logger.exception("on_event callback failed kind=%s", kind)
+
+
+def _emit_todo_step(
+    events: list[AgentEvent],
+    todo_items: list[str],
+    index: int,
+    on_event: EventCallback | None = None,
+) -> None:
+    """仅当本轮存在非空计划时发送 todo_step。调用方须保证无工具轮不发 N+1。"""
+    if not todo_items:
+        return
+    total = len(todo_items)
+    _emit(
+        events,
+        "todo_step",
+        f"{index}/{total}",
+        index=index,
+        total=total,
+        on_event=on_event,
+    )
+
+
+def _failed_result(
+    events: list[AgentEvent],
+    usage: dict[str, int],
+    tool_names: list[str],
+    message: str,
+    finish_reason: str,
+    on_event: EventCallback | None = None,
+) -> AgentResult:
+    _emit(events, "error", message, on_event=on_event)
+    return AgentResult(
+        answer="",
+        events=events,
+        usage=usage,
+        tool_calls=tool_names,
+        finish_reason=finish_reason,
+        error=message,
+    )
+
+
+async def run_agent(
+    backend_key: str,
+    user_prompt: str,
+    *,
+    role: str = "invest",
+    persona: str | None = None,
+    symbols: list[str] | None = None,
+    max_iter: int = 12,
+    tools_allowlist: list[str] | None = None,
+    image_paths: list[str] | None = None,
+    history: list[dict] | None = None,
+    context: dict | None = None,
+    system_extra: str | None = None,
+    on_event: EventCallback | None = None,
+) -> AgentResult:
+    """非流式 function-calling 循环。
+
+    system = AGENTS.{role}.md + persona + symbols（+ 可选 system_extra）。
+    history 为先前 user/assistant 文本轮（无 tool_calls），插在 system 后、当前 user 前。
+    context 透传给 handler（目前用于 user_id → memory_*）。
+    每轮：thinking →（如有）逐个 tool → 无 tool_calls 则 answer 结束。
+    含 [图片附件：路径] 或 image_paths 时切 vision，并把可读图片编成 openai image_url。
+    """
+    events: list[AgentEvent] = []
+    usage = _empty_usage()
+    tool_names: list[str] = []
+    role_key = canonicalize_role(role)
+    effective_key = (backend_key or "pro").strip() or "pro"
+    resolved_images = extract_image_paths(user_prompt, image_paths)
+
+    if resolved_images or _IMAGE_MARKER_RE.search(user_prompt or ""):
+        effective_key = "vision"
+
+    gate = gate_for_role(role_key, user_prompt)
+    if not gate.get("ok"):
+        return _failed_result(
+            events,
+            usage,
+            tool_names,
+            str(gate.get("error") or "该请求不在投资问询范围内，已拦截"),
+            "gate",
+            on_event=on_event,
+        )
+
+    system_prompt = _build_system_prompt(role_key, persona, symbols)
+    extra = (system_extra or "").strip()
+    if extra:
+        system_prompt = f"{system_prompt}\n\n{extra}"
+    if tools_allowlist is None and role_key in NO_TOOLS_ROLES:
+        tools = []
+    else:
+        try:
+            await register_user_data_mcp()
+        except Exception:
+            logger.debug("user-data MCP register skipped", exc_info=True)
+        try:
+            await register_ifund_mcp()
+        except Exception:
+            logger.debug("ifund MCP register skipped", exc_info=True)
+        tools = _tools_payload(tools_allowlist)
+    max_tokens = _output_cap(effective_key)
+    max_rounds = max(1, int(max_iter))
+
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    messages.extend(_prepare_history(history))
+    messages.append(
+        {"role": "user", "content": _user_message_content(user_prompt, resolved_images)}
+    )
+
+    last_content = ""
+    last_finish = ""
+    todo_items: list[str] = []
+    seen_dedup: dict[tuple[str, str], str] = {}
+    last_round_sig: tuple[tuple[str, str], ...] | None = None
+    last_result_sig: tuple[str, ...] | None = None
+    identical_streak = 0
+    try:
+        if role_key == "invest":
+            planned = await plan_todo_items(user_prompt)
+            if planned:
+                todo_items = planned
+                _emit(
+                    events,
+                    "todo",
+                    json.dumps(todo_items, ensure_ascii=False),
+                    label="计划",
+                    items=todo_items,
+                    on_event=on_event,
+                )
+        for _round in range(max_rounds):
+            _manage_context(messages)
+            resp = await chat_completion(
+                effective_key,
+                messages,
+                stream=False,
+                tools=tools or None,
+                max_tokens=max_tokens,
+            )
+            if not isinstance(resp, dict):
+                return _failed_result(
+                    events,
+                    usage,
+                    tool_names,
+                    "chat_completion 返回非对象",
+                    "error",
+                    on_event=on_event,
+                )
+            _add_usage(usage, resp.get("usage"))
+            last_content = str(resp.get("content") or "").strip()
+            last_finish = str(resp.get("finish_reason") or "")
+            calls = _normalize_tool_calls(resp.get("tool_calls"))
+
+            thinking_text = last_content or "分析中"
+            _emit(events, "thinking", thinking_text, on_event=on_event)
+
+            if not calls:
+                answer = clean_answer(last_content)
+                if tool_names and '{"ask_user"' not in (last_content or ""):
+                    _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
+                _emit(events, "answer", answer, on_event=on_event)
+                return AgentResult(
+                    answer=answer,
+                    events=events,
+                    usage=usage,
+                    tool_calls=tool_names,
+                    finish_reason=last_finish or "stop",
+                    error=None,
+                )
+
+            round_sig = _round_tool_signature(calls)
+            live_round = _round_is_live(calls)
+            if not live_round:
+                if round_sig == last_round_sig:
+                    identical_streak += 1
+                else:
+                    last_round_sig = round_sig
+                    identical_streak = 1
+                if identical_streak >= LOOP_GUARD_STREAK:
+                    answer = LOOP_GUARD_ANSWER
+                    if tool_names and '{"ask_user"' not in (last_content or ""):
+                        _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
+                    _emit(events, "answer", answer, on_event=on_event)
+                    return AgentResult(
+                        answer=answer,
+                        events=events,
+                        usage=usage,
+                        tool_calls=tool_names,
+                        finish_reason=LOOP_GUARD_FINISH_REASON,
+                        error=None,
+                    )
+            elif round_sig != last_round_sig:
+                last_round_sig = round_sig
+                last_result_sig = None
+                identical_streak = 1
+
+            openai_calls = [
+                {
+                    "id": c["id"],
+                    "type": c["type"],
+                    "function": c["function"],
+                }
+                for c in calls
+            ]
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": last_content or None,
+                    "tool_calls": openai_calls,
+                }
+            )
+            result_previews: list[str] = []
+            for call in calls:
+                name = call["function"]["name"]
+                tool_names.append(name)
+                result_text, icon = await _run_handler(
+                    name, call["_args"], tools_allowlist, context
+                )
+                result_text = _maybe_dedup_tool_result(
+                    name, call["_args"], result_text, seen_dedup
+                )
+                result_previews.append(_preview(result_text))
+                _emit(
+                    events,
+                    "tool",
+                    result_previews[-1],
+                    icon=icon,
+                    label=name,
+                    on_event=on_event,
+                )
+                if todo_items:
+                    k = min(len(tool_names), len(todo_items))
+                    _emit_todo_step(events, todo_items, k, on_event)
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call["id"],
+                        "content": result_text,
+                    }
+                )
+            if live_round:
+                result_sig = tuple(result_previews)
+                if last_result_sig is not None and result_sig == last_result_sig:
+                    identical_streak += 1
+                else:
+                    identical_streak = 1
+                last_result_sig = result_sig
+                if identical_streak >= LOOP_GUARD_STREAK:
+                    answer = LOOP_GUARD_ANSWER
+                    if tool_names and '{"ask_user"' not in (last_content or ""):
+                        _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
+                    _emit(events, "answer", answer, on_event=on_event)
+                    return AgentResult(
+                        answer=answer,
+                        events=events,
+                        usage=usage,
+                        tool_calls=tool_names,
+                        finish_reason=LOOP_GUARD_FINISH_REASON,
+                        error=None,
+                    )
+        answer = clean_answer(last_content)
+        if tool_names and '{"ask_user"' not in (last_content or ""):
+            _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
+        _emit(events, "answer", answer or "已达最大工具轮次", on_event=on_event)
+        return AgentResult(
+            answer=answer,
+            events=events,
+            usage=usage,
+            tool_calls=tool_names,
+            finish_reason="max_iter",
+            error=None,
+        )
+    except LLMError as exc:
+        logger.warning("agent llm error: %s", exc)
+        return _failed_result(
+            events, usage, tool_names, str(exc), "error", on_event=on_event
+        )
+
+
+def run_agent_sync(
+    backend_key: str,
+    user_prompt: str,
+    *,
+    role: str = "invest",
+    persona: str | None = None,
+    symbols: list[str] | None = None,
+    max_iter: int = 12,
+    tools_allowlist: list[str] | None = None,
+    image_paths: list[str] | None = None,
+    history: list[dict] | None = None,
+    context: dict | None = None,
+    system_extra: str | None = None,
+    on_event: EventCallback | None = None,
+) -> AgentResult:
+    """同步封装，供现有同步 handler 调用。
+
+    每次 ``asyncio.run`` 结束后关闭「本 loop」的 llm AsyncClient。
+    llm 按 loop 隔离缓存，可被同进程反复调用，不伤 uvicorn 主 loop。
+    """
+
+    async def _once() -> AgentResult:
+        from .llm import close_http_client
+
+        try:
+            return await run_agent(
+                backend_key,
+                user_prompt,
+                role=role,
+                persona=persona,
+                symbols=symbols,
+                max_iter=max_iter,
+                tools_allowlist=tools_allowlist,
+                image_paths=image_paths,
+                history=history,
+                context=context,
+                system_extra=system_extra,
+                on_event=on_event,
+            )
+        finally:
+            await close_http_client()
+
+    return asyncio.run(_once())

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from .auth import get_current_user
 from .db import get_conn
 from .quotes import is_stale, refresh_quotes_for_items
+from .tasksdk.ifund_client import IfundClient
 
 router = APIRouter(prefix="/watchlist", tags=["watchlist"])
 search_router = APIRouter(tags=["search"])
@@ -264,8 +265,13 @@ def delete_group(group_id: int, user: dict = Depends(get_current_user)):
 @router.get("/quotes")
 async def list_quotes(
     group_id: Optional[int] = Query(default=None),
+    type: Optional[str] = Query(default=None),
     user: dict = Depends(get_current_user),
 ):
+    item_types = [item.strip() for item in (type or "").split(",") if item.strip()]
+    type_filter = ""
+    if item_types:
+        type_filter = f" AND wi.type IN ({','.join('?' for _ in item_types)})"
     with get_conn() as conn:
         if group_id is None:
             group = ensure_default_group(conn, user["id"])
@@ -273,16 +279,16 @@ async def list_quotes(
         else:
             _get_owned_group(conn, user["id"], group_id)
         items = conn.execute(
-            """
+            f"""
             SELECT wi.id, wi.symbol, wi.name, wi.type, wi.market, wi.exchange, wi.group_id,
                    qc.price, qc.change, qc.change_pct, qc.market_cap,
                    qc.day_high, qc.day_low, qc.high_52w, qc.low_52w, qc.updated_at
             FROM watchlist_item wi
             LEFT JOIN quote_cache qc ON qc.symbol = wi.symbol
-            WHERE wi.user_id = ? AND wi.group_id = ?
+            WHERE wi.user_id = ? AND wi.group_id = ?{type_filter}
             ORDER BY wi.id
             """,
-            (user["id"], group_id),
+            (user["id"], group_id, *item_types),
         ).fetchall()
         payload_items = []
         need_refresh = False
@@ -310,19 +316,27 @@ async def list_quotes(
                     "updated_at": r["updated_at"],
                 }
             )
-            refresh_src.append(dict(r))
+            if stale_row:
+                refresh_src.append(dict(r))
 
     stale = bool(items) and need_refresh
     if stale:
-        asyncio.create_task(refresh_quotes_for_items(refresh_src, with_52w=True))
+        asyncio.create_task(
+            refresh_quotes_for_items(refresh_src, with_52w=True, rate_limit_52w=True)
+        )
     return {"updated_at": latest, "stale": stale, "items": payload_items}
 
 
 @router.get("")
 def list_watchlist(
     group_id: Optional[int] = Query(default=None),
+    type: Optional[str] = Query(default=None),
     user: dict = Depends(get_current_user),
 ):
+    item_types = [item.strip() for item in (type or "").split(",") if item.strip()]
+    type_filter = ""
+    if item_types:
+        type_filter = f" AND wi.type IN ({','.join('?' for _ in item_types)})"
     with get_conn() as conn:
         if group_id is None:
             g = ensure_default_group(conn, user["id"])
@@ -330,10 +344,11 @@ def list_watchlist(
         group_row = _get_owned_group(conn, user["id"], group_id)
         count = _group_item_count(conn, group_id)
         rows = conn.execute(
-            "SELECT id, symbol, name, type, market, exchange, group_id "
-            "FROM watchlist_item WHERE user_id = ? AND group_id = ? "
-            "ORDER BY id",
-            (user["id"], group_id),
+            "SELECT wi.id, wi.symbol, wi.name, wi.type, wi.market, wi.exchange, "
+            "wi.group_id FROM watchlist_item wi "
+            "WHERE wi.user_id = ? AND wi.group_id = ?"
+            f"{type_filter} ORDER BY wi.id",
+            (user["id"], group_id, *item_types),
         ).fetchall()
     return {
         "group": _group_dict(group_row, item_count=count),
@@ -353,7 +368,7 @@ def add_watchlist(body: WatchlistIn, user: dict = Depends(get_current_user)):
     exchange = body.exchange
     with get_conn() as conn:
         cat = _catalog_lookup(conn, symbol, body.type)
-        if cat is None:
+        if cat is None and body.type != "fund":
             cat = _catalog_lookup(conn, symbol, None)
         if cat is not None:
             name = cat["name"] or name
@@ -415,12 +430,48 @@ def delete_watchlist(item_id: int, user: dict = Depends(get_current_user)):
 def search_local(
     q: str = Query(..., min_length=1, max_length=64),
     limit: int = Query(10, ge=1, le=50),
+    item_type: Optional[str] = Query(default=None, alias="type"),
     user: dict = Depends(get_current_user),
 ):
-    """本地 security_catalog 模糊搜索。纯 SQL，绝不调 fin-data。"""
+    """搜索证券目录；type=fund 走 iFund（场外/基金 tab），其余含场内 ETF。"""
     raw = q.strip()
     if not raw:
         raise HTTPException(status_code=400, detail="q 不能为空")
+    if (item_type or "").lower() == "fund":
+        try:
+            payload = IfundClient().list_funds(skip=0, limit=limit, keyword=raw)
+        except Exception:  # noqa: BLE001
+            return {"items": []}
+        if isinstance(payload, dict):
+            rows = payload.get("items")
+            if not isinstance(rows, list):
+                data = payload.get("data")
+                rows = data.get("items") if isinstance(data, dict) else []
+        elif isinstance(payload, list):
+            rows = payload
+        else:
+            rows = []
+        items = []
+        for row in rows[:limit]:
+            if not isinstance(row, dict):
+                continue
+            code = str(
+                row.get("code") or row.get("fund_code") or row.get("ts_code") or ""
+            ).strip()
+            if "." in code:
+                code = code.split(".", 1)[0]
+            if not code:
+                continue
+            items.append(
+                {
+                    "code": code,
+                    "name": row.get("name") or row.get("fund_name") or "",
+                    "type": "fund",
+                    "market": None,
+                    "exchange": None,
+                }
+            )
+        return {"items": items}
     like = f"%{raw.lower()}%"
     prefix = f"{raw.lower()}%"
     with get_conn() as conn:
@@ -428,7 +479,7 @@ def search_local(
             """
             SELECT code, name, type, market, exchange
             FROM security_catalog
-            WHERE type != 'fund' AND (kw LIKE ? OR lower(code) LIKE ? OR lower(name) LIKE ?)
+            WHERE (kw LIKE ? OR lower(code) LIKE ? OR lower(name) LIKE ?)
             ORDER BY
                 CASE WHEN lower(code) LIKE ? THEN 0 ELSE 1 END,
                 CASE WHEN lower(name) LIKE ? THEN 0 ELSE 1 END,

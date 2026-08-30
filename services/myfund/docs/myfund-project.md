@@ -186,3 +186,39 @@ chat 启用三步：`agim start`（装 bgjob wrapper）→ `.env` 设 `MYFUND_AG
 - 前端「重建」按钮已上；chat 提案卡片 building 轮询已上（列表接口绕开详情 409）
 - 真实通道凭据（邮件/飞书/QQ/微信激活）实测暂缓，待凭据到位
 - 旧任务（无脚本包）仍走 LLM harness 路径，M4 迁移可后续批量做
+
+## v1.3 实时刷新与估算口径升级（2026-08-30）
+
+### 本批完成
+
+| 能力 | 说明 |
+|---|---|
+| 服务托管 systemd | myfund.service（Restart=always + 开机自启）；经历 nohup→bgjob→systemd 三阶段（502 根因 = nohup 随会话回收） |
+| 自选 401 修复 | config.py 从不加载 .env → JWT_SECRET 恒用默认 27 字节；改为 `SERVICE_DIR/.env` 绝对路径加载（64 字节密钥）；前端 401 清会话跳登录 |
+| iFund 三净值 | nav API 补 `unit_nav`；区间收益优先 `adj_nav` 序列；C = accum − unit 不再依赖 Tushare 补拉 |
+| 002963 区间收益对齐 | iFund 滞后一天时用 Tushare 补最新缺失点 → 3m/6m/12m 逐位对齐天天 |
+| 最近交易日口径 | 估算锚定 iFund trade_dates 表（`/api/trade-dates/latest`）；非交易日不返回空，用最近交易日行情估算 |
+| ETF 联接血缘 | iFund `fund_etf_linkage` 表（2215 扫描 / 1000 匹配）；myfund etf_linkage 策略（ETF 涨幅 × 0.95）优先于 equity/sector/gold |
+| 黄金锚定 | 「上海金」→T+D（**拒绝夜盘价**，15:30 收盘缓存 + `gold_close_cache` 持久化）；否则 AU9999；非交易时段回落实际涨幅并标注 |
+| 实时刷新 | 自选股 15s 轮询 + 后端 `STALE_SECONDS=45`；自选基金 20s；行情底色条（涨红/跌绿渐隐） |
+| 52w TTL 缓存 | `_52W_CACHE` 1h TTL，杜绝每 45s 重拉 XTick/Tushare etf_daily |
+| 穿透分析 max_iter | 12 → 100（48 仍会截断：10 只基金穿透体检产物只剩开场白的事故教训） |
+| 场外 QDII/LOF 过滤 | 自选股 tab 只认场内 exchange（519981/161725 不再误判） |
+
+### 新增关键决定
+
+| # | 决定 | 理由 |
+|---|---|---|
+| D17 | systemd 托管取代 bgjob/nohup | 崩溃自启 + 开机自启；bgjob 仅保证不被会话回收 |
+| D18 | 估算锚定最近交易日 | 非交易日也要估算（用户核心要求），trade_dates 表为锚点 |
+| D19 | ETF 血缘优先于行业/黄金映射 | 联接基金场内 ETF 当日价即最佳口径（含 QDII） |
+| D20 | T+D 夜盘价一律拒绝 | 上海金按 15:30 收盘结算，夜盘价污染当日估算 |
+| D21 | chat/automation max_iter=100 | 金融分析工具轮次多，<48 截断只剩开场白 |
+
+### 验收摘要（2026-08-30）
+
+- myfund 单测 93 全绿；全量模块 0 失败；前端 build `BeyAFc0n`（行情底色条）
+- 011609 周末走 etf_linkage：est = 588080 8/28 -1.67% × 0.95 = -1.5865%，nav_date=8/28 ✓
+- 穿透体检 48 轮完整产出（3 只基金：总体结论 + 分项 + 组合级 + 数据缺口）
+- systemd 崩溃自启实测：kill → 3s 自动拉起（新 PID health ok）
+- 52w TTL：同标的 1h 内刷新 0 次上游调用

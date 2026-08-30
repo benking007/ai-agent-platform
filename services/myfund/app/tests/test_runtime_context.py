@@ -1,0 +1,401 @@
+# -*- coding: utf-8 -*-
+"""上下文两级管理：240K 压缩（非删减）+ 1M 硬上限兜底。"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+os.environ["DB_PATH"] = _db.name
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+
+from app.agent_runtime import (  # noqa: E402
+    COMPRESS_CHAR_LIMIT,
+    COMPRESS_SUMMARY_NOTE,
+    CONTEXT_CHAR_LIMIT,
+    TOOL_PREVIEW_CHARS,
+    _manage_context,
+    _messages_chars,
+    run_agent,
+)
+
+
+def _usage(prompt: int = 10, completion: int = 4) -> dict:
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+        "input_tokens": prompt,
+        "output_tokens": completion,
+    }
+
+
+def _tool_resp(
+    name: str, args: str = "{}", content: str = "先查数据", call_id: str = "call_1"
+):
+    return {
+        "content": content,
+        "usage": _usage(),
+        "finish_reason": "tool_calls",
+        "tool_calls": [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": args},
+            }
+        ],
+        "model": "fake",
+        "key": "pro",
+    }
+
+
+def _answer_resp(text: str = "终答"):
+    return {
+        "content": text,
+        "usage": _usage(8, 3),
+        "finish_reason": "stop",
+        "tool_calls": None,
+        "model": "fake",
+        "key": "pro",
+    }
+
+
+def _assistant_tools(call_id: str, name: str, args: dict) -> dict:
+    return {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": json.dumps(args, ensure_ascii=False),
+                },
+            }
+        ],
+    }
+
+
+def _tool_msg(call_id: str, content: str) -> dict:
+    return {"role": "tool", "tool_call_id": call_id, "content": content}
+
+
+def _base_messages() -> list[dict]:
+    return [
+        {"role": "system", "content": "system-prompt"},
+        {"role": "user", "content": "请分析自选"},
+    ]
+
+
+def _append_pair(
+    messages: list, call_id: str, name: str, args: dict, result: str
+) -> None:
+    messages.append(_assistant_tools(call_id, name, args))
+    messages.append(_tool_msg(call_id, result))
+
+
+def _assert_legal_tool_sequence(test: unittest.TestCase, messages: list) -> None:
+    expecting = False
+    for i, msg in enumerate(messages):
+        role = msg.get("role")
+        if role == "assistant" and msg.get("tool_calls"):
+            expecting = True
+            continue
+        if role == "tool":
+            test.assertTrue(
+                expecting,
+                f"孤立 role=tool @ {i}: {str(msg.get('content') or '')[:80]}",
+            )
+            continue
+        expecting = False
+
+
+def _summaries(messages: list) -> list[dict]:
+    out = []
+    for msg in messages:
+        if msg.get("role") != "assistant" or msg.get("tool_calls"):
+            continue
+        content = str(msg.get("content") or "")
+        if "上下文压缩" in content:
+            out.append(msg)
+    return out
+
+
+class TestContextConstants(unittest.TestCase):
+    def test_limits_and_summary_note(self):
+        self.assertEqual(CONTEXT_CHAR_LIMIT, 1_000_000)
+        self.assertEqual(COMPRESS_CHAR_LIMIT, 240_000)
+        self.assertLess(COMPRESS_CHAR_LIMIT, CONTEXT_CHAR_LIMIT)
+        self.assertIn("上下文压缩", COMPRESS_SUMMARY_NOTE)
+        self.assertIn("{n}", COMPRESS_SUMMARY_NOTE)
+        self.assertIn("{m}", COMPRESS_SUMMARY_NOTE)
+        self.assertEqual(TOOL_PREVIEW_CHARS, 400)
+
+
+class TestManageContextDirect(unittest.TestCase):
+    def test_small_context_untouched(self):
+        messages = _base_messages()
+        _append_pair(messages, "c1", "watchlist_funds", {"user_id": 1}, "小结果A")
+        _append_pair(messages, "c2", "ifund_detail", {"code": "588000"}, "小结果B")
+        before = copy.deepcopy(messages)
+        self.assertLess(_messages_chars(messages), COMPRESS_CHAR_LIMIT)
+        _manage_context(messages)
+        self.assertEqual(messages, before)
+        self.assertEqual(_summaries(messages), [])
+        _assert_legal_tool_sequence(self, messages)
+
+    def test_compress_over_240k_keeps_trace_and_no_orphan(self):
+        messages = _base_messages()
+        blob = "WATCH-DATA-" + ("W" * 80_000)
+        detail = "DETAIL-DATA-" + ("D" * 80_000)
+        latest = "LATEST-KEEP-" + ("L" * 1_000)
+        _append_pair(messages, "c1", "watchlist_funds", {"user_id": 15}, blob)
+        _append_pair(messages, "c2", "ifund_detail", {"code": "588000"}, detail)
+        _append_pair(
+            messages, "c3", "fund_nav", {"code": "588000"}, "NAV-" + ("N" * 80_000)
+        )
+        _append_pair(messages, "c4", "latest_only_tool", {"round": "last"}, latest)
+        self.assertGreater(_messages_chars(messages), COMPRESS_CHAR_LIMIT)
+
+        _manage_context(messages)
+
+        self.assertLessEqual(_messages_chars(messages), COMPRESS_CHAR_LIMIT)
+        summaries = _summaries(messages)
+        self.assertGreaterEqual(len(summaries), 1)
+        joined = "\n".join(str(s.get("content") or "") for s in summaries)
+        self.assertIn("上下文压缩", joined)
+        self.assertIn("watchlist_funds", joined)
+        self.assertIn("user_id", joined)
+        self.assertIn("WATCH-DATA-", joined)
+
+        tool_contents = [
+            str(m.get("content") or "") for m in messages if m.get("role") == "tool"
+        ]
+        retained = joined + "\n" + json.dumps(messages, ensure_ascii=False)
+        self.assertIn("ifund_detail", retained)
+        self.assertIn("588000", retained)
+        self.assertTrue(any("LATEST-KEEP-" in c for c in tool_contents))
+        self.assertFalse(
+            any(c.startswith("WATCH-DATA-") and len(c) > 10_000 for c in tool_contents)
+        )
+        _assert_legal_tool_sequence(self, messages)
+        roles = [m.get("role") for m in messages]
+        self.assertEqual(roles[0], "system")
+        self.assertEqual(roles[1], "user")
+
+    def test_compress_stops_at_threshold(self):
+        messages = _base_messages()
+        chunk = "CHUNK-" + ("C" * 80_000)
+        for i in range(5):
+            _append_pair(
+                messages,
+                f"p{i}",
+                "fund_basic",
+                {"code": f"00{i}"},
+                f"{chunk}-{i}",
+            )
+        _append_pair(messages, "latest", "latest_only_tool", {"x": 1}, "LATEST-OK")
+        self.assertGreater(_messages_chars(messages), COMPRESS_CHAR_LIMIT)
+
+        _manage_context(messages)
+
+        self.assertLessEqual(_messages_chars(messages), COMPRESS_CHAR_LIMIT)
+        self.assertGreater(_messages_chars(messages), 0)
+        tool_contents = [
+            str(m.get("content") or "") for m in messages if m.get("role") == "tool"
+        ]
+        self.assertIn("LATEST-OK", tool_contents)
+        _assert_legal_tool_sequence(self, messages)
+
+    def test_latest_round_never_compressed(self):
+        messages = _base_messages()
+        _append_pair(
+            messages,
+            "old",
+            "watchlist_list",
+            {"user_id": 1},
+            "OLD-" + ("O" * 250_000),
+        )
+        latest_body = "UNIQUE-LATEST-RESULT-MARKER"
+        _append_pair(
+            messages,
+            "new",
+            "latest_only_tool",
+            {"keep": True},
+            latest_body,
+        )
+        _manage_context(messages)
+        tool_contents = [
+            str(m.get("content") or "") for m in messages if m.get("role") == "tool"
+        ]
+        self.assertIn(latest_body, tool_contents)
+        assistants = [
+            m for m in messages if m.get("role") == "assistant" and m.get("tool_calls")
+        ]
+        self.assertEqual(len(assistants), 1)
+        name = assistants[0]["tool_calls"][0]["function"]["name"]
+        self.assertEqual(name, "latest_only_tool")
+        _assert_legal_tool_sequence(self, messages)
+
+    def test_hard_limit_when_latest_exceeds_1m(self):
+        messages = _base_messages()
+        _append_pair(
+            messages,
+            "old",
+            "watchlist_funds",
+            {"user_id": 9},
+            "OLD-TRACE-" + ("O" * 20_000),
+        )
+        latest = "LATEST-HUGE-" + ("H" * 1_050_000)
+        _append_pair(messages, "new", "latest_only_tool", {"huge": 1}, latest)
+        self.assertGreater(_messages_chars(messages), CONTEXT_CHAR_LIMIT)
+
+        _manage_context(messages)
+
+        _assert_legal_tool_sequence(self, messages)
+        tool_contents = [
+            str(m.get("content") or "") for m in messages if m.get("role") == "tool"
+        ]
+        self.assertTrue(any(c.startswith("LATEST-HUGE-") for c in tool_contents))
+        self.assertEqual(sum(1 for m in messages if m.get("role") == "tool"), 1)
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertEqual(messages[1]["role"], "user")
+
+    def test_hard_limit_custom_drops_old_pair_keeps_legal(self):
+        messages = _base_messages()
+        _append_pair(
+            messages, "a", "watchlist_funds", {"user_id": 1}, "AAA-" + ("A" * 400)
+        )
+        _append_pair(messages, "b", "latest_only_tool", {"z": 1}, "BBB-KEEP")
+        self.assertGreater(_messages_chars(messages), 200)
+
+        latest_only = messages[:2] + messages[-2:]
+        hard_cap = _messages_chars(latest_only)
+        _manage_context(messages, compress_limit=200, hard_limit=hard_cap)
+
+        _assert_legal_tool_sequence(self, messages)
+        tool_contents = [
+            str(m.get("content") or "") for m in messages if m.get("role") == "tool"
+        ]
+        self.assertTrue(any(c.startswith("BBB-") for c in tool_contents))
+        self.assertFalse(
+            any(c.startswith("AAA-") and len(c) > 50 for c in tool_contents)
+        )
+        self.assertLessEqual(_messages_chars(messages), hard_cap)
+
+    def test_user_and_system_never_removed(self):
+        messages = [
+            {"role": "system", "content": "SYS-KEEP"},
+            {"role": "user", "content": "USER-KEEP-" + ("U" * 100)},
+        ]
+        _append_pair(
+            messages, "c1", "fund_portfolio", {"code": "1"}, "P-" + ("P" * 250_000)
+        )
+        _append_pair(messages, "c2", "latest_only_tool", {}, "keep-latest")
+        _manage_context(messages)
+        self.assertEqual(messages[0]["content"], "SYS-KEEP")
+        self.assertTrue(str(messages[1]["content"]).startswith("USER-KEEP-"))
+        _assert_legal_tool_sequence(self, messages)
+
+    def test_single_round_over_240k_shrinks_content_keeps_tool_calls(self):
+        messages = _base_messages()
+        huge = "SOLO-ROUND-" + ("H" * 250_000)
+        _append_pair(messages, "only", "watchlist_funds", {"user_id": 1}, huge)
+        self.assertGreater(_messages_chars(messages), COMPRESS_CHAR_LIMIT)
+        _manage_context(messages)
+        self.assertLessEqual(_messages_chars(messages), COMPRESS_CHAR_LIMIT)
+        assistants = [
+            m for m in messages if m.get("role") == "assistant" and m.get("tool_calls")
+        ]
+        self.assertEqual(len(assistants), 1)
+        self.assertEqual(
+            assistants[0]["tool_calls"][0]["function"]["name"], "watchlist_funds"
+        )
+        tools = [m for m in messages if m.get("role") == "tool"]
+        self.assertEqual(len(tools), 1)
+        body = str(tools[0].get("content") or "")
+        self.assertTrue(body.startswith("SOLO-ROUND-"))
+        self.assertLess(len(body), 20_000)
+        _assert_legal_tool_sequence(self, messages)
+
+
+class TestManageContextInRunAgent(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, queue, handler, **kwargs):
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append([dict(m) for m in messages])
+            if not queue:
+                self.fail("chat_completion 调用次数超过预期")
+            return queue.pop(0)
+
+        defaults = {
+            "role": "executor",
+            "max_iter": 12,
+        }
+        defaults.update(kwargs)
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent("pro", "分析自选基金", **defaults)
+        return result, captured
+
+    async def test_run_agent_compresses_old_keeps_latest_and_dedup(self):
+        big = "Z" * 130_000
+        queue = [
+            _tool_resp("watchlist_funds", '{"user_id":1}', "r1", "c1"),
+            _tool_resp("ifund_detail", '{"code":"588000"}', "r2", "c2"),
+            _answer_resp("分析完成。"),
+        ]
+
+        async def handler(name, arguments, allowlist, context=None):
+            return f"{name}-RESULT-" + big, "📋"
+
+        result, captured = await self._run(
+            queue,
+            handler,
+            tools_allowlist=["watchlist_funds", "ifund_detail"],
+        )
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "分析完成。")
+        self.assertEqual(result.finish_reason, "stop")
+        self.assertEqual(len(captured), 3)
+
+        last = captured[2]
+        _assert_legal_tool_sequence(self, last)
+        summaries = _summaries(last)
+        self.assertGreaterEqual(len(summaries), 1)
+        text = summaries[0]["content"]
+        self.assertIn("上下文压缩", text)
+        self.assertIn("watchlist_funds", text)
+        self.assertIn("user_id", text)
+        tool_contents = [
+            str(m.get("content") or "") for m in last if m.get("role") == "tool"
+        ]
+        self.assertTrue(
+            any(c.startswith("ifund_detail-RESULT-") for c in tool_contents)
+        )
+        self.assertFalse(
+            any(
+                c.startswith("watchlist_funds-RESULT-") and len(c) > 10_000
+                for c in tool_contents
+            )
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

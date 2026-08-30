@@ -1,9 +1,45 @@
 # -*- coding: utf-8 -*-
 """myfund 后端配置：全部从环境变量读取，不引入额外依赖。"""
+import logging
 import os
 from pathlib import Path
 
+logger = logging.getLogger("myfund.config")
+
 SERVICE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _load_env_file(path: Path) -> None:
+    """把 KEY=VALUE 写入 os.environ（仅填充尚未设置的键）。
+
+    使用调用方传入的绝对路径，不依赖进程 cwd。缺失文件视为无操作。
+    已存在的环境变量（含空字符串）不被覆盖，便于 systemd / 测试注入。
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    except OSError:
+        return
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if not key or key in os.environ:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        os.environ[key] = value
+
+
+# 无论从哪个 cwd 启动，都读 services/myfund/.env，避免 JWT_SECRET 退回默认值
+# 导致旧 token 全部 401。
+_load_env_file(SERVICE_DIR / ".env")
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -16,30 +52,45 @@ def _env_bool(name: str, default: bool = False) -> bool:
 # fin-data 上游基址（金融 API 全部由 fin-data 服务提供）
 FIN_DATA_BASE_URL = os.getenv("FIN_DATA_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
-# AGIM 诊断通道开关：MYFUND_AGIM_ENABLED=1 时 POST /api/chat 才真正后台执行
-MYFUND_AGIM_ENABLED = _env_bool("MYFUND_AGIM_ENABLED", False)
+# 自建 job runner 数据目录（chat / spawn_job / spawn_coro_job）
+MYFUND_JOB_DATA_DIR = Path(
+    os.getenv("MYFUND_JOB_DATA_DIR", str(SERVICE_DIR / "data" / "jobs"))
+)
 
-# agim 安装目录与 bgjob wrapper（后台任务）
-AGIM_HOME = os.getenv("AGIM_HOME", os.path.expanduser("~/.agim"))
-BGJOB_SCRIPT = os.path.join(AGIM_HOME, "scripts", "bgjob")
-BGJOB_DATA_DIR = os.path.join(AGIM_HOME, "bgjobs")
-
-# JWT（pyjwt，HS256，7 天）
-JWT_SECRET = os.getenv("JWT_SECRET", "myfund-dev-secret-change-me")
+# JWT（pyjwt，HS256，7 天）。默认空；启动时由 validate_runtime_config 拒绝已知弱密钥。
+JWT_SECRET = os.getenv("JWT_SECRET", "") or ""
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_DAYS = 7
+_INSECURE_JWT_SECRETS = frozenset(
+    {
+        "",
+        "myfund-dev-secret-change-me",
+        "change-me-to-a-long-random-string",
+    }
+)
+DEBUG = _env_bool("MYFUND_DEBUG", False)
+ALLOW_DEV_SECRET = _env_bool("MYFUND_ALLOW_DEV_SECRET", False)
+ALLOW_LEGACY_REGISTER = _env_bool("MYFUND_ALLOW_LEGACY_REGISTER", True)
+# model.api_key 对称加密口令；未配置时明文落库并告警（P2-22 降级，不引入 cryptography）。
+KEY_ENC_KEY = (os.getenv("MYFUND_KEY_ENC_KEY") or "").strip()
 
 # 对外访问基址（飞书 OAuth 回调 / 扫码授权 URL）。生产须公网 HTTPS。
 MYFUND_PUBLIC_BASE_URL = (
     os.getenv("MYFUND_PUBLIC_BASE_URL")
     or os.getenv("APP_BASE_URL")
-    or "http://127.0.0.1:8010"
+    or "http://127.0.0.1:80"
 ).rstrip("/")
 APP_BASE_URL = MYFUND_PUBLIC_BASE_URL
 APP_SECRET = os.getenv("APP_SECRET") or os.getenv("MYFUND_APP_SECRET") or JWT_SECRET
 
 # SQLite
 DB_PATH = os.getenv("DB_PATH", str(SERVICE_DIR / "data" / "myfund.db"))
+
+# 新用户注册赠送点数；无效配置回退为 10000。
+try:
+    MYFUND_SIGNUP_BONUS_POINTS = int(os.getenv("MYFUND_SIGNUP_BONUS_POINTS", "10000"))
+except (TypeError, ValueError):
+    MYFUND_SIGNUP_BONUS_POINTS = 10000
 
 # 对话附件（uuid 文件名，目录自动创建；不进 git）
 UPLOAD_DIR = Path(os.getenv("MYFUND_UPLOAD_DIR", str(SERVICE_DIR / "data" / "uploads")))
@@ -65,15 +116,26 @@ GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
 GOOGLE_REDIRECT_URI = os.getenv(
     "GOOGLE_REDIRECT_URI",
-    "http://127.0.0.1:8010/api/auth/oauth/google/callback",
+    "http://127.0.0.1:80/api/auth/oauth/google/callback",
 )
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 
-# M3-06 崩溃自恢复重试：bgjob 内层 agim 命令失败（退出码非 0）时自动重投，
+# 邮箱验证码 / 图形验证码（Resend 发信 + Pillow 图形码）。未配置则发信禁用。
+_resend_raw = os.getenv("RESEND_API_KEY")
+RESEND_API_KEY = (_resend_raw or "").strip() or None
+RESEND_FROM = os.getenv("RESEND_FROM", "no-replay@myfund.work")
+RESEND_API_URL = os.getenv("RESEND_API_URL", "https://api.resend.com/emails")
+
+# 验证码有效期（秒）与邮箱发送限频
+CAPTCHA_EXPIRE_SECONDS = int(os.getenv("MYFUND_CAPTCHA_EXPIRE_SECONDS", "300"))
+EMAIL_CODE_EXPIRE_SECONDS = int(os.getenv("MYFUND_EMAIL_CODE_EXPIRE_SECONDS", "300"))
+EMAIL_SEND_COOLDOWN_SECONDS = int(os.getenv("MYFUND_EMAIL_SEND_COOLDOWN_SECONDS", "60"))
+
+# M3-06 崩溃自恢复重试：chat job 失败时自动重投，
 # 最多 CHAT_RETRY_MAX 次（含首次），指数退避基数 CHAT_RETRY_BASE_BACKOFF 秒（2s/4s/8s…）。
-# 每次尝试/退避/原因均写入 bgjob 任务日志；全部失败则任务最终置 failed。
+# 每次尝试/退避/原因均写入任务日志；全部失败则任务最终置 failed。
 CHAT_RETRY_MAX = int(os.getenv("MYFUND_CHAT_RETRY_MAX", "3"))
 CHAT_RETRY_BASE_BACKOFF = int(os.getenv("MYFUND_CHAT_RETRY_BASE_BACKOFF", "2"))
 
@@ -83,16 +145,13 @@ CHAT_RETRY_BASE_BACKOFF = int(os.getenv("MYFUND_CHAT_RETRY_BASE_BACKOFF", "2"))
 CHAT_BREAKER_THRESHOLD = int(os.getenv("MYFUND_CHAT_BREAKER_THRESHOLD", "5"))
 CHAT_BREAKER_COOLDOWN = int(os.getenv("MYFUND_CHAT_BREAKER_COOLDOWN", "60"))
 
-# AGIM 诊断入口与 JS 运行时（集中配置，chat.py / automation_runner 共用）
-AGIM_CLI_ENTRY = os.getenv("AGIM_CLI_ENTRY", str(SERVICE_DIR / "scripts" / "agim_ask.mjs"))
-AGIM_NODE = os.getenv("MYFUND_AGIM_NODE", "bun")
-
 # 自动化调度循环（asyncio，无 APScheduler）。单测请设 MYFUND_SCHEDULER_ENABLED=0
-# 以免 TestClient lifespan 扫到 enabled interval 任务并真调 agim。
+# 以免 TestClient lifespan 扫到 enabled interval 任务并真调 LLM。
 SCHEDULER_ENABLED = _env_bool("MYFUND_SCHEDULER_ENABLED", True)
 SCHEDULER_INTERVAL_SEC = int(os.getenv("MYFUND_SCHEDULER_INTERVAL_SEC", "30"))
 
-# 微信 iLink：全局 bot_token（单 bot 多用户）。优先环境变量，其次 ~/.agim/wechat-credentials.json
+# 微信 iLink：全局 bot_token（单 bot 多用户）。
+# 优先 MYFUND_WECHAT_BOT_TOKEN，其次 data/wechat-credentials.json。
 MYFUND_WECHAT_BOT_TOKEN = os.getenv("MYFUND_WECHAT_BOT_TOKEN", "").strip()
 MYFUND_ILINK_BASE_URL = os.getenv(
     "MYFUND_ILINK_BASE_URL", "https://ilinkai.weixin.qq.com"
@@ -119,9 +178,54 @@ CHAT_GATE_DENIED = "该请求不在投资问询范围内，已拦截"
 # 对话式提案：chat 解析到 {"proposal":...} 后落库 pending_approval
 PROPOSAL_ENABLED = _env_bool("MYFUND_PROPOSAL_ENABLED", True)
 
+# SearXNG 聚合搜索（web_search 主路径；失败回退 DuckDuckGo lite）
+SEARXNG_URL = os.getenv("SEARXNG_URL", "http://127.0.0.1:18080").rstrip("/")
+
 # 上游 HTTP 超时（秒）
 HTTP_TIMEOUT = float(os.getenv("MYFUND_HTTP_TIMEOUT", "5"))
 HTTP_DOSSIER_TIMEOUT = float(os.getenv("MYFUND_HTTP_DOSSIER_TIMEOUT", "15"))
 HTTP_STOCK_DOSSIER_TIMEOUT = float(os.getenv("MYFUND_HTTP_STOCK_DOSSIER_TIMEOUT", "25"))
 HTTP_FALLBACK_TIMEOUT = float(os.getenv("MYFUND_HTTP_FALLBACK_TIMEOUT", "8"))
 HTTP_FALLBACK_BUDGET = float(os.getenv("MYFUND_HTTP_FALLBACK_BUDGET", "30"))
+
+
+def validate_runtime_config() -> None:
+    """启动门禁：拒绝空/已知默认 JWT；多 worker 拒绝（单进程假设）。
+
+    本地开发可设 MYFUND_ALLOW_DEV_SECRET=1 跳过 JWT 检查。
+    """
+    secret = (JWT_SECRET or "").strip()
+    if secret in _INSECURE_JWT_SECRETS:
+        if ALLOW_DEV_SECRET:
+            logger.warning(
+                "JWT_SECRET 为空或为已知默认值，已由 MYFUND_ALLOW_DEV_SECRET=1 跳过"
+            )
+        else:
+            raise RuntimeError(
+                "JWT_SECRET 未配置或仍为已知默认值。请设置环境变量 JWT_SECRET；"
+                "本地开发可设 MYFUND_ALLOW_DEV_SECRET=1。"
+            )
+    workers_raw = (
+        os.getenv("WEB_CONCURRENCY")
+        or os.getenv("UVICORN_WORKERS")
+        or os.getenv("WORKERS")
+        or ""
+    ).strip()
+    try:
+        workers = int(workers_raw) if workers_raw else 1
+    except ValueError:
+        workers = 1
+    if workers > 1:
+        msg = (
+            f"myfund 按单进程设计（job / 熔断 / 缓存），检测到 WORKERS={workers}。"
+            "请使用 --workers 1。"
+        )
+        if DEBUG:
+            logger.warning(msg)
+        else:
+            raise RuntimeError(msg)
+    if not KEY_ENC_KEY:
+        logger.warning(
+            "未配置 MYFUND_KEY_ENC_KEY：model.api_key 仍明文落库"
+            "（P2-22 降级，未引入 cryptography）。管理接口已 mask。"
+        )

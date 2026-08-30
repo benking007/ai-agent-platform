@@ -1,31 +1,22 @@
 # -*- coding: utf-8 -*-
 """任务创建者（Task Creator）：把用户需求转成四段式任务 prompt。
 
-实际角色注入以 scripts/agim_ask.mjs 的 CREATOR_SYSTEM_PROMPT 为准；
-本模块 TASK_CREATOR_SYSTEM 只做兜底说明，不注入 subprocess。
+实际角色注入以 app.agent_prompts.CREATOR_SYSTEM_PROMPT 为准；
+本模块 TASK_CREATOR_SYSTEM 只做兜底说明。
 generate 不落库；任何失败降级本地四段模板，保证调用方永不 500。
 """
 from __future__ import annotations
 
-import json
 import logging
-import subprocess
+import time
 from typing import Any, Mapping, Optional
 
-from . import config
+from .agent_prompts import CREATOR_SYSTEM_PROMPT
 
 logger = logging.getLogger(__name__)
 
-ASK_TIMEOUT_SEC = 120
-PROCESS_TIMEOUT_SEC = 180
-
-# 兜底说明：实际 ephemeralContext 以 mjs CREATOR_SYSTEM_PROMPT 为准，勿双维护全文。
-TASK_CREATOR_SYSTEM = (
-    "你是 myfund 的任务创建者（Task Creator）。"
-    "职责：把用户对自动化任务的需求转写为可直接交给执行 agent 的完整任务提示词，"
-    "必须含四部分：目标 / 任务内容 / 自检方式 / 输出约束。"
-    "实际注入以 scripts/agim_ask.mjs 的 CREATOR_SYSTEM_PROMPT 为准。"
-)
+# 兜底说明：实际 system prompt 以 agent_prompts.CREATOR_SYSTEM_PROMPT 为准。
+TASK_CREATOR_SYSTEM = CREATOR_SYSTEM_PROMPT
 
 FOUR_HEADINGS = ("目标", "任务内容", "自检方式", "输出约束")
 
@@ -67,22 +58,6 @@ def assemble_user_need(req: Mapping[str, Any]) -> str:
         f"类型：{task_type}\n"
         f"标的：{symbols}\n"
     )
-
-
-def _parse_ask_json(stdout: str) -> Optional[dict]:
-    if not stdout:
-        return None
-    for line in reversed(stdout.splitlines()):
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            obj = json.loads(line)
-        except (ValueError, TypeError):
-            continue
-        if isinstance(obj, dict):
-            return obj
-    return None
 
 
 def _has_four_sections(text: str) -> bool:
@@ -134,48 +109,43 @@ def fallback_task_prompt(req: Optional[Mapping[str, Any]] = None) -> str:
     )
 
 
-def build_creator_argv(need: str) -> list[str]:
-    return [
-        config.AGIM_NODE,
-        config.AGIM_CLI_ENTRY,
-        "--role",
-        "creator",
-        "--prompt",
-        need,
-        "--json",
-        "--timeout",
-        str(ASK_TIMEOUT_SEC),
-    ]
-
-
-def generate_task_prompt(req: Mapping[str, Any]) -> str:
-    """组装需求 → 调 agim_ask --role creator；失败则本地四段模板。永不抛给 API。"""
+def generate_task_prompt(
+    req: Mapping[str, Any], user_id: Optional[int] = None
+) -> str:
+    """组装需求 → invoke_agent(role=creator)；失败则本地四段模板。永不抛给 API。"""
     payload = req or {}
     try:
         need = assemble_user_need(payload)
-        argv = build_creator_argv(need)
+        from .automation_runner import charge_llm_result, invoke_agent
+
         try:
-            proc = subprocess.run(
-                argv,
-                capture_output=True,
-                text=True,
-                timeout=PROCESS_TIMEOUT_SEC,
-            )
-        except subprocess.TimeoutExpired:
-            logger.warning("task creator 进程超时（%ss）", PROCESS_TIMEOUT_SEC)
-            return fallback_task_prompt(payload)
+            parsed = invoke_agent(need, backend="flash", role="creator", user_id=user_id)
         except Exception as exc:
-            logger.warning("task creator 进程异常: %s", exc)
+            logger.warning("task creator 调用异常: %s", exc)
             return fallback_task_prompt(payload)
 
-        if proc.returncode != 0:
-            return fallback_task_prompt(payload)
-        parsed = _parse_ask_json(proc.stdout or "")
         if not parsed or not parsed.get("ok"):
             return fallback_task_prompt(payload)
         answer = parsed.get("answer")
         if not isinstance(answer, str) or not answer.strip():
             return fallback_task_prompt(payload)
+        try:
+            request_key = str(
+                payload.get("request_id")
+                or payload.get("task_id")
+                or payload.get("id")
+                or "request"
+            ).strip() or "request"
+            charge_llm_result(
+                user_id,
+                parsed,
+                need,
+                ref_id=f"gen:{request_key}:{time.time_ns()}",
+            )
+        except Exception:
+            logger.exception(
+                "charge creator generate points failed user_id=%s", user_id
+            )
         cleaned = extract_four_sections(answer)
         if cleaned:
             return cleaned

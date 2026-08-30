@@ -1,0 +1,103 @@
+---
+name: fin-data-flow-margin
+description: >-
+  查询 A 股两融数据：融资融券交易汇总（按交易所）/ 明细（按个股）/ 标的列表 +
+  转融资交易汇总。当用户问「沪深两融余额」「茅台融资余额」「两融标的」
+  「转融资利率 / 余额」时使用。数据源：Tushare HTTP。需本机 fin-data 服务已启动。
+  **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
+---
+
+# fin-data-flow-margin（A 股·融资融券 + 转融资）
+
+## 何时使用
+
+- 「沪深两市当前融资融券余额？」
+- 「茅台 / 平安最近的融资余额变化？」
+- 「20260501 哪些股票纳入了两融标的？」
+- 「转融资利率 / 余额历史走势？」
+
+**不适用**：
+- 大宗 / 龙虎榜 → `fin-data-flow-trade`
+- 沪深港通 → `fin-data-flow-hsgt`
+
+---
+
+## API（Base 默认 http://localhost:8000）
+
+### `GET /api/v1/tushare/flow/margin` — 融资融券交易汇总（margin）
+按**交易所**汇总。
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `trade_date` / `start_date` / `end_date` | string | ❌ | 交易日或日期区间，格式 YYYYMMDD |
+| `exchange_id` | string | ❌ | SSE / SZSE / BSE |
+| `limit` | int | ❌ | 返回条数上限 |
+| `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
+返回：`items[{trade_date, exchange_id, rzye(融资余额), rqye(融券余额), rzrqye(两融总余额), rzmre(融资买入), rqyl(融券余量)}]`
+
+### `GET /api/v1/tushare/flow/margin-detail` — 融资融券交易明细（margin_detail）
+按**个股**明细。
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `ts_code` | string | ❌ | A 股代码 |
+| `trade_date` / `start_date` / `end_date` | string | ❌ | 交易日或日期区间，格式 YYYYMMDD |
+| `limit` | int | ❌ | 返回条数上限 |
+| `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
+返回：`items[{trade_date, ts_code, name, rzye, rqye, rzmre, rzche, rqchl, rqmcl, rzrqye}]`
+
+### `GET /api/v1/tushare/flow/margin-secs` — 融资融券标的（margin_secs，盘前）
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `ts_code` | string | ❌ | A 股代码 |
+| `trade_date` / `start_date` / `end_date` | string | ❌ | 交易日或日期区间，格式 YYYYMMDD |
+| `exchange` | string | ❌ | SSE / SZSE / BSE |
+| `limit` | int | ❌ | 返回条数上限 |
+| `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
+返回：`items[{trade_date, ts_code, name, exchange}]`
+
+### `GET /api/v1/tushare/flow/slb` — 转融资交易汇总（slb_len）
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `trade_date` / `start_date` / `end_date` | string | ❌ | 交易日或日期区间，格式 YYYYMMDD |
+| `limit` | int | ❌ | 返回条数上限 |
+| `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
+返回：`items[{trade_date, rate(利率), amount(余额), ...}]`
+
+---
+
+## 步骤
+
+1. 「市场总两融」 → `/margin`，可按 `exchange_id` 区分交易所。
+2. 「个股两融变化」 → `/margin-detail`。
+3. 「是否两融标的」 → `/margin-secs`。
+4. 「转融资」 → `/slb`（这是央妈/中证金借给券商的钱，不是给散户的）。
+5. 上游错误（503）按原文反馈，**禁止编造**。
+
+---
+
+## 关键字段
+
+**margin / margin_detail**：
+- `rzye`：融资余额（元，看多）
+- `rqye`：融券余额（元，看空）
+- `rzrqye`：两融总余额
+- `rzmre`：融资买入额
+- `rqchl`：融券偿还量
+- `rqmcl`：融券卖出量
+
+---
+
+## 示例
+
+```bash
+# 沪市两融最近 30 天
+curl "http://localhost:8000/api/v1/tushare/flow/margin?start_date=20260401&end_date=20260430&exchange_id=SSE"
+
+# 茅台两融余额
+curl "http://localhost:8000/api/v1/tushare/flow/margin-detail?ts_code=600519.SH&start_date=20260401&end_date=20260430"
+
+# 沪市两融标的
+curl "http://localhost:8000/api/v1/tushare/flow/margin-secs?trade_date=20260430&exchange=SSE"
+
+# 转融资利率走势
+curl "http://localhost:8000/api/v1/tushare/flow/slb?start_date=20260101"
+```

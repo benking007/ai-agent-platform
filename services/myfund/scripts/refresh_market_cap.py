@@ -5,10 +5,12 @@
 A 股：fin-data /api/v1/tushare/stock/daily-basic 的 total_mv（万元）×10000 → 元。
       tushare 限频：每次调用间隔 1.5s，失败跳过留空。
 港股 / 美股：/api/v1/web/quote 的 market_cap / marketCap（元）。
-基金：跳过，前端显示 —。
+场内 ETF：/api/v1/tushare/etf/share-size 的 total_size（万元）×10000 → 元；
+         取最近可用 trade_date；场外（.OF）仍跳过。
 
 独立运行：
   FIN_DATA_BASE_URL=http://127.0.0.1:8000 python3 scripts/refresh_market_cap.py
+  python3 scripts/refresh_market_cap.py 588200
 """
 from __future__ import annotations
 
@@ -30,6 +32,7 @@ from app.db import get_conn, init_db  # noqa: E402
 BASE = os.getenv("FIN_DATA_BASE_URL", config.FIN_DATA_BASE_URL).rstrip("/")
 TIMEOUT = 20.0
 TUSHARE_GAP = 1.5
+_last_tushare = 0.0
 
 
 def _num(value) -> float | None:
@@ -43,6 +46,10 @@ def _num(value) -> float | None:
 
 def _digits(symbol: str) -> str:
     return "".join(ch for ch in (symbol or "") if ch.isdigit())
+
+
+def is_otc_fund(symbol: str | None) -> bool:
+    return ".of" in (symbol or "").lower()
 
 
 def infer_type(symbol: str, type_: str | None, market: str | None, exchange: str | None) -> str:
@@ -91,6 +98,29 @@ def _extract_total_mv(payload) -> float | None:
     return _num(payload.get("total_mv") if isinstance(payload, dict) else None)
 
 
+def _tushare_wait() -> None:
+    global _last_tushare
+    wait = TUSHARE_GAP - (time.monotonic() - _last_tushare)
+    if _last_tushare and wait > 0:
+        time.sleep(wait)
+    _last_tushare = time.monotonic()
+
+
+def _extract_total_size(payload) -> float | None:
+    """share-size items 取最近 trade_date 的 total_size（万元）。"""
+    best: float | None = None
+    best_date = ""
+    for row in _items(payload):
+        n = _num(row.get("total_size") if row.get("total_size") is not None else row.get("totalSize"))
+        if n is None:
+            continue
+        td = str(row.get("trade_date") or "")
+        if best is None or td > best_date:
+            best = n
+            best_date = td
+    return best
+
+
 def _extract_market_cap(payload) -> float | None:
     if not isinstance(payload, dict):
         return None
@@ -126,12 +156,8 @@ def fetch_cn_mv(client: httpx.Client, symbol: str, exchange: str | None) -> floa
         code = _digits(body) or body
     if not code:
         return None
-    last_call = 0.0
     for suf in suffixes_for(symbol, exchange):
-        wait = TUSHARE_GAP - (time.monotonic() - last_call)
-        if last_call and wait > 0:
-            time.sleep(wait)
-        last_call = time.monotonic()
+        _tushare_wait()
         payload = _fetch(
             client,
             "/api/v1/tushare/stock/daily-basic",
@@ -143,6 +169,28 @@ def fetch_cn_mv(client: httpx.Client, symbol: str, exchange: str | None) -> floa
     return None
 
 
+def fetch_etf_mv(client: httpx.Client, symbol: str, exchange: str | None) -> float | None:
+    """场内 ETF 规模：share-size.total_size（万元）×10000 → 元。失败返回 None。"""
+    if is_otc_fund(symbol):
+        return None
+    code = _digits(symbol)
+    if len(code) != 6:
+        return None
+    for suf in suffixes_for(symbol, exchange):
+        if suf == "BJ":
+            continue
+        _tushare_wait()
+        payload = _fetch(
+            client,
+            "/api/v1/tushare/etf/share-size",
+            {"ts_code": f"{code}.{suf}", "limit": 5},
+        )
+        total_size = _extract_total_size(payload or {})
+        if total_size is not None:
+            return total_size * 10000.0
+    return None
+
+
 def fetch_web_mv(client: httpx.Client, symbol: str, market: str) -> float | None:
     code = (symbol or "").strip()
     low = code.lower()
@@ -151,7 +199,8 @@ def fetch_web_mv(client: httpx.Client, symbol: str, market: str) -> float | None
         code = digits.zfill(5) if digits else re.sub(r"^hk", "", low, flags=re.I)
     elif market == "US":
         code = re.sub(r"^us", "", code, flags=re.I)
-    payload = _fetch(client, "/api/v1/web/quote", {"symbol": code, "market": market})
+    # source=yfinance：google_finance 兜底不含市值字段，明确走 yfinance 拿 market_cap
+    payload = _fetch(client, "/api/v1/web/quote", {"symbol": code, "market": market, "source": "yfinance"})
     return _extract_market_cap(payload or {})
 
 
@@ -198,19 +247,24 @@ def write_market_cap(symbol: str, market_cap: float) -> None:
 
 def main() -> int:
     init_db()
+    only = {s.strip() for s in sys.argv[1:] if s.strip()}
     targets = load_targets()
+    if only:
+        targets = [x for x in targets if x.get("symbol") in only]
     stats = {"ok": 0, "skip": 0, "fail": 0, "items": len(targets)}
     details: list[dict] = []
     with httpx.Client() as client:
         for item in targets:
             symbol = item["symbol"]
             kind = infer_type(symbol, item.get("type"), item.get("market"), item.get("exchange"))
-            if kind == "fund":
+            if kind == "fund" and is_otc_fund(symbol):
                 stats["skip"] += 1
                 details.append({"symbol": symbol, "type": kind, "status": "skip"})
                 continue
             try:
-                if kind == "hk":
+                if kind == "fund":
+                    cap = fetch_etf_mv(client, symbol, item.get("exchange"))
+                elif kind == "hk":
                     cap = fetch_web_mv(client, symbol, "HK")
                 elif kind == "us":
                     cap = fetch_web_mv(client, symbol, "US")

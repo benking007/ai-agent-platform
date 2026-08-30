@@ -6,19 +6,27 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from . import config
+from .admin_users import router as admin_users_router
+from .agents_files import router as agents_files_router
+from .guides_files import router as guides_files_router
 from .artifacts import router as artifacts_router
 from .auth import router as auth_router
 from .auth import user_router
+from .hard_rules import router as hard_rules_router
+from .index_files import router as index_files_router
 from .automation import router as automation_router
 from .channels import router as channels_router
 from .chat import router as chat_router
 from .db import init_db
+from .models import router as models_router
 from .notify import ADAPTER_REGISTRY
 from .notify import router as notify_router
 from .package_view import router as package_view_router
 from .proxy import close_http_client
 from .proxy import router as proxy_router
 from .scheduler import scheduler_loop
+from .templates import router as templates_router
+from .fund_nav import router as fund_nav_router
 from .watchlist import router as watchlist_router
 from .watchlist import search_router as watchlist_search_router
 
@@ -26,7 +34,15 @@ from .watchlist import search_router as watchlist_search_router
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # 首次启动自动建表（幂等）；退出时关闭复用的 httpx 客户端
+    config.validate_runtime_config()
     init_db()
+    try:
+        from .agent_tools import register_ifund_mcp, register_user_data_mcp
+
+        await register_user_data_mcp()
+        await register_ifund_mcp()
+    except Exception:
+        pass
     sched = None
     if config.SCHEDULER_ENABLED:
         sched = asyncio.create_task(scheduler_loop())
@@ -49,6 +65,13 @@ async def lifespan(_app: FastAPI):
                 await sched
             except asyncio.CancelledError:
                 pass
+        try:
+            from .agent_tools import shutdown_ifund_mcp, shutdown_user_data_mcp
+
+            await shutdown_user_data_mcp()
+            await shutdown_ifund_mcp()
+        except Exception:
+            pass
         await close_http_client()
 
 
@@ -71,19 +94,21 @@ def health():
                 build_id = js[-1].stem.replace("index-", "")
     except Exception:
         pass
-    return {
+    payload = {
         "status": "ok",
-        "service": "myfund",
-        "fin_data_base_url": config.FIN_DATA_BASE_URL,
-        "agim_enabled": config.MYFUND_AGIM_ENABLED,
         "frontend_build": build_id,
     }
+    if config.DEBUG:
+        payload["service"] = "myfund"
+        payload["fin_data_base_url"] = config.FIN_DATA_BASE_URL
+    return payload
 
 
 app.include_router(auth_router, prefix="/api")
 app.include_router(user_router, prefix="/api")
 app.include_router(watchlist_router, prefix="/api")
 app.include_router(watchlist_search_router, prefix="/api")
+app.include_router(fund_nav_router, prefix="/api")
 app.include_router(automation_router)  # 路由内已含 /api/automations 前缀
 app.include_router(package_view_router)  # 任务包只读 tree/file
 app.include_router(channels_router)    # 旧 PUT /api/channels/{type}（message_channel 占位）
@@ -91,6 +116,13 @@ app.include_router(notify_router)      # 新 GET/POST/PATCH /api/channels + test
 app.include_router(proxy_router)  # 路由内已含 /api 前缀
 app.include_router(chat_router)   # 路由内已含 /api 前缀
 app.include_router(artifacts_router)  # 路由内已含 /api/artifacts 前缀
+app.include_router(templates_router)
+app.include_router(models_router)
+app.include_router(admin_users_router)
+app.include_router(agents_files_router)
+app.include_router(guides_files_router)
+app.include_router(hard_rules_router)
+app.include_router(index_files_router)
 
 # ---- 前端静态伺服（无域名/无 nginx 时单端口 8010 直接可用）----
 from pathlib import Path

@@ -1,0 +1,2743 @@
+# -*- coding: utf-8 -*-
+"""自建 agent 的只读工具注册表（P2a）。
+
+把 fin-data HTTP 端点包装成 openai function-calling 工具。不跑 agent 循环
+（P2b）。内部复用 proxy._proxy_get 直连 FIN_DATA_BASE_URL，不回环 myfund。
+"""
+from __future__ import annotations
+
+import asyncio
+import html
+import ipaddress
+import json
+import logging
+import os
+import re
+import socket
+import sys
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
+
+import httpx
+from fastapi import HTTPException
+
+from . import config
+from .guides_files import GUIDES, GUIDES_DIR
+from .memory import resolve_user_id, search_user_memory, upsert_user_memory
+from .proxy import _proxy_get, _to_xtick_symbol
+
+MAX_CHARS = 4000
+GUIDE_MAX_CHARS = 25000
+SKILL_BODY_MAX_CHARS = 20000
+SKILL_LIST_CACHE_TTL = 300.0
+SKILL_DESC_CATALOG_MAX = 360
+WEB_SEARCH_MAX_CHARS = 4000
+WEB_SEARCH_SNIPPET_MAX = 220
+WEB_SEARCH_TIMEOUT = 20.0
+WEB_FETCH_MAX_CHARS = 6000
+WEB_FETCH_TIMEOUT = 15.0
+WEB_SEARCH_MIN_INTERVAL = 0.8
+WEB_SEARCH_TIME_RANGES = ("none", "day", "week", "month", "year")
+WEB_SEARCH_CATEGORIES = ("general", "news", "it", "science")
+# skills/ 为 /root/workspace/skills/fin-data-* 的副本（脱耦，不读工作区别目录）。
+# 同步：cp -r /root/workspace/skills/fin-data-* services/myfund/skills/
+SKILLS_DIR = config.SERVICE_DIR / "skills"
+_TZ_SH = timezone(timedelta(hours=8))
+_WEB_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+_WEB_SEARCH_LOCK = asyncio.Lock()
+_WEB_SEARCH_LAST = 0.0
+_skill_list_cache: tuple[float, list[dict[str, str]]] | None = None
+logger = logging.getLogger(__name__)
+USER_DATA_MCP_TIMEOUT = 20.0
+USER_DATA_MCP_PREFIX = ""  # 保持 MCP 原名 watchlist_*；需要隔离时可改成 "user_"
+IFUND_MCP_TIMEOUT = 20.0
+IFUND_MCP_PREFIX = "ifund_"  # 避免与现有 fund_nav / fund_basic 等撞名
+
+# ---------------------------------------------------------------------------
+# 数据结构
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ToolSpec:
+    name: str
+    description: str
+    schema: dict
+    handler: Callable[[dict], Awaitable[str]]
+    icon: str = ""
+
+
+TOOL_REGISTRY: dict[str, ToolSpec] = {}
+
+
+def openai_tools() -> list[dict]:
+    """openai chat.completions tools= 数组（P2b 使用）。"""
+    _schedule_user_data_mcp()
+    _schedule_ifund_mcp()
+    out = []
+    for spec in list(TOOL_REGISTRY.values()):
+        out.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.schema.get("parameters") or spec.schema,
+                },
+            }
+        )
+    return out
+
+
+async def invoke_tool(
+    name: str,
+    arguments: dict | None = None,
+    *,
+    context: dict | None = None,
+) -> str:
+    """按名称调用工具；缺工具 / 异常一律返回友好文本，不抛给上层。
+
+    context.user_id 会写入 args['_user_id']，供 memory_* / watchlist_* 读取；其它 handler 忽略。
+    """
+    spec = TOOL_REGISTRY.get(name)
+    if spec is None:
+        return f"未知工具: {name}"
+    args = arguments if isinstance(arguments, dict) else {}
+    if context and context.get("user_id") is not None:
+        args = {**args, "_user_id": context["user_id"]}
+    try:
+        return await spec.handler(args)
+    except NotImplementedError as exc:
+        return str(exc) or f"TODO: {name} 将在 P2b 接入数据源，当前未实现。"
+    except Exception as exc:  # noqa: BLE001 - 工具层不得把异常冒泡给 runtime
+        return f"工具执行失败: {exc}"
+
+
+# ---------------------------------------------------------------------------
+# 通用：参数 / 压缩 / 上游调用
+# ---------------------------------------------------------------------------
+
+
+def _schema(properties: dict, required: list[str] | None = None) -> dict:
+    params: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": False,
+    }
+    if required:
+        params["required"] = required
+    return {"type": "function", "parameters": params}
+
+
+def _str(args: dict, key: str, default: str = "") -> str:
+    val = args.get(key, default)
+    if val is None:
+        return default
+    return str(val).strip()
+
+
+def _int(args: dict, key: str, default: int, lo: int, hi: int) -> int | str:
+    raw = args.get(key, default)
+    if raw is None or raw == "":
+        raw = default
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return f"参数错误: {key} 应为整数"
+    return max(lo, min(hi, n))
+
+
+def _err(msg: str) -> str:
+    return msg
+
+
+def _round_nums(obj: Any) -> Any:
+    if isinstance(obj, bool) or obj is None:
+        return obj
+    if isinstance(obj, float):
+        if obj != obj or obj in (float("inf"), float("-inf")):
+            return None
+        return round(obj, 6)
+    if isinstance(obj, dict):
+        return {k: _round_nums(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_round_nums(v) for v in obj]
+    return obj
+
+
+def _trim_lists(obj: Any, max_rows: int) -> Any:
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if isinstance(v, list) and len(v) > max_rows:
+                out[k] = [_trim_lists(x, max_rows) for x in v[:max_rows]]
+                out[f"_{k}_omitted"] = len(v) - max_rows
+            else:
+                out[k] = _trim_lists(v, max_rows)
+        return out
+    if isinstance(obj, list) and len(obj) > max_rows:
+        return [_trim_lists(x, max_rows) for x in obj[:max_rows]]
+    return obj
+
+
+def compact_json(obj: Any, *, max_rows: int = 24) -> str:
+    """压缩 JSON 文本：数值截断、列表封顶、总长 ≤ 4000。"""
+    payload = _round_nums(_trim_lists(obj, max_rows))
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(text) <= MAX_CHARS:
+        return text
+    note = f"…(已截断，原长{len(text)})"
+    return text[: MAX_CHARS - len(note)] + note
+
+
+def _exc_text(exc: BaseException) -> str:
+    if isinstance(exc, HTTPException):
+        detail = exc.detail
+        if isinstance(detail, (dict, list)):
+            return compact_json(detail, max_rows=8)
+        return str(detail or exc)
+    return str(exc) or type(exc).__name__
+
+
+async def _fin_get(path: str, params: dict, *, timeout: float = 8.0) -> Any:
+    cleaned = {k: v for k, v in params.items() if v is not None and v != ""}
+    return await _proxy_get(path, cleaned, timeout=timeout)
+
+
+async def _fin_text(
+    path: str,
+    params: dict,
+    *,
+    timeout: float = 8.0,
+    max_rows: int = 24,
+    extra: dict | None = None,
+) -> str:
+    try:
+        data = await _fin_get(path, params, timeout=timeout)
+    except HTTPException as exc:
+        return _err(_exc_text(exc))
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"查询失败: {exc}")
+    if extra and isinstance(data, dict):
+        data = {**extra, **data}
+    return compact_json(data, max_rows=max_rows)
+
+
+# ---------------------------------------------------------------------------
+# 代码归一
+# ---------------------------------------------------------------------------
+
+_DIGITS6 = re.compile(r"(\d{6})")
+
+
+def _digits6(raw: str) -> str:
+    m = _DIGITS6.search(raw or "")
+    return m.group(1) if m else ""
+
+
+def _a_ts_code(raw: str) -> str:
+    s = (raw or "").strip().upper()
+    if s.endswith((".SH", ".SZ", ".BJ")):
+        return s
+    digits = _digits6(s)
+    if not digits:
+        return ""
+    if digits[0] in "569":
+        return f"{digits}.SH"
+    if digits[0] in "48":
+        return f"{digits}.BJ"
+    return f"{digits}.SZ"
+
+
+def _a_rt(raw: str) -> str:
+    s = (raw or "").strip()
+    low = s.lower()
+    if low.startswith(("sh", "sz", "bj")):
+        return low
+    digits = _digits6(s)
+    if not digits:
+        return ""
+    if digits[0] in "569":
+        return f"sh{digits}"
+    if digits[0] in "48":
+        return f"bj{digits}"
+    return f"sz{digits}"
+
+
+def _hk_digits(raw: str) -> str:
+    digits = "".join(ch for ch in (raw or "") if ch.isdigit())
+    return digits.zfill(5) if digits else ""
+
+
+def _hk_rt(raw: str) -> str:
+    d = _hk_digits(raw)
+    return f"hk{d}" if d else ""
+
+
+def _hk_ts(raw: str) -> str:
+    d = _hk_digits(raw)
+    return f"{d}.HK" if d else ""
+
+
+def _us_rt(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if s.lower().startswith("us"):
+        return "us" + s[2:]
+    return "us" + s
+
+
+def _index_rt(raw: str) -> str:
+    s = (raw or "").strip().lower()
+    if s.startswith(("sh", "sz", "bj")):
+        return s
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if not digits:
+        return s
+    if digits.startswith("399") or digits.startswith("15"):
+        return f"sz{digits}"
+    return f"sh{digits}"
+
+
+def _ymd_window(days: int = 40) -> tuple[str, str]:
+    end = date.today()
+    start = end - timedelta(days=days)
+    return start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
+
+
+def _iso_window(days: int = 30) -> tuple[str, str]:
+    end = date.today()
+    start = end - timedelta(days=days)
+    return start.isoformat(), end.isoformat()
+
+
+def _month_window(months: int = 14) -> tuple[str, str]:
+    end = date.today()
+    start = (end.replace(day=1) - timedelta(days=months * 31)).replace(day=1)
+    return start.strftime("%Y%m"), end.strftime("%Y%m")
+
+
+# ---------------------------------------------------------------------------
+# handlers：行情
+# ---------------------------------------------------------------------------
+
+
+async def _h_quote_a(args: dict) -> str:
+    symbol = _str(args, "symbol") or _str(args, "symbols")
+    if not symbol:
+        return _err("缺少 symbol：A 股代码，如 600519 / sh600519")
+    parts = [_a_rt(p) for p in symbol.split(",") if p.strip()]
+    parts = [p for p in parts if p]
+    if not parts:
+        return _err("参数错误: symbol 无法识别为 A 股代码（如 600519）")
+    return await _fin_text(
+        "/api/v1/realtime/quotes",
+        {"symbols": ",".join(parts)},
+        extra={"source": "/api/v1/realtime/quotes"},
+    )
+
+
+async def _h_quote_hk(args: dict) -> str:
+    symbol = _str(args, "symbol") or _str(args, "symbols")
+    if not symbol:
+        return _err("缺少 symbol：港股代码，如 00700 / hk00700")
+    parts = [_hk_rt(p) for p in symbol.split(",") if p.strip()]
+    parts = [p for p in parts if p]
+    if not parts:
+        return _err("参数错误: symbol 无法识别为港股代码（如 00700）")
+    return await _fin_text(
+        "/api/v1/realtime/quotes",
+        {"symbols": ",".join(parts)},
+        extra={"source": "/api/v1/realtime/quotes"},
+    )
+
+
+async def _h_quote_us(args: dict) -> str:
+    symbol = _str(args, "symbol") or _str(args, "symbols")
+    if not symbol:
+        return _err("缺少 symbol：美股代码，如 AAPL / usAAPL")
+    parts = [_us_rt(p) for p in symbol.split(",") if p.strip()]
+    parts = [p for p in parts if p]
+    if not parts:
+        return _err("参数错误: symbol 不能为空")
+    return await _fin_text(
+        "/api/v1/realtime/quotes",
+        {"symbols": ",".join(parts)},
+        extra={"source": "/api/v1/realtime/quotes"},
+    )
+
+
+async def _h_quote_index(args: dict) -> str:
+    symbol = _str(args, "symbol") or _str(args, "symbols") or "sh000001,sz399001,sz399006"
+    parts = [_index_rt(p) for p in symbol.split(",") if p.strip()]
+    parts = [p for p in parts if p]
+    if not parts:
+        return _err("参数错误: symbol 无法识别为指数（如 sh000001 / 000001）")
+    return await _fin_text(
+        "/api/v1/realtime/quotes",
+        {"symbols": ",".join(parts)},
+        extra={"source": "/api/v1/realtime/quotes"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# handlers：K 线（xtick 主路径，tushare 日线兜底）
+# ---------------------------------------------------------------------------
+
+_XTICK_PERIODS = {"1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mon", "1q", "1y"}
+
+
+async def _kline_daily(args: dict, *, market: str) -> str:
+    symbol = _str(args, "symbol") or _str(args, "ts_code") or _str(args, "param")
+    if not symbol:
+        hint = "600519" if market == "a" else "00700"
+        return _err(f"缺少 symbol：如 {hint}")
+    period = _str(args, "period") or "1d"
+    if period not in _XTICK_PERIODS:
+        return _err("参数错误: period 仅支持 1m/5m/15m/30m/1h/1d/1w/1mon/1q/1y")
+    fq_raw = _int(args, "fq", 1, 1, 5)
+    if isinstance(fq_raw, str):
+        return fq_raw
+    limit_raw = _int(args, "limit", 40, 1, 320)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    start = _str(args, "start_date") or _iso_window(30)[0]
+    end = _str(args, "end_date") or _iso_window(30)[1]
+    xtick_symbol = _hk_rt(symbol) if market == "hk" else _to_xtick_symbol(symbol)
+    extra = {"source": "/api/v1/xtick/kline-market", "market": market}
+    try:
+        data = await _fin_get(
+            "/api/v1/xtick/kline-market",
+            {
+                "symbol": xtick_symbol,
+                "period": period,
+                "fq": fq_raw,
+                "start_date": start,
+                "end_date": end,
+            },
+            timeout=15,
+        )
+    except Exception as exc:  # noqa: BLE001
+        data = None
+        extra["xtick_error"] = _exc_text(exc)
+    rows = data.get("rows") if isinstance(data, dict) else None
+    if isinstance(rows, list) and rows:
+        sliced = rows[-limit_raw:]
+        payload = {
+            **extra,
+            "symbol": xtick_symbol,
+            "period": period,
+            "fq": fq_raw,
+            "start_date": start,
+            "end_date": end,
+            "count": len(sliced),
+            "rows": sliced,
+        }
+        return compact_json(payload, max_rows=limit_raw)
+
+    # xtick 窗口 ≤31 天或 token 不可用时，日 K 回退 tushare（与现网 MCP kline/hk_kline 同源）
+    if period != "1d":
+        return _err(extra.get("xtick_error") or "K 线无数据")
+    if market == "hk":
+        path = "/api/v1/tushare/hk/quote/daily"
+        ts_code = _hk_ts(symbol)
+    else:
+        path = "/api/v1/tushare/stock/quote/daily"
+        ts_code = _a_ts_code(symbol)
+    if not ts_code:
+        return _err(extra.get("xtick_error") or "K 线无数据且代码无法回退")
+    extra["fallback"] = path
+    return await _fin_text(
+        path,
+        {"ts_code": ts_code, "limit": limit_raw},
+        timeout=15,
+        max_rows=limit_raw,
+        extra=extra,
+    )
+
+
+async def _h_kline_a(args: dict) -> str:
+    return await _kline_daily(args, market="a")
+
+
+async def _h_kline_hk(args: dict) -> str:
+    return await _kline_daily(args, market="hk")
+
+
+async def _h_web_quote(args: dict) -> str:
+    symbol = _str(args, "symbol")
+    if not symbol:
+        return _err("缺少 symbol：港股 00700 / 美股 AAPL / A 股 600519")
+    market = (_str(args, "market") or "auto").upper()
+    if market not in {"HK", "US", "CN", "AUTO"}:
+        return _err("参数错误: market 仅支持 HK / US / CN / auto")
+    source = _str(args, "source") or "yfinance"
+    if source not in {"yfinance", "auto", "google", "yahoo"}:
+        return _err("参数错误: source 仅支持 yfinance / auto / google / yahoo")
+    if symbol.lower().startswith(("hk", "us")):
+        symbol = symbol[2:]
+    symbol = symbol.replace(".HK", "").replace(".hk", "")
+    return await _fin_text(
+        "/api/v1/web/quote",
+        {"symbol": symbol, "market": market, "source": source},
+        timeout=15,
+        extra={"source_path": "/api/v1/web/quote"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# handlers：财务
+# ---------------------------------------------------------------------------
+
+
+async def _h_daily_basic(args: dict) -> str:
+    symbol = _str(args, "symbol") or _str(args, "ts_code")
+    if not symbol:
+        return _err("缺少 symbol：A 股代码，如 600519 / 600519.SH")
+    ts_code = _a_ts_code(symbol)
+    if not ts_code:
+        return _err("参数错误: symbol 无法识别为 A 股代码")
+    limit_raw = _int(args, "limit", 5, 1, 60)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    return await _fin_text(
+        "/api/v1/tushare/stock/daily-basic",
+        {
+            "ts_code": ts_code,
+            "trade_date": _str(args, "trade_date") or None,
+            "limit": limit_raw,
+        },
+        timeout=12,
+        max_rows=limit_raw,
+        extra={"source": "/api/v1/tushare/stock/daily-basic"},
+    )
+
+
+async def _h_fina_indicator(args: dict) -> str:
+    symbol = _str(args, "symbol") or _str(args, "ts_code")
+    if not symbol:
+        return _err("缺少 symbol：A 股代码，如 600519 / 600519.SH")
+    ts_code = _a_ts_code(symbol)
+    if not ts_code:
+        return _err("参数错误: symbol 无法识别为 A 股代码")
+    limit_raw = _int(args, "limit", 4, 1, 20)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    period = _str(args, "period")
+    params = {"ts_code": ts_code, "limit": limit_raw}
+    if period:
+        params["period"] = period
+    return await _fin_text(
+        "/api/v1/tushare/fina/indicator",
+        params,
+        timeout=12,
+        max_rows=limit_raw,
+        extra={"source": "/api/v1/tushare/fina/indicator"},
+    )
+
+
+_STMT_PATH = {
+    "income": "/api/v1/tushare/fina/income",
+    "balancesheet": "/api/v1/tushare/fina/balancesheet",
+    "cashflow": "/api/v1/tushare/fina/cashflow",
+}
+
+
+async def _h_fina_statement(args: dict) -> str:
+    symbol = _str(args, "symbol") or _str(args, "ts_code")
+    if not symbol:
+        return _err("缺少 symbol：A 股代码，如 600519 / 600519.SH")
+    ts_code = _a_ts_code(symbol)
+    if not ts_code:
+        return _err("参数错误: symbol 无法识别为 A 股代码")
+    kind = (_str(args, "statement") or _str(args, "type") or "income").lower()
+    path = _STMT_PATH.get(kind)
+    if not path:
+        return _err("参数错误: statement 仅支持 income / balancesheet / cashflow")
+    limit_raw = _int(args, "limit", 2, 1, 8)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    return await _fin_text(
+        path,
+        {"ts_code": ts_code, "limit": limit_raw, "period": _str(args, "period") or None},
+        timeout=15,
+        max_rows=limit_raw,
+        extra={"source": path, "statement": kind},
+    )
+
+
+# ---------------------------------------------------------------------------
+# handlers：资金 / 事件
+# ---------------------------------------------------------------------------
+
+
+async def _h_moneyflow(args: dict) -> str:
+    code = _digits6(_str(args, "code") or _str(args, "symbol"))
+    if not code:
+        return _err("缺少 code：6 位 A 股代码，如 600519")
+    gran = (_str(args, "granularity") or "daily").lower()
+    if gran not in {"daily", "minute"}:
+        return _err("参数错误: granularity 仅支持 daily / minute")
+    path = (
+        "/api/v1/aspd/moneyflow/minute"
+        if gran == "minute"
+        else "/api/v1/aspd/moneyflow/daily120"
+    )
+    try:
+        data = await _fin_get(path, {"code": code}, timeout=20)
+    except HTTPException as exc:
+        if gran != "minute":
+            return _err(_exc_text(exc))
+        try:
+            data = await _fin_get(
+                "/api/v1/aspd/moneyflow/daily120", {"code": code}, timeout=20
+            )
+        except Exception as fb_exc:  # noqa: BLE001
+            return _err(_exc_text(fb_exc))
+        if isinstance(data, dict):
+            data = {**data, "fallback_from": "minute_unavailable"}
+        gran = "daily"
+        path = "/api/v1/aspd/moneyflow/daily120"
+    except Exception as exc:  # noqa: BLE001
+        return _err(_exc_text(exc))
+    extra = {"code": code, "granularity": gran, "source": path}
+    if isinstance(data, dict):
+        data = {**extra, **data}
+    return compact_json(data, max_rows=40)
+
+
+async def _h_research(args: dict) -> str:
+    code = _digits6(_str(args, "code") or _str(args, "symbol"))
+    if not code:
+        return _err("缺少 code：6 位 A 股代码，如 600519")
+    pages = _int(args, "max_pages", 1, 1, 5)
+    if isinstance(pages, str):
+        return pages
+    return await _fin_text(
+        "/api/v1/aspd/research/reports",
+        {"code": code, "max_pages": pages},
+        timeout=20,
+        max_rows=12,
+        extra={"source": "/api/v1/aspd/research/reports"},
+    )
+
+
+async def _h_announcements(args: dict) -> str:
+    code = _digits6(_str(args, "code") or _str(args, "symbol"))
+    if not code:
+        return _err("缺少 code：6 位 A 股代码，如 600519")
+    page_size = _int(args, "page_size", 8, 1, 50)
+    if isinstance(page_size, str):
+        return page_size
+    return await _fin_text(
+        "/api/v1/aspd/announcements",
+        {"code": code, "page_size": page_size, "page_num": 1},
+        timeout=15,
+        max_rows=page_size,
+        extra={"source": "/api/v1/aspd/announcements"},
+    )
+
+
+async def _h_news(args: dict) -> str:
+    src = (_str(args, "source") or "flash").lower()
+    if src not in {"flash", "global"}:
+        return _err("参数错误: source 仅支持 flash / global")
+    limit_raw = _int(args, "limit", 8, 1, 50)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    q = _str(args, "q")
+    if src == "global":
+        return await _fin_text(
+            "/api/v1/aspd/news/global",
+            {"limit": limit_raw},
+            timeout=15,
+            max_rows=limit_raw,
+            extra={"source": "/api/v1/aspd/news/global"},
+        )
+    if q:
+        return await _fin_text(
+            "/api/v1/sources/ths_flash/search",
+            {"q": q, "limit": limit_raw},
+            max_rows=limit_raw,
+            extra={"source": "/api/v1/sources/ths_flash/search"},
+        )
+    return await _fin_text(
+        "/api/v1/sources/ths_flash/latest",
+        {"limit": limit_raw},
+        max_rows=limit_raw,
+        extra={"source": "/api/v1/sources/ths_flash/latest"},
+    )
+
+
+_FLOW_PATH = {
+    "block-trade": "/api/v1/tushare/flow/block-trade",
+    "top-list": "/api/v1/tushare/flow/top-list",
+}
+
+
+async def _h_flow_trade(args: dict) -> str:
+    kind = (_str(args, "type") or "top-list").lower()
+    path = _FLOW_PATH.get(kind)
+    if not path:
+        return _err("参数错误: type 仅支持 block-trade / top-list")
+    symbol = _str(args, "symbol") or _str(args, "ts_code")
+    ts_code = _a_ts_code(symbol) if symbol else None
+    trade_date = _str(args, "trade_date")
+    if not ts_code and not trade_date:
+        return _err("缺少 symbol 或 trade_date（YYYYMMDD）至少给一个")
+    limit_raw = _int(args, "limit", 10, 1, 40)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    return await _fin_text(
+        path,
+        {"ts_code": ts_code, "trade_date": trade_date or None, "limit": limit_raw},
+        timeout=12,
+        max_rows=limit_raw,
+        extra={"source": path, "type": kind},
+    )
+
+
+_EVENT_PATH = {
+    "dividend": "/api/v1/tushare/fina/dividend",
+    "share-float": "/api/v1/tushare/fina/share-float",
+    "repurchase": "/api/v1/tushare/fina/repurchase",
+}
+
+
+async def _h_corporate_events(args: dict) -> str:
+    symbol = _str(args, "symbol") or _str(args, "ts_code")
+    if not symbol:
+        return _err("缺少 symbol：A 股代码，如 600519")
+    ts_code = _a_ts_code(symbol)
+    if not ts_code:
+        return _err("参数错误: symbol 无法识别为 A 股代码")
+    kind = (_str(args, "event") or _str(args, "type") or "dividend").lower()
+    path = _EVENT_PATH.get(kind)
+    if not path:
+        return _err("参数错误: event 仅支持 dividend / share-float / repurchase")
+    limit_raw = _int(args, "limit", 8, 1, 40)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    return await _fin_text(
+        path,
+        {"ts_code": ts_code, "limit": limit_raw},
+        timeout=12,
+        max_rows=limit_raw,
+        extra={"source": path, "event": kind},
+    )
+
+
+# ---------------------------------------------------------------------------
+# handlers：基金
+# ---------------------------------------------------------------------------
+
+
+def _fund_ts(raw: str) -> str:
+    s = (raw or "").strip().upper()
+    if not s:
+        return ""
+    if "." in s:
+        return s
+    digits = _digits6(s)
+    if not digits:
+        return s
+    if digits[0] in "56":
+        return f"{digits}.SH"
+    if digits[0] in "1":
+        return f"{digits}.SZ"
+    return f"{digits}.OF"
+
+
+async def _h_fund_nav(args: dict) -> str:
+    ts_code = _fund_ts(_str(args, "ts_code") or _str(args, "symbol"))
+    if not ts_code:
+        return _err("缺少 ts_code：如 510300.SH / 000001.OF")
+    limit_raw = _int(args, "limit", 5, 1, 50)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    return await _fin_text(
+        "/api/v1/tushare/fund/nav",
+        {"ts_code": ts_code, "limit": limit_raw},
+        timeout=12,
+        max_rows=limit_raw,
+        extra={"source": "/api/v1/tushare/fund/nav"},
+    )
+
+
+async def _h_fund_basic(args: dict) -> str:
+    ts_code = _fund_ts(_str(args, "ts_code") or _str(args, "symbol"))
+    if not ts_code:
+        return _err("缺少 ts_code：如 510300.SH / 000001.OF")
+    market = _str(args, "market") or None
+    return await _fin_text(
+        "/api/v1/tushare/fund/basic",
+        {"ts_code": ts_code, "market": market, "limit": 5},
+        timeout=12,
+        max_rows=5,
+        extra={"source": "/api/v1/tushare/fund/basic"},
+    )
+
+
+async def _h_fund_portfolio(args: dict) -> str:
+    ts_code = _fund_ts(_str(args, "ts_code") or _str(args, "symbol"))
+    if not ts_code:
+        return _err("缺少 ts_code：如 000001.OF / 510300.SH")
+    limit_raw = _int(args, "limit", 15, 1, 80)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    return await _fin_text(
+        "/api/v1/tushare/fund/portfolio",
+        {"ts_code": ts_code, "limit": limit_raw},
+        timeout=15,
+        max_rows=limit_raw,
+        extra={"source": "/api/v1/tushare/fund/portfolio"},
+    )
+
+
+async def _h_etf_daily(args: dict) -> str:
+    ts_code = _fund_ts(_str(args, "ts_code") or _str(args, "symbol"))
+    if not ts_code:
+        return _err("缺少 ts_code：如 510300.SH")
+    limit_raw = _int(args, "limit", 5, 1, 50)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    return await _fin_text(
+        "/api/v1/tushare/etf/daily",
+        {"ts_code": ts_code, "limit": limit_raw},
+        timeout=12,
+        max_rows=limit_raw,
+        extra={"source": "/api/v1/tushare/etf/daily"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# handlers：宏观 / 利率
+# ---------------------------------------------------------------------------
+
+
+async def _h_rate_shibor(args: dict) -> str:
+    start, end = _ymd_window(21)
+    limit_raw = _int(args, "limit", 8, 1, 40)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    return await _fin_text(
+        "/api/v1/tushare/rate/shibor",
+        {
+            "date": _str(args, "date") or None,
+            "start_date": _str(args, "start_date") or start,
+            "end_date": _str(args, "end_date") or end,
+            "limit": limit_raw,
+        },
+        timeout=12,
+        max_rows=limit_raw,
+        extra={"source": "/api/v1/tushare/rate/shibor"},
+    )
+
+
+async def _h_rate_yc_cb(args: dict) -> str:
+    start, end = _ymd_window(40)
+    limit_raw = _int(args, "limit", 8, 1, 40)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    ts_code = _str(args, "ts_code") or "1001.CB"
+    term = args.get("curve_term", 10)
+    try:
+        curve_term = float(term) if term not in (None, "") else 10.0
+    except (TypeError, ValueError):
+        return _err("参数错误: curve_term 应为数字（年），如 10")
+    return await _fin_text(
+        "/api/v1/tushare/rate/yc-cb",
+        {
+            "ts_code": ts_code,
+            "curve_term": curve_term,
+            "start_date": _str(args, "start_date") or start,
+            "end_date": _str(args, "end_date") or end,
+            "limit": limit_raw,
+        },
+        timeout=12,
+        max_rows=limit_raw,
+        extra={"source": "/api/v1/tushare/rate/yc-cb"},
+    )
+
+
+async def _h_rate_lpr(args: dict) -> str:
+    start, end = _ymd_window(120)
+    limit_raw = _int(args, "limit", 6, 1, 24)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    return await _fin_text(
+        "/api/v1/tushare/rate/lpr",
+        {
+            "start_date": _str(args, "start_date") or start,
+            "end_date": _str(args, "end_date") or end,
+            "limit": limit_raw,
+        },
+        timeout=12,
+        max_rows=limit_raw,
+        extra={"source": "/api/v1/tushare/rate/lpr"},
+    )
+
+
+async def _h_macro_pmi(args: dict) -> str:
+    start_m, end_m = _month_window(14)
+    limit_raw = _int(args, "limit", 6, 1, 24)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    return await _fin_text(
+        "/api/v1/tushare/macro/pmi",
+        {
+            "start_m": _str(args, "start_m") or start_m,
+            "end_m": _str(args, "end_m") or end_m,
+            "limit": limit_raw,
+        },
+        timeout=12,
+        max_rows=limit_raw,
+        extra={"source": "/api/v1/tushare/macro/pmi"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# handlers：基础
+# ---------------------------------------------------------------------------
+
+
+async def _h_stock_search(args: dict) -> str:
+    q = _str(args, "q") or _str(args, "name") or _str(args, "symbol")
+    if not q:
+        return _err("缺少 q：代码或名称，如 600519 / 茅台")
+    limit_raw = _int(args, "limit", 8, 1, 30)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    body = re.sub(r"^(sh|sz|bj|hk|us)", "", q, flags=re.I).replace(".", "").strip()
+    if re.fullmatch(r"\d{5}", body) or q.lower().startswith("hk"):
+        hk = body.zfill(5) if body.isdigit() else body
+        return await _fin_text(
+            "/api/v1/tushare/hk/basic",
+            {"ts_code": f"{hk}.HK", "limit": 1},
+            extra={"source": "/api/v1/tushare/hk/basic", "q": q},
+        )
+    if re.fullmatch(r"\d{6}", body):
+        ts = _a_ts_code(body)
+        return await _fin_text(
+            "/api/v1/tushare/stock/basic",
+            {"ts_code": ts, "limit": 1},
+            extra={"source": "/api/v1/tushare/stock/basic", "q": q},
+        )
+    return await _fin_text(
+        "/api/v1/tushare/stock/basic",
+        {"name": q, "limit": limit_raw},
+        extra={"source": "/api/v1/tushare/stock/basic", "q": q},
+        max_rows=limit_raw,
+    )
+
+
+async def _h_stock_dossier(args: dict) -> str:
+    code = _digits6(_str(args, "code") or _str(args, "symbol"))
+    if not code:
+        return _err("缺少 code：仅 6 位 A 股代码，如 600519")
+    return await _fin_text(
+        "/api/v1/composite/stock-dossier",
+        {"code": code, "preset": "basic"},
+        timeout=25,
+        max_rows=12,
+        extra={"source": "/api/v1/composite/stock-dossier"},
+    )
+
+
+async def _h_hk_ggt(args: dict) -> str:
+    ts_code = _str(args, "ts_code")
+    if ts_code and not ts_code.upper().endswith(".HK"):
+        ts_code = _hk_ts(ts_code)
+    trade_date = _str(args, "trade_date")
+    limit_raw = _int(args, "limit", 10, 1, 20)
+    if isinstance(limit_raw, str):
+        return limit_raw
+    if not ts_code and not trade_date:
+        # top10 必须 ts_code 或 trade_date；裸查改走每日成交统计
+        start, end = _ymd_window(14)
+        return await _fin_text(
+            "/api/v1/tushare/hk/ggt/daily",
+            {"start_date": start, "end_date": end, "limit": limit_raw},
+            timeout=12,
+            max_rows=limit_raw,
+            extra={"source": "/api/v1/tushare/hk/ggt/daily"},
+        )
+    return await _fin_text(
+        "/api/v1/tushare/hk/ggt/top10",
+        {
+            "ts_code": ts_code or None,
+            "trade_date": trade_date or None,
+            "market_type": _str(args, "market_type") or None,
+            "limit": limit_raw,
+        },
+        timeout=12,
+        max_rows=limit_raw,
+        extra={"source": "/api/v1/tushare/hk/ggt/top10"},
+    )
+
+
+async def _h_load_analysis_guide(args: dict) -> str:
+    """读分析框架全文。不受 compact_json 4000 上限约束，单独封顶 25000。"""
+    guide = _str(args, "guide").lower()
+    filename = GUIDES.get(guide)
+    if filename is None:
+        allowed = "|".join(GUIDES)
+        return _err(f"guide 必须是 {allowed}")
+    base = GUIDES_DIR.resolve()
+    path = (GUIDES_DIR / filename).resolve()
+    if path.parent != base or path.name != filename:
+        return _err("分析框架指南路径无效")
+    try:
+        content = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _err(f"文件不存在：{filename}")
+    except OSError as exc:
+        return _err(f"读取分析框架失败（{filename}）：{exc}")
+    if len(content) <= GUIDE_MAX_CHARS:
+        return content
+    note = f"\n…(truncated, {len(content)} chars)"
+    return content[: GUIDE_MAX_CHARS - len(note)] + note
+
+
+async def _h_agim_now(_args: dict) -> str:
+    now = datetime.now(_TZ_SH)
+    return compact_json(
+        {
+            "now": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "tz": "Asia/Shanghai",
+            "iso": now.isoformat(),
+            "weekday": "一二三四五六日"[now.weekday()],
+        }
+    )
+
+
+async def _h_memory_search(args: dict) -> str:
+    user_id = resolve_user_id(args)
+    if user_id is None:
+        return _err("缺少用户上下文，无法检索记忆")
+    query = _str(args, "query")
+    rows = search_user_memory(user_id, query)
+    items = [
+        {
+            "what": r.get("what"),
+            "detail": r.get("detail"),
+            "updated_at": r.get("updated_at"),
+        }
+        for r in rows
+    ]
+    return compact_json(
+        {"count": len(items), "items": items, "query": query},
+        max_rows=20,
+    )
+
+
+async def _h_memory_save(args: dict) -> str:
+    user_id = resolve_user_id(args)
+    if user_id is None:
+        return _err("缺少用户上下文，无法保存记忆")
+    what = _str(args, "what")
+    if not what:
+        return _err("缺少 what：要记住的事实标题，如「持仓-贵州茅台」")
+    detail = _str(args, "detail")
+    source = _str(args, "source") or "manual"
+    try:
+        row = upsert_user_memory(user_id, what, detail, source=source)
+    except ValueError as exc:
+        return _err(str(exc))
+    return compact_json(
+        {
+            "ok": True,
+            "updated": bool(row.get("updated")),
+            "what": row.get("what"),
+            "detail": row.get("detail"),
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# skills 目录 + 通用 fin-data 透传 + web
+# ---------------------------------------------------------------------------
+
+
+def parse_skill_frontmatter(text: str) -> dict[str, str]:
+    """解析 SKILL.md 顶部 --- YAML frontmatter（name / description）。"""
+    if not text:
+        return {}
+    raw = text.lstrip("\ufeff")
+    if not raw.startswith("---"):
+        return {}
+    rest = raw[3:].removeprefix("\n")
+    end = rest.find("\n---")
+    if end < 0:
+        return {}
+    meta: dict[str, str] = {}
+    current_key = ""
+    current_val: list[str] = []
+
+    def _flush() -> None:
+        if current_key:
+            meta[current_key] = "\n".join(current_val).strip().strip("\"'")
+
+    for line in rest[:end].splitlines():
+        m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        if m:
+            _flush()
+            current_key = m.group(1)
+            current_val = [m.group(2)]
+        elif current_key and line.startswith((" ", "\t")):
+            current_val.append(line.strip())
+    _flush()
+    return meta
+
+
+def invalidate_skill_cache() -> None:
+    global _skill_list_cache
+    _skill_list_cache = None
+
+
+def _scan_skills(base: Path) -> list[dict[str, str]]:
+    if not base.is_dir():
+        return []
+    out: list[dict[str, str]] = []
+    for child in sorted(base.iterdir(), key=lambda p: p.name.lower()):
+        if not child.is_dir():
+            continue
+        path = child / "SKILL.md"
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        meta = parse_skill_frontmatter(text)
+        name = (meta.get("name") or child.name).strip() or child.name
+        desc = (meta.get("description") or "").strip()
+        out.append({"name": name, "description": desc})
+    return out
+
+
+def list_skill_catalog(*, skills_dir: Path | None = None) -> list[dict[str, str]]:
+    """列出 skill name + description；默认目录缓存 300 秒。"""
+    global _skill_list_cache
+    base = skills_dir if skills_dir is not None else SKILLS_DIR
+    now = time.monotonic()
+    if skills_dir is None and _skill_list_cache is not None:
+        ts, items = _skill_list_cache
+        if now - ts < SKILL_LIST_CACHE_TTL:
+            return items
+    items = _scan_skills(base)
+    if skills_dir is None:
+        _skill_list_cache = (now, items)
+    return items
+
+
+def resolve_skill_path(name: str, *, skills_dir: Path | None = None) -> Path | None:
+    raw = (name or "").strip()
+    if not raw or any(ch in raw for ch in "/\\") or ".." in raw:
+        return None
+    try:
+        base = (skills_dir or SKILLS_DIR).resolve()
+    except OSError:
+        return None
+    if not base.is_dir():
+        return None
+    candidate = (base / raw / "SKILL.md").resolve()
+    try:
+        candidate.relative_to(base)
+    except ValueError:
+        return None
+    if candidate.is_file():
+        return candidate
+    for child in base.iterdir():
+        if child.is_dir() and child.name.lower() == raw.lower():
+            alt = (child / "SKILL.md").resolve()
+            try:
+                alt.relative_to(base)
+            except ValueError:
+                return None
+            if alt.is_file():
+                return alt
+    return None
+
+
+_FIN_DATA_WRITEISH = re.compile(
+    r"admin|write|submit|create|update|delete|modify|publish", re.IGNORECASE
+)
+_FIN_DATA_ALLOWED_PREFIXES = ("/api/v1/",)
+
+
+def validate_fin_data_path(path: str) -> str | None:
+    """仅允许 GET 只读：/api/ 开头、/api/v1/ 前缀，拒绝写操作路径。"""
+    p = (path or "").strip()
+    if not p.startswith("/api/"):
+        return "参数错误: path 必须以 /api/ 开头"
+    if not p.startswith(_FIN_DATA_ALLOWED_PREFIXES):
+        return "参数错误: path 仅允许 /api/v1/ 前缀（只读 GET）"
+    if ".." in p or "//" in p[1:]:
+        return "参数错误: path 非法"
+    if any(ch.isspace() for ch in p):
+        return "参数错误: path 含非法空白"
+    if _FIN_DATA_WRITEISH.search(p):
+        return "参数错误: 禁止写操作路径（仅支持 GET 只读）"
+    return None
+
+
+def parse_fin_data_params(raw: Any) -> dict[str, Any] | str:
+    """接受 dict 或 JSON 对象字符串；失败返回错误文本。"""
+    if raw is None or raw == "":
+        return {}
+    if isinstance(raw, dict):
+        params = raw
+    elif isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return "参数错误: params 必须是 JSON 对象"
+        if not isinstance(parsed, dict):
+            return "参数错误: params 必须是 dict"
+        params = parsed
+    else:
+        return "参数错误: params 必须是 dict"
+    return {str(k): v for k, v in params.items() if v is not None and v != ""}
+
+
+def _ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def public_http_url_error(url: str) -> str | None:
+    """http/https 白名单 + 禁内网 IP；通过返回 None。"""
+    raw = (url or "").strip()
+    if not raw:
+        return "缺少 url"
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https"}:
+        return "参数错误: url 仅支持 http/https"
+    host = (parsed.hostname or "").strip()
+    if not host:
+        return "参数错误: url 无主机"
+    low = host.lower()
+    if low in {"localhost", "localhost.localdomain"} or low.endswith(".localhost"):
+        return "参数错误: 禁止访问内网地址"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        return "参数错误: 禁止访问内网地址" if _ip_blocked(ip) else None
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or None)
+    except OSError:
+        return "抓取失败: 无法解析主机"
+    for info in infos:
+        addr = info[4][0]
+        try:
+            if _ip_blocked(ipaddress.ip_address(addr)):
+                return "参数错误: 禁止访问内网地址"
+        except ValueError:
+            continue
+    return None
+
+
+def _strip_html(raw: str) -> str:
+    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw or "")
+    text = re.sub(r"(?is)<[^>]+>", " ", text)
+    text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _decode_ddg_href(href: str) -> str:
+    href = html.unescape(href or "").strip()
+    if href.startswith("//"):
+        href = "https:" + href
+    parsed = urlparse(href)
+    qs = parse_qs(parsed.query)
+    if qs.get("uddg"):
+        return unquote(qs["uddg"][0])
+    return href
+
+
+_ATTR_CLASS_RE = re.compile(r"""\bclass\s*=\s*(['"])(.*?)\1""", re.IGNORECASE)
+_ATTR_HREF_RE = re.compile(r"""\bhref\s*=\s*(['"])(.*?)\1""", re.IGNORECASE)
+_A_TAG_RE = re.compile(r"<a\b([^>]*)>(.*?)</a>", re.IGNORECASE | re.DOTALL)
+_SNIPPET_RE = re.compile(
+    r"""class\s*=\s*(['"])[^'"]*\bresult-snippet\b[^'"]*\1[^>]*>(.*?)</(?:td|span|div|p)>""",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def parse_ddg_lite_results(html_text: str, *, limit: int = 5) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for m in _A_TAG_RE.finditer(html_text or ""):
+        attrs, inner = m.group(1), m.group(2)
+        cm = _ATTR_CLASS_RE.search(attrs)
+        if not cm or "result-link" not in cm.group(2):
+            continue
+        hm = _ATTR_HREF_RE.search(attrs)
+        href = hm.group(2) if hm else ""
+        title = _strip_html(inner)
+        url = _decode_ddg_href(href)
+        if title or url:
+            items.append({"title": title, "url": url, "snippet": ""})
+    snippets = _SNIPPET_RE.findall(html_text or "")
+    for i, pair in enumerate(snippets):
+        snip = pair[1] if isinstance(pair, tuple) else pair
+        if i < len(items):
+            items[i]["snippet"] = _strip_html(snip)
+    return items[:limit]
+
+
+async def _throttle_web_search() -> None:
+    global _WEB_SEARCH_LAST
+    async with _WEB_SEARCH_LOCK:
+        now = time.monotonic()
+        wait = WEB_SEARCH_MIN_INTERVAL - (now - _WEB_SEARCH_LAST)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _WEB_SEARCH_LAST = time.monotonic()
+
+
+def _clip_search_text(text: str, limit: int) -> str:
+    raw = (text or "").strip()
+    if len(raw) <= limit:
+        return raw
+    return raw[: limit - 1] + "…"
+
+
+def _format_search_hits(
+    items: list[dict[str, str]],
+    *,
+    source: str = "",
+    engines: list[str] | None = None,
+) -> str:
+    lines: list[str] = []
+    if source:
+        lines.append(source)
+    if engines:
+        lines.append("来源引擎: " + ", ".join(engines))
+    for i, it in enumerate(items, 1):
+        title = (it.get("title") or "").strip() or "(无标题)"
+        url = (it.get("url") or "").strip()
+        snippet = _clip_search_text(
+            it.get("snippet") or it.get("content") or "", WEB_SEARCH_SNIPPET_MAX
+        )
+        lines.append(f"{i}. {title}\n   {url}\n   {snippet}")
+    text = "\n".join(lines)
+    if len(text) <= WEB_SEARCH_MAX_CHARS:
+        return text
+    note = "…(已截断)"
+    return text[: WEB_SEARCH_MAX_CHARS - len(note)] + note
+
+
+def parse_searxng_results(
+    payload: Any, *, limit: int = 8
+) -> tuple[list[dict[str, str]], list[str]]:
+    if not isinstance(payload, dict):
+        return [], []
+    raw = payload.get("results")
+    if not isinstance(raw, list):
+        return [], []
+    items: list[dict[str, str]] = []
+    engines: list[str] = []
+    seen: set[str] = set()
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("title") or "").strip()
+        url = str(row.get("url") or "").strip()
+        content = str(row.get("content") or row.get("snippet") or "").strip()
+        if not title and not url:
+            continue
+        items.append({"title": title, "url": url, "snippet": content})
+        candidates: list[str] = []
+        eng = row.get("engine")
+        if isinstance(eng, str) and eng.strip():
+            candidates.append(eng.strip())
+        extra = row.get("engines")
+        if isinstance(extra, list):
+            candidates.extend(str(x).strip() for x in extra if str(x).strip())
+        for name in candidates:
+            if name not in seen:
+                seen.add(name)
+                engines.append(name)
+        if len(items) >= limit:
+            break
+    return items, engines
+
+
+def _load_response_json(resp: Any) -> Any:
+    try:
+        data = resp.json()
+        if callable(data):
+            data = data()
+        return data
+    except Exception:
+        pass
+    try:
+        return json.loads(getattr(resp, "text", None) or "")
+    except Exception:
+        return None
+
+
+async def _searxng_search(
+    query: str,
+    *,
+    time_range: str = "none",
+    category: str = "general",
+    language: str = "",
+) -> tuple[list[dict[str, str]], list[str]]:
+    base = (getattr(config, "SEARXNG_URL", "") or "http://127.0.0.1:18080").rstrip("/")
+    params: dict[str, str] = {
+        "q": query,
+        "format": "json",
+        "categories": category or "general",
+    }
+    if time_range and time_range != "none":
+        params["time_range"] = time_range
+    if language:
+        params["language"] = language
+    try:
+        async with httpx.AsyncClient(
+            timeout=WEB_SEARCH_TIMEOUT,
+            follow_redirects=True,
+            headers={"User-Agent": _WEB_UA, "Accept": "application/json"},
+        ) as client:
+            resp = await client.get(f"{base}/search", params=params)
+        if resp.status_code >= 400:
+            return [], []
+        payload = _load_response_json(resp)
+        items, engines = parse_searxng_results(payload)
+        return items, engines
+    except Exception:
+        return [], []
+
+
+async def _h_web_search_ddg_fallback(query: str) -> str:
+    url = f"https://lite.duckduckgo.com/lite/?q={quote_plus(query)}"
+    try:
+        async with httpx.AsyncClient(
+            timeout=12.0,
+            follow_redirects=True,
+            headers={"User-Agent": _WEB_UA, "Accept": "text/html"},
+        ) as client:
+            resp = await client.get(url)
+        if resp.status_code >= 400:
+            return _err(f"搜索失败: HTTP {resp.status_code}")
+        items = parse_ddg_lite_results(resp.text or "", limit=5)
+        if not items:
+            return _err("未找到搜索结果")
+        return _format_search_hits(items, source="来源: DuckDuckGo lite（兜底）")
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"搜索失败: {exc}")
+
+
+async def _h_list_skills(_args: dict) -> str:
+    items = list_skill_catalog()
+    slim = []
+    for it in items:
+        desc = it["description"]
+        if len(desc) > SKILL_DESC_CATALOG_MAX:
+            desc = desc[: SKILL_DESC_CATALOG_MAX - 1] + "…"
+        slim.append({"name": it["name"], "description": desc})
+    return json.dumps(
+        {"count": len(slim), "skills": slim},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+async def _h_read_skill(args: dict) -> str:
+    name = _str(args, "name")
+    if not name:
+        return _err("缺少 name：skill 目录名，如 fin-data-dossier")
+    path = resolve_skill_path(name)
+    if path is None:
+        return _err(f"未找到 skill: {name}")
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return _err(f"读取 skill 失败: {exc}")
+    if len(content) <= SKILL_BODY_MAX_CHARS:
+        return content
+    note = f"\n…(truncated, {len(content)} chars)"
+    return content[: SKILL_BODY_MAX_CHARS - len(note)] + note
+
+
+async def _h_fin_data_query(args: dict) -> str:
+    path = _str(args, "path")
+    if not path:
+        return _err("缺少 path：如 /api/v1/composite/stock-dossier")
+    err = validate_fin_data_path(path)
+    if err:
+        return _err(err)
+    parsed = parse_fin_data_params(args.get("params"))
+    if isinstance(parsed, str):
+        return _err(parsed)
+    return await _fin_text(path, parsed, timeout=25, extra={"source": path})
+
+
+async def _h_web_search(args: dict) -> str:
+    query = _str(args, "query")
+    if not query:
+        return _err("缺少 query")
+    if len(query) > 200:
+        query = query[:200]
+    time_range = _str(args, "time_range", "none").lower() or "none"
+    if time_range not in WEB_SEARCH_TIME_RANGES:
+        time_range = "none"
+    category = _str(args, "category", "general").lower() or "general"
+    if category not in WEB_SEARCH_CATEGORIES:
+        category = "general"
+    language = _str(args, "language")
+    await _throttle_web_search()
+    items, engines = await _searxng_search(
+        query, time_range=time_range, category=category, language=language
+    )
+    if items:
+        return _format_search_hits(
+            items,
+            source="来源: SearXNG",
+            engines=engines[:5],
+        )
+    return await _h_web_search_ddg_fallback(query)
+
+
+async def _h_web_fetch(args: dict) -> str:
+    url = _str(args, "url")
+    blocked = public_http_url_error(url)
+    if blocked:
+        return _err(blocked)
+    headers = {
+        "User-Agent": _WEB_UA,
+        "Accept": "text/html,text/plain,*/*;q=0.8",
+    }
+    current = url
+    try:
+        async with httpx.AsyncClient(
+            timeout=WEB_FETCH_TIMEOUT,
+            follow_redirects=False,
+            headers=headers,
+        ) as client:
+            for _ in range(5):
+                hop_err = public_http_url_error(current)
+                if hop_err:
+                    return _err(hop_err)
+                resp = await client.get(current)
+                if resp.status_code in {301, 302, 303, 307, 308}:
+                    loc = (resp.headers.get("location") or "").strip()
+                    if not loc:
+                        return _err("抓取失败: 重定向无 Location")
+                    current = urljoin(current, loc)
+                    continue
+                if resp.status_code >= 400:
+                    return _err(f"抓取失败: HTTP {resp.status_code}")
+                text = _strip_html(resp.text or "")
+                if not text:
+                    return _err("抓取失败: 空页面")
+                if len(text) <= WEB_FETCH_MAX_CHARS:
+                    return text
+                note = f"…(已截断，原长{len(text)})"
+                return text[: WEB_FETCH_MAX_CHARS - len(note)] + note
+        return _err("抓取失败: 重定向过多")
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"抓取失败: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# 用户自选数据 MCP 桥（stdio JSON-RPC，失败不影响其它工具）
+# ---------------------------------------------------------------------------
+
+_USER_DATA_MCP_LOCK = asyncio.Lock()
+_user_data_mcp_proc: asyncio.subprocess.Process | None = None
+_user_data_mcp_reader: asyncio.Task | None = None
+_user_data_mcp_stderr: asyncio.Task | None = None
+_user_data_mcp_pending: dict[int, asyncio.Future] = {}
+_user_data_mcp_next_id = 0
+_user_data_mcp_names: list[str] = []
+_user_data_mcp_ready = False
+_user_data_mcp_scheduled = False
+_user_data_mcp_task: asyncio.Task | None = None
+
+
+def _user_data_mcp_python() -> str:
+    venv_py = config.SERVICE_DIR / ".venv" / "bin" / "python"
+    if venv_py.is_file():
+        return str(venv_py)
+    return sys.executable
+
+
+def _user_data_mcp_script() -> Path:
+    return config.SERVICE_DIR / "scripts" / "user_data_mcp.py"
+
+
+def _user_data_mcp_env(db_path: str | None = None) -> dict[str, str]:
+    env = os.environ.copy()
+    if db_path:
+        env["MYFUND_USERDATA_DB"] = db_path
+    elif not (env.get("MYFUND_USERDATA_DB") or "").strip():
+        env["MYFUND_USERDATA_DB"] = str(config.DB_PATH)
+    return env
+
+
+async def _await_optional_task(task: asyncio.Task | None) -> None:
+    """等待后台 register 结束；若当前协程就是该 task 则跳过，避免自等死锁。"""
+    if task is None or task.done():
+        return
+    if task is asyncio.current_task():
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(task), timeout=8)
+    except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+        if not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+
+async def _shutdown_stdio_proc(proc: asyncio.subprocess.Process | None) -> None:
+    """terminate/kill 并 wait，避免 Event loop is closed 时残留子进程。"""
+    if proc is None:
+        return
+    try:
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+    except ProcessLookupError:
+        pass
+    except Exception:
+        logger.debug("MCP subprocess shutdown failed", exc_info=True)
+
+
+def _schedule_user_data_mcp() -> None:
+    """不阻塞：若已有事件循环则后台注册；import 期无循环则跳过。"""
+    global _user_data_mcp_scheduled, _user_data_mcp_task
+    if _user_data_mcp_ready or _user_data_mcp_scheduled:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _user_data_mcp_scheduled = True
+    _user_data_mcp_task = loop.create_task(register_user_data_mcp())
+
+
+def _mcp_schema_for_llm(input_schema: dict | None) -> dict:
+    """对 LLM 隐藏 user_id（由会话 _user_id 注入，防止越权查询他人数据）。"""
+    src = input_schema if isinstance(input_schema, dict) else {}
+    props = dict(src.get("properties") or {})
+    props.pop("user_id", None)
+    required = [k for k in (src.get("required") or []) if k != "user_id"]
+    return _schema(props, required or None)
+
+
+def _mcp_tool_text(result: Any) -> str:
+    if isinstance(result, dict):
+        if "error" in result and "content" not in result:
+            err = result.get("error")
+            if isinstance(err, dict):
+                return json.dumps(
+                    {"error": err.get("message") or "MCP 调用失败"},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            return json.dumps(
+                {"error": str(err or "MCP 调用失败")},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        content = result.get("content")
+        if isinstance(content, list) and content:
+            first = content[0]
+            if isinstance(first, dict) and first.get("text") is not None:
+                return str(first["text"])
+        return compact_json(result, max_rows=40)
+    return str(result or "")
+
+
+async def _user_data_mcp_read_loop(proc: asyncio.subprocess.Process) -> None:
+    assert proc.stdout is not None
+    try:
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                break
+            try:
+                msg = json.loads(line.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(msg, dict) or "id" not in msg:
+                continue
+            try:
+                msg_id = int(msg["id"])
+            except (TypeError, ValueError):
+                continue
+            fut = _user_data_mcp_pending.pop(msg_id, None)
+            if fut is None or fut.done():
+                continue
+            if "error" in msg:
+                fut.set_result({"error": msg.get("error")})
+            else:
+                fut.set_result(msg.get("result"))
+    except Exception:
+        logger.debug("user-data MCP reader stopped", exc_info=True)
+    finally:
+        for fut in list(_user_data_mcp_pending.values()):
+            if not fut.done():
+                fut.set_result({"error": {"message": "用户自选数据通道已关闭"}})
+        _user_data_mcp_pending.clear()
+
+
+async def _user_data_mcp_drain_stderr(proc: asyncio.subprocess.Process) -> None:
+    if proc.stderr is None:
+        return
+    try:
+        while True:
+            line = await proc.stderr.readline()
+            if not line:
+                break
+            logger.debug(
+                "user-data-mcp: %s",
+                line.decode("utf-8", errors="replace").rstrip(),
+            )
+    except Exception:
+        return
+
+
+async def _user_data_mcp_rpc(
+    method: str,
+    params: dict | None = None,
+    *,
+    timeout: float = USER_DATA_MCP_TIMEOUT,
+) -> Any:
+    global _user_data_mcp_next_id
+    proc = _user_data_mcp_proc
+    if proc is None or proc.stdin is None or proc.returncode is not None:
+        return {"error": {"message": "用户自选数据暂不可用（MCP 未就绪）"}}
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+    _user_data_mcp_next_id += 1
+    msg_id = _user_data_mcp_next_id
+    _user_data_mcp_pending[msg_id] = fut
+    payload = {
+        "jsonrpc": "2.0",
+        "id": msg_id,
+        "method": method,
+        "params": params or {},
+    }
+    try:
+        proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+        return await asyncio.wait_for(fut, timeout)
+    except asyncio.TimeoutError:
+        _user_data_mcp_pending.pop(msg_id, None)
+        return {"error": {"message": "用户自选数据查询超时"}}
+    except Exception as exc:  # noqa: BLE001
+        _user_data_mcp_pending.pop(msg_id, None)
+        return {"error": {"message": f"用户自选数据调用失败: {exc}"}}
+
+
+def _make_user_data_handler(mcp_name: str) -> Callable[[dict], Awaitable[str]]:
+    async def _handler(args: dict) -> str:
+        ready = await register_user_data_mcp()
+        if not ready:
+            return json.dumps(
+                {"error": "用户自选数据暂不可用（MCP 未就绪），请稍后重试。"},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        payload = {
+            k: v
+            for k, v in (args or {}).items()
+            if k and not str(k).startswith("_")
+        }
+        # 只认会话注入的 _user_id；无上下文则拒绝，不回退模型传入的 user_id。
+        injected = (args or {}).get("_user_id")
+        if injected in (None, ""):
+            return json.dumps(
+                {"error": "缺少用户上下文"},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        payload["user_id"] = injected
+        result = await _user_data_mcp_rpc(
+            "tools/call",
+            {"name": mcp_name, "arguments": payload},
+        )
+        return _mcp_tool_text(result)
+
+    return _handler
+
+
+async def shutdown_user_data_mcp() -> None:
+    """关闭 stdio 子进程；测试可重复调用。失败静默。"""
+    global _user_data_mcp_proc, _user_data_mcp_reader, _user_data_mcp_stderr
+    global _user_data_mcp_ready, _user_data_mcp_scheduled, _user_data_mcp_next_id
+    global _user_data_mcp_task
+    sched = _user_data_mcp_task
+    _user_data_mcp_task = None
+    await _await_optional_task(sched)
+    proc = _user_data_mcp_proc
+    _user_data_mcp_proc = None
+    _user_data_mcp_ready = False
+    _user_data_mcp_scheduled = False
+    _user_data_mcp_next_id = 0
+    for name in _user_data_mcp_names:
+        TOOL_REGISTRY.pop(name, None)
+    _user_data_mcp_names.clear()
+    for fut in list(_user_data_mcp_pending.values()):
+        if not fut.done():
+            fut.set_result({"error": {"message": "用户自选数据通道已关闭"}})
+    _user_data_mcp_pending.clear()
+    for task in (_user_data_mcp_reader, _user_data_mcp_stderr):
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+    _user_data_mcp_reader = None
+    _user_data_mcp_stderr = None
+    await _shutdown_stdio_proc(proc)
+
+
+async def register_user_data_mcp(*, db_path: str | None = None) -> bool:
+    """拉起 scripts/user_data_mcp.py，initialize → tools/list → 动态 _reg。
+
+    进程内只 spawn 一次；失败返回 False，绝不影响其它工具。
+    """
+    global _user_data_mcp_proc, _user_data_mcp_reader, _user_data_mcp_stderr
+    global _user_data_mcp_ready
+    try:
+        async with _USER_DATA_MCP_LOCK:
+            proc = _user_data_mcp_proc
+            if (
+                _user_data_mcp_ready
+                and proc is not None
+                and proc.returncode is None
+                and _user_data_mcp_names
+            ):
+                return True
+            if proc is not None:
+                await shutdown_user_data_mcp()
+
+            script = _user_data_mcp_script()
+            if not script.is_file():
+                logger.warning("user-data MCP script missing: %s", script)
+                return False
+            spawned = await asyncio.create_subprocess_exec(
+                _user_data_mcp_python(),
+                str(script),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(config.SERVICE_DIR),
+                env=_user_data_mcp_env(db_path),
+            )
+            _user_data_mcp_proc = spawned
+            _user_data_mcp_reader = asyncio.create_task(
+                _user_data_mcp_read_loop(spawned)
+            )
+            _user_data_mcp_stderr = asyncio.create_task(
+                _user_data_mcp_drain_stderr(spawned)
+            )
+            init = await _user_data_mcp_rpc(
+                "initialize",
+                {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "myfund-agent", "version": "0.1"},
+                },
+            )
+            if not isinstance(init, dict) or init.get("error"):
+                logger.warning("user-data MCP initialize failed: %s", init)
+                await shutdown_user_data_mcp()
+                return False
+            listed = await _user_data_mcp_rpc("tools/list", {})
+            tools = listed.get("tools") if isinstance(listed, dict) else None
+            if not isinstance(tools, list) or not tools:
+                logger.warning("user-data MCP tools/list empty: %s", listed)
+                await shutdown_user_data_mcp()
+                return False
+            for tool in tools:
+                if not isinstance(tool, dict):
+                    continue
+                raw_name = str(tool.get("name") or "").strip()
+                if not raw_name:
+                    continue
+                name = f"{USER_DATA_MCP_PREFIX}{raw_name}"
+                desc = str(tool.get("description") or "").strip()
+                if "用户自选数据" not in desc:
+                    desc = f"用户自选数据：{desc}" if desc else "用户自选数据"
+                _reg(
+                    name,
+                    desc,
+                    _mcp_schema_for_llm(tool.get("inputSchema")),
+                    _make_user_data_handler(raw_name),
+                    "📌",
+                )
+                if name not in _user_data_mcp_names:
+                    _user_data_mcp_names.append(name)
+            _user_data_mcp_ready = bool(_user_data_mcp_names)
+            return _user_data_mcp_ready
+    except Exception:
+        logger.exception("user-data MCP register failed")
+        try:
+            await shutdown_user_data_mcp()
+        except Exception:
+            pass
+        return False
+
+
+# ---------------------------------------------------------------------------
+# iFund MCP 桥（stdio JSON-RPC，失败不影响其它工具）
+# ---------------------------------------------------------------------------
+
+_IFUND_MCP_LOCK = asyncio.Lock()
+_ifund_mcp_proc: asyncio.subprocess.Process | None = None
+_ifund_mcp_reader: asyncio.Task | None = None
+_ifund_mcp_stderr: asyncio.Task | None = None
+_ifund_mcp_pending: dict[int, asyncio.Future] = {}
+_ifund_mcp_next_id = 0
+_ifund_mcp_names: list[str] = []
+_ifund_mcp_ready = False
+_ifund_mcp_scheduled = False
+_ifund_mcp_task: asyncio.Task | None = None
+_IFUND_DESC_HINT = (
+    "本地 iFund 基金数据（免 Tushare 频控），基金查询优先用本组"
+)
+
+
+def _ifund_mcp_node() -> str:
+    return "node"
+
+
+def _ifund_mcp_script() -> Path:
+    return config.SERVICE_DIR / "scripts" / "ifund_mcp.mjs"
+
+
+def _ifund_mcp_env() -> dict[str, str]:
+    env = os.environ.copy()
+    if not (env.get("IFUND_BASE_URL") or "").strip():
+        env["IFUND_BASE_URL"] = "http://127.0.0.1:8003"
+    return env
+
+
+def _ifund_registry_name(raw_name: str) -> str:
+    """MCP 原名 → TOOL_REGISTRY 名。
+
+    fund_* → ifund_*（避开现有 fund_nav）；已带 ifund_ 不再叠前缀；
+    其余（如 trade_calendar）加 ifund_。
+    """
+    name = str(raw_name or "").strip()
+    if not name:
+        return ""
+    if name.startswith(IFUND_MCP_PREFIX):
+        return name
+    if name.startswith("fund_"):
+        return f"{IFUND_MCP_PREFIX}{name[len('fund_'):]}"
+    return f"{IFUND_MCP_PREFIX}{name}"
+
+
+def _ifund_normalize_args(args: dict | None) -> dict:
+    """透传参数；兼容 Tushare 风格 ts_code / symbol → iFund 的 code。"""
+    payload = {
+        k: v
+        for k, v in (args or {}).items()
+        if k and not str(k).startswith("_")
+    }
+    if not str(payload.get("code") or "").strip():
+        raw = str(payload.get("ts_code") or payload.get("symbol") or "").strip()
+        if raw:
+            payload["code"] = raw.split(".")[0]
+    return payload
+
+
+def _schedule_ifund_mcp() -> None:
+    """不阻塞：若已有事件循环则后台注册；import 期无循环则跳过。"""
+    global _ifund_mcp_scheduled, _ifund_mcp_task
+    if _ifund_mcp_ready or _ifund_mcp_scheduled:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _ifund_mcp_scheduled = True
+    _ifund_mcp_task = loop.create_task(register_ifund_mcp())
+
+
+async def _ifund_mcp_read_loop(proc: asyncio.subprocess.Process) -> None:
+    assert proc.stdout is not None
+    try:
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                break
+            try:
+                msg = json.loads(line.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(msg, dict) or "id" not in msg:
+                continue
+            try:
+                msg_id = int(msg["id"])
+            except (TypeError, ValueError):
+                continue
+            fut = _ifund_mcp_pending.pop(msg_id, None)
+            if fut is None or fut.done():
+                continue
+            if "error" in msg:
+                fut.set_result({"error": msg.get("error")})
+            else:
+                fut.set_result(msg.get("result"))
+    except Exception:
+        logger.debug("ifund MCP reader stopped", exc_info=True)
+    finally:
+        for fut in list(_ifund_mcp_pending.values()):
+            if not fut.done():
+                fut.set_result({"error": {"message": "iFund 数据通道已关闭"}})
+        _ifund_mcp_pending.clear()
+
+
+async def _ifund_mcp_drain_stderr(proc: asyncio.subprocess.Process) -> None:
+    if proc.stderr is None:
+        return
+    try:
+        while True:
+            line = await proc.stderr.readline()
+            if not line:
+                break
+            logger.debug(
+                "ifund-mcp: %s",
+                line.decode("utf-8", errors="replace").rstrip(),
+            )
+    except Exception:
+        return
+
+
+async def _ifund_mcp_rpc(
+    method: str,
+    params: dict | None = None,
+    *,
+    timeout: float = IFUND_MCP_TIMEOUT,
+) -> Any:
+    global _ifund_mcp_next_id
+    proc = _ifund_mcp_proc
+    if proc is None or proc.stdin is None or proc.returncode is not None:
+        return {"error": {"message": "iFund 数据暂不可用（MCP 未就绪）"}}
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+    _ifund_mcp_next_id += 1
+    msg_id = _ifund_mcp_next_id
+    _ifund_mcp_pending[msg_id] = fut
+    payload = {
+        "jsonrpc": "2.0",
+        "id": msg_id,
+        "method": method,
+        "params": params or {},
+    }
+    try:
+        proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+        return await asyncio.wait_for(fut, timeout)
+    except asyncio.TimeoutError:
+        _ifund_mcp_pending.pop(msg_id, None)
+        return {"error": {"message": "iFund 数据查询超时"}}
+    except Exception as exc:  # noqa: BLE001
+        _ifund_mcp_pending.pop(msg_id, None)
+        return {"error": {"message": f"iFund 数据调用失败: {exc}"}}
+
+
+def _make_ifund_handler(mcp_name: str) -> Callable[[dict], Awaitable[str]]:
+    async def _handler(args: dict) -> str:
+        ready = await register_ifund_mcp()
+        if not ready:
+            return json.dumps(
+                {"error": "iFund 数据暂不可用（MCP 未就绪），请稍后重试。"},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        result = await _ifund_mcp_rpc(
+            "tools/call",
+            {"name": mcp_name, "arguments": _ifund_normalize_args(args)},
+        )
+        return _mcp_tool_text(result)
+
+    return _handler
+
+
+async def shutdown_ifund_mcp() -> None:
+    """关闭 iFund stdio 子进程；测试可重复调用。失败静默。"""
+    global _ifund_mcp_proc, _ifund_mcp_reader, _ifund_mcp_stderr
+    global _ifund_mcp_ready, _ifund_mcp_scheduled, _ifund_mcp_next_id
+    global _ifund_mcp_task
+    sched = _ifund_mcp_task
+    _ifund_mcp_task = None
+    await _await_optional_task(sched)
+    proc = _ifund_mcp_proc
+    _ifund_mcp_proc = None
+    _ifund_mcp_ready = False
+    _ifund_mcp_scheduled = False
+    _ifund_mcp_next_id = 0
+    for name in _ifund_mcp_names:
+        TOOL_REGISTRY.pop(name, None)
+    _ifund_mcp_names.clear()
+    for fut in list(_ifund_mcp_pending.values()):
+        if not fut.done():
+            fut.set_result({"error": {"message": "iFund 数据通道已关闭"}})
+    _ifund_mcp_pending.clear()
+    for task in (_ifund_mcp_reader, _ifund_mcp_stderr):
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+    _ifund_mcp_reader = None
+    _ifund_mcp_stderr = None
+    await _shutdown_stdio_proc(proc)
+
+
+async def register_ifund_mcp() -> bool:
+    """拉起 scripts/ifund_mcp.mjs，initialize → tools/list → 动态 _reg。
+
+    工具名统一加 ifund_ 前缀，绝不覆盖已有工具。进程内只 spawn 一次；
+    失败返回 False，绝不影响其它工具。
+    """
+    global _ifund_mcp_proc, _ifund_mcp_reader, _ifund_mcp_stderr
+    global _ifund_mcp_ready
+    try:
+        async with _IFUND_MCP_LOCK:
+            proc = _ifund_mcp_proc
+            if (
+                _ifund_mcp_ready
+                and proc is not None
+                and proc.returncode is None
+                and _ifund_mcp_names
+            ):
+                return True
+            if proc is not None:
+                await shutdown_ifund_mcp()
+
+            script = _ifund_mcp_script()
+            if not script.is_file():
+                logger.warning("ifund MCP script missing: %s", script)
+                return False
+            spawned = await asyncio.create_subprocess_exec(
+                _ifund_mcp_node(),
+                str(script),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(config.SERVICE_DIR),
+                env=_ifund_mcp_env(),
+            )
+            _ifund_mcp_proc = spawned
+            _ifund_mcp_reader = asyncio.create_task(_ifund_mcp_read_loop(spawned))
+            _ifund_mcp_stderr = asyncio.create_task(
+                _ifund_mcp_drain_stderr(spawned)
+            )
+            init = await _ifund_mcp_rpc(
+                "initialize",
+                {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "myfund-agent", "version": "0.1"},
+                },
+            )
+            if not isinstance(init, dict) or init.get("error"):
+                logger.warning("ifund MCP initialize failed: %s", init)
+                await shutdown_ifund_mcp()
+                return False
+            listed = await _ifund_mcp_rpc("tools/list", {})
+            tools = listed.get("tools") if isinstance(listed, dict) else None
+            if not isinstance(tools, list) or not tools:
+                logger.warning("ifund MCP tools/list empty: %s", listed)
+                await shutdown_ifund_mcp()
+                return False
+            for tool in tools:
+                if not isinstance(tool, dict):
+                    continue
+                raw_name = str(tool.get("name") or "").strip()
+                if not raw_name:
+                    continue
+                name = _ifund_registry_name(raw_name)
+                if not name:
+                    continue
+                if name in TOOL_REGISTRY and name not in _ifund_mcp_names:
+                    logger.warning(
+                        "ifund MCP skip name conflict (keep existing): %s <- %s",
+                        name,
+                        raw_name,
+                    )
+                    continue
+                desc = str(tool.get("description") or "").strip()
+                if _IFUND_DESC_HINT not in desc:
+                    desc = f"{_IFUND_DESC_HINT}。{desc}" if desc else _IFUND_DESC_HINT
+                _reg(
+                    name,
+                    desc,
+                    _mcp_schema_for_llm(tool.get("inputSchema")),
+                    _make_ifund_handler(raw_name),
+                    "🏦",
+                )
+                if name not in _ifund_mcp_names:
+                    _ifund_mcp_names.append(name)
+            _ifund_mcp_ready = bool(_ifund_mcp_names)
+            return _ifund_mcp_ready
+    except Exception:
+        logger.exception("ifund MCP register failed")
+        try:
+            await shutdown_ifund_mcp()
+        except Exception:
+            pass
+        return False
+
+
+# ---------------------------------------------------------------------------
+# 注册
+# ---------------------------------------------------------------------------
+
+
+def _reg(
+    name: str,
+    description: str,
+    schema: dict,
+    handler: Callable[[dict], Awaitable[str]],
+    icon: str = "",
+) -> None:
+    TOOL_REGISTRY[name] = ToolSpec(
+        name=name,
+        description=description,
+        schema=schema,
+        handler=handler,
+        icon=icon,
+    )
+
+
+_reg(
+    "load_analysis_guide",
+    "用户请求分析/诊断个股、基金、黄金、债券、宏观时必须先调用，返回方法论框架全文，严格按框架执行。",
+    _schema(
+        {
+            "guide": {
+                "type": "string",
+                "enum": ["fund", "stock", "gold", "bond", "macro"],
+                "description": "分析框架：fund 基金 / stock 个股 / gold 黄金 / bond 债券 / macro 宏观",
+            }
+        },
+        ["guide"],
+    ),
+    _h_load_analysis_guide,
+    "📚",
+)
+_reg(
+    "quote_a_realtime",
+    "查询 A 股实时盘口（最新价/涨跌/成交额）。symbol 为 6 位代码或带交易所前缀，如 600519、sh600519、000001.SZ。多只用逗号分隔。",
+    _schema(
+        {"symbol": {"type": "string", "description": "A 股代码，如 600519 / sh600519"}},
+        ["symbol"],
+    ),
+    _h_quote_a,
+    "📈",
+)
+_reg(
+    "quote_hk_realtime",
+    "查询港股实时盘口。symbol 如 00700、hk00700、00700.HK。多只逗号分隔。基本面/PE/目标价请改用 web_quote。",
+    _schema(
+        {"symbol": {"type": "string", "description": "港股代码，如 00700 / hk00700"}},
+        ["symbol"],
+    ),
+    _h_quote_hk,
+    "📈",
+)
+_reg(
+    "quote_us_realtime",
+    "查询美股实时盘口。symbol 如 AAPL、usAAPL。多只逗号分隔。PE/市值/目标价请改用 web_quote。",
+    _schema(
+        {"symbol": {"type": "string", "description": "美股代码，如 AAPL / usAAPL"}},
+        ["symbol"],
+    ),
+    _h_quote_us,
+    "📈",
+)
+_reg(
+    "quote_index_realtime",
+    "查询指数实时点位。symbol 如 sh000001（上证）、sz399001（深成）、sz399006（创业板）；可逗号分隔。默认三大指数。",
+    _schema(
+        {
+            "symbol": {
+                "type": "string",
+                "description": "指数代码，如 sh000001；可省略（默认三大指数）",
+            }
+        }
+    ),
+    _h_quote_index,
+    "📉",
+)
+_reg(
+    "kline_a_daily",
+    "查询 A 股日 K（开高低收/成交量）。主路径 xtick/kline-market（period=1d，窗口建议 ≤31 天）；无数据时回退 tushare stock/quote/daily。symbol 如 600519。",
+    _schema(
+        {
+            "symbol": {"type": "string", "description": "A 股代码，如 600519 / 600519.SH"},
+            "period": {"type": "string", "description": "默认 1d；可选 1m/5m/15m/30m/1h/1d/1w"},
+            "fq": {"type": "integer", "description": "复权 1-5，默认 1 前复权"},
+            "start_date": {"type": "string", "description": "YYYY-MM-DD，默认近 30 天"},
+            "end_date": {"type": "string", "description": "YYYY-MM-DD，默认今天"},
+            "limit": {"type": "integer", "description": "返回根数 1-320，默认 40"},
+        },
+        ["symbol"],
+    ),
+    _h_kline_a,
+    "🕯",
+)
+_reg(
+    "kline_hk_daily",
+    "查询港股日 K。主路径 xtick/kline-market；无数据回退 tushare hk/quote/daily。symbol 如 00700 / hk00700 / 00700.HK。",
+    _schema(
+        {
+            "symbol": {"type": "string", "description": "港股代码，如 00700 / hk00700"},
+            "period": {"type": "string", "description": "默认 1d"},
+            "fq": {"type": "integer", "description": "复权 1-5，默认 1"},
+            "start_date": {"type": "string", "description": "YYYY-MM-DD，默认近 30 天"},
+            "end_date": {"type": "string", "description": "YYYY-MM-DD"},
+            "limit": {"type": "integer", "description": "返回根数 1-320，默认 40"},
+        },
+        ["symbol"],
+    ),
+    _h_kline_hk,
+    "🕯",
+)
+_reg(
+    "web_quote",
+    "综合报价（yfinance/Google 兜底）：现价/涨跌/PE/市值/52 周/目标价/评级。symbol 如 00700、AAPL；market=HK|US|CN|auto。港股美股基本面优先用本工具。",
+    _schema(
+        {
+            "symbol": {"type": "string", "description": "港股 00700 / 美股 AAPL / A 股 600519"},
+            "market": {"type": "string", "description": "HK / US / CN / auto，默认 auto"},
+            "source": {
+                "type": "string",
+                "description": "yfinance（默认，含目标价）/ auto / google / yahoo",
+            },
+        },
+        ["symbol"],
+    ),
+    _h_web_quote,
+    "🌐",
+)
+_reg(
+    "stock_daily_basic",
+    "A 股每日估值指标：PE/PB/换手/总市值/流通市值。symbol 如 600519；可选 trade_date=YYYYMMDD。",
+    _schema(
+        {
+            "symbol": {"type": "string", "description": "A 股代码，如 600519 / 600519.SH"},
+            "trade_date": {"type": "string", "description": "交易日 YYYYMMDD，可省略（最近）"},
+            "limit": {"type": "integer", "description": "条数 1-60，默认 5"},
+        },
+        ["symbol"],
+    ),
+    _h_daily_basic,
+    "📊",
+)
+_reg(
+    "fina_indicator",
+    "A 股财务指标：ROE/ROA/毛利率/净利率/资产负债率等。symbol 如 600519；可选 period=YYYYMMDD 报告期。",
+    _schema(
+        {
+            "symbol": {"type": "string", "description": "A 股代码，如 600519"},
+            "period": {"type": "string", "description": "报告期 YYYYMMDD，可省略（最近几期）"},
+            "limit": {"type": "integer", "description": "期数 1-20，默认 4"},
+        },
+        ["symbol"],
+    ),
+    _h_fina_indicator,
+    "📊",
+)
+_reg(
+    "fina_statement",
+    "A 股三大报表。statement=income 利润表 / balancesheet 资产负债表 / cashflow 现金流量表。symbol 如 600519。",
+    _schema(
+        {
+            "symbol": {"type": "string", "description": "A 股代码，如 600519"},
+            "statement": {
+                "type": "string",
+                "description": "income / balancesheet / cashflow，默认 income",
+            },
+            "period": {"type": "string", "description": "报告期 YYYYMMDD，可省略"},
+            "limit": {"type": "integer", "description": "期数 1-8，默认 2"},
+        },
+        ["symbol"],
+    ),
+    _h_fina_statement,
+    "📑",
+)
+_reg(
+    "moneyflow",
+    "A 股个股资金流向（主力/超大单/大单/中单/小单净流入，单位元）。granularity=daily 近 120 日（默认）；minute 盘中分钟。code 如 600519。",
+    _schema(
+        {
+            "code": {"type": "string", "description": "6 位 A 股代码，如 600519"},
+            "granularity": {"type": "string", "description": "daily（默认）或 minute"},
+        },
+        ["code"],
+    ),
+    _h_moneyflow,
+    "💰",
+)
+_reg(
+    "research",
+    "A 股个股券商研报列表（标题/机构/评级/EPS）。code 如 600519。",
+    _schema(
+        {
+            "code": {"type": "string", "description": "6 位 A 股代码，如 600519"},
+            "max_pages": {"type": "integer", "description": "页数 1-5，默认 1"},
+        },
+        ["code"],
+    ),
+    _h_research,
+    "📄",
+)
+_reg(
+    "announcements",
+    "A 股巨潮公告列表（标题/类型/日期）。code 如 600519。",
+    _schema(
+        {
+            "code": {"type": "string", "description": "6 位 A 股代码，如 600519"},
+            "page_size": {"type": "integer", "description": "条数 1-50，默认 8"},
+        },
+        ["code"],
+    ),
+    _h_announcements,
+    "📢",
+)
+_reg(
+    "news",
+    "财经资讯。source=flash 同花快讯（可用 q 关键词搜）；source=global 东财 7×24。",
+    _schema(
+        {
+            "source": {"type": "string", "description": "flash（默认）或 global"},
+            "limit": {"type": "integer", "description": "条数 1-50，默认 8"},
+            "q": {"type": "string", "description": "可选关键词，仅 flash 搜索"},
+        }
+    ),
+    _h_news,
+    "📰",
+)
+_reg(
+    "flow_trade",
+    "A 股大宗交易或龙虎榜。type=block-trade 大宗 / top-list 龙虎榜。需 symbol（如 600519）或 trade_date=YYYYMMDD。",
+    _schema(
+        {
+            "type": {"type": "string", "description": "block-trade 或 top-list（默认）"},
+            "symbol": {"type": "string", "description": "A 股代码，如 600519"},
+            "trade_date": {"type": "string", "description": "交易日 YYYYMMDD"},
+            "limit": {"type": "integer", "description": "条数 1-40，默认 10"},
+        }
+    ),
+    _h_flow_trade,
+    "🏛",
+)
+_reg(
+    "corporate_events",
+    "A 股公司事件。event=dividend 分红送股 / share-float 限售解禁 / repurchase 回购。symbol 如 600519。",
+    _schema(
+        {
+            "symbol": {"type": "string", "description": "A 股代码，如 600519"},
+            "event": {
+                "type": "string",
+                "description": "dividend / share-float / repurchase，默认 dividend",
+            },
+            "limit": {"type": "integer", "description": "条数 1-40，默认 8"},
+        },
+        ["symbol"],
+    ),
+    _h_corporate_events,
+    "📅",
+)
+_reg(
+    "fund_nav",
+    "公募/场内基金净值（单位净值/累计净值）。ts_code 如 510300.SH、000001.OF。",
+    _schema(
+        {
+            "ts_code": {"type": "string", "description": "基金代码，如 510300.SH / 000001.OF"},
+            "limit": {"type": "integer", "description": "条数 1-50，默认 5"},
+        },
+        ["ts_code"],
+    ),
+    _h_fund_nav,
+    "🏦",
+)
+_reg(
+    "fund_basic",
+    "公募基金基础信息（名称/类型/管理人）。ts_code 如 510300.SH；场外可加 market=O。",
+    _schema(
+        {
+            "ts_code": {"type": "string", "description": "基金代码，如 510300.SH / 000001.OF"},
+            "market": {"type": "string", "description": "E 场内（默认）/ O 场外"},
+        },
+        ["ts_code"],
+    ),
+    _h_fund_basic,
+    "🏦",
+)
+_reg(
+    "fund_portfolio",
+    "公募基金季报持仓。ts_code 如 000001.OF / 510300.SH。",
+    _schema(
+        {
+            "ts_code": {"type": "string", "description": "基金代码，如 000001.OF"},
+            "limit": {"type": "integer", "description": "持仓条数 1-80，默认 15"},
+        },
+        ["ts_code"],
+    ),
+    _h_fund_portfolio,
+    "🏦",
+)
+_reg(
+    "etf_daily",
+    "ETF 日线行情。ts_code 如 510300.SH。",
+    _schema(
+        {
+            "ts_code": {"type": "string", "description": "ETF 代码，如 510300.SH"},
+            "limit": {"type": "integer", "description": "条数 1-50，默认 5"},
+        },
+        ["ts_code"],
+    ),
+    _h_etf_daily,
+    "📦",
+)
+_reg(
+    "rate_shibor",
+    "Shibor 货币市场利率（隔夜到 1 年）。默认近 3 周；可传 date 或 start_date/end_date（YYYYMMDD）。",
+    _schema(
+        {
+            "date": {"type": "string", "description": "单日 YYYYMMDD"},
+            "start_date": {"type": "string", "description": "起始 YYYYMMDD"},
+            "end_date": {"type": "string", "description": "结束 YYYYMMDD"},
+            "limit": {"type": "integer", "description": "条数 1-40，默认 8"},
+        }
+    ),
+    _h_rate_shibor,
+    "🌍",
+)
+_reg(
+    "rate_yc_cb",
+    "中国国债收益率曲线（中债）。默认 ts_code=1001.CB、curve_term=10（10 年期）。日期 YYYYMMDD。",
+    _schema(
+        {
+            "ts_code": {"type": "string", "description": "曲线编码，默认 1001.CB"},
+            "curve_term": {"type": "number", "description": "期限（年），默认 10"},
+            "start_date": {"type": "string", "description": "起始 YYYYMMDD"},
+            "end_date": {"type": "string", "description": "结束 YYYYMMDD"},
+            "limit": {"type": "integer", "description": "条数 1-40，默认 8"},
+        }
+    ),
+    _h_rate_yc_cb,
+    "🌍",
+)
+_reg(
+    "rate_lpr",
+    "LPR 贷款基础利率。默认近 4 个月。日期 YYYYMMDD。",
+    _schema(
+        {
+            "start_date": {"type": "string", "description": "起始 YYYYMMDD"},
+            "end_date": {"type": "string", "description": "结束 YYYYMMDD"},
+            "limit": {"type": "integer", "description": "条数 1-24，默认 6"},
+        }
+    ),
+    _h_rate_lpr,
+    "🌍",
+)
+_reg(
+    "macro_pmi",
+    "中国 PMI 采购经理指数（月度）。默认近 14 个月。月份 YYYYMM。",
+    _schema(
+        {
+            "start_m": {"type": "string", "description": "起始月份 YYYYMM"},
+            "end_m": {"type": "string", "description": "结束月份 YYYYMM"},
+            "limit": {"type": "integer", "description": "条数 1-24，默认 6"},
+        }
+    ),
+    _h_macro_pmi,
+    "🌍",
+)
+_reg(
+    "stock_search",
+    "按代码或名称反查证券。q 如 600519、茅台、00700（港股 5 位走 hk/basic）。",
+    _schema(
+        {
+            "q": {"type": "string", "description": "代码或名称，如 600519 / 茅台 / 00700"},
+            "limit": {"type": "integer", "description": "条数 1-30，默认 8"},
+        },
+        ["q"],
+    ),
+    _h_stock_search,
+    "🔍",
+)
+_reg(
+    "stock_dossier",
+    "A 股个股综述（行情/估值/财务/资金聚合，可能较慢）。仅 6 位 A 股代码，如 600519。港股美股请用 web_quote。",
+    _schema(
+        {"code": {"type": "string", "description": "仅 6 位 A 股代码，如 600519"}},
+        ["code"],
+    ),
+    _h_stock_dossier,
+    "📋",
+)
+_reg(
+    "hk_ggt",
+    "港股通（南向）十大成交股 / 个股南向成交。可传 ts_code=00700.HK 或 trade_date=YYYYMMDD。",
+    _schema(
+        {
+            "ts_code": {"type": "string", "description": "可选，如 00700.HK"},
+            "trade_date": {"type": "string", "description": "YYYYMMDD"},
+            "market_type": {"type": "string", "description": "2 港股通沪 / 4 港股通深"},
+            "limit": {"type": "integer", "description": "条数 1-20，默认 10"},
+        }
+    ),
+    _h_hk_ggt,
+    "🌉",
+)
+_reg(
+    "agim_now",
+    "返回当前时间（Asia/Shanghai）。无参数。",
+    _schema({}),
+    _h_agim_now,
+    "🕐",
+)
+_reg(
+    "memory_search",
+    "检索当前用户的长期记忆。会话开始或用户问持仓/成本/偏好/关注标的/风险承受时先调用。"
+    "query 为自然语言，按关键词 LIKE 匹配，无命中回退最近 20 条。"
+    "不要用本工具存取密码、密钥、验证码等敏感信息。",
+    _schema(
+        {
+            "query": {
+                "type": "string",
+                "description": "自然语言检索词，如「持仓成本」「关注标的」",
+            }
+        },
+        ["query"],
+    ),
+    _h_memory_search,
+    "🧠",
+)
+_reg(
+    "memory_save",
+    "把值得长期记住的用户事实写入记忆：用户主动透露的持仓、成本、偏好、关注标的、风险承受。"
+    "同一用户同一 what 已存在则更新 detail，不重复插入。内容只写事实本身，不含交易建议。"
+    "不要保存密码、密钥、验证码、token 等敏感信息。",
+    _schema(
+        {
+            "what": {
+                "type": "string",
+                "description": "事实标题，如「持仓-贵州茅台」「风险偏好」",
+            },
+            "detail": {
+                "type": "string",
+                "description": "事实细节，如「5 万股，成本 1100，长期持有」",
+            },
+        },
+        ["what", "detail"],
+    ),
+    _h_memory_save,
+    "🧠",
+)
+_reg(
+    "list_skills",
+    "列出可用分析框架/方法论（name + description）。用户问「有什么分析框架」「可用方法论」「有哪些 skill」时调用。",
+    _schema({}),
+    _h_list_skills,
+    "📚",
+)
+_reg(
+    "read_skill",
+    "读取指定方法论 skill 全文。用户问法匹配某类分析场景（看看 X / 今天有什么机会 / X 有什么信号 / 综述）时先读对应 skill 再执行。",
+    _schema(
+        {
+            "name": {
+                "type": "string",
+                "description": "skill 名，如 fin-data-dossier / fin-data-index",
+            }
+        },
+        ["name"],
+    ),
+    _h_read_skill,
+    "📚",
+)
+_reg(
+    "fin_data_query",
+    "通用透传 fin-data 任意只读端点。专用工具覆盖不到、或 skill 文档给出的 path 时使用。"
+    "path 必须以 /api/ 开头；params 为 JSON 对象字符串。",
+    _schema(
+        {
+            "path": {
+                "type": "string",
+                "description": "fin-data 路径，如 /api/v1/composite/stock-dossier",
+            },
+            "params": {
+                "type": "string",
+                "description": '查询参数 JSON 对象，如 {"code":"600519"}；可省略',
+            },
+        },
+        ["path"],
+    ),
+    _h_fin_data_query,
+    "🔌",
+)
+_reg(
+    "web_search",
+    "网页搜索（SearXNG 多源聚合，失败回退 DuckDuckGo）。query 为搜索词（≤200 字）。"
+    "可选 time_range（none/day/week/month/year）与 category（general/news/it/science）。"
+    "返回标题/链接/摘要及来源引擎。外部新闻、公告、资讯用本工具。",
+    _schema(
+        {
+            "query": {"type": "string", "description": "搜索词，最长 200 字"},
+            "time_range": {
+                "type": "string",
+                "enum": ["none", "day", "week", "month", "year"],
+                "description": "时间范围，默认 none（不限）",
+            },
+            "category": {
+                "type": "string",
+                "enum": ["general", "news", "it", "science"],
+                "description": "分类，默认 general",
+            },
+        },
+        ["query"],
+    ),
+    _h_web_search,
+    "🌐",
+)
+_reg(
+    "web_fetch",
+    "抓取公开网页正文（http/https，禁内网）。url 为地址。公告/新闻原文用本工具。",
+    _schema(
+        {"url": {"type": "string", "description": "http(s) URL"}},
+        ["url"],
+    ),
+    _h_web_fetch,
+    "🌐",
+)

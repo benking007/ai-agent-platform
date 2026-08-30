@@ -1,0 +1,133 @@
+---
+name: fin-data-macro
+description: >-
+  查询中国宏观经济数据：GDP（季度）、社融增量（月度）、货币供应量 M0/M1/M2（月度）、
+  PMI 采购经理指数（月度）。当用户问「最新 GDP 同比」「社融数据」「M2 增速」
+  「PMI 是否在荣枯线」「月度宏观数据」时使用。**注意：CPI / PPI Tushare 此组接口
+  暂未单独提供**。数据源：Tushare HTTP。需本机 fin-data 服务已启动。
+  **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
+---
+
+# fin-data-macro（中国宏观经济）
+
+## 何时使用
+
+- 「最新一季 GDP 总量 / 同比？」
+- 「2026 年 4 月社融增量？社融存量同比？」
+- 「最新 M0 / M1 / M2 余额 + 同比？」
+- 「PMI 制造业 / 非制造业最新值？是否在 50 荣枯线之上？」
+- 「过去一年 PMI 走势？」
+
+**不适用**：
+- CPI / PPI（Tushare 此组接口未单独提供，需另查官方接口或 OpenData）
+- 利率数据 → `fin-data-rate-money` 或 `fin-data-rate-bond`
+- 行业景气度 → `fin-data-index-sector`
+
+---
+
+## API（Base 默认 http://localhost:8000）
+
+### `GET /api/v1/tushare/macro/gdp` — 国内生产总值（cn_gdp，**季度**）
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `q` | string | ❌ | 季度，如 `2025Q4` |
+| `start_q` / `end_q` | string | ❌ | 季度区间，如 `2024Q1` |
+| `fields` | string | ❌ | 字段投影，逗号分隔 |
+| `limit` | int | ❌ | 返回条数上限 |
+| `_constraint` | - | ✅ | `q` / `start_q` / `end_q` 至少给一个 |
+返回：`items[{quarter, gdp(亿元), gdp_yoy(同比%), pi(第一产业), pi_yoy, si(第二产业), si_yoy, ti(第三产业), ti_yoy}]`
+**注意**：用季度参数 `q`（YYYYQ_）而非月度 `m`。
+
+### `GET /api/v1/tushare/macro/sf` — 社融增量（**sf_month**，月度）
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `m` | string | ❌ | 月份 YYYYMM，多个用逗号分隔 |
+| `start_m` / `end_m` | string | ❌ | 月份区间，格式 YYYYMM |
+| `limit` | int | ❌ | 返回条数上限 |
+| `_constraint` | - | ✅ | `m` / `start_m` / `end_m` 至少给一个 |
+返回：`items[{month, inc_month(当月新增), inc_cumval(累计), ...}]`
+社融分项含：人民币贷款、外币贷款、委托贷款、信托贷款、未贴现承兑汇票、企业债券、政府债券、股票融资 等。
+**注意**：接口名是 `sf_month`，**不是 cn_sf**。
+
+### `GET /api/v1/tushare/macro/m` — 货币供应量（cn_m，月度）
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `m` | string | ❌ | 月份 YYYYMM，多个用逗号分隔 |
+| `start_m` / `end_m` | string | ❌ | 月份区间，格式 YYYYMM |
+| `fields` | string | ❌ | 字段投影，逗号分隔 |
+| `limit` | int | ❌ | 返回条数上限 |
+| `_constraint` | - | ✅ | `m` / `start_m` / `end_m` 至少给一个 |
+返回：`items[{month, m0(亿元), m0_yoy, m0_mom, m1, m1_yoy, m1_mom, m2, m2_yoy, m2_mom}]`
+
+### `GET /api/v1/tushare/macro/pmi` — PMI 采购经理指数（cn_pmi，月度）
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `m` | string | ❌ | 月份 YYYYMM，多个用逗号分隔 |
+| `start_m` / `end_m` | string | ❌ | 月份区间，格式 YYYYMM |
+| `fields` | string | ❌ | 字段投影，逗号分隔 |
+| `limit` | int | ❌ | 返回条数上限 |
+| `_constraint` | - | ✅ | `m` / `start_m` / `end_m` 至少给一个 |
+返回：含 30+ 个 PMI 分项指标（制造业 / 非制造业 / 综合）。
+
+主要 PMI 字段（以 `pmi010000` 为基础）：
+- `pmi010000`：制造业 PMI 综合指数
+- `pmi010400`：制造业新订单
+- `pmi010500`：制造业新出口订单
+- `pmi020100`：非制造业商务活动
+- `pmi030000`：综合 PMI 产出
+
+PMI > 50 表示**扩张**，< 50 表示**收缩**。
+
+---
+
+## 步骤
+
+1. 「GDP 最新」 → `/gdp?q=2025Q4`，看 `gdp_yoy`。
+2. 「GDP 走势」 → `/gdp?start_q=2024Q1&end_q=2025Q4`。
+3. 「社融」 → `/sf?m=202604`，看 `inc_month` 当月新增。
+4. 「M2」 → `/m?m=202604&fields=month,m0,m1,m2,m2_yoy`。
+5. 「PMI 综合」 → `/pmi?m=202604&fields=month,pmi010000,pmi020100`。
+6. 「年度走势」 → `/pmi?start_m=202601&end_m=202612`。
+7. 上游错误（503）按原文反馈，**禁止编造**。
+
+---
+
+## 时间粒度速查
+
+| 端点 | 粒度 | 参数名 | 示例 |
+|---|---|---|---|
+| `/gdp` | **季度** | `q` / `start_q` / `end_q` | `2025Q4` |
+| `/sf` | 月度 | `m` / `start_m` / `end_m` | `202604` |
+| `/m` | 月度 | 同上 | `202604` |
+| `/pmi` | 月度 | 同上 | `202604` |
+
+---
+
+## 示例
+
+```bash
+# 2025 全年 GDP（4 季）
+curl "http://localhost:8000/api/v1/tushare/macro/gdp?start_q=2025Q1&end_q=2025Q4"
+
+# 4 月社融
+curl "http://localhost:8000/api/v1/tushare/macro/sf?m=202604"
+
+# 4 月 M2
+curl "http://localhost:8000/api/v1/tushare/macro/m?m=202604&fields=month,m0,m1,m2,m2_yoy"
+
+# 4 月 PMI 主项
+curl "http://localhost:8000/api/v1/tushare/macro/pmi?m=202604&fields=month,pmi010000,pmi020100,pmi030000"
+
+# 2026 全年 PMI 走势（按月）
+curl "http://localhost:8000/api/v1/tushare/macro/pmi?start_m=202601&end_m=202612"
+```
+
+---
+
+## 关于 CPI / PPI
+
+Tushare 在 reference 文档中没有单独的 CPI / PPI 接口（这两项国家统计局月度发布，且常被打包在月度宏观数据里）。如果用户问 CPI / PPI：
+- 建议提示走国家统计局官网 / OpenData 获取
+- 或用 `mx_data` skill（东方财富妙想，含 CPI/PPI 自然语言查询）
+
+未来 Tushare 上线独立 CPI / PPI 接口后，会补到本 skill。

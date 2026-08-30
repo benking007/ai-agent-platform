@@ -1,0 +1,354 @@
+# -*- coding: utf-8 -*-
+"""自建后台 job runner：子进程 spawn_job + 进程内协程 spawn_coro_job。
+
+目录：{MYFUND_JOB_DATA_DIR}/{job_id}/
+  log.txt      追加日志
+  status.json  running / done / failed + exit_code
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from . import config
+
+CoroFactory = Callable[["JobHandle"], Awaitable[int]]
+
+logger = logging.getLogger(__name__)
+
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+_STOP_WAIT_SEC = 5.0
+
+_JOBS: dict[str, JobHandle] = {}
+
+
+class JobError(Exception):
+    """job_id 非法、命令为空、或同 id 任务仍在运行。"""
+
+
+@dataclass
+class JobHandle:
+    job_id: str
+    log_path: Path
+    status_path: Path
+    proc: asyncio.subprocess.Process | None = field(default=None, repr=False)
+    task: asyncio.Task[None] | None = field(default=None, repr=False)
+    stopping: bool = False
+
+
+def _jobs_root() -> Path:
+    return Path(config.MYFUND_JOB_DATA_DIR)
+
+
+def _validate_job_id(job_id: str) -> str:
+    value = (job_id or "").strip()
+    if not value or not _JOB_ID_RE.fullmatch(value) or value in {".", ".."}:
+        raise JobError(f"非法 job_id: {job_id!r}")
+    return value
+
+
+def _job_dir(job_id: str) -> Path:
+    return _jobs_root() / _validate_job_id(job_id)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _write_status(
+    job_id: str,
+    status: str,
+    exit_code: int | None,
+    *,
+    pid: int | None = None,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    job_dir = _job_dir(job_id)
+    job_dir.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "status": status,
+        "exit_code": exit_code,
+        "log_path": str(job_dir / "log.txt"),
+        "pid": pid,
+        "updated_at": _now_iso(),
+    }
+    if extra:
+        payload.update(extra)
+    path = job_dir / "status.json"
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _append_log(log_path: Path, text: str) -> None:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(text)
+        if not text.endswith("\n"):
+            fh.write("\n")
+
+
+def job_paths(job_id: str) -> tuple[Path, Path]:
+    """返回 (log.txt, status.json)；非法 id 抛 JobError。"""
+    job_dir = _job_dir(job_id)
+    return job_dir / "log.txt", job_dir / "status.json"
+
+
+def append_job_log(job_id: str, text: str) -> None:
+    """向 data/jobs/{job_id}/log.txt 追加一行。"""
+    log_path, _ = job_paths(job_id)
+    _append_log(log_path, text)
+
+
+def _read_status_file(job_id: str) -> dict[str, Any] | None:
+    path = _job_dir(job_id) / "status.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _status_dict(
+    status: str,
+    exit_code: int | None,
+    log_path: str | None,
+    **extra: Any,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "status": status,
+        "exit_code": exit_code,
+        "log_path": log_path,
+    }
+    out.update(extra)
+    return out
+
+
+async def _supervise(handle: JobHandle, cmd: list[str]) -> None:
+    log_f = None
+    try:
+        log_f = handle.log_path.open("ab", buffering=0)
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=log_f,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        handle.proc = proc
+        _write_status(handle.job_id, "running", None, pid=proc.pid)
+        exit_code = await proc.wait()
+        if handle.stopping:
+            final = "stopped"
+        else:
+            final = "done" if exit_code == 0 else "failed"
+        _append_log(handle.log_path, f"[jobs] exit {exit_code}")
+        _write_status(
+            handle.job_id,
+            final,
+            exit_code,
+            pid=proc.pid,
+        )
+    except Exception as exc:
+        logger.exception("job %s spawn/wait failed", handle.job_id)
+        _append_log(handle.log_path, f"[jobs] failed: {exc}")
+        _write_status(handle.job_id, "failed", -1, extra={"error": str(exc)[:300]})
+    finally:
+        if log_f is not None:
+            log_f.close()
+        if _JOBS.get(handle.job_id) is handle:
+            _JOBS.pop(handle.job_id, None)
+
+
+def spawn_job(job_id: str, cmd: list[str]) -> JobHandle:
+    """在当前事件循环里拉起子进程，立即返回 JobHandle。
+
+    须在 running loop 中调用（``asyncio.get_running_loop()``）。
+    stdout/stderr 追加写入 ``data/jobs/{job_id}/log.txt``。
+    """
+    job_id = _validate_job_id(job_id)
+    if not cmd or not str(cmd[0]).strip():
+        raise JobError("cmd 不能为空")
+    argv = [str(part) for part in cmd]
+
+    existing = _JOBS.get(job_id)
+    if existing is not None:
+        proc = existing.proc
+        if proc is not None and proc.returncode is None:
+            raise JobError(f"job {job_id} 已在运行")
+        if existing.task is not None and not existing.task.done():
+            raise JobError(f"job {job_id} 已在运行")
+
+    job_dir = _job_dir(job_id)
+    job_dir.mkdir(parents=True, exist_ok=True)
+    handle = JobHandle(
+        job_id=job_id,
+        log_path=job_dir / "log.txt",
+        status_path=job_dir / "status.json",
+    )
+    _write_status(job_id, "running", None, extra={"cmd": argv, "started_at": _now_iso()})
+    _append_log(handle.log_path, f"[jobs] start {' '.join(argv)}")
+    loop = asyncio.get_running_loop()
+    handle.task = loop.create_task(_supervise(handle, argv))
+    _JOBS[job_id] = handle
+    return handle
+
+
+async def _supervise_coro(handle: JobHandle, factory: CoroFactory) -> None:
+    try:
+        _write_status(handle.job_id, "running", None)
+        exit_code = await factory(handle)
+        if not isinstance(exit_code, int):
+            exit_code = 0
+        final = "done" if exit_code == 0 else "failed"
+        _append_log(handle.log_path, f"[jobs] exit {exit_code}")
+        _write_status(handle.job_id, final, exit_code)
+    except asyncio.CancelledError:
+        _append_log(handle.log_path, "[jobs] cancelled")
+        _write_status(handle.job_id, "stopped", -1, extra={"error": "cancelled"})
+        raise
+    except Exception as exc:
+        logger.exception("job %s coro failed", handle.job_id)
+        _append_log(handle.log_path, f"[jobs] failed: {exc}")
+        _write_status(handle.job_id, "failed", -1, extra={"error": str(exc)[:300]})
+    finally:
+        if _JOBS.get(handle.job_id) is handle:
+            _JOBS.pop(handle.job_id, None)
+
+
+def spawn_coro_job(job_id: str, factory: CoroFactory) -> JobHandle:
+    """在当前事件循环里注册协程任务，立即返回 JobHandle。
+
+    ``factory(handle) -> awaitable[int]``，返回值当作 exit_code（0=done）。
+    日志与 status.json 约定与 ``spawn_job`` 相同。
+    """
+    job_id = _validate_job_id(job_id)
+    existing = _JOBS.get(job_id)
+    if existing is not None:
+        proc = existing.proc
+        if proc is not None and proc.returncode is None:
+            raise JobError(f"job {job_id} 已在运行")
+        if existing.task is not None and not existing.task.done():
+            raise JobError(f"job {job_id} 已在运行")
+
+    job_dir = _job_dir(job_id)
+    job_dir.mkdir(parents=True, exist_ok=True)
+    handle = JobHandle(
+        job_id=job_id,
+        log_path=job_dir / "log.txt",
+        status_path=job_dir / "status.json",
+    )
+    _write_status(
+        job_id,
+        "running",
+        None,
+        extra={"mode": "coro", "started_at": _now_iso()},
+    )
+    _append_log(handle.log_path, "[jobs] start coro")
+    loop = asyncio.get_running_loop()
+    handle.task = loop.create_task(_supervise_coro(handle, factory))
+    _JOBS[job_id] = handle
+    return handle
+
+
+async def job_status(job_id: str) -> dict[str, Any]:
+    """返回 ``{status, exit_code, log_path}``；未知 id 为 ``not_found``。"""
+    try:
+        job_id = _validate_job_id(job_id)
+    except JobError:
+        return _status_dict("not_found", None, None)
+
+    handle = _JOBS.get(job_id)
+    log_path = str(_job_dir(job_id) / "log.txt")
+    if handle is not None:
+        proc = handle.proc
+        if proc is not None and proc.returncode is None:
+            return _status_dict("running", None, str(handle.log_path), pid=proc.pid)
+        if handle.task is not None and not handle.task.done():
+            return _status_dict("running", None, str(handle.log_path))
+
+    disk = _read_status_file(job_id)
+    if disk is None:
+        if not (_job_dir(job_id) / "log.txt").is_file():
+            return _status_dict("not_found", None, None)
+        return _status_dict("running", None, log_path)
+
+    status = str(disk.get("status") or "running")
+    if status not in {"running", "done", "failed", "stopped"}:
+        status = "running"
+    return _status_dict(
+        status,
+        disk.get("exit_code"),
+        disk.get("log_path") or log_path,
+        pid=disk.get("pid"),
+    )
+
+
+def job_tail(job_id: str, n: int = 200) -> str:
+    """返回 log.txt 最后 n 行；不存在则空串。"""
+    try:
+        job_id = _validate_job_id(job_id)
+    except JobError:
+        return ""
+    path = _job_dir(job_id) / "log.txt"
+    if not path.is_file():
+        return ""
+    limit = max(0, int(n))
+    if limit == 0:
+        return ""
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        lines = deque(fh, maxlen=limit)
+    return "".join(lines)
+
+
+async def job_stop(job_id: str) -> bool:
+    """停止运行中的子进程（SIGTERM/KILL）或取消协程任务。成功发出停止信号返回 True。"""
+    try:
+        job_id = _validate_job_id(job_id)
+    except JobError:
+        return False
+    handle = _JOBS.get(job_id)
+    if handle is None:
+        return False
+    handle.stopping = True
+    for _ in range(10):
+        if handle.proc is not None:
+            break
+        if handle.task is None or handle.task.done():
+            break
+        await asyncio.sleep(0.1)
+    proc = handle.proc
+    if proc is not None and proc.returncode is None:
+        proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=_STOP_WAIT_SEC)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+        return True
+    task = handle.task
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=_STOP_WAIT_SEC)
+        except asyncio.TimeoutError:
+            logger.warning("job %s stop timed out, marked orphan", job_id)
+            _write_status(
+                job_id,
+                "stopped",
+                -1,
+                extra={"error": "orphan", "orphan": True},
+            )
+        except asyncio.CancelledError:
+            pass
+        return True
+    return False

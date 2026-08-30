@@ -517,7 +517,7 @@ class NotifyApiTests(unittest.TestCase):
         if a.status_code >= 400:
             a = cls.client.post(
                 "/api/auth/login",
-                json={"username": "notify_owner", "password": "pass1234"},
+                json={"email": "notify_owner@example.com", "password": "pass1234"},
             )
         cls.headers = {"Authorization": f"Bearer {a.json()['token']}"}
         b = cls.client.post(
@@ -527,9 +527,17 @@ class NotifyApiTests(unittest.TestCase):
         if b.status_code >= 400:
             b = cls.client.post(
                 "/api/auth/login",
-                json={"username": "notify_other", "password": "pass1234"},
+                json={"email": "notify_other@example.com", "password": "pass1234"},
             )
         cls.other = {"Authorization": f"Bearer {b.json()['token']}"}
+        # 登录仅支持邮箱：注册后补 email（须在两用户都注册完成后执行）
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE user SET email = 'notify_owner@example.com' WHERE username = 'notify_owner'"
+            )
+            conn.execute(
+                "UPDATE user SET email = 'notify_other@example.com' WHERE username = 'notify_other'"
+            )
 
     def setUp(self):
         with get_conn() as conn:
@@ -1466,7 +1474,7 @@ class NotifyDecisionTests(unittest.TestCase):
         self.assertEqual(bad_patch.status_code, 400, bad_patch.text)
 
     @patch("app.notify.send_notification")
-    @patch("app.automation_runner.invoke_agim_ask")
+    @patch("app.automation_runner.invoke_agent")
     @patch("app.automation_runner.write_artifact")
     @patch("app.automation_runner._read_output_content")
     def test_runner_triggers_send_notification(
@@ -1577,7 +1585,7 @@ class HumanizedNotificationTests(unittest.TestCase):
         mock_send.assert_not_called()
 
     @patch("app.automation_runner._read_output_content", return_value=SAMPLE_MD)
-    @patch("app.automation_runner.invoke_agim_ask", return_value={"ok": False, "answer": "", "error": "x"})
+    @patch("app.automation_runner.invoke_agent", return_value={"ok": False, "answer": "", "error": "x"})
     @patch("app.notify.send_notification")
     def test_notify_run_result_success_uses_conclusion(self, mock_send, _mock_invoke, _mock_read):
         from app.automation_runner import _notify_run_result
@@ -1589,7 +1597,7 @@ class HumanizedNotificationTests(unittest.TestCase):
         self.assertIn("不建议现价追入", payload["body"])
         self.assertNotIn('{"ask_user"', payload["body"])
 
-    @patch("app.automation_runner.invoke_agim_ask", return_value={"ok": True, "answer": "现价40.69元，未触及任何买点档位；距理想买点36.0-37.0元尚有约9%空间，距突破买点43.0元尚有5.7%。" + "补充说明：即便内容较长，也应完整输出不截断。" * 10, "error": ""})
+    @patch("app.automation_runner.invoke_agent", return_value={"ok": True, "answer": "现价40.69元，未触及任何买点档位；距理想买点36.0-37.0元尚有约9%空间，距突破买点43.0元尚有5.7%。" + "补充说明：即便内容较长，也应完整输出不截断。" * 10, "error": ""})
     def test_summarize_for_push_uses_llm_rewrite(self, mock_invoke):
         from app.automation_runner import _summarize_for_push
 
@@ -1600,7 +1608,7 @@ class HumanizedNotificationTests(unittest.TestCase):
         mock_invoke.assert_called_once()
         self.assertEqual(mock_invoke.call_args.kwargs.get("role"), "summarize")
 
-    @patch("app.automation_runner.invoke_agim_ask", return_value={"ok": False, "answer": "", "error": "boom"})
+    @patch("app.automation_runner.invoke_agent", return_value={"ok": False, "answer": "", "error": "boom"})
     def test_summarize_for_push_fallback_on_failure(self, mock_invoke):
         from app.automation_runner import _summarize_for_push
 

@@ -13,6 +13,10 @@ from fastapi import HTTPException
 from . import config
 
 IMAGE_EXTS = frozenset({"png", "jpg", "jpeg", "webp", "gif"})
+# 头像落盘扩展名的查找顺序；只认固定文件名 avatar.<ext>，禁止目录穿越。
+AVATAR_LOOKUP_EXTS = ("jpg", "jpeg", "png", "gif", "webp")
+PUBLIC_AVATAR_URL = "/api/user/avatar"
+AVATAR_MAX_BYTES = 5 * 1024 * 1024
 FILE_EXTS = frozenset({"pdf", "txt", "md", "csv", "xlsx", "xls", "doc", "docx", "json", "tsv"})
 ALLOWED_EXTS = IMAGE_EXTS | FILE_EXTS
 UPLOAD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -61,15 +65,27 @@ def classify_upload(filename: Optional[str], content_type: Optional[str]) -> tup
     return kind, ext
 
 
-def save_bytes(data: bytes, filename: Optional[str], content_type: Optional[str] = None) -> dict:
-    """校验并写入 uploads/{uuid}.{ext}，返回上传元数据。"""
+def _user_upload_dir(user_id: int) -> Path:
+    """返回用户专属上传目录；用户 ID 统一转为数字目录名，避免目录穿越。"""
+    # user_id 来自已通过 JWT 鉴权并从数据库加载的用户记录，不接受客户端路径。
+    return ensure_upload_dir() / str(int(user_id))
+
+
+def save_bytes(
+    data: bytes,
+    filename: Optional[str],
+    content_type: Optional[str],
+    user_id: int,
+) -> dict:
+    """校验并写入 uploads/{user_id}/{uuid}.{ext}，返回上传元数据。"""
     if not data:
         raise HTTPException(status_code=400, detail="文件为空")
     max_bytes = int(config.UPLOAD_MAX_BYTES)
     if len(data) > max_bytes:
         raise HTTPException(status_code=413, detail="文件超过 20MB 上限")
     kind, ext = classify_upload(filename, content_type)
-    dest_dir = ensure_upload_dir()
+    dest_dir = _user_upload_dir(user_id)
+    dest_dir.mkdir(parents=True, exist_ok=True)
     file_id = uuid.uuid4().hex
     rel = f"{file_id}.{ext}"
     dest = dest_dir / rel
@@ -80,43 +96,92 @@ def save_bytes(data: bytes, filename: Optional[str], content_type: Optional[str]
         "filename": sanitize_filename(filename),
         "ext": ext,
         "size": len(data),
-        "path": rel,
+        "path": f"{dest_dir.name}/{rel}",
         "kind": kind,
     }
 
 
-def media_visible_path(src: Path) -> Path:
-    """agim encodePromptImages 只读 AGIM_MEDIA_ROOT（默认 ~/.agim/media）。
+def _avatar_extension(filename: Optional[str], content_type: Optional[str]) -> str:
+    """校验头像类型并返回落盘扩展名；头像只允许常见图片格式。"""
+    ext = ext_from_name(filename)
+    if ext in IMAGE_EXTS:
+        return ext
+    mime = (content_type or "").split(";", 1)[0].strip().lower()
+    if mime.startswith("image/"):
+        mapped = CONTENT_TYPE_EXT.get(mime, "")
+        if mapped in IMAGE_EXTS:
+            return mapped
+    raise HTTPException(status_code=415, detail="头像仅支持 jpg、jpeg、png、gif、webp 图片")
 
-    上传仍落 data/uploads；拼 vision 标记时硬链/复制到 media 根下，保证模型真能读图。
-    """
-    home = Path(os.path.expanduser("~"))
-    media_root = Path(os.getenv("AGIM_MEDIA_ROOT", str(home / ".agim" / "media"))).resolve()
-    dest_dir = media_root / "myfund-uploads"
+
+def save_avatar_bytes(
+    data: bytes,
+    filename: Optional[str],
+    content_type: Optional[str],
+    user_id: int,
+) -> str:
+    """把头像覆盖保存到 uploads/{user_id}/avatar.{ext}，返回绝对路径。"""
+    if not data:
+        raise HTTPException(status_code=422, detail="头像文件不能为空")
+    if len(data) > AVATAR_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="头像文件超过 5MB 上限")
+    ext = _avatar_extension(filename, content_type)
+    dest_dir = _user_upload_dir(user_id)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / src.name
-    if dest.resolve() != src.resolve():
-        if dest.exists():
-            return dest
+    temporary = dest_dir / f".avatar-{uuid.uuid4().hex}.tmp"
+    destination = dest_dir / f"avatar.{ext}"
+    try:
+        temporary.write_bytes(data)
+        for old_ext in IMAGE_EXTS:
+            old = dest_dir / f"avatar.{old_ext}"
+            if old != destination and old.is_file():
+                old.unlink()
+        os.replace(temporary, destination)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+    return str(destination.resolve())
+
+
+def resolve_avatar_path(user_id: int) -> Optional[Path]:
+    """只读 uploads/{user_id}/avatar.<ext>；不存在或越界返回 None。"""
+    dest_dir = _user_upload_dir(int(user_id)).resolve()
+    root_dir = ensure_upload_dir()
+    try:
+        dest_dir.relative_to(root_dir)
+    except ValueError:
+        return None
+    for ext in AVATAR_LOOKUP_EXTS:
+        candidate = dest_dir / f"avatar.{ext}"
+        resolved = candidate.resolve()
         try:
-            os.link(src, dest)
-        except OSError:
-            dest.write_bytes(src.read_bytes())
-    return dest
+            resolved.relative_to(dest_dir)
+        except ValueError:
+            continue
+        if resolved.is_file():
+            return resolved
+    return None
 
 
-def resolve_upload_path(file_id: str) -> Optional[Path]:
-    """仅接受 32 位 hex id，在 uploads 目录内查找 {id}.*。穿越/缺失返回 None。"""
+def media_visible_path(src: Path) -> Path:
+    """返回模型可读的本地图片路径（自建 runtime 直接读上传目录，不再拷贝）。"""
+    return src
+
+
+def resolve_upload_path(file_id: str, user_id: int) -> Optional[Path]:
+    """仅接受 32 位 hex id，在用户目录内查找 {id}.*。穿越/缺失返回 None。"""
     raw = str(file_id or "").strip().lower()
     if not UPLOAD_ID_RE.match(raw):
         return None
-    dest_dir = ensure_upload_dir()
+    root_dir = ensure_upload_dir()
+    dest_dir = _user_upload_dir(user_id)
     matches = [p for p in dest_dir.glob(f"{raw}.*") if p.is_file()]
     if len(matches) != 1:
         return None
     resolved = matches[0].resolve()
     try:
-        resolved.relative_to(dest_dir)
+        resolved.relative_to(dest_dir.resolve())
+        dest_dir.resolve().relative_to(root_dir)
     except ValueError:
         return None
     return resolved
@@ -126,19 +191,25 @@ def message_has_image_marker(message: str) -> bool:
     return bool(IMAGE_MARKER_RE.search(message or ""))
 
 
-def attachments_have_image(attachments: Optional[Iterable[dict]]) -> bool:
+def attachments_have_image(
+    attachments: Optional[Iterable[dict]], user_id: Optional[int] = None
+) -> bool:
     for item in attachments or []:
         kind = (item.get("kind") if isinstance(item, dict) else getattr(item, "kind", "")) or ""
         if str(kind).lower() == "image":
             return True
         file_id = (item.get("id") if isinstance(item, dict) else getattr(item, "id", "")) or ""
-        path = resolve_upload_path(str(file_id))
+        if user_id is None:
+            continue
+        path = resolve_upload_path(str(file_id), user_id)
         if path and path.suffix.lower().lstrip(".") in IMAGE_EXTS:
             return True
     return False
 
 
-def apply_attachments(message: str, attachments: Optional[List[dict]]) -> tuple[str, bool]:
+def apply_attachments(
+    message: str, attachments: Optional[List[dict]], user_id: int
+) -> tuple[str, bool]:
     """把 attachments id 映射成绝对路径标记，拼进 message。
 
     返回 (prompt, has_image)。id 不存在或非法 → 400。
@@ -152,7 +223,7 @@ def apply_attachments(message: str, attachments: Optional[List[dict]]) -> tuple[
     for raw in attachments:
         item = raw if isinstance(raw, dict) else raw.model_dump()
         file_id = str(item.get("id") or "").strip()
-        path = resolve_upload_path(file_id)
+        path = resolve_upload_path(file_id, user_id)
         if path is None:
             raise HTTPException(status_code=400, detail="附件不存在或非法")
         kind = str(item.get("kind") or "").lower()

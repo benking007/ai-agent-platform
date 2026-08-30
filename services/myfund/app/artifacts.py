@@ -17,12 +17,13 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import config
 from .auth import get_current_user
+from .auth import get_file_user
 from .db import get_conn
 
 router = APIRouter(prefix="/api/artifacts", tags=["artifacts"])
@@ -133,20 +134,37 @@ def write_artifact(
     name: str,
     content: str,
     ext: str | None = None,
+    *,
+    relative_dir: str | None = None,
 ) -> dict:
-    """调度/报告落盘入口。写入 {user}/artifacts/{name}.{ext}，返回元数据。"""
+    """调度/报告落盘入口。
+
+    默认仍写入 ``{user}/artifacts/{name}.{ext}``；内部调用可通过
+    ``relative_dir`` 写入 artifacts 下的受控子目录，原有 API 契约不变。
+    """
     ext_n = _normalize_ext(ext)
     stem = sanitize_stem(name, ext_n)
     root = user_artifacts_dir(user_id)
-    dest = unique_dest(root, stem, ext_n)
+    target_dir = root
+    rel_dir = ""
+    if relative_dir:
+        rel_dir = _safe_relpath(relative_dir)
+        target_dir = (root / rel_dir).resolve()
+        try:
+            target_dir.relative_to(root)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="路径越界") from None
+        target_dir.mkdir(parents=True, exist_ok=True)
+    dest = unique_dest(target_dir, stem, ext_n)
     data = (content or "").encode("utf-8")
     if len(data) > MAX_READ_BYTES:
         raise HTTPException(status_code=413, detail="产物超过 2MB 上限")
     dest.write_bytes(data)
     stat = dest.stat()
     created = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+    rel_path = f"{rel_dir}/{dest.name}" if rel_dir else dest.name
     return {
-        "path": dest.name,
+        "path": rel_path,
         "name": dest.name,
         "ext": ext_n,
         "size": stat.st_size,
@@ -189,7 +207,14 @@ def _tree_nodes(dir_path: Path, rel: str, depth: int) -> list:
         entries = list(dir_path.iterdir())
     except OSError:
         return []
-    entries.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
+    def _sort_key(p: Path) -> tuple:
+        try:
+            mt = p.stat().st_mtime
+        except OSError:
+            mt = 0.0
+        return (not p.is_dir(), -mt)
+
+    entries.sort(key=_sort_key)
     nodes = []
     for idx, item in enumerate(entries):
         if idx >= MAX_TREE_ITEMS:
@@ -210,42 +235,6 @@ def _tree_nodes(dir_path: Path, rel: str, depth: int) -> list:
             node["children"] = _tree_nodes(item, child_rel, depth + 1)
         nodes.append(node)
     return nodes
-
-
-def _user_from_token(token: str) -> dict:
-    import jwt
-
-    try:
-        payload = jwt.decode(token, config.JWT_SECRET, algorithms=[config.JWT_ALGORITHM])
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Token 已过期")
-    except jwt.InvalidTokenError:
-        raise HTTPException(status_code=401, detail="Token 无效")
-    try:
-        user_id = int(payload.get("sub", "0"))
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=401, detail="Token 无效")
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT id, username, email, created_at FROM user WHERE id = ?",
-            (user_id,),
-        ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=401, detail="用户不存在")
-    return dict(row)
-
-
-def get_file_user(request: Request) -> dict:
-    """Authorization: Bearer 优先；<img src> 可带 ?token=。"""
-    auth = request.headers.get("Authorization", "")
-    token = ""
-    if auth.lower().startswith("bearer "):
-        token = auth.split(" ", 1)[1].strip()
-    if not token:
-        token = (request.query_params.get("token") or "").strip()
-    if not token:
-        raise HTTPException(status_code=401, detail="缺少 Authorization: Bearer <token>")
-    return _user_from_token(token)
 
 
 @router.post("")

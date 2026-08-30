@@ -12,8 +12,18 @@ CREATE TABLE IF NOT EXISTS user (
     password_hash TEXT NOT NULL,
     email         TEXT,
     google_sub    TEXT UNIQUE,
+    display_name  TEXT,
+    avatar_type   TEXT NOT NULL DEFAULT 'text',
+    avatar_text   TEXT,
+    avatar_color  TEXT,
+    avatar_url    TEXT,
+    preferences   TEXT NOT NULL DEFAULT '{}',
+    role          TEXT NOT NULL DEFAULT 'user',
+    enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- 邮箱唯一索引：老数据 email 多为 NULL，部分唯一索引允许多个 NULL 不冲突。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email ON user(email) WHERE email IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS watchlist_group (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,6 +81,78 @@ CREATE TABLE IF NOT EXISTS quote_cache (
 );
 CREATE INDEX IF NOT EXISTS idx_quote_cache_item ON quote_cache(item_id);
 
+-- 策略预设模板：面向前端展示与管理员维护，JSON 字段以 TEXT 存储。
+CREATE TABLE IF NOT EXISTS task_template (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    key          TEXT NOT NULL UNIQUE,
+    task_type    TEXT NOT NULL,
+    category     TEXT NOT NULL DEFAULT 'watch',
+    title        TEXT NOT NULL,
+    "desc"      TEXT NOT NULL DEFAULT '',
+    prompt       TEXT NOT NULL,
+    var_defaults TEXT NOT NULL DEFAULT '{}',
+    schedule     TEXT NOT NULL DEFAULT '{}',
+    enabled      INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    sort_order   INTEGER NOT NULL DEFAULT 0,
+    created_by   INTEGER,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    card_config  TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_task_template_category_sort
+    ON task_template(category, sort_order, key);
+
+-- 模型目录：价格单位为点 / 1000 token。
+CREATE TABLE IF NOT EXISTS model (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    key                   TEXT NOT NULL UNIQUE,
+    name                  TEXT NOT NULL,
+    backend               TEXT NOT NULL,
+    provider              TEXT NOT NULL,
+    base_url              TEXT NOT NULL DEFAULT '',
+    api_key               TEXT NOT NULL DEFAULT '',
+    timeout_sec           REAL NOT NULL DEFAULT 60,
+    max_tokens            INTEGER NULL,
+    temperature           REAL NULL,
+    extra_config          TEXT NOT NULL DEFAULT '{}',
+    price_per_1k_input    REAL NOT NULL DEFAULT 1,
+    price_per_1k_output   REAL NOT NULL DEFAULT 2,
+    thinking_level        TEXT NOT NULL DEFAULT 'high',
+    step_reflect          INTEGER NOT NULL DEFAULT 1 CHECK (step_reflect IN (0, 1)),
+    enabled               INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    sort_order            INTEGER NOT NULL DEFAULT 0,
+    is_default            INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    created_at            TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at            TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_model_enabled_sort ON model(enabled, sort_order, id);
+
+-- 用户点数账户与流水：所有扣减/充值都保留可审计记录。
+CREATE TABLE IF NOT EXISTS user_point_account (
+    user_id       INTEGER PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,
+    balance       INTEGER NOT NULL DEFAULT 0,
+    total_granted INTEGER NOT NULL DEFAULT 0,
+    updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS user_point_transaction (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    delta         INTEGER NOT NULL,
+    type          TEXT NOT NULL CHECK (type IN ('grant', 'consume', 'admin_adjust')),
+    model_key     TEXT,
+    tokens_input  INTEGER,
+    tokens_output INTEGER,
+    points        INTEGER,
+    ref_id        TEXT,
+    note          TEXT,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_user_point_transaction_user
+    ON user_point_transaction(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_user_point_transaction_ref
+    ON user_point_transaction(user_id, type, ref_id);
+
 -- 三期：自动化任务（正式 schema，取代二期占位表）
 -- 四期：status 状态机 + proposal/clarification JSON + 审批时间
 CREATE TABLE IF NOT EXISTS automation_task (
@@ -84,7 +166,11 @@ CREATE TABLE IF NOT EXISTS automation_task (
                       'W3_CONDITION',
                       'W4_PORTFOLIO_REVIEW',
                       'W5_INDUSTRY_CHAIN',
-                      'W6_SCHEDULED_REPORT'
+                      'W6_SCHEDULED_REPORT',
+                      'F1_EPS',
+                      'F1_FUND_PREVIEW',
+                      'F2_EST_ALERT',
+                      'F3_LOOKTHROUGH'
                   )),
     schedule_type TEXT NOT NULL CHECK (schedule_type IN ('cron', 'interval', 'daily')),
     schedule_value TEXT NOT NULL,
@@ -238,6 +324,73 @@ CREATE TABLE IF NOT EXISTS chat_message (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_chat_message_session ON chat_message(session_id, id);
+
+-- H1b：跨会话用户记忆（持仓 / 偏好 / 关注标的 / 风险态度）
+CREATE TABLE IF NOT EXISTS user_memory (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    what       TEXT NOT NULL,
+    detail     TEXT NOT NULL DEFAULT '',
+    source     TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, what)
+);
+CREATE INDEX IF NOT EXISTS idx_user_memory_user_created
+    ON user_memory(user_id, created_at);
+
+-- 自选基金：净值缓存 / 估算缓存 / 估算偏差（二期校准）
+CREATE TABLE IF NOT EXISTS fund_nav_cache (
+    code       TEXT PRIMARY KEY,
+    name       TEXT NOT NULL DEFAULT '',
+    nav        REAL,
+    nav_date   TEXT,
+    unit_nav   REAL,
+    accum_nav  REAL,
+    change     REAL,
+    change_pct REAL,
+    ret_3m     REAL,
+    ret_6m     REAL,
+    ret_12m    REAL,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS fund_estimate_cache (
+    code            TEXT PRIMARY KEY,
+    strategy        TEXT,
+    nav_prev        REAL,
+    est_nav         REAL,
+    est_change_pct  REAL,
+    est_time        TEXT,
+    breakdown_json  TEXT NOT NULL DEFAULT '{}',
+    alpha           REAL,
+    confidence      REAL,
+    bias            REAL,
+    bias_n          INTEGER,
+    updated_at      TEXT
+);
+CREATE TABLE IF NOT EXISTS fund_estimate_error (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    code        TEXT NOT NULL,
+    date        TEXT,
+    est_pct     REAL,
+    actual_pct  REAL,
+    err         REAL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (code, date)
+);
+CREATE INDEX IF NOT EXISTS idx_fund_estimate_error_code
+    ON fund_estimate_error(code, date);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fund_estimate_error_code_date
+    ON fund_estimate_error(code, date);
+
+-- 黄金收盘涨幅缓存：按 (product, trade_date) upsert，不删历史。
+CREATE TABLE IF NOT EXISTS gold_close_cache (
+    product     TEXT NOT NULL,
+    trade_date  TEXT NOT NULL,
+    change_pct  REAL NOT NULL,
+    updated_at  TEXT,
+    PRIMARY KEY (product, trade_date)
+);
 """
 
 
@@ -277,6 +430,16 @@ _CHAT_SESSION_EXTRA_COLUMNS = {
     "automation_id": "INTEGER",
 }
 
+# 模型连接配置：旧库逐列补齐，避免重建 model 表丢失已有模型与计费配置。
+_MODEL_EXTRA_COLUMNS = {
+    "base_url": "TEXT NOT NULL DEFAULT ''",
+    "api_key": "TEXT NOT NULL DEFAULT ''",
+    "timeout_sec": "REAL NOT NULL DEFAULT 60",
+    "max_tokens": "INTEGER NULL",
+    "temperature": "REAL NULL",
+    "extra_config": "TEXT NOT NULL DEFAULT '{}'",
+}
+
 
 def _migrate_chat_session_columns(conn: sqlite3.Connection) -> None:
     """为已有 chat_session 补会话管理列；新库由 SCHEMA 直接建齐。"""
@@ -291,6 +454,43 @@ def _migrate_chat_session_columns(conn: sqlite3.Connection) -> None:
         "UPDATE chat_session SET updated_at = COALESCE(updated_at, created_at, datetime('now')) "
         "WHERE updated_at IS NULL OR updated_at = ''"
     )
+
+
+def _migrate_user_columns(conn: sqlite3.Connection) -> None:
+    """为已有 user 表补充角色、资料与启用状态列；新库由 SCHEMA 直接建齐。"""
+    rows = conn.execute("PRAGMA table_info(user)").fetchall()
+    if not rows:
+        return
+    cols = {r[1] for r in rows}
+    if "role" not in cols:
+        conn.execute("ALTER TABLE user ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+    if "enabled" not in cols:
+        conn.execute(
+            "ALTER TABLE user ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1"
+        )
+    extra_columns = {
+        "display_name": "TEXT",
+        "avatar_type": "TEXT NOT NULL DEFAULT 'text'",
+        "avatar_text": "TEXT",
+        "avatar_color": "TEXT",
+        "avatar_url": "TEXT",
+        "preferences": "TEXT NOT NULL DEFAULT '{}'",
+    }
+    for name, declaration in extra_columns.items():
+        if name not in cols:
+            conn.execute(f"ALTER TABLE user ADD COLUMN {name} {declaration}")
+            cols.add(name)
+
+
+def _migrate_model_columns(conn: sqlite3.Connection) -> None:
+    """为已有 model 表补充真实 API 连接配置列；新库由 SCHEMA 直接建齐。"""
+    rows = conn.execute("PRAGMA table_info(model)").fetchall()
+    if not rows:
+        return
+    actual = {r[1] for r in rows}
+    for col, decl in _MODEL_EXTRA_COLUMNS.items():
+        if col not in actual:
+            conn.execute(f"ALTER TABLE model ADD COLUMN {col} {decl}")
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -425,10 +625,24 @@ def init_db() -> None:
     with get_conn() as conn:
         _migrate(conn)
         _migrate_watchlist_item_columns(conn)
+        _migrate_user_columns(conn)
+        _migrate_model_columns(conn)
         conn.executescript(SCHEMA)
+        _ensure_user_memory_table(conn)
+        _ensure_fund_cache_tables(conn)
+        _migrate_fund_estimate_columns(conn)
         _backfill_watchlist_groups(conn)
         _migrate_automation_runtime(conn)
         _migrate_notification_tables(conn)
+        _migrate_task_template_card_config(conn)
+        _rebuild_automation_task_if_type_stale(conn)
+        _ensure_point_tx_unique(conn)
+        from .templates import seed_default_templates
+
+        seed_default_templates(conn)
+        from .models import seed_default_models
+
+        seed_default_models(conn)
 
 
 _AUTOMATION_RUN_CONFIRM_COLUMNS = {
@@ -439,6 +653,13 @@ _AUTOMATION_RUN_CONFIRM_COLUMNS = {
     "pending_proposal": "TEXT",
     "proposal_status": "TEXT",
 }
+
+_AUTOMATION_TASK_TYPES_SQL = (
+    "task_type TEXT NOT NULL CHECK (task_type IN ("
+    "'W1_WATCH_TIME', 'W2_WATCH_REASON', 'W3_CONDITION', "
+    "'W4_PORTFOLIO_REVIEW', 'W5_INDUSTRY_CHAIN', 'W6_SCHEDULED_REPORT', "
+    "'F1_EPS', 'F1_FUND_PREVIEW', 'F2_EST_ALERT', 'F3_LOOKTHROUGH'))"
+)
 
 _AUTOMATION_TASK_STATUSES_SQL = (
     "status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ("
@@ -478,7 +699,89 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             user_id       INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
             name          TEXT NOT NULL,
             description   TEXT NOT NULL DEFAULT '',
-            task_type     TEXT NOT NULL,
+            {_AUTOMATION_TASK_TYPES_SQL},
+            schedule_type TEXT NOT NULL,
+            schedule_value TEXT NOT NULL,
+            symbols       TEXT NOT NULL DEFAULT '[]',
+            enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+            {_AUTOMATION_TASK_STATUSES_SQL},
+            proposal      TEXT NOT NULL DEFAULT '{{}}',
+            clarification TEXT NOT NULL DEFAULT '[]',
+            timezone      TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+            approved_at   TEXT,
+            rejected_reason TEXT NOT NULL DEFAULT '',
+            prompt        TEXT,
+            notify_channel TEXT,
+            build_started_at TEXT,
+            created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """
+    )
+    conn.execute(
+        f"""
+        INSERT INTO automation_task_new (
+            id, user_id, name, description, task_type, schedule_type,
+            schedule_value, symbols, enabled, status, proposal, clarification,
+            timezone, approved_at, rejected_reason, prompt, notify_channel,
+            build_started_at, created_at
+        )
+        SELECT
+            id, {src("user_id")}, {src("name")}, {src("description", "''")},
+            {src("task_type")}, {src("schedule_type")}, {src("schedule_value")},
+            {src("symbols", "'[]'")}, {src("enabled", "1")},
+            status, {src("proposal", "'{{}}'")}, {src("clarification", "'[]'")},
+            COALESCE({src("timezone", "'Asia/Shanghai'")}, 'Asia/Shanghai'),
+            {src("approved_at")},
+            COALESCE({src("rejected_reason", "''")}, ''),
+            {src("prompt")}, {src("notify_channel")},
+            {src("build_started_at")},
+            COALESCE({src("created_at", "datetime('now')")}, datetime('now'))
+        FROM automation_task
+        """
+    )
+    conn.execute("DROP TABLE automation_task")
+    conn.execute("ALTER TABLE automation_task_new RENAME TO automation_task")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_task_user ON automation_task(user_id)"
+    )
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _migrate_task_template_card_config(conn: sqlite3.Connection) -> None:
+    """幂等：老库 task_template 补 card_config JSON 列。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(task_template)").fetchall()}
+    if cols and "card_config" not in cols:
+        conn.execute(
+            "ALTER TABLE task_template ADD COLUMN card_config TEXT NOT NULL DEFAULT '{}'"
+        )
+
+
+def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
+    """SQLite 无法 ALTER CHECK：老库 task_type 未含 F1/F2/F3 时重建。"""
+    sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_task'"
+    ).fetchone()
+    sql = (sql_row[0] if sql_row else "") or ""
+    if "F1_EPS" in sql:
+        return
+    cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()
+    }
+    if not cols or "task_type" not in cols:
+        return
+
+    def src(name: str, fallback: str = "NULL") -> str:
+        return name if name in cols else fallback
+
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(
+        f"""
+        CREATE TABLE automation_task_new (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id       INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+            name          TEXT NOT NULL,
+            description   TEXT NOT NULL DEFAULT '',
+            {_AUTOMATION_TASK_TYPES_SQL},
             schedule_type TEXT NOT NULL,
             schedule_value TEXT NOT NULL,
             symbols       TEXT NOT NULL DEFAULT '[]',
@@ -721,6 +1024,129 @@ def _migrate_notification_tables(conn: sqlite3.Connection) -> None:
             "ALTER TABLE notification_channel "
             "ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0"
         )
+
+
+_USER_MEMORY_DDL = """
+CREATE TABLE IF NOT EXISTS user_memory (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    what       TEXT NOT NULL,
+    detail     TEXT NOT NULL DEFAULT '',
+    source     TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, what)
+);
+CREATE INDEX IF NOT EXISTS idx_user_memory_user_created
+    ON user_memory(user_id, created_at);
+"""
+
+
+def _ensure_user_memory_table(conn: sqlite3.Connection) -> None:
+    """幂等：建 user_memory 及 (user_id, created_at) 索引。新库 SCHEMA 已含同表。"""
+    conn.executescript(_USER_MEMORY_DDL)
+
+
+_FUND_CACHE_DDL = """
+CREATE TABLE IF NOT EXISTS fund_nav_cache (
+    code       TEXT PRIMARY KEY,
+    name       TEXT NOT NULL DEFAULT '',
+    nav        REAL,
+    nav_date   TEXT,
+    unit_nav   REAL,
+    accum_nav  REAL,
+    change     REAL,
+    change_pct REAL,
+    ret_3m     REAL,
+    ret_6m     REAL,
+    ret_12m    REAL,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS fund_estimate_cache (
+    code            TEXT PRIMARY KEY,
+    strategy        TEXT,
+    nav_prev        REAL,
+    est_nav         REAL,
+    est_change_pct  REAL,
+    est_time        TEXT,
+    breakdown_json  TEXT NOT NULL DEFAULT '{}',
+    alpha           REAL,
+    confidence      REAL,
+    bias            REAL,
+    bias_n          INTEGER,
+    updated_at      TEXT
+);
+CREATE TABLE IF NOT EXISTS fund_estimate_error (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    code        TEXT NOT NULL,
+    date        TEXT,
+    est_pct     REAL,
+    actual_pct  REAL,
+    err         REAL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (code, date)
+);
+CREATE INDEX IF NOT EXISTS idx_fund_estimate_error_code
+    ON fund_estimate_error(code, date);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fund_estimate_error_code_date
+    ON fund_estimate_error(code, date);
+
+CREATE TABLE IF NOT EXISTS gold_close_cache (
+    product     TEXT NOT NULL,
+    trade_date  TEXT NOT NULL,
+    change_pct  REAL NOT NULL,
+    updated_at  TEXT,
+    PRIMARY KEY (product, trade_date)
+);
+"""
+
+
+def _ensure_fund_cache_tables(conn: sqlite3.Connection) -> None:
+    """幂等：建自选基金净值/估算缓存表。新库 SCHEMA 已含同表。"""
+    conn.executescript(_FUND_CACHE_DDL)
+    _migrate_fund_estimate_columns(conn)
+
+
+def _migrate_fund_estimate_columns(conn: sqlite3.Connection) -> None:
+    """老库补 bias/bias_n，并给误差表加 (code, date) 唯一约束。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(fund_estimate_cache)").fetchall()}
+    if cols and "bias" not in cols:
+        conn.execute("ALTER TABLE fund_estimate_cache ADD COLUMN bias REAL")
+    if cols and "bias_n" not in cols:
+        conn.execute("ALTER TABLE fund_estimate_cache ADD COLUMN bias_n INTEGER")
+    try:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_fund_estimate_error_code_date "
+            "ON fund_estimate_error(code, date)"
+        )
+    except Exception:  # noqa: BLE001
+        conn.execute(
+            """
+            DELETE FROM fund_estimate_error
+            WHERE id NOT IN (
+                SELECT MIN(id) FROM fund_estimate_error GROUP BY code, date
+            )
+            """
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_fund_estimate_error_code_date "
+            "ON fund_estimate_error(code, date)"
+        )
+
+
+def _ensure_point_tx_unique(conn: sqlite3.Connection) -> None:
+    """去重后为 (user_id, type, ref_id) 建部分 UNIQUE，防双扣。"""
+    conn.execute(
+        "DELETE FROM user_point_transaction WHERE id NOT IN ("
+        "  SELECT MIN(id) FROM user_point_transaction "
+        "  GROUP BY user_id, type, IFNULL(ref_id, '')"
+        ")"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_user_point_tx_unique "
+        "ON user_point_transaction(user_id, type, ref_id) "
+        "WHERE ref_id IS NOT NULL AND ref_id != ''"
+    )
 
 
 def _migrate_watchlist_item_columns(conn: sqlite3.Connection) -> None:

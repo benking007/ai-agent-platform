@@ -9,7 +9,7 @@
 
 | 场景 | 命令 | 何时用 |
 |---|---|---|
-| 后端全量单测（24 模块，子进程隔离） | `./run_tests.sh` | 改了 `app/` 或 `tests/`；提交 / 派工结束前 |
+| 后端全量单测（**54 模块**，子进程隔离） | `./run_tests.sh` | 改了 `app/` 或 `tests/`；提交 / 派工结束前 |
 | 单文件 / 单模块 | `./run_tests.sh app/tests/test_build_planner.py` 或 `.venv/bin/python -m unittest app.tests.test_build_planner -q` | 只动一个模块，先快速红绿 |
 | Ruff lint（忽略存量风格 UP009 等） | `.venv/bin/ruff check app --select E,F --ignore UP009,E402,E501,F401,F841` | 新增/改 Python 后；与 `verify.sh` 阶段 1 一致 |
 | Ruff 格式检查 | `.venv/bin/ruff format --check app` | 看现有树是否已格式化；**存量约 30+ 文件未对齐，勿借此批量改应用代码** |
@@ -57,5 +57,6 @@
 ## 备注
 
 - 后端测试入口是 `run_tests.sh`（逐文件子进程），不要用一次 `unittest discover` 全量加载（`DB_PATH` 会在 import 期打架）。
+- **进程内缓存需测试隔离**：`quotes._52W_CACHE`（1h TTL）会跨用例污染——涉及缓存读写的用例在 `setUp` 清空（见 `tests/test_quotes.py` Fetch52wFundTests）。
 - 本 harness **不新增 npm/pip 依赖**，不改应用代码，不动 `fin_data`。
 - 全树 `ruff format --check app` 当前会因历史格式失败。`verify.sh` 默认**只报不挡门禁**（不改应用代码）；`--fix` 才会写入。若要升为硬门禁或单独开 format chore，由父代理决定。

@@ -14,6 +14,7 @@ import py_compile
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -51,7 +52,47 @@ TYPE_SPECS: dict[str, dict[str, Any]] = {
         "needs_harness": True,
         "require": ("symbol",),
     },
+    "F1_FUND_PREVIEW": {
+        "pipeline": [
+            "fetch_watchlist_funds.py",
+            "fetch_fund_profiles.py",
+            "fetch_market_quotes.py",
+            "compute_exposure.py",
+            "render_report.py",
+        ],
+        "judge": None,
+        "needs_harness": True,
+        "require": ("user_id",),
+        "timeout_sec": 180,
+        "full_holdings": False,
+    },
+    "F2_EST_ALERT": {
+        "pipeline": ["fetch_estimates.py", "compute_alert.py"],
+        "judge": None,
+        "needs_harness": True,
+        "require": ("user_id",),
+        "timeout_sec": 90,
+    },
+    "F3_LOOKTHROUGH": {
+        "pipeline": [
+            "fetch_watchlist_funds.py",
+            "fetch_fund_profiles.py",
+            "compute_concentration.py",
+            "compute_overlap.py",
+            "compute_style_drift.py",
+            "render_report.py",
+        ],
+        "judge": None,
+        "needs_harness": True,
+        "require": ("user_id",),
+        "timeout_sec": 180,
+        "full_holdings": True,
+    },
 }
+
+FUND_SCRIPT_TYPES = frozenset(
+    {"F1_FUND_PREVIEW", "F2_EST_ALERT", "F3_LOOKTHROUGH"}
+)
 
 FOUR_HEADINGS = ("## 目标", "## 任务内容", "## 自检方式", "## 输出约束")
 
@@ -100,13 +141,25 @@ def _assemble_need(task: Mapping[str, Any]) -> str:
     )
 
 
+def _build_started_ref(
+    task: Mapping[str, Any], build_started_at: Optional[str] = None
+) -> str:
+    """取构建开始时间作为计费引用基准；独立调用时用纳秒时间戳兜底。"""
+    raw = build_started_at or task.get("build_started_at")
+    text = str(raw).strip() if raw is not None else ""
+    return text or str(time.time_ns())
+
+
 def generate_prompt(
-    task_row: Mapping[str, Any], template_prompt: Optional[str] = None
+    task_row: Mapping[str, Any],
+    template_prompt: Optional[str] = None,
+    build_started_at: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> str:
     """生成四段式 prompt。template_prompt 非空则渲染模板、不调 LLM。失败抛异常。"""
     from .automation import render_task_prompt
     from .automation_creator import extract_four_sections
-    from .automation_runner import invoke_agim_ask
+    from .automation_runner import charge_llm_result, invoke_agent
 
     hint = (template_prompt or "").strip() or str(
         (task_row or {}).get("template_prompt") or ""
@@ -124,26 +177,60 @@ def generate_prompt(
         return text
 
     need = _assemble_need(task_row or {})
-    result = invoke_agim_ask(need, backend="flash", role="creator")
+    uid = user_id if user_id is not None else (task_row or {}).get("user_id")
+    result = invoke_agent(need, backend="flash", role="creator", user_id=uid)
     if not result.get("ok"):
         raise RuntimeError(result.get("error") or "creator 生成 prompt 失败")
     answer = result.get("answer")
     if not isinstance(answer, str) or not answer.strip():
         raise RuntimeError("creator 未产出有效 prompt")
+    try:
+        charge_llm_result(
+            user_id if user_id is not None else task_row.get("user_id"),
+            result,
+            need,
+            ref_id=(
+                f"build:{task_row.get('id') or 'unknown'}:"
+                f"{_build_started_ref(task_row, build_started_at)}:prompt"
+            ),
+        )
+    except Exception:
+        logger.exception(
+            "charge build prompt points failed task_id=%s user_id=%s",
+            task_row.get("id"),
+            task_row.get("user_id"),
+        )
     text = extract_four_sections(answer) or answer.strip()
     has_hashes = all(h in text for h in FOUR_HEADINGS)
     has_titles = all(h[3:] in text for h in FOUR_HEADINGS)
     if not (has_hashes or has_titles):
-        raise RuntimeError("creator 输出缺少四段标题")
+        logger.warning(
+            "creator 输出缺少四段标题，降级本地模板 task_id=%s",
+            (task_row or {}).get("id"),
+        )
+        text = render_task_prompt(
+            str((task_row or {}).get("task_type") or ""),
+            name=str((task_row or {}).get("name") or ""),
+            description=str((task_row or {}).get("description") or ""),
+            symbols=_symbols_of(task_row or {}),
+        )
+        if not (text and text.strip()):
+            raise RuntimeError("creator 输出缺少四段标题")
     if "通知渠道" not in text and "推送渠道" not in text:
         text = text.rstrip() + f"\n- 通知渠道：{_notify_label(task_row)}\n"
     return text
 
 
-def plan_task_package(task_row: Mapping[str, Any]) -> dict:
+def plan_task_package(
+    task_row: Mapping[str, Any],
+    build_started_at: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> dict:
     """组装任务包。异常统一捕获为 planned=False，不阻断构建。"""
     try:
-        return _plan_task_package(task_row or {})
+        return _plan_task_package(
+            task_row or {}, build_started_at=build_started_at, user_id=user_id
+        )
     except Exception as exc:
         logger.warning("plan_task_package failed: %s", exc, exc_info=True)
         return {"planned": False, "reason": str(exc), "package_path": None}
@@ -153,7 +240,11 @@ def _unplanned(reason: str) -> dict:
     return {"planned": False, "reason": reason, "package_path": None}
 
 
-def _plan_task_package(task: Mapping[str, Any]) -> dict:
+def _plan_task_package(
+    task: Mapping[str, Any],
+    build_started_at: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> dict:
     task_id = task.get("id")
     if task_id is None or str(task_id).strip() == "":
         return _unplanned("missing_task_id")
@@ -168,7 +259,14 @@ def _plan_task_package(task: Mapping[str, Any]) -> dict:
     if spec is None:
         return _unplanned("no_template")
 
-    params = _extract_params(task)
+    if task_type in FUND_SCRIPT_TYPES:
+        params = _fund_task_params(task, spec, user_id=user_id)
+    else:
+        params = _extract_params(
+            task,
+            build_started_at=build_started_at,
+            user_id=user_id,
+        )
     missing = [k for k in spec["require"] if not _has_value(params.get(k))]
     if missing:
         return _unplanned("missing_params:" + ",".join(missing))
@@ -184,7 +282,7 @@ def _plan_task_package(task: Mapping[str, Any]) -> dict:
             "judge": spec.get("judge"),
             "needs_harness": bool(spec.get("needs_harness")),
             "harness_role": "executor",
-            "timeout_sec": 60,
+            "timeout_sec": int(spec.get("timeout_sec") or 60),
             "retry": 1,
             "on_no_trigger": "silent",
             "params": params,
@@ -215,8 +313,56 @@ def _has_value(value: Any) -> bool:
     return True
 
 
-def _extract_params(task: Mapping[str, Any]) -> dict:
-    from .automation_runner import invoke_agim_ask
+def _fund_task_params(
+    task: Mapping[str, Any],
+    spec: Mapping[str, Any],
+    user_id: Optional[int] = None,
+) -> dict:
+    """F1/F2/F3：复制预置脚本并注入 user_id，不走 creator LLM 抽参。"""
+    uid = user_id if user_id is not None else task.get("user_id")
+    try:
+        uid = int(uid) if uid is not None and str(uid).strip() != "" else None
+    except (TypeError, ValueError):
+        uid = None
+    params: dict[str, Any] = {
+        "user_id": uid,
+        "port_threshold": 1.5,
+        "fund_threshold": 2.0,
+        "cooldown_minutes": 120,
+        "full_holdings": bool(spec.get("full_holdings")),
+        "weight_mode": "equal",
+    }
+    raw = task.get("params")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            raw = None
+    if isinstance(raw, dict):
+        for key in (
+            "port_threshold",
+            "fund_threshold",
+            "cooldown_minutes",
+            "weights",
+            "full_holdings",
+            "skip_session_check",
+        ):
+            if key in raw:
+                params[key] = raw[key]
+        if raw.get("user_id") is not None:
+            try:
+                params["user_id"] = int(raw["user_id"])
+            except (TypeError, ValueError):
+                pass
+    return params
+
+
+def _extract_params(
+    task: Mapping[str, Any],
+    build_started_at: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> dict:
+    from .automation_runner import charge_llm_result, invoke_agent
 
     payload = {
         "name": task.get("name"),
@@ -227,10 +373,28 @@ def _extract_params(task: Mapping[str, Any]) -> dict:
         "schedule_value": task.get("schedule_value"),
     }
     ask = EXTRACT_HINT + json.dumps(payload, ensure_ascii=False)
-    result = invoke_agim_ask(ask, backend="flash", role="creator")
+    uid = user_id if user_id is not None else task.get("user_id")
+    result = invoke_agent(ask, backend="flash", role="creator", user_id=uid)
     raw = ""
     if result.get("ok"):
         raw = str(result.get("answer") or "")
+        if raw:
+            try:
+                charge_llm_result(
+                    user_id if user_id is not None else task.get("user_id"),
+                    result,
+                    ask,
+                    ref_id=(
+                        f"build:{task.get('id') or 'unknown'}:"
+                        f"{_build_started_ref(task, build_started_at)}:params"
+                    ),
+                )
+            except Exception:
+                logger.exception(
+                    "charge build params points failed task_id=%s user_id=%s",
+                    task.get("id"),
+                    task.get("user_id"),
+                )
     parsed = _parse_params_json(raw)
     if parsed is None:
         return {}

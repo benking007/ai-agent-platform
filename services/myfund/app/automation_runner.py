@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
-"""自动化任务执行：组装 prompt → 调 agim_ask.mjs → 产物落盘 → 记 automation_run。
+"""自动化任务执行：组装 prompt → 调 invoke_agent → 产物落盘 → 记 automation_run。
 
-调用方式对齐 chat.py：AGIM_NODE + AGIM_CLI_ENTRY 来自 config，
-`--prompt … --json --timeout 300 --backend flash`；进程 600s 硬超时。
+backend 语义与原先一致：flash/pro；role 透传 creator/executor/summarize/judge。
 """
 from __future__ import annotations
 
@@ -10,23 +9,24 @@ import asyncio
 import json
 import logging
 import re
-import subprocess
 import threading
 import time
-import urllib.parse
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-logger = logging.getLogger(__name__)
-
 from . import config
+from .agent_prompts import canonicalize_role
+from .agent_runtime import AgentError, run_agent_sync
 from .artifacts import write_artifact
 from .db import get_conn
+from .points import consume_points, estimate_usage_tokens, normalize_usage
 
-ASK_TIMEOUT_SEC = 300
-PROCESS_TIMEOUT_SEC = 600
+logger = logging.getLogger(__name__)
+
 ERROR_SUMMARY_LEN = 500
+_INVOKE_RETRY_MAX = 3
+_INVOKE_RETRY_BASE_BACKOFF = 2
 
 # task_id → 开始运行的 unix 时间戳；模块级防抖。
 _running: dict[int, float] = {}
@@ -52,92 +52,175 @@ def _summarize_error(err: str) -> str:
     return text
 
 
-def _parse_ask_json(stdout: str) -> Optional[dict]:
-    if not stdout:
-        return None
-    for line in reversed(stdout.splitlines()):
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            obj = json.loads(line)
-        except (ValueError, TypeError):
-            continue
-        if isinstance(obj, dict):
-            return obj
-    return None
-
-
-def _extract_proc_error(proc: subprocess.CompletedProcess) -> str:
-    parsed = _parse_ask_json(proc.stdout or "")
-    if parsed and parsed.get("error"):
-        return str(parsed["error"])
-    stderr = (proc.stderr or "").strip()
-    if stderr:
-        return stderr
-    stdout = (proc.stdout or "").strip()
-    if stdout:
-        return stdout
-    return f"exit={proc.returncode}"
-
-
-def build_ask_argv(
-    prompt: str, backend: str = "flash", role: Optional[str] = None
-) -> list[str]:
-    """与 chat.py 同一套入口：config.AGIM_NODE / config.AGIM_CLI_ENTRY。
-
-    role 非空时追加 ``--role``。自动化执行应传 ``role="executor"``；
-    ``None`` / 空串不传 ``--role``（兼容 chat / INVEST 缺省）。
-    """
-    argv = [
-        config.AGIM_NODE,
-        config.AGIM_CLI_ENTRY,
-        "--prompt",
-        prompt,
-        "--json",
-        "--timeout",
-        str(ASK_TIMEOUT_SEC),
-        "--backend",
-        backend,
-    ]
-    if role:
-        argv.extend(["--role", str(role)])
-    return argv
-
-
-def invoke_agim_ask(
-    prompt: str, backend: str = "flash", role: Optional[str] = None
+def invoke_agent(
+    prompt: str,
+    backend: str = "flash",
+    role: Optional[str] = None,
+    *,
+    user_id: Optional[int] = None,
+    context: Optional[dict] = None,
 ) -> dict:
-    """同步调用 agim_ask.mjs。返回 {ok, answer, error}。"""
-    argv = build_ask_argv(prompt, backend=backend, role=role)
-    try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=PROCESS_TIMEOUT_SEC,
-        )
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "answer": "", "error": "进程超时（600s）"}
-    except Exception as exc:
-        return {"ok": False, "answer": "", "error": f"进程异常: {exc}"}
+    """同步调用自建 runtime，透传模型别名与 token usage。
 
-    parsed = _parse_ask_json(proc.stdout or "")
-    if proc.returncode != 0:
-        err = _extract_proc_error(proc)
-        return {"ok": False, "answer": "", "error": _summarize_error(err)}
-    if not parsed:
-        return {"ok": False, "answer": "", "error": "无有效 JSON 输出"}
-    if not parsed.get("ok"):
-        return {
-            "ok": False,
-            "answer": "",
-            "error": _summarize_error(str(parsed.get("error") or "agim 返回失败")),
-        }
-    answer = parsed.get("answer")
-    if not isinstance(answer, str) or not answer.strip():
-        return {"ok": False, "answer": "", "error": "无 answer"}
-    return {"ok": True, "answer": answer, "error": ""}
+    ``role`` 空/None → invest（对齐原先不传 ``--role``）。
+    creator 未指定时 backend 默认 flash（原 --role creator 行为）。
+    """
+    role_raw = str(role).strip() if role else ""
+    role_key = canonicalize_role(role_raw or "invest")
+    backend_key = str(backend or "flash").strip() or "flash"
+    if role_key == "creator" and backend_key == "auto":
+        backend_key = "flash"
+    ctx = dict(context or {})
+    if user_id is not None:
+        ctx.setdefault("user_id", user_id)
+    for attempt in range(1, _INVOKE_RETRY_MAX + 1):
+        started = time.monotonic()
+        try:
+            result = run_agent_sync(
+                backend_key,
+                prompt,
+                role=role_key,
+                max_iter=100,
+                context=ctx or None,
+            )
+            usage = normalize_usage(result.usage)
+            if result.error:
+                response = {
+                    "ok": False,
+                    "answer": "",
+                    "error": _summarize_error(str(result.error)),
+                    "model": backend_key,
+                    "usage": usage,
+                }
+            else:
+                answer = result.answer
+                if not isinstance(answer, str) or not answer.strip():
+                    logger.warning(
+                        "automation invoke returned empty answer role=%s backend=%s "
+                        "model=%s usage=%s attempt=%s/%s",
+                        role_key,
+                        backend_key,
+                        backend_key,
+                        usage,
+                        attempt,
+                        _INVOKE_RETRY_MAX,
+                    )
+                    response = {
+                        "ok": False,
+                        "answer": "",
+                        "error": "无 answer",
+                        "model": backend_key,
+                        "usage": usage,
+                    }
+                else:
+                    response = {
+                        "ok": True,
+                        "answer": answer,
+                        "error": "",
+                        "model": backend_key,
+                        "usage": usage,
+                    }
+        except AgentError as exc:
+            response = {
+                "ok": False,
+                "answer": "",
+                "error": _summarize_error(exc.message),
+                "model": backend_key,
+                "usage": None,
+            }
+        except Exception as exc:  # noqa: BLE001 - upstream/runtime failures are retryable
+            response = {
+                "ok": False,
+                "answer": "",
+                "error": _summarize_error(f"进程异常: {exc}"),
+                "model": backend_key,
+                "usage": None,
+            }
+
+        elapsed = time.monotonic() - started
+        if response["ok"] and response["answer"]:
+            return response
+
+        reason = response["error"] or "unknown"
+        if attempt < _INVOKE_RETRY_MAX:
+            logger.warning(
+                "automation invoke retry role=%s backend=%s attempt=%s/%s "
+                "reason=%s duration=%.3fs",
+                role_key,
+                backend_key,
+                attempt,
+                _INVOKE_RETRY_MAX,
+                reason,
+                elapsed,
+            )
+            time.sleep(_INVOKE_RETRY_BASE_BACKOFF * (2 ** (attempt - 1)))
+            continue
+
+        logger.warning(
+            "automation invoke final failure role=%s backend=%s attempt=%s/%s "
+            "error=%s model=%s usage=%s duration=%.3fs",
+            role_key,
+            backend_key,
+            attempt,
+            _INVOKE_RETRY_MAX,
+            reason,
+            response["model"],
+            response["usage"],
+            elapsed,
+        )
+        return response
+
+
+def charge_automation_run(
+    user_id: int,
+    run_id: int,
+    model_key: str,
+    usage,
+    prompt: str,
+    answer: str,
+) -> Optional[int]:
+    """自动化成功产出后扣点；ref_id=run_id 保证收尾重试不重复扣。"""
+    input_tokens, output_tokens = estimate_usage_tokens(usage, prompt, answer)
+    try:
+        return consume_points(
+            user_id,
+            model_key or "flash",
+            input_tokens,
+            output_tokens,
+            ref_id=str(run_id),
+        )
+    except Exception:
+        # 计费不应把已经完成的自动化任务改写成失败；数据库异常留在日志供运维处理。
+        logger.exception("consume automation points failed user_id=%s run_id=%s", user_id, run_id)
+        return None
+
+
+def charge_llm_result(
+    user_id: Optional[int], result: object, prompt: str, ref_id: str
+) -> Optional[int]:
+    """对成功产出 answer 的辅助 LLM 调用计费；异常只记日志，不影响主流程。"""
+    try:
+        if user_id is None or not isinstance(result, dict):
+            return None
+        answer = result.get("answer")
+        if not result.get("ok") or not answer:
+            return None
+        answer_text = str(answer)
+        input_tokens, output_tokens = estimate_usage_tokens(
+            result.get("usage"), prompt, answer_text
+        )
+        return consume_points(
+            int(user_id),
+            str(result.get("model") or "flash"),
+            input_tokens,
+            output_tokens,
+            ref_id=ref_id,
+        )
+    except Exception:
+        logger.exception(
+            "consume auxiliary points failed user_id=%s ref_id=%s", user_id, ref_id
+        )
+        return None
 
 
 def try_acquire_task(task_id: int) -> bool:
@@ -278,9 +361,9 @@ def _read_output_content(
         candidates.append(root / str(user_id) / "artifacts" / filename)
         candidates.append(root / str(user_id) / filename)
     if rel:
-        candidates.append(root / rel)
         candidates.append(root / str(user_id) / rel)
         candidates.append(root / str(user_id) / "artifacts" / Path(rel).name)
+    user_root = (root / str(user_id)).resolve()
     seen: set[str] = set()
     for cand in candidates:
         key = str(cand)
@@ -288,8 +371,13 @@ def _read_output_content(
             continue
         seen.add(key)
         try:
-            if cand.is_file():
-                return cand.read_text(encoding="utf-8", errors="replace")
+            resolved = cand.resolve()
+            resolved.relative_to(user_root)
+        except (OSError, ValueError):
+            continue
+        try:
+            if resolved.is_file():
+                return resolved.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
     return ""
@@ -473,7 +561,11 @@ def _extract_human_summary(content: Optional[str], limit: int = 400) -> str:
     return ""
 
 
-def _summarize_for_push(content: Optional[str]) -> str:
+def _summarize_for_push(
+    content: Optional[str],
+    user_id: Optional[int] = None,
+    run_id: Optional[int] = None,
+) -> str:
     """调用 summarize 角色（大模型）从产物提炼 IM 推送摘要；失败回退截取。
 
     不再硬性截断——以完整传达结论为准（模型侧约束 ≤400 字）；仅剔除疑似 JSON 漏出。
@@ -482,12 +574,28 @@ def _summarize_for_push(content: Optional[str]) -> str:
     if not text:
         return ""
     try:
-        res = invoke_agim_ask(
-            f"请根据以下分析报告生成推送摘要：\n\n{text[:6000]}",
+        summary_prompt = f"请根据以下分析报告生成推送摘要：\n\n{text[:6000]}"
+        res = invoke_agent(
+            summary_prompt,
             backend="flash",
             role="summarize",
+            user_id=user_id,
         )
         if res.get("ok") and res.get("answer"):
+            if user_id is not None and run_id is not None:
+                try:
+                    charge_llm_result(
+                        user_id,
+                        res,
+                        summary_prompt,
+                        ref_id=f"sum:{run_id}",
+                    )
+                except Exception:
+                    logger.exception(
+                        "charge summarize points failed user_id=%s run_id=%s",
+                        user_id,
+                        run_id,
+                    )
             txt = re.sub(r"\s+", " ", str(res["answer"])).strip()
             if txt and '{"ask_user"' not in txt and '{"proposal"' not in txt:
                 return txt
@@ -521,7 +629,10 @@ def _notify_run_result(
         body = f"任务需要你确认：{q[:80]}" if q else "任务需要你确认，请在产物页查看"
     else:
         content = _read_output_content(int(task["user_id"]), output_path, output_name)
-        body = _summarize_for_push(content) or "任务已完成，详见产物"
+        body = (
+            _summarize_for_push(content, int(task["user_id"]), run_id)
+            or "任务已完成，详见产物"
+        )
     path = output_path or output_name or ""
     payload = {
         "title": title,
@@ -568,6 +679,9 @@ def run_automation_task(
     pending_choices = None
     pending_proposal = None
     task = None
+    charge_result = None
+    charge_prompt = ""
+    charge_answer = ""
     try:
         from .scripts_runner import load_task_package, run_task_with_scripts
 
@@ -605,8 +719,11 @@ def run_automation_task(
         extra = (extra_prompt or "").strip()
         if extra:
             prompt = f"{prompt}\n\n{extra}"
-        result = invoke_agim_ask(prompt, backend="flash", role="executor")
+        result = invoke_agent(prompt, backend="flash", role="executor", user_id=uid)
         if result.get("ok") and result.get("answer"):
+            charge_result = result
+            charge_prompt = prompt
+            charge_answer = str(result["answer"])
             stem = (
                 f"{_safe_artifact_stem(task.get('name') or '任务')}"
                 f"_{_stamp(started)}"
@@ -657,6 +774,15 @@ def run_automation_task(
             pending_choices=pending_choices,
             pending_proposal=pending_proposal,
         )
+        if charge_result is not None and charge_answer:
+            charge_automation_run(
+                uid,
+                run_id,
+                str(charge_result.get("model") or "flash"),
+                charge_result.get("usage"),
+                charge_prompt,
+                charge_answer,
+            )
         _notify_run_result(
             task,
             status,
@@ -755,6 +881,8 @@ def generate_task_prompt(
     description: str = "",
     task_type: Optional[str] = None,
     symbols: Optional[list[str]] = None,
+    user_id: Optional[int] = None,
+    request_id: Optional[str] = None,
 ) -> str:
     """调 LLM 生成四段式详细 prompt；失败则本地模板降级。不落库。"""
     from .automation import render_task_prompt
@@ -776,8 +904,19 @@ def generate_task_prompt(
         f"类型：{kind}\n"
         f"标的：{symbols_text}\n"
     )
-    result = invoke_agim_ask(ask, backend="flash")
+    result = invoke_agent(ask, backend="flash", user_id=user_id)
     answer = (result.get("answer") or "").strip() if result.get("ok") else ""
+    if result.get("ok") and answer:
+        try:
+            request_key = str(request_id or name or "request").strip() or "request"
+            charge_llm_result(
+                user_id,
+                result,
+                ask,
+                ref_id=f"gen:{request_key}:{time.time_ns()}",
+            )
+        except Exception:
+            logger.exception("charge legacy generate points failed user_id=%s", user_id)
     if _looks_like_four_sections(answer):
         return answer
     return render_task_prompt(
@@ -805,20 +944,26 @@ def last_schedule_started_at(task_id: int) -> Optional[str]:
 
 
 def collect_due_task_ids(now: Optional[datetime] = None) -> list[int]:
-    """扫描 enabled=1 任务，返回本拍应触发的 task_id。异常单条吞掉。"""
+    """扫描 enabled=1 任务，JOIN 最近 schedule run，返回本拍应触发的 task_id。"""
     from .scheduler import next_run_for
 
     now = now or _now_local()
     due: list[int] = []
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM automation_task WHERE enabled = 1 "
-            "AND IFNULL(status, 'active') = 'active'"
+            "SELECT t.*, r.started_at AS last_schedule_started_at "
+            "FROM automation_task t "
+            "LEFT JOIN ("
+            "  SELECT task_id, MAX(started_at) AS started_at "
+            "  FROM automation_run WHERE trigger = 'schedule' "
+            "  GROUP BY task_id"
+            ") r ON r.task_id = t.id "
+            "WHERE t.enabled = 1 AND IFNULL(t.status, 'active') = 'active'"
         ).fetchall()
     for row in rows:
         try:
             task_id = int(row["id"])
-            last = last_schedule_started_at(task_id)
+            last = row["last_schedule_started_at"] if "last_schedule_started_at" in row.keys() else None
             nxt = next_run_for(row, last, now=now)
             if nxt is not None and now >= nxt:
                 due.append(task_id)

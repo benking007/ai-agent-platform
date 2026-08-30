@@ -1,0 +1,74 @@
+---
+name: fin-data-query
+description: 金融数据库查询兼容入口；建议优先使用 fin-data-index 或 8 个 fin-data-* 细分技能（flash/topic/pool/org-trade/emo-mover/popular/realtime-quotes/realtime-conditions）
+version: 2.0.0
+author: Ben
+license: MIT
+tags: [finance, stock, query, api, realtime]
+requirements:
+  - httpx
+  - fastapi
+  - uvicorn
+capabilities:
+  - http_client
+  - file_read
+  - shell_exec
+---
+
+# 金融数据库统一查询 Skill v2.0
+
+## 数据源列表 (6 个)
+
+- **ths_flash** - 同花快讯
+- **yp_topic** - 优品题材
+- **xuangubao_pool** - 选股通全
+- **eastmoney_org_trade** - 机构买卖（东财）
+- **emo_mover_interpret** - 情绪异动解读
+- **sentiment_popular** - 人气股（同花顺）
+
+## 实时接口 (2 个)
+
+- `/api/v1/realtime/quotes` - 实时行情（指数/个股）
+- `/api/v1/realtime/conditions` - 实时条件选股（13 种预设策略）
+
+## 服务地址
+
+- **以 openclaw.json 的 `env.vars.FIN_DATA_BASE_URL` 或环境变量 `FIN_DATA_BASE_URL` 为准**，未配置时默认 `http://localhost:8000`。修改 API 地址只需改该配置。
+
+## 前置条件
+
+确保服务已启动：
+```bash
+cd /root/.openclaw/extensions/fin-data
+python3 -m uvicorn query_api:app --host 0.0.0.0 --port 8000
+```
+
+## 核心 API
+
+### 历史数据查询
+- `GET /api/v1/sources` - 列出所有数据源
+- `GET /api/v1/sources/{id}/dates` - 获取日期列表
+- `GET /api/v1/sources/{id}/list?date=YYYY-MM-DD` - 按日查询
+- `GET /api/v1/sources/{id}/search?q=关键词&limit=N` - 关键词搜索
+
+### 实时行情
+- `GET /api/v1/realtime/quotes?symbols=sh000001,sz399001` - 实时报价
+- `GET /api/v1/realtime/conditions?strategy=box_breakout` - 条件选股
+
+## 使用示例
+
+以下示例中主机部分以 `env.vars.FIN_DATA_BASE_URL` 或 `FIN_DATA_BASE_URL` 为准，未配置时为 `http://localhost:8000`。
+
+```python
+# 查询今日快讯
+curl http://localhost:8000/api/v1/sources/ths_flash/list?date=2026-03-13
+
+# 查询人气股 Top10
+curl http://localhost:8000/api/v1/sources/sentiment_popular/list?date=2026-03-13
+
+# 实时行情
+curl "http://localhost:8000/api/v1/realtime/quotes?symbols=sh000001,sh600570"
+
+# 箱体突破选股
+curl http://localhost:8000/api/v1/realtime/conditions?strategy=box_breakout
+```

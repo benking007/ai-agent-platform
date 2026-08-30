@@ -49,6 +49,10 @@ TaskType = Literal[
     "W4_PORTFOLIO_REVIEW",
     "W5_INDUSTRY_CHAIN",
     "W6_SCHEDULED_REPORT",
+    "F1_EPS",
+    "F1_FUND_PREVIEW",
+    "F2_EST_ALERT",
+    "F3_LOOKTHROUGH",
 ]
 ScheduleType = Literal["cron", "interval", "daily"]
 TaskStatus = Literal[
@@ -69,6 +73,10 @@ TASK_TYPES = {
     "W4_PORTFOLIO_REVIEW",
     "W5_INDUSTRY_CHAIN",
     "W6_SCHEDULED_REPORT",
+    "F1_EPS",
+    "F1_FUND_PREVIEW",
+    "F2_EST_ALERT",
+    "F3_LOOKTHROUGH",
 }
 SCHEDULE_TYPES = {"cron", "interval", "daily"}
 STATUSES = {
@@ -206,6 +214,72 @@ AGENT_PROMPTS: dict[str, str] = {
         "  4. 给出今日观察清单（不是操作清单）。\n\n"
         + _SECTION_TAIL
     ),
+    "F1_EPS": (
+        "## 目标\n"
+        "执行任务「{name}」：跟踪 {symbols} 的机构一致预期 EPS 与预期差变化，"
+        "判断盈利预期在往哪个方向走。\n"
+        "补充说明：{description}\n\n"
+        "## 任务内容\n"
+        "- 所需数据：一致预期 EPS（未来 1-3 年年度、预测机构数、最小/均值/最大）、"
+        "行业平均、实际业绩 vs 一致预期的预期差。\n"
+        "- 工具/技能：fin-data ASPD 一致预期 EPS（同花顺机构一致预期）、财务指标与业绩快报；"
+        "缺预期数据的标的写明「未取到」并说明已用哪类数据替代。\n"
+        "- 执行步骤：\n"
+        "  1. 列出每只标的一致预期 EPS 均值与预测机构数，标注数据日期与来源。\n"
+        "  2. 对比最新预期与上次记录/三个月前：上调还是下调、幅度、机构数增减。\n"
+        "  3. 若近期有实际业绩披露，计算预期差（实际 vs 一致预期），说明对后续预期的影响。\n"
+        "  4. 结合行业平均判断预期处于什么水平；显著偏离的单独标出。\n"
+        "  5. 输出每只标的的「预期方向 + 关键数字 + 观察点」。\n\n"
+        + _SECTION_TAIL
+    ),
+    "F1_FUND_PREVIEW": (
+        "## 目标\n"
+        "执行任务「{name}」：盘前把用户自选场外基金穿透到底层，输出「组合暴露地图 +"
+        "隔夜/盘前驱动 + 今日观察点」早报。标的运行时按 user_id 查自选基金，不静态写死。\n"
+        "补充说明：{description}\n\n"
+        "## 任务内容\n"
+        "- 所需数据：快照中的 industry_exposure / stock_exposure / port_est_pct / risks /"
+        " funds 档案（昨日披露净值 + 今日预估）。\n"
+        "- 工具/技能：只基于已注入快照，禁止重复抓取或编造持仓/涨跌。\n"
+        "- 执行步骤：\n"
+        "  1. 用一句话概括组合今日暴露与预估方向。\n"
+        "  2. 按行业维度写「驱动 + 涉及基金」；按穿透权重大小排个股。\n"
+        "  3. 风险点只列有据可查的（高集中度、QDII 时差、持仓披露滞后），不得臆造事件。\n"
+        "  4. 给出今日观察清单（非操作清单）；标注场外 T+1：昨日净值 + 今日预估。\n\n"
+        + _SECTION_TAIL
+    ),
+    "F2_EST_ALERT": (
+        "## 目标\n"
+        "执行任务「{name}」：当自选基金组合或单只估算触及阈值时，生成短播报。"
+        "命中判定已由脚本完成，这里只把数字说成人话。\n"
+        "补充说明：{description}\n\n"
+        "## 任务内容\n"
+        "- 所需数据：快照 triggers / port_est_pct / port_threshold / fund_threshold /"
+        " weight_mode / disclaimer。\n"
+        "- 工具/技能：只基于快照，禁止改写阈值或补造未触发基金。\n"
+        "- 执行步骤：\n"
+        "  1. 开头写【自选基金估算预警】时刻 + 组合估算涨跌（等权 N 只）。\n"
+        "  2. 只列触发项：基金名、代码、估算%、所超阈值；区分涨幅/跌幅。\n"
+        "  3. 关键数字前置，避免摘要截断；不列未触发基金。\n"
+        "  4. 结尾必须保留免责声明：净值估算仅供参考，不构成投资建议。\n\n"
+        + _SECTION_TAIL
+    ),
+    "F3_LOOKTHROUGH": (
+        "## 目标\n"
+        "执行任务「{name}」：对自选基金做穿透体检——集中度、个股重叠/共持、行业暴露、"
+        "风格漂移、风险清单。低频深度报告，不是盘前早报。\n"
+        "补充说明：{description}\n\n"
+        "## 任务内容\n"
+        "- 所需数据：concentration / port_hhi / cr5 / overlap_matrix / shared_stocks /"
+        " style_drift / funds 档案。\n"
+        "- 工具/技能：只基于快照；无 portfolio 时按前十大并提示覆盖率。\n"
+        "- 执行步骤：\n"
+        "  1. 先给结论：组合是否变相重仓同一批股票。\n"
+        "  2. 集中度（top10 / HHI / CR5）与重叠矩阵用表格，数字可追溯。\n"
+        "  3. 风格漂移只在可判定时下结论，否则写「无法判定」。\n"
+        "  4. 风险清单按等级排序，每条给出涉及基金/标的/数值，禁止泛泛而谈。\n\n"
+        + _SECTION_TAIL
+    ),
 }
 
 TASK_TEMPLATES = [
@@ -245,6 +319,30 @@ TASK_TEMPLATES = [
         "description": "按计划生成自选/指定标的解读报告。",
         "prompt": AGENT_PROMPTS["W6_SCHEDULED_REPORT"],
     },
+    {
+        "task_type": "F1_EPS",
+        "name": "一致性预期与预期差",
+        "description": "跟踪机构一致预期 EPS 与预期差，判断盈利预期方向。",
+        "prompt": AGENT_PROMPTS["F1_EPS"],
+    },
+    {
+        "task_type": "F1_FUND_PREVIEW",
+        "name": "基金盘前解读",
+        "description": "盘前穿透自选基金，输出暴露地图与盘前驱动。",
+        "prompt": AGENT_PROMPTS["F1_FUND_PREVIEW"],
+    },
+    {
+        "task_type": "F2_EST_ALERT",
+        "name": "估算预警",
+        "description": "盘中按组合/单只估算阈值播报，带防抖。",
+        "prompt": AGENT_PROMPTS["F2_EST_ALERT"],
+    },
+    {
+        "task_type": "F3_LOOKTHROUGH",
+        "name": "穿仓分析",
+        "description": "低频穿透体检：集中度、重叠、漂移与风险清单。",
+        "prompt": AGENT_PROMPTS["F3_LOOKTHROUGH"],
+    },
 ]
 
 
@@ -257,7 +355,14 @@ def render_task_prompt(
     template: Optional[str] = None,
 ) -> str:
     """填充四段式模板。template 若给则用之，否则按 task_type 取 AGENT_PROMPTS。"""
+    explicit_template = bool((template or "").strip())
     raw = (template or "").strip() or AGENT_PROMPTS.get(task_type) or AGENT_PROMPTS["W6_SCHEDULED_REPORT"]
+    if explicit_template:
+        # 新 API 使用前端尖括号模板；内置模板执行时继续使用后端四段式 prompt。
+        from .templates import is_frontend_default_prompt
+
+        if is_frontend_default_prompt(task_type, raw):
+            raw = AGENT_PROMPTS.get(task_type) or raw
     symbols_text = "、".join(s for s in (symbols or []) if s) or "（未指定标的）"
     return (
         raw.replace("{name}", name.strip() or "未命名任务")
@@ -546,6 +651,11 @@ def lookup_template_prompt(template_id: Optional[str]) -> Optional[str]:
     key = (template_id or "").strip()
     if not key:
         return None
+    from .templates import get_template_prompt
+
+    stored = get_template_prompt(key)
+    if stored:
+        return stored
     for item in TASK_TEMPLATES:
         if item.get("task_type") == key or str(item.get("id") or "") == key:
             raw = (item.get("prompt") or "").strip()
@@ -700,8 +810,11 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
 
 @router.get("/templates")
 def list_templates(_user: dict = Depends(get_current_user)):
-    """W1–W6 模板（含四段式 prompt，占位符未展开）。"""
-    return {"items": TASK_TEMPLATES}
+    """兼容旧自动化模板接口；新模板管理接口见 GET /api/templates。"""
+    from .templates import legacy_templates
+    from .templates import list_templates as list_persistent_templates
+
+    return {"items": legacy_templates(list_persistent_templates()["items"])}
 
 
 @router.get("/runs")
@@ -1047,7 +1160,7 @@ async def supplement_task(
 
 
 @router.post("/generate")
-def generate_prompt(body: GenerateBody, _user: dict = Depends(get_current_user)):
+def generate_prompt(body: GenerateBody, user: dict = Depends(get_current_user)):
     """Creator 角色生成详细任务 prompt（四段式）。失败降级本地模板。不落库。"""
     from .automation_creator import generate_task_prompt
 
@@ -1057,7 +1170,8 @@ def generate_prompt(body: GenerateBody, _user: dict = Depends(get_current_user))
             "description": body.description,
             "task_type": body.task_type,
             "symbols": body.symbols or [],
-        }
+        },
+        user_id=int(user["id"]),
     )
     return {"prompt": prompt}
 

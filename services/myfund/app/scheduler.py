@@ -206,7 +206,10 @@ async def _tick() -> None:
     due = await asyncio.to_thread(collect_due_task_ids)
     if not due:
         return
-    await asyncio.gather(
-        *[asyncio.to_thread(run_automation_task, tid, "schedule") for tid in due],
-        return_exceptions=True,
-    )
+    sem = asyncio.Semaphore(4)
+
+    async def _run(tid: int):
+        async with sem:
+            return await asyncio.to_thread(run_automation_task, tid, "schedule")
+
+    await asyncio.gather(*[_run(tid) for tid in due], return_exceptions=True)

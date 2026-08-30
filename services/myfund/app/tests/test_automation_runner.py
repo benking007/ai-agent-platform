@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -52,12 +51,12 @@ def tearDownModule():
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from app.agent_runtime import AgentError  # noqa: E402
 from app.automation import render_task_prompt  # noqa: E402
 from app.tests import activate_created, post_automation_ready  # noqa: E402
 from app.automation_runner import (  # noqa: E402
     _running,
-    build_ask_argv,
-    invoke_agim_ask,
+    invoke_agent,
     run_automation_task,
 )
 from app.db import _migrate_automation_runtime, get_conn, init_db  # noqa: E402
@@ -74,6 +73,14 @@ class _Proc:
 
 def _ok_json(answer="# 报告\n正文"):
     return json.dumps({"ok": True, "answer": answer, "tookMs": 12}, ensure_ascii=False)
+
+
+def _ok_result(answer="# 报告\n正文"):
+    return {"ok": True, "answer": answer, "error": "", "model": "flash", "usage": None}
+
+
+def _fail_result(error="x"):
+    return {"ok": False, "answer": "", "error": error, "model": "flash", "usage": None}
 
 
 class NextRunForTests(unittest.TestCase):
@@ -264,9 +271,13 @@ class AutomationApiTests(unittest.TestCase):
         res = self.client.get("/api/automations/templates", headers=self.headers)
         self.assertEqual(res.status_code, 200, res.text)
         items = res.json()["items"]
-        self.assertEqual(len(items), 6)
+        self.assertGreaterEqual(len(items), 9)
         types = {x["task_type"] for x in items}
         self.assertIn("W1_WATCH_TIME", types)
+        self.assertIn("W6_SCHEDULED_REPORT", types)
+        self.assertIn("F1_FUND_PREVIEW", types)
+        self.assertIn("F2_EST_ALERT", types)
+        self.assertIn("F3_LOOKTHROUGH", types)
         self.assertIn("## 目标", items[0]["prompt"])
         self.assertIn("{symbols}", items[0]["prompt"])
 
@@ -283,15 +294,13 @@ class AutomationApiTests(unittest.TestCase):
         self.assertFalse(body["enabled"])
         self.assertEqual(body["status"], "paused")
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_run_success_writes_artifact_and_run(self, mock_run):
-        mock_run.return_value = _Proc(
-            _ok_json(
-                "# 结论\n现价 40.69 元（2026-08-27 收盘 +1.40%），未达任何买点档位，建议等回踩。\n"
-                "理想买点 38.0-38.6 元（缩量企稳），可接受买点 34.5-35.5 元；放量站稳 43 元上方为突破买点。\n"
-                "统一止损：收盘跌破 31.6 元全仓离场。基本面 H1 预增 169%-198%，动态 PE 约 19 倍，银锡涨价加并购催化，"
-                "但上方 42-43 元有套牢盘，追高风险大于收益。\n" * 3
-            )
+    @patch("app.automation_runner.invoke_agent")
+    def test_run_success_writes_artifact_and_run(self, mock_ask):
+        mock_ask.return_value = _ok_result(
+            "# 结论\n现价 40.69 元（2026-08-27 收盘 +1.40%），未达任何买点档位，建议等回踩。\n"
+            "理想买点 38.0-38.6 元（缩量企稳），可接受买点 34.5-35.5 元；放量站稳 43 元上方为突破买点。\n"
+            "统一止损：收盘跌破 31.6 元全仓离场。基本面 H1 预增 169%-198%，动态 PE 约 19 倍，银锡涨价加并购催化，"
+            "但上方 42-43 元有套牢盘，追高风险大于收益。\n" * 3
         )
         created = self._create(name="立即跑")
         res = self.client.post(
@@ -310,23 +319,16 @@ class AutomationApiTests(unittest.TestCase):
         self.assertEqual(row["task_type"], "W6_SCHEDULED_REPORT")
         self.assertEqual(row["task_name"], "立即跑")
         self.assertEqual(row["output_path"], row["output_name"])
-        mock_run.assert_called()
-        argv_list = [c.args[0] for c in mock_run.call_args_list]
-        roles = [a[a.index("--role") + 1] for a in argv_list if "--role" in a]
+        mock_ask.assert_called()
+        roles = [c.kwargs.get("role") for c in mock_ask.call_args_list]
         self.assertIn("executor", roles)
         self.assertIn("summarize", roles)
-        argv = argv_list[-1]
-        self.assertIn("--json", argv)
-        self.assertIn("--timeout", argv)
-        self.assertIn("300", argv)
-        self.assertIn("--backend", argv)
-        self.assertIn("flash", argv)
+        backends = [c.kwargs.get("backend") for c in mock_ask.call_args_list]
+        self.assertTrue(all(b == "flash" for b in backends if b))
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_run_failed_exit(self, mock_run):
-        mock_run.return_value = _Proc(
-            json.dumps({"ok": False, "error": "no key"}), returncode=1
-        )
+    @patch("app.automation_runner.invoke_agent")
+    def test_run_failed_exit(self, mock_ask):
+        mock_ask.return_value = _fail_result("no key")
         created = self._create(name="失败跑")
         res = self.client.post(
             f"/api/automations/{created['id']}/run", headers=self.headers
@@ -337,9 +339,9 @@ class AutomationApiTests(unittest.TestCase):
         self.assertEqual(row["status"], "failed")
         self.assertIn("no key", row["error"] or "")
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_run_timeout(self, mock_run):
-        mock_run.side_effect = subprocess.TimeoutExpired(cmd="agim", timeout=600)
+    @patch("app.automation_runner.invoke_agent")
+    def test_run_timeout(self, mock_ask):
+        mock_ask.return_value = _fail_result("进程超时（600s）")
         created = self._create(name="超时跑")
         res = self.client.post(
             f"/api/automations/{created['id']}/run", headers=self.headers
@@ -348,9 +350,9 @@ class AutomationApiTests(unittest.TestCase):
         data = self._wait_task_runs(created["id"])
         self.assertIn("超时", data["runs"][0]["error"] or "")
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_run_empty_answer_is_failed(self, mock_run):
-        mock_run.return_value = _Proc(_ok_json("   "))
+    @patch("app.automation_runner.invoke_agent")
+    def test_run_empty_answer_is_failed(self, mock_ask):
+        mock_ask.return_value = _fail_result("无 answer")
         created = self._create(name="空答案")
         res = self.client.post(
             f"/api/automations/{created['id']}/run", headers=self.headers
@@ -372,9 +374,9 @@ class AutomationApiTests(unittest.TestCase):
         finally:
             _running.pop(tid, None)
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_runs_crud_and_isolation(self, mock_run):
-        mock_run.return_value = _Proc(_ok_json("隔离正文"))
+    @patch("app.automation_runner.invoke_agent")
+    def test_runs_crud_and_isolation(self, mock_ask):
+        mock_ask.return_value = _ok_result("隔离正文")
         created = self._create(name="隔离任务")
         run_res = self.client.post(
             f"/api/automations/{created['id']}/run", headers=self.headers
@@ -400,9 +402,9 @@ class AutomationApiTests(unittest.TestCase):
         ids = [r["id"] for r in after.json()["runs"]]
         self.assertNotIn(run_id, ids)
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_runs_keep_task_name_after_task_deleted(self, mock_run):
-        mock_run.return_value = _Proc(_ok_json("快照正文"))
+    @patch("app.automation_runner.invoke_agent")
+    def test_runs_keep_task_name_after_task_deleted(self, mock_ask):
+        mock_ask.return_value = _ok_result("快照正文")
         created = self._create(name="将被删除的任务")
         run_res = self.client.post(
             f"/api/automations/{created['id']}/run", headers=self.headers
@@ -442,9 +444,9 @@ class AutomationApiTests(unittest.TestCase):
             },
         )
 
-    @patch("app.automation_creator.subprocess.run")
-    def test_generate_fallback_four_sections(self, mock_run):
-        mock_run.side_effect = subprocess.TimeoutExpired(cmd="x", timeout=180)
+    @patch("app.automation_runner.invoke_agent")
+    def test_generate_fallback_four_sections(self, mock_ask):
+        mock_ask.return_value = _fail_result("timeout")
         res = self.client.post(
             "/api/automations/generate",
             headers=self.headers,
@@ -466,9 +468,9 @@ class AutomationApiTests(unittest.TestCase):
         listed = self.client.get("/api/automations", headers=self.headers).json()
         self.assertFalse(any(r.get("name") == "生成降级" for r in listed))
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_runner_skipped_lock(self, mock_run):
-        mock_run.return_value = _Proc(_ok_json("x"))
+    @patch("app.automation_runner.invoke_agent")
+    def test_runner_skipped_lock(self, mock_ask):
+        mock_ask.return_value = _ok_result("x")
         created = self._create(name="锁测试")
         tid = created["id"]
         _running[tid] = time.time()
@@ -478,42 +480,113 @@ class AutomationApiTests(unittest.TestCase):
         finally:
             _running.pop(tid, None)
 
-    def test_build_ask_argv_role_executor_and_compat(self):
-        compat = build_ask_argv("hi")
-        self.assertNotIn("--role", compat)
-        self.assertIn("--backend", compat)
-        self.assertEqual(compat[compat.index("--backend") + 1], "flash")
-        empty = build_ask_argv("hi", role="")
-        self.assertNotIn("--role", empty)
-        none = build_ask_argv("hi", role=None)
-        self.assertNotIn("--role", none)
-        exec_argv = build_ask_argv("hi", role="executor")
-        self.assertIn("--role", exec_argv)
-        self.assertEqual(exec_argv[exec_argv.index("--role") + 1], "executor")
+    def test_invoke_agent_role_and_backend(self):
+        captured = []
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_invoke_without_role_does_not_pass_flag(self, mock_run):
-        mock_run.return_value = _Proc(
-            json.dumps({"ok": True, "answer": "x"}), returncode=0
-        )
-        invoke_agim_ask("hi")
-        argv = mock_run.call_args[0][0]
-        self.assertNotIn("--role", argv)
+        class _Fake:
+            answer = "x"
+            error = None
+            usage = {"input_tokens": 1, "output_tokens": 1}
 
-    def test_invoke_timeout_and_fail_helpers(self):
-        with patch(
-            "app.automation_runner.subprocess.run",
-            side_effect=subprocess.TimeoutExpired(cmd="x", timeout=600),
+        def fake_sync(backend_key, prompt, **kwargs):
+            captured.append({"backend": backend_key, "role": kwargs.get("role"), "prompt": prompt})
+            return _Fake()
+
+        with patch("app.automation_runner.run_agent_sync", side_effect=fake_sync):
+            out = invoke_agent("hi")
+            self.assertTrue(out["ok"])
+            self.assertEqual(captured[-1]["role"], "invest")
+            self.assertEqual(captured[-1]["backend"], "flash")
+            invoke_agent("hi", role="")
+            self.assertEqual(captured[-1]["role"], "invest")
+            invoke_agent("hi", role=None)
+            self.assertEqual(captured[-1]["role"], "invest")
+            invoke_agent("hi", role="executor")
+            self.assertEqual(captured[-1]["role"], "executor")
+            invoke_agent("need", backend="auto", role="creator")
+            self.assertEqual(captured[-1]["role"], "creator")
+            self.assertEqual(captured[-1]["backend"], "flash")
+
+    def test_invoke_agent_error_helpers(self):
+        with (
+            patch(
+                "app.automation_runner.run_agent_sync",
+                side_effect=RuntimeError("boom"),
+            ),
+            patch("app.automation_runner.time.sleep"),
         ):
-            out = invoke_agim_ask("hi")
+            out = invoke_agent("hi")
             self.assertFalse(out["ok"])
-            self.assertIn("超时", out["error"])
-        with patch(
-            "app.automation_runner.subprocess.run",
-            return_value=_Proc("", returncode=2),
+            self.assertIn("boom", out["error"])
+
+        class _Empty:
+            answer = "   "
+            error = None
+            usage = None
+
+        with (
+            patch("app.automation_runner.run_agent_sync", return_value=_Empty()),
+            patch("app.automation_runner.time.sleep"),
         ):
-            out = invoke_agim_ask("hi")
+            out = invoke_agent("hi")
             self.assertFalse(out["ok"])
+            self.assertEqual(out["error"], "无 answer")
+
+    @patch("app.automation_runner.time.sleep")
+    @patch("app.automation_runner.run_agent_sync")
+    def test_invoke_agent_retries_empty_answer_then_succeeds(
+        self, mock_run, mock_sleep
+    ):
+        class _Result:
+            def __init__(self, answer):
+                self.answer = answer
+                self.error = None
+                self.usage = None
+
+        mock_run.side_effect = [_Result(""), _Result("   "), _Result("成功")]
+
+        out = invoke_agent("hi", backend="pro", role="executor")
+
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["answer"], "成功")
+        self.assertEqual(mock_run.call_count, 3)
+        self.assertEqual(mock_sleep.call_args_list, [call(2), call(4)])
+
+    @patch("app.automation_runner.time.sleep")
+    @patch("app.automation_runner.run_agent_sync")
+    def test_invoke_agent_retries_empty_answer_until_exhausted(
+        self, mock_run, mock_sleep
+    ):
+        class _Empty:
+            answer = ""
+            error = None
+            usage = None
+
+        mock_run.return_value = _Empty()
+
+        out = invoke_agent("hi")
+
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error"], "无 answer")
+        self.assertEqual(mock_run.call_count, 3)
+        self.assertEqual(mock_sleep.call_args_list, [call(2), call(4)])
+
+    @patch("app.automation_runner.time.sleep")
+    @patch("app.automation_runner.run_agent_sync")
+    def test_invoke_agent_retries_agent_error_then_succeeds(self, mock_run, mock_sleep):
+        class _Success:
+            answer = "成功"
+            error = None
+            usage = None
+
+        mock_run.side_effect = [AgentError("上游暂时不可用"), _Success()]
+
+        out = invoke_agent("hi")
+
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["answer"], "成功")
+        self.assertEqual(mock_run.call_count, 2)
+        self.assertEqual(mock_sleep.call_args_list, [call(2)])
 
 
 if __name__ == "__main__":

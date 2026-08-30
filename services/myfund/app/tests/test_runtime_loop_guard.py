@@ -1,0 +1,308 @@
+# -*- coding: utf-8 -*-
+"""确定性工具去重注入 + 连续相同工具序列循环护栏。"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+os.environ["DB_PATH"] = _db.name
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+
+from app.agent_runtime import (  # noqa: E402
+    DEDUP_PLACEHOLDER,
+    DEDUP_TOOLS,
+    LOOP_GUARD_ANSWER,
+    LOOP_GUARD_FINISH_REASON,
+    LOOP_GUARD_STREAK,
+    _normalize_tool_params,
+    run_agent,
+)
+
+
+def _usage(prompt: int = 10, completion: int = 4) -> dict:
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+        "input_tokens": prompt,
+        "output_tokens": completion,
+    }
+
+
+def _tool_resp(name: str, args: str = "{}", content: str = "先查数据", call_id: str = "call_1"):
+    return {
+        "content": content,
+        "usage": _usage(),
+        "finish_reason": "tool_calls",
+        "tool_calls": [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": args},
+            }
+        ],
+        "model": "fake",
+        "key": "pro",
+    }
+
+
+def _answer_resp(text: str = "终答"):
+    return {
+        "content": text,
+        "usage": _usage(8, 3),
+        "finish_reason": "stop",
+        "tool_calls": None,
+        "model": "fake",
+        "key": "pro",
+    }
+
+
+GUIDE_FULL = "GUIDE-FULL-" + ("X" * 24000)
+WATCH_FULL = "WATCH-FULL-" + ("Y" * 4000)
+
+
+def _tool_contents(messages: list) -> list[str]:
+    return [str(m.get("content") or "") for m in messages if m.get("role") == "tool"]
+
+
+class TestDedupToolConstants(unittest.TestCase):
+    def test_dedup_set_covers_deterministic_and_excludes_realtime(self):
+        expected = {
+            "watchlist_funds",
+            "watchlist_list",
+            "watchlist_groups",
+            "load_analysis_guide",
+            "ifund_detail",
+            "ifund_holdings",
+            "ifund_list",
+            "fund_basic",
+            "fund_portfolio",
+        }
+        self.assertEqual(set(DEDUP_TOOLS), expected)
+        for name in (
+            "quote_a_realtime",
+            "quote_hk_realtime",
+            "quote_us_realtime",
+            "quote_index_realtime",
+            "kline_a_daily",
+            "kline_hk_daily",
+            "web_search",
+            "web_fetch",
+            "web_quote",
+            "news",
+            "moneyflow",
+            "research",
+            "announcements",
+            "stock_dossier",
+            "ifund_trade_dates_latest",
+            "ifund_health",
+            "fund_nav",
+            "ifund_nav",
+        ):
+            self.assertNotIn(name, DEDUP_TOOLS, name)
+        self.assertEqual(LOOP_GUARD_STREAK, 3)
+
+    def test_normalize_params_sorts_and_falls_back(self):
+        self.assertEqual(
+            _normalize_tool_params({"b": 1, "a": 2}),
+            _normalize_tool_params({"a": 2, "b": 1}),
+        )
+        self.assertEqual(_normalize_tool_params({"guide": "fund"}), '{"guide": "fund"}')
+
+        class Boom:
+            def __str__(self) -> str:
+                return "boom-obj"
+
+        self.assertEqual(_normalize_tool_params(Boom()), "boom-obj")
+
+
+class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, queue, handler, **kwargs):
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append([dict(m) for m in messages])
+            if not queue:
+                self.fail("chat_completion 调用次数超过预期")
+            return queue.pop(0)
+
+        defaults = {
+            "role": "executor",
+            "max_iter": 12,
+        }
+        defaults.update(kwargs)
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent("pro", "分析自选基金", **defaults)
+        return result, captured
+
+    async def test_load_analysis_guide_second_call_is_placeholder(self):
+        queue = [
+            _tool_resp("load_analysis_guide", '{"guide":"fund"}', "第一轮", "g1"),
+            _tool_resp("load_analysis_guide", '{"guide":"fund"}', "第二轮", "g2"),
+            _answer_resp("按框架写完。"),
+        ]
+
+        async def handler(name, arguments, allowlist, context=None):
+            self.assertEqual(name, "load_analysis_guide")
+            return GUIDE_FULL, "📚"
+
+        result, captured = await self._run(
+            queue, handler, tools_allowlist=["load_analysis_guide"]
+        )
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "按框架写完。")
+        self.assertEqual(len(captured), 3)
+        first_tools = _tool_contents(captured[1])
+        second_tools = _tool_contents(captured[2])
+        self.assertEqual(first_tools, [GUIDE_FULL])
+        self.assertEqual(len(second_tools), 2)
+        self.assertEqual(second_tools[0], GUIDE_FULL)
+        self.assertEqual(second_tools[1], DEDUP_PLACEHOLDER)
+        self.assertNotEqual(second_tools[1], GUIDE_FULL)
+        self.assertLess(len(second_tools[1]), 200)
+
+    async def test_watchlist_funds_same_args_placeholder(self):
+        args = '{"user_id":15}'
+        queue = [
+            _tool_resp("watchlist_funds", args, "取自选", "w1"),
+            _tool_resp("watchlist_funds", args, "再取自选", "w2"),
+            _answer_resp("自选已齐。"),
+        ]
+
+        async def handler(name, arguments, allowlist, context=None):
+            return WATCH_FULL, "📋"
+
+        result, captured = await self._run(
+            queue, handler, tools_allowlist=["watchlist_funds"]
+        )
+        self.assertIsNone(result.error)
+        tools = _tool_contents(captured[2])
+        self.assertEqual(tools[0], WATCH_FULL)
+        self.assertEqual(tools[1], DEDUP_PLACEHOLDER)
+
+    async def test_quote_a_realtime_not_deduped(self):
+        args = '{"symbol":"600519"}'
+        n = {"i": 0}
+
+        async def handler(name, arguments, allowlist, context=None):
+            self.assertEqual(name, "quote_a_realtime")
+            n["i"] += 1
+            return f"QUOTE-LIVE-{n['i']}", "📈"
+
+        queue = [
+            _tool_resp("quote_a_realtime", args, "查盘", "q1"),
+            _tool_resp("quote_a_realtime", args, "再查盘", "q2"),
+            _answer_resp("行情已更新。"),
+        ]
+        result, captured = await self._run(
+            queue, handler, tools_allowlist=["quote_a_realtime"]
+        )
+        self.assertIsNone(result.error)
+        tools = _tool_contents(captured[2])
+        self.assertEqual(tools, ["QUOTE-LIVE-1", "QUOTE-LIVE-2"])
+        self.assertNotIn(DEDUP_PLACEHOLDER, tools)
+        self.assertEqual(n["i"], 2)
+
+    async def test_identical_rounds_trigger_loop_guard(self):
+        calls = {"n": 0}
+
+        async def always_same(_backend_key, _messages, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] > 8:
+                self.fail("循环护栏未触发")
+            return _tool_resp(
+                "load_analysis_guide",
+                '{"guide":"fund"}',
+                "还要再查",
+                f"loop_{calls['n']}",
+            )
+
+        async def handler(name, arguments, allowlist, context=None):
+            return GUIDE_FULL, "📚"
+
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=always_same),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "穿透分析自选",
+                role="executor",
+                max_iter=100,
+                tools_allowlist=["load_analysis_guide"],
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.finish_reason, LOOP_GUARD_FINISH_REASON)
+        self.assertEqual(result.finish_reason, "loop_guard")
+        self.assertEqual(result.answer, LOOP_GUARD_ANSWER)
+        self.assertIn("提前结束", result.answer)
+        self.assertEqual(calls["n"], LOOP_GUARD_STREAK)
+        self.assertEqual(result.events[-1].kind, "answer")
+        self.assertEqual(len([e for e in result.events if e.kind == "tool"]), 2)
+
+    async def test_normal_single_round_unaffected(self):
+        queue = [
+            _tool_resp("load_analysis_guide", '{"guide":"fund"}', "先读框架", "n1"),
+            _answer_resp("按框架分析完毕。"),
+        ]
+
+        async def handler(name, arguments, allowlist, context=None):
+            return GUIDE_FULL, "📚"
+
+        result, captured = await self._run(
+            queue, handler, tools_allowlist=["load_analysis_guide"]
+        )
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "按框架分析完毕。")
+        self.assertEqual(result.finish_reason, "stop")
+        self.assertEqual(result.tool_calls, ["load_analysis_guide"])
+        self.assertEqual(_tool_contents(captured[1]), [GUIDE_FULL])
+        kinds = [e.kind for e in result.events]
+        self.assertEqual(kinds, ["thinking", "tool", "thinking", "answer"])
+
+    async def test_quote_same_args_different_results_not_loop_guard(self):
+        args = '{"symbol":"600519"}'
+        n = {"i": 0}
+
+        async def always_quote(_backend_key, _messages, **_kwargs):
+            n["i"] += 1
+            if n["i"] > 4:
+                return _answer_resp("行情三轮不同。")
+            return _tool_resp("quote_a_realtime", args, "查盘", f"q{n['i']}")
+
+        async def handler(name, arguments, allowlist, context=None):
+            return f"QUOTE-LIVE-{n['i']}", "📈"
+
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=always_quote),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "茅台现价",
+                role="executor",
+                max_iter=12,
+                tools_allowlist=["quote_a_realtime"],
+            )
+        self.assertIsNone(result.error)
+        self.assertNotEqual(result.finish_reason, LOOP_GUARD_FINISH_REASON)
+        self.assertEqual(result.answer, "行情三轮不同。")
+        self.assertGreaterEqual(n["i"], 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

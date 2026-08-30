@@ -1,41 +1,32 @@
 # -*- coding: utf-8 -*-
-"""Chat 快速诊断：AGIM 诊断通道（bgjob 后台执行）+ 任务状态查询。
+"""Chat 快速诊断：自建 agent_runtime + jobs 后台执行 + 任务状态查询。
 
-- POST /api/chat：MYFUND_AGIM_ENABLED=1 时经 bgjob wrapper 后台执行 agim 诊断，
-  返回 {job_id, log_path}；未启用返回 501。
-- GET /api/chat/jobs/{job_id}：查询 bgjob status（--json）与日志尾部。
-
-agim 诊断入口（2026-08-26 切换为 standalone 脚本 scripts/agim_ask.mjs）：
-  - 脚本直接 import agim 仓库已编译产物（dist/core/llm/registry.js 的
-    loadFromConfig + dist/plugins/agents/agim-agent/factory.js 的
-    nativeAgentAdapter），复用生产 AgentHarness 装配（provider 解析 +
-    工具面 + system prompt），非交互单轮诊断，不依赖 TTY。
-  - 用法：{AGIM_NODE} <scripts>/agim_ask.mjs --prompt '<文本>' --json [--timeout <秒>]
-    stdout 输出单行 JSON：成功 {"ok":true,"answer":"...","tookMs":...}，
-    失败 {"ok":false,"error":"...","stage":"load|run|tool"} 且退出码非 0；
-    任何情况必有输出（stderr 兜底）。
-  - 本模块内层命令已切换为它；bgjob 后台执行链路不变。
+- POST /api/chat：进程内 asyncio 跑 run_agent，事件写入 data/jobs/{id}/log.txt，
+  返回 {job_id, log_path, session_id, model}。
+- GET /api/chat/jobs/{job_id}：读 jobs.job_status / job_tail，解析 [event] JSON。
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import os
 import re
-import shlex
-import subprocess
 import threading
 import time
 import uuid
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Path, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, model_validator
 
 from . import config
+from .analysis_artifacts import detect_analysis_artifact, generate_analysis_artifacts
 from .auth import get_current_user
 from .automation import _row_to_dict, insert_automation, list_automations_summary
 from .db import get_conn
+from .points import get_balance, normalize_usage
 from .uploads import (
     apply_attachments,
     attachments_have_image,
@@ -44,6 +35,7 @@ from .uploads import (
     save_bytes,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"])
 
 
@@ -55,7 +47,7 @@ class AttachmentIn(BaseModel):
 
 class ChatIn(BaseModel):
     # 长消息保护：PRD 未定义 message 长度上限（验收规范取 8000），超长返回 422
-    # （Pydantic 自动校验），避免超长 prompt 打爆 harness / 拖垮 bgjob 日志。
+    # （Pydantic 自动校验），避免超长 prompt 打爆 harness / 拖垮任务日志。
     # 仅附件、无正文时允许空 message（由 attachments 补齐标记）。
     message: str = Field(default="", max_length=8000)
     model: Literal["pro", "flash", "auto"] = Field(
@@ -76,12 +68,35 @@ class ChatIn(BaseModel):
         max_length=8,
         description="已上传附件引用（id=uploads 目录 uuid，服务端映射绝对路径）",
     )
+    ask_user_answer: Optional[str] = Field(
+        default=None,
+        max_length=1000,
+        description="对上一轮 ask_user 澄清卡的点选/自定义回答",
+    )
 
     @model_validator(mode="after")
     def _require_message_or_attachments(self):
-        if not (self.message or "").strip() and not self.attachments:
+        if (
+            not (self.message or "").strip()
+            and not self.attachments
+            and not (self.ask_user_answer or "").strip()
+        ):
             raise ValueError("消息或附件至少提供一项")
         return self
+
+
+ASK_USER_ANSWER_PREFIX = "【澄清回答】"
+
+
+def format_ask_user_reply(answer: str, extra: str = "") -> str:
+    """把澄清点选拼进下一条 user 消息；agent 侧按此前缀识别。"""
+    wrapped = f"{ASK_USER_ANSWER_PREFIX}{str(answer or '').strip()}"
+    extra_text = str(extra or "").strip()
+    if extra_text and extra_text != str(answer or "").strip():
+        if extra_text.startswith(ASK_USER_ANSWER_PREFIX):
+            return extra_text
+        return f"{wrapped}\n{extra_text}"
+    return wrapped
 
 
 CHAT_MODELS = frozenset({"pro", "flash", "auto"})
@@ -104,9 +119,10 @@ def resolve_effective_model(
     model: Optional[str],
     message: str = "",
     attachments=None,
+    user_id: Optional[int] = None,
 ) -> str:
     """消息含图片附件（id 或 [图片附件：] 标记）时强制 vision，覆盖显式 pro/flash。"""
-    if attachments_have_image(attachments) or message_has_image_marker(message):
+    if attachments_have_image(attachments, user_id) or message_has_image_marker(message):
         return "vision"
     return normalize_chat_model(model)
 
@@ -115,6 +131,10 @@ class ChatSessionPatch(BaseModel):
     name: Optional[str] = Field(default=None, max_length=128)
     is_pinned: Optional[bool] = None
     is_archived: Optional[bool] = None
+
+
+_JOB_STATUSES = frozenset({"running", "done", "failed", "stopped"})
+_TERMINAL_SESSION_STATUSES = frozenset({"stopped", "done", "failed"})
 
 
 _GATE_STRICT = re.compile(config.CHAT_GATE_STRICT_RE, re.IGNORECASE)
@@ -134,198 +154,295 @@ def check_input_gate(message: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 class _CircuitBreaker:
-    """连续失败计数熔断：失败数 ≥ threshold 后打开，冷却 cooldown 秒内拒绝新任务；
-    冷却结束后自动半开（计数清零放行探测）；窗口内任一成功（record_success）立即重置计数并关闭。
+    """按用户维度连续失败熔断，避免单个用户连败 503 全站。
+
+    失败数 ≥ threshold 后打开，冷却 cooldown 秒内拒绝该用户新任务；
+    冷却结束后自动半开；窗口内任一成功立即重置该用户计数。
     """
 
     def __init__(self, threshold: int, cooldown: float):
         self._threshold = max(1, int(threshold))
         self._cooldown = max(0.0, float(cooldown))
         self._lock = threading.Lock()
-        self._failures = 0
-        self._open_until = 0.0
+        self._states: dict[str, dict] = {}
 
-    def is_open(self) -> bool:
-        with self._lock:
-            if self._open_until and time.time() >= self._open_until:
-                # 冷却窗口结束：半开复位，计数清零，允许探测请求
-                self._open_until = 0.0
-                self._failures = 0
-            return self._open_until > 0.0
+    def _key(self, key: int | str | None) -> str:
+        return str(key) if key not in (None, "") else "global"
 
-    def record_success(self) -> None:
-        """窗口内一次成功即重置计数（关闭熔断）。"""
-        with self._lock:
-            self._failures = 0
-            self._open_until = 0.0
+    def _state(self, key: str) -> dict:
+        st = self._states.get(key)
+        if st is None:
+            st = {"failures": 0, "open_until": 0.0}
+            self._states[key] = st
+        return st
 
-    def record_failure(self) -> None:
-        """连续失败计数；达到阈值即打开熔断（进入冷却窗口）。"""
+    def is_open(self, key: int | str | None = None) -> bool:
+        k = self._key(key)
         with self._lock:
-            self._failures += 1
-            if self._failures >= self._threshold:
-                self._open_until = time.time() + self._cooldown
+            st = self._state(k)
+            if st["open_until"] and time.time() >= st["open_until"]:
+                st["open_until"] = 0.0
+                st["failures"] = 0
+            return st["open_until"] > 0.0
+
+    def record_success(self, key: int | str | None = None) -> None:
+        k = self._key(key)
+        with self._lock:
+            st = self._state(k)
+            st["failures"] = 0
+            st["open_until"] = 0.0
+
+    def record_failure(self, key: int | str | None = None) -> None:
+        k = self._key(key)
+        with self._lock:
+            st = self._state(k)
+            st["failures"] += 1
+            if st["failures"] >= self._threshold:
+                st["open_until"] = time.time() + self._cooldown
 
 
 _breaker = _CircuitBreaker(config.CHAT_BREAKER_THRESHOLD, config.CHAT_BREAKER_COOLDOWN)
+_log_offsets: dict[str, int] = {}
+_log_buffers: dict[str, str] = {}
+_charged_jobs: set[str] = set()
+_log_io_lock = threading.Lock()
+
+
+def _read_log_incremental(job_id: str, log_path: str) -> str:
+    """按上次 offset 只读新增字节，拼回完整缓冲供解析。"""
+    with _log_io_lock:
+        offset = _log_offsets.get(job_id, 0)
+        try:
+            size = os.path.getsize(log_path)
+        except OSError:
+            return _log_buffers.get(job_id, "")
+        if size < offset:
+            offset = 0
+            _log_buffers[job_id] = ""
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
+                fh.seek(offset)
+                chunk = fh.read()
+                _log_offsets[job_id] = fh.tell()
+        except OSError:
+            return _log_buffers.get(job_id, "")
+        if chunk:
+            _log_buffers[job_id] = _log_buffers.get(job_id, "") + chunk
+        return _log_buffers.get(job_id, "")
 
 
 # ---------------------------------------------------------------------------
-# AGIM 诊断命令拼装与执行
+# 自建 runtime 后台执行
 # ---------------------------------------------------------------------------
 
-def _build_agim_command(
-    slug: str,
-    message: str,
-    symbols: Optional[List[str]],
-    session_key: Optional[str] = None,
-    model: str = "auto",
-) -> str:
-    """拼装 bgjob 后台执行命令。
-
-    形如：<AGIM_HOME>/scripts/bgjob start <slug> -- <内层命令>
-
-    内层命令（2026-08-26 起，standalone 脚本）：
-        {AGIM_NODE} {AGIM_CLI_ENTRY} --prompt '<转义后的消息>' --json --timeout 300
-    agim_ask.mjs 复用生产 AgentHarness（provider 解析 + 工具面 + system prompt），
-    stdout 单行 JSON；bgjob 把 stdout/stderr 追加进任务日志，jobs/{id} 读取尾部。
-    入口路径保留 AGIM_CLI_ENTRY 环境变量覆盖机制；解释器默认 bun（本机 snap node
-    在 stdout 重定向到文件时静默失效），可经 MYFUND_AGIM_NODE 覆盖（见模块顶部）。
-    """
-    prompt = message
-    if symbols:
-        prompt += f"\n\n关联标的: {', '.join(symbols)}"
-    model_norm = normalize_backend(model)
-    bgjob = shlex.quote(config.BGJOB_SCRIPT)
-    entry = shlex.quote(config.AGIM_CLI_ENTRY)
-    runtime = shlex.quote(config.AGIM_NODE)
-    prompt_sq = _shell_squote(prompt)
-    backend_flag = f" --backend {shlex.quote(model_norm)}"
-    # M3-06 崩溃自恢复重试：内层脚本对 agim 命令做 ≤ CHAT_RETRY_MAX 次（含首次）重投，
-    # 指数退避 CHAT_RETRY_BASE_BACKOFF 秒（2s/4s/8s）；每次 attempt/backoff/失败原因
-    # 都 echo 进 bgjob 任务日志；全部失败则最终退出码非 0，bgjob 将任务置为 failed。
-    # 内层脚本整体作为单个 argv 传给 bash -c，避免 shell=True 下被外层 shell 拆断；
-    # prompt 用 POSIX 单引号转义（_shell_squote），再经 shlex.quote 包进 bash -c，
-    # 双层转义下任意字符（含单引号/反引号/美元符号 $）均安全。
-    retry_script = """echo '[myfund] diagnosis queued'
-echo 'job: {slug}'
-echo '[myfund] model: {model}'
-echo 'prompt: ' {prompt_sq}
-attempt=1; max_attempts={max_attempts}; backoff={base_backoff}
-while true; do
-  echo "[myfund] attempt ${attempt}/$max_attempts starting"
-  {runtime} {entry} --prompt {prompt_sq} --json --timeout 300{session_flag}{backend_flag}
-  rc=$?
-  if [ $rc -eq 0 ]; then
-    echo "[myfund] attempt ${attempt}/$max_attempts ok"
-    break
-  fi
-  echo "[myfund] attempt ${attempt}/$max_attempts failed, reason: exit_code=${rc}"
-  if [ $attempt -ge $max_attempts ]; then
-    echo '[myfund] all attempts exhausted, final status: failed'
-    exit $rc
-  fi
-  echo "[myfund] retry attempt $((attempt+1)) in ${backoff}s (exponential backoff)"
-  sleep $backoff
-  attempt=$((attempt+1)); backoff=$((backoff*2))
-done
-echo '[myfund] agim ask done'
-""".replace("{slug}", slug).replace("{prompt_sq}", prompt_sq).replace(
-        "{max_attempts}", str(config.CHAT_RETRY_MAX)
-    ).replace("{base_backoff}", str(config.CHAT_RETRY_BASE_BACKOFF)).replace(
-        "{runtime}", runtime
-    ).replace("{entry}", entry).replace(
-        "{session_flag}",
-        f" --session {shlex.quote(session_key)}" if session_key else "",
-    ).replace("{backend_flag}", backend_flag).replace("{model}", model_norm)
-    return (
-        f"{bgjob} start {shlex.quote(slug)} -- "
-        f"bash -c {shlex.quote(retry_script)}"
-    )
-
-
-def _shell_squote(s: str) -> str:
-    """POSIX 单引号转义：任意字符串可安全嵌入 shell 单引号上下文。"""
-    return "'" + s.replace("'", "'\\''") + "'"
-
-
-_JOB_ID_RE = re.compile(r"Started job ([A-Za-z0-9_.\-]{8,})")
-
-
-def _extract_job_id(output: str) -> Optional[str]:
-    """从 bgjob start 输出提取真实 job id（形如 20260825-...-<name>-<rand>）。"""
-    for line in output.splitlines():
-        m = _JOB_ID_RE.search(line)
-        if m:
-            return m.group(1)
-    return None
+def _agent_persona_from_user(user: dict) -> str:
+    """从当前用户的 JSON 偏好中读取 invest 聊天 persona；缺失或非法值返回空串。"""
+    raw = user.get("preferences")
+    try:
+        preferences = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return ""
+    persona = preferences.get("agent_persona") if isinstance(preferences, dict) else None
+    return persona.strip() if isinstance(persona, str) else ""
 
 
 def _resolve_log_path(job_id: str) -> str:
-    """bgjob 日志路径（按优先级探测）：<root>/<job_id>/log.txt → 目录形态 → 旧式文件。"""
-    candidates = [
-        os.path.join(config.BGJOB_DATA_DIR, job_id, "log.txt"),
-        os.path.join(config.BGJOB_DATA_DIR, f"{job_id}.log"),
-        os.path.join(config.BGJOB_DATA_DIR, job_id, "job.log"),
-    ]
-    for path in candidates:
-        if os.path.isfile(path):
-            return path
-    return candidates[0]
+    """自建 jobs 日志路径：{MYFUND_JOB_DATA_DIR}/{job_id}/log.txt。"""
+    from .jobs import JobError, job_paths
+
+    try:
+        log_path, _ = job_paths(job_id)
+        return str(log_path)
+    except JobError:
+        return str(config.MYFUND_JOB_DATA_DIR / job_id / "log.txt")
 
 
-def run_agim_diagnosis(
+def _write_event_lines(log_path, ev) -> None:
+    """追加 ``[event] {json}`` 行；轮询端解析后放入 status.events。"""
+    from .jobs import _append_log
+
+    payload = json.dumps(ev.as_dict() if hasattr(ev, "as_dict") else ev, ensure_ascii=False)
+    _append_log(log_path, f"[event] {payload}")
+
+
+async def _run_chat_agent_job(
+    handle,
+    *,
+    message: str,
+    symbols: Optional[List[str]],
+    model: str,
+    persona: Optional[str],
+    user_id: Optional[int],
+    image_paths: Optional[List[str]],
+    history: Optional[List[dict]] = None,
+) -> int:
+    from .agent_orchestrator import run_deep_research, should_deep_research
+    from .agent_runtime import AgentEvent, run_agent
+    from .automation_runner import charge_llm_result
+    from .jobs import _append_log
+
+    prompt = message
+    if symbols:
+        prompt += f"\n\n关联标的: {', '.join(symbols)}"
+    runtime_key = "flash" if model == "auto" else model
+    deep = should_deep_research(prompt)
+    _append_log(handle.log_path, "[myfund] diagnosis queued")
+    _append_log(handle.log_path, f"job: {handle.job_id}")
+    _append_log(handle.log_path, f"[myfund] model: {runtime_key}")
+    _append_log(handle.log_path, f"[myfund] mode: {'deep_research' if deep else 'single'}")
+    _append_log(handle.log_path, f"prompt: {prompt}")
+
+    def on_event(ev: AgentEvent) -> None:
+        _write_event_lines(handle.log_path, ev)
+
+    max_attempts = max(1, int(config.CHAT_RETRY_MAX))
+    backoff = max(1, int(config.CHAT_RETRY_BASE_BACKOFF))
+    result = None
+    last_error = ""
+    for attempt in range(1, max_attempts + 1):
+        _append_log(
+            handle.log_path,
+            f"[myfund] attempt {attempt}/{max_attempts} starting",
+        )
+        try:
+            ctx = {"user_id": user_id} if user_id is not None else None
+            if deep:
+                result = await run_deep_research(
+                    runtime_key,
+                    prompt,
+                    history=history,
+                    context=ctx,
+                    role="invest",
+                    persona=persona,
+                    symbols=symbols,
+                    on_event=on_event,
+                )
+            else:
+                result = await run_agent(
+                    runtime_key,
+                    prompt,
+                    role="invest",
+                    persona=persona,
+                    symbols=symbols,
+                    image_paths=image_paths,
+                    history=history,
+                    context=ctx,
+                    max_iter=100,  # 金融分析（如 10 只基金穿透体检）需大量工具轮次，避免截断只剩开场白
+                    on_event=on_event,
+                )
+        except Exception as exc:
+            last_error = str(exc)[:400]
+            logger.exception("chat agent crashed job=%s", handle.job_id)
+            _write_event_lines(
+                handle.log_path,
+                AgentEvent(kind="error", text=last_error),
+            )
+            result = None
+        if result is not None and not result.error:
+            _append_log(
+                handle.log_path,
+                f"[myfund] attempt {attempt}/{max_attempts} ok",
+            )
+            break
+        reason = (result.error if result is not None else last_error) or "unknown"
+        if result is not None:
+            # 运行时已收口的失败（门禁 / LLMError）不再重试，只对未捕获崩溃重投。
+            if result.finish_reason == "gate":
+                _append_log(handle.log_path, f"[myfund] gate denied: {reason}")
+            else:
+                _append_log(
+                    handle.log_path,
+                    f"[myfund] attempt {attempt}/{max_attempts} failed, reason: {reason}",
+                )
+            break
+        _append_log(
+            handle.log_path,
+            f"[myfund] attempt {attempt}/{max_attempts} failed, reason: {reason}",
+        )
+        if attempt >= max_attempts:
+            _append_log(handle.log_path, "[myfund] all attempts exhausted, final status: failed")
+            break
+        _append_log(
+            handle.log_path,
+            f"[myfund] retry attempt {attempt + 1} in {backoff}s (exponential backoff)",
+        )
+        await asyncio.sleep(backoff)
+        backoff *= 2
+
+    if result is None:
+        _append_log(handle.log_path, f"[jobs] failed: {last_error or 'agent crashed'}")
+        return 1
+
+    payload = {
+        "ok": not bool(result.error) and bool(result.answer),
+        "answer": result.answer or "",
+        "error": result.error or "",
+        "model": runtime_key,
+        "usage": result.usage,
+        "events": [e.as_dict() for e in result.events],
+        "tool_calls": result.tool_calls,
+        "finish_reason": result.finish_reason,
+    }
+    _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
+    if user_id is not None and payload["ok"]:
+        charge_llm_result(user_id, payload, prompt, handle.job_id)
+        from .memory import schedule_turn_distill
+
+        schedule_turn_distill(
+            user_id, message, result.answer or "", source=handle.job_id
+        )
+    if result.error and not result.answer:
+        return 1
+    return 0
+
+
+def start_chat_job(
     message: str,
     symbols: Optional[List[str]] = None,
     session_key: Optional[str] = None,
     model: str = "auto",
+    persona: Optional[str] = None,
+    user_id: Optional[int] = None,
+    image_paths: Optional[List[str]] = None,
+    history: Optional[List[dict]] = None,
 ) -> dict:
-    """构造 bgjob 命令并后台执行，返回 {job_id, log_path, ...}。
+    """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。
 
-    MYFUND_AGIM_ENABLED != 1 时抛 501；bgjob wrapper 缺失时抛 503；
     熔断打开（M3-07）时抛 503「服务暂不可用，请稍后再试」且不创建 job。
     """
-    # M3-07 熔断闸门：连续失败 ≥ 阈值且处于冷却窗口内 → 拒绝新任务（不创建 job）
-    if _breaker.is_open():
+    from .jobs import JobError, spawn_coro_job
+
+    if _breaker.is_open(user_id):
         raise HTTPException(status_code=503, detail="服务暂不可用，请稍后再试")
-    if not config.MYFUND_AGIM_ENABLED:
-        raise HTTPException(
-            status_code=501,
-            detail=(
-                "AGIM 诊断通道未启用：请设置 MYFUND_AGIM_ENABLED=1"
-                "（并确认 AGIM_HOME 下已安装 bgjob wrapper，即先执行 agim start）后重试。"
-            ),
-        )
-    if not os.path.isfile(config.BGJOB_SCRIPT):
-        raise HTTPException(
-            status_code=503,
-            detail=f"bgjob wrapper 不存在: {config.BGJOB_SCRIPT}（请先执行 agim start 安装）",
-        )
 
     slug = f"myfund-dx-{uuid.uuid4().hex}"
     model_norm = normalize_backend(model)
-    command = _build_agim_command(
-        slug, message, symbols, session_key=session_key, model=model_norm
-    )
-    try:
-        proc = subprocess.run(
-            command, shell=True, capture_output=True, text=True, timeout=15
-        )
-    except subprocess.TimeoutExpired:
-        raise HTTPException(status_code=502, detail="bgjob 启动超时（15s）")
-    except OSError as exc:
-        raise HTTPException(status_code=502, detail=f"bgjob 启动失败: {exc}")
 
-    output = (proc.stdout or "") + (proc.stderr or "")
-    job_id = _extract_job_id(output) or slug
+    async def _factory(handle):
+        return await _run_chat_agent_job(
+            handle,
+            message=message,
+            symbols=symbols,
+            model=model_norm,
+            persona=persona,
+            user_id=user_id,
+            image_paths=image_paths,
+            history=history,
+        )
+
+    try:
+        handle = spawn_coro_job(slug, _factory)
+    except JobError as exc:
+        raise HTTPException(status_code=502, detail=f"任务启动失败: {exc}") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=f"任务启动失败: {exc}") from exc
+
     return {
-        "job_id": job_id,
+        "job_id": handle.job_id,
         "slug": slug,
-        "log_path": _resolve_log_path(job_id),
+        "log_path": str(handle.log_path),
         "model": model_norm,
-        # command / raw_output 含完整 prompt 与 shell 命令，不回给客户端
-        "_command": command,
-        "_raw_output": output,
+        "session_key": session_key,
     }
 
 
@@ -379,13 +496,40 @@ def _insert_chat_message(conn, session_id: int, role: str, content: str, events=
     )
 
 
+HISTORY_FETCH_LIMIT = 20
+
+
+def _load_session_history(conn, session_id: int, limit: int = HISTORY_FETCH_LIMIT) -> list:
+    """取该 session 最近 N 条 user/assistant 文本轮（按 id 倒序再正序）。
+
+    当前 user 消息在 start_chat_job 之后才入库，因此此处天然不含本轮。
+    assistant.content 是终答文本（events 列不注入）。
+    """
+    _ensure_chat_message_table(conn)
+    rows = conn.execute(
+        "SELECT role, content FROM chat_message "
+        "WHERE session_id = ? AND role IN ('user', 'assistant') "
+        "ORDER BY id DESC LIMIT ?",
+        (session_id, max(1, int(limit))),
+    ).fetchall()
+    history = []
+    for row in reversed(rows):
+        role = str(row["role"] or "").strip()
+        content = row["content"]
+        if role not in ("user", "assistant"):
+            continue
+        if not isinstance(content, str) or not content.strip():
+            continue
+        history.append({"role": role, "content": content})
+    return history
+
+
 @router.post("/api/chat/upload", status_code=200)
 async def chat_upload(
     file: UploadFile = File(...),
     user: dict = Depends(get_current_user),
 ):
     """multipart 上传对话附件：校验类型/大小后以 uuid 文件名落盘。"""
-    _ = user
     chunks: list[bytes] = []
     total = 0
     limit = int(config.UPLOAD_MAX_BYTES)
@@ -397,7 +541,7 @@ async def chat_upload(
         if total > limit:
             raise HTTPException(status_code=413, detail="文件超过 20MB 上限")
         chunks.append(piece)
-    return save_bytes(b"".join(chunks), file.filename, file.content_type)
+    return save_bytes(b"".join(chunks), file.filename, file.content_type, user["id"])
 
 
 @router.get("/api/chat/uploads/{file_id}")
@@ -406,26 +550,31 @@ def chat_upload_file(
     user: dict = Depends(get_current_user),
 ):
     """按 uuid 取回已上传文件（鉴权；id 不可猜测）。"""
-    _ = user
-    path = resolve_upload_path(file_id)
+    path = resolve_upload_path(file_id, user["id"])
     if path is None:
         raise HTTPException(status_code=404, detail="附件不存在")
     return FileResponse(path, filename=path.name)
 
 
 @router.post("/api/chat", status_code=202)
-def chat(body: ChatIn, user: dict = Depends(get_current_user)):
-    """发起 AGIM 快速诊断（后台执行，立即返回 job id / 日志路径 / session_id）。"""
-    denied = check_input_gate(body.message)
+async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
+    """发起快速诊断（进程内 agent，立即返回 job id / 日志路径 / session_id）。"""
+    if get_balance(user["id"]) <= 0:
+        raise HTTPException(status_code=402, detail="点数不足，请联系管理员或稍后再试")
+    denied = check_input_gate(body.message) or check_input_gate(body.ask_user_answer or "")
     if denied:
         raise HTTPException(status_code=400, detail=denied)
 
     att_payload = [a.model_dump() for a in (body.attachments or [])]
-    stored_message, has_image = apply_attachments(body.message, att_payload)
+    seed_message = body.message
+    if not (seed_message or "").strip() and (body.ask_user_answer or "").strip():
+        seed_message = body.ask_user_answer.strip()
+    stored_message, has_image = apply_attachments(seed_message, att_payload, user["id"])
     if not has_image:
-        has_image = attachments_have_image(att_payload)
+        has_image = attachments_have_image(att_payload, user["id"])
     symbols_s = ",".join(body.symbols) if body.symbols else None
     session_id: Optional[int] = None
+    history: list = []
     with get_conn() as conn:
         if body.session_id is not None:
             _ensure_chat_session_columns(conn)
@@ -436,6 +585,7 @@ def chat(body: ChatIn, user: dict = Depends(get_current_user)):
             if row is None:
                 raise HTTPException(status_code=404, detail="会话不存在")
             session_id = int(row["id"])
+            history = _load_session_history(conn, session_id)
         else:
             _ensure_chat_session_columns(conn)
             cur = conn.execute(
@@ -453,12 +603,30 @@ def chat(body: ChatIn, user: dict = Depends(get_current_user)):
             )
             session_id = int(cur.lastrowid)
 
+    if (body.ask_user_answer or "").strip():
+        stored_message = format_ask_user_reply(body.ask_user_answer, body.message)
+        if session_id:
+            mark_ask_user_answered(session_id, body.ask_user_answer.strip())
+
     session_key = f"myfund-{session_id}"
     prompt_message = _with_automations_context(user["id"], stored_message)
-    chat_model = resolve_effective_model(body.model, stored_message, att_payload)
-    result = run_agim_diagnosis(
-        prompt_message, body.symbols, session_key=session_key, model=chat_model
+    chat_model = resolve_effective_model(
+        body.model, stored_message, att_payload, user_id=user["id"]
     )
+    persona = _agent_persona_from_user(user)
+    from .agent_runtime import extract_image_paths
+
+    image_paths = extract_image_paths(stored_message)
+    diagnosis_kwargs = {
+        "session_key": session_key,
+        "model": chat_model,
+        "user_id": user["id"],
+        "image_paths": image_paths or None,
+        "history": history or None,
+    }
+    if persona:
+        diagnosis_kwargs["persona"] = persona
+    result = start_chat_job(prompt_message, body.symbols, **diagnosis_kwargs)
     with get_conn() as conn:
         conn.execute(
             "UPDATE chat_session SET job_id = ?, message = ?, symbols = ?, "
@@ -474,71 +642,43 @@ def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     }
 
 
-_STATUS_MAP = {
-    "running": "running",
-    "paused": "paused",
-    "completed": "done",
-    "failed": "failed",
-    "killed": "failed",
-}
-
-
-def _parse_status(text: str, returncode: int) -> str:
-    """解析 bgjob status --json 输出；失败回退文本启发式。"""
-    if returncode != 0:
-        return "not_found"
-    try:
-        meta = json.loads(text)
-        return _STATUS_MAP.get(meta.get("status", ""), "ok")
-    except (ValueError, TypeError):
-        pass
-    low = text.lower()
-    if "running" in low or "active" in low:
-        return "running"
-    if "completed" in low or "done" in low or "finished" in low:
-        return "done"
-    if "failed" in low or "killed" in low:
-        return "failed"
-    if "not found" in low or "no such" in low or "unknown" in low:
-        return "not_found"
-    return "ok"
-
-
 @router.get("/api/chat/jobs/{job_id}")
-def chat_job_status(
+async def chat_job_status(
     job_id: str = Path(..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_.\-]+$"),
     user: dict = Depends(get_current_user),
 ):
-    """查询 bgjob 后台任务状态（bgjob status --json + 日志尾部）。
+    """查询自建 jobs 后台任务状态（job_status + 日志尾部）。
 
-    验收轮 C 修正：任务归属校验前置——按 chat_session.user_id 与当前登录用户比对，
-    非本人一律 404（与「任务不存在」同文案，不泄露存在性）。此后才查询 bgjob 状态。
+    任务归属校验前置——按 chat_session.user_id 与当前登录用户比对，
+    非本人一律 404（与「任务不存在」同文案，不泄露存在性）。
     """
+    from .jobs import job_status, job_tail
+
+    session_message = ""
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT id FROM chat_session WHERE job_id = ? AND user_id = ?",
+            "SELECT id, message, status FROM chat_session WHERE job_id = ? AND user_id = ?",
             (job_id, user["id"]),
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="诊断任务不存在")
     session_id = int(row["id"])
-    try:
-        proc = subprocess.run(
-            f"{shlex.quote(config.BGJOB_SCRIPT)} status {shlex.quote(job_id)} --json",
-            shell=True,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise HTTPException(status_code=502, detail=f"bgjob status 查询失败: {exc}")
+    session_message = row["message"] or ""
+    session_status = row["status"] if "status" in row.keys() else None
+    meta = await job_status(job_id)
+    status = str(meta.get("status") or "not_found")
+    if status not in _JOB_STATUSES:
+        status = "not_found"
 
-    text = (proc.stdout or "") + (proc.stderr or "")
-    status = _parse_status(text, proc.returncode)
-
-    # 验收轮 A 修正：未知 job_id 直接 404（此前返回 200 + status=not_found）
     if status == "not_found":
-        raise HTTPException(status_code=404, detail="诊断任务不存在")
+        resolved = _resolve_missing_job(job_id, session_id, session_status)
+        if resolved is None:
+            raise HTTPException(status_code=404, detail="诊断任务不存在")
+        return resolved
+
+    # 用户已显式停止：即使磁盘 status.json 仍为 running（重启残留），对外一律终态 stopped
+    if session_status == "stopped":
+        status = "stopped"
 
     # 验收轮 B（M3-06/M3-07）：job 进入终态时回写 chat_session.status（done/failed），
     # 不再停留在创建时快照；同时把终态计入熔断计数（failed +1 / done 重置）。
@@ -554,27 +694,48 @@ def chat_job_status(
                     (status, row["id"]),
                 )
                 if status == "failed":
-                    _breaker.record_failure()
-                else:
-                    _breaker.record_success()
+                    _breaker.record_failure(user["id"])
+                elif status == "done":
+                    _breaker.record_success(user["id"])
 
-    log_path = _resolve_log_path(job_id)
-    log_tail = None
+    first_done = bool(
+        status == "done"
+        and session_status != "done"
+        and job_id not in _charged_jobs
+    )
+
+    log_path = meta.get("log_path") or _resolve_log_path(job_id)
+    log_tail = job_tail(job_id, n=20) or None
     answer = None
     events = []
     job_model = None
-    if os.path.isfile(log_path):
+    usage = None
+    if log_path and os.path.isfile(log_path):
         try:
-            with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-                full_log = f.read()
-            lines = full_log.splitlines(keepends=True)
-            log_tail = "".join(lines[-20:])
+            full_log = _read_log_incremental(job_id, log_path)
             parsed = _extract_payload_from_log(full_log)
             answer = parsed.get("answer")
             events = parsed.get("events") or []
             job_model = parsed.get("model") or _extract_model_from_log(full_log)
+            usage = parsed.get("usage")
         except OSError:
-            log_tail = None
+            pass
+
+    if first_done and answer:
+        from .automation_runner import charge_llm_result
+
+        _charged_jobs.add(job_id)
+        charge_llm_result(
+            user["id"],
+            {
+                "ok": True,
+                "answer": answer,
+                "usage": usage,
+                "model": job_model or "flash",
+            },
+            session_message,
+            job_id,
+        )
 
     proposal_id = None
     proposal = None
@@ -594,23 +755,73 @@ def chat_job_status(
                 }
             )
 
-    clarification = None
+    ask_user = None
     if status == "done" and answer:
-        clarification = extract_ask_user(answer)
-        if clarification:
+        parsed_ask = extract_ask_user(answer)
+        if parsed_ask:
+            persisted_ask = _session_ask_user_event(session_id) if session_id else None
+            same_question = bool(
+                persisted_ask
+                and persisted_ask.get("question") == parsed_ask.get("question")
+            )
+            ask_user = _ask_user_view(
+                parsed_ask,
+                answered=bool(same_question and (persisted_ask or {}).get("answered")),
+            )
             events = list(events or [])
-            if not any(
-                isinstance(ev, dict) and ev.get("kind") == "clarification" for ev in events
-            ):
+            existing_clar = next(
+                (
+                    ev
+                    for ev in events
+                    if isinstance(ev, dict)
+                    and ev.get("kind") in ("clarification", "ask_user")
+                ),
+                None,
+            )
+            if existing_clar is None:
                 events.append(
                     {
                         "kind": "clarification",
-                        "question": clarification["question"],
-                        "choices": clarification["choices"],
-                        "allow_custom": clarification["allow_custom"],
-                        "text": clarification["question"],
+                        "question": ask_user["question"],
+                        "choices": ask_user["choices"],
+                        "allow_custom": ask_user["allow_custom"],
+                        "answered": ask_user["answered"],
+                        "text": ask_user["question"],
                     }
                 )
+            else:
+                existing_clar["answered"] = ask_user["answered"]
+                existing_clar.setdefault("question", ask_user["question"])
+                existing_clar.setdefault("choices", ask_user["choices"])
+                existing_clar.setdefault("allow_custom", ask_user["allow_custom"])
+    if ask_user is None and session_id:
+        latest_ask = _session_ask_user_event(session_id)
+        # 当前 job 没有自己的 ask_user 时，只回传尚未回答的卡片，避免已答状态贴到新消息
+        if latest_ask and not latest_ask.get("answered"):
+            ask_user = latest_ask
+    clarification = (
+        {
+            "question": ask_user["question"],
+            "choices": ask_user["choices"],
+            "allow_custom": ask_user["allow_custom"],
+        }
+        if ask_user
+        else None
+    )
+
+    artifact = _session_artifact_event(session_id)
+    if artifact is None and status == "done" and answer and detect_analysis_artifact(answer, events):
+        try:
+            artifact = generate_analysis_artifacts(
+                user["id"], session_id, session_message, answer
+            )
+        except Exception:
+            # 产物是回答的增强能力，生成失败不应让已完成的 chat 变成失败。
+            artifact = None
+    if artifact is not None:
+        events = list(events or [])
+        if _artifact_from_events(events) is None:
+            events.append({"kind": "artifact", **artifact})
 
     display_answer = strip_display_json(answer) if answer else answer
 
@@ -628,16 +839,18 @@ def chat_job_status(
         "job_id": job_id,
         "session_id": session_id,
         "status": status,
-        "log_path": log_path,
         "log_tail": log_tail,
         "answer": display_answer,
         "events": events,
-        "raw_output": text,
     }
     if job_model:
         payload["model"] = job_model
     if clarification:
         payload["clarification"] = clarification
+    if ask_user:
+        payload["ask_user"] = ask_user
+    if artifact:
+        payload["artifact"] = artifact
     if proposal_id is not None:
         payload["proposal_id"] = proposal_id
         payload["proposal"] = proposal
@@ -664,10 +877,8 @@ def _is_automation_session(row, conn=None) -> bool:
             "SELECT status FROM automation_task WHERE id = ?",
             (int(aid),),
         ).fetchone()
-        if task is not None and (task["status"] or "") in _AUTOMATION_ACTIVE:
-            return True
         if task is not None:
-            return True
+            return (task["status"] or "") in _AUTOMATION_ACTIVE
     name = (row["name"] if "name" in keys else "") or ""
     message = (row["message"] if "message" in keys else "") or ""
     blob = f"{name} {message}"
@@ -684,6 +895,7 @@ def _session_list_item(row, preview: Optional[str], conn=None) -> dict:
     if "updated_at" in row.keys():
         updated = row["updated_at"]
     updated = updated or row["created_at"]
+    status = row["status"] if "status" in row.keys() else None
     return {
         "id": int(row["id"]),
         "name": name,
@@ -693,6 +905,7 @@ def _session_list_item(row, preview: Optional[str], conn=None) -> dict:
         "is_archived": bool(archived),
         "last_message_preview": _clip_text(preview or message),
         "is_automation": _is_automation_session(row, conn),
+        "status": status,
     }
 
 
@@ -707,6 +920,46 @@ def _get_owned_session(conn, session_id: int, user_id: int):
     return row
 
 
+def _mark_session_stopped(session_id: int) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE chat_session SET status = ?, updated_at = datetime('now') WHERE id = ?",
+            ("stopped", session_id),
+        )
+
+
+def _missing_job_payload(
+    job_id: str,
+    session_id: int,
+    status: str,
+    *,
+    stopped_by: Optional[str] = None,
+) -> dict:
+    payload = {
+        "job_id": job_id,
+        "session_id": session_id,
+        "status": status,
+        "log_path": None,
+        "log_tail": None,
+        "answer": None,
+        "events": [],
+    }
+    if stopped_by:
+        payload["stopped_by"] = stopped_by
+    return payload
+
+
+def _resolve_missing_job(job_id: str, session_id: int, session_status: Optional[str]) -> Optional[dict]:
+    """job 已不在进程内 registry（重启僵尸 / 已停）时，把会话落到终态并返回，避免 404 卡轮询。"""
+    if session_status == "running":
+        _mark_session_stopped(session_id)
+        return _missing_job_payload(job_id, session_id, "stopped", stopped_by="zombie")
+    if session_status in _TERMINAL_SESSION_STATUSES:
+        stopped_by = "zombie" if session_status == "stopped" else None
+        return _missing_job_payload(job_id, session_id, session_status, stopped_by=stopped_by)
+    return None
+
+
 @router.get("/api/chat/sessions")
 def chat_sessions_list(user: dict = Depends(get_current_user)):
     """当前用户会话列表：默认排除已归档，置顶优先、再按更新时间倒序。"""
@@ -714,20 +967,20 @@ def chat_sessions_list(user: dict = Depends(get_current_user)):
         _ensure_chat_session_columns(conn)
         _ensure_chat_message_table(conn)
         rows = conn.execute(
-            "SELECT * FROM chat_session WHERE user_id = ? AND COALESCE(is_archived, 0) = 0 "
-            "ORDER BY COALESCE(is_pinned, 0) DESC, "
-            "COALESCE(updated_at, created_at) DESC, id DESC",
+            "SELECT s.*, ("
+            "  SELECT m.content FROM chat_message m "
+            "  WHERE m.session_id = s.id AND m.role IN ('user', 'assistant') "
+            "  ORDER BY m.id DESC LIMIT 1"
+            ") AS preview "
+            "FROM chat_session s "
+            "WHERE s.user_id = ? AND COALESCE(s.is_archived, 0) = 0 "
+            "ORDER BY COALESCE(s.is_pinned, 0) DESC, "
+            "COALESCE(s.updated_at, s.created_at) DESC, s.id DESC",
             (user["id"],),
         ).fetchall()
         items = []
         for row in rows:
-            last = conn.execute(
-                "SELECT content FROM chat_message "
-                "WHERE session_id = ? AND role IN ('user', 'assistant') "
-                "ORDER BY id DESC LIMIT 1",
-                (row["id"],),
-            ).fetchone()
-            preview = last["content"] if last is not None else None
+            preview = row["preview"] if "preview" in row.keys() else None
             items.append(_session_list_item(row, preview, conn))
     return items
 
@@ -786,6 +1039,44 @@ def chat_session_delete(
     return None
 
 
+@router.post("/api/chat/sessions/{session_id}/stop")
+async def chat_session_stop(
+    session_id: int = Path(..., ge=1),
+    user: dict = Depends(get_current_user),
+):
+    """停止会话：尽力取消进程内 job，无论成败都把 chat_session 置为 stopped（幂等）。"""
+    from .jobs import job_stop
+
+    with get_conn() as conn:
+        row = _get_owned_session(conn, session_id, user["id"])
+        job_id = row["job_id"] if "job_id" in row.keys() else None
+
+    job_stopped = False
+    if job_id:
+        try:
+            job_stopped = bool(await job_stop(str(job_id)))
+        except Exception:
+            logger.exception("job_stop failed session_id=%s job_id=%s", session_id, job_id)
+            job_stopped = False
+
+    _mark_session_stopped(session_id)
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "status": "stopped",
+        "job_stopped": job_stopped,
+    }
+
+
+@router.get("/api/chat/status")
+async def chat_job_status_query(
+    job_id: str = Query(..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_.\-]+$"),
+    user: dict = Depends(get_current_user),
+):
+    """轮询别名：GET /api/chat/status?job_id=…，与 GET /api/chat/jobs/{job_id} 同契约。"""
+    return await chat_job_status(job_id, user)
+
+
 @router.get("/api/chat/sessions/{session_id}")
 def chat_session_history(
     session_id: int = Path(..., ge=1),
@@ -818,6 +1109,7 @@ def chat_session_history(
                 "role": m["role"],
                 "content": m["content"],
                 "events": ev or [],
+                "artifact": _artifact_from_events(ev if isinstance(ev, list) else []),
                 "created_at": m["created_at"],
             }
         )
@@ -867,9 +1159,22 @@ def _reason_texts_related(a: str, b: str) -> bool:
 
 def _is_reason_event(ev: dict) -> bool:
     kind = str((ev or {}).get("kind") or (ev or {}).get("type") or "")
-    if kind in ("op", "tool", "skill", "agent", "proposal", "clarification", "denied"):
+    if kind in (
+        "op",
+        "tool",
+        "skill",
+        "agent",
+        "proposal",
+        "clarification",
+        "ask_user",
+        "todo",
+        "todo_step",
+        "denied",
+        "answer",
+        "error",
+    ):
         return False
-    if kind in ("reason", "reflect", "status", "think"):
+    if kind in ("reason", "reflect", "status", "think", "thinking"):
         return True
     text = str((ev or {}).get("text") or "")
     return bool(text) and not (
@@ -906,6 +1211,9 @@ def _merge_reason_event(prev: dict, ev: dict) -> dict:
 def _upsert_activity_event(events: list, ev: dict) -> None:
     if not isinstance(ev, dict) or _is_placeholder_event(ev):
         return
+    kind = str(ev.get("kind") or ev.get("type") or "")
+    if kind == "answer":
+        return
     last = events[-1] if events else None
     if (
         isinstance(last, dict)
@@ -928,8 +1236,11 @@ def _compact_activity_events(events) -> list:
     return out
 
 
-def _parse_agim_event_line(raw: str) -> Optional[dict]:
-    payload = raw[len("[agim_ask] event ") :].strip()
+def _parse_event_line(raw: str) -> Optional[dict]:
+    text = (raw or "").strip()
+    if not text.startswith("[event] "):
+        return None
+    payload = text[len("[event] ") :].strip()
     if not payload:
         return None
     if payload.startswith("{"):
@@ -953,18 +1264,19 @@ def _extract_model_from_log(log_text: str) -> Optional[str]:
 
 
 def _extract_payload_from_log(log_text: str) -> dict:
-    """从 bgjob 日志中提取最后一次 {"ok":true,"answer":...} 及 events。
+    """从 jobs 日志中提取最后一次 {"ok":true,"answer":...} 及 events。
 
-    实时阶段：解析 [agim_ask] event JSON，过滤占位思考，合并连续前缀重复。
-    终态：若 stdout 有完整 payload.events，以其为准再压一遍。
+    实时阶段：解析 [event] JSON，过滤占位思考，合并连续前缀重复。
+    终态：若有完整 payload.events，以其为准再压一遍。
     """
     answer = None
     events: list = []
     model = _extract_model_from_log(log_text)
+    usage = None
     for line in (log_text or "").splitlines():
         raw = line.strip()
-        if raw.startswith("[agim_ask] event "):
-            ev = _parse_agim_event_line(raw)
+        if raw.startswith("[event] "):
+            ev = _parse_event_line(raw)
             if ev:
                 _upsert_activity_event(events, ev)
             continue
@@ -982,10 +1294,16 @@ def _extract_payload_from_log(log_text: str) -> dict:
             answer = obj["answer"]
             if isinstance(obj.get("events"), list):
                 events = _compact_activity_events(obj["events"])
+            usage = normalize_usage(obj.get("usage"))
             alias = obj.get("model")
             if alias in CHAT_MODELS or alias == "vision":
                 model = alias
-    return {"answer": answer, "events": _compact_activity_events(events), "model": model}
+    return {
+        "answer": answer,
+        "events": _compact_activity_events(events),
+        "model": model,
+        "usage": usage,
+    }
 
 
 _PROPOSAL_MARK = re.compile(r'\{\s*"proposal"\s*:')
@@ -997,6 +1315,9 @@ _TASK_TYPES = {
     "W4_PORTFOLIO_REVIEW",
     "W5_INDUSTRY_CHAIN",
     "W6_SCHEDULED_REPORT",
+    "F1_FUND_PREVIEW",
+    "F2_EST_ALERT",
+    "F3_LOOKTHROUGH",
 }
 _SCHEDULE_TYPES = {"cron", "interval", "daily"}
 
@@ -1027,6 +1348,101 @@ def _extract_json_object(text: str, start: int) -> Optional[str]:
             if depth == 0:
                 return text[start : i + 1]
     return None
+
+
+def _ask_user_view(block: dict, *, answered: bool = False) -> dict:
+    return {
+        "question": str(block.get("question") or "").strip(),
+        "choices": list(block.get("choices") or []),
+        "allow_custom": block.get("allow_custom", True) is not False,
+        "answered": bool(answered or block.get("answered")),
+    }
+
+
+def _ask_user_from_events(events) -> Optional[dict]:
+    for ev in reversed(events or []):
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("kind") not in ("clarification", "ask_user") and not ev.get("question"):
+            continue
+        question = str(ev.get("question") or ev.get("text") or "").strip()
+        if not question:
+            continue
+        return _ask_user_view(
+            {
+                "question": question,
+                "choices": ev.get("choices") or [],
+                "allow_custom": ev.get("allow_custom", True),
+                "answered": ev.get("answered"),
+            }
+        )
+    return None
+
+
+def _session_ask_user_event(session_id: int) -> Optional[dict]:
+    """从会话助理消息 events 取最近一条 ask_user / clarification。"""
+    try:
+        with get_conn() as conn:
+            _ensure_chat_message_table(conn)
+            rows = conn.execute(
+                "SELECT events FROM chat_message WHERE session_id = ? AND role = 'assistant' "
+                "ORDER BY id DESC",
+                (session_id,),
+            ).fetchall()
+    except Exception:
+        return None
+    for row in rows:
+        if not row["events"]:
+            continue
+        try:
+            evs = json.loads(row["events"])
+        except (ValueError, TypeError):
+            continue
+        found = _ask_user_from_events(evs if isinstance(evs, list) else [])
+        if found:
+            return found
+    return None
+
+
+def mark_ask_user_answered(session_id: int, answer: str) -> bool:
+    """把最近一条未答/已答澄清事件标为 answered。找不到则返回 False。"""
+    if not session_id:
+        return False
+    reply = str(answer or "").strip()[:1000]
+    try:
+        with get_conn() as conn:
+            _ensure_chat_message_table(conn)
+            rows = conn.execute(
+                "SELECT id, events FROM chat_message WHERE session_id = ? AND role = 'assistant' "
+                "ORDER BY id DESC",
+                (session_id,),
+            ).fetchall()
+            for row in rows:
+                if not row["events"]:
+                    continue
+                try:
+                    evs = json.loads(row["events"])
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(evs, list):
+                    continue
+                changed = False
+                for ev in evs:
+                    if not isinstance(ev, dict):
+                        continue
+                    if ev.get("kind") in ("clarification", "ask_user") or ev.get("question"):
+                        ev["answered"] = True
+                        ev["answer"] = reply
+                        changed = True
+                if changed:
+                    conn.execute(
+                        "UPDATE chat_message SET events = ? WHERE id = ?",
+                        (json.dumps(evs, ensure_ascii=False), row["id"]),
+                    )
+                    return True
+    except Exception:
+        return False
+    return False
 
 
 def extract_ask_user(answer: str) -> Optional[dict]:
@@ -1216,6 +1632,48 @@ def _session_proposal_event(session_id: int) -> Optional[dict]:
     return None
 
 
+def _artifact_from_events(events) -> Optional[dict]:
+    """从消息/状态事件中取规范化的分析产物元数据。"""
+    for event in reversed(events or []):
+        if not isinstance(event, dict) or event.get("kind") != "artifact":
+            continue
+        md_rel = str(event.get("md_rel") or "").strip()
+        html_rel = str(event.get("html_rel") or "").strip()
+        if not md_rel or not html_rel:
+            continue
+        return {
+            "title": str(event.get("title") or "分析报告").strip() or "分析报告",
+            "md_rel": md_rel,
+            "html_rel": html_rel,
+        }
+    return None
+
+
+def _session_artifact_event(session_id: int) -> Optional[dict]:
+    """从已落库的助理消息中取已有产物，避免轮询重复生成。"""
+    try:
+        with get_conn() as conn:
+            _ensure_chat_message_table(conn)
+            rows = conn.execute(
+                "SELECT events FROM chat_message WHERE session_id = ? AND role = 'assistant' "
+                "ORDER BY id DESC",
+                (session_id,),
+            ).fetchall()
+    except Exception:
+        return None
+    for row in rows:
+        if not row["events"]:
+            continue
+        try:
+            events = json.loads(row["events"])
+        except (ValueError, TypeError):
+            continue
+        artifact = _artifact_from_events(events if isinstance(events, list) else [])
+        if artifact:
+            return artifact
+    return None
+
+
 def persist_proposal_from_answer(
     user_id: int, answer: str, session_id: Optional[int] = None
 ) -> Optional[dict]:
@@ -1294,6 +1752,27 @@ def _persist_assistant_if_needed(session_id: int, content: str, events) -> None:
                 (session_id,),
             ).fetchone()
             if last is not None and last["role"] == "assistant" and last["content"] == content:
+                artifact = _artifact_from_events(events)
+                if artifact:
+                    stored = conn.execute(
+                        "SELECT id, events FROM chat_message WHERE session_id = ? "
+                        "AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+                        (session_id,),
+                    ).fetchone()
+                    stored_events = []
+                    if stored is not None and stored["events"]:
+                        try:
+                            parsed_events = json.loads(stored["events"])
+                            if isinstance(parsed_events, list):
+                                stored_events = parsed_events
+                        except (ValueError, TypeError):
+                            pass
+                    if stored is not None and _artifact_from_events(stored_events) is None:
+                        stored_events.append({"kind": "artifact", **artifact})
+                        conn.execute(
+                            "UPDATE chat_message SET events = ? WHERE id = ?",
+                            (json.dumps(stored_events, ensure_ascii=False), stored["id"]),
+                        )
                 return
             _insert_chat_message(conn, session_id, "assistant", content, events)
             try:

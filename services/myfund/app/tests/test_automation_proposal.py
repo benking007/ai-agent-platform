@@ -364,10 +364,10 @@ class ProposalApiTests(unittest.TestCase):
         self.assertIn("proposal", row)
         self.assertIn("proposal_status", row)
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_runner_captures_proposal_as_waiting(self, mock_run):
+    @patch("app.automation_runner.invoke_agent")
+    def test_runner_captures_proposal_as_waiting(self, mock_ask):
         answer = "# 报告\n" + json.dumps(PROP_OBJ, ensure_ascii=False)
-        mock_run.return_value = _Proc(_ok_json(answer))
+        mock_ask.return_value = {"ok": True, "answer": answer, "error": ""}
         task = self._create_task(name="捕获proposal")
         out = run_automation_task(task["id"], "manual")
         self.assertFalse(out.get("skipped"))
@@ -382,15 +382,15 @@ class ProposalApiTests(unittest.TestCase):
         self.assertIsNone(row["pending_question"])
         self.assertEqual(json.loads(row["pending_proposal"])["name"], "盯住AAPL至苹果新品发布会")
 
-    @patch("app.automation_runner.subprocess.run")
-    def test_runner_ask_user_wins_over_proposal(self, mock_run):
+    @patch("app.automation_runner.invoke_agent")
+    def test_runner_ask_user_wins_over_proposal(self, mock_ask):
         answer = (
             "# 报告\n"
             + json.dumps(ASK_OBJ, ensure_ascii=False)
             + "\n"
             + json.dumps(PROP_OBJ, ensure_ascii=False)
         )
-        mock_run.return_value = _Proc(_ok_json(answer))
+        mock_ask.return_value = {"ok": True, "answer": answer, "error": ""}
         task = self._create_task(name="ask优先")
         out = run_automation_task(task["id"], "manual")
         self.assertEqual(out["status"], "waiting_user")

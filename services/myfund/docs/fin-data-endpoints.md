@@ -23,6 +23,21 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 
 通用 Tushare 壳：`{"count": N, "items": [...]}`，命中镜像时多 `_mirror`。
 
+## 数据源优先级约束（公募基金）
+
+**所有公募基金数据一律以 iFund（:8003）为主要数据源**；Tushare（fin-data）仅作补充/兜底。
+
+| 数据 | 主源（iFund） | 补充/兜底（Tushare） |
+|---|---|---|
+| 权威类型 | `/api/fund/list` 的 `type`（股票型/混合型/债券型/货币型/QDII/指数型-*） | `fund/basic` 的 `fund_type`（仅局部缓存，不可作主源） |
+| 详情 | `/api/fund/{code}` | — |
+| 持仓 | `/api/fund/{code}/holdings`（前十大+sw_l1） | `fund/portfolio`（季报全持仓，合并补充） |
+| 净值 | `/api/fund/{code}/nav` | `fund/nav`（交叉验证） |
+| 仓位 | `/api/fund/list` 的 `position_stock/position_bond` | — |
+
+已踩坑（禁止回退）：iFund detail 的 `fund_type` 恒为 `non_stock` 无区分度，权威类型在 list 的 `type`；
+`classify_strategy` 用 list.type 优先、名称关键词兜底，QDII 判断只扫名称/类型**禁止扫基准**（基准含「恒生×10%」的 A 股基金会误判）。
+
 ---
 
 ## A 股
