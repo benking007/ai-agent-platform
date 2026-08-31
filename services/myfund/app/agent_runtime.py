@@ -912,6 +912,7 @@ async def run_agent(
     persona: str | None = None,
     symbols: list[str] | None = None,
     max_iter: int = 12,
+    max_tokens: int | None = None,
     tools_allowlist: list[str] | None = None,
     image_paths: list[str] | None = None,
     history: list[dict] | None = None,
@@ -964,7 +965,7 @@ async def run_agent(
         except Exception:
             logger.debug("ifund MCP register skipped", exc_info=True)
         tools = _tools_payload(tools_allowlist)
-    max_tokens = _output_cap(effective_key)
+    max_tokens = max_tokens if max_tokens is not None else _output_cap(effective_key)
     max_rounds = max(1, int(max_iter))
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -1150,6 +1151,7 @@ def run_agent_sync(
     persona: str | None = None,
     symbols: list[str] | None = None,
     max_iter: int = 12,
+    max_tokens: int | None = None,
     tools_allowlist: list[str] | None = None,
     image_paths: list[str] | None = None,
     history: list[dict] | None = None,
@@ -1174,6 +1176,7 @@ def run_agent_sync(
                 persona=persona,
                 symbols=symbols,
                 max_iter=max_iter,
+                max_tokens=max_tokens,
                 tools_allowlist=tools_allowlist,
                 image_paths=image_paths,
                 history=history,

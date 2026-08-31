@@ -185,8 +185,37 @@ def _merge_snapshot(snapshot: dict, data: Any, stage: str) -> None:
 
 
 def _snapshot_hint(snapshot: dict) -> str:
-    blob = json.dumps(snapshot, ensure_ascii=False)
+    blob = json.dumps(_trim_snapshot_for_llm(snapshot), ensure_ascii=False)
     return f"{SNAPSHOT_HINT_PREFIX}{blob}，{SNAPSHOT_HINT_SUFFIX}"
+
+
+# 全持仓明细动辄上百条，直接注入会撑爆 executor 上下文、触发输出截断
+# （finish=length + content 空 → 「无 answer」误判失败）。LLM 只看聚合结果
+# 与前十大即可；明细由 compute_* 阶段消化，不需再传给模型。
+_SNAPSHOT_HOLDINGS_KEEP = 20
+
+
+def _trim_snapshot_for_llm(snapshot: dict) -> dict:
+    """裁剪快照再注入 LLM：funds[].holdings 截断至前 N 条，其余原样。"""
+    if not isinstance(snapshot, dict):
+        return snapshot
+    funds = snapshot.get("funds")
+    if not isinstance(funds, list):
+        return snapshot
+    trimmed = []
+    for fund in funds:
+        if not isinstance(fund, dict):
+            trimmed.append(fund)
+            continue
+        item = dict(fund)
+        holdings = item.get("holdings")
+        if isinstance(holdings, list) and len(holdings) > _SNAPSHOT_HOLDINGS_KEEP:
+            item["holdings"] = holdings[:_SNAPSHOT_HOLDINGS_KEEP]
+            item["holdings_trimmed"] = len(holdings)
+        trimmed.append(item)
+    out = dict(snapshot)
+    out["funds"] = trimmed
+    return out
 
 
 def _parse_judge_hit(answer: str) -> Optional[bool]:

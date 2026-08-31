@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 ERROR_SUMMARY_LEN = 500
 _INVOKE_RETRY_MAX = 3
 _INVOKE_RETRY_BASE_BACKOFF = 2
+# executor 写完整分析报告（穿透体检/盘前解读等），输出上限放宽到 DeepSeek 8192；
+# 默认 4096（DeepSeek 服务端默认）会截断长报告 → 「无 answer」误判失败。
+_EXECUTOR_MAX_TOKENS = 8192
 
 # task_id → 开始运行的 unix 时间戳；模块级防抖。
 _running: dict[int, float] = {}
@@ -70,6 +73,8 @@ def invoke_agent(
     backend_key = str(backend or "flash").strip() or "flash"
     if role_key == "creator" and backend_key == "auto":
         backend_key = "flash"
+    # executor 写完整分析报告，需更高输出上限（DeepSeek 默认 4096 会截断长报告）
+    max_tokens = _EXECUTOR_MAX_TOKENS if role_key == "executor" else None
     ctx = dict(context or {})
     if user_id is not None:
         ctx.setdefault("user_id", user_id)
@@ -81,6 +86,7 @@ def invoke_agent(
                 prompt,
                 role=role_key,
                 max_iter=100,
+                max_tokens=max_tokens,
                 context=ctx or None,
             )
             usage = normalize_usage(result.usage)

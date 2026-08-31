@@ -237,6 +237,12 @@ def _build_body(
     for key in ("temperature", "max_tokens", "tools"):
         if key in extra:
             body[key] = extra[key]
+    # 默认关闭 thinking：带推理的模型（reasoning_content）会把 max_tokens 预算
+    # 消耗在思考上，长输入（大快照/长 prompt）时 content 被截断为空
+    # （finish=length + content 空 → 「无 answer」误判失败）。extra_config 显式
+    # 配置 thinking 时尊重用户设置。
+    if "thinking" not in body:
+        body["thinking"] = {"type": "disabled"}
     body["model"] = row["backend"]
     body["messages"] = list(messages)
     if stream:
