@@ -719,7 +719,21 @@ _MYSQL_POST_DONE = False
 def _mysql_add_column_if_missing(conn, table: str, column: str, decl: str) -> None:
     cols = table_columns(conn, table)
     if cols and column not in cols:
-        conn.execute(f"ALTER TABLE `{table}` ADD COLUMN `{column}` {decl}")
+        try:
+            conn.execute(f"ALTER TABLE `{table}` ADD COLUMN `{column}` {decl}")
+        except OperationalError as exc:
+            # 权限隔离（myfund@% 无 ALTER）：自动补列被 DB 引擎拒绝。
+            # 不崩溃（服务自愈优先），提示用 scripts/migrate_schema.py 以 DBA 账号执行。
+            code = str(exc)
+            if "denied" in code or "1142" in code or "1044" in code:
+                logger.warning(
+                    "ALTER TABLE %s ADD COLUMN %s 被拒绝（无 DDL 权限），"
+                    "schema 变更请用 scripts/migrate_schema.py 以 DBA 账号执行",
+                    table,
+                    column,
+                )
+                return
+            raise
 
 
 def _migrate_mysql(conn) -> None:

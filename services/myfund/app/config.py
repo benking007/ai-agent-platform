@@ -102,6 +102,24 @@ MYFUND_DB_PASSWORD = os.getenv("MYFUND_DB_PASSWORD") or os.getenv("DB_PASSWORD")
 # 不用 DB_NAME 回退，避免误连 fin-data 库
 MYFUND_DB_NAME = (os.getenv("MYFUND_DB_NAME") or "myfund").strip() or "myfund"
 
+# ---- 环境隔离硬闸（import 期即生效，覆盖 pytest/unittest/裸脚本全路径） ----
+# 任何进程 import 本模块时：若 DB 目标是「远程主机 + 疑似生产库名」且未显式放行，
+# 立即失败。生产由 systemd 注入 /etc/myfund-prod.env（含 MYFUND_ALLOW_PROD_DB_NAME=1），
+# 测试由 run_tests.sh 注入 myfund_test*；两者都不会被误拦。
+if DB_ENGINE == "mysql":
+    _db_host = (os.getenv("MYFUND_DB_HOST") or os.getenv("DB_HOST") or "").strip().lower()
+    _db_name = MYFUND_DB_NAME.lower()
+    _is_test_name = "_test" in _db_name or _db_name.startswith("test_")
+    _is_local_host = _db_host.startswith(("127.", "localhost", "::1"))
+    _prod_like = _db_name in {"myfund", "fin-data", "fin_data"}
+    _explicit_allow = os.getenv("MYFUND_ALLOW_PROD_DB_NAME") == "1"
+    if _prod_like and not _is_test_name and not _explicit_allow and not _is_local_host:
+        raise RuntimeError(
+            f"拒绝启动：DB 目标 {MYFUND_DB_NAME!r}@{_db_host} 疑似生产库且未放行。"
+            "生产请通过 /etc/myfund-prod.env 注入并设 MYFUND_ALLOW_PROD_DB_NAME=1；"
+            "测试库名应为 myfund_test*。"
+        )
+
 # 新用户注册赠送点数；无效配置回退为 10000。
 try:
     MYFUND_SIGNUP_BONUS_POINTS = int(os.getenv("MYFUND_SIGNUP_BONUS_POINTS", "10000"))

@@ -31,8 +31,8 @@ def _db_target_is_safe() -> bool:
         if os.getenv("MYFUND_ALLOW_PROD_DB_NAME") == "1":
             return True
         return False
-    # 测试库名规则：以 _test / test_ 结尾/开头
-    return name.endswith("_test") or name.startswith("test_")
+    # 测试库名规则：myfund_test / myfund_test_local / xxx_test / test_yyy
+    return "_test" in name or name.startswith("test_")
 
 
 if not _db_target_is_safe():

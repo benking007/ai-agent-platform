@@ -79,7 +79,7 @@ curl -s -o /dev/null -w "%{http_code}" https://myfund.work/
 
 ## 8. 存储引擎：MySQL 生产 / SQLite 回滚
 
-生产默认 `DB_ENGINE=mysql`，库名 `myfund`（阿里云 RDS MySQL 8.0.28）。凭据见 `.env` 的 `MYFUND_DB_*`（**禁止写入源码 / 日志 / 报告 / 文档**）。双引擎设计与本地测试方案见 `docs/myfund-architecture.md` §4 / §7；上线切换记录见 `docs/myfund-mysql-migration.md`。
+生产默认 `DB_ENGINE=mysql`，库名 `myfund`（阿里云 RDS MySQL 8.0.28）。**生产 DB 凭据不在 `.env`**：已移入 `/etc/myfund-prod.env`（`chmod 600`，仅 root 可读），由 systemd `EnvironmentFile` 注入（在 `.env` 之后覆盖同名键）。服务账号为 `myfund@%`（仅 SELECT/INSERT/UPDATE/DELETE/CREATE，**无 DROP/ALTER/TRUNCATE**）。凭据禁止写入源码 / 日志 / 报告 / 文档。双引擎设计与本地测试方案见 `docs/myfund-architecture.md` §4 / §7；上线切换记录见 `docs/myfund-mysql-migration.md`。
 
 8010 由 **systemd** `myfund.service` 托管（`Restart=always`）。代码改动后 `systemctl restart myfund.service`。不要 `kill`，不要用 bgjob / nohup 再拉起第二个 uvicorn，否则会和 systemd 抢端口。
 
@@ -110,6 +110,47 @@ DB_ENGINE=sqlite DB_PATH=/tmp/myfund-rollback-smoke.db MYFUND_ALLOW_DEV_SECRET=1
 4. `ss -tnp | grep 8010` 的进程应对 `:3306` 有连接；`data/myfund.db` 行数/体积不再增长。
 
 数据迁移脚本：`scripts/migrate_sqlite_to_mysql.py`（时间字段 UTC+8h）。存量 `data/myfund.db` 迁移后改名为 `data/myfund.db.bak`，不删除。测试默认写本机 `myfund_test_local`；远程只允许写 RDS 库 `myfund_test`。
+
+### 生产 schema 变更流程（权限隔离后必读）
+
+服务账号 `myfund@%` **无 ALTER/DROP/CREATE**（2026-08-31 权限隔离）。因此：
+
+- **新表**：代码在 `app/schema_mysql.py`（MySQL DDL）与 `app/db.py`（SQLite DDL）各加一段
+  `CREATE TABLE IF NOT EXISTS ...`，并加入 `MYSQL_TABLES` 清单。生产库的新表由
+  **`scripts/migrate_schema.py` 以 DBA（root）账号**建，服务启动的 `init_db` 在
+  myfund 权限下建不动（会日志告警但不崩，见下）。
+- **新列 / 改列**：在 `app/db.py` 的 `_migrate_mysql` 的 `extras` 字典补条目
+  （与现有列声明风格一致），然后执行迁移脚本补列。
+- **数据迁移**（非纯 DDL）：沿用 `scripts/migrate_*.py` 惯例写专用脚本，用 DBA 账号跑。
+
+**迁移脚本用法**：
+
+```bash
+cd /root/workspace/ai-agent-platform/services/myfund
+# 预览（dry-run，不执行）
+MYFUND_DBA_HOST=192.168.0.9 MYFUND_DBA_USER=root MYFUND_DBA_PASSWORD=xxx \
+  .venv/bin/python scripts/migrate_schema.py --dry-run
+# 执行（全量：建缺表 + 补缺列；幂等可重复）
+MYFUND_DBA_HOST=192.168.0.9 MYFUND_DBA_USER=root MYFUND_DBA_PASSWORD=xxx \
+  .venv/bin/python scripts/migrate_schema.py
+# 只迁移单表
+MYFUND_DBA_HOST=192.168.0.9 MYFUND_DBA_USER=root MYFUND_DBA_PASSWORD=xxx \
+  .venv/bin/python scripts/migrate_schema.py --table fund_nav_return
+```
+
+安全边界：脚本拒绝非测试库名，生产库名需 `MYFUND_ALLOW_PROD_DB_NAME=1` 显式放行；
+只做 DDL（CREATE/ALTER），绝不 TRUNCATE/DROP 数据表。
+
+**服务启动时的自动补列行为**：`init_db → _migrate_mysql` 发现缺列会尝试 ALTER，被
+myfund 无 DDL 权限拒绝时**只打 warning 不崩溃**（服务自愈优先）。因此 schema 变更后
+必须手动跑迁移脚本，否则新列不生效（功能表现为「缺列相关查询报错」）。
+
+**环境隔离硬闸（import 期）**：`app/config.py` 在 import 时校验 DB 目标——远程主机 +
+生产库名（myfund/fin-data）且未显式放行 → 直接 RuntimeError 拒绝启动。生产由
+`/etc/myfund-prod.env`（含 `MYFUND_ALLOW_PROD_DB_NAME=1`）注入，测试由 `run_tests.sh`
+注入 `myfund_test*`；两者均正常放行。`conftest.py` 另兜底 pytest 裸跑（目标库非
+`*_test*` 即 SystemExit）。**测试必须走 `./run_tests.sh`（unittest 逐文件隔离 +
+本地库注入），禁止裸跑 pytest / unittest / python -c 直连。**
 
 ## 9. 数据源铁律速查
 
