@@ -22,7 +22,7 @@ AI 金融工作台 monorepo：统一承载**金融数据服务（fin-data）+ �
 ## 核心服务 fin-data
 
 - 技术栈：FastAPI / uvicorn；systemd 服务 `fin-data.service`，默认监听 `127.0.0.1:8000`。
-- 数据库：阿里云 RDS MySQL（开发可回退 SQLite），连接配置见 `services/fin_data/.env`（`DB_NAME=fin-data`）。当前为**单库模型**：fin-data 为唯一业务库（**表数 90+**），按前缀区分数据域：
+- 数据库：阿里云 RDS MySQL（开发可回退 SQLite）。**生产 DB 凭据不在 `.env`**：在 `/etc/fin-data-prod.env`（root-only，systemd 注入；服务账号 `findata@%` 最小权限），详见 `services/fin_data/docs/DEPLOY.md`。当前为**单库模型**：fin-data 为唯一业务库（**表数 90+**），按前缀区分数据域：
   - `core_`（基础 / 交易日历）、`market_`（行情 / K 线 / 因子）、`fundamental_`（财务 / 一致预期 / F10）、`flow_`（资金流 / 情绪 / 选股池 / 题材）、`text_`（公告 / 研报 / 快讯 / 观点）、`ops_`（任务 / 质量）。
 - 主要能力（HTTP `/api/v1/*`）：见下方「核心能力清单」。
 - 数据链路：`crawl/`（ASPD / Tushare / 东方财富 / 同花顺 / FRED / XTick 等采集）→ 写入 fin-data；`cron/`（APScheduler + `cron_tasks` 表调度，另有系统 crontab）；`jobs/`（任务 / 回填）；`quality/`（数据质量巡检）；`data_mirror/`（每日镜像）。

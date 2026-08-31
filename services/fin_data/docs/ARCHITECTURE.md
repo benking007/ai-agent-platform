@@ -74,19 +74,31 @@ fin-data 是 OpenClaw 生态中的 **A 股金融数据聚合与智能分析服�
 
 ### 2.4 连接配置（密码脱敏）
 
-生产只有 **一条 MySQL 连接**。配置优先级：环境变量 > 项目 `.env` > 代码默认。systemd：`EnvironmentFile=-…/fin_data/.env`。
+生产只有 **一条 MySQL 连接**。配置优先级：环境变量 > 项目 `.env` > 代码默认。
+systemd：`EnvironmentFile=-…/fin_data/.env` **后**再 `EnvironmentFile=-/etc/fin-data-prod.env`
+（后者覆盖同名 DB 键；`/etc/fin-data-prod.env` 为 root-only，chmod 600）。
+
+> **2026-09-01 隔离**：生产 DB 凭据已从 `.env` 移入 `/etc/fin-data-prod.env`；服务账号
+> `root@%` → `findata@%`（最小权限，无 DROP/ALTER/TRUNCATE）。`.env` 只留非 DB 键。
+> 旧公网 RDS 域名 `rm-bp1456x13rgh9413dio…` 已废弃（root 登录被拒），勿再引用。
 
 | 项 | 值 | 来源 |
 |---|---|---|
-| DB_TYPE | `mysql` | `.env` |
-| host | `rm-bp1456x13rgh9413dio.mysql.rds.aliyuncs.com` | `.env` / `db_inventory.md` |
-| port | `3306`（`.env`）；RDS 内部 `@@port=3000` | 同上 |
-| user | `root` | `.env` |
-| password | `***` | `.env` `DB_PASSWORD` |
-| charset | `utf8mb4` | `.env` |
-| **DB_NAME** | **`fin-data`** | `.env` / `core/db_config.py` 默认 |
+| DB_TYPE | `mysql` | `/etc/fin-data-prod.env` |
+| host | `192.168.0.9`（RDS 内网地址） | `/etc/fin-data-prod.env` |
+| port | `3306` | 同上 |
+| user | `findata`（最小权限） | `/etc/fin-data-prod.env` |
+| password | `***` | `/etc/fin-data-prod.env`（root-only） |
+| charset | `utf8mb4` | 同上 |
+| **DB_NAME** | **`fin-data`** | `core/db_config.py` 默认（prod.env 未显式设 DB_NAME 时） |
 | 实现 | `pymysql.connect(..., database=DB_NAME)` | `core/db_connection.py` |
-| 诊断 URL | `mysql+pymysql://root:***@rm-bp1456x13rgh9413dio.mysql.rds.aliyuncs.com:3306/fin-data?charset=utf8mb4` | `get_mysql_url()` |
+| 诊断 URL | `mysql+pymysql://findata:***@192.168.0.9:3306/fin-data?charset=utf8mb4` | `get_mysql_url()` |
+
+**import 期硬闸**（`core/db_config.py`）：`DB_TYPE=mysql` 且远程主机 + 生产库名
+（fin-data/myfund）未显式放行 → `RuntimeError` 拒绝启动。生产由
+`FIN_DATA_ALLOW_PROD_DB_NAME=1`（仅存于 prod.env）放行；测试走内存 SQLite 或
+`*_test` 库名，不受影响。**禁止裸跑脚本直连生产库**——所有连库进程必须注入
+prod.env（systemd / cron `set -a; . /etc/fin-data-prod.env; set +a;`）。
 
 开关（`core/db_config.py`）：
 

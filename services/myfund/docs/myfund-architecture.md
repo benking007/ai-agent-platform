@@ -131,17 +131,26 @@ POST /api/chat → job（status running）→ 进程内 run_agent(role=invest, m
 
 ### 4.2 连接配置（键名，无明文）
 
-生产凭据只写 `services/myfund/.env`（gitignore），systemd `EnvironmentFile` 加载。禁止写入源码 / 文档 / 日志。
+> **2026-09-01 环境隔离**：生产 DB 凭据**不在** `services/myfund/.env`——已移入
+> `/etc/myfund-prod.env`（`chmod 600`，仅 root 可读），systemd `EnvironmentFile` 注入
+> （在 `.env` 之后覆盖同名键）。`.env` 仅保留 `JWT_SECRET` 等非 DB 键 + `MYFUND_TEST_LOCAL_*`
+> 测试键。服务账号 `root@%` → `myfund@%`（最小权限，无 DROP/ALTER/TRUNCATE）。
+> 禁止写入源码 / 文档 / 日志。
 
 | 键 | 说明 |
 |----|------|
 | `DB_ENGINE` | `mysql`（生产）或 `sqlite`（回滚） |
-| `MYFUND_DB_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | 生产库 `myfund`（RDS `:3306`）；测试勿写生产库 |
+| `MYFUND_DB_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | 生产库 `myfund`（RDS `192.168.0.9:3306`，账号 `myfund`，见 `/etc/myfund-prod.env`） |
+| `MYFUND_ALLOW_PROD_DB_NAME` | 运维放行键（仅存于 prod.env）；`app/config.py` import 期硬闸：远程+生产库名未放行 → 拒绝启动 |
 | `DB_PATH` | 仅 `DB_ENGINE=sqlite` 使用，默认 `data/myfund.db` |
 | `MYFUND_TEST_LOCAL_*` | 本机 MariaDB 测试库（见 §8） |
 | `MYFUND_TEST_REMOTE=1` | `./run_tests.sh` 切远程 RDS `myfund_test` |
 
-建库：生产 / 测试库由运维预建；应用 `init_db()` 幂等 `CREATE TABLE IF NOT EXISTS`，不 DROP。备份与回滚：`data/myfund.db.bak` + `.env` 改 `DB_ENGINE=sqlite` + `systemctl restart myfund.service`（步骤见 `myfund-ops.md` §8）。
+建库：生产 / 测试库由运维预建；应用 `init_db()` 幂等 `CREATE TABLE IF NOT EXISTS`，不 DROP。
+**生产 schema 变更（新表/新列）走 `scripts/migrate_schema.py` DBA 通道**（myfund 账号无 DDL
+权限；服务启动自动补列被拒时只告警不崩）。备份与回滚：每日备份 cron 见 `myfund-ops.md` §8
+（`backup/scripts/myfund_daily_backup.sh`，02:30）；回滚：`data/myfund.db.bak` + `.env` 改
+`DB_ENGINE=sqlite` + `systemctl restart myfund.service`（步骤见 `myfund-ops.md` §8）。
 
 ## 5. 安全边界
 
@@ -185,6 +194,13 @@ cd services/myfund
 - `/tmp/myfund-run-tests.lock` **flock 串行**（并行会互相 TRUNCATE）
 - 套件启动时 `init_db()` **预热 schema 一次**（幂等 CREATE）；每模块子进程只 **TRUNCATE 清数据**，不 DROP/重建 24 表
 - 逐文件子进程隔离（不要 `unittest discover` 一次加载——连接配置会在 import 期打架）
+
+**环境隔离兜底（2026-09-01）**：
+- `app/config.py` import 期硬闸：MySQL + 远程 + 生产库名未放行 → `RuntimeError`（任何进程生效）
+- `conftest.py`：pytest 裸跑目标库非 `*_test*` → `SystemExit(3)`（run_tests.sh 走 unittest，另由
+  config 硬闸兜底）
+- 生产凭据在 `/etc/myfund-prod.env`（root-only），`.env` 无生产 DB 键——测试/裸跑进程拿不到钥匙
+- **测试必须走 `./run_tests.sh`**；禁止裸 `python -m pytest` / `unittest` / `python -c` 直连
 
 ### 7.2 远程 RDS `myfund_test`（上线前最终兼容）
 

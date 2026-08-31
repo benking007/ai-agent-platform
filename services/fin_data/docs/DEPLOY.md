@@ -41,14 +41,9 @@ vi .env
 完整最小配置示例：
 
 ```ini
-# ── 数据库 ──
-DB_TYPE=mysql
-DB_HOST=rm-xxxx.mysql.rds.aliyuncs.com
-DB_PORT=3306
-DB_NAME=fin-data
-DB_USER=fin_data
-DB_PASSWORD=your_password_here
-DB_CHARSET=utf8mb4
+# ── 数据库（生产：凭据不在此文件！见下方「生产凭据」）──
+# 本地开发 SQLite：DB_TYPE=sqlite（DB_* 可留空，对应功能降级不崩）
+# 本地开发连测试库：DB_TYPE=mysql + MYFUND 同款测试库（见 docs/DEVELOPER-GUIDE.md）
 
 # ── 管理密码（定时任务 + 模拟交易写操作必须设置，否则一律 503）──
 # 建议强随机：openssl rand -hex 16
@@ -65,13 +60,20 @@ XTICK_TOKEN=
 # XTICK_BASE_URL=http://api.xtick.top
 ```
 
-> 如需在本地开发使用 SQLite，设置 `DB_TYPE=sqlite` 即可，其他凭证可留空（对应功能会降级，不会崩）。
+> **生产凭据（2026-09-01 隔离后）**：生产 DB 凭据**不在** `.env`。
+> 已移入 `/etc/fin-data-prod.env`（`chmod 600`，仅 root 可读），由 systemd
+> `EnvironmentFile` 注入（在 `.env` 之后覆盖同名键）。内容：
+> `DB_TYPE=mysql` / `DB_HOST=192.168.0.9` / `DB_PORT=3306` / `DB_USER=findata` /
+> `DB_PASSWORD=…` / `DB_NAME=fin-data` / `DB_CHARSET=utf8mb4` /
+> `FIN_DATA_ALLOW_PROD_DB_NAME=1`（运维放行键）。
+>
+> 本地开发使用 SQLite：设置 `DB_TYPE=sqlite` 即可，其他凭证可留空（对应功能会降级，不会崩）。
 
 ### 2.3.1 凭证行为对照
 
 | 环境变量 | 未设置时的表现 | 更新后是否需要重启 |
 |---------|---------------|-------------------|
-| `DB_*` | 启动失败 | 必须 |
+| `DB_*`（生产） | 回退默认（127.0.0.1/root/fin-data）；远程+生产库名未放行时 `RuntimeError` 拒绝启动 | 必须 |
 | `FIN_DATA_ADMIN_PASSWORD` | 定时任务/交易写操作端点 503；前端可读，但点击提示 | 必须 |
 | `JIN10_MCP_TOKEN` | 金十检索和实时行情返回空列表 | 必须 |
 | `XTICK_TOKEN` / `XTICK_BASE_URL` | XTick 实时读穿端点 502、crawl 任务失败（`clients/xtick_client.py` 构造时即校验 token） | 必须 |
@@ -301,6 +303,11 @@ FLUSH PRIVILEGES;
 | `WatchdogSec` | `120` | 2 分钟无响应自动重启 |
 | `StartLimitBurst` | `5` | 5 分钟内最多重启 5 次 |
 | `ExecStartPost` | curl /health | 启动后 3 秒检查健康 |
+| `EnvironmentFile` | `-…/fin_data/.env` **+** `-/etc/fin-data-prod.env` | 后者覆盖同名 DB 键（2026-09-01 起） |
+
+> **生产凭据隔离**（2026-09-01）：unit 必须有两个 EnvironmentFile——`.env`（API 键）
+> 与 `/etc/fin-data-prod.env`（DB 键，root-only）。**不要**把 `DB_*` 写回 `.env`。
+> 若手动改 unit 后记得 `systemctl daemon-reload && systemctl restart fin-data`。
 
 ## 七、故障排查
 
@@ -344,8 +351,13 @@ python3 sync_to_db.py --date 2026-04-22
 
 ## 八、安全建议
 
-1. `.env` 文件已加入 `.gitignore`，**不要提交到 Git**
+1. `.env` 文件已加入 `.gitignore`，**不要提交到 Git**；`/etc/fin-data-prod.env` 更严禁入库
 2. RDS 密码使用 16+ 位强密码
 3. RDS 白名单仅开放服务器 IP，不要 `0.0.0.0/0`
 4. systemd 服务建议用专用用户运行（而非 root）
 5. 定期备份 MySQL：`mysqldump -h <host> -u <user> -p fin-data > backup.sql`
+6. **服务账号用最小权限**（当前 `findata@%`：仅 fin-data 库 SELECT/INSERT/UPDATE/DELETE/CREATE，
+   无 DROP/ALTER/TRUNCATE）——TRUNCATE 在 MySQL 需 DROP 权限，DB 引擎层拒绝清表
+7. **测试/脚本禁止裸跑连生产**：任何连库进程必须注入 prod.env
+   （systemd EnvironmentFile / cron `set -a; . /etc/fin-data-prod.env; set +a;`）；
+   `core/db_config.py` import 期硬闸兜底（远程+生产库名未放行 → 拒绝启动）

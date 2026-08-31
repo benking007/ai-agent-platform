@@ -73,7 +73,9 @@ python3 -m venv .venv
 
 # 3. 配置环境变量
 cp .env.example .env
-vi .env          # 填写 DB_* / FIN_DATA_ADMIN_PASSWORD / JIN10_MCP_TOKEN / XTICK_TOKEN 等
+vi .env          # 填写 FIN_DATA_ADMIN_PASSWORD / JIN10_MCP_TOKEN / XTICK_TOKEN 等（非 DB 键）
+# 生产 DB 凭据不在 .env：在 /etc/fin-data-prod.env（root-only，systemd 注入）。
+# 本地开发可用 SQLite（DB_TYPE=sqlite）或本机测试库，见 docs/DEPLOY.md §2.3。
 
 # 4. 初始化数据库
 .venv/bin/python3 -c "from core.db import init_db; init_db()"
@@ -117,7 +119,9 @@ sudo systemctl status fin-data
 sudo journalctl -u fin-data -f
 ```
 
-单元文件生成于 `/etc/systemd/system/fin-data.service`，`ExecStart` 为 `uvicorn app.main:app`，`EnvironmentFile=-.../.env`，`Restart=always`，`ExecStartPost` 执行 `scripts/wait_health.sh` 等待就绪。
+单元文件生成于 `/etc/systemd/system/fin-data.service`，`ExecStart` 为 `uvicorn app.main:app`，
+`EnvironmentFile=-.../.env` **+ `-/etc/fin-data-prod.env`**（后者覆盖 DB 键，2026-09-01 起），
+`Restart=always`，`ExecStartPost` 执行 `scripts/wait_health.sh` 等待就绪。
 
 ### 4.3 定时任务（cron）
 
@@ -245,7 +249,8 @@ Agent 通过 HTTP 调用 fin-data 的 API（本机 `localhost:8000` 免 token）
 
 ## 8. 安全与排除
 
-- `.env` **不入库**（`.gitignore` 已排除），敏感配置（`DB_PASSWORD`、`FIN_DATA_ADMIN_PASSWORD`、`JIN10_MCP_TOKEN` 等）只从环境变量读取。
+- `.env` **不入库**（`.gitignore` 已排除），API 键（`FIN_DATA_ADMIN_PASSWORD`、`JIN10_MCP_TOKEN`、`XTICK_TOKEN` 等）只从环境变量读取。
+- **生产 DB 凭据**（`DB_*`）2026-09-01 起已移出 `.env`，在 `/etc/fin-data-prod.env`（chmod 600，root-only，systemd 注入）；服务账号 `findata@%` 最小权限（无 DROP/ALTER/TRUNCATE）。`core/db_config.py` import 期硬闸拦截裸跑连生产。详见 `docs/DEPLOY.md` §2.3 / §六、`docs/ARCHITECTURE.md` §2.4。
 - `data/*.db`、`data/` 下缓存/归档、`logs/`、`reports/` 等运行时产物**不入库**。
 - **Token 鉴权**：外网访问需 `X-Fin-Data-Token` / cookie / `?token=` 之一；本机 `localhost` 请求免 token。token 存于 `~/.fin-data/token`（可经 `FIN_DATA_TOKEN_FILE` 覆盖）。
 - **管理密码**：定时任务与模拟交易写操作统一由 `FIN_DATA_ADMIN_PASSWORD` 保护（`X-Admin-Password` 头），未设置时相关写端点返回 **503**。

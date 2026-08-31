@@ -93,7 +93,7 @@ python3 -m venv .venv
 | `GOOGLE_REDIRECT_URI` | `http://127.0.0.1:8010/api/auth/oauth/google/callback` | Google 回调地址（config.py 默认值同为 8010，两处一致） |
 | `JWT_SECRET` | 开发默认值 | 生产必须改（建议 `openssl rand -hex 32`） |
 | `DB_ENGINE` | `mysql` | `mysql`（生产默认）或 `sqlite`（回滚）。回滚步骤见 `docs/myfund-ops.md` §8 |
-| `MYFUND_DB_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | 见 `.env` | 生产库 `myfund`（RDS）。凭据只从环境变量读，禁止写入源码。日常测试走本机 `MYFUND_TEST_LOCAL_*`，勿打生产库 |
+| `MYFUND_DB_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | 见 `/etc/myfund-prod.env` | 生产库 `myfund`（RDS `192.168.0.9`，账号 `myfund` 最小权限）。**2026-09-01 起凭据不在 `.env`**：在 `/etc/myfund-prod.env`（root-only，systemd 注入）。凭据只从环境变量读，禁止写入源码。日常测试走本机 `MYFUND_TEST_LOCAL_*`，勿打生产库。生产 schema 变更走 `scripts/migrate_schema.py`（DBA 通道） |
 | `MYFUND_TEST_LOCAL_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | 本机 MariaDB | `./run_tests.sh` 默认目标（库 `myfund_test_local`）。密码只写 `.env` |
 | `MYFUND_TEST_REMOTE` | 空 | `=1` 时全量套件改打远程 RDS `myfund_test`（上线前兼容验证，日常勿打） |
 | `DB_PATH` | `services/myfund/data/myfund.db` | 仅 `DB_ENGINE=sqlite` 回滚路径（备份为 `data/myfund.db.bak`） |

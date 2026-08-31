@@ -111,6 +111,17 @@ DB_ENGINE=sqlite DB_PATH=/tmp/myfund-rollback-smoke.db MYFUND_ALLOW_DEV_SECRET=1
 
 数据迁移脚本：`scripts/migrate_sqlite_to_mysql.py`（时间字段 UTC+8h）。存量 `data/myfund.db` 迁移后改名为 `data/myfund.db.bak`，不删除。测试默认写本机 `myfund_test_local`；远程只允许写 RDS 库 `myfund_test`。
 
+### 每日自动备份（2026-09-01 上线）
+
+- 脚本：`backup/scripts/myfund_daily_backup.sh`（在仓库根 `backup/` 下，gitignore 排除）
+- cron：`30 2 * * *`（避开 02:10/02:15/02:20 的 myfund 定时任务）
+- 产物：`backup/myfund_YYYYMMDD_HHMMSS.sql.gz`（约 700K，逻辑备份，`mysqldump --single-transaction --no-tablespaces`）
+- 保留：最近 14 天，自动清理更早
+- 日志：`backup/logs/myfund-backup.log`（状态/大小/耗时）；cron 输出进 `backup/logs/cron.log`
+- 凭据：复用 `/etc/myfund-prod.env`（myfund 账号；无 PROCESS 权限 → `--no-tablespaces` 跳过，逻辑备份不需要）
+- 手动跑：`/root/workspace/ai-agent-platform/backup/scripts/myfund_daily_backup.sh`
+- **fin-data 备份未建**：fin-data 数据可重爬（crawl 链路），当前仅 myfund 每日备份；如需加 fin-data 备份复用同脚本模式（凭据 /etc/fin-data-prod.env + DB_NAME=fin-data）
+
 ### 生产 schema 变更流程（权限隔离后必读）
 
 服务账号 `myfund@%` **无 ALTER/DROP/CREATE**（2026-08-31 权限隔离）。因此：
