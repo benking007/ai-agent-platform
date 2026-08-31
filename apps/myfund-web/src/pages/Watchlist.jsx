@@ -709,7 +709,8 @@ export default function Watchlist() {
     });
   };
 
-  const count = activeGroup?.item_count ?? rows.length;
+  const count = rows.length;
+  const [fundsCount, setFundsCount] = useState(0);
 
   return (
     <AppShell>
@@ -772,6 +773,7 @@ export default function Watchlist() {
           <div className="wl-group-side">
             {activeGroup?.is_default && <span className="wl-badge">{t('watchlist.defaultBadge')}</span>}
             {tab === 'stocks' && <span className="wl-count">{t('watchlist.stockCount', { count })}</span>}
+            {tab === 'funds' && <span className="wl-count">{t('watchlist.fundCount', { count: fundsCount })}</span>}
             <div className="wl-pop">
               <button
                 type="button"
@@ -840,6 +842,7 @@ export default function Watchlist() {
             addOpen={fundAddOpen}
             onRequestAdd={() => setFundAddOpen(true)}
             onRequestClose={() => setFundAddOpen(false)}
+            onCountChange={setFundsCount}
           />
         )}
 

@@ -252,7 +252,7 @@ function EstimateHover({ est, t }) {
   );
 }
 
-export default function FundWatchlist({ groupId, addOpen, onRequestAdd, onRequestClose }) {
+export default function FundWatchlist({ groupId, addOpen, onRequestAdd, onRequestClose, onCountChange }) {
   const { t, language } = useTranslation();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -302,7 +302,9 @@ export default function FundWatchlist({ groupId, addOpen, onRequestAdd, onReques
       }
       try {
         const data = await watchlistFundsApi.list(groupId);
-        setItems(Array.isArray(data?.items) ? data.items : []);
+        const next = Array.isArray(data?.items) ? data.items : [];
+        setItems(next);
+        onCountChange?.(next.length);
         setMock(!!data?.mock);
         setError('');
       } catch (err) {
