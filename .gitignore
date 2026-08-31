@@ -35,3 +35,9 @@ services/fin_data/data/onepage_score_history/
 services/fin_data/.fix_backup_20260816/
 services/fin_data/cron/live_crontab_backup_*.txt
 services/fin_data/db_inventory.md
+
+# 生产库 SQL dump 与恢复备份（含敏感数据，禁止入库）
+/backup/
+
+# myfund 运行缓存
+services/myfund/scripts/.fin_data_openapi_cache.json
