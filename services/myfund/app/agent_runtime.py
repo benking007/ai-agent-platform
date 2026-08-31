@@ -79,8 +79,28 @@ DEDUP_PLACEHOLDER = (
     "[该工具同一参数已调用过，结果相同，勿重复调用；需要新数据请换参数]"
 )
 LOOP_GUARD_STREAK = 3
-LOOP_GUARD_ANSWER = "已达分析上限，为避免重复取数已提前结束"
+LOOP_GUARD_ANSWER = (
+    "数据获取持续失败/重复，分析已提前结束。可能原因：行情数据源（fin-data）"
+    "暂时不可用或网络异常。建议稍后重试；已获取的部分数据见上方记录。"
+)
 LOOP_GUARD_FINISH_REASON = "loop_guard"
+# 软收尾指令：loop_guard/上游不可达首次触发时注入，引导 agent 基于已有数据收尾，
+# 而不是直接一句兜底文案终止。agent 若仍不听话（继续取数），第二轮再硬停。
+WRAPUP_INSTRUCTION = (
+    "数据获取已连续失败或重复（可能是行情数据源暂时不可用）。"
+    "请立即停止调用任何工具，基于当前已获取的信息撰写分析结论。要求："
+    "1) 有多少数据就分析多少，禁止编造缺失数据；"
+    "2) 在结论开头说明本次分析受限的原因（如行情数据源暂时不可用）；"
+    "3) 给出明确的后续建议（何时重试、可替代查看方式）。"
+)
+# fin-data / 外部数据源连接级故障标记（用于上游不可达独立计数，不依赖结果签名）
+UPSTREAM_DOWN_MARKERS = (
+    "fin-data 上游不可达",
+    "上游不可达",
+    "All connection attempts failed",
+    "Connection refused",
+    "ConnectionError",
+)
 _IMAGE_MARKER_RE = re.compile(r"\[图片附件[:：]")
 _IMAGE_PATH_RE = re.compile(r"\[图片附件[:：]\s*([^\]\n]+)\]")
 _IMAGE_MIME = {
@@ -1000,6 +1020,30 @@ async def run_agent(
     last_round_sig: tuple[tuple[str, str], ...] | None = None
     last_result_sig: tuple[str, ...] | None = None
     identical_streak = 0
+    upstream_streak = 0
+    wrapup_injected = False
+
+    def _emit_loop_guard(
+        answer: str,
+    ) -> "AgentResult":  # pylint: disable=cell-var-from-loop
+        """loop_guard 两级：首次注入收尾指令让 agent 收尾；再次触发才硬停。"""
+        nonlocal wrapup_injected
+        if not wrapup_injected:
+            wrapup_injected = True
+            messages.append({"role": "system", "content": WRAPUP_INSTRUCTION})
+            return None
+        if tool_names and '{"ask_user"' not in (last_content or ""):
+            _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
+        _emit(events, "answer", answer, on_event=on_event)
+        return AgentResult(
+            answer=answer,
+            events=events,
+            usage=usage,
+            tool_calls=tool_names,
+            finish_reason=LOOP_GUARD_FINISH_REASON,
+            error=None,
+        )
+
     try:
         if role_key == "invest":
             planned = await plan_todo_items(user_prompt)
@@ -1062,18 +1106,11 @@ async def run_agent(
                     last_round_sig = round_sig
                     identical_streak = 1
                 if identical_streak >= LOOP_GUARD_STREAK:
-                    answer = LOOP_GUARD_ANSWER
-                    if tool_names and '{"ask_user"' not in (last_content or ""):
-                        _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
-                    _emit(events, "answer", answer, on_event=on_event)
-                    return AgentResult(
-                        answer=answer,
-                        events=events,
-                        usage=usage,
-                        tool_calls=tool_names,
-                        finish_reason=LOOP_GUARD_FINISH_REASON,
-                        error=None,
-                    )
+                    guard = _emit_loop_guard(LOOP_GUARD_ANSWER)
+                    if guard is not None:
+                        return guard
+                    # 软注入：跳过本轮工具执行，让 agent 下一轮直接基于已有数据收尾
+                    continue
             elif round_sig != last_round_sig:
                 last_round_sig = round_sig
                 last_result_sig = None
@@ -1130,19 +1167,20 @@ async def run_agent(
                 else:
                     identical_streak = 1
                 last_result_sig = result_sig
-                if identical_streak >= LOOP_GUARD_STREAK:
-                    answer = LOOP_GUARD_ANSWER
-                    if tool_names and '{"ask_user"' not in (last_content or ""):
-                        _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
-                    _emit(events, "answer", answer, on_event=on_event)
-                    return AgentResult(
-                        answer=answer,
-                        events=events,
-                        usage=usage,
-                        tool_calls=tool_names,
-                        finish_reason=LOOP_GUARD_FINISH_REASON,
-                        error=None,
-                    )
+                if result_previews and all(
+                    any(marker in p for marker in UPSTREAM_DOWN_MARKERS)
+                    for p in result_previews
+                ):
+                    upstream_streak += 1
+                else:
+                    upstream_streak = 0
+                if (
+                    identical_streak >= LOOP_GUARD_STREAK
+                    or upstream_streak >= LOOP_GUARD_STREAK
+                ):
+                    guard = _emit_loop_guard(LOOP_GUARD_ANSWER)
+                    if guard is not None:
+                        return guard
         answer = clean_answer(last_content)
         if tool_names and '{"ask_user"' not in (last_content or ""):
             _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)

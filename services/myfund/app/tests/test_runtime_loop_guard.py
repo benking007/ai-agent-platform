@@ -24,6 +24,7 @@ from app.agent_runtime import (  # noqa: E402
     LOOP_GUARD_ANSWER,
     LOOP_GUARD_FINISH_REASON,
     LOOP_GUARD_STREAK,
+    WRAPUP_INSTRUCTION,
     _normalize_tool_params,
     run_agent,
 )
@@ -250,9 +251,81 @@ class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.finish_reason, "loop_guard")
         self.assertEqual(result.answer, LOOP_GUARD_ANSWER)
         self.assertIn("提前结束", result.answer)
-        self.assertEqual(calls["n"], LOOP_GUARD_STREAK)
+        # 软收尾：首次触发注入收尾指令，agent 仍不听话才第二轮硬停 → 共 4 次 chat 调用
+        self.assertEqual(calls["n"], LOOP_GUARD_STREAK + 1)
         self.assertEqual(result.events[-1].kind, "answer")
         self.assertEqual(len([e for e in result.events if e.kind == "tool"]), 2)
+
+    async def test_wrapup_instruction_lets_agent_finish(self):
+        """首次 loop_guard 注入收尾指令后，agent 基于已有数据正常收尾（不硬停）。"""
+        calls = {"n": 0}
+
+        async def chat_side_effect(_backend_key, messages, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] <= LOOP_GUARD_STREAK:
+                return _tool_resp(
+                    "load_analysis_guide",
+                    '{"guide":"fund"}',
+                    "还要再查",
+                    f"soft_{calls['n']}",
+                )
+            # 第 4 轮：agent 听从收尾指令，直接产出结论
+            return _answer_resp("已获取科创50与宏观数据。结论：科技板块震荡筑底，数据源行情接口不可用，建议明日盘后复核。")
+
+        async def handler(name, arguments, allowlist, context=None):
+            return GUIDE_FULL, "📚"
+
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=chat_side_effect),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "穿透分析自选",
+                role="executor",
+                max_iter=100,
+                tools_allowlist=["load_analysis_guide"],
+            )
+
+        self.assertIsNone(result.error)
+        self.assertNotEqual(result.finish_reason, LOOP_GUARD_FINISH_REASON)
+        self.assertIn("筑底", result.answer)
+        self.assertEqual(calls["n"], LOOP_GUARD_STREAK + 1)
+
+    async def test_upstream_down_streak_triggers_wrapup(self):
+        """fin-data 上游不可达连续 3 轮 → 软收尾注入 → agent 收尾而非硬停。"""
+        calls = {"n": 0}
+
+        async def chat_side_effect(_backend_key, messages, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] <= LOOP_GUARD_STREAK:
+                return _tool_resp(
+                    "quote_a_realtime",
+                    '{"symbol":"600519"}',
+                    "查行情",
+                    f"up_{calls['n']}",
+                )
+            return _answer_resp("行情源不可用，基于宏观数据给出定性判断：科技板块处于筑底区间。")
+
+        async def handler(name, arguments, allowlist, context=None):
+            return "fin-data 上游不可达: All connection attempts failed", "📈"
+
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=chat_side_effect),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "分析科技行业",
+                role="executor",
+                max_iter=20,
+                tools_allowlist=["quote_a_realtime"],
+            )
+
+        self.assertIsNone(result.error)
+        self.assertNotEqual(result.finish_reason, LOOP_GUARD_FINISH_REASON)
+        self.assertIn("筑底", result.answer)
+        self.assertEqual(calls["n"], LOOP_GUARD_STREAK + 1)
 
     async def test_normal_single_round_unaffected(self):
         queue = [
