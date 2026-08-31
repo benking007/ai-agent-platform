@@ -16,15 +16,25 @@ sys.path.insert(0, str(ROOT))
 _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 _db.close()
 _prev_db_path = os.environ.get("DB_PATH")
+_prev_db_engine = os.environ.get("DB_ENGINE")
+os.environ["DB_ENGINE"] = "sqlite"
 os.environ["DB_PATH"] = _db.name
+os.environ["MYFUND_ALLOW_LEGACY_REGISTER"] = "1"
 os.environ["MYFUND_AGIM_ENABLED"] = "0"
 os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
 
 def setUpModule():
+    os.environ["DB_ENGINE"] = "sqlite"
     os.environ["DB_PATH"] = _db.name
+    os.environ["MYFUND_ALLOW_LEGACY_REGISTER"] = "1"
     os.environ["MYFUND_AGIM_ENABLED"] = "0"
     os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
+    from app import config
+
+    config.DB_ENGINE = "sqlite"
+    config.DB_PATH = _db.name
+    config.ALLOW_LEGACY_REGISTER = True
 
 
 def tearDownModule():
@@ -36,7 +46,13 @@ def tearDownModule():
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from app import config  # noqa: E402
+from app import fund_nav  # noqa: E402
 from app.db import get_conn, init_db  # noqa: E402
+
+config.DB_ENGINE = "sqlite"
+config.DB_PATH = _db.name
+config.ALLOW_LEGACY_REGISTER = True
 from app.fund_estimate import (  # noqa: E402
     FundDataClient,
     apply_strategy,
@@ -903,9 +919,28 @@ class ApiStaleTests(unittest.TestCase):
                 "0.01, 0.77, 1.0, 2.0, 3.0, ?)",
                 (stale_at,),
             )
+            conn.execute(
+                "INSERT OR REPLACE INTO fund_nav_return "
+                "(code, nav_date, ret_3m, ret_6m, ret_12m, updated_at) "
+                "VALUES ('000001', '2026-08-31', 5.5, 6.6, 7.7, ?)",
+                (stale_at,),
+            )
+        ifund_payload = {
+            "name": "华夏成长混合",
+            "items": [
+                {"date": "2026-08-30", "unit_nav": 1.40, "accum_nav": 4.0},
+                {"date": "2026-08-31", "unit_nav": 1.42, "accum_nav": 4.1},
+            ],
+        }
+        fund_nav.clear_nav_live_cache()
         with patch(
             "app.fund_nav.refresh_fund_rows", new_callable=AsyncMock
-        ) as mock_refresh:
+        ) as mock_refresh, patch(
+            "app.fund_nav.FundDataClient"
+        ) as fake_client_cls:
+            fake_client_cls.return_value.ifund_nav = AsyncMock(
+                return_value=ifund_payload
+            )
             res = self.client.get(
                 f"/api/watchlist/funds?group_id={gid}", headers=self.headers
             )
@@ -913,9 +948,61 @@ class ApiStaleTests(unittest.TestCase):
             data = res.json()
             self.assertTrue(data["stale"])
             found = next(x for x in data["items"] if x["code"] == "000001")
-            self.assertEqual(found["nav"], 1.3)
-            self.assertAlmostEqual(found["ret_3m"], 1.0)
+            self.assertAlmostEqual(found["nav"], 1.42)
+            self.assertEqual(found["nav_date"], "2026-08-31")
+            self.assertAlmostEqual(found["change"], 0.02)
+            self.assertAlmostEqual(
+                found["change_pct"], (1.42 / 1.40 - 1) * 100, places=4
+            )
+            # 区间收益只读 fund_nav_return，不走 fund_nav_cache 的 1.0
+            self.assertAlmostEqual(found["ret_3m"], 5.5)
+            self.assertAlmostEqual(found["ret_6m"], 6.6)
+            self.assertAlmostEqual(found["ret_12m"], 7.7)
             self.assertTrue(mock_refresh.called)
+            self.assertTrue(fake_client_cls.return_value.ifund_nav.called)
+
+    def test_list_funds_ret_none_when_fund_nav_return_missing(self):
+        groups = self.client.get("/api/watchlist/groups", headers=self.headers)
+        self.assertEqual(groups.status_code, 200, groups.text)
+        gid = groups.json()["groups"][0]["id"]
+        added = self.client.post(
+            "/api/watchlist",
+            json={
+                "symbol": "110022",
+                "name": "易方达消费行业",
+                "type": "fund",
+                "market": "CN",
+                "group_id": gid,
+            },
+            headers=self.headers,
+        )
+        self.assertIn(added.status_code, (201, 409), added.text)
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO fund_nav_cache "
+                "(code, name, nav, nav_date, unit_nav, accum_nav, change, "
+                "change_pct, ret_3m, ret_6m, ret_12m, updated_at) "
+                "VALUES ('110022', '易方达消费行业', 3.8, '2026-08-28', 3.8, 3.8, "
+                "0.01, 0.26, 9.9, 8.8, 7.7, ?)",
+                (datetime.now(timezone.utc).isoformat(),),
+            )
+            conn.execute("DELETE FROM fund_nav_return WHERE code = ?", ("110022",))
+        fund_nav.clear_nav_live_cache()
+        with patch(
+            "app.fund_nav.refresh_fund_rows", new_callable=AsyncMock
+        ), patch("app.fund_nav.FundDataClient") as fake_client_cls:
+            fake_client_cls.return_value.ifund_nav = AsyncMock(return_value=None)
+            res = self.client.get(
+                f"/api/watchlist/funds?group_id={gid}", headers=self.headers
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        found = next(x for x in res.json()["items"] if x["code"] == "110022")
+        # iFund 不可用时回落 fund_nav_cache 当日快照
+        self.assertAlmostEqual(found["nav"], 3.8)
+        # 区间收益没有 fund_nav_return 行则必须是 None，不能读 cache 里的 9.9
+        self.assertIsNone(found["ret_3m"])
+        self.assertIsNone(found["ret_6m"])
+        self.assertIsNone(found["ret_12m"])
 
 
 class WatchlistFundsOtcFilterTests(unittest.TestCase):
@@ -963,7 +1050,10 @@ class WatchlistFundsOtcFilterTests(unittest.TestCase):
                 "(?, 'fund', '000001', '华夏成长混合', 'CN', 'OF', ?)",
                 (uid, gid),
             )
-        with patch("app.fund_nav.refresh_fund_rows", new_callable=AsyncMock):
+        with patch("app.fund_nav.refresh_fund_rows", new_callable=AsyncMock), patch(
+            "app.fund_nav.fetch_live_nav_snapshots",
+            new=AsyncMock(return_value={}),
+        ):
             res = self.client.get(
                 f"/api/watchlist/funds?group_id={gid}", headers=self.headers
             )

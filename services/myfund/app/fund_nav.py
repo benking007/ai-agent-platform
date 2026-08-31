@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import date
 from typing import Optional
 
@@ -13,8 +14,9 @@ from .auth import get_current_user
 from .db import get_conn
 from .fund_estimate import (
     DISCLAIMER,
-    NAV_STALE_SECONDS,
+    FundDataClient,
     bare_code,
+    compute_nav_change,
     empty_estimate,
     estimate,
     is_est_stale,
@@ -25,6 +27,7 @@ from .fund_estimate import (
     read_nav_cache_many,
     refresh_fund_row,
 )
+from .fund_return import read_fund_return_many
 from .returns import interval_return, parse_nav_date, period_returns, to_nav_points
 from .watchlist import _get_owned_group, ensure_default_group
 
@@ -36,6 +39,117 @@ _REFRESH_RUNNING = False  # 3s 轮询下只允许一个基金刷新任务在进�
 
 _ALLOWED_PERIODS = frozenset({"3m", "6m", "12m", "1y", "ytd"})
 _DEFAULT_PERIODS = ("3m", "6m", "12m")
+
+# 当日净值快照：请求时穿透 iFund，进程内约 60s 缓存，避免 3s 轮询打爆上游。
+NAV_LIVE_TTL_SECONDS = 60
+_NAV_LIVE_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def clear_nav_live_cache() -> None:
+    _NAV_LIVE_CACHE.clear()
+
+
+def snapshot_from_ifund_payload(payload: dict | None) -> dict | None:
+    """从 iFund nav 响应取最新两条，按单位净值口径算当日快照。失败返回 None。"""
+    if not isinstance(payload, dict):
+        return None
+    raw_items = payload.get("items")
+    if not isinstance(raw_items, list):
+        return None
+    rows: list[dict] = []
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        unit = it.get("unit_nav")
+        if unit is None:
+            unit = it.get("nav")
+        accum = it.get("accum_nav")
+        if accum is None:
+            accum = it.get("nav")
+        rows.append(
+            {
+                "nav_date": it.get("date") or it.get("nav_date"),
+                "unit_nav": unit,
+                "accum_nav": accum,
+                "nav": unit,
+            }
+        )
+    if not rows:
+        return None
+    rows.sort(key=lambda r: str(r.get("nav_date") or ""))
+    latest_two = rows[-2:]
+    change = compute_nav_change(latest_two)
+    if change.get("nav") is None and change.get("nav_date") is None:
+        return None
+    name = payload.get("name")
+    return {
+        "nav": change.get("nav"),
+        "nav_date": change.get("nav_date"),
+        "unit_nav": change.get("unit_nav"),
+        "accum_nav": change.get("accum_nav"),
+        "change": change.get("change"),
+        "change_pct": change.get("change_pct"),
+        "name": name or "",
+    }
+
+
+async def fetch_live_nav_snapshot(
+    code: str,
+    *,
+    client: FundDataClient | None = None,
+    now: float | None = None,
+) -> dict | None:
+    """当日快照：命中 60s 内存缓存则直接返回；否则穿透 iFund。永不抛异常。"""
+    raw = bare_code(code)
+    if not raw:
+        return None
+    ts = time.monotonic() if now is None else now
+    hit = _NAV_LIVE_CACHE.get(raw)
+    if hit is not None and (ts - hit[0]) < NAV_LIVE_TTL_SECONDS:
+        return hit[1]
+    snap = None
+    try:
+        cli = client or FundDataClient()
+        payload = await cli.ifund_nav(raw, limit=2)
+        snap = snapshot_from_ifund_payload(payload)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("live nav %s failed: %s", raw, exc)
+        snap = None
+    if snap is not None:
+        _NAV_LIVE_CACHE[raw] = (ts, snap)
+        return snap
+    if hit is not None:
+        return hit[1]
+    return None
+
+
+async def fetch_live_nav_snapshots(codes: list[str]) -> dict[str, dict]:
+    """批量取当日快照（共享一个 iFund 客户端 + 60s 缓存）。"""
+    uniq: list[str] = []
+    seen: set[str] = set()
+    for c in codes:
+        raw = bare_code(c)
+        if raw and raw not in seen:
+            seen.add(raw)
+            uniq.append(raw)
+    if not uniq:
+        return {}
+    client = FundDataClient()
+
+    async def _one(code: str) -> tuple[str, dict | None]:
+        return code, await fetch_live_nav_snapshot(code, client=client)
+
+    pairs = await asyncio.gather(*(_one(c) for c in uniq), return_exceptions=True)
+    out: dict[str, dict] = {}
+    for item in pairs:
+        if isinstance(item, Exception):
+            logger.warning("live nav batch item failed: %s", item)
+            continue
+        code, snap = item
+        if snap:
+            out[code] = snap
+    return out
+
 
 # 场内 ETF 以 type='fund' + exchange=SH/SZ 等入库，只属于自选股 tab。
 # exchange 空 / OF / 其他视为场外基金，保留在自选基金列表与净值刷新路径。
@@ -160,18 +274,23 @@ async def list_watchlist_funds(
     codes = [bare_code(r["symbol"]) for r in rows]
     nav_map = read_nav_cache_many(codes)
     est_map = read_estimate_cache_many(codes)
+    live_map = await fetch_live_nav_snapshots(codes)
+    ret_map = read_fund_return_many(codes)
     for r in rows:
         code = bare_code(r["symbol"])
-        nav = nav_map.get(code)
+        cached_nav = nav_map.get(code)
+        live = live_map.get(code)
+        snap = live or cached_nav or {}
+        rets = ret_map.get(code) or {}
         est = est_map.get(code)
-        nav_stale = is_est_stale((nav or {}).get("updated_at"), NAV_STALE_SECONDS)
+        # 当日快照不再用 fund_nav_cache TTL 驱动刷新；估算仍走 3s 轮询。
         est_stale = is_est_stale((est or {}).get("updated_at"))
-        if nav is None or est is None or nav_stale or est_stale:
+        if est is None or est_stale:
             need_refresh = True
             refresh_src.append(r)
         updated = None
-        if nav and nav.get("updated_at"):
-            updated = nav["updated_at"]
+        if cached_nav and cached_nav.get("updated_at"):
+            updated = cached_nav["updated_at"]
         if est and est.get("updated_at") and (updated is None or est["updated_at"] > updated):
             updated = est["updated_at"]
         if updated and (latest is None or updated > latest):
@@ -181,16 +300,18 @@ async def list_watchlist_funds(
                 "id": r["id"],
                 "symbol": r["symbol"],
                 "code": code,
-                "name": (nav or {}).get("name") or r.get("name") or "",
+                "name": (live or {}).get("name") or (cached_nav or {}).get("name") or r.get("name") or "",
                 "type": "fund",
                 "group_id": r["group_id"],
-                "nav": (nav or {}).get("nav"),
-                "nav_date": (nav or {}).get("nav_date"),
-                "change": (nav or {}).get("change"),
-                "change_pct": (nav or {}).get("change_pct"),
-                "ret_3m": (nav or {}).get("ret_3m"),
-                "ret_6m": (nav or {}).get("ret_6m"),
-                "ret_12m": (nav or {}).get("ret_12m"),
+                "nav": snap.get("nav"),
+                "nav_date": snap.get("nav_date"),
+                "unit_nav": snap.get("unit_nav"),
+                "accum_nav": snap.get("accum_nav"),
+                "change": snap.get("change"),
+                "change_pct": snap.get("change_pct"),
+                "ret_3m": rets.get("ret_3m"),
+                "ret_6m": rets.get("ret_6m"),
+                "ret_12m": rets.get("ret_12m"),
                 "est": _est_payload(_cache_to_estimate(est) if est else None),
                 "updated_at": updated,
             }

@@ -16,7 +16,9 @@ sys.path.insert(0, str(ROOT))
 _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 _db.close()
 _prev_db_path = os.environ.get("DB_PATH")
+os.environ["DB_ENGINE"] = "sqlite"
 os.environ["DB_PATH"] = _db.name
+os.environ["MYFUND_ALLOW_LEGACY_REGISTER"] = "1"
 os.environ["MYFUND_AGIM_ENABLED"] = "0"
 os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
@@ -28,6 +30,7 @@ def tearDownModule():
         os.environ["DB_PATH"] = _prev_db_path
 
 
+from app import config as _config  # noqa: E402
 from app.returns import (  # noqa: E402
     annualized,
     interval_return,
@@ -36,6 +39,10 @@ from app.returns import (  # noqa: E402
     period_returns,
     to_nav_points,
 )
+
+_config.DB_ENGINE = "sqlite"
+_config.DB_PATH = _db.name
+_config.ALLOW_LEGACY_REGISTER = True
 
 
 class ToNavPointsTests(unittest.TestCase):

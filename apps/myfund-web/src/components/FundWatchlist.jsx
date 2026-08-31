@@ -6,8 +6,33 @@ import { watchlistApi, watchlistFundsApi } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
 
 const POLL_MS = 3000;
+const NAV_PAGE_CACHE_MS = 60000;
 const EST_TIP_MAX_WIDTH = 280;
 const A_SHARE_CLOSE_MINUTES = 15 * 60;
+
+const NAV_SNAPSHOT_KEYS = [
+  'nav',
+  'nav_date',
+  'unit_nav',
+  'accum_nav',
+  'change',
+  'change_pct',
+  'ret_3m',
+  'ret_6m',
+  'ret_12m',
+];
+
+function pickNavSnapshot(row) {
+  const snap = {};
+  NAV_SNAPSHOT_KEYS.forEach((key) => {
+    snap[key] = row?.[key];
+  });
+  return snap;
+}
+
+function rowCacheKey(row) {
+  return String(row?.code || row?.symbol || row?.id || '');
+}
 
 const BREAKDOWN_KEYS = [
   ['top10', 'watchlist.estTop10'],
@@ -262,7 +287,10 @@ export default function FundWatchlist({ groupId, addOpen, onRequestAdd, onReques
   const [confirm, setConfirm] = useState(null);
   const [toast, setToast] = useState('');
   const [flashMap, setFlashMap] = useState({}); // {rowKey: 'up'|'down'} 估算变化闪烁
+  const [navPageCache, setNavPageCache] = useState({ at: 0, byKey: {} });
   const prevEstRef = useRef({});
+  const navPageCacheRef = useRef(navPageCache);
+  navPageCacheRef.current = navPageCache;
 
   // 行情底色条：与上一轮次对比，估算涨→红底渐隐、跌→绿底渐隐
   useEffect(() => {
@@ -303,8 +331,27 @@ export default function FundWatchlist({ groupId, addOpen, onRequestAdd, onReques
       try {
         const data = await watchlistFundsApi.list(groupId);
         const next = Array.isArray(data?.items) ? data.items : [];
-        setItems(next);
-        onCountChange?.(next.length);
+        const now = Date.now();
+        const cache = navPageCacheRef.current;
+        const useNavCache = silent && cache.at > 0 && now - cache.at < NAV_PAGE_CACHE_MS;
+        let display = next;
+        if (useNavCache) {
+          display = next.map((row) => {
+            const snap = cache.byKey[rowCacheKey(row)];
+            return snap ? { ...row, ...snap } : row;
+          });
+        } else {
+          const byKey = {};
+          next.forEach((row) => {
+            const key = rowCacheKey(row);
+            if (key) byKey[key] = pickNavSnapshot(row);
+          });
+          const nextCache = { at: now, byKey };
+          navPageCacheRef.current = nextCache;
+          setNavPageCache(nextCache);
+        }
+        setItems(display);
+        onCountChange?.(display.length);
         setMock(!!data?.mock);
         setError('');
       } catch (err) {
