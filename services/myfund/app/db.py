@@ -225,6 +225,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     output_path  TEXT,
     output_name  TEXT,
     error        TEXT,
+    warning      TEXT,
     pending_question TEXT,
     pending_choices  TEXT,
     confirm_answer   TEXT,
@@ -761,6 +762,7 @@ def _migrate_mysql(conn) -> None:
             "confirmed_at": "VARCHAR(32) NULL",
             "pending_proposal": "TEXT",
             "proposal_status": "TEXT",
+            "warning": "TEXT NULL",
         },
         "notification_channel": {
             "is_default": "TINYINT(1) NOT NULL DEFAULT 0",
@@ -779,6 +781,7 @@ def _migrate_mysql(conn) -> None:
             continue
         for name, decl in cols.items():
             _mysql_add_column_if_missing(conn, table, name, decl)
+    ensure_automation_run_warning_column(conn)
     conn.execute(
         "UPDATE chat_session SET updated_at = COALESCE(updated_at, created_at, NOW()) "
         "WHERE updated_at IS NULL OR updated_at = ''"
@@ -836,6 +839,9 @@ def init_db() -> None:
                 _MYSQL_POST_DONE = True
             ensure_chat_job_table(conn)
             ensure_chat_session_uuid_column(conn)
+            from .maintenance import ensure_app_settings_table
+
+            ensure_app_settings_table(conn)
         return
 
     _ensure_data_dir()
@@ -848,6 +854,9 @@ def init_db() -> None:
         _ensure_user_memory_table(conn)
         ensure_chat_job_table(conn)
         ensure_chat_session_uuid_column(conn)
+        from .maintenance import ensure_app_settings_table
+
+        ensure_app_settings_table(conn)
         _ensure_fund_cache_tables(conn)
         _migrate_fund_estimate_columns(conn)
         _backfill_watchlist_groups(conn)
@@ -871,6 +880,7 @@ _AUTOMATION_RUN_CONFIRM_COLUMNS = {
     "confirmed_at": "TEXT",
     "pending_proposal": "TEXT",
     "proposal_status": "TEXT",
+    "warning": "TEXT",
 }
 
 _AUTOMATION_TASK_TYPES_SQL = (
@@ -1052,9 +1062,48 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys = ON")
 
 
+def ensure_automation_run_warning_column(conn) -> bool:
+    """幂等：automation_run 补 warning TEXT NULL。
+
+    MySQL 查 INFORMATION_SCHEMA.COLUMNS 后 ALTER；SQLite 用 PRAGMA table_info。
+    已存在返回 False，新加返回 True。表不存在则跳过。
+    """
+    if _is_mysql_conn(conn):
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() "
+            "AND TABLE_NAME = 'automation_run' AND COLUMN_NAME = 'warning'"
+        ).fetchone()
+        n = 0
+        if row is not None:
+            n = row["n"] if hasattr(row, "keys") and "n" in row.keys() else row[0]
+        if int(n or 0) > 0:
+            return False
+        tables = conn.execute(
+            "SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.TABLES "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'automation_run'"
+        ).fetchone()
+        tn = 0
+        if tables is not None:
+            tn = (
+                tables["n"]
+                if hasattr(tables, "keys") and "n" in tables.keys()
+                else tables[0]
+            )
+        if int(tn or 0) == 0:
+            return False
+        conn.execute("ALTER TABLE automation_run ADD COLUMN warning TEXT NULL")
+        return True
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()}
+    if not cols or "warning" in cols:
+        return False
+    conn.execute("ALTER TABLE automation_run ADD COLUMN warning TEXT")
+    return True
+
+
 def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
     """幂等：老库 automation_task 补 prompt / notify_channel；扩 status CHECK
-    （building / failed）；automation_run 补 task_name / 确认列；建 automation_confirm。
+    （building / failed）；automation_run 补 task_name / 确认列 / warning；建 automation_confirm。
 
     不把这些列放进 _EXPECTED_COLUMNS，避免缺列时 DROP 整表丢数据。
     """
@@ -1079,6 +1128,8 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
         if run_cols and col not in run_cols:
             conn.execute(f"ALTER TABLE automation_run ADD COLUMN {col} {decl}")
             run_cols.add(col)
+    if ensure_automation_run_warning_column(conn):
+        run_cols.add("warning")
     if run_cols:
         _rebuild_automation_run_if_status_stale(conn)
     conn.execute(
@@ -1158,6 +1209,7 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
             output_path  TEXT,
             output_name  TEXT,
             error        TEXT,
+            warning      TEXT,
             pending_question TEXT,
             pending_choices  TEXT,
             confirm_answer   TEXT,
@@ -1172,7 +1224,7 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
         f"""
         INSERT INTO automation_run_new (
             id, task_id, user_id, task_name, status, trigger,
-            started_at, finished_at, output_path, output_name, error,
+            started_at, finished_at, output_path, output_name, error, warning,
             pending_question, pending_choices, confirm_answer, confirmed_at,
             pending_proposal, proposal_status, created_at
         )
@@ -1181,6 +1233,7 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
             status, {src("trigger", "'schedule'")},
             {src("started_at")}, {src("finished_at")},
             {src("output_path")}, {src("output_name")}, {src("error")},
+            {src("warning")},
             {src("pending_question")}, {src("pending_choices")},
             {src("confirm_answer")}, {src("confirmed_at")},
             {src("pending_proposal")}, {src("proposal_status")},

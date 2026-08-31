@@ -260,6 +260,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     output_path      TEXT NULL,
     output_name      TEXT NULL,
     error            TEXT NULL,
+    warning          TEXT NULL,
     pending_question TEXT NULL,
     pending_choices  TEXT NULL,
     confirm_answer   TEXT NULL,
@@ -430,6 +431,8 @@ CREATE TABLE IF NOT EXISTS fund_nav_cache (
     updated_at {TS_NULL},
     PRIMARY KEY (code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 区间收益持久表：由定时任务按净值日期变化驱动重算（当日净值/涨幅走实时穿透，不落此表）
 
 CREATE TABLE IF NOT EXISTS fund_estimate_cache (
     code            VARCHAR(32) NOT NULL,

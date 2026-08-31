@@ -108,6 +108,40 @@ export class ApiError extends Error {
   }
 }
 
+let _maintenanceHandler = () => {};
+
+/** 注册 503 维护回调；传入非函数则回落到 no-op。 */
+export function setMaintenanceHandler(fn) {
+  _maintenanceHandler = typeof fn === 'function' ? fn : () => {};
+}
+
+/** 单测用：恢复默认 no-op。 */
+export function resetMaintenanceHandlerForTests() {
+  _maintenanceHandler = () => {};
+}
+
+/** 503 且 body.detail 含「维护」时视为全局维护开关。 */
+export function isMaintenanceDetail(data) {
+  const detail = data == null ? null : data.detail;
+  if (typeof detail === 'string') return detail.includes('维护');
+  if (Array.isArray(detail)) {
+    return detail.some((item) => {
+      if (typeof item === 'string') return item.includes('维护');
+      const text = item?.msg ?? item?.message ?? '';
+      return String(text).includes('维护');
+    });
+  }
+  return false;
+}
+
+function notifyMaintenance() {
+  try {
+    _maintenanceHandler();
+  } catch {
+    // handler 默认 no-op；业务回调异常不阻断请求路径
+  }
+}
+
 /**
  * 统一 fetch 封装
  * @param {string} path 相对路径，如 '/quote/batch'（会自动拼接 API_BASE）
@@ -149,6 +183,11 @@ export async function apiFetch(path, options = {}) {
     const message = Array.isArray(rawDetail)
       ? (rawDetail[0]?.msg || rawDetail[0]?.message || rawDetail[0] || `请求失败（HTTP ${res.status}）`)
       : (typeof rawDetail === 'string' && rawDetail ? rawDetail : `请求失败（HTTP ${res.status}）`);
+    if (res.status === 503 && isMaintenanceDetail(data)) {
+      notifyMaintenance();
+      // 仍抛 ApiError，供已有 try/catch 消化；App 已切到维护页，页面不会崩。
+      throw new ApiError(message, res.status, data);
+    }
     if (res.status === 401 && auth) {
       handleAuthExpired();
     }
@@ -683,6 +722,7 @@ export const automationsApi = {
       content,
       rerun: Boolean(rerun),
     }),
+  fixScript: (taskId) => api.post(`/automations/tasks/${taskId}/fix-script`, {}),
   packageTree: (id) => api.get(`/automations/${id}/package/tree`),
   packageFile: (id, path) =>
     api.get(`/automations/${id}/package/file?path=${encodeURIComponent(path)}`),

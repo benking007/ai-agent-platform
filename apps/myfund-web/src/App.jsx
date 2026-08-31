@@ -1,5 +1,7 @@
+import { useCallback, useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import { getToken } from './api/client.js';
+import { api, getToken, setMaintenanceHandler } from './api/client.js';
+import MaintenancePage from './components/MaintenancePage.jsx';
 import Login from './pages/Login.jsx';
 import Register from './pages/Register.jsx';
 import OAuthCallback from './pages/OAuthCallback.jsx';
@@ -29,6 +31,30 @@ function RequireAuth({ children }) {
 }
 
 export default function App() {
+  const [maintenance, setMaintenance] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+
+  useEffect(() => {
+    setMaintenanceHandler(() => setMaintenance(true));
+    return () => setMaintenanceHandler(() => {});
+  }, []);
+
+  const handleRetry = useCallback(async () => {
+    setRetrying(true);
+    try {
+      await api.get('/health', { auth: false });
+      setMaintenance(false);
+    } catch {
+      // 仍为 503 维护或网络失败：留在维护页，下次 503 才会再次触发
+    } finally {
+      setRetrying(false);
+    }
+  }, []);
+
+  if (maintenance) {
+    return <MaintenancePage onRetry={handleRetry} retrying={retrying} />;
+  }
+
   return (
     <Routes>
       <Route path="/login" element={<Login />} />

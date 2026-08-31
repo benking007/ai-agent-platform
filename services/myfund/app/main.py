@@ -3,7 +3,8 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
 
 from . import config
 from .admin_users import router as admin_users_router
@@ -18,6 +19,8 @@ from .automation import router as automation_router
 from .channels import router as channels_router
 from .chat import router as chat_router
 from .db import init_db
+from .maintenance import is_maintenance_mode
+from .maintenance import router as maintenance_router
 from .models import router as models_router
 from .notify import ADAPTER_REGISTRY
 from .notify import router as notify_router
@@ -46,6 +49,10 @@ async def lifespan(_app: FastAPI):
     sched = None
     if config.SCHEDULER_ENABLED:
         sched = asyncio.create_task(scheduler_loop())
+    if config.SCHEDULER_ENABLED:
+        from .fund_return import fund_return_worker
+
+        asyncio.create_task(fund_return_worker())
     wechat = ADAPTER_REGISTRY.get("wechat")
     if wechat is not None and hasattr(wechat, "start"):
         wechat.start()
@@ -81,6 +88,39 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+_MAINTENANCE_ALLOW_EXACT = frozenset(
+    {
+        "/api/health",
+        "/api/auth/login",
+        "/api/auth/register",
+        "/api/admin/maintenance",
+        "/docs",
+        "/openapi.json",
+        "/api/chat/status",
+    }
+)
+_MAINTENANCE_DETAIL = "系统维护中，请稍后再访问"
+
+
+def _maintenance_allowed(path: str) -> bool:
+    """登录页 / 探活 / 管理开关自身不拦截。"""
+    if path in _MAINTENANCE_ALLOW_EXACT:
+        return True
+    return path.startswith("/api/admin/maintenance/")
+
+
+@app.middleware("http")
+async def maintenance_middleware(request: Request, call_next):
+    """维护开启时拦截 /api（放行列表除外），返回 503 JSON。"""
+    path = request.url.path
+    if path.startswith("/api") and not _maintenance_allowed(path):
+        if is_maintenance_mode():
+            return JSONResponse(
+                status_code=503,
+                content={"detail": _MAINTENANCE_DETAIL},
+            )
+    return await call_next(request)
 
 
 @app.get("/api/health")
@@ -119,6 +159,7 @@ app.include_router(artifacts_router)  # 路由内已含 /api/artifacts 前缀
 app.include_router(templates_router)
 app.include_router(models_router)
 app.include_router(admin_users_router)
+app.include_router(maintenance_router)
 app.include_router(agents_files_router)
 app.include_router(guides_files_router)
 app.include_router(hard_rules_router)
@@ -126,8 +167,6 @@ app.include_router(index_files_router)
 
 # ---- 前端静态伺服（无域名/无 nginx 时单端口 8010 直接可用）----
 from pathlib import Path
-
-from fastapi.responses import FileResponse, JSONResponse
 
 FRONTEND_DIST = (
     Path(__file__).resolve().parent.parent.parent.parent
