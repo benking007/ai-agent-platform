@@ -606,7 +606,12 @@ function TodoPlan({ items = [], stepStates = [] }) {
       >
         <span className="todo-plan-chevron">›</span>
         <span>{t('chat.todoPlan')}</span>
-        <span className="todo-plan-count">{t('chat.todoCount', { count: items.length })}</span>
+        <span className="todo-plan-count">
+          {t('chat.todoDone', {
+            done: stepStates.filter((s) => s === 'done').length,
+            total: items.length,
+          })}
+        </span>
       </button>
       {open && (
         <ol className="todo-plan-list">
