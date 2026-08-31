@@ -1,4 +1,8 @@
 # -*- coding: utf-8 -*-
+# pylint: disable=too-many-lines,too-many-locals,too-many-branches,too-many-statements
+# pylint: disable=too-many-arguments,too-many-positional-arguments,import-outside-toplevel
+# pylint: disable=missing-class-docstring,missing-function-docstring,line-too-long
+# pylint: disable=broad-exception-caught,useless-return
 """Chat 快速诊断：自建 agent_runtime + jobs 后台执行 + 任务状态查询。
 
 - POST /api/chat：进程内 asyncio 跑 run_agent，事件写入 data/jobs/{id}/log.txt，
@@ -15,7 +19,7 @@ import re
 import threading
 import time
 import uuid
-from typing import List, Literal, Optional
+from typing import Any, List, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -25,7 +29,15 @@ from . import config
 from .analysis_artifacts import detect_analysis_artifact, generate_analysis_artifacts
 from .auth import get_current_user
 from .automation import _row_to_dict, insert_automation, list_automations_summary
-from .db import get_conn
+from .db import (
+    ensure_chat_session_uuid_column,
+    finish_chat_job,
+    get_chat_job,
+    get_conn,
+    get_latest_chat_job,
+    insert_chat_job,
+)
+from .session_store import default_store
 from .points import get_balance, normalize_usage
 from .uploads import (
     apply_attachments,
@@ -59,9 +71,9 @@ class ChatIn(BaseModel):
         max_length=32,
         description="关联标的，如 ['sh600519', '00700']",
     )
-    session_id: Optional[int] = Field(
+    session_id: Optional[Union[int, str]] = Field(
         default=None,
-        description="复用 chat_session.id 续聊；缺省则新建会话",
+        description="复用 chat_session.session_uuid 续聊；兼容旧数字 id",
     )
     attachments: Optional[List[AttachmentIn]] = Field(
         default=None,
@@ -265,7 +277,7 @@ def _write_event_lines(log_path, ev) -> None:
     _append_log(log_path, f"[event] {payload}")
 
 
-async def _run_chat_agent_job(
+async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     handle,
     *,
     message: str,
@@ -275,6 +287,7 @@ async def _run_chat_agent_job(
     user_id: Optional[int],
     image_paths: Optional[List[str]],
     history: Optional[List[dict]] = None,
+    mode: Optional[str] = None,
 ) -> int:
     from .agent_orchestrator import run_deep_research, should_deep_research
     from .agent_runtime import AgentEvent, run_agent
@@ -285,7 +298,10 @@ async def _run_chat_agent_job(
     if symbols:
         prompt += f"\n\n关联标的: {', '.join(symbols)}"
     runtime_key = "flash" if model == "auto" else model
-    deep = should_deep_research(prompt)
+    if mode in ("deep_research", "single"):
+        deep = mode == "deep_research"
+    else:
+        deep = should_deep_research(prompt)
     _append_log(handle.log_path, "[myfund] diagnosis queued")
     _append_log(handle.log_path, f"job: {handle.job_id}")
     _append_log(handle.log_path, f"[myfund] model: {runtime_key}")
@@ -405,6 +421,7 @@ def start_chat_job(
     user_id: Optional[int] = None,
     image_paths: Optional[List[str]] = None,
     history: Optional[List[dict]] = None,
+    mode: Optional[str] = None,
 ) -> dict:
     """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。
 
@@ -428,6 +445,7 @@ def start_chat_job(
             user_id=user_id,
             image_paths=image_paths,
             history=history,
+            mode=mode,
         )
 
     try:
@@ -452,6 +470,11 @@ def start_chat_job(
 
 _NAME_MAX = 24
 _AUTOMATION_HINTS = ("盯住", "监控")
+# 摘要注入比会话启发式更宽：创建/改/停/恢复/删/查看自动化，以及盯盘/提醒检查。
+_AUTOMATION_INTENT_HINTS = _AUTOMATION_HINTS + ("盯盘", "自动化", "提醒检查")
+_AUTOMATION_INTENT_VERB_RE = re.compile(
+    r"(创建|修改|暂停|恢复|删除|查看).{0,16}(自动化|监控|任务)"
+)
 _AUTOMATION_ACTIVE = frozenset({"pending_approval", "active", "pending"})
 
 
@@ -469,6 +492,7 @@ def _ensure_chat_session_columns(conn) -> None:
     from .db import _migrate_chat_session_columns
 
     _migrate_chat_session_columns(conn)
+    ensure_chat_session_uuid_column(conn)
 
 
 def _ensure_chat_message_table(conn) -> None:
@@ -487,28 +511,328 @@ def _ensure_chat_message_table(conn) -> None:
     )
 
 
-def _insert_chat_message(conn, session_id: int, role: str, content: str, events=None) -> None:
-    _ensure_chat_message_table(conn)
-    conn.execute(
-        "INSERT INTO chat_message (session_id, role, content, events) VALUES (?, ?, ?, ?)",
-        (
-            session_id,
+def _insert_chat_message(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    conn,
+    session_id: int,
+    role: str,
+    content: str,
+    events=None,
+    *,
+    session_uuid: Optional[str] = None,
+    job_id: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> None:
+    """只写 SessionStore jsonl；MySQL chat_message 仅存量回退，不再 INSERT。"""
+    sid = session_uuid or _lookup_session_uuid(conn, session_id)
+    if not sid:
+        return
+    try:
+        default_store().append_message(
+            sid,
             role,
             content,
-            json.dumps(events, ensure_ascii=False) if events else None,
-        ),
-    )
+            events=events if isinstance(events, list) else None,
+            job_id=job_id,
+            user_id=user_id,
+        )
+    except (OSError, TypeError, ValueError):
+        logger.exception("session_store append failed session=%s", sid)
 
 
 HISTORY_FETCH_LIMIT = 20
+HISTORY_CHAR_LIMIT = 24 * 1024
+_CONTINUE_HINTS = re.compile(
+    r"(继续|未完成|请继续|接着做|接着写|接着分析)",
+    re.IGNORECASE,
+)
 
 
-def _load_session_history(conn, session_id: int, limit: int = HISTORY_FETCH_LIMIT) -> list:
-    """取该 session 最近 N 条 user/assistant 文本轮（按 id 倒序再正序）。
+def _lookup_session_uuid(conn, session_pk: int) -> Optional[str]:
+    """数字主键 → session_uuid；列不存在或空则 None。"""
+    try:
+        row = conn.execute(
+            "SELECT session_uuid FROM chat_session WHERE id = ?",
+            (session_pk,),
+        ).fetchone()
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
+    if row is None:
+        return None
+    value = row["session_uuid"] if "session_uuid" in row.keys() else None
+    return str(value) if value else None
 
-    当前 user 消息在 start_chat_job 之后才入库，因此此处天然不含本轮。
-    assistant.content 是终答文本（events 列不注入）。
+
+def _session_store_messages(
+    session_uuid: Optional[str],
+    *,
+    limit: int = 500,
+    include_events: bool = True,
+) -> Optional[list[dict[str, Any]]]:
+    """jsonl 有文件返回消息（可空列表）；缺失/非法 id 返回 None。"""
+    if not session_uuid:
+        return None
+    try:
+        return default_store().read_messages(
+            session_uuid, limit=limit, include_events=include_events
+        )
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _last_preview_from_records(records: list[dict[str, Any]]) -> Optional[str]:
+    """取最近一条 user/assistant 正文。"""
+    for rec in reversed(records):
+        role = str(rec.get("role") or "").strip()
+        content = rec.get("content")
+        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+            return content
+    return None
+
+
+def _mysql_message_preview(conn, session_pk: int) -> Optional[str]:
+    """存量回退：旧会话消息仍在 chat_message。"""
+    _ensure_chat_message_table(conn)
+    last = conn.execute(
+        "SELECT content FROM chat_message "
+        "WHERE session_id = ? AND role IN ('user', 'assistant') "
+        "ORDER BY id DESC LIMIT 1",
+        (session_pk,),
+    ).fetchone()
+    return last["content"] if last is not None else None
+
+
+def _session_preview_text(conn, row, user_id: int) -> Optional[str]:
+    """列表/补丁预览：jsonl 优先（校验 session 头 user_id），空或缺失回退 MySQL。"""
+    public_id = _session_public_id(row)
+    stored = _session_store_messages(public_id, include_events=False)
+    if stored:
+        head = default_store().get_session_head(public_id)
+        if head is None or head.get("user_id") in (None, user_id):
+            preview = _last_preview_from_records(stored)
+            if preview is not None:
+                return preview
+    return _mysql_message_preview(conn, int(row["id"]))
+
+
+def _parse_stored_events(raw) -> list:
+    """把 jsonl/MySQL events 规范成 list。"""
+    if isinstance(raw, list):
+        return raw
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError):
+            return []
+        return parsed if isinstance(parsed, list) else []
+    return []
+
+
+def _mysql_assistant_event_rows(conn, session_pk: int) -> list[tuple[str, list]]:
+    """存量回退：chat_message 助理 events（新→旧）。"""
+    _ensure_chat_message_table(conn)
+    rows = conn.execute(
+        "SELECT id, events FROM chat_message WHERE session_id = ? AND role = 'assistant' "
+        "ORDER BY id DESC",
+        (session_pk,),
+    ).fetchall()
+    return [(str(row["id"]), _parse_stored_events(row["events"])) for row in rows]
+
+
+def _assistant_event_rows(conn, session_pk: int) -> list[tuple[str, list]]:
+    """助理 events：jsonl 优先；文件缺失回退 MySQL。"""
+    sid = _lookup_session_uuid(conn, session_pk)
+    stored = _session_store_messages(sid, include_events=True) if sid else None
+    if stored is not None:
+        rows: list[tuple[str, list]] = []
+        for rec in reversed(stored):
+            if rec.get("role") != "assistant":
+                continue
+            rows.append((str(rec.get("id") or ""), _parse_stored_events(rec.get("events"))))
+        return rows
+    return _mysql_assistant_event_rows(conn, session_pk)
+
+
+def _session_public_id(row) -> str:
+    """对外 session_id：优先 session_uuid，缺省回退数字主键字符串。"""
+    keys = row.keys() if hasattr(row, "keys") else []
+    if "session_uuid" in keys and row["session_uuid"]:
+        return str(row["session_uuid"])
+    return str(row["id"])
+
+
+def _is_int_session_ref(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value > 0
+    text = str(value or "").strip()
+    return text.isdigit() and int(text) > 0
+
+
+def _resolve_owned_session(conn, session_ref, user_id: int):
+    """按 session_uuid 或旧数字 id 取本人会话；找不到 404。"""
+    _ensure_chat_session_columns(conn)
+    if _is_int_session_ref(session_ref):
+        row = conn.execute(
+            "SELECT * FROM chat_session WHERE id = ? AND user_id = ?",
+            (int(session_ref), user_id),
+        ).fetchone()
+        if row is not None:
+            return row
+    row = conn.execute(
+        "SELECT * FROM chat_session WHERE session_uuid = ? AND user_id = ?",
+        (str(session_ref).strip(), user_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return row
+
+
+def _coerce_session_pk(conn, session_ref) -> Optional[int]:
+    """uuid / 数字 → chat_session.id。"""
+    if session_ref is None or session_ref == "":
+        return None
+    if _is_int_session_ref(session_ref):
+        return int(session_ref)
+    row = conn.execute(
+        "SELECT id FROM chat_session WHERE session_uuid = ?",
+        (str(session_ref).strip(),),
+    ).fetchone()
+    return int(row["id"]) if row is not None else None
+
+
+def _is_continue_message(message: str) -> bool:
+    return bool(_CONTINUE_HINTS.search((message or "").strip()))
+
+
+def _events_to_summary(events) -> str:
+    """把 events 压成短文本，供续投注入。"""
+    if not events:
+        return ""
+    if isinstance(events, str):
+        try:
+            events = json.loads(events)
+        except (ValueError, TypeError):
+            return events[:800]
+    if not isinstance(events, list):
+        return ""
+    parts: list[str] = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        kind = str(ev.get("kind") or "").strip()
+        text = str(ev.get("text") or ev.get("question") or "").strip()
+        name = str(ev.get("name") or ev.get("title") or "").strip()
+        line = " ".join(p for p in (kind, name, text) if p)
+        if line:
+            parts.append(line[:400])
+    return "\n".join(parts)
+
+
+def _load_continue_events_text(session_uuid: str) -> str:
+    """最近 5 条带 events 的摘要，总量不超过 HISTORY_CHAR_LIMIT。"""
+    if not session_uuid:
+        return ""
+    try:
+        rows = default_store().read_messages(
+            session_uuid, limit=5, include_events=True
+        )
+    except ValueError:
+        return ""
+    if not rows:
+        return ""
+    chunks: list[str] = []
+    used = 0
+    for rec in rows:
+        text = _events_to_summary(rec.get("events"))
+        if not text:
+            continue
+        if used + len(text) > HISTORY_CHAR_LIMIT:
+            remain = HISTORY_CHAR_LIMIT - used
+            if remain > 0:
+                chunks.append(text[:remain])
+            break
+        chunks.append(text)
+        used += len(text)
+    return "\n".join(chunks)
+
+
+def _read_status_json_error(job_id: str) -> Optional[str]:
+    """status.json 里的失败原因（chat_job.error 为空时兜底）。"""
+    if not job_id:
+        return None
+    try:
+        from .jobs import _read_status_file
+
+        data = _read_status_file(job_id)
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
+    if not data:
+        return None
+    for key in ("error", "message", "detail"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:800]
+    return None
+
+
+def _resolve_session_mode(
+    conn, session_uuid: Optional[str], user_message: str
+) -> tuple[str, str]:
+    """C4/C5：续投继承上次 mode 并附失败原因；否则 should_deep_research。
+
+    返回 (mode, extra_prompt)。mode 为 deep_research / single。
     """
+    last = get_latest_chat_job(conn, session_uuid) if session_uuid else None
+    if last and _is_continue_message(user_message):
+        mode = str(last.get("mode") or "single")
+        if mode not in ("deep_research", "single"):
+            mode = "single"
+        err = (last.get("error") or "") if last.get("error") else None
+        if not err:
+            err = _read_status_json_error(str(last.get("job_id") or ""))
+        extra = ""
+        if err:
+            extra += f"\n\n【续投】上次未完成原因：{err}"
+        ev_text = _load_continue_events_text(session_uuid) if session_uuid else ""
+        if ev_text:
+            extra += f"\n\n【上次事件摘要】\n{ev_text}"
+        return mode, extra
+    from .agent_orchestrator import should_deep_research
+
+    mode = "deep_research" if should_deep_research(user_message) else "single"
+    return mode, ""
+
+
+def _load_session_history(
+    conn,
+    session_id: int,
+    limit: int = HISTORY_FETCH_LIMIT,
+    session_uuid: Optional[str] = None,
+) -> list:
+    """取该 session 最近 N 条 user/assistant 文本轮。
+
+    先读 jsonl（include_events=False）；文件不存在回退 MySQL chat_message。
+    当前 user 消息在 start_chat_job 之后才入库，因此此处天然不含本轮。
+    """
+    sid = session_uuid or _lookup_session_uuid(conn, session_id)
+    if sid:
+        stored = default_store().read_messages(
+            sid, limit=max(1, int(limit)), include_events=False
+        )
+        if stored is not None:
+            history = []
+            for rec in stored:
+                role = str(rec.get("role") or "").strip()
+                content = rec.get("content")
+                if role not in ("user", "assistant"):
+                    continue
+                if not isinstance(content, str) or not content.strip():
+                    continue
+                history.append({"role": role, "content": content})
+            return history
     _ensure_chat_message_table(conn)
     rows = conn.execute(
         "SELECT role, content FROM chat_message "
@@ -577,27 +901,28 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     if not has_image:
         has_image = attachments_have_image(att_payload, user["id"])
     symbols_s = ",".join(body.symbols) if body.symbols else None
-    session_id: Optional[int] = None
+    session_pk: Optional[int] = None
+    session_uuid: Optional[str] = None
     history: list = []
     with get_conn() as conn:
+        _ensure_chat_session_columns(conn)
         if body.session_id is not None:
-            _ensure_chat_session_columns(conn)
-            row = conn.execute(
-                "SELECT id FROM chat_session WHERE id = ? AND user_id = ?",
-                (body.session_id, user["id"]),
-            ).fetchone()
-            if row is None:
-                raise HTTPException(status_code=404, detail="会话不存在")
-            session_id = int(row["id"])
-            history = _load_session_history(conn, session_id)
+            row = _resolve_owned_session(conn, body.session_id, user["id"])
+            session_pk = int(row["id"])
+            session_uuid = _session_public_id(row)
+            history = _load_session_history(
+                conn, session_pk, session_uuid=session_uuid
+            )
         else:
-            _ensure_chat_session_columns(conn)
+            session_uuid = str(uuid.uuid4())
             cur = conn.execute(
                 "INSERT INTO chat_session "
-                "(user_id, job_id, message, symbols, status, name, is_pinned, is_archived, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 0, 0, datetime('now'))",
+                "(user_id, session_uuid, job_id, message, symbols, status, "
+                "name, is_pinned, is_archived, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, datetime('now'))",
                 (
                     user["id"],
+                    session_uuid,
                     None,
                     stored_message,
                     symbols_s,
@@ -605,15 +930,21 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
                     _default_session_name(stored_message or body.message),
                 ),
             )
-            session_id = int(cur.lastrowid)
+            session_pk = int(cur.lastrowid)
 
     if (body.ask_user_answer or "").strip():
         stored_message = format_ask_user_reply(body.ask_user_answer, body.message)
-        if session_id:
-            mark_ask_user_answered(session_id, body.ask_user_answer.strip())
+        if session_pk:
+            mark_ask_user_answered(session_pk, body.ask_user_answer.strip())
 
-    session_key = f"myfund-{session_id}"
+    session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
+    with get_conn() as conn:
+        chat_mode, mode_extra = _resolve_session_mode(
+            conn, session_uuid, stored_message
+        )
+    if mode_extra:
+        prompt_message = f"{prompt_message}{mode_extra}"
     chat_model = resolve_effective_model(
         body.model, stored_message, att_payload, user_id=user["id"]
     )
@@ -627,21 +958,39 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         "user_id": user["id"],
         "image_paths": image_paths or None,
         "history": history or None,
+        "mode": chat_mode,
     }
     if persona:
         diagnosis_kwargs["persona"] = persona
     result = start_chat_job(prompt_message, body.symbols, **diagnosis_kwargs)
     with get_conn() as conn:
+        # 不再写 job_id；读取优先 chat_job，chat_session.job_id 仅存量回退。
         conn.execute(
-            "UPDATE chat_session SET job_id = ?, message = ?, symbols = ?, "
+            "UPDATE chat_session SET message = ?, symbols = ?, "
             "status = ?, updated_at = datetime('now') WHERE id = ?",
-            (result["job_id"], stored_message, symbols_s, "running", session_id),
+            (stored_message, symbols_s, "running", session_pk),
         )
-        _insert_chat_message(conn, session_id, "user", stored_message)
+        insert_chat_job(
+            conn,
+            session_uuid or str(session_pk),
+            result["job_id"],
+            prompt_message,
+            result.get("model") or chat_model,
+            chat_mode,
+        )
+        _insert_chat_message(
+            conn,
+            session_pk,
+            "user",
+            stored_message,
+            session_uuid=session_uuid,
+            job_id=result["job_id"],
+            user_id=user["id"],
+        )
     return {
         "job_id": result["job_id"],
         "log_path": result["log_path"],
-        "session_id": session_id,
+        "session_id": session_uuid or str(session_pk),
         "model": result.get("model") or chat_model,
     }
 
@@ -660,13 +1009,26 @@ async def chat_job_status(
 
     session_message = ""
     with get_conn() as conn:
-        row = conn.execute(
-            "SELECT id, message, status FROM chat_session WHERE job_id = ? AND user_id = ?",
-            (job_id, user["id"]),
-        ).fetchone()
+        _ensure_chat_session_columns(conn)
+        row = None
+        job_row = get_chat_job(conn, job_id)
+        if job_row and job_row.get("session_id"):
+            row = conn.execute(
+                "SELECT id, session_uuid, message, status FROM chat_session "
+                "WHERE session_uuid = ? AND user_id = ?",
+                (job_row["session_id"], user["id"]),
+            ).fetchone()
+        if row is None:
+            # 存量回退：旧会话仍可能只有 chat_session.job_id。
+            row = conn.execute(
+                "SELECT id, session_uuid, message, status FROM chat_session "
+                "WHERE job_id = ? AND user_id = ?",
+                (job_id, user["id"]),
+            ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="诊断任务不存在")
     session_id = int(row["id"])
+    session_public_id = _session_public_id(row)
     session_message = row["message"] or ""
     session_status = row["status"] if "status" in row.keys() else None
     meta = await job_status(job_id)
@@ -675,7 +1037,9 @@ async def chat_job_status(
         status = "not_found"
 
     if status == "not_found":
-        resolved = _resolve_missing_job(job_id, session_id, session_status)
+        resolved = _resolve_missing_job(
+            job_id, session_id, session_status, session_public_id=session_public_id
+        )
         if resolved is None:
             raise HTTPException(status_code=404, detail="诊断任务不存在")
         return resolved
@@ -689,9 +1053,15 @@ async def chat_job_status(
     if status in ("done", "failed"):
         with get_conn() as conn:
             row = conn.execute(
-                "SELECT id, status FROM chat_session WHERE job_id = ? AND user_id = ?",
-                (job_id, user["id"]),
+                "SELECT id, status FROM chat_session WHERE id = ? AND user_id = ?",
+                (session_id, user["id"]),
             ).fetchone()
+            if row is None:
+                # 存量回退：旧会话仍可能只有 chat_session.job_id。
+                row = conn.execute(
+                    "SELECT id, status FROM chat_session WHERE job_id = ? AND user_id = ?",
+                    (job_id, user["id"]),
+                ).fetchone()
             if row is not None and row["status"] != status:
                 conn.execute(
                     "UPDATE chat_session SET status = ? WHERE id = ?",
@@ -701,6 +1071,13 @@ async def chat_job_status(
                     _breaker.record_failure(user["id"])
                 elif status == "done":
                     _breaker.record_success(user["id"])
+            finish_chat_job(
+                conn,
+                job_id,
+                status,
+                result=None,
+                error=None if status == "done" else "failed",
+            )
 
     first_done = bool(
         status == "done"
@@ -837,11 +1214,21 @@ async def chat_job_status(
             session_id,
             persist_content or ((clarification or {}).get("question") or ""),
             events,
+            job_id=job_id,
         )
+    if status in ("done", "failed", "stopped"):
+        with get_conn() as conn:
+            finish_chat_job(
+                conn,
+                job_id,
+                status,
+                result=display_answer,
+                error=None if status == "done" else (persist_content or status),
+            )
 
     payload = {
         "job_id": job_id,
-        "session_id": session_id,
+        "session_id": session_public_id,
         "status": status,
         "log_tail": log_tail,
         "answer": display_answer,
@@ -901,7 +1288,7 @@ def _session_list_item(row, preview: Optional[str], conn=None) -> dict:
     updated = updated or row["created_at"]
     status = row["status"] if "status" in row.keys() else None
     return {
-        "id": int(row["id"]),
+        "id": _session_public_id(row),
         "name": name,
         "title": title,
         "updated_at": updated,
@@ -913,15 +1300,8 @@ def _session_list_item(row, preview: Optional[str], conn=None) -> dict:
     }
 
 
-def _get_owned_session(conn, session_id: int, user_id: int):
-    _ensure_chat_session_columns(conn)
-    row = conn.execute(
-        "SELECT * FROM chat_session WHERE id = ? AND user_id = ?",
-        (session_id, user_id),
-    ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    return row
+def _get_owned_session(conn, session_id, user_id: int):
+    return _resolve_owned_session(conn, session_id, user_id)
 
 
 def _mark_session_stopped(session_id: int) -> None:
@@ -934,7 +1314,7 @@ def _mark_session_stopped(session_id: int) -> None:
 
 def _missing_job_payload(
     job_id: str,
-    session_id: int,
+    session_id,
     status: str,
     *,
     stopped_by: Optional[str] = None,
@@ -953,14 +1333,22 @@ def _missing_job_payload(
     return payload
 
 
-def _resolve_missing_job(job_id: str, session_id: int, session_status: Optional[str]) -> Optional[dict]:
+def _resolve_missing_job(
+    job_id: str,
+    session_id: int,
+    session_status: Optional[str],
+    session_public_id: Optional[str] = None,
+) -> Optional[dict]:
     """job 已不在进程内 registry（重启僵尸 / 已停）时，把会话落到终态并返回，避免 404 卡轮询。"""
+    public_id = session_public_id or str(session_id)
     if session_status == "running":
         _mark_session_stopped(session_id)
-        return _missing_job_payload(job_id, session_id, "stopped", stopped_by="zombie")
+        return _missing_job_payload(job_id, public_id, "stopped", stopped_by="zombie")
     if session_status in _TERMINAL_SESSION_STATUSES:
         stopped_by = "zombie" if session_status == "stopped" else None
-        return _missing_job_payload(job_id, session_id, session_status, stopped_by=stopped_by)
+        return _missing_job_payload(
+            job_id, public_id, session_status, stopped_by=stopped_by
+        )
     return None
 
 
@@ -969,14 +1357,8 @@ def chat_sessions_list(user: dict = Depends(get_current_user)):
     """当前用户会话列表：默认排除已归档，置顶优先、再按更新时间倒序。"""
     with get_conn() as conn:
         _ensure_chat_session_columns(conn)
-        _ensure_chat_message_table(conn)
         rows = conn.execute(
-            "SELECT s.*, ("
-            "  SELECT m.content FROM chat_message m "
-            "  WHERE m.session_id = s.id AND m.role IN ('user', 'assistant') "
-            "  ORDER BY m.id DESC LIMIT 1"
-            ") AS preview "
-            "FROM chat_session s "
+            "SELECT s.* FROM chat_session s "
             "WHERE s.user_id = ? AND COALESCE(s.is_archived, 0) = 0 "
             "ORDER BY COALESCE(s.is_pinned, 0) DESC, "
             "COALESCE(s.updated_at, s.created_at) DESC, s.id DESC",
@@ -984,7 +1366,7 @@ def chat_sessions_list(user: dict = Depends(get_current_user)):
         ).fetchall()
         items = []
         for row in rows:
-            preview = row["preview"] if "preview" in row.keys() else None
+            preview = _session_preview_text(conn, row, user["id"])
             items.append(_session_list_item(row, preview, conn))
     return items
 
@@ -992,7 +1374,7 @@ def chat_sessions_list(user: dict = Depends(get_current_user)):
 @router.patch("/api/chat/sessions/{session_id}")
 def chat_session_patch(
     body: ChatSessionPatch,
-    session_id: int = Path(..., ge=1),
+    session_id: str = Path(..., min_length=1, max_length=64),
     user: dict = Depends(get_current_user),
 ):
     """部分更新会话：name / is_pinned / is_archived。"""
@@ -1012,40 +1394,35 @@ def chat_session_patch(
         sets.append("is_archived = ?")
         args.append(1 if patch["is_archived"] else 0)
     with get_conn() as conn:
-        _get_owned_session(conn, session_id, user["id"])
-        args.append(session_id)
+        owned = _get_owned_session(conn, session_id, user["id"])
+        pk = int(owned["id"])
+        args.append(pk)
         conn.execute(
             f"UPDATE chat_session SET {', '.join(sets)} WHERE id = ?",
             args,
         )
         row = conn.execute(
-            "SELECT * FROM chat_session WHERE id = ?", (session_id,)
+            "SELECT * FROM chat_session WHERE id = ?", (pk,)
         ).fetchone()
-        last = conn.execute(
-            "SELECT content FROM chat_message "
-            "WHERE session_id = ? AND role IN ('user', 'assistant') "
-            "ORDER BY id DESC LIMIT 1",
-            (session_id,),
-        ).fetchone()
-        preview = last["content"] if last is not None else None
+        preview = _session_preview_text(conn, row, user["id"])
         return _session_list_item(row, preview, conn)
 
 
 @router.delete("/api/chat/sessions/{session_id}", status_code=204)
 def chat_session_delete(
-    session_id: int = Path(..., ge=1),
+    session_id: str = Path(..., min_length=1, max_length=64),
     user: dict = Depends(get_current_user),
 ):
     """硬删除会话（chat_message ON DELETE CASCADE）。归档请用 PATCH is_archived。"""
     with get_conn() as conn:
-        _get_owned_session(conn, session_id, user["id"])
-        conn.execute("DELETE FROM chat_session WHERE id = ?", (session_id,))
+        owned = _get_owned_session(conn, session_id, user["id"])
+        conn.execute("DELETE FROM chat_session WHERE id = ?", (int(owned["id"]),))
     return None
 
 
 @router.post("/api/chat/sessions/{session_id}/stop")
 async def chat_session_stop(
-    session_id: int = Path(..., ge=1),
+    session_id: str = Path(..., min_length=1, max_length=64),
     user: dict = Depends(get_current_user),
 ):
     """停止会话：尽力取消进程内 job，无论成败都把 chat_session 置为 stopped（幂等）。"""
@@ -1053,20 +1430,29 @@ async def chat_session_stop(
 
     with get_conn() as conn:
         row = _get_owned_session(conn, session_id, user["id"])
-        job_id = row["job_id"] if "job_id" in row.keys() else None
+        pk = int(row["id"])
+        public_id = _session_public_id(row)
+        latest = get_latest_chat_job(conn, public_id)
+        job_id = latest.get("job_id") if latest else None
+        if not job_id:
+            # 存量回退：旧会话仍可能只有 chat_session.job_id。
+            job_id = row["job_id"] if "job_id" in row.keys() else None
 
     job_stopped = False
     if job_id:
         try:
             job_stopped = bool(await job_stop(str(job_id)))
         except Exception:
-            logger.exception("job_stop failed session_id=%s job_id=%s", session_id, job_id)
+            logger.exception("job_stop failed session_id=%s job_id=%s", public_id, job_id)
             job_stopped = False
 
-    _mark_session_stopped(session_id)
+    _mark_session_stopped(pk)
+    if job_id:
+        with get_conn() as conn:
+            finish_chat_job(conn, str(job_id), "stopped", error="stopped")
     return {
         "ok": True,
-        "session_id": session_id,
+        "session_id": public_id,
         "status": "stopped",
         "job_stopped": job_stopped,
     }
@@ -1083,22 +1469,42 @@ async def chat_job_status_query(
 
 @router.get("/api/chat/sessions/{session_id}")
 def chat_session_history(
-    session_id: int = Path(..., ge=1),
+    session_id: str = Path(..., min_length=1, max_length=64),
     user: dict = Depends(get_current_user),
 ):
-    """按 chat_session.id 返回多轮消息（仅本人）。"""
+    """按 session_uuid（兼容旧数字 id）返回多轮消息（仅本人）。"""
     with get_conn() as conn:
-        row = conn.execute(
-            "SELECT id, status, job_id FROM chat_session WHERE id = ? AND user_id = ?",
-            (session_id, user["id"]),
-        ).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="会话不存在")
+        row = _resolve_owned_session(conn, session_id, user["id"])
+        pk = int(row["id"])
+        public_id = _session_public_id(row)
+        stored = _session_store_messages(public_id, include_events=True)
+        if stored:
+            return {
+                "session_id": public_id,
+                "status": row["status"],
+                "job_id": row["job_id"],
+                "messages": [
+                    {
+                        "role": rec.get("role"),
+                        "content": rec.get("content"),
+                        "events": rec.get("events")
+                        if isinstance(rec.get("events"), list)
+                        else [],
+                        "artifact": _artifact_from_events(
+                            rec.get("events")
+                            if isinstance(rec.get("events"), list)
+                            else []
+                        ),
+                        "created_at": rec.get("timestamp"),
+                    }
+                    for rec in stored
+                ],
+            }
         _ensure_chat_message_table(conn)
         rows = conn.execute(
             "SELECT role, content, events, created_at FROM chat_message "
             "WHERE session_id = ? ORDER BY id ASC",
-            (session_id,),
+            (pk,),
         ).fetchall()
     messages = []
     for m in rows:
@@ -1118,7 +1524,7 @@ def chat_session_history(
             }
         )
     return {
-        "session_id": session_id,
+        "session_id": public_id,
         "status": row["status"],
         "job_id": row["job_id"],
         "messages": messages,
@@ -1387,66 +1793,69 @@ def _session_ask_user_event(session_id: int) -> Optional[dict]:
     """从会话助理消息 events 取最近一条 ask_user / clarification。"""
     try:
         with get_conn() as conn:
-            _ensure_chat_message_table(conn)
-            rows = conn.execute(
-                "SELECT events FROM chat_message WHERE session_id = ? AND role = 'assistant' "
-                "ORDER BY id DESC",
-                (session_id,),
-            ).fetchall()
+            rows = _assistant_event_rows(conn, session_id)
     except Exception:
         return None
-    for row in rows:
-        if not row["events"]:
-            continue
-        try:
-            evs = json.loads(row["events"])
-        except (ValueError, TypeError):
-            continue
-        found = _ask_user_from_events(evs if isinstance(evs, list) else [])
+    for _mid, evs in rows:
+        found = _ask_user_from_events(evs)
         if found:
             return found
     return None
 
 
-def mark_ask_user_answered(session_id: int, answer: str) -> bool:
+def _mark_events_answered(evs: list, reply: str) -> bool:
+    """就地标记 clarification / ask_user 为已答。"""
+    changed = False
+    for ev in evs:
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("kind") in ("clarification", "ask_user") or ev.get("question"):
+            ev["answered"] = True
+            ev["answer"] = reply
+            changed = True
+    return changed
+
+
+def _mark_ask_user_answered_mysql(conn, pk: int, reply: str) -> bool:
+    """存量回退：旧会话 events 仍在 chat_message。"""
+    for mid, evs in _mysql_assistant_event_rows(conn, pk):
+        if not evs:
+            continue
+        if _mark_events_answered(evs, reply):
+            conn.execute(
+                "UPDATE chat_message SET events = ? WHERE id = ?",
+                (json.dumps(evs, ensure_ascii=False), mid),
+            )
+            return True
+    return False
+
+
+def mark_ask_user_answered(session_id, answer: str) -> bool:
     """把最近一条未答/已答澄清事件标为 answered。找不到则返回 False。"""
     if not session_id:
         return False
     reply = str(answer or "").strip()[:1000]
     try:
         with get_conn() as conn:
-            _ensure_chat_message_table(conn)
-            rows = conn.execute(
-                "SELECT id, events FROM chat_message WHERE session_id = ? AND role = 'assistant' "
-                "ORDER BY id DESC",
-                (session_id,),
-            ).fetchall()
-            for row in rows:
-                if not row["events"]:
-                    continue
-                try:
-                    evs = json.loads(row["events"])
-                except (ValueError, TypeError):
-                    continue
-                if not isinstance(evs, list):
-                    continue
-                changed = False
-                for ev in evs:
-                    if not isinstance(ev, dict):
+            pk = _coerce_session_pk(conn, session_id)
+            if not pk:
+                return False
+            sid = _lookup_session_uuid(conn, pk)
+            stored = _session_store_messages(sid, include_events=True) if sid else None
+            if stored is not None:
+                for rec in reversed(stored):
+                    if rec.get("role") != "assistant":
                         continue
-                    if ev.get("kind") in ("clarification", "ask_user") or ev.get("question"):
-                        ev["answered"] = True
-                        ev["answer"] = reply
-                        changed = True
-                if changed:
-                    conn.execute(
-                        "UPDATE chat_message SET events = ? WHERE id = ?",
-                        (json.dumps(evs, ensure_ascii=False), row["id"]),
-                    )
-                    return True
+                    evs = _parse_stored_events(rec.get("events"))
+                    if not evs:
+                        continue
+                    if _mark_events_answered(evs, reply) and default_store().update_message_events(
+                        sid, str(rec.get("id") or ""), evs
+                    ):
+                        return True
+            return _mark_ask_user_answered_mysql(conn, pk, reply)
     except Exception:
         return False
-    return False
 
 
 def extract_ask_user(answer: str) -> Optional[dict]:
@@ -1589,20 +1998,34 @@ def _proposal_view(persisted: dict) -> dict:
     return view
 
 
+def is_automation_intent(message: str) -> bool:
+    """用户消息是否在管自动化任务（创建/改/停/恢复/删/查看/盯盘/监控）。
+
+    automation.py / automation_creator.py 无现成 should_*，此处与
+    ``_AUTOMATION_HINTS`` 对齐并补齐任务动词。普通分析/续聊返回 False。
+    """
+    text = (message or "").strip()
+    if not text:
+        return False
+    if any(hint in text for hint in _AUTOMATION_INTENT_HINTS):
+        return True
+    return bool(_AUTOMATION_INTENT_VERB_RE.search(text))
+
+
 def _with_automations_context(user_id: int, message: str) -> str:
-    """把当前用户自动化摘要注入 prompt，供任务构建者先查重。"""
+    """仅在自动化意图时注入精简摘要（任务名/状态/类型/频率，不含标的）。"""
+    if not is_automation_intent(message):
+        return message
     try:
         items = list_automations_summary(user_id)
-    except Exception:
+    except Exception:  # pylint: disable=broad-exception-caught
         items = []
     if items:
         lines = ["【现有自动化】先对照避免重复创建："]
         for it in items:
-            symbols = ",".join(it.get("symbols") or []) or "-"
             lines.append(
                 f"- #{it['id']} {it['name']} status={it['status']} "
-                f"type={it['task_type']} {it['schedule_type']}={it['schedule_value']} "
-                f"symbols={symbols}"
+                f"type={it['task_type']} {it['schedule_type']}={it['schedule_value']}"
             )
     else:
         lines = ["【现有自动化】当前没有自动化任务。"]
@@ -1613,23 +2036,10 @@ def _session_proposal_event(session_id: int) -> Optional[dict]:
     """从会话助理消息 events 里取已落库的 proposal（幂等）。"""
     try:
         with get_conn() as conn:
-            _ensure_chat_message_table(conn)
-            rows = conn.execute(
-                "SELECT events FROM chat_message WHERE session_id = ? AND role = 'assistant' "
-                "ORDER BY id DESC",
-                (session_id,),
-            ).fetchall()
+            rows = _assistant_event_rows(conn, session_id)
     except Exception:
         return None
-    for row in rows:
-        if not row["events"]:
-            continue
-        try:
-            evs = json.loads(row["events"])
-        except (ValueError, TypeError):
-            continue
-        if not isinstance(evs, list):
-            continue
+    for _mid, evs in rows:
         for ev in reversed(evs):
             if isinstance(ev, dict) and ev.get("proposal_id"):
                 return ev
@@ -1657,22 +2067,11 @@ def _session_artifact_event(session_id: int) -> Optional[dict]:
     """从已落库的助理消息中取已有产物，避免轮询重复生成。"""
     try:
         with get_conn() as conn:
-            _ensure_chat_message_table(conn)
-            rows = conn.execute(
-                "SELECT events FROM chat_message WHERE session_id = ? AND role = 'assistant' "
-                "ORDER BY id DESC",
-                (session_id,),
-            ).fetchall()
+            rows = _assistant_event_rows(conn, session_id)
     except Exception:
         return None
-    for row in rows:
-        if not row["events"]:
-            continue
-        try:
-            events = json.loads(row["events"])
-        except (ValueError, TypeError):
-            continue
-        artifact = _artifact_from_events(events if isinstance(events, list) else [])
+    for _mid, evs in rows:
+        artifact = _artifact_from_events(evs)
         if artifact:
             return artifact
     return None
@@ -1742,43 +2141,90 @@ def persist_proposal_from_answer(
         return None
 
 
-def _persist_assistant_if_needed(session_id: int, content: str, events) -> None:
+def _append_artifact_if_missing(events_list: list, artifact: dict) -> Optional[list]:
+    """已有产物则 None；否则返回追加 artifact 后的新列表。"""
+    if _artifact_from_events(events_list) is not None:
+        return None
+    updated = list(events_list)
+    updated.append({"kind": "artifact", **artifact})
+    return updated
+
+
+def _persist_duplicate_assistant_jsonl(
+    session_uuid: str, last: dict[str, Any], events
+) -> None:
+    """jsonl 末条已是相同助理正文时，仅补 artifact。"""
+    artifact = _artifact_from_events(events)
+    if not artifact:
+        return
+    stored_events = _parse_stored_events(last.get("events"))
+    updated = _append_artifact_if_missing(stored_events, artifact)
+    if updated is not None:
+        default_store().update_message_events(
+            session_uuid, str(last.get("id") or ""), updated
+        )
+
+
+def _persist_duplicate_assistant_mysql(conn, session_id: int, events) -> None:
+    """存量回退：旧会话助理正文相同，仅补 chat_message.events。"""
+    artifact = _artifact_from_events(events)
+    if not artifact:
+        return
+    stored = conn.execute(
+        "SELECT id, events FROM chat_message WHERE session_id = ? "
+        "AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+        (session_id,),
+    ).fetchone()
+    if stored is None:
+        return
+    stored_events = _parse_stored_events(stored["events"])
+    updated = _append_artifact_if_missing(stored_events, artifact)
+    if updated is not None:
+        conn.execute(
+            "UPDATE chat_message SET events = ? WHERE id = ?",
+            (json.dumps(updated, ensure_ascii=False), stored["id"]),
+        )
+
+
+def _persist_assistant_if_needed(
+    session_id: int, content: str, events, job_id: Optional[str] = None
+) -> None:
     """终态时写入一条助理消息；同一 session 已有相同内容则跳过。"""
     if not content and not events:
         return
     content = content or ""
     try:
         with get_conn() as conn:
-            _ensure_chat_message_table(conn)
-            last = conn.execute(
-                "SELECT role, content FROM chat_message WHERE session_id = ? "
-                "ORDER BY id DESC LIMIT 1",
-                (session_id,),
-            ).fetchone()
-            if last is not None and last["role"] == "assistant" and last["content"] == content:
-                artifact = _artifact_from_events(events)
-                if artifact:
-                    stored = conn.execute(
-                        "SELECT id, events FROM chat_message WHERE session_id = ? "
-                        "AND role = 'assistant' ORDER BY id DESC LIMIT 1",
-                        (session_id,),
-                    ).fetchone()
-                    stored_events = []
-                    if stored is not None and stored["events"]:
-                        try:
-                            parsed_events = json.loads(stored["events"])
-                            if isinstance(parsed_events, list):
-                                stored_events = parsed_events
-                        except (ValueError, TypeError):
-                            pass
-                    if stored is not None and _artifact_from_events(stored_events) is None:
-                        stored_events.append({"kind": "artifact", **artifact})
-                        conn.execute(
-                            "UPDATE chat_message SET events = ? WHERE id = ?",
-                            (json.dumps(stored_events, ensure_ascii=False), stored["id"]),
-                        )
-                return
-            _insert_chat_message(conn, session_id, "assistant", content, events)
+            sid = _lookup_session_uuid(conn, session_id)
+            stored = _session_store_messages(sid, limit=1, include_events=True) if sid else None
+            if stored:
+                last = stored[-1]
+                if last.get("role") == "assistant" and last.get("content") == content:
+                    _persist_duplicate_assistant_jsonl(sid, last, events)
+                    return
+            elif stored is None:
+                _ensure_chat_message_table(conn)
+                last = conn.execute(
+                    "SELECT role, content FROM chat_message WHERE session_id = ? "
+                    "ORDER BY id DESC LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+                if (
+                    last is not None
+                    and last["role"] == "assistant"
+                    and last["content"] == content
+                ):
+                    _persist_duplicate_assistant_mysql(conn, session_id, events)
+                    return
+            _insert_chat_message(
+                conn,
+                session_id,
+                "assistant",
+                content,
+                events,
+                session_uuid=sid,
+                job_id=job_id,
+            )
             try:
                 _ensure_chat_session_columns(conn)
                 conn.execute(

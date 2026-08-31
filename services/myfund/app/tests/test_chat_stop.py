@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -25,27 +26,29 @@ from app.db import get_conn, init_db  # noqa: E402
 from app.main import app  # noqa: E402
 
 
-def _insert_session(user_id: int, *, job_id: str | None, status: str, message: str = "停我") -> int:
+def _insert_session(user_id: int, *, job_id: str | None, status: str, message: str = "停我") -> str:
+    suid = str(uuid.uuid4())
     with get_conn() as conn:
         cur = conn.execute(
             "INSERT INTO chat_session "
-            "(user_id, job_id, message, symbols, status, name, is_pinned, is_archived, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, 0, 0, datetime('now'))",
-            (user_id, job_id, message, None, status, message[:24]),
+            "(user_id, session_uuid, job_id, message, symbols, status, "
+            "name, is_pinned, is_archived, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, datetime('now'))",
+            (user_id, suid, job_id, message, None, status, message[:24]),
         )
         sid = int(cur.lastrowid)
         conn.execute(
             "INSERT INTO chat_message (session_id, role, content) VALUES (?, 'user', ?)",
             (sid, message),
         )
-        return sid
+        return suid
 
 
-def _session_status(session_id: int) -> str:
+def _session_status(session_ref: str) -> str:
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT status FROM chat_session WHERE id = ?",
-            (session_id,),
+            "SELECT status FROM chat_session WHERE session_uuid = ?",
+            (session_ref,),
         ).fetchone()
     return row["status"] if row is not None else ""
 

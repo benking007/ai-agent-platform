@@ -15,9 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 _tmpdir = tempfile.mkdtemp(prefix="myfund-chat-p3-")
+_sessdir = tempfile.mkdtemp(prefix="myfund-sessions-p3-")
 _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 _db.close()
 os.environ["MYFUND_JOB_DATA_DIR"] = _tmpdir
+os.environ["MYFUND_SESSIONS_DIR"] = _sessdir
 os.environ["DB_PATH"] = _db.name
 os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
@@ -140,6 +142,24 @@ class ChatP3ApiTest(unittest.TestCase):
         payload = json.loads(log_path.parent.joinpath("status.json").read_text(encoding="utf-8"))
         self.assertEqual(payload["status"], "done")
 
+        from app.db import get_conn
+        from app.session_store import default_store
+
+        sid = body["session_id"]
+        with get_conn() as conn:
+            msg_n = conn.execute("SELECT COUNT(*) AS n FROM chat_message").fetchone()["n"]
+            sess = conn.execute(
+                "SELECT job_id FROM chat_session WHERE session_uuid = ?",
+                (sid,),
+            ).fetchone()
+        self.assertEqual(int(msg_n), 0)
+        self.assertIn(sess["job_id"], (None, ""))
+        stored = default_store().read_messages(sid, include_events=True)
+        self.assertIsNotNone(stored)
+        assert stored is not None
+        self.assertTrue(any(r.get("role") == "user" for r in stored))
+        self.assertTrue(any(r.get("role") == "assistant" for r in stored))
+
     def test_agent_error_marks_failed(self):
         async def boom(_backend, _prompt, **kwargs):
             result = _fake_result(error="上游超时")
@@ -220,9 +240,19 @@ class ChatP3ApiTest(unittest.TestCase):
         self.assertEqual(created.status_code, 202, created.text)
         session_id = created.json()["session_id"]
         with get_conn() as conn:
-            conn.execute(
-                "INSERT INTO chat_message (session_id, role, content) VALUES (?, 'assistant', ?)",
-                (session_id, "恒生电子（600570）市盈率约 28 倍。"),
+            from app.chat import _insert_chat_message
+
+            row = conn.execute(
+                "SELECT id FROM chat_session WHERE session_uuid = ? OR id = ?",
+                (session_id, session_id),
+            ).fetchone()
+            self.assertIsNotNone(row)
+            _insert_chat_message(
+                conn,
+                int(row["id"]),
+                "assistant",
+                "恒生电子（600570）市盈率约 28 倍。",
+                session_uuid=str(session_id),
             )
 
         with patch("app.agent_runtime.run_agent", side_effect=capture_agent):
