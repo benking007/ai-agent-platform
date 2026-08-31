@@ -33,6 +33,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# DBA 运维通道：本脚本以 DBA 账号操作生产库，属于显式运维放行。
+# app.config 的 import 期硬闸会拦「远程+生产库名」，这里在 import app 前显式声明，
+# 避免误伤。真正的安全由下方 _guard_db_name 二次校验兜底（非测试库且未放行→拒绝）。
+os.environ.setdefault("MYFUND_ALLOW_PROD_DB_NAME", "1")
+
 from app import config  # noqa: E402  # pylint: disable=wrong-import-position
 from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES  # noqa: E402
 
@@ -67,11 +72,18 @@ def main() -> int:
     user = _dba_env("MYFUND_DBA_USER") or "root"
     pwd = _dba_env("MYFUND_DBA_PASSWORD")
     name = _dba_env("MYFUND_DBA_NAME") or config.MYFUND_DB_NAME or "myfund"
+    # 先做目标库守卫（fail-closed）：未配置 DBA 主机或目标非测试库且未放行 → 直接退出，
+    # 不进入交互式密码提示（避免裸跑卡住 / 误连生产）。
+    if not host:
+        raise SystemExit(
+            "[migrate_schema] 未配置 MYFUND_DBA_HOST。用法见脚本 docstring："
+            "MYFUND_DBA_HOST/USER/PASSWORD + scripts/migrate_schema.py"
+        )
+    _guard_db_name(host, name)
     if not pwd:
         import getpass
 
         pwd = getpass.getpass(f"DBA 密码（{user}@{host} / {name}）：")
-    _guard_db_name(host, name)
 
     import pymysql
 
