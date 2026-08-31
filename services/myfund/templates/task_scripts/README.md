@@ -46,6 +46,24 @@
 
 把快照拼成研报草稿，默认 `hit=true`（定时报告总是产出）。
 
+## 基金策略脚本（F1/F2/F3）
+
+依赖：tasksdk + 标准库 + `app.fund_lookthrough`。`params.user_id` 运行时查自选基金。
+
+| 脚本 | 策略 | 输出 |
+|---|---|---|
+| `fetch_watchlist_funds.py` | 通用 | `funds[{code,name}]` |
+| `fetch_fund_profiles.py` | 通用 | 每只 profile（`full_holdings` 时补全持仓） |
+| `fetch_market_quotes.py` | F1 | `quotes` / `industry_daily` |
+| `compute_exposure.py` | F1 | `industry_exposure` / `stock_exposure` / `port_est_pct` / `hit=true` |
+| `fetch_estimates.py` | F2 | 估算档案 |
+| `compute_alert.py` | F2 | 阈值 + `.alert_state.json` 防抖 |
+| `compute_concentration.py` | F3 | HHI / CR5 / top10 |
+| `compute_overlap.py` | F3 | 重叠矩阵 / 共持 |
+| `compute_style_drift.py` | F3 | 风格漂移（可 empty） |
+
+任务包模板：`F1_FUND_PREVIEW.task.json` / `F2_EST_ALERT.task.json` / `F3_LOOKTHROUGH.task.json`。
+
 ## compute_threshold.py
 
 读上一阶段快照 + `params`：

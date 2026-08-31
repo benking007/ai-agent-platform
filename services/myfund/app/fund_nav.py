@@ -13,7 +13,6 @@ from .auth import get_current_user
 from .db import get_conn
 from .fund_estimate import (
     DISCLAIMER,
-    EST_STALE_SECONDS,
     NAV_STALE_SECONDS,
     bare_code,
     empty_estimate,
@@ -32,6 +31,8 @@ from .watchlist import _get_owned_group, ensure_default_group
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["watchlist-funds"])
+
+_REFRESH_RUNNING = False  # 3s 轮询下只允许一个基金刷新任务在进程内运行
 
 _ALLOWED_PERIODS = frozenset({"3m", "6m", "12m", "1y", "ytd"})
 _DEFAULT_PERIODS = ("3m", "6m", "12m")
@@ -97,22 +98,36 @@ def _cache_to_estimate(row: dict) -> dict:
     }
 
 
-async def refresh_fund_rows(items: list[dict]) -> None:
-    for it in items:
-        try:
-            result = await refresh_fund_row(it["symbol"], name=it.get("name") or "")
-            nav = result.get("nav") if isinstance(result, dict) else None
-            est = result.get("est") if isinstance(result, dict) else None
-            name = (est or {}).get("name") or (nav or {}).get("name") or ""
-            if name and it.get("id") is not None:
-                with get_conn() as conn:
-                    conn.execute(
-                        "UPDATE watchlist_item SET name = ? "
-                        "WHERE id = ? AND type = 'fund'",
-                        (name, it["id"]),
-                    )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("refresh fund %s failed: %s", it.get("symbol"), exc)
+async def refresh_fund_rows(items: list[dict]) -> dict:
+    """刷新自选基金行；并发触发时直接跳过，等待下一轮轮询。"""
+    global _REFRESH_RUNNING
+    if not items:
+        return {"refreshed": 0, "failed": 0}
+    if _REFRESH_RUNNING:
+        return {"refreshed": 0, "failed": 0, "skipped": True}
+    _REFRESH_RUNNING = True
+    stats = {"refreshed": 0, "failed": 0}
+    try:
+        for it in items:
+            try:
+                result = await refresh_fund_row(it["symbol"], name=it.get("name") or "")
+                nav = result.get("nav") if isinstance(result, dict) else None
+                est = result.get("est") if isinstance(result, dict) else None
+                name = (est or {}).get("name") or (nav or {}).get("name") or ""
+                if name and it.get("id") is not None:
+                    with get_conn() as conn:
+                        conn.execute(
+                            "UPDATE watchlist_item SET name = ? "
+                            "WHERE id = ? AND type = 'fund'",
+                            (name, it["id"]),
+                        )
+                stats["refreshed"] += 1
+            except Exception as exc:  # noqa: BLE001
+                stats["failed"] += 1
+                logger.warning("refresh fund %s failed: %s", it.get("symbol"), exc)
+        return stats
+    finally:
+        _REFRESH_RUNNING = False
 
 
 @router.get("/watchlist/funds")
@@ -150,7 +165,7 @@ async def list_watchlist_funds(
         nav = nav_map.get(code)
         est = est_map.get(code)
         nav_stale = is_est_stale((nav or {}).get("updated_at"), NAV_STALE_SECONDS)
-        est_stale = is_est_stale((est or {}).get("updated_at"), EST_STALE_SECONDS)
+        est_stale = is_est_stale((est or {}).get("updated_at"))
         if nav is None or est is None or nav_stale or est_stale:
             need_refresh = True
             refresh_src.append(r)
@@ -193,7 +208,7 @@ async def get_fund_estimate(code: str, user: dict = Depends(get_current_user)):
     if not raw:
         raise HTTPException(status_code=400, detail="code 不能为空")
     cached = read_estimate_cache(raw)
-    if cached and not is_est_stale(cached.get("updated_at"), EST_STALE_SECONDS):
+    if cached and not is_est_stale(cached.get("updated_at")):
         est = _cache_to_estimate(cached)
         nav = read_nav_cache(raw)
         if nav:
@@ -201,7 +216,7 @@ async def get_fund_estimate(code: str, user: dict = Depends(get_current_user)):
             est["nav_date"] = nav.get("nav_date")
             est["name"] = nav.get("name") or est.get("name")
         return est
-    if cached and is_est_stale(cached.get("updated_at"), EST_STALE_SECONDS):
+    if cached and is_est_stale(cached.get("updated_at")):
         asyncio.create_task(refresh_fund_row(raw, name=(cached.get("name") or "")))
         return _cache_to_estimate(cached)
     try:
@@ -300,4 +315,3 @@ async def get_fund_returns(
     return build_returns_payload(
         hist, periods=periods, nav_type=nav_type, as_of=as_of_d, name=name
     )
-

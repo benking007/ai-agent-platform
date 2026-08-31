@@ -5,7 +5,7 @@ import ConfirmDialog from './ConfirmDialog.jsx';
 import { watchlistApi, watchlistFundsApi } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
 
-const POLL_MS = 20000;
+const POLL_MS = 3000;
 const EST_TIP_MAX_WIDTH = 280;
 const A_SHARE_CLOSE_MINUTES = 15 * 60;
 

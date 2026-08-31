@@ -12,8 +12,8 @@ PID_FILE="${MYFUND_DIR}/.myfund.pid"
 LOG_DIR="${MYFUND_DIR}/logs"
 LOG_FILE="${LOG_DIR}/uvicorn.log"
 HOST="${MYFUND_HOST:-0.0.0.0}"
-# 默认端口 8010：8002 已被 resonance.service 常驻占用（勿改回 8002）
-PORT="${MYFUND_PORT:-8010}"
+# 默认端口 80（域名直指）：8002 已被 resonance.service 常驻占用（勿改回 8002）；可用 MYFUND_PORT 覆盖
+PORT="${MYFUND_PORT:-80}"
 SERVICE_NAME="myfund"
 
 # 颜色输出

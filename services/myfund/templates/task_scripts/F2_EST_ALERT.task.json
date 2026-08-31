@@ -1,0 +1,19 @@
+{
+  "name": "估算预警",
+  "pipeline": [
+    "fetch_estimates.py",
+    "compute_alert.py"
+  ],
+  "judge": null,
+  "needs_harness": true,
+  "harness_role": "executor",
+  "timeout_sec": 90,
+  "retry": 1,
+  "on_no_trigger": "silent",
+  "params": {
+    "user_id": null,
+    "port_threshold": 1.5,
+    "fund_threshold": 2.0,
+    "cooldown_minutes": 120
+  }
+}

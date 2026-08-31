@@ -573,7 +573,7 @@ export default function Watchlist() {
 
   useEffect(() => {
     if (tab !== 'stocks' || !activeGroupId) return undefined;
-    // 固定 15s 轮询：后端缓存 45s 过期 → 每次拉取触发异步刷新，下一轮拿到新行情
+    // 固定 3s 轮询：后端缓存 3s 过期 → 每次拉取触发异步刷新，下一轮拿到近实时行情
     const t = window.setInterval(async () => {
       try {
         const data = await watchlistQuotesApi.list(activeGroupId, STOCK_TYPES);
@@ -581,7 +581,7 @@ export default function Watchlist() {
       } catch {
         // 轮询失败不打断页面
       }
-    }, 15000);
+    }, 3000);
     return () => window.clearInterval(t);
   }, [activeGroupId, tab]);
 

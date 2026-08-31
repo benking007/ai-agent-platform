@@ -1,0 +1,20 @@
+{
+  "name": "基金盘前解读",
+  "pipeline": [
+    "fetch_watchlist_funds.py",
+    "fetch_fund_profiles.py",
+    "fetch_market_quotes.py",
+    "compute_exposure.py",
+    "render_report.py"
+  ],
+  "judge": null,
+  "needs_harness": true,
+  "harness_role": "executor",
+  "timeout_sec": 180,
+  "retry": 1,
+  "on_no_trigger": "silent",
+  "params": {
+    "user_id": null,
+    "full_holdings": false
+  }
+}

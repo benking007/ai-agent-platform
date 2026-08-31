@@ -11,6 +11,97 @@ from datetime import datetime
 from _common import add_common_args, emit, load_params, load_snapshot
 
 
+def _fund_report_lines(title: str, date: str, snapshot: dict, params: dict) -> list[str]:
+    funds = snapshot.get("funds") if isinstance(snapshot.get("funds"), list) else []
+    n = len(funds)
+    port = snapshot.get("port_est_pct")
+    if port is None and isinstance(snapshot.get("port_estimate"), dict):
+        port = snapshot["port_estimate"].get("port_est_pct")
+    lines = [
+        f"# {title} · {date}",
+        "",
+        f"数据截止：{date} {datetime.now().strftime('%H:%M')}（昨日披露净值 + 今日预估）",
+        "",
+        "## 一句话结论",
+        "",
+        f"覆盖 {n} 只自选基金" + (f"，组合等权估算 {port}%" if port is not None else "。"),
+        "",
+        "## 组合概览",
+        "",
+        f"- 基金数：{n}",
+        f"- 加权估算：{port if port is not None else '未估出'}（{snapshot.get('weight_mode') or params.get('weight_mode') or 'equal'}）",
+        "",
+    ]
+    industries = snapshot.get("industry_exposure") or []
+    if industries:
+        lines.extend(["## 行业暴露", ""])
+        for item in industries[:12]:
+            if not isinstance(item, dict):
+                continue
+            lines.append(
+                f"- {item.get('industry')} 权重 {item.get('weight_pct')}% "
+                f"昨涨跌 {item.get('change_pct')} 涉及 {', '.join(item.get('funds') or [])}"
+            )
+        lines.append("")
+    stocks = snapshot.get("stock_exposure") or snapshot.get("shared_stocks") or []
+    if stocks:
+        lines.extend(["## 穿透个股", ""])
+        for item in stocks[:15]:
+            if not isinstance(item, dict):
+                continue
+            lines.append(
+                f"- {item.get('name')} {item.get('asset_code')} "
+                f"穿透 {item.get('weight_pct')}% 共持 {item.get('fund_count')}"
+            )
+        lines.append("")
+    conc = snapshot.get("concentration") or []
+    if conc or snapshot.get("port_hhi") is not None:
+        lines.extend(
+            [
+                "## 集中度",
+                "",
+                f"- 组合行业 HHI：{snapshot.get('port_hhi')}（>2500 高集中）",
+                f"- 个股 CR5：{snapshot.get('cr5')}",
+                "",
+            ]
+        )
+        for item in conc[:12]:
+            if isinstance(item, dict):
+                lines.append(
+                    f"- {item.get('name')} {item.get('code')} top10 {item.get('top10_pct')}%"
+                )
+        lines.append("")
+    matrix = snapshot.get("overlap_matrix") or []
+    if matrix:
+        lines.extend(["## 个股重叠", ""])
+        for item in matrix[:12]:
+            if isinstance(item, dict):
+                lines.append(
+                    f"- {item.get('a')} vs {item.get('b')} 余弦 {item.get('cosine')} "
+                    f"共持 {item.get('shared_count')}"
+                )
+        lines.append("")
+    drift = snapshot.get("style_drift") or []
+    if drift:
+        lines.extend(["## 风格漂移", ""])
+        for item in drift:
+            if isinstance(item, dict):
+                lines.append(
+                    f"- {item.get('name')} {item.get('code')} {item.get('status')} "
+                    f"宣称 {item.get('claimed')} / 实际 {item.get('actual_industry')}"
+                )
+        lines.append("")
+    risks = snapshot.get("risks") or []
+    if risks:
+        lines.extend(["## 风险清单", ""])
+        for item in risks:
+            if isinstance(item, dict):
+                lines.append(f"- [{item.get('level')}] {item.get('detail')}")
+        lines.append("")
+    lines.extend(["## 今日观察清单", "", "- 以上为草稿，executor 按快照润色，禁止买卖建议。", ""])
+    return lines
+
+
 def _fmt_quote(item: dict) -> str:
     symbol = item.get("symbol") or ""
     name = item.get("name") or ""
@@ -36,6 +127,10 @@ def main() -> int:
     print(f"render_report task={args.task_id} date={args.date}", file=sys.stderr)
 
     title = str(params.get("name") or snapshot.get("name") or "定时研报")
+    if snapshot.get("industry_exposure") or snapshot.get("concentration") or snapshot.get("overlap_matrix"):
+        lines = _fund_report_lines(title, args.date, snapshot, params)
+        emit(True, data={"hit": True, "detail": "基金报告草稿已生成", "report": "\n".join(lines)})
+        return 0
     quotes = snapshot.get("quotes")
     if not isinstance(quotes, list):
         quotes = []
