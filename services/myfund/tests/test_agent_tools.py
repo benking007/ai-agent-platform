@@ -1,0 +1,210 @@
+# -*- coding: utf-8 -*-
+"""app.agent_tools 单元测试：注册表契约 / 缺参 / 压缩 / mock 上游。"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+os.environ["DB_PATH"] = _db.name
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+
+from app import agent_tools as at
+from app.agent_tools import (
+    TOOL_REGISTRY,
+    compact_json,
+    invoke_tool,
+    openai_tools,
+    shutdown_ifund_mcp,
+    shutdown_user_data_mcp,
+)
+from app.guides_files import GUIDES, GUIDES_DIR
+
+
+def tearDownModule():
+    import asyncio
+
+    try:
+        asyncio.run(shutdown_user_data_mcp())
+    except Exception:
+        pass
+    try:
+        asyncio.run(shutdown_ifund_mcp())
+    except Exception:
+        pass
+
+
+class TestRegistry(unittest.TestCase):
+    def test_count_and_unique_names(self):
+        names = list(TOOL_REGISTRY)
+        self.assertEqual(len(names), len(set(names)))
+        self.assertGreaterEqual(len(names), 25)
+        self.assertLessEqual(len(names), 50)
+
+    def test_required_surface(self):
+        for name in (
+            "quote_a_realtime",
+            "quote_hk_realtime",
+            "quote_us_realtime",
+            "quote_index_realtime",
+            "kline_a_daily",
+            "kline_hk_daily",
+            "web_quote",
+            "stock_daily_basic",
+            "fina_indicator",
+            "fina_statement",
+            "moneyflow",
+            "fund_nav",
+            "agim_now",
+            "load_analysis_guide",
+            "memory_search",
+            "memory_save",
+            "list_skills",
+            "read_skill",
+            "fin_data_query",
+            "web_search",
+            "web_fetch",
+        ):
+            self.assertIn(name, TOOL_REGISTRY, name)
+
+    def test_spec_shape(self):
+        for name, spec in TOOL_REGISTRY.items():
+            self.assertEqual(spec.name, name)
+            self.assertTrue(spec.description)
+            self.assertIsInstance(spec.schema, dict)
+            self.assertEqual(spec.schema.get("type"), "function")
+            params = spec.schema.get("parameters") or {}
+            self.assertEqual(params.get("type"), "object")
+            self.assertIn("properties", params)
+            self.assertIs(params.get("additionalProperties"), False)
+            self.assertTrue(callable(spec.handler))
+
+    def test_openai_tools_shape(self):
+        tools = openai_tools()
+        self.assertEqual(len(tools), len(TOOL_REGISTRY))
+        first = tools[0]
+        self.assertEqual(first["type"], "function")
+        self.assertIn("name", first["function"])
+        self.assertIn("parameters", first["function"])
+
+
+class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_symbol_is_text(self):
+        text = await invoke_tool("quote_a_realtime", {})
+        self.assertIn("缺少", text)
+        self.assertLess(len(text), 200)
+
+    async def test_unknown_tool(self):
+        text = await invoke_tool("not_a_real_tool", {})
+        self.assertIn("未知工具", text)
+
+    async def test_web_search_missing_query(self):
+        text = await invoke_tool("web_search", {})
+        self.assertIn("缺少 query", text)
+
+    def test_web_search_schema_optional_filters(self):
+        spec = TOOL_REGISTRY["web_search"]
+        props = spec.schema["parameters"]["properties"]
+        self.assertIn("query", spec.schema["parameters"]["required"])
+        self.assertNotIn("time_range", spec.schema["parameters"].get("required") or [])
+        self.assertNotIn("category", spec.schema["parameters"].get("required") or [])
+        self.assertEqual(
+            props["time_range"]["enum"], ["none", "day", "week", "month", "year"]
+        )
+        self.assertEqual(props["category"]["enum"], ["general", "news", "it", "science"])
+        self.assertIn("SearXNG", spec.description)
+        self.assertEqual(at.WEB_SEARCH_MIN_INTERVAL, 0.8)
+
+    async def test_web_fetch_intranet_rejected(self):
+        text = await invoke_tool("web_fetch", {"url": "http://127.0.0.1/"})
+        self.assertIn("内网", text)
+
+    async def test_agim_now(self):
+        text = await invoke_tool("agim_now", {})
+        payload = json.loads(text)
+        self.assertEqual(payload.get("tz"), "Asia/Shanghai")
+        self.assertTrue(payload.get("now"))
+
+    async def test_load_analysis_guide_all(self):
+        titles = {
+            "fund": "公募基金分析框架",
+            "stock": "股票分析框架",
+            "gold": "黄金/贵金属分析框架",
+            "bond": "债券/利率分析框架",
+            "macro": "宏观/经济分析框架",
+        }
+        spec = TOOL_REGISTRY["load_analysis_guide"]
+        params = spec.schema["parameters"]["properties"]["guide"]
+        self.assertEqual(params["enum"], ["fund", "stock", "gold", "bond", "macro"])
+        self.assertEqual(spec.icon, "📚")
+        for guide, title in titles.items():
+            text = await invoke_tool("load_analysis_guide", {"guide": guide})
+            expected = (GUIDES_DIR / GUIDES[guide]).read_text(encoding="utf-8")
+            self.assertIn(title, text, guide)
+            self.assertTrue(text.startswith(expected[:80]), guide)
+            self.assertGreater(len(text), 4000, guide)
+            self.assertLessEqual(len(text), at.GUIDE_MAX_CHARS)
+            self.assertNotIn("已截断", text)
+
+    async def test_load_analysis_guide_invalid(self):
+        text = await invoke_tool("load_analysis_guide", {"guide": "crypto"})
+        self.assertIn("guide 必须是", text)
+        self.assertIn("fund", text)
+        missing = await invoke_tool("load_analysis_guide", {})
+        self.assertIn("guide 必须是", missing)
+
+    async def test_bad_statement_type(self):
+        text = await invoke_tool("fina_statement", {"symbol": "600519", "statement": "foo"})
+        self.assertIn("参数错误", text)
+
+    async def test_quote_mocked(self):
+        fake = {
+            "source": "tencent",
+            "count": 1,
+            "items": [{"symbol": "sh600519", "name": "贵州茅台", "last": 1400.12}],
+        }
+        with patch.object(at, "_proxy_get", new=AsyncMock(return_value=fake)) as mocked:
+            text = await invoke_tool("quote_a_realtime", {"symbol": "600519"})
+        mocked.assert_awaited()
+        args, kwargs = mocked.call_args
+        self.assertEqual(args[0], "/api/v1/realtime/quotes")
+        self.assertIn("sh600519", args[1]["symbols"])
+        payload = json.loads(text)
+        self.assertEqual(payload["items"][0]["name"], "贵州茅台")
+
+    async def test_handler_does_not_raise_on_upstream(self):
+        from fastapi import HTTPException
+
+        with patch.object(
+            at,
+            "_proxy_get",
+            new=AsyncMock(side_effect=HTTPException(status_code=502, detail="上游挂了")),
+        ):
+            text = await invoke_tool("web_quote", {"symbol": "AAPL", "market": "US"})
+        self.assertIn("上游", text)
+
+
+class TestCompact(unittest.TestCase):
+    def test_truncates_long_json(self):
+        blob = {"rows": [{"x": i, "note": "字" * 80} for i in range(200)]}
+        text = compact_json(blob, max_rows=80)
+        self.assertLessEqual(len(text), at.MAX_CHARS)
+        self.assertIn("已截断", text)
+
+    def test_rounds_floats(self):
+        text = compact_json({"v": 1.123456789}, max_rows=4)
+        self.assertIn("1.123457", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

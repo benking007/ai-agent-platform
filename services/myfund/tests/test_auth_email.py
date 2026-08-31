@@ -1,0 +1,405 @@
+# -*- coding: utf-8 -*-
+"""邮箱注册/登录/重置密码 + 图形验证码 + 邮箱验证码全流程。"""
+
+from __future__ import annotations
+
+import base64
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+_prev_db = os.environ.get("DB_PATH")
+_prev_scheduler = os.environ.get("MYFUND_SCHEDULER_ENABLED")
+os.environ["DB_PATH"] = _db.name
+os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import auth  # noqa: E402
+from app.db import get_conn, init_db  # noqa: E402
+from app.main import app  # noqa: E402
+
+
+def tearDownModule():
+    if _prev_db is None:
+        os.environ.pop("DB_PATH", None)
+    else:
+        os.environ["DB_PATH"] = _prev_db
+    if _prev_scheduler is None:
+        os.environ.pop("MYFUND_SCHEDULER_ENABLED", None)
+    else:
+        os.environ["MYFUND_SCHEDULER_ENABLED"] = _prev_scheduler
+
+
+class AuthEmailApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        cls.client = TestClient(app)
+
+    def setUp(self):
+        # 每个用例清空内存验证码表，避免跨用例残留。
+        auth._captcha_store.clear()
+        auth._email_code_store.clear()
+        auth._register_pending_store.clear()
+        auth._email_last_sent.clear()
+
+    def _captcha(self):
+        resp = self.client.get("/api/auth/captcha")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        data = resp.json()
+        self.assertIn("captcha_id", data)
+        raw = base64.b64decode(data["captcha_image"])
+        self.assertTrue(raw.startswith(b"\x89PNG"), "captcha_image 应为 PNG base64")
+        code = auth._captcha_store[data["captcha_id"]]["code"]
+        return data["captcha_id"], code
+
+    def _email_code(self, email):
+        return auth._email_code_store[email]["code"]
+
+    def _register_verified(self, email, password="secret123"):
+        """走完邮箱注册 + 验证流程，返回 verify 响应。"""
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": email,
+                    "password": password,
+                    "password_confirm": password,
+                    "captcha_id": cid,
+                    "captcha_text": ccode,
+                },
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            code = self._email_code(email)
+            verify = self.client.post(
+                "/api/auth/register/verify",
+                json={
+                    "email": email,
+                    "code": code,
+                    "register_token": resp.json().get("register_token"),
+                },
+            )
+        return verify
+
+    def test_captcha_endpoint_returns_png_base64(self):
+        self._captcha()
+
+    def test_register_email_flow_and_verify(self):
+        email = "newuser@example.com"
+        verify = self._register_verified(email)
+        self.assertEqual(verify.status_code, 200, verify.text)
+        vbody = verify.json()
+        self.assertEqual(vbody["email"], email)
+        self.assertEqual(vbody["username"], email)
+        self.assertIn("token", vbody)
+        self.assertEqual(vbody["balance"], 10000)
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT id, username, email, display_name FROM user WHERE email = ?",
+                (email,),
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["display_name"], "newuser")
+        self.assertEqual(int(row["id"]), int(vbody["id"]))
+        me = self.client.get(
+            "/api/user/me",
+            headers={"Authorization": f"Bearer {vbody['token']}"},
+        )
+        self.assertEqual(me.status_code, 200, me.text)
+        self.assertNotEqual(me.status_code, 401)
+        self.assertEqual(int(me.json()["id"]), int(vbody["id"]))
+
+    def test_register_does_not_create_user_before_verify(self):
+        email = "notyet@example.com"
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": email,
+                    "password": "secret123",
+                    "password_confirm": "secret123",
+                    "captcha_id": cid,
+                    "captcha_text": ccode,
+                },
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            with get_conn() as conn:
+                row = conn.execute(
+                    "SELECT id FROM user WHERE email = ?", (email,)
+                ).fetchone()
+            self.assertIsNone(row)
+            self.assertEqual(auth._email_code_store[email]["purpose"], "register")
+
+    def test_register_email_password_mismatch(self):
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": "mismatch@example.com",
+                    "password": "secret123",
+                    "password_confirm": "different123",
+                    "captcha_id": cid,
+                    "captcha_text": ccode,
+                },
+            )
+        self.assertEqual(resp.status_code, 400, resp.text)
+        self.assertEqual(resp.json()["detail"], "两次输入的密码不一致")
+
+    def test_register_email_bad_captcha(self):
+        with patch("app.auth._send_email", return_value=True):
+            cid, _ = self._captcha()
+            resp = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": "badcap@example.com",
+                    "password": "secret123",
+                    "password_confirm": "secret123",
+                    "captcha_id": cid,
+                    "captcha_text": "ZZZZ",
+                },
+            )
+        self.assertEqual(resp.status_code, 400, resp.text)
+        self.assertEqual(resp.json()["detail"], "图形验证码错误或已过期")
+
+    def test_register_email_duplicate(self):
+        email = "dup@example.com"
+        self._register_verified(email)
+        with patch("app.auth._send_email", return_value=True):
+            cid2, ccode2 = self._captcha()
+            resp2 = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": email,
+                    "password": "secret123",
+                    "password_confirm": "secret123",
+                    "captcha_id": cid2,
+                    "captcha_text": ccode2,
+                },
+            )
+        self.assertEqual(resp2.status_code, 409, resp2.text)
+        self.assertEqual(resp2.json()["detail"], "该邮箱已被注册")
+
+    def test_login_by_email(self):
+        email = "loginuser@example.com"
+        self._register_verified(email)
+        cid, ccode = self._captcha()
+        resp = self.client.post(
+            "/api/auth/login",
+            json={
+                "email_or_username": email,
+                "password": "secret123",
+                "captcha_id": cid,
+                "captcha_text": ccode,
+            },
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(resp.json()["email"], email)
+        self.assertIn("token", resp.json())
+
+    def test_login_rejects_username_only(self):
+        # 需求变更：仅支持邮箱登录，username 登录应被拒绝。
+        resp = self.client.post(
+            "/api/auth/register",
+            json={"username": "legacyuser", "password": "secret123"},
+        )
+        self.assertEqual(resp.status_code, 201, resp.text)
+        login = self.client.post(
+            "/api/auth/login",
+            json={"username": "legacyuser", "password": "secret123"},
+        )
+        self.assertEqual(login.status_code, 400, login.text)
+        self.assertIn("邮箱", login.json()["detail"])
+
+    def test_login_wrong_password(self):
+        resp = self.client.post(
+            "/api/auth/register",
+            json={"username": "wrongpw", "password": "secret123"},
+        )
+        self.assertEqual(resp.status_code, 201)
+        login = self.client.post(
+            "/api/auth/login",
+            json={"username": "wrongpw", "password": "nope"},
+        )
+        self.assertEqual(login.status_code, 400, login.text)
+
+    def test_login_code_and_verify(self):
+        email = "codelogin@example.com"
+        self._register_verified(email)
+        auth._email_last_sent.pop(email, None)
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/login/code",
+                json={"email": email, "captcha_id": cid, "captcha_text": ccode},
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertTrue(resp.json()["sent"])
+            lcode = self._email_code(email)
+            verify = self.client.post(
+                "/api/auth/login/code/verify",
+                json={"email": email, "code": lcode},
+            )
+        self.assertEqual(verify.status_code, 200, verify.text)
+        self.assertEqual(verify.json()["email"], email)
+        self.assertIn("token", verify.json())
+
+    def test_login_code_requires_registered_email(self):
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/login/code",
+                json={
+                    "email": "ghost@example.com",
+                    "captcha_id": cid,
+                    "captcha_text": ccode,
+                },
+            )
+        self.assertEqual(resp.status_code, 404, resp.text)
+
+    def test_forgot_and_reset(self):
+        email = "reset@example.com"
+        self._register_verified(email, password="oldpass123")
+        auth._email_last_sent.pop(email, None)
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/forgot",
+                json={"email": email, "captcha_id": cid, "captcha_text": ccode},
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertTrue(resp.json()["sent"])
+            auth._email_last_sent.pop(email, None)
+            rcode = self._email_code(email)
+            reset = self.client.post(
+                "/api/auth/reset",
+                json={"email": email, "code": rcode, "new_password": "newpass123"},
+            )
+            self.assertEqual(reset.status_code, 200, reset.text)
+            self.assertEqual(reset.json(), {"ok": True})
+        cid3, ccode3 = self._captcha()
+        login = self.client.post(
+            "/api/auth/login",
+            json={
+                "email_or_username": email,
+                "password": "newpass123",
+                "captcha_id": cid3,
+                "captcha_text": ccode3,
+            },
+        )
+        self.assertEqual(login.status_code, 200, login.text)
+
+    def test_reset_rejects_short_password(self):
+        email = "short@example.com"
+        self._register_verified(email)
+        auth._email_last_sent.pop(email, None)
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            self.client.post(
+                "/api/auth/forgot",
+                json={"email": email, "captcha_id": cid, "captcha_text": ccode},
+            )
+            rcode = self._email_code(email)
+            resp = self.client.post(
+                "/api/auth/reset",
+                json={"email": email, "code": rcode, "new_password": "123"},
+            )
+        self.assertEqual(resp.status_code, 422, resp.text)
+
+    def test_email_code_cooldown_429(self):
+        email = "cooldown@example.com"
+        with patch("app.auth._send_email", return_value=True):
+            self._register_verified(email)
+            cid2, ccode2 = self._captcha()
+            resp = self.client.post(
+                "/api/auth/forgot",
+                json={"email": email, "captcha_id": cid2, "captcha_text": ccode2},
+            )
+        self.assertEqual(resp.status_code, 429, resp.text)
+
+    def test_auth_me_returns_current_user(self):
+        resp = self.client.post(
+            "/api/auth/register",
+            json={"username": "meuser", "password": "secret123"},
+        )
+        token = resp.json()["token"]
+        me = self.client.get(
+            "/api/auth/me", headers={"Authorization": f"Bearer {token}"}
+        )
+        self.assertEqual(me.status_code, 200, me.text)
+        self.assertEqual(me.json()["username"], "meuser")
+
+    def test_google_bind_links_sub_and_consumes_token(self):
+        """Google 登录遇已注册邮箱 → 绑定：密码错不耗 token，成功后关联 google_sub 并焚毁。"""
+        from app.auth import hash_password as _hp, _issue_google_bind_token
+
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO user (username, password_hash, email) VALUES (?, ?, ?)",
+                ("binduser", _hp("OldPass123"), "binduser@example.com"),
+            )
+        bind_token = _issue_google_bind_token("binduser@example.com", "gsub-1")
+        # 密码错误：401 且 token 保留
+        r = self.client.post(
+            "/api/auth/oauth/google/bind",
+            json={"bind_token": bind_token, "password": "wrongpass"},
+        )
+        self.assertEqual(r.status_code, 401, r.text)
+        # 密码正确：200，google_sub 已关联
+        r2 = self.client.post(
+            "/api/auth/oauth/google/bind",
+            json={"bind_token": bind_token, "password": "OldPass123"},
+        )
+        self.assertEqual(r2.status_code, 200, r2.text)
+        self.assertEqual(r2.json()["username"], "binduser")
+        with get_conn() as conn:
+            sub = conn.execute(
+                "SELECT google_sub FROM user WHERE username = 'binduser'"
+            ).fetchone()["google_sub"]
+        self.assertEqual(sub, "gsub-1")
+        # token 一次性：重放 400
+        r3 = self.client.post(
+            "/api/auth/oauth/google/bind",
+            json={"bind_token": bind_token, "password": "OldPass123"},
+        )
+        self.assertEqual(r3.status_code, 400, r3.text)
+
+    def test_no_password_user_can_set_password_without_old(self):
+        """Google 建号用户（无密码标记）设置密码无需旧密码；设过后必须验证旧密码。"""
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO user (username, password_hash, email, google_sub) "
+                "VALUES (?, ?, ?, ?)",
+                ("nopassuser", auth._NO_PASSWORD_MARK, "nopassuser@example.com", "gsub-2"),
+            )
+            uid = cur.lastrowid
+        token = auth.create_token(uid, "nopassuser")
+        headers = {"Authorization": f"Bearer {token}"}
+        me = self.client.get("/api/user/me", headers=headers).json()
+        self.assertIs(me["has_password"], False)
+        # 无旧密码直接设置
+        r = self.client.put(
+            "/api/user/password",
+            headers=headers,
+            json={"new_password": "BrandNew123"},
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        # 设置后 has_password=True，且缺旧密码再改 → 400
+        me2 = self.client.get("/api/user/me", headers=headers).json()
+        self.assertIs(me2["has_password"], True)
+        r2 = self.client.put(
+            "/api/user/password",
+            headers=headers,
+            json={"new_password": "Another123"},
+        )
+        self.assertEqual(r2.status_code, 400, r2.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

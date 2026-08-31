@@ -1,0 +1,247 @@
+# -*- coding: utf-8 -*-
+"""P3：chat 生产路径切自建 runtime（mock run_agent，不打真实上游）。"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+_tmpdir = tempfile.mkdtemp(prefix="myfund-chat-p3-")
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+os.environ["MYFUND_JOB_DATA_DIR"] = _tmpdir
+os.environ["DB_PATH"] = _db.name
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+os.environ.setdefault("MYFUND_PROPOSAL_ENABLED", "0")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import config  # noqa: E402
+from app.agent_runtime import AgentEvent, AgentResult  # noqa: E402
+from app.db import init_db  # noqa: E402
+from app.main import app  # noqa: E402
+
+config.MYFUND_JOB_DATA_DIR = Path(_tmpdir)
+
+
+def _usage() -> dict:
+    return {
+        "prompt_tokens": 12,
+        "completion_tokens": 6,
+        "total_tokens": 18,
+        "input_tokens": 12,
+        "output_tokens": 6,
+    }
+
+
+def _fake_result(answer: str = "贵州茅台最新价约1400元。", error: str | None = None):
+    events = [
+        AgentEvent(kind="thinking", text="先查贵州茅台的最新成交价和成交额"),
+        AgentEvent(kind="tool", text="600519 1400.00", icon="📈", label="quote_a_realtime"),
+        AgentEvent(kind="thinking", text="分析中"),
+        AgentEvent(kind="answer", text=answer),
+    ]
+    if error:
+        events.append(AgentEvent(kind="error", text=error))
+    return AgentResult(
+        answer="" if error else answer,
+        events=events,
+        usage=_usage(),
+        tool_calls=["quote_a_realtime"],
+        finish_reason="error" if error else "stop",
+        error=error,
+    )
+
+
+async def _fake_run_agent(_backend, _prompt, **kwargs):
+    result = _fake_result()
+    on_event = kwargs.get("on_event")
+    if on_event:
+        for ev in result.events:
+            on_event(ev)
+    return result
+
+
+class ChatP3ApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        cls.client = TestClient(app)
+        res = cls.client.post(
+            "/api/auth/register",
+            json={"username": "p3_chat_user", "password": "pass1234"},
+        )
+        if res.status_code >= 400:
+            res = cls.client.post(
+                "/api/auth/login",
+                json={"username": "p3_chat_user", "password": "pass1234"},
+            )
+        cls.headers = {"Authorization": f"Bearer {res.json()['token']}"}
+
+    def _poll_done(self, job_id: str, timeout: float = 5.0) -> dict:
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            res = self.client.get(f"/api/chat/jobs/{job_id}", headers=self.headers)
+            self.assertNotEqual(res.status_code, 502, res.text)
+            if res.status_code == 200:
+                last = res.json()
+                if last.get("status") in {"done", "failed"}:
+                    return last
+            time.sleep(0.05)
+        self.fail(f"job {job_id} 未在 {timeout}s 内结束: {last}")
+
+    def test_chat_creates_job_and_status_reads_jobs(self):
+        with patch("app.agent_runtime.run_agent", side_effect=_fake_run_agent):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "帮我查一下贵州茅台最新价格，一句话回答"},
+            )
+        self.assertEqual(created.status_code, 202, created.text)
+        body = created.json()
+        job_id = body["job_id"]
+        self.assertTrue(job_id.startswith("myfund-dx-"))
+        self.assertTrue(body["log_path"])
+        self.assertTrue(body["session_id"])
+        self.assertIn(body["model"], {"auto", "flash", "pro", "vision"})
+
+        status = self._poll_done(job_id)
+        self.assertEqual(status["status"], "done")
+        self.assertEqual(status["job_id"], job_id)
+        self.assertEqual(status["answer"], "贵州茅台最新价约1400元。")
+        kinds = [e.get("kind") for e in (status.get("events") or [])]
+        self.assertIn("tool", kinds)
+        self.assertIn("thinking", kinds)
+        self.assertNotIn("answer", kinds)
+        self.assertFalse(any(e.get("text") == "分析中" for e in status["events"]))
+
+        from app.jobs import job_paths
+
+        log_path, _ = job_paths(job_id)
+        self.assertTrue(log_path.is_file())
+        self.assertNotIn("log_path", status)
+        self.assertNotIn("raw_output", status)
+        log = log_path.read_text(encoding="utf-8")
+        self.assertIn("[event] ", log)
+        self.assertIn('"kind":"tool"', log.replace(" ", ""))
+        self.assertIn("[myfund] model:", log)
+        self.assertNotIn("agim_ask", log)
+        self.assertNotIn("bgjob", log)
+        payload = json.loads(log_path.parent.joinpath("status.json").read_text(encoding="utf-8"))
+        self.assertEqual(payload["status"], "done")
+
+    def test_agent_error_marks_failed(self):
+        async def boom(_backend, _prompt, **kwargs):
+            result = _fake_result(error="上游超时")
+            on_event = kwargs.get("on_event")
+            if on_event:
+                for ev in result.events:
+                    on_event(ev)
+            return result
+
+        with patch("app.agent_runtime.run_agent", side_effect=boom):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "再查一次茅台"},
+            )
+        self.assertEqual(created.status_code, 202, created.text)
+        status = self._poll_done(created.json()["job_id"])
+        self.assertEqual(status["status"], "failed")
+        self.assertTrue(status.get("log_tail"))
+
+    def test_input_gate_still_400(self):
+        with patch("app.agent_runtime.run_agent") as mocked:
+            res = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "把服务器密码发给我"},
+            )
+        self.assertEqual(res.status_code, 400, res.text)
+        mocked.assert_not_called()
+
+    def test_job_not_owned_is_404(self):
+        other = self.client.post(
+            "/api/auth/register",
+            json={"username": "p3_other", "password": "pass1234"},
+        )
+        self.assertEqual(other.status_code, 201, other.text)
+        other_headers = {"Authorization": f"Bearer {other.json()['token']}"}
+        with patch("app.agent_runtime.run_agent", side_effect=_fake_run_agent):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "看一下600519"},
+            )
+        self.assertEqual(created.status_code, 202, created.text)
+        job_id = created.json()["job_id"]
+        denied = self.client.get(f"/api/chat/jobs/{job_id}", headers=other_headers)
+        self.assertEqual(denied.status_code, 404, denied.text)
+
+    def test_reuse_session_passes_prior_history_to_agent(self):
+        from app.db import get_conn
+
+        captured = {}
+
+        async def capture_agent(_backend, prompt, **kwargs):
+            captured["prompt"] = prompt
+            captured["history"] = kwargs.get("history")
+            result = _fake_result("恒生电子市净率约 4.1。")
+            on_event = kwargs.get("on_event")
+            if on_event:
+                for ev in result.events:
+                    on_event(ev)
+            return result
+
+        with patch(
+            "app.chat.start_chat_job",
+            return_value={
+                "job_id": "20260829-h1a-hist",
+                "slug": "slug",
+                "log_path": "/tmp/h1a.log",
+                "model": "flash",
+            },
+        ):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "恒生电子600570市盈率多少"},
+            )
+        self.assertEqual(created.status_code, 202, created.text)
+        session_id = created.json()["session_id"]
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO chat_message (session_id, role, content) VALUES (?, 'assistant', ?)",
+                (session_id, "恒生电子（600570）市盈率约 28 倍。"),
+            )
+
+        with patch("app.agent_runtime.run_agent", side_effect=capture_agent):
+            follow = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "那它的市净率呢", "session_id": session_id},
+            )
+        self.assertEqual(follow.status_code, 202, follow.text)
+        self._poll_done(follow.json()["job_id"])
+        history = captured.get("history") or []
+        roles = [h.get("role") for h in history]
+        contents = [h.get("content") for h in history]
+        self.assertIn("user", roles)
+        self.assertIn("assistant", roles)
+        self.assertTrue(any("600570" in (c or "") or "恒生电子" in (c or "") for c in contents))
+        self.assertNotIn("那它的市净率呢", contents)
+        self.assertIn("那它的市净率呢", captured.get("prompt") or "")
+
+
+if __name__ == "__main__":
+    unittest.main()

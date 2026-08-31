@@ -1,0 +1,146 @@
+"""分析框架指南管理 API 契约测试。"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+_db_fd, _db_path = tempfile.mkstemp(suffix=".db")
+os.close(_db_fd)
+_prev_db = os.environ.get("DB_PATH")
+_prev_sched = os.environ.get("MYFUND_SCHEDULER_ENABLED")
+_prev_agim = os.environ.get("MYFUND_AGIM_ENABLED")
+os.environ["DB_PATH"] = _db_path
+os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
+os.environ["MYFUND_AGIM_ENABLED"] = "0"
+
+from fastapi.testclient import TestClient
+
+from app.db import get_conn, init_db
+from app.main import app
+
+
+def tearDownModule():
+    if _prev_db is None:
+        os.environ.pop("DB_PATH", None)
+    else:
+        os.environ["DB_PATH"] = _prev_db
+    if _prev_sched is None:
+        os.environ.pop("MYFUND_SCHEDULER_ENABLED", None)
+    else:
+        os.environ["MYFUND_SCHEDULER_ENABLED"] = _prev_sched
+    if _prev_agim is None:
+        os.environ.pop("MYFUND_AGIM_ENABLED", None)
+    else:
+        os.environ["MYFUND_AGIM_ENABLED"] = _prev_agim
+
+
+class GuidesFilesApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from app import guides_files
+
+        init_db()
+        cls.guides_dir = Path(tempfile.mkdtemp(prefix="myfund-guides-test-"))
+        cls.initial = {}
+        for name, filename in guides_files.GUIDES.items():
+            content = f"# {name}\n\n核心结论：{name} 指南\n"
+            cls.initial[name] = content
+            (cls.guides_dir / filename).write_text(content, encoding="utf-8")
+        cls.dir_patch = patch.object(guides_files, "GUIDES_DIR", cls.guides_dir)
+        cls.dir_patch.start()
+        cls.client = TestClient(app)
+
+        admin = cls.client.post(
+            "/api/auth/register",
+            json={"username": "guides_admin", "password": "pass1234"},
+        )
+        if admin.status_code >= 400:
+            admin = cls.client.post(
+                "/api/auth/login",
+                json={"username": "guides_admin", "password": "pass1234"},
+            )
+        cls.admin_headers = {"Authorization": f"Bearer {admin.json()['token']}"}
+        user = cls.client.post(
+            "/api/auth/register",
+            json={"username": "guides_user", "password": "pass1234"},
+        )
+        if user.status_code >= 400:
+            user = cls.client.post(
+                "/api/auth/login",
+                json={"username": "guides_user", "password": "pass1234"},
+            )
+        cls.user_headers = {"Authorization": f"Bearer {user.json()['token']}"}
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE user SET role = 'admin' WHERE username = ?",
+                ("guides_admin",),
+            )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dir_patch.stop()
+
+    def test_list_and_get_are_fixed_whitelist(self):
+        listed = self.client.get("/api/admin/guides-files", headers=self.admin_headers)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        items = listed.json()["items"]
+        self.assertEqual(
+            [item["name"] for item in items], ["fund", "stock", "gold", "bond", "macro"]
+        )
+        self.assertTrue(all(set(item) == {"name", "file", "bytes"} for item in items))
+        self.assertTrue(all(item["bytes"] > 0 for item in items))
+
+        fetched = self.client.get(
+            "/api/admin/guides-files/fund", headers=self.admin_headers
+        )
+        self.assertEqual(fetched.status_code, 200, fetched.text)
+        self.assertEqual(fetched.json()["file"], "FUND_ANALYSIS_GUIDE.md")
+        self.assertEqual(fetched.json()["content"], self.initial["fund"])
+
+        invalid = self.client.get(
+            "/api/admin/guides-files/../AGENTS.invest.md", headers=self.admin_headers
+        )
+        self.assertEqual(invalid.status_code, 404)
+
+    def test_put_is_atomic_utf8_and_can_restore(self):
+        updated = "# 更新后的基金框架\n\n核心结论：只测试原子写。\n"
+        saved = self.client.put(
+            "/api/admin/guides-files/fund",
+            headers=self.admin_headers,
+            json={"content": updated},
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["content"], updated)
+        self.assertEqual(
+            (self.guides_dir / "FUND_ANALYSIS_GUIDE.md").read_text(encoding="utf-8"),
+            updated,
+        )
+
+        restored = self.client.put(
+            "/api/admin/guides-files/fund",
+            headers=self.admin_headers,
+            json={"content": self.initial["fund"]},
+        )
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertEqual(restored.json()["content"], self.initial["fund"])
+
+    def test_admin_guard_and_name_validation(self):
+        denied = self.client.get("/api/admin/guides-files", headers=self.user_headers)
+        self.assertEqual(denied.status_code, 403)
+        invalid = self.client.get(
+            "/api/admin/guides-files/not-a-guide", headers=self.admin_headers
+        )
+        self.assertEqual(invalid.status_code, 404)
+        self.assertIn("指南", invalid.json()["detail"])
+
+
+if __name__ == "__main__":
+    unittest.main()

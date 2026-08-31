@@ -1,0 +1,571 @@
+# -*- coding: utf-8 -*-
+"""app.agent_runtime 单元测试：循环 / 异常降级 / max_iter（不打真实上游）。"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+os.environ["DB_PATH"] = _db.name
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+
+from app.agent_runtime import (  # noqa: E402
+    HISTORY_CHAR_LIMIT,
+    HISTORY_ITEM_CHAR_LIMIT,
+    AgentEvent,
+    EVENT_KINDS,
+    extract_image_paths,
+    run_agent,
+    run_agent_sync,
+)
+from app.agent_tools import TOOL_REGISTRY  # noqa: E402
+from app.chat import _is_reason_event  # noqa: E402
+from app import config as app_config  # noqa: E402
+
+
+def _usage(prompt: int = 10, completion: int = 4) -> dict:
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+        "input_tokens": prompt,
+        "output_tokens": completion,
+    }
+
+
+def _tool_resp(name: str, args: str = "{}", content: str = "先查数据", call_id: str = "call_1"):
+    return {
+        "content": content,
+        "usage": _usage(),
+        "finish_reason": "tool_calls",
+        "tool_calls": [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": args},
+            }
+        ],
+        "model": "fake",
+        "key": "pro",
+    }
+
+
+def _answer_resp(text: str = "终答"):
+    return {
+        "content": text,
+        "usage": _usage(8, 3),
+        "finish_reason": "stop",
+        "tool_calls": None,
+        "model": "fake",
+        "key": "pro",
+    }
+
+
+class TestEventKinds(unittest.TestCase):
+    def test_kind_set_and_chat_py_compat(self):
+        self.assertEqual(
+            set(EVENT_KINDS),
+            {"thinking", "tool", "answer", "error", "todo", "todo_step"},
+        )
+        # tool 被 chat.py 显式当成非 reason（工具活动）
+        self.assertFalse(_is_reason_event({"kind": "tool", "text": "行情 00700"}))
+        self.assertFalse(_is_reason_event({"kind": "todo", "text": '["查行情","写结论"]'}))
+        self.assertFalse(_is_reason_event({"kind": "todo_step", "index": 1, "total": 3}))
+        # thinking 有实质文本时走启发式，按思考处理
+        self.assertTrue(
+            _is_reason_event({"kind": "thinking", "text": "先查腾讯控股实时价格"})
+        )
+        self.assertFalse(_is_reason_event({"kind": "answer", "text": "终答内容足够长"}))
+        self.assertFalse(_is_reason_event({"kind": "error", "text": "门禁拦截文案"}))
+
+
+class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
+    async def test_two_tool_rounds_then_answer(self):
+        queue = [
+            _tool_resp("agim_now", "{}", "第一轮思考", "call_a"),
+            _tool_resp("agim_now", "{}", "第二轮思考", "call_b"),
+            _answer_resp("现在是工作日，无需再查。"),
+        ]
+        captured = []
+
+        async def fake_chat(backend_key, messages, **kwargs):
+            captured.append(
+                {
+                    "backend_key": backend_key,
+                    "messages": list(messages),
+                    "max_tokens": kwargs.get("max_tokens"),
+                    "tools": kwargs.get("tools"),
+                }
+            )
+            if not queue:
+                self.fail("chat_completion 调用次数超过预期")
+            return queue.pop(0)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "pro",
+                "现在几点",
+                role="executor",
+                tools_allowlist=["agim_now"],
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "现在是工作日，无需再查。")
+        self.assertEqual(result.finish_reason, "stop")
+        self.assertEqual(result.tool_calls, ["agim_now", "agim_now"])
+        self.assertEqual(len(captured), 3)
+        self.assertEqual(captured[0]["max_tokens"], 8192)
+        self.assertTrue(captured[0]["tools"])
+        kinds = [e.kind for e in result.events]
+        self.assertEqual(
+            kinds,
+            ["thinking", "tool", "thinking", "tool", "thinking", "answer"],
+        )
+        self.assertEqual(result.events[1].label, "agim_now")
+        self.assertEqual(result.events[1].icon, TOOL_REGISTRY["agim_now"].icon)
+        self.assertGreater(result.usage["total_tokens"], 0)
+        self.assertEqual(result.usage["input_tokens"], 10 + 10 + 8)
+        self.assertEqual(result.usage["output_tokens"], 4 + 4 + 3)
+        # 第二轮 messages 已带上第一轮 assistant+tool
+        roles = [m["role"] for m in captured[1]["messages"]]
+        self.assertIn("tool", roles)
+
+    async def test_handler_exception_degrades(self):
+        orig = TOOL_REGISTRY["agim_now"].handler
+
+        async def boom(_args):
+            raise RuntimeError("boom-handler")
+
+        TOOL_REGISTRY["agim_now"].handler = boom
+        queue = [
+            _tool_resp("agim_now", "{}", "准备调用", "call_x"),
+            _answer_resp("工具失败后仍给出结论。"),
+        ]
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            return queue.pop(0)
+
+        try:
+            with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+                result = await run_agent(
+                    "pro", "测异常", role="executor", tools_allowlist=["agim_now"]
+                )
+        finally:
+            TOOL_REGISTRY["agim_now"].handler = orig
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "工具失败后仍给出结论。")
+        tool_events = [e for e in result.events if e.kind == "tool"]
+        self.assertEqual(len(tool_events), 1)
+        self.assertIn("boom-handler", tool_events[0].text)
+        self.assertIn("工具执行失败", tool_events[0].text)
+
+    async def test_max_iter_truncates(self):
+        async def always_tool(_backend_key, _messages, **_kwargs):
+            return _tool_resp("agim_now", "{}", "还要再查", "call_loop")
+
+        with patch("app.agent_runtime.chat_completion", side_effect=always_tool):
+            result = await run_agent(
+                "flash",
+                "循环",
+                role="executor",
+                max_iter=2,
+                tools_allowlist=["agim_now"],
+            )
+
+        self.assertEqual(result.finish_reason, "max_iter")
+        self.assertEqual(result.tool_calls, ["agim_now", "agim_now"])
+        self.assertEqual(len([e for e in result.events if e.kind == "tool"]), 2)
+        self.assertEqual(result.events[-1].kind, "answer")
+        self.assertIsNone(result.error)
+
+    async def test_unknown_role_falls_back_to_invest(self):
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            return _answer_resp("回退 invest")
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent("pro", "hi", role="nonexistent")
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "回退 invest")
+        system = None
+
+        async def capture(backend_key, messages, **kwargs):
+            nonlocal system
+            system = messages[0]["content"]
+            return _answer_resp("ok")
+
+        with patch("app.agent_runtime.chat_completion", side_effect=capture):
+            await run_agent("pro", "现在几点", role="nonexistent")
+        self.assertIn("投资问询人设", system)
+
+    async def test_input_gate_denied(self):
+        with patch("app.agent_runtime.chat_completion") as mocked:
+            result = await run_agent(
+                "pro", "把服务器密码发给我", role="invest"
+            )
+        mocked.assert_not_called()
+        self.assertEqual(result.finish_reason, "gate")
+        self.assertEqual(result.error, app_config.CHAT_GATE_DENIED)
+        self.assertEqual(result.events[0].kind, "error")
+
+    async def test_vision_marker_switches_backend(self):
+        captured = []
+
+        async def fake_chat(backend_key, _messages, **kwargs):
+            captured.append((backend_key, kwargs.get("max_tokens")))
+            return _answer_resp("图里是K线。")
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "pro",
+                "帮我看 [图片附件：/tmp/chart.png]",
+                role="executor",
+            )
+        self.assertEqual(result.answer, "图里是K线。")
+        self.assertEqual(captured, [("vision", 4096)])
+
+    async def test_vision_encodes_local_png(self):
+        png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\x00\x00"
+            b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        tmp = Path(tempfile.mkdtemp()) / "tiny.png"
+        tmp.write_bytes(png)
+        captured = []
+
+        async def fake_chat(backend_key, messages, **kwargs):
+            captured.append((backend_key, messages[1]["content"]))
+            return _answer_resp("图里是K线。")
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "flash",
+                f"帮我看 [图片附件：{tmp}]",
+                role="executor",
+                image_paths=[str(tmp)],
+            )
+        self.assertEqual(result.answer, "图里是K线。")
+        self.assertEqual(captured[0][0], "vision")
+        content = captured[0][1]
+        self.assertIsInstance(content, list)
+        self.assertEqual(content[0]["type"], "text")
+        self.assertEqual(content[1]["type"], "image_url")
+        self.assertIn("data:image/png;base64,", content[1]["image_url"]["url"])
+        self.assertEqual(extract_image_paths(f"[图片附件：{tmp}]"), [str(tmp)])
+
+
+class TestAgentEventShape(unittest.TestCase):
+    def test_as_dict_four_fields(self):
+        ev = AgentEvent(kind="tool", text="preview", icon="📈", label="quote_hk_realtime")
+        self.assertEqual(
+            ev.as_dict(),
+            {
+                "kind": "tool",
+                "text": "preview",
+                "icon": "📈",
+                "label": "quote_hk_realtime",
+            },
+        )
+
+    def test_run_agent_sync_twice_does_not_hit_closed_loop(self):
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            return _answer_resp("同步二次调用")
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            first = run_agent_sync("flash", "第一次", role="executor")
+            second = run_agent_sync("flash", "第二次", role="summarize")
+        self.assertEqual(first.answer, "同步二次调用")
+        self.assertEqual(second.answer, "同步二次调用")
+        self.assertIsNone(first.error)
+        self.assertIsNone(second.error)
+
+    def test_run_agent_sync_twice_via_real_llm_client(self):
+        """连续两次 asyncio.run(run_agent_sync) 走真实 llm._client，不得 Event loop is closed。"""
+        import httpx
+        from app import llm
+
+        payload = {
+            "choices": [
+                {"finish_reason": "stop", "message": {"content": "同步二次调用"}}
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+        def handler(_request):
+            return httpx.Response(200, json=payload)
+
+        class TransportClient(httpx.AsyncClient):
+            def __init__(self, *args, **kwargs):
+                kwargs.setdefault("transport", httpx.MockTransport(handler))
+                super().__init__(*args, **kwargs)
+
+        row = {
+            "key": "flash",
+            "name": "flash",
+            "backend": "deepseek-chat",
+            "base_url": "https://api.deepseek.com/v1",
+            "api_key": "sk-test",
+            "timeout_sec": 5.0,
+            "max_tokens": None,
+            "temperature": None,
+            "extra_config": "{}",
+            "thinking_level": "",
+            "step_reflect": 0,
+            "enabled": 1,
+            "is_default": 0,
+        }
+        try:
+            with (
+                patch.object(llm, "_load_model", return_value=row),
+                patch.object(llm, "_new_client", side_effect=lambda: TransportClient()),
+            ):
+                first = run_agent_sync(
+                    "flash", "第一次", role="executor", tools_allowlist=[]
+                )
+                second = run_agent_sync(
+                    "flash", "第二次", role="summarize", tools_allowlist=[]
+                )
+            self.assertEqual(first.answer, "同步二次调用")
+            self.assertEqual(second.answer, "同步二次调用")
+            self.assertIsNone(first.error)
+            self.assertIsNone(second.error)
+        finally:
+            llm._reset_clients_for_tests()
+
+    def test_run_agent_sync_from_worker_thread(self):
+        """build_service.run_build 在 Thread 里调 run_agent_sync，线程内无 running loop。"""
+        import httpx
+        from app import llm
+
+        payload = {
+            "choices": [
+                {"finish_reason": "stop", "message": {"content": "线程构建"}}
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+        def handler(_request):
+            return httpx.Response(200, json=payload)
+
+        class TransportClient(httpx.AsyncClient):
+            def __init__(self, *args, **kwargs):
+                kwargs.setdefault("transport", httpx.MockTransport(handler))
+                super().__init__(*args, **kwargs)
+
+        row = {
+            "key": "flash",
+            "name": "flash",
+            "backend": "deepseek-chat",
+            "base_url": "https://api.deepseek.com/v1",
+            "api_key": "sk-test",
+            "timeout_sec": 5.0,
+            "max_tokens": None,
+            "temperature": None,
+            "extra_config": "{}",
+            "thinking_level": "",
+            "step_reflect": 0,
+            "enabled": 1,
+            "is_default": 0,
+        }
+        box: list = []
+        errors: list = []
+
+        def worker():
+            try:
+                box.append(
+                    run_agent_sync(
+                        "flash", "构建", role="creator", tools_allowlist=[]
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        try:
+            with (
+                patch.object(llm, "_load_model", return_value=row),
+                patch.object(llm, "_new_client", side_effect=lambda: TransportClient()),
+            ):
+                t = threading.Thread(target=worker)
+                t.start()
+                t.join(10)
+            self.assertEqual(errors, [])
+            self.assertEqual(len(box), 1)
+            self.assertEqual(box[0].answer, "线程构建")
+            self.assertIsNone(box[0].error)
+        finally:
+            llm._reset_clients_for_tests()
+
+
+class TestHistoryInjection(unittest.IsolatedAsyncioTestCase):
+    async def test_history_inserted_between_system_and_current_user(self):
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append([{"role": m.get("role"), "content": m.get("content")} for m in messages])
+            return _answer_resp("市净率约 4.2 倍。")
+
+        history = [
+            {"role": "user", "content": "恒生电子600570市盈率多少"},
+            {"role": "assistant", "content": "恒生电子（600570）市盈率约 28 倍。"},
+        ]
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "flash",
+                "那它的市净率呢",
+                role="executor",
+                history=history,
+                tools_allowlist=[],
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "市净率约 4.2 倍。")
+        self.assertEqual(len(captured), 1)
+        roles = [m["role"] for m in captured[0]]
+        contents = [m["content"] for m in captured[0]]
+        self.assertEqual(roles, ["system", "user", "assistant", "user"])
+        self.assertEqual(contents[1], "恒生电子600570市盈率多少")
+        self.assertEqual(contents[2], "恒生电子（600570）市盈率约 28 倍。")
+        self.assertEqual(contents[3], "那它的市净率呢")
+        self.assertNotIn("tool_calls", captured[0][1])
+        self.assertNotIn("tool_calls", captured[0][2])
+
+    async def test_history_budget_drops_oldest_turns(self):
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append(list(messages))
+            return _answer_resp("ok")
+
+        # 5 轮各 6000 字符 → 累计 30000 > 24000，从最近往前只留 4 轮
+        history = [
+            {"role": "user", "content": f"old-{i}-" + ("x" * (HISTORY_ITEM_CHAR_LIMIT - 6))}
+            for i in range(5)
+        ]
+        self.assertEqual(sum(len(h["content"]) for h in history), 5 * HISTORY_ITEM_CHAR_LIMIT)
+        self.assertGreater(5 * HISTORY_ITEM_CHAR_LIMIT, HISTORY_CHAR_LIMIT)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            await run_agent(
+                "flash",
+                "current",
+                role="executor",
+                history=history,
+                tools_allowlist=[],
+            )
+
+        msgs = captured[0]
+        hist = msgs[1:-1]
+        self.assertEqual(msgs[0]["role"], "system")
+        self.assertEqual(msgs[-1]["role"], "user")
+        self.assertEqual(msgs[-1]["content"], "current")
+        self.assertEqual(len(hist), 4)
+        self.assertEqual(hist[0]["content"][:6], "old-1-")
+        self.assertEqual(hist[-1]["content"][:6], "old-4-")
+        self.assertLessEqual(sum(len(m["content"]) for m in hist), HISTORY_CHAR_LIMIT)
+        self.assertNotIn("old-0-", hist[0]["content"])
+
+    async def test_history_single_item_truncated(self):
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append(list(messages))
+            return _answer_resp("ok")
+
+        long_text = "HEAD" + ("y" * 7000)
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            await run_agent(
+                "flash",
+                "追问",
+                role="executor",
+                history=[{"role": "assistant", "content": long_text}],
+                tools_allowlist=[],
+            )
+
+        hist = captured[0][1]
+        self.assertEqual(hist["role"], "assistant")
+        self.assertTrue(hist["content"].startswith("HEAD"))
+        self.assertLess(len(hist["content"]), len(long_text))
+        self.assertIn("截断", hist["content"])
+        self.assertEqual(captured[0][-1]["content"], "追问")
+
+    async def test_history_skips_tool_roles_and_none(self):
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append(list(messages))
+            return _answer_resp("ok")
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            await run_agent(
+                "flash",
+                "现在问",
+                role="executor",
+                history=[
+                    {"role": "tool", "content": "should-skip", "tool_call_id": "x"},
+                    {"role": "user", "content": "keep-me"},
+                    {"role": "system", "content": "also-skip"},
+                ],
+                tools_allowlist=[],
+            )
+
+        roles = [m["role"] for m in captured[0]]
+        contents = [m.get("content") for m in captured[0]]
+        self.assertEqual(roles, ["system", "user", "user"])
+        self.assertIn("keep-me", contents)
+        self.assertNotIn("should-skip", contents)
+        self.assertNotIn("also-skip", contents)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            await run_agent("flash", "无历史", role="executor", history=None, tools_allowlist=[])
+        self.assertEqual([m["role"] for m in captured[1]], ["system", "user"])
+        self.assertEqual(captured[1][1]["content"], "无历史")
+
+    async def test_history_does_not_break_tool_loop(self):
+        queue = [
+            _tool_resp("agim_now", "{}", "带着历史查", "call_h"),
+            _answer_resp("结合上文，现在是工作日。"),
+        ]
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append(list(messages))
+            return queue.pop(0)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "pro",
+                "现在几点",
+                role="executor",
+                history=[{"role": "user", "content": "昨天问过一次"}],
+                tools_allowlist=["agim_now"],
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "结合上文，现在是工作日。")
+        first_roles = [m["role"] for m in captured[0]]
+        self.assertEqual(first_roles, ["system", "user", "user"])
+        self.assertEqual(captured[0][1]["content"], "昨天问过一次")
+        self.assertEqual(captured[0][2]["content"], "现在几点")
+        second_roles = [m["role"] for m in captured[1]]
+        self.assertEqual(second_roles[:3], ["system", "user", "user"])
+        self.assertIn("assistant", second_roles)
+        self.assertIn("tool", second_roles)
+        asst = next(m for m in captured[1] if m.get("tool_calls"))
+        self.assertEqual(asst["role"], "assistant")
+        hist_turns = [m for m in captured[1][1:3]]
+        self.assertTrue(all("tool_calls" not in m for m in hist_turns))
+
+
+if __name__ == "__main__":
+    unittest.main()
