@@ -12,6 +12,8 @@ _SOURCE_TITLE_RE = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\*\*)?主要公开来源\s*[:：]?\s*(?:\*\*)?\s*$"
 )
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*$")
+# CommonMark thematic break：0-3 空格 + 同一符号（-/*/_）3+ 个（可空格分隔）
+_HR_RE = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
 _CORE_INLINE_RE = re.compile(r"^\s*(?:\*\*)?核心结论(?:\*\*)?\s*[:：]\s*(.+?)\s*$")
 _SLUG_ALLOWED_RE = re.compile(r"[^\w\u4e00-\u9fff-]+", re.UNICODE)
 
@@ -121,6 +123,11 @@ def markdown_to_html(markdown: str) -> str:
             out.append(f"<h{level}>{_inline_html(heading.group(2))}</h{level}>")
             i += 1
             continue
+        if _HR_RE.match(line):
+            close_list()
+            out.append("<hr>")
+            i += 1
+            continue
         if (
             "|" in line
             and i + 1 < len(lines)
@@ -166,6 +173,8 @@ def markdown_to_html(markdown: str) -> str:
             if _HEADING_RE.match(lines[i]) or re.match(
                 r"^\s*([-*+] |\d+[.)] )", lines[i]
             ):
+                break
+            if _HR_RE.match(lines[i]):
                 break
             if (
                 "|" in lines[i]

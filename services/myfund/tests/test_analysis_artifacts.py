@@ -19,10 +19,19 @@ from app import config
 from app.analysis_artifacts import (
     detect_analysis_artifact,
     generate_analysis_artifacts,
+    markdown_to_html,
 )
 
 
 class AnalysisArtifactsTests(unittest.TestCase):
+    def test_markdown_to_html_renders_thematic_break(self):
+        html = markdown_to_html(
+            "## 第一节\n\n正文。\n\n---\n\n## 第二节\n\n内容\n\n---\n\n- 列表项\n"
+        )
+        self.assertIn("<hr>", html)
+        self.assertNotIn(">---<", html)
+        self.assertNotIn(">—", html)
+
     def test_detection_requires_guide_tool_event(self):
         answer = "核心结论：测试结论"
         self.assertTrue(
