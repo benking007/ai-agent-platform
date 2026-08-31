@@ -124,7 +124,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.finish_reason, "stop")
         self.assertEqual(result.tool_calls, ["agim_now", "agim_now"])
         self.assertEqual(len(captured), 3)
-        self.assertEqual(captured[0]["max_tokens"], 8192)
+        self.assertEqual(captured[0]["max_tokens"], 393216)
         self.assertTrue(captured[0]["tools"])
         kinds = [e.kind for e in result.events]
         self.assertEqual(
@@ -232,7 +232,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
                 role="executor",
             )
         self.assertEqual(result.answer, "图里是K线。")
-        self.assertEqual(captured, [("vision", 4096)])
+        self.assertEqual(captured, [("vision", 393216)])
 
     async def test_vision_encodes_local_png(self):
         png = (

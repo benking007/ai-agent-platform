@@ -27,9 +27,9 @@ logger = logging.getLogger(__name__)
 ERROR_SUMMARY_LEN = 500
 _INVOKE_RETRY_MAX = 3
 _INVOKE_RETRY_BASE_BACKOFF = 2
-# executor 写完整分析报告（穿透体检/盘前解读等），输出上限放宽到 DeepSeek 8192；
+# executor 写完整分析报告（穿透体检/盘前解读等），输出上限走 model 表 max_tokens
+#（已配置为 DeepSeek v4 最大 384K=393216；此前硬编码 8192 会覆盖表值导致长报告截断）。
 # 默认 4096（DeepSeek 服务端默认）会截断长报告 → 「无 answer」误判失败。
-_EXECUTOR_MAX_TOKENS = 8192
 
 # task_id → 开始运行的 unix 时间戳；模块级防抖。
 _running: dict[int, float] = {}
@@ -73,8 +73,8 @@ def invoke_agent(
     backend_key = str(backend or "flash").strip() or "flash"
     if role_key == "creator" and backend_key == "auto":
         backend_key = "flash"
-    # executor 写完整分析报告，需更高输出上限（DeepSeek 默认 4096 会截断长报告）
-    max_tokens = _EXECUTOR_MAX_TOKENS if role_key == "executor" else None
+    # executor 写完整分析报告，输出上限走 model 表 max_tokens（admin 可配）
+    max_tokens = None
     ctx = dict(context or {})
     if user_id is not None:
         ctx.setdefault("user_id", user_id)
@@ -417,7 +417,7 @@ def build_confirm_extra_prompt(task_id: int) -> str:
     return "\n\n".join(parts)
 
 
-def _insert_run(
+def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
     *,
     task_id: int,
     user_id: int,
@@ -432,14 +432,15 @@ def _insert_run(
     pending_question: Optional[str] = None,
     pending_choices: Optional[str] = None,
     pending_proposal: Optional[str] = None,
+    warning: Optional[str] = None,
 ) -> int:
     with get_conn() as conn:
         cur = conn.execute(
             "INSERT INTO automation_run "
             "(task_id, user_id, task_name, status, trigger, started_at, finished_at, "
             "output_path, output_name, error, pending_question, pending_choices, "
-            "pending_proposal) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "pending_proposal, warning) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 task_id,
                 user_id,
@@ -454,6 +455,7 @@ def _insert_run(
                 pending_question,
                 pending_choices,
                 pending_proposal,
+                warning,
             ),
         )
         return int(cur.lastrowid)
@@ -511,9 +513,12 @@ _PLACEHOLDER_RE = re.compile(
 
 
 def _is_valid_output(content: Optional[str]) -> bool:
-    """产物有效性：长度足够、不含占位/取消/过程叙述（结构单薄时）。"""
+    """产物有效性：非空、不含占位/取消/过程叙述（半成品拦截）。
+
+    长度不再作为判定依据——短结论（如监控任务"未触发，静默"）也是有效交付。
+    """
     text = (content or "").strip()
-    if len(text) < 200:
+    if not text:
         return False
     # 半成品通常行数少：占位/过程关键词命中且行数 <6 判无效
     if _PLACEHOLDER_RE.search(text) and text.count("\n") < 6:
@@ -610,7 +615,7 @@ def _summarize_for_push(
     return _extract_human_summary(text)
 
 
-def _notify_run_result(
+def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,too-many-branches
     task: dict,
     status: str,
     run_id: int,
@@ -619,8 +624,12 @@ def _notify_run_result(
     error: Optional[str],
     pending_question: Optional[str] = None,
     pending_proposal: Optional[str] = None,
+    warning: Optional[str] = None,
 ) -> None:
-    """任务收尾推送。失败不影响 run 结果。提案不推送 IM（用户到产物页批准）。"""
+    """任务收尾推送。失败不影响 run 结果。提案不推送 IM（用户到产物页批准）。
+
+    status=success 且 warning 非空时走预警分支：标题【预警】，正文为摘要+预警说明。
+    """
     from .notify import send_notification
 
     if status == "waiting_proposal":
@@ -628,11 +637,22 @@ def _notify_run_result(
     task_name = (task.get("name") or "").strip() or "任务"
     label = _STATUS_LABEL.get(status, "通知")
     title = f"【{label}】{task_name}"
+    warn = (warning or "").strip()
     if status == "failed":
         body = str(error or "执行失败").strip()[:300]
     elif status == "waiting_user":
         q = str(pending_question or "").strip()
         body = f"任务需要你确认：{q[:80]}" if q else "任务需要你确认，请在产物页查看"
+    elif status == "success" and warn:
+        # 预警流：脚本失败但 executor 仍产出报告，标题改【预警】
+        title = f"【预警】{task_name}"
+        content = _read_output_content(int(task["user_id"]), output_path, output_name)
+        summary = (
+            _summarize_for_push(content, int(task["user_id"]), run_id)
+            or "任务已完成，详见产物"
+        )
+        note = warn[:300]
+        body = f"{summary}\n预警：{note}"
     else:
         content = _read_output_content(int(task["user_id"]), output_path, output_name)
         body = (

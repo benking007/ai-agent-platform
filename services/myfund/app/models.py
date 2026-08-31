@@ -19,6 +19,10 @@ router = APIRouter(prefix="/api/models", tags=["models"])
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 
+# DeepSeek v4 系列最大上下文 384K = 393216 tokens；max_tokens 预设统一用此值，
+# 生产以 model 表（后台可配）为准，此处仅作新环境建表兜底。
+DEFAULT_MAX_TOKENS = 393216
+
 DEFAULT_MODELS = (
     {
         "id": 1,
@@ -29,7 +33,7 @@ DEFAULT_MODELS = (
         "base_url": DEFAULT_BASE_URL,
         "api_key_masked": "",
         "timeout_sec": 60,
-        "max_tokens": 4096,
+        "max_tokens": DEFAULT_MAX_TOKENS,
         "temperature": 0.2,
         "top_p": 0.9,
         "seed": 42,
@@ -51,7 +55,7 @@ DEFAULT_MODELS = (
         "base_url": DEFAULT_BASE_URL,
         "api_key_masked": "",
         "timeout_sec": 60,
-        "max_tokens": 8192,
+        "max_tokens": DEFAULT_MAX_TOKENS,
         "temperature": 0.3,
         "top_p": 0.9,
         "seed": 42,
@@ -73,7 +77,7 @@ DEFAULT_MODELS = (
         "base_url": DEFAULT_BASE_URL,
         "api_key_masked": "",
         "timeout_sec": 60,
-        "max_tokens": 4096,
+        "max_tokens": DEFAULT_MAX_TOKENS,
         "temperature": 0.2,
         "top_p": 0.9,
         "seed": 42,

@@ -141,10 +141,14 @@ TODO_PLAN_SYSTEM = (
 )
 _TODO_ARRAY_RE = re.compile(r"\[[\s\S]*\]")
 
+# DeepSeek v4 系列最大上下文 384K = 393216 tokens。所有兜底默认一律用此值，
+# 不允许硬编码更小的能力上限（曾因 4096/8192 兜底导致长报告截断误判失败）。
+_DEFAULT_MAX_TOKENS = 393216
+
 _MAX_TOKENS_BY_KEY = {
-    "pro": 8192,
-    "flash": 4096,
-    "vision": 4096,
+    "pro": _DEFAULT_MAX_TOKENS,
+    "flash": _DEFAULT_MAX_TOKENS,
+    "vision": _DEFAULT_MAX_TOKENS,
 }
 
 
@@ -214,11 +218,7 @@ def _output_cap(backend_key: str) -> int:
     key = (backend_key or "").strip().lower()
     if key in _MAX_TOKENS_BY_KEY:
         return _MAX_TOKENS_BY_KEY[key]
-    if "vision" in key or "flash" in key:
-        return 4096
-    if "pro" in key:
-        return 8192
-    return 4096
+    return _DEFAULT_MAX_TOKENS
 
 
 def _resolve_max_tokens(backend_key: str) -> int:
