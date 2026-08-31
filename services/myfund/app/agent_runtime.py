@@ -187,6 +187,23 @@ def _output_cap(backend_key: str) -> int:
     return 4096
 
 
+def _resolve_max_tokens(backend_key: str) -> int:
+    """max_tokens 解析：显式传参 > model 表字段（admin 可配）> 代码默认 _output_cap。
+
+    绝不向 API 透传 None（否则 DeepSeek 服务端静默用默认 4096，pro 会被降档）。
+    """
+    try:
+        from .llm import _load_model
+
+        row = _load_model(backend_key)
+        value = row.get("max_tokens") if isinstance(row, dict) else None
+        if value and int(value) > 0:
+            return int(value)
+    except Exception:  # noqa: BLE001 - 表缺失/读取失败时回落默认值
+        logger.debug("resolve max_tokens from model table failed", exc_info=True)
+    return _output_cap(backend_key)
+
+
 def _build_system_prompt(
     role: str,
     persona: str | None,
@@ -965,7 +982,9 @@ async def run_agent(
         except Exception:
             logger.debug("ifund MCP register skipped", exc_info=True)
         tools = _tools_payload(tools_allowlist)
-    max_tokens = max_tokens if max_tokens is not None else _output_cap(effective_key)
+    # 显式传参优先；None 时按「model 表字段（可配）→ _output_cap 默认值」兜底，
+    # 不让 chat_completion 收到 None（避免 API 端静默默认 4096）
+    max_tokens = max_tokens if max_tokens is not None else _resolve_max_tokens(effective_key)
     max_rounds = max(1, int(max_iter))
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]

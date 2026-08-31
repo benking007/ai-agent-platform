@@ -29,7 +29,7 @@ DEFAULT_MODELS = (
         "base_url": DEFAULT_BASE_URL,
         "api_key_masked": "",
         "timeout_sec": 60,
-        "max_tokens": None,
+        "max_tokens": 4096,
         "temperature": None,
         "extra_config": "{}",
         "price_per_1k_input": 1,
@@ -49,7 +49,7 @@ DEFAULT_MODELS = (
         "base_url": DEFAULT_BASE_URL,
         "api_key_masked": "",
         "timeout_sec": 60,
-        "max_tokens": None,
+        "max_tokens": 8192,
         "temperature": None,
         "extra_config": "{}",
         "price_per_1k_input": 1,
@@ -69,7 +69,7 @@ DEFAULT_MODELS = (
         "base_url": DEFAULT_BASE_URL,
         "api_key_masked": "",
         "timeout_sec": 60,
-        "max_tokens": None,
+        "max_tokens": 4096,
         "temperature": None,
         "extra_config": "{}",
         "price_per_1k_input": 1,
@@ -225,9 +225,20 @@ def list_model_items() -> list[dict[str, Any]]:
 
 
 def seed_default_models(conn) -> None:
-    """把内置默认模型落库（幂等）：按 key 已存在则跳过，不覆盖用户自定义。"""
+    """把内置默认模型落库（幂等）：按 key 已存在则跳过，不覆盖用户自定义。
+
+    对已存在但 max_tokens 为空的默认模型行，补上 DEFAULT_MODELS 预设值
+    （admin 页展示与 llm 解析都以表字段为准，不允许留空）。
+    """
     count = conn.execute("SELECT COUNT(*) AS n FROM model").fetchone()["n"]
     if count:
+        for item in DEFAULT_MODELS:
+            if not item.get("max_tokens"):
+                continue
+            conn.execute(
+                "UPDATE model SET max_tokens = ? WHERE key = ? AND max_tokens IS NULL",
+                (item["max_tokens"], item["key"]),
+            )
         return
     rows = [
         (
