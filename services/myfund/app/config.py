@@ -245,3 +245,35 @@ def validate_runtime_config() -> None:
             "未配置 MYFUND_KEY_ENC_KEY：model.api_key 仍明文落库"
             "（P2-22 降级，未引入 cryptography）。管理接口已 mask。"
         )
+    _validate_db_credentials()
+
+
+def _validate_db_credentials() -> None:
+    """启动门禁：MySQL 模式下拒绝「凭据缺失回退到猜测默认值」。
+
+    凭据隔离要求：生产 DB 凭据必须显式提供（systemd EnvironmentFile=/etc/myfund-prod.env
+    或测试注入），绝不回退到 127.0.0.1/root/myfund 这类猜测值——那会让裸跑 pytest
+    等进程连到意外的库。SQLite 模式（显式 DB_ENGINE=sqlite，供测试/回滚）不受影响。
+    """
+    if DB_ENGINE != "mysql":
+        return
+    host = os.getenv("MYFUND_DB_HOST") or os.getenv("DB_HOST")
+    user = os.getenv("MYFUND_DB_USER") or os.getenv("DB_USER")
+    pwd = os.getenv("MYFUND_DB_PASSWORD") or os.getenv("DB_PASSWORD")
+    name = os.getenv("MYFUND_DB_NAME")
+    if not host or not user or not name:
+        raise RuntimeError(
+            "MySQL 模式下缺少 DB 凭据（MYFUND_DB_HOST/USER/NAME 未显式配置）。"
+            "生产请通过 /etc/myfund-prod.env（systemd EnvironmentFile）注入；"
+            "测试请走 ./run_tests.sh（自动注入本地测试库）。禁止回退到猜测默认值。"
+        )
+    # 生产库名黑名单：即使凭据配错，也拒绝以生产库名运行（双保险，与 init_db 守卫同规则）
+    prod_like = ("myfund" == name) or (name in {"fin-data", "fin_data"})
+    if prod_like and not (host or "").startswith(("127.", "localhost")):
+        # 远程主机 + 裸生产库名 → 极可能误配；要求显式白名单放行（测试远程库名不同）
+        if not os.getenv("MYFUND_ALLOW_PROD_DB_NAME"):
+            raise RuntimeError(
+                f"检测到远程主机 {host} 且库名 {name!r} 疑似生产库。"
+                "确认请设 MYFUND_ALLOW_PROD_DB_NAME=1（仅运维用）；"
+                "测试库名应以 _test / test_ 开头结尾。"
+            )
