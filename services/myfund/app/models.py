@@ -30,7 +30,9 @@ DEFAULT_MODELS = (
         "api_key_masked": "",
         "timeout_sec": 60,
         "max_tokens": 4096,
-        "temperature": None,
+        "temperature": 0.2,
+        "top_p": 0.9,
+        "seed": 42,
         "extra_config": "{}",
         "price_per_1k_input": 1,
         "price_per_1k_output": 2,
@@ -50,7 +52,9 @@ DEFAULT_MODELS = (
         "api_key_masked": "",
         "timeout_sec": 60,
         "max_tokens": 8192,
-        "temperature": None,
+        "temperature": 0.3,
+        "top_p": 0.9,
+        "seed": 42,
         "extra_config": "{}",
         "price_per_1k_input": 1,
         "price_per_1k_output": 2,
@@ -70,7 +74,9 @@ DEFAULT_MODELS = (
         "api_key_masked": "",
         "timeout_sec": 60,
         "max_tokens": 4096,
-        "temperature": None,
+        "temperature": 0.2,
+        "top_p": 0.9,
+        "seed": 42,
         "extra_config": "{}",
         "price_per_1k_input": 1,
         "price_per_1k_output": 2,
@@ -93,6 +99,8 @@ class ModelCreate(BaseModel):
     timeout_sec: float = Field(default=60, ge=1, le=600)
     max_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
     temperature: Optional[float] = Field(default=None, ge=0, le=2)
+    top_p: Optional[float] = Field(default=None, ge=0, le=1)
+    seed: Optional[int] = Field(default=None, ge=-1, le=4_294_967_295)
     extra_config: str = Field(default="{}", max_length=4096)
     price_per_1k_input: float = Field(default=1, ge=0)
     price_per_1k_output: float = Field(default=2, ge=0)
@@ -103,7 +111,7 @@ class ModelCreate(BaseModel):
     is_default: StrictBool = False
 
     @field_validator(
-        "price_per_1k_input", "price_per_1k_output", "timeout_sec", "temperature"
+        "price_per_1k_input", "price_per_1k_output", "timeout_sec", "temperature", "top_p"
     )
     @classmethod
     def _finite_numbers(cls, value: Optional[float]) -> Optional[float]:
@@ -131,6 +139,8 @@ class ModelUpdate(BaseModel):
     timeout_sec: Optional[float] = Field(default=None, ge=1, le=600)
     max_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
     temperature: Optional[float] = Field(default=None, ge=0, le=2)
+    top_p: Optional[float] = Field(default=None, ge=0, le=1)
+    seed: Optional[int] = Field(default=None, ge=-1, le=4_294_967_295)
     extra_config: Optional[str] = Field(default=None, max_length=4096)
     price_per_1k_input: Optional[float] = Field(default=None, ge=0)
     price_per_1k_output: Optional[float] = Field(default=None, ge=0)
@@ -141,7 +151,7 @@ class ModelUpdate(BaseModel):
     is_default: Optional[StrictBool] = None
 
     @field_validator(
-        "price_per_1k_input", "price_per_1k_output", "timeout_sec", "temperature"
+        "price_per_1k_input", "price_per_1k_output", "timeout_sec", "temperature", "top_p"
     )
     @classmethod
     def _finite_numbers(cls, value: Optional[float]) -> Optional[float]:
@@ -173,6 +183,8 @@ def _api_row(row: sqlite3.Row) -> dict[str, Any]:
         "timeout_sec": row["timeout_sec"],
         "max_tokens": row["max_tokens"],
         "temperature": row["temperature"],
+        "top_p": row["top_p"],
+        "seed": row["seed"],
         "extra_config": row["extra_config"],
         "price_per_1k_input": row["price_per_1k_input"],
         "price_per_1k_output": row["price_per_1k_output"],
@@ -204,7 +216,7 @@ def _is_masked_api_key(value: Any, existing: Any) -> bool:
 def _select_model(conn: sqlite3.Connection, model_id: int) -> Optional[sqlite3.Row]:
     return conn.execute(
         "SELECT id, key, name, backend, provider, price_per_1k_input, "
-        "base_url, api_key, timeout_sec, max_tokens, temperature, extra_config, "
+        "base_url, api_key, timeout_sec, max_tokens, temperature, top_p, seed, extra_config, "
         "price_per_1k_output, thinking_level, step_reflect, enabled, "
         "sort_order, is_default FROM model WHERE id = ?",
         (int(model_id),),
@@ -215,7 +227,7 @@ def list_model_items() -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT id, key, name, backend, provider, price_per_1k_input, "
-            "base_url, api_key, timeout_sec, max_tokens, temperature, extra_config, "
+            "base_url, api_key, timeout_sec, max_tokens, temperature, top_p, seed, extra_config, "
             "price_per_1k_output, thinking_level, step_reflect, enabled, "
             "sort_order, is_default FROM model ORDER BY sort_order, id"
         ).fetchall()
@@ -233,12 +245,14 @@ def seed_default_models(conn) -> None:
     count = conn.execute("SELECT COUNT(*) AS n FROM model").fetchone()["n"]
     if count:
         for item in DEFAULT_MODELS:
-            if not item.get("max_tokens"):
-                continue
-            conn.execute(
-                "UPDATE model SET max_tokens = ? WHERE key = ? AND max_tokens IS NULL",
-                (item["max_tokens"], item["key"]),
-            )
+            for col in ("max_tokens", "temperature", "top_p", "seed"):
+                default = item.get(col)
+                if default is None:
+                    continue
+                conn.execute(
+                    f"UPDATE model SET {col} = ? WHERE key = ? AND {col} IS NULL",
+                    (default, item["key"]),
+                )
         return
     rows = [
         (
@@ -251,6 +265,8 @@ def seed_default_models(conn) -> None:
             item["timeout_sec"],
             item["max_tokens"],
             item["temperature"],
+            item["top_p"],
+            item["seed"],
             item["extra_config"],
             item["price_per_1k_input"],
             item["price_per_1k_output"],
@@ -264,9 +280,9 @@ def seed_default_models(conn) -> None:
     ]
     conn.executemany(
         "INSERT INTO model (key, name, backend, provider, base_url, api_key, "
-        "timeout_sec, max_tokens, temperature, extra_config, price_per_1k_input, "
+        "timeout_sec, max_tokens, temperature, top_p, seed, extra_config, price_per_1k_input, "
         "price_per_1k_output, thinking_level, step_reflect, enabled, sort_order, is_default) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         rows,
     )
 
@@ -303,9 +319,9 @@ def create_model(body: ModelCreate, _user: dict = Depends(get_admin_user)):
                 conn.execute("UPDATE model SET is_default = 0")
             cur = conn.execute(
                 "INSERT INTO model (key, name, backend, provider, base_url, api_key, "
-                "timeout_sec, max_tokens, temperature, extra_config, price_per_1k_input, "
+                "timeout_sec, max_tokens, temperature, top_p, seed, extra_config, price_per_1k_input, "
                 "price_per_1k_output, thinking_level, step_reflect, enabled, sort_order, is_default) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     values["key"],
                     values["name"],
@@ -316,6 +332,8 @@ def create_model(body: ModelCreate, _user: dict = Depends(get_admin_user)):
                     values["timeout_sec"],
                     values["max_tokens"],
                     values["temperature"],
+                    values["top_p"],
+                    values["seed"],
                     values["extra_config"],
                     values["price_per_1k_input"],
                     values["price_per_1k_output"],
@@ -366,7 +384,7 @@ def update_model(
             assignments = []
             args = []
             for name, value in updates.items():
-                if value is None and name not in {"max_tokens", "temperature"}:
+                if value is None and name not in {"max_tokens", "temperature", "top_p", "seed"}:
                     raise HTTPException(status_code=422, detail=f"{name} 不能为 null")
                 if name in {"step_reflect", "enabled", "is_default"}:
                     value = int(value)

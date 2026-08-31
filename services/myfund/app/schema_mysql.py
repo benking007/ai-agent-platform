@@ -4,7 +4,29 @@
 TS = "VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'))"
 TS_NULL = "VARCHAR(32) NULL"
 
+# 投递独立表：无外键，DROP/TRUNCATE 顺序放在 chat_message 之前即可。
+CHAT_JOB_MYSQL_DDL = """
+CREATE TABLE IF NOT EXISTS chat_job (
+    id            BIGINT NOT NULL AUTO_INCREMENT,
+    session_id    VARCHAR(64) NOT NULL,
+    job_id        VARCHAR(64) NOT NULL,
+    prompt        TEXT,
+    model         VARCHAR(32),
+    mode          VARCHAR(16),
+    status        VARCHAR(16) NOT NULL DEFAULT 'running',
+    result        MEDIUMTEXT NULL,
+    error         TEXT NULL,
+    created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at  DATETIME NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_chat_job_job_id (job_id),
+    KEY idx_chat_job_session (session_id),
+    KEY idx_chat_job_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+"""
+
 MYSQL_TABLES = [
+    "chat_job",
     "chat_message",
     "chat_session",
     "notification_outbox",
@@ -146,6 +168,8 @@ CREATE TABLE IF NOT EXISTS model (
     timeout_sec           DOUBLE NOT NULL DEFAULT 60,
     max_tokens            INT NULL,
     temperature           DOUBLE NULL,
+    top_p                 DOUBLE NULL,
+    seed                  BIGINT NULL,
     extra_config          TEXT NOT NULL,
     price_per_1k_input    DOUBLE NOT NULL DEFAULT 1,
     price_per_1k_output   DOUBLE NOT NULL DEFAULT 2,
@@ -341,6 +365,7 @@ CREATE TABLE IF NOT EXISTS subscription (
 
 CREATE TABLE IF NOT EXISTS chat_session (
     id            BIGINT NOT NULL AUTO_INCREMENT,
+    session_uuid  VARCHAR(64) NOT NULL,
     user_id       BIGINT NOT NULL,
     job_id        VARCHAR(128) NULL,
     message       TEXT NOT NULL,
@@ -353,6 +378,7 @@ CREATE TABLE IF NOT EXISTS chat_session (
     automation_id BIGINT NULL,
     created_at    {TS},
     PRIMARY KEY (id),
+    UNIQUE KEY uq_chat_session_uuid (session_uuid),
     KEY idx_chat_session_user_job (user_id, job_id),
     KEY idx_chat_session_user_list (user_id, is_archived, is_pinned, updated_at),
     CONSTRAINT fk_chat_session_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE,
@@ -372,6 +398,8 @@ CREATE TABLE IF NOT EXISTS chat_message (
     CONSTRAINT fk_chat_message_session FOREIGN KEY (session_id)
         REFERENCES chat_session(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+{CHAT_JOB_MYSQL_DDL};
 
 CREATE TABLE IF NOT EXISTS user_memory (
     id         BIGINT NOT NULL AUTO_INCREMENT,

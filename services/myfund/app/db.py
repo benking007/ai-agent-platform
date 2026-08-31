@@ -2,7 +2,9 @@
 """存储层：建表 + 连接工具。默认 MySQL，DB_ENGINE=sqlite 可回滚。"""
 import os
 import sqlite3
+import uuid
 from pathlib import Path
+from typing import Any, Optional
 
 from . import config
 from .db_engine import (  # noqa: F401
@@ -11,7 +13,7 @@ from .db_engine import (  # noqa: F401
     get_mysql_conn,
     mysql_exec_multi,
 )
-from .schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
+from .schema_mysql import CHAT_JOB_MYSQL_DDL, MYSQL_SCHEMA, MYSQL_TABLES
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS user (
@@ -122,6 +124,8 @@ CREATE TABLE IF NOT EXISTS model (
     timeout_sec           REAL NOT NULL DEFAULT 60,
     max_tokens            INTEGER NULL,
     temperature           REAL NULL,
+    top_p                 REAL NULL,
+    seed                  INTEGER NULL,
     extra_config          TEXT NOT NULL DEFAULT '{}',
     price_per_1k_input    REAL NOT NULL DEFAULT 1,
     price_per_1k_output   REAL NOT NULL DEFAULT 2,
@@ -308,6 +312,7 @@ CREATE TABLE IF NOT EXISTS subscription (
 
 CREATE TABLE IF NOT EXISTS chat_session (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_uuid   TEXT UNIQUE,
     user_id        INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
     job_id         TEXT,
     message        TEXT NOT NULL,
@@ -332,6 +337,22 @@ CREATE TABLE IF NOT EXISTS chat_message (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_chat_message_session ON chat_message(session_id, id);
+
+CREATE TABLE IF NOT EXISTS chat_job (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   TEXT NOT NULL,
+    job_id       TEXT NOT NULL UNIQUE,
+    prompt       TEXT,
+    model        TEXT,
+    mode         TEXT,
+    status       TEXT NOT NULL DEFAULT 'running',
+    result       TEXT,
+    error        TEXT,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_chat_job_session ON chat_job(session_id);
+CREATE INDEX IF NOT EXISTS idx_chat_job_status ON chat_job(status);
 
 -- H1b：跨会话用户记忆（持仓 / 偏好 / 关注标的 / 风险态度）
 CREATE TABLE IF NOT EXISTS user_memory (
@@ -463,6 +484,8 @@ _MODEL_EXTRA_COLUMNS = {
     "timeout_sec": "REAL NOT NULL DEFAULT 60",
     "max_tokens": "INTEGER NULL",
     "temperature": "REAL NULL",
+    "top_p": "REAL NULL",
+    "seed": "INTEGER NULL",
     "extra_config": "TEXT NOT NULL DEFAULT '{}'",
 }
 
@@ -480,6 +503,7 @@ def _migrate_chat_session_columns(conn: sqlite3.Connection) -> None:
         "UPDATE chat_session SET updated_at = COALESCE(updated_at, created_at, datetime('now')) "
         "WHERE updated_at IS NULL OR updated_at = ''"
     )
+    ensure_chat_session_uuid_column(conn)
 
 
 def _migrate_user_columns(conn: sqlite3.Connection) -> None:
@@ -717,6 +741,8 @@ def _migrate_mysql(conn) -> None:
             "timeout_sec": "DOUBLE NOT NULL DEFAULT 60",
             "max_tokens": "INT NULL",
             "temperature": "DOUBLE NULL",
+            "top_p": "DOUBLE NULL",
+            "seed": "BIGINT NULL",
             "extra_config": "VARCHAR(8192) NOT NULL DEFAULT '{}'",
         },
         "task_template": {
@@ -757,6 +783,7 @@ def _migrate_mysql(conn) -> None:
         "UPDATE chat_session SET updated_at = COALESCE(updated_at, created_at, NOW()) "
         "WHERE updated_at IS NULL OR updated_at = ''"
     )
+    ensure_chat_session_uuid_column(conn)
 
 
 def init_db() -> None:
@@ -794,8 +821,10 @@ def init_db() -> None:
             # 测试重置：schema 已是当前 DDL，跳过 information_schema 补列；
             # 同进程后续 init_db 不再 migrate/seed（模块间由子进程隔离）。
             if not _MYSQL_POST_DONE:
+                # _migrate_mysql 幂等补列（information_schema 判断）；reset 时也跑，
+                # 兼容「常驻旧测试库 IF NOT EXISTS 未重建」导致的新列缺失。
+                _migrate_mysql(conn)
                 if not reset:
-                    _migrate_mysql(conn)
                     _backfill_watchlist_groups(conn)
                     _ensure_point_tx_unique(conn)
                 from .templates import seed_default_templates
@@ -805,6 +834,8 @@ def init_db() -> None:
 
                 seed_default_models(conn)
                 _MYSQL_POST_DONE = True
+            ensure_chat_job_table(conn)
+            ensure_chat_session_uuid_column(conn)
         return
 
     _ensure_data_dir()
@@ -815,6 +846,8 @@ def init_db() -> None:
         _migrate_model_columns(conn)
         conn.executescript(SCHEMA)
         _ensure_user_memory_table(conn)
+        ensure_chat_job_table(conn)
+        ensure_chat_session_uuid_column(conn)
         _ensure_fund_cache_tables(conn)
         _migrate_fund_estimate_columns(conn)
         _backfill_watchlist_groups(conn)
@@ -1241,6 +1274,196 @@ def _ensure_user_memory_table(conn: sqlite3.Connection) -> None:
     if _is_mysql_conn(conn):
         return
     conn.executescript(_USER_MEMORY_DDL)
+
+
+_CHAT_JOB_SQLITE_DDL = """
+CREATE TABLE IF NOT EXISTS chat_job (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   TEXT NOT NULL,
+    job_id       TEXT NOT NULL UNIQUE,
+    prompt       TEXT,
+    model        TEXT,
+    mode         TEXT,
+    status       TEXT NOT NULL DEFAULT 'running',
+    result       TEXT,
+    error        TEXT,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_chat_job_session ON chat_job(session_id);
+CREATE INDEX IF NOT EXISTS idx_chat_job_status ON chat_job(status);
+"""
+
+
+def _chat_job_session_id_is_int(conn) -> bool:
+    """chat_job.session_id 是否仍是整型（旧 DDL，需重建）。"""
+    cols = table_columns(conn, "chat_job")
+    if "session_id" not in cols:
+        return False
+    rows = conn.execute("PRAGMA table_info(chat_job)").fetchall()
+    for row in rows:
+        name = row[1] if not isinstance(row, dict) else row.get("name")
+        typ = row[2] if not isinstance(row, dict) else row.get("type")
+        if str(name) != "session_id":
+            continue
+        kind = str(typ or "").lower()
+        if "char" in kind or kind == "text" or kind.startswith("text("):
+            return False
+        return kind in {"int", "integer", "bigint", "tinyint", "smallint"} or (
+            "int" in kind and "text" not in kind
+        )
+    return False
+
+
+def _rebuild_chat_job_table(conn) -> None:
+    """DROP + CREATE：session_id 改为 VARCHAR(64) / TEXT。表新建无数据。"""
+    conn.execute("DROP TABLE IF EXISTS chat_job")
+    if _is_mysql_conn(conn):
+        conn.execute(CHAT_JOB_MYSQL_DDL)
+        return
+    conn.executescript(_CHAT_JOB_SQLITE_DDL)
+
+
+def ensure_chat_job_table(conn) -> None:
+    """幂等创建 / 重建 chat_job。session_id 存 session_uuid（VARCHAR/TEXT）。"""
+    cols = table_columns(conn, "chat_job")
+    if cols and _chat_job_session_id_is_int(conn):
+        _rebuild_chat_job_table(conn)
+        return
+    if cols:
+        return
+    if _is_mysql_conn(conn):
+        conn.execute(CHAT_JOB_MYSQL_DDL)
+        return
+    conn.executescript(_CHAT_JOB_SQLITE_DDL)
+
+
+def _row_to_mapping(row) -> Optional[dict[str, Any]]:
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return dict(row)
+    keys = row.keys() if hasattr(row, "keys") else []
+    return {str(k): row[k] for k in keys}
+
+
+def insert_chat_job(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    conn,
+    session_id_uuid: str,
+    job_id: str,
+    prompt: Optional[str] = None,
+    model: Optional[str] = None,
+    mode: Optional[str] = None,
+) -> None:
+    """写入一条投递。session_id 为 session_uuid。"""
+    ensure_chat_job_table(conn)
+    try:
+        conn.execute(
+            "INSERT INTO chat_job (session_id, job_id, prompt, model, mode, status) "
+            "VALUES (?, ?, ?, ?, ?, 'running')",
+            (str(session_id_uuid), str(job_id), prompt, model, mode),
+        )
+    except IntegrityError:
+        conn.execute(
+            "UPDATE chat_job SET session_id = ?, prompt = ?, model = ?, mode = ?, "
+            "status = 'running' WHERE job_id = ?",
+            (str(session_id_uuid), prompt, model, mode, str(job_id)),
+        )
+
+
+def finish_chat_job(
+    conn,
+    job_id: str,
+    status: str,
+    result: Optional[str] = None,
+    error: Optional[str] = None,
+) -> None:
+    """终态回写 chat_job（done / failed / stopped）。"""
+    ensure_chat_job_table(conn)
+    if _is_mysql_conn(conn):
+        conn.execute(
+            "UPDATE chat_job SET status = ?, result = ?, error = ?, "
+            "completed_at = NOW() WHERE job_id = ?",
+            (status, result, error, job_id),
+        )
+        return
+    conn.execute(
+        "UPDATE chat_job SET status = ?, result = ?, error = ?, "
+        "completed_at = datetime('now') WHERE job_id = ?",
+        (status, result, error, job_id),
+    )
+
+
+def get_chat_job(conn, job_id: str) -> Optional[dict[str, Any]]:
+    """按 job_id 取一条投递。"""
+    ensure_chat_job_table(conn)
+    row = conn.execute(
+        "SELECT * FROM chat_job WHERE job_id = ?",
+        (job_id,),
+    ).fetchone()
+    return _row_to_mapping(row)
+
+
+def get_latest_chat_job(conn, session_id_uuid: str) -> Optional[dict[str, Any]]:
+    """该 session 最近一条 chat_job（按 id 倒序）。"""
+    ensure_chat_job_table(conn)
+    row = conn.execute(
+        "SELECT * FROM chat_job WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+        (str(session_id_uuid),),
+    ).fetchone()
+    return _row_to_mapping(row)
+
+
+def _has_unique_session_uuid(conn) -> bool:
+    if _is_mysql_conn(conn):
+        row = conn.execute(
+            "SELECT 1 FROM information_schema.statistics "
+            "WHERE table_schema = DATABASE() AND table_name = 'chat_session' "
+            "AND index_name = 'uq_chat_session_uuid' LIMIT 1"
+        ).fetchone()
+        return row is not None
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' "
+        "AND name = 'uq_chat_session_uuid'"
+    ).fetchone()
+    return row is not None
+
+
+def ensure_chat_session_uuid_column(conn) -> None:
+    """幂等：chat_session 补 session_uuid，存量行 uuid4 回填，UNIQUE。"""
+    cols = table_columns(conn, "chat_session")
+    if not cols:
+        return
+    if "session_uuid" not in cols:
+        if _is_mysql_conn(conn):
+            conn.execute(
+                "ALTER TABLE chat_session ADD COLUMN session_uuid VARCHAR(64) NULL"
+            )
+        else:
+            conn.execute("ALTER TABLE chat_session ADD COLUMN session_uuid TEXT")
+    rows = conn.execute(
+        "SELECT id FROM chat_session "
+        "WHERE session_uuid IS NULL OR session_uuid = ''"
+    ).fetchall()
+    for row in rows:
+        conn.execute(
+            "UPDATE chat_session SET session_uuid = ? WHERE id = ?",
+            (str(uuid.uuid4()), row["id"]),
+        )
+    if _has_unique_session_uuid(conn):
+        return
+    if _is_mysql_conn(conn):
+        try:
+            conn.execute(
+                "ALTER TABLE chat_session ADD UNIQUE KEY uq_chat_session_uuid (session_uuid)"
+            )
+        except OperationalError:
+            return
+        return
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_chat_session_uuid "
+        "ON chat_session(session_uuid)"
+    )
 
 
 _FUND_CACHE_DDL = """

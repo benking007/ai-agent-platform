@@ -25,7 +25,7 @@ DEFAULT_TIMEOUT_SEC = 60.0
 
 # extra_config 中由本模块接管的 openai 顶层键（其余原样透传）
 _CONTROLLED_KEYS = frozenset(
-    {"model", "messages", "stream", "tools", "temperature", "max_tokens"}
+    {"model", "messages", "stream", "tools", "temperature", "max_tokens", "top_p", "seed"}
 )
 
 # 每个 running event loop 独立 AsyncClient。httpx 客户端绑死创建时的 loop，
@@ -185,7 +185,7 @@ def _load_model(backend_key: str) -> dict[str, Any]:
         row = conn.execute(
             """
             SELECT key, name, backend, base_url, api_key, timeout_sec,
-                   max_tokens, temperature, extra_config, thinking_level,
+                   max_tokens, temperature, top_p, seed, extra_config, thinking_level,
                    step_reflect, enabled, is_default
             FROM model
             WHERE key = ? OR backend = ?
@@ -214,6 +214,8 @@ def _load_model(backend_key: str) -> dict[str, Any]:
         "timeout_sec": timeout,
         "max_tokens": _as_int(row["max_tokens"]),
         "temperature": _as_float(row["temperature"]),
+        "top_p": _as_float(row["top_p"]),
+        "seed": _as_int(row["seed"]),
         "extra_config": row["extra_config"],
         "thinking_level": row["thinking_level"],
         "step_reflect": row["step_reflect"],
@@ -234,7 +236,7 @@ def _build_body(
     extra = _parse_extra_config(row.get("extra_config"))
     body = {k: v for k, v in extra.items() if k not in _CONTROLLED_KEYS}
     # 受控键先从 extra_config 铺底，再按「显式 > 表字段 > extra」覆盖
-    for key in ("temperature", "max_tokens", "tools"):
+    for key in ("temperature", "max_tokens", "tools", "top_p", "seed"):
         if key in extra:
             body[key] = extra[key]
     # 默认关闭 thinking：带推理的模型（reasoning_content）会把 max_tokens 预算
@@ -249,10 +251,16 @@ def _build_body(
         body["stream"] = True
     table_temp = row.get("temperature")
     table_max = row.get("max_tokens")
+    table_top_p = row.get("top_p")
+    table_seed = row.get("seed")
     if table_temp is not None:
         body["temperature"] = table_temp
     if table_max is not None:
         body["max_tokens"] = table_max
+    if table_top_p is not None:
+        body["top_p"] = table_top_p
+    if table_seed is not None:
+        body["seed"] = table_seed
     if temperature is not None:
         body["temperature"] = temperature
     if max_tokens is not None:

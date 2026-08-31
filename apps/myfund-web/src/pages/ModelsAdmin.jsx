@@ -23,6 +23,8 @@ function emptyModel() {
     timeout_sec: 60,
     max_tokens: '',
     temperature: '',
+    top_p: '',
+    seed: '',
     extra_config: '{}',
     price_per_1k_input: 0,
     price_per_1k_output: 0,
@@ -65,6 +67,8 @@ function normalizeModel(item = {}) {
     timeout_sec: numberValue(item.timeout_sec, 60),
     max_tokens: optionalFormNumber(item.max_tokens),
     temperature: optionalFormNumber(item.temperature),
+    top_p: optionalFormNumber(item.top_p),
+    seed: optionalFormNumber(item.seed),
     extra_config: String(item.extra_config ?? '{}'),
     price_per_1k_input: numberValue(item.price_per_1k_input),
     price_per_1k_output: numberValue(item.price_per_1k_output),
@@ -99,6 +103,8 @@ function buildModelPayload(form) {
     timeout_sec: numberValue(form.timeout_sec, 60),
     max_tokens: optionalPayloadNumber(form.max_tokens),
     temperature: optionalPayloadNumber(form.temperature),
+    top_p: optionalPayloadNumber(form.top_p),
+    seed: optionalPayloadNumber(form.seed),
     extra_config: form.extra_config.trim() || '{}',
     price_per_1k_input: numberValue(form.price_per_1k_input),
     price_per_1k_output: numberValue(form.price_per_1k_output),
@@ -183,6 +189,8 @@ function ModelRow({ model, busy, onEdit, onToggle, onDelete }) {
       <td>
         <div className="admin-number-cell">max {formatNumber(model.max_tokens)}</div>
         <div className="admin-secondary-cell">temp {formatNumber(model.temperature)}</div>
+        <div className="admin-secondary-cell">top_p {formatNumber(model.top_p)}</div>
+        <div className="admin-secondary-cell">seed {formatNumber(model.seed)}</div>
       </td>
       <td><span className="admin-code">{model.thinking_level}</span></td>
       <td className="admin-number-cell">{formatPrice(model.price_per_1k_input)}</td>
@@ -337,6 +345,32 @@ function ModelForm({ form, setForm, saving, error, onSubmit, onCancel }) {
             value={form.temperature}
             placeholder={t('common.optional')}
             onChange={(event) => setField('temperature', event.target.value)}
+          />
+        </label>
+        <label className="field-block">
+          <span className="field-label">top_p</span>
+          <input
+            className="input"
+            type="number"
+            min="0"
+            max="1"
+            step="0.05"
+            value={form.top_p}
+            placeholder={t('common.optional')}
+            onChange={(event) => setField('top_p', event.target.value)}
+          />
+        </label>
+        <label className="field-block">
+          <span className="field-label">seed</span>
+          <input
+            className="input"
+            type="number"
+            min="-1"
+            max="4294967295"
+            step="1"
+            value={form.seed}
+            placeholder={t('common.optional')}
+            onChange={(event) => setField('seed', event.target.value)}
           />
         </label>
         <label className="field-block">
