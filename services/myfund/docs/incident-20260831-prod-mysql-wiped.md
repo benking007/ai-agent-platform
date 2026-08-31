@@ -137,3 +137,21 @@ extra 列均为 `{TS}` 模板占位的时间戳列，非真实差异。
 - RDS 安全组白名单只放服务主机 IP（网络层第三重）。
 - 每日自动备份 cron（见 §5）。
 - `MYFUND_ALLOW_PROD_DB_NAME=1` 属运维放行开关，仅在 prod.env 中存在；测试环境无此键。
+
+## 7. 同源风险处置：fin-data 隔离（2026-09-01，commit 6bda683）
+
+fin-data（:8000，systemd `fin-data.service`）原与 myfund 同款 P0 风险：
+**服务账号 `root@%` 全权限连 RDS `fin-data` 库**，生产凭据明文在 `.env`。已按同方案修复：
+
+| 层 | 处置 |
+|---|---|
+| 凭据隔离 | 生产 `DB_*` 从 `.env` 移入 `/etc/fin-data-prod.env`（chmod 600，systemd 注入，放在 .env 之后覆盖） |
+| 权限隔离 | RDS 账号 `root@%` → `findata@%`（`fin-data` 库 SELECT/INSERT/UPDATE/DELETE/CREATE，无 DROP/ALTER/TRUNCATE） |
+| 硬闸 | `core/db_config.py` import 期校验：远程主机 + 生产库名（fin-data/myfund）未放行 → RuntimeError；生产由 `FIN_DATA_ALLOW_PROD_DB_NAME=1` 放行 |
+
+验证：
+- findata 读写正常（ths_flash 1728 行、xuangubao_pool 19110 行）
+- `TRUNCATE TABLE ths_flash` → `ERROR 1142 DROP command denied`
+- 裸跑 fin-data 代码（无注入）→ 回退 sqlite（安全）
+- 显式远程生产库 → 硬闸拒绝
+- 测试 498 passed（2 个既有失败为 cli_dates 未建表，基线同样失败，与本次无关）
