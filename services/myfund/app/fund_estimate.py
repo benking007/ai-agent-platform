@@ -1794,7 +1794,7 @@ async def load_nav_history(code: str, client: FundDataClient | None = None) -> d
 
     - 最新净值（nav）= 单位净值（对齐三方平台展示，非复权）
     - 日涨幅（change_pct）= 单位净值口径（(今-昨)/昨，对齐平台规则）；iFund 无 unit 时补 Tushare limit=8
-    - 区间收益率（ret_3m/6m/12m）= 前复权口径（fq = accum - C，C = 最新累计每份分红）
+    - 区间收益率（ret_3m/6m/12m）= iFund 复权净值（adj_nav）口径；adj 缺失时用原始净值兜底
     """
     client = client or FundDataClient()
     # Tushare 基金表统一用 .OF（to_of_code 会按 A 股规则给 519981 判成 .SH，导致 fund 接口查空）
@@ -1808,34 +1808,10 @@ async def load_nav_history(code: str, client: FundDataClient | None = None) -> d
         if alt and (not rows or len(alt) > len(rows)):
             rows = alt
             source = "tushare"
-    # 最新累计每份分红 C（任一时点成立：C = (accum_t - unit_t) + Σ分红(t 之后)）
-    total_div: float | None = None
-    if rows:
-        acc_latest = _num(rows[-1].get("accum_nav"))
-        unit_latest = _num(rows[-1].get("unit_nav"))
-        if unit_latest is not None and acc_latest is not None:
-            total_div = round(acc_latest - unit_latest, 6)
-        else:
-            try:
-                tsh = await client.tushare_nav(ts, limit=8)
-                tro = _nav_rows_from_tushare(tsh)
-                if tro:
-                    # 取最新时点（数组可能降序/升序不定，按日期取最大）
-                    pt = max(tro, key=lambda r: str(r.get("nav_date") or ""))
-                    u_t = _num(pt.get("unit_nav"))
-                    a_t = _num(pt.get("accum_nav"))
-                    d_t = str(pt.get("nav_date") or "")
-                    if u_t is not None and a_t is not None:
-                        divs = await client.fund_dividends(ts)
-                        extra = sum(
-                            d["div_cash"] for d in divs if d["ex_date"] > d_t
-                        )
-                        total_div = round((a_t - u_t) + extra, 6)
-            except Exception:  # noqa: BLE001
-                total_div = None
     change = compute_nav_change(rows)
-    # 日涨幅对齐平台（单位净值口径）：iFund 无 unit 序列时，用 Tushare limit=8 的 unit 序列重算
-    if not change.get("unit_nav") or change.get("unit_nav") == change.get("accum_nav"):
+    # 日涨幅对齐平台（单位净值口径）：仅当 iFund 无 unit_nav 时，用 Tushare limit=8 的 unit 序列重算。
+    # 注意：unit==accum（无分红基金）是正常现象，不再触发重算覆盖 iFund 更新的净值。
+    if not change.get("unit_nav"):
         try:
             tsh8 = await client.tushare_nav(ts, limit=8)
             urows = _nav_rows_from_tushare(tsh8)
@@ -1856,21 +1832,18 @@ async def load_nav_history(code: str, client: FundDataClient | None = None) -> d
                     rows.sort(key=lambda x: str(x.get("nav_date") or ""))
         except Exception:  # noqa: BLE001
             pass
+    # 区间收益：iFund 复权净值（adj_nav）最准；缺失时用 iFund 原始净值（raw）兜底。
+    # 不再用 Tushare 分红数据做 C 平移近似（iFund 已有复权净值，无需该路径）。
     raw_points = to_nav_points(rows)
-    # 区间收益优先用复权净值序列（iFund adj_nav，相对收益=前复权口径，最准）；
-    # adj 缺失（iFund 尚未回补）时退回 C 平移法（accum - C）
     adj_points = to_nav_points(rows, nav_field="adj_nav", fallback=())
     if len(adj_points) >= 2:
         rets = _period_returns(adj_points)
-    elif total_div is not None:
-        rets = _period_returns([(d, v - total_div) for d, v in raw_points])
     else:
         rets = _period_returns(raw_points)
     return {
         "code": bare_code(code),
         "rows": rows,
         "source": source,
-        "total_div": total_div,
         **change,
         **rets,
     }

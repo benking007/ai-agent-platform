@@ -296,15 +296,14 @@ class ApiReturnsTests(unittest.TestCase):
         self.assertAlmostEqual(res.json()["returns"]["3m"], 10.0, places=3)
 
     def test_nav_type_fq_platform_align(self):
-        # 平台口径（前复权单位净值）：C = accum_latest - unit_latest = 3.891-1.318 = 2.573
-        # 1 年前前复权 = 3.627 - 2.573 = 1.054 → 1.318/1.054-1 = +25.05%（蚂蚁/天天显示 25.01%）
+        # 平台口径（前复权单位净值）：fq 直接用 iFund 复权净值 adj_nav
+        # 1 年前前复权 = 1.054 → 1.318/1.054-1 = +25.05%（蚂蚁/天天显示 25.01%）
         hist = {
             "code": "000001",
             "source": "ifund",
-            "total_div": 2.573,
             "rows": [
-                {"nav_date": "2025-08-28", "accum_nav": 3.627},
-                {"nav_date": "2026-08-28", "accum_nav": 3.891},
+                {"nav_date": "2025-08-28", "adj_nav": 1.054, "accum_nav": 3.627},
+                {"nav_date": "2026-08-28", "adj_nav": 1.318, "accum_nav": 3.891},
             ],
         }
         with patch(

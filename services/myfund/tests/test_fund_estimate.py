@@ -510,47 +510,27 @@ class DegradeTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(bundle["change"], 0.01)
         self.assertIsNotNone(bundle["ret_3m"])
 
-    async def test_total_div_stale_tushare_plus_divs(self):
-        # iFund 无 unit（仅 accum）；Tushare 陈旧（2025-01-03 的 unit/accum）+ 时点后分红 → C 修正
+    async def test_ifund_newer_not_overwritten_by_stale_tushare(self):
+        # 回归：无分红基金（unit==accum）是正常现象，不得触发 Tushare 重算覆盖 iFund 更新的净值。
+        # iFund 已更新到 08-31，Tushare 滞后停在 08-28 → 结果必须取 iFund 08-31。
         ifund_nav = {
             "items": [
-                {"date": "2025-08-01", "nav": 2.80},
-                {"date": "2026-08-26", "nav": 3.13},
+                {"date": "2026-08-27", "nav": 5.1088, "unit_nav": 5.1088, "accum_nav": 5.1088},
+                {"date": "2026-08-28", "nav": 5.1188, "unit_nav": 5.1188, "accum_nav": 5.1188},
+                {"date": "2026-08-31", "nav": 5.0751, "unit_nav": 5.0751, "accum_nav": 5.0751},
             ]
         }
         stale = {
             "items": [
-                {"nav_date": "20250103", "unit_nav": 2.128, "accum_nav": 2.645},
-                {"nav_date": "20250106", "unit_nav": 2.150, "accum_nav": 2.667},
+                {"nav_date": "20260827", "unit_nav": 5.1088, "accum_nav": 5.1088},
+                {"nav_date": "20260828", "unit_nav": 5.1188, "accum_nav": 5.1188},
             ]
-        }
-        divs = [
-            {"ex_date": "20250922", "div_cash": 0.02},
-            {"ex_date": "20121128", "div_cash": 0.03},  # 时点前，不计入
-        ]
-        client = FakeClient(ifund_nav=ifund_nav, nav=stale, divs=divs)
-        bundle = await load_nav_history("519981", client=client)
-        # C = (accum_t - unit_t) + Σdiv(>t) = (2.645-2.128) + 0.02 = 0.537
-        self.assertAlmostEqual(bundle["total_div"], 0.537, places=6)        # fq 12m = (3.13-0.537)/(2.80-0.537)-1 ≈ 14.2%
-        ret12 = bundle["ret_12m"]
-        self.assertIsNotNone(ret12)
-        self.assertAlmostEqual(ret12, ((3.13 - 0.537) / (2.80 - 0.537) - 1) * 100, places=3)
-
-    async def test_total_div_zero_no_divs(self):
-        # 商品类 C 类：unit=accum、无分红 → C=0
-        ifund_nav = {
-            "items": [
-                {"date": "2025-08-27", "nav": 2.50},
-                {"date": "2026-08-27", "nav": 3.15},
-            ]
-        }
-        stale = {
-            "items": [{"nav_date": "20250106", "unit_nav": 2.0343, "accum_nav": 2.0343}]
         }
         client = FakeClient(ifund_nav=ifund_nav, nav=stale, divs=[])
-        bundle = await load_nav_history("002963", client=client)
-        self.assertAlmostEqual(bundle["total_div"], 0.0, places=6)
-        self.assertIsNotNone(bundle["ret_12m"])
+        bundle = await load_nav_history("000628", client=client)
+        self.assertEqual(bundle["nav_date"], "2026-08-31")
+        self.assertAlmostEqual(bundle["nav"], 5.0751, places=4)
+        self.assertAlmostEqual(bundle["unit_nav"], 5.0751, places=4)
 
     async def test_change_pct_uses_unit_when_ifund_lacks_unit(self):
         # 平台日涨幅规则 = 单位净值口径：(今-昨)/昨。iFund 无 unit → 用 Tushare limit=8 的 unit 序列

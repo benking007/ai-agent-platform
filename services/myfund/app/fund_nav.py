@@ -251,13 +251,15 @@ def build_returns_payload(
     as_of: date | None,
     name: str = "",
 ) -> dict:
-    field = "accum_nav" if nav_type in ("accum", "fq") else "unit_nav"
-    # unit 严格只认 unit_nav（iFund 无 unit_nav 时返回 None，不回落 accum 以免误导）
-    fallback = ("nav", "unit_nav") if nav_type in ("accum", "fq") else ()
-    adj_offset = hist.get("total_div") if nav_type == "fq" else None
-    points = to_nav_points(
-        hist.get("rows") or [], nav_field=field, fallback=fallback, adj_offset=adj_offset
-    )
+    if nav_type == "fq":
+        # 前复权口径直接使用 iFund 复权净值（adj_nav）；缺失时回落累计/单位净值
+        field, fallback = "adj_nav", ("accum_nav", "nav", "unit_nav")
+    elif nav_type == "accum":
+        field, fallback = "accum_nav", ("nav", "unit_nav")
+    else:
+        # unit 严格只认 unit_nav（iFund 无 unit_nav 时返回 None，不回落 accum 以免误导）
+        field, fallback = "unit_nav", ()
+    points = to_nav_points(hist.get("rows") or [], nav_field=field, fallback=fallback)
     as_of_d = as_of or (points[-1][0] if points else None)
     rets: dict[str, float | None] = {}
     month_windows = []
