@@ -384,6 +384,14 @@ CREATE TABLE IF NOT EXISTS fund_nav_cache (
     ret_12m    REAL,
     updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS fund_nav_return (
+    code       TEXT PRIMARY KEY,
+    nav_date   TEXT,
+    ret_3m     REAL,
+    ret_6m     REAL,
+    ret_12m    REAL,
+    updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS fund_estimate_cache (
     code            TEXT PRIMARY KEY,
     strategy        TEXT,
@@ -789,6 +797,33 @@ def _migrate_mysql(conn) -> None:
     ensure_chat_session_uuid_column(conn)
 
 
+# TRUNCATE/DROP 只允许作用在测试库上（P0 事故防护：2026-08-31 cursor 裸跑
+# pytest 直连生产库 myfund 被清空）。生产库名（myfund / fin-data 等）一律拒绝。
+_TEST_DB_NAMES = {"myfund_test", "myfund_test_local"}
+
+
+def _assert_reset_target_is_test_db() -> None:
+    """MYFUND_TEST_RESET=1 触发 TRUNCATE/DROP 前校验目标库是测试库。
+
+    防止测试套件经环境变量串扰直连生产库时把 24 表清空。
+    允许：白名单测试库名，或以 _test / test_ 结尾/开头的库名。
+    拒绝：生产库名（myfund 等）。
+    """
+    db_name = (getattr(config, "MYFUND_DB_NAME", "") or "").strip().lower()
+    if not db_name:
+        raise RuntimeError(
+            "MYFUND_TEST_RESET=1 但无法解析目标库名，拒绝 TRUNCATE/DROP"
+        )
+    if db_name in _TEST_DB_NAMES:
+        return
+    if db_name.endswith("_test") or db_name.startswith("test_"):
+        return
+    raise RuntimeError(
+        f"MYFUND_TEST_RESET=1 的目标库 {db_name!r} 不是测试库，"
+        "拒绝 TRUNCATE/DROP（防止误清生产库）"
+    )
+
+
 def init_db() -> None:
     """首次启动自动建表（幂等，可重复调用）。
 
@@ -805,6 +840,7 @@ def init_db() -> None:
                 "yes",
             }
             if reset and not _TEST_RESET_DONE:
+                _assert_reset_target_is_test_db()
                 if _mysql_tables_ready(conn):
                     _mysql_truncate_all(conn)
                 else:
@@ -1529,6 +1565,14 @@ CREATE TABLE IF NOT EXISTS fund_nav_cache (
     accum_nav  REAL,
     change     REAL,
     change_pct REAL,
+    ret_3m     REAL,
+    ret_6m     REAL,
+    ret_12m    REAL,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS fund_nav_return (
+    code       TEXT PRIMARY KEY,
+    nav_date   TEXT,
     ret_3m     REAL,
     ret_6m     REAL,
     ret_12m    REAL,

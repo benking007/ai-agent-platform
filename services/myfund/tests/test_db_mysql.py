@@ -16,8 +16,50 @@ _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 os.environ["DB_PATH"] = _db.name
 
 from app import config  # noqa: E402
-from app.db import get_conn, init_db, is_mysql, table_columns  # noqa: E402
+from app.db import (  # noqa: E402
+    _assert_reset_target_is_test_db,
+    get_conn,
+    init_db,
+    is_mysql,
+    table_columns,
+)
 from app.db_engine import _resolve_lastrowid, adapt_sql  # noqa: E402
+
+
+class ResetTargetGuardTests(unittest.TestCase):
+    """P0 事故回归：MYFUND_TEST_RESET 触发 TRUNCATE 前必须确认目标是测试库。
+
+    2026-08-31 事故：cursor 裸跑全量 pytest（非 run_tests.sh），环境变量串扰导致
+    init_db 对生产库 myfund 执行 TRUNCATE，user/chat_session/automation_run 等 24 表被清。
+    """
+
+    def _set_db_name(self, name: str):
+        prev = config.MYFUND_DB_NAME
+        config.MYFUND_DB_NAME = name
+        self.addCleanup(lambda: setattr(config, "MYFUND_DB_NAME", prev))
+
+    def test_production_db_name_rejected(self):
+        self._set_db_name("myfund")
+        with self.assertRaises(RuntimeError):
+            _assert_reset_target_is_test_db()
+
+    def test_remote_test_db_allowed(self):
+        self._set_db_name("myfund_test")
+        _assert_reset_target_is_test_db()  # 不应抛
+
+    def test_local_test_db_allowed(self):
+        self._set_db_name("myfund_test_local")
+        _assert_reset_target_is_test_db()  # 不应抛
+
+    def test_other_production_like_name_rejected(self):
+        self._set_db_name("fin-data")
+        with self.assertRaises(RuntimeError):
+            _assert_reset_target_is_test_db()
+
+    def test_empty_name_rejected(self):
+        self._set_db_name("")
+        with self.assertRaises(RuntimeError):
+            _assert_reset_target_is_test_db()
 
 
 class DialectAdaptTests(unittest.TestCase):
