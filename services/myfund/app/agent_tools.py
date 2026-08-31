@@ -41,6 +41,8 @@ WEB_SEARCH_SNIPPET_MAX = 220
 WEB_SEARCH_TIMEOUT = 20.0
 WEB_FETCH_MAX_CHARS = 6000
 WEB_FETCH_TIMEOUT = 15.0
+# fin-data 上游统一超时：盘中 cron 叠加时 8s 会误杀；web_search/web_fetch 仍用上面的常量。
+_FIN_DATA_TIMEOUT = 120.0
 WEB_SEARCH_MIN_INTERVAL = 0.8
 WEB_SEARCH_TIME_RANGES = ("none", "day", "week", "month", "year")
 WEB_SEARCH_CATEGORIES = ("general", "news", "it", "science")
@@ -207,7 +209,7 @@ def _exc_text(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
 
 
-async def _fin_get(path: str, params: dict, *, timeout: float = 8.0) -> Any:
+async def _fin_get(path: str, params: dict, *, timeout: float = _FIN_DATA_TIMEOUT) -> Any:
     cleaned = {k: v for k, v in params.items() if v is not None and v != ""}
     return await _proxy_get(path, cleaned, timeout=timeout)
 
@@ -216,7 +218,7 @@ async def _fin_text(
     path: str,
     params: dict,
     *,
-    timeout: float = 8.0,
+    timeout: float = _FIN_DATA_TIMEOUT,
     max_rows: int = 24,
     extra: dict | None = None,
 ) -> str:
@@ -424,7 +426,6 @@ async def _kline_daily(args: dict, *, market: str) -> str:
                 "start_date": start,
                 "end_date": end,
             },
-            timeout=15,
         )
     except Exception as exc:  # noqa: BLE001
         data = None
@@ -459,7 +460,6 @@ async def _kline_daily(args: dict, *, market: str) -> str:
     return await _fin_text(
         path,
         {"ts_code": ts_code, "limit": limit_raw},
-        timeout=15,
         max_rows=limit_raw,
         extra=extra,
     )
@@ -489,7 +489,6 @@ async def _h_web_quote(args: dict) -> str:
     return await _fin_text(
         "/api/v1/web/quote",
         {"symbol": symbol, "market": market, "source": source},
-        timeout=15,
         extra={"source_path": "/api/v1/web/quote"},
     )
 
@@ -516,7 +515,6 @@ async def _h_daily_basic(args: dict) -> str:
             "trade_date": _str(args, "trade_date") or None,
             "limit": limit_raw,
         },
-        timeout=12,
         max_rows=limit_raw,
         extra={"source": "/api/v1/tushare/stock/daily-basic"},
     )
@@ -539,7 +537,6 @@ async def _h_fina_indicator(args: dict) -> str:
     return await _fin_text(
         "/api/v1/tushare/fina/indicator",
         params,
-        timeout=12,
         max_rows=limit_raw,
         extra={"source": "/api/v1/tushare/fina/indicator"},
     )
@@ -569,7 +566,6 @@ async def _h_fina_statement(args: dict) -> str:
     return await _fin_text(
         path,
         {"ts_code": ts_code, "limit": limit_raw, "period": _str(args, "period") or None},
-        timeout=15,
         max_rows=limit_raw,
         extra={"source": path, "statement": kind},
     )
@@ -593,13 +589,13 @@ async def _h_moneyflow(args: dict) -> str:
         else "/api/v1/aspd/moneyflow/daily120"
     )
     try:
-        data = await _fin_get(path, {"code": code}, timeout=20)
+        data = await _fin_get(path, {"code": code})
     except HTTPException as exc:
         if gran != "minute":
             return _err(_exc_text(exc))
         try:
             data = await _fin_get(
-                "/api/v1/aspd/moneyflow/daily120", {"code": code}, timeout=20
+                "/api/v1/aspd/moneyflow/daily120", {"code": code}
             )
         except Exception as fb_exc:  # noqa: BLE001
             return _err(_exc_text(fb_exc))
@@ -625,7 +621,6 @@ async def _h_research(args: dict) -> str:
     return await _fin_text(
         "/api/v1/aspd/research/reports",
         {"code": code, "max_pages": pages},
-        timeout=20,
         max_rows=12,
         extra={"source": "/api/v1/aspd/research/reports"},
     )
@@ -641,7 +636,6 @@ async def _h_announcements(args: dict) -> str:
     return await _fin_text(
         "/api/v1/aspd/announcements",
         {"code": code, "page_size": page_size, "page_num": 1},
-        timeout=15,
         max_rows=page_size,
         extra={"source": "/api/v1/aspd/announcements"},
     )
@@ -659,7 +653,6 @@ async def _h_news(args: dict) -> str:
         return await _fin_text(
             "/api/v1/aspd/news/global",
             {"limit": limit_raw},
-            timeout=15,
             max_rows=limit_raw,
             extra={"source": "/api/v1/aspd/news/global"},
         )
@@ -700,7 +693,6 @@ async def _h_flow_trade(args: dict) -> str:
     return await _fin_text(
         path,
         {"ts_code": ts_code, "trade_date": trade_date or None, "limit": limit_raw},
-        timeout=12,
         max_rows=limit_raw,
         extra={"source": path, "type": kind},
     )
@@ -730,7 +722,6 @@ async def _h_corporate_events(args: dict) -> str:
     return await _fin_text(
         path,
         {"ts_code": ts_code, "limit": limit_raw},
-        timeout=12,
         max_rows=limit_raw,
         extra={"source": path, "event": kind},
     )
@@ -767,7 +758,6 @@ async def _h_fund_nav(args: dict) -> str:
     return await _fin_text(
         "/api/v1/tushare/fund/nav",
         {"ts_code": ts_code, "limit": limit_raw},
-        timeout=12,
         max_rows=limit_raw,
         extra={"source": "/api/v1/tushare/fund/nav"},
     )
@@ -781,7 +771,6 @@ async def _h_fund_basic(args: dict) -> str:
     return await _fin_text(
         "/api/v1/tushare/fund/basic",
         {"ts_code": ts_code, "market": market, "limit": 5},
-        timeout=12,
         max_rows=5,
         extra={"source": "/api/v1/tushare/fund/basic"},
     )
@@ -797,7 +786,6 @@ async def _h_fund_portfolio(args: dict) -> str:
     return await _fin_text(
         "/api/v1/tushare/fund/portfolio",
         {"ts_code": ts_code, "limit": limit_raw},
-        timeout=15,
         max_rows=limit_raw,
         extra={"source": "/api/v1/tushare/fund/portfolio"},
     )
@@ -813,7 +801,6 @@ async def _h_etf_daily(args: dict) -> str:
     return await _fin_text(
         "/api/v1/tushare/etf/daily",
         {"ts_code": ts_code, "limit": limit_raw},
-        timeout=12,
         max_rows=limit_raw,
         extra={"source": "/api/v1/tushare/etf/daily"},
     )
@@ -837,7 +824,6 @@ async def _h_rate_shibor(args: dict) -> str:
             "end_date": _str(args, "end_date") or end,
             "limit": limit_raw,
         },
-        timeout=12,
         max_rows=limit_raw,
         extra={"source": "/api/v1/tushare/rate/shibor"},
     )
@@ -863,7 +849,6 @@ async def _h_rate_yc_cb(args: dict) -> str:
             "end_date": _str(args, "end_date") or end,
             "limit": limit_raw,
         },
-        timeout=12,
         max_rows=limit_raw,
         extra={"source": "/api/v1/tushare/rate/yc-cb"},
     )
@@ -881,7 +866,6 @@ async def _h_rate_lpr(args: dict) -> str:
             "end_date": _str(args, "end_date") or end,
             "limit": limit_raw,
         },
-        timeout=12,
         max_rows=limit_raw,
         extra={"source": "/api/v1/tushare/rate/lpr"},
     )
@@ -899,7 +883,6 @@ async def _h_macro_pmi(args: dict) -> str:
             "end_m": _str(args, "end_m") or end_m,
             "limit": limit_raw,
         },
-        timeout=12,
         max_rows=limit_raw,
         extra={"source": "/api/v1/tushare/macro/pmi"},
     )
@@ -947,7 +930,6 @@ async def _h_stock_dossier(args: dict) -> str:
     return await _fin_text(
         "/api/v1/composite/stock-dossier",
         {"code": code, "preset": "basic"},
-        timeout=25,
         max_rows=12,
         extra={"source": "/api/v1/composite/stock-dossier"},
     )
@@ -967,7 +949,6 @@ async def _h_hk_ggt(args: dict) -> str:
         return await _fin_text(
             "/api/v1/tushare/hk/ggt/daily",
             {"start_date": start, "end_date": end, "limit": limit_raw},
-            timeout=12,
             max_rows=limit_raw,
             extra={"source": "/api/v1/tushare/hk/ggt/daily"},
         )
@@ -979,7 +960,6 @@ async def _h_hk_ggt(args: dict) -> str:
             "market_type": _str(args, "market_type") or None,
             "limit": limit_raw,
         },
-        timeout=12,
         max_rows=limit_raw,
         extra={"source": "/api/v1/tushare/hk/ggt/top10"},
     )
@@ -1489,7 +1469,7 @@ async def _h_fin_data_query(args: dict) -> str:
     parsed = parse_fin_data_params(args.get("params"))
     if isinstance(parsed, str):
         return _err(parsed)
-    return await _fin_text(path, parsed, timeout=25, extra={"source": path})
+    return await _fin_text(path, parsed, extra={"source": path})
 
 
 async def _h_web_search(args: dict) -> str:
