@@ -21,6 +21,7 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 from app.agent_runtime import (  # noqa: E402
     DEDUP_PLACEHOLDER,
     DEDUP_TOOLS,
+    EMPTY_RESULT_STREAK,
     LOOP_GUARD_ANSWER,
     LOOP_GUARD_FINISH_REASON,
     LOOP_GUARD_STREAK,
@@ -326,6 +327,80 @@ class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(result.finish_reason, LOOP_GUARD_FINISH_REASON)
         self.assertIn("筑底", result.answer)
         self.assertEqual(calls["n"], LOOP_GUARD_STREAK + 1)
+
+    async def test_empty_search_results_not_blocked_by_signature_guard(self):
+        """换词搜索连续返回「未找到搜索结果」（正常业务）不被 3 轮签名护栏拦截；
+        EMPTY_RESULT_STREAK 轮全空后才软收尾，且 agent 可正常收尾产出分析。"""
+        calls = {"n": 0}
+
+        async def chat_side_effect(_backend_key, messages, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] <= EMPTY_RESULT_STREAK:
+                return _tool_resp(
+                    "web_search",
+                    '{"query":"科技行业筑底信号"}',
+                    "再换个词搜",
+                    f"empty_{calls['n']}",
+                )
+            return _answer_resp("多次搜索未命中，基于已获取宏观数据判断：科技板块处于筑底区间，建议明日盘后复核。")
+
+        async def handler(name, arguments, allowlist, context=None):
+            return "未找到搜索结果", "🌐"
+
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=chat_side_effect),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "分析科技行业筑底",
+                role="executor",
+                max_iter=20,
+                tools_allowlist=["web_search"],
+            )
+
+        self.assertIsNone(result.error)
+        self.assertNotEqual(result.finish_reason, LOOP_GUARD_FINISH_REASON)
+        self.assertIn("筑底", result.answer)
+        # 8 轮空结果 + 1 轮收尾 = 9 次 chat 调用；未被 3 轮签名护栏提前拦截
+        self.assertEqual(calls["n"], EMPTY_RESULT_STREAK + 1)
+
+    async def test_empty_result_round_does_not_reset_normal_signature_streak(self):
+        """空结果轮不污染正常签名：连续 2 轮相同非空结果 + 1 轮空结果 + 1 轮相同非空结果
+        → identical_streak 在空结果轮被重置，不触发护栏（正常探索不受影响）。"""
+        calls = {"n": 0}
+
+        async def chat_side_effect(_backend_key, messages, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _tool_resp("quote_a_realtime", '{"symbol":"600519"}', "第一轮", "s1")
+            if calls["n"] == 2:
+                return _tool_resp("quote_a_realtime", '{"symbol":"600519"}', "第二轮", "s2")
+            if calls["n"] == 3:
+                return _tool_resp("web_search", '{"query":"x"}', "搜索", "s3")
+            if calls["n"] == 4:
+                return _tool_resp("quote_a_realtime", '{"symbol":"600519"}', "第四轮", "s4")
+            return _answer_resp("分析完成。")
+
+        async def handler(name, arguments, allowlist, context=None):
+            if name == "web_search":
+                return "未找到搜索结果", "🌐"
+            return "QUOTE-600519-42.5", "📈"
+
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=chat_side_effect),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "分析个股",
+                role="executor",
+                max_iter=10,
+                tools_allowlist=["quote_a_realtime", "web_search"],
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "分析完成。")
 
     async def test_normal_single_round_unaffected(self):
         queue = [

@@ -101,6 +101,20 @@ UPSTREAM_DOWN_MARKERS = (
     "Connection refused",
     "ConnectionError",
 )
+# 正常业务空结果标记：查无命中/无数据是合理探索结果，不命中签名护栏；
+# 连续 EMPTY_RESULT_STREAK 轮全空才走软收尾（引导换思路，而非硬拦）。
+EMPTY_RESULT_MARKERS = (
+    "未找到搜索结果",
+    "查询结果为空",
+    "无数据",
+)
+EMPTY_RESULT_STREAK = 8
+
+
+def _result_matches_any(text: str, markers: tuple[str, ...]) -> bool:
+    return any(m in (text or "") for m in markers)
+
+
 _IMAGE_MARKER_RE = re.compile(r"\[图片附件[:：]")
 _IMAGE_PATH_RE = re.compile(r"\[图片附件[:：]\s*([^\]\n]+)\]")
 _IMAGE_MIME = {
@@ -1021,6 +1035,7 @@ async def run_agent(
     last_result_sig: tuple[str, ...] | None = None
     identical_streak = 0
     upstream_streak = 0
+    empty_streak = 0
     wrapup_injected = False
 
     def _emit_loop_guard(
@@ -1161,22 +1176,39 @@ async def run_agent(
                     }
                 )
             if live_round:
-                result_sig = tuple(result_previews)
-                if last_result_sig is not None and result_sig == last_result_sig:
-                    identical_streak += 1
-                else:
-                    identical_streak = 1
-                last_result_sig = result_sig
+                # 分类：故障（上游不可达）> 全空结果（正常业务）> 正常结果签名比对
+                non_empty_previews = [
+                    p
+                    for p in result_previews
+                    if not _result_matches_any(p, EMPTY_RESULT_MARKERS)
+                ]
                 if result_previews and all(
-                    any(marker in p for marker in UPSTREAM_DOWN_MARKERS)
+                    _result_matches_any(p, UPSTREAM_DOWN_MARKERS)
                     for p in result_previews
                 ):
                     upstream_streak += 1
+                    empty_streak = 0
+                    identical_streak = 0
+                elif result_previews and not non_empty_previews:
+                    upstream_streak = 0
+                    empty_streak += 1
+                    identical_streak = 0
                 else:
                     upstream_streak = 0
+                    empty_streak = 0
+                    result_sig = tuple(non_empty_previews)
+                    if (
+                        last_result_sig is not None
+                        and result_sig == last_result_sig
+                    ):
+                        identical_streak += 1
+                    else:
+                        identical_streak = 1
+                    last_result_sig = result_sig
                 if (
                     identical_streak >= LOOP_GUARD_STREAK
                     or upstream_streak >= LOOP_GUARD_STREAK
+                    or empty_streak >= EMPTY_RESULT_STREAK
                 ):
                     guard = _emit_loop_guard(LOOP_GUARD_ANSWER)
                     if guard is not None:
