@@ -1,11 +1,11 @@
-# myfund 净值估算口径（2026-08-30 重写）
+# myfund 净值估算口径（2026-08-31 重写）
 
 > 本文是 `app/fund_estimate.py` 的完整行为说明，覆盖策略路由、时间锚定、数据源与兜底链。
 > 维护要求：任何估算逻辑改动后必须同步本文与 `run_tests.sh` 对应单测。
 
 ## 1. 总原则
 
-- **公募基金数据以 iFund（:8003）为主源**：详情、类型、持仓、净值。
+- **公募基金数据以 iFund（:8003）为主源**：详情、类型、季度持仓、净值。
 - **估算永远锚定「最近交易日」**，非交易日不返回空/降级，基于最近交易日行情估算。
 - **ETF 联接血缘优先**：命中 `fund_etf_linkage` 且场内 ETF 行情可用 → 一律用 ETF 二级市场涨幅 × 0.95 估算，优先级高于 equity/sector/gold。
 - 数据源失败时 `est=null`，**不抛错**（`estimate()` 全异常兜底返回 `empty_estimate`）。
@@ -58,7 +58,7 @@ iFund /api/fund/{code}/linkage（fund_etf_linkage 表）→ 命中（high/medium
 | **T+D 夜盘价** | **一律拒绝**（update_time 21:00–02:30/凌晨）：用 15:30 收盘缓存 |
 | 非交易时段无金价 | 回落 `nav_bundle.change_pct`（最近交易日实际净值涨幅），`gold_actual_fallback=true`，标注「非交易时段·最近交易日实际涨幅」 |
 
-**T+D 15:30 分时锚定**：`_TD_CLOSE_CACHE`（进程内 date→15:30 收盘涨幅）+ `_parse_hms` 识别夜盘快照；`gold_close_cache` 表（MySQL/SQLite）持久化：交易日成功时 upsert，非交易日实时失败读库兜底（曾因 push2 周末快照 date 错乱返回旧价 965，故落库防污染）。
+**T+D 15:30 分时锚定**：`_TD_CLOSE_CACHE`（进程内 date→15:30 收盘涨幅）+ `_parse_hms` 识别夜盘快照；`gold_close_cache` 表（默认 MySQL；`DB_ENGINE=sqlite` 回滚时同一表名）持久化：交易日成功时 upsert，非交易日实时失败读库兜底（曾因 push2 周末快照 date 错乱返回旧价 965，故落库防污染）。严格模式下写入路径经 `_num()` 拒绝 `''`/`nan`/`inf`，无效值存 NULL。
 
 ## 5. 净值序列与区间收益
 
@@ -71,7 +71,7 @@ iFund /api/fund/{code}/linkage（fund_etf_linkage 表）→ 命中（high/medium
 
 | 数据 | 主源 | 兜底 | 失败表现 |
 |------|------|------|----------|
-| 详情/类型/持仓 | iFund | Tushare `fund/portfolio`（季报全持仓，LRU 1h） | holdings 减少 |
+| 详情/类型/持仓 | iFund `/api/fund/{code}`、`/holdings?limit=200` | — | 按 iFund 返回的最新季度记录估算 |
 | 净值序列 | iFund | Tushare `fund/nav` limit=8（**.OF 铁律**） | source=ifund，缺最新点 |
 | 分红 C | accum−unit | Tushare `fund/div` | total_div=None |
 | 场内 ETF 行情 | 腾讯 qt（sh/sz 前缀：5→sh、1→sz） | — | 血缘策略降级 |
@@ -80,7 +80,13 @@ iFund /api/fund/{code}/linkage（fund_etf_linkage 表）→ 命中（high/medium
 
 Tushare 调用全部经 fin-data（:8000）代理；`fund/nav` 已接入 fin-data `data_mirror`（MySQL 永久镜像，read-through + 限流回退快照），生产常用基金 0 远程调用。
 
-## 7. 估算输出契约
+## 7. 缓存与刷新
+
+- **估算缓存 TTL**：A 股周一至周五 9:30–11:30、13:00–15:00 为 90 秒；午休、收盘后、周末及轻量节假日列表为 3600 秒。净值缓存 `NAV_STALE_SECONDS` 仍为 3600 秒。
+- **行情进程缓存**：`FundDataClient.realtime_quotes()` 按去重排序后的 symbols 元组缓存 3 秒；`clear_realtime_quotes_cache()` 可供测试或热切换清空，返回结果会复制以避免调用方注入行业行情时污染缓存。
+- **基金刷新去重**：`refresh_fund_rows()` 使用进程级 `_REFRESH_RUNNING`，同一时刻已有刷新任务时返回 `skipped=true`，由下一轮 3 秒轮询再次触发。
+
+## 8. 估算输出契约
 
 ```
 {

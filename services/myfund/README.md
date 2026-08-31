@@ -12,7 +12,9 @@ services/myfund/
 │   ├── __init__.py
 │   ├── main.py          # FastAPI 入口（lifespan 自动建表）
 │   ├── config.py        # 环境变量配置（端口/上游/JWT/重试/熔断/tasks_root 等）
-│   ├── db.py            # SQLite 建表 + 连接工具 + 老库迁移/重建
+│   ├── db.py            # get_conn() 按 DB_ENGINE 分派（mysql 默认 / sqlite 回滚）+ 建表/迁移
+│   ├── db_engine.py     # sqlite3 兼容 API + MySQL 连接池 + adapt_sql() 方言翻译
+│   ├── schema_mysql.py  # 24 表 MySQL DDL
 │   ├── auth.py          # 注册 / 登录 / JWT / Google OAuth / /api/user/me
 │   ├── watchlist.py     # 自选列表 CRUD（stock / fund）
 │   ├── automation.py    # 自动化任务：CRUD + 异步创建 + 状态机 + run/confirm/approve/rebuild
@@ -36,7 +38,7 @@ services/myfund/
 ├── templates/task_scripts/   # 任务脚本模板库（fetch_*/compute_*/render_report/_common）
 ├── docs/                # 文档（dev-harness / fin-data-endpoints / 验收 / 架构等）
 ├── data/
-│   ├── myfund.db        # SQLite（首次启动自动创建）
+│   ├── myfund.db.bak    # 迁移前 SQLite 备份（仅 DB_ENGINE=sqlite 回滚时用；生产读 MySQL）
 │   ├── workspaces/{user_id}/artifacts/   # 任务产物
 │   └── tasks/{task_id}/ # 任务脚本包（task.json + scripts/，见「任务脚本化」）
 ├── requirements.txt
@@ -90,7 +92,11 @@ python3 -m venv .venv
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 空 | 未配置时 Google OAuth 返回 501 |
 | `GOOGLE_REDIRECT_URI` | `http://127.0.0.1:8010/api/auth/oauth/google/callback` | Google 回调地址（config.py 默认值同为 8010，两处一致） |
 | `JWT_SECRET` | 开发默认值 | 生产必须改（建议 `openssl rand -hex 32`） |
-| `DB_PATH` | `services/myfund/data/myfund.db` | SQLite 路径 |
+| `DB_ENGINE` | `mysql` | `mysql`（生产默认）或 `sqlite`（回滚）。回滚步骤见 `docs/myfund-ops.md` §8 |
+| `MYFUND_DB_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | 见 `.env` | 生产库 `myfund`（RDS）。凭据只从环境变量读，禁止写入源码。日常测试走本机 `MYFUND_TEST_LOCAL_*`，勿打生产库 |
+| `MYFUND_TEST_LOCAL_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | 本机 MariaDB | `./run_tests.sh` 默认目标（库 `myfund_test_local`）。密码只写 `.env` |
+| `MYFUND_TEST_REMOTE` | 空 | `=1` 时全量套件改打远程 RDS `myfund_test`（上线前兼容验证，日常勿打） |
+| `DB_PATH` | `services/myfund/data/myfund.db` | 仅 `DB_ENGINE=sqlite` 回滚路径（备份为 `data/myfund.db.bak`） |
 | `MYFUND_CHAT_RETRY_MAX` | `3` | 诊断内层命令最大尝试次数（含首次，即最多 2 次重投） |
 | `MYFUND_CHAT_RETRY_BASE_BACKOFF` | `2` | 重试指数退避基数（秒：2s/4s/8s…） |
 | `MYFUND_CHAT_BREAKER_THRESHOLD` | `5` | 连续失败 ≥N 次触发熔断（503，不创建 job） |
@@ -284,11 +290,13 @@ MYFUND_SMOKE_USER=… MYFUND_SMOKE_PASS=… bash scripts/smoke_e2e.sh  # 8010 �
 
 ## 说明
 
-- 数据库：SQLite（`data/myfund.db`），首次启动自动建表；`user` / `watchlist_item` / `automation_task` /
-  `message_channel` / `chat_session` 为第一期表，`subscription` 为订阅占位表。
+- 数据库：默认 **MySQL**（`DB_ENGINE=mysql`，生产库 `myfund`，24 表，DDL 见 `app/schema_mysql.py`）；
+  `DB_ENGINE=sqlite` 仅回滚到 `data/myfund.db`（备份 `data/myfund.db.bak`）。lifespan 幂等建表。
+  `user` / `watchlist_item` / `automation_task` / `message_channel` / `chat_session` 为第一期表，`subscription` 为订阅占位表。
   消息通道正式表：`notification_channel`（含 `is_default`）/ `notification_binding` / `notification_outbox`。
   运行记录：`automation_run`（status/trigger/output/confirm/proposal 全链路）。
   任务表 `automation_task.notify_channel` 存平台名（wechat/feishu/dingtalk/email/qq），v1 无任务级开关。
+  双引擎与本地测试方案见 `docs/myfund-architecture.md` §4 / §7。
 - **通知决策链（v1）**：`send_notification(user_id, kind, payload, task_notify_channel=)`
   1. 任务指定渠道存在且 enabled → 用之（reason=`task`）
   2. 否则用户默认渠道（`is_default=1` 且 enabled）→ 用之（reason=`default`）
@@ -337,7 +345,8 @@ MYFUND_SMOKE_USER=… MYFUND_SMOKE_PASS=… bash scripts/smoke_e2e.sh  # 8010 �
 - `docs/fin-data-endpoints.md` —— fin-data / iFund 数据源端点清单（tasksdk 数据面）
 - `docs/myfund-architecture.md` —— **系统架构**（拓扑/模块职责/核心数据流/存储/安全）
 - `docs/myfund-estimation.md` —— **净值估算口径**（策略路由 / 最近交易日锚定 / 黄金规则 / ETF 血缘 / 兜底链）
-- `docs/myfund-ops.md` —— **运维手册**（systemd 部署 / 发布流程 / 缓存限流 / 实时刷新）
+- `docs/myfund-ops.md` —— **运维手册**（systemd 部署 / 发布流程 / 缓存限流 / MySQL↔SQLite 回滚）
+- `docs/myfund-mysql-migration.md` —— SQLite→MySQL 上线切换与回滚记录
 - `docs/myfund-project.md` —— 项目档案（目标/进度/关键决定）
 - `docs/myfund-prd.md` —— 产品需求
 - `docs/myfund-acceptance-*.md` —— 验收记录

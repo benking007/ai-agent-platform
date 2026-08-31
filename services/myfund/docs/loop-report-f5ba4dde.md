@@ -46,6 +46,7 @@
 
 - **截图还原**：8 张截图实为「创建自动监控任务」单流程的 8 个形态（模板卡→配置表单→添加标的弹窗→条件配置→成功态→盯盘看板→AI 报告），产品定位 = 自然语言提问 + 免写代码的 AI 组合监控/盯盘助手。产出完整风格 token（主绿 #00BD7D、背景 #FCFCFC/#FAFAFA、侧栏 #F7F7F7、输入框 #F2F2F2、圆角 8–12px、涨绿跌红），归档 `PROJECTS/portwise-ui-visual-analysis.md`。
 - **仓库事实**：ai-agent-platform = Python FastAPI（:8000 fin-data）+ Vite SPA + APScheduler + MySQL/SQLite，子服务先例 `services/fin_data`；agim = TS/Node，harness 主循环为第三方 `@earendil-works/pi-agent-core` 的 AgentHarness，loop 状态机在 `core/loop-*.ts`。**语言栈异构 → 只能 HTTP/文件级接线**（Python 无法 import TS）。
+  - **迁移后注记（2026-08-31）**：上表「MySQL/SQLite」在侦察时指 fin-data 先例 + myfund 当时的 SQLite 业务库。myfund 自身现已默认 MySQL（RDS `myfund`，24 表），SQLite 仅回滚。本 loop 结案结论不改写。
 - **fin-data API**：基址 `http://127.0.0.1:8000` 免鉴权、406 路径；个股/基金/行情/搜索四类端点齐全；**已知禁用项 fund-dossier（稳定 500）**、港股限频 1 次/小时、A 股日线 T+1。
 
 ### 3.2 关键工程决策（含证据）
@@ -56,7 +57,7 @@
 | chat 复用方式 | standalone 脚本 `services/myfund/scripts/agim_ask.mjs`，import agim dist 生产装配（loadFromConfig + nativeAgentAdapter） | agim CLI 无非交互入口；两次子代理尝试加 ask 子命令均被用户停止 → 改为零侵入方案（用户选定） |
 | 密码哈希 | PBKDF2 迭代 260000（对齐 PRD） | 验收 A 当场修复，旧哈希兼容 |
 | 稳定性 | 重试 ≤3 次指数退避（2s/4s）+ 熔断连续失败 ≥5 → 503、冷却 60s + 长消息上限 8000 字符 | 验收 B 需求 M3-06/M3-07，全部真实验证（B09） |
-| 数据层 | SQLite WAL + busy_timeout=5000 + 组合索引（watchlist(user_id,type)、chat_session(user_id,job_id)） | cursor CR 轮落地 |
+| 数据层 | SQLite WAL + busy_timeout=5000 + 组合索引（watchlist(user_id,type)、chat_session(user_id,job_id)） | cursor CR 轮落地。**迁移后注记**：生产改 MySQL 连接池 + `adapt_sql()`；WAL/busy_timeout 仅 `DB_ENGINE=sqlite` 回滚路径仍生效 |
 | dossier 可用性 | 三层策略：25s 主路径 → 原子端点并发拼装回退（8s 独立超时、30s 总预算）→ 结构化降级 | 假上游 500/超时验证 15/15 |
 | 更名 | PortWise → myfund（目录/环境变量 MYFUND_*/DB 文件/localStorage/bgjob slug） | cursor 轮，源码零残留，文档 grep 核对 |
 
@@ -111,7 +112,7 @@
 - L6 fin-data composite/stock-dossier 聚合内部子查询间歇 6s 超时（直连验证为上游问题，PortWise 已有回退兜底，建议上游排查）；
 - L7 本机 8001 有 fin_data 旧实例绑 0.0.0.0（建议清理）；
 - L8 运行时：本机 snap node 重定向静默零输出 → AGIM_NODE 默认 bun；部署环境建议装真实 node 或统一运行时；
-- L9 测试账号残留 dev DB（data/myfund.db），上线前需清库重置。
+- L9 测试账号残留 dev DB（data/myfund.db），上线前需清库重置。**迁移后注记**：该文件已备份为 `data/myfund.db.bak`；生产以 MySQL `myfund` 为准，测试走 `myfund_test_local`。
 
 **体验/工程**
 - L10 看板行情价格尽力富化（行情接口不可用时显示 —）；注册成功未自动登录；搜索框为占位；

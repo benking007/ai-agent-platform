@@ -1,7 +1,7 @@
-# myfund 系统架构（2026-08-30）
+# myfund 系统架构（2026-08-31）
 
-> 本文从「系统构成 + 数据流 + 存储 + 安全」四个视角描述 myfund 全貌。
-> 估算口径 / 运维细节分别见 `docs/myfund-estimation.md`、`docs/myfund-ops.md`。
+> 本文从「系统构成 + 数据流 + 存储（MySQL 双引擎）+ 本地测试 + 安全」描述 myfund 全貌。
+> 估算口径 / 运维与回滚 / 上线切换记录分别见 `docs/myfund-estimation.md`、`docs/myfund-ops.md`、`docs/myfund-mysql-migration.md`。
 
 ## 1. 系统构成与部署拓扑
 
@@ -23,7 +23,7 @@ caddy (:443 反代) ──► myfund (FastAPI, 127.0.0.1:8010, systemd myfund.se
 | myfund | 业务后端：认证、自选、估算、自动化任务、chat 诊断、通知 |
 | fin-data | 数据面聚合：腾讯 qt 实时、XTick K 线、ASPD、Tushare 代理 + MySQL data_mirror |
 | iFund | 公募基金主源：详情/类型/持仓/净值（三净值）/ trade_dates / fund_etf_linkage |
-| SQLite `data/myfund.db` | myfund 自身业务库（25 表） |
+| MySQL `myfund`（阿里云 RDS 8.0） | myfund 自身业务库（**24 表**）。默认 `DB_ENGINE=mysql`；`DB_ENGINE=sqlite` 仅回滚到 `data/myfund.db`（备份 `data/myfund.db.bak`） |
 | 文件系统 | `data/workspaces/{uid}/artifacts`（产物）、`data/jobs/{id}/`（chat job 日志）、`data/tasks/{id}/`（任务包） |
 
 进程模型：单 uvicorn 进程 + `lifespan` 内 `asyncio.create_task(scheduler_loop())`（30s 调度 tick）。
@@ -37,8 +37,10 @@ caddy (:443 反代) ──► myfund (FastAPI, 127.0.0.1:8010, systemd myfund.se
 | 模块 | 职责 |
 |------|------|
 | `main.py` | FastAPI 入口：lifespan 建表 + 启动调度器 + 挂 19 组路由（auth/user/watchlist/watchlist_search/fund_nav/automation/package_view/channels/notify/proxy/chat/artifacts/templates/models/admin_users/agents_files/guides_files/hard_rules/index_files） |
-| `config.py` | 环境变量（**以 `SERVICE_DIR/.env` 绝对路径加载**，JWT_SECRET 等） |
-| `db.py` | SQLite 建表/连接/迁移 |
+| `config.py` | 环境变量（**以 `SERVICE_DIR/.env` 绝对路径加载**；`DB_ENGINE` / `MYFUND_DB_*` / `DB_PATH`） |
+| `db.py` | 建表/连接/迁移；`get_conn()` 按 `config.DB_ENGINE` 分派（mysql 默认 / sqlite 回滚） |
+| `db_engine.py` | sqlite3 兼容 API + MySQL 连接池 + `adapt_sql()` 运行时方言翻译 |
+| `schema_mysql.py` | 24 表 MySQL DDL（utf8mb4_unicode_ci / InnoDB） |
 | `auth.py` | 注册/登录/JWT/Google OAuth；401 修复后前端清会话跳登录 |
 | `watchlist.py` | 自选列表 CRUD + quote_cache 读写 + **45s 过期异步刷新**（`create_task(refresh_quotes_for_items)`） |
 | `quotes.py` | 行情刷新引擎：腾讯 qt 批量实时价、52 周高低（**1h TTL 缓存**）、XTick/Tushare 兜底 |
@@ -100,20 +102,46 @@ POST /api/chat → job（status running）→ 进程内 run_agent(role=invest, m
   → needs_harness：executor LLM 润色 → notify（决策链：任务指定>默认>优先级）
 ```
 
-## 4. 存储（SQLite 25 表）
+## 4. 存储（MySQL 24 表，双引擎）
+
+生产默认 **阿里云 RDS MySQL 8.0.28**，库名 `myfund`。DDL 权威源：`app/schema_mysql.py`（`MYSQL_TABLES` 24 张）。迁移前曾用本机 SQLite `data/myfund.db`（约 25 表口径含演进中的占位表）；现统一 24 表，SQLite 仅作回滚。
 
 | 域 | 表 |
 |----|----|
-| 用户 | user / user_memory / subscription |
-| 认证 | notification_binding（通道绑定） |
-| 自选 | watchlist_group / watchlist_item / quote_cache |
-| 基金 | fund_nav_cache / fund_estimate_cache / fund_estimate_error / gold_close_cache |
-| 聊天 | chat_session / chat_message |
-| 自动化 | automation_task / automation_run / automation_confirm / task_template |
-| 通知 | notification_channel / notification_outbox / message_channel |
-| 其他 | model / security_catalog / user_point_account / user_point_transaction / … |
+| 用户 | `user` / `user_memory` / `subscription` |
+| 自选 | `watchlist_group` / `watchlist_item` / `quote_cache` / `security_catalog` |
+| 基金 | `fund_nav_cache` / `fund_estimate_cache` / `fund_estimate_error` / `gold_close_cache` |
+| 聊天 | `chat_session` / `chat_message` |
+| 自动化 | `automation_task` / `automation_run` / `automation_confirm` / `task_template` |
+| 通知 | `notification_channel` / `notification_binding` / `notification_outbox` / `message_channel` |
+| 积分 / 模型 | `user_point_account` / `user_point_transaction` / `model` |
 
-外部存储：fin-data MySQL（行情/镜像）、iFund SQLite/MySQL（基金库）、文件系统（产物/任务包/job 日志）。
+外部存储：fin-data MySQL（行情/镜像）、iFund SQLite/MySQL（基金库，**不是** myfund 业务库）、文件系统（产物/任务包/job 日志）。
+
+### 4.1 双引擎兼容
+
+`app/db_engine.py` 对外保持 **sqlite3 兼容 API**（`execute` / `Row` / `lastrowid` / 事务 `with`），业务代码继续写 `?` 占位符。`app/db.py` 的 `get_conn()`：
+
+| `DB_ENGINE` | 行为 |
+|-------------|------|
+| `mysql`（默认） | 连接池 + `adapt_sql()` 运行时翻译 + `schema_mysql.py` 建表 |
+| `sqlite`（回滚） | `sqlite3.connect(DB_PATH)`，WAL / `busy_timeout=5000` / `foreign_keys=ON` |
+
+`adapt_sql()` 翻译要点：`?` → `%s`、字面量 `%` 转义（避免 `LIKE '%x%'` 被当成占位符）、`AUTOINCREMENT` → `AUTO_INCREMENT`、`datetime('now')` → `NOW()`、`INSERT OR IGNORE` / `ON CONFLICT` → `INSERT IGNORE` / `ON DUPLICATE KEY`、`||` → `CONCAT`、`PRAGMA table_info` → `information_schema.columns`、保留字反引号、死锁 1213 最多重试 2 次。连接层再叠 `sql_mode` 附加 `ANSI_QUOTES,PIPES_AS_CONCAT`。
+
+### 4.2 连接配置（键名，无明文）
+
+生产凭据只写 `services/myfund/.env`（gitignore），systemd `EnvironmentFile` 加载。禁止写入源码 / 文档 / 日志。
+
+| 键 | 说明 |
+|----|------|
+| `DB_ENGINE` | `mysql`（生产）或 `sqlite`（回滚） |
+| `MYFUND_DB_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | 生产库 `myfund`（RDS `:3306`）；测试勿写生产库 |
+| `DB_PATH` | 仅 `DB_ENGINE=sqlite` 使用，默认 `data/myfund.db` |
+| `MYFUND_TEST_LOCAL_*` | 本机 MariaDB 测试库（见 §8） |
+| `MYFUND_TEST_REMOTE=1` | `./run_tests.sh` 切远程 RDS `myfund_test` |
+
+建库：生产 / 测试库由运维预建；应用 `init_db()` 幂等 `CREATE TABLE IF NOT EXISTS`，不 DROP。备份与回滚：`data/myfund.db.bak` + `.env` 改 `DB_ENGINE=sqlite` + `systemctl restart myfund.service`（步骤见 `myfund-ops.md` §8）。
 
 ## 5. 安全边界
 
@@ -128,4 +156,63 @@ POST /api/chat → job（status running）→ 进程内 run_agent(role=invest, m
 
 - 一切收益率走 `returns.py`、估算走 `fund_estimate.py`，禁止旁路实现
 - 新数据源先经 fin-data 代理接入（保持 myfund 单数据面）
-- 服务重启策略：代码改动 `systemctl restart myfund`；前端 build 无需重启（实时 serve dist）
+- 服务重启策略：代码改动 **`systemctl restart myfund.service`**（`Restart=always`）；**禁止** `kill` / nohup / bgjob 另起 8010。前端 build 无需重启（实时 serve dist）
+- 写 SQL 仍可用 sqlite3 风格（`?` / `INSERT OR IGNORE` / `||`）；新 DDL 进 `schema_mysql.py`，不要给 TEXT 列写字面量默认值（见 §8）
+
+## 7. 本地化测试方案（核心）
+
+日常单测**禁止打生产 RDS `myfund`**，也**不要**把全量套件默认打到远程 `myfund_test`（单次查询约 144ms，全量 30–60 分钟）。
+
+### 7.1 本机 MariaDB（默认）
+
+| 项 | 值 |
+|----|----|
+| 引擎 | 本机 MariaDB 10.11，`mariadb.service`，`127.0.0.1:3306` |
+| 测试库 / 账号 | `myfund_test_local` / `myfund_test@localhost`（仅本库权限） |
+| 密码 | `.env` 的 `MYFUND_TEST_LOCAL_PASSWORD`（及 `MYFUND_TEST_LOCAL_HOST/PORT/USER/NAME`），不入库 |
+| `sql_mode` 对齐 RDS | `ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION`，写在 `/etc/mysql/mariadb.conf.d/99-myfund-test.cnf` |
+| 连接层再叠 | `ANSI_QUOTES,PIPES_AS_CONCAT`（`db_engine.py` init_command） |
+
+```bash
+cd services/myfund
+./run_tests.sh                          # 默认本地 MariaDB；基线 57 模块 0 失败 ~91s
+./run_tests.sh tests/test_db_mysql.py   # 单文件
+```
+
+`run_tests.sh` 行为：
+
+- `DB_ENGINE=mysql`，未设 `MYFUND_TEST_REMOTE` 时注入 `MYFUND_TEST_LOCAL_*` → `MYFUND_DB_*`
+- `/tmp/myfund-run-tests.lock` **flock 串行**（并行会互相 TRUNCATE）
+- 套件启动时 `init_db()` **预热 schema 一次**（幂等 CREATE）；每模块子进程只 **TRUNCATE 清数据**，不 DROP/重建 24 表
+- 逐文件子进程隔离（不要 `unittest discover` 一次加载——连接配置会在 import 期打架）
+
+### 7.2 远程 RDS `myfund_test`（上线前最终兼容）
+
+```bash
+MYFUND_TEST_REMOTE=1 ./run_tests.sh     # 走 .env 的 RDS + 库名 myfund_test
+```
+
+日常勿打。用途：确认 MariaDB 10.11 与 RDS 8.0.28 方言/严格模式一致。
+
+### 7.3 基线
+
+| 门禁 | 结果 |
+|------|------|
+| 本地 `./run_tests.sh` | 57 模块 0 失败，约 91s |
+| `bash scripts/verify.sh --python-only` | `ruff_check=0`；`ruff format` 为既有债（不挡门禁） |
+
+偶发 fin-data MCP / automation summarize flake 与本迁移无关。
+
+## 8. 迁移踩坑（写代码时对照）
+
+| 现象 | 根因 | 处理 |
+|------|------|------|
+| 1101 `BLOB, TEXT, GEOMETRY or JSON column can't have a default value` | MySQL 8.0 禁止 TEXT 列字面量默认值 | schema 去掉 TEXT 默认 / 短列改 `VARCHAR` / 写入路径显式给值。`adapt_sql` 对 `DEFAULT ''` 会包成 `DEFAULT ('')`，新表仍优先不给 TEXT 默认 |
+| 1265 / 1292 / 1366 截断或非法值 | 严格模式把 `''` / `nan` / `inf` 写入 `DOUBLE` 当错误 | `quotes.py` / `fund_estimate.py` 的 `_num()` 拒绝空串与非有限数，存 **NULL** |
+| `\|\|` 拼接失败 | SQLite 字符串 `\|\|` ≠ MySQL（即便开了 `PIPES_AS_CONCAT`，字面量与标识符仍要稳） | `adapt_sql` 把 `\|\|` 改成 `CONCAT(...)` |
+| `?` vs `%s` | pymysql 用 `%s`；`LIKE '%stats%'` 的 `%` 会被当成占位符 | 先 `%` → `%%`，再 `?` → `%s` |
+| lastrowid 指到已删行 / 401 | 连接级 `insert_id()` 是 session 残留（TRUNCATE / INSERT IGNORE 后仍可能非 0） | 只用**本次 cursor** 的 `lastrowid` |
+| 死锁 1213 | InnoDB 事务交叉 | `_run` 遇 1213 rollback 后指数退避，最多 3 次 |
+| 远程全量极慢 | RDS RTT ~144ms/查询 | 日常走本机 MariaDB；远程仅最终兼容 |
+
+数据迁移脚本：`scripts/migrate_sqlite_to_mysql.py`（时间字段按 UTC+8h 校正）。存量 `data/myfund.db` 迁移后改名为 `.bak`，不删除。

@@ -77,7 +77,41 @@ curl -s :8010/api/health   # {status, frontend_build, ...}
 curl -s -o /dev/null -w "%{http_code}" https://myfund.work/
 ```
 
-## 8. 数据源铁律速查
+## 8. 存储引擎：MySQL 生产 / SQLite 回滚
+
+生产默认 `DB_ENGINE=mysql`，库名 `myfund`（阿里云 RDS MySQL 8.0.28）。凭据见 `.env` 的 `MYFUND_DB_*`（**禁止写入源码 / 日志 / 报告 / 文档**）。双引擎设计与本地测试方案见 `docs/myfund-architecture.md` §4 / §7；上线切换记录见 `docs/myfund-mysql-migration.md`。
+
+8010 由 **systemd** `myfund.service` 托管（`Restart=always`）。代码改动后 `systemctl restart myfund.service`。不要 `kill`，不要用 bgjob / nohup 再拉起第二个 uvicorn，否则会和 systemd 抢端口。
+
+日常单测默认打本机 MariaDB `myfund_test_local`（`./run_tests.sh`）。`MYFUND_TEST_REMOTE=1` 才打远程 RDS `myfund_test`（上线前兼容验证，全量 30–60 分钟，日常勿打）。**禁止**对生产库 `myfund` 跑测试。
+
+### 回滚到 SQLite
+
+1. `systemctl stop myfund`
+2. 若迁移后文件已改名为 `data/myfund.db.bak`：`mv data/myfund.db.bak data/myfund.db`
+3. `.env` 设 `DB_ENGINE=sqlite`（`DB_PATH` 默认 `data/myfund.db`）。`MYFUND_DB_*` 可留着备用，sqlite 路径不读它们。
+4. `systemctl start myfund`
+5. 确认：`curl -s 127.0.0.1:8010/api/health` 为 ok；`lsof -p $(systemctl show -p MainPID --value myfund) | grep myfund.db` 应看到 sqlite 文件；不应再有到 RDS `:3306` 的 ESTAB。
+
+最小 smoke（不写生产 MySQL）：
+
+```bash
+cd /root/workspace/ai-agent-platform/services/myfund
+DB_ENGINE=sqlite DB_PATH=/tmp/myfund-rollback-smoke.db MYFUND_ALLOW_DEV_SECRET=1 \
+  MYFUND_SCHEDULER_ENABLED=0 .venv/bin/python -c \
+  "from app.db import init_db, is_mysql; init_db(); assert not is_mysql(); print('sqlite-ok')"
+```
+
+### 再切回 MySQL
+
+1. `systemctl stop myfund`
+2. `.env` 设 `DB_ENGINE=mysql`（库名 `myfund`，不要用 `myfund_test`）
+3. `systemctl start myfund`
+4. `ss -tnp | grep 8010` 的进程应对 `:3306` 有连接；`data/myfund.db` 行数/体积不再增长。
+
+数据迁移脚本：`scripts/migrate_sqlite_to_mysql.py`（时间字段 UTC+8h）。存量 `data/myfund.db` 迁移后改名为 `data/myfund.db.bak`，不删除。测试默认写本机 `myfund_test_local`；远程只允许写 RDS 库 `myfund_test`。
+
+## 9. 数据源铁律速查
 
 - Tushare 基金代码一律 `{code}.OF`（**禁止**按 A 股规则判 SH/SZ——519981 会被误判 .SH）。
 - iFund detail `fund_type` 恒 `non_stock` 无区分度，权威类型在 `/api/fund/list` 的 `type`。

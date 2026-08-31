@@ -1,7 +1,7 @@
 # myfund 验收轮 C —— 后端安全修复 + 全新用户端到端走查
 
 - 日期：2026-08-26
-- 环境：127.0.0.1:8010（bgjob 托管 uvicorn），MYFUND_AGIM_ENABLED=1，JWT_SECRET 随机，FIN_DATA_BASE_URL=http://127.0.0.1:8000，DB_PATH=data/acceptance-c.db（全新库，避免与历史数据串扰）
+- 环境：127.0.0.1:8010（bgjob 托管 uvicorn），MYFUND_AGIM_ENABLED=1，JWT_SECRET 随机，FIN_DATA_BASE_URL=http://127.0.0.1:8000，`DB_PATH=data/acceptance-c.db`（**当时**独立 SQLite 全新库，避免与历史数据串扰）。**迁移后注记**：复跑等价路径用本机 MariaDB `myfund_test_local` 或临时库，勿再默认 `DB_PATH`；生产由 systemd 托管、读 MySQL `myfund`。本文件 10/10 结论不改写。
 - 结论：**10/10 PASS**，无 FAIL
 
 ## 1. 修复摘要（第 1 步）

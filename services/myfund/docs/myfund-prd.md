@@ -323,8 +323,10 @@ chat 模块从 agim 代码仓库抽取 **harness** 与 **loop** 工程的核心�
 └───────┬─────────┬────────┘
         │         │
    ┌────▼───┐  ┌──▼────────────────────┐
-   │ SQLite │  │ fin-data :8000 (只读调用)│ 行情/诊断/基金/搜索
+   │ MySQL  │  │ fin-data :8000 (只读调用)│ 行情/诊断/基金/搜索
+   │ (RDS)  │  │                        │
    └────────┘  └──┬────────────────────┘
+   （DB_ENGINE=sqlite 仅回滚）
                   │
         ┌─────────▼────────────┐
         │ agim CLI + bgjob       │ 生产 harness（进程外复用，只读 Loop 文件）
@@ -337,7 +339,7 @@ chat 模块从 agim 代码仓库抽取 **harness** 与 **loop** 工程的核心�
 | 组件 | 技术栈 | 职责 |
 |---|---|---|
 | services/myfund | FastAPI :8002 | 业务 API、鉴权、自选/自动化/订阅、chat 编排 |
-| SQLite | 单文件库 | user/watchlist_item/automation_task/message_channel/subscription/chat_session |
+| MySQL（默认） | 阿里云 RDS，库名 `myfund`，24 表 | user/watchlist_item/automation_task/message_channel/subscription/chat_session 等；`DB_ENGINE=sqlite` 仅回滚 |
 | APScheduler | 进程内调度 | 定时触发自动化任务 |
 | JWT | auth 库 | access token 签发/校验 |
 | apps/myfund-web | Vite SPA | 前端 UI（按第 4 章规范） |
@@ -354,7 +356,7 @@ chat 模块从 agim 代码仓库抽取 **harness** 与 **loop** 工程的核心�
 
 ## 9. 数据模型
 
-> 以下为 SQLite 逻辑模型（FastAPI + SQLAlchemy/Alembic 落地，字段为示意，最终以迁移为准）。
+> 以下为逻辑模型（字段为示意）。**迁移前**按 SQLite + 计划中的 SQLAlchemy/Alembic 描述；**现况**为 FastAPI + `schema_mysql.py` 24 表 + lifespan 幂等建表（无 Alembic），默认 MySQL，`DB_ENGINE=sqlite` 可回滚。权威 DDL 以 `app/schema_mysql.py` 为准。
 
 ### 9.1 user
 
@@ -477,7 +479,7 @@ chat 模块从 agim 代码仓库抽取 **harness** 与 **loop** 工程的核心�
 
 - **可用性**：核心读链路（看板行情）目标 p95 < 500ms（依赖 fin-data 缓存）。
 - **可观测**：结构化日志（含 request_id / user_id / bgjob_id），关键指标打点。
-- **可维护**：SQLite 迁移用 Alembic 版本化；后端代码分层（router / service / repository / model）。
+- **可维护**：建表由 lifespan `init_db()` 幂等执行（`schema_mysql.py`）；无 Alembic。双引擎兼容见 `docs/myfund-architecture.md`。后端代码分层（router / service / repository / model）。
 - **兼容性**：SPA 支持现代浏览器（Chrome/Edge/Safari 近两年版本）。
 
 ---
@@ -496,10 +498,10 @@ chat 模块从 agim 代码仓库抽取 **harness** 与 **loop** 工程的核心�
 
 ### M1 · 项目骨架与认证
 
-**范围**：services/myfund 骨架（FastAPI + SQLite + Alembic）、apps/myfund-web 骨架（Vite SPA）、JWT、注册登录（本地 + Google OAuth）、订阅基础字段。
+**范围**：services/myfund 骨架（FastAPI + MySQL 双引擎，无 Alembic；**迁移前**草案写 FastAPI + SQLite + Alembic）、apps/myfund-web 骨架（Vite SPA）、JWT、注册登录（本地 + Google OAuth）、订阅基础字段。
 
 **验收标准**
-1. 后端可启动于 :8002，SQLite 迁移可执行，`/openapi.json` 可用。
+1. 后端可启动于 :8002（**现况 8010**），`init_db()` 幂等建表（**迁移前**写「SQLite 迁移可执行」），`/openapi.json` 可用。
 2. 本地注册 → 登录 → 拿到 JWT → 访问受保护接口成功。
 3. Google OAuth 全链路可用；无/错 state 回调被拒绝（CSRF 校验生效）。
 4. 密码以 pbkdf2 哈希落库，库内无明文；JWT 过期后访问被拒。

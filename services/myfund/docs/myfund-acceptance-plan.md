@@ -22,7 +22,7 @@
 
 | 模块 | 覆盖内容（对照 PRD） | 说明 |
 |---|---|---|
-| M1 项目骨架与认证 | services/myfund 骨架（FastAPI + SQLite + Alembic）、JWT、注册/登录（本地 + Google OAuth）、订阅基础字段、health | 骨架可启动、认证全链路正确、安全项达标 |
+| M1 项目骨架与认证 | services/myfund 骨架（FastAPI + MySQL 双引擎，无 Alembic；**迁移前**草案：FastAPI + SQLite + Alembic）、JWT、注册/登录（本地 + Google OAuth）、订阅基础字段、health | 骨架可启动、认证全链路正确、安全项达标 |
 | M2 自选股/自选基金看板 | watchlist_item CRUD、添加弹窗联想搜索、批量实时行情、基金净值、删除/排序/分组、看板 UI 视觉 | 数据正确 + 批量限频 + 视觉符合第 4 章规范 |
 | M3 快速诊断 chat | chat_session/chat_message 模型、chat 编排（agim CLI + bgjob 调 harness）、个股/基金诊断、AI 报告展示 | **chat 若仍为降级态（未接真实 harness / 返回 mock 报告），整组标注「条件通过（降级态）」，逐项列出恢复条件，见 M3-09** |
 | 跨切面 | 限频规避、fund-dossier 禁用、端口基线、fin-data 不暴露公网 | 全轮贯穿，任一 fail 需阻断放行 |
@@ -37,11 +37,11 @@
 
 | 编号 | 验收标准（PRD 摘录） | 验证方法 | 预期结果 | 状态 |
 |---|---|---|---|---|
-| M1-01 | 「后端可启动于 :8002，SQLite 迁移可执行，`/openapi.json` 可用」（11 章 M1-1） | 启动 services/myfund 后执行：`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8010/health` 与 `curl -s http://127.0.0.1:8010/openapi.json \| head -c 500`；另检查 Alembic 迁移 `agim_exec: cd services/myfund && alembic upgrade head && alembic current` | health 返回 200（含服务名/版本/DB 连通状态）；openapi.json 返回 200 且含 auth/watchlist/chat 相关 path；迁移命令无报错、版本号对齐 |  |
+| M1-01 | 「后端可启动于 :8002，建表可执行，`/openapi.json` 可用」（11 章 M1-1；**迁移前**原文写 SQLite + Alembic） | 启动 services/myfund 后执行：`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8010/api/health` 与 `curl -s http://127.0.0.1:8010/openapi.json \| head -c 500`；确认 `init_db()` 幂等建表（无 Alembic；默认 MySQL，`DB_ENGINE=sqlite` 可回滚） | health 返回 200（含服务名/版本/DB 连通状态）；openapi.json 返回 200 且含 auth/watchlist/chat 相关 path；建表无报错 |  |
 | M1-02 | 「本地注册 → 登录 → 拿到 JWT → 访问受保护接口成功」（11 章 M1-2） | ① `curl -s -X POST http://127.0.0.1:8010/api/v1/auth/register -H 'Content-Type: application/json' -d '{"username":"atester","password":"Passw0rd123"}'`；② 同法 POST /auth/login 取 access_token；③ `curl -s http://127.0.0.1:8010/api/v1/watchlist/items -H "Authorization: Bearer $TOKEN"` | ① 201 且返回 user；② 200 返回 access（24h）+ refresh（30d）；③ 200 返回 JSON 数组（空列表亦可），非 401 |  |
 | M1-03 | 「错误密码/未知用户有明确错误提示」（3.3） | ① 用错误密码登录已注册用户；② 用不存在用户名登录；③ 用已注册 username 再次注册 | ① 401 + 明确 message（如「密码错误」）；② 401 + 明确 message（如「用户不存在」）；③ 409 + message（如「用户名已存在」），三处均非 500 |  |
 | M1-04 | 「JWT 过期后访问被拒」（11 章 M1-4；10.3 安全） | 用 pyjwt 本地生成一个 exp 已过去的 token（同 secret），`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8010/api/v1/watchlist/items -H "Authorization: Bearer $EXPIRED"`；另抽查正常 token 校验签名（篡改一位字符） | 过期 token → 401（含「token 过期/无效」类提示）；篡改 token → 401；正常 token → 200（对照 M1-02） |  |
-| M1-05 | 「密码以 pbkdf2 哈希落库，库内无明文」（11 章 M1-4；10.3「pbkdf2（sha256，≥260000 迭代）+ 随机盐」） | 注册测试用户后 `sqlite3 myfund.db "SELECT username, password_hash FROM user WHERE username='atester';"`；核对哈希格式与迭代数；再用 passlib/werkzeug `check_password_hash` 校验；全库 grep 确认无明文密码字段 | password_hash 形如 `pbkdf2:sha256:260000$<salt>$<hash>`（或等价 passlib 格式），迭代数 ≥260000，盐为随机值；库内无明文/弱哈希（md5/sha1）；校验函数对正确密码返回 True |  |
+| M1-05 | 「密码以 pbkdf2 哈希落库，库内无明文」（11 章 M1-4；10.3「pbkdf2（sha256，≥260000 迭代）+ 随机盐」） | 注册测试用户后查 `user.password_hash`（生产/测试：`mysql` 连 `myfund` / `myfund_test_local`；**迁移前**本条用 `sqlite3 myfund.db "SELECT …"`）；核对哈希格式与迭代数；再用 passlib/werkzeug `check_password_hash` 校验；全库 grep 确认无明文密码字段 | password_hash 形如 `pbkdf2:sha256:260000$<salt>$<hash>`（或等价 passlib 格式），迭代数 ≥260000，盐为随机值；库内无明文/弱哈希（md5/sha1）；校验函数对正确密码返回 True |  |
 | M1-06 | 「Google OAuth 全链路可用；无/错 state 回调被拒绝（CSRF 校验生效）」（11 章 M1-3；10.3） | 代码检查点：auth router 含 `/auth/google/login`、`/auth/google/callback`；未配置 GOOGLE_CLIENT_ID 时：`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8010/api/v1/auth/google/login`；配置后：带错误/缺失 state 访问 callback（`?code=x&state=wrong`） | 未配置凭据 → **501** + 明确提示「Google OAuth 未配置」；配置后正常链路走 302 到 Google；错误/缺失 state → 4xx 拒绝（CSRF 生效），不建号不登录 |  |
 | M1-07 | health/就绪探活（骨架可运维性，对照 10.4 可观测） | `curl -s http://127.0.0.1:8010/health`；观察响应字段与启动日志 | 200，返回 status=ok、版本、DB 连通；日志含结构化字段（request_id） |  |
 
@@ -49,7 +49,7 @@
 
 | 编号 | 验收标准（PRD 摘录） | 验证方法 | 预期结果 | 状态 |
 |---|---|---|---|---|
-| M2-01 | 自选股 CRUD：「添加/删除标的」「删除/排序/分组基本操作可用，数据正确持久化」（2.1；11 章 M2-4） | ① `POST /api/v1/watchlist/items` body `{"symbol":"sh600519","asset_type":"stock","name":"贵州茅台","market":"A"}`；② `GET` 列表；③ `PATCH /items/{id}` 改 sort_order；④ `DELETE /items/{id}`；⑤ 重启服务后再 GET | ① 201；② 列表含新项；③ 200 且顺序变化；④ 204；⑤ 重启后数据仍在（SQLite 持久化），删除项不复活 |  |
+| M2-01 | 自选股 CRUD：「添加/删除标的」「删除/排序/分组基本操作可用，数据正确持久化」（2.1；11 章 M2-4） | ① `POST /api/v1/watchlist/items` body `{"symbol":"sh600519","asset_type":"stock","name":"贵州茅台","market":"A"}`；② `GET` 列表；③ `PATCH /items/{id}` 改 sort_order；④ `DELETE /items/{id}`；⑤ 重启服务后再 GET | ① 201；② 列表含新项；③ 200 且顺序变化；④ 204；⑤ 重启后数据仍在（MySQL 持久化；**迁移前**本条写 SQLite），删除项不复活 |  |
 | M2-02 | 自选基金 CRUD（2.1「添加/删除标的」，M2-3「基金看板展示净值」） | 同上流程，`POST {"symbol":"510300.SH","asset_type":"fund","name":"沪深300ETF","market":"A"}`；基金详情入口返回净值（走 fund/nav 原子端点） | 基金项 CRUD 全通；详情/看板返回净值（单位净值/日期），非空非 500 |  |
 | M2-03 | 「添加标的弹窗支持代码/名称搜索（A 股/港股/美股/ETF/基金混输识别）」（11 章 M2-1；4.5 模态交互） | 前端添加弹窗依次输入：`600519`、`腾讯`、`00700`、`AAPL`、`510300`；观察联想候选；后端核对搜索接口入参（名称→代码反查走 `tushare/stock/basic` 等） | 五类输入均返回正确候选（A/港/美/ETF/基金均识别）；选中的 symbol 与资产类型正确写入 watchlist_item |  |
 | M2-04 | 去重（数据正确性，对照 9.2 symbol 唯一语义） | 对同一用户重复 `POST` 相同 symbol 两次；代码检查 repository 层唯一约束（user_id + symbol） | 第二次 409（或幂等返回已存在），列表无重复项；DB 层有唯一约束兜底 |  |

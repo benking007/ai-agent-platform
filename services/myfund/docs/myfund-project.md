@@ -32,15 +32,15 @@ myfund 是面向个人投资者的 AI 投研监控产品，构建于 ai-agent-pl
 apps/myfund-web (SPA, Vite + React)
    │ HTTPS/JSON (JWT Bearer)
 services/myfund (FastAPI :8010)        ← 业务 API / 鉴权 / 自选 / 自动化 / chat 编排
-   ├─ SQLite 单文件库 (data/myfund.db)   ← user / watchlist_item / automation_task /
-   │                                        message_channel / chat_session / subscription
+   ├─ MySQL 库 myfund（RDS；DB_ENGINE=sqlite 回滚 data/myfund.db.bak）
+   │     ← user / watchlist_item / automation_task / message_channel / chat_session / subscription
    └─ fin-data :8000 (数据源, 免鉴权仅本机)  ← 行情 / dossier / 基金 / 搜索
    └─ agim CLI + bgjob (chat 诊断引擎)      ← 进程外复用生产 AgentHarness（只读）
 ```
 
 | 组件 | 路径 | 说明 |
 |---|---|---|
-| 后端 | `services/myfund/` | FastAPI + SQLite + JWT；`app/main.py` 入口（lifespan 自动建表），模块：auth / watchlist / automation / channels / proxy / chat / config / db |
+| 后端 | `services/myfund/` | FastAPI + MySQL（`DB_ENGINE=sqlite` 可回滚）+ JWT；`app/main.py` 入口（lifespan 自动建表），模块：auth / watchlist / automation / channels / proxy / chat / config / db / db_engine / schema_mysql |
 | 前端 | `apps/myfund-web/` | Vite + React SPA；路由 /login /register / /chat /automations /settings；dev 代理 `/api → localhost:8010` |
 | chat 诊断入口 | `services/myfund/scripts/agim_ask.mjs` | standalone Node 脚本，直接 import agim 仓库 dist 产物（`dist/core/llm/registry.js` loadFromConfig + `dist/plugins/agents/agim-agent/factory.js` nativeAgentAdapter），复用生产 AgentHarness 装配，非交互单轮诊断 |
 | 数据源 | `services/fin_data`（:8000） | 行情/诊断/基金/搜索全部经它代理；不暴露公网 |
@@ -61,7 +61,8 @@ services/myfund (FastAPI :8010)        ← 业务 API / 鉴权 / 自选 / 自动
 | D7 | fund-dossier 禁用 | 上游 `composite/fund-dossier` 稳定 500；基金诊断用 fund/nav + fund/basic 拼装 |
 | D8 | AGIM_NODE 默认 bun | 本机 PATH 首位 node 为 /snap/bin/node，stdout 重定向到文件时静默零输出；bun 1.3.14 实测正常；部署差异可 `MYFUND_AGIM_NODE=node` 覆盖 |
 | D9 | Google OAuth 占位 | 未配置 GOOGLE_CLIENT_ID/SECRET 时返回 501；state/CSRF 与 302 逻辑已就绪，待真实凭据 |
-| D10 | SQLite 无 Alembic | 首次启动 lifespan 自动建表（幂等），替代 PRD 的 Alembic 迁移 |
+| D10 | 无 Alembic（迁移前 SQLite / 现 MySQL 同一策略） | 首次启动 lifespan 自动建表（幂等），替代 PRD 的 Alembic 迁移；现 DDL 在 `schema_mysql.py`（24 表） |
+| D22 | 默认 MySQL，SQLite 仅回滚 | 2026-08-31 生产切 RDS `myfund`；`db_engine.py` 双引擎 + `adapt_sql()`；本地测试走 MariaDB `myfund_test_local` |
 
 ## 4. 验收结论
 
@@ -116,7 +117,10 @@ bash deploy.sh systemd-install # 安装为 systemd 服务（Restart=always，Env
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 空 | 未配置时 Google OAuth 501 |
 | `GOOGLE_REDIRECT_URI` | `http://127.0.0.1:8010/api/auth/oauth/google/callback` | 与 config.py 默认一致 |
 | `JWT_SECRET` | dev 默认 | 生产必改（`openssl rand -hex 32`） |
-| `DB_PATH` | `services/myfund/data/myfund.db` | SQLite 路径 |
+| `DB_ENGINE` | `mysql` | `mysql`（生产）或 `sqlite`（回滚） |
+| `MYFUND_DB_*` | 见 `.env` | 生产库 `myfund`；密码不入库 |
+| `MYFUND_TEST_LOCAL_*` | 本机 MariaDB | `./run_tests.sh` 默认测试库 |
+| `DB_PATH` | `services/myfund/data/myfund.db` | 仅 `DB_ENGINE=sqlite` 回滚路径 |
 | `MYFUND_CHAT_RETRY_MAX` | `3` | 内层命令最大尝试次数（含首次） |
 | `MYFUND_CHAT_RETRY_BASE_BACKOFF` | `2` | 指数退避基数（秒） |
 | `MYFUND_CHAT_BREAKER_THRESHOLD` | `5` | 熔断阈值（连续失败次数） |
@@ -145,7 +149,7 @@ chat 启用三步：`agim start`（装 bgjob wrapper）→ `.env` 设 `MYFUND_AG
 - R09 真实 chat 全流程通过：POST 202 → bgjob 轮询 done（约 74s）→ 日志 `{"ok":true,"answer":…}` 含现价 1311.21、PE-TTM 20.13 等事实数据；越权隔离（R10）与输入边界（R11）全过。
 - 顺手项：`GET /api/chat/jobs/{id}` 增加 `answer` 字段（解析日志 JSON，无则 null），仅改 `app/chat.py`；重跑 R09 验证 answer 正常返回（str，653 字符，含价格/估值事实）。
 
-遗留观察：回归测试账号留在 `data/myfund.db`（可删库重建）；服务回归期间以 bgjob 守护运行、已停。
+遗留观察：回归测试账号当时留在 `data/myfund.db`（可删库重建）；**迁移后**生产数据在 MySQL `myfund`，该文件已备份为 `data/myfund.db.bak`。服务回归期间以 bgjob 守护运行、已停（现由 systemd 托管）。
 
 ## v1.2 自动化完整化与脚本化（2026-08-27）
 
@@ -222,3 +226,7 @@ chat 启用三步：`agim start`（装 bgjob wrapper）→ `.env` 设 `MYFUND_AG
 - 穿透体检 48 轮完整产出（3 只基金：总体结论 + 分项 + 组合级 + 数据缺口）
 - systemd 崩溃自启实测：kill → 3s 自动拉起（新 PID health ok）
 - 52w TTL：同标的 1h 内刷新 0 次上游调用
+
+## v1.4 存储层 SQLite → MySQL（2026-08-31）
+
+生产切到阿里云 RDS MySQL 8.0（库 `myfund`，24 表）。`app/db_engine.py` 提供 sqlite3 兼容 API + `adapt_sql()`；`DB_ENGINE=sqlite` 回滚到 `data/myfund.db.bak`。日常单测默认本机 MariaDB `myfund_test_local`（57 模块 / ~91s）；`MYFUND_TEST_REMOTE=1` 才打 RDS `myfund_test`。架构与踩坑见 `docs/myfund-architecture.md` §4 / §7 / §8；切换记录见 `docs/myfund-mysql-migration.md`。

@@ -1,7 +1,7 @@
 # myfund 验收轮 B — 稳定性与边界验收结果
 
 > 执行时间：2026-08-26 09:00–09:15（Asia/Shanghai）
-> 执行方式：uvicorn 127.0.0.1:8010（tmux 常驻，测完即停）+ httpx 脚本 + SQLite 查库
+> 执行方式：uvicorn 127.0.0.1:8010（tmux 常驻，测完即停）+ httpx 脚本 + 查库（**当时** SQLite；**迁移后**生产 MySQL / 测试本机 `myfund_test_local`。本文件结论不改写。）
 > 判定口径：PASS / FAIL（表格内逐项给出证据）
 > 改动边界：agim 仓库仅第 1 步回退；myfund 仅改 `app/chat.py`、`app/config.py`；未碰前端/fin_data；未执行 npm。
 
@@ -45,7 +45,7 @@
 | B09 | 重试验证 + 熔断 | AGIM_CLI_ENTRY 指向必败脚本（fake_agim_entry.mjs, exit 1）起服 | **PASS** | ① 任务日志含 attempt 1/3→failed(exit_code=1)→retry in 2s→2/3→retry in 4s→3/3→`all attempts exhausted, final status: failed`（≤3 次尝试，2s/4s 退避，最终 failed）；② 连续 5 个失败 job 后第 6 个 POST → **503**「服务暂不可用，请稍后再试」（未创建 job）；③ 冷却窗口（本测试用 MYFUND_CHAT_BREAKER_COOLDOWN=5 覆盖默认 60s，验证 env 覆盖能力）过后 POST → **202** 恢复 |
 | B10 | 回归：正常 chat（真实链路） | 恢复 AGIM_CLI_ENTRY 后 POST 一条真实消息 | **PASS** | **202** → 轮询 **done**，日志含 `"ok":true`（熔断恢复、全链路回归正常） |
 
-### 状态回写 DB 证据（sqlite3 chat_session）
+### 状态回写 DB 证据（当时 sqlite3 `chat_session`；迁移后同表在 MySQL）
 - B08 三任务 → `done`；B10 → `done`；B09 六个失败任务 → `failed`（不再停留 running 快照）。
 - 遗留：验收轮 A 期间两行（08:58）仍为 `running`（历史数据，轮询回写机制本轮起生效，未做历史回填——见遗留问题）。
 
@@ -55,5 +55,5 @@
 2. 熔断失败计数依赖轮询触达终态（无人轮询则不计入）——与「POST 侧熔断」的组合在真实场景足够，但非主动探测，特此说明。
 3. 历史 chat_session（验收轮 A 之前）未回填终态（本轮机制自生效起工作）。
 4. B09 熔断冷却以 `MYFUND_CHAT_BREAKER_COOLDOWN=5` 覆盖默认 60s 以控制验收时长；默认值 60s 已随代码生效。
-5. 验收产生的测试用户与 chat_session/automation 数据保留在 dev DB（`services/myfund/data/myfund.db`），如需清理可另行处理。
+5. 验收产生的测试用户与 chat_session/automation 数据当时保留在 dev SQLite（`services/myfund/data/myfund.db`）；**迁移后**该文件已备份为 `myfund.db.bak`，生产数据在 MySQL `myfund`。如需清理走测试库 TRUNCATE / 运维流程，勿对生产库乱删。
 6. 服务已停止、8010 已释放、tmux 会话已清理。

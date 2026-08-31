@@ -1,7 +1,7 @@
 # myfund 验收轮 A — 后端功能正确性验收结果
 
 > 执行时间：2026-08-26 08:46–09:06（Asia/Shanghai）
-> 执行方式：本机 curl 直连 + SQLite 查库 + 代码审查
+> 执行方式：本机 curl 直连 + 查库 + 代码审查（**当时**业务库为 SQLite `data/myfund.db`；**迁移后**生产为 MySQL `myfund`，查库改为 `mysql` 客户端 / 本机 `myfund_test_local`。本文件验收结论不改写。）
 > 服务启动：`uvicorn app.main:app --host 127.0.0.1 --port 8010`（tmux 常驻），
 >   env：`JWT_SECRET=<随机> MYFUND_AGIM_ENABLED=1 FIN_DATA_BASE_URL=http://127.0.0.1:8000`
 > 对照清单：`myfund-acceptance-plan.md`（验收轮 A 检查清单，29 项）
@@ -22,7 +22,7 @@
 | M1-02 | 注册→登录→JWT→受保护接口 | POST /api/auth/register、/login、GET /api/user/me | PASS | 注册 201 返回 user+token；登录 200 返回 JWT（HS256，7 天）；带 token 访问 /user/me 200 返回用户信息 |
 | M1-03 | 错误密码/未知用户/重复注册明确报错 | 错密码、不存在用户登录；重复注册 | PASS | 错密码 401「用户名或密码错误」；未知用户 401 同提示；重复注册 409「用户名已存在」，均非 500 |
 | M1-04 | JWT 过期/篡改被拒 | 用同 secret 构造 exp 已过期 token；篡改正常 token 末位字符 | PASS | 过期 token → 401「Token 已过期」；篡改 token → 401「Token 无效」；正常 token → 200 |
-| M1-05 | 密码 pbkdf2 加盐哈希落库，无明文 | sqlite3 查 user.password_hash | PASS | 形如 `pbkdf2_sha256$260000$<随机盐>$<sha256>`（修复后 260000 迭代，见修复清单；修复前为 120000）；全库无明文 |
+| M1-05 | 密码 pbkdf2 加盐哈希落库，无明文 | 当时 sqlite3 查 user.password_hash（迁移后等价：`SELECT username, password_hash FROM user WHERE username='atester'`） | PASS | 形如 `pbkdf2_sha256$260000$<随机盐>$<sha256>`（修复后 260000 迭代，见修复清单；修复前为 120000）；全库无明文 |
 | M1-06 | Google OAuth 占位（未配置 501） | GET /api/auth/oauth/google 及 callback | PASS | 均 501 + 明确提示「Google OAuth 未配置/未启用，第一期请用用户名密码」；代码含 state/CSRF 与 302 逻辑（配置后走 Google） |
 | M1-07 | health 可观测字段 | 观察 /api/health 字段 | PASS | status/service/fin_data_base_url/agim_enabled 齐全；uvicorn 访问日志正常 |
 
@@ -30,7 +30,7 @@
 
 | 编号 | 验收项 | 方法 | 结果 | 证据 / 备注 |
 |---|---|---|---|---|
-| M2-01 | 自选股 CRUD + 持久化 | POST/GET/DELETE /api/watchlist；重启后 GET | PASS | 添加 stock 201（sh600519 贵州茅台）；列表 200；DELETE 204；重复删除 404；重启服务后数据仍在（SQLite 持久化）。**注：后端无 sort_order 字段/PATCH 排序接口**（PRD 排序/分组未实现，建议立项） |
+| M2-01 | 自选股 CRUD + 持久化 | POST/GET/DELETE /api/watchlist；重启后 GET | PASS | 添加 stock 201（sh600519 贵州茅台）；列表 200；DELETE 204；重复删除 404；重启服务后数据仍在（当时 SQLite 持久化；迁移后同语义由 MySQL 承担）。**注：后端无 sort_order 字段/PATCH 排序接口**（PRD 排序/分组未实现，建议立项） |
 | M2-02 | 自选基金 CRUD + 净值 | 添加 fund 005827.OF；GET /api/dossier/fund/{code} | PASS | 添加 fund 201；dossier/fund 200 返回 nav（最新 unit_nav=1.5132，20260825）+ basic |
 | M2-03 | 添加弹窗搜索联想（代码/名称混输） | — | N/A | 前端交互项，本轮后端范围外（搜索走 fin-data stock/basic，不在本轮验证） |
 | M2-04 | 去重（409 + DB 唯一约束） | 同用户重复添加相同 symbol | PASS | 第二次 409「该标的已在自选列表中」；DB 有 UNIQUE(user_id,type,symbol) 兜底 |
