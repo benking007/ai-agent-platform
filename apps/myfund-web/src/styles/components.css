@@ -2962,8 +2962,8 @@ html[data-theme='dark'] .logo-domain {
 
 .todo-plan-idx.is-done {
   background: transparent;
-  color: var(--text-main);
-  border: 1.5px solid color-mix(in srgb, var(--text-main) 45%, transparent);
+  color: var(--success, #16a34a);
+  border: none;
 }
 
 .sr-only {
@@ -3255,4 +3255,38 @@ body.sidebar-drawer-open {
   .todo-plan-idx.is-running {
     animation: none !important;
   }
+}
+
+/* 系统维护页：强制深色 token，与 html[data-theme=dark] 对齐 */
+.maintenance-page {
+  --primary: #f4f4f5;
+  --primary-hover: #ffffff;
+  --on-primary: #111111;
+  --bg: #101010;
+  --card-bg: #1d1d1f;
+  --border: #363638;
+  --text-main: #eeeeef;
+  --text-strong: #ffffff;
+  --text-sub: #b4b4b8;
+  --text-muted: #85858c;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  color: var(--text-main);
+  padding: 24px;
+  text-align: center;
+}
+
+.maintenance-inner {
+  max-width: 420px;
+}
+
+.maintenance-inner .page-sub {
+  margin: 8px 0 28px;
+}
+
+.maintenance-retry {
+  min-width: 120px;
 }

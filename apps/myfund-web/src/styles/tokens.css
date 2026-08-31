@@ -46,6 +46,7 @@
   --gold-bg: #fff8e8;
   --gold-bg-strong: #fff3d6;
   --gold-fg: #8a6d3b;
+  --success: #16a34a;           /* 完成/成功（浅色主题） */
 
   /* 遮罩 / 骨架屏 */
   --overlay: rgba(177, 177, 177, 0.55);
@@ -109,6 +110,7 @@ html[data-theme='dark'] {
   --gold-bg: rgba(224, 184, 74, 0.16);
   --gold-bg-strong: rgba(224, 184, 74, 0.28);
   --gold-fg: #e8c96a;
+  --success: #4ade80;           /* 完成/成功（深色主题） */
   --overlay: rgba(0, 0, 0, 0.55);
   --overlay-strong: rgba(0, 0, 0, 0.48);
   --skel-from: #2a2a2c;
