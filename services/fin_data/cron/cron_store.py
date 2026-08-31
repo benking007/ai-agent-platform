@@ -183,6 +183,47 @@ SOURCE_SQLITE_FALLBACKS = {
 }
 
 BUILTIN_CRON_TASKS = {
+    # 盘中高频：*/N 会在 :00/:30 叠加（13:00 曾挤满 HTTP）。只改 minute，保持原频率。
+    "ths_flash": {
+        "label": "同花快讯",
+        "cron_expr": "3,13,23,33,43,53 * * * *",
+        "enabled": 1,
+    },
+    "yp_topic": {
+        "label": "优品题材",
+        "cron_expr": "4,19,34,49 * * * *",
+        "enabled": 1,
+    },
+    "xuangubao_pool": {
+        "label": "选股通全池",
+        "cron_expr": "6,25,44,59 * * * *",
+        "enabled": 1,
+    },
+    "eastmoney_org_trade": {
+        "label": "东财机构买卖",
+        "cron_expr": "8,33,58 * * * *",
+        "enabled": 1,
+    },
+    "emo_mover_interpret": {
+        "label": "情绪异动解读",
+        "cron_expr": "1,9,17,25,33,41,49,57 * * * *",
+        "enabled": 1,
+    },
+    "sentiment_popular": {
+        "label": "人气股",
+        "cron_expr": "11,41 * * * *",
+        "enabled": 1,
+    },
+    "health_probe": {
+        "label": "健康探针(local-only,5min)",
+        "cron_expr": "2,7,12,17,22,27,32,37,42,47,52,57 * * * *",
+        "enabled": 1,
+    },
+    "health_probe_full": {
+        "label": "健康探针(full+external,每小时)",
+        "cron_expr": "14 * * * *",
+        "enabled": 1,
+    },
     # APScheduler CronTrigger：0=周一。30 15 * * 0-4 = 北京时间周一至周五 15:30。
     "kline_stats": {
         "label": "红K线统计（T日15:30 UTC+8）",
@@ -317,17 +358,17 @@ BUILTIN_CRON_TASKS = {
     },
     "xtick_news": {
         "label": "XTick多源新闻（交易日盘中每10分钟）",
-        "cron_expr": "*/10 9-15 * * 0-4",
+        "cron_expr": "8,18,28,38,48,58 9-15 * * 0-4",
         "enabled": 1,
     },
     "xtick_limitboard": {
         "label": "XTick涨跌停/炸板（交易日盘中每5分钟）",
-        "cron_expr": "*/5 9-11,13-14 * * 0-4",
+        "cron_expr": "1,6,11,16,21,26,31,36,41,46,51,56 9-11,13-14 * * 0-4",
         "enabled": 1,
     },
     "xtick_emotion": {
         "label": "XTick打板情绪（交易日盘中每5分钟）",
-        "cron_expr": "*/5 9-11,13-14 * * 0-4",
+        "cron_expr": "4,9,14,19,24,29,34,39,44,49,54,59 9-11,13-14 * * 0-4",
         "enabled": 0,
     },
     "xtick_auction": {

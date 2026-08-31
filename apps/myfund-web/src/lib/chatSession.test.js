@@ -11,6 +11,8 @@ describe('resolveSendSessionId', () => {
     assert.equal(resolveSendSessionId(113, 112), 112);
     assert.equal(resolveSendSessionId(null, 112), 112);
     assert.equal(resolveSendSessionId(undefined, '112'), 112);
+    const sid = '550e8400-e29b-41d4-a716-446655440000';
+    assert.equal(resolveSendSessionId(113, sid), sid);
   });
 
   it('falls back to state when force is missing', () => {
@@ -31,6 +33,12 @@ describe('normalizeSessionId', () => {
   it('coerces valid ids to positive integers', () => {
     assert.equal(normalizeSessionId(12), 12);
     assert.equal(normalizeSessionId('12'), 12);
+  });
+
+  it('keeps uuid strings', () => {
+    const sid = '550e8400-e29b-41d4-a716-446655440000';
+    assert.equal(normalizeSessionId(sid), sid);
+    assert.equal(normalizeSessionId(sid.toUpperCase()), sid);
   });
 
   it('treats empty or invalid values as null', () => {

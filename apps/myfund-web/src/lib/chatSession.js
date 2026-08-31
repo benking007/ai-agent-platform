@@ -1,19 +1,26 @@
 /** 澄清卡回传优先用卡片绑定的 session，避免全局 state 与 URL 不同步时开新会话。 */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function resolveSendSessionId(stateSessionId, forceSessionId) {
   for (const raw of [forceSessionId, stateSessionId]) {
-    if (raw == null || raw === '') continue;
-    const n = Number(raw);
-    if (Number.isFinite(n) && n > 0) return n;
+    const sid = normalizeSessionId(raw);
+    if (sid != null) return sid;
   }
   return undefined;
 }
 
-/** URL / API / state 中的 session id 统一成 number；无效值归 null。 */
+/**
+ * URL / API / state 中的 session id：uuid 原样返回，旧数字 id 仍规范化为 number。
+ * 无效值归 null。
+ */
 export function normalizeSessionId(raw) {
   if (raw == null || raw === '') return null;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return null;
-  return n;
+  const s = String(raw).trim();
+  if (UUID_RE.test(s)) return s.toLowerCase();
+  const n = Number(s);
+  if (Number.isFinite(n) && n > 0 && Number.isInteger(n) && String(n) === s) return n;
+  if (Number.isFinite(n) && n > 0 && Number.isInteger(raw)) return n;
+  return null;
 }
 
 /**
