@@ -50,6 +50,13 @@ import {
   canRunAutomation,
   canRebuildAutomation,
   hasBuildingTasks,
+  hasRunWarning,
+  runWarningText,
+  runTaskId,
+  truncateRunWarning,
+  WARNING_TRUNCATE_CHARS,
+  fixScriptSuccessToast,
+  fixScriptErrorMessage,
 } from './automationUtils.js';
 
 describe('toSchedule / fromSchedule', () => {
@@ -335,6 +342,39 @@ describe('status + runs helpers', () => {
     assert.equal(formatRunTime(''), '—');
     const out = formatRunTime('2026-08-27T10:05:00+08:00');
     assert.match(out, /^\d{2}-\d{2} \d{2}:\d{2}$/);
+  });
+
+  it('detects success+warning as 预警, ignores other statuses', () => {
+    assert.equal(runWarningText({ warning: '  cron 漂移  ' }), 'cron 漂移');
+    assert.equal(runWarningText({ warning: '' }), '');
+    assert.equal(runWarningText({}), '');
+    assert.equal(hasRunWarning({ status: 'success', warning: 'cron 漂移' }), true);
+    assert.equal(hasRunWarning({ status: 'succeeded', warning: 'ok' }), true);
+    assert.equal(hasRunWarning({ status: 'success', warning: '  ' }), false);
+    assert.equal(hasRunWarning({ status: 'success' }), false);
+    assert.equal(hasRunWarning({ status: 'failed', warning: 'cron 漂移' }), false);
+    assert.equal(hasRunWarning({ status: 'waiting_user', warning: 'cron 漂移' }), false);
+    assert.equal(hasRunWarning({ status: 'running', warning: 'cron 漂移' }), false);
+  });
+
+  it('resolves fix-script task_id and toasts', () => {
+    assert.equal(runTaskId({ task_id: 12 }), 12);
+    assert.equal(runTaskId({ taskId: 8 }), 8);
+    assert.equal(runTaskId({ task_id: 0 }), 0);
+    assert.equal(runTaskId({}), null);
+    assert.equal(runTaskId({ task_id: '' }), null);
+    const long = 'x'.repeat(WARNING_TRUNCATE_CHARS + 8);
+    assert.equal(truncateRunWarning('短文'), '短文');
+    assert.equal(truncateRunWarning(long).endsWith('…'), true);
+    assert.ok(truncateRunWarning(long).length <= WARNING_TRUNCATE_CHARS + 1);
+    assert.equal(
+      fixScriptSuccessToast({ script: '/a/run.sh', backup: '/a/run.sh.bak' }),
+      '脚本已修复：/a/run.sh（备份 /a/run.sh.bak）',
+    );
+    assert.equal(fixScriptErrorMessage({ error: '权限不足' }), '权限不足');
+    assert.equal(fixScriptErrorMessage({ message: 'timeout' }), 'timeout');
+    assert.equal(fixScriptErrorMessage({ fixed: false }), '修复失败');
+    assert.equal(fixScriptErrorMessage(null), '修复失败');
   });
 });
 

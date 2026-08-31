@@ -504,3 +504,59 @@ export function runTaskDisplayName(run, translateLabel) {
 export function isConflictError(err) {
   return Number(err?.status) === 409;
 }
+
+/** 执行记录预警文案截断长度（列表/详情 hover 或点击展开全文） */
+export const WARNING_TRUNCATE_CHARS = 72;
+
+/** GET /runs 行上的 warning：空串视为无预警 */
+export function runWarningText(run) {
+  const raw = run?.warning;
+  if (raw == null) return '';
+  return String(raw).trim();
+}
+
+/** status=success 且 warning 非空 → 预警态（不改原有 status 徽章逻辑） */
+export function hasRunWarning(run) {
+  if (runStatusTone(run?.status) !== 'success') return false;
+  return Boolean(runWarningText(run));
+}
+
+/** 修复调度器接口用的 task_id：优先 run.task_id */
+export function runTaskId(run) {
+  const raw = run?.task_id ?? run?.taskId;
+  if (raw == null || raw === '') return null;
+  return raw;
+}
+
+export function truncateRunWarning(text, maxChars = WARNING_TRUNCATE_CHARS) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  const limit = Math.max(1, Number(maxChars) || WARNING_TRUNCATE_CHARS);
+  if (raw.length <= limit) return raw;
+  return `${raw.slice(0, limit).trimEnd()}…`;
+}
+
+export function fixScriptSuccessToast({ script, backup } = {}, translateLabel) {
+  const values = {
+    script: script == null ? '' : String(script),
+    backup: backup == null ? '' : String(backup),
+  };
+  if (translateLabel) {
+    return translateLabel('automations.fixScriptSuccess', values);
+  }
+  return `脚本已修复：${values.script}（备份 ${values.backup}）`;
+}
+
+export function fixScriptErrorMessage(respOrErr, translateLabel) {
+  const fallback = translateLabel
+    ? translateLabel('automations.fixScriptFailed')
+    : '修复失败';
+  if (respOrErr == null) return fallback;
+  if (typeof respOrErr === 'string') {
+    const trimmed = respOrErr.trim();
+    return trimmed || fallback;
+  }
+  const msg = respOrErr.error || respOrErr.message || '';
+  const trimmed = String(msg).trim();
+  return trimmed || fallback;
+}

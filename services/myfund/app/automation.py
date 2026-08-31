@@ -9,6 +9,7 @@
 - POST   /api/automations/runs/{run_id}/confirm 确认 waiting_user（可选 rerun）
 - POST   /api/automations/runs/{run_id}/proposal 采纳/忽略 waiting_proposal
 - POST   /api/automations/tasks/{task_id}/supplement 主动补充上下文（可选 rerun）
+- POST   /api/automations/tasks/{task_id}/fix-script 按最近预警修复 pipeline 脚本
 - POST   /api/automations/generate           生成详细任务 prompt（不落库）
 - GET    /api/automations/{id}               单条（仅本人）
 - POST   /api/automations                    创建任务（立即 201 status=building；prompt 可选）
@@ -425,6 +426,12 @@ class ProposalActionBody(BaseModel):
 class SupplementBody(BaseModel):
     content: str = Field(min_length=1, max_length=1000)
     rerun: bool = True
+
+
+class FixScriptBody(BaseModel):
+    """可选指定某次 run；默认取该任务最近一次 run 的 warning。"""
+
+    run_id: Optional[int] = None
 
 
 SUPPLEMENT_QUESTION = "【补充】"
@@ -1157,6 +1164,52 @@ async def supplement_task(
             schedule_execute_task(int(task_id), "supplement", user["id"], extra)
             rerun_started = True
     return _rerun_payload(body.rerun, rerun_started, skip_reason)
+
+
+@router.post("/tasks/{task_id}/fix-script")
+def fix_task_script_api(  # pylint: disable=import-outside-toplevel,too-many-return-statements
+    task_id: int,
+    body: Optional[FixScriptBody] = None,
+    user: dict = Depends(get_current_user),
+):
+    """按最近一次（或指定 run）预警，用 LLM 修复 pipeline 脚本并写回。"""
+    try:
+        with get_conn() as conn:
+            _get_task_or_404(conn, task_id, user["id"])
+            run_id = body.run_id if body is not None else None
+            if run_id is not None:
+                row = conn.execute(
+                    "SELECT warning FROM automation_run "
+                    "WHERE id = ? AND task_id = ? AND user_id = ?",
+                    (run_id, task_id, user["id"]),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT warning FROM automation_run "
+                    "WHERE task_id = ? AND user_id = ? "
+                    "ORDER BY id DESC LIMIT 1",
+                    (task_id, user["id"]),
+                ).fetchone()
+        warning = None
+        if row is not None:
+            keys = row.keys() if hasattr(row, "keys") else []
+            warning = row["warning"] if "warning" in keys else None
+        if not (warning or "").strip():
+            raise HTTPException(status_code=404, detail="无预警可修复")
+        from .scripts_runner import fix_task_script
+
+        result = fix_task_script(int(task_id), str(warning))
+        if not result.get("fixed"):
+            raise HTTPException(
+                status_code=500,
+                detail=str(result.get("error") or "修复失败"),
+            )
+        return result
+    except HTTPException:
+        raise
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.exception("fix-script failed task_id=%s", task_id)
+        raise HTTPException(status_code=500, detail=str(exc)[:300]) from exc
 
 
 @router.post("/generate")

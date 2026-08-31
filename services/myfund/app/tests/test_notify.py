@@ -1565,7 +1565,7 @@ class HumanizedNotificationTests(unittest.TestCase):
         self.assertFalse(
             _is_valid_output("数据已确认：现价 40.69 元。先读技能正文拿准确路径。\n技能已读。现在批量拉取技术因子。")
         )
-        self.assertFalse(_is_valid_output("# 结论\n现价 40.69 元。" * 2))  # 不足 200 字
+        self.assertTrue(_is_valid_output("# 结论\n现价 40.69 元。"))  # 短结论也是有效交付（不再按长度拒绝）
         self.assertTrue(
             _is_valid_output(
                 "# 结论\n现价 40.69 元（2026-08-27 收盘 +1.40%），未达任何买点档位，建议等回踩。\n"
@@ -1596,6 +1596,22 @@ class HumanizedNotificationTests(unittest.TestCase):
         self.assertEqual(payload["title"], "【完成】兴业银锡买点监控")
         self.assertIn("不建议现价追入", payload["body"])
         self.assertNotIn('{"ask_user"', payload["body"])
+
+    @patch("app.automation_runner._read_output_content", return_value=SAMPLE_MD)
+    @patch("app.automation_runner.invoke_agent", return_value={"ok": False, "answer": "", "error": "x"})
+    @patch("app.notify.send_notification")
+    def test_notify_run_result_warning_title_body(self, mock_send, _mock_invoke, _mock_read):
+        from app.automation_runner import _notify_run_result
+
+        task = {"id": 19, "user_id": 15, "name": "兴业银锡买点监控", "notify_channel": None}
+        _notify_run_result(
+            task, "success", 41, "x.md", "x.md", None, warning="脚本超时：行情接口",
+        )
+        payload = mock_send.call_args[0][2]
+        self.assertEqual(payload["title"], "【预警】兴业银锡买点监控")
+        self.assertIn("不建议现价追入", payload["body"])
+        self.assertIn("脚本超时", payload["body"])
+        self.assertIn("预警：", payload["body"])
 
     @patch("app.automation_runner.invoke_agent", return_value={"ok": True, "answer": "现价40.69元，未触及任何买点档位；距理想买点36.0-37.0元尚有约9%空间，距突破买点43.0元尚有5.7%。" + "补充说明：即便内容较长，也应完整输出不截断。" * 10, "error": ""})
     def test_summarize_for_push_uses_llm_rewrite(self, mock_invoke):

@@ -4,6 +4,7 @@ import AppShell from '../components/AppShell.jsx';
 import AutomationCreateWizard from '../components/AutomationCreateWizard.jsx';
 import AutomationDetailModal from '../components/AutomationDetailModal.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
+import { RunFixSchedulerButton, RunWarningBadge, RunWarningText } from '../components/RunWarningMark.jsx';
 import SupplementModal from '../components/SupplementModal.jsx';
 import TaskSchedulerModal from '../components/TaskSchedulerModal.jsx';
 import { automationsApi } from '../api/client.js';
@@ -16,6 +17,8 @@ import {
   canOpenAutomationDetail,
   canRebuildAutomation,
   canRunAutomation,
+  fixScriptErrorMessage,
+  fixScriptSuccessToast,
   formatRunTime,
   hasBuildingTasks,
   isBuilding,
@@ -26,6 +29,7 @@ import {
   runTaskDisplayName,
   runStatusLabel,
   runStatusTone,
+  runTaskId,
   runsPageOffset,
   scheduleText,
   shouldStopManualRunPoll,
@@ -56,6 +60,8 @@ export default function Automations() {
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState('');
   const [executingIds, setExecutingIds] = useState(() => new Set());
+  const [fixingRunId, setFixingRunId] = useState(null);
+  const [expandedWarningIds, setExpandedWarningIds] = useState(() => new Set());
   const pollTimersRef = useRef([]);
 
   const showToast = (text) => {
@@ -229,6 +235,37 @@ export default function Automations() {
         setDetail(null);
       },
     });
+  };
+
+  const toggleWarningExpand = (runId) => {
+    setExpandedWarningIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(runId)) next.delete(runId);
+      else next.add(runId);
+      return next;
+    });
+  };
+
+  const fixScheduler = async (run) => {
+    const taskId = runTaskId(run);
+    if (taskId == null) {
+      showToast(t('automations.fixScriptNoTask'));
+      return;
+    }
+    setFixingRunId(run.id);
+    try {
+      const data = await automationsApi.fixScript(taskId);
+      if (data?.fixed) {
+        showToast(fixScriptSuccessToast(data, t));
+        await loadRuns(runsPage);
+      } else {
+        showToast(fixScriptErrorMessage(data, t));
+      }
+    } catch (err) {
+      showToast(fixScriptErrorMessage(err, t));
+    } finally {
+      setFixingRunId(null);
+    }
   };
 
   const askDeleteRun = (run) => {
@@ -481,25 +518,33 @@ export default function Automations() {
                           </td>
                           <td>{formatRunTime(run.started_at)}</td>
                           <td>
-                            {needsAction ? (
-                              <button
-                                type="button"
-                                className={`auto-run-status is-${tone}`}
-                                onClick={() => {
-                                  const q = new URLSearchParams();
-                                  q.set('path', run.output_path);
-                                  if (run.id != null) q.set('run_id', String(run.id));
-                                  navigate(`/artifacts?${q.toString()}`);
-                                }}
-                              >
-                                {runStatusLabel(run.status, t)}
-                              </button>
-                            ) : (
-                              <span className={`auto-run-status is-${tone}`}>
-                                {(tone === 'running' || tone === 'muted') && <i />}
-                                {runStatusLabel(run.status, t)}
-                              </span>
-                            )}
+                            <div className="auto-run-status-wrap">
+                              {needsAction ? (
+                                <button
+                                  type="button"
+                                  className={`auto-run-status is-${tone}`}
+                                  onClick={() => {
+                                    const q = new URLSearchParams();
+                                    q.set('path', run.output_path);
+                                    if (run.id != null) q.set('run_id', String(run.id));
+                                    navigate(`/artifacts?${q.toString()}`);
+                                  }}
+                                >
+                                  {runStatusLabel(run.status, t)}
+                                </button>
+                              ) : (
+                                <span className={`auto-run-status is-${tone}`}>
+                                  {(tone === 'running' || tone === 'muted') && <i />}
+                                  {runStatusLabel(run.status, t)}
+                                </span>
+                              )}
+                              <RunWarningBadge run={run} />
+                            </div>
+                            <RunWarningText
+                              run={run}
+                              expanded={expandedWarningIds.has(run.id)}
+                              onToggle={() => toggleWarningExpand(run.id)}
+                            />
                           </td>
                           <td>
                             <span className="auto-output-name" title={run.output_path || ''}>
@@ -545,6 +590,11 @@ export default function Automations() {
                                   {t('automations.askUserSupplement')}
                                 </button>
                               )}
+                              <RunFixSchedulerButton
+                                run={run}
+                                fixing={fixingRunId === run.id}
+                                onFix={fixScheduler}
+                              />
                               <button
                                 type="button"
                                 className="btn-ghost"

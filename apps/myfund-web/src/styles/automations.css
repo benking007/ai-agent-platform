@@ -532,6 +532,62 @@
   color: var(--text-strong);
 }
 
+.auto-run-status-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.auto-status-badge.is-warning {
+  background: var(--gold);
+  color: var(--on-primary);
+}
+
+.auto-run-warning {
+  margin: 6px 0 0;
+  max-width: 280px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--gold-fg);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-run-warning.is-open {
+  white-space: pre-wrap;
+  overflow: visible;
+  text-overflow: unset;
+}
+
+.auto-run-warning-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  background: var(--gold-bg);
+  color: var(--gold-fg);
+}
+
+.auto-run-warning-card .auto-run-warning {
+  margin: 0;
+  max-width: 100%;
+}
+
+.auto-run-fix-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.auto-run-fix-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .auto-run-status {
   display: inline-flex;
   align-items: center;
@@ -614,6 +670,7 @@ button.auto-run-status {
 
 .auto-run-ops {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 

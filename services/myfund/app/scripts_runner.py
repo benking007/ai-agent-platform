@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# pylint: disable=missing-function-docstring,too-many-locals,broad-exception-caught
+# pylint: disable=import-outside-toplevel
 """任务脚本化通用调度：读 task.json → 跑 pipeline → 按命中/harness 决策。
 
 脚本协议：`python script.py --task-id N --date YYYY-MM-DD`，stdout 一行 JSON
@@ -9,9 +11,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -23,8 +27,13 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_SEC = 60
 DEFAULT_RETRY = 1
+FALLBACK_QUOTE_TIMEOUT_SEC = 8
 SNAPSHOT_HINT_PREFIX = "已提供数据快照(JSON)："
 SNAPSHOT_HINT_SUFFIX = "请基于快照分析，禁止重复抓取"
+# 数据阶段：脚本名含这些关键词则允许行情备用源降级
+_DATA_STAGE_KEYWORDS = ("fetch", "quote", "market", "data", "snapshot")
+_TENCENT_QT_URL = "https://qt.gtimg.cn/q="
+_QT_LINE_RE = re.compile(r'v_([^=\s]+)="([^"]*)"')
 
 
 def tasks_root() -> Path:
@@ -184,6 +193,168 @@ def _merge_snapshot(snapshot: dict, data: Any, stage: str) -> None:
         snapshot[Path(str(stage)).stem] = data
 
 
+def _is_data_stage(stage: str) -> bool:
+    """stage 名含 fetch/quote/market/data/snapshot 视为数据阶段（不区分大小写）。"""
+    name = str(stage or "").lower()
+    return any(key in name for key in _DATA_STAGE_KEYWORDS)
+
+
+def _param_symbols(params: dict) -> list:
+    """从 params.symbols 取出代码列表；缺失或空则返回 []。"""
+    raw = (params or {}).get("symbols")
+    if isinstance(raw, (list, tuple)):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    if isinstance(raw, str) and raw.strip():
+        text = raw.strip()
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError):
+            parsed = None
+        if isinstance(parsed, list):
+            return [str(x).strip() for x in parsed if str(x).strip()]
+        return [part.strip() for part in text.split(",") if part.strip()]
+    return []
+
+
+def _guess_quote_market(symbol: str, market: Optional[str]) -> str:
+    """优先用 market 参数，否则按代码形态猜 A / HK / US。"""
+    raw = (market or "").strip().upper()
+    alias = {"HK": "HK", "HKG": "HK", "US": "US", "USA": "US",
+             "A": "A", "CN": "A", "ASHARE": "A", "CN-A": "A"}
+    if raw in alias:
+        return alias[raw]
+    s = (symbol or "").strip()
+    low = s.lower()
+    guessed = "A"
+    if low.startswith("hk") or low.endswith(".hk"):
+        guessed = "HK"
+    elif low.startswith("us") and len(low) > 2:
+        guessed = "US"
+    else:
+        body = s.split(".", 1)[0]
+        letters = "".join(ch for ch in body if ch.isalpha())
+        digits = "".join(ch for ch in body if ch.isdigit())
+        if letters and not digits:
+            guessed = "US"
+        elif len(digits) in (4, 5) and not letters:
+            guessed = "HK"
+    return guessed
+
+
+def _a_share_qt_code(body: str) -> str:
+    """6 位 A 股数字码 → sh/sz/bj 前缀。"""
+    digits = "".join(ch for ch in body if ch.isdigit())
+    if len(digits) >= 6:
+        digits = digits[-6:]
+    elif digits:
+        digits = digits.zfill(6)
+    else:
+        return ""
+    if digits[0] in "569":
+        return f"sh{digits}"
+    if digits[0] in "48":
+        return f"bj{digits}"
+    return f"sz{digits}"
+
+
+def _prefixed_qt_code(symbol: str) -> str:
+    """已带 sh/sz/bj/hk/us 前缀则规范化后返回，否则空串。"""
+    s = (symbol or "").strip()
+    low = s.lower()
+    if low.startswith(("sh", "sz", "bj")):
+        return low
+    if low.startswith("hk"):
+        digits = "".join(ch for ch in low[2:] if ch.isdigit())
+        return f"hk{digits.zfill(5)}" if digits else low
+    if low.startswith("us") and len(s) > 2:
+        return "us" + s[2:]
+    return ""
+
+
+def _tencent_qt_code(symbol: str, market: Optional[str]) -> str:
+    """腾讯 qt 前缀：A 股 sh/sz（北交 bj）、港股 hk、美股 us。"""
+    s = (symbol or "").strip()
+    if not s:
+        return ""
+    prefixed = _prefixed_qt_code(s)
+    if prefixed:
+        return prefixed
+    mkt = _guess_quote_market(s, market)
+    body = s.split(".", 1)[0]
+    if mkt == "HK":
+        digits = "".join(ch for ch in body if ch.isdigit())
+        return f"hk{digits.zfill(5)}" if digits else ""
+    if mkt == "US":
+        ticker = body[2:] if body.lower().startswith("us") else body
+        return f"us{ticker}"
+    return _a_share_qt_code(body)
+
+
+def _parse_tencent_qt_body(text: str, code_to_symbol: dict) -> dict:
+    """解析 qt.gtimg.cn 文本行为 {code: {price, name, change_pct}}。"""
+    out: dict = {}
+    for match in _QT_LINE_RE.finditer(text or ""):
+        qt_code = match.group(1)
+        fields = match.group(2).split("~")
+        if len(fields) < 4:
+            continue
+        name = fields[1] if len(fields) > 1 else ""
+        try:
+            price = float(fields[3])
+        except (TypeError, ValueError):
+            continue
+        if price <= 0:
+            continue
+        change_pct = None
+        if len(fields) > 32:
+            try:
+                change_pct = float(fields[32])
+            except (TypeError, ValueError):
+                change_pct = None
+        if change_pct is None and len(fields) > 4:
+            try:
+                prev = float(fields[4])
+            except (TypeError, ValueError):
+                prev = 0.0
+            if prev:
+                change_pct = round((price - prev) / prev * 100.0, 4)
+        key = code_to_symbol.get(qt_code, qt_code)
+        out[key] = {"price": price, "name": name, "change_pct": change_pct}
+    return out
+
+
+def _fetch_fallback_quotes(symbols: list, market: Optional[str]) -> dict:
+    """腾讯 qt 直连兜底行情（无需 key）；失败返回空 dict。"""
+    code_to_symbol: dict[str, str] = {}
+    codes: list[str] = []
+    for raw in symbols or []:
+        sym = str(raw).strip()
+        if not sym:
+            continue
+        code = _tencent_qt_code(sym, market)
+        if not code or code in code_to_symbol:
+            continue
+        code_to_symbol[code] = sym
+        codes.append(code)
+    if not codes:
+        return {}
+    url = _TENCENT_QT_URL + ",".join(codes)
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "Mozilla/5.0 myfund-fallback"}
+        )
+        with urllib.request.urlopen(req, timeout=FALLBACK_QUOTE_TIMEOUT_SEC) as resp:
+            raw = resp.read()
+        text = raw.decode("gbk", errors="replace") if isinstance(raw, bytes) else str(raw)
+    except Exception as exc:
+        logger.warning("fallback quotes failed url=%s err=%s", url, exc)
+        return {}
+    parsed = _parse_tencent_qt_body(text, code_to_symbol)
+    if not parsed:
+        logger.warning("fallback quotes empty parse url=%s", url)
+    return parsed
+
+
 def _snapshot_hint(snapshot: dict) -> str:
     blob = json.dumps(_trim_snapshot_for_llm(snapshot), ensure_ascii=False)
     return f"{SNAPSHOT_HINT_PREFIX}{blob}，{SNAPSHOT_HINT_SUFFIX}"
@@ -262,7 +433,260 @@ def _is_hard_condition(pkg: dict) -> bool:
     return not bool(pkg.get("needs_harness"))
 
 
-def run_task_with_scripts(
+def _read_last_output_text(pkg_dir: str) -> str:
+    """读 .last_output.json 原文；缺失或读失败返回空串。"""
+    if not pkg_dir:
+        return ""
+    path = Path(pkg_dir) / ".last_output.json"
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _compose_script_error_prompt(  # pylint: disable=import-outside-toplevel
+    task: dict,
+    extra_prompt: Optional[str],
+    stage: str,
+    error: str,
+    snapshot_text: str,
+) -> str:
+    """compose_final_prompt + 调度器脚本执行错误说明（stage / error / 快照）。"""
+    from .automation_runner import compose_final_prompt
+
+    prompt = compose_final_prompt(task)
+    extra = (extra_prompt or "").strip()
+    if extra:
+        prompt = f"{prompt}\n\n{extra}"
+    snap = (snapshot_text or "").strip() or "{}"
+    return (
+        f"{prompt}\n\n"
+        "## 调度器脚本执行错误说明\n"
+        f"- stage: {stage}\n"
+        f"- error: {error}\n"
+        f"- 快照:\n{snap}"
+    )
+
+
+def _run_executor_after_script_error(  # pylint: disable=too-many-arguments,too-many-locals,import-outside-toplevel
+    *,
+    task: dict,
+    extra_prompt: Optional[str],
+    pkg: dict,
+    pkg_dir: str,
+    snapshot: dict,
+    stage: str,
+    error: str,
+    uid: int,
+) -> dict:
+    """脚本失败后走 executor：成功返回 {ok, content, result, prompt}，失败返回 {ok, error}。"""
+    from .automation_runner import _is_valid_output, _summarize_error, invoke_agent
+
+    snapshot_text = _read_last_output_text(pkg_dir)
+    if not snapshot_text:
+        snapshot_text = json.dumps(
+            {**snapshot, "error": error, "stage": stage},
+            ensure_ascii=False,
+            indent=2,
+        )
+    prompt = _compose_script_error_prompt(
+        task, extra_prompt, stage, error, snapshot_text
+    )
+    role = str(pkg.get("harness_role") or "executor")
+    result = invoke_agent(prompt, backend="flash", role=role, user_id=uid)
+    if not (result.get("ok") and result.get("answer")):
+        return {
+            "ok": False,
+            "error": _summarize_error(str(result.get("error") or "无 answer")),
+        }
+    content = str(result["answer"])
+    if not _is_valid_output(content):
+        return {
+            "ok": False,
+            "error": "执行未产出有效结论（数据链路超时或输出为过程占位说明），本次不推送成功摘要",
+        }
+    return {"ok": True, "content": content, "result": result, "prompt": prompt}
+
+
+def _compose_judge_error_prompt(
+    task: dict,
+    extra_prompt: Optional[str],
+    judge_error: str,
+    judge_raw: str,
+) -> str:
+    """compose_final_prompt + 条件判定执行失败说明（error / 判定原文）。"""
+    from .automation_runner import compose_final_prompt
+
+    prompt = compose_final_prompt(task)
+    extra = (extra_prompt or "").strip()
+    if extra:
+        prompt = f"{prompt}\n\n{extra}"
+    raw = (judge_raw or "").strip() or "(空)"
+    return (
+        f"{prompt}\n\n"
+        "## 条件判定执行失败说明\n"
+        "判定阶段未能得到有效命中结果，请基于已有快照产出报告，并说明判定缺失。\n"
+        f"- error: {judge_error}\n"
+        f"- 判定原文:\n{raw}"
+    )
+
+
+def _run_executor_after_judge_error(  # pylint: disable=too-many-arguments
+    *,
+    task: dict,
+    extra_prompt: Optional[str],
+    pkg: dict,
+    snapshot: dict,
+    judge_error: str,
+    judge_raw: str,
+    uid: int,
+) -> dict:
+    """judge 失败后走 executor：成功返回 {ok, content, result, prompt}。"""
+    from .automation_runner import _is_valid_output, _summarize_error, invoke_agent
+
+    prompt = _compose_judge_error_prompt(task, extra_prompt, judge_error, judge_raw)
+    if snapshot:
+        prompt = f"{prompt}\n\n{_snapshot_hint(snapshot)}"
+    role = str(pkg.get("harness_role") or "executor")
+    result = invoke_agent(prompt, backend="flash", role=role, user_id=uid)
+    if not (result.get("ok") and result.get("answer")):
+        return {
+            "ok": False,
+            "error": _summarize_error(str(result.get("error") or "无 answer")),
+        }
+    content = str(result["answer"])
+    if not _is_valid_output(content):
+        return {
+            "ok": False,
+            "error": "执行未产出有效结论（数据链路超时或输出为过程占位说明），本次不推送成功摘要",
+        }
+    return {"ok": True, "content": content, "result": result, "prompt": prompt}
+
+
+def _strip_script_fence(text: str) -> str:
+    """去掉 LLM 可能包的 markdown 代码围栏。"""
+    raw = (text or "").strip()
+    if not raw.startswith("```"):
+        return raw
+    lines = raw.splitlines()
+    if lines and lines[0].startswith("```"):
+        lines = lines[1:]
+    if lines and lines[-1].strip() == "```":
+        lines = lines[:-1]
+    return "\n".join(lines).strip()
+
+
+def _pick_script_to_fix(pkg: dict) -> Optional[Path]:
+    """优先 .last_output.json 的 stage，否则 pipeline 首个存在的脚本。"""
+    pkg_dir = Path(str(pkg.get("_dir") or ""))
+    scripts_dir = pkg_dir / "scripts"
+    last = pkg_dir / ".last_output.json"
+    stage = None
+    if last.is_file():
+        try:
+            obj = json.loads(last.read_text(encoding="utf-8"))
+            stage = obj.get("stage") if isinstance(obj, dict) else None
+        except (ValueError, OSError):
+            stage = None
+    if stage:
+        cand = scripts_dir / Path(str(stage)).name
+        if cand.is_file():
+            return cand
+    pipeline = pkg.get("pipeline") or []
+    if not isinstance(pipeline, list):
+        pipeline = []
+    for item in pipeline:
+        cand = scripts_dir / Path(str(item)).name
+        if cand.is_file():
+            return cand
+    if scripts_dir.is_dir():
+        pys = sorted(p for p in scripts_dir.glob("*.py") if p.is_file())
+        if pys:
+            return pys[0]
+    return None
+
+
+def _collect_scripts_text(pkg: dict) -> str:
+    """拼接 scripts/ 下 pipeline 脚本全文，供修复 LLM 使用。"""
+    pkg_dir = Path(str(pkg.get("_dir") or ""))
+    scripts_dir = pkg_dir / "scripts"
+    pipeline = pkg.get("pipeline") or []
+    if not isinstance(pipeline, list):
+        pipeline = []
+    parts: list[str] = []
+    seen: set[str] = set()
+    names = [Path(str(s)).name for s in pipeline] if pipeline else []
+    if not names and scripts_dir.is_dir():
+        names = [p.name for p in sorted(scripts_dir.glob("*.py"))]
+    for name in names:
+        if name in seen:
+            continue
+        seen.add(name)
+        path = scripts_dir / name
+        if not path.is_file():
+            continue
+        try:
+            body = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        parts.append(f"# === {name} ===\n{body}")
+    return "\n\n".join(parts)
+
+
+def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=import-outside-toplevel
+    """根据预警用 LLM 修复 pipeline 脚本；写回前备份为 {name}.bak.{ts}。"""
+    from .automation_runner import invoke_agent
+
+    pkg = load_task_package(task_id)
+    if pkg is None:
+        return {
+            "fixed": False,
+            "script": "",
+            "backup": "",
+            "error": "任务包不存在",
+        }
+    target = _pick_script_to_fix(pkg)
+    if target is None:
+        return {
+            "fixed": False,
+            "script": "",
+            "backup": "",
+            "error": "无脚本可修复",
+        }
+    scripts_blob = _collect_scripts_text(pkg)
+    prompt = (
+        "你是任务脚本修复器。请根据调度器预警修复脚本，"
+        "只输出修复后的完整脚本正文，不要 Markdown 围栏，不要解释。\n\n"
+        f"【预警】\n{warning}\n\n"
+        f"【目标脚本】{target.name}\n\n"
+        f"【pipeline 脚本全文】\n{scripts_blob}"
+    )
+    result = invoke_agent(prompt, backend="flash", role="executor")
+    content = _strip_script_fence(str(result.get("answer") or ""))
+    if not content:
+        return {
+            "fixed": False,
+            "script": target.name,
+            "backup": "",
+            "error": "模型未产出脚本",
+        }
+    ts = datetime.now().strftime("%Y%m%d%H%M%S")
+    backup = target.with_name(f"{target.name}.bak.{ts}")
+    original = target.read_text(encoding="utf-8")
+    backup.write_text(original, encoding="utf-8")
+    if not content.endswith("\n"):
+        content = content + "\n"
+    target.write_text(content, encoding="utf-8")
+    return {
+        "fixed": True,
+        "script": target.name,
+        "backup": str(backup),
+    }
+
+
+def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-statements,too-many-branches,too-many-statements,import-outside-toplevel
     task_id: int,
     trigger: str,
     extra_prompt: Optional[str] = None,
@@ -298,7 +722,9 @@ def run_task_with_scripts(
     charge_prompt = ""
     charge_answer = ""
 
-    def _finish(st: str, err: Optional[str], notify: bool) -> dict:
+    def _finish(
+        st: str, err: Optional[str], notify: bool, warn: Optional[str] = None
+    ) -> dict:
         finished_at = _now_text()
         run_id = _insert_run(
             task_id=int(task_id),
@@ -311,6 +737,7 @@ def run_task_with_scripts(
             output_name=output_name,
             error=err,
             task_name=task_name,
+            warning=warn,
         )
         if st == "success" and charge_result and charge_answer:
             charge_automation_run(
@@ -323,7 +750,7 @@ def run_task_with_scripts(
             )
         if notify and task is not None:
             _notify_run_result(
-                task, st, run_id, output_path, output_name, err
+                task, st, run_id, output_path, output_name, err, warning=warn
             )
         return {
             "skipped": False,
@@ -332,6 +759,7 @@ def run_task_with_scripts(
             "output_name": output_name,
             "output_path": output_path,
             "error": err,
+            "warning": warn,
         }
 
     pkg = load_task_package(task_id)
@@ -358,6 +786,31 @@ def run_task_with_scripts(
     pipeline = pkg.get("pipeline") or []
     if not isinstance(pipeline, list):
         pipeline = []
+    run_warning: Optional[str] = None
+
+    def _finish_from_executor(exec_out: dict, warning: str) -> dict:
+        """预警流共用收尾：executor 成功则写产物 + success/warning。"""
+        nonlocal charge_result, charge_prompt, charge_answer
+        nonlocal output_name, output_path, error
+        if not exec_out.get("ok"):
+            return _finish(
+                "failed",
+                str(exec_out.get("error") or error or "执行失败"),
+                notify=True,
+            )
+        charge_result = exec_out.get("result")
+        charge_prompt = str(exec_out.get("prompt") or "")
+        charge_answer = str(exec_out.get("content") or "")
+        content = charge_answer
+        stem = f"{_safe_artifact_stem(task.get('name') or '任务')}_{_stamp(started)}"
+        try:
+            art = write_artifact(uid, stem, content, "md")
+            output_name = art.get("name") or f"{stem}.md"
+            output_path = art.get("path") or output_name
+        except Exception as exc:
+            error = _summarize_error(f"产物写入失败: {exc}")
+            return _finish("failed", error, notify=True)
+        return _finish("success", None, notify=True, warn=warning)
 
     for stage in pipeline:
         script_path = resolve_script(pkg, str(stage))
@@ -377,9 +830,43 @@ def run_task_with_scripts(
         )
         if not result.get("ok"):
             error = _summarize_error(str(result.get("error") or "脚本失败"))
-            _write_last_output(pkg_dir, {**snapshot, "error": error, "stage": str(stage)})
-            notify = not _is_hard_condition(pkg)
-            return _finish("failed", error, notify=notify)
+            stage_name = str(stage)
+            symbols = _param_symbols(params)
+            tried_fallback = False
+            fallback_quotes: dict = {}
+            # 数据阶段失败：尝试腾讯 qt 备用源降级，成功则继续 pipeline
+            if _is_data_stage(stage_name) and symbols:
+                tried_fallback = True
+                fallback_quotes = _fetch_fallback_quotes(
+                    symbols, params.get("market")
+                )
+            if fallback_quotes:
+                snapshot["quotes_fallback"] = fallback_quotes
+                snapshot["data_warning"] = (
+                    f"{stage_name} 执行失败已降级备用源：{error[:200]}"
+                )
+                run_warning = snapshot["data_warning"]
+                _write_last_output(pkg_dir, snapshot)
+                continue
+            _write_last_output(
+                pkg_dir, {**snapshot, "error": error, "stage": stage_name}
+            )
+            # 非数据阶段 / 无 symbols / 兜底失败：走现有预警流
+            if tried_fallback:
+                warning = f"{error}；备用源降级也失败"[:500]
+            else:
+                warning = (error or "")[:500]
+            exec_out = _run_executor_after_script_error(
+                task=task,
+                extra_prompt=extra_prompt,
+                pkg=pkg,
+                pkg_dir=pkg_dir,
+                snapshot=snapshot,
+                stage=stage_name,
+                error=error,
+                uid=uid,
+            )
+            return _finish_from_executor(exec_out, warning)
         _merge_snapshot(snapshot, result.get("data"), str(stage))
         _write_last_output(pkg_dir, snapshot)
 
@@ -395,11 +882,7 @@ def run_task_with_scripts(
             f"{_snapshot_hint(snapshot)}"
         )
         verdict = invoke_agent(judge_prompt, backend="flash", role="judge", user_id=uid)
-        if not verdict.get("ok"):
-            error = _summarize_error(str(verdict.get("error") or "judge 失败"))
-            notify = not _is_hard_condition(pkg)
-            return _finish("failed", error, notify=notify)
-        if verdict.get("answer"):
+        if verdict.get("ok") and verdict.get("answer"):
             try:
                 judge_started_at = started_at or str(time.time())
                 charge_llm_result(
@@ -412,13 +895,37 @@ def run_task_with_scripts(
                 logger.exception(
                     "charge judge points failed task_id=%s user_id=%s", task_id, uid
                 )
-        parsed_hit = _parse_judge_hit(str(verdict.get("answer") or ""))
-        if parsed_hit is None or not parsed_hit:
-            return _finish("success", None, notify=False)
+        parsed_hit = (
+            _parse_judge_hit(str(verdict.get("answer") or ""))
+            if verdict.get("ok")
+            else None
+        )
+        # judge 调用失败或判定无法解析：走预警流，不再 failed
+        if not verdict.get("ok") or parsed_hit is None:
+            judge_raw = str(verdict.get("answer") or "")
+            if verdict.get("ok"):
+                error = _summarize_error(
+                    f"判定结果无法解析: {judge_raw[:200]}"
+                )
+            else:
+                error = _summarize_error(str(verdict.get("error") or "judge 失败"))
+            warning = (error or "")[:500]
+            exec_out = _run_executor_after_judge_error(
+                task=task,
+                extra_prompt=extra_prompt,
+                pkg=pkg,
+                snapshot=snapshot,
+                judge_error=error,
+                judge_raw=judge_raw,
+                uid=uid,
+            )
+            return _finish_from_executor(exec_out, warning)
+        if not parsed_hit:
+            return _finish("success", None, notify=False, warn=run_warning)
         hit = True
 
     if not hit:
-        return _finish("success", None, notify=False)
+        return _finish("success", None, notify=False, warn=run_warning)
 
     if pkg.get("needs_harness"):
         prompt = compose_final_prompt(task)
@@ -451,4 +958,4 @@ def run_task_with_scripts(
         error = _summarize_error(f"产物写入失败: {exc}")
         return _finish("failed", error, notify=True)
 
-    return _finish(status, None, notify=True)
+    return _finish(status, None, notify=True, warn=run_warning)

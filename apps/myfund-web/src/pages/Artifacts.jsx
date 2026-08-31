@@ -5,13 +5,18 @@ import remarkGfm from 'remark-gfm';
 import AppShell from '../components/AppShell.jsx';
 import RunConfirmCard from '../components/RunConfirmCard.jsx';
 import RunProposalCard from '../components/RunProposalCard.jsx';
+import { RunFixSchedulerButton, RunWarningBadge, RunWarningText } from '../components/RunWarningMark.jsx';
 import { artifactsApi, automationsApi } from '../api/client.js';
 import {
   artifactOutputName,
+  fixScriptErrorMessage,
+  fixScriptSuccessToast,
+  hasRunWarning,
   isWaitingProposal,
   isWaitingUser,
   normalizeRunPending,
   normalizeRunProposal,
+  runTaskId,
   stripAskUserBlock,
   stripProposalBlock,
 } from '../lib/automationUtils.js';
@@ -224,6 +229,8 @@ export default function Artifacts() {
   const dragStartRef = useRef({ x: 0, w: ART_TREE_DEFAULT });
   const [confirmRun, setConfirmRun] = useState(null);
   const [toast, setToast] = useState('');
+  const [fixingRunId, setFixingRunId] = useState(null);
+  const [warningExpanded, setWarningExpanded] = useState(false);
 
   const runIdQuery = useMemo(
     () => readArtifactsRunIdQuery(location.search),
@@ -234,6 +241,27 @@ export default function Artifacts() {
     setToast(text);
     window.setTimeout(() => setToast(''), 2800);
   }, []);
+
+  const fixScheduler = useCallback(async (run) => {
+    const taskId = runTaskId(run);
+    if (taskId == null) {
+      showToast(t('automations.fixScriptNoTask'));
+      return;
+    }
+    setFixingRunId(run.id);
+    try {
+      const data = await automationsApi.fixScript(taskId);
+      if (data?.fixed) {
+        showToast(fixScriptSuccessToast(data, t));
+      } else {
+        showToast(fixScriptErrorMessage(data, t));
+      }
+    } catch (err) {
+      showToast(fixScriptErrorMessage(err, t));
+    } finally {
+      setFixingRunId(null);
+    }
+  }, [showToast, t]);
 
   useEffect(() => {
     setCollapsed(collapsedAfterViewportChange({
@@ -347,6 +375,10 @@ export default function Artifacts() {
       cancelled = true;
     };
   }, [selected, runIdQuery]);
+
+  useEffect(() => {
+    setWarningExpanded(false);
+  }, [confirmRun?.id]);
 
   useEffect(() => () => {
     document.body.classList.remove('art-is-resizing');
@@ -600,6 +632,25 @@ export default function Artifacts() {
                   {showProposalDone && (
                     <div className="art-confirm-done art-proposal-done">
                       {proposalStatus === 'ignored' ? t('chat.ignored') : t('chat.applied')}
+                    </div>
+                  )}
+                  {hasRunWarning(confirmRun) && (
+                    <div className="art-confirm-done auto-run-warning-card">
+                      <div className="auto-run-status-wrap">
+                        <RunWarningBadge run={confirmRun} />
+                      </div>
+                      <RunWarningText
+                        run={confirmRun}
+                        expanded={warningExpanded}
+                        onToggle={() => setWarningExpanded((v) => !v)}
+                      />
+                      <div className="auto-run-ops">
+                        <RunFixSchedulerButton
+                          run={confirmRun}
+                          fixing={fixingRunId === confirmRun.id}
+                          onFix={fixScheduler}
+                        />
+                      </div>
                     </div>
                   )}
                   <div className="art-preview-body">

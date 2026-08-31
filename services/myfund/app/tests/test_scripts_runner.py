@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+# pylint: disable=import-outside-toplevel,missing-function-docstring,consider-using-with,unused-argument,too-many-arguments,too-many-positional-arguments,missing-class-docstring,wrong-import-position,too-few-public-methods,invalid-name
 """TaskRunner / 脚本协议 / run_automation_task 任务包分支。"""
 from __future__ import annotations
 
@@ -57,8 +58,10 @@ def tearDownModule():
 
 
 from app.automation_runner import run_automation_task  # noqa: E402
-from app.db import init_db  # noqa: E402
+from app.db import ensure_automation_run_warning_column, init_db  # noqa: E402
 from app.scripts_runner import (  # noqa: E402
+    _fetch_fallback_quotes,
+    _is_data_stage,
     load_task_package,
     run_script,
     run_task_with_scripts,
@@ -320,6 +323,109 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         self.assertEqual(mock_ask.call_args.kwargs.get("role"), "judge")
 
 
+class MigrateWarningColumnTests(unittest.TestCase):
+    """automation_run.warning 补列幂等。"""
+    def test_ensure_warning_column_idempotent_sqlite(self):
+        import sqlite3
+
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE automation_run ("
+            "id INTEGER PRIMARY KEY, task_id INTEGER, status TEXT, error TEXT)"
+        )
+        self.assertTrue(ensure_automation_run_warning_column(conn))
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()}
+        self.assertIn("warning", cols)
+        self.assertFalse(ensure_automation_run_warning_column(conn))
+        conn.close()
+
+
+class ScriptWarningFlowTests(unittest.TestCase):
+    """脚本失败走预警流：success+warning+产物；executor 失败仍 failed。"""
+
+    def setUp(self):
+        self._tmpdir = tempfile.mkdtemp(prefix="pkg-warn-")
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=21)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_script_fail_warning_success_writes_artifact(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        mock_task.return_value = _task()
+        mock_pkg.return_value = _pkg(self._tmpdir, needs_harness=True)
+        mock_script.return_value = {"ok": False, "error": "行情接口超时"}
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": "# 结论\n" + ("预警流分析正文足够长，用于通过产物有效性检查。\n" * 20),
+            "error": "",
+        }
+        mock_art.return_value = {"name": "warn.md", "path": "warn.md"}
+        out = run_task_with_scripts(42, "schedule")
+        self.assertEqual(out["status"], "success")
+        self.assertEqual(out["output_name"], "warn.md")
+        self.assertIn("行情接口超时", out.get("warning") or "")
+        mock_art.assert_called_once()
+        kwargs = mock_ins.call_args.kwargs
+        self.assertEqual(kwargs["status"], "success")
+        self.assertIsNone(kwargs["error"])
+        self.assertIn("行情接口超时", kwargs["warning"])
+        self.assertLessEqual(len(kwargs["warning"]), 500)
+        prompt = mock_ask.call_args[0][0]
+        self.assertIn("调度器脚本执行错误说明", prompt)
+        self.assertIn("fetch_quote.py", prompt)
+        self.assertIn("行情接口超时", prompt)
+        snap = Path(self._tmpdir) / ".last_output.json"
+        self.assertTrue(snap.is_file())
+        self.assertIn("error", snap.read_text(encoding="utf-8"))
+        mock_notify.assert_called_once()
+        self.assertEqual(mock_notify.call_args.kwargs.get("warning"), kwargs["warning"])
+        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "executor")
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=22)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_script_fail_executor_fail_is_failed(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        mock_task.return_value = _task()
+        mock_pkg.return_value = _pkg(self._tmpdir, needs_harness=True)
+        mock_script.return_value = {"ok": False, "error": "行情接口超时"}
+        mock_ask.return_value = {"ok": False, "answer": "", "error": "llm down"}
+        out = run_task_with_scripts(42, "schedule")
+        self.assertEqual(out["status"], "failed")
+        self.assertIsNone(out.get("warning"))
+        mock_art.assert_not_called()
+        kwargs = mock_ins.call_args.kwargs
+        self.assertEqual(kwargs["status"], "failed")
+        self.assertIsNone(kwargs.get("warning"))
+        self.assertIn("llm down", kwargs["error"] or "")
+        mock_notify.assert_called_once()
+
+
 class RunAutomationTaskBranchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -366,6 +472,436 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
         prompt = mock_ask.call_args[0][0]
         self.assertNotIn("已提供数据快照(JSON)：", prompt)
         mock_ins.assert_called()
+
+
+class FixScriptApiTests(unittest.TestCase):
+    """POST /api/automations/tasks/{id}/fix-script：mock LLM，备份+写回。"""
+
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        from fastapi.testclient import TestClient
+
+        from app.main import app
+
+        cls.client = TestClient(app)
+        cls.owner_name = "fix_owner"
+        cls.other_name = "fix_other"
+        a = cls.client.post(
+            "/api/auth/register",
+            json={"username": cls.owner_name, "password": "pass1234"},
+        )
+        if a.status_code >= 400 or "token" not in (a.json() or {}):
+            from app.db import get_conn
+
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE user SET email = 'fix_owner@example.com' "
+                    "WHERE username = ?",
+                    (cls.owner_name,),
+                )
+            a = cls.client.post(
+                "/api/auth/login",
+                json={"email": "fix_owner@example.com", "password": "pass1234"},
+            )
+        cls.headers = {"Authorization": f"Bearer {a.json()['token']}"}
+        b = cls.client.post(
+            "/api/auth/register",
+            json={"username": cls.other_name, "password": "pass1234"},
+        )
+        if b.status_code >= 400 or "token" not in (b.json() or {}):
+            from app.db import get_conn
+
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE user SET email = 'fix_other@example.com' "
+                    "WHERE username = ?",
+                    (cls.other_name,),
+                )
+            b = cls.client.post(
+                "/api/auth/login",
+                json={"email": "fix_other@example.com", "password": "pass1234"},
+            )
+        cls.other = {"Authorization": f"Bearer {b.json()['token']}"}
+
+    def _user_id(self):
+        from app.db import get_conn
+
+        me = self.client.get("/api/user/me", headers=self.headers)
+        if me.status_code == 200:
+            return me.json()["id"]
+        with get_conn() as conn:
+            return conn.execute(
+                "SELECT id FROM user WHERE username = ?", (self.owner_name,)
+            ).fetchone()["id"]
+
+    def _create_task(self, name="修复脚本"):
+        from app.tests import activate_created, post_automation_ready
+
+        res = post_automation_ready(
+            self.client,
+            self.headers,
+            {
+                "name": name,
+                "description": "fix-script",
+                "task_type": "W6_SCHEDULED_REPORT",
+                "schedule_type": "daily",
+                "schedule_value": "08:30",
+                "symbols": ["600519"],
+                "enabled": True,
+                "prompt": "## 目标\nfix\n## 任务内容\nx\n## 自检方式\ny\n## 输出约束\nz",
+            },
+        )
+        self.assertEqual(res.status_code, 201, res.text)
+        return activate_created(res.json())
+
+    def test_fix_script_401(self):
+        res = self.client.post("/api/automations/tasks/1/fix-script", json={})
+        self.assertEqual(res.status_code, 401)
+
+    def test_fix_script_no_warning_404(self):
+        task = self._create_task(name="无预警")
+        res = self.client.post(
+            f"/api/automations/tasks/{task['id']}/fix-script",
+            headers=self.headers,
+            json={},
+        )
+        self.assertEqual(res.status_code, 404, res.text)
+        self.assertIn("无预警可修复", res.text)
+
+    def test_fix_script_other_user_404(self):
+        task = self._create_task(name="他人不可修")
+        res = self.client.post(
+            f"/api/automations/tasks/{task['id']}/fix-script",
+            headers=self.other,
+            json={},
+        )
+        self.assertEqual(res.status_code, 404)
+
+    @patch("app.automation_runner.invoke_agent")
+    def test_fix_script_backup_and_write(self, mock_ask):
+        from app.db import get_conn
+
+        task = self._create_task(name="有预警可修")
+        tid = int(task["id"])
+        dest = Path(_tasks) / str(tid) / "scripts"
+        dest.mkdir(parents=True, exist_ok=True)
+        script_path = dest / "fetch_quote.py"
+        script_path.write_text("print('old')\n", encoding="utf-8")
+        (Path(_tasks) / str(tid) / "task.json").write_text(
+            json.dumps(
+                {
+                    "pipeline": ["fetch_quote.py"],
+                    "needs_harness": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        uid = self._user_id()
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO automation_run "
+                "(task_id, user_id, status, trigger, warning) "
+                "VALUES (?, ?, 'success', 'manual', ?)",
+                (tid, uid, "脚本超时：行情接口"),
+            )
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": "print('fixed')\n",
+            "error": "",
+        }
+        res = self.client.post(
+            f"/api/automations/tasks/{tid}/fix-script",
+            headers=self.headers,
+            json={},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertTrue(body["fixed"])
+        self.assertEqual(body["script"], "fetch_quote.py")
+        self.assertTrue(body["backup"])
+        self.assertEqual(script_path.read_text(encoding="utf-8"), "print('fixed')\n")
+        backup = Path(body["backup"])
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.read_text(encoding="utf-8"), "print('old')\n")
+        self.assertIn(".bak.", backup.name)
+        mock_ask.assert_called()
+        self.assertEqual(mock_ask.call_args.kwargs.get("backend"), "flash")
+
+
+class DataStageFallbackTests(unittest.TestCase):
+    """数据阶段降级 + judge 失败预警。"""
+
+    def setUp(self):
+        self._tmpdir = tempfile.mkdtemp(prefix="pkg-fb-")
+
+    def _pkg_with_symbols(self, **extra):
+        return _pkg(
+            self._tmpdir,
+            pipeline=extra.pop("pipeline", ["fetch_multi.py", "render_report.py"]),
+            judge=extra.pop("judge", True),
+            needs_harness=extra.pop("needs_harness", False),
+            params=extra.pop(
+                "params",
+                {"symbols": ["02268", "02269"], "market": "HK"},
+            ),
+            **extra,
+        )
+
+    def test_is_data_stage_keywords(self):
+        self.assertTrue(_is_data_stage("fetch_multi.py"))
+        self.assertTrue(_is_data_stage("FETCH_QUOTE.PY"))
+        self.assertTrue(_is_data_stage("market_open.py"))
+        self.assertTrue(_is_data_stage("daily_data.py"))
+        self.assertTrue(_is_data_stage("snapshot_x.py"))
+        self.assertFalse(_is_data_stage("render_report.py"))
+        self.assertFalse(_is_data_stage("compute_threshold.py"))
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=31)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner._fetch_fallback_quotes")
+    @patch("app.scripts_runner.run_script")
+    def test_fetch_fail_fallback_success_continues(
+        self,
+        mock_script,
+        mock_fb,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        mock_task.return_value = _task()
+        mock_pkg.return_value = self._pkg_with_symbols()
+        mock_script.side_effect = [
+            {"ok": False, "error": "行情接口超时"},
+            {"ok": True, "data": {"hit": True, "detail": "渲染完成"}},
+        ]
+        mock_fb.return_value = {
+            "02268": {"price": 20.1, "name": "药明生物", "change_pct": 1.2},
+            "02269": {"price": 8.5, "name": "药明康德", "change_pct": -0.3},
+        }
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": '{"hit": true, "reason": "条件满足"}',
+            "error": "",
+        }
+        mock_art.return_value = {"name": "fb.md", "path": "fb.md"}
+        out = run_task_with_scripts(42, "schedule")
+        self.assertEqual(out["status"], "success")
+        self.assertIn("降级备用源", out.get("warning") or "")
+        self.assertIn("fetch_multi.py", out.get("warning") or "")
+        mock_fb.assert_called_once()
+        self.assertEqual(mock_script.call_count, 2)
+        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "judge")
+        snap = json.loads(
+            (Path(self._tmpdir) / ".last_output.json").read_text(encoding="utf-8")
+        )
+        self.assertIn("quotes_fallback", snap)
+        self.assertEqual(snap["quotes_fallback"]["02268"]["price"], 20.1)
+        self.assertIn("降级备用源", snap.get("data_warning") or "")
+        kwargs = mock_ins.call_args.kwargs
+        self.assertEqual(kwargs["status"], "success")
+        self.assertIn("降级备用源", kwargs["warning"])
+        mock_notify.assert_called_once()
+        self.assertEqual(mock_notify.call_args.kwargs.get("warning"), kwargs["warning"])
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=32)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner._fetch_fallback_quotes")
+    @patch("app.scripts_runner.run_script")
+    def test_fallback_fail_goes_warning_flow(
+        self,
+        mock_script,
+        mock_fb,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        mock_task.return_value = _task()
+        mock_pkg.return_value = self._pkg_with_symbols(judge=None)
+        mock_script.return_value = {"ok": False, "error": "行情接口超时"}
+        mock_fb.return_value = {}
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": "# 结论\n" + ("备用源也失败后的预警报告正文。\n" * 20),
+            "error": "",
+        }
+        mock_art.return_value = {"name": "fb-fail.md", "path": "fb-fail.md"}
+        out = run_task_with_scripts(42, "schedule")
+        self.assertEqual(out["status"], "success")
+        self.assertIn("备用源降级也失败", out.get("warning") or "")
+        self.assertIn("行情接口超时", out.get("warning") or "")
+        mock_fb.assert_called_once()
+        mock_ask.assert_called()
+        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "executor")
+        prompt = mock_ask.call_args[0][0]
+        self.assertIn("调度器脚本执行错误说明", prompt)
+        kwargs = mock_ins.call_args.kwargs
+        self.assertEqual(kwargs["status"], "success")
+        self.assertIn("备用源降级也失败", kwargs["warning"])
+        mock_notify.assert_called_once()
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=33)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_judge_fail_goes_warning_flow(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        mock_task.return_value = _task()
+        mock_pkg.return_value = self._pkg_with_symbols(needs_harness=True)
+        mock_script.side_effect = [
+            {"ok": True, "data": {"last": 20.0}},
+            {"ok": True, "data": {"hit": True, "detail": "硬条件命中"}},
+        ]
+
+        def _ask(prompt, **kwargs):
+            if kwargs.get("role") == "judge":
+                return {"ok": False, "answer": "", "error": "judge 超时"}
+            return {
+                "ok": True,
+                "answer": "# 结论\n" + ("判定缺失，基于快照产出报告。\n" * 20),
+                "error": "",
+            }
+
+        mock_ask.side_effect = _ask
+        mock_art.return_value = {"name": "judge-fail.md", "path": "judge-fail.md"}
+        out = run_task_with_scripts(42, "schedule")
+        self.assertEqual(out["status"], "success")
+        self.assertIn("judge 超时", out.get("warning") or "")
+        roles = [c.kwargs.get("role") for c in mock_ask.call_args_list]
+        self.assertIn("judge", roles)
+        self.assertIn("executor", roles)
+        prompt = None
+        for call in mock_ask.call_args_list:
+            if call.kwargs.get("role") == "executor":
+                prompt = call[0][0]
+        self.assertIsNotNone(prompt)
+        self.assertIn("条件判定执行失败说明", prompt)
+        kwargs = mock_ins.call_args.kwargs
+        self.assertEqual(kwargs["status"], "success")
+        self.assertIn("judge 超时", kwargs["warning"])
+        self.assertLessEqual(len(kwargs["warning"]), 500)
+        mock_notify.assert_called_once()
+        mock_art.assert_called_once()
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=34)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_judge_miss_remains_silent(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        mock_task.return_value = _task()
+        mock_pkg.return_value = self._pkg_with_symbols(needs_harness=True)
+        mock_script.side_effect = [
+            {"ok": True, "data": {"last": 20.0}},
+            {"ok": True, "data": {"hit": True, "detail": "交给 judge"}},
+        ]
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": '{"hit": false, "reason": "语义未满足"}',
+            "error": "",
+        }
+        out = run_task_with_scripts(42, "schedule")
+        self.assertEqual(out["status"], "success")
+        self.assertIsNone(out.get("warning"))
+        self.assertIsNone(out["output_name"])
+        mock_notify.assert_not_called()
+        mock_art.assert_not_called()
+        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "judge")
+        self.assertEqual(mock_ins.call_args.kwargs["status"], "success")
+
+    @patch("app.scripts_runner.urllib.request.urlopen")
+    def test_fetch_fallback_quotes_url_prefixes(self, mock_open):
+        class _Resp:
+            def __init__(self, data):
+                self._data = data
+
+            def read(self):
+                return self._data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _qt_line(code, name, price, prev, pct):
+            fields = [""] * 33
+            fields[1] = name
+            fields[2] = code
+            fields[3] = str(price)
+            fields[4] = str(prev)
+            fields[32] = str(pct)
+            return f'v_{code}="{"~".join(fields)}";'
+
+        body = "".join(
+            [
+                _qt_line("sh600570", "恒生电子", 21.5, 21.0, 2.38),
+                _qt_line("sz000426", "兴业矿业", 10.0, 9.5, 5.26),
+                _qt_line("hk02268", "药明生物", 20.0, 19.0, 5.26),
+                _qt_line("usAAPL", "苹果", 190.0, 188.0, 1.06),
+            ]
+        )
+        mock_open.return_value = _Resp(body.encode("gbk"))
+
+        out_a = _fetch_fallback_quotes(["600570", "000426"], "A")
+        req_a = mock_open.call_args[0][0]
+        url_a = req_a.full_url if hasattr(req_a, "full_url") else str(req_a)
+        self.assertIn("https://qt.gtimg.cn/q=", url_a)
+        self.assertIn("sh600570", url_a)
+        self.assertIn("sz000426", url_a)
+        self.assertEqual(mock_open.call_args.kwargs.get("timeout"), 8)
+        self.assertEqual(out_a["600570"]["name"], "恒生电子")
+        self.assertEqual(out_a["600570"]["price"], 21.5)
+        self.assertEqual(out_a["000426"]["name"], "兴业矿业")
+
+        out_hk = _fetch_fallback_quotes(["02268"], "HK")
+        req_hk = mock_open.call_args[0][0]
+        url_hk = req_hk.full_url if hasattr(req_hk, "full_url") else str(req_hk)
+        self.assertIn("hk02268", url_hk)
+        self.assertEqual(out_hk["02268"]["name"], "药明生物")
+
+        out_us = _fetch_fallback_quotes(["AAPL"], "US")
+        req_us = mock_open.call_args[0][0]
+        url_us = req_us.full_url if hasattr(req_us, "full_url") else str(req_us)
+        self.assertIn("usAAPL", url_us)
+        self.assertEqual(out_us["AAPL"]["name"], "苹果")
+        self.assertEqual(out_us["AAPL"]["change_pct"], 1.06)
 
 
 if __name__ == "__main__":
