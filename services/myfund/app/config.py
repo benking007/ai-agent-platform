@@ -83,8 +83,24 @@ MYFUND_PUBLIC_BASE_URL = (
 APP_BASE_URL = MYFUND_PUBLIC_BASE_URL
 APP_SECRET = os.getenv("APP_SECRET") or os.getenv("MYFUND_APP_SECRET") or JWT_SECRET
 
-# SQLite
+# 存储引擎：mysql（默认，生产）| sqlite（回滚 / 部分单测）
+DB_ENGINE = (os.getenv("DB_ENGINE") or os.getenv("MYFUND_DB_ENGINE") or "mysql").strip().lower()
+if DB_ENGINE not in {"mysql", "sqlite"}:
+    DB_ENGINE = "mysql"
+
+# SQLite 路径（DB_ENGINE=sqlite 时使用）
 DB_PATH = os.getenv("DB_PATH", str(SERVICE_DIR / "data" / "myfund.db"))
+
+# MySQL（凭据只从环境变量读取，禁止写入源码）
+MYFUND_DB_HOST = (os.getenv("MYFUND_DB_HOST") or os.getenv("DB_HOST") or "127.0.0.1").strip()
+try:
+    MYFUND_DB_PORT = int(os.getenv("MYFUND_DB_PORT") or os.getenv("DB_PORT") or "3306")
+except (TypeError, ValueError):
+    MYFUND_DB_PORT = 3306
+MYFUND_DB_USER = (os.getenv("MYFUND_DB_USER") or os.getenv("DB_USER") or "root").strip()
+MYFUND_DB_PASSWORD = os.getenv("MYFUND_DB_PASSWORD") or os.getenv("DB_PASSWORD") or ""
+# 不用 DB_NAME 回退，避免误连 fin-data 库
+MYFUND_DB_NAME = (os.getenv("MYFUND_DB_NAME") or "myfund").strip() or "myfund"
 
 # 新用户注册赠送点数；无效配置回退为 10000。
 try:

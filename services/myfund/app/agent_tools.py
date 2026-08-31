@@ -1590,6 +1590,8 @@ def _user_data_mcp_env(db_path: str | None = None) -> dict[str, str]:
     env = os.environ.copy()
     if db_path:
         env["MYFUND_USERDATA_DB"] = db_path
+        # 显式 sqlite 文件（单测隔离）时强制走 sqlite 只读 URI，避免继承 mysql
+        env["DB_ENGINE"] = "sqlite"
     elif not (env.get("MYFUND_USERDATA_DB") or "").strip():
         env["MYFUND_USERDATA_DB"] = str(config.DB_PATH)
     return env

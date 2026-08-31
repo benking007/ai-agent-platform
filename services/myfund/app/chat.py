@@ -472,6 +472,10 @@ def _ensure_chat_session_columns(conn) -> None:
 
 
 def _ensure_chat_message_table(conn) -> None:
+    from .db import is_mysql, table_columns
+
+    if is_mysql() and table_columns(conn, "chat_message"):
+        return
     conn.execute(
         "CREATE TABLE IF NOT EXISTS chat_message ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT,"

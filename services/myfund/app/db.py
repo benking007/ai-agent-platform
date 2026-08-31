@@ -1,9 +1,17 @@
 # -*- coding: utf-8 -*-
-"""SQLite 存储层：建表 + 连接工具。首次启动自动建表（幂等）。"""
+"""存储层：建表 + 连接工具。默认 MySQL，DB_ENGINE=sqlite 可回滚。"""
+import os
 import sqlite3
 from pathlib import Path
 
 from . import config
+from .db_engine import (  # noqa: F401
+    IntegrityError,
+    OperationalError,
+    get_mysql_conn,
+    mysql_exec_multi,
+)
+from .schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS user (
@@ -398,8 +406,20 @@ def _ensure_data_dir() -> None:
     Path(config.DB_PATH).parent.mkdir(parents=True, exist_ok=True)
 
 
-def get_conn() -> sqlite3.Connection:
-    """返回带 Row factory 与外键约束的 SQLite 连接。"""
+def is_mysql() -> bool:
+    engine = (getattr(config, "DB_ENGINE", None) or "mysql").strip().lower()
+    return engine == "mysql"
+
+
+def _is_mysql_conn(conn) -> bool:
+    """当前连接是否 MySQL 包装。内存 sqlite 回归在 DB_ENGINE=mysql 下仍走 SQLite DDL。"""
+    return hasattr(conn, "executescript_native")
+
+
+def get_conn():
+    """返回 sqlite3 兼容连接。MySQL 走连接池；sqlite 保持原语义。"""
+    if is_mysql():
+        return get_mysql_conn(config)
     _ensure_data_dir()
     conn = sqlite3.connect(config.DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
@@ -407,6 +427,12 @@ def get_conn() -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA busy_timeout = 5000")
     return conn
+
+
+def table_columns(conn, table: str) -> set[str]:
+    """跨引擎列名集合（information_schema / PRAGMA table_info）。"""
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return {r[1] for r in rows}
 
 
 _EXPECTED_COLUMNS = {
@@ -525,6 +551,8 @@ def _watchlist_item_needs_rebuild(conn: sqlite3.Connection) -> bool:
 
 def _rebuild_watchlist_item(conn: sqlite3.Connection) -> None:
     """重建 watchlist_item：扩 type、加 group_id/exchange、唯一约束改为 (user_id, symbol)。"""
+    if is_mysql():
+        return
     cols = {r[1] for r in conn.execute("PRAGMA table_info(watchlist_item)").fetchall()}
     select_exchange = "exchange" if "exchange" in cols else "NULL"
     select_group = "group_id" if "group_id" in cols else "NULL"
@@ -615,12 +643,170 @@ def _migrate_watchlist(conn: sqlite3.Connection) -> None:
     _backfill_watchlist_groups(conn)
 
 
+def _mysql_drop_all(conn) -> None:
+    conn.execute("SET FOREIGN_KEY_CHECKS = 0")
+    for table in MYSQL_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS `{table}`")
+    conn.execute("SET FOREIGN_KEY_CHECKS = 1")
+
+
+def _mysql_tables_ready(conn) -> bool:
+    names = {
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
+    }
+    return set(MYSQL_TABLES).issubset(names)
+
+
+def _mysql_truncate_all(conn) -> None:
+    """清数据、保留 schema，并重置 AUTO_INCREMENT。
+
+    默认走一次性 MULTI_STATEMENTS 连接（不进池），把 24 表 TRUNCATE
+    打成一条，避开逐表 RDS RTT；失败则回退到当前连接逐表执行。
+    """
+    parts = ["SET FOREIGN_KEY_CHECKS=0"]
+    parts.extend(f"TRUNCATE TABLE `{t}`" for t in MYSQL_TABLES)
+    parts.append("SET FOREIGN_KEY_CHECKS=1")
+    try:
+        mysql_exec_multi(config, ";".join(parts) + ";")
+        return
+    except Exception:
+        conn.execute("SET FOREIGN_KEY_CHECKS = 0")
+        for table in MYSQL_TABLES:
+            conn.execute(f"TRUNCATE TABLE `{table}`")
+        conn.execute("SET FOREIGN_KEY_CHECKS = 1")
+
+
+_TEST_RESET_DONE = False
+_MYSQL_POST_DONE = False
+
+
+def _mysql_add_column_if_missing(conn, table: str, column: str, decl: str) -> None:
+    cols = table_columns(conn, table)
+    if cols and column not in cols:
+        conn.execute(f"ALTER TABLE `{table}` ADD COLUMN `{column}` {decl}")
+
+
+def _migrate_mysql(conn) -> None:
+    """幂等：information_schema 判断列，只 ADD COLUMN，不再重建表。"""
+    if not table_columns(conn, "chat_session"):
+        return
+    extras = {
+        "chat_session": {
+            "name": "TEXT",
+            "is_pinned": "TINYINT(1) NOT NULL DEFAULT 0",
+            "is_archived": "TINYINT(1) NOT NULL DEFAULT 0",
+            "updated_at": "VARCHAR(32) NULL",
+            "automation_id": "BIGINT NULL",
+        },
+        "user": {
+            "role": "VARCHAR(32) NOT NULL DEFAULT 'user'",
+            "enabled": "TINYINT(1) NOT NULL DEFAULT 1",
+            "display_name": "TEXT",
+            "avatar_type": "VARCHAR(32) NOT NULL DEFAULT 'text'",
+            "avatar_text": "TEXT",
+            "avatar_color": "TEXT",
+            "avatar_url": "TEXT",
+            "preferences": "VARCHAR(8192) NOT NULL DEFAULT '{}'",
+        },
+        "model": {
+            "base_url": "TEXT NOT NULL",
+            "api_key": "TEXT NOT NULL",
+            "timeout_sec": "DOUBLE NOT NULL DEFAULT 60",
+            "max_tokens": "INT NULL",
+            "temperature": "DOUBLE NULL",
+            "extra_config": "VARCHAR(8192) NOT NULL DEFAULT '{}'",
+        },
+        "task_template": {
+            "card_config": "VARCHAR(8192) NOT NULL DEFAULT '{}'",
+        },
+        "automation_task": {
+            "prompt": "TEXT",
+            "notify_channel": "TEXT",
+            "build_started_at": "VARCHAR(32) NULL",
+        },
+        "automation_run": {
+            "task_name": "TEXT",
+            "pending_question": "TEXT",
+            "pending_choices": "TEXT",
+            "confirm_answer": "TEXT",
+            "confirmed_at": "VARCHAR(32) NULL",
+            "pending_proposal": "TEXT",
+            "proposal_status": "TEXT",
+        },
+        "notification_channel": {
+            "is_default": "TINYINT(1) NOT NULL DEFAULT 0",
+        },
+        "fund_estimate_cache": {
+            "bias": "DOUBLE NULL",
+            "bias_n": "INT NULL",
+        },
+        "watchlist_item": {
+            "group_id": "BIGINT NULL",
+            "exchange": "VARCHAR(32) NULL",
+        },
+    }
+    for table, cols in extras.items():
+        if not table_columns(conn, table):
+            continue
+        for name, decl in cols.items():
+            _mysql_add_column_if_missing(conn, table, name, decl)
+    conn.execute(
+        "UPDATE chat_session SET updated_at = COALESCE(updated_at, created_at, NOW()) "
+        "WHERE updated_at IS NULL OR updated_at = ''"
+    )
+
+
 def init_db() -> None:
     """首次启动自动建表（幂等，可重复调用）。
 
-    注意顺序：老库 watchlist_item 的列迁移必须先于 SCHEMA 执行，
-    SCHEMA 内含依赖 group_id 的索引创建；SCHEMA 之后再做默认组回填。
+    MySQL：CREATE TABLE IF NOT EXISTS + information_schema 补列。
+    MYFUND_TEST_RESET=1：缺表才建；已存在则只 TRUNCATE 清数据（不 DROP）。
+    SQLite：保留原 SCHEMA / 重建表迁移，供回滚。
     """
+    if is_mysql():
+        global _TEST_RESET_DONE, _MYSQL_POST_DONE
+        with get_conn() as conn:
+            reset = os.getenv("MYFUND_TEST_RESET", "").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+            }
+            if reset and not _TEST_RESET_DONE:
+                if _mysql_tables_ready(conn):
+                    _mysql_truncate_all(conn)
+                else:
+                    _mysql_drop_all(conn)
+                    if hasattr(conn, "executescript_native"):
+                        conn.executescript_native(MYSQL_SCHEMA)
+                    else:
+                        conn.executescript(MYSQL_SCHEMA)
+                _TEST_RESET_DONE = True
+                _MYSQL_POST_DONE = False
+            elif not _mysql_tables_ready(conn):
+                if hasattr(conn, "executescript_native"):
+                    conn.executescript_native(MYSQL_SCHEMA)
+                else:
+                    conn.executescript(MYSQL_SCHEMA)
+                _MYSQL_POST_DONE = False
+            # 测试重置：schema 已是当前 DDL，跳过 information_schema 补列；
+            # 同进程后续 init_db 不再 migrate/seed（模块间由子进程隔离）。
+            if not _MYSQL_POST_DONE:
+                if not reset:
+                    _migrate_mysql(conn)
+                    _backfill_watchlist_groups(conn)
+                    _ensure_point_tx_unique(conn)
+                from .templates import seed_default_templates
+
+                seed_default_templates(conn)
+                from .models import seed_default_models
+
+                seed_default_models(conn)
+                _MYSQL_POST_DONE = True
+        return
+
     _ensure_data_dir()
     with get_conn() as conn:
         _migrate(conn)
@@ -676,6 +862,8 @@ _AUTOMATION_RUN_STATUSES_SQL = (
 
 def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
     """SQLite 无法 ALTER CHECK：老库缺 building / failed 时重建 automation_task。"""
+    if _is_mysql_conn(conn):
+        return
     sql_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_task'"
     ).fetchone()
@@ -758,6 +946,8 @@ def _migrate_task_template_card_config(conn: sqlite3.Connection) -> None:
 
 def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
     """SQLite 无法 ALTER CHECK：老库 task_type 未含 F1/F2/F3 时重建。"""
+    if _is_mysql_conn(conn):
+        return
     sql_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_task'"
     ).fetchone()
@@ -877,6 +1067,8 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
 
 def _relax_automation_confirm_run_id(conn: sqlite3.Connection) -> None:
     """幂等：若旧库 automation_confirm.run_id 为 NOT NULL，重建为可空（补充信息无 run）。"""
+    if _is_mysql_conn(conn):
+        return
     info = conn.execute("PRAGMA table_info(automation_confirm)").fetchall()
     if not info:
         return
@@ -901,6 +1093,8 @@ def _relax_automation_confirm_run_id(conn: sqlite3.Connection) -> None:
 
 def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
     """SQLite 无法 ALTER CHECK：老库缺 waiting_user / waiting_proposal 时重建。"""
+    if _is_mysql_conn(conn):
+        return
     sql_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_run'"
     ).fetchone()
@@ -1044,6 +1238,8 @@ CREATE INDEX IF NOT EXISTS idx_user_memory_user_created
 
 def _ensure_user_memory_table(conn: sqlite3.Connection) -> None:
     """幂等：建 user_memory 及 (user_id, created_at) 索引。新库 SCHEMA 已含同表。"""
+    if _is_mysql_conn(conn):
+        return
     conn.executescript(_USER_MEMORY_DDL)
 
 
@@ -1103,6 +1299,8 @@ CREATE TABLE IF NOT EXISTS gold_close_cache (
 
 def _ensure_fund_cache_tables(conn: sqlite3.Connection) -> None:
     """幂等：建自选基金净值/估算缓存表。新库 SCHEMA 已含同表。"""
+    if _is_mysql_conn(conn):
+        return
     conn.executescript(_FUND_CACHE_DDL)
     _migrate_fund_estimate_columns(conn)
 
@@ -1135,13 +1333,21 @@ def _migrate_fund_estimate_columns(conn: sqlite3.Connection) -> None:
 
 
 def _ensure_point_tx_unique(conn: sqlite3.Connection) -> None:
-    """去重后为 (user_id, type, ref_id) 建部分 UNIQUE，防双扣。"""
+    """去重后为 (user_id, type, ref_id) 建 UNIQUE，防双扣。
+
+    SQLite 用部分索引（忽略空 ref_id）；MySQL UNIQUE 允许多 NULL，
+    空串仍受约束——应用层 ref_id 为空时写 NULL。
+    """
     conn.execute(
         "DELETE FROM user_point_transaction WHERE id NOT IN ("
-        "  SELECT MIN(id) FROM user_point_transaction "
-        "  GROUP BY user_id, type, IFNULL(ref_id, '')"
+        "  SELECT id FROM ("
+        "    SELECT MIN(id) AS id FROM user_point_transaction "
+        "    GROUP BY user_id, type, IFNULL(ref_id, '')"
+        "  ) _ptx"
         ")"
     )
+    if is_mysql():
+        return
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_user_point_tx_unique "
         "ON user_point_transaction(user_id, type, ref_id) "

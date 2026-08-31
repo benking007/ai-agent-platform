@@ -429,20 +429,24 @@ def ensure_card_config_column(conn: sqlite3.Connection) -> None:
 
 def _seed_templates(conn: sqlite3.Connection) -> None:
     from .automation import TASK_TEMPLATES
+    from .db import is_mysql
 
-    ensure_card_config_column(conn)
+    if not is_mysql():
+        ensure_card_config_column(conn)
+    existing = int(conn.execute("SELECT COUNT(*) AS n FROM task_template").fetchone()["n"])
+    if existing >= len(_FRONTEND_TEMPLATE_DATA):
+        return
     legacy_by_type = {item.get("task_type"): item for item in TASK_TEMPLATES}
+    rows = []
+    updates = []
     for sort_order, frontend in enumerate(_FRONTEND_TEMPLATE_DATA):
         legacy = legacy_by_type.get(frontend["task_type"], {})
         task_type = str(legacy.get("task_type") or frontend["task_type"])
         prompt = str(frontend["prompt"] or legacy.get("prompt") or "")
         category = str(frontend.get("category") or "watch")
         card_config = dict(frontend.get("card_config") or {})
-        conn.execute(
-            "INSERT OR IGNORE INTO task_template "
-            '("key", task_type, category, title, "desc", prompt, var_defaults, '
-            "schedule, enabled, sort_order, created_by, card_config) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?)",
+        cfg_json = json.dumps(card_config, ensure_ascii=False)
+        rows.append(
             (
                 frontend["key"],
                 task_type,
@@ -453,15 +457,26 @@ def _seed_templates(conn: sqlite3.Connection) -> None:
                 json.dumps(_var_defaults_for_prompt(prompt), ensure_ascii=False),
                 json.dumps(frontend["schedule"], ensure_ascii=False),
                 sort_order,
-                json.dumps(card_config, ensure_ascii=False),
-            ),
+                cfg_json,
+            )
         )
         if card_config:
+            updates.append((cfg_json, frontend["key"]))
+    conn.executemany(
+        "INSERT OR IGNORE INTO task_template "
+        '("key", task_type, category, title, "desc", prompt, var_defaults, '
+        "schedule, enabled, sort_order, created_by, card_config) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?)",
+        rows,
+    )
+    # 空表刚插入已带 card_config，不必再逐条 UPDATE
+    if existing:
+        for cfg_json, key in updates:
             conn.execute(
                 "UPDATE task_template SET card_config = ? "
                 'WHERE "key" = ? AND (card_config IS NULL OR card_config = \'\' '
                 "OR card_config = '{}')",
-                (json.dumps(card_config, ensure_ascii=False), frontend["key"]),
+                (cfg_json, key),
             )
 
 

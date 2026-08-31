@@ -149,7 +149,7 @@ class TestUserDataMcpIsolation(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=timeout,
-            env={**os.environ, "MYFUND_USERDATA_DB": _db.name},
+            env={**os.environ, "MYFUND_USERDATA_DB": _db.name, "DB_ENGINE": "sqlite"},
         )
         text = (
             (proc.stdout or "").strip().splitlines()[-1] if proc.stdout.strip() else ""
@@ -212,7 +212,7 @@ class TestUserDataMcpIsolation(unittest.TestCase):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(ROOT),
-                env={**os.environ, "MYFUND_USERDATA_DB": _db.name},
+                env={**os.environ, "MYFUND_USERDATA_DB": _db.name, "DB_ENGINE": "sqlite"},
             )
             assert proc.stdin and proc.stdout
             proc.stdin.write(

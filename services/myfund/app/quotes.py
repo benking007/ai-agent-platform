@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -14,11 +15,12 @@ from .proxy import _proxy_get, _to_xtick_symbol
 
 logger = logging.getLogger(__name__)
 
-STALE_SECONDS = 45  # 盘中行情过期阈值（45 秒），前端按此轮询实现异步实时刷新
+STALE_SECONDS = 3  # 盘中行情过期阈值（3 秒），前端 3s 轮询实现近实时刷新
 _KLINE_GAP = 1.0 / 3.0  # 52w 限速 3 次/秒
 _52W_TTL_SECONDS = 3600  # 52 周高低是日线级数据，盘中不变：1 小时 TTL 复用，避免每次 45s 刷新重拉上游
 _52W_CACHE: dict[str, tuple[float, float | None, float | None]] = {}
 _52W_LOCK = asyncio.Lock()
+_REFRESH_RUNNING = False  # 刷新任务去重：3s 轮询下并发 stale 请求不重复堆任务
 
 
 def now_iso() -> str:
@@ -109,9 +111,12 @@ def _num(value: Any) -> float | None:
     if value is None or value == "":
         return None
     try:
-        return float(value)
+        n = float(value)
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(n):
+        return None
+    return n
 
 
 def _index_quotes(payload: Any) -> dict[str, dict]:
@@ -152,14 +157,14 @@ def upsert_quote_row(conn, row: dict) -> None:
             row["symbol"],
             row.get("item_id"),
             row.get("name"),
-            row.get("price"),
-            row.get("change"),
-            row.get("change_pct"),
-            row.get("market_cap"),
-            row.get("day_high"),
-            row.get("day_low"),
-            row.get("high_52w"),
-            row.get("low_52w"),
+            _num(row.get("price")),
+            _num(row.get("change")),
+            _num(row.get("change_pct")),
+            _num(row.get("market_cap")),
+            _num(row.get("day_high")),
+            _num(row.get("day_low")),
+            _num(row.get("high_52w")),
+            _num(row.get("low_52w")),
             row.get("updated_at") or now_iso(),
         ),
     )
@@ -231,11 +236,12 @@ async def _fetch_52w_etf_daily(
     return None, None
 
 
-async def fetch_52w(symbol: str, kind: str = "stock") -> tuple[float | None, float | None]:
+async def fetch_52w(symbol: str, kind: str = "stock", *, rate_limit: bool = False) -> tuple[float | None, float | None]:
     """52 周高低：A 股/港股走 xtick 日 K；美股走 web/history；场内 ETF 先 xtick 再 etf/daily。
 
     kind: stock（A股，默认）/ hk（港股 xtick 同样支持）/ us（美股 web/history）/ fund（场内 ETF）。
-    1 小时 TTL 缓存复用（52w 是日线级数据，盘中不变），避免 45s 实时刷新反复打上游。
+    1 小时 TTL 缓存复用（52w 是日线级数据，盘中不变），避免 3s 实时刷新反复打上游。
+    rate_limit=True 时仅在缓存 miss（真正拉上游）前限速，命中缓存不 sleep（3s 轮询下不拖慢刷新）。
     """
     cache_key = f"{kind}:{symbol}"
     now = time.monotonic()
@@ -243,6 +249,8 @@ async def fetch_52w(symbol: str, kind: str = "stock") -> tuple[float | None, flo
         hit = _52W_CACHE.get(cache_key)
         if hit and now - hit[0] < _52W_TTL_SECONDS:
             return hit[1], hit[2]
+    if rate_limit:
+        await asyncio.sleep(_KLINE_GAP)
     hi, lo = await _fetch_52w_uncached(symbol, kind)
     async with _52W_LOCK:
         _52W_CACHE[cache_key] = (time.monotonic(), hi, lo)
@@ -330,9 +338,29 @@ async def refresh_quotes_for_items(
     with_52w: bool = True,
     rate_limit_52w: bool = False,
 ) -> dict:
-    """批量刷新 items 的 quote_cache。返回统计。"""
+    """批量刷新 items 的 quote_cache。返回统计。
+
+    去重：3s 轮询下刷新任务耗时（~5s）> 轮询间隔，并发 stale 请求会重复 create_task；
+    _REFRESH_RUNNING 保证同一时刻只有一个刷新任务在跑，多余触发直接跳过（下一轮轮询再触发）。
+    """
+    global _REFRESH_RUNNING
     if not items:
         return {"refreshed": 0, "failed": 0, "w52": 0}
+    if _REFRESH_RUNNING:
+        return {"refreshed": 0, "failed": 0, "w52": 0, "skipped": True}
+    _REFRESH_RUNNING = True
+    try:
+        return await _refresh_quotes_inner(items, with_52w=with_52w, rate_limit_52w=rate_limit_52w)
+    finally:
+        _REFRESH_RUNNING = False
+
+
+async def _refresh_quotes_inner(
+    items: list[dict],
+    *,
+    with_52w: bool,
+    rate_limit_52w: bool,
+) -> dict:
     qmap_keys = []
     key_of: dict[int, str] = {}
     for it in items:
@@ -355,9 +383,8 @@ async def refresh_quotes_for_items(
             if with_52w and is_52w_eligible(
                 it.get("type") or "stock", it.get("market"), it.get("symbol")
             ):
-                if rate_limit_52w:
-                    await asyncio.sleep(_KLINE_GAP)
-                high_52w, low_52w = await fetch_52w(it["symbol"], kind)
+                # 限速已由 fetch_52w 内部处理（仅缓存 miss 拉上游时 sleep），命中缓存不拖慢刷新
+                high_52w, low_52w = await fetch_52w(it["symbol"], kind, rate_limit=rate_limit_52w)
                 if high_52w is not None:
                     w52_ok += 1
             key = (key_of[it["id"]] or "").strip().lower()

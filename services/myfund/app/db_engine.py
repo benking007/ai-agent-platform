@@ -1,0 +1,717 @@
+# -*- coding: utf-8 -*-
+"""MySQL/SQLite 双引擎连接层：sqlite3 兼容 API + 轻量连接池 + SQL 方言适配。"""
+from __future__ import annotations
+
+import queue
+import re
+import sqlite3
+import threading
+import time
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, Iterable, Optional, Sequence
+
+try:
+    import pymysql
+    import pymysql.cursors
+    from pymysql.constants import CLIENT
+except ImportError:  # pragma: no cover - 仅 sqlite 回滚路径
+    pymysql = None  # type: ignore[assignment]
+
+
+class IntegrityError(sqlite3.IntegrityError):
+    """统一完整性错误；仍可被 except sqlite3.IntegrityError 捕获。"""
+
+
+class OperationalError(sqlite3.OperationalError):
+    """统一操作错误；仍可被 except sqlite3.OperationalError 捕获。"""
+
+
+def _coerce(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
+class Row:
+    """兼容 sqlite3.Row：支持 row['col']、row[0]、'col' in row.keys()。"""
+
+    def __init__(self, mapping: dict[str, Any]):
+        self._data = {str(k): _coerce(v) for k, v in mapping.items()}
+        self._keys = list(self._data.keys())
+        self._vals = list(self._data.values())
+
+    def __getitem__(self, key: int | str) -> Any:
+        if isinstance(key, int):
+            return self._vals[key]
+        return self._data[key]
+
+    def keys(self) -> list[str]:
+        return list(self._keys)
+
+    def __contains__(self, key: object) -> bool:
+        return isinstance(key, str) and key in self._data
+
+    def __iter__(self):
+        return iter(self._vals)
+
+    def __len__(self) -> int:
+        return len(self._vals)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, Row):
+            return self._data == other._data
+        if isinstance(other, dict):
+            return self._data == other
+        return NotImplemented
+
+
+def _resolve_lastrowid(cur, raw=None) -> int:
+    """只用本次 cursor 的 insert id。
+
+    连接级 ``insert_id()`` 是 session 残留（TRUNCATE / SELECT /
+    INSERT IGNORE / MULTI_STATEMENTS 之后仍可能非 0），覆盖它会把
+    新 INSERT 的 lastrowid 指到已删或不存在的行，auth 表现为 401。
+    ``raw`` 保留签名以便测试对照，故意不读取。
+    """
+    del raw  # 明确不使用 connection.insert_id()
+    lid = getattr(cur, "lastrowid", None)
+    if not lid:
+        return 0
+    try:
+        return int(lid)
+    except (TypeError, ValueError):
+        return 0
+
+
+class Cursor:
+    def __init__(self, raw, lastrowid: int | None, rowcount: int, rows: list[Row]):
+        self._raw = raw
+        self.lastrowid = lastrowid if lastrowid is not None else getattr(raw, "lastrowid", None)
+        self.rowcount = rowcount
+        self._rows = rows
+        self._i = 0
+        self.description = getattr(raw, "description", None)
+
+    def fetchone(self) -> Optional[Row]:
+        if self._i >= len(self._rows):
+            return None
+        row = self._rows[self._i]
+        self._i += 1
+        return row
+
+    def fetchall(self) -> list[Row]:
+        rest = self._rows[self._i :]
+        self._i = len(self._rows)
+        return rest
+
+    def fetchmany(self, size: int = 1) -> list[Row]:
+        chunk = self._rows[self._i : self._i + size]
+        self._i += len(chunk)
+        return chunk
+
+    def close(self) -> None:
+        try:
+            self._raw.close()
+        except Exception:
+            pass
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
+_STRING_RE = re.compile(
+    r"('(?:''|[^'])*')|(\"(?:\"\"|[^\"])*\")|(`(?:[^`]|``)*`)",
+    re.S,
+)
+_ON_CONFLICT_NOTHING = re.compile(
+    r"\s+ON\s+CONFLICT\s*\([^)]+\)\s*DO\s+NOTHING\s*",
+    re.I | re.S,
+)
+_ON_CONFLICT_UPDATE = re.compile(
+    r"ON\s+CONFLICT\s*\([^)]+\)\s*DO\s+UPDATE\s+SET\s+(.*)\s*$",
+    re.I | re.S,
+)
+_DATETIME_NOW = re.compile(r"datetime\s*\(\s*'now'\s*\)", re.I)
+_DATE_NOW_OFFSET = re.compile(
+    r"date\s*\(\s*'now'\s*,\s*'(-?\d+)\s+days?'\s*\)",
+    re.I,
+)
+_DATE_NOW = re.compile(r"date\s*\(\s*'now'\s*\)", re.I)
+_INSERT_OR_IGNORE = re.compile(r"\bINSERT\s+OR\s+IGNORE\b", re.I)
+_INSERT_OR_REPLACE = re.compile(r"\bINSERT\s+OR\s+REPLACE\b", re.I)
+_PRAGMA_TABLE_INFO = re.compile(r"^\s*PRAGMA\s+table_info\s*\(\s*[`'\"]?(\w+)[`'\"]?\s*\)\s*$", re.I)
+_PRAGMA_FK = re.compile(r"^\s*PRAGMA\s+foreign_keys\s*=\s*(ON|OFF|1|0)\s*$", re.I)
+_PRAGMA_OTHER = re.compile(r"^\s*PRAGMA\s+\w+", re.I)
+_SQLITE_MASTER_SQL = re.compile(
+    r"SELECT\s+sql\s+FROM\s+sqlite_master\s+WHERE\s+type\s*=\s*'table'\s+AND\s+name\s*=\s*'(\w+)'",
+    re.I,
+)
+_SQLITE_MASTER_TABLES = re.compile(
+    r"SELECT\s+name\s+FROM\s+sqlite_master\s+WHERE\s+type\s*=\s*'table'",
+    re.I,
+)
+_KEY_PHRASE = re.compile(r"\b((?:PRIMARY|DUPLICATE|FOREIGN|UNIQUE)\s+KEY)\b", re.I)
+# 仅保护「KEY idx_name (」索引定义，避免把 WHERE key IN ( 误当成 KEY 子句
+_KEY_INDEX = re.compile(
+    r"(?:(?<=,)|(?<=\n))\s*KEY\s+(?!(?:IN|NOT|EXISTS)\b)",
+    re.I,
+)
+# MySQL 8.0 1101：TEXT/BLOB 字面量 DEFAULT '' 非法，必须写成表达式 DEFAULT ('')
+_TEXT_BLOB_DEFAULT = re.compile(
+    r"\b((?:TINY|MEDIUM|LONG)?TEXT|BLOB)\b"
+    r"((?:(?!\bDEFAULT\b)[^,;])*?)"
+    r"\bDEFAULT\s+'((?:''|[^'])*)'",
+    re.I,
+)
+_PIPE_ATOM = re.compile(
+    r"(COALESCE\s*\([^)]*\)|`[^`]+`|\b[A-Za-z_][\w.]*\b|\?)\s*\|\|\s*"
+    r"(COALESCE\s*\([^)]*\)|`[^`]+`|\b[A-Za-z_][\w.]*\b|\?)",
+    re.I,
+)
+
+
+def _qmark_to_percent(sql: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    quote: str | None = None
+    while i < n:
+        c = sql[i]
+        if quote:
+            out.append(c)
+            if c == quote:
+                if quote == "'" and i + 1 < n and sql[i + 1] == "'":
+                    out.append(sql[i + 1])
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if c in {"'", '"', "`"}:
+            quote = c
+            out.append(c)
+            i += 1
+            continue
+        if c == "?":
+            out.append("%s")
+            i += 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _escape_pymysql_percents(sql: str) -> str:
+    """pymysql 用 query % args 插值：字面量 % 必须写成 %%，占位符 %s 保留。"""
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        if sql[i] != "%":
+            out.append(sql[i])
+            i += 1
+            continue
+        if i + 1 < n and sql[i + 1] == "s":
+            out.append("%s")
+            i += 2
+            continue
+        if i + 1 < n and sql[i + 1] == "%":
+            out.append("%%")
+            i += 2
+            continue
+        out.append("%%")
+        i += 1
+    return "".join(out)
+
+
+def _quote_reserved(sql: str) -> str:
+    """把未加引号的 key/trigger 列名加上反引号；避开 PRIMARY KEY 等短语。"""
+    pieces: list[str] = []
+    last = 0
+    for m in _STRING_RE.finditer(sql):
+        pieces.append(("raw", sql[last : m.start()]))
+        pieces.append(("str", m.group(0)))
+        last = m.end()
+    pieces.append(("raw", sql[last:]))
+
+    def quote_chunk(chunk: str) -> str:
+        sentinels: list[str] = []
+
+        def keep(m: re.Match) -> str:
+            sentinels.append(m.group(0))
+            return f"__KW{len(sentinels) - 1}__"
+
+        chunk = _KEY_PHRASE.sub(keep, chunk)
+        chunk = _KEY_INDEX.sub(keep, chunk)
+        chunk = re.sub(r"\bkey\b", "`key`", chunk, flags=re.I)
+        chunk = re.sub(r"\btrigger\b", "`trigger`", chunk, flags=re.I)
+        chunk = re.sub(r"\bchange\b", "`change`", chunk, flags=re.I)
+        chunk = re.sub(r"\bdate\b(?!\s*\()", "`date`", chunk, flags=re.I)
+        for i, phrase in enumerate(sentinels):
+            chunk = chunk.replace(f"__KW{i}__", phrase)
+        return chunk
+
+    out = []
+    for kind, text in pieces:
+        out.append(text if kind == "str" else quote_chunk(text))
+    return "".join(out)
+
+
+def _adapt_create_table(sql: str) -> str:
+    if not re.match(r"^\s*CREATE\s+TABLE\b", sql, re.I):
+        return sql
+    sql = re.sub(
+        r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b",
+        "BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY",
+        sql,
+        flags=re.I,
+    )
+    sql = re.sub(
+        r"\bINTEGER\s+PRIMARY\s+KEY\b",
+        "BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY",
+        sql,
+        flags=re.I,
+    )
+    sql = re.sub(r"\bINTEGER\b", "BIGINT", sql, flags=re.I)
+    sql = re.sub(r"\bREAL\b", "DOUBLE", sql, flags=re.I)
+    return _wrap_text_blob_defaults(sql)
+
+
+def _wrap_text_blob_defaults(sql: str) -> str:
+    """TEXT/BLOB ``DEFAULT ''`` → ``DEFAULT ('')``，避开 MySQL 8.0 error 1101。"""
+    return _TEXT_BLOB_DEFAULT.sub(r"\1\2DEFAULT ('\3')", sql)
+
+
+def adapt_sql(sql: str) -> str:
+    """把 SQLite 方言转成 MySQL 8.0 可执行语句（占位符仍由调用方保持 ?）。"""
+    text = sql.strip()
+    if not text:
+        return text
+    text = _adapt_create_table(text)
+    text = _wrap_text_blob_defaults(text)
+    text = _DATETIME_NOW.sub("NOW()", text)
+
+    def _date_off(m: re.Match) -> str:
+        n = int(m.group(1))
+        if n < 0:
+            return f"DATE_SUB(CURDATE(), INTERVAL {abs(n)} DAY)"
+        return f"DATE_ADD(CURDATE(), INTERVAL {n} DAY)"
+
+    text = _DATE_NOW_OFFSET.sub(_date_off, text)
+    text = _DATE_NOW.sub("CURDATE()", text)
+    text = _INSERT_OR_IGNORE.sub("INSERT IGNORE", text)
+    text = _INSERT_OR_REPLACE.sub("REPLACE", text)
+    if _ON_CONFLICT_NOTHING.search(text):
+        text = _ON_CONFLICT_NOTHING.sub(" ", text)
+        text = re.sub(r"\bINSERT\s+INTO\b", "INSERT IGNORE INTO", text, count=1, flags=re.I)
+    m = _ON_CONFLICT_UPDATE.search(text)
+    if m:
+        sets = re.sub(r"\bexcluded\.(\w+)\b", r"VALUES(\1)", m.group(1), flags=re.I)
+        text = text[: m.start()] + "ON DUPLICATE KEY UPDATE " + sets
+    text = _quote_reserved(text)
+    text = _adapt_concat_pipes(text)
+    # 先转义字面量 %，再把 ? 换成 %s，避免 LIKE '%stats%' 被当成占位符
+    text = text.replace("%", "%%")
+    text = _qmark_to_percent(text)
+    return text
+
+
+def _adapt_concat_pipes(sql: str) -> str:
+    """SQLite ``||`` 字符串拼接 → MySQL CONCAT（避开字面量里的 ||）。"""
+    if "||" not in sql:
+        return sql
+    pieces: list[str] = []
+    last = 0
+    for m in _STRING_RE.finditer(sql):
+        pieces.append(_rewrite_pipes_raw(sql[last : m.start()]))
+        pieces.append(m.group(0))
+        last = m.end()
+    pieces.append(_rewrite_pipes_raw(sql[last:]))
+    return "".join(pieces)
+
+
+def _rewrite_pipes_raw(chunk: str) -> str:
+    prev = None
+    while prev != chunk and "||" in chunk:
+        prev = chunk
+        chunk = _PIPE_ATOM.sub(r"CONCAT(\1, \2)", chunk)
+    return chunk
+
+
+def _split_script(script: str) -> list[str]:
+    stmts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(script)
+    while i < n:
+        c = script[i]
+        if quote:
+            buf.append(c)
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in {"'", '"', "`"}:
+            quote = c
+            buf.append(c)
+            i += 1
+            continue
+        if c == "-" and i + 1 < n and script[i + 1] == "-":
+            while i < n and script[i] != "\n":
+                i += 1
+            continue
+        if c == ";":
+            stmt = "".join(buf).strip()
+            if stmt:
+                stmts.append(stmt)
+            buf = []
+            i += 1
+            continue
+        buf.append(c)
+        i += 1
+    stmt = "".join(buf).strip()
+    if stmt:
+        stmts.append(stmt)
+    return stmts
+
+
+def _table_info_sql(table: str) -> str:
+    return (
+        "SELECT ORDINAL_POSITION - 1 AS cid, COLUMN_NAME AS name, COLUMN_TYPE AS type, "
+        "IF(IS_NULLABLE='NO', 1, 0) AS `notnull`, COLUMN_DEFAULT AS dflt_value, "
+        "IF(COLUMN_KEY='PRI', 1, 0) AS pk "
+        "FROM information_schema.columns "
+        "WHERE table_schema = DATABASE() AND table_name = %s "
+        "ORDER BY ORDINAL_POSITION"
+    )
+
+
+class MysqlConnection:
+    """sqlite3.Connection 兼容包装：execute / 事务 with / lastrowid / Row。"""
+
+    def __init__(self, raw, pool: Optional["_Pool"] = None):
+        self._raw = raw
+        self._pool = pool
+        self._returned = False
+        self._closed = False
+
+    def _cursor(self):
+        return self._raw.cursor(pymysql.cursors.DictCursor)
+
+    def _translate_special(self, sql: str) -> tuple[str, tuple] | None:
+        m = _PRAGMA_TABLE_INFO.match(sql.strip())
+        if m:
+            return _table_info_sql(m.group(1)), (m.group(1),)
+        m = _PRAGMA_FK.match(sql.strip())
+        if m:
+            on = m.group(1).upper() in {"ON", "1"}
+            return f"SET FOREIGN_KEY_CHECKS = {1 if on else 0}", ()
+        if _PRAGMA_OTHER.match(sql.strip()):
+            return "", ()  # WAL / busy_timeout 等：忽略
+        m = _SQLITE_MASTER_SQL.search(sql)
+        if m:
+            return "SHOW CREATE TABLE `" + m.group(1) + "`", ()
+        if _SQLITE_MASTER_TABLES.search(sql):
+            return (
+                "SELECT table_name AS name FROM information_schema.tables "
+                "WHERE table_schema = DATABASE()",
+                (),
+            )
+        return None
+
+    def _run(self, sql: str, params: Sequence[Any] | None = None) -> Cursor:
+        last_exc: BaseException | None = None
+        for attempt in range(3):
+            try:
+                return self._run_once(sql, params)
+            except OperationalError as exc:
+                last_exc = exc
+                errno = exc.args[0] if exc.args else None
+                if errno == 1213 and attempt < 2:
+                    self.rollback()
+                    time.sleep(0.05 * (2 ** attempt))
+                    continue
+                raise
+        raise last_exc  # pragma: no cover
+
+    def _bind_args(self, params: Sequence[Any] | None) -> tuple | None:
+        if params is None:
+            return None
+        bind = tuple(params)
+        return bind if bind else None
+
+    def _run_once(self, sql: str, params: Sequence[Any] | None = None) -> Cursor:
+        special = self._translate_special(sql)
+        if special is not None:
+            adapted, extra = special
+            if not adapted:
+                return Cursor(self._cursor(), 0, 0, [])
+            adapted = _escape_pymysql_percents(adapted)
+            bind = extra if extra else params
+        else:
+            adapted = adapt_sql(sql)
+            bind = params
+        args = self._bind_args(bind) or ()
+        cur = self._cursor()
+        try:
+            cur.execute(adapted, args)
+        except Exception as exc:
+            cur.close()
+            self._reraise(exc)
+        # execute 之后立刻拍 lastrowid，避免后续 fetchall/nextset 推进结果集
+        lid = _resolve_lastrowid(cur)
+        rows: list[Row] = []
+        if cur.description:
+            fetched = cur.fetchall() or []
+            for item in fetched:
+                if isinstance(item, dict):
+                    # SHOW CREATE TABLE → 伪装 sqlite_master.sql
+                    if "Create Table" in item and "sql" not in item:
+                        item = {"sql": item.get("Create Table") or "", **item}
+                    rows.append(Row(item))
+                else:
+                    rows.append(Row({"0": item}))
+        result = Cursor(cur, lid, cur.rowcount, rows)
+        cur.close()
+        return result
+
+    @staticmethod
+    def _reraise(exc: BaseException) -> None:
+        if pymysql is not None:
+            if isinstance(exc, pymysql.err.IntegrityError):
+                raise IntegrityError(*exc.args) from exc
+            if isinstance(exc, pymysql.err.OperationalError):
+                raise OperationalError(*exc.args) from exc
+            if isinstance(exc, pymysql.err.ProgrammingError):
+                raise OperationalError(*exc.args) from exc
+        raise exc
+
+    def execute(self, sql: str, params: Sequence[Any] | None = None) -> Cursor:
+        return self._run(sql, params)
+
+    def executemany(self, sql: str, seq: Iterable[Sequence[Any]]) -> Cursor:
+        adapted = adapt_sql(sql)
+        cur = self._cursor()
+        try:
+            cur.executemany(adapted, list(seq))
+        except Exception as exc:
+            cur.close()
+            self._reraise(exc)
+        result = Cursor(cur, _resolve_lastrowid(cur), cur.rowcount, [])
+        cur.close()
+        return result
+
+    def executescript(self, script: str) -> Cursor:
+        last = Cursor(self._cursor(), 0, 0, [])
+        for stmt in _split_script(script):
+            last = self._run(stmt, ())
+        return last
+
+    def executescript_native(self, script: str) -> None:
+        """执行已是 MySQL 方言的 DDL，不再做 SQLite 转译。"""
+        for stmt in _split_script(script):
+            cur = self._cursor()
+            try:
+                cur.execute(stmt)
+            except Exception as exc:
+                cur.close()
+                self._reraise(exc)
+            cur.close()
+
+    def commit(self) -> None:
+        self._raw.commit()
+
+    def rollback(self) -> None:
+        try:
+            self._raw.rollback()
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if self._returned or self._closed:
+            return
+        self._returned = True
+        try:
+            self._raw.rollback()
+        except Exception:
+            pass
+        if self._pool is not None:
+            self._pool.release(self._raw)
+        else:
+            try:
+                self._raw.close()
+            except Exception:
+                pass
+            self._closed = True
+
+    def ping(self, reconnect: bool = True) -> None:
+        self._raw.ping(reconnect=reconnect)
+
+    def __enter__(self) -> "MysqlConnection":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            if exc_type is None:
+                self.commit()
+            else:
+                self.rollback()
+        finally:
+            self.close()
+
+    def __del__(self) -> None:  # noqa: D401
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+class _Pool:
+    def __init__(self, factory, maxsize: int = 8):
+        self._factory = factory
+        self._q: queue.Queue = queue.Queue(maxsize=maxsize)
+        self._maxsize = maxsize
+        self._lock = threading.Lock()
+        self._created = 0
+
+    def acquire(self):
+        try:
+            raw = self._q.get_nowait()
+        except queue.Empty:
+            return self._new()
+        try:
+            raw.ping()
+            self._sanitize(raw)
+            return raw
+        except Exception:
+            try:
+                raw.close()
+            except Exception:
+                pass
+            return self._new()
+
+    @staticmethod
+    def _sanitize(raw) -> None:
+        """归还/取出连接时回滚，避免未提交事务和残留结果集。"""
+        try:
+            raw.rollback()
+        except Exception:
+            pass
+
+    def release(self, raw) -> None:
+        self._sanitize(raw)
+        try:
+            self._q.put_nowait(raw)
+        except queue.Full:
+            try:
+                raw.close()
+            except Exception:
+                pass
+
+    def _new(self):
+        with self._lock:
+            self._created += 1
+        return self._factory()
+
+    def dispose(self) -> None:
+        while True:
+            try:
+                raw = self._q.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                raw.close()
+            except Exception:
+                pass
+
+
+_pool: _Pool | None = None
+_pool_lock = threading.Lock()
+_pool_key: tuple | None = None
+
+
+def _connect_kwargs(cfg) -> dict[str, Any]:
+    return {
+        "host": cfg.MYFUND_DB_HOST,
+        "port": int(cfg.MYFUND_DB_PORT),
+        "user": cfg.MYFUND_DB_USER,
+        "password": cfg.MYFUND_DB_PASSWORD,
+        "database": cfg.MYFUND_DB_NAME,
+        "charset": "utf8mb4",
+        "autocommit": False,
+        "connect_timeout": 10,
+        "read_timeout": 60,
+        "write_timeout": 60,
+        # 不用 MULTI_STATEMENTS：未读完的结果集会污染下一次 lastrowid。
+        "client_flag": CLIENT.FOUND_ROWS,
+        "init_command": (
+            "SET time_zone='+08:00', "
+            "sql_mode=CONCAT(@@sql_mode, ',ANSI_QUOTES,PIPES_AS_CONCAT'), "
+            "NAMES utf8mb4 COLLATE utf8mb4_unicode_ci"
+        ),
+    }
+
+
+def _raw_connect(cfg):
+    if pymysql is None:
+        raise RuntimeError("pymysql 未安装，无法使用 MySQL 引擎")
+    return pymysql.connect(**_connect_kwargs(cfg))
+
+
+def mysql_exec_multi(cfg, script: str) -> None:
+    """一次性连接执行多语句（不进池），跑完即关。
+
+    测试库 TRUNCATE 24 表走这条，避免 26 次 RDS RTT，也不污染业务池 lastrowid。
+    """
+    if pymysql is None:
+        raise RuntimeError("pymysql 未安装，无法使用 MySQL 引擎")
+    kwargs = dict(_connect_kwargs(cfg))
+    kwargs["client_flag"] = CLIENT.FOUND_ROWS | CLIENT.MULTI_STATEMENTS
+    raw = pymysql.connect(**kwargs)
+    try:
+        cur = raw.cursor()
+        try:
+            cur.execute(script)
+            while cur.nextset():
+                pass
+        finally:
+            cur.close()
+        raw.commit()
+    finally:
+        raw.close()
+
+
+def reset_pool() -> None:
+    global _pool, _pool_key
+    with _pool_lock:
+        if _pool is not None:
+            _pool.dispose()
+        _pool = None
+        _pool_key = None
+
+
+def get_mysql_conn(cfg) -> MysqlConnection:
+    global _pool, _pool_key
+    key = (
+        cfg.MYFUND_DB_HOST,
+        int(cfg.MYFUND_DB_PORT),
+        cfg.MYFUND_DB_USER,
+        cfg.MYFUND_DB_NAME,
+    )
+    with _pool_lock:
+        if _pool is None or _pool_key != key:
+            if _pool is not None:
+                _pool.dispose()
+            _pool = _Pool(lambda: _raw_connect(cfg), maxsize=8)
+            _pool_key = key
+        pool = _pool
+    raw = pool.acquire()
+    return MysqlConnection(raw, pool=pool)

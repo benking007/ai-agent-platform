@@ -229,32 +229,35 @@ def seed_default_models(conn) -> None:
     count = conn.execute("SELECT COUNT(*) AS n FROM model").fetchone()["n"]
     if count:
         return
-    for item in DEFAULT_MODELS:
-        conn.execute(
-            "INSERT INTO model (key, name, backend, provider, base_url, api_key, "
-            "timeout_sec, max_tokens, temperature, extra_config, price_per_1k_input, "
-            "price_per_1k_output, thinking_level, step_reflect, enabled, sort_order, is_default) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                item["key"],
-                item["name"],
-                item["backend"],
-                item["provider"],
-                item["base_url"],
-                "",
-                item["timeout_sec"],
-                item["max_tokens"],
-                item["temperature"],
-                item["extra_config"],
-                item["price_per_1k_input"],
-                item["price_per_1k_output"],
-                item["thinking_level"],
-                1 if item["step_reflect"] else 0,
-                1 if item["enabled"] else 0,
-                item["sort_order"],
-                1 if item["is_default"] else 0,
-            ),
+    rows = [
+        (
+            item["key"],
+            item["name"],
+            item["backend"],
+            item["provider"],
+            item["base_url"],
+            "",
+            item["timeout_sec"],
+            item["max_tokens"],
+            item["temperature"],
+            item["extra_config"],
+            item["price_per_1k_input"],
+            item["price_per_1k_output"],
+            item["thinking_level"],
+            1 if item["step_reflect"] else 0,
+            1 if item["enabled"] else 0,
+            item["sort_order"],
+            1 if item["is_default"] else 0,
         )
+        for item in DEFAULT_MODELS
+    ]
+    conn.executemany(
+        "INSERT INTO model (key, name, backend, provider, base_url, api_key, "
+        "timeout_sec, max_tokens, temperature, extra_config, price_per_1k_input, "
+        "price_per_1k_output, thinking_level, step_reflect, enabled, sort_order, is_default) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
 
 
 def _create_values(body: ModelCreate) -> dict[str, Any]:

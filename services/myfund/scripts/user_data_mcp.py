@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -99,8 +100,45 @@ def resolve_db_path() -> Path:
     return DEFAULT_DB
 
 
-def open_readonly(path: Path | None = None) -> sqlite3.Connection:
-    """以 URI mode=ro 打开 SQLite，禁止写入。"""
+_WRITE_SQL = re.compile(
+    r"^\s*(INSERT|UPDATE|DELETE|REPLACE|ALTER|DROP|CREATE|TRUNCATE|"
+    r"GRANT|REVOKE|LOAD|REPLACE|CALL|DO|LOCK|UNLOCK|SET)\b",
+    re.I,
+)
+
+
+class _ReadOnlyConn:
+    """代码层只读：拦截非 SELECT，再交给底层连接。"""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, params: Any = ()) -> Any:
+        head = (sql or "").lstrip()
+        if ";" in head.rstrip().rstrip(";"):
+            raise PermissionError("readonly MCP: 禁止多语句")
+        if _WRITE_SQL.match(head) or not re.match(r"^\s*SELECT\b", head, re.I):
+            raise PermissionError("readonly MCP: 只允许 SELECT")
+        return self._conn.execute(sql, params)
+
+    def close(self) -> None:
+        close = getattr(self._conn, "close", None)
+        if close:
+            close()
+
+
+def _db_engine() -> str:
+    return (os.environ.get("DB_ENGINE") or os.environ.get("MYFUND_DB_ENGINE") or "mysql").strip().lower()
+
+
+def open_readonly(path: Path | None = None) -> Any:
+    """MySQL：代码层强制只读；SQLite：URI mode=ro。"""
+    if _db_engine() != "sqlite":
+        if str(SERVICE_DIR) not in sys.path:
+            sys.path.insert(0, str(SERVICE_DIR))
+        from app.db import get_conn
+
+        return _ReadOnlyConn(get_conn())
     db_path = path or resolve_db_path()
     abs_path = db_path if db_path.is_absolute() else (SERVICE_DIR / db_path)
     abs_path = abs_path.resolve()
@@ -110,7 +148,7 @@ def open_readonly(path: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(uri, uri=True, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only = ON")
-    return conn
+    return _ReadOnlyConn(conn)
 
 
 def parse_user_id(args: dict | None) -> tuple[int | None, str | None]:
@@ -242,9 +280,13 @@ def _with_conn(handler):
         return _err(str(exc))
     except sqlite3.Error as exc:
         return _err(f"数据库不可用: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"数据库不可用: {exc}")
     try:
         return handler(conn)
     except sqlite3.Error as exc:
+        return _err(f"查询失败: {exc}")
+    except Exception as exc:  # noqa: BLE001
         return _err(f"查询失败: {exc}")
     finally:
         conn.close()

@@ -2,10 +2,13 @@
 """场外基金净值估算引擎：策略路由 + ETF 联接血缘 + 数据源降级。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import math
 import os
 import re
+import time as _time
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Iterable
 from urllib.parse import quote
@@ -23,8 +26,8 @@ logger = logging.getLogger(__name__)
 IFUND_BASE = os.getenv("MYFUND_IFUND_BASE", "http://127.0.0.1:8003").rstrip("/")
 DISCLAIMER = "净值估算仅供参考，实际涨跌幅以基金公司公布为准，不构成投资建议"
 
-EST_STALE_SECONDS = 180
 NAV_STALE_SECONDS = 3600
+REALTIME_QUOTES_TTL_SECONDS = 3.0
 
 STRATEGIES = (
     "etf_linkage",
@@ -125,6 +128,55 @@ _ERROR_WINDOW = 20
 _BIAS_APPLY_MIN_N = 5
 _ENHANCED_THETA = 0.70
 
+# 仅作估算缓存 TTL 的轻量兜底；精确交易日仍由 iFund trade-dates/latest 锚定。
+_CN_HOLIDAY_DATES = frozenset(
+    {
+        date(2026, 1, 1),
+        date(2026, 2, 16),
+        date(2026, 2, 17),
+        date(2026, 2, 18),
+        date(2026, 4, 6),
+        date(2026, 5, 1),
+        date(2026, 6, 19),
+        date(2026, 9, 25),
+        date(2026, 10, 1),
+        date(2026, 10, 2),
+        date(2026, 10, 3),
+        date(2026, 10, 5),
+        date(2026, 10, 6),
+        date(2026, 10, 7),
+    }
+)
+
+
+def est_stale_seconds(now: datetime | None = None) -> int:
+    """返回估算缓存 TTL：A 股盘中 90 秒，其余时段 1 小时。"""
+    current = now or datetime.now(_CN_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=_CN_TZ)
+    else:
+        current = current.astimezone(_CN_TZ)
+    if current.weekday() >= 5 or current.date() in _CN_HOLIDAY_DATES:
+        return 3600
+    current_time = current.time()
+    in_morning = time(9, 30) <= current_time <= time(11, 30)
+    in_afternoon = time(13, 0) <= current_time <= time(15, 0)
+    return 90 if in_morning or in_afternoon else 3600
+
+
+_REALTIME_QUOTES_CACHE: dict[tuple[str, ...], tuple[float, dict[str, dict]]] = {}
+
+
+def clear_realtime_quotes_cache() -> None:
+    """清空行情短 TTL 缓存；测试或服务热切换时可显式调用。"""
+    _REALTIME_QUOTES_CACHE.clear()
+
+
+def _copy_quote_map(quotes: dict[str, dict]) -> dict[str, dict]:
+    # 调用方会给 quotes 注入行业指数等字段，不能让其修改缓存里的对象。
+    return {key: dict(row) for key, row in quotes.items()}
+
+
 _MONEY_KW = ("货币", "余额宝", "理财货币")
 _GOLD_KW = ("黄金", "商品", "白银", "原油")
 _QDII_KW = ("qdii", "纳斯达克", "标普500", "恒生", "全球股票", "德国", "dax")
@@ -154,9 +206,22 @@ def _num(value: Any) -> float | None:
     if value is None or value == "":
         return None
     try:
-        return float(value)
+        n = float(value)
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(n):
+        return None
+    return n
+
+
+def _int_or_none(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        n = _num(value)
+        return None if n is None else int(n)
 
 
 def _pct(value: Any) -> float | None:
@@ -664,7 +729,7 @@ def merge_full_holdings(
     tushare_rows: list[dict] | None,
     position_stock: float | None = None,
 ) -> list[dict]:
-    """iFund top10 与 Tushare 全持仓按 asset_code 合并；重叠股以 iFund 权重/行业为准。"""
+    """兼容历史离线合并测试；生产估算主链路已不再调用 Tushare 持仓。"""
     s_eq = _as_frac(position_stock) if position_stock is not None else 0.0
     merged: dict[str, dict] = {}
     ts_mapped = [
@@ -1287,19 +1352,23 @@ class FundDataClient:
         self.ifund_base = (ifund_base or IFUND_BASE).rstrip("/")
         self.fin_base = (fin_base or config.FIN_DATA_BASE_URL).rstrip("/")
         self._latest_trade_date_memo: str | None | object = _UNSET
+        self._latest_trade_date_lock = asyncio.Lock()
 
     async def latest_trade_date(self) -> str | None:
         """iFund /api/trade-dates/latest → YYYY-MM-DD；失败 None。同实例内只打一次。"""
         if self._latest_trade_date_memo is not _UNSET:
             return self._latest_trade_date_memo  # type: ignore[return-value]
-        data = await _soft_get(f"{self.ifund_base}/api/trade-dates/latest")
-        out: str | None = None
-        if isinstance(data, dict):
-            parsed = parse_nav_date(data.get("trade_date"))
-            if parsed:
-                out = parsed.isoformat()
-        self._latest_trade_date_memo = out
-        return out
+        async with self._latest_trade_date_lock:
+            if self._latest_trade_date_memo is not _UNSET:
+                return self._latest_trade_date_memo  # type: ignore[return-value]
+            data = await _soft_get(f"{self.ifund_base}/api/trade-dates/latest")
+            out: str | None = None
+            if isinstance(data, dict):
+                parsed = parse_nav_date(data.get("trade_date"))
+                if parsed:
+                    out = parsed.isoformat()
+            self._latest_trade_date_memo = out
+            return out
 
     async def ifund_detail(self, code: str) -> dict | None:
         data = await _soft_get(f"{self.ifund_base}/api/fund/{quote(bare_code(code), safe='')}")
@@ -1307,7 +1376,8 @@ class FundDataClient:
 
     async def ifund_holdings(self, code: str) -> dict | None:
         data = await _soft_get(
-            f"{self.ifund_base}/api/fund/{quote(bare_code(code), safe='')}/holdings"
+            f"{self.ifund_base}/api/fund/{quote(bare_code(code), safe='')}/holdings",
+            {"limit": 200},
         )
         return data if isinstance(data, dict) else None
 
@@ -1414,14 +1484,6 @@ class FundDataClient:
             out.append({"ex_date": str(it.get("ex_date") or ""), "div_cash": cash})
         return out
 
-    async def tushare_portfolio(self, ts_code: str) -> dict | None:
-        data = await _soft_get(
-            f"{self.fin_base}/api/v1/tushare/fund/portfolio",
-            {"ts_code": ts_code, "limit": 400},
-            timeout=12.0,
-        )
-        return data if isinstance(data, dict) else None
-
     async def tushare_index_daily(
         self,
         ts_code: str,
@@ -1460,16 +1522,14 @@ class FundDataClient:
         return data if isinstance(data, dict) else None
 
     async def realtime_quotes(self, symbols: Iterable[str]) -> dict[str, dict]:
-        parts = []
-        seen: set[str] = set()
-        for s in symbols:
-            key = str(s or "").strip()
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            parts.append(key)
+        parts = sorted({str(s or "").strip() for s in symbols if str(s or "").strip()})
         if not parts:
             return {}
+        cache_key = tuple(parts)
+        now = _time.monotonic()
+        cached = _REALTIME_QUOTES_CACHE.get(cache_key)
+        if cached and now - cached[0] <= REALTIME_QUOTES_TTL_SECONDS:
+            return _copy_quote_map(cached[1])
         out: dict[str, dict] = {}
         chunk_size = 12
         for i in range(0, len(parts), chunk_size):
@@ -1483,7 +1543,8 @@ class FundDataClient:
                 key = str(row.get("symbol") or "").strip()
                 if key:
                     out[key] = row
-        return out
+        _REALTIME_QUOTES_CACHE[cache_key] = (_time.monotonic(), _copy_quote_map(out))
+        return _copy_quote_map(out)
 
     async def precious_metal_change(self) -> float | None:
         data = await _soft_get(
@@ -1839,10 +1900,14 @@ async def _estimate_inner(
     depth: int,
     write_cache: bool,
 ) -> dict:
-    detail = await client.ifund_detail(code)
-    holdings_payload = await client.ifund_holdings(code)
+    detail, holdings_payload, cls_info, nav_bundle, etf_code = await asyncio.gather(
+        client.ifund_detail(code),
+        client.ifund_holdings(code),
+        client.ifund_class(code),
+        load_nav_history(code, client=client),
+        client.etf_linkage(code),
+    )
     holdings = _holding_list(detail, holdings_payload)
-    cls_info = await client.ifund_class(code)
     name = ""
     benchmark = ""
     fund_type = ""
@@ -1853,7 +1918,6 @@ async def _estimate_inner(
         fund_type = str(detail.get("fund_type") or "")
         ai = detail.get("ai") if isinstance(detail.get("ai"), dict) else {}
 
-    nav_bundle = await load_nav_history(code, client=client)
     nav_prev = nav_bundle.get("unit_nav") or nav_bundle.get("nav")
     nav_date = nav_bundle.get("nav_date")
     source = "ifund" if detail else nav_bundle.get("source")
@@ -1871,10 +1935,6 @@ async def _estimate_inner(
         if pos_b is None and cls_info.get("position_bond") is not None:
             pos_b = float(cls_info["position_bond"])
 
-    port = await client.tushare_portfolio(f"{bare_code(code)}.OF")
-    port_items = _items(port)
-    if port_items:
-        holdings = merge_full_holdings(holdings, port_items, pos_s)
     if pos_s is None and holdings:
         pos_s = min(99.0, sum(_holding_weight_pct(x) or 0.0 for x in holdings[:80]))
 
@@ -1888,14 +1948,6 @@ async def _estimate_inner(
         position_bond=pos_b,
         fund_class=fund_class,
     )
-
-    # ETF 联接血缘优先于 equity/sector/gold/qdii：场内 ETF 当日价即最佳口径
-    etf_code = await client.etf_linkage(code)
-    etf_chg = None
-    if etf_code:
-        etf_chg = await client.etf_realtime_change(etf_code)
-    if etf_code and etf_chg is not None:
-        strategy = "etf_linkage"
 
     symbols: list[str] = ["sh000300", "sh000905", "sh000852", "sz399006", "sh000001",
                           "sh000012", "sh000013", "sh000832", "hkHSI", "usNDX"]
@@ -1913,48 +1965,62 @@ async def _estimate_inner(
     for alias in _SW_REALTIME_ALIAS.values():
         symbols.append(alias)
 
-    gold_chg = None
-    fx_chg = None
-    gold_actual_fallback = False
-    if strategy in ("gold", "qdii"):
+    async def _resolve_gold() -> tuple[float | None, bool]:
+        if strategy not in ("gold", "qdii"):
+            return None, False
         cross = "qdii" in _lower(name) or "伦敦" in _lower(name) or "全球" in _lower(name)
         if strategy == "gold" and not cross:
             if "上海金" in name:
                 # 上海金 ETF/联接 → 黄金 T+D（gds_AUTD）
                 autd = await client.autd_gold_change()
-                gold_chg = autd if autd is not None else await client.sge_gold_change()
+                gold = autd if autd is not None else await client.sge_gold_change()
             else:
                 # 其他黄金 ETF/联接 → 上金所现货 AU9999
                 sge = await client.sge_gold_change()
-                gold_chg = sge if sge is not None else await client.autd_gold_change()
+                gold = sge if sge is not None else await client.autd_gold_change()
         else:
-            gold_chg = await client.precious_metal_change()
-        if gold_chg is None and strategy == "gold":
+            gold = await client.precious_metal_change()
+        if gold is None and strategy == "gold":
             # 非交易时段（周末/盘后）无当日金价：回落最近交易日实际净值涨幅，标注来源
-            gold_chg = nav_bundle.get("change_pct")
-            gold_actual_fallback = gold_chg is not None
-        fx_map = await client.realtime_quotes(["USDCNY", "usdcny"])
-        fx_chg = _chg(fx_map.get("USDCNY") or fx_map.get("usdcny"))
+            gold = nav_bundle.get("change_pct")
+            return gold, gold is not None
+        return gold, False
 
-    quotes = await client.realtime_quotes(dict.fromkeys(symbols))
-    sw_payload = None
+    # ETF、指数/个股行情、黄金与汇率互相独立；ETF 命中后仍丢弃无关的黄金结果。
+    etf_chg, quotes, gold_result, fx_map, index_daily = await asyncio.gather(
+        client.etf_realtime_change(etf_code) if etf_code else asyncio.sleep(0, result=None),
+        client.realtime_quotes(dict.fromkeys(symbols)),
+        _resolve_gold() if strategy in ("gold", "qdii") else asyncio.sleep(0, result=(None, False)),
+        client.realtime_quotes(["USDCNY", "usdcny"])
+        if strategy in ("gold", "qdii")
+        else asyncio.sleep(0, result={}),
+        client.tushare_index_daily("000300.SH"),
+    )
+    if etf_code and etf_chg is not None:
+        strategy = "etf_linkage"
+    gold_chg, gold_actual_fallback = gold_result
+    fx_chg = _chg(fx_map.get("USDCNY") or fx_map.get("usdcny"))
+
     quote_day = _quote_trade_date(quotes) or _today()
-    for offset in range(5):
-        day = quote_day - timedelta(days=offset)
-        if day.weekday() >= 5:
-            continue
-        sw_payload = await client.tushare_sw_daily(trade_date=day.strftime("%Y%m%d"))
-        if _items(sw_payload):
-            break
-    _inject_sw_quotes(quotes, sw_payload)
+
+    async def _load_sw_payload() -> dict | None:
+        for offset in range(5):
+            day = quote_day - timedelta(days=offset)
+            if day.weekday() >= 5:
+                continue
+            payload = await client.tushare_sw_daily(trade_date=day.strftime("%Y%m%d"))
+            if _items(payload):
+                return payload
+        return None
 
     weekly = None
     if strategy == "money":
         weekly = _weekly_yield_from_nav(nav_bundle.get("rows") or [], detail)
 
-    child_returns: list[tuple[float, float]] | None = None
-    if strategy == "fof" and depth < 2:
-        child_returns = []
+    async def _load_child_returns() -> list[tuple[float, float]] | None:
+        if strategy != "fof" or depth >= 2:
+            return None
+        child_inputs: list[tuple[float, Any]] = []
         for h in holdings[:8]:
             htype = (h.get("holding_type") or "").lower()
             asset = str(h.get("asset_code") or "")
@@ -1963,13 +2029,23 @@ async def _estimate_inner(
                 continue
             if len(re.sub(r"\D", "", asset)) != 6:
                 continue
-            child = await estimate(asset, client=client, depth=depth + 1, write_cache=False)
+            child_inputs.append(
+                (w, estimate(asset, client=client, depth=depth + 1, write_cache=False))
+            )
+        if not child_inputs:
+            return None
+        children = await asyncio.gather(*(coro for _, coro in child_inputs))
+        child_returns: list[tuple[float, float]] = []
+        for (w, _), child in zip(child_inputs, children):
             if child.get("est_change_pct") is not None and w > 0:
                 child_returns.append((w, float(child["est_change_pct"])))
-        if not child_returns:
-            child_returns = None
+        return child_returns or None
 
-    index_daily = await client.tushare_index_daily("000300.SH")
+    sw_payload, child_returns = await asyncio.gather(
+        _load_sw_payload(),
+        _load_child_returns(),
+    )
+    _inject_sw_quotes(quotes, sw_payload)
     fund_beta = regress_fund_beta(nav_bundle.get("rows") or [], _items(index_daily))
     error_stats = load_estimate_error_stats(code)
 
@@ -2008,11 +2084,22 @@ async def _estimate_inner(
     return result
 
 
-def is_est_stale(updated_at: str | None, stale_seconds: int = EST_STALE_SECONDS) -> bool:
+def is_est_stale(
+    updated_at: str | None,
+    stale_seconds: int | None = None,
+    *,
+    now: datetime | None = None,
+) -> bool:
     dt = parse_ts(updated_at)
     if dt is None:
         return True
-    return (datetime.now(timezone.utc) - dt).total_seconds() > stale_seconds
+    reference = now or datetime.now(timezone.utc)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+    else:
+        reference = reference.astimezone(timezone.utc)
+    ttl = est_stale_seconds(now) if stale_seconds is None else stale_seconds
+    return (reference - dt).total_seconds() > ttl
 
 
 def upsert_nav_cache(row: dict) -> None:
@@ -2039,15 +2126,15 @@ def upsert_nav_cache(row: dict) -> None:
             (
                 row["code"],
                 row.get("name") or "",
-                row.get("nav"),
+                _num(row.get("nav")),
                 row.get("nav_date"),
-                row.get("unit_nav"),
-                row.get("accum_nav"),
-                row.get("change"),
-                row.get("change_pct"),
-                row.get("ret_3m"),
-                row.get("ret_6m"),
-                row.get("ret_12m"),
+                _num(row.get("unit_nav")),
+                _num(row.get("accum_nav")),
+                _num(row.get("change")),
+                _num(row.get("change_pct")),
+                _num(row.get("ret_3m")),
+                _num(row.get("ret_6m")),
+                _num(row.get("ret_12m")),
                 row.get("updated_at") or now_iso(),
             ),
         )
@@ -2077,15 +2164,15 @@ def upsert_estimate_cache(est: dict) -> None:
             (
                 est["code"],
                 est.get("strategy"),
-                est.get("nav_prev"),
-                est.get("est_nav"),
-                est.get("est_change_pct"),
+                _num(est.get("nav_prev")),
+                _num(est.get("est_nav")),
+                _num(est.get("est_change_pct")),
                 est.get("est_time"),
                 json.dumps(est.get("breakdown") or {}, ensure_ascii=False),
-                est.get("alpha"),
-                est.get("confidence"),
-                est.get("bias"),
-                est.get("bias_n"),
+                _num(est.get("alpha")),
+                _num(est.get("confidence")),
+                _num(est.get("bias")),
+                _int_or_none(est.get("bias_n")),
                 now_iso(),
             ),
         )
