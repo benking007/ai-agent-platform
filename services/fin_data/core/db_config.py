@@ -75,6 +75,24 @@ FIN_DATA_DUAL_WRITE: bool = _DUAL_RAW not in ("0", "false", "off", "no")
 _LEGACY_RAW = (os.environ.get("FIN_DATA_LEGACY_WRITE") or "0").strip().lower()
 FIN_DATA_LEGACY_WRITE: bool = _LEGACY_RAW not in ("0", "false", "off", "no")
 
+# ---- 环境隔离硬闸（import 期即生效，覆盖 pytest/unittest/裸脚本全路径） ----
+# 任何进程 import 本模块时：若 DB 目标是「远程主机 + 疑似生产库名」且未显式放行，
+# 立即失败。生产由 systemd 注入 /etc/fin-data-prod.env（含 FIN_DATA_ALLOW_PROD_DB_NAME=1），
+# 测试用内存 SQLite（DB_TYPE=sqlite）或本地测试库；两者都不会被误拦。
+if DB_TYPE == "mysql":
+    _db_host_l = (DB_HOST or "").strip().lower()
+    _db_name_l = (DB_NAME or "").strip().lower()
+    _is_test_name = "_test" in _db_name_l or _db_name_l.startswith("test_")
+    _is_local_host = _db_host_l.startswith(("127.", "localhost", "::1"))
+    _prod_like = _db_name_l in {"fin-data", "fin_data", "myfund"}
+    _explicit_allow = os.getenv("FIN_DATA_ALLOW_PROD_DB_NAME") == "1"
+    if _prod_like and not _is_test_name and not _explicit_allow and not _is_local_host:
+        raise RuntimeError(
+            f"拒绝启动：DB 目标 {DB_NAME!r}@{DB_HOST} 疑似生产库且未放行。"
+            "生产请通过 /etc/fin-data-prod.env 注入并设 FIN_DATA_ALLOW_PROD_DB_NAME=1；"
+            "测试库名应为 *_test 或 test_*。"
+        )
+
 
 def get_mysql_url() -> str:
     """返回 PyMySQL 连接 URL（用于诊断日志，密码脱敏）。"""
