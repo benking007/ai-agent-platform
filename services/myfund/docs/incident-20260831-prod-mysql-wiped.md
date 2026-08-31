@@ -97,3 +97,43 @@ extra 列均为 `{TS}` 模板占位的时间戳列，非真实差异。
 - **数据备份频率**：生产库每日 mysqldump（当前 16:59 的备份救了命）；建议 cron 每日自动备份 RDS。
 - **agent 派发约束**：给 coding 代理（cursor/codex）的任务 brief 中，凡涉及 myfund 测试，
   明确「必须用 `./run_tests.sh`，禁止裸 pytest / 直连生产库」。
+
+## 6. 环境隔离加固（2026-08-31 深夜，纵深防御，commit c842971 + 运行层）
+
+事故后按「结构上不可能连错」重构，三层硬隔离，不依赖行为正确性：
+
+### 第 1 层：凭据隔离 —— 测试进程没有生产钥匙
+- 生产 DB 凭据从 `services/myfund/.env` **移除**，移入 `/etc/myfund-prod.env`
+  （`chmod 600`，仅 root 可读），systemd `EnvironmentFile` 追加指向该文件（放在 .env 之后覆盖）。
+- `.env` 仅保留本地测试库键（`MYFUND_TEST_LOCAL_*`）与非 DB 配置。
+- 效果：任何测试进程 / 裸跑 pytest / 代理 **读不到生产连接信息**，物理上连不上。
+
+### 第 2 层：权限隔离 —— DB 引擎层拒绝清表
+- RDS 服务账号 `root@%`（全权限）→ **`myfund@%`**（GRANT SELECT, INSERT, UPDATE,
+  DELETE, CREATE ON myfund.*；**无 DROP/ALTER/TRUNCATE**）。
+- MySQL 中 TRUNCATE 需要 DROP 权限：实测 `TRUNCATE TABLE user` →
+  `ERROR 1142 DROP command denied`。**即使代码全错，DB 引擎也拒绝清表**。
+- 服务启动路径（init_db migrate/seed/建表 IF NOT EXISTS）在 myfund 权限下验证通过。
+
+### 第 3 层：启动门禁 + pytest 兜底（代码，commit c842971）
+- `config._validate_db_credentials()`（main.py 启动时调用）：
+  - MySQL 模式缺 `MYFUND_DB_HOST/USER/NAME` → 拒绝启动（fail-closed，禁止回退猜测默认值）
+  - 远程主机 + 生产库名（myfund/fin-data）→ 需 `MYFUND_ALLOW_PROD_DB_NAME=1` 显式放行
+- `conftest.py`（新增）：pytest 收集前强制校验目标库为 `*_test` / `test_*`，
+  否则 `SystemExit(3)`——覆盖**裸跑 pytest（不经 run_tests.sh）** 路径，与入口校验双保险。
+
+### 验证矩阵（全部实测通过）
+| 场景 | 结果 |
+|---|---|
+| run_tests.sh 本地（myfund_test_local） | 正常，63 模块 0 失败 |
+| run_tests.sh 远程（myfund_test） | 正常收集 |
+| 裸跑 pytest（无注入，无 .env 钥匙） | conftest 拒绝（SystemExit 3） |
+| 裸跑 pytest（远程/本地 + 生产库名 myfund） | conftest 拒绝 |
+| myfund 账号 TRUNCATE user | ERROR 1142 DROP denied |
+| myfund 账号 ALTER / DROP | ERROR 1142 denied |
+| 服务（prod.env 注入 + 显式放行） | active，health ok，日志无权限错误 |
+
+### 遗留建议（未执行）
+- RDS 安全组白名单只放服务主机 IP（网络层第三重）。
+- 每日自动备份 cron（见 §5）。
+- `MYFUND_ALLOW_PROD_DB_NAME=1` 属运维放行开关，仅在 prod.env 中存在；测试环境无此键。
