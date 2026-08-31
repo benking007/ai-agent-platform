@@ -24,10 +24,7 @@ os.environ.setdefault("MYFUND_PROPOSAL_ENABLED", "1")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.chat import (  # noqa: E402
-    _build_agim_command,
-    resolve_effective_model,
-)
+from app.chat import resolve_effective_model  # noqa: E402
 from app.db import init_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.uploads import (  # noqa: E402
@@ -61,51 +58,54 @@ class UploadHelperTest(unittest.TestCase):
         from fastapi import HTTPException
 
         with self.assertRaises(HTTPException) as ctx:
-            save_bytes(b"x" * (64 * 1024 + 1), "big.png", "image/png")
+            save_bytes(b"x" * (64 * 1024 + 1), "big.png", "image/png", 1)
         self.assertEqual(ctx.exception.status_code, 413)
 
     def test_save_and_resolve_uuid_only(self):
-        meta = save_bytes(PNG_1X1, "shot.png", "image/png")
+        meta = save_bytes(PNG_1X1, "shot.png", "image/png", 1)
         self.assertTrue(meta["ok"])
         self.assertEqual(meta["ext"], "png")
+        self.assertEqual(meta["path"], f"1/{meta['id']}.png")
         self.assertTrue(Path(_uploads, meta["path"]).is_file())
-        resolved = resolve_upload_path(meta["id"])
+        resolved = resolve_upload_path(meta["id"], 1)
         self.assertIsNotNone(resolved)
         self.assertEqual(resolved.resolve(), Path(_uploads, meta["path"]).resolve())
-        self.assertIsNone(resolve_upload_path("../etc/passwd"))
-        self.assertIsNone(resolve_upload_path(meta["id"] + "/../x"))
-        self.assertIsNone(resolve_upload_path("not-a-uuid"))
+        self.assertIsNone(resolve_upload_path(meta["id"], 2))
+        self.assertIsNone(resolve_upload_path("../etc/passwd", 1))
+        self.assertIsNone(resolve_upload_path(meta["id"] + "/../x", 1))
+        self.assertIsNone(resolve_upload_path("not-a-uuid", 1))
 
     def test_apply_attachments_markers(self):
-        img = save_bytes(PNG_1X1, "a.png")
-        doc = save_bytes(b"hello", "readme.txt", "text/plain")
+        img = save_bytes(PNG_1X1, "a.png", None, 1)
+        doc = save_bytes(b"hello", "readme.txt", "text/plain", 1)
         prompt, has_image = apply_attachments(
             "图上有什么",
             [
                 {"id": img["id"], "kind": "image", "name": "a.png"},
                 {"id": doc["id"], "kind": "file", "name": "readme.txt"},
             ],
+            1,
         )
         self.assertTrue(has_image)
         self.assertIn("[图片附件：", prompt)
         self.assertIn(img["id"] + ".png", prompt)
-        self.assertIn("/.agim/media/myfund-uploads/", prompt.replace("\\", "/"))
+        self.assertIn(str(Path(_uploads)).replace("\\", "/"), prompt.replace("\\", "/"))
+        self.assertNotIn("/.agim/media/", prompt.replace("\\", "/"))
         self.assertIn("[文件附件：", prompt)
         self.assertIn("名称:readme.txt", prompt)
         self.assertTrue(prompt.startswith("图上有什么"))
 
     def test_force_vision_overrides_pro(self):
-        img = save_bytes(PNG_1X1, "v.png")
-        marker = f"[图片附件：{Path(_uploads) / (img['id'] + '.png')}]"
+        img = save_bytes(PNG_1X1, "v.png", None, 1)
+        marker = f"[图片附件：{Path(_uploads) / '1' / (img['id'] + '.png')}]"
         self.assertEqual(resolve_effective_model("pro", marker), "vision")
         self.assertEqual(
-            resolve_effective_model("flash", "看图", [{"id": img["id"], "kind": "image"}]),
+            resolve_effective_model(
+                "flash", "看图", [{"id": img["id"], "kind": "image"}], user_id=1
+            ),
             "vision",
         )
         self.assertEqual(resolve_effective_model("pro", "分析下600519"), "pro")
-        cmd = _build_agim_command("slug-v", marker, None, model="vision")
-        self.assertIn("--backend vision", cmd)
-        self.assertIn("[myfund] model: vision", cmd)
 
 
 class UploadApiTest(unittest.TestCase):
@@ -139,6 +139,26 @@ class UploadApiTest(unittest.TestCase):
         self.assertEqual(got.status_code, 200, got.text)
         self.assertEqual(got.content[:8], b"\x89PNG\r\n\x1a\n")
 
+    def test_upload_isolated_between_users(self):
+        register = self.client.post(
+            "/api/auth/register",
+            json={"username": "upload_other", "password": "pass1234"},
+        )
+        self.assertEqual(register.status_code, 201, register.text)
+        other_headers = {"Authorization": f"Bearer {register.json()['token']}"}
+        upload = self.client.post(
+            "/api/chat/upload",
+            headers=other_headers,
+            files={"file": ("other.png", io.BytesIO(PNG_1X1), "image/png")},
+        )
+        self.assertEqual(upload.status_code, 200, upload.text)
+        file_id = upload.json()["id"]
+
+        denied = self.client.get(f"/api/chat/uploads/{file_id}", headers=self.headers)
+        self.assertEqual(denied.status_code, 404, denied.text)
+        allowed = self.client.get(f"/api/chat/uploads/{file_id}", headers=other_headers)
+        self.assertEqual(allowed.status_code, 200, allowed.text)
+
     def test_upload_rejects_exe_and_oversize(self):
         bad = self.client.post(
             "/api/chat/upload",
@@ -170,7 +190,7 @@ class UploadApiTest(unittest.TestCase):
         file_id = up.json()["id"]
         captured = {}
 
-        def fake_run(message, symbols=None, session_key=None, model="auto"):
+        def fake_run(message, symbols=None, session_key=None, model="auto", **_kw):
             captured["model"] = model
             captured["message"] = message
             return {
@@ -180,7 +200,7 @@ class UploadApiTest(unittest.TestCase):
                 "model": model,
             }
 
-        with patch("app.chat.run_agim_diagnosis", side_effect=fake_run):
+        with patch("app.chat.start_chat_job", side_effect=fake_run):
             res = self.client.post(
                 "/api/chat",
                 headers=self.headers,
@@ -198,7 +218,7 @@ class UploadApiTest(unittest.TestCase):
         self.assertIn("myfund-uploads", captured["message"])
 
     def test_missing_attachment_id_400(self):
-        with patch("app.chat.run_agim_diagnosis") as mocked:
+        with patch("app.chat.start_chat_job") as mocked:
             res = self.client.post(
                 "/api/chat",
                 headers=self.headers,

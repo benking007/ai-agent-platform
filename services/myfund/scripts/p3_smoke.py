@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -125,18 +124,19 @@ def run_live() -> dict:
             ok = ok and "[event] " in log and "agim_ask.mjs" not in log and "bgjob" not in log.lower()
             print("----- log excerpt -----")
             print("\n".join(log.splitlines()[:40]))
-        db_path = os.environ.get("DB_PATH") or str(ROOT / "data" / "myfund.db")
         charge = None
-        if Path(db_path).is_file():
-            conn = sqlite3.connect(db_path)
-            conn.row_factory = sqlite3.Row
-            row = conn.execute(
-                "SELECT * FROM user_point_transaction "
-                "WHERE type='consume' AND ref_id=? ORDER BY id DESC LIMIT 1",
-                (job["job_id"],),
-            ).fetchone()
-            conn.close()
-            charge = dict(row) if row is not None else None
+        try:
+            from app.db import get_conn
+
+            with get_conn() as conn:
+                row = conn.execute(
+                    "SELECT * FROM user_point_transaction "
+                    "WHERE type='consume' AND ref_id=? ORDER BY id DESC LIMIT 1",
+                    (job["job_id"],),
+                ).fetchone()
+            charge = dict(zip(row.keys(), list(row))) if row is not None else None
+        except Exception:
+            charge = None
         out["charge"] = charge
         ok = ok and charge is not None
         _ok("live answer+tool", bool(out["answer"]) and any(ch.isdigit() for ch in out["answer"]), out["answer"][:180])

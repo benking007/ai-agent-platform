@@ -9,9 +9,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ASK = ROOT / "scripts" / "agim_ask.mjs"
 MCP = ROOT / "scripts" / "fin_data_mcp.mjs"
-NODE = os.environ.get("MYFUND_AGIM_NODE", "node")
+NODE = os.environ.get("MYFUND_NODE", "node")
 
 
 def _run(args, timeout=60):
@@ -24,14 +23,19 @@ def _run(args, timeout=60):
     )
 
 
-class FinDataMcpBridgeTest(unittest.TestCase):
-    def test_tool_gate_allows_fin_data_readonly(self):
-        proc = _run([str(ASK), "--self-test-tools"], timeout=20)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        payload = json.loads(proc.stdout.strip().splitlines()[-1])
-        self.assertTrue(payload.get("ok"))
-        self.assertEqual(payload.get("answer"), "tool-gate-ok")
+def _eval_payload(proc):
+    lines = [ln for ln in (proc.stdout or "").strip().splitlines() if ln.strip()]
+    if not lines:
+        return {"ok": False, "error": "empty stdout", "stderr": (proc.stderr or "")[-400:]}
+    return json.loads(lines[-1])
 
+
+def _is_upstream_timeout(payload: dict) -> bool:
+    err = str(payload.get("error") or "").lower()
+    return payload.get("status") == 504 or err in {"timeout", "timed out"} or "timeout" in err
+
+
+class FinDataMcpBridgeTest(unittest.TestCase):
     def test_mcp_http_self_test(self):
         proc = _run([str(MCP), "--self-test"], timeout=90)
         self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
@@ -68,24 +72,6 @@ class FinDataMcpBridgeTest(unittest.TestCase):
         self.assertFalse(dossier.get("isError"), dossier)
         self.assertEqual((dossier.get("metrics") or {}).get("supported"), False, dossier)
 
-    def test_agim_mcp_handshake_and_moneyflow(self):
-        proc = _run([str(ASK), "--self-test-mcp"], timeout=45)
-        self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
-        payload = json.loads(proc.stdout.strip().splitlines()[-1])
-        self.assertTrue(payload.get("ok"), payload)
-        tools = payload.get("tools") or []
-        self.assertIn("mcp_fin_data_moneyflow", tools)
-        self.assertIn("mcp_fin_data_web_quote", tools)
-        self.assertIn("mcp_fin_data_hk_kline", tools)
-        self.assertIn("mcp_fin_data_catalog", tools)
-        self.assertIn("mcp_fin_data_query", tools)
-        preview = payload.get("moneyflowPreview") or ""
-        self.assertIn("600519", preview)
-        self.assertIn("main_net", preview)
-        self.assertNotIn("http://", preview)
-        self.assertNotIn("127.0.0.1", preview)
-        self.assertNotIn("/api/", preview)
-
     def test_catalog_fund_group(self):
         proc = _run([str(MCP), "--eval-tool", "fin_data_catalog", json.dumps({"group": "fund"})], timeout=40)
         payload = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -95,26 +81,34 @@ class FinDataMcpBridgeTest(unittest.TestCase):
         self.assertIn("/api/v1/tushare/fund/", blob)
 
     def test_query_macro_pmi_real(self):
-        proc = _run(
-            [
-                str(MCP),
-                "--eval-tool",
-                "fin_data_query",
-                json.dumps(
-                    {
-                        "path": "/api/v1/tushare/macro/pmi",
-                        "params": {
-                            "start_m": "202501",
-                            "end_m": "202608",
-                            "limit": 3,
-                            "fields": "month,pmi010000",
-                        },
-                    }
-                ),
-            ],
-            timeout=40,
-        )
-        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        args = [
+            str(MCP),
+            "--eval-tool",
+            "fin_data_query",
+            json.dumps(
+                {
+                    "path": "/api/v1/tushare/macro/pmi",
+                    "params": {
+                        "start_m": "202501",
+                        "end_m": "202608",
+                        "limit": 3,
+                        "fields": "month,pmi010000",
+                    },
+                }
+            ),
+        ]
+        payload = {}
+        proc = None
+        for attempt in range(3):
+            proc = _run(args, timeout=40)
+            try:
+                payload = _eval_payload(proc)
+            except json.JSONDecodeError:
+                payload = {"ok": False, "error": "bad json", "stdout": (proc.stdout or "")[-200:]}
+            if not _is_upstream_timeout(payload):
+                break
+        if _is_upstream_timeout(payload):
+            self.skipTest(f"fin-data 上游超时，跳过 PMI 实查: {payload}")
         self.assertNotEqual(payload.get("ok"), False, payload)
         self.assertEqual(proc.returncode, 0, proc.stderr[-400:])
         self.assertEqual(payload.get("human_label"), "宏观-PMI 数据")

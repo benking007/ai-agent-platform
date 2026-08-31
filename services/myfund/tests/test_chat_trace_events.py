@@ -23,11 +23,11 @@ from app.chat import _compact_activity_events, _extract_payload_from_log  # noqa
 class ChatTraceEventsTest(unittest.TestCase):
     def test_filters_placeholder_and_merges_prefix(self):
         log = "\n".join([
-            '[agim_ask] event {"kind":"reason","text":"分析：思考","icon":"💭"}',
-            '[agim_ask] event {"kind":"reason","text":"用户说帮我选一只基金。这是普通投资问答。","icon":"💭"}',
-            '[agim_ask] event {"kind":"reason","text":"用户说帮我选一只基金。这是普通投资问答。我拉了数据。","icon":"💭"}',
-            '[agim_ask] event {"kind":"reason","text":"用户说帮我选一只基金。这是普通投资问答。我拉了数据。","icon":"💭"}',
-            '[agim_ask] event {"kind":"op","text":"查询行情 510300.SH","icon":"🔍"}',
+            '[event] {"kind":"reason","text":"分析：思考","icon":"💭"}',
+            '[event] {"kind":"reason","text":"用户说帮我选一只基金。这是普通投资问答。","icon":"💭"}',
+            '[event] {"kind":"reason","text":"用户说帮我选一只基金。这是普通投资问答。我拉了数据。","icon":"💭"}',
+            '[event] {"kind":"reason","text":"用户说帮我选一只基金。这是普通投资问答。我拉了数据。","icon":"💭"}',
+            '[event] {"kind":"op","text":"查询行情 510300.SH","icon":"🔍"}',
         ])
         parsed = _extract_payload_from_log(log)
         evs = parsed["events"]
@@ -40,7 +40,7 @@ class ChatTraceEventsTest(unittest.TestCase):
 
     def test_final_json_events_win_and_compact(self):
         log = "\n".join([
-            '[agim_ask] event {"kind":"reason","text":"分析：思考"}',
+            '[event] {"kind":"reason","text":"分析：思考"}',
             json.dumps({
                 "ok": True,
                 "answer": "建议关注沪深300ETF。",

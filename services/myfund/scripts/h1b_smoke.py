@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import time
@@ -99,34 +98,26 @@ def _db_path() -> Path:
 
 
 def _user_id(username: str) -> int | None:
-    path = _db_path()
-    if not path.is_file():
-        return None
-    conn = sqlite3.connect(str(path))
-    try:
+    from app.db import get_conn
+
+    with get_conn() as conn:
         row = conn.execute("SELECT id FROM user WHERE username = ?", (username,)).fetchone()
         return int(row[0]) if row else None
-    finally:
-        conn.close()
 
 
 def _memory_rows(user_id: int) -> list[dict]:
-    path = _db_path()
-    if not path.is_file():
-        return []
-    conn = sqlite3.connect(str(path))
-    conn.row_factory = sqlite3.Row
+    from app.db import get_conn
+
     try:
-        rows = conn.execute(
-            "SELECT id, what, detail, source, created_at, updated_at "
-            "FROM user_memory WHERE user_id = ? ORDER BY id ASC",
-            (user_id,),
-        ).fetchall()
-        return [dict(r) for r in rows]
-    except sqlite3.OperationalError:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, what, detail, source, created_at, updated_at "
+                "FROM user_memory WHERE user_id = ? ORDER BY id ASC",
+                (user_id,),
+            ).fetchall()
+            return [dict(zip(r.keys(), list(r))) for r in rows]
+    except Exception:
         return []
-    finally:
-        conn.close()
 
 
 def _wait_memory(user_id: int, timeout: float = 45.0) -> list[dict]:
