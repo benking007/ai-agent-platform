@@ -8,10 +8,13 @@ import json
 import logging
 import mimetypes
 import re
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from . import config
 
 from .agent_prompts import (
     NO_TOOLS_ROLES,
@@ -19,8 +22,10 @@ from .agent_prompts import (
     canonicalize_role,
     clean_answer,
     gate_for_role,
-    load_agents_constraints as _load_agents_constraints,
     resolve_system_prompt,
+)
+from .agent_prompts import (
+    load_agents_constraints as _load_agents_constraints,
 )
 from .agent_tools import (
     TOOL_REGISTRY,
@@ -92,6 +97,28 @@ WRAPUP_INSTRUCTION = (
     "1) 有多少数据就分析多少，禁止编造缺失数据；"
     "2) 在结论开头说明本次分析受限的原因（如行情数据源暂时不可用）；"
     "3) 给出明确的后续建议（何时重试、可替代查看方式）。"
+)
+# 取数守卫：取数类工具累计调用达到 FETCH_GUARD_LIMIT 后，
+# **同一轮剩余取数立即短路**（返回 FETCH_BLOCKED_NOTICE，不执行），
+# 并立刻注入 FETCH_GUARD_INSTRUCTION（下一轮模型可见）。只注入一次。
+# 防深度思考模型在「数据看似不全」时反复分片重拉同一区间（曾致 executor 180s 超时）。
+FETCH_GUARD_LIMIT = 4
+FETCH_GUARD_INSTRUCTION = (
+    "已获取多轮行情/财务数据，数据量足以完成本任务分析（技术指标计算只需最近约 60 个交易日收盘价）。"
+    "**立即停止调用任何取数工具**（行情/K线/报价/财务/资讯类），基于现有数据完成分析并输出结论。"
+    "若个别日期缺失，按现有数据计算并注明缺失，禁止反复重拉同一区间。"
+)
+FETCH_BLOCKED_NOTICE = (
+    "[取数已禁止] 取数守卫已触发：数据足以完成分析。"
+    "请立即停止调用取数工具，基于现有数据输出结论；个别日期缺失请注明。"
+)
+LLM_TIMEOUT_INSTRUCTION = (
+    "上一轮模型调用超时。请立即停止继续长思考/取数，基于已有信息输出结论。"
+)
+CANCELLED_NOTICE = "[已取消] 墙钟超时，本轮剩余工具未执行。"
+_FETCH_TOOL_RE = re.compile(
+    r"kline|quote|daily|realtime|dossier|fin_data|news|price|trade|web_quote",
+    re.I,
 )
 # fin-data / 外部数据源连接级故障标记（用于上游不可达独立计数，不依赖结果签名）
 UPSTREAM_DOWN_MARKERS = (
@@ -204,6 +231,8 @@ class AgentResult:
     tool_calls: list[str] = field(default_factory=list)
     finish_reason: str = ""
     error: str | None = None
+    fetch_calls: int = 0
+    llm_round_ms: list[float] = field(default_factory=list)
 
 
 def load_agents_constraints(role: str) -> str:
@@ -242,9 +271,10 @@ def _build_system_prompt(
     role: str,
     persona: str | None,
     symbols: Iterable[str] | None,
+    mode: str | None = None,
 ) -> str:
     try:
-        text = resolve_system_prompt(role, persona)
+        text = resolve_system_prompt(role, persona, mode=mode)
     except AgentsConstraintsError as exc:
         raise AgentError(exc.message) from exc
     extras: list[str] = []
@@ -265,8 +295,59 @@ def _tools_payload(allowlist: list[str] | None) -> list[dict[str, Any]]:
     return [item for item in payload if item.get("function", {}).get("name") in allowed]
 
 
+def _compact_series_json(raw: str) -> str | None:
+    """行情/K线类 JSON（含 items 列表）压缩为紧凑行：每项一行，保留日期与关键数值。
+
+    保留**全部条数**，避免 LLM 因长 JSON 被预览截断而误判「数据不全」，
+    从而反复分片重拉同一区间（曾致自动化任务 executor 180s 超时）。
+    非行情 JSON 返回 None。
+    """
+    s = (raw or "").strip()
+    if not s.startswith("{"):
+        return None
+    try:
+        obj = json.loads(s)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    items = obj.get("items")
+    if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+        return None
+    first = items[0]
+    if not any(k in first for k in ("trade_date", "date", "ts_code", "symbol")):
+        return None
+    lines: list[str] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        key = (
+            it.get("trade_date")
+            or it.get("date")
+            or it.get("ts_code")
+            or it.get("symbol")
+            or ""
+        )
+        parts = [str(key)]
+        for k in ("open", "high", "low", "close", "vol", "amount", "pct_chg"):
+            v = it.get(k)
+            if v is not None and v != "":
+                parts.append(f"{k}={v}")
+        lines.append(" ".join(parts))
+    if not lines:
+        return None
+    meta = {k: v for k, v in obj.items() if k != "items"}
+    head = json.dumps(meta, ensure_ascii=False)
+    body = "[" + " | ".join(lines) + "]"
+    return f'{head[:-1]}, "items_compact": {body}}}'
+
+
 def _preview(text: str, limit: int = TOOL_PREVIEW_CHARS) -> str:
     raw = text or ""
+    # 行情/K线序列：返回全量紧凑版，关键数据不被预览截断
+    compact = _compact_series_json(raw)
+    if compact is not None:
+        return compact
     if len(raw) <= limit:
         return raw
     head = raw[:limit]
@@ -943,6 +1024,8 @@ def _failed_result(
     message: str,
     finish_reason: str,
     on_event: EventCallback | None = None,
+    fetch_calls: int = 0,
+    llm_round_ms: list[float] | None = None,
 ) -> AgentResult:
     _emit(events, "error", message, on_event=on_event)
     return AgentResult(
@@ -952,7 +1035,25 @@ def _failed_result(
         tool_calls=tool_names,
         finish_reason=finish_reason,
         error=message,
+        fetch_calls=fetch_calls,
+        llm_round_ms=list(llm_round_ms or []),
     )
+
+
+def _cancel_requested(context: dict | None) -> bool:
+    ev = (context or {}).get("_cancel_event")
+    is_set = getattr(ev, "is_set", None)
+    return bool(is_set()) if callable(is_set) else False
+
+
+def _bind_agent_task(context: dict | None) -> None:
+    """把当前 asyncio.Task 挂到 context，供墙钟超时线程 call_soon_threadsafe 取消。"""
+    if context is None:
+        return
+    try:
+        context["_agent_task"] = asyncio.current_task()
+    except Exception:
+        return
 
 
 async def run_agent(
@@ -969,6 +1070,7 @@ async def run_agent(
     history: list[dict] | None = None,
     context: dict | None = None,
     system_extra: str | None = None,
+    mode: str | None = None,
     on_event: EventCallback | None = None,
 ) -> AgentResult:
     """非流式 function-calling 循环。
@@ -1000,7 +1102,7 @@ async def run_agent(
             on_event=on_event,
         )
 
-    system_prompt = _build_system_prompt(role_key, persona, symbols)
+    system_prompt = _build_system_prompt(role_key, persona, symbols, mode=mode)
     extra = (system_extra or "").strip()
     if extra:
         system_prompt = f"{system_prompt}\n\n{extra}"
@@ -1037,6 +1139,50 @@ async def run_agent(
     upstream_streak = 0
     empty_streak = 0
     wrapup_injected = False
+    fetch_calls = 0
+    fetch_guard_injected = False
+    llm_timeout_injected = False
+    llm_round_ms: list[float] = []
+
+    def _pack_result(
+        answer: str,
+        finish_reason: str,
+        error: str | None = None,
+    ) -> AgentResult:
+        return AgentResult(
+            answer=answer,
+            events=events,
+            usage=usage,
+            tool_calls=tool_names,
+            finish_reason=finish_reason,
+            error=error,
+            fetch_calls=fetch_calls,
+            llm_round_ms=list(llm_round_ms),
+        )
+
+    def _fail(message: str, finish_reason: str) -> AgentResult:
+        return _failed_result(
+            events,
+            usage,
+            tool_names,
+            message,
+            finish_reason,
+            on_event=on_event,
+            fetch_calls=fetch_calls,
+            llm_round_ms=llm_round_ms,
+        )
+
+    def _inject_fetch_guard_now() -> None:
+        nonlocal fetch_guard_injected
+        if fetch_guard_injected:
+            return
+        fetch_guard_injected = True
+        messages.append({"role": "system", "content": FETCH_GUARD_INSTRUCTION})
+        logger.warning(
+            "fetch guard injected role=%s fetch_calls=%s",
+            role_key,
+            fetch_calls,
+        )
 
     def _emit_loop_guard(
         answer: str,
@@ -1050,16 +1196,10 @@ async def run_agent(
         if tool_names and '{"ask_user"' not in (last_content or ""):
             _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
         _emit(events, "answer", answer, on_event=on_event)
-        return AgentResult(
-            answer=answer,
-            events=events,
-            usage=usage,
-            tool_calls=tool_names,
-            finish_reason=LOOP_GUARD_FINISH_REASON,
-            error=None,
-        )
+        return _pack_result(answer, LOOP_GUARD_FINISH_REASON)
 
     try:
+        _bind_agent_task(context)
         if role_key == "invest":
             planned = await plan_todo_items(user_prompt)
             if planned:
@@ -1073,23 +1213,48 @@ async def run_agent(
                     on_event=on_event,
                 )
         for _round in range(max_rounds):
+            if _cancel_requested(context):
+                return _fail("执行已取消（墙钟超时）", "cancelled")
             _manage_context(messages)
-            resp = await chat_completion(
-                effective_key,
-                messages,
-                stream=False,
-                tools=tools or None,
-                max_tokens=max_tokens,
+            llm_started = time.monotonic()
+            single_llm_timeout = float(
+                getattr(config, "SINGLE_LLM_TIMEOUT_SEC", 60) or 60
             )
-            if not isinstance(resp, dict):
-                return _failed_result(
-                    events,
-                    usage,
-                    tool_names,
-                    "chat_completion 返回非对象",
-                    "error",
-                    on_event=on_event,
+            try:
+                resp = await asyncio.wait_for(
+                    chat_completion(
+                        effective_key,
+                        messages,
+                        stream=False,
+                        tools=tools or None,
+                        max_tokens=max_tokens,
+                    ),
+                    timeout=single_llm_timeout,
                 )
+            except asyncio.TimeoutError:
+                llm_round_ms.append(
+                    round((time.monotonic() - llm_started) * 1000, 1)
+                )
+                logger.warning(
+                    "single-round LLM timeout role=%s round=%s timeout=%ss",
+                    role_key,
+                    _round + 1,
+                    single_llm_timeout,
+                )
+                # 最小侵入：首超注入收尾指令再给一轮；再超按失败轮收尾。
+                if not llm_timeout_injected:
+                    llm_timeout_injected = True
+                    messages.append(
+                        {"role": "system", "content": LLM_TIMEOUT_INSTRUCTION}
+                    )
+                    continue
+                return _fail(
+                    f"单轮 LLM 超时（>{single_llm_timeout:g} 秒）",
+                    "llm_timeout",
+                )
+            llm_round_ms.append(round((time.monotonic() - llm_started) * 1000, 1))
+            if not isinstance(resp, dict):
+                return _fail("chat_completion 返回非对象", "error")
             _add_usage(usage, resp.get("usage"))
             last_content = str(resp.get("content") or "").strip()
             last_finish = str(resp.get("finish_reason") or "")
@@ -1103,14 +1268,7 @@ async def run_agent(
                 if tool_names and '{"ask_user"' not in (last_content or ""):
                     _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
                 _emit(events, "answer", answer, on_event=on_event)
-                return AgentResult(
-                    answer=answer,
-                    events=events,
-                    usage=usage,
-                    tool_calls=tool_names,
-                    finish_reason=last_finish or "stop",
-                    error=None,
-                )
+                return _pack_result(answer, last_finish or "stop")
 
             round_sig = _round_tool_signature(calls)
             live_round = _round_is_live(calls)
@@ -1150,6 +1308,36 @@ async def run_agent(
             for call in calls:
                 name = call["function"]["name"]
                 tool_names.append(name)
+                is_fetch = bool(_FETCH_TOOL_RE.search(name))
+                if is_fetch:
+                    fetch_calls += 1
+                cancelled = _cancel_requested(context)
+                # 轮内即拦：达到上限后本轮剩余取数短路；墙钟取消时剩余工具也短路。
+                block_fetch = is_fetch and (
+                    fetch_guard_injected or fetch_calls > FETCH_GUARD_LIMIT
+                )
+                if block_fetch or cancelled:
+                    if block_fetch:
+                        _inject_fetch_guard_now()
+                    result_text = (
+                        CANCELLED_NOTICE if cancelled else FETCH_BLOCKED_NOTICE
+                    )
+                    _emit(
+                        events,
+                        "tool",
+                        result_text,
+                        icon=None,
+                        label=name,
+                        on_event=on_event,
+                    )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "content": result_text,
+                        }
+                    )
+                    continue
                 result_text, icon = await _run_handler(
                     name, call["_args"], tools_allowlist, context
                 )
@@ -1172,9 +1360,11 @@ async def run_agent(
                     {
                         "role": "tool",
                         "tool_call_id": call["id"],
-                        "content": result_text,
+                        "content": _compact_series_json(result_text) or result_text,
                     }
                 )
+                if is_fetch and fetch_calls >= FETCH_GUARD_LIMIT:
+                    _inject_fetch_guard_now()
             if live_round:
                 # 分类：故障（上游不可达）> 全空结果（正常业务）> 正常结果签名比对
                 non_empty_previews = [
@@ -1213,23 +1403,20 @@ async def run_agent(
                     guard = _emit_loop_guard(LOOP_GUARD_ANSWER)
                     if guard is not None:
                         return guard
+            # 取数守卫：本轮已达上限则立刻注入（兼容轮末兜底；只注入一次）
+            if fetch_calls >= FETCH_GUARD_LIMIT:
+                _inject_fetch_guard_now()
         answer = clean_answer(last_content)
         if tool_names and '{"ask_user"' not in (last_content or ""):
             _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
         _emit(events, "answer", answer or "已达最大工具轮次", on_event=on_event)
-        return AgentResult(
-            answer=answer,
-            events=events,
-            usage=usage,
-            tool_calls=tool_names,
-            finish_reason="max_iter",
-            error=None,
-        )
+        return _pack_result(answer, "max_iter")
+    except asyncio.CancelledError:
+        logger.warning("agent task cancelled role=%s (wall-clock timeout)", role_key)
+        return _fail("执行已取消（墙钟超时）", "cancelled")
     except LLMError as exc:
         logger.warning("agent llm error: %s", exc)
-        return _failed_result(
-            events, usage, tool_names, str(exc), "error", on_event=on_event
-        )
+        return _fail(str(exc), "error")
 
 
 def run_agent_sync(
@@ -1246,6 +1433,7 @@ def run_agent_sync(
     history: list[dict] | None = None,
     context: dict | None = None,
     system_extra: str | None = None,
+    mode: str | None = None,
     on_event: EventCallback | None = None,
 ) -> AgentResult:
     """同步封装，供现有同步 handler 调用。
@@ -1258,21 +1446,22 @@ def run_agent_sync(
         from .llm import close_http_client
 
         try:
-            return await run_agent(
-                backend_key,
-                user_prompt,
-                role=role,
-                persona=persona,
-                symbols=symbols,
-                max_iter=max_iter,
-                max_tokens=max_tokens,
-                tools_allowlist=tools_allowlist,
-                image_paths=image_paths,
-                history=history,
-                context=context,
-                system_extra=system_extra,
-                on_event=on_event,
-            )
+            agent_kwargs = {
+                "role": role,
+                "persona": persona,
+                "symbols": symbols,
+                "max_iter": max_iter,
+                "max_tokens": max_tokens,
+                "tools_allowlist": tools_allowlist,
+                "image_paths": image_paths,
+                "history": history,
+                "context": context,
+                "system_extra": system_extra,
+                "on_event": on_event,
+            }
+            if mode:
+                agent_kwargs["mode"] = mode
+            return await run_agent(backend_key, user_prompt, **agent_kwargs)
         finally:
             await close_http_client()
 

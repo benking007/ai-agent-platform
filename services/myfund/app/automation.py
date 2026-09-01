@@ -31,6 +31,7 @@ import json
 import logging
 from datetime import datetime
 from typing import Any, List, Literal, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -42,6 +43,7 @@ from .db import get_conn
 logger = logging.getLogger("myfund.automation")
 
 router = APIRouter(prefix="/api/automations", tags=["automations"])
+_DEFAULT_TIMEZONE = "Asia/Shanghai"
 
 TaskType = Literal[
     "W1_WATCH_TIME",
@@ -116,12 +118,14 @@ _SECTION_TAIL = (
     "## 自检方式\n"
     "- 核对是否覆盖了 {symbols} 的关键事实（行情、新闻、公告、资金或财务，按任务需要取用）。\n"
     "- 检查结论是否有数据或来源支撑；缺数据要写明「未取到」而不是编造。\n"
+    "- 信任 fin-data / 调度器已提供的行情与指标，只核对规则与信号；禁止手工验算行情、逐日加总或重算技术指标。\n"
     "- 复读全文：有无买卖建议、无来源数字、与任务目标无关的扩写。\n\n"
     "## 输出约束\n"
     "- 使用 Markdown。开头标注数据截止时间与来源。\n"
     "- 结构：发生了什么 / 为何重要 / 今天观察什么。\n"
     "- 不做买卖建议，不给目标价，不写「建议买入/卖出」。\n"
     "- 无变化时写明「本期无实质变化」并给一条运行回执，不要灌水。\n"
+    "- 禁止要求或自行手工验算行情数据、逐日加总。\n"
 )
 
 AGENT_PROMPTS: dict[str, str] = {
@@ -166,7 +170,7 @@ AGENT_PROMPTS: dict[str, str] = {
         "- 工具/技能：fin-data K 线/技术因子/实时行情/资金流；条件未写明时按说明中的规则判断。\n"
         "- 执行步骤：\n"
         "  1. 解析触发条件（如跌破 EMA21、RSI<30、量超 20 日均量 2 倍）。\n"
-        "  2. 取足够历史 K 线计算并判断是否触发。\n"
+        "  2. 读取 fin-data / 调度器提供的行情与技术指标，按规则判断是否触发；禁止手工逐日验算或加总。\n"
         "  3. 若触发：说明本次背景、与历史触发后走势的差异、何种情况下更像假信号。\n"
         "  4. 未触发：一句回执 + 当前指标快照即可。\n\n"
         + _SECTION_TAIL
@@ -228,7 +232,7 @@ AGENT_PROMPTS: dict[str, str] = {
         "- 执行步骤：\n"
         "  1. 列出每只标的一致预期 EPS 均值与预测机构数，标注数据日期与来源。\n"
         "  2. 对比最新预期与上次记录/三个月前：上调还是下调、幅度、机构数增减。\n"
-        "  3. 若近期有实际业绩披露，计算预期差（实际 vs 一致预期），说明对后续预期的影响。\n"
+        "  3. 若近期有实际业绩披露，用已提供的实际与一致预期数字对照预期差，说明对后续预期的影响。\n"
         "  4. 结合行业平均判断预期处于什么水平；显著偏离的单独标出。\n"
         "  5. 输出每只标的的「预期方向 + 关键数字 + 观察点」。\n\n"
         + _SECTION_TAIL
@@ -479,6 +483,20 @@ def _parse_json(raw: Any, fallback):
         return json.loads(raw)
     except (ValueError, TypeError):
         return fallback
+
+
+def _user_timezone(user: dict) -> str:
+    """读取用户偏好中的时区；缺失或非法时使用服务器默认时区。"""
+    preferences = _parse_json(user.get("preferences"), {})
+    raw_timezone = preferences.get("timezone") if isinstance(preferences, dict) else None
+    timezone = str(raw_timezone).strip() if raw_timezone is not None else ""
+    if not timezone:
+        return _DEFAULT_TIMEZONE
+    try:
+        ZoneInfo(timezone)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        return _DEFAULT_TIMEZONE
+    return timezone
 
 
 def _parse_pending_choices(raw: Any) -> list:
@@ -792,6 +810,11 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
     skip_build = body.status in _SKIP_ASYNC_BUILD
     status = body.status if skip_build else "building"
     proposal = merge_template_id(body.proposal, body.template_id)
+    timezone = (
+        body.timezone
+        if "timezone" in getattr(body, "model_fields_set", set())
+        else _user_timezone(user)
+    )
     created = insert_automation(
         user["id"],
         name=body.name,
@@ -804,7 +827,7 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
         status=status,
         proposal=proposal,
         clarification=body.clarification,
-        timezone=body.timezone,
+        timezone=timezone,
         prompt=prompt,
         notify_channel=notify_channel,
     )

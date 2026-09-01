@@ -11,6 +11,8 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -30,6 +32,141 @@ _INVOKE_RETRY_BASE_BACKOFF = 2
 # executor 写完整分析报告（穿透体检/盘前解读等），输出上限走 model 表 max_tokens
 #（已配置为 DeepSeek v4 最大 384K=393216；此前硬编码 8192 会覆盖表值导致长报告截断）。
 # 默认 4096（DeepSeek 服务端默认）会截断长报告 → 「无 answer」误判失败。
+
+
+class _AutomationAgentTimeout(Exception):
+    """run_agent_sync 超过自动化单次调用时限。"""
+
+
+def _distill_artifact(
+    raw_answer: str,
+    task_prompt: str,
+    user_id: int,
+    backend: str = "flash",
+) -> str:
+    """把 executor 原始输出当数据，结合原始任务提示词提炼最终产物（框架通用）。
+
+    产物 = 提炼器（role=distill，无工具）按【原始任务提示词】要求生成的结论性文档；
+    执行输出（可能含思考链/工具数据）只作为数据来源，不直接落盘。
+    提炼失败（超时/无 answer/异常）返回空串，由调用方回退原始输出，
+    保证自动化任务始终有产物落盘。
+    """
+    raw = str(raw_answer or "").strip()
+    if not raw:
+        return ""
+    distill_prompt = (
+        "【原始任务提示词】\n"
+        f"{task_prompt}\n\n"
+        "【执行分析原始内容】（数据/草稿，供提炼参考，勿原样照搬）\n"
+        f"{raw}"
+    )
+    try:
+        distilled = invoke_agent(
+            distill_prompt,
+            backend=backend,
+            role="distill",
+            user_id=user_id,
+        )
+        if not distilled.get("ok"):
+            logger.warning("distill failed: %s", distilled.get("error"))
+            return ""
+        answer = str(distilled.get("answer") or "").strip()
+        if not answer or answer == "已达最大工具轮次":
+            return ""
+        return answer
+    except Exception:
+        logger.exception("distill artifact exception")
+        return ""
+
+
+def _max_iter_for_role(role_key: str) -> int:
+    """executor 与 180s 墙钟对齐；其它角色保持短循环。
+
+    依据：AUTOMATION_AGENT_TIMEOUT_SEC(180) / SINGLE_LLM_TIMEOUT_SEC(60) ≈ 3 轮纯 LLM；
+    工具轮更快，executor 上限 24（可配 AUTOMATION_EXECUTOR_MAX_ITER）。
+    """
+    if role_key == "executor":
+        return max(1, int(getattr(config, "AUTOMATION_EXECUTOR_MAX_ITER", 24) or 24))
+    return 12
+
+
+def _request_agent_cancel(ctx: dict) -> None:
+    """墙钟超时：置位 cancel_event + 取消孤儿线程内的 asyncio.Task（尽量中止 HTTP）。"""
+    ev = ctx.get("_cancel_event")
+    if ev is not None and hasattr(ev, "set"):
+        ev.set()
+    task = ctx.get("_agent_task")
+    if task is None:
+        return
+    try:
+        loop = task.get_loop()
+        if loop.is_running():
+            loop.call_soon_threadsafe(task.cancel)
+    except Exception:
+        logger.debug("cancel agent task failed", exc_info=True)
+
+
+def _run_agent_sync_with_timeout(
+    backend_key: str,
+    prompt: str,
+    *,
+    role_key: str,
+    max_tokens,
+    context: dict | None,
+    timeout_sec: float,
+    max_iter: int | None = None,
+):
+    """在线程中执行同步 runtime；超时则取消请求并放弃等待。
+
+    线程本身无法安全 kill。做法：
+    1) 置位 context._cancel_event，下一轮/下一工具边界立刻收尾；
+    2) call_soon_threadsafe 取消孤儿线程内的 asyncio.Task，
+       从而取消 in-flight chat_completion（httpx 随 task cancel 中止）；
+    3) shutdown(wait=False, cancel_futures=True) 取消未开始的 future。
+    若请求已卡在不可取消的阻塞调用，孤儿线程可能仍短暂存活——记明确日志。
+    """
+    ctx = dict(context or {})
+    cancel_event = threading.Event()
+    ctx["_cancel_event"] = cancel_event
+    iter_limit = int(max_iter) if max_iter is not None else _max_iter_for_role(role_key)
+    executor = ThreadPoolExecutor(max_workers=1)
+    timed_out = False
+    try:
+        future = executor.submit(
+            run_agent_sync,
+            backend_key,
+            prompt,
+            role=role_key,
+            max_iter=iter_limit,
+            max_tokens=max_tokens,
+            context=ctx,
+        )
+        try:
+            return future.result(timeout=timeout_sec)
+        except FutureTimeoutError as exc:
+            # concurrent.futures.TimeoutError 与任务自身抛出的 TimeoutError 同名；
+            # 已完成的 future 交回原异常，避免改变 runtime 的既有错误重试语义。
+            if future.done():
+                return future.result()
+            timed_out = True
+            _request_agent_cancel(ctx)
+            logger.warning(
+                "automation agent timeout role=%s timeout=%ss: "
+                "abandoned wait, cancel_event set, asyncio.Task cancel requested; "
+                "orphan thread may still unwind until the in-flight request aborts",
+                role_key,
+                f"{timeout_sec:g}",
+            )
+            raise _AutomationAgentTimeout from exc
+    finally:
+        if timed_out:
+            try:
+                executor.shutdown(wait=False, cancel_futures=True)
+            except TypeError:
+                executor.shutdown(wait=False)
+        else:
+            executor.shutdown(wait=True)
+
 
 # task_id → 开始运行的 unix 时间戳；模块级防抖。
 _running: dict[int, float] = {}
@@ -75,21 +212,25 @@ def invoke_agent(
         backend_key = "flash"
     # executor 写完整分析报告，输出上限走 model 表 max_tokens（admin 可配）
     max_tokens = None
+    timeout_sec = config.AUTOMATION_AGENT_TIMEOUT_SEC
     ctx = dict(context or {})
     if user_id is not None:
         ctx.setdefault("user_id", user_id)
+    empty_obs = {"tool_names": [], "fetch_calls": 0, "llm_round_ms": []}
     for attempt in range(1, _INVOKE_RETRY_MAX + 1):
         started = time.monotonic()
         try:
-            result = run_agent_sync(
+            result = _run_agent_sync_with_timeout(
                 backend_key,
                 prompt,
-                role=role_key,
-                max_iter=100,
+                role_key=role_key,
                 max_tokens=max_tokens,
                 context=ctx or None,
+                timeout_sec=timeout_sec,
+                max_iter=_max_iter_for_role(role_key),
             )
             usage = normalize_usage(result.usage)
+            obs = _obs_from_result(result)
             if result.error:
                 response = {
                     "ok": False,
@@ -97,6 +238,7 @@ def invoke_agent(
                     "error": _summarize_error(str(result.error)),
                     "model": backend_key,
                     "usage": usage,
+                    **obs,
                 }
             else:
                 answer = result.answer
@@ -117,6 +259,7 @@ def invoke_agent(
                         "error": "无 answer",
                         "model": backend_key,
                         "usage": usage,
+                        **obs,
                     }
                 else:
                     response = {
@@ -125,7 +268,29 @@ def invoke_agent(
                         "error": "",
                         "model": backend_key,
                         "usage": usage,
+                        **obs,
                     }
+        except _AutomationAgentTimeout:
+            timeout_text = f"{timeout_sec:g}"
+            timeout_error = f"执行超时（>{timeout_text} 秒），已中止本次运行"
+            identity = ctx.get("task_id") or ctx.get("task_name")
+            if identity is None:
+                identity = re.sub(r"\s+", " ", str(prompt or "")).strip()[:120]
+            logger.warning(
+                "automation invoke timeout role=%s backend=%s timeout=%ss identity=%r",
+                role_key,
+                backend_key,
+                timeout_text,
+                identity,
+            )
+            return {
+                "ok": False,
+                "answer": "",
+                "error": timeout_error,
+                "model": backend_key,
+                "usage": {},
+                **empty_obs,
+            }
         except AgentError as exc:
             response = {
                 "ok": False,
@@ -133,6 +298,7 @@ def invoke_agent(
                 "error": _summarize_error(exc.message),
                 "model": backend_key,
                 "usage": None,
+                **empty_obs,
             }
         except Exception as exc:  # noqa: BLE001 - upstream/runtime failures are retryable
             response = {
@@ -141,6 +307,7 @@ def invoke_agent(
                 "error": _summarize_error(f"进程异常: {exc}"),
                 "model": backend_key,
                 "usage": None,
+                **empty_obs,
             }
 
         elapsed = time.monotonic() - started
@@ -417,7 +584,195 @@ def build_confirm_extra_prompt(task_id: int) -> str:
     return "\n\n".join(parts)
 
 
+def _obs_from_result(result) -> dict:
+    return {
+        "tool_names": list(getattr(result, "tool_calls", None) or []),
+        "fetch_calls": int(getattr(result, "fetch_calls", 0) or 0),
+        "llm_round_ms": [
+            float(x) for x in (getattr(result, "llm_round_ms", None) or [])
+        ],
+    }
+
+
+def _is_status_check_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return (
+        "check" in msg
+        or "constraint" in msg
+        or "3819" in msg
+        or "constraint failed" in msg
+    )
+
+
+def _write_run_observability(record: dict) -> None:
+    """每 run 一行 jsonl；失败不影响主流程。不扩展 automation_run 表。"""
+    try:
+        root = Path(
+            getattr(config, "OBSERVABILITY_DIR", None)
+            or (config.SERVICE_DIR / "data" / "observability")
+        )
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / "runs.jsonl"
+        line = json.dumps(record, ensure_ascii=False, default=str)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:
+        logger.exception("write run observability failed run_id=%s", record.get("run_id"))
+
+
+SILENT_STATUS = "silent"
+SILENT_FALLBACK_STATUS = "failed"
+SILENT_ERROR = "条件未命中（silent）：无任务包命中/无产物，不视为成功"
+
+
+def _fallback_silent_status(status: str, error: Optional[str]) -> tuple[str, Optional[str]]:
+    if status != SILENT_STATUS:
+        return status, error
+    note = (error or "").strip() or SILENT_ERROR
+    return SILENT_FALLBACK_STATUS, note
+
+
 def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
+    *,
+    task_id: int,
+    user_id: int,
+    status: str,
+    trigger: str,
+    started_at: str,
+    finished_at: Optional[str],
+    output_path: Optional[str],
+    output_name: Optional[str],
+    error: Optional[str],
+    task_name: Optional[str] = None,
+    pending_question: Optional[str] = None,
+    pending_choices: Optional[str] = None,
+    pending_proposal: Optional[str] = None,
+    warning: Optional[str] = None,
+) -> int:
+    values = (
+        task_id,
+        user_id,
+        task_name,
+        status,
+        trigger,
+        started_at,
+        finished_at,
+        output_path,
+        output_name,
+        error,
+        pending_question,
+        pending_choices,
+        pending_proposal,
+        warning,
+    )
+    sql = (
+        "INSERT INTO automation_run "
+        "(task_id, user_id, task_name, status, trigger, started_at, finished_at, "
+        "output_path, output_name, error, pending_question, pending_choices, "
+        "pending_proposal, warning) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(sql, values)
+            return int(cur.lastrowid)
+    except Exception as exc:
+        if status == SILENT_STATUS and _is_status_check_error(exc):
+            fb_status, fb_error = _fallback_silent_status(status, error)
+            logger.warning(
+                "automation_run CHECK rejected status=silent; fallback to %s",
+                fb_status,
+            )
+            with get_conn() as conn:
+                cur = conn.execute(
+                    sql,
+                    (
+                        task_id,
+                        user_id,
+                        task_name,
+                        fb_status,
+                        trigger,
+                        started_at,
+                        finished_at,
+                        output_path,
+                        output_name,
+                        fb_error,
+                        pending_question,
+                        pending_choices,
+                        pending_proposal,
+                        warning,
+                    ),
+                )
+                return int(cur.lastrowid)
+        raise
+
+
+def _update_run(  # pylint: disable=too-many-arguments,too-many-locals
+    run_id: int,
+    *,
+    status: str,
+    finished_at: str,
+    output_path: Optional[str] = None,
+    output_name: Optional[str] = None,
+    error: Optional[str] = None,
+    user_id: Optional[int] = None,
+    task_name: Optional[str] = None,
+    pending_question: Optional[str] = None,
+    pending_choices: Optional[str] = None,
+    pending_proposal: Optional[str] = None,
+    warning: Optional[str] = None,
+) -> None:
+    """收尾更新；不改 started_at（保持实际执行开始时间）。"""
+    assignments = [
+        "status = ?",
+        "finished_at = ?",
+        "output_path = ?",
+        "output_name = ?",
+        "error = ?",
+        "pending_question = ?",
+        "pending_choices = ?",
+        "pending_proposal = ?",
+        "warning = ?",
+    ]
+    params: list = [
+        status,
+        finished_at,
+        output_path,
+        output_name,
+        error,
+        pending_question,
+        pending_choices,
+        pending_proposal,
+        warning,
+    ]
+    if user_id is not None:
+        assignments.append("user_id = ?")
+        params.append(user_id)
+    if task_name is not None:
+        assignments.append("task_name = ?")
+        params.append(task_name)
+    params.append(run_id)
+    sql = f"UPDATE automation_run SET {', '.join(assignments)} WHERE id = ?"
+    try:
+        with get_conn() as conn:
+            conn.execute(sql, params)
+    except Exception as exc:
+        if status == SILENT_STATUS and _is_status_check_error(exc):
+            fb_status, fb_error = _fallback_silent_status(status, error)
+            logger.warning(
+                "automation_run CHECK rejected status=silent on update; fallback to %s",
+                fb_status,
+            )
+            params[0] = fb_status
+            params[4] = fb_error
+            with get_conn() as conn:
+                conn.execute(sql, params)
+            return
+        raise
+
+
+def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
+    run_id: Optional[int],
     *,
     task_id: int,
     user_id: int,
@@ -433,32 +788,71 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
     pending_choices: Optional[str] = None,
     pending_proposal: Optional[str] = None,
     warning: Optional[str] = None,
+    tool_names: Optional[list] = None,
+    fetch_calls: int = 0,
+    llm_round_ms: Optional[list] = None,
 ) -> int:
-    with get_conn() as conn:
-        cur = conn.execute(
-            "INSERT INTO automation_run "
-            "(task_id, user_id, task_name, status, trigger, started_at, finished_at, "
-            "output_path, output_name, error, pending_question, pending_choices, "
-            "pending_proposal, warning) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                task_id,
-                user_id,
-                task_name,
-                status,
-                trigger,
-                started_at,
-                finished_at,
-                output_path,
-                output_name,
-                error,
-                pending_question,
-                pending_choices,
-                pending_proposal,
-                warning,
-            ),
+    """有 run_id 则 update，否则 insert；同时写 jsonl。started_at 不覆盖。"""
+    if run_id:
+        _update_run(
+            run_id,
+            status=status,
+            finished_at=finished_at,
+            output_path=output_path,
+            output_name=output_name,
+            error=error,
+            user_id=user_id,
+            task_name=task_name,
+            pending_question=pending_question,
+            pending_choices=pending_choices,
+            pending_proposal=pending_proposal,
+            warning=warning,
         )
-        return int(cur.lastrowid)
+    else:
+        run_id = _insert_run(
+            task_id=task_id,
+            user_id=user_id,
+            status=status,
+            trigger=trigger,
+            started_at=started_at,
+            finished_at=finished_at,
+            output_path=output_path,
+            output_name=output_name,
+            error=error,
+            task_name=task_name,
+            pending_question=pending_question,
+            pending_choices=pending_choices,
+            pending_proposal=pending_proposal,
+            warning=warning,
+        )
+    _write_run_observability(
+        {
+            "run_id": run_id,
+            "task_id": task_id,
+            "user_id": user_id,
+            "task_name": task_name,
+            "status": status,
+            "trigger": trigger,
+            "started_at": started_at,
+            "finished_at": finished_at,
+            "output_name": output_name,
+            "error": error,
+            "warning": warning,
+            "tool_names": list(tool_names or []),
+            "fetch_calls": int(fetch_calls or 0),
+            "llm_round_ms": [float(x) for x in (llm_round_ms or [])],
+        }
+    )
+    return int(run_id)
+
+
+EXECUTOR_DATA_HINT = (
+    "【取数提示】行情/K线接口单次返回条数有限（约 60-100 条）。"
+    "计算 MA60 等长周期指标时：优先一次请求覆盖足够日期范围（或按需扩大 limit）；"
+    "数据不足时最多分 2-3 批补齐；数据足够计算指标后立即停止取数，"
+    "不要反复重试、不要无限制扩大范围、不要重复拉取相同区间。"
+    "资金流/财务/公告等接口同理，取到可判断的数据即可。"
+)
 
 
 def compose_final_prompt(task: dict) -> str:
@@ -502,6 +896,8 @@ _STATUS_LABEL = {
     "waiting_user": "待确认",
     "waiting_proposal": "待批准",
     "failed": "失败",
+    "silent": "未命中",
+    "running": "运行中",
 }
 
 # 半成品/占位/过程叙述（视为执行失败，不推送成功摘要）
@@ -632,7 +1028,7 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
     """
     from .notify import send_notification
 
-    if status == "waiting_proposal":
+    if status in ("waiting_proposal", SILENT_STATUS, "running"):
         return
     task_name = (task.get("name") or "").strip() or "任务"
     label = _STATUS_LABEL.get(status, "通知")
@@ -684,13 +1080,60 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
         )
 
 
+def _try_snapshot_injection(task: dict, run_id) -> str:
+    """数据快照接入：预取任务 symbols 的 K线快照落盘，返回给 executor 的注入文本。
+
+    快照链路任何异常都不阻塞主流程（返回空串 → 回退 EXECUTOR_DATA_HINT 旧行为）。
+    """
+    try:
+        import sys
+
+        _scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
+        if _scripts_dir not in sys.path:
+            sys.path.insert(0, _scripts_dir)
+        import fetch_snapshot  # noqa: F401
+
+        from .snapshot import build_snapshot_injection
+
+        symbols = task.get("symbols") or []
+        if isinstance(symbols, str):
+            try:
+                symbols = json.loads(symbols)
+            except ValueError:
+                symbols = [s.strip() for s in symbols.split(",") if s.strip()]
+        if not symbols:
+            return ""
+        run_id_s = str(run_id or "")
+        task_id_s = str(task.get("id") or "adhoc")
+        # 预取总预算 ~10s：数据源慢/不可达时快速放弃，回退 executor 自取数（守卫兜底）
+        deadline = time.monotonic() + 10
+        for sym in symbols:
+            if time.monotonic() > deadline:
+                logger.warning("snapshot prefetch over budget, fallback to executor")
+                return ""
+            try:
+                fetch_snapshot.run_fetch(
+                    symbol=str(sym), task_id=task_id_s, run_id=run_id_s
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("snapshot prefetch failed for %s: %s", sym, exc)
+        return build_snapshot_injection({**task, "run_id": run_id_s})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("snapshot injection disabled: %s", exc)
+        return ""
+
+
 def run_automation_task(
     task_id: int,
     trigger: str = "schedule",
     extra_prompt: Optional[str] = None,
     user_id: Optional[int] = None,
 ) -> dict:
-    """执行一条任务。并发中再触发返回 {skipped: True}。"""
+    """执行一条任务。并发中再触发返回 {skipped: True}。
+
+    开始时先插 status=running（started_at=_now_local 实际开跑时间），
+    结束后 update 同一行；charge 的 ref_id 仍是该 run_id。
+    """
     if not try_acquire_task(task_id):
         return {"skipped": True}
     started = _now_local()
@@ -708,24 +1151,48 @@ def run_automation_task(
     charge_result = None
     charge_prompt = ""
     charge_answer = ""
+    run_id: Optional[int] = None
+    obs_tool_names: list = []
+    obs_fetch_calls = 0
+    obs_llm_round_ms: list = []
     try:
         from .scripts_runner import load_task_package, run_task_with_scripts
 
+        task = _load_task(task_id)
+        if task is not None:
+            uid = int(task["user_id"])
+            task_name = (task.get("name") or "").strip() or None
+        run_id = _insert_run(
+            task_id=task_id,
+            user_id=uid,
+            status="running",
+            trigger=trigger,
+            started_at=started_at,
+            finished_at=None,
+            output_path=None,
+            output_name=None,
+            error=None,
+            task_name=task_name,
+        )
         if load_task_package(task_id) is not None:
             return run_task_with_scripts(
-                task_id, trigger, extra_prompt=extra_prompt, user_id=user_id
+                task_id,
+                trigger,
+                extra_prompt=extra_prompt,
+                user_id=user_id,
+                run_id=run_id,
+                started=started,
             )
-        task = _load_task(task_id)
         if task is None:
             error = "任务不存在"
-            finished_at = _now_text()
-            run_id = _insert_run(
+            _finalize_run(
+                run_id,
                 task_id=task_id,
                 user_id=uid,
                 status="failed",
                 trigger=trigger,
                 started_at=started_at,
-                finished_at=finished_at,
+                finished_at=_now_text(),
                 output_path=None,
                 output_name=None,
                 error=error,
@@ -739,13 +1206,21 @@ def run_automation_task(
                 "output_path": None,
                 "error": error,
             }
-        uid = int(task["user_id"])
-        task_name = (task.get("name") or "").strip() or None
         prompt = compose_final_prompt(task)
         extra = (extra_prompt or "").strip()
         if extra:
             prompt = f"{prompt}\n\n{extra}"
+        # 数据快照：预取行情落盘，提示词只给文件路径；失败回退旧的数据提示
+        snapshot_inj = _try_snapshot_injection(task, run_id)
+        prompt = (
+            f"{prompt}\n\n{snapshot_inj}"
+            if snapshot_inj
+            else f"{prompt}\n\n{EXECUTOR_DATA_HINT}"
+        )
         result = invoke_agent(prompt, backend="flash", role="executor", user_id=uid)
+        obs_tool_names = list(result.get("tool_names") or [])
+        obs_fetch_calls = int(result.get("fetch_calls") or 0)
+        obs_llm_round_ms = list(result.get("llm_round_ms") or [])
         if result.get("ok") and result.get("answer"):
             charge_result = result
             charge_prompt = prompt
@@ -755,7 +1230,14 @@ def run_automation_task(
                 f"_{_stamp(started)}"
             )
             try:
-                art = write_artifact(uid, stem, result["answer"], "md")
+                # ask_user/proposal 需用户澄清：提炼器会滤掉这些 JSON，命中时保留原始输出
+                if extract_ask_user(charge_answer) or extract_proposal(charge_answer):
+                    final_answer = charge_answer
+                else:
+                    # 产物提炼（框架通用）：执行输出仅作数据，结合任务 prompt 提炼结论；
+                    # 提炼失败回退原始输出，保证产物不丢。
+                    final_answer = _distill_artifact(charge_answer, prompt, uid) or charge_answer
+                art = write_artifact(uid, stem, final_answer, "md")
                 output_name = art.get("name") or f"{stem}.md"
                 output_path = art.get("path") or output_name
                 status = "success"
@@ -785,7 +1267,8 @@ def run_automation_task(
             error = _summarize_error(str(result.get("error") or "无 answer"))
             status = "failed"
         finished_at = _now_text()
-        run_id = _insert_run(
+        run_id = _finalize_run(
+            run_id,
             task_id=task_id,
             user_id=uid,
             status=status,
@@ -799,6 +1282,9 @@ def run_automation_task(
             pending_question=pending_question,
             pending_choices=pending_choices,
             pending_proposal=pending_proposal,
+            tool_names=obs_tool_names,
+            fetch_calls=obs_fetch_calls,
+            llm_round_ms=obs_llm_round_ms,
         )
         if charge_result is not None and charge_answer:
             charge_automation_run(
@@ -830,7 +1316,8 @@ def run_automation_task(
     except Exception as exc:
         error = _summarize_error(f"执行异常: {exc}")
         finished_at = _now_text()
-        run_id = _insert_run(
+        run_id = _finalize_run(
+            run_id,
             task_id=task_id,
             user_id=uid,
             status="failed",
@@ -841,6 +1328,9 @@ def run_automation_task(
             output_name=None,
             error=error,
             task_name=task_name,
+            tool_names=obs_tool_names,
+            fetch_calls=obs_fetch_calls,
+            llm_round_ms=obs_llm_round_ms,
         )
         if task is not None:
             _notify_run_result(

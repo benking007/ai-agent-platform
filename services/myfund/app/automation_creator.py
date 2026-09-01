@@ -25,9 +25,9 @@ _HARD_FALLBACK = (
     "执行任务「{name}」。标的：{symbols}。\n"
     "补充说明：{description}\n\n"
     "## 任务内容\n"
-    "- 所需数据：按任务说明拉取行情、资讯、公告或财务。\n"
+    "- 所需数据：按任务说明使用 fin-data / 调度器已提供的行情、资讯、公告或财务，禁止手工验算。\n"
     "- 工具/技能：fin-data 只读工具；缺数据写明未取到。\n"
-    "- 执行步骤：确认标的 → 取数 → 归纳变化 → 给出观察点。\n\n"
+    "- 执行步骤：确认标的 → 取数 → 按规则判断信号 → 给出观察点。\n\n"
     "## 自检方式\n"
     "- 核对是否覆盖关键事实；缺数据写明「未取到」。\n"
     "- 复读全文：有无买卖建议、无来源数字。\n\n"
@@ -53,6 +53,8 @@ def assemble_user_need(req: Mapping[str, Any]) -> str:
     symbols = _symbols_text(req.get("symbols"))
     return (
         "请根据以下自动化任务需求，撰写可直接交给执行 agent 的完整任务提示词。\n"
+        "任务内容须信任 fin-data / 调度器数据，聚焦规则与信号判断；"
+        "不得要求执行 agent 手工验算行情、逐日加总。\n"
         f"名称：{name}\n"
         f"说明：{description}\n"
         f"类型：{task_type}\n"

@@ -500,12 +500,14 @@ def _run_executor_after_script_error(  # pylint: disable=too-many-arguments,too-
         return {
             "ok": False,
             "error": _summarize_error(str(result.get("error") or "无 answer")),
+            "result": result,
         }
     content = str(result["answer"])
     if not _is_valid_output(content):
         return {
             "ok": False,
             "error": "执行未产出有效结论（数据链路超时或输出为过程占位说明），本次不推送成功摘要",
+            "result": result,
         }
     return {"ok": True, "content": content, "result": result, "prompt": prompt}
 
@@ -555,12 +557,14 @@ def _run_executor_after_judge_error(  # pylint: disable=too-many-arguments
         return {
             "ok": False,
             "error": _summarize_error(str(result.get("error") or "无 answer")),
+            "result": result,
         }
     content = str(result["answer"])
     if not _is_valid_output(content):
         return {
             "ok": False,
             "error": "执行未产出有效结论（数据链路超时或输出为过程占位说明），本次不推送成功摘要",
+            "result": result,
         }
     return {"ok": True, "content": content, "result": result, "prompt": prompt}
 
@@ -691,10 +695,17 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     trigger: str,
     extra_prompt: Optional[str] = None,
     user_id: Optional[int] = None,
+    run_id: Optional[int] = None,
+    started: Optional[datetime] = None,
 ) -> dict:
-    """跑任务包 pipeline 并按命中决策。不获取/释放并发锁。"""
+    """跑任务包 pipeline 并按命中决策。不获取/释放并发锁。
+
+    run_id/started 由 run_automation_task 在开跑时写入 running 行后传入；
+    单独调用时回退为本地 _now_local + 收尾 insert。
+    """
     from .automation_runner import (
-        _insert_run,
+        SILENT_STATUS,
+        _finalize_run,
         _is_valid_output,
         _load_task,
         _now_local,
@@ -709,7 +720,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         invoke_agent,
     )
 
-    started = _now_local()
+    started = started or _now_local()
     started_at = _now_text(started)
     uid = int(user_id) if user_id is not None else 0
     task_name = None
@@ -721,12 +732,26 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     charge_result = None
     charge_prompt = ""
     charge_answer = ""
+    current_run_id = run_id
+    obs_tool_names: list = []
+    obs_fetch_calls = 0
+    obs_llm_round_ms: list = []
+
+    def _absorb_obs(result: Optional[dict]) -> None:
+        nonlocal obs_fetch_calls
+        if not isinstance(result, dict):
+            return
+        obs_tool_names.extend(result.get("tool_names") or [])
+        obs_fetch_calls += int(result.get("fetch_calls") or 0)
+        obs_llm_round_ms.extend(result.get("llm_round_ms") or [])
 
     def _finish(
         st: str, err: Optional[str], notify: bool, warn: Optional[str] = None
     ) -> dict:
+        nonlocal current_run_id
         finished_at = _now_text()
-        run_id = _insert_run(
+        current_run_id = _finalize_run(
+            current_run_id,
             task_id=int(task_id),
             user_id=uid,
             status=st,
@@ -738,11 +763,14 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             error=err,
             task_name=task_name,
             warning=warn,
+            tool_names=obs_tool_names,
+            fetch_calls=obs_fetch_calls,
+            llm_round_ms=obs_llm_round_ms,
         )
         if st == "success" and charge_result and charge_answer:
             charge_automation_run(
                 user_id=uid,
-                run_id=run_id,
+                run_id=current_run_id,
                 model_key=str(charge_result.get("model") or "flash"),
                 usage=charge_result.get("usage"),
                 prompt=charge_prompt,
@@ -750,11 +778,11 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             )
         if notify and task is not None:
             _notify_run_result(
-                task, st, run_id, output_path, output_name, err, warning=warn
+                task, st, current_run_id, output_path, output_name, err, warning=warn
             )
         return {
             "skipped": False,
-            "run_id": run_id,
+            "run_id": current_run_id,
             "status": st,
             "output_name": output_name,
             "output_path": output_path,
@@ -792,6 +820,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         """预警流共用收尾：executor 成功则写产物 + success/warning。"""
         nonlocal charge_result, charge_prompt, charge_answer
         nonlocal output_name, output_path, error
+        _absorb_obs(exec_out.get("result") if isinstance(exec_out, dict) else None)
         if not exec_out.get("ok"):
             return _finish(
                 "failed",
@@ -882,6 +911,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             f"{_snapshot_hint(snapshot)}"
         )
         verdict = invoke_agent(judge_prompt, backend="flash", role="judge", user_id=uid)
+        _absorb_obs(verdict)
         if verdict.get("ok") and verdict.get("answer"):
             try:
                 judge_started_at = started_at or str(time.time())
@@ -921,11 +951,11 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             )
             return _finish_from_executor(exec_out, warning)
         if not parsed_hit:
-            return _finish("success", None, notify=False, warn=run_warning)
+            return _finish(SILENT_STATUS, None, notify=False, warn=run_warning)
         hit = True
 
     if not hit:
-        return _finish("success", None, notify=False, warn=run_warning)
+        return _finish(SILENT_STATUS, None, notify=False, warn=run_warning)
 
     if pkg.get("needs_harness"):
         prompt = compose_final_prompt(task)
@@ -935,6 +965,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         prompt = f"{prompt}\n\n{_snapshot_hint(snapshot)}"
         role = str(pkg.get("harness_role") or "executor")
         result = invoke_agent(prompt, backend="flash", role=role, user_id=uid)
+        _absorb_obs(result)
         if not (result.get("ok") and result.get("answer")):
             error = _summarize_error(str(result.get("error") or "无 answer"))
             return _finish("failed", error, notify=True)

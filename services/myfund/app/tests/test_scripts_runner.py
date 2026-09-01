@@ -211,13 +211,13 @@ class RunTaskWithScriptsTests(unittest.TestCase):
             {"ok": True, "data": {"hit": False, "detail": "40.0 未低于 38.6"}},
         ]
         out = run_task_with_scripts(42, "schedule")
-        self.assertEqual(out["status"], "success")
+        self.assertEqual(out["status"], "silent")
         self.assertIsNone(out["output_name"])
         mock_notify.assert_not_called()
         mock_art.assert_not_called()
         mock_ins.assert_called_once()
         kwargs = mock_ins.call_args.kwargs
-        self.assertEqual(kwargs["status"], "success")
+        self.assertEqual(kwargs["status"], "silent")
         self.assertIsNone(kwargs["output_name"])
         snap = Path(self._tmpdir) / ".last_output.json"
         self.assertTrue(snap.is_file())
@@ -316,7 +316,7 @@ class RunTaskWithScriptsTests(unittest.TestCase):
             "error": "",
         }
         out = run_task_with_scripts(42, "schedule")
-        self.assertEqual(out["status"], "success")
+        self.assertEqual(out["status"], "silent")
         self.assertIsNone(out["output_name"])
         mock_notify.assert_not_called()
         mock_art.assert_not_called()
@@ -468,8 +468,10 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
         out = run_automation_task(9002, "manual")
         self.assertEqual(out["status"], "success")
         mock_ask.assert_called()
-        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "executor")
-        prompt = mock_ask.call_args[0][0]
+        # 产物链路 = executor（取数分析）→ distill（结合任务 prompt 提炼产物）
+        roles = [c.kwargs.get("role") for c in mock_ask.call_args_list]
+        self.assertEqual(roles, ["executor", "distill"])
+        prompt = mock_ask.call_args_list[0][0][0]
         self.assertNotIn("已提供数据快照(JSON)：", prompt)
         mock_ins.assert_called()
 
@@ -837,13 +839,13 @@ class DataStageFallbackTests(unittest.TestCase):
             "error": "",
         }
         out = run_task_with_scripts(42, "schedule")
-        self.assertEqual(out["status"], "success")
+        self.assertEqual(out["status"], "silent")
         self.assertIsNone(out.get("warning"))
         self.assertIsNone(out["output_name"])
         mock_notify.assert_not_called()
         mock_art.assert_not_called()
         self.assertEqual(mock_ask.call_args.kwargs.get("role"), "judge")
-        self.assertEqual(mock_ins.call_args.kwargs["status"], "success")
+        self.assertEqual(mock_ins.call_args.kwargs["status"], "silent")
 
     @patch("app.scripts_runner.urllib.request.urlopen")
     def test_fetch_fallback_quotes_url_prefixes(self, mock_open):

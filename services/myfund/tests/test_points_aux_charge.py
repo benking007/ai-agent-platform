@@ -162,8 +162,8 @@ class JudgeChargeTests(AuxiliaryChargeSetup):
             first = run_task_with_scripts(42, "schedule")
             second = run_task_with_scripts(42, "schedule")
 
-        self.assertEqual(first["status"], "success")
-        self.assertEqual(second["status"], "success")
+        self.assertEqual(first["status"], "silent")
+        self.assertEqual(second["status"], "silent")
         rows = _consume_rows("judge:42:2026-08-28 12:34:56")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["ref_id"], "judge:42:2026-08-28 12:34:56")

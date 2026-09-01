@@ -471,7 +471,10 @@ class ConfirmApiTests(unittest.TestCase):
         out = run_automation_task(task["id"], "manual")
         self.assertFalse(out.get("skipped"))
         self.assertEqual(out["status"], "waiting_user")
-        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "executor")
+        # ask_user 需澄清：保留原始输出不提炼，仅一次 executor 调用
+        self.assertEqual(
+            [c.kwargs.get("role") for c in mock_ask.call_args_list], ["executor"]
+        )
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, pending_question, pending_choices FROM automation_run "

@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 
+from .agent_prompts import canonicalize_role
 from .db import get_conn
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,27 @@ DEFAULT_TIMEOUT_SEC = 60.0
 # extra_config 中由本模块接管的 openai 顶层键（其余原样透传）
 _CONTROLLED_KEYS = frozenset(
     {"model", "messages", "stream", "tools", "temperature", "max_tokens", "top_p", "seed"}
+)
+
+# DeepSeek V4 Chat Completions（官方 api.deepseek.com/v1）思考控制。
+# 实测 2026-09-01 flash：无 thinking 参数 → 默认开启（有 reasoning_content /
+# reasoning_tokens）；thinking={"type":"disabled"} → 无 reasoning_content，
+# completion 显著下降（生效）。与官方 OpenAI Format 文档一致。
+# 不得改 agent_runtime：chat_completion 可显式传 role；未传时从 system 文案推断。
+_THINKING_DISABLED: dict[str, Any] = {"type": "disabled"}
+_THINKING_ENABLED: dict[str, Any] = {"type": "enabled"}
+_REASONING_EFFORTS = frozenset({"low", "high", "max"})
+_GLM_MAX_TOKENS = 131_072
+# invest 保留思考；执行/创建/提炼/摘要/判定关闭，避免思考链吃满预算或超时。
+ROLE_THINKING_ON = frozenset({"invest"})
+_ROLE_MARKERS: tuple[tuple[str, str], ...] = (
+    ("executor", "—— 自动化执行器（硬性约束）——"),
+    ("distill", "—— 产物提炼器（硬性约束）——"),
+    ("creator", "转写为可直接交给执行 agent 执行的完整任务提示词"),
+    ("summarize", "从给定分析报告中提炼一条中文推送摘要"),
+    ("judge", "根据给定数据快照判断监控条件是否命中"),
+    # executor 的 system 也含 fin-data 段，必须排在 invest 之前
+    ("invest", "—— fin-data 真实数据（必须优先调用，禁止编造数字）——"),
 )
 
 # 每个 running event loop 独立 AsyncClient。httpx 客户端绑死创建时的 loop，
@@ -176,6 +198,82 @@ def _as_float(value: Any) -> float | None:
         return None
 
 
+def _is_glm(row: Mapping[str, Any]) -> bool:
+    """判断模型是否为智谱 GLM（兼容 provider 缺失的旧调用方）。"""
+    provider = str(row.get("provider") or "").strip().lower()
+    base_url = str(row.get("base_url") or "").lower()
+    return provider == "glm" or "bigmodel.cn" in base_url
+
+
+def infer_role_from_messages(messages: Sequence[Mapping[str, Any]]) -> str | None:
+    """从 system 文案推断角色。executor 必须先于 invest（二者共享 fin-data 段）。"""
+    parts: list[str] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        if str(msg.get("role") or "") != "system":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            for item in content:
+                if isinstance(item, str):
+                    parts.append(item)
+                elif isinstance(item, dict):
+                    parts.append(str(item.get("text") or item.get("content") or ""))
+    blob = "\n".join(parts)
+    for role, marker in _ROLE_MARKERS:
+        if marker in blob:
+            return role
+    return None
+
+
+def thinking_for_role(
+    role: str | None,
+    *,
+    thinking_level: str | None = None,
+    row: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """按角色返回应写入请求体的思考字段。空 role 视为关闭（安全默认）。"""
+    glm = _is_glm(row or {})
+    if not (role or "").strip():
+        return {} if glm else {"thinking": dict(_THINKING_DISABLED)}
+    key = canonicalize_role(role)
+    if key in ROLE_THINKING_ON:
+        out: dict[str, Any] = {"thinking": dict(_THINKING_ENABLED)}
+        level = (thinking_level or "").strip().lower()
+        if level in _REASONING_EFFORTS:
+            out["reasoning_effort"] = level
+        return out
+    return {} if glm else {"thinking": dict(_THINKING_DISABLED)}
+
+
+def _apply_thinking(
+    body: dict[str, Any],
+    extra: Mapping[str, Any],
+    row: Mapping[str, Any],
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    role: str | None,
+    thinking: Mapping[str, Any] | None,
+) -> None:
+    """思考档位优先级：显式 thinking 参数 > extra_config > role / 文案推断 > 关闭。"""
+    if thinking is not None:
+        body["thinking"] = dict(thinking)
+        return
+    if "thinking" in extra or "reasoning_effort" in extra:
+        return
+    resolved = (role or "").strip().lower() or infer_role_from_messages(messages)
+    body.update(
+        thinking_for_role(
+            resolved,
+            thinking_level=row.get("thinking_level"),
+            row=row,
+        )
+    )
+
+
 def _load_model(backend_key: str) -> dict[str, Any]:
     """按 key（别名）优先、backend 次之查找 model 行。"""
     key = (backend_key or "").strip()
@@ -184,7 +282,7 @@ def _load_model(backend_key: str) -> dict[str, Any]:
     with get_conn() as conn:
         row = conn.execute(
             """
-            SELECT key, name, backend, base_url, api_key, timeout_sec,
+            SELECT key, name, backend, provider, base_url, api_key, timeout_sec,
                    max_tokens, temperature, top_p, seed, extra_config, thinking_level,
                    step_reflect, enabled, is_default
             FROM model
@@ -209,6 +307,7 @@ def _load_model(backend_key: str) -> dict[str, Any]:
         "key": row["key"],
         "name": row["name"],
         "backend": row["backend"],
+        "provider": row["provider"],
         "base_url": base_url,
         "api_key": api_key,
         "timeout_sec": timeout,
@@ -232,6 +331,8 @@ def _build_body(
     tools: list[dict[str, Any]] | None,
     temperature: float | None,
     max_tokens: int | None,
+    role: str | None = None,
+    thinking: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     extra = _parse_extra_config(row.get("extra_config"))
     body = {k: v for k, v in extra.items() if k not in _CONTROLLED_KEYS}
@@ -239,12 +340,9 @@ def _build_body(
     for key in ("temperature", "max_tokens", "tools", "top_p", "seed"):
         if key in extra:
             body[key] = extra[key]
-    # 默认关闭 thinking：带推理的模型（reasoning_content）会把 max_tokens 预算
-    # 消耗在思考上，长输入（大快照/长 prompt）时 content 被截断为空
-    # （finish=length + content 空 → 「无 answer」误判失败）。extra_config 显式
-    # 配置 thinking 时尊重用户设置。
-    if "thinking" not in body:
-        body["thinking"] = {"type": "disabled"}
+    # 按角色落思考档：invest 开启；creator/executor/distill/summarize/judge 关闭。
+    # extra_config 显式配置 thinking / reasoning_effort 时尊重运维设置。
+    _apply_thinking(body, extra, row, messages, role=role, thinking=thinking)
     body["model"] = row["backend"]
     body["messages"] = list(messages)
     if stream:
@@ -267,6 +365,12 @@ def _build_body(
         body["max_tokens"] = max_tokens
     if tools is not None:
         body["tools"] = tools
+    if _is_glm(row) and "max_tokens" in body:
+        configured_max = _as_int(body["max_tokens"])
+        if configured_max is None:
+            body.pop("max_tokens", None)
+        else:
+            body["max_tokens"] = min(configured_max, _GLM_MAX_TOKENS)
     return body
 
 
@@ -441,12 +545,15 @@ async def chat_completion(
     tools: list[dict[str, Any]] | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
+    role: str | None = None,
+    thinking: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | AsyncIterator[str]:
     """openai-compat chat.completions。
 
     非流式返回统一 dict（content / usage / finish_reason）；
     流式返回 async generator，yield 文本增量。
     max_tokens / temperature：显式参数 > model 表字段 > extra_config > 不发送。
+    role / thinking：显式 thinking > extra_config > role（或 system 文案推断）> 关闭。
     """
     row = _load_model(backend_key)
     body = _build_body(
@@ -456,6 +563,8 @@ async def chat_completion(
         tools=tools,
         temperature=temperature,
         max_tokens=max_tokens,
+        role=role,
+        thinking=thinking,
     )
     url = f"{row['base_url']}/chat/completions"
     headers = {

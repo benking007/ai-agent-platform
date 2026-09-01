@@ -222,6 +222,26 @@ HTTP_STOCK_DOSSIER_TIMEOUT = float(os.getenv("MYFUND_HTTP_STOCK_DOSSIER_TIMEOUT"
 HTTP_FALLBACK_TIMEOUT = float(os.getenv("MYFUND_HTTP_FALLBACK_TIMEOUT", "8"))
 HTTP_FALLBACK_BUDGET = float(os.getenv("MYFUND_HTTP_FALLBACK_BUDGET", "30"))
 
+# 自动化任务单次 LLM 调用整体超时；超时后 runner 会落失败记录并释放运行锁。
+AUTOMATION_AGENT_TIMEOUT_SEC = float(
+    os.getenv("MYFUND_AUTOMATION_AGENT_TIMEOUT_SEC", "180")
+)
+# 单轮 chat_completion 独立超时（秒）。与 model.timeout_sec 取较小者生效：
+# model 表可能配得很大，思考链会吃光 180s 墙钟；这里把单轮 LLM 封顶。
+SINGLE_LLM_TIMEOUT_SEC = float(os.getenv("MYFUND_SINGLE_LLM_TIMEOUT_SEC", "60"))
+# executor 工具轮上限。依据：180s 墙钟 / 单轮 LLM 预算 60s ≈ 3 轮纯思考；
+# 工具轮通常更快，给 24 轮避免无收敛死循环占满墙钟（原 max_iter=100 远超墙钟）。
+AUTOMATION_EXECUTOR_MAX_ITER = int(
+    os.getenv("MYFUND_AUTOMATION_EXECUTOR_MAX_ITER", "24")
+)
+# 自动化 run 可观测 jsonl（每 run 一行）；不扩展 automation_run 表。
+OBSERVABILITY_DIR = Path(
+    os.getenv(
+        "MYFUND_OBSERVABILITY_DIR",
+        str(SERVICE_DIR / "data" / "observability"),
+    )
+)
+
 
 def validate_runtime_config() -> None:
     """启动门禁：拒绝空/已知默认 JWT；多 worker 拒绝（单进程假设）。

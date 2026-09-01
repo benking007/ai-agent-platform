@@ -30,6 +30,11 @@ from . import config
 from .guides_files import GUIDES, GUIDES_DIR
 from .memory import resolve_user_id, search_user_memory, upsert_user_memory
 from .proxy import _proxy_get, _to_xtick_symbol
+from .snapshot import (
+    format_snapshot_for_agent,
+    read_snapshot,
+    resolve_snapshot_path,
+)
 
 MAX_CHARS = 4000
 GUIDE_MAX_CHARS = 25000
@@ -392,7 +397,7 @@ async def _h_quote_index(args: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# handlers：K 线（xtick 主路径，tushare 日线兜底）
+# handlers：K 线（本地离线日线优先，xtick 读穿 + tushare 兜底）
 # ---------------------------------------------------------------------------
 
 _XTICK_PERIODS = {"1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mon", "1q", "1y"}
@@ -409,12 +414,53 @@ async def _kline_daily(args: dict, *, market: str) -> str:
     fq_raw = _int(args, "fq", 1, 1, 5)
     if isinstance(fq_raw, str):
         return fq_raw
-    limit_raw = _int(args, "limit", 40, 1, 320)
+    limit_raw = _int(args, "limit", 120, 1, 320)
     if isinstance(limit_raw, str):
         return limit_raw
-    start = _str(args, "start_date") or _iso_window(30)[0]
-    end = _str(args, "end_date") or _iso_window(30)[1]
+    default_start, default_end = _iso_window(240)
+    end = _str(args, "end_date") or default_end
+    start = _str(args, "start_date")
+    if not start:
+        try:
+            start = (date.fromisoformat(end) - timedelta(days=240)).isoformat()
+        except ValueError:
+            start = default_start
     xtick_symbol = _hk_rt(symbol) if market == "hk" else _to_xtick_symbol(symbol)
+
+    local_path = "/api/v1/xtick/kline-local"
+    try:
+        local_data = await _fin_get(
+            local_path,
+            {
+                "symbol": symbol,
+                "period": period,
+                "fq": fq_raw,
+                "start_date": start,
+                "end_date": end,
+                "limit": limit_raw,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - local cache failure must not block fallbacks
+        logger.warning("xtick/kline-local failed for %s: %s", symbol, _exc_text(exc))
+    else:
+        local_rows = local_data.get("rows") if isinstance(local_data, dict) else None
+        if isinstance(local_rows, list) and local_rows:
+            local_rows = local_rows[-limit_raw:]
+            payload = {
+                "source": local_path,
+                "market": market,
+                "symbol": symbol,
+                "period": period,
+                "fq": fq_raw,
+                "start_date": start,
+                "end_date": end,
+                "count": len(local_rows),
+                "rows": local_rows,
+            }
+            if isinstance(local_data, dict):
+                payload = {**local_data, **payload}
+            return compact_json(payload, max_rows=limit_raw)
+
     extra = {"source": "/api/v1/xtick/kline-market", "market": market}
     try:
         data = await _fin_get(
@@ -445,7 +491,7 @@ async def _kline_daily(args: dict, *, market: str) -> str:
         }
         return compact_json(payload, max_rows=limit_raw)
 
-    # xtick 窗口 ≤31 天或 token 不可用时，日 K 回退 tushare（与现网 MCP kline/hk_kline 同源）
+    # 本地无数据且 xtick 窗口 ≤31 天或 token 不可用时，日 K 回退 tushare
     if period != "1d":
         return _err(extra.get("xtick_error") or "K 线无数据")
     if market == "hk":
@@ -471,6 +517,32 @@ async def _h_kline_a(args: dict) -> str:
 
 async def _h_kline_hk(args: dict) -> str:
     return await _kline_daily(args, market="hk")
+
+
+async def _h_read_snapshot_file(args: dict) -> str:
+    """读 data/snapshots 下的预取快照。优先 path；否则 task_id+run_id+kind。
+
+    现有 invoke_tool / _run_handler 只把 context.user_id 注入为 _user_id，
+    拿不到 task_id/run_id。父代理接入后可把绝对路径写进提示词，或把
+    _task_id/_run_id 塞进 args（本 handler 认这两种隐藏键）。
+    """
+    path = _str(args, "path")
+    task_id = _str(args, "task_id") or _str(args, "_task_id")
+    run_id = _str(args, "run_id") or _str(args, "_run_id")
+    kind = _str(args, "kind") or "kline_daily"
+    max_chars = _int(args, "max_chars", 16000, 256, 200000)
+    if isinstance(max_chars, str):
+        return max_chars
+    try:
+        if path:
+            data = read_snapshot(path)
+        elif task_id and run_id:
+            data = read_snapshot(resolve_snapshot_path(task_id, run_id, kind))
+        else:
+            return _err("缺少 path，或同时提供 task_id + run_id（可选 kind，默认 kline_daily）")
+    except Exception as exc:  # noqa: BLE001 - 工具层返回文本
+        return _err(f"读取快照失败: {exc}")
+    return format_snapshot_for_agent(data, max_chars=max_chars)
 
 
 async def _h_web_quote(args: dict) -> str:
@@ -2280,15 +2352,15 @@ _reg(
 )
 _reg(
     "kline_a_daily",
-    "查询 A 股日 K（开高低收/成交量）。主路径 xtick/kline-market（period=1d，窗口建议 ≤31 天）；无数据时回退 tushare stock/quote/daily。symbol 如 600519。",
+    "查询 A 股日 K（开高低收/成交量）。主路径 xtick/kline-local（本地离线库，覆盖约 14 个月，一次取够；返回 complete=true 表示请求范围内全部，非截断）；无本地数据回退 xtick/kline-market（窗口 ≤31 天）→ tushare stock/quote/daily。长周期请直接一次请求，返回即范围内全部。symbol 如 600519。",
     _schema(
         {
             "symbol": {"type": "string", "description": "A 股代码，如 600519 / 600519.SH"},
             "period": {"type": "string", "description": "默认 1d；可选 1m/5m/15m/30m/1h/1d/1w"},
             "fq": {"type": "integer", "description": "复权 1-5，默认 1 前复权"},
-            "start_date": {"type": "string", "description": "YYYY-MM-DD，默认近 30 天"},
+            "start_date": {"type": "string", "description": "YYYY-MM-DD，默认取 end_date 前约 240 天"},
             "end_date": {"type": "string", "description": "YYYY-MM-DD，默认今天"},
-            "limit": {"type": "integer", "description": "返回根数 1-320，默认 40"},
+            "limit": {"type": "integer", "description": "返回根数 1-320，默认 120"},
         },
         ["symbol"],
     ),
@@ -2311,6 +2383,34 @@ _reg(
     ),
     _h_kline_hk,
     "🕯",
+)
+_reg(
+    "read_snapshot_file",
+    "读取调度器预取的行情快照文件（完整 JSON，不做 compact）。"
+    "优先传 path（绝对路径，必须位于 data/snapshots/ 下）；"
+    "或传 task_id + run_id + kind（默认 kline_daily）。"
+    "大文件用 max_chars 截断（默认 16000），返回含「已截断」提示。"
+    "数据已预取完整时请用本工具，不要再调 kline_a_daily。",
+    _schema(
+        {
+            "path": {
+                "type": "string",
+                "description": "快照绝对路径，如 .../data/snapshots/55/101/kline_daily.json",
+            },
+            "task_id": {"type": "string", "description": "任务 id；无 path 时与 run_id 联用"},
+            "run_id": {"type": "string", "description": "运行 id；无 path 时与 task_id 联用"},
+            "kind": {
+                "type": "string",
+                "description": "快照种类，默认 kline_daily",
+            },
+            "max_chars": {
+                "type": "integer",
+                "description": "返回最大字符数 256-200000，默认 16000；超出将截断并提示",
+            },
+        },
+    ),
+    _h_read_snapshot_file,
+    "📄",
 )
 _reg(
     "web_quote",

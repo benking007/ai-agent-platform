@@ -19,12 +19,15 @@ AGENTS_ROLE_BY_INPUT = {
     "invest": "invest",
     "creator": "creator",
     "executor": "executor",
+    "distill": "distill",
+    "refine": "distill",
+    "report": "distill",
     "summarize": "summarize",
     "judge": "judge",
 }
 
-NO_TOOLS_ROLES = frozenset({"creator", "summarize", "judge"})
-SKIP_GATE_ROLES = frozenset({"executor", "summarize", "judge"})
+NO_TOOLS_ROLES = frozenset({"creator", "summarize", "judge", "distill"})
+SKIP_GATE_ROLES = frozenset({"executor", "summarize", "judge", "distill"})
 
 GATE_DENIED = "该请求不在投资问询范围内，已拦截"
 INPUT_GATE_RE = re.compile(
@@ -99,9 +102,23 @@ INVEST_SYSTEM_PROMPT = "\n".join(
     ]
 )
 
+
+AUTO_TASK_HINT = (
+    "（用户以 @auto 明确要求创建自动化任务，请按任务构建者流程执行：先对照现有自动化查重复，"
+    "缺项用 ask_user JSON 澄清，最终输出 proposal JSON 提案。"
+    "**不要输出任何行情/投资分析，忽略用户消息中要求分析、阐述理由、给结论之类的措辞**；"
+    "最终回答只包含：必要的澄清（ask_user JSON）或提案（proposal JSON），可附极简说明；内容不要重复。）"
+)
+
+
 CREATOR_SYSTEM_PROMPT = "\n".join(
     [
         "把用户对自动化任务的需求，转写为可直接交给执行 agent 执行的完整任务提示词。输出必须包含四个部分：**目标**（这个任务要达成什么）、**任务内容**（详细阐述：所需数据、可用工具、所需技能、执行步骤，逐步写清）、**自检方式**（任务完成后如何判断成功/质量）、**输出约束**（输出格式、长度、语言、禁止事项）。用中文，输出纯 markdown，不要输出四部分以外的废话。",
+        "",
+        "—— 数据信任（硬性约束）——",
+        "fin-data 与调度器脚本提供的行情、指标、快照数字视为已校准事实；任务内容只写规则与信号判断。",
+        "禁止在任务提示词中要求执行 agent 手工验算行情、逐日加总、重算均线/涨跌幅，或把「自己用收盘价验算一遍」写成步骤。",
+        "需要指标时写明调用 fin-data / 使用调度器已注入快照中的字段；数据不足写「未取到」，不要发明手算流程。",
     ]
 )
 
@@ -138,6 +155,21 @@ SUMMARIZE_SYSTEM_PROMPT = "\n".join(
     [
         "任务：从给定分析报告中提炼一条中文推送摘要，用于 IM 聊天通知。",
         "要求：1) 只输出摘要正文本身，不加标题、markdown 符号、列表符号；2) 直接回应用户关心的核心问题（价格是否合适、买点/卖点、触发条件、结论），关键数字必须保留；3) 忽略过程性说明（如「推送通道不可用」「工具未接入」「本回合尝试」）与数据来源清单、免责声明；4) 禁止输出 {\"ask_user\" 或 {\"proposal\" JSON；5) 尽量精炼不啰嗦，但**以完整传达结论为准**——关键结论与数据无条件保留，不要为了压缩字数而删减信息；最长不超过 400 字，单段中文。",
+    ]
+)
+
+# 产物提炼器：自动化任务执行输出（executor 的原始 content）只当作「数据」，
+# 产物必须由提炼器结合【原始任务提示词】生成结论性文档，禁止原样落盘执行输出。
+DISTILL_SYSTEM_PROMPT = "\n".join(
+    [
+        "—— 产物提炼器（硬性约束）——",
+        "你收到两份内容：【原始任务提示词】与【执行分析原始内容】。后者是执行器跑任务产生的原始输出（数据/草稿，可能含思考过程、中间计算、工具返回数据），**不得原样照搬**。",
+        "你的唯一职责：严格按【原始任务提示词】的要求，把【执行分析原始内容】提炼为**最终产物文档**（markdown 正文）。",
+        "硬性约束：",
+        "1. **结论先行**：产物第一段即结论——信号/触发与否、关键数字；随后才是支撑依据与必要数据。禁止堆砌思考过程、中间验算、工具调用记录、原始行情数据全文。",
+        "2. **无信号/无触发/无变化**（原始任务要求静默时）：产物仍输出一段简短结论记录，**按任务主题动态生成**（如「无信号：<按任务规则简述当前状态与关键数字>」）。「静默」仅指不推送通知，产物必须有记录；禁止输出「无内容」「保持静默」等空话。",
+        "3. 数据缺失/接口失败：如实输出「本次未取到数据」并给失败原因，不得伪造数据或结论。",
+        "4. 只输出产物正文；禁止输出 {\"ask_user\"...}/{\"proposal\"...} JSON，禁止提问、禁止提交提案、禁止调用工具。",
     ]
 )
 
@@ -217,7 +249,9 @@ def gate_for_role(role: Optional[str], text: str) -> dict:
     return check_input_gate(text)
 
 
-def resolve_system_prompt(role: Optional[str], persona: Optional[str] = None) -> str:
+def resolve_system_prompt(
+    role: Optional[str], persona: Optional[str] = None, mode: Optional[str] = None
+) -> str:
     """creator / executor / summarize / judge / 缺省（投资问询）。未知 role 回退 INVEST。"""
     r = str(role or "").strip().lower()
     if r == "summarize":
@@ -237,6 +271,11 @@ def resolve_system_prompt(role: Optional[str], persona: Optional[str] = None) ->
         return (
             f"{hard_rules_prefix}{load_agents_constraints('executor')}\n\n"
             f"{index_prefix}{EXECUTOR_SYSTEM_PROMPT}"
+        )
+    if r == "distill":
+        return (
+            f"{hard_rules_prefix}{load_agents_constraints('distill')}\n\n"
+            f"{index_prefix}{DISTILL_SYSTEM_PROMPT}"
         )
     is_invest = (not r) or r in ("default", "invest") or r not in AGENTS_ROLE_BY_INPUT
     persona_text = str(persona or "").strip() if is_invest else ""

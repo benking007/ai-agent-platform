@@ -136,6 +136,7 @@ def _assemble_need(task: Mapping[str, Any]) -> str:
     return (
         f"{need}"
         "输出必须是四段式 Markdown：## 目标 / ## 任务内容 / ## 自检方式 / ## 输出约束。\n"
+        "任务内容聚焦规则与信号判断，信任 fin-data / 调度器数据，不得要求执行 agent 手工验算行情或逐日加总。\n"
         "在「输出约束」中写明通知渠道提示，格式：「通知渠道：wechat|feishu|dingtalk|email|qq|未指定」。\n"
         f"本任务指定通知渠道：{channel}。\n"
     )

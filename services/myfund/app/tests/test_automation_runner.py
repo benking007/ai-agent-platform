@@ -53,15 +53,17 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.agent_runtime import AgentError  # noqa: E402
 from app.automation import render_task_prompt  # noqa: E402
-from app.tests import activate_created, post_automation_ready  # noqa: E402
 from app.automation_runner import (  # noqa: E402
     _running,
     invoke_agent,
+    release_task,
     run_automation_task,
+    try_acquire_task,
 )
 from app.db import _migrate_automation_runtime, get_conn, init_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.scheduler import next_run_for  # noqa: E402
+from app.tests import activate_created, post_automation_ready  # noqa: E402
 
 
 class _Proc:
@@ -234,7 +236,10 @@ class AutomationApiTests(unittest.TestCase):
             if listed.status_code == 200:
                 data = listed.json()
                 if int(data.get("total") or 0) >= min_count and data.get("runs"):
-                    return data
+                    # 执行开始时先插 running 行；等 finalize 后再返回
+                    first_status = data["runs"][0].get("status")
+                    if first_status and first_status != "running":
+                        return data
             time.sleep(0.05)
         self.fail(
             f"timeout waiting for runs of task {task_id}: {getattr(last, 'text', '')}"
@@ -511,6 +516,65 @@ class AutomationApiTests(unittest.TestCase):
             invoke_agent("need", backend="auto", role="creator")
             self.assertEqual(captured[-1]["role"], "creator")
             self.assertEqual(captured[-1]["backend"], "flash")
+
+    def test_invoke_agent_timeout_fails_run_and_releases_lock(self):
+        class _Result:
+            answer = "不会返回给调用方"
+            error = None
+            usage = None
+
+        def slow_sync(*_args, **_kwargs):
+            time.sleep(0.4)
+            return _Result()
+
+        with (
+            patch(
+                "app.automation_runner.config.AUTOMATION_AGENT_TIMEOUT_SEC",
+                0.05,
+            ),
+            patch(
+                "app.automation_runner.run_agent_sync",
+                side_effect=slow_sync,
+            ) as mock_run,
+        ):
+            direct_started = time.monotonic()
+            direct = invoke_agent("超时测试 prompt", role="executor")
+            direct_elapsed = time.monotonic() - direct_started
+
+            self.assertFalse(direct["ok"])
+            self.assertEqual(direct["answer"], "")
+            self.assertIn("超时", direct["error"])
+            self.assertEqual(direct["model"], "flash")
+            self.assertEqual(direct["usage"], {})
+            self.assertEqual(mock_run.call_count, 1)
+            self.assertLess(direct_elapsed, 0.3)
+
+            created = self._create(name="整体超时")
+            task_id = created["id"]
+            run_started = time.monotonic()
+            run_result = run_automation_task(task_id, "manual")
+            run_elapsed = time.monotonic() - run_started
+
+            self.assertFalse(run_result.get("skipped"))
+            self.assertEqual(run_result["status"], "failed")
+            self.assertIn("超时", run_result["error"] or "")
+            self.assertEqual(mock_run.call_count, 2)
+            self.assertLess(run_elapsed, 0.3)
+
+        with get_conn() as conn:
+            run_row = conn.execute(
+                "SELECT status, error FROM automation_run WHERE id = ?",
+                (run_result["run_id"],),
+            ).fetchone()
+        self.assertEqual(run_row["status"], "failed")
+        self.assertIn("超时", run_row["error"] or "")
+        self.assertNotIn(task_id, _running)
+        acquired = try_acquire_task(task_id)
+        try:
+            self.assertTrue(acquired)
+        finally:
+            if acquired:
+                release_task(task_id)
 
     def test_invoke_agent_error_helpers(self):
         with (
