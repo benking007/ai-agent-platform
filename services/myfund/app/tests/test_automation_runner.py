@@ -337,6 +337,16 @@ class AutomationApiTests(unittest.TestCase):
         self.assertIn("summarize", roles)
         backends = [c.kwargs.get("backend") for c in mock_ask.call_args_list]
         self.assertTrue(all(b == "flash" for b in backends if b))
+        exec_calls = [
+            c for c in mock_ask.call_args_list if c.kwargs.get("role") == "executor"
+        ]
+        self.assertTrue(exec_calls)
+        allow = exec_calls[0].kwargs.get("tools_allowlist") or []
+        self.assertIn("quote_a_realtime", allow)
+        self.assertIn("news", allow)
+        self.assertIn("fund_nav", allow)
+        self.assertNotIn("fin_data_query", allow)
+        self.assertNotIn("list_skills", allow)
 
     @patch("app.automation_runner.invoke_agent")
     def test_run_failed_exit(self, mock_ask):
@@ -523,7 +533,11 @@ class AutomationApiTests(unittest.TestCase):
             self.assertEqual(captured[-1]["role"], "invest")
             invoke_agent("hi", role="executor")
             self.assertEqual(captured[-1]["role"], "executor")
-            self.assertEqual(captured[-1]["tools_allowlist"], ["read_snapshot_file"])
+            allow = captured[-1]["tools_allowlist"]
+            self.assertIn("quote_a_realtime", allow)
+            self.assertIn("read_snapshot_file", allow)
+            self.assertNotIn("fin_data_query", allow)
+            self.assertNotIn("list_skills", allow)
             invoke_agent("need", backend="auto", role="creator")
             self.assertEqual(captured[-1]["role"], "creator")
             self.assertEqual(captured[-1]["backend"], "flash")

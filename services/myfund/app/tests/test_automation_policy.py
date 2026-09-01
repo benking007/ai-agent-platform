@@ -19,8 +19,12 @@ os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app.automation_policy import (  # noqa: E402
+    AUTOMATION_PROMPT_FETCH_TOOLS,
+    AUTOMATION_SNAPSHOT_TOOLS,
     DATA_UNAVAILABLE,
+    HARNESS_POLISH_TOOLS,
     ai_explain_on_fail,
+    executor_tools_for,
     allows_llm_track,
     budget_for_emit,
     format_failed_notify,
@@ -82,6 +86,24 @@ class SpectrumPolicyTests(unittest.TestCase):
         self.assertIn("备用源降级也失败", err)
         self.assertTrue(is_upstream_error(err))
         self.assertIn("任务执行失败", format_failed_notify("boom"))
+
+    def test_executor_tool_tiers(self):
+        self.assertEqual(executor_tools_for(polish=True), list(HARNESS_POLISH_TOOLS))
+        self.assertEqual(
+            executor_tools_for(has_snapshot=True), list(AUTOMATION_SNAPSHOT_TOOLS)
+        )
+        prompt_tools = executor_tools_for()
+        self.assertEqual(prompt_tools, list(AUTOMATION_PROMPT_FETCH_TOOLS))
+        self.assertIn("quote_a_realtime", prompt_tools)
+        self.assertIn("kline_a_daily", prompt_tools)
+        self.assertNotIn("fin_data_query", prompt_tools)
+        self.assertNotIn("web_search", prompt_tools)
+        self.assertNotIn("list_skills", prompt_tools)
+        # 提示词轨即使预取到了文件，也不能锁死取数，否则纯 prompt 任务无法分析
+        self.assertEqual(
+            executor_tools_for(has_snapshot=True, prompt_track=True),
+            list(AUTOMATION_PROMPT_FETCH_TOOLS),
+        )
 
     def test_sanitize_params_drops_unknown(self):
         out = sanitize_fix_params(

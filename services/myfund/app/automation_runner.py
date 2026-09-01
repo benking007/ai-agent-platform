@@ -211,9 +211,9 @@ def invoke_agent(
 
     ``role`` 空/None → invest（对齐原先不传 ``--role``）。
     creator 未指定时 backend 默认 flash（原 --role creator 行为）。
-    executor 默认只开 ``read_snapshot_file``；显式传 ``tools_allowlist`` 覆盖。
+    executor 默认开只读行情面（提示词任务可取数）；有快照/润色时由调用方收窄。
     """
-    from .automation_policy import AUTOMATION_EXECUTOR_TOOLS, budget_for_emit
+    from .automation_policy import AUTOMATION_PROMPT_FETCH_TOOLS, budget_for_emit
 
     role_raw = str(role).strip() if role else ""
     role_key = canonicalize_role(role_raw or "invest")
@@ -233,7 +233,7 @@ def invoke_agent(
         wall_sec = float(timeout_sec)
     allowlist = tools_allowlist
     if allowlist is None and role_key == "executor":
-        allowlist = list(AUTOMATION_EXECUTOR_TOOLS)
+        allowlist = list(AUTOMATION_PROMPT_FETCH_TOOLS)
     ctx = dict(context or {})
     if user_id is not None:
         ctx.setdefault("user_id", user_id)
@@ -954,8 +954,10 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
 
 
 EXECUTOR_DATA_HINT = (
-    "【取数提示】本角色只能读取已预取快照（工具 read_snapshot_file）。"
-    "没有快照路径时，仅基于任务说明与已有上下文作答，不要假设还能打行情/资金流接口。"
+    "【取数提示】未提供预取快照。请用只读行情/基本面工具（quote_* / kline_* / "
+    "fina_* / fund_* / news / announcements 等）取完判断所需数据后立即停止。"
+    "不要调用 list_skills、read_skill、fin_data_query、web_search、web_fetch。"
+    "不要创建或修改任务。"
 )
 
 
@@ -1199,7 +1201,7 @@ def _try_snapshot_injection(task: dict, run_id) -> str:
             sys.path.insert(0, _scripts_dir)
         import fetch_snapshot  # noqa: F401
 
-        from .snapshot import build_snapshot_injection
+        from .snapshot import build_snapshot_injection, list_task_snapshots
 
         symbols = task.get("symbols") or []
         if isinstance(symbols, str):
@@ -1223,6 +1225,13 @@ def _try_snapshot_injection(task: dict, run_id) -> str:
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("snapshot prefetch failed for %s: %s", sym, exc)
+        # 没有真实文件就不注入「已预取」文案，避免锁死提示词任务的取数面
+        try:
+            files = list_task_snapshots(task_id_s, run_id_s or None)
+        except Exception:  # noqa: BLE001
+            files = []
+        if not files:
+            return ""
         return build_snapshot_injection({**task, "run_id": run_id_s})
     except Exception as exc:  # noqa: BLE001
         logger.warning("snapshot injection disabled: %s", exc)
@@ -1357,12 +1366,15 @@ def run_automation_task(
             else f"{prompt}\n\n{EXECUTOR_DATA_HINT}"
         )
         spec = resolve_spectrum(None, task)
+        from .automation_policy import executor_tools_for
+
         result = invoke_agent(
             prompt,
             backend="flash",
             role="executor",
             user_id=uid,
             emit=spec.get("emit"),
+            tools_allowlist=executor_tools_for(prompt_track=True),
         )
         obs_tool_names = list(result.get("tool_names") or [])
         obs_fetch_calls = int(result.get("fetch_calls") or 0)

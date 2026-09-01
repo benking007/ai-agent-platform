@@ -15,10 +15,64 @@ COMPUTE_VALUES = frozenset(
 JUDGE_VALUES = frozenset({"none", "script", "llm"})
 EMIT_VALUES = frozenset({"silent_if_miss", "always_report", "harness_rewrite"})
 
-# 无人值守 executor：快照已在 prompt / 磁盘上，默认只开只读快照。
-AUTOMATION_EXECUTOR_TOOLS = ("read_snapshot_file",)
-# needs_harness 润色：禁止再探索取数。
+# 脚本轨 needs_harness：快照已在 prompt 里，只润色、不再取数。
 HARNESS_POLISH_TOOLS: tuple[str, ...] = ()
+# LLM 轨已预取快照：只读快照文件。
+AUTOMATION_SNAPSHOT_TOOLS = ("read_snapshot_file",)
+# 提示词-only / 快照未命中：只读行情与基本面，禁止 skill / 泛查询 / 联网探索。
+AUTOMATION_PROMPT_FETCH_TOOLS = (
+    "read_snapshot_file",
+    "agim_now",
+    "quote_a_realtime",
+    "quote_hk_realtime",
+    "quote_us_realtime",
+    "quote_index_realtime",
+    "kline_a_daily",
+    "kline_hk_daily",
+    "web_quote",
+    "stock_daily_basic",
+    "fina_indicator",
+    "fina_statement",
+    "moneyflow",
+    "research",
+    "announcements",
+    "news",
+    "flow_trade",
+    "corporate_events",
+    "fund_nav",
+    "fund_basic",
+    "fund_portfolio",
+    "etf_daily",
+    "stock_search",
+    "stock_dossier",
+    "watchlist_funds",
+    "watchlist_list",
+    "watchlist_groups",
+)
+# 兼容旧名：无快照时的默认取数面。
+AUTOMATION_EXECUTOR_TOOLS = AUTOMATION_PROMPT_FETCH_TOOLS
+
+
+def executor_tools_for(
+    *,
+    has_snapshot: bool = False,
+    polish: bool = False,
+    prompt_track: bool = False,
+) -> list[str]:
+    """按执行场景选 executor 工具面。
+
+    - polish：脚本已出 hit/快照，只写人话。
+    - prompt_track：提示词-only（W2/W4），必须能取数；预取快照只是加速。
+    - has_snapshot：非提示词轨且预取成功，只读磁盘快照。
+    - 否则：开放只读行情/基本面（不含 fin_data_query / skill / web）。
+    """
+    if polish:
+        return list(HARNESS_POLISH_TOOLS)
+    if prompt_track:
+        return list(AUTOMATION_PROMPT_FETCH_TOOLS)
+    if has_snapshot:
+        return list(AUTOMATION_SNAPSHOT_TOOLS)
+    return list(AUTOMATION_PROMPT_FETCH_TOOLS)
 
 DATA_UNAVAILABLE = "数据源不可用"
 FAILED_NOTIFY_PREFIX = "任务执行失败"
@@ -39,13 +93,13 @@ TYPE_SPECTRUM: dict[str, dict[str, str]] = {
         "emit": "harness_rewrite",
     },
     "W2_WATCH_REASON": {
-        "fetch": "none",
+        "fetch": "quote",
         "compute": "none",
         "judge": "none",
         "emit": "harness_rewrite",
     },
     "W4_PORTFOLIO_REVIEW": {
-        "fetch": "none",
+        "fetch": "funds",
         "compute": "none",
         "judge": "none",
         "emit": "harness_rewrite",

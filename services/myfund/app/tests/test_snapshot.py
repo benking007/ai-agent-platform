@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -124,8 +125,9 @@ class SnapshotInjectionTests(unittest.TestCase):
         self.assertIn("read_snapshot_file", text)
         self.assertIn(str(path), text)
         self.assertIn("kline_daily", text)
-        self.assertIn("数据已由调度器预取完整", text)
-        self.assertIn("不要重新调用行情接口", text)
+        self.assertIn("优先用 read_snapshot_file", text)
+        self.assertIn("不要重复拉取", text)
+        self.assertIn("只读行情/基本面", text)
         self.assertIn("max_chars", text)
 
     def test_injection_empty_when_no_task_id(self):
@@ -135,7 +137,19 @@ class SnapshotInjectionTests(unittest.TestCase):
     def test_injection_no_files_still_guides(self):
         text = build_snapshot_injection({"task_id": "no_such_task", "run_id": "1"})
         self.assertIn("尚无快照文件", text)
-        self.assertIn("不要重新调用行情接口", text)
+        self.assertIn("只读行情/基本面", text)
+
+    def test_runner_injection_empty_until_files_exist(self):
+        from app.automation_runner import _try_snapshot_injection
+
+        fake_fs = MagicMock()
+        task = {"id": "inj-empty", "symbols": ["000001.SZ"]}
+        with patch.dict(sys.modules, {"fetch_snapshot": fake_fs}):
+            self.assertEqual(_try_snapshot_injection(task, "r1"), "")
+            path = write_snapshot("inj-empty", "r1", "kline_daily", {"rows": [1]})
+            text = _try_snapshot_injection(task, "r1")
+        self.assertIn("read_snapshot_file", text)
+        self.assertIn(str(path), text)
 
     def test_list_task_snapshots_prefers_run(self):
         a = write_snapshot("77", "1", "kline_daily", {"a": 1})

@@ -516,8 +516,16 @@ def _run_executor_after_script_error(  # pylint: disable=too-many-arguments,too-
     prompt = _compose_script_error_prompt(
         task, extra_prompt, stage, error, snapshot_text
     )
+    from .automation_policy import HARNESS_POLISH_TOOLS
+
     role = str(pkg.get("harness_role") or "executor")
-    result = invoke_agent(prompt, backend="flash", role=role, user_id=uid)
+    result = invoke_agent(
+        prompt,
+        backend="flash",
+        role=role,
+        user_id=uid,
+        tools_allowlist=list(HARNESS_POLISH_TOOLS),
+    )
     if not (result.get("ok") and result.get("answer")):
         return {
             "ok": False,
@@ -573,8 +581,16 @@ def _run_executor_after_judge_error(  # pylint: disable=too-many-arguments
     prompt = _compose_judge_error_prompt(task, extra_prompt, judge_error, judge_raw)
     if snapshot:
         prompt = f"{prompt}\n\n{_snapshot_hint(snapshot)}"
+    from .automation_policy import HARNESS_POLISH_TOOLS
+
     role = str(pkg.get("harness_role") or "executor")
-    result = invoke_agent(prompt, backend="flash", role=role, user_id=uid)
+    result = invoke_agent(
+        prompt,
+        backend="flash",
+        role=role,
+        user_id=uid,
+        tools_allowlist=list(HARNESS_POLISH_TOOLS),
+    )
     if not (result.get("ok") and result.get("answer")):
         return {
             "ok": False,

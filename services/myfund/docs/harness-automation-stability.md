@@ -222,10 +222,11 @@ tick 内 `Semaphore(4)` + `to_thread(run_automation_task)`。30s 一拍，重启
 ### P0 — 先让无人值守可预测
 
 1. **切开 Chat harness 与 Automation harness 的工具白名单**  
-   - executor / 自动化 invoke：默认只开 snapshot 已覆盖域的只读工具，或 **无工具**（快照已在 prompt 里）。  
-   - `needs_harness=true` 的含义改为「润色」，不是「再探索」。  
+   - 脚本轨 `needs_harness`：空白名单，只润色已有快照。  
+   - **提示词-only（W2/W4）**：始终开放只读行情与基本面（quote/kline/fina/fund/news）；预取快照只是加速，不锁工具面。禁止 skill / `fin_data_query` / 联网探索。  
+   - 非提示词轨且已预取快照：只开 `read_snapshot_file`。  
    - invest / deep research 保持宽工具面。  
-   **收益**：自动化成本与失败率立刻下降，chat 能力不损。
+   **收益**：无人值守不再乱探索；纯提示词任务仍能取数做分析。
 
 2. **（已取消）不要再实现 `FETCH_GUARD_LIMIT`**  
    以 `agent_runtime` 的 loop_guard / DEDUP 为准；观测文档已对齐代码。
