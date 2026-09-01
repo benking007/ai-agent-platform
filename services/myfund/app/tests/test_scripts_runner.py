@@ -59,9 +59,11 @@ def tearDownModule():
 
 from app.automation_runner import run_automation_task  # noqa: E402
 from app.db import ensure_automation_run_warning_column, init_db  # noqa: E402
+from app import config as app_config  # noqa: E402
 from app.scripts_runner import (  # noqa: E402
     _fetch_fallback_quotes,
     _is_data_stage,
+    _sanitize_script_env,
     load_task_package,
     run_script,
     run_task_with_scripts,
@@ -189,6 +191,36 @@ class RunScriptTests(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertEqual(out["data"]["x"], 1)
         self.assertEqual(mock_run.call_count, 2)
+
+    def test_sanitize_script_env_drops_loader_keys(self):
+        cleaned = _sanitize_script_env(
+            {
+                "PYTHONPATH": "/tmp/evil",
+                "LD_PRELOAD": "libevil.so",
+                "FOO": "bar",
+                "pythonhome": "/tmp/home",
+            }
+        )
+        self.assertEqual(cleaned, {"FOO": "bar"})
+
+    @patch("app.scripts_runner.subprocess.run")
+    def test_extra_env_cannot_override_pythonpath(self, mock_run):
+        mock_run.return_value = _Proc('{"ok":true,"data":{}}\n')
+        run_script(
+            "/tmp/x.py",
+            {
+                "task_id": 1,
+                "date": "2026-08-27",
+                "retry": 0,
+                "env": {"PYTHONPATH": "/tmp/evil", "MY_FLAG": "1"},
+            },
+        )
+        env = mock_run.call_args.kwargs["env"]
+        expected = os.pathsep.join(
+            [str(app_config.SERVICE_DIR), str(app_config.SERVICE_DIR / "app")]
+        )
+        self.assertEqual(env["PYTHONPATH"], expected)
+        self.assertEqual(env["MY_FLAG"], "1")
 
 
 class RunTaskWithScriptsTests(unittest.TestCase):

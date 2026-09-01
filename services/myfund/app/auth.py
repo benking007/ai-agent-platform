@@ -298,14 +298,25 @@ def _verify_captcha(captcha_id: str, captcha_text: str) -> bool:
     return secrets.compare_digest(str(entry["code"]).upper(), text)
 
 
-def _consume_email_code(email: str, purpose: str) -> bool:
-    """校验邮箱验证码（目的匹配）；成功即焚，失败也删除过期/错目的条目。"""
+def _consume_email_code(email: str, purpose: str, code: str) -> bool:
+    """校验邮箱验证码（目的匹配 + 常数时间比对）。
+
+    成功即焚。过期/目的不匹配也删除。错误码**不消耗**，以便用户重试。
+    """
+    submitted = (code or "").strip()
+    if not submitted:
+        return False
     with _email_code_lock:
         entry = _email_code_store.get(email)
         if entry is None:
             return False
         if time.time() > entry["expire"] or entry["purpose"] != purpose:
             _email_code_store.pop(email, None)
+            return False
+        expected = str(entry.get("code") or "")
+        if len(expected) != len(submitted) or not secrets.compare_digest(
+            expected, submitted
+        ):
             return False
         _email_code_store.pop(email, None)
         return True
@@ -596,7 +607,7 @@ def register_verify(body: RegisterVerifyIn):
         str(body.register_token), str(pending["register_token"])
     ):
         raise HTTPException(status_code=400, detail="注册令牌无效")
-    if not _consume_email_code(email, "register"):
+    if not _consume_email_code(email, "register", body.code):
         raise HTTPException(status_code=400, detail="邮箱验证码错误或已过期")
     password_hash = pending["password_hash"]
     preferences = dict(_DEFAULT_PREFERENCES)
@@ -657,7 +668,7 @@ def login_code(body: EmailCaptchaIn):
 @router.post("/login/code/verify")
 def login_code_verify(body: EmailCodeVerifyIn):
     email = body.email.strip().lower()
-    if not _consume_email_code(email, "login"):
+    if not _consume_email_code(email, "login", body.code):
         raise HTTPException(status_code=400, detail="邮箱验证码错误或已过期")
     with get_conn() as conn:
         row = conn.execute(
@@ -700,7 +711,7 @@ def forgot_password(body: EmailCaptchaIn):
 @router.post("/reset")
 def reset_password(body: ResetPasswordIn):
     email = body.email.strip().lower()
-    if not _consume_email_code(email, "reset"):
+    if not _consume_email_code(email, "reset", body.code):
         raise HTTPException(status_code=400, detail="邮箱验证码错误或已过期")
     if len(body.new_password) < 6:
         raise HTTPException(status_code=400, detail="新密码至少 6 位")

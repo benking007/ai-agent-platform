@@ -24,6 +24,7 @@ from app.agent_runtime import (  # noqa: E402
     HISTORY_ITEM_CHAR_LIMIT,
     AgentEvent,
     EVENT_KINDS,
+    _encode_image_part,
     extract_image_paths,
     run_agent,
     run_agent_sync,
@@ -240,7 +241,8 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
             b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\x00\x00"
             b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
         )
-        tmp = Path(tempfile.mkdtemp()) / "tiny.png"
+        upload_root = Path(tempfile.mkdtemp())
+        tmp = upload_root / "tiny.png"
         tmp.write_bytes(png)
         captured = []
 
@@ -248,7 +250,10 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
             captured.append((backend_key, messages[1]["content"]))
             return _answer_resp("图里是K线。")
 
-        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+        with (
+            patch.object(app_config, "UPLOAD_DIR", upload_root),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+        ):
             result = await run_agent(
                 "flash",
                 f"帮我看 [图片附件：{tmp}]",
@@ -263,6 +268,23 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(content[1]["type"], "image_url")
         self.assertIn("data:image/png;base64,", content[1]["image_url"]["url"])
         self.assertEqual(extract_image_paths(f"[图片附件：{tmp}]"), [str(tmp)])
+
+    def test_vision_rejects_path_outside_upload_dir(self):
+        png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\x00\x00"
+            b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        upload_root = Path(tempfile.mkdtemp())
+        outside = Path(tempfile.mkdtemp()) / "secret.png"
+        outside.write_bytes(png)
+        with patch.object(app_config, "UPLOAD_DIR", upload_root):
+            self.assertIsNone(_encode_image_part(str(outside)))
+            allowed = upload_root / "ok.png"
+            allowed.write_bytes(png)
+            encoded = _encode_image_part(str(allowed))
+        self.assertIsNotNone(encoded)
+        self.assertEqual(encoded["type"], "image_url")
 
 
 class TestAgentEventShape(unittest.TestCase):

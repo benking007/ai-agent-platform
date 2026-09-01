@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """存储层：建表 + 连接工具。默认 MySQL，DB_ENGINE=sqlite 可回滚。"""
+import logging
 import os
 import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 from . import config
 from .db_engine import (  # noqa: F401

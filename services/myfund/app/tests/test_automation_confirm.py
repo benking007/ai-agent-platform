@@ -310,6 +310,36 @@ class ConfirmApiTests(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 404)
 
+    def test_confirm_null_task_id_does_not_500(self):
+        """孤儿 waiting_user 记录（task_id 为空）应能确认，不得 TypeError。"""
+        me = get_conn().execute(
+            "SELECT id FROM user WHERE username = ?", ("confirm_owner",)
+        ).fetchone()["id"]
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO automation_run "
+                "(task_id, user_id, task_name, status, trigger, started_at, finished_at, "
+                "pending_question, pending_choices) "
+                "VALUES (NULL, ?, '孤儿确认', 'waiting_user', 'manual', "
+                "datetime('now'), datetime('now'), ?, ?)",
+                (me, "还继续吗?", json.dumps(["是", "否"], ensure_ascii=False)),
+            )
+            run_id = int(cur.lastrowid)
+        res = self.client.post(
+            f"/api/automations/runs/{run_id}/confirm",
+            headers=self.headers,
+            json={"answer": "是", "rerun": False},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertTrue(res.json()["ok"])
+        with get_conn() as conn:
+            run = conn.execute(
+                "SELECT status, confirm_answer FROM automation_run WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+        self.assertEqual(run["status"], "confirmed")
+        self.assertEqual(run["confirm_answer"], "是")
+
     def test_confirm_409_not_waiting(self):
         task = self._create_task(name="非等待确认")
         me = get_conn().execute(

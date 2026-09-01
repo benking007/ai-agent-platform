@@ -312,6 +312,92 @@ class AuthEmailApiTests(unittest.TestCase):
             )
         self.assertEqual(resp.status_code, 422, resp.text)
 
+    def test_register_verify_rejects_wrong_code(self):
+        email = "wrongcode@example.com"
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": email,
+                    "password": "secret123",
+                    "password_confirm": "secret123",
+                    "captcha_id": cid,
+                    "captcha_text": ccode,
+                },
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            token = resp.json().get("register_token")
+            bad = self.client.post(
+                "/api/auth/register/verify",
+                json={"email": email, "code": "00000000", "register_token": token},
+            )
+            self.assertEqual(bad.status_code, 400, bad.text)
+            self.assertIn("验证码", bad.json()["detail"])
+            self.assertIn(email, auth._email_code_store)
+            good = self.client.post(
+                "/api/auth/register/verify",
+                json={
+                    "email": email,
+                    "code": self._email_code(email),
+                    "register_token": token,
+                },
+            )
+        self.assertEqual(good.status_code, 200, good.text)
+        self.assertIn("token", good.json())
+
+    def test_login_code_verify_rejects_wrong_code(self):
+        email = "wronglogin@example.com"
+        self._register_verified(email)
+        auth._email_last_sent.pop(email, None)
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            sent = self.client.post(
+                "/api/auth/login/code",
+                json={"email": email, "captcha_id": cid, "captcha_text": ccode},
+            )
+            self.assertEqual(sent.status_code, 200, sent.text)
+            bad = self.client.post(
+                "/api/auth/login/code/verify",
+                json={"email": email, "code": "11111111"},
+            )
+            self.assertEqual(bad.status_code, 400, bad.text)
+            good = self.client.post(
+                "/api/auth/login/code/verify",
+                json={"email": email, "code": self._email_code(email)},
+            )
+        self.assertEqual(good.status_code, 200, good.text)
+        self.assertIn("token", good.json())
+
+    def test_reset_rejects_wrong_code(self):
+        email = "wrongreset@example.com"
+        self._register_verified(email, password="oldpass123")
+        auth._email_last_sent.pop(email, None)
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            self.client.post(
+                "/api/auth/forgot",
+                json={"email": email, "captcha_id": cid, "captcha_text": ccode},
+            )
+            bad = self.client.post(
+                "/api/auth/reset",
+                json={
+                    "email": email,
+                    "code": "22222222",
+                    "new_password": "newpass123",
+                },
+            )
+            self.assertEqual(bad.status_code, 400, bad.text)
+            good = self.client.post(
+                "/api/auth/reset",
+                json={
+                    "email": email,
+                    "code": self._email_code(email),
+                    "new_password": "newpass123",
+                },
+            )
+        self.assertEqual(good.status_code, 200, good.text)
+
     def test_email_code_cooldown_429(self):
         email = "cooldown@example.com"
         with patch("app.auth._send_email", return_value=True):

@@ -866,6 +866,17 @@ def extract_image_paths(
     return out
 
 
+def _is_allowed_image_path(path: Path) -> bool:
+    """仅允许编码上传目录内的图片，禁止用户原文注入任意本地路径。"""
+    try:
+        resolved = path.resolve()
+        root = Path(config.UPLOAD_DIR).resolve()
+        resolved.relative_to(root)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _image_mime(path: Path) -> str:
     ext = path.suffix.lower()
     if ext in _IMAGE_MIME:
@@ -878,6 +889,9 @@ def _image_mime(path: Path) -> str:
 
 def _encode_image_part(path_s: str) -> dict[str, Any] | None:
     path = Path(path_s)
+    if not _is_allowed_image_path(path):
+        logger.warning("vision image rejected (not under upload dir): %s", path_s)
+        return None
     try:
         if not path.is_file():
             logger.warning("vision image missing: %s", path_s)

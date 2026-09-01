@@ -1026,16 +1026,17 @@ async def confirm_run(
             "VALUES (?, ?, ?, ?, ?)",
             (task_id, run_id, question, answer, now),
         )
-        append_prompt_entry(
-            int(task_id),
-            [
-                PROMPT_SUPPLEMENT_HEADING,
-                f"- 问题：{question}",
-                f"- 答案：{answer}",
-                CONFIRM_EXECUTED_NOTE,
-            ],
-            conn,
-        )
+        if task_id is not None:
+            append_prompt_entry(
+                int(task_id),
+                [
+                    PROMPT_SUPPLEMENT_HEADING,
+                    f"- 问题：{question}",
+                    f"- 答案：{answer}",
+                    CONFIRM_EXECUTED_NOTE,
+                ],
+                conn,
+            )
 
     rerun_started = False
     skip_reason = None

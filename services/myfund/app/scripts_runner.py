@@ -34,6 +34,28 @@ SNAPSHOT_HINT_SUFFIX = "请基于快照分析，禁止重复抓取"
 _DATA_STAGE_KEYWORDS = ("fetch", "quote", "market", "data", "snapshot")
 _TENCENT_QT_URL = "https://qt.gtimg.cn/q="
 _QT_LINE_RE = re.compile(r'v_([^=\s]+)="([^"]*)"')
+# task.json args.env 不得覆盖解释器/动态链接搜索路径。
+_BLOCKED_SCRIPT_ENV = frozenset(
+    {
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FRAMEWORK_PATH",
+    }
+)
+
+
+def _sanitize_script_env(extra_env: dict[str, str]) -> dict[str, str]:
+    """丢掉会改写解释器/加载路径的键，其余透传给脚本子进程。"""
+    return {
+        str(key): str(value)
+        for key, value in extra_env.items()
+        if str(key).upper() not in _BLOCKED_SCRIPT_ENV
+    }
 
 
 def tasks_root() -> Path:
@@ -123,12 +145,11 @@ def run_script(script_path, args) -> dict:
     """subprocess 跑脚本；成功返回 {ok, data}，失败返回 {ok: False, error}。"""
     argv, timeout_sec, retry, extra_env = _script_argv(script_path, args)
     env = os.environ.copy()
+    env.update(_sanitize_script_env(extra_env))
     service = str(config.SERVICE_DIR)
     app_dir = str(config.SERVICE_DIR / "app")
-    env["PYTHONPATH"] = os.pathsep.join(
-        [service, app_dir, env.get("PYTHONPATH", "")]
-    ).rstrip(os.pathsep)
-    env.update(extra_env)
+    # 固定服务 PYTHONPATH，禁止 task.json env 覆盖。
+    env["PYTHONPATH"] = os.pathsep.join([service, app_dir])
 
     attempts = 1 + max(0, int(retry))
     last_error = "脚本失败"
