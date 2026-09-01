@@ -101,9 +101,13 @@ class SpectrumPolicyTests(unittest.TestCase):
             self.assertIn("quote_a_realtime", tools)
             self.assertIn("news", tools)
             self.assertIn("fina_indicator", tools)
-            self.assertNotIn("fin_data_query", tools)
-            self.assertNotIn("web_search", tools)
-            self.assertNotIn("list_skills", tools)
+            self.assertIn("fin_data_query", tools)
+            self.assertIn("web_search", tools)
+            self.assertIn("web_fetch", tools)
+            self.assertIn("list_skills", tools)
+            self.assertIn("read_skill", tools)
+            self.assertNotIn("ask_user", tools)
+            self.assertNotIn("propose_task", tools)
 
     def test_executor_data_hint_paths(self):
         with_snap = executor_data_hint(has_snapshot=True, fetch="quote")

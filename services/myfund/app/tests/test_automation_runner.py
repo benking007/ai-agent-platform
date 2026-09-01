@@ -345,8 +345,11 @@ class AutomationApiTests(unittest.TestCase):
         self.assertIn("quote_a_realtime", allow)
         self.assertIn("news", allow)
         self.assertIn("fund_nav", allow)
-        self.assertNotIn("fin_data_query", allow)
-        self.assertNotIn("list_skills", allow)
+        self.assertIn("fin_data_query", allow)
+        self.assertIn("list_skills", allow)
+        self.assertIn("web_search", allow)
+        self.assertNotIn("ask_user", allow)
+        self.assertNotIn("propose_task", allow)
 
     @patch("app.automation_runner.invoke_agent")
     def test_run_failed_exit(self, mock_ask):
@@ -536,8 +539,10 @@ class AutomationApiTests(unittest.TestCase):
             allow = captured[-1]["tools_allowlist"]
             self.assertIn("quote_a_realtime", allow)
             self.assertIn("read_snapshot_file", allow)
-            self.assertNotIn("fin_data_query", allow)
-            self.assertNotIn("list_skills", allow)
+            self.assertIn("fin_data_query", allow)
+            self.assertIn("list_skills", allow)
+            self.assertIn("web_search", allow)
+            self.assertNotIn("ask_user", allow)
             invoke_agent("need", backend="auto", role="creator")
             self.assertEqual(captured[-1]["role"], "creator")
             self.assertEqual(captured[-1]["backend"], "flash")

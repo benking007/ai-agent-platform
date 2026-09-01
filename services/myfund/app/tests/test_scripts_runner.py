@@ -318,7 +318,9 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         allow = kwargs.get("tools_allowlist") or []
         self.assertIn("quote_a_realtime", allow)
         self.assertIn("read_snapshot_file", allow)
-        self.assertNotIn("fin_data_query", allow)
+        self.assertIn("fin_data_query", allow)
+        self.assertIn("web_search", allow)
+        self.assertNotIn("propose_task", allow)
         self.assertIn("已提供数据快照(JSON)：", prompt)
         self.assertIn("以快照为主", prompt)
         self.assertIn("000426.SZ", prompt)

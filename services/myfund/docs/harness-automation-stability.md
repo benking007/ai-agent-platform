@@ -222,11 +222,11 @@ tick 内 `Semaphore(4)` + `to_thread(run_automation_task)`。30s 一拍，重启
 ### P0 — 先让无人值守可预测
 
 1. **切开 Chat harness 与 Automation harness 的工具白名单**  
-   - 自动化 executor 始终开放只读行情与基本面（quote/kline/fina/fund/news），禁止 skill / `fin_data_query` / 联网探索。  
+   - 自动化 executor 开放具名行情/基本面，以及 skill / `fin_data_query` / `web_search` / `web_fetch`。不开放 `ask_user` / `propose_task`。  
    - **有快照**：以快照为主，再按策略用工具补取缺失字段，便于分析。  
    - **无快照**：直接按策略用工具取数并分析。  
-   - invest / deep research 保持宽工具面。  
-   **收益**：无人值守不再乱探索；有快照不锁死补数，纯提示词任务也能分析。
+   - invest / deep research 保持宽工具面（含提案/澄清）。  
+   **收益**：有快照不锁死补数；提示词任务与润色都能按策略取到分析所需数据。
 
 2. **（已取消）不要再实现 `FETCH_GUARD_LIMIT`**  
    以 `agent_runtime` 的 loop_guard / DEDUP 为准；观测文档已对齐代码。

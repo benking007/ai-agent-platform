@@ -17,10 +17,17 @@ EMIT_VALUES = frozenset({"silent_if_miss", "always_report", "harness_rewrite"})
 
 # 磁盘快照读取；有无快照都保留，便于优先读文件再补数。
 AUTOMATION_SNAPSHOT_TOOLS = ("read_snapshot_file",)
-# 只读行情与基本面；禁止 skill / 泛查询 / 联网探索。
+# 自动化 executor 取数面：具名行情/基本面 + skill / fin_data_query / 联网。
+# 仍排除 ask_user / propose_task（无人值守不创建或改任务）。
 # 有快照时作补数面，无快照时作主取数面。有无快照不锁工具。
 AUTOMATION_PROMPT_FETCH_TOOLS = (
     "read_snapshot_file",
+    "load_analysis_guide",
+    "list_skills",
+    "read_skill",
+    "fin_data_query",
+    "web_search",
+    "web_fetch",
     "agim_now",
     "quote_a_realtime",
     "quote_hk_realtime",
@@ -61,10 +68,7 @@ def executor_data_hint(*, has_snapshot: bool, fetch: str = "") -> str:
         need = f"策略 fetch={fetch_s} 仍需要的字段"
     else:
         need = "任务说明仍需要的字段"
-    banned = (
-        "不要调用 list_skills、read_skill、fin_data_query、web_search、web_fetch。"
-        "不要创建或修改任务。"
-    )
+    banned = "不要创建或修改任务。"
     if has_snapshot:
         return (
             "【取数策略】已有快照，以快照为主；"
@@ -90,7 +94,7 @@ def executor_tools_for(
     有快照：快照为主，工具按策略补数。
     无快照：直接按策略用工具取数再分析。
     ``has_snapshot`` / ``polish`` / ``prompt_track`` 只保留调用兼容，不再锁死工具。
-    ``fetch`` 写入提示词策略，不在这里再切一份更窄的白名单（避免 W2 等分析缺新闻/财务）。
+    ``fetch`` 写入提示词策略，不在这里再切一份更窄的白名单。
     """
     _ = (fetch, has_snapshot, polish, prompt_track)
     return list(AUTOMATION_PROMPT_FETCH_TOOLS)
