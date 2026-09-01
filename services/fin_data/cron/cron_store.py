@@ -35,12 +35,21 @@ SOURCE_COMMANDS = {
     "paper_trade_daily_sell": [_PYTHON, "-c", "from services.paper_trade_scheduler import daily_sell_job; print(daily_sell_job())"],
     "paper_trade_weekly_snapshot": [_PYTHON, "-c", "from services.paper_trade_scheduler import weekly_snapshot_job; print(weekly_snapshot_job())"],
     "sentiment_analysis": [_PYTHON, "crawl/crawl_sentiment.py"],
+    "etf_daily": [_PYTHON, "crawl/crawl_etf.py"],
+    "hk_basic": [_PYTHON, "crawl/crawl_hk_basic.py"],
     "kline_stats": [_PYTHON, "crawl/crawl_kline_stats.py"],
     "gold_pm_daily": [_PYTHON, "crawl/crawl_gold_pm.py"],
     "gold_pm_freshness": [_PYTHON, "crawl/crawl_gold_pm_freshness.py"],
     "gold_daily_brief": [_PYTHON, "crawl/crawl_gold_daily_brief.py"],
     "macro_daily_brief": [_PYTHON, "crawl/crawl_macro_brief.py"],
     "bond_daily": [_PYTHON, "crawl/crawl_bond_daily.py"],
+    "hsgt_daily": [_PYTHON, "crawl/crawl_hsgt.py"],
+    "block_trade_daily": [_PYTHON, "crawl/crawl_block_trade.py"],
+    "rate_daily": [_PYTHON, "crawl/crawl_rate.py"],
+    # financial_statement_daily 已停用：income/bs/cf 全市场拉取需更高 Tushare 权限，
+    # 改为路由按需镜像（查询未命中时补拉单股落库，见 tushare_fina_routes._mirror_statement）。
+    "fina_event_daily": [_PYTHON, "crawl/crawl_fina_event.py"],
+    "local_freshness": [_PYTHON, "crawl/crawl_local_freshness.py"],
     "fund_market_snapshot": [_PYTHON, "crawl/crawl_fund_market.py"],
     # 16:30 close 必须覆盖同日午夜占位行（health_probe miss 回写 / 上一交易日定稿）
     "a_share_market_snapshot": [_PYTHON, "crawl/crawl_a_share.py", "--stage", "close", "--force"],
@@ -306,6 +315,31 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "40 8 * * 0-4",
         "enabled": 1,
     },
+    "hsgt_daily": {
+        "label": "南向资金增量入库（工作日 17:30）",
+        "cron_expr": "30 17 * * 0-4",
+        "enabled": 1,
+    },
+    "block_trade_daily": {
+        "label": "大宗交易增量入库（工作日 17:40）",
+        "cron_expr": "40 17 * * 0-4",
+        "enabled": 1,
+    },
+    "rate_daily": {
+        "label": "Shibor/LPR/国债曲线增量入库（工作日 17:45）",
+        "cron_expr": "45 17 * * 0-4",
+        "enabled": 1,
+    },
+    "fina_event_daily": {
+        "label": "财务事件增量（工作日 17:25）",
+        "cron_expr": "25 17 * * 0-4",
+        "enabled": 1,
+    },
+    "local_freshness": {
+        "label": "本地财务数据新鲜度巡检（每日 09:05）",
+        "cron_expr": "5 9 * * *",
+        "enabled": 1,
+    },
     "fund_market_snapshot": {
         # APScheduler 0=周一：0-4 = 周一到周五。需求 1-5 在本仓库会变成周二~周六。
         "label": "fund_market_snapshot",
@@ -322,6 +356,16 @@ BUILTIN_CRON_TASKS = {
         # 需求写 1-5=工作日；本仓库 APScheduler 0=周一，0-4 才是周一到周五 16:30。
         "label": "A股市场快照-收盘版（工作日 16:30）",
         "cron_expr": "30 16 * * 0-4",
+        "enabled": 1,
+    },
+    "hk_basic": {
+        "label": "港股基础信息增量（每日 16:20）",
+        "cron_expr": "20 16 * * *",
+        "enabled": 1,
+    },
+    "etf_daily": {
+        "label": "ETF基础与日线增量（工作日 16:35）",
+        "cron_expr": "35 16 * * 0-4",
         "enabled": 1,
     },
     "eastmoney_org_trade_eod": {

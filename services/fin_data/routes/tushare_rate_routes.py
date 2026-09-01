@@ -41,16 +41,64 @@ def _need_one(*vals):
     return any(vals)
 
 
+def _query_rate_local(
+    rate_type: str,
+    *,
+    date: Optional[str] = None,
+    trade_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    ts_code: Optional[str] = None,
+    curve_type: Optional[str] = None,
+    curve_term: Optional[float] = None,
+    limit: int = 500,
+):
+    """读取利率本地镜像；镜像不可用时由路由回退 Tushare。"""
+    from crawl.crawl_rate import query_rate_local
+
+    return query_rate_local(
+        rate_type,
+        date=date,
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+        ts_code=ts_code,
+        curve_type=curve_type,
+        curve_term=curve_term,
+        limit=limit,
+    )
+
+
+def _persist_rate_local(rate_type: str, rows: list[dict]) -> int:
+    """尽力把回退得到的上游记录补入利率镜像。"""
+    from crawl.crawl_rate import persist_rate_items
+
+    return persist_rate_items(rate_type, rows)
+
+
 # ---------------------------------------------------------------------------
 # fin-data-rate-money skill: 货币市场利率 + 民间借贷
 # ---------------------------------------------------------------------------
 
 def _date_route(api_name: str, *, date, start_date, end_date, extra=None,
-                limit=500):
+                limit=500, local_type: Optional[str] = None):
     if not _need_one(date, start_date, end_date):
         return _err(
             "date / start_date / end_date 至少提供一个", status=400
         )
+    if local_type:
+        try:
+            local_rows = _query_rate_local(
+                local_type,
+                date=date,
+                start_date=start_date,
+                end_date=end_date,
+                limit=limit,
+            )
+        except Exception:
+            local_rows = []
+        if local_rows:
+            return {"count": len(local_rows), "items": local_rows[:limit], "source": "local"}
     kwargs = dict(date=date, start_date=start_date, end_date=end_date)
     if extra:
         kwargs.update(extra)
@@ -58,7 +106,13 @@ def _date_route(api_name: str, *, date, start_date, end_date, extra=None,
         df = _wrap(api_name, **kwargs)
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
-    rows = _df_to_records(df)[:limit]
+    all_rows = _df_to_records(df)
+    if local_type:
+        try:
+            _persist_rate_local(local_type, all_rows)
+        except Exception:
+            pass
+    rows = all_rows[:limit]
     return {"count": len(rows), "items": rows}
 
 
@@ -72,7 +126,7 @@ def rate_shibor(
     """Shibor 利率（shibor）。"""
     return _date_route(
         "shibor", date=date, start_date=start_date, end_date=end_date,
-        limit=limit,
+        limit=limit, local_type="shibor",
     )
 
 
@@ -134,7 +188,7 @@ def rate_lpr(
     """LPR 贷款基础利率（**shibor_lpr** —— 注意非 lpr）。"""
     return _date_route(
         "shibor_lpr", date=date, start_date=start_date, end_date=end_date,
-        limit=limit,
+        limit=limit, local_type="lpr",
     )
 
 
@@ -193,6 +247,21 @@ def rate_yc_cb(
             status=400,
         )
     try:
+        local_rows = _query_rate_local(
+            "yc_cb",
+            ts_code=ts_code,
+            trade_date=trade_date,
+            start_date=start_date,
+            end_date=end_date,
+            curve_type=curve_type,
+            curve_term=curve_term,
+            limit=limit,
+        )
+    except Exception:
+        local_rows = []
+    if local_rows:
+        return {"count": len(local_rows), "items": local_rows[:limit], "source": "local"}
+    try:
         df = _wrap(
             "yc_cb",
             ts_code=ts_code, curve_type=curve_type,
@@ -202,7 +271,12 @@ def rate_yc_cb(
         )
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
-    rows = _df_to_records(df)[:limit]
+    all_rows = _df_to_records(df)
+    try:
+        _persist_rate_local("yc_cb", all_rows)
+    except Exception:
+        pass
+    rows = all_rows[:limit]
     return {"count": len(rows), "items": rows}
 
 

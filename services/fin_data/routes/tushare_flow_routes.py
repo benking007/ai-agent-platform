@@ -39,6 +39,56 @@ def _need_one(*vals):
     return any(vals)
 
 
+def _query_block_trade_local(
+    *,
+    ts_code: Optional[str] = None,
+    trade_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    limit: int = 500,
+):
+    """读取大宗交易本地镜像；镜像不可用时由路由回退 Tushare。"""
+    from crawl.crawl_block_trade import query_block_trade_local
+
+    return query_block_trade_local(
+        ts_code=ts_code,
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+        limit=limit,
+    )
+
+
+def _persist_block_trade_local(rows: list[dict]) -> int:
+    """尽力把回退得到的上游记录补入大宗交易镜像。"""
+    from crawl.crawl_block_trade import persist_block_trade_items
+
+    return persist_block_trade_items(rows)
+
+
+def _block_trade_local_response(
+    *,
+    ts_code: Optional[str] = None,
+    trade_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    limit: int,
+):
+    try:
+        rows = _query_block_trade_local(
+            ts_code=ts_code,
+            trade_date=trade_date,
+            start_date=start_date,
+            end_date=end_date,
+            limit=limit,
+        )
+    except Exception:
+        return None
+    if rows:
+        return {"count": len(rows), "items": rows[:limit], "source": "local"}
+    return None
+
+
 # ---------------------------------------------------------------------------
 # flow-trade skill: 大宗 / 龙虎榜 / 游资
 # ---------------------------------------------------------------------------
@@ -57,6 +107,15 @@ def flow_block_trade(
             "ts_code / trade_date / start_date / end_date 至少提供一个",
             status=400,
         )
+    local = _block_trade_local_response(
+        ts_code=ts_code,
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+        limit=limit,
+    )
+    if local is not None:
+        return local
     try:
         df = _wrap(
             "block_trade",
@@ -65,7 +124,12 @@ def flow_block_trade(
         )
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
-    rows = _df_to_records(df)[:limit]
+    all_rows = _df_to_records(df)
+    try:
+        _persist_block_trade_local(all_rows)
+    except Exception:
+        pass
+    rows = all_rows[:limit]
     return {"count": len(rows), "items": rows}
 
 

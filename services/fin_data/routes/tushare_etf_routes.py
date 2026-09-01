@@ -20,7 +20,7 @@ Tushare ETF API 路由：/api/v1/tushare/etf/...
 * DataFrame → list-of-dict 由 :func:`_df_to_records` 统一处理（NaN→None）。
 * 上游不可用一律 503 + ``{"error": "<reason>"}``，与 fin-data 既有路由一致，
   禁止编造数据。
-* 不落库；这一期所有 ETF 数据均实时透传 + TTL 缓存。
+* basic / daily 优先读取本地镜像表；未命中时保持原实时透传 + TTL 缓存。
 """
 
 from __future__ import annotations
@@ -30,9 +30,125 @@ from typing import Optional
 from fastapi import APIRouter, Query
 
 import clients.tushare_client_pool as _pool
-from routes.tushare.routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
+from core.db import get_connection
+from routes.tushare.routes_util import (
+    call as _wrap,
+)
+from routes.tushare.routes_util import (
+    df_to_records as _df_to_records,
+)
+from routes.tushare.routes_util import (
+    err as _err,
+)
 
 router = APIRouter(prefix="/api/v1/tushare/etf", tags=["tushare-etf"])
+
+
+_LOCAL_ETF_BASIC_COLUMNS = (
+    "ts_code", "name", "track_index", "fund_type", "list_date",
+    "delist_date", "unit", "status",
+)
+_LOCAL_ETF_DAILY_COLUMNS = (
+    "ts_code", "trade_date", "open", "high", "low", "close", "pre_close",
+    "change", "pct_chg", "vol", "amount",
+)
+
+
+def _local_fields(fields: str | None, available: tuple[str, ...]) -> list[str] | None:
+    if not fields:
+        return list(available)
+    requested = [field.strip() for field in fields.split(",") if field.strip()]
+    if not requested or any(field not in available for field in requested):
+        return None
+    return requested
+
+
+def _local_etf_basic(
+    ts_code: str | None,
+    list_status: str | None,
+    fields: str | None,
+    *,
+    index_code: str | None = None,
+    exchange: str | None = None,
+    mgr: str | None = None,
+    limit: int = 500,
+) -> list[dict] | None:
+    """Read the local basic table; return None when the query is unsupported."""
+    if index_code or exchange or mgr or (ts_code and "," in ts_code):
+        return None
+    selected = _local_fields(fields, _LOCAL_ETF_BASIC_COLUMNS)
+    if selected is None:
+        return None
+
+    where: list[str] = []
+    params: list[object] = []
+    if ts_code:
+        where.append("ts_code = %s")
+        params.append(ts_code)
+    if list_status:
+        where.append("status = %s")
+        params.append(list_status)
+    where_sql = " AND ".join(where) if where else "1=1"
+    sql = (
+        f"SELECT {', '.join(selected)} FROM etf_basic WHERE {where_sql} "
+        "ORDER BY ts_code LIMIT %s"
+    )
+    conn = None
+    try:
+        conn = get_connection()
+        rows = conn.execute(sql, params + [limit]).fetchall()
+        return _df_to_records([dict(row) for row in rows])
+    except Exception:  # noqa: BLE001 - missing mirror table must fall through
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _local_etf_daily(
+    ts_code: str | None,
+    trade_date: str | None,
+    start_date: str | None,
+    end_date: str | None,
+    fields: str | None,
+    limit: int,
+) -> list[dict] | None:
+    """Read local ETF daily data for one code or a date-constrained universe."""
+    if ts_code and "," in ts_code:
+        return None
+    selected = _local_fields(fields, _LOCAL_ETF_DAILY_COLUMNS)
+    if selected is None:
+        return None
+
+    where: list[str] = []
+    params: list[object] = []
+    if ts_code:
+        where.append("ts_code = %s")
+        params.append(ts_code)
+    if trade_date:
+        where.append("trade_date = %s")
+        params.append(trade_date)
+    if start_date:
+        where.append("trade_date >= %s")
+        params.append(start_date)
+    if end_date:
+        where.append("trade_date <= %s")
+        params.append(end_date)
+    where_sql = " AND ".join(where) if where else "1=1"
+    sql = (
+        f"SELECT {', '.join(selected)} FROM etf_daily WHERE {where_sql} "
+        "ORDER BY trade_date DESC, ts_code LIMIT %s"
+    )
+    conn = None
+    try:
+        conn = get_connection()
+        rows = conn.execute(sql, params + [limit]).fetchall()
+        return _df_to_records([dict(row) for row in rows])
+    except Exception:  # noqa: BLE001 - missing mirror table must fall through
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -71,6 +187,17 @@ def etf_basic(
 
     内置 1 小时 TTL LRU cache：同参数复请求不打上游（dossier fund 字段直接秒回）。
     """
+    local_rows = _local_etf_basic(
+        ts_code,
+        list_status,
+        fields,
+        index_code=index_code,
+        exchange=exchange,
+        mgr=mgr,
+        limit=limit,
+    )
+    if local_rows:
+        return {"count": len(local_rows), "items": local_rows, "source": "local"}
     try:
         rows = list(_etf_basic_cached(ts_code, index_code, list_status,
                                        exchange, mgr, fields))[:limit]
@@ -145,6 +272,16 @@ def etf_daily(
     """ETF 日线行情（fund_daily）。需 5000 积分。"""
     if not any([ts_code, trade_date, start_date, end_date]):
         return _err("ts_code / trade_date / start_date / end_date 至少提供一个", status=422)
+    local_rows = _local_etf_daily(
+        ts_code,
+        trade_date,
+        start_date,
+        end_date,
+        fields,
+        limit,
+    )
+    if local_rows:
+        return {"count": len(local_rows), "items": local_rows, "source": "local"}
     try:
         df = _wrap(
             "fund_daily",

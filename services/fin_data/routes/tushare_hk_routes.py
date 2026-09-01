@@ -34,9 +34,70 @@ from typing import Optional
 from fastapi import APIRouter, Query
 
 import clients.tushare_client_pool as _pool
-from routes.tushare.routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
+from core.db import get_connection
+from routes.tushare.routes_util import (
+    call as _wrap,
+)
+from routes.tushare.routes_util import (
+    df_to_records as _df_to_records,
+)
+from routes.tushare.routes_util import (
+    err as _err,
+)
 
 router = APIRouter(prefix="/api/v1/tushare/hk", tags=["tushare-hk"])
+
+
+_LOCAL_HK_BASIC_COLUMNS = (
+    "ts_code", "name", "enname", "list_date", "delist_date", "list_status",
+    "list_board", "market",
+)
+
+
+def _local_hk_fields(fields: str | None) -> list[str] | None:
+    if not fields:
+        return list(_LOCAL_HK_BASIC_COLUMNS)
+    requested = [field.strip() for field in fields.split(",") if field.strip()]
+    if not requested or any(field not in _LOCAL_HK_BASIC_COLUMNS for field in requested):
+        return None
+    return requested
+
+
+def _local_hk_basic(
+    ts_code: str | None,
+    list_status: str | None,
+    fields: str | None,
+    limit: int,
+) -> list[dict] | None:
+    """Read local hk_basic; None means the local table cannot serve the query."""
+    if ts_code and "," in ts_code:
+        return None
+    selected = _local_hk_fields(fields)
+    if selected is None:
+        return None
+    where: list[str] = []
+    params: list[object] = []
+    if ts_code:
+        where.append("ts_code = %s")
+        params.append(ts_code)
+    if list_status:
+        where.append("list_status = %s")
+        params.append(list_status)
+    where_sql = " AND ".join(where) if where else "1=1"
+    sql = (
+        f"SELECT {', '.join(selected)} FROM hk_basic WHERE {where_sql} "
+        "ORDER BY ts_code LIMIT %s"
+    )
+    conn = None
+    try:
+        conn = get_connection()
+        rows = conn.execute(sql, params + [limit]).fetchall()
+        return _df_to_records([dict(row) for row in rows])
+    except Exception:  # noqa: BLE001 - missing mirror table must fall through
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -51,6 +112,9 @@ def hk_basic(
     limit: int = Query(500, ge=1, le=15000),
 ):
     """港股基础信息（hk_basic）。"""
+    local_rows = _local_hk_basic(ts_code, list_status, fields, limit)
+    if local_rows:
+        return {"count": len(local_rows), "items": local_rows, "source": "local"}
     try:
         df = _wrap(
             "hk_basic",
@@ -87,6 +151,64 @@ def hk_tradecal(
 
 def _need_one(*vals):
     return any(vals)
+
+
+def _query_hsgt_local(
+    record_type: str,
+    *,
+    ts_code: Optional[str] = None,
+    trade_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    market_type: Optional[str] = None,
+    limit: int = 500,
+):
+    """读取南向资金本地镜像；镜像不可用时由路由回退 Tushare。"""
+    from crawl.crawl_hsgt import query_hsgt_local
+
+    return query_hsgt_local(
+        record_type,
+        ts_code=ts_code,
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+        market_type=market_type,
+        limit=limit,
+    )
+
+
+def _persist_hsgt_local(record_type: str, rows: list[dict]) -> int:
+    """尽力把回退得到的上游记录补入南向镜像。"""
+    from crawl.crawl_hsgt import persist_hsgt_items
+
+    return persist_hsgt_items(record_type, rows)
+
+
+def _hsgt_local_response(
+    record_type: str,
+    *,
+    ts_code: Optional[str] = None,
+    trade_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    market_type: Optional[str] = None,
+    limit: int,
+):
+    try:
+        rows = _query_hsgt_local(
+            record_type,
+            ts_code=ts_code,
+            trade_date=trade_date,
+            start_date=start_date,
+            end_date=end_date,
+            market_type=market_type,
+            limit=limit,
+        )
+    except Exception:
+        return None
+    if rows:
+        return {"count": len(rows), "items": rows[:limit], "source": "local"}
+    return None
 
 
 @router.get("/quote/daily")
@@ -376,6 +498,17 @@ def hk_ggt_top10(
     """港股通十大成交股（ggt_top10）。ts_code 与 trade_date 二选一。"""
     if not ts_code and not trade_date:
         return _err("ts_code 与 trade_date 至少提供一个", status=400)
+    local = _hsgt_local_response(
+        "top10",
+        ts_code=ts_code,
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+        market_type=market_type,
+        limit=limit,
+    )
+    if local is not None:
+        return local
     try:
         df = _wrap(
             "ggt_top10",
@@ -385,7 +518,12 @@ def hk_ggt_top10(
         )
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
-    rows = _df_to_records(df)[:limit]
+    all_rows = _df_to_records(df)
+    try:
+        _persist_hsgt_local("top10", all_rows)
+    except Exception:
+        pass
+    rows = all_rows[:limit]
     return {"count": len(rows), "items": rows}
 
 
@@ -402,6 +540,15 @@ def hk_ggt_daily(
             "trade_date / start_date / end_date 至少提供一个",
             status=400,
         )
+    local = _hsgt_local_response(
+        "daily",
+        trade_date=trade_date,
+        start_date=start_date,
+        end_date=end_date,
+        limit=limit,
+    )
+    if local is not None:
+        return local
     try:
         df = _wrap(
             "ggt_daily",
@@ -409,7 +556,12 @@ def hk_ggt_daily(
         )
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
-    rows = _df_to_records(df)[:limit]
+    all_rows = _df_to_records(df)
+    try:
+        _persist_hsgt_local("daily", all_rows)
+    except Exception:
+        pass
+    rows = all_rows[:limit]
     return {"count": len(rows), "items": rows}
 
 

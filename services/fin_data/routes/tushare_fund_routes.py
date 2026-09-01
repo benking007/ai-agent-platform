@@ -22,14 +22,291 @@ Tushare 公募基金 API 路由：/api/v1/tushare/fund/...
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
+import logging
+import re
 from typing import Optional
 
+import httpx
 from fastapi import APIRouter, Query
 
 import clients.tushare_client_pool as _pool
-from routes.tushare.routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
+from clients.ifund_client import IfundClient, IfundError
+from routes.tushare.routes_util import call as _wrap
+from routes.tushare.routes_util import df_to_records as _df_to_records
+from routes.tushare.routes_util import err as _err
 
 router = APIRouter(prefix="/api/v1/tushare/fund", tags=["tushare-fund"])
+_log = logging.getLogger("fin-data.tushare-fund")
+_ifund_client = IfundClient()
+
+_DATE_RE = re.compile(r"^(\d{4})[-/]?(\d{2})[-/]?(\d{2})$")
+_QUARTER_RE = re.compile(r"^(\d{4})\s*Q([1-4])$", re.IGNORECASE)
+
+
+async def _maybe_await(value):
+    """Allow simple synchronous fakes in route tests as well as async clients."""
+    return await value if inspect.isawaitable(value) else value
+
+
+def _first(row: dict, *keys: str):
+    for key in keys:
+        if key not in row or row[key] is None:
+            continue
+        if isinstance(row[key], str) and not row[key].strip():
+            continue
+        return row[key]
+    return None
+
+
+def _payload_rows(payload, *keys: str) -> list[dict]:
+    if isinstance(payload, list):
+        return [row for row in payload if isinstance(row, dict)]
+    if not isinstance(payload, dict):
+        return []
+    for key in keys:
+        value = payload.get(key)
+        if isinstance(value, list):
+            return [row for row in value if isinstance(row, dict)]
+        if isinstance(value, dict):
+            nested = _payload_rows(value, *keys)
+            if nested:
+                return nested
+    return []
+
+
+def _tushare_date(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    match = _DATE_RE.fullmatch(text)
+    return "".join(match.groups()) if match else text
+
+
+def _bare_code(value) -> str:
+    text = str(value or "").strip().upper()
+    if "." in text:
+        text = text.split(".", 1)[0]
+    for prefix in ("SH", "SZ", "BJ", "OF"):
+        if text.startswith(prefix) and len(text) > len(prefix):
+            text = text[len(prefix):]
+            break
+    return text
+
+
+def _as_ts_code(row: dict, fallback=None):
+    value = _first(row, "ts_code", "code", "fund_code") or fallback
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    if "." in text:
+        return text
+    bare = _bare_code(text)
+    if not bare:
+        return text or None
+    market = str(_first(row, "market", "exchange") or "").strip().upper()
+    if market in {"SH", "SSE", "XSHG"}:
+        suffix = "SH"
+    elif market in {"SZ", "SZSE", "XSHE"}:
+        suffix = "SZ"
+    elif bare.startswith(("5", "6")):
+        suffix = "SH"
+    elif bare.startswith(("15", "16")):
+        suffix = "SZ"
+    else:
+        suffix = "OF"
+    return f"{bare}.{suffix}"
+
+
+def _fund_code_matches(value, wanted: str) -> bool:
+    return _bare_code(value) == _bare_code(wanted)
+
+
+def _map_ifund_basic(row: dict) -> dict:
+    fund_type = _first(row, "fund_type")
+    # iFund's list table uses fund_type=stock/non_stock as a broad bucket and
+    # type as the human-readable Tushare-style classification.
+    if fund_type in {None, "", "stock", "non_stock"}:
+        fund_type = _first(row, "type", "fund_type")
+    return {
+        "ts_code": _as_ts_code(row),
+        "name": _first(row, "name", "fund_name", "fund_full_name"),
+        "management": _first(row, "management", "fund_company", "company"),
+        "custodian": _first(row, "custodian", "custodian_bank"),
+        "fund_type": fund_type,
+        "found_date": _tushare_date(_first(row, "found_date", "establish_date")),
+        "issue_date": _tushare_date(_first(row, "issue_date", "issue_start_date")),
+        "expire_date": _tushare_date(_first(row, "expire_date", "due_date")),
+        "due_date": _tushare_date(_first(row, "due_date", "expire_date")),
+        "list_date": _tushare_date(_first(row, "list_date")),
+        "delist_date": _tushare_date(_first(row, "delist_date")),
+        "issue_amount": _first(row, "issue_amount"),
+        "market": _first(row, "market", "exchange"),
+        "status": _first(row, "status", "list_status"),
+        "invest_type": _first(row, "invest_type"),
+        "type": _first(row, "type"),
+        "benchmark": _first(row, "benchmark"),
+        "purc_startdate": _tushare_date(_first(row, "purc_startdate")),
+        "redm_startdate": _tushare_date(_first(row, "redm_startdate")),
+    }
+
+
+def _period_keys(value) -> set[str]:
+    text = str(value or "").strip().upper()
+    if not text:
+        return set()
+    out = {text}
+    quarter = _QUARTER_RE.fullmatch(text)
+    if quarter:
+        year, q = quarter.groups()
+        out.add(f"{year}Q{q}")
+        month = int(q) * 3
+        day = 31 if month in {3, 12} else 30
+        out.add(f"{year}{month:02d}{day:02d}")
+        return out
+    date_match = _DATE_RE.fullmatch(text)
+    if date_match:
+        year, month, day = date_match.groups()
+        out.add(f"{year}{month}{day}")
+        out.add(f"{year}Q{(int(month) - 1) // 3 + 1}")
+    return out
+
+
+def _filter_ifund_holdings(
+    rows: list[dict],
+    *,
+    symbol: str | None,
+    period: str | None,
+    ann_date: str | None,
+    start_date: str | None,
+    end_date: str | None,
+) -> list[dict]:
+    if symbol:
+        wanted_symbol = _bare_code(symbol)
+        rows = [
+            row for row in rows
+            if _bare_code(_first(row, "symbol", "asset_code", "stock_code")) == wanted_symbol
+        ]
+    if period:
+        wanted = _period_keys(period)
+        filtered = []
+        for row in rows:
+            candidate = _first(row, "period", "quarter", "end_date", "report_period")
+            candidate_keys = _period_keys(candidate)
+            if not candidate_keys or wanted.intersection(candidate_keys):
+                filtered.append(row)
+        rows = filtered
+    if ann_date:
+        wanted_ann = _period_keys(ann_date)
+        rows = [
+            row for row in rows
+            if not _first(row, "ann_date", "public_date", "disclosure_date")
+            or wanted_ann.intersection(_period_keys(_first(row, "ann_date", "public_date", "disclosure_date")))
+        ]
+    # iFund is quarter-granular. Apply date bounds only when the response has
+    # a comparable period field; otherwise retain the row rather than invent
+    # an ann_date/end_date that iFund did not disclose.
+    for bound, is_start in ((start_date, True), (end_date, False)):
+        if not bound:
+            continue
+        bound_keys = _period_keys(bound)
+        comparable = []
+        for row in rows:
+            candidate = _first(row, "period", "quarter", "end_date", "report_period")
+            if not candidate:
+                comparable.append(row)
+                continue
+            candidate_keys = _period_keys(candidate)
+            if not candidate_keys:
+                comparable.append(row)
+                continue
+            # A range bound is most useful for YYYYMMDD values; use lexical
+            # comparison on their normalized date representation.
+            candidate_date = next((x for x in candidate_keys if re.fullmatch(r"\d{8}", x)), None)
+            bound_date = next((x for x in bound_keys if re.fullmatch(r"\d{8}", x)), None)
+            if not candidate_date or not bound_date or (candidate_date >= bound_date if is_start else candidate_date <= bound_date):
+                comparable.append(row)
+        rows = comparable
+    return rows
+
+
+def _map_ifund_holding(row: dict, fund_code: str, requested_period: str | None) -> dict:
+    source_period = _first(row, "period", "quarter", "report_period")
+    period = source_period if source_period is not None else requested_period
+    end_date = _first(row, "end_date")
+    if end_date is None and isinstance(period, str):
+        quarter = _QUARTER_RE.fullmatch(period.strip().upper())
+        if quarter:
+            year, q = quarter.groups()
+            month = int(q) * 3
+            day = 31 if month in {3, 12} else 30
+            end_date = f"{year}{month:02d}{day:02d}"
+        else:
+            end_date = _tushare_date(period)
+    ratio = _first(row, "ratio", "hold_ratio", "stk_mkv_ratio")
+    return {
+        "ts_code": _as_ts_code(row, fallback=fund_code),
+        "ann_date": _tushare_date(_first(row, "ann_date", "public_date", "disclosure_date")),
+        "end_date": _tushare_date(end_date),
+        "period": period,
+        "symbol": _first(row, "symbol", "asset_code", "stock_code"),
+        "name": _first(row, "name", "asset_name", "stock_name"),
+        "mkv": _first(row, "mkv", "hold_market_value"),
+        "amount": _first(row, "amount", "hold_amount"),
+        "ratio": ratio,
+        "stk_mkv_ratio": ratio,
+        "stk_float_ratio": _first(row, "stk_float_ratio", "float_ratio"),
+    }
+
+
+def _source_response(rows: list[dict], source: str, *, cached: str | None = None) -> dict:
+    result = {"count": len(rows), "items": rows, "meta": {"source": source}}
+    if cached:
+        result["_cached"] = cached
+    return result
+
+
+def _fund_basic_tushare(ts_code, market, status, fields, limit):
+    try:
+        df = _wrap("fund_basic", ts_code=ts_code, market=market, status=status, fields=fields)
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    return _source_response(_df_to_records(df)[:limit], "tushare")
+
+
+def _fund_portfolio_tushare(
+    ts_code,
+    symbol,
+    ann_date,
+    period,
+    start_date,
+    end_date,
+    limit,
+):
+    try:
+        rows = list(_fund_portfolio_cached(
+            ts_code, symbol, ann_date, period, start_date, end_date
+        ))[:limit]
+    except _pool.TushareSkillUnavailable as e:
+        return _err(str(e))
+    return _source_response(rows, "tushare", cached="fund_portfolio_lru1h")
+
+
+async def _fund_basic_ifund(ts_code: str | None, limit: int) -> list[dict]:
+    payload = await _maybe_await(
+        _ifund_client.get_fund_list(ts_code=ts_code, limit=limit, page=1)
+    )
+    rows = _payload_rows(payload, "items", "records", "data", "results")
+    if ts_code:
+        wanted = [value.strip() for value in ts_code.split(",") if value.strip()]
+        rows = [
+            row for row in rows
+            if any(_fund_code_matches(_first(row, "ts_code", "code", "fund_code"), value) for value in wanted)
+        ]
+    return [_map_ifund_basic(row) for row in rows[:limit]]
 
 
 # ---------------------------------------------------------------------------
@@ -37,7 +314,7 @@ router = APIRouter(prefix="/api/v1/tushare/fund", tags=["tushare-fund"])
 # ---------------------------------------------------------------------------
 
 @router.get("/basic")
-def fund_basic(
+async def fund_basic(
     ts_code: Optional[str] = Query(None, description="基金代码"),
     market: Optional[str] = Query("E", description="E 场内 / O 场外（默认 E）"),
     status: Optional[str] = Query(None, description="存续状态：D 摘牌 / I 发行 / L 上市中"),
@@ -46,11 +323,18 @@ def fund_basic(
 ):
     """公募基金列表（fund_basic）。需 2000 积分。"""
     try:
-        df = _wrap("fund_basic", ts_code=ts_code, market=market, status=status, fields=fields)
-    except _pool.TushareSkillUnavailable as e:
-        return _err(str(e))
-    rows = _df_to_records(df)[:limit]
-    return {"count": len(rows), "items": rows}
+        rows = await _fund_basic_ifund(ts_code, limit)
+        if not rows:
+            # 混合模式约定：iFund 未命中（含 ts_code 精确匹配不到）回退 Tushare
+            _log.info("iFund fund_basic 未命中 ts_code=%s，回退 Tushare", ts_code)
+            return _fund_basic_tushare(ts_code, market, status, fields, limit)
+        return _source_response(rows, "ifund")
+    except (IfundError, httpx.TimeoutException, asyncio.TimeoutError, TimeoutError) as exc:
+        _log.warning("iFund fund_basic unavailable; falling back to Tushare: %s", exc)
+        return _fund_basic_tushare(ts_code, market, status, fields, limit)
+    except Exception as exc:  # noqa: BLE001 - isolate optional upstream
+        _log.warning("iFund fund_basic adapter failed; falling back to Tushare: %s", exc)
+        return _fund_basic_tushare(ts_code, market, status, fields, limit)
 
 
 @router.get("/company")
@@ -192,7 +476,7 @@ def fund_div(
 # ---------------------------------------------------------------------------
 
 @router.get("/portfolio")
-def fund_portfolio(
+async def fund_portfolio(
     ts_code: Optional[str] = Query(None, description="基金代码"),
     symbol: Optional[str] = Query(None, description="股票代码"),
     ann_date: Optional[str] = Query(None),
@@ -205,12 +489,37 @@ def fund_portfolio(
     `ts_code`、`ann_date`、`period` 至少输入一个。内置 1 小时 TTL LRU cache。"""
     if not any([ts_code, ann_date, period]):
         return _err("ts_code / ann_date / period 至少提供一个", status=400)
-    try:
-        rows = list(_fund_portfolio_cached(ts_code, symbol, ann_date, period,
-                                            start_date, end_date))[:limit]
-    except _pool.TushareSkillUnavailable as e:
-        return _err(str(e))
-    return {"count": len(rows), "items": rows, "_cached": "fund_portfolio_lru1h"}
+
+    # iFund's holdings endpoint is keyed by one fund code.  The existing
+    # Tushare path remains authoritative for reverse lookup (symbol only),
+    # multiple codes, and filters iFund cannot represent.
+    if ts_code and "," not in ts_code:
+        try:
+            payload = await _maybe_await(
+                _ifund_client.get_fund_holdings(ts_code, period=period)
+            )
+            rows = _payload_rows(payload, "holdings", "items", "records", "data")
+            rows = _filter_ifund_holdings(
+                rows,
+                symbol=symbol,
+                period=period,
+                ann_date=ann_date,
+                start_date=start_date,
+                end_date=end_date,
+            )
+            mapped = [
+                _map_ifund_holding(row, ts_code, period)
+                for row in rows
+            ][:limit]
+            return _source_response(mapped, "ifund")
+        except (IfundError, httpx.TimeoutException, asyncio.TimeoutError, TimeoutError) as exc:
+            _log.warning("iFund fund_portfolio unavailable; falling back to Tushare: %s", exc)
+        except Exception as exc:  # noqa: BLE001 - isolate optional upstream
+            _log.warning("iFund fund_portfolio adapter failed; falling back to Tushare: %s", exc)
+
+    return _fund_portfolio_tushare(
+        ts_code, symbol, ann_date, period, start_date, end_date, limit
+    )
 
 
 @_ttl_lru(ttl_seconds=3600, maxsize=2000)

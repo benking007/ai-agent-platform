@@ -153,6 +153,65 @@ async def kline_1m(
         conn.close()
 
 
+@router.get("/kline-local")
+async def kline_local(
+    symbol: str = Query(..., description="如 002155 / 600570.SH"),
+    period: str = Query("1d", description="仅支持 1d/1w/1mon（日/周/月线）"),
+    fq: int = Query(1, ge=1, le=5, description="兼容字段；本地日线未复权"),
+    start_date: str | None = Query(None, description="起始日期 YYYY-MM-DD"),
+    end_date: str | None = Query(None, description="结束日期 YYYY-MM-DD"),
+    limit: int = Query(200, ge=1, le=1000),
+):
+    """查询本地 market_daily_kline 历史日线，不受 XTick 读穿窗口限制。"""
+    if period not in {"1d", "1w", "1mon"}:
+        raise HTTPException(status_code=400, detail="仅支持日/周/月线（1d/1w/1mon）")
+
+    conn = get_connection()
+    try:
+        iid, _xtype, _code = _resolve_symbol(conn, symbol)
+        if iid is None:
+            raise HTTPException(status_code=404, detail="标的未收录")
+
+        where = ["instrument_id=%s"]
+        params: list[Any] = [iid]
+        if start_date and end_date:
+            where.append("trade_date BETWEEN %s AND %s")
+            params.extend((start_date, end_date))
+        elif start_date:
+            where.append("trade_date >= %s")
+            params.append(start_date)
+        elif end_date:
+            where.append("trade_date <= %s")
+            params.append(end_date)
+        params.append(limit)
+
+        rows = conn.execute(
+            "SELECT trade_date, open, high, low, close, pre_close, `change`, "
+            "pct_chg, vol, amount, vwap, cached_at "
+            "FROM market_daily_kline WHERE " + " AND ".join(where) + " "
+            "ORDER BY trade_date DESC LIMIT %s",
+            tuple(params),
+        ).fetchall()
+        rows = [dict(row) for row in rows]
+        rows.reverse()
+
+        result = {
+            "symbol": symbol,
+            "period": period,
+            "fq": fq,
+            "start_date": start_date,
+            "end_date": end_date,
+            "count": len(rows),
+            "complete": True,
+            "rows": rows,
+        }
+        if not rows:
+            result["hint"] = "本地无数据，可回退读穿接口"
+        return result
+    finally:
+        conn.close()
+
+
 @router.get("/amount")
 async def amount(
     date: str = Query("", description="交易日 YYYY-MM-DD，如 2026-08-21；缺省取库中最新一天"),
