@@ -156,7 +156,14 @@ export default function AutomationDetailModal({
             ) : (
               <h2 className="modal-title">{row.name}</h2>
             )}
-            <span className={`auto-status-badge is-${tone}`}>{taskStatusLabel(row, t)}</span>
+            <span className={`auto-status-badge is-${tone}`}>
+              {row.status === 'running' && (
+                <span className="auto-status-dots" aria-hidden="true">
+                  <i /><i /><i />
+                </span>
+              )}
+              {taskStatusLabel(row, t)}
+            </span>
           </div>
           {badge && <div className="auto-detail-tpl"><span className="auto-tpl-badge">{badge}</span></div>}
         </div>

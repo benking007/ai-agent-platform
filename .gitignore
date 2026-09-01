@@ -41,3 +41,11 @@ services/fin_data/db_inventory.md
 
 # myfund 运行缓存
 services/myfund/scripts/.fin_data_openapi_cache.json
+
+# 临时验证产物 / 调试截图（不入库）
+apps/myfund-web/e2e/
+services/myfund/scripts/*.png
+services/myfund/scripts/*_smoke.md
+services/myfund/scripts/flicker-evidence/
+services/fin_data/data/backups/
+services/fin_data/data/*_stale_cache.json

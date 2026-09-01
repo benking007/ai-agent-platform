@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
 import CommandBar, { PromptPreview } from '../components/CommandBar.jsx';
 import ChatStream from '../components/ChatStream.jsx';
@@ -16,6 +17,8 @@ import {
 } from '../data/templates.js';
 import { localizeTemplate } from '../lib/templateCopy.js';
 import { pickHeroBenefitKey } from '../lib/heroBenefits.js';
+import { autoMetaFromSchedule, hasAutoSchedule, isAutoMessage } from '../lib/autoConfirm.js';
+import { normalizeSessionId } from '../lib/chatSession.js';
 import { useTranslation } from '../lib/i18n.js';
 import '../styles/templates.css';
 
@@ -146,12 +149,15 @@ function TemplateSkeleton() {
 
 export default function NewTask() {
   const { t } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialSessionId = searchParams.get('session');
   const [heroKey] = useState(() => pickHeroBenefitKey());
   const [tab, setTab] = useState('watch');
   const [templates, setTemplates] = useState(TASK_TEMPLATES);
   const [templatesLoading, setTemplatesLoading] = useState(true);
   const [draft, setDraft] = useState('');
   const [segments, setSegments] = useState(emptySegments);
+  const [pendingTplSchedule, setPendingTplSchedule] = useState(null);
   const [focusNonce, setFocusNonce] = useState(0);
   const {
     messages,
@@ -160,12 +166,24 @@ export default function NewTask() {
     diagnosing,
     statusLines,
     chips,
-    handleSend,
+    handleSend: sendMessage,
     handleStop,
     sessionId,
     model,
     setModel,
-  } = useChatFlow();
+  } = useChatFlow({ initialSessionId });
+
+  useEffect(() => {
+    // 仅在 URL 尚无 session 参数时补充（新会话创建后首次同步）；
+    // URL 已有 session 参数（用户/侧栏导航）时绝不覆盖，避免用旧 sessionId 回写 URL。
+    if (!sessionId) return;
+    const urlSid = normalizeSessionId(searchParams.get('session'));
+    if (urlSid === sessionId) return;
+    if (urlSid) return;
+    const next = new URLSearchParams(searchParams);
+    next.set('session', String(sessionId));
+    setSearchParams(next, { replace: true });
+  }, [sessionId, searchParams, setSearchParams]);
 
   useEffect(() => {
     let cancelled = false;
@@ -198,7 +216,27 @@ export default function NewTask() {
   const fillTemplate = (tpl) => {
     const displayTpl = localizeTemplate(tpl, t);
     setSegments(templateToSegments(displayTpl.prompt || displayTpl.desc, templateVarDefaults(displayTpl)));
+    const schedule = {
+      ...(displayTpl.schedule || {}),
+      task_type: displayTpl.task_type || displayTpl.taskType || '',
+      planType: displayTpl.planType || displayTpl.schedule?.planType || '',
+      freq: displayTpl.freq || displayTpl.schedule?.freq || '',
+      time: displayTpl.time || displayTpl.schedule?.time || '',
+      scheduleHint: displayTpl.scheduleHint || displayTpl.schedule?.scheduleHint || '',
+    };
+    setPendingTplSchedule(hasAutoSchedule(schedule) ? schedule : null);
     setFocusNonce((n) => n + 1);
+  };
+
+  const handleHeroSubmit = (text, attachments = []) => {
+    setSegments(emptySegments());
+    if (isAutoMessage(text) && pendingTplSchedule) {
+      sendMessage(text, attachments, {
+        auto_meta: autoMetaFromSchedule(pendingTplSchedule),
+      });
+      return;
+    }
+    sendMessage(text, attachments);
   };
 
   return (
@@ -216,10 +254,7 @@ export default function NewTask() {
             segments={segments}
             onSegmentsChange={setSegments}
             focusNonce={focusNonce}
-            onSubmit={(text, attachments) => {
-              setSegments(emptySegments());
-              handleSend(text, attachments);
-            }}
+            onSubmit={handleHeroSubmit}
             disabled={sending}
             model={model}
             onModelChange={setModel}
@@ -243,7 +278,7 @@ export default function NewTask() {
       {inConversation ? (
         <ChatStream
           messages={messages}
-          onSend={handleSend}
+          onSend={sendMessage}
           disabled={sending}
           diagnosing={diagnosing}
           statusLines={statusLines}

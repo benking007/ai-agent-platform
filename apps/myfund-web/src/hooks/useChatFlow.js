@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { chatApi, notifySessionsChanged, persistModel, readStoredModel } from '../api/client.js';
 import { normalizeSessionId, resolveSendSessionId, shouldApplyUrlSession } from '../lib/chatSession.js';
 import { shouldFailPollTimeout } from '../lib/chatPoll.js';
 import { eventsFromStatus } from '../lib/liveEvents.js';
 import { mergeAskUser } from '../lib/askUser.js';
+import { isAutoMessage } from '../lib/autoConfirm.js';
 import { translate, useTranslation } from '../lib/i18n.js';
 
 const POLL_INTERVAL_MS = 5000;
 const MAX_POLL_TICKS = 60;
-const SESSION_KEY = 'myfund_chat_session';
 
 export function getContextChips() {
   const codes = ['600519', '00700', 'AAPL', '510300'];
@@ -159,12 +160,22 @@ function clearTimer(timerRef) {
 }
 
 export default function useChatFlow({ preset = '', initialSessionId = null } = {}) {
+  const { pathname } = useLocation();
+  const storageKey = `myfund_chat_session_${pathname}`;
   const { t } = useTranslation();
   const [messages, setMessages] = useState([]);
   const [sending, setSending] = useState(false);
   const [diagnosing, setDiagnosing] = useState(false);
   const [statusLines, setStatusLines] = useState([]);
-  const [sessionId, setSessionId] = useState(() => normalizeSessionId(initialSessionId));
+  const [sessionId, setSessionId] = useState(() => {
+    const urlSid = normalizeSessionId(initialSessionId);
+    if (urlSid != null) return urlSid;
+    try {
+      return normalizeSessionId(sessionStorage.getItem(storageKey));
+    } catch {
+      return null;
+    }
+  });
   const [chips] = useState(getContextChips);
   const [model, setModelState] = useState(readStoredModel);
   const setModel = (id) => {
@@ -213,11 +224,11 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
   useEffect(() => {
     if (!sessionId) return;
     try {
-      sessionStorage.setItem(SESSION_KEY, String(sessionId));
+      sessionStorage.setItem(storageKey, String(sessionId));
     } catch {
       // 忽略
     }
-  }, [sessionId]);
+  }, [sessionId, storageKey]);
 
   const pollJob = (jobId, pollGen) =>
     new Promise((resolve, reject) => {
@@ -389,6 +400,9 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
         attachments: atts.map((a) => ({ id: a.id, kind: a.kind || 'file', name: a.name })),
       };
       if (askAnswer) payload.ask_user_answer = askAnswer;
+      if (isAutoMessage(text) && extras?.auto_meta && typeof extras.auto_meta === 'object') {
+        payload.auto_meta = extras.auto_meta;
+      }
       const data = await chatApi.send(payload);
       if (genRef.current !== sendGen) return;
       if (data?.session_id) {

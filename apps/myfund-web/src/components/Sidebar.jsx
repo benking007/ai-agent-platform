@@ -492,6 +492,28 @@ export default function Sidebar({
     navigate('/login', { replace: true });
   };
 
+  const handleNewTask = (e) => {
+    e.preventDefault();
+    try {
+      const keys = Object.keys(sessionStorage).filter((key) => key.startsWith('myfund_chat_session'));
+      keys.forEach((key) => sessionStorage.removeItem(key));
+    } catch {}
+    // 延迟创建：本地生成会话 uuid（URL 带上但不落库），
+    // 用户发出第一条消息时后端才真正建档；没说话离开则零残留。
+    let sid = '';
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        sid = crypto.randomUUID();
+      }
+    } catch {}
+    if (sid) {
+      navigate(`/?session=${sid}`);
+    } else {
+      navigate('/');
+    }
+    onRequestClose?.();
+  };
+
   const displayName = displayNameFor(user, t('nav.userNotLoggedIn'));
   const navItems = NAV_ITEMS
     .filter((item) => !item.adminOnly || user.role === 'admin')
@@ -580,7 +602,7 @@ export default function Sidebar({
       end={item.end}
       title={item.label}
       className={({ isActive }) => `sidebar-item${isActive ? ' active' : ''}`}
-      onClick={onRequestClose}
+      onClick={item.to === '/' ? (e) => handleNewTask(e) : onRequestClose}
     >
       <span className="sidebar-item-icon">{item.icon}</span>
       <span>{item.label}</span>
@@ -593,7 +615,19 @@ export default function Sidebar({
       style={width != null ? { width } : undefined}
     >
       <div className="sidebar-brand">
-        <Link to="/" className="sidebar-logo" onClick={onRequestClose}>
+        <Link
+          to="/"
+          className="sidebar-logo"
+          onClick={() => {
+            // 点 logo = 回首页：清掉会话记忆，避免 / 恢复上次会话（列表第一个）
+            try {
+              Object.keys(sessionStorage)
+                .filter((key) => key.startsWith('myfund_chat_session'))
+                .forEach((key) => sessionStorage.removeItem(key));
+            } catch {}
+            onRequestClose?.();
+          }}
+        >
           <LogoMark />
           <span className="sidebar-logo-text">
             myfund<sup className="logo-domain">.work</sup>

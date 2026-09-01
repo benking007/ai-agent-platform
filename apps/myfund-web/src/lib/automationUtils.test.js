@@ -50,6 +50,7 @@ import {
   canRunAutomation,
   canRebuildAutomation,
   hasBuildingTasks,
+  hasExecutingTasks,
   hasRunWarning,
   runWarningText,
   runTaskId,
@@ -205,6 +206,8 @@ describe('status + runs helpers', () => {
     assert.equal(canMutateAutomation({ status: 'failed' }), true);
     assert.equal(canRunAutomation({ status: 'building' }), false);
     assert.equal(canRunAutomation({ status: 'failed' }), false);
+    assert.equal(canRunAutomation({ status: 'active', executing: true }), false);
+    assert.equal(canRunAutomation({ status: 'active', executing: false }), true);
     assert.equal(canRebuildAutomation({ status: 'failed' }), true);
     assert.equal(canRebuildAutomation({ status: 'building' }), false);
     assert.equal(canRebuildAutomation({ status: 'active' }), false);
@@ -213,12 +216,15 @@ describe('status + runs helpers', () => {
     assert.equal(hasBuildingTasks([{ status: 'active' }, { status: 'building' }]), true);
     assert.equal(hasBuildingTasks([{ status: 'active' }, { status: 'failed' }]), false);
     assert.equal(hasBuildingTasks([]), false);
+    assert.equal(hasExecutingTasks([{ executing: false }, { executing: true }]), true);
+    assert.equal(hasExecutingTasks([{ executing: false }]), false);
+    assert.equal(hasExecutingTasks(null), false);
   });
 
   it('manual-run poll: 202 helpers + executing flag', () => {
     assert.equal(MANUAL_RUN_POLL.initialDelayMs, 3000);
     assert.equal(MANUAL_RUN_POLL.intervalMs, 5000);
-    assert.equal(MANUAL_RUN_POLL.maxTimes, 10);
+    assert.equal(MANUAL_RUN_POLL.maxTimes, 60);
     assert.equal(isFinishedRunStatus('success'), true);
     assert.equal(isFinishedRunStatus('failed'), true);
     assert.equal(isFinishedRunStatus('waiting_user'), true);
@@ -233,10 +239,14 @@ describe('status + runs helpers', () => {
       true,
     );
     assert.equal(hasNewFinishedRun([{ id: 1, task_id: 9, status: 'success' }], 9, known), false);
-    assert.equal(shouldStopManualRunPoll({ runs: [], taskId: 9, knownIds: known, count: 10 }), true);
+    assert.equal(shouldStopManualRunPoll({ runs: [], taskId: 9, knownIds: known, count: 60 }), true);
     assert.equal(shouldStopManualRunPoll({ runs: [], taskId: 9, knownIds: known, count: 1 }), false);
     assert.equal(withExecutingFlag({ id: 3, status: 'active' }, new Set([3])).executing, true);
     assert.equal(withExecutingFlag({ id: 3, status: 'active' }, new Set([4])).executing, undefined);
+    assert.equal(
+      withExecutingFlag({ id: 3, executing: true, status: 'active' }, new Set([4])).executing,
+      true,
+    );
   });
 
   it('run status tones and labels', () => {

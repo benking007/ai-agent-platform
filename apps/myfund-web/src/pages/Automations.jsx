@@ -7,7 +7,8 @@ import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import { RunFixSchedulerButton, RunWarningBadge, RunWarningText } from '../components/RunWarningMark.jsx';
 import SupplementModal from '../components/SupplementModal.jsx';
 import TaskSchedulerModal from '../components/TaskSchedulerModal.jsx';
-import { automationsApi } from '../api/client.js';
+import { automationsApi, readCachedUser } from '../api/client.js';
+import { resolveUserTimezone } from '../lib/time.js';
 import { useTranslation } from '../lib/i18n.js';
 import {
   BUILDING_POLL_INTERVAL_MS,
@@ -21,6 +22,7 @@ import {
   fixScriptSuccessToast,
   formatRunTime,
   hasBuildingTasks,
+  hasExecutingTasks,
   isBuilding,
   isWaitingUser,
   isWaitingProposal,
@@ -115,14 +117,14 @@ export default function Automations() {
     if (tab === 'runs') loadRuns(runsPage);
   }, [tab, loadRuns, runsPage]);
 
-  const pollingBuilding = hasBuildingTasks(rows);
+  const pollingTasks = hasBuildingTasks(rows) || hasExecutingTasks(rows);
   useEffect(() => {
-    if (!pollingBuilding) return undefined;
+    if (!pollingTasks) return undefined;
     const intervalId = window.setInterval(() => {
       loadTasks({ silent: true });
     }, BUILDING_POLL_INTERVAL_MS);
     return () => window.clearInterval(intervalId);
-  }, [pollingBuilding, loadTasks]);
+  }, [pollingTasks, loadTasks]);
 
   useEffect(() => () => {
     pollTimersRef.current.forEach((id) => {
@@ -381,7 +383,7 @@ export default function Automations() {
                           <div className="auto-tofu-top">
                             <h3 className="auto-tofu-title">{row.name}</h3>
                             <span className={`auto-status-badge is-${tone}`}>
-                              {building && (
+                              {(building || row.executing) && (
                                 <span className="auto-status-dots" aria-hidden="true">
                                   <i /><i /><i />
                                 </span>
@@ -516,7 +518,7 @@ export default function Automations() {
                             <div className="auto-run-name">{runTaskDisplayName(run, t)}</div>
                             {badge && <span className="auto-tpl-badge sm">{badge}</span>}
                           </td>
-                          <td>{formatRunTime(run.started_at)}</td>
+                          <td>{formatRunTime(run.started_at, resolveUserTimezone(readCachedUser()))}</td>
                           <td>
                             <div className="auto-run-status-wrap">
                               {needsAction ? (

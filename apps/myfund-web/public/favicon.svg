@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- 黑底圆角方块占满整个图标格（与其他应用图标同尺寸感），白色 4 根柱内缩留空隙 -->
+  <rect x="0" y="0" width="32" height="32" rx="8" fill="#0a0a0a"/>
+  <rect x="5" y="19.5" width="4" height="9" rx="1.5" fill="#fff"/>
+  <rect x="11" y="15.5" width="4" height="13" rx="1.5" fill="#fff"/>
+  <rect x="17" y="11" width="4" height="17.5" rx="1.5" fill="#fff"/>
+  <rect x="23" y="17.5" width="4" height="11" rx="1.5" fill="#fff"/>
+</svg>

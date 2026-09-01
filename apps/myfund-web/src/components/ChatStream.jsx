@@ -4,7 +4,7 @@ import { extractTodoItems, resolveTodoStepStates } from '../lib/todoPlan.js';
 import { Link } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { artifactsApi, automationsApi, chatApi } from '../api/client.js';
+import { artifactsApi, automationsApi, chatApi, readCachedUser } from '../api/client.js';
 import {
   classifyEvents,
   formatCollapsedHead,
@@ -16,6 +16,7 @@ import {
   splitTracePayload,
 } from '../traceEvents.js';
 import CommandBar from './CommandBar.jsx';
+import { formatUserTime, resolveUserTimezone } from '../lib/time.js';
 import { translate, useTranslation } from '../lib/i18n.js';
 import '../styles/analysis-artifact.css';
 
@@ -421,28 +422,11 @@ export function formatScheduleLabel(proposal = {}, language = 'zh') {
 }
 
 export function formatCreatedAt(raw, language = 'zh') {
-  if (!raw) return '';
-  const s = String(raw).trim();
-  const iso = /[zZ]|[+-]\d{2}:?\d{2}$/.test(s)
-    ? s
-    : s.includes('T')
-      ? `${s}Z`
-      : `${s.replace(' ', 'T')}Z`;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return s;
-  const fmt = new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: 'numeric',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
+  return formatUserTime(raw, {
+    timezone: resolveUserTimezone(readCachedUser()),
+    language,
+    style: 'full',
   });
-  const map = Object.fromEntries(fmt.formatToParts(d).map((p) => [p.type, p.value]));
-  return language === 'en'
-    ? `${map.month}/${map.day}/${map.year} ${map.hour}:${map.minute} UTC+8`
-    : `${map.year}年${Number(map.month)}月${Number(map.day)}日 ${map.hour}:${map.minute} UTC+8`;
 }
 
 export function formatRuntimeSchedule(proposal = {}, language = 'zh') {
@@ -1045,6 +1029,7 @@ export default function ChatStream({
   const [innerDraft, setInnerDraft] = useState('');
   const draft = draftProp !== undefined ? draftProp : innerDraft;
   const setDraft = onDraftChange || setInnerDraft;
+  const showAutoHint = String(draft || '').trim().toLowerCase().startsWith('@auto');
   const listRef = useRef(null);
 
   useEffect(() => {
@@ -1052,7 +1037,7 @@ export default function ChatStream({
     listRef.current.scrollTop = listRef.current.scrollHeight;
   }, [messages, statusLines, diagnosing]);
 
-  const submit = (text, attachments, extras) => {
+  const submit = (text, attachments, extras = {}) => {
     const sent = onSend(text, attachments, extras);
     setDraft('');
     return sent;
@@ -1132,12 +1117,18 @@ export default function ChatStream({
             value={draft}
             onChange={setDraft}
             onSubmit={submit}
+            placeholder={t('chat.autoPlaceholder')}
             disabled={disabled}
             model={model}
             onModelChange={onModelChange}
             running={running}
             onStop={onStop}
           />
+          {showAutoHint && (
+            <div className="msg-status-line" style={{ margin: '6px 4px 0' }}>
+              {t('chat.autoHint')}
+            </div>
+          )}
         </div>
       )}
     </div>

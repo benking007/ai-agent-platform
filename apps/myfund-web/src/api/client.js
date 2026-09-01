@@ -659,8 +659,19 @@ export function notifySessionsChanged() {
   }
 }
 
+/** Keep optional automation metadata out of ordinary chat requests. */
+export function buildChatPayload(payload = {}) {
+  const body = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? { ...payload }
+    : {};
+  if (!body.auto_meta || typeof body.auto_meta !== 'object' || Array.isArray(body.auto_meta)) {
+    delete body.auto_meta;
+  }
+  return body;
+}
+
 export const chatApi = {
-  send: (payload) => api.post('/chat', payload),
+  send: (payload) => api.post('/chat', buildChatPayload(payload)),
   upload: (file) => {
     const body = new FormData();
     body.append('file', file);

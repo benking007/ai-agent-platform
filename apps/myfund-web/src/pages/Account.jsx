@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { getToken, readCachedUser, resolveAvatarImageSrc, userApi } from '../api/client.js';
+import {
+  AUTO_TIMEZONE,
+  COMMON_TIMEZONES,
+  CUSTOM_TIMEZONE,
+  formatUserTime,
+  resolveUserTimezone,
+  timezoneChoiceFor,
+  timezoneFromUser,
+} from '../lib/time.js';
 import { languageOptions, useTranslation } from '../lib/i18n.js';
 import '../styles/account.css';
 
@@ -43,17 +52,19 @@ function normalizeTransactions(data = {}) {
 }
 
 function formatDate(value, language) {
-  if (!value) return '—';
-  const raw = String(value);
-  const normalized = /[zZ]|[+-]\d{2}:?\d{2}$/.test(raw)
-    ? raw
-    : `${raw.replace(' ', 'T')}Z`;
-  const date = new Date(normalized);
-  if (Number.isNaN(date.getTime())) return raw;
-  return new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'zh-CN', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date);
+  return formatUserTime(value, {
+    timezone: resolveUserTimezone(readCachedUser()),
+    language,
+    style: 'medium',
+  }) || '—';
+}
+
+function browserTimezone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    return '';
+  }
 }
 
 function formatNumber(value, language) {
@@ -142,7 +153,23 @@ function AccountNav({ section, onSectionChange, profile, language, onLanguageCha
   );
 }
 
-function ProfileSection({ profile, setProfile, onSave, onUpload, saving, uploading, notice, error, t }) {
+function ProfileSection({
+  profile,
+  setProfile,
+  onSave,
+  onUpload,
+  saving,
+  uploading,
+  notice,
+  error,
+  timezoneChoice,
+  setTimezoneChoice,
+  customTimezone,
+  setCustomTimezone,
+  onSaveTimezone,
+  timezoneSaving,
+  t,
+}) {
   const fileRef = useRef(null);
   return (
     <div className="account-content-section">
@@ -248,6 +275,47 @@ function ProfileSection({ profile, setProfile, onSave, onUpload, saving, uploadi
           </button>
         </div>
       </form>
+
+      <section className="account-card account-timezone-card">
+        <div className="account-form-card-title">{t('settings.timezone')}</div>
+        <p className="account-help-text">{t('settings.timezoneHint')}</p>
+        <label>
+          <span className="field-label">{t('settings.timezone')}</span>
+          <select
+            id="user-timezone"
+            className="input"
+            value={timezoneChoice}
+            disabled={timezoneSaving}
+            onChange={(event) => {
+              const value = event.target.value;
+              setTimezoneChoice(value);
+              if (value !== AUTO_TIMEZONE && value !== CUSTOM_TIMEZONE) setCustomTimezone(value);
+            }}
+          >
+            <option value={AUTO_TIMEZONE}>{t('settings.timezoneAuto')}</option>
+            {COMMON_TIMEZONES.map((timezone) => <option key={timezone} value={timezone}>{timezone}</option>)}
+            <option value={CUSTOM_TIMEZONE}>{t('settings.timezoneManual')}</option>
+          </select>
+        </label>
+        {timezoneChoice === CUSTOM_TIMEZONE && (
+          <label>
+            <span className="field-label">{t('settings.timezoneManual')}</span>
+            <input
+              id="user-timezone-custom"
+              className="input"
+              value={customTimezone}
+              placeholder="Asia/Kolkata"
+              disabled={timezoneSaving}
+              onChange={(event) => setCustomTimezone(event.target.value)}
+            />
+          </label>
+        )}
+        <div className="account-form-actions">
+          <button type="button" className="btn-primary" disabled={timezoneSaving} onClick={onSaveTimezone}>
+            {timezoneSaving ? t('common.saving') : t('common.save')}
+          </button>
+        </div>
+      </section>
 
       <PasswordCard t={t} hasPassword={profile.has_password} />
 
@@ -504,11 +572,21 @@ export default function Account() {
   const [uploading, setUploading] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [timezoneChoice, setTimezoneChoice] = useState(() => timezoneChoiceFor(timezoneFromUser(readCachedUser())));
+  const [customTimezone, setCustomTimezone] = useState(() => timezoneFromUser(readCachedUser()));
+  const [timezoneSaving, setTimezoneSaving] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     userApi.profile()
-      .then((data) => { if (!cancelled) setProfile(normalizeProfile(data)); })
+      .then((data) => {
+        if (!cancelled) {
+          setProfile(normalizeProfile(data));
+          const timezone = timezoneFromUser(data);
+          setTimezoneChoice(timezoneChoiceFor(timezone));
+          setCustomTimezone(timezone);
+        }
+      })
       .catch((err) => { if (!cancelled) setError(err.message || t('account.profileLoadFailed')); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -547,6 +625,39 @@ export default function Account() {
     }
   };
 
+  const saveTimezone = async () => {
+    setTimezoneSaving(true);
+    setNotice('');
+    setError('');
+    try {
+      const cachedUser = readCachedUser();
+      const currentPreferences = profile?.preferences && typeof profile.preferences === 'object'
+        ? profile.preferences
+        : cachedUser?.preferences && typeof cachedUser.preferences === 'object'
+          ? cachedUser.preferences
+          : {};
+      const timezone = timezoneChoice === AUTO_TIMEZONE
+        ? browserTimezone()
+        : timezoneChoice === CUSTOM_TIMEZONE
+          ? customTimezone.trim()
+          : timezoneChoice;
+      const updated = await userApi.patch({
+        preferences: { ...currentPreferences, timezone },
+      });
+      const cached = readCachedUser();
+      const savedUser = cached?.preferences ? cached : updated;
+      const savedTimezone = timezoneFromUser(savedUser);
+      setProfile(normalizeProfile(savedUser));
+      setTimezoneChoice(timezoneChoiceFor(savedTimezone));
+      setCustomTimezone(savedTimezone);
+      setNotice(t('settings.timezoneSaved'));
+    } catch {
+      setError(t('settings.timezoneSaveFailed'));
+    } finally {
+      setTimezoneSaving(false);
+    }
+  };
+
   const uploadAvatar = async (file) => {
     if (!file) return;
     setNotice('');
@@ -578,8 +689,26 @@ export default function Account() {
 
   const content = useMemo(() => {
     if (section === 'points') return <PointsSection language={language} t={t} />;
-    return <ProfileSection profile={profile} setProfile={setProfile} onSave={saveProfile} onUpload={uploadAvatar} saving={saving} uploading={uploading} notice={notice} error={error} t={t} />;
-  }, [section, language, t, profile, saving, uploading, notice, error]);
+    return (
+      <ProfileSection
+        profile={profile}
+        setProfile={setProfile}
+        onSave={saveProfile}
+        onUpload={uploadAvatar}
+        saving={saving}
+        uploading={uploading}
+        notice={notice}
+        error={error}
+        timezoneChoice={timezoneChoice}
+        setTimezoneChoice={setTimezoneChoice}
+        customTimezone={customTimezone}
+        setCustomTimezone={setCustomTimezone}
+        onSaveTimezone={saveTimezone}
+        timezoneSaving={timezoneSaving}
+        t={t}
+      />
+    );
+  }, [section, language, t, profile, saving, uploading, notice, error, timezoneChoice, customTimezone, timezoneSaving]);
 
   return (
     <div className="account-page">

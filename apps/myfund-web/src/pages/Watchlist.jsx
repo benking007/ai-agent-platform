@@ -7,6 +7,7 @@ import FundWatchlist from '../components/FundWatchlist.jsx';
 import TaskWizard from '../components/TaskWizard.jsx';
 import {
   parseTemplatesList,
+  marketApi,
   templatesApi,
   watchlistApi,
   watchlistGroupApi,
@@ -25,6 +26,18 @@ const TABS = [
 const STOCK_TYPES = 'stock,hk,us,fund';
 const STOCK_TYPE_SET = new Set(STOCK_TYPES.split(','));
 const LISTED_FUND_EX = new Set(['SH', 'SZ', 'XSHG', 'XSHE', 'SSE', 'SZSE']);
+
+function symbolToQuote(symbol, type, market, exchange) {
+  const code = String(symbol || '').trim();
+  const kind = String(type || '').toLowerCase();
+  if (kind === 'hk') return `hk${code}`;
+  if (kind === 'us') return `us${code}`;
+  if ((kind === 'fund' || kind === 'stock') && /^\d{6}$/.test(code)) {
+    if (/^[569]/.test(code)) return `sh${code}`;
+    if (/^[03]/.test(code)) return `sz${code}`;
+  }
+  return code;
+}
 
 function isStockTabItem(it) {
   const kind = String(it?.type || '').toLowerCase();
@@ -444,9 +457,11 @@ export default function Watchlist() {
   const [activeGroupId, setActiveGroupId] = useState(null);
   const [items, setItems] = useState([]);
   const [quotes, setQuotes] = useState([]);
+  const [liveQuotes, setLiveQuotes] = useState([]);
   const [quotesStale, setQuotesStale] = useState(false);
   const [flashMap, setFlashMap] = useState({}); // {rowId: 'up'|'down'} 价格变化闪烁
   const prevPriceRef = useRef({});
+  const liveQuotesInFlightRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [addOpen, setAddOpen] = useState(false);
@@ -466,10 +481,11 @@ export default function Watchlist() {
 
   const rows = useMemo(() => {
     const qmap = new Map((quotes || []).map((q) => [q.id, q]));
+    const liveBySymbol = new Map((liveQuotes || []).map((q) => [q.symbol, q]));
     return (items || [])
       .filter((it) => STOCK_TYPE_SET.has(it.type) && isStockTabItem(it))
-      .map((it) => ({ ...it, ...(qmap.get(it.id) || {}) }));
-  }, [items, quotes]);
+      .map((it) => ({ ...it, ...(qmap.get(it.id) || {}), ...(liveBySymbol.get(it.symbol) || {}) }));
+  }, [items, quotes, liveQuotes]);
 
   // 行情底色条：与上一轮次对比，涨→红底渐隐、跌→绿底渐隐
   useEffect(() => {
@@ -504,6 +520,25 @@ export default function Watchlist() {
   const applyQuotes = (data) => {
     setQuotes(data?.items || []);
     setQuotesStale(!!data?.stale);
+  };
+
+  const applyLiveQuotes = (data) => {
+    const rows = (Array.isArray(data?.items) ? data.items : [])
+      .map((item) => {
+        const prefixedSymbol = String(item?.symbol || '').trim();
+        const symbol = prefixedSymbol.replace(/^(sh|sz|hk|us)/i, '');
+        if (!symbol) return null;
+        return {
+          symbol,
+          price: item.last,
+          change: item.change,
+          change_pct: item.change_percent,
+          day_high: item.high,
+          day_low: item.low,
+        };
+      })
+      .filter(Boolean);
+    setLiveQuotes(rows);
   };
 
   const refreshGroups = useCallback(async () => {
@@ -573,7 +608,7 @@ export default function Watchlist() {
 
   useEffect(() => {
     if (tab !== 'stocks' || !activeGroupId) return undefined;
-    // 固定 3s 轮询：后端缓存 3s 过期 → 每次拉取触发异步刷新，下一轮拿到近实时行情
+    // 低频轮询：补充 52w / 市值等非实时字段，并作为实时行情的兜底
     const t = window.setInterval(async () => {
       try {
         const data = await watchlistQuotesApi.list(activeGroupId, STOCK_TYPES);
@@ -581,9 +616,37 @@ export default function Watchlist() {
       } catch {
         // 轮询失败不打断页面
       }
-    }, 3000);
+    }, 60000);
     return () => window.clearInterval(t);
   }, [activeGroupId, tab]);
+
+  useEffect(() => {
+    if (tab !== 'stocks' || !activeGroupId || !items.length) return undefined;
+    const symbols = items
+      .slice(0, 80)
+      .map((item) => symbolToQuote(item.symbol, item.type, item.market, item.exchange))
+      .filter(Boolean);
+    if (!symbols.length) return undefined;
+
+    let cancelled = false;
+    const poll = async () => {
+      if (liveQuotesInFlightRef.current) return;
+      liveQuotesInFlightRef.current = true;
+      try {
+        const data = await marketApi.quoteBatch(symbols);
+        if (!cancelled) applyLiveQuotes(data);
+      } catch {
+        // 实时轮询失败时保留上一轮行情
+      } finally {
+        liveQuotesInFlightRef.current = false;
+      }
+    };
+    const timer = window.setInterval(poll, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeGroupId, tab, items]);
 
   useEffect(() => {
     if (!menu) return undefined;

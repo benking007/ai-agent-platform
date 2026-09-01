@@ -5,6 +5,7 @@ import {
   readCachedUser,
   userApi,
 } from '../api/client.js';
+import { formatUserTime, resolveUserTimezone } from '../lib/time.js';
 import { useTranslation } from '../lib/i18n.js';
 import '../styles/admin.css';
 
@@ -74,16 +75,11 @@ function formatBalance(value, language = 'zh') {
 }
 
 function formatDate(value, language = 'zh') {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return date.toLocaleString(language === 'en' ? 'en-US' : 'zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatUserTime(value, {
+    timezone: resolveUserTimezone(readCachedUser()),
+    language,
+    style: 'compact',
+  }) || '—';
 }
 
 function UserRow({ user, busy, onRoleChange, onEnabledChange, onPoints }) {

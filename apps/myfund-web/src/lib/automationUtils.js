@@ -1,5 +1,7 @@
 /** 自动化页：计划映射 / prompt 展示 / 状态与时间格式（纯函数，供页面与 node:test）。 */
 
+import { formatUserTime } from './time.js';
+
 export const PLAN_OPTIONS = [
   { value: 'repeat', label: '重复执行', labelKey: 'automations.repeat' },
   { value: 'once', label: '单次执行', labelKey: 'automations.once' },
@@ -37,7 +39,7 @@ export const DEFAULT_TZ = 'Asia/Shanghai';
 export const MANUAL_RUN_POLL = {
   initialDelayMs: 3000,
   intervalMs: 5000,
-  maxTimes: 10,
+  maxTimes: 60, // 60×5s≈5 分钟，覆盖长执行（agent 多轮取数可达 100s+，超时兜底 180s）
 };
 
 /** 列表存在 building 任务时的刷新间隔 */
@@ -60,7 +62,8 @@ export function canMutateAutomation(row) {
 }
 
 export function canRunAutomation(row) {
-  return !isBuilding(row) && !isBuildFailed(row);
+  // 构建中/构建失败/正在执行中均不可手动触发
+  return !isBuilding(row) && !isBuildFailed(row) && !row?.executing;
 }
 
 export function canRebuildAutomation(row) {
@@ -69,6 +72,10 @@ export function canRebuildAutomation(row) {
 
 export function hasBuildingTasks(rows) {
   return (Array.isArray(rows) ? rows : []).some(isBuilding);
+}
+
+export function hasExecutingTasks(rows) {
+  return (Array.isArray(rows) ? rows : []).some((row) => row?.executing);
 }
 
 const HEADING_TO_KEY = {
@@ -212,12 +219,8 @@ export function emptyPromptSections() {
   return { goal: '', content: '', check: '', output: '' };
 }
 
-export function formatRunTime(iso) {
-  if (iso == null || iso === '') return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  const pad = (x) => String(x).padStart(2, '0');
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+export function formatRunTime(iso, timezone = 'Asia/Shanghai') {
+  return formatUserTime(iso, { timezone, style: 'runtime' }) || '—';
 }
 
 export function isPaused(row) {
@@ -303,6 +306,7 @@ export function runStatusLabel(status, translateLabel) {
     if (s === 'waiting_user') return translateLabel('automations.waitingConfirm');
     if (s === 'waiting_proposal') return translateLabel('chat.statusPending');
     if (s === 'confirmed') return translateLabel('automations.confirmed');
+    if (s === 'silent') return translateLabel('automations.silent');
     const tone = runStatusTone(status);
     if (tone === 'success') return translateLabel('automations.success');
     if (tone === 'failed') return translateLabel('automations.failure');
@@ -312,6 +316,7 @@ export function runStatusLabel(status, translateLabel) {
   if (s === 'waiting_user') return '待确认';
   if (s === 'waiting_proposal') return '待批准';
   if (s === 'confirmed') return '已确认';
+  if (s === 'silent') return '未达成';
   const tone = runStatusTone(status);
   if (tone === 'success') return '成功';
   if (tone === 'failed') return '失败';

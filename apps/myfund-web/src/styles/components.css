@@ -590,8 +590,10 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .command-bar-dock {
-  height: 64px;
-  padding: 0 10px 0 18px;
+  height: auto;
+  min-height: 64px;
+  align-items: center;
+  padding: 10px 10px 10px 18px;
   border-radius: 22px;
   background: var(--input-bg);
   border: none;
@@ -753,6 +755,17 @@ html[data-theme='dark'] .logo-domain {
   background: transparent;
   font-size: 15px;
   color: var(--text-main);
+  /* 多行自适应（chat 底部输入框，与首页 prompt-editor 一致的上限） */
+  height: auto;
+  max-height: 220px;
+  min-height: 44px;
+  resize: none;
+  overflow-y: auto;
+  line-height: 1.7;
+  padding: 8px 0;
+  box-sizing: border-box;
+  font-family: inherit;
+  vertical-align: middle;
 }
 
 .prompt-editor {

@@ -7,6 +7,14 @@ import { useTranslation } from '../lib/i18n.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function browserTimezone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    return '';
+  }
+}
+
 export default function Register() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -53,13 +61,16 @@ export default function Register() {
     setInfo('');
     setLoading(true);
     try {
-      const data = await authApi.register({
+      const payload = {
         email: email.trim(),
         password,
         password_confirm: confirm,
         captcha_id: captchaId || captchaRef.current?.getCaptchaId() || '',
         captcha_text: captchaText.trim(),
-      });
+      };
+      const timezone = browserTimezone();
+      if (timezone) payload.preferences = { timezone };
+      const data = await authApi.register(payload);
       setRegisterToken(data?.register_token || data?.registerToken || '');
       setStep(2);
       setInfo(t('auth.verifyEmailHint', { email: data?.email || email.trim() }));

@@ -11,6 +11,9 @@ import { ensureTextSegment, removeSegment, serializeSegments, updateTextSegment 
 import { isImeComposing, shouldPlaceCaretOnEditorClick, shouldResetEditableText } from '../lib/composerIme.js';
 import { useTranslation } from '../lib/i18n.js';
 
+// 与 .prompt-editor 的 max-height 保持一致：多行输入撑高的上限
+const PROMPT_MAX_HEIGHT = 220;
+
 function placeCaretEnd(el) {
   if (!el) return;
   const range = document.createRange();
@@ -108,7 +111,14 @@ function EditableText({ value, disabled, onChange, onSubmit, autoFocus, onPaste 
       onPaste={onPaste}
       onKeyDown={(e) => {
         if (isImeComposing(e)) return;
-        if (e.key === 'Enter' && !e.shiftKey) {
+        // Enter 提交；Shift+Enter 换行；Ctrl/Cmd+Enter 手动换行
+        if (e.key !== 'Enter') return;
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          document.execCommand('insertLineBreak');
+          return;
+        }
+        if (!e.shiftKey) {
           e.preventDefault();
           onSubmit();
         }
@@ -367,7 +377,14 @@ export default function CommandBar({
   onStop,
 }) {
   const { t } = useTranslation();
-  const hint = placeholder || (variant === 'dock' ? t('chat.placeholder') : t('chat.placeholder'));
+  const [isNarrow, setIsNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches);
+  useEffect(() => {
+    const mql = window.matchMedia('(max-width: 640px)');
+    const onChange = () => setIsNarrow(mql.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+  const hint = isNarrow ? t('chat.placeholderMobile') : (placeholder || t('chat.placeholder'));
   const chipMode = Array.isArray(segments) && typeof onSegmentsChange === 'function';
   const plain = chipMode ? serializeSegments(segments) : String(value || '');
   const [innerModel, setInnerModel] = useState(readStoredModel);
@@ -379,12 +396,27 @@ export default function CommandBar({
   const plusRef = useRef(null);
   const imageInputRef = useRef(null);
   const fileInputRef = useRef(null);
+  const textareaRef = useRef(null);
   const model = modelProp || innerModel;
   const setModel = (id) => {
     const next = persistModel(id);
     setInnerModel(next);
     if (typeof onModelChange === 'function') onModelChange(next);
   };
+
+  const autoResizeTextarea = (el) => {
+    if (!el) return;
+    el.style.height = 'auto';
+    // 空内容时 Chromium 的 scrollHeight 会残留旧值，直接归零交给 min-height 兜底
+    const next = el.value.trim() === '' ? 0 : Math.min(el.scrollHeight, PROMPT_MAX_HEIGHT);
+    el.style.height = `${next}px`;
+  };
+
+  // value 变化（输入/清空/外部重置）时同步输入框高度
+  useEffect(() => {
+    if (chipMode) return;
+    autoResizeTextarea(textareaRef.current);
+  }, [value, chipMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -638,13 +670,33 @@ export default function CommandBar({
             onPaste={onPaste}
           />
         ) : (
-          <input
+          <textarea
+            ref={textareaRef}
             className="command-bar-input"
             value={value}
+            rows={1}
             onChange={(e) => onChange(e.target.value)}
+            onInput={(e) => autoResizeTextarea(e.currentTarget)}
             onKeyDown={(e) => {
               if (isImeComposing(e)) return;
-              if (e.key === 'Enter') submit();
+              // Enter 提交；Shift+Enter 换行；Ctrl/Cmd+Enter 手动换行
+              if (e.key !== 'Enter') return;
+              if (e.ctrlKey || e.metaKey) {
+                e.preventDefault();
+                const el = e.currentTarget;
+                const start = el.selectionStart ?? el.value.length;
+                const end = el.selectionEnd ?? start;
+                const next = el.value.slice(0, start) + '\n' + el.value.slice(end);
+                onChange(next);
+                requestAnimationFrame(() => {
+                  el.selectionStart = el.selectionEnd = start + 1;
+                });
+                return;
+              }
+              if (!e.shiftKey) {
+                e.preventDefault();
+                submit();
+              }
             }}
             onPaste={onPaste}
             placeholder={hint}
