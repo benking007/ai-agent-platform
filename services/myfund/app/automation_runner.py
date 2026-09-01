@@ -411,10 +411,16 @@ def _try_db_lease(task_id: int) -> bool:
         with get_conn() as conn:
             cur = conn.execute(
                 "UPDATE automation_task SET exec_lease_until = ? "
-                "WHERE id = ? AND (exec_lease_until IS NULL OR exec_lease_until <= ?)",
+                "WHERE id = ? AND (exec_lease_until IS NULL OR exec_lease_until = '' "
+                "OR exec_lease_until <= ?)",
                 (now, int(task_id), cutoff),
             )
-            return int(getattr(cur, "rowcount", 0) or 0) > 0
+            if int(getattr(cur, "rowcount", 0) or 0) > 0:
+                return True
+            row = conn.execute(
+                "SELECT id FROM automation_task WHERE id = ?", (int(task_id),)
+            ).fetchone()
+            return row is None
     except Exception as exc:  # noqa: BLE001 - 老库无列时回退内存锁
         logger.warning("db lease acquire skipped task_id=%s: %s", task_id, exc)
         return True

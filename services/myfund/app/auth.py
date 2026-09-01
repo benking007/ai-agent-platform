@@ -1338,7 +1338,8 @@ def user_password(
             "UPDATE user SET password_hash = ? WHERE id = ?",
             (hash_password(body.new_password), int(user["id"])),
         )
-        _bump_token_version(int(user["id"]), conn)
+        if has_password:
+            _bump_token_version(int(user["id"]), conn)
     return {"ok": True}
 
 

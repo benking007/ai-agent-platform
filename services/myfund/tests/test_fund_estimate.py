@@ -1181,14 +1181,14 @@ class AlphaRefactorTests(unittest.TestCase):
             "est_time": "2026-08-28T10:30:00+08:00",
         }
         self.assertFalse(
-            maybe_write_estimate_error("000001", est, 1.1, "2026-08-28")
+            maybe_write_estimate_error("998877", est, 1.1, "2026-08-28")
         )
         est_close = {
             "est_change_pct": 1.2,
             "est_time": "2026-08-28T15:10:00+08:00",
         }
         self.assertTrue(
-            maybe_write_estimate_error("000001", est_close, 1.1, "2026-08-28")
+            maybe_write_estimate_error("998877", est_close, 1.1, "2026-08-28")
         )
 
 

@@ -222,7 +222,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     task_name    TEXT,
     status       TEXT NOT NULL CHECK (status IN (
                      'success', 'failed', 'running', 'waiting_user',
-                     'waiting_proposal', 'confirmed', 'silent')
+                     'waiting_proposal', 'confirmed', 'silent'
                  )),
     trigger      TEXT NOT NULL DEFAULT 'schedule',
     started_at   TEXT,
@@ -953,7 +953,7 @@ _AUTOMATION_TASK_STATUSES_SQL = (
 _AUTOMATION_RUN_STATUSES_SQL = (
     "status TEXT NOT NULL CHECK (status IN ("
     "'success', 'failed', 'running', 'waiting_user', "
-    "'waiting_proposal', 'confirmed'))"
+    "'waiting_proposal', 'confirmed', 'silent'))"
 )
 
 
@@ -1240,7 +1240,7 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_run'"
     ).fetchone()
     sql = (sql_row[0] if sql_row else "") or ""
-    if "waiting_user" in sql and "waiting_proposal" in sql:
+    if "waiting_user" in sql and "waiting_proposal" in sql and "silent" in sql:
         return
     cols = {
         r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()
