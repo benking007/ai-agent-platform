@@ -109,13 +109,22 @@ async def recompute_stale_returns(client: FundDataClient | None = None) -> dict:
             detail = await client.ifund_detail(code)
             trade_date = str((detail or {}).get("trade_date") or "")
             prev = stored.get(code) or {}
-            if trade_date and trade_date == str(prev.get("nav_date") or ""):
-                continue  # 快照日未变，收益无需刷新
-            rets = {
+            detail_rets = {
                 "ret_3m": _num((detail or {}).get("return_3m")),
                 "ret_6m": _num((detail or {}).get("return_6m")),
                 "ret_12m": _num((detail or {}).get("return_1y")),
             }
+            # 跳过判据：快照日相同 **且** 值一致（容差 0.01）。
+            # 只比 nav_date 会漏掉「旧 worker 自算值（同日期但口径不同）」——旧值不会
+            # 被蛋卷口径覆盖（2026-09-01 数据唯一性修复）；值不同则强制刷新收敛。
+            if trade_date and trade_date == str(prev.get("nav_date") or "") and all(
+                _num(prev.get(k)) is not None
+                and abs(_num(prev.get(k)) - (v or 0)) < 0.01
+                for k, v in detail_rets.items()
+                if v is not None
+            ):
+                continue  # 快照日与值均未变，收益无需刷新
+            rets = detail_rets
             if trade_date and any(v is not None for v in rets.values()):
                 upsert_fund_return(code, trade_date, rets)
                 stats["recomputed"] += 1
