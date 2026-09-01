@@ -178,7 +178,7 @@ export default function Login() {
               value={emailOrUsername}
               onChange={(e) => setEmailOrUsername(e.target.value)}
               autoComplete="username"
-              placeholder={t('auth.usernameOrEmail')}
+              placeholder={t('auth.emailPlaceholder')}
             />
           </div>
 

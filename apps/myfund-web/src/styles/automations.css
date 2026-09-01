@@ -490,6 +490,17 @@
   box-shadow: var(--shadow-card);
 }
 
+@media (max-width: 767px) {
+  .auto-table-card {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .auto-table {
+    min-width: 720px;
+  }
+}
+
 .auto-table {
   width: 100%;
   border-collapse: collapse;
