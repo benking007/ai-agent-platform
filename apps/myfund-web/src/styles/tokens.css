@@ -387,7 +387,7 @@ a:hover {
 
   .app-shell.is-mobile.is-sidebar-collapsed .page-wrap > .page-title,
   .app-shell.is-mobile.is-sidebar-collapsed .page-wrap > .page-sub {
-    padding-left: 56px;
+    margin-left: 56px;
   }
 
   .dashboard-header {
