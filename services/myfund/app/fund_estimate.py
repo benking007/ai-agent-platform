@@ -471,8 +471,8 @@ def _quarter_end(text: str) -> date | None:
         return date(year, end_m, 28)
 
 
-def holdings_age_days(holdings: list, today: date | None = None) -> int:
-    """持仓陈旧天数。优先真实披露日 ann_date / report_date / end_date，否则回退季度末。"""
+def holdings_age_days(holdings: list, today: date | None = None) -> int | None:
+    """持仓陈旧天数。优先真实披露日；无日期返回 None（未知，不默认 60）。"""
     today = today or _today()
     found: list[date] = []
     for h in holdings or []:
@@ -486,7 +486,7 @@ def holdings_age_days(holdings: list, today: date | None = None) -> int:
         if q is not None:
             found.append(q)
     if not found:
-        return 60
+        return None
     return max(0, (today - max(found)).days)
 
 
@@ -895,13 +895,22 @@ def maybe_write_estimate_error(code: str, est: dict, actual_pct: float | None, a
     if est_pct is None or actual_pct is None or not actual_date:
         return False
     est_day = None
+    est_t = None
     est_time = (est or {}).get("est_time")
     if est_time:
         dt = parse_ts(str(est_time))
         if dt is not None:
-            est_day = dt.astimezone(_CN_TZ).date()
+            local = dt.astimezone(_CN_TZ)
+            est_day = local.date()
+            est_t = local.time()
     nav_d = parse_nav_date(actual_date)
-    if est_day is None or nav_d is None or est_day != nav_d:
+    if est_day is None or nav_d is None:
+        return False
+    # 盘中同日估算 vs 官方日涨跌会污染 bias；仅收盘后或对 T-1 写入。
+    if est_day == nav_d:
+        if est_t is None or est_t < time(15, 0):
+            return False
+    elif est_day != nav_d + timedelta(days=1):
         return False
     return insert_estimate_error(code, nav_d.isoformat(), est_pct, float(actual_pct))
 
@@ -1122,7 +1131,8 @@ def apply_strategy(
     if strategy == "equity":
         tau = holdings_age_days(holdings, today=as_of)
         alpha = 1.0
-        alpha_rest = max(0.7, 1.0 - tau / 180.0)
+        # 未知披露日不套用默认 60 天陈旧惩罚
+        alpha_rest = 1.0 if tau is None else max(0.7, 1.0 - tau / 180.0)
         proxy_sym = _style_proxy(holdings, benchmark, name)
         r_proxy = _chg(quotes.get(proxy_sym))
         if r_proxy is None:
@@ -1162,7 +1172,9 @@ def apply_strategy(
         if bias is not None and bias_n >= _BIAS_APPLY_MIN_N:
             r_est = r_est - bias
         base_conf = 0.65 if r_top is not None else 0.4
-        confidence = _confidence_from_stats(base=base_conf, tau=tau, error_stats=stats)
+        confidence = _confidence_from_stats(
+            base=base_conf, tau=0 if tau is None else tau, error_stats=stats
+        )
         return _finalize(
             code, name, strategy, nav_prev, nav_date, r_est,
             {
@@ -1213,7 +1225,7 @@ def apply_strategy(
                 nav_date=nav_date, source=source, error="海外基准行情不可用",
             )
         w_eq = s_eq if s_eq > 0 else 0.90
-        w_fx = 1.0
+        w_fx = min(0.25, max(0.0, 1.0 - w_eq))
         fx_part = fx_chg or 0.0
         r_est = w_eq * r_ov + w_fx * fx_part
         return _finalize(
@@ -1352,14 +1364,22 @@ class FundDataClient:
         self.ifund_base = (ifund_base or IFUND_BASE).rstrip("/")
         self.fin_base = (fin_base or config.FIN_DATA_BASE_URL).rstrip("/")
         self._latest_trade_date_memo: str | None | object = _UNSET
+        self._latest_trade_date_memo_day: date | None = None
         self._latest_trade_date_lock = asyncio.Lock()
 
     async def latest_trade_date(self) -> str | None:
-        """iFund /api/trade-dates/latest → YYYY-MM-DD；失败 None。同实例内只打一次。"""
-        if self._latest_trade_date_memo is not _UNSET:
+        """iFund /api/trade-dates/latest → YYYY-MM-DD；失败 None。按 CN 日历日失效。"""
+        today = _today()
+        if (
+            self._latest_trade_date_memo is not _UNSET
+            and self._latest_trade_date_memo_day == today
+        ):
             return self._latest_trade_date_memo  # type: ignore[return-value]
         async with self._latest_trade_date_lock:
-            if self._latest_trade_date_memo is not _UNSET:
+            if (
+                self._latest_trade_date_memo is not _UNSET
+                and self._latest_trade_date_memo_day == today
+            ):
                 return self._latest_trade_date_memo  # type: ignore[return-value]
             data = await _soft_get(f"{self.ifund_base}/api/trade-dates/latest")
             out: str | None = None
@@ -1368,6 +1388,7 @@ class FundDataClient:
                 if parsed:
                     out = parsed.isoformat()
             self._latest_trade_date_memo = out
+            self._latest_trade_date_memo_day = today
             return out
 
     async def ifund_detail(self, code: str) -> dict | None:
@@ -1635,12 +1656,21 @@ class FundDataClient:
             return _gold_cache_fallback("AUTD", latest)
         now_t = _now_time()
         if now_t >= time(15, 30) and (upd is None or upd <= time(15, 31)):
-            _TD_CLOSE_CACHE[date_key] = cp
+            _td_close_cache_set(date_key, cp)
         upsert_gold_close_cache("AUTD", date_key, float(cp))
         return cp
 
 
+_TD_CLOSE_CACHE_MAX = 64
 _TD_CLOSE_CACHE: dict[str, float] = {}  # date -> T+D 15:30 收盘涨幅（夜盘期间用）
+
+
+def _td_close_cache_set(date_key: str, value: float) -> None:
+    _TD_CLOSE_CACHE[date_key] = value
+    extra = len(_TD_CLOSE_CACHE) - _TD_CLOSE_CACHE_MAX
+    if extra > 0:
+        for stale in list(_TD_CLOSE_CACHE)[:extra]:
+            _TD_CLOSE_CACHE.pop(stale, None)
 
 
 def upsert_gold_close_cache(product: str, trade_date: str, change_pct: float) -> None:
@@ -1707,7 +1737,7 @@ def _parse_hms(s: str) -> time | None:
 
 
 def _now_time() -> time:
-    return datetime.now().time()
+    return datetime.now(_CN_TZ).time()
 
 
 def _holding_list(detail: dict | None, holdings_payload: dict | None) -> list[dict]:
@@ -2059,6 +2089,7 @@ async def _estimate_inner(
         child_returns=child_returns,
         fund_beta=fund_beta,
         error_stats=error_stats,
+        as_of=quote_day,
     )
     if result.get("bias") is None and error_stats.get("bias") is not None:
         result["bias"] = round(float(error_stats["bias"]), 4)

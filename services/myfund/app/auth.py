@@ -130,11 +130,54 @@ def verify_password(password: str, stored: str) -> bool:
 # JWT
 # ---------------------------------------------------------------------------
 
-def create_token(user_id: int, username: str) -> str:
+def _read_token_version(user_id: int, conn=None) -> int:
+    def _run(c):
+        try:
+            row = c.execute(
+                "SELECT token_version FROM user WHERE id = ?", (int(user_id),)
+            ).fetchone()
+        except Exception:
+            return 0
+        if row is None:
+            return 0
+        try:
+            return int(row["token_version"] or 0)
+        except (TypeError, ValueError, KeyError):
+            return 0
+
+    if conn is not None:
+        return _run(conn)
+    with get_conn() as owned:
+        return _run(owned)
+
+
+def _bump_token_version(user_id: int, conn=None) -> None:
+    def _run(c):
+        try:
+            c.execute(
+                "UPDATE user SET token_version = COALESCE(token_version, 0) + 1 "
+                "WHERE id = ?",
+                (int(user_id),),
+            )
+        except Exception:
+            return
+
+    if conn is not None:
+        _run(conn)
+        return
+    with get_conn() as owned:
+        _run(owned)
+
+
+def create_token(user_id: int, username: str, token_version: Optional[int] = None) -> str:
     now = datetime.now(timezone.utc)
+    ver = 0 if token_version is None else int(token_version)
+    if token_version is None:
+        ver = _read_token_version(user_id)
     payload = {
         "sub": str(user_id),
         "username": username,
+        "tv": ver,
         "iat": now,
         "exp": now + timedelta(days=config.JWT_EXPIRE_DAYS),
     }
@@ -157,13 +200,28 @@ def _user_from_token(token: str) -> dict:
         row = conn.execute(
             "SELECT id, username, email, google_sub, display_name, avatar_type, "
             "avatar_text, avatar_color, avatar_url, preferences, role, enabled, created_at, "
-            "password_hash FROM user WHERE id = ?",
+            "password_hash, token_version FROM user WHERE id = ?",
             (user_id,),
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=401, detail="用户不存在")
     if not bool(row["enabled"]):
         raise HTTPException(status_code=403, detail="账号已禁用")
+    claimed = payload.get("tv")
+    current_ver = 0
+    try:
+        current_ver = int(row["token_version"] or 0)
+    except (TypeError, ValueError, KeyError):
+        current_ver = 0
+    if claimed is None:
+        if current_ver > 0:
+            raise HTTPException(status_code=401, detail="Token 已失效")
+    else:
+        try:
+            if int(claimed) != current_ver:
+                raise HTTPException(status_code=401, detail="Token 已失效")
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=401, detail="Token 无效")
     user = dict(row)
     user.pop("enabled", None)
     return user
@@ -180,18 +238,27 @@ def get_current_user(request: Request) -> dict:
 
 def _sign_key() -> bytes:
     raw = (config.APP_SECRET or config.JWT_SECRET or "").encode("utf-8")
-    return raw or b"myfund-file-sig"
+    if raw:
+        return raw
+    if config.ALLOW_DEV_SECRET:
+        return b"myfund-dev-file-sig"
+    raise RuntimeError("APP_SECRET/JWT_SECRET 未配置，无法签发文件签名")
 
 
-def make_signed_file_qs(user_id: int, ttl: int = _FILE_SIG_TTL) -> str:
-    """短时 HMAC 签名查询串，替代把完整 JWT 放进 <img src>。"""
+def make_signed_file_qs(
+    user_id: int, ttl: int = _FILE_SIG_TTL, purpose: str = "avatar"
+) -> str:
+    """短时 HMAC 签名查询串；purpose 绑定用途，避免 avatar QS 复用到产物。"""
     exp = int(time.time()) + max(30, int(ttl))
-    msg = f"{int(user_id)}:{exp}".encode("utf-8")
+    scope = (purpose or "file").strip() or "file"
+    msg = f"{int(user_id)}:{scope}:{exp}".encode("utf-8")
     sig = hmac.new(_sign_key(), msg, hashlib.sha256).hexdigest()
-    return urlencode({"uid": int(user_id), "exp": exp, "sig": sig})
+    return urlencode({"uid": int(user_id), "exp": exp, "sig": sig, "p": scope})
 
 
-def verify_signed_file_qs(uid: str, exp: str, sig: str) -> int:
+def verify_signed_file_qs(
+    uid: str, exp: str, sig: str, purpose: str = "avatar"
+) -> int:
     try:
         user_id = int(uid)
         exp_i = int(exp)
@@ -199,7 +266,8 @@ def verify_signed_file_qs(uid: str, exp: str, sig: str) -> int:
         raise HTTPException(status_code=401, detail="签名参数无效")
     if exp_i < int(time.time()):
         raise HTTPException(status_code=401, detail="签名已过期")
-    msg = f"{user_id}:{exp_i}".encode("utf-8")
+    scope = (purpose or "avatar").strip() or "avatar"
+    msg = f"{user_id}:{scope}:{exp_i}".encode("utf-8")
     expect = hmac.new(_sign_key(), msg, hashlib.sha256).hexdigest()
     if not secrets.compare_digest(expect, str(sig or "")):
         raise HTTPException(status_code=401, detail="签名无效")
@@ -207,7 +275,7 @@ def verify_signed_file_qs(uid: str, exp: str, sig: str) -> int:
 
 
 def get_file_user(request: Request) -> dict:
-    """Authorization: Bearer 优先；<img src> 可用短时 ?uid=&exp=&sig=（兼容旧 ?token= JWT）。"""
+    """Authorization: Bearer 优先；<img src> 仅短时 ?uid=&exp=&sig=&p=。"""
     auth = request.headers.get("Authorization", "")
     token = ""
     if auth.lower().startswith("bearer "):
@@ -217,13 +285,14 @@ def get_file_user(request: Request) -> dict:
     uid = (request.query_params.get("uid") or "").strip()
     exp = (request.query_params.get("exp") or "").strip()
     sig = (request.query_params.get("sig") or "").strip()
-    if uid and exp and sig:
-        user_id = verify_signed_file_qs(uid, exp, sig)
+    purpose = (request.query_params.get("p") or request.query_params.get("purpose") or "").strip()
+    if uid and exp and sig and purpose:
+        user_id = verify_signed_file_qs(uid, exp, sig, purpose=purpose)
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT id, username, email, google_sub, display_name, avatar_type, "
                 "avatar_text, avatar_color, avatar_url, preferences, role, enabled, created_at, "
-                "password_hash FROM user WHERE id = ?",
+                "password_hash, token_version FROM user WHERE id = ?",
                 (user_id,),
             ).fetchone()
         if row is None:
@@ -233,10 +302,7 @@ def get_file_user(request: Request) -> dict:
         user = dict(row)
         user.pop("enabled", None)
         return user
-    token = (request.query_params.get("token") or "").strip()
-    if not token:
-        raise HTTPException(status_code=401, detail="缺少 Authorization: Bearer <token>")
-    return _user_from_token(token)
+    raise HTTPException(status_code=401, detail="缺少 Authorization: Bearer <token>")
 
 
 # ---------------------------------------------------------------------------
@@ -403,7 +469,13 @@ class LoginIn(BaseModel):
 class RegisterVerifyIn(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     code: str = Field(min_length=6, max_length=8)
-    register_token: Optional[str] = Field(default=None, max_length=128)
+    register_token: str = Field(min_length=8, max_length=128)
+
+
+def _assert_password_policy(password: str) -> None:
+    text = password or ""
+    if len(text) < 8 or not re.search(r"[A-Za-z]", text) or not re.search(r"\d", text):
+        raise HTTPException(status_code=400, detail="密码至少 8 位，且须包含字母与数字")
 
 
 class EmailCaptchaIn(BaseModel):
@@ -456,6 +528,7 @@ def _register_email(body: RegisterIn) -> JSONResponse:
         raise HTTPException(status_code=400, detail="邮箱格式不正确")
     if body.password != body.password_confirm:
         raise HTTPException(status_code=400, detail="两次输入的密码不一致")
+    _assert_password_policy(body.password)
     if not _verify_captcha(body.captcha_id or "", body.captcha_text or ""):
         raise HTTPException(status_code=400, detail="图形验证码错误或已过期")
     with get_conn() as conn:
@@ -493,6 +566,7 @@ def _register_legacy(body: RegisterIn) -> JSONResponse:
     username = (body.username or "").strip()
     if not username:
         raise HTTPException(status_code=400, detail="用户名不能为空")
+    _assert_password_policy(body.password)
     password_hash = hash_password(body.password)
     timezone_value = body.timezone.strip() if body.timezone is not None else None
     try:
@@ -565,27 +639,30 @@ def _login_clear_failures(email: str) -> None:
 
 
 @router.post("/login")
-def login(body: LoginIn):
+def login(body: LoginIn, request: Request):
     # email 优先；兼容旧字段 email_or_username / username（旧客户端传入的邮箱仍可用）
     email = (body.email or body.email_or_username or body.username or "").strip()
     if not email:
         raise HTTPException(status_code=400, detail="请输入邮箱")
     if "@" not in email:
         raise HTTPException(status_code=400, detail="仅支持邮箱登录")
-    if _login_is_locked(email):
+    client_ip = (request.client.host if request.client else "") or "unknown"
+    if _login_is_locked(email) or _login_is_locked(f"ip:{client_ip}"):
         raise HTTPException(status_code=429, detail="登录失败次数过多，请稍后再试")
-    # 图形码字段可选（兼容旧客户端/测试）；提供则必须校验。
-    if body.captcha_id or body.captcha_text:
+    # 生产强制图形码；ALLOW_DEV_SECRET 下仍可选（兼容单测）。
+    if not config.ALLOW_DEV_SECRET or body.captcha_id or body.captcha_text:
         if not _verify_captcha(body.captcha_id or "", body.captcha_text or ""):
             raise HTTPException(status_code=400, detail="图形验证码错误或已过期")
     with get_conn() as conn:
         row = _lookup_by_email(conn, email)
     if row is None or not verify_password(body.password, row["password_hash"]):
         _login_record_failure(email)
+        _login_record_failure(f"ip:{client_ip}")
         raise HTTPException(status_code=401, detail="邮箱或密码错误")
     if not bool(row["enabled"]):
         raise HTTPException(status_code=403, detail="账号已禁用")
     _login_clear_failures(email)
+    _login_clear_failures(f"ip:{client_ip}")
     token = create_token(row["id"], row["username"])
     return {
         "id": row["id"],
@@ -603,8 +680,8 @@ def register_verify(body: RegisterVerifyIn):
         pending = _register_pending_store.get(email)
     if pending is None or time.time() > pending["expire"]:
         raise HTTPException(status_code=400, detail="注册会话已过期，请重新注册")
-    if body.register_token and not secrets.compare_digest(
-        str(body.register_token), str(pending["register_token"])
+    if not secrets.compare_digest(
+        str(body.register_token or ""), str(pending["register_token"])
     ):
         raise HTTPException(status_code=400, detail="注册令牌无效")
     if not _consume_email_code(email, "register", body.code):
@@ -654,14 +731,13 @@ def login_code(body: EmailCaptchaIn):
         raise HTTPException(status_code=400, detail="图形验证码错误或已过期")
     with get_conn() as conn:
         row = conn.execute("SELECT id FROM user WHERE email = ?", (email,)).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="该邮箱尚未注册")
-    _issue_email_code(
-        email,
-        "login",
-        "【myfund】登录邮箱验证码",
-        "您的登录验证码是：{code}，5 分钟内有效。",
-    )
+    if row is not None:
+        _issue_email_code(
+            email,
+            "login",
+            "【myfund】登录邮箱验证码",
+            "您的登录验证码是：{code}，5 分钟内有效。",
+        )
     return {"sent": True}
 
 
@@ -697,14 +773,13 @@ def forgot_password(body: EmailCaptchaIn):
         raise HTTPException(status_code=400, detail="图形验证码错误或已过期")
     with get_conn() as conn:
         row = conn.execute("SELECT id FROM user WHERE email = ?", (email,)).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="该邮箱尚未注册")
-    _issue_email_code(
-        email,
-        "reset",
-        "【myfund】重置密码验证码",
-        "您的重置密码验证码是：{code}，5 分钟内有效。",
-    )
+    if row is not None:
+        _issue_email_code(
+            email,
+            "reset",
+            "【myfund】重置密码验证码",
+            "您的重置密码验证码是：{code}，5 分钟内有效。",
+        )
     return {"sent": True}
 
 
@@ -713,8 +788,7 @@ def reset_password(body: ResetPasswordIn):
     email = body.email.strip().lower()
     if not _consume_email_code(email, "reset", body.code):
         raise HTTPException(status_code=400, detail="邮箱验证码错误或已过期")
-    if len(body.new_password) < 6:
-        raise HTTPException(status_code=400, detail="新密码至少 6 位")
+    _assert_password_policy(body.new_password)
     with get_conn() as conn:
         row = conn.execute("SELECT id FROM user WHERE email = ?", (email,)).fetchone()
     if row is None:
@@ -724,6 +798,7 @@ def reset_password(body: ResetPasswordIn):
             "UPDATE user SET password_hash = ? WHERE id = ?",
             (hash_password(body.new_password), row["id"]),
         )
+        _bump_token_version(row["id"], conn)
     return {"ok": True}
 
 
@@ -805,6 +880,11 @@ async def oauth_google_callback(code: str, state: Optional[str] = None):
 
     google_sub = str(info.get("id") or info.get("sub") or "")
     email = (info.get("email") or "").strip().lower()
+    verified = info.get("verified_email")
+    if verified is None:
+        verified = info.get("email_verified")
+    if verified not in (True, "true", "True", 1, "1"):
+        raise HTTPException(status_code=400, detail="Google 邮箱尚未验证")
     if not google_sub:
         raise HTTPException(status_code=502, detail="Google 未返回用户标识")
     username = email.split("@")[0] or f"google_{google_sub[:8]}"
@@ -1115,7 +1195,7 @@ def _user_response(user: dict) -> dict:
         "avatar_text": avatar_text,
         "avatar_color": avatar_color,
         "avatar_url": avatar_url,
-        "avatar_file_qs": make_signed_file_qs(int(user["id"])) if avatar_type == "image" else None,
+        "avatar_file_qs": make_signed_file_qs(int(user["id"]), purpose="avatar") if avatar_type == "image" else None,
         "google_sub": google_sub,
         "preferences": _parse_preferences(user.get("preferences")),
     }
@@ -1148,7 +1228,12 @@ def user_profile(
 
         assignments: list[str] = []
         values: list[object] = []
-        for name in ("display_name", "email", "avatar_type", "avatar_text", "avatar_color"):
+        if "email" in updates:
+            raise HTTPException(
+                status_code=400,
+                detail="请使用 /api/user/email/request 与 /api/user/email/verify 变更邮箱",
+            )
+        for name in ("display_name", "avatar_type", "avatar_text", "avatar_color"):
             if name in updates:
                 assignments.append(f"{name} = ?")
                 values.append(updates[name])
@@ -1174,6 +1259,61 @@ def user_profile(
     return _user_response(dict(refreshed))
 
 
+class EmailChangeRequestIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    captcha_id: str = Field(min_length=1, max_length=128)
+    captcha_text: str = Field(min_length=1, max_length=16)
+
+
+class EmailChangeVerifyIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    code: str = Field(min_length=6, max_length=8)
+
+
+@user_router.post("/email/request")
+def user_email_request(
+    body: EmailChangeRequestIn,
+    user: dict = Depends(get_current_user),
+):
+    email = body.email.strip().lower()
+    if not _EMAIL_RE.fullmatch(email):
+        raise HTTPException(status_code=400, detail="邮箱格式不正确")
+    if not _verify_captcha(body.captcha_id, body.captcha_text):
+        raise HTTPException(status_code=400, detail="图形验证码错误或已过期")
+    if (user.get("email") or "").strip().lower() == email:
+        raise HTTPException(status_code=400, detail="新邮箱与当前邮箱相同")
+    with get_conn() as conn:
+        taken = conn.execute("SELECT id FROM user WHERE email = ?", (email,)).fetchone()
+    if taken is not None:
+        raise HTTPException(status_code=409, detail="该邮箱已被注册")
+    _issue_email_code(
+        email,
+        f"email_change:{int(user['id'])}",
+        "【myfund】变更邮箱验证码",
+        "您的邮箱变更验证码是：{code}，5 分钟内有效。",
+    )
+    return {"sent": True}
+
+
+@user_router.post("/email/verify")
+def user_email_verify(
+    body: EmailChangeVerifyIn,
+    user: dict = Depends(get_current_user),
+):
+    email = body.email.strip().lower()
+    if not _consume_email_code(email, f"email_change:{int(user['id'])}", body.code):
+        raise HTTPException(status_code=400, detail="邮箱验证码错误或已过期")
+    try:
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE user SET email = ? WHERE id = ?",
+                (email, int(user["id"])),
+            )
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail="该邮箱已被注册")
+    return {"ok": True, "email": email}
+
+
 @user_router.put("/password")
 def user_password(
     body: PasswordUpdateIn,
@@ -1193,10 +1333,12 @@ def user_password(
                 body.old_password, stored
             ):
                 raise HTTPException(status_code=400, detail="旧密码不正确")
+        _assert_password_policy(body.new_password)
         conn.execute(
             "UPDATE user SET password_hash = ? WHERE id = ?",
             (hash_password(body.new_password), int(user["id"])),
         )
+        _bump_token_version(int(user["id"]), conn)
     return {"ok": True}
 
 

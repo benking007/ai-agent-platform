@@ -54,6 +54,13 @@ class UploadHelperTest(unittest.TestCase):
             classify_upload("malware.exe", "application/octet-stream")
         self.assertEqual(ctx.exception.status_code, 400)
 
+    def test_reject_spoofed_image_magic(self):
+        from fastapi import HTTPException
+
+        with self.assertRaises(HTTPException) as ctx:
+            save_bytes(b"not-a-png", "shot.png", "image/png", 1)
+        self.assertEqual(ctx.exception.status_code, 400)
+
     def test_reject_oversized(self):
         from fastapi import HTTPException
 

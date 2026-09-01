@@ -1233,6 +1233,12 @@ class NotifyDecisionTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["platform"], "feishu")
 
+    def test_resolve_task_channel_missing(self):
+        self._create_email()
+        cid, reason = resolve_channel(self._uid(), "wechat")
+        self.assertIsNone(cid)
+        self.assertEqual(reason, "task_channel_missing")
+
     def test_resolve_no_channel(self):
         cid, reason = resolve_channel(self._uid())
         self.assertIsNone(cid)

@@ -64,6 +64,7 @@ from app.fund_estimate import (  # noqa: E402
     estimate,
     holdings_age_days,
     insert_estimate_error,
+    maybe_write_estimate_error,
     is_est_stale,
     load_estimate_error_stats,
     load_nav_history,
@@ -291,6 +292,8 @@ class FormulaTests(unittest.TestCase):
         )
         self.assertIsNotNone(out["est_change_pct"])
         self.assertIn("最近可得行情", out["disclaimer"])
+        # w_eq=0.90, w_fx=min(0.25, 0.10)=0.10
+        self.assertAlmostEqual(out["est_change_pct"], 0.90 * -0.7 + 0.10 * 0.1, places=4)
 
     def test_fof_weighted_children(self):
         out = apply_strategy(
@@ -1167,6 +1170,26 @@ class AlphaRefactorTests(unittest.TestCase):
             {"asset_code": "000858", "quarter": "2026Q2"},
         ]
         self.assertEqual(holdings_age_days(holdings, today=as_of), 59)
+
+    def test_unknown_holdings_date_is_none(self):
+        self.assertIsNone(holdings_age_days([{"asset_code": "600519"}], today=date(2026, 8, 28)))
+
+    def test_maybe_write_skips_intraday_same_day(self):
+        init_db()
+        est = {
+            "est_change_pct": 1.2,
+            "est_time": "2026-08-28T10:30:00+08:00",
+        }
+        self.assertFalse(
+            maybe_write_estimate_error("000001", est, 1.1, "2026-08-28")
+        )
+        est_close = {
+            "est_change_pct": 1.2,
+            "est_time": "2026-08-28T15:10:00+08:00",
+        }
+        self.assertTrue(
+            maybe_write_estimate_error("000001", est_close, 1.1, "2026-08-28")
+        )
 
 
 class MergeHoldingsTests(unittest.TestCase):

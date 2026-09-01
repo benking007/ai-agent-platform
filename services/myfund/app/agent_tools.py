@@ -1616,6 +1616,7 @@ async def _h_web_fetch(args: dict) -> str:
 # ---------------------------------------------------------------------------
 
 _USER_DATA_MCP_LOCK = asyncio.Lock()
+_USER_DATA_MCP_RPC_LOCK = asyncio.Lock()
 _user_data_mcp_proc: asyncio.subprocess.Process | None = None
 _user_data_mcp_reader: asyncio.Task | None = None
 _user_data_mcp_stderr: asyncio.Task | None = None
@@ -1789,27 +1790,28 @@ async def _user_data_mcp_rpc(
     proc = _user_data_mcp_proc
     if proc is None or proc.stdin is None or proc.returncode is not None:
         return {"error": {"message": "用户自选数据暂不可用（MCP 未就绪）"}}
-    loop = asyncio.get_running_loop()
-    fut: asyncio.Future = loop.create_future()
-    _user_data_mcp_next_id += 1
-    msg_id = _user_data_mcp_next_id
-    _user_data_mcp_pending[msg_id] = fut
-    payload = {
-        "jsonrpc": "2.0",
-        "id": msg_id,
-        "method": method,
-        "params": params or {},
-    }
-    try:
-        proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-        await proc.stdin.drain()
-        return await asyncio.wait_for(fut, timeout)
-    except asyncio.TimeoutError:
-        _user_data_mcp_pending.pop(msg_id, None)
-        return {"error": {"message": "用户自选数据查询超时"}}
-    except Exception as exc:  # noqa: BLE001
-        _user_data_mcp_pending.pop(msg_id, None)
-        return {"error": {"message": f"用户自选数据调用失败: {exc}"}}
+    async with _USER_DATA_MCP_RPC_LOCK:
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        _user_data_mcp_next_id += 1
+        msg_id = _user_data_mcp_next_id
+        _user_data_mcp_pending[msg_id] = fut
+        payload = {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "method": method,
+            "params": params or {},
+        }
+        try:
+            proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+            await proc.stdin.drain()
+            return await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError:
+            _user_data_mcp_pending.pop(msg_id, None)
+            return {"error": {"message": "用户自选数据查询超时"}}
+        except Exception as exc:  # noqa: BLE001
+            _user_data_mcp_pending.pop(msg_id, None)
+            return {"error": {"message": f"用户自选数据调用失败: {exc}"}}
 
 
 def _make_user_data_handler(mcp_name: str) -> Callable[[dict], Awaitable[str]]:
@@ -1969,6 +1971,7 @@ async def register_user_data_mcp(*, db_path: str | None = None) -> bool:
 # ---------------------------------------------------------------------------
 
 _IFUND_MCP_LOCK = asyncio.Lock()
+_IFUND_MCP_RPC_LOCK = asyncio.Lock()
 _ifund_mcp_proc: asyncio.subprocess.Process | None = None
 _ifund_mcp_reader: asyncio.Task | None = None
 _ifund_mcp_stderr: asyncio.Task | None = None
@@ -2100,27 +2103,28 @@ async def _ifund_mcp_rpc(
     proc = _ifund_mcp_proc
     if proc is None or proc.stdin is None or proc.returncode is not None:
         return {"error": {"message": "iFund 数据暂不可用（MCP 未就绪）"}}
-    loop = asyncio.get_running_loop()
-    fut: asyncio.Future = loop.create_future()
-    _ifund_mcp_next_id += 1
-    msg_id = _ifund_mcp_next_id
-    _ifund_mcp_pending[msg_id] = fut
-    payload = {
-        "jsonrpc": "2.0",
-        "id": msg_id,
-        "method": method,
-        "params": params or {},
-    }
-    try:
-        proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-        await proc.stdin.drain()
-        return await asyncio.wait_for(fut, timeout)
-    except asyncio.TimeoutError:
-        _ifund_mcp_pending.pop(msg_id, None)
-        return {"error": {"message": "iFund 数据查询超时"}}
-    except Exception as exc:  # noqa: BLE001
-        _ifund_mcp_pending.pop(msg_id, None)
-        return {"error": {"message": f"iFund 数据调用失败: {exc}"}}
+    async with _IFUND_MCP_RPC_LOCK:
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        _ifund_mcp_next_id += 1
+        msg_id = _ifund_mcp_next_id
+        _ifund_mcp_pending[msg_id] = fut
+        payload = {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "method": method,
+            "params": params or {},
+        }
+        try:
+            proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+            await proc.stdin.drain()
+            return await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError:
+            _ifund_mcp_pending.pop(msg_id, None)
+            return {"error": {"message": "iFund 数据查询超时"}}
+        except Exception as exc:  # noqa: BLE001
+            _ifund_mcp_pending.pop(msg_id, None)
+            return {"error": {"message": f"iFund 数据调用失败: {exc}"}}
 
 
 def _make_ifund_handler(mcp_name: str) -> Callable[[dict], Awaitable[str]]:

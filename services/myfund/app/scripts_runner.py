@@ -590,6 +590,89 @@ def _run_executor_after_judge_error(  # pylint: disable=too-many-arguments
     return {"ok": True, "content": content, "result": result, "prompt": prompt}
 
 
+# LLM 修复脚本只允许这些顶层 import；禁止 subprocess / socket / ctypes 等。
+_SCRIPT_IMPORT_ALLOW = frozenset(
+    {
+        "argparse",
+        "json",
+        "os",
+        "sys",
+        "re",
+        "math",
+        "datetime",
+        "time",
+        "decimal",
+        "collections",
+        "functools",
+        "itertools",
+        "logging",
+        "pathlib",
+        "typing",
+        "copy",
+        "statistics",
+        "tasksdk",
+        "app",
+    }
+)
+_SCRIPT_BANNED_NAMES = frozenset(
+    {
+        "eval",
+        "exec",
+        "compile",
+        "__import__",
+        "exit",
+        "quit",
+        "breakpoint",
+    }
+)
+
+
+def validate_fixed_script(source: str) -> str | None:
+    """写回前校验：能 compile，且 import / 危险调用在白名单内。失败返回错误文案。"""
+    import ast
+    import py_compile
+    import tempfile
+
+    raw = (source or "").strip()
+    if not raw:
+        return "脚本为空"
+    try:
+        tree = ast.parse(raw)
+    except SyntaxError as exc:
+        return f"脚本语法错误: {exc}"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = (alias.name or "").split(".", 1)[0]
+                if root not in _SCRIPT_IMPORT_ALLOW:
+                    return f"不允许的 import: {alias.name}"
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            root = mod.split(".", 1)[0]
+            if root and root not in _SCRIPT_IMPORT_ALLOW:
+                return f"不允许的 import: {mod}"
+        elif isinstance(node, ast.Name) and node.id in _SCRIPT_BANNED_NAMES:
+            return f"不允许的调用: {node.id}"
+        elif isinstance(node, ast.Attribute) and node.attr in {
+            "system",
+            "popen",
+            "execv",
+            "execl",
+            "spawn",
+        }:
+            return f"不允许的属性: {node.attr}"
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=True) as tmp:
+            tmp.write(raw if raw.endswith("\n") else raw + "\n")
+            tmp.flush()
+            py_compile.compile(tmp.name, doraise=True)
+    except py_compile.PyCompileError as exc:
+        return f"脚本无法编译: {exc}"
+    except OSError as exc:
+        return f"脚本校验失败: {exc}"
+    return None
+
+
 def _strip_script_fence(text: str) -> str:
     """去掉 LLM 可能包的 markdown 代码围栏。"""
     raw = (text or "").strip()
@@ -696,6 +779,14 @@ def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=impo
             "script": target.name,
             "backup": "",
             "error": "模型未产出脚本",
+        }
+    reject = validate_fixed_script(content)
+    if reject:
+        return {
+            "fixed": False,
+            "script": target.name,
+            "backup": "",
+            "error": reject,
         }
     ts = datetime.now().strftime("%Y%m%d%H%M%S")
     backup = target.with_name(f"{target.name}.bak.{ts}")

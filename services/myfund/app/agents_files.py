@@ -34,7 +34,11 @@ def _path_for_role(role: str) -> Path:
     filename = FILES.get(role)
     if filename is None:
         raise HTTPException(status_code=404, detail="不支持的 Agent 角色")
-    return AGENTS_DIR / filename
+    base = AGENTS_DIR.resolve()
+    path = (AGENTS_DIR / filename).resolve()
+    if path.parent != base or path.name != filename:
+        raise HTTPException(status_code=404, detail="Agent 文件路径无效")
+    return path
 
 
 def _read_file(path: Path, filename: str) -> str:
@@ -77,7 +81,7 @@ def _write_file_atomically(path: Path, content: str) -> None:
 def list_agents_files(_admin: AdminUser):
     items = []
     for role, filename in FILES.items():
-        path = AGENTS_DIR / filename
+        path = _path_for_role(role)
         if not path.is_file():
             items.append(
                 {"role": role, "file": filename, "exists": False, "content": None}

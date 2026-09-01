@@ -113,7 +113,7 @@ class ChatP3ApiTest(unittest.TestCase):
         body = created.json()
         job_id = body["job_id"]
         self.assertTrue(job_id.startswith("myfund-dx-"))
-        self.assertTrue(body["log_path"])
+        self.assertNotIn("log_path", body)
         self.assertTrue(body["session_id"])
         self.assertIn(body["model"], {"auto", "flash", "pro", "vision"})
 

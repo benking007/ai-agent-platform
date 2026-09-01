@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS user (
     preferences   TEXT NOT NULL DEFAULT '{}',
     role          TEXT NOT NULL DEFAULT 'user',
     enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    token_version INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 -- 邮箱唯一索引：老数据 email 多为 NULL，部分唯一索引允许多个 NULL 不冲突。
@@ -209,6 +210,7 @@ CREATE TABLE IF NOT EXISTS automation_task (
     prompt        TEXT,
     notify_channel TEXT,
     build_started_at TEXT,
+    exec_lease_until TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_automation_task_user ON automation_task(user_id);
@@ -220,7 +222,7 @@ CREATE TABLE IF NOT EXISTS automation_run (
     task_name    TEXT,
     status       TEXT NOT NULL CHECK (status IN (
                      'success', 'failed', 'running', 'waiting_user',
-                     'waiting_proposal', 'confirmed'
+                     'waiting_proposal', 'confirmed', 'silent')
                  )),
     trigger      TEXT NOT NULL DEFAULT 'schedule',
     started_at   TEXT,
@@ -346,6 +348,7 @@ CREATE TABLE IF NOT EXISTS chat_job (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id   TEXT NOT NULL,
     job_id       TEXT NOT NULL UNIQUE,
+    user_id      INTEGER,
     prompt       TEXT,
     model        TEXT,
     mode         TEXT,
@@ -529,6 +532,7 @@ def _migrate_user_columns(conn: sqlite3.Connection) -> None:
         "avatar_color": "TEXT",
         "avatar_url": "TEXT",
         "preferences": "TEXT NOT NULL DEFAULT '{}'",
+        "token_version": "INTEGER NOT NULL DEFAULT 0",
     }
     for name, declaration in extra_columns.items():
         if name not in cols:
@@ -752,6 +756,7 @@ def _migrate_mysql(conn) -> None:
             "avatar_color": "TEXT",
             "avatar_url": "TEXT",
             "preferences": "VARCHAR(8192) NOT NULL DEFAULT '{}'",
+            "token_version": "INT NOT NULL DEFAULT 0",
         },
         "model": {
             "base_url": "TEXT NOT NULL",
@@ -770,6 +775,7 @@ def _migrate_mysql(conn) -> None:
             "prompt": "TEXT",
             "notify_channel": "TEXT",
             "build_started_at": "VARCHAR(32) NULL",
+            "exec_lease_until": "VARCHAR(32) NULL",
         },
         "automation_run": {
             "task_name": "TEXT",
@@ -791,6 +797,9 @@ def _migrate_mysql(conn) -> None:
         "watchlist_item": {
             "group_id": "BIGINT NULL",
             "exchange": "VARCHAR(32) NULL",
+        },
+        "chat_job": {
+            "user_id": "BIGINT NULL",
         },
     }
     for table, cols in extras.items():
@@ -1163,6 +1172,9 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()}
     if cols and "build_started_at" not in cols:
         conn.execute("ALTER TABLE automation_task ADD COLUMN build_started_at TEXT")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()}
+    if cols and "exec_lease_until" not in cols:
+        conn.execute("ALTER TABLE automation_task ADD COLUMN exec_lease_until TEXT")
     run_cols = {
         r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()
     }
@@ -1379,6 +1391,7 @@ CREATE TABLE IF NOT EXISTS chat_job (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id   TEXT NOT NULL,
     job_id       TEXT NOT NULL UNIQUE,
+    user_id      INTEGER,
     prompt       TEXT,
     model        TEXT,
     mode         TEXT,
@@ -1429,6 +1442,11 @@ def ensure_chat_job_table(conn) -> None:
         _rebuild_chat_job_table(conn)
         return
     if cols:
+        if "user_id" not in cols:
+            if _is_mysql_conn(conn):
+                conn.execute("ALTER TABLE chat_job ADD COLUMN user_id BIGINT NULL")
+            else:
+                conn.execute("ALTER TABLE chat_job ADD COLUMN user_id INTEGER")
         return
     if _is_mysql_conn(conn):
         conn.execute(CHAT_JOB_MYSQL_DDL)
@@ -1452,20 +1470,22 @@ def insert_chat_job(  # pylint: disable=too-many-arguments,too-many-positional-a
     prompt: Optional[str] = None,
     model: Optional[str] = None,
     mode: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> None:
     """写入一条投递。session_id 为 session_uuid。"""
     ensure_chat_job_table(conn)
+    uid = int(user_id) if user_id is not None else None
     try:
         conn.execute(
-            "INSERT INTO chat_job (session_id, job_id, prompt, model, mode, status) "
-            "VALUES (?, ?, ?, ?, ?, 'running')",
-            (str(session_id_uuid), str(job_id), prompt, model, mode),
+            "INSERT INTO chat_job (session_id, job_id, user_id, prompt, model, mode, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'running')",
+            (str(session_id_uuid), str(job_id), uid, prompt, model, mode),
         )
     except IntegrityError:
         conn.execute(
-            "UPDATE chat_job SET session_id = ?, prompt = ?, model = ?, mode = ?, "
-            "status = 'running' WHERE job_id = ?",
-            (str(session_id_uuid), prompt, model, mode, str(job_id)),
+            "UPDATE chat_job SET session_id = ?, user_id = COALESCE(?, user_id), "
+            "prompt = ?, model = ?, mode = ?, status = 'running' WHERE job_id = ?",
+            (str(session_id_uuid), uid, prompt, model, mode, str(job_id)),
         )
 
 
@@ -1492,14 +1512,22 @@ def finish_chat_job(
     )
 
 
-def get_chat_job(conn, job_id: str) -> Optional[dict[str, Any]]:
-    """按 job_id 取一条投递。"""
+def get_chat_job(
+    conn, job_id: str, user_id: Optional[int] = None
+) -> Optional[dict[str, Any]]:
+    """按 job_id 取一条投递；传入 user_id 时校验归属。"""
     ensure_chat_job_table(conn)
     row = conn.execute(
         "SELECT * FROM chat_job WHERE job_id = ?",
         (job_id,),
     ).fetchone()
-    return _row_to_mapping(row)
+    mapping = _row_to_mapping(row)
+    if mapping is None or user_id is None:
+        return mapping
+    stored = mapping.get("user_id")
+    if stored is not None and int(stored) != int(user_id):
+        return None
+    return mapping
 
 
 def get_latest_chat_job(conn, session_id_uuid: str) -> Optional[dict[str, Any]]:

@@ -583,20 +583,32 @@ class _Pool:
         self._created = 0
 
     def acquire(self):
-        try:
-            raw = self._q.get_nowait()
-        except queue.Empty:
-            return self._new()
-        try:
-            raw.ping()
-            self._sanitize(raw)
-            return raw
-        except Exception:
+        deadline = time.monotonic() + 30.0
+        while True:
             try:
-                raw.close()
+                raw = self._q.get_nowait()
+            except queue.Empty:
+                created = self._try_new()
+                if created is not None:
+                    return created
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise OperationalError("connection pool exhausted")
+                try:
+                    raw = self._q.get(timeout=min(remaining, 1.0))
+                except queue.Empty:
+                    continue
+            try:
+                raw.ping()
+                self._sanitize(raw)
+                return raw
             except Exception:
-                pass
-            return self._new()
+                try:
+                    raw.close()
+                except Exception:
+                    pass
+                with self._lock:
+                    self._created = max(0, self._created - 1)
 
     @staticmethod
     def _sanitize(raw) -> None:
@@ -615,11 +627,26 @@ class _Pool:
                 raw.close()
             except Exception:
                 pass
+            with self._lock:
+                self._created = max(0, self._created - 1)
+
+    def _try_new(self):
+        with self._lock:
+            if self._created >= self._maxsize:
+                return None
+            self._created += 1
+        try:
+            return self._factory()
+        except Exception:
+            with self._lock:
+                self._created = max(0, self._created - 1)
+            raise
 
     def _new(self):
-        with self._lock:
-            self._created += 1
-        return self._factory()
+        created = self._try_new()
+        if created is None:
+            raise OperationalError("connection pool exhausted")
+        return created
 
     def dispose(self) -> None:
         while True:

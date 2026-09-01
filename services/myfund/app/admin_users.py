@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from typing import Optional
 
@@ -13,6 +14,7 @@ from .points import adjust_points, get_point_summary
 from .db import get_conn
 from .templates import get_admin_user
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/admin", tags=["admin-users"])
 
 
@@ -134,9 +136,23 @@ def patch_admin_user(
     updates = body.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(status_code=400, detail="没有可更新的字段")
+    actor_id = int(_admin["id"])
+    target_id = int(user_id)
+    if target_id == actor_id:
+        if updates.get("role") and updates["role"] != "admin":
+            raise HTTPException(status_code=400, detail="不能降低自己的管理员角色")
+        if updates.get("enabled") == 0:
+            raise HTTPException(status_code=400, detail="不能禁用自己的账号")
     with get_conn() as conn:
-        if _get_user(conn, user_id) is None:
+        target = _get_user(conn, user_id)
+        if target is None:
             raise HTTPException(status_code=404, detail="用户不存在")
+        if updates.get("role") == "user" and (target["role"] or "") == "admin":
+            n = conn.execute(
+                "SELECT COUNT(*) AS n FROM user WHERE role = 'admin' AND enabled = 1"
+            ).fetchone()
+            if int(n["n"] or 0) <= 1:
+                raise HTTPException(status_code=400, detail="至少保留一名启用中的管理员")
         assignments = []
         args = []
         for name, value in updates.items():
@@ -144,6 +160,12 @@ def patch_admin_user(
             args.append(int(value) if name == "enabled" else value)
         args.append(int(user_id))
         conn.execute(f"UPDATE user SET {', '.join(assignments)} WHERE id = ?", args)
+        logger.info(
+            "admin_user_patch actor=%s target=%s fields=%s",
+            actor_id,
+            target_id,
+            sorted(updates.keys()),
+        )
         row = _get_user(conn, user_id)
         return _user_api(row, conn)
 

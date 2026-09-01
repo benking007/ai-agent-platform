@@ -5,6 +5,7 @@ import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import config
@@ -125,6 +126,18 @@ app = FastAPI(
     default_response_class=CNJSONResponse,
 )
 
+_cors_origins = list(dict.fromkeys(
+    [*(config.CORS_ORIGINS or []), config.MYFUND_PUBLIC_BASE_URL]
+))
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
 _MAINTENANCE_ALLOW_EXACT = frozenset(
     {
         "/api/health",
@@ -176,7 +189,6 @@ def health():
     }
     if config.DEBUG:
         payload["service"] = "myfund"
-        payload["fin_data_base_url"] = config.FIN_DATA_BASE_URL
     return payload
 
 

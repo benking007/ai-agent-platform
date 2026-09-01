@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -104,7 +104,9 @@ class NextRunForTests(unittest.TestCase):
     def test_interval_immediate_then_plus_delta(self):
         task = {"schedule_type": "interval", "schedule_value": "30m"}
         now = datetime(2026, 8, 27, 9, 0, 0)
-        self.assertEqual(next_run_for(task, None, now=now), now)
+        self.assertEqual(
+            next_run_for(task, None, now=now), now + timedelta(seconds=60)
+        )
         self.assertEqual(
             next_run_for(task, datetime(2026, 8, 27, 8, 40), now=now),
             datetime(2026, 8, 27, 9, 10),

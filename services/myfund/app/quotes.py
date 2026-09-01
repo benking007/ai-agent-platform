@@ -7,6 +7,7 @@ import logging
 import math
 import re
 import time
+from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable
 
@@ -18,7 +19,8 @@ logger = logging.getLogger(__name__)
 STALE_SECONDS = 3  # 盘中行情过期阈值（3 秒），前端 3s 轮询实现近实时刷新
 _KLINE_GAP = 1.0 / 3.0  # 52w 限速 3 次/秒
 _52W_TTL_SECONDS = 3600  # 52 周高低是日线级数据，盘中不变：1 小时 TTL 复用，避免每次 45s 刷新重拉上游
-_52W_CACHE: dict[str, tuple[float, float | None, float | None]] = {}
+_52W_CACHE_MAX = 512
+_52W_CACHE: OrderedDict[str, tuple[float, float | None, float | None]] = OrderedDict()
 _52W_LOCK = asyncio.Lock()
 _REFRESH_RUNNING = False  # 刷新任务去重：3s 轮询下并发 stale 请求不重复堆任务
 
@@ -141,8 +143,7 @@ def upsert_quote_row(conn, row: dict) -> None:
             day_high, day_low, high_52w, low_52w, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(symbol) DO UPDATE SET
-            item_id = excluded.item_id,
-            name = excluded.name,
+            name = COALESCE(excluded.name, quote_cache.name),
             price = excluded.price,
             change = excluded.change,
             change_pct = excluded.change_pct,
@@ -248,12 +249,16 @@ async def fetch_52w(symbol: str, kind: str = "stock", *, rate_limit: bool = Fals
     async with _52W_LOCK:
         hit = _52W_CACHE.get(cache_key)
         if hit and now - hit[0] < _52W_TTL_SECONDS:
+            _52W_CACHE.move_to_end(cache_key)
             return hit[1], hit[2]
     if rate_limit:
         await asyncio.sleep(_KLINE_GAP)
     hi, lo = await _fetch_52w_uncached(symbol, kind)
     async with _52W_LOCK:
         _52W_CACHE[cache_key] = (time.monotonic(), hi, lo)
+        _52W_CACHE.move_to_end(cache_key)
+        while len(_52W_CACHE) > _52W_CACHE_MAX:
+            _52W_CACHE.popitem(last=False)
     return hi, lo
 
 

@@ -6,7 +6,7 @@
 """Chat 快速诊断：自建 agent_runtime + jobs 后台执行 + 任务状态查询。
 
 - POST /api/chat：进程内 asyncio 跑 run_agent，事件写入 data/jobs/{id}/log.txt，
-  返回 {job_id, log_path, session_id, model}。
+  返回 {job_id, session_id, model}。
 - GET /api/chat/jobs/{job_id}：读 jobs.job_status / job_tail，解析 [event] JSON。
 """
 from __future__ import annotations
@@ -335,6 +335,51 @@ _log_offsets: dict[str, int] = {}
 _log_buffers: dict[str, str] = {}
 _charged_jobs: set[str] = set()
 _log_io_lock = threading.Lock()
+_LOG_BUF_MAX_JOBS = 32
+_LOG_BUF_MAX_CHARS = 8000
+_user_chat_slots: dict[int, int] = {}
+_user_chat_lock = threading.Lock()
+
+
+def _trim_log_buffers() -> None:
+    extra = len(_log_buffers) - _LOG_BUF_MAX_JOBS
+    if extra > 0:
+        for stale in list(_log_buffers)[:extra]:
+            _log_buffers.pop(stale, None)
+            _log_offsets.pop(stale, None)
+    for job_id, text in list(_log_buffers.items()):
+        if len(text) > _LOG_BUF_MAX_CHARS:
+            _log_buffers[job_id] = text[-_LOG_BUF_MAX_CHARS:]
+
+
+def _safe_prompt_for_log(prompt: str) -> str:
+    """脱敏附件绝对路径并截断，避免完整 prompt 落盘。"""
+    text = re.sub(r"(?i)(/[^\s]+|[A-Za-z]:\\[^\s]+)", "[path]", prompt or "")
+    text = re.sub(r"\[[^\]]{0,20}附件[^\]]{0,400}\]", "[附件]", text)
+    if len(text) > 400:
+        return text[:400] + "…"
+    return text
+
+
+def _try_acquire_user_chat_slot(user_id: int) -> bool:
+    cap = max(1, int(config.CHAT_MAX_CONCURRENT_JOBS))
+    uid = int(user_id)
+    with _user_chat_lock:
+        n = _user_chat_slots.get(uid, 0)
+        if n >= cap:
+            return False
+        _user_chat_slots[uid] = n + 1
+        return True
+
+
+def _release_user_chat_slot(user_id: int) -> None:
+    uid = int(user_id)
+    with _user_chat_lock:
+        n = _user_chat_slots.get(uid, 0)
+        if n <= 1:
+            _user_chat_slots.pop(uid, None)
+        else:
+            _user_chat_slots[uid] = n - 1
 
 
 def _read_log_incremental(job_id: str, log_path: str) -> str:
@@ -357,6 +402,7 @@ def _read_log_incremental(job_id: str, log_path: str) -> str:
             return _log_buffers.get(job_id, "")
         if chunk:
             _log_buffers[job_id] = _log_buffers.get(job_id, "") + chunk
+            _trim_log_buffers()
         return _log_buffers.get(job_id, "")
 
 
@@ -432,7 +478,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     _append_log(handle.log_path, f"job: {handle.job_id}")
     _append_log(handle.log_path, f"[myfund] model: {runtime_key}")
     _append_log(handle.log_path, f"[myfund] mode: {effective_mode}")
-    _append_log(handle.log_path, f"prompt: {prompt}")
+    _append_log(handle.log_path, f"prompt: {_safe_prompt_for_log(prompt)}")
 
     def on_event(ev: AgentEvent) -> None:
         _write_event_lines(handle.log_path, ev)
@@ -448,16 +494,20 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         )
         try:
             ctx = {"user_id": user_id} if user_id is not None else None
+            timeout_sec = max(1.0, float(config.CHAT_AGENT_TIMEOUT_SEC))
             if deep:
-                result = await run_deep_research(
-                    runtime_key,
-                    prompt,
-                    history=history,
-                    context=ctx,
-                    role="invest",
-                    persona=persona,
-                    symbols=symbols,
-                    on_event=on_event,
+                result = await asyncio.wait_for(
+                    run_deep_research(
+                        runtime_key,
+                        prompt,
+                        history=history,
+                        context=ctx,
+                        role="invest",
+                        persona=persona,
+                        symbols=symbols,
+                        on_event=on_event,
+                    ),
+                    timeout=timeout_sec,
                 )
             else:
                 agent_kwargs = {
@@ -467,10 +517,21 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     "image_paths": image_paths,
                     "history": history,
                     "context": ctx,
-                    "max_iter": 100,
+                    "max_iter": max(1, int(config.CHAT_MAX_ITER)),
                     "on_event": on_event,
                 }
-                result = await run_agent(runtime_key, prompt, **agent_kwargs)
+                result = await asyncio.wait_for(
+                    run_agent(runtime_key, prompt, **agent_kwargs),
+                    timeout=timeout_sec,
+                )
+        except asyncio.TimeoutError:
+            last_error = "agent timeout"
+            logger.warning("chat agent timeout job=%s", handle.job_id)
+            _write_event_lines(
+                handle.log_path,
+                AgentEvent(kind="error", text=last_error),
+            )
+            result = None
         except Exception as exc:
             last_error = str(exc)[:400]
             logger.exception("chat agent crashed job=%s", handle.job_id)
@@ -558,30 +619,42 @@ def start_chat_job(
 
     if _breaker.is_open(user_id):
         raise HTTPException(status_code=503, detail="服务暂不可用，请稍后再试")
+    acquired = False
+    if user_id is not None and not _try_acquire_user_chat_slot(int(user_id)):
+        raise HTTPException(status_code=429, detail="对话任务过多，请等待当前任务完成")
+    acquired = user_id is not None
 
     slug = f"myfund-dx-{uuid.uuid4().hex}"
     model_norm = normalize_backend(model)
 
     async def _factory(handle):
-        return await _run_chat_agent_job(
-            handle,
-            message=message,
-            symbols=symbols,
-            model=model_norm,
-            persona=persona,
-            user_id=user_id,
-            image_paths=image_paths,
-            history=history,
-            mode=mode,
-            auto_task=auto_task,
-            auto_meta=auto_meta,
-        )
+        try:
+            return await _run_chat_agent_job(
+                handle,
+                message=message,
+                symbols=symbols,
+                model=model_norm,
+                persona=persona,
+                user_id=user_id,
+                image_paths=image_paths,
+                history=history,
+                mode=mode,
+                auto_task=auto_task,
+                auto_meta=auto_meta,
+            )
+        finally:
+            if acquired:
+                _release_user_chat_slot(int(user_id))
 
     try:
         handle = spawn_coro_job(slug, _factory)
     except JobError as exc:
+        if acquired:
+            _release_user_chat_slot(int(user_id))
         raise HTTPException(status_code=502, detail=f"任务启动失败: {exc}") from exc
     except RuntimeError as exc:
+        if acquired:
+            _release_user_chat_slot(int(user_id))
         raise HTTPException(status_code=502, detail=f"任务启动失败: {exc}") from exc
 
     return {
@@ -1151,6 +1224,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
             prompt_message,
             result.get("model") or chat_model,
             chat_mode,
+            user_id=user["id"],
         )
         _insert_chat_message(
             conn,
@@ -1163,7 +1237,6 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         )
     return {
         "job_id": result["job_id"],
-        "log_path": result["log_path"],
         "session_id": session_uuid or str(session_pk),
         "model": result.get("model") or chat_model,
     }
@@ -1185,7 +1258,7 @@ async def chat_job_status(
     with get_conn() as conn:
         _ensure_chat_session_columns(conn)
         row = None
-        job_row = get_chat_job(conn, job_id)
+        job_row = get_chat_job(conn, job_id, user_id=user["id"])
         if job_row and job_row.get("session_id"):
             row = conn.execute(
                 "SELECT id, session_uuid, message, status FROM chat_session "
@@ -1497,7 +1570,6 @@ def _missing_job_payload(
         "job_id": job_id,
         "session_id": session_id,
         "status": status,
-        "log_path": None,
         "log_tail": None,
         "answer": None,
         "events": [],

@@ -12,6 +12,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import smtplib
 import sqlite3
@@ -33,6 +34,7 @@ from . import config
 from .auth import get_current_user
 from .db import get_conn
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/channels", tags=["channels"])
 
 Platform = Literal["wechat", "feishu", "dingtalk", "email", "qq"]
@@ -160,10 +162,10 @@ def _app_secret() -> str:
 
 
 def feishu_oauth_state(channel_id: int, secret: Optional[str] = None) -> str:
-    """state = {channel_id}.{hmac_sha1_hex(channel_id, APP_SECRET)[:16]}"""
+    """state = {channel_id}.{hmac_sha256_hex(channel_id, APP_SECRET)}，完整摘要。"""
     key = (secret if secret is not None else _app_secret()).encode("utf-8")
-    digest = hmac.new(key, str(int(channel_id)).encode("utf-8"), hashlib.sha1).hexdigest()
-    return f"{int(channel_id)}.{digest[:16]}"
+    digest = hmac.new(key, str(int(channel_id)).encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{int(channel_id)}.{digest}"
 
 
 def parse_feishu_oauth_state(state: str, secret: Optional[str] = None) -> Optional[int]:
@@ -1029,7 +1031,7 @@ class WechatIlinkAdapter:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                pass
+                logger.exception("wechat ilink poll failed")
             await asyncio.sleep(5)
 
     async def _async_get_updates(self, token: str) -> Dict[str, Any]:
@@ -1428,11 +1430,15 @@ def resolve_channel(
         enabled = [ch for ch in channels if ch.enabled]
         if not enabled:
             return None, "no_channel"
-        wanted = _alias_to_platform(task_notify_channel or "")
-        if wanted:
+        raw_wanted = (task_notify_channel or "").strip()
+        if raw_wanted:
+            wanted = _alias_to_platform(raw_wanted)
+            if not wanted:
+                return None, "task_channel_missing"
             for ch in enabled:
                 if ch.platform == wanted:
                     return ch.id, "task"
+            return None, "task_channel_missing"
         for ch in enabled:
             if ch.is_default:
                 return ch.id, "default"

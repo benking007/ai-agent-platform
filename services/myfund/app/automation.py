@@ -445,12 +445,12 @@ CONFIRM_EXECUTED_NOTE = (
 )
 
 
-def append_prompt_entry(task_id: int, lines, conn=None) -> str:
+def append_prompt_entry(task_id: int, lines, conn=None, user_id=None) -> str:
     """将段落追加到 automation_task.prompt（NULL 当空串）。
 
     lines 为要追加的行（不含前导空行）；函数在原 prompt 后加 ``\\n\\n`` 再拼接。
     传入 conn 时复用该连接（与 confirm/supplement 同事务）；否则自开连接。
-    返回追加后的 prompt。
+    传入 user_id 时 UPDATE 带归属条件。返回追加后的 prompt。
     """
     cleaned = [str(x) for x in (lines or []) if x is not None and str(x) != ""]
     if not cleaned:
@@ -458,14 +458,25 @@ def append_prompt_entry(task_id: int, lines, conn=None) -> str:
     block = "\n\n" + "\n".join(cleaned)
 
     def _run(c):
-        c.execute(
-            "UPDATE automation_task SET prompt = COALESCE(prompt, '') || ? WHERE id = ?",
-            (block, int(task_id)),
-        )
-        row = c.execute(
-            "SELECT prompt FROM automation_task WHERE id = ?",
-            (int(task_id),),
-        ).fetchone()
+        if user_id is not None:
+            c.execute(
+                "UPDATE automation_task SET prompt = COALESCE(prompt, '') || ? "
+                "WHERE id = ? AND user_id = ?",
+                (block, int(task_id), int(user_id)),
+            )
+            row = c.execute(
+                "SELECT prompt FROM automation_task WHERE id = ? AND user_id = ?",
+                (int(task_id), int(user_id)),
+            ).fetchone()
+        else:
+            c.execute(
+                "UPDATE automation_task SET prompt = COALESCE(prompt, '') || ? WHERE id = ?",
+                (block, int(task_id)),
+            )
+            row = c.execute(
+                "SELECT prompt FROM automation_task WHERE id = ?",
+                (int(task_id),),
+            ).fetchone()
         return (row["prompt"] if row and row["prompt"] is not None else "") or ""
 
     if conn is not None:
@@ -1036,6 +1047,7 @@ async def confirm_run(
                     CONFIRM_EXECUTED_NOTE,
                 ],
                 conn,
+                user_id=user["id"],
             )
 
     rerun_started = False
@@ -1191,6 +1203,7 @@ async def supplement_task(
                 f"- 说明：{content}",
             ],
             conn,
+            user_id=user["id"],
         )
 
     rerun_started = False

@@ -366,6 +366,10 @@ class PointsModelsAdminApiTests(unittest.TestCase):
             tuple(row),
             (-11, 11, "consume", "priced", 1000, 2000),
         )
+        with self.assertRaises(ValueError):
+            consume_points(self.user_id, "priced", 1000, 2000, None)
+        with self.assertRaises(ValueError):
+            consume_points(self.user_id, "priced", 1000, 2000, "  ")
 
     def test_06_chat_rejects_empty_balance_before_job_creation(self):
         target = self.client.post(

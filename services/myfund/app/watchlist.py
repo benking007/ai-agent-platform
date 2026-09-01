@@ -93,11 +93,21 @@ def ensure_default_group(conn, user_id: int) -> dict:
             (any_row["id"], user_id),
         )
         return {"id": any_row["id"], "name": any_row["name"], "is_default": 1}
-    cur = conn.execute(
-        "INSERT INTO watchlist_group (user_id, name, is_default, sort) VALUES (?, ?, 1, 0)",
-        (user_id, _DEFAULT_GROUP_NAME),
-    )
-    return {"id": cur.lastrowid, "name": _DEFAULT_GROUP_NAME, "is_default": 1}
+    try:
+        cur = conn.execute(
+            "INSERT INTO watchlist_group (user_id, name, is_default, sort) VALUES (?, ?, 1, 0)",
+            (user_id, _DEFAULT_GROUP_NAME),
+        )
+        return {"id": cur.lastrowid, "name": _DEFAULT_GROUP_NAME, "is_default": 1}
+    except sqlite3.IntegrityError:
+        row = conn.execute(
+            "SELECT id, name, is_default FROM watchlist_group "
+            "WHERE user_id = ? AND is_default = 1",
+            (user_id,),
+        ).fetchone()
+        if row:
+            return dict(row)
+        raise
 
 
 def _get_owned_group(conn, user_id: int, group_id: int):

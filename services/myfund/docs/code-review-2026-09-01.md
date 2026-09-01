@@ -198,26 +198,45 @@ myfund 是一套完整的个人投研后端：认证、自选行情、九类净�
 
 ## 8. 本轮已落地的修复
 
+### 第一轮（P0 / 局部 P1）
+
 | 项 | 改动 |
 |----|------|
 | P0-1 | `_consume_email_code(email, purpose, code)` 常数时间比对；错码不消耗 |
 | P0-2 | `_encode_image_part` 仅允许 `UPLOAD_DIR` 内文件 |
 | P0-3 | `_sanitize_script_env` + 强制服务 `PYTHONPATH` |
+| P0-4 | `validate_fixed_script`：AST + 白名单 import；写回前校验 |
+| P0-5 | `automation_task.exec_lease_until` DB 租约 + 内存锁 |
 | P1-10 | `db.py` 补 `logger` |
 | P1-28 | `confirm_run` 在 `task_id is None` 时不 `append_prompt_entry` |
 
-新增 / 调整测试：`tests/test_auth_email.py`（错码拒绝）、`tests/test_agent_runtime.py`（上传目录外拒绝）、`app/tests/test_scripts_runner.py`（env 消毒）、`app/tests/test_automation_confirm.py`（孤儿 run）。
+### 第二轮（审查报告剩余 P1 / P2）
 
----
+| 项 | 改动 |
+|----|------|
+| P1-1～9 / P1-31 | legacy 注册默认关、register_token 必填、生产 captcha+IP 限流、邮箱防枚举、改邮独立验证、Google `email_verified`、弃用 `?token=`、签名绑 purpose、JWT `token_version`、生产强制 `KEY_ENC_KEY` |
+| P1-11 | 赠点先幂等 INSERT 流水，`rowcount>0` 再加余额 |
+| P1-12 | `consume_points` 强制 `ref_id`；余额用 CASE 钳到 0 |
+| P1-13 | 连接池 `_created` 硬顶 `maxsize`，满则等待 / 超时 |
+| P1-14 | `ensure_default_group` 捕获 IntegrityError 后重查（不用错误 UNIQUE） |
+| P1-15 | `chat_job.user_id` 写入并在 GET 校验归属 |
+| P1-16 | `append_prompt_entry` 可选 `AND user_id=?` |
+| P1-17 | 生产库闸扩展；多 worker 一律拒绝 |
+| P1-18 | `CHAT_MAX_ITER` + `asyncio.wait_for(CHAT_AGENT_TIMEOUT_SEC)` |
+| P1-19 | MCP RPC 独立 `asyncio.Lock` |
+| P1-20 | `run_deep_research` 子 agent Semaphore(2) |
+| P1-21 | agent 每轮检查余额，见底 `points` 中止 |
+| P1-22 | 每用户 `CHAT_MAX_CONCURRENT_JOBS`，超限 429 |
+| P1-23 | job log prompt 脱敏截断；`POST /api/chat` 不再返回 `log_path` |
+| P1-24 | `quote_cache` 冲突不再覆盖他人 `item_id` |
+| P1-25 | QDII `w_fx` 上限 0.25 |
+| P1-26 | 盘中同日估算不写误差表；收盘后或 T-1 才写 |
+| P1-27 | `_now_time()` 使用 `_CN_TZ` |
+| P1-29 | 指定渠道缺失返回 `task_channel_missing`，不静默降级 |
+| P1-30 | interval 且 `last_run_at=NULL` 启动冷静期（60s 或 `created_at+interval`） |
+| P2 | 上传/头像 magic byte；`agents_files` 路径校验；health 不再暴露内部 URL；飞书 OAuth 完整 HMAC；CORSMiddleware；缓存 LRU；交易日 memo 按日失效；未知持仓日返回 None；equity/fof 传 `as_of`；iLink 轮询打日志；session 分锁；管理员禁止自我降权/禁用且至少留一名 admin |
 
-## 9. 建议的后续顺序
-
-1. **立刻核对生产**：确认本修复已部署；并设 `MYFUND_ALLOW_LEGACY_REGISTER=0`。
-2. **脚本执行面**：限制 `fix_task_script`；为自动化加 DB 级互斥。
-3. **成本护栏**：chat 墙钟超时、`max_iter` 配置化、每用户并发上限、积分冻结。
-4. **积分原子性**：赠点 / 扣点改为「流水 INSERT 成功才改余额」。
-5. **估算口径**：QDII 汇率权重、误差表写入时机、统一 CN 时区。
-6. **纵深防御**：file sig 绑 path、弃用 `?token=`、`chat_job.user_id`、UPDATE 一律带 `user_id`。
+架构横切项（双轨自动化、channels 双栈、`adapt_sql` 全覆盖）未做整架构重写。
 
 ---
 

@@ -1209,6 +1209,12 @@ async def run_agent(
         for _round in range(max_rounds):
             if _cancel_requested(context):
                 return _fail("执行已取消（墙钟超时）", "cancelled")
+            uid = (context or {}).get("user_id")
+            if uid is not None:
+                from .points import get_balance
+
+                if get_balance(int(uid)) <= 0:
+                    return _fail("点数不足，已中止", "points")
             _manage_context(messages)
             llm_started = time.monotonic()
             try:

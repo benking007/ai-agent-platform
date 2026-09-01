@@ -61,6 +61,16 @@ JUDGE_SYSTEM = (
 
 RESEARCH_CONTEXT_LIMIT = 20_000
 SUB_MAX_ITER = 6
+_DEEP_SUB_SEM: asyncio.Semaphore | None = None
+
+
+def _deep_sub_sem() -> asyncio.Semaphore:
+    global _DEEP_SUB_SEM
+    if _DEEP_SUB_SEM is None:
+        _DEEP_SUB_SEM = asyncio.Semaphore(2)
+    return _DEEP_SUB_SEM
+
+
 _JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
 _JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
 _NUM_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?")
@@ -309,17 +319,18 @@ async def run_deep_research(
         def _on_sub(ev: AgentEvent) -> None:
             _forward_event(ev, prefix=prefix, events=events, on_event=on_event)
 
-        result = await run_agent(
-            "flash",
-            _research_prompt(user_prompt, task),
-            role="executor",
-            persona=None,
-            symbols=symbols,
-            max_iter=SUB_MAX_ITER,
-            history=None,
-            context=context,
-            on_event=_on_sub,
-        )
+        async with _deep_sub_sem():
+            result = await run_agent(
+                "flash",
+                _research_prompt(user_prompt, task),
+                role="executor",
+                persona=None,
+                symbols=symbols,
+                max_iter=SUB_MAX_ITER,
+                history=None,
+                context=context,
+                on_event=_on_sub,
+            )
         return topic, result
 
     gathered = await asyncio.gather(

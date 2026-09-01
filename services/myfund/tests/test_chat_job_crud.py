@@ -32,13 +32,18 @@ class ChatJobCrudTests(unittest.TestCase):
     def test_insert_get_finish_roundtrip(self) -> None:
         """写入 running，终态回写 result / error。"""
         sid = str(uuid.uuid4())
-        insert_chat_job(self.conn, sid, "job-1", "prompt-a", "flash", "single")
+        insert_chat_job(
+            self.conn, sid, "job-1", "prompt-a", "flash", "single", user_id=7
+        )
         row = get_chat_job(self.conn, "job-1")
         self.assertIsNotNone(row)
         assert row is not None
         self.assertEqual(row["session_id"], sid)
         self.assertEqual(row["mode"], "single")
         self.assertEqual(row["status"], "running")
+        self.assertEqual(int(row["user_id"]), 7)
+        self.assertIsNone(get_chat_job(self.conn, "job-1", user_id=8))
+        self.assertIsNotNone(get_chat_job(self.conn, "job-1", user_id=7))
         finish_chat_job(self.conn, "job-1", "done", result="ok", error=None)
         done = get_chat_job(self.conn, "job-1")
         assert done is not None

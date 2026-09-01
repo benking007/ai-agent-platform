@@ -261,7 +261,8 @@ class AuthEmailApiTests(unittest.TestCase):
                     "captcha_text": ccode,
                 },
             )
-        self.assertEqual(resp.status_code, 404, resp.text)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(resp.json().get("sent"), True)
 
     def test_forgot_and_reset(self):
         email = "reset@example.com"

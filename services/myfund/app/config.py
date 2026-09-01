@@ -70,9 +70,22 @@ _INSECURE_JWT_SECRETS = frozenset(
 )
 DEBUG = _env_bool("MYFUND_DEBUG", False)
 ALLOW_DEV_SECRET = _env_bool("MYFUND_ALLOW_DEV_SECRET", False)
-ALLOW_LEGACY_REGISTER = _env_bool("MYFUND_ALLOW_LEGACY_REGISTER", True)
-# model.api_key 对称加密口令；未配置时明文落库并告警（P2-22 降级，不引入 cryptography）。
+# 生产默认关闭用户名直接注册；测试/开发由 ALLOW_DEV_SECRET 或显式环境变量打开。
+ALLOW_LEGACY_REGISTER = _env_bool(
+    "MYFUND_ALLOW_LEGACY_REGISTER", True if ALLOW_DEV_SECRET else False
+)
+# model.api_key 对称加密口令；生产未配置则拒绝启动。
 KEY_ENC_KEY = (os.getenv("MYFUND_KEY_ENC_KEY") or "").strip()
+# 单用户同时 running 的 chat job 上限。
+CHAT_MAX_CONCURRENT_JOBS = int(os.getenv("MYFUND_CHAT_MAX_CONCURRENT_JOBS", "2"))
+CHAT_MAX_ITER = int(os.getenv("MYFUND_CHAT_MAX_ITER", "24"))
+CHAT_AGENT_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_AGENT_TIMEOUT_SEC", "180"))
+# CORS 额外 origin（逗号分隔）；始终包含 MYFUND_PUBLIC_BASE_URL。
+CORS_ORIGINS = [
+    x.strip()
+    for x in (os.getenv("MYFUND_CORS_ORIGINS") or "").split(",")
+    if x.strip()
+]
 
 # 对外访问基址（飞书 OAuth 回调 / 扫码授权 URL）。生产须公网 HTTPS。
 MYFUND_PUBLIC_BASE_URL = (
@@ -111,13 +124,16 @@ if DB_ENGINE == "mysql":
     _db_name = MYFUND_DB_NAME.lower()
     _is_test_name = "_test" in _db_name or _db_name.startswith("test_")
     _is_local_host = _db_host.startswith(("127.", "localhost", "::1"))
-    _prod_like = _db_name in {"myfund", "fin-data", "fin_data"}
+    _prod_like = _db_name in {"myfund", "fin-data", "fin_data"} or _db_name.endswith(
+        ("_prod", "-prod", "_staging", "-staging")
+    )
     _explicit_allow = os.getenv("MYFUND_ALLOW_PROD_DB_NAME") == "1"
-    if _prod_like and not _is_test_name and not _explicit_allow and not _is_local_host:
+    # 远程 + 非测试库名一律要显式放行（含 myfund_staging / myfund_prod）。
+    # 本机 127.0.0.1 仍放行，避免单测默认库名 myfund 在 import 期炸掉。
+    if not _is_test_name and not _explicit_allow and not _is_local_host:
         raise RuntimeError(
-            f"拒绝启动：DB 目标 {MYFUND_DB_NAME!r}@{_db_host} 疑似生产库且未放行。"
-            "生产请通过 /etc/myfund-prod.env 注入并设 MYFUND_ALLOW_PROD_DB_NAME=1；"
-            "测试库名应为 myfund_test*。"
+            f"拒绝启动：DB 目标 {MYFUND_DB_NAME!r}@{_db_host} 不是测试库且未放行。"
+            "生产请设 MYFUND_ALLOW_PROD_DB_NAME=1；测试库名须含 _test / test_。"
         )
 
 # 新用户注册赠送点数；无效配置回退为 10000。
@@ -267,19 +283,21 @@ def validate_runtime_config() -> None:
     except ValueError:
         workers = 1
     if workers > 1:
-        msg = (
+        raise RuntimeError(
             f"myfund 按单进程设计（job / 熔断 / 缓存），检测到 WORKERS={workers}。"
             "请使用 --workers 1。"
         )
-        if DEBUG:
-            logger.warning(msg)
-        else:
-            raise RuntimeError(msg)
     if not KEY_ENC_KEY:
-        logger.warning(
-            "未配置 MYFUND_KEY_ENC_KEY：model.api_key 仍明文落库"
-            "（P2-22 降级，未引入 cryptography）。管理接口已 mask。"
-        )
+        if ALLOW_DEV_SECRET:
+            logger.warning(
+                "未配置 MYFUND_KEY_ENC_KEY：model.api_key 仍明文落库"
+                "（已由 MYFUND_ALLOW_DEV_SECRET=1 跳过）。"
+            )
+        else:
+            raise RuntimeError(
+                "未配置 MYFUND_KEY_ENC_KEY，拒绝在生产启动（model.api_key 需加密落库）。"
+                "本地开发可设 MYFUND_ALLOW_DEV_SECRET=1。"
+            )
     _validate_db_credentials()
 
 
@@ -303,12 +321,16 @@ def _validate_db_credentials() -> None:
             "测试请走 ./run_tests.sh（自动注入本地测试库）。禁止回退到猜测默认值。"
         )
     # 生产库名黑名单：即使凭据配错，也拒绝以生产库名运行（双保险，与 init_db 守卫同规则）
-    prod_like = ("myfund" == name) or (name in {"fin-data", "fin_data"})
-    if prod_like and not (host or "").startswith(("127.", "localhost")):
-        # 远程主机 + 裸生产库名 → 极可能误配；要求显式白名单放行（测试远程库名不同）
-        if not os.getenv("MYFUND_ALLOW_PROD_DB_NAME"):
+    lname = (name or "").lower()
+    is_test = "_test" in lname or lname.startswith("test_")
+    host_s = (host or "").lower()
+    local = host_s.startswith(("127.", "localhost", "::1"))
+    prod_like = lname in {"myfund", "fin-data", "fin_data"} or lname.endswith(
+        ("_prod", "-prod", "_staging", "-staging")
+    )
+    if not is_test and not os.getenv("MYFUND_ALLOW_PROD_DB_NAME"):
+        if not local or (prod_like and not local):
             raise RuntimeError(
-                f"检测到远程主机 {host} 且库名 {name!r} 疑似生产库。"
-                "确认请设 MYFUND_ALLOW_PROD_DB_NAME=1（仅运维用）；"
-                "测试库名应以 _test / test_ 开头结尾。"
+                f"检测到库名 {name!r}@{host} 不是测试库且未放行。"
+                "确认请设 MYFUND_ALLOW_PROD_DB_NAME=1；测试库名须含 _test。"
             )

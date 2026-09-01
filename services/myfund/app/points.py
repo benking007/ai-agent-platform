@@ -142,53 +142,57 @@ def consume_points(
     output_tokens: int,
     ref_id: Optional[str],
 ) -> int:
-    """按模型价格扣点，允许余额变成负数，并返回扣减后的余额。
+    """按模型价格扣点，余额不低于 0，并返回扣减后的余额。
 
-    ref_id 用于终态轮询/重试的幂等保护：同一业务引用不会重复扣点。
+    ref_id 必填：同一业务引用不会重复扣点。流水 INSERT 成功后才改余额。
     """
     user_id = int(user_id)
     input_tokens = _token_count(input_tokens)
     output_tokens = _token_count(output_tokens)
-    ref = str(ref_id).strip() if ref_id is not None else None
-    ref = ref or None
+    ref = str(ref_id).strip() if ref_id is not None else ""
+    if not ref:
+        raise ValueError("consume_points 需要非空 ref_id")
 
     with get_conn() as conn:
         _ensure_account(conn, user_id)
-        if ref is not None:
-            existing = conn.execute(
-                "SELECT id FROM user_point_transaction "
-                "WHERE user_id = ? AND type = 'consume' AND ref_id = ? LIMIT 1",
-                (user_id, ref),
-            ).fetchone()
-            if existing is not None:
-                return _balance_from_conn(conn, user_id)
+        existing = conn.execute(
+            "SELECT id FROM user_point_transaction "
+            "WHERE user_id = ? AND type = 'consume' AND ref_id = ? LIMIT 1",
+            (user_id, ref),
+        ).fetchone()
+        if existing is not None:
+            return _balance_from_conn(conn, user_id)
 
         price_input, price_output = _model_prices(conn, model_key)
         points = int(
             round(input_tokens / 1000 * price_input)
             + round(output_tokens / 1000 * price_output)
         )
+        available = max(0, _balance_from_conn(conn, user_id))
+        deduct = min(max(0, points), available)
         cur = conn.execute(
             "INSERT OR IGNORE INTO user_point_transaction "
             "(user_id, delta, type, model_key, tokens_input, tokens_output, points, ref_id) "
             "VALUES (?, ?, 'consume', ?, ?, ?, ?, ?)",
             (
                 user_id,
-                -points,
+                -deduct,
                 str(model_key or "") or None,
                 input_tokens,
                 output_tokens,
-                points,
+                deduct,
                 ref,
             ),
         )
-        if ref is not None and cur.rowcount == 0:
+        if cur.rowcount == 0:
             return _balance_from_conn(conn, user_id)
-        conn.execute(
-            "UPDATE user_point_account SET balance = balance - ?, "
-            "updated_at = datetime('now') WHERE user_id = ?",
-            (points, user_id),
-        )
+        if deduct:
+            conn.execute(
+                "UPDATE user_point_account SET balance = CASE "
+                "WHEN balance > ? THEN balance - ? ELSE 0 END, "
+                "updated_at = datetime('now') WHERE user_id = ?",
+                (deduct, deduct, user_id),
+            )
         return _balance_from_conn(conn, user_id)
 
 
@@ -196,24 +200,18 @@ def _grant_signup_with_conn(conn: sqlite3.Connection, user_id: int) -> int:
     user_id = int(user_id)
     _ensure_account(conn, user_id)
     ref_id = f"signup:{user_id}"
-    existing = conn.execute(
-        "SELECT id FROM user_point_transaction "
-        "WHERE user_id = ? AND type = 'grant' AND ref_id = ? LIMIT 1",
-        (user_id, ref_id),
-    ).fetchone()
-    if existing is not None:
-        return _balance_from_conn(conn, user_id)
-
     bonus = _signup_bonus_points()
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO user_point_transaction "
+        "(user_id, delta, type, points, ref_id, note) VALUES (?, ?, 'grant', ?, ?, ?)",
+        (user_id, bonus, bonus, ref_id, "注册赠送"),
+    )
+    if cur.rowcount == 0:
+        return _balance_from_conn(conn, user_id)
     conn.execute(
         "UPDATE user_point_account SET balance = balance + ?, total_granted = total_granted + ?, "
         "updated_at = datetime('now') WHERE user_id = ?",
         (bonus, bonus, user_id),
-    )
-    conn.execute(
-        "INSERT INTO user_point_transaction "
-        "(user_id, delta, type, points, ref_id, note) VALUES (?, ?, 'grant', ?, ?, ?)",
-        (user_id, bonus, bonus, ref_id, "注册赠送"),
     )
     return _balance_from_conn(conn, user_id)
 

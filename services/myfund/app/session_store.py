@@ -23,8 +23,25 @@ from . import config
 _VALID_ROLES = frozenset({"user", "assistant"})
 # 允许 uuid / 旧数字 id；拒绝路径分隔与穿越。
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-# default_store() 每次新建实例；进程内共享锁保证 append / 就地改写互斥。
-_WRITE_LOCK = threading.Lock()
+# default_store() 每次新建实例；按 session 分锁，避免全局一把锁串行所有会话。
+_SESSION_LOCKS_GUARD = threading.Lock()
+_SESSION_LOCKS: dict[str, threading.Lock] = {}
+_SESSION_LOCKS_MAX = 256
+
+
+def _session_lock(session_id: str) -> threading.Lock:
+    with _SESSION_LOCKS_GUARD:
+        lock = _SESSION_LOCKS.get(session_id)
+        if lock is None:
+            lock = threading.Lock()
+            _SESSION_LOCKS[session_id] = lock
+            extra = len(_SESSION_LOCKS) - _SESSION_LOCKS_MAX
+            if extra > 0:
+                for stale in list(_SESSION_LOCKS)[:extra]:
+                    candidate = _SESSION_LOCKS.get(stale)
+                    if candidate is not None and not candidate.locked():
+                        _SESSION_LOCKS.pop(stale, None)
+        return lock
 
 
 def _now_ts() -> str:
@@ -49,7 +66,6 @@ class SessionStore:
             env_root = os.getenv("MYFUND_SESSIONS_DIR", "").strip()
             root = Path(env_root) if env_root else config.SERVICE_DIR / "data" / "sessions"
         self._root = Path(root)
-        self._lock = _WRITE_LOCK
 
     def session_path(self, session_id: int | str) -> Path:
         """返回会话文件路径（不创建文件）。"""
@@ -100,7 +116,7 @@ class SessionStore:
             "timestamp": _now_ts(),
         }
         path = self.session_path(sid)
-        with self._lock:
+        with _session_lock(sid):
             self._root.mkdir(parents=True, exist_ok=True)
             is_new = not path.is_file()
             with path.open("a", encoding="utf-8") as handle:
@@ -166,7 +182,7 @@ class SessionStore:
         if not mid:
             return False
         path = self.session_path(sid)
-        with self._lock:
+        with _session_lock(sid):
             return _rewrite_message_events(path, mid, events)
 
 

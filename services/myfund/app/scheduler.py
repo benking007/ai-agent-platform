@@ -19,6 +19,8 @@ from . import config
 logger = logging.getLogger("myfund.scheduler")
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _SERVER_TIMEZONE = ZoneInfo(_DEFAULT_TIMEZONE)
+# interval 且从未跑过：避免进程重启后全部立即 due。
+_INTERVAL_NULL_LAST_COOLDOWN = timedelta(seconds=60)
 
 _INTERVAL_RE = re.compile(
     r"^(\d+)\s*(s|sec|secs|m|min|mins|h|hr|hrs|d|day|days)$",
@@ -182,7 +184,7 @@ def next_run_for(
     """计算下一次应触发的本地时刻。无法解析则返回 None（不触发）。
 
     daily: schedule_value='HH:MM'
-    interval: '30m' / '1h' 等；无 last 则立即到期（返回 now）
+    interval: '30m' / '1h' 等；无 last 则冷静期后再到期，避免重启全量触发
     cron: 'MM HH * * *' 或 'MM HH * * DOW'，按分钟匹配
     """
     row = _as_mapping(task_row)
@@ -203,7 +205,12 @@ def next_run_for(
         if delta is None:
             return None
         if last is None:
-            return now
+            created = parse_dt(row.get("created_at"))
+            if created is not None:
+                candidate = created + delta
+                if candidate > now:
+                    return candidate
+            return now + min(delta, _INTERVAL_NULL_LAST_COOLDOWN)
         return last + delta
 
     if kind == "cron":

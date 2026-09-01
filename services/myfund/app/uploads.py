@@ -53,14 +53,43 @@ def ext_from_name(name: Optional[str]) -> str:
     return suffix
 
 
-def classify_upload(filename: Optional[str], content_type: Optional[str]) -> tuple[str, str]:
-    """返回 (kind, ext)。非法类型抛 400。"""
+def _sniff_ext(data: bytes) -> Optional[str]:
+    """按 magic byte 识别常见图片 / PDF；无法识别返回 None。"""
+    if not data:
+        return None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith(b"GIF87a") or data.startswith(b"GIF89a"):
+        return "gif"
+    if len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "webp"
+    if data.startswith(b"%PDF"):
+        return "pdf"
+    return None
+
+
+def classify_upload(
+    filename: Optional[str],
+    content_type: Optional[str],
+    data: Optional[bytes] = None,
+) -> tuple[str, str]:
+    """返回 (kind, ext)。非法类型抛 400。有内容时校验 magic byte。"""
     ext = ext_from_name(filename)
     if ext not in ALLOWED_EXTS:
         guessed = CONTENT_TYPE_EXT.get((content_type or "").split(";")[0].strip().lower(), "")
         ext = guessed
     if ext not in ALLOWED_EXTS:
         raise HTTPException(status_code=400, detail="不支持的文件类型")
+    if data and ext in IMAGE_EXTS | {"pdf"}:
+        sniffed = _sniff_ext(data)
+        if sniffed is None:
+            raise HTTPException(status_code=400, detail="文件内容与声明类型不符")
+        if sniffed == "jpg" and ext in {"jpg", "jpeg"}:
+            pass
+        elif sniffed != ext:
+            ext = sniffed
     kind = "image" if ext in IMAGE_EXTS else "file"
     return kind, ext
 
@@ -83,7 +112,7 @@ def save_bytes(
     max_bytes = int(config.UPLOAD_MAX_BYTES)
     if len(data) > max_bytes:
         raise HTTPException(status_code=413, detail="文件超过 20MB 上限")
-    kind, ext = classify_upload(filename, content_type)
+    kind, ext = classify_upload(filename, content_type, data)
     dest_dir = _user_upload_dir(user_id)
     dest_dir.mkdir(parents=True, exist_ok=True)
     file_id = uuid.uuid4().hex
@@ -126,6 +155,13 @@ def save_avatar_bytes(
     if len(data) > AVATAR_MAX_BYTES:
         raise HTTPException(status_code=413, detail="头像文件超过 5MB 上限")
     ext = _avatar_extension(filename, content_type)
+    sniffed = _sniff_ext(data)
+    if sniffed is None or sniffed not in IMAGE_EXTS:
+        raise HTTPException(status_code=400, detail="头像文件内容不是合法图片")
+    if sniffed == "jpg" and ext in {"jpg", "jpeg"}:
+        pass
+    elif sniffed != ext:
+        ext = sniffed
     dest_dir = _user_upload_dir(user_id)
     dest_dir.mkdir(parents=True, exist_ok=True)
     temporary = dest_dir / f".avatar-{uuid.uuid4().hex}.tmp"

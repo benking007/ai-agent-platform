@@ -13,7 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -170,6 +170,8 @@ def _run_agent_sync_with_timeout(
 # task_id → 开始运行的 unix 时间戳；模块级防抖。
 _running: dict[int, float] = {}
 _running_lock = threading.Lock()
+# DB 租约时长，与 API executing 6h 窗口对齐。
+_LEASE_SECONDS = 6 * 3600
 
 
 def _now_local() -> datetime:
@@ -395,9 +397,49 @@ def charge_llm_result(
         return None
 
 
+def _lease_cutoff_text() -> str:
+    return (datetime.now() - timedelta(seconds=_LEASE_SECONDS)).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+
+def _try_db_lease(task_id: int) -> bool:
+    """跨进程抢锁：exec_lease_until 为空或已过期才写入新租约。列缺失则视为成功。"""
+    now = _now_text()
+    cutoff = _lease_cutoff_text()
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE automation_task SET exec_lease_until = ? "
+                "WHERE id = ? AND (exec_lease_until IS NULL OR exec_lease_until <= ?)",
+                (now, int(task_id), cutoff),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0) > 0
+    except Exception as exc:  # noqa: BLE001 - 老库无列时回退内存锁
+        logger.warning("db lease acquire skipped task_id=%s: %s", task_id, exc)
+        return True
+
+
+def _release_db_lease(task_id: int) -> None:
+    try:
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE automation_task SET exec_lease_until = NULL WHERE id = ?",
+                (int(task_id),),
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("db lease release skipped task_id=%s: %s", task_id, exc)
+
+
 def try_acquire_task(task_id: int) -> bool:
     with _running_lock:
         if task_id in _running:
+            return False
+    if not _try_db_lease(task_id):
+        return False
+    with _running_lock:
+        if task_id in _running:
+            _release_db_lease(task_id)
             return False
         _running[task_id] = time.time()
         return True
@@ -406,11 +448,24 @@ def try_acquire_task(task_id: int) -> bool:
 def release_task(task_id: int) -> None:
     with _running_lock:
         _running.pop(task_id, None)
+    _release_db_lease(task_id)
 
 
 def is_task_running(task_id: int) -> bool:
     with _running_lock:
-        return task_id in _running
+        if task_id in _running:
+            return True
+    try:
+        cutoff = _lease_cutoff_text()
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT exec_lease_until FROM automation_task WHERE id = ?",
+                (int(task_id),),
+            ).fetchone()
+        lease = (row["exec_lease_until"] if row is not None else None) or ""
+        return bool(lease) and str(lease) > cutoff
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def settle_stale_runs(task_id: int) -> None:
