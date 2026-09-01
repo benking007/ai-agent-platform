@@ -11,6 +11,10 @@
 //       IFUND_MCP_TIMEOUT_MS（默认 15000）
 
 import { createInterface } from 'node:readline';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const BASE = (process.env.IFUND_BASE_URL || 'http://127.0.0.1:8003').replace(/\/+$/, '');
 const configuredTimeout = Number(process.env.IFUND_MCP_TIMEOUT_MS || 15_000);
@@ -121,6 +125,23 @@ const TOOLS = [
         symbol: { type: 'string', description: '兼容 symbol，归一为裸代码' },
       },
       required: ['code'],
+    },
+  },
+  {
+    name: 'fund_ai_analyze',
+    description:
+      '触发指定基金的 AI 定性分析（LLM 生成 verdict/评分/风格/标签，写入 fund_ai_analysis）。' +
+      '分析耗时数秒至数十秒；完成后可用 fund_detail 工具读取完整 ai 字段。' +
+      '若该基金已分析过则覆盖更新。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        codes: {
+          type: 'string',
+          description: '必填，基金代码，逗号分隔，如 000001,000051',
+        },
+      },
+      required: ['codes'],
     },
   },
   {
@@ -329,6 +350,41 @@ async function callTool(name, args = {}) {
       path = `/api/fund/${code}/linkage`;
       params = {};
       break;
+    }
+    case 'fund_ai_analyze': {
+      const raw = String(args.codes || '').trim();
+      if (!raw) return invalidResult('codes 必填，逗号分隔基金代码');
+      const codes = raw.split(',').map((s) => s.trim()).filter(Boolean);
+      if (!codes.length) return invalidResult('codes 必填，逗号分隔基金代码');
+      // ai-analyze HTTP 端点是 SSE 流式 + JWT，不适合 MCP 同步工具；
+      // 走 ifund_cli 本地 CLI（直连 data.db，免认证，同步写完 fund_ai_analysis）。
+      const backend = process.env.IFUND_BACKEND_DIR || '/root/workspace/ifund/backend';
+      const python = `${backend}/venv/bin/python3.12`;
+      const cli = `${backend}/ifund_cli.py`;
+      try {
+        const { stdout } = await execFileAsync(
+          python,
+          [cli, 'ai-analyze', 'batch', '--codes', codes.join(','), '--json'],
+          { cwd: backend, timeout: FETCH_MS * 4, maxBuffer: 2 * 1024 * 1024 },
+        );
+        const lines = stdout.trim().split('\n');
+        const lastLine = lines[lines.length - 1] || '';
+        let parsed;
+        try {
+          parsed = JSON.parse(lastLine);
+        } catch {
+          return toolResult({
+            error: 'fetch_failed',
+            detail: `CLI 输出非预期 JSON：${stdout.slice(-500)}`,
+          }, true);
+        }
+        return toolResult({ analyzed: parsed, note: '用 fund_detail 读取完整 ai 字段' });
+      } catch (err) {
+        return toolResult({
+          error: 'fetch_failed',
+          detail: `AI 分析失败：${err?.stderr || err?.message || String(err)}`.slice(0, 500),
+        }, true);
+      }
     }
     case 'ifund_health':
       path = '/api/health';

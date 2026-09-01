@@ -61,6 +61,7 @@ PREFIX_MAP = {
     "trade_calendar": "ifund_trade_calendar",
     "trade_dates_latest": "ifund_trade_dates_latest",
     "fund_linkage": "ifund_linkage",
+    "fund_ai_analyze": "ifund_ai_analyze",
     "ifund_health": "ifund_health",
 }
 MCP_TOOL_NAMES = {
@@ -74,6 +75,7 @@ MCP_TOOL_NAMES = {
     "trade_calendar",
     "trade_dates_latest",
     "fund_linkage",
+    "fund_ai_analyze",
     "ifund_health",
 }
 
