@@ -1,23 +1,9 @@
 #!/usr/bin/env python3
-"""回填 legacy daily_kline（myfund kline-local 真源）并同步处理 kline_stats。
+"""【已退役】历史回填脚本：一次性回填 legacy daily_kline 5/1-6/4 缺洞 + 清掉 kline_stats 脏数据 + 重算。
 
-现行红 K 统计真源是 market_daily_kline / mirror_a_daily；ops incremental
-只写新表。本脚本按交易日拉 Tushare pro.daily，幂等写入 daily_kline。
-
-用法：
-  python3 scripts/backfill_daily_kline.py --start 20250901 --end 20260901
-  python3 scripts/backfill_daily_kline.py                  # 默认 20260501–20260604
-  python3 scripts/backfill_daily_kline.py --lookback 5 --skip-stats
-  python3 scripts/backfill_daily_kline.py --start 20260608 --end 20260610 --dry-run
-
-策略：
-  1. 日期列表从 tushare_trade_cal（is_open=1）取
-  2. 已有 daily_kline 的交易日跳过（只查老表，不看 market_daily_kline）
-  3. 逐日 pro.daily(trade_date=...) → upsert_daily_kline（chunked）
-  4. DELETE kline_stats 指定区间后 calc_stats_from_db + save（可用 --skip-stats 跳过）
-
-Tushare：项目 .env 的 TUSHARE_TOKEN（与 crawl_kline_stats._get_pro 同源）。
-DB：优先已有环境变量；否则加载 .env，再加载 /etc/fin-data-prod.env（生产闸 FIN_DATA_ALLOW_PROD_DB_NAME）。
+注意：2026-09-01 起 legacy daily_kline 已退役，日常数据统一走 market_daily_kline（新表），
+全量数据已由 scripts/merge_daily_kline_to_market.py 并入新表。本脚本仅保留作历史参考，
+不要再运行（老表不再维护）。
 """
 
 from __future__ import annotations

@@ -657,13 +657,12 @@ def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) ->
                         logger.warning(f"今日开市日 {target} 数据未到，回退到上一开市日 {pretrade_str} 用存量计算")
                         return pretrade_str
 
-            # 5. 最终兜底：daily_kline 最新交易日（trade_cal 异常时仍可用）
-            # 但必须校验"陈旧度"：如果 daily_kline 最新日距离今天 > 7 个自然日，
-            # 说明 daily_kline 自己也病了（如 2026-05~06 的 upsert timeout 长期回滚问题），
-            # 这时候继续用旧数据算 kline_stats 等于产出"贴新日期标签的脏数据"。
+            # 5. 最终兜底：market_daily_kline（新表）最新交易日（trade_cal 异常时仍可用）
+            # 但必须校验"陈旧度"：如果新表最新日距离今天 > 7 个自然日，
+            # 说明增量任务停摆，继续用旧数据算 kline_stats 等于产出"贴新日期标签的脏数据"。
             # → 改为 fail-loud：返回 None 让上层 main() 退出。
             row = conn.execute(
-                "SELECT trade_date FROM daily_kline ORDER BY trade_date DESC LIMIT 1"
+                "SELECT MAX(trade_date) AS trade_date FROM market_daily_kline"
             ).fetchone()
             if row:
                 latest = row["trade_date"] if hasattr(row, "__getitem__") else row[0]
@@ -681,9 +680,9 @@ def fetch_and_store_daily(pro, trade_date: str = None, name_map: dict = None) ->
                     stale_days = 0
                 if stale_days > 7:
                     logger.error(
-                        f"daily_kline 最新日 {latest_norm} 距今 {stale_days} 天，"
+                        f"market_daily_kline 最新日 {latest_norm} 距今 {stale_days} 天，"
                         f"判定数据 stale；拒绝用旧数据算 kline_stats（避免产出脏统计）。"
-                        f"请先排查 upsert_daily_kline 是否成功写入。"
+                        f"请先排查增量任务是否成功写入新表。"
                     )
                     return None
                 logger.warning(f"trade_cal/Tushare 均不可用，最终兜底到 DB 最新日 {latest} (stale {stale_days}d ≤7d 可接受)")
