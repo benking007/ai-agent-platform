@@ -315,9 +315,12 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         if role is None and "role" in (mock_ask.call_args[1] or {}):
             role = mock_ask.call_args[1]["role"]
         self.assertEqual(role, "executor")
-        self.assertEqual(kwargs.get("tools_allowlist"), [])
+        allow = kwargs.get("tools_allowlist") or []
+        self.assertIn("quote_a_realtime", allow)
+        self.assertIn("read_snapshot_file", allow)
+        self.assertNotIn("fin_data_query", allow)
         self.assertIn("已提供数据快照(JSON)：", prompt)
-        self.assertIn("请基于快照分析，禁止重复抓取", prompt)
+        self.assertIn("以快照为主", prompt)
         self.assertIn("000426.SZ", prompt)
 
     @patch("app.scripts_runner.write_artifact")

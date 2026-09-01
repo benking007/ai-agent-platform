@@ -211,7 +211,7 @@ def invoke_agent(
 
     ``role`` 空/None → invest（对齐原先不传 ``--role``）。
     creator 未指定时 backend 默认 flash（原 --role creator 行为）。
-    executor 默认开只读行情面（提示词任务可取数）；有快照/润色时由调用方收窄。
+    executor 默认开只读行情面：有快照则补数，无快照则按策略取数。
     """
     from .automation_policy import AUTOMATION_PROMPT_FETCH_TOOLS, budget_for_emit
 
@@ -953,12 +953,14 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
     return int(run_id)
 
 
-EXECUTOR_DATA_HINT = (
-    "【取数提示】未提供预取快照。请用只读行情/基本面工具（quote_* / kline_* / "
-    "fina_* / fund_* / news / announcements 等）取完判断所需数据后立即停止。"
-    "不要调用 list_skills、read_skill、fin_data_query、web_search、web_fetch。"
-    "不要创建或修改任务。"
-)
+def _executor_data_hint(*, has_snapshot: bool, fetch: str = "") -> str:
+    from .automation_policy import executor_data_hint
+
+    return executor_data_hint(has_snapshot=has_snapshot, fetch=fetch)
+
+
+# 兼容旧引用：无快照时的默认取数提示。
+EXECUTOR_DATA_HINT = _executor_data_hint(has_snapshot=False)
 
 
 def compose_final_prompt(task: dict) -> str:
@@ -1358,23 +1360,30 @@ def run_automation_task(
         extra = (extra_prompt or "").strip()
         if extra:
             prompt = f"{prompt}\n\n{extra}"
-        # 数据快照：预取行情落盘，提示词只给文件路径；失败回退旧的数据提示
-        snapshot_inj = _try_snapshot_injection(task, run_id)
-        prompt = (
-            f"{prompt}\n\n{snapshot_inj}"
-            if snapshot_inj
-            else f"{prompt}\n\n{EXECUTOR_DATA_HINT}"
-        )
+        # 数据快照：预取成功则以快照为主并允许按策略补数；失败则直接按策略取数
         spec = resolve_spectrum(None, task)
-        from .automation_policy import executor_tools_for
+        snapshot_inj = _try_snapshot_injection(task, run_id)
+        from .automation_policy import executor_data_hint, executor_tools_for
 
+        if snapshot_inj:
+            prompt = (
+                f"{prompt}\n\n{snapshot_inj}\n\n"
+                f"{executor_data_hint(has_snapshot=True, fetch=spec.get('fetch'))}"
+            )
+        else:
+            prompt = (
+                f"{prompt}\n\n"
+                f"{executor_data_hint(has_snapshot=False, fetch=spec.get('fetch'))}"
+            )
         result = invoke_agent(
             prompt,
             backend="flash",
             role="executor",
             user_id=uid,
             emit=spec.get("emit"),
-            tools_allowlist=executor_tools_for(prompt_track=True),
+            tools_allowlist=executor_tools_for(
+                has_snapshot=bool(snapshot_inj), fetch=spec.get("fetch")
+            ),
         )
         obs_tool_names = list(result.get("tool_names") or [])
         obs_fetch_calls = int(result.get("fetch_calls") or 0)

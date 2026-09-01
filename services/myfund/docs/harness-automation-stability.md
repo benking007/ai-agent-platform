@@ -126,7 +126,7 @@ scheduler 30s tick
         是 → pipeline 脚本（tasksdk，stdout 一行 JSON）
               → snapshot.hit / judge
               → 未命中：silent（不推送、不扣点）
-              → 命中且 needs_harness：executor 只读快照写结论
+              → 命中且 needs_harness：executor 以快照为主，按策略补数后写结论
               → 命中且纯脚本：_render_template
         否 → 纯 LLM executor（预取快照路径或 EXECUTOR_DATA_HINT）
               → distill 产物 → ask_user / proposal / success / failed
@@ -222,11 +222,11 @@ tick 内 `Semaphore(4)` + `to_thread(run_automation_task)`。30s 一拍，重启
 ### P0 — 先让无人值守可预测
 
 1. **切开 Chat harness 与 Automation harness 的工具白名单**  
-   - 脚本轨 `needs_harness`：空白名单，只润色已有快照。  
-   - **提示词-only（W2/W4）**：始终开放只读行情与基本面（quote/kline/fina/fund/news）；预取快照只是加速，不锁工具面。禁止 skill / `fin_data_query` / 联网探索。  
-   - 非提示词轨且已预取快照：只开 `read_snapshot_file`。  
+   - 自动化 executor 始终开放只读行情与基本面（quote/kline/fina/fund/news），禁止 skill / `fin_data_query` / 联网探索。  
+   - **有快照**：以快照为主，再按策略用工具补取缺失字段，便于分析。  
+   - **无快照**：直接按策略用工具取数并分析。  
    - invest / deep research 保持宽工具面。  
-   **收益**：无人值守不再乱探索；纯提示词任务仍能取数做分析。
+   **收益**：无人值守不再乱探索；有快照不锁死补数，纯提示词任务也能分析。
 
 2. **（已取消）不要再实现 `FETCH_GUARD_LIMIT`**  
    以 `agent_runtime` 的 loop_guard / DEDUP 为准；观测文档已对齐代码。

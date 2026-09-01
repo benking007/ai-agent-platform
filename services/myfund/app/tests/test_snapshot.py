@@ -125,7 +125,8 @@ class SnapshotInjectionTests(unittest.TestCase):
         self.assertIn("read_snapshot_file", text)
         self.assertIn(str(path), text)
         self.assertIn("kline_daily", text)
-        self.assertIn("优先用 read_snapshot_file", text)
+        self.assertIn("有快照以快照为主", text)
+        self.assertIn("read_snapshot_file", text)
         self.assertIn("不要重复拉取", text)
         self.assertIn("只读行情/基本面", text)
         self.assertIn("max_chars", text)
@@ -138,6 +139,7 @@ class SnapshotInjectionTests(unittest.TestCase):
         text = build_snapshot_injection({"task_id": "no_such_task", "run_id": "1"})
         self.assertIn("尚无快照文件", text)
         self.assertIn("只读行情/基本面", text)
+        self.assertIn("以快照为主", text)
 
     def test_runner_injection_empty_until_files_exist(self):
         from app.automation_runner import _try_snapshot_injection

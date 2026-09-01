@@ -15,11 +15,10 @@ COMPUTE_VALUES = frozenset(
 JUDGE_VALUES = frozenset({"none", "script", "llm"})
 EMIT_VALUES = frozenset({"silent_if_miss", "always_report", "harness_rewrite"})
 
-# 脚本轨 needs_harness：快照已在 prompt 里，只润色、不再取数。
-HARNESS_POLISH_TOOLS: tuple[str, ...] = ()
-# LLM 轨已预取快照：只读快照文件。
+# 磁盘快照读取；有无快照都保留，便于优先读文件再补数。
 AUTOMATION_SNAPSHOT_TOOLS = ("read_snapshot_file",)
-# 提示词-only / 快照未命中：只读行情与基本面，禁止 skill / 泛查询 / 联网探索。
+# 只读行情与基本面；禁止 skill / 泛查询 / 联网探索。
+# 有快照时作补数面，无快照时作主取数面。有无快照不锁工具。
 AUTOMATION_PROMPT_FETCH_TOOLS = (
     "read_snapshot_file",
     "agim_now",
@@ -49,29 +48,51 @@ AUTOMATION_PROMPT_FETCH_TOOLS = (
     "watchlist_list",
     "watchlist_groups",
 )
-# 兼容旧名：无快照时的默认取数面。
+# 兼容旧名。
 AUTOMATION_EXECUTOR_TOOLS = AUTOMATION_PROMPT_FETCH_TOOLS
+# 兼容旧调用：不再表示「空白润色名单」。
+HARNESS_POLISH_TOOLS = AUTOMATION_PROMPT_FETCH_TOOLS
+
+
+def executor_data_hint(*, has_snapshot: bool, fetch: str = "") -> str:
+    """写入 executor 提示词的取数策略。有无快照只改这段话，不改工具面。"""
+    fetch_s = str(fetch or "").strip()
+    if fetch_s and fetch_s != "none":
+        need = f"策略 fetch={fetch_s} 仍需要的字段"
+    else:
+        need = "任务说明仍需要的字段"
+    banned = (
+        "不要调用 list_skills、read_skill、fin_data_query、web_search、web_fetch。"
+        "不要创建或修改任务。"
+    )
+    if has_snapshot:
+        return (
+            "【取数策略】已有快照，以快照为主；"
+            f"快照缺少或{need}，再用只读行情/基本面工具补取，便于分析。取够即停。"
+            + banned
+        )
+    return (
+        "【取数策略】无预取快照。"
+        f"直接按策略取数（{need}），用只读行情/基本面工具取完后立即分析。取够即停。"
+        + banned
+    )
 
 
 def executor_tools_for(
     *,
+    fetch: str = "",
     has_snapshot: bool = False,
     polish: bool = False,
     prompt_track: bool = False,
 ) -> list[str]:
-    """按执行场景选 executor 工具面。
+    """Executor 只读取数面。
 
-    - polish：脚本已出 hit/快照，只写人话。
-    - prompt_track：提示词-only（W2/W4），必须能取数；预取快照只是加速。
-    - has_snapshot：非提示词轨且预取成功，只读磁盘快照。
-    - 否则：开放只读行情/基本面（不含 fin_data_query / skill / web）。
+    有快照：快照为主，工具按策略补数。
+    无快照：直接按策略用工具取数再分析。
+    ``has_snapshot`` / ``polish`` / ``prompt_track`` 只保留调用兼容，不再锁死工具。
+    ``fetch`` 写入提示词策略，不在这里再切一份更窄的白名单（避免 W2 等分析缺新闻/财务）。
     """
-    if polish:
-        return list(HARNESS_POLISH_TOOLS)
-    if prompt_track:
-        return list(AUTOMATION_PROMPT_FETCH_TOOLS)
-    if has_snapshot:
-        return list(AUTOMATION_SNAPSHOT_TOOLS)
+    _ = (fetch, has_snapshot, polish, prompt_track)
     return list(AUTOMATION_PROMPT_FETCH_TOOLS)
 
 DATA_UNAVAILABLE = "数据源不可用"

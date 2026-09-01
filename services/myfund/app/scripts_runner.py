@@ -30,7 +30,10 @@ DEFAULT_TIMEOUT_SEC = 60
 DEFAULT_RETRY = 1
 FALLBACK_QUOTE_TIMEOUT_SEC = 8
 SNAPSHOT_HINT_PREFIX = "已提供数据快照(JSON)："
-SNAPSHOT_HINT_SUFFIX = "请基于快照分析，禁止重复抓取"
+SNAPSHOT_HINT_SUFFIX = (
+    "以快照为主；快照缺少或策略仍需要的字段再用只读工具补取，便于分析。"
+    "不要重复拉取快照已有的同类数据"
+)
 # 数据阶段：脚本名含这些关键词则允许行情备用源降级
 _DATA_STAGE_KEYWORDS = ("fetch", "quote", "market", "data", "snapshot")
 _TENCENT_QT_URL = "https://qt.gtimg.cn/q="
@@ -382,6 +385,13 @@ def _snapshot_hint(snapshot: dict) -> str:
     return f"{SNAPSHOT_HINT_PREFIX}{blob}，{SNAPSHOT_HINT_SUFFIX}"
 
 
+def _executor_allowlist(pkg: Optional[dict], task: Optional[dict]) -> list:
+    from .automation_policy import executor_tools_for, resolve_spectrum
+
+    spec = resolve_spectrum(pkg, task)
+    return executor_tools_for(has_snapshot=True, fetch=spec.get("fetch"))
+
+
 # 全持仓明细动辄上百条，直接注入会撑爆 executor 上下文、触发输出截断
 # （finish=length + content 空 → 「无 answer」误判失败）。LLM 只看聚合结果
 # 与前十大即可；明细由 compute_* 阶段消化，不需再传给模型。
@@ -516,15 +526,13 @@ def _run_executor_after_script_error(  # pylint: disable=too-many-arguments,too-
     prompt = _compose_script_error_prompt(
         task, extra_prompt, stage, error, snapshot_text
     )
-    from .automation_policy import HARNESS_POLISH_TOOLS
-
     role = str(pkg.get("harness_role") or "executor")
     result = invoke_agent(
         prompt,
         backend="flash",
         role=role,
         user_id=uid,
-        tools_allowlist=list(HARNESS_POLISH_TOOLS),
+        tools_allowlist=_executor_allowlist(pkg, task),
     )
     if not (result.get("ok") and result.get("answer")):
         return {
@@ -581,15 +589,13 @@ def _run_executor_after_judge_error(  # pylint: disable=too-many-arguments
     prompt = _compose_judge_error_prompt(task, extra_prompt, judge_error, judge_raw)
     if snapshot:
         prompt = f"{prompt}\n\n{_snapshot_hint(snapshot)}"
-    from .automation_policy import HARNESS_POLISH_TOOLS
-
     role = str(pkg.get("harness_role") or "executor")
     result = invoke_agent(
         prompt,
         backend="flash",
         role=role,
         user_id=uid,
-        tools_allowlist=list(HARNESS_POLISH_TOOLS),
+        tools_allowlist=_executor_allowlist(pkg, task),
     )
     if not (result.get("ok") and result.get("answer")):
         return {
@@ -1195,15 +1201,13 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         if extra:
             prompt = f"{prompt}\n\n{extra}"
         prompt = f"{prompt}\n\n{_snapshot_hint(snapshot)}"
-        from .automation_policy import HARNESS_POLISH_TOOLS
-
         role = str(pkg.get("harness_role") or "executor")
         result = invoke_agent(
             prompt,
             backend="flash",
             role=role,
             user_id=uid,
-            tools_allowlist=list(HARNESS_POLISH_TOOLS),
+            tools_allowlist=_executor_allowlist(pkg, task),
             emit=(obs_spectrum or {}).get("emit") or "harness_rewrite",
         )
         _absorb_obs(result)

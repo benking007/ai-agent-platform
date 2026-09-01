@@ -20,10 +20,9 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app.automation_policy import (  # noqa: E402
     AUTOMATION_PROMPT_FETCH_TOOLS,
-    AUTOMATION_SNAPSHOT_TOOLS,
     DATA_UNAVAILABLE,
-    HARNESS_POLISH_TOOLS,
     ai_explain_on_fail,
+    executor_data_hint,
     executor_tools_for,
     allows_llm_track,
     budget_for_emit,
@@ -88,22 +87,33 @@ class SpectrumPolicyTests(unittest.TestCase):
         self.assertIn("任务执行失败", format_failed_notify("boom"))
 
     def test_executor_tool_tiers(self):
-        self.assertEqual(executor_tools_for(polish=True), list(HARNESS_POLISH_TOOLS))
-        self.assertEqual(
-            executor_tools_for(has_snapshot=True), list(AUTOMATION_SNAPSHOT_TOOLS)
-        )
-        prompt_tools = executor_tools_for()
-        self.assertEqual(prompt_tools, list(AUTOMATION_PROMPT_FETCH_TOOLS))
-        self.assertIn("quote_a_realtime", prompt_tools)
-        self.assertIn("kline_a_daily", prompt_tools)
-        self.assertNotIn("fin_data_query", prompt_tools)
-        self.assertNotIn("web_search", prompt_tools)
-        self.assertNotIn("list_skills", prompt_tools)
-        # 提示词轨即使预取到了文件，也不能锁死取数，否则纯 prompt 任务无法分析
-        self.assertEqual(
-            executor_tools_for(has_snapshot=True, prompt_track=True),
-            list(AUTOMATION_PROMPT_FETCH_TOOLS),
-        )
+        # 有无快照、润色/提示词轨共用只读取数面：快照为主，策略需要时补数
+        for kwargs in (
+            {},
+            {"has_snapshot": True},
+            {"polish": True},
+            {"prompt_track": True},
+            {"has_snapshot": True, "fetch": "quote"},
+        ):
+            tools = executor_tools_for(**kwargs)
+            self.assertEqual(tools, list(AUTOMATION_PROMPT_FETCH_TOOLS))
+            self.assertIn("read_snapshot_file", tools)
+            self.assertIn("quote_a_realtime", tools)
+            self.assertIn("news", tools)
+            self.assertIn("fina_indicator", tools)
+            self.assertNotIn("fin_data_query", tools)
+            self.assertNotIn("web_search", tools)
+            self.assertNotIn("list_skills", tools)
+
+    def test_executor_data_hint_paths(self):
+        with_snap = executor_data_hint(has_snapshot=True, fetch="quote")
+        self.assertIn("以快照为主", with_snap)
+        self.assertIn("补取", with_snap)
+        self.assertIn("fetch=quote", with_snap)
+        no_snap = executor_data_hint(has_snapshot=False, fetch="funds")
+        self.assertIn("无预取快照", no_snap)
+        self.assertIn("直接按策略取数", no_snap)
+        self.assertIn("fetch=funds", no_snap)
 
     def test_sanitize_params_drops_unknown(self):
         out = sanitize_fix_params(
