@@ -117,11 +117,14 @@ class AskModelResolveTest(unittest.TestCase):
 
 class ChatModelPassthroughTest(unittest.TestCase):
     def test_normalize(self):
+        # 内建别名小写归一；自定义模型保留原大小写透传（model 表 key 可含大写）
         self.assertEqual(normalize_chat_model("pro"), "pro")
         self.assertEqual(normalize_chat_model("FLASH"), "flash")
         self.assertEqual(normalize_chat_model(None), "auto")
-        self.assertEqual(normalize_chat_model("vision"), "auto")
-        self.assertEqual(normalize_chat_model("nope"), "auto")
+        self.assertEqual(normalize_chat_model(""), "auto")
+        self.assertEqual(normalize_chat_model("vision"), "vision")
+        self.assertEqual(normalize_chat_model("nope"), "nope")
+        self.assertEqual(normalize_chat_model("glm-5.3-flash"), "glm-5.3-flash")
 
     def test_extract_model_from_log(self):
         log = "[myfund] diagnosis queued\n[myfund] model: pro\n"
@@ -161,13 +164,40 @@ class ChatApiModelTest(unittest.TestCase):
             )
         cls.headers = {"Authorization": f"Bearer {res.json()['token']}"}
 
-    def test_invalid_model_422(self):
+    def test_unknown_model_rejected(self):
+        # 自定义模型（含 vision）允许透传；不存在的模型返回 400
         res = self.client.post(
             "/api/chat",
             headers=self.headers,
-            json={"message": "分析下600519", "model": "vision"},
+            json={"message": "分析下600519", "model": "不存在的模型"},
         )
-        self.assertEqual(res.status_code, 422, res.text)
+        self.assertEqual(res.status_code, 400, res.text)
+
+    def test_custom_model_passthrough(self):
+        # 自定义 model 值（model 表 key）不再被 Literal 422 拒绝；存在性校验 mock 通过
+        captured = {}
+
+        def fake_run(message, symbols=None, session_key=None, model="auto", **_kw):
+            captured["model"] = model
+            return {
+                "job_id": "20260901-fake-job-model",
+                "slug": "slug",
+                "log_path": "/tmp/fake.log",
+                "model": model,
+            }
+
+        with (
+            patch("app.chat.start_chat_job", side_effect=fake_run),
+            patch("app.llm._load_model", return_value={"key": "flash1"}),
+        ):
+            custom = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "分析下600519", "model": "flash1"},
+            )
+            self.assertEqual(custom.status_code, 202, custom.text)
+            self.assertEqual(custom.json()["model"], "flash1")
+            self.assertEqual(captured["model"], "flash1")
 
     def test_default_auto_and_explicit_pro(self):
         captured = {}

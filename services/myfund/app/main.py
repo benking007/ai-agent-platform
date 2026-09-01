@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """myfund 后端入口（FastAPI，端口 8010）。"""
 import asyncio
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -32,6 +33,44 @@ from .templates import router as templates_router
 from .fund_nav import router as fund_nav_router
 from .watchlist import router as watchlist_router
 from .watchlist import search_router as watchlist_search_router
+
+
+_CN_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$")
+_CN_TS_KEYS = frozenset(
+    {
+        "created_at",
+        "updated_at",
+        "started_at",
+        "finished_at",
+        "completed_at",
+        "sent_at",
+        "approved_at",
+        "last_run_at",
+        "build_started_at",
+        "occurred_at",
+        "created",
+        "updated",
+    }
+)
+
+
+def _annotate_cn_ts(value):
+    if isinstance(value, dict):
+        annotated = {}
+        for key, item in value.items():
+            if key in _CN_TS_KEYS and isinstance(item, str) and _CN_TS_RE.match(item):
+                annotated[key] = item + "+08:00"
+            else:
+                annotated[key] = _annotate_cn_ts(item)
+        return annotated
+    if isinstance(value, list):
+        return [_annotate_cn_ts(item) for item in value]
+    return value
+
+
+class CNJSONResponse(JSONResponse):
+    def render(self, content):
+        return super().render(_annotate_cn_ts(content))
 
 
 @asynccontextmanager
@@ -83,6 +122,7 @@ app = FastAPI(
     description="自选股 / 自选基金 + 诊断自动化 后端服务",
     version="0.1.0",
     lifespan=lifespan,
+    default_response_class=CNJSONResponse,
 )
 
 _MAINTENANCE_ALLOW_EXACT = frozenset(

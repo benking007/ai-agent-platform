@@ -22,8 +22,10 @@ import threading
 import time
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
+from datetime import time as datetime_time
 from typing import Literal, Optional
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 import jwt
@@ -34,13 +36,19 @@ from pydantic import BaseModel, Field, field_validator
 from . import config
 from .db import get_conn
 from .points import get_balance, get_user_point_summary, grant_signup
-from .uploads import AVATAR_MAX_BYTES, PUBLIC_AVATAR_URL, resolve_avatar_path, save_avatar_bytes
+from .uploads import (
+    AVATAR_MAX_BYTES,
+    PUBLIC_AVATAR_URL,
+    resolve_avatar_path,
+    save_avatar_bytes,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 user_router = APIRouter(prefix="/user", tags=["user"])
 
 _PBKDF2_ITERATIONS = 260_000  # 验收轮 A 修正：对齐 PRD 10.3「pbkdf2(sha256) ≥260000 迭代」
 _DEFAULT_PREFERENCES = {"theme": "light", "language": "zh"}
+_DEFAULT_TIMEZONE = "Asia/Shanghai"
 _AVATAR_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _TRANSACTION_FIELDS = (
@@ -367,6 +375,7 @@ class RegisterIn(BaseModel):
     password_confirm: Optional[str] = Field(default=None, min_length=6, max_length=128)
     captcha_id: Optional[str] = Field(default=None, max_length=128)
     captcha_text: Optional[str] = Field(default=None, max_length=16)
+    timezone: Optional[str] = Field(default=None, max_length=64)
 
 
 class LoginIn(BaseModel):
@@ -450,6 +459,7 @@ def _register_email(body: RegisterIn) -> JSONResponse:
             "password_hash": password_hash,
             "register_token": register_token,
             "expire": now + config.EMAIL_CODE_EXPIRE_SECONDS,
+            "timezone": body.timezone.strip() if body.timezone is not None else None,
         }
     _issue_email_code(
         email,
@@ -473,12 +483,24 @@ def _register_legacy(body: RegisterIn) -> JSONResponse:
     if not username:
         raise HTTPException(status_code=400, detail="用户名不能为空")
     password_hash = hash_password(body.password)
+    timezone_value = body.timezone.strip() if body.timezone is not None else None
     try:
         with get_conn() as conn:
-            cur = conn.execute(
-                "INSERT INTO user (username, password_hash) VALUES (?, ?)",
-                (username, password_hash),
-            )
+            if timezone_value is None:
+                cur = conn.execute(
+                    "INSERT INTO user (username, password_hash) VALUES (?, ?)",
+                    (username, password_hash),
+                )
+            else:
+                cur = conn.execute(
+                    "INSERT INTO user (username, password_hash, preferences) "
+                    "VALUES (?, ?, ?)",
+                    (
+                        username,
+                        password_hash,
+                        json.dumps({"timezone": timezone_value}, ensure_ascii=False),
+                    ),
+                )
             user_id = cur.lastrowid
             balance = grant_signup(user_id, conn=conn)
     except sqlite3.IntegrityError:
@@ -577,6 +599,9 @@ def register_verify(body: RegisterVerifyIn):
     if not _consume_email_code(email, "register"):
         raise HTTPException(status_code=400, detail="邮箱验证码错误或已过期")
     password_hash = pending["password_hash"]
+    preferences = dict(_DEFAULT_PREFERENCES)
+    if pending.get("timezone") is not None:
+        preferences["timezone"] = pending["timezone"]
     with _register_pending_lock:
         _register_pending_store.pop(email, None)
     username = email
@@ -584,9 +609,16 @@ def register_verify(body: RegisterVerifyIn):
     try:
         with get_conn() as conn:
             cur = conn.execute(
-                "INSERT INTO user (username, password_hash, email, display_name) "
-                "VALUES (?, ?, ?, ?)",
-                (username, password_hash, email, display_name),
+                "INSERT INTO user "
+                "(username, password_hash, email, display_name, preferences) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    username,
+                    password_hash,
+                    email,
+                    display_name,
+                    json.dumps(preferences, ensure_ascii=False),
+                ),
             )
             user_id = cur.lastrowid
             balance = grant_signup(user_id, conn=conn)
@@ -911,12 +943,27 @@ class PreferencesPatch(BaseModel):
     theme: Literal["light", "dark"] | None = None
     language: Literal["zh", "en"] | None = None
     agent_persona: Optional[str] = Field(default=None, max_length=2000)
+    timezone: Optional[str] = Field(default=None, max_length=64)
 
     @field_validator("theme", "language")
     @classmethod
     def _preference_value_must_not_be_null(cls, value: Optional[str]) -> str:
         if value is None:
             raise ValueError("偏好设置值不能为空")
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def _timezone_must_be_valid(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return value
+        value = value.strip()
+        if not value:
+            return ""
+        try:
+            ZoneInfo(value)
+        except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError("时区无效") from exc
         return value
 
 
@@ -1001,6 +1048,21 @@ def _parse_preferences(raw: object) -> dict[str, object]:
             preferences["agent_persona"] = persona.strip() or None
         elif persona is None:
             preferences["agent_persona"] = None
+    if "timezone" in value:
+        raw_timezone = value.get("timezone")
+        if raw_timezone is None:
+            preferences["timezone"] = None
+        elif isinstance(raw_timezone, str):
+            raw_timezone = raw_timezone.strip()
+            if not raw_timezone:
+                preferences["timezone"] = ""
+            else:
+                try:
+                    ZoneInfo(raw_timezone)
+                except (TypeError, ValueError, ZoneInfoNotFoundError):
+                    pass
+                else:
+                    preferences["timezone"] = raw_timezone
     return preferences
 
 
@@ -1187,6 +1249,7 @@ def user_point_transactions(
     type: Literal["grant", "consume", "admin_adjust"] | None = Query(default=None),
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
+    timezone: Optional[str] = Query(default=None, max_length=64),
     min_points: int | None = Query(default=None, ge=0),
     max_points: int | None = Query(default=None, ge=0),
     page: int = Query(default=1, ge=1),
@@ -1198,6 +1261,25 @@ def user_point_transactions(
     if min_points is not None and max_points is not None and min_points > max_points:
         raise HTTPException(status_code=422, detail="min_points 不能大于 max_points")
 
+    resolved_timezone = timezone
+    if resolved_timezone is None:
+        resolved_timezone = _parse_preferences(user.get("preferences")).get("timezone")
+    timezone_name = (
+        str(resolved_timezone).strip()
+        if resolved_timezone is not None
+        else _DEFAULT_TIMEZONE
+    ) or _DEFAULT_TIMEZONE
+    try:
+        user_timezone = ZoneInfo(timezone_name)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        user_timezone = ZoneInfo(_DEFAULT_TIMEZONE)
+    server_timezone = ZoneInfo(_DEFAULT_TIMEZONE)
+
+    def _boundary(value: date) -> str:
+        return datetime.combine(
+            value, datetime_time.min, tzinfo=user_timezone
+        ).astimezone(server_timezone).strftime("%Y-%m-%d %H:%M:%S")
+
     where = ["user_id = ?"]
     args: list[object] = [int(user["id"])]
     if type is not None:
@@ -1205,10 +1287,10 @@ def user_point_transactions(
         args.append(type)
     if date_from is not None:
         where.append("created_at >= ?")
-        args.append(date_from.isoformat())
+        args.append(_boundary(date_from))
     if date_to is not None:
         where.append("created_at < ?")
-        args.append((date_to + timedelta(days=1)).isoformat())
+        args.append(_boundary(date_to + timedelta(days=1)))
     if min_points is not None:
         where.append("ABS(delta) >= ?")
         args.append(min_points)

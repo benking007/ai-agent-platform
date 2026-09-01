@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -192,6 +193,127 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         ):
             text = await invoke_tool("web_quote", {"symbol": "AAPL", "market": "US"})
         self.assertIn("上游", text)
+
+    async def test_kline_local_data_is_preferred(self):
+        rows = [{"trade_date": "2026-08-31", "close": 12.3}]
+        local_data = {"complete": True, "rows": rows}
+        with patch.object(
+            at, "_fin_get", new=AsyncMock(return_value=local_data)
+        ) as mocked:
+            text = await invoke_tool(
+                "kline_a_daily",
+                {
+                    "symbol": "002155",
+                    "period": "1d",
+                    "fq": 2,
+                    "start_date": "2026-01-01",
+                    "end_date": "2026-08-31",
+                },
+            )
+
+        mocked.assert_awaited_once_with(
+            "/api/v1/xtick/kline-local",
+            {
+                "symbol": "002155",
+                "period": "1d",
+                "fq": 2,
+                "start_date": "2026-01-01",
+                "end_date": "2026-08-31",
+                "limit": 120,
+            },
+        )
+        payload = json.loads(text)
+        self.assertEqual(payload["source"], "/api/v1/xtick/kline-local")
+        self.assertTrue(payload["complete"])
+        self.assertEqual(payload["rows"], rows)
+
+    async def test_kline_local_empty_falls_back_to_xtick(self):
+        rows = [{"trade_date": "2026-08-31", "close": 12.3}]
+        with patch.object(
+            at,
+            "_fin_get",
+            new=AsyncMock(
+                side_effect=[
+                    {"complete": True, "rows": []},
+                    {"rows": rows},
+                ]
+            ),
+        ) as mocked:
+            text = await invoke_tool(
+                "kline_a_daily",
+                {
+                    "symbol": "002155",
+                    "start_date": "2026-01-01",
+                    "end_date": "2026-08-31",
+                },
+            )
+
+        self.assertEqual(mocked.await_count, 2)
+        self.assertEqual(mocked.await_args_list[0].args[0], "/api/v1/xtick/kline-local")
+        self.assertEqual(
+            mocked.await_args_list[1].args[0], "/api/v1/xtick/kline-market"
+        )
+        payload = json.loads(text)
+        self.assertEqual(payload["source"], "/api/v1/xtick/kline-market")
+        self.assertEqual(payload["rows"], rows)
+
+    async def test_kline_local_error_falls_back_to_xtick(self):
+        rows = [{"trade_date": "2026-08-31", "close": 12.3}]
+        with (
+            patch.object(
+                at,
+                "_fin_get",
+                new=AsyncMock(
+                    side_effect=[
+                        RuntimeError("local unavailable"),
+                        {"rows": rows},
+                    ]
+                ),
+            ) as mocked,
+            patch.object(at.logger, "warning") as warning,
+        ):
+            text = await invoke_tool(
+                "kline_a_daily",
+                {
+                    "symbol": "002155",
+                    "start_date": "2026-01-01",
+                    "end_date": "2026-08-31",
+                },
+            )
+
+        self.assertEqual(mocked.await_count, 2)
+        self.assertTrue(warning.called)
+        self.assertIn("kline-local", str(warning.call_args))
+        payload = json.loads(text)
+        self.assertEqual(payload["source"], "/api/v1/xtick/kline-market")
+        self.assertEqual(payload["rows"], rows)
+
+    async def test_kline_local_derives_start_date_and_passes_limit(self):
+        end_date = "2026-09-01"
+        expected_start = (
+            date.fromisoformat(end_date) - timedelta(days=240)
+        ).isoformat()
+        local_data = {"complete": True, "rows": [{"trade_date": "2026-08-31"}]}
+        with patch.object(
+            at, "_fin_get", new=AsyncMock(return_value=local_data)
+        ) as mocked:
+            await invoke_tool(
+                "kline_a_daily",
+                {"symbol": "002155", "limit": 200, "end_date": end_date},
+            )
+
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/xtick/kline-local")
+        self.assertEqual(
+            mocked.await_args.args[1],
+            {
+                "symbol": "002155",
+                "period": "1d",
+                "fq": 1,
+                "start_date": expected_start,
+                "end_date": end_date,
+                "limit": 200,
+            },
+        )
 
 
 class TestCompact(unittest.TestCase):

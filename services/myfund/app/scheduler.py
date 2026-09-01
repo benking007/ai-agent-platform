@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """自动化调度：asyncio 后台循环，每 30s 扫描 enabled 任务。
 
-无 APScheduler。时区按服务器本地（Asia/Shanghai）。
+无 APScheduler。存储与调度比较使用服务器本地（Asia/Shanghai），日历型任务按任务时区计算。
 纯函数 next_run_for(task_row, last_run_at, now=None) 可单测。
 """
 from __future__ import annotations
@@ -10,11 +10,15 @@ import asyncio
 import logging
 import re
 from datetime import datetime, timedelta
+from datetime import time as datetime_time
 from typing import Any, Optional, Union
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import config
 
 logger = logging.getLogger("myfund.scheduler")
+_DEFAULT_TIMEZONE = "Asia/Shanghai"
+_SERVER_TIMEZONE = ZoneInfo(_DEFAULT_TIMEZONE)
 
 _INTERVAL_RE = re.compile(
     r"^(\d+)\s*(s|sec|secs|m|min|mins|h|hr|hrs|d|day|days)$",
@@ -120,21 +124,50 @@ def _cron_dow_ok(dt: datetime, allowed: Optional[set[int]]) -> bool:
     return cron_sun0 in allowed or (cron_sun0 == 0 and 7 in allowed)
 
 
+def _resolve_timezone(raw: Any) -> str:
+    value = str(raw).strip() if raw is not None else _DEFAULT_TIMEZONE
+    value = value or _DEFAULT_TIMEZONE
+    try:
+        ZoneInfo(value)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        return _DEFAULT_TIMEZONE
+    return value
+
+
 def _next_clock(
     now: datetime,
     hour: int,
     minute: int,
     last: Optional[datetime],
     dow_allowed: Optional[set[int]] = None,
+    tz: str = _DEFAULT_TIMEZONE,
 ) -> datetime:
-    candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    task_timezone = ZoneInfo(_resolve_timezone(tz))
+    local_now = now.replace(tzinfo=None).replace(tzinfo=_SERVER_TIMEZONE).astimezone(
+        task_timezone
+    )
+
+    def _candidate_for(local_date):
+        local_candidate = datetime.combine(
+            local_date,
+            datetime_time(hour, minute),
+            tzinfo=task_timezone,
+        )
+        server_candidate = local_candidate.astimezone(_SERVER_TIMEZONE).replace(tzinfo=None)
+        return local_candidate, server_candidate
+
+    candidate_local, candidate = _candidate_for(local_now.date())
+
+    def _advance_one_day():
+        return _candidate_for(candidate_local.date() + timedelta(days=1))
+
     if last is not None and last >= candidate:
-        candidate = candidate + timedelta(days=1)
+        candidate_local, candidate = _advance_one_day()
     guard = 0
-    while not _cron_dow_ok(candidate, dow_allowed) or (
+    while not _cron_dow_ok(candidate_local, dow_allowed) or (
         last is not None and last >= candidate
     ):
-        candidate = candidate + timedelta(days=1)
+        candidate_local, candidate = _advance_one_day()
         guard += 1
         if guard > 14:
             break
@@ -152,9 +185,10 @@ def next_run_for(
     interval: '30m' / '1h' 等；无 last 则立即到期（返回 now）
     cron: 'MM HH * * *' 或 'MM HH * * DOW'，按分钟匹配
     """
+    row = _as_mapping(task_row)
+    task_timezone = _resolve_timezone(row.get("timezone"))
     now = (now or datetime.now()).replace(tzinfo=None)
     last = parse_dt(last_run_at)
-    row = _as_mapping(task_row)
     kind = (row.get("schedule_type") or "").strip()
     value = (row.get("schedule_value") or "").strip()
 
@@ -162,7 +196,7 @@ def next_run_for(
         hm = parse_daily_hm(value)
         if hm is None:
             return None
-        return _next_clock(now, hm[0], hm[1], last)
+        return _next_clock(now, hm[0], hm[1], last, tz=task_timezone)
 
     if kind == "interval":
         delta = parse_interval(value)
@@ -177,7 +211,7 @@ def next_run_for(
         if parsed is None:
             return None
         minute, hour, dow = parsed
-        return _next_clock(now, hour, minute, last, dow)
+        return _next_clock(now, hour, minute, last, dow, tz=task_timezone)
 
     return None
 

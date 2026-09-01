@@ -98,28 +98,10 @@ WRAPUP_INSTRUCTION = (
     "2) 在结论开头说明本次分析受限的原因（如行情数据源暂时不可用）；"
     "3) 给出明确的后续建议（何时重试、可替代查看方式）。"
 )
-# 取数守卫：取数类工具累计调用达到 FETCH_GUARD_LIMIT 后，
-# **同一轮剩余取数立即短路**（返回 FETCH_BLOCKED_NOTICE，不执行），
-# 并立刻注入 FETCH_GUARD_INSTRUCTION（下一轮模型可见）。只注入一次。
-# 防深度思考模型在「数据看似不全」时反复分片重拉同一区间（曾致 executor 180s 超时）。
-FETCH_GUARD_LIMIT = 4
-FETCH_GUARD_INSTRUCTION = (
-    "已获取多轮行情/财务数据，数据量足以完成本任务分析（技术指标计算只需最近约 60 个交易日收盘价）。"
-    "**立即停止调用任何取数工具**（行情/K线/报价/财务/资讯类），基于现有数据完成分析并输出结论。"
-    "若个别日期缺失，按现有数据计算并注明缺失，禁止反复重拉同一区间。"
-)
-FETCH_BLOCKED_NOTICE = (
-    "[取数已禁止] 取数守卫已触发：数据足以完成分析。"
-    "请立即停止调用取数工具，基于现有数据输出结论；个别日期缺失请注明。"
-)
 LLM_TIMEOUT_INSTRUCTION = (
     "上一轮模型调用超时。请立即停止继续长思考/取数，基于已有信息输出结论。"
 )
 CANCELLED_NOTICE = "[已取消] 墙钟超时，本轮剩余工具未执行。"
-_FETCH_TOOL_RE = re.compile(
-    r"kline|quote|daily|realtime|dossier|fin_data|news|price|trade|web_quote",
-    re.I,
-)
 # fin-data / 外部数据源连接级故障标记（用于上游不可达独立计数，不依赖结果签名）
 UPSTREAM_DOWN_MARKERS = (
     "fin-data 上游不可达",
@@ -231,6 +213,7 @@ class AgentResult:
     tool_calls: list[str] = field(default_factory=list)
     finish_reason: str = ""
     error: str | None = None
+    # 兼容 automation_runner 的运行观测；运行时不再统计取数次数，始终使用默认值 0。
     fetch_calls: int = 0
     llm_round_ms: list[float] = field(default_factory=list)
 
@@ -265,6 +248,20 @@ def _resolve_max_tokens(backend_key: str) -> int:
     except Exception:  # noqa: BLE001 - 表缺失/读取失败时回落默认值
         logger.debug("resolve max_tokens from model table failed", exc_info=True)
     return _output_cap(backend_key)
+
+
+def _resolve_llm_timeout(backend_key: str) -> float:
+    """单轮 LLM 超时解析：model 表字段（admin 可配）> 默认值。"""
+    try:
+        from .llm import _load_model
+
+        row = _load_model(backend_key)
+        value = row.get("timeout_sec") if isinstance(row, dict) else None
+        if value and float(value) > 0:
+            return float(value)
+    except Exception:  # noqa: BLE001 - 表缺失/读取失败时回落默认值
+        logger.debug("resolve llm timeout from model table failed", exc_info=True)
+    return 60.0
 
 
 def _build_system_prompt(
@@ -1024,7 +1021,6 @@ def _failed_result(
     message: str,
     finish_reason: str,
     on_event: EventCallback | None = None,
-    fetch_calls: int = 0,
     llm_round_ms: list[float] | None = None,
 ) -> AgentResult:
     _emit(events, "error", message, on_event=on_event)
@@ -1035,7 +1031,6 @@ def _failed_result(
         tool_calls=tool_names,
         finish_reason=finish_reason,
         error=message,
-        fetch_calls=fetch_calls,
         llm_round_ms=list(llm_round_ms or []),
     )
 
@@ -1122,6 +1117,7 @@ async def run_agent(
     # 不让 chat_completion 收到 None（避免 API 端静默默认 4096）
     max_tokens = max_tokens if max_tokens is not None else _resolve_max_tokens(effective_key)
     max_rounds = max(1, int(max_iter))
+    single_llm_timeout = _resolve_llm_timeout(effective_key)
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     messages.extend(_prepare_history(history))
@@ -1139,8 +1135,6 @@ async def run_agent(
     upstream_streak = 0
     empty_streak = 0
     wrapup_injected = False
-    fetch_calls = 0
-    fetch_guard_injected = False
     llm_timeout_injected = False
     llm_round_ms: list[float] = []
 
@@ -1156,7 +1150,6 @@ async def run_agent(
             tool_calls=tool_names,
             finish_reason=finish_reason,
             error=error,
-            fetch_calls=fetch_calls,
             llm_round_ms=list(llm_round_ms),
         )
 
@@ -1168,20 +1161,7 @@ async def run_agent(
             message,
             finish_reason,
             on_event=on_event,
-            fetch_calls=fetch_calls,
             llm_round_ms=llm_round_ms,
-        )
-
-    def _inject_fetch_guard_now() -> None:
-        nonlocal fetch_guard_injected
-        if fetch_guard_injected:
-            return
-        fetch_guard_injected = True
-        messages.append({"role": "system", "content": FETCH_GUARD_INSTRUCTION})
-        logger.warning(
-            "fetch guard injected role=%s fetch_calls=%s",
-            role_key,
-            fetch_calls,
         )
 
     def _emit_loop_guard(
@@ -1217,9 +1197,6 @@ async def run_agent(
                 return _fail("执行已取消（墙钟超时）", "cancelled")
             _manage_context(messages)
             llm_started = time.monotonic()
-            single_llm_timeout = float(
-                getattr(config, "SINGLE_LLM_TIMEOUT_SEC", 60) or 60
-            )
             try:
                 resp = await asyncio.wait_for(
                     chat_completion(
@@ -1308,20 +1285,9 @@ async def run_agent(
             for call in calls:
                 name = call["function"]["name"]
                 tool_names.append(name)
-                is_fetch = bool(_FETCH_TOOL_RE.search(name))
-                if is_fetch:
-                    fetch_calls += 1
                 cancelled = _cancel_requested(context)
-                # 轮内即拦：达到上限后本轮剩余取数短路；墙钟取消时剩余工具也短路。
-                block_fetch = is_fetch and (
-                    fetch_guard_injected or fetch_calls > FETCH_GUARD_LIMIT
-                )
-                if block_fetch or cancelled:
-                    if block_fetch:
-                        _inject_fetch_guard_now()
-                    result_text = (
-                        CANCELLED_NOTICE if cancelled else FETCH_BLOCKED_NOTICE
-                    )
+                if cancelled:
+                    result_text = CANCELLED_NOTICE
                     _emit(
                         events,
                         "tool",
@@ -1363,8 +1329,6 @@ async def run_agent(
                         "content": _compact_series_json(result_text) or result_text,
                     }
                 )
-                if is_fetch and fetch_calls >= FETCH_GUARD_LIMIT:
-                    _inject_fetch_guard_now()
             if live_round:
                 # 分类：故障（上游不可达）> 全空结果（正常业务）> 正常结果签名比对
                 non_empty_previews = [
@@ -1403,9 +1367,6 @@ async def run_agent(
                     guard = _emit_loop_guard(LOOP_GUARD_ANSWER)
                     if guard is not None:
                         return guard
-            # 取数守卫：本轮已达上限则立刻注入（兼容轮末兜底；只注入一次）
-            if fetch_calls >= FETCH_GUARD_LIMIT:
-                _inject_fetch_guard_now()
         answer = clean_answer(last_content)
         if tool_names and '{"ask_user"' not in (last_content or ""):
             _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)

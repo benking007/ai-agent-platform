@@ -226,10 +226,7 @@ HTTP_FALLBACK_BUDGET = float(os.getenv("MYFUND_HTTP_FALLBACK_BUDGET", "30"))
 AUTOMATION_AGENT_TIMEOUT_SEC = float(
     os.getenv("MYFUND_AUTOMATION_AGENT_TIMEOUT_SEC", "180")
 )
-# 单轮 chat_completion 独立超时（秒）。与 model.timeout_sec 取较小者生效：
-# model 表可能配得很大，思考链会吃光 180s 墙钟；这里把单轮 LLM 封顶。
-SINGLE_LLM_TIMEOUT_SEC = float(os.getenv("MYFUND_SINGLE_LLM_TIMEOUT_SEC", "60"))
-# executor 工具轮上限。依据：180s 墙钟 / 单轮 LLM 预算 60s ≈ 3 轮纯思考；
+# executor 工具轮上限。墙钟总超时由 AUTOMATION_AGENT_TIMEOUT_SEC 控制，单轮 LLM 超时由 model.timeout_sec 控制；
 # 工具轮通常更快，给 24 轮避免无收敛死循环占满墙钟（原 max_iter=100 远超墙钟）。
 AUTOMATION_EXECUTOR_MAX_ITER = int(
     os.getenv("MYFUND_AUTOMATION_EXECUTOR_MAX_ITER", "24")

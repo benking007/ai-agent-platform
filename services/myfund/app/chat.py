@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from typing import Any, List, Literal, Optional, Union
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -37,8 +38,8 @@ from .db import (
     get_latest_chat_job,
     insert_chat_job,
 )
-from .session_store import default_store
 from .points import get_balance, normalize_usage
+from .session_store import default_store
 from .uploads import (
     apply_attachments,
     attachments_have_image,
@@ -62,9 +63,10 @@ class ChatIn(BaseModel):
     # （Pydantic 自动校验），避免超长 prompt 打爆 harness / 拖垮任务日志。
     # 仅附件、无正文时允许空 message（由 attachments 补齐标记）。
     message: str = Field(default="", max_length=8000)
-    model: Literal["pro", "flash", "auto"] = Field(
+    model: str = Field(
         default="auto",
-        description="分层模型：pro=deepseek-v4-pro / flash=deepseek-v4-flash / auto=有图片标记则 vision 否则 flash",
+        max_length=64,
+        description="支持内建分层模型及 model 表中的任意 key/backend；auto=有图片标记则 vision 否则 flash",
     )
     symbols: Optional[List[str]] = Field(
         default=None,
@@ -84,6 +86,13 @@ class ChatIn(BaseModel):
         default=None,
         max_length=1000,
         description="对上一轮 ask_user 澄清卡的点选/自定义回答",
+    )
+    auto_meta: Optional[dict] = Field(
+        default=None,
+        description=(
+            "自动化模板确认参数：schedule_type/schedule_value/timezone/task_type；"
+            "非法字段由服务端忽略"
+        ),
     )
 
     @model_validator(mode="after")
@@ -114,17 +123,125 @@ def format_ask_user_reply(answer: str, extra: str = "") -> str:
 CHAT_MODELS = frozenset({"pro", "flash", "auto"})
 CHAT_BACKENDS = frozenset({"pro", "flash", "auto", "vision"})
 
+# ``re.ASCII`` makes ``\b`` treat the Chinese task text after ``@auto`` as a
+# boundary too, while still rejecting ASCII identifiers such as ``@autonomous``.
+_AUTO_COMMAND_RE = re.compile(r"^@auto\b", re.IGNORECASE | re.ASCII)
+_AUTO_COMMAND_PREFIX_RE = re.compile(r"^@auto\b\s*", re.IGNORECASE | re.ASCII)
+_AUTO_META_SCHEDULE_TYPES = frozenset({"cron", "interval", "daily"})
+_AUTO_META_DAILY_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+_AUTO_META_INTERVAL_RE = re.compile(r"^[1-9]\d*[smhd]$", re.IGNORECASE)
+_AUTO_META_CRON_RE = re.compile(r"^[0-9*/?,\-]+(?:\s+[0-9*/?,\-]+){4}$")
+_AUTO_META_TASK_TYPES = frozenset(
+    {
+        "W1_WATCH_TIME",
+        "W2_WATCH_REASON",
+        "W3_CONDITION",
+        "W4_PORTFOLIO_REVIEW",
+        "W5_INDUSTRY_CHAIN",
+        "W6_SCHEDULED_REPORT",
+        "F1_EPS",
+        "F1_FUND_PREVIEW",
+        "F2_EST_ALERT",
+        "F3_LOOKTHROUGH",
+    }
+)
+
+
+def _normalize_auto_meta(auto_meta: Optional[dict]) -> Optional[dict]:
+    """只保留前端确认且可直接写入 proposal 的模板调度参数。"""
+    if not isinstance(auto_meta, dict):
+        return None
+    raw = auto_meta.get("template_schedule")
+    if not isinstance(raw, dict):
+        raw = auto_meta
+
+    schedule_type = raw.get("schedule_type")
+    schedule_value = raw.get("schedule_value")
+    if not isinstance(schedule_type, str) or not isinstance(schedule_value, str):
+        return None
+    schedule_type = schedule_type.strip().lower()
+    schedule_value = schedule_value.strip()
+    if schedule_type not in _AUTO_META_SCHEDULE_TYPES or not schedule_value:
+        return None
+    if len(schedule_value) > 256 or any(ord(ch) < 32 for ch in schedule_value):
+        return None
+
+    if schedule_type == "daily":
+        match = _AUTO_META_DAILY_RE.fullmatch(schedule_value)
+        if not match or int(match.group(1)) > 23 or int(match.group(2)) > 59:
+            return None
+        schedule_value = f"{int(match.group(1)):02d}:{int(match.group(2)):02d}"
+    elif schedule_type == "interval":
+        if not _AUTO_META_INTERVAL_RE.fullmatch(schedule_value):
+            return None
+        schedule_value = schedule_value.lower()
+    elif not _AUTO_META_CRON_RE.fullmatch(schedule_value):
+        return None
+
+    timezone = raw.get("timezone")
+    timezone = timezone.strip() if isinstance(timezone, str) else ""
+    if not timezone or len(timezone) > 64:
+        timezone = "Asia/Shanghai"
+    else:
+        try:
+            ZoneInfo(timezone)
+        except (TypeError, ValueError, ZoneInfoNotFoundError):
+            timezone = "Asia/Shanghai"
+
+    normalized = {
+        "schedule_type": schedule_type,
+        "schedule_value": schedule_value,
+        "timezone": timezone,
+    }
+    task_type = raw.get("task_type")
+    if isinstance(task_type, str):
+        task_type = task_type.strip()
+        if task_type in _AUTO_META_TASK_TYPES:
+            normalized["task_type"] = task_type
+    return normalized
+
+
+def _template_schedule_confirmation(auto_meta: Optional[dict]) -> str:
+    normalized = _normalize_auto_meta(auto_meta)
+    if not normalized:
+        return ""
+    lines = [
+        "模板预设："
+        f"schedule_type={normalized['schedule_type']} "
+        f"schedule_value={normalized['schedule_value']} "
+        f"timezone={normalized['timezone']}，直接采用或澄清确认",
+    ]
+    if normalized.get("task_type"):
+        lines.append(f"task_type={normalized['task_type']}")
+    return "\n\n" + "\n".join(lines)
+
+
+def parse_auto_command(prompt: str) -> tuple[str, Optional[str]]:
+    """解析消息开头的 ``@auto`` 命令，普通消息保持原文不变。"""
+    raw = "" if prompt is None else str(prompt)
+    stripped = raw.strip()
+    if not _AUTO_COMMAND_RE.match(stripped):
+        return raw, None
+    cleaned = _AUTO_COMMAND_PREFIX_RE.sub("", stripped, count=1).strip()
+    return cleaned, "auto"
+
 
 def normalize_chat_model(model: Optional[str]) -> str:
-    """前端/API 分层：仅 pro|flash|auto；非法或缺省回退 auto。"""
-    raw = str(model or "auto").strip().lower()
-    return raw if raw in CHAT_MODELS else "auto"
+    """前端/API 分层：支持内建别名及 model 表中的任意 key/backend。"""
+    raw = str(model or "").strip()
+    if not raw:
+        return "auto"
+    lowered = raw.lower()
+    return lowered if lowered in CHAT_MODELS else raw
 
 
 def normalize_backend(model: Optional[str]) -> str:
-    """已解析后端别名：允许 vision（含图强制路由后）。"""
-    raw = str(model or "auto").strip().lower()
-    return raw if raw in CHAT_BACKENDS else "auto"
+    """已解析后端别名：支持内建别名及 model 表中的任意 key/backend。"""
+    raw = str(model or "").strip()
+    if not raw:
+        return "auto"
+    lowered = raw.lower()
+    return lowered if lowered in CHAT_BACKENDS else raw
 
 
 def resolve_effective_model(
@@ -288,24 +405,33 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     image_paths: Optional[List[str]],
     history: Optional[List[dict]] = None,
     mode: Optional[str] = None,
+    auto_task: bool = False,
+    auto_meta: Optional[dict] = None,
 ) -> int:
     from .agent_orchestrator import run_deep_research, should_deep_research
+    from .agent_prompts import AUTO_TASK_HINT
     from .agent_runtime import AgentEvent, run_agent
     from .automation_runner import charge_llm_result
     from .jobs import _append_log
 
     prompt = message
+    if auto_task:
+        prompt += f"\n\n{AUTO_TASK_HINT}"
+    prompt += _template_schedule_confirmation(auto_meta)
     if symbols:
         prompt += f"\n\n关联标的: {', '.join(symbols)}"
     runtime_key = "flash" if model == "auto" else model
-    if mode in ("deep_research", "single"):
-        deep = mode == "deep_research"
+    requested_mode = str(mode or "").strip().lower()
+    if requested_mode in ("deep_research", "single"):
+        effective_mode = requested_mode
+        deep = effective_mode == "deep_research"
     else:
         deep = should_deep_research(prompt)
+        effective_mode = "deep_research" if deep else "single"
     _append_log(handle.log_path, "[myfund] diagnosis queued")
     _append_log(handle.log_path, f"job: {handle.job_id}")
     _append_log(handle.log_path, f"[myfund] model: {runtime_key}")
-    _append_log(handle.log_path, f"[myfund] mode: {'deep_research' if deep else 'single'}")
+    _append_log(handle.log_path, f"[myfund] mode: {effective_mode}")
     _append_log(handle.log_path, f"prompt: {prompt}")
 
     def on_event(ev: AgentEvent) -> None:
@@ -334,18 +460,17 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     on_event=on_event,
                 )
             else:
-                result = await run_agent(
-                    runtime_key,
-                    prompt,
-                    role="invest",
-                    persona=persona,
-                    symbols=symbols,
-                    image_paths=image_paths,
-                    history=history,
-                    context=ctx,
-                    max_iter=100,  # 金融分析（如 10 只基金穿透体检）需大量工具轮次，避免截断只剩开场白
-                    on_event=on_event,
-                )
+                agent_kwargs = {
+                    "role": "invest",
+                    "persona": persona,
+                    "symbols": symbols,
+                    "image_paths": image_paths,
+                    "history": history,
+                    "context": ctx,
+                    "max_iter": 100,
+                    "on_event": on_event,
+                }
+                result = await run_agent(runtime_key, prompt, **agent_kwargs)
         except Exception as exc:
             last_error = str(exc)[:400]
             logger.exception("chat agent crashed job=%s", handle.job_id)
@@ -422,6 +547,8 @@ def start_chat_job(
     image_paths: Optional[List[str]] = None,
     history: Optional[List[dict]] = None,
     mode: Optional[str] = None,
+    auto_meta: Optional[dict] = None,
+    auto_task: bool = False,
 ) -> dict:
     """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。
 
@@ -446,6 +573,8 @@ def start_chat_job(
             image_paths=image_paths,
             history=history,
             mode=mode,
+            auto_task=auto_task,
+            auto_meta=auto_meta,
         )
 
     try:
@@ -703,6 +832,15 @@ def _coerce_session_pk(conn, session_ref) -> Optional[int]:
     return int(row["id"]) if row is not None else None
 
 
+def _coerce_uuid_or_400(raw: Any) -> str:
+    """前端预生成（延迟创建）的 session_uuid：非法格式直接 400。"""
+    try:
+        parsed = uuid.UUID(str(raw).strip())
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(status_code=400, detail="session_id 格式非法")
+    return str(parsed)
+
+
 def _is_continue_message(message: str) -> bool:
     return bool(_CONTINUE_HINTS.search((message or "").strip()))
 
@@ -898,6 +1036,8 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     if not (seed_message or "").strip() and (body.ask_user_answer or "").strip():
         seed_message = body.ask_user_answer.strip()
     stored_message, has_image = apply_attachments(seed_message, att_payload, user["id"])
+    stored_message, command_marker = parse_auto_command(stored_message)
+    auto_task = command_marker == "auto"
     if not has_image:
         has_image = attachments_have_image(att_payload, user["id"])
     symbols_s = ",".join(body.symbols) if body.symbols else None
@@ -907,12 +1047,33 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     with get_conn() as conn:
         _ensure_chat_session_columns(conn)
         if body.session_id is not None:
-            row = _resolve_owned_session(conn, body.session_id, user["id"])
-            session_pk = int(row["id"])
-            session_uuid = _session_public_id(row)
-            history = _load_session_history(
-                conn, session_pk, session_uuid=session_uuid
-            )
+            try:
+                row = _resolve_owned_session(conn, body.session_id, user["id"])
+                session_pk = int(row["id"])
+                session_uuid = _session_public_id(row)
+                history = _load_session_history(
+                    conn, session_pk, session_uuid=session_uuid
+                )
+            except HTTPException:
+                # 前端「新任务」预生成 uuid 尚未落库（延迟创建：没说话不建档）。
+                # 未知但格式合法的 uuid → 按该 uuid 建档；非法格式 → 400。
+                session_uuid = _coerce_uuid_or_400(body.session_id)
+                cur = conn.execute(
+                    "INSERT INTO chat_session "
+                    "(user_id, session_uuid, job_id, message, symbols, status, "
+                    "name, is_pinned, is_archived, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, datetime('now'))",
+                    (
+                        user["id"],
+                        session_uuid,
+                        None,
+                        "",
+                        None,
+                        "pending",
+                        _default_session_name(stored_message or body.message),
+                    ),
+                )
+                session_pk = int(cur.lastrowid)
         else:
             session_uuid = str(uuid.uuid4())
             cur = conn.execute(
@@ -940,14 +1101,24 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
     with get_conn() as conn:
-        chat_mode, mode_extra = _resolve_session_mode(
-            conn, session_uuid, stored_message
-        )
+        chat_mode, mode_extra = _resolve_session_mode(conn, session_uuid, stored_message)
     if mode_extra:
         prompt_message = f"{prompt_message}{mode_extra}"
     chat_model = resolve_effective_model(
         body.model, stored_message, att_payload, user_id=user["id"]
     )
+    if chat_model.strip().lower() not in CHAT_BACKENDS:
+        from .llm import LLMError, _load_model
+
+        try:
+            _load_model(chat_model)
+        except LLMError as exc:
+            if exc.status_code in (403, 404):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"模型不存在或已禁用: {chat_model}",
+                ) from exc
+            raise
     persona = _agent_persona_from_user(user)
     from .agent_runtime import extract_image_paths
 
@@ -959,7 +1130,10 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         "image_paths": image_paths or None,
         "history": history or None,
         "mode": chat_mode,
+        "auto_task": auto_task,
     }
+    if body.auto_meta is not None:
+        diagnosis_kwargs["auto_meta"] = body.auto_meta
     if persona:
         diagnosis_kwargs["persona"] = persona
     result = start_chat_job(prompt_message, body.symbols, **diagnosis_kwargs)
@@ -1371,6 +1545,23 @@ def chat_sessions_list(user: dict = Depends(get_current_user)):
     return items
 
 
+@router.post("/api/chat/sessions", status_code=201)
+def chat_sessions_create(user: dict = Depends(get_current_user)):
+    """为当前用户创建一个空会话。"""
+    with get_conn() as conn:
+        _ensure_chat_session_columns(conn)
+        session_uuid = str(uuid.uuid4())
+        cur = conn.execute(
+            "INSERT INTO chat_session "
+            "(user_id, session_uuid, job_id, message, symbols, status, "
+            "name, is_pinned, is_archived, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, datetime('now'))",
+            (user["id"], session_uuid, None, "", None, "pending", None),
+        )
+        session_pk = int(cur.lastrowid)
+    return {"session_id": session_uuid, "id": session_pk}
+
+
 @router.patch("/api/chat/sessions/{session_id}")
 def chat_session_patch(
     body: ChatSessionPatch,
@@ -1477,12 +1668,22 @@ def chat_session_history(
         row = _resolve_owned_session(conn, session_id, user["id"])
         pk = int(row["id"])
         public_id = _session_public_id(row)
+        try:
+            latest_job = conn.execute(
+                "SELECT job_id FROM chat_job WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+                (public_id,),
+            ).fetchone()
+            job_id = latest_job["job_id"] if latest_job else None
+        except Exception:
+            job_id = None
+        if not job_id:
+            job_id = row["job_id"] if "job_id" in row.keys() else None
         stored = _session_store_messages(public_id, include_events=True)
         if stored:
             return {
                 "session_id": public_id,
                 "status": row["status"],
-                "job_id": row["job_id"],
+                "job_id": job_id,
                 "messages": [
                     {
                         "role": rec.get("role"),
@@ -1526,7 +1727,7 @@ def chat_session_history(
     return {
         "session_id": public_id,
         "status": row["status"],
-        "job_id": row["job_id"],
+        "job_id": job_id,
         "messages": messages,
     }
 
@@ -1706,8 +1907,8 @@ def _extract_payload_from_log(log_text: str) -> dict:
                 events = _compact_activity_events(obj["events"])
             usage = normalize_usage(obj.get("usage"))
             alias = obj.get("model")
-            if alias in CHAT_MODELS or alias == "vision":
-                model = alias
+            if isinstance(alias, str) and alias.strip() and len(alias) <= 64:
+                model = alias.strip()
     return {
         "answer": answer,
         "events": _compact_activity_events(events),

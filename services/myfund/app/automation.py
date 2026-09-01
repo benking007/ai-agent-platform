@@ -794,7 +794,22 @@ def list_automations(user: dict = Depends(get_current_user)):
             "SELECT * FROM automation_task WHERE user_id = ? ORDER BY id DESC",
             (user["id"],),
         ).fetchall()
-    return [_row_to_dict(r) for r in rows]
+        # 仅 6 小时内的 running 视为"执行中"：崩溃/超时残留（陈旧 running）不算，
+        # 避免前端永久显示执行中、执行按钮被长期禁用。
+        from .automation_runner import _now_local
+        from datetime import timedelta
+
+        cutoff = (_now_local() - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
+        executing_task_ids = {
+            r["task_id"]
+            for r in conn.execute(
+                "SELECT DISTINCT task_id FROM automation_run "
+                "WHERE user_id = ? AND status = 'running' "
+                "AND task_id IS NOT NULL AND started_at >= ?",
+                (user["id"], cutoff),
+            ).fetchall()
+        }
+    return [{**_row_to_dict(r), "executing": r["id"] in executing_task_ids} for r in rows]
 
 
 @router.post("", status_code=201)

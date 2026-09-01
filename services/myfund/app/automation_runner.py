@@ -82,8 +82,7 @@ def _distill_artifact(
 def _max_iter_for_role(role_key: str) -> int:
     """executor 与 180s 墙钟对齐；其它角色保持短循环。
 
-    依据：AUTOMATION_AGENT_TIMEOUT_SEC(180) / SINGLE_LLM_TIMEOUT_SEC(60) ≈ 3 轮纯 LLM；
-    工具轮更快，executor 上限 24（可配 AUTOMATION_EXECUTOR_MAX_ITER）。
+    executor 上限 24 由 AUTOMATION_EXECUTOR_MAX_ITER 控制，其它角色固定为 12。
     """
     if role_key == "executor":
         return max(1, int(getattr(config, "AUTOMATION_EXECUTOR_MAX_ITER", 24) or 24))
@@ -414,6 +413,23 @@ def is_task_running(task_id: int) -> bool:
         return task_id in _running
 
 
+def settle_stale_runs(task_id: int) -> None:
+    """新执行开始前，把该任务遗留的 running 记录收口为 failed。
+
+    覆盖进程崩溃 / 超时残留：保证同一任务任意时刻至多一条 running
+    记录（executing 标志不失真），且不会出现两个"执行中"并存。
+    """
+    finished = _now_text()
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE automation_run "
+            "SET status = 'failed', finished_at = COALESCE(finished_at, ?), "
+            "error = COALESCE(error, '执行中断：新的执行开始') "
+            "WHERE task_id = ? AND status = 'running'",
+            (finished, task_id),
+        )
+
+
 def _safe_artifact_stem(name: str) -> str:
     raw = (name or "任务").strip() or "任务"
     raw = re.sub(r"[\x00/\\]+", "_", raw)
@@ -622,9 +638,10 @@ def _write_run_observability(record: dict) -> None:
 
 SILENT_STATUS = "silent"
 SILENT_FALLBACK_STATUS = "failed"
-SILENT_ERROR = "条件未命中（silent）：无任务包命中/无产物，不视为成功"
+SILENT_ERROR = "条件未达成（silent）：无任务包命中/无产物，不视为成功"
 
 
+# 保留该兜底以兼容尚未放开 silent 的旧库/异常 CHECK 约束。
 def _fallback_silent_status(status: str, error: Optional[str]) -> tuple[str, Optional[str]]:
     if status != SILENT_STATUS:
         return status, error
@@ -896,7 +913,7 @@ _STATUS_LABEL = {
     "waiting_user": "待确认",
     "waiting_proposal": "待批准",
     "failed": "失败",
-    "silent": "未命中",
+    "silent": "未达成",
     "running": "运行中",
 }
 
@@ -1136,6 +1153,7 @@ def run_automation_task(
     """
     if not try_acquire_task(task_id):
         return {"skipped": True}
+    settle_stale_runs(task_id)
     started = _now_local()
     started_at = _now_text(started)
     output_path = None

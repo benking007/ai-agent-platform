@@ -1794,7 +1794,8 @@ async def load_nav_history(code: str, client: FundDataClient | None = None) -> d
 
     - 最新净值（nav）= 单位净值（对齐三方平台展示，非复权）
     - 日涨幅（change_pct）= 单位净值口径（(今-昨)/昨，对齐平台规则）；iFund 无 unit 时补 Tushare limit=8
-    - 区间收益率（ret_3m/6m/12m）= iFund 复权净值（adj_nav）口径；adj 缺失时用原始净值兜底
+    - 区间收益率（ret_3m/6m/12m）= **直读 fund_details**（蛋卷口径 return_3m/6m/1y，
+      2026-09-01 数据唯一性调整）；fund_details 缺失时回退 iFund 复权净值（adj_nav）自算兜底
     """
     client = client or FundDataClient()
     # Tushare 基金表统一用 .OF（to_of_code 会按 A 股规则给 519981 判成 .SH，导致 fund 接口查空）
@@ -1832,14 +1833,29 @@ async def load_nav_history(code: str, client: FundDataClient | None = None) -> d
                     rows.sort(key=lambda x: str(x.get("nav_date") or ""))
         except Exception:  # noqa: BLE001
             pass
-    # 区间收益：iFund 复权净值（adj_nav）最准；缺失时用 iFund 原始净值（raw）兜底。
+    # 区间收益（数据唯一性 2026-09-01）：直读 fund_details（蛋卷口径 return_3m/6m/1y）。
+    # fund_details 缺失该字段（蛋卷数据不全）时回退 iFund 复权净值（adj_nav）自算兜底；
     # 不再用 Tushare 分红数据做 C 平移近似（iFund 已有复权净值，无需该路径）。
-    raw_points = to_nav_points(rows)
-    adj_points = to_nav_points(rows, nav_field="adj_nav", fallback=())
-    if len(adj_points) >= 2:
-        rets = _period_returns(adj_points)
-    else:
-        rets = _period_returns(raw_points)
+    rets = {"ret_3m": None, "ret_6m": None, "ret_12m": None}
+    try:
+        detail = await client.ifund_detail(bare_code(code))
+        if isinstance(detail, dict):
+            from_detail = {
+                "ret_3m": _num(detail.get("return_3m")),
+                "ret_6m": _num(detail.get("return_6m")),
+                "ret_12m": _num(detail.get("return_1y")),
+            }
+            if any(v is not None for v in from_detail.values()):
+                rets = from_detail
+    except Exception:  # noqa: BLE001 - 直读失败回退自算
+        pass
+    if not any(v is not None for v in rets.values()):
+        raw_points = to_nav_points(rows)
+        adj_points = to_nav_points(rows, nav_field="adj_nav", fallback=())
+        if len(adj_points) >= 2:
+            rets = _period_returns(adj_points)
+        else:
+            rets = _period_returns(raw_points)
     return {
         "code": bare_code(code),
         "rows": rows,
