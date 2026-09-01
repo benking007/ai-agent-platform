@@ -1,7 +1,7 @@
 # myfund 自动化引导升级：卡片配置化 + 条件自定义 + 自选基金 3 卡
 
-> 日期：2026-08-30
-> 状态：方案已确认（全量实施）
+> 日期：2026-08-30（实施/验证 2026-08-31）
+> 状态：已实施完成（代码已提交）+ Lane C 验证通过（2026-08-31）
 > 上游：v4-pro 三策略设计（`PROJECTS/myfund-fund-automation-strategies.md`，归档于工作区）
 
 ## 一、需求
@@ -83,3 +83,43 @@
 - 场外 T+1：报告标「昨日披露净值 + 今日预估」
 - F2 权重 v1 等权（持有份额未知），预留 params.weights 二期
 - 通知 summarize 不得截断关键数字（阈值/百分比）
+
+## 七、实施与验证记录（2026-08-31）
+
+### 7.1 提交记录
+
+| commit | 说明 |
+|---|---|
+| `fix(automation) f1fbec0` | executor 截断修复（4 文件） |
+| `test(automation) 6c074a6` | f123_smoke.py |
+| `feat(automation) 2381f0d` | 配套收尾（18 文件） |
+| `test(myfund) 9fd356e` | 补录 24 个测试资产 |
+
+### 7.2 验证结果
+
+- 后端全量单测：57 模块 0 失败（~96s；已知 1 个 summarize 时序 flake，重跑可过）
+- 前端 build 通过，且与线上 health 哈希一致（`index-BVabCLFJ.js`）
+- 真实基金冒烟（000001 / 002963 / 018388），三者均走调度器触发真实 pipeline（scheduler → run_automation_task → scripts_runner → executor → notify）：
+  - F1_FUND_PREVIEW：success，产物 6067B
+  - F2_EST_ALERT：success，静默未触发（预期）
+  - F3_LOOKTHROUGH：success，产物 3184B
+
+### 7.3 实施中发现并修复的缺陷
+
+**缺陷**：executor 长报告输出被截断，误判「无 answer」。
+
+**根因（双重）**：
+1. 未显式传 `max_tokens` → DeepSeek 服务端默认 4096，长报告截断（`finish=length`）
+2. `deepseek-v4-flash` 为带推理模型（`reasoning_content`），思考消耗 max_tokens 预算，长输入时 `content` 被截断为空
+
+**修复**：
+- `run_agent` / `run_agent_sync` 支持 `max_tokens` 透传
+- executor 角色上限 8192（`_EXECUTOR_MAX_TOKENS`）
+- 快照注入 LLM 前裁剪全持仓明细（`_trim_snapshot_for_llm`，保留前 20 条）
+- `llm._build_body` 默认 `thinking={"type":"disabled"}`（`extra_config` 可覆盖）
+
+**效果**：修复后 executor 耗时 72s → 16s。另补 max_tokens 模型侧可配（fc34946）：run_agent 的 max_tokens=None 时按「model 表字段（admin 模型管理页可配）→ _output_cap 默认值」解析，绝不向 API 透传 None；DEFAULT_MODELS 预设 flash/vision=4096、pro=8192，seed 自动为已存在但 max_tokens 为空的默认模型行补默认值（当前生产库已补齐）。模型生成参数全面可配（eb009ea）：model 表新增 top_p/seed 列，DEFAULT_MODELS 预设 temperature（flash/vision 0.2、pro 0.3，金融分析低温区间）、top_p 0.9、seed 42，admin 面板可见可改；llm 请求体按「显式 > 表字段 > extra_config」带入 temperature/top_p/seed。
+
+### 7.4 遗留待办
+
+- git 历史清理（filter-repo，需授权）仍在待办。

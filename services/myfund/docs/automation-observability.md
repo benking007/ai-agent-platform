@@ -108,8 +108,8 @@ executor 跑过工具的示例：
 
 ### 4.2 单轮 LLM 超时
 
-- 常量：`SINGLE_LLM_TIMEOUT_SEC=60`（环境变量 `MYFUND_SINGLE_LLM_TIMEOUT_SEC`）
-- 实现：`asyncio.wait_for(chat_completion(...), timeout=60)`，**不改** `app/llm.py`
+- 单轮 LLM 超时 = model 表 timeout_sec（admin 可配，当前 300s）
+- 实现：`asyncio.wait_for(chat_completion(...), timeout=single_llm_timeout)`，值来自 model 表 `timeout_sec`，**不改** `app/llm.py`
 - 行为：首超 → 注入 `LLM_TIMEOUT_INSTRUCTION` 再给一轮；再超 → `finish_reason=llm_timeout`，invoke 视为失败并按既有重试/收尾
 
 ### 4.3 墙钟超时与孤儿线程
