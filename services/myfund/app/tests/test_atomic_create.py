@@ -145,7 +145,7 @@ class AtomicCreateTests(unittest.TestCase):
 
         with patch(
             "app.build_service._load_planner",
-            return_value=(fake_gen, lambda row: {"ok": True}),
+            return_value=(fake_gen, lambda row: {"planned": True}),
         ):
             run_build(tid)
 
@@ -172,7 +172,7 @@ class AtomicCreateTests(unittest.TestCase):
 
         with patch(
             "app.build_service._load_planner",
-            return_value=(real_gen, lambda row: {"ok": True}),
+            return_value=(real_gen, lambda row: {"planned": True}),
         ), patch("app.automation_runner.invoke_agent") as mock_ask:
             run_build(tid)
         mock_ask.assert_not_called()
@@ -199,7 +199,7 @@ class AtomicCreateTests(unittest.TestCase):
 
         with patch(
             "app.build_service._load_planner",
-            return_value=(fake_gen, lambda row: {"ok": True}),
+            return_value=(fake_gen, lambda row: {"planned": True}),
         ):
             run_build(tid)
         self.assertEqual(self._listed(tid)["status"], "active")
@@ -243,7 +243,7 @@ class AtomicCreateTests(unittest.TestCase):
 
         with patch(
             "app.build_service._load_planner",
-            return_value=(fake_gen, lambda row: {"ok": True}),
+            return_value=(fake_gen, lambda row: {"planned": True}),
         ):
             run_build(tid)
         self.assertEqual(self._listed(tid)["status"], "active")

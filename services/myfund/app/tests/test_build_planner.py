@@ -140,6 +140,7 @@ class PlanTaskPackageTests(unittest.TestCase):
         pkg = json.loads((dest / "task.json").read_text(encoding="utf-8"))
         self.assertEqual(pkg["pipeline"], ["fetch_quote.py", "compute_threshold.py"])
         self.assertFalse(pkg["needs_harness"])
+        self.assertEqual(pkg["spectrum"]["emit"], "silent_if_miss")
         self.assertEqual(pkg["timeout_sec"], 60)
         self.assertEqual(pkg["retry"], 1)
         self.assertEqual(pkg["params"]["symbol"], "000426.SZ")

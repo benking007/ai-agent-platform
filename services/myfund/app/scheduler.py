@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
+from collections import defaultdict
 from datetime import datetime, timedelta
 from datetime import time as datetime_time
 from typing import Any, Optional, Union
@@ -19,6 +21,48 @@ from . import config
 logger = logging.getLogger("myfund.scheduler")
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _SERVER_TIMEZONE = ZoneInfo(_DEFAULT_TIMEZONE)
+_breaker_fails = 0
+_breaker_open_until = 0.0
+
+
+def _breaker_threshold() -> int:
+    return max(1, int(getattr(config, "AUTOMATION_BREAKER_FAILS", 5) or 5))
+
+
+def _breaker_cooldown() -> float:
+    return float(getattr(config, "AUTOMATION_BREAKER_COOLDOWN_SEC", 120) or 120)
+
+
+def breaker_is_open() -> bool:
+    return time.monotonic() < _breaker_open_until
+
+
+def record_tick_result(result: Any) -> None:
+    """连续上游失败则打开熔断，本进程跳过后续 due。"""
+    global _breaker_fails, _breaker_open_until
+    if not isinstance(result, dict) or result.get("skipped"):
+        return
+    from .automation_policy import is_upstream_error
+
+    status = str(result.get("status") or "")
+    if status == "failed" and is_upstream_error(result.get("error")):
+        _breaker_fails += 1
+        if _breaker_fails >= _breaker_threshold():
+            _breaker_open_until = time.monotonic() + _breaker_cooldown()
+            logger.warning(
+                "automation upstream breaker opened fails=%s cooldown=%ss",
+                _breaker_fails,
+                _breaker_cooldown(),
+            )
+        return
+    if status in ("success", "silent"):
+        _breaker_fails = 0
+
+
+def reset_breaker_for_tests() -> None:
+    global _breaker_fails, _breaker_open_until
+    _breaker_fails = 0
+    _breaker_open_until = 0.0
 # interval 且从未跑过：避免进程重启后全部立即 due。
 _INTERVAL_NULL_LAST_COOLDOWN = timedelta(seconds=60)
 
@@ -240,17 +284,28 @@ async def scheduler_loop() -> None:
 
 
 async def _tick() -> None:
-    from .automation_runner import collect_due_task_ids, run_automation_task
+    from .automation_runner import collect_due_tasks, run_automation_task
     from .build_service import expire_stale_builds
 
     await asyncio.to_thread(expire_stale_builds)
-    due = await asyncio.to_thread(collect_due_task_ids)
+    if breaker_is_open():
+        logger.warning("automation upstream breaker open, skip this tick")
+        return
+    due = await asyncio.to_thread(collect_due_tasks)
     if not due:
         return
-    sem = asyncio.Semaphore(4)
+    global_n = max(1, int(getattr(config, "AUTOMATION_TICK_CONCURRENCY", 4) or 4))
+    user_n = max(1, int(getattr(config, "AUTOMATION_USER_CONCURRENCY", 2) or 2))
+    sem = asyncio.Semaphore(global_n)
+    user_sems: dict[int, asyncio.Semaphore] = defaultdict(lambda: asyncio.Semaphore(user_n))
 
-    async def _run(tid: int):
-        async with sem:
-            return await asyncio.to_thread(run_automation_task, tid, "schedule")
+    async def _run(item: dict):
+        tid = int(item["id"])
+        uid = int(item.get("user_id") or 0)
+        async with user_sems[uid]:
+            async with sem:
+                result = await asyncio.to_thread(run_automation_task, tid, "schedule")
+                record_tick_result(result)
+                return result
 
-    await asyncio.gather(*[_run(tid) for tid in due], return_exceptions=True)
+    await asyncio.gather(*[_run(item) for item in due], return_exceptions=True)

@@ -75,6 +75,8 @@ class TestRegistry(unittest.TestCase):
             "fin_data_query",
             "web_search",
             "web_fetch",
+            "ask_user",
+            "propose_task",
         ):
             self.assertIn(name, TOOL_REGISTRY, name)
 
@@ -135,6 +137,34 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(text)
         self.assertEqual(payload.get("tz"), "Asia/Shanghai")
         self.assertTrue(payload.get("now"))
+
+    async def test_ask_user_and_propose_task_json(self):
+        asked = json.loads(
+            await invoke_tool(
+                "ask_user",
+                {
+                    "question": "阈值？",
+                    "choices": ["10", "20"],
+                    "allow_custom": True,
+                },
+            )
+        )
+        self.assertEqual(asked["ask_user"]["question"], "阈值？")
+        self.assertEqual(asked["ask_user"]["choices"], ["10", "20"])
+        proposed = json.loads(
+            await invoke_tool(
+                "propose_task",
+                {
+                    "name": "盯盘",
+                    "task_type": "W3_CONDITION",
+                    "schedule_type": "interval",
+                    "schedule_value": "30m",
+                    "symbols": ["600519"],
+                },
+            )
+        )
+        self.assertEqual(proposed["proposal"]["name"], "盯盘")
+        self.assertEqual(proposed["proposal"]["symbols"], ["600519"])
 
     async def test_load_analysis_guide_all(self):
         titles = {

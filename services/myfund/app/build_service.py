@@ -116,7 +116,7 @@ def reset_started(task_id: int) -> None:
 
 
 def run_build(task_id: int) -> None:
-    """同步构建一条 building 任务。失败写 failed；规划失败只记日志。"""
+    """同步构建一条 building 任务。有模板的类型规划失败不得 active。"""
     tid = int(task_id)
     try:
         with get_conn() as conn:
@@ -148,12 +148,20 @@ def run_build(task_id: int) -> None:
         if not prompt.strip():
             _write_failed(tid, "generate_prompt 返回空 prompt")
             return
+        from .automation_policy import plan_is_ready
+
+        task_type = str(task.get("task_type") or "")
         try:
-            plan_task_package(task)
-        except Exception:
-            logger.exception(
-                "plan_task_package failed task_id=%s (continue as active)", tid
-            )
+            plan_result = plan_task_package(task) or {}
+        except Exception as exc:
+            logger.exception("plan_task_package failed task_id=%s", tid)
+            plan_result = {"planned": False, "reason": str(exc)}
+        if not plan_is_ready(plan_result, task_type):
+            reason = ""
+            if isinstance(plan_result, dict):
+                reason = str(plan_result.get("reason") or "")
+            _write_failed(tid, f"任务包规划失败：{reason or 'unknown'}")
+            return
         _write_active(tid, prompt)
     except Exception as exc:
         logger.exception("run_build crashed task_id=%s", tid)

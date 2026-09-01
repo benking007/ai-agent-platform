@@ -1502,7 +1502,7 @@ class NotifyDecisionTests(unittest.TestCase):
             self.headers,
             {
                 "name": "runner通知",
-                "task_type": "W6_SCHEDULED_REPORT",
+                "task_type": "W2_WATCH_REASON",
                 "schedule_type": "daily",
                 "schedule_value": "08:30",
                 "prompt": "## 目标\n\n## 任务内容\n\n## 自检方式\n\n## 输出约束\n",

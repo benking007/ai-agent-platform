@@ -285,11 +285,26 @@ def _build_system_prompt(
 
 
 def _tools_payload(allowlist: list[str] | None) -> list[dict[str, Any]]:
+    if allowlist is not None and not allowlist:
+        return []
     payload = openai_tools()
     if allowlist is None:
         return payload
     allowed = set(allowlist)
     return [item for item in payload if item.get("function", {}).get("name") in allowed]
+
+
+def _append_structured_emits(answer: str, context: dict | None) -> str:
+    """ask_user / propose_task 工具结果并入正文，供状态机解析。"""
+    blobs = (context or {}).get("_structured_emits") if isinstance(context, dict) else None
+    if not blobs:
+        return answer
+    text = answer or ""
+    for blob in blobs:
+        chunk = str(blob or "").strip()
+        if chunk and chunk not in text:
+            text = f"{text.rstrip()}\n{chunk}" if text.strip() else chunk
+    return text
 
 
 def _compact_series_json(raw: str) -> str | None:
@@ -1093,6 +1108,7 @@ async def run_agent(
     events: list[AgentEvent] = []
     usage = _empty_usage()
     tool_names: list[str] = []
+    structured_emits: list[str] = []
     role_key = canonicalize_role(role)
     effective_key = (backend_key or "pro").strip() or "pro"
     resolved_images = extract_image_paths(user_prompt, image_paths)
@@ -1115,7 +1131,9 @@ async def run_agent(
     extra = (system_extra or "").strip()
     if extra:
         system_prompt = f"{system_prompt}\n\n{extra}"
-    if tools_allowlist is None and role_key in NO_TOOLS_ROLES:
+    if (tools_allowlist is not None and not tools_allowlist) or (
+        tools_allowlist is None and role_key in NO_TOOLS_ROLES
+    ):
         tools = []
     else:
         try:
@@ -1187,7 +1205,10 @@ async def run_agent(
             wrapup_injected = True
             messages.append({"role": "system", "content": WRAPUP_INSTRUCTION})
             return None
-        if tool_names and '{"ask_user"' not in (last_content or ""):
+        answer = _append_structured_emits(
+            answer, {"_structured_emits": structured_emits}
+        )
+        if tool_names and '{"ask_user"' not in (answer or ""):
             _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
         _emit(events, "answer", answer, on_event=on_event)
         return _pack_result(answer, LOOP_GUARD_FINISH_REASON)
@@ -1261,8 +1282,11 @@ async def run_agent(
             _emit(events, "thinking", thinking_text, on_event=on_event)
 
             if not calls:
-                answer = clean_answer(last_content)
-                if tool_names and '{"ask_user"' not in (last_content or ""):
+                answer = _append_structured_emits(
+                    clean_answer(last_content),
+                    {"_structured_emits": structured_emits},
+                )
+                if tool_names and '{"ask_user"' not in (answer or ""):
                     _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
                 _emit(events, "answer", answer, on_event=on_event)
                 return _pack_result(answer, last_finish or "stop")
@@ -1327,6 +1351,10 @@ async def run_agent(
                 result_text, icon = await _run_handler(
                     name, call["_args"], tools_allowlist, context
                 )
+                if name in {"ask_user", "propose_task"}:
+                    structured_emits.append(result_text)
+                    if isinstance(context, dict):
+                        context.setdefault("_structured_emits", []).append(result_text)
                 result_text = _maybe_dedup_tool_result(
                     name, call["_args"], result_text, seen_dedup
                 )
@@ -1387,8 +1415,11 @@ async def run_agent(
                     guard = _emit_loop_guard(LOOP_GUARD_ANSWER)
                     if guard is not None:
                         return guard
-        answer = clean_answer(last_content)
-        if tool_names and '{"ask_user"' not in (last_content or ""):
+        answer = _append_structured_emits(
+            clean_answer(last_content),
+            {"_structured_emits": structured_emits},
+        )
+        if tool_names and '{"ask_user"' not in (answer or ""):
             _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
         _emit(events, "answer", answer or "已达最大工具轮次", on_event=on_event)
         return _pack_result(answer, "max_iter")

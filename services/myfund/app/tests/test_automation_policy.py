@@ -1,0 +1,118 @@
+# -*- coding: utf-8 -*-
+# pylint: disable=missing-function-docstring,wrong-import-position
+"""自动化政策：谱字段、规划门槛、失败语义、熔断。"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+os.environ.setdefault("DB_PATH", _db.name)
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+
+from app.automation_policy import (  # noqa: E402
+    DATA_UNAVAILABLE,
+    ai_explain_on_fail,
+    allows_llm_track,
+    budget_for_emit,
+    format_failed_notify,
+    format_script_fail_error,
+    is_upstream_error,
+    plan_is_ready,
+    requires_task_package,
+    resolve_spectrum,
+    sanitize_fix_params,
+)
+from app.scheduler import record_tick_result, reset_breaker_for_tests  # noqa: E402
+import app.scheduler as sched  # noqa: E402
+
+
+class SpectrumPolicyTests(unittest.TestCase):
+    def test_type_aliases(self):
+        spec = resolve_spectrum(None, {"task_type": "W3_CONDITION"})
+        self.assertEqual(spec["emit"], "silent_if_miss")
+        self.assertEqual(spec["fetch"], "quote")
+        self.assertTrue(requires_task_package("W3_CONDITION"))
+        self.assertFalse(allows_llm_track("W3_CONDITION"))
+        self.assertTrue(allows_llm_track("W2_WATCH_REASON"))
+        self.assertFalse(requires_task_package("W2_WATCH_REASON"))
+
+    def test_pkg_spectrum_overrides_emit(self):
+        spec = resolve_spectrum(
+            {"spectrum": {"emit": "always_report"}},
+            {"task_type": "W3_CONDITION"},
+        )
+        self.assertEqual(spec["emit"], "always_report")
+        self.assertEqual(spec["fetch"], "quote")
+
+    def test_plan_ready(self):
+        self.assertTrue(plan_is_ready({"planned": True}, "W3_CONDITION"))
+        self.assertTrue(plan_is_ready({"planned": False, "reason": "exists"}, "W3"))
+        self.assertTrue(
+            plan_is_ready({"planned": False, "reason": "harness"}, "W2_WATCH_REASON")
+        )
+        self.assertFalse(
+            plan_is_ready({"planned": False, "reason": "missing_params"}, "W3_CONDITION")
+        )
+        self.assertFalse(plan_is_ready({"ok": True}, "W6_SCHEDULED_REPORT"))
+
+    def test_ai_explain_default_off(self):
+        self.assertFalse(ai_explain_on_fail({}, {}))
+        self.assertTrue(
+            ai_explain_on_fail({}, {"params": {"ai_explain_on_fail": True}})
+        )
+
+    def test_budgets(self):
+        self.assertEqual(budget_for_emit("silent_if_miss"), (30.0, 4))
+        timeout, iters = budget_for_emit("harness_rewrite")
+        self.assertEqual(timeout, 180.0)
+        self.assertEqual(iters, 12)
+
+    def test_fail_copy(self):
+        err = format_script_fail_error("fetch_quote.py", "行情接口超时", fallback_tried=True)
+        self.assertTrue(err.startswith(DATA_UNAVAILABLE))
+        self.assertIn("备用源降级也失败", err)
+        self.assertTrue(is_upstream_error(err))
+        self.assertIn("任务执行失败", format_failed_notify("boom"))
+
+    def test_sanitize_params_drops_unknown(self):
+        out = sanitize_fix_params(
+            {"symbol": "600519", "rm": "-rf", "threshold": 10},
+            {"symbol": "000001"},
+        )
+        self.assertEqual(out["symbol"], "600519")
+        self.assertEqual(out["threshold"], 10)
+        self.assertNotIn("rm", out)
+
+
+class BreakerTests(unittest.TestCase):
+    def setUp(self):
+        reset_breaker_for_tests()
+        sched.config.AUTOMATION_BREAKER_FAILS = 2
+        sched.config.AUTOMATION_BREAKER_COOLDOWN_SEC = 60
+
+    def tearDown(self):
+        reset_breaker_for_tests()
+
+    def test_opens_after_upstream_failures(self):
+        record_tick_result({"status": "failed", "error": "数据源不可用（x）"})
+        self.assertFalse(sched.breaker_is_open())
+        record_tick_result({"status": "failed", "error": "行情接口超时"})
+        self.assertTrue(sched.breaker_is_open())
+
+    def test_success_resets(self):
+        record_tick_result({"status": "failed", "error": "数据源不可用"})
+        record_tick_result({"status": "silent"})
+        self.assertFalse(sched.breaker_is_open())
+
+
+if __name__ == "__main__":
+    unittest.main()

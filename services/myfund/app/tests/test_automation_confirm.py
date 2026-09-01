@@ -245,7 +245,7 @@ class ConfirmApiTests(unittest.TestCase):
             {
                 "name": name,
                 "description": "确认回流",
-                "task_type": "W6_SCHEDULED_REPORT",
+                "task_type": "W2_WATCH_REASON",
                 "schedule_type": "daily",
                 "schedule_value": "08:30",
                 "symbols": ["600519"],
@@ -652,7 +652,7 @@ class LookupRunApiTests(unittest.TestCase):
             {
                 "name": name,
                 "description": "lookup",
-                "task_type": "W6_SCHEDULED_REPORT",
+                "task_type": "W2_WATCH_REASON",
                 "schedule_type": "daily",
                 "schedule_value": "08:30",
                 "symbols": ["600519"],

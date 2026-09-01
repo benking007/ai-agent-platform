@@ -153,7 +153,7 @@ class AsyncBuildApiTests(unittest.TestCase):
             return "## 目标\n后台生成\n## 任务内容\nx\n## 自检方式\ny\n## 输出约束\nz"
 
         def fake_plan(task_row):
-            return {"ok": True}
+            return {"planned": True}
 
         with patch(
             "app.build_service._load_planner",
@@ -189,11 +189,11 @@ class AsyncBuildApiTests(unittest.TestCase):
         self.assertEqual(found["status"], "failed")
         self.assertIn("planner boom", found.get("rejected_reason") or "")
 
-    def test_run_build_plan_failure_does_not_block_active(self):
-        created = self._create_building(name="规划失败不阻断")
+    def test_run_build_plan_failure_marks_failed(self):
+        created = self._create_building(name="规划失败应失败")
 
         def fake_gen(task_row):
-            return "## 目标\n仍应激活"
+            return "## 目标\n不应激活"
 
         def fake_plan(task_row):
             raise RuntimeError("plan missing templates")
@@ -206,8 +206,31 @@ class AsyncBuildApiTests(unittest.TestCase):
 
         listed = self.client.get("/api/automations", headers=self.headers)
         found = next(r for r in listed.json() if r["id"] == created["id"])
+        self.assertEqual(found["status"], "failed")
+        self.assertIn("任务包规划失败", found.get("rejected_reason") or "")
+
+    def test_run_build_harness_only_plan_skip_still_active(self):
+        created = self._create_building(
+            name="理由监控无包",
+            task_type="W2_WATCH_REASON",
+        )
+
+        def fake_gen(task_row):
+            return "## 目标\n无包亦可"
+
+        def fake_plan(task_row):
+            return {"planned": False, "reason": "harness"}
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_gen, fake_plan),
+        ):
+            run_build(created["id"])
+
+        listed = self.client.get("/api/automations", headers=self.headers)
+        found = next(r for r in listed.json() if r["id"] == created["id"])
         self.assertEqual(found["status"], "active")
-        self.assertIn("仍应激活", found["prompt"])
+        self.assertIn("无包亦可", found["prompt"])
 
     def test_submit_build_is_idempotent(self):
         created = self._create_building(name="只构建一次")

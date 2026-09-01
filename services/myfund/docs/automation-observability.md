@@ -99,12 +99,15 @@ executor 跑过工具的示例：
 
 ## 4. 运行时守卫行为（排查用）
 
-### 4.1 取数守卫「轮内即拦」
+### 4.1 取数收敛（以代码为准）
 
-- 上限：`FETCH_GUARD_LIMIT=4`（`app/agent_runtime.py`）
-- 同一轮内：第 1–4 次取数照跑；达到 4 后**本轮剩余取数**直接返回 `FETCH_BLOCKED_NOTICE`，不执行 handler
-- 注入：第一次触达上限立刻往 `messages` 追加 `FETCH_GUARD_INSTRUCTION`（只一次，warning 日志保留）
-- 下一轮模型能看到该 system 指令
+`FETCH_GUARD_LIMIT` / `FETCH_BLOCKED_NOTICE` **已取消**，`agent_runtime.py` 中无这套符号。  
+同一轮内的取数收敛靠：
+
+- `DEDUP_TOOLS`：相同参数的确定性工具不重复注入
+- `loop_guard`：相同工具签名 / 上游全挂 / 连续空结果软收尾再硬停（`LOOP_GUARD_STREAK`、`EMPTY_RESULT_STREAK`、`UPSTREAM_DOWN_MARKERS`）
+
+排查请看 jsonl 的 `tool_names` / `fetch_calls` / `llm_round_ms` 与 `finish_reason`，不要再按「第 4 次取数被拦」理解。
 
 ### 4.2 单轮 LLM 超时
 
