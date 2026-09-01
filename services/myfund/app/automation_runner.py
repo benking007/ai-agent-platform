@@ -114,6 +114,7 @@ def _run_agent_sync_with_timeout(
     context: dict | None,
     timeout_sec: float,
     max_iter: int | None = None,
+    tools_allowlist: list | None = None,
 ):
     """在线程中执行同步 runtime；超时则取消请求并放弃等待。
 
@@ -139,6 +140,7 @@ def _run_agent_sync_with_timeout(
             max_iter=iter_limit,
             max_tokens=max_tokens,
             context=ctx,
+            tools_allowlist=tools_allowlist,
         )
         try:
             return future.result(timeout=timeout_sec)
@@ -200,12 +202,19 @@ def invoke_agent(
     *,
     user_id: Optional[int] = None,
     context: Optional[dict] = None,
+    tools_allowlist: Optional[list] = None,
+    timeout_sec: Optional[float] = None,
+    max_iter: Optional[int] = None,
+    emit: Optional[str] = None,
 ) -> dict:
     """同步调用自建 runtime，透传模型别名与 token usage。
 
     ``role`` 空/None → invest（对齐原先不传 ``--role``）。
     creator 未指定时 backend 默认 flash（原 --role creator 行为）。
+    executor 默认开只读行情面：有快照则补数，无快照则按策略取数。
     """
+    from .automation_policy import AUTOMATION_PROMPT_FETCH_TOOLS, budget_for_emit
+
     role_raw = str(role).strip() if role else ""
     role_key = canonicalize_role(role_raw or "invest")
     backend_key = str(backend or "flash").strip() or "flash"
@@ -213,7 +222,18 @@ def invoke_agent(
         backend_key = "flash"
     # executor 写完整分析报告，输出上限走 model 表 max_tokens（admin 可配）
     max_tokens = None
-    timeout_sec = config.AUTOMATION_AGENT_TIMEOUT_SEC
+    wall_sec = config.AUTOMATION_AGENT_TIMEOUT_SEC
+    iter_limit = int(max_iter) if max_iter is not None else _max_iter_for_role(role_key)
+    if emit:
+        emit_timeout, emit_iter = budget_for_emit(emit)
+        wall_sec = min(float(wall_sec), float(emit_timeout))
+        if max_iter is None:
+            iter_limit = min(iter_limit, emit_iter)
+    if timeout_sec is not None:
+        wall_sec = float(timeout_sec)
+    allowlist = tools_allowlist
+    if allowlist is None and role_key == "executor":
+        allowlist = list(AUTOMATION_PROMPT_FETCH_TOOLS)
     ctx = dict(context or {})
     if user_id is not None:
         ctx.setdefault("user_id", user_id)
@@ -227,8 +247,9 @@ def invoke_agent(
                 role_key=role_key,
                 max_tokens=max_tokens,
                 context=ctx or None,
-                timeout_sec=timeout_sec,
-                max_iter=_max_iter_for_role(role_key),
+                timeout_sec=wall_sec,
+                max_iter=iter_limit,
+                tools_allowlist=allowlist,
             )
             usage = normalize_usage(result.usage)
             obs = _obs_from_result(result)
@@ -272,7 +293,7 @@ def invoke_agent(
                         **obs,
                     }
         except _AutomationAgentTimeout:
-            timeout_text = f"{timeout_sec:g}"
+            timeout_text = f"{wall_sec:g}"
             timeout_error = f"执行超时（>{timeout_text} 秒），已中止本次运行"
             identity = ctx.get("task_id") or ctx.get("task_name")
             if identity is None:
@@ -869,6 +890,10 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
     tool_names: Optional[list] = None,
     fetch_calls: int = 0,
     llm_round_ms: Optional[list] = None,
+    track: Optional[str] = None,
+    stage_failed: Optional[str] = None,
+    fallback_used: bool = False,
+    spectrum: Optional[dict] = None,
 ) -> int:
     """有 run_id 则 update，否则 insert；同时写 jsonl。started_at 不覆盖。"""
     if run_id:
@@ -919,18 +944,23 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
             "tool_names": list(tool_names or []),
             "fetch_calls": int(fetch_calls or 0),
             "llm_round_ms": [float(x) for x in (llm_round_ms or [])],
+            "track": track,
+            "stage_failed": stage_failed,
+            "fallback_used": bool(fallback_used),
+            "spectrum": spectrum or {},
         }
     )
     return int(run_id)
 
 
-EXECUTOR_DATA_HINT = (
-    "【取数提示】行情/K线接口单次返回条数有限（约 60-100 条）。"
-    "计算 MA60 等长周期指标时：优先一次请求覆盖足够日期范围（或按需扩大 limit）；"
-    "数据不足时最多分 2-3 批补齐；数据足够计算指标后立即停止取数，"
-    "不要反复重试、不要无限制扩大范围、不要重复拉取相同区间。"
-    "资金流/财务/公告等接口同理，取到可判断的数据即可。"
-)
+def _executor_data_hint(*, has_snapshot: bool, fetch: str = "") -> str:
+    from .automation_policy import executor_data_hint
+
+    return executor_data_hint(has_snapshot=has_snapshot, fetch=fetch)
+
+
+# 兼容旧引用：无快照时的默认取数提示。
+EXECUTOR_DATA_HINT = _executor_data_hint(has_snapshot=False)
 
 
 def compose_final_prompt(task: dict) -> str:
@@ -1113,7 +1143,9 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
     title = f"【{label}】{task_name}"
     warn = (warning or "").strip()
     if status == "failed":
-        body = str(error or "执行失败").strip()[:300]
+        from .automation_policy import format_failed_notify
+
+        body = format_failed_notify(error)[:300]
     elif status == "waiting_user":
         q = str(pending_question or "").strip()
         body = f"任务需要你确认：{q[:80]}" if q else "任务需要你确认，请在产物页查看"
@@ -1171,7 +1203,7 @@ def _try_snapshot_injection(task: dict, run_id) -> str:
             sys.path.insert(0, _scripts_dir)
         import fetch_snapshot  # noqa: F401
 
-        from .snapshot import build_snapshot_injection
+        from .snapshot import build_snapshot_injection, list_task_snapshots
 
         symbols = task.get("symbols") or []
         if isinstance(symbols, str):
@@ -1195,6 +1227,13 @@ def _try_snapshot_injection(task: dict, run_id) -> str:
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("snapshot prefetch failed for %s: %s", sym, exc)
+        # 没有真实文件就不注入「已预取」文案，避免锁死提示词任务的取数面
+        try:
+            files = list_task_snapshots(task_id_s, run_id_s or None)
+        except Exception:  # noqa: BLE001
+            files = []
+        if not files:
+            return ""
         return build_snapshot_injection({**task, "run_id": run_id_s})
     except Exception as exc:  # noqa: BLE001
         logger.warning("snapshot injection disabled: %s", exc)
@@ -1262,6 +1301,38 @@ def run_automation_task(
                 run_id=run_id,
                 started=started,
             )
+        from .automation_policy import allows_llm_track, resolve_spectrum
+
+        task_type = str((task or {}).get("task_type") or "")
+        if task is not None and not allows_llm_track(task_type):
+            error = "任务包缺失，已拒绝纯 LLM 执行"
+            _finalize_run(
+                run_id,
+                task_id=task_id,
+                user_id=uid,
+                status="failed",
+                trigger=trigger,
+                started_at=started_at,
+                finished_at=_now_text(),
+                output_path=None,
+                output_name=None,
+                error=error,
+                task_name=task_name,
+                track="llm",
+                stage_failed="missing_package",
+                spectrum=resolve_spectrum(None, task),
+            )
+            _notify_run_result(
+                task, "failed", run_id, None, None, error
+            )
+            return {
+                "skipped": False,
+                "run_id": run_id,
+                "status": "failed",
+                "output_name": None,
+                "output_path": None,
+                "error": error,
+            }
         if task is None:
             error = "任务不存在"
             _finalize_run(
@@ -1289,14 +1360,31 @@ def run_automation_task(
         extra = (extra_prompt or "").strip()
         if extra:
             prompt = f"{prompt}\n\n{extra}"
-        # 数据快照：预取行情落盘，提示词只给文件路径；失败回退旧的数据提示
+        # 数据快照：预取成功则以快照为主并允许按策略补数；失败则直接按策略取数
+        spec = resolve_spectrum(None, task)
         snapshot_inj = _try_snapshot_injection(task, run_id)
-        prompt = (
-            f"{prompt}\n\n{snapshot_inj}"
-            if snapshot_inj
-            else f"{prompt}\n\n{EXECUTOR_DATA_HINT}"
+        from .automation_policy import executor_data_hint, executor_tools_for
+
+        if snapshot_inj:
+            prompt = (
+                f"{prompt}\n\n{snapshot_inj}\n\n"
+                f"{executor_data_hint(has_snapshot=True, fetch=spec.get('fetch'))}"
+            )
+        else:
+            prompt = (
+                f"{prompt}\n\n"
+                f"{executor_data_hint(has_snapshot=False, fetch=spec.get('fetch'))}"
+            )
+        result = invoke_agent(
+            prompt,
+            backend="flash",
+            role="executor",
+            user_id=uid,
+            emit=spec.get("emit"),
+            tools_allowlist=executor_tools_for(
+                has_snapshot=bool(snapshot_inj), fetch=spec.get("fetch")
+            ),
         )
-        result = invoke_agent(prompt, backend="flash", role="executor", user_id=uid)
         obs_tool_names = list(result.get("tool_names") or [])
         obs_fetch_calls = int(result.get("fetch_calls") or 0)
         obs_llm_round_ms = list(result.get("llm_round_ms") or [])
@@ -1364,8 +1452,14 @@ def run_automation_task(
             tool_names=obs_tool_names,
             fetch_calls=obs_fetch_calls,
             llm_round_ms=obs_llm_round_ms,
+            track="llm",
+            spectrum=resolve_spectrum(None, task) if task else None,
         )
-        if charge_result is not None and charge_answer:
+        if (
+            status in ("success", "waiting_user", "waiting_proposal")
+            and charge_result is not None
+            and charge_answer
+        ):
             charge_automation_run(
                 uid,
                 run_id,
@@ -1410,6 +1504,7 @@ def run_automation_task(
             tool_names=obs_tool_names,
             fetch_calls=obs_fetch_calls,
             llm_round_ms=obs_llm_round_ms,
+            track="llm",
         )
         if task is not None:
             _notify_run_result(
@@ -1538,12 +1633,12 @@ def last_schedule_started_at(task_id: int) -> Optional[str]:
     return row["started_at"]
 
 
-def collect_due_task_ids(now: Optional[datetime] = None) -> list[int]:
-    """扫描 enabled=1 任务，JOIN 最近 schedule run，返回本拍应触发的 task_id。"""
+def collect_due_tasks(now: Optional[datetime] = None) -> list[dict]:
+    """扫描 enabled=1 任务，返回本拍应触发的 {id, user_id}。"""
     from .scheduler import next_run_for
 
     now = now or _now_local()
-    due: list[int] = []
+    due: list[dict] = []
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT t.*, r.started_at AS last_schedule_started_at "
@@ -1561,7 +1656,12 @@ def collect_due_task_ids(now: Optional[datetime] = None) -> list[int]:
             last = row["last_schedule_started_at"] if "last_schedule_started_at" in row.keys() else None
             nxt = next_run_for(row, last, now=now)
             if nxt is not None and now >= nxt:
-                due.append(task_id)
+                due.append({"id": task_id, "user_id": int(row["user_id"] or 0)})
         except Exception:
             continue
     return due
+
+
+def collect_due_task_ids(now: Optional[datetime] = None) -> list[int]:
+    """扫描 enabled=1 任务，JOIN 最近 schedule run，返回本拍应触发的 task_id。"""
+    return [int(item["id"]) for item in collect_due_tasks(now)]

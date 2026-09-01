@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -29,7 +30,10 @@ DEFAULT_TIMEOUT_SEC = 60
 DEFAULT_RETRY = 1
 FALLBACK_QUOTE_TIMEOUT_SEC = 8
 SNAPSHOT_HINT_PREFIX = "已提供数据快照(JSON)："
-SNAPSHOT_HINT_SUFFIX = "请基于快照分析，禁止重复抓取"
+SNAPSHOT_HINT_SUFFIX = (
+    "以快照为主；快照缺少或策略仍需要的字段再用只读工具补取，便于分析。"
+    "不要重复拉取快照已有的同类数据"
+)
 # 数据阶段：脚本名含这些关键词则允许行情备用源降级
 _DATA_STAGE_KEYWORDS = ("fetch", "quote", "market", "data", "snapshot")
 _TENCENT_QT_URL = "https://qt.gtimg.cn/q="
@@ -381,6 +385,13 @@ def _snapshot_hint(snapshot: dict) -> str:
     return f"{SNAPSHOT_HINT_PREFIX}{blob}，{SNAPSHOT_HINT_SUFFIX}"
 
 
+def _executor_allowlist(pkg: Optional[dict], task: Optional[dict]) -> list:
+    from .automation_policy import executor_tools_for, resolve_spectrum
+
+    spec = resolve_spectrum(pkg, task)
+    return executor_tools_for(has_snapshot=True, fetch=spec.get("fetch"))
+
+
 # 全持仓明细动辄上百条，直接注入会撑爆 executor 上下文、触发输出截断
 # （finish=length + content 空 → 「无 answer」误判失败）。LLM 只看聚合结果
 # 与前十大即可；明细由 compute_* 阶段消化，不需再传给模型。
@@ -516,7 +527,13 @@ def _run_executor_after_script_error(  # pylint: disable=too-many-arguments,too-
         task, extra_prompt, stage, error, snapshot_text
     )
     role = str(pkg.get("harness_role") or "executor")
-    result = invoke_agent(prompt, backend="flash", role=role, user_id=uid)
+    result = invoke_agent(
+        prompt,
+        backend="flash",
+        role=role,
+        user_id=uid,
+        tools_allowlist=_executor_allowlist(pkg, task),
+    )
     if not (result.get("ok") and result.get("answer")):
         return {
             "ok": False,
@@ -573,7 +590,13 @@ def _run_executor_after_judge_error(  # pylint: disable=too-many-arguments
     if snapshot:
         prompt = f"{prompt}\n\n{_snapshot_hint(snapshot)}"
     role = str(pkg.get("harness_role") or "executor")
-    result = invoke_agent(prompt, backend="flash", role=role, user_id=uid)
+    result = invoke_agent(
+        prompt,
+        backend="flash",
+        role=role,
+        user_id=uid,
+        tools_allowlist=_executor_allowlist(pkg, task),
+    )
     if not (result.get("ok") and result.get("answer")):
         return {
             "ok": False,
@@ -743,9 +766,55 @@ def _collect_scripts_text(pkg: dict) -> str:
     return "\n\n".join(parts)
 
 
+def _allowed_template_scripts() -> set[str]:
+    from .build_planner import TEMPLATE_DIR
+
+    return {p.name for p in TEMPLATE_DIR.glob("*.py") if not p.name.startswith("_")}
+
+
+def _parse_fix_payload(text: str) -> Optional[dict]:
+    raw = _strip_script_fence(text)
+    if not raw:
+        return None
+    try:
+        obj = json.loads(raw)
+        if isinstance(obj, dict):
+            return obj
+    except (ValueError, TypeError):
+        pass
+    start = raw.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    for i, ch in enumerate(raw[start:], start):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    obj = json.loads(raw[start : i + 1])
+                except (ValueError, TypeError):
+                    return None
+                return obj if isinstance(obj, dict) else None
+    return None
+
+
+def _copy_template_scripts(scripts_dir: Path, names: list[str]) -> None:
+    from .build_planner import TEMPLATE_DIR
+
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        src = TEMPLATE_DIR / name
+        if src.is_file():
+            shutil.copy2(src, scripts_dir / name)
+
+
 def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=import-outside-toplevel
-    """根据预警用 LLM 修复 pipeline 脚本；写回前备份为 {name}.bak.{ts}。"""
+    """根据预警用 LLM 只改 task.json 的 params / pipeline 引用，禁止写 .py。"""
+    from .automation_policy import sanitize_fix_params
     from .automation_runner import invoke_agent
+    from .build_planner import TEMPLATE_DIR
 
     pkg = load_task_package(task_id)
     if pkg is None:
@@ -755,50 +824,81 @@ def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=impo
             "backup": "",
             "error": "任务包不存在",
         }
-    target = _pick_script_to_fix(pkg)
-    if target is None:
+    dest = Path(str(pkg.get("_dir") or ""))
+    task_json = dest / "task.json"
+    if not task_json.is_file():
         return {
             "fixed": False,
             "script": "",
             "backup": "",
-            "error": "无脚本可修复",
+            "error": "task.json 不存在",
         }
-    scripts_blob = _collect_scripts_text(pkg)
+    current_params = pkg.get("params") if isinstance(pkg.get("params"), dict) else {}
+    allowed = _allowed_template_scripts()
     prompt = (
-        "你是任务脚本修复器。请根据调度器预警修复脚本，"
-        "只输出修复后的完整脚本正文，不要 Markdown 围栏，不要解释。\n\n"
+        "你是任务参数修复器。根据调度器预警调整 task.json，"
+        "只输出一行 JSON，不要 Markdown 围栏，不要 Python 源码。\n"
+        '格式：{"params":{"symbol":"...","threshold":1.2},"pipeline":["fetch_quote.py"]}\n'
+        f"pipeline 只能引用这些预置脚本：{sorted(allowed)}\n"
+        "不要输出任何脚本正文。\n\n"
         f"【预警】\n{warning}\n\n"
-        f"【目标脚本】{target.name}\n\n"
-        f"【pipeline 脚本全文】\n{scripts_blob}"
+        f"【当前 params】\n{json.dumps(current_params, ensure_ascii=False)}\n"
+        f"【当前 pipeline】\n{json.dumps(pkg.get('pipeline') or [], ensure_ascii=False)}"
     )
-    result = invoke_agent(prompt, backend="flash", role="executor")
-    content = _strip_script_fence(str(result.get("answer") or ""))
-    if not content:
+    result = invoke_agent(
+        prompt, backend="flash", role="creator", tools_allowlist=[]
+    )
+    parsed = _parse_fix_payload(str(result.get("answer") or ""))
+    if not parsed:
         return {
             "fixed": False,
-            "script": target.name,
+            "script": "task.json",
             "backup": "",
-            "error": "模型未产出脚本",
+            "error": "模型未产出可解析的 params JSON",
         }
-    reject = validate_fixed_script(content)
-    if reject:
-        return {
-            "fixed": False,
-            "script": target.name,
-            "backup": "",
-            "error": reject,
-        }
+    new_params = sanitize_fix_params(parsed.get("params"), current_params)
+    new_pipeline = None
+    raw_pipe = parsed.get("pipeline")
+    if isinstance(raw_pipe, list) and raw_pipe:
+        names = [Path(str(item)).name for item in raw_pipe if str(item).strip()]
+        bad = [n for n in names if n not in allowed]
+        if bad:
+            return {
+                "fixed": False,
+                "script": "task.json",
+                "backup": "",
+                "error": f"含有非模板脚本: {','.join(bad)}",
+            }
+        new_pipeline = names
     ts = datetime.now().strftime("%Y%m%d%H%M%S")
-    backup = target.with_name(f"{target.name}.bak.{ts}")
-    original = target.read_text(encoding="utf-8")
-    backup.write_text(original, encoding="utf-8")
-    if not content.endswith("\n"):
-        content = content + "\n"
-    target.write_text(content, encoding="utf-8")
+    backup = dest / f"task.json.bak.{ts}"
+    shutil.copy2(task_json, backup)
+    ver_dir = dest / "versions" / ts
+    ver_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(task_json, ver_dir / "task.json")
+    pkg["params"] = new_params
+    if new_pipeline is not None:
+        pkg["pipeline"] = new_pipeline
+        _copy_template_scripts(dest / "scripts", new_pipeline)
+        common = TEMPLATE_DIR / "_common.py"
+        if common.is_file():
+            shutil.copy2(common, dest / "scripts" / "_common.py")
+    try:
+        pkg["package_version"] = int(pkg.get("package_version") or 1) + 1
+    except (TypeError, ValueError):
+        pkg["package_version"] = 2
+    writable = {k: v for k, v in pkg.items() if not str(k).startswith("_")}
+    task_json.write_text(
+        json.dumps(writable, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
     return {
         "fixed": True,
-        "script": target.name,
+        "script": "task.json",
         "backup": str(backup),
+        "params": new_params,
+        "pipeline": pkg.get("pipeline"),
+        "package_version": pkg.get("package_version"),
     }
 
 
@@ -848,6 +948,9 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     obs_tool_names: list = []
     obs_fetch_calls = 0
     obs_llm_round_ms: list = []
+    obs_stage_failed: Optional[str] = None
+    obs_fallback_used = False
+    obs_spectrum: Optional[dict] = None
 
     def _absorb_obs(result: Optional[dict]) -> None:
         nonlocal obs_fetch_calls
@@ -878,6 +981,10 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             tool_names=obs_tool_names,
             fetch_calls=obs_fetch_calls,
             llm_round_ms=obs_llm_round_ms,
+            track="script",
+            stage_failed=obs_stage_failed,
+            fallback_used=obs_fallback_used,
+            spectrum=obs_spectrum,
         )
         if st == "success" and charge_result and charge_answer:
             charge_automation_run(
@@ -912,8 +1019,11 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         error = "任务不存在"
         return _finish("failed", error, notify=False)
 
+    from .automation_policy import resolve_spectrum
+
     uid = int(task["user_id"])
     task_name = (task.get("name") or "").strip() or None
+    obs_spectrum = resolve_spectrum(pkg, task)
     pkg_dir = str(pkg.get("_dir") or "")
     timeout_sec = int(pkg.get("timeout_sec") or DEFAULT_TIMEOUT_SEC)
     retry = int(pkg.get("retry") if pkg.get("retry") is not None else DEFAULT_RETRY)
@@ -992,22 +1102,33 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             _write_last_output(
                 pkg_dir, {**snapshot, "error": error, "stage": stage_name}
             )
-            # 非数据阶段 / 无 symbols / 兜底失败：走现有预警流
+            from .automation_policy import (
+                ai_explain_on_fail,
+                format_script_fail_error,
+            )
+
+            obs_stage_failed = stage_name
+            obs_fallback_used = bool(tried_fallback)
             if tried_fallback:
                 warning = f"{error}；备用源降级也失败"[:500]
             else:
                 warning = (error or "")[:500]
-            exec_out = _run_executor_after_script_error(
-                task=task,
-                extra_prompt=extra_prompt,
-                pkg=pkg,
-                pkg_dir=pkg_dir,
-                snapshot=snapshot,
-                stage=stage_name,
-                error=error,
-                uid=uid,
+            if ai_explain_on_fail(task, pkg):
+                exec_out = _run_executor_after_script_error(
+                    task=task,
+                    extra_prompt=extra_prompt,
+                    pkg=pkg,
+                    pkg_dir=pkg_dir,
+                    snapshot=snapshot,
+                    stage=stage_name,
+                    error=error,
+                    uid=uid,
+                )
+                return _finish_from_executor(exec_out, warning)
+            error = format_script_fail_error(
+                stage_name, error, fallback_tried=tried_fallback
             )
-            return _finish_from_executor(exec_out, warning)
+            return _finish("failed", error, notify=True)
         _merge_snapshot(snapshot, result.get("data"), str(stage))
         _write_last_output(pkg_dir, snapshot)
 
@@ -1042,8 +1163,10 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             if verdict.get("ok")
             else None
         )
-        # judge 调用失败或判定无法解析：走预警流，不再 failed
+        # judge 调用失败或判定无法解析：默认 failed；仅用户打开 ai_explain_on_fail 才召回 executor
         if not verdict.get("ok") or parsed_hit is None:
+            from .automation_policy import ai_explain_on_fail, format_failed_notify
+
             judge_raw = str(verdict.get("answer") or "")
             if verdict.get("ok"):
                 error = _summarize_error(
@@ -1052,16 +1175,19 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             else:
                 error = _summarize_error(str(verdict.get("error") or "judge 失败"))
             warning = (error or "")[:500]
-            exec_out = _run_executor_after_judge_error(
-                task=task,
-                extra_prompt=extra_prompt,
-                pkg=pkg,
-                snapshot=snapshot,
-                judge_error=error,
-                judge_raw=judge_raw,
-                uid=uid,
-            )
-            return _finish_from_executor(exec_out, warning)
+            obs_stage_failed = "judge"
+            if ai_explain_on_fail(task, pkg):
+                exec_out = _run_executor_after_judge_error(
+                    task=task,
+                    extra_prompt=extra_prompt,
+                    pkg=pkg,
+                    snapshot=snapshot,
+                    judge_error=error,
+                    judge_raw=judge_raw,
+                    uid=uid,
+                )
+                return _finish_from_executor(exec_out, warning)
+            return _finish("failed", format_failed_notify(error), notify=True)
         if not parsed_hit:
             return _finish(SILENT_STATUS, None, notify=False, warn=run_warning)
         hit = True
@@ -1076,7 +1202,14 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             prompt = f"{prompt}\n\n{extra}"
         prompt = f"{prompt}\n\n{_snapshot_hint(snapshot)}"
         role = str(pkg.get("harness_role") or "executor")
-        result = invoke_agent(prompt, backend="flash", role=role, user_id=uid)
+        result = invoke_agent(
+            prompt,
+            backend="flash",
+            role=role,
+            user_id=uid,
+            tools_allowlist=_executor_allowlist(pkg, task),
+            emit=(obs_spectrum or {}).get("emit") or "harness_rewrite",
+        )
         _absorb_obs(result)
         if not (result.get("ok") and result.get("answer")):
             error = _summarize_error(str(result.get("error") or "无 answer"))

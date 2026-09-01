@@ -309,7 +309,7 @@ class AutomationApiTests(unittest.TestCase):
             "统一止损：收盘跌破 31.6 元全仓离场。基本面 H1 预增 169%-198%，动态 PE 约 19 倍，银锡涨价加并购催化，"
             "但上方 42-43 元有套牢盘，追高风险大于收益。\n" * 3
         )
-        created = self._create(name="立即跑")
+        created = self._create(name="立即跑", task_type="W2_WATCH_REASON")
         res = self.client.post(
             f"/api/automations/{created['id']}/run", headers=self.headers
         )
@@ -323,7 +323,7 @@ class AutomationApiTests(unittest.TestCase):
         self.assertTrue(row["output_name"])
         self.assertTrue(str(row["output_name"]).endswith(".md"))
         self.assertEqual(row["trigger"], "manual")
-        self.assertEqual(row["task_type"], "W6_SCHEDULED_REPORT")
+        self.assertEqual(row["task_type"], "W2_WATCH_REASON")
         self.assertEqual(row["task_name"], "立即跑")
         self.assertEqual(row["output_path"], row["output_name"])
         mock_ask.assert_called()
@@ -337,11 +337,24 @@ class AutomationApiTests(unittest.TestCase):
         self.assertIn("summarize", roles)
         backends = [c.kwargs.get("backend") for c in mock_ask.call_args_list]
         self.assertTrue(all(b == "flash" for b in backends if b))
+        exec_calls = [
+            c for c in mock_ask.call_args_list if c.kwargs.get("role") == "executor"
+        ]
+        self.assertTrue(exec_calls)
+        allow = exec_calls[0].kwargs.get("tools_allowlist") or []
+        self.assertIn("quote_a_realtime", allow)
+        self.assertIn("news", allow)
+        self.assertIn("fund_nav", allow)
+        self.assertIn("fin_data_query", allow)
+        self.assertIn("list_skills", allow)
+        self.assertIn("web_search", allow)
+        self.assertNotIn("ask_user", allow)
+        self.assertNotIn("propose_task", allow)
 
     @patch("app.automation_runner.invoke_agent")
     def test_run_failed_exit(self, mock_ask):
         mock_ask.return_value = _fail_result("no key")
-        created = self._create(name="失败跑")
+        created = self._create(name="失败跑", task_type="W2_WATCH_REASON")
         res = self.client.post(
             f"/api/automations/{created['id']}/run", headers=self.headers
         )
@@ -354,7 +367,7 @@ class AutomationApiTests(unittest.TestCase):
     @patch("app.automation_runner.invoke_agent")
     def test_run_timeout(self, mock_ask):
         mock_ask.return_value = _fail_result("进程超时（600s）")
-        created = self._create(name="超时跑")
+        created = self._create(name="超时跑", task_type="W2_WATCH_REASON")
         res = self.client.post(
             f"/api/automations/{created['id']}/run", headers=self.headers
         )
@@ -365,7 +378,7 @@ class AutomationApiTests(unittest.TestCase):
     @patch("app.automation_runner.invoke_agent")
     def test_run_empty_answer_is_failed(self, mock_ask):
         mock_ask.return_value = _fail_result("无 answer")
-        created = self._create(name="空答案")
+        created = self._create(name="空答案", task_type="W2_WATCH_REASON")
         res = self.client.post(
             f"/api/automations/{created['id']}/run", headers=self.headers
         )
@@ -389,7 +402,7 @@ class AutomationApiTests(unittest.TestCase):
     @patch("app.automation_runner.invoke_agent")
     def test_runs_crud_and_isolation(self, mock_ask):
         mock_ask.return_value = _ok_result("隔离正文")
-        created = self._create(name="隔离任务")
+        created = self._create(name="隔离任务", task_type="W2_WATCH_REASON")
         run_res = self.client.post(
             f"/api/automations/{created['id']}/run", headers=self.headers
         )
@@ -417,7 +430,7 @@ class AutomationApiTests(unittest.TestCase):
     @patch("app.automation_runner.invoke_agent")
     def test_runs_keep_task_name_after_task_deleted(self, mock_ask):
         mock_ask.return_value = _ok_result("快照正文")
-        created = self._create(name="将被删除的任务")
+        created = self._create(name="将被删除的任务", task_type="W2_WATCH_REASON")
         run_res = self.client.post(
             f"/api/automations/{created['id']}/run", headers=self.headers
         )
@@ -501,7 +514,14 @@ class AutomationApiTests(unittest.TestCase):
             usage = {"input_tokens": 1, "output_tokens": 1}
 
         def fake_sync(backend_key, prompt, **kwargs):
-            captured.append({"backend": backend_key, "role": kwargs.get("role"), "prompt": prompt})
+            captured.append(
+                {
+                    "backend": backend_key,
+                    "role": kwargs.get("role"),
+                    "prompt": prompt,
+                    "tools_allowlist": kwargs.get("tools_allowlist"),
+                }
+            )
             return _Fake()
 
         with patch("app.automation_runner.run_agent_sync", side_effect=fake_sync):
@@ -509,12 +529,20 @@ class AutomationApiTests(unittest.TestCase):
             self.assertTrue(out["ok"])
             self.assertEqual(captured[-1]["role"], "invest")
             self.assertEqual(captured[-1]["backend"], "flash")
+            self.assertIsNone(captured[-1]["tools_allowlist"])
             invoke_agent("hi", role="")
             self.assertEqual(captured[-1]["role"], "invest")
             invoke_agent("hi", role=None)
             self.assertEqual(captured[-1]["role"], "invest")
             invoke_agent("hi", role="executor")
             self.assertEqual(captured[-1]["role"], "executor")
+            allow = captured[-1]["tools_allowlist"]
+            self.assertIn("quote_a_realtime", allow)
+            self.assertIn("read_snapshot_file", allow)
+            self.assertIn("fin_data_query", allow)
+            self.assertIn("list_skills", allow)
+            self.assertIn("web_search", allow)
+            self.assertNotIn("ask_user", allow)
             invoke_agent("need", backend="auto", role="creator")
             self.assertEqual(captured[-1]["role"], "creator")
             self.assertEqual(captured[-1]["backend"], "flash")
@@ -551,7 +579,7 @@ class AutomationApiTests(unittest.TestCase):
             self.assertEqual(mock_run.call_count, 1)
             self.assertLess(direct_elapsed, 0.3)
 
-            created = self._create(name="整体超时")
+            created = self._create(name="整体超时", task_type="W2_WATCH_REASON")
             task_id = created["id"]
             run_started = time.monotonic()
             run_result = run_automation_task(task_id, "manual")

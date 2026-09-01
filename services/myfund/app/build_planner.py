@@ -4,6 +4,7 @@
 供另一 lane 的 run_build 调用。接口稳定：
 - generate_prompt(task_row) -> str          # 失败抛异常
 - plan_task_package(task_row) -> dict       # 永不抛；{planned, reason, package_path}
+  有 TYPE_SPECS 的类型 planned=False 时 run_build 不得 active。
 """
 from __future__ import annotations
 
@@ -227,7 +228,7 @@ def plan_task_package(
     build_started_at: Optional[str] = None,
     user_id: Optional[int] = None,
 ) -> dict:
-    """组装任务包。异常统一捕获为 planned=False，不阻断构建。"""
+    """组装任务包。异常统一捕获为 planned=False；是否 active 由 run_build 按政策决定。"""
     try:
         return _plan_task_package(
             task_row or {}, build_started_at=build_started_at, user_id=user_id
@@ -277,6 +278,8 @@ def _plan_task_package(
         scripts_dir = dest / "scripts"
         scripts_dir.mkdir(parents=True, exist_ok=True)
         copied = _copy_scripts(spec["pipeline"], scripts_dir)
+        from .automation_policy import spectrum_for_type
+
         pkg = {
             "name": str(task.get("name") or "").strip() or "未命名任务",
             "pipeline": list(spec["pipeline"]),
@@ -287,6 +290,8 @@ def _plan_task_package(
             "retry": 1,
             "on_no_trigger": "silent",
             "params": params,
+            "spectrum": spectrum_for_type(task_type),
+            "package_version": 1,
         }
         (dest / "task.json").write_text(
             json.dumps(pkg, ensure_ascii=False, indent=2) + "\n",

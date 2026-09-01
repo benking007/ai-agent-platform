@@ -545,6 +545,58 @@ async def _h_read_snapshot_file(args: dict) -> str:
     return format_snapshot_for_agent(data, max_chars=max_chars)
 
 
+async def _h_ask_user(args: dict) -> str:
+    question = _str(args, "question")
+    raw_choices = args.get("choices")
+    if isinstance(raw_choices, str) and raw_choices.strip():
+        try:
+            raw_choices = json.loads(raw_choices)
+        except (ValueError, TypeError):
+            raw_choices = [raw_choices]
+    choices: list[str] = []
+    if isinstance(raw_choices, list):
+        choices = [str(c) for c in raw_choices]
+    allow = args.get("allow_custom", True)
+    if isinstance(allow, str):
+        allow = allow.lower() not in {"0", "false", "no"}
+    return json.dumps(
+        {
+            "ask_user": {
+                "question": question,
+                "choices": choices,
+                "allow_custom": bool(allow),
+            }
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+async def _h_propose_task(args: dict) -> str:
+    symbols = args.get("symbols")
+    if isinstance(symbols, str) and symbols.strip():
+        try:
+            symbols = json.loads(symbols)
+        except (ValueError, TypeError):
+            symbols = [s.strip() for s in symbols.split(",") if s.strip()]
+    if not isinstance(symbols, list):
+        symbols = []
+    proposal = {
+        "name": _str(args, "name"),
+        "task_type": _str(args, "task_type"),
+        "schedule_type": _str(args, "schedule_type") or "interval",
+        "schedule_value": _str(args, "schedule_value"),
+        "description": _str(args, "description"),
+        "symbols": [str(s).strip() for s in symbols if str(s).strip()],
+        "timezone": _str(args, "timezone") or "Asia/Shanghai",
+    }
+    return json.dumps(
+        {"proposal": proposal},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
 async def _h_web_quote(args: dict) -> str:
     symbol = _str(args, "symbol")
     if not symbol:
@@ -2415,6 +2467,65 @@ _reg(
     ),
     _h_read_snapshot_file,
     "📄",
+)
+_reg(
+    "ask_user",
+    "向用户澄清监控任务的缺失项。调用后系统会把结构化问询并入回答，前端可点选。"
+    "只在需要用户补全阈值/频率/标的/目标事件时使用。",
+    _schema(
+        {
+            "question": {"type": "string", "description": "要问用户的问题"},
+            "choices": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "可选选项；可为空",
+            },
+            "allow_custom": {
+                "type": "boolean",
+                "description": "是否允许自定义输入，默认 true",
+            },
+        },
+        ["question"],
+    ),
+    _h_ask_user,
+    "❓",
+)
+_reg(
+    "propose_task",
+    "在用户确认监控意图后提交结构化任务提案。调用后系统会把 proposal JSON 并入回答。"
+    "task_type 必须是已有类型别名（W1–W6 / F1–F3）。",
+    _schema(
+        {
+            "name": {"type": "string", "description": "任务名称"},
+            "task_type": {
+                "type": "string",
+                "description": "W1_WATCH_TIME / W2_WATCH_REASON / W3_CONDITION / "
+                "W4_PORTFOLIO_REVIEW / W5_INDUSTRY_CHAIN / W6_SCHEDULED_REPORT / "
+                "F1_FUND_PREVIEW / F2_EST_ALERT / F3_LOOKTHROUGH",
+            },
+            "schedule_type": {
+                "type": "string",
+                "description": "interval | cron | daily",
+            },
+            "schedule_value": {
+                "type": "string",
+                "description": "30m / 18:00 / cron 表达式",
+            },
+            "description": {"type": "string", "description": "任务说明"},
+            "symbols": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "标的代码列表",
+            },
+            "timezone": {
+                "type": "string",
+                "description": "默认 Asia/Shanghai",
+            },
+        },
+        ["name", "task_type", "schedule_type", "schedule_value"],
+    ),
+    _h_propose_task,
+    "📋",
 )
 _reg(
     "web_quote",

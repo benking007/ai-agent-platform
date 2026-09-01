@@ -9,7 +9,7 @@
 - POST   /api/automations/runs/{run_id}/confirm 确认 waiting_user（可选 rerun）
 - POST   /api/automations/runs/{run_id}/proposal 采纳/忽略 waiting_proposal
 - POST   /api/automations/tasks/{task_id}/supplement 主动补充上下文（可选 rerun）
-- POST   /api/automations/tasks/{task_id}/fix-script 按最近预警修复 pipeline 脚本
+- POST   /api/automations/tasks/{task_id}/fix-script 按最近预警只改 task.json params/pipeline
 - POST   /api/automations/generate           生成详细任务 prompt（不落库）
 - GET    /api/automations/{id}               单条（仅本人）
 - POST   /api/automations                    创建任务（立即 201 status=building；prompt 可选）
@@ -245,7 +245,7 @@ AGENT_PROMPTS: dict[str, str] = {
         "## 任务内容\n"
         "- 所需数据：快照中的 industry_exposure / stock_exposure / port_est_pct / risks /"
         " funds 档案（昨日披露净值 + 今日预估）。\n"
-        "- 工具/技能：只基于已注入快照，禁止重复抓取或编造持仓/涨跌。\n"
+        "- 工具/技能：以已注入快照为主；快照缺少的字段再用只读工具补取。禁止编造持仓/涨跌。\n"
         "- 执行步骤：\n"
         "  1. 用一句话概括组合今日暴露与预估方向。\n"
         "  2. 按行业维度写「驱动 + 涉及基金」；按穿透权重大小排个股。\n"
@@ -1224,7 +1224,7 @@ def fix_task_script_api(  # pylint: disable=import-outside-toplevel,too-many-ret
     body: Optional[FixScriptBody] = None,
     user: dict = Depends(get_current_user),
 ):
-    """按最近一次（或指定 run）预警，用 LLM 修复 pipeline 脚本并写回。"""
+    """按最近一次（或指定 run）预警，用 LLM 只改 task.json 参数/pipeline 引用。"""
     try:
         with get_conn() as conn:
             _get_task_or_404(conn, task_id, user["id"])

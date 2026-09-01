@@ -171,6 +171,27 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertIn("boom-handler", tool_events[0].text)
         self.assertIn("工具执行失败", tool_events[0].text)
 
+    async def test_ask_user_tool_appended_to_answer(self):
+        queue = [
+            _tool_resp("ask_user", '{"question":"阈值？"}', "要澄清"),
+            _answer_resp("请选择阈值。"),
+        ]
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            return queue.pop(0)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat), patch(
+            "app.agent_runtime.plan_todo_items", return_value=[]
+        ):
+            result = await run_agent(
+                "flash",
+                "帮我建监控",
+                role="invest",
+                tools_allowlist=["ask_user"],
+            )
+        self.assertIn('{"ask_user"', result.answer)
+        self.assertIn("阈值？", result.answer)
+
     async def test_max_iter_truncates(self):
         async def always_tool(_backend_key, _messages, **_kwargs):
             return _tool_resp("agim_now", "{}", "还要再查", "call_loop")
