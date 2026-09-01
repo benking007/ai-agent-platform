@@ -209,6 +209,32 @@ class AsyncBuildApiTests(unittest.TestCase):
         self.assertEqual(found["status"], "failed")
         self.assertIn("任务包规划失败", found.get("rejected_reason") or "")
 
+    def test_run_build_uses_existing_user_prompt(self):
+        created = self._create_building(
+            name="已有提示词",
+            task_type="W2_WATCH_REASON",
+            prompt="盯住 600519 的护城河",
+        )
+        seen = {}
+
+        def fake_gen(task_row, template_prompt=None):
+            seen["hint"] = template_prompt
+            return template_prompt or "fallback"
+
+        def fake_plan(task_row):
+            return {"planned": False, "reason": "harness"}
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_gen, fake_plan),
+        ):
+            run_build(created["id"])
+
+        self.assertEqual(seen.get("hint"), "盯住 600519 的护城河")
+        listed = self.client.get("/api/automations", headers=self.headers)
+        found = next(r for r in listed.json() if r["id"] == created["id"])
+        self.assertEqual(found["status"], "active")
+
     def test_run_build_harness_only_plan_skip_still_active(self):
         created = self._create_building(
             name="理由监控无包",

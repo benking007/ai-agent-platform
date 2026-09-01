@@ -7,6 +7,7 @@ import {
   canRunAutomation,
   displayPromptText,
   fromSchedule,
+  humanizeRejectedReason,
   isBuilding,
   isConflictError,
   scheduleText,
@@ -166,6 +167,11 @@ export default function AutomationDetailModal({
             </span>
           </div>
           {badge && <div className="auto-detail-tpl"><span className="auto-tpl-badge">{badge}</span></div>}
+          {tone === 'failed' && row.rejected_reason && (
+            <p className="auto-tofu-fail-reason" title={row.rejected_reason}>
+              {humanizeRejectedReason(row.rejected_reason, t)}
+            </p>
+          )}
         </div>
 
         {error && <div className="auth-error">{error}</div>}

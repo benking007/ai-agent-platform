@@ -242,6 +242,14 @@
   color: var(--text-muted);
 }
 
+.auto-tofu-fail-reason {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--danger);
+  word-break: break-word;
+}
+
 .auto-tpl-badge {
   display: inline-flex;
   align-items: center;
@@ -621,13 +629,19 @@
 .auto-run-status.is-waiting,
 .auto-run-status.is-confirmed,
 .auto-run-status.is-success,
-.auto-run-status.is-failed {
+.auto-run-status.is-failed,
+.auto-run-status.is-silent {
   border: none;
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
   line-height: 1.2;
   padding: 3px 10px;
+}
+
+.auto-run-status.is-silent {
+  background: var(--primary-soft);
+  color: var(--text-sub);
 }
 
 .auto-run-status.is-waiting {
@@ -652,7 +666,8 @@
 .auto-run-status.is-waiting i,
 .auto-run-status.is-confirmed i,
 .auto-run-status.is-success i,
-.auto-run-status.is-failed i {
+.auto-run-status.is-failed i,
+.auto-run-status.is-silent i {
   display: none;
 }
 

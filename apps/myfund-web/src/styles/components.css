@@ -2668,12 +2668,15 @@ html[data-theme='dark'] .logo-domain {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 767px) {
   .template-grid {
     grid-template-columns: 1fr;
   }
   .app-main {
     padding: 20px 16px 32px;
+  }
+  .hero-title {
+    font-size: 24px;
   }
 }
 

@@ -258,7 +258,13 @@ export function taskStatusTone(row) {
 
 export function isFinishedRunStatus(status) {
   const tone = runStatusTone(status);
-  return tone === 'success' || tone === 'failed' || tone === 'waiting' || tone === 'confirmed';
+  return (
+    tone === 'success'
+    || tone === 'failed'
+    || tone === 'waiting'
+    || tone === 'confirmed'
+    || tone === 'silent'
+  );
 }
 
 export function hasNewFinishedRun(runs, taskId, knownIds) {
@@ -289,13 +295,14 @@ export function withExecutingFlag(row, executingIds) {
   return hit ? { ...row, executing: true } : row;
 }
 
-/** success | failed | running | waiting | confirmed | muted */
+/** success | failed | running | waiting | confirmed | silent | muted */
 export function runStatusTone(status) {
   const s = String(status || '').toLowerCase();
   if (s === 'success' || s === 'succeeded' || s === 'ok') return 'success';
   if (s === 'failed' || s === 'error' || s === 'fail') return 'failed';
   if (s === 'waiting_user' || s === 'waiting_proposal') return 'waiting';
   if (s === 'confirmed') return 'confirmed';
+  if (s === 'silent') return 'silent';
   if (s === 'running' || s === 'pending') return 'running';
   return 'muted';
 }
@@ -316,7 +323,7 @@ export function runStatusLabel(status, translateLabel) {
   if (s === 'waiting_user') return '待确认';
   if (s === 'waiting_proposal') return '待批准';
   if (s === 'confirmed') return '已确认';
-  if (s === 'silent') return '未达成';
+  if (s === 'silent') return '未命中';
   const tone = runStatusTone(status);
   if (tone === 'success') return '成功';
   if (tone === 'failed') return '失败';
@@ -564,4 +571,45 @@ export function fixScriptErrorMessage(respOrErr, translateLabel) {
   const msg = respOrErr.error || respOrErr.message || '';
   const trimmed = String(msg).trim();
   return trimmed || fallback;
+}
+
+const BUILD_ERROR_FALLBACK = {
+  'automations.buildErrorModelNotConfigured': '模型尚未配置，暂时无法生成任务。请稍后重试。',
+  'automations.buildErrorModelUnavailable': '模型服务暂时不可用，请稍后重试。',
+  'automations.buildErrorTimeout': '构建超时，请稍后重试。',
+  'automations.buildErrorDataSource': '行情数据暂时不可用，请稍后重试。',
+  'automations.buildErrorPlan': '任务方案未能生成，可点「重建」再试。',
+  'automations.buildErrorGeneric': '任务构建失败，请稍后重试。',
+};
+
+/** 构建失败原因：异常栈/状态码转成人话；无法识别则原文返回。 */
+export function humanizeRejectedReason(reason, translateLabel) {
+  const raw = String(reason || '').trim();
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+  const label = (key) => (
+    translateLabel ? translateLabel(key) : BUILD_ERROR_FALLBACK[key]
+  );
+  if (/api[_ ]?key|未配置/.test(lower)) {
+    return label('automations.buildErrorModelNotConfigured');
+  }
+  if (/llmerror|模型/.test(lower) && /503|unavailable|timeout|超时/.test(lower)) {
+    return label('automations.buildErrorModelUnavailable');
+  }
+  if (/^[A-Za-z]*Error\b/.test(raw) && /llm|model|flash|gpt|deepseek/.test(lower)) {
+    return label('automations.buildErrorModelUnavailable');
+  }
+  if (/timeout|超时/.test(lower)) {
+    return label('automations.buildErrorTimeout');
+  }
+  if (/connection refused|econnrefused|数据源不可用|fetch_quote/.test(lower)) {
+    return label('automations.buildErrorDataSource');
+  }
+  if (/任务包规划失败/.test(raw)) {
+    return label('automations.buildErrorPlan');
+  }
+  if (/^[A-Za-z]+Error\b/.test(raw) || /traceback|exception/.test(lower)) {
+    return label('automations.buildErrorGeneric');
+  }
+  return raw;
 }

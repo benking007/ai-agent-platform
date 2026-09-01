@@ -58,6 +58,7 @@ import {
   WARNING_TRUNCATE_CHARS,
   fixScriptSuccessToast,
   fixScriptErrorMessage,
+  humanizeRejectedReason,
 } from './automationUtils.js';
 
 describe('toSchedule / fromSchedule', () => {
@@ -262,6 +263,9 @@ describe('status + runs helpers', () => {
     assert.equal(runStatusLabel('confirmed'), '已确认');
     assert.equal(runStatusLabel('WAITING_USER'), '待确认');
     assert.equal(runStatusLabel('WAITING_PROPOSAL'), '待批准');
+    assert.equal(runStatusTone('silent'), 'silent');
+    assert.equal(runStatusLabel('silent'), '未命中');
+    assert.equal(isFinishedRunStatus('silent'), true);
   });
 
   it('detects waiting_user and normalizes pending / confirm payload', () => {
@@ -385,6 +389,33 @@ describe('status + runs helpers', () => {
     assert.equal(fixScriptErrorMessage({ message: 'timeout' }), 'timeout');
     assert.equal(fixScriptErrorMessage({ fixed: false }), '修复失败');
     assert.equal(fixScriptErrorMessage(null), '修复失败');
+  });
+
+  it('humanizes technical build failures, keeps plain text', () => {
+    assert.equal(
+      humanizeRejectedReason('LLMError 503: 模型 flash 未配置 api_key'),
+      '模型尚未配置，暂时无法生成任务。请稍后重试。',
+    );
+    assert.equal(
+      humanizeRejectedReason('LLMError 503: model unavailable'),
+      '模型服务暂时不可用，请稍后重试。',
+    );
+    assert.equal(humanizeRejectedReason('构建超时'), '构建超时，请稍后重试。');
+    assert.equal(
+      humanizeRejectedReason('数据源不可用（fetch_quote.py）'),
+      '行情数据暂时不可用，请稍后重试。',
+    );
+    assert.equal(
+      humanizeRejectedReason('任务包规划失败：unknown'),
+      '任务方案未能生成，可点「重建」再试。',
+    );
+    assert.equal(humanizeRejectedReason('ValueError: boom'), '任务构建失败，请稍后重试。');
+    assert.equal(humanizeRejectedReason('跌破阈值提醒'), '跌破阈值提醒');
+    assert.equal(humanizeRejectedReason(''), '');
+    assert.equal(
+      humanizeRejectedReason('LLMError 503: 模型 flash 未配置 api_key', (k) => k),
+      'automations.buildErrorModelNotConfigured',
+    );
   });
 });
 

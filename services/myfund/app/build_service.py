@@ -135,6 +135,10 @@ def run_build(task_id: int) -> None:
             _write_failed(tid, str(exc))
             return
         template_prompt = _resolve_template_prompt(task)
+        # 用户已写提示词则不再调 creator（零点数/无模型时也能完成构建）
+        existing_prompt = str(task.get("prompt") or "").strip()
+        if existing_prompt and not template_prompt:
+            template_prompt = existing_prompt
         try:
             try:
                 prompt = generate_prompt(task, template_prompt=template_prompt)

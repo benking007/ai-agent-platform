@@ -23,6 +23,7 @@ import {
   formatRunTime,
   hasBuildingTasks,
   hasExecutingTasks,
+  humanizeRejectedReason,
   isBuilding,
   isWaitingUser,
   isWaitingProposal,
@@ -393,6 +394,11 @@ export default function Automations() {
                           </div>
                           {building && (
                             <p className="auto-tofu-building-hint">{t('automations.buildingHint')}</p>
+                          )}
+                          {tone === 'failed' && row.rejected_reason && (
+                            <p className="auto-tofu-fail-reason" title={row.rejected_reason}>
+                              {humanizeRejectedReason(row.rejected_reason, t)}
+                            </p>
                           )}
                           <p className="auto-tofu-desc">{row.description || t('automations.noDescription')}</p>
                           <div className="auto-tofu-plan">{scheduleText(row, t)}</div>

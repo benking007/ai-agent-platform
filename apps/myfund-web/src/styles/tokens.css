@@ -376,6 +376,27 @@ a:hover {
   margin-top: 4px;
 }
 
+/* 手机侧栏收起时，左上角 FAB（12 + 44）不得压住左对齐页标题 */
+@media (max-width: 767px) {
+  .app-shell.is-mobile.is-sidebar-collapsed .dashboard-header,
+  .app-shell.is-mobile.is-sidebar-collapsed .admin-page-head,
+  .app-shell.is-mobile.is-sidebar-collapsed .templates-page-head,
+  .app-shell.is-mobile.is-sidebar-collapsed .art-header {
+    padding-left: 56px;
+  }
+
+  .app-shell.is-mobile.is-sidebar-collapsed .page-wrap > .page-title,
+  .app-shell.is-mobile.is-sidebar-collapsed .page-wrap > .page-sub {
+    padding-left: 56px;
+  }
+
+  .dashboard-header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px;
+  }
+}
+
 /* 表格风格列表（自选看板行） */
 .list-card {
   background: var(--card-bg);
