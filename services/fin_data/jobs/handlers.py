@@ -699,7 +699,18 @@ def _a_day_batch(
     stats["recs"] = len(recs)
     payload = _map_recs(recs, cache, _row_from_tushare, failed)
     stats["kline"] = _upsert_market_daily(payload)
-    ctx.log(f"A daily {trade_date} recs={len(recs)} wrote={stats['kline']}")
+    # myfund kline-local 仍读 legacy daily_kline；ops incremental 原先只写新表，
+    # 导致 2026-07-27 后老表停更。同批 recs 双写，日期用 YYYYMMDD 对齐存量。
+    try:
+        from core.db import upsert_daily_kline
+
+        legacy_n = upsert_daily_kline(recs, ymd)
+        stats["legacy_kline"] = legacy_n
+        ctx.log(f"A daily {trade_date} recs={len(recs)} wrote={stats['kline']} legacy={legacy_n}")
+    except Exception as ex:  # noqa: BLE001
+        ctx.log(f"legacy daily_kline {trade_date} 失败: {ex}", "WARN")
+        failed.append(f"legacy_daily_kline:{trade_date}:{ex}")
+        ctx.log(f"A daily {trade_date} recs={len(recs)} wrote={stats['kline']}")
 
     if want_basic:
         try:
