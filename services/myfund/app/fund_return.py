@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 from . import config
 from .db import get_conn
-from .fund_estimate import FundDataClient, bare_code, load_nav_history
+from .fund_estimate import FundDataClient, bare_code, _num, load_nav_history
 
 logger = logging.getLogger("myfund.fund_return")
 
@@ -89,7 +89,11 @@ def read_fund_return_many(codes: list[str]) -> dict[str, dict]:
 
 
 async def recompute_stale_returns(client: FundDataClient | None = None) -> dict:
-    """遍历自选基金，iFund 最新 nav_date 与收益表不一致则重算区间收益。
+    """遍历自选基金，iFund 最新 nav_date 与收益表不一致则刷新区间收益。
+
+    数据唯一性（2026-09-01 调整）：区间收益以 fund_details（iFund 侧，蛋卷口径）为
+    唯一事实源——直接读 `/api/fund/{code}` 的 return_3m/6m/1y，不再本地自算。
+    仅当 fund_details 缺失该字段（如蛋卷数据不全的基金）时才回退到本地净值序列重算兜底。
 
     返回 {"checked": n, "recomputed": m, "failed": k}。
     """
@@ -102,18 +106,25 @@ async def recompute_stale_returns(client: FundDataClient | None = None) -> dict:
     for code in codes:
         stats["checked"] += 1
         try:
-            nav = await client.ifund_nav(code, limit=1)
-            items = (nav or {}).get("items") or []
-            latest_date = None
-            if items:
-                latest_date = str(items[-1].get("date") or items[-1].get("nav_date") or "")
+            detail = await client.ifund_detail(code)
+            trade_date = str((detail or {}).get("trade_date") or "")
             prev = stored.get(code) or {}
-            if latest_date and latest_date == str(prev.get("nav_date") or ""):
-                continue  # 净值日期未变，收益无需重算
+            if trade_date and trade_date == str(prev.get("nav_date") or ""):
+                continue  # 快照日未变，收益无需刷新
+            rets = {
+                "ret_3m": _num((detail or {}).get("return_3m")),
+                "ret_6m": _num((detail or {}).get("return_6m")),
+                "ret_12m": _num((detail or {}).get("return_1y")),
+            }
+            if trade_date and any(v is not None for v in rets.values()):
+                upsert_fund_return(code, trade_date, rets)
+                stats["recomputed"] += 1
+                continue
+            # fund_details 无区间收益（蛋卷数据不全/字段缺失）→ 回退本地净值序列自算兜底
             bundle = await load_nav_history(code, client=client)
             upsert_fund_return(
                 code,
-                latest_date or (bundle or {}).get("nav_date"),
+                trade_date or (bundle or {}).get("nav_date"),
                 bundle or {},
             )
             stats["recomputed"] += 1
