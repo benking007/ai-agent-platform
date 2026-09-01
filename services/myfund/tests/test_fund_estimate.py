@@ -919,18 +919,19 @@ class ApiStaleTests(unittest.TestCase):
                 "0.01, 0.77, 1.0, 2.0, 3.0, ?)",
                 (stale_at,),
             )
-            conn.execute(
-                "INSERT OR REPLACE INTO fund_nav_return "
-                "(code, nav_date, ret_3m, ret_6m, ret_12m, updated_at) "
-                "VALUES ('000001', '2026-08-31', 5.5, 6.6, 7.7, ?)",
-                (stale_at,),
-            )
         ifund_payload = {
             "name": "华夏成长混合",
             "items": [
                 {"date": "2026-08-30", "unit_nav": 1.40, "accum_nav": 4.0},
                 {"date": "2026-08-31", "unit_nav": 1.42, "accum_nav": 4.1},
             ],
+        }
+        detail_payload = {
+            "fund_code": "000001",
+            "trade_date": "2026-08-31",
+            "return_3m": 5.5,
+            "return_6m": 6.6,
+            "return_1y": 7.7,
         }
         fund_nav.clear_nav_live_cache()
         with patch(
@@ -940,6 +941,9 @@ class ApiStaleTests(unittest.TestCase):
         ) as fake_client_cls:
             fake_client_cls.return_value.ifund_nav = AsyncMock(
                 return_value=ifund_payload
+            )
+            fake_client_cls.return_value.ifund_detail = AsyncMock(
+                return_value=detail_payload
             )
             res = self.client.get(
                 f"/api/watchlist/funds?group_id={gid}", headers=self.headers
@@ -954,12 +958,13 @@ class ApiStaleTests(unittest.TestCase):
             self.assertAlmostEqual(
                 found["change_pct"], (1.42 / 1.40 - 1) * 100, places=4
             )
-            # 区间收益只读 fund_nav_return，不走 fund_nav_cache 的 1.0
+            # 区间收益直读 iFund fund_details（蛋卷口径），不走 fund_nav_cache 的 1.0
             self.assertAlmostEqual(found["ret_3m"], 5.5)
             self.assertAlmostEqual(found["ret_6m"], 6.6)
             self.assertAlmostEqual(found["ret_12m"], 7.7)
             self.assertTrue(mock_refresh.called)
             self.assertTrue(fake_client_cls.return_value.ifund_nav.called)
+            self.assertTrue(fake_client_cls.return_value.ifund_detail.called)
 
     def test_list_funds_ret_none_when_fund_nav_return_missing(self):
         groups = self.client.get("/api/watchlist/groups", headers=self.headers)
@@ -986,12 +991,15 @@ class ApiStaleTests(unittest.TestCase):
                 "0.01, 0.26, 9.9, 8.8, 7.7, ?)",
                 (datetime.now(timezone.utc).isoformat(),),
             )
-            conn.execute("DELETE FROM fund_nav_return WHERE code = ?", ("110022",))
         fund_nav.clear_nav_live_cache()
         with patch(
             "app.fund_nav.refresh_fund_rows", new_callable=AsyncMock
         ), patch("app.fund_nav.FundDataClient") as fake_client_cls:
             fake_client_cls.return_value.ifund_nav = AsyncMock(return_value=None)
+            # iFund detail 无区间收益字段（蛋卷数据不全）→ ret_* 应为 None
+            fake_client_cls.return_value.ifund_detail = AsyncMock(
+                return_value={"fund_code": "110022", "trade_date": "2026-08-31"}
+            )
             res = self.client.get(
                 f"/api/watchlist/funds?group_id={gid}", headers=self.headers
             )
@@ -999,7 +1007,7 @@ class ApiStaleTests(unittest.TestCase):
         found = next(x for x in res.json()["items"] if x["code"] == "110022")
         # iFund 不可用时回落 fund_nav_cache 当日快照
         self.assertAlmostEqual(found["nav"], 3.8)
-        # 区间收益没有 fund_nav_return 行则必须是 None，不能读 cache 里的 9.9
+        # 区间收益没有蛋卷字段则必须是 None，不能读 cache 里的 9.9
         self.assertIsNone(found["ret_3m"])
         self.assertIsNone(found["ret_6m"])
         self.assertIsNone(found["ret_12m"])

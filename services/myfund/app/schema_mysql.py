@@ -49,7 +49,6 @@ MYSQL_TABLES = [
     "fund_estimate_error",
     "fund_estimate_cache",
     "fund_nav_cache",
-    "fund_nav_return",
     "gold_close_cache",
     "user",
 ]
@@ -426,17 +425,6 @@ CREATE TABLE IF NOT EXISTS fund_nav_cache (
     accum_nav  DOUBLE NULL,
     `change`   DOUBLE NULL,
     change_pct DOUBLE NULL,
-    ret_3m     DOUBLE NULL,
-    ret_6m     DOUBLE NULL,
-    ret_12m    DOUBLE NULL,
-    updated_at {TS_NULL},
-    PRIMARY KEY (code)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- 区间收益持久表：由定时任务按净值日期变化驱动重算（当日净值/涨幅走实时穿透，不落此表）
-CREATE TABLE IF NOT EXISTS fund_nav_return (
-    code       VARCHAR(32) NOT NULL,
-    nav_date   VARCHAR(16) NULL,
     ret_3m     DOUBLE NULL,
     ret_6m     DOUBLE NULL,
     ret_12m    DOUBLE NULL,

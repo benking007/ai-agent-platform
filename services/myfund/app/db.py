@@ -384,14 +384,6 @@ CREATE TABLE IF NOT EXISTS fund_nav_cache (
     ret_12m    REAL,
     updated_at TEXT
 );
-CREATE TABLE IF NOT EXISTS fund_nav_return (
-    code       TEXT PRIMARY KEY,
-    nav_date   TEXT,
-    ret_3m     REAL,
-    ret_6m     REAL,
-    ret_12m    REAL,
-    updated_at TEXT
-);
 CREATE TABLE IF NOT EXISTS fund_estimate_cache (
     code            TEXT PRIMARY KEY,
     strategy        TEXT,
@@ -1579,14 +1571,6 @@ CREATE TABLE IF NOT EXISTS fund_nav_cache (
     accum_nav  REAL,
     change     REAL,
     change_pct REAL,
-    ret_3m     REAL,
-    ret_6m     REAL,
-    ret_12m    REAL,
-    updated_at TEXT
-);
-CREATE TABLE IF NOT EXISTS fund_nav_return (
-    code       TEXT PRIMARY KEY,
-    nav_date   TEXT,
     ret_3m     REAL,
     ret_6m     REAL,
     ret_12m    REAL,

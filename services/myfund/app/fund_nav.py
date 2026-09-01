@@ -15,6 +15,7 @@ from .db import get_conn
 from .fund_estimate import (
     DISCLAIMER,
     FundDataClient,
+    _num,
     bare_code,
     compute_nav_change,
     empty_estimate,
@@ -27,7 +28,6 @@ from .fund_estimate import (
     read_nav_cache_many,
     refresh_fund_row,
 )
-from .fund_return import read_fund_return_many
 from .returns import interval_return, parse_nav_date, period_returns, to_nav_points
 from .watchlist import _get_owned_group, ensure_default_group
 
@@ -244,6 +244,37 @@ async def refresh_fund_rows(items: list[dict]) -> dict:
         _REFRESH_RUNNING = False
 
 
+async def fetch_fund_returns_many(codes: list[str]) -> dict[str, dict]:
+    """并发直读 iFund fund_details 的区间收益（蛋卷口径，唯一事实源）。
+
+    返回 {code: {"nav_date", "ret_3m", "ret_6m", "ret_12m"}}；
+    单只失败/字段缺失 → 该键缺省，调用方展示为空。2026-09-01 起替代 fund_nav_return 缓存表。
+    """
+    if not codes:
+        return {}
+    client = FundDataClient()
+    unique = list(dict.fromkeys(codes))
+
+    async def _one(code: str) -> tuple[str, dict | None]:
+        try:
+            detail = await client.ifund_detail(code)
+        except Exception:  # noqa: BLE001 - 单只失败不影响整体
+            return code, None
+        if not isinstance(detail, dict):
+            return code, None
+        rets = {
+            "ret_3m": _num(detail.get("return_3m")),
+            "ret_6m": _num(detail.get("return_6m")),
+            "ret_12m": _num(detail.get("return_1y")),
+        }
+        if not any(v is not None for v in rets.values()):
+            return code, None
+        return code, {"nav_date": str(detail.get("trade_date") or ""), **rets}
+
+    results = await asyncio.gather(*(_one(c) for c in unique))
+    return {code: data for code, data in results if data is not None}
+
+
 @router.get("/watchlist/funds")
 async def list_watchlist_funds(
     group_id: Optional[int] = Query(default=None),
@@ -275,7 +306,8 @@ async def list_watchlist_funds(
     nav_map = read_nav_cache_many(codes)
     est_map = read_estimate_cache_many(codes)
     live_map = await fetch_live_nav_snapshots(codes)
-    ret_map = read_fund_return_many(codes)
+    # 区间收益直读 iFund fund_details（蛋卷口径，唯一事实源）——2026-09-01 起废弃 fund_nav_return 缓存表
+    ret_map = await fetch_fund_returns_many(codes)
     for r in rows:
         code = bare_code(r["symbol"])
         cached_nav = nav_map.get(code)

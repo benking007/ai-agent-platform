@@ -49,10 +49,6 @@ async def lifespan(_app: FastAPI):
     sched = None
     if config.SCHEDULER_ENABLED:
         sched = asyncio.create_task(scheduler_loop())
-    if config.SCHEDULER_ENABLED:
-        from .fund_return import fund_return_worker
-
-        asyncio.create_task(fund_return_worker())
     wechat = ADAPTER_REGISTRY.get("wechat")
     if wechat is not None and hasattr(wechat, "start"):
         wechat.start()
