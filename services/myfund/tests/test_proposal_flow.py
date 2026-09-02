@@ -59,9 +59,11 @@ class ProposalParseTests(unittest.TestCase):
     def test_normal_answer_has_no_proposal(self):
         self.assertIsNone(extract_proposal("今天茅台怎么样？估值偏贵但现金流稳健。"))
 
-    def test_invalid_task_type_rejected(self):
+    def test_arbitrary_task_type_is_accepted(self):
         raw = '{"proposal":{"name":"x","task_type":"NOPE","schedule_type":"daily","schedule_value":"18:00"}}'
-        self.assertIsNone(extract_proposal(raw))
+        parsed = extract_proposal(raw)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["task_type"], "NOPE")
 
     def test_strip_json_keeps_prose(self):
         text = strip_proposal_json(SAMPLE_PROPOSAL)
@@ -210,6 +212,48 @@ class ProposalApiTests(unittest.TestCase):
         self.assertEqual(row["name"], "Apple 下一次财报事件监控")
         after = self.client.get("/api/automations", headers=self.headers).json()
         self.assertEqual(len(after), len(before) + 1)
+
+    def test_auto_arbitrary_type_proposal_approves_and_builds_active(self):
+        """@auto 产出的自由类型 proposal 沿原审批链进入 active。"""
+        from app.build_service import run_build
+
+        me = self.client.get("/api/user/me", headers=self.headers)
+        user_id = me.json()["id"] if me.status_code == 200 else 1
+        answer = (
+            '{"proposal":{"name":"开源项目周报",'
+            '"task_type":"CUSTOM_GITHUB_DIGEST",'
+            '"schedule_type":"daily","schedule_value":"18:00",'
+            '"description":"汇总关注项目变化","symbols":[]}}'
+        )
+        created = persist_proposal_from_answer(user_id, answer, session_id=None)
+        self.assertIsNotNone(created)
+        self.assertEqual(created["status"], "pending_approval")
+        self.assertEqual(created["task_type"], "CUSTOM_GITHUB_DIGEST")
+
+        with patch("app.build_service.submit_build") as mock_submit:
+            approved = self.client.post(
+                f"/api/automations/{created['id']}/approve",
+                headers=self.headers,
+            )
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertEqual(approved.json()["status"], "building")
+        mock_submit.assert_called_once_with(created["id"])
+
+        def fake_generate(_task, template_prompt=None):
+            return template_prompt or "汇总关注项目变化"
+
+        def fake_plan(_task):
+            return {"planned": True, "reason": None, "package_path": "/tmp/task"}
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_generate, fake_plan),
+        ):
+            run_build(created["id"])
+
+        listed = self.client.get("/api/automations", headers=self.headers).json()
+        found = next(row for row in listed if row["id"] == created["id"])
+        self.assertEqual(found["status"], "active")
 
     def test_plain_answer_does_not_create(self):
         me = self.client.get("/api/user/me", headers=self.headers)

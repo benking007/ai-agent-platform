@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Creator 规划：生成四段式 prompt + 按模板组装任务包。
+"""Creator 规划：生成自由任务 prompt + 按创建期建议组装任务包。
 
 供另一 lane 的 run_build 调用。接口稳定：
 - generate_prompt(task_row) -> str          # 失败抛异常
 - plan_task_package(task_row) -> dict       # 永不抛；{planned, reason, package_path}
-  有 TYPE_SPECS 的类型 planned=False 时 run_build 不得 active。
 """
 from __future__ import annotations
 
@@ -21,37 +20,29 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from . import config
+from .data_plan import normalize_data_plan
 
 logger = logging.getLogger(__name__)
 
 TEMPLATE_DIR = config.SERVICE_DIR / "templates" / "task_scripts"
 
-HARNESS_ONLY_TYPES = frozenset({"W2_WATCH_REASON", "W4_PORTFOLIO_REVIEW"})
-
+# 仅供创建时建议默认 pipeline；运行时不按 task_type 查此表。
 TYPE_SPECS: dict[str, dict[str, Any]] = {
     "W3_CONDITION": {
         "pipeline": ["fetch_quote.py", "compute_threshold.py"],
         "judge": None,
-        "needs_harness": False,
-        "require": ("symbol", "threshold"),
     },
     "W1_WATCH_TIME": {
         "pipeline": ["fetch_quote.py", "compute_event.py"],
         "judge": "judge.py",
-        "needs_harness": True,
-        "require": ("symbol",),
     },
     "W5_INDUSTRY_CHAIN": {
         "pipeline": ["fetch_industry.py", "compute_threshold.py"],
         "judge": None,
-        "needs_harness": False,
-        "require": ("symbol",),
     },
     "W6_SCHEDULED_REPORT": {
         "pipeline": ["fetch_multi.py", "render_report.py"],
         "judge": None,
-        "needs_harness": True,
-        "require": ("symbol",),
     },
     "F1_FUND_PREVIEW": {
         "pipeline": [
@@ -62,15 +53,11 @@ TYPE_SPECS: dict[str, dict[str, Any]] = {
             "render_report.py",
         ],
         "judge": None,
-        "needs_harness": True,
-        "require": ("user_id",),
         "full_holdings": False,
     },
     "F2_EST_ALERT": {
         "pipeline": ["fetch_estimates.py", "compute_alert.py"],
         "judge": None,
-        "needs_harness": True,
-        "require": ("user_id",),
     },
     "F3_LOOKTHROUGH": {
         "pipeline": [
@@ -82,8 +69,6 @@ TYPE_SPECS: dict[str, dict[str, Any]] = {
             "render_report.py",
         ],
         "judge": None,
-        "needs_harness": True,
-        "require": ("user_id",),
         "full_holdings": True,
     },
 }
@@ -92,15 +77,16 @@ FUND_SCRIPT_TYPES = frozenset(
     {"F1_FUND_PREVIEW", "F2_EST_ALERT", "F3_LOOKTHROUGH"}
 )
 
-FOUR_HEADINGS = ("## 目标", "## 任务内容", "## 自检方式", "## 输出约束")
-
 EXTRACT_HINT = (
-    "从下列自动化任务信息中抽取监控参数。只输出一行 JSON（不要 markdown 围栏），字段固定为："
+    "从下列自动化任务信息中抽取监控参数并规划执行期预取数据。只输出一行 JSON（不要 markdown 围栏），字段固定为："
     '{"symbol":"标的代码或null","market":"A|HK|US或null","field":"last",'
-    '"operator":"below|above或null","threshold":数字或null,"interval":"周期或null"}。'
+    '"operator":"below|above或null","threshold":数字或null,"interval":"周期或null",'
+    '"data_plan":{"financials":true/false,"research":true/false,"news":true/false,'
+    '"moneyflow":true/false,"kline":{"enabled":true/false,"window":"60d"}}}。'
     "规则：market 按代码推断（A股 .SZ/.SH/6 位=A，港股 .HK/5 位=HK，美股字母=US）；"
     "field 默认 last；「跌破/低于」=below，「涨过/高于」=above；"
-    "抽不出的字段填 null，不要编造 threshold。\n"
+    "data_plan 仅按任务内容开启必需类别；定时综合报告默认开启 financials/research/news；"
+    "抽不出的参数字段填 null，不要编造 threshold。\n"
 )
 
 
@@ -133,11 +119,19 @@ def _assemble_need(task: Mapping[str, Any]) -> str:
     channel = _notify_label(task)
     return (
         f"{need}"
-        "输出必须是四段式 Markdown：## 目标 / ## 任务内容 / ## 自检方式 / ## 输出约束。\n"
-        "任务内容聚焦规则与信号判断，信任 fin-data / 调度器数据，不得要求执行 agent 手工验算行情或逐日加总。\n"
-        "在「输出约束」中写明通知渠道提示，格式：「通知渠道：wechat|feishu|dingtalk|email|qq|未指定」。\n"
+        "建议用目标、标的、参数、完成判据简洁说明任务；这些是写作引导，不是格式约束。\n"
+        "尽量只保留任务独有的事件、对象、阈值、频率、通知和完成条件。\n"
+        "请写明通知渠道：wechat|feishu|dingtalk|email|qq|未指定。\n"
         f"本任务指定通知渠道：{channel}。\n"
     )
+
+
+def _with_notify(text: str, task: Mapping[str, Any]) -> str:
+    body = str(text or "").strip()
+    if "通知渠道" in body or "推送渠道" in body:
+        return body
+    suffix = f"\n通知渠道：{_notify_label(task)}"
+    return body.rstrip() + suffix
 
 
 def _build_started_ref(
@@ -155,7 +149,7 @@ def generate_prompt(
     build_started_at: Optional[str] = None,
     user_id: Optional[int] = None,
 ) -> str:
-    """生成四段式 prompt。template_prompt 非空则渲染模板、不调 LLM。失败抛异常。"""
+    """生成自由任务 prompt。template_prompt 非空则渲染模板、不调 LLM。"""
     from .automation import render_task_prompt
     from .automation_creator import extract_four_sections
     from .automation_runner import charge_llm_result, invoke_agent
@@ -171,13 +165,11 @@ def generate_prompt(
             symbols=_symbols_of(task_row or {}),
             template=hint,
         )
-        if "通知渠道" not in text and "推送渠道" not in text:
-            text = text.rstrip() + f"\n- 通知渠道：{_notify_label(task_row)}\n"
-        return text
+        return _with_notify(text, task_row)
 
     need = _assemble_need(task_row or {})
     uid = user_id if user_id is not None else (task_row or {}).get("user_id")
-    result = invoke_agent(need, backend="flash", role="creator", user_id=uid)
+    result = invoke_agent(need, role="creator", user_id=uid)
     if not result.get("ok"):
         raise RuntimeError(result.get("error") or "creator 生成 prompt 失败")
     answer = result.get("answer")
@@ -200,24 +192,7 @@ def generate_prompt(
             task_row.get("user_id"),
         )
     text = extract_four_sections(answer) or answer.strip()
-    has_hashes = all(h in text for h in FOUR_HEADINGS)
-    has_titles = all(h[3:] in text for h in FOUR_HEADINGS)
-    if not (has_hashes or has_titles):
-        logger.warning(
-            "creator 输出缺少四段标题，降级本地模板 task_id=%s",
-            (task_row or {}).get("id"),
-        )
-        text = render_task_prompt(
-            str((task_row or {}).get("task_type") or ""),
-            name=str((task_row or {}).get("name") or ""),
-            description=str((task_row or {}).get("description") or ""),
-            symbols=_symbols_of(task_row or {}),
-        )
-        if not (text and text.strip()):
-            raise RuntimeError("creator 输出缺少四段标题")
-    if "通知渠道" not in text and "推送渠道" not in text:
-        text = text.rstrip() + f"\n- 通知渠道：{_notify_label(task_row)}\n"
-    return text
+    return _with_notify(text, task_row)
 
 
 def plan_task_package(
@@ -247,47 +222,73 @@ def _plan_task_package(
     task_id = task.get("id")
     if task_id is None or str(task_id).strip() == "":
         return _unplanned("missing_task_id")
+    try:
+        task_id = int(task_id)
+    except (TypeError, ValueError):
+        return _unplanned("invalid_task_id")
     dest = config.tasks_root() / str(task_id)
     if dest.exists():
-        return _unplanned("exists")
+        # 重建只覆盖当前数字 task_id 的目录，不触碰 tasks_root 下其他任务。
+        shutil.rmtree(dest)
 
     task_type = str(task.get("task_type") or "").strip()
-    if task_type in HARNESS_ONLY_TYPES:
-        return _unplanned("harness")
-    spec = TYPE_SPECS.get(task_type)
-    if spec is None:
-        return _unplanned("no_template")
+    spec = TYPE_SPECS.get(task_type) or {"pipeline": [], "judge": None}
 
     if task_type in FUND_SCRIPT_TYPES:
         params = _fund_task_params(task, spec, user_id=user_id)
-    else:
-        params = _extract_params(
+        suggested_data_plan = None
+    elif task_type in TYPE_SPECS:
+        params, suggested_data_plan = _extract_params_and_data_plan(
             task,
             build_started_at=build_started_at,
             user_id=user_id,
         )
-    missing = [k for k in spec["require"] if not _has_value(params.get(k))]
-    if missing:
-        return _unplanned("missing_params:" + ",".join(missing))
+    else:
+        params = _provided_params(task)
+        suggested_data_plan = None
+    data_plan = normalize_data_plan(
+        (
+            task.get("data_plan")
+            if isinstance(task.get("data_plan"), Mapping)
+            else suggested_data_plan
+        ),
+        task=task,
+        params=params,
+    )
 
     dest.mkdir(parents=True, exist_ok=False)
     try:
         scripts_dir = dest / "scripts"
         scripts_dir.mkdir(parents=True, exist_ok=True)
         copied = _copy_scripts(spec["pipeline"], scripts_dir)
-        from .automation_policy import spectrum_for_type
+        from .automation_policy import TYPE_SPECTRUM
 
         pkg = {
+            "schema_version": 2,
             "name": str(task.get("name") or "").strip() or "未命名任务",
+            "task_type": task_type,
             "pipeline": list(spec["pipeline"]),
+            "data_plan": data_plan,
             "judge": spec.get("judge"),
-            "needs_harness": bool(spec.get("needs_harness")),
+            "needs_harness": True,
             "harness_role": "executor",
             "retry": 1,
-            "on_no_trigger": "silent",
             "params": params,
-            "spectrum": spectrum_for_type(task_type),
-            "package_version": 1,
+            "notify": {
+                "enabled": True,
+                "channel": _notify_label(task),
+            },
+            "classification": {
+                "type": task_type,
+                "display_name": (
+                    TYPE_SPECTRUM.get(task_type, {}).get("display_name")
+                    or task_type
+                ),
+            },
+            "script_sources": {
+                name: f"templates/task_scripts/{name}" for name in copied
+            },
+            "package_version": 2,
         }
         (dest / "task.json").write_text(
             json.dumps(pkg, ensure_ascii=False, indent=2) + "\n",
@@ -297,66 +298,60 @@ def _plan_task_package(
             _readme_text(task, pkg, copied), encoding="utf-8"
         )
         _py_compile_package(dest)
-        if _has_value(params.get("symbol")):
-            dry = _dry_run_fetches(dest, spec["pipeline"], params, task_id)
+        symbol = params.get("symbol")
+        if symbol is not None and str(symbol).strip():
+            dry = _dry_run_fetches(
+                dest,
+                spec["pipeline"],
+                params,
+                task_id,
+                data_plan=data_plan,
+            )
             if not dry.get("ok"):
-                raise RuntimeError(dry.get("error") or "dry-run 失败")
+                logger.warning(
+                    "task package dry-run failed but build continues task_id=%s: %s",
+                    task_id,
+                    dry.get("error") or "dry-run 失败",
+                )
         return {"planned": True, "reason": None, "package_path": str(dest)}
     except Exception:
         shutil.rmtree(dest, ignore_errors=True)
         raise
-
-
-def _has_value(value: Any) -> bool:
-    if value is None:
-        return False
-    if isinstance(value, str) and not value.strip():
-        return False
-    return True
-
-
 def _fund_task_params(
     task: Mapping[str, Any],
     spec: Mapping[str, Any],
     user_id: Optional[int] = None,
 ) -> dict:
-    """F1/F2/F3：复制预置脚本并注入 user_id，不走 creator LLM 抽参。"""
+    """F1/F2/F3：用户参数优先，仅补脚本运行所需的默认值。"""
     uid = user_id if user_id is not None else task.get("user_id")
     try:
         uid = int(uid) if uid is not None and str(uid).strip() != "" else None
     except (TypeError, ValueError):
         uid = None
-    params: dict[str, Any] = {
-        "user_id": uid,
-        "port_threshold": 1.5,
-        "fund_threshold": 2.0,
-        "cooldown_minutes": 120,
-        "full_holdings": bool(spec.get("full_holdings")),
-        "weight_mode": "equal",
-    }
+    params = _provided_params(task)
+    params.setdefault("user_id", uid)
+    params.setdefault("port_threshold", 1.5)
+    params.setdefault("fund_threshold", 2.0)
+    params.setdefault("cooldown_minutes", 120)
+    params.setdefault("full_holdings", bool(spec.get("full_holdings")))
+    params.setdefault("weight_mode", "equal")
+    if params.get("user_id") is not None:
+        try:
+            params["user_id"] = int(params["user_id"])
+        except (TypeError, ValueError):
+            pass
+    return params
+
+
+def _provided_params(task: Mapping[str, Any]) -> dict:
+    """读取用户显式 params；无/非法值按空参数处理，不阻断构建。"""
     raw = task.get("params")
     if isinstance(raw, str) and raw.strip():
         try:
             raw = json.loads(raw)
         except (ValueError, TypeError):
             raw = None
-    if isinstance(raw, dict):
-        for key in (
-            "port_threshold",
-            "fund_threshold",
-            "cooldown_minutes",
-            "weights",
-            "full_holdings",
-            "skip_session_check",
-        ):
-            if key in raw:
-                params[key] = raw[key]
-        if raw.get("user_id") is not None:
-            try:
-                params["user_id"] = int(raw["user_id"])
-            except (TypeError, ValueError):
-                pass
-    return params
+    return dict(raw) if isinstance(raw, dict) else {}
 
 
 def _extract_params(
@@ -364,6 +359,19 @@ def _extract_params(
     build_started_at: Optional[str] = None,
     user_id: Optional[int] = None,
 ) -> dict:
+    params, _data_plan = _extract_params_and_data_plan(
+        task,
+        build_started_at=build_started_at,
+        user_id=user_id,
+    )
+    return params
+
+
+def _extract_params_and_data_plan(
+    task: Mapping[str, Any],
+    build_started_at: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> tuple[dict, dict | None]:
     from .automation_runner import charge_llm_result, invoke_agent
 
     payload = {
@@ -376,7 +384,7 @@ def _extract_params(
     }
     ask = EXTRACT_HINT + json.dumps(payload, ensure_ascii=False)
     uid = user_id if user_id is not None else task.get("user_id")
-    result = invoke_agent(ask, backend="flash", role="creator", user_id=uid)
+    result = invoke_agent(ask, role="creator", user_id=uid)
     raw = ""
     if result.get("ok"):
         raw = str(result.get("answer") or "")
@@ -399,8 +407,12 @@ def _extract_params(
                 )
     parsed = _parse_params_json(raw)
     if parsed is None:
-        return {}
-    return _normalize_params(parsed, task)
+        return {}, None
+    suggested = parsed.get("data_plan")
+    return (
+        _normalize_params(parsed, task),
+        dict(suggested) if isinstance(suggested, Mapping) else None,
+    )
 
 
 def _parse_params_json(text: str) -> Optional[dict]:
@@ -465,19 +477,27 @@ def infer_market(symbol: str) -> str:
 
 def _normalize_params(raw: Mapping[str, Any], task: Mapping[str, Any]) -> dict:
     symbol = raw.get("symbol")
-    if not _has_value(symbol):
+    if symbol is None or not str(symbol).strip():
         symbols = _symbols_of(task)
         symbol = symbols[0] if symbols else None
-    symbol = str(symbol).strip() if _has_value(symbol) else None
+    symbol = str(symbol).strip() if symbol is not None and str(symbol).strip() else None
     market = raw.get("market")
-    if not _has_value(market) and symbol:
+    if (market is None or not str(market).strip()) and symbol:
         market = infer_market(symbol)
-    market = str(market).strip().upper() if _has_value(market) else None
+    market = (
+        str(market).strip().upper()
+        if market is not None and str(market).strip()
+        else None
+    )
     if market in {"CN", "INDEX"}:
         market = "A"
     field = str(raw.get("field") or "last").strip() or "last"
     operator = raw.get("operator")
-    operator = str(operator).strip().lower() if _has_value(operator) else "below"
+    operator = (
+        str(operator).strip().lower()
+        if operator is not None and str(operator).strip()
+        else "below"
+    )
     if operator in {"lt", "<"}:
         operator = "below"
     if operator in {"gt", ">"}:
@@ -491,9 +511,13 @@ def _normalize_params(raw: Mapping[str, Any], task: Mapping[str, Any]) -> dict:
     else:
         threshold = None
     interval = raw.get("interval")
-    if not _has_value(interval):
+    if interval is None or not str(interval).strip():
         interval = task.get("schedule_value")
-    interval = str(interval).strip() if _has_value(interval) else None
+    interval = (
+        str(interval).strip()
+        if interval is not None and str(interval).strip()
+        else None
+    )
     symbols = _symbols_of(task)
     if symbol and symbol not in symbols:
         symbols = [symbol] + [s for s in symbols if s != symbol]
@@ -508,8 +532,9 @@ def _normalize_params(raw: Mapping[str, Any], task: Mapping[str, Any]) -> dict:
     if symbols:
         params["symbols"] = symbols
     for key in ("trigger_words", "window_start", "window_end", "event"):
-        if _has_value(raw.get(key)):
-            params[key] = raw[key]
+        value = raw.get(key)
+        if value is not None and (not isinstance(value, str) or value.strip()):
+            params[key] = value
     if "trigger_words" not in params:
         words = _scan_trigger_words(
             " ".join(
@@ -571,6 +596,7 @@ def _readme_text(task: Mapping[str, Any], pkg: dict, copied: list[str]) -> str:
     name = pkg.get("name") or task.get("name") or "任务"
     pipeline = " → ".join(pkg.get("pipeline") or [])
     params = json.dumps(pkg.get("params") or {}, ensure_ascii=False, indent=2)
+    data_plan = json.dumps(pkg.get("data_plan") or {}, ensure_ascii=False, indent=2)
     files = ", ".join(copied)
     return (
         f"# {name}\n\n"
@@ -578,7 +604,8 @@ def _readme_text(task: Mapping[str, Any], pkg: dict, copied: list[str]) -> str:
         f"- pipeline: `{pipeline}`\n"
         f"- needs_harness: `{pkg.get('needs_harness')}`\n"
         f"- scripts: {files}\n\n"
-        f"## params\n\n```json\n{params}\n```\n"
+        f"## params\n\n```json\n{params}\n```\n\n"
+        f"## data_plan\n\n```json\n{data_plan}\n```\n"
     )
 
 
@@ -591,7 +618,12 @@ def _py_compile_package(dest: Path) -> None:
 
 
 def _dry_run_fetches(
-    dest: Path, pipeline: list[str], params: dict, task_id: Any
+    dest: Path,
+    pipeline: list[str],
+    params: dict,
+    task_id: Any,
+    *,
+    data_plan: Mapping[str, Any] | None = None,
 ) -> dict:
     scripts_dir = dest / "scripts"
     for name in pipeline:
@@ -600,13 +632,19 @@ def _dry_run_fetches(
         script = scripts_dir / Path(name).name
         if not script.is_file():
             script = TEMPLATE_DIR / Path(name).name
-        result = _dry_run_fetch(script, params, task_id)
+        result = _dry_run_fetch(script, params, task_id, data_plan=data_plan)
         if not result.get("ok"):
             return result
     return {"ok": True}
 
 
-def _dry_run_fetch(script_path: Path | str, params: dict, task_id: Any) -> dict:
+def _dry_run_fetch(
+    script_path: Path | str,
+    params: dict,
+    task_id: Any,
+    *,
+    data_plan: Mapping[str, Any] | None = None,
+) -> dict:
     """试跑 fetch 脚本（真实数据源，无副作用）。失败返回 {ok:False,error}。"""
     today = datetime.now().strftime("%Y-%m-%d")
     env = os.environ.copy()
@@ -616,6 +654,7 @@ def _dry_run_fetch(script_path: Path | str, params: dict, task_id: Any) -> dict:
         [service, app_dir, env.get("PYTHONPATH", "")]
     ).rstrip(os.pathsep)
     env["MYFUND_TASK_PARAMS"] = json.dumps(params, ensure_ascii=False)
+    env["MYFUND_DATA_PLAN"] = json.dumps(data_plan or {}, ensure_ascii=False)
     argv = [
         sys.executable,
         str(script_path),

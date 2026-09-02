@@ -2,6 +2,7 @@
 """app.agent_runtime 单元测试：循环 / 异常降级 / max_iter（不打真实上游）。"""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -20,10 +21,16 @@ os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app.agent_runtime import (  # noqa: E402
+    CONTENT_FILTERED,
+    FINAL,
     HISTORY_CHAR_LIMIT,
     HISTORY_ITEM_CHAR_LIMIT,
+    PROTOCOL_ERROR,
+    TRUNCATED,
+    TOOL_REQUEST,
     AgentEvent,
     EVENT_KINDS,
+    _classify_termination,
     _encode_image_part,
     extract_image_paths,
     run_agent,
@@ -91,6 +98,19 @@ class TestEventKinds(unittest.TestCase):
 
 
 class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
+    def test_termination_classification_normalizes_common_reasons(self):
+        self.assertEqual(_classify_termination("stop", [], "报告"), FINAL)
+        self.assertEqual(_classify_termination("length", [], "草稿"), TRUNCATED)
+        self.assertEqual(
+            _classify_termination("content_filter", [], ""), CONTENT_FILTERED
+        )
+        self.assertEqual(_classify_termination("tool_calls", [], "前言"), PROTOCOL_ERROR)
+        self.assertEqual(_classify_termination("end_turn", [], "前言"), PROTOCOL_ERROR)
+        self.assertEqual(_classify_termination("unknown_reason", [], "前言"), PROTOCOL_ERROR)
+        self.assertEqual(
+            _classify_termination("stop", [{"id": "c"}], "工具前言"), TOOL_REQUEST
+        )
+
     async def test_truncated_plan_is_retried_before_answer(self):
         plan = "I now have solid data on all four targets. Let me get one more quote..."
         report = "# 完整报告\n基于已获取数据形成的结论。"
@@ -133,7 +153,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         queue = [
             _tool_resp("agim_now", "{}", "第一轮思考", "call_a"),
             _tool_resp("agim_now", "{}", "第二轮思考", "call_b"),
-            _answer_resp("现在是工作日，无需再查。"),
+            _answer_resp("## 结论\n现在是工作日，无需再查。"),
         ]
         captured = []
 
@@ -159,7 +179,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertIsNone(result.error)
-        self.assertEqual(result.answer, "现在是工作日，无需再查。")
+        self.assertEqual(result.answer, "## 结论\n现在是工作日，无需再查。")
         self.assertEqual(result.finish_reason, "stop")
         self.assertEqual(result.tool_calls, ["agim_now", "agim_now"])
         self.assertEqual(len(captured), 3)
@@ -179,6 +199,149 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         roles = [m["role"] for m in captured[1]["messages"]]
         self.assertIn("tool", roles)
 
+    async def test_large_executor_tool_result_is_persisted_with_preview(self):
+        from app.run_workspace import read_run_file
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            run_root = Path(temp_dir)
+            for part in ("inputs", "derived", "final"):
+                (run_root / part).mkdir()
+            (run_root / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 2,
+                        "files": {"inputs": [], "derived": [], "final": []},
+                        "stages": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            large = json.dumps(
+                {"marker": "PREVIEW-MARKER", "blob": "X" * 800},
+                ensure_ascii=False,
+            )
+            queue = [
+                _tool_resp("agim_now", "{}", "取大结果", "large_1"),
+                _answer_resp("# 结论\n已读取落盘数据。"),
+            ]
+            captured = []
+
+            async def fake_chat(_backend_key, messages, **_kwargs):
+                captured.append([dict(message) for message in messages])
+                return queue.pop(0)
+
+            with (
+                patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+                patch("app.agent_runtime._run_handler", return_value=(large, "📦")),
+            ):
+                result = await run_agent(
+                    "flash",
+                    "生成报告",
+                    role="executor",
+                    tools_allowlist=["agim_now"],
+                    context={
+                        "_run_workspace": str(run_root),
+                        "_automation_config": {
+                            "tool_result_file_threshold_chars": 100,
+                        },
+                    },
+                )
+
+            self.assertIsNone(result.error)
+            tool_message = next(
+                message for message in captured[1] if message.get("role") == "tool"
+            )
+            content = str(tool_message["content"])
+            self.assertIn("[结果已落盘]", content)
+            self.assertIn("PREVIEW-MARKER", content)
+            relative = content.split("path=", 1)[1].split(" ", 1)[0]
+            stored = read_run_file(run_root, relative)
+            self.assertIn("PREVIEW-MARKER", stored)
+            self.assertIn("X" * 300, stored)
+            manifest = json.loads(
+                (run_root / "manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest["files"]["derived"][0]["path"], relative)
+
+    async def test_small_result_and_chat_without_workspace_stay_inline(self):
+        async def run_case(result_text, context):
+            queue = [
+                _tool_resp("agim_now", "{}", "取结果", "inline_1"),
+                _answer_resp("# 结论\n已完成。"),
+            ]
+            captured = []
+
+            async def fake_chat(_backend_key, messages, **_kwargs):
+                captured.append([dict(message) for message in messages])
+                return queue.pop(0)
+
+            with (
+                patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+                patch(
+                    "app.agent_runtime._run_handler",
+                    return_value=(result_text, "📦"),
+                ),
+            ):
+                await run_agent(
+                    "flash",
+                    "生成报告",
+                    role="executor",
+                    tools_allowlist=["agim_now"],
+                    context=context,
+                )
+            return next(
+                message
+                for message in captured[1]
+                if message.get("role") == "tool"
+            )["content"]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            run_root = Path(temp_dir)
+            for part in ("inputs", "derived", "final"):
+                (run_root / part).mkdir()
+            (run_root / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "files": {"inputs": [], "derived": [], "final": []},
+                        "stages": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            inline = await run_case(
+                "small-result",
+                {
+                    "_run_workspace": str(run_root),
+                    "_automation_config": {
+                        "tool_result_file_threshold_chars": 100,
+                    },
+                },
+            )
+            self.assertEqual(inline, "small-result")
+            self.assertFalse((run_root / "derived" / "tool_outputs").exists())
+
+        chat_inline = await run_case(
+            "L" * 500,
+            {"_automation_config": {"tool_result_file_threshold_chars": 100}},
+        )
+        self.assertEqual(chat_inline, "L" * 500)
+
+    async def test_cached_usage_is_aggregated_without_reducing_real_tokens(self):
+        response = _answer_resp("# 结论\n缓存计量完成。")
+        response["usage"].update(
+            {
+                "prompt_cache_hit_tokens": 7,
+                "cached_input_tokens": 7,
+            }
+        )
+        with patch("app.agent_runtime.chat_completion", return_value=response):
+            result = await run_agent(
+                "flash", "生成报告", role="executor", tools_allowlist=[]
+            )
+        self.assertEqual(result.usage["input_tokens"], 8)
+        self.assertEqual(result.usage["cached_input_tokens"], 7)
+        self.assertEqual(result.usage["prompt_cache_hit_tokens"], 7)
+
     async def test_handler_exception_degrades(self):
         orig = TOOL_REGISTRY["agim_now"].handler
 
@@ -188,7 +351,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         TOOL_REGISTRY["agim_now"].handler = boom
         queue = [
             _tool_resp("agim_now", "{}", "准备调用", "call_x"),
-            _answer_resp("工具失败后仍给出结论。"),
+            _answer_resp("## 结论\n工具失败后仍给出结论。"),
         ]
 
         async def fake_chat(_backend_key, messages, **_kwargs):
@@ -203,7 +366,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
             TOOL_REGISTRY["agim_now"].handler = orig
 
         self.assertIsNone(result.error)
-        self.assertEqual(result.answer, "工具失败后仍给出结论。")
+        self.assertEqual(result.answer, "## 结论\n工具失败后仍给出结论。")
         tool_events = [e for e in result.events if e.kind == "tool"]
         self.assertEqual(len(tool_events), 1)
         self.assertIn("boom-handler", tool_events[0].text)
@@ -230,8 +393,11 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertIn('{"ask_user"', result.answer)
         self.assertIn("阈值？", result.answer)
 
-    async def test_max_iter_truncates(self):
+    async def test_max_iter_without_final_candidate_fails_without_tool_preface(self):
+        calls = {"n": 0}
+
         async def always_tool(_backend_key, _messages, **_kwargs):
+            calls["n"] += 1
             return _tool_resp("agim_now", "{}", "还要再查", "call_loop")
 
         with patch("app.agent_runtime.chat_completion", side_effect=always_tool):
@@ -246,23 +412,105 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.finish_reason, "max_iter")
         self.assertEqual(result.tool_calls, ["agim_now", "agim_now"])
         self.assertEqual(len([e for e in result.events if e.kind == "tool"]), 2)
-        self.assertEqual(result.events[-1].kind, "answer")
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(result.answer, "")
+        self.assertIn("轮次耗尽且未产出有效报告", result.error or "")
+        self.assertEqual(result.events[-1].kind, "error")
+
+    async def test_max_iter_finalization_round_is_adopted(self):
+        report = "# 最终报告\n基于已获取数据给出结论和风险建议。"
+        queue = [
+            _tool_resp("agim_now", "{}", "已获取数据，继续分析", "call_final"),
+            _answer_resp(report),
+        ]
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append(list(messages))
+            return queue.pop(0)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "flash",
+                "生成报告",
+                role="executor",
+                max_iter=1,
+                tools_allowlist=["agim_now"],
+            )
+
         self.assertIsNone(result.error)
+        self.assertEqual(result.answer, report)
+        self.assertEqual(result.finish_reason, "stop")
+        self.assertEqual(len(captured), 2)
+        self.assertIn("达到工具调用轮次上限", captured[1][-1]["content"])
+
+    async def test_truncated_or_protocol_second_occurrence_fails(self):
+        first = _answer_resp("现在我需要继续核对数据。")
+        first["finish_reason"] = "length"
+        second = _answer_resp("让我获取更多数据后再给结论。")
+        second["finish_reason"] = "tool_calls"
+        queue = [first, second]
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            return queue.pop(0)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "flash",
+                "生成报告",
+                role="executor",
+                max_iter=4,
+                tools_allowlist=[],
+            )
+
+        self.assertEqual(result.answer, "")
+        self.assertIsNotNone(result.error)
+        self.assertEqual(result.finish_reason, "tool_calls")
+        self.assertFalse(any(event.kind == "answer" for event in result.events))
+
+    async def test_malformed_tool_calls_are_not_treated_as_final(self):
+        queue = [
+            {
+                "content": "# 工具前言\n已获取数据，准备继续。",
+                "usage": _usage(),
+                "finish_reason": "stop",
+                "tool_calls": [{"function": {"arguments": "{}"}}],
+            },
+            _answer_resp("# 最终报告\n结论：已完成分析并给出建议。"),
+        ]
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append(list(messages))
+            return queue.pop(0)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "flash",
+                "生成报告",
+                role="executor",
+                tools_allowlist=["agim_now"],
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "# 最终报告\n结论：已完成分析并给出建议。")
+        self.assertEqual(len(captured), 2)
+        self.assertIn("长度限制被截断", captured[1][-1]["content"])
 
     async def test_unknown_role_falls_back_to_invest(self):
         async def fake_chat(_backend_key, messages, **_kwargs):
-            return _answer_resp("回退 invest")
+            return _answer_resp("## 结论\n回退 invest")
 
         with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
             result = await run_agent("pro", "hi", role="nonexistent")
         self.assertIsNone(result.error)
-        self.assertEqual(result.answer, "回退 invest")
+        self.assertEqual(result.answer, "## 结论\n回退 invest")
         system = None
 
         async def capture(backend_key, messages, **kwargs):
             nonlocal system
             system = messages[0]["content"]
-            return _answer_resp("ok")
+            return _answer_resp("## 结论\nok")
 
         with patch("app.agent_runtime.chat_completion", side_effect=capture):
             await run_agent("pro", "现在几点", role="nonexistent")
@@ -283,7 +531,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
 
         async def fake_chat(backend_key, _messages, **kwargs):
             captured.append((backend_key, kwargs.get("max_tokens")))
-            return _answer_resp("图里是K线。")
+            return _answer_resp("## 结论\n图里是K线。")
 
         with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
             result = await run_agent(
@@ -291,7 +539,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
                 "帮我看 [图片附件：/tmp/chart.png]",
                 role="executor",
             )
-        self.assertEqual(result.answer, "图里是K线。")
+        self.assertEqual(result.answer, "## 结论\n图里是K线。")
         self.assertEqual(captured, [("vision", 393216)])
 
     async def test_vision_encodes_local_png(self):
@@ -307,7 +555,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
 
         async def fake_chat(backend_key, messages, **kwargs):
             captured.append((backend_key, messages[1]["content"]))
-            return _answer_resp("图里是K线。")
+            return _answer_resp("## 结论\n图里是K线。")
 
         with (
             patch.object(app_config, "UPLOAD_DIR", upload_root),
@@ -319,7 +567,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
                 role="executor",
                 image_paths=[str(tmp)],
             )
-        self.assertEqual(result.answer, "图里是K线。")
+        self.assertEqual(result.answer, "## 结论\n图里是K线。")
         self.assertEqual(captured[0][0], "vision")
         content = captured[0][1]
         self.assertIsInstance(content, list)
@@ -361,13 +609,13 @@ class TestAgentEventShape(unittest.TestCase):
 
     def test_run_agent_sync_twice_does_not_hit_closed_loop(self):
         async def fake_chat(_backend_key, _messages, **_kwargs):
-            return _answer_resp("同步二次调用")
+            return _answer_resp("## 结论\n同步二次调用")
 
         with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
             first = run_agent_sync("flash", "第一次", role="executor")
             second = run_agent_sync("flash", "第二次", role="summarize")
-        self.assertEqual(first.answer, "同步二次调用")
-        self.assertEqual(second.answer, "同步二次调用")
+        self.assertEqual(first.answer, "## 结论\n同步二次调用")
+        self.assertEqual(second.answer, "## 结论\n同步二次调用")
         self.assertIsNone(first.error)
         self.assertIsNone(second.error)
 
@@ -378,7 +626,10 @@ class TestAgentEventShape(unittest.TestCase):
 
         payload = {
             "choices": [
-                {"finish_reason": "stop", "message": {"content": "同步二次调用"}}
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": "## 结论\n同步二次调用"},
+                }
             ],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
@@ -417,8 +668,8 @@ class TestAgentEventShape(unittest.TestCase):
                 second = run_agent_sync(
                     "flash", "第二次", role="summarize", tools_allowlist=[]
                 )
-            self.assertEqual(first.answer, "同步二次调用")
-            self.assertEqual(second.answer, "同步二次调用")
+            self.assertEqual(first.answer, "## 结论\n同步二次调用")
+            self.assertEqual(second.answer, "## 结论\n同步二次调用")
             self.assertIsNone(first.error)
             self.assertIsNone(second.error)
         finally:
@@ -431,7 +682,10 @@ class TestAgentEventShape(unittest.TestCase):
 
         payload = {
             "choices": [
-                {"finish_reason": "stop", "message": {"content": "线程构建"}}
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": "## 结论\n线程构建"},
+                }
             ],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
@@ -482,7 +736,7 @@ class TestAgentEventShape(unittest.TestCase):
                 t.join(10)
             self.assertEqual(errors, [])
             self.assertEqual(len(box), 1)
-            self.assertEqual(box[0].answer, "线程构建")
+            self.assertEqual(box[0].answer, "## 结论\n线程构建")
             self.assertIsNone(box[0].error)
         finally:
             llm._reset_clients_for_tests()
@@ -494,7 +748,7 @@ class TestHistoryInjection(unittest.IsolatedAsyncioTestCase):
 
         async def fake_chat(_backend_key, messages, **_kwargs):
             captured.append([{"role": m.get("role"), "content": m.get("content")} for m in messages])
-            return _answer_resp("市净率约 4.2 倍。")
+            return _answer_resp("## 结论\n市净率约 4.2 倍。")
 
         history = [
             {"role": "user", "content": "恒生电子600570市盈率多少"},
@@ -510,7 +764,7 @@ class TestHistoryInjection(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertIsNone(result.error)
-        self.assertEqual(result.answer, "市净率约 4.2 倍。")
+        self.assertEqual(result.answer, "## 结论\n市净率约 4.2 倍。")
         self.assertEqual(len(captured), 1)
         roles = [m["role"] for m in captured[0]]
         contents = [m["content"] for m in captured[0]]
@@ -526,7 +780,7 @@ class TestHistoryInjection(unittest.IsolatedAsyncioTestCase):
 
         async def fake_chat(_backend_key, messages, **_kwargs):
             captured.append(list(messages))
-            return _answer_resp("ok")
+            return _answer_resp("## 结论\nok")
 
         # 5 轮各 6000 字符 → 累计 30000 > 24000，从最近往前只留 4 轮
         history = [
@@ -561,7 +815,7 @@ class TestHistoryInjection(unittest.IsolatedAsyncioTestCase):
 
         async def fake_chat(_backend_key, messages, **_kwargs):
             captured.append(list(messages))
-            return _answer_resp("ok")
+            return _answer_resp("## 结论\nok")
 
         long_text = "HEAD" + ("y" * 7000)
         with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
@@ -585,7 +839,7 @@ class TestHistoryInjection(unittest.IsolatedAsyncioTestCase):
 
         async def fake_chat(_backend_key, messages, **_kwargs):
             captured.append(list(messages))
-            return _answer_resp("ok")
+            return _answer_resp("## 结论\nok")
 
         with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
             await run_agent(
@@ -615,7 +869,7 @@ class TestHistoryInjection(unittest.IsolatedAsyncioTestCase):
     async def test_history_does_not_break_tool_loop(self):
         queue = [
             _tool_resp("agim_now", "{}", "带着历史查", "call_h"),
-            _answer_resp("结合上文，现在是工作日。"),
+            _answer_resp("## 结论\n结合上文，现在是工作日。"),
         ]
         captured = []
 
@@ -633,7 +887,7 @@ class TestHistoryInjection(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertIsNone(result.error)
-        self.assertEqual(result.answer, "结合上文，现在是工作日。")
+        self.assertEqual(result.answer, "## 结论\n结合上文，现在是工作日。")
         first_roles = [m["role"] for m in captured[0]]
         self.assertEqual(first_roles, ["system", "user", "user"])
         self.assertEqual(captured[0][1]["content"], "昨天问过一次")

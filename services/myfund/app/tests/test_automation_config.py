@@ -1,0 +1,144 @@
+# -*- coding: utf-8 -*-
+"""Automation configuration persistence/cache and tool-group policy."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+_artifacts = tempfile.mkdtemp(prefix="myfund-auto-config-art-")
+_previous = {
+    key: os.environ.get(key)
+    for key in ("DB_ENGINE", "DB_PATH", "MYFUND_ARTIFACTS_ROOT")
+}
+os.environ["DB_ENGINE"] = "sqlite"
+os.environ["DB_PATH"] = _db.name
+os.environ["MYFUND_ARTIFACTS_ROOT"] = _artifacts
+
+from app import config  # noqa: E402
+from app.artifacts import write_artifact  # noqa: E402
+from app.automation_config import (  # noqa: E402
+    AutomationEngineConfig,
+    get_automation_config,
+    invalidate_automation_config_cache,
+    save_automation_config,
+)
+from app.automation_policy import (  # noqa: E402
+    AUTOMATION_PROMPT_FETCH_TOOLS,
+    filter_executor_tools,
+)
+from app.automation_runner import automation_artifact_stem  # noqa: E402
+from app.db import get_conn, init_db  # noqa: E402
+
+
+def tearDownModule():
+    for key, value in _previous.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+
+class AutomationConfigTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
+    def setUp(self):
+        with get_conn() as conn:
+            conn.execute("DELETE FROM automation_config")
+        invalidate_automation_config_cache()
+
+    @staticmethod
+    def _payload(**updates):
+        payload = AutomationEngineConfig.defaults().to_dict()
+        payload.update(updates)
+        return payload
+
+    def test_db_overrides_env_defaults_and_save_invalidates_cache(self):
+        with patch.object(config, "AUTOMATION_AGENT_MAX_ITER", 111):
+            invalidate_automation_config_cache()
+            self.assertEqual(get_automation_config().max_rounds, 111)
+
+        saved = save_automation_config(self._payload(max_rounds=222), updated_by=9)
+        self.assertEqual(saved.config.max_rounds, 222)
+        with patch.object(config, "AUTOMATION_AGENT_MAX_ITER", 333):
+            invalidate_automation_config_cache()
+            self.assertEqual(get_automation_config().max_rounds, 222)
+
+        cached = get_automation_config()
+        direct = cached.to_dict()
+        direct["max_rounds"] = 444
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE automation_config SET payload = ? WHERE id = 1",
+                (json.dumps(direct),),
+            )
+        self.assertEqual(get_automation_config().max_rounds, 222)
+        save_automation_config(self._payload(max_rounds=555), updated_by=10)
+        self.assertEqual(get_automation_config().max_rounds, 555)
+
+    def test_disabled_tool_group_is_removed_from_executor_allowlist(self):
+        groups = AutomationEngineConfig.defaults().tool_groups
+        groups["market_quotes"] = False
+        filtered = filter_executor_tools(AUTOMATION_PROMPT_FETCH_TOOLS, groups)
+        self.assertNotIn("quote_a_realtime", filtered)
+        self.assertNotIn("kline_a_daily", filtered)
+        self.assertIn("research", filtered)
+        self.assertIn("fin_data_query", filtered)
+
+    def test_cost_governance_defaults_and_validation(self):
+        defaults = AutomationEngineConfig.defaults()
+        self.assertEqual(defaults.cache_discount_percent, 50)
+        self.assertEqual(defaults.compress_threshold_chars, 80_000)
+        self.assertEqual(defaults.tool_result_file_threshold_chars, 2_000)
+        self.assertEqual(
+            AutomationEngineConfig.from_payload(
+                self._payload(cache_discount_percent=0)
+            ).cache_discount_percent,
+            0,
+        )
+        self.assertEqual(
+            AutomationEngineConfig.from_payload(
+                self._payload(cache_discount_percent=100)
+            ).cache_discount_percent,
+            100,
+        )
+        with self.assertRaisesRegex(ValueError, "cache_discount_percent"):
+            AutomationEngineConfig.from_payload(
+                self._payload(cache_discount_percent=101)
+            )
+        with self.assertRaisesRegex(ValueError, "compress_threshold_chars"):
+            AutomationEngineConfig.from_payload(
+                self._payload(
+                    context_input_budget_chars=70_000,
+                    compress_threshold_chars=80_000,
+                )
+            )
+        with self.assertRaisesRegex(ValueError, "tool_result_file_threshold_chars"):
+            AutomationEngineConfig.from_payload(
+                self._payload(tool_result_file_threshold_chars=0)
+            )
+
+    def test_artifact_name_uses_task_name_and_minute_timestamp(self):
+        fixed = datetime(2026, 9, 2, 9, 44, 59)
+        stem = automation_artifact_stem("盘前自选股解读", fixed)
+        result = write_artifact(7, stem, "# 报告\n结论：测试。", "md")
+        self.assertEqual(result["name"], "盘前自选股解读_20260902_0944.md")
+        path = Path(_artifacts) / "7" / "artifacts" / result["path"]
+        self.assertTrue(path.is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

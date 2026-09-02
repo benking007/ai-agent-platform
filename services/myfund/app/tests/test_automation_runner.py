@@ -2,10 +2,13 @@
 """自动化 runner / 调度纯函数 / runs CRUD / generate 降级。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta
@@ -55,6 +58,8 @@ from app.agent_runtime import AgentError  # noqa: E402
 from app.automation import render_task_prompt  # noqa: E402
 from app.automation_runner import (  # noqa: E402
     _distill_artifact,
+    _is_valid_report,
+    _strip_leading_process_text,
     _running,
     invoke_agent,
     release_task,
@@ -62,7 +67,7 @@ from app.automation_runner import (  # noqa: E402
     try_acquire_task,
 )
 from app.db import _migrate_automation_runtime, get_conn, init_db  # noqa: E402
-from app.main import app  # noqa: E402
+from app.main import app, cleanup_orphaned_automation_runs  # noqa: E402
 from app.scheduler import next_run_for  # noqa: E402
 from app.tests import activate_created, post_automation_ready  # noqa: E402
 
@@ -118,6 +123,22 @@ class NextRunForTests(unittest.TestCase):
             datetime(2026, 8, 27, 9, 0),
         )
 
+
+class ReportCleanupTests(unittest.TestCase):
+    def test_strips_only_leading_process_paragraphs(self):
+        raw = (
+            "The manifest read isn't available in this context, but I have all the "
+            "data I need from the snapshot. Let me produce the signal report.\n\n"
+            "现在我开始整理最终正文。\n\n"
+            "# 湖南黄金均线信号报告\n\n结论：当前信号偏强，仍需注意回撤风险。\n"
+            "正文后段保留 Let me 作为引用，不应被删除。"
+        )
+        cleaned = _strip_leading_process_text(raw)
+        self.assertTrue(cleaned.startswith("# 湖南黄金均线信号报告"))
+        self.assertNotIn("The manifest read", cleaned)
+        self.assertIn("正文后段保留 Let me", cleaned)
+        self.assertTrue(_is_valid_report(cleaned))
+
     def test_cron_everyday_and_weekday(self):
         everyday = {"schedule_type": "cron", "schedule_value": "30 8 * * *"}
         now = datetime(2026, 8, 27, 9, 0, 0)  # Thursday
@@ -171,14 +192,21 @@ class RenderPromptTests(unittest.TestCase):
             symbols=["600519"],
         )
         self.assertIn("## 目标", text)
-        self.assertIn("## 任务内容", text)
-        self.assertIn("## 自检方式", text)
-        self.assertIn("## 输出约束", text)
+        self.assertIn("## 标的", text)
+        self.assertIn("## 参数", text)
+        self.assertIn("## 完成判据", text)
+        self.assertLessEqual(len(text), 400)
         self.assertIn("600519", text)
         self.assertIn("盘前", text)
 
 
 class DistillArtifactTests(unittest.TestCase):
+    def test_report_gate_rejects_process_and_requires_harness_structure(self):
+        self.assertFalse(_is_valid_report("现在我需要继续补充数据。", "W6_SCHEDULED_REPORT"))
+        self.assertFalse(_is_valid_report("普通正文，没有结构。", "F1_FUND_PREVIEW"))
+        self.assertTrue(_is_valid_report("结论：风险可控，建议继续观察。", "F1_FUND_PREVIEW"))
+        self.assertFalse(_is_valid_report('{"hit": true, "reason": "命中"}', "judge"))
+
     @patch("app.automation_runner.invoke_agent")
     def test_non_report_raw_gets_regeneration_instruction(self, mock_invoke):
         mock_invoke.return_value = _ok_result("# 完整报告\n正文")
@@ -200,6 +228,52 @@ class DistillArtifactTests(unittest.TestCase):
         prompt = mock_invoke.call_args.args[0]
         self.assertIn("供提炼参考，勿原样照搬", prompt)
         self.assertNotIn("不是有效分析", prompt)
+
+
+class StartupCleanupTests(unittest.TestCase):
+    def test_running_rows_are_failed_on_startup(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE automation_run ("
+            "id INTEGER PRIMARY KEY, status TEXT, error TEXT, finished_at TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO automation_run (id, status) VALUES (1, 'running')"
+        )
+        conn.execute(
+            "INSERT INTO automation_run (id, status) VALUES (2, 'success')"
+        )
+
+        try:
+            with patch("app.main.get_conn", return_value=conn):
+                cleaned = cleanup_orphaned_automation_runs()
+            running = conn.execute(
+                "SELECT status, error, finished_at FROM automation_run WHERE id = 1"
+            ).fetchone()
+            success = conn.execute(
+                "SELECT status, error, finished_at FROM automation_run WHERE id = 2"
+            ).fetchone()
+        finally:
+            conn.close()
+
+        self.assertEqual(cleaned, 1)
+        self.assertEqual(running["status"], "failed")
+        self.assertEqual(running["error"], "执行被服务重启中断")
+        self.assertTrue(running["finished_at"])
+        self.assertEqual(success["status"], "success")
+        self.assertIsNone(success["error"])
+        self.assertIsNone(success["finished_at"])
+
+    def test_cleanup_db_failure_does_not_escape(self):
+        with (
+            patch("app.main.get_conn", side_effect=RuntimeError("db down")),
+            self.assertLogs("app.main", level="WARNING") as captured,
+        ):
+            cleaned = cleanup_orphaned_automation_runs()
+
+        self.assertEqual(cleaned, 0)
+        self.assertIn("cleanup orphaned automation runs skipped", captured.output[0])
 
 
 class AutomationApiTests(unittest.TestCase):
@@ -311,6 +385,7 @@ class AutomationApiTests(unittest.TestCase):
         self.assertIn("F2_EST_ALERT", types)
         self.assertIn("F3_LOOKTHROUGH", types)
         self.assertIn("## 目标", items[0]["prompt"])
+        self.assertIn("## 完成判据", items[0]["prompt"])
         self.assertIn("{symbols}", items[0]["prompt"])
 
     def test_patch_prompt_and_enabled(self):
@@ -351,6 +426,7 @@ class AutomationApiTests(unittest.TestCase):
         self.assertEqual(row["task_type"], "W2_WATCH_REASON")
         self.assertEqual(row["task_name"], "立即跑")
         self.assertEqual(row["output_path"], row["output_name"])
+        self.assertRegex(row["output_name"], r"^立即跑_\d{8}_\d{4}\.md$")
         mock_ask.assert_called()
         # notify/summarize 在 INSERT 之后，等推送线程跑完再断言角色
         deadline = time.time() + 2.0
@@ -361,7 +437,7 @@ class AutomationApiTests(unittest.TestCase):
         self.assertIn("executor", roles)
         self.assertIn("summarize", roles)
         backends = [c.kwargs.get("backend") for c in mock_ask.call_args_list]
-        self.assertTrue(all(b == "flash" for b in backends if b))
+        self.assertTrue(all(b is None for b in backends))
         exec_calls = [
             c for c in mock_ask.call_args_list if c.kwargs.get("role") == "executor"
         ]
@@ -511,9 +587,10 @@ class AutomationApiTests(unittest.TestCase):
         prompt = res.json()["prompt"]
         self.assertTrue(prompt)
         self.assertIn("目标", prompt)
-        self.assertIn("任务内容", prompt)
-        self.assertIn("自检方式", prompt)
-        self.assertIn("输出约束", prompt)
+        self.assertIn("标的", prompt)
+        self.assertIn("参数", prompt)
+        self.assertIn("完成判据", prompt)
+        self.assertLessEqual(len(prompt), 400)
         self.assertIn("AAPL", prompt)
         listed = self.client.get("/api/automations", headers=self.headers).json()
         self.assertFalse(any(r.get("name") == "生成降级" for r in listed))
@@ -543,6 +620,7 @@ class AutomationApiTests(unittest.TestCase):
                 {
                     "backend": backend_key,
                     "role": kwargs.get("role"),
+                    "max_iter": kwargs.get("max_iter"),
                     "prompt": prompt,
                     "tools_allowlist": kwargs.get("tools_allowlist"),
                 }
@@ -554,6 +632,7 @@ class AutomationApiTests(unittest.TestCase):
             self.assertTrue(out["ok"])
             self.assertEqual(captured[-1]["role"], "invest")
             self.assertEqual(captured[-1]["backend"], "flash")
+            self.assertEqual(captured[-1]["max_iter"], 100)
             self.assertIsNone(captured[-1]["tools_allowlist"])
             invoke_agent("hi", role="")
             self.assertEqual(captured[-1]["role"], "invest")
@@ -563,6 +642,7 @@ class AutomationApiTests(unittest.TestCase):
             self.assertEqual(captured[-1]["role"], "executor")
             allow = captured[-1]["tools_allowlist"]
             self.assertIn("quote_a_realtime", allow)
+            self.assertIn("read_run_file", allow)
             self.assertIn("read_snapshot_file", allow)
             self.assertIn("fin_data_query", allow)
             self.assertIn("list_skills", allow)
@@ -571,29 +651,52 @@ class AutomationApiTests(unittest.TestCase):
             invoke_agent("need", backend="auto", role="creator")
             self.assertEqual(captured[-1]["role"], "creator")
             self.assertEqual(captured[-1]["backend"], "flash")
+            invoke_agent(
+                "emit",
+                role="executor",
+                emit="silent_if_miss",
+                max_iter=4,
+                timeout_sec=30,
+            )
+            self.assertEqual(captured[-1]["max_iter"], 100)
 
     def test_invoke_agent_timeout_fails_run_and_releases_lock(self):
-        class _Result:
-            answer = "不会返回给调用方"
-            error = None
-            usage = None
+        from dataclasses import replace
 
-        def slow_sync(*_args, **_kwargs):
-            time.sleep(0.4)
-            return _Result()
+        from app.automation_config import AutomationEngineConfig
 
+        cancel_events = []
+        events_lock = threading.Lock()
+
+        async def slow_llm(*_args, **_kwargs):
+            cancelled = threading.Event()
+            with events_lock:
+                cancel_events.append(cancelled)
+            try:
+                await asyncio.sleep(5)
+            finally:
+                cancelled.set()
+
+        fast_config = replace(
+            AutomationEngineConfig.defaults(), wall_timeout_sec=0.1
+        )
         with (
             patch(
-                "app.automation_runner.config.AUTOMATION_AGENT_TIMEOUT_SEC",
-                0.05,
+                "app.automation_config.get_automation_config",
+                return_value=fast_config,
             ),
             patch(
-                "app.automation_runner.run_agent_sync",
-                side_effect=slow_sync,
-            ) as mock_run,
+                "app.agent_runtime.chat_completion",
+                side_effect=slow_llm,
+            ) as mock_llm,
+            patch("app.llm.resolve_model_timeout_sec", return_value=5.0),
+            patch("app.scripts_runner._executor_allowlist", return_value=[]),
+            patch("app.automation_runner._notify_run_result"),
         ):
             direct_started = time.monotonic()
-            direct = invoke_agent("超时测试 prompt", role="executor")
+            direct = invoke_agent(
+                "超时测试 prompt", role="executor", tools_allowlist=[]
+            )
             direct_elapsed = time.monotonic() - direct_started
 
             self.assertFalse(direct["ok"])
@@ -601,8 +704,9 @@ class AutomationApiTests(unittest.TestCase):
             self.assertIn("超时", direct["error"])
             self.assertEqual(direct["model"], "flash")
             self.assertEqual(direct["usage"], {})
-            self.assertEqual(mock_run.call_count, 1)
-            self.assertLess(direct_elapsed, 0.3)
+            self.assertEqual(mock_llm.call_count, 1)
+            self.assertLess(direct_elapsed, 0.5)
+            self.assertTrue(cancel_events[0].wait(0.5))
 
             created = self._create(name="整体超时", task_type="W2_WATCH_REASON")
             task_id = created["id"]
@@ -613,8 +717,9 @@ class AutomationApiTests(unittest.TestCase):
             self.assertFalse(run_result.get("skipped"))
             self.assertEqual(run_result["status"], "failed")
             self.assertIn("超时", run_result["error"] or "")
-            self.assertEqual(mock_run.call_count, 2)
-            self.assertLess(run_elapsed, 0.3)
+            self.assertEqual(mock_llm.call_count, 2)
+            self.assertLess(run_elapsed, 0.5)
+            self.assertTrue(cancel_events[1].wait(0.5))
 
         with get_conn() as conn:
             run_row = conn.execute(
@@ -623,6 +728,13 @@ class AutomationApiTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(run_row["status"], "failed")
         self.assertIn("超时", run_row["error"] or "")
+        with get_conn() as conn:
+            running_count = conn.execute(
+                "SELECT COUNT(*) AS n FROM automation_run "
+                "WHERE task_id = ? AND status = 'running'",
+                (task_id,),
+            ).fetchone()["n"]
+        self.assertEqual(running_count, 0)
         self.assertNotIn(task_id, _running)
         acquired = try_acquire_task(task_id)
         try:
@@ -655,6 +767,44 @@ class AutomationApiTests(unittest.TestCase):
             out = invoke_agent("hi")
             self.assertFalse(out["ok"])
             self.assertEqual(out["error"], "无 answer")
+
+    def test_invoke_agent_retries_share_one_wall_deadline(self):
+        from dataclasses import replace
+
+        from app.automation_config import AutomationEngineConfig
+
+        class _Failure:
+            answer = ""
+            error = "上游失败"
+            usage = None
+
+        def slow_failure(*_args, **_kwargs):
+            time.sleep(0.06)
+            return _Failure()
+
+        fast_config = replace(
+            AutomationEngineConfig.defaults(),
+            wall_timeout_sec=0.1,
+            retry_attempts=3,
+        )
+        with (
+            patch(
+                "app.automation_config.get_automation_config",
+                return_value=fast_config,
+            ),
+            patch(
+                "app.automation_runner.run_agent_sync",
+                side_effect=slow_failure,
+            ) as mock_run,
+        ):
+            started = time.monotonic()
+            out = invoke_agent("重试整体墙钟", role="executor", tools_allowlist=[])
+            elapsed = time.monotonic() - started
+
+        self.assertFalse(out["ok"])
+        self.assertIn("超时", out["error"])
+        self.assertEqual(mock_run.call_count, 1)
+        self.assertLess(elapsed, 0.3)
 
     @patch("app.automation_runner.time.sleep")
     @patch("app.automation_runner.run_agent_sync")

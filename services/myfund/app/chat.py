@@ -131,22 +131,6 @@ _AUTO_META_SCHEDULE_TYPES = frozenset({"cron", "interval", "daily"})
 _AUTO_META_DAILY_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
 _AUTO_META_INTERVAL_RE = re.compile(r"^[1-9]\d*[smhd]$", re.IGNORECASE)
 _AUTO_META_CRON_RE = re.compile(r"^[0-9*/?,\-]+(?:\s+[0-9*/?,\-]+){4}$")
-_AUTO_META_TASK_TYPES = frozenset(
-    {
-        "W1_WATCH_TIME",
-        "W2_WATCH_REASON",
-        "W3_CONDITION",
-        "W4_PORTFOLIO_REVIEW",
-        "W5_INDUSTRY_CHAIN",
-        "W6_SCHEDULED_REPORT",
-        "F1_EPS",
-        "F1_FUND_PREVIEW",
-        "F2_EST_ALERT",
-        "F3_LOOKTHROUGH",
-    }
-)
-
-
 def _normalize_auto_meta(auto_meta: Optional[dict]) -> Optional[dict]:
     """只保留前端确认且可直接写入 proposal 的模板调度参数。"""
     if not isinstance(auto_meta, dict):
@@ -196,7 +180,9 @@ def _normalize_auto_meta(auto_meta: Optional[dict]) -> Optional[dict]:
     task_type = raw.get("task_type")
     if isinstance(task_type, str):
         task_type = task_type.strip()
-        if task_type in _AUTO_META_TASK_TYPES:
+        if task_type and len(task_type) <= 64 and not any(
+            ord(ch) < 32 for ch in task_type
+        ):
             normalized["task_type"] = task_type
     return normalized
 
@@ -1991,17 +1977,6 @@ def _extract_payload_from_log(log_text: str) -> dict:
 
 _PROPOSAL_MARK = re.compile(r'\{\s*"proposal"\s*:')
 _ASK_USER_MARK = re.compile(r'\{\s*"ask_user"\s*:')
-_TASK_TYPES = {
-    "W1_WATCH_TIME",
-    "W2_WATCH_REASON",
-    "W3_CONDITION",
-    "W4_PORTFOLIO_REVIEW",
-    "W5_INDUSTRY_CHAIN",
-    "W6_SCHEDULED_REPORT",
-    "F1_FUND_PREVIEW",
-    "F2_EST_ALERT",
-    "F3_LOOKTHROUGH",
-}
 _SCHEDULE_TYPES = {"cron", "interval", "daily"}
 
 
@@ -2194,7 +2169,12 @@ def extract_proposal(answer: str) -> Optional[dict]:
     schedule_type = str(last.get("schedule_type") or "").strip()
     schedule_value = str(last.get("schedule_value") or "").strip()
     name = str(last.get("name") or "").strip()
-    if not name or task_type not in _TASK_TYPES or schedule_type not in _SCHEDULE_TYPES:
+    if (
+        not name
+        or not task_type
+        or len(task_type) > 64
+        or schedule_type not in _SCHEDULE_TYPES
+    ):
         return None
     if not schedule_value:
         return None

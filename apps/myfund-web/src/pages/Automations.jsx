@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
-import AutomationCreateWizard from '../components/AutomationCreateWizard.jsx';
 import AutomationDetailModal from '../components/AutomationDetailModal.jsx';
+import AutomationStats from '../components/AutomationStats.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import { RunFixSchedulerButton, RunWarningBadge, RunWarningText } from '../components/RunWarningMark.jsx';
 import SupplementModal from '../components/SupplementModal.jsx';
@@ -50,7 +50,6 @@ export default function Automations() {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [createOpen, setCreateOpen] = useState(false);
   const [detail, setDetail] = useState(null);
   const [selectedTaskId, setSelectedTaskId] = useState(null);
   const [confirm, setConfirm] = useState(null);
@@ -70,6 +69,21 @@ export default function Automations() {
   const showToast = (text) => {
     setToast(text);
     window.setTimeout(() => setToast(''), 2800);
+  };
+
+  const startAutoCreate = () => {
+    try {
+      sessionStorage.removeItem('myfund_chat_session_/');
+    } catch {}
+    let session = '';
+    try {
+      session = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : '';
+    } catch {}
+    const query = new URLSearchParams({ auto: '1' });
+    if (session) query.set('session', session);
+    navigate(`/?${query.toString()}`);
   };
 
   const loadTasks = useCallback(async ({ silent } = {}) => {
@@ -287,7 +301,6 @@ export default function Automations() {
   const pageCount = Math.max(1, Math.ceil(runsTotal / RUNS_PAGE_SIZE) || 1);
   const canPrev = runsPage > 0;
   const canNext = (runsPage + 1) * RUNS_PAGE_SIZE < runsTotal;
-
   return (
     <AppShell>
       <div className="page-wrap auto-page">
@@ -296,10 +309,16 @@ export default function Automations() {
             <h1 className="page-title">{t('automations.title')}</h1>
             <p className="page-sub">{t('automations.subtitle')}</p>
           </div>
-          <button type="button" className="btn-primary" onClick={() => setCreateOpen(true)}>
+          <button type="button" className="btn-primary" onClick={startAutoCreate}>
             + {t('automations.new')}
           </button>
         </div>
+
+        <AutomationStats
+          api={automationsApi}
+          hintKey="automations.statsMemberHint"
+          idPrefix="member-automation-stats"
+        />
 
         <div className="auto-tabs-bar">
           <div className="auto-tabs" role="tablist">
@@ -342,7 +361,7 @@ export default function Automations() {
               <div className="auto-empty">
                 <div className="empty-title">{t('automations.empty')}</div>
                 <p>{t('automations.emptyHint')}</p>
-                <button type="button" className="btn-primary" onClick={() => setCreateOpen(true)}>
+                <button type="button" className="btn-primary" onClick={startAutoCreate}>
                   + {t('automations.new')}
                 </button>
               </div>
@@ -651,15 +670,6 @@ export default function Automations() {
             )}
           </>
         )}
-
-        <AutomationCreateWizard
-          open={createOpen}
-          onClose={() => setCreateOpen(false)}
-          onCreated={() => {
-            loadTasks();
-            showToast(t('automations.created'));
-          }}
-        />
 
         <TaskSchedulerModal
           open={selectedTaskId != null}

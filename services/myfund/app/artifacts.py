@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -159,7 +160,21 @@ def write_artifact(
     data = (content or "").encode("utf-8")
     if len(data) > MAX_READ_BYTES:
         raise HTTPException(status_code=413, detail="产物超过 2MB 上限")
-    dest.write_bytes(data)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{dest.name}.", suffix=".tmp", dir=str(target_dir)
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, dest)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     stat = dest.stat()
     created = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
     rel_path = f"{rel_dir}/{dest.name}" if rel_dir else dest.name

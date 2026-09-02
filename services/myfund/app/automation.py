@@ -20,8 +20,9 @@
 - POST   /api/automations/{id}/reject        pending_approval → rejected
 - POST   /api/automations/{id}/rebuild       failed → building（重新构建）
 
-校验：task_type / schedule_type 为枚举（非法值 422）；enabled 只接受 true/false
-（StrictBool，字符串 "true"/数字 1 一律 422）；symbols 为 JSON 字符串数组。
+校验：task_type 接受任意非空、最长 64 字符的分类标签；schedule_type 仍为枚举。
+enabled 只接受 true/false（StrictBool，字符串 "true"/数字 1 一律 422）；
+symbols 为 JSON 字符串数组。
 调度由 app.scheduler 的 asyncio 循环执行（无 APScheduler）。
 """
 from __future__ import annotations
@@ -30,12 +31,12 @@ import asyncio
 import json
 import logging
 from datetime import datetime
-from typing import Any, List, Literal, Optional
+from typing import Annotated, Any, List, Literal, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from .auth import get_current_user
 from .db import get_conn
@@ -45,18 +46,7 @@ logger = logging.getLogger("myfund.automation")
 router = APIRouter(prefix="/api/automations", tags=["automations"])
 _DEFAULT_TIMEZONE = "Asia/Shanghai"
 
-TaskType = Literal[
-    "W1_WATCH_TIME",
-    "W2_WATCH_REASON",
-    "W3_CONDITION",
-    "W4_PORTFOLIO_REVIEW",
-    "W5_INDUSTRY_CHAIN",
-    "W6_SCHEDULED_REPORT",
-    "F1_EPS",
-    "F1_FUND_PREVIEW",
-    "F2_EST_ALERT",
-    "F3_LOOKTHROUGH",
-]
+TaskType = Annotated[str, Field(min_length=1, max_length=64)]
 ScheduleType = Literal["cron", "interval", "daily"]
 TaskStatus = Literal[
     "draft",
@@ -69,6 +59,7 @@ TaskStatus = Literal[
     "failed",
 ]
 
+# 常见类型只作为 UI / creator 的建议标签，不参与 API 或构建校验。
 TASK_TYPES = {
     "W1_WATCH_TIME",
     "W2_WATCH_REASON",
@@ -112,180 +103,78 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
 }
 RUNNABLE_STATUSES = frozenset({"active", "paused"})
 
-# 四段式 AGENT_PROMPT：目标 / 任务内容 / 自检方式 / 输出约束
-# 占位符 {name} {description} {symbols}
-_SECTION_TAIL = (
-    "## 自检方式\n"
-    "- 核对是否覆盖了 {symbols} 的关键事实（行情、新闻、公告、资金或财务，按任务需要取用）。\n"
-    "- 检查结论是否有数据或来源支撑；缺数据要写明「未取到」而不是编造。\n"
-    "- 信任 fin-data / 调度器已提供的行情与指标，只核对规则与信号；禁止手工验算行情、逐日加总或重算技术指标。\n"
-    "- 复读全文：有无买卖建议、无来源数字、与任务目标无关的扩写。\n\n"
-    "## 输出约束\n"
-    "- 使用 Markdown。开头标注数据截止时间与来源。\n"
-    "- 结构：发生了什么 / 为何重要 / 今天观察什么。\n"
-    "- 不做买卖建议，不给目标价，不写「建议买入/卖出」。\n"
-    "- 无变化时写明「本期无实质变化」并给一条运行回执，不要灌水。\n"
-    "- 禁止要求或自行手工验算行情数据、逐日加总。\n"
-)
-
+# 类型模板只保留任务独有信息；工具、自检与报告结构统一由
+# EXECUTOR_SYSTEM_PROMPT 提供。占位符：{name} {description} {symbols}。
 AGENT_PROMPTS: dict[str, str] = {
     "W1_WATCH_TIME": (
         "## 目标\n"
-        "执行任务「{name}」：盯住所选标的直到指定时点或事件，说明发生了什么、为何重要、"
-        "今天观察什么。标的：{symbols}。\n"
-        "补充说明：{description}\n\n"
-        "## 任务内容\n"
-        "- 所需数据：实时/日行情、7×24 资讯、公告、研报评级、资金流向；事件临近时补财务与一致预期。\n"
-        "- 工具/技能：fin-data 行情与资金流、公告/研报、全球财经资讯；必要时 mx_search 补时效新闻。\n"
-        "- 执行步骤：\n"
-        "  1. 确认盯守标的与目标时点/事件（来自任务说明）。\n"
-        "  2. 拉取标的最新价格、涨跌、成交与关键估值。\n"
-        "  3. 扫描自上次以来的新闻/公告/研报，只保留会影响该事件结果或市场预期的条目。\n"
-        "  4. 判断预期是否变化、与持有理由是否相关。\n"
-        "  5. 输出变了什么、对目标事件意味着什么、哪些尚未确认。\n\n"
-        + _SECTION_TAIL
+        "跟踪「{name}」直至指定时点或事件。\n\n"
+        "## 标的\n{symbols}\n\n"
+        "## 参数\n目标事件、截止时间、检查频率与通知：{description}\n\n"
+        "## 完成判据\n确认事件是否发生，并给出影响该事件判断的关键变化。"
     ),
     "W2_WATCH_REASON": (
-        "## 目标\n"
-        "执行任务「{name}」：按用户写下的投资理由持续核对 {symbols} 的逻辑是否仍成立，"
-        "盯理由不盯股价。\n"
-        "补充说明：{description}\n\n"
-        "## 任务内容\n"
-        "- 所需数据：财务指标、主营构成、行业对比、新闻与公告、一致预期变化。\n"
-        "- 工具/技能：fin-data 财务/F10/公告、研报 EPS、行业估值；新闻检索核对前提是否被证伪。\n"
-        "- 执行步骤：\n"
-        "  1. 从任务说明拆出 3–5 个可验证前提。\n"
-        "  2. 为每条前提标明验证数据与来源。\n"
-        "  3. 逐条核对此前假设是否被新数据打破。\n"
-        "  4. 只在前提被削弱/加强时详述；否则给运行回执。\n\n"
-        + _SECTION_TAIL
+        "## 目标\n按既定理由核对「{name}」的逻辑是否仍成立。\n\n"
+        "## 标的\n{symbols}\n\n"
+        "## 参数\n持有理由、核对频率与通知：{description}\n\n"
+        "## 完成判据\n逐项说明理由被加强、削弱或尚无变化及其证据。"
     ),
     "W3_CONDITION": (
-        "## 目标\n"
-        "执行任务「{name}」：当 {symbols} 满足设定技术/量价条件时解读触发背景，"
-        "并对照历史类似触发。\n"
-        "补充说明：{description}\n\n"
-        "## 任务内容\n"
-        "- 所需数据：复权行情、技术因子（EMA/RSI/成交量等）、资金流、近期新闻。\n"
-        "- 工具/技能：fin-data K 线/技术因子/实时行情/资金流；条件未写明时按说明中的规则判断。\n"
-        "- 执行步骤：\n"
-        "  1. 解析触发条件（如跌破 EMA21、RSI<30、量超 20 日均量 2 倍）。\n"
-        "  2. 读取 fin-data / 调度器提供的行情与技术指标，按规则判断是否触发；禁止手工逐日验算或加总。\n"
-        "  3. 若触发：说明本次背景、与历史触发后走势的差异、何种情况下更像假信号。\n"
-        "  4. 未触发：一句回执 + 当前指标快照即可。\n\n"
-        + _SECTION_TAIL
+        "## 目标\n判断「{name}」的技术/量价条件是否触发并解释背景。\n\n"
+        "## 标的\n{symbols}\n\n"
+        "## 参数\n阈值、比较方向、频率与通知：{description}\n\n"
+        "## 完成判据\n明确触发状态、当前值、阈值与关键背景。"
     ),
     "W4_PORTFOLIO_REVIEW": (
-        "## 目标\n"
-        "执行任务「{name}」：对自选/给定组合做定期体检，关注集中度、相关性、风格漂移。"
-        "标的：{symbols}。\n"
-        "补充说明：{description}\n\n"
-        "## 任务内容\n"
-        "- 所需数据：组合成分行情与市值、行业分类、阶段涨跌、相关性/风格暴露。\n"
-        "- 工具/技能：fin-data 行情、行业成分、估值；标的为空时提示需指定组合。\n"
-        "- 执行步骤：\n"
-        "  1. 列出当前观察池及权重/市值结构（能取到的字段）。\n"
-        "  2. 检查行业与个股集中度是否升高。\n"
-        "  3. 识别隐性重复暴露（同主线、同因子）。\n"
-        "  4. 指出结构变化与今日观察点，不给调仓指令。\n\n"
-        + _SECTION_TAIL
+        "## 目标\n对「{name}」检查集中度、相关性和风格漂移。\n\n"
+        "## 标的\n{symbols}\n\n"
+        "## 参数\n组合范围、权重、频率与通知：{description}\n\n"
+        "## 完成判据\n量化主要暴露、重复持仓与相较上期的结构变化。"
     ),
     "W5_INDUSTRY_CHAIN": (
-        "## 目标\n"
-        "执行任务「{name}」：沿 {symbols} 或任务说明中的产业链跟踪瓶颈、价格传导与关键新闻。\n"
-        "补充说明：{description}\n\n"
-        "## 任务内容\n"
-        "- 所需数据：产业相关个股/商品价格、库存或开工（若可得）、上下游新闻与公告。\n"
-        "- 工具/技能：fin-data 行业/题材/新闻/公告；必要时宏观与商品行情。\n"
-        "- 执行步骤：\n"
-        "  1. 画出/复述链条：上游原料 → 中游制造 → 下游需求。\n"
-        "  2. 定位供给最紧、交期最长、最难替代的瓶颈。\n"
-        "  3. 扫描瓶颈环节的价格、库存、政策与订单变化。\n"
-        "  4. 只在瓶颈或传导路径变化时详述。\n\n"
-        + _SECTION_TAIL
+        "## 目标\n跟踪「{name}」的产业链瓶颈、价格传导与关键事件。\n\n"
+        "## 标的\n{symbols}\n\n"
+        "## 参数\n产业环节、变化阈值、频率与通知：{description}\n\n"
+        "## 完成判据\n指出瓶颈或传导路径是否变化及受影响环节。"
     ),
     "W6_SCHEDULED_REPORT": (
-        "## 目标\n"
-        "执行任务「{name}」：按计划生成解读报告，覆盖 {symbols}（可结合用户自选）。"
-        "只说明发生了什么、为何重要、今天观察什么。\n"
-        "补充说明：{description}\n\n"
-        "## 任务内容\n"
-        "- 所需数据：隔夜/盘前或当日行情、新闻、公告、财报/业绩预告、评级与资金流向。\n"
-        "- 工具/技能：fin-data 行情、资讯、公告、研报、资金流、财务；按标的市场选 A/港/美接口。\n"
-        "- 执行步骤：\n"
-        "  1. 列出标的最新价与涨跌。\n"
-        "  2. 归纳自上次以来的关键新闻与公告。\n"
-        "  3. 点出估值/资金/预期的显著变化。\n"
-        "  4. 给出今日观察清单（不是操作清单）。\n\n"
-        + _SECTION_TAIL
+        "## 目标\n按计划生成「{name}」解读。\n\n"
+        "## 标的\n{symbols}\n\n"
+        "## 参数\n报告时段、关注主题、频率与通知：{description}\n\n"
+        "## 完成判据\n概括发生了什么、为何重要和下一观察点。"
     ),
     "F1_EPS": (
-        "## 目标\n"
-        "执行任务「{name}」：跟踪 {symbols} 的机构一致预期 EPS 与预期差变化，"
-        "判断盈利预期在往哪个方向走。\n"
-        "补充说明：{description}\n\n"
-        "## 任务内容\n"
-        "- 所需数据：一致预期 EPS（未来 1-3 年年度、预测机构数、最小/均值/最大）、"
-        "行业平均、实际业绩 vs 一致预期的预期差。\n"
-        "- 工具/技能：fin-data ASPD 一致预期 EPS（同花顺机构一致预期）、财务指标与业绩快报；"
-        "缺预期数据的标的写明「未取到」并说明已用哪类数据替代。\n"
-        "- 执行步骤：\n"
-        "  1. 列出每只标的一致预期 EPS 均值与预测机构数，标注数据日期与来源。\n"
-        "  2. 对比最新预期与上次记录/三个月前：上调还是下调、幅度、机构数增减。\n"
-        "  3. 若近期有实际业绩披露，用已提供的实际与一致预期数字对照预期差，说明对后续预期的影响。\n"
-        "  4. 结合行业平均判断预期处于什么水平；显著偏离的单独标出。\n"
-        "  5. 输出每只标的的「预期方向 + 关键数字 + 观察点」。\n\n"
-        + _SECTION_TAIL
+        "## 目标\n跟踪「{name}」的一致预期 EPS 与预期差方向。\n\n"
+        "## 标的\n{symbols}\n\n"
+        "## 参数\n比较窗口、变化阈值、频率与通知：{description}\n\n"
+        "## 完成判据\n给出预期上调/下调方向、幅度、机构数与实际预期差。"
     ),
     "F1_FUND_PREVIEW": (
-        "## 目标\n"
-        "执行任务「{name}」：盘前把用户自选场外基金穿透到底层，输出「组合暴露地图 +"
-        "隔夜/盘前驱动 + 今日观察点」早报。标的运行时按 user_id 查自选基金，不静态写死。\n"
-        "补充说明：{description}\n\n"
-        "## 任务内容\n"
-        "- 所需数据：快照中的 industry_exposure / stock_exposure / port_est_pct / risks /"
-        " funds 档案（昨日披露净值 + 今日预估）。\n"
-        "- 工具/技能：以已注入快照为主；快照缺少的字段再用只读工具补取。禁止编造持仓/涨跌。\n"
-        "- 执行步骤：\n"
-        "  1. 用一句话概括组合今日暴露与预估方向。\n"
-        "  2. 按行业维度写「驱动 + 涉及基金」；按穿透权重大小排个股。\n"
-        "  3. 风险点只列有据可查的（高集中度、QDII 时差、持仓披露滞后），不得臆造事件。\n"
-        "  4. 给出今日观察清单（非操作清单）；标注场外 T+1：昨日净值 + 今日预估。\n\n"
-        + _SECTION_TAIL
+        "## 目标\n生成「{name}」盘前基金穿透解读。\n\n"
+        "## 标的\n运行时用户自选基金（{symbols}）。\n\n"
+        "## 参数\n暴露口径、报告时点与通知：{description}\n\n"
+        "## 完成判据\n给出组合/行业/个股暴露、盘前驱动和今日观察点。"
     ),
     "F2_EST_ALERT": (
-        "## 目标\n"
-        "执行任务「{name}」：当自选基金组合或单只估算触及阈值时，生成短播报。"
-        "命中判定已由脚本完成，这里只把数字说成人话。\n"
-        "补充说明：{description}\n\n"
-        "## 任务内容\n"
-        "- 所需数据：快照 triggers / port_est_pct / port_threshold / fund_threshold /"
-        " weight_mode / disclaimer。\n"
-        "- 工具/技能：只基于快照，禁止改写阈值或补造未触发基金。\n"
-        "- 执行步骤：\n"
-        "  1. 开头写【自选基金估算预警】时刻 + 组合估算涨跌（等权 N 只）。\n"
-        "  2. 只列触发项：基金名、代码、估算%、所超阈值；区分涨幅/跌幅。\n"
-        "  3. 关键数字前置，避免摘要截断；不列未触发基金。\n"
-        "  4. 结尾必须保留免责声明：净值估算仅供参考，不构成投资建议。\n\n"
-        + _SECTION_TAIL
+        "## 目标\n对「{name}」的基金组合/单只估算阈值生成播报。\n\n"
+        "## 标的\n运行时用户自选基金（{symbols}）。\n\n"
+        "## 参数\n组合阈值、单只阈值、防抖与通知：{description}\n\n"
+        "## 完成判据\n仅列触发项、估算值和所超阈值，并保留估算免责声明。"
     ),
     "F3_LOOKTHROUGH": (
-        "## 目标\n"
-        "执行任务「{name}」：对自选基金做穿透体检——集中度、个股重叠/共持、行业暴露、"
-        "风格漂移、风险清单。低频深度报告，不是盘前早报。\n"
-        "补充说明：{description}\n\n"
-        "## 任务内容\n"
-        "- 所需数据：concentration / port_hhi / cr5 / overlap_matrix / shared_stocks /"
-        " style_drift / funds 档案。\n"
-        "- 工具/技能：只基于快照；无 portfolio 时按前十大并提示覆盖率。\n"
-        "- 执行步骤：\n"
-        "  1. 先给结论：组合是否变相重仓同一批股票。\n"
-        "  2. 集中度（top10 / HHI / CR5）与重叠矩阵用表格，数字可追溯。\n"
-        "  3. 风格漂移只在可判定时下结论，否则写「无法判定」。\n"
-        "  4. 风险清单按等级排序，每条给出涉及基金/标的/数值，禁止泛泛而谈。\n\n"
-        + _SECTION_TAIL
+        "## 目标\n对「{name}」做基金穿透体检。\n\n"
+        "## 标的\n运行时用户自选基金（{symbols}）。\n\n"
+        "## 参数\n持仓口径、体检频率与通知：{description}\n\n"
+        "## 完成判据\n量化集中度、共持重叠、行业暴露、风格漂移与主要风险。"
     ),
 }
+
+DEFAULT_AGENT_PROMPT = (
+    "## 目标\n执行自动化任务「{name}」：{description}\n\n"
+    "## 标的\n{symbols}\n\n"
+    "## 参数\n按用户提供的频率、阈值和通知设置执行；未提供的参数在运行时按数据缺失处理。\n\n"
+    "## 完成判据\n给出任务结论和可核对的依据，无法取数时明确说明。"
+)
 
 TASK_TEMPLATES = [
     {
@@ -359,9 +248,9 @@ def render_task_prompt(
     symbols: Optional[List[str]] = None,
     template: Optional[str] = None,
 ) -> str:
-    """填充四段式模板。template 若给则用之，否则按 task_type 取 AGENT_PROMPTS。"""
+    """填充建议模板；显式存量 prompt 原样兼容，不校验标题或长度。"""
     explicit_template = bool((template or "").strip())
-    raw = (template or "").strip() or AGENT_PROMPTS.get(task_type) or AGENT_PROMPTS["W6_SCHEDULED_REPORT"]
+    raw = (template or "").strip() or AGENT_PROMPTS.get(task_type) or DEFAULT_AGENT_PROMPT
     if explicit_template:
         # 新 API 使用前端尖括号模板；内置模板执行时继续使用后端四段式 prompt。
         from .templates import is_frontend_default_prompt
@@ -369,11 +258,12 @@ def render_task_prompt(
         if is_frontend_default_prompt(task_type, raw):
             raw = AGENT_PROMPTS.get(task_type) or raw
     symbols_text = "、".join(s for s in (symbols or []) if s) or "（未指定标的）"
-    return (
+    rendered = (
         raw.replace("{name}", name.strip() or "未命名任务")
         .replace("{description}", (description or "").strip() or "（无补充说明）")
         .replace("{symbols}", symbols_text)
     )
+    return rendered
 
 
 class AutomationCreate(BaseModel):
@@ -392,6 +282,14 @@ class AutomationCreate(BaseModel):
     notify_channel: Optional[str] = None
     template_id: Optional[str] = Field(default=None, max_length=64)
 
+    @field_validator("task_type")
+    @classmethod
+    def validate_task_type(cls, value: str) -> str:
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError("task_type 不能为空")
+        return text
+
 
 class AutomationPatch(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=128)
@@ -406,12 +304,32 @@ class AutomationPatch(BaseModel):
     notify_channel: Optional[str] = None
     status: Optional[TaskStatus] = None
 
+    @field_validator("task_type")
+    @classmethod
+    def validate_task_type(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            raise ValueError("task_type 不能为空")
+        return text
+
 
 class GenerateBody(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     description: str = Field(default="", max_length=2000)
     task_type: Optional[TaskType] = None
     symbols: Optional[List[str]] = Field(default=None, max_length=200)
+
+    @field_validator("task_type")
+    @classmethod
+    def validate_task_type(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            raise ValueError("task_type 不能为空")
+        return text
 
 
 class RejectBody(BaseModel):
@@ -521,7 +439,7 @@ def _parse_pending_proposal(raw: Any) -> Optional[dict]:
 
 
 def _proposal_apply_fields(prop: dict) -> dict:
-    """校验待采纳提案字段（与 POST /api/automations 同款枚举）。非法抛 422。"""
+    """校验待采纳提案字段；task_type 是任意非空分类标签。"""
     if not isinstance(prop, dict):
         raise HTTPException(status_code=422, detail="pending_proposal 非法")
     name = str(prop.get("name") or "").strip()
@@ -530,7 +448,8 @@ def _proposal_apply_fields(prop: dict) -> dict:
     schedule_value = str(prop.get("schedule_value") or "").strip()
     if (
         not name
-        or task_type not in TASK_TYPES
+        or not task_type
+        or len(task_type) > 64
         or schedule_type not in SCHEDULE_TYPES
         or not schedule_value
     ):
@@ -727,8 +646,9 @@ def insert_automation(
     notify_channel: Optional[str] = None,
 ) -> dict:
     """写入一条 automation_task，供 HTTP 创建与 chat 提案落库共用。"""
-    if task_type not in TASK_TYPES:
-        raise ValueError(f"非法 task_type: {task_type}")
+    task_type = str(task_type or "").strip()
+    if not task_type or len(task_type) > 64:
+        raise ValueError("task_type 必须是 1-64 字符的非空字符串")
     if schedule_type not in SCHEDULE_TYPES:
         raise ValueError(f"非法 schedule_type: {schedule_type}")
     resolved = status

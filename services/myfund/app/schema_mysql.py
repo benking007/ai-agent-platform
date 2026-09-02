@@ -220,11 +220,7 @@ CREATE TABLE IF NOT EXISTS automation_task (
     user_id         BIGINT NOT NULL,
     name            TEXT NOT NULL,
     description     TEXT NOT NULL,
-    task_type       VARCHAR(64) NOT NULL CHECK (task_type IN (
-                      'W1_WATCH_TIME','W2_WATCH_REASON','W3_CONDITION',
-                      'W4_PORTFOLIO_REVIEW','W5_INDUSTRY_CHAIN','W6_SCHEDULED_REPORT',
-                      'F1_EPS','F1_FUND_PREVIEW','F2_EST_ALERT','F3_LOOKTHROUGH'
-                    )),
+    task_type       VARCHAR(64) NOT NULL,
     schedule_type   VARCHAR(32) NOT NULL CHECK (schedule_type IN ('cron', 'interval', 'daily')),
     schedule_value  TEXT NOT NULL,
     symbols         TEXT NOT NULL,

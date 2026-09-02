@@ -410,6 +410,19 @@ export const modelsApi = {
   remove: (id) => api.del(`/models/${encodeURIComponent(id)}`),
 };
 
+// 自动化全局配置与运营统计；所有端点由后端统一校验 admin 权限。
+export const automationAdminApi = {
+  getConfig: () => api.get('/admin/automation-config'),
+  saveConfig: (payload) => api.put('/admin/automation-config', payload),
+  stats: ({ type, date = 'today' } = {}) => {
+    const params = new URLSearchParams({ date });
+    if (type) params.set('type', type);
+    return api.get(`/admin/automation-stats?${params.toString()}`);
+  },
+  failedRuns: (limit = 50) => api.get(`/admin/automation-runs/failed?limit=${encodeURIComponent(limit)}`),
+  runLog: (runId) => api.get(`/admin/automation-runs/${encodeURIComponent(runId)}/log`),
+};
+
 // Agent harness 约束文件管理接口；所有操作由后端校验 admin 权限。
 export const agentsFilesApi = {
   list: () => api.get('/admin/agents-files'),
@@ -699,6 +712,14 @@ export const chatApi = {
 // 自动化任务 CRUD + 立即运行 / 生成 prompt / 执行记录
 export const automationsApi = {
   list: () => api.get('/automations'),
+  stats: ({ type } = {}) => {
+    const params = new URLSearchParams();
+    if (type) params.set('type', type);
+    const query = params.toString();
+    return api.get(`/automations/stats${query ? `?${query}` : ''}`);
+  },
+  failedRuns: (limit = 50) => api.get(`/automations/runs/failed?limit=${encodeURIComponent(limit)}`),
+  runLog: (runId) => api.get(`/automations/runs/${encodeURIComponent(runId)}/log`),
   get: (id) => api.get(`/automations/${id}`),
   create: (payload) => api.post('/automations', payload),
   update: (id, payload) => api.patch(`/automations/${id}`, payload),

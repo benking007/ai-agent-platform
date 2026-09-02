@@ -104,16 +104,45 @@ def normalize_usage(usage: Any) -> Optional[dict[str, int]]:
         return None
 
     input_tokens = first_number(
-        "input_tokens", "inputTokens", "tokensInput", "promptTokens", "input"
+        "input_tokens",
+        "inputTokens",
+        "tokensInput",
+        "prompt_tokens",
+        "promptTokens",
+        "input",
     )
     output_tokens = first_number(
-        "output_tokens", "outputTokens", "tokensOutput", "completionTokens", "output"
+        "output_tokens",
+        "outputTokens",
+        "tokensOutput",
+        "completion_tokens",
+        "completionTokens",
+        "output",
     )
+    cached_input_tokens = first_number(
+        "cached_input_tokens",
+        "cachedInputTokens",
+        "cached_tokens",
+        "prompt_cache_hit_tokens",
+    )
+    details = usage.get("prompt_tokens_details")
+    if cached_input_tokens is None and isinstance(details, dict):
+        value = details.get("cached_tokens")
+        if not isinstance(value, bool):
+            try:
+                parsed = int(value)
+            except (TypeError, ValueError, OverflowError):
+                parsed = -1
+            if parsed >= 0:
+                cached_input_tokens = parsed
     if input_tokens is None and output_tokens is None:
         return None
     return {
         "input_tokens": input_tokens if input_tokens is not None else 0,
         "output_tokens": output_tokens if output_tokens is not None else 0,
+        "cached_input_tokens": (
+            cached_input_tokens if cached_input_tokens is not None else 0
+        ),
     }
 
 
@@ -135,12 +164,46 @@ def estimate_usage_tokens(
     return max(0, int(input_tokens)), max(0, int(output_tokens))
 
 
+def estimate_usage_tokens_with_cache(
+    usage: Any, prompt: str = "", answer: str = ""
+) -> tuple[int, int, int]:
+    """Return real input/output totals plus the cached subset of real input."""
+    input_tokens, output_tokens = estimate_usage_tokens(usage, prompt, answer)
+    normalized = normalize_usage(usage) or {}
+    cached = min(input_tokens, _token_count(normalized.get("cached_input_tokens")))
+    return input_tokens, output_tokens, cached
+
+
+def _configured_cache_discount_percent() -> int:
+    try:
+        from .automation_config import get_automation_config
+
+        return max(0, min(100, int(get_automation_config().cache_discount_percent)))
+    except Exception:  # noqa: BLE001 - billing must retain a safe code default
+        return 50
+
+
+def billable_input_tokens(
+    input_tokens: int,
+    cached_input_tokens: int,
+    cache_discount_percent: int,
+) -> float:
+    """Apply the cache discount without changing the reported real token totals."""
+    total = _token_count(input_tokens)
+    cached = min(total, _token_count(cached_input_tokens))
+    discount = max(0, min(100, _token_count(cache_discount_percent)))
+    return float(total - cached) + cached * discount / 100.0
+
+
 def consume_points(
     user_id: int,
     model_key: str,
     input_tokens: int,
     output_tokens: int,
     ref_id: Optional[str],
+    *,
+    cached_input_tokens: int = 0,
+    cache_discount_percent: int | None = None,
 ) -> int:
     """按模型价格扣点，余额不低于 0，并返回扣减后的余额。
 
@@ -149,6 +212,12 @@ def consume_points(
     user_id = int(user_id)
     input_tokens = _token_count(input_tokens)
     output_tokens = _token_count(output_tokens)
+    cached_input_tokens = min(input_tokens, _token_count(cached_input_tokens))
+    discount = (
+        _configured_cache_discount_percent()
+        if cache_discount_percent is None
+        else max(0, min(100, _token_count(cache_discount_percent)))
+    )
     ref = str(ref_id).strip() if ref_id is not None else ""
     if not ref:
         raise ValueError("consume_points 需要非空 ref_id")
@@ -164,8 +233,13 @@ def consume_points(
             return _balance_from_conn(conn, user_id)
 
         price_input, price_output = _model_prices(conn, model_key)
+        charged_input = billable_input_tokens(
+            input_tokens,
+            cached_input_tokens,
+            discount,
+        )
         points = int(
-            round(input_tokens / 1000 * price_input)
+            round(charged_input / 1000 * price_input)
             + round(output_tokens / 1000 * price_output)
         )
         available = max(0, _balance_from_conn(conn, user_id))

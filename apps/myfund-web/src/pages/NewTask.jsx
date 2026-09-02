@@ -156,7 +156,11 @@ export default function NewTask() {
   const [templates, setTemplates] = useState(TASK_TEMPLATES);
   const [templatesLoading, setTemplatesLoading] = useState(true);
   const [draft, setDraft] = useState('');
-  const [segments, setSegments] = useState(emptySegments);
+  const [segments, setSegments] = useState(() => (
+    searchParams.get('auto') === '1'
+      ? [{ id: `auto-${Date.now()}`, type: 'text', value: '@auto ' }]
+      : emptySegments()
+  ));
   const [pendingTplSchedule, setPendingTplSchedule] = useState(null);
   const [focusNonce, setFocusNonce] = useState(0);
   const {

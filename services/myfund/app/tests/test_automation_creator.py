@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""任务创建者：invoke_agent(role=creator)、成功四段、失败降级、generate API。"""
+"""任务创建者：自由提示词、失败降级、generate API。"""
 from __future__ import annotations
 
 import os
@@ -52,9 +52,9 @@ from app.main import app  # noqa: E402
 
 FOUR = (
     "## 目标\n监测茅台异动\n"
-    "## 任务内容\n拉行情与新闻，逐步核对\n"
-    "## 自检方式\n对照涨跌与公告\n"
-    "## 输出约束\n中文 Markdown，禁止买卖建议\n"
+    "## 标的\n600519\n"
+    "## 参数\n盘中异动；每30分钟；通知未设定\n"
+    "## 完成判据\n明确异动是否发生及关键证据\n"
 )
 
 REQ = {
@@ -77,8 +77,8 @@ class AssembleAndExtractTests(unittest.TestCase):
         raw = "好的，以下是任务提示词：\n" + FOUR
         self.assertEqual(extract_four_sections(raw), raw.strip())
 
-    def test_extract_empty_without_headings(self):
-        self.assertEqual(extract_four_sections("随便写点"), "")
+    def test_extract_accepts_text_without_headings(self):
+        self.assertEqual(extract_four_sections("随便写点"), "随便写点")
 
 
 class GenerateTaskPromptTests(unittest.TestCase):
@@ -87,12 +87,20 @@ class GenerateTaskPromptTests(unittest.TestCase):
         mock_ask.return_value = {"ok": True, "answer": FOUR, "error": ""}
         out = generate_task_prompt(REQ)
         self.assertIn("目标", out)
-        self.assertIn("任务内容", out)
-        self.assertIn("自检方式", out)
-        self.assertIn("输出约束", out)
+        self.assertIn("标的", out)
+        self.assertIn("参数", out)
+        self.assertIn("完成判据", out)
         self.assertIn("监测茅台异动", out)
         self.assertEqual(mock_ask.call_args.kwargs.get("role"), "creator")
-        self.assertEqual(mock_ask.call_args.kwargs.get("backend"), "flash")
+        self.assertIsNone(mock_ask.call_args.kwargs.get("backend"))
+
+    @patch("app.automation_runner.invoke_agent")
+    def test_free_form_and_over_400_chars_are_not_rejected(self, mock_ask):
+        answer = "直接执行这项自由任务：" + ("保留上下文" * 100)
+        mock_ask.return_value = {"ok": True, "answer": answer, "error": ""}
+        out = generate_task_prompt(REQ)
+        self.assertEqual(out, answer)
+        self.assertGreater(len(out), 400)
 
     @patch("app.automation_runner.invoke_agent")
     def test_timeout_falls_back_to_template(self, mock_ask):
@@ -100,9 +108,9 @@ class GenerateTaskPromptTests(unittest.TestCase):
         out = generate_task_prompt(REQ)
         self.assertTrue(out)
         self.assertIn("目标", out)
-        self.assertIn("任务内容", out)
-        self.assertIn("自检方式", out)
-        self.assertIn("输出约束", out)
+        self.assertIn("标的", out)
+        self.assertIn("参数", out)
+        self.assertIn("完成判据", out)
         self.assertIn("600519", out)
 
     @patch("app.automation_runner.invoke_agent")
@@ -111,30 +119,30 @@ class GenerateTaskPromptTests(unittest.TestCase):
         out = generate_task_prompt(REQ)
         self.assertTrue(out)
         self.assertIn("目标", out)
-        self.assertIn("输出约束", out)
+        self.assertIn("完成判据", out)
 
     @patch("app.automation_runner.invoke_agent")
     def test_ok_false_falls_back(self, mock_ask):
         mock_ask.return_value = {"ok": False, "answer": "", "error": "model down"}
         out = generate_task_prompt(REQ)
         self.assertTrue(out)
-        self.assertIn("任务内容", out)
+        self.assertIn("参数", out)
 
     @patch("app.automation_runner.invoke_agent")
     def test_empty_answer_falls_back(self, mock_ask):
         mock_ask.return_value = {"ok": True, "answer": "   ", "error": ""}
         out = generate_task_prompt(REQ)
         self.assertTrue(out)
-        self.assertIn("自检方式", out)
-        self.assertIn("输出约束", out)
+        self.assertIn("标的", out)
+        self.assertIn("完成判据", out)
 
     def test_fallback_never_empty(self):
         text = fallback_task_prompt({"name": "x"})
         self.assertTrue(text.strip())
         self.assertIn("目标", text)
-        self.assertIn("任务内容", text)
-        self.assertIn("自检方式", text)
-        self.assertIn("输出约束", text)
+        self.assertIn("标的", text)
+        self.assertIn("参数", text)
+        self.assertIn("完成判据", text)
 
 
 class GenerateApiUsesCreatorTests(unittest.TestCase):
@@ -169,7 +177,7 @@ class GenerateApiUsesCreatorTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.text)
         prompt = res.json()["prompt"]
         self.assertIn("目标", prompt)
-        self.assertIn("任务内容", prompt)
+        self.assertIn("标的", prompt)
         self.assertEqual(mock_ask.call_args.kwargs.get("role"), "creator")
         listed = self.client.get("/api/automations", headers=self.headers).json()
         self.assertFalse(any(r.get("name") == "监测茅台异动" for r in listed))
@@ -186,7 +194,22 @@ class GenerateApiUsesCreatorTests(unittest.TestCase):
         prompt = res.json()["prompt"]
         self.assertTrue(prompt)
         self.assertIn("目标", prompt)
-        self.assertIn("输出约束", prompt)
+        self.assertIn("完成判据", prompt)
+
+    @patch("app.automation_runner.invoke_agent")
+    def test_generate_api_accepts_arbitrary_task_type(self, mock_ask):
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": "每周汇总我关心的开源项目变化",
+            "error": "",
+        }
+        res = self.client.post(
+            "/api/automations/generate",
+            headers=self.headers,
+            json={"name": "开源周报", "task_type": "CUSTOM_GITHUB_DIGEST"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["prompt"], "每周汇总我关心的开源项目变化")
 
 
 if __name__ == "__main__":

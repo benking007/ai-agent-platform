@@ -238,15 +238,33 @@ HTTP_STOCK_DOSSIER_TIMEOUT = float(os.getenv("MYFUND_HTTP_STOCK_DOSSIER_TIMEOUT"
 HTTP_FALLBACK_TIMEOUT = float(os.getenv("MYFUND_HTTP_FALLBACK_TIMEOUT", "8"))
 HTTP_FALLBACK_BUDGET = float(os.getenv("MYFUND_HTTP_FALLBACK_BUDGET", "30"))
 
-# 自动化任务单次 LLM 调用整体超时；超时后 runner 会落失败记录并释放运行锁。
+# 自动化 Agent 全局预算。所有角色使用同一轮次/墙钟；单轮 LLM 超时仍取
+# model.timeout_sec，runner 会在运行时保证墙钟不小于该值。
 AUTOMATION_AGENT_TIMEOUT_SEC = float(
-    os.getenv("MYFUND_AUTOMATION_AGENT_TIMEOUT_SEC", "180")
+    os.getenv("MYFUND_AUTOMATION_AGENT_TIMEOUT_SEC", "600")
 )
-# executor 工具轮上限。墙钟总超时由 AUTOMATION_AGENT_TIMEOUT_SEC 控制，单轮 LLM 超时由 model.timeout_sec 控制；
-# 工具轮通常更快，给 24 轮避免无收敛死循环占满墙钟（原 max_iter=100 远超墙钟）。
-AUTOMATION_EXECUTOR_MAX_ITER = int(
-    os.getenv("MYFUND_AUTOMATION_EXECUTOR_MAX_ITER", "24")
+AUTOMATION_AGENT_MAX_ITER = int(
+    os.getenv("MYFUND_AUTOMATION_AGENT_MAX_ITER", "100")
 )
+AUTOMATION_LLM_TIMEOUT_FALLBACK_SEC = float(
+    os.getenv("MYFUND_AUTOMATION_LLM_TIMEOUT_FALLBACK_SEC", "300")
+)
+AUTOMATION_RETRY_ATTEMPTS = int(
+    os.getenv("MYFUND_AUTOMATION_RETRY_ATTEMPTS", "3")
+)
+# 上下文按字符近似，不引入 tokenizer。input budget 已预留 output 空间，
+# 最终硬上限还会受 CONTEXT_CHAR_LIMIT 约束。
+AGENT_CONTEXT_CHAR_LIMIT = int(
+    os.getenv("MYFUND_AGENT_CONTEXT_CHAR_LIMIT", "1000000")
+)
+AGENT_INPUT_BUDGET_CHARS = int(
+    os.getenv("MYFUND_AGENT_INPUT_BUDGET_CHARS", "300000")
+)
+AGENT_OUTPUT_RESERVE_CHARS = int(
+    os.getenv("MYFUND_AGENT_OUTPUT_RESERVE_CHARS", "64000")
+)
+# 旧环境变量只保留无行为兼容，自动化运行时不再读取角色专属轮次。
+AUTOMATION_EXECUTOR_MAX_ITER = AUTOMATION_AGENT_MAX_ITER
 AUTOMATION_TICK_CONCURRENCY = int(os.getenv("MYFUND_AUTOMATION_TICK_CONCURRENCY", "4"))
 AUTOMATION_USER_CONCURRENCY = int(os.getenv("MYFUND_AUTOMATION_USER_CONCURRENCY", "2"))
 AUTOMATION_BREAKER_FAILS = int(os.getenv("MYFUND_AUTOMATION_BREAKER_FAILS", "5"))
@@ -267,6 +285,19 @@ def validate_runtime_config() -> None:
 
     本地开发可设 MYFUND_ALLOW_DEV_SECRET=1 跳过 JWT 检查。
     """
+    if AUTOMATION_AGENT_MAX_ITER < 1:
+        raise RuntimeError("AUTOMATION_AGENT_MAX_ITER 必须 >= 1")
+    if AUTOMATION_AGENT_TIMEOUT_SEC < 1:
+        raise RuntimeError("AUTOMATION_AGENT_TIMEOUT_SEC 必须 >= 1")
+    if AUTOMATION_LLM_TIMEOUT_FALLBACK_SEC < 1:
+        raise RuntimeError("AUTOMATION_LLM_TIMEOUT_FALLBACK_SEC 必须 >= 1")
+    if AUTOMATION_RETRY_ATTEMPTS < 1:
+        raise RuntimeError("AUTOMATION_RETRY_ATTEMPTS 必须 >= 1")
+    if AGENT_CONTEXT_CHAR_LIMIT < 1 or AGENT_INPUT_BUDGET_CHARS < 1:
+        raise RuntimeError("Agent context/input budget 必须为正数")
+    if AGENT_OUTPUT_RESERVE_CHARS < 0:
+        raise RuntimeError("AGENT_OUTPUT_RESERVE_CHARS 不能为负数")
+
     secret = (JWT_SECRET or "").strip()
     if secret in _INSECURE_JWT_SECRETS:
         if ALLOW_DEV_SECRET:

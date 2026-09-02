@@ -348,7 +348,7 @@ class TodoPlanTests(unittest.IsolatedAsyncioTestCase):
                     "finish_reason": "stop",
                 }
             return {
-                "content": "茅台现价约1400。",
+                "content": "## 结论\n茅台现价约1400。",
                 "usage": _usage(),
                 "finish_reason": "stop",
                 "tool_calls": None,
@@ -433,7 +433,7 @@ class TodoPlanTests(unittest.IsolatedAsyncioTestCase):
                     ],
                 }
             return {
-                "content": "白银短线震荡。",
+                "content": "## 结论\n白银短线震荡。",
                 "usage": _usage(),
                 "finish_reason": "stop",
                 "tool_calls": None,
@@ -512,7 +512,7 @@ class TodoPlanTests(unittest.IsolatedAsyncioTestCase):
             if calls["n"] == 1:
                 raise RuntimeError("flash down")
             return {
-                "content": "茅台现价约1400。",
+                "content": "## 结论\n茅台现价约1400。",
                 "usage": _usage(),
                 "finish_reason": "stop",
                 "tool_calls": None,
@@ -521,14 +521,14 @@ class TodoPlanTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
             result = await run_agent("pro", "茅台现价多少", role="invest", tools_allowlist=[])
         self.assertIsNone(result.error)
-        self.assertEqual(result.answer, "茅台现价约1400。")
+        self.assertEqual(result.answer, "## 结论\n茅台现价约1400。")
         self.assertFalse(any(e.kind == "todo" for e in result.events))
         self.assertFalse(any(e.kind == "todo_step" for e in result.events))
 
     async def test_executor_does_not_plan_todo(self):
         async def fake_chat(_backend_key, _messages, **_kwargs):
             return {
-                "content": "执行完毕。",
+                "content": "## 结论\n执行完毕。",
                 "usage": _usage(),
                 "finish_reason": "stop",
                 "tool_calls": None,

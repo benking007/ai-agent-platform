@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""任务创建者（Task Creator）：把用户需求转成四段式任务 prompt。
+"""任务创建者（Task Creator）：把用户需求转成自由任务 prompt。
 
 实际角色注入以 app.agent_prompts.CREATOR_SYSTEM_PROMPT 为准；
 本模块 TASK_CREATOR_SYSTEM 只做兜底说明。
-generate 不落库；任何失败降级本地四段模板，保证调用方永不 500。
+generate 不落库；任何失败降级本地建议模板，保证调用方永不 500。
 """
 from __future__ import annotations
 
@@ -18,21 +18,12 @@ logger = logging.getLogger(__name__)
 # 兜底说明：实际 system prompt 以 agent_prompts.CREATOR_SYSTEM_PROMPT 为准。
 TASK_CREATOR_SYSTEM = CREATOR_SYSTEM_PROMPT
 
-FOUR_HEADINGS = ("目标", "任务内容", "自检方式", "输出约束")
-
 _HARD_FALLBACK = (
     "## 目标\n"
-    "执行任务「{name}」。标的：{symbols}。\n"
-    "补充说明：{description}\n\n"
-    "## 任务内容\n"
-    "- 所需数据：按任务说明使用 fin-data / 调度器已提供的行情、资讯、公告或财务，禁止手工验算。\n"
-    "- 工具/技能：fin-data 只读工具；缺数据写明未取到。\n"
-    "- 执行步骤：确认标的 → 取数 → 按规则判断信号 → 给出观察点。\n\n"
-    "## 自检方式\n"
-    "- 核对是否覆盖关键事实；缺数据写明「未取到」。\n"
-    "- 复读全文：有无买卖建议、无来源数字。\n\n"
-    "## 输出约束\n"
-    "- 使用 Markdown。不做买卖建议。\n"
+    "执行「{name}」：{description}\n\n"
+    "## 标的\n{symbols}\n\n"
+    "## 参数\n按任务定义中的阈值、频率和通知设置执行；未提供的参数不得编造。\n\n"
+    "## 完成判据\n给出明确结论及关键证据；数据缺失时写明缺口。\n"
 )
 
 
@@ -52,9 +43,9 @@ def assemble_user_need(req: Mapping[str, Any]) -> str:
     task_type = str(req.get("task_type") or "").strip() or "（未指定类型）"
     symbols = _symbols_text(req.get("symbols"))
     return (
-        "请根据以下自动化任务需求，撰写可直接交给执行 agent 的完整任务提示词。\n"
-        "任务内容须信任 fin-data / 调度器数据，聚焦规则与信号判断；"
-        "不得要求执行 agent 手工验算行情、逐日加总。\n"
+        "请把以下需求改写为清晰、简洁的自动化任务提示词。"
+        "建议说明目标、标的、参数、完成判据；这是软引导，不要求固定标题或长度。"
+        "不要写无关的工具目录、通用执行步骤或重复内容。\n"
         f"名称：{name}\n"
         f"说明：{description}\n"
         f"类型：{task_type}\n"
@@ -62,30 +53,13 @@ def assemble_user_need(req: Mapping[str, Any]) -> str:
     )
 
 
-def _has_four_sections(text: str) -> bool:
-    if not text:
-        return False
-    return all(key in text for key in FOUR_HEADINGS)
-
-
 def extract_four_sections(answer: str) -> str:
-    """含四部分标题则原样返回（即使不以「# 目标」开头）；否则尝试抽取。"""
-    text = (answer or "").strip()
-    if not text:
-        return ""
-    if _has_four_sections(text):
-        return text
-    for marker in ("# 目标", "## 目标"):
-        idx = text.find(marker)
-        if idx >= 0:
-            chunk = text[idx:].strip()
-            if _has_four_sections(chunk):
-                return chunk
-    return ""
+    """兼容旧函数名；自由化后只做空白清理，不校验标题或长度。"""
+    return (answer or "").strip()
 
 
 def fallback_task_prompt(req: Optional[Mapping[str, Any]] = None) -> str:
-    """本地 W1–W6 四段模板；再失败则硬编码四段。保证非空。"""
+    """本地建议模板；再失败则硬编码通用模板，保证非空。"""
     req = req or {}
     name = str(req.get("name") or "").strip()
     description = str(req.get("description") or "").strip()
@@ -99,8 +73,8 @@ def fallback_task_prompt(req: Optional[Mapping[str, Any]] = None) -> str:
         text = render_task_prompt(
             task_type, name=name, description=description, symbols=symbols
         )
-        if text and _has_four_sections(text):
-            return text
+        if text and text.strip():
+            return text.strip()
     except Exception as exc:
         logger.warning("task creator 模板渲染失败: %s", exc)
     symbols_text = _symbols_text(symbols)
@@ -108,20 +82,20 @@ def fallback_task_prompt(req: Optional[Mapping[str, Any]] = None) -> str:
         _HARD_FALLBACK.replace("{name}", name or "未命名任务")
         .replace("{description}", description or "（无补充说明）")
         .replace("{symbols}", symbols_text)
-    )
+    ).strip()
 
 
 def generate_task_prompt(
     req: Mapping[str, Any], user_id: Optional[int] = None
 ) -> str:
-    """组装需求 → invoke_agent(role=creator)；失败则本地四段模板。永不抛给 API。"""
+    """组装需求 → creator；失败则本地精简模板。永不抛给 API。"""
     payload = req or {}
     try:
         need = assemble_user_need(payload)
         from .automation_runner import charge_llm_result, invoke_agent
 
         try:
-            parsed = invoke_agent(need, backend="flash", role="creator", user_id=user_id)
+            parsed = invoke_agent(need, role="creator", user_id=user_id)
         except Exception as exc:
             logger.warning("task creator 调用异常: %s", exc)
             return fallback_task_prompt(payload)
@@ -148,10 +122,7 @@ def generate_task_prompt(
             logger.exception(
                 "charge creator generate points failed user_id=%s", user_id
             )
-        cleaned = extract_four_sections(answer)
-        if cleaned:
-            return cleaned
-        return fallback_task_prompt(payload)
+        return extract_four_sections(answer)
     except Exception as exc:
         logger.warning("task creator 降级: %s", exc)
         try:

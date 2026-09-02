@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""上下文两级管理：240K 压缩（非删减）+ 1M 硬上限兜底。"""
+"""上下文两级管理：80K 压缩（非删减）+ 1M 硬上限兜底。"""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from app.agent_runtime import (  # noqa: E402
     COMPRESS_SUMMARY_NOTE,
     CONTEXT_CHAR_LIMIT,
     TOOL_PREVIEW_CHARS,
+    _automation_context_limits,
     _manage_context,
     _messages_chars,
     run_agent,
@@ -137,12 +138,26 @@ def _summaries(messages: list) -> list[dict]:
 class TestContextConstants(unittest.TestCase):
     def test_limits_and_summary_note(self):
         self.assertEqual(CONTEXT_CHAR_LIMIT, 1_000_000)
-        self.assertEqual(COMPRESS_CHAR_LIMIT, 240_000)
+        self.assertEqual(COMPRESS_CHAR_LIMIT, 80_000)
         self.assertLess(COMPRESS_CHAR_LIMIT, CONTEXT_CHAR_LIMIT)
         self.assertIn("上下文压缩", COMPRESS_SUMMARY_NOTE)
         self.assertIn("{n}", COMPRESS_SUMMARY_NOTE)
         self.assertIn("{m}", COMPRESS_SUMMARY_NOTE)
         self.assertEqual(TOOL_PREVIEW_CHARS, 400)
+
+    def test_automation_snapshot_controls_compress_threshold(self):
+        compress, hard = _automation_context_limits(
+            {
+                "_automation_config": {
+                    "compress_threshold_chars": 80_000,
+                    "context_input_budget_chars": 300_000,
+                    "context_output_reserve_chars": 64_000,
+                    "context_hard_limit_chars": 1_000_000,
+                }
+            }
+        )
+        self.assertEqual(compress, 80_000)
+        self.assertEqual(hard, 300_000)
 
 
 class TestManageContextDirect(unittest.TestCase):

@@ -37,8 +37,23 @@ from .llm import LLMError, chat_completion
 
 logger = logging.getLogger(__name__)
 
-CONTEXT_CHAR_LIMIT = 1_000_000
-COMPRESS_CHAR_LIMIT = 240_000
+CONTEXT_CHAR_LIMIT = max(
+    1, int(getattr(config, "AGENT_CONTEXT_CHAR_LIMIT", 1_000_000) or 1_000_000)
+)
+INPUT_CHAR_BUDGET = max(
+    1, int(getattr(config, "AGENT_INPUT_BUDGET_CHARS", 300_000) or 300_000)
+)
+OUTPUT_CHAR_RESERVE = max(
+    0, int(getattr(config, "AGENT_OUTPUT_RESERVE_CHARS", 64_000) or 64_000)
+)
+CONTEXT_INPUT_LIMIT = max(
+    1,
+    min(
+        INPUT_CHAR_BUDGET,
+        max(1, CONTEXT_CHAR_LIMIT - OUTPUT_CHAR_RESERVE),
+    ),
+)
+COMPRESS_CHAR_LIMIT = min(80_000, CONTEXT_INPUT_LIMIT)
 HISTORY_CHAR_LIMIT = 24_000
 HISTORY_ITEM_CHAR_LIMIT = 6_000
 SYSTEM_CHAR_BUDGET = 40_000
@@ -47,6 +62,8 @@ _HISTORY_TRUNCATE_NOTE = "\n…[已截断]"
 TOOL_PREVIEW_CHARS = 400
 _NUM_LINE_RE = re.compile(r"[\d.%％]+")
 TOOL_ARGS_CHAR_LIMIT = 80
+TOOL_RESULT_FILE_THRESHOLD_CHARS = 2_000
+TOOL_RESULT_FILE_PREVIEW_CHARS = 300
 COMPRESS_SUMMARY_PREFIX = "[上下文压缩]"
 COMPRESS_SUMMARY_NOTE = "[上下文压缩] 已压缩 {n} 轮工具调用（{m} 次）："
 IMAGE_MAX_BYTES = 8 * 1024 * 1024
@@ -125,13 +142,56 @@ EMPTY_RESULT_STREAK = 8
 
 _MARKDOWN_HEADING_RE = re.compile(r"(?m)^\s*#")
 _PLAN_TEXT_RE = re.compile(
-    r"\b(?:Let me|I (?:will|need|should))\b|接下来|我将|我要|首先",
+    r"\b(?:Let me|I (?:will|need|should))\b|"
+    r"接下来|我将|我要|首先|现在我需要|让我(?:获取|继续)|接下来补充|"
+    r"我先查询|还需要(?:确认|获取)|待补充",
     re.IGNORECASE,
 )
 _CHINESE_REPORT_FEATURE_RE = re.compile(
     r"报告|分析|结论|建议|风险|行情|数据|价格|涨跌|趋势|观点|估值|持仓|财报|"
     r"机会|市场|摘要|表现|策略|原因|影响|支撑|压力"
 )
+
+# run_agent 的轻量终态分类。字符串常量方便日志/测试消费，也避免引入完整状态机。
+FINAL = "FINAL"
+TOOL_REQUEST = "TOOL_REQUEST"
+TRUNCATED = "TRUNCATED"
+CONTENT_FILTERED = "CONTENT_FILTERED"
+PROTOCOL_ERROR = "PROTOCOL_ERROR"
+MAX_ITER_INCOMPLETE = "MAX_ITER_INCOMPLETE"
+
+
+def _normalize_finish_reason(finish_reason: Any) -> str:
+    """归一化 OpenAI 兼容接口的 finish_reason，未知值原样保留为小写。"""
+    return str(finish_reason or "").strip().lower()
+
+
+def _classify_termination(
+    finish_reason: Any,
+    calls: list[dict[str, Any]],
+    content: str,
+) -> str:
+    """按 finish_reason / 工具调用 / 内容分类单轮响应。
+
+    ``content`` 保留在签名中是为了让分类的输入契约显式覆盖三元组；
+    空内容仍交给 FINAL 分支的过程文本检查处理。
+    """
+    del content
+    if calls:
+        return TOOL_REQUEST
+    reason = _normalize_finish_reason(finish_reason)
+    if reason == "stop":
+        return FINAL
+    if reason in {"length", "max_tokens"}:
+        return TRUNCATED
+    if reason == "content_filter":
+        return CONTENT_FILTERED
+    if reason == "max_iter":
+        return MAX_ITER_INCOMPLETE
+    # tool_calls/function_call、end_turn、空值及未知值都不能在无 calls 时
+    # 被误判为完成：前两类更接近协议错误，end_turn 在 OpenAI 兼容层中
+    # 也要求再次确认最终正文。
+    return PROTOCOL_ERROR
 
 
 def _is_plan_like_content(content: str) -> bool:
@@ -224,6 +284,10 @@ def _empty_usage() -> dict[str, int]:
         "prompt_tokens": 0,
         "completion_tokens": 0,
         "total_tokens": 0,
+        "cached_tokens": 0,
+        "cached_input_tokens": 0,
+        "prompt_cache_hit_tokens": 0,
+        "prompt_cache_miss_tokens": 0,
         "input_tokens": 0,
         "output_tokens": 0,
     }
@@ -274,18 +338,82 @@ def _resolve_max_tokens(backend_key: str) -> int:
     return _output_cap(backend_key)
 
 
-def _resolve_llm_timeout(backend_key: str) -> float:
+def _resolve_llm_timeout(backend_key: str, fallback: float = 60.0) -> float:
     """单轮 LLM 超时解析：model 表字段（admin 可配）> 默认值。"""
     try:
-        from .llm import _load_model
+        from .llm import resolve_model_timeout_sec
 
-        row = _load_model(backend_key)
-        value = row.get("timeout_sec") if isinstance(row, dict) else None
-        if value and float(value) > 0:
-            return float(value)
+        return resolve_model_timeout_sec(backend_key, fallback=fallback)
     except Exception:  # noqa: BLE001 - 表缺失/读取失败时回落默认值
         logger.debug("resolve llm timeout from model table failed", exc_info=True)
-    return 60.0
+    return max(1.0, float(fallback))
+
+
+def _automation_context_limits(context: dict | None) -> tuple[int, int]:
+    """Resolve per-run compression/input limits from the immutable run snapshot."""
+    raw = (context or {}).get("_automation_config")
+    if not isinstance(raw, dict):
+        return COMPRESS_CHAR_LIMIT, CONTEXT_INPUT_LIMIT
+    try:
+        hard = max(1, int(raw.get("context_hard_limit_chars", CONTEXT_CHAR_LIMIT)))
+        reserve = max(0, int(raw.get("context_output_reserve_chars", OUTPUT_CHAR_RESERVE)))
+        budget = max(1, int(raw.get("context_input_budget_chars", INPUT_CHAR_BUDGET)))
+        compress = max(
+            1,
+            int(raw.get("compress_threshold_chars", COMPRESS_CHAR_LIMIT)),
+        )
+    except (TypeError, ValueError, OverflowError):
+        return COMPRESS_CHAR_LIMIT, CONTEXT_INPUT_LIMIT
+    input_limit = max(1, min(budget, max(1, hard - reserve)))
+    return min(compress, input_limit), input_limit
+
+
+def _tool_result_file_threshold(context: dict | None) -> int:
+    raw = (context or {}).get("_automation_config")
+    if not isinstance(raw, dict):
+        return TOOL_RESULT_FILE_THRESHOLD_CHARS
+    try:
+        return max(
+            1,
+            int(
+                raw.get(
+                    "tool_result_file_threshold_chars",
+                    TOOL_RESULT_FILE_THRESHOLD_CHARS,
+                )
+            ),
+        )
+    except (TypeError, ValueError, OverflowError):
+        return TOOL_RESULT_FILE_THRESHOLD_CHARS
+
+
+def _offload_tool_result(
+    result_text: str,
+    *,
+    name: str,
+    sequence: int,
+    context: dict | None,
+) -> str:
+    """Replace a large executor result with a run-local file reference."""
+    run_root = (context or {}).get("_run_workspace")
+    if not run_root:
+        return result_text
+    try:
+        from .run_workspace import record_tool_output
+
+        entry = record_tool_output(
+            run_root,
+            sequence=sequence,
+            tool_name=name,
+            content=result_text,
+        )
+    except Exception:  # noqa: BLE001 - persistence failure must not hide tool data
+        logger.warning("persist tool result failed tool=%s", name, exc_info=True)
+        return result_text
+    preview = result_text[:TOOL_RESULT_FILE_PREVIEW_CHARS]
+    return (
+        f"[结果已落盘] path={entry['path']} size={entry['size']} "
+        f"预览: {preview}"
+    )
 
 
 def _build_system_prompt(
@@ -682,9 +810,9 @@ def _drop_orphan_tools(messages: list[dict[str, Any]]) -> None:
 def _manage_context(
     messages: list[dict[str, Any]],
     compress_limit: int = COMPRESS_CHAR_LIMIT,
-    hard_limit: int = CONTEXT_CHAR_LIMIT,
+    hard_limit: int = CONTEXT_INPUT_LIMIT,
 ) -> None:
-    """两级上下文：超过 compress_limit 把最老工具轮压成摘要；仍超 hard_limit 才硬删。
+    """两级上下文：输入预算已扣除 output 预留，超限时先压缩再硬删。
 
     唯一一轮也可压缩 tool content（保留 tool_calls）。摘要保留工具名 + 参数 + 结果预览。
     """
@@ -725,7 +853,7 @@ def _manage_context(
 
 
 def _trim_old_tool_pairs(
-    messages: list[dict[str, Any]], limit: int = CONTEXT_CHAR_LIMIT
+    messages: list[dict[str, Any]], limit: int = CONTEXT_INPUT_LIMIT
 ) -> None:
     """兼容旧名：走两级上下文管理（压缩优先，limit 仅作硬上限）。"""
     _manage_context(messages, hard_limit=limit)
@@ -749,12 +877,30 @@ def _add_usage(acc: dict[str, int], piece: Any) -> None:
 
     prompt = _tok("prompt_tokens", "input_tokens", "promptTokens", "input")
     completion = _tok("completion_tokens", "output_tokens", "completionTokens", "output")
+    cached = _tok(
+        "cached_input_tokens",
+        "cached_tokens",
+        "prompt_cache_hit_tokens",
+    )
+    if cached <= 0 and isinstance(piece.get("prompt_tokens_details"), dict):
+        details = piece["prompt_tokens_details"]
+        try:
+            value = details.get("cached_tokens")
+            if not isinstance(value, bool):
+                cached = max(0, int(value or 0))
+        except (TypeError, ValueError, OverflowError):
+            cached = 0
+    cache_miss = _tok("prompt_cache_miss_tokens")
     total = _tok("total_tokens", "totalTokens")
     if total <= 0:
         total = prompt + completion
     acc["prompt_tokens"] += prompt
     acc["completion_tokens"] += completion
     acc["total_tokens"] += total
+    acc["cached_tokens"] += cached
+    acc["cached_input_tokens"] += cached
+    acc["prompt_cache_hit_tokens"] += cached
+    acc["prompt_cache_miss_tokens"] += cache_miss
     acc["input_tokens"] += prompt
     acc["output_tokens"] += completion
 
@@ -1126,7 +1272,8 @@ async def run_agent(
     system = AGENTS.{role}.md + persona + symbols（+ 可选 system_extra）。
     history 为先前 user/assistant 文本轮（无 tool_calls），插在 system 后、当前 user 前。
     context 透传给 handler（目前用于 user_id → memory_*）。
-    每轮：thinking →（如有）逐个 tool → 无 tool_calls 则 answer 结束。
+    每轮：thinking →（如有）逐个 tool；无工具调用时按 finish_reason 与内容
+    分类，合法最终正文才结束，截断/协议异常最多注入一次收尾指令。
     含 [图片附件：路径] 或 image_paths 时切 vision，并把可读图片编成 openai image_url。
     """
     events: list[AgentEvent] = []
@@ -1173,7 +1320,20 @@ async def run_agent(
     # 不让 chat_completion 收到 None（避免 API 端静默默认 4096）
     max_tokens = max_tokens if max_tokens is not None else _resolve_max_tokens(effective_key)
     max_rounds = max(1, int(max_iter))
-    single_llm_timeout = _resolve_llm_timeout(effective_key)
+    automation_values = (context or {}).get("_automation_config")
+    timeout_fallback = 60.0
+    if isinstance(automation_values, dict):
+        try:
+            timeout_fallback = max(
+                1.0,
+                float(automation_values.get("llm_timeout_fallback_sec", 60.0)),
+            )
+        except (TypeError, ValueError, OverflowError):
+            timeout_fallback = 60.0
+    single_llm_timeout = _resolve_llm_timeout(
+        effective_key, fallback=timeout_fallback
+    )
+    context_compress_limit, context_input_limit = _automation_context_limits(context)
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     messages.extend(_prepare_history(history))
@@ -1181,8 +1341,17 @@ async def run_agent(
         {"role": "user", "content": _user_message_content(user_prompt, resolved_images)}
     )
 
+    def _manage_run_context() -> None:
+        _manage_context(
+            messages,
+            compress_limit=context_compress_limit,
+            hard_limit=context_input_limit,
+        )
+
     last_content = ""
     last_finish = ""
+    last_final_candidate = ""
+    last_final_finish = ""
     todo_items: list[str] = []
     seen_dedup: dict[tuple[str, str], str] = {}
     last_round_sig: tuple[tuple[str, str], ...] | None = None
@@ -1193,7 +1362,9 @@ async def run_agent(
     wrapup_injected = False
     llm_timeout_injected = False
     answer_wrapup_injected = False
+    finalization_attempted = False
     llm_round_ms: list[float] = []
+    tool_output_sequence = 0
 
     def _pack_result(
         answer: str,
@@ -1219,6 +1390,63 @@ async def run_agent(
             finish_reason,
             on_event=on_event,
             llm_round_ms=llm_round_ms,
+        )
+
+    async def _run_finalization_round() -> tuple[str, str, str, str | None]:
+        """轮次耗尽后只请求一次最终正文，不执行该轮返回的工具调用。"""
+        final_instruction = (
+            "当前已达到工具调用轮次上限。请现在直接输出最终报告正文，"
+            "基于已有信息给出结论、建议和风险；不要调用任何工具，"
+            "不要描述计划、过程或下一步动作。"
+        )
+        if _cancel_requested(context):
+            return PROTOCOL_ERROR, "", "cancelled", "执行已取消（墙钟超时）"
+        uid = (context or {}).get("user_id")
+        if uid is not None:
+            from .points import get_balance
+
+            if get_balance(int(uid)) <= 0:
+                return PROTOCOL_ERROR, "", "points", "点数不足，已中止"
+        messages.append({"role": "system", "content": final_instruction})
+        _manage_run_context()
+        llm_started = time.monotonic()
+        try:
+            resp = await asyncio.wait_for(
+                chat_completion(
+                    effective_key,
+                    messages,
+                    stream=False,
+                    tools=None,
+                    max_tokens=max_tokens,
+                ),
+                timeout=single_llm_timeout,
+            )
+        except asyncio.TimeoutError:
+            llm_round_ms.append(round((time.monotonic() - llm_started) * 1000, 1))
+            return (
+                TRUNCATED,
+                "",
+                "length",
+                f"单轮 LLM 超时（>{single_llm_timeout:g} 秒）",
+            )
+        llm_round_ms.append(round((time.monotonic() - llm_started) * 1000, 1))
+        if not isinstance(resp, dict):
+            return PROTOCOL_ERROR, "", "error", "chat_completion 返回非对象"
+        _add_usage(usage, resp.get("usage"))
+        content = str(resp.get("content") or "").strip()
+        finish_reason = _normalize_finish_reason(resp.get("finish_reason"))
+        raw_tool_calls = resp.get("tool_calls")
+        calls = _normalize_tool_calls(raw_tool_calls)
+        _emit(events, "thinking", content or "分析中", on_event=on_event)
+        return (
+            (
+                PROTOCOL_ERROR
+                if raw_tool_calls and not calls
+                else _classify_termination(finish_reason, calls, content)
+            ),
+            content,
+            finish_reason,
+            None,
         )
 
     def _emit_loop_guard(
@@ -1261,7 +1489,7 @@ async def run_agent(
 
                 if get_balance(int(uid)) <= 0:
                     return _fail("点数不足，已中止", "points")
-            _manage_context(messages)
+            _manage_run_context()
             llm_started = time.monotonic()
             try:
                 resp = await asyncio.wait_for(
@@ -1300,36 +1528,48 @@ async def run_agent(
                 return _fail("chat_completion 返回非对象", "error")
             _add_usage(usage, resp.get("usage"))
             last_content = str(resp.get("content") or "").strip()
-            last_finish = str(resp.get("finish_reason") or "")
-            calls = _normalize_tool_calls(resp.get("tool_calls"))
+            last_finish = _normalize_finish_reason(resp.get("finish_reason"))
+            raw_tool_calls = resp.get("tool_calls")
+            calls = _normalize_tool_calls(raw_tool_calls)
+            termination = (
+                PROTOCOL_ERROR
+                if raw_tool_calls and not calls
+                else _classify_termination(last_finish, calls, last_content)
+            )
 
             thinking_text = last_content or "分析中"
             _emit(events, "thinking", thinking_text, on_event=on_event)
 
-            if not calls:
-                # 截断或计划型过程文本首次出现时只给一次明确收尾机会；再次出现
-                # 沿用现有 answer 路径，避免新增逻辑形成死循环。
-                if (
-                    not answer_wrapup_injected
-                    and last_finish.lower() != "stop"
-                    and (
-                        last_finish.lower() == "length"
-                        or _is_plan_like_content(last_content)
+            if termination != TOOL_REQUEST:
+                # 正常 stop 也必须经过过程文本检查；ask_user/proposal 的短
+                # 交互正文是既有合法收尾，不应被短文本启发式误拦。
+                plan_like = _is_plan_like_content(last_content)
+                if structured_emits and last_content:
+                    plan_like = False
+                if termination == FINAL and not plan_like and last_content:
+                    last_final_candidate = last_content
+                    last_final_finish = last_finish or "stop"
+                    answer = _append_structured_emits(
+                        clean_answer(last_final_candidate),
+                        {"_structured_emits": structured_emits},
                     )
-                ):
+                    if tool_names and '{"ask_user"' not in (answer or ""):
+                        _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
+                    _emit(events, "answer", answer, on_event=on_event)
+                    return _pack_result(answer, last_final_finish)
+
+                # 截断、过滤、协议异常，以及正常 stop 返回的计划/过程文本，
+                # 首次只给一次明确收尾机会；再次出现绝不能把它当最终答案。
+                if not answer_wrapup_injected:
                     answer_wrapup_injected = True
                     messages.append(
                         {"role": "system", "content": TRUNCATED_OUTPUT_INSTRUCTION}
                     )
                     continue
-                answer = _append_structured_emits(
-                    clean_answer(last_content),
-                    {"_structured_emits": structured_emits},
+                return _fail(
+                    "未产出合法最终答案（终态为过程文本或无效响应）",
+                    last_finish or termination.lower(),
                 )
-                if tool_names and '{"ask_user"' not in (answer or ""):
-                    _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
-                _emit(events, "answer", answer, on_event=on_event)
-                return _pack_result(answer, last_finish or "stop")
 
             round_sig = _round_tool_signature(calls)
             live_round = _round_is_live(calls)
@@ -1410,11 +1650,24 @@ async def run_agent(
                 if todo_items:
                     k = min(len(tool_names), len(todo_items))
                     _emit_todo_step(events, todo_items, k, on_event)
+                message_result = _compact_series_json(result_text) or result_text
+                if (
+                    role_key == "executor"
+                    and (context or {}).get("_run_workspace")
+                    and len(result_text) > _tool_result_file_threshold(context)
+                ):
+                    tool_output_sequence += 1
+                    message_result = _offload_tool_result(
+                        result_text,
+                        name=name,
+                        sequence=tool_output_sequence,
+                        context=context,
+                    )
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": call["id"],
-                        "content": _compact_series_json(result_text) or result_text,
+                        "content": message_result,
                     }
                 )
             if live_round:
@@ -1455,14 +1708,44 @@ async def run_agent(
                     guard = _emit_loop_guard(LOOP_GUARD_ANSWER)
                     if guard is not None:
                         return guard
-        answer = _append_structured_emits(
-            clean_answer(last_content),
-            {"_structured_emits": structured_emits},
-        )
-        if tool_names and '{"ask_user"' not in (answer or ""):
-            _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
-        _emit(events, "answer", answer or "已达最大工具轮次", on_event=on_event)
-        return _pack_result(answer, "max_iter")
+        if last_final_candidate:
+            answer = _append_structured_emits(
+                clean_answer(last_final_candidate),
+                {"_structured_emits": structured_emits},
+            )
+            if tool_names and '{"ask_user"' not in (answer or ""):
+                _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
+            _emit(events, "answer", answer, on_event=on_event)
+            return _pack_result(answer, last_final_finish or "stop")
+
+        # 没有任何合法 FINAL 时，最多补一轮最终化请求。该轮只采纳正文，
+        # 即使模型再次返回 tool_calls 也不执行，避免把工具前言当产物。
+        if last_content and not finalization_attempted:
+            finalization_attempted = True
+            kind, final_content, final_finish, final_error = (
+                await _run_finalization_round()
+            )
+            if (
+                kind == FINAL
+                and final_content
+                and not _is_plan_like_content(final_content)
+            ):
+                last_final_candidate = final_content
+                last_final_finish = final_finish or "stop"
+                answer = _append_structured_emits(
+                    clean_answer(last_final_candidate),
+                    {"_structured_emits": structured_emits},
+                )
+                if tool_names and '{"ask_user"' not in (answer or ""):
+                    _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
+                _emit(events, "answer", answer, on_event=on_event)
+                return _pack_result(answer, final_finish or "stop")
+            detail = "轮次耗尽且未产出有效报告"
+            if final_error:
+                detail = f"{detail}：{final_error}"
+            return _fail(detail, "max_iter")
+
+        return _fail("轮次耗尽且未产出有效报告", "max_iter")
     except asyncio.CancelledError:
         logger.warning("agent task cancelled role=%s (wall-clock timeout)", role_key)
         return _fail("执行已取消（墙钟超时）", "cancelled")

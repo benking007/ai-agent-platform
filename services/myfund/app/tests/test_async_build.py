@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -17,15 +18,19 @@ sys.path.insert(0, str(ROOT))
 
 _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 _db.close()
+_tasks = tempfile.mkdtemp(prefix="myfund-async-build-tasks-")
 _prev_db = os.environ.get("DB_PATH")
 _prev_sched = os.environ.get("MYFUND_SCHEDULER_ENABLED")
+_prev_tasks = os.environ.get("MYFUND_TASKS_ROOT")
 os.environ["DB_PATH"] = _db.name
+os.environ["MYFUND_TASKS_ROOT"] = _tasks
 os.environ["MYFUND_AGIM_ENABLED"] = "0"
 os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
 
 def setUpModule():
     os.environ["DB_PATH"] = _db.name
+    os.environ["MYFUND_TASKS_ROOT"] = _tasks
     os.environ["MYFUND_AGIM_ENABLED"] = "0"
     os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
@@ -39,6 +44,11 @@ def tearDownModule():
         os.environ.pop("MYFUND_SCHEDULER_ENABLED", None)
     else:
         os.environ["MYFUND_SCHEDULER_ENABLED"] = _prev_sched
+    if _prev_tasks is None:
+        os.environ.pop("MYFUND_TASKS_ROOT", None)
+    else:
+        os.environ["MYFUND_TASKS_ROOT"] = _prev_tasks
+    shutil.rmtree(_tasks, ignore_errors=True)
 
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -222,7 +232,7 @@ class AsyncBuildApiTests(unittest.TestCase):
             return template_prompt or "fallback"
 
         def fake_plan(task_row):
-            return {"planned": False, "reason": "harness"}
+            return {"planned": True, "reason": None, "package_path": "/tmp/task"}
 
         with patch(
             "app.build_service._load_planner",
@@ -235,7 +245,7 @@ class AsyncBuildApiTests(unittest.TestCase):
         found = next(r for r in listed.json() if r["id"] == created["id"])
         self.assertEqual(found["status"], "active")
 
-    def test_run_build_harness_only_plan_skip_still_active(self):
+    def test_run_build_empty_pipeline_agent_plan_is_active(self):
         created = self._create_building(
             name="理由监控无包",
             task_type="W2_WATCH_REASON",
@@ -245,7 +255,7 @@ class AsyncBuildApiTests(unittest.TestCase):
             return "## 目标\n无包亦可"
 
         def fake_plan(task_row):
-            return {"planned": False, "reason": "harness"}
+            return {"planned": True, "reason": None, "package_path": "/tmp/task"}
 
         with patch(
             "app.build_service._load_planner",
@@ -257,6 +267,69 @@ class AsyncBuildApiTests(unittest.TestCase):
         found = next(r for r in listed.json() if r["id"] == created["id"])
         self.assertEqual(found["status"], "active")
         self.assertIn("无包亦可", found["prompt"])
+
+    def test_create_and_build_arbitrary_task_type(self):
+        created = self._create_building(
+            name="任意类型任务",
+            task_type="CUSTOM_GITHUB_DIGEST",
+            symbols=[],
+            prompt="每周汇总指定开源项目的变化",
+        )
+        self.assertEqual(created["task_type"], "CUSTOM_GITHUB_DIGEST")
+
+        def fake_gen(task_row, template_prompt=None):
+            return template_prompt or "自由任务"
+
+        def fake_plan(task_row):
+            self.assertEqual(task_row["task_type"], "CUSTOM_GITHUB_DIGEST")
+            return {"planned": True, "reason": None, "package_path": "/tmp/task"}
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_gen, fake_plan),
+        ):
+            run_build(created["id"])
+
+        listed = self.client.get("/api/automations", headers=self.headers)
+        found = next(r for r in listed.json() if r["id"] == created["id"])
+        self.assertEqual(found["status"], "active")
+        self.assertEqual(found["task_type"], "CUSTOM_GITHUB_DIGEST")
+
+    @patch("app.build_planner._dry_run_fetch")
+    @patch("app.automation_runner.invoke_agent")
+    def test_dry_run_failure_is_warning_and_task_becomes_active(
+        self, mock_ask, mock_dry
+    ):
+        created = self._create_building(
+            name="预检失败仍激活",
+            task_type="W3_CONDITION",
+            symbols=["600519"],
+            prompt="检查 600519 的价格条件",
+        )
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": (
+                '{"symbol":"600519","market":"A","field":"last",'
+                '"operator":"below","threshold":1000,"interval":"30m"}'
+            ),
+            "error": "",
+        }
+        mock_dry.return_value = {"ok": False, "error": "upstream timeout"}
+
+        from app.build_planner import generate_prompt, plan_task_package
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(generate_prompt, plan_task_package),
+        ):
+            run_build(created["id"])
+
+        found = self.client.get(
+            f"/api/automations/{created['id']}", headers=self.headers
+        )
+        self.assertEqual(found.status_code, 200, found.text)
+        self.assertEqual(found.json()["status"], "active")
+        mock_dry.assert_called_once()
 
     def test_submit_build_is_idempotent(self):
         created = self._create_building(name="只构建一次")

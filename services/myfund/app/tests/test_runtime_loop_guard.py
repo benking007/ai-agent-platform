@@ -154,7 +154,7 @@ class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
         queue = [
             _tool_resp("load_analysis_guide", '{"guide":"fund"}', "第一轮", "g1"),
             _tool_resp("load_analysis_guide", '{"guide":"fund"}', "第二轮", "g2"),
-            _answer_resp("按框架写完。"),
+            _answer_resp("## 结论\n按框架写完。"),
         ]
 
         async def handler(name, arguments, allowlist, context=None):
@@ -165,7 +165,7 @@ class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
             queue, handler, tools_allowlist=["load_analysis_guide"]
         )
         self.assertIsNone(result.error)
-        self.assertEqual(result.answer, "按框架写完。")
+        self.assertEqual(result.answer, "## 结论\n按框架写完。")
         self.assertEqual(len(captured), 3)
         first_tools = _tool_contents(captured[1])
         second_tools = _tool_contents(captured[2])
@@ -181,7 +181,7 @@ class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
         queue = [
             _tool_resp("watchlist_funds", args, "取自选", "w1"),
             _tool_resp("watchlist_funds", args, "再取自选", "w2"),
-            _answer_resp("自选已齐。"),
+            _answer_resp("## 结论\n自选已齐。"),
         ]
 
         async def handler(name, arguments, allowlist, context=None):
@@ -207,7 +207,7 @@ class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
         queue = [
             _tool_resp("quote_a_realtime", args, "查盘", "q1"),
             _tool_resp("quote_a_realtime", args, "再查盘", "q2"),
-            _answer_resp("行情已更新。"),
+            _answer_resp("## 结论\n行情已更新。"),
         ]
         result, captured = await self._run(
             queue, handler, tools_allowlist=["quote_a_realtime"]
@@ -380,7 +380,7 @@ class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
                 return _tool_resp("web_search", '{"query":"x"}', "搜索", "s3")
             if calls["n"] == 4:
                 return _tool_resp("quote_a_realtime", '{"symbol":"600519"}', "第四轮", "s4")
-            return _answer_resp("分析完成。")
+            return _answer_resp("## 结论\n分析完成。")
 
         async def handler(name, arguments, allowlist, context=None):
             if name == "web_search":
@@ -400,12 +400,12 @@ class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertIsNone(result.error)
-        self.assertEqual(result.answer, "分析完成。")
+        self.assertEqual(result.answer, "## 结论\n分析完成。")
 
     async def test_normal_single_round_unaffected(self):
         queue = [
             _tool_resp("load_analysis_guide", '{"guide":"fund"}', "先读框架", "n1"),
-            _answer_resp("按框架分析完毕。"),
+            _answer_resp("## 结论\n按框架分析完毕。"),
         ]
 
         async def handler(name, arguments, allowlist, context=None):
@@ -415,7 +415,7 @@ class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
             queue, handler, tools_allowlist=["load_analysis_guide"]
         )
         self.assertIsNone(result.error)
-        self.assertEqual(result.answer, "按框架分析完毕。")
+        self.assertEqual(result.answer, "## 结论\n按框架分析完毕。")
         self.assertEqual(result.finish_reason, "stop")
         self.assertEqual(result.tool_calls, ["load_analysis_guide"])
         self.assertEqual(_tool_contents(captured[1]), [GUIDE_FULL])
@@ -429,7 +429,7 @@ class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
         async def always_quote(_backend_key, _messages, **_kwargs):
             n["i"] += 1
             if n["i"] > 4:
-                return _answer_resp("行情三轮不同。")
+                return _answer_resp("## 结论\n行情三轮不同。")
             return _tool_resp("quote_a_realtime", args, "查盘", f"q{n['i']}")
 
         async def handler(name, arguments, allowlist, context=None):
@@ -448,7 +448,7 @@ class TestDedupAndLoopGuard(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIsNone(result.error)
         self.assertNotEqual(result.finish_reason, LOOP_GUARD_FINISH_REASON)
-        self.assertEqual(result.answer, "行情三轮不同。")
+        self.assertEqual(result.answer, "## 结论\n行情三轮不同。")
         self.assertGreaterEqual(n["i"], 4)
 
 

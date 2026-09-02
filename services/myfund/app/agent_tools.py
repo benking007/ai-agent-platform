@@ -30,6 +30,7 @@ from . import config
 from .guides_files import GUIDES, GUIDES_DIR
 from .memory import resolve_user_id, search_user_memory, upsert_user_memory
 from .proxy import _proxy_get, _to_xtick_symbol
+from .run_workspace import read_run_file as _read_run_workspace_file
 from .snapshot import (
     format_snapshot_for_agent,
     read_snapshot,
@@ -120,6 +121,8 @@ async def invoke_tool(
     args = arguments if isinstance(arguments, dict) else {}
     if context and context.get("user_id") is not None:
         args = {**args, "_user_id": context["user_id"]}
+    if context and context.get("_run_workspace"):
+        args = {**args, "_run_workspace": context["_run_workspace"]}
     try:
         return await spec.handler(args)
     except NotImplementedError as exc:
@@ -543,6 +546,23 @@ async def _h_read_snapshot_file(args: dict) -> str:
     except Exception as exc:  # noqa: BLE001 - 工具层返回文本
         return _err(f"读取快照失败: {exc}")
     return format_snapshot_for_agent(data, max_chars=max_chars)
+
+
+async def _h_read_run_file(args: dict) -> str:
+    """读取当前 automation run 内文件；run 根目录只能由 runtime context 注入。"""
+    run_root = _str(args, "_run_workspace")
+    path = _str(args, "path")
+    max_chars = _int(args, "max_chars", 16000, 256, 200000)
+    if isinstance(max_chars, str):
+        return max_chars
+    if not run_root:
+        return _err("读取运行文件失败: 缺少当前 run workspace 上下文")
+    if not path:
+        return _err("读取运行文件失败: 缺少 path")
+    try:
+        return _read_run_workspace_file(run_root, path, max_chars=max_chars)
+    except Exception as exc:  # noqa: BLE001 - 工具层返回文本
+        return _err(f"读取运行文件失败: {exc}")
 
 
 async def _h_ask_user(args: dict) -> str:
@@ -2441,6 +2461,27 @@ _reg(
     "🕯",
 )
 _reg(
+    "read_run_file",
+    "读取当前自动化 run 的 manifest、inputs、derived 或 final 文件。"
+    "path 可为提示词给出的绝对路径或 manifest 中的相对路径；"
+    "路径严格限制在当前 run workspace 内，不能读取其它 run。",
+    _schema(
+        {
+            "path": {
+                "type": "string",
+                "description": "当前 run 内的绝对路径或相对路径",
+            },
+            "max_chars": {
+                "type": "integer",
+                "description": "返回最大字符数 256-200000，默认 16000",
+            },
+        },
+        ["path"],
+    ),
+    _h_read_run_file,
+    "📂",
+)
+_reg(
     "read_snapshot_file",
     "读取调度器预取的行情快照文件（完整 JSON，不做 compact）。"
     "优先传 path（绝对路径，必须位于 data/snapshots/ 下）；"
@@ -2493,13 +2534,13 @@ _reg(
 _reg(
     "propose_task",
     "在用户确认监控意图后提交结构化任务提案。调用后系统会把 proposal JSON 并入回答。"
-    "task_type 必须是已有类型别名（W1–W6 / F1–F3）。",
+    "task_type 可使用任意非空分类标签；W1–W6 / F1–F3 仅是常见建议。",
     _schema(
         {
             "name": {"type": "string", "description": "任务名称"},
             "task_type": {
                 "type": "string",
-                "description": "W1_WATCH_TIME / W2_WATCH_REASON / W3_CONDITION / "
+                "description": "任意非空分类标签；常见建议：W1_WATCH_TIME / W2_WATCH_REASON / W3_CONDITION / "
                 "W4_PORTFOLIO_REVIEW / W5_INDUSTRY_CHAIN / W6_SCHEDULED_REPORT / "
                 "F1_FUND_PREVIEW / F2_EST_ALERT / F3_LOOKTHROUGH",
             },

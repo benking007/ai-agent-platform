@@ -176,18 +176,7 @@ CREATE TABLE IF NOT EXISTS automation_task (
     user_id       INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
     name          TEXT NOT NULL,
     description   TEXT NOT NULL DEFAULT '',
-    task_type     TEXT NOT NULL CHECK (task_type IN (
-                      'W1_WATCH_TIME',
-                      'W2_WATCH_REASON',
-                      'W3_CONDITION',
-                      'W4_PORTFOLIO_REVIEW',
-                      'W5_INDUSTRY_CHAIN',
-                      'W6_SCHEDULED_REPORT',
-                      'F1_EPS',
-                      'F1_FUND_PREVIEW',
-                      'F2_EST_ALERT',
-                      'F3_LOOKTHROUGH'
-                  )),
+    task_type     TEXT NOT NULL,
     schedule_type TEXT NOT NULL CHECK (schedule_type IN ('cron', 'interval', 'daily')),
     schedule_value TEXT NOT NULL,
     symbols       TEXT NOT NULL DEFAULT '[]',
@@ -735,6 +724,72 @@ def _mysql_add_column_if_missing(conn, table: str, column: str, decl: str) -> No
             raise
 
 
+def _mysql_drop_automation_task_type_checks(conn) -> None:
+    """移除旧 MySQL task_type 枚举 CHECK；常见标签仍由应用层作为建议提供。"""
+    if not table_columns(conn, "automation_task"):
+        return
+    try:
+        rows = conn.execute(
+            "SELECT tc.CONSTRAINT_NAME AS constraint_name, "
+            "cc.CHECK_CLAUSE AS check_clause "
+            "FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc "
+            "JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc "
+            "ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA "
+            "AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME "
+            "WHERE tc.TABLE_SCHEMA = DATABASE() "
+            "AND tc.TABLE_NAME = 'automation_task' "
+            "AND tc.CONSTRAINT_TYPE = 'CHECK'"
+        ).fetchall()
+    except Exception:
+        logger.warning("读取 automation_task CHECK 约束失败，跳过自动迁移", exc_info=True)
+        return
+    task_type_checks = []
+    for row in rows:
+        keys = row.keys() if hasattr(row, "keys") else []
+        name = row["constraint_name"] if "constraint_name" in keys else row[0]
+        clause = row["check_clause"] if "check_clause" in keys else row[1]
+        if "task_type" in str(clause or "").lower():
+            task_type_checks.append(str(name or ""))
+    if not task_type_checks:
+        return
+
+    # MariaDB 把列内联 CHECK 命名为列名，但不支持 DROP CHECK；重新声明列会
+    # 原子删除该列的旧内联 CHECK。MySQL 也接受 MODIFY COLUMN。
+    try:
+        conn.execute(
+            "ALTER TABLE `automation_task` "
+            "MODIFY COLUMN `task_type` VARCHAR(64) NOT NULL"
+        )
+        return
+    except Exception:
+        logger.warning(
+            "通过 MODIFY COLUMN 移除 automation_task task_type CHECK 失败，"
+            "尝试按约束名删除",
+            exc_info=True,
+        )
+
+    # MySQL 8 的显式命名 CHECK 使用 DROP CHECK；兼容少数旧 MariaDB 版本的
+    # DROP CONSTRAINT。两种都失败时保留启动能力并提示 DBA 手工迁移。
+    for name in task_type_checks:
+        safe_name = name.replace("`", "``")
+        if not safe_name:
+            continue
+        try:
+            conn.execute(f"ALTER TABLE `automation_task` DROP CHECK `{safe_name}`")
+            continue
+        except Exception:
+            pass
+        try:
+            conn.execute(f"ALTER TABLE `automation_task` DROP CONSTRAINT `{safe_name}`")
+        except Exception:
+            logger.warning(
+                "移除 automation_task task_type CHECK 失败 constraint=%s；"
+                "请用 DBA 账号执行 schema 迁移",
+                safe_name,
+                exc_info=True,
+            )
+
+
 def _migrate_mysql(conn) -> None:
     """幂等：information_schema 判断列，只 ADD COLUMN，不再重建表。"""
     if not table_columns(conn, "chat_session"):
@@ -807,6 +862,7 @@ def _migrate_mysql(conn) -> None:
             continue
         for name, decl in cols.items():
             _mysql_add_column_if_missing(conn, table, name, decl)
+    _mysql_drop_automation_task_type_checks(conn)
     ensure_automation_run_warning_column(conn)
     conn.execute(
         "UPDATE chat_session SET updated_at = COALESCE(updated_at, created_at, NOW()) "
@@ -896,6 +952,15 @@ def init_db() -> None:
             from .maintenance import ensure_app_settings_table
 
             ensure_app_settings_table(conn)
+            try:
+                from .automation_config import ensure_automation_config_table
+
+                ensure_automation_config_table(conn)
+            except Exception:
+                logger.warning(
+                    "automation_config table unavailable; DB defaults remain optional",
+                    exc_info=True,
+                )
         return
 
     _ensure_data_dir()
@@ -911,6 +976,15 @@ def init_db() -> None:
         from .maintenance import ensure_app_settings_table
 
         ensure_app_settings_table(conn)
+        try:
+            from .automation_config import ensure_automation_config_table
+
+            ensure_automation_config_table(conn)
+        except Exception:
+            logger.warning(
+                "automation_config table unavailable; DB defaults remain optional",
+                exc_info=True,
+            )
         _ensure_fund_cache_tables(conn)
         _migrate_fund_estimate_columns(conn)
         _backfill_watchlist_groups(conn)
@@ -937,12 +1011,7 @@ _AUTOMATION_RUN_CONFIRM_COLUMNS = {
     "warning": "TEXT",
 }
 
-_AUTOMATION_TASK_TYPES_SQL = (
-    "task_type TEXT NOT NULL CHECK (task_type IN ("
-    "'W1_WATCH_TIME', 'W2_WATCH_REASON', 'W3_CONDITION', "
-    "'W4_PORTFOLIO_REVIEW', 'W5_INDUSTRY_CHAIN', 'W6_SCHEDULED_REPORT', "
-    "'F1_EPS', 'F1_FUND_PREVIEW', 'F2_EST_ALERT', 'F3_LOOKTHROUGH'))"
-)
+_AUTOMATION_TASK_TYPES_SQL = "task_type TEXT NOT NULL"
 
 _AUTOMATION_TASK_STATUSES_SQL = (
     "status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ("
@@ -1042,14 +1111,14 @@ def _migrate_task_template_card_config(conn: sqlite3.Connection) -> None:
 
 
 def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
-    """SQLite 无法 ALTER CHECK：老库 task_type 未含 F1/F2/F3 时重建。"""
+    """SQLite 无法 ALTER CHECK：老库仍限制 task_type 枚举时重建。"""
     if _is_mysql_conn(conn):
         return
     sql_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_task'"
     ).fetchone()
     sql = (sql_row[0] if sql_row else "") or ""
-    if "F1_EPS" in sql:
+    if "task_type in" not in sql.lower():
         return
     cols = {
         r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()
@@ -1082,6 +1151,7 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             prompt        TEXT,
             notify_channel TEXT,
             build_started_at TEXT,
+            exec_lease_until TEXT,
             created_at    TEXT NOT NULL DEFAULT (datetime('now'))
         )
         """
@@ -1092,7 +1162,7 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             id, user_id, name, description, task_type, schedule_type,
             schedule_value, symbols, enabled, status, proposal, clarification,
             timezone, approved_at, rejected_reason, prompt, notify_channel,
-            build_started_at, created_at
+            build_started_at, exec_lease_until, created_at
         )
         SELECT
             id, {src("user_id")}, {src("name")}, {src("description", "''")},
@@ -1103,7 +1173,7 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             {src("approved_at")},
             COALESCE({src("rejected_reason", "''")}, ''),
             {src("prompt")}, {src("notify_channel")},
-            {src("build_started_at")},
+            {src("build_started_at")}, {src("exec_lease_until")},
             COALESCE({src("created_at", "datetime('now')")}, datetime('now'))
         FROM automation_task
         """

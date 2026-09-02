@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """myfund 后端入口（FastAPI，端口 8010）。"""
 import asyncio
+import logging
 import re
 from contextlib import asynccontextmanager
 
@@ -18,9 +19,13 @@ from .auth import user_router
 from .hard_rules import router as hard_rules_router
 from .index_files import router as index_files_router
 from .automation import router as automation_router
+from .automation_admin import (
+    member_router as automation_member_router,
+    router as automation_admin_router,
+)
 from .channels import router as channels_router
 from .chat import router as chat_router
-from .db import init_db
+from .db import get_conn, init_db
 from .maintenance import is_maintenance_mode
 from .maintenance import router as maintenance_router
 from .models import router as models_router
@@ -34,6 +39,9 @@ from .templates import router as templates_router
 from .fund_nav import router as fund_nav_router
 from .watchlist import router as watchlist_router
 from .watchlist import search_router as watchlist_search_router
+
+
+logger = logging.getLogger(__name__)
 
 
 _CN_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$")
@@ -74,11 +82,41 @@ class CNJSONResponse(JSONResponse):
         return super().render(_annotate_cn_ts(content))
 
 
+def cleanup_orphaned_automation_runs() -> int:
+    """启动时收口上个进程遗留的 running 记录；失败不得阻断服务启动。
+
+    当前生产部署明确为单实例，因此本实例启动时可以把全部 running 视为
+    上个服务进程的孤儿；若未来改为多实例，需改成按 instance/lease 归属清理。
+    """
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE automation_run "
+                "SET status = 'failed', error = ?, finished_at = CURRENT_TIMESTAMP "
+                "WHERE status = 'running'",
+                ("执行被服务重启中断",),
+            )
+            cleaned = max(0, int(getattr(cur, "rowcount", 0) or 0))
+        if cleaned:
+            logger.warning(
+                "marked orphaned automation runs failed on startup count=%s",
+                cleaned,
+            )
+        return cleaned
+    except Exception as exc:  # noqa: BLE001 - DB 不可用不能阻断 FastAPI 启动
+        logger.warning("cleanup orphaned automation runs skipped: %s", exc)
+        return 0
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # 首次启动自动建表（幂等）；退出时关闭复用的 httpx 客户端
     config.validate_runtime_config()
     init_db()
+    cleanup_orphaned_automation_runs()
+    from .automation_runner import validate_automation_agent_config
+
+    validate_automation_agent_config()
     try:
         from .agent_tools import register_ifund_mcp, register_user_data_mcp
 
@@ -197,7 +235,11 @@ app.include_router(user_router, prefix="/api")
 app.include_router(watchlist_router, prefix="/api")
 app.include_router(watchlist_search_router, prefix="/api")
 app.include_router(fund_nav_router, prefix="/api")
+app.include_router(
+    automation_member_router
+)  # 静态 /stats、/runs/failed 须先于 /{task_id}
 app.include_router(automation_router)  # 路由内已含 /api/automations 前缀
+app.include_router(automation_admin_router)
 app.include_router(package_view_router)  # 任务包只读 tree/file
 app.include_router(channels_router)    # 旧 PUT /api/channels/{type}（message_channel 占位）
 app.include_router(notify_router)      # 新 GET/POST/PATCH /api/channels + test/unbind

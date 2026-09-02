@@ -116,7 +116,7 @@ def reset_started(task_id: int) -> None:
 
 
 def run_build(task_id: int) -> None:
-    """同步构建一条 building 任务。有模板的类型规划失败不得 active。"""
+    """同步构建一条 building 任务；task_type 只影响默认建议，不影响可构建性。"""
     tid = int(task_id)
     try:
         with get_conn() as conn:

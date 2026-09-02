@@ -134,7 +134,8 @@ class LoadTaskPackageTests(unittest.TestCase):
         self.assertIsNotNone(pkg)
         self.assertEqual(pkg["pipeline"], ["fetch_quote.py"])
         self.assertFalse(pkg["needs_harness"])
-        self.assertEqual(pkg["timeout_sec"], 30)
+        self.assertNotIn("timeout_sec", pkg)
+        self.assertEqual(pkg["_ignored_fields"]["timeout_sec"], 30)
         self.assertEqual(pkg["retry"], 2)
 
     def test_invalid_json_returns_none(self):
@@ -229,6 +230,31 @@ class RunTaskWithScriptsTests(unittest.TestCase):
 
     @patch("app.scripts_runner.write_artifact")
     @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=10)
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_runtime_injects_task_owner_into_script_params(
+        self, mock_script, mock_pkg, mock_task, _mock_ins, _mock_notify, _mock_art
+    ):
+        mock_task.return_value = _task()
+        pkg = _pkg(self._tmpdir)
+        pkg["params"]["user_id"] = 999
+        mock_pkg.return_value = pkg
+        mock_script.side_effect = [
+            {"ok": True, "data": {"last": 40.0, "symbol": "000426.SZ"}},
+            {"ok": True, "data": {"hit": False, "detail": "未命中"}},
+        ]
+
+        out = run_task_with_scripts(42, "schedule")
+
+        self.assertEqual(out["status"], "silent")
+        for script_call in mock_script.call_args_list:
+            raw = script_call.args[1]["env"]["MYFUND_TASK_PARAMS"]
+            self.assertEqual(json.loads(raw)["user_id"], 1)
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
     @patch("app.automation_runner._insert_run", return_value=11)
     @patch("app.automation_runner._load_task")
     @patch("app.scripts_runner.load_task_package")
@@ -249,7 +275,7 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         mock_art.assert_not_called()
         mock_ins.assert_called_once()
         kwargs = mock_ins.call_args.kwargs
-        self.assertEqual(kwargs["status"], "silent")
+        self.assertEqual(kwargs["status"], "running")
         self.assertIsNone(kwargs["output_name"])
         snap = Path(self._tmpdir) / ".last_output.json"
         self.assertTrue(snap.is_file())
@@ -257,11 +283,19 @@ class RunTaskWithScriptsTests(unittest.TestCase):
     @patch("app.scripts_runner.write_artifact")
     @patch("app.automation_runner._notify_run_result")
     @patch("app.automation_runner._insert_run", return_value=12)
+    @patch("app.automation_runner.invoke_agent")
     @patch("app.automation_runner._load_task")
     @patch("app.scripts_runner.load_task_package")
     @patch("app.scripts_runner.run_script")
     def test_hit_without_harness_writes_and_notifies(
-        self, mock_script, mock_pkg, mock_task, mock_ins, mock_notify, mock_art
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        mock_ins,
+        mock_notify,
+        mock_art,
     ):
         mock_task.return_value = _task()
         mock_pkg.return_value = _pkg(self._tmpdir, needs_harness=False)
@@ -269,10 +303,17 @@ class RunTaskWithScriptsTests(unittest.TestCase):
             {"ok": True, "data": {"last": 30.0, "symbol": "000426.SZ"}},
             {"ok": True, "data": {"hit": True, "detail": "30.0 低于 38.6"}},
         ]
-        mock_art.return_value = {"name": "阈值监控.md", "path": "阈值监控.md"}
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": "# 条件监控报告\n结论：30.0 低于 38.6，条件已触发。",
+            "error": "",
+        }
+        mock_art.return_value = {"name": "hit.md", "path": "hit.md"}
         out = run_task_with_scripts(42, "manual")
         self.assertEqual(out["status"], "success")
-        self.assertEqual(out["output_name"], "阈值监控.md")
+        self.assertEqual(out["output_name"], "hit.md")
+        mock_ask.assert_called_once()
+        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "executor")
         mock_art.assert_called_once()
         mock_notify.assert_called_once()
         self.assertEqual(mock_notify.call_args[0][1], "success")
@@ -317,13 +358,114 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         self.assertEqual(role, "executor")
         allow = kwargs.get("tools_allowlist") or []
         self.assertIn("quote_a_realtime", allow)
+        self.assertIn("read_run_file", allow)
         self.assertIn("read_snapshot_file", allow)
         self.assertIn("fin_data_query", allow)
         self.assertIn("web_search", allow)
         self.assertNotIn("propose_task", allow)
-        self.assertIn("已提供数据快照(JSON)：", prompt)
-        self.assertIn("以快照为主", prompt)
-        self.assertIn("000426.SZ", prompt)
+        self.assertIn("manifest:", prompt)
+        self.assertIn("read_run_file", prompt)
+        self.assertNotIn("已提供数据快照(JSON)：", prompt)
+        manifest_path = Path(out["manifest_path"])
+        self.assertTrue(manifest_path.is_file())
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertTrue(manifest["files"]["inputs"])
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=15)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_harness_invalid_answer_is_distilled_before_write(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        mock_task.return_value = _task(
+            task_type="W6_SCHEDULED_REPORT",
+            prompt="## 目标\n生成自选股盘前报告",
+        )
+        mock_pkg.return_value = _pkg(self._tmpdir, needs_harness=True)
+        mock_script.side_effect = [
+            {"ok": True, "data": {"last": 30.0, "symbol": "000426.SZ"}},
+            {"ok": True, "data": {"hit": True, "detail": "命中"}},
+        ]
+        raw = "现在我需要继续核对数据，稍后再给结论。"
+        distilled = "# 盘前报告\n结论：基于快照给出风险与建议。"
+        mock_ask.side_effect = [
+            {"ok": True, "answer": raw, "error": ""},
+            {"ok": True, "answer": distilled, "error": ""},
+        ]
+        mock_art.return_value = {"name": "h6.md", "path": "h6.md"}
+
+        out = run_task_with_scripts(42, "schedule")
+
+        self.assertEqual(out["status"], "success")
+        self.assertEqual(
+            [c.kwargs.get("role") for c in mock_ask.call_args_list],
+            ["executor", "distill"],
+        )
+        executor_context = mock_ask.call_args_list[0].kwargs["context"]
+        distill_context = mock_ask.call_args_list[1].kwargs["context"]
+        self.assertEqual(
+            executor_context["_automation_deadline_monotonic"],
+            distill_context["_automation_deadline_monotonic"],
+        )
+        self.assertEqual(distill_context["task_id"], 42)
+        self.assertEqual(distill_context["run_id"], 15)
+        final = Path(out["manifest_path"]).parent / "final" / "report.md"
+        self.assertEqual(final.read_text(encoding="utf-8"), distilled)
+        mock_art.assert_called_once()
+        mock_notify.assert_called_once()
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=16)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_harness_invalid_distill_does_not_write_artifact(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        mock_task.return_value = _task(
+            task_type="W6_SCHEDULED_REPORT",
+            prompt="## 目标\n生成自选股盘前报告",
+        )
+        mock_pkg.return_value = _pkg(self._tmpdir, needs_harness=True)
+        mock_script.side_effect = [
+            {"ok": True, "data": {"last": 30.0, "symbol": "000426.SZ"}},
+            {"ok": True, "data": {"hit": True, "detail": "命中"}},
+        ]
+        mock_ask.side_effect = [
+            {"ok": True, "answer": "让我继续获取数据后再给结论。", "error": ""},
+            {"ok": True, "answer": "待补充", "error": ""},
+        ]
+
+        out = run_task_with_scripts(42, "schedule")
+
+        self.assertEqual(out["status"], "failed")
+        self.assertIn("产物无效", out["error"] or "")
+        self.assertEqual(
+            [c.kwargs.get("role") for c in mock_ask.call_args_list],
+            ["executor", "distill"],
+        )
+        mock_art.assert_not_called()
+        mock_notify.assert_called_once()
 
     @patch("app.scripts_runner.write_artifact")
     @patch("app.automation_runner._notify_run_result")
@@ -346,19 +488,76 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         mock_pkg.return_value = _pkg(self._tmpdir, judge="judge.py", needs_harness=True)
         mock_script.side_effect = [
             {"ok": True, "data": {"last": 30.0}},
-            {"ok": True, "data": {"hit": True, "detail": "硬条件命中但交给 judge"}},
+            {"ok": True, "data": {"hit": False, "detail": "确定性条件未命中"}},
         ]
-        mock_ask.return_value = {
-            "ok": True,
-            "answer": '{"hit": false, "reason": "语义未满足"}',
-            "error": "",
-        }
         out = run_task_with_scripts(42, "schedule")
         self.assertEqual(out["status"], "silent")
         self.assertIsNone(out["output_name"])
         mock_notify.assert_not_called()
         mock_art.assert_not_called()
-        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "judge")
+        mock_ask.assert_not_called()
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=141)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_explicit_judge_script_is_pipeline_stage_and_short_circuits(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_agent,
+        mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        scripts_dir = Path(self._tmpdir) / "scripts"
+        scripts_dir.mkdir(parents=True)
+        (scripts_dir / "judge.py").write_text("# test fixture\n", encoding="utf-8")
+        mock_task.return_value = _task()
+        mock_pkg.return_value = _pkg(
+            self._tmpdir, judge="judge.py", needs_harness=True
+        )
+        mock_script.side_effect = [
+            {"ok": True, "data": {"last": 30.0}},
+            {"ok": True, "data": {"detail": "等待显式 judge"}},
+            {
+                "ok": True,
+                "data": {
+                    "continue": False,
+                    "reason": "事件未发生",
+                    "evidence": {"event": False},
+                },
+            },
+        ]
+
+        out = run_task_with_scripts(42, "schedule")
+
+        self.assertEqual(out["status"], "silent")
+        self.assertEqual(mock_script.call_count, 3)
+        self.assertTrue(str(mock_script.call_args.args[0]).endswith("judge.py"))
+        self.assertEqual(
+            mock_script.call_args.args[1]["_runtime_timeout_sec"], 30.0
+        )
+        mock_agent.assert_not_called()
+        mock_notify.assert_not_called()
+        mock_art.assert_not_called()
+        judge = json.loads(
+            (
+                Path(out["manifest_path"]).parent / "derived" / "judge.json"
+            ).read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            judge,
+            {
+                "continue": False,
+                "reason": "事件未发生",
+                "evidence": {"event": False},
+            },
+        )
 
 
 class MigrateWarningColumnTests(unittest.TestCase):
@@ -419,8 +618,7 @@ class ScriptWarningFlowTests(unittest.TestCase):
         mock_art.assert_not_called()
         mock_ask.assert_not_called()
         kwargs = mock_ins.call_args.kwargs
-        self.assertEqual(kwargs["status"], "failed")
-        self.assertIn("数据源不可用", kwargs["error"] or "")
+        self.assertEqual(kwargs["status"], "running")
         snap = Path(self._tmpdir) / ".last_output.json"
         self.assertTrue(snap.is_file())
         self.assertIn("error", snap.read_text(encoding="utf-8"))
@@ -453,8 +651,7 @@ class ScriptWarningFlowTests(unittest.TestCase):
         mock_art.assert_not_called()
         mock_ask.assert_not_called()
         kwargs = mock_ins.call_args.kwargs
-        self.assertEqual(kwargs["status"], "failed")
-        self.assertIn("数据源不可用", kwargs["error"] or "")
+        self.assertEqual(kwargs["status"], "running")
         mock_notify.assert_called_once()
 
     @patch("app.scripts_runner.write_artifact")
@@ -491,6 +688,7 @@ class ScriptWarningFlowTests(unittest.TestCase):
         self.assertIn("行情接口超时", out.get("warning") or "")
         mock_ask.assert_called()
         self.assertEqual(mock_ask.call_args.kwargs.get("role"), "executor")
+        mock_art.assert_called_once()
         mock_notify.assert_called_once()
 
 
@@ -500,9 +698,7 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
         init_db()
 
     @patch("app.scripts_runner.run_task_with_scripts")
-    @patch("app.scripts_runner.load_task_package")
-    def test_package_exists_uses_new_path(self, mock_pkg, mock_new):
-        mock_pkg.return_value = {"pipeline": ["fetch_quote.py"]}
+    def test_package_exists_uses_new_path(self, mock_new):
         mock_new.return_value = {
             "skipped": False,
             "run_id": 99,
@@ -536,11 +732,12 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
         out = run_automation_task(9002, "manual")
         self.assertEqual(out["status"], "success")
         mock_ask.assert_called()
-        # 产物链路 = executor（取数分析）→ distill（结合任务 prompt 提炼产物）
+        # 无磁盘包也进入统一管线；有效报告无需额外 distill。
         roles = [c.kwargs.get("role") for c in mock_ask.call_args_list]
-        self.assertEqual(roles, ["executor", "distill"])
+        self.assertEqual(roles, ["executor"])
         prompt = mock_ask.call_args_list[0][0][0]
         self.assertNotIn("已提供数据快照(JSON)：", prompt)
+        self.assertIn("manifest:", prompt)
         mock_ins.assert_called()
 
     @patch("app.automation_runner._notify_run_result")
@@ -548,14 +745,19 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
     @patch("app.automation_runner._load_task")
     @patch("app.scripts_runner.load_task_package", return_value=None)
     @patch("app.automation_runner.invoke_agent")
-    def test_no_package_type_spec_refuses_llm(
+    def test_no_package_type_spec_uses_unified_agent(
         self, mock_ask, _pkg, mock_task, mock_ins, mock_notify
     ):
         mock_task.return_value = _task(tid=9003, task_type="W3_CONDITION")
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": "# 条件报告\n结论：未配置前置 pipeline，已完成通用分析。",
+            "error": "",
+        }
         out = run_automation_task(9003, "manual")
-        self.assertEqual(out["status"], "failed")
-        self.assertIn("任务包缺失", out.get("error") or "")
-        mock_ask.assert_not_called()
+        self.assertEqual(out["status"], "success")
+        mock_ask.assert_called_once()
+        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "executor")
         mock_notify.assert_called_once()
 
 
@@ -778,11 +980,14 @@ class DataStageFallbackTests(unittest.TestCase):
             "02268": {"price": 20.1, "name": "药明生物", "change_pct": 1.2},
             "02269": {"price": 8.5, "name": "药明康德", "change_pct": -0.3},
         }
-        mock_ask.return_value = {
-            "ok": True,
-            "answer": '{"hit": true, "reason": "条件满足"}',
-            "error": "",
-        }
+        def _ask(_prompt, **kwargs):
+            return {
+                "ok": True,
+                "answer": "# 降级行情报告\n结论：备用行情已支持本次分析。",
+                "error": "",
+            }
+
+        mock_ask.side_effect = _ask
         mock_art.return_value = {"name": "fb.md", "path": "fb.md"}
         out = run_task_with_scripts(42, "schedule")
         self.assertEqual(out["status"], "success")
@@ -790,7 +995,10 @@ class DataStageFallbackTests(unittest.TestCase):
         self.assertIn("fetch_multi.py", out.get("warning") or "")
         mock_fb.assert_called_once()
         self.assertEqual(mock_script.call_count, 2)
-        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "judge")
+        self.assertEqual(
+            [call.kwargs.get("role") for call in mock_ask.call_args_list],
+            ["executor"],
+        )
         snap = json.loads(
             (Path(self._tmpdir) / ".last_output.json").read_text(encoding="utf-8")
         )
@@ -798,10 +1006,11 @@ class DataStageFallbackTests(unittest.TestCase):
         self.assertEqual(snap["quotes_fallback"]["02268"]["price"], 20.1)
         self.assertIn("降级备用源", snap.get("data_warning") or "")
         kwargs = mock_ins.call_args.kwargs
-        self.assertEqual(kwargs["status"], "success")
-        self.assertIn("降级备用源", kwargs["warning"])
+        self.assertEqual(kwargs["status"], "running")
         mock_notify.assert_called_once()
-        self.assertEqual(mock_notify.call_args.kwargs.get("warning"), kwargs["warning"])
+        self.assertIn(
+            "降级备用源", mock_notify.call_args.kwargs.get("warning") or ""
+        )
 
     @patch("app.scripts_runner.write_artifact")
     @patch("app.automation_runner._notify_run_result")
@@ -840,7 +1049,7 @@ class DataStageFallbackTests(unittest.TestCase):
         mock_ask.assert_not_called()
         mock_art.assert_not_called()
         kwargs = mock_ins.call_args.kwargs
-        self.assertEqual(kwargs["status"], "failed")
+        self.assertEqual(kwargs["status"], "running")
         mock_notify.assert_called_once()
 
     @patch("app.scripts_runner.write_artifact")
@@ -850,7 +1059,7 @@ class DataStageFallbackTests(unittest.TestCase):
     @patch("app.automation_runner._load_task")
     @patch("app.scripts_runner.load_task_package")
     @patch("app.scripts_runner.run_script")
-    def test_judge_fail_goes_warning_flow(
+    def test_judge_hit_continues_without_judge_agent(
         self,
         mock_script,
         mock_pkg,
@@ -867,25 +1076,19 @@ class DataStageFallbackTests(unittest.TestCase):
             {"ok": True, "data": {"hit": True, "detail": "硬条件命中"}},
         ]
 
-        def _ask(prompt, **kwargs):
-            if kwargs.get("role") == "judge":
-                return {"ok": False, "answer": "", "error": "judge 超时"}
-            return {
-                "ok": True,
-                "answer": "# 结论\n" + ("判定缺失，基于快照产出报告。\n" * 20),
-                "error": "",
-            }
-
-        mock_ask.side_effect = _ask
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": "# 结论\n" + ("确定性判定命中，基于快照产出报告。\n" * 20),
+            "error": "",
+        }
         mock_art.return_value = {"name": "judge-fail.md", "path": "judge-fail.md"}
         out = run_task_with_scripts(42, "schedule")
-        self.assertEqual(out["status"], "failed")
-        self.assertIn("judge 超时", out.get("error") or "")
+        self.assertEqual(out["status"], "success")
         roles = [c.kwargs.get("role") for c in mock_ask.call_args_list]
-        self.assertEqual(roles, ["judge"])
-        mock_art.assert_not_called()
+        self.assertEqual(roles, ["executor"])
+        mock_art.assert_called_once()
         kwargs = mock_ins.call_args.kwargs
-        self.assertEqual(kwargs["status"], "failed")
+        self.assertEqual(kwargs["status"], "running")
         mock_notify.assert_called_once()
 
     @patch("app.scripts_runner.write_artifact")
@@ -909,21 +1112,16 @@ class DataStageFallbackTests(unittest.TestCase):
         mock_pkg.return_value = self._pkg_with_symbols(needs_harness=True)
         mock_script.side_effect = [
             {"ok": True, "data": {"last": 20.0}},
-            {"ok": True, "data": {"hit": True, "detail": "交给 judge"}},
+            {"ok": True, "data": {"hit": False, "detail": "条件未命中"}},
         ]
-        mock_ask.return_value = {
-            "ok": True,
-            "answer": '{"hit": false, "reason": "语义未满足"}',
-            "error": "",
-        }
         out = run_task_with_scripts(42, "schedule")
         self.assertEqual(out["status"], "silent")
         self.assertIsNone(out.get("warning"))
         self.assertIsNone(out["output_name"])
         mock_notify.assert_not_called()
         mock_art.assert_not_called()
-        self.assertEqual(mock_ask.call_args.kwargs.get("role"), "judge")
-        self.assertEqual(mock_ins.call_args.kwargs["status"], "silent")
+        mock_ask.assert_not_called()
+        self.assertEqual(mock_ins.call_args.kwargs["status"], "running")
 
     @patch("app.scripts_runner.urllib.request.urlopen")
     def test_fetch_fallback_quotes_url_prefixes(self, mock_open):

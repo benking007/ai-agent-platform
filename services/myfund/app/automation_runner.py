@@ -11,7 +11,7 @@ import logging
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -21,18 +21,19 @@ from . import config
 from .agent_prompts import canonicalize_role
 from .agent_runtime import (
     AgentError,
+    _CHINESE_REPORT_FEATURE_RE,
     _MARKDOWN_HEADING_RE,
     _PLAN_TEXT_RE,
+    _is_plan_like_content,
     run_agent_sync,
 )
 from .artifacts import write_artifact
 from .db import get_conn
-from .points import consume_points, estimate_usage_tokens, normalize_usage
+from .points import consume_points, estimate_usage_tokens_with_cache, normalize_usage
 
 logger = logging.getLogger(__name__)
 
 ERROR_SUMMARY_LEN = 500
-_INVOKE_RETRY_MAX = 3
 _INVOKE_RETRY_BASE_BACKOFF = 2
 # executor 写完整分析报告（穿透体检/盘前解读等），输出上限走 model 表 max_tokens
 #（已配置为 DeepSeek v4 最大 384K=393216；此前硬编码 8192 会覆盖表值导致长报告截断）。
@@ -40,28 +41,110 @@ _INVOKE_RETRY_BASE_BACKOFF = 2
 
 
 class _AutomationAgentTimeout(Exception):
-    """run_agent_sync 超过自动化单次调用时限。"""
+    """自动化 Agent 阶段超过整体墙钟。"""
+
+
+_PLACEHOLDER_RE = re.compile(
+    r"本轮已被取消|未完成|可回[「\"]?重试|等待重试|无结论|无法生成摘要"
+    r"|先读技能正文|技能已读|现在批量拉取|数据已确认[：:]|读技能正文",
+    re.I,
+)
+_LEADING_PROCESS_RE = re.compile(
+    r"^(?:"
+    r"The\s+manifest\b|Let\s+me\b|I\s+have\s+all\s+the\s+data\b|"
+    r"Now\s+I\b|I\s+(?:will|need|can|have\s+enough)\b|"
+    r"让我|现在我|接下来我|下面我|"
+    r"我(?:已经|已|先|会|将|需要|拿到|获取到|获得了)"
+    r")",
+    re.I,
+)
+INVALID_REPORT_ERROR = (
+    "产物无效：执行未产出有效报告（输出为过程文本、占位说明或缺少报告结构），"
+    "本次不推送成功摘要"
+)
+
+
+def _is_valid_report(text: Optional[str], task_type: str | None = None) -> bool:
+    """统一自动化最终产物门禁。
+
+    task_type 仅保留调用兼容，不参与判定。所有最终产物都必须不是过程文本，
+    并包含 Markdown 标题或结论/报告特征；judge 短输出不走 final gate。
+    """
+    value = str(text or "").strip()
+    if not value:
+        return False
+    if _PLACEHOLDER_RE.search(value) and value.count("\n") < 6:
+        return False
+    _ = task_type
+    is_structured = value.startswith(("{", "[")) and value.endswith(("}", "]"))
+    if is_structured or _is_plan_like_content(value):
+        return False
+    return bool(
+        _MARKDOWN_HEADING_RE.search(value)
+        or _CHINESE_REPORT_FEATURE_RE.search(value)
+    )
+
+
+def _strip_leading_process_text(
+    text: Optional[str], task_type: str | None = None
+) -> str:
+    """Remove only consecutive process paragraphs at the start of a valid report."""
+    original = str(text or "").strip()
+    if not original:
+        return ""
+
+    # Prefer line removal so a provider that omits a blank line before a Markdown
+    # heading cannot make us discard the first report section.
+    lines = original.splitlines()
+    line_count = 0
+    while line_count < len(lines):
+        current = lines[line_count].strip()
+        if not current and line_count:
+            line_count += 1
+            continue
+        if _LEADING_PROCESS_RE.match(current):
+            line_count += 1
+            continue
+        break
+    if line_count:
+        line_candidate = "\n".join(lines[line_count:]).lstrip()
+        if line_candidate and _is_valid_report(line_candidate, task_type):
+            return line_candidate
+
+    paragraphs = re.split(r"\n\s*\n", original)
+    removed = 0
+    while removed < len(paragraphs):
+        paragraph = paragraphs[removed].strip()
+        first_line = paragraph.splitlines()[0].strip() if paragraph else ""
+        if not first_line or not _LEADING_PROCESS_RE.match(first_line):
+            break
+        removed += 1
+    candidate = "\n\n".join(paragraphs[removed:]).strip() if removed else original
+
+    return candidate if candidate and _is_valid_report(candidate, task_type) else original
 
 
 def _distill_artifact(
     raw_answer: str,
     task_prompt: str,
     user_id: int,
-    backend: str = "flash",
+    backend: str | None = None,
+    task_type: str | None = None,
+    context: dict | None = None,
 ) -> str:
     """把 executor 原始输出当数据，结合原始任务提示词提炼最终产物（框架通用）。
 
     产物 = 提炼器（role=distill，无工具）按【原始任务提示词】要求生成的结论性文档；
     执行输出（可能含思考链/工具数据）只作为数据来源，不直接落盘。
-    提炼失败（超时/无 answer/异常）返回空串，由调用方回退原始输出，
-    保证自动化任务始终有产物落盘。
+    提炼失败（超时/无 answer/异常或提炼结果未过 gate）返回空串；
+    调用方只有在原始内容本身过 gate 时才允许安全回退。
     """
-    raw = str(raw_answer or "").strip()
+    raw = _strip_leading_process_text(raw_answer, task_type)
     if not raw:
         return ""
     has_heading = bool(_MARKDOWN_HEADING_RE.search(raw))
-    non_report = not has_heading and (
-        len(raw) < 200 or bool(_PLAN_TEXT_RE.search(raw))
+    non_report = not _is_valid_report(raw, task_type) or (
+        not has_heading and (len(raw) < 200 or bool(_PLAN_TEXT_RE.search(raw)))
     )
     if non_report:
         distill_prompt = (
@@ -85,12 +168,21 @@ def _distill_artifact(
             backend=backend,
             role="distill",
             user_id=user_id,
+            context=context,
+            tools_allowlist=(
+                ["read_run_file"]
+                if isinstance(context, dict) and context.get("_run_workspace")
+                else []
+            ),
         )
         if not distilled.get("ok"):
             logger.warning("distill failed: %s", distilled.get("error"))
             return ""
-        answer = str(distilled.get("answer") or "").strip()
+        answer = _strip_leading_process_text(distilled.get("answer"), task_type)
         if not answer or answer == "已达最大工具轮次":
+            return ""
+        if not _is_valid_report(answer, task_type):
+            logger.warning("distill returned invalid report task_type=%s", task_type)
             return ""
         return answer
     except Exception:
@@ -98,14 +190,87 @@ def _distill_artifact(
         return ""
 
 
-def _max_iter_for_role(role_key: str) -> int:
-    """executor 与 180s 墙钟对齐；其它角色保持短循环。
+def resolve_automation_backend(backend: str | None = None, engine_config=None) -> str:
+    """显式 alias 优先；空值/auto 解析 model.is_default，失败回落 flash。"""
+    value = str(backend or "").strip()
+    if value and value != "auto":
+        return value
+    if engine_config is None:
+        from .automation_config import get_automation_config
 
-    executor 上限 24 由 AUTOMATION_EXECUTOR_MAX_ITER 控制，其它角色固定为 12。
-    """
-    if role_key == "executor":
-        return max(1, int(getattr(config, "AUTOMATION_EXECUTOR_MAX_ITER", 24) or 24))
-    return 12
+        engine_config = get_automation_config()
+    configured_alias = str(engine_config.default_model_alias or "").strip()
+    if configured_alias:
+        return configured_alias
+    from .llm import resolve_default_backend
+
+    return resolve_default_backend("flash")
+
+
+def effective_agent_wall_timeout(
+    backend_key: str, timeout_sec: float | None = None, engine_config=None
+) -> float:
+    """返回 Agent 阶段硬墙钟；model.timeout_sec 不能把整体预算向上抬高。"""
+    if engine_config is None:
+        from .automation_config import get_automation_config
+
+        engine_config = get_automation_config()
+    configured = (
+        float(timeout_sec)
+        if timeout_sec is not None
+        else float(engine_config.wall_timeout_sec)
+    )
+    # 显式调用方可使用亚秒级预算做取消/超时测试；生产默认值仍由 config
+    # 保证为 600s。这里只要求正数；外层 future 的硬 deadline 会覆盖
+    # run_agent 内 model.timeout_sec 的单轮 wait_for。
+    _ = backend_key
+    return max(0.001, configured)
+
+
+def automation_config_snapshot(backend: str | None = None) -> dict:
+    """当次解析后的 Agent 配置，供 run manifest / observability 留痕。"""
+    from .automation_config import get_automation_config
+
+    engine_config = get_automation_config()
+    resolved = resolve_automation_backend(backend, engine_config)
+    from .llm import resolve_model_timeout_sec
+
+    return {
+        "backend": resolved,
+        "max_iter": max(1, int(engine_config.max_rounds)),
+        "wall_timeout_sec": effective_agent_wall_timeout(
+            resolved, engine_config=engine_config
+        ),
+        "single_llm_timeout_sec": resolve_model_timeout_sec(
+            resolved, fallback=float(engine_config.llm_timeout_fallback_sec)
+        ),
+        "context_char_limit": int(engine_config.context_hard_limit_chars),
+        "input_budget_chars": int(engine_config.context_input_budget_chars),
+        "output_reserve_chars": int(engine_config.context_output_reserve_chars),
+        "compress_threshold_chars": int(engine_config.compress_threshold_chars),
+        "tool_result_file_threshold_chars": int(
+            engine_config.tool_result_file_threshold_chars
+        ),
+        "cache_discount_percent": int(engine_config.cache_discount_percent),
+        "retry_attempts": int(engine_config.retry_attempts),
+        "tool_groups": dict(engine_config.tool_groups),
+    }
+
+
+def validate_automation_agent_config() -> dict:
+    """启动期解析默认模型预算；实际调用仍以墙钟为不可突破的上限。"""
+    snapshot = automation_config_snapshot()
+    from .automation_config import get_automation_config
+
+    if float(get_automation_config().wall_timeout_sec) < float(
+        snapshot["single_llm_timeout_sec"]
+    ):
+        logger.warning(
+            "configured automation wall timeout is below one LLM round; "
+            "hard wall remains %ss and will cancel the in-flight LLM request",
+            f"{snapshot['wall_timeout_sec']:g}",
+        )
+    return snapshot
 
 
 def _request_agent_cancel(ctx: dict) -> None:
@@ -141,51 +306,62 @@ def _run_agent_sync_with_timeout(
     1) 置位 context._cancel_event，下一轮/下一工具边界立刻收尾；
     2) call_soon_threadsafe 取消孤儿线程内的 asyncio.Task，
        从而取消 in-flight chat_completion（httpx 随 task cancel 中止）；
-    3) shutdown(wait=False, cancel_futures=True) 取消未开始的 future。
-    若请求已卡在不可取消的阻塞调用，孤儿线程可能仍短暂存活——记明确日志。
+    3) daemon worker 不再被主调用方等待，run 可以立即按超时失败落库。
+    若请求已卡在不可取消的阻塞调用，daemon worker 可能仍短暂存活——记明确日志。
     """
     ctx = dict(context or {})
     cancel_event = threading.Event()
     ctx["_cancel_event"] = cancel_event
-    iter_limit = int(max_iter) if max_iter is not None else _max_iter_for_role(role_key)
-    executor = ThreadPoolExecutor(max_workers=1)
-    timed_out = False
-    try:
-        future = executor.submit(
-            run_agent_sync,
-            backend_key,
-            prompt,
-            role=role_key,
-            max_iter=iter_limit,
-            max_tokens=max_tokens,
-            context=ctx,
-            tools_allowlist=tools_allowlist,
-        )
+    iter_limit = (
+        int(max_iter)
+        if max_iter is not None
+        else max(1, int(config.AUTOMATION_AGENT_MAX_ITER))
+    )
+    future: Future = Future()
+
+    def _worker() -> None:
+        if not future.set_running_or_notify_cancel():
+            return
         try:
-            return future.result(timeout=timeout_sec)
-        except FutureTimeoutError as exc:
-            # concurrent.futures.TimeoutError 与任务自身抛出的 TimeoutError 同名；
-            # 已完成的 future 交回原异常，避免改变 runtime 的既有错误重试语义。
-            if future.done():
-                return future.result()
-            timed_out = True
-            _request_agent_cancel(ctx)
-            logger.warning(
-                "automation agent timeout role=%s timeout=%ss: "
-                "abandoned wait, cancel_event set, asyncio.Task cancel requested; "
-                "orphan thread may still unwind until the in-flight request aborts",
-                role_key,
-                f"{timeout_sec:g}",
+            result = run_agent_sync(
+                backend_key,
+                prompt,
+                role=role_key,
+                max_iter=iter_limit,
+                max_tokens=max_tokens,
+                context=ctx,
+                tools_allowlist=tools_allowlist,
             )
-            raise _AutomationAgentTimeout from exc
-    finally:
-        if timed_out:
-            try:
-                executor.shutdown(wait=False, cancel_futures=True)
-            except TypeError:
-                executor.shutdown(wait=False)
+        except BaseException as exc:  # noqa: BLE001 - 与 Executor 的传播语义一致
+            future.set_exception(exc)
         else:
-            executor.shutdown(wait=True)
+            future.set_result(result)
+
+    # Python 的 ThreadPoolExecutor worker 不是 daemon；若底层第三方阻塞调用
+    # 无法响应 asyncio task cancel，会反过来拖住进程退出。这里使用 daemon
+    # worker，正常路径仍由 Future 同步返回，超时路径则立即交还调用方落库。
+    worker = threading.Thread(
+        target=_worker,
+        name=f"automation-agent-{role_key}",
+        daemon=True,
+    )
+    worker.start()
+    try:
+        return future.result(timeout=timeout_sec)
+    except FutureTimeoutError as exc:
+        # concurrent.futures.TimeoutError 与任务自身抛出的 TimeoutError 同名；
+        # 已完成的 future 交回原异常，避免改变 runtime 的既有错误重试语义。
+        if future.done():
+            return future.result()
+        _request_agent_cancel(ctx)
+        logger.warning(
+            "automation agent timeout role=%s timeout=%ss: "
+            "abandoned wait, cancel_event set, asyncio.Task cancel requested; "
+            "daemon worker may still unwind until the in-flight request aborts",
+            role_key,
+            f"{timeout_sec:g}",
+        )
+        raise _AutomationAgentTimeout from exc
 
 
 # task_id → 开始运行的 unix 时间戳；模块级防抖。
@@ -216,7 +392,7 @@ def _summarize_error(err: str) -> str:
 
 def invoke_agent(
     prompt: str,
-    backend: str = "flash",
+    backend: str | None = None,
     role: Optional[str] = None,
     *,
     user_id: Optional[int] = None,
@@ -229,35 +405,77 @@ def invoke_agent(
     """同步调用自建 runtime，透传模型别名与 token usage。
 
     ``role`` 空/None → invest（对齐原先不传 ``--role``）。
-    creator 未指定时 backend 默认 flash（原 --role creator 行为）。
+    backend 未指定/auto 时解析 model 表 is_default alias，失败回落 flash。
     executor 默认开只读行情面：有快照则补数，无快照则按策略取数。
+    所有角色默认统一 100 轮；emit 不再压缩 Agent 轮次或墙钟。
     """
-    from .automation_policy import AUTOMATION_PROMPT_FETCH_TOOLS, budget_for_emit
+    from .automation_config import get_automation_config
+    from .automation_policy import (
+        AUTOMATION_PROMPT_FETCH_TOOLS,
+        filter_executor_tools,
+    )
 
     role_raw = str(role).strip() if role else ""
     role_key = canonicalize_role(role_raw or "invest")
-    backend_key = str(backend or "flash").strip() or "flash"
-    if role_key == "creator" and backend_key == "auto":
-        backend_key = "flash"
+    engine_config = get_automation_config()
+    backend_key = resolve_automation_backend(backend, engine_config)
     # executor 写完整分析报告，输出上限走 model 表 max_tokens（admin 可配）
     max_tokens = None
-    wall_sec = config.AUTOMATION_AGENT_TIMEOUT_SEC
-    iter_limit = int(max_iter) if max_iter is not None else _max_iter_for_role(role_key)
-    if emit:
-        emit_timeout, emit_iter = budget_for_emit(emit)
-        wall_sec = min(float(wall_sec), float(emit_timeout))
-        if max_iter is None:
-            iter_limit = min(iter_limit, emit_iter)
-    if timeout_sec is not None:
-        wall_sec = float(timeout_sec)
+    # 旧 timeout_sec/max_iter/emit 参数只保留签名兼容。自动化 Agent 预算只有
+    # 全局配置一个事实源，调用点不能再按角色/任务压小。
+    _ = (timeout_sec, max_iter, emit)
+    wall_sec = effective_agent_wall_timeout(
+        backend_key, engine_config=engine_config
+    )
+    iter_limit = max(1, int(engine_config.max_rounds))
+    retry_attempts = max(1, int(engine_config.retry_attempts))
     allowlist = tools_allowlist
     if allowlist is None and role_key == "executor":
         allowlist = list(AUTOMATION_PROMPT_FETCH_TOOLS)
+    if role_key == "executor" and allowlist is not None:
+        allowlist = filter_executor_tools(allowlist, engine_config.tool_groups)
     ctx = dict(context or {})
+    ctx["_automation_config"] = engine_config.to_dict()
     if user_id is not None:
         ctx.setdefault("user_id", user_id)
     empty_obs = {"tool_names": [], "fetch_calls": 0, "llm_round_ms": []}
-    for attempt in range(1, _INVOKE_RETRY_MAX + 1):
+    deadline = time.monotonic() + wall_sec
+    shared_deadline = ctx.get("_automation_deadline_monotonic")
+    try:
+        if shared_deadline is not None:
+            deadline = min(deadline, float(shared_deadline))
+    except (TypeError, ValueError, OverflowError):
+        logger.warning(
+            "ignored invalid automation deadline identity=%r value=%r",
+            ctx.get("task_id") or ctx.get("task_name"),
+            shared_deadline,
+        )
+
+    def _wall_timeout_response() -> dict:
+        timeout_text = f"{wall_sec:g}"
+        identity = ctx.get("task_id") or ctx.get("task_name")
+        if identity is None:
+            identity = re.sub(r"\s+", " ", str(prompt or "")).strip()[:120]
+        logger.warning(
+            "automation invoke timeout role=%s backend=%s timeout=%ss identity=%r",
+            role_key,
+            backend_key,
+            timeout_text,
+            identity,
+        )
+        return {
+            "ok": False,
+            "answer": "",
+            "error": f"执行超时（>{timeout_text} 秒），已中止本次运行",
+            "model": backend_key,
+            "usage": {},
+            **empty_obs,
+        }
+
+    for attempt in range(1, retry_attempts + 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return _wall_timeout_response()
         started = time.monotonic()
         try:
             result = _run_agent_sync_with_timeout(
@@ -266,7 +484,7 @@ def invoke_agent(
                 role_key=role_key,
                 max_tokens=max_tokens,
                 context=ctx or None,
-                timeout_sec=wall_sec,
+                timeout_sec=remaining,
                 max_iter=iter_limit,
                 tools_allowlist=allowlist,
             )
@@ -292,7 +510,7 @@ def invoke_agent(
                         backend_key,
                         usage,
                         attempt,
-                        _INVOKE_RETRY_MAX,
+                        retry_attempts,
                     )
                     response = {
                         "ok": False,
@@ -312,26 +530,7 @@ def invoke_agent(
                         **obs,
                     }
         except _AutomationAgentTimeout:
-            timeout_text = f"{wall_sec:g}"
-            timeout_error = f"执行超时（>{timeout_text} 秒），已中止本次运行"
-            identity = ctx.get("task_id") or ctx.get("task_name")
-            if identity is None:
-                identity = re.sub(r"\s+", " ", str(prompt or "")).strip()[:120]
-            logger.warning(
-                "automation invoke timeout role=%s backend=%s timeout=%ss identity=%r",
-                role_key,
-                backend_key,
-                timeout_text,
-                identity,
-            )
-            return {
-                "ok": False,
-                "answer": "",
-                "error": timeout_error,
-                "model": backend_key,
-                "usage": {},
-                **empty_obs,
-            }
+            return _wall_timeout_response()
         except AgentError as exc:
             response = {
                 "ok": False,
@@ -356,18 +555,25 @@ def invoke_agent(
             return response
 
         reason = response["error"] or "unknown"
-        if attempt < _INVOKE_RETRY_MAX:
+        if attempt < retry_attempts:
+            backoff = _INVOKE_RETRY_BASE_BACKOFF * (2 ** (attempt - 1))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return _wall_timeout_response()
             logger.warning(
                 "automation invoke retry role=%s backend=%s attempt=%s/%s "
                 "reason=%s duration=%.3fs",
                 role_key,
                 backend_key,
                 attempt,
-                _INVOKE_RETRY_MAX,
+                retry_attempts,
                 reason,
                 elapsed,
             )
-            time.sleep(_INVOKE_RETRY_BASE_BACKOFF * (2 ** (attempt - 1)))
+            if backoff >= remaining:
+                time.sleep(remaining)
+                return _wall_timeout_response()
+            time.sleep(backoff)
             continue
 
         logger.warning(
@@ -376,7 +582,7 @@ def invoke_agent(
             role_key,
             backend_key,
             attempt,
-            _INVOKE_RETRY_MAX,
+            retry_attempts,
             reason,
             response["model"],
             response["usage"],
@@ -394,7 +600,9 @@ def charge_automation_run(
     answer: str,
 ) -> Optional[int]:
     """自动化成功产出后扣点；ref_id=run_id 保证收尾重试不重复扣。"""
-    input_tokens, output_tokens = estimate_usage_tokens(usage, prompt, answer)
+    input_tokens, output_tokens, cached_input_tokens = estimate_usage_tokens_with_cache(
+        usage, prompt, answer
+    )
     try:
         return consume_points(
             user_id,
@@ -402,6 +610,7 @@ def charge_automation_run(
             input_tokens,
             output_tokens,
             ref_id=str(run_id),
+            cached_input_tokens=cached_input_tokens,
         )
     except Exception:
         # 计费不应把已经完成的自动化任务改写成失败；数据库异常留在日志供运维处理。
@@ -420,7 +629,7 @@ def charge_llm_result(
         if not result.get("ok") or not answer:
             return None
         answer_text = str(answer)
-        input_tokens, output_tokens = estimate_usage_tokens(
+        input_tokens, output_tokens, cached_input_tokens = estimate_usage_tokens_with_cache(
             result.get("usage"), prompt, answer_text
         )
         return consume_points(
@@ -429,6 +638,7 @@ def charge_llm_result(
             input_tokens,
             output_tokens,
             ref_id=ref_id,
+            cached_input_tokens=cached_input_tokens,
         )
     except Exception:
         logger.exception(
@@ -536,6 +746,13 @@ def _safe_artifact_stem(name: str) -> str:
     raw = re.sub(r"[\x00/\\]+", "_", raw)
     raw = raw.replace("..", "_")
     return raw[:80] or "任务"
+
+
+def automation_artifact_stem(
+    task_name: str, now: Optional[datetime] = None
+) -> str:
+    """Historical artifact naming contract: task name + YYYYMMDD_HHMM."""
+    return f"{_safe_artifact_stem(task_name)}_{_stamp(now)}"
 
 
 def _load_task(task_id: int) -> Optional[dict]:
@@ -967,6 +1184,7 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
             "stage_failed": stage_failed,
             "fallback_used": bool(fallback_used),
             "spectrum": spectrum or {},
+            "config": automation_config_snapshot(),
         }
     )
     return int(run_id)
@@ -1027,26 +1245,11 @@ _STATUS_LABEL = {
     "running": "运行中",
 }
 
-# 半成品/占位/过程叙述（视为执行失败，不推送成功摘要）
-_PLACEHOLDER_RE = re.compile(
-    r"本轮已被取消|未完成|可回[「\"]?重试|等待重试|无结论|无法生成摘要"
-    r"|先读技能正文|技能已读|现在批量拉取|数据已确认[：:]|读技能正文",
-    re.I,
-)
-
-
-def _is_valid_output(content: Optional[str]) -> bool:
-    """产物有效性：非空、不含占位/取消/过程叙述（半成品拦截）。
-
-    长度不再作为判定依据——短结论（如监控任务"未触发，静默"）也是有效交付。
-    """
-    text = (content or "").strip()
-    if not text:
-        return False
-    # 半成品通常行数少：占位/过程关键词命中且行数 <6 判无效
-    if _PLACEHOLDER_RE.search(text) and text.count("\n") < 6:
-        return False
-    return True
+def _is_valid_output(
+    content: Optional[str], task_type: str | None = None
+) -> bool:
+    """兼容旧调用名；新的自动化代码统一走 `_is_valid_report`。"""
+    return _is_valid_report(content, task_type)
 
 
 def _strip_md(text: str) -> str:
@@ -1111,7 +1314,6 @@ def _summarize_for_push(
         summary_prompt = f"请根据以下分析报告生成推送摘要：\n\n{text[:6000]}"
         res = invoke_agent(
             summary_prompt,
-            backend="flash",
             role="summarize",
             user_id=user_id,
         )
@@ -1259,41 +1461,24 @@ def _try_snapshot_injection(task: dict, run_id) -> str:
         return ""
 
 
-def run_automation_task(
+def _run_automation_task_unified(
     task_id: int,
     trigger: str = "schedule",
     extra_prompt: Optional[str] = None,
     user_id: Optional[int] = None,
 ) -> dict:
-    """执行一条任务。并发中再触发返回 {skipped: True}。
-
-    开始时先插 status=running（started_at=_now_local 实际开跑时间），
-    结束后 update 同一行；charge 的 ref_id 仍是该 run_id。
-    """
+    """统一执行入口：所有任务交给 scripts_runner 的单一管线。"""
     if not try_acquire_task(task_id):
         return {"skipped": True}
     settle_stale_runs(task_id)
     started = _now_local()
     started_at = _now_text(started)
-    output_path = None
-    output_name = None
-    error = None
-    status = "failed"
     uid = int(user_id) if user_id is not None else 0
-    task_name = None
-    pending_question = None
-    pending_choices = None
-    pending_proposal = None
     task = None
-    charge_result = None
-    charge_prompt = ""
-    charge_answer = ""
+    task_name = None
     run_id: Optional[int] = None
-    obs_tool_names: list = []
-    obs_fetch_calls = 0
-    obs_llm_round_ms: list = []
     try:
-        from .scripts_runner import load_task_package, run_task_with_scripts
+        from .scripts_runner import run_task_with_scripts
 
         task = _load_task(task_id)
         if task is not None:
@@ -1311,203 +1496,16 @@ def run_automation_task(
             error=None,
             task_name=task_name,
         )
-        if load_task_package(task_id) is not None:
-            return run_task_with_scripts(
-                task_id,
-                trigger,
-                extra_prompt=extra_prompt,
-                user_id=user_id,
-                run_id=run_id,
-                started=started,
-            )
-        from .automation_policy import allows_llm_track, resolve_spectrum
-
-        task_type = str((task or {}).get("task_type") or "")
-        if task is not None and not allows_llm_track(task_type):
-            error = "任务包缺失，已拒绝纯 LLM 执行"
-            _finalize_run(
-                run_id,
-                task_id=task_id,
-                user_id=uid,
-                status="failed",
-                trigger=trigger,
-                started_at=started_at,
-                finished_at=_now_text(),
-                output_path=None,
-                output_name=None,
-                error=error,
-                task_name=task_name,
-                track="llm",
-                stage_failed="missing_package",
-                spectrum=resolve_spectrum(None, task),
-            )
-            _notify_run_result(
-                task, "failed", run_id, None, None, error
-            )
-            return {
-                "skipped": False,
-                "run_id": run_id,
-                "status": "failed",
-                "output_name": None,
-                "output_path": None,
-                "error": error,
-            }
-        if task is None:
-            error = "任务不存在"
-            _finalize_run(
-                run_id,
-                task_id=task_id,
-                user_id=uid,
-                status="failed",
-                trigger=trigger,
-                started_at=started_at,
-                finished_at=_now_text(),
-                output_path=None,
-                output_name=None,
-                error=error,
-                task_name=None,
-            )
-            return {
-                "skipped": False,
-                "run_id": run_id,
-                "status": "failed",
-                "output_name": None,
-                "output_path": None,
-                "error": error,
-            }
-        prompt = compose_final_prompt(task)
-        extra = (extra_prompt or "").strip()
-        if extra:
-            prompt = f"{prompt}\n\n{extra}"
-        # 数据快照：预取成功则以快照为主并允许按策略补数；失败则直接按策略取数
-        spec = resolve_spectrum(None, task)
-        snapshot_inj = _try_snapshot_injection(task, run_id)
-        from .automation_policy import executor_data_hint, executor_tools_for
-
-        if snapshot_inj:
-            prompt = (
-                f"{prompt}\n\n{snapshot_inj}\n\n"
-                f"{executor_data_hint(has_snapshot=True, fetch=spec.get('fetch'))}"
-            )
-        else:
-            prompt = (
-                f"{prompt}\n\n"
-                f"{executor_data_hint(has_snapshot=False, fetch=spec.get('fetch'))}"
-            )
-        result = invoke_agent(
-            prompt,
-            backend="flash",
-            role="executor",
-            user_id=uid,
-            emit=spec.get("emit"),
-            tools_allowlist=executor_tools_for(
-                has_snapshot=bool(snapshot_inj), fetch=spec.get("fetch")
-            ),
+        return run_task_with_scripts(
+            task_id,
+            trigger,
+            extra_prompt=extra_prompt,
+            user_id=user_id,
+            run_id=run_id,
+            started=started,
         )
-        obs_tool_names = list(result.get("tool_names") or [])
-        obs_fetch_calls = int(result.get("fetch_calls") or 0)
-        obs_llm_round_ms = list(result.get("llm_round_ms") or [])
-        if result.get("ok") and result.get("answer"):
-            charge_result = result
-            charge_prompt = prompt
-            charge_answer = str(result["answer"])
-            stem = (
-                f"{_safe_artifact_stem(task.get('name') or '任务')}"
-                f"_{_stamp(started)}"
-            )
-            try:
-                # ask_user/proposal 需用户澄清：提炼器会滤掉这些 JSON，命中时保留原始输出
-                if extract_ask_user(charge_answer) or extract_proposal(charge_answer):
-                    final_answer = charge_answer
-                else:
-                    # 产物提炼（框架通用）：执行输出仅作数据，结合任务 prompt 提炼结论；
-                    # 提炼失败回退原始输出，保证产物不丢。
-                    final_answer = _distill_artifact(charge_answer, prompt, uid) or charge_answer
-                art = write_artifact(uid, stem, final_answer, "md")
-                output_name = art.get("name") or f"{stem}.md"
-                output_path = art.get("path") or output_name
-                status = "success"
-                content = _read_output_content(uid, output_path, output_name)
-                asked = extract_ask_user(content)
-                if asked:
-                    status = "waiting_user"
-                    pending_question = asked.get("question") or ""
-                    pending_choices = json.dumps(
-                        asked.get("choices")
-                        if isinstance(asked.get("choices"), list)
-                        else [],
-                        ensure_ascii=False,
-                    )
-                else:
-                    proposed = extract_proposal(content)
-                    if proposed:
-                        status = "waiting_proposal"
-                        pending_proposal = json.dumps(proposed, ensure_ascii=False)
-                    elif not _is_valid_output(content):
-                        status = "failed"
-                        error = "执行未产出有效结论（数据链路超时或输出为过程占位说明），本次不推送成功摘要"
-            except Exception as exc:
-                error = _summarize_error(f"产物写入失败: {exc}")
-                status = "failed"
-        else:
-            error = _summarize_error(str(result.get("error") or "无 answer"))
-            status = "failed"
-        finished_at = _now_text()
-        run_id = _finalize_run(
-            run_id,
-            task_id=task_id,
-            user_id=uid,
-            status=status,
-            trigger=trigger,
-            started_at=started_at,
-            finished_at=finished_at,
-            output_path=output_path,
-            output_name=output_name,
-            error=error,
-            task_name=task_name,
-            pending_question=pending_question,
-            pending_choices=pending_choices,
-            pending_proposal=pending_proposal,
-            tool_names=obs_tool_names,
-            fetch_calls=obs_fetch_calls,
-            llm_round_ms=obs_llm_round_ms,
-            track="llm",
-            spectrum=resolve_spectrum(None, task) if task else None,
-        )
-        if (
-            status in ("success", "waiting_user", "waiting_proposal")
-            and charge_result is not None
-            and charge_answer
-        ):
-            charge_automation_run(
-                uid,
-                run_id,
-                str(charge_result.get("model") or "flash"),
-                charge_result.get("usage"),
-                charge_prompt,
-                charge_answer,
-            )
-        _notify_run_result(
-            task,
-            status,
-            run_id,
-            output_path,
-            output_name,
-            error,
-            pending_question,
-            pending_proposal,
-        )
-        return {
-            "skipped": False,
-            "run_id": run_id,
-            "status": status,
-            "output_name": output_name,
-            "output_path": output_path,
-            "error": error,
-        }
     except Exception as exc:
         error = _summarize_error(f"执行异常: {exc}")
-        finished_at = _now_text()
         run_id = _finalize_run(
             run_id,
             task_id=task_id,
@@ -1515,20 +1513,22 @@ def run_automation_task(
             status="failed",
             trigger=trigger,
             started_at=started_at,
-            finished_at=finished_at,
+            finished_at=_now_text(),
             output_path=None,
             output_name=None,
             error=error,
             task_name=task_name,
-            tool_names=obs_tool_names,
-            fetch_calls=obs_fetch_calls,
-            llm_round_ms=obs_llm_round_ms,
-            track="llm",
+            track="unified",
+            stage_failed="runner",
         )
         if task is not None:
-            _notify_run_result(
-                task, "failed", run_id, None, None, error
-            )
+            try:
+                from .scripts_runner import load_task_package, notify_enabled
+
+                if notify_enabled(task, load_task_package(task_id)):
+                    _notify_run_result(task, "failed", run_id, None, None, error)
+            except Exception:
+                logger.exception("notify unified run failure failed task_id=%s", task_id)
         return {
             "skipped": False,
             "run_id": run_id,
@@ -1539,6 +1539,16 @@ def run_automation_task(
         }
     finally:
         release_task(task_id)
+
+
+def run_automation_task(
+    task_id: int,
+    trigger: str = "schedule",
+    extra_prompt: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> dict:
+    """执行一条任务；有/无 task.json 均走统一管线。"""
+    return _run_automation_task_unified(task_id, trigger, extra_prompt, user_id)
 
 
 async def execute_task(
@@ -1593,27 +1603,22 @@ def generate_task_prompt(
     user_id: Optional[int] = None,
     request_id: Optional[str] = None,
 ) -> str:
-    """调 LLM 生成四段式详细 prompt；失败则本地模板降级。不落库。"""
+    """调 creator 生成自由任务 prompt；失败则本地建议模板降级。不落库。"""
     from .automation import render_task_prompt
 
     kind = task_type or "W6_SCHEDULED_REPORT"
     symbols = symbols or []
     symbols_text = "、".join(symbols) if symbols else "（未指定标的）"
     ask = (
-        "请根据以下信息生成一份详细的自动化投研任务 prompt。\n"
-        "必须且只输出以下四个段落（使用这些标题）：\n"
-        "## 目标\n"
-        "## 任务内容\n"
-        "## 自检方式\n"
-        "## 输出约束\n"
-        "「任务内容」必须写清所需数据、工具、技能、执行步骤，要求详细。\n"
-        "不要寒暄，不要买卖建议。\n\n"
+        "请生成清晰、可执行的自动化任务提示词。"
+        "建议简洁说明目标、标的、参数和完成判据，但不要求固定标题或长度。"
+        "聚焦事件、对象、阈值、频率、通知和完成条件。\n\n"
         f"名称：{name}\n"
         f"说明：{description or '（无）'}\n"
         f"类型：{kind}\n"
         f"标的：{symbols_text}\n"
     )
-    result = invoke_agent(ask, backend="flash", user_id=user_id)
+    result = invoke_agent(ask, role="creator", user_id=user_id)
     answer = (result.get("answer") or "").strip() if result.get("ok") else ""
     if result.get("ok") and answer:
         try:
@@ -1626,19 +1631,11 @@ def generate_task_prompt(
             )
         except Exception:
             logger.exception("charge legacy generate points failed user_id=%s", user_id)
-    if _looks_like_four_sections(answer):
+    if answer:
         return answer
     return render_task_prompt(
         kind, name=name, description=description, symbols=symbols
     )
-
-
-def _looks_like_four_sections(text: str) -> bool:
-    if not text:
-        return False
-    return all(key in text for key in ("目标", "任务内容", "自检方式", "输出约束"))
-
-
 def last_schedule_started_at(task_id: int) -> Optional[str]:
     with get_conn() as conn:
         row = conn.execute(

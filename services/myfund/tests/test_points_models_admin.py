@@ -371,6 +371,34 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             consume_points(self.user_id, "priced", 1000, 2000, "  ")
 
+    def test_05_cached_input_discount_uses_default_and_boundary_rates(self):
+        from app.points import consume_points
+
+        cases = (
+            ("cache-default-50", None, 1),
+            ("cache-zero", 0, 0),
+            ("cache-full", 100, 2),
+        )
+        for ref_id, discount, expected in cases:
+            kwargs = {"cached_input_tokens": 2000}
+            if discount is not None:
+                kwargs["cache_discount_percent"] = discount
+            consume_points(
+                self.user_id,
+                "missing-price-model",
+                2000,
+                0,
+                ref_id,
+                **kwargs,
+            )
+            with get_conn() as conn:
+                row = conn.execute(
+                    "SELECT points, tokens_input, tokens_output "
+                    "FROM user_point_transaction WHERE user_id = ? AND ref_id = ?",
+                    (self.user_id, ref_id),
+                ).fetchone()
+            self.assertEqual(tuple(row), (expected, 2000, 0))
+
     def test_06_chat_rejects_empty_balance_before_job_creation(self):
         target = self.client.post(
             "/api/auth/register",
@@ -500,7 +528,17 @@ class PointsModelsAdminApiTests(unittest.TestCase):
 
         self.assertEqual(
             normalize_usage({"tokensInput": 12, "tokensOutput": 34}),
-            {"input_tokens": 12, "output_tokens": 34},
+            {"input_tokens": 12, "output_tokens": 34, "cached_input_tokens": 0},
+        )
+        self.assertEqual(
+            normalize_usage(
+                {
+                    "prompt_tokens": 120,
+                    "completion_tokens": 8,
+                    "prompt_tokens_details": {"cached_tokens": 90},
+                }
+            ),
+            {"input_tokens": 120, "output_tokens": 8, "cached_input_tokens": 90},
         )
 
 

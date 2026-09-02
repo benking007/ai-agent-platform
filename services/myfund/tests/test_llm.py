@@ -176,12 +176,44 @@ class TestUnify(unittest.TestCase):
                 "prompt_tokens": 8,
                 "completion_tokens": 1,
                 "total_tokens": 9,
+                "cached_tokens": 0,
+                "cached_input_tokens": 0,
                 "input_tokens": 8,
                 "output_tokens": 1,
             },
         )
         self.assertEqual(out["model"], "deepseek-v4-pro")
         self.assertEqual(out["key"], "pro")
+
+    def test_preserves_deepseek_cache_usage_and_openai_details(self):
+        deepseek = llm._extract_usage(
+            {
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 5,
+                    "prompt_cache_hit_tokens": 70,
+                    "prompt_cache_miss_tokens": 30,
+                }
+            }
+        )
+        self.assertEqual(deepseek["cached_input_tokens"], 70)
+        self.assertEqual(deepseek["prompt_cache_hit_tokens"], 70)
+        self.assertEqual(deepseek["prompt_cache_miss_tokens"], 30)
+
+        openai = llm._extract_usage(
+            {
+                "usage": {
+                    "prompt_tokens": 80,
+                    "completion_tokens": 4,
+                    "prompt_tokens_details": {"cached_tokens": 55},
+                }
+            }
+        )
+        self.assertEqual(openai["cached_tokens"], 55)
+        self.assertEqual(openai["cached_input_tokens"], 55)
+        self.assertEqual(
+            openai["prompt_tokens_details"], {"cached_tokens": 55}
+        )
 
 
 class TestChatCompletion(unittest.IsolatedAsyncioTestCase):

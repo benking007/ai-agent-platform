@@ -15,45 +15,68 @@ COMPUTE_VALUES = frozenset(
 JUDGE_VALUES = frozenset({"none", "script", "llm"})
 EMIT_VALUES = frozenset({"silent_if_miss", "always_report", "harness_rewrite"})
 
-# 磁盘快照读取；有无快照都保留，便于优先读文件再补数。
-AUTOMATION_SNAPSHOT_TOOLS = ("read_snapshot_file",)
+# 当前 run manifest 与旧快照读取；有无输入文件都保留，便于按路径取数。
+AUTOMATION_SNAPSHOT_TOOLS = ("read_run_file", "read_snapshot_file")
 # 自动化 executor 取数面：具名行情/基本面 + skill / fin_data_query / 联网。
-# 仍排除 ask_user / propose_task（无人值守不创建或改任务）。
-# 有快照时作补数面，无快照时作主取数面。有无快照不锁工具。
-AUTOMATION_PROMPT_FETCH_TOOLS = (
-    "read_snapshot_file",
-    "load_analysis_guide",
-    "list_skills",
-    "read_skill",
-    "fin_data_query",
-    "web_search",
-    "web_fetch",
-    "agim_now",
-    "quote_a_realtime",
-    "quote_hk_realtime",
-    "quote_us_realtime",
-    "quote_index_realtime",
-    "kline_a_daily",
-    "kline_hk_daily",
-    "web_quote",
-    "stock_daily_basic",
-    "fina_indicator",
-    "fina_statement",
-    "moneyflow",
-    "research",
-    "announcements",
-    "news",
-    "flow_trade",
-    "corporate_events",
-    "fund_nav",
-    "fund_basic",
-    "fund_portfolio",
-    "etf_daily",
-    "stock_search",
-    "stock_dossier",
-    "watchlist_funds",
-    "watchlist_list",
-    "watchlist_groups",
+# 分组既用于管理员开关，也维持原 tuple 顺序。仍排除 ask_user / propose_task。
+AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
+    "run_workspace": (
+        "read_run_file",
+        "read_snapshot_file",
+    ),
+    "skills_guides": (
+        "load_analysis_guide",
+        "list_skills",
+        "read_skill",
+    ),
+    "general_data_web": (
+        "fin_data_query",
+        "web_search",
+        "web_fetch",
+        "agim_now",
+    ),
+    "market_quotes": (
+        "quote_a_realtime",
+        "quote_hk_realtime",
+        "quote_us_realtime",
+        "quote_index_realtime",
+        "kline_a_daily",
+        "kline_hk_daily",
+        "web_quote",
+        "stock_daily_basic",
+    ),
+    "financials": (
+        "fina_indicator",
+        "fina_statement",
+    ),
+    "capital_flows": (
+        "moneyflow",
+        "flow_trade",
+    ),
+    "research_news": (
+        "research",
+        "announcements",
+        "news",
+        "corporate_events",
+    ),
+    "funds_etf": (
+        "fund_nav",
+        "fund_basic",
+        "fund_portfolio",
+        "etf_daily",
+    ),
+    "catalog_watchlist": (
+        "stock_search",
+        "stock_dossier",
+        "watchlist_funds",
+        "watchlist_list",
+        "watchlist_groups",
+    ),
+}
+AUTOMATION_PROMPT_FETCH_TOOLS = tuple(
+    tool
+    for tools in AUTOMATION_TOOL_GROUPS.values()
+    for tool in tools
 )
 # 兼容旧名。
 AUTOMATION_EXECUTOR_TOOLS = AUTOMATION_PROMPT_FETCH_TOOLS
@@ -97,74 +120,50 @@ def executor_tools_for(
     ``fetch`` 写入提示词策略，不在这里再切一份更窄的白名单。
     """
     _ = (fetch, has_snapshot, polish, prompt_track)
-    return list(AUTOMATION_PROMPT_FETCH_TOOLS)
+    return filter_executor_tools(AUTOMATION_PROMPT_FETCH_TOOLS)
+
+
+def filter_executor_tools(
+    tools: list[str] | tuple[str, ...],
+    tool_groups: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Apply DB-backed group switches while preserving the caller's tool order."""
+    if tool_groups is None:
+        try:
+            from .automation_config import get_automation_config
+
+            tool_groups = get_automation_config().tool_groups
+        except Exception:
+            tool_groups = None
+    enabled = {
+        name: True if tool_groups is None else bool(tool_groups.get(name, True))
+        for name in AUTOMATION_TOOL_GROUPS
+    }
+    disabled_tools = {
+        tool
+        for name, group_tools in AUTOMATION_TOOL_GROUPS.items()
+        if not enabled[name]
+        for tool in group_tools
+    }
+    return [str(tool) for tool in tools if str(tool) not in disabled_tools]
 
 DATA_UNAVAILABLE = "数据源不可用"
 FAILED_NOTIFY_PREFIX = "任务执行失败"
 SCRIPT_FAIL_NO_AI = "脚本阶段失败，已按默认政策中止（未召回 AI）"
 
-# W1–F3 预置谱；task_type 只是别名。
+# task_type 仅是创建/API 层分类标签。执行时只读 task.json 明写的 pipeline、
+# judge、needs_harness 与 params；不得从这里派生任何运行分支。
 TYPE_SPECTRUM: dict[str, dict[str, str]] = {
-    "W3_CONDITION": {
-        "fetch": "quote",
-        "compute": "threshold",
-        "judge": "none",
-        "emit": "silent_if_miss",
-    },
-    "W1_WATCH_TIME": {
-        "fetch": "quote",
-        "compute": "event",
-        "judge": "llm",
-        "emit": "harness_rewrite",
-    },
-    "W2_WATCH_REASON": {
-        "fetch": "quote",
-        "compute": "none",
-        "judge": "none",
-        "emit": "harness_rewrite",
-    },
-    "W4_PORTFOLIO_REVIEW": {
-        "fetch": "funds",
-        "compute": "none",
-        "judge": "none",
-        "emit": "harness_rewrite",
-    },
-    "W5_INDUSTRY_CHAIN": {
-        "fetch": "quote",
-        "compute": "threshold",
-        "judge": "none",
-        "emit": "silent_if_miss",
-    },
-    "W6_SCHEDULED_REPORT": {
-        "fetch": "quote",
-        "compute": "none",
-        "judge": "none",
-        "emit": "harness_rewrite",
-    },
-    "F1_FUND_PREVIEW": {
-        "fetch": "funds",
-        "compute": "exposure",
-        "judge": "none",
-        "emit": "harness_rewrite",
-    },
-    "F1_EPS": {
-        "fetch": "funds",
-        "compute": "exposure",
-        "judge": "none",
-        "emit": "harness_rewrite",
-    },
-    "F2_EST_ALERT": {
-        "fetch": "estimates",
-        "compute": "threshold",
-        "judge": "none",
-        "emit": "harness_rewrite",
-    },
-    "F3_LOOKTHROUGH": {
-        "fetch": "funds",
-        "compute": "overlap",
-        "judge": "none",
-        "emit": "harness_rewrite",
-    },
+    "W1_WATCH_TIME": {"display_name": "盯到某个时点"},
+    "W2_WATCH_REASON": {"display_name": "按理由跟踪"},
+    "W3_CONDITION": {"display_name": "条件触发"},
+    "W4_PORTFOLIO_REVIEW": {"display_name": "组合体检"},
+    "W5_INDUSTRY_CHAIN": {"display_name": "产业链跟踪"},
+    "W6_SCHEDULED_REPORT": {"display_name": "定时研报"},
+    "F1_EPS": {"display_name": "EPS 预期"},
+    "F1_FUND_PREVIEW": {"display_name": "基金盘前解读"},
+    "F2_EST_ALERT": {"display_name": "基金估算预警"},
+    "F3_LOOKTHROUGH": {"display_name": "基金穿仓分析"},
 }
 
 PARAM_KEYS = frozenset(
@@ -213,9 +212,8 @@ def _as_mapping(raw: Any) -> dict:
 
 
 def spectrum_for_type(task_type: str) -> dict[str, str]:
-    spec = TYPE_SPECTRUM.get(str(task_type or "").strip())
-    if spec:
-        return dict(spec)
+    """旧调用兼容：不再按 type 返回执行策略，只返回中性值。"""
+    _ = task_type
     return {
         "fetch": "none",
         "compute": "none",
@@ -225,7 +223,9 @@ def spectrum_for_type(task_type: str) -> dict[str, str]:
 
 
 def normalize_spectrum(raw: Any, task_type: str = "") -> dict[str, str]:
-    base = spectrum_for_type(task_type)
+    # task_type 参数仅保留签名兼容，运行策略只能来自任务定义里的显式 spectrum。
+    base = spectrum_for_type("")
+    _ = task_type
     extra = _as_mapping(raw)
     out = dict(base)
     for key, allowed in (
@@ -246,38 +246,28 @@ def resolve_spectrum(
 ) -> dict[str, str]:
     task = task or {}
     pkg = pkg or {}
-    task_type = str(task.get("task_type") or pkg.get("task_type") or "")
     raw = pkg.get("spectrum")
     if not raw:
         raw = _as_mapping(task.get("params")).get("spectrum")
-    return normalize_spectrum(raw, task_type)
+    return normalize_spectrum(raw)
 
 
 def requires_task_package(task_type: str) -> bool:
-    """有 TYPE_SPECS 模板的类型必须带着 task.json 跑，禁止无包 LLM 轨。"""
-    from .build_planner import TYPE_SPECS
-
-    return str(task_type or "").strip() in TYPE_SPECS
+    """兼容旧调用：统一管线允许无磁盘包任务使用内存任务定义。"""
+    _ = task_type
+    return False
 
 
 def allows_llm_track(task_type: str) -> bool:
-    from .build_planner import HARNESS_ONLY_TYPES
-
-    return str(task_type or "").strip() in HARNESS_ONLY_TYPES
+    """兼容旧调用：所有分类都进入同一管线并最终调用 Task Agent。"""
+    _ = task_type
+    return True
 
 
 def plan_is_ready(result: Any, task_type: str) -> bool:
-    """规划结果是否允许任务 active。"""
-    if not isinstance(result, dict):
-        return False
-    if result.get("planned"):
-        return True
-    reason = str(result.get("reason") or "")
-    if reason == "exists":
-        return True
-    if reason == "harness" and allows_llm_track(task_type):
-        return True
-    return False
+    """规划结果是否允许任务 active；类型不参与判断。"""
+    _ = task_type
+    return isinstance(result, dict) and bool(result.get("planned"))
 
 
 def ai_explain_on_fail(
@@ -298,14 +288,14 @@ def ai_explain_on_fail(
     return False
 
 
-def budget_for_emit(emit: str) -> tuple[float, int]:
-    """(timeout_sec, max_iter)。判定类短墙钟；报告类沿用 180/12。"""
-    kind = str(emit or "").strip()
-    if kind == "silent_if_miss":
-        return 30.0, 4
-    if kind == "always_report":
-        return 180.0, 12
-    return 180.0, 12
+def judge_timeout_for_emit(emit: str) -> float | None:
+    """仅保留 silent_if_miss 的 30s 判定预算；绝不用于 Agent。"""
+    return 30.0 if str(emit or "").strip() == "silent_if_miss" else None
+
+
+def budget_for_emit(emit: str) -> tuple[float | None, None]:
+    """旧调用兼容；轮次语义已废止，第二项固定为 None。"""
+    return judge_timeout_for_emit(emit), None
 
 
 def format_script_fail_error(

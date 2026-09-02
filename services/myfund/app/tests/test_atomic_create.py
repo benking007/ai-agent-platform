@@ -49,9 +49,9 @@ from app.main import app  # noqa: E402
 
 FOUR = (
     "## 目标\n后台生成\n"
-    "## 任务内容\nx\n"
-    "## 自检方式\ny\n"
-    "## 输出约束\nz"
+    "## 标的\n600519\n"
+    "## 参数\nx\n"
+    "## 完成判据\ny"
 )
 
 
@@ -180,7 +180,7 @@ class AtomicCreateTests(unittest.TestCase):
         found = self._listed(tid)
         self.assertEqual(found["status"], "active")
         self.assertIn("## 目标", found["prompt"])
-        self.assertIn("## 任务内容", found["prompt"])
+        self.assertIn("## 标的", found["prompt"])
         self.assertIn("模板创建", found["prompt"])
 
     def test_illegal_transitions_conflict(self):

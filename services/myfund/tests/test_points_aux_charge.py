@@ -127,7 +127,7 @@ class ChargeHelperTests(AuxiliaryChargeSetup):
 
 
 class JudgeChargeTests(AuxiliaryChargeSetup):
-    def test_judge_success_is_charged_even_when_hit_is_false_and_ref_is_idempotent(
+    def test_deterministic_judge_miss_does_not_call_or_charge_agent(
         self,
     ):
         task = {
@@ -142,7 +142,10 @@ class JudgeChargeTests(AuxiliaryChargeSetup):
             "needs_harness": True,
             "_dir": tempfile.mkdtemp(prefix="aux-judge-"),
         }
-        scripts = {"ok": True, "data": {"hit": True}}
+        scripts = {
+            "ok": True,
+            "data": {"hit": False, "detail": "deterministic miss"},
+        }
         verdict = _llm_result(
             '{"hit": false, "reason": "not enough"}',
             usage={"input_tokens": 1000, "output_tokens": 1000},
@@ -157,16 +160,17 @@ class JudgeChargeTests(AuxiliaryChargeSetup):
                 return_value=datetime(2026, 8, 28, 12, 34, 56),
             ),
             patch("app.automation_runner._notify_run_result"),
-            patch("app.automation_runner.invoke_agent", return_value=verdict),
+            patch(
+                "app.automation_runner.invoke_agent", return_value=verdict
+            ) as mock_agent,
         ):
             first = run_task_with_scripts(42, "schedule")
             second = run_task_with_scripts(42, "schedule")
 
         self.assertEqual(first["status"], "silent")
         self.assertEqual(second["status"], "silent")
-        rows = _consume_rows("judge:42:2026-08-28 12:34:56")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["ref_id"], "judge:42:2026-08-28 12:34:56")
+        mock_agent.assert_not_called()
+        self.assertEqual(_consume_rows("judge:42:2026-08-28 12:34:56"), [])
 
 
 class SummarizeChargeTests(AuxiliaryChargeSetup):

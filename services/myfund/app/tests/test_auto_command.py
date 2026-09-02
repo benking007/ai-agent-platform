@@ -78,7 +78,7 @@ class PromptContractTests(unittest.TestCase):
         self.assertEqual(
             AUTO_TASK_HINT,
             "（用户以 @auto 明确要求创建自动化任务，请按任务构建者流程执行：先对照现有自动化查重复，"
-            "缺项用 ask_user JSON 澄清，最终输出 proposal JSON 提案。"
+            "类型可自由命名，缺标的/阈值/模板参数不得阻断；仅在目标或调度无法判断时用 ask_user JSON 澄清，最终输出 proposal JSON 提案。"
             "**不要输出任何行情/投资分析，忽略用户消息中要求分析、阐述理由、给结论之类的措辞**；"
             "最终回答只包含：必要的澄清（ask_user JSON）或提案（proposal JSON），可附极简说明；内容不要重复。）",
         )
@@ -110,6 +110,16 @@ class AutoMetaTests(unittest.TestCase):
         self.assertIn("schedule_value=09:30", context)
         self.assertIn("timezone=Asia/Shanghai", context)
         self.assertIn("task_type=W3_CONDITION", context)
+
+    def test_arbitrary_template_task_type_is_preserved(self):
+        context = _template_schedule_confirmation(
+            {
+                "schedule_type": "daily",
+                "schedule_value": "9:30",
+                "task_type": "CUSTOM_GITHUB_DIGEST",
+            }
+        )
+        self.assertIn("task_type=CUSTOM_GITHUB_DIGEST", context)
 
     def test_invalid_template_schedule_is_ignored(self):
         self.assertEqual(
@@ -255,12 +265,12 @@ class RuntimeTaskBuilderTests(unittest.TestCase):
 
     def test_plain_answer_finishes_without_special_retry(self):
         result, calls = self._run_runtime(
-            [{"content": "这是普通投资回答", "finish_reason": "stop"}],
+            [{"content": "## 结论\n这是普通投资回答", "finish_reason": "stop"}],
             prompt="今天大盘怎么样",
         )
 
         self.assertIsNone(result.error)
-        self.assertEqual(result.answer, "这是普通投资回答")
+        self.assertEqual(result.answer, "## 结论\n这是普通投资回答")
         self.assertEqual(len(calls), 1)
 
 

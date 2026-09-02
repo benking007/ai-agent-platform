@@ -14,6 +14,8 @@ import Automations from './pages/Automations.jsx';
 import Artifacts from './pages/Artifacts.jsx';
 import TemplatesAdmin from './pages/TemplatesAdmin.jsx';
 import ModelsAdmin from './pages/ModelsAdmin.jsx';
+import AutomationAdmin from './pages/AutomationAdmin.jsx';
+import AutomationEngineAdmin from './pages/AutomationEngineAdmin.jsx';
 import AgentsFilesAdmin from './pages/AgentsFilesAdmin.jsx';
 import GuidesAdmin from './pages/GuidesAdmin.jsx';
 import HardRulesAdmin from './pages/HardRulesAdmin.jsx';
@@ -115,6 +117,22 @@ export default function App() {
         element={
           <RequireAuth>
             <ModelsAdmin />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/automations"
+        element={
+          <RequireAuth>
+            <AutomationAdmin />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/automation-engine"
+        element={
+          <RequireAuth>
+            <AutomationEngineAdmin />
           </RequireAuth>
         }
       />

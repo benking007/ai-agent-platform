@@ -49,9 +49,9 @@ LLM_PARAMS = {
 
 FOUR = (
     "## 目标\n盯住兴业银锡跌破 38.6\n"
-    "## 任务内容\n拉取行情并比较阈值\n"
-    "## 自检方式\n对照最新价与阈值\n"
-    "## 输出约束\n中文 Markdown，禁止买卖建议\n"
+    "## 标的\n000426.SZ\n"
+    "## 参数\n低于 38.6；每30分钟；通知渠道：wechat\n"
+    "## 完成判据\n明确是否触发、最新价与阈值\n"
 )
 
 
@@ -81,9 +81,9 @@ class GeneratePromptTests(unittest.TestCase):
         mock_ask.return_value = _llm_ok(FOUR)
         out = generate_prompt(_task())
         self.assertIn("## 目标", out)
-        self.assertIn("## 任务内容", out)
-        self.assertIn("## 自检方式", out)
-        self.assertIn("## 输出约束", out)
+        self.assertIn("## 标的", out)
+        self.assertIn("## 参数", out)
+        self.assertIn("## 完成判据", out)
         self.assertIn("通知渠道", out)
         self.assertIn("wechat", out)
         kwargs = mock_ask.call_args
@@ -96,13 +96,13 @@ class GeneratePromptTests(unittest.TestCase):
             generate_prompt(_task())
 
     @patch("app.automation_runner.invoke_agent")
-    def test_missing_headings_falls_back_to_template(self, mock_ask):
-        mock_ask.return_value = _llm_ok("随便写点没有四段标题的话")
+    def test_missing_headings_and_long_prompt_are_accepted(self, mock_ask):
+        free_prompt = "随便写点没有四段标题的话" + ("，继续补充" * 100)
+        mock_ask.return_value = _llm_ok(free_prompt)
         out = generate_prompt(_task())
-        self.assertIn("目标", out)
-        self.assertIn("任务内容", out)
-        self.assertIn("自检方式", out)
-        self.assertIn("输出约束", out)
+        self.assertIn(free_prompt, out)
+        self.assertGreater(len(out), 400)
+        self.assertIn("通知渠道", out)
 
     @patch("app.automation_runner.invoke_agent")
     def test_template_prompt_skips_llm(self, mock_ask):
@@ -115,15 +115,8 @@ class GeneratePromptTests(unittest.TestCase):
 
 class PlanTaskPackageTests(unittest.TestCase):
     def tearDown(self):
-        dest = Path(_tasks) / "101"
-        if dest.exists():
-            shutil.rmtree(dest, ignore_errors=True)
-        dest2 = Path(_tasks) / "202"
-        if dest2.exists():
-            shutil.rmtree(dest2, ignore_errors=True)
-        dest3 = Path(_tasks) / "303"
-        if dest3.exists():
-            shutil.rmtree(dest3, ignore_errors=True)
+        for task_id in (101, 202, 303, 404, 505, 606, 707, 808):
+            shutil.rmtree(Path(_tasks) / str(task_id), ignore_errors=True)
 
     @patch("app.build_planner._dry_run_fetch", return_value={"ok": True})
     @patch("app.automation_runner.invoke_agent")
@@ -138,9 +131,15 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertTrue((dest / "scripts" / "fetch_quote.py").is_file())
         self.assertTrue((dest / "scripts" / "compute_threshold.py").is_file())
         pkg = json.loads((dest / "task.json").read_text(encoding="utf-8"))
+        self.assertEqual(pkg["schema_version"], 2)
         self.assertEqual(pkg["pipeline"], ["fetch_quote.py", "compute_threshold.py"])
-        self.assertFalse(pkg["needs_harness"])
-        self.assertEqual(pkg["spectrum"]["emit"], "silent_if_miss")
+        self.assertTrue(pkg["needs_harness"])
+        self.assertNotIn("spectrum", pkg)
+        self.assertEqual(
+            pkg["script_sources"]["fetch_quote.py"],
+            "templates/task_scripts/fetch_quote.py",
+        )
+        self.assertEqual(pkg["classification"]["type"], "W3_CONDITION")
         # timeout 统一执行侧配置，不固化进构建物
         self.assertNotIn("timeout_sec", pkg)
         self.assertEqual(pkg["retry"], 1)
@@ -149,6 +148,9 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertEqual(pkg["params"]["field"], "last")
         self.assertEqual(pkg["params"]["operator"], "below")
         self.assertEqual(pkg["params"]["threshold"], 38.6)
+        self.assertEqual(pkg["data_plan"]["quotes"]["symbols"], ["000426.SZ"])
+        self.assertEqual(pkg["data_plan"]["quotes"]["markets"]["000426.SZ"], "A")
+        self.assertFalse(pkg["data_plan"]["financials"])
 
         env = os.environ.copy()
         env["MYFUND_TASK_DIR"] = str(dest)
@@ -176,24 +178,61 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertTrue(payload["data"]["hit"])
 
     @patch("app.automation_runner.invoke_agent")
-    def test_llm_missing_params_not_planned(self, mock_ask):
+    def test_w6_missing_symbol_builds_and_reports_no_data(self, mock_ask):
         mock_ask.return_value = _llm_ok(
             json.dumps({"symbol": None, "threshold": None}, ensure_ascii=False)
         )
-        out = plan_task_package(_task(tid=202))
-        self.assertFalse(out["planned"])
-        self.assertTrue(out["reason"])
-        self.assertIsNone(out["package_path"])
-        self.assertFalse((Path(_tasks) / "202").exists())
+        out = plan_task_package(
+            _task(tid=202, task_type="W6_SCHEDULED_REPORT", symbols=[])
+        )
+        self.assertTrue(out["planned"], out)
+        dest = Path(out["package_path"])
+        pkg = json.loads((dest / "task.json").read_text(encoding="utf-8"))
+        self.assertIsNone(pkg["params"]["symbol"])
+        self.assertEqual(pkg["pipeline"], ["fetch_multi.py", "render_report.py"])
+        self.assertEqual(pkg["data_plan"]["quotes"]["symbols"], [])
+        self.assertTrue(pkg["data_plan"]["financials"])
+        self.assertTrue(pkg["data_plan"]["research"])
+        self.assertTrue(pkg["data_plan"]["news"])
 
-    def test_existing_dir_skipped(self):
+        env = os.environ.copy()
+        env["MYFUND_TASK_DIR"] = str(dest)
+        env["MYFUND_TASK_SNAPSHOT"] = json.dumps(
+            {"ok": True, "data": {"quotes": []}}, ensure_ascii=False
+        )
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(dest / "scripts" / "render_report.py"),
+                "--task-id",
+                "202",
+                "--date",
+                "2026-08-27",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(payload["ok"])
+        report = json.dumps(payload["data"], ensure_ascii=False)
+        self.assertIn("未取到行情", report)
+
+    @patch("app.build_planner._dry_run_fetch", return_value={"ok": True})
+    @patch("app.automation_runner.invoke_agent")
+    def test_existing_dir_is_rebuilt_in_place(self, mock_ask, _dry):
+        mock_ask.return_value = _llm_ok(json.dumps(LLM_PARAMS, ensure_ascii=False))
         dest = Path(_tasks) / "101"
         dest.mkdir(parents=True)
         (dest / "README.md").write_text("hand-made", encoding="utf-8")
+        (dest / "stale.txt").write_text("old", encoding="utf-8")
         out = plan_task_package(_task())
-        self.assertFalse(out["planned"])
-        self.assertEqual(out["reason"], "exists")
-        self.assertEqual((dest / "README.md").read_text(encoding="utf-8"), "hand-made")
+        self.assertTrue(out["planned"], out)
+        self.assertNotEqual((dest / "README.md").read_text(encoding="utf-8"), "hand-made")
+        self.assertFalse((dest / "stale.txt").exists())
+        self.assertTrue((dest / "task.json").is_file())
 
     @patch("app.build_planner._dry_run_fetch", return_value={"ok": True})
     @patch("app.automation_runner.invoke_agent")
@@ -211,19 +250,93 @@ class PlanTaskPackageTests(unittest.TestCase):
 
     @patch("app.build_planner._dry_run_fetch")
     @patch("app.automation_runner.invoke_agent")
-    def test_dry_run_failure_not_planned(self, mock_ask, mock_dry):
+    def test_dry_run_failure_is_warning_and_still_planned(self, mock_ask, mock_dry):
         mock_ask.return_value = _llm_ok(json.dumps(LLM_PARAMS, ensure_ascii=False))
         mock_dry.return_value = {"ok": False, "error": "upstream timeout"}
         out = plan_task_package(_task())
-        self.assertFalse(out["planned"])
-        self.assertIn("upstream timeout", str(out["reason"]))
-        self.assertFalse((Path(_tasks) / "101").exists())
+        self.assertTrue(out["planned"], out)
+        self.assertIsNone(out["reason"])
+        self.assertTrue((Path(_tasks) / "101" / "task.json").is_file())
 
-    def test_w2_w4_not_planned(self):
-        out = plan_task_package(_task(task_type="W2_WATCH_REASON"))
-        self.assertFalse(out["planned"])
-        out = plan_task_package(_task(task_type="W4_PORTFOLIO_REVIEW"))
-        self.assertFalse(out["planned"])
+    def test_types_without_default_scripts_build_as_agent_tasks(self):
+        for task_id, task_type in ((404, "W2_WATCH_REASON"), (505, "W4_PORTFOLIO_REVIEW")):
+            out = plan_task_package(_task(tid=task_id, task_type=task_type))
+            self.assertTrue(out["planned"], out)
+            pkg = json.loads(
+                (Path(out["package_path"]) / "task.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(pkg["pipeline"], [])
+            self.assertTrue(pkg["needs_harness"])
+
+    def test_unknown_type_builds_empty_agent_pipeline(self):
+        out = plan_task_package(
+            _task(
+                tid=606,
+                task_type="MY_CUSTOM_RESEARCH",
+                params={"topic": "低空经济"},
+            )
+        )
+        self.assertTrue(out["planned"], out)
+        pkg = json.loads(
+            (Path(out["package_path"]) / "task.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(pkg["task_type"], "MY_CUSTOM_RESEARCH")
+        self.assertEqual(pkg["pipeline"], [])
+        self.assertEqual(pkg["params"], {"topic": "低空经济"})
+        self.assertTrue(pkg["needs_harness"])
+
+    def test_data_plan_infers_optional_categories_from_task_intent(self):
+        out = plan_task_package(
+            _task(
+                tid=707,
+                task_type="MY_CUSTOM_RESEARCH",
+                name="资金流与技术走势复盘",
+                description="结合 K线、财务、研报和新闻",
+                symbols=["AAPL"],
+                params={"symbols": ["AAPL"]},
+            )
+        )
+        self.assertTrue(out["planned"], out)
+        pkg = json.loads(
+            (Path(out["package_path"]) / "task.json").read_text(encoding="utf-8")
+        )
+        plan = pkg["data_plan"]
+        self.assertEqual(plan["quotes"]["markets"]["AAPL"], "US")
+        self.assertTrue(plan["financials"])
+        self.assertTrue(plan["research"])
+        self.assertTrue(plan["news"])
+        self.assertTrue(plan["moneyflow"])
+        self.assertEqual(plan["kline"], {"enabled": True, "window": "60d"})
+
+    @patch("app.build_planner._dry_run_fetch", return_value={"ok": True})
+    @patch("app.automation_runner.invoke_agent")
+    def test_data_plan_reuses_parameter_extraction_llm_response(self, mock_ask, _dry):
+        mock_ask.return_value = _llm_ok(
+            json.dumps(
+                {
+                    **LLM_PARAMS,
+                    "data_plan": {
+                        "financials": True,
+                        "research": False,
+                        "news": False,
+                        "moneyflow": True,
+                        "kline": {"enabled": True, "window": "120d"},
+                    },
+                },
+                ensure_ascii=False,
+            )
+        )
+        out = plan_task_package(_task(tid=808))
+        self.assertTrue(out["planned"], out)
+        pkg = json.loads(
+            (Path(out["package_path"]) / "task.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(mock_ask.call_count, 1)
+        self.assertTrue(pkg["data_plan"]["financials"])
+        self.assertTrue(pkg["data_plan"]["moneyflow"])
+        self.assertEqual(
+            pkg["data_plan"]["kline"], {"enabled": True, "window": "120d"}
+        )
 
     @patch("app.build_planner._dry_run_fetch", return_value={"ok": True})
     @patch("app.automation_runner.invoke_agent")
@@ -298,6 +411,27 @@ class PlanTaskPackageTests(unittest.TestCase):
             (Path(out["package_path"]) / "scripts" / "fetch_watchlist_funds.py").is_file()
         )
         self.assertTrue((Path(out["package_path"]) / "scripts" / "_common.py").is_file())
+
+    def test_fund_explicit_params_override_defaults(self):
+        out = plan_task_package(
+            _task(
+                tid=707,
+                task_type="F1_FUND_PREVIEW",
+                user_id=7,
+                params={
+                    "user_id": 9,
+                    "port_threshold": 3.5,
+                    "full_holdings": True,
+                },
+            )
+        )
+        self.assertTrue(out["planned"], out)
+        pkg = json.loads(
+            (Path(out["package_path"]) / "task.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(pkg["params"]["user_id"], 9)
+        self.assertEqual(pkg["params"]["port_threshold"], 3.5)
+        self.assertTrue(pkg["params"]["full_holdings"])
 
 
 if __name__ == "__main__":

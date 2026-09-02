@@ -323,6 +323,45 @@ def _load_model(backend_key: str) -> dict[str, Any]:
     }
 
 
+def resolve_default_backend(fallback: str = "flash") -> str:
+    """返回 model 表启用的 default alias；表不可用/无默认行时回落 flash。"""
+    safe_fallback = (fallback or "flash").strip() or "flash"
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT `key` AS model_key FROM model "
+                "WHERE enabled = 1 AND is_default = 1 "
+                "ORDER BY sort_order, id LIMIT 1"
+            ).fetchone()
+        if row is not None and str(row["model_key"] or "").strip():
+            return str(row["model_key"]).strip()
+    except Exception:  # noqa: BLE001 - 启动早期/旧测试库允许安全回落
+        logger.warning("resolve default model failed; fallback=%s", safe_fallback)
+    return safe_fallback
+
+
+def resolve_model_timeout_sec(backend_key: str, fallback: float = 60.0) -> float:
+    """读取 model.timeout_sec，不要求 api_key 已配置，供墙钟预算校验。"""
+    key = (backend_key or "").strip()
+    default = max(1.0, float(fallback))
+    if not key:
+        return default
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT timeout_sec FROM model "
+                "WHERE enabled = 1 AND (`key` = ? OR backend = ?) "
+                "ORDER BY CASE WHEN `key` = ? THEN 0 ELSE 1 END, "
+                "is_default DESC, id LIMIT 1",
+                (key, key, key),
+            ).fetchone()
+        if row is not None and float(row["timeout_sec"] or 0) > 0:
+            return float(row["timeout_sec"])
+    except Exception:  # noqa: BLE001 - 旧库/启动迁移前回落默认值
+        logger.debug("resolve model timeout failed backend=%s", key, exc_info=True)
+    return default
+
+
 def _build_body(
     row: Mapping[str, Any],
     messages: Sequence[Mapping[str, Any]],
@@ -395,7 +434,7 @@ def _extract_content(message: Mapping[str, Any] | None) -> str:
     return str(content)
 
 
-def _extract_usage(payload: Mapping[str, Any] | None) -> dict[str, int]:
+def _extract_usage(payload: Mapping[str, Any] | None) -> dict[str, Any]:
     raw = payload.get("usage") if isinstance(payload, dict) else None
     if not isinstance(raw, dict):
         raw = {}
@@ -414,17 +453,37 @@ def _extract_usage(payload: Mapping[str, Any] | None) -> dict[str, int]:
 
     prompt = _tok("prompt_tokens", "input_tokens", "promptTokens")
     completion = _tok("completion_tokens", "output_tokens", "completionTokens")
+    cached = _tok(
+        "prompt_cache_hit_tokens",
+        "cached_input_tokens",
+        "cached_tokens",
+    )
+    details = raw.get("prompt_tokens_details")
+    if cached <= 0 and isinstance(details, dict):
+        try:
+            detail_cached = details.get("cached_tokens")
+            if not isinstance(detail_cached, bool):
+                cached = max(0, int(detail_cached or 0))
+        except (TypeError, ValueError, OverflowError):
+            cached = 0
+    cache_miss = _tok("prompt_cache_miss_tokens")
+    if prompt <= 0 and (cached > 0 or cache_miss > 0):
+        prompt = cached + cache_miss
     total = _tok("total_tokens", "totalTokens")
     if total <= 0:
         total = prompt + completion
-    return {
+    usage = dict(raw)
+    usage.update({
         "prompt_tokens": prompt,
         "completion_tokens": completion,
         "total_tokens": total,
+        "cached_tokens": cached,
+        "cached_input_tokens": cached,
         # 兼容现有 charge_llm_result / normalize_usage
         "input_tokens": prompt,
         "output_tokens": completion,
-    }
+    })
+    return usage
 
 
 def _unify_response(payload: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:

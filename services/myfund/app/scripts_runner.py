@@ -22,7 +22,16 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import config
-from .artifacts import write_artifact
+from .artifacts import write_artifact  # 兼容旧测试/外部 patch；统一管线不再调用
+from .data_plan import normalize_data_plan
+from .run_workspace import (
+    build_run_injection,
+    create_run_workspace,
+    import_input_file,
+    record_judge_result,
+    record_stage_output,
+    write_run_report,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,11 +40,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_TIMEOUT_SEC = 300
 DEFAULT_RETRY = 1
 FALLBACK_QUOTE_TIMEOUT_SEC = 8
-SNAPSHOT_HINT_PREFIX = "已提供数据快照(JSON)："
-SNAPSHOT_HINT_SUFFIX = (
-    "以快照为主；快照缺少或策略仍需要的字段再用只读工具补取，便于分析。"
-    "不要重复拉取快照已有的同类数据"
-)
 # 数据阶段：脚本名含这些关键词则允许行情备用源降级
 _DATA_STAGE_KEYWORDS = ("fetch", "quote", "market", "data", "snapshot")
 _TENCENT_QT_URL = "https://qt.gtimg.cn/q="
@@ -64,6 +68,62 @@ def _sanitize_script_env(extra_env: dict[str, str]) -> dict[str, str]:
     }
 
 
+def _agent_stage_context(
+    run_root: str | Path,
+    task_id: Any,
+    run_id: Any = None,
+) -> dict:
+    """为 executor + 可选 distill 建立一个共享的 Agent 阶段硬 deadline。"""
+    from .automation_runner import automation_config_snapshot
+
+    wall_sec = max(
+        0.001, float(automation_config_snapshot().get("wall_timeout_sec") or 0)
+    )
+    context = {
+        "_run_workspace": str(run_root),
+        "_automation_deadline_monotonic": time.monotonic() + wall_sec,
+        "task_id": task_id,
+    }
+    if run_id is not None:
+        context["run_id"] = run_id
+    return context
+
+
+def _validate_or_distill_report(
+    content: str,
+    task_prompt: str,
+    task_type: str,
+    user_id: int,
+    run_root: str | Path | None = None,
+    context: dict | None = None,
+) -> tuple[str, str | None]:
+    """脚本产物统一过 gate；无效 executor 输出只允许提炼一次。"""
+    from .automation_runner import (
+        INVALID_REPORT_ERROR,
+        _distill_artifact,
+        _is_valid_report,
+        _strip_leading_process_text,
+    )
+
+    raw = _strip_leading_process_text(content, task_type)
+    if _is_valid_report(raw, task_type):
+        return raw, None
+    distill_context = dict(context or {})
+    if run_root is not None:
+        distill_context.setdefault("_run_workspace", str(run_root))
+    distilled = _distill_artifact(
+        raw,
+        task_prompt,
+        user_id,
+        task_type=task_type,
+        context=distill_context or None,
+    )
+    cleaned = _strip_leading_process_text(distilled, task_type)
+    if _is_valid_report(cleaned, task_type):
+        return cleaned, None
+    return "", INVALID_REPORT_ERROR
+
+
 def tasks_root() -> Path:
     return Path(os.getenv("MYFUND_TASKS_ROOT", str(config.SERVICE_DIR / "data" / "tasks")))
 
@@ -78,7 +138,12 @@ def template_scripts_dir() -> Path:
 
 
 def load_task_package(task_id) -> Optional[dict]:
-    """读 data/tasks/{id}/task.json；不存在或无法解析返回 None。"""
+    """读 task.json 并兼容忽略 v1 死字段；不存在或无法解析返回 None。
+
+    schema v2 的执行字段为 pipeline / judge / needs_harness / harness_role /
+    params / notify。v1 的 timeout_sec / max_iter / emit / on_no_trigger 不再
+    影响运行预算或执行分支，但会记录在 ``_ignored_fields`` 便于观测。
+    """
     path = tasks_root() / str(task_id) / "task.json"
     if not path.is_file():
         return None
@@ -88,9 +153,79 @@ def load_task_package(task_id) -> Optional[dict]:
         return None
     if not isinstance(pkg, dict):
         return None
+    ignored: dict[str, Any] = {}
+    for key in ("timeout_sec", "max_iter", "emit", "on_no_trigger"):
+        if key in pkg:
+            ignored[key] = pkg.pop(key)
+    pkg["_ignored_fields"] = ignored
+    pkg["_schema_version"] = int(pkg.get("schema_version") or 1)
     pkg["_dir"] = str(path.parent)
     pkg["_id"] = task_id
     return pkg
+
+
+def task_definition_for_run(task_id: Any, task: dict, pkg: dict | None) -> dict:
+    """磁盘包优先；无包任务生成空 pipeline 定义并进入同一执行管线。"""
+    if isinstance(pkg, dict):
+        definition = dict(pkg)
+        params = definition.get("params")
+        if not isinstance(params, dict):
+            params = {}
+        definition["data_plan"] = normalize_data_plan(
+            definition.get("data_plan")
+            if isinstance(definition.get("data_plan"), dict)
+            else None,
+            task=task,
+            params=params,
+        )
+        return definition
+    params = task.get("params")
+    if isinstance(params, str) and params.strip():
+        try:
+            params = json.loads(params)
+        except (TypeError, ValueError):
+            params = {}
+    if not isinstance(params, dict):
+        params = {}
+    definition = {
+        "schema_version": 2,
+        "name": str(task.get("name") or "").strip() or "未命名任务",
+        "task_type": str(task.get("task_type") or ""),
+        "pipeline": [],
+        "judge": None,
+        "needs_harness": True,
+        "harness_role": "executor",
+        "params": params,
+        "notify": {"enabled": True},
+        "_dir": "",
+        "_id": task_id,
+        "_synthetic": True,
+        "_ignored_fields": {},
+        "_schema_version": 2,
+    }
+    definition["data_plan"] = normalize_data_plan(None, task=task, params=params)
+    return definition
+
+
+def notify_enabled(task: dict | None, pkg: dict | None) -> bool:
+    """task.json/任务字段 notify.enabled；缺失默认 true 保持存量行为。"""
+    sources: list[Any] = []
+    if isinstance(pkg, dict):
+        sources.append(pkg.get("notify"))
+    if isinstance(task, dict):
+        sources.append(task.get("notify"))
+        params = task.get("params")
+        if isinstance(params, str) and params.strip():
+            try:
+                params = json.loads(params)
+            except (TypeError, ValueError):
+                params = None
+        if isinstance(params, dict):
+            sources.append(params.get("notify"))
+    for raw in sources:
+        if isinstance(raw, dict) and "enabled" in raw:
+            return raw.get("enabled") not in (False, 0, "0", "false", "False")
+    return True
 
 
 def resolve_script(pkg: dict, stage: str) -> Path:
@@ -129,7 +264,10 @@ def _script_argv(script_path: str, args: Any) -> tuple[list[str], int, int, dict
     extra_env: dict[str, str] = {}
     argv = [sys.executable, str(script_path)]
     if isinstance(args, dict):
-        # timeout 统一执行侧 DEFAULT_TIMEOUT_SEC，不读构建物 args 里的固化值
+        # 只接受 runner 注入的内部预算；task.json timeout_sec 仍是死字段。
+        runtime_timeout = args.get("_runtime_timeout_sec")
+        if runtime_timeout is not None:
+            timeout_sec = max(1, int(float(runtime_timeout)))
         retry = int(args.get("retry") if args.get("retry") is not None else retry)
         env = args.get("env") or {}
         if isinstance(env, dict):
@@ -159,6 +297,7 @@ def run_script(script_path, args) -> dict:
 
     attempts = 1 + max(0, int(retry))
     last_error = "脚本失败"
+    last_stdout_json: Optional[dict] = None
     for _ in range(attempts):
         try:
             proc = subprocess.run(
@@ -190,15 +329,19 @@ def run_script(script_path, args) -> dict:
         if parsed is None:
             last_error = "无效 JSON"
             continue
+        last_stdout_json = parsed
         if not parsed.get("ok"):
             last_error = str(parsed.get("error") or "脚本返回失败")
             continue
         data = parsed.get("data")
         if data is None:
             data = {k: v for k, v in parsed.items() if k not in ("ok", "error")}
-        return {"ok": True, "data": data}
+        return {"ok": True, "data": data, "stdout_json": parsed}
 
-    return {"ok": False, "error": last_error}
+    out = {"ok": False, "error": last_error}
+    if last_stdout_json is not None:
+        out["stdout_json"] = last_stdout_json
+    return out
 
 
 def _write_last_output(pkg_dir: str, snapshot: dict) -> None:
@@ -382,48 +525,13 @@ def _fetch_fallback_quotes(symbols: list, market: Optional[str]) -> dict:
     return parsed
 
 
-def _snapshot_hint(snapshot: dict) -> str:
-    blob = json.dumps(_trim_snapshot_for_llm(snapshot), ensure_ascii=False)
-    return f"{SNAPSHOT_HINT_PREFIX}{blob}，{SNAPSHOT_HINT_SUFFIX}"
-
-
 def _executor_allowlist(pkg: Optional[dict], task: Optional[dict]) -> list:
     from .automation_policy import executor_tools_for, resolve_spectrum
 
     spec = resolve_spectrum(pkg, task)
     return executor_tools_for(has_snapshot=True, fetch=spec.get("fetch"))
 
-
-# 全持仓明细动辄上百条，直接注入会撑爆 executor 上下文、触发输出截断
-# （finish=length + content 空 → 「无 answer」误判失败）。LLM 只看聚合结果
-# 与前十大即可；明细由 compute_* 阶段消化，不需再传给模型。
-_SNAPSHOT_HOLDINGS_KEEP = 20
-
-
-def _trim_snapshot_for_llm(snapshot: dict) -> dict:
-    """裁剪快照再注入 LLM：funds[].holdings 截断至前 N 条，其余原样。"""
-    if not isinstance(snapshot, dict):
-        return snapshot
-    funds = snapshot.get("funds")
-    if not isinstance(funds, list):
-        return snapshot
-    trimmed = []
-    for fund in funds:
-        if not isinstance(fund, dict):
-            trimmed.append(fund)
-            continue
-        item = dict(fund)
-        holdings = item.get("holdings")
-        if isinstance(holdings, list) and len(holdings) > _SNAPSHOT_HOLDINGS_KEEP:
-            item["holdings"] = holdings[:_SNAPSHOT_HOLDINGS_KEEP]
-            item["holdings_trimmed"] = len(holdings)
-        trimmed.append(item)
-    out = dict(snapshot)
-    out["funds"] = trimmed
-    return out
-
-
-def _parse_judge_hit(answer: str) -> Optional[bool]:
+def _parse_judge_result(answer: str) -> Optional[dict]:
     if not answer or not isinstance(answer, str):
         return None
     parsed = _parse_script_json(answer)
@@ -434,50 +542,56 @@ def _parse_judge_hit(answer: str) -> Optional[bool]:
                 parsed = json.loads(answer[idx : answer.rfind("}") + 1])
             except (ValueError, TypeError):
                 parsed = None
+    if isinstance(parsed, dict) and "continue" in parsed:
+        return {
+            "continue": bool(parsed.get("continue")),
+            "reason": str(parsed.get("reason") or ""),
+            "evidence": parsed.get("evidence"),
+        }
+    # v1 judge 输出兼容：hit 等价于 continue。
     if isinstance(parsed, dict) and "hit" in parsed:
-        return bool(parsed.get("hit"))
+        return {
+            "continue": bool(parsed.get("hit")),
+            "reason": str(parsed.get("reason") or "legacy hit"),
+            "evidence": {"hit": bool(parsed.get("hit"))},
+        }
     return None
 
 
-def _render_template(task: dict, pkg: dict, snapshot: dict) -> str:
-    name = (task.get("name") or "任务").strip() or "任务"
-    detail = snapshot.get("detail") or "硬条件已命中"
-    snap_json = json.dumps(snapshot, ensure_ascii=False, indent=2)
-    tpl = (pkg.get("output_template") or "").strip()
-    if tpl:
-        mapping = {
-            "task_name": name,
-            "detail": detail,
-            "snapshot_json": snap_json,
-            **{k: v for k, v in snapshot.items() if isinstance(k, str)},
+def _judge_result_from_payload(payload: Any) -> Optional[dict]:
+    """从脚本输出/累计快照中读取 v2 continue 或兼容 v1 hit。"""
+    if isinstance(payload, str):
+        return _parse_judge_result(payload)
+    if not isinstance(payload, dict):
+        return None
+    if "continue" in payload:
+        return {
+            "continue": bool(payload.get("continue")),
+            "reason": str(payload.get("reason") or "judge continue flag"),
+            "evidence": payload.get("evidence"),
         }
-        try:
-            return tpl.format(**mapping)
-        except (KeyError, ValueError, IndexError):
-            pass
-    return (
-        f"# {name}\n\n"
-        f"## 结论\n\n{detail}\n\n"
-        f"硬条件已命中，本任务 `needs_harness=false`，由脚本快照直接拼装输出。\n\n"
-        f"## 快照\n\n```json\n{snap_json}\n```\n"
-    )
-
-
-def _is_hard_condition(pkg: dict) -> bool:
-    return not bool(pkg.get("needs_harness"))
-
-
-def _read_last_output_text(pkg_dir: str) -> str:
-    """读 .last_output.json 原文；缺失或读失败返回空串。"""
-    if not pkg_dir:
-        return ""
-    path = Path(pkg_dir) / ".last_output.json"
-    if not path.is_file():
-        return ""
-    try:
-        return path.read_text(encoding="utf-8")
-    except OSError:
-        return ""
+    if "hit" in payload:
+        return {
+            "continue": bool(payload.get("hit")),
+            "reason": str(
+                payload.get("reason")
+                or payload.get("detail")
+                or "legacy hit flag"
+            ),
+            "evidence": {
+                "hit": bool(payload.get("hit")),
+                **(
+                    {"detail": payload.get("detail")}
+                    if payload.get("detail") is not None
+                    else {}
+                ),
+            },
+        }
+    for key in ("data", "stdout_json"):
+        parsed = _judge_result_from_payload(payload.get(key))
+        if parsed is not None:
+            return parsed
+    return None
 
 
 def _compose_script_error_prompt(  # pylint: disable=import-outside-toplevel
@@ -485,22 +599,21 @@ def _compose_script_error_prompt(  # pylint: disable=import-outside-toplevel
     extra_prompt: Optional[str],
     stage: str,
     error: str,
-    snapshot_text: str,
+    run_injection: str,
 ) -> str:
-    """compose_final_prompt + 调度器脚本执行错误说明（stage / error / 快照）。"""
+    """compose_final_prompt + 错误说明 + 当前 run manifest 路径。"""
     from .automation_runner import compose_final_prompt
 
     prompt = compose_final_prompt(task)
     extra = (extra_prompt or "").strip()
     if extra:
         prompt = f"{prompt}\n\n{extra}"
-    snap = (snapshot_text or "").strip() or "{}"
     return (
         f"{prompt}\n\n"
         "## 调度器脚本执行错误说明\n"
         f"- stage: {stage}\n"
-        f"- error: {error}\n"
-        f"- 快照:\n{snap}"
+        f"- error: {error}\n\n"
+        f"{run_injection}"
     )
 
 
@@ -509,31 +622,24 @@ def _run_executor_after_script_error(  # pylint: disable=too-many-arguments,too-
     task: dict,
     extra_prompt: Optional[str],
     pkg: dict,
-    pkg_dir: str,
-    snapshot: dict,
+    run_root: str | Path,
     stage: str,
     error: str,
     uid: int,
 ) -> dict:
     """脚本失败后走 executor：成功返回 {ok, content, result, prompt}，失败返回 {ok, error}。"""
-    from .automation_runner import _is_valid_output, _summarize_error, invoke_agent
+    from .automation_runner import _summarize_error, invoke_agent
 
-    snapshot_text = _read_last_output_text(pkg_dir)
-    if not snapshot_text:
-        snapshot_text = json.dumps(
-            {**snapshot, "error": error, "stage": stage},
-            ensure_ascii=False,
-            indent=2,
-        )
     prompt = _compose_script_error_prompt(
-        task, extra_prompt, stage, error, snapshot_text
+        task, extra_prompt, stage, error, build_run_injection(run_root)
     )
     role = str(pkg.get("harness_role") or "executor")
+    agent_context = _agent_stage_context(run_root, task.get("id"))
     result = invoke_agent(
         prompt,
-        backend="flash",
         role=role,
         user_id=uid,
+        context=agent_context,
         tools_allowlist=_executor_allowlist(pkg, task),
     )
     if not (result.get("ok") and result.get("answer")):
@@ -542,14 +648,28 @@ def _run_executor_after_script_error(  # pylint: disable=too-many-arguments,too-
             "error": _summarize_error(str(result.get("error") or "无 answer")),
             "result": result,
         }
-    content = str(result["answer"])
-    if not _is_valid_output(content):
+    raw_content = str(result["answer"])
+    content, report_error = _validate_or_distill_report(
+        raw_content,
+        prompt,
+        str(task.get("task_type") or ""),
+        uid,
+        run_root,
+        context=agent_context,
+    )
+    if report_error:
         return {
             "ok": False,
-            "error": "执行未产出有效结论（数据链路超时或输出为过程占位说明），本次不推送成功摘要",
+            "error": report_error,
             "result": result,
         }
-    return {"ok": True, "content": content, "result": result, "prompt": prompt}
+    return {
+        "ok": True,
+        "content": content,
+        "charge_answer": raw_content,
+        "result": result,
+        "prompt": prompt,
+    }
 
 
 def _compose_judge_error_prompt(
@@ -557,6 +677,7 @@ def _compose_judge_error_prompt(
     extra_prompt: Optional[str],
     judge_error: str,
     judge_raw: str,
+    run_injection: str,
 ) -> str:
     """compose_final_prompt + 条件判定执行失败说明（error / 判定原文）。"""
     from .automation_runner import compose_final_prompt
@@ -571,7 +692,8 @@ def _compose_judge_error_prompt(
         "## 条件判定执行失败说明\n"
         "判定阶段未能得到有效命中结果，请基于已有快照产出报告，并说明判定缺失。\n"
         f"- error: {judge_error}\n"
-        f"- 判定原文:\n{raw}"
+        f"- 判定原文:\n{raw}\n\n"
+        f"{run_injection}"
     )
 
 
@@ -580,23 +702,28 @@ def _run_executor_after_judge_error(  # pylint: disable=too-many-arguments
     task: dict,
     extra_prompt: Optional[str],
     pkg: dict,
-    snapshot: dict,
+    run_root: str | Path,
     judge_error: str,
     judge_raw: str,
     uid: int,
 ) -> dict:
     """judge 失败后走 executor：成功返回 {ok, content, result, prompt}。"""
-    from .automation_runner import _is_valid_output, _summarize_error, invoke_agent
+    from .automation_runner import _summarize_error, invoke_agent
 
-    prompt = _compose_judge_error_prompt(task, extra_prompt, judge_error, judge_raw)
-    if snapshot:
-        prompt = f"{prompt}\n\n{_snapshot_hint(snapshot)}"
+    prompt = _compose_judge_error_prompt(
+        task,
+        extra_prompt,
+        judge_error,
+        judge_raw,
+        build_run_injection(run_root),
+    )
     role = str(pkg.get("harness_role") or "executor")
+    agent_context = _agent_stage_context(run_root, task.get("id"))
     result = invoke_agent(
         prompt,
-        backend="flash",
         role=role,
         user_id=uid,
+        context=agent_context,
         tools_allowlist=_executor_allowlist(pkg, task),
     )
     if not (result.get("ok") and result.get("answer")):
@@ -605,14 +732,28 @@ def _run_executor_after_judge_error(  # pylint: disable=too-many-arguments
             "error": _summarize_error(str(result.get("error") or "无 answer")),
             "result": result,
         }
-    content = str(result["answer"])
-    if not _is_valid_output(content):
+    raw_content = str(result["answer"])
+    content, report_error = _validate_or_distill_report(
+        raw_content,
+        prompt,
+        str(task.get("task_type") or ""),
+        uid,
+        run_root,
+        context=agent_context,
+    )
+    if report_error:
         return {
             "ok": False,
-            "error": "执行未产出有效结论（数据链路超时或输出为过程占位说明），本次不推送成功摘要",
+            "error": report_error,
             "result": result,
         }
-    return {"ok": True, "content": content, "result": result, "prompt": prompt}
+    return {
+        "ok": True,
+        "content": content,
+        "charge_answer": raw_content,
+        "result": result,
+        "prompt": prompt,
+    }
 
 
 # LLM 修复脚本只允许这些顶层 import；禁止 subprocess / socket / ctypes 等。
@@ -847,9 +988,7 @@ def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=impo
         f"【当前 params】\n{json.dumps(current_params, ensure_ascii=False)}\n"
         f"【当前 pipeline】\n{json.dumps(pkg.get('pipeline') or [], ensure_ascii=False)}"
     )
-    result = invoke_agent(
-        prompt, backend="flash", role="creator", tools_allowlist=[]
-    )
+    result = invoke_agent(prompt, role="creator", tools_allowlist=[])
     parsed = _parse_fix_payload(str(result.get("answer") or ""))
     if not parsed:
         return {
@@ -885,6 +1024,10 @@ def fix_task_script(task_id: int, warning: str) -> dict:  # pylint: disable=impo
         common = TEMPLATE_DIR / "_common.py"
         if common.is_file():
             shutil.copy2(common, dest / "scripts" / "_common.py")
+        pkg["script_sources"] = {
+            name: f"templates/task_scripts/{name}" for name in new_pipeline
+        }
+    pkg["schema_version"] = 2
     try:
         pkg["package_version"] = int(pkg.get("package_version") or 1) + 1
     except (TypeError, ValueError):
@@ -912,24 +1055,26 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     run_id: Optional[int] = None,
     started: Optional[datetime] = None,
 ) -> dict:
-    """跑任务包 pipeline 并按命中决策。不获取/释放并发锁。
+    """统一管线：task definition → pipeline → judge → Task Agent → final gate。
 
-    run_id/started 由 run_automation_task 在开跑时写入 running 行后传入；
-    单独调用时回退为本地 _now_local + 收尾 insert。
+    有/无磁盘 task.json 都走本函数；needs_harness 只作兼容元数据，不再决定
+    是否调用 Agent。唯一 Agent 前短路是 judge.continue=false。
     """
     from .automation_runner import (
+        INVALID_REPORT_ERROR,
         SILENT_STATUS,
         _finalize_run,
-        _is_valid_output,
+        _insert_run,
+        _is_valid_report,
         _load_task,
         _now_local,
         _now_text,
         _notify_run_result,
-        _safe_artifact_stem,
-        _stamp,
+        _strip_leading_process_text,
         _summarize_error,
+        automation_config_snapshot,
+        automation_artifact_stem,
         charge_automation_run,
-        charge_llm_result,
         compose_final_prompt,
         invoke_agent,
     )
@@ -953,6 +1098,8 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     obs_stage_failed: Optional[str] = None
     obs_fallback_used = False
     obs_spectrum: Optional[dict] = None
+    run_root: Optional[Path] = None
+    notify_allowed = True
 
     def _absorb_obs(result: Optional[dict]) -> None:
         nonlocal obs_fetch_calls
@@ -963,7 +1110,14 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         obs_llm_round_ms.extend(result.get("llm_round_ms") or [])
 
     def _finish(
-        st: str, err: Optional[str], notify: bool, warn: Optional[str] = None
+        st: str,
+        err: Optional[str],
+        notify: bool,
+        warn: Optional[str] = None,
+        *,
+        pending_question: Optional[str] = None,
+        pending_choices: Optional[str] = None,
+        pending_proposal: Optional[str] = None,
     ) -> dict:
         nonlocal current_run_id
         finished_at = _now_text()
@@ -980,10 +1134,13 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             error=err,
             task_name=task_name,
             warning=warn,
+            pending_question=pending_question,
+            pending_choices=pending_choices,
+            pending_proposal=pending_proposal,
             tool_names=obs_tool_names,
             fetch_calls=obs_fetch_calls,
             llm_round_ms=obs_llm_round_ms,
-            track="script",
+            track="unified",
             stage_failed=obs_stage_failed,
             fallback_used=obs_fallback_used,
             spectrum=obs_spectrum,
@@ -992,12 +1149,15 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             charge_automation_run(
                 user_id=uid,
                 run_id=current_run_id,
-                model_key=str(charge_result.get("model") or "flash"),
+                model_key=str(
+                    charge_result.get("model")
+                    or automation_config_snapshot().get("backend")
+                ),
                 usage=charge_result.get("usage"),
                 prompt=charge_prompt,
                 answer=charge_answer,
             )
-        if notify and task is not None:
+        if notify and notify_allowed and st != SILENT_STATUS and task is not None:
             _notify_run_result(
                 task, st, current_run_id, output_path, output_name, err, warning=warn
             )
@@ -1009,28 +1169,50 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             "output_path": output_path,
             "error": err,
             "warning": warn,
+            "manifest_path": str(run_root / "manifest.json") if run_root else None,
         }
-
-    pkg = load_task_package(task_id)
-    if pkg is None:
-        error = "任务包不存在"
-        return _finish("failed", error, notify=False)
 
     task = _load_task(task_id)
     if task is None:
         error = "任务不存在"
         return _finish("failed", error, notify=False)
 
-    from .automation_policy import resolve_spectrum
+    from .automation_policy import judge_timeout_for_emit, resolve_spectrum
 
     uid = int(task["user_id"])
     task_name = (task.get("name") or "").strip() or None
+    if current_run_id is None:
+        current_run_id = _insert_run(
+            task_id=int(task_id),
+            user_id=uid,
+            status="running",
+            trigger=trigger,
+            started_at=started_at,
+            finished_at=None,
+            output_path=None,
+            output_name=None,
+            error=None,
+            task_name=task_name,
+        )
+    pkg = task_definition_for_run(task_id, task, load_task_package(task_id))
+    notify_allowed = notify_enabled(task, pkg)
     obs_spectrum = resolve_spectrum(pkg, task)
+    # v2 不再依赖已废止的顶层 emit，但确定性 compute/judge stage 继续沿用
+    # silent_if_miss 的 30s 判定预算；该预算绝不传给 Task Agent。
+    judge_stage_timeout = judge_timeout_for_emit(obs_spectrum.get("emit")) or 30.0
+    run_root = create_run_workspace(
+        uid,
+        task_id,
+        current_run_id,
+        task_definition=pkg,
+        config_snapshot=automation_config_snapshot(),
+    )
     pkg_dir = str(pkg.get("_dir") or "")
     # timeout 统一执行侧 DEFAULT_TIMEOUT_SEC（300），不读构建物 pkg.timeout_sec
     timeout_sec = DEFAULT_TIMEOUT_SEC
     retry = int(pkg.get("retry") if pkg.get("retry") is not None else DEFAULT_RETRY)
-    params = pkg.get("params") if isinstance(pkg.get("params"), dict) else {}
+    params = dict(pkg.get("params")) if isinstance(pkg.get("params"), dict) else {}
+    params["user_id"] = uid
     snapshot: dict = dict(params)
     today = (started if isinstance(started, datetime) else _now_local()).strftime(
         "%Y-%m-%d"
@@ -1041,10 +1223,41 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         pipeline = []
     run_warning: Optional[str] = None
 
-    def _finish_from_executor(exec_out: dict, warning: str) -> dict:
-        """预警流共用收尾：executor 成功则写产物 + success/warning。"""
+    def _complete_report(
+        content: str,
+        *,
+        raw_content: str,
+        result: Optional[dict],
+        prompt: str,
+        warning: Optional[str] = None,
+    ) -> dict:
+        """统一 final gate 后写 final/report.md 并成功收尾。"""
         nonlocal charge_result, charge_prompt, charge_answer
         nonlocal output_name, output_path, error
+        content = _strip_leading_process_text(
+            content, str((task or {}).get("task_type") or "")
+        )
+        if not _is_valid_report(content):
+            return _finish("failed", INVALID_REPORT_ERROR, notify=True)
+        charge_result = result
+        charge_prompt = prompt
+        charge_answer = raw_content
+        try:
+            write_run_report(run_root, content)
+            artifact = write_artifact(
+                uid,
+                automation_artifact_stem(task_name or "任务"),
+                content,
+                "md",
+            )
+            output_path = str(artifact["path"])
+            output_name = str(artifact["name"])
+        except Exception as exc:
+            error = _summarize_error(f"产物写入失败: {exc}")
+            return _finish("failed", error, notify=True)
+        return _finish("success", None, notify=True, warn=warning)
+
+    def _finish_from_executor(exec_out: dict, warning: str) -> dict:
         _absorb_obs(exec_out.get("result") if isinstance(exec_out, dict) else None)
         if not exec_out.get("ok"):
             return _finish(
@@ -1052,36 +1265,65 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 str(exec_out.get("error") or error or "执行失败"),
                 notify=True,
             )
-        charge_result = exec_out.get("result")
-        charge_prompt = str(exec_out.get("prompt") or "")
-        charge_answer = str(exec_out.get("content") or "")
-        content = charge_answer
-        stem = f"{_safe_artifact_stem(task.get('name') or '任务')}_{_stamp(started)}"
-        try:
-            art = write_artifact(uid, stem, content, "md")
-            output_name = art.get("name") or f"{stem}.md"
-            output_path = art.get("path") or output_name
-        except Exception as exc:
-            error = _summarize_error(f"产物写入失败: {exc}")
-            return _finish("failed", error, notify=True)
-        return _finish("success", None, notify=True, warn=warning)
+        content = str(exec_out.get("content") or "").strip()
+        return _complete_report(
+            content,
+            raw_content=str(exec_out.get("charge_answer") or content),
+            result=exec_out.get("result"),
+            prompt=str(exec_out.get("prompt") or ""),
+            warning=warning,
+        )
 
-    for stage in pipeline:
+    # 无磁盘包（原纯 LLM 轨）仍可复用旧 snapshot 预取，但只把文件复制进
+    # 当前 run inputs，提示词统一由 manifest 注入函数生成。
+    if not pipeline:
+        try:
+            from .automation_runner import _try_snapshot_injection
+            from .snapshot import list_task_snapshots
+
+            _try_snapshot_injection(task, current_run_id)
+            for path in list_task_snapshots(task_id, current_run_id):
+                import_input_file(run_root, path, label="legacy_snapshot")
+        except Exception:
+            logger.debug("legacy snapshot prefetch/import skipped", exc_info=True)
+
+    for index, stage in enumerate(pipeline, 1):
         script_path = resolve_script(pkg, str(stage))
         result = run_script(
             str(script_path),
             {
                 "task_id": task_id,
                 "date": today,
-                "timeout_sec": timeout_sec,
+                "_runtime_timeout_sec": (
+                    judge_stage_timeout
+                    if judge_stage_timeout is not None
+                    and not _is_data_stage(str(stage))
+                    else timeout_sec
+                ),
                 "retry": retry,
                 "env": {
                     "MYFUND_TASK_DIR": pkg_dir,
                     "MYFUND_TASK_SNAPSHOT": json.dumps(snapshot, ensure_ascii=False),
                     "MYFUND_TASK_PARAMS": json.dumps(params, ensure_ascii=False),
+                    "MYFUND_DATA_PLAN": json.dumps(
+                        pkg.get("data_plan") or {}, ensure_ascii=False
+                    ),
+                    "MYFUND_RUN_WORKSPACE": str(run_root),
                 },
             },
         )
+        try:
+            record_stage_output(
+                run_root,
+                index=index,
+                stage=str(stage),
+                result=result,
+                input_stage=_is_data_stage(str(stage)),
+            )
+        except Exception as exc:
+            error = _summarize_error(f"阶段产物写入 manifest 失败: {exc}")
+            obs_stage_failed = str(stage)
+            return _finish("failed", error, notify=True)
         if not result.get("ok"):
             error = _summarize_error(str(result.get("error") or "脚本失败"))
             stage_name = str(stage)
@@ -1100,11 +1342,24 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                     f"{stage_name} 执行失败已降级备用源：{error[:200]}"
                 )
                 run_warning = snapshot["data_warning"]
+                error = None
                 _write_last_output(pkg_dir, snapshot)
+                record_stage_output(
+                    run_root,
+                    index=index,
+                    stage=f"{stage_name}:fallback",
+                    result={"ok": True, "data": fallback_quotes},
+                    input_stage=True,
+                )
                 continue
             _write_last_output(
                 pkg_dir, {**snapshot, "error": error, "stage": stage_name}
             )
+            legacy_failed = Path(pkg_dir) / ".last_output.json" if pkg_dir else None
+            if legacy_failed is not None and legacy_failed.is_file():
+                import_input_file(
+                    run_root, legacy_failed, label="legacy_last_output_failed"
+                )
             from .automation_policy import (
                 ai_explain_on_fail,
                 format_script_fail_error,
@@ -1121,8 +1376,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                     task=task,
                     extra_prompt=extra_prompt,
                     pkg=pkg,
-                    pkg_dir=pkg_dir,
-                    snapshot=snapshot,
+                    run_root=run_root,
                     stage=stage_name,
                     error=error,
                     uid=uid,
@@ -1136,105 +1390,161 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         _write_last_output(pkg_dir, snapshot)
 
     _write_last_output(pkg_dir, snapshot)
+    legacy_output = Path(pkg_dir) / ".last_output.json" if pkg_dir else None
+    if legacy_output is not None and legacy_output.is_file():
+        try:
+            import_input_file(run_root, legacy_output, label="legacy_last_output")
+        except Exception:
+            logger.debug("import .last_output.json skipped", exc_info=True)
 
-    hit = bool(snapshot.get("hit"))
-    if pkg.get("judge"):
-        judge_prompt = (
-            f"请根据数据快照判断条件是否命中。只输出一行 JSON："
-            f'{{"hit": true/false, "reason": "..."}}\n\n'
-            f"任务：{task.get('name') or ''}\n"
-            f"说明：{task.get('description') or ''}\n\n"
-            f"{_snapshot_hint(snapshot)}"
-        )
-        verdict = invoke_agent(judge_prompt, backend="flash", role="judge", user_id=uid)
-        _absorb_obs(verdict)
-        if verdict.get("ok") and verdict.get("answer"):
-            try:
-                judge_started_at = started_at or str(time.time())
-                charge_llm_result(
-                    uid,
-                    verdict,
-                    judge_prompt,
-                    ref_id=f"judge:{task_id}:{judge_started_at}",
-                )
-            except Exception:
-                logger.exception(
-                    "charge judge points failed task_id=%s user_id=%s", task_id, uid
-                )
-        parsed_hit = (
-            _parse_judge_hit(str(verdict.get("answer") or ""))
-            if verdict.get("ok")
-            else None
-        )
-        # judge 调用失败或判定无法解析：默认 failed；仅用户打开 ai_explain_on_fail 才召回 executor
-        if not verdict.get("ok") or parsed_hit is None:
-            from .automation_policy import ai_explain_on_fail, format_failed_notify
-
-            judge_raw = str(verdict.get("answer") or "")
-            if verdict.get("ok"):
-                error = _summarize_error(
-                    f"判定结果无法解析: {judge_raw[:200]}"
-                )
+    judge_config = pkg.get("judge")
+    judge_result: Optional[dict] = None
+    judge_raw = ""
+    judge_executed = False
+    if judge_config:
+        # v2 judge 是 Agent 前的确定性 pipeline stage。配置可指向脚本；旧包常写
+        # judge.py 但未复制该文件，此时兼容读取前序 compute stage 的 hit。
+        judge_stage = ""
+        if isinstance(judge_config, str):
+            judge_stage = judge_config.strip()
+        elif isinstance(judge_config, dict):
+            judge_stage = str(
+                judge_config.get("stage") or judge_config.get("script") or ""
+            ).strip()
+        judge_path = resolve_script(pkg, judge_stage) if judge_stage else None
+        if judge_path is not None and judge_path.is_file():
+            judge_executed = True
+            judge_exec = run_script(
+                str(judge_path),
+                {
+                    "task_id": task_id,
+                    "date": today,
+                    "_runtime_timeout_sec": judge_stage_timeout or timeout_sec,
+                    "retry": retry,
+                    "env": {
+                        "MYFUND_TASK_DIR": pkg_dir,
+                        "MYFUND_TASK_SNAPSHOT": json.dumps(
+                            snapshot, ensure_ascii=False
+                        ),
+                        "MYFUND_TASK_PARAMS": json.dumps(params, ensure_ascii=False),
+                        "MYFUND_DATA_PLAN": json.dumps(
+                            pkg.get("data_plan") or {}, ensure_ascii=False
+                        ),
+                        "MYFUND_RUN_WORKSPACE": str(run_root),
+                    },
+                },
+            )
+            record_stage_output(
+                run_root,
+                index=len(pipeline) + 1,
+                stage=judge_stage,
+                result=judge_exec,
+                input_stage=False,
+            )
+            judge_raw = json.dumps(judge_exec, ensure_ascii=False, default=str)
+            if judge_exec.get("ok"):
+                _merge_snapshot(snapshot, judge_exec.get("data"), judge_stage)
+                _write_last_output(pkg_dir, snapshot)
+                judge_result = _judge_result_from_payload(judge_exec)
             else:
-                error = _summarize_error(str(verdict.get("error") or "judge 失败"))
-            warning = (error or "")[:500]
-            obs_stage_failed = "judge"
-            if ai_explain_on_fail(task, pkg):
-                exec_out = _run_executor_after_judge_error(
-                    task=task,
-                    extra_prompt=extra_prompt,
-                    pkg=pkg,
-                    snapshot=snapshot,
-                    judge_error=error,
-                    judge_raw=judge_raw,
-                    uid=uid,
+                error = _summarize_error(
+                    str(judge_exec.get("error") or "judge stage 失败")
                 )
-                return _finish_from_executor(exec_out, warning)
-            return _finish("failed", format_failed_notify(error), notify=True)
-        if not parsed_hit:
-            return _finish(SILENT_STATUS, None, notify=False, warn=run_warning)
-        hit = True
+        if judge_result is None and not error and not judge_executed:
+            judge_result = _judge_result_from_payload(snapshot)
+            judge_raw = judge_raw or json.dumps(
+                snapshot, ensure_ascii=False, default=str
+            )
+    else:
+        judge_result = _judge_result_from_payload(snapshot)
 
-    if not hit:
+    if judge_result is None and judge_config:
+        from .automation_policy import ai_explain_on_fail, format_failed_notify
+
+        error = error or _summarize_error(f"判定结果无法解析: {judge_raw[:200]}")
+        warning = (error or "")[:500]
+        obs_stage_failed = "judge"
+        if ai_explain_on_fail(task, pkg):
+            exec_out = _run_executor_after_judge_error(
+                task=task,
+                extra_prompt=extra_prompt,
+                pkg=pkg,
+                run_root=run_root,
+                judge_error=error,
+                judge_raw=judge_raw,
+                uid=uid,
+            )
+            return _finish_from_executor(exec_out, warning)
+        return _finish("failed", format_failed_notify(error), notify=True)
+    if judge_result is None:
+        judge_result = {
+            "continue": True,
+            "reason": "任务未配置前置条件，继续执行 Task Agent",
+            "evidence": None,
+        }
+
+    record_judge_result(run_root, judge_result)
+    if not judge_result["continue"]:
         return _finish(SILENT_STATUS, None, notify=False, warn=run_warning)
 
-    if pkg.get("needs_harness"):
-        prompt = compose_final_prompt(task)
-        extra = (extra_prompt or "").strip()
-        if extra:
-            prompt = f"{prompt}\n\n{extra}"
-        prompt = f"{prompt}\n\n{_snapshot_hint(snapshot)}"
-        role = str(pkg.get("harness_role") or "executor")
-        result = invoke_agent(
-            prompt,
-            backend="flash",
-            role=role,
-            user_id=uid,
-            tools_allowlist=_executor_allowlist(pkg, task),
-            emit=(obs_spectrum or {}).get("emit") or "harness_rewrite",
-        )
-        _absorb_obs(result)
-        if not (result.get("ok") and result.get("answer")):
-            error = _summarize_error(str(result.get("error") or "无 answer"))
-            return _finish("failed", error, notify=True)
-        content = str(result["answer"])
-        if not _is_valid_output(content):
-            error = "执行未产出有效结论（数据链路超时或输出为过程占位说明），本次不推送成功摘要"
-            return _finish("failed", error, notify=True)
-        charge_result = result
-        charge_prompt = prompt
-        charge_answer = content
-    else:
-        content = _render_template(task, pkg, snapshot)
-
-    stem = f"{_safe_artifact_stem(task.get('name') or '任务')}_{_stamp(started)}"
-    try:
-        art = write_artifact(uid, stem, content, "md")
-        output_name = art.get("name") or f"{stem}.md"
-        output_path = art.get("path") or output_name
-        status = "success"
-    except Exception as exc:
-        error = _summarize_error(f"产物写入失败: {exc}")
+    prompt = compose_final_prompt(task)
+    extra = (extra_prompt or "").strip()
+    if extra:
+        prompt = f"{prompt}\n\n{extra}"
+    prompt = f"{prompt}\n\n{build_run_injection(run_root)}"
+    role = str(pkg.get("harness_role") or "executor")
+    agent_context = _agent_stage_context(run_root, task_id, current_run_id)
+    result = invoke_agent(
+        prompt,
+        role=role,
+        user_id=uid,
+        context=agent_context,
+        tools_allowlist=_executor_allowlist(pkg, task),
+    )
+    _absorb_obs(result)
+    if not (result.get("ok") and result.get("answer")):
+        error = _summarize_error(str(result.get("error") or "无 answer"))
         return _finish("failed", error, notify=True)
+    raw_content = str(result["answer"])
+    # ask_user / proposal 是 Agent 的交互终态，不属于最终报告，也不走
+    # distill/final gate。ask_user 优先，保持既有确认流程语义。
+    from .automation_runner import extract_ask_user, extract_proposal
 
-    return _finish(status, None, notify=True, warn=run_warning)
+    pending_ask = extract_ask_user(raw_content)
+    if pending_ask is not None:
+        return _finish(
+            "waiting_user",
+            None,
+            notify=False,
+            pending_question=str(pending_ask.get("question") or ""),
+            pending_choices=json.dumps(
+                pending_ask.get("choices") or [], ensure_ascii=False
+            ),
+        )
+    pending_task_proposal = extract_proposal(raw_content)
+    if pending_task_proposal is not None:
+        return _finish(
+            "waiting_proposal",
+            None,
+            notify=False,
+            pending_proposal=json.dumps(
+                pending_task_proposal, ensure_ascii=False
+            ),
+        )
+    content, report_error = _validate_or_distill_report(
+        raw_content,
+        prompt,
+        str(task.get("task_type") or ""),
+        uid,
+        run_root,
+        context=agent_context,
+    )
+    if report_error:
+        return _finish("failed", report_error, notify=True)
+    return _complete_report(
+        content,
+        raw_content=raw_content,
+        result=result,
+        prompt=prompt,
+        warning=run_warning,
+    )

@@ -41,10 +41,10 @@ import app.scheduler as sched  # noqa: E402
 class SpectrumPolicyTests(unittest.TestCase):
     def test_type_aliases(self):
         spec = resolve_spectrum(None, {"task_type": "W3_CONDITION"})
-        self.assertEqual(spec["emit"], "silent_if_miss")
-        self.assertEqual(spec["fetch"], "quote")
-        self.assertTrue(requires_task_package("W3_CONDITION"))
-        self.assertFalse(allows_llm_track("W3_CONDITION"))
+        self.assertEqual(spec["emit"], "harness_rewrite")
+        self.assertEqual(spec["fetch"], "none")
+        self.assertFalse(requires_task_package("W3_CONDITION"))
+        self.assertTrue(allows_llm_track("W3_CONDITION"))
         self.assertTrue(allows_llm_track("W2_WATCH_REASON"))
         self.assertFalse(requires_task_package("W2_WATCH_REASON"))
 
@@ -54,12 +54,12 @@ class SpectrumPolicyTests(unittest.TestCase):
             {"task_type": "W3_CONDITION"},
         )
         self.assertEqual(spec["emit"], "always_report")
-        self.assertEqual(spec["fetch"], "quote")
+        self.assertEqual(spec["fetch"], "none")
 
     def test_plan_ready(self):
         self.assertTrue(plan_is_ready({"planned": True}, "W3_CONDITION"))
-        self.assertTrue(plan_is_ready({"planned": False, "reason": "exists"}, "W3"))
-        self.assertTrue(
+        self.assertFalse(plan_is_ready({"planned": False, "reason": "exists"}, "W3"))
+        self.assertFalse(
             plan_is_ready({"planned": False, "reason": "harness"}, "W2_WATCH_REASON")
         )
         self.assertFalse(
@@ -74,10 +74,10 @@ class SpectrumPolicyTests(unittest.TestCase):
         )
 
     def test_budgets(self):
-        self.assertEqual(budget_for_emit("silent_if_miss"), (30.0, 4))
+        self.assertEqual(budget_for_emit("silent_if_miss"), (30.0, None))
         timeout, iters = budget_for_emit("harness_rewrite")
-        self.assertEqual(timeout, 180.0)
-        self.assertEqual(iters, 12)
+        self.assertIsNone(timeout)
+        self.assertIsNone(iters)
 
     def test_fail_copy(self):
         err = format_script_fail_error("fetch_quote.py", "行情接口超时", fallback_tried=True)
@@ -97,6 +97,7 @@ class SpectrumPolicyTests(unittest.TestCase):
         ):
             tools = executor_tools_for(**kwargs)
             self.assertEqual(tools, list(AUTOMATION_PROMPT_FETCH_TOOLS))
+            self.assertIn("read_run_file", tools)
             self.assertIn("read_snapshot_file", tools)
             self.assertIn("quote_a_realtime", tools)
             self.assertIn("news", tools)

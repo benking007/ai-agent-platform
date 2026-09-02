@@ -53,7 +53,7 @@ class ActionTextTest(unittest.IsolatedAsyncioTestCase):
     async def test_tool_event_uses_registry_label_without_正在(self):
         name = "agim_now"
         self.assertIn(name, TOOL_REGISTRY)
-        queue = [_tool_resp(name), _answer_resp("现在是工作日")]
+        queue = [_tool_resp(name), _answer_resp("## 结论\n现在是工作日")]
 
         async def fake_chat(_backend_key, _messages, **_kwargs):
             return queue.pop(0)
