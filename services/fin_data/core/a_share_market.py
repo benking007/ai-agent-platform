@@ -665,7 +665,9 @@ def _open_long_conn():
     import pymysql
     import pymysql.cursors
 
-    return pymysql.connect(
+    from core.db_connection import get_connection
+
+    return get_connection(
         host=DB_HOST,
         port=DB_PORT,
         user=DB_USER,

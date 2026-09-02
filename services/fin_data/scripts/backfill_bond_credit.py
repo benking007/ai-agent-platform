@@ -65,6 +65,7 @@ def last_weekdays(n: int, end: date | None = None) -> list[date]:
 
 def dl_xlsx(yc_def_id: str, wt: str) -> dict[float, float]:
     import urllib.request
+
     import openpyxl
 
     url = (
@@ -107,6 +108,7 @@ def main() -> int:
     import pymysql
     import pymysql.cursors
     from core.db_config import DB_PASSWORD
+    from core.db_connection import get_connection
 
     days = last_weekdays(max(int(args.days), 1))
     print(f"target {len(days)} weekdays {days[0]} ~ {days[-1]} × {len(CURVES)} curves")
@@ -120,7 +122,46 @@ def main() -> int:
         "`source`=VALUES(`source`), "
         "`collected_at`=VALUES(`collected_at`)"
     )
-    conn = pymysql.connect(
+    ok_days = 0
+    skip_holiday = 0
+    errors = 0
+    upserted = 0
+    payload: list[tuple] = []
+    t0 = time.time()
+    for i, d in enumerate(days):
+        wt = d.isoformat()
+        day_wrote = 0
+        day_empty = 0
+        for key, yc_id in CURVES:
+            try:
+                pts = dl_xlsx(yc_id, wt)
+            except Exception as exc:  # noqa: BLE001
+                errors += 1
+                print(f"{wt} {key}: ERR {exc}", flush=True)
+                time.sleep(0.4)
+                continue
+            if not pts:
+                day_empty += 1
+                time.sleep(0.25)
+                continue
+            for term, val in pts.items():
+                payload.append((wt, key, float(term), float(val), SOURCE, now))
+                upserted += 1
+                day_wrote += 1
+            time.sleep(0.25)
+        if day_wrote == 0:
+            skip_holiday += 1
+            print(f"{wt}: SKIP empty/holiday", flush=True)
+        else:
+            ok_days += 1
+        if (i + 1) % 5 == 0:
+            print(
+                f"fetch {i + 1}/{len(days)} ok_days={ok_days} "
+                f"skip={skip_holiday} err={errors} rows={upserted}",
+                flush=True,
+            )
+
+    conn = get_connection(
         host=DB_HOST,
         port=DB_PORT,
         user=DB_USER,
@@ -133,46 +174,10 @@ def main() -> int:
         read_timeout=60,
         write_timeout=60,
     )
-    ok_days = 0
-    skip_holiday = 0
-    errors = 0
-    upserted = 0
-    t0 = time.time()
     try:
         cur = conn.cursor()
-        for i, d in enumerate(days):
-            wt = d.isoformat()
-            day_wrote = 0
-            day_empty = 0
-            for key, yc_id in CURVES:
-                try:
-                    pts = dl_xlsx(yc_id, wt)
-                except Exception as exc:  # noqa: BLE001
-                    errors += 1
-                    print(f"{wt} {key}: ERR {exc}", flush=True)
-                    time.sleep(0.4)
-                    continue
-                if not pts:
-                    day_empty += 1
-                    time.sleep(0.25)
-                    continue
-                for term, val in pts.items():
-                    cur.execute(sql, (wt, key, float(term), float(val), SOURCE, now))
-                    upserted += 1
-                    day_wrote += 1
-                time.sleep(0.25)
-            if day_wrote == 0:
-                skip_holiday += 1
-                print(f"{wt}: SKIP empty/holiday", flush=True)
-            else:
-                ok_days += 1
-            if (i + 1) % 5 == 0:
-                conn.commit()
-                print(
-                    f"progress {i + 1}/{len(days)} ok_days={ok_days} "
-                    f"skip={skip_holiday} err={errors} rows={upserted}",
-                    flush=True,
-                )
+        if payload:
+            cur.executemany(sql, payload)
         conn.commit()
         cur.execute(
             "SELECT curve_type, COUNT(*) n, COUNT(DISTINCT trade_date) d "

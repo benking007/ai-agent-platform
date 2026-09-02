@@ -41,10 +41,18 @@ def get_sqlite_conn(path: str) -> sqlite3.Connection:
 
 
 def get_mysql_conn():
-    from core.db_config import DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, DB_CHARSET
     import pymysql
     import pymysql.cursors
-    return pymysql.connect(
+    from core.db_config import (
+        DB_CHARSET,
+        DB_HOST,
+        DB_NAME,
+        DB_PASSWORD,
+        DB_PORT,
+        DB_USER,
+    )
+    from core.db_connection import get_connection
+    return get_connection(
         host=DB_HOST, port=DB_PORT, user=DB_USER, password=DB_PASSWORD,
         database=DB_NAME, charset=DB_CHARSET,
         cursorclass=pymysql.cursors.DictCursor,

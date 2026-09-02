@@ -108,6 +108,9 @@ CREATE TABLE IF NOT EXISTS mirror_us_daily (
     vol REAL,
     amount REAL,
     vwap REAL,
+    source TEXT,
+    fetched_at TEXT,
+    as_of TEXT,
     cached_at TEXT DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (ts_code, trade_date)
 );

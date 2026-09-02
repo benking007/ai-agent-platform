@@ -31,8 +31,8 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pymysql
-from core.db_config import DB_HOST, DB_PORT, DB_USER, DB_NAME, DB_CHARSET
-
+from core.db_config import DB_CHARSET, DB_HOST, DB_NAME, DB_PORT, DB_USER
+from core.db_connection import get_connection
 
 # ── 时间字段类型 → cutoff 字符串（datetime → SQL 可比较的字面量） ─────
 
@@ -178,7 +178,7 @@ def main() -> int:
         print(f"[FATAL] {e}", file=sys.stderr)
         return 1
 
-    conn = pymysql.connect(
+    conn = get_connection(
         host=DB_HOST, port=DB_PORT, user=DB_USER, password=pw,
         database=DB_NAME, charset=DB_CHARSET, autocommit=False,
     )

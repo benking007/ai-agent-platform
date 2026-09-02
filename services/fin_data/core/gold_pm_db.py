@@ -474,6 +474,7 @@ def init_cot_table() -> None:
     """幂等建表。走裸 pymysql，避开 _adapt_sql 把 DATE 类型误加成 `DATE`。"""
     import pymysql
     import pymysql.cursors
+
     from core.db_config import (
         DB_CHARSET,
         DB_HOST,
@@ -482,8 +483,9 @@ def init_cot_table() -> None:
         DB_PORT,
         DB_USER,
     )
+    from core.db_connection import get_connection
 
-    raw = pymysql.connect(
+    raw = get_connection(
         host=DB_HOST,
         port=DB_PORT,
         user=DB_USER,

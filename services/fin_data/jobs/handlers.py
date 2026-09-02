@@ -4,24 +4,31 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import threading
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Callable, Optional
 
-from clients.tushare_client_pool import TushareSkillUnavailable, call as tushare_call
+from clients.tushare_client_pool import TushareSkillUnavailable
+from clients.tushare_client_pool import call as tushare_call
 from core.db_connection import get_connection
 from core.symbol_utils import SymbolError, parse_ts_code
 from jobs.job_manager import JobContext
 from jobs.rate_limit import (
-    backoff_sleep,
     is_permanent,
     is_rate_limit,
     min_interval,
     pace,
     rate_limit_summary,
+    record_global_rate_limit,
 )
+from jobs.tushare_global_limiter import GlobalAdaptiveLimiter
+from sync import tushare_financial_backfill as financial_backfill
+from sync.us_daily import sync_us_daily
 
 A_MARKETS = ("SH", "SZ", "BJ")
 CN_CAL_MARKET = "SH"
@@ -70,6 +77,39 @@ def _f(v: Any) -> Optional[float]:
     if math.isnan(x) or math.isinf(x):
         return None
     return x
+
+
+def _records_issue(
+    recs: list[dict],
+    start: str,
+    end: str,
+    label: str,
+    *,
+    exact_date: str | None = None,
+) -> str | None:
+    """校验响应非空且覆盖请求窗口，拒绝越界/陈旧数据。"""
+    if not recs:
+        return f"{label} empty"
+    dates: list[str] = []
+    for rec in recs:
+        if not isinstance(rec, dict):
+            return f"{label} invalid record: {rec!r}"
+        try:
+            dates.append(_to_ymd(rec.get("trade_date")))
+        except (TypeError, ValueError) as ex:
+            return f"{label} invalid trade_date: {ex}"
+    min_date, max_date = min(dates), max(dates)
+    if min_date < start or max_date > end:
+        return f"{label} out of window: {min_date}~{max_date}, expected {start}~{end}"
+    if max_date < end:
+        return f"{label} stale: latest={max_date}, expected>={end}"
+    if exact_date is not None and any(d != exact_date for d in dates):
+        return f"{label} mixed dates: expected={exact_date}, got={min_date}~{max_date}"
+    return None
+
+
+def _latest_record_date(recs: list[dict]) -> str:
+    return max(_to_ymd(rec.get("trade_date")) for rec in recs)
 
 
 def parse_ts_codes(params: dict[str, Any]) -> list[str]:
@@ -450,10 +490,12 @@ def _tushare_with_retry(ctx: JobContext, api_name: str, **kwargs: Any) -> Any:
             if is_rate_limit(ex) or isinstance(ex, TushareSkillUnavailable):
                 if hard_limit or attempt >= max_retry:
                     raise
-                sleep_s = backoff_sleep(attempt)
+                event = record_global_rate_limit(api_name, attempt, ex)
+                sleep_s = float(event["backoff_s"])
                 ctx.log(
                     f"限频/瞬时错误 {api_name} retry={attempt + 1}/{max_retry} "
-                    f"sleep={sleep_s:.1f}s err={ex}",
+                    f"rate={event['old_rate_per_min']:.0f}→"
+                    f"{event['new_rate_per_min']:.0f}/min sleep={sleep_s:.1f}s err={ex}",
                     "WARN",
                 )
                 time.sleep(sleep_s)
@@ -512,9 +554,9 @@ def _call_with_timeout(fn: Callable[..., Any], timeout_s: float, *args: Any) -> 
 
 def _yf_history(symbol: str, start: str, end: str) -> list[dict]:
     """yfinance 日线兜底（港美）。end 按闭区间，内部 +1 天。"""
-    from clients.web_quote_yf import normalize_symbol as yf_norm
-
     import yfinance as yf  # type: ignore
+
+    from clients.web_quote_yf import normalize_symbol as yf_norm
 
     parsed = parse_ts_code(symbol)
     yf_sym = yf_norm(parsed["symbol"], parsed["market"])
@@ -623,6 +665,7 @@ def _fetch_symbol_kline(
     bucket = market_bucket(symbol)
     api = {"A": "daily", "HK": "hk_daily", "US": "us_daily"}[bucket]
     code = tushare_code(symbol)
+    source_issue: Optional[str] = None
     try:
         df = _tushare_with_retry(
             ctx, api,
@@ -632,8 +675,12 @@ def _fetch_symbol_kline(
         )
         recs = df_to_records(df)
         if recs:
-            return recs
-        ctx.log(f"{api} {symbol} 空结果，尝试港美兜底", "WARN")
+            source_issue = _records_issue(recs, start, end, f"{api} {symbol}")
+            if source_issue is None:
+                return recs
+            ctx.log(f"{source_issue}，尝试港美兜底", "WARN")
+        else:
+            ctx.log(f"{api} {symbol} 空结果，尝试港美兜底", "WARN")
     except Exception as ex:  # noqa: BLE001
         if bucket == "A":
             failed.append(f"{symbol}:{ex}")
@@ -650,15 +697,23 @@ def _fetch_symbol_kline(
             try:
                 recs = _call_with_timeout(fn, 25.0, symbol, start, end)
                 if recs:
-                    ctx.log(f"{name} {symbol} recs={len(recs)}")
-                    return recs
-                errors.append(f"{name}:empty")
+                    issue = _records_issue(recs, start, end, f"{name} {symbol}")
+                    if issue is None:
+                        ctx.log(f"{name} {symbol} recs={len(recs)}")
+                        return recs
+                    errors.append(issue)
+                    ctx.log(issue, "WARN")
+                else:
+                    errors.append(f"{name}:empty")
             except Exception as yex:  # noqa: BLE001
                 errors.append(f"{name}:{yex}")
                 ctx.log(f"{name} {symbol} 失败: {yex}", "WARN")
         failed.append(f"{symbol}:{' | '.join(errors)}")
         ctx.log(f"{symbol} 港美兜底均失败", "ERROR")
         return []
+    failure = source_issue or f"{api} {symbol} empty"
+    failed.append(failure)
+    ctx.log(failure, "ERROR")
     return []
 
 
@@ -697,9 +752,28 @@ def _a_day_batch(
                 continue
         recs = kept
     stats["recs"] = len(recs)
+    issue = _records_issue(
+        recs,
+        trade_date,
+        trade_date,
+        f"A daily {trade_date}",
+        exact_date=trade_date,
+    )
+    if issue:
+        failed.append(issue)
+        ctx.log(issue, "ERROR")
+        return stats
+    failure_start = len(failed)
     payload = _map_recs(recs, cache, _row_from_tushare, failed)
-    stats["kline"] = _upsert_market_daily(payload)
-    ctx.log(f"A daily {trade_date} recs={len(recs)} wrote={stats['kline']}")
+    if len(failed) > failure_start or not payload:
+        failure = "; ".join(failed[failure_start:]) or f"A daily {trade_date}: no mappable rows"
+        if len(failed) == failure_start:
+            failed.append(failure)
+        ctx.log(failure, "ERROR")
+        return stats
+
+    basic_payload: list[tuple] = []
+    adj_payload: list[tuple] = []
 
     if want_basic:
         try:
@@ -714,11 +788,32 @@ def _a_day_batch(
                     except SymbolError:
                         continue
                 brecs = kept
-            stats["basic"] = _upsert_daily_basic(_map_recs(brecs, cache, _basic_row, failed))
-            ctx.log(f"A daily_basic {trade_date} recs={len(brecs)} wrote={stats['basic']}")
+            issue = _records_issue(
+                brecs,
+                trade_date,
+                trade_date,
+                f"A daily_basic {trade_date}",
+                exact_date=trade_date,
+            )
+            if issue:
+                failed.append(issue)
+                ctx.log(issue, "ERROR")
+                return stats
+            failure_start = len(failed)
+            basic_payload = _map_recs(brecs, cache, _basic_row, failed)
+            if len(failed) > failure_start or not basic_payload:
+                failure = (
+                    "; ".join(failed[failure_start:])
+                    or f"A daily_basic {trade_date}: no mappable rows"
+                )
+                if len(failed) == failure_start:
+                    failed.append(failure)
+                ctx.log(failure, "ERROR")
+                return stats
         except Exception as ex:  # noqa: BLE001
             ctx.log(f"daily_basic {trade_date} 失败: {ex}", "WARN")
             failed.append(f"daily_basic:{trade_date}:{ex}")
+            return stats
 
     if want_adj:
         try:
@@ -733,11 +828,42 @@ def _a_day_batch(
                     except SymbolError:
                         continue
                 arecs = kept
-            stats["adj"] = _upsert_adj_factor(_map_recs(arecs, cache, _adj_row, failed))
-            ctx.log(f"A adj_factor {trade_date} recs={len(arecs)} wrote={stats['adj']}")
+            issue = _records_issue(
+                arecs,
+                trade_date,
+                trade_date,
+                f"A adj_factor {trade_date}",
+                exact_date=trade_date,
+            )
+            if issue:
+                failed.append(issue)
+                ctx.log(issue, "ERROR")
+                return stats
+            failure_start = len(failed)
+            adj_payload = _map_recs(arecs, cache, _adj_row, failed)
+            if len(failed) > failure_start or not adj_payload:
+                failure = (
+                    "; ".join(failed[failure_start:])
+                    or f"A adj_factor {trade_date}: no mappable rows"
+                )
+                if len(failed) == failure_start:
+                    failed.append(failure)
+                ctx.log(failure, "ERROR")
+                return stats
         except Exception as ex:  # noqa: BLE001
             ctx.log(f"adj_factor {trade_date} 失败: {ex}", "WARN")
             failed.append(f"adj_factor:{trade_date}:{ex}")
+            return stats
+
+    # 所有需要的响应和映射都通过校验后才落库，失败批次不推进水位、不覆盖旧值。
+    stats["kline"] = _upsert_market_daily(payload)
+    ctx.log(f"A daily {trade_date} recs={len(recs)} wrote={stats['kline']}")
+    if want_basic:
+        stats["basic"] = _upsert_daily_basic(basic_payload)
+        ctx.log(f"A daily_basic {trade_date} recs={len(basic_payload)} wrote={stats['basic']}")
+    if want_adj:
+        stats["adj"] = _upsert_adj_factor(adj_payload)
+        ctx.log(f"A adj_factor {trade_date} recs={len(adj_payload)} wrote={stats['adj']}")
 
     return stats
 
@@ -747,9 +873,12 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
     symbols = parse_ts_codes(params)
     markets = parse_markets(params)
     want_basic, want_adj = _want_aux(params)
-    cursor = ctx.cursor() if isinstance(ctx.cursor(), dict) else {}
+    raw_cursor = ctx.cursor()
+    cursor = raw_cursor if isinstance(raw_cursor, dict) else {}
     last_done = cursor.get("last_trade_date") if cursor else None
     last_symbol = cursor.get("last_symbol") if cursor else None
+    run_start_last_done = last_done
+    run_start_last_symbol = last_symbol
 
     if mode == "incremental":
         start, end = incremental_window(params, cursor)
@@ -777,7 +906,8 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
         ctx.step("fetch_upsert", status="done", progress=100, details={"dates": 0})
         return "done"
 
-    failed: list[str] = list(cursor.get("failed") or []) if cursor else []
+    # failed 只记录本次执行的错误；游标里的历史诊断信息不能让修复后的重试再次失败。
+    failed: list[str] = []
     wrote_kline = int(cursor.get("upserted") or 0) if cursor else 0
     wrote_basic = 0
     wrote_adj = 0
@@ -835,13 +965,105 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                     return reason
                 iid = cache.get(sym) or _lookup_instrument_id(sym)
                 if iid is None:
-                    failed.append(sym)
-                    ctx.log(f"instruments 找不到 {sym}", "ERROR")
-                    continue
+                    failure = f"A {sym}: instruments 找不到"
+                    failed.append(failure)
+                    ctx.log(failure, "ERROR")
+                    ctx.save_cursor({
+                        "last_trade_date": run_start_last_done,
+                        "last_symbol": run_start_last_symbol,
+                        "upserted": wrote_kline,
+                        "failed": failed[-50:],
+                    })
+                    raise RuntimeError(failure)
+                failure_start = len(failed)
                 recs = _fetch_symbol_kline(ctx, sym, dates[0], dates[-1], failed)
-                wrote = _upsert_market_daily([_row_from_tushare(r, iid) for r in recs])
+                if len(failed) > failure_start or not recs:
+                    failure = "; ".join(failed[failure_start:]) or f"A {sym}: no usable data"
+                    ctx.save_cursor({
+                        "last_trade_date": run_start_last_done,
+                        "last_symbol": run_start_last_symbol,
+                        "upserted": wrote_kline,
+                        "failed": failed[-50:],
+                    })
+                    raise RuntimeError(failure)
+                try:
+                    kline_payload = [_row_from_tushare(r, iid) for r in recs]
+                except Exception as ex:
+                    failed.append(f"A {sym}: kline mapping failed: {ex}")
+                    ctx.log(f"A {sym} kline 映射失败: {ex}", "ERROR")
+                    ctx.save_cursor({
+                        "last_trade_date": run_start_last_done,
+                        "last_symbol": run_start_last_symbol,
+                        "upserted": wrote_kline,
+                        "failed": failed[-50:],
+                    })
+                    raise RuntimeError(failed[-1]) from ex
+
+                basic_payload: list[tuple] = []
+                adj_payload: list[tuple] = []
+                if want_basic or want_adj:
+                    code = tushare_code(sym)
+                    if want_basic:
+                        try:
+                            bdf = _tushare_with_retry(
+                                ctx, "daily_basic", ts_code=code,
+                                start_date=_to_yyyymmdd(dates[0]),
+                                end_date=_to_yyyymmdd(dates[-1]),
+                            )
+                            brecs = df_to_records(bdf)
+                            issue = _records_issue(
+                                brecs,
+                                dates[0],
+                                dates[-1],
+                                f"daily_basic {sym}",
+                            )
+                            if issue:
+                                failed.append(issue)
+                                ctx.log(issue, "WARN")
+                            else:
+                                basic_payload = [_basic_row(r, iid) for r in brecs]
+                        except Exception as ex:  # noqa: BLE001
+                            failed.append(f"daily_basic:{sym}:{ex}")
+                            ctx.log(f"daily_basic {sym} 失败: {ex}", "WARN")
+                    if want_adj and len(failed) == failure_start:
+                        try:
+                            adf = _tushare_with_retry(
+                                ctx, "adj_factor", ts_code=code,
+                                start_date=_to_yyyymmdd(dates[0]),
+                                end_date=_to_yyyymmdd(dates[-1]),
+                            )
+                            arecs = df_to_records(adf)
+                            issue = _records_issue(
+                                arecs,
+                                dates[0],
+                                dates[-1],
+                                f"adj_factor {sym}",
+                            )
+                            if issue:
+                                failed.append(issue)
+                                ctx.log(issue, "WARN")
+                            else:
+                                adj_payload = [_adj_row(r, iid) for r in arecs]
+                        except Exception as ex:  # noqa: BLE001
+                            failed.append(f"adj_factor:{sym}:{ex}")
+                            ctx.log(f"adj_factor {sym} 失败: {ex}", "WARN")
+                if len(failed) > failure_start:
+                    failure = "; ".join(failed[failure_start:])
+                    ctx.save_cursor({
+                        "last_trade_date": run_start_last_done,
+                        "last_symbol": run_start_last_symbol,
+                        "upserted": wrote_kline,
+                        "failed": failed[-50:],
+                    })
+                    raise RuntimeError(failure)
+                wrote = _upsert_market_daily(kline_payload)
                 wrote_kline += wrote
-                last_d = _to_ymd(recs[-1]["trade_date"]) if recs else (last_done or dates[-1])
+                if want_basic:
+                    wrote_basic += _upsert_daily_basic(basic_payload)
+                if want_adj:
+                    wrote_adj += _upsert_adj_factor(adj_payload)
+                last_d = _latest_record_date(recs)
+                ctx.log(f"A symbol {sym} recs={len(recs)} wrote={wrote}")
                 done += 1
                 ctx.progress(
                     done=min(done, units),
@@ -854,35 +1076,6 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                     },
                     processed_key=f"A:{sym}:{dates[0]}:{dates[-1]}",
                 )
-                ctx.log(f"A symbol {sym} recs={len(recs)} wrote={wrote}")
-                if want_basic or want_adj:
-                    code = tushare_code(sym)
-                    if want_basic:
-                        try:
-                            bdf = _tushare_with_retry(
-                                ctx, "daily_basic", ts_code=code,
-                                start_date=_to_yyyymmdd(dates[0]),
-                                end_date=_to_yyyymmdd(dates[-1]),
-                            )
-                            brecs = df_to_records(bdf)
-                            wrote_basic += _upsert_daily_basic([_basic_row(r, iid) for r in brecs])
-                            ctx.log(f"A daily_basic {sym} recs={len(brecs)}")
-                        except Exception as ex:  # noqa: BLE001
-                            failed.append(f"daily_basic:{sym}:{ex}")
-                            ctx.log(f"daily_basic {sym} 失败: {ex}", "WARN")
-                    if want_adj:
-                        try:
-                            adf = _tushare_with_retry(
-                                ctx, "adj_factor", ts_code=code,
-                                start_date=_to_yyyymmdd(dates[0]),
-                                end_date=_to_yyyymmdd(dates[-1]),
-                            )
-                            arecs = df_to_records(adf)
-                            wrote_adj += _upsert_adj_factor([_adj_row(r, iid) for r in arecs])
-                            ctx.log(f"A adj_factor {sym} recs={len(arecs)}")
-                        except Exception as ex:  # noqa: BLE001
-                            failed.append(f"adj_factor:{sym}:{ex}")
-                            ctx.log(f"adj_factor {sym} 失败: {ex}", "WARN")
                 ctx.heartbeat()
         else:
             for i, d in enumerate(dates):
@@ -894,7 +1087,17 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                         "failed": failed[-50:],
                     })
                     return reason
+                failure_start = len(failed)
                 stats = _a_day_batch(ctx, d, cache, want_basic, want_adj, failed)
+                if len(failed) > failure_start:
+                    failure = "; ".join(failed[failure_start:])
+                    ctx.save_cursor({
+                        "last_trade_date": run_start_last_done,
+                        "last_symbol": run_start_last_symbol,
+                        "upserted": wrote_kline,
+                        "failed": failed[-50:],
+                    })
+                    raise RuntimeError(failure)
                 wrote_kline += stats["kline"]
                 wrote_basic += stats["basic"]
                 wrote_adj += stats["adj"]
@@ -934,13 +1137,68 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                 return reason
             iid = _lookup_instrument_id(sym)
             if iid is None:
-                failed.append(sym)
-                ctx.log(f"instruments 找不到 {sym}", "ERROR")
-                continue
-            recs = _fetch_symbol_kline(ctx, sym, dates[0], dates[-1], failed)
-            wrote = _upsert_market_daily([_row_from_tushare(r, iid) for r in recs])
+                failure = f"{bucket} {sym}: instruments 找不到"
+                failed.append(failure)
+                ctx.log(failure, "ERROR")
+                ctx.save_cursor({
+                    "last_trade_date": run_start_last_done,
+                    "last_symbol": run_start_last_symbol,
+                    "market": bucket,
+                    "upserted": wrote_kline,
+                    "failed": failed[-50:],
+                })
+                raise RuntimeError(failure)
+            if bucket == "US":
+                try:
+                    result = sync_us_daily(
+                        sym,
+                        iid,
+                        start_date=(
+                            dates[0]
+                            if mode != "incremental" or params.get("start_date")
+                            else None
+                        ),
+                        fallback_start=dates[0],
+                        end_date=dates[-1],
+                        log=lambda message: ctx.log(message),
+                    )
+                except Exception as ex:
+                    failure = f"US {sym}: {ex}"
+                    failed.append(failure)
+                    ctx.log(failure, "ERROR")
+                    ctx.save_cursor({
+                        "last_trade_date": run_start_last_done,
+                        "last_symbol": run_start_last_symbol,
+                        "market": bucket,
+                        "upserted": wrote_kline,
+                        "failed": failed[-50:],
+                    })
+                    raise RuntimeError(failure) from ex
+                wrote = result.canonical_written
+                last_d = result.last_complete_date
+                processed_start = result.start_date
+                ctx.log(
+                    f"US {sym} source={result.source} recs={result.rows_in} "
+                    f"canonical={result.canonical_written} mirror={result.mirror_written} "
+                    f"watermark={result.watermark_advanced}"
+                )
+            else:
+                failure_start = len(failed)
+                recs = _fetch_symbol_kline(ctx, sym, dates[0], dates[-1], failed)
+                if len(failed) > failure_start or not recs:
+                    failure = "; ".join(failed[failure_start:]) or f"{bucket} {sym}: no usable data"
+                    ctx.save_cursor({
+                        "last_trade_date": run_start_last_done,
+                        "last_symbol": run_start_last_symbol,
+                        "market": bucket,
+                        "upserted": wrote_kline,
+                        "failed": failed[-50:],
+                    })
+                    raise RuntimeError(failure)
+                wrote = _upsert_market_daily([_row_from_tushare(r, iid) for r in recs])
+                last_d = _latest_record_date(recs)
+                processed_start = dates[0]
             wrote_kline += wrote
-            last_d = _to_ymd(recs[-1]["trade_date"]) if recs else (last_done or dates[-1])
             last_done = last_d
             done += 1
             ctx.progress(
@@ -953,9 +1211,10 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                     "upserted": wrote_kline,
                     "failed": failed[-50:],
                 },
-                processed_key=f"{bucket}:{sym}:{dates[0]}:{dates[-1]}",
+                processed_key=f"{bucket}:{sym}:{processed_start}:{dates[-1]}",
             )
-            ctx.log(f"{bucket} {sym} recs={len(recs)} wrote={wrote}")
+            if bucket != "US":
+                ctx.log(f"{bucket} {sym} recs={len(recs)} wrote={wrote}")
             ctx.heartbeat()
         return None
 
@@ -977,7 +1236,7 @@ def _run_kline_job(ctx: JobContext, *, mode: str) -> str:
                 uniq.append(x)
         failed = uniq
         ctx.log(f"失败摘要 n={len(failed)} sample={failed[:8]}", "WARN")
-        ctx.job["error"] = f"partial_fail n={len(failed)}: {'; '.join(failed[:12])}"[:4000]
+        raise RuntimeError(f"partial_fail n={len(failed)}: {'; '.join(failed[:12])}"[:4000])
 
     ctx.progress(
         done=units,
@@ -1032,6 +1291,211 @@ def full_build_daily_kline(ctx: JobContext) -> str:
     ctx.job["params"] = params
     ctx.log(f"full_build 转 backfill {params['start_date']}~{params['end_date']}")
     return backfill_daily_kline(ctx)
+
+
+def _financial_codes(raw: Any) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        values = raw.split(",")
+    elif isinstance(raw, (list, tuple)):
+        values = raw
+    else:
+        values = (raw,)
+    return tuple(str(value).strip().upper() for value in values if str(value).strip())
+
+
+def _financial_universe_hash(instruments: list[Any]) -> str:
+    payload = [
+        [item.instrument_id, item.market, item.upstream_code] for item in instruments
+    ]
+    return hashlib.sha256(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _financial_cooperative_sleep(ctx: JobContext, seconds: float) -> None:
+    remaining = max(0.0, float(seconds))
+    while remaining > 0:
+        chunk = min(5.0, remaining)
+        time.sleep(chunk)
+        remaining -= chunk
+        ctx.heartbeat()
+        status = ctx.should_yield()
+        if status:
+            raise financial_backfill.BackfillControlYield(status)
+
+
+def tushare_financial_backfill(ctx: JobContext) -> str:
+    """HK/US finance parent handler with resumable 100-symbol micro-shards."""
+    params = dict(ctx.params())
+    mode = str(params.get("mode") or "full")
+    if mode not in {"dry-run", "pilot", "full"}:
+        raise ValueError("mode must be dry-run, pilot, or full")
+    confirm = params.get("confirm") or params.get("confirm_production_write")
+    if mode == "pilot" and confirm != "PILOT":
+        raise ValueError("pilot requires confirm=PILOT")
+    if mode == "full" and confirm != "FULL":
+        raise ValueError("full requires confirm=FULL")
+    financial_backfill.require_mysql_production("jobs.tushare_financial_backfill")
+
+    requested_phase = str(params.get("phase") or "all").lower()
+    if requested_phase == "all":
+        phases = financial_backfill.PHASE_ORDER
+    elif requested_phase in financial_backfill.PHASES:
+        phases = (requested_phase,)
+    else:
+        raise ValueError(f"unknown financial phase: {requested_phase}")
+    micro_shard_size = int(
+        params.get("micro_shard_size")
+        or financial_backfill.DEFAULT_MICRO_SHARD_SIZE
+    )
+    if micro_shard_size <= 0:
+        raise ValueError("micro_shard_size must be positive")
+    rate_per_min = float(
+        params.get("rate_per_min")
+        or financial_backfill.DEFAULT_FINANCE_RATE_PER_MIN
+    )
+    start_date = str(params.get("start") or params.get("start_date") or financial_backfill.DEFAULT_START)
+    end_date = str(params.get("end") or params.get("end_date") or financial_backfill.DEFAULT_END)
+
+    markets = {financial_backfill.PHASES[phase][0] for phase in phases}
+    instruments_by_market: dict[str, list[Any]] = {}
+    for market in sorted(markets):
+        default_limit = None
+        if mode == "dry-run":
+            default_limit = 3
+        elif mode == "pilot":
+            default_limit = 20 if market == "HK" else 50
+        limit = params.get(f"{market.lower()}_limit", default_limit)
+        codes = _financial_codes(params.get(f"symbols_{market.lower()}"))
+        if codes is None and mode == "dry-run":
+            codes = financial_backfill.DRY_RUN_CODES[market]
+        elif codes is None and mode == "pilot":
+            codes = financial_backfill.PILOT_CODES[market]
+        instruments_by_market[market] = financial_backfill.load_instruments(
+            market=market,
+            codes=codes,
+            limit=int(limit) if limit is not None else None,
+        )
+
+    all_instruments = [
+        instrument
+        for market in sorted(instruments_by_market)
+        for instrument in instruments_by_market[market]
+    ]
+    universe_hash = _financial_universe_hash(all_instruments)
+    shards = list(
+        financial_backfill.iter_phase_micro_shards(
+            instruments_by_market,
+            phases=phases,
+            micro_shard_size=micro_shard_size,
+        )
+    )
+    cursor = ctx.cursor() if isinstance(ctx.cursor(), dict) else {}
+    if cursor.get("universe_hash") and cursor["universe_hash"] != universe_hash:
+        raise RuntimeError("financial universe changed; refusing unsafe cursor resume")
+    completed_phase = cursor.get("phase")
+    completed_shard = int(cursor.get("shard_no", -1))
+    run_id = str(params.get("run_id") or cursor.get("run_id") or f"job-{ctx.job_id}")
+    manifest_dir = Path(
+        str(
+            params.get("manifest_dir")
+            or "/root/.fin-data/tushare-financial-manifests"
+        )
+    )
+    writers: dict[str, Any] = {}
+    limiter = GlobalAdaptiveLimiter(
+        rate_per_min=rate_per_min,
+        sleep=lambda seconds: _financial_cooperative_sleep(ctx, seconds),
+    )
+    phase_indexes = {phase: index for index, phase in enumerate(phases)}
+    completed_phase_index = phase_indexes.get(completed_phase, -1)
+    succeeded = int(cursor.get("succeeded") or 0)
+    failed = int(cursor.get("failed") or 0)
+
+    ctx.step("financial_backfill", status="running", progress=0)
+    ctx.log(
+        f"financial backfill run={run_id} phases={list(phases)} "
+        f"shards={len(shards)} micro={micro_shard_size} rate={rate_per_min:.0f}/min "
+        f"universe_hash={universe_hash}"
+    )
+    for done_index, shard in enumerate(shards):
+        phase_index = phase_indexes[shard.phase]
+        if phase_index < completed_phase_index or (
+            phase_index == completed_phase_index and shard.shard_no <= completed_shard
+        ):
+            continue
+        status = ctx.should_yield()
+        if status:
+            return status
+        writer = None
+        if mode != "dry-run":
+            writer = writers.get(shard.phase)
+            if writer is None:
+                writer = financial_backfill.RepairManifestWriter(
+                    manifest_dir / f"{run_id}.{shard.phase}.jsonl",
+                    run_id=run_id,
+                )
+                writers[shard.phase] = writer
+        shard_id = f"{shard.phase}-{shard.shard_no:05d}"
+        report = financial_backfill.run_backfill(
+            shard.instruments,
+            start_date=start_date,
+            end_date=end_date,
+            dry_run=mode == "dry-run",
+            rate_per_min=rate_per_min,
+            replay=bool(params.get("idempotency_replay")),
+            endpoints=shard.endpoints,
+            limiter=limiter,
+            rate_limit_retries=int(
+                params.get("rate_limit_retries")
+                or financial_backfill.DEFAULT_RATE_LIMIT_RETRIES
+            ),
+            manifest_writer=writer,
+            shard_id=shard_id,
+            should_yield=ctx.should_yield,
+            heartbeat=ctx.heartbeat,
+            log=lambda message: ctx.log(message),
+        )
+        if report.get("yielded"):
+            return str(report["yielded"])
+        succeeded += int(report["watermarks_advanced"])
+        failed += int(report["failure_count"])
+        last_instrument_id = (
+            shard.instruments[-1].instrument_id if shard.instruments else None
+        )
+        shard_cursor = {
+            "run_id": run_id,
+            "dataset": shard.phase,
+            "phase": shard.phase,
+            "market": shard.market,
+            "universe_hash": universe_hash,
+            "shard_no": shard.shard_no,
+            "last_instrument_id": last_instrument_id,
+            "succeeded": succeeded,
+            "failed": failed,
+            "rate_limit_events": len(report["rate_limit_events"]),
+        }
+        ctx.progress(
+            done=done_index + 1,
+            total=len(shards),
+            cursor=shard_cursor,
+            processed_key=shard_id,
+        )
+        ctx.log(
+            f"shard={shard_id} instruments={len(shard.instruments)} "
+            f"watermarks={report['watermarks_advanced']} "
+            f"failures={report['failure_count']} "
+            f"rate_events={len(report['rate_limit_events'])}"
+        )
+    ctx.step(
+        "financial_backfill",
+        status="done",
+        progress=100,
+        details={"run_id": run_id, "succeeded": succeeded, "failed": failed},
+    )
+    return "done"
 
 
 def refresh_snapshot(ctx: JobContext) -> str:

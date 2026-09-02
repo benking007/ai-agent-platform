@@ -283,6 +283,7 @@ def main() -> int:
     import pymysql
     import pymysql.cursors
     from core.db_config import DB_PASSWORD
+    from core.db_connection import get_connection
 
     now = datetime.now(BJ_TZ).replace(tzinfo=None)
     errors: list[str] = []
@@ -303,7 +304,7 @@ def main() -> int:
             etf_by_symbol[symbol] = rows
             print(f"  etf {symbol}: {len(rows)} bars")
 
-    conn = pymysql.connect(
+    conn = get_connection(
         host=DB_HOST,
         port=DB_PORT,
         user=DB_USER,

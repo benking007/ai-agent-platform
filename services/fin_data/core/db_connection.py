@@ -13,10 +13,14 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import sqlite3
 import threading
-from typing import Any, Optional
+import time
+from collections import defaultdict, deque
+from collections.abc import Callable
+from typing import Any
 
 from core.db_config import (
     DB_CHARSET,
@@ -186,12 +190,22 @@ class _MySQLCursorWrapper:
 
 
 class _MySQLConnectionWrapper:
-    """包装 pymysql 连接，自动适配 SQLite 风格的 SQL。"""
+    """一次 MySQL checkout 的租约；close() 将底层连接归还到池。"""
 
-    def __init__(self, conn, pooled: bool = False):
+    def __init__(
+        self,
+        conn,
+        pool: MySQLConnectionPool,
+        profile: tuple[int, int, int],
+        *,
+        adapt_sql: bool = True,
+    ):
         self._conn = conn
-        # 池化连接：close() 不真关，只清理未提交的事务（保持下次可用）
-        self._pooled = pooled
+        self._pool = pool
+        self._profile = profile
+        self._adapt_sql = adapt_sql
+        self._closed = False
+        self._cursors: list[Any] = []
 
     def execute(self, sql: str, params: Any = None) -> Any:
         # 复用 cursor wrapper，保证返回对象继续走 _adapt_sql
@@ -247,31 +261,33 @@ class _MySQLConnectionWrapper:
         self._conn.rollback()
 
     def close(self):
-        if self._pooled:
-            # 池化连接不真关，回滚掉可能残留的事务后交还线程本地缓存
-            try:
-                self._conn.rollback()
-            except Exception:
-                # 连接坏了 —— 从缓存剔除，下次 get_connection 会重建
-                try:
-                    del _conn_local.conn
-                except Exception:
-                    pass
-                try:
-                    self._conn.close()
-                except Exception:
-                    pass
+        if self._closed:
             return
-        self._conn.close()
+        self._closed = True
+        for cursor in self._cursors:
+            try:
+                cursor.close()
+            except Exception:  # noqa: BLE001, S110
+                pass
+        self._cursors.clear()
+        self._pool.return_connection(self._conn, self._profile)
 
     def cursor(self):
-        return _MySQLCursorWrapper(self._conn.cursor())
+        raw_cursor = self._conn.cursor()
+        self._cursors.append(raw_cursor)
+        if self._adapt_sql:
+            return _MySQLCursorWrapper(raw_cursor)
+        return raw_cursor
+
+    def __getattr__(self, name):
+        # 兼容历史裸 PyMySQL 调用使用的少量连接属性/方法。
+        return getattr(self._conn, name)
 
     def __enter__(self):
         return self
 
     def __exit__(self, *args):
-        self._conn.close()
+        self.close()
 
 
 class _SQLiteConnectionWrapper:
@@ -317,7 +333,10 @@ class _SQLiteConnectionWrapper:
         return self
 
     def __exit__(self, *args):
-        self._conn.__exit__(*args)
+        try:
+            self._conn.__exit__(*args)
+        finally:
+            self._conn.close()
 
 
 class _SQLiteCursorWrapper:
@@ -360,16 +379,198 @@ class _SQLiteCursorWrapper:
 
 # ---------- 公共接口 ----------
 
-# 线程级 MySQL 连接缓存：每个线程复用一个长连接，省掉远程 RDS 的重复建连
-# （TCP + TLS + auth 往返）开销。close() 不真关，rollback 后回池；坏连接
-# 自动剔除下次 get_connection 会重建。使用 threading.local 避免多线程共享
-# 同一个 pymysql 连接造成协议状态混乱。
-_conn_local = threading.local()
+# 有界池参数按进程读取。同一套代码可在 Web / 同步进程的环境文件中分别配置。
+MYSQL_POOL_MAX_SIZE = max(1, int(os.environ.get("FIN_DATA_DB_POOL_MAX_SIZE", "8")))
+MYSQL_POOL_CHECKOUT_TIMEOUT = max(
+    0.1, float(os.environ.get("FIN_DATA_DB_POOL_CHECKOUT_TIMEOUT", "30"))
+)
+MYSQL_CONNECT_TIMEOUT = max(1, int(os.environ.get("FIN_DATA_DB_CONNECT_TIMEOUT", "10")))
+MYSQL_READ_TIMEOUT = max(1, int(os.environ.get("FIN_DATA_DB_READ_TIMEOUT", "30")))
+MYSQL_WRITE_TIMEOUT = max(1, int(os.environ.get("FIN_DATA_DB_WRITE_TIMEOUT", "30")))
 
 
-def _open_mysql_raw():
+class MySQLConnectionPool:
+    """线程安全、有界、支持不同超时 profile 的进程内 MySQL 连接池。"""
+
+    def __init__(
+        self,
+        factory: Callable[[tuple[int, int, int]], Any],
+        *,
+        max_size: int = MYSQL_POOL_MAX_SIZE,
+        checkout_timeout: float = MYSQL_POOL_CHECKOUT_TIMEOUT,
+    ) -> None:
+        if max_size < 1:
+            raise ValueError("max_size must be at least 1")
+        if checkout_timeout <= 0:
+            raise ValueError("checkout_timeout must be positive")
+        self._factory = factory
+        self.max_size = max_size
+        self.checkout_timeout = checkout_timeout
+        self._condition = threading.Condition()
+        self._idle: dict[tuple[int, int, int], deque[Any]] = defaultdict(deque)
+        self._all: dict[int, Any] = {}
+        self._checked_out: set[int] = set()
+        self._creating = 0
+        self._closed = False
+        self._pid = os.getpid()
+
+    @property
+    def total_count(self) -> int:
+        with self._condition:
+            return len(self._all) + self._creating
+
+    @property
+    def idle_count(self) -> int:
+        with self._condition:
+            return sum(len(items) for items in self._idle.values())
+
+    @property
+    def checked_out_count(self) -> int:
+        with self._condition:
+            return len(self._checked_out)
+
+    def _reset_after_fork_locked(self) -> list[Any]:
+        current_pid = os.getpid()
+        if current_pid == self._pid:
+            return []
+        inherited = list(self._all.values())
+        self._idle.clear()
+        self._all.clear()
+        self._checked_out.clear()
+        self._creating = 0
+        self._closed = False
+        self._pid = current_pid
+        return inherited
+
+    @staticmethod
+    def _close_raw(conn: Any) -> None:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+    @staticmethod
+    def _is_healthy(conn: Any) -> bool:
+        try:
+            conn.ping(reconnect=False)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _discard(self, conn: Any) -> None:
+        with self._condition:
+            conn_id = id(conn)
+            self._all.pop(conn_id, None)
+            self._checked_out.discard(conn_id)
+            self._condition.notify()
+        self._close_raw(conn)
+
+    def checkout(self, profile: tuple[int, int, int]) -> Any:
+        deadline = time.monotonic() + self.checkout_timeout
+        while True:
+            inherited: list[Any] = []
+            evicted = None
+            create = False
+            conn = None
+            with self._condition:
+                inherited = self._reset_after_fork_locked()
+                if self._closed:
+                    raise RuntimeError("MySQL connection pool is closed")
+                idle_for_profile = self._idle.get(profile)
+                if idle_for_profile:
+                    conn = idle_for_profile.pop()
+                    self._checked_out.add(id(conn))
+                elif len(self._all) + self._creating < self.max_size:
+                    self._creating += 1
+                    create = True
+                else:
+                    # 池满但有其他 timeout profile 的空闲连接时，先回收再创建。
+                    for idle_items in self._idle.values():
+                        if idle_items:
+                            evicted = idle_items.pop()
+                            self._all.pop(id(evicted), None)
+                            break
+                    if evicted is None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            message = (
+                                "MySQL connection pool exhausted "
+                                f"(max_size={self.max_size})"
+                            )
+                            raise TimeoutError(message)
+                        self._condition.wait(remaining)
+            for inherited_conn in inherited:
+                self._close_raw(inherited_conn)
+            if evicted is not None:
+                self._close_raw(evicted)
+                continue
+            if conn is not None:
+                if self._is_healthy(conn):
+                    return conn
+                self._discard(conn)
+                continue
+            if create:
+                try:
+                    conn = self._factory(profile)
+                except Exception:
+                    with self._condition:
+                        self._creating -= 1
+                        self._condition.notify()
+                    raise
+                with self._condition:
+                    self._creating -= 1
+                    if self._closed:
+                        self._condition.notify()
+                    else:
+                        self._all[id(conn)] = conn
+                        self._checked_out.add(id(conn))
+                        self._condition.notify()
+                        return conn
+                self._close_raw(conn)
+                raise RuntimeError("MySQL connection pool closed during checkout")
+
+    def return_connection(self, conn: Any, profile: tuple[int, int, int]) -> None:
+        conn_id = id(conn)
+        with self._condition:
+            if conn_id not in self._checked_out:
+                return
+        try:
+            # 每次归还都清掉调用方可能遗漏的事务，禁止事务跨 checkout 泄漏。
+            conn.rollback()
+        except Exception:
+            self._discard(conn)
+            return
+        close_instead = False
+        with self._condition:
+            self._checked_out.discard(conn_id)
+            if self._closed or conn_id not in self._all:
+                self._all.pop(conn_id, None)
+                close_instead = True
+            else:
+                self._idle[profile].append(conn)
+            self._condition.notify()
+        if close_instead:
+            self._close_raw(conn)
+
+    def close(self) -> None:
+        with self._condition:
+            if self._closed:
+                return
+            self._closed = True
+            connections = list(self._all.values())
+            self._idle.clear()
+            self._all.clear()
+            self._checked_out.clear()
+            self._condition.notify_all()
+        for conn in connections:
+            self._close_raw(conn)
+
+
+def _open_mysql_raw(profile: tuple[int, int, int]):
     import pymysql
     import pymysql.cursors
+
+    connect_timeout, read_timeout, write_timeout = profile
     return pymysql.connect(
         host=DB_HOST,
         port=DB_PORT,
@@ -379,38 +580,90 @@ def _open_mysql_raw():
         charset=DB_CHARSET,
         cursorclass=pymysql.cursors.DictCursor,
         autocommit=False,
-        connect_timeout=10,
-        read_timeout=30,
-        write_timeout=30,
+        connect_timeout=connect_timeout,
+        read_timeout=read_timeout,
+        write_timeout=write_timeout,
     )
 
 
-def get_connection(db_path: Optional[str] = None, *, check_same_thread: bool = True):
+_mysql_pool = MySQLConnectionPool(_open_mysql_raw)
+atexit.register(_mysql_pool.close)
+
+
+def close_connection_pool() -> None:
+    """关闭进程内池中的全部连接；正常退出时也会由 atexit 调用。"""
+    _mysql_pool.close()
+
+
+def get_connection(
+    db_path: str | None = None,
+    *,
+    check_same_thread: bool = True,
+    connect_timeout: int | None = None,
+    read_timeout: int | None = None,
+    write_timeout: int | None = None,
+    adapt_sql: bool | None = None,
+    **legacy_mysql_options: Any,
+):
     """
     获取数据库连接。
 
-    MySQL 模式：返回 pymysql 连接（DictCursor），SQL 用 %s 占位符；
-                 使用线程级连接池，close() 不真关只清事务。
+    MySQL 模式：从进程内有界池 checkout；close()/with 退出时回滚并归还。
     SQLite 模式：返回包装后的 sqlite3 连接，自动将 %s 转为 ?。
+
+    legacy_mysql_options 仅用于兼容正在收口的旧脚本参数；配置必须与
+    core.db_config 一致，实际建连仍只会由本模块的池工厂完成。
     """
     if is_mysql() and db_path is None:
-        conn = getattr(_conn_local, "conn", None)
-        if conn is None:
-            conn = _open_mysql_raw()
-            _conn_local.conn = conn
-        else:
-            # 长连接可能被 RDS 因 wait_timeout / 网络波动断开，ping 保活
-            try:
-                conn.ping(reconnect=True)
-            except Exception:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-                conn = _open_mysql_raw()
-                _conn_local.conn = conn
-        return _MySQLConnectionWrapper(conn, pooled=True)
+        expected_options = {
+            "host": DB_HOST,
+            "port": DB_PORT,
+            "user": DB_USER,
+            "password": DB_PASSWORD,
+            "database": DB_NAME,
+            "charset": DB_CHARSET,
+            "autocommit": False,
+        }
+        unsupported = (
+            set(legacy_mysql_options) - set(expected_options) - {"cursorclass"}
+        )
+        if unsupported:
+            raise TypeError(
+                f"unsupported MySQL connection options: {sorted(unsupported)}"
+            )
+        mismatched = {
+            key: value
+            for key, value in legacy_mysql_options.items()
+            if key in expected_options and value != expected_options[key]
+        }
+        if mismatched:
+            raise ValueError(
+                "pooled MySQL connections must use core.db_config; mismatched options: "
+                f"{sorted(mismatched)}"
+            )
+        profile = (
+            max(1, int(connect_timeout or MYSQL_CONNECT_TIMEOUT)),
+            max(1, int(read_timeout or MYSQL_READ_TIMEOUT)),
+            max(1, int(write_timeout or MYSQL_WRITE_TIMEOUT)),
+        )
+        conn = _mysql_pool.checkout(profile)
+        # 旧的裸 PyMySQL 调用都显式传 cursorclass；迁池期间保留其原始 SQL
+        # 行为，避免 migration DDL 被兼容层改写。新调用默认走 SQL 适配。
+        should_adapt_sql = not legacy_mysql_options if adapt_sql is None else adapt_sql
+        return _MySQLConnectionWrapper(
+            conn,
+            _mysql_pool,
+            profile,
+            adapt_sql=should_adapt_sql,
+        )
     else:
+        if legacy_mysql_options or any(
+            value is not None
+            for value in (connect_timeout, read_timeout, write_timeout)
+        ):
+            raise TypeError(
+                "MySQL connection options cannot be used for a SQLite connection"
+            )
         path = db_path or DB_SQLITE_PATH
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         conn = sqlite3.connect(path, timeout=15, check_same_thread=check_same_thread)

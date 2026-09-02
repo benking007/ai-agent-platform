@@ -96,8 +96,9 @@ def connect():
         DB_PORT,
         DB_USER,
     )
+    from core.db_connection import get_connection
 
-    return pymysql.connect(
+    return get_connection(
         host=DB_HOST,
         port=DB_PORT,
         user=DB_USER,
@@ -339,6 +340,16 @@ def main() -> int:
     deadline = time.time() + args.timeout
     t0 = time.time()
 
+    log("== 探测/拉取 hk_basic ==")
+    hk_src, hk_rows, hk_note = fetch_hk(deadline)
+    log(f"  source={hk_src or 'NONE'} rows={len(hk_rows)} note={hk_note}")
+    hk_payload = build_payload(hk_rows, "HK")
+
+    log("== 探测/拉取 us_basic ==")
+    us_src, us_rows, us_note = fetch_us(deadline)
+    log(f"  source={us_src or 'NONE'} rows={len(us_rows)} note={us_note}")
+    us_payload = build_payload(us_rows, "US")
+
     conn = connect()
     cur = conn.cursor()
     try:
@@ -346,17 +357,9 @@ def main() -> int:
         log(f"补全前: {before}")
         log(f"抽查前: {spot(cur, ['00700.HK', 'AAPL.US'])}")
 
-        log("== 探测/拉取 hk_basic ==")
-        hk_src, hk_rows, hk_note = fetch_hk(deadline)
-        log(f"  source={hk_src or 'NONE'} rows={len(hk_rows)} note={hk_note}")
-        hk_payload = build_payload(hk_rows, "HK")
         hk_stats = upsert(cur, conn, hk_payload, args.dry_run)
         log(f"  HK upsert {hk_stats}")
 
-        log("== 探测/拉取 us_basic ==")
-        us_src, us_rows, us_note = fetch_us(deadline)
-        log(f"  source={us_src or 'NONE'} rows={len(us_rows)} note={us_note}")
-        us_payload = build_payload(us_rows, "US")
         us_stats = upsert(cur, conn, us_payload, args.dry_run)
         log(f"  US upsert {us_stats}")
 

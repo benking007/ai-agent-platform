@@ -3,7 +3,10 @@
 仅写 bond_curve_daily 的 cn_* 列（ON DUPLICATE KEY UPDATE 只更新 cn_*，不碰 us_*/tips）。
 幂等可重跑。约 750 个交易日 × ~0.5s ≈ 8-12 分钟。
 """
-import sys, time, re, datetime
+import datetime
+import re
+import sys
+import time
 from io import BytesIO
 
 sys.path.insert(0, "/root/workspace/ai-agent-platform/services/fin_data")
@@ -12,11 +15,12 @@ import logging
 logging.disable(logging.WARNING)
 
 import urllib.request
+
+import openpyxl
 import pymysql
 import pymysql.cursors
-import openpyxl
-
-from core.db_config import DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME, DB_CHARSET
+from core.db_config import DB_CHARSET, DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
+from core.db_connection import get_connection
 
 GOV_ID = "2c9081e50a2f9606010a3068cae70001"
 BASE = "https://yield.chinabond.com.cn/cbweb-mn/yc/downBzqxDetail"
@@ -58,41 +62,49 @@ def main() -> int:
     days = list(trading_days(start, end))
     print(f"target {len(days)} trading days {start} ~ {end}")
 
-    conn = pymysql.connect(
+    ok = 0
+    skipped = 0
+    errors = 0
+    pending: list[tuple[str, list[str], list[float]]] = []
+    term_map = {1.0: "cn_1y", 2.0: "cn_2y", 5.0: "cn_5y", 10.0: "cn_10y", 30.0: "cn_30y"}
+    for i, d in enumerate(days):
+        wt = d.isoformat()
+        try:
+            m = dl_xlsx(wt)
+        except Exception as exc:
+            errors += 1
+            print(f"{wt}: ERR {exc}")
+            time.sleep(0.6)
+            continue
+        if not m:
+            skipped += 1
+            continue
+        cols = []
+        vals = []
+        for term, col in term_map.items():
+            v = m.get(term)
+            if v is None:
+                continue
+            cols.append(col)
+            vals.append(v)
+        if not cols:
+            skipped += 1
+            continue
+        pending.append((wt, cols, vals))
+        ok += 1
+        if (i + 1) % 50 == 0:
+            print(f"fetch {i+1}/{len(days)} ok={ok} skip={skipped} err={errors}", flush=True)
+        time.sleep(0.25)
+
+    conn = get_connection(
         host=DB_HOST, port=DB_PORT, user=DB_USER, password=DB_PASSWORD,
         database=DB_NAME, charset=DB_CHARSET,
         cursorclass=pymysql.cursors.DictCursor, autocommit=False,
         connect_timeout=15, read_timeout=60, write_timeout=60,
     )
-    ok = 0
-    skipped = 0
-    errors = 0
     try:
         cur = conn.cursor()
-        for i, d in enumerate(days):
-            wt = d.isoformat()
-            try:
-                m = dl_xlsx(wt)
-            except Exception as exc:
-                errors += 1
-                print(f"{wt}: ERR {exc}")
-                time.sleep(0.6)
-                continue
-            if not m:
-                skipped += 1
-                continue
-            term_map = {1.0: "cn_1y", 2.0: "cn_2y", 5.0: "cn_5y", 10.0: "cn_10y", 30.0: "cn_30y"}
-            cols = []
-            vals = []
-            for term, col in term_map.items():
-                v = m.get(term)
-                if v is None:
-                    continue
-                cols.append(col)
-                vals.append(v)
-            if not cols:
-                skipped += 1
-                continue
+        for i, (wt, cols, vals) in enumerate(pending):
             placeholders = ", ".join([f"`{c}`=%s" for c in cols])
             cur.execute(
                 f"INSERT INTO bond_curve_daily (`trade_date`, `source`, `collected_at`, {', '.join('`'+c+'`' for c in cols)}) "
@@ -100,11 +112,9 @@ def main() -> int:
                 f"ON DUPLICATE KEY UPDATE {placeholders}, `source`=VALUES(`source`)",
                 (wt, *vals, *vals),
             )
-            ok += 1
             if (i + 1) % 50 == 0:
                 conn.commit()
-                print(f"progress {i+1}/{len(days)} ok={ok} skip={skipped} err={errors}", flush=True)
-            time.sleep(0.25)
+                print(f"write {i+1}/{len(pending)}", flush=True)
         conn.commit()
         cur.execute("SELECT COUNT(*) n, SUM(cn_10y IS NOT NULL) cn10 FROM bond_curve_daily")
         print("stat:", cur.fetchone())

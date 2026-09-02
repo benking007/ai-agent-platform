@@ -143,6 +143,7 @@ def main() -> int:
     import pymysql
     import pymysql.cursors
     from core.db_config import DB_PASSWORD
+    from core.db_connection import get_connection
 
     print(f"fetching FXCM / TIPS / DXY via {INTERNAL_BASE} …")
     with httpx.Client(base_url=INTERNAL_BASE, timeout=90.0) as client:
@@ -176,7 +177,7 @@ def main() -> int:
             continue
         rows.append((date, gsr, xau_r, xag_r, tips_v, dxy_v, now, SOURCE))
 
-    conn = pymysql.connect(
+    conn = get_connection(
         host=DB_HOST,
         port=DB_PORT,
         user=DB_USER,

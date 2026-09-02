@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """一次性：回填 bond_etf_daily（yfinance 限频窗口重试）。幂等。"""
-import sys, time, logging
+import logging
+import sys
+import time
 
 sys.path.insert(0, "/root/workspace/ai-agent-platform/services/fin_data")
 logging.disable(logging.WARNING)
@@ -8,9 +10,9 @@ logging.disable(logging.WARNING)
 import httpx
 import pymysql
 import pymysql.cursors
-
+from core.db_config import DB_CHARSET, DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
+from core.db_connection import get_connection
 from scripts.backfill_bond_curve import ETF_SYMBOLS, _fetch_etf, _upsert_etf
-from core.db_config import DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME, DB_CHARSET
 
 t0 = time.time()
 rows_by = {}
@@ -23,7 +25,7 @@ with httpx.Client(base_url="http://127.0.0.1:8000", timeout=90.0) as client:
             rows_by[sym] = rows
             print(f"{sym}: {len(rows)} bars", flush=True)
 
-conn = pymysql.connect(
+conn = get_connection(
     host=DB_HOST, port=DB_PORT, user=DB_USER, password=DB_PASSWORD,
     database=DB_NAME, charset=DB_CHARSET,
     cursorclass=pymysql.cursors.DictCursor, autocommit=False,

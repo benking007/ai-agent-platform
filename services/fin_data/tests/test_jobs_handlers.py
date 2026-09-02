@@ -13,6 +13,7 @@ from jobs.handlers import (
     tushare_code,
 )
 from jobs.rate_limit import backoff_sleep, is_permanent, is_rate_limit, min_interval
+from jobs.registry import list_registered, resolve_handler
 
 
 def test_parse_ts_codes_mixed():
@@ -63,3 +64,12 @@ def test_rate_limit_helpers():
     assert not is_permanent(RuntimeError("频率超限"))
     assert backoff_sleep(0) > 0
     assert backoff_sleep(8) <= 120.0
+
+
+def test_tushare_financial_handler_is_registered():
+    handler = resolve_handler(
+        {"type": "backfill", "scope": "tushare_financial", "params": {}}
+    )
+    assert handler is not None
+    assert handler.__name__ == "tushare_financial_backfill"
+    assert "tushare_financial_backfill" in list_registered()["named"]

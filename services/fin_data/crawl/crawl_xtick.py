@@ -19,7 +19,6 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import _repo_root  # noqa: F401
-
 from clients.xtick_client import (
     XTickClient,
     XTickHistoryWindowError,
@@ -126,8 +125,9 @@ def _open_mysql():
         raise RuntimeError(f"DB_TYPE 不是 mysql，拒绝写入。host={DB_HOST} db={DB_NAME}")
     import pymysql
     import pymysql.cursors
+    from core.db_connection import get_connection
 
-    return pymysql.connect(
+    return get_connection(
         host=DB_HOST,
         port=DB_PORT,
         user=DB_USER,
@@ -194,6 +194,12 @@ def _load_instrument_cache(cur) -> InstrumentCache:
         len(by_index_code),
     )
     return InstrumentCache(by_symbol, by_code_market, by_index_code, a_share_rows)
+
+
+def _load_instrument_cache_short() -> InstrumentCache:
+    """短暂 checkout 读取代码映射，网络抓取开始前即归还连接。"""
+    with _open_mysql() as db_conn:
+        return _load_instrument_cache(db_conn.cursor())
 
 
 def _xtick_symbol(code: Any, xtype: int) -> list[str]:
@@ -317,6 +323,14 @@ def _executemany(cur, conn, sql: str, rows: list[tuple]) -> int:
     return written
 
 
+def _write_rows(sql: str, rows: list[tuple], conn=None) -> int:
+    """仅在实际写库阶段 checkout；调用结束立即归还。"""
+    if conn is not None:
+        return _executemany(conn.cursor(), conn, sql, rows)
+    with _open_mysql() as db_conn:
+        return _executemany(db_conn.cursor(), db_conn, sql, rows)
+
+
 def _client(interval: float = 0.35) -> XTickClient:
     return XTickClient(request_interval=interval)
 
@@ -331,60 +345,53 @@ def sync_news(
 ) -> SyncStats:
     t0 = time.time()
     stats = SyncStats()
-    own_conn = conn is None
-    conn = conn or _open_mysql()
     client = client or _client()
-    try:
-        cur = conn.cursor()
-        params: dict[str, Any]
-        if trade_date:
-            params = {"tradeDate": trade_date, "minutes": 0}
-        else:
-            params = {"minutes": minutes}
-        payload = client.get_json("/doc/hot/news", params, history=False)
-        rows = extract_rows(payload)
-        stats.fetched = len(rows)
-        now = _now_naive()
-        payload_rows: list[tuple] = []
-        seen: set[tuple[str, str]] = set()
-        for r in rows:
-            plat_id = _clip(r.get("platId") if r.get("platId") is not None else r.get("plat_id"), 16)
-            news_id = _clip(r.get("id") if r.get("id") is not None else r.get("news_id"), 32)
-            title = _clip(r.get("title"), 512)
-            if not news_id or not title:
-                stats.skipped += 1
-                continue
-            key = (plat_id, news_id)
-            if key in seen:
-                stats.skipped += 1
-                continue
-            seen.add(key)
-            pub = _parse_ts(r.get("time")) or now
-            payload_rows.append(
-                (
-                    plat_id,
-                    _clip(r.get("platName") or r.get("plat_name") or "unknown", 64),
-                    news_id,
-                    pub,
-                    title,
-                    r.get("info"),
-                    _clip(r.get("url"), 512) or None,
-                    now,
-                )
+    params: dict[str, Any]
+    if trade_date:
+        params = {"tradeDate": trade_date, "minutes": 0}
+    else:
+        params = {"minutes": minutes}
+    payload = client.get_json("/doc/hot/news", params, history=False)
+    rows = extract_rows(payload)
+    stats.fetched = len(rows)
+    now = _now_naive()
+    payload_rows: list[tuple] = []
+    seen: set[tuple[str, str]] = set()
+    for r in rows:
+        plat_id = _clip(r.get("platId") if r.get("platId") is not None else r.get("plat_id"), 16)
+        news_id = _clip(r.get("id") if r.get("id") is not None else r.get("news_id"), 32)
+        title = _clip(r.get("title"), 512)
+        if not news_id or not title:
+            stats.skipped += 1
+            continue
+        key = (plat_id, news_id)
+        if key in seen:
+            stats.skipped += 1
+            continue
+        seen.add(key)
+        pub = _parse_ts(r.get("time")) or now
+        payload_rows.append(
+            (
+                plat_id,
+                _clip(r.get("platName") or r.get("plat_name") or "unknown", 64),
+                news_id,
+                pub,
+                title,
+                r.get("info"),
+                _clip(r.get("url"), 512) or None,
+                now,
             )
-        sql = (
-            "INSERT INTO `text_news_multi_source` "
-            "(`plat_id`,`plat_name`,`news_id`,`pub_time`,`title`,`info`,`url`,`cached_at`) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) "
-            "ON DUPLICATE KEY UPDATE "
-            "`plat_name`=VALUES(`plat_name`), `pub_time`=VALUES(`pub_time`), "
-            "`title`=VALUES(`title`), `info`=VALUES(`info`), "
-            "`url`=VALUES(`url`), `cached_at`=VALUES(`cached_at`)"
         )
-        stats.written = _executemany(cur, conn, sql, payload_rows)
-    finally:
-        if own_conn:
-            conn.close()
+    sql = (
+        "INSERT INTO `text_news_multi_source` "
+        "(`plat_id`,`plat_name`,`news_id`,`pub_time`,`title`,`info`,`url`,`cached_at`) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) "
+        "ON DUPLICATE KEY UPDATE "
+        "`plat_name`=VALUES(`plat_name`), `pub_time`=VALUES(`pub_time`), "
+        "`title`=VALUES(`title`), `info`=VALUES(`info`), "
+        "`url`=VALUES(`url`), `cached_at`=VALUES(`cached_at`)"
+    )
+    stats.written = _write_rows(sql, payload_rows, conn)
     stats.elapsed = time.time() - t0
     return stats
 
@@ -398,63 +405,56 @@ def sync_limit_board(
 ) -> SyncStats:
     t0 = time.time()
     stats = SyncStats()
-    own_conn = conn is None
-    conn = conn or _open_mysql()
     client = client or _client()
-    try:
-        cur = conn.cursor()
-        cache = cache or _load_instrument_cache(cur)
-        now = _now_naive()
-        payload_rows: list[tuple] = []
-        for flag in (1, 2, 3):
-            payload = client.get_json(
-                "/doc/hot/board",
-                {"type": 1, "flag": flag, "tradeDate": trade_date},
-                history=False,
-            )
-            rows = extract_rows(payload)
-            stats.fetched += len(rows)
-            for r in rows:
-                iid = resolve_instrument_id(cache, r.get("code"), r.get("type") or XTICK_A_SHARE)
-                if not iid:
-                    stats.skipped += 1
-                    continue
-                first_t = _parse_ts(r.get("ftime"), trade_date)
-                last_t = _parse_ts(r.get("time"), trade_date) or first_t
-                payload_rows.append(
-                    (
-                        iid,
-                        trade_date,
-                        int(r.get("flag") or flag),
-                        _as_int(r.get("days")),
-                        _as_int(r.get("count")),
-                        first_t,
-                        last_t,
-                        _as_float(r.get("price")),
-                        _as_float(r.get("amount")),
-                        _as_float(r.get("bv1")),
-                        _as_float(r.get("sv1")),
-                        _as_float(r.get("bp1")),
-                        _as_float(r.get("sp1")),
-                        now,
-                    )
-                )
-        sql = (
-            "INSERT INTO `market_limit_board_daily` "
-            "(`instrument_id`,`trade_date`,`flag`,`days`,`count`,`first_time`,`last_time`,"
-            "`price`,`amount`,`bv1`,`sv1`,`bp1`,`sp1`,`cached_at`) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-            "ON DUPLICATE KEY UPDATE "
-            "`days`=VALUES(`days`), `count`=VALUES(`count`), "
-            "`first_time`=VALUES(`first_time`), `last_time`=VALUES(`last_time`), "
-            "`price`=VALUES(`price`), `amount`=VALUES(`amount`), "
-            "`bv1`=VALUES(`bv1`), `sv1`=VALUES(`sv1`), "
-            "`bp1`=VALUES(`bp1`), `sp1`=VALUES(`sp1`), `cached_at`=VALUES(`cached_at`)"
+    cache = cache or _load_instrument_cache_short()
+    now = _now_naive()
+    payload_rows: list[tuple] = []
+    for flag in (1, 2, 3):
+        payload = client.get_json(
+            "/doc/hot/board",
+            {"type": 1, "flag": flag, "tradeDate": trade_date},
+            history=False,
         )
-        stats.written = _executemany(cur, conn, sql, payload_rows)
-    finally:
-        if own_conn:
-            conn.close()
+        rows = extract_rows(payload)
+        stats.fetched += len(rows)
+        for r in rows:
+            iid = resolve_instrument_id(cache, r.get("code"), r.get("type") or XTICK_A_SHARE)
+            if not iid:
+                stats.skipped += 1
+                continue
+            first_t = _parse_ts(r.get("ftime"), trade_date)
+            last_t = _parse_ts(r.get("time"), trade_date) or first_t
+            payload_rows.append(
+                (
+                    iid,
+                    trade_date,
+                    int(r.get("flag") or flag),
+                    _as_int(r.get("days")),
+                    _as_int(r.get("count")),
+                    first_t,
+                    last_t,
+                    _as_float(r.get("price")),
+                    _as_float(r.get("amount")),
+                    _as_float(r.get("bv1")),
+                    _as_float(r.get("sv1")),
+                    _as_float(r.get("bp1")),
+                    _as_float(r.get("sp1")),
+                    now,
+                )
+            )
+    sql = (
+        "INSERT INTO `market_limit_board_daily` "
+        "(`instrument_id`,`trade_date`,`flag`,`days`,`count`,`first_time`,`last_time`,"
+        "`price`,`amount`,`bv1`,`sv1`,`bp1`,`sp1`,`cached_at`) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+        "ON DUPLICATE KEY UPDATE "
+        "`days`=VALUES(`days`), `count`=VALUES(`count`), "
+        "`first_time`=VALUES(`first_time`), `last_time`=VALUES(`last_time`), "
+        "`price`=VALUES(`price`), `amount`=VALUES(`amount`), "
+        "`bv1`=VALUES(`bv1`), `sv1`=VALUES(`sv1`), "
+        "`bp1`=VALUES(`bp1`), `sp1`=VALUES(`sp1`), `cached_at`=VALUES(`cached_at`)"
+    )
+    stats.written = _write_rows(sql, payload_rows, conn)
     stats.elapsed = time.time() - t0
     return stats
 
@@ -468,11 +468,9 @@ def sync_emotion(
 ) -> SyncStats:
     t0 = time.time()
     stats = SyncStats()
-    own_conn = conn is None
-    conn = conn or _open_mysql()
+    own_conn = False
     client = client or _client()
     try:
-        cur = conn.cursor()
         payload = client.get_json(
             "/doc/hot/emotion",
             {"type": 1, "tradeDate": trade_date},
@@ -487,6 +485,9 @@ def sync_emotion(
         r = rows[0]
         now = _now_naive()
         updated = _parse_ts(r.get("updateTime") or r.get("time")) or now
+        own_conn = conn is None
+        conn = conn or _open_mysql()
+        cur = conn.cursor()
         cur.execute(
             "INSERT INTO `market_auction_emotion_daily` ("
             "`trade_date`,`ztlbnum`,`ztnum`,`dtnum`,`zbnum`,`mhigh`,`jjl`,`zbl`,"
@@ -529,7 +530,7 @@ def sync_emotion(
         conn.commit()
         stats.written = 1
     finally:
-        if own_conn:
+        if own_conn and conn is not None:
             conn.close()
     stats.elapsed = time.time() - t0
     return stats
@@ -545,11 +546,9 @@ def sync_amount_stat(
     """全市场成交额统计（/doc/order/amount），单日单行，幂等 upsert。"""
     t0 = time.time()
     stats = SyncStats()
-    own_conn = conn is None
-    conn = conn or _open_mysql()
+    own_conn = False
     client = client or _client()
     try:
-        cur = conn.cursor()
         payload = client.get_json(
             "/doc/order/amount",
             {"tradeDate": trade_date},
@@ -563,6 +562,9 @@ def sync_amount_stat(
             return stats
         r = rows[0]
         now = _now_naive()
+        own_conn = conn is None
+        conn = conn or _open_mysql()
+        cur = conn.cursor()
         cur.execute(
             "INSERT INTO `market_amount_stat` ("
             "`trade_date`,`szcje`,`shcje`,`bjcje`,`hscje`,`hsjcje`,"
@@ -594,7 +596,7 @@ def sync_amount_stat(
         conn.commit()
         stats.written = 1
     finally:
-        if own_conn:
+        if own_conn and conn is not None:
             conn.close()
     stats.elapsed = time.time() - t0
     return stats
@@ -792,49 +794,42 @@ def _sync_fundamental_impl(
     """通用基本面同步器：per-stock 抓取 → 映射 → 幂等 upsert。"""
     t0 = time.time()
     stats = SyncStats()
-    own_conn = conn is None
-    conn = conn or _open_mysql()
     client = client or _client()
-    try:
-        cur = conn.cursor()
-        cache = cache or _load_instrument_cache(cur)
-        # 默认回看窗口：近 365 天（披露型数据，季度更新）
-        end_date = trade_date
-        start_date = start_date or (date.fromisoformat(trade_date) - timedelta(days=365)).isoformat()
-        stocks = _fundamental_stock_limit(cache, stock_limit)
-        fetched_rows = _fundamental_fetch(client, stocks, endpoint, start_date, end_date, stats)
-        now = _now_naive()
-        payload_rows: list[tuple] = []
-        seen: set[tuple] = set()
-        for code, r in fetched_rows:
-            iid = resolve_instrument_id(cache, r.get("code"), XTICK_A_SHARE)
-            if not iid:
-                stats.skipped += 1
-                continue
-            row = map_fn(code, r, iid, now)
-            if row is None:
-                stats.skipped += 1
-                continue
-            key = tuple(row[p] for p in key_pos)
-            if key in seen:
-                stats.skipped += 1
-                continue
-            seen.add(key)
-            payload_rows.append(row)
-        if payload_rows:
-            col_str = "`" + "`,`".join(cols) + "`"
-            placeholders = ",".join(["%s"] * len(cols))
-            update_cols = [c for c in cols if c not in ("instrument_id", "report_date", "rank", "id")]
-            sql = (
-                f"INSERT INTO `{table}` ({col_str}) VALUES ({placeholders}) "
-                "ON DUPLICATE KEY UPDATE "
-                + ", ".join(f"`{c}`=VALUES(`{c}`)" for c in update_cols)
-            )
-            stats.written = _executemany(cur, conn, sql, payload_rows)
-        stats.extra["mapped"] = len(payload_rows)
-    finally:
-        if own_conn:
-            conn.close()
+    cache = cache or _load_instrument_cache_short()
+    # 默认回看窗口：近 365 天（披露型数据，季度更新）
+    end_date = trade_date
+    start_date = start_date or (date.fromisoformat(trade_date) - timedelta(days=365)).isoformat()
+    stocks = _fundamental_stock_limit(cache, stock_limit)
+    fetched_rows = _fundamental_fetch(client, stocks, endpoint, start_date, end_date, stats)
+    now = _now_naive()
+    payload_rows: list[tuple] = []
+    seen: set[tuple] = set()
+    for code, r in fetched_rows:
+        iid = resolve_instrument_id(cache, r.get("code"), XTICK_A_SHARE)
+        if not iid:
+            stats.skipped += 1
+            continue
+        row = map_fn(code, r, iid, now)
+        if row is None:
+            stats.skipped += 1
+            continue
+        key = tuple(row[p] for p in key_pos)
+        if key in seen:
+            stats.skipped += 1
+            continue
+        seen.add(key)
+        payload_rows.append(row)
+    if payload_rows:
+        col_str = "`" + "`,`".join(cols) + "`"
+        placeholders = ",".join(["%s"] * len(cols))
+        update_cols = [c for c in cols if c not in ("instrument_id", "report_date", "rank", "id")]
+        sql = (
+            f"INSERT INTO `{table}` ({col_str}) VALUES ({placeholders}) "
+            "ON DUPLICATE KEY UPDATE "
+            + ", ".join(f"`{c}`=VALUES(`{c}`)" for c in update_cols)
+        )
+        stats.written = _write_rows(sql, payload_rows, conn)
+    stats.extra["mapped"] = len(payload_rows)
     stats.elapsed = time.time() - t0
     return stats
 
@@ -881,12 +876,10 @@ def sync_auction_detail(
 ) -> SyncStats:
     t0 = time.time()
     stats = SyncStats()
-    own_conn = conn is None
-    conn = conn or _open_mysql()
+    own_conn = False
     client = client or _client(DAYUPDATE_INTERVAL)
     try:
-        cur = conn.cursor()
-        cache = cache or _load_instrument_cache(cur)
+        cache = cache or _load_instrument_cache_short()
         rows: list[dict[str, Any]] = []
         fetched = 0
         try:
@@ -962,10 +955,10 @@ def sync_auction_detail(
             "`nol`=VALUES(`nol`), `noe`=VALUES(`noe`), `trend`=VALUES(`trend`), "
             "`cached_at`=VALUES(`cached_at`)"
         )
-        stats.written = _executemany(cur, conn, sql, payload_rows)
+        stats.written = _write_rows(sql, payload_rows, conn)
         stats.extra["mapped"] = len(payload_rows)
     finally:
-        if own_conn:
+        if own_conn and conn is not None:
             conn.close()
     stats.elapsed = time.time() - t0
     return stats
@@ -1037,12 +1030,10 @@ def sync_minute_kline_1m(
 ) -> SyncStats:
     t0 = time.time()
     stats = SyncStats()
-    own_conn = conn is None
-    conn = conn or _open_mysql()
+    own_conn = False
     client = client or _client(DAYUPDATE_INTERVAL)
     try:
-        cur = conn.cursor()
-        cache = cache or _load_instrument_cache(cur)
+        cache = cache or _load_instrument_cache_short()
         seen: set[tuple[int, datetime]] = set()
         used_fallback = False
         try:
@@ -1050,7 +1041,7 @@ def sync_minute_kline_1m(
             rows, fetched = _dayupdate_rows(probe, "1m", MINUTE_SYMBOLS, trade_date)
             stats.fetched = fetched
             payload_rows = _minute_tuples(rows, cache, trade_date, stats, seen)
-            stats.written += _executemany(cur, conn, _MINUTE_SQL, payload_rows)
+            stats.written += _write_rows(_MINUTE_SQL, payload_rows, conn)
         except XTickRequestError as exc:
             logger.warning("dayupdate 1m 失败，回退 /doc/kline/minute: %s", exc)
             used_fallback = True
@@ -1084,7 +1075,7 @@ def sync_minute_kline_1m(
                     r.setdefault("type", XTICK_A_SHARE)
                     r.setdefault("code", stock["code"])
                 payload_rows = _minute_tuples(rows, cache, trade_date, stats, seen)
-                stats.written += _executemany(cur, conn, _MINUTE_SQL, payload_rows)
+                stats.written += _write_rows(_MINUTE_SQL, payload_rows, conn)
                 if i % 50 == 0 or i == len(stocks):
                     logger.info(
                         "1m per-stock %s/%s fetched=%s written=%s",
@@ -1096,7 +1087,7 @@ def sync_minute_kline_1m(
         stats.extra["mapped"] = stats.written
         stats.extra["fallback"] = used_fallback
     finally:
-        if own_conn:
+        if own_conn and conn is not None:
             conn.close()
     stats.elapsed = time.time() - t0
     return stats
@@ -1112,12 +1103,10 @@ def sync_money_flow(
 ) -> SyncStats:
     t0 = time.time()
     stats = SyncStats()
-    own_conn = conn is None
-    conn = conn or _open_mysql()
+    own_conn = False
     client = client or _client(MONEYFLOW_INTERVAL)
     try:
-        cur = conn.cursor()
-        cache = cache or _load_instrument_cache(cur)
+        cache = cache or _load_instrument_cache_short()
         stocks = cache.a_share_rows
         if limit is not None:
             stocks = stocks[: max(0, int(limit))]
@@ -1131,7 +1120,7 @@ def sync_money_flow(
             "`super_net`=VALUES(`super_net`), `large_net`=VALUES(`large_net`), "
             "`mid_net`=VALUES(`mid_net`), `small_net`=VALUES(`small_net`)"
         )
-        written = 0
+        payload_rows: list[tuple] = []
         for i, stock in enumerate(stocks, start=1):
             code = stock["code"]
             try:
@@ -1175,8 +1164,7 @@ def sync_money_flow(
             net_mf = (buy_most + buy_big + buy_mid + buy_sml) - (
                 sell_most + sell_big + sell_mid + sell_sml
             )
-            cur.execute(
-                sql,
+            payload_rows.append(
                 (
                     stock["id"],
                     trade_date,
@@ -1188,15 +1176,12 @@ def sync_money_flow(
                     small_net,
                 ),
             )
-            written += 1
             if i % 20 == 0:
-                conn.commit()
-                logger.info("moneyflow %s/%s written=%s", i, len(stocks), written)
-        conn.commit()
-        stats.written = written
+                logger.info("moneyflow %s/%s mapped=%s", i, len(stocks), len(payload_rows))
+        stats.written = _write_rows(sql, payload_rows, conn)
         stats.extra["stocks"] = len(stocks)
     finally:
-        if own_conn:
+        if own_conn and conn is not None:
             conn.close()
     stats.elapsed = time.time() - t0
     return stats
@@ -1250,53 +1235,50 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--start-date", default="", help="基本面回看起始日 YYYY-MM-DD，默认近 365 天")
     args = parser.parse_args(argv)
 
-    conn = _open_mysql()
-    try:
+    with _open_mysql() as conn:
         cur = conn.cursor()
         trade_date = (args.trade_date or "").strip() or _latest_trade_date(cur)
         cache = _load_instrument_cache(cur)
-        client = _client()
-        names = list(TASKS) if args.task == "all" else [args.task]
-        rc = 0
-        for name in names:
-            fn = TASKS[name]
-            kwargs: dict[str, Any] = {"client": client, "conn": conn, "cache": cache}
-            try:
-                if name == "news":
-                    stats = fn(
-                        trade_date=trade_date if args.trade_date else None,
-                        minutes=args.minutes,
-                        **kwargs,
-                    )
-                elif name == "moneyflow":
-                    limit = args.moneyflow_limit or None
-                    stats = fn(trade_date, limit=limit, **kwargs)
-                elif name == "minute1m":
-                    stats = fn(
-                        trade_date,
-                        stock_limit=args.minute_limit or None,
-                        **kwargs,
-                    )
-                elif name in ("shareholdercount", "topholder", "topflowholder", "sharecapital"):
-                    stats = fn(
-                        trade_date,
-                        start_date=args.start_date or None,
-                        stock_limit=args.fund_limit or None,
-                        **kwargs,
-                    )
-                else:
-                    stats = fn(trade_date, **kwargs)
-                _print_stats(name, stats)
-            except XTickHistoryWindowError as exc:
-                logger.error("%s: %s", name, exc)
-                print(f"[{name}] 跳过：{exc}")
-                rc = 2
-            except Exception:
-                logger.exception("task %s failed", name)
-                rc = 1
-        return rc
-    finally:
-        conn.close()
+    client = _client()
+    names = list(TASKS) if args.task == "all" else [args.task]
+    rc = 0
+    for name in names:
+        fn = TASKS[name]
+        kwargs: dict[str, Any] = {"client": client, "cache": cache}
+        try:
+            if name == "news":
+                stats = fn(
+                    trade_date=trade_date if args.trade_date else None,
+                    minutes=args.minutes,
+                    **kwargs,
+                )
+            elif name == "moneyflow":
+                limit = args.moneyflow_limit or None
+                stats = fn(trade_date, limit=limit, **kwargs)
+            elif name == "minute1m":
+                stats = fn(
+                    trade_date,
+                    stock_limit=args.minute_limit or None,
+                    **kwargs,
+                )
+            elif name in ("shareholdercount", "topholder", "topflowholder", "sharecapital"):
+                stats = fn(
+                    trade_date,
+                    start_date=args.start_date or None,
+                    stock_limit=args.fund_limit or None,
+                    **kwargs,
+                )
+            else:
+                stats = fn(trade_date, **kwargs)
+            _print_stats(name, stats)
+        except XTickHistoryWindowError as exc:
+            logger.error("%s: %s", name, exc)
+            print(f"[{name}] 跳过：{exc}")
+            rc = 2
+        except Exception:
+            logger.exception("task %s failed", name)
+            rc = 1
+    return rc
 
 
 if __name__ == "__main__":

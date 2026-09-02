@@ -65,9 +65,10 @@ def main(argv: list[str] | None = None) -> int:
 
     _load_env()
     import pymysql
+    from core.db_connection import get_connection
 
     # 独立连接 + 放宽超时：合并扫描 130 万+ 行，避免 RDS 默认读超时掐断
-    conn = pymysql.connect(
+    conn = get_connection(
         host=os.environ.get("DB_HOST", "127.0.0.1"),
         port=int(os.environ.get("DB_PORT", "3306")),
         user=os.environ.get("DB_USER", ""),

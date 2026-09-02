@@ -52,7 +52,7 @@ def _today_str() -> str:
   return date.today().strftime("%Y-%m-%d")
 
 
-def fetch_sentiment_top(date_str: str, top_n: int, timeout: float = 5.0) -> List[dict]:
+def fetch_sentiment_top(date_str: str, top_n: int, timeout: float = 5.0) -> List[Any]:
   """
   从远端接口拉取指定日期的人气股 TopN。
   直接返回接口中的 data 数组（若存在），否则返回空列表。
@@ -70,7 +70,7 @@ def fetch_sentiment_top(date_str: str, top_n: int, timeout: float = 5.0) -> List
       items = data
   else:
       items = []
-  return [it for it in items if isinstance(it, dict)]
+  return items if isinstance(items, list) else []
 
 
 def main() -> int:
@@ -84,7 +84,17 @@ def main() -> int:
 
   if not items:
       print("[WARN] no data returned from upstream")
-      return 0
+      return 1
+
+  invalid = [
+      it for it in items
+      if not isinstance(it, dict)
+      or not str(it.get("symbol_code") or "").strip()
+      or not str(it.get("symbol_name") or "").strip()
+  ]
+  if invalid:
+      print(f"[ERROR] upstream returned {len(invalid)} invalid records")
+      return 1
 
   written = upsert_sentiment_popular_day(date_str, items)
   print(f"[INFO] upsert_sentiment_popular_day wrote {written} rows for {date_str}")
@@ -93,4 +103,3 @@ def main() -> int:
 
 if __name__ == "__main__":
   raise SystemExit(main())
-

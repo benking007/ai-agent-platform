@@ -101,3 +101,18 @@ def get_mysql_url() -> str:
 
 def is_mysql() -> bool:
     return DB_TYPE == "mysql"
+
+
+def require_mysql_production(script_name: str) -> None:
+    """拒绝让生产同步脚本静默落到 SQLite 或非生产配置。"""
+    if DB_TYPE != "mysql":
+        raise RuntimeError(
+            f"{script_name} 拒绝运行：DB_TYPE={DB_TYPE!r}，请先注入 /etc/fin-data-prod.env"
+        )
+    if os.environ.get("FIN_DATA_ALLOW_PROD_DB_NAME") != "1":
+        raise RuntimeError(
+            f"{script_name} 拒绝运行：缺少 FIN_DATA_ALLOW_PROD_DB_NAME=1；"
+            "请通过 /etc/fin-data-prod.env 注入生产配置"
+        )
+    if not DB_HOST or not DB_NAME or not DB_USER or not DB_PASSWORD:
+        raise RuntimeError(f"{script_name} 拒绝运行：生产 MySQL 配置不完整")

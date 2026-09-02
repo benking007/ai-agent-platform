@@ -179,8 +179,9 @@ def print_precheck(cur) -> None:
 def connect():
     import pymysql
     import pymysql.cursors
+    from core.db_connection import get_connection
 
-    return pymysql.connect(
+    return get_connection(
         host=DB_HOST,
         port=DB_PORT,
         user=DB_USER,

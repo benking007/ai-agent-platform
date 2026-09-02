@@ -9,6 +9,11 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from jobs.tushare_global_limiter import (
+    DEFAULT_GLOBAL_RATE_PER_MIN,
+    shared_tushare_limiter,
+)
+
 
 def _env_float(name: str, default: float) -> float:
     raw = os.environ.get(name)
@@ -56,7 +61,7 @@ def min_interval(api_name: str) -> float:
 
 
 def pace(api_name: str, sleeper: Optional[Callable[[float], None]] = None) -> float:
-    """调用前等待，保证同接口最小间隔。返回实际 sleep 秒数。"""
+    """调用前等待，保证 endpoint 间隔和跨进程 Tushare 总闸。"""
     wait = 0.0
     interval = min_interval(api_name)
     now = time.monotonic()
@@ -68,7 +73,10 @@ def pace(api_name: str, sleeper: Optional[Callable[[float], None]] = None) -> fl
         _last_call[api_name] = now + wait
     if wait > 0:
         (sleeper or time.sleep)(wait)
-    return wait
+    # The host-wide reservation is deliberately last, so a long endpoint wait
+    # cannot move the real request back into another worker's global slot.
+    global_wait = shared_tushare_limiter(DEFAULT_GLOBAL_RATE_PER_MIN).wait()
+    return wait + global_wait
 
 
 def mark_called(api_name: str) -> None:
@@ -78,6 +86,17 @@ def mark_called(api_name: str) -> None:
 
 def backoff_sleep(attempt: int) -> float:
     return min(MAX_BACKOFF, BASE_SLEEP * (2 ** max(0, attempt)))
+
+
+def record_global_rate_limit(
+    api_name: str, attempt: int, ex: BaseException
+) -> dict[str, Any]:
+    """Downshift the same host-wide limiter used by backfill and daily jobs."""
+    return shared_tushare_limiter(DEFAULT_GLOBAL_RATE_PER_MIN).on_rate_limit(
+        endpoint=api_name,
+        attempt=attempt,
+        error=ex,
+    )
 
 
 def is_rate_limit(ex: BaseException) -> bool:
@@ -98,4 +117,7 @@ def is_permanent(ex: BaseException) -> bool:
 
 
 def rate_limit_summary() -> dict[str, Any]:
-    return {k: dict(v) for k, v in RATE_LIMITS.items()}
+    return {
+        "endpoints": {k: dict(v) for k, v in RATE_LIMITS.items()},
+        "tushare_global_per_min": DEFAULT_GLOBAL_RATE_PER_MIN,
+    }

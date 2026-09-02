@@ -60,10 +60,10 @@ def main() -> int:
         return 1
     import pymysql
     import pymysql.cursors
-
     from core.db_config import DB_PASSWORD
+    from core.db_connection import get_connection
 
-    conn = pymysql.connect(
+    conn = get_connection(
         host=DB_HOST,
         port=DB_PORT,
         user=DB_USER,

@@ -8,6 +8,7 @@
   - 限流保护：每只间隔 1.2~2s 随机，失败重试 2 次；单只失败跳过不中断。
 
 依赖：requests；复用 data_mirror._cache._upsert_mirror 落库（PYTHONPATH 需含 fin_data 根）。
+运行要求：由 systemd/cron 显式导出 /etc/fin-data-prod.env；缺少生产 MySQL 配置时脚本拒绝运行。
 用法：.venv/bin/python3 scripts/backfill_us_daily_google.py [--limit 5] [--symbols AAPL,MSFT]
 """
 from __future__ import annotations
@@ -24,6 +25,7 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core.db_config import require_mysql_production  # noqa: E402
 from data_mirror._cache import _upsert_mirror, ensure_mirror_tables_inner  # noqa: E402
 from data_mirror._schema import TABLE_COLS  # noqa: E402
 
@@ -135,6 +137,7 @@ def main() -> int:
     if args.limit:
         symbols = symbols[: args.limit]
 
+    require_mysql_production("backfill_us_daily_google.py")
     ensure_mirror_tables_inner()
     table, cols = TABLE_COLS["us_daily"]
     session = requests.Session()
@@ -142,21 +145,29 @@ def main() -> int:
 
     total_rows = 0
     ok = 0
+    failed: list[str] = []
     t0 = time.time()
     print(f"[us-daily-google] pool={len(symbols)} table={table}", flush=True)
     for i, sym in enumerate(symbols, 1):
         rows = fetch_daily(sym, session)
         if rows:
             wrote = _upsert_mirror(table, cols, rows)
-            total_rows += wrote
-            ok += 1
-            last = rows[-1]
-            print(f"[{i}/{len(symbols)}] {sym}: {len(rows)} rows -> {last['trade_date']} "
-                  f"close={last['close']} (wrote {wrote})", flush=True)
+            if wrote <= 0:
+                failed.append(f"{sym}: write returned 0")
+                print(f"[{i}/{len(symbols)}] {sym}: write returned 0", flush=True)
+            else:
+                total_rows += wrote
+                ok += 1
+                last = rows[-1]
+                print(f"[{i}/{len(symbols)}] {sym}: {len(rows)} rows -> {last['trade_date']} "
+                      f"close={last['close']} (wrote {wrote})", flush=True)
+        else:
+            failed.append(f"{sym}: no rows")
         time.sleep(1.0 + random.uniform(0.2, 1.0))
-    print(f"[us-daily-google] done ok={ok}/{len(symbols)} rows={total_rows} "
+    print(f"[us-daily-google] done ok={ok}/{len(symbols)} failed={len(failed)} "
+          f"rows={total_rows} "
           f"elapsed={time.time() - t0:.0f}s", flush=True)
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

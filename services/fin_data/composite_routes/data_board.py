@@ -415,5 +415,12 @@ def data_board_overview() -> dict[str, Any]:
         "ifund": _ifund_section(),
         "table_total": sum(len(x["sources"]) for x in domains),
     }
-    _cache_put(payload, TTL_OK if payload["ifund"] else TTL_FAIL)
+    # Both sections are dictionaries, including their error payloads. Check
+    # the explicit error marker so an unavailable upstream never receives the
+    # normal 15-minute cache lifetime.
+    source_failed = any(
+        isinstance(payload.get(section), dict) and payload[section].get("error")
+        for section in ("ifund", "health")
+    )
+    _cache_put(payload, TTL_FAIL if source_failed else TTL_OK)
     return payload

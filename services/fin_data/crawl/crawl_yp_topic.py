@@ -50,6 +50,13 @@ def _ymd(date_str: str) -> int:
     return int(date_str.replace("-", ""))
 
 
+def _effective_ymd(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip().replace("-", "")
+    return text if len(text) == 8 and text.isdigit() else ""
+
+
 def _date_str_from_yyyymmdd(v: int) -> str:
     s = str(v)
     if len(s) != 8:
@@ -164,13 +171,17 @@ def fetch_topics_for_date(date_str: str, verify_ssl: bool = True) -> List[Dict[s
     items_all = st_rsp.get("vThemeData") or []
     if not isinstance(items_all, list):
         raise RuntimeError(f"题材列表结构异常: {items_all!r}")
-    # 有些环境下接口可能不按 effectiveTime 过滤，这里：
-    # 1) 优先筛选 effectiveTime 等于目标日期的题材
-    # 2) 如筛选结果为空，则退回使用全部列表，由调用方将 date 标记为 date_str
-    target_ymd = _ymd(date_str)
-    items = [it for it in items_all if it.get("effectiveTime") == target_ymd]
+    if not items_all:
+        raise RuntimeError(f"{date_str}: 题材列表为空")
+    if any(not isinstance(it, dict) for it in items_all):
+        raise RuntimeError(f"{date_str}: 题材列表包含非对象项")
+    # 接口偶尔不按日期过滤；只接受明确标注为目标日期的项，不能把旧响应写入新日期。
+    target_ymd = str(_ymd(date_str))
+    items = [it for it in items_all if _effective_ymd(it.get("effectiveTime")) == target_ymd]
     if not items:
-        items = items_all
+        raise RuntimeError(
+            f"{date_str}: 题材列表无目标日期数据（响应 {len(items_all)} 项，拒绝按旧数据写入）"
+        )
     return items
 
 
@@ -207,23 +218,42 @@ def crawl_one_date(
 ) -> None:
     """抓取单个日期的优品题材 + 个股，并写入 SQLite。"""
     topics = fetch_topics_for_date(date_str, verify_ssl=verify_ssl)
-    topic_ids = upsert_yp_topic_daily(topics, date_str)
-    total_stocks = 0
-    for t, topic_id in zip(topics, topic_ids):
-        if not topic_id:
-            continue
+    if not topics:
+        raise RuntimeError(f"{date_str}: 题材列表为空")
+
+    staged_stocks: list[list[Dict[str, Any]]] = []
+    for t in topics:
+        if not str(t.get("sPlateCode") or "") or not str(t.get("sPlateName") or ""):
+            raise RuntimeError(f"{date_str}: 题材缺少 plate code/name，拒绝部分写入")
         plate_code = str(t.get("sPlateCode") or "")
-        if not plate_code:
-            continue
         stocks = fetch_stocks_for_topic(plate_code, date_str, verify_ssl=verify_ssl)
-        n = replace_yp_topic_stocks(topic_id, date_str, stocks)
-        total_stocks += n
+        if not stocks:
+            raise RuntimeError(f"{date_str}: 题材 {plate_code} 个股列表为空，拒绝覆盖")
+        invalid = [
+            it for it in stocks
+            if not isinstance(it, dict)
+            or not str(it.get("code") or "").strip()
+            or not str(it.get("name") or "").strip()
+        ]
+        if invalid:
+            raise RuntimeError(f"{date_str}: 题材 {plate_code} 个股列表包含无效项，拒绝覆盖")
+        staged_stocks.append(stocks)
+
+    # 所有上游结果先校验完，再开始写入，避免后续题材失败时留下前半批数据。
+    topic_ids = upsert_yp_topic_daily(topics, date_str)
+    if len(topic_ids) != len(topics) or any(not topic_id for topic_id in topic_ids):
+        raise RuntimeError(f"{date_str}: 题材写入未返回完整 topic_id，拒绝继续覆盖")
+
+    total_stocks = 0
+    for topic_id, stocks in zip(topic_ids, staged_stocks):
+        total_stocks += replace_yp_topic_stocks(topic_id, date_str, stocks)
     ranked_count = 0
     try:
         ranked = list_yp_topic_by_date(date_str, allow_recompute=True)
         ranked_count = len([t for t in ranked if t.get("score") is not None])
     except Exception as e:
         print(f"{date_str}: 题材排序刷新失败: {type(e).__name__}: {e}")
+        raise RuntimeError(f"{date_str}: 题材排序刷新失败") from e
     print(
         f"{date_str}: 题材 {len([i for i in topic_ids if i])} 个，"
         f"个股 {total_stocks} 条，排序 {ranked_count} 个"
@@ -264,12 +294,14 @@ def main() -> int:
         else:
             dates = [today.strftime("%Y-%m-%d")]
 
+    failed_dates = []
     for d in dates:
         try:
             crawl_one_date(d, verify_ssl=not args.no_verify_ssl)
         except Exception as e:
             print(f"{d}: 抓取失败: {e}")
-    return 0
+            failed_dates.append(d)
+    return 1 if failed_dates else 0
 
 
 if __name__ == "__main__":
