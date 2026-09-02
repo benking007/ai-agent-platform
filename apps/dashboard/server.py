@@ -21,6 +21,7 @@ from api.memory import router as sessions_router
 from api.skills import router as skills_router
 from api.system import router as system_router
 from api.alerts import router as alerts_router
+from api.quality import router as quality_router
 from api.audit import router as audit_router
 from api.sse import router as sse_router
 from api.bgjob import router as bgjob_router
@@ -220,6 +221,7 @@ app.include_router(sessions_router)
 app.include_router(skills_router)
 app.include_router(system_router)
 app.include_router(alerts_router)
+app.include_router(quality_router)
 app.include_router(audit_router)
 app.include_router(sse_router)
 app.include_router(bgjob_router)

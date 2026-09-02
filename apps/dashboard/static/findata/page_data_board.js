@@ -1,8 +1,8 @@
 /**
  * fin-data 数据大盘 v2 — 全部离线数据完整性监控
- * 后端：/api/v1/composite/data-board/overview（15min 缓存）
- * 布局：健康/iFund 摘要 → 域分组（14 域，每域表行状态） → 自动化任务 → 权限缺口
- * 状态灯：ok 绿 / stale 黄 / missing 红 / empty 灰 / unknown 灰
+ * 后端：dashboard /api/quality/overview（质量聚合）+ 旧 data-board 快照
+ * 布局：质量摘要 → 域质量矩阵 → 异常/失败队列/告警 → 原有库表与任务视图
+ * 旧视图保留：库表最新日期、missing/stale、cron 状态、权限缺口
  */
 (function () {
   var FD = window.FD;
@@ -52,6 +52,8 @@
 
   var STATUS_META = {
     ok: { cls: 'ok', label: '正常' },
+    warn: { cls: 'warn', label: '注意' },
+    critical: { cls: 'critical', label: '严重' },
     stale: { cls: 'stale', label: '滞后' },
     missing: { cls: 'missing', label: '缺失' },
     empty: { cls: 'empty', label: '空表' },
@@ -96,6 +98,7 @@
       '.db-status{width:86px;flex:0 0 86px;text-align:center}',
       '.db-dot{font-size:10px;margin-right:4px;vertical-align:1px}',
       '.db-dot-ok{color:var(--success)}.db-dot-stale{color:var(--warning)}.db-dot-missing{color:var(--danger)}.db-dot-empty{color:var(--text-muted)}.db-dot-unknown{color:var(--text-muted)}',
+      '.db-dot-warn{color:var(--warning)}.db-dot-critical{color:var(--danger)}',
       '.db-status-txt{font-size:12px;color:var(--text-soft)}',
       '.db-bar{height:8px;background:var(--bg-subtle);border-radius:4px;overflow:hidden;margin-top:8px}',
       '.db-bar>i{display:block;height:100%;background:var(--accent);border-radius:4px}',
@@ -112,6 +115,38 @@
       '.db-meta{color:var(--text-muted);font-size:12px}',
       '.db-refresh-btn{background:var(--bg-subtle);border:1px solid var(--border);color:var(--text-soft);border-radius:6px;padding:3px 12px;font-size:12px;cursor:pointer}',
       '.db-refresh-btn:hover{background:var(--bg-hover)}',
+      '.db-quality-headline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}',
+      '.db-quality-state{font-size:12px;padding:3px 8px;border-radius:999px;background:var(--bg-subtle);border:1px solid var(--border-soft)}',
+      '.db-quality-state.ok{color:var(--success)}.db-quality-state.warn{color:var(--warning)}.db-quality-state.critical{color:var(--danger)}.db-quality-state.unknown{color:var(--text-muted)}',
+      '.db-q-scroll{overflow-x:auto}',
+      '.db-q-table{width:100%;min-width:1040px;border-collapse:collapse;font-size:12px}',
+      '.db-q-table th{color:var(--text-muted);font-weight:500;text-align:center;padding:7px 6px;border-bottom:1px solid var(--border)}',
+      '.db-q-table th:first-child,.db-q-table td:first-child{text-align:left}',
+      '.db-q-table td{padding:8px 6px;border-bottom:1px dashed var(--border-soft);vertical-align:middle;text-align:center}',
+      '.db-q-table tr:last-child td{border-bottom:none}',
+      '.db-q-domain{font-weight:600;color:var(--text);white-space:nowrap}',
+      '.db-q-cell{white-space:nowrap}.db-q-cell .db-status{width:auto;display:inline-flex;align-items:center;justify-content:center}',
+      '.db-q-value{display:block;color:var(--text-muted);font-size:11px;margin-top:2px}',
+      '.db-q-missing{color:var(--text-muted);font-size:11px}',
+      '.db-exception{border-bottom:1px dashed var(--border-soft);padding:7px 0}',
+      '.db-exception:last-child{border-bottom:none}',
+      '.db-exception summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}',
+      '.db-exception summary::-webkit-details-marker{display:none}',
+      '.db-exception summary:before{content:"▸";color:var(--text-muted);font-size:11px}',
+      '.db-exception[open] summary:before{content:"▾"}',
+      '.db-exception-title{font-weight:600;color:var(--text);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.db-exception-reason{color:var(--text-muted);font-size:12px;padding:6px 26px 3px}',
+      '.db-evidence{margin:4px 26px 3px;padding:7px 9px;background:var(--bg-subtle);border-radius:6px;color:var(--text-soft);font:11px/1.5 var(--font-mono,Menlo,Consolas,monospace);white-space:pre-wrap;overflow:auto;max-height:180px}',
+      '.db-exception-meta{display:flex;gap:14px;flex-wrap:wrap;padding:3px 26px;color:var(--text-muted);font-size:11px}',
+      '.db-queue-row,.db-alert-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 0;border-bottom:1px dashed var(--border-soft)}',
+      '.db-queue-row:last-child,.db-alert-row:last-child{border-bottom:none}',
+      '.db-queue-count{font:600 13px var(--font-mono,Menlo,Consolas,monospace);color:var(--text);min-width:42px}',
+      '.db-queue-main,.db-alert-main{flex:1;min-width:180px;color:var(--text)}',
+      '.db-queue-reason,.db-alert-detail{color:var(--text-muted);font-size:12px}',
+      '.db-alert-event{font-size:11px;color:var(--text-muted);min-width:52px;text-align:center}',
+      '.db-legacy-details>summary{cursor:pointer;color:var(--text-soft);font-weight:600;padding:2px 0 8px}',
+      '.db-legacy-details>summary::marker{color:var(--text-muted)}',
+      '@media (max-width:700px){.db-name{width:130px;flex-basis:130px}.db-date{width:120px;flex-basis:120px}.db-quality-headline{align-items:flex-start}}',
     ].join('\n');
     var style = document.createElement('style');
     style.id = 'db-style';
@@ -213,13 +248,208 @@
     root.appendChild(sec);
   }
 
+  function qualityStatus(st) {
+    return (st === 'ok' || st === 'warn' || st === 'critical' || st === 'unknown') ? st : 'unknown';
+  }
+
+  function metricText(metric) {
+    if (!metric || metric.value == null || metric.value === '') return '—';
+    var value = metric.value;
+    var unit = metric.unit || '';
+    if (unit === 'percent' || unit === 'percent_200' || unit === 'percent_missing') return value + '%';
+    if (unit === 'days_lag') return value + '天';
+    if (unit === 'seconds_old') return fmtNum(value) + '秒';
+    if (unit === 'ms' || unit === 'ms_total') return value + 'ms';
+    if (unit === 'rows_observed' || unit === 'funds') return fmtNum(value);
+    if (unit === 'score') return value + '分';
+    return fmtNum(value);
+  }
+
+  function metricCell(metric) {
+    var status = qualityStatus(metric && metric.status);
+    var cell = el('td', { className: 'db-q-cell' });
+    cell.appendChild(statusDot(status));
+    cell.appendChild(el('span', { className: 'db-q-value' }, metricText(metric)));
+    return cell;
+  }
+
+  function renderQualitySummary(root, data) {
+    var summary = data.summary || {};
+    var queue = data.failure_queue || {};
+    var alerts = data.alerts || [];
+    var state = qualityStatus(summary.status);
+    var sec = el('div', { className: 'db-summary' });
+    var kpis = [
+      { k: '统一质量状态', v: STATUS_META[state].label, c: state },
+      { k: '质量域', v: dash(summary.domain_total), c: '' },
+      { k: '数据集', v: dash(summary.dataset_total), c: '' },
+      { k: '严重', v: dash(summary.critical), c: summary.critical ? 'bad' : 'good' },
+      { k: '注意', v: dash(summary.warn), c: summary.warn ? 'warn' : 'good' },
+      { k: '未知', v: dash(summary.unknown), c: summary.unknown ? 'warn' : 'good' },
+      { k: '失败队列', v: dash(queue.total), c: queue.total ? 'bad' : 'good' },
+      { k: '告警历史', v: alerts.length, c: '' },
+    ];
+    kpis.forEach(function (k) {
+      sec.appendChild(el('div', { className: 'db-kpi' },
+        el('div', { className: 'k' }, k.k),
+        el('div', { className: 'v' + (k.c ? ' ' + k.c : '') }, k.v)));
+    });
+    root.appendChild(sec);
+  }
+
+  function renderQualityMatrix(root, data) {
+    var domains = data.domains || [];
+    var dimensions = data.dimensions || ['coverage', 'latency', 'freshness', 'completeness', 'format', 'consistency', 'continuity', 'failure_queue'];
+    var labels = {
+      coverage: '覆盖', latency: '延迟', freshness: '新鲜度', completeness: '完整性',
+      format: '格式', consistency: '一致性', continuity: '连续性', failure_queue: '失败队列',
+    };
+    var sec = el('div', { className: 'db-domain' });
+    var head = el('div', { className: 'db-domain-head' });
+    head.appendChild(el('span', { className: 'db-domain-title' }, '🧭 域质量矩阵'));
+    head.appendChild(el('span', { className: 'db-domain-count' }, '未知维度不计为正常'));
+    sec.appendChild(head);
+    var scroll = el('div', { className: 'db-q-scroll' });
+    var table = el('table', { className: 'db-q-table' });
+    var tr = el('tr');
+    tr.appendChild(el('th', {}, '域'));
+    tr.appendChild(el('th', {}, '总状态'));
+    dimensions.forEach(function (dimension) { tr.appendChild(el('th', {}, labels[dimension] || dimension)); });
+    table.appendChild(el('thead', {}, tr));
+    var body = el('tbody');
+    domains.forEach(function (domain) {
+      var row = el('tr');
+      var title = el('td', { className: 'db-q-domain' }, (domain.icon || '') + ' ' + (domain.label || domain.key));
+      title.appendChild(el('span', { className: 'db-q-missing' }, ' · ' + dash(domain.dataset_count) + ' 个数据集'));
+      row.appendChild(title);
+      row.appendChild(el('td', {}, statusDot(qualityStatus(domain.status))));
+      dimensions.forEach(function (dimension) { row.appendChild(metricCell((domain.metrics || {})[dimension])); });
+      body.appendChild(row);
+    });
+    table.appendChild(body);
+    scroll.appendChild(table);
+    sec.appendChild(scroll);
+    root.appendChild(sec);
+  }
+
+  function evidenceText(evidence) {
+    if (!evidence || !evidence.length) return '暂无结构化证据';
+    try { return JSON.stringify(evidence, null, 2); } catch (e) { return String(evidence); }
+  }
+
+  function renderQualityExceptions(root, data) {
+    var exceptions = data.exceptions || [];
+    var sec = el('div', { className: 'db-domain' });
+    var head = el('div', { className: 'db-domain-head' });
+    head.appendChild(el('span', { className: 'db-domain-title' }, '⚠️ 异常列表'));
+    head.appendChild(el('span', { className: 'db-domain-count' }, exceptions.length ? '点击展开证据' : '当前无可行动异常'));
+    sec.appendChild(head);
+    if (!exceptions.length) {
+      sec.appendChild(el('div', { className: 'db-meta' }, '质量巡检与失败队列均未发现可行动异常。'));
+      root.appendChild(sec);
+      return;
+    }
+    exceptions.forEach(function (item, index) {
+      var details = el('details', { className: 'db-exception', open: index === 0 && qualityStatus(item.status) === 'critical' });
+      var summary = el('summary');
+      summary.appendChild(statusDot(qualityStatus(item.status)));
+      summary.appendChild(el('span', { className: 'db-exception-title' }, item.label || item.dataset || item.id || '质量异常'));
+      summary.appendChild(el('span', { className: 'db-sub' }, item.domain || ''));
+      details.appendChild(summary);
+      details.appendChild(el('div', { className: 'db-exception-reason' }, item.reason || '未提供原因'));
+      details.appendChild(el('pre', { className: 'db-evidence' }, evidenceText(item.evidence)));
+      var age = item.report_age_seconds == null ? '—' : fmtNum(item.report_age_seconds) + ' 秒';
+      details.appendChild(el('div', { className: 'db-exception-meta' },
+        '数据截至: ' + fmtTsOrDate(item.as_of),
+        '报告年龄: ' + age,
+        '来源: ' + (item.source || '—')));
+      if (item.unknown_dimensions && item.unknown_dimensions.length) {
+        details.appendChild(el('div', { className: 'db-exception-meta' }, '未接入维度: ' + item.unknown_dimensions.join('、')));
+      }
+      sec.appendChild(details);
+    });
+    root.appendChild(sec);
+  }
+
+  function renderFailureQueue(root, data) {
+    var queue = data.failure_queue || {};
+    var sec = el('div', { className: 'db-domain' });
+    var head = el('div', { className: 'db-domain-head' });
+    head.appendChild(el('span', { className: 'db-domain-title' }, '🧱 失败队列积压'));
+    head.appendChild(el('span', { className: 'db-domain-count' },
+      (queue.total || 0) + ' 项 · ' + (STATUS_META[qualityStatus(queue.status)] || STATUS_META.unknown).label));
+    sec.appendChild(head);
+    var entries = queue.items || [];
+    if (!entries.length) {
+      sec.appendChild(el('div', { className: 'db-meta' }, '暂无失败队列积压。'));
+    } else {
+      entries.forEach(function (item) {
+        var row = el('div', { className: 'db-queue-row' });
+        row.appendChild(statusDot(qualityStatus(item.status)));
+        row.appendChild(el('span', { className: 'db-queue-count' }, '×' + dash(item.count)));
+        row.appendChild(el('span', { className: 'db-queue-main' }, item.dataset || item.id || '失败项'));
+        row.appendChild(el('span', { className: 'db-queue-reason' }, item.reason || ''));
+        row.appendChild(el('span', { className: 'db-sub' }, item.as_of ? '截至 ' + fmtTsOrDate(item.as_of) : ''));
+        sec.appendChild(row);
+      });
+    }
+    root.appendChild(sec);
+  }
+
+  function renderQualityAlerts(root, data) {
+    var alerts = data.alerts || [];
+    var sec = el('div', { className: 'db-domain' });
+    var head = el('div', { className: 'db-domain-head' });
+    head.appendChild(el('span', { className: 'db-domain-title' }, '🔔 质量告警历史'));
+    head.appendChild(el('span', { className: 'db-domain-count' }, alerts.length + ' 条'));
+    sec.appendChild(head);
+    if (!alerts.length) {
+      sec.appendChild(el('div', { className: 'db-meta' }, '暂无质量告警历史。'));
+    } else {
+      alerts.forEach(function (item) {
+        var event = item.event || 'alert';
+        var status = event === 'recovered' ? 'ok' : qualityStatus(item.status || item.level);
+        var row = el('div', { className: 'db-alert-row' });
+        row.appendChild(statusDot(status));
+        row.appendChild(el('span', { className: 'db-alert-event' }, event === 'recovered' ? '恢复' : (event === 'changed' ? '变化' : '告警')));
+        row.appendChild(el('span', { className: 'db-alert-main' }, item.title || item.dataset || '质量告警'));
+        row.appendChild(el('span', { className: 'db-alert-detail' }, item.detail || ''));
+        row.appendChild(el('span', { className: 'db-sub' }, fmtTsOrDate(item.time)));
+        sec.appendChild(row);
+      });
+    }
+    root.appendChild(sec);
+  }
+
+  function renderLegacyBoard(root, data) {
+    var legacy = data.legacy || {};
+    var details = el('details', { className: 'db-legacy-details', open: true });
+    details.appendChild(el('summary', {}, '📚 原有库表健康视图（保留）'));
+    var content = el('div', { className: 'db-board' });
+    renderSummary(content, legacy);
+    (legacy.domains || []).forEach(function (domain) { renderDomain(content, domain); });
+    renderTasks(content, legacy.tasks);
+    renderPerms(content, legacy.permissions);
+    details.appendChild(content);
+    root.appendChild(details);
+  }
+
   function renderBoard(root, data) {
     root.innerHTML = '';
     var board = el('div', { className: 'db-board' });
-    renderSummary(board, data);
-    (data.domains || []).forEach(function (d) { renderDomain(board, d); });
-    renderTasks(board, data.tasks);
-    renderPerms(board, data.permissions);
+    if (data && data.protocol_version === 'quality-overview.v1') {
+      renderQualitySummary(board, data);
+      renderQualityMatrix(board, data);
+      renderQualityExceptions(board, data);
+      renderFailureQueue(board, data);
+      renderQualityAlerts(board, data);
+      renderLegacyBoard(board, data);
+    } else {
+      renderSummary(board, data);
+      (data.domains || []).forEach(function (d) { renderDomain(board, d); });
+      renderTasks(board, data.tasks);
+      renderPerms(board, data.permissions);
+    }
     root.appendChild(board);
   }
 
@@ -253,6 +483,26 @@
     }
   }
 
+  async function fetchQualityOverview() {
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, API_TIMEOUT);
+    try {
+      var resp = await fetch('/api/quality/overview', {
+        credentials: 'include',
+        headers: { 'Accept': 'application/json' },
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        var body = '';
+        try { body = await resp.text(); } catch (e) { /* ignore */ }
+        throw new Error('质量聚合 API ' + resp.status + (body ? ': ' + body.slice(0, 120) : ''));
+      }
+      return await resp.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function loadBoard(showSpin) {
     var root = document.getElementById('data-board-root');
     if (!root) return;
@@ -261,7 +511,16 @@
     var meta = document.getElementById('data-board-meta');
     if (meta && _data) meta.textContent = '刷新中…';
     try {
-      var data = await api('composite/data-board/overview', { timeoutMs: API_TIMEOUT });
+      var data;
+      var qualityLoaded = true;
+      try {
+        data = await fetchQualityOverview();
+      } catch (qualityErr) {
+        // Older deployments can still render the original board while the
+        // dashboard service is being upgraded.
+        qualityLoaded = false;
+        data = await api('composite/data-board/overview', { timeoutMs: API_TIMEOUT });
+      }
       if (seq !== _loadSeq) return;
       if (!data || data.success === false) {
         if (!_data) showError(root, '数据大盘暂不可用：' + ((data && (data.error || data.detail)) || '上游失败'));
@@ -269,7 +528,7 @@
       }
       _data = data;
       renderBoard(root, _data);
-      if (meta) meta.textContent = '刷新于 ' + (data.generated_at || '—') +
+      if (meta) meta.textContent = (qualityLoaded ? '刷新于 ' : '旧视图 · 刷新于 ') + (data.generated_at || '—') +
         (data.benchmark_date ? ' · 基准日 ' + fmtDate(data.benchmark_date) : '');
     } catch (err) {
       if (seq !== _loadSeq) return;
