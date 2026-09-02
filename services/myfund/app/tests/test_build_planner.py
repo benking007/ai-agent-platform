@@ -141,7 +141,8 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertEqual(pkg["pipeline"], ["fetch_quote.py", "compute_threshold.py"])
         self.assertFalse(pkg["needs_harness"])
         self.assertEqual(pkg["spectrum"]["emit"], "silent_if_miss")
-        self.assertEqual(pkg["timeout_sec"], 60)
+        # timeout 统一执行侧配置，不固化进构建物
+        self.assertNotIn("timeout_sec", pkg)
         self.assertEqual(pkg["retry"], 1)
         self.assertEqual(pkg["params"]["symbol"], "000426.SZ")
         self.assertEqual(pkg["params"]["market"], "A")
@@ -290,7 +291,8 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertIsNone(pkg["judge"])
         self.assertTrue(pkg["needs_harness"])
         self.assertEqual(pkg["harness_role"], "executor")
-        self.assertEqual(pkg["timeout_sec"], 180)
+        # timeout 统一执行侧配置，不固化进构建物
+        self.assertNotIn("timeout_sec", pkg)
         self.assertEqual(pkg["params"]["user_id"], 7)
         self.assertTrue(
             (Path(out["package_path"]) / "scripts" / "fetch_watchlist_funds.py").is_file()

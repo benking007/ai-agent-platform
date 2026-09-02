@@ -91,6 +91,44 @@ class TestEventKinds(unittest.TestCase):
 
 
 class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
+    async def test_truncated_plan_is_retried_before_answer(self):
+        plan = "I now have solid data on all four targets. Let me get one more quote..."
+        report = "# 完整报告\n基于已获取数据形成的结论。"
+        queue = [_answer_resp(plan), _answer_resp(report)]
+        queue[0]["finish_reason"] = "length"
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append(list(messages))
+            return queue.pop(0)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "pro", "生成报告", role="executor", tools_allowlist=[]
+            )
+
+        self.assertEqual(result.answer, report)
+        self.assertEqual(result.finish_reason, "stop")
+        self.assertEqual(len(captured), 2)
+        self.assertIn("长度限制被截断", captured[1][-1]["content"])
+
+    async def test_plan_text_with_non_stop_finish_is_retried_before_answer(self):
+        plan = "Let me review the remaining data before I write the answer."
+        report = "# 结论\n已完成分析并给出后续建议。"
+        queue = [_answer_resp(plan), _answer_resp(report)]
+        queue[0]["finish_reason"] = "tool_calls"
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            return queue.pop(0)
+
+        with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            result = await run_agent(
+                "pro", "生成报告", role="executor", tools_allowlist=[]
+            )
+
+        self.assertEqual(result.answer, report)
+        self.assertEqual(result.finish_reason, "stop")
+
     async def test_two_tool_rounds_then_answer(self):
         queue = [
             _tool_resp("agim_now", "{}", "第一轮思考", "call_a"),

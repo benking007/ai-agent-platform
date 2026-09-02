@@ -26,7 +26,9 @@ from .artifacts import write_artifact
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TIMEOUT_SEC = 60
+# 管道脚本超时：统一执行侧配置，不随构建物（task.json）固化。
+# 与 model 表 timeout_sec（300）对齐，避免任务级 60s 旧默认截断长报告管线。
+DEFAULT_TIMEOUT_SEC = 300
 DEFAULT_RETRY = 1
 FALLBACK_QUOTE_TIMEOUT_SEC = 8
 SNAPSHOT_HINT_PREFIX = "已提供数据快照(JSON)："
@@ -127,7 +129,7 @@ def _script_argv(script_path: str, args: Any) -> tuple[list[str], int, int, dict
     extra_env: dict[str, str] = {}
     argv = [sys.executable, str(script_path)]
     if isinstance(args, dict):
-        timeout_sec = int(args.get("timeout_sec") or timeout_sec)
+        # timeout 统一执行侧 DEFAULT_TIMEOUT_SEC，不读构建物 args 里的固化值
         retry = int(args.get("retry") if args.get("retry") is not None else retry)
         env = args.get("env") or {}
         if isinstance(env, dict):
@@ -1025,7 +1027,8 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     task_name = (task.get("name") or "").strip() or None
     obs_spectrum = resolve_spectrum(pkg, task)
     pkg_dir = str(pkg.get("_dir") or "")
-    timeout_sec = int(pkg.get("timeout_sec") or DEFAULT_TIMEOUT_SEC)
+    # timeout 统一执行侧 DEFAULT_TIMEOUT_SEC（300），不读构建物 pkg.timeout_sec
+    timeout_sec = DEFAULT_TIMEOUT_SEC
     retry = int(pkg.get("retry") if pkg.get("retry") is not None else DEFAULT_RETRY)
     params = pkg.get("params") if isinstance(pkg.get("params"), dict) else {}
     snapshot: dict = dict(params)

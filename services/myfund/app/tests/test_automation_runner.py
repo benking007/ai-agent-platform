@@ -54,6 +54,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.agent_runtime import AgentError  # noqa: E402
 from app.automation import render_task_prompt  # noqa: E402
 from app.automation_runner import (  # noqa: E402
+    _distill_artifact,
     _running,
     invoke_agent,
     release_task,
@@ -175,6 +176,30 @@ class RenderPromptTests(unittest.TestCase):
         self.assertIn("## 输出约束", text)
         self.assertIn("600519", text)
         self.assertIn("盘前", text)
+
+
+class DistillArtifactTests(unittest.TestCase):
+    @patch("app.automation_runner.invoke_agent")
+    def test_non_report_raw_gets_regeneration_instruction(self, mock_invoke):
+        mock_invoke.return_value = _ok_result("# 完整报告\n正文")
+
+        answer = _distill_artifact("Let me get one more quote...", "## 原始任务", 1)
+
+        self.assertEqual(answer, "# 完整报告\n正文")
+        prompt = mock_invoke.call_args.args[0]
+        self.assertIn("不是有效分析", prompt)
+        self.assertIn("直接依据【原始任务提示词】生成完整报告", prompt)
+
+    @patch("app.automation_runner.invoke_agent")
+    def test_valid_report_keeps_existing_distill_prompt(self, mock_invoke):
+        raw = "# 结论\n" + ("报告正文。" * 40)
+        mock_invoke.return_value = _ok_result("# 提炼报告\n正文")
+
+        _distill_artifact(raw, "## 原始任务", 1)
+
+        prompt = mock_invoke.call_args.args[0]
+        self.assertIn("供提炼参考，勿原样照搬", prompt)
+        self.assertNotIn("不是有效分析", prompt)
 
 
 class AutomationApiTests(unittest.TestCase):

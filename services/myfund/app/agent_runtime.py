@@ -101,6 +101,10 @@ WRAPUP_INSTRUCTION = (
 LLM_TIMEOUT_INSTRUCTION = (
     "上一轮模型调用超时。请立即停止继续长思考/取数，基于已有信息输出结论。"
 )
+TRUNCATED_OUTPUT_INSTRUCTION = (
+    "上一条输出因长度限制被截断。请基于已获取的数据直接输出完整报告正文，"
+    "不要再调用任何工具，也不要描述计划或过程。"
+)
 CANCELLED_NOTICE = "[已取消] 墙钟超时，本轮剩余工具未执行。"
 # fin-data / 外部数据源连接级故障标记（用于上游不可达独立计数，不依赖结果签名）
 UPSTREAM_DOWN_MARKERS = (
@@ -118,6 +122,26 @@ EMPTY_RESULT_MARKERS = (
     "无数据",
 )
 EMPTY_RESULT_STREAK = 8
+
+_MARKDOWN_HEADING_RE = re.compile(r"(?m)^\s*#")
+_PLAN_TEXT_RE = re.compile(
+    r"\b(?:Let me|I (?:will|need|should))\b|接下来|我将|我要|首先",
+    re.IGNORECASE,
+)
+_CHINESE_REPORT_FEATURE_RE = re.compile(
+    r"报告|分析|结论|建议|风险|行情|数据|价格|涨跌|趋势|观点|估值|持仓|财报|"
+    r"机会|市场|摘要|表现|策略|原因|影响|支撑|压力"
+)
+
+
+def _is_plan_like_content(content: str) -> bool:
+    """识别没有标题的计划/过程文本，避免把它当作最终报告。"""
+    text = str(content or "").strip()
+    if not text or _MARKDOWN_HEADING_RE.search(text):
+        return False
+    return bool(_PLAN_TEXT_RE.search(text)) or (
+        len(text) < 80 and not _CHINESE_REPORT_FEATURE_RE.search(text)
+    )
 
 
 def _result_matches_any(text: str, markers: tuple[str, ...]) -> bool:
@@ -1168,6 +1192,7 @@ async def run_agent(
     empty_streak = 0
     wrapup_injected = False
     llm_timeout_injected = False
+    answer_wrapup_injected = False
     llm_round_ms: list[float] = []
 
     def _pack_result(
@@ -1282,6 +1307,21 @@ async def run_agent(
             _emit(events, "thinking", thinking_text, on_event=on_event)
 
             if not calls:
+                # 截断或计划型过程文本首次出现时只给一次明确收尾机会；再次出现
+                # 沿用现有 answer 路径，避免新增逻辑形成死循环。
+                if (
+                    not answer_wrapup_injected
+                    and last_finish.lower() != "stop"
+                    and (
+                        last_finish.lower() == "length"
+                        or _is_plan_like_content(last_content)
+                    )
+                ):
+                    answer_wrapup_injected = True
+                    messages.append(
+                        {"role": "system", "content": TRUNCATED_OUTPUT_INSTRUCTION}
+                    )
+                    continue
                 answer = _append_structured_emits(
                     clean_answer(last_content),
                     {"_structured_emits": structured_emits},

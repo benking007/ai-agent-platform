@@ -64,7 +64,6 @@ TYPE_SPECS: dict[str, dict[str, Any]] = {
         "judge": None,
         "needs_harness": True,
         "require": ("user_id",),
-        "timeout_sec": 180,
         "full_holdings": False,
     },
     "F2_EST_ALERT": {
@@ -72,7 +71,6 @@ TYPE_SPECS: dict[str, dict[str, Any]] = {
         "judge": None,
         "needs_harness": True,
         "require": ("user_id",),
-        "timeout_sec": 90,
     },
     "F3_LOOKTHROUGH": {
         "pipeline": [
@@ -86,7 +84,6 @@ TYPE_SPECS: dict[str, dict[str, Any]] = {
         "judge": None,
         "needs_harness": True,
         "require": ("user_id",),
-        "timeout_sec": 180,
         "full_holdings": True,
     },
 }
@@ -286,7 +283,6 @@ def _plan_task_package(
             "judge": spec.get("judge"),
             "needs_harness": bool(spec.get("needs_harness")),
             "harness_role": "executor",
-            "timeout_sec": int(spec.get("timeout_sec") or 60),
             "retry": 1,
             "on_no_trigger": "silent",
             "params": params,

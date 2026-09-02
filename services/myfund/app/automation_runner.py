@@ -19,7 +19,12 @@ from typing import Optional
 
 from . import config
 from .agent_prompts import canonicalize_role
-from .agent_runtime import AgentError, run_agent_sync
+from .agent_runtime import (
+    AgentError,
+    _MARKDOWN_HEADING_RE,
+    _PLAN_TEXT_RE,
+    run_agent_sync,
+)
 from .artifacts import write_artifact
 from .db import get_conn
 from .points import consume_points, estimate_usage_tokens, normalize_usage
@@ -54,12 +59,26 @@ def _distill_artifact(
     raw = str(raw_answer or "").strip()
     if not raw:
         return ""
-    distill_prompt = (
-        "【原始任务提示词】\n"
-        f"{task_prompt}\n\n"
-        "【执行分析原始内容】（数据/草稿，供提炼参考，勿原样照搬）\n"
-        f"{raw}"
+    has_heading = bool(_MARKDOWN_HEADING_RE.search(raw))
+    non_report = not has_heading and (
+        len(raw) < 200 or bool(_PLAN_TEXT_RE.search(raw))
     )
+    if non_report:
+        distill_prompt = (
+            "【原始任务提示词】\n"
+            f"{task_prompt}\n\n"
+            "【执行分析原始内容】（无效草稿，仅供识别，勿引用）\n"
+            f"{raw}\n\n"
+            "注意：执行原始内容不是有效分析（可能是被截断的计划文本）。"
+            "请忽略其内容，直接依据【原始任务提示词】生成完整报告。"
+        )
+    else:
+        distill_prompt = (
+            "【原始任务提示词】\n"
+            f"{task_prompt}\n\n"
+            "【执行分析原始内容】（数据/草稿，供提炼参考，勿原样照搬）\n"
+            f"{raw}"
+        )
     try:
         distilled = invoke_agent(
             distill_prompt,
