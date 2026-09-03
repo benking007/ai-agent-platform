@@ -18,6 +18,23 @@ EMIT_VALUES = frozenset({"silent_if_miss", "always_report", "harness_rewrite"})
 
 # 当前 run manifest 与旧快照读取；有无输入文件都保留，便于按路径取数。
 AUTOMATION_SNAPSHOT_TOOLS = ("read_run_file", "read_snapshot_file")
+# iFund exposes 12 tools.  Eleven are GET-only and inherit the existing
+# funds_etf switch; ifund_ai_analyze writes fund_ai_analysis and is deliberately
+# absent from every automation allowlist.
+IFUND_READONLY_AUTOMATION_TOOLS = (
+    "ifund_list",
+    "ifund_search",
+    "ifund_types",
+    "ifund_detail",
+    "ifund_nav",
+    "ifund_holdings",
+    "ifund_industry_map",
+    "ifund_trade_calendar",
+    "ifund_trade_dates_latest",
+    "ifund_linkage",
+    "ifund_health",
+)
+IFUND_MUTATING_TOOLS = frozenset({"ifund_ai_analyze"})
 # 自动化 executor 取数面：具名行情/基本面 + skill / fin_data_query / 联网。
 # 分组既用于管理员开关，也维持原 tuple 顺序。仍排除 ask_user / propose_task。
 AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
@@ -31,6 +48,7 @@ AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "read_skill",
     ),
     "general_data_web": (
+        "fin_data_catalog",
         "fin_data_query",
         "web_search",
         "web_fetch",
@@ -65,6 +83,7 @@ AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "fund_basic",
         "fund_portfolio",
         "etf_daily",
+        *IFUND_READONLY_AUTOMATION_TOOLS,
     ),
     "catalog_watchlist": (
         "stock_search",
@@ -120,6 +139,7 @@ RETRIEVAL_LEDGER_IGNORED_TOOLS = frozenset(
         "load_analysis_guide",
         "list_skills",
         "read_skill",
+        "fin_data_catalog",
         "agim_now",
     }
 )
@@ -203,7 +223,11 @@ def filter_executor_tools(
         if not enabled[name]
         for tool in group_tools
     }
-    return [str(tool) for tool in tools if str(tool) not in disabled_tools]
+    return [
+        str(tool)
+        for tool in tools
+        if str(tool) not in disabled_tools and str(tool) not in IFUND_MUTATING_TOOLS
+    ]
 
 
 DATA_UNAVAILABLE = "数据源不可用"

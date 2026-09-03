@@ -22,12 +22,14 @@ import app.scheduler as sched  # noqa: E402
 from app.automation_policy import (  # noqa: E402
     AUTOMATION_PROMPT_FETCH_TOOLS,
     DATA_UNAVAILABLE,
+    IFUND_READONLY_AUTOMATION_TOOLS,
     ai_explain_on_fail,
     allows_llm_track,
     budget_for_emit,
     child_tools_for,
     executor_data_hint,
     executor_tools_for,
+    filter_executor_tools,
     format_failed_notify,
     format_script_fail_error,
     is_upstream_error,
@@ -121,9 +123,23 @@ class SpectrumPolicyTests(unittest.TestCase):
 
     def test_child_general_web_respects_db_group_switch(self):
         tools = child_tools_for({"general_data_web": False})
+        self.assertNotIn("fin_data_catalog", tools)
         self.assertNotIn("fin_data_query", tools)
         self.assertNotIn("web_search", tools)
         self.assertNotIn("web_fetch", tools)
+
+    def test_child_ifund_tools_follow_funds_switch_and_exclude_writer(self):
+        enabled = child_tools_for({"funds_etf": True})
+        for name in IFUND_READONLY_AUTOMATION_TOOLS:
+            self.assertIn(name, enabled)
+        self.assertNotIn("ifund_ai_analyze", enabled)
+        self.assertEqual(
+            filter_executor_tools(["ifund_ai_analyze"], {"funds_etf": True}), []
+        )
+
+        disabled = child_tools_for({"funds_etf": False})
+        for name in IFUND_READONLY_AUTOMATION_TOOLS:
+            self.assertNotIn(name, disabled)
 
     def test_executor_data_hint_paths(self):
         with_snap = executor_data_hint(has_snapshot=True, fetch="quote")

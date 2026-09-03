@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// ifund_mcp.mjs — 轻量 stdio MCP 桥，把 iFund REST（:8003）暴露成只读工具。
+// ifund_mcp.mjs — 轻量 stdio MCP 桥，把 iFund REST（:8003）暴露成基金工具。
+// 除 fund_ai_analyze 会写 fund_ai_analysis 外，其余 11 个工具只读；写工具不得进入自动化 allowlist。
 // 协议为 newline-delimited JSON-RPC 2.0，与 @modelcontextprotocol/sdk StdioClientTransport 对齐。
 //
 // 用法：
@@ -130,7 +131,8 @@ const TOOLS = [
   {
     name: 'fund_ai_analyze',
     description:
-      '触发指定基金的 AI 定性分析（LLM 生成 verdict/评分/风格/标签，写入 fund_ai_analysis）。' +
+      '非只读：会写入 fund_ai_analysis；自动化 executor/child 不可用。' +
+      '触发指定基金的 AI 定性分析（LLM 生成 verdict/评分/风格/标签）。' +
       '分析耗时数秒至数十秒；完成后可用 fund_detail 工具读取完整 ai 字段。' +
       '若该基金已分析过则覆盖更新。',
     inputSchema: {

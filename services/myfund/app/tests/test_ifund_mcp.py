@@ -307,6 +307,9 @@ class TestIfundMcpBridge(unittest.IsolatedAsyncioTestCase):
         self.assertIn("fund_nav", TOOL_REGISTRY)
         self.assertIs(TOOL_REGISTRY["fund_nav"].handler, _h_fund_nav)
         self.assertNotIn("本地 iFund", TOOL_REGISTRY["fund_nav"].description)
+        ai_spec = TOOL_REGISTRY["ifund_ai_analyze"]
+        self.assertIn("非只读", ai_spec.description)
+        self.assertIn("自动化", ai_spec.description)
 
         names = [t["function"]["name"] for t in openai_tools()]
         self.assertIn("ifund_holdings", names)
@@ -327,6 +330,16 @@ class TestIfundMcpBridge(unittest.IsolatedAsyncioTestCase):
         text = await invoke_tool("agim_now", {})
         payload = json.loads(text)
         self.assertEqual(payload.get("tz"), "Asia/Shanghai")
+
+    async def test_ai_analyze_is_denied_for_automation_child(self):
+        text = await invoke_tool(
+            "ifund_ai_analyze",
+            {"codes": "000001"},
+            context={"_agent_role": "automation_child"},
+        )
+        payload = json.loads(text)
+        self.assertEqual(payload.get("status"), 403)
+        self.assertEqual(payload.get("error"), "ifund_non_readonly_automation_denied")
 
     async def test_prefix_skips_existing_registry_name(self):
         await shutdown_ifund_mcp()
