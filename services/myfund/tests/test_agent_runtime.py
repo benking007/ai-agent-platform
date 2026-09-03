@@ -42,6 +42,7 @@ from app.agent_runtime import (  # noqa: E402
 )
 from app.agent_tools import TOOL_REGISTRY  # noqa: E402
 from app.chat import _is_reason_event  # noqa: E402
+from app.llm import LLMError  # noqa: E402
 
 
 def _usage(prompt: int = 10, completion: int = 4) -> dict:
@@ -408,6 +409,91 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.error)
         self.assertIn("独立收尾", result.answer)
         self.assertTrue(result.finish_reason in {"stop", "wall_timeout_partial"})
+
+    async def test_all_tools_fail_with_zero_data_still_gets_deterministic_summary(self):
+        calls = 0
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return _tool_resp(
+                    "news",
+                    '{"symbol":"INVALID"}',
+                    "尝试查询无效标的",
+                    "call_zero_data",
+                )
+            return None
+
+        async def failed_handler(*_args, **_kwargs):
+            return "查询结果为空：无数据", None
+
+        started = time.monotonic()
+        context = {
+            "_hard_deadline_monotonic": started + 1,
+            "_final_deadline_monotonic": started + 2,
+            "_tool_timeout_sec": 120,
+        }
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", side_effect=failed_handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "查询无效标的 INVALID 的最新数据",
+                role="invest",
+                max_iter=1,
+                tools_allowlist=["news"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.finish_reason, "max_iter_partial")
+        self.assertTrue(result.answer.strip())
+        self.assertIn("## 本次请求目标", result.answer)
+        self.assertIn("工具调用：1 次；失败或空结果：1 次", result.answer)
+        self.assertIn("未取得数据", result.answer)
+        self.assertIn("无法确认", result.answer)
+        self.assertEqual(calls, 2)
+
+    async def test_finalization_400_keeps_retry_signal_and_nonempty_summary(self):
+        calls = 0
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return _tool_resp("news", "{}", "先尝试数据源", "call_final_400")
+            raise LLMError("invalid protocol", status_code=400)
+
+        context = {
+            "_hard_deadline_monotonic": time.monotonic() + 1,
+            "_final_deadline_monotonic": time.monotonic() + 2,
+            "_tool_timeout_sec": 120,
+        }
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch(
+                "app.agent_runtime._run_handler",
+                return_value=("查询失败：上游不可达", None),
+            ),
+        ):
+            result = await run_agent(
+                "pro",
+                "查询无效标的后总结",
+                role="invest",
+                max_iter=1,
+                tools_allowlist=["news"],
+                context=context,
+            )
+
+        self.assertIn("LLMError 400", result.error or "")
+        self.assertTrue(result.answer.strip())
+        self.assertIn("未取得数据", result.answer)
+        self.assertIn("模型上游调用失败", result.answer)
+        self.assertEqual(calls, 2)
 
     async def test_large_executor_tool_result_is_persisted_with_preview(self):
         from app.run_workspace import read_run_file

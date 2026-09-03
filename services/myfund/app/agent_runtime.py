@@ -270,6 +270,133 @@ def _tool_result_failed(text: str) -> bool:
     return False
 
 
+def build_deterministic_chat_summary(
+    user_prompt: str,
+    *,
+    events: Iterable[Any] | None = None,
+    tool_calls: Iterable[str] | None = None,
+    reason: str = "",
+    elapsed_sec: float | None = None,
+    attempt_count: int | None = None,
+) -> str:
+    """Build the non-LLM, evidence-only terminal summary for ordinary chat.
+
+    This is the last-resort invariant: provider failures, empty tool payloads and
+    exhausted budgets must still leave a truthful, non-empty answer.  It never
+    infers an investment conclusion from a failed or empty tool response.
+    """
+
+    def _field(item: Any, name: str) -> Any:
+        if isinstance(item, dict):
+            return item.get(name)
+        return getattr(item, name, None)
+
+    tool_events: list[tuple[str, str]] = []
+    for event in events or []:
+        if str(_field(event, "kind") or "") != "tool":
+            continue
+        text = re.sub(r"\s+", " ", str(_field(event, "text") or "")).strip()
+        label = str(_field(event, "label") or "工具").strip() or "工具"
+        tool_events.append((label, text))
+
+    failed_events = [
+        (label, text)
+        for label, text in tool_events
+        if text and not text.startswith("[工具跳过]") and _tool_result_failed(text)
+    ]
+    materials = [
+        f"{label}：{text[:220]}"
+        for label, text in tool_events
+        if text
+        and not _tool_result_failed(text)
+        and text != DEDUP_PLACEHOLDER
+        and not text.startswith("[工具跳过]")
+    ][-3:]
+    call_names = [str(name) for name in tool_calls or [] if str(name)]
+    call_count = len(tool_events) if tool_events else len(call_names)
+    unique_names = list(dict.fromkeys(call_names or [label for label, _ in tool_events]))
+    failure_count = len(failed_events)
+
+    target = re.sub(r"\s+", " ", str(user_prompt or "")).strip()
+    target = re.sub(r"\[图片附件[:：]\s*[^\]\n]+\]", "[图片附件]", target)
+    target = target[:300] or "完成本次投资问询"
+    detail = re.sub(r"\s+", " ", str(reason or "未产出可用最终正文")).strip()[:300]
+    diagnostic = " ".join([detail, *(text for _, text in failed_events)])
+    diagnostic_lower = diagnostic.lower()
+
+    has_timeout = bool(re.search(r"超时|timeout|timed out|deadline", diagnostic_lower))
+    has_config_gap = bool(
+        re.search(
+            r"未配置|配置(?:缺失|缺口)|缺少配置|api[_ -]?key|模型(?:未找到|已禁用)|"
+            r"权限不足|点数不足",
+            diagnostic_lower,
+        )
+    )
+    has_upstream_failure = bool(
+        re.search(
+            r"llmerror|上游|provider|connection|网络|请求失败|工具执行失败|"
+            r"查询失败|搜索失败|抓取失败|http\s*[45]\d\d|invalid protocol",
+            diagnostic_lower,
+        )
+    )
+
+    elapsed_text = (
+        f"{max(0.0, float(elapsed_sec)):.1f} 秒"
+        if elapsed_sec is not None
+        else "未记录"
+    )
+    attempts_text = max(1, int(attempt_count)) if attempt_count is not None else 1
+    lines = [
+        "## 本次请求目标",
+        f"- {target}",
+        "",
+        "## 执行情况",
+        f"- 总耗时：{elapsed_text}；Agent 尝试：{attempts_text} 次。",
+        f"- 工具调用：{call_count} 次；失败或空结果：{failure_count} 次。",
+        (
+            f"- 涉及工具：{', '.join(unique_names)[:300]}。"
+            if unique_names
+            else "- 涉及工具：未成功发起工具调用。"
+        ),
+        (
+            f"- 数据获取：已取得 {len(materials)} 条可用工具材料。"
+            if materials
+            else "- 数据获取：未取得数据；没有可核验的工具材料可用于回答。"
+        ),
+        "",
+        "## 未能回答的原因",
+    ]
+    if has_timeout:
+        lines.append("- 工具或上游调用超时，执行窗口内未返回可核验结果。")
+    if has_upstream_failure:
+        lines.append("- 数据源或模型上游调用失败，未获得稳定响应。")
+    if has_config_gap:
+        lines.append("- 运行所需的模型、数据源、权限或账户条件存在配置缺口。")
+    if not materials:
+        lines.append("- 查询无数据：本次未取得数据，无法据此形成事实性结论。")
+    if not any((has_timeout, has_upstream_failure, has_config_gap)):
+        lines.append(f"- 执行未完整完成：{detail}。")
+
+    lines.extend(["", "## 已确认的有限结论"])
+    if materials:
+        lines.append("- 仅确认以下原始工具材料；未对缺失部分作推断：")
+        lines.extend(f"  - {item}" for item in materials)
+    else:
+        lines.append("- 无法确认请求中的事实、数值或投资结论；本总结未编造缺失数据。")
+
+    suggestions: list[str] = []
+    if has_config_gap:
+        suggestions.append("补齐模型/数据源配置、权限或账户条件后重试")
+    if has_timeout or has_upstream_failure:
+        suggestions.append("待上游恢复后重试失败的数据源")
+    if not materials:
+        suggestions.append("核对标的代码、市场和日期范围，或缩小查询范围")
+    if not suggestions:
+        suggestions.append("补充更明确的标的和时间范围后重新核验")
+    lines.extend(["", "## 建议下一步", f"- {'；'.join(dict.fromkeys(suggestions))}。"])
+    return "\n".join(lines).strip()
+
+
 _IMAGE_MARKER_RE = re.compile(r"\[图片附件[:：]")
 _IMAGE_PATH_RE = re.compile(r"\[图片附件[:：]\s*([^\]\n]+)\]")
 _IMAGE_MIME = {
@@ -1978,6 +2105,7 @@ async def run_agent(
     分类，合法最终正文才结束，截断/协议异常最多注入一次收尾指令。
     含 [图片附件：路径] 或 image_paths 时切 vision，并把可读图片编成 openai image_url。
     """
+    run_started_at = time.monotonic()
     events: list[AgentEvent] = []
     usage = _empty_usage()
     tool_names: list[str] = []
@@ -2279,33 +2407,20 @@ async def run_agent(
         )
 
     def _invest_partial_answer(reason: str, final_content: str = "") -> str:
-        """Deterministic partial finalizer aligned with automation finalize_partial."""
-        usable = [
-            re.sub(r"\s+", " ", item).strip()[:240]
-            for item in material_previews[-6:]
-            if item
-            and not _tool_result_failed(item)
-            and item != DEDUP_PLACEHOLDER
-            and not item.startswith("[工具跳过]")
-        ][-3:]
-        tail = re.sub(r"\s+", " ", str(final_content or "")).strip()[:240]
-        if tail and not _is_plan_like_content(tail):
-            usable.append(tail)
-        lines = ["## 部分结论"]
-        if usable:
-            lines.extend(f"- 已获得材料：{item}" for item in usable)
-        else:
-            lines.append("- 本轮未获得足以核验的有效工具结果，暂不编造投资结论。")
-        attempted = list(dict.fromkeys(tool_names))
-        if attempted:
-            lines.append(f"- 已尝试工具：{', '.join(attempted)[:300]}")
+        """Deterministic, evidence-only finalizer for the invest chat boundary."""
+        _ = final_content  # Unvalidated LLM text is deliberately not treated as evidence.
+        detail = str(reason or "执行未完整完成")
         if disabled_tools:
-            lines.append(f"- 已降级工具：{', '.join(sorted(disabled_tools))[:300]}")
-        gap = re.sub(r"\s+", " ", str(reason or "执行未完整完成")).strip()[:300]
-        lines.append(f"- 数据缺口：{gap}")
-        lines.append("- 后续建议：可稍后重试失败的数据源，或缩小标的和时间范围后继续核验。")
+            detail += f"；连续失败后已降级工具：{', '.join(sorted(disabled_tools))[:300]}"
+        answer = build_deterministic_chat_summary(
+            user_prompt,
+            events=events,
+            tool_calls=tool_names,
+            reason=detail,
+            elapsed_sec=time.monotonic() - run_started_at,
+        )
         return _append_structured_emits(
-            "\n".join(lines), {"_structured_emits": structured_emits}
+            answer, {"_structured_emits": structured_emits}
         )
 
     async def _run_finalization_round(
@@ -2405,13 +2520,19 @@ async def run_agent(
         final_error: str | None = None
         final_finish = ""
         kind = PROTOCOL_ERROR
+        retryable_finalization_error = False
         if not finalization_attempted:
             finalization_attempted = True
-            kind, final_content, final_finish, final_error = (
-                await _run_finalization_round(
-                    FINALIZE_WITH_AVAILABLE_MATERIAL_INSTRUCTION
+            try:
+                kind, final_content, final_finish, final_error = (
+                    await _run_finalization_round(
+                        FINALIZE_WITH_AVAILABLE_MATERIAL_INSTRUCTION
+                    )
                 )
-            )
+            except Exception as exc:  # deterministic summary is mandatory
+                final_error = str(exc)[:300] or exc.__class__.__name__
+                retryable_finalization_error = isinstance(exc, LLMError)
+                logger.warning("invest finalization failed; using deterministic summary: %s", exc)
         if (
             kind == FINAL
             and final_content
@@ -2427,6 +2548,10 @@ async def run_agent(
         if final_error:
             detail = f"{detail}；收尾调用未完成：{final_error}"
         answer = _invest_partial_answer(detail, final_content)
+        if retryable_finalization_error:
+            # Keep the provider retry signal while guaranteeing this attempt
+            # itself already carries a non-empty deterministic answer.
+            return _pack_result(answer, finish_reason, error=final_error)
         _emit(events, "answer", answer, on_event=on_event)
         return _pack_result(answer, finish_reason)
 
@@ -3005,6 +3130,11 @@ async def run_agent(
         # 没有任何合法 FINAL 时，最多补一轮最终化请求。该轮只采纳正文，
         # 即使模型再次返回 tool_calls 也不执行，避免把工具前言当产物。
         if last_content and not finalization_attempted:
+            if role_key == "invest" and _tool_timeout_policy_enabled(context):
+                return await _finish_invest(
+                    "轮次耗尽且未产出有效报告",
+                    finish_reason="max_iter_partial",
+                )
             finalization_attempted = True
             kind, final_content, final_finish, final_error = (
                 await _run_finalization_round()

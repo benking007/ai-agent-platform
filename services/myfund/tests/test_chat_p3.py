@@ -161,7 +161,7 @@ class ChatP3ApiTest(unittest.TestCase):
         self.assertTrue(any(r.get("role") == "user" for r in stored))
         self.assertTrue(any(r.get("role") == "assistant" for r in stored))
 
-    def test_agent_error_marks_failed(self):
+    def test_attempt_exhaustion_persists_done_with_nonempty_summary(self):
         async def boom(_backend, _prompt, **kwargs):
             result = _fake_result(error="上游超时")
             on_event = kwargs.get("on_event")
@@ -170,7 +170,9 @@ class ChatP3ApiTest(unittest.TestCase):
                     on_event(ev)
             return result
 
-        with patch("app.agent_runtime.run_agent", side_effect=boom):
+        with patch("app.agent_runtime.run_agent", side_effect=boom), patch.object(
+            config, "CHAT_RETRY_MAX", 1
+        ):
             created = self.client.post(
                 "/api/chat",
                 headers=self.headers,
@@ -178,16 +180,49 @@ class ChatP3ApiTest(unittest.TestCase):
             )
         self.assertEqual(created.status_code, 202, created.text)
         status = self._poll_done(created.json()["job_id"])
-        self.assertEqual(status["status"], "failed")
-        self.assertEqual(status["error"], "上游超时")
-        self.assertEqual(status["finish_reason"], "error")
+        self.assertEqual(status["status"], "done")
+        self.assertTrue(status["partial"])
+        self.assertNotIn("error", status)
+        self.assertEqual(status["finish_reason"], "attempts_exhausted_partial")
+        self.assertTrue(status["answer"].strip())
+        self.assertIn("## 执行情况", status["answer"])
         self.assertTrue(status.get("log_tail"))
 
         from app.db import get_chat_job, get_conn
 
         with get_conn() as conn:
             job = get_chat_job(conn, created.json()["job_id"])
-        self.assertEqual(job["error"], "上游超时")
+        self.assertEqual(job["status"], "done")
+        self.assertIsNone(job["error"])
+
+        from app.jobs import job_paths
+
+        _, status_path = job_paths(created.json()["job_id"])
+        disk = json.loads(status_path.read_text(encoding="utf-8"))
+        self.assertEqual(disk["status"], "done")
+        self.assertEqual(disk["exit_code"], 0)
+        self.assertTrue(disk["partial"])
+        self.assertTrue(str(disk["answer"]).strip())
+        self.assertNotIn("error", disk)
+
+    def test_unexpected_chat_boundary_exception_also_persists_summary(self):
+        with patch(
+            "app.chat._run_chat_agent_job", side_effect=RuntimeError("unexpected boundary boom")
+        ):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "查询不存在标的的行情"},
+            )
+
+        self.assertEqual(created.status_code, 202, created.text)
+        status = self._poll_done(created.json()["job_id"])
+        self.assertEqual(status["status"], "done")
+        self.assertTrue(status["partial"])
+        self.assertNotIn("error", status)
+        self.assertTrue(status["answer"].strip())
+        self.assertIn("未取得数据", status["answer"])
+        self.assertIn("## 建议下一步", status["answer"])
 
     def test_terminal_status_json_preserves_answer_larger_than_log_buffer(self):
         long_answer = "完整终态-" + ("答" * 18_500)

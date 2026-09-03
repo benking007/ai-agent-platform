@@ -524,12 +524,15 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(attempts, [1, 2, 3, 4, 5])
-        self.assertEqual(outcome.exit_code, 1)
-        self.assertEqual(outcome.payload["error"], "LLMError 400: invalid protocol")
-        self.assertIn("## 部分结论", outcome.payload["answer"])
+        self.assertEqual(outcome.exit_code, 0)
+        self.assertTrue(outcome.payload["partial"])
+        self.assertNotIn("error", outcome.payload)
+        self.assertEqual(outcome.payload["finish_reason"], "attempts_exhausted_partial")
+        self.assertIn("Agent 尝试：5 次", outcome.payload["answer"])
+        self.assertIn("未取得数据", outcome.payload["answer"])
         self.assertTrue(outcome.payload["answer"].strip())
 
-    async def test_failed_chat_summary_uses_material_already_emitted(self):
+    async def test_degraded_chat_summary_uses_material_already_emitted(self):
         from app.chat import _run_chat_agent_job
         from app.jobs import JobHandle
 
@@ -571,9 +574,12 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
                 mode="single",
             )
 
-        self.assertEqual(outcome.exit_code, 1)
+        self.assertEqual(outcome.exit_code, 0)
+        self.assertTrue(outcome.payload["partial"])
+        self.assertNotIn("error", outcome.payload)
         self.assertIn("600519 latest=1400.00", outcome.payload["answer"])
-        self.assertIn("reasoning_content missing", outcome.payload["answer"])
+        self.assertIn("上游调用失败", outcome.payload["answer"])
+        self.assertIn("reasoning_content missing", outcome.payload["degraded_reason"])
 
 
 if __name__ == "__main__":

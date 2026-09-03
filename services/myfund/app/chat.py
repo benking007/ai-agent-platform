@@ -389,33 +389,25 @@ def _is_retryable_agent_failure(result: Any) -> bool:
 
 
 def _compact_partial_summary(
-    events: list[dict], tool_calls: list[str], reason: str
+    events: list[dict],
+    tool_calls: list[str],
+    reason: str,
+    *,
+    user_prompt: str = "",
+    elapsed_sec: float | None = None,
+    attempt_count: int | None = None,
 ) -> str:
-    """用已得工具事件生成非空收尾；失败路径也不退化成通用占位文案。"""
-    materials: list[str] = []
-    for event in reversed(events or []):
-        if str(event.get("kind") or "") != "tool":
-            continue
-        text = re.sub(r"\s+", " ", str(event.get("text") or "")).strip()
-        if not text or text.startswith(("[工具超时]", "[工具跳过]")):
-            continue
-        label = str(event.get("label") or "工具").strip() or "工具"
-        materials.append(f"{label}：{text[:220]}")
-        if len(materials) >= 3:
-            break
-    materials.reverse()
-    attempted = list(dict.fromkeys(str(name) for name in tool_calls if str(name)))
-    gap = re.sub(r"\s+", " ", str(reason or "执行未完整完成")).strip()[:300]
-    lines = ["## 部分结论"]
-    if materials:
-        lines.extend(f"- 已获得材料：{item}" for item in materials)
-    else:
-        lines.append("- 本轮未获得足以核验的有效工具结果，暂不编造投资结论。")
-    if attempted:
-        lines.append(f"- 已尝试工具：{', '.join(attempted)[:300]}")
-    lines.append(f"- 数据缺口：{gap}")
-    lines.append("- 后续建议：可稍后重试失败的数据源，或缩小标的和时间范围后继续核验。")
-    return "\n".join(lines)
+    """Delegate every degraded chat terminal to the runtime's deterministic summary."""
+    from .agent_runtime import build_deterministic_chat_summary
+
+    return build_deterministic_chat_summary(
+        user_prompt,
+        events=events,
+        tool_calls=tool_calls,
+        reason=reason,
+        elapsed_sec=elapsed_sec,
+        attempt_count=attempt_count,
+    )
 
 
 def _try_acquire_user_chat_slot(user_id: int) -> bool:
@@ -570,9 +562,14 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         payload = ev.as_dict() if hasattr(ev, "as_dict") else dict(ev or {})
         payload.setdefault("seq", seq)
         payload.setdefault("ts", int(time.time() * 1000))
+        if payload.get("kind") == "error":
+            # Attempt failures belong to the execution trace.  The user-facing
+            # terminal interaction is always the answer summary below.
+            payload["kind"] = "thinking"
+            payload.setdefault("label", "执行降级")
         streamed_events.append(payload)
         handle.events.append(dict(payload))
-        _write_event_lines(handle.log_path, ev)
+        _write_event_lines(handle.log_path, payload)
 
     max_attempts = max(1, int(config.CHAT_RETRY_MAX))
     backoff = max(1, int(config.CHAT_RETRY_BASE_BACKOFF))
@@ -585,7 +582,10 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     final_deadline = main_deadline + finalization_timeout
     result = None
     last_error = ""
+    attempts_run = 0
+    attempted_tools: list[str] = []
     for attempt in range(1, max_attempts + 1):
+        attempts_run = attempt
         _append_log(
             handle.log_path,
             f"[myfund] attempt {attempt}/{max_attempts} starting",
@@ -644,13 +644,19 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             logger.exception("chat agent crashed job=%s", handle.job_id)
             on_event(AgentEvent(kind="error", text=last_error))
             result = None
-        if result is not None and not result.error:
+        if result is not None:
+            attempted_tools.extend(str(name) for name in result.tool_calls or [] if str(name))
+        if result is not None and not result.error and str(result.answer or "").strip():
             _append_log(
                 handle.log_path,
                 f"[myfund] attempt {attempt}/{max_attempts} ok",
             )
             break
-        reason = (result.error if result is not None else last_error) or "unknown"
+        reason = (
+            (result.error if result is not None else last_error)
+            or "Agent 未产出可用最终正文"
+        )
+        last_error = str(reason)[:400]
         if result is not None:
             if result.finish_reason == "gate":
                 _append_log(handle.log_path, f"[myfund] gate denied: {reason}")
@@ -667,7 +673,10 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 f"[myfund] attempt {attempt}/{max_attempts} failed, reason: {reason}",
             )
         if attempt >= max_attempts:
-            _append_log(handle.log_path, "[myfund] all attempts exhausted, final status: failed")
+            _append_log(
+                handle.log_path,
+                "[myfund] all attempts exhausted, using deterministic terminal summary",
+            )
             break
         _append_log(
             handle.log_path,
@@ -680,41 +689,48 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         await asyncio.sleep(min(float(backoff), remaining))
         backoff *= 2
 
-    if result is None:
-        terminal_error = last_error or "agent crashed"
-        partial_answer = _compact_partial_summary(streamed_events, [], terminal_error)
-        on_event(AgentEvent(kind="answer", text=partial_answer))
-        _append_log(handle.log_path, f"[jobs] failed: {terminal_error}")
-        return JobOutcome(
-            exit_code=1,
-            payload={
-                "ok": False,
-                "answer": partial_answer,
-                "error": terminal_error,
-                "model": runtime_key,
-                "usage": {},
-                "events": streamed_events,
-                "tool_calls": [],
-                "finish_reason": (
-                    "timeout"
-                    if "timeout" in terminal_error.lower() or "超时" in terminal_error
-                    else "error"
-                ),
-            },
+    answer = str(result.answer or "").strip() if result is not None else ""
+    degraded = result is None or bool(result.error) or not answer
+    if degraded:
+        terminal_reason = (
+            (result.error if result is not None else last_error)
+            or "Agent 未产出可用最终正文"
         )
-
-    answer = result.answer or ""
-    if result.error and not answer:
         answer = _compact_partial_summary(
             streamed_events,
-            list(result.tool_calls or []),
-            result.error,
+            attempted_tools,
+            terminal_reason,
+            user_prompt=message,
+            elapsed_sec=time.monotonic() - started_at,
+            attempt_count=attempts_run,
         )
         on_event(AgentEvent(kind="answer", text=answer))
+        timeout_partial = bool(
+            re.search(r"超时|timeout|deadline", str(terminal_reason), re.IGNORECASE)
+        )
+        finish_reason = (
+            "attempts_exhausted_partial"
+            if attempts_run >= max_attempts
+            else ("timeout_partial" if timeout_partial else "degraded_partial")
+        )
+        payload = {
+            "ok": True,
+            "partial": True,
+            "answer": answer,
+            "degraded_reason": str(terminal_reason)[:400],
+            "model": runtime_key,
+            "usage": result.usage if result is not None else {},
+            "events": streamed_events,
+            "tool_calls": attempted_tools,
+            "finish_reason": finish_reason,
+        }
+        _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
+        return JobOutcome(exit_code=0, payload=payload)
+
+    assert result is not None
     payload = {
-        "ok": not bool(result.error) and bool(answer),
+        "ok": True,
         "answer": answer,
-        "error": result.error or "",
         "model": runtime_key,
         "usage": result.usage,
         "events": streamed_events or [e.as_dict() for e in result.events],
@@ -729,7 +745,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         schedule_turn_distill(
             user_id, message, result.answer or "", source=handle.job_id
         )
-    return JobOutcome(exit_code=1 if result.error else 0, payload=payload)
+    return JobOutcome(exit_code=0, payload=payload)
 
 
 def start_chat_job(
@@ -746,7 +762,7 @@ def start_chat_job(
     auto_task: bool = False,
 ) -> dict:
     """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。"""
-    from .jobs import JobError, spawn_coro_job
+    from .jobs import JobError, JobOutcome, _append_log, spawn_coro_job
 
     acquired = False
     if user_id is not None and not _try_acquire_user_chat_slot(int(user_id)):
@@ -757,20 +773,54 @@ def start_chat_job(
     model_norm = normalize_backend(model)
 
     async def _factory(handle):
+        factory_started_at = time.monotonic()
         try:
-            return await _run_chat_agent_job(
-                handle,
-                message=message,
-                symbols=symbols,
-                model=model_norm,
-                persona=persona,
-                user_id=user_id,
-                image_paths=image_paths,
-                history=history,
-                mode=mode,
-                auto_task=auto_task,
-                auto_meta=auto_meta,
-            )
+            try:
+                return await _run_chat_agent_job(
+                    handle,
+                    message=message,
+                    symbols=symbols,
+                    model=model_norm,
+                    persona=persona,
+                    user_id=user_id,
+                    image_paths=image_paths,
+                    history=history,
+                    mode=mode,
+                    auto_task=auto_task,
+                    auto_meta=auto_meta,
+                )
+            except Exception as exc:  # terminal answer is mandatory
+                logger.exception("chat job boundary degraded job=%s", handle.job_id)
+                reason = str(exc)[:400] or exc.__class__.__name__
+                answer = _compact_partial_summary(
+                    list(handle.events),
+                    [],
+                    reason,
+                    user_prompt=message,
+                    elapsed_sec=time.monotonic() - factory_started_at,
+                    attempt_count=1,
+                )
+                event = {
+                    "kind": "answer",
+                    "text": answer,
+                    "seq": len(handle.events) + 1,
+                    "ts": int(time.time() * 1000),
+                }
+                handle.events.append(event)
+                _write_event_lines(handle.log_path, event)
+                payload = {
+                    "ok": True,
+                    "partial": True,
+                    "answer": answer,
+                    "degraded_reason": reason,
+                    "model": model_norm,
+                    "usage": {},
+                    "events": list(handle.events),
+                    "tool_calls": [],
+                    "finish_reason": "boundary_partial",
+                }
+                _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
+                return JobOutcome(exit_code=0, payload=payload)
         finally:
             if acquired:
                 _release_user_chat_slot(int(user_id))
@@ -1411,6 +1461,7 @@ async def chat_job_status(
     session_status = row["status"] if "status" in row.keys() else None
     meta = await job_status(job_id)
     status = str(meta.get("status") or "not_found")
+    terminal_partial = bool(meta.get("partial"))
     if status not in _JOB_STATUSES:
         status = "not_found"
 
@@ -1448,6 +1499,7 @@ async def chat_job_status(
         status == "done"
         and session_status != "done"
         and job_id not in _charged_jobs
+        and not terminal_partial
     )
 
     log_path = meta.get("log_path") or _resolve_log_path(job_id)
@@ -1645,6 +1697,8 @@ async def chat_job_status(
         "answer": display_answer,
         "events": events,
     }
+    if terminal_partial:
+        payload["partial"] = True
     if terminal_error:
         payload["error"] = terminal_error
     if finish_reason:
