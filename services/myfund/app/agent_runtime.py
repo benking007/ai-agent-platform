@@ -1929,11 +1929,17 @@ async def run_agent(
         instruction: str | None = None,
     ) -> tuple[str, str, str, str | None]:
         """轮次耗尽后只请求一次最终正文，不执行该轮返回的工具调用。"""
-        final_instruction = instruction or (
-            "当前已达到工具调用轮次上限。请现在直接输出最终报告正文，"
-            "基于已有信息给出结论、建议和风险；不要调用任何工具，"
-            "不要描述计划、过程或下一步动作。"
-        )
+        final_instruction = instruction
+        if not final_instruction:
+            final_instruction = (
+                CHILD_GRACEFUL_FINALIZE_INSTRUCTION
+                if role_key == "automation_child"
+                else (
+                    "当前已达到工具调用轮次上限。请现在直接输出最终报告正文，"
+                    "基于已有信息给出结论、建议和风险；不要调用任何工具，"
+                    "不要描述计划、过程或下一步动作。"
+                )
+            )
         if _cancel_requested(context) and role_key != "automation_child":
             return PROTOCOL_ERROR, "", "cancelled", "执行已取消（墙钟超时）"
         uid = (context or {}).get("user_id")

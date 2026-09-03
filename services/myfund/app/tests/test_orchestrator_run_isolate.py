@@ -370,9 +370,11 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_max_iter_returns_nonempty_retryable_child_result(self):
         calls = {"value": 0}
+        captured_messages = []
 
-        async def always_tool(_backend, _messages, **_kwargs):
+        async def always_tool(_backend, messages, **_kwargs):
             calls["value"] += 1
+            captured_messages.append(list(messages))
             response = _tool_response()
             response["tool_calls"][0]["id"] = f"call_{calls['value']}"
             response["tool_calls"][0]["function"]["arguments"] = json.dumps(
@@ -416,6 +418,7 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["status"], "partial")
         self.assertTrue(payload["gaps"][0]["retryable"])
         self.assertIn("已保留现有工具材料", payload["summary"])
+        self.assertIn("result.json", captured_messages[-1][-1]["content"])
 
 
 if __name__ == "__main__":
