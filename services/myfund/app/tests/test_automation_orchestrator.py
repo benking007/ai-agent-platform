@@ -189,9 +189,10 @@ class OrchestratorTests(unittest.TestCase):
             AUTOMATION_PARENT_SYNTHESIS_PROMPT,
         ):
             with self.subTest(prompt=prompt[:40]):
-                self.assertIn("首段直接回答原始决策问题", prompt)
-                self.assertIn("事实", prompt)
-                self.assertIn("推断", prompt)
+                self.assertIn("分析目标", prompt)
+                self.assertIn("为主线", prompt)
+                self.assertIn("据 X 公告/数据", prompt)
+                self.assertIn("此为推断", prompt)
                 self.assertIn("尚不确定", prompt)
                 self.assertIn("什么新证据会改变判断", prompt)
                 self.assertIn("required dimensions", prompt)
@@ -199,9 +200,12 @@ class OrchestratorTests(unittest.TestCase):
                 self.assertIn("固定", prompt)
                 self.assertIn("禁止从缺失数据推出", prompt)
                 self.assertIn("partial", prompt)
+                self.assertIn("child_xx", prompt)
+                self.assertNotIn("明确标注为", prompt)
         self.assertIn("qualitative_fact", AUTOMATION_CHILD_SYSTEM_PROMPT)
         self.assertIn("inference", AUTOMATION_CHILD_SYSTEM_PROMPT)
         self.assertIn("confidence 对 inference 表示判断置信度", AUTOMATION_CHILD_SYSTEM_PROMPT)
+        self.assertIn("反模式", AUTOMATION_PARENT_SYNTHESIS_PROMPT)
 
     def test_task_draft_drives_completion_plan_and_report_contract(self):
         prompt = json.dumps(
@@ -253,7 +257,10 @@ class OrchestratorTests(unittest.TestCase):
 
         self.assertEqual(criteria, ["明确回答关注区间是否命中"])
         self.assertNotIn("这不是完成判据", criteria)
-        self.assertIn("逐项回答 required dimensions", instructions[0])
+        self.assertTrue(
+            any("逐项回答 required dimensions" in item for item in instructions)
+        )
+        self.assertTrue(any("为主线" in item for item in instructions))
         self.assertIn("任务自定义章节及顺序：结论 → 证据", instructions)
         self.assertEqual(plan["tasks"][0]["objective"], "判断估值是否进入可关注区间")
         self.assertEqual(
@@ -502,9 +509,11 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn("\nreport\n", synthesis_prompt)
         self.assertIn("覆盖两个独立子任务", synthesis_prompt)
         self.assertNotIn("按完成标准逐项说明", synthesis_prompt)
-        self.assertIn("round_01/child_01/derived/result.json", synthesis_prompt)
-        self.assertIn("round_01/child_02/derived/result.json", synthesis_prompt)
+        self.assertNotIn("round_01/child_01/derived/result.json", synthesis_prompt)
+        self.assertNotIn("round_01/child_02/derived/result.json", synthesis_prompt)
         self.assertIn('"accepted_child_materials"', synthesis_prompt)
+        self.assertNotIn('"child_id"', synthesis_prompt)
+        self.assertNotIn("evidence_path", synthesis_prompt)
         self.assertNotIn("raw_output", synthesis_prompt)
         self.assertNotIn("checkpoint", synthesis_prompt)
         self.assertTrue(child_contexts)

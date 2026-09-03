@@ -838,6 +838,9 @@ def _compile_report_instructions(
         optional = source_optional or optional
 
     instructions: list[str] = []
+    instructions.append(
+        "报告以任务分析目标/问题为主线组织：先给核心结论，再按目标逐项给结论"
+    )
     if required:
         instructions.append("逐项回答 required dimensions：" + "；".join(required))
     if optional:
@@ -872,7 +875,7 @@ def _compile_gate_report_instructions(gate: Mapping[str, Any]) -> list[str]:
     if gaps:
         suffix = "：" + "、".join(dimensions) if dimensions else ""
         instructions.append(
-            "按『缺什么 → 因此哪项结论不能确认』披露 unresolved gaps" + suffix
+            "在相关结论处用一句话披露数据缺口（缺什么 → 哪项结论不能确认）" + suffix
         )
     if _mapping_list(gate.get("conflicts"), limit=256):
         instructions.append("冲突资料并列来源、时点、口径与取值，禁止机械平均")
@@ -3356,22 +3359,31 @@ def collect_existing_child_results(run_root: str | Path) -> list[dict]:
 def _compact_synthesis_materials(
     usable_results: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Inline only gate-accepted result fields; never raw output or checkpoints."""
+    """Inline only gate-accepted result fields; never raw output or checkpoints.
+
+    Audit-only provenance (child_id, result_path, per-claim evidence_path /
+    evidence_locator) is stripped here so the synthesis model cannot echo it
+    into the report body; the deterministic gate already consumed those fields.
+    """
     materials: list[dict[str, Any]] = []
     for item in usable_results:
         coverage = (
             item.get("coverage") if isinstance(item.get("coverage"), Mapping) else {}
         )
+        facts: list[dict[str, Any]] = []
+        for fact in _mapping_list(item.get("facts"), limit=64):
+            facts.append(
+                {
+                    key: value
+                    for key, value in fact.items()
+                    if key not in ("evidence_path", "evidence_locator")
+                }
+            )
         materials.append(
             {
                 "round": item.get("round"),
-                "child_id": item.get("child_id"),
                 "status": item.get("status"),
                 "objective": str(item.get("objective") or "")[:500],
-                "result_path": (
-                    f"children/round_{_safe_int(item.get('round'), 0):02d}/"
-                    f"{item.get('child_id')}/derived/result.json"
-                ),
                 "coverage": {
                     "required_dimensions": _string_list(
                         coverage.get("required_dimensions"), limit=32
@@ -3385,7 +3397,7 @@ def _compact_synthesis_materials(
                     "score": coverage.get("score"),
                 },
                 "summary": str(item.get("summary") or "")[:2_000],
-                "facts": _mapping_list(item.get("facts"), limit=64),
+                "facts": facts,
                 "calculations": _mapping_list(item.get("calculations"), limit=32),
                 "gaps": _mapping_list(item.get("gaps"), limit=32),
             }
@@ -3494,21 +3506,19 @@ def _emergency_report(
                 continue
             if kind == "qualitative_fact":
                 fact_lines.append(
-                    "- 事实（定性）：{statement}（截至 {as_of}；证据 {path}）".format(
+                    "- 事实（定性）：{statement}（截至 {as_of}）".format(
                         statement=fact.get("statement") or "未描述",
                         as_of=fact.get("as_of") or "未标明",
-                        path=fact.get("evidence_path") or "未标明",
                     )
                 )
             else:
                 fact_lines.append(
-                    "- 事实：{subject} {metric} 为 {value} {unit}（截至 {as_of}；证据 {path}）".format(
+                    "- 事实：{subject} {metric} 为 {value} {unit}（截至 {as_of}）".format(
                         subject=fact.get("subject") or "任务",
                         metric=fact.get("metric") or fact.get("fact") or "事实",
                         value=fact.get("value"),
                         unit=fact.get("unit") or "",
                         as_of=fact.get("as_of") or "未标明",
-                        path=fact.get("evidence_path") or "未标明",
                     )
                 )
     inference_lines: list[str] = []

@@ -281,6 +281,15 @@ class GenerateTaskPromptTests(unittest.TestCase):
             [],
         )
 
+    def test_default_report_guidance_is_narrative_and_de_patterned(self):
+        prompt = fallback_task_prompt(REQ)
+        self.assertIn("为主线", prompt)
+        self.assertIn("反模式", prompt)
+        self.assertIn("child_xx", prompt)
+        self.assertIn("据 X 公告/数据", prompt)
+        self.assertIn("没有固定四段骨架", prompt)
+        self.assertNotIn("关键结论标明", prompt)
+
 
 class GenerateApiUsesCreatorTests(unittest.TestCase):
     @classmethod
