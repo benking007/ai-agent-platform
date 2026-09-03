@@ -1,0 +1,4435 @@
+{
+  "captured_at": "2026-09-03T10:55:14+08:00",
+  "paths": {
+    "/": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Root Status",
+      "tags": []
+    },
+    "/api/v1/admin/stats/reset": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/admin/stats/usage": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Usage Stats",
+      "tags": []
+    },
+    "/api/v1/aspd/announcements": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd Announcements",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/aspd/eps-forecast": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd Eps Forecast",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/aspd/f10": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd F10",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/aspd/health": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd Health",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/aspd/moneyflow/daily120": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd Moneyflow Daily120",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/aspd/moneyflow/minute": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd Moneyflow Minute",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/aspd/news/global": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd News Global",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/aspd/quote/realtime": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd Quote Realtime",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/aspd/research/pdf": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd Research Pdf",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/aspd/research/reports": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd Research Reports",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/aspd/sources": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd Sources",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/aspd/transaction/recent": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Aspd Transaction Recent",
+      "tags": [
+        "aspd"
+      ]
+    },
+    "/api/v1/composite/a-share-ai-daily-brief": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Ai Daily Brief",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-ai-limit-review": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Ai Limit Review",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-ai-rotation-map": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Ai Rotation Map",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-ai-sentiment-cycle": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Ai Sentiment Cycle",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-dragon-tiger": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Dragon Tiger",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-flows": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Flows",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-indices": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Indices",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-insights": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Insights",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-news": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share News",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-overview": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Overview",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-screener": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Screener",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-sectors": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Sectors",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-sentiment": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Sentiment",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-supply-demand": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Supply Demand",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/a-share-valuation-risk": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A Share Valuation Risk",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/bond-credit-curve": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Credit Curve",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/bond-credit-spread-history": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Credit Spread History",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/bond-curve": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Curve",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/bond-etf-history": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Etf History",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/bond-macro-ext": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Macro Ext",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/bond-macro-history": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Macro History",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/bond-news-sentiment": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond News Sentiment",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/bond-overview": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Overview",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/bond-spreads": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Spreads",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/bond-summary": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Summary",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/commodity-dossier": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Commodity Dossier",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/data-board/overview": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Data Board Overview",
+      "tags": [
+        "composite",
+        "data-board"
+      ]
+    },
+    "/api/v1/composite/fund-dossier": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Dossier",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-ai-feedback": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/composite/fund-market-ai-herding": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Ai Herding",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-ai-pick": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/composite/fund-market-ai-themes": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Ai Themes",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-companies": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Companies",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-daily-brief": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Daily Brief",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-etf": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Etf",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-flows": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Flows",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-holdings": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Holdings",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-managers": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Managers",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-overview": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Overview",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-performance": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Performance",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-report": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Report",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-style": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Style",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-market-types": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Market Types",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/fund-overlap": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Overlap",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-context": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold Context",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-cot-history": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold Cot History",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-cross-ratios": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold Cross Ratios",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-etf-history": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold Etf History",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-extra-history": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold Extra History",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-market-extra": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold Market Extra",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-miner-spread": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold Miner Spread",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-move-attribution": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold Move Attribution",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-news-sentiment": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold News Sentiment",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-snapshot": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold Snapshot",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-spread": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold Spread",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/gold-vol-index": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Gold Vol Index",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/hk-market-board/ai-summary": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Market Board Ai Summary",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/hk-market-board/overview": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Market Board Overview",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/hk-stock-dossier": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Stock Dossier",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/industry-dossier": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Industry Dossier",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/industry-valuation": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Industry Valuation",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/industry-valuation/rank": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Industry Valuation Rank",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/industry-valuation/summary": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Industry Valuation Summary",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-attribution": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Attribution",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-brief": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Brief",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-diagnostics": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Diagnostics",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-economy-flow": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Economy Flow",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-economy-flow/compare": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Economy Flow Compare",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-economy-flow/manual": {
+      "methods": [
+        "get",
+        "post"
+      ],
+      "summary": "Macro Economy Flow Manual",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-employment": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Employment",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-external": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro External",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-fincond": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Fincond",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-fiscal": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Fiscal",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-freshness": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Freshness",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-growth": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Growth",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-indicators": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Indicators",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-inflation": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Inflation",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-leading": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Leading",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-money": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Money",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-overview": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Overview",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-property": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Property",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/macro-series": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Series",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/market-dossier": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Market Dossier",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/market-strategy": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Market Strategy",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/onepage": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Onepage",
+      "tags": [
+        "onepage"
+      ]
+    },
+    "/api/v1/composite/onepage/history": {
+      "methods": [
+        "delete",
+        "get"
+      ],
+      "summary": "Get Onepage History",
+      "tags": [
+        "onepage"
+      ]
+    },
+    "/api/v1/composite/onepage/interpret": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/composite/onepage/llm-settings": {
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
+      "summary": "Get Onepage Llm Settings",
+      "tags": [
+        "onepage-interpret"
+      ]
+    },
+    "/api/v1/composite/onepage/peers": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Get Onepage Peers",
+      "tags": [
+        "onepage"
+      ]
+    },
+    "/api/v1/composite/onepage/prompt": {
+      "methods": [
+        "delete",
+        "get",
+        "put"
+      ],
+      "summary": "Get Onepage Prompt",
+      "tags": [
+        "onepage-interpret"
+      ]
+    },
+    "/api/v1/composite/onepage/score-history": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Get Onepage Score History",
+      "tags": [
+        "onepage"
+      ]
+    },
+    "/api/v1/composite/stock-dossier": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Dossier",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/stock-signals": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Signals",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/us-market-board/ai-summary": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Market Board Ai Summary",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/us-market-board/overview": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Market Board Overview",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/us-sentiment": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Sentiment",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/us-stock-dossier": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Stock Dossier",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/us-temperature/breadth": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Breadth",
+      "tags": [
+        "us-temperature"
+      ]
+    },
+    "/api/v1/composite/us-temperature/credit-spreads": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Credit Spreads",
+      "tags": [
+        "us-temperature"
+      ]
+    },
+    "/api/v1/composite/us-temperature/put-call-ratio": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Put Call Ratio",
+      "tags": [
+        "us-temperature"
+      ]
+    },
+    "/api/v1/composite/us-temperature/snapshot": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Temperature Snapshot",
+      "tags": [
+        "us-temperature"
+      ]
+    },
+    "/api/v1/composite/us-temperature/spy-holdings": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Spy Holdings",
+      "tags": [
+        "us-temperature"
+      ]
+    },
+    "/api/v1/composite/watchlist-calendar": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Watchlist Calendar",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/cron/logs": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cron Logs List",
+      "tags": [
+        "cron"
+      ]
+    },
+    "/api/v1/cron/logs/{log_id}": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cron Get Log",
+      "tags": [
+        "cron"
+      ]
+    },
+    "/api/v1/cron/tasks": {
+      "methods": [
+        "get",
+        "post"
+      ],
+      "summary": "Cron List Tasks",
+      "tags": [
+        "cron"
+      ]
+    },
+    "/api/v1/cron/tasks/{task_id}": {
+      "methods": [
+        "delete",
+        "get",
+        "patch"
+      ],
+      "summary": "Cron Get Task",
+      "tags": [
+        "cron"
+      ]
+    },
+    "/api/v1/cron/tasks/{task_id}/logs": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cron Task Logs",
+      "tags": [
+        "cron"
+      ]
+    },
+    "/api/v1/cron/tasks/{task_id}/run": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/decision": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Decision Model Info",
+      "tags": [
+        "decision_model"
+      ]
+    },
+    "/api/v1/decision/run": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Run Decision Model",
+      "tags": [
+        "decision_model"
+      ]
+    },
+    "/api/v1/decision/score/{stock_code}": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Score Stock",
+      "tags": [
+        "decision_model"
+      ]
+    },
+    "/api/v1/decision/strategies": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api List Strategies",
+      "tags": [
+        "decision_model"
+      ]
+    },
+    "/api/v1/finnhub/financials": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Finnhub Financials",
+      "tags": [
+        "finnhub"
+      ]
+    },
+    "/api/v1/finnhub/health": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Finnhub Health",
+      "tags": [
+        "finnhub"
+      ]
+    },
+    "/api/v1/finnhub/metrics": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Finnhub Metrics",
+      "tags": [
+        "finnhub"
+      ]
+    },
+    "/api/v1/finnhub/news": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Finnhub News",
+      "tags": [
+        "finnhub"
+      ]
+    },
+    "/api/v1/finnhub/profile": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Finnhub Profile",
+      "tags": [
+        "finnhub"
+      ]
+    },
+    "/api/v1/finnhub/quote": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Finnhub Quote",
+      "tags": [
+        "finnhub"
+      ]
+    },
+    "/api/v1/industry-leaders/auto-pool/suggest": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Auto Pool Suggest",
+      "tags": [
+        "industry-leaders"
+      ]
+    },
+    "/api/v1/industry-leaders/backtest/consensus": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Backtest Consensus",
+      "tags": [
+        "industry-leaders"
+      ]
+    },
+    "/api/v1/industry-leaders/by-stock/{stock_code}": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Industries By Stock",
+      "tags": [
+        "industry-leaders"
+      ]
+    },
+    "/api/v1/industry-leaders/categories": {
+      "methods": [
+        "get",
+        "post"
+      ],
+      "summary": "Api List Industries",
+      "tags": [
+        "industry-leaders"
+      ]
+    },
+    "/api/v1/industry-leaders/categories/{code}": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Get Industry",
+      "tags": [
+        "industry-leaders"
+      ]
+    },
+    "/api/v1/industry-leaders/export": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Export",
+      "tags": [
+        "industry-leaders"
+      ]
+    },
+    "/api/v1/industry-leaders/import": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/industry-leaders/leaders": {
+      "methods": [
+        "get",
+        "post"
+      ],
+      "summary": "Api List Leaders",
+      "tags": [
+        "industry-leaders"
+      ]
+    },
+    "/api/v1/industry-leaders/leaders/diff": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Leaders Diff",
+      "tags": [
+        "industry-leaders"
+      ]
+    },
+    "/api/v1/industry-leaders/leaders/{leader_id}": {
+      "methods": [
+        "delete",
+        "patch"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/industry-leaders/leaders/{leader_id}/history": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Leader History",
+      "tags": [
+        "industry-leaders"
+      ]
+    },
+    "/api/v1/jobs": {
+      "methods": [
+        "get",
+        "post"
+      ],
+      "summary": "Jobs List",
+      "tags": [
+        "jobs"
+      ]
+    },
+    "/api/v1/jobs/meta": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Jobs Meta",
+      "tags": [
+        "jobs"
+      ]
+    },
+    "/api/v1/jobs/{job_id}": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Jobs Detail",
+      "tags": [
+        "jobs"
+      ]
+    },
+    "/api/v1/jobs/{job_id}/cancel": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/jobs/{job_id}/logs": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Jobs Logs",
+      "tags": [
+        "jobs"
+      ]
+    },
+    "/api/v1/jobs/{job_id}/pause": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/jobs/{job_id}/progress": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Jobs Progress",
+      "tags": [
+        "jobs"
+      ]
+    },
+    "/api/v1/jobs/{job_id}/resume": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/jobs/{job_id}/retry": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/kline/dates": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Kline Dates",
+      "tags": [
+        "kline"
+      ]
+    },
+    "/api/v1/kline/stock/{code}": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Kline Stock",
+      "tags": [
+        "kline"
+      ]
+    },
+    "/api/v1/kline/summary": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Kline Summary",
+      "tags": [
+        "kline"
+      ]
+    },
+    "/api/v1/kline/top": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Kline Top",
+      "tags": [
+        "kline"
+      ]
+    },
+    "/api/v1/macro/query": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/mirror/refresh": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/mirror/stats": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Mirror Stats",
+      "tags": [
+        "data-mirror"
+      ]
+    },
+    "/api/v1/paper-trade/calendar": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Paper Trade Calendar",
+      "tags": [
+        "paper-trade"
+      ]
+    },
+    "/api/v1/paper-trade/overview": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Paper Trade Overview",
+      "tags": [
+        "paper-trade"
+      ]
+    },
+    "/api/v1/paper-trade/positions": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Paper Trade Positions",
+      "tags": [
+        "paper-trade"
+      ]
+    },
+    "/api/v1/paper-trade/positions/import": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/paper-trade/positions/refresh": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/paper-trade/positions/{position_id}": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Paper Trade Position Detail",
+      "tags": [
+        "paper-trade"
+      ]
+    },
+    "/api/v1/paper-trade/positions/{position_id}/close": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/paper-trade/runs": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Paper Trade Runs",
+      "tags": [
+        "paper-trade"
+      ]
+    },
+    "/api/v1/paper-trade/runs/close-due": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/paper-trade/runs/execute": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/paper-trade/runs/import": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/paper-trade/runs/{run_id}": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Paper Trade Run Detail",
+      "tags": [
+        "paper-trade"
+      ]
+    },
+    "/api/v1/paper-trade/trades": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Paper Trade Trades",
+      "tags": [
+        "paper-trade"
+      ]
+    },
+    "/api/v1/qieman/health": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Qieman Health",
+      "tags": [
+        "qieman"
+      ]
+    },
+    "/api/v1/qieman/tools": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Qieman Tools",
+      "tags": [
+        "qieman"
+      ]
+    },
+    "/api/v1/qieman/tools/{tool_name}": {
+      "methods": [
+        "get",
+        "post"
+      ],
+      "summary": "Api Qieman Tool Schema",
+      "tags": [
+        "qieman"
+      ]
+    },
+    "/api/v1/quality/checks": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Quality Checks",
+      "tags": [
+        "quality"
+      ]
+    },
+    "/api/v1/quality/report": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Quality Report",
+      "tags": [
+        "quality"
+      ]
+    },
+    "/api/v1/quality/results": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Quality Results",
+      "tags": [
+        "quality"
+      ]
+    },
+    "/api/v1/quality/run": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/realtime/conditions": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Realtime Conditions",
+      "tags": [
+        "realtime"
+      ]
+    },
+    "/api/v1/realtime/hsgt": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Realtime Hsgt",
+      "tags": [
+        "realtime"
+      ]
+    },
+    "/api/v1/realtime/hsgt/history": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Realtime Hsgt History",
+      "tags": [
+        "realtime"
+      ]
+    },
+    "/api/v1/realtime/hsgt/intraday": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Realtime Hsgt Intraday",
+      "tags": [
+        "realtime"
+      ]
+    },
+    "/api/v1/realtime/market-breadth": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Realtime Market Breadth",
+      "tags": [
+        "realtime"
+      ]
+    },
+    "/api/v1/realtime/market-flow": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Realtime Market Flow",
+      "tags": [
+        "realtime"
+      ]
+    },
+    "/api/v1/realtime/precious-metals": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Realtime Precious Metals",
+      "tags": [
+        "realtime"
+      ]
+    },
+    "/api/v1/realtime/quotes": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Realtime Quotes",
+      "tags": [
+        "realtime"
+      ]
+    },
+    "/api/v1/realtime/sge": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Realtime Sge",
+      "tags": [
+        "realtime"
+      ]
+    },
+    "/api/v1/realtime/sge/products": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Realtime Sge Products",
+      "tags": [
+        "realtime"
+      ]
+    },
+    "/api/v1/redk-short-wave/actions/dry-run-pick": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/redk-short-wave/actions/force-close": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/redk-short-wave/actions/pause": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/redk-short-wave/actions/real-pick": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/redk-short-wave/actions/resume": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/redk-short-wave/status": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Redk Short Wave Status",
+      "tags": [
+        "redk-short-wave"
+      ]
+    },
+    "/api/v1/sentiment/advice": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Sentiment Advice",
+      "tags": [
+        "sentiment"
+      ]
+    },
+    "/api/v1/sentiment/analysis": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Sentiment Analysis",
+      "tags": [
+        "sentiment"
+      ]
+    },
+    "/api/v1/sentiment/factors": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Sentiment Factors",
+      "tags": [
+        "sentiment"
+      ]
+    },
+    "/api/v1/sentiment/market": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Sentiment Market",
+      "tags": [
+        "sentiment"
+      ]
+    },
+    "/api/v1/sentiment/refresh": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/sentiment/report/download/{filename}": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Sentiment Report Download",
+      "tags": [
+        "sentiment"
+      ]
+    },
+    "/api/v1/sentiment/report/latest": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Sentiment Report Latest",
+      "tags": [
+        "sentiment"
+      ]
+    },
+    "/api/v1/sources": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api List Sources",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/sources/tushare_finance/financial-indicator": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Tushare Financial Indicator",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/sources/tushare_finance/income": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Tushare Income",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/sources/tushare_finance/index-daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Tushare Index Daily",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/sources/tushare_finance/stock-daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Tushare Stock Daily",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/sources/tushare_finance/stock-info": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Tushare Stock Info",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/sources/{source_id}/dates": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Source Dates",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/sources/{source_id}/item/{item_id}": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Source Item",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/sources/{source_id}/latest": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Source Latest",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/sources/{source_id}/list": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Source List",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/sources/{source_id}/premarket": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Source Premarket",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/sources/{source_id}/search": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Source Search",
+      "tags": [
+        "sources"
+      ]
+    },
+    "/api/v1/strategies": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api List Strategies",
+      "tags": [
+        "strategies"
+      ]
+    },
+    "/api/v1/strategies/emo_strength": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Emo Strength",
+      "tags": [
+        "strategies"
+      ]
+    },
+    "/api/v1/strategies/flash_driven": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Flash Driven",
+      "tags": [
+        "strategies"
+      ]
+    },
+    "/api/v1/strategies/industry-leaders/backtest": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Industry Leaders Backtest",
+      "tags": [
+        "strategies"
+      ]
+    },
+    "/api/v1/strategies/industry_leader_consensus": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Industry Leader Consensus",
+      "tags": [
+        "strategies"
+      ]
+    },
+    "/api/v1/strategies/org_consensus": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Org Consensus",
+      "tags": [
+        "strategies"
+      ]
+    },
+    "/api/v1/strategies/popular_org": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Popular Org",
+      "tags": [
+        "strategies"
+      ]
+    },
+    "/api/v1/strategies/topic_leaders": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Topic Leaders",
+      "tags": [
+        "strategies"
+      ]
+    },
+    "/api/v1/tushare/bond/otc-best-quote": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Otc Best Quote",
+      "tags": [
+        "tushare-bond"
+      ]
+    },
+    "/api/v1/tushare/bond/otc-quote": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Otc Quote",
+      "tags": [
+        "tushare-bond"
+      ]
+    },
+    "/api/v1/tushare/bond/repo": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Bond Repo",
+      "tags": [
+        "tushare-bond"
+      ]
+    },
+    "/api/v1/tushare/cb/basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cb Basic",
+      "tags": [
+        "tushare-cb"
+      ]
+    },
+    "/api/v1/tushare/cb/call": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cb Call",
+      "tags": [
+        "tushare-cb"
+      ]
+    },
+    "/api/v1/tushare/cb/daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cb Daily",
+      "tags": [
+        "tushare-cb"
+      ]
+    },
+    "/api/v1/tushare/cb/factor": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cb Factor",
+      "tags": [
+        "tushare-cb"
+      ]
+    },
+    "/api/v1/tushare/cb/issue": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cb Issue",
+      "tags": [
+        "tushare-cb"
+      ]
+    },
+    "/api/v1/tushare/cb/price-chg": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cb Price Chg",
+      "tags": [
+        "tushare-cb"
+      ]
+    },
+    "/api/v1/tushare/cb/rate": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cb Rate",
+      "tags": [
+        "tushare-cb"
+      ]
+    },
+    "/api/v1/tushare/cb/share": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cb Share",
+      "tags": [
+        "tushare-cb"
+      ]
+    },
+    "/api/v1/tushare/etf/adj": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Etf Adj",
+      "tags": [
+        "tushare-etf"
+      ]
+    },
+    "/api/v1/tushare/etf/basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Etf Basic",
+      "tags": [
+        "tushare-etf"
+      ]
+    },
+    "/api/v1/tushare/etf/cache-stats": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Cache Stats",
+      "tags": [
+        "tushare-etf"
+      ]
+    },
+    "/api/v1/tushare/etf/daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Etf Daily",
+      "tags": [
+        "tushare-etf"
+      ]
+    },
+    "/api/v1/tushare/etf/health": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Health",
+      "tags": [
+        "tushare-etf"
+      ]
+    },
+    "/api/v1/tushare/etf/index": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Etf Index",
+      "tags": [
+        "tushare-etf"
+      ]
+    },
+    "/api/v1/tushare/etf/min": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Etf Min",
+      "tags": [
+        "tushare-etf"
+      ]
+    },
+    "/api/v1/tushare/etf/realtime": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Etf Realtime",
+      "tags": [
+        "tushare-etf"
+      ]
+    },
+    "/api/v1/tushare/etf/share-size": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Etf Share Size",
+      "tags": [
+        "tushare-etf"
+      ]
+    },
+    "/api/v1/tushare/fina/audit": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Audit Route",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/balancesheet": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Balancesheet",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/cashflow": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Cashflow",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/disclosure-date": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Disclosure Date",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/dividend": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Dividend",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/express": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Express",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/forecast": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Forecast",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/holdernumber": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Holdernumber",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/income": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Income",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/indicator": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Indicator Route",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/mainbz": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Mainbz",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/pledge-detail": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Pledge Detail",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/pledge-stat": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Pledge Stat",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/repurchase": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Repurchase",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/fina/share-float": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fina Share Float",
+      "tags": [
+        "tushare-fina"
+      ]
+    },
+    "/api/v1/tushare/flow/block-trade": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Block Trade",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/ccass/detail": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Ccass Detail",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/ccass/stat": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Ccass Stat",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/hm-detail": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Hm Detail",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/hsgt/hold": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Hsgt Hold",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/hsgt/list": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Hsgt List",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/hsgt/top10": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Hsgt Top10",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/margin": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Margin",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/margin-detail": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Margin Detail",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/margin-secs": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Margin Secs",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/slb": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Slb",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/top-inst": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Top Inst",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/flow/top-list": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Flow Top List",
+      "tags": [
+        "tushare-flow"
+      ]
+    },
+    "/api/v1/tushare/fund/basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Basic",
+      "tags": [
+        "tushare-fund"
+      ]
+    },
+    "/api/v1/tushare/fund/company": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Company",
+      "tags": [
+        "tushare-fund"
+      ]
+    },
+    "/api/v1/tushare/fund/div": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Div",
+      "tags": [
+        "tushare-fund"
+      ]
+    },
+    "/api/v1/tushare/fund/factor": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Factor",
+      "tags": [
+        "tushare-fund"
+      ]
+    },
+    "/api/v1/tushare/fund/manager": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Manager",
+      "tags": [
+        "tushare-fund"
+      ]
+    },
+    "/api/v1/tushare/fund/nav": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Nav",
+      "tags": [
+        "tushare-fund"
+      ]
+    },
+    "/api/v1/tushare/fund/portfolio": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Portfolio",
+      "tags": [
+        "tushare-fund"
+      ]
+    },
+    "/api/v1/tushare/fund/sales-ratio": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Sales Ratio",
+      "tags": [
+        "tushare-fund"
+      ]
+    },
+    "/api/v1/tushare/fund/sales-vol": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Sales Vol",
+      "tags": [
+        "tushare-fund"
+      ]
+    },
+    "/api/v1/tushare/fund/share": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fund Share",
+      "tags": [
+        "tushare-fund"
+      ]
+    },
+    "/api/v1/tushare/fut/basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fut Basic",
+      "tags": [
+        "tushare-fut"
+      ]
+    },
+    "/api/v1/tushare/fut/daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fut Daily",
+      "tags": [
+        "tushare-fut"
+      ]
+    },
+    "/api/v1/tushare/fut/holding": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fut Holding",
+      "tags": [
+        "tushare-fut"
+      ]
+    },
+    "/api/v1/tushare/fut/limit": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fut Limit",
+      "tags": [
+        "tushare-fut"
+      ]
+    },
+    "/api/v1/tushare/fut/mapping": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fut Mapping",
+      "tags": [
+        "tushare-fut"
+      ]
+    },
+    "/api/v1/tushare/fut/settle": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fut Settle",
+      "tags": [
+        "tushare-fut"
+      ]
+    },
+    "/api/v1/tushare/fut/weekly-detail": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fut Weekly Detail",
+      "tags": [
+        "tushare-fut"
+      ]
+    },
+    "/api/v1/tushare/fut/weekly-monthly": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fut Weekly Monthly",
+      "tags": [
+        "tushare-fut"
+      ]
+    },
+    "/api/v1/tushare/fut/wsr": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fut Wsr",
+      "tags": [
+        "tushare-fut"
+      ]
+    },
+    "/api/v1/tushare/fx/basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fx Obasic",
+      "tags": [
+        "tushare-spot-fx"
+      ]
+    },
+    "/api/v1/tushare/fx/daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fx Daily",
+      "tags": [
+        "tushare-spot-fx"
+      ]
+    },
+    "/api/v1/tushare/hk/basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Basic",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/fina/balancesheet": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Balancesheet",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/fina/cashflow": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Cashflow",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/fina/income": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Income",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/fina/indicator": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Fina Indicator",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/ggt/daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Ggt Daily",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/ggt/monthly": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Ggt Monthly",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/ggt/top10": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Ggt Top10",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/quote/adj-factor": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Quote Adj Factor",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/quote/daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Quote Daily",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/quote/daily-adj": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Quote Daily Adj",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/quote/mins": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Quote Mins",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/quote/realtime": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Quote Realtime",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/hk/trade-cal": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Hk Tradecal",
+      "tags": [
+        "tushare-hk"
+      ]
+    },
+    "/api/v1/tushare/index/basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Basic",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/classify": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Classify",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/member/ci": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Member Ci",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/member/sw": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Member Sw",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/quote/daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Quote Daily",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/quote/factor": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Quote Factor",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/quote/global": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Quote Global",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/quote/monthly": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Quote Monthly",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/quote/realtime": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Quote Realtime",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/quote/weekly": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Quote Weekly",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/sector/ci": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Sector Ci",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/sector/dc": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Sector Dc",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/sector/sw": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Sector Sw",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/sector/ths": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Sector Ths",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/index/weight": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Index Weight",
+      "tags": [
+        "tushare-index"
+      ]
+    },
+    "/api/v1/tushare/macro/gdp": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Gdp",
+      "tags": [
+        "tushare-macro"
+      ]
+    },
+    "/api/v1/tushare/macro/m": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro M",
+      "tags": [
+        "tushare-macro"
+      ]
+    },
+    "/api/v1/tushare/macro/pmi": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Pmi",
+      "tags": [
+        "tushare-macro"
+      ]
+    },
+    "/api/v1/tushare/macro/sf": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Macro Sf",
+      "tags": [
+        "tushare-macro"
+      ]
+    },
+    "/api/v1/tushare/opt/basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Opt Basic",
+      "tags": [
+        "tushare-opt"
+      ]
+    },
+    "/api/v1/tushare/opt/daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Opt Daily",
+      "tags": [
+        "tushare-opt"
+      ]
+    },
+    "/api/v1/tushare/opt/mins": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Opt Mins",
+      "tags": [
+        "tushare-opt"
+      ]
+    },
+    "/api/v1/tushare/rate/guangzhou": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Guangzhou",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/hibor": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Hibor",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/libor": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Libor",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/lpr": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Lpr",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/shibor": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Shibor",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/shibor-quote": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Shibor Quote",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/us-tbr": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Us Tbr",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/us-tltr": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Us Tltr",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/us-trltr": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Us Trltr",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/us-trycr": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Us Trycr",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/us-tycr": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Us Tycr",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/wenzhou": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Wenzhou",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/rate/yc-cb": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Rate Yc Cb",
+      "tags": [
+        "tushare-rate"
+      ]
+    },
+    "/api/v1/tushare/raw/bak_basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "股票历史列表（pro.bak_basic）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/bak_daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "备用行情（pro.bak_daily）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/bond_blk": {
+      "methods": [
+        "get"
+      ],
+      "summary": "大宗交易（pro.bond_blk）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/bond_blk_detail": {
+      "methods": [
+        "get"
+      ],
+      "summary": "大宗交易明细（pro.bond_blk_detail）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/broker_recommend": {
+      "methods": [
+        "get"
+      ],
+      "summary": "券商月度金股（pro.broker_recommend）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/bse_mapping": {
+      "methods": [
+        "get"
+      ],
+      "summary": "北交所新旧代码对照（pro.bse_mapping）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/cb_rating": {
+      "methods": [
+        "get"
+      ],
+      "summary": "可转债债券评级（pro.cb_rating）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/cctv_news": {
+      "methods": [
+        "get"
+      ],
+      "summary": "新闻联播文字稿（pro.cctv_news）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/cn_cpi": {
+      "methods": [
+        "get"
+      ],
+      "summary": "居民消费价格指数（CPI）（pro.cn_cpi）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/cn_ppi": {
+      "methods": [
+        "get"
+      ],
+      "summary": "工业生产者出厂价格指数（PPI）（pro.cn_ppi）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/cn_schedule": {
+      "methods": [
+        "get"
+      ],
+      "summary": "中国经济数据发布日程（pro.cn_schedule）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/daily_info": {
+      "methods": [
+        "get"
+      ],
+      "summary": "沪深市场每日交易统计（pro.daily_info）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/dc_concept": {
+      "methods": [
+        "get"
+      ],
+      "summary": "题材数据（DC）（pro.dc_concept）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/dc_concept_cons": {
+      "methods": [
+        "get"
+      ],
+      "summary": "题材成分（DC）（pro.dc_concept_cons）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/dc_hot": {
+      "methods": [
+        "get"
+      ],
+      "summary": "DC热榜（pro.dc_hot）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/dc_index": {
+      "methods": [
+        "get"
+      ],
+      "summary": "DC概念板块分类（pro.dc_index）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/dc_member": {
+      "methods": [
+        "get"
+      ],
+      "summary": "DC概念板块成分（pro.dc_member）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/eco_cal": {
+      "methods": [
+        "get"
+      ],
+      "summary": "全球财经事件（pro.eco_cal）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/etf_mins": {
+      "methods": [
+        "get"
+      ],
+      "summary": "ETF历史分钟（pro.etf_mins）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/etf_sh_cons": {
+      "methods": [
+        "get"
+      ],
+      "summary": "每日篮子组合(沪市PCF）（pro.etf_sh_cons）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/etf_sz_cons": {
+      "methods": [
+        "get"
+      ],
+      "summary": "每日篮子组合(深市PCF）（pro.etf_sz_cons）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/factor_list": {
+      "methods": [
+        "get"
+      ],
+      "summary": "因子列表（pro.factor_list）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/factor_value": {
+      "methods": [
+        "get"
+      ],
+      "summary": "因子数据（pro.factor_value）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/ft_mins": {
+      "methods": [
+        "get"
+      ],
+      "summary": "历史分钟行情（pro.ft_mins）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/fut_index_daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "南华期货指数日线行情（pro.fut_index_daily）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/fut_trade_cal": {
+      "methods": [
+        "get"
+      ],
+      "summary": "期货交易日历（pro.fut_trade_cal）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/hm_list": {
+      "methods": [
+        "get"
+      ],
+      "summary": "市场游资最全名录（pro.hm_list）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/idx_anns": {
+      "methods": [
+        "get"
+      ],
+      "summary": "指数公司公告（pro.idx_anns）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/idx_mins": {
+      "methods": [
+        "get"
+      ],
+      "summary": "指数历史分钟（pro.idx_mins）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/irm_qa_sh": {
+      "methods": [
+        "get"
+      ],
+      "summary": "上证e互动问答（pro.irm_qa_sh）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/irm_qa_sz": {
+      "methods": [
+        "get"
+      ],
+      "summary": "深证易互动问答（pro.irm_qa_sz）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/kpl_concept_cons": {
+      "methods": [
+        "get"
+      ],
+      "summary": "题材成分（KP）（pro.kpl_concept_cons）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/kpl_list": {
+      "methods": [
+        "get"
+      ],
+      "summary": "榜单数据（KP）（pro.kpl_list）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/major_news": {
+      "methods": [
+        "get"
+      ],
+      "summary": "新闻通讯（长篇）（pro.major_news）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/mkt_idx_bmk": {
+      "methods": [
+        "get"
+      ],
+      "summary": "基金业绩基准（pro.mkt_idx_bmk）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/monetary_policy": {
+      "methods": [
+        "get"
+      ],
+      "summary": "央行货币政策执行报告（pro.monetary_policy）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/moneyflow": {
+      "methods": [
+        "get"
+      ],
+      "summary": "个股资金流向（pro.moneyflow）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/moneyflow_cnt_ths": {
+      "methods": [
+        "get"
+      ],
+      "summary": "板块资金流向（THS)（pro.moneyflow_cnt_ths）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/moneyflow_dc": {
+      "methods": [
+        "get"
+      ],
+      "summary": "个股资金流向（DC）（pro.moneyflow_dc）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/moneyflow_ind_dc": {
+      "methods": [
+        "get"
+      ],
+      "summary": "板块资金流向（DC）（pro.moneyflow_ind_dc）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/moneyflow_ind_ths": {
+      "methods": [
+        "get"
+      ],
+      "summary": "行业资金流向（THS）（pro.moneyflow_ind_ths）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/moneyflow_mkt_dc": {
+      "methods": [
+        "get"
+      ],
+      "summary": "大盘资金流向（DC）（pro.moneyflow_mkt_dc）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/moneyflow_ths": {
+      "methods": [
+        "get"
+      ],
+      "summary": "个股资金流向（THS）（pro.moneyflow_ths）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/monthly": {
+      "methods": [
+        "get"
+      ],
+      "summary": "月线行情（pro.monthly）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/new_share": {
+      "methods": [
+        "get"
+      ],
+      "summary": "IPO新股上市（pro.new_share）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/news": {
+      "methods": [
+        "get"
+      ],
+      "summary": "新闻快讯（短讯）（pro.news）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/npr": {
+      "methods": [
+        "get"
+      ],
+      "summary": "国家政策库（pro.npr）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/p_delete": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/tushare/raw/p_get": {
+      "methods": [
+        "get"
+      ],
+      "summary": "成分查询（pro.p_get）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/p_list": {
+      "methods": [
+        "get"
+      ],
+      "summary": "组合列表（pro.p_list）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/p_save": {
+      "methods": [
+        "post"
+      ],
+      "summary": "",
+      "tags": []
+    },
+    "/api/v1/tushare/raw/pro_bar": {
+      "methods": [
+        "get"
+      ],
+      "summary": "通用行情接口（pro.pro_bar）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/report_rc": {
+      "methods": [
+        "get"
+      ],
+      "summary": "券商盈利预测数据（pro.report_rc）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/research_report": {
+      "methods": [
+        "get"
+      ],
+      "summary": "券商研究报告（pro.research_report）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/rt_etf_min": {
+      "methods": [
+        "get"
+      ],
+      "summary": "ETF实时分钟（pro.rt_etf_min）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/rt_etf_min_daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "ETF实时分钟-日累计（pro.rt_etf_min_daily）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/rt_etf_sz_iopv": {
+      "methods": [
+        "get"
+      ],
+      "summary": "ETF实时参考（pro.rt_etf_sz_iopv）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/rt_fut_min": {
+      "methods": [
+        "get"
+      ],
+      "summary": "实时分钟行情（pro.rt_fut_min）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/rt_idx_min": {
+      "methods": [
+        "get"
+      ],
+      "summary": "指数实时分钟（pro.rt_idx_min）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/rt_k": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A股实时日线（pro.rt_k）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/rt_min": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A股实时分钟（pro.rt_min）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/rt_min_daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "A股实时分钟-日累计（pro.rt_min_daily）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/rt_sw_k": {
+      "methods": [
+        "get"
+      ],
+      "summary": "申万实时行情（pro.rt_sw_k）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/slb_len_mm": {
+      "methods": [
+        "get"
+      ],
+      "summary": "做市借券交易汇总(停）（pro.slb_len_mm）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/slb_sec": {
+      "methods": [
+        "get"
+      ],
+      "summary": "转融券交易汇总(停）（pro.slb_sec）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/slb_sec_detail": {
+      "methods": [
+        "get"
+      ],
+      "summary": "转融券交易明细(停）（pro.slb_sec_detail）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/st": {
+      "methods": [
+        "get"
+      ],
+      "summary": "ST风险警示板股票（pro.st）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/stk_account": {
+      "methods": [
+        "get"
+      ],
+      "summary": "股票开户数据（停）（pro.stk_account）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/stk_account_old": {
+      "methods": [
+        "get"
+      ],
+      "summary": "股票开户数据（旧）（pro.stk_account_old）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/stk_ah_comparison": {
+      "methods": [
+        "get"
+      ],
+      "summary": "AH股比价（pro.stk_ah_comparison）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/stk_alert": {
+      "methods": [
+        "get"
+      ],
+      "summary": "交易所重点提示证券（pro.stk_alert）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/stk_auction": {
+      "methods": [
+        "get"
+      ],
+      "summary": "开盘竞价成交（当日）（pro.stk_auction）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/stk_high_shock": {
+      "methods": [
+        "get"
+      ],
+      "summary": "个股严重异常波动（pro.stk_high_shock）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/stk_holdertrade": {
+      "methods": [
+        "get"
+      ],
+      "summary": "股东增减持（pro.stk_holdertrade）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/stk_nineturn": {
+      "methods": [
+        "get"
+      ],
+      "summary": "神奇九转指标（pro.stk_nineturn）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/stk_rewards": {
+      "methods": [
+        "get"
+      ],
+      "summary": "管理层薪酬和持股（pro.stk_rewards）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/stk_shock": {
+      "methods": [
+        "get"
+      ],
+      "summary": "个股异常波动（pro.stk_shock）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/stk_surv": {
+      "methods": [
+        "get"
+      ],
+      "summary": "机构调研数据（pro.stk_surv）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/sw_mins": {
+      "methods": [
+        "get"
+      ],
+      "summary": "SW历史分钟（pro.sw_mins）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/sz_daily_info": {
+      "methods": [
+        "get"
+      ],
+      "summary": "深圳市场每日交易情况（pro.sz_daily_info）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/tdx_daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "TDX概念板块行情（pro.tdx_daily）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/tdx_index": {
+      "methods": [
+        "get"
+      ],
+      "summary": "TDX概念板块分类（pro.tdx_index）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/tdx_member": {
+      "methods": [
+        "get"
+      ],
+      "summary": "TDX概念板块成分（pro.tdx_member）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/ths_hot": {
+      "methods": [
+        "get"
+      ],
+      "summary": "THS热榜（pro.ths_hot）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/ths_index": {
+      "methods": [
+        "get"
+      ],
+      "summary": "THS概念板块分类（pro.ths_index）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/ths_member": {
+      "methods": [
+        "get"
+      ],
+      "summary": "THS概念板块成分（pro.ths_member）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/top10_cb_holders": {
+      "methods": [
+        "get"
+      ],
+      "summary": "可转债十大持有人（pro.top10_cb_holders）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/top10_floatholders": {
+      "methods": [
+        "get"
+      ],
+      "summary": "前十大流通股东（pro.top10_floatholders）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/top10_holders": {
+      "methods": [
+        "get"
+      ],
+      "summary": "前十大股东（pro.top10_holders）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/raw/weekly": {
+      "methods": [
+        "get"
+      ],
+      "summary": "周线行情（pro.weekly）",
+      "tags": [
+        "Tushare 全量透传"
+      ]
+    },
+    "/api/v1/tushare/spot/gold/basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Sge Basic",
+      "tags": [
+        "tushare-spot-fx"
+      ]
+    },
+    "/api/v1/tushare/spot/gold/daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Sge Daily",
+      "tags": [
+        "tushare-spot-fx"
+      ]
+    },
+    "/api/v1/tushare/stock/anns": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Anns",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/auction/close": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Auction Close",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/auction/open": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Auction Open",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Basic",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/company": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Company",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/cyq/chips": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Cyq Chips",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/cyq/perf": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Cyq Perf",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/daily-basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Daily Basic",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/index-daily-basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Index Daily Basic",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/limit/cpt": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Limit Cpt",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/limit/list": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Limit List",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/limit/price": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Limit Price",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/limit/step": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Limit Step",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/limit/ths": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Limit Ths",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/managers": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Managers",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/namechange": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Namechange",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/premarket": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Premarket",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/quote/adj-factor": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Quote Adj Factor",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/quote/daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Quote Daily",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/quote/factor": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Quote Factor",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/quote/factor-pro": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Quote Factor Pro",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/quote/monthly": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Quote Monthly",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/quote/monthly-adj": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Quote Monthly Adj",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/quote/weekly": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Quote Weekly",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/quote/weekly-adj": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Quote Weekly Adj",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/st-list": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock St List",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/stock/suspend": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Suspend",
+      "tags": [
+        "tushare-stock-aux"
+      ]
+    },
+    "/api/v1/tushare/stock/trade-cal": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Stock Trade Cal",
+      "tags": [
+        "tushare-stock"
+      ]
+    },
+    "/api/v1/tushare/us/basic": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Basic",
+      "tags": [
+        "tushare-us"
+      ]
+    },
+    "/api/v1/tushare/us/fina/balancesheet": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Balancesheet",
+      "tags": [
+        "tushare-us"
+      ]
+    },
+    "/api/v1/tushare/us/fina/cashflow": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Cashflow",
+      "tags": [
+        "tushare-us"
+      ]
+    },
+    "/api/v1/tushare/us/fina/income": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Income",
+      "tags": [
+        "tushare-us"
+      ]
+    },
+    "/api/v1/tushare/us/fina/indicator": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Fina Indicator",
+      "tags": [
+        "tushare-us"
+      ]
+    },
+    "/api/v1/tushare/us/quote/adj-factor": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Quote Adj Factor",
+      "tags": [
+        "tushare-us"
+      ]
+    },
+    "/api/v1/tushare/us/quote/daily": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Quote Daily",
+      "tags": [
+        "tushare-us"
+      ]
+    },
+    "/api/v1/tushare/us/quote/daily-adj": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Quote Daily Adj",
+      "tags": [
+        "tushare-us"
+      ]
+    },
+    "/api/v1/tushare/us/trade-cal": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Tradecal",
+      "tags": [
+        "tushare-us"
+      ]
+    },
+    "/api/v1/us-backtest/regime": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Backtest Regime",
+      "tags": [
+        "us-backtest"
+      ]
+    },
+    "/api/v1/us-backtest/run": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Backtest Run",
+      "tags": [
+        "us-backtest"
+      ]
+    },
+    "/api/v1/us-backtest/summary": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Us Backtest Summary",
+      "tags": [
+        "us-backtest"
+      ]
+    },
+    "/api/v1/web/history": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Web History",
+      "tags": [
+        "web-quote"
+      ]
+    },
+    "/api/v1/web/quote": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Web Quote",
+      "tags": [
+        "web-quote"
+      ]
+    },
+    "/api/v1/xtick/amount": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Amount",
+      "tags": [
+        "xtick"
+      ]
+    },
+    "/api/v1/xtick/deep": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Deep",
+      "tags": [
+        "xtick"
+      ]
+    },
+    "/api/v1/xtick/fundamental": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Fundamental",
+      "tags": [
+        "xtick"
+      ]
+    },
+    "/api/v1/xtick/history": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Order History",
+      "tags": [
+        "xtick"
+      ]
+    },
+    "/api/v1/xtick/indicator": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Indicator",
+      "tags": [
+        "xtick"
+      ]
+    },
+    "/api/v1/xtick/kline-1m": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Kline 1M",
+      "tags": [
+        "xtick"
+      ]
+    },
+    "/api/v1/xtick/kline-local": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Kline Local",
+      "tags": [
+        "xtick"
+      ]
+    },
+    "/api/v1/xtick/kline-market": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Kline Market",
+      "tags": [
+        "xtick"
+      ]
+    },
+    "/api/v1/xtick/minute-rt": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Minute Rt",
+      "tags": [
+        "xtick"
+      ]
+    },
+    "/api/v1/xtick/quote": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Quote",
+      "tags": [
+        "xtick"
+      ]
+    },
+    "/flash": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api List By Date",
+      "tags": [
+        "flash"
+      ]
+    },
+    "/flash/latest": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Latest",
+      "tags": [
+        "flash"
+      ]
+    },
+    "/flash/meta/count": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Count By Date",
+      "tags": [
+        "flash"
+      ]
+    },
+    "/flash/meta/dates": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Dates",
+      "tags": [
+        "flash"
+      ]
+    },
+    "/flash/premarket": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Premarket",
+      "tags": [
+        "flash"
+      ]
+    },
+    "/flash/search": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Search",
+      "tags": [
+        "flash"
+      ]
+    },
+    "/flash/{flash_id}": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Api Get By Id",
+      "tags": [
+        "flash"
+      ]
+    },
+    "/health": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Health Check",
+      "tags": [
+        "system"
+      ]
+    },
+    "/health/dashboard": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Health Dashboard",
+      "tags": [
+        "system"
+      ]
+    },
+    "/onepage": {
+      "methods": [
+        "get"
+      ],
+      "summary": "Onepage Page",
+      "tags": [
+        "onepage-page"
+      ]
+    },
+    "/onepage/download": {
+      "methods": [
+        "get",
+        "head"
+      ],
+      "summary": "Onepage Download",
+      "tags": [
+        "onepage-page"
+      ]
+    }
+  },
+  "schema_version": 1
+}

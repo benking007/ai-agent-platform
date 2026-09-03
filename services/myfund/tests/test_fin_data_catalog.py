@@ -1,0 +1,398 @@
+"""Generated fin-data catalogue, strict query membership, and automation policy."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from copy import deepcopy
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+_db_fd, _db_path = tempfile.mkstemp(suffix=".db")
+os.close(_db_fd)
+os.environ["DB_PATH"] = _db_path
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+
+from app import agent_tools as at
+from app.agent_tools import TOOL_REGISTRY, invoke_tool
+from app.fin_data_catalog import (
+    CATALOG_MAX_BYTES,
+    catalog_payload,
+    catalog_text,
+    endpoint_policy_error,
+    endpoint_record,
+    load_catalog,
+)
+from scripts import generate_fin_data_index as generator
+from scripts.generate_fin_data_index import (
+    DEFAULT_MANIFEST,
+    DEFAULT_OPENAPI,
+    FIN_DATA_DIR,
+    QUERY_AUTOMATION_GROUPS,
+    build_catalog,
+    load_openapi_baseline,
+    parse_manifest,
+    scan_tushare_routes,
+)
+
+
+class FinDataCatalogCoverageTests(unittest.TestCase):
+    def test_generated_coverage_is_243_calls_and_247_paths(self):
+        catalog = load_catalog(force=True)
+        counts = catalog["counts"]
+        self.assertEqual(counts["tushare_calls"], 243)
+        self.assertEqual(counts["tushare_business_paths"], 245)
+        self.assertEqual(counts["tushare_diagnostic_paths"], 2)
+        self.assertEqual(counts["tushare_paths"], 247)
+        self.assertEqual(counts["raw_paths"], 90)
+        self.assertEqual(counts["raw_get_paths"], 88)
+        self.assertEqual(counts["raw_post_paths"], 2)
+        self.assertEqual(counts["query_source_paths"], 497)
+        self.assertEqual(counts["queryable_get_paths"], 427)
+        self.assertEqual(counts["queryable_template_paths"], 12)
+        self.assertEqual(counts["query_excluded_paths"], 70)
+        self.assertEqual(len({item["call_name"] for item in catalog["endpoints"]}), 243)
+        self.assertEqual(len(catalog["paths"]), counts["queryable_get_paths"])
+        self.assertEqual(len(catalog["query_endpoints"]), counts["queryable_get_paths"])
+
+    def test_default_inputs_are_repository_local_and_regeneration_is_identical(self):
+        self.assertTrue(DEFAULT_MANIFEST.is_relative_to(ROOT))
+        self.assertTrue(DEFAULT_OPENAPI.is_relative_to(ROOT))
+        self.assertTrue(DEFAULT_MANIFEST.is_file())
+        self.assertTrue(DEFAULT_OPENAPI.is_file())
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            tmp = Path(raw_tmp)
+            generated_catalog = tmp / "catalog.json"
+            generated_index = tmp / "index.md"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/generate_fin_data_index.py"),
+                    "--catalog-output",
+                    str(generated_catalog),
+                    "--index-output",
+                    str(generated_index),
+                ],
+                cwd=ROOT,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                generated_catalog.read_bytes(),
+                (ROOT / "FIN_DATA_CATALOG.json").read_bytes(),
+            )
+            self.assertEqual(
+                generated_index.read_bytes(), (ROOT / "FIN_DATA_INDEX.md").read_bytes()
+            )
+
+    def test_inventory_hash_changes_when_496_members_become_497(self):
+        entries, verified = parse_manifest(DEFAULT_MANIFEST)
+        baseline, _captured_at = load_openapi_baseline(DEFAULT_OPENAPI)
+        code_paths = scan_tushare_routes(FIN_DATA_DIR)
+        without_new_member = deepcopy(baseline)
+        removed = without_new_member.pop("/api/v1/xtick/kline-local")
+        self.assertIn("get", removed["methods"])
+        old = build_catalog(
+            entries,
+            verified,
+            code_paths,
+            without_new_member,
+            generated_at="2026-09-03T00:00:00+08:00",
+        )
+        new = build_catalog(
+            entries,
+            verified,
+            code_paths,
+            baseline,
+            generated_at="2026-09-03T00:00:00+08:00",
+        )
+        self.assertEqual(old["counts"]["query_source_paths"], 496)
+        self.assertEqual(new["counts"]["query_source_paths"], 497)
+        self.assertEqual(
+            new["counts"]["queryable_get_paths"],
+            old["counts"]["queryable_get_paths"] + 1,
+        )
+        self.assertNotEqual(old["inventory_hash"], new["inventory_hash"])
+
+        changed_methods = deepcopy(baseline)
+        changed_methods["/api/v1/xtick/kline-local"]["methods"].append("post")
+        method_catalog = build_catalog(
+            entries,
+            verified,
+            code_paths,
+            changed_methods,
+            generated_at="2026-09-03T00:00:00+08:00",
+        )
+        self.assertEqual(
+            method_catalog["counts"]["queryable_get_paths"],
+            new["counts"]["queryable_get_paths"],
+        )
+        self.assertNotEqual(method_catalog["inventory_hash"], new["inventory_hash"])
+
+        original_classifier = generator.automation_groups_for
+
+        def changed_classifier(route: str, **kwargs):
+            if route == "/api/v1/xtick/kline-local":
+                return ["catalog_watchlist"]
+            return original_classifier(route, **kwargs)
+
+        with patch.object(
+            generator, "automation_groups_for", side_effect=changed_classifier
+        ):
+            group_catalog = build_catalog(
+                entries,
+                verified,
+                code_paths,
+                baseline,
+                generated_at="2026-09-03T00:00:00+08:00",
+            )
+        self.assertNotEqual(group_catalog["inventory_hash"], new["inventory_hash"])
+
+    def test_nested_manifest_titles_are_complete(self):
+        entries, _verified = parse_manifest(DEFAULT_MANIFEST)
+        by_name = {entry["call_name"]: entry["title"] for entry in entries}
+        nested_expected: dict[str, str] = {}
+        for line in DEFAULT_MANIFEST.read_text(encoding="utf-8").splitlines():
+            if not re.match(r"^\|\s*\d+\s*\|", line):
+                continue
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            call = re.search(r"`pro\.([A-Za-z0-9_]+)`", cells[3])
+            if call is None:
+                continue
+            expected = cells[3].split("（", 1)[1].rsplit("）", 1)[0]
+            if "（" in expected or "(" in expected:
+                nested_expected[call.group(1)] = expected
+        self.assertEqual(len(nested_expected), 37)
+        self.assertEqual(sum("（" in title for title in nested_expected.values()), 25)
+        for call_name, expected in nested_expected.items():
+            self.assertEqual(by_name[call_name], expected, call_name)
+        self.assertEqual(by_name["cn_pmi"], "采购经理指数（PMI）")
+
+    def test_every_query_member_is_catalog_discoverable_and_classified(self):
+        catalog = load_catalog(force=True)
+        listed = {item["path"] for item in catalog["query_endpoints"]}
+        self.assertEqual(listed, set(catalog["paths"]))
+        for path, record in catalog["paths"].items():
+            self.assertEqual(record["methods"], ["get"], path)
+            self.assertTrue(record["automation_groups"], path)
+            self.assertTrue(
+                set(record["automation_groups"]).issubset(QUERY_AUTOMATION_GROUPS),
+                path,
+            )
+            detail = catalog_payload(keyword=path)
+            self.assertGreaterEqual(detail["matched"], 1, path)
+            self.assertTrue(any(path in line for line in detail["items"]), path)
+
+    def test_non_v1_and_operational_paths_are_not_query_members(self):
+        catalog = load_catalog(force=True)
+        for path in (
+            "/health",
+            "/flash/latest",
+            "/api/v1/admin/stats/usage",
+            "/api/v1/jobs",
+            "/api/v1/jobs/{job_id}",
+            "/api/v1/cron/tasks",
+            "/api/v1/paper-trade/runs/{run_id}",
+            "/api/v1/decision/run",
+            "/api/v1/us-backtest/run",
+            "/api/v1/qieman/tools/{tool_name}",
+        ):
+            self.assertNotIn(path, catalog["paths"])
+
+    def test_overview_and_expansion_never_exceed_2kb(self):
+        for kwargs in ({}, {"group": "stock"}, {"group": "raw"}, {"keyword": "资金"}):
+            text = catalog_text(**kwargs)
+            self.assertLessEqual(len(text.encode("utf-8")), CATALOG_MAX_BYTES, kwargs)
+            payload = json.loads(text)
+            self.assertTrue(payload["ok"])
+        overview = json.loads(catalog_text())
+        self.assertEqual(overview["coverage"]["tushare_calls"], 243)
+        self.assertEqual(overview["coverage"]["paths"], 247)
+        self.assertEqual(overview["coverage"]["queryable_get"], 427)
+        self.assertEqual(
+            {item["name"] for item in overview["query_groups"]},
+            QUERY_AUTOMATION_GROUPS,
+        )
+        self.assertFalse(overview["runtime"]["stale"])
+
+    def test_write_only_raw_endpoints_are_inventory_only_and_denied(self):
+        catalog = load_catalog(force=True)
+        for call_name in ("p_save", "p_delete"):
+            path = f"/api/v1/tushare/raw/{call_name}"
+            self.assertNotIn(path, catalog["paths"])
+            error = endpoint_policy_error(path)
+            self.assertEqual(error["error"], "fin_data_endpoint_not_found")
+            self.assertEqual(error["status"], 404)
+
+    def test_template_paths_resolve_concrete_values_only(self):
+        concrete = "/api/v1/kline/stock/600519"
+        self.assertIsNone(endpoint_policy_error(concrete))
+        record = endpoint_record(concrete)
+        self.assertEqual(record["path_template"], "/api/v1/kline/stock/{code}")
+        literal = endpoint_policy_error("/api/v1/kline/stock/{code}")
+        self.assertEqual(literal["error"], "fin_data_path_template_unresolved")
+        invalid = endpoint_policy_error("/api/v1/kline/stock/600519%2Fadmin")
+        self.assertEqual(invalid["error"], "fin_data_path_parameter_invalid")
+        numeric = endpoint_record("/api/v1/industry-leaders/leaders/123/history")
+        self.assertEqual(
+            numeric["path_template"],
+            "/api/v1/industry-leaders/leaders/{leader_id}/history",
+        )
+        self.assertIsNone(
+            endpoint_record("/api/v1/industry-leaders/leaders/not-a-number/history")
+        )
+
+
+class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_catalog_tool_is_registered(self):
+        self.assertIn("fin_data_catalog", TOOL_REGISTRY)
+        text = await invoke_tool("fin_data_catalog", {})
+        self.assertLessEqual(len(text.encode("utf-8")), CATALOG_MAX_BYTES)
+        self.assertEqual(json.loads(text)["coverage"]["tushare_calls"], 243)
+
+    async def test_unknown_openapi_member_returns_structured_404_without_proxy(self):
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool("fin_data_query", {"path": "/api/v1/not-real"})
+        mocked.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertEqual(payload["status"], 404)
+        self.assertEqual(payload["error"], "fin_data_endpoint_not_found")
+        self.assertIn("fin_data_catalog", payload["hint"])
+
+    async def test_automation_switch_blocks_generic_market_query(self):
+        context = {
+            "_agent_role": "automation_child",
+            "_automation_config": {
+                "tool_groups": {"general_data_web": True, "market_quotes": False}
+            },
+        }
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool(
+                "fin_data_query",
+                {"path": "/api/v1/tushare/stock/quote/daily"},
+                context=context,
+            )
+        mocked.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertEqual(payload["error"], "fin_data_automation_group_disabled")
+        self.assertIn("market_quotes", payload["disabled_groups"])
+
+    async def test_template_concrete_path_is_proxied_but_literal_is_not(self):
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            text = await invoke_tool(
+                "fin_data_query", {"path": "/api/v1/kline/stock/600519"}
+            )
+        mocked.assert_awaited_once()
+        self.assertTrue(json.loads(text)["ok"])
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool(
+                "fin_data_query", {"path": "/api/v1/kline/stock/{code}"}
+            )
+        mocked.assert_not_awaited()
+        self.assertEqual(json.loads(text)["error"], "fin_data_path_template_unresolved")
+
+    async def test_automation_child_and_executor_fail_closed_without_config(self):
+        path = "/api/v1/tushare/stock/quote/daily"
+        contexts = (
+            {"_agent_role": "automation_child"},
+            {
+                "_agent_role": "automation_child",
+                "_automation_config": {"tool_groups": None},
+            },
+            {"_agent_role": "executor", "_automation_config": {}},
+        )
+        for context in contexts:
+            with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+                text = await invoke_tool(
+                    "fin_data_query", {"path": path}, context=context
+                )
+            mocked.assert_not_awaited()
+            self.assertEqual(
+                json.loads(text)["error"],
+                "fin_data_automation_config_missing",
+                context,
+            )
+
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool(
+                "fin_data_query",
+                {"path": path},
+                context={
+                    "_agent_role": "executor",
+                    "_automation_config": {"tool_groups": {"general_data_web": True}},
+                },
+            )
+        mocked.assert_not_awaited()
+        self.assertEqual(
+            json.loads(text)["error"], "fin_data_automation_config_invalid"
+        )
+
+    async def test_private_policy_arguments_cannot_be_forged(self):
+        path = "/api/v1/tushare/stock/quote/daily"
+        forged = {
+            "path": path,
+            "_agent_role": "invest",
+            "_automation_tool_groups": {
+                "general_data_web": True,
+                "market_quotes": True,
+            },
+        }
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool(
+                "fin_data_query",
+                forged,
+                context={"_agent_role": "automation_child"},
+            )
+        mocked.assert_not_awaited()
+        self.assertEqual(
+            json.loads(text)["error"], "fin_data_automation_config_missing"
+        )
+
+        with patch.object(
+            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+        ) as mocked:
+            text = await invoke_tool(
+                "fin_data_query",
+                {
+                    "path": path,
+                    "_agent_role": "automation_child",
+                    "_automation_tool_groups": {},
+                },
+            )
+        mocked.assert_awaited_once()
+        self.assertTrue(json.loads(text)["ok"])
+
+    async def test_invest_query_is_not_affected_by_automation_switches(self):
+        context = {
+            "_agent_role": "invest",
+            "_automation_config": {
+                "tool_groups": {"general_data_web": False, "market_quotes": False}
+            },
+        }
+        fake = {"ok": True, "items": [{"close": 1.0}]}
+        with patch.object(at, "_proxy_get", new=AsyncMock(return_value=fake)) as mocked:
+            text = await invoke_tool(
+                "fin_data_query",
+                {"path": "/api/v1/tushare/stock/quote/daily"},
+                context=context,
+            )
+        mocked.assert_awaited_once()
+        self.assertTrue(json.loads(text)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()
