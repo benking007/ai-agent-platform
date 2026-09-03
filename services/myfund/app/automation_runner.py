@@ -1838,17 +1838,10 @@ def _try_snapshot_injection(
                     "task_id": task_id_s,
                     "run_id": run_id_s,
                     "market": str(markets.get(str(sym)) or "a").lower(),
+                    "requested_rows": requested_rows,
+                    "moving_average_periods": ma_periods,
                 }
-                fetch_parameters = inspect.signature(
-                    fetch_snapshot.run_fetch
-                ).parameters
-                if "requested_rows" in fetch_parameters:
-                    fetch_kwargs["requested_rows"] = requested_rows
-                if "moving_average_periods" in fetch_parameters:
-                    fetch_kwargs["moving_average_periods"] = ma_periods
-                fetch_snapshot.run_fetch(
-                    **fetch_kwargs
-                )
+                fetch_snapshot.run_fetch(**fetch_kwargs)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("snapshot prefetch failed for %s: %s", sym, exc)
         # 没有真实文件就不注入「已预取」文案，避免锁死提示词任务的取数面

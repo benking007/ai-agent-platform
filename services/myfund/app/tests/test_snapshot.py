@@ -42,10 +42,12 @@ def tearDownModule():
 
 from app.snapshot import (  # noqa: E402
     SnapshotPathError,
+    build_kline_technical_summary,
     build_snapshot_injection,
     cleanup_snapshots,
     format_snapshot_for_agent,
     list_task_snapshots,
+    prepare_kline_payload,
     read_snapshot,
     resolve_snapshot_path,
     snapshots_root,
@@ -87,6 +89,44 @@ class SnapshotIOTests(unittest.TestCase):
         self.assertEqual(read_snapshot(path)["payload"]["n"], 2)
         leftovers = list(path.parent.glob("*.tmp"))
         self.assertEqual(leftovers, [])
+
+    def test_prepare_kline_payload_compacts_window_and_calculates_ma_pair(self):
+        rows = [
+            {"trade_date": f"2026-{index // 28 + 1:02d}-{index % 28 + 1:02d}", "close": index}
+            for index in range(1, 81)
+        ]
+        prepared = prepare_kline_payload(
+            {"symbol": "600570", "count": len(rows), "rows": list(reversed(rows))},
+            requested_rows=60,
+            moving_average_periods=(20, 60),
+        )
+        self.assertEqual(prepared["source_count"], 80)
+        self.assertEqual(prepared["requested_rows"], 60)
+        self.assertEqual(prepared["analysis_rows"], 61)
+        self.assertEqual(prepared["count"], 61)
+        self.assertEqual(prepared["rows"][0]["close"], 20)
+        summary = prepared["technical_summary"]
+        self.assertEqual(summary["as_of"], "2026-03-25")
+        self.assertEqual(summary["latest_close"], 80.0)
+        self.assertEqual(summary["moving_averages"]["MA20"]["current"], 70.5)
+        self.assertEqual(summary["moving_averages"]["MA60"]["current"], 50.5)
+        self.assertEqual(summary["moving_averages"]["MA60"]["previous"], 49.5)
+        self.assertEqual(summary["ma_pair"]["current_relation"], "above")
+        self.assertEqual(summary["ma_pair"]["previous_relation"], "above")
+        self.assertEqual(summary["ma_pair"]["cross"], "none")
+
+    def test_kline_summary_marks_cross_unknown_without_previous_window(self):
+        payload = {
+            "symbol": "600570",
+            "rows": [
+                {"trade_date": f"2026-01-{index:02d}", "close": index}
+                for index in range(1, 21)
+            ],
+        }
+        summary = build_kline_technical_summary(payload, (5, 20))
+        self.assertTrue(summary["moving_averages"]["MA20"]["sufficient_for_current"])
+        self.assertFalse(summary["moving_averages"]["MA20"]["sufficient_for_cross"])
+        self.assertEqual(summary["ma_pair"]["cross"], "unknown")
 
     def test_reject_path_traversal_on_read(self):
         outside = Path(tempfile.gettempdir()) / "not-a-snapshot.json"
@@ -152,6 +192,35 @@ class SnapshotInjectionTests(unittest.TestCase):
             text = _try_snapshot_injection(task, "r1")
         self.assertIn("read_snapshot_file", text)
         self.assertIn(str(path), text)
+
+    def test_runner_passes_data_plan_window_and_ma_periods_to_snapshot_fetch(self):
+        from app.automation_runner import _try_snapshot_injection
+
+        fake_fs = MagicMock()
+        task = {
+            "id": "inj-ma-window",
+            "symbols": ["600570"],
+            "name": "MA20/MA60 监控",
+        }
+        plan = {
+            "quotes": {
+                "symbols": ["600570"],
+                "markets": {"600570": "A"},
+            },
+            "kline": {"enabled": True, "window": "60d"},
+        }
+        with patch.dict(sys.modules, {"fetch_snapshot": fake_fs}):
+            self.assertEqual(
+                _try_snapshot_injection(task, "r-ma", data_plan=plan), ""
+            )
+        fake_fs.run_fetch.assert_called_once_with(
+            symbol="600570",
+            task_id="inj-ma-window",
+            run_id="r-ma",
+            market="a",
+            requested_rows=60,
+            moving_average_periods=(20, 60),
+        )
 
     def test_list_task_snapshots_prefers_run(self):
         a = write_snapshot("77", "1", "kline_daily", {"a": 1})

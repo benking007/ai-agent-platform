@@ -8,6 +8,7 @@ agent 用 read_snapshot_file 工具按需读取。不做 compact 截断。
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -33,6 +34,170 @@ class SnapshotError(ValueError):
 
 class SnapshotPathError(SnapshotError):
     """路径越界或 token 非法。"""
+
+
+def _row_date(row: dict[str, Any]) -> str:
+    return str(row.get("trade_date") or row.get("date") or "").strip()
+
+
+def _valid_close(row: dict[str, Any]) -> float | None:
+    raw = row.get("close")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def build_kline_technical_summary(
+    payload: dict[str, Any], periods: list[int] | tuple[int, ...]
+) -> dict[str, Any]:
+    """Build deterministic latest/previous MA facts from a kline payload."""
+    normalized_periods = sorted(
+        {
+            int(period)
+            for period in periods
+            if not isinstance(period, bool) and 1 <= int(period) <= 3650
+        }
+    )
+    source_rows = payload.get("rows")
+    source_rows = source_rows if isinstance(source_rows, list) else []
+    dated_rows = [
+        row for row in source_rows if isinstance(row, dict) and _row_date(row)
+    ]
+    dated_rows.sort(key=_row_date)
+    valid_rows = [row for row in dated_rows if _valid_close(row) is not None]
+    closes = [_valid_close(row) for row in valid_rows]
+    latest = valid_rows[-1] if valid_rows else {}
+    latest_close = closes[-1] if closes else None
+    moving_averages: dict[str, dict[str, Any]] = {}
+    for period in normalized_periods:
+        enough_current = len(closes) >= period
+        enough_previous = len(closes) >= period + 1
+        current = (
+            round(sum(closes[-period:]) / period, 6)
+            if enough_current
+            else None
+        )
+        previous = (
+            round(sum(closes[-period - 1 : -1]) / period, 6)
+            if enough_previous
+            else None
+        )
+        moving_averages[f"MA{period}"] = {
+            "period": period,
+            "current": current,
+            "previous": previous,
+            "sufficient_for_current": enough_current,
+            "sufficient_for_cross": enough_previous,
+            "latest_close_position": (
+                "above"
+                if current is not None and latest_close is not None and latest_close > current
+                else "below"
+                if current is not None and latest_close is not None and latest_close < current
+                else "equal"
+                if current is not None and latest_close is not None
+                else "unknown"
+            ),
+        }
+
+    pair: dict[str, Any] | None = None
+    if len(normalized_periods) >= 2:
+        short_key = f"MA{normalized_periods[0]}"
+        long_key = f"MA{normalized_periods[-1]}"
+        short = moving_averages[short_key]
+        long = moving_averages[long_key]
+        current_short = short["current"]
+        current_long = long["current"]
+        previous_short = short["previous"]
+        previous_long = long["previous"]
+        current_relation = (
+            "above"
+            if current_short is not None
+            and current_long is not None
+            and current_short > current_long
+            else "below"
+            if current_short is not None
+            and current_long is not None
+            and current_short < current_long
+            else "equal"
+            if current_short is not None and current_long is not None
+            else "unknown"
+        )
+        previous_relation = (
+            "above"
+            if previous_short is not None
+            and previous_long is not None
+            and previous_short > previous_long
+            else "below"
+            if previous_short is not None
+            and previous_long is not None
+            and previous_short < previous_long
+            else "equal"
+            if previous_short is not None and previous_long is not None
+            else "unknown"
+        )
+        cross = "none"
+        if previous_relation in {"below", "equal"} and current_relation == "above":
+            cross = "golden_cross"
+        elif previous_relation in {"above", "equal"} and current_relation == "below":
+            cross = "death_cross"
+        elif "unknown" in {previous_relation, current_relation}:
+            cross = "unknown"
+        pair = {
+            "short": short_key,
+            "long": long_key,
+            "current_relation": current_relation,
+            "previous_relation": previous_relation,
+            "cross": cross,
+        }
+
+    return {
+        "schema_version": 1,
+        "symbol": payload.get("symbol"),
+        "as_of": _row_date(latest) or None,
+        "latest_close": latest_close,
+        "source_row_count": len(source_rows),
+        "valid_close_count": len(valid_rows),
+        "invalid_close_count": len(dated_rows) - len(valid_rows),
+        "moving_averages": moving_averages,
+        "ma_pair": pair,
+    }
+
+
+def prepare_kline_payload(
+    payload: dict[str, Any],
+    *,
+    requested_rows: int = 0,
+    moving_average_periods: list[int] | tuple[int, ...] = (),
+) -> dict[str, Any]:
+    """Sort/compact rows and prepend a deterministic technical summary."""
+    result = dict(payload)
+    rows = result.pop("rows", None)
+    rows = [row for row in rows or [] if isinstance(row, dict)]
+    rows.sort(key=_row_date)
+    periods = sorted(
+        {
+            int(period)
+            for period in moving_average_periods
+            if not isinstance(period, bool) and 1 <= int(period) <= 3650
+        }
+    )
+    requested = max(0, int(requested_rows or 0))
+    analysis_rows = max(requested, (max(periods) + 1) if periods else 0)
+    source_count = len(rows)
+    if analysis_rows and len(rows) > analysis_rows:
+        rows = rows[-analysis_rows:]
+    result["source_count"] = source_count
+    result["requested_rows"] = requested or None
+    result["analysis_rows"] = analysis_rows or None
+    result["count"] = len(rows)
+    result["rows"] = rows
+    summary = build_kline_technical_summary(result, periods)
+    result.pop("rows")
+    result["technical_summary"] = summary
+    result["rows"] = rows
+    return result
 
 
 def snapshots_root() -> Path:

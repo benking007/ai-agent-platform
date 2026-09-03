@@ -26,7 +26,7 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.snapshot import write_snapshot  # noqa: E402
+from app.snapshot import prepare_kline_payload, write_snapshot  # noqa: E402
 
 FIN_DATA_BASE_URL = os.getenv("FIN_DATA_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
@@ -232,6 +232,8 @@ def run_fetch(
     start_date: str = "",
     end_date: str = "",
     kind: str = "kline_daily",
+    requested_rows: int = 0,
+    moving_average_periods: tuple[int, ...] | list[int] = (),
 ) -> Path:
     """拉数并写入 kline_daily 快照，返回路径。"""
     if not run_id:
@@ -243,6 +245,11 @@ def run_fetch(
         fq=fq,
         start_date=start_date,
         end_date=end_date,
+    )
+    payload = prepare_kline_payload(
+        payload,
+        requested_rows=requested_rows,
+        moving_average_periods=moving_average_periods,
     )
     return write_snapshot(task_id, run_id, kind, payload)
 
