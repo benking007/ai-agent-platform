@@ -234,7 +234,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             text = await invoke_tool("web_quote", {"symbol": "AAPL", "market": "US"})
 
         self.assertEqual(mocked.await_args.args[1]["source"], "auto")
-        self.assertEqual(mocked.await_args.kwargs["timeout"], 30.0)
+        self.assertIsNone(mocked.await_args.kwargs["timeout"])
         self.assertEqual(json.loads(text)["source"], "google_finance")
 
     async def test_kline_local_data_is_preferred(self):

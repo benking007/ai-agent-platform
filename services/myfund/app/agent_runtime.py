@@ -99,14 +99,6 @@ LIVE_TOOLS = frozenset(
         "ifund_nav",
     }
 )
-SLOW_DATA_TOOL_PREFIXES = (
-    "etf_",
-    "fund_",
-    "ifund_",
-    "research",
-    "announcement",
-    "fin_data_query",
-)
 DEDUP_PLACEHOLDER = (
     "[该工具同一参数已调用过，结果相同，勿重复调用；需要新数据请换参数]"
 )
@@ -138,13 +130,14 @@ TOOL_TIMEOUT_NOTICE = (
     "[工具超时] {name} 未在 {timeout:g} 秒内返回；"
     "请跳过该数据源，基于已有信息作答并明确说明数据缺口。"
 )
-TOOL_BUDGET_FINALIZE_INSTRUCTION = (
-    "工具阶段预算已耗尽，现已禁用工具。请立即基于已有结果输出最终答案；"
-    "明确标注超时或缺失的数据，禁止编造，不要再描述计划或请求工具。"
+TOOL_FAILURE_STREAK_LIMIT = 5
+TOOL_SKIPPED_NOTICE = (
+    "[工具跳过] {name} 已连续失败/超时/返回空结果 {limit} 次，"
+    "本轮剩余任务不再使用该工具；请改用其它工具或基于已有材料收尾。"
 )
-TOOL_BUDGET_FALLBACK_ANSWER = (
-    "部分数据源调用超时，未能在本次时限内完成可靠核验。"
-    "请稍后重试，或缩小查询范围后再次提问。"
+FINALIZE_WITH_AVAILABLE_MATERIAL_INSTRUCTION = (
+    "主执行预算或轮次已结束，现已禁用工具。请立即基于已有结果输出最终答案；"
+    "明确标注超时或缺失的数据，禁止编造，不要再描述计划或请求工具。"
 )
 CHILD_GRACEFUL_FINALIZE_INSTRUCTION = (
     "这是最终一次模型调用，工具已经禁用。只输出一个合法 JSON 对象，不要解释、不要 "
@@ -173,6 +166,19 @@ EMPTY_RESULT_MARKERS = (
     "无数据",
 )
 EMPTY_RESULT_STREAK = 8
+_TOOL_FAILURE_MARKERS = (
+    "工具执行失败",
+    "工具执行超时",
+    "工具超时",
+    "查询失败",
+    "搜索失败",
+    "抓取失败",
+    "上游不可达",
+    "暂不可用",
+    "未找到搜索结果",
+    "查询结果为空",
+    "无数据",
+)
 _MARKDOWN_HEADING_RE = re.compile(r"(?m)^\s*#")
 _PLAN_TEXT_RE = re.compile(
     r"\b(?:Let me|I (?:will|need|should))\b|"
@@ -239,6 +245,29 @@ def _is_plan_like_content(content: str) -> bool:
 
 def _result_matches_any(text: str, markers: tuple[str, ...]) -> bool:
     return any(m in (text or "") for m in markers)
+
+
+def _tool_result_failed(text: str) -> bool:
+    """工具错误、超时及语义空载荷统一计入该工具的连续失败。"""
+    value = str(text or "").strip()
+    if not value or _result_matches_any(value, _TOOL_FAILURE_MARKERS):
+        return True
+    try:
+        payload = json.loads(value)
+    except (TypeError, ValueError):
+        return False
+    if payload in (None, [], {}):
+        return True
+    if isinstance(payload, dict):
+        if payload.get("error"):
+            return True
+        if payload.get("ok") is False:
+            return True
+        data_keys = ("data", "items", "rows", "results")
+        present = [key for key in data_keys if key in payload]
+        if present and all(payload.get(key) in (None, [], {}) for key in present):
+            return True
+    return False
 
 
 _IMAGE_MARKER_RE = re.compile(r"\[图片附件[:：]")
@@ -1648,43 +1677,52 @@ def _bounded_timeout(
 
 
 def _tool_phase_timeout(context: dict | None, cap: float) -> float:
-    """工具/规划阶段同时受总墙钟与最终答案预留线约束。"""
-    values = [_bounded_timeout(context, cap, include_soft=False)]
-    tool_remaining = _deadline_remaining(context, "_tool_deadline_monotonic")
-    if tool_remaining is not None:
-        values.append(max(0.0, tool_remaining))
-    return min(values)
+    """工具/规划只受统一单工具上限与主执行墙钟约束。"""
+    return _bounded_timeout(context, cap, include_soft=False)
 
 
 def _tool_timeout_cap(context: dict | None, name: str) -> float:
-    """按工具类别读取可调上限；ETF/基金/研报等慢源使用 slow 档。"""
-    key = (
-        "_slow_tool_timeout_sec"
-        if str(name).startswith(SLOW_DATA_TOOL_PREFIXES)
-        else "_tool_timeout_sec"
-    )
-    fallback = 60.0 if key == "_slow_tool_timeout_sec" else 30.0
+    """所有工具（含规划）读取同一个 120s 外层上限。"""
+    _ = name
+    fallback = 120.0
     try:
-        return max(0.1, float((context or {}).get(key, fallback)))
+        return max(0.1, float((context or {}).get("_tool_timeout_sec", fallback)))
     except (TypeError, ValueError, OverflowError):
         return fallback
 
 
-def _tool_phase_expired(context: dict | None) -> bool:
-    remaining = _deadline_remaining(context, "_tool_deadline_monotonic")
+def _main_phase_expired(context: dict | None) -> bool:
+    remaining = _deadline_remaining(context, "_hard_deadline_monotonic")
     return remaining is not None and remaining <= 0
 
 
 def _tool_timeout_policy_enabled(context: dict | None) -> bool:
-    """仅 chat 显式注入策略时启用，避免改变自动化等共享调用方语义。"""
-    return isinstance(context, dict) and any(
-        key in context
-        for key in (
-            "_tool_deadline_monotonic",
-            "_tool_timeout_sec",
-            "_slow_tool_timeout_sec",
-        )
+    """仅 chat 显式注入统一工具策略时启用工具级连续失败降级。"""
+    return isinstance(context, dict) and "_tool_timeout_sec" in context
+
+
+def _finalization_timeout(context: dict | None, cap: float, role_key: str) -> float:
+    """普通对话收尾使用独立 deadline；自动化 child 继续服从自身 hard deadline。"""
+    if role_key != "automation_child":
+        try:
+            cap = max(
+                0.1,
+                float((context or {}).get("_finalization_timeout_sec", cap)),
+            )
+        except (TypeError, ValueError, OverflowError):
+            pass
+    key = (
+        "_hard_deadline_monotonic"
+        if role_key == "automation_child"
+        else "_final_deadline_monotonic"
     )
+    remaining = _deadline_remaining(context, key)
+    if remaining is None and key != "_hard_deadline_monotonic":
+        remaining = _deadline_remaining(context, "_hard_deadline_monotonic")
+    values = [max(0.0, float(cap))]
+    if remaining is not None:
+        values.append(max(0.0, remaining))
+    return min(values)
 
 
 def _observation_checkpoint(context: dict | None, event: str, **payload: Any) -> None:
@@ -2002,12 +2040,24 @@ async def run_agent(
         tools = []
     else:
         try:
-            await register_user_data_mcp()
-        except Exception:
+            await _await_registered(
+                register_user_data_mcp(),
+                timeout=_tool_phase_timeout(
+                    context, _tool_timeout_cap(context, "mcp_registration")
+                ),
+                context=context,
+            )
+        except (asyncio.TimeoutError, Exception):
             logger.debug("user-data MCP register skipped", exc_info=True)
         try:
-            await register_ifund_mcp()
-        except Exception:
+            await _await_registered(
+                register_ifund_mcp(),
+                timeout=_tool_phase_timeout(
+                    context, _tool_timeout_cap(context, "mcp_registration")
+                ),
+                context=context,
+            )
+        except (asyncio.TimeoutError, Exception):
             logger.debug("ifund MCP register skipped", exc_info=True)
         tools = _tools_payload(tools_allowlist)
     # 显式传参优先；None 时按「model 表字段（可配）→ _output_cap 默认值」兜底，
@@ -2077,6 +2127,8 @@ async def run_agent(
     material_previews: list[str] = []
     material_evidence: list[dict[str, Any]] = []
     completed_tool_rounds = 0
+    tool_failure_streaks: dict[str, int] = {}
+    disabled_tools: set[str] = set()
 
     def _clean_runtime_answer(value: str) -> str:
         text = str(value or "").strip()
@@ -2226,6 +2278,36 @@ async def run_agent(
             ensure_ascii=False,
         )
 
+    def _invest_partial_answer(reason: str, final_content: str = "") -> str:
+        """Deterministic partial finalizer aligned with automation finalize_partial."""
+        usable = [
+            re.sub(r"\s+", " ", item).strip()[:240]
+            for item in material_previews[-6:]
+            if item
+            and not _tool_result_failed(item)
+            and item != DEDUP_PLACEHOLDER
+            and not item.startswith("[工具跳过]")
+        ][-3:]
+        tail = re.sub(r"\s+", " ", str(final_content or "")).strip()[:240]
+        if tail and not _is_plan_like_content(tail):
+            usable.append(tail)
+        lines = ["## 部分结论"]
+        if usable:
+            lines.extend(f"- 已获得材料：{item}" for item in usable)
+        else:
+            lines.append("- 本轮未获得足以核验的有效工具结果，暂不编造投资结论。")
+        attempted = list(dict.fromkeys(tool_names))
+        if attempted:
+            lines.append(f"- 已尝试工具：{', '.join(attempted)[:300]}")
+        if disabled_tools:
+            lines.append(f"- 已降级工具：{', '.join(sorted(disabled_tools))[:300]}")
+        gap = re.sub(r"\s+", " ", str(reason or "执行未完整完成")).strip()[:300]
+        lines.append(f"- 数据缺口：{gap}")
+        lines.append("- 后续建议：可稍后重试失败的数据源，或缩小标的和时间范围后继续核验。")
+        return _append_structured_emits(
+            "\n".join(lines), {"_structured_emits": structured_emits}
+        )
+
     async def _run_finalization_round(
         instruction: str | None = None,
     ) -> tuple[str, str, str, str | None]:
@@ -2256,13 +2338,11 @@ async def run_agent(
         messages.append({"role": "user", "content": final_instruction})
         _manage_run_context()
         llm_started = time.monotonic()
-        final_timeout = _bounded_timeout(
-            context,
-            single_llm_timeout,
-            include_soft=False,
+        final_timeout = _finalization_timeout(
+            context, single_llm_timeout, role_key
         )
         if final_timeout <= 0:
-            return PROTOCOL_ERROR, "", "hard_timeout", "子 Agent 已到硬截止"
+            return PROTOCOL_ERROR, "", "hard_timeout", "收尾阶段已到独立截止"
         try:
             resp = await _await_registered(
                 chat_completion(
@@ -2318,6 +2398,38 @@ async def run_agent(
             None,
         )
 
+    async def _finish_invest(reason: str, *, finish_reason: str) -> AgentResult:
+        """普通对话只做一次独立 LLM 收尾；失败时仍返回真实材料小结。"""
+        nonlocal finalization_attempted
+        final_content = ""
+        final_error: str | None = None
+        final_finish = ""
+        kind = PROTOCOL_ERROR
+        if not finalization_attempted:
+            finalization_attempted = True
+            kind, final_content, final_finish, final_error = (
+                await _run_finalization_round(
+                    FINALIZE_WITH_AVAILABLE_MATERIAL_INSTRUCTION
+                )
+            )
+        if (
+            kind == FINAL
+            and final_content
+            and not _is_plan_like_content(final_content)
+        ):
+            answer = _append_structured_emits(
+                _clean_runtime_answer(final_content),
+                {"_structured_emits": structured_emits},
+            )
+            _emit(events, "answer", answer, on_event=on_event)
+            return _pack_result(answer, final_finish or finish_reason)
+        detail = reason
+        if final_error:
+            detail = f"{detail}；收尾调用未完成：{final_error}"
+        answer = _invest_partial_answer(detail, final_content)
+        _emit(events, "answer", answer, on_event=on_event)
+        return _pack_result(answer, finish_reason)
+
     async def _finish_gracefully(reason: str) -> AgentResult:
         nonlocal finalization_attempted
         if finalization_attempted:
@@ -2368,17 +2480,6 @@ async def run_agent(
             if _tool_timeout_policy_enabled(context):
                 planning_cap = _tool_timeout_cap(context, "planning")
                 try:
-                    planning_cap = max(
-                        0.1,
-                        float(
-                            (context or {}).get(
-                                "_planning_timeout_sec", planning_cap
-                            )
-                        ),
-                    )
-                except (TypeError, ValueError, OverflowError):
-                    pass
-                try:
                     planned = await _await_registered(
                         plan_todo_items(user_prompt),
                         timeout=_tool_phase_timeout(context, planning_cap),
@@ -2410,26 +2511,11 @@ async def run_agent(
 
                 if get_balance(int(uid)) <= 0:
                     return _fail("点数不足，已中止", "points")
-            if role_key != "automation_child" and _tool_phase_expired(context):
-                finalization_attempted = True
-                kind, final_content, final_finish, final_error = (
-                    await _run_finalization_round(TOOL_BUDGET_FINALIZE_INSTRUCTION)
+            if role_key != "automation_child" and _main_phase_expired(context):
+                return await _finish_invest(
+                    "主执行墙钟已耗尽",
+                    finish_reason="wall_timeout_partial",
                 )
-                if (
-                    kind == FINAL
-                    and final_content
-                    and not _is_plan_like_content(final_content)
-                ):
-                    answer = _clean_runtime_answer(final_content)
-                    _emit(events, "answer", answer, on_event=on_event)
-                    return _pack_result(answer, final_finish or "tool_budget")
-                logger.warning(
-                    "tool budget finalization degraded role=%s reason=%s",
-                    role_key,
-                    final_error or final_finish or kind,
-                )
-                _emit(events, "answer", TOOL_BUDGET_FALLBACK_ANSWER, on_event=on_event)
-                return _pack_result(TOOL_BUDGET_FALLBACK_ANSWER, "tool_budget_partial")
             _manage_run_context()
             llm_started = time.monotonic()
             round_timeout = _bounded_timeout(
@@ -2440,7 +2526,12 @@ async def run_agent(
             if round_timeout <= 0:
                 if role_key == "automation_child" and _graceful_stop_requested(context):
                     return await _finish_gracefully("soft_deadline")
-                return _fail("子 Agent 已到硬截止", "hard_timeout")
+                if role_key == "automation_child":
+                    return _fail("子 Agent 已到硬截止", "hard_timeout")
+                return await _finish_invest(
+                    "主执行墙钟已耗尽",
+                    finish_reason="wall_timeout_partial",
+                )
             try:
                 resp = await _await_registered(
                     chat_completion(
@@ -2478,6 +2569,11 @@ async def run_agent(
                         return _fail("子 Agent 已到硬截止", "hard_timeout")
                     if _graceful_stop_requested(context):
                         return await _finish_gracefully("soft_deadline")
+                elif _main_phase_expired(context):
+                    return await _finish_invest(
+                        "主执行墙钟已耗尽",
+                        finish_reason="wall_timeout_partial",
+                    )
                 # 最小侵入：首超注入收尾指令再给一轮；再超按失败轮收尾。
                 if not llm_timeout_injected:
                     llm_timeout_injected = True
@@ -2567,6 +2663,11 @@ async def run_agent(
                         {"role": "system", "content": TRUNCATED_OUTPUT_INSTRUCTION}
                     )
                     continue
+                if _tool_timeout_policy_enabled(context):
+                    return await _finish_invest(
+                        "模型连续返回过程文本或无效响应",
+                        finish_reason="protocol_partial",
+                    )
                 return _fail(
                     "未产出合法最终答案（终态为过程文本或无效响应）",
                     last_finish or termination.lower(),
@@ -2574,7 +2675,7 @@ async def run_agent(
 
             round_sig = _round_tool_signature(calls)
             live_round = _round_is_live(calls)
-            if not live_round:
+            if not _tool_timeout_policy_enabled(context) and not live_round:
                 if round_sig == last_round_sig:
                     identical_streak += 1
                 else:
@@ -2586,7 +2687,7 @@ async def run_agent(
                         return guard
                     # 软注入：跳过本轮工具执行，让 agent 下一轮直接基于已有数据收尾
                     continue
-            elif round_sig != last_round_sig:
+            elif not _tool_timeout_policy_enabled(context) and round_sig != last_round_sig:
                 last_round_sig = round_sig
                 last_result_sig = None
                 identical_streak = 1
@@ -2644,6 +2745,40 @@ async def run_agent(
                     continue
                 tool_names.append(name)
                 tool_started_at = time.monotonic()
+                if name in disabled_tools:
+                    result_text = TOOL_SKIPPED_NOTICE.format(
+                        name=name,
+                        limit=TOOL_FAILURE_STREAK_LIMIT,
+                    )
+                    spec = TOOL_REGISTRY.get(name)
+                    icon = (spec.icon or None) if spec is not None else None
+                    _observation_checkpoint(
+                        context,
+                        "tool_skipped",
+                        round=_round + 1,
+                        name=name,
+                        reason="consecutive_failures",
+                    )
+                    result_previews.append(_preview(result_text))
+                    _emit(
+                        events,
+                        "tool",
+                        result_previews[-1],
+                        icon=icon,
+                        label=name,
+                        duration_ms=0,
+                        on_event=on_event,
+                    )
+                    if todo_items:
+                        _emit_todo_step(events, todo_items, len(tool_names), on_event)
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "content": result_text,
+                        }
+                    )
+                    continue
                 _observation_checkpoint(
                     context,
                     "tool_started",
@@ -2717,6 +2852,21 @@ async def run_agent(
                     structured_emits.append(result_text)
                     if isinstance(context, dict):
                         context.setdefault("_structured_emits", []).append(result_text)
+                if _tool_timeout_policy_enabled(context):
+                    if _tool_result_failed(result_text):
+                        streak = tool_failure_streaks.get(name, 0) + 1
+                        tool_failure_streaks[name] = streak
+                        if streak >= TOOL_FAILURE_STREAK_LIMIT:
+                            disabled_tools.add(name)
+                            result_text = (
+                                f"{result_text}\n"
+                                + TOOL_SKIPPED_NOTICE.format(
+                                    name=name,
+                                    limit=TOOL_FAILURE_STREAK_LIMIT,
+                                )
+                            )
+                    else:
+                        tool_failure_streaks[name] = 0
                 result_text = _maybe_dedup_tool_result(
                     name, call["_args"], result_text, seen_dedup
                 )
@@ -2806,7 +2956,7 @@ async def run_agent(
                 and completed_tool_rounds >= child_evidence_round_limit
             ):
                 return await _finish_gracefully("evidence_round_budget")
-            if live_round:
+            if live_round and not _tool_timeout_policy_enabled(context):
                 # 分类：故障（上游不可达）> 全空结果（正常业务）> 正常结果签名比对
                 non_empty_previews = [
                     p
@@ -2888,10 +3038,18 @@ async def run_agent(
                 answer = _child_partial_answer(detail, final_content)
                 _emit(events, "answer", answer, on_event=on_event)
                 return _pack_result(answer, "max_iter_partial")
+            if _tool_timeout_policy_enabled(context):
+                answer = _invest_partial_answer(detail, final_content)
+                _emit(events, "answer", answer, on_event=on_event)
+                return _pack_result(answer, "max_iter_partial")
             return _fail(detail, "max_iter")
 
         if role_key == "automation_child":
             answer = _child_partial_answer("轮次耗尽且未产出有效报告")
+            _emit(events, "answer", answer, on_event=on_event)
+            return _pack_result(answer, "max_iter_partial")
+        if _tool_timeout_policy_enabled(context):
+            answer = _invest_partial_answer("轮次耗尽且未产出有效报告")
             _emit(events, "answer", answer, on_event=on_event)
             return _pack_result(answer, "max_iter_partial")
         return _fail("轮次耗尽且未产出有效报告", "max_iter")

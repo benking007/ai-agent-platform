@@ -331,59 +331,6 @@ def check_input_gate(message: str) -> Optional[str]:
     return None
 
 
-# ---------------------------------------------------------------------------
-# M3-07 熔断器（进程内，线程安全）
-# ---------------------------------------------------------------------------
-
-class _CircuitBreaker:
-    """按用户维度连续失败熔断，避免单个用户连败 503 全站。
-
-    失败数 ≥ threshold 后打开，冷却 cooldown 秒内拒绝该用户新任务；
-    冷却结束后自动半开；窗口内任一成功立即重置该用户计数。
-    """
-
-    def __init__(self, threshold: int, cooldown: float):
-        self._threshold = max(1, int(threshold))
-        self._cooldown = max(0.0, float(cooldown))
-        self._lock = threading.Lock()
-        self._states: dict[str, dict] = {}
-
-    def _key(self, key: int | str | None) -> str:
-        return str(key) if key not in (None, "") else "global"
-
-    def _state(self, key: str) -> dict:
-        st = self._states.get(key)
-        if st is None:
-            st = {"failures": 0, "open_until": 0.0}
-            self._states[key] = st
-        return st
-
-    def is_open(self, key: int | str | None = None) -> bool:
-        k = self._key(key)
-        with self._lock:
-            st = self._state(k)
-            if st["open_until"] and time.time() >= st["open_until"]:
-                st["open_until"] = 0.0
-                st["failures"] = 0
-            return st["open_until"] > 0.0
-
-    def record_success(self, key: int | str | None = None) -> None:
-        k = self._key(key)
-        with self._lock:
-            st = self._state(k)
-            st["failures"] = 0
-            st["open_until"] = 0.0
-
-    def record_failure(self, key: int | str | None = None) -> None:
-        k = self._key(key)
-        with self._lock:
-            st = self._state(k)
-            st["failures"] += 1
-            if st["failures"] >= self._threshold:
-                st["open_until"] = time.time() + self._cooldown
-
-
-_breaker = _CircuitBreaker(config.CHAT_BREAKER_THRESHOLD, config.CHAT_BREAKER_COOLDOWN)
 _log_offsets: dict[str, int] = {}
 _log_buffers: dict[str, str] = {}
 _log_event_buffers: dict[str, list[dict]] = {}
@@ -422,14 +369,14 @@ def _safe_prompt_for_log(prompt: str) -> str:
 
 
 _RETRYABLE_AGENT_ERROR_RE = re.compile(
-    r"LLMError\s+(?:502|503|504)\b|请求超时|上游不可达|"
+    r"LLMError\s+(?:400|502|503|504)\b|请求超时|上游不可达|"
     r"connection(?: refused| reset| error)?|readtimeout",
     re.IGNORECASE,
 )
 
 
 def _is_retryable_agent_failure(result: Any) -> bool:
-    """只重试瞬态 provider/网络故障；400 协议错误与配置错误立即失败。"""
+    """重试 provider/网络故障及 400 协议错误；确定性配置错误立即失败。"""
     if result is None:
         return True
     finish_reason = str(getattr(result, "finish_reason", "") or "").lower()
@@ -439,6 +386,36 @@ def _is_retryable_agent_failure(result: Any) -> bool:
     if finish_reason == "llm_timeout":
         return True
     return bool(_RETRYABLE_AGENT_ERROR_RE.search(error))
+
+
+def _compact_partial_summary(
+    events: list[dict], tool_calls: list[str], reason: str
+) -> str:
+    """用已得工具事件生成非空收尾；失败路径也不退化成通用占位文案。"""
+    materials: list[str] = []
+    for event in reversed(events or []):
+        if str(event.get("kind") or "") != "tool":
+            continue
+        text = re.sub(r"\s+", " ", str(event.get("text") or "")).strip()
+        if not text or text.startswith(("[工具超时]", "[工具跳过]")):
+            continue
+        label = str(event.get("label") or "工具").strip() or "工具"
+        materials.append(f"{label}：{text[:220]}")
+        if len(materials) >= 3:
+            break
+    materials.reverse()
+    attempted = list(dict.fromkeys(str(name) for name in tool_calls if str(name)))
+    gap = re.sub(r"\s+", " ", str(reason or "执行未完整完成")).strip()[:300]
+    lines = ["## 部分结论"]
+    if materials:
+        lines.extend(f"- 已获得材料：{item}" for item in materials)
+    else:
+        lines.append("- 本轮未获得足以核验的有效工具结果，暂不编造投资结论。")
+    if attempted:
+        lines.append(f"- 已尝试工具：{', '.join(attempted)[:300]}")
+    lines.append(f"- 数据缺口：{gap}")
+    lines.append("- 后续建议：可稍后重试失败的数据源，或缩小标的和时间范围后继续核验。")
+    return "\n".join(lines)
 
 
 def _try_acquire_user_chat_slot(user_id: int) -> bool:
@@ -600,13 +577,12 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     max_attempts = max(1, int(config.CHAT_RETRY_MAX))
     backoff = max(1, int(config.CHAT_RETRY_BASE_BACKOFF))
     wall_timeout = max(1.0, float(config.CHAT_AGENT_TIMEOUT_SEC))
-    final_reserve = min(
-        max(1.0, float(config.CHAT_FINAL_RESERVE_SEC)),
-        max(1.0, wall_timeout - 1.0),
+    finalization_timeout = max(
+        1.0, float(config.CHAT_FINALIZATION_TIMEOUT_SEC)
     )
     started_at = time.monotonic()
-    hard_deadline = started_at + wall_timeout
-    tool_deadline = hard_deadline - final_reserve
+    main_deadline = started_at + wall_timeout
+    final_deadline = main_deadline + finalization_timeout
     result = None
     last_error = ""
     for attempt in range(1, max_attempts + 1):
@@ -615,22 +591,20 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             f"[myfund] attempt {attempt}/{max_attempts} starting",
         )
         try:
-            remaining = hard_deadline - time.monotonic()
-            if remaining <= 0:
+            main_remaining = main_deadline - time.monotonic()
+            if main_remaining <= 0:
                 raise asyncio.TimeoutError
             ctx = {
-                "_hard_deadline_monotonic": hard_deadline - 0.25,
-                "_tool_deadline_monotonic": tool_deadline,
-                "_planning_timeout_sec": max(
-                    0.1, float(config.CHAT_PLAN_TIMEOUT_SEC)
-                ),
+                "_hard_deadline_monotonic": main_deadline,
+                "_final_deadline_monotonic": final_deadline,
+                "_finalization_timeout_sec": finalization_timeout,
                 "_tool_timeout_sec": max(0.1, float(config.CHAT_TOOL_TIMEOUT_SEC)),
-                "_slow_tool_timeout_sec": max(
-                    0.1, float(config.CHAT_SLOW_TOOL_TIMEOUT_SEC)
-                ),
             }
             if user_id is not None:
                 ctx["user_id"] = user_id
+            # 主流程可完整使用 600s；仅当 runtime 进入最终化时，才使用额外一次
+            # 独立收尾窗口。外层 wait_for 覆盖两段，避免在主截止点取消收尾。
+            attempt_timeout = max(0.001, final_deadline - time.monotonic())
             if deep:
                 result = await asyncio.wait_for(
                     run_deep_research(
@@ -643,7 +617,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                         symbols=symbols,
                         on_event=on_event,
                     ),
-                    timeout=remaining,
+                    timeout=attempt_timeout,
                 )
             else:
                 agent_kwargs = {
@@ -658,7 +632,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 }
                 result = await asyncio.wait_for(
                     run_agent(runtime_key, prompt, **agent_kwargs),
-                    timeout=remaining,
+                    timeout=attempt_timeout,
                 )
         except asyncio.TimeoutError:
             last_error = f"对话总墙钟超时（>{wall_timeout:g} 秒）"
@@ -699,7 +673,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             handle.log_path,
             f"[myfund] retry attempt {attempt + 1} in {backoff}s (exponential backoff)",
         )
-        remaining = hard_deadline - time.monotonic()
+        remaining = main_deadline - time.monotonic()
         if remaining <= 0:
             last_error = f"对话总墙钟超时（>{wall_timeout:g} 秒）"
             break
@@ -708,12 +682,14 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
 
     if result is None:
         terminal_error = last_error or "agent crashed"
+        partial_answer = _compact_partial_summary(streamed_events, [], terminal_error)
+        on_event(AgentEvent(kind="answer", text=partial_answer))
         _append_log(handle.log_path, f"[jobs] failed: {terminal_error}")
         return JobOutcome(
             exit_code=1,
             payload={
                 "ok": False,
-                "answer": "",
+                "answer": partial_answer,
                 "error": terminal_error,
                 "model": runtime_key,
                 "usage": {},
@@ -727,9 +703,17 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             },
         )
 
+    answer = result.answer or ""
+    if result.error and not answer:
+        answer = _compact_partial_summary(
+            streamed_events,
+            list(result.tool_calls or []),
+            result.error,
+        )
+        on_event(AgentEvent(kind="answer", text=answer))
     payload = {
-        "ok": not bool(result.error) and bool(result.answer),
-        "answer": result.answer or "",
+        "ok": not bool(result.error) and bool(answer),
+        "answer": answer,
         "error": result.error or "",
         "model": runtime_key,
         "usage": result.usage,
@@ -761,14 +745,9 @@ def start_chat_job(
     auto_meta: Optional[dict] = None,
     auto_task: bool = False,
 ) -> dict:
-    """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。
-
-    熔断打开（M3-07）时抛 503「服务暂不可用，请稍后再试」且不创建 job。
-    """
+    """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。"""
     from .jobs import JobError, spawn_coro_job
 
-    if _breaker.is_open(user_id):
-        raise HTTPException(status_code=503, detail="服务暂不可用，请稍后再试")
     acquired = False
     if user_id is not None and not _try_acquire_user_chat_slot(int(user_id)):
         raise HTTPException(status_code=429, detail="对话任务过多，请等待当前任务完成")
@@ -1447,8 +1426,7 @@ async def chat_job_status(
     if session_status == "stopped":
         status = "stopped"
 
-    # 验收轮 B（M3-06/M3-07）：job 进入终态时回写 chat_session.status（done/failed），
-    # 不再停留在创建时快照；同时把终态计入熔断计数（failed +1 / done 重置）。
+    # job 进入终态时回写 chat_session.status（done/failed），不再停留在创建时快照。
     if status in ("done", "failed"):
         with get_conn() as conn:
             row = conn.execute(
@@ -1466,10 +1444,6 @@ async def chat_job_status(
                     "UPDATE chat_session SET status = ? WHERE id = ?",
                     (status, row["id"]),
                 )
-                if status == "failed":
-                    _breaker.record_failure(user["id"])
-                elif status == "done":
-                    _breaker.record_success(user["id"])
     first_done = bool(
         status == "done"
         and session_status != "done"

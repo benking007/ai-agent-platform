@@ -97,10 +97,13 @@ python3 -m venv .venv
 | `MYFUND_TEST_LOCAL_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | 本机 MariaDB | `./run_tests.sh` 默认目标（库 `myfund_test_local`）。密码只写 `.env` |
 | `MYFUND_TEST_REMOTE` | 空 | `=1` 时全量套件改打远程 RDS `myfund_test`（上线前兼容验证，日常勿打） |
 | `DB_PATH` | `services/myfund/data/myfund.db` | 仅 `DB_ENGINE=sqlite` 回滚路径（备份为 `data/myfund.db.bak`） |
-| `MYFUND_CHAT_RETRY_MAX` | `3` | 诊断内层命令最大尝试次数（含首次，即最多 2 次重投） |
+| `MYFUND_CHAT_MAX_CONCURRENT_JOBS` | `10` | 单用户同时 running 的普通对话上限 |
+| `MYFUND_CHAT_MAX_ITER` | `100` | 普通对话 Agent 最大轮次 |
+| `MYFUND_CHAT_AGENT_TIMEOUT_SEC` | `600` | 所有 attempt 共享的主执行墙钟（秒） |
+| `MYFUND_CHAT_TOOL_TIMEOUT_SEC` | `120` | 规划、普通工具、慢数据源统一的外层单工具超时；工具内部不再嵌套分档 |
+| `MYFUND_CHAT_FINALIZATION_TIMEOUT_SEC` | `300` | 主墙钟后最多一次独立收尾调用；不从 600s 主预算预留时间 |
+| `MYFUND_CHAT_RETRY_MAX` | `5` | provider 最大尝试次数（含首次；LLMError 400 也重试） |
 | `MYFUND_CHAT_RETRY_BASE_BACKOFF` | `2` | 重试指数退避基数（秒：2s/4s/8s…） |
-| `MYFUND_CHAT_BREAKER_THRESHOLD` | `5` | 连续失败 ≥N 次触发熔断（503，不创建 job） |
-| `MYFUND_CHAT_BREAKER_COOLDOWN` | `60` | 熔断冷却窗口（秒），窗口内任一成功即重置 |
 | `AGIM_CLI_ENTRY` | `scripts/agim_ask.mjs` | AGIM 诊断入口（可覆盖为任意等价 CLI，须接受 `--prompt/--json/--timeout`） |
 | `MYFUND_AGIM_NODE` | `bun` | 运行 agim 入口的 JS 运行时（见下方说明） |
 | `MYFUND_WECHAT_BOT_TOKEN` | 空 | 微信 iLink 全局 bot_token（也可 `~/.agim/wechat-credentials.json`） |
@@ -334,9 +337,12 @@ MYFUND_SMOKE_USER=… MYFUND_SMOKE_PASS=… bash scripts/smoke_e2e.sh  # 8010 �
 - **AGIM_NODE 默认 bun 的原因**：本机 PATH 首位 node 为 `/snap/bin/node`（snap 软链），其 stdout 被重定向到
   普通文件时（bgjob 正是写 log 文件）会静默零输出；`/usr/local/bin/bun` 1.3.14 实测可正常跑 agim_ask.mjs
   且文件重定向输出完整。部署环境差异可经 `MYFUND_AGIM_NODE=node` 覆盖为任意解释器。
-- 稳定性：内层命令失败（退出码非 0）自动重投 ≤`MYFUND_CHAT_RETRY_MAX` 次（指数退避，日志含
-  attempt/backoff/原因）；连续失败 ≥`MYFUND_CHAT_BREAKER_THRESHOLD` 次触发熔断（503，冷却
-  `MYFUND_CHAT_BREAKER_COOLDOWN` 秒，窗口内任一成功即重置）。
+- 普通对话稳定性：provider/网络/LLMError 400 最多尝试 `MYFUND_CHAT_RETRY_MAX=5` 次，所有 attempt
+  共享 600s 主墙钟。会话级失败熔断已删除；某个工具连续错误、超时或空结果 5 次后，仅在本轮剩余任务中
+  跳过该工具，不终止会话。规划、普通工具、慢数据源统一由 runtime 外层 120s 超时覆盖。
+- 收尾取舍：不再提前预留 30s。主执行可完整使用 600s；耗尽墙钟/轮次后，允许一次最长 300s 的无工具
+  收尾调用（因此极端总时长可达约 900s）。若收尾模型仍失败，runtime 会用已得工具事件生成非空的
+  「部分结论 + 数据缺口 + 后续建议」，不会退化成通用占位或空答案。
 - 依赖保持精简（fastapi / uvicorn / pyjwt / httpx），无编译依赖。
 
 ## 相关文档

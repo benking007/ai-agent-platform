@@ -230,17 +230,15 @@ def _forward_event(
 def _context_phase_timeout(
     context: dict | None,
     *,
-    cap_key: str,
-    fallback: float,
     deadline_keys: tuple[str, ...],
 ) -> float | None:
-    """深度分析辅助 LLM 受 chat 总墙钟约束；无 context 时保持旧行为。"""
+    """深度分析辅助调用与工具共用 120s 外层上限及 chat 主墙钟。"""
     if not isinstance(context, dict):
         return None
     try:
-        cap = max(0.01, float(context.get(cap_key, fallback)))
+        cap = max(0.01, float(context.get("_tool_timeout_sec", 120.0)))
     except (TypeError, ValueError, OverflowError):
-        cap = fallback
+        cap = 120.0
     values = [cap]
     now = time.monotonic()
     for key in deadline_keys:
@@ -272,9 +270,7 @@ async def _decompose_subtasks(
         )
         timeout = _context_phase_timeout(
             context,
-            cap_key="_planning_timeout_sec",
-            fallback=10.0,
-            deadline_keys=("_tool_deadline_monotonic", "_hard_deadline_monotonic"),
+            deadline_keys=("_hard_deadline_monotonic",),
         )
         resp = (
             await request
@@ -316,8 +312,6 @@ async def _judge_answer(
         )
         timeout = _context_phase_timeout(
             context,
-            cap_key="_judge_timeout_sec",
-            fallback=10.0,
             deadline_keys=("_hard_deadline_monotonic",),
         )
         resp = (

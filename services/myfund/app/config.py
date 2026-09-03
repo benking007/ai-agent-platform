@@ -77,14 +77,15 @@ ALLOW_LEGACY_REGISTER = _env_bool(
 # model.api_key 对称加密口令；生产未配置则拒绝启动。
 KEY_ENC_KEY = (os.getenv("MYFUND_KEY_ENC_KEY") or "").strip()
 # 单用户同时 running 的 chat job 上限。
-CHAT_MAX_CONCURRENT_JOBS = int(os.getenv("MYFUND_CHAT_MAX_CONCURRENT_JOBS", "2"))
-CHAT_MAX_ITER = int(os.getenv("MYFUND_CHAT_MAX_ITER", "24"))
-CHAT_AGENT_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_AGENT_TIMEOUT_SEC", "180"))
-# 普通对话分层预算：工具阶段必须给最终答案预留时间；慢数据源仍受独立上限约束。
-CHAT_FINAL_RESERVE_SEC = float(os.getenv("MYFUND_CHAT_FINAL_RESERVE_SEC", "30"))
-CHAT_PLAN_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_PLAN_TIMEOUT_SEC", "10"))
-CHAT_TOOL_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_TOOL_TIMEOUT_SEC", "30"))
-CHAT_SLOW_TOOL_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_SLOW_TOOL_TIMEOUT_SEC", "60"))
+CHAT_MAX_CONCURRENT_JOBS = int(os.getenv("MYFUND_CHAT_MAX_CONCURRENT_JOBS", "10"))
+CHAT_MAX_ITER = int(os.getenv("MYFUND_CHAT_MAX_ITER", "100"))
+# 所有 attempt 共享主执行墙钟；收尾不预留、不抢占主预算，最多额外调用一次。
+CHAT_AGENT_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_AGENT_TIMEOUT_SEC", "600"))
+CHAT_FINALIZATION_TIMEOUT_SEC = float(
+    os.getenv("MYFUND_CHAT_FINALIZATION_TIMEOUT_SEC", "300")
+)
+# 普通/慢源/规划统一由 runtime 外层这一档覆盖；工具内部不再嵌套分层超时。
+CHAT_TOOL_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_TOOL_TIMEOUT_SEC", "120"))
 # CORS 额外 origin（逗号分隔）；始终包含 MYFUND_PUBLIC_BASE_URL。
 CORS_ORIGINS = [
     x.strip()
@@ -188,17 +189,11 @@ CAPTCHA_EXPIRE_SECONDS = int(os.getenv("MYFUND_CAPTCHA_EXPIRE_SECONDS", "300"))
 EMAIL_CODE_EXPIRE_SECONDS = int(os.getenv("MYFUND_EMAIL_CODE_EXPIRE_SECONDS", "300"))
 EMAIL_SEND_COOLDOWN_SECONDS = int(os.getenv("MYFUND_EMAIL_SEND_COOLDOWN_SECONDS", "60"))
 
-# M3-06 崩溃自恢复重试：chat job 失败时自动重投，
+# Chat provider 自恢复重试：包含 LLMError 400 协议错误；所有尝试共享主墙钟。
 # 最多 CHAT_RETRY_MAX 次（含首次），指数退避基数 CHAT_RETRY_BASE_BACKOFF 秒（2s/4s/8s…）。
 # 每次尝试/退避/原因均写入任务日志；全部失败则任务最终置 failed。
-CHAT_RETRY_MAX = int(os.getenv("MYFUND_CHAT_RETRY_MAX", "3"))
+CHAT_RETRY_MAX = int(os.getenv("MYFUND_CHAT_RETRY_MAX", "5"))
 CHAT_RETRY_BASE_BACKOFF = int(os.getenv("MYFUND_CHAT_RETRY_BASE_BACKOFF", "2"))
-
-# M3-07 熔断：连续失败 ≥ CHAT_BREAKER_THRESHOLD 次后，POST /api/chat 返回
-# 503「服务暂不可用，请稍后再试」（不创建 job）；CHAT_BREAKER_COOLDOWN 秒冷却窗口内
-# 持续拒绝；窗口内任一任务成功即重置失败计数（半开后首次成功即关闭熔断）。
-CHAT_BREAKER_THRESHOLD = int(os.getenv("MYFUND_CHAT_BREAKER_THRESHOLD", "5"))
-CHAT_BREAKER_COOLDOWN = int(os.getenv("MYFUND_CHAT_BREAKER_COOLDOWN", "60"))
 
 # 自动化调度循环（asyncio，无 APScheduler）。单测请设 MYFUND_SCHEDULER_ENABLED=0
 # 以免 TestClient lifespan 扫到 enabled interval 任务并真调 LLM。

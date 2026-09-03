@@ -51,12 +51,7 @@ SKILL_LIST_CACHE_TTL = 300.0
 SKILL_DESC_CATALOG_MAX = 360
 WEB_SEARCH_MAX_CHARS = 4000
 WEB_SEARCH_SNIPPET_MAX = 220
-WEB_SEARCH_TIMEOUT = 20.0
 WEB_FETCH_MAX_CHARS = 6000
-WEB_FETCH_TIMEOUT = 15.0
-# fin-data 上游统一超时：盘中 cron 叠加时 8s 会误杀；web_search/web_fetch 仍用上面的常量。
-_FIN_DATA_TIMEOUT = 120.0
-_WEB_QUOTE_TIMEOUT = 30.0
 WEB_SEARCH_MIN_INTERVAL = 0.8
 WEB_SEARCH_TIME_RANGES = ("none", "day", "week", "month", "year")
 WEB_SEARCH_CATEGORIES = ("general", "news", "it", "science")
@@ -72,9 +67,7 @@ _WEB_SEARCH_STATE_LOCK = threading.Lock()
 _WEB_SEARCH_LAST = 0.0
 _skill_list_cache: tuple[float, list[dict[str, str]]] | None = None
 logger = logging.getLogger(__name__)
-USER_DATA_MCP_TIMEOUT = 20.0
 USER_DATA_MCP_PREFIX = ""  # 保持 MCP 原名 watchlist_*；需要隔离时可改成 "user_"
-IFUND_MCP_TIMEOUT = 20.0
 IFUND_MCP_PREFIX = "ifund_"  # 避免与现有 fund_nav / fund_basic 等撞名
 
 # ---------------------------------------------------------------------------
@@ -128,7 +121,12 @@ async def invoke_tool(
         return f"未知工具: {name}"
     args = bind_tool_context_args(name, arguments, context)
     try:
-        return await spec.handler(args)
+        return await asyncio.wait_for(
+            spec.handler(args),
+            timeout=max(0.1, float(config.CHAT_TOOL_TIMEOUT_SEC)),
+        )
+    except asyncio.TimeoutError:
+        return f"工具执行超时（{config.CHAT_TOOL_TIMEOUT_SEC:g}s）"
     except NotImplementedError as exc:
         return str(exc) or f"TODO: {name} 将在 P2b 接入数据源，当前未实现。"
     except Exception as exc:  # noqa: BLE001 - 工具层不得把异常冒泡给 runtime
@@ -269,21 +267,21 @@ def _exc_text(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
 
 
-async def _fin_get(path: str, params: dict, *, timeout: float = _FIN_DATA_TIMEOUT) -> Any:
+async def _fin_get(path: str, params: dict) -> Any:
     cleaned = {k: v for k, v in params.items() if v is not None and v != ""}
-    return await _proxy_get(path, cleaned, timeout=timeout)
+    # Agent runtime / invoke_tool 统一在外层执行 120s 超时；此处禁用 httpx 内层超时。
+    return await _proxy_get(path, cleaned, timeout=None)
 
 
 async def _fin_text(
     path: str,
     params: dict,
     *,
-    timeout: float = _FIN_DATA_TIMEOUT,
     max_rows: int = 24,
     extra: dict | None = None,
 ) -> str:
     try:
-        data = await _fin_get(path, params, timeout=timeout)
+        data = await _fin_get(path, params)
     except HTTPException as exc:
         return _err(_exc_text(exc))
     except Exception as exc:  # noqa: BLE001
@@ -745,7 +743,6 @@ async def _h_web_quote(args: dict) -> str:
     return await _fin_text(
         "/api/v1/web/quote",
         {"symbol": symbol, "market": market, "source": source},
-        timeout=_WEB_QUOTE_TIMEOUT,
         extra={"source_path": "/api/v1/web/quote"},
     )
 
@@ -1657,7 +1654,7 @@ async def _searxng_search(
         params["language"] = language
     try:
         async with httpx.AsyncClient(
-            timeout=WEB_SEARCH_TIMEOUT,
+            timeout=None,
             follow_redirects=True,
             headers={"User-Agent": _WEB_UA, "Accept": "application/json"},
         ) as client:
@@ -1675,7 +1672,7 @@ async def _h_web_search_ddg_fallback(query: str) -> str:
     url = f"https://lite.duckduckgo.com/lite/?q={quote_plus(query)}"
     try:
         async with httpx.AsyncClient(
-            timeout=12.0,
+            timeout=None,
             follow_redirects=True,
             headers={"User-Agent": _WEB_UA, "Accept": "text/html"},
         ) as client:
@@ -1830,7 +1827,7 @@ async def _h_web_fetch(args: dict) -> str:
     current = url
     try:
         async with httpx.AsyncClient(
-            timeout=WEB_FETCH_TIMEOUT,
+            timeout=None,
             follow_redirects=False,
             headers=headers,
         ) as client:
@@ -2031,8 +2028,6 @@ async def _user_data_mcp_drain_stderr(proc: asyncio.subprocess.Process) -> None:
 async def _user_data_mcp_rpc(
     method: str,
     params: dict | None = None,
-    *,
-    timeout: float = USER_DATA_MCP_TIMEOUT,
 ) -> Any:
     global _user_data_mcp_next_id
     proc = _user_data_mcp_proc
@@ -2053,10 +2048,10 @@ async def _user_data_mcp_rpc(
         try:
             proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
             await proc.stdin.drain()
-            return await asyncio.wait_for(fut, timeout)
-        except asyncio.TimeoutError:
+            return await fut
+        except asyncio.CancelledError:
             _user_data_mcp_pending.pop(msg_id, None)
-            return {"error": {"message": "用户自选数据查询超时"}}
+            raise
         except Exception as exc:  # noqa: BLE001
             _user_data_mcp_pending.pop(msg_id, None)
             return {"error": {"message": f"用户自选数据调用失败: {exc}"}}
@@ -2347,8 +2342,6 @@ async def _ifund_mcp_drain_stderr(proc: asyncio.subprocess.Process) -> None:
 async def _ifund_mcp_rpc(
     method: str,
     params: dict | None = None,
-    *,
-    timeout: float = IFUND_MCP_TIMEOUT,
 ) -> Any:
     global _ifund_mcp_next_id
     proc = _ifund_mcp_proc
@@ -2369,10 +2362,10 @@ async def _ifund_mcp_rpc(
         try:
             proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
             await proc.stdin.drain()
-            return await asyncio.wait_for(fut, timeout)
-        except asyncio.TimeoutError:
+            return await fut
+        except asyncio.CancelledError:
             _ifund_mcp_pending.pop(msg_id, None)
-            return {"error": {"message": "iFund 数据查询超时"}}
+            raise
         except Exception as exc:  # noqa: BLE001
             _ifund_mcp_pending.pop(msg_id, None)
             return {"error": {"message": f"iFund 数据调用失败: {exc}"}}

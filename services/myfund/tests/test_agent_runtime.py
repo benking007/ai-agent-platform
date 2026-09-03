@@ -277,7 +277,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(f"{backend_key}-reasoning-a", visible)
                 self.assertNotIn(f"{backend_key}-reasoning-b", visible)
 
-    async def test_slow_etf_timeout_preserves_final_answer_budget(self):
+    async def test_unified_tool_timeout_continues_to_final_answer(self):
         queue = [
             _tool_resp("etf_daily", '{"ts_code":"510300.SH"}', "查 ETF", "call_etf"),
             _answer_resp("## 结论\nETF 数据源超时，本次不引用未核验行情。"),
@@ -300,10 +300,8 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         started = time.monotonic()
         context = {
             "_hard_deadline_monotonic": started + 0.3,
-            "_tool_deadline_monotonic": started + 0.01,
-            "_planning_timeout_sec": 0.01,
-            "_tool_timeout_sec": 0.2,
-            "_slow_tool_timeout_sec": 0.01,
+            "_final_deadline_monotonic": started + 0.6,
+            "_tool_timeout_sec": 0.01,
         }
         with (
             patch("app.agent_runtime.plan_todo_items", return_value=[]),
@@ -323,10 +321,93 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ETF 数据源超时", result.answer)
         self.assertLess(time.monotonic() - started, 0.25)
         self.assertTrue(captured[0]["tools"])
-        self.assertIsNone(captured[1]["tools"])
+        self.assertTrue(captured[1]["tools"])
         self.assertTrue(
             any(event.kind == "tool" and "工具超时" in event.text for event in result.events)
         )
+
+    async def test_tool_fails_five_times_then_is_skipped_and_session_finishes(self):
+        queue = [
+            _tool_resp(
+                "news",
+                '{"source":"flash"}',
+                "继续核验新闻",
+                f"call_news_{index}",
+            )
+            for index in range(1, 7)
+        ]
+        queue.append(_answer_resp("## 部分结论\n新闻源不可用，已基于现有材料收尾。"))
+        handler_calls = 0
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            return queue.pop(0)
+
+        async def failed_handler(*_args, **_kwargs):
+            nonlocal handler_calls
+            handler_calls += 1
+            return "查询失败: upstream unavailable", None
+
+        context = {
+            "_hard_deadline_monotonic": time.monotonic() + 2,
+            "_final_deadline_monotonic": time.monotonic() + 3,
+            "_tool_timeout_sec": 120,
+        }
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", side_effect=failed_handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "查询新闻后总结",
+                role="invest",
+                max_iter=10,
+                tools_allowlist=["news"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(handler_calls, 5)
+        self.assertIn("已基于现有材料收尾", result.answer)
+        self.assertTrue(
+            any(event.kind == "tool" and "工具跳过" in event.text for event in result.events)
+        )
+
+    async def test_wall_clock_expiry_gets_independent_finalization_call(self):
+        queue = [
+            _tool_resp("agim_now", "{}", "先取材料", "call_wall"),
+            _answer_resp("## 部分结论\n主执行到时后仍完成独立收尾。"),
+        ]
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            return queue.pop(0)
+
+        async def handler(*_args, **_kwargs):
+            await asyncio.sleep(0.02)
+            return "可用材料", None
+
+        started = time.monotonic()
+        context = {
+            "_hard_deadline_monotonic": started + 0.01,
+            "_final_deadline_monotonic": started + 0.5,
+            "_tool_timeout_sec": 120,
+        }
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "到时也要收尾",
+                role="invest",
+                tools_allowlist=["agim_now"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error)
+        self.assertIn("独立收尾", result.answer)
+        self.assertTrue(result.finish_reason in {"stop", "wall_timeout_partial"})
 
     async def test_large_executor_tool_result_is_persisted_with_preview(self):
         from app.run_workspace import read_run_file

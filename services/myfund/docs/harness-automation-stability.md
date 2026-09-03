@@ -60,7 +60,7 @@ AgentResult（answer / events / usage / tool_calls / finish_reason）
 
 ### 2.1 已有、值得保留的护栏
 
-- **循环收敛**：相同工具签名 / 上游全挂 / 连续空结果会软收尾再硬停（`LOOP_GUARD_STREAK`、`EMPTY_RESULT_STREAK`）。
+- **循环收敛**：自动化/兼容调用仍保留相同签名护栏；普通 chat 改为单工具连续失败 5 次后只跳过该工具。
 - **确定性工具去重**：`DEDUP_TOOLS` 避免同一参数的持仓/详情反复注入挤爆上下文。
 - **上下文压缩**：字符上限 + 工具结果压缩，避免 384K 窗口被 K 线数组撑死。
 - **取消协作**：`context._cancel_event` 在墙钟超时后于轮/工具边界收口；自动化还有线程内 `Task.cancel`。
@@ -76,11 +76,11 @@ AgentResult（answer / events / usage / tool_calls / finish_reason）
 
 | 路径 | max_iter | 墙钟 |
 |------|----------|------|
-| Chat（近期配置） | `CHAT_MAX_ITER`（默认 24） | `CHAT_AGENT_TIMEOUT_SEC`（180s） |
+| Chat（当前配置） | `CHAT_MAX_ITER`（默认 100） | 主执行 600s；收尾独立最多一次 300s |
 | 自动化 `invoke_agent` | 按角色（executor 偏长） | `AUTOMATION_AGENT_TIMEOUT_SEC`（180s） |
 | 深度研究子代理 | `SUB_MAX_ITER=6` | 继承外层 wait_for |
 
-180 秒对「看一眼现价」过长，对「F3 穿透 + 写报告」可能过短。更关键的是：**超时后 `run_agent_sync` 仍可能留下孤儿线程**（文档已承认），上游 HTTP 不一定取消成功。无人值守场景下，孤儿线程会继续占连接池与积分。
+普通 chat 的所有 attempt 共享 600 秒主墙钟，规划/普通工具/慢源统一由外层 120 秒超时覆盖。收尾不再从主预算预留 30 秒：主流程到时后只允许一次独立、无工具的 300 秒收尾；若模型收尾失败，则用已得材料生成确定性部分总结。自动化预算保持独立配置。
 
 **B. 工具面过大，模型选错工具的代价由稳定性买单**
 

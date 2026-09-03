@@ -109,6 +109,33 @@ class TestParseHelpers(unittest.TestCase):
         self.assertEqual(parse_judge_json("nonsense")["hit"], True)
 
 
+class TestChatGateDefaults(unittest.TestCase):
+    def test_simplified_invest_gate_defaults(self):
+        from app import config
+
+        self.assertEqual(config.CHAT_MAX_CONCURRENT_JOBS, 10)
+        self.assertEqual(config.CHAT_MAX_ITER, 100)
+        self.assertEqual(config.CHAT_AGENT_TIMEOUT_SEC, 600)
+        self.assertEqual(config.CHAT_TOOL_TIMEOUT_SEC, 120)
+        self.assertEqual(config.CHAT_FINALIZATION_TIMEOUT_SEC, 300)
+        self.assertEqual(config.CHAT_RETRY_MAX, 5)
+        self.assertFalse(hasattr(config, "CHAT_FINAL_RESERVE_SEC"))
+        self.assertFalse(hasattr(config, "CHAT_BREAKER_THRESHOLD"))
+
+    def test_per_user_running_cap_allows_ten(self):
+        from app import chat
+
+        user_id = 987654321
+        chat._user_chat_slots.pop(user_id, None)
+        try:
+            self.assertTrue(
+                all(chat._try_acquire_user_chat_slot(user_id) for _ in range(10))
+            )
+            self.assertFalse(chat._try_acquire_user_chat_slot(user_id))
+        finally:
+            chat._user_chat_slots.pop(user_id, None)
+
+
 class TestRunDeepResearch(unittest.IsolatedAsyncioTestCase):
     async def test_decompose_parallel_summarize_judge(self):
         chat_calls: list[dict] = []
@@ -451,13 +478,15 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
             contexts[1]["_hard_deadline_monotonic"],
         )
         self.assertEqual(
-            contexts[0]["_tool_deadline_monotonic"],
-            contexts[1]["_tool_deadline_monotonic"],
+            contexts[0]["_final_deadline_monotonic"],
+            contexts[1]["_final_deadline_monotonic"],
         )
+        self.assertEqual(contexts[0]["_tool_timeout_sec"], 120)
+        self.assertEqual(contexts[0]["_finalization_timeout_sec"], 300)
         self.assertEqual(outcome.exit_code, 0)
         self.assertEqual(outcome.payload["answer"], "retry-ok")
 
-    async def test_chat_job_does_not_retry_nontransient_protocol_400(self):
+    async def test_chat_job_retries_protocol_400_five_attempts_then_summarizes(self):
         from app.chat import _run_chat_agent_job
         from app.jobs import JobHandle
 
@@ -479,7 +508,8 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("app.agent_runtime.run_agent", side_effect=fake_agent),
-            patch("app.chat.config.CHAT_RETRY_MAX", 3),
+            patch("app.chat.asyncio.sleep", return_value=None),
+            patch("app.chat.config.CHAT_RETRY_MAX", 5),
         ):
             outcome = await _run_chat_agent_job(
                 handle,
@@ -493,9 +523,57 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
                 mode="single",
             )
 
-        self.assertEqual(attempts, [1])
+        self.assertEqual(attempts, [1, 2, 3, 4, 5])
         self.assertEqual(outcome.exit_code, 1)
         self.assertEqual(outcome.payload["error"], "LLMError 400: invalid protocol")
+        self.assertIn("## 部分结论", outcome.payload["answer"])
+        self.assertTrue(outcome.payload["answer"].strip())
+
+    async def test_failed_chat_summary_uses_material_already_emitted(self):
+        from app.chat import _run_chat_agent_job
+        from app.jobs import JobHandle
+
+        tmp = Path(tempfile.mkdtemp(prefix="h2-material-summary-"))
+        handle = JobHandle(
+            job_id="myfund-dx-material-summary",
+            log_path=tmp / "job.log",
+            status_path=tmp / "status.json",
+        )
+
+        async def fake_agent(*_args, **kwargs):
+            kwargs["on_event"](
+                AgentEvent(
+                    kind="tool",
+                    label="quote_a_realtime",
+                    text="600519 latest=1400.00",
+                )
+            )
+            return AgentResult(
+                answer="",
+                error="LLMError 400: reasoning_content missing",
+                finish_reason="error",
+                tool_calls=["quote_a_realtime"],
+            )
+
+        with (
+            patch("app.agent_runtime.run_agent", side_effect=fake_agent),
+            patch("app.chat.config.CHAT_RETRY_MAX", 1),
+        ):
+            outcome = await _run_chat_agent_job(
+                handle,
+                message="查行情",
+                symbols=None,
+                model="flash",
+                persona=None,
+                user_id=None,
+                image_paths=None,
+                history=None,
+                mode="single",
+            )
+
+        self.assertEqual(outcome.exit_code, 1)
+        self.assertIn("600519 latest=1400.00", outcome.payload["answer"])
+        self.assertIn("reasoning_content missing", outcome.payload["answer"])
 
 
 if __name__ == "__main__":
