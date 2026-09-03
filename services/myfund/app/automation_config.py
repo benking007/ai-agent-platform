@@ -31,6 +31,14 @@ def _tool_group_defaults() -> dict[str, bool]:
 class AutomationEngineConfig:
     max_rounds: int
     wall_timeout_sec: float
+    token_budget_input: int
+    token_budget_output: int
+    orchestrator_rounds: int
+    child_timeout_soft: float
+    child_timeout_hard: float
+    final_reserve_sec: float
+    child_count: int
+    child_max_rounds: int
     llm_timeout_fallback_sec: float
     context_input_budget_chars: int
     context_output_reserve_chars: int
@@ -46,7 +54,19 @@ class AutomationEngineConfig:
     def defaults(cls) -> "AutomationEngineConfig":
         return cls(
             max_rounds=max(1, int(config.AUTOMATION_AGENT_MAX_ITER)),
-            wall_timeout_sec=max(1.0, float(config.AUTOMATION_AGENT_TIMEOUT_SEC)),
+            # The DB payload remains authoritative when present.  The code default is
+            # intentionally independent of the legacy 600s environment fallback so a
+            # missing row starts with the orchestrator's shared 800s wall clock while
+            # an already persisted ``wall_timeout_sec=600`` remains untouched.
+            wall_timeout_sec=800.0,
+            token_budget_input=180_000,
+            token_budget_output=24_000,
+            orchestrator_rounds=3,
+            child_timeout_soft=75.0,
+            child_timeout_hard=90.0,
+            final_reserve_sec=90.0,
+            child_count=2,
+            child_max_rounds=12,
             llm_timeout_fallback_sec=max(
                 1.0, float(config.AUTOMATION_LLM_TIMEOUT_FALLBACK_SEC)
             ),
@@ -71,6 +91,11 @@ class AutomationEngineConfig:
 
         int_fields = {
             "max_rounds": (1, 1000),
+            "token_budget_input": (50_000, 500_000),
+            "token_budget_output": (8_000, 100_000),
+            "orchestrator_rounds": (1, 3),
+            "child_count": (1, 4),
+            "child_max_rounds": (4, 100),
             "context_input_budget_chars": (1, 20_000_000),
             "context_output_reserve_chars": (0, 20_000_000),
             "context_hard_limit_chars": (1, 20_000_000),
@@ -94,7 +119,10 @@ class AutomationEngineConfig:
             values[name] = parsed
 
         float_fields = {
-            "wall_timeout_sec": (1.0, 86400.0),
+            "wall_timeout_sec": (300.0, 1800.0),
+            "child_timeout_soft": (30.0, 180.0),
+            "child_timeout_hard": (45.0, 240.0),
+            "final_reserve_sec": (60.0, 120.0),
             "llm_timeout_fallback_sec": (1.0, 3600.0),
         }
         for name, (minimum, maximum) in float_fields.items():
@@ -147,6 +175,16 @@ class AutomationEngineConfig:
         if int(values["compress_threshold_chars"]) > input_budget:
             raise ValueError(
                 "compress_threshold_chars 不得超过 context_input_budget_chars"
+            )
+        child_soft = float(values["child_timeout_soft"])
+        child_hard = float(values["child_timeout_hard"])
+        final_reserve = float(values["final_reserve_sec"])
+        wall_timeout = float(values["wall_timeout_sec"])
+        if child_soft + 5 > child_hard:
+            raise ValueError("child_timeout_soft + 5 必须小于等于 child_timeout_hard")
+        if child_hard + final_reserve > wall_timeout:
+            raise ValueError(
+                "child_timeout_hard + final_reserve_sec 不得超过 wall_timeout_sec"
             )
         return cls(**values)
 

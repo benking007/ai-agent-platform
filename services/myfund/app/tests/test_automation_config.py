@@ -100,6 +100,7 @@ class AutomationConfigTests(unittest.TestCase):
 
     def test_cost_governance_defaults_and_validation(self):
         defaults = AutomationEngineConfig.defaults()
+        self.assertEqual(defaults.child_max_rounds, 12)
         self.assertEqual(defaults.cache_discount_percent, 50)
         self.assertEqual(defaults.compress_threshold_chars, 80_000)
         self.assertEqual(defaults.tool_result_file_threshold_chars, 2_000)
@@ -130,6 +131,8 @@ class AutomationConfigTests(unittest.TestCase):
             AutomationEngineConfig.from_payload(
                 self._payload(tool_result_file_threshold_chars=0)
             )
+        with self.assertRaisesRegex(ValueError, "child_max_rounds"):
+            AutomationEngineConfig.from_payload(self._payload(child_max_rounds=3))
 
     def test_artifact_name_uses_task_name_and_minute_timestamp(self):
         fixed = datetime(2026, 9, 2, 9, 44, 59)

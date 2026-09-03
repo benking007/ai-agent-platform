@@ -33,7 +33,15 @@ _SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 
 class AutomationConfigBody(BaseModel):
     max_rounds: int = Field(ge=1, le=1000)
-    wall_timeout_sec: float = Field(ge=1, le=86400)
+    wall_timeout_sec: float = Field(ge=300, le=1800)
+    token_budget_input: int = Field(ge=50_000, le=500_000)
+    token_budget_output: int = Field(ge=8_000, le=100_000)
+    orchestrator_rounds: int = Field(ge=1, le=3)
+    child_timeout_soft: float = Field(ge=30, le=180)
+    child_timeout_hard: float = Field(ge=45, le=240)
+    final_reserve_sec: float = Field(ge=60, le=120)
+    child_count: int = Field(ge=1, le=4)
+    child_max_rounds: int = Field(ge=4, le=100)
     llm_timeout_fallback_sec: float = Field(ge=1, le=3600)
     context_input_budget_chars: int = Field(ge=1, le=20_000_000)
     context_output_reserve_chars: int = Field(ge=0, le=20_000_000)
@@ -52,6 +60,17 @@ def _config_response(document) -> dict[str, Any]:
         {"key": name, "tools": list(tools)}
         for name, tools in AUTOMATION_TOOL_GROUPS.items()
     ]
+    result["orchestrator_limits"] = {
+        "child_count_max": 4,
+        "process_child_concurrency": 4,
+        "terminal_statuses": [
+            "success",
+            "partial",
+            "failed",
+            "timeout",
+            "cancelled",
+        ],
+    }
     return result
 
 

@@ -254,6 +254,15 @@ async def fetch_52w(symbol: str, kind: str = "stock", *, rate_limit: bool = Fals
     if rate_limit:
         await asyncio.sleep(_KLINE_GAP)
     hi, lo = await _fetch_52w_uncached(symbol, kind)
+    if hi is None or lo is None:
+        logger.warning(
+            "52w result empty; skip cache symbol=%s kind=%s high=%r low=%r",
+            symbol,
+            kind,
+            hi,
+            lo,
+        )
+        return hi, lo
     async with _52W_LOCK:
         _52W_CACHE[cache_key] = (time.monotonic(), hi, lo)
         _52W_CACHE.move_to_end(cache_key)

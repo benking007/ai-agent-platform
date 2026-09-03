@@ -1,0 +1,422 @@
+# -*- coding: utf-8 -*-
+"""主子 Agent run 隔离域：目录、工具、原子写与 graceful stop。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+os.environ["DB_PATH"] = _db.name
+os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
+os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
+
+from app import config  # noqa: E402
+from app.agent_runtime import run_agent  # noqa: E402
+from app.agent_tools import TOOL_REGISTRY, invoke_tool  # noqa: E402
+from app.run_workspace import (  # noqa: E402
+    CHILD_RESULT_UNTRUSTED_MARKER,
+    RunWorkspacePathError,
+    create_child_workspace,
+    create_run_workspace,
+    import_input_file,
+    read_run_file,
+    record_tool_output,
+    write_child_result,
+)
+
+
+def _assignment(subtask_id: str = "r01_t01") -> dict:
+    return {
+        "subtask_id": subtask_id,
+        "scope_hash": "sha256:test-scope",
+        "objective": "核验事实",
+        "required_dimensions": ["price"],
+        "target_gap_ids": ["initial:price"],
+    }
+
+
+def _result(status: str = "partial") -> dict:
+    return {
+        "schema_version": 1,
+        "status": status,
+        "coverage": {
+            "required_dimensions": ["price"],
+            "covered_dimensions": [],
+            "missing_dimensions": ["price"],
+            "score": 0.0,
+        },
+        "facts": [],
+        "calculations": [],
+        "gaps": [
+            {
+                "id": "gap_price",
+                "dimension": "price",
+                "description": "尚缺价格证据",
+                "severity": "blocking",
+                "retryable": True,
+                "desired_evidence": "最新价格",
+                "attempted_request_hashes": [],
+            }
+        ],
+        "errors": [],
+        "summary": "已有信息不足，保留缺口。",
+        "runtime": {},
+    }
+
+
+def _tool_response() -> dict:
+    return {
+        "content": "准备调用工具",
+        "usage": {"input_tokens": 3, "output_tokens": 2},
+        "finish_reason": "tool_calls",
+        "tool_calls": [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "agim_now", "arguments": "{}"},
+            }
+        ],
+    }
+
+
+def _answer_response(payload: dict) -> dict:
+    return {
+        "content": json.dumps(payload, ensure_ascii=False),
+        "usage": {"input_tokens": 4, "output_tokens": 3},
+        "finish_reason": "stop",
+        "tool_calls": None,
+    }
+
+
+class RunIsolationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root_patch = patch.object(config, "ARTIFACTS_ROOT", Path(self.temp.name))
+        self.root_patch.start()
+
+    def tearDown(self) -> None:
+        self.root_patch.stop()
+        self.temp.cleanup()
+
+    def _parent(self, user: int = 7, task: int = 42, run: int = 99) -> Path:
+        return create_run_workspace(user, task, run)
+
+    def test_child_directory_shape_and_cross_scope_reads_are_rejected(self):
+        parent = self._parent()
+        child_1 = create_child_workspace(parent, 1, 1, _assignment())
+        child_2 = create_child_workspace(
+            parent, 1, 2, _assignment("r01_t02")
+        )
+        other_run = self._parent(run=100)
+        other_run_child = create_child_workspace(
+            other_run, 1, 1, _assignment()
+        )
+        other_user = self._parent(user=8)
+        other_user_child = create_child_workspace(
+            other_user, 1, 1, _assignment()
+        )
+
+        self.assertEqual(
+            child_1.relative_to(parent).parts,
+            ("children", "round_01", "child_01"),
+        )
+        self.assertTrue((child_1 / "manifest.json").is_file())
+        self.assertTrue((child_1 / "inputs").is_dir())
+        self.assertTrue((child_1 / "derived").is_dir())
+        self.assertIn(
+            '"child_id": "child_01"',
+            read_run_file(
+                child_1,
+                "manifest.json",
+                user_id=7,
+                task_id=42,
+                run_id=99,
+                require_identity=True,
+            ),
+        )
+        with self.assertRaises(RunWorkspacePathError):
+            read_run_file(
+                child_1,
+                child_2 / "manifest.json",
+                user_id=7,
+                task_id=42,
+                run_id=99,
+                require_identity=True,
+            )
+        with self.assertRaises(RunWorkspacePathError):
+            read_run_file(
+                other_run_child,
+                "manifest.json",
+                user_id=7,
+                task_id=42,
+                run_id=99,
+                require_identity=True,
+            )
+        with self.assertRaises(RunWorkspacePathError):
+            read_run_file(
+                other_user_child,
+                "manifest.json",
+                user_id=7,
+                task_id=42,
+                run_id=99,
+                require_identity=True,
+            )
+
+    def test_child_summary_indexes_materialized_paths_without_duplicate_buckets(self):
+        parent = self._parent()
+        source = Path(self.temp.name) / "kline_daily.json"
+        source.write_text('{"payload":{"technical_summary":{"as_of":"2026-09-01"}}}', encoding="utf-8")
+        import_input_file(parent, source, label="legacy_snapshot")
+
+        child = create_child_workspace(parent, 1, 1, _assignment())
+        summary = json.loads(
+            (child / "inputs" / "parent_manifest_summary.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        indexed = summary["available_files"]
+        self.assertEqual(
+            indexed[0]["parent_path"],
+            "inputs/legacy_snapshot_kline_daily.json",
+        )
+        self.assertEqual(
+            indexed[0]["path"],
+            "inputs/legacy_snapshot_kline_daily.json",
+        )
+        self.assertTrue((child / indexed[0]["path"]).is_file())
+        self.assertNotIn("inputs/shared/inputs/", indexed[0]["path"])
+
+    def test_tool_output_and_result_use_same_directory_atomic_replace(self):
+        parent = self._parent()
+        child = create_child_workspace(parent, 1, 1, _assignment())
+        real_replace = os.replace
+        calls: list[tuple[Path, Path]] = []
+
+        def tracking_replace(source, target):
+            calls.append((Path(source), Path(target)))
+            return real_replace(source, target)
+
+        with patch("app.run_workspace.os.replace", side_effect=tracking_replace):
+            tool_entry = record_tool_output(
+                child,
+                sequence=1,
+                tool_name="quote_a_realtime",
+                content='{"price": 10.5}',
+            )
+            result_path = write_child_result(
+                child,
+                _result(),
+                status="partial",
+                user_id=7,
+                task_id=42,
+                run_id=99,
+            )
+
+        targets = {target for _source, target in calls}
+        self.assertIn(child / tool_entry["path"], targets)
+        self.assertIn(result_path, targets)
+        for source, target in calls:
+            self.assertEqual(source.parent, target.parent)
+            self.assertTrue(source.name.startswith(".tmp-"))
+        self.assertFalse(list(child.rglob(".tmp-*")))
+
+    def test_read_child_result_schema_and_cross_run_guard(self):
+        parent = self._parent()
+        child = create_child_workspace(parent, 1, 1, _assignment())
+        write_child_result(
+            child,
+            _result(),
+            status="partial",
+            user_id=7,
+            task_id=42,
+            run_id=99,
+        )
+        context = {
+            "_agent_role": "automation_parent",
+            "_orchestration_context": True,
+            "_parent_run_workspace": str(parent),
+            "_run_workspace": str(parent),
+            "user_id": 7,
+            "task_id": 42,
+            "run_id": 99,
+        }
+        allowed = asyncio.run(
+            invoke_tool(
+                "read_child_result",
+                {"round": 1, "child_id": "child_01"},
+                context=context,
+            )
+        )
+        traversal = asyncio.run(
+            invoke_tool(
+                "read_child_result",
+                {"round": 1, "child_id": "../child_01"},
+                context=context,
+            )
+        )
+        cross_run = asyncio.run(
+            invoke_tool(
+                "read_child_result",
+                {"round": 1, "child_id": "child_01"},
+                context={**context, "run_id": 100},
+            )
+        )
+        no_workspace = asyncio.run(
+            invoke_tool(
+                "read_child_result",
+                {"round": 1, "child_id": "child_01"},
+                context={"_agent_role": "automation_parent", "user_id": 7},
+            )
+        )
+
+        self.assertIn(CHILD_RESULT_UNTRUSTED_MARKER, allowed)
+        self.assertIn('"status":"partial"', allowed)
+        self.assertIn("child_id 必须为 child_NN", traversal)
+        self.assertIn("身份不匹配", cross_run)
+        self.assertIn("不是主子 Agent 编排场景", no_workspace)
+        schema = TOOL_REGISTRY["read_child_result"].schema["parameters"]
+        self.assertEqual(schema["required"], ["round", "child_id"])
+        self.assertNotIn("path", schema["properties"])
+
+
+class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root_patch = patch.object(config, "ARTIFACTS_ROOT", Path(self.temp.name))
+        self.root_patch.start()
+        parent = create_run_workspace(7, 42, 99)
+        self.child = create_child_workspace(parent, 1, 1, _assignment())
+
+    async def asyncTearDown(self) -> None:
+        self.root_patch.stop()
+        self.temp.cleanup()
+
+    async def test_stop_signal_finishes_current_llm_round_without_new_tool_call(self):
+        stop = threading.Event()
+        captured: list[dict] = []
+
+        async def fake_chat(_backend, _messages, **kwargs):
+            captured.append(kwargs)
+            if len(captured) == 1:
+                stop.set()
+                return _tool_response()
+            return _answer_response(_result())
+
+        context = {
+            "_run_workspace": str(self.child),
+            "_graceful_stop_event": stop,
+            "_soft_deadline_monotonic": time.monotonic() + 5,
+            "_hard_deadline_monotonic": time.monotonic() + 10,
+            "user_id": 7,
+            "task_id": 42,
+            "run_id": 99,
+        }
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", new=AsyncMock()) as handler,
+            patch(
+                "app.agent_runtime.openai_tools",
+                return_value=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "agim_now",
+                            "description": "time",
+                            "parameters": {"type": "object", "properties": {}},
+                        },
+                    }
+                ],
+            ),
+            patch("app.agent_runtime.register_user_data_mcp", new=AsyncMock(return_value=True)),
+            patch("app.agent_runtime.register_ifund_mcp", new=AsyncMock(return_value=True)),
+            patch("app.points.get_balance", return_value=100),
+        ):
+            result = await run_agent(
+                "flash",
+                "执行当前 assignment",
+                role="automation_child",
+                max_iter=6,
+                max_tokens=4096,
+                tools_allowlist=["agim_now"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.tool_calls, [])
+        handler.assert_not_awaited()
+        self.assertEqual(len(captured), 2)
+        self.assertIsNotNone(captured[0]["tools"])
+        self.assertIsNone(captured[1]["tools"])
+        registry = context["_child_execution_registry"]
+        self.assertEqual(registry.snapshot()["active_tasks"], 0)
+        self.assertEqual(registry.snapshot()["active_threads"], 0)
+        child_manifest = json.loads(
+            (self.child / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(child_manifest["status"], "partial")
+        self.assertTrue((self.child / "derived" / "result.json").is_file())
+
+    async def test_max_iter_returns_nonempty_retryable_child_result(self):
+        calls = {"value": 0}
+
+        async def always_tool(_backend, _messages, **_kwargs):
+            calls["value"] += 1
+            response = _tool_response()
+            response["tool_calls"][0]["id"] = f"call_{calls['value']}"
+            response["tool_calls"][0]["function"]["arguments"] = json.dumps(
+                {"round": calls["value"]}
+            )
+            return response
+
+        assignment = _assignment()
+        context = {
+            "_run_workspace": str(self.child),
+            "_soft_deadline_monotonic": time.monotonic() + 5,
+            "_hard_deadline_monotonic": time.monotonic() + 10,
+            "_automation_assignment": assignment,
+            "_automation_config": {"child_max_rounds": 4},
+            "user_id": 7,
+            "task_id": 42,
+            "run_id": 99,
+        }
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=always_tool),
+            patch(
+                "app.agent_runtime._run_handler",
+                new=AsyncMock(return_value=('{"items":[{"name":"sample"}]}', "🔎")),
+            ),
+            patch("app.points.get_balance", return_value=100),
+        ):
+            result = await run_agent(
+                "flash",
+                "执行当前 assignment",
+                role="automation_child",
+                max_iter=6,
+                max_tokens=4096,
+                tools_allowlist=["agim_now"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.finish_reason, "max_iter_partial")
+        self.assertTrue(result.answer)
+        payload = json.loads(result.answer)
+        self.assertEqual(payload["status"], "partial")
+        self.assertTrue(payload["gaps"][0]["retryable"])
+        self.assertIn("已保留现有工具材料", payload["summary"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""myfund MySQL 8.0 DDL（utf8mb4_unicode_ci / InnoDB）。时间列存 VARCHAR 以保持字符串语义。"""
+"""myfund MySQL 8.0 DDL；业务时间保留字符串语义，执行租约使用 DATETIME。"""
 
 TS = "VARCHAR(32) NOT NULL DEFAULT (DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s'))"
 TS_NULL = "VARCHAR(32) NULL"
@@ -237,7 +237,7 @@ CREATE TABLE IF NOT EXISTS automation_task (
     prompt          TEXT NULL,
     notify_channel  TEXT NULL,
     build_started_at {TS_NULL},
-    exec_lease_until {TS_NULL},
+    exec_lease_until DATETIME NULL,
     created_at      {TS},
     PRIMARY KEY (id),
     KEY idx_automation_task_user (user_id),

@@ -110,6 +110,17 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
             hi, lo = await fetch_52w("588200", "fund")
         self.assertEqual((hi, lo), (2.0, 1.5))
 
+    async def test_empty_52w_warns_and_is_not_cached(self):
+        empty = AsyncMock(return_value=(None, None))
+        with (
+            patch("app.quotes._fetch_52w_uncached", new=empty),
+            self.assertLogs("app.quotes", level="WARNING") as logs,
+        ):
+            self.assertEqual(await fetch_52w("588200", "fund"), (None, None))
+            self.assertEqual(await fetch_52w("588200", "fund"), (None, None))
+        self.assertEqual(empty.await_count, 2)
+        self.assertTrue(any("skip cache" in line for line in logs.output))
+
 
 if __name__ == "__main__":
     unittest.main()

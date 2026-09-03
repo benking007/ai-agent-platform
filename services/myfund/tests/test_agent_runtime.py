@@ -263,6 +263,63 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(manifest["files"]["derived"][0]["path"], relative)
 
+    async def test_large_read_run_file_result_is_not_recursively_offloaded(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            run_root = Path(temp_dir)
+            for part in ("inputs", "derived", "final"):
+                (run_root / part).mkdir()
+            (run_root / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 2,
+                        "files": {"inputs": [], "derived": [], "final": []},
+                        "stages": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            large = '{"technical_summary":{"marker":"MA-SUMMARY"},"blob":"' + "X" * 800 + '"}'
+            queue = [
+                _tool_resp(
+                    "read_run_file",
+                    '{"path":"inputs/kline.json"}',
+                    "读取运行文件",
+                    "read_1",
+                ),
+                _answer_resp("# 结论\n已使用均线摘要。"),
+            ]
+            captured = []
+
+            async def fake_chat(_backend_key, messages, **_kwargs):
+                captured.append([dict(message) for message in messages])
+                return queue.pop(0)
+
+            with (
+                patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+                patch(
+                    "app.agent_runtime._run_handler", return_value=(large, "📂")
+                ),
+            ):
+                result = await run_agent(
+                    "flash",
+                    "生成报告",
+                    role="executor",
+                    tools_allowlist=["read_run_file"],
+                    context={
+                        "_run_workspace": str(run_root),
+                        "_automation_config": {
+                            "tool_result_file_threshold_chars": 100,
+                        },
+                    },
+                )
+
+            self.assertIsNone(result.error)
+            tool_message = next(
+                message for message in captured[1] if message.get("role") == "tool"
+            )
+            self.assertEqual(tool_message["content"], large)
+            self.assertFalse((run_root / "derived" / "tool_outputs").exists())
+
     async def test_small_result_and_chat_without_workspace_stay_inline(self):
         async def run_case(result_text, context):
             queue = [

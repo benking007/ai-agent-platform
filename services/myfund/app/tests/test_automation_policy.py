@@ -24,6 +24,7 @@ from app.automation_policy import (  # noqa: E402
     ai_explain_on_fail,
     executor_data_hint,
     executor_tools_for,
+    child_tools_for,
     allows_llm_track,
     budget_for_emit,
     format_failed_notify,
@@ -109,6 +110,11 @@ class SpectrumPolicyTests(unittest.TestCase):
             self.assertIn("read_skill", tools)
             self.assertNotIn("ask_user", tools)
             self.assertNotIn("propose_task", tools)
+
+    def test_child_reads_only_materialized_run_files(self):
+        tools = child_tools_for()
+        self.assertIn("read_run_file", tools)
+        self.assertNotIn("read_snapshot_file", tools)
 
     def test_executor_data_hint_paths(self):
         with_snap = executor_data_hint(has_snapshot=True, fetch="quote")

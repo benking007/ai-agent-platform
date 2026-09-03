@@ -3,6 +3,7 @@
 
 灵活性落在谱字段组合；运行时内核只认政策，不认「再跑一遍大工具面 agent」。
 """
+
 from __future__ import annotations
 
 import json
@@ -74,14 +75,66 @@ AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     ),
 }
 AUTOMATION_PROMPT_FETCH_TOOLS = tuple(
-    tool
-    for tools in AUTOMATION_TOOL_GROUPS.values()
-    for tool in tools
+    tool for tools in AUTOMATION_TOOL_GROUPS.values() for tool in tools
 )
 # 兼容旧名。
 AUTOMATION_EXECUTOR_TOOLS = AUTOMATION_PROMPT_FETCH_TOOLS
 # 兼容旧调用：不再表示「空白润色名单」。
 HARNESS_POLISH_TOOLS = AUTOMATION_PROMPT_FETCH_TOOLS
+
+# Parent control calls never fetch data.  Review/synthesis may only request a
+# schema-validated child result from the run-isolation domain.
+AUTOMATION_PARENT_PLAN_TOOLS: tuple[str, ...] = ()
+AUTOMATION_PARENT_RESULT_TOOLS = ("read_child_result",)
+
+# Worker surface is deliberately smaller than the legacy executor surface.  It
+# keeps run-local reads plus the high-signal structured sources, and excludes
+# arbitrary child-result reads and task mutation tools by construction.
+_CHILD_TOOL_GROUPS = (
+    "run_workspace",
+    "skills_guides",
+    "market_quotes",
+    "financials",
+    "capital_flows",
+    "research_news",
+    "funds_etf",
+    "catalog_watchlist",
+)
+AUTOMATION_CHILD_TOOLS = tuple(
+    tool
+    for group_name in _CHILD_TOOL_GROUPS
+    for tool in AUTOMATION_TOOL_GROUPS[group_name]
+    if tool not in {"read_child_result", "read_snapshot_file"}
+)
+
+RETRIEVAL_LEDGER_IGNORED_TOOLS = frozenset(
+    {
+        "read_run_file",
+        "read_snapshot_file",
+        "read_child_result",
+        "load_analysis_guide",
+        "list_skills",
+        "read_skill",
+        "agim_now",
+    }
+)
+
+# Calendar-aware policies can override these values from task/package data_plan.
+# These are conservative fallbacks used by the orchestration gate.
+AUTOMATION_FRESHNESS_DAYS = {
+    "realtime": 15.0 / (24 * 60),
+    "quote": 15.0 / (24 * 60),
+    "daily": 3.0,
+    "fund_nav": 3.0,
+    "news": 30.0,
+    "research": 30.0,
+    "financial": 180.0,
+}
+
+
+def child_tools_for(tool_groups: Mapping[str, Any] | None = None) -> list[str]:
+    """Return the DB-filtered, parent-tool-free worker allowlist."""
+    return filter_executor_tools(AUTOMATION_CHILD_TOOLS, tool_groups)
 
 
 def executor_data_hint(*, has_snapshot: bool, fetch: str = "") -> str:
@@ -146,6 +199,7 @@ def filter_executor_tools(
         for tool in group_tools
     }
     return [str(tool) for tool in tools if str(tool) not in disabled_tools]
+
 
 DATA_UNAVAILABLE = "数据源不可用"
 FAILED_NOTIFY_PREFIX = "任务执行失败"

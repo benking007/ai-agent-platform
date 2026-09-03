@@ -6,6 +6,7 @@
 脚本协议：`python script.py --task-id N --date YYYY-MM-DD`，stdout 一行 JSON
 `{ok, data|error}`，stderr 为日志。不持有并发锁（由 run_automation_task 外层持有）。
 """
+
 from __future__ import annotations
 
 import json
@@ -15,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from datetime import datetime
@@ -59,6 +61,47 @@ _BLOCKED_SCRIPT_ENV = frozenset(
 )
 
 
+def _invoke_orchestrated_with_fallback(
+    *,
+    orchestrator,
+    invoke,
+    task: dict,
+    pkg: dict,
+    run_root: Path,
+    prompt: str,
+    user_id: int,
+    context: dict,
+    role: str,
+    tools_allowlist: list[str],
+) -> tuple[dict, str]:
+    """Invoke orchestration and fail closed; the legacy name is API compatibility only."""
+    fallback_warning = ""
+    try:
+        result = orchestrator(
+            task,
+            pkg,
+            run_root,
+            prompt,
+            user_id,
+            context,
+            invoke=invoke,
+        )
+        if not isinstance(result, dict):
+            raise TypeError("orchestrator 返回非对象")
+    except Exception as exc:  # noqa: BLE001 - fail closed at deterministic boundary
+        logger.exception("automation orchestrator failed; refusing legacy fallback")
+        fallback_warning = f"编排层异常，已阻止旧路径回退：{exc}"[:500]
+        result = {
+            "ok": False,
+            "answer": "",
+            "error": fallback_warning,
+            "warning": fallback_warning,
+            "final_action": "fail",
+            "orchestration": {"state": "failed_closed"},
+        }
+    return result, fallback_warning
+
+
 def _sanitize_script_env(extra_env: dict[str, str]) -> dict[str, str]:
     """丢掉会改写解释器/加载路径的键，其余透传给脚本子进程。"""
     return {
@@ -82,6 +125,7 @@ def _agent_stage_context(
     context = {
         "_run_workspace": str(run_root),
         "_automation_deadline_monotonic": time.monotonic() + wall_sec,
+        "_cancel_event": threading.Event(),
         "task_id": task_id,
     }
     if run_id is not None:
@@ -125,7 +169,9 @@ def _validate_or_distill_report(
 
 
 def tasks_root() -> Path:
-    return Path(os.getenv("MYFUND_TASKS_ROOT", str(config.SERVICE_DIR / "data" / "tasks")))
+    return Path(
+        os.getenv("MYFUND_TASKS_ROOT", str(config.SERVICE_DIR / "data" / "tasks"))
+    )
 
 
 def template_scripts_dir() -> Path:
@@ -310,7 +356,9 @@ def run_script(script_path, args) -> dict:
             )
         except subprocess.TimeoutExpired:
             last_error = f"脚本超时（{timeout_sec}s）"
-            logger.warning("run_script timeout path=%s timeout=%s", script_path, timeout_sec)
+            logger.warning(
+                "run_script timeout path=%s timeout=%s", script_path, timeout_sec
+            )
             continue
         except Exception as exc:
             last_error = f"脚本异常: {exc}"
@@ -322,7 +370,9 @@ def run_script(script_path, args) -> dict:
             logger.info("script stderr path=%s\n%s", script_path, stderr)
 
         if proc.returncode != 0:
-            last_error = stderr or (proc.stdout or "").strip() or f"exit={proc.returncode}"
+            last_error = (
+                stderr or (proc.stdout or "").strip() or f"exit={proc.returncode}"
+            )
             continue
 
         parsed = _parse_script_json(proc.stdout or "")
@@ -389,8 +439,16 @@ def _param_symbols(params: dict) -> list:
 def _guess_quote_market(symbol: str, market: Optional[str]) -> str:
     """优先用 market 参数，否则按代码形态猜 A / HK / US。"""
     raw = (market or "").strip().upper()
-    alias = {"HK": "HK", "HKG": "HK", "US": "US", "USA": "US",
-             "A": "A", "CN": "A", "ASHARE": "A", "CN-A": "A"}
+    alias = {
+        "HK": "HK",
+        "HKG": "HK",
+        "US": "US",
+        "USA": "US",
+        "A": "A",
+        "CN": "A",
+        "ASHARE": "A",
+        "CN-A": "A",
+    }
     if raw in alias:
         return alias[raw]
     s = (symbol or "").strip()
@@ -515,7 +573,9 @@ def _fetch_fallback_quotes(symbols: list, market: Optional[str]) -> dict:
         )
         with urllib.request.urlopen(req, timeout=FALLBACK_QUOTE_TIMEOUT_SEC) as resp:
             raw = resp.read()
-        text = raw.decode("gbk", errors="replace") if isinstance(raw, bytes) else str(raw)
+        text = (
+            raw.decode("gbk", errors="replace") if isinstance(raw, bytes) else str(raw)
+        )
     except Exception as exc:
         logger.warning("fallback quotes failed url=%s err=%s", url, exc)
         return {}
@@ -530,6 +590,7 @@ def _executor_allowlist(pkg: Optional[dict], task: Optional[dict]) -> list:
 
     spec = resolve_spectrum(pkg, task)
     return executor_tools_for(has_snapshot=True, fetch=spec.get("fetch"))
+
 
 def _parse_judge_result(answer: str) -> Optional[dict]:
     if not answer or not isinstance(answer, str):
@@ -574,9 +635,7 @@ def _judge_result_from_payload(payload: Any) -> Optional[dict]:
         return {
             "continue": bool(payload.get("hit")),
             "reason": str(
-                payload.get("reason")
-                or payload.get("detail")
-                or "legacy hit flag"
+                payload.get("reason") or payload.get("detail") or "legacy hit flag"
             ),
             "evidence": {
                 "hit": bool(payload.get("hit")),
@@ -1098,16 +1157,28 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     obs_stage_failed: Optional[str] = None
     obs_fallback_used = False
     obs_spectrum: Optional[dict] = None
+    obs_orchestration: dict = {}
+    obs_usage_breakdown: dict = {}
+    obs_usage_by_model: dict = {}
+    obs_final_action: Optional[str] = None
     run_root: Optional[Path] = None
     notify_allowed = True
 
     def _absorb_obs(result: Optional[dict]) -> None:
-        nonlocal obs_fetch_calls
+        nonlocal obs_fetch_calls, obs_final_action
         if not isinstance(result, dict):
             return
         obs_tool_names.extend(result.get("tool_names") or [])
         obs_fetch_calls += int(result.get("fetch_calls") or 0)
         obs_llm_round_ms.extend(result.get("llm_round_ms") or [])
+        if isinstance(result.get("orchestration"), dict):
+            obs_orchestration.update(result["orchestration"])
+        if isinstance(result.get("usage_breakdown"), dict):
+            obs_usage_breakdown.update(result["usage_breakdown"])
+        if isinstance(result.get("usage_by_model"), dict):
+            obs_usage_by_model.update(result["usage_by_model"])
+        if result.get("final_action"):
+            obs_final_action = str(result["final_action"])
 
     def _finish(
         st: str,
@@ -1144,6 +1215,10 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             stage_failed=obs_stage_failed,
             fallback_used=obs_fallback_used,
             spectrum=obs_spectrum,
+            orchestration=obs_orchestration,
+            usage_breakdown=obs_usage_breakdown,
+            usage_by_model=obs_usage_by_model,
+            final_action=obs_final_action,
         )
         if st == "success" and charge_result and charge_answer:
             charge_automation_run(
@@ -1156,6 +1231,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 usage=charge_result.get("usage"),
                 prompt=charge_prompt,
                 answer=charge_answer,
+                usage_by_model=charge_result.get("usage_by_model"),
             )
         if notify and notify_allowed and st != SILENT_STATUS and task is not None:
             _notify_run_result(
@@ -1281,7 +1357,9 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             from .automation_runner import _try_snapshot_injection
             from .snapshot import list_task_snapshots
 
-            _try_snapshot_injection(task, current_run_id)
+            _try_snapshot_injection(
+                task, current_run_id, data_plan=pkg.get("data_plan")
+            )
             for path in list_task_snapshots(task_id, current_run_id):
                 import_input_file(run_root, path, label="legacy_snapshot")
         except Exception:
@@ -1333,9 +1411,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             # 数据阶段失败：尝试腾讯 qt 备用源降级，成功则继续 pipeline
             if _is_data_stage(stage_name) and symbols:
                 tried_fallback = True
-                fallback_quotes = _fetch_fallback_quotes(
-                    symbols, params.get("market")
-                )
+                fallback_quotes = _fetch_fallback_quotes(symbols, params.get("market"))
             if fallback_quotes:
                 snapshot["quotes_fallback"] = fallback_quotes
                 snapshot["data_warning"] = (
@@ -1494,18 +1570,37 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     prompt = f"{prompt}\n\n{build_run_injection(run_root)}"
     role = str(pkg.get("harness_role") or "executor")
     agent_context = _agent_stage_context(run_root, task_id, current_run_id)
-    result = invoke_agent(
-        prompt,
-        role=role,
+    allowlist = _executor_allowlist(pkg, task)
+    from .automation_orchestrator import run_orchestrated_agent_phase
+
+    result, fallback_warning = _invoke_orchestrated_with_fallback(
+        orchestrator=run_orchestrated_agent_phase,
+        invoke=invoke_agent,
+        task=task,
+        pkg=pkg,
+        run_root=run_root,
+        prompt=prompt,
         user_id=uid,
         context=agent_context,
-        tools_allowlist=_executor_allowlist(pkg, task),
+        role=role,
+        tools_allowlist=allowlist,
     )
+    if fallback_warning:
+        run_warning = (
+            f"{run_warning}；{fallback_warning}" if run_warning else fallback_warning
+        )
     _absorb_obs(result)
     if not (result.get("ok") and result.get("answer")):
         error = _summarize_error(str(result.get("error") or "无 answer"))
         return _finish("failed", error, notify=True)
     raw_content = str(result["answer"])
+    orchestration_warning = str(result.get("warning") or "").strip()
+    if orchestration_warning:
+        run_warning = (
+            f"{run_warning}；{orchestration_warning}"
+            if run_warning
+            else orchestration_warning
+        )
     # ask_user / proposal 是 Agent 的交互终态，不属于最终报告，也不走
     # distill/final gate。ask_user 优先，保持既有确认流程语义。
     from .automation_runner import extract_ask_user, extract_proposal
@@ -1527,9 +1622,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             "waiting_proposal",
             None,
             notify=False,
-            pending_proposal=json.dumps(
-                pending_task_proposal, ensure_ascii=False
-            ),
+            pending_proposal=json.dumps(pending_task_proposal, ensure_ascii=False),
         )
     content, report_error = _validate_or_distill_report(
         raw_content,

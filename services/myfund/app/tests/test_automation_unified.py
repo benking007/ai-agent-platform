@@ -151,7 +151,17 @@ class LegacyTaskSmokeTests(unittest.TestCase):
             finalized.append(kwargs)
             return int(run_id or 501)
 
+        def _orchestrate(_task, pkg, _root, prompt, user_id, context, *, invoke):
+            return invoke(
+                prompt,
+                role=str(pkg.get("harness_role") or "executor"),
+                user_id=user_id,
+                context=context,
+                tools_allowlist=[],
+            )
+
         with (
+            patch("app.automation_runner.try_acquire_task", return_value=True),
             patch("app.automation_runner._load_task", return_value=task),
             patch("app.automation_runner._insert_run", return_value=501),
             patch("app.automation_runner._finalize_run", side_effect=_finalize),
@@ -159,6 +169,10 @@ class LegacyTaskSmokeTests(unittest.TestCase):
             patch("app.automation_runner._try_snapshot_injection", return_value=""),
             patch("app.automation_runner._notify_run_result"),
             patch("app.automation_runner.charge_automation_run"),
+            patch(
+                "app.automation_orchestrator.run_orchestrated_agent_phase",
+                side_effect=_orchestrate,
+            ),
             patch(
                 "app.automation_runner.automation_config_snapshot",
                 return_value={

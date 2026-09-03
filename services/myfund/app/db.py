@@ -830,7 +830,7 @@ def _migrate_mysql(conn) -> None:
             "prompt": "TEXT",
             "notify_channel": "TEXT",
             "build_started_at": "VARCHAR(32) NULL",
-            "exec_lease_until": "VARCHAR(32) NULL",
+            "exec_lease_until": "DATETIME NULL",
         },
         "automation_run": {
             "task_name": "TEXT",

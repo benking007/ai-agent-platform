@@ -3,9 +3,11 @@
 
 backend 语义与原先一致：flash/pro；role 透传 creator/executor/summarize/judge。
 """
+
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -35,8 +37,10 @@ logger = logging.getLogger(__name__)
 
 ERROR_SUMMARY_LEN = 500
 _INVOKE_RETRY_BASE_BACKOFF = 2
+_MA_PERIOD_RE = re.compile(r"\bMA\s*([1-9][0-9]{0,3})\b", re.IGNORECASE)
+_KLINE_WINDOW_RE = re.compile(r"^([1-9][0-9]{0,3})d$", re.IGNORECASE)
 # executor 写完整分析报告（穿透体检/盘前解读等），输出上限走 model 表 max_tokens
-#（已配置为 DeepSeek v4 最大 384K=393216；此前硬编码 8192 会覆盖表值导致长报告截断）。
+# （已配置为 DeepSeek v4 最大 384K=393216；此前硬编码 8192 会覆盖表值导致长报告截断）。
 # 默认 4096（DeepSeek 服务端默认）会截断长报告 → 「无 answer」误判失败。
 
 
@@ -80,8 +84,7 @@ def _is_valid_report(text: Optional[str], task_type: str | None = None) -> bool:
     if is_structured or _is_plan_like_content(value):
         return False
     return bool(
-        _MARKDOWN_HEADING_RE.search(value)
-        or _CHINESE_REPORT_FEATURE_RE.search(value)
+        _MARKDOWN_HEADING_RE.search(value) or _CHINESE_REPORT_FEATURE_RE.search(value)
     )
 
 
@@ -121,7 +124,9 @@ def _strip_leading_process_text(
         removed += 1
     candidate = "\n\n".join(paragraphs[removed:]).strip() if removed else original
 
-    return candidate if candidate and _is_valid_report(candidate, task_type) else original
+    return (
+        candidate if candidate and _is_valid_report(candidate, task_type) else original
+    )
 
 
 def _distill_artifact(
@@ -241,6 +246,13 @@ def automation_config_snapshot(backend: str | None = None) -> dict:
         "wall_timeout_sec": effective_agent_wall_timeout(
             resolved, engine_config=engine_config
         ),
+        "token_budget_input": int(engine_config.token_budget_input),
+        "token_budget_output": int(engine_config.token_budget_output),
+        "orchestrator_rounds": int(engine_config.orchestrator_rounds),
+        "child_timeout_soft": float(engine_config.child_timeout_soft),
+        "child_timeout_hard": float(engine_config.child_timeout_hard),
+        "final_reserve_sec": float(engine_config.final_reserve_sec),
+        "child_count": int(engine_config.child_count),
         "single_llm_timeout_sec": resolve_model_timeout_sec(
             resolved, fallback=float(engine_config.llm_timeout_fallback_sec)
         ),
@@ -289,6 +301,145 @@ def _request_agent_cancel(ctx: dict) -> None:
         logger.debug("cancel agent task failed", exc_info=True)
 
 
+class _IncrementalObservationSink:
+    """Small thread-safe sink used when the runtime is cancelled mid-result."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tool_names: list[str] = []
+        self._llm_round_ms: list[float] = []
+        self._usage: dict = {}
+        self._last_event_at = time.monotonic()
+
+    def record_event(self, event) -> None:
+        now = time.monotonic()
+        kind = str(getattr(event, "kind", "") or "")
+        label = str(getattr(event, "label", "") or "")
+        with self._lock:
+            if kind == "tool" and label and label not in self._tool_names:
+                self._tool_names.append(label)
+            if kind in {"thinking", "answer", "error"}:
+                self._llm_round_ms.append(round((now - self._last_event_at) * 1000, 1))
+            self._last_event_at = now
+
+    def checkpoint(self, item) -> None:
+        """Accept agent_runtime's structured incremental checkpoint protocol."""
+        if not isinstance(item, dict):
+            return
+        event = str(item.get("event") or "")
+        name = str(item.get("name") or "")
+        normalized = normalize_usage(item.get("usage"))
+        try:
+            elapsed_ms = float(item.get("elapsed_ms"))
+        except (TypeError, ValueError):
+            elapsed_ms = None
+        with self._lock:
+            if event == "tool_started" and name and name not in self._tool_names:
+                self._tool_names.append(name)
+            if event in {"llm_completed", "llm_timeout"} and elapsed_ms is not None:
+                self._llm_round_ms.append(elapsed_ms)
+            if normalized is not None:
+                self._usage = normalized
+            terminal_tools = item.get("tool_names")
+            if isinstance(terminal_tools, list):
+                for tool_name in terminal_tools:
+                    value = str(tool_name)
+                    if value and value not in self._tool_names:
+                        self._tool_names.append(value)
+
+    def absorb_result(self, result) -> None:
+        with self._lock:
+            self._tool_names = list(
+                getattr(result, "tool_calls", None) or self._tool_names
+            )
+            self._llm_round_ms = [
+                float(item)
+                for item in (
+                    getattr(result, "llm_round_ms", None) or self._llm_round_ms
+                )
+            ]
+            normalized = normalize_usage(getattr(result, "usage", None))
+            if normalized is not None:
+                self._usage = normalized
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "tool_names": list(self._tool_names),
+                "fetch_calls": len(self._tool_names),
+                "llm_round_ms": list(self._llm_round_ms),
+                "usage": dict(self._usage),
+            }
+
+
+def _observation_snapshot(ctx: dict) -> dict:
+    sink = ctx.get("_observation_sink")
+    snapshot = getattr(sink, "snapshot", None)
+    if callable(snapshot):
+        try:
+            value = snapshot()
+        except Exception:
+            logger.debug("snapshot incremental observation failed", exc_info=True)
+        else:
+            if isinstance(value, dict):
+                return {
+                    "tool_names": list(value.get("tool_names") or []),
+                    "fetch_calls": int(value.get("fetch_calls") or 0),
+                    "llm_round_ms": [
+                        float(item) for item in value.get("llm_round_ms") or []
+                    ],
+                    "usage": value.get("usage")
+                    if isinstance(value.get("usage"), dict)
+                    else {},
+                }
+    return {"tool_names": [], "fetch_calls": 0, "llm_round_ms": [], "usage": {}}
+
+
+def _run_async_sync_with_timeout(
+    coroutine_factory,
+    *,
+    context: dict | None,
+    timeout_sec: float,
+    role_key: str,
+):
+    """Run an arbitrary async phase in the same cancellable daemon pattern."""
+    ctx = dict(context or {})
+    cancel_event = ctx.get("_cancel_event")
+    if cancel_event is None or not hasattr(cancel_event, "set"):
+        cancel_event = threading.Event()
+        ctx["_cancel_event"] = cancel_event
+    future: Future = Future()
+
+    async def _once():
+        ctx["_agent_task"] = asyncio.current_task()
+        value = coroutine_factory(ctx)
+        return await value if inspect.isawaitable(value) else value
+
+    def _worker() -> None:
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            result = asyncio.run(_once())
+        except BaseException as exc:  # noqa: BLE001 - preserve worker failure
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
+
+    worker = threading.Thread(
+        target=_worker,
+        name=f"automation-agent-{role_key}",
+        daemon=True,
+    )
+    worker.start()
+    try:
+        return future.result(timeout=max(0.001, float(timeout_sec)))
+    except FutureTimeoutError as exc:
+        if future.done():
+            return future.result()
+        _request_agent_cancel(ctx)
+        raise _AutomationAgentTimeout from exc
+
+
 def _run_agent_sync_with_timeout(
     backend_key: str,
     prompt: str,
@@ -299,6 +450,7 @@ def _run_agent_sync_with_timeout(
     timeout_sec: float,
     max_iter: int | None = None,
     tools_allowlist: list | None = None,
+    mode: str | None = None,
 ):
     """在线程中执行同步 runtime；超时则取消请求并放弃等待。
 
@@ -310,8 +462,26 @@ def _run_agent_sync_with_timeout(
     若请求已卡在不可取消的阻塞调用，daemon worker 可能仍短暂存活——记明确日志。
     """
     ctx = dict(context or {})
-    cancel_event = threading.Event()
-    ctx["_cancel_event"] = cancel_event
+    cancel_event = ctx.get("_cancel_event")
+    if cancel_event is None or not hasattr(cancel_event, "set"):
+        cancel_event = threading.Event()
+        ctx["_cancel_event"] = cancel_event
+    sink = ctx.get("_observation_sink")
+    if sink is None:
+        sink = _IncrementalObservationSink()
+        ctx["_observation_sink"] = sink
+
+    def _on_event(event) -> None:
+        recorder = getattr(sink, "record_event", None)
+        if callable(recorder):
+            recorder(event)
+            return
+        checkpoint = getattr(sink, "checkpoint", None)
+        if callable(checkpoint):
+            name = str(getattr(event, "label", "") or "")
+            if str(getattr(event, "kind", "") or "") == "tool" and name:
+                checkpoint(tool_name=name)
+
     iter_limit = (
         int(max_iter)
         if max_iter is not None
@@ -331,7 +501,12 @@ def _run_agent_sync_with_timeout(
                 max_tokens=max_tokens,
                 context=ctx,
                 tools_allowlist=tools_allowlist,
+                mode=mode,
+                on_event=_on_event,
             )
+            absorb = getattr(sink, "absorb_result", None)
+            if callable(absorb):
+                absorb(result)
         except BaseException as exc:  # noqa: BLE001 - 与 Executor 的传播语义一致
             future.set_exception(exc)
         else:
@@ -401,13 +576,15 @@ def invoke_agent(
     timeout_sec: Optional[float] = None,
     max_iter: Optional[int] = None,
     emit: Optional[str] = None,
+    mode: Optional[str] = None,
 ) -> dict:
     """同步调用自建 runtime，透传模型别名与 token usage。
 
     ``role`` 空/None → invest（对齐原先不传 ``--role``）。
     backend 未指定/auto 时解析 model 表 is_default alias，失败回落 flash。
     executor 默认开只读行情面：有快照则补数，无快照则按策略取数。
-    所有角色默认统一 100 轮；emit 不再压缩 Agent 轮次或墙钟。
+    普通角色使用全局 max_rounds；子 Agent 使用独立可配的
+    child_max_rounds，emit 不再压缩 Agent 轮次或墙钟。
     """
     from .automation_config import get_automation_config
     from .automation_policy import (
@@ -423,11 +600,13 @@ def invoke_agent(
     max_tokens = None
     # 旧 timeout_sec/max_iter/emit 参数只保留签名兼容。自动化 Agent 预算只有
     # 全局配置一个事实源，调用点不能再按角色/任务压小。
-    _ = (timeout_sec, max_iter, emit)
-    wall_sec = effective_agent_wall_timeout(
-        backend_key, engine_config=engine_config
-    )
+    _ = (timeout_sec, emit)
+    wall_sec = effective_agent_wall_timeout(backend_key, engine_config=engine_config)
     iter_limit = max(1, int(engine_config.max_rounds))
+    if role_key == "automation_child":
+        iter_limit = max(4, int(engine_config.child_max_rounds))
+    elif role_key == "automation_parent":
+        iter_limit = max(1, min(6, int(max_iter or 3)))
     retry_attempts = max(1, int(engine_config.retry_attempts))
     allowlist = tools_allowlist
     if allowlist is None and role_key == "executor":
@@ -463,13 +642,14 @@ def invoke_agent(
             timeout_text,
             identity,
         )
+        incremental = _observation_snapshot(ctx)
         return {
             "ok": False,
             "answer": "",
             "error": f"执行超时（>{timeout_text} 秒），已中止本次运行",
             "model": backend_key,
-            "usage": {},
-            **empty_obs,
+            "usage": incremental.pop("usage", {}),
+            **incremental,
         }
 
     for attempt in range(1, retry_attempts + 1):
@@ -487,6 +667,7 @@ def invoke_agent(
                 timeout_sec=remaining,
                 max_iter=iter_limit,
                 tools_allowlist=allowlist,
+                mode=mode,
             )
             usage = normalize_usage(result.usage)
             obs = _obs_from_result(result)
@@ -532,22 +713,24 @@ def invoke_agent(
         except _AutomationAgentTimeout:
             return _wall_timeout_response()
         except AgentError as exc:
+            incremental = _observation_snapshot(ctx)
             response = {
                 "ok": False,
                 "answer": "",
                 "error": _summarize_error(exc.message),
                 "model": backend_key,
-                "usage": None,
-                **empty_obs,
+                "usage": incremental.pop("usage", None),
+                **incremental,
             }
         except Exception as exc:  # noqa: BLE001 - upstream/runtime failures are retryable
+            incremental = _observation_snapshot(ctx)
             response = {
                 "ok": False,
                 "answer": "",
                 "error": _summarize_error(f"进程异常: {exc}"),
                 "model": backend_key,
-                "usage": None,
-                **empty_obs,
+                "usage": incremental.pop("usage", None),
+                **incremental,
             }
 
         elapsed = time.monotonic() - started
@@ -598,8 +781,33 @@ def charge_automation_run(
     usage,
     prompt: str,
     answer: str,
+    *,
+    usage_by_model: Optional[dict] = None,
 ) -> Optional[int]:
-    """自动化成功产出后扣点；ref_id=run_id 保证收尾重试不重复扣。"""
+    """Charge one successful run, splitting orchestrated usage by model."""
+    if isinstance(usage_by_model, dict) and usage_by_model:
+        balance: Optional[int] = None
+        for current_model, model_usage in sorted(usage_by_model.items()):
+            normalized = normalize_usage(model_usage)
+            if normalized is None:
+                continue
+            try:
+                balance = consume_points(
+                    user_id,
+                    str(current_model or model_key or "flash"),
+                    int(normalized["input_tokens"]),
+                    int(normalized["output_tokens"]),
+                    ref_id=f"automation:{run_id}:{current_model}",
+                    cached_input_tokens=int(normalized["cached_input_tokens"]),
+                )
+            except Exception:
+                logger.exception(
+                    "consume orchestrated automation points failed user_id=%s run_id=%s model=%s",
+                    user_id,
+                    run_id,
+                    current_model,
+                )
+        return balance
     input_tokens, output_tokens, cached_input_tokens = estimate_usage_tokens_with_cache(
         usage, prompt, answer
     )
@@ -614,7 +822,9 @@ def charge_automation_run(
         )
     except Exception:
         # 计费不应把已经完成的自动化任务改写成失败；数据库异常留在日志供运维处理。
-        logger.exception("consume automation points failed user_id=%s run_id=%s", user_id, run_id)
+        logger.exception(
+            "consume automation points failed user_id=%s run_id=%s", user_id, run_id
+        )
         return None
 
 
@@ -629,8 +839,8 @@ def charge_llm_result(
         if not result.get("ok") or not answer:
             return None
         answer_text = str(answer)
-        input_tokens, output_tokens, cached_input_tokens = estimate_usage_tokens_with_cache(
-            result.get("usage"), prompt, answer_text
+        input_tokens, output_tokens, cached_input_tokens = (
+            estimate_usage_tokens_with_cache(result.get("usage"), prompt, answer_text)
         )
         return consume_points(
             int(user_id),
@@ -654,26 +864,21 @@ def _lease_cutoff_text() -> str:
 
 
 def _try_db_lease(task_id: int) -> bool:
-    """跨进程抢锁：exec_lease_until 为空或已过期才写入新租约。列缺失则视为成功。"""
+    """跨进程抢锁：exec_lease_until 为空或已过期才写入新租约。"""
     now = _now_text()
     cutoff = _lease_cutoff_text()
     try:
         with get_conn() as conn:
             cur = conn.execute(
                 "UPDATE automation_task SET exec_lease_until = ? "
-                "WHERE id = ? AND (exec_lease_until IS NULL OR exec_lease_until = '' "
-                "OR exec_lease_until <= ?)",
+                "WHERE id = ? "
+                "AND COALESCE(CAST(exec_lease_until AS CHAR), '') <= ?",
                 (now, int(task_id), cutoff),
             )
-            if int(getattr(cur, "rowcount", 0) or 0) > 0:
-                return True
-            row = conn.execute(
-                "SELECT id FROM automation_task WHERE id = ?", (int(task_id),)
-            ).fetchone()
-            return row is None
-    except Exception as exc:  # noqa: BLE001 - 老库无列时回退内存锁
-        logger.warning("db lease acquire skipped task_id=%s: %s", task_id, exc)
-        return True
+            return int(getattr(cur, "rowcount", 0) or 0) > 0
+    except Exception as exc:  # noqa: BLE001 - DB 租约不可用时禁止无锁执行
+        logger.warning("db lease acquire failed task_id=%s: %s", task_id, exc)
+        return False
 
 
 def _release_db_lease(task_id: int) -> None:
@@ -748,9 +953,7 @@ def _safe_artifact_stem(name: str) -> str:
     return raw[:80] or "任务"
 
 
-def automation_artifact_stem(
-    task_name: str, now: Optional[datetime] = None
-) -> str:
+def automation_artifact_stem(task_name: str, now: Optional[datetime] = None) -> str:
     """Historical artifact naming contract: task name + YYYYMMDD_HHMM."""
     return f"{_safe_artifact_stem(task_name)}_{_stamp(now)}"
 
@@ -951,7 +1154,9 @@ def _write_run_observability(record: dict) -> None:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
     except Exception:
-        logger.exception("write run observability failed run_id=%s", record.get("run_id"))
+        logger.exception(
+            "write run observability failed run_id=%s", record.get("run_id")
+        )
 
 
 SILENT_STATUS = "silent"
@@ -960,7 +1165,9 @@ SILENT_ERROR = "条件未达成（silent）：无任务包命中/无产物，不
 
 
 # 保留该兜底以兼容尚未放开 silent 的旧库/异常 CHECK 约束。
-def _fallback_silent_status(status: str, error: Optional[str]) -> tuple[str, Optional[str]]:
+def _fallback_silent_status(
+    status: str, error: Optional[str]
+) -> tuple[str, Optional[str]]:
     if status != SILENT_STATUS:
         return status, error
     note = (error or "").strip() or SILENT_ERROR
@@ -1130,6 +1337,10 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
     stage_failed: Optional[str] = None,
     fallback_used: bool = False,
     spectrum: Optional[dict] = None,
+    orchestration: Optional[dict] = None,
+    usage_breakdown: Optional[dict] = None,
+    usage_by_model: Optional[dict] = None,
+    final_action: Optional[str] = None,
 ) -> int:
     """有 run_id 则 update，否则 insert；同时写 jsonl。started_at 不覆盖。"""
     if run_id:
@@ -1184,6 +1395,10 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
             "stage_failed": stage_failed,
             "fallback_used": bool(fallback_used),
             "spectrum": spectrum or {},
+            "orchestration": orchestration or {},
+            "usage_breakdown": usage_breakdown or {},
+            "usage_by_model": usage_by_model or {},
+            "final_action": final_action,
             "config": automation_config_snapshot(),
         }
     )
@@ -1245,9 +1460,8 @@ _STATUS_LABEL = {
     "running": "运行中",
 }
 
-def _is_valid_output(
-    content: Optional[str], task_type: str | None = None
-) -> bool:
+
+def _is_valid_output(content: Optional[str], task_type: str | None = None) -> bool:
     """兼容旧调用名；新的自动化代码统一走 `_is_valid_report`。"""
     return _is_valid_report(content, task_type)
 
@@ -1411,7 +1625,35 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
         )
 
 
-def _try_snapshot_injection(task: dict, run_id) -> str:
+def _moving_average_periods(task: dict) -> tuple[int, ...]:
+    text = " ".join(
+        str(task.get(key) or "")
+        for key in ("name", "description", "prompt")
+    )
+    return tuple(sorted({int(value) for value in _MA_PERIOD_RE.findall(text)}))
+
+
+def _snapshot_kline_options(
+    task: dict, data_plan: Optional[dict]
+) -> tuple[int, tuple[int, ...], dict[str, str]]:
+    plan = data_plan if isinstance(data_plan, dict) else {}
+    kline = plan.get("kline") if isinstance(plan.get("kline"), dict) else {}
+    if kline and not bool(kline.get("enabled", True)):
+        return 0, (), {}
+    match = _KLINE_WINDOW_RE.fullmatch(str(kline.get("window") or "").strip())
+    requested_rows = int(match.group(1)) if match else 0
+    quotes = plan.get("quotes") if isinstance(plan.get("quotes"), dict) else {}
+    markets = quotes.get("markets")
+    return (
+        requested_rows,
+        _moving_average_periods(task),
+        dict(markets) if isinstance(markets, dict) else {},
+    )
+
+
+def _try_snapshot_injection(
+    task: dict, run_id, data_plan: Optional[dict] = None
+) -> str:
     """数据快照接入：预取任务 symbols 的 K线快照落盘，返回给 executor 的注入文本。
 
     快照链路任何异常都不阻塞主流程（返回空串 → 回退 EXECUTOR_DATA_HINT 旧行为）。
@@ -1434,6 +1676,17 @@ def _try_snapshot_injection(task: dict, run_id) -> str:
                 symbols = [s.strip() for s in symbols.split(",") if s.strip()]
         if not symbols:
             return ""
+        requested_rows, ma_periods, markets = _snapshot_kline_options(
+            task, data_plan
+        )
+        kline_plan = (
+            data_plan.get("kline")
+            if isinstance(data_plan, dict)
+            and isinstance(data_plan.get("kline"), dict)
+            else {}
+        )
+        if kline_plan and not bool(kline_plan.get("enabled", True)):
+            return ""
         run_id_s = str(run_id or "")
         task_id_s = str(task.get("id") or "adhoc")
         # 预取总预算 ~10s：数据源慢/不可达时快速放弃，回退 executor 自取数（守卫兜底）
@@ -1443,8 +1696,21 @@ def _try_snapshot_injection(task: dict, run_id) -> str:
                 logger.warning("snapshot prefetch over budget, fallback to executor")
                 return ""
             try:
+                fetch_kwargs = {
+                    "symbol": str(sym),
+                    "task_id": task_id_s,
+                    "run_id": run_id_s,
+                    "market": str(markets.get(str(sym)) or "a").lower(),
+                }
+                fetch_parameters = inspect.signature(
+                    fetch_snapshot.run_fetch
+                ).parameters
+                if "requested_rows" in fetch_parameters:
+                    fetch_kwargs["requested_rows"] = requested_rows
+                if "moving_average_periods" in fetch_parameters:
+                    fetch_kwargs["moving_average_periods"] = ma_periods
                 fetch_snapshot.run_fetch(
-                    symbol=str(sym), task_id=task_id_s, run_id=run_id_s
+                    **fetch_kwargs
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("snapshot prefetch failed for %s: %s", sym, exc)
@@ -1528,7 +1794,9 @@ def _run_automation_task_unified(
                 if notify_enabled(task, load_task_package(task_id)):
                     _notify_run_result(task, "failed", run_id, None, None, error)
             except Exception:
-                logger.exception("notify unified run failure failed task_id=%s", task_id)
+                logger.exception(
+                    "notify unified run failure failed task_id=%s", task_id
+                )
         return {
             "skipped": False,
             "run_id": run_id,
@@ -1633,9 +1901,9 @@ def generate_task_prompt(
             logger.exception("charge legacy generate points failed user_id=%s", user_id)
     if answer:
         return answer
-    return render_task_prompt(
-        kind, name=name, description=description, symbols=symbols
-    )
+    return render_task_prompt(kind, name=name, description=description, symbols=symbols)
+
+
 def last_schedule_started_at(task_id: int) -> Optional[str]:
     with get_conn() as conn:
         row = conn.execute(
@@ -1669,7 +1937,11 @@ def collect_due_tasks(now: Optional[datetime] = None) -> list[dict]:
     for row in rows:
         try:
             task_id = int(row["id"])
-            last = row["last_schedule_started_at"] if "last_schedule_started_at" in row.keys() else None
+            last = (
+                row["last_schedule_started_at"]
+                if "last_schedule_started_at" in row.keys()
+                else None
+            )
             nxt = next_run_for(row, last, now=now)
             if nxt is not None and now >= nxt:
                 due.append({"id": task_id, "user_id": int(row["user_id"] or 0)})

@@ -31,14 +31,21 @@ os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
 
 def setUpModule():
+    global _orchestrator_patch
     os.environ["DB_PATH"] = _db.name
     os.environ["MYFUND_ARTIFACTS_ROOT"] = _artifacts
     os.environ["MYFUND_TASKS_ROOT"] = _tasks
     os.environ["MYFUND_AGIM_ENABLED"] = "0"
     os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
+    _orchestrator_patch = patch(
+        "app.automation_orchestrator.run_orchestrated_agent_phase",
+        side_effect=_test_orchestrated_phase,
+    )
+    _orchestrator_patch.start()
 
 
 def tearDownModule():
+    _orchestrator_patch.stop()
     if _prev_db is None:
         os.environ.pop("DB_PATH", None)
     else:
@@ -110,6 +117,26 @@ def _pkg(tmpdir, **extra):
     body.update(extra)
     body["_dir"] = str(tmpdir)
     return body
+
+
+def _test_orchestrated_phase(
+    task, pkg, _run_root, prompt, user_id, context, *, invoke, **_kwargs
+):
+    """Explicit orchestrator double; test fixtures never trigger legacy fallback."""
+    from app.scripts_runner import _executor_allowlist
+
+    result = invoke(
+        prompt,
+        role=str(pkg.get("harness_role") or "executor"),
+        user_id=user_id,
+        context=context,
+        tools_allowlist=_executor_allowlist(pkg, task),
+    )
+    if isinstance(result, dict):
+        result = dict(result)
+        result.setdefault("final_action", "accept" if result.get("ok") else "fail")
+        result.setdefault("orchestration", {"state": "test_double"})
+    return result
 
 
 class LoadTaskPackageTests(unittest.TestCase):
@@ -697,6 +724,13 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
     def setUpClass(cls):
         init_db()
 
+    def setUp(self):
+        # 9001-9003 是纯分支测试 ID，不存在真实 automation_task 行；生产租约
+        # 对缺失行必须 fail-closed，因此夹具显式声明已取得租约。
+        lease = patch("app.automation_runner.try_acquire_task", return_value=True)
+        lease.start()
+        self.addCleanup(lease.stop)
+
     @patch("app.scripts_runner.run_task_with_scripts")
     def test_package_exists_uses_new_path(self, mock_new):
         mock_new.return_value = {
@@ -719,11 +753,13 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
     @patch("app.automation_runner._insert_run", return_value=77)
     @patch("app.automation_runner._load_task")
     @patch("app.scripts_runner.load_task_package", return_value=None)
-    def test_no_package_keeps_old_path(
+    def test_no_package_uses_explicit_orchestrator_double(
         self, _pkg, mock_task, mock_ins, mock_notify, mock_ask
     ):
         mock_task.return_value = _task(tid=9002, task_type="W2_WATCH_REASON")
-        long_answer = "# 结论\n" + ("旧路径分析正文足够长，用于通过产物有效性检查。\n" * 20)
+        long_answer = "# 结论\n" + (
+            "统一编排测试正文足够长，用于通过产物有效性检查。\n" * 20
+        )
         mock_ask.return_value = {
             "ok": True,
             "answer": long_answer,

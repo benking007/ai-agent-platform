@@ -31,13 +31,20 @@ os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 
 
 def setUpModule():
+    global _orchestrator_patch
     os.environ["DB_PATH"] = _db.name
     os.environ["MYFUND_ARTIFACTS_ROOT"] = _artifacts
     os.environ["MYFUND_AGIM_ENABLED"] = "0"
     os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
+    _orchestrator_patch = patch(
+        "app.automation_orchestrator.run_orchestrated_agent_phase",
+        side_effect=_test_orchestrated_phase,
+    )
+    _orchestrator_patch.start()
 
 
 def tearDownModule():
+    _orchestrator_patch.stop()
     if _prev_db is None:
         os.environ.pop("DB_PATH", None)
     else:
@@ -89,6 +96,26 @@ def _ok_result(answer="# 报告\n正文"):
 
 def _fail_result(error="x"):
     return {"ok": False, "answer": "", "error": error, "model": "flash", "usage": None}
+
+
+def _test_orchestrated_phase(
+    task, pkg, _run_root, prompt, user_id, context, *, invoke, **_kwargs
+):
+    """Explicit orchestrator double; production no longer falls back to invoke."""
+    from app.scripts_runner import _executor_allowlist
+
+    result = invoke(
+        prompt,
+        role=str(pkg.get("harness_role") or "executor"),
+        user_id=user_id,
+        context=context,
+        tools_allowlist=_executor_allowlist(pkg, task),
+    )
+    if isinstance(result, dict):
+        result = dict(result)
+        result.setdefault("final_action", "accept" if result.get("ok") else "fail")
+        result.setdefault("orchestration", {"state": "test_double"})
+    return result
 
 
 class NextRunForTests(unittest.TestCase):
@@ -659,6 +686,19 @@ class AutomationApiTests(unittest.TestCase):
                 timeout_sec=30,
             )
             self.assertEqual(captured[-1]["max_iter"], 100)
+            from dataclasses import replace
+
+            from app.automation_config import AutomationEngineConfig
+
+            child_config = replace(
+                AutomationEngineConfig.defaults(), child_max_rounds=14
+            )
+            with patch(
+                "app.automation_config.get_automation_config",
+                return_value=child_config,
+            ):
+                invoke_agent("child", role="automation_child", max_iter=6)
+            self.assertEqual(captured[-1]["max_iter"], 14)
 
     def test_invoke_agent_timeout_fails_run_and_releases_lock(self):
         from dataclasses import replace

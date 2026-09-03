@@ -8,6 +8,7 @@ import json
 import logging
 import mimetypes
 import re
+import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -29,6 +30,7 @@ from .agent_prompts import (
 )
 from .agent_tools import (
     TOOL_REGISTRY,
+    bind_tool_context_args,
     openai_tools,
     register_ifund_mcp,
     register_user_data_mcp,
@@ -123,6 +125,13 @@ TRUNCATED_OUTPUT_INSTRUCTION = (
     "不要再调用任何工具，也不要描述计划或过程。"
 )
 CANCELLED_NOTICE = "[已取消] 墙钟超时，本轮剩余工具未执行。"
+GRACEFUL_STOP_NOTICE = "[停止派发] 已收到收尾信号，本轮不再执行新工具。"
+CHILD_GRACEFUL_FINALIZE_INSTRUCTION = (
+    "已收到父编排的停止/软截止信号。不要调用任何工具；请立即基于已经取得的证据"
+    "输出当前最佳 result.json。保留已完成事实，未完成项写入 gaps/errors，禁止编造。"
+)
+CHILD_SOFT_TIMEOUT_SEC = 75.0
+CHILD_HARD_TIMEOUT_SEC = 90.0
 # fin-data / 外部数据源连接级故障标记（用于上游不可达独立计数，不依赖结果签名）
 UPSTREAM_DOWN_MARKERS = (
     "fin-data 上游不可达",
@@ -304,6 +313,112 @@ class AgentResult:
     # 兼容 automation_runner 的运行观测；运行时不再统计取数次数，始终使用默认值 0。
     fetch_calls: int = 0
     llm_round_ms: list[float] = field(default_factory=list)
+
+
+class ChildExecutionRegistry:
+    """Thread-safe registry for every child-owned task/thread.
+
+    Threads are cooperatively stopped through their registered event; asyncio
+    tasks are cancelled on their owning loop.  The parent orchestrator can keep
+    one registry per run and call :meth:`cancel_all` during hard shutdown.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._tasks: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Task]] = {}
+        self._threads: dict[int, tuple[threading.Thread, Any]] = {}
+
+    def register_task(self, task: asyncio.Task) -> asyncio.Task:
+        with self._lock:
+            self._tasks[id(task)] = (task.get_loop(), task)
+        return task
+
+    def unregister_task(self, task: asyncio.Task | None) -> None:
+        if task is None:
+            return
+        with self._lock:
+            self._tasks.pop(id(task), None)
+
+    def register_thread(
+        self,
+        thread: threading.Thread,
+        stop_event: Any = None,
+    ) -> threading.Thread:
+        with self._lock:
+            self._threads[id(thread)] = (thread, stop_event)
+        return thread
+
+    def unregister_thread(self, thread: threading.Thread | None) -> None:
+        if thread is None:
+            return
+        with self._lock:
+            self._threads.pop(id(thread), None)
+
+    def cancel_all(self, *, join_timeout: float = 0.0) -> dict[str, int]:
+        with self._lock:
+            tasks = list(self._tasks.values())
+            threads = list(self._threads.values())
+        for _thread, stop_event in threads:
+            setter = getattr(stop_event, "set", None)
+            if callable(setter):
+                setter()
+        for loop, task in tasks:
+            if task.done():
+                continue
+            try:
+                if loop.is_running():
+                    loop.call_soon_threadsafe(task.cancel)
+                else:
+                    task.cancel()
+            except Exception:
+                logger.debug("cancel registered child task failed", exc_info=True)
+        if join_timeout > 0:
+            deadline = time.monotonic() + float(join_timeout)
+            current = threading.current_thread()
+            for thread, _stop_event in threads:
+                if thread is current or not thread.is_alive():
+                    continue
+                thread.join(max(0.0, deadline - time.monotonic()))
+        return self.snapshot()
+
+    def snapshot(self) -> dict[str, int]:
+        with self._lock:
+            tasks = [task for _loop, task in self._tasks.values() if not task.done()]
+            threads = [thread for thread, _event in self._threads.values() if thread.is_alive()]
+        return {"active_tasks": len(tasks), "active_threads": len(threads)}
+
+
+def ensure_child_execution_registry(context: dict | None) -> ChildExecutionRegistry:
+    if not isinstance(context, dict):
+        return ChildExecutionRegistry()
+    current = context.get("_child_execution_registry")
+    if isinstance(current, ChildExecutionRegistry):
+        return current
+    registry = ChildExecutionRegistry()
+    context["_child_execution_registry"] = registry
+    return registry
+
+
+def register_child_thread(
+    context: dict,
+    thread: threading.Thread,
+    stop_event: Any = None,
+) -> threading.Thread:
+    """Register a child worker thread so parent hard-cancel can stop/join it."""
+    return ensure_child_execution_registry(context).register_thread(thread, stop_event)
+
+
+def cancel_registered_child_executions(
+    context_or_registry: dict | ChildExecutionRegistry,
+    *,
+    join_timeout: float = 0.0,
+) -> dict[str, int]:
+    registry = (
+        context_or_registry
+        if isinstance(context_or_registry, ChildExecutionRegistry)
+        else ensure_child_execution_registry(context_or_registry)
+    )
+    return registry.cancel_all(join_timeout=join_timeout)
 
 
 def load_agents_constraints(role: str) -> str:
@@ -597,6 +712,33 @@ def _prepare_history(history: list[dict] | None) -> list[dict[str, str]]:
 
 def _is_tool_call_assistant(message: dict[str, Any]) -> bool:
     return message.get("role") == "assistant" and bool(message.get("tool_calls"))
+
+
+def _child_json_object(text: Any) -> dict | None:
+    """子 Agent 契约 JSON 解析：容忍代码围栏/前后缀，失败返回 None。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    candidates = [raw]
+    if raw.startswith("```"):
+        lines = raw.splitlines()
+        if lines and lines[0].startswith("```"):
+            body = "\n".join(lines[1:])
+            if body.rstrip().endswith("```"):
+                body = body.rstrip()[:-3]
+            candidates.insert(0, body)
+    first = raw.find("{")
+    if first > 0:
+        candidates.append(raw[first:])
+    import json as _json
+    for candidate in candidates:
+        try:
+            parsed = _json.loads(candidate.lstrip())
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            continue
+    return None
 
 
 def _is_compress_summary(message: dict[str, Any]) -> bool:
@@ -1020,9 +1162,7 @@ async def _run_handler(
     spec = TOOL_REGISTRY.get(name)
     if spec is None:
         return f"未知工具: {name}", None
-    call_args = dict(arguments)
-    if context and context.get("user_id") is not None:
-        call_args["_user_id"] = context["user_id"]
+    call_args = bind_tool_context_args(name, arguments, context)
     try:
         result = await spec.handler(call_args)
         return ("" if result is None else str(result)), (spec.icon or None)
@@ -1240,14 +1380,286 @@ def _cancel_requested(context: dict | None) -> bool:
     return bool(is_set()) if callable(is_set) else False
 
 
-def _bind_agent_task(context: dict | None) -> None:
+def _event_requested(context: dict | None, *keys: str) -> bool:
+    for key in keys:
+        event = (context or {}).get(key)
+        is_set = getattr(event, "is_set", None)
+        if callable(is_set) and bool(is_set()):
+            return True
+    return False
+
+
+def _deadline_remaining(context: dict | None, key: str) -> float | None:
+    raw = (context or {}).get(key)
+    if raw is None:
+        return None
+    try:
+        return float(raw) - time.monotonic()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _graceful_stop_requested(context: dict | None) -> bool:
+    if _event_requested(
+        context,
+        "_graceful_stop_event",
+        "_soft_stop_event",
+        "_stop_event",
+    ):
+        return True
+    if (
+        str((context or {}).get("_agent_role") or "") == "automation_child"
+        and _cancel_requested(context)
+    ):
+        # For a child, an externally-set event is a cooperative stop request.
+        # Absolute cancellation is delivered by task.cancel()/hard deadline.
+        return True
+    remaining = _deadline_remaining(context, "_soft_deadline_monotonic")
+    return remaining is not None and remaining <= 0
+
+
+def _bounded_timeout(
+    context: dict | None,
+    cap: float,
+    *,
+    include_soft: bool,
+) -> float:
+    values = [max(0.0, float(cap))]
+    hard = _deadline_remaining(context, "_hard_deadline_monotonic")
+    if hard is not None:
+        values.append(max(0.0, hard))
+    if include_soft:
+        soft = _deadline_remaining(context, "_soft_deadline_monotonic")
+        if soft is not None:
+            values.append(max(0.0, soft))
+    return min(values)
+
+
+def _observation_checkpoint(context: dict | None, event: str, **payload: Any) -> None:
+    sink = (context or {}).get("_observation_sink")
+    if sink is None:
+        return
+    item = {"event": event, "at_monotonic": time.monotonic(), **payload}
+    try:
+        checkpoint = getattr(sink, "checkpoint", None)
+        if callable(checkpoint):
+            checkpoint(item)
+        elif callable(sink):
+            sink(item)
+        elif isinstance(sink, dict):
+            sink.setdefault("events", []).append(item)
+            sink["last_checkpoint"] = item
+    except Exception:
+        logger.debug("child observation checkpoint failed", exc_info=True)
+
+
+async def _await_registered(
+    awaitable,
+    *,
+    timeout: float,
+    context: dict | None,
+):
+    if timeout <= 0:
+        close = getattr(awaitable, "close", None)
+        if callable(close):
+            close()
+        raise asyncio.TimeoutError
+    task = asyncio.create_task(awaitable)
+    registry = ensure_child_execution_registry(context)
+    registry.register_task(task)
+    try:
+        return await asyncio.wait_for(task, timeout=timeout)
+    finally:
+        registry.unregister_task(task)
+
+
+def _prepare_orchestration_context(role_key: str, context: dict | None) -> None:
+    if not isinstance(context, dict):
+        if role_key == "automation_child":
+            raise AgentError("automation_child 缺少绑定的 child workspace 上下文")
+        return
+    context["_agent_role"] = role_key
+    if role_key not in {"automation_child", "automation_parent"}:
+        return
+    context["_orchestration_context"] = True
+    registry = ensure_child_execution_registry(context)
+    run_root = context.get("_run_workspace")
+    if role_key == "automation_parent":
+        parent_root = context.get("_parent_run_workspace") or run_root
+        if parent_root:
+            try:
+                from .run_workspace import run_identity, validate_run_workspace_root
+
+                identity = run_identity(parent_root)
+                for key in ("user_id", "task_id", "run_id"):
+                    current = context.get(key)
+                    if current is not None and str(current) != identity[key]:
+                        raise AgentError(
+                            f"automation_parent {key} 与 parent root 不匹配"
+                        )
+                    context[key] = identity[key]
+                validated = validate_run_workspace_root(
+                    parent_root,
+                    user_id=identity["user_id"],
+                    task_id=identity["task_id"],
+                    run_id=identity["run_id"],
+                    allow_child=False,
+                    require_canonical=True,
+                )
+                context["_parent_run_workspace"] = str(validated)
+                context["_run_workspace"] = str(validated)
+            except AgentError:
+                raise
+            except Exception as exc:
+                raise AgentError(
+                    f"automation_parent workspace 校验失败: {exc}"
+                ) from exc
+        return
+    if not run_root:
+        raise AgentError("automation_child 缺少绑定的 child workspace")
+    try:
+        from .run_workspace import mark_child_started, run_identity
+
+        identity = run_identity(run_root)
+        for key in ("user_id", "task_id", "run_id"):
+            current = context.get(key)
+            if current is not None and str(current) != identity[key]:
+                raise AgentError(f"automation_child {key} 与 child root 不匹配")
+            context[key] = identity[key]
+        mark_child_started(
+            run_root,
+            user_id=identity["user_id"],
+            task_id=identity["task_id"],
+            run_id=identity["run_id"],
+        )
+        expected_parent = str(Path(run_root).expanduser().resolve().parents[2])
+        supplied_parent = context.get("_parent_run_workspace")
+        if supplied_parent and str(Path(supplied_parent).expanduser().resolve()) != expected_parent:
+            raise AgentError("automation_child parent root 与 child root 不匹配")
+        context["_parent_run_workspace"] = expected_parent
+    except AgentError:
+        raise
+    except Exception as exc:
+        raise AgentError(f"automation_child workspace 校验失败: {exc}") from exc
+
+    values = context.get("_automation_config")
+    values = values if isinstance(values, dict) else {}
+    now = time.monotonic()
+    try:
+        soft_sec = float(
+            values.get(
+                "child_soft_timeout_sec",
+                values.get("child_timeout_soft", CHILD_SOFT_TIMEOUT_SEC),
+            )
+        )
+        hard_sec = float(
+            values.get(
+                "child_hard_timeout_sec",
+                values.get("child_timeout_hard", CHILD_HARD_TIMEOUT_SEC),
+            )
+        )
+    except (TypeError, ValueError, OverflowError):
+        soft_sec, hard_sec = CHILD_SOFT_TIMEOUT_SEC, CHILD_HARD_TIMEOUT_SEC
+    context.setdefault(
+        "_soft_deadline_monotonic",
+        context.get("_child_soft_deadline_monotonic", now + max(0.001, soft_sec)),
+    )
+    context.setdefault(
+        "_hard_deadline_monotonic",
+        context.get(
+            "_child_hard_deadline_monotonic",
+            context.get(
+                "_automation_deadline_monotonic",
+                now + max(0.001, hard_sec),
+            ),
+        ),
+    )
+    try:
+        if float(context["_soft_deadline_monotonic"]) >= float(
+            context["_hard_deadline_monotonic"]
+        ):
+            raise AgentError("automation_child soft deadline 必须早于 hard deadline")
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise AgentError("automation_child deadline 非法") from exc
+    agent_thread = threading.current_thread()
+    registry.register_thread(agent_thread, context.get("_cancel_event"))
+    context["_agent_thread"] = agent_thread
+
+
+def _persist_child_agent_result(
+    context: dict | None,
+    result: AgentResult,
+) -> None:
+    if not isinstance(context, dict) or context.get("_agent_role") != "automation_child":
+        return
+    if context.get("_child_result_written"):
+        return
+    answer = str(result.answer or "")
+    status = "success"
+    if result.error:
+        if result.finish_reason == "hard_timeout":
+            status = "timeout"
+        elif result.finish_reason == "cancelled":
+            status = "cancelled"
+        else:
+            status = "failed"
+    else:
+        try:
+            parsed = json.loads(answer)
+        except (TypeError, ValueError):
+            parsed = None
+        model_status = parsed.get("status") if isinstance(parsed, dict) else None
+        if model_status in {"success", "partial"}:
+            status = model_status
+    runtime = {
+        "tool_names": list(result.tool_calls),
+        "llm_round_ms": list(result.llm_round_ms),
+        "usage": dict(result.usage),
+    }
+    try:
+        from .run_workspace import write_child_result
+
+        dest = write_child_result(
+            context["_run_workspace"],
+            answer or None,
+            status=status,
+            finish_reason=result.finish_reason,
+            runtime=runtime,
+            error=result.error,
+            user_id=context.get("user_id"),
+            task_id=context.get("task_id"),
+            run_id=context.get("run_id"),
+        )
+        context["_child_result_written"] = str(dest)
+    except Exception as exc:
+        logger.exception("persist automation child terminal failed")
+        _observation_checkpoint(context, "persist_failed", error=str(exc)[:500])
+
+
+def _bind_agent_task(context: dict | None) -> asyncio.Task | None:
     """把当前 asyncio.Task 挂到 context，供墙钟超时线程 call_soon_threadsafe 取消。"""
     if context is None:
-        return
+        return None
     try:
-        context["_agent_task"] = asyncio.current_task()
+        task = asyncio.current_task()
+        context["_agent_task"] = task
+        if task is not None:
+            ensure_child_execution_registry(context).register_task(task)
+        return task
     except Exception:
+        return None
+
+
+def _unbind_agent_task(context: dict | None, task: asyncio.Task | None) -> None:
+    if not isinstance(context, dict):
         return
+    registry = context.get("_child_execution_registry")
+    if isinstance(registry, ChildExecutionRegistry):
+        registry.unregister_task(task)
+        registry.unregister_thread(context.get("_agent_thread"))
+    if task is not None and context.get("_agent_task") is task:
+        context.pop("_agent_task", None)
+    context.pop("_agent_thread", None)
 
 
 async def run_agent(
@@ -1284,6 +1696,33 @@ async def run_agent(
     effective_key = (backend_key or "pro").strip() or "pro"
     resolved_images = extract_image_paths(user_prompt, image_paths)
 
+    try:
+        _prepare_orchestration_context(role_key, context)
+    except AgentError as exc:
+        failed = _failed_result(
+            events,
+            usage,
+            tool_names,
+            exc.message,
+            "workspace",
+            on_event=on_event,
+        )
+        _persist_child_agent_result(context, failed)
+        _unbind_agent_task(context, None)
+        return failed
+
+    if role_key == "automation_parent":
+        parent_stage = str(mode or "plan").strip().lower()
+        tools_allowlist = (
+            []
+            if parent_stage in {"plan", "planning", "decompose", ""}
+            else ["read_child_result"]
+        )
+    elif role_key == "automation_child" and tools_allowlist is not None:
+        tools_allowlist = [
+            name for name in tools_allowlist if name != "read_child_result"
+        ]
+
     if resolved_images or _IMAGE_MARKER_RE.search(user_prompt or ""):
         effective_key = "vision"
 
@@ -1319,8 +1758,15 @@ async def run_agent(
     # 显式传参优先；None 时按「model 表字段（可配）→ _output_cap 默认值」兜底，
     # 不让 chat_completion 收到 None（避免 API 端静默默认 4096）
     max_tokens = max_tokens if max_tokens is not None else _resolve_max_tokens(effective_key)
-    max_rounds = max(1, int(max_iter))
     automation_values = (context or {}).get("_automation_config")
+    max_rounds = max(1, int(max_iter))
+    if role_key == "automation_child" and isinstance(automation_values, dict):
+        try:
+            max_rounds = max(
+                4, int(automation_values.get("child_max_rounds", max_rounds))
+            )
+        except (TypeError, ValueError, OverflowError):
+            max_rounds = max(4, max_rounds)
     timeout_fallback = 60.0
     if isinstance(automation_values, dict):
         try:
@@ -1365,13 +1811,18 @@ async def run_agent(
     finalization_attempted = False
     llm_round_ms: list[float] = []
     tool_output_sequence = 0
+    material_previews: list[str] = []
+
+    def _clean_runtime_answer(value: str) -> str:
+        text = str(value or "").strip()
+        return text if role_key == "automation_child" else clean_answer(text)
 
     def _pack_result(
         answer: str,
         finish_reason: str,
         error: str | None = None,
     ) -> AgentResult:
-        return AgentResult(
+        packed = AgentResult(
             answer=answer,
             events=events,
             usage=usage,
@@ -1380,9 +1831,18 @@ async def run_agent(
             error=error,
             llm_round_ms=list(llm_round_ms),
         )
+        _observation_checkpoint(
+            context,
+            "finished",
+            finish_reason=finish_reason,
+            tool_names=list(tool_names),
+            usage=dict(usage),
+        )
+        _persist_child_agent_result(context, packed)
+        return packed
 
     def _fail(message: str, finish_reason: str) -> AgentResult:
-        return _failed_result(
+        failed = _failed_result(
             events,
             usage,
             tool_names,
@@ -1391,15 +1851,90 @@ async def run_agent(
             on_event=on_event,
             llm_round_ms=llm_round_ms,
         )
+        _observation_checkpoint(
+            context,
+            "failed",
+            finish_reason=finish_reason,
+            error=message[:500],
+            tool_names=list(tool_names),
+            usage=dict(usage),
+        )
+        _persist_child_agent_result(context, failed)
+        return failed
 
-    async def _run_finalization_round() -> tuple[str, str, str, str | None]:
+    def _child_partial_answer(reason: str, final_content: str = "") -> str:
+        assignment = (context or {}).get("_automation_assignment")
+        assignment = assignment if isinstance(assignment, dict) else {}
+        required = [
+            str(item)
+            for item in assignment.get("required_dimensions") or ["task_result"]
+            if str(item)
+        ][:32]
+        targets = [
+            str(item)
+            for item in assignment.get("target_gap_ids") or ["runtime:max_iter"]
+            if str(item)
+        ][:16]
+        if not required:
+            required = ["task_result"]
+        if not targets:
+            targets = ["runtime:max_iter"]
+        material = list(material_previews[-4:])
+        tail = re.sub(r"\s+", " ", str(final_content or "")).strip()[:240]
+        if tail:
+            material.append(tail)
+        summary = "轮次耗尽，已保留现有工具材料"
+        if tool_names:
+            summary += "；已调用：" + ", ".join(dict.fromkeys(tool_names))[:240]
+        if material:
+            summary += "；材料摘要：" + " | ".join(material)
+        summary = summary[:1000]
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "status": "partial",
+                "coverage": {
+                    "required_dimensions": required,
+                    "covered_dimensions": [],
+                    "missing_dimensions": required,
+                    "score": 0.0,
+                },
+                "facts": [],
+                "calculations": [],
+                "gaps": [
+                    {
+                        "id": targets[0],
+                        "dimension": required[0],
+                        "description": str(reason or "子 Agent 轮次耗尽")[:500],
+                        "severity": "blocking",
+                        "retryable": True,
+                        "attempted_request_hashes": [],
+                    }
+                ],
+                "errors": [
+                    {
+                        "code": "MAX_ITER_INCOMPLETE",
+                        "phase": "runtime",
+                        "message": str(reason or "子 Agent 轮次耗尽")[:500],
+                        "retryable": True,
+                    }
+                ],
+                "summary": summary,
+                "runtime": {},
+            },
+            ensure_ascii=False,
+        )
+
+    async def _run_finalization_round(
+        instruction: str | None = None,
+    ) -> tuple[str, str, str, str | None]:
         """轮次耗尽后只请求一次最终正文，不执行该轮返回的工具调用。"""
-        final_instruction = (
+        final_instruction = instruction or (
             "当前已达到工具调用轮次上限。请现在直接输出最终报告正文，"
             "基于已有信息给出结论、建议和风险；不要调用任何工具，"
             "不要描述计划、过程或下一步动作。"
         )
-        if _cancel_requested(context):
+        if _cancel_requested(context) and role_key != "automation_child":
             return PROTOCOL_ERROR, "", "cancelled", "执行已取消（墙钟超时）"
         uid = (context or {}).get("user_id")
         if uid is not None:
@@ -1410,8 +1945,15 @@ async def run_agent(
         messages.append({"role": "system", "content": final_instruction})
         _manage_run_context()
         llm_started = time.monotonic()
+        final_timeout = _bounded_timeout(
+            context,
+            single_llm_timeout,
+            include_soft=False,
+        )
+        if final_timeout <= 0:
+            return PROTOCOL_ERROR, "", "hard_timeout", "子 Agent 已到硬截止"
         try:
-            resp = await asyncio.wait_for(
+            resp = await _await_registered(
                 chat_completion(
                     effective_key,
                     messages,
@@ -1419,20 +1961,36 @@ async def run_agent(
                     tools=None,
                     max_tokens=max_tokens,
                 ),
-                timeout=single_llm_timeout,
+                timeout=final_timeout,
+                context=context,
             )
         except asyncio.TimeoutError:
             llm_round_ms.append(round((time.monotonic() - llm_started) * 1000, 1))
+            _observation_checkpoint(
+                context,
+                "llm_timeout",
+                phase="finalization",
+                elapsed_ms=llm_round_ms[-1],
+            )
             return (
                 TRUNCATED,
                 "",
-                "length",
-                f"单轮 LLM 超时（>{single_llm_timeout:g} 秒）",
+                "hard_timeout"
+                if _bounded_timeout(context, 1.0, include_soft=False) <= 0
+                else "length",
+                f"收尾 LLM 超时（>{final_timeout:g} 秒）",
             )
         llm_round_ms.append(round((time.monotonic() - llm_started) * 1000, 1))
         if not isinstance(resp, dict):
             return PROTOCOL_ERROR, "", "error", "chat_completion 返回非对象"
         _add_usage(usage, resp.get("usage"))
+        _observation_checkpoint(
+            context,
+            "llm_completed",
+            phase="finalization",
+            elapsed_ms=llm_round_ms[-1],
+            usage=dict(usage),
+        )
         content = str(resp.get("content") or "").strip()
         finish_reason = _normalize_finish_reason(resp.get("finish_reason"))
         raw_tool_calls = resp.get("tool_calls")
@@ -1448,6 +2006,23 @@ async def run_agent(
             finish_reason,
             None,
         )
+
+    async def _finish_gracefully(reason: str) -> AgentResult:
+        nonlocal finalization_attempted
+        if finalization_attempted:
+            return _fail("子 Agent 收尾未产出合法 result.json", "graceful_stop")
+        finalization_attempted = True
+        _observation_checkpoint(context, "soft_finalize", reason=reason)
+        kind, final_content, final_finish, final_error = await _run_finalization_round(
+            CHILD_GRACEFUL_FINALIZE_INSTRUCTION
+        )
+        if kind == FINAL and final_content:
+            answer = _clean_runtime_answer(final_content)
+            _emit(events, "answer", answer, on_event=on_event)
+            return _pack_result(answer, final_finish or "graceful_stop")
+        finish = "hard_timeout" if final_finish == "hard_timeout" else "graceful_stop"
+        detail = final_error or "子 Agent 收尾未产出合法 result.json"
+        return _fail(detail, finish)
 
     def _emit_loop_guard(
         answer: str,
@@ -1466,8 +2041,9 @@ async def run_agent(
         _emit(events, "answer", answer, on_event=on_event)
         return _pack_result(answer, LOOP_GUARD_FINISH_REASON)
 
+    bound_task: asyncio.Task | None = None
     try:
-        _bind_agent_task(context)
+        bound_task = _bind_agent_task(context)
         if role_key == "invest":
             planned = await plan_todo_items(user_prompt)
             if planned:
@@ -1481,6 +2057,8 @@ async def run_agent(
                     on_event=on_event,
                 )
         for _round in range(max_rounds):
+            if role_key == "automation_child" and _graceful_stop_requested(context):
+                return await _finish_gracefully("external_or_soft_stop")
             if _cancel_requested(context):
                 return _fail("执行已取消（墙钟超时）", "cancelled")
             uid = (context or {}).get("user_id")
@@ -1491,8 +2069,17 @@ async def run_agent(
                     return _fail("点数不足，已中止", "points")
             _manage_run_context()
             llm_started = time.monotonic()
+            round_timeout = _bounded_timeout(
+                context,
+                single_llm_timeout,
+                include_soft=role_key == "automation_child",
+            )
+            if round_timeout <= 0:
+                if role_key == "automation_child" and _graceful_stop_requested(context):
+                    return await _finish_gracefully("soft_deadline")
+                return _fail("子 Agent 已到硬截止", "hard_timeout")
             try:
-                resp = await asyncio.wait_for(
+                resp = await _await_registered(
                     chat_completion(
                         effective_key,
                         messages,
@@ -1500,7 +2087,8 @@ async def run_agent(
                         tools=tools or None,
                         max_tokens=max_tokens,
                     ),
-                    timeout=single_llm_timeout,
+                    timeout=round_timeout,
+                    context=context,
                 )
             except asyncio.TimeoutError:
                 llm_round_ms.append(
@@ -1512,6 +2100,21 @@ async def run_agent(
                     _round + 1,
                     single_llm_timeout,
                 )
+                _observation_checkpoint(
+                    context,
+                    "llm_timeout",
+                    phase="round",
+                    round=_round + 1,
+                    elapsed_ms=llm_round_ms[-1],
+                )
+                if role_key == "automation_child":
+                    hard_remaining = _deadline_remaining(
+                        context, "_hard_deadline_monotonic"
+                    )
+                    if hard_remaining is not None and hard_remaining <= 0:
+                        return _fail("子 Agent 已到硬截止", "hard_timeout")
+                    if _graceful_stop_requested(context):
+                        return await _finish_gracefully("soft_deadline")
                 # 最小侵入：首超注入收尾指令再给一轮；再超按失败轮收尾。
                 if not llm_timeout_injected:
                     llm_timeout_injected = True
@@ -1527,6 +2130,14 @@ async def run_agent(
             if not isinstance(resp, dict):
                 return _fail("chat_completion 返回非对象", "error")
             _add_usage(usage, resp.get("usage"))
+            _observation_checkpoint(
+                context,
+                "llm_completed",
+                phase="round",
+                round=_round + 1,
+                elapsed_ms=llm_round_ms[-1],
+                usage=dict(usage),
+            )
             last_content = str(resp.get("content") or "").strip()
             last_finish = _normalize_finish_reason(resp.get("finish_reason"))
             raw_tool_calls = resp.get("tool_calls")
@@ -1543,14 +2154,43 @@ async def run_agent(
             if termination != TOOL_REQUEST:
                 # 正常 stop 也必须经过过程文本检查；ask_user/proposal 的短
                 # 交互正文是既有合法收尾，不应被短文本启发式误拦。
-                plan_like = _is_plan_like_content(last_content)
+                plan_like = (
+                    False
+                    if role_key == "automation_child"
+                    else _is_plan_like_content(last_content)
+                )
                 if structured_emits and last_content:
                     plan_like = False
                 if termination == FINAL and not plan_like and last_content:
+                    if role_key == "automation_child":
+                        # 子 Agent 契约要求输出 §5.1 result.json；无工具调用时
+                        # 输出非 JSON 文本（如读文件感想/过程残留）不能当最终答案。
+                        try:
+                            _child_json_object(last_content)
+                            _ = last_content  # valid JSON — fall through as answer
+                        except Exception:
+                            if not wrapup_injected:
+                                wrapup_injected = True
+                                messages.append(
+                                    {
+                                        "role": "system",
+                                        "content": (
+                                            "你的最终输出必须是符合 §5.1 契约的单个 JSON 对象"
+                                            "（schema_version=1 的 result.json），"
+                                            "不要输出任何其他文本或过程描述；"
+                                            "未完成项写入 gaps/errors，禁止编造。"
+                                        ),
+                                    }
+                                )
+                                continue
+                            return _fail(
+                                "子 Agent 收尾未产出合法 result.json",
+                                "child_json_contract",
+                            )
                     last_final_candidate = last_content
                     last_final_finish = last_finish or "stop"
                     answer = _append_structured_emits(
-                        clean_answer(last_final_candidate),
+                        _clean_runtime_answer(last_final_candidate),
                         {"_structured_emits": structured_emits},
                     )
                     if tool_names and '{"ask_user"' not in (answer or ""):
@@ -1608,7 +2248,15 @@ async def run_agent(
             result_previews: list[str] = []
             for call in calls:
                 name = call["function"]["name"]
-                tool_names.append(name)
+                if role_key == "automation_child" and _graceful_stop_requested(context):
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "content": GRACEFUL_STOP_NOTICE,
+                        }
+                    )
+                    continue
                 cancelled = _cancel_requested(context)
                 if cancelled:
                     result_text = CANCELLED_NOTICE
@@ -1628,8 +2276,47 @@ async def run_agent(
                         }
                     )
                     continue
-                result_text, icon = await _run_handler(
-                    name, call["_args"], tools_allowlist, context
+                tool_names.append(name)
+                _observation_checkpoint(
+                    context,
+                    "tool_started",
+                    round=_round + 1,
+                    name=name,
+                )
+                if role_key == "automation_child":
+                    tool_timeout = _bounded_timeout(
+                        context,
+                        CHILD_HARD_TIMEOUT_SEC,
+                        include_soft=False,
+                    )
+                    try:
+                        result_text, icon = await _await_registered(
+                            _run_handler(
+                                name,
+                                call["_args"],
+                                tools_allowlist,
+                                context,
+                            ),
+                            timeout=tool_timeout,
+                            context=context,
+                        )
+                    except asyncio.TimeoutError:
+                        _observation_checkpoint(
+                            context,
+                            "tool_timeout",
+                            round=_round + 1,
+                            name=name,
+                        )
+                        return _fail("子 Agent 工具调用达到硬截止", "hard_timeout")
+                else:
+                    result_text, icon = await _run_handler(
+                        name, call["_args"], tools_allowlist, context
+                    )
+                _observation_checkpoint(
+                    context,
+                    "tool_completed",
+                    round=_round + 1,
+                    name=name,
                 )
                 if name in {"ask_user", "propose_task"}:
                     structured_emits.append(result_text)
@@ -1639,6 +2326,9 @@ async def run_agent(
                     name, call["_args"], result_text, seen_dedup
                 )
                 result_previews.append(_preview(result_text))
+                material_previews.append(result_previews[-1])
+                if len(material_previews) > 8:
+                    del material_previews[:-8]
                 _emit(
                     events,
                     "tool",
@@ -1652,8 +2342,9 @@ async def run_agent(
                     _emit_todo_step(events, todo_items, k, on_event)
                 message_result = _compact_series_json(result_text) or result_text
                 if (
-                    role_key == "executor"
+                    role_key in {"executor", "automation_child"}
                     and (context or {}).get("_run_workspace")
+                    and name not in {"read_run_file", "read_child_result"}
                     and len(result_text) > _tool_result_file_threshold(context)
                 ):
                     tool_output_sequence += 1
@@ -1670,6 +2361,8 @@ async def run_agent(
                         "content": message_result,
                     }
                 )
+            if role_key == "automation_child" and _graceful_stop_requested(context):
+                return await _finish_gracefully("signal_after_current_round")
             if live_round:
                 # 分类：故障（上游不可达）> 全空结果（正常业务）> 正常结果签名比对
                 non_empty_previews = [
@@ -1710,7 +2403,7 @@ async def run_agent(
                         return guard
         if last_final_candidate:
             answer = _append_structured_emits(
-                clean_answer(last_final_candidate),
+                _clean_runtime_answer(last_final_candidate),
                 {"_structured_emits": structured_emits},
             )
             if tool_names and '{"ask_user"' not in (answer or ""):
@@ -1728,12 +2421,21 @@ async def run_agent(
             if (
                 kind == FINAL
                 and final_content
-                and not _is_plan_like_content(final_content)
+                and (
+                    (
+                        role_key == "automation_child"
+                        and _child_json_object(final_content) is not None
+                    )
+                    or (
+                        role_key != "automation_child"
+                        and not _is_plan_like_content(final_content)
+                    )
+                )
             ):
                 last_final_candidate = final_content
                 last_final_finish = final_finish or "stop"
                 answer = _append_structured_emits(
-                    clean_answer(last_final_candidate),
+                    _clean_runtime_answer(last_final_candidate),
                     {"_structured_emits": structured_emits},
                 )
                 if tool_names and '{"ask_user"' not in (answer or ""):
@@ -1743,15 +2445,33 @@ async def run_agent(
             detail = "轮次耗尽且未产出有效报告"
             if final_error:
                 detail = f"{detail}：{final_error}"
+            if role_key == "automation_child":
+                answer = _child_partial_answer(detail, final_content)
+                _emit(events, "answer", answer, on_event=on_event)
+                return _pack_result(answer, "max_iter_partial")
             return _fail(detail, "max_iter")
 
+        if role_key == "automation_child":
+            answer = _child_partial_answer("轮次耗尽且未产出有效报告")
+            _emit(events, "answer", answer, on_event=on_event)
+            return _pack_result(answer, "max_iter_partial")
         return _fail("轮次耗尽且未产出有效报告", "max_iter")
     except asyncio.CancelledError:
         logger.warning("agent task cancelled role=%s (wall-clock timeout)", role_key)
+        hard_remaining = _deadline_remaining(context, "_hard_deadline_monotonic")
+        if role_key == "automation_child" and hard_remaining is not None and hard_remaining <= 0:
+            return _fail("子 Agent 已到硬截止", "hard_timeout")
         return _fail("执行已取消（墙钟超时）", "cancelled")
     except LLMError as exc:
         logger.warning("agent llm error: %s", exc)
         return _fail(str(exc), "error")
+    except Exception as exc:
+        if role_key != "automation_child":
+            raise
+        logger.exception("automation child failed unexpectedly")
+        return _fail(f"子 Agent 异常: {exc}", "error")
+    finally:
+        _unbind_agent_task(context, bound_task)
 
 
 def run_agent_sync(

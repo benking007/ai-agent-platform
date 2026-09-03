@@ -1,0 +1,869 @@
+# -*- coding: utf-8 -*-
+"""Automation parent/child orchestration contracts and failure semantics."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import tempfile
+import threading
+import time
+import unittest
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.automation_config import AutomationEngineConfig
+from app.automation_orchestrator import (
+    ObservationAccumulator,
+    TokenBudget,
+    UsageAccumulator,
+    _base_child_result,
+    _normalize_assignment,
+    _register_child_file,
+    _write_child_result,
+    collect_existing_child_results,
+    constrain_verdict,
+    create_child_workspace,
+    deterministic_gate,
+    orchestrate_async,
+    should_graceful_stop,
+)
+from app.points import aggregate_usage_by_model, billable_input_tokens
+from app.scripts_runner import _invoke_orchestrated_with_fallback
+
+
+class OrchestratorTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="orchestrator-")
+        self.root = Path(self._tmp.name)
+        (self.root / "derived").mkdir()
+        (self.root / "inputs").mkdir()
+        (self.root / "final").mkdir()
+        (self.root / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "run_id": "run-1",
+                    "task_id": "task-1",
+                    "files": {"inputs": [], "derived": [], "final": []},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _config(**changes):
+        return replace(AutomationEngineConfig.defaults(), **changes)
+
+    def _assignment(self, round_no, index, required=None, gaps=None, objective=None):
+        return _normalize_assignment(
+            {
+                "objective": objective or f"round {round_no} task {index}",
+                "required_dimensions": required or ["metric"],
+                "target_gap_ids": gaps
+                or (["initial:metric"] if round_no == 1 else ["gap_need"]),
+            },
+            round_no,
+            index,
+        )
+
+    def _result(
+        self,
+        *,
+        round_no,
+        child_no,
+        status,
+        required=None,
+        covered=None,
+        value=10.0,
+        fact=True,
+        gaps=None,
+        objective=None,
+    ):
+        assignment = self._assignment(
+            round_no,
+            child_no,
+            required=required,
+            objective=objective,
+        )
+        child_id = f"child_{child_no:02d}"
+        child_root = create_child_workspace(self.root, round_no, child_no, assignment)
+        result = _base_child_result(
+            assignment,
+            run_id="run-1",
+            round_no=round_no,
+            child_id=child_id,
+            status=status,
+        )
+        required_values = required or ["metric"]
+        covered_values = (
+            covered
+            if covered is not None
+            else (required_values if status == "success" else [])
+        )
+        result["coverage"] = {
+            "required_dimensions": required_values,
+            "covered_dimensions": covered_values,
+            "missing_dimensions": [
+                item for item in required_values if item not in covered_values
+            ],
+            "score": len(covered_values) / len(required_values),
+        }
+        if fact:
+            evidence = child_root / "derived" / "tool_outputs" / "quote.json"
+            evidence.write_text(
+                json.dumps({"data": {"value": value}}), encoding="utf-8"
+            )
+            _register_child_file(child_root, evidence, source="test")
+            result["facts"] = [
+                {
+                    "id": f"fact_{round_no}_{child_no}",
+                    "subject": "600519.SH",
+                    "metric": "metric",
+                    "value": value,
+                    "unit": "元",
+                    "as_of": "2026-09-02",
+                    "evidence_path": "derived/tool_outputs/quote.json",
+                    "evidence_locator": "/data/value",
+                    "source_type": "internal_data",
+                    "confidence": 0.9,
+                }
+            ]
+        result["gaps"] = list(gaps or [])
+        result["summary"] = f"child {child_no} {status}"
+        return _write_child_result(child_root, result)
+
+    def test_all_settled_gate_counts_five_terminal_states(self):
+        results = [
+            self._result(round_no=1, child_no=1, status="success"),
+            self._result(
+                round_no=1,
+                child_no=2,
+                status="partial",
+                required=["metric", "news"],
+                covered=["metric"],
+            ),
+            self._result(round_no=1, child_no=3, status="failed", fact=False),
+            self._result(round_no=1, child_no=4, status="timeout", fact=False),
+            self._result(round_no=1, child_no=5, status="cancelled", fact=False),
+        ]
+
+        gate = deterministic_gate(results, round_no=1, run_root=self.root)
+
+        self.assertEqual(
+            gate["terminal_counts"],
+            {
+                "cancelled": 1,
+                "failed": 1,
+                "partial": 1,
+                "success": 1,
+                "timeout": 1,
+            },
+        )
+        self.assertTrue(gate["usable"])
+        self.assertEqual(len(gate["valid_child_ids"]), 2)
+
+    def test_defaults_validation_and_stored_600_compatibility(self):
+        defaults = AutomationEngineConfig.defaults()
+        self.assertEqual(defaults.wall_timeout_sec, 800)
+        self.assertEqual(defaults.token_budget_input, 180_000)
+        self.assertEqual(defaults.token_budget_output, 24_000)
+        self.assertEqual(defaults.orchestrator_rounds, 3)
+        self.assertEqual(defaults.child_timeout_soft, 75)
+        self.assertEqual(defaults.child_timeout_hard, 90)
+        self.assertEqual(defaults.final_reserve_sec, 90)
+        self.assertEqual(defaults.child_count, 2)
+        self.assertEqual(defaults.child_max_rounds, 12)
+        self.assertEqual(
+            AutomationEngineConfig.from_payload(
+                {"wall_timeout_sec": 600}
+            ).wall_timeout_sec,
+            600,
+        )
+        with self.assertRaisesRegex(ValueError, "child_timeout_soft"):
+            AutomationEngineConfig.from_payload(
+                {"child_timeout_soft": 90, "child_timeout_hard": 90}
+            )
+
+    def test_default_fanout_runs_two_children_concurrently_and_parent_tools_are_bound(
+        self,
+    ):
+        config = self._config(
+            wall_timeout_sec=800,
+            child_timeout_soft=0.5,
+            child_timeout_hard=1.0,
+            final_reserve_sec=0.1,
+        )
+        active = {"value": 0, "maximum": 0}
+        both_started = asyncio.Event()
+        parent_calls = []
+
+        async def fake_invoke(prompt, **kwargs):
+            parent_calls.append((kwargs.get("mode"), kwargs.get("tools_allowlist")))
+            if "规划阶段" in prompt:
+                return {
+                    "ok": True,
+                    "answer": json.dumps(
+                        {
+                            "schema_version": 1,
+                            "tasks": [
+                                {
+                                    "objective": "first",
+                                    "required_dimensions": ["metric"],
+                                    "target_gap_ids": ["initial:metric"],
+                                },
+                                {
+                                    "objective": "second",
+                                    "required_dimensions": ["metric"],
+                                    "target_gap_ids": ["initial:metric"],
+                                },
+                            ],
+                        }
+                    ),
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                    "model": "m1",
+                }
+            if "评估阶段" in prompt:
+                return {
+                    "ok": True,
+                    "answer": json.dumps(
+                        {"schema_version": 1, "action": "accept", "reason": "ok"}
+                    ),
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                    "model": "m1",
+                }
+            return {
+                "ok": True,
+                "answer": "# 自动化分析报告\n\n## 结论\n\n两个子任务均已完成。",
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+                "model": "m1",
+            }
+
+        async def fake_child(assignment, round_no, child_no, **_kwargs):
+            active["value"] += 1
+            active["maximum"] = max(active["maximum"], active["value"])
+            if active["value"] == 2:
+                both_started.set()
+            await asyncio.wait_for(both_started.wait(), timeout=0.5)
+            await asyncio.sleep(0.01)
+            result = self._result(
+                round_no=round_no,
+                child_no=child_no,
+                status="success",
+                objective=str(assignment["objective"]),
+            )
+            active["value"] -= 1
+            return result
+
+        out = asyncio.run(
+            orchestrate_async(
+                {"id": 1},
+                {},
+                self.root,
+                "report",
+                1,
+                {
+                    "run_id": "run-1",
+                    "task_id": "task-1",
+                    "_automation_deadline_monotonic": time.monotonic() + 10,
+                    "_cancel_event": threading.Event(),
+                },
+                config=config,
+                invoke=fake_invoke,
+                child_runner=fake_child,
+            )
+        )
+
+        self.assertTrue(out["ok"])
+        self.assertEqual(active["maximum"], 2)
+        self.assertEqual(parent_calls[0], ("plan", []))
+        self.assertIn(("verdict", ["read_child_result"]), parent_calls)
+        self.assertIn(("synthesis", ["read_child_result"]), parent_calls)
+
+    def test_gate_rejects_stale_and_untraceable_numbers(self):
+        stale = self._result(round_no=1, child_no=1, status="success")
+        stale["facts"][0]["as_of"] = "2020-01-01"
+        stale["facts"][0]["source_type"] = "quote_realtime"
+        stale = _write_child_result(Path(stale["_child_root"]), stale)
+        mismatch = self._result(round_no=1, child_no=2, status="success")
+        mismatch["facts"][0]["value"] = 999.0
+        mismatch = _write_child_result(Path(mismatch["_child_root"]), mismatch)
+
+        gate = deterministic_gate(
+            [stale, mismatch],
+            round_no=1,
+            run_root=self.root,
+            now=datetime(2026, 9, 2, 12, tzinfo=timezone.utc),
+        )
+
+        codes = {item["code"] for item in gate["violations"]}
+        warning_codes = {item["code"] for item in gate["warnings"]}
+        self.assertIn("number_untraceable", codes)
+        self.assertIn("stale_fact", warning_codes)
+        self.assertFalse(gate["pass"])
+        self.assertTrue(any(item["retryable"] for item in gate["unresolved_gaps"]))
+
+    def test_gate_rejects_duplicate_retrieval_from_ledger(self):
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="partial",
+            covered=["metric"],
+            gaps=[
+                {
+                    "id": "gap_need",
+                    "dimension": "news",
+                    "description": "news missing",
+                    "severity": "blocking",
+                    "retryable": True,
+                    "attempted_request_hashes": ["sha256:req"],
+                }
+            ],
+        )
+        ledger = {
+            "requests": {
+                "sha256:req": {
+                    "status": "success",
+                    "attempt_count": 2,
+                }
+            }
+        }
+
+        gate = deterministic_gate([result], ledger=ledger, round_no=1)
+
+        self.assertIn(
+            "duplicate_retrieval",
+            {item["code"] for item in gate["violations"]},
+        )
+        self.assertFalse(gate["pass"])
+
+    def test_retryable_failed_child_creates_gap_and_forces_next_round(self):
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="failed",
+            fact=False,
+        )
+        result["errors"] = [
+            {
+                "code": "ORCHESTRATOR_CHILD_ERROR",
+                "message": "轮次耗尽且未产出有效报告",
+                "retryable": True,
+            }
+        ]
+        result = _write_child_result(Path(result["_child_root"]), result)
+
+        gate = deterministic_gate([result], round_no=1, run_root=self.root)
+
+        self.assertFalse(gate["usable"])
+        self.assertEqual(gate["recommended_action"], "retry")
+        self.assertEqual(gate["unresolved_gaps"][0]["gap_id"], "initial:metric")
+        self.assertTrue(gate["unresolved_gaps"][0]["retryable"])
+
+        verdict = constrain_verdict(
+            {"schema_version": 1, "action": "fail", "reason": "give up"},
+            gate,
+            round_no=1,
+            max_rounds=3,
+            completed_scopes=set(),
+            completed_gaps=set(),
+            child_count=2,
+        )
+        self.assertEqual(verdict["action"], "retry")
+        self.assertEqual(
+            verdict["retry_tasks"][0]["target_gap_ids"], ["initial:metric"]
+        )
+
+    def test_retry_requires_gate_gap_and_never_requeues_completed_scope(self):
+        gate = {
+            "pass": False,
+            "usable": True,
+            "recommended_action": "retry",
+            "valid_child_ids": ["child_01"],
+            "unresolved_gaps": [
+                {
+                    "gap_id": "gap_need",
+                    "description": "need news",
+                    "severity": "blocking",
+                    "retryable": True,
+                }
+            ],
+        }
+        invalid = constrain_verdict(
+            {
+                "schema_version": 1,
+                "action": "retry",
+                "retry_tasks": [
+                    {
+                        "objective": "retry without gap",
+                        "required_dimensions": ["news"],
+                        "target_gap_ids": ["invented_gap"],
+                    }
+                ],
+            },
+            gate,
+            round_no=1,
+            max_rounds=3,
+            completed_scopes=set(),
+            completed_gaps=set(),
+            child_count=2,
+        )
+        self.assertEqual(invalid["action"], "finalize_partial")
+
+        valid = constrain_verdict(
+            {
+                "schema_version": 1,
+                "action": "retry",
+                "retry_tasks": [
+                    {
+                        "objective": "only fill news",
+                        "required_dimensions": ["news"],
+                        "target_gap_ids": ["gap_need"],
+                    }
+                ],
+            },
+            gate,
+            round_no=1,
+            max_rounds=3,
+            completed_scopes=set(),
+            completed_gaps=set(),
+            child_count=2,
+        )
+        self.assertEqual(valid["action"], "retry")
+        self.assertEqual(valid["retry_tasks"][0]["target_gap_ids"], ["gap_need"])
+        completed_scope = valid["retry_tasks"][0]["scope_hash"]
+        rejected = constrain_verdict(
+            {
+                "schema_version": 1,
+                "action": "retry",
+                "retry_tasks": valid["retry_tasks"],
+            },
+            gate,
+            round_no=1,
+            max_rounds=3,
+            completed_scopes={completed_scope},
+            completed_gaps=set(),
+            child_count=2,
+        )
+        self.assertEqual(rejected["action"], "finalize_partial")
+
+    def test_three_rounds_exhaust_to_valid_partial_report(self):
+        config = self._config(
+            wall_timeout_sec=800,
+            orchestrator_rounds=3,
+            child_count=2,
+            child_timeout_soft=0.5,
+            child_timeout_hard=1.0,
+            final_reserve_sec=0.1,
+        )
+        verdict_calls = {"count": 0}
+
+        async def fake_invoke(prompt, **_kwargs):
+            if "规划阶段" in prompt:
+                return {
+                    "ok": True,
+                    "answer": json.dumps(
+                        {
+                            "schema_version": 1,
+                            "tasks": [
+                                {
+                                    "objective": "initial",
+                                    "required_dimensions": ["metric"],
+                                    "target_gap_ids": ["initial:metric"],
+                                }
+                            ],
+                        }
+                    ),
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                    "model": "m1",
+                }
+            if "评估阶段" in prompt:
+                verdict_calls["count"] += 1
+                return {
+                    "ok": True,
+                    "answer": json.dumps(
+                        {
+                            "schema_version": 1,
+                            "action": "retry",
+                            "reason": "still missing",
+                            "retry_tasks": [
+                                {
+                                    "objective": f"fill gap round {verdict_calls['count'] + 1}",
+                                    "required_dimensions": ["metric"],
+                                    "target_gap_ids": ["gap_need"],
+                                }
+                            ],
+                        }
+                    ),
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                    "model": "m1",
+                }
+            return {"ok": False, "answer": "", "error": "synthesis down"}
+
+        async def fake_child(assignment, round_no, child_no, **kwargs):
+            result = self._result(
+                round_no=round_no,
+                child_no=child_no,
+                status="partial",
+                required=["metric"],
+                covered=["metric"],
+                gaps=[
+                    {
+                        "id": "gap_need",
+                        "dimension": "news",
+                        "description": "still missing news",
+                        "severity": "blocking",
+                        "retryable": True,
+                        "attempted_request_hashes": [],
+                    }
+                ],
+                objective=str(assignment.get("objective")),
+            )
+            result["subtask_id"] = assignment["subtask_id"]
+            result["scope_hash"] = assignment["scope_hash"]
+            result["target_gap_ids"] = assignment["target_gap_ids"]
+            return _write_child_result(Path(result["_child_root"]), result)
+
+        out = asyncio.run(
+            orchestrate_async(
+                {"id": 1},
+                {"data_plan": {}},
+                self.root,
+                "produce a report",
+                1,
+                {
+                    "run_id": "run-1",
+                    "task_id": "task-1",
+                    "_automation_deadline_monotonic": time.monotonic() + 10,
+                    "_cancel_event": threading.Event(),
+                },
+                config=config,
+                invoke=fake_invoke,
+                child_runner=fake_child,
+            )
+        )
+
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["final_action"], "finalize_partial")
+        self.assertEqual(len(out["orchestration"]["rounds"]), 3)
+        self.assertIn("gap_need", out["warning"])
+        self.assertIn("# 自动化分析报告", out["answer"])
+
+    def test_wall_near_gracefully_uses_existing_result(self):
+        self._result(round_no=1, child_no=1, status="success")
+        config = self._config(
+            wall_timeout_sec=800,
+            orchestrator_rounds=3,
+            child_count=2,
+            child_timeout_soft=75,
+            child_timeout_hard=90,
+            final_reserve_sec=90,
+        )
+        child_called = {"value": False}
+
+        async def forbidden_child(*_args, **_kwargs):
+            child_called["value"] = True
+            raise AssertionError("wall-near run must not dispatch a child")
+
+        async def invalid_parent(*_args, **_kwargs):
+            return {"ok": False, "answer": "", "error": "parent unavailable"}
+
+        out = asyncio.run(
+            orchestrate_async(
+                {"id": 1},
+                {},
+                self.root,
+                "report",
+                1,
+                {
+                    "run_id": "run-1",
+                    "task_id": "task-1",
+                    "_automation_deadline_monotonic": time.monotonic() + 100,
+                    "_cancel_event": threading.Event(),
+                },
+                config=config,
+                invoke=invalid_parent,
+                child_runner=forbidden_child,
+            )
+        )
+
+        self.assertFalse(child_called["value"])
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["final_action"], "finalize_partial")
+        self.assertIn("共享墙钟将尽", out["warning"])
+        self.assertEqual(len(collect_existing_child_results(self.root)), 1)
+
+    def test_usage_aggregation_budget_and_cached_discount(self):
+        usage = UsageAccumulator()
+        usage.add(
+            {"input_tokens": 100, "output_tokens": 20, "cached_input_tokens": 40},
+            stage="child",
+            round_no=1,
+            child_id="r01_t01",
+            model="m1",
+        )
+        usage.add(
+            {"prompt_tokens": 200, "completion_tokens": 30, "cached_tokens": 60},
+            stage="verdict",
+            round_no=1,
+            model="m1",
+        )
+        snapshot = usage.snapshot()
+        self.assertEqual(snapshot["total"]["input_tokens"], 300)
+        self.assertEqual(snapshot["by_model"]["m1"]["cached_input_tokens"], 100)
+        self.assertEqual(snapshot["by_stage"]["child"]["calls"], 1)
+        self.assertEqual(billable_input_tokens(300, 100, 50), 250.0)
+        by_model = aggregate_usage_by_model(
+            [
+                {
+                    "model": "m1",
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 20,
+                        "cached_input_tokens": 40,
+                    },
+                },
+                {
+                    "model": "m1",
+                    "prompt_tokens": 200,
+                    "completion_tokens": 30,
+                    "cached_tokens": 60,
+                },
+            ]
+        )
+        self.assertEqual(by_model["m1"]["input_tokens"], 300)
+        self.assertEqual(by_model["m1"]["cached_input_tokens"], 100)
+
+        budget = TokenBudget(100, 50, final_input_reserve=20, final_output_reserve=10)
+        reservation = budget.reserve(60, 30)
+        self.assertIsNotNone(reservation)
+        self.assertIsNone(budget.reserve(21, 1))
+        budget.commit(reservation, {"input_tokens": 60, "output_tokens": 30})
+        final = budget.reserve(20, 20, final=True)
+        self.assertIsNotNone(final)
+
+        # A child can exceed its conservative per-call reservation without the
+        # whole run being marked over-budget while cumulative usage remains safe.
+        budget = TokenBudget(
+            180_000,
+            24_000,
+            final_input_reserve=20_000,
+            final_output_reserve=6_000,
+        )
+        reservation = budget.reserve(20_000, 4096)
+        self.assertIsNotNone(reservation)
+        budget.commit(
+            reservation,
+            {"input_tokens": 72_890, "output_tokens": 827},
+        )
+        self.assertFalse(budget.snapshot()["overrun"])
+
+    def test_graceful_stop_threshold_uses_final_reserve_plus_soft_minimum(self):
+        config = self._config(child_timeout_soft=75, final_reserve_sec=90)
+        self.assertTrue(should_graceful_stop(1000, config, now_monotonic=836))
+        self.assertFalse(should_graceful_stop(1000, config, now_monotonic=835))
+
+    def test_observation_accumulator_keeps_incremental_tools(self):
+        observations = ObservationAccumulator()
+        observations.checkpoint(child_id="child_01", tool_name="research")
+        observations.checkpoint(
+            child_id="child_01",
+            llm_round_ms=[12.5],
+            finish_reason="timeout",
+            status="timeout",
+        )
+        snapshot = observations.snapshot()
+        self.assertEqual(snapshot["tool_names"], ["research"])
+        self.assertEqual(snapshot["llm_round_ms"], [12.5])
+        self.assertEqual(
+            snapshot["child_observations"]["child_01"]["status"], "timeout"
+        )
+
+    def test_orchestration_exception_fails_closed_without_legacy_executor(self):
+        calls = []
+
+        def broken_orchestrator(*_args, **_kwargs):
+            raise RuntimeError("boom")
+
+        def legacy(prompt, **kwargs):
+            calls.append((prompt, kwargs))
+            return {"ok": True, "answer": "# 旧路径报告\n\n结论：fallback。"}
+
+        result, warning = _invoke_orchestrated_with_fallback(
+            orchestrator=broken_orchestrator,
+            invoke=legacy,
+            task={"id": 1},
+            pkg={},
+            run_root=self.root,
+            prompt="legacy prompt",
+            user_id=1,
+            context={"task_id": 1},
+            role="executor",
+            tools_allowlist=["quote_a_realtime"],
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["final_action"], "fail")
+        self.assertEqual(calls, [])
+        self.assertIn("编排层异常", warning)
+        self.assertIn("阻止旧路径回退", warning)
+
+
+
+    def test_normalize_accepts_model_json_without_identity_fields(self):
+        """模型输出 §5.1 JSON 不带身份字段（run_id/round/child_id），
+        normalize 应以系统注入身份成功收下，不判 schema 非法。"""
+        from app.automation_orchestrator import _normalize_child_payload
+
+        import time as _time
+        import tempfile
+        import pathlib
+
+        assignment = self._assignment(1, 1, required=["MA20"])
+        child_root = pathlib.Path(tempfile.mkdtemp())
+        raw = {
+            "schema_version": 1,
+            "objective": "计算 MA20",
+            "target_gap_ids": ["initial:MA20"],
+            "status": "partial",
+            "coverage": {
+                "required_dimensions": ["MA20"],
+                "covered_dimensions": ["MA20"],
+                "missing_dimensions": [],
+                "score": 1.0,
+            },
+            "facts": [{"dimension": "MA20", "value": 42.0, "as_of": "2026-09-02"}],
+            "calculations": [],
+            "gaps": [],
+            "errors": [],
+            "summary": "MA20=42.0",
+            "runtime": {"as_of": "2026-09-02", "tools_used": ["read_snapshot_file"]},
+        }
+        normalized = _normalize_child_payload(
+            {"answer": json.dumps(raw, ensure_ascii=False), "usage": {}},
+            assignment,
+            run_id="run-1",
+            round_no=1,
+            child_id="child_01",
+            child_root=child_root,
+            dispatched_at=_time.monotonic(),
+        )
+        self.assertEqual(normalized["status"], "partial")
+        self.assertEqual(normalized["run_id"], "run-1")
+        self.assertEqual(normalized["child_id"], "child_01")
+        self.assertEqual(normalized["subtask_id"], assignment["subtask_id"])
+        self.assertEqual(normalized["coverage"]["score"], 1.0)
+
+
+
+    def test_gate_accepts_doc_style_facts_and_data_gap(self):
+        """§5.1 文档型 child result（fact 描述式 + non_blocking 数据缺口）
+        应被 gate 接受为可用 partial，而不是整包拒绝。"""
+        from app.automation_orchestrator import (
+            _normalize_child_payload,
+            _result_digest,
+            deterministic_gate,
+        )
+        import time as _time
+        import tempfile
+        import pathlib
+
+        assignment = self._assignment(1, 1, required=["MA20", "止损"])
+        child_root = pathlib.Path(tempfile.mkdtemp())
+        evidence_dir = child_root / "inputs"
+        evidence_dir.mkdir(parents=True)
+        evidence = evidence_dir / "snapshot.json"
+        evidence.write_text(
+            json.dumps({"technical_summary": {"MA20": {"value": 22.1105}}}),
+            encoding="utf-8",
+        )
+        (child_root / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "run_id": "run-1",
+                    "task_id": "task-1",
+                    "files": {
+                        "inputs": [{"path": "inputs/snapshot.json"}],
+                        "derived": [],
+                        "final": [],
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        raw = {
+            "schema_version": 1,
+            "objective": "计算 MA20 并判定止损",
+            "target_gap_ids": ["initial:MA20"],
+            "status": "complete",
+            "coverage": {
+                "required_dimensions": ["MA20", "止损"],
+                "covered_dimensions": ["MA20"],
+                "missing_dimensions": ["止损"],
+                "score": 0.5,
+            },
+            "facts": [
+                {
+                    "fact": "MA20 当前值 22.1105",
+                    "value": 22.1105,
+                    "as_of": "2026-09-01",
+                    "unit": "元",
+                    "evidence_path": "inputs/snapshot.json",
+                    "evidence_locator": "technical_summary.MA20.value",
+                }
+            ],
+            "calculations": [
+                {
+                    "name": "MA20 判定",
+                    "method": "比较均线",
+                    "result": "MA20 正常",
+                    "as_of": "2026-09-01",
+                }
+            ],
+            "gaps": [
+                {
+                    "gap_id": "stop_loss_no_buy_price",
+                    "dimension": "止损",
+                    "description": "输入数据未提供买入价，无法判定止损",
+                    "severity": "medium",
+                }
+            ],
+            "errors": [],
+            "summary": "MA20 已覆盖，止损缺买入价",
+            "runtime": {"as_of": "2026-09-01"},
+        }
+        normalized = _normalize_child_payload(
+            {"answer": json.dumps(raw, ensure_ascii=False), "usage": {}},
+            assignment,
+            run_id="run-1",
+            round_no=1,
+            child_id="child_01",
+            child_root=child_root,
+            dispatched_at=_time.monotonic(),
+        )
+        # complete + 仍有 missing 维度 → 降为 partial（尽力完成≠全覆盖）
+        self.assertEqual(normalized["status"], "partial")
+        normalized.setdefault("runtime", {})["result_sha256"] = _result_digest(
+            normalized
+        )
+        normalized["_child_root"] = str(child_root)
+        gate = deterministic_gate([normalized], round_no=1)
+        self.assertTrue(gate["pass"], gate["violations"])
+        self.assertTrue(gate["usable"])
+        self.assertEqual(gate["recommended_action"], "accept")
+        non_blocking = [
+            item
+            for item in gate["unresolved_gaps"]
+            if "止损" in item["description"]
+        ]
+        self.assertTrue(non_blocking)
+        self.assertFalse(non_blocking[0]["retryable"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 import os
 import sqlite3
+from collections.abc import Iterable, Mapping
 from typing import Any, Optional
 
 from . import config
@@ -172,6 +173,44 @@ def estimate_usage_tokens_with_cache(
     normalized = normalize_usage(usage) or {}
     cached = min(input_tokens, _token_count(normalized.get("cached_input_tokens")))
     return input_tokens, output_tokens, cached
+
+
+def aggregate_usage_by_model(
+    records: Iterable[Mapping[str, Any]],
+) -> dict[str, dict[str, int]]:
+    """Aggregate parent/child usage without applying the billing discount.
+
+    Records may carry ``model`` next to a flat usage object, or expose the
+    provider fields directly.  Keeping real and cached tokens separate lets the
+    existing 50% discount be applied exactly once at charge time.
+    """
+    totals: dict[str, dict[str, int]] = {}
+    for record in records:
+        if not isinstance(record, Mapping):
+            continue
+        raw_usage = record.get("usage")
+        usage = normalize_usage(raw_usage if isinstance(raw_usage, dict) else record)
+        if usage is None:
+            continue
+        model = str(record.get("model") or "configured-default").strip()
+        model = model or "configured-default"
+        item = totals.setdefault(
+            model,
+            {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_input_tokens": 0,
+                "calls": 0,
+            },
+        )
+        item["input_tokens"] += _token_count(usage.get("input_tokens"))
+        item["output_tokens"] += _token_count(usage.get("output_tokens"))
+        item["cached_input_tokens"] += min(
+            _token_count(usage.get("input_tokens")),
+            _token_count(usage.get("cached_input_tokens")),
+        )
+        item["calls"] += max(1, _token_count(record.get("calls")))
+    return totals
 
 
 def _configured_cache_discount_percent() -> int:
