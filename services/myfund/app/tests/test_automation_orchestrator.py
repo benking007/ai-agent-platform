@@ -386,7 +386,7 @@ class OrchestratorTests(unittest.TestCase):
             verdict["retry_tasks"][0]["target_gap_ids"], ["initial:metric"]
         )
 
-    def test_retry_requires_gate_gap_and_never_requeues_completed_scope(self):
+    def test_retry_requires_gate_gap_and_changes_completed_scope(self):
         gate = {
             "pass": False,
             "usable": True,
@@ -420,7 +420,8 @@ class OrchestratorTests(unittest.TestCase):
             completed_gaps=set(),
             child_count=2,
         )
-        self.assertEqual(invalid["action"], "finalize_partial")
+        self.assertEqual(invalid["action"], "retry")
+        self.assertEqual(invalid["retry_tasks"][0]["target_gap_ids"], ["gap_need"])
 
         valid = constrain_verdict(
             {
@@ -457,7 +458,24 @@ class OrchestratorTests(unittest.TestCase):
             completed_gaps=set(),
             child_count=2,
         )
-        self.assertEqual(rejected["action"], "finalize_partial")
+        self.assertEqual(rejected["action"], "retry")
+        self.assertEqual(rejected["retry_tasks"][0]["target_gap_ids"], ["gap_need"])
+        self.assertNotEqual(rejected["retry_tasks"][0]["scope_hash"], completed_scope)
+
+        parent_tried_to_finalize = constrain_verdict(
+            {"schema_version": 1, "action": "finalize_partial"},
+            gate,
+            round_no=1,
+            max_rounds=3,
+            completed_scopes=set(),
+            completed_gaps=set(),
+            child_count=2,
+        )
+        self.assertEqual(parent_tried_to_finalize["action"], "retry")
+        self.assertEqual(
+            parent_tried_to_finalize["retry_tasks"][0]["target_gap_ids"],
+            ["gap_need"],
+        )
 
     def test_three_rounds_exhaust_to_valid_partial_report(self):
         config = self._config(

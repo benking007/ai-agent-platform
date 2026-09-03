@@ -2369,12 +2369,7 @@ def constrain_verdict(
         action = fallback
     # 没有任何 usable child 时，deterministic gate 标出的可重试运行故障
     # 不允许被 parent verdict 提前降为 fail；至少消耗一次剩余编排轮次。
-    if (
-        fallback == "retry"
-        and not gate.get("usable")
-        and round_no < max_rounds
-        and action != "retry"
-    ):
+    if fallback == "retry" and round_no < max_rounds and action != "retry":
         action = "retry"
     if action == "accept" and not gate.get("pass"):
         action = fallback
@@ -2416,8 +2411,7 @@ def constrain_verdict(
             if len(retry_tasks) >= min(4, int(child_count)):
                 break
         if not retry_tasks:
-            if not gate.get("usable"):
-                retry_tasks = _deterministic_retry_tasks()
+            retry_tasks = _deterministic_retry_tasks()
             if not retry_tasks:
                 action = "finalize_partial"
     elif action == "retry":
