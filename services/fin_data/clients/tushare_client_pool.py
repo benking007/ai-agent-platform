@@ -178,22 +178,26 @@ class _TushareClientPool:
 
         ``ttl`` lets the caller override the per-API default — e.g. a
         route serving "today's daily quote" can pass a shorter TTL during
-        trading hours.
+        trading hours. A non-positive TTL bypasses the cache entirely; this
+        is required for mutating APIs such as ``p_save`` / ``p_delete`` and
+        also permits their JSON parameters to contain unhashable lists/dicts.
         """
-        cache_key = (api_name, tuple(sorted(kwargs.items())))
         ttl_s = ttl if ttl is not None else _TTL_BY_API.get(api_name, DEFAULT_TTL_S)
 
-        # Cache hit short-circuits both rate-limit and the RPC.
         now = time.monotonic()
-        with self._cache_lock:
-            hit = self._cache.get(cache_key)
-            if hit is not None:
-                expire_ts, value = hit
-                if expire_ts > now:
-                    self._cache.move_to_end(cache_key)
-                    return value
-                # Expired — drop and fall through to refresh.
-                del self._cache[cache_key]
+        cache_key = None
+        if ttl_s > 0:
+            cache_key = (api_name, tuple(sorted(kwargs.items())))
+            # Cache hit short-circuits both rate-limit and the RPC.
+            with self._cache_lock:
+                hit = self._cache.get(cache_key)
+                if hit is not None:
+                    expire_ts, value = hit
+                    if expire_ts > now:
+                        self._cache.move_to_end(cache_key)
+                        return value
+                    # Expired — drop and fall through to refresh.
+                    del self._cache[cache_key]
 
         # Rate-limit guard. Failure is fast: don't queue, let the caller retry.
         if not self._bucket.take():
@@ -223,11 +227,12 @@ class _TushareClientPool:
                 f"tushare call failed: {api_name}: {msg}"
             ) from e
 
-        with self._cache_lock:
-            self._cache[cache_key] = (now + ttl_s, result)
-            self._cache.move_to_end(cache_key)
-            while len(self._cache) > self._cache_cap:
-                self._cache.popitem(last=False)
+        if cache_key is not None:
+            with self._cache_lock:
+                self._cache[cache_key] = (now + ttl_s, result)
+                self._cache.move_to_end(cache_key)
+                while len(self._cache) > self._cache_cap:
+                    self._cache.popitem(last=False)
         return result
 
     def health(self) -> dict:

@@ -35,6 +35,10 @@ class _FakeClient:
         self.calls.append(("boom", ()))
         raise RuntimeError("upstream tushare error")
 
+    def p_save(self, **kwargs):
+        self.calls.append(("p_save", tuple(sorted(kwargs))))
+        return [{"saved": True}]
+
 
 def _make_pool(rate_per_min: int = 1000):
     pool = tcp._TushareClientPool(rate_per_min=rate_per_min)
@@ -80,6 +84,15 @@ def test_ttl_zero_forces_refresh_each_time():
     time.sleep(0.01)
     pool.call("etf_basic", ttl=0)
     assert len(fake.calls) == 2
+
+
+def test_ttl_zero_bypasses_cache_for_unhashable_mutation_payload():
+    pool, fake = _make_pool()
+    payload = [{"ts_code": "600519.SH", "weight": 1.0}]
+    pool.call("p_save", ttl=0, portfolio=payload)
+    pool.call("p_save", ttl=0, portfolio=payload)
+    assert [name for name, _ in fake.calls] == ["p_save", "p_save"]
+    assert pool.cache_stats()["size"] == 0
 
 
 def test_unknown_api_raises_skill_unavailable():
