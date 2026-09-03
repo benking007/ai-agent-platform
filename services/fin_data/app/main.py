@@ -480,6 +480,10 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
     from routes.tushare_macro_routes import router as tushare_macro_router
     app.include_router(tushare_macro_router)
 
+    # Tushare 全量参考缺口（90 个静态白名单端点，共享既有 client pool）
+    from routes.tushare_extended_routes import router as tushare_extended_router
+    app.include_router(tushare_extended_router)
+
     # 问财宏观自然语言查询（/api/v1/macro/query）
     try:
         from routes.iwencai_macro_routes import router as iwencai_macro_router
