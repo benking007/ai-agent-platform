@@ -28,6 +28,11 @@ import httpx
 from fastapi import HTTPException
 
 from . import config
+from .fin_data_catalog import (
+    catalog_text as _fin_data_catalog_text,
+    endpoint_policy_error as _fin_data_endpoint_policy_error,
+    structured_error_text as _fin_data_structured_error_text,
+)
 from .guides_files import GUIDES, GUIDES_DIR
 from .memory import resolve_user_id, search_user_memory, upsert_user_memory
 from .proxy import _proxy_get, _to_xtick_symbol
@@ -138,18 +143,18 @@ def bind_tool_context_args(
     """Drop model-supplied private keys, then overlay trusted runtime context."""
     source = arguments if isinstance(arguments, dict) else {}
     ctx = context if isinstance(context, dict) else {}
-    # Direct internal calls historically pass hidden keys without a runtime
-    # context.  Once a context exists, arguments are model-controlled and all
-    # private keys must be replaced by the trusted values below.
-    args = (
-        {
-            str(key): value
-            for key, value in source.items()
-            if not str(key).startswith("_")
-        }
-        if ctx
-        else dict(source)
-    )
+    # Policy-bearing keys are trusted-context-only.  Other legacy private keys
+    # remain available to context-free internal callers, but a real runtime
+    # context still replaces the entire private namespace.
+    policy_private = {"_agent_role", "_automation_tool_groups", "_automation_config"}
+    args = {
+        str(key): value
+        for key, value in source.items()
+        if (
+            not str(key).startswith("_")
+            or (not ctx and str(key) not in policy_private)
+        )
+    }
     if ctx.get("user_id") is not None:
         args["_user_id"] = ctx["user_id"]
     if ctx.get("task_id") is not None:
@@ -161,6 +166,14 @@ def bind_tool_context_args(
     if ctx.get("_orchestration_context"):
         args["_orchestration_context"] = True
     role = str(ctx.get("_agent_role") or "").strip().lower()
+    if role:
+        args["_agent_role"] = role
+    if role in {"automation_child", "executor"}:
+        automation_config = ctx.get("_automation_config")
+        if isinstance(automation_config, dict):
+            tool_groups = automation_config.get("tool_groups")
+            if isinstance(tool_groups, dict):
+                args["_automation_tool_groups"] = dict(tool_groups)
     if (
         name == "read_child_result"
         and ctx.get("_parent_run_workspace")
@@ -1400,7 +1413,7 @@ _FIN_DATA_ALLOWED_PREFIXES = ("/api/v1/",)
 
 
 def validate_fin_data_path(path: str) -> str | None:
-    """仅允许 GET 只读：/api/ 开头、/api/v1/ 前缀，拒绝写操作路径。"""
+    """Validate the generic query's path syntax before catalogue membership."""
     p = (path or "").strip()
     if not p.startswith("/api/"):
         return "参数错误: path 必须以 /api/ 开头"
@@ -1410,6 +1423,8 @@ def validate_fin_data_path(path: str) -> str | None:
         return "参数错误: path 非法"
     if any(ch.isspace() for ch in p):
         return "参数错误: path 含非法空白"
+    if "?" in p or "#" in p:
+        return "参数错误: path 不得带 query/fragment，请把查询参数放入 params"
     if _FIN_DATA_WRITEISH.search(p):
         return "参数错误: 禁止写操作路径（仅支持 GET 只读）"
     return None
@@ -1713,11 +1728,68 @@ async def _h_fin_data_query(args: dict) -> str:
         return _err("缺少 path：如 /api/v1/composite/stock-dossier")
     err = validate_fin_data_path(path)
     if err:
-        return _err(err)
+        return _fin_data_structured_error_text(
+            {
+                "ok": False,
+                "error": "fin_data_invalid_path",
+                "status": 400,
+                "message": err,
+                "hint": "先调用 fin_data_catalog 获取精确 GET 路径；查询参数放入 params。",
+            }
+        )
     parsed = parse_fin_data_params(args.get("params"))
     if isinstance(parsed, str):
         return _err(parsed)
-    return await _fin_text(path, parsed, extra={"source": path})
+    tool_groups = args.get("_automation_tool_groups")
+    role = str(args.get("_agent_role") or "").strip().lower()
+    policy_error = _fin_data_endpoint_policy_error(
+        path,
+        automation_role=role,
+        automation_tool_groups=tool_groups if isinstance(tool_groups, dict) else None,
+    )
+    if policy_error:
+        return _fin_data_structured_error_text(policy_error)
+    try:
+        data = await _fin_get(path, parsed)
+    except HTTPException as exc:
+        return _fin_data_structured_error_text(
+            {
+                "ok": False,
+                "error": "fin_data_upstream_http_error",
+                "status": int(exc.status_code),
+                "message": _exc_text(exc),
+                "hint": "路径已通过本地 OpenAPI 校验；请检查参数或上游可用性，不要改路径循环重试。",
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _fin_data_structured_error_text(
+            {
+                "ok": False,
+                "error": "fin_data_upstream_unavailable",
+                "status": 502,
+                "message": str(exc) or type(exc).__name__,
+                "hint": "稍后重试或改用对应高频专用工具。",
+            }
+        )
+    if isinstance(data, dict):
+        data = {"source": path, **data}
+    return compact_json(data)
+
+
+async def _h_fin_data_catalog(args: dict) -> str:
+    group = _str(args, "group")[:80]
+    keyword = _str(args, "keyword")[:80]
+    try:
+        return _fin_data_catalog_text(group=group, keyword=keyword)
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        return _fin_data_structured_error_text(
+            {
+                "ok": False,
+                "error": "fin_data_catalog_unavailable",
+                "message": str(exc),
+                "hint": "生成或校验 FIN_DATA_CATALOG.json 后重试。",
+            }
+        )
 
 
 async def _h_web_search(args: dict) -> str:
@@ -2160,6 +2232,9 @@ _ifund_mcp_task: asyncio.Task | None = None
 _IFUND_DESC_HINT = (
     "本地 iFund 基金数据（免 Tushare 频控），基金查询优先用本组"
 )
+_IFUND_MUTATING_HINT = (
+    "非只读：会写入 fund_ai_analysis；自动化 executor/child 不可用"
+)
 
 
 def _ifund_mcp_node() -> str:
@@ -2305,6 +2380,19 @@ async def _ifund_mcp_rpc(
 
 def _make_ifund_handler(mcp_name: str) -> Callable[[dict], Awaitable[str]]:
     async def _handler(args: dict) -> str:
+        role = str(args.get("_agent_role") or "").strip().lower()
+        if mcp_name == "fund_ai_analyze" and role in {
+            "automation_child",
+            "executor",
+        }:
+            return compact_json(
+                {
+                    "ok": False,
+                    "error": "ifund_non_readonly_automation_denied",
+                    "status": 403,
+                    "message": _IFUND_MUTATING_HINT,
+                }
+            )
         ready = await register_ifund_mcp()
         if not ready:
             return json.dumps(
@@ -2427,7 +2515,13 @@ async def register_ifund_mcp() -> bool:
                     )
                     continue
                 desc = str(tool.get("description") or "").strip()
-                if _IFUND_DESC_HINT not in desc:
+                if raw_name == "fund_ai_analyze" and _IFUND_MUTATING_HINT not in desc:
+                    desc = (
+                        f"{_IFUND_MUTATING_HINT}。{desc}"
+                        if desc
+                        else _IFUND_MUTATING_HINT
+                    )
+                elif _IFUND_DESC_HINT not in desc:
                     desc = f"{_IFUND_DESC_HINT}。{desc}" if desc else _IFUND_DESC_HINT
                 _reg(
                     name,
@@ -3059,9 +3153,31 @@ _reg(
     "📚",
 )
 _reg(
+    "fin_data_catalog",
+    "fin-data 轻量端点目录，覆盖完整安全 GET 白名单，并保留 243 个 Tushare 调用名/247 条代码侧路径口径。"
+    "无参数返回分类、数量、版本与运行态一致性；group 或 keyword 按需展开，单次不超过 2KB。"
+    "高频场景优先用专用工具；目录中的 GET path 才可交给 fin_data_query。",
+    _schema(
+        {
+            "group": {
+                "type": "string",
+                "description": "可选分类/别名，如 stock/fund/etf/macro/bond/financial/flow/news/raw",
+            },
+            "keyword": {
+                "type": "string",
+                "description": "可选关键词，可匹配调用名、标题、分类或路径",
+            },
+        }
+    ),
+    _h_fin_data_catalog,
+    "🗂️",
+)
+_reg(
     "fin_data_query",
-    "通用透传 fin-data 任意只读端点。专用工具覆盖不到、或 skill 文档给出的 path 时使用。"
-    "path 必须以 /api/ 开头；params 为 JSON 对象字符串。",
+    "fin-data 通用只读查询。仅允许 FIN_DATA_CATALOG/OpenAPI 成员中的 GET；"
+    "先用专用工具，覆盖不到时先查 fin_data_catalog，再传精确 path。"
+    "自动化 child 还会按端点分类执行管理员开关；普通 invest 不受自动化开关影响。"
+    "params 为 JSON 对象字符串；404/禁写/开关拒绝会返回结构化提示。",
     _schema(
         {
             "path": {

@@ -100,7 +100,7 @@ INVEST_SYSTEM_PROMPT = "\n".join(
         "—— fin-data 真实数据（必须优先调用，禁止编造数字）——",
         "本环境已挂载 fin-data 只读工具；对用户只称「内部数据源」，不要写基址或路径。",
         "分析/诊断个股、基金、黄金、债券、宏观时必须先调用 load_analysis_guide（guide=stock|fund|gold|bond|macro），再按框架取数成文。",
-        "指南正文若出现旧工具名（quote_realtime / kline / hk_kline / dossier / catalog / query 等），对照当前工具改用；无对应专用工具则写数据缺口，禁止虚构或调用不存在的工具。",
+        "指南正文若出现旧工具名（quote_realtime / kline / hk_kline / dossier 等），对照当前专用工具改用；无对应专用工具时先查 fin_data_catalog，禁止虚构工具名或路径。",
         "A 股实时行情用 quote_a_realtime（symbol 如 600519 / sh600519）；港股用 quote_hk_realtime（symbol 如 00700 / hk00700）；美股用 quote_us_realtime（symbol 如 AAPL / usAAPL）；指数用 quote_index_realtime（symbol 如 sh000001，可省略则默认三大指数）。",
         "资金流用 moneyflow（仅 A 股 6 位 code，默认 granularity=daily；盘中可试 minute，失败会回退 daily）；",
         "A 股日 K 用 kline_a_daily（symbol 如 600519 / 600519.SH）；港股日 K 用 kline_hk_daily（symbol 如 00700 / hk00700）；",
@@ -112,7 +112,7 @@ INVEST_SYSTEM_PROMPT = "\n".join(
         "宏观 PMI 用 macro_pmi；Shibor 用 rate_shibor；国债收益率用 rate_yc_cb（默认 ts_code=1001.CB、curve_term=10）；LPR 用 rate_lpr。",
         "大宗/龙虎榜用 flow_trade（type=block-trade|top-list，需 symbol 或 trade_date=YYYYMMDD）；公司事件用 corporate_events（event=dividend|share-float|repurchase）；代码反查用 stock_search（q 如 600519 / 茅台）。",
         "查特定数据先用高频专用工具（quote_a_realtime/quote_hk_realtime/quote_us_realtime/web_quote/kline_a_daily/kline_hk_daily/moneyflow/research/news/stock_dossier/ifund_nav）。",
-        "无通用透传 query / catalog；专用工具覆盖不到的（部分债券/期货/期权/两融/情绪/指数行业等）说明数据缺口，不要编造、不要虚构工具名。",
+        "专用工具覆盖不到时，先用 fin_data_catalog 按 group/keyword 找到已登记 GET 路径，再用 fin_data_query 查询；不得猜路径。fin_data_query 会做 OpenAPI 成员与只读校验，自动化场景还受端点分类开关约束。",
         "每次分析优先真实数据，不要编造。",
         "禁止调用任何写入/任务触发/admin 类端点。",
     ]
@@ -210,6 +210,7 @@ AUTOMATION_CHILD_SYSTEM_PROMPT = "\n".join(
         "facts 的 value 必须能在 evidence_path 原文按 locator 定位；收盘×0.95 等推算值只能放 calculations，禁止写成 fact。",
         "文档式 fact（fact/value/as_of）或计算（name/method/result）可被 gate 映射，但仍须数值可追溯；优先输出 id/subject/metric/operation。",
         "工具响应末尾若有 [证据已落盘] path=...，该路径可直接用于 evidence_path；先固化已取得事实，最多六轮工具取证后必须立即输出最终 JSON，不得把所有轮次耗在继续搜索。",
+        "金融取数优先用当前白名单内的专用工具；专用工具不足时先用 fin_data_catalog 查目录，再用 fin_data_query 调目录中的 GET。管理员关闭的端点分类会被查询层拒绝，不得改路径绕行。",
         "gaps 每一项必须含 dimension 字段（与 coverage.required_dimensions 中的维度标题完全一致）与 description；因输入缺数据导致的缺口 severity 用 non_blocking、retryable 用 false，不要用 medium/low。",
         "evidence_path 只可指向当前 child 的 inputs/ 或 derived/ 已登记文件，不能用 result.json 自证；缺数据写 gaps/errors，禁止编造。",
     ]

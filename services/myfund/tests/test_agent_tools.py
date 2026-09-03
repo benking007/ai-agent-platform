@@ -72,6 +72,7 @@ class TestRegistry(unittest.TestCase):
             "memory_save",
             "list_skills",
             "read_skill",
+            "fin_data_catalog",
             "fin_data_query",
             "web_search",
             "web_fetch",
