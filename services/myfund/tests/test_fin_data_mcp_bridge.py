@@ -60,7 +60,9 @@ class FinDataMcpBridgeTest(unittest.TestCase):
         wq_m = wq.get("metrics") or {}
         self.assertIsNotNone(wq_m.get("price"), wq)
         self.assertIsNotNone(wq_m.get("trailing_pe"), wq)
-        self.assertIsNotNone(wq_m.get("target_mean"), wq)
+        self.assertIn("target_mean", wq_m)
+        if wq_m.get("target_mean") is None:
+            self.assertIn("target_mean unavailable", str(wq.get("warning") or ""))
 
         hk = by_name.get("hk_kline") or {}
         self.assertFalse(hk.get("isError"), hk)
