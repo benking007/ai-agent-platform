@@ -48,6 +48,7 @@ def _tool_resp(
 ):
     return {
         "content": content,
+        "reasoning_content": f"reasoning-{call_id}",
         "usage": _usage(),
         "finish_reason": "tool_calls",
         "tool_calls": [
@@ -77,6 +78,7 @@ def _assistant_tools(call_id: str, name: str, args: dict) -> dict:
     return {
         "role": "assistant",
         "content": None,
+        "reasoning_content": f"reasoning-{call_id}",
         "tool_calls": [
             {
                 "id": call_id,
@@ -127,7 +129,7 @@ def _assert_legal_tool_sequence(test: unittest.TestCase, messages: list) -> None
 def _summaries(messages: list) -> list[dict]:
     out = []
     for msg in messages:
-        if msg.get("role") != "assistant" or msg.get("tool_calls"):
+        if msg.get("tool_calls"):
             continue
         content = str(msg.get("content") or "")
         if "上下文压缩" in content:
@@ -190,6 +192,7 @@ class TestManageContextDirect(unittest.TestCase):
         self.assertLessEqual(_messages_chars(messages), COMPRESS_CHAR_LIMIT)
         summaries = _summaries(messages)
         self.assertGreaterEqual(len(summaries), 1)
+        self.assertTrue(all(summary.get("role") == "user" for summary in summaries))
         joined = "\n".join(str(s.get("content") or "") for s in summaries)
         self.assertIn("上下文压缩", joined)
         self.assertIn("watchlist_funds", joined)
@@ -287,6 +290,9 @@ class TestManageContextDirect(unittest.TestCase):
             "LATEST-REASONING-EXACT",
         )
         self.assertNotIn("OLD-REASON-", json.dumps(messages, ensure_ascii=False))
+        self.assertTrue(
+            all(message.get("role") != "assistant" for message in _summaries(messages))
+        )
         _assert_legal_tool_sequence(self, messages)
 
     def test_hard_limit_when_latest_exceeds_1m(self):
@@ -387,6 +393,7 @@ class TestManageContextInRunAgent(unittest.IsolatedAsyncioTestCase):
         }
         defaults.update(kwargs)
         with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
             patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
             patch("app.agent_runtime._run_handler", side_effect=handler),
         ):
@@ -432,6 +439,53 @@ class TestManageContextInRunAgent(unittest.IsolatedAsyncioTestCase):
             any(
                 c.startswith("watchlist_funds-RESULT-") and len(c) > 10_000
                 for c in tool_contents
+            )
+        )
+
+    async def test_thinking_long_tool_chain_survives_compression(self):
+        tool_rounds = 12
+        queue = [
+            _tool_resp("agim_now", f'{{"round":{i}}}', f"round-{i}", f"call-{i}")
+            for i in range(tool_rounds)
+        ]
+        final_answer = "## 结论\n已完成十二轮长工具链数据核验，可以据此形成最终分析。"
+        queue.append(_answer_resp(final_answer))
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **kwargs):
+            self.assertTrue(kwargs.get("tools"))
+            snapshot = [dict(message) for message in messages]
+            captured.append(snapshot)
+            for message in snapshot:
+                if message.get("role") == "assistant":
+                    self.assertIn("reasoning_content", message)
+            return queue.pop(0)
+
+        async def handler(*_args, **_kwargs):
+            return "LONG-TOOL-DATA-" + ("D" * 9_000), "🕐"
+
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", side_effect=handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "执行 12 轮工具查询",
+                role="invest",
+                max_iter=tool_rounds + 1,
+                tools_allowlist=["agim_now"],
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, final_answer)
+        self.assertEqual(result.tool_calls, ["agim_now"] * tool_rounds)
+        self.assertTrue(any(_summaries(messages) for messages in captured))
+        self.assertTrue(
+            all(
+                summary.get("role") == "user"
+                for messages in captured
+                for summary in _summaries(messages)
             )
         )
 

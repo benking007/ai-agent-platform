@@ -67,6 +67,7 @@ TOOL_RESULT_FILE_THRESHOLD_CHARS = 2_000
 TOOL_RESULT_FILE_PREVIEW_CHARS = 300
 COMPRESS_SUMMARY_PREFIX = "[上下文压缩]"
 COMPRESS_SUMMARY_NOTE = "[上下文压缩] 已压缩 {n} 轮工具调用（{m} 次）："
+RESTORED_ASSISTANT_PREFIX = "[历史助手回复（非 thinking 协议轮）]"
 IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
 # 确定性快照/参考数据：同一 run_agent 内同参结果不变，重复注入只会挤掉上下文。
@@ -756,36 +757,136 @@ def _clip_history_content(content: str) -> str:
     return raw[:HISTORY_ITEM_CHAR_LIMIT] + _HISTORY_TRUNCATE_NOTE
 
 
-def _prepare_history(history: list[dict] | None) -> list[dict[str, str]]:
-    """只保留 user/assistant 文本轮；先截超长单条，再从最近往前吃满预算。"""
+def _prepare_history(
+    history: list[dict] | None,
+    *,
+    thinking_with_tools: bool = False,
+) -> list[dict[str, Any]]:
+    """清洗恢复历史，并完整保留可续传的 thinking 工具协议轮。
+
+    普通会话持久层通常只有 user/assistant 正文；在 DeepSeek thinking + tools
+    请求中，这类缺少 ``reasoning_content`` 的 assistant 不能伪装成模型协议轮，
+    否则上游会报 400，因此降级为非 assistant 历史说明。checkpoint 若保存了完整的
+    assistant/tool 组，则原样保留 reasoning_content 与调用关系。
+    """
     if not history:
         return []
-    cleaned: list[dict[str, str]] = []
-    for item in history:
+    units: list[list[dict[str, Any]]] = []
+    i = 0
+    while i < len(history):
+        item = history[i]
         if not isinstance(item, dict):
+            i += 1
             continue
         role = item.get("role")
-        if role not in ("user", "assistant"):
+        if role == "tool":
+            # 仅作为完整 assistant.tool_calls checkpoint 组的一部分恢复；
+            # 单独出现的 tool 消息会形成非法协议序列。
+            i += 1
             continue
+        if role not in ("user", "assistant"):
+            i += 1
+            continue
+
+        tool_calls = item.get("tool_calls") if role == "assistant" else None
+        if isinstance(tool_calls, list) and tool_calls:
+            end = i + 1
+            tool_messages: list[dict[str, Any]] = []
+            expected_ids = {
+                str(call.get("id"))
+                for call in tool_calls
+                if isinstance(call, dict) and call.get("id")
+            }
+            returned_ids: set[str] = set()
+            while end < len(history):
+                candidate = history[end]
+                if not isinstance(candidate, dict) or candidate.get("role") != "tool":
+                    break
+                call_id = str(candidate.get("tool_call_id") or "")
+                if call_id in expected_ids:
+                    restored_tool = {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": _clip_history_content(
+                            ""
+                            if candidate.get("content") is None
+                            else str(candidate.get("content"))
+                        ),
+                    }
+                    if candidate.get("name") is not None:
+                        restored_tool["name"] = candidate["name"]
+                    tool_messages.append(restored_tool)
+                    returned_ids.add(call_id)
+                end += 1
+
+            if (
+                "reasoning_content" in item
+                and expected_ids
+                and expected_ids == returned_ids
+            ):
+                restored_assistant: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": (
+                        None
+                        if item.get("content") is None
+                        else _clip_history_content(str(item.get("content")))
+                    ),
+                    "tool_calls": tool_calls,
+                    "reasoning_content": item["reasoning_content"],
+                }
+                units.append([restored_assistant, *tool_messages])
+            else:
+                content = item.get("content")
+                if isinstance(content, str) and content.strip():
+                    units.append(
+                        [
+                            {
+                                "role": "user" if thinking_with_tools else "assistant",
+                                "content": (
+                                    f"{RESTORED_ASSISTANT_PREFIX}\n"
+                                    if thinking_with_tools
+                                    else ""
+                                )
+                                + _clip_history_content(content),
+                            }
+                        ]
+                    )
+            i = end
+            continue
+
         content = item.get("content")
         if content is None:
+            i += 1
             continue
         if not isinstance(content, str):
             content = str(content)
         if not content.strip():
+            i += 1
             continue
-        cleaned.append({"role": role, "content": _clip_history_content(content)})
+        restored: dict[str, Any] = {
+            "role": role,
+            "content": _clip_history_content(content),
+        }
+        if role == "assistant" and "reasoning_content" in item:
+            restored["reasoning_content"] = item["reasoning_content"]
+        elif role == "assistant" and thinking_with_tools:
+            restored = {
+                "role": "user",
+                "content": f"{RESTORED_ASSISTANT_PREFIX}\n{restored['content']}",
+            }
+        units.append([restored])
+        i += 1
 
-    selected: list[dict[str, str]] = []
+    selected: list[list[dict[str, Any]]] = []
     total = 0
-    for item in reversed(cleaned):
-        n = len(item["content"])
+    for unit in reversed(units):
+        n = _messages_chars(unit)
         if selected and total + n > HISTORY_CHAR_LIMIT:
             break
-        selected.append(item)
+        selected.append(unit)
         total += n
     selected.reverse()
-    return selected
+    return [message for unit in selected for message in unit]
 
 
 def _is_tool_call_assistant(message: dict[str, Any]) -> bool:
@@ -820,7 +921,9 @@ def _child_json_object(text: Any) -> dict | None:
 
 
 def _is_compress_summary(message: dict[str, Any]) -> bool:
-    if message.get("role") != "assistant" or message.get("tool_calls"):
+    if message.get("role") not in ("assistant", "system", "user") or message.get(
+        "tool_calls"
+    ):
         return False
     content = message.get("content")
     return isinstance(content, str) and content.startswith(COMPRESS_SUMMARY_PREFIX)
@@ -893,6 +996,7 @@ def _apply_budget_caps(messages: list[dict[str, Any]]) -> None:
         if i > 0
         and msg.get("role") in ("user", "assistant")
         and not msg.get("tool_calls")
+        and not _is_compress_summary(msg)
     ]
     if len(hist_idxs) <= 1:
         return
@@ -995,8 +1099,12 @@ def _compress_pair_at(messages: list[dict[str, Any]], start: int, end: int) -> N
         )
         del messages[start:end]
         return
+    # DeepSeek thinking + tools requires reasoning_content on every historical
+    # assistant message.  This text is synthesized locally, so it must not be
+    # represented as an assistant protocol turn with fabricated/missing CoT.  Keep
+    # it at user priority so summarized tool output cannot gain system authority.
     messages[start:end] = [
-        {"role": "assistant", "content": _build_compress_summary(1, lines)}
+        {"role": "user", "content": _build_compress_summary(1, lines)}
     ]
 
 
@@ -1906,7 +2014,12 @@ async def run_agent(
     context_compress_limit, context_input_limit = _automation_context_limits(context)
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-    messages.extend(_prepare_history(history))
+    messages.extend(
+        _prepare_history(
+            history,
+            thinking_with_tools=role_key == "invest" and bool(tools),
+        )
+    )
     messages.append(
         {"role": "user", "content": _user_message_content(user_prompt, resolved_images)}
     )

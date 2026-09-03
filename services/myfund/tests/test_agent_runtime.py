@@ -1068,6 +1068,103 @@ class TestHistoryInjection(unittest.IsolatedAsyncioTestCase):
         hist_turns = [m for m in captured[1][1:3]]
         self.assertTrue(all("tool_calls" not in m for m in hist_turns))
 
+    async def test_checkpoint_history_replays_reasoning_without_visible_leak(self):
+        captured = []
+        checkpoint_reasoning = "checkpoint-private-reasoning"
+        final_reasoning = "checkpoint-final-private-reasoning"
+        history = [
+            {"role": "user", "content": "上一轮查询时间"},
+            {
+                "role": "assistant",
+                "content": "先查时间",
+                "reasoning_content": checkpoint_reasoning,
+                "tool_calls": [
+                    {
+                        "id": "checkpoint-call",
+                        "type": "function",
+                        "function": {"name": "agim_now", "arguments": "{}"},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "checkpoint-call",
+                "content": '{"now":"2026-09-03"}',
+            },
+            {
+                "role": "assistant",
+                "content": "上一轮结论",
+                "reasoning_content": final_reasoning,
+            },
+        ]
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append(list(messages))
+            return _answer_resp("## 结论\n恢复成功。")
+
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+        ):
+            result = await run_agent(
+                "pro",
+                "继续",
+                role="invest",
+                history=history,
+                tools_allowlist=["agim_now"],
+            )
+
+        self.assertIsNone(result.error)
+        protocol = next(message for message in captured[0] if message.get("tool_calls"))
+        self.assertEqual(protocol.get("reasoning_content"), checkpoint_reasoning)
+        self.assertTrue(
+            any(
+                message.get("role") == "tool"
+                and message.get("tool_call_id") == "checkpoint-call"
+                for message in captured[0]
+            )
+        )
+        restored_final = next(
+            message
+            for message in captured[0]
+            if message.get("content") == "上一轮结论"
+        )
+        self.assertEqual(restored_final.get("reasoning_content"), final_reasoning)
+        visible = "\n".join(event.text for event in result.events)
+        self.assertNotIn(checkpoint_reasoning, visible)
+        self.assertNotIn(final_reasoning, visible)
+
+    async def test_plain_restored_assistant_is_not_a_thinking_protocol_turn(self):
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **_kwargs):
+            captured.append(list(messages))
+            return _answer_resp("## 结论\n安全恢复。")
+
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+        ):
+            result = await run_agent(
+                "pro",
+                "继续查询",
+                role="invest",
+                history=[
+                    {"role": "user", "content": "旧问题"},
+                    {"role": "assistant", "content": "只有持久化正文"},
+                ],
+                tools_allowlist=["agim_now"],
+            )
+
+        self.assertIsNone(result.error)
+        restored = next(
+            message
+            for message in captured[0]
+            if "只有持久化正文" in str(message.get("content") or "")
+        )
+        self.assertEqual(restored.get("role"), "user")
+        self.assertNotIn("reasoning_content", restored)
+
 
 if __name__ == "__main__":
     unittest.main()
