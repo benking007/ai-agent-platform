@@ -520,8 +520,8 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         )
         from app.points import get_balance
 
-        # 主执行 + 成功摘要各计费一次，两个 ref_id 独立幂等。
-        self.assertEqual(get_balance(automation_user_id), 9990)
+        # 编排轨 8 次调用聚合扣 40 点，成功摘要另扣 5 点。
+        self.assertEqual(get_balance(automation_user_id), 9955)
 
     def test_09_usage_normalizer_exports_contract_shape(self):
         from app.points import normalize_usage

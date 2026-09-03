@@ -40,6 +40,7 @@ def tearDownModule():
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from app.auth import make_signed_file_qs  # noqa: E402
 from app.db import init_db  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -222,7 +223,12 @@ class ArtifactsTests(unittest.TestCase):
             "/api/artifacts/file",
             params={
                 "path": "dot.png",
-                "token": self.headers_a["Authorization"].split(" ", 1)[1],
+                **dict(
+                    item.split("=", 1)
+                    for item in make_signed_file_qs(
+                        self.user_a["id"], purpose="artifact"
+                    ).split("&")
+                ),
             },
         )
         self.assertEqual(via_q.status_code, 200, via_q.text)

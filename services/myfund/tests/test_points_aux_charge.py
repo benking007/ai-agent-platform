@@ -49,6 +49,7 @@ from app.automation_runner import (  # noqa: E402
 )
 from app.build_planner import _extract_params, generate_prompt  # noqa: E402
 from app.db import get_conn, init_db  # noqa: E402
+from app.points import grant_signup  # noqa: E402
 from app.scripts_runner import run_task_with_scripts  # noqa: E402
 
 
@@ -98,6 +99,7 @@ class AuxiliaryChargeSetup(unittest.TestCase):
                 "VALUES (?, ?, ?)",
                 (USER_ID, "aux_charge_user", "not-a-real-password-hash"),
             )
+            grant_signup(USER_ID, conn=conn)
 
 
 class ChargeHelperTests(AuxiliaryChargeSetup):

@@ -33,6 +33,7 @@ def tearDownModule():
 
 
 from app.automation import insert_automation, list_automations  # noqa: E402
+from app.automation_runner import _now_text  # noqa: E402
 from app.db import get_conn, init_db  # noqa: E402
 
 
@@ -66,9 +67,16 @@ class AutomationListExecutingTests(unittest.TestCase):
         )
         with get_conn() as conn:
             conn.execute(
-                "INSERT INTO automation_run (task_id, user_id, status, trigger) "
-                "VALUES (?, ?, ?, ?)",
-                (running_task["id"], self.user_id, "running", "schedule"),
+                "INSERT INTO automation_run "
+                "(task_id, user_id, status, trigger, started_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    running_task["id"],
+                    self.user_id,
+                    "running",
+                    "schedule",
+                    _now_text(),
+                ),
             )
             conn.execute(
                 "INSERT INTO automation_run (task_id, user_id, status, trigger) "

@@ -192,6 +192,7 @@ class ChatJobMigrateTests(unittest.TestCase):
                 "id",
                 "session_id",
                 "job_id",
+                "user_id",
                 "prompt",
                 "model",
                 "mode",

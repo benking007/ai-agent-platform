@@ -235,14 +235,17 @@ class ContextInjectionTests(unittest.IsolatedAsyncioTestCase):
                 "memory_save",
                 '{"what":"偏好","detail":"偏爱红利"}',
             ),
-            _answer_resp("已记住。"),
+            _answer_resp("结论：已记住你的红利偏好。"),
         ]
 
         async def fake_chat(_backend_key, _messages, **_kwargs):
             return queue.pop(0)
 
         try:
-            with patch("app.agent_runtime.chat_completion", side_effect=fake_chat):
+            with (
+                patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+                patch("app.points.get_balance", return_value=1),
+            ):
                 result = await run_agent(
                     "flash",
                     "记住我偏爱红利",

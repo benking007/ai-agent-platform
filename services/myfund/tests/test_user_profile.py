@@ -107,12 +107,19 @@ class UserProfileApiTests(unittest.TestCase):
         )
 
     def test_profile_update_and_partial_preferences(self):
+        rejected_email = self.client.patch(
+            "/api/user/profile",
+            headers=self.headers,
+            json={"email": "xiaoming@example.com"},
+        )
+        self.assertEqual(rejected_email.status_code, 400, rejected_email.text)
+        self.assertIn("/api/user/email/request", rejected_email.json()["detail"])
+
         updated = self.client.patch(
             "/api/user/profile",
             headers=self.headers,
             json={
                 "display_name": "小明",
-                "email": "xiaoming@example.com",
                 "avatar_type": "text",
                 "avatar_text": "明",
                 "avatar_color": "#ABC123",
@@ -122,7 +129,7 @@ class UserProfileApiTests(unittest.TestCase):
 
         self.assertEqual(updated.status_code, 200, updated.text)
         self.assertEqual(updated.json()["display_name"], "小明")
-        self.assertEqual(updated.json()["email"], "xiaoming@example.com")
+        self.assertIsNone(updated.json()["email"])
         self.assertEqual(updated.json()["avatar_text"], "明")
         self.assertEqual(updated.json()["avatar_color"], "#ABC123")
         self.assertEqual(
@@ -228,7 +235,13 @@ class UserProfileApiTests(unittest.TestCase):
         second = self.client.post(
             "/api/user/avatar",
             headers=self.headers,
-            files={"file": ("second.jpg", io.BytesIO(b"jpeg-avatar"), "image/jpeg")},
+            files={
+                "file": (
+                    "second.jpg",
+                    io.BytesIO(b"\xff\xd8\xffjpeg-avatar"),
+                    "image/jpeg",
+                )
+            },
         )
         self.assertEqual(second.status_code, 200, second.text)
         self.assertEqual(second.json()["avatar_url"], "/api/user/avatar")
@@ -266,8 +279,7 @@ class UserProfileApiTests(unittest.TestCase):
         missing = self.client.post("/api/user/avatar", headers=self.headers)
         self.assertEqual(missing.status_code, 422, missing.text)
 
-    def test_get_avatar_supports_bearer_and_query_token(self):
-        token = self.headers["Authorization"].split(" ", 1)[1]
+    def test_get_avatar_supports_bearer_and_signed_query(self):
         uploaded = self.client.post(
             "/api/user/avatar",
             headers=self.headers,
@@ -281,15 +293,21 @@ class UserProfileApiTests(unittest.TestCase):
         self.assertIn("image/png", by_bearer.headers.get("content-type", ""))
         self.assertIn("inline", (by_bearer.headers.get("content-disposition") or "").lower())
 
-        by_query = self.client.get(f"/api/user/avatar?token={token}")
+        me = self.client.get("/api/user/me", headers=self.headers)
+        self.assertEqual(me.status_code, 200, me.text)
+        signed_qs = me.json()["avatar_file_qs"]
+        self.assertIn("p=avatar", signed_qs)
+        by_query = self.client.get(f"/api/user/avatar?{signed_qs}")
         self.assertEqual(by_query.status_code, 200, by_query.text)
         self.assertEqual(by_query.content, PNG_BYTES)
 
         missing_auth = self.client.get("/api/user/avatar")
         self.assertEqual(missing_auth.status_code, 401, missing_auth.text)
 
-        bad_token = self.client.get("/api/user/avatar?token=not-a-jwt")
-        self.assertEqual(bad_token.status_code, 401, bad_token.text)
+        bad_signature = self.client.get(
+            f"/api/user/avatar?uid={self.user_id}&exp=9999999999&sig=bad&p=avatar"
+        )
+        self.assertEqual(bad_signature.status_code, 401, bad_signature.text)
 
     def test_get_avatar_404_when_missing_or_text_type(self):
         missing = self.client.get("/api/user/avatar", headers=self.headers)
