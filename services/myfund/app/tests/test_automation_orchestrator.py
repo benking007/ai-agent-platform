@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Automation parent/child orchestration contracts and failure semantics."""
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ from app.automation_orchestrator import (
     UsageAccumulator,
     _base_child_result,
     _normalize_assignment,
+    _normalize_child_payload,
     _register_child_file,
     _write_child_result,
     collect_existing_child_results,
@@ -561,6 +561,171 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn("gap_need", out["warning"])
         self.assertIn("# 自动化分析报告", out["answer"])
 
+    def test_all_failed_children_use_all_rounds_and_finalize_partial(self):
+        config = self._config(
+            wall_timeout_sec=800,
+            orchestrator_rounds=3,
+            child_count=1,
+            child_timeout_soft=0.5,
+            child_timeout_hard=1.0,
+            final_reserve_sec=0.1,
+        )
+        child_rounds: list[int] = []
+        retry_contexts: list[dict] = []
+
+        async def fake_invoke(prompt, **_kwargs):
+            if "规划阶段" in prompt:
+                return {
+                    "ok": True,
+                    "answer": json.dumps(
+                        {
+                            "schema_version": 1,
+                            "tasks": [
+                                {
+                                    "objective": "collect metric",
+                                    "required_dimensions": ["metric"],
+                                    "target_gap_ids": ["initial:metric"],
+                                }
+                            ],
+                        }
+                    ),
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                    "model": "m1",
+                }
+            if "评估阶段" in prompt:
+                return {
+                    "ok": True,
+                    "answer": json.dumps(
+                        {
+                            "schema_version": 1,
+                            "action": "fail",
+                            "reason": "child failed",
+                        }
+                    ),
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                    "model": "m1",
+                }
+            return {"ok": False, "answer": "", "error": "synthesis down"}
+
+        async def failed_child(assignment, round_no, child_no, **_kwargs):
+            child_rounds.append(round_no)
+            child_root = create_child_workspace(
+                self.root, round_no, child_no, assignment
+            )
+            result = _base_child_result(
+                assignment,
+                run_id="run-1",
+                round_no=round_no,
+                child_id=f"child_{child_no:02d}",
+                status="failed",
+            )
+            result["summary"] = "synthetic child failure"
+            if round_no == 1:
+                evidence = child_root / "derived" / "tool_outputs" / "search.json"
+                evidence.write_text('{"candidate":"Metso"}', encoding="utf-8")
+                _register_child_file(child_root, evidence, source="test_checkpoint")
+                checkpoint = child_root / "derived" / "checkpoint.json"
+                checkpoint.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": 1,
+                            "tool_round": 1,
+                            "evidence": [
+                                {
+                                    "sequence": 1,
+                                    "tool": "web_search",
+                                    "path": "derived/tool_outputs/search.json",
+                                    "preview": "Metso",
+                                }
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                _register_child_file(child_root, checkpoint, source="test_checkpoint")
+            elif assignment.get("prior_attempts"):
+                retry_path = child_root / "inputs" / "retry_context.json"
+                self.assertTrue(retry_path.is_file())
+                retry_contexts.append(
+                    json.loads(retry_path.read_text(encoding="utf-8"))
+                )
+                self.assertTrue(
+                    list((child_root / "inputs" / "carryover").rglob("evidence_*.json"))
+                )
+            return _write_child_result(child_root, result)
+
+        out = asyncio.run(
+            orchestrate_async(
+                {"id": 1},
+                {"data_plan": {}},
+                self.root,
+                "produce a report",
+                1,
+                {
+                    "run_id": "run-1",
+                    "task_id": "task-1",
+                    "_automation_deadline_monotonic": time.monotonic() + 10,
+                    "_cancel_event": threading.Event(),
+                },
+                config=config,
+                invoke=fake_invoke,
+                child_runner=failed_child,
+            )
+        )
+
+        self.assertEqual(child_rounds, [1, 2, 3])
+        self.assertEqual(len(retry_contexts), 2)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["final_action"], "finalize_partial")
+        self.assertIn("所有子任务均未形成", out["answer"])
+        manifest = json.loads((self.root / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["orchestration"]["state"], "completed")
+        self.assertEqual(manifest["orchestration"]["final_action"], "finalize_partial")
+
+    def test_invalid_child_contract_recovers_checkpoint_as_usable_partial(self):
+        assignment = self._assignment(1, 1, required=["metric"])
+        child_root = create_child_workspace(self.root, 1, 1, assignment)
+        evidence = child_root / "derived" / "tool_outputs" / "search.json"
+        evidence.write_text('{"candidate":"Metso"}', encoding="utf-8")
+        _register_child_file(child_root, evidence, source="test_checkpoint")
+        checkpoint = child_root / "derived" / "checkpoint.json"
+        checkpoint.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "tool_round": 1,
+                    "evidence": [
+                        {
+                            "sequence": 1,
+                            "tool": "web_search",
+                            "path": "derived/tool_outputs/search.json",
+                            "preview": "Metso",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        _register_child_file(child_root, checkpoint, source="test_checkpoint")
+
+        normalized = _normalize_child_payload(
+            {"ok": True, "answer": "<tool_calls>retry</tool_calls>"},
+            assignment,
+            run_id="run-1",
+            round_no=1,
+            child_id="child_01",
+            child_root=child_root,
+            dispatched_at=time.monotonic(),
+        )
+        persisted = _write_child_result(child_root, normalized)
+        gate = deterministic_gate([persisted], round_no=1, run_root=self.root)
+
+        self.assertEqual(persisted["status"], "partial")
+        self.assertTrue(persisted["facts"])
+        self.assertTrue(gate["usable"])
+        self.assertFalse(gate["blocks_finalization"])
+        self.assertEqual(gate["recommended_action"], "retry")
+
     def test_wall_near_gracefully_uses_existing_result(self):
         self._result(round_no=1, child_no=1, status="success")
         config = self._config(
@@ -835,16 +1000,14 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn("编排层异常", warning)
         self.assertIn("阻止旧路径回退", warning)
 
-
-
     def test_normalize_accepts_model_json_without_identity_fields(self):
         """模型输出 §5.1 JSON 不带身份字段（run_id/round/child_id），
         normalize 应以系统注入身份成功收下，不判 schema 非法。"""
-        from app.automation_orchestrator import _normalize_child_payload
-
-        import time as _time
-        import tempfile
         import pathlib
+        import tempfile
+        import time as _time
+
+        from app.automation_orchestrator import _normalize_child_payload
 
         assignment = self._assignment(1, 1, required=["MA20"])
         child_root = pathlib.Path(tempfile.mkdtemp())
@@ -881,19 +1044,18 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(normalized["subtask_id"], assignment["subtask_id"])
         self.assertEqual(normalized["coverage"]["score"], 1.0)
 
-
-
     def test_gate_accepts_doc_style_facts_and_data_gap(self):
         """§5.1 文档型 child result（fact 描述式 + non_blocking 数据缺口）
         应被 gate 接受为可用 partial，而不是整包拒绝。"""
+        import pathlib
+        import tempfile
+        import time as _time
+
         from app.automation_orchestrator import (
             _normalize_child_payload,
             _result_digest,
             deterministic_gate,
         )
-        import time as _time
-        import tempfile
-        import pathlib
 
         assignment = self._assignment(1, 1, required=["MA20", "止损"])
         child_root = pathlib.Path(tempfile.mkdtemp())
@@ -980,9 +1142,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertTrue(gate["usable"])
         self.assertEqual(gate["recommended_action"], "accept")
         non_blocking = [
-            item
-            for item in gate["unresolved_gaps"]
-            if "止损" in item["description"]
+            item for item in gate["unresolved_gaps"] if "止损" in item["description"]
         ]
         self.assertTrue(non_blocking)
         self.assertFalse(non_blocking[0]["retryable"])

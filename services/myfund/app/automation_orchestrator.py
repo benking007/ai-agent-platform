@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Automation-only parent/child orchestration.
 
 The module deliberately owns orchestration state, not chat state.  One shared
@@ -78,7 +77,7 @@ CHILD_RESULT_SYSTEM_FIELDS = frozenset(
 
 _CHILD_ID_RE = re.compile(r"^child_[0-9]{2}$")
 _SUBTASK_ID_RE = re.compile(r"^r[0-9]{2}_t[0-9]{2}$")
-_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.I | re.S)
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
 _STATUS_ALIASES = {
     "complete": "success",
     "completed": "success",
@@ -274,9 +273,7 @@ class TokenBudget:
         self.final_output_reserve = min(
             self.output_limit, max(0, int(final_output_reserve))
         )
-        self.cache_discount_percent = max(
-            0, min(100, int(cache_discount_percent))
-        )
+        self.cache_discount_percent = max(0, min(100, int(cache_discount_percent)))
         self._lock = threading.Lock()
         self._next_id = 1
         self._reserved: dict[int, tuple[int, int, bool]] = {}
@@ -327,13 +324,11 @@ class TokenBudget:
                 reported_input,
                 max(0, int(normalized.get("cached_input_tokens") or 0)),
             )
-            actual_input = int(
-                math.ceil(
-                    billable_input_tokens(
-                        reported_input,
-                        cached_input,
-                        self.cache_discount_percent,
-                    )
+            actual_input = math.ceil(
+                billable_input_tokens(
+                    reported_input,
+                    cached_input,
+                    self.cache_discount_percent,
                 )
             )
             actual_output = max(0, int(normalized.get("output_tokens") or 0))
@@ -646,7 +641,7 @@ def validate_plan(raw: Any, *, child_count: int, round_no: int = 1) -> dict:
     seen: set[str] = set()
     for index, task in enumerate(tasks, 1):
         if not isinstance(task, Mapping):
-            raise ValueError("plan task 必须是对象")
+            raise ValueError("plan task 必须是对象")  # noqa: TRY004 - schema error
         item = _normalize_assignment(task, round_no, index)
         if item["scope_hash"] in seen:
             continue
@@ -698,7 +693,7 @@ def create_child_workspace(
     if isinstance(parent_manifest, dict) and all(
         parent_manifest.get(key) is not None for key in ("user_id", "task_id", "run_id")
     ):
-        return create_isolated_child_workspace(
+        child_root = create_isolated_child_workspace(
             root,
             round_no,
             child_no,
@@ -707,73 +702,147 @@ def create_child_workspace(
             task_id=parent_manifest["task_id"],
             run_id=parent_manifest["run_id"],
         )
-    child_root = (
-        root / "children" / f"round_{round_no:02d}" / f"child_{child_no:02d}"
-    ).resolve()
-    child_root.relative_to(root / "children")
-    for part in ("inputs/shared", "derived/tool_outputs"):
-        (child_root / part).mkdir(parents=True, exist_ok=True)
-    registered: list[dict[str, Any]] = []
-    files = parent_manifest.get("files") if isinstance(parent_manifest, dict) else {}
-    for bucket in ("inputs", "derived"):
-        entries = files.get(bucket) if isinstance(files, dict) else []
-        for entry in entries or []:
-            rel = str(entry.get("path") or "") if isinstance(entry, dict) else ""
-            source = _safe_relative(root, rel)
-            if source is None or not source.is_file() or source.name == "report.md":
-                continue
-            destination = child_root / "inputs" / "shared" / bucket / rel
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
-            registered.append(
-                {
-                    "path": str(destination.relative_to(child_root)),
-                    "size": destination.stat().st_size,
-                    "source": "parent_materialized",
-                }
-            )
-    summary_path = child_root / "inputs" / "parent_manifest_summary.json"
-    _atomic_write_json(
-        summary_path,
-        {
-            "run_id": parent_manifest.get("run_id")
-            if isinstance(parent_manifest, dict)
-            else None,
-            "task_id": parent_manifest.get("task_id")
-            if isinstance(parent_manifest, dict)
-            else None,
-            "available_files": [item["path"] for item in registered],
-        },
-    )
-    registered.append(
-        {
-            "path": "inputs/parent_manifest_summary.json",
-            "size": summary_path.stat().st_size,
-            "source": "parent_manifest_summary",
-        }
-    )
-    _atomic_write_json(
-        child_root / "manifest.json",
-        {
-            "schema_version": 1,
-            "round": int(round_no),
-            "child_id": f"child_{child_no:02d}",
-            "assignment": dict(assignment),
-            "files": {"inputs": registered, "derived": []},
-        },
-    )
+    else:
+        child_root = (
+            root / "children" / f"round_{round_no:02d}" / f"child_{child_no:02d}"
+        ).resolve()
+        child_root.relative_to(root / "children")
+        for part in ("inputs/shared", "derived/tool_outputs"):
+            (child_root / part).mkdir(parents=True, exist_ok=True)
+        registered: list[dict[str, Any]] = []
+        files = (
+            parent_manifest.get("files") if isinstance(parent_manifest, dict) else {}
+        )
+        for bucket in ("inputs", "derived"):
+            entries = files.get(bucket) if isinstance(files, dict) else []
+            for entry in entries or []:
+                rel = str(entry.get("path") or "") if isinstance(entry, dict) else ""
+                source = _safe_relative(root, rel)
+                if source is None or not source.is_file() or source.name == "report.md":
+                    continue
+                destination = child_root / "inputs" / "shared" / bucket / rel
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+                registered.append(
+                    {
+                        "path": str(destination.relative_to(child_root)),
+                        "size": destination.stat().st_size,
+                        "source": "parent_materialized",
+                    }
+                )
+        summary_path = child_root / "inputs" / "parent_manifest_summary.json"
+        _atomic_write_json(
+            summary_path,
+            {
+                "run_id": parent_manifest.get("run_id")
+                if isinstance(parent_manifest, dict)
+                else None,
+                "task_id": parent_manifest.get("task_id")
+                if isinstance(parent_manifest, dict)
+                else None,
+                "available_files": [item["path"] for item in registered],
+            },
+        )
+        registered.append(
+            {
+                "path": "inputs/parent_manifest_summary.json",
+                "size": summary_path.stat().st_size,
+                "source": "parent_manifest_summary",
+            }
+        )
+        _atomic_write_json(
+            child_root / "manifest.json",
+            {
+                "schema_version": 1,
+                "round": int(round_no),
+                "child_id": f"child_{child_no:02d}",
+                "assignment": dict(assignment),
+                "files": {"inputs": registered, "derived": []},
+            },
+        )
+    _materialize_retry_context(root, child_root, assignment)
     return child_root
 
 
-def _register_child_file(child_root: Path, path: Path, *, source: str) -> None:
+def _register_child_file(
+    child_root: Path,
+    path: Path,
+    *,
+    source: str,
+    bucket: str = "derived",
+) -> None:
     manifest_path = child_root / "manifest.json"
     with _run_lock(child_root):
         manifest = _read_json(manifest_path, {})
-        files = manifest.setdefault("files", {}).setdefault("derived", [])
+        files = manifest.setdefault("files", {}).setdefault(bucket, [])
         rel = str(path.relative_to(child_root))
         files[:] = [item for item in files if item.get("path") != rel]
         files.append({"path": rel, "size": path.stat().st_size, "source": source})
         _atomic_write_json(manifest_path, manifest)
+
+
+def _materialize_retry_context(
+    run_root: Path,
+    child_root: Path,
+    assignment: Mapping[str, Any],
+) -> None:
+    """Copy prior checkpoint evidence into the next isolated child workspace."""
+    raw_attempts = assignment.get("prior_attempts")
+    if not isinstance(raw_attempts, list) or not raw_attempts:
+        return
+    attempts = json.loads(
+        json.dumps(raw_attempts[-8:], ensure_ascii=False, default=_json_default)
+    )
+    available: list[dict[str, Any]] = []
+    for attempt_index, attempt in enumerate(attempts, 1):
+        if not isinstance(attempt, dict):
+            continue
+        evidence_items = attempt.get("evidence")
+        if not isinstance(evidence_items, list):
+            continue
+        for evidence_index, evidence in enumerate(evidence_items, 1):
+            if not isinstance(evidence, dict):
+                continue
+            source = _safe_relative(run_root, str(evidence.get("source_path") or ""))
+            if source is None or not source.is_file():
+                continue
+            destination = (
+                child_root
+                / "inputs"
+                / "carryover"
+                / f"attempt_{attempt_index:02d}"
+                / f"evidence_{evidence_index:02d}{source.suffix[:12]}"
+            )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+            rel = str(destination.relative_to(child_root))
+            evidence["carried_path"] = rel
+            _register_child_file(
+                child_root,
+                destination,
+                source="prior_child_checkpoint_evidence",
+                bucket="inputs",
+            )
+            available.append({"path": rel, "source": evidence.get("source_path")})
+    retry_path = child_root / "inputs" / "retry_context.json"
+    _atomic_write_json(
+        retry_path,
+        {"schema_version": 1, "prior_attempts": attempts},
+    )
+    _register_child_file(
+        child_root,
+        retry_path,
+        source="orchestrator_retry_context",
+        bucket="inputs",
+    )
+    available.append({"path": "inputs/retry_context.json", "source": "orchestrator"})
+    summary_path = child_root / "inputs" / "parent_manifest_summary.json"
+    summary = _read_json(summary_path, {})
+    if isinstance(summary, dict):
+        listed = summary.setdefault("available_files", [])
+        if isinstance(listed, list):
+            listed.extend(available)
+        _atomic_write_json(summary_path, summary)
 
 
 def _utc_now_text() -> str:
@@ -938,6 +1007,84 @@ def _normalize_child_payload(
         ]
         if not result.get("facts") and not result.get("calculations"):
             result["status"] = status_override or "failed"
+    # A child may have completed useful tool calls before its final model turn
+    # timed out or violated the §5.1 response contract. Recover the incremental
+    # checkpoint as a partial result so the parent can retry and synthesize the
+    # already-persisted evidence instead of treating the child as empty.
+    if (
+        result["status"] in {"failed", "timeout", "cancelled"}
+        and not result.get("facts")
+        and not result.get("calculations")
+    ):
+        checkpoint = _read_json(child_root / "derived" / "checkpoint.json", {})
+        checkpoint_evidence = (
+            checkpoint.get("evidence") if isinstance(checkpoint, Mapping) else None
+        )
+        registered = _registered_evidence_paths(child_root)
+        recovered_facts: list[dict[str, Any]] = []
+        if isinstance(checkpoint_evidence, list):
+            as_of = datetime.now(timezone.utc).date().isoformat()
+            for index, item in enumerate(checkpoint_evidence[-16:], 1):
+                if not isinstance(item, Mapping):
+                    continue
+                evidence_path = str(item.get("path") or "")
+                if evidence_path not in registered:
+                    continue
+                evidence_file = _safe_relative(child_root, evidence_path)
+                if evidence_file is None or not evidence_file.is_file():
+                    continue
+                recovered_facts.append(
+                    {
+                        "id": f"checkpoint_evidence_{index:04d}",
+                        "fact": (
+                            f"工具 {item.get('tool') or 'unknown'!s} 已完成，"
+                            "原始响应在 child 异常前已落盘"
+                        ),
+                        "value": str(item.get("preview") or "已落盘")[:500],
+                        "unit": "text",
+                        "as_of": as_of,
+                        "confidence": 0.5,
+                        "evidence_path": evidence_path,
+                        "evidence_locator": "",
+                    }
+                )
+        if recovered_facts:
+            required = list(
+                (result.get("coverage") or {}).get("required_dimensions")
+                or assignment.get("required_dimensions")
+                or ["task_result"]
+            )
+            target_gap_ids = list(assignment.get("target_gap_ids") or [])
+            result["status"] = "partial"
+            result["facts"] = recovered_facts
+            result["coverage"] = {
+                "required_dimensions": required,
+                "covered_dimensions": [],
+                "missing_dimensions": required,
+                "score": 0.0,
+            }
+            result["gaps"] = [
+                {
+                    "id": (
+                        target_gap_ids[index]
+                        if index < len(target_gap_ids)
+                        else f"checkpoint:{round_no}:{index + 1}"
+                    ),
+                    "dimension": dimension,
+                    "description": (
+                        f"{dimension} 的结构化收尾未完成；已保留 checkpoint 证据，"
+                        "需要下一编排轮补齐"
+                    ),
+                    "severity": "blocking",
+                    "retryable": True,
+                    "attempted_request_hashes": [],
+                }
+                for index, dimension in enumerate(required)
+            ]
+            result["summary"] = (
+                f"child 收尾失败但恢复了 {len(recovered_facts)} 份 checkpoint 证据；"
+                "保留为 partial 并交由父编排继续补缺。"
+            )
     normalized = normalize_usage(response_usage) or {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -1131,6 +1278,9 @@ async def run_child(
                 + json.dumps(dict(assignment), ensure_ascii=False)
                 + "\n\n以下 path 均为当前 child 内可直接传给 read_run_file 的相对路径：\n"
                 + json.dumps(available_files, ensure_ascii=False)
+                + "\n若存在 inputs/retry_context.json，先读取其中 prior_attempts；"
+                "carried_path 是上一轮已固化并复制到本 child 的证据，避免重复取证并据失败"
+                "原因更换策略。"
                 + "\nK 线文件若含 payload.technical_summary，应优先直接使用其中已确定性计算的均线、"
                 "前一日均线、交叉关系和收盘价位置；不要重复读取全量 rows 手算。"
                 "境外上市公司优先用 web_search/web_fetch 查公开公司资料；web_quote 使用 auto 源，"
@@ -1312,7 +1462,9 @@ def _lookup_locator(data: Any, locator: str) -> Any:
         raise KeyError("empty locator")
     current = data
     if text.startswith("/"):
-        parts = [part.replace("~1", "/").replace("~0", "~") for part in text.split("/")[1:]]
+        parts = [
+            part.replace("~1", "/").replace("~0", "~") for part in text.split("/")[1:]
+        ]
     else:
         parts = [part.strip() for part in re.split(r"[./]", text) if part.strip()]
     for part in parts:
@@ -1329,11 +1481,11 @@ def _numbers_close(left: Any, right: Any) -> bool:
     if actual == expected:
         return True
     delta = abs(actual - expected)
-    scale = max(abs(actual), abs(expected), Decimal("1"))
+    scale = max(abs(actual), abs(expected), Decimal(1))
     return delta <= max(Decimal("0.0001"), scale * Decimal("0.0001"))
 
 
-def _value_in_data(node: Any, value: int | float) -> bool:
+def _value_in_data(node: Any, value: float) -> bool:
     if _numbers_close(node, value):
         return True
     if isinstance(node, Mapping):
@@ -1343,7 +1495,7 @@ def _value_in_data(node: Any, value: int | float) -> bool:
     return False
 
 
-def _evidence_contains_value(path: Path, locator: str, value: int | float) -> bool:
+def _evidence_contains_value(path: Path, locator: str, value: float) -> bool:
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -1441,9 +1593,7 @@ def deterministic_gate(
         status = _alias_child_status(persisted_status)
         if status not in TERMINAL_CHILD_STATUSES:
             status = "failed"
-            violations.append(
-                {"code": "invalid_terminal_status", "child_id": child_id}
-            )
+            violations.append({"code": "invalid_terminal_status", "child_id": child_id})
         counts[status] += 1
         subtask_id = str(result.get("subtask_id") or "")
         identity = (int(result.get("round") or 0), child_id, subtask_id)
@@ -1587,6 +1737,23 @@ def deterministic_gate(
                     {"code": "invalid_runtime_usage", "child_id": child_id}
                 )
         if not schema_ok:
+            target_ids = [
+                str(item) for item in result.get("target_gap_ids") or [] if str(item)
+            ] or [_gap_id(current_round, f"contract:{child_id or 'unknown'}")]
+            for gap_id in target_ids:
+                if gap_id in already_completed_gaps:
+                    continue
+                unresolved.setdefault(
+                    gap_id,
+                    {
+                        "gap_id": gap_id,
+                        "description": (
+                            f"重试契约不匹配子任务 {objective or child_id or 'unknown'}"
+                        )[:500],
+                        "severity": "blocking",
+                        "retryable": True,
+                    },
+                )
             continue
         child_root_value = result.get("_child_root")
         if child_root_value:
@@ -1615,17 +1782,13 @@ def deterministic_gate(
             for item in result.get("errors") or []
             if isinstance(item, Mapping) and item.get("retryable") is True
         ]
-        if status in {"failed", "timeout"} and (
-            status == "timeout" or retryable_errors
-        ):
+        if status in {"failed", "timeout", "cancelled"}:
             retry_message = "; ".join(
                 str(item.get("message") or item.get("code") or "运行时失败")
                 for item in retryable_errors
             )[:300]
             target_gaps = [
-                str(item)
-                for item in result.get("target_gap_ids") or []
-                if str(item)
+                str(item) for item in result.get("target_gap_ids") or [] if str(item)
             ] or [_gap_id(current_round, f"runtime:{child_id}:{status}")]
             for gap_id in target_gaps:
                 if gap_id in already_completed_gaps:
@@ -1636,7 +1799,11 @@ def deterministic_gate(
                         "gap_id": gap_id,
                         "description": (
                             f"重试子任务 {result.get('objective') or child_id}"
-                            + (f"：{retry_message}" if retry_message else "")
+                            + (
+                                f"：{retry_message}"
+                                if retry_message
+                                else f"：child 终态为 {status}，没有可用结构化材料"
+                            )
                         )[:500],
                         "severity": "blocking",
                         "retryable": True,
@@ -1692,9 +1859,11 @@ def deterministic_gate(
                 if confidence in (None, ""):
                     confidence_ok = bool(metric_ok)
                 else:
-                    confidence_ok = not isinstance(confidence, bool) and isinstance(
-                        confidence, (int, float)
-                    ) and 0 <= float(confidence) <= 1
+                    confidence_ok = (
+                        not isinstance(confidence, bool)
+                        and isinstance(confidence, (int, float))
+                        and 0 <= float(confidence) <= 1
+                    )
             if (
                 not fact_id
                 or fact_id in declared_fact_ids
@@ -1748,17 +1917,20 @@ def deterministic_gate(
                 )
                 continue
             value = fact.get("value")
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and not _evidence_contains_value(evidence, locator, value)
+            ):
                 # 文档型缺 locator 时退回全文数值比对；规范式同样允许点分路径或容差。
-                if not _evidence_contains_value(evidence, locator, value):
-                    violations.append(
-                        {
-                            "code": "number_untraceable",
-                            "child_id": child_id,
-                            "fact_id": fact_id,
-                        }
-                    )
-                    continue
+                violations.append(
+                    {
+                        "code": "number_untraceable",
+                        "child_id": child_id,
+                        "fact_id": fact_id,
+                    }
+                )
+                continue
             valid_fact = dict(fact)
             if not doc_style:
                 valid_fact.setdefault("id", fact_id)
@@ -1913,12 +2085,8 @@ def deterministic_gate(
                         if needle in haystack or haystack in needle:
                             return True
                         cut = min(6, len(needle), len(haystack))
-                        return (
-                            cut >= 4
-                            and (
-                                needle[:cut] in haystack
-                                or haystack[:cut] in needle
-                            )
+                        return cut >= 4 and (
+                            needle[:cut] in haystack or haystack[:cut] in needle
                         )
 
                     for dim_key, dim_value in declared_dimensions.items():
@@ -1965,11 +2133,25 @@ def deterministic_gate(
         if status == "partial" and not result_usable and not gaps:
             violations.append({"code": "empty_partial", "child_id": child_id})
             status = "failed"
+            for gap_id in result.get("target_gap_ids") or [
+                _gap_id(current_round, f"empty:{child_id}")
+            ]:
+                if str(gap_id) in already_completed_gaps:
+                    continue
+                unresolved.setdefault(
+                    str(gap_id),
+                    {
+                        "gap_id": str(gap_id),
+                        "description": (
+                            f"重试空结果子任务 {result.get('objective') or child_id}"
+                        )[:500],
+                        "severity": "blocking",
+                        "retryable": True,
+                    },
+                )
         if status == "failed":
             result_usable = False
-            violations.append(
-                {"code": "failed_child_not_usable", "child_id": child_id}
-            )
+            violations.append({"code": "failed_child_not_usable", "child_id": child_id})
         result["status"] = status
         result["facts"] = valid_facts
         result["calculations"] = valid_calculations
@@ -1987,7 +2169,9 @@ def deterministic_gate(
                 completed_gap_ids.update(
                     str(item) for item in result.get("target_gap_ids") or []
                 )
-    conflict_groups: dict[tuple[str, str, str, str, str], list[tuple[str, Decimal]]] = {}
+    conflict_groups: dict[
+        tuple[str, str, str, str, str], list[tuple[str, Decimal]]
+    ] = {}
     for child_id, fact in facts_for_conflicts:
         value = fact.get("value")
         if not isinstance(value, (int, float)) or isinstance(value, bool):
@@ -2032,6 +2216,26 @@ def deterministic_gate(
     duplicate_ledger = any(
         item.get("code") == "duplicate_retrieval" for item in violations
     )
+    if not usable_results and not unresolved:
+        # Even malformed/identity-mismatched results must consume the remaining
+        # orchestration rounds before finalization. Keep the retry bound to a
+        # deterministic gap id so the parent cannot invent scope.
+        for index, raw in enumerate(settled, 1):
+            target_ids = [str(item) for item in raw.get("target_gap_ids") or []]
+            gap_id = (
+                target_ids[0]
+                if target_ids
+                else _gap_id(current_round, f"unusable:{raw.get('child_id') or index}")
+            )
+            unresolved[gap_id] = {
+                "gap_id": gap_id,
+                "description": (
+                    f"第 {current_round} 轮 child {raw.get('child_id') or index} "
+                    "未留下可通过 gate 的结构化材料"
+                ),
+                "severity": "blocking",
+                "retryable": True,
+            }
     usable = bool(usable_results)
     blocking = any(item.get("severity") == "blocking" for item in unresolved.values())
     # number_untraceable：该 fact 已剔除；有其它可用事实时不单独把整包打成不通过。
@@ -2058,6 +2262,7 @@ def deterministic_gate(
         "round": current_round,
         "pass": passed,
         "usable": usable,
+        "blocks_finalization": not usable,
         "recommended_action": recommended,
         "valid_child_ids": valid_child_ids,
         "terminal_counts": {
@@ -2088,8 +2293,13 @@ def constrain_verdict(
     """Validate a parent suggestion and bind every retry to a gate gap id."""
     parsed = _json_object(raw)
     fallback = str(gate.get("recommended_action") or "fail")
+    # Child failure, empty data, and child/gate contract mismatch are research
+    # outcomes, not master-engine failures. They must consume every available
+    # orchestration round and then finalize an honest partial report.
+    if fallback == "fail":
+        fallback = "retry" if round_no < max_rounds else "finalize_partial"
     if round_no >= max_rounds and fallback == "retry":
-        fallback = "finalize_partial" if gate.get("usable") else "fail"
+        fallback = "finalize_partial"
     gaps = {
         str(item.get("gap_id")): item
         for item in gate.get("unresolved_gaps") or []
@@ -2114,12 +2324,28 @@ def constrain_verdict(
                 tasks.append(task)
             if len(tasks) >= min(4, int(child_count)):
                 break
+        if not tasks and round_no < max_rounds:
+            synthetic_gap = _gap_id(round_no, "unusable_child_material")
+            tasks.append(
+                _normalize_assignment(
+                    {
+                        "objective": (
+                            "上一轮没有形成可用结构化材料；更换取证策略并在取得任意"
+                            "证据后立即按 §5.1 输出 partial/success JSON"
+                        ),
+                        "required_dimensions": ["recover_usable_material"],
+                        "target_gap_ids": [synthetic_gap],
+                    },
+                    round_no + 1,
+                    1,
+                )
+            )
         return tasks
 
     if not isinstance(parsed, dict) or parsed.get("schema_version") != 1:
         fallback_tasks = _deterministic_retry_tasks() if fallback == "retry" else []
         if fallback == "retry" and not fallback_tasks:
-            fallback = "finalize_partial" if gate.get("usable") else "fail"
+            fallback = "finalize_partial"
         exposed_reason = (
             str(parsed.get("error") or parsed.get("reason") or "").strip()
             if isinstance(parsed, dict)
@@ -2152,10 +2378,8 @@ def constrain_verdict(
         action = "retry"
     if action == "accept" and not gate.get("pass"):
         action = fallback
-    if action == "fail" and gate.get("usable"):
-        action = "finalize_partial"
-    if action == "finalize_partial" and not gate.get("usable"):
-        action = "fail"
+    if action == "fail":
+        action = "retry" if round_no < max_rounds else "finalize_partial"
     status_sync_only = {
         str(item.get("code"))
         for item in (gate.get("warnings") or [])
@@ -2195,9 +2419,9 @@ def constrain_verdict(
             if not gate.get("usable"):
                 retry_tasks = _deterministic_retry_tasks()
             if not retry_tasks:
-                action = "finalize_partial" if gate.get("usable") else "fail"
+                action = "finalize_partial"
     elif action == "retry":
-        action = "finalize_partial" if gate.get("usable") else "fail"
+        action = "finalize_partial"
     raw_report_instructions = parsed.get("report_instructions")
     if isinstance(raw_report_instructions, str):
         report_instructions = [raw_report_instructions]
@@ -2227,6 +2451,87 @@ def constrain_verdict(
         "report_instructions": report_instructions,
         "confidence": parsed.get("confidence"),
     }
+
+
+def _enrich_retry_assignments(
+    assignments: Sequence[Mapping[str, Any]],
+    settled_history: Sequence[Mapping[str, Any]],
+    *,
+    run_root: str | Path,
+) -> list[dict[str, Any]]:
+    """Attach prior failures and checkpoint evidence to the next round."""
+    root = Path(run_root).resolve()
+    attempts: list[dict[str, Any]] = []
+    for result in settled_history:
+        child_root_value = str(result.get("_child_root") or "")
+        if not child_root_value:
+            continue
+        child_root = Path(child_root_value).resolve()
+        try:
+            child_root.relative_to(root / "children")
+        except ValueError:
+            continue
+        checkpoint = _read_json(child_root / "derived" / "checkpoint.json", {})
+        evidence: list[dict[str, Any]] = []
+        checkpoint_items = (
+            checkpoint.get("evidence") if isinstance(checkpoint, Mapping) else None
+        )
+        if isinstance(checkpoint_items, list):
+            for item in checkpoint_items[-16:]:
+                if not isinstance(item, Mapping):
+                    continue
+                source = _safe_relative(child_root, str(item.get("path") or ""))
+                if source is None or not source.is_file():
+                    continue
+                try:
+                    source_path = str(source.relative_to(root))
+                except ValueError:
+                    continue
+                evidence.append(
+                    {
+                        "tool": str(item.get("tool") or "unknown")[:128],
+                        "preview": str(item.get("preview") or "")[:500],
+                        "source_path": source_path,
+                    }
+                )
+        errors = [
+            str(item.get("message") or item.get("code") or "")[:500]
+            for item in result.get("errors") or []
+            if isinstance(item, Mapping)
+            and str(item.get("message") or item.get("code") or "").strip()
+        ][:8]
+        attempts.append(
+            {
+                "round": int(result.get("round") or 0),
+                "child_id": str(result.get("child_id") or ""),
+                "status": str(result.get("status") or "failed"),
+                "target_gap_ids": [
+                    str(item) for item in result.get("target_gap_ids") or []
+                ],
+                "summary": str(result.get("summary") or "")[:1000],
+                "errors": errors,
+                "checkpoint_path": (
+                    str((child_root / "derived" / "checkpoint.json").relative_to(root))
+                    if (child_root / "derived" / "checkpoint.json").is_file()
+                    else ""
+                ),
+                "evidence": evidence,
+            }
+        )
+    enriched: list[dict[str, Any]] = []
+    for raw in assignments:
+        assignment = dict(raw)
+        target_ids = {str(item) for item in assignment.get("target_gap_ids") or []}
+        relevant = [
+            item
+            for item in attempts
+            if not target_ids or target_ids.intersection(item["target_gap_ids"])
+        ]
+        if not relevant:
+            relevant = attempts
+        assignment["prior_attempts"] = relevant[-8:]
+        enriched.append(assignment)
+    return enriched
 
 
 def should_graceful_stop(
@@ -2265,7 +2570,12 @@ def _emergency_report(
     reason: str,
 ) -> str:
     lines = ["# 自动化分析报告", "", "## 结论", ""]
-    if unresolved_gaps or conflicts:
+    if not usable_results:
+        lines.append(
+            "本次所有子任务均未形成可通过确定性校验的结构化事实；系统已执行"
+            "所有可用编排轮次并保留失败上下文，以下报告只陈述缺口，不提供数据结论。"
+        )
+    elif unresolved_gaps or conflicts:
         lines.append(
             "本次已基于可验证的子任务结果完成部分分析；仍存在数据缺口，结论需结合缺口审慎使用。"
         )
@@ -2642,7 +2952,8 @@ async def orchestrate_async(
     unresolved_gaps: list[dict] = []
     conflicts: list[dict] = []
     rounds: list[dict] = []
-    final_action = "fail"
+    settled_history: list[dict] = []
+    final_action = "finalize_partial"
     final_reason = "编排未产生可用结果"
     run_semaphore = asyncio.Semaphore(max(1, min(4, int(config.child_count))))
     execute_child = child_runner or run_child
@@ -2672,13 +2983,13 @@ async def orchestrate_async(
                 break
             if should_graceful_stop(deadline, config):
                 stop_dispatch.set()
-                final_action = "finalize_partial" if usable_results else "fail"
+                final_action = "finalize_partial"
                 final_reason = (
                     "执行超时：共享墙钟剩余不足 final reserve 与一次子任务下限"
                 )
                 break
             if budget.snapshot()["overrun"]:
-                final_action = "finalize_partial" if usable_results else "fail"
+                final_action = "finalize_partial"
                 final_reason = "token 预算发生在途超额，停止派发新一轮"
                 break
             filtered: list[dict] = []
@@ -2695,7 +3006,7 @@ async def orchestrate_async(
                 if len(filtered) >= min(4, int(config.child_count)):
                     break
             if not filtered:
-                final_action = "finalize_partial" if usable_results else "fail"
+                final_action = "finalize_partial"
                 final_reason = "没有未完成且绑定 gap 的子任务"
                 break
             child_stop_events = [threading.Event() for _ in filtered]
@@ -2725,7 +3036,7 @@ async def orchestrate_async(
                 time.monotonic(), deadline - float(config.final_reserve_sec)
             )
             timeout = max(0.0, settle_deadline - time.monotonic())
-            done, pending = await asyncio.wait(tasks, timeout=timeout)
+            _done, pending = await asyncio.wait(tasks, timeout=timeout)
             if pending:
                 stop_dispatch.set()
                 for event in child_stop_events:
@@ -2760,6 +3071,7 @@ async def orchestrate_async(
                     error=str(item),
                 )
                 settled.append(_write_child_result(child_root, normalized))
+            settled_history.extend(settled)
             gate = deterministic_gate(
                 settled,
                 ledger=ledger_path,
@@ -2844,17 +3156,21 @@ async def orchestrate_async(
                 }
             )
 
-            def _round_settled(manifest: dict) -> None:
+            def _round_settled(
+                manifest: dict,
+                settled_round: int = round_no,
+                settled_gaps: tuple[dict, ...] = tuple(unresolved_gaps),
+            ) -> None:
                 state = manifest.setdefault("orchestration", {})
                 state.update(
                     {
                         "state": "round_settled",
-                        "current_round": round_no,
+                        "current_round": settled_round,
                         "rounds": list(rounds),
                         "completed_scope_hashes": sorted(completed_scopes),
                         "completed_gap_ids": sorted(completed_gaps),
                         "unresolved_gap_ids": [
-                            item.get("gap_id") for item in unresolved_gaps
+                            item.get("gap_id") for item in settled_gaps
                         ],
                         "usage_actual": usage.snapshot()["total"],
                         "usage_by_model": usage.snapshot()["by_model"],
@@ -2866,7 +3182,11 @@ async def orchestrate_async(
             final_action = action
             final_reason = verdict.get("reason") or action
             if action == "retry":
-                assignments = list(verdict.get("retry_tasks") or [])
+                assignments = _enrich_retry_assignments(
+                    list(verdict.get("retry_tasks") or []),
+                    settled_history,
+                    run_root=root,
+                )
                 continue
             if action in {"accept", "finalize_partial", "fail"}:
                 break
@@ -2885,7 +3205,10 @@ async def orchestrate_async(
             usable_results.extend(recovered_gate.get("usable_results") or [])
             unresolved_gaps.extend(recovered_gate.get("unresolved_gaps") or [])
             conflicts.extend(recovered_gate.get("conflicts") or [])
-    if not usable_results:
+    # An explicit run cancellation remains a master terminal condition. Child
+    # failure/empty output is not: after all rounds it falls through to the
+    # deterministic partial-report finalizer, even with zero accepted facts.
+    if not usable_results and run_cancel.is_set():
         usage_snapshot = usage.snapshot()
         observation = observations.snapshot()
         observation.pop("usage", None)
@@ -2949,6 +3272,12 @@ async def orchestrate_async(
                 "conflicts": conflicts,
             },
         }
+    if not usable_results:
+        final_action = "finalize_partial"
+        final_reason = (
+            f"{final_reason}；所有 child 均无可用结构化材料，"
+            "已用尽可用编排轮次并如实生成缺口报告"
+        )
     if final_action == "retry":
         final_action = "finalize_partial"
         final_reason = "补缺轮次已耗尽"
