@@ -385,35 +385,42 @@ def legacy_templates(items: list[dict]) -> list[dict]:
     return result
 
 
-def get_template_prompt(template_id: Optional[str]) -> Optional[str]:
-    """按 key / task_type / 数字 id 从数据库取 prompt。"""
+def get_template_definition(template_id: Optional[str]) -> Optional[dict]:
+    """按 key / 数字 id 精确取模板；task_type 仅作存量兼容回退。"""
     key = str(template_id or "").strip()
     if not key:
         return None
-    try:
-        with get_conn() as conn:
-            row = conn.execute(
-                'SELECT prompt FROM task_template WHERE "key" = ? OR task_type = ? '
-                'ORDER BY CASE WHEN "key" = ? THEN 0 ELSE 1 END LIMIT 1',
-                (key, key, key),
-            ).fetchone()
-            if row is None and key.isdigit():
-                row = conn.execute(
-                    "SELECT prompt FROM task_template WHERE id = ?", (int(key),)
-                ).fetchone()
-    except sqlite3.OperationalError:
-        row = None
-    if row is not None:
-        prompt = str(row["prompt"] or "").strip()
+    items = list_templates().get("items") or []
+    exact = next(
+        (
+            item
+            for item in items
+            if str(item.get("key") or "") == key
+            or str(item.get("id") or "") == key
+        ),
+        None,
+    )
+    if exact is not None:
+        return dict(exact)
+    compatible = next(
+        (item for item in items if str(item.get("task_type") or "") == key), None
+    )
+    return dict(compatible) if compatible is not None else None
+
+
+def get_template_prompt(template_id: Optional[str]) -> Optional[str]:
+    """按模板身份取 prompt；同 task_type 多模板不会再互相退化。"""
+    template = get_template_definition(template_id)
+    if template is not None:
+        prompt = str(template.get("prompt") or "").strip()
         if prompt:
             return prompt
 
-    from .automation import TASK_TEMPLATES, AGENT_PROMPTS
+    key = str(template_id or "").strip()
+    if not key:
+        return None
+    from .automation import AGENT_PROMPTS
 
-    for item in TASK_TEMPLATES:
-        if item.get("task_type") == key or str(item.get("id") or "") == key:
-            prompt = str(item.get("prompt") or "").strip()
-            return prompt or None
     prompt = str(AGENT_PROMPTS.get(key) or "").strip()
     return prompt or None
 

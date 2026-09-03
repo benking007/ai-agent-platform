@@ -200,6 +200,10 @@ CREATE TABLE IF NOT EXISTS automation_task (
     notify_channel TEXT,
     build_started_at TEXT,
     exec_lease_until TEXT,
+    definition    TEXT NOT NULL DEFAULT '{}',
+    source        TEXT NOT NULL DEFAULT 'custom',
+    template_id   TEXT,
+    plugin        TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_automation_task_user ON automation_task(user_id);
@@ -831,6 +835,10 @@ def _migrate_mysql(conn) -> None:
             "notify_channel": "TEXT",
             "build_started_at": "VARCHAR(32) NULL",
             "exec_lease_until": "DATETIME NULL",
+            "definition": "LONGTEXT NULL",
+            "source": "VARCHAR(64) NOT NULL DEFAULT 'custom'",
+            "template_id": "VARCHAR(64) NULL",
+            "plugin": "VARCHAR(128) NULL",
         },
         "automation_run": {
             "task_name": "TEXT",
@@ -1067,6 +1075,11 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             prompt        TEXT,
             notify_channel TEXT,
             build_started_at TEXT,
+            exec_lease_until TEXT,
+            definition    TEXT NOT NULL DEFAULT '{{}}',
+            source        TEXT NOT NULL DEFAULT 'custom',
+            template_id   TEXT,
+            plugin        TEXT,
             created_at    TEXT NOT NULL DEFAULT (datetime('now'))
         )
         """
@@ -1077,7 +1090,8 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             id, user_id, name, description, task_type, schedule_type,
             schedule_value, symbols, enabled, status, proposal, clarification,
             timezone, approved_at, rejected_reason, prompt, notify_channel,
-            build_started_at, created_at
+            build_started_at, exec_lease_until, definition, source,
+            template_id, plugin, created_at
         )
         SELECT
             id, {src("user_id")}, {src("name")}, {src("description", "''")},
@@ -1088,7 +1102,10 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             {src("approved_at")},
             COALESCE({src("rejected_reason", "''")}, ''),
             {src("prompt")}, {src("notify_channel")},
-            {src("build_started_at")},
+            {src("build_started_at")}, {src("exec_lease_until")},
+            COALESCE({src("definition", "'{{}}'")}, '{{}}'),
+            COALESCE({src("source", "'custom'")}, 'custom'),
+            {src("template_id")}, {src("plugin")},
             COALESCE({src("created_at", "datetime('now')")}, datetime('now'))
         FROM automation_task
         """
@@ -1152,6 +1169,10 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             notify_channel TEXT,
             build_started_at TEXT,
             exec_lease_until TEXT,
+            definition    TEXT NOT NULL DEFAULT '{{}}',
+            source        TEXT NOT NULL DEFAULT 'custom',
+            template_id   TEXT,
+            plugin        TEXT,
             created_at    TEXT NOT NULL DEFAULT (datetime('now'))
         )
         """
@@ -1162,7 +1183,8 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             id, user_id, name, description, task_type, schedule_type,
             schedule_value, symbols, enabled, status, proposal, clarification,
             timezone, approved_at, rejected_reason, prompt, notify_channel,
-            build_started_at, exec_lease_until, created_at
+            build_started_at, exec_lease_until, definition, source,
+            template_id, plugin, created_at
         )
         SELECT
             id, {src("user_id")}, {src("name")}, {src("description", "''")},
@@ -1174,6 +1196,9 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             COALESCE({src("rejected_reason", "''")}, ''),
             {src("prompt")}, {src("notify_channel")},
             {src("build_started_at")}, {src("exec_lease_until")},
+            COALESCE({src("definition", "'{{}}'")}, '{{}}'),
+            COALESCE({src("source", "'custom'")}, 'custom'),
+            {src("template_id")}, {src("plugin")},
             COALESCE({src("created_at", "datetime('now')")}, datetime('now'))
         FROM automation_task
         """
@@ -1245,6 +1270,19 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()}
     if cols and "exec_lease_until" not in cols:
         conn.execute("ALTER TABLE automation_task ADD COLUMN exec_lease_until TEXT")
+    task_draft_columns = {
+        "definition": "TEXT NOT NULL DEFAULT '{}'",
+        "source": "TEXT NOT NULL DEFAULT 'custom'",
+        "template_id": "TEXT",
+        "plugin": "TEXT",
+    }
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()}
+    for name, declaration in task_draft_columns.items():
+        if cols and name not in cols:
+            conn.execute(
+                f"ALTER TABLE automation_task ADD COLUMN {name} {declaration}"
+            )
+            cols.add(name)
     run_cols = {
         r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()
     }

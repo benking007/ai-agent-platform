@@ -243,6 +243,8 @@ def _plan_task_package(
             build_started_at=build_started_at,
             user_id=user_id,
         )
+        # UI / @auto 已确认的参数优先于创建期 LLM 抽取，禁止显式值被覆盖。
+        params.update(_provided_params(task))
     else:
         params = _provided_params(task)
         suggested_data_plan = None
@@ -290,6 +292,39 @@ def _plan_task_package(
             },
             "package_version": 2,
         }
+        semantic_contract = {
+            key: task.get(key)
+            for key in (
+                "source",
+                "template_id",
+                "plugin",
+                "plan_type",
+                "conditions",
+                "universe",
+                "required_dimensions",
+                "optional_dimensions",
+                "metrics",
+                "output_contract",
+            )
+            if task.get(key) is not None
+        }
+        if semantic_contract:
+            pkg.update(semantic_contract)
+            pkg["task_draft"] = {
+                "schema_version": 1,
+                **semantic_contract,
+                "params": params,
+                "data_plan": data_plan,
+            }
+            pkg["completion_criteria"] = {
+                "required_dimensions": semantic_contract.get(
+                    "required_dimensions", []
+                ),
+                "optional_dimensions": semantic_contract.get(
+                    "optional_dimensions", []
+                ),
+                "output_contract": semantic_contract.get("output_contract", {}),
+            }
         (dest / "task.json").write_text(
             json.dumps(pkg, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",

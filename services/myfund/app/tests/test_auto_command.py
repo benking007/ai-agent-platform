@@ -129,6 +129,17 @@ class AutoMetaTests(unittest.TestCase):
             "",
         )
 
+    def test_chat_request_rejects_invalid_or_unknown_auto_meta(self):
+        with self.assertRaises(ValueError):
+            ChatIn(
+                message="@auto 检查价格",
+                auto_meta={
+                    "schedule_type": "daily",
+                    "schedule_value": "09:30",
+                    "silently_lost": True,
+                },
+            )
+
 
 class RuntimeTaskBuilderTests(unittest.TestCase):
     def _run_runtime(self, responses, *, prompt="检查 600519 的自动化规则", max_iter=8):
@@ -449,6 +460,9 @@ class ChatEntryTests(unittest.TestCase):
             "schedule_type": "daily",
             "schedule_value": "09:30",
             "timezone": "Asia/Shanghai",
+            "template_id": "W3",
+            "plan_type": "once",
+            "required_dimensions": ["price", "signal"],
         }
         user_id, result, captured = self._submit(
             "@auto 每天 9 点检查 600519", auto_meta=meta
@@ -457,7 +471,10 @@ class ChatEntryTests(unittest.TestCase):
         self.assertEqual(captured["message"], "每天 9 点检查 600519")
         self.assertEqual(captured["auto_task"], True)
         self.assertEqual(captured["mode"], "single")
-        self.assertEqual(captured["auto_meta"], meta)
+        self.assertEqual(
+            captured["auto_meta"],
+            {**meta, "source": "auto"},
+        )
         with get_conn() as conn:
             session = conn.execute(
                 "SELECT message FROM chat_session WHERE session_uuid = ? AND user_id = ?",
@@ -470,6 +487,9 @@ class ChatEntryTests(unittest.TestCase):
         self.assertEqual(session["message"], "每天 9 点检查 600519")
         self.assertNotIn(AUTO_TASK_HINT, session["message"])
         self.assertNotIn(AUTO_TASK_HINT, job["prompt"] or "")
+        self.assertIn("[myfund:auto_meta]", job["prompt"] or "")
+        self.assertIn('"template_id":"W3"', job["prompt"] or "")
+        self.assertIn('"required_dimensions":["price","signal"]', job["prompt"] or "")
         self.assertEqual(job["mode"], "single")
 
     def test_auto_entry_keeps_normal_deep_research_selection(self):

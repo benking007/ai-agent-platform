@@ -108,21 +108,6 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
   const showHourly = showFreq && freq === 'hourly';
   const showCustom = showFreq && freq === 'custom';
 
-  const buildDescription = () => {
-    if (!hasConditions) return description.trim();
-    const picked = conditionList.filter((c) => conds[c.key]).map((c) => c.label);
-    const extra = picked.length
-      ? `\n${t('automations.conditionSummary', {
-        logic,
-        conditions: picked.join(` ${logic} `),
-        action: ACTION_OPTIONS.find((a) => a.value === action) ? t(ACTION_OPTIONS.find((a) => a.value === action).labelKey) : action,
-      })}`
-      : '';
-    const custom = customCondition.trim();
-    const customExtra = custom ? `\n${t('automations.customConditionSummary', { text: custom })}` : '';
-    return `${description.trim()}${extra}${customExtra}`;
-  };
-
   const toggleDay = (value) => {
     setWeekdays((prev) => {
       if (prev.includes(value)) {
@@ -141,20 +126,64 @@ export default function TaskWizard({ open, template, onClose, onCreated }) {
     }
     setSaving(true);
     try {
-      const { schedule_type, schedule_value } = toSchedule(planType, freq, time, weekdays, cronExpr);
+      const { schedule_type, schedule_value, plan_type } = toSchedule(planType, freq, time, weekdays, cronExpr);
       const preset = conditionList.filter((c) => conds[c.key]).map((c) => c.key);
       const custom = customCondition.trim();
-      const conditions = hasConditions ? { preset, custom } : undefined;
+      const conditions = hasConditions ? {
+        logic,
+        preset,
+        custom,
+        action,
+      } : undefined;
+      const templateConfig = template.card_config || {};
+      const symbols = Array.isArray(template.symbols) ? template.symbols : [];
+      const defaultParams = {
+        ...(template.var_defaults || {}),
+        ...(templateConfig.params || {}),
+        ...(template.params || {}),
+      };
+      const params = {
+        ...defaultParams,
+        ...(conditions ? { condition_logic: logic, action } : {}),
+      };
+      const universe = template.universe || templateConfig.universe || {
+        mode: symbols.length ? 'snapshot' : 'dynamic',
+        asset_type: template.task_type?.startsWith('F') ? 'fund' : 'stock',
+        ...(symbols.length ? { symbols } : { ref: 'watchlist' }),
+      };
       const row = await automationsApi.create({
         name: name.trim() || template.defaultName,
-        description: buildDescription(),
+        description: description.trim(),
         task_type: template.task_type,
         schedule_type,
         schedule_value,
-        symbols: Array.isArray(template.symbols) ? template.symbols : [],
+        plan_type: plan_type || planType,
+        source: 'watchlist',
+        template_id: String(template.key || template.id),
+        symbols,
+        universe,
+        ...(Object.keys(params).length ? { params } : {}),
+        ...(templateConfig.required_dimensions || template.required_dimensions
+          ? { required_dimensions: templateConfig.required_dimensions || template.required_dimensions }
+          : {}),
+        ...(templateConfig.optional_dimensions || template.optional_dimensions
+          ? { optional_dimensions: templateConfig.optional_dimensions || template.optional_dimensions }
+          : {}),
+        ...(templateConfig.metrics || template.metrics
+          ? { metrics: templateConfig.metrics || template.metrics }
+          : {}),
+        ...(templateConfig.output_contract || template.output_contract
+          ? { output_contract: templateConfig.output_contract || template.output_contract }
+          : {}),
+        ...(templateConfig.data_plan || template.data_plan
+          ? { data_plan: templateConfig.data_plan || template.data_plan }
+          : {}),
+        ...(templateConfig.plugin || template.plugin
+          ? { plugin: templateConfig.plugin || template.plugin }
+          : {}),
         enabled,
         timezone: template.timezone || 'Asia/Shanghai',
-        ...(conditions ? { conditions, params: { conditions } } : {}),
+        ...(conditions ? { conditions } : {}),
       });
       setCreated(row);
       setStep('success');

@@ -29,7 +29,9 @@ def _load_planner() -> tuple[PlannerFn, PlannerFn]:
 
 
 def _row_to_task(row) -> dict:
-    data = dict(row)
+    from .automation import hydrate_task_definition
+
+    data = hydrate_task_definition(row)
     raw = data.get("symbols")
     if isinstance(raw, str):
         try:
@@ -94,6 +96,15 @@ def _write_active(task_id: int, prompt: str) -> None:
 
 def _resolve_template_prompt(task: dict) -> Optional[str]:
     from .automation import lookup_template_prompt
+
+    definition = task.get("definition")
+    template_snapshot = (
+        definition.get("template") if isinstance(definition, dict) else None
+    )
+    if isinstance(template_snapshot, dict):
+        snapshot_prompt = str(template_snapshot.get("prompt") or "").strip()
+        if snapshot_prompt:
+            return snapshot_prompt
 
     tid = task.get("template_id")
     proposal = task.get("proposal")

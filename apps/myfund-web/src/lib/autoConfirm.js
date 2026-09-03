@@ -190,6 +190,18 @@ export function buildAutoMeta({
   intervalMinutes = DEFAULT_INTERVAL_MINUTES,
   cron = '',
   timezone = DEFAULT_AUTO_TIMEZONE,
+  source = 'auto',
+  planType = 'repeat',
+  templateId = '',
+  plugin = '',
+  params,
+  conditions,
+  universe,
+  requiredDimensions,
+  optionalDimensions,
+  metrics,
+  outputContract,
+  dataPlan,
 } = {}) {
   const kind = String(frequency ?? freq ?? 'daily').trim().toLowerCase();
   const safeTime = normalizeTime(time);
@@ -209,22 +221,59 @@ export function buildAutoMeta({
     scheduleValue = String(cron || '').trim() || cronForDailyTime(safeTime);
   }
 
-  return {
+  const result = {
     task_type: String(taskType || '').trim(),
     schedule_type: scheduleType,
     schedule_value: scheduleValue,
     timezone: String(timezone || '').trim() || DEFAULT_AUTO_TIMEZONE,
+    source: String(source || 'auto').trim() || 'auto',
+    plan_type: planType === 'once' ? 'once' : 'repeat',
   };
+  const templateKey = String(templateId || '').trim();
+  const pluginKey = String(plugin || '').trim();
+  if (templateKey) result.template_id = templateKey;
+  if (pluginKey) result.plugin = pluginKey;
+  if (params && typeof params === 'object' && !Array.isArray(params)) result.params = params;
+  if (conditions && typeof conditions === 'object') result.conditions = conditions;
+  if (universe && typeof universe === 'object' && !Array.isArray(universe)) result.universe = universe;
+  if (Array.isArray(requiredDimensions)) result.required_dimensions = requiredDimensions;
+  if (Array.isArray(optionalDimensions)) result.optional_dimensions = optionalDimensions;
+  if (Array.isArray(metrics)) result.metrics = metrics;
+  if (outputContract && typeof outputContract === 'object' && !Array.isArray(outputContract)) {
+    result.output_contract = outputContract;
+  }
+  if (dataPlan && typeof dataPlan === 'object' && !Array.isArray(dataPlan)) result.data_plan = dataPlan;
+  return result;
 }
 
 /** Build the initial request metadata from a template (or the global defaults). */
 export function autoMetaFromSchedule(schedule = {}, options = {}) {
   const raw = scheduleSource(schedule);
+  const config = asObject(raw.card_config);
   const draft = getAutoScheduleDefaults(schedule);
+  const params = {
+    ...asObject(raw.var_defaults),
+    ...asObject(config.params),
+    ...asObject(raw.params),
+  };
   return buildAutoMeta({
     ...draft,
     taskType: options.taskType ?? raw.task_type ?? raw.taskType ?? '',
     timezone: options.timezone ?? raw.timezone ?? DEFAULT_AUTO_TIMEZONE,
+    source: 'auto',
+    planType: options.planType ?? raw.plan_type ?? raw.planType ?? 'repeat',
+    templateId: options.templateId ?? raw.template_id ?? raw.key ?? raw.id ?? '',
+    plugin: options.plugin ?? raw.plugin ?? config.plugin ?? '',
+    params: options.params ?? (Object.keys(params).length ? params : undefined),
+    conditions: options.conditions ?? raw.conditions ?? config.conditions,
+    universe: options.universe ?? raw.universe ?? config.universe,
+    requiredDimensions: options.requiredDimensions
+      ?? raw.required_dimensions ?? config.required_dimensions,
+    optionalDimensions: options.optionalDimensions
+      ?? raw.optional_dimensions ?? config.optional_dimensions,
+    metrics: options.metrics ?? raw.metrics ?? config.metrics,
+    outputContract: options.outputContract ?? raw.output_contract ?? config.output_contract,
+    dataPlan: options.dataPlan ?? raw.data_plan ?? config.data_plan,
   });
 }
 

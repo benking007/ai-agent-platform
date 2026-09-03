@@ -77,15 +77,13 @@ def _llm_ok(answer):
 
 class GeneratePromptTests(unittest.TestCase):
     @patch("app.automation_runner.invoke_agent")
-    def test_four_sections_role_creator_and_notify_hint(self, mock_ask):
+    def test_legacy_four_sections_are_normalized_to_task_draft(self, mock_ask):
         mock_ask.return_value = _llm_ok(FOUR)
         out = generate_prompt(_task())
-        self.assertIn("## 目标", out)
-        self.assertIn("## 标的", out)
-        self.assertIn("## 参数", out)
-        self.assertIn("## 完成判据", out)
-        self.assertIn("通知渠道", out)
-        self.assertIn("wechat", out)
+        parsed = json.loads(out)
+        self.assertEqual(parsed["contract"], "TaskDraft")
+        self.assertTrue(parsed["unresolved"])
+        self.assertEqual(parsed["parameters"][0]["name"], "通知渠道")
         kwargs = mock_ask.call_args
         self.assertEqual(kwargs.kwargs.get("role") or kwargs[1].get("role"), "creator")
 
@@ -96,13 +94,14 @@ class GeneratePromptTests(unittest.TestCase):
             generate_prompt(_task())
 
     @patch("app.automation_runner.invoke_agent")
-    def test_missing_headings_and_long_prompt_are_accepted(self, mock_ask):
+    def test_non_json_creator_output_is_normalized_to_task_draft(self, mock_ask):
         free_prompt = "随便写点没有四段标题的话" + ("，继续补充" * 100)
         mock_ask.return_value = _llm_ok(free_prompt)
         out = generate_prompt(_task())
-        self.assertIn(free_prompt, out)
-        self.assertGreater(len(out), 400)
-        self.assertIn("通知渠道", out)
+        parsed = json.loads(out)
+        self.assertEqual(parsed["contract"], "TaskDraft")
+        self.assertNotIn(free_prompt, out)
+        self.assertTrue(any(item["field"] == "$" for item in parsed["unresolved"]))
 
     @patch("app.automation_runner.invoke_agent")
     def test_template_prompt_skips_llm(self, mock_ask):
@@ -115,7 +114,7 @@ class GeneratePromptTests(unittest.TestCase):
 
 class PlanTaskPackageTests(unittest.TestCase):
     def tearDown(self):
-        for task_id in (101, 202, 303, 404, 505, 606, 707, 808):
+        for task_id in (101, 202, 303, 404, 505, 606, 707, 808, 909):
             shutil.rmtree(Path(_tasks) / str(task_id), ignore_errors=True)
 
     @patch("app.build_planner._dry_run_fetch", return_value={"ok": True})
@@ -336,6 +335,47 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertTrue(pkg["data_plan"]["moneyflow"])
         self.assertEqual(
             pkg["data_plan"]["kline"], {"enabled": True, "window": "120d"}
+        )
+
+    @patch("app.build_planner._dry_run_fetch", return_value={"ok": True})
+    @patch("app.automation_runner.invoke_agent")
+    def test_explicit_task_draft_overrides_extraction_and_reaches_package(
+        self, mock_ask, _dry
+    ):
+        mock_ask.return_value = _llm_ok(json.dumps(LLM_PARAMS, ensure_ascii=False))
+        task = _task(
+            tid=909,
+            params={"threshold": 12.5, "period": 14},
+            source="watchlist",
+            template_id="W3",
+            plan_type="once",
+            conditions={"logic": "AND", "preset": ["rsi30"]},
+            universe={
+                "mode": "snapshot",
+                "asset_type": "stock",
+                "symbols": ["000426.SZ"],
+            },
+            required_dimensions=["price", "signal"],
+            optional_dimensions=["news"],
+            metrics=[{"key": "rsi", "period": 14}],
+            output_contract={"format": "brief"},
+        )
+        out = plan_task_package(task)
+        self.assertTrue(out["planned"], out)
+        pkg = json.loads(
+            (Path(out["package_path"]) / "task.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(pkg["params"]["threshold"], 12.5)
+        self.assertEqual(pkg["params"]["period"], 14)
+        self.assertEqual(pkg["conditions"]["preset"], ["rsi30"])
+        self.assertEqual(pkg["universe"]["mode"], "snapshot")
+        self.assertEqual(pkg["required_dimensions"], ["price", "signal"])
+        self.assertEqual(pkg["metrics"][0]["key"], "rsi")
+        self.assertEqual(pkg["output_contract"], {"format": "brief"})
+        self.assertEqual(pkg["task_draft"]["plan_type"], "once")
+        self.assertEqual(
+            pkg["completion_criteria"]["required_dimensions"],
+            ["price", "signal"],
         )
 
     @patch("app.build_planner._dry_run_fetch", return_value={"ok": True})

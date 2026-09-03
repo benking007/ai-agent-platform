@@ -183,6 +183,125 @@ class AtomicCreateTests(unittest.TestCase):
         self.assertIn("## 标的", found["prompt"])
         self.assertIn("模板创建", found["prompt"])
 
+    def test_same_task_type_uses_exact_template_id(self):
+        key = "W6-ALT-R1"
+        prompt = "ALT-R1 专属模板：{name}；标的 {symbols}"
+        with get_conn() as conn:
+            conn.execute('DELETE FROM task_template WHERE "key" = ?', (key,))
+            conn.execute(
+                "INSERT INTO task_template "
+                '("key", task_type, category, title, "desc", prompt, var_defaults, '
+                "schedule, enabled, sort_order, created_by, card_config) "
+                "VALUES (?, ?, ?, ?, ?, ?, '{}', '{}', 1, 999, NULL, '{}')",
+                (
+                    key,
+                    "W6_SCHEDULED_REPORT",
+                    "watch",
+                    "同类型替代模板",
+                    "验证精确模板身份",
+                    prompt,
+                ),
+            )
+        try:
+            created = self._create_building(
+                name="精确模板",
+                task_type="W6_SCHEDULED_REPORT",
+                template_id=key,
+            )
+            # 异步构建读取创建时快照，而不是依赖模板稍后仍存在或仍未被修改。
+            with get_conn() as conn:
+                conn.execute('DELETE FROM task_template WHERE "key" = ?', (key,))
+            from app.build_planner import generate_prompt as real_gen
+
+            with patch(
+                "app.build_service._load_planner",
+                return_value=(real_gen, lambda row: {"planned": True}),
+            ), patch("app.automation_runner.invoke_agent") as mock_ask:
+                run_build(created["id"])
+            mock_ask.assert_not_called()
+            found = self._listed(created["id"])
+            self.assertIn("ALT-R1 专属模板", found["prompt"])
+            self.assertEqual(found["template_id"], key)
+        finally:
+            with get_conn() as conn:
+                conn.execute('DELETE FROM task_template WHERE "key" = ?', (key,))
+
+    def test_task_draft_fields_are_persisted_and_returned(self):
+        with patch("app.build_service.submit_build"):
+            res = self.client.post(
+                "/api/automations",
+                headers=self.headers,
+                json=self._payload(
+                    name="统一草案",
+                    task_type="W3_CONDITION",
+                    template_id="W3",
+                    source="watchlist",
+                    plan_type="once",
+                    params={"threshold": 10, "period": 14},
+                    conditions={"logic": "AND", "preset": ["rsi30"]},
+                    universe={
+                        "mode": "snapshot",
+                        "asset_type": "stock",
+                        "symbols": ["600519"],
+                    },
+                    required_dimensions=["price", "signal"],
+                    optional_dimensions=["news"],
+                    metrics=[{"key": "rsi", "period": 14}],
+                    output_contract={"format": "brief", "citations": True},
+                    data_plan={"news": True},
+                    plugin="market-data",
+                ),
+            )
+        self.assertEqual(res.status_code, 201, res.text)
+        body = res.json()
+        self.assertEqual(body["source"], "watchlist")
+        self.assertEqual(body["template_id"], "W3")
+        self.assertEqual(body["plan_type"], "once")
+        self.assertEqual(body["params"]["threshold"], 10)
+        self.assertEqual(body["conditions"]["preset"], ["rsi30"])
+        self.assertEqual(body["universe"]["mode"], "snapshot")
+        self.assertEqual(body["required_dimensions"], ["price", "signal"])
+        self.assertEqual(body["metrics"][0]["key"], "rsi")
+        self.assertEqual(body["output_contract"]["format"], "brief")
+        self.assertEqual(body["plugin"], "market-data")
+        self.assertEqual(body["definition"]["schema_version"], 1)
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT definition, source, template_id, plugin "
+                "FROM automation_task WHERE id = ?",
+                (body["id"],),
+            ).fetchone()
+        self.assertEqual(row["source"], "watchlist")
+        self.assertEqual(row["template_id"], "W3")
+        self.assertEqual(row["plugin"], "market-data")
+
+    def test_invalid_schedule_is_rejected_before_insert(self):
+        before = len(self.client.get("/api/automations", headers=self.headers).json())
+        for schedule_type, schedule_value in (
+            ("daily", "25:00"),
+            ("interval", "0m"),
+            ("cron", "0 8 1 * *"),
+        ):
+            res = self.client.post(
+                "/api/automations",
+                headers=self.headers,
+                json=self._payload(
+                    schedule_type=schedule_type,
+                    schedule_value=schedule_value,
+                ),
+            )
+            self.assertEqual(res.status_code, 422, res.text)
+        after = len(self.client.get("/api/automations", headers=self.headers).json())
+        self.assertEqual(after, before)
+
+    def test_unknown_create_field_is_not_silently_ignored(self):
+        res = self.client.post(
+            "/api/automations",
+            headers=self.headers,
+            json=self._payload(unknown_semantic={"lost": True}),
+        )
+        self.assertEqual(res.status_code, 422, res.text)
+
     def test_illegal_transitions_conflict(self):
         created = self._create_building(name="非法迁移")
         tid = created["id"]

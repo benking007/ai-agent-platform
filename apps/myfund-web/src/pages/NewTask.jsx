@@ -221,7 +221,9 @@ export default function NewTask() {
     const displayTpl = localizeTemplate(tpl, t);
     setSegments(templateToSegments(displayTpl.prompt || displayTpl.desc, templateVarDefaults(displayTpl)));
     const schedule = {
+      ...displayTpl,
       ...(displayTpl.schedule || {}),
+      template_id: displayTpl.key || displayTpl.id || '',
       task_type: displayTpl.task_type || displayTpl.taskType || '',
       planType: displayTpl.planType || displayTpl.schedule?.planType || '',
       freq: displayTpl.freq || displayTpl.schedule?.freq || '',

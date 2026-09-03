@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { automationsApi } from '../api/client.js';
-import { TASK_TEMPLATES } from '../data/templates.js';
+import { automationsApi, templatesApi } from '../api/client.js';
+import { normalizeTemplate, TASK_TEMPLATES } from '../data/templates.js';
 import { localizeTemplate } from '../lib/templateCopy.js';
 import { toSchedule } from '../lib/automationUtils.js';
 import { normalizeNotifyChannel } from '../lib/channelUtils.js';
@@ -13,6 +13,7 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
   const [phase, setPhase] = useState('pick');
   const [mode, setMode] = useState(null);
   const [template, setTemplate] = useState(null);
+  const [templates, setTemplates] = useState(TASK_TEMPLATES);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [planType, setPlanType] = useState('repeat');
@@ -46,6 +47,24 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
     if (open) reset();
     // 仅在打开瞬间复位，避免父组件重渲染把表单冲掉
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    let cancelled = false;
+    templatesApi.list()
+      .then((data) => {
+        const items = Array.isArray(data) ? data : data?.items;
+        if (!cancelled && Array.isArray(items)) {
+          setTemplates(items.map(normalizeTemplate).filter((item) => item.enabled !== false));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTemplates(TASK_TEMPLATES);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   useEffect(() => {
@@ -105,7 +124,13 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
     // 手动录入统一归类为自定义类别；模板创建仍继承模板类型
     const taskType = template?.task_type ?? 'CUSTOM';
     try {
-      const { schedule_type, schedule_value } = toSchedule(planType, freq, time, weekdays, cronExpr);
+      const { schedule_type, schedule_value, plan_type } = toSchedule(planType, freq, time, weekdays, cronExpr);
+      const templateConfig = template?.card_config || {};
+      const templateParams = {
+        ...(template?.var_defaults || {}),
+        ...(templateConfig.params || {}),
+        ...(template?.params || {}),
+      };
       const row = await automationsApi.create({
         name: name.trim(),
         description: description.trim(),
@@ -113,6 +138,34 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
         symbols: [],
         schedule_type,
         schedule_value,
+        plan_type: plan_type || planType,
+        source: template ? 'template' : 'custom',
+        ...(template ? { template_id: String(template.key || template.id) } : {}),
+        ...(Object.keys(templateParams).length ? { params: templateParams } : {}),
+        ...(templateConfig.conditions || template?.conditions
+          ? { conditions: templateConfig.conditions || template.conditions }
+          : {}),
+        ...(templateConfig.universe || template?.universe
+          ? { universe: templateConfig.universe || template.universe }
+          : {}),
+        ...(templateConfig.required_dimensions || template?.required_dimensions
+          ? { required_dimensions: templateConfig.required_dimensions || template.required_dimensions }
+          : {}),
+        ...(templateConfig.optional_dimensions || template?.optional_dimensions
+          ? { optional_dimensions: templateConfig.optional_dimensions || template.optional_dimensions }
+          : {}),
+        ...(templateConfig.metrics || template?.metrics
+          ? { metrics: templateConfig.metrics || template.metrics }
+          : {}),
+        ...(templateConfig.output_contract || template?.output_contract
+          ? { output_contract: templateConfig.output_contract || template.output_contract }
+          : {}),
+        ...(templateConfig.data_plan || template?.data_plan
+          ? { data_plan: templateConfig.data_plan || template.data_plan }
+          : {}),
+        ...(templateConfig.plugin || template?.plugin
+          ? { plugin: templateConfig.plugin || template.plugin }
+          : {}),
         enabled,
         notify_channel: normalizeNotifyChannel(notifyChannel),
       });
@@ -163,7 +216,7 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
           <>
             <p className="wizard-lead">{t('automations.selectTemplateHint')}</p>
             <div className="auto-tpl-list">
-              {TASK_TEMPLATES.map((tpl) => {
+              {templates.map((tpl) => {
                 const displayTpl = localizeTemplate(tpl, t);
                 return (
                 <button

@@ -87,6 +87,7 @@ describe('toSchedule / fromSchedule', () => {
     assert.deepEqual(toSchedule('once', 'daily', '07:05'), {
       schedule_type: 'daily',
       schedule_value: '07:05',
+      plan_type: 'once',
     });
   });
 

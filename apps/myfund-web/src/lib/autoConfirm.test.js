@@ -66,6 +66,8 @@ describe('@auto metadata helpers', () => {
       schedule_type: 'cron',
       schedule_value: '0 18 * * 5',
       timezone: 'Asia/Tokyo',
+      source: 'auto',
+      plan_type: 'repeat',
     });
     assert.deepEqual(buildAutoMeta({
       frequency: 'interval',
@@ -76,6 +78,8 @@ describe('@auto metadata helpers', () => {
       schedule_type: 'interval',
       schedule_value: '45m',
       timezone: DEFAULT_AUTO_TIMEZONE,
+      source: 'auto',
+      plan_type: 'repeat',
     });
     assert.deepEqual(buildAutoMeta({
       frequency: 'custom',
@@ -94,6 +98,38 @@ describe('@auto metadata helpers', () => {
       schedule_type: 'interval',
       schedule_value: '30m',
       timezone: 'UTC',
+      source: 'auto',
+      plan_type: 'repeat',
+    });
+  });
+
+  it('carries template TaskDraft semantics into the @auto proposal metadata', () => {
+    assert.deepEqual(autoMetaFromSchedule({
+      key: 'W3-alt',
+      task_type: 'W3_CONDITION',
+      schedule: { planType: 'once', freq: 'daily', time: '10:15' },
+      var_defaults: { 阈值: 10 },
+      card_config: {
+        required_dimensions: ['price', 'signal'],
+        optional_dimensions: ['news'],
+        metrics: [{ key: 'rsi', period: 14 }],
+        output_contract: { format: 'brief' },
+        universe: { mode: 'screening', asset_type: 'stock', filters: { market: 'A' } },
+      },
+    }), {
+      task_type: 'W3_CONDITION',
+      schedule_type: 'daily',
+      schedule_value: '10:15',
+      timezone: DEFAULT_AUTO_TIMEZONE,
+      source: 'auto',
+      plan_type: 'once',
+      template_id: 'W3-alt',
+      params: { 阈值: 10 },
+      universe: { mode: 'screening', asset_type: 'stock', filters: { market: 'A' } },
+      required_dimensions: ['price', 'signal'],
+      optional_dimensions: ['news'],
+      metrics: [{ key: 'rsi', period: 14 }],
+      output_contract: { format: 'brief' },
     });
   });
 

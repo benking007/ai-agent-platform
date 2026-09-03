@@ -1,0 +1,129 @@
+"""R1-B 创建链路：TaskDraft 契约、构建透传与单次调度。"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+from pydantic import ValidationError
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+_tasks = tempfile.mkdtemp(prefix="myfund-task-draft-")
+_prev_tasks = os.environ.get("MYFUND_TASKS_ROOT")
+os.environ["MYFUND_TASKS_ROOT"] = _tasks
+os.environ["MYFUND_AGIM_ENABLED"] = "0"
+os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
+
+
+def tearDownModule():
+    if _prev_tasks is None:
+        os.environ.pop("MYFUND_TASKS_ROOT", None)
+    else:
+        os.environ["MYFUND_TASKS_ROOT"] = _prev_tasks
+    shutil.rmtree(_tasks, ignore_errors=True)
+
+
+from app.automation import AutomationCreate, validate_schedule_fields
+from app.build_planner import plan_task_package
+from app.scheduler import next_run_for
+
+
+class TaskDraftContractTests(unittest.TestCase):
+    def test_create_model_declares_semantics_and_forbids_unknown_fields(self):
+        body = AutomationCreate(
+            name="统一草案",
+            task_type="CUSTOM_RESEARCH",
+            schedule_type="daily",
+            schedule_value="9:05",
+            source="custom",
+            plan_type="once",
+            params={"topic": "低空经济"},
+            conditions={"logic": "AND"},
+            universe={"mode": "screening", "filters": {"market": "A"}},
+            required_dimensions=["capital_flow"],
+            optional_dimensions=["news"],
+            metrics=[{"key": "net_inflow"}],
+            output_contract={"format": "brief"},
+        )
+        self.assertEqual(body.schedule_value, "09:05")
+        self.assertEqual(body.universe.mode, "screening")
+        with self.assertRaises(ValidationError):
+            AutomationCreate(
+                name="静默字段",
+                task_type="CUSTOM",
+                schedule_type="daily",
+                schedule_value="09:00",
+                silently_lost=True,
+            )
+
+    def test_creation_schedule_validation_matches_scheduler(self):
+        for kind, value in (
+            ("daily", "25:00"),
+            ("interval", "0m"),
+            ("cron", "0 8 1 * *"),
+        ):
+            with self.assertRaises(ValueError):
+                validate_schedule_fields(kind, value)
+        self.assertEqual(
+            validate_schedule_fields("cron", "15 7 * * 1-5")[:2],
+            ("cron", "15 7 * * 1-5"),
+        )
+
+    def test_task_draft_reaches_task_json(self):
+        task_id = 99101
+        out = plan_task_package(
+            {
+                "id": task_id,
+                "name": "资金流筛选",
+                "description": "筛选资金流异动",
+                "task_type": "CUSTOM_RESEARCH",
+                "schedule_type": "daily",
+                "schedule_value": "09:00",
+                "params": {"min_inflow": 1000000},
+                "source": "auto",
+                "template_id": "flow-alt",
+                "plugin": "capital-flow",
+                "plan_type": "once",
+                "conditions": {"logic": "AND", "preset": ["net_inflow"]},
+                "universe": {
+                    "mode": "screening",
+                    "asset_type": "stock",
+                    "filters": {"market": "A"},
+                },
+                "required_dimensions": ["capital_flow"],
+                "optional_dimensions": ["news"],
+                "metrics": [{"key": "net_inflow"}],
+                "output_contract": {"format": "brief"},
+            }
+        )
+        self.assertTrue(out["planned"], out)
+        pkg = json.loads(
+            (Path(out["package_path"]) / "task.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(pkg["params"], {"min_inflow": 1000000})
+        self.assertEqual(pkg["universe"]["mode"], "screening")
+        self.assertEqual(pkg["required_dimensions"], ["capital_flow"])
+        self.assertEqual(pkg["output_contract"], {"format": "brief"})
+        self.assertEqual(pkg["task_draft"]["plugin"], "capital-flow")
+
+    def test_once_plan_has_no_second_due_time(self):
+        task = {
+            "schedule_type": "daily",
+            "schedule_value": "08:30",
+            "definition": json.dumps({"plan_type": "once"}),
+        }
+        now = datetime(2026, 9, 3, 9, 0)  # noqa: DTZ001 -- scheduler stores local naive timestamps
+        self.assertIsNotNone(next_run_for(task, None, now=now))
+        self.assertIsNone(next_run_for(task, "2026-09-03 08:30:00", now=now))
+
+
+if __name__ == "__main__":
+    unittest.main()

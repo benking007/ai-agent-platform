@@ -31,12 +31,19 @@ import asyncio
 import json
 import logging
 from datetime import datetime
-from typing import Annotated, Any, List, Literal, Optional
+from typing import Annotated, Any, List, Literal, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictBool, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
 from .auth import get_current_user
 from .db import get_conn
@@ -266,7 +273,66 @@ def render_task_prompt(
     return rendered
 
 
-class AutomationCreate(BaseModel):
+class TaskUniverse(BaseModel):
+    """任务标的范围；mode 明确快照、动态自选或筛选器语义。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["snapshot", "dynamic", "screening"]
+    asset_type: Optional[str] = Field(default=None, max_length=32)
+    symbols: List[str] = Field(default_factory=list, max_length=200)
+    ref: Optional[str] = Field(default=None, max_length=128)
+    watchlist_id: Optional[int] = Field(default=None, ge=1)
+    filters: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("symbols")
+    @classmethod
+    def normalize_symbols(cls, value: List[str]) -> List[str]:
+        return [str(item).strip() for item in value if str(item).strip()]
+
+
+class TaskDraftSemantics(BaseModel):
+    """四类创建入口共享的可选 TaskDraft 语义。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    template_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    plugin: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    plan_type: Optional[Literal["repeat", "once"]] = None
+    params: Optional[dict[str, Any]] = None
+    conditions: Optional[Union[dict[str, Any], list[Any]]] = None
+    universe: Optional[TaskUniverse] = None
+    required_dimensions: Optional[List[str]] = Field(default=None, max_length=64)
+    optional_dimensions: Optional[List[str]] = Field(default=None, max_length=64)
+    metrics: Optional[List[Union[str, dict[str, Any]]]] = Field(
+        default=None, max_length=100
+    )
+    output_contract: Optional[dict[str, Any]] = None
+    data_plan: Optional[dict[str, Any]] = None
+
+    @field_validator("source", "template_id", "plugin")
+    @classmethod
+    def strip_optional_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
+    @field_validator("required_dimensions", "optional_dimensions")
+    @classmethod
+    def normalize_dimensions(cls, value: Optional[List[str]]) -> Optional[List[str]]:
+        if value is None:
+            return None
+        out: list[str] = []
+        for item in value:
+            text = str(item).strip()
+            if text and text not in out:
+                out.append(text[:128])
+        return out
+
+
+class AutomationCreate(TaskDraftSemantics):
     name: str = Field(min_length=1, max_length=128)
     description: str = Field(default="", max_length=2000)
     task_type: TaskType
@@ -280,7 +346,6 @@ class AutomationCreate(BaseModel):
     timezone: str = Field(default="Asia/Shanghai", max_length=64)
     prompt: Optional[str] = ""
     notify_channel: Optional[str] = None
-    template_id: Optional[str] = Field(default=None, max_length=64)
 
     @field_validator("task_type")
     @classmethod
@@ -290,8 +355,21 @@ class AutomationCreate(BaseModel):
             raise ValueError("task_type 不能为空")
         return text
 
+    @model_validator(mode="after")
+    def validate_schedule(self):
+        schedule_type, schedule_value, timezone = validate_schedule_fields(
+            self.schedule_type, self.schedule_value, self.timezone
+        )
+        # 绕过 validate_assignment 的 fields_set 记账：默认 timezone 仍须让创建路由
+        # 识别为“调用方未传”，从而继承用户资料时区。
+        object.__setattr__(self, "schedule_type", schedule_type)
+        object.__setattr__(self, "schedule_value", schedule_value)
+        object.__setattr__(self, "timezone", timezone)
+        return self
+
 
 class AutomationPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: Optional[str] = Field(default=None, min_length=1, max_length=128)
     description: Optional[str] = Field(default=None, max_length=2000)
     task_type: Optional[TaskType] = None
@@ -428,6 +506,166 @@ def _user_timezone(user: dict) -> str:
     return timezone
 
 
+TASK_DRAFT_SEMANTIC_FIELDS = (
+    "source",
+    "template_id",
+    "plugin",
+    "plan_type",
+    "params",
+    "conditions",
+    "universe",
+    "required_dimensions",
+    "optional_dimensions",
+    "metrics",
+    "output_contract",
+    "data_plan",
+)
+
+
+def validate_schedule_fields(
+    schedule_type: str, schedule_value: str, timezone: str = _DEFAULT_TIMEZONE
+) -> tuple[str, str, str]:
+    """按 scheduler 的真实能力校验调度，避免入库后永远不触发。"""
+    from .scheduler import parse_cron, parse_daily_hm, parse_interval
+
+    kind = str(schedule_type or "").strip().lower()
+    value = str(schedule_value or "").strip()
+    if kind not in SCHEDULE_TYPES:
+        raise ValueError(f"不支持的 schedule_type: {kind or '空'}")
+    if kind == "daily":
+        parsed = parse_daily_hm(value)
+        if parsed is None:
+            raise ValueError("daily 调度必须是有效的 HH:MM（00:00-23:59）")
+        value = f"{parsed[0]:02d}:{parsed[1]:02d}"
+    elif kind == "interval":
+        interval = parse_interval(value)
+        if interval is None or interval.total_seconds() <= 0:
+            raise ValueError("interval 调度必须是大于 0 的间隔，如 30m、1h")
+    elif parse_cron(value) is None:
+        raise ValueError(
+            "cron 调度仅支持 '分 时 * * *' 或 '分 时 * * 星期'（星期可逗号分隔）"
+        )
+
+    tz = str(timezone or _DEFAULT_TIMEZONE).strip() or _DEFAULT_TIMEZONE
+    try:
+        ZoneInfo(tz)
+    except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
+        raise ValueError(f"无效时区: {tz}") from exc
+    return kind, value, tz
+
+
+def normalize_task_semantics(values: Optional[dict]) -> dict:
+    """只接收显式声明的 TaskDraft 字段；非法值直接报错，不做静默裁剪。"""
+    raw = values if isinstance(values, dict) else {}
+    picked = {key: raw[key] for key in TASK_DRAFT_SEMANTIC_FIELDS if key in raw}
+    model = TaskDraftSemantics.model_validate(picked)
+    return model.model_dump(exclude_none=True, mode="json")
+
+
+def _template_semantics(template: dict) -> dict:
+    config = template.get("card_config")
+    config = config if isinstance(config, dict) else {}
+    params: dict[str, Any] = {}
+    for candidate in (
+        template.get("var_defaults"),
+        config.get("params"),
+        template.get("params"),
+    ):
+        if isinstance(candidate, dict):
+            params.update(candidate)
+    schedule = template.get("schedule")
+    schedule = schedule if isinstance(schedule, dict) else {}
+    data: dict[str, Any] = {
+        "source": "template",
+        "template_id": str(
+            template.get("key") or template.get("id") or template.get("task_type") or ""
+        ).strip(),
+        "plan_type": (
+            schedule.get("planType")
+            or schedule.get("plan_type")
+            or config.get("plan_type")
+            or "repeat"
+        ),
+    }
+    if params:
+        data["params"] = params
+    for key in (
+        "conditions",
+        "universe",
+        "required_dimensions",
+        "optional_dimensions",
+        "metrics",
+        "output_contract",
+        "data_plan",
+        "plugin",
+    ):
+        value = config.get(key) if key in config else template.get(key)
+        if value is not None:
+            data[key] = value
+    return normalize_task_semantics(data)
+
+
+def resolve_create_definition(body: AutomationCreate) -> dict:
+    """模板默认值打底、请求显式值覆盖，产出可持久化的 TaskDraft 快照。"""
+    template = None
+    base: dict[str, Any] = {}
+    if body.template_id:
+        from .templates import get_template_definition
+
+        template = get_template_definition(body.template_id)
+        if template is None:
+            raise HTTPException(status_code=422, detail="template_id 对应的模板不存在")
+        template_type = str(template.get("task_type") or "").strip()
+        if template_type and template_type != body.task_type:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"template_id 对应 task_type={template_type}，"
+                    f"与请求 task_type={body.task_type} 不一致"
+                ),
+            )
+        base = _template_semantics(template)
+
+    explicit = body.model_dump(
+        include=set(TASK_DRAFT_SEMANTIC_FIELDS), exclude_none=True, mode="json"
+    )
+    if isinstance(base.get("params"), dict) and isinstance(explicit.get("params"), dict):
+        explicit["params"] = {**base["params"], **explicit["params"]}
+    merged = normalize_task_semantics({**base, **explicit})
+    merged.setdefault("source", "template" if template is not None else "custom")
+    merged.setdefault("plan_type", "repeat")
+    if "universe" not in merged and body.symbols:
+        merged["universe"] = {
+            "mode": "snapshot",
+            "symbols": list(body.symbols),
+            "filters": {},
+        }
+    definition: dict[str, Any] = {"schema_version": 1, **merged}
+    if template is not None:
+        definition["template"] = {
+            "id": template.get("id"),
+            "key": template.get("key"),
+            "task_type": template.get("task_type"),
+            "prompt": template.get("prompt") or "",
+            "var_defaults": template.get("var_defaults") or {},
+            "card_config": template.get("card_config") or {},
+        }
+    return definition
+
+
+def hydrate_task_definition(task: Any) -> dict:
+    """把 definition 中的 TaskDraft 字段投影到构建/执行所读的任务映射。"""
+    data = dict(task or {})
+    definition = _parse_json(data.get("definition"), {})
+    if not isinstance(definition, dict):
+        definition = {}
+    data["definition"] = definition
+    for key in TASK_DRAFT_SEMANTIC_FIELDS:
+        if key in definition and data.get(key) in (None, ""):
+            data[key] = definition[key]
+    return data
+
+
 def _parse_pending_choices(raw: Any) -> list:
     parsed = _parse_json(raw, [])
     return parsed if isinstance(parsed, list) else []
@@ -463,15 +701,25 @@ def _proposal_apply_fields(prop: dict) -> dict:
     timezone = str(prop.get("timezone") or "Asia/Shanghai").strip() or "Asia/Shanghai"
     prompt = prop.get("prompt")
     prompt = "" if prompt is None else str(prompt)
+    try:
+        schedule_type, schedule_value, timezone = validate_schedule_fields(
+            schedule_type, schedule_value, timezone
+        )
+        semantics = normalize_task_semantics(prop)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"提案字段不合法: {exc}") from exc
+    semantics.setdefault("source", "proposal")
+    semantics.setdefault("plan_type", "repeat")
     return {
         "name": name[:128],
         "task_type": task_type,
         "schedule_type": schedule_type,
-        "schedule_value": schedule_value[:256],
+        "schedule_value": schedule_value,
         "description": description[:2000],
         "symbols": symbols[:200],
-        "timezone": timezone[:64],
+        "timezone": timezone,
         "prompt": prompt,
+        "definition": {"schema_version": 1, **semantics},
     }
 
 
@@ -536,6 +784,9 @@ def _run_row_to_api(row) -> dict:
 def _row_to_dict(row) -> dict:
     """sqlite Row → API dict（symbols/proposal 反序列化、enabled 转 bool）。"""
     keys = row.keys() if hasattr(row, "keys") else []
+    task = hydrate_task_definition(row)
+    definition = task.get("definition")
+    definition = definition if isinstance(definition, dict) else {}
     return {
         "id": row["id"],
         "name": row["name"],
@@ -555,6 +806,29 @@ def _row_to_dict(row) -> dict:
         "notify_channel": (
             (row["notify_channel"] if "notify_channel" in keys else None) or None
         ),
+        "definition": definition,
+        "source": (
+            (row["source"] if "source" in keys else None)
+            or definition.get("source")
+            or "custom"
+        ),
+        "template_id": (
+            (row["template_id"] if "template_id" in keys else None)
+            or definition.get("template_id")
+        ),
+        "plugin": (
+            (row["plugin"] if "plugin" in keys else None)
+            or definition.get("plugin")
+        ),
+        "plan_type": definition.get("plan_type") or "repeat",
+        "params": definition.get("params") or {},
+        "conditions": definition.get("conditions"),
+        "universe": definition.get("universe"),
+        "required_dimensions": definition.get("required_dimensions") or [],
+        "optional_dimensions": definition.get("optional_dimensions") or [],
+        "metrics": definition.get("metrics") or [],
+        "output_contract": definition.get("output_contract") or {},
+        "data_plan": definition.get("data_plan") or {},
         "created_at": row["created_at"],
     }
 
@@ -619,15 +893,6 @@ def lookup_template_prompt(template_id: Optional[str]) -> Optional[str]:
     return raw or None
 
 
-def merge_template_id(proposal: Optional[dict], template_id: Optional[str]) -> dict:
-    """把 template_id 写入 proposal JSON，避免加列。"""
-    data = dict(proposal or {})
-    tid = (template_id or "").strip()
-    if tid:
-        data["_template_id"] = tid
-    return data
-
-
 def insert_automation(
     user_id: int,
     *,
@@ -644,13 +909,27 @@ def insert_automation(
     timezone: str = "Asia/Shanghai",
     prompt: Optional[str] = None,
     notify_channel: Optional[str] = None,
+    definition: Optional[dict] = None,
+    source: Optional[str] = None,
+    template_id: Optional[str] = None,
+    plugin: Optional[str] = None,
+    plan_type: Optional[str] = None,
+    params: Optional[dict] = None,
+    conditions: Optional[Union[dict, list]] = None,
+    universe: Optional[dict] = None,
+    required_dimensions: Optional[List[str]] = None,
+    optional_dimensions: Optional[List[str]] = None,
+    metrics: Optional[list] = None,
+    output_contract: Optional[dict] = None,
+    data_plan: Optional[dict] = None,
 ) -> dict:
     """写入一条 automation_task，供 HTTP 创建与 chat 提案落库共用。"""
     task_type = str(task_type or "").strip()
     if not task_type or len(task_type) > 64:
         raise ValueError("task_type 必须是 1-64 字符的非空字符串")
-    if schedule_type not in SCHEDULE_TYPES:
-        raise ValueError(f"非法 schedule_type: {schedule_type}")
+    schedule_type, schedule_value, tz = validate_schedule_fields(
+        schedule_type, schedule_value, timezone
+    )
     resolved = status
     if resolved is None:
         resolved = "active" if enabled else "paused"
@@ -662,21 +941,57 @@ def insert_automation(
         enabled = True
     elif resolved in ("paused", "rejected", "draft", "completed", "failed"):
         enabled = False
-    tz = (timezone or "Asia/Shanghai").strip() or "Asia/Shanghai"
+    semantic_overrides = {
+        "source": source,
+        "template_id": template_id,
+        "plugin": plugin,
+        "plan_type": plan_type,
+        "params": params,
+        "conditions": conditions,
+        "universe": universe,
+        "required_dimensions": required_dimensions,
+        "optional_dimensions": optional_dimensions,
+        "metrics": metrics,
+        "output_contract": output_contract,
+        "data_plan": data_plan,
+    }
+    resolved_definition = dict(definition or {})
+    semantic_values = {
+        key: resolved_definition[key]
+        for key in TASK_DRAFT_SEMANTIC_FIELDS
+        if key in resolved_definition
+    }
+    semantic_values.update(
+        {key: value for key, value in semantic_overrides.items() if value is not None}
+    )
+    semantics = normalize_task_semantics(semantic_values)
+    semantics.setdefault("source", "template" if semantics.get("template_id") else "custom")
+    semantics.setdefault("plan_type", "repeat")
+    if "universe" not in semantics and symbols:
+        semantics["universe"] = {
+            "mode": "snapshot",
+            "symbols": list(symbols),
+            "filters": {},
+        }
+    resolved_definition.update(semantics)
+    resolved_definition["schema_version"] = 1
+    resolved_source = str(semantics.get("source") or "custom")
+    resolved_template_id = semantics.get("template_id")
+    resolved_plugin = semantics.get("plugin")
     with get_conn() as conn:
         cur = conn.execute(
             "INSERT INTO automation_task "
             "(user_id, name, description, task_type, schedule_type, schedule_value, "
             "symbols, enabled, status, proposal, clarification, timezone, prompt, "
-            "notify_channel) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "notify_channel, definition, source, template_id, plugin) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 name.strip(),
                 (description or "").strip(),
                 task_type,
                 schedule_type,
-                schedule_value.strip(),
+                schedule_value,
                 json.dumps(symbols or [], ensure_ascii=False),
                 1 if enabled else 0,
                 resolved,
@@ -685,6 +1000,10 @@ def insert_automation(
                 tz,
                 prompt if prompt is not None else "",
                 notify_channel,
+                json.dumps(resolved_definition, ensure_ascii=False),
+                resolved_source,
+                resolved_template_id,
+                resolved_plugin,
             ),
         )
         row = conn.execute(
@@ -755,7 +1074,7 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
     notify_channel = coerce_notify_channel(picked) if picked else None
     skip_build = body.status in _SKIP_ASYNC_BUILD
     status = body.status if skip_build else "building"
-    proposal = merge_template_id(body.proposal, body.template_id)
+    definition = resolve_create_definition(body)
     timezone = (
         body.timezone
         if "timezone" in getattr(body, "model_fields_set", set())
@@ -771,11 +1090,12 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
         symbols=body.symbols,
         enabled=body.enabled,
         status=status,
-        proposal=proposal,
+        proposal=body.proposal,
         clarification=body.clarification,
         timezone=timezone,
         prompt=prompt,
         notify_channel=notify_channel,
+        definition=definition,
     )
     if not skip_build:
         from .build_service import submit_build
@@ -1030,9 +1350,13 @@ def decide_run_proposal(
 
         if task is not None:
             _raise_if_building(task)
+            current_definition = hydrate_task_definition(task).get("definition") or {}
+            next_definition = {**current_definition, **fields["definition"]}
+            next_semantics = normalize_task_semantics(next_definition)
             conn.execute(
                 "UPDATE automation_task SET name = ?, description = ?, task_type = ?, "
-                "schedule_type = ?, schedule_value = ?, symbols = ?, timezone = ? "
+                "schedule_type = ?, schedule_value = ?, symbols = ?, timezone = ?, "
+                "definition = ?, source = ?, template_id = ?, plugin = ? "
                 "WHERE id = ? AND user_id = ?",
                 (
                     fields["name"],
@@ -1042,6 +1366,10 @@ def decide_run_proposal(
                     fields["schedule_value"],
                     json.dumps(fields["symbols"], ensure_ascii=False),
                     fields["timezone"],
+                    json.dumps(next_definition, ensure_ascii=False),
+                    next_semantics.get("source") or "proposal",
+                    next_semantics.get("template_id"),
+                    next_semantics.get("plugin"),
                     int(task["id"]),
                     user["id"],
                 ),
@@ -1069,6 +1397,7 @@ def decide_run_proposal(
         prompt=(create_fields["prompt"] or "").strip(),
         status="building",
         enabled=True,
+        definition=create_fields["definition"],
     )
     submit_build(int(created["id"]))
     with get_conn() as conn:

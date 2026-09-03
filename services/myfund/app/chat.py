@@ -29,7 +29,13 @@ from pydantic import BaseModel, Field, model_validator
 from . import config
 from .analysis_artifacts import detect_analysis_artifact, generate_analysis_artifacts
 from .auth import get_current_user
-from .automation import _row_to_dict, insert_automation, list_automations_summary
+from .automation import (
+    TASK_DRAFT_SEMANTIC_FIELDS,
+    _row_to_dict,
+    insert_automation,
+    list_automations_summary,
+    normalize_task_semantics,
+)
 from .db import (
     ensure_chat_session_uuid_column,
     finish_chat_job,
@@ -90,8 +96,8 @@ class ChatIn(BaseModel):
     auto_meta: Optional[dict] = Field(
         default=None,
         description=(
-            "自动化模板确认参数：schedule_type/schedule_value/timezone/task_type；"
-            "非法字段由服务端忽略"
+            "自动化模板确认参数与 TaskDraft 草案：调度、模板、维度、参数、"
+            "universe、输出契约"
         ),
     )
 
@@ -103,6 +109,11 @@ class ChatIn(BaseModel):
             and not (self.ask_user_answer or "").strip()
         ):
             raise ValueError("消息或附件至少提供一项")
+        if self.auto_meta is not None:
+            normalized = _normalize_auto_meta(self.auto_meta)
+            if normalized is None:
+                raise ValueError("auto_meta 调度或 TaskDraft 字段不合法")
+            object.__setattr__(self, "auto_meta", normalized)
         return self
 
 
@@ -131,13 +142,28 @@ _AUTO_META_SCHEDULE_TYPES = frozenset({"cron", "interval", "daily"})
 _AUTO_META_DAILY_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
 _AUTO_META_INTERVAL_RE = re.compile(r"^[1-9]\d*[smhd]$", re.IGNORECASE)
 _AUTO_META_CRON_RE = re.compile(r"^[0-9*/?,\-]+(?:\s+[0-9*/?,\-]+){4}$")
+_AUTO_META_JOB_MARKER = "\n\n[myfund:auto_meta]"
+_AUTO_META_FIELDS = {
+    "task_type",
+    "schedule_type",
+    "schedule_value",
+    "timezone",
+    *TASK_DRAFT_SEMANTIC_FIELDS,
+}
+
+
 def _normalize_auto_meta(auto_meta: Optional[dict]) -> Optional[dict]:
-    """只保留前端确认且可直接写入 proposal 的模板调度参数。"""
+    """校验前端确认的调度与 TaskDraft 草案；任一非法字段都拒绝整块元数据。"""
     if not isinstance(auto_meta, dict):
         return None
     raw = auto_meta.get("template_schedule")
-    if not isinstance(raw, dict):
+    if isinstance(raw, dict):
+        if set(auto_meta) != {"template_schedule"}:
+            return None
+    else:
         raw = auto_meta
+    if set(raw) - _AUTO_META_FIELDS:
+        return None
 
     schedule_type = raw.get("schedule_type")
     schedule_value = raw.get("schedule_value")
@@ -184,6 +210,13 @@ def _normalize_auto_meta(auto_meta: Optional[dict]) -> Optional[dict]:
             ord(ch) < 32 for ch in task_type
         ):
             normalized["task_type"] = task_type
+    try:
+        semantics = normalize_task_semantics(raw)
+    except (TypeError, ValueError):
+        return None
+    normalized.update(semantics)
+    normalized["source"] = "auto"
+    normalized.setdefault("plan_type", "repeat")
     return normalized
 
 
@@ -199,7 +232,40 @@ def _template_schedule_confirmation(auto_meta: Optional[dict]) -> str:
     ]
     if normalized.get("task_type"):
         lines.append(f"task_type={normalized['task_type']}")
+    draft = {
+        key: normalized[key]
+        for key in TASK_DRAFT_SEMANTIC_FIELDS
+        if key in normalized
+    }
+    if draft:
+        lines.append(
+            "TaskDraft 草案（proposal 中保留这些字段）："
+            + json.dumps(draft, ensure_ascii=False, separators=(",", ":"))
+        )
     return "\n\n" + "\n".join(lines)
+
+
+def _job_prompt_with_auto_meta(prompt: str, auto_meta: Optional[dict]) -> str:
+    normalized = _normalize_auto_meta(auto_meta)
+    if not normalized:
+        return prompt
+    return (
+        str(prompt or "")
+        + _AUTO_META_JOB_MARKER
+        + json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+    )
+
+
+def _auto_meta_from_job_prompt(prompt: Optional[str]) -> Optional[dict]:
+    text = str(prompt or "")
+    index = text.rfind(_AUTO_META_JOB_MARKER)
+    if index < 0:
+        return None
+    try:
+        raw = json.loads(text[index + len(_AUTO_META_JOB_MARKER) :])
+    except (TypeError, ValueError):
+        return None
+    return _normalize_auto_meta(raw)
 
 
 def parse_auto_command(prompt: str) -> tuple[str, Optional[str]]:
@@ -1207,7 +1273,9 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
             conn,
             session_uuid or str(session_pk),
             result["job_id"],
-            prompt_message,
+            _job_prompt_with_auto_meta(
+                prompt_message, body.auto_meta if auto_task else None
+            ),
             result.get("model") or chat_model,
             chat_mode,
             user_id=user["id"],
@@ -1354,7 +1422,14 @@ async def chat_job_status(
     proposal_id = None
     proposal = None
     if status == "done" and answer and config.PROPOSAL_ENABLED:
-        persisted = persist_proposal_from_answer(user["id"], answer, session_id=session_id)
+        persisted = persist_proposal_from_answer(
+            user["id"],
+            answer,
+            session_id=session_id,
+            auto_meta=_auto_meta_from_job_prompt(
+                job_row.get("prompt") if job_row else None
+            ),
+        )
         if persisted:
             proposal_id = persisted.get("id")
             proposal = persisted
@@ -2183,6 +2258,10 @@ def extract_proposal(answer: str) -> Optional[dict]:
     clarification = last.get("clarification")
     if not isinstance(clarification, list):
         clarification = []
+    try:
+        semantics = normalize_task_semantics(last)
+    except (TypeError, ValueError):
+        return None
     return {
         "name": name[:128],
         "task_type": task_type,
@@ -2193,6 +2272,7 @@ def extract_proposal(answer: str) -> Optional[dict]:
         "timezone": str(last.get("timezone") or "Asia/Shanghai").strip() or "Asia/Shanghai",
         "clarification": clarification,
         "raw": last,
+        **semantics,
     }
 
 
@@ -2243,6 +2323,18 @@ def _proposal_view(persisted: dict) -> dict:
         "created_at",
         "task_type",
         "symbols",
+        "source",
+        "template_id",
+        "plugin",
+        "plan_type",
+        "params",
+        "conditions",
+        "universe",
+        "required_dimensions",
+        "optional_dimensions",
+        "metrics",
+        "output_contract",
+        "data_plan",
     ):
         if persisted.get(key) not in (None, "", []):
             view.setdefault(key, persisted.get(key))
@@ -2331,7 +2423,10 @@ def _session_artifact_event(session_id: int) -> Optional[dict]:
 
 
 def persist_proposal_from_answer(
-    user_id: int, answer: str, session_id: Optional[int] = None
+    user_id: int,
+    answer: str,
+    session_id: Optional[int] = None,
+    auto_meta: Optional[dict] = None,
 ) -> Optional[dict]:
     """解析 answer 中的 proposal JSON 并落库 pending_approval。失败静默返回 None。
 
@@ -2356,6 +2451,14 @@ def persist_proposal_from_answer(
     if parsed is None:
         return None
     try:
+        normalized_meta = _normalize_auto_meta(auto_meta) or {}
+        semantics = normalize_task_semantics({**normalized_meta, **parsed})
+        if normalized_meta:
+            semantics["source"] = "auto"
+        else:
+            semantics.setdefault("source", "proposal")
+        semantics.setdefault("plan_type", "repeat")
+        definition = {"schema_version": 1, **semantics}
         proposal_body = {
             "name": parsed["name"],
             "task_type": parsed["task_type"],
@@ -2364,6 +2467,7 @@ def persist_proposal_from_answer(
             "description": parsed["description"],
             "symbols": parsed["symbols"],
             "timezone": parsed["timezone"],
+            **semantics,
         }
         created = insert_automation(
             user_id,
@@ -2378,6 +2482,7 @@ def persist_proposal_from_answer(
             proposal=proposal_body,
             clarification=parsed.get("clarification") or [],
             timezone=parsed["timezone"],
+            definition=definition,
         )
         if created and session_id:
             try:

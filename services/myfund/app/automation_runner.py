@@ -998,7 +998,9 @@ def _load_task(task_id: int) -> Optional[dict]:
         ).fetchone()
     if row is None:
         return None
-    return dict(row)
+    from .automation import hydrate_task_definition
+
+    return hydrate_task_definition(row)
 
 
 def extract_ask_user(content: Optional[str]) -> Optional[dict]:
@@ -1857,6 +1859,23 @@ def _try_snapshot_injection(
         return ""
 
 
+def _complete_one_off_task(task: Optional[dict], trigger: str, result: dict) -> None:
+    """单次计划在首次调度终态后关闭；等待用户交互时保持可确认。"""
+    if not task or trigger != "schedule" or task.get("plan_type") != "once":
+        return
+    if str(result.get("status") or "") not in {"success", "silent", "failed"}:
+        return
+    try:
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE automation_task SET status = 'completed', enabled = 0 "
+                "WHERE id = ? AND IFNULL(status, 'active') = 'active'",
+                (int(task["id"]),),
+            )
+    except Exception:
+        logger.exception("complete one-off task failed task_id=%s", task.get("id"))
+
+
 def _run_automation_task_unified(
     task_id: int,
     trigger: str = "schedule",
@@ -1893,7 +1912,7 @@ def _run_automation_task_unified(
             error=None,
             task_name=task_name,
         )
-        return run_task_with_scripts(
+        result = run_task_with_scripts(
             task_id,
             trigger,
             extra_prompt=extra_prompt,
@@ -1901,6 +1920,8 @@ def _run_automation_task_unified(
             run_id=run_id,
             started=started,
         )
+        _complete_one_off_task(task, trigger, result)
+        return result
     except Exception as exc:
         error = _summarize_error(f"执行异常: {exc}")
         run_id = _finalize_run_safely(
@@ -1928,7 +1949,7 @@ def _run_automation_task_unified(
                 logger.exception(
                     "notify unified run failure failed task_id=%s", task_id
                 )
-        return {
+        result = {
             "skipped": False,
             "run_id": run_id,
             "status": "failed",
@@ -1936,6 +1957,8 @@ def _run_automation_task_unified(
             "output_path": None,
             "error": error,
         }
+        _complete_one_off_task(task, trigger, result)
+        return result
     finally:
         release_task(task_id)
 

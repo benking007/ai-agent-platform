@@ -99,7 +99,7 @@ export function splitTime(time) {
 export function toSchedule(planType, freq, time, weekdays, cronExpr) {
   const { hh, mm } = splitTime(time);
   if (planType === 'once') {
-    return { schedule_type: 'daily', schedule_value: `${hh}:${mm}` };
+    return { schedule_type: 'daily', schedule_value: `${hh}:${mm}`, plan_type: 'once' };
   }
   if (freq === '30m') return { schedule_type: 'interval', schedule_value: '30m' };
   if (freq === 'hourly') return { schedule_type: 'interval', schedule_value: '1h' };

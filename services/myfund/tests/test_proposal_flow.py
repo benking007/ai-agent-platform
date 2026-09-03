@@ -65,6 +65,27 @@ class ProposalParseTests(unittest.TestCase):
         self.assertIsNotNone(parsed)
         self.assertEqual(parsed["task_type"], "NOPE")
 
+    def test_extracts_task_draft_semantics_without_dropping_them(self):
+        raw = (
+            '{"proposal":{"name":"语义提案","task_type":"W3_CONDITION",'
+            '"schedule_type":"daily","schedule_value":"09:00",'
+            '"params":{"threshold":10},'
+            '"conditions":{"logic":"AND","preset":["rsi30"]},'
+            '"universe":{"mode":"screening","asset_type":"stock",'
+            '"filters":{"market":"A"}},'
+            '"required_dimensions":["price","signal"],'
+            '"optional_dimensions":["news"],'
+            '"metrics":[{"key":"rsi","period":14}],'
+            '"output_contract":{"format":"brief"}}}'
+        )
+        parsed = extract_proposal(raw)
+        self.assertEqual(parsed["params"], {"threshold": 10})
+        self.assertEqual(parsed["conditions"]["preset"], ["rsi30"])
+        self.assertEqual(parsed["universe"]["mode"], "screening")
+        self.assertEqual(parsed["required_dimensions"], ["price", "signal"])
+        self.assertEqual(parsed["metrics"][0]["key"], "rsi")
+        self.assertEqual(parsed["output_contract"], {"format": "brief"})
+
     def test_strip_json_keeps_prose(self):
         text = strip_proposal_json(SAMPLE_PROPOSAL)
         self.assertIn("Apple 下一次财报事件监控", text)
@@ -210,8 +231,47 @@ class ProposalApiTests(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row["status"], "pending_approval")
         self.assertEqual(row["name"], "Apple 下一次财报事件监控")
+        self.assertEqual(row["source"], "proposal")
         after = self.client.get("/api/automations", headers=self.headers).json()
         self.assertEqual(len(after), len(before) + 1)
+
+    def test_auto_meta_and_proposal_semantics_survive_approval_draft(self):
+        me = self.client.get("/api/user/me", headers=self.headers)
+        user_id = me.json()["id"] if me.status_code == 200 else 1
+        answer = (
+            '{"proposal":{"name":"自动语义提案",'
+            '"task_type":"W3_CONDITION","schedule_type":"daily",'
+            '"schedule_value":"09:00","params":{"threshold":12.5},'
+            '"required_dimensions":["price","signal"],'
+            '"metrics":[{"key":"rsi","period":14}],'
+            '"output_contract":{"format":"brief"}}}'
+        )
+        created = persist_proposal_from_answer(
+            user_id,
+            answer,
+            auto_meta={
+                "task_type": "W3_CONDITION",
+                "schedule_type": "daily",
+                "schedule_value": "09:00",
+                "timezone": "Asia/Shanghai",
+                "template_id": "W3",
+                "plan_type": "once",
+                "universe": {
+                    "mode": "snapshot",
+                    "asset_type": "stock",
+                    "symbols": ["600519"],
+                },
+            },
+        )
+        self.assertIsNotNone(created)
+        self.assertEqual(created["status"], "pending_approval")
+        self.assertEqual(created["source"], "auto")
+        self.assertEqual(created["template_id"], "W3")
+        self.assertEqual(created["plan_type"], "once")
+        self.assertEqual(created["params"], {"threshold": 12.5})
+        self.assertEqual(created["universe"]["mode"], "snapshot")
+        self.assertEqual(created["required_dimensions"], ["price", "signal"])
+        self.assertEqual(created["output_contract"], {"format": "brief"})
 
     def test_auto_arbitrary_type_proposal_approves_and_builds_active(self):
         """@auto 产出的自由类型 proposal 沿原审批链进入 active。"""

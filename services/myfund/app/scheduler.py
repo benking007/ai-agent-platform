@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -131,16 +132,16 @@ def parse_daily_hm(value: str) -> Optional[tuple[int, int]]:
 
 
 def parse_cron(value: str) -> Optional[tuple[int, int, Optional[set[int]]]]:
-    """简化 cron：`MM HH * * *` 或 `MM HH * * DOW`（DOW 支持 0-7，0/7=周日）。"""
+    """简化 cron：`MM HH * * *` 或 `MM HH * * DOW`（DOW 支持列表/范围）。"""
     parts = (value or "").strip().split()
-    if len(parts) < 5:
+    if len(parts) != 5 or parts[2] != "*" or parts[3] != "*":
         return None
     try:
         minute = int(parts[0])
         hour = int(parts[1])
     except ValueError:
         return None
-    if minute > 59 or hour > 23:
+    if minute < 0 or minute > 59 or hour < 0 or hour > 23:
         return None
     dow_field = parts[4]
     if dow_field == "*":
@@ -149,6 +150,16 @@ def parse_cron(value: str) -> Optional[tuple[int, int, Optional[set[int]]]]:
     for token in dow_field.split(","):
         token = token.strip()
         if not token or token == "*":
+            continue
+        if "-" in token:
+            bounds = token.split("-", 1)
+            try:
+                start, end = int(bounds[0]), int(bounds[1])
+            except ValueError:
+                return None
+            if start < 0 or end > 7 or start > end:
+                return None
+            allowed.update(range(start, end + 1))
             continue
         try:
             n = int(token)
@@ -160,6 +171,22 @@ def parse_cron(value: str) -> Optional[tuple[int, int, Optional[set[int]]]]:
     if not allowed:
         return None
     return minute, hour, allowed
+
+
+def _plan_type(task_row: Any) -> str:
+    row = _as_mapping(task_row)
+    direct = str(row.get("plan_type") or "").strip().lower()
+    if direct:
+        return direct
+    raw = row.get("definition")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            raw = {}
+    if isinstance(raw, dict):
+        return str(raw.get("plan_type") or "").strip().lower()
+    return ""
 
 
 def _cron_dow_ok(dt: datetime, allowed: Optional[set[int]]) -> bool:
@@ -237,6 +264,10 @@ def next_run_for(
     last = parse_dt(last_run_at)
     kind = (row.get("schedule_type") or "").strip()
     value = (row.get("schedule_value") or "").strip()
+
+    # 单次计划沿用已有 daily/cron 存储格式，但有过一次 schedule run 后永不再 due。
+    if _plan_type(row) == "once" and last is not None:
+        return None
 
     if kind == "daily":
         hm = parse_daily_hm(value)

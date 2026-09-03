@@ -748,6 +748,7 @@ export default function Watchlist() {
     const isFund = card.scene === 'fund';
     const manual = card.freq === 'manual';
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+    const snapshotSymbols = rows.map((r) => r.symbol).filter(Boolean);
     setWizardTpl({
       ...base,
       id: card.templateId || base.id,
@@ -759,7 +760,10 @@ export default function Watchlist() {
       freq: manual ? 'daily' : (card.freq || base.freq || 'daily'),
       time: card.time || base.time || '08:30',
       planType: manual ? (card.plan_type || 'once') : (card.plan_type || 'repeat'),
-      symbols: isFund ? [] : rows.map((r) => r.symbol).filter(Boolean),
+      symbols: isFund ? [] : snapshotSymbols,
+      universe: isFund
+        ? { mode: 'dynamic', asset_type: 'fund', ref: 'fund_watchlist' }
+        : { mode: 'snapshot', asset_type: 'stock', symbols: snapshotSymbols },
       timezone: tz,
       conditions: conditions.length ? conditions : undefined,
       card_config: {
