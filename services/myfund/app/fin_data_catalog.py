@@ -6,6 +6,7 @@ import json
 import re
 import threading
 from collections.abc import Mapping
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,18 @@ _GROUP_ALIASES = {
     "raw": ("raw",),
 }
 
+_SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
+    "北向资金": ("沪深港通", "hsgt", "陆股通", "持股明细"),
+    "南向资金": ("港股通", "ggt", "十大成交股"),
+    "个股资金流": ("个股资金流向", "moneyflow"),
+    "龙虎榜": ("top-list", "top-inst", "机构交易"),
+    "机构调研": ("stk_surv", "调研"),
+    "股东数据": ("股东", "holder", "持有人"),
+    "etf日线": ("ETF日线", "/etf/daily", "fund_daily"),
+    "基金净值": ("fund nav", "基金净值", "/fund/nav"),
+}
+_SEARCH_SPLIT = re.compile(r"[^0-9a-zA-Z\u4e00-\u9fff]+")
+
 
 def load_catalog(
     *, catalog_path: Path | None = None, force: bool = False
@@ -63,14 +76,30 @@ def load_catalog(
         if not isinstance(counts, dict) or not isinstance(paths, dict):
             raise TypeError("FIN_DATA_CATALOG.json 缺少 counts/paths")
         if (
-            payload.get("schema_version") != 2
+            payload.get("schema_version") != 3
             or counts.get("tushare_calls") != 243
             or counts.get("tushare_paths") != 247
             or counts.get("queryable_get_paths") != len(paths)
             or counts.get("queryable_get_paths")
             != len(payload.get("query_endpoints") or [])
+            or counts.get("semantic_paths") != len(payload.get("query_endpoints") or [])
         ):
             raise ValueError("FIN_DATA_CATALOG.json 覆盖口径不是 243/247")
+        for entry in payload.get("query_endpoints") or []:
+            if not isinstance(entry, dict) or not all(
+                entry.get(key)
+                for key in (
+                    "path",
+                    "name",
+                    "purpose",
+                    "use_cases",
+                    "returns",
+                    "example",
+                )
+            ):
+                raise ValueError("FIN_DATA_CATALOG.json 语义元数据不完整")
+            if not isinstance(entry.get("key_parameters"), list):
+                raise TypeError("FIN_DATA_CATALOG.json 关键参数格式错误")
         _CACHE = (path, stat.st_mtime_ns, payload)
         return payload
 
@@ -114,6 +143,9 @@ def _match_keyword(entry: Mapping[str, Any], keyword: str) -> bool:
         entry.get("title"),
         entry.get("category"),
         entry.get("path"),
+        entry.get("purpose"),
+        *(entry.get("use_cases") or []),
+        *(parameter.get("name") for parameter in entry.get("key_parameters") or []),
         *(entry.get("automation_groups") or []),
     ]
     return any(raw in str(field or "").casefold() for field in fields)
@@ -128,9 +160,156 @@ def _endpoint_line(entry: Mapping[str, Any]) -> str:
     if entry.get("is_template"):
         flags.append("模板-替换花括号段")
     suffix = f" [{'|'.join(flags)}]" if flags else ""
+    tags = ",".join(str(value) for value in (entry.get("use_cases") or [])[:4])
+    example = entry.get("example") if isinstance(entry.get("example"), dict) else {}
+    params = example.get("params") if isinstance(example.get("params"), dict) else {}
     return (
-        f"{prefix}{entry.get('title')} | {entry.get('category')} | "
-        f"GET {entry.get('path')}{suffix}"
+        f"{prefix}{entry.get('name') or entry.get('title')} | {entry.get('purpose')} | "
+        f"用途:{tags} | GET {entry.get('path')}{suffix} | 示例参数:{_compact_json(params)}"
+    )
+
+
+def _search_text(value: Any) -> str:
+    return " ".join(_SEARCH_SPLIT.sub(" ", str(value or "").casefold()).split())
+
+
+def _search_terms(query: str) -> list[str]:
+    normalized = _search_text(query)
+    if not normalized:
+        return []
+    terms = [normalized, *(part for part in normalized.split() if len(part) >= 2)]
+    compact = normalized.replace(" ", "")
+    for alias, expansions in _SEARCH_ALIASES.items():
+        if _search_text(alias).replace(" ", "") in compact:
+            terms.extend(_search_text(value) for value in expansions)
+    return list(dict.fromkeys(term for term in terms if term))
+
+
+def _entry_search_fields(entry: Mapping[str, Any]) -> list[tuple[int, str]]:
+    parameters = entry.get("key_parameters") or []
+    parameter_text = " ".join(
+        f"{value.get('name', '')} {value.get('description', '')}"
+        for value in parameters
+        if isinstance(value, Mapping)
+    )
+    return [
+        (
+            12,
+            _search_text(
+                " ".join(str(value) for value in entry.get("use_cases") or [])
+            ),
+        ),
+        (10, _search_text(entry.get("name") or entry.get("title"))),
+        (8, _search_text(entry.get("purpose"))),
+        (
+            7,
+            _search_text(
+                " ".join(str(value) for value in entry.get("call_names") or [])
+            ),
+        ),
+        (5, _search_text(entry.get("path"))),
+        (4, _search_text(entry.get("category"))),
+        (3, _search_text(parameter_text)),
+    ]
+
+
+def _entry_search_score(entry: Mapping[str, Any], terms: list[str]) -> float:
+    fields = _entry_search_fields(entry)
+    score = 0.0
+    primary_matched = False
+    secondary_matches = 0
+    for term_no, term in enumerate(terms):
+        term_score = 0.0
+        term_matched = False
+        for weight, field in fields:
+            if not field:
+                continue
+            compact_field = field.replace(" ", "")
+            compact_term = term.replace(" ", "")
+            if compact_term and compact_term in compact_field:
+                term_score = max(term_score, weight * (5.0 if term_no == 0 else 2.5))
+                term_matched = True
+                continue
+            candidates = [value for value in field.split() if len(value) >= 2]
+            ratio = max(
+                (
+                    SequenceMatcher(None, compact_term, value).ratio()
+                    for value in candidates
+                ),
+                default=0.0,
+            )
+            if ratio >= 0.72:
+                term_score = max(term_score, weight * ratio)
+                term_matched = True
+        score += term_score
+        if term_matched:
+            if term_no == 0:
+                primary_matched = True
+            else:
+                secondary_matches += 1
+    return score if primary_matched or secondary_matches >= 2 else 0.0
+
+
+def data_index_search_payload(
+    query: str,
+    *,
+    limit: int = 8,
+    catalog_path: Path | None = None,
+) -> dict[str, Any]:
+    """Search the fixed local semantic index without LLM or network access."""
+    raw_query = str(query or "").strip()
+    terms = _search_terms(raw_query)
+    if not terms:
+        return {
+            "ok": False,
+            "error": "data_index_empty_query",
+            "query": raw_query,
+            "matched": 0,
+            "items": [],
+        }
+    safe_limit = max(1, min(20, int(limit)))
+    catalog = load_catalog(catalog_path=catalog_path)
+    ranked: list[tuple[float, str, Mapping[str, Any]]] = []
+    for entry in catalog.get("query_endpoints") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        score = _entry_search_score(entry, terms)
+        if score > 0:
+            ranked.append((score, str(entry.get("path") or ""), entry))
+    ranked.sort(key=lambda value: (-value[0], value[1]))
+    items = []
+    for score, _path, entry in ranked[:safe_limit]:
+        items.append(
+            {
+                "path": entry.get("path"),
+                "name": entry.get("name") or entry.get("title"),
+                "purpose": entry.get("purpose"),
+                "use_cases": list(entry.get("use_cases") or []),
+                "key_parameters": list(entry.get("key_parameters") or [])[:8],
+                "returns": dict(entry.get("returns") or {}),
+                "example": dict(entry.get("example") or {}),
+                "score": round(score, 3),
+            }
+        )
+    payload: dict[str, Any] = {
+        "ok": True,
+        "query": raw_query,
+        "matched": len(ranked),
+        "returned": len(items),
+        "items": items,
+    }
+    if not items:
+        payload["hint"] = (
+            "未命中本地语义索引；可缩短关键词或用 fin_data_catalog 浏览分类。"
+        )
+    return payload
+
+
+def data_index_search_text(
+    query: str, *, limit: int = 8, catalog_path: Path | None = None
+) -> str:
+    return _compact_json(
+        data_index_search_payload(query, limit=limit, catalog_path=catalog_path)
     )
 
 
@@ -168,6 +347,8 @@ def catalog_payload(
                 "queryable_get": counts["queryable_get_paths"],
                 "queryable_templates": counts["queryable_template_paths"],
                 "query_excluded": counts["query_excluded_paths"],
+                "semantic_paths": counts["semantic_paths"],
+                "semantic_generic": counts["semantic_generic_paths"],
             },
             "runtime": {
                 "tushare_paths": counts["runtime_tushare_paths"],
@@ -182,7 +363,7 @@ def catalog_payload(
                 {"name": name, "count": count}
                 for name, count in sorted(query_group_counts.items())
             ],
-            "usage": "优先专用工具；按 categories/query_groups 传 group，或传 keyword 缩小结果，再把目录中的 GET path 交给 fin_data_query。",
+            "usage": "未知端点时优先 data_index_search 语义检索；也可按 categories/query_groups 传 group 或 keyword 浏览，再把 GET path 交给 fin_data_query。",
         }
         if _json_size(payload) > max_bytes:
             raise ValueError("fin-data 顶层目录超过 2KB 预算")
@@ -313,7 +494,7 @@ def endpoint_policy_error(
             "error": "fin_data_path_template_unresolved",
             "status": 400,
             "message": "模板路径必须先把花括号参数替换为具体值",
-            "hint": "从 fin_data_catalog 读取模板并按参数类型替换；不可原样传入 {code}/{run_id}。",
+            "hint": "从 data_index_search/fin_data_catalog 读取示例并替换模板参数；不可原样传入 {code}/{run_id}。",
         }
     catalog = load_catalog(catalog_path=catalog_path)
     record = endpoint_record(path, catalog_path=catalog_path)
@@ -331,7 +512,7 @@ def endpoint_policy_error(
             "error": "fin_data_endpoint_not_found",
             "status": 404,
             "message": "path 不在本地 OpenAPI 成员索引中",
-            "hint": "先调用 fin_data_catalog 按 group/keyword 查找有效路径；不要重复猜测。",
+            "hint": "先调用 data_index_search 语义检索，或用 fin_data_catalog 浏览有效路径；不要重复猜测。",
         }
     methods = [str(method).lower() for method in record.get("methods") or []]
     if "get" not in methods:

@@ -35,8 +35,18 @@ IFUND_READONLY_AUTOMATION_TOOLS = (
     "ifund_health",
 )
 IFUND_MUTATING_TOOLS = frozenset({"ifund_ai_analyze"})
-# 自动化 executor 取数面：具名行情/基本面 + skill / fin_data_query / 联网。
-# 分组既用于管理员开关，也维持原 tuple 顺序。仍排除 ask_user / propose_task。
+AUTOMATION_CHILD_DENIED_TOOLS = frozenset(
+    {"ifund_ai_analyze", "memory_save", "ask_user", "propose_task"}
+)
+AUTOMATION_CHILD_INDEX_TOOLS = (
+    "data_index_search",
+    "fin_data_catalog",
+    "fin_data_query",
+)
+# 自动化 executor/child 拥有已批准的全部只读数据访问权。具名工具只是
+# 高频捷径；长尾能力由常驻的语义索引 + catalog + query 动态发现，不把
+# 45-57 个 schema 全量挂进每个 child 上下文。分组仍用于管理员总开关，
+# 写/交互工具则在 policy 与 runtime handler allowlist 两层硬隔离。
 AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "run_workspace": (
         "read_run_file",
@@ -48,8 +58,7 @@ AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "read_skill",
     ),
     "general_data_web": (
-        "fin_data_catalog",
-        "fin_data_query",
+        *AUTOMATION_CHILD_INDEX_TOOLS,
         "web_search",
         "web_fetch",
         "agim_now",
@@ -139,6 +148,7 @@ RETRIEVAL_LEDGER_IGNORED_TOOLS = frozenset(
         "load_analysis_guide",
         "list_skills",
         "read_skill",
+        "data_index_search",
         "fin_data_catalog",
         "agim_now",
     }
@@ -158,7 +168,7 @@ AUTOMATION_FRESHNESS_DAYS = {
 
 
 def child_tools_for(tool_groups: Mapping[str, Any] | None = None) -> list[str]:
-    """Return the DB-filtered, parent-tool-free worker allowlist."""
+    """Return the DB-filtered all-readonly, parent-tool-free worker allowlist."""
     return filter_executor_tools(AUTOMATION_CHILD_TOOLS, tool_groups)
 
 
@@ -226,7 +236,8 @@ def filter_executor_tools(
     return [
         str(tool)
         for tool in tools
-        if str(tool) not in disabled_tools and str(tool) not in IFUND_MUTATING_TOOLS
+        if str(tool) not in disabled_tools
+        and str(tool) not in AUTOMATION_CHILD_DENIED_TOOLS
     ]
 
 

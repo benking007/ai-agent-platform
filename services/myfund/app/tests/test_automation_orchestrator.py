@@ -29,9 +29,9 @@ from app.automation_orchestrator import (
     _compile_output_contract,
     _compile_report_instructions,
     _compile_required_dimensions,
+    _emergency_report,
     _normalize_assignment,
     _normalize_child_payload,
-    _emergency_report,
     _register_child_file,
     _write_child_result,
     collect_existing_child_results,
@@ -1420,9 +1420,13 @@ class OrchestratorTests(unittest.TestCase):
         self.assertNotIn("web_search/web_fetch/web_quote", captured[0])
         self.assertNotIn("六轮", captured[0])
         self.assertNotIn("Yahoo", captured[0])
+        self.assertIn("全部只读金融数据访问权", captured[0])
         self.assertIn("K 线文件", captured[1])
         self.assertIn("web_search/web_fetch/web_quote", captured[1])
         self.assertIn("read_run_file", captured_allowlists[0])
+        for name in ("data_index_search", "fin_data_catalog", "fin_data_query"):
+            self.assertIn(name, captured_allowlists[0])
+            self.assertIn(name, captured_allowlists[1])
         self.assertNotIn("ifund_detail", captured_allowlists[0])
         self.assertIn("kline_a_daily", captured_allowlists[1])
         self.assertIn("web_search", captured_allowlists[1])

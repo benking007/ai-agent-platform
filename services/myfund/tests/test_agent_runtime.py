@@ -36,11 +36,17 @@ from app.agent_runtime import (  # noqa: E402
     _classify_termination,
     _emit_todo_step,
     _encode_image_part,
+    _run_handler,
+    _tools_payload,
     extract_image_paths,
     run_agent,
     run_agent_sync,
 )
 from app.agent_tools import TOOL_REGISTRY  # noqa: E402
+from app.automation_policy import (  # noqa: E402
+    AUTOMATION_CHILD_DENIED_TOOLS,
+    filter_executor_tools,
+)
 from app.chat import _is_reason_event  # noqa: E402
 from app.llm import LLMError  # noqa: E402
 
@@ -120,6 +126,23 @@ class TestEventKinds(unittest.TestCase):
 
 
 class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
+    async def test_child_write_and_interaction_tools_denied_in_schema_and_handler(self):
+        requested = ["data_index_search", *sorted(AUTOMATION_CHILD_DENIED_TOOLS)]
+        allowlist = filter_executor_tools(requested)
+        schema_names = {
+            item["function"]["name"] for item in _tools_payload(allowlist)
+        }
+        self.assertEqual(schema_names, {"data_index_search"})
+        for name in AUTOMATION_CHILD_DENIED_TOOLS:
+            text, icon = await _run_handler(
+                name,
+                {},
+                allowlist,
+                {"_agent_role": "automation_child"},
+            )
+            self.assertEqual(text, f"未知工具: {name}")
+            self.assertIsNone(icon)
+
     def test_termination_classification_normalizes_common_reasons(self):
         self.assertEqual(_classify_termination("stop", [], "报告"), FINAL)
         self.assertEqual(_classify_termination("length", [], "草稿"), TRUNCATED)
@@ -976,6 +999,7 @@ class TestAgentEventShape(unittest.TestCase):
     def test_run_agent_sync_twice_via_real_llm_client(self):
         """连续两次 asyncio.run(run_agent_sync) 走真实 llm._client，不得 Event loop is closed。"""
         import httpx
+
         from app import llm
 
         payload = {
@@ -1032,6 +1056,7 @@ class TestAgentEventShape(unittest.TestCase):
     def test_run_agent_sync_from_worker_thread(self):
         """build_service.run_build 在 Thread 里调 run_agent_sync，线程内无 running loop。"""
         import httpx
+
         from app import llm
 
         payload = {

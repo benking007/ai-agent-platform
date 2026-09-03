@@ -30,7 +30,14 @@ from fastapi import HTTPException
 from . import config
 from .fin_data_catalog import (
     catalog_text as _fin_data_catalog_text,
+)
+from .fin_data_catalog import (
+    data_index_search_text as _data_index_search_text,
+)
+from .fin_data_catalog import (
     endpoint_policy_error as _fin_data_endpoint_policy_error,
+)
+from .fin_data_catalog import (
     structured_error_text as _fin_data_structured_error_text,
 )
 from .guides_files import GUIDES, GUIDES_DIR
@@ -1789,6 +1796,24 @@ async def _h_fin_data_catalog(args: dict) -> str:
         )
 
 
+async def _h_data_index_search(args: dict) -> str:
+    query = _str(args, "query")[:160]
+    limit = _int(args, "limit", 8, 1, 20)
+    if isinstance(limit, str):
+        return _err(limit)
+    try:
+        return _data_index_search_text(query, limit=limit)
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        return _fin_data_structured_error_text(
+            {
+                "ok": False,
+                "error": "data_index_unavailable",
+                "message": str(exc),
+                "hint": "生成或校验 FIN_DATA_CATALOG.json 后重试。",
+            }
+        )
+
+
 async def _h_web_search(args: dict) -> str:
     query = _str(args, "query")
     if not query:
@@ -3146,10 +3171,30 @@ _reg(
     "📚",
 )
 _reg(
+    "data_index_search",
+    "本地金融数据语义索引检索。按自然语言用途、标签、参数和路径，从完整安全 GET 目录中动态发现端点；"
+    "纯本地执行，不调用 LLM/网络，不挂载全量 schema。返回 path、作用、用途标签、关键参数、返回结构和示例。",
+    _schema(
+        {
+            "query": {
+                "type": "string",
+                "description": "数据需求，如 个股资金流、ETF日线、龙虎榜、机构调研、股东数据、港股通",
+            },
+            "limit": {
+                "type": "integer",
+                "description": "返回条数 1-20，默认 8",
+            },
+        },
+        ["query"],
+    ),
+    _h_data_index_search,
+    "🧭",
+)
+_reg(
     "fin_data_catalog",
     "fin-data 轻量端点目录，覆盖完整安全 GET 白名单，并保留 243 个 Tushare 调用名/247 条代码侧路径口径。"
     "无参数返回分类、数量、版本与运行态一致性；group 或 keyword 按需展开，单次不超过 2KB。"
-    "高频场景优先用专用工具；目录中的 GET path 才可交给 fin_data_query。",
+    "高频场景优先用专用工具；自然语言发现优先用 data_index_search；目录中的 GET path 才可交给 fin_data_query。",
     _schema(
         {
             "group": {
@@ -3168,7 +3213,7 @@ _reg(
 _reg(
     "fin_data_query",
     "fin-data 通用只读查询。仅允许 FIN_DATA_CATALOG/OpenAPI 成员中的 GET；"
-    "先用专用工具，覆盖不到时先查 fin_data_catalog，再传精确 path。"
+    "先用专用工具，覆盖不到时先查 data_index_search/fin_data_catalog，再传精确 path。"
     "自动化 child 还会按端点分类执行管理员开关；普通 invest 不受自动化开关影响。"
     "params 为 JSON 对象字符串；404/禁写/开关拒绝会返回结构化提示。",
     _schema(

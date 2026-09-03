@@ -34,6 +34,7 @@ from .agent_tools import (
     register_ifund_mcp,
     register_user_data_mcp,
 )
+from .automation_policy import AUTOMATION_CHILD_DENIED_TOOLS
 from .llm import LLMError, chat_completion
 
 logger = logging.getLogger(__name__)
@@ -2155,7 +2156,10 @@ async def run_agent(
             ]
     elif role_key == "automation_child" and tools_allowlist is not None:
         tools_allowlist = [
-            name for name in tools_allowlist if name != "read_child_result"
+            name
+            for name in tools_allowlist
+            if name != "read_child_result"
+            and name not in AUTOMATION_CHILD_DENIED_TOOLS
         ]
 
     if resolved_images or _IMAGE_MARKER_RE.search(user_prompt or ""):

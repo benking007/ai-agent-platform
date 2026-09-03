@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from .automation_policy import (
+    AUTOMATION_CHILD_INDEX_TOOLS,
     AUTOMATION_CHILD_TOOLS,
     AUTOMATION_FRESHNESS_DAYS,
     AUTOMATION_PARENT_PLAN_TOOLS,
@@ -1544,7 +1545,13 @@ def _child_assignment_directives(
             allowed=AUTOMATION_CHILD_TOOLS,
         )
     ) & enabled_tools
-    directives: list[str] = []
+    directives: list[str] = [
+        (
+            "你拥有已批准的全部只读金融数据访问权。遇到 assignment 未点名的长尾数据，"
+            "先用 data_index_search 按语义发现端点，再用 fin_data_query 取数；"
+            "fin_data_catalog 仅用于分类浏览。不要猜路径，也不要请求写入或交互工具。"
+        )
+    ]
     if requested_tools & {"kline_a_daily", "kline_hk_daily"}:
         directives.append(
             "K 线文件若含 payload.technical_summary，可直接复用其中的确定性指标，"
@@ -1565,7 +1572,7 @@ def _child_assignment_directives(
 def _child_tools_for_assignment(
     assignment: Mapping[str, Any], config: Any
 ) -> list[str]:
-    """Keep each child tool schema proportional to its declared research scope."""
+    """Mount core schemas plus the resident semantic-index/query gateway."""
     enabled = child_tools_for(getattr(config, "tool_groups", None))
     requested = set(
         _string_list(
@@ -1574,7 +1581,7 @@ def _child_tools_for_assignment(
             allowed=AUTOMATION_CHILD_TOOLS,
         )
     )
-    selected = {"read_run_file", *requested}
+    selected = {"read_run_file", *AUTOMATION_CHILD_INDEX_TOOLS, *requested}
     scope = " ".join(
         [
             str(assignment.get("objective") or ""),
@@ -1648,10 +1655,6 @@ def _child_tools_for_assignment(
     for keywords, tools in keyword_tools:
         if any(keyword in scope for keyword in keywords):
             selected.update(tools)
-    if selected == {"read_run_file"}:
-        selected.update(
-            {"fin_data_catalog", "fin_data_query", "web_search", "web_fetch"}
-        )
     return [name for name in enabled if name in selected]
 
 

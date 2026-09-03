@@ -28,6 +28,7 @@ from app.fin_data_catalog import (
     CATALOG_MAX_BYTES,
     catalog_payload,
     catalog_text,
+    data_index_search_payload,
     endpoint_policy_error,
     endpoint_record,
     load_catalog,
@@ -63,6 +64,58 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertEqual(len({item["call_name"] for item in catalog["endpoints"]}), 243)
         self.assertEqual(len(catalog["paths"]), counts["queryable_get_paths"])
         self.assertEqual(len(catalog["query_endpoints"]), counts["queryable_get_paths"])
+        self.assertEqual(catalog["schema_version"], 3)
+        self.assertEqual(counts["semantic_paths"], counts["queryable_get_paths"])
+
+    def test_semantic_metadata_covers_every_query_member(self):
+        catalog = load_catalog(force=True)
+        self.assertGreaterEqual(
+            catalog["counts"]["semantic_paths"],
+            catalog["counts"]["queryable_get_paths"],
+        )
+        for entry in catalog["query_endpoints"]:
+            self.assertTrue(entry["name"], entry["path"])
+            self.assertTrue(entry["purpose"], entry["path"])
+            self.assertTrue(entry["use_cases"], entry["path"])
+            self.assertIsInstance(entry["key_parameters"], list, entry["path"])
+            for parameter in entry["key_parameters"]:
+                self.assertTrue(parameter["name"], entry["path"])
+                self.assertIn(parameter["in"], {"query", "path", "header"})
+                self.assertTrue(parameter["type"], entry["path"])
+            self.assertTrue(entry["returns"]["description"], entry["path"])
+            self.assertTrue(entry["returns"]["source"], entry["path"])
+            self.assertTrue(entry["example"]["path"], entry["path"])
+            self.assertIsInstance(entry["example"]["params"], dict)
+            self.assertTrue(entry["semantic_source"], entry["path"])
+
+    def test_data_index_search_semantic_hits_empty_no_hit_and_limit(self):
+        expected = {
+            "个股资金流": "/api/v1/tushare/raw/moneyflow",
+            "ETF日线": "/api/v1/tushare/etf/daily",
+            "龙虎榜": "/api/v1/tushare/flow/top-list",
+            "机构调研": "/api/v1/tushare/raw/stk_surv",
+            "股东数据": "/api/v1/tushare/fina/holdernumber",
+            "港股通": "/api/v1/tushare/hk/ggt/daily",
+        }
+        for query, path in expected.items():
+            payload = data_index_search_payload(query, limit=10)
+            self.assertTrue(payload["ok"], query)
+            self.assertIn(path, {item["path"] for item in payload["items"]}, query)
+            for item in payload["items"]:
+                self.assertTrue(item["purpose"])
+                self.assertTrue(item["use_cases"])
+                self.assertIn("path", item["example"])
+
+        limited = data_index_search_payload("资金流", limit=2)
+        self.assertEqual(limited["returned"], 2)
+        self.assertEqual(len(limited["items"]), 2)
+        empty = data_index_search_payload("   ")
+        self.assertFalse(empty["ok"])
+        self.assertEqual(empty["error"], "data_index_empty_query")
+        missing = data_index_search_payload("zzzz-no-match-987654321")
+        self.assertTrue(missing["ok"])
+        self.assertEqual(missing["matched"], 0)
+        self.assertEqual(missing["items"], [])
 
     def test_default_inputs_are_repository_local_and_regeneration_is_identical(self):
         self.assertTrue(DEFAULT_MANIFEST.is_relative_to(ROOT))
@@ -261,6 +314,18 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         text = await invoke_tool("fin_data_catalog", {})
         self.assertLessEqual(len(text.encode("utf-8")), CATALOG_MAX_BYTES)
         self.assertEqual(json.loads(text)["coverage"]["tushare_calls"], 243)
+
+    async def test_data_index_search_tool_is_registered_and_local(self):
+        self.assertIn("data_index_search", TOOL_REGISTRY)
+        with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool(
+                "data_index_search", {"query": "ETF日线", "limit": 1}
+            )
+        mocked.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["returned"], 1)
+        self.assertEqual(payload["items"][0]["path"], "/api/v1/tushare/etf/daily")
 
     async def test_unknown_openapi_member_returns_structured_404_without_proxy(self):
         with patch.object(at, "_proxy_get", new=AsyncMock()) as mocked:

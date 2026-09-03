@@ -75,6 +75,51 @@ _ROW_RE = re.compile(r"^\|\s*(\d+)\s*\|")
 _CALL_RE = re.compile(r"`pro\.([A-Za-z0-9_]+)")
 _PATH_RE = re.compile(r"`?(GET|POST)\s+(/api/v1/[^`<\s]+)", re.IGNORECASE)
 
+_SEMANTIC_TAG_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("moneyflow", "资金流"), ("资金流",)),
+    (
+        ("个股资金流", "/raw/moneyflow", "moneyflow_dc", "moneyflow_ths"),
+        ("个股资金流",),
+    ),
+    (("top-list", "top_list", "龙虎榜每日"), ("龙虎榜",)),
+    (("top-inst", "top_inst", "机构交易"), ("龙虎榜", "机构交易")),
+    (("stk_surv", "机构调研"), ("机构调研",)),
+    (("research", "report", "研报"), ("研报",)),
+    (("announcement", "公告"), ("公告",)),
+    (("holder", "股东", "持股"), ("股东数据",)),
+    (("hsgt", "沪深港通"), ("北向资金", "沪深港通")),
+    (("/hk/ggt/", "港股通"), ("南向资金", "港股通")),
+    (("/etf/", "etf_", "etf专题"), ("ETF",)),
+    (("/etf/daily", "etf日线"), ("ETF日线",)),
+    (("/fina/", "财务指标", "利润表", "资产负债表", "现金流量表"), ("财务数据",)),
+    (("margin", "两融", "融资融券"), ("融资融券",)),
+    (("index", "指数"), ("指数数据",)),
+    (("macro", "宏观"), ("宏观数据",)),
+    (("bond", "债券", "可转债", "/cb/"), ("债券数据",)),
+    (("fund", "基金"), ("基金数据",)),
+    (("/hk/", "港股"), ("港股数据",)),
+    (("/us/", "美股"), ("美股数据",)),
+    (("daily", "日线", "日行情"), ("日线行情",)),
+    (("realtime", "实时"), ("实时行情",)),
+)
+
+_PARAM_EXAMPLES: dict[str, Any] = {
+    "code": "600519",
+    "stock_code": "600519",
+    "symbol": "600519",
+    "trade_date": "20250102",
+    "start_date": "20250101",
+    "end_date": "20250131",
+    "ann_date": "20250102",
+    "date": "20250102",
+    "freq": "D",
+    "period": "daily",
+    "exchange": "SSE",
+    "market": "主板",
+    "limit": 20,
+    "offset": 0,
+}
+
 
 def _call_title(cell: str, call_name: str) -> str:
     """Extract the outer call title while preserving nested Chinese brackets."""
@@ -282,6 +327,124 @@ def scan_tushare_routes(root: Path) -> dict[str, dict[str, Any]]:
     return dict(sorted(paths.items()))
 
 
+def _schema_type(schema: dict[str, Any]) -> str:
+    raw_type = str(schema.get("type") or "").strip()
+    if raw_type and raw_type != "null":
+        return raw_type
+    for branch in schema.get("anyOf") or schema.get("oneOf") or []:
+        if isinstance(branch, dict):
+            branch_type = str(branch.get("type") or "").strip()
+            if branch_type and branch_type != "null":
+                return branch_type
+    if "$ref" in schema:
+        return "object"
+    return "any"
+
+
+def _resolve_schema(
+    schema: dict[str, Any], components: dict[str, Any]
+) -> dict[str, Any]:
+    ref = str(schema.get("$ref") or "")
+    prefix = "#/components/schemas/"
+    if ref.startswith(prefix):
+        candidate = components.get(ref.removeprefix(prefix))
+        if isinstance(candidate, dict):
+            return candidate
+    return schema
+
+
+def _normalize_parameters(
+    raw_parameters: Any, components: dict[str, Any]
+) -> list[dict[str, Any]]:
+    if not isinstance(raw_parameters, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for raw in raw_parameters:
+        if not isinstance(raw, dict):
+            continue
+        schema = raw.get("schema") if isinstance(raw.get("schema"), dict) else {}
+        schema = _resolve_schema(schema, components)
+        name = str(raw.get("name") or "").strip()
+        if not name:
+            continue
+        description = str(
+            raw.get("description") or schema.get("description") or ""
+        ).strip()
+        item: dict[str, Any] = {
+            "name": name,
+            "in": str(raw.get("in") or "query"),
+            "required": bool(raw.get("required")),
+            "type": _schema_type(schema),
+            "description": re.sub(r"\s+", " ", description)[:240],
+        }
+        for key in ("default", "example"):
+            value = raw.get(key, schema.get(key))
+            if value is not None and isinstance(value, (str, int, float, bool)):
+                item[key] = value
+        enum = schema.get("enum")
+        if isinstance(enum, list) and enum:
+            item["enum"] = [
+                value
+                for value in enum[:12]
+                if isinstance(value, (str, int, float, bool))
+            ]
+        normalized.append(item)
+    return normalized
+
+
+def _response_metadata(
+    operation: dict[str, Any], components: dict[str, Any]
+) -> dict[str, Any]:
+    responses = operation.get("responses")
+    response: dict[str, Any] = {}
+    if isinstance(responses, dict):
+        candidate = responses.get("200")
+        if not isinstance(candidate, dict):
+            candidate = next(
+                (
+                    value
+                    for status, value in sorted(responses.items())
+                    if str(status).startswith("2") and isinstance(value, dict)
+                ),
+                {},
+            )
+        response = candidate if isinstance(candidate, dict) else {}
+    content = (
+        response.get("content") if isinstance(response.get("content"), dict) else {}
+    )
+    media = content.get("application/json") if isinstance(content, dict) else {}
+    schema = media.get("schema") if isinstance(media, dict) else {}
+    schema = schema if isinstance(schema, dict) else {}
+    resolved = _resolve_schema(schema, components)
+    shape = _schema_type(resolved)
+    field_schema = resolved
+    if shape == "array" and isinstance(resolved.get("items"), dict):
+        field_schema = _resolve_schema(resolved["items"], components)
+    properties = (
+        field_schema.get("properties")
+        if isinstance(field_schema.get("properties"), dict)
+        else {}
+    )
+    fields = [str(name) for name in list(properties)[:16]]
+    description = re.sub(r"\s+", " ", str(response.get("description") or "").strip())
+    if not schema:
+        return {
+            "shape": "json",
+            "fields": [],
+            "description": (
+                "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，"
+                "字段以运行时响应为准。"
+            ),
+            "source": "fin-data OpenAPI（通用回退）",
+        }
+    return {
+        "shape": shape,
+        "fields": fields,
+        "description": description or "fin-data OpenAPI 200 响应结构",
+        "source": "fin-data OpenAPI",
+    }
+
+
 def load_openapi_baseline(
     path: Path,
 ) -> tuple[dict[str, dict[str, Any]], str]:
@@ -299,6 +462,13 @@ def load_openapi_baseline(
             ).isoformat(timespec="seconds")
         except (TypeError, ValueError, OSError, OverflowError):
             captured_at = ""
+    raw_components = raw.get("components") if isinstance(raw, dict) else {}
+    components = (
+        raw_components.get("schemas")
+        if isinstance(raw_components, dict)
+        and isinstance(raw_components.get("schemas"), dict)
+        else {}
+    )
     paths: dict[str, dict[str, Any]] = {}
     for route, item in src.items():
         if not isinstance(route, str) or not isinstance(item, dict):
@@ -325,28 +495,70 @@ def load_openapi_baseline(
             ).strip()
             raw_tags = item.get("tags", get_operation.get("tags", []))
             tags = [str(tag) for tag in raw_tags] if isinstance(raw_tags, list) else []
+            description = str(
+                item.get("description") or get_operation.get("description") or ""
+            ).strip()
+            raw_parameters: list[Any] = []
+            if isinstance(item.get("parameters"), list):
+                raw_parameters.extend(item["parameters"])
+            if isinstance(get_operation.get("parameters"), list):
+                raw_parameters.extend(get_operation["parameters"])
+            normalized_parameters = item.get("parameters_normalized")
+            parameters = (
+                [
+                    dict(value)
+                    for value in normalized_parameters
+                    if isinstance(value, dict)
+                ]
+                if isinstance(normalized_parameters, list)
+                else _normalize_parameters(raw_parameters, components)
+            )
+            response = item.get("response")
+            if not isinstance(response, dict):
+                response = _response_metadata(get_operation, components)
             paths[route] = {
                 "methods": methods,
                 "summary": summary,
+                "description": re.sub(r"\s+", " ", description)[:500],
                 "tags": tags,
+                "parameters": parameters,
+                "response": response,
                 "source": "openapi-baseline",
             }
     return dict(sorted(paths.items())), captured_at
 
 
+def _frozen_openapi_record(route: str, record: dict[str, Any]) -> dict[str, Any]:
+    frozen: dict[str, Any] = {
+        "methods": sorted(set(record.get("methods") or [])),
+        "summary": str(record.get("summary") or ""),
+        "tags": sorted(set(record.get("tags") or [])),
+    }
+    if query_exclusion_reason(route, record) is not None:
+        return frozen
+    frozen.update(
+        {
+            "description": str(record.get("description") or ""),
+            "parameters_normalized": [
+                dict(value)
+                for value in record.get("parameters") or []
+                if isinstance(value, dict)
+            ],
+            "response": dict(record.get("response") or {}),
+        }
+    )
+    return frozen
+
+
 def write_openapi_baseline(
     path: Path, records: dict[str, dict[str, Any]], captured_at: str
 ) -> None:
-    """Write only stable route metadata needed by the generator/runtime index."""
+    """Write semantics for queryable routes and membership for denied routes."""
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "captured_at": captured_at,
         "paths": {
-            route: {
-                "methods": sorted(set(record.get("methods") or [])),
-                "summary": str(record.get("summary") or ""),
-                "tags": sorted(set(record.get("tags") or [])),
-            }
+            route: _frozen_openapi_record(route, record)
             for route, record in sorted(records.items())
         },
     }
@@ -444,6 +656,146 @@ def _query_category(linked: list[dict[str, Any]], groups: list[str]) -> tuple[st
     return category, category
 
 
+def _semantic_purpose(
+    route: str, title: str, category: str, record: dict[str, Any]
+) -> tuple[str, str]:
+    description = re.sub(r"\s+", " ", str(record.get("description") or "")).strip()
+    if description:
+        return description[:300], "fin-data OpenAPI description"
+    if title and title != route:
+        return (
+            f"查询{title}；归属{category}，具体字段以 fin-data 响应为准。",
+            "catalog + route inference",
+        )
+    return (
+        f"{category}只读查询；OpenAPI 未提供详细说明，具体字段以 fin-data 响应为准。",
+        "catalog + route inference（通用回退）",
+    )
+
+
+def _semantic_tags(
+    route: str,
+    *,
+    title: str,
+    purpose: str,
+    category: str,
+    source_tags: list[str],
+) -> list[str]:
+    haystack = f"{route} {title} {purpose} {category}".casefold()
+    tags: list[str] = [category]
+    for needles, values in _SEMANTIC_TAG_RULES:
+        if any(needle.casefold() in haystack for needle in needles):
+            tags.extend(values)
+    tags.extend(tag for tag in source_tags if tag)
+    return list(dict.fromkeys(tags))[:10]
+
+
+def _description_example(description: str) -> str | None:
+    match = re.search(
+        r"(?:e\.g\.|例如|如)[：:\s]*([A-Za-z0-9][A-Za-z0-9._:-]{1,31})",
+        description,
+        flags=re.IGNORECASE,
+    )
+    return match.group(1) if match else None
+
+
+def _parameter_example(parameter: dict[str, Any], route: str) -> Any:
+    if parameter.get("example") is not None:
+        return parameter["example"]
+    described = _description_example(str(parameter.get("description") or ""))
+    if described is not None:
+        return described
+    if parameter.get("default") is not None:
+        return parameter["default"]
+    enum = parameter.get("enum")
+    if isinstance(enum, list) and enum:
+        return enum[0]
+    name = str(parameter.get("name") or "")
+    if name == "ts_code":
+        if "/hk/" in route:
+            return "00700.HK"
+        if "/etf/" in route or "/fund/" in route:
+            return "510300.SH"
+        return "600519.SH"
+    if name.endswith("_id"):
+        return 1
+    if name in {"params", "params_json"}:
+        return "{}"
+    return _PARAM_EXAMPLES.get(name, "示例值")
+
+
+def _example_call(route: str, parameters: list[dict[str, Any]]) -> dict[str, Any]:
+    example_path = route
+    params: dict[str, Any] = {}
+    optional_added = 0
+    for parameter in parameters:
+        name = str(parameter.get("name") or "")
+        value = _parameter_example(parameter, route)
+        if parameter.get("in") == "path" or f"{{{name}}}" in example_path:
+            example_path = example_path.replace(f"{{{name}}}", str(value))
+            continue
+        if parameter.get("in") != "query":
+            continue
+        is_key_optional = name in {
+            "ts_code",
+            "code",
+            "symbol",
+            "trade_date",
+            "start_date",
+            "end_date",
+            "limit",
+        }
+        if parameter.get("required") or (is_key_optional and optional_added < 3):
+            params[name] = value
+            if not parameter.get("required"):
+                optional_added += 1
+        if len(params) >= 5:
+            break
+    return {"path": example_path, "params": params}
+
+
+def _semantic_metadata(
+    route: str,
+    *,
+    title: str,
+    category: str,
+    record: dict[str, Any],
+) -> dict[str, Any]:
+    parameters = [
+        dict(value)
+        for value in record.get("parameters") or []
+        if isinstance(value, dict)
+    ][:16]
+    purpose, source = _semantic_purpose(route, title, category, record)
+    source_tags = [str(value) for value in record.get("tags") or []]
+    returns = record.get("response")
+    if not isinstance(returns, dict) or not returns.get("description"):
+        returns = {
+            "shape": "json",
+            "fields": [],
+            "description": (
+                "OpenAPI 未声明具体响应字段；返回 fin-data 端点的 JSON 对象或数组，"
+                "字段以运行时响应为准。"
+            ),
+            "source": "fin-data OpenAPI（通用回退）",
+        }
+    return {
+        "name": title,
+        "purpose": purpose,
+        "use_cases": _semantic_tags(
+            route,
+            title=title,
+            purpose=purpose,
+            category=category,
+            source_tags=source_tags,
+        ),
+        "key_parameters": parameters,
+        "returns": dict(returns),
+        "example": _example_call(route, parameters),
+        "semantic_source": source,
+    }
+
+
 def build_catalog(
     entries: list[dict[str, Any]],
     verified: str,
@@ -478,7 +830,9 @@ def build_catalog(
 
     merged = {route: dict(record) for route, record in baseline_paths.items()}
     for route, record in code_paths.items():
-        merged[route] = dict(record)
+        # Code scanning is authoritative for method membership, while the frozen
+        # OpenAPI snapshot remains the semantic source for descriptions/params.
+        merged[route] = {**merged.get(route, {}), **record}
     path_records: dict[str, dict[str, Any]] = {}
     query_endpoints: list[dict[str, Any]] = []
     excluded = Counter()
@@ -502,6 +856,12 @@ def build_catalog(
         source_methods = sorted(set(record.get("methods") or []))
         category, category_root = _query_category(linked, groups)
         title = " / ".join(titles) or str(record.get("summary") or route)
+        semantics = _semantic_metadata(
+            route,
+            title=title,
+            category=category,
+            record=record,
+        )
         path_records[route] = {
             "methods": ["get"],
             "source_methods": source_methods,
@@ -525,6 +885,7 @@ def build_catalog(
                 "is_tushare": route.startswith("/api/v1/tushare/"),
                 "is_raw": "/api/v1/tushare/raw/" in route,
                 "is_template": "{" in route,
+                **semantics,
             }
         )
 
@@ -562,7 +923,7 @@ def build_catalog(
     raw_get = sum("get" in code_paths[route]["methods"] for route in raw_paths)
     raw_post = sum("post" in code_paths[route]["methods"] for route in raw_paths)
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "generated_at": generated_at,
         "inventory_verified_at": verified,
         "inventory_hash": version_hash,
@@ -586,6 +947,10 @@ def build_catalog(
             "queryable_get_paths": len(path_records),
             "queryable_template_paths": sum(
                 bool(item["is_template"]) for item in query_endpoints
+            ),
+            "semantic_paths": len(query_endpoints),
+            "semantic_generic_paths": sum(
+                "通用回退" in str(item["semantic_source"]) for item in query_endpoints
             ),
             "query_excluded_paths": sum(excluded.values()),
             "query_excluded_non_v1": excluded["non_v1"],
@@ -658,9 +1023,10 @@ def render_index(catalog: dict[str, Any]) -> str:
 ## 使用规则
 
 1. 高频场景优先用专用工具：`quote_*`、`kline_*`、`web_quote`、`stock_dossier`、`moneyflow`、`fina_*`、`research`、`news`、`fund_*`、`ifund_*`。
-2. 不确定能力时调用 `fin_data_catalog`：无参数看分类；`group` 或 `keyword` 展开，单次返回不超过 2KB。
-3. catalog 给出路径后才用 `fin_data_query`；它只允许本地索引中的 GET，并做 OpenAPI 成员校验。404/禁写/自动化开关拒绝均为结构化错误，禁止反复猜路径。
-4. 所有内部路径仅用于工具参数，不得在面向用户的答案中展示；不得调用 admin/任务触发/写入端点。
+2. 不确定能力时先调用 `data_index_search` 做语义检索；它按用途、标签、参数和路径返回少量候选，不挂载全量 schema。
+3. 需要浏览分类时调用 `fin_data_catalog`：无参数看分类；`group` 或 `keyword` 展开，单次返回不超过 2KB。
+4. 索引给出路径后才用 `fin_data_query`；它只允许本地索引中的 GET，并做 OpenAPI 成员校验。404/禁写/自动化开关拒绝均为结构化错误，禁止反复猜路径。
+5. 所有内部路径仅用于工具参数，不得在面向用户的答案中展示；不得调用 admin/任务触发/写入端点。
 
 ## Tushare 覆盖（243 调用名 / 247 路径）
 
@@ -673,6 +1039,7 @@ def render_index(catalog: dict[str, Any]) -> str:
 ## 通用查询安全口径
 
 - `fin_data_query` 白名单共 {counts["queryable_get_paths"]} 个真实可查询 GET 成员，其中 {counts["queryable_template_paths"]} 个路径模板支持安全的具体值替换。
+- 语义索引覆盖 {counts["semantic_paths"]} 个可查询成员；每项包含作用、关键参数、返回结构要点、示例调用和典型用途标签，OpenAPI 缺失项使用带来源标记的通用回退。
 - 已排除 {counts["query_excluded_paths"]} 条：非 `/api/v1/` {counts["query_excluded_non_v1"]} 条、非 GET {counts["query_excluded_non_get"]} 条、admin/任务/执行/配置类 {counts["query_excluded_operational"]} 条。
 - 每个成员均显式映射到 `market_quotes`、`financials`、`capital_flows`、`research_news`、`funds_etf`、`catalog_watchlist` 六类开关之一或多个；`general_data_web` 仅控制通用查询工具本身。
 
@@ -680,7 +1047,8 @@ def render_index(catalog: dict[str, Any]) -> str:
 
 - iFund 只读 11 工具：`ifund_list`、`ifund_search`、`ifund_types`、`ifund_detail`、`ifund_nav`、`ifund_holdings`、`ifund_industry_map`、`ifund_trade_calendar`、`ifund_trade_dates_latest`、`ifund_linkage`、`ifund_health`；归入 `funds_etf` 开关。
 - `ifund_ai_analyze` 会写 `fund_ai_analysis`：非只读、自动化不可用。
-- 自动化 child 的 `fin_data_query` 除自身受 `general_data_web` 控制外，还按端点分类校验 `market_quotes`、`financials`、`capital_flows`、`research_news`、`funds_etf`、`catalog_watchlist`；普通 invest 对话不受这些自动化开关影响。
+- 自动化 child 常驻 `data_index_search` + `fin_data_catalog` + `fin_data_query`，以固定小 schema 面获得全部已批准只读数据的动态发现与查询能力；写/交互工具仍不开放。
+- 自动化 child 的 `fin_data_query` 除自身受 `general_data_web` 控制外，还按端点分类校验 `market_quotes`、`financials`、`capital_flows`、`research_news`、`funds_etf`、`catalog_watchlist`；普通 invest 对话不受自动化开关影响。
 
 ## 一致性状态
 
@@ -736,13 +1104,17 @@ def main() -> int:
     entries, verified = parse_manifest(args.manifest)
     code_paths = scan_tushare_routes(FIN_DATA_DIR)
     baseline_paths, captured_at = load_openapi_baseline(args.openapi)
-    if args.freeze_manifest:
-        write_manifest_baseline(args.freeze_manifest, entries, verified)
-    if args.freeze_openapi:
-        write_openapi_baseline(args.freeze_openapi, baseline_paths, captured_at)
     generated_at = args.generated_at.strip() or _stable_generated_at(
         verified, captured_at
     )
+    if args.freeze_manifest:
+        write_manifest_baseline(args.freeze_manifest, entries, verified)
+    if args.freeze_openapi:
+        write_openapi_baseline(
+            args.freeze_openapi,
+            baseline_paths,
+            captured_at or generated_at,
+        )
     catalog = build_catalog(
         entries,
         verified,

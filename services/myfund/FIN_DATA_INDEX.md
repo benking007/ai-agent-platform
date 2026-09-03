@@ -1,14 +1,15 @@
 # myfund harness 金融数据轻量索引（自动生成）
 
-> 请勿手改；版本 `2d9565891d96`，生成时间 2026-09-03T00:00:00+08:00（Asia/Shanghai）。
+> 请勿手改；版本 `b6d64565099c`，生成时间 2026-09-03T00:00:00+08:00（Asia/Shanghai）。
 > 数据源：仓库内 OpenAPI 基线 + fin-data 当前代码路由 + 经核验的 243 调用名清单；只注入顶层能力，不注入全量 schema。
 
 ## 使用规则
 
 1. 高频场景优先用专用工具：`quote_*`、`kline_*`、`web_quote`、`stock_dossier`、`moneyflow`、`fina_*`、`research`、`news`、`fund_*`、`ifund_*`。
-2. 不确定能力时调用 `fin_data_catalog`：无参数看分类；`group` 或 `keyword` 展开，单次返回不超过 2KB。
-3. catalog 给出路径后才用 `fin_data_query`；它只允许本地索引中的 GET，并做 OpenAPI 成员校验。404/禁写/自动化开关拒绝均为结构化错误，禁止反复猜路径。
-4. 所有内部路径仅用于工具参数，不得在面向用户的答案中展示；不得调用 admin/任务触发/写入端点。
+2. 不确定能力时先调用 `data_index_search` 做语义检索；它按用途、标签、参数和路径返回少量候选，不挂载全量 schema。
+3. 需要浏览分类时调用 `fin_data_catalog`：无参数看分类；`group` 或 `keyword` 展开，单次返回不超过 2KB。
+4. 索引给出路径后才用 `fin_data_query`；它只允许本地索引中的 GET，并做 OpenAPI 成员校验。404/禁写/自动化开关拒绝均为结构化错误，禁止反复猜路径。
+5. 所有内部路径仅用于工具参数，不得在面向用户的答案中展示；不得调用 admin/任务触发/写入端点。
 
 ## Tushare 覆盖（243 调用名 / 247 路径）
 
@@ -36,6 +37,7 @@
 ## 通用查询安全口径
 
 - `fin_data_query` 白名单共 427 个真实可查询 GET 成员，其中 12 个路径模板支持安全的具体值替换。
+- 语义索引覆盖 427 个可查询成员；每项包含作用、关键参数、返回结构要点、示例调用和典型用途标签，OpenAPI 缺失项使用带来源标记的通用回退。
 - 已排除 70 条：非 `/api/v1/` 12 条、非 GET 28 条、admin/任务/执行/配置类 30 条。
 - 每个成员均显式映射到 `market_quotes`、`financials`、`capital_flows`、`research_news`、`funds_etf`、`catalog_watchlist` 六类开关之一或多个；`general_data_web` 仅控制通用查询工具本身。
 
@@ -43,7 +45,8 @@
 
 - iFund 只读 11 工具：`ifund_list`、`ifund_search`、`ifund_types`、`ifund_detail`、`ifund_nav`、`ifund_holdings`、`ifund_industry_map`、`ifund_trade_calendar`、`ifund_trade_dates_latest`、`ifund_linkage`、`ifund_health`；归入 `funds_etf` 开关。
 - `ifund_ai_analyze` 会写 `fund_ai_analysis`：非只读、自动化不可用。
-- 自动化 child 的 `fin_data_query` 除自身受 `general_data_web` 控制外，还按端点分类校验 `market_quotes`、`financials`、`capital_flows`、`research_news`、`funds_etf`、`catalog_watchlist`；普通 invest 对话不受这些自动化开关影响。
+- 自动化 child 常驻 `data_index_search` + `fin_data_catalog` + `fin_data_query`，以固定小 schema 面获得全部已批准只读数据的动态发现与查询能力；写/交互工具仍不开放。
+- 自动化 child 的 `fin_data_query` 除自身受 `general_data_web` 控制外，还按端点分类校验 `market_quotes`、`financials`、`capital_flows`、`research_news`、`funds_etf`、`catalog_watchlist`；普通 invest 对话不受自动化开关影响。
 
 ## 一致性状态
 

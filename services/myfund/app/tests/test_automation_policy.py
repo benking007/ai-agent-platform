@@ -20,6 +20,8 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 import app.scheduler as sched  # noqa: E402
 from app.automation_policy import (  # noqa: E402
+    AUTOMATION_CHILD_DENIED_TOOLS,
+    AUTOMATION_CHILD_INDEX_TOOLS,
     AUTOMATION_PROMPT_FETCH_TOOLS,
     DATA_UNAVAILABLE,
     IFUND_READONLY_AUTOMATION_TOOLS,
@@ -117,13 +119,24 @@ class SpectrumPolicyTests(unittest.TestCase):
         tools = child_tools_for()
         self.assertIn("read_run_file", tools)
         self.assertNotIn("read_snapshot_file", tools)
-        self.assertIn("fin_data_query", tools)
+        for name in AUTOMATION_CHILD_INDEX_TOOLS:
+            self.assertIn(name, tools)
         self.assertIn("web_search", tools)
         self.assertIn("web_fetch", tools)
+        for name in AUTOMATION_CHILD_DENIED_TOOLS:
+            self.assertNotIn(name, tools)
+        self.assertEqual(
+            filter_executor_tools(
+                list(AUTOMATION_CHILD_INDEX_TOOLS)
+                + list(AUTOMATION_CHILD_DENIED_TOOLS)
+            ),
+            list(AUTOMATION_CHILD_INDEX_TOOLS),
+        )
 
     def test_child_general_web_respects_db_group_switch(self):
         tools = child_tools_for({"general_data_web": False})
         self.assertNotIn("fin_data_catalog", tools)
+        self.assertNotIn("data_index_search", tools)
         self.assertNotIn("fin_data_query", tools)
         self.assertNotIn("web_search", tools)
         self.assertNotIn("web_fetch", tools)
