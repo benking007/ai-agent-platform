@@ -72,8 +72,10 @@ from app.scripts_runner import (  # noqa: E402
     _is_data_stage,
     _sanitize_script_env,
     load_task_package,
+    notify_enabled,
     run_script,
     run_task_with_scripts,
+    task_definition_for_run,
 )
 
 
@@ -170,6 +172,66 @@ class LoadTaskPackageTests(unittest.TestCase):
         dest.mkdir(parents=True, exist_ok=True)
         (dest / "task.json").write_text("{not-json", encoding="utf-8")
         self.assertIsNone(load_task_package(8))
+
+
+class SyntheticNotifyDefinitionTests(unittest.TestCase):
+    """无磁盘包合成 definition 的 notify 优先级（281db2d 合成路径）。"""
+
+    def test_params_notify_false_survives_synthesis(self):
+        task = _task(tid=9010)
+        task["params"] = {"notify": {"enabled": False}}
+        definition = task_definition_for_run(9010, task, None)
+        self.assertTrue(definition.get("_synthetic"))
+        self.assertEqual(definition["notify"]["enabled"], False)
+        self.assertFalse(notify_enabled(task, definition))
+        self.assertFalse(notify_enabled(task, None))
+
+    def test_no_notify_config_defaults_false(self):
+        task = _task(tid=9011)
+        definition = task_definition_for_run(9011, task, None)
+        self.assertTrue(definition.get("_synthetic"))
+        self.assertEqual(definition["notify"]["enabled"], False)
+        self.assertFalse(notify_enabled(task, definition))
+        self.assertFalse(notify_enabled(task, None))
+
+    def test_params_notify_true_survives_synthesis(self):
+        task = _task(tid=9012)
+        task["params"] = {"notify": {"enabled": True}}
+        definition = task_definition_for_run(9012, task, None)
+        self.assertTrue(definition.get("_synthetic"))
+        self.assertEqual(definition["notify"]["enabled"], True)
+        self.assertTrue(notify_enabled(task, definition))
+        self.assertTrue(notify_enabled(task, None))
+
+    def test_synthetic_true_cannot_override_params_false(self):
+        task = _task(tid=9013)
+        task["params"] = {"notify": {"enabled": False}}
+        leaked = {
+            "notify": {"enabled": True},
+            "_synthetic": True,
+        }
+        self.assertFalse(notify_enabled(task, leaked))
+
+    def test_disk_package_without_notify_keeps_schema_default_true(self):
+        task = _task(tid=9014)
+        pkg = {"pipeline": ["fetch_quote.py"], "_dir": "/tmp"}
+        self.assertTrue(notify_enabled(task, pkg))
+
+    def test_notify_channel_without_enabled_is_explicit_on(self):
+        task = _task(tid=9015)
+        task["notify_channel"] = "email"
+        definition = task_definition_for_run(9015, task, None)
+        self.assertTrue(definition["notify"]["enabled"])
+        self.assertEqual(definition["notify"].get("channel"), "email")
+        self.assertTrue(notify_enabled(task, definition))
+
+    def test_params_false_overrides_notify_channel(self):
+        task = _task(tid=9016)
+        task["notify_channel"] = "email"
+        task["params"] = {"notify": {"enabled": False}}
+        definition = task_definition_for_run(9016, task, None)
+        self.assertEqual(definition["notify"]["enabled"], False)
+        self.assertFalse(notify_enabled(task, definition))
 
 
 class RunScriptTests(unittest.TestCase):
@@ -845,6 +907,47 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
         self.assertEqual(out["status"], "success")
         mock_ask.assert_called_once()
         self.assertEqual(mock_ask.call_args.kwargs.get("role"), "executor")
+        # 无磁盘包且无显式 notify 配置：合成 definition 默认不通知。
+        mock_notify.assert_not_called()
+
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=79)
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package", return_value=None)
+    @patch("app.automation_runner.invoke_agent")
+    def test_no_package_params_notify_false_does_not_notify(
+        self, mock_ask, _pkg, mock_task, mock_ins, mock_notify
+    ):
+        task = _task(tid=9005, task_type="W3_CONDITION")
+        task["params"] = {"notify": {"enabled": False}}
+        mock_task.return_value = task
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": "# 条件报告\n结论：params.notify.enabled=false 不得被合成 true 覆盖。",
+            "error": "",
+        }
+        out = run_automation_task(9005, "manual")
+        self.assertEqual(out["status"], "success")
+        mock_notify.assert_not_called()
+
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=80)
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package", return_value=None)
+    @patch("app.automation_runner.invoke_agent")
+    def test_no_package_params_notify_true_notifies(
+        self, mock_ask, _pkg, mock_task, mock_ins, mock_notify
+    ):
+        task = _task(tid=9006, task_type="W3_CONDITION")
+        task["params"] = {"notify": {"enabled": True}}
+        mock_task.return_value = task
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": "# 条件报告\n结论：显式 notify.enabled=true 仍应发送通知。",
+            "error": "",
+        }
+        out = run_automation_task(9006, "manual")
+        self.assertEqual(out["status"], "success")
         mock_notify.assert_called_once()
 
 

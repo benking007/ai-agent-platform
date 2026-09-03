@@ -715,14 +715,10 @@ class AutomationApiTests(unittest.TestCase):
         self.assertEqual(row["output_path"], row["output_name"])
         self.assertRegex(row["output_name"], r"^立即跑_\d{8}_\d{4}\.md$")
         mock_ask.assert_called()
-        # notify/summarize 在 INSERT 之后，等推送线程跑完再断言角色
-        deadline = time.time() + 2.0
         roles = [c.kwargs.get("role") for c in mock_ask.call_args_list]
-        while "summarize" not in roles and time.time() < deadline:
-            time.sleep(0.05)
-            roles = [c.kwargs.get("role") for c in mock_ask.call_args_list]
         self.assertIn("executor", roles)
-        self.assertIn("summarize", roles)
+        # 无 notify_channel / params.notify 时合成路径默认不推送，不调用 summarize。
+        self.assertNotIn("summarize", roles)
         backends = [c.kwargs.get("backend") for c in mock_ask.call_args_list]
         self.assertTrue(all(b is None for b in backends))
         exec_calls = [

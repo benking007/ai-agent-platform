@@ -256,6 +256,62 @@ def load_task_package(task_id) -> Optional[dict]:
     return pkg
 
 
+def _parse_mapping(raw: Any) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        if isinstance(parsed, dict):
+            return parsed
+    return {}
+
+
+def _notify_enabled_flag(raw: Any) -> bool | None:
+    """显式 notify.enabled → bool；未配置返回 None。"""
+    if isinstance(raw, dict) and "enabled" in raw:
+        return raw.get("enabled") not in (False, 0, "0", "false", "False")
+    return None
+
+
+def _task_notify_channel(task: dict | None) -> str:
+    if not isinstance(task, dict):
+        return ""
+    return str(task.get("notify_channel") or "").strip()
+
+
+def _explicit_notify_config(task: dict | None) -> dict | None:
+    """任务显式 notify：task.notify / params.notify / definition.notify。"""
+    if not isinstance(task, dict):
+        return None
+    definition = _parse_mapping(task.get("definition"))
+    params = _parse_mapping(task.get("params"))
+    if not params:
+        params = _parse_mapping(definition.get("params"))
+    for raw in (
+        task.get("notify"),
+        params.get("notify"),
+        definition.get("notify"),
+    ):
+        if isinstance(raw, dict) and "enabled" in raw:
+            return dict(raw)
+    return None
+
+
+def _inherited_notify(task: dict | None) -> dict:
+    """合成 definition 的 notify 兜底：显式 enabled 优先，否则仅在指定渠道时开启。"""
+    notify = _explicit_notify_config(task)
+    if notify is not None:
+        return notify
+    channel = _task_notify_channel(task)
+    inherited: dict[str, Any] = {"enabled": bool(channel)}
+    if channel:
+        inherited["channel"] = channel
+    return inherited
+
+
 def task_definition_for_run(task_id: Any, task: dict, pkg: dict | None) -> dict:
     """磁盘包优先；无包任务生成空 pipeline 定义并进入同一执行管线。"""
     if isinstance(pkg, dict):
@@ -271,14 +327,10 @@ def task_definition_for_run(task_id: Any, task: dict, pkg: dict | None) -> dict:
             params=params,
         )
         return definition
-    params = task.get("params")
-    if isinstance(params, str) and params.strip():
-        try:
-            params = json.loads(params)
-        except (TypeError, ValueError):
-            params = {}
-    if not isinstance(params, dict):
-        params = {}
+    params = _parse_mapping(task.get("params") if isinstance(task, dict) else None)
+    # 合成 definition 只做兜底，必须继承任务显式 notify / notify_channel。
+    # 不得因「无磁盘包」把 enabled 翻成 true，以免盖过 DB params.notify=false。
+    notify = _inherited_notify(task)
     definition = {
         "schema_version": 2,
         "name": str(task.get("name") or "").strip() or "未命名任务",
@@ -288,7 +340,7 @@ def task_definition_for_run(task_id: Any, task: dict, pkg: dict | None) -> dict:
         "needs_harness": True,
         "harness_role": "executor",
         "params": params,
-        "notify": {"enabled": True},
+        "notify": notify,
         "_dir": "",
         "_id": task_id,
         "_synthetic": True,
@@ -300,24 +352,31 @@ def task_definition_for_run(task_id: Any, task: dict, pkg: dict | None) -> dict:
 
 
 def notify_enabled(task: dict | None, pkg: dict | None) -> bool:
-    """task.json/任务字段 notify.enabled；缺失默认 true 保持存量行为。"""
+    """任务显式配置（DB params / task.notify / 真实任务包）优先。
+
+    合成 definition 只作兜底且已继承任务配置。无显式配置时：真实磁盘包保持
+    schema v2 存量默认 true；无磁盘包 / 合成路径默认 false。
+    """
     sources: list[Any] = []
+    if isinstance(task, dict):
+        definition = _parse_mapping(task.get("definition"))
+        params = _parse_mapping(task.get("params"))
+        if not params:
+            params = _parse_mapping(definition.get("params"))
+        sources.extend(
+            (task.get("notify"), params.get("notify"), definition.get("notify"))
+        )
+    real_pkg = isinstance(pkg, dict) and not pkg.get("_synthetic")
     if isinstance(pkg, dict):
         sources.append(pkg.get("notify"))
-    if isinstance(task, dict):
-        sources.append(task.get("notify"))
-        params = task.get("params")
-        if isinstance(params, str) and params.strip():
-            try:
-                params = json.loads(params)
-            except (TypeError, ValueError):
-                params = None
-        if isinstance(params, dict):
-            sources.append(params.get("notify"))
     for raw in sources:
-        if isinstance(raw, dict) and "enabled" in raw:
-            return raw.get("enabled") not in (False, 0, "0", "false", "False")
-    return True
+        flag = _notify_enabled_flag(raw)
+        if flag is not None:
+            return flag
+    # notify_channel 非空是显式要推送；NULL 保持历史「未指定渠道」语义，不因此开启。
+    if _task_notify_channel(task):
+        return True
+    return bool(real_pkg)
 
 
 def resolve_script(pkg: dict, stage: str) -> Path:
