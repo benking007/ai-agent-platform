@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>H4 preview — ask_user + todo</title>
+  <style>
+    :root {
+      --content-bg: #fff;
+      --card-bg: #f7f7f5;
+      --border: #e4e4e0;
+      --radius: 14px;
+      --radius-pill: 999px;
+      --radius-sm: 10px;
+      --text-strong: #161615;
+      --text-main: #2c2c2a;
+      --text-sub: #5c5c57;
+      --text-muted: #8a8a84;
+      --primary: #161615;
+      --on-primary: #fff;
+      --input-border: #d4d4ce;
+    }
+    body { font-family: "Noto Sans SC", "PingFang SC", sans-serif; background: #f3f3f0; margin: 0; padding: 24px; }
+    .msg-assistant { max-width: 560px; margin: 0 auto; }
+    .proposal-card, .ask-card {
+      margin-top: 14px; background: var(--content-bg); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px 18px; max-width: 520px;
+    }
+    .proposal-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .proposal-card-title-row { display: flex; align-items: center; gap: 8px; }
+    .proposal-card-title { font-size: 16px; font-weight: 700; margin: 0; color: var(--text-strong); }
+    .proposal-card-desc { font-size: 13px; color: var(--text-sub); line-height: 1.65; margin: 8px 0 0; }
+    .proposal-card-glyph { display: inline-flex; color: var(--text-main); }
+    .ask-card-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .ask-card-choice {
+      border: 1px solid var(--border); background: var(--card-bg); color: var(--text-main);
+      border-radius: var(--radius-pill); padding: 6px 14px; font-size: 13px; font-weight: 600;
+    }
+    .ask-card-custom { display: flex; gap: 8px; margin-top: 12px; }
+    .ask-card-custom input {
+      flex: 1; border: 1px solid var(--input-border); background: var(--card-bg);
+      border-radius: var(--radius-sm); padding: 8px 12px; font-size: 13px;
+    }
+    .btn-secondary { height: 36px; padding: 0 14px; font-size: 13px; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+    .todo-plan { margin: 0 0 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--content-bg); overflow: hidden; }
+    .todo-plan-toggle { width: 100%; display: flex; align-items: center; gap: 8px; border: none; background: transparent; color: var(--text-main); padding: 8px 12px; font-size: 13px; font-weight: 600; }
+    .todo-plan-count { margin-left: auto; color: var(--text-muted); font-weight: 500; }
+    .todo-plan-list { margin: 0; padding: 0 12px 10px; list-style: none; }
+    .todo-plan-list li { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; color: var(--text-sub); line-height: 1.5; padding: 3px 0; }
+    .todo-plan-idx { flex-shrink: 0; min-width: 18px; height: 18px; border-radius: 999px; background: var(--border); color: var(--text-main); font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+    .msg-body { font-size: 15px; color: var(--text-main); line-height: 1.7; }
+  </style>
+</head>
+<body>
+  <div class="msg-assistant">
+    <div class="todo-plan" data-testid="todo-plan">
+      <button type="button" class="todo-plan-toggle open">
+        <span>›</span><span>执行计划</span><span class="todo-plan-count">4 步</span>
+      </button>
+      <ol class="todo-plan-list">
+        <li><span class="todo-plan-idx">1</span><span>确认标的贵州茅台</span></li>
+        <li><span class="todo-plan-idx">2</span><span>核对跌破阈值</span></li>
+        <li><span class="todo-plan-idx">3</span><span>确认检查频率</span></li>
+        <li><span class="todo-plan-idx">4</span><span>生成监控提案</span></li>
+      </ol>
+    </div>
+    <div class="msg-body">创建监控前需要确认触发条件。</div>
+    <div class="proposal-card ask-card" data-testid="ask-user-card">
+      <div class="proposal-card-head">
+        <div class="proposal-card-title-row">
+          <span class="proposal-card-glyph">＋</span>
+          <h4 class="proposal-card-title">需要你补充</h4>
+        </div>
+      </div>
+      <p class="proposal-card-desc ask-card-question">跌破多少提醒？</p>
+      <div class="ask-card-choices">
+        <button type="button" class="ask-card-choice">跌破1000</button>
+        <button type="button" class="ask-card-choice">跌破1200</button>
+        <button type="button" class="ask-card-choice">「未设定」</button>
+      </div>
+      <form class="ask-card-custom">
+        <input type="text" placeholder="自定义答复" />
+        <button type="button" class="btn-secondary">发送</button>
+      </form>
+    </div>
+  </div>
+</body>
+</html>
