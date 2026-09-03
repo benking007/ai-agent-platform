@@ -42,7 +42,7 @@ def tearDownModule():
 
 
 from app.automation_creator import (  # noqa: E402
-    fallback_task_prompt,
+    fallback_task_draft_json,
     generate_task_prompt as creator_generate_task_prompt,
 )
 from app.automation_runner import (  # noqa: E402
@@ -231,7 +231,7 @@ class BuildChargeTests(AuxiliaryChargeSetup):
             ensure_ascii=False,
         )
         result_prompt = _llm_result(
-            fallback_task_prompt(task),
+            fallback_task_draft_json(task),
             usage={"input_tokens": 1000, "output_tokens": 1000},
         )
         result_params = _llm_result(
@@ -241,9 +241,9 @@ class BuildChargeTests(AuxiliaryChargeSetup):
             "app.automation_runner.invoke_agent",
             side_effect=[result_prompt, result_params, result_prompt, result_params],
         ):
-            self.assertEqual(json.loads(generate_prompt(task))["contract"], "TaskDraft")
+            self.assertIn("## 执行指引", generate_prompt(task))
             self.assertEqual(_extract_params(task)["symbol"], "000001.SZ")
-            self.assertEqual(json.loads(generate_prompt(task))["contract"], "TaskDraft")
+            self.assertIn("## 执行指引", generate_prompt(task))
             self.assertEqual(_extract_params(task)["symbol"], "000001.SZ")
 
         rows = _consume_rows("build:900:" + BUILD_STARTED_AT)
@@ -265,7 +265,7 @@ class GenerateChargeTests(AuxiliaryChargeSetup):
             "symbols": ["000001.SZ"],
             "request_id": "http-request-1",
         }
-        creator_answer = fallback_task_prompt(
+        creator_answer = fallback_task_draft_json(
             {**req, "schedule_type": "daily", "schedule_value": "18:00"}
         )
         with patch(
@@ -277,8 +277,9 @@ class GenerateChargeTests(AuxiliaryChargeSetup):
                 "usage": {"input_tokens": 1000, "output_tokens": 1000},
             },
         ):
-            generated = json.loads(creator_generate_task_prompt(req, user_id=USER_ID))
-            self.assertEqual(generated["contract"], "TaskDraft")
+            generated = creator_generate_task_prompt(req, user_id=USER_ID)
+            self.assertIn("## 执行指引", generated)
+            self.assertIn("## 汇报指引", generated)
 
         with patch(
             "app.automation_runner.invoke_agent",

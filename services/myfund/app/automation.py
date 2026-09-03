@@ -2,7 +2,7 @@
 """自动化任务 CRUD + 提案审批 + 立即运行 / 执行记录 / LLM 生成 prompt（需 JWT）。
 
 - GET    /api/automations                    我的任务列表（含 prompt 全文）
-- GET    /api/automations/templates          W1–W6 模板（含四段式 prompt）
+- GET    /api/automations/templates          W1–W6 模板（任务特定 prompt）
 - GET    /api/automations/runs               执行记录分页
 - GET    /api/automations/runs/lookup        按 run_id / output_name 查本人 run
 - DELETE /api/automations/runs/{run_id}      删除记录（不动产物）
@@ -10,7 +10,7 @@
 - POST   /api/automations/runs/{run_id}/proposal 采纳/忽略 waiting_proposal
 - POST   /api/automations/tasks/{task_id}/supplement 主动补充上下文（可选 rerun）
 - POST   /api/automations/tasks/{task_id}/fix-script 按最近预警只改 task.json params/pipeline
-- POST   /api/automations/generate           生成详细任务 prompt（不落库）
+- POST   /api/automations/generate           生成双层 Markdown prompt + TaskDraft（不落库）
 - GET    /api/automations/{id}               单条（仅本人）
 - POST   /api/automations                    创建任务（立即 201 status=building；prompt 可选）
 - PATCH  /api/automations/{id}               部分更新（含 prompt / enabled）
@@ -1515,10 +1515,10 @@ def fix_task_script_api(  # pylint: disable=import-outside-toplevel,too-many-ret
 
 @router.post("/generate")
 def generate_prompt(body: GenerateBody, user: dict = Depends(get_current_user)):
-    """Creator 角色生成详细任务 prompt（四段式）。失败降级本地模板。不落库。"""
-    from .automation_creator import generate_task_prompt
+    """生成双层 Markdown prompt，并并列返回机读 TaskDraft；不落库。"""
+    from .automation_creator import generate_task_prompt_bundle
 
-    prompt = generate_task_prompt(
+    generated = generate_task_prompt_bundle(
         {
             "name": body.name,
             "description": body.description,
@@ -1527,7 +1527,7 @@ def generate_prompt(body: GenerateBody, user: dict = Depends(get_current_user)):
         },
         user_id=int(user["id"]),
     )
-    return {"prompt": prompt}
+    return generated
 
 
 @router.post("/{task_id}/run")

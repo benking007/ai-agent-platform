@@ -84,14 +84,63 @@ def _write_failed(task_id: int, error: str) -> None:
         )
 
 
-def _write_active(task_id: int, prompt: str) -> None:
+def _write_active(
+    task_id: int, prompt: str, *, definition: Optional[dict[str, Any]] = None
+) -> None:
     with get_conn() as conn:
         extra = _clear_started_sql(conn)
-        conn.execute(
-            "UPDATE automation_task SET status = 'active', enabled = 1, prompt = ?, "
-            f"rejected_reason = ''{extra} WHERE id = ? AND status = 'building'",
-            (prompt, int(task_id)),
-        )
+        if definition is None:
+            conn.execute(
+                "UPDATE automation_task SET status = 'active', enabled = 1, prompt = ?, "
+                f"rejected_reason = ''{extra} WHERE id = ? AND status = 'building'",
+                (prompt, int(task_id)),
+            )
+        else:
+            conn.execute(
+                "UPDATE automation_task SET status = 'active', enabled = 1, prompt = ?, "
+                f"definition = ?, rejected_reason = ''{extra} "
+                "WHERE id = ? AND status = 'building'",
+                (
+                    prompt,
+                    json.dumps(definition, ensure_ascii=False),
+                    int(task_id),
+                ),
+            )
+
+
+def _merge_creator_metadata(task: dict, draft: Any) -> tuple[dict, Optional[dict]]:
+    """Keep JSON metadata beside Markdown without overriding explicit API values."""
+    enriched = dict(task)
+    if not isinstance(draft, dict):
+        return enriched, None
+    from .automation_creator import task_draft_metadata
+
+    metadata = task_draft_metadata(draft)
+    definition = task.get("definition")
+    definition = dict(definition) if isinstance(definition, dict) else {}
+    definition.setdefault("schema_version", 1)
+    definition["creator_task_draft"] = metadata["creator_task_draft"]
+    enriched["creator_task_draft"] = metadata["creator_task_draft"]
+    for key in (
+        "required_dimensions",
+        "optional_dimensions",
+        "completion_criteria",
+        "data_requirements",
+    ):
+        current = enriched.get(key)
+        value = metadata.get(key)
+        if current in (None, "", [], {}) and value:
+            enriched[key] = value
+            definition[key] = value
+    generated_output = metadata.get("output_contract")
+    explicit_output = enriched.get("output_contract")
+    if isinstance(explicit_output, dict) and explicit_output:
+        definition["output_contract"] = explicit_output
+    elif isinstance(generated_output, dict) and generated_output:
+        enriched["output_contract"] = generated_output
+        definition["output_contract"] = generated_output
+    enriched["definition"] = definition
+    return enriched, definition
 
 
 def _resolve_template_prompt(task: dict) -> Optional[str]:
@@ -152,22 +201,39 @@ def run_build(task_id: int) -> None:
             template_prompt = existing_prompt
         try:
             try:
-                prompt = generate_prompt(task, template_prompt=template_prompt)
+                generated = generate_prompt(
+                    task,
+                    template_prompt=template_prompt,
+                    return_metadata=True,
+                )
             except TypeError:
-                prompt = generate_prompt(task)
+                try:
+                    generated = generate_prompt(task, template_prompt=template_prompt)
+                except TypeError:
+                    generated = generate_prompt(task)
         except Exception as exc:
             logger.exception("generate_prompt failed task_id=%s", tid)
             _write_failed(tid, str(exc))
             return
+        creator_draft = None
+        if isinstance(generated, dict):
+            prompt = generated.get("prompt")
+            creator_draft = generated.get("task_draft")
+        else:
+            prompt = generated
         prompt = "" if prompt is None else str(prompt)
         if not prompt.strip():
             _write_failed(tid, "generate_prompt 返回空 prompt")
             return
         from .automation_policy import plan_is_ready
 
+        enriched_task, enriched_definition = _merge_creator_metadata(
+            task, creator_draft
+        )
+        enriched_task["prompt"] = prompt
         task_type = str(task.get("task_type") or "")
         try:
-            plan_result = plan_task_package(task) or {}
+            plan_result = plan_task_package(enriched_task) or {}
         except Exception as exc:
             logger.exception("plan_task_package failed task_id=%s", tid)
             plan_result = {"planned": False, "reason": str(exc)}
@@ -177,7 +243,7 @@ def run_build(task_id: int) -> None:
                 reason = str(plan_result.get("reason") or "")
             _write_failed(tid, f"任务包规划失败：{reason or 'unknown'}")
             return
-        _write_active(tid, prompt)
+        _write_active(tid, prompt, definition=enriched_definition)
     except Exception as exc:
         logger.exception("run_build crashed task_id=%s", tid)
         try:

@@ -43,9 +43,12 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.automation_creator import (  # noqa: E402
     assemble_user_need,
-    extract_four_sections,
+    canonicalize_task_draft,
+    compile_task_prompt,
+    fallback_task_draft,
+    fallback_task_draft_json,
     fallback_task_prompt,
-    generate_task_prompt,
+    generate_task_prompt_bundle,
 )
 from app.db import init_db  # noqa: E402
 from app.main import app  # noqa: E402
@@ -84,12 +87,8 @@ TASK_DRAFT = {
     "completion_criteria": [_sv("明确异动是否发生及关键证据", "inferred", 0.8)],
     "output_contract": {
         "format": _sv("markdown", "system_default", 1.0),
-        "skeleton": [
-            _sv("核心结论", "system_default", 1.0),
-            _sv("关键依据", "system_default", 1.0),
-            _sv("推断及置信度", "system_default", 1.0),
-            _sv("缺口与下一观察点", "system_default", 1.0),
-        ],
+        "skeleton": [],
+        "template": _sv(None, None, 0.0),
     },
     "data_requirements": [_sv("盘中行情须注明时间、口径、单位与证据")],
     "parameters": [
@@ -129,33 +128,31 @@ class AssembleAndExtractTests(unittest.TestCase):
         self.assertNotIn("工具目录", text)
 
     def test_extract_validates_and_canonicalizes_task_draft(self):
-        parsed = json.loads(extract_four_sections(TASK_DRAFT_JSON))
+        parsed = canonicalize_task_draft(TASK_DRAFT_JSON)
         self.assertEqual(parsed["contract"], "TaskDraft")
         self.assertEqual(parsed["objective"]["value"], TASK_DRAFT["objective"]["value"])
         self.assertIsNone(parsed["clarification"])
 
     def test_extract_malformed_marks_unresolved_instead_of_silent_pass(self):
-        parsed = json.loads(extract_four_sections("好的，以下是任务提示词：\n{}"))
+        parsed = canonicalize_task_draft("好的，以下是任务提示词：\n{}")
         self.assertEqual(parsed["contract"], "TaskDraft")
         self.assertTrue(any(item["field"] == "$" for item in parsed["unresolved"]))
         self.assertEqual(parsed["clarification"]["field"], "objective")
 
     def test_extract_missing_required_fields_become_unresolved(self):
-        parsed = json.loads(
-            extract_four_sections(
-                json.dumps(
-                    {
-                        "schema_version": 1,
-                        "contract": "TaskDraft",
-                        "objective": _sv("生成日报"),
-                        "schedule": {
-                            "type": _sv("daily"),
-                            "value": _sv("18:00"),
-                            "timezone": _sv("Asia/Shanghai", "system_default"),
-                        },
+        parsed = canonicalize_task_draft(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "contract": "TaskDraft",
+                    "objective": _sv("生成日报"),
+                    "schedule": {
+                        "type": _sv("daily"),
+                        "value": _sv("18:00"),
+                        "timezone": _sv("Asia/Shanghai", "system_default"),
                     },
-                    ensure_ascii=False,
-                )
+                },
+                ensure_ascii=False,
             )
         )
         fields = {item["field"] for item in parsed["unresolved"]}
@@ -168,7 +165,7 @@ class AssembleAndExtractTests(unittest.TestCase):
         draft["dimensions"]["required"] = [
             {"question": "price", "source": "user", "confidence": 1.0}
         ]
-        parsed = json.loads(extract_four_sections(json.dumps(draft, ensure_ascii=False)))
+        parsed = canonicalize_task_draft(json.dumps(draft, ensure_ascii=False))
 
         self.assertEqual(parsed["dimensions"]["required"], [])
         self.assertTrue(
@@ -183,10 +180,14 @@ class GenerateTaskPromptTests(unittest.TestCase):
     @patch("app.automation_runner.invoke_agent")
     def test_success_task_draft_and_role(self, mock_ask):
         mock_ask.return_value = {"ok": True, "answer": TASK_DRAFT_JSON, "error": ""}
-        parsed = json.loads(generate_task_prompt(REQ))
-        self.assertEqual(parsed["contract"], "TaskDraft")
-        self.assertEqual(parsed["universe"]["symbols"]["value"], ["600519"])
-        self.assertIn("异动", parsed["objective"]["value"])
+        bundle = generate_task_prompt_bundle(REQ)
+        self.assertEqual(bundle["task_draft"]["contract"], "TaskDraft")
+        self.assertEqual(
+            bundle["task_draft"]["universe"]["symbols"]["value"], ["600519"]
+        )
+        self.assertIn("## 执行指引", bundle["prompt"])
+        self.assertIn("## 汇报指引", bundle["prompt"])
+        self.assertFalse(bundle["prompt"].lstrip().startswith("{"))
         self.assertEqual(mock_ask.call_args.kwargs.get("role"), "creator")
         self.assertIsNone(mock_ask.call_args.kwargs.get("backend"))
 
@@ -194,15 +195,17 @@ class GenerateTaskPromptTests(unittest.TestCase):
     def test_free_form_is_rejected_into_unresolved_contract(self, mock_ask):
         answer = "直接执行这项自由任务：" + ("保留上下文" * 100)
         mock_ask.return_value = {"ok": True, "answer": answer, "error": ""}
-        parsed = json.loads(generate_task_prompt(REQ))
+        bundle = generate_task_prompt_bundle(REQ)
+        parsed = bundle["task_draft"]
         self.assertEqual(parsed["contract"], "TaskDraft")
         self.assertEqual(parsed["objective"]["value"], REQ["description"])
         self.assertTrue(any(item["field"] == "$" for item in parsed["unresolved"]))
+        self.assertNotIn(answer, bundle["prompt"])
 
     @patch("app.automation_runner.invoke_agent")
     def test_timeout_falls_back_to_template(self, mock_ask):
         mock_ask.side_effect = RuntimeError("timeout")
-        parsed = json.loads(generate_task_prompt(REQ))
+        parsed = generate_task_prompt_bundle(REQ)["task_draft"]
         self.assertEqual(parsed["contract"], "TaskDraft")
         self.assertEqual(parsed["universe"]["symbols"]["value"], ["600519"])
         self.assertEqual(parsed["objective"]["source"], "user")
@@ -211,47 +214,71 @@ class GenerateTaskPromptTests(unittest.TestCase):
     @patch("app.automation_runner.invoke_agent")
     def test_nonzero_exit_falls_back(self, mock_ask):
         mock_ask.return_value = {"ok": False, "answer": "", "error": "exit=2"}
-        parsed = json.loads(generate_task_prompt(REQ))
+        parsed = generate_task_prompt_bundle(REQ)["task_draft"]
         self.assertEqual(parsed["contract"], "TaskDraft")
         self.assertTrue(parsed["completion_criteria"])
 
     @patch("app.automation_runner.invoke_agent")
     def test_ok_false_falls_back(self, mock_ask):
         mock_ask.return_value = {"ok": False, "answer": "", "error": "model down"}
-        parsed = json.loads(generate_task_prompt(REQ))
+        parsed = generate_task_prompt_bundle(REQ)["task_draft"]
         self.assertTrue(any(item["name"] == "通知渠道" for item in parsed["parameters"]))
 
     @patch("app.automation_runner.invoke_agent")
     def test_empty_answer_falls_back(self, mock_ask):
         mock_ask.return_value = {"ok": True, "answer": "   ", "error": ""}
-        parsed = json.loads(generate_task_prompt(REQ))
+        parsed = generate_task_prompt_bundle(REQ)["task_draft"]
         self.assertEqual(parsed["universe"]["symbols"]["value"], ["600519"])
         self.assertTrue(parsed["completion_criteria"])
 
     def test_fallback_never_empty(self):
-        parsed = json.loads(fallback_task_prompt({"name": "x"}))
+        parsed = fallback_task_draft({"name": "x"})
         self.assertEqual(parsed["contract"], "TaskDraft")
         self.assertEqual(parsed["objective"]["source"], "inferred")
         self.assertTrue(parsed["unresolved"])
 
     def test_fallback_provenance_priority_is_explicit(self):
-        parsed = json.loads(
-            fallback_task_prompt(
-                {
-                    "name": "日报",
-                    "description": "回答用户关心的风险变化",
-                    "template_prompt": "只覆盖组合风险",
-                    "schedule_type": "daily",
-                    "schedule_value": "18:00",
-                    "timezone": "Asia/Shanghai",
-                }
-            )
+        parsed = fallback_task_draft(
+            {
+                "name": "日报",
+                "description": "回答用户关心的风险变化",
+                "template_prompt": "只覆盖组合风险",
+                "schedule_type": "daily",
+                "schedule_value": "18:00",
+                "timezone": "Asia/Shanghai",
+            }
         )
         self.assertEqual(parsed["objective"]["source"], "user")
         self.assertEqual(parsed["data_requirements"][0]["source"], "template")
         self.assertEqual(parsed["schedule"]["timezone"]["source"], "system_default")
+        self.assertEqual(parsed["output_contract"]["skeleton"], [])
+
+    def test_markdown_prompt_custom_output_contract_overrides_loose_default(self):
+        draft = fallback_task_draft(
+            {
+                **REQ,
+                "required_dimensions": ["异动是否成立"],
+                "output_contract": {
+                    "format": "markdown",
+                    "skeleton": ["一分钟结论", "触发卡片", "反例清单"],
+                    "template": "# 盘中雷达\n> 信号：{{signal}}",
+                },
+            }
+        )
+        prompt = compile_task_prompt(draft)
+        self.assertIn("## 执行指引", prompt)
+        self.assertIn("## 汇报指引", prompt)
+        self.assertIn("一分钟结论 → 触发卡片 → 反例清单", prompt)
+        self.assertIn("# 盘中雷达", prompt)
+        self.assertNotIn("没有固定四段骨架", prompt)
+
+    def test_no_custom_output_uses_loose_default_without_legacy_skeleton(self):
+        prompt = fallback_task_prompt(REQ)
+        self.assertIn("没有固定四段骨架", prompt)
+        self.assertNotIn("核心结论 → 关键依据", prompt)
         self.assertEqual(
-            parsed["output_contract"]["skeleton"][0]["source"], "system_default"
+            json.loads(fallback_task_draft_json(REQ))["output_contract"]["skeleton"],
+            [],
         )
 
 
@@ -285,10 +312,13 @@ class GenerateApiUsesCreatorTests(unittest.TestCase):
             },
         )
         self.assertEqual(res.status_code, 200, res.text)
-        prompt = res.json()["prompt"]
-        parsed = json.loads(prompt)
-        self.assertEqual(parsed["contract"], "TaskDraft")
-        self.assertEqual(parsed["universe"]["symbols"]["value"], ["600519"])
+        body = res.json()
+        self.assertIn("## 执行指引", body["prompt"])
+        self.assertIn("## 汇报指引", body["prompt"])
+        self.assertEqual(body["task_draft"]["contract"], "TaskDraft")
+        self.assertEqual(
+            body["task_draft"]["universe"]["symbols"]["value"], ["600519"]
+        )
         self.assertEqual(mock_ask.call_args.kwargs.get("role"), "creator")
         listed = self.client.get("/api/automations", headers=self.headers).json()
         self.assertFalse(any(r.get("name") == "监测茅台异动" for r in listed))
@@ -302,9 +332,9 @@ class GenerateApiUsesCreatorTests(unittest.TestCase):
             json={"name": "永不500", "task_type": "W6_SCHEDULED_REPORT"},
         )
         self.assertEqual(res.status_code, 200, res.text)
-        parsed = json.loads(res.json()["prompt"])
-        self.assertEqual(parsed["contract"], "TaskDraft")
-        self.assertTrue(parsed["completion_criteria"])
+        body = res.json()
+        self.assertIn("## 执行指引", body["prompt"])
+        self.assertTrue(body["task_draft"]["completion_criteria"])
 
     @patch("app.automation_runner.invoke_agent")
     def test_generate_api_accepts_arbitrary_task_type(self, mock_ask):
@@ -321,8 +351,12 @@ class GenerateApiUsesCreatorTests(unittest.TestCase):
             json={"name": "开源周报", "task_type": "CUSTOM_GITHUB_DIGEST"},
         )
         self.assertEqual(res.status_code, 200, res.text)
-        parsed = json.loads(res.json()["prompt"])
-        self.assertEqual(parsed["objective"]["value"], "每周汇总我关心的开源项目变化")
+        body = res.json()
+        self.assertIn("每周汇总我关心的开源项目变化", body["prompt"])
+        self.assertEqual(
+            body["task_draft"]["objective"]["value"],
+            "每周汇总我关心的开源项目变化",
+        )
 
 
 if __name__ == "__main__":

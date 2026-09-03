@@ -1555,23 +1555,30 @@ EXECUTOR_DATA_HINT = _executor_data_hint(has_snapshot=False)
 
 
 def compose_final_prompt(task: dict) -> str:
-    """任务 prompt 非空则用之；否则按 task_type 四段模板拼装。占位符统一替换。"""
+    """Return a two-layer Markdown prompt, wrapping legacy stored text lazily."""
     from .automation import render_task_prompt
+    from .automation_creator import wrap_agent_prompt_markdown
 
     stored = (task.get("prompt") or "").strip()
     if stored:
-        return render_task_prompt(
+        return wrap_agent_prompt_markdown(
+            render_task_prompt(
+                task.get("task_type") or "",
+                name=task.get("name") or "",
+                description=task.get("description") or "",
+                symbols=_symbols_of(task),
+                template=stored,
+            ),
+            task,
+        )
+    return wrap_agent_prompt_markdown(
+        render_task_prompt(
             task.get("task_type") or "",
             name=task.get("name") or "",
             description=task.get("description") or "",
             symbols=_symbols_of(task),
-            template=stored,
-        )
-    return render_task_prompt(
-        task.get("task_type") or "",
-        name=task.get("name") or "",
-        description=task.get("description") or "",
-        symbols=_symbols_of(task),
+        ),
+        task,
     )
 
 

@@ -182,6 +182,44 @@ class AsyncBuildApiTests(unittest.TestCase):
         self.assertEqual(detail.status_code, 200, detail.text)
         self.assertEqual(detail.json()["status"], "active")
 
+    def test_run_build_persists_creator_metadata_beside_markdown(self):
+        from app.automation_creator import fallback_task_draft
+
+        created = self._create_building(name="双层提示词与元数据", prompt="")
+        draft = fallback_task_draft(
+            {
+                "name": "双层提示词与元数据",
+                "description": "回答趋势是否转强",
+                "required_dimensions": ["趋势是否转强"],
+                "schedule_type": "daily",
+                "schedule_value": "09:30",
+            }
+        )
+        prompt = "## 执行指引\n\n判断趋势。\n\n## 汇报指引\n\n用趋势卡片。"
+        seen = {}
+
+        def fake_gen(_task, **_kwargs):
+            return {"prompt": prompt, "task_draft": draft}
+
+        def fake_plan(task_row):
+            seen.update(task_row)
+            return {"planned": True}
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_gen, fake_plan),
+        ):
+            run_build(created["id"])
+
+        found = self.client.get(
+            f"/api/automations/{created['id']}", headers=self.headers
+        ).json()
+        self.assertEqual(found["prompt"], prompt)
+        self.assertEqual(found["definition"]["creator_task_draft"]["contract"], "TaskDraft")
+        self.assertTrue(found["definition"]["required_dimensions"])
+        self.assertEqual(seen["prompt"], prompt)
+        self.assertEqual(seen["creator_task_draft"]["contract"], "TaskDraft")
+
     def test_run_build_generate_error_marks_failed(self):
         created = self._create_building(name="构建失败")
 

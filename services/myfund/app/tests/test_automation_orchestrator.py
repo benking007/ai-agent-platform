@@ -26,10 +26,12 @@ from app.automation_orchestrator import (
     _base_child_result,
     _CombinedEvent,
     _compile_completion_criteria,
+    _compile_output_contract,
     _compile_report_instructions,
     _compile_required_dimensions,
     _normalize_assignment,
     _normalize_child_payload,
+    _emergency_report,
     _register_child_file,
     _write_child_result,
     collect_existing_child_results,
@@ -192,9 +194,9 @@ class OrchestratorTests(unittest.TestCase):
                 self.assertIn("推断", prompt)
                 self.assertIn("尚不确定", prompt)
                 self.assertIn("什么新证据会改变判断", prompt)
-                self.assertIn("禁止机械平均", prompt)
                 self.assertIn("required dimensions", prompt)
-                self.assertIn("output skeleton", prompt)
+                self.assertIn("自由组织", prompt)
+                self.assertIn("固定", prompt)
                 self.assertIn("禁止从缺失数据推出", prompt)
                 self.assertIn("partial", prompt)
         self.assertIn("qualitative_fact", AUTOMATION_CHILD_SYSTEM_PROMPT)
@@ -252,7 +254,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(criteria, ["明确回答关注区间是否命中"])
         self.assertNotIn("这不是完成判据", criteria)
         self.assertIn("逐项回答 required dimensions", instructions[0])
-        self.assertIn("严格遵循 output skeleton：结论 → 证据", instructions)
+        self.assertIn("任务自定义章节及顺序：结论 → 证据", instructions)
         self.assertEqual(plan["tasks"][0]["objective"], "判断估值是否进入可关注区间")
         self.assertEqual(
             plan["tasks"][0]["required_dimensions"],
@@ -280,9 +282,44 @@ class OrchestratorTests(unittest.TestCase):
             direct_instructions,
         )
         self.assertIn(
-            "严格遵循 output skeleton：核心结论 → 关键依据 → 推断及置信度 → 缺口与下一观察点",
+            "任务自定义章节及顺序：核心结论 → 关键依据 → 推断及置信度 → 缺口与下一观察点",
             direct_instructions,
         )
+
+    def test_output_contract_custom_template_wins_and_default_is_shape_free(self):
+        custom = {
+            "output_contract": {
+                "format": "markdown",
+                "skeleton": ["雷达结论", "候选卡片", "淘汰原因"],
+                "template": "# 低位雷达\n> 最强候选：{{name}}",
+            }
+        }
+        contract = _compile_output_contract(custom, {}, "plain prompt")
+        instructions = _compile_report_instructions(custom, {}, "plain prompt")
+        self.assertTrue(contract["customized"])
+        self.assertEqual(contract["skeleton"], ["雷达结论", "候选卡片", "淘汰原因"])
+        self.assertIn("任务自定义 Markdown 模板或样例", "\n".join(instructions))
+        custom_report = _emergency_report(
+            [],
+            [],
+            [],
+            reason="test",
+            original_task_goal="低位选股",
+            output_contract=contract,
+        )
+        self.assertIn("## 雷达结论", custom_report)
+        self.assertIn("## 候选卡片", custom_report)
+        self.assertIn("## 淘汰原因", custom_report)
+        self.assertNotIn("## 核心结论", custom_report)
+
+        default = _compile_output_contract({}, {}, "plain prompt")
+        self.assertFalse(default["customized"])
+        self.assertEqual(default["skeleton"], [])
+        report = _emergency_report(
+            [], [], [], reason="test", original_task_goal="均线方向监控"
+        )
+        self.assertNotIn("## 核心结论", report)
+        self.assertNotIn("## 关键依据", report)
 
     def test_finalization_without_token_reserve_answers_required_dimensions(self):
         result = self._result(
@@ -328,7 +365,7 @@ class OrchestratorTests(unittest.TestCase):
 
         self.assertEqual(finalized["method"], "emergency")
         report = finalized["report"]
-        self.assertIn("Required dimensions 逐项作答", report)
+        self.assertIn("## 任务问题", report)
         self.assertIn("**最近五日方向如何？**：已覆盖", report)
         self.assertIn("**该观察还是介入？**：尚不确定", report)
         self.assertIn("缺少可验证的风险收益阈值 → 因此该项结论不能确认", report)
@@ -461,7 +498,8 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn(("synthesis", []), parent_calls)
         self.assertEqual(len(synthesis_prompts), 1)
         synthesis_prompt = synthesis_prompts[0]
-        self.assertIn('"original_task_goal": "report"', synthesis_prompt)
+        self.assertIn("## 原始任务提示词（Markdown）", synthesis_prompt)
+        self.assertIn("\nreport\n", synthesis_prompt)
         self.assertIn("覆盖两个独立子任务", synthesis_prompt)
         self.assertNotIn("按完成标准逐项说明", synthesis_prompt)
         self.assertIn("round_01/child_01/derived/result.json", synthesis_prompt)
@@ -930,7 +968,8 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(out["final_action"], "finalize_partial")
         self.assertEqual(len(out["orchestration"]["rounds"]), 3)
         self.assertIn("gap_need", out["warning"])
-        self.assertIn("# 自动化分析报告", out["answer"])
+        self.assertIn("## 本次可核验信息", out["answer"])
+        self.assertNotIn("# 自动化分析报告", out["answer"])
 
     def test_all_failed_children_use_all_rounds_and_finalize_partial(self):
         config = self._config(

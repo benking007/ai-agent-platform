@@ -130,8 +130,12 @@ def _with_notify(text: str, task: Mapping[str, Any]) -> str:
     body = str(text or "").strip()
     if "通知渠道" in body or "推送渠道" in body:
         return body
-    suffix = f"\n通知渠道：{_notify_label(task)}"
-    return body.rstrip() + suffix
+    note = f"- **通知渠道**：{_notify_label(task)}"
+    marker = "## 汇报指引"
+    if marker in body:
+        before, after = body.split(marker, 1)
+        return before.rstrip() + "\n" + note + "\n\n" + marker + after
+    return body.rstrip() + "\n" + note
 
 
 def _build_started_ref(
@@ -148,10 +152,16 @@ def generate_prompt(
     template_prompt: Optional[str] = None,
     build_started_at: Optional[str] = None,
     user_id: Optional[int] = None,
-) -> str:
-    """生成自由任务 prompt。template_prompt 非空则渲染模板、不调 LLM。"""
+    return_metadata: bool = False,
+) -> str | dict[str, Any]:
+    """生成双层 Markdown prompt；可同时返回 Creator 的机读 TaskDraft。"""
     from .automation import render_task_prompt
-    from .automation_creator import extract_four_sections
+    from .automation_creator import (
+        canonicalize_task_draft,
+        compile_task_prompt,
+        fallback_task_draft,
+        wrap_agent_prompt_markdown,
+    )
     from .automation_runner import charge_llm_result, invoke_agent
 
     hint = (template_prompt or "").strip() or str(
@@ -165,7 +175,10 @@ def generate_prompt(
             symbols=_symbols_of(task_row or {}),
             template=hint,
         )
-        return _with_notify(text, task_row)
+        text = _with_notify(wrap_agent_prompt_markdown(text, task_row), task_row)
+        if return_metadata:
+            return {"prompt": text, "task_draft": fallback_task_draft(task_row)}
+        return text
 
     need = _assemble_need(task_row or {})
     uid = user_id if user_id is not None else (task_row or {}).get("user_id")
@@ -191,8 +204,23 @@ def generate_prompt(
             task_row.get("id"),
             task_row.get("user_id"),
         )
-    text = extract_four_sections(answer) or answer.strip()
-    return _with_notify(text, task_row)
+    draft = canonicalize_task_draft(answer)
+    objective = draft.get("objective") if isinstance(draft, Mapping) else None
+    if not isinstance(objective, Mapping) or objective.get("value") is None:
+        contract_errors = [
+            item
+            for item in (draft.get("unresolved") or [])
+            if isinstance(item, Mapping) and item.get("field") == "$"
+        ]
+        draft = fallback_task_draft(task_row)
+        draft["unresolved"] = [
+            *contract_errors,
+            *list(draft.get("unresolved") or []),
+        ][:128]
+    text = _with_notify(compile_task_prompt(draft, task_row), task_row)
+    if return_metadata:
+        return {"prompt": text, "task_draft": draft}
+    return text
 
 
 def plan_task_package(
@@ -269,6 +297,8 @@ def _plan_task_package(
             "schema_version": 2,
             "name": str(task.get("name") or "").strip() or "未命名任务",
             "task_type": task_type,
+            "prompt_format": "markdown",
+            "agent_prompt_markdown": str(task.get("prompt") or "").strip(),
             "pipeline": list(spec["pipeline"]),
             "data_plan": data_plan,
             "judge": spec.get("judge"),
@@ -325,6 +355,15 @@ def _plan_task_package(
                 ),
                 "output_contract": semantic_contract.get("output_contract", {}),
             }
+        creator_task_draft = task.get("creator_task_draft")
+        if isinstance(creator_task_draft, Mapping):
+            pkg["creator_task_draft"] = dict(creator_task_draft)
+        if task.get("completion_criteria") and not isinstance(
+            task.get("completion_criteria"), Mapping
+        ):
+            pkg["completion_criteria"] = task.get("completion_criteria")
+        if task.get("data_requirements"):
+            pkg["data_requirements"] = task.get("data_requirements")
         (dest / "task.json").write_text(
             json.dumps(pkg, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",

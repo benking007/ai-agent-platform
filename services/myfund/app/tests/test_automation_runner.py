@@ -75,6 +75,7 @@ from app.automation_runner import (  # noqa: E402
     _strip_leading_process_text,
     _update_run,
     _running,
+    compose_final_prompt,
     invoke_agent,
     release_task,
     run_automation_task,
@@ -252,6 +253,22 @@ class RenderPromptTests(unittest.TestCase):
         self.assertLessEqual(len(text), 400)
         self.assertIn("600519", text)
         self.assertIn("盘前", text)
+
+    def test_legacy_definition_null_keeps_prompt_voice_inside_two_layers(self):
+        text = compose_final_prompt(
+            {
+                "name": "存量均线监控",
+                "description": "",
+                "task_type": "CUSTOM_MA",
+                "symbols": ["600519"],
+                "definition": None,
+                "prompt": "用交易员口吻先说 MA20 方向，再给失效价位。",
+            }
+        )
+        self.assertIn("## 执行指引", text)
+        self.assertIn("## 汇报指引", text)
+        self.assertIn("用交易员口吻", text)
+        self.assertIn("没有固定四段骨架", text)
 
 
 class DistillArtifactTests(unittest.TestCase):
@@ -857,13 +874,16 @@ class AutomationApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(res.status_code, 200, res.text)
-        prompt = res.json()["prompt"]
-        parsed = json.loads(prompt)
-        self.assertEqual(parsed["contract"], "TaskDraft")
-        self.assertEqual(parsed["objective"]["value"], "测试降级")
-        self.assertEqual(parsed["universe"]["symbols"]["value"], ["AAPL"])
-        self.assertTrue(parsed["completion_criteria"])
-        self.assertEqual(parsed["clarification"]["field"], "schedule")
+        body = res.json()
+        self.assertIn("## 执行指引", body["prompt"])
+        self.assertIn("## 汇报指引", body["prompt"])
+        self.assertEqual(body["task_draft"]["contract"], "TaskDraft")
+        self.assertEqual(body["task_draft"]["objective"]["value"], "测试降级")
+        self.assertEqual(
+            body["task_draft"]["universe"]["symbols"]["value"], ["AAPL"]
+        )
+        self.assertTrue(body["task_draft"]["completion_criteria"])
+        self.assertEqual(body["task_draft"]["clarification"]["field"], "schedule")
         listed = self.client.get("/api/automations", headers=self.headers).json()
         self.assertFalse(any(r.get("name") == "生成降级" for r in listed))
 

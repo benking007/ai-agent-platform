@@ -1,14 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Task Creator: compile user intent into a validated TaskDraft JSON contract.
+"""Compile creator TaskDraft metadata into an agent-facing Markdown prompt.
 
-The creator never persists tasks.  Model/runtime failures use the same deterministic
-contract, so callers always receive valid JSON and missing intent stays explicit.
+The creator model still returns a validated JSON contract for gates/planners.  That
+contract is never used as the task prompt: a deterministic compiler exposes the two
+human-readable instruction layers that executor and synthesis agents actually need.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -37,7 +39,7 @@ TASK_DRAFT_TOP_LEVEL = (
     "unresolved",
     "clarification",
 )
-GENERIC_OUTPUT_SKELETON = (
+LEGACY_GENERIC_OUTPUT_SKELETON = (
     "核心结论",
     "关键依据",
     "推断及置信度",
@@ -75,10 +77,10 @@ def _empty_task_draft() -> dict:
         "completion_criteria": [],
         "output_contract": {
             "format": _sourced("markdown", "system_default", 1.0),
-            "skeleton": [
-                _sourced(section, "system_default", 1.0)
-                for section in GENERIC_OUTPUT_SKELETON
-            ],
+            # No system-wide chapter skeleton.  A non-empty skeleton/template is
+            # task-specific and therefore must retain its provenance.
+            "skeleton": [],
+            "template": _sourced(),
         },
         "data_requirements": [],
         "parameters": [],
@@ -342,14 +344,27 @@ def _normalize_task_draft(
     requested_skeleton = _normalize_sourced_list(
         output_contract.get("skeleton"), "output_contract.skeleton", unresolved
     )
-    if requested_skeleton:
+    legacy_system_default = (
+        tuple(item.get("value") for item in requested_skeleton)
+        == LEGACY_GENERIC_OUTPUT_SKELETON
+        and all(item.get("source") == "system_default" for item in requested_skeleton)
+    )
+    if requested_skeleton and not legacy_system_default:
         draft["output_contract"]["skeleton"] = requested_skeleton
-    else:
-        unresolved.append(
-            _unresolved_item(
-                "output_contract.skeleton",
-                "未声明输出骨架，已使用带 provenance 的系统默认四段",
-            )
+    template_value = output_contract.get("template")
+    if template_value is None:
+        template_value = output_contract.get("markdown_template")
+    has_template_value = (
+        template_value.get("value") is not None
+        if isinstance(template_value, Mapping)
+        else template_value is not None
+    )
+    if has_template_value:
+        draft["output_contract"]["template"] = _normalize_source_fields(
+            template_value,
+            "output_contract.template",
+            unresolved,
+            value_type=str,
         )
     draft["data_requirements"] = _normalize_sourced_list(
         raw.get("data_requirements"), "data_requirements", unresolved
@@ -461,6 +476,15 @@ def assemble_user_need(req: Mapping[str, Any]) -> str:
             "timezone",
             "notify_channel",
             "params",
+            "conditions",
+            "universe",
+            "required_dimensions",
+            "optional_dimensions",
+            "metrics",
+            "output_contract",
+            "data_plan",
+            "completion_criteria",
+            "data_requirements",
             "template_prompt",
         )
         if req.get(key) not in (None, "", [], {})
@@ -472,10 +496,10 @@ def assemble_user_need(req: Mapping[str, Any]) -> str:
     )
 
 
-def extract_four_sections(answer: str) -> str:
-    """Compatibility name: strictly validate and canonicalize TaskDraft JSON."""
+def canonicalize_task_draft(answer: str) -> dict:
+    """Strictly validate creator JSON and return canonical machine metadata."""
     parsed, error = _strict_json_object(answer)
-    return _json_text(_normalize_task_draft(parsed, error))
+    return _normalize_task_draft(parsed, error)
 
 
 def _request_source(req: Mapping[str, Any], field: str, *, default: str) -> str:
@@ -495,8 +519,57 @@ def _raw_params(req: Mapping[str, Any]) -> dict:
     return dict(raw) if isinstance(raw, Mapping) else {}
 
 
-def fallback_task_prompt(req: Mapping[str, Any] | None = None) -> str:
-    """Deterministically compile a valid TaskDraft without inventing user intent."""
+def _value(raw: Any, default: Any = None) -> Any:
+    if isinstance(raw, Mapping) and "value" in raw:
+        return raw.get("value")
+    return default if raw is None else raw
+
+
+def _text_values(raw: Any, *, limit: int = 64) -> list[str]:
+    values = raw if isinstance(raw, (list, tuple)) else [raw]
+    out: list[str] = []
+    for item in values[:limit]:
+        value = _value(item)
+        if isinstance(value, (list, tuple)):
+            nested = value
+        else:
+            nested = [value]
+        for candidate in nested:
+            text = str(candidate or "").strip()
+            if text and text not in out:
+                out.append(text[:6000])
+    return out
+
+
+def _dimension_values(raw: Any, *, limit: int = 32) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw[:limit]:
+        if isinstance(item, Mapping):
+            text = str(item.get("question") or item.get("value") or "").strip()
+        else:
+            text = str(item or "").strip()
+        if text and text not in out:
+            out.append(text[:500])
+    return out
+
+
+def _question(text: str) -> str:
+    value = str(text or "").strip()
+    if value.endswith(("?", "？")) or any(
+        marker in value for marker in ("是否", "什么", "如何", "哪项", "为何", "能否")
+    ):
+        return value
+    return f"{value}的结论是什么？"
+
+
+def _direct_contract_source(req: Mapping[str, Any]) -> str:
+    return "template" if str(req.get("source") or "") == "template" else "user"
+
+
+def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
+    """Build canonical metadata deterministically without inventing user intent."""
     req = req or {}
     draft = _empty_task_draft()
     name = str(req.get("name") or "").strip()
@@ -540,7 +613,19 @@ def fallback_task_prompt(req: Mapping[str, Any] | None = None) -> str:
     else:
         draft["schedule"]["timezone"] = _sourced("Asia/Shanghai", "system_default", 1.0)
 
-    if objective:
+    requested_required = _dimension_values(req.get("required_dimensions"))
+    requested_optional = _dimension_values(req.get("optional_dimensions"))
+    dimension_source = _direct_contract_source(req)
+    if requested_required:
+        draft["dimensions"]["required"] = [
+            {
+                "question": _question(item),
+                "source": dimension_source,
+                "confidence": 1.0,
+            }
+            for item in requested_required
+        ]
+    elif objective:
         draft["dimensions"]["required"] = [
             {
                 "question": f"关于『{objective}』，当前证据支持的核心结论是什么？",
@@ -548,20 +633,61 @@ def fallback_task_prompt(req: Mapping[str, Any] | None = None) -> str:
                 "confidence": 0.7,
             }
         ]
-    draft["completion_criteria"] = [
-        _sourced(
-            "逐项回答全部 required dimensions；不能确认的项目必须说明证据缺口",
-            "system_default",
-            1.0,
-        )
+    draft["dimensions"]["optional"] = [
+        {
+            "question": _question(item),
+            "source": dimension_source,
+            "confidence": 1.0,
+        }
+        for item in requested_optional
     ]
-    draft["data_requirements"] = [
-        _sourced(
-            "支撑结论的事实需声明时间、口径、单位（如适用）与证据归属",
-            "system_default",
-            1.0,
+    requested_criteria = _text_values(req.get("completion_criteria"))
+    draft["completion_criteria"] = (
+        [_sourced(item, dimension_source, 1.0) for item in requested_criteria]
+        if requested_criteria
+        else [
+            _sourced(
+                "逐项回答全部必答问题；不能确认的项目必须说明证据缺口",
+                "system_default",
+                1.0,
+            )
+        ]
+    )
+    requested_data = _text_values(req.get("data_requirements"))
+    draft["data_requirements"] = (
+        [_sourced(item, dimension_source, 1.0) for item in requested_data]
+        if requested_data
+        else [
+            _sourced(
+                "支撑结论的事实需声明时间、口径、单位（如适用）与证据归属",
+                "system_default",
+                1.0,
+            )
+        ]
+    )
+    direct_output = req.get("output_contract")
+    if isinstance(direct_output, Mapping):
+        direct_format = _value(direct_output.get("format"))
+        if direct_format:
+            draft["output_contract"]["format"] = _sourced(
+                str(direct_format), dimension_source, 1.0
+            )
+        direct_skeleton = _text_values(
+            direct_output.get("skeleton") or direct_output.get("sections")
         )
-    ]
+        if direct_skeleton:
+            draft["output_contract"]["skeleton"] = [
+                _sourced(item, dimension_source, 1.0) for item in direct_skeleton
+            ]
+        direct_template = _value(
+            direct_output.get("template")
+            or direct_output.get("markdown_template")
+            or direct_output.get("example")
+        )
+        if direct_template:
+            draft["output_contract"]["template"] = _sourced(
+                str(direct_template)[:6000], dimension_source, 1.0
+            )
     template_hint = str(req.get("template_prompt") or "").strip()
     if template_hint:
         draft["data_requirements"].insert(
@@ -613,27 +739,292 @@ def fallback_task_prompt(req: Mapping[str, Any] | None = None) -> str:
                 "confidence": 1.0,
             }
         )
-    return _json_text(_normalize_task_draft(draft))
+    return _normalize_task_draft(draft)
 
 
-def generate_task_prompt(req: Mapping[str, Any], user_id: int | None = None) -> str:
-    """Invoke creator and return canonical TaskDraft JSON; never raise to the API."""
+def fallback_task_draft_json(req: Mapping[str, Any] | None = None) -> str:
+    """Compatibility helper for callers that explicitly need machine JSON."""
+    return _json_text(fallback_task_draft(req))
+
+
+def _format_named_values(items: Any) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    out: list[str] = []
+    for item in items[:64]:
+        if not isinstance(item, Mapping) or item.get("value") is None:
+            continue
+        name = str(item.get("name") or "参数").strip()
+        operator = str(item.get("operator") or "").strip()
+        value = item.get("value")
+        unit = str(item.get("unit") or "").strip()
+        rendered = " ".join(
+            part for part in (name, operator, str(value), unit) if str(part).strip()
+        )
+        if rendered and rendered not in out:
+            out.append(rendered[:500])
+    return out
+
+
+def _custom_output_preferences(
+    draft: Mapping[str, Any], req: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    output = draft.get("output_contract")
+    output = output if isinstance(output, Mapping) else {}
+    format_node = output.get("format")
+    format_value = str(_value(format_node, "markdown") or "markdown").strip()
+    format_source = format_node.get("source") if isinstance(format_node, Mapping) else None
+    skeleton = _text_values(output.get("skeleton"))
+    template_node = output.get("template")
+    template = str(_value(template_node, "") or "").strip()[:6000]
+    template_source = (
+        template_node.get("source") if isinstance(template_node, Mapping) else None
+    )
+    custom = bool(
+        skeleton
+        or (template and template_source != "system_default")
+        or (format_value.lower() != "markdown" and format_source != "system_default")
+    )
+
+    direct = req.get("output_contract") if isinstance(req, Mapping) else None
+    if isinstance(direct, Mapping):
+        direct_format = _value(direct.get("format"))
+        if direct_format:
+            format_value = str(direct_format).strip()
+            custom = custom or format_value.lower() != "markdown"
+        direct_skeleton = _text_values(
+            direct.get("skeleton") or direct.get("sections")
+        )
+        if direct_skeleton:
+            skeleton = direct_skeleton
+            custom = True
+        direct_template = _value(
+            direct.get("template")
+            or direct.get("markdown_template")
+            or direct.get("example")
+        )
+        if direct_template:
+            template = str(direct_template).strip()[:6000]
+            custom = True
+        if direct.get("customized") is False and not skeleton and not template:
+            custom = False
+    return {
+        "customized": custom,
+        "format": format_value or "markdown",
+        "skeleton": skeleton,
+        "template": template,
+    }
+
+
+def _reporting_markdown(
+    draft: Mapping[str, Any], req: Mapping[str, Any] | None = None
+) -> str:
+    preferences = _custom_output_preferences(draft, req)
+    lines: list[str] = []
+    if preferences["customized"]:
+        lines.append("任务自定义的汇报格式优先于通用写作习惯。")
+        if preferences["format"]:
+            lines.append(f"- **输出形式**：{preferences['format']}")
+        if preferences["skeleton"]:
+            lines.append(
+                "- **章节/顺序**：" + " → ".join(preferences["skeleton"])
+            )
+        if preferences["template"]:
+            lines.extend(
+                [
+                    "- **Markdown 模板或样例**（保持其结构与语气，勿把占位提示当事实）：",
+                    "",
+                    "```markdown",
+                    preferences["template"],
+                    "```",
+                ]
+            )
+    else:
+        lines.append(
+            "按任务类型和本次证据自行组织标题、章节、篇幅与表达方式；"
+            "没有固定四段骨架，也不要为了形式完整而补空章节。"
+        )
+    lines.extend(
+        [
+            "- 结论先行，第一段直接回答任务的核心问题。",
+            "- 关键结论标明是**事实**、**推断**还是**尚不确定**；推断注明高/中/低置信度及可能改变判断的新证据。",
+            "- 数据缺口按“缺什么 → 因此哪项结论不能确认”说明；不得由缺失数据推出无变化、无风险或未触发。",
+            "- 数字只用于支持判断，不堆指标、表格或无意义小数位。",
+            "- 示例（仅示范诚实表达，不是章节模板）：事实：……；推断（中置信度）：……；尚不确定：缺少…… → 因此不能确认……。",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def compile_task_prompt(
+    draft: Mapping[str, Any], req: Mapping[str, Any] | None = None
+) -> str:
+    """Compile machine metadata into the two agent-facing Markdown layers."""
+    payload = dict(draft or {})
+    objective = str(_value(payload.get("objective"), "") or "").strip()
+    scope = payload.get("scope") if isinstance(payload.get("scope"), Mapping) else {}
+    universe = (
+        payload.get("universe")
+        if isinstance(payload.get("universe"), Mapping)
+        else {}
+    )
+    schedule = (
+        payload.get("schedule")
+        if isinstance(payload.get("schedule"), Mapping)
+        else {}
+    )
+    dimensions = (
+        payload.get("dimensions")
+        if isinstance(payload.get("dimensions"), Mapping)
+        else {}
+    )
+    required = _dimension_values(dimensions.get("required"))
+    optional = _dimension_values(dimensions.get("optional"))
+    criteria = _text_values(payload.get("completion_criteria"))
+    data_requirements = _text_values(payload.get("data_requirements"))
+    parameters = _format_named_values(payload.get("parameters"))
+    thresholds = _format_named_values(payload.get("thresholds"))
+    included = _text_values(scope.get("included"))
+    excluded = _text_values(scope.get("excluded"))
+    symbols = _text_values(universe.get("symbols"))
+    semantics = str(_value(universe.get("semantics"), "") or "").strip()
+    schedule_bits = [
+        str(_value(schedule.get(key), "") or "").strip()
+        for key in ("type", "value", "timezone")
+    ]
+    schedule_text = " / ".join(item for item in schedule_bits if item)
+
+    lines = ["## 执行指引", ""]
+    lines.append(f"- **目标**：{objective or '目标尚未明确；仅执行可确认部分。'}")
+    if included:
+        lines.append("- **纳入范围**：" + "；".join(included))
+    if excluded:
+        lines.append("- **排除范围**：" + "；".join(excluded))
+    if symbols or semantics:
+        universe_text = "、".join(symbols) if symbols else "未指定固定标的"
+        if semantics:
+            universe_text += f"（{semantics}）"
+        lines.append("- **对象/标的**：" + universe_text)
+    if schedule_text:
+        lines.append("- **运行语境**：" + schedule_text)
+    if parameters:
+        lines.append("- **参数**：" + "；".join(parameters))
+    if thresholds:
+        lines.append("- **阈值**：" + "；".join(thresholds))
+    if required:
+        lines.extend(["", "### 必须回答", ""])
+        lines.extend(f"{index}. {item}" for index, item in enumerate(required, 1))
+    if optional:
+        lines.extend(["", "### 可选分析", ""])
+        lines.extend(f"- {item}" for item in optional)
+    if criteria:
+        lines.extend(["", "### 验收标准", ""])
+        lines.extend(f"- {item}" for item in criteria)
+    if data_requirements:
+        lines.extend(["", "### 数据要求", ""])
+        lines.extend(f"- {item}" for item in data_requirements)
+    lines.extend(
+        [
+            "",
+            "### 禁止与降级规则",
+            "",
+            "- 不编造数据、证据、事件或结论，不把工具/接口失败写成业务事实。",
+            "- 部分数据可用时继续完成可确认部分，并明确适用边界；全部取数失败时如实说明原因。",
+            "- 不向用户反问，不创建或修改任务，不输出 ask_user/proposal JSON。",
+            "",
+            "## 汇报指引",
+            "",
+            _reporting_markdown(payload, req),
+        ]
+    )
+    return "\n".join(lines).strip()
+
+
+def wrap_agent_prompt_markdown(text: str, req: Mapping[str, Any] | None = None) -> str:
+    """Wrap legacy/free-form/template text without changing its task-specific voice."""
+    body = str(text or "").strip()
+    if "## 执行指引" in body and "## 汇报指引" in body:
+        return body
+    parsed, error = _strict_json_object(body)
+    if parsed is not None and parsed.get("contract") == TASK_DRAFT_CONTRACT:
+        return compile_task_prompt(_normalize_task_draft(parsed, error), req)
+    if not body:
+        return compile_task_prompt(fallback_task_draft(req), req)
+    # Embedded headings belong to the execution material; demote them so the two
+    # instruction layers remain the only H2 sections in the generated prompt.
+    body = re.sub(r"(?m)^#{1,2}\s+", "### ", body)
+    draft = fallback_task_draft(req)
+    return (
+        "## 执行指引\n\n"
+        + body
+        + "\n\n## 汇报指引\n\n"
+        + _reporting_markdown(draft, req)
+    ).strip()
+
+
+def extract_four_sections(answer: str) -> str:
+    """Compatibility name: creator JSON now compiles to two-layer Markdown."""
+    return compile_task_prompt(canonicalize_task_draft(answer))
+
+
+def task_draft_metadata(draft: Mapping[str, Any]) -> dict[str, Any]:
+    """Project canonical TaskDraft fields into durable planner/gate metadata."""
+    payload = dict(draft or {})
+    dimensions = (
+        payload.get("dimensions")
+        if isinstance(payload.get("dimensions"), Mapping)
+        else {}
+    )
+    output = _custom_output_preferences(payload)
+    plain_output: dict[str, Any] = {}
+    if output["customized"]:
+        plain_output = {
+            "customized": True,
+            "format": output["format"],
+        }
+        if output["skeleton"]:
+            plain_output["skeleton"] = output["skeleton"]
+        if output["template"]:
+            plain_output["template"] = output["template"]
+    return {
+        "creator_task_draft": payload,
+        "required_dimensions": _dimension_values(dimensions.get("required")),
+        "optional_dimensions": _dimension_values(dimensions.get("optional")),
+        "completion_criteria": _text_values(payload.get("completion_criteria")),
+        "data_requirements": _text_values(payload.get("data_requirements")),
+        "output_contract": plain_output,
+    }
+
+
+def fallback_task_prompt(req: Mapping[str, Any] | None = None) -> str:
+    """Return a non-empty two-layer Markdown prompt for creator degradation."""
+    return compile_task_prompt(fallback_task_draft(req), req)
+
+
+def generate_task_prompt_bundle(
+    req: Mapping[str, Any], user_id: int | None = None
+) -> dict[str, Any]:
+    """Return agent Markdown plus canonical machine metadata; never raise to API."""
     payload = req or {}
+    draft: dict[str, Any]
     try:
         need = assemble_user_need(payload)
         from .automation_runner import charge_llm_result, invoke_agent
 
         try:
-            parsed = invoke_agent(need, role="creator", user_id=user_id)
+            result = invoke_agent(need, role="creator", user_id=user_id)
         except Exception as exc:  # noqa: BLE001 - creator must degrade, never fail API
             logger.warning("task creator 调用异常: %s", exc)
-            return fallback_task_prompt(payload)
+            draft = fallback_task_draft(payload)
+            return {"prompt": compile_task_prompt(draft, payload), "task_draft": draft}
 
-        if not parsed or not parsed.get("ok"):
-            return fallback_task_prompt(payload)
-        answer = parsed.get("answer")
+        if not result or not result.get("ok"):
+            draft = fallback_task_draft(payload)
+            return {"prompt": compile_task_prompt(draft, payload), "task_draft": draft}
+        answer = result.get("answer")
         if not isinstance(answer, str) or not answer.strip():
-            return fallback_task_prompt(payload)
+            draft = fallback_task_draft(payload)
+            return {"prompt": compile_task_prompt(draft, payload), "task_draft": draft}
         try:
             request_key = (
                 str(
@@ -646,26 +1037,28 @@ def generate_task_prompt(req: Mapping[str, Any], user_id: int | None = None) -> 
             )
             charge_llm_result(
                 user_id,
-                parsed,
+                result,
                 need,
                 ref_id=f"gen:{request_key}:{time.time_ns()}",
             )
         except Exception:
-            logger.exception(
-                "charge creator generate points failed user_id=%s", user_id
-            )
+            logger.exception("charge creator generate points failed user_id=%s", user_id)
         strict, contract_error = _strict_json_object(answer)
         if contract_error:
-            fallback = json.loads(fallback_task_prompt(payload))
-            fallback["unresolved"] = [
+            draft = fallback_task_draft(payload)
+            draft["unresolved"] = [
                 _unresolved_item("$", contract_error, blocking=False),
-                *list(fallback.get("unresolved") or []),
+                *list(draft.get("unresolved") or []),
             ][:128]
-            return _json_text(fallback)
-        return _json_text(_normalize_task_draft(strict))
-    except Exception as exc:  # noqa: BLE001 - contract guarantees a JSON fallback
+        else:
+            draft = _normalize_task_draft(strict)
+        return {"prompt": compile_task_prompt(draft, payload), "task_draft": draft}
+    except Exception as exc:  # noqa: BLE001 - final deterministic boundary
         logger.warning("task creator 降级: %s", exc)
-        try:
-            return fallback_task_prompt(payload)
-        except Exception:  # noqa: BLE001 - static empty fallback is the final boundary
-            return fallback_task_prompt({})
+        draft = fallback_task_draft(payload)
+        return {"prompt": compile_task_prompt(draft, payload), "task_draft": draft}
+
+
+def generate_task_prompt(req: Mapping[str, Any], user_id: int | None = None) -> str:
+    """Return the agent-facing Markdown body; machine metadata stays separate."""
+    return str(generate_task_prompt_bundle(req, user_id=user_id)["prompt"])

@@ -77,13 +77,14 @@ def _llm_ok(answer):
 
 class GeneratePromptTests(unittest.TestCase):
     @patch("app.automation_runner.invoke_agent")
-    def test_legacy_four_sections_are_normalized_to_task_draft(self, mock_ask):
+    def test_non_json_creator_output_degrades_to_markdown_with_metadata(self, mock_ask):
         mock_ask.return_value = _llm_ok(FOUR)
-        out = generate_prompt(_task())
-        parsed = json.loads(out)
-        self.assertEqual(parsed["contract"], "TaskDraft")
-        self.assertTrue(parsed["unresolved"])
-        self.assertEqual(parsed["parameters"][0]["name"], "通知渠道")
+        bundle = generate_prompt(_task(), return_metadata=True)
+        self.assertIn("## 执行指引", bundle["prompt"])
+        self.assertIn("## 汇报指引", bundle["prompt"])
+        self.assertFalse(bundle["prompt"].lstrip().startswith("{"))
+        self.assertEqual(bundle["task_draft"]["contract"], "TaskDraft")
+        self.assertTrue(bundle["task_draft"]["unresolved"])
         kwargs = mock_ask.call_args
         self.assertEqual(kwargs.kwargs.get("role") or kwargs[1].get("role"), "creator")
 
@@ -97,17 +98,24 @@ class GeneratePromptTests(unittest.TestCase):
     def test_non_json_creator_output_is_normalized_to_task_draft(self, mock_ask):
         free_prompt = "随便写点没有四段标题的话" + ("，继续补充" * 100)
         mock_ask.return_value = _llm_ok(free_prompt)
-        out = generate_prompt(_task())
-        parsed = json.loads(out)
-        self.assertEqual(parsed["contract"], "TaskDraft")
-        self.assertNotIn(free_prompt, out)
-        self.assertTrue(any(item["field"] == "$" for item in parsed["unresolved"]))
+        bundle = generate_prompt(_task(), return_metadata=True)
+        self.assertEqual(bundle["task_draft"]["contract"], "TaskDraft")
+        self.assertNotIn(free_prompt, bundle["prompt"])
+        self.assertIn("股价低于 38.6 时提醒", bundle["prompt"])
+        self.assertTrue(
+            any(
+                item["field"] == "$"
+                for item in bundle["task_draft"]["unresolved"]
+            )
+        )
 
     @patch("app.automation_runner.invoke_agent")
     def test_template_prompt_skips_llm(self, mock_ask):
         out = generate_prompt(_task(), template_prompt=FOUR)
         mock_ask.assert_not_called()
-        self.assertIn("## 目标", out)
+        self.assertIn("## 执行指引", out)
+        self.assertIn("## 汇报指引", out)
+        self.assertIn("### 目标", out)
         self.assertIn("兴业银锡跌破 38.6", out)
         self.assertIn("通知渠道", out)
 
@@ -359,6 +367,7 @@ class PlanTaskPackageTests(unittest.TestCase):
             optional_dimensions=["news"],
             metrics=[{"key": "rsi", "period": 14}],
             output_contract={"format": "brief"},
+            prompt="## 执行指引\n\n筛选低位信号。\n\n## 汇报指引\n\n用候选卡片展示。",
         )
         out = plan_task_package(task)
         self.assertTrue(out["planned"], out)
@@ -372,6 +381,8 @@ class PlanTaskPackageTests(unittest.TestCase):
         self.assertEqual(pkg["required_dimensions"], ["price", "signal"])
         self.assertEqual(pkg["metrics"][0]["key"], "rsi")
         self.assertEqual(pkg["output_contract"], {"format": "brief"})
+        self.assertEqual(pkg["prompt_format"], "markdown")
+        self.assertIn("## 执行指引", pkg["agent_prompt_markdown"])
         self.assertEqual(pkg["task_draft"]["plan_type"], "once")
         self.assertEqual(
             pkg["completion_criteria"]["required_dimensions"],
