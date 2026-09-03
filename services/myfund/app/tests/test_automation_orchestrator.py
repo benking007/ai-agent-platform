@@ -18,6 +18,7 @@ from app.automation_orchestrator import (
     TokenBudget,
     UsageAccumulator,
     _base_child_result,
+    _CombinedEvent,
     _normalize_assignment,
     _normalize_child_payload,
     _register_child_file,
@@ -988,6 +989,18 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(
             snapshot["child_observations"]["child_01"]["status"], "timeout"
         )
+
+    def test_child_cancel_adapter_never_sets_master_cancel_event(self):
+        master_cancel = threading.Event()
+        child_stop = threading.Event()
+        combined = _CombinedEvent(master_cancel, child_stop)
+
+        combined.set()
+
+        self.assertTrue(child_stop.is_set())
+        self.assertFalse(master_cancel.is_set())
+        master_cancel.set()
+        self.assertTrue(combined.is_set())
 
     def test_orchestration_exception_fails_closed_without_legacy_executor(self):
         calls = []

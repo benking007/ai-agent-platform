@@ -110,13 +110,18 @@ class OrchestrationError(RuntimeError):
 class _CombinedEvent:
     def __init__(self, *events: threading.Event):
         self._events = events
+        self._local_event = events[-1] if events else None
 
     def is_set(self) -> bool:
         return any(event.is_set() for event in self._events)
 
     def set(self) -> None:
-        for event in self._events:
-            event.set()
+        # A child observes both the master cancellation event and its own stop
+        # event, but a timeout raised inside that child must only stop the child.
+        # Propagating set() to the parent used to cancel all later orchestration
+        # rounds whenever one child hit its hard deadline.
+        if self._local_event is not None:
+            self._local_event.set()
 
 
 def _run_lock(run_root: str | Path) -> threading.RLock:
