@@ -489,6 +489,15 @@ export function templateBadge(taskType) {
   return '';
 }
 
+export function taskTypeLabel(taskType, translateLabel) {
+  const type = String(taskType || '').trim();
+  if (!type) return '—';
+  if (type.toUpperCase() === 'CUSTOM') {
+    return translateLabel ? translateLabel('automations.taskTypeCustom') : '自定义';
+  }
+  return type;
+}
+
 export function runsPageOffset(page, pageSize = RUNS_PAGE_SIZE) {
   const p = Math.max(0, Number(page) || 0);
   const size = Math.max(1, Number(pageSize) || RUNS_PAGE_SIZE);

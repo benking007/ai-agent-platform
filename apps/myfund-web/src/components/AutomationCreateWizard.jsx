@@ -102,8 +102,8 @@ export default function AutomationCreateWizard({ open, onClose, onCreated }) {
     }
     setSaving(true);
     setError('');
-    // 自定义创建未选模板时，任务类型用默认 W6（定时研究报告）；模板创建继承模板类型
-    const taskType = template?.task_type ?? 'W6_SCHEDULED_REPORT';
+    // 手动录入统一归类为自定义类别；模板创建仍继承模板类型
+    const taskType = template?.task_type ?? 'CUSTOM';
     try {
       const { schedule_type, schedule_value } = toSchedule(planType, freq, time, weekdays, cronExpr);
       const row = await automationsApi.create({

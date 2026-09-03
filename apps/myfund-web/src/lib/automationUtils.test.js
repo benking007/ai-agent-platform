@@ -41,6 +41,7 @@ import {
   taskStatusLabel,
   taskStatusTone,
   templateBadge,
+  taskTypeLabel,
   toSchedule,
   BUILDING_POLL_INTERVAL_MS,
   isBuilding,
@@ -326,6 +327,14 @@ describe('status + runs helpers', () => {
   it('template badge from task_type', () => {
     assert.equal(templateBadge('W5_INDUSTRY_CHAIN'), 'W5');
     assert.equal(templateBadge('custom'), '');
+  });
+
+  it('localizes the custom task type without changing other type values', () => {
+    const t = (key) => ({ 'automations.taskTypeCustom': 'Custom' })[key] || key;
+    assert.equal(taskTypeLabel('CUSTOM'), '自定义');
+    assert.equal(taskTypeLabel('custom', t), 'Custom');
+    assert.equal(taskTypeLabel('W6_SCHEDULED_REPORT', t), 'W6_SCHEDULED_REPORT');
+    assert.equal(taskTypeLabel('', t), '—');
   });
 
   it('paginates runs 20/page', () => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
+import AutomationCreateWizard from '../components/AutomationCreateWizard.jsx';
 import AutomationDetailModal from '../components/AutomationDetailModal.jsx';
 import AutomationStats from '../components/AutomationStats.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
@@ -55,6 +56,7 @@ export default function Automations() {
   const [confirm, setConfirm] = useState(null);
   const [supplementRun, setSupplementRun] = useState(null);
   const [toast, setToast] = useState('');
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   const [runs, setRuns] = useState([]);
   const [runsTotal, setRunsTotal] = useState(0);
@@ -69,21 +71,6 @@ export default function Automations() {
   const showToast = (text) => {
     setToast(text);
     window.setTimeout(() => setToast(''), 2800);
-  };
-
-  const startAutoCreate = () => {
-    try {
-      sessionStorage.removeItem('myfund_chat_session_/');
-    } catch {}
-    let session = '';
-    try {
-      session = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : '';
-    } catch {}
-    const query = new URLSearchParams({ auto: '1' });
-    if (session) query.set('session', session);
-    navigate(`/?${query.toString()}`);
   };
 
   const loadTasks = useCallback(async ({ silent } = {}) => {
@@ -309,7 +296,7 @@ export default function Automations() {
             <h1 className="page-title">{t('automations.title')}</h1>
             <p className="page-sub">{t('automations.subtitle')}</p>
           </div>
-          <button type="button" className="btn-primary" onClick={startAutoCreate}>
+          <button type="button" className="btn-primary" onClick={() => setWizardOpen(true)}>
             + {t('automations.new')}
           </button>
         </div>
@@ -361,7 +348,7 @@ export default function Automations() {
               <div className="auto-empty">
                 <div className="empty-title">{t('automations.empty')}</div>
                 <p>{t('automations.emptyHint')}</p>
-                <button type="button" className="btn-primary" onClick={startAutoCreate}>
+                <button type="button" className="btn-primary" onClick={() => setWizardOpen(true)}>
                   + {t('automations.new')}
                 </button>
               </div>
@@ -670,6 +657,15 @@ export default function Automations() {
             )}
           </>
         )}
+
+        <AutomationCreateWizard
+          open={wizardOpen}
+          onClose={() => setWizardOpen(false)}
+          onCreated={() => {
+            setWizardOpen(false);
+            loadTasks();
+          }}
+        />
 
         <TaskSchedulerModal
           open={selectedTaskId != null}
