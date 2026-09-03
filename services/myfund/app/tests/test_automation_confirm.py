@@ -501,10 +501,11 @@ class ConfirmApiTests(unittest.TestCase):
         out = run_automation_task(task["id"], "manual")
         self.assertFalse(out.get("skipped"))
         self.assertEqual(out["status"], "waiting_user")
-        # ask_user 需澄清：保留原始输出不提炼，仅一次 executor 调用
-        self.assertEqual(
-            [c.kwargs.get("role") for c in mock_ask.call_args_list], ["executor"]
-        )
+        # ask_user 需澄清：编排阶段保留结构化交互终态，不走旧 executor 路径。
+        roles = [c.kwargs.get("role") for c in mock_ask.call_args_list]
+        self.assertIn("automation_parent", roles)
+        self.assertIn("automation_child", roles)
+        self.assertNotIn("executor", roles)
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, pending_question, pending_choices FROM automation_run "
@@ -516,17 +517,20 @@ class ConfirmApiTests(unittest.TestCase):
         self.assertEqual(json.loads(row["pending_choices"]), ["继续", "暂停", "结束"])
 
     @patch("app.automation_runner.invoke_agent")
-    def test_runner_failed_does_not_parse_ask_user(self, mock_ask):
+    def test_runner_model_failure_does_not_parse_ask_user_and_writes_emergency(
+        self, mock_ask
+    ):
         mock_ask.return_value = {"ok": False, "answer": "", "error": "boom"}
         task = self._create_task(name="失败不解析")
         out = run_automation_task(task["id"], "manual")
-        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["status"], "success")
+        self.assertTrue(out["output_name"])
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, pending_question FROM automation_run WHERE id = ?",
                 (out["run_id"],),
             ).fetchone()
-        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["status"], "success")
         self.assertIsNone(row["pending_question"])
 
     def test_execute_task_signature_and_extra_prompt(self):

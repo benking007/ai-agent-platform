@@ -368,7 +368,7 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(child_manifest["status"], "partial")
         self.assertTrue((self.child / "derived" / "result.json").is_file())
 
-    async def test_max_iter_returns_nonempty_retryable_child_result(self):
+    async def test_configured_evidence_budget_returns_nonempty_retryable_result(self):
         calls = {"value": 0}
         captured_messages = []
 
@@ -412,7 +412,7 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertIsNone(result.error)
-        self.assertEqual(result.finish_reason, "max_iter_partial")
+        self.assertEqual(result.finish_reason, "graceful_partial")
         self.assertTrue(result.answer)
         payload = json.loads(result.answer)
         self.assertEqual(payload["status"], "partial")
@@ -422,20 +422,20 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         checkpoint = json.loads(
             (self.child / "derived" / "checkpoint.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(checkpoint["tool_round"], 4)
-        self.assertEqual(len(checkpoint["evidence"]), 4)
+        self.assertEqual(checkpoint["tool_round"], 3)
+        self.assertEqual(len(checkpoint["evidence"]), 3)
         final_instruction = captured_messages[-1][-1]["content"]
         self.assertIn("result.json", final_instruction)
         self.assertIn("第一个字符必须是 {", final_instruction)
         self.assertIn("schema_version、status、coverage", final_instruction)
         self.assertIn("derived/tool_outputs/", final_instruction)
 
-    async def test_child_finalizes_after_six_evidence_rounds(self):
+    async def test_child_evidence_budget_scales_with_child_max_rounds(self):
         calls = {"value": 0}
 
         async def tool_then_result(_backend, _messages, **_kwargs):
             calls["value"] += 1
-            if calls["value"] <= 6:
+            if calls["value"] <= 9:
                 response = _tool_response()
                 response["tool_calls"][0]["id"] = f"call_{calls['value']}"
                 response["tool_calls"][0]["function"]["arguments"] = json.dumps(
@@ -472,21 +472,21 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertIsNone(result.error)
-        self.assertEqual(calls["value"], 7)
-        self.assertEqual(handler.await_count, 6)
+        self.assertEqual(calls["value"], 10)
+        self.assertEqual(handler.await_count, 9)
         self.assertEqual(result.finish_reason, "stop")
         checkpoint = json.loads(
             (self.child / "derived" / "checkpoint.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(checkpoint["tool_round"], 6)
-        self.assertEqual(len(checkpoint["evidence"]), 6)
+        self.assertEqual(checkpoint["tool_round"], 9)
+        self.assertEqual(len(checkpoint["evidence"]), 9)
 
     async def test_tool_markup_in_final_content_uses_checkpoint_partial(self):
         calls = {"value": 0}
 
         async def tool_then_markup(_backend, _messages, **_kwargs):
             calls["value"] += 1
-            if calls["value"] <= 6:
+            if calls["value"] <= 11:
                 response = _tool_response()
                 response["tool_calls"][0]["id"] = f"call_{calls['value']}"
                 response["tool_calls"][0]["function"]["arguments"] = json.dumps(

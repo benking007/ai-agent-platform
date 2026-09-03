@@ -172,11 +172,11 @@ class OrchestratorTests(unittest.TestCase):
     def test_defaults_validation_and_stored_600_compatibility(self):
         defaults = AutomationEngineConfig.defaults()
         self.assertEqual(defaults.wall_timeout_sec, 800)
-        self.assertEqual(defaults.token_budget_input, 180_000)
+        self.assertEqual(defaults.token_budget_input, 400_000)
         self.assertEqual(defaults.token_budget_output, 24_000)
         self.assertEqual(defaults.orchestrator_rounds, 3)
-        self.assertEqual(defaults.child_timeout_soft, 75)
-        self.assertEqual(defaults.child_timeout_hard, 90)
+        self.assertEqual(defaults.child_timeout_soft, 150)
+        self.assertEqual(defaults.child_timeout_hard, 180)
         self.assertEqual(defaults.final_reserve_sec, 90)
         self.assertEqual(defaults.child_count, 2)
         self.assertEqual(defaults.child_max_rounds, 12)
@@ -203,6 +203,7 @@ class OrchestratorTests(unittest.TestCase):
         active = {"value": 0, "maximum": 0}
         both_started = asyncio.Event()
         parent_calls = []
+        synthesis_prompts = []
 
         async def fake_invoke(prompt, **kwargs):
             parent_calls.append((kwargs.get("mode"), kwargs.get("tools_allowlist")))
@@ -233,11 +234,17 @@ class OrchestratorTests(unittest.TestCase):
                 return {
                     "ok": True,
                     "answer": json.dumps(
-                        {"schema_version": 1, "action": "accept", "reason": "ok"}
+                        {
+                            "schema_version": 1,
+                            "action": "accept",
+                            "reason": "ok",
+                            "report_instructions": ["按完成标准逐项说明"],
+                        }
                     ),
                     "usage": {"input_tokens": 10, "output_tokens": 5},
                     "model": "m1",
                 }
+            synthesis_prompts.append(prompt)
             return {
                 "ok": True,
                 "answer": "# 自动化分析报告\n\n## 结论\n\n两个子任务均已完成。",
@@ -266,7 +273,7 @@ class OrchestratorTests(unittest.TestCase):
 
         out = asyncio.run(
             orchestrate_async(
-                {"id": 1},
+                {"id": 1, "completion_criteria": ["覆盖两个独立子任务"]},
                 {},
                 self.root,
                 "report",
@@ -288,6 +295,13 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(parent_calls[0], ("plan", []))
         self.assertIn(("verdict", ["read_child_result"]), parent_calls)
         self.assertIn(("synthesis", ["read_child_result"]), parent_calls)
+        self.assertEqual(len(synthesis_prompts), 1)
+        synthesis_prompt = synthesis_prompts[0]
+        self.assertIn('"original_task_goal": "report"', synthesis_prompt)
+        self.assertIn("覆盖两个独立子任务", synthesis_prompt)
+        self.assertIn("按完成标准逐项说明", synthesis_prompt)
+        self.assertIn("round_01/child_01/derived/result.json", synthesis_prompt)
+        self.assertIn("round_01/child_02/derived/result.json", synthesis_prompt)
         self.assertTrue(child_contexts)
         self.assertTrue(
             all(ctx["_automation_task_prompt"] == "report" for ctx in child_contexts)
@@ -349,6 +363,69 @@ class OrchestratorTests(unittest.TestCase):
             {item["code"] for item in gate["violations"]},
         )
         self.assertFalse(gate["pass"])
+
+    def test_gate_normalizes_malformed_gap_and_ledger_fields_without_throwing(self):
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="partial",
+            covered=["metric"],
+            gaps=[
+                {
+                    "id": "probe_bad_hashes",
+                    "dimension": "news",
+                    "description": "read-only probe returned a scalar hash list",
+                    "severity": "blocking",
+                    "retryable": True,
+                    "attempted_request_hashes": 7,
+                },
+                {
+                    "id": "probe_bad_attempt_count",
+                    "dimension": "filing",
+                    "description": "ledger count was an object",
+                    "severity": "blocking",
+                    "retryable": True,
+                    "attempted_request_hashes": ["sha256:probe"],
+                },
+            ],
+        )
+        ledger = {
+            "requests": {
+                "sha256:probe": {
+                    "status": "success",
+                    "attempt_count": {"value": 2},
+                }
+            }
+        }
+
+        gate = deterministic_gate([result], ledger=ledger, round_no=1)
+
+        codes = {item["code"] for item in gate["violations"]}
+        self.assertIn("invalid_attempted_request_hashes", codes)
+        self.assertIn("invalid_ledger_attempt_count", codes)
+        self.assertIn(
+            "retrieval_ledger_contract",
+            {item.get("dimension") for item in gate["unresolved_gaps"]},
+        )
+        self.assertEqual(gate["recommended_action"], "retry")
+
+    def test_gate_fuzz_corpus_never_throws(self):
+        malformed_batches = [
+            None,
+            3,
+            "not-an-array",
+            [None],
+            [{"round": {"nested": 1}, "status": {"bad": True}}],
+            [[{"schema_version": 1}]],
+        ]
+        for payload in malformed_batches:
+            with self.subTest(payload=payload):
+                gate = deterministic_gate(payload, round_no=1)  # type: ignore[arg-type]
+                self.assertEqual(gate["schema_version"], 1)
+                self.assertFalse(gate["pass"])
+                self.assertIn(
+                    gate["recommended_action"], {"retry", "finalize_partial", "fail"}
+                )
 
     def test_retryable_failed_child_creates_gap_and_forces_next_round(self):
         result = self._result(
@@ -477,6 +554,63 @@ class OrchestratorTests(unittest.TestCase):
             parent_tried_to_finalize["retry_tasks"][0]["target_gap_ids"],
             ["gap_need"],
         )
+
+    def test_verdict_fuzz_normalizes_non_array_fields_to_deterministic_retry(self):
+        gate = {
+            "pass": False,
+            "usable": True,
+            "recommended_action": "retry",
+            "valid_child_ids": ["child_01"],
+            "unresolved_gaps": [
+                {
+                    "gap_id": "gap_need",
+                    "description": "need filing",
+                    "severity": "blocking",
+                    "retryable": True,
+                    "required": True,
+                    "dimension": "filing",
+                }
+            ],
+        }
+        probe_samples = [
+            {
+                "schema_version": 1,
+                "action": "retry",
+                "retry_tasks": 1,
+                "accepted_child_ids": {"child_01": True},
+                "completed_subtask_ids": "r01_t01",
+                "report_instructions": {"text": "bad"},
+            },
+            {
+                "schema_version": 1,
+                "action": "retry",
+                "retry_tasks": [
+                    {
+                        "objective": "retry malformed nested assignment",
+                        "required_dimensions": {"filing": True},
+                        "target_gap_ids": [["gap_need"]],
+                    }
+                ],
+                "accepted_child_ids": [["child_01"]],
+            },
+        ]
+        for raw in probe_samples:
+            with self.subTest(raw=raw):
+                verdict = constrain_verdict(
+                    raw,
+                    gate,
+                    round_no=1,
+                    max_rounds=3,
+                    completed_scopes=set(),
+                    completed_gaps=set(),
+                    child_count=2,
+                )
+                self.assertEqual(verdict["action"], "retry")
+                self.assertEqual(
+                    verdict["retry_tasks"][0]["target_gap_ids"], ["gap_need"]
+                )
+                self.assertIsInstance(verdict["accepted_child_ids"], list)
+                self.assertIsInstance(verdict["report_instructions"], list)
 
     def test_three_rounds_exhaust_to_valid_partial_report(self):
         config = self._config(
@@ -969,6 +1103,66 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(result["runtime"]["usage"]["input_tokens"], 0)
         self.assertEqual(usage.snapshot()["total"]["input_tokens"], 0)
 
+    def test_child_prompt_only_injects_domain_hints_selected_by_assignment(self):
+        captured: list[str] = []
+
+        async def fake_invoke(prompt, **_kwargs):
+            captured.append(prompt)
+            return {
+                "ok": True,
+                "answer": json.dumps(
+                    {
+                        "schema_version": 1,
+                        "status": "partial",
+                        "coverage": {
+                            "required_dimensions": ["metric"],
+                            "covered_dimensions": [],
+                            "missing_dimensions": ["metric"],
+                            "score": 0.0,
+                        },
+                        "facts": [],
+                        "calculations": [],
+                        "gaps": [],
+                        "errors": [],
+                        "summary": "no evidence",
+                    }
+                ),
+                "usage": {},
+            }
+
+        plain = self._assignment(1, 1)
+        selected = _normalize_assignment(
+            {
+                "objective": "technical web research",
+                "required_dimensions": ["metric"],
+                "target_gap_ids": ["initial:metric"],
+                "suggested_tools": ["kline_a_daily", "web_search"],
+            },
+            1,
+            2,
+        )
+        for child_no, assignment in enumerate((plain, selected), 1):
+            asyncio.run(
+                run_child(
+                    assignment,
+                    1,
+                    child_no,
+                    run_root=self.root,
+                    run_id="run-1",
+                    user_id=1,
+                    context={"task_id": "task-1"},
+                    config=self._config(),
+                    invoke=fake_invoke,
+                )
+            )
+
+        self.assertNotIn("K 线文件", captured[0])
+        self.assertNotIn("web_search/web_fetch/web_quote", captured[0])
+        self.assertNotIn("六轮", captured[0])
+        self.assertNotIn("Yahoo", captured[0])
+        self.assertIn("K 线文件", captured[1])
+        self.assertIn("web_search/web_fetch/web_quote", captured[1])
+
     def test_graceful_stop_threshold_uses_final_reserve_plus_soft_minimum(self):
         config = self._config(child_timeout_soft=75, final_reserve_sec=90)
         self.assertTrue(should_graceful_stop(1000, config, now_monotonic=836))
@@ -1075,7 +1269,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(normalized["subtask_id"], assignment["subtask_id"])
         self.assertEqual(normalized["coverage"]["score"], 1.0)
 
-    def test_gate_accepts_doc_style_facts_and_data_gap(self):
+    def test_gate_keeps_doc_style_material_but_retries_missing_required_dimension(self):
         """§5.1 文档型 child result（fact 描述式 + non_blocking 数据缺口）
         应被 gate 接受为可用 partial，而不是整包拒绝。"""
         import pathlib
@@ -1169,14 +1363,37 @@ class OrchestratorTests(unittest.TestCase):
         )
         normalized["_child_root"] = str(child_root)
         gate = deterministic_gate([normalized], round_no=1)
-        self.assertTrue(gate["pass"], gate["violations"])
+        self.assertFalse(gate["pass"], gate["violations"])
         self.assertTrue(gate["usable"])
-        self.assertEqual(gate["recommended_action"], "accept")
+        self.assertFalse(gate["blocks_finalization"])
+        self.assertEqual(gate["recommended_action"], "retry")
         non_blocking = [
             item for item in gate["unresolved_gaps"] if "止损" in item["description"]
         ]
         self.assertTrue(non_blocking)
-        self.assertFalse(non_blocking[0]["retryable"])
+        required_gap = next(item for item in non_blocking if item.get("required"))
+        self.assertTrue(required_gap["retryable"])
+
+        early = constrain_verdict(
+            {"schema_version": 1, "action": "accept", "reason": "premature"},
+            gate,
+            round_no=1,
+            max_rounds=3,
+            completed_scopes=set(),
+            completed_gaps=set(),
+            child_count=2,
+        )
+        exhausted = constrain_verdict(
+            {"schema_version": 1, "action": "retry", "reason": "still missing"},
+            gate,
+            round_no=3,
+            max_rounds=3,
+            completed_scopes=set(),
+            completed_gaps=set(),
+            child_count=2,
+        )
+        self.assertEqual(early["action"], "retry")
+        self.assertEqual(exhausted["action"], "finalize_partial")
 
 
 if __name__ == "__main__":

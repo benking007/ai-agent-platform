@@ -31,6 +31,7 @@ from app.artifacts import write_artifact  # noqa: E402
 from app.automation_config import (  # noqa: E402
     AutomationEngineConfig,
     get_automation_config,
+    get_automation_config_document,
     invalidate_automation_config_cache,
     save_automation_config,
 )
@@ -100,6 +101,9 @@ class AutomationConfigTests(unittest.TestCase):
 
     def test_cost_governance_defaults_and_validation(self):
         defaults = AutomationEngineConfig.defaults()
+        self.assertEqual(defaults.token_budget_input, 400_000)
+        self.assertEqual(defaults.child_timeout_soft, 150)
+        self.assertEqual(defaults.child_timeout_hard, 180)
         self.assertEqual(defaults.child_max_rounds, 12)
         self.assertEqual(defaults.cache_discount_percent, 50)
         self.assertEqual(defaults.compress_threshold_chars, 80_000)
@@ -133,6 +137,32 @@ class AutomationConfigTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(ValueError, "child_max_rounds"):
             AutomationEngineConfig.from_payload(self._payload(child_max_rounds=3))
+        self.assertEqual(
+            AutomationEngineConfig.from_payload(
+                self._payload(token_budget_input=500_000)
+            ).token_budget_input,
+            500_000,
+        )
+        with self.assertRaisesRegex(ValueError, "token_budget_input"):
+            AutomationEngineConfig.from_payload(
+                self._payload(token_budget_input=500_001)
+            )
+
+    def test_config_read_failure_logs_and_uses_production_aligned_defaults(self):
+        invalidate_automation_config_cache()
+        with (
+            patch(
+                "app.automation_config.get_conn", side_effect=RuntimeError("db down")
+            ),
+            self.assertLogs("app.automation_config", level="WARNING") as captured,
+        ):
+            document = get_automation_config_document(force=True)
+
+        self.assertFalse(document.storage_available)
+        self.assertEqual(document.config.token_budget_input, 400_000)
+        self.assertEqual(document.config.child_timeout_soft, 150)
+        self.assertEqual(document.config.child_timeout_hard, 180)
+        self.assertIn("production-aligned safe defaults", "\n".join(captured.output))
 
     def test_artifact_name_uses_task_name_and_minute_timestamp(self):
         fixed = datetime(2026, 9, 2, 9, 44, 59)

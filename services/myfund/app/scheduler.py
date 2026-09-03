@@ -308,4 +308,15 @@ async def _tick() -> None:
                 record_tick_result(result)
                 return result
 
-    await asyncio.gather(*[_run(item) for item in due], return_exceptions=True)
+    results = await asyncio.gather(
+        *[_run(item) for item in due], return_exceptions=True
+    )
+    for item, result in zip(due, results):
+        if not isinstance(result, BaseException):
+            continue
+        logger.error(
+            "scheduled automation raised task_id=%s error=%s",
+            item.get("id"),
+            result,
+            exc_info=(type(result), result, result.__traceback__),
+        )

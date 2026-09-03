@@ -10,6 +10,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -37,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 ERROR_SUMMARY_LEN = 500
 _INVOKE_RETRY_BASE_BACKOFF = 2
+_CANCEL_JOIN_GRACE_SEC = 0.25
 _MA_PERIOD_RE = re.compile(r"\bMA\s*([1-9][0-9]{0,3})\b", re.IGNORECASE)
 _KLINE_WINDOW_RE = re.compile(r"^([1-9][0-9]{0,3})d$", re.IGNORECASE)
 # executor 写完整分析报告（穿透体检/盘前解读等），输出上限走 model 表 max_tokens
@@ -301,6 +303,33 @@ def _request_agent_cancel(ctx: dict) -> None:
         logger.debug("cancel agent task failed", exc_info=True)
 
 
+def _run_fence(ctx: dict) -> threading.Event:
+    """Return the shared run fence used to reject post-timeout writes."""
+    fence = ctx.get("_run_fence")
+    if isinstance(fence, threading.Event):
+        return fence
+    fence = threading.Event()
+    fence.set()
+    ctx["_run_fence"] = fence
+    return fence
+
+
+def _cancel_join_and_revoke(
+    ctx: dict, worker: threading.Thread, *, role_key: str
+) -> None:
+    """Request cooperative cancellation, wait briefly, then revoke write access."""
+    _request_agent_cancel(ctx)
+    worker.join(timeout=_CANCEL_JOIN_GRACE_SEC)
+    _run_fence(ctx).clear()
+    if worker.is_alive():
+        logger.warning(
+            "automation worker exceeded cancellation grace role=%s grace=%ss; "
+            "run fence revoked",
+            role_key,
+            f"{_CANCEL_JOIN_GRACE_SEC:g}",
+        )
+
+
 class _IncrementalObservationSink:
     """Small thread-safe sink used when the runtime is cancelled mid-result."""
 
@@ -408,6 +437,7 @@ def _run_async_sync_with_timeout(
     if cancel_event is None or not hasattr(cancel_event, "set"):
         cancel_event = threading.Event()
         ctx["_cancel_event"] = cancel_event
+    _run_fence(ctx)
     future: Future = Future()
 
     async def _once():
@@ -436,7 +466,7 @@ def _run_async_sync_with_timeout(
     except FutureTimeoutError as exc:
         if future.done():
             return future.result()
-        _request_agent_cancel(ctx)
+        _cancel_join_and_revoke(ctx, worker, role_key=role_key)
         raise _AutomationAgentTimeout from exc
 
 
@@ -452,20 +482,22 @@ def _run_agent_sync_with_timeout(
     tools_allowlist: list | None = None,
     mode: str | None = None,
 ):
-    """在线程中执行同步 runtime；超时则取消请求并放弃等待。
+    """在线程中执行同步 runtime；超时则取消并等待有界清理宽限。
 
     线程本身无法安全 kill。做法：
     1) 置位 context._cancel_event，下一轮/下一工具边界立刻收尾；
     2) call_soon_threadsafe 取消孤儿线程内的 asyncio.Task，
        从而取消 in-flight chat_completion（httpx 随 task cancel 中止）；
-    3) daemon worker 不再被主调用方等待，run 可以立即按超时失败落库。
-    若请求已卡在不可取消的阻塞调用，daemon worker 可能仍短暂存活——记明确日志。
+    3) 等待短暂 join 宽限后撤销 run fence，再由调用方按超时收尾。
+    若请求卡在不可取消的阻塞调用，daemon worker 只能继续 unwind，但其后续
+    orchestration 产物写入会被 fence 拒绝。
     """
     ctx = dict(context or {})
     cancel_event = ctx.get("_cancel_event")
     if cancel_event is None or not hasattr(cancel_event, "set"):
         cancel_event = threading.Event()
         ctx["_cancel_event"] = cancel_event
+    _run_fence(ctx)
     sink = ctx.get("_observation_sink")
     if sink is None:
         sink = _IncrementalObservationSink()
@@ -528,11 +560,11 @@ def _run_agent_sync_with_timeout(
         # 已完成的 future 交回原异常，避免改变 runtime 的既有错误重试语义。
         if future.done():
             return future.result()
-        _request_agent_cancel(ctx)
+        _cancel_join_and_revoke(ctx, worker, role_key=role_key)
         logger.warning(
             "automation agent timeout role=%s timeout=%ss: "
-            "abandoned wait, cancel_event set, asyncio.Task cancel requested; "
-            "daemon worker may still unwind until the in-flight request aborts",
+            "cancel_event set, bounded cancellation join completed; "
+            "run fence revoked",
             role_key,
             f"{timeout_sec:g}",
         )
@@ -542,6 +574,7 @@ def _run_agent_sync_with_timeout(
 # task_id → 开始运行的 unix 时间戳；模块级防抖。
 _running: dict[int, float] = {}
 _running_lock = threading.Lock()
+_FINALIZATION_RETRY_LOCK = threading.Lock()
 # DB 租约时长，与 API executing 6h 窗口对齐。
 _LEASE_SECONDS = 6 * 3600
 
@@ -1252,6 +1285,7 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
 def _update_run(  # pylint: disable=too-many-arguments,too-many-locals
     run_id: int,
     *,
+    task_id: int,
     status: str,
     finished_at: str,
     output_path: Optional[str] = None,
@@ -1293,11 +1327,20 @@ def _update_run(  # pylint: disable=too-many-arguments,too-many-locals
     if task_name is not None:
         assignments.append("task_name = ?")
         params.append(task_name)
-    params.append(run_id)
-    sql = f"UPDATE automation_run SET {', '.join(assignments)} WHERE id = ?"
+    params.extend((run_id, int(task_id)))
+    sql = (
+        f"UPDATE automation_run SET {', '.join(assignments)} "
+        "WHERE id = ? AND task_id = ? AND status = 'running'"
+    )
     try:
         with get_conn() as conn:
-            conn.execute(sql, params)
+            cur = conn.execute(sql, params)
+        if int(getattr(cur, "rowcount", 0) or 0) == 0:
+            logger.warning(
+                "stale automation finalization ignored run_id=%s task_id=%s",
+                run_id,
+                task_id,
+            )
     except Exception as exc:
         if status == SILENT_STATUS and _is_status_check_error(exc):
             fb_status, fb_error = _fallback_silent_status(status, error)
@@ -1308,7 +1351,13 @@ def _update_run(  # pylint: disable=too-many-arguments,too-many-locals
             params[0] = fb_status
             params[4] = fb_error
             with get_conn() as conn:
-                conn.execute(sql, params)
+                cur = conn.execute(sql, params)
+            if int(getattr(cur, "rowcount", 0) or 0) == 0:
+                logger.warning(
+                    "stale automation finalization ignored run_id=%s task_id=%s",
+                    run_id,
+                    task_id,
+                )
             return
         raise
 
@@ -1346,6 +1395,7 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
     if run_id:
         _update_run(
             run_id,
+            task_id=task_id,
             status=status,
             finished_at=finished_at,
             output_path=output_path,
@@ -1403,6 +1453,93 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
         }
     )
     return int(run_id)
+
+
+def _finalization_retry_path() -> Path:
+    root = Path(
+        getattr(config, "OBSERVABILITY_DIR", None)
+        or (config.SERVICE_DIR / "data" / "observability")
+    )
+    return root / "automation_finalization_retry.jsonl"
+
+
+def _enqueue_finalization_retry(payload: dict) -> None:
+    """Persist a DB-finalization compensation record without storing secrets."""
+    path = _finalization_retry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {**payload, "_queued_at": _now_text()}
+    line = json.dumps(record, ensure_ascii=False, default=str)
+    with _FINALIZATION_RETRY_LOCK:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
+
+def _finalize_run_safely(run_id: Optional[int], **payload) -> int:
+    """Retry a transient DB disconnect, then durably queue the final state."""
+    payload = {"run_id": run_id, **payload}
+    last_error: Exception | None = None
+    for attempt in range(1, 3):
+        try:
+            return _finalize_run(**payload)
+        except Exception as exc:  # noqa: BLE001 - terminal cleanup must not escape
+            last_error = exc
+            logger.warning(
+                "automation run finalization attempt failed run_id=%s attempt=%s/2: %s",
+                payload.get("run_id"),
+                attempt,
+                exc,
+            )
+            if attempt == 1:
+                time.sleep(0.05)
+    try:
+        _enqueue_finalization_retry(dict(payload))
+    except Exception:  # pragma: no cover - last-resort logging only
+        logger.exception(
+            "automation finalization retry persistence failed run_id=%s",
+            payload.get("run_id"),
+        )
+    else:
+        logger.error(
+            "automation finalization queued run_id=%s error=%s",
+            payload.get("run_id"),
+            last_error,
+        )
+    return int(payload.get("run_id") or 0)
+
+
+def _replay_finalization_retries() -> None:
+    """Replay the local compensation queue; retain only records still failing."""
+    path = _finalization_retry_path()
+    with _FINALIZATION_RETRY_LOCK:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            logger.warning("read automation finalization retry queue failed: %s", exc)
+            return
+        remaining: list[str] = []
+        for line in lines:
+            try:
+                payload = json.loads(line)
+                if not isinstance(payload, dict):
+                    raise ValueError("retry payload must be an object")
+                payload.pop("_queued_at", None)
+                _finalize_run(**payload)
+            except Exception as exc:  # noqa: BLE001 - keep for a later run
+                logger.warning("replay automation finalization failed: %s", exc)
+                remaining.append(line)
+        if remaining:
+            tmp = path.with_name(f".{path.name}.{threading.get_ident()}.tmp")
+            tmp.write_text("\n".join(remaining) + "\n", encoding="utf-8")
+            tmp.replace(path)
+        else:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def _executor_data_hint(*, has_snapshot: bool, fetch: str = "") -> str:
@@ -1734,16 +1871,17 @@ def _run_automation_task_unified(
     user_id: Optional[int] = None,
 ) -> dict:
     """统一执行入口：所有任务交给 scripts_runner 的单一管线。"""
-    if not try_acquire_task(task_id):
-        return {"skipped": True}
-    settle_stale_runs(task_id)
     started = _now_local()
     started_at = _now_text(started)
     uid = int(user_id) if user_id is not None else 0
     task = None
     task_name = None
     run_id: Optional[int] = None
+    if not try_acquire_task(task_id):
+        return {"skipped": True}
     try:
+        _replay_finalization_retries()
+        settle_stale_runs(task_id)
         from .scripts_runner import run_task_with_scripts
 
         task = _load_task(task_id)
@@ -1772,7 +1910,7 @@ def _run_automation_task_unified(
         )
     except Exception as exc:
         error = _summarize_error(f"执行异常: {exc}")
-        run_id = _finalize_run(
+        run_id = _finalize_run_safely(
             run_id,
             task_id=task_id,
             user_id=uid,

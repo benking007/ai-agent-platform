@@ -134,8 +134,8 @@ CHILD_GRACEFUL_FINALIZE_INSTRUCTION = (
     "结论写入 facts；evidence_path 必须引用已取得的 inputs/ 或 derived/tool_outputs/ 文件。"
     "保留已完成事实，未完成项写入 gaps/errors；即使证据不完整也必须返回当前最佳 result.json，禁止编造。"
 )
-CHILD_SOFT_TIMEOUT_SEC = 75.0
-CHILD_HARD_TIMEOUT_SEC = 90.0
+CHILD_SOFT_TIMEOUT_SEC = 150.0
+CHILD_HARD_TIMEOUT_SEC = 180.0
 # fin-data / 外部数据源连接级故障标记（用于上游不可达独立计数，不依赖结果签名）
 UPSTREAM_DOWN_MARKERS = (
     "fin-data 上游不可达",
@@ -152,11 +152,6 @@ EMPTY_RESULT_MARKERS = (
     "无数据",
 )
 EMPTY_RESULT_STREAK = 8
-# A 12-round child previously spent every round fetching and only then tried to
-# emit §5.1 JSON.  Six evidence rounds leave a dedicated model call for a
-# schema-valid result while still allowing broad public-company research.
-CHILD_EVIDENCE_ROUNDS_BEFORE_FINALIZE = 6
-
 _MARKDOWN_HEADING_RE = re.compile(r"(?m)^\s*#")
 _PLAN_TEXT_RE = re.compile(
     r"\b(?:Let me|I (?:will|need|should))\b|"
@@ -1822,6 +1817,9 @@ async def run_agent(
             )
         except (TypeError, ValueError, OverflowError):
             max_rounds = max(4, max_rounds)
+    # Reserve one model turn for the §5.1 result, while letting the evidence
+    # budget scale with the configured child round budget instead of a global 6.
+    child_evidence_round_limit = max(1, max_rounds - 1)
     timeout_fallback = 60.0
     if isinstance(automation_values, dict):
         try:
@@ -2518,8 +2516,7 @@ async def run_agent(
                 return await _finish_gracefully("signal_after_current_round")
             if (
                 role_key == "automation_child"
-                and max_rounds > CHILD_EVIDENCE_ROUNDS_BEFORE_FINALIZE
-                and completed_tool_rounds >= CHILD_EVIDENCE_ROUNDS_BEFORE_FINALIZE
+                and completed_tool_rounds >= child_evidence_round_limit
             ):
                 return await _finish_gracefully("evidence_round_budget")
             if live_round:

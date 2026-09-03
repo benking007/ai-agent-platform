@@ -459,7 +459,7 @@ class RunTaskWithScriptsTests(unittest.TestCase):
     @patch("app.automation_runner._load_task")
     @patch("app.scripts_runner.load_task_package")
     @patch("app.scripts_runner.run_script")
-    def test_harness_invalid_distill_does_not_write_artifact(
+    def test_harness_invalid_distill_writes_truthful_emergency_report(
         self,
         mock_script,
         mock_pkg,
@@ -482,16 +482,20 @@ class RunTaskWithScriptsTests(unittest.TestCase):
             {"ok": True, "answer": "让我继续获取数据后再给结论。", "error": ""},
             {"ok": True, "answer": "待补充", "error": ""},
         ]
+        mock_art.return_value = {"name": "partial.md", "path": "partial.md"}
 
         out = run_task_with_scripts(42, "schedule")
 
-        self.assertEqual(out["status"], "failed")
-        self.assertIn("产物无效", out["error"] or "")
+        self.assertEqual(out["status"], "success")
+        self.assertIsNone(out["error"])
+        self.assertIn("产物无效", out["warning"] or "")
         self.assertEqual(
             [c.kwargs.get("role") for c in mock_ask.call_args_list],
             ["executor", "distill"],
         )
-        mock_art.assert_not_called()
+        report = Path(out["manifest_path"]).parent / "final" / "report.md"
+        self.assertIn("emergency/partial", report.read_text(encoding="utf-8"))
+        mock_art.assert_called_once()
         mock_notify.assert_called_once()
 
     @patch("app.scripts_runner.write_artifact")
@@ -521,8 +525,38 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         self.assertEqual(out["status"], "silent")
         self.assertIsNone(out["output_name"])
         mock_notify.assert_not_called()
-        mock_art.assert_not_called()
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=18)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_unparseable_judge_contract_writes_emergency_partial_report(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        _mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        mock_task.return_value = _task()
+        mock_pkg.return_value = _pkg(self._tmpdir, judge=True)
+        mock_script.return_value = {"ok": True, "data": {"last": 30.0}}
+        mock_art.return_value = {"name": "judge-partial.md", "path": "judge-partial.md"}
+
+        out = run_task_with_scripts(42, "schedule")
+
+        self.assertEqual(out["status"], "success")
+        self.assertIn("判定结果无法解析", out["warning"] or "")
+        report = Path(out["manifest_path"]).parent / "final" / "report.md"
+        self.assertIn("部分结果", report.read_text(encoding="utf-8"))
         mock_ask.assert_not_called()
+        mock_art.assert_called_once()
+        mock_notify.assert_called_once()
 
     @patch("app.scripts_runner.write_artifact")
     @patch("app.automation_runner._notify_run_result")
@@ -747,6 +781,23 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
         mock_new.assert_called_once()
         self.assertEqual(mock_new.call_args[0][0], 9001)
         self.assertEqual(mock_new.call_args[0][1], "manual")
+
+    @patch("app.automation_runner.release_task")
+    @patch("app.automation_runner._finalize_run_safely", return_value=88)
+    @patch(
+        "app.automation_runner.settle_stale_runs",
+        side_effect=RuntimeError("db disconnected after lease"),
+    )
+    def test_post_lease_db_disconnect_finalizes_without_secondary_raise(
+        self, _settle, finalize, release
+    ):
+        out = run_automation_task(9004, "manual")
+
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["run_id"], 88)
+        self.assertIn("db disconnected", out["error"])
+        finalize.assert_called_once()
+        release.assert_called_once_with(9004)
 
     @patch("app.automation_runner.invoke_agent")
     @patch("app.automation_runner._notify_run_result")

@@ -59,11 +59,11 @@ class AutomationEngineConfig:
             # missing row starts with the orchestrator's shared 800s wall clock while
             # an already persisted ``wall_timeout_sec=600`` remains untouched.
             wall_timeout_sec=800.0,
-            token_budget_input=180_000,
+            token_budget_input=400_000,
             token_budget_output=24_000,
             orchestrator_rounds=3,
-            child_timeout_soft=75.0,
-            child_timeout_hard=90.0,
+            child_timeout_soft=150.0,
+            child_timeout_hard=180.0,
             final_reserve_sec=90.0,
             child_count=2,
             child_max_rounds=12,
@@ -259,7 +259,11 @@ def _load_document() -> AutomationConfigDocument:
         )
     except Exception:  # noqa: BLE001 - optional table must not stop automation
         logger.warning(
-            "automation_config unavailable; using env/config defaults",
+            "automation_config read failed; using production-aligned safe defaults "
+            "token_budget_input=%s child_timeout_soft=%ss child_timeout_hard=%ss",
+            defaults.token_budget_input,
+            f"{defaults.child_timeout_soft:g}",
+            f"{defaults.child_timeout_hard:g}",
             exc_info=True,
         )
         return AutomationConfigDocument(

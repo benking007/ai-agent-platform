@@ -168,6 +168,52 @@ def _validate_or_distill_report(
     return "", INVALID_REPORT_ERROR
 
 
+_INFRASTRUCTURE_FAILURE_MARKERS = (
+    "database",
+    "db ",
+    "mysql",
+    "no key",
+    "api key",
+    "unauthorized",
+    "llm down",
+    "timeout",
+    "超时",
+    "connection refused",
+    "disk",
+    "no space left",
+    "read-only file system",
+    "permission denied",
+    "产物写入失败",
+    "manifest 失败",
+    "数据库",
+    "磁盘",
+)
+
+
+def _is_infrastructure_failure(error: Any) -> bool:
+    value = str(error or "").strip().lower()
+    return bool(value) and any(
+        marker in value for marker in _INFRASTRUCTURE_FAILURE_MARKERS
+    )
+
+
+def _contract_emergency_report(reason: Any) -> str:
+    detail = re.sub(r"\s+", " ", str(reason or "模型输出契约未满足")).strip()[:500]
+    return (
+        "# 自动化分析报告（部分结果）\n\n"
+        "## 结论\n\n"
+        "本次执行已完成可用步骤，但模型输出未满足最终报告契约；系统未把过程文本或"
+        "不可解析内容冒充结论，以下仅记录执行状态与缺口。\n\n"
+        "## 已保留材料\n\n"
+        "本次 run 的输入、阶段结果与可用工具证据已保留在运行目录，可供后续复核。\n\n"
+        "## 数据缺口\n\n"
+        f"- {detail or '最终报告契约未满足'}。\n"
+        "- 当前没有足够的已验证结构化事实可安全形成完整结论。\n\n"
+        "## 风险说明\n\n"
+        "这是 emergency/partial 报告，不代表任务目标已完整达成，也不构成投资建议。"
+    )
+
+
 def tasks_root() -> Path:
     return Path(
         os.getenv("MYFUND_TASKS_ROOT", str(config.SERVICE_DIR / "data" / "tasks"))
@@ -1122,7 +1168,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     from .automation_runner import (
         INVALID_REPORT_ERROR,
         SILENT_STATUS,
-        _finalize_run,
+        _finalize_run_safely,
         _insert_run,
         _is_valid_report,
         _load_task,
@@ -1192,7 +1238,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     ) -> dict:
         nonlocal current_run_id
         finished_at = _now_text()
-        current_run_id = _finalize_run(
+        current_run_id = _finalize_run_safely(
             current_run_id,
             task_id=int(task_id),
             user_id=uid,
@@ -1309,12 +1355,18 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     ) -> dict:
         """统一 final gate 后写 final/report.md 并成功收尾。"""
         nonlocal charge_result, charge_prompt, charge_answer
-        nonlocal output_name, output_path, error
+        nonlocal output_name, output_path, error, obs_final_action
         content = _strip_leading_process_text(
             content, str((task or {}).get("task_type") or "")
         )
         if not _is_valid_report(content):
-            return _finish("failed", INVALID_REPORT_ERROR, notify=True)
+            content = _contract_emergency_report(INVALID_REPORT_ERROR)
+            warning = (
+                f"{warning}；{INVALID_REPORT_ERROR}"
+                if warning
+                else INVALID_REPORT_ERROR
+            )
+            obs_final_action = "finalize_partial"
         charge_result = result
         charge_prompt = prompt
         charge_answer = raw_content
@@ -1333,13 +1385,36 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             return _finish("failed", error, notify=True)
         return _finish("success", None, notify=True, warn=warning)
 
+    def _complete_contract_partial(
+        reason: Any,
+        *,
+        raw_content: str = "",
+        result: Optional[dict] = None,
+        prompt: str = "",
+        warning: Optional[str] = None,
+    ) -> dict:
+        nonlocal obs_final_action
+        detail = _summarize_error(str(reason or "模型输出契约未满足"))
+        combined_warning = f"{warning}；{detail}" if warning else detail
+        obs_final_action = "finalize_partial"
+        return _complete_report(
+            _contract_emergency_report(detail),
+            raw_content=raw_content,
+            result=result,
+            prompt=prompt,
+            warning=combined_warning,
+        )
+
     def _finish_from_executor(exec_out: dict, warning: str) -> dict:
         _absorb_obs(exec_out.get("result") if isinstance(exec_out, dict) else None)
         if not exec_out.get("ok"):
-            return _finish(
-                "failed",
-                str(exec_out.get("error") or error or "执行失败"),
-                notify=True,
+            executor_error = str(exec_out.get("error") or error or "执行失败")
+            if _is_infrastructure_failure(executor_error):
+                return _finish("failed", executor_error, notify=True)
+            return _complete_contract_partial(
+                executor_error,
+                result=(exec_out.get("result") if isinstance(exec_out, dict) else None),
+                warning=warning,
             )
         content = str(exec_out.get("content") or "").strip()
         return _complete_report(
@@ -1537,8 +1612,11 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     if judge_result is None and judge_config:
         from .automation_policy import ai_explain_on_fail, format_failed_notify
 
-        error = error or _summarize_error(f"判定结果无法解析: {judge_raw[:200]}")
-        warning = (error or "")[:500]
+        execution_error = error
+        contract_error = error or _summarize_error(
+            f"判定结果无法解析: {judge_raw[:200]}"
+        )
+        warning = (contract_error or "")[:500]
         obs_stage_failed = "judge"
         if ai_explain_on_fail(task, pkg):
             exec_out = _run_executor_after_judge_error(
@@ -1546,12 +1624,16 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 extra_prompt=extra_prompt,
                 pkg=pkg,
                 run_root=run_root,
-                judge_error=error,
+                judge_error=contract_error,
                 judge_raw=judge_raw,
                 uid=uid,
             )
             return _finish_from_executor(exec_out, warning)
-        return _finish("failed", format_failed_notify(error), notify=True)
+        if execution_error:
+            return _finish(
+                "failed", format_failed_notify(execution_error), notify=True
+            )
+        return _complete_contract_partial(contract_error)
     if judge_result is None:
         judge_result = {
             "continue": True,
@@ -1592,7 +1674,13 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     _absorb_obs(result)
     if not (result.get("ok") and result.get("answer")):
         error = _summarize_error(str(result.get("error") or "无 answer"))
-        return _finish("failed", error, notify=True)
+        if _is_infrastructure_failure(error):
+            return _finish("failed", error, notify=True)
+        return _complete_contract_partial(
+            error,
+            result=result,
+            prompt=prompt,
+        )
     raw_content = str(result["answer"])
     orchestration_warning = str(result.get("warning") or "").strip()
     if orchestration_warning:
@@ -1633,7 +1721,13 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         context=agent_context,
     )
     if report_error:
-        return _finish("failed", report_error, notify=True)
+        return _complete_contract_partial(
+            report_error,
+            raw_content=raw_content,
+            result=result,
+            prompt=prompt,
+            warning=run_warning,
+        )
     return _complete_report(
         content,
         raw_content=raw_content,

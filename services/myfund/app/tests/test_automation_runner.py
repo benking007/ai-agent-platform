@@ -13,7 +13,7 @@ import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -63,10 +63,16 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.agent_runtime import AgentError  # noqa: E402
 from app.automation import render_task_prompt  # noqa: E402
+from app.automation_orchestrator import _require_run_fence  # noqa: E402
 from app.automation_runner import (  # noqa: E402
+    _AutomationAgentTimeout,
     _distill_artifact,
+    _finalize_run_safely,
     _is_valid_report,
+    _replay_finalization_retries,
+    _run_async_sync_with_timeout,
     _strip_leading_process_text,
+    _update_run,
     _running,
     invoke_agent,
     release_task,
@@ -75,7 +81,7 @@ from app.automation_runner import (  # noqa: E402
 )
 from app.db import _migrate_automation_runtime, get_conn, init_db  # noqa: E402
 from app.main import app, cleanup_orphaned_automation_runs  # noqa: E402
-from app.scheduler import next_run_for  # noqa: E402
+from app.scheduler import _tick, next_run_for  # noqa: E402
 from app.tests import activate_created, post_automation_ready  # noqa: E402
 
 
@@ -303,6 +309,131 @@ class StartupCleanupTests(unittest.TestCase):
         self.assertIn("cleanup orphaned automation runs skipped", captured.output[0])
 
 
+class AutomationLifecycleSafetyTests(unittest.TestCase):
+    def test_outer_timeout_waits_for_cooperative_cleanup_and_revokes_fence(self):
+        cleanup_finished = threading.Event()
+        captured_context: list[dict] = []
+
+        async def slow(context):
+            captured_context.append(context)
+            try:
+                await asyncio.sleep(5)
+            finally:
+                cleanup_finished.set()
+
+        with self.assertRaises(_AutomationAgentTimeout):
+            _run_async_sync_with_timeout(
+                slow,
+                context={},
+                timeout_sec=0.01,
+                role_key="test",
+            )
+
+        self.assertTrue(cleanup_finished.wait(0.1))
+        self.assertFalse(captured_context[0]["_run_fence"].is_set())
+
+    def test_late_worker_cannot_write_after_timeout_fence_revocation(self):
+        release_worker = threading.Event()
+        worker_finished = threading.Event()
+        with tempfile.TemporaryDirectory(prefix="run-fence-") as tmpdir:
+            late_path = Path(tmpdir) / "late.json"
+
+            async def stubborn(context):
+                try:
+                    await asyncio.sleep(5)
+                except asyncio.CancelledError:
+                    await asyncio.to_thread(release_worker.wait, 1.0)
+                try:
+                    _require_run_fence(context)
+                    late_path.write_text("stale", encoding="utf-8")
+                finally:
+                    worker_finished.set()
+
+            with self.assertRaises(_AutomationAgentTimeout):
+                _run_async_sync_with_timeout(
+                    stubborn,
+                    context={},
+                    timeout_sec=0.01,
+                    role_key="late-writer-test",
+                )
+            release_worker.set()
+            self.assertTrue(worker_finished.wait(1.0))
+            self.assertFalse(late_path.exists())
+
+    def test_run_update_is_fenced_by_task_run_and_running_status(self):
+        cursor = MagicMock(rowcount=1)
+        conn = MagicMock()
+        conn.execute.return_value = cursor
+        manager = MagicMock()
+        manager.__enter__.return_value = conn
+        with patch("app.automation_runner.get_conn", return_value=manager):
+            _update_run(
+                12,
+                task_id=34,
+                status="success",
+                finished_at="2026-09-03 10:00:00",
+            )
+
+        sql, params = conn.execute.call_args.args
+        self.assertIn("id = ? AND task_id = ? AND status = 'running'", sql)
+        self.assertEqual(params[-2:], [12, 34])
+
+    def test_failed_db_finalization_is_queued_and_replayed(self):
+        with tempfile.TemporaryDirectory(prefix="finalize-retry-") as tmpdir:
+            payload = {
+                "task_id": 1,
+                "user_id": 2,
+                "status": "failed",
+                "trigger": "manual",
+                "started_at": "2026-09-03 10:00:00",
+                "finished_at": "2026-09-03 10:00:01",
+                "output_path": None,
+                "output_name": None,
+                "error": "db disconnected",
+            }
+            with (
+                patch("app.automation_runner.config.OBSERVABILITY_DIR", tmpdir),
+                patch(
+                    "app.automation_runner._finalize_run",
+                    side_effect=RuntimeError("db down"),
+                ),
+            ):
+                run_id = _finalize_run_safely(77, **payload)
+
+            queue = Path(tmpdir) / "automation_finalization_retry.jsonl"
+            self.assertEqual(run_id, 77)
+            self.assertTrue(queue.is_file())
+            self.assertIn('"status": "failed"', queue.read_text(encoding="utf-8"))
+
+            with (
+                patch("app.automation_runner.config.OBSERVABILITY_DIR", tmpdir),
+                patch("app.automation_runner._finalize_run", return_value=77) as replay,
+            ):
+                _replay_finalization_retries()
+            replay.assert_called_once()
+            self.assertFalse(queue.exists())
+
+    def test_scheduler_logs_each_gathered_task_exception(self):
+        due = [{"id": 11, "user_id": 1}, {"id": 12, "user_id": 2}]
+
+        def run_task(task_id, _trigger):
+            if task_id == 11:
+                raise RuntimeError("worker exploded")
+            return {"status": "success"}
+
+        with (
+            patch("app.build_service.expire_stale_builds"),
+            patch("app.automation_runner.collect_due_tasks", return_value=due),
+            patch("app.automation_runner.run_automation_task", side_effect=run_task),
+            self.assertLogs("myfund.scheduler", level="ERROR") as captured,
+        ):
+            asyncio.run(_tick())
+
+        logs = "\n".join(captured.output)
+        self.assertIn("task_id=11", logs)
+        self.assertIn("worker exploded", logs)
+
+
 class AutomationApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -504,7 +635,7 @@ class AutomationApiTests(unittest.TestCase):
         self.assertIn("超时", data["runs"][0]["error"] or "")
 
     @patch("app.automation_runner.invoke_agent")
-    def test_run_empty_answer_is_failed(self, mock_ask):
+    def test_run_empty_answer_becomes_emergency_partial_report(self, mock_ask):
         mock_ask.return_value = _fail_result("无 answer")
         created = self._create(name="空答案", task_type="W2_WATCH_REASON")
         res = self.client.post(
@@ -512,7 +643,10 @@ class AutomationApiTests(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 202, res.text)
         data = self._wait_task_runs(created["id"])
-        self.assertEqual(data["runs"][0]["status"], "failed")
+        row = data["runs"][0]
+        self.assertEqual(row["status"], "success")
+        self.assertIsNone(row["error"])
+        self.assertTrue(row["output_name"])
 
     def test_run_409_when_already_running(self):
         created = self._create(name="并发锁")
