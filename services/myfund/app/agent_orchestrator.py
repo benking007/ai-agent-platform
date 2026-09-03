@@ -212,6 +212,11 @@ def _forward_event(
         text=ev.text,
         icon=ev.icon,
         label=_prefixed_label(ev.label, prefix),
+        items=ev.items,
+        index=ev.index,
+        total=ev.total,
+        ts=ev.ts,
+        duration_ms=ev.duration_ms,
     )
     events.append(labeled)
     if on_event is None:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""自建 function-calling agent 循环。事件字段与 chat.py 解析对齐：kind / text / icon / label。"""
+"""自建 function-calling agent 循环。事件字段与 chat.py 解析对齐。"""
 from __future__ import annotations
 
 import asyncio
@@ -257,8 +257,17 @@ _IMAGE_MIME = {
 #   answer    → 显式非 reason（终答走 payload.answer）
 #   error     → 显式非 reason（门禁/运行失败）
 #   todo      → 显式非 reason（循环前计划快照）
-#   todo_step → 显式非 reason（仅本轮执行过工具时：index=进行中步 1-based，N+1=全完成；纯对话轮不发）
-EVENT_KINDS = ("thinking", "tool", "answer", "error", "todo", "todo_step")
+#   todo_step → 显式非 reason（仅本轮执行过工具且存在对应计划项时发送）
+#   todo_clear → 显式非 reason（清除已有计划；供编排器/前端协议使用）
+EVENT_KINDS = (
+    "thinking",
+    "tool",
+    "answer",
+    "error",
+    "todo",
+    "todo_step",
+    "todo_clear",
+)
 EventCallback = Callable[["AgentEvent"], Any]
 TODO_PLAN_SYSTEM = (
     "你是执行计划助手。根据用户请求产出 3-6 步简短执行计划。"
@@ -295,6 +304,9 @@ class AgentEvent:
     items: list | None = None
     index: int | None = None
     total: int | None = None
+    seq: int | None = None
+    ts: int = field(default_factory=lambda: int(time.time() * 1000))
+    duration_ms: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         payload = {
@@ -309,6 +321,11 @@ class AgentEvent:
             payload["index"] = self.index
         if self.total is not None:
             payload["total"] = self.total
+        if self.seq is not None:
+            payload["seq"] = self.seq
+        payload["ts"] = self.ts
+        if self.duration_ms is not None:
+            payload["durationMs"] = self.duration_ms
         return payload
 
 
@@ -1499,6 +1516,7 @@ def _emit(
     items: list | None = None,
     index: int | None = None,
     total: int | None = None,
+    duration_ms: int | None = None,
     on_event: EventCallback | None = None,
 ) -> None:
     ev = AgentEvent(
@@ -1509,6 +1527,7 @@ def _emit(
         items=items,
         index=index,
         total=total,
+        duration_ms=duration_ms,
     )
     events.append(ev)
     if on_event is None:
@@ -1525,10 +1544,17 @@ def _emit_todo_step(
     index: int,
     on_event: EventCallback | None = None,
 ) -> None:
-    """仅当本轮存在非空计划时发送 todo_step。调用方须保证无工具轮不发 N+1。"""
+    """仅发送能映射到真实计划项的 1-based todo_step。"""
     if not todo_items:
         return
     total = len(todo_items)
+    if index < 1 or index > total:
+        return
+    if any(
+        ev.kind == "todo_step" and ev.index == index and ev.total == total
+        for ev in reversed(events)
+    ):
+        return
     _emit(
         events,
         "todo_step",
@@ -2332,8 +2358,6 @@ async def run_agent(
         answer = _append_structured_emits(
             answer, {"_structured_emits": structured_emits}
         )
-        if tool_names and '{"ask_user"' not in (answer or ""):
-            _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
         _emit(events, "answer", answer, on_event=on_event)
         return _pack_result(answer, LOOP_GUARD_FINISH_REASON)
 
@@ -2532,8 +2556,6 @@ async def run_agent(
                         _clean_runtime_answer(last_final_candidate),
                         {"_structured_emits": structured_emits},
                     )
-                    if tool_names and '{"ask_user"' not in (answer or ""):
-                        _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
                     _emit(events, "answer", answer, on_event=on_event)
                     return _pack_result(answer, last_final_finish)
 
@@ -2621,6 +2643,7 @@ async def run_agent(
                     )
                     continue
                 tool_names.append(name)
+                tool_started_at = time.monotonic()
                 _observation_checkpoint(
                     context,
                     "tool_started",
@@ -2707,11 +2730,15 @@ async def run_agent(
                     result_previews[-1],
                     icon=icon,
                     label=name,
+                    duration_ms=max(
+                        0, round((time.monotonic() - tool_started_at) * 1000)
+                    ),
                     on_event=on_event,
                 )
                 if todo_items:
-                    k = min(len(tool_names), len(todo_items))
-                    _emit_todo_step(events, todo_items, k, on_event)
+                    _emit_todo_step(
+                        events, todo_items, len(tool_names), on_event
+                    )
                 message_result = _compact_series_json(result_text) or result_text
                 persistable = (
                     role_key in {"executor", "automation_child"}
@@ -2822,8 +2849,6 @@ async def run_agent(
                 _clean_runtime_answer(last_final_candidate),
                 {"_structured_emits": structured_emits},
             )
-            if tool_names and '{"ask_user"' not in (answer or ""):
-                _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
             _emit(events, "answer", answer, on_event=on_event)
             return _pack_result(answer, last_final_finish or "stop")
 
@@ -2854,8 +2879,6 @@ async def run_agent(
                     _clean_runtime_answer(last_final_candidate),
                     {"_structured_emits": structured_emits},
                 )
-                if tool_names and '{"ask_user"' not in (answer or ""):
-                    _emit_todo_step(events, todo_items, len(todo_items) + 1, on_event)
                 _emit(events, "answer", answer, on_event=on_event)
                 return _pack_result(answer, final_finish or "stop")
             detail = "轮次耗尽且未产出有效报告"

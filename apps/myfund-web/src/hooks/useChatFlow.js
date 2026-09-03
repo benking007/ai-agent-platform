@@ -3,7 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { chatApi, notifySessionsChanged, persistModel, readStoredModel } from '../api/client.js';
 import { normalizeSessionId, resolveSendSessionId, shouldApplyUrlSession } from '../lib/chatSession.js';
 import { shouldFailPollTimeout } from '../lib/chatPoll.js';
-import { eventsFromStatus } from '../lib/liveEvents.js';
+import { eventsFromStatus, mergeLiveEvents } from '../lib/liveEvents.js';
 import { mergeAskUser } from '../lib/askUser.js';
 import { isAutoMessage } from '../lib/autoConfirm.js';
 import { translate, useTranslation } from '../lib/i18n.js';
@@ -233,6 +233,7 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
   const pollJob = (jobId, pollGen) =>
     new Promise((resolve, reject) => {
       let ticks = 0;
+      let liveEvents = [];
       const finish = (status) => {
         if (pollCtlRef.current?.jobId === jobId) pollCtlRef.current = null;
         resolve(status);
@@ -268,7 +269,8 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
             return;
           }
           const live = eventsFromStatus(status);
-          if (live.length) setStatusLines(live);
+          liveEvents = mergeLiveEvents(liveEvents, live);
+          if (liveEvents.length) setStatusLines(liveEvents);
           if (status?.proposal_id || status?.clarification || status?.ask_user || status?.artifact) {
             setMessages((prev) => {
               const last = prev[prev.length - 1];
@@ -291,7 +293,13 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
           }
           notifySessionsChanged();
           if (TERMINAL_JOB.has(status?.status)) {
-            finish(status);
+            const terminalOnly = (Array.isArray(status.events) ? status.events : []).filter((ev) => (
+              ['proposal', 'clarification', 'ask_user', 'denied'].includes(ev?.kind || ev?.type)
+            ));
+            finish({
+              ...status,
+              events: [...liveEvents, ...terminalOnly],
+            });
             return;
           }
           if (shouldFailPollTimeout(ticks, MAX_POLL_TICKS, status?.status)) {

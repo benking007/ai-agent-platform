@@ -29,7 +29,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import config  # noqa: E402
 from app.agent_runtime import AgentEvent, AgentResult  # noqa: E402
-from app.chat import _extract_payload_from_log  # noqa: E402
+from app.chat import _extract_payload_from_log, _read_log_incremental  # noqa: E402
 from app.db import init_db  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -212,6 +212,76 @@ class ChatP3ApiTest(unittest.TestCase):
         self.assertEqual(status["answer"], long_answer)
         self.assertEqual(status["finish_reason"], "stop")
         self.assertEqual(status["tool_calls"], ["quote_a_realtime"])
+
+    def test_running_status_exposes_full_structured_events_beyond_log_tail(self):
+        with patch("app.agent_runtime.run_agent", side_effect=_fake_run_agent):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "检查运行态事件", "mode": "single"},
+            )
+        self.assertEqual(created.status_code, 202, created.text)
+        job_id = created.json()["job_id"]
+        self._poll_done(job_id)
+        events = [
+            {
+                "seq": 1,
+                "ts": 1_000,
+                "kind": "todo",
+                "text": "计划",
+                "items": ["查行情", "核对数据", "写结论"],
+            }
+        ]
+        events.extend(
+            {
+                "seq": i + 2,
+                "ts": 1_001 + i,
+                "kind": "tool",
+                "text": f"工具{i}-" + ("数" * 350),
+                "label": "mock",
+            }
+            for i in range(30)
+        )
+
+        async def running_status(_job_id):
+            return {"status": "running", "events": events, "log_path": None}
+
+        with patch("app.jobs.job_status", side_effect=running_status):
+            running = self.client.get(f"/api/chat/jobs/{job_id}", headers=self.headers)
+        self.assertEqual(running.status_code, 200, running.text)
+        body = running.json()
+        self.assertEqual(body["status"], "running")
+        self.assertEqual(len(body["events"]), 31)
+        self.assertEqual(body["events"][0]["kind"], "todo")
+        self.assertEqual(body["events"][0]["items"], ["查行情", "核对数据", "写结论"])
+        self.assertEqual([ev["seq"] for ev in body["events"]], list(range(1, 32)))
+        self.assertTrue(all(isinstance(ev["ts"], int) for ev in body["events"]))
+
+    def test_long_running_log_keeps_all_structured_events_outside_tail_window(self):
+        job_id = f"long-live-{time.time_ns()}"
+        log_path = Path(_tmpdir) / job_id / "log.txt"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        rows = ['[event] {"seq":1,"kind":"todo","text":"计划","items":["查行情","写结论"]}']
+        rows.extend(
+            '[event] '
+            + json.dumps(
+                {"seq": i + 2, "kind": "tool", "text": f"工具{i}-" + ("数" * 350)},
+                ensure_ascii=False,
+            )
+            for i in range(30)
+        )
+        log_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        self.assertGreater(log_path.stat().st_size, 8_000)
+
+        tail, events = _read_log_incremental(job_id, str(log_path))
+
+        self.assertLessEqual(len(tail), 8_000)
+        self.assertEqual(events[0]["kind"], "todo")
+        self.assertEqual(events[0]["items"], ["查行情", "写结论"])
+        self.assertEqual(len(events), 31)
+        for line in tail.splitlines():
+            if line.startswith("[event] "):
+                json.loads(line[len("[event] ") :])
 
     def test_legacy_log_parser_accepts_failed_terminal_object(self):
         parsed = _extract_payload_from_log(

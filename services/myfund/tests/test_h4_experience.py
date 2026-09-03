@@ -448,10 +448,13 @@ class TodoPlanTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIsNone(result.error)
         steps = [e for e in result.events if e.kind == "todo_step"]
-        self.assertEqual([e.index for e in steps], [1, 2, 4])
+        self.assertEqual([e.index for e in steps], [1, 2])
         self.assertTrue(all(e.total == 3 for e in steps))
+        self.assertTrue(all(1 <= e.index <= e.total for e in steps))
         self.assertEqual(steps[0].as_dict()["kind"], "todo_step")
         self.assertEqual(steps[0].as_dict()["index"], 1)
+        tool_events = [e for e in result.events if e.kind == "tool"]
+        self.assertTrue(all(isinstance(e.duration_ms, int) for e in tool_events))
         self.assertEqual(result.events[-1].kind, "answer")
         self.assertIn("todo", [e.kind for e in result.events])
         self.assertIn("todo_step", EVENT_KINDS)

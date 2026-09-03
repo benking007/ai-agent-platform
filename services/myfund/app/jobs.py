@@ -58,6 +58,8 @@ class JobHandle:
     proc: asyncio.subprocess.Process | None = field(default=None, repr=False)
     task: asyncio.Task[None] | None = field(default=None, repr=False)
     stopping: bool = False
+    # 协程任务可直接发布结构化运行事件，避免状态接口再从滚动日志反解析。
+    events: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
 
 CoroFactory = Callable[[JobHandle], Awaitable[int | JobOutcome]]
@@ -297,9 +299,17 @@ async def job_status(job_id: str) -> dict[str, Any]:
     if handle is not None:
         proc = handle.proc
         if proc is not None and proc.returncode is None:
-            return _status_dict("running", None, str(handle.log_path), pid=proc.pid)
+            return _status_dict(
+                "running",
+                None,
+                str(handle.log_path),
+                pid=proc.pid,
+                events=list(handle.events),
+            )
         if handle.task is not None and not handle.task.done():
-            return _status_dict("running", None, str(handle.log_path))
+            return _status_dict(
+                "running", None, str(handle.log_path), events=list(handle.events)
+            )
 
     disk = _read_status_file(job_id)
     if disk is None:

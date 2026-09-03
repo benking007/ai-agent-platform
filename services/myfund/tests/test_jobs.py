@@ -117,6 +117,29 @@ class TestJobs(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[event]", tail)
         self.assertIn("[jobs] exit 0", tail)
 
+    async def test_running_coro_status_exposes_structured_events(self):
+        job_id = "unit-coro-live-events"
+        ready = asyncio.Event()
+        release = asyncio.Event()
+
+        async def factory(handle):
+            handle.events.append(
+                {"seq": 1, "kind": "todo", "text": "计划", "items": ["A", "B"]}
+            )
+            ready.set()
+            await release.wait()
+            return 0
+
+        handle = spawn_coro_job(job_id, factory)
+        await asyncio.wait_for(ready.wait(), timeout=2)
+        running = await job_status(job_id)
+        self.assertEqual(running["status"], "running")
+        self.assertEqual(running["events"][0]["kind"], "todo")
+        self.assertEqual(running["events"][0]["items"], ["A", "B"])
+        release.set()
+        if handle.task is not None:
+            await asyncio.wait_for(handle.task, timeout=5)
+
     async def test_spawn_coro_job_persists_complete_structured_terminal_payload(self):
         job_id = "unit-coro-structured"
         long_answer = "终态正文-" + ("答" * 20_000)

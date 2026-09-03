@@ -386,6 +386,8 @@ class _CircuitBreaker:
 _breaker = _CircuitBreaker(config.CHAT_BREAKER_THRESHOLD, config.CHAT_BREAKER_COOLDOWN)
 _log_offsets: dict[str, int] = {}
 _log_buffers: dict[str, str] = {}
+_log_event_buffers: dict[str, list[dict]] = {}
+_log_line_remainders: dict[str, str] = {}
 _charged_jobs: set[str] = set()
 _log_io_lock = threading.Lock()
 _LOG_BUF_MAX_JOBS = 32
@@ -400,9 +402,14 @@ def _trim_log_buffers() -> None:
         for stale in list(_log_buffers)[:extra]:
             _log_buffers.pop(stale, None)
             _log_offsets.pop(stale, None)
+            _log_event_buffers.pop(stale, None)
+            _log_line_remainders.pop(stale, None)
     for job_id, text in list(_log_buffers.items()):
         if len(text) > _LOG_BUF_MAX_CHARS:
-            _log_buffers[job_id] = text[-_LOG_BUF_MAX_CHARS:]
+            tail = text[-_LOG_BUF_MAX_CHARS:]
+            line_start = tail.find("\n")
+            # 纯日志尾窗只保留完整行；结构化事件由 _log_event_buffers 独立保存。
+            _log_buffers[job_id] = tail[line_start + 1 :] if line_start >= 0 else ""
 
 
 def _safe_prompt_for_log(prompt: str) -> str:
@@ -455,28 +462,52 @@ def _release_user_chat_slot(user_id: int) -> None:
             _user_chat_slots[uid] = n - 1
 
 
-def _read_log_incremental(job_id: str, log_path: str) -> str:
-    """按上次 offset 只读新增字节，拼回完整缓冲供解析。"""
+def _ingest_log_event_lines(job_id: str, chunk: str) -> None:
+    """增量解析完整事件行；不让结构化事件随纯日志尾窗滑出。"""
+    pending = _log_line_remainders.get(job_id, "") + chunk
+    lines = pending.split("\n")
+    _log_line_remainders[job_id] = lines.pop()
+    events = _log_event_buffers.setdefault(job_id, [])
+    for line in lines:
+        ev = _parse_event_line(line.rstrip("\r"))
+        if ev:
+            _upsert_activity_event(events, ev)
+
+
+def _read_log_incremental(job_id: str, log_path: str) -> tuple[str, list[dict]]:
+    """增量读取日志，返回完整行尾窗与独立累积的结构化事件。"""
     with _log_io_lock:
         offset = _log_offsets.get(job_id, 0)
         try:
             size = os.path.getsize(log_path)
         except OSError:
-            return _log_buffers.get(job_id, "")
+            return (
+                _log_buffers.get(job_id, ""),
+                list(_log_event_buffers.get(job_id, [])),
+            )
         if size < offset:
             offset = 0
             _log_buffers[job_id] = ""
+            _log_event_buffers[job_id] = []
+            _log_line_remainders[job_id] = ""
         try:
             with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
                 fh.seek(offset)
                 chunk = fh.read()
                 _log_offsets[job_id] = fh.tell()
         except OSError:
-            return _log_buffers.get(job_id, "")
+            return (
+                _log_buffers.get(job_id, ""),
+                list(_log_event_buffers.get(job_id, [])),
+            )
         if chunk:
+            _ingest_log_event_lines(job_id, chunk)
             _log_buffers[job_id] = _log_buffers.get(job_id, "") + chunk
             _trim_log_buffers()
-        return _log_buffers.get(job_id, "")
+        return (
+            _log_buffers.get(job_id, ""),
+            list(_log_event_buffers.get(job_id, [])),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -556,9 +587,14 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     streamed_events: list[dict] = []
 
     def on_event(ev: AgentEvent) -> None:
-        streamed_events.append(
-            ev.as_dict() if hasattr(ev, "as_dict") else dict(ev or {})
-        )
+        seq = len(streamed_events) + 1
+        if hasattr(ev, "seq") and ev.seq is None:
+            ev.seq = seq
+        payload = ev.as_dict() if hasattr(ev, "as_dict") else dict(ev or {})
+        payload.setdefault("seq", seq)
+        payload.setdefault("ts", int(time.time() * 1000))
+        streamed_events.append(payload)
+        handle.events.append(dict(payload))
         _write_event_lines(handle.log_path, ev)
 
     max_attempts = max(1, int(config.CHAT_RETRY_MAX))
@@ -627,18 +663,12 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         except asyncio.TimeoutError:
             last_error = f"对话总墙钟超时（>{wall_timeout:g} 秒）"
             logger.warning("chat agent timeout job=%s", handle.job_id)
-            _write_event_lines(
-                handle.log_path,
-                AgentEvent(kind="error", text=last_error),
-            )
+            on_event(AgentEvent(kind="error", text=last_error))
             result = None
         except Exception as exc:
             last_error = str(exc)[:400]
             logger.exception("chat agent crashed job=%s", handle.job_id)
-            _write_event_lines(
-                handle.log_path,
-                AgentEvent(kind="error", text=last_error),
-            )
+            on_event(AgentEvent(kind="error", text=last_error))
             result = None
         if result is not None and not result.error:
             _append_log(
@@ -703,7 +733,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         "error": result.error or "",
         "model": runtime_key,
         "usage": result.usage,
-        "events": [e.as_dict() for e in result.events],
+        "events": streamed_events or [e.as_dict() for e in result.events],
         "tool_calls": result.tool_calls,
         "finish_reason": result.finish_reason,
     }
@@ -1459,7 +1489,10 @@ async def chat_job_status(
         key in meta
         for key in ("answer", "error", "finish_reason", "usage", "tool_calls")
     )
-    if structured_terminal:
+    if status == "running" and isinstance(meta.get("events"), list):
+        # 当前进程内任务直接返回 JobHandle 中的结构化事件；日志不是实时协议。
+        events = _compact_activity_events(meta["events"])
+    elif structured_terminal:
         answer = meta.get("answer") if isinstance(meta.get("answer"), str) else None
         terminal_error = (
             meta.get("error") if isinstance(meta.get("error"), str) else None
@@ -1483,10 +1516,14 @@ async def chat_job_status(
         )
     elif log_path and os.path.isfile(log_path):
         try:
-            full_log = _read_log_incremental(job_id, log_path)
+            full_log, buffered_events = _read_log_incremental(job_id, log_path)
             parsed = _extract_payload_from_log(full_log)
             answer = parsed.get("answer")
-            events = parsed.get("events") or []
+            events = (
+                _compact_activity_events(buffered_events)
+                if buffered_events
+                else parsed.get("events") or []
+            )
             job_model = parsed.get("model") or _extract_model_from_log(full_log)
             usage = parsed.get("usage")
             terminal_error = parsed.get("error")
@@ -2013,6 +2050,7 @@ def _is_reason_event(ev: dict) -> bool:
         "ask_user",
         "todo",
         "todo_step",
+        "todo_clear",
         "denied",
         "answer",
         "error",

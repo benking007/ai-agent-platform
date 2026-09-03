@@ -3,6 +3,7 @@ import { isPlaceholderReason, reasonTextsRelated } from '../traceEvents.js';
 export function keepLiveEvent(ev) {
   if (!ev) return false;
   const kind = ev.kind || ev.type;
+  if (kind === 'todo_clear') return true;
   if (kind === 'todo_step') return true;
   if (kind === 'todo' && ev.items?.length) return true;
   return Boolean(ev.text);
@@ -13,7 +14,10 @@ export function pickEventFields(obj) {
   const kind = obj.kind === 'op' || obj.kind === 'reason' ? obj.kind : obj.kind;
   const index = Number(obj.index);
   const total = Number(obj.total);
+  const seq = Number(obj.seq);
   return {
+    id: obj.id ?? obj.event_id,
+    seq: Number.isFinite(seq) && seq > 0 ? seq : undefined,
     kind,
     text: obj.text || obj.label || obj.message || obj.name || '',
     icon: obj.icon,
@@ -54,6 +58,10 @@ export function compactLiveEvents(list) {
       out.push(ev);
       continue;
     }
+    if (kind === 'todo_clear') {
+      out.push(ev);
+      continue;
+    }
     if (!ev.text && !(kind === 'todo' && ev.items?.length)) continue;
     const isReason = kind === 'reason' || kind === 'reflect' || kind === 'status' || !kind;
     if (isReason && isPlaceholderReason(ev.text)) continue;
@@ -70,6 +78,82 @@ export function compactLiveEvents(list) {
     out.push(ev);
   }
   return out;
+}
+
+function eventKindOf(ev) {
+  return ev?.kind || ev?.type || '';
+}
+
+function explicitEventKey(ev) {
+  if (ev?.id != null && String(ev.id)) return `id:${String(ev.id)}`;
+  const seq = Number(ev?.seq);
+  return Number.isFinite(seq) && seq > 0 ? `seq:${seq}` : '';
+}
+
+function fallbackEventKey(ev) {
+  return JSON.stringify([
+    eventKindOf(ev),
+    ev?.text || '',
+    ev?.label || '',
+    ev?.detail || '',
+    ev?.index ?? null,
+    ev?.total ?? null,
+    Array.isArray(ev?.items) ? ev.items : null,
+  ]);
+}
+
+function sameEvent(left, right) {
+  const leftKey = explicitEventKey(left);
+  const rightKey = explicitEventKey(right);
+  if (leftKey || rightKey) return Boolean(leftKey && leftKey === rightKey);
+  return fallbackEventKey(left) === fallbackEventKey(right);
+}
+
+function insertInSequence(events, ev) {
+  const seq = Number(ev?.seq);
+  if (!Number.isFinite(seq) || seq <= 0) return [...events, ev];
+  const at = events.findIndex((current) => {
+    const currentSeq = Number(current?.seq);
+    return Number.isFinite(currentSeq) && currentSeq > seq;
+  });
+  if (at < 0) return [...events, ev];
+  return [...events.slice(0, at), ev, ...events.slice(at)];
+}
+
+/**
+ * 合并轮询快照：有 id/seq 时稳定去重并按序插入，旧事件不会因服务端窗口变化消失。
+ * todo 在新 todo 替换或 todo_clear 到达前保持粘性。
+ */
+export function mergeLiveEvents(previous = [], incoming = []) {
+  let merged = Array.isArray(previous) ? previous.filter(Boolean) : [];
+  for (const ev of Array.isArray(incoming) ? incoming : []) {
+    if (!ev) continue;
+    const kind = eventKindOf(ev);
+    if (kind === 'todo_clear') {
+      merged = merged.filter((item) => !['todo', 'todo_step', 'todo_clear'].includes(eventKindOf(item)));
+      merged = insertInSequence(merged, ev);
+      continue;
+    }
+    if (kind === 'todo') {
+      const clear = [...merged].reverse().find((item) => eventKindOf(item) === 'todo_clear');
+      const clearSeq = Number(clear?.seq);
+      const todoSeq = Number(ev?.seq);
+      if (Number.isFinite(clearSeq) && (!Number.isFinite(todoSeq) || todoSeq <= clearSeq)) continue;
+
+      const samePlan = merged.findIndex((item) => eventKindOf(item) === 'todo' && sameEvent(item, ev));
+      if (samePlan < 0 && merged.some((item) => eventKindOf(item) === 'todo')) {
+        merged = merged.filter((item) => !['todo', 'todo_step', 'todo_clear'].includes(eventKindOf(item)));
+      }
+    }
+
+    const existing = merged.findIndex((item) => sameEvent(item, ev));
+    if (existing >= 0) {
+      merged = merged.map((item, index) => (index === existing ? { ...item, ...ev } : item));
+    } else {
+      merged = insertInSequence(merged, ev);
+    }
+  }
+  return merged;
 }
 
 export function eventsFromStatus(status) {

@@ -34,6 +34,7 @@ from app.agent_runtime import (  # noqa: E402
     TRUNCATED,
     AgentEvent,
     _classify_termination,
+    _emit_todo_step,
     _encode_image_part,
     extract_image_paths,
     run_agent,
@@ -85,18 +86,36 @@ class TestEventKinds(unittest.TestCase):
     def test_kind_set_and_chat_py_compat(self):
         self.assertEqual(
             set(EVENT_KINDS),
-            {"thinking", "tool", "answer", "error", "todo", "todo_step"},
+            {
+                "thinking",
+                "tool",
+                "answer",
+                "error",
+                "todo",
+                "todo_step",
+                "todo_clear",
+            },
         )
         # tool 被 chat.py 显式当成非 reason（工具活动）
         self.assertFalse(_is_reason_event({"kind": "tool", "text": "行情 00700"}))
         self.assertFalse(_is_reason_event({"kind": "todo", "text": '["查行情","写结论"]'}))
         self.assertFalse(_is_reason_event({"kind": "todo_step", "index": 1, "total": 3}))
+        self.assertFalse(_is_reason_event({"kind": "todo_clear"}))
         # thinking 有实质文本时走启发式，按思考处理
         self.assertTrue(
             _is_reason_event({"kind": "thinking", "text": "先查腾讯控股实时价格"})
         )
         self.assertFalse(_is_reason_event({"kind": "answer", "text": "终答内容足够长"}))
         self.assertFalse(_is_reason_event({"kind": "error", "text": "门禁拦截文案"}))
+
+    def test_todo_step_never_exceeds_real_plan_items(self):
+        events = []
+        items = ["查行情", "核对数据", "写结论"]
+        _emit_todo_step(events, items, 1)
+        _emit_todo_step(events, items, 3)
+        _emit_todo_step(events, items, 3)
+        _emit_todo_step(events, items, 4)
+        self.assertEqual([(ev.index, ev.total) for ev in events], [(1, 3), (3, 3)])
 
 
 class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
@@ -762,17 +781,18 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
 
 
 class TestAgentEventShape(unittest.TestCase):
-    def test_as_dict_four_fields(self):
+    def test_as_dict_includes_timestamp_and_optional_duration(self):
         ev = AgentEvent(kind="tool", text="preview", icon="📈", label="quote_hk_realtime")
-        self.assertEqual(
-            ev.as_dict(),
-            {
-                "kind": "tool",
-                "text": "preview",
-                "icon": "📈",
-                "label": "quote_hk_realtime",
-            },
-        )
+        payload = ev.as_dict()
+        self.assertEqual(payload["kind"], "tool")
+        self.assertEqual(payload["text"], "preview")
+        self.assertEqual(payload["icon"], "📈")
+        self.assertEqual(payload["label"], "quote_hk_realtime")
+        self.assertIsInstance(payload["ts"], int)
+        self.assertNotIn("durationMs", payload)
+
+        timed = AgentEvent(kind="tool", text="ok", duration_ms=125)
+        self.assertEqual(timed.as_dict()["durationMs"], 125)
 
     def test_run_agent_sync_twice_does_not_hit_closed_loop(self):
         async def fake_chat(_backend_key, _messages, **_kwargs):
