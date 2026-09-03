@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -317,6 +318,35 @@ class TestRunDeepResearch(unittest.IsolatedAsyncioTestCase):
         self.assertIn("数据校验提示：收入与净利数量级冲突", result.answer)
         self.assertTrue(result.answer.startswith("终稿数字"))
 
+    async def test_judge_timeout_keeps_completed_main_answer(self):
+        async def fake_run_agent(_backend, _prompt, **kwargs):
+            if kwargs.get("system_extra"):
+                return _agent_result("已完成的主报告")
+            return _agent_result("子研究结果")
+
+        async def slow_judge(*_args, **_kwargs):
+            await asyncio.sleep(1)
+            return _chat_resp('{"hit": true, "reason": "too late"}')
+
+        started = time.monotonic()
+        with (
+            patch(
+                "app.agent_orchestrator._decompose_subtasks",
+                return_value=DEFAULT_SUBTASKS[:2],
+            ),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_run_agent),
+            patch("app.agent_orchestrator.chat_completion", side_effect=slow_judge),
+        ):
+            result = await run_deep_research(
+                "pro",
+                "深度分析股票 600519",
+                context={"_hard_deadline_monotonic": started + 0.03},
+            )
+
+        self.assertEqual(result.answer, "已完成的主报告")
+        self.assertIsNone(result.error)
+        self.assertLess(time.monotonic() - started, 0.2)
+
 
 class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
     async def test_chat_job_routes_deep_and_simple(self):
@@ -365,9 +395,107 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
                 history=None,
             )
 
-        self.assertEqual(code1, 0)
-        self.assertEqual(code2, 0)
+        self.assertEqual(code1.exit_code, 0)
+        self.assertEqual(code2.exit_code, 0)
+        self.assertEqual(code1.payload["answer"], "deep-ok")
+        self.assertEqual(code2.payload["answer"], "single-ok")
         self.assertEqual(routed, ["deep", "single"])
+
+    async def test_chat_job_retries_transient_provider_error_only(self):
+        from app.chat import _run_chat_agent_job
+        from app.jobs import JobHandle
+
+        tmp = Path(tempfile.mkdtemp(prefix="h2-provider-retry-"))
+        handle = JobHandle(
+            job_id="myfund-dx-provider-retry",
+            log_path=tmp / "job.log",
+            status_path=tmp / "status.json",
+        )
+        attempts = []
+        contexts = []
+
+        async def fake_agent(*_args, **kwargs):
+            attempts.append(len(attempts) + 1)
+            contexts.append(kwargs["context"])
+            if len(attempts) == 1:
+                return AgentResult(
+                    answer="",
+                    error="LLMError 502: 上游不可达: connection reset",
+                    finish_reason="error",
+                )
+            return AgentResult(answer="retry-ok", usage=_usage(), finish_reason="stop")
+
+        async def no_wait(_seconds):
+            return None
+
+        with (
+            patch("app.agent_runtime.run_agent", side_effect=fake_agent),
+            patch("app.chat.asyncio.sleep", side_effect=no_wait),
+            patch("app.chat.config.CHAT_RETRY_MAX", 2),
+        ):
+            outcome = await _run_chat_agent_job(
+                handle,
+                message="查行情",
+                symbols=None,
+                model="flash",
+                persona=None,
+                user_id=None,
+                image_paths=None,
+                history=None,
+                mode="single",
+            )
+
+        self.assertEqual(attempts, [1, 2])
+        self.assertEqual(
+            contexts[0]["_hard_deadline_monotonic"],
+            contexts[1]["_hard_deadline_monotonic"],
+        )
+        self.assertEqual(
+            contexts[0]["_tool_deadline_monotonic"],
+            contexts[1]["_tool_deadline_monotonic"],
+        )
+        self.assertEqual(outcome.exit_code, 0)
+        self.assertEqual(outcome.payload["answer"], "retry-ok")
+
+    async def test_chat_job_does_not_retry_nontransient_protocol_400(self):
+        from app.chat import _run_chat_agent_job
+        from app.jobs import JobHandle
+
+        tmp = Path(tempfile.mkdtemp(prefix="h2-provider-no-retry-"))
+        handle = JobHandle(
+            job_id="myfund-dx-provider-no-retry",
+            log_path=tmp / "job.log",
+            status_path=tmp / "status.json",
+        )
+        attempts = []
+
+        async def fake_agent(*_args, **_kwargs):
+            attempts.append(len(attempts) + 1)
+            return AgentResult(
+                answer="",
+                error="LLMError 400: invalid protocol",
+                finish_reason="error",
+            )
+
+        with (
+            patch("app.agent_runtime.run_agent", side_effect=fake_agent),
+            patch("app.chat.config.CHAT_RETRY_MAX", 3),
+        ):
+            outcome = await _run_chat_agent_job(
+                handle,
+                message="查行情",
+                symbols=None,
+                model="flash",
+                persona=None,
+                user_id=None,
+                image_paths=None,
+                history=None,
+                mode="single",
+            )
+
+        self.assertEqual(attempts, [1])
+        self.assertEqual(outcome.exit_code, 1)
+        self.assertEqual(outcome.payload["error"], "LLMError 400: invalid protocol")
 
 
 if __name__ == "__main__":

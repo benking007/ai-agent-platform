@@ -29,6 +29,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import config  # noqa: E402
 from app.agent_runtime import AgentEvent, AgentResult  # noqa: E402
+from app.chat import _extract_payload_from_log  # noqa: E402
 from app.db import init_db  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -178,7 +179,53 @@ class ChatP3ApiTest(unittest.TestCase):
         self.assertEqual(created.status_code, 202, created.text)
         status = self._poll_done(created.json()["job_id"])
         self.assertEqual(status["status"], "failed")
+        self.assertEqual(status["error"], "上游超时")
+        self.assertEqual(status["finish_reason"], "error")
         self.assertTrue(status.get("log_tail"))
+
+        from app.db import get_chat_job, get_conn
+
+        with get_conn() as conn:
+            job = get_chat_job(conn, created.json()["job_id"])
+        self.assertEqual(job["error"], "上游超时")
+
+    def test_terminal_status_json_preserves_answer_larger_than_log_buffer(self):
+        long_answer = "完整终态-" + ("答" * 18_500)
+
+        async def long_result(_backend, _prompt, **kwargs):
+            result = _fake_result(long_answer)
+            on_event = kwargs.get("on_event")
+            if on_event:
+                for ev in result.events:
+                    on_event(ev)
+            return result
+
+        with patch("app.agent_runtime.run_agent", side_effect=long_result):
+            created = self.client.post(
+                "/api/chat",
+                headers=self.headers,
+                json={"message": "生成长报告"},
+            )
+
+        status = self._poll_done(created.json()["job_id"])
+        self.assertEqual(status["status"], "done")
+        self.assertEqual(status["answer"], long_answer)
+        self.assertEqual(status["finish_reason"], "stop")
+        self.assertEqual(status["tool_calls"], ["quote_a_realtime"])
+
+    def test_legacy_log_parser_accepts_failed_terminal_object(self):
+        parsed = _extract_payload_from_log(
+            '[event] {"kind":"error","text":"bad"}\n'
+            '{"ok":false,"answer":"","error":"真实错误","finish_reason":"error",'
+            '"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7},'
+            '"tool_calls":["etf_daily"]}\n'
+        )
+
+        self.assertEqual(parsed["error"], "真实错误")
+        self.assertEqual(parsed["finish_reason"], "error")
+        self.assertEqual(parsed["tool_calls"], ["etf_daily"])
+        self.assertEqual(parsed["usage"]["input_tokens"], 5)
+        self.assertEqual(parsed["usage"]["output_tokens"], 2)
 
     def test_input_gate_still_400(self):
         with patch("app.agent_runtime.run_agent") as mocked:

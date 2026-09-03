@@ -98,6 +98,14 @@ LIVE_TOOLS = frozenset(
         "ifund_nav",
     }
 )
+SLOW_DATA_TOOL_PREFIXES = (
+    "etf_",
+    "fund_",
+    "ifund_",
+    "research",
+    "announcement",
+    "fin_data_query",
+)
 DEDUP_PLACEHOLDER = (
     "[该工具同一参数已调用过，结果相同，勿重复调用；需要新数据请换参数]"
 )
@@ -125,6 +133,18 @@ TRUNCATED_OUTPUT_INSTRUCTION = (
 )
 CANCELLED_NOTICE = "[已取消] 墙钟超时，本轮剩余工具未执行。"
 GRACEFUL_STOP_NOTICE = "[停止派发] 已收到收尾信号，本轮不再执行新工具。"
+TOOL_TIMEOUT_NOTICE = (
+    "[工具超时] {name} 未在 {timeout:g} 秒内返回；"
+    "请跳过该数据源，基于已有信息作答并明确说明数据缺口。"
+)
+TOOL_BUDGET_FINALIZE_INSTRUCTION = (
+    "工具阶段预算已耗尽，现已禁用工具。请立即基于已有结果输出最终答案；"
+    "明确标注超时或缺失的数据，禁止编造，不要再描述计划或请求工具。"
+)
+TOOL_BUDGET_FALLBACK_ANSWER = (
+    "部分数据源调用超时，未能在本次时限内完成可靠核验。"
+    "请稍后重试，或缩小查询范围后再次提问。"
+)
 CHILD_GRACEFUL_FINALIZE_INSTRUCTION = (
     "这是最终一次模型调用，工具已经禁用。只输出一个合法 JSON 对象，不要解释、不要 "
     "markdown 围栏、不要继续计划或请求工具；回复的第一个字符必须是 {，最后一个字符必须是 }。"
@@ -713,6 +733,14 @@ def _message_chars(message: dict[str, Any]) -> int:
             total += len(json.dumps(tool_calls, ensure_ascii=False))
         except (TypeError, ValueError):
             total += len(str(tool_calls))
+    reasoning_content = message.get("reasoning_content")
+    if isinstance(reasoning_content, str):
+        total += len(reasoning_content)
+    elif reasoning_content is not None:
+        try:
+            total += len(json.dumps(reasoning_content, ensure_ascii=False))
+        except (TypeError, ValueError):
+            total += len(str(reasoning_content))
     return total
 
 
@@ -1485,6 +1513,46 @@ def _bounded_timeout(
     return min(values)
 
 
+def _tool_phase_timeout(context: dict | None, cap: float) -> float:
+    """工具/规划阶段同时受总墙钟与最终答案预留线约束。"""
+    values = [_bounded_timeout(context, cap, include_soft=False)]
+    tool_remaining = _deadline_remaining(context, "_tool_deadline_monotonic")
+    if tool_remaining is not None:
+        values.append(max(0.0, tool_remaining))
+    return min(values)
+
+
+def _tool_timeout_cap(context: dict | None, name: str) -> float:
+    """按工具类别读取可调上限；ETF/基金/研报等慢源使用 slow 档。"""
+    key = (
+        "_slow_tool_timeout_sec"
+        if str(name).startswith(SLOW_DATA_TOOL_PREFIXES)
+        else "_tool_timeout_sec"
+    )
+    fallback = 60.0 if key == "_slow_tool_timeout_sec" else 30.0
+    try:
+        return max(0.1, float((context or {}).get(key, fallback)))
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
+def _tool_phase_expired(context: dict | None) -> bool:
+    remaining = _deadline_remaining(context, "_tool_deadline_monotonic")
+    return remaining is not None and remaining <= 0
+
+
+def _tool_timeout_policy_enabled(context: dict | None) -> bool:
+    """仅 chat 显式注入策略时启用，避免改变自动化等共享调用方语义。"""
+    return isinstance(context, dict) and any(
+        key in context
+        for key in (
+            "_tool_deadline_monotonic",
+            "_tool_timeout_sec",
+            "_slow_tool_timeout_sec",
+        )
+    )
+
+
 def _observation_checkpoint(context: dict | None, event: str, **payload: Any) -> None:
     sink = (context or {}).get("_observation_sink")
     if sink is None:
@@ -2160,7 +2228,30 @@ async def run_agent(
     try:
         bound_task = _bind_agent_task(context)
         if role_key == "invest":
-            planned = await plan_todo_items(user_prompt)
+            if _tool_timeout_policy_enabled(context):
+                planning_cap = _tool_timeout_cap(context, "planning")
+                try:
+                    planning_cap = max(
+                        0.1,
+                        float(
+                            (context or {}).get(
+                                "_planning_timeout_sec", planning_cap
+                            )
+                        ),
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    pass
+                try:
+                    planned = await _await_registered(
+                        plan_todo_items(user_prompt),
+                        timeout=_tool_phase_timeout(context, planning_cap),
+                        context=context,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning("todo planning timed out role=%s", role_key)
+                    planned = None
+            else:
+                planned = await plan_todo_items(user_prompt)
             if planned:
                 todo_items = planned
                 _emit(
@@ -2182,6 +2273,26 @@ async def run_agent(
 
                 if get_balance(int(uid)) <= 0:
                     return _fail("点数不足，已中止", "points")
+            if role_key != "automation_child" and _tool_phase_expired(context):
+                finalization_attempted = True
+                kind, final_content, final_finish, final_error = (
+                    await _run_finalization_round(TOOL_BUDGET_FINALIZE_INSTRUCTION)
+                )
+                if (
+                    kind == FINAL
+                    and final_content
+                    and not _is_plan_like_content(final_content)
+                ):
+                    answer = _clean_runtime_answer(final_content)
+                    _emit(events, "answer", answer, on_event=on_event)
+                    return _pack_result(answer, final_finish or "tool_budget")
+                logger.warning(
+                    "tool budget finalization degraded role=%s reason=%s",
+                    role_key,
+                    final_error or final_finish or kind,
+                )
+                _emit(events, "answer", TOOL_BUDGET_FALLBACK_ANSWER, on_event=on_event)
+                return _pack_result(TOOL_BUDGET_FALLBACK_ANSWER, "tool_budget_partial")
             _manage_run_context()
             llm_started = time.monotonic()
             round_timeout = _bounded_timeout(
@@ -2358,6 +2469,11 @@ async def run_agent(
                     "role": "assistant",
                     "content": last_content or None,
                     "tool_calls": openai_calls,
+                    **(
+                        {"reasoning_content": resp["reasoning_content"]}
+                        if "reasoning_content" in resp
+                        else {}
+                    ),
                 }
             )
             result_previews: list[str] = []
@@ -2424,9 +2540,37 @@ async def run_agent(
                         )
                         return _fail("子 Agent 工具调用达到硬截止", "hard_timeout")
                 else:
-                    result_text, icon = await _run_handler(
-                        name, call["_args"], tools_allowlist, context
-                    )
+                    if _tool_timeout_policy_enabled(context):
+                        tool_cap = _tool_timeout_cap(context, name)
+                        tool_timeout = _tool_phase_timeout(context, tool_cap)
+                        try:
+                            result_text, icon = await _await_registered(
+                                _run_handler(
+                                    name,
+                                    call["_args"],
+                                    tools_allowlist,
+                                    context,
+                                ),
+                                timeout=tool_timeout,
+                                context=context,
+                            )
+                        except asyncio.TimeoutError:
+                            _observation_checkpoint(
+                                context,
+                                "tool_timeout",
+                                round=_round + 1,
+                                name=name,
+                            )
+                            result_text = TOOL_TIMEOUT_NOTICE.format(
+                                name=name,
+                                timeout=max(0.0, tool_timeout),
+                            )
+                            spec = TOOL_REGISTRY.get(name)
+                            icon = (spec.icon or None) if spec is not None else None
+                    else:
+                        result_text, icon = await _run_handler(
+                            name, call["_args"], tools_allowlist, context
+                        )
                 _observation_checkpoint(
                     context,
                     "tool_completed",

@@ -506,7 +506,7 @@ def _unify_response(
     if not isinstance(choice, dict):
         choice = {}
     message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
-    return {
+    unified = {
         "content": _extract_content(message),
         "usage": _extract_usage(payload),
         "finish_reason": choice.get("finish_reason"),
@@ -514,6 +514,12 @@ def _unify_response(
         "model": row["backend"],
         "key": row["key"],
     }
+    # DeepSeek thinking + tool-calling protocol requires the assistant's
+    # reasoning_content to be replayed unchanged with that tool-call message.
+    # Keep presence semantics (absent vs. null/empty) instead of normalizing it.
+    if "reasoning_content" in message:
+        unified["reasoning_content"] = message["reasoning_content"]
+    return unified
 
 
 def _raise_http_error(status_code: int, payload: Any, text: str) -> None:

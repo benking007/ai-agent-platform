@@ -3,7 +3,7 @@
 
 目录：{MYFUND_JOB_DATA_DIR}/{job_id}/
   log.txt      追加日志
-  status.json  running / done / failed + exit_code
+  status.json  running / done / failed + exit_code + 可选结构化业务终态
 """
 from __future__ import annotations
 
@@ -13,15 +13,13 @@ import logging
 import os
 import re
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 from . import config
-
-CoroFactory = Callable[["JobHandle"], Awaitable[int]]
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +33,23 @@ class JobError(Exception):
     """job_id 非法、命令为空、或同 id 任务仍在运行。"""
 
 
+class JobOutcome(int):
+    """兼容整数退出码的结构化终态；payload 会原子写入 status.json。"""
+
+    payload: dict[str, Any]
+
+    def __new__(
+        cls, exit_code: int, payload: dict[str, Any] | None = None
+    ) -> "JobOutcome":
+        outcome = super().__new__(cls, int(exit_code))
+        outcome.payload = dict(payload or {})
+        return outcome
+
+    @property
+    def exit_code(self) -> int:
+        return int(self)
+
+
 @dataclass
 class JobHandle:
     job_id: str
@@ -43,6 +58,9 @@ class JobHandle:
     proc: asyncio.subprocess.Process | None = field(default=None, repr=False)
     task: asyncio.Task[None] | None = field(default=None, repr=False)
     stopping: bool = False
+
+
+CoroFactory = Callable[[JobHandle], Awaitable[int | JobOutcome]]
 
 
 def _jobs_root() -> Path:
@@ -82,7 +100,10 @@ def _write_status(
         "updated_at": _now_iso(),
     }
     if extra:
-        payload.update(extra)
+        reserved = {"status", "exit_code", "log_path", "pid", "updated_at"}
+        payload.update(
+            {key: value for key, value in extra.items() if key not in reserved}
+        )
     path = job_dir / "status.json"
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -206,12 +227,16 @@ def spawn_job(job_id: str, cmd: list[str]) -> JobHandle:
 async def _supervise_coro(handle: JobHandle, factory: CoroFactory) -> None:
     try:
         _write_status(handle.job_id, "running", None)
-        exit_code = await factory(handle)
-        if not isinstance(exit_code, int):
-            exit_code = 0
+        outcome = await factory(handle)
+        if isinstance(outcome, JobOutcome):
+            exit_code = int(outcome.exit_code)
+            terminal_payload = dict(outcome.payload)
+        else:
+            exit_code = outcome if isinstance(outcome, int) else 0
+            terminal_payload = {}
         final = "done" if exit_code == 0 else "failed"
         _append_log(handle.log_path, f"[jobs] exit {exit_code}")
-        _write_status(handle.job_id, final, exit_code)
+        _write_status(handle.job_id, final, exit_code, extra=terminal_payload)
     except asyncio.CancelledError:
         _append_log(handle.log_path, "[jobs] cancelled")
         _write_status(handle.job_id, "stopped", -1, extra={"error": "cancelled"})
@@ -228,7 +253,7 @@ async def _supervise_coro(handle: JobHandle, factory: CoroFactory) -> None:
 def spawn_coro_job(job_id: str, factory: CoroFactory) -> JobHandle:
     """在当前事件循环里注册协程任务，立即返回 JobHandle。
 
-    ``factory(handle) -> awaitable[int]``，返回值当作 exit_code（0=done）。
+    ``factory(handle)`` 可返回 exit_code，或带终态 payload 的 ``JobOutcome``。
     日志与 status.json 约定与 ``spawn_job`` 相同。
     """
     job_id = _validate_job_id(job_id)
@@ -285,11 +310,17 @@ async def job_status(job_id: str) -> dict[str, Any]:
     status = str(disk.get("status") or "running")
     if status not in {"running", "done", "failed", "stopped"}:
         status = "running"
+    extra = {
+        key: value
+        for key, value in disk.items()
+        if key not in {"status", "exit_code", "log_path", "pid"}
+    }
     return _status_dict(
         status,
         disk.get("exit_code"),
         disk.get("log_path") or log_path,
         pid=disk.get("pid"),
+        **extra,
     )
 
 

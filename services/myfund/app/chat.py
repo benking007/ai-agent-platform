@@ -44,6 +44,7 @@ from .db import (
     get_latest_chat_job,
     insert_chat_job,
 )
+from .jobs import JobOutcome
 from .points import get_balance, normalize_usage
 from .session_store import default_store
 from .uploads import (
@@ -413,6 +414,26 @@ def _safe_prompt_for_log(prompt: str) -> str:
     return text
 
 
+_RETRYABLE_AGENT_ERROR_RE = re.compile(
+    r"LLMError\s+(?:502|503|504)\b|请求超时|上游不可达|"
+    r"connection(?: refused| reset| error)?|readtimeout",
+    re.IGNORECASE,
+)
+
+
+def _is_retryable_agent_failure(result: Any) -> bool:
+    """只重试瞬态 provider/网络故障；400 协议错误与配置错误立即失败。"""
+    if result is None:
+        return True
+    finish_reason = str(getattr(result, "finish_reason", "") or "").lower()
+    error = str(getattr(result, "error", "") or "")
+    if any(marker in error for marker in ("未配置", "未找到", "已禁用")):
+        return False
+    if finish_reason == "llm_timeout":
+        return True
+    return bool(_RETRYABLE_AGENT_ERROR_RE.search(error))
+
+
 def _try_acquire_user_chat_slot(user_id: int) -> bool:
     cap = max(1, int(config.CHAT_MAX_CONCURRENT_JOBS))
     uid = int(user_id)
@@ -505,7 +526,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     mode: Optional[str] = None,
     auto_task: bool = False,
     auto_meta: Optional[dict] = None,
-) -> int:
+) -> JobOutcome:
     from .agent_orchestrator import run_deep_research, should_deep_research
     from .agent_prompts import AUTO_TASK_HINT
     from .agent_runtime import AgentEvent, run_agent
@@ -532,11 +553,24 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     _append_log(handle.log_path, f"[myfund] mode: {effective_mode}")
     _append_log(handle.log_path, f"prompt: {_safe_prompt_for_log(prompt)}")
 
+    streamed_events: list[dict] = []
+
     def on_event(ev: AgentEvent) -> None:
+        streamed_events.append(
+            ev.as_dict() if hasattr(ev, "as_dict") else dict(ev or {})
+        )
         _write_event_lines(handle.log_path, ev)
 
     max_attempts = max(1, int(config.CHAT_RETRY_MAX))
     backoff = max(1, int(config.CHAT_RETRY_BASE_BACKOFF))
+    wall_timeout = max(1.0, float(config.CHAT_AGENT_TIMEOUT_SEC))
+    final_reserve = min(
+        max(1.0, float(config.CHAT_FINAL_RESERVE_SEC)),
+        max(1.0, wall_timeout - 1.0),
+    )
+    started_at = time.monotonic()
+    hard_deadline = started_at + wall_timeout
+    tool_deadline = hard_deadline - final_reserve
     result = None
     last_error = ""
     for attempt in range(1, max_attempts + 1):
@@ -545,8 +579,22 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             f"[myfund] attempt {attempt}/{max_attempts} starting",
         )
         try:
-            ctx = {"user_id": user_id} if user_id is not None else None
-            timeout_sec = max(1.0, float(config.CHAT_AGENT_TIMEOUT_SEC))
+            remaining = hard_deadline - time.monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError
+            ctx = {
+                "_hard_deadline_monotonic": hard_deadline - 0.25,
+                "_tool_deadline_monotonic": tool_deadline,
+                "_planning_timeout_sec": max(
+                    0.1, float(config.CHAT_PLAN_TIMEOUT_SEC)
+                ),
+                "_tool_timeout_sec": max(0.1, float(config.CHAT_TOOL_TIMEOUT_SEC)),
+                "_slow_tool_timeout_sec": max(
+                    0.1, float(config.CHAT_SLOW_TOOL_TIMEOUT_SEC)
+                ),
+            }
+            if user_id is not None:
+                ctx["user_id"] = user_id
             if deep:
                 result = await asyncio.wait_for(
                     run_deep_research(
@@ -559,7 +607,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                         symbols=symbols,
                         on_event=on_event,
                     ),
-                    timeout=timeout_sec,
+                    timeout=remaining,
                 )
             else:
                 agent_kwargs = {
@@ -574,10 +622,10 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 }
                 result = await asyncio.wait_for(
                     run_agent(runtime_key, prompt, **agent_kwargs),
-                    timeout=timeout_sec,
+                    timeout=remaining,
                 )
         except asyncio.TimeoutError:
-            last_error = "agent timeout"
+            last_error = f"对话总墙钟超时（>{wall_timeout:g} 秒）"
             logger.warning("chat agent timeout job=%s", handle.job_id)
             _write_event_lines(
                 handle.log_path,
@@ -600,19 +648,20 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             break
         reason = (result.error if result is not None else last_error) or "unknown"
         if result is not None:
-            # 运行时已收口的失败（门禁 / LLMError）不再重试，只对未捕获崩溃重投。
             if result.finish_reason == "gate":
                 _append_log(handle.log_path, f"[myfund] gate denied: {reason}")
-            else:
-                _append_log(
-                    handle.log_path,
-                    f"[myfund] attempt {attempt}/{max_attempts} failed, reason: {reason}",
-                )
-            break
-        _append_log(
-            handle.log_path,
-            f"[myfund] attempt {attempt}/{max_attempts} failed, reason: {reason}",
-        )
+                break
+            _append_log(
+                handle.log_path,
+                f"[myfund] attempt {attempt}/{max_attempts} failed, reason: {reason}",
+            )
+            if not _is_retryable_agent_failure(result):
+                break
+        else:
+            _append_log(
+                handle.log_path,
+                f"[myfund] attempt {attempt}/{max_attempts} failed, reason: {reason}",
+            )
         if attempt >= max_attempts:
             _append_log(handle.log_path, "[myfund] all attempts exhausted, final status: failed")
             break
@@ -620,12 +669,33 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             handle.log_path,
             f"[myfund] retry attempt {attempt + 1} in {backoff}s (exponential backoff)",
         )
-        await asyncio.sleep(backoff)
+        remaining = hard_deadline - time.monotonic()
+        if remaining <= 0:
+            last_error = f"对话总墙钟超时（>{wall_timeout:g} 秒）"
+            break
+        await asyncio.sleep(min(float(backoff), remaining))
         backoff *= 2
 
     if result is None:
-        _append_log(handle.log_path, f"[jobs] failed: {last_error or 'agent crashed'}")
-        return 1
+        terminal_error = last_error or "agent crashed"
+        _append_log(handle.log_path, f"[jobs] failed: {terminal_error}")
+        return JobOutcome(
+            exit_code=1,
+            payload={
+                "ok": False,
+                "answer": "",
+                "error": terminal_error,
+                "model": runtime_key,
+                "usage": {},
+                "events": streamed_events,
+                "tool_calls": [],
+                "finish_reason": (
+                    "timeout"
+                    if "timeout" in terminal_error.lower() or "超时" in terminal_error
+                    else "error"
+                ),
+            },
+        )
 
     payload = {
         "ok": not bool(result.error) and bool(result.answer),
@@ -645,9 +715,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         schedule_turn_distill(
             user_id, message, result.answer or "", source=handle.job_id
         )
-    if result.error and not result.answer:
-        return 1
-    return 0
+    return JobOutcome(exit_code=1 if result.error else 0, payload=payload)
 
 
 def start_chat_job(
@@ -1372,14 +1440,6 @@ async def chat_job_status(
                     _breaker.record_failure(user["id"])
                 elif status == "done":
                     _breaker.record_success(user["id"])
-            finish_chat_job(
-                conn,
-                job_id,
-                status,
-                result=None,
-                error=None if status == "done" else "failed",
-            )
-
     first_done = bool(
         status == "done"
         and session_status != "done"
@@ -1392,7 +1452,36 @@ async def chat_job_status(
     events = []
     job_model = None
     usage = None
-    if log_path and os.path.isfile(log_path):
+    terminal_error = None
+    finish_reason = None
+    tool_calls = []
+    structured_terminal = status in ("done", "failed", "stopped") and any(
+        key in meta
+        for key in ("answer", "error", "finish_reason", "usage", "tool_calls")
+    )
+    if structured_terminal:
+        answer = meta.get("answer") if isinstance(meta.get("answer"), str) else None
+        terminal_error = (
+            meta.get("error") if isinstance(meta.get("error"), str) else None
+        )
+        events = (
+            _compact_activity_events(meta.get("events"))
+            if isinstance(meta.get("events"), list)
+            else []
+        )
+        job_model = meta.get("model") if isinstance(meta.get("model"), str) else None
+        usage = normalize_usage(meta.get("usage"))
+        finish_reason = (
+            meta.get("finish_reason")
+            if isinstance(meta.get("finish_reason"), str)
+            else None
+        )
+        tool_calls = (
+            meta.get("tool_calls")
+            if isinstance(meta.get("tool_calls"), list)
+            else []
+        )
+    elif log_path and os.path.isfile(log_path):
         try:
             full_log = _read_log_incremental(job_id, log_path)
             parsed = _extract_payload_from_log(full_log)
@@ -1400,6 +1489,9 @@ async def chat_job_status(
             events = parsed.get("events") or []
             job_model = parsed.get("model") or _extract_model_from_log(full_log)
             usage = parsed.get("usage")
+            terminal_error = parsed.get("error")
+            finish_reason = parsed.get("finish_reason")
+            tool_calls = parsed.get("tool_calls") or []
         except OSError:
             pass
 
@@ -1516,7 +1608,7 @@ async def chat_job_status(
 
     persist_content = display_answer or ""
     if status == "failed" and not persist_content:
-        persist_content = "诊断失败：任务未成功完成。"
+        persist_content = f"诊断失败：{terminal_error or '任务未成功完成。'}"
     if status in ("done", "failed") and (persist_content or events or clarification):
         _persist_assistant_if_needed(
             session_id,
@@ -1531,7 +1623,7 @@ async def chat_job_status(
                 job_id,
                 status,
                 result=display_answer,
-                error=None if status == "done" else (persist_content or status),
+                error=None if status == "done" else (terminal_error or status),
             )
 
     payload = {
@@ -1542,6 +1634,14 @@ async def chat_job_status(
         "answer": display_answer,
         "events": events,
     }
+    if terminal_error:
+        payload["error"] = terminal_error
+    if finish_reason:
+        payload["finish_reason"] = finish_reason
+    if tool_calls:
+        payload["tool_calls"] = tool_calls
+    if usage is not None:
+        payload["usage"] = usage
     if job_model:
         payload["model"] = job_model
     if clarification:
@@ -2008,7 +2108,7 @@ def _extract_model_from_log(log_text: str) -> Optional[str]:
 
 
 def _extract_payload_from_log(log_text: str) -> dict:
-    """从 jobs 日志中提取最后一次 {"ok":true,"answer":...} 及 events。
+    """从旧 jobs 日志中提取最后一个成功或失败终态对象及 events。
 
     实时阶段：解析 [event] JSON，过滤占位思考，合并连续前缀重复。
     终态：若有完整 payload.events，以其为准再压一遍。
@@ -2017,6 +2117,9 @@ def _extract_payload_from_log(log_text: str) -> dict:
     events: list = []
     model = _extract_model_from_log(log_text)
     usage = None
+    error = None
+    finish_reason = None
+    tool_calls = []
     for line in (log_text or "").splitlines():
         raw = line.strip()
         if raw.startswith("[event] "):
@@ -2030,15 +2133,18 @@ def _extract_payload_from_log(log_text: str) -> dict:
             obj = json.loads(raw)
         except ValueError:
             continue
-        if (
-            isinstance(obj, dict)
-            and obj.get("ok") is True
-            and isinstance(obj.get("answer"), str)
-        ):
-            answer = obj["answer"]
+        if isinstance(obj, dict) and isinstance(obj.get("ok"), bool):
+            if isinstance(obj.get("answer"), str):
+                answer = obj["answer"]
+            if isinstance(obj.get("error"), str):
+                error = obj["error"]
             if isinstance(obj.get("events"), list):
                 events = _compact_activity_events(obj["events"])
             usage = normalize_usage(obj.get("usage"))
+            if isinstance(obj.get("finish_reason"), str):
+                finish_reason = obj["finish_reason"]
+            if isinstance(obj.get("tool_calls"), list):
+                tool_calls = obj["tool_calls"]
             alias = obj.get("model")
             if isinstance(alias, str) and alias.strip() and len(alias) <= 64:
                 model = alias.strip()
@@ -2047,6 +2153,9 @@ def _extract_payload_from_log(log_text: str) -> dict:
         "events": _compact_activity_events(events),
         "model": model,
         "usage": usage,
+        "error": error,
+        "finish_reason": finish_reason,
+        "tool_calls": tool_calls,
     }
 
 

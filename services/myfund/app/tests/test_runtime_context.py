@@ -265,6 +265,30 @@ class TestManageContextDirect(unittest.TestCase):
         self.assertEqual(name, "latest_only_tool")
         _assert_legal_tool_sequence(self, messages)
 
+    def test_compression_drops_old_protocol_round_but_preserves_latest_reasoning(self):
+        messages = _base_messages()
+        old = _assistant_tools("old", "watchlist_list", {"user_id": 1})
+        old["reasoning_content"] = "OLD-REASON-" + ("R" * 1_000)
+        messages.extend([old, _tool_msg("old", "OLD-" + ("O" * 90_000))])
+        latest = _assistant_tools("new", "latest_only_tool", {"keep": True})
+        latest["reasoning_content"] = "LATEST-REASONING-EXACT"
+        messages.extend([latest, _tool_msg("new", "LATEST-RESULT")])
+
+        _manage_context(messages)
+
+        protocol_messages = [
+            message
+            for message in messages
+            if message.get("role") == "assistant" and message.get("tool_calls")
+        ]
+        self.assertEqual(len(protocol_messages), 1)
+        self.assertEqual(
+            protocol_messages[0].get("reasoning_content"),
+            "LATEST-REASONING-EXACT",
+        )
+        self.assertNotIn("OLD-REASON-", json.dumps(messages, ensure_ascii=False))
+        _assert_legal_tool_sequence(self, messages)
+
     def test_hard_limit_when_latest_exceeds_1m(self):
         messages = _base_messages()
         _append_pair(

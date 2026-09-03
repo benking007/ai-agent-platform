@@ -80,6 +80,11 @@ KEY_ENC_KEY = (os.getenv("MYFUND_KEY_ENC_KEY") or "").strip()
 CHAT_MAX_CONCURRENT_JOBS = int(os.getenv("MYFUND_CHAT_MAX_CONCURRENT_JOBS", "2"))
 CHAT_MAX_ITER = int(os.getenv("MYFUND_CHAT_MAX_ITER", "24"))
 CHAT_AGENT_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_AGENT_TIMEOUT_SEC", "180"))
+# 普通对话分层预算：工具阶段必须给最终答案预留时间；慢数据源仍受独立上限约束。
+CHAT_FINAL_RESERVE_SEC = float(os.getenv("MYFUND_CHAT_FINAL_RESERVE_SEC", "30"))
+CHAT_PLAN_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_PLAN_TIMEOUT_SEC", "10"))
+CHAT_TOOL_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_TOOL_TIMEOUT_SEC", "30"))
+CHAT_SLOW_TOOL_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_SLOW_TOOL_TIMEOUT_SEC", "60"))
 # CORS 额外 origin（逗号分隔）；始终包含 MYFUND_PUBLIC_BASE_URL。
 CORS_ORIGINS = [
     x.strip()

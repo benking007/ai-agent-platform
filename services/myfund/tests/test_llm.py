@@ -185,6 +185,33 @@ class TestUnify(unittest.TestCase):
         self.assertEqual(out["model"], "deepseek-v4-pro")
         self.assertEqual(out["key"], "pro")
 
+    def test_preserves_reasoning_content_presence_and_value(self):
+        payload = {
+            "choices": [
+                {
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "content": "查行情",
+                        "reasoning_content": "upstream-reasoning-token",
+                        "tool_calls": [{"id": "call_1", "type": "function"}],
+                    },
+                }
+            ]
+        }
+
+        out = llm._unify_response(payload, _row())
+
+        self.assertEqual(out["reasoning_content"], "upstream-reasoning-token")
+        without_reasoning = llm._unify_response(
+            {
+                "choices": [
+                    {"finish_reason": "stop", "message": {"content": "ok"}}
+                ]
+            },
+            _row(),
+        )
+        self.assertNotIn("reasoning_content", without_reasoning)
+
     def test_preserves_deepseek_cache_usage_and_openai_details(self):
         deepseek = llm._extract_usage(
             {

@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from typing import Any
 
 from .agent_runtime import (
@@ -22,8 +23,8 @@ from .agent_runtime import (
     AgentResult,
     EventCallback,
     _add_usage,
-    _empty_usage,
     _emit,
+    _empty_usage,
     run_agent,
 )
 from .llm import chat_completion
@@ -221,12 +222,40 @@ def _forward_event(
         logger.exception("deep_research on_event failed prefix=%s", prefix)
 
 
+def _context_phase_timeout(
+    context: dict | None,
+    *,
+    cap_key: str,
+    fallback: float,
+    deadline_keys: tuple[str, ...],
+) -> float | None:
+    """深度分析辅助 LLM 受 chat 总墙钟约束；无 context 时保持旧行为。"""
+    if not isinstance(context, dict):
+        return None
+    try:
+        cap = max(0.01, float(context.get(cap_key, fallback)))
+    except (TypeError, ValueError, OverflowError):
+        cap = fallback
+    values = [cap]
+    now = time.monotonic()
+    for key in deadline_keys:
+        raw = context.get(key)
+        if raw is None:
+            continue
+        try:
+            values.append(max(0.0, float(raw) - now))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return min(values)
+
+
 async def _decompose_subtasks(
     user_prompt: str,
     usage: dict[str, int],
+    context: dict | None = None,
 ) -> list[dict[str, str]]:
     try:
-        resp = await chat_completion(
+        request = chat_completion(
             "flash",
             [
                 {"role": "system", "content": DECOMPOSE_SYSTEM},
@@ -235,6 +264,17 @@ async def _decompose_subtasks(
             stream=False,
             tools=None,
             max_tokens=1024,
+        )
+        timeout = _context_phase_timeout(
+            context,
+            cap_key="_planning_timeout_sec",
+            fallback=10.0,
+            deadline_keys=("_tool_deadline_monotonic", "_hard_deadline_monotonic"),
+        )
+        resp = (
+            await request
+            if timeout is None
+            else await asyncio.wait_for(request, timeout)
         )
         if isinstance(resp, dict):
             _add_usage(usage, resp.get("usage"))
@@ -253,12 +293,13 @@ async def _judge_answer(
     answer: str,
     numbers: list[str],
     usage: dict[str, int],
+    context: dict | None = None,
 ) -> dict[str, Any]:
     blob = f"终稿：\n{answer}\n\n关键数字：\n" + (
         "\n".join(numbers) if numbers else "（无）"
     )
     try:
-        resp = await chat_completion(
+        request = chat_completion(
             "flash",
             [
                 {"role": "system", "content": JUDGE_SYSTEM},
@@ -267,6 +308,17 @@ async def _judge_answer(
             stream=False,
             tools=None,
             max_tokens=512,
+        )
+        timeout = _context_phase_timeout(
+            context,
+            cap_key="_judge_timeout_sec",
+            fallback=10.0,
+            deadline_keys=("_hard_deadline_monotonic",),
+        )
+        resp = (
+            await request
+            if timeout is None
+            else await asyncio.wait_for(request, timeout)
         )
         if isinstance(resp, dict):
             _add_usage(usage, resp.get("usage"))
@@ -302,7 +354,7 @@ async def run_deep_research(
         label="拆解",
         on_event=on_event,
     )
-    subtasks = await _decompose_subtasks(user_prompt, usage)
+    subtasks = await _decompose_subtasks(user_prompt, usage, context)
     topics = "、".join(t["topic"] for t in subtasks)
     _emit(
         events,
@@ -407,7 +459,7 @@ async def run_deep_research(
         label="校验",
         on_event=on_event,
     )
-    verdict = await _judge_answer(answer, numbers, usage)
+    verdict = await _judge_answer(answer, numbers, usage, context)
     reason = str(verdict.get("reason") or "").strip()
     if not verdict.get("hit"):
         hint = f"数据校验提示：{reason or '发现不一致'}"

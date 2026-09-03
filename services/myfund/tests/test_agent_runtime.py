@@ -2,11 +2,13 @@
 """app.agent_runtime 单元测试：循环 / 异常降级 / max_iter（不打真实上游）。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,16 +22,17 @@ os.environ["DB_PATH"] = _db.name
 os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
+from app import config as app_config  # noqa: E402
 from app.agent_runtime import (  # noqa: E402
     CONTENT_FILTERED,
+    EVENT_KINDS,
     FINAL,
     HISTORY_CHAR_LIMIT,
     HISTORY_ITEM_CHAR_LIMIT,
     PROTOCOL_ERROR,
-    TRUNCATED,
     TOOL_REQUEST,
+    TRUNCATED,
     AgentEvent,
-    EVENT_KINDS,
     _classify_termination,
     _encode_image_part,
     extract_image_paths,
@@ -38,7 +41,6 @@ from app.agent_runtime import (  # noqa: E402
 )
 from app.agent_tools import TOOL_REGISTRY  # noqa: E402
 from app.chat import _is_reason_event  # noqa: E402
-from app import config as app_config  # noqa: E402
 
 
 def _usage(prompt: int = 10, completion: int = 4) -> dict:
@@ -198,6 +200,114 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         # 第二轮 messages 已带上第一轮 assistant+tool
         roles = [m["role"] for m in captured[1]["messages"]]
         self.assertIn("tool", roles)
+
+    async def test_thinking_tool_rounds_replay_reasoning_for_all_chat_models(self):
+        for backend_key in ("flash", "pro", "vision"):
+            with self.subTest(backend_key=backend_key):
+                first = _tool_resp("agim_now", "{}", "第一轮工具前言", "call_a")
+                first["tool_calls"].append(
+                    {
+                        "id": "call_a2",
+                        "type": "function",
+                        "function": {"name": "agim_now", "arguments": "{}"},
+                    }
+                )
+                first["reasoning_content"] = f"{backend_key}-reasoning-a"
+                second = _tool_resp("agim_now", "{}", "第二轮工具前言", "call_b")
+                second["reasoning_content"] = f"{backend_key}-reasoning-b"
+                queue = [first, second, _answer_resp("## 结论\n工具调用完成。")]
+                captured = []
+
+                async def fake_chat(actual_backend_key, messages, **_kwargs):
+                    self.assertEqual(actual_backend_key, backend_key)
+                    captured.append([dict(message) for message in messages])
+                    return queue.pop(0)
+
+                with (
+                    patch("app.agent_runtime.plan_todo_items", return_value=[]),
+                    patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+                ):
+                    result = await run_agent(
+                        backend_key,
+                        "执行多轮工具查询",
+                        role="invest",
+                        tools_allowlist=["agim_now"],
+                    )
+
+                self.assertIsNone(result.error)
+                self.assertEqual(len(captured), 3)
+                first_history = next(
+                    message for message in captured[1] if message.get("tool_calls")
+                )
+                self.assertEqual(
+                    first_history["reasoning_content"],
+                    f"{backend_key}-reasoning-a",
+                )
+                self.assertEqual(len(first_history["tool_calls"]), 2)
+                tool_histories = [
+                    message for message in captured[2] if message.get("tool_calls")
+                ]
+                self.assertEqual(
+                    [message.get("reasoning_content") for message in tool_histories],
+                    [
+                        f"{backend_key}-reasoning-a",
+                        f"{backend_key}-reasoning-b",
+                    ],
+                )
+                visible = "\n".join(event.text for event in result.events)
+                self.assertNotIn(f"{backend_key}-reasoning-a", visible)
+                self.assertNotIn(f"{backend_key}-reasoning-b", visible)
+
+    async def test_slow_etf_timeout_preserves_final_answer_budget(self):
+        queue = [
+            _tool_resp("etf_daily", '{"ts_code":"510300.SH"}', "查 ETF", "call_etf"),
+            _answer_resp("## 结论\nETF 数据源超时，本次不引用未核验行情。"),
+        ]
+        captured = []
+
+        async def fake_chat(_backend_key, messages, **kwargs):
+            captured.append(
+                {
+                    "messages": [dict(message) for message in messages],
+                    "tools": kwargs.get("tools"),
+                }
+            )
+            return queue.pop(0)
+
+        async def slow_handler(*_args, **_kwargs):
+            await asyncio.sleep(1)
+            return "too late", None
+
+        started = time.monotonic()
+        context = {
+            "_hard_deadline_monotonic": started + 0.3,
+            "_tool_deadline_monotonic": started + 0.01,
+            "_planning_timeout_sec": 0.01,
+            "_tool_timeout_sec": 0.2,
+            "_slow_tool_timeout_sec": 0.01,
+        }
+        with (
+            patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+            patch("app.agent_runtime._run_handler", side_effect=slow_handler),
+        ):
+            result = await run_agent(
+                "pro",
+                "查询沪深300ETF",
+                role="invest",
+                tools_allowlist=["etf_daily"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.finish_reason, "stop")
+        self.assertIn("ETF 数据源超时", result.answer)
+        self.assertLess(time.monotonic() - started, 0.25)
+        self.assertTrue(captured[0]["tools"])
+        self.assertIsNone(captured[1]["tools"])
+        self.assertTrue(
+            any(event.kind == "tool" and "工具超时" in event.text for event in result.events)
+        )
 
     async def test_large_executor_tool_result_is_persisted_with_preview(self):
         from app.run_workspace import read_run_file

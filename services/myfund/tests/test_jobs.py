@@ -25,6 +25,7 @@ from app import config
 from app.jobs import (
     JobError,
     JobHandle,
+    JobOutcome,
     job_status,
     job_stop,
     job_tail,
@@ -115,6 +116,37 @@ class TestJobs(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[jobs] start coro", tail)
         self.assertIn("[event]", tail)
         self.assertIn("[jobs] exit 0", tail)
+
+    async def test_spawn_coro_job_persists_complete_structured_terminal_payload(self):
+        job_id = "unit-coro-structured"
+        long_answer = "终态正文-" + ("答" * 20_000)
+
+        async def factory(_handle):
+            return JobOutcome(
+                exit_code=1,
+                payload={
+                    "ok": False,
+                    "answer": long_answer,
+                    "error": "LLMError 400: reasoning_content missing",
+                    "finish_reason": "error",
+                    "usage": {"total_tokens": 23},
+                    "tool_calls": ["etf_daily"],
+                },
+            )
+
+        handle = spawn_coro_job(job_id, factory)
+        if handle.task is not None:
+            await asyncio.wait_for(handle.task, timeout=5)
+
+        failed = await job_status(job_id)
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["answer"], long_answer)
+        self.assertEqual(failed["error"], "LLMError 400: reasoning_content missing")
+        self.assertEqual(failed["finish_reason"], "error")
+        self.assertEqual(failed["usage"], {"total_tokens": 23})
+        self.assertEqual(failed["tool_calls"], ["etf_daily"])
+        disk = json.loads(handle.status_path.read_text(encoding="utf-8"))
+        self.assertEqual(disk["answer"], long_answer)
 
 
 if __name__ == "__main__":
