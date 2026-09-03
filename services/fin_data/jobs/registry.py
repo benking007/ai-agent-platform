@@ -12,6 +12,8 @@ from jobs.handlers import (
     incremental_daily,
     quality_placeholder,
     refresh_snapshot,
+    tushare_adj_factor_backfill,
+    tushare_daily_kline_backfill,
     tushare_financial_backfill,
 )
 from jobs.job_manager import JobContext
@@ -25,6 +27,8 @@ NAMED_HANDLERS: dict[str, Handler] = {
     "refresh_snapshot": refresh_snapshot,
     "quality_weekly": quality_placeholder,
     "quality_placeholder": quality_placeholder,
+    "tushare_adj_factor_backfill": tushare_adj_factor_backfill,
+    "tushare_daily_kline_backfill": tushare_daily_kline_backfill,
     "tushare_financial_backfill": tushare_financial_backfill,
 }
 
@@ -36,6 +40,8 @@ TYPED_HANDLERS: dict[tuple[str, str], Handler] = {
     ("refresh", "snapshot"): refresh_snapshot,
     ("refresh", "quote_snapshot"): refresh_snapshot,
     ("refresh", "quality"): quality_placeholder,
+    ("backfill", "tushare_adj_factor"): tushare_adj_factor_backfill,
+    ("backfill", "tushare_daily_kline"): tushare_daily_kline_backfill,
     ("backfill", "tushare_financial"): tushare_financial_backfill,
 }
 
