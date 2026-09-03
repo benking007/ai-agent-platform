@@ -237,7 +237,7 @@ app.include_router(watchlist_search_router, prefix="/api")
 app.include_router(fund_nav_router, prefix="/api")
 app.include_router(
     automation_member_router
-)  # 静态 /stats、/runs/failed 须先于 /{task_id}
+)  # 静态 /stats、/runs/failed、/runs/success 须先于 /{task_id}
 app.include_router(automation_router)  # 路由内已含 /api/automations 前缀
 app.include_router(automation_admin_router)
 app.include_router(package_view_router)  # 任务包只读 tree/file

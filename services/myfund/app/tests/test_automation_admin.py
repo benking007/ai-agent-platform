@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -40,6 +41,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.db import get_conn, init_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.run_workspace import create_run_workspace, write_run_report  # noqa: E402
 
 
 def tearDownModule():
@@ -90,18 +92,144 @@ class AutomationAdminApiTests(unittest.TestCase):
         return int(cur.lastrowid)
 
     @classmethod
+    def _write_workspace(cls, run_id, user_id, task_id):
+        root = create_run_workspace(
+            user_id,
+            task_id,
+            run_id,
+            task_definition={
+                "name": "盘前成功",
+                "task_type": "W6_SCHEDULED_REPORT",
+            },
+        )
+        orch = root / "derived" / "orchestration"
+        orch.mkdir(parents=True, exist_ok=True)
+        (orch / "plan.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "planning_notes": "盘前摘要计划",
+                    "tasks": [
+                        {
+                            "subtask_id": "r01_t01",
+                            "objective": "汇总隔夜行情",
+                            "required_dimensions": ["行情"],
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (orch / "round_01_gate.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "round": 1,
+                    "pass": True,
+                    "usable": True,
+                    "recommended_action": "accept",
+                    "valid_child_ids": ["child_01"],
+                    "terminal_counts": {"success": 1},
+                    "unresolved_gaps": [],
+                    "conflicts": [],
+                    "violations": [],
+                    "warnings": [],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (orch / "round_01_verdict.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "round": 1,
+                    "action": "accept",
+                    "reason": "子任务已覆盖行情摘要",
+                    "accepted_child_ids": ["child_01"],
+                    "unresolved_gaps": [],
+                    "retry_tasks": [],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (orch / "finalization.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "action": "finalize_success",
+                    "method": "synthesis",
+                    "warning": "",
+                    "errors": [],
+                    "unresolved_gaps": [],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        child = root / "children" / "round_01" / "child_01"
+        (child / "derived").mkdir(parents=True, exist_ok=True)
+        (child / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "round": 1,
+                    "child_id": "child_01",
+                    "subtask_id": "r01_t01",
+                    "status": "success",
+                    "assignment": {
+                        "subtask_id": "r01_t01",
+                        "objective": "汇总隔夜行情",
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (child / "derived" / "result.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "status": "success",
+                    "summary": "隔夜行情平稳",
+                    "coverage": {"score": 1.0},
+                    "facts": [],
+                    "gaps": [],
+                    "errors": [],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (child / "derived" / "raw_output.txt").write_text(
+            "child raw output ok\n",
+            encoding="utf-8",
+        )
+        write_run_report(root, "# 盘前报告\n\n执行成功。\n")
+        return root
+
+    @classmethod
     def _seed_runs(cls):
-        now = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
+        now_dt = datetime.now(ZoneInfo("Asia/Shanghai"))
+        now = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        yesterday_dt = now_dt - timedelta(days=1)
+        yesterday = yesterday_dt.strftime("%Y-%m-%d %H:%M:%S")
+        cls.today_date = now_dt.strftime("%Y-%m-%d")
+        cls.yesterday_date = yesterday_dt.strftime("%Y-%m-%d")
         with get_conn() as conn:
             first = cls._task(conn, "盘前成功", "W6_SCHEDULED_REPORT")
             second = cls._task(conn, "盘前失败", "W6_SCHEDULED_REPORT")
             third = cls._task(conn, "条件执行中", "W3_CONDITION")
-            conn.execute(
+            cls.success_task_id = first
+            success = conn.execute(
                 "INSERT INTO automation_run "
                 "(task_id, user_id, task_name, status, trigger, started_at, finished_at) "
                 "VALUES (?, ?, ?, 'success', 'schedule', ?, ?)",
                 (first, cls.owner_id, "盘前成功", now, now),
             )
+            cls.success_run_id = int(success.lastrowid)
             failed = conn.execute(
                 "INSERT INTO automation_run "
                 "(task_id, user_id, task_name, status, trigger, started_at, finished_at, error) "
@@ -135,6 +263,26 @@ class AutomationAdminApiTests(unittest.TestCase):
                 ),
             )
             cls.other_failed_run_id = int(other_failed.lastrowid)
+            hist_success = conn.execute(
+                "INSERT INTO automation_run "
+                "(task_id, user_id, task_name, status, trigger, started_at, finished_at) "
+                "VALUES (?, ?, ?, 'success', 'schedule', ?, ?)",
+                (first, cls.owner_id, "昨日盘前成功", yesterday, yesterday),
+            )
+            cls.yesterday_success_run_id = int(hist_success.lastrowid)
+            hist_failed = conn.execute(
+                "INSERT INTO automation_run "
+                "(task_id, user_id, task_name, status, trigger, started_at, finished_at, error) "
+                "VALUES (?, ?, ?, 'failed', 'schedule', ?, ?, ?)",
+                (second, cls.owner_id, "昨日盘前失败", yesterday, yesterday, "昨日超时"),
+            )
+            cls.yesterday_failed_run_id = int(hist_failed.lastrowid)
+        cls._write_workspace(cls.success_run_id, cls.owner_id, first)
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE automation_task SET prompt = ? WHERE id = ?",
+                ("生成盘前摘要", first),
+            )
 
     def test_admin_stats_remain_global_and_filter_by_type(self):
         response = self.client.get(
@@ -270,6 +418,155 @@ class AutomationAdminApiTests(unittest.TestCase):
             json=payload,
         )
         self.assertEqual(invalid.status_code, 422)
+
+    def test_stats_slice_historical_date_and_reject_invalid(self):
+        invalid = self.client.get(
+            "/api/admin/automation-stats?date=yesterday",
+            headers=self.admin_headers,
+        )
+        self.assertEqual(invalid.status_code, 422, invalid.text)
+
+        admin = self.client.get(
+            f"/api/admin/automation-stats?date={self.yesterday_date}",
+            headers=self.admin_headers,
+        )
+        self.assertEqual(admin.status_code, 200, admin.text)
+        body = admin.json()
+        self.assertEqual(body["date"], self.yesterday_date)
+        self.assertEqual(body["today_success"], 1)
+        self.assertEqual(body["today_failed"], 1)
+        self.assertEqual(body["today_running"], 0)
+        self.assertEqual(body["task_total"], 4)
+
+        member = self.client.get(
+            f"/api/automations/stats?date={self.yesterday_date}",
+            headers=self.user_headers,
+        )
+        self.assertEqual(member.status_code, 200, member.text)
+        self.assertEqual(member.json()["today_success"], 1)
+        self.assertEqual(member.json()["today_failed"], 1)
+        self.assertEqual(member.json()["today_running"], 0)
+
+        today = self.client.get(
+            f"/api/automations/stats?date={self.today_date}",
+            headers=self.user_headers,
+        )
+        self.assertEqual(today.status_code, 200, today.text)
+        self.assertEqual(today.json()["today_success"], 1)
+        self.assertEqual(today.json()["today_failed"], 1)
+        self.assertEqual(today.json()["today_running"], 1)
+
+    def test_success_list_is_symmetric_and_date_filtered(self):
+        today = self.client.get(
+            "/api/automations/runs/success?limit=50",
+            headers=self.user_headers,
+        )
+        self.assertEqual(today.status_code, 200, today.text)
+        today_ids = {item["run_id"] for item in today.json()["runs"]}
+        self.assertIn(self.success_run_id, today_ids)
+        self.assertNotIn(self.yesterday_success_run_id, today_ids)
+        self.assertNotIn(self.failed_run_id, today_ids)
+
+        hist = self.client.get(
+            f"/api/admin/automation-runs/success?date={self.yesterday_date}&type=W6_SCHEDULED_REPORT",
+            headers=self.admin_headers,
+        )
+        self.assertEqual(hist.status_code, 200, hist.text)
+        hist_ids = {item["run_id"] for item in hist.json()["runs"]}
+        self.assertEqual(hist_ids, {self.yesterday_success_run_id})
+        self.assertEqual(hist.json()["date"], self.yesterday_date)
+        self.assertEqual(hist.json()["status"], "success")
+
+        failed_hist = self.client.get(
+            f"/api/automations/runs/failed?date={self.yesterday_date}",
+            headers=self.user_headers,
+        )
+        self.assertEqual(failed_hist.status_code, 200, failed_hist.text)
+        failed_ids = {item["run_id"] for item in failed_hist.json()["runs"]}
+        self.assertEqual(failed_ids, {self.yesterday_failed_run_id})
+
+    def test_run_detail_reads_workspace_and_hides_other_users(self):
+        denied = self.client.get(
+            f"/api/automations/runs/{self.other_failed_run_id}/detail",
+            headers=self.user_headers,
+        )
+        self.assertEqual(denied.status_code, 404, denied.text)
+
+        admin_other = self.client.get(
+            f"/api/admin/automation-runs/{self.other_failed_run_id}/detail",
+            headers=self.admin_headers,
+        )
+        self.assertEqual(admin_other.status_code, 200, admin_other.text)
+        self.assertEqual(
+            admin_other.json()["run"]["run_id"],
+            self.other_failed_run_id,
+        )
+
+        detail = self.client.get(
+            f"/api/automations/runs/{self.success_run_id}/detail",
+            headers=self.user_headers,
+        )
+        self.assertEqual(detail.status_code, 200, detail.text)
+        body = detail.json()
+        self.assertEqual(body["run"]["run_id"], self.success_run_id)
+        self.assertEqual(body["run"]["status"], "success")
+        self.assertTrue(body["workspace"]["exists"])
+        self.assertIn("盘前", body["orchestrator"]["input"]["task_prompt"])
+        self.assertEqual(
+            body["orchestrator"]["input"]["plan"]["planning_notes"],
+            "盘前摘要计划",
+        )
+        self.assertEqual(body["orchestrator"]["output"]["verdict"]["action"], "accept")
+        self.assertEqual(
+            body["orchestrator"]["output"]["finalization"]["action"],
+            "finalize_success",
+        )
+        self.assertEqual(len(body["children"]), 1)
+        child = body["children"][0]
+        self.assertEqual(child["assignment"]["objective"], "汇总隔夜行情")
+        self.assertEqual(child["result"]["summary"], "隔夜行情平稳")
+        self.assertIn("child raw output ok", child["raw_output"])
+        self.assertTrue(body["gates"][0]["pass"])
+        self.assertTrue(body["report"]["exists"])
+        self.assertIn("盘前报告", body["report"]["excerpt"])
+
+    def test_run_file_whitelist_and_cross_user_404(self):
+        ok = self.client.get(
+            f"/api/automations/runs/{self.success_run_id}/file",
+            headers=self.user_headers,
+            params={"path": "final/report.md"},
+        )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertIn("盘前报告", ok.json()["content"])
+        self.assertFalse(ok.json()["binary"])
+
+        denied = self.client.get(
+            f"/api/automations/runs/{self.success_run_id}/file",
+            headers=self.other_headers,
+            params={"path": "final/report.md"},
+        )
+        self.assertEqual(denied.status_code, 404, denied.text)
+
+        other_file = self.client.get(
+            f"/api/automations/runs/{self.other_failed_run_id}/file",
+            headers=self.user_headers,
+            params={"path": "final/report.md"},
+        )
+        self.assertEqual(other_file.status_code, 404, other_file.text)
+
+        traversal = self.client.get(
+            f"/api/admin/automation-runs/{self.success_run_id}/file",
+            headers=self.admin_headers,
+            params={"path": "../manifest.json"},
+        )
+        self.assertEqual(traversal.status_code, 400, traversal.text)
+
+        bad_ext = self.client.get(
+            f"/api/automations/runs/{self.success_run_id}/file",
+            headers=self.user_headers,
+            params={"path": "manifest.json"},
+        )
+        self.assertEqual(bad_ext.status_code, 200, bad_ext.text)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { readCachedUser } from '../api/client.js';
-import { formatRunTime } from '../lib/automationUtils.js';
+import { formatRunTime, taskTypeLabel } from '../lib/automationUtils.js';
 import { useTranslation } from '../lib/i18n.js';
 import { resolveUserTimezone } from '../lib/time.js';
+import AutomationRunDetailModal from './AutomationRunDetailModal.jsx';
+
+const RUNS_PAGE_SIZE = 20;
+const RUNS_FETCH_LIMIT = 50;
+
+function shanghaiDateInputValue(value = new Date()) {
+  return new Date(value).toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
+}
 
 export default function AutomationStats({
   api,
@@ -12,27 +20,33 @@ export default function AutomationStats({
 }) {
   const { t } = useTranslation();
   const [statsType, setStatsType] = useState('');
+  const [statsDate, setStatsDate] = useState(() => shanghaiDateInputValue());
   const [taskTypes, setTaskTypes] = useState([]);
   const [stats, setStats] = useState(null);
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsError, setStatsError] = useState('');
-  const [failedOpen, setFailedOpen] = useState(false);
-  const [failedRuns, setFailedRuns] = useState([]);
-  const [failedLoading, setFailedLoading] = useState(false);
-  const [failedError, setFailedError] = useState('');
-  const [logModal, setLogModal] = useState(null);
-  const [toast, setToast] = useState('');
+  const [listKind, setListKind] = useState(null);
+  const [listRuns, setListRuns] = useState([]);
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState('');
+  const [listPage, setListPage] = useState(1);
+  const [detailRun, setDetailRun] = useState(null);
 
-  const showToast = (text) => {
-    setToast(text);
-    window.setTimeout(() => setToast(''), 2800);
-  };
+  const query = useMemo(() => ({
+    type: statsType || undefined,
+    date: statsDate || 'today',
+  }), [statsDate, statsType]);
+
+  const todayValue = shanghaiDateInputValue();
+  const dateLabel = statsDate && statsDate !== todayValue
+    ? statsDate
+    : t('automations.statsTodayLabel');
 
   const loadStats = useCallback(async () => {
     setStatsLoading(true);
     setStatsError('');
     try {
-      const data = await api.stats({ type: statsType || undefined });
+      const data = await api.stats(query);
       setStats(data);
       const returnedTypes = Array.isArray(data?.by_type)
         ? data.by_type.map((item) => item?.type).filter(Boolean)
@@ -46,59 +60,48 @@ export default function AutomationStats({
     } finally {
       setStatsLoading(false);
     }
-  }, [api, statsType, t]);
+  }, [api, query, statsType, t]);
 
   useEffect(() => {
     loadStats();
   }, [loadStats]);
 
-  const toggleFailedRuns = async () => {
-    if (failedOpen) {
-      setFailedOpen(false);
-      return;
-    }
-    setFailedOpen(true);
-    setFailedLoading(true);
-    setFailedError('');
-    try {
-      const data = await api.failedRuns(50);
-      setFailedRuns(Array.isArray(data?.runs) ? data.runs : []);
-    } catch (error) {
-      setFailedError(error.message || t('automations.failedRunsLoadFailed'));
-    } finally {
-      setFailedLoading(false);
-    }
-  };
-
-  const viewFailedLog = async (run) => {
-    setLogModal({ run, loading: true, log: '', error: '' });
-    try {
-      const data = await api.runLog(run.run_id);
-      setLogModal({ run, loading: false, log: data?.log || '', error: '' });
-    } catch (error) {
-      setLogModal({
-        run,
-        loading: false,
-        log: '',
-        error: error.message || t('automations.logLoadFailed'),
+  useEffect(() => {
+    if (!listKind) return undefined;
+    let cancelled = false;
+    setListLoading(true);
+    setListError('');
+    const loader = listKind === 'success' ? api.successRuns : api.failedRuns;
+    loader({ ...query, limit: RUNS_FETCH_LIMIT })
+      .then((data) => {
+        if (cancelled) return;
+        setListRuns(Array.isArray(data?.runs) ? data.runs : []);
+        setListPage(1);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setListError(
+          error.message
+          || t(listKind === 'success' ? 'automations.successRunsLoadFailed' : 'automations.failedRunsLoadFailed'),
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setListLoading(false);
       });
-    }
+    return () => {
+      cancelled = true;
+    };
+  }, [api, listKind, query, t]);
+
+  const toggleRuns = (kind) => {
+    setListKind((current) => (current === kind ? null : kind));
   };
 
-  const copyFailedLog = async () => {
-    if (!logModal?.log) return;
-    try {
-      await navigator.clipboard.writeText(logModal.log);
-      showToast(t('automations.logCopied'));
-    } catch {
-      showToast(t('automations.logCopyFailed'));
-    }
-  };
-
-  const visibleFailedRuns = statsType
-    ? failedRuns.filter((run) => run.type === statsType)
-    : failedRuns;
+  const totalPages = Math.max(1, Math.ceil(listRuns.length / RUNS_PAGE_SIZE));
+  const page = Math.min(listPage, totalPages);
+  const visibleRuns = listRuns.slice((page - 1) * RUNS_PAGE_SIZE, page * RUNS_PAGE_SIZE);
   const selectId = `${idPrefix}-type`;
+  const dateId = `${idPrefix}-date`;
 
   return (
     <>
@@ -109,6 +112,17 @@ export default function AutomationStats({
             <p>{t(hintKey)}</p>
           </div>
           <div className="auto-admin-stats-filter">
+            <label htmlFor={dateId}>{t('automations.statsDate')}</label>
+            <input
+              id={dateId}
+              type="date"
+              className="input"
+              value={statsDate}
+              onChange={(event) => {
+                setStatsDate(event.target.value || shanghaiDateInputValue());
+                setListKind(null);
+              }}
+            />
             <label htmlFor={selectId}>{t('automations.statsType')}</label>
             <select
               id={selectId}
@@ -116,12 +130,12 @@ export default function AutomationStats({
               value={statsType}
               onChange={(event) => {
                 setStatsType(event.target.value);
-                setFailedOpen(false);
+                setListKind(null);
               }}
             >
               <option value="">{t('automations.statsAllTypes')}</option>
               {taskTypes.map((type) => (
-                <option key={type} value={type}>{type}</option>
+                <option key={type} value={type}>{taskTypeLabel(type, t)}</option>
               ))}
             </select>
             <button type="button" className="btn-secondary" disabled={statsLoading} onClick={loadStats}>
@@ -135,82 +149,102 @@ export default function AutomationStats({
             <span>{t('automations.statsTaskTotal')}</span>
             <strong>{stats?.task_total ?? '—'}</strong>
           </article>
-          <article className="auto-admin-stat-card is-success">
-            <span>{t('automations.statsTodaySuccess')}</span>
+          <button
+            type="button"
+            className={`auto-admin-stat-card is-success${listKind === 'success' ? ' is-open' : ''}`}
+            onClick={() => toggleRuns('success')}
+          >
+            <span>{t('automations.statsDateSuccess', { date: dateLabel })}</span>
             <strong>{stats?.today_success ?? '—'}</strong>
-          </article>
-          <button type="button" className="auto-admin-stat-card is-failed" onClick={toggleFailedRuns}>
-            <span>{t('automations.statsTodayFailed')}</span>
+            <small>
+              {t(listKind === 'success' ? 'automations.collapseSuccessRuns' : 'automations.expandSuccessRuns')}
+            </small>
+          </button>
+          <button
+            type="button"
+            className={`auto-admin-stat-card is-failed${listKind === 'failed' ? ' is-open' : ''}`}
+            onClick={() => toggleRuns('failed')}
+          >
+            <span>{t('automations.statsDateFailed', { date: dateLabel })}</span>
             <strong>{stats?.today_failed ?? '—'}</strong>
-            <small>{t(failedOpen ? 'automations.collapseFailedRuns' : 'automations.expandFailedRuns')}</small>
+            <small>
+              {t(listKind === 'failed' ? 'automations.collapseFailedRuns' : 'automations.expandFailedRuns')}
+            </small>
           </button>
           <article className="auto-admin-stat-card is-running">
-            <span>{t('automations.statsTodayRunning')}</span>
+            <span>{t('automations.statsDateRunning', { date: dateLabel })}</span>
             <strong>{stats?.today_running ?? '—'}</strong>
           </article>
         </div>
 
-        {failedOpen && (
+        {listKind && (
           <div className="auto-admin-failed-list">
             <div className="auto-admin-failed-title">
-              <strong>{t('automations.failedRunsTitle')}</strong>
-              <span>{t('automations.failedRunsCount', { count: visibleFailedRuns.length })}</span>
+              <strong>
+                {t(
+                  listKind === 'success' ? 'automations.successRunsTitle' : 'automations.failedRunsTitleDated',
+                  { date: dateLabel },
+                )}
+              </strong>
+              <span>{t('automations.failedRunsCount', { count: listRuns.length })}</span>
             </div>
-            {failedLoading && <div className="empty-state">{t('common.loading')}</div>}
-            {failedError && <div className="sample-note">{failedError}</div>}
-            {!failedLoading && !failedError && visibleFailedRuns.length === 0 && (
-              <div className="empty-state">{t('automations.noFailedRunsToday')}</div>
+            {listLoading && <div className="empty-state">{t('common.loading')}</div>}
+            {listError && <div className="sample-note">{listError}</div>}
+            {!listLoading && !listError && visibleRuns.length === 0 && (
+              <div className="empty-state">
+                {t(listKind === 'success' ? 'automations.noSuccessRuns' : 'automations.noFailedRuns')}
+              </div>
             )}
-            {!failedLoading && visibleFailedRuns.map((run) => (
-              <div key={run.run_id} className="auto-admin-failed-row">
+            {!listLoading && visibleRuns.map((run) => (
+              <div key={run.run_id} className={`auto-admin-failed-row is-${listKind}`}>
                 <div>
                   <strong>{run.task_name || t('automations.deletedTask')}</strong>
                   <span>
-                    {run.type || '—'} · {formatRunTime(run.time, resolveUserTimezone(readCachedUser()))}
+                    {taskTypeLabel(run.type, t)} · {formatRunTime(run.time, resolveUserTimezone(readCachedUser()))}
                   </span>
-                  <p>{run.error || t('automations.noFailureError')}</p>
+                  <p>
+                    {listKind === 'failed'
+                      ? (run.error || t('automations.noFailureError'))
+                      : (run.warning || t('automations.noSuccessNote'))}
+                  </p>
                 </div>
-                <button type="button" className="btn-secondary" onClick={() => viewFailedLog(run)}>
-                  {t('automations.viewLog')}
+                <button type="button" className="btn-secondary" onClick={() => setDetailRun(run)}>
+                  {t('automations.viewDetail')}
                 </button>
               </div>
             ))}
+            {!listLoading && listRuns.length > RUNS_PAGE_SIZE && (
+              <div className="transaction-pagination auto-admin-runs-pager">
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={page <= 1}
+                  onClick={() => setListPage((value) => Math.max(1, value - 1))}
+                >
+                  {t('common.previous')}
+                </button>
+                <span>{t('common.page', { page })} / {totalPages}</span>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={page >= totalPages}
+                  onClick={() => setListPage((value) => Math.min(totalPages, value + 1))}
+                >
+                  {t('common.next')}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>
 
-      {logModal && (
-        <div className="modal-overlay" onClick={() => setLogModal(null)}>
-          <div className="modal-card wl-dialog auto-log-modal" onClick={(event) => event.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <h2 className="modal-title">{t('automations.failureLogTitle')}</h2>
-                <p className="modal-desc">
-                  {logModal.run?.task_name || t('automations.deletedTask')} · #{logModal.run?.run_id}
-                </p>
-              </div>
-              <button type="button" className="wl-close-circle" onClick={() => setLogModal(null)} aria-label={t('common.close')}>
-                ×
-              </button>
-            </div>
-            {logModal.loading && <div className="empty-state">{t('automations.logLoading')}</div>}
-            {logModal.error && <div className="auth-error">{logModal.error}</div>}
-            {!logModal.loading && !logModal.error && (
-              <pre className="auto-log-text">{logModal.log || t('automations.noLog')}</pre>
-            )}
-            <div className="modal-actions">
-              <button type="button" className="btn-secondary" onClick={() => setLogModal(null)}>
-                {t('common.close')}
-              </button>
-              <button type="button" className="btn-primary" disabled={!logModal.log} onClick={copyFailedLog}>
-                {t('automations.copyLog')}
-              </button>
-            </div>
-          </div>
-        </div>
+      {detailRun && (
+        <AutomationRunDetailModal
+          api={api}
+          run={detailRun}
+          onClose={() => setDetailRun(null)}
+        />
       )}
-
-      {toast && <div className="auto-toast">{toast}</div>}
     </>
   );
 }
