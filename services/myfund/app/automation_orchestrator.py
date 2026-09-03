@@ -628,6 +628,125 @@ def _json_object(text: Any) -> dict | None:
     return candidates[0]
 
 
+def _task_draft(text: Any) -> dict:
+    """Return only a canonical TaskDraft embedded at the start of a run prompt."""
+    parsed = _json_object(text)
+    if (
+        isinstance(parsed, dict)
+        and parsed.get("schema_version") == 1
+        and parsed.get("contract") == "TaskDraft"
+    ):
+        return parsed
+    return {}
+
+
+def _contract_texts(value: Any, *, limit: int = 64) -> list[str]:
+    """Read text from deterministic contract values, never arbitrary objects."""
+    if isinstance(value, str):
+        text = value.strip()
+        return [text[:500]] if text else []
+    if isinstance(value, Mapping):
+        if "value" in value:
+            return _contract_texts(value.get("value"), limit=limit)
+        return []
+    if not isinstance(value, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in value:
+        for text in _contract_texts(item, limit=limit):
+            if text not in out:
+                out.append(text)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def _dimension_questions(value: Any, *, limit: int = 32) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value[:limit]:
+        if not isinstance(item, Mapping):
+            continue
+        question = str(item.get("question") or "").strip()[:500]
+        if question and question not in out:
+            out.append(question)
+    return out
+
+
+def _compile_completion_criteria(
+    task: Mapping[str, Any], pkg: Mapping[str, Any], prompt: str
+) -> list[str]:
+    """Compile completion criteria by precedence; descriptions are not criteria."""
+    for candidate in (task.get("completion_criteria"), pkg.get("completion_criteria")):
+        values = _contract_texts(candidate)
+        if values:
+            return values
+    draft = _task_draft(prompt)
+    values = _contract_texts(draft.get("completion_criteria"))
+    if values:
+        return values
+    return ["逐项回答全部 required dimensions；不能确认的项目必须说明证据缺口"]
+
+
+def _compile_report_instructions(
+    task: Mapping[str, Any], pkg: Mapping[str, Any], prompt: str
+) -> list[str]:
+    """Compile report shape from task contracts; no verdict-authored prose enters."""
+    draft = _task_draft(prompt)
+    dimensions = (
+        draft.get("dimensions")
+        if isinstance(draft.get("dimensions"), Mapping)
+        else {}
+    )
+    required = _dimension_questions(dimensions.get("required"))
+    optional = _dimension_questions(dimensions.get("optional"))
+    output = (
+        draft.get("output_contract")
+        if isinstance(draft.get("output_contract"), Mapping)
+        else {}
+    )
+    skeleton = _contract_texts(output.get("skeleton"))
+
+    for source in (task.get("output_contract"), pkg.get("report_spec")):
+        if not isinstance(source, Mapping):
+            continue
+        source_required = _dimension_questions(source.get("required_dimensions"))
+        source_optional = _dimension_questions(source.get("optional_dimensions"))
+        source_skeleton = _contract_texts(source.get("skeleton"))
+        required = source_required or required
+        optional = source_optional or optional
+        skeleton = source_skeleton or skeleton
+
+    instructions: list[str] = []
+    if required:
+        instructions.append("逐项回答 required dimensions：" + "；".join(required))
+    if optional:
+        instructions.append(
+            "optional dimensions 仅在影响结论时展开：" + "；".join(optional)
+        )
+    if skeleton:
+        instructions.append("严格遵循 output skeleton：" + " → ".join(skeleton))
+    return instructions
+
+
+def _compile_gate_report_instructions(gate: Mapping[str, Any]) -> list[str]:
+    """Turn gate facts into bounded instructions instead of trusting verdict prose."""
+    instructions: list[str] = []
+    gaps = _mapping_list(gate.get("unresolved_gaps"), limit=256)
+    dimensions = _string_list(
+        [item.get("dimension") for item in gaps if item.get("dimension")], limit=32
+    )
+    if gaps:
+        suffix = "：" + "、".join(dimensions) if dimensions else ""
+        instructions.append(
+            "按『缺什么 → 因此哪项结论不能确认』披露 unresolved gaps" + suffix
+        )
+    if _mapping_list(gate.get("conflicts"), limit=256):
+        instructions.append("冲突资料并列来源、时点、口径与取值，禁止机械平均")
+    return instructions
+
+
 def _reported_status_from_raw(child_root: Path | None) -> str:
     """Read the model-reported status from raw_output.txt without rewriting it."""
     if child_root is None:
@@ -701,11 +820,21 @@ def validate_plan(raw: Any, *, child_count: int, round_no: int = 1) -> dict:
 
 
 def deterministic_plan(prompt: str) -> dict:
+    draft = _task_draft(prompt)
+    objective_values = _contract_texts(draft.get("objective"), limit=1)
+    dimensions = (
+        draft.get("dimensions") if isinstance(draft.get("dimensions"), Mapping) else {}
+    )
+    required = _dimension_questions(dimensions.get("required")) or ["task_result"]
     assignment = _normalize_assignment(
         {
-            "objective": str(prompt or "完成原始自动化任务")[:500],
-            "required_dimensions": ["task_result"],
-            "target_gap_ids": ["initial:task_result"],
+            "objective": (
+                objective_values[0]
+                if objective_values
+                else str(prompt or "完成原始自动化任务")[:500]
+            ),
+            "required_dimensions": required,
+            "target_gap_ids": [f"initial:{required[0]}"],
         },
         1,
         1,
@@ -1587,6 +1716,20 @@ def _evidence_contains_value(path: Path, locator: str, value: float) -> bool:
     return str(value) in raw
 
 
+def _evidence_locator_value(path: Path, locator: str) -> tuple[bool, Any]:
+    """Resolve claim evidence without treating confidence as a substitute."""
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False, None
+    if path.suffix.lower() != ".json":
+        return (bool(locator) and locator in raw), raw
+    try:
+        return True, _lookup_locator(json.loads(raw), locator)
+    except (KeyError, IndexError, ValueError, TypeError):
+        return False, None
+
+
 def _gap_id(round_no: int, dimension: str) -> str:
     digest = hashlib.sha256(f"{round_no}:{dimension}".encode()).hexdigest()[:12]
     return f"gap:{digest}"
@@ -1922,13 +2065,60 @@ def _deterministic_gate_impl(
             fact_id = str(fact.get("id") or "")
             as_of = _parse_as_of(fact.get("as_of"))
             confidence = fact.get("confidence")
+            kind = str(fact.get("kind") or "").strip().lower()
+            claim_style = kind in {
+                "quantitative_fact",
+                "qualitative_fact",
+                "inference",
+            }
+            if kind and not claim_style:
+                violations.append(
+                    {
+                        "code": "invalid_claim_kind",
+                        "child_id": child_id,
+                        "fact_id": fact_id,
+                    }
+                )
+                continue
             # 文档型事实：{fact 描述, value, as_of, unit, evidence_path,
             # evidence_locator}——由 §5.1 自然语言 worker 输出。自动补 id 与
             # subject/metric，不要求 confidence；数字仍须 evidence 回证。
             # 规范式缺 confidence：subject+metric 可追溯即容差通过，默认 1.0；
             # 已给出但类型/范围非法仍拒收。身份字段拒收逻辑不变。
-            doc_style = bool(str(fact.get("fact") or "").strip())
-            if doc_style:
+            doc_style = not claim_style and bool(str(fact.get("fact") or "").strip())
+            if claim_style:
+                statement = str(fact.get("statement") or "").strip()
+                if not fact_id:
+                    fact_id = (
+                        "cl_"
+                        + hashlib.sha256(
+                            f"{kind}|{statement}|{fact.get('value')}".encode()
+                        ).hexdigest()[:12]
+                    )
+                confidence_ok = (
+                    not isinstance(confidence, bool)
+                    and isinstance(confidence, (int, float))
+                    and 0 <= float(confidence) <= 1
+                )
+                if kind == "quantitative_fact":
+                    metric_ok = (
+                        bool(str(fact.get("subject") or "").strip())
+                        and bool(str(fact.get("metric") or "").strip())
+                        and isinstance(fact.get("value"), (int, float))
+                        and not isinstance(fact.get("value"), bool)
+                        and bool(str(fact.get("unit") or "").strip())
+                    )
+                elif kind == "qualitative_fact":
+                    metric_ok = bool(statement)
+                else:
+                    reasoning = _string_list(fact.get("reasoning_chain"), limit=12)
+                    metric_ok = (
+                        bool(statement)
+                        and bool(reasoning)
+                        and reasoning == fact.get("reasoning_chain")
+                        and bool(str(fact.get("would_change_if") or "").strip())
+                    )
+            elif doc_style:
                 if not fact_id:
                     fact_id = (
                         "f_"
@@ -1993,6 +2183,7 @@ def _deterministic_gate_impl(
                 or evidence_rel not in registered
                 or evidence_rel.endswith("/result.json")
                 or evidence_rel == "derived/result.json"
+                or (claim_style and not locator)
             ):
                 violations.append(
                     {
@@ -2002,6 +2193,28 @@ def _deterministic_gate_impl(
                     }
                 )
                 continue
+            if claim_style:
+                locator_ok, located = _evidence_locator_value(evidence, locator)
+                if not locator_ok:
+                    violations.append(
+                        {
+                            "code": "evidence_locator_missing",
+                            "child_id": child_id,
+                            "fact_id": fact_id,
+                        }
+                    )
+                    continue
+                if kind == "qualitative_fact" and str(
+                    fact.get("statement") or ""
+                ) not in json.dumps(located, ensure_ascii=False, default=_json_default):
+                    violations.append(
+                        {
+                            "code": "qualitative_fact_untraceable",
+                            "child_id": child_id,
+                            "fact_id": fact_id,
+                        }
+                    )
+                    continue
             value = fact.get("value")
             if (
                 isinstance(value, (int, float))
@@ -2018,7 +2231,13 @@ def _deterministic_gate_impl(
                 )
                 continue
             valid_fact = dict(fact)
-            if not doc_style:
+            if claim_style:
+                valid_fact["id"] = fact_id
+                valid_fact["kind"] = kind
+                if kind != "quantitative_fact":
+                    valid_fact.setdefault("subject", "任务")
+                    valid_fact.setdefault("metric", kind)
+            elif not doc_style:
                 valid_fact.setdefault("id", fact_id)
                 if valid_fact.get("confidence") in (None, ""):
                     valid_fact["confidence"] = 1.0
@@ -2027,7 +2246,9 @@ def _deterministic_gate_impl(
                 valid_fact.setdefault("metric", "fact:" + str(fact.get("fact"))[:80])
             valid_facts.append(valid_fact)
             valid_fact_ids.add(fact_id)
-            if not doc_style:
+            if (claim_style and kind == "quantitative_fact") or (
+                not claim_style and not doc_style
+            ):
                 facts_for_conflicts.append((child_id, valid_fact))
         valid_calculations: list[dict] = []
         calculation_ids: set[str] = set()
@@ -2162,6 +2383,7 @@ def _deterministic_gate_impl(
                     "description": str(gap.get("description") or "数据缺口")[:500],
                     "severity": severity,
                     "retryable": retryable_value,
+                    "dimension": declared_dimension,
                 }
                 result_blocking_gap = result_blocking_gap or severity == "blocking"
         if ledger_contract_error:
@@ -2299,7 +2521,8 @@ def _deterministic_gate_impl(
                     str(item) for item in result.get("target_gap_ids") or []
                 )
     conflict_groups: dict[
-        tuple[str, str, str, str, str], list[tuple[str, Decimal]]
+        tuple[str, str, str, str, str],
+        list[tuple[str, Decimal, Mapping[str, Any]]],
     ] = {}
     for child_id, fact in facts_for_conflicts:
         value = fact.get("value")
@@ -2316,10 +2539,10 @@ def _deterministic_gate_impl(
             str(fact.get("as_of") or ""),
             str(fact.get("unit") or ""),
         )
-        conflict_groups.setdefault(key, []).append((child_id, numeric))
+        conflict_groups.setdefault(key, []).append((child_id, numeric, fact))
     conflicts: list[dict[str, Any]] = []
     for key, values in conflict_groups.items():
-        distinct = {value for _, value in values}
+        distinct = {value for _, value, _ in values}
         if len(distinct) <= 1:
             continue
         gid = _gap_id(current_round, "conflict:" + "|".join(key))
@@ -2331,7 +2554,13 @@ def _deterministic_gate_impl(
             "as_of": key[3],
             "unit": key[4],
             "values": [
-                {"child_id": child, "value": str(value)} for child, value in values
+                {
+                    "child_id": child,
+                    "value": str(value),
+                    "source": str(fact.get("source_type") or "child evidence"),
+                    "evidence_path": str(fact.get("evidence_path") or ""),
+                }
+                for child, value, fact in values
             ],
         }
         conflicts.append(conflict)
@@ -2341,6 +2570,7 @@ def _deterministic_gate_impl(
             "description": f"{key[0]} {label} 同口径数字矛盾",
             "severity": "blocking",
             "retryable": True,
+            "dimension": label,
         }
     duplicate_ledger = any(
         item.get("code") == "duplicate_retrieval" for item in violations
@@ -2587,7 +2817,7 @@ def _constrain_verdict_impl(
             "completed_subtask_ids": [],
             "unresolved_gaps": list(gate.get("unresolved_gaps") or []),
             "retry_tasks": fallback_tasks,
-            "report_instructions": ["明确标注仍未解决的数据缺口"],
+            "report_instructions": _compile_gate_report_instructions(gate),
             "confidence": 0.0,
         }
     action = str(parsed.get("action") or "")
@@ -2644,18 +2874,9 @@ def _constrain_verdict_impl(
                 action = "finalize_partial"
     elif action == "retry":
         action = "finalize_partial"
-    raw_report_instructions = parsed.get("report_instructions")
-    if isinstance(raw_report_instructions, str):
-        report_instructions = (
-            [raw_report_instructions[:500]] if raw_report_instructions.strip() else []
-        )
-    elif isinstance(raw_report_instructions, list):
-        report_instructions = [
-            item[:500]
-            for item in _string_list(raw_report_instructions, limit=32)
-        ]
-    else:
-        report_instructions = []
+    # report_instructions is model-authored prose.  Never forward it directly;
+    # compile the report requirements from deterministic gate state instead.
+    report_instructions = _compile_gate_report_instructions(gate)
     return {
         "schema_version": 1,
         "round": int(round_no),
@@ -2751,7 +2972,7 @@ def constrain_verdict(
                 "completed_subtask_ids": [],
                 "unresolved_gaps": safe_gate["unresolved_gaps"],
                 "retry_tasks": [],
-                "report_instructions": ["明确标注仍未解决的数据缺口"],
+                "report_instructions": _compile_gate_report_instructions(safe_gate),
                 "confidence": 0.0,
             }
 
@@ -2871,53 +3092,113 @@ def _emergency_report(
     conflicts: Sequence[Mapping[str, Any]],
     *,
     reason: str,
+    original_task_goal: str = "",
 ) -> str:
-    lines = ["# 自动化分析报告", "", "## 结论", ""]
+    draft = _task_draft(original_task_goal)
+    objective_values = _contract_texts(draft.get("objective"), limit=1)
+    objective = objective_values[0] if objective_values else "原始决策问题"
+    lines = ["# 自动化分析报告", "", "## 核心结论", ""]
     if not usable_results:
         lines.append(
-            "本次所有子任务均未形成可通过确定性校验的结构化事实；系统已执行"
-            "所有可用编排轮次并保留失败上下文，以下报告只陈述缺口，不提供数据结论。"
+            f"尚不确定：当前没有可验证证据回答『{objective}』；"
+            "不能据此推断无变化、无风险或未触发。"
         )
     elif unresolved_gaps or conflicts:
         lines.append(
-            "本次已基于可验证的子任务结果完成部分分析；仍存在数据缺口，结论需结合缺口审慎使用。"
+            f"尚不确定（部分）：关于『{objective}』，以下事实在其时间和口径内成立，"
+            "但缺口或冲突使完整决策结论暂不能确认。"
         )
     else:
-        lines.append("本次已基于通过确定性校验的子任务结果完成分析。")
-    lines.extend(["", "## 已验证事实", ""])
+        lines.append(
+            f"事实：关于『{objective}』，当前已取得通过确定性校验的证据；"
+            "可成立的结论限于下列事实，不额外补造判断。"
+        )
+    lines.extend(["", "## 关键依据", ""])
     fact_count = 0
     for result in usable_results:
         for fact in result.get("facts") or []:
             if not isinstance(fact, Mapping):
                 continue
+            kind = str(fact.get("kind") or "quantitative_fact")
+            if kind == "inference":
+                continue
             fact_count += 1
-            lines.append(
-                "- {subject} {metric}：{value} {unit}（截至 {as_of}；证据 {path}）".format(
-                    subject=fact.get("subject") or "任务",
-                    metric=fact.get("metric") or "事实",
-                    value=fact.get("value"),
-                    unit=fact.get("unit") or "",
-                    as_of=fact.get("as_of") or "未标明",
-                    path=fact.get("evidence_path") or "未标明",
+            if kind == "qualitative_fact":
+                lines.append(
+                    "- 事实（定性）：{statement}（截至 {as_of}；证据 {path}）".format(
+                        statement=fact.get("statement") or "未描述",
+                        as_of=fact.get("as_of") or "未标明",
+                        path=fact.get("evidence_path") or "未标明",
+                    )
                 )
-            )
+            else:
+                lines.append(
+                    "- 事实：{subject} {metric} 为 {value} {unit}（截至 {as_of}；证据 {path}）".format(
+                        subject=fact.get("subject") or "任务",
+                        metric=fact.get("metric") or fact.get("fact") or "事实",
+                        value=fact.get("value"),
+                        unit=fact.get("unit") or "",
+                        as_of=fact.get("as_of") or "未标明",
+                        path=fact.get("evidence_path") or "未标明",
+                    )
+                )
     if not fact_count:
         lines.append("- 没有可列示的结构化事实。")
-    lines.extend(["", "## 数据缺口", ""])
+    lines.extend(["", "## 推断及置信度", ""])
+    inference_count = 0
+    for result in usable_results:
+        for claim in result.get("facts") or []:
+            if not isinstance(claim, Mapping) or claim.get("kind") != "inference":
+                continue
+            inference_count += 1
+            confidence = claim.get("confidence")
+            level = (
+                "高"
+                if isinstance(confidence, (int, float)) and confidence >= 0.8
+                else (
+                    "中"
+                    if isinstance(confidence, (int, float)) and confidence >= 0.5
+                    else "低"
+                )
+            )
+            reasoning = " → ".join(
+                _string_list(claim.get("reasoning_chain"), limit=12)
+            )
+            lines.append(
+                f"- 推断（{level}置信度）：{claim.get('statement') or '未描述'}；"
+                f"推理链：{reasoning or '未提供'}；"
+                f"若出现以下新证据将改变判断：{claim.get('would_change_if') or '未提供'}。"
+            )
+    if not inference_count:
+        lines.append("- 尚无通过校验的推断；不从事实缺失反推否定性结论。")
+    lines.extend(["", "## 缺口与下一观察点", ""])
     if unresolved_gaps:
         for gap in unresolved_gaps:
+            missing = str(gap.get("dimension") or gap.get("gap_id") or "所需证据")
+            detail = str(gap.get("description") or "").strip()
             lines.append(
-                f"- [{gap.get('gap_id')}] {gap.get('description') or '未解决缺口'}"
+                f"- 缺少 {missing}"
+                + (f"（{detail}）" if detail and detail != missing else "")
+                + " → 因此对应结论不能确认。"
             )
     else:
         lines.append("- 未发现阻断性数据缺口。")
     if conflicts:
         for conflict in conflicts:
+            values = "；".join(
+                f"{item.get('source') or item.get('child_id')}={item.get('value')}"
+                f"（证据 {item.get('evidence_path') or '未标明'}）"
+                for item in _mapping_list(conflict.get("values"), limit=16)
+            )
             lines.append(
-                f"- 数字口径冲突：{conflict.get('subject')} {conflict.get('metric')}"
+                f"- 冲突：{conflict.get('subject')} {conflict.get('metric')}，"
+                f"时点 {conflict.get('as_of')}、单位 {conflict.get('unit')}；{values}。"
             )
     lines.extend(
-        ["", "## 风险说明", "", f"最终化原因：{reason}。本报告不构成投资建议。"]
+        [
+            "",
+            f"下一观察点：补齐上述证据后重估。最终化原因：{reason}。本报告不构成投资建议。",
+        ]
     )
     return "\n".join(lines)
 
@@ -3037,7 +3318,11 @@ async def force_finalize(
             errors.append(f"synthesis: {exc}"[:500])
         if time.monotonic() < deadline_monotonic:
             draft = _emergency_report(
-                usable_results, unresolved_gaps, conflicts, reason=reason
+                usable_results,
+                unresolved_gaps,
+                conflicts,
+                reason=reason,
+                original_task_goal=original_task_goal,
             )
             reservation = None
             committed = False
@@ -3051,7 +3336,20 @@ async def force_finalize(
                     raise OrchestrationError("final distill token reserve unavailable")
                 response = await _invoke(
                     invoke,
-                    "请把以下已验证草稿提炼为完整 Markdown 报告；不得新增数字或事实：\n\n"
+                    "请按以下确定性报告契约，把已验证草稿提炼为完整 Markdown 报告；"
+                    "不得新增数字、事实或自由改写完成判据。\n\n"
+                    + json.dumps(
+                        {
+                            "original_task_goal": str(original_task_goal or "")[
+                                :20_000
+                            ],
+                            "completion_criteria": completion_criteria,
+                            "report_instructions": list(report_instructions),
+                        },
+                        ensure_ascii=False,
+                        default=_json_default,
+                    )
+                    + "\n\n【已验证草稿】\n"
                     + draft,
                     role="distill",
                     user_id=user_id,
@@ -3075,7 +3373,11 @@ async def force_finalize(
                     budget.commit(reservation, {})
                 errors.append(f"distill: {exc}"[:500])
     emergency = _emergency_report(
-        usable_results, unresolved_gaps, conflicts, reason=reason
+        usable_results,
+        unresolved_gaps,
+        conflicts,
+        reason=reason,
+        original_task_goal=original_task_goal,
     )
     if _is_valid_report(emergency):
         return {"report": emergency, "method": "emergency", "errors": errors}
@@ -3212,14 +3514,8 @@ async def orchestrate_async(
     # split discovery and evaluation into sibling assignments, so retain the
     # original task goal as read-only background for every isolated child.
     ctx["_automation_task_prompt"] = str(prompt)
-    completion_criteria = (
-        task.get("completion_criteria")
-        or pkg.get("completion_criteria")
-        or pkg.get("report_spec")
-        or task.get("description")
-        or "按原任务目标完成，并如实披露未满足的 required dimensions"
-    )
-    final_report_instructions: list[str] = []
+    completion_criteria = _compile_completion_criteria(task, pkg, prompt)
+    final_report_instructions = _compile_report_instructions(task, pkg, prompt)
     usage = UsageAccumulator()
     budget = TokenBudget(
         config.token_budget_input,

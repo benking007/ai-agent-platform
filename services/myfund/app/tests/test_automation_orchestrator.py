@@ -12,6 +12,12 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from app.agent_prompts import (
+    AUTOMATION_CHILD_SYSTEM_PROMPT,
+    AUTOMATION_PARENT_SYNTHESIS_PROMPT,
+    DISTILL_SYSTEM_PROMPT,
+    EXECUTOR_SYSTEM_PROMPT,
+)
 from app.automation_config import AutomationEngineConfig
 from app.automation_orchestrator import (
     ObservationAccumulator,
@@ -19,6 +25,8 @@ from app.automation_orchestrator import (
     UsageAccumulator,
     _base_child_result,
     _CombinedEvent,
+    _compile_completion_criteria,
+    _compile_report_instructions,
     _normalize_assignment,
     _normalize_child_payload,
     _register_child_file,
@@ -27,6 +35,7 @@ from app.automation_orchestrator import (
     constrain_verdict,
     create_child_workspace,
     deterministic_gate,
+    deterministic_plan,
     orchestrate_async,
     run_child,
     should_graceful_stop,
@@ -169,6 +178,85 @@ class OrchestratorTests(unittest.TestCase):
         self.assertTrue(gate["usable"])
         self.assertEqual(len(gate["valid_child_ids"]), 2)
 
+    def test_report_quality_contract_is_in_executor_distill_and_synthesis(self):
+        for prompt in (
+            EXECUTOR_SYSTEM_PROMPT,
+            DISTILL_SYSTEM_PROMPT,
+            AUTOMATION_PARENT_SYNTHESIS_PROMPT,
+        ):
+            with self.subTest(prompt=prompt[:40]):
+                self.assertIn("首段直接回答原始决策问题", prompt)
+                self.assertIn("事实", prompt)
+                self.assertIn("推断", prompt)
+                self.assertIn("尚不确定", prompt)
+                self.assertIn("什么新证据会改变判断", prompt)
+                self.assertIn("禁止机械平均", prompt)
+                self.assertIn("required dimensions", prompt)
+                self.assertIn("output skeleton", prompt)
+                self.assertIn("禁止从缺失数据推出", prompt)
+                self.assertIn("partial", prompt)
+        self.assertIn("qualitative_fact", AUTOMATION_CHILD_SYSTEM_PROMPT)
+        self.assertIn("inference", AUTOMATION_CHILD_SYSTEM_PROMPT)
+        self.assertIn("confidence 对 inference 表示判断置信度", AUTOMATION_CHILD_SYSTEM_PROMPT)
+
+    def test_task_draft_drives_completion_plan_and_report_contract(self):
+        prompt = json.dumps(
+            {
+                "schema_version": 1,
+                "contract": "TaskDraft",
+                "objective": {
+                    "value": "判断估值是否进入可关注区间",
+                    "source": "user",
+                    "confidence": 1.0,
+                },
+                "dimensions": {
+                    "required": [
+                        {
+                            "question": "当前估值是否进入用户定义的关注区间？",
+                            "source": "inferred",
+                            "confidence": 0.8,
+                        }
+                    ],
+                    "optional": [
+                        {
+                            "question": "行业变化是否足以改变估值判断？",
+                            "source": "inferred",
+                            "confidence": 0.6,
+                        }
+                    ],
+                },
+                "completion_criteria": [
+                    {
+                        "value": "明确回答关注区间是否命中",
+                        "source": "inferred",
+                        "confidence": 0.8,
+                    }
+                ],
+                "output_contract": {
+                    "skeleton": [
+                        {"value": "结论", "source": "user", "confidence": 1.0},
+                        {"value": "证据", "source": "user", "confidence": 1.0},
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        )
+        criteria = _compile_completion_criteria(
+            {"description": "这不是完成判据"}, {}, prompt
+        )
+        instructions = _compile_report_instructions({}, {}, prompt)
+        plan = deterministic_plan(prompt)
+
+        self.assertEqual(criteria, ["明确回答关注区间是否命中"])
+        self.assertNotIn("这不是完成判据", criteria)
+        self.assertIn("逐项回答 required dimensions", instructions[0])
+        self.assertIn("严格遵循 output skeleton：结论 → 证据", instructions)
+        self.assertEqual(plan["tasks"][0]["objective"], "判断估值是否进入可关注区间")
+        self.assertEqual(
+            plan["tasks"][0]["required_dimensions"],
+            ["当前估值是否进入用户定义的关注区间？"],
+        )
+
     def test_defaults_validation_and_stored_600_compatibility(self):
         defaults = AutomationEngineConfig.defaults()
         self.assertEqual(defaults.wall_timeout_sec, 800)
@@ -299,7 +387,7 @@ class OrchestratorTests(unittest.TestCase):
         synthesis_prompt = synthesis_prompts[0]
         self.assertIn('"original_task_goal": "report"', synthesis_prompt)
         self.assertIn("覆盖两个独立子任务", synthesis_prompt)
-        self.assertIn("按完成标准逐项说明", synthesis_prompt)
+        self.assertNotIn("按完成标准逐项说明", synthesis_prompt)
         self.assertIn("round_01/child_01/derived/result.json", synthesis_prompt)
         self.assertIn("round_01/child_02/derived/result.json", synthesis_prompt)
         self.assertTrue(child_contexts)
@@ -363,6 +451,57 @@ class OrchestratorTests(unittest.TestCase):
             {item["code"] for item in gate["violations"]},
         )
         self.assertFalse(gate["pass"])
+
+    def test_claims_structure_accepts_qualitative_fact_and_inference(self):
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="success",
+            required=["政策事实", "产业链判断"],
+            covered=["政策事实", "产业链判断"],
+        )
+        evidence = (
+            Path(result["_child_root"])
+            / "derived"
+            / "tool_outputs"
+            / "quote.json"
+        )
+        evidence.write_text(
+            json.dumps({"data": {"event": "监管规则正式生效"}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        result["facts"] = [
+            {
+                "id": "claim_policy",
+                "kind": "qualitative_fact",
+                "statement": "监管规则正式生效",
+                "as_of": "2026-09-02",
+                "confidence": 0.95,
+                "evidence_path": "derived/tool_outputs/quote.json",
+                "evidence_locator": "/data/event",
+            },
+            {
+                "id": "claim_chain",
+                "kind": "inference",
+                "statement": "规则变化可能提高产业链合规成本",
+                "as_of": "2026-09-02",
+                "confidence": 0.65,
+                "reasoning_chain": ["规则生效", "企业需要调整流程", "合规成本上升"],
+                "would_change_if": "企业披露调整无需新增成本",
+                "evidence_path": "derived/tool_outputs/quote.json",
+                "evidence_locator": "/data/event",
+            },
+        ]
+        result = _write_child_result(Path(result["_child_root"]), result)
+
+        gate = deterministic_gate([result], round_no=1, run_root=self.root)
+
+        self.assertTrue(gate["pass"])
+        accepted = gate["usable_results"][0]["facts"]
+        self.assertEqual(
+            {item.get("kind") for item in accepted},
+            {"qualitative_fact", "inference"},
+        )
 
     def test_gate_normalizes_malformed_gap_and_ledger_fields_without_throwing(self):
         result = self._result(
@@ -830,7 +969,8 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(len(retry_contexts), 2)
         self.assertTrue(out["ok"])
         self.assertEqual(out["final_action"], "finalize_partial")
-        self.assertIn("所有子任务均未形成", out["answer"])
+        self.assertIn("当前没有可验证证据", out["answer"])
+        self.assertIn("不能据此推断无变化、无风险或未触发", out["answer"])
         manifest = json.loads((self.root / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["orchestration"]["state"], "completed")
         self.assertEqual(manifest["orchestration"]["final_action"], "finalize_partial")
@@ -1022,7 +1162,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIsNotNone(budget.reserve(20_000, 1024))
         self.assertIsNotNone(budget.reserve(20_000, 1024))
 
-    def test_verdict_string_instruction_stays_one_item_and_error_is_exposed(self):
+    def test_verdict_report_instruction_is_discarded_and_error_is_exposed(self):
         gate = {
             "pass": False,
             "usable": True,
@@ -1044,7 +1184,7 @@ class OrchestratorTests(unittest.TestCase):
             completed_gaps=set(),
             child_count=2,
         )
-        self.assertEqual(verdict["report_instructions"], ["保留真实数据缺口"])
+        self.assertEqual(verdict["report_instructions"], [])
 
         exhausted = constrain_verdict(
             {"schema_version": 0, "error": "token budget exhausted before verdict"},

@@ -21,6 +21,7 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 sys.path.insert(0, str(ROOT))
 
 from app.agent_prompts import (  # noqa: E402
+    load_fin_data_index,
     load_hard_rules,
     resolve_ask_model,
     resolve_system_prompt,
@@ -56,6 +57,8 @@ class AskModelResolveTest(unittest.TestCase):
         creator = _resolve_prompt("creator", "测试人设")
         self.assertIn("全局硬约束", creator["prompt"])
         self.assertNotIn("测试人设", creator["prompt"])
+        self.assertNotIn(load_fin_data_index(), creator["prompt"])
+        self.assertIn("TaskDraft", creator["prompt"])
 
         summarize = _resolve_prompt("summarize", "测试人设")
         self.assertNotIn("全局硬约束", summarize["prompt"])

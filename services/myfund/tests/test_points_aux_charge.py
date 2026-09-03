@@ -41,7 +41,10 @@ def tearDownModule():
         os.environ["MYFUND_SCHEDULER_ENABLED"] = _prev_sched
 
 
-from app.automation_creator import generate_task_prompt as creator_generate_task_prompt  # noqa: E402
+from app.automation_creator import (  # noqa: E402
+    fallback_task_prompt,
+    generate_task_prompt as creator_generate_task_prompt,
+)
 from app.automation_runner import (  # noqa: E402
     _summarize_for_push,
     charge_llm_result,
@@ -211,7 +214,9 @@ class BuildChargeTests(AuxiliaryChargeSetup):
             "symbols": ["000001.SZ"],
             "prompt": "",
             "notify_channel": "wechat",
+            "schedule_type": "interval",
             "schedule_value": "30m",
+            "timezone": "Asia/Shanghai",
             "build_started_at": BUILD_STARTED_AT,
         }
         params_answer = json.dumps(
@@ -226,7 +231,8 @@ class BuildChargeTests(AuxiliaryChargeSetup):
             ensure_ascii=False,
         )
         result_prompt = _llm_result(
-            FOUR, usage={"input_tokens": 1000, "output_tokens": 1000}
+            fallback_task_prompt(task),
+            usage={"input_tokens": 1000, "output_tokens": 1000},
         )
         result_params = _llm_result(
             params_answer, usage={"input_tokens": 1000, "output_tokens": 1000}
@@ -235,9 +241,9 @@ class BuildChargeTests(AuxiliaryChargeSetup):
             "app.automation_runner.invoke_agent",
             side_effect=[result_prompt, result_params, result_prompt, result_params],
         ):
-            self.assertIn("## 目标", generate_prompt(task))
+            self.assertEqual(json.loads(generate_prompt(task))["contract"], "TaskDraft")
             self.assertEqual(_extract_params(task)["symbol"], "000001.SZ")
-            self.assertIn("## 目标", generate_prompt(task))
+            self.assertEqual(json.loads(generate_prompt(task))["contract"], "TaskDraft")
             self.assertEqual(_extract_params(task)["symbol"], "000001.SZ")
 
         rows = _consume_rows("build:900:" + BUILD_STARTED_AT)
@@ -252,15 +258,6 @@ class BuildChargeTests(AuxiliaryChargeSetup):
 
 class GenerateChargeTests(AuxiliaryChargeSetup):
     def test_creator_generate_and_legacy_generate_are_charged_on_success_only(self):
-        creator_stdout = json.dumps(
-            {
-                "ok": True,
-                "answer": FOUR,
-                "model": "creator-model",
-                "usage": {"input_tokens": 1000, "output_tokens": 1000},
-            },
-            ensure_ascii=False,
-        )
         req = {
             "name": "生成测试",
             "description": "测试",
@@ -268,16 +265,20 @@ class GenerateChargeTests(AuxiliaryChargeSetup):
             "symbols": ["000001.SZ"],
             "request_id": "http-request-1",
         }
+        creator_answer = fallback_task_prompt(
+            {**req, "schedule_type": "daily", "schedule_value": "18:00"}
+        )
         with patch(
             "app.automation_runner.invoke_agent",
             return_value={
                 "ok": True,
-                "answer": FOUR,
+                "answer": creator_answer,
                 "model": "creator-model",
                 "usage": {"input_tokens": 1000, "output_tokens": 1000},
             },
         ):
-            self.assertIn("## 目标", creator_generate_task_prompt(req, user_id=USER_ID))
+            generated = json.loads(creator_generate_task_prompt(req, user_id=USER_ID))
+            self.assertEqual(generated["contract"], "TaskDraft")
 
         with patch(
             "app.automation_runner.invoke_agent",

@@ -66,6 +66,7 @@ from app.automation import render_task_prompt  # noqa: E402
 from app.automation_orchestrator import _require_run_fence  # noqa: E402
 from app.automation_runner import (  # noqa: E402
     _AutomationAgentTimeout,
+    _complete_one_off_task,
     _distill_artifact,
     _finalize_run_safely,
     _is_valid_report,
@@ -156,6 +157,20 @@ class NextRunForTests(unittest.TestCase):
             datetime(2026, 8, 27, 9, 0),
         )
 
+    def test_once_plan_never_schedules_after_first_schedule_run(self):
+        task = {
+            "schedule_type": "daily",
+            "schedule_value": "08:30",
+            "definition": json.dumps({"plan_type": "once"}),
+        }
+        now = datetime(2026, 8, 27, 9, 0, 0)
+        self.assertEqual(
+            next_run_for(task, None, now=now), datetime(2026, 8, 27, 8, 30)
+        )
+        self.assertIsNone(
+            next_run_for(task, datetime(2026, 8, 27, 8, 30), now=now)
+        )
+
 
 class ReportCleanupTests(unittest.TestCase):
     def test_strips_only_leading_process_paragraphs(self):
@@ -213,6 +228,12 @@ class MigrateTaskNameTests(unittest.TestCase):
         _migrate_automation_runtime(conn)
         cols2 = {r[1] for r in conn.execute("PRAGMA table_info(automation_run)").fetchall()}
         self.assertIn("task_name", cols2)
+        task_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()
+        }
+        self.assertTrue(
+            {"definition", "source", "template_id", "plugin"}.issubset(task_cols)
+        )
         conn.close()
 
 
@@ -559,6 +580,28 @@ class AutomationApiTests(unittest.TestCase):
         self.assertFalse(body["enabled"])
         self.assertEqual(body["status"], "paused")
 
+    def test_once_task_completes_after_first_scheduled_terminal_result(self):
+        created = self._create(name="单次任务", plan_type="once")
+        _complete_one_off_task(created, "schedule", {"status": "success"})
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, enabled FROM automation_task WHERE id = ?",
+                (created["id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "completed")
+        self.assertFalse(bool(row["enabled"]))
+
+    def test_once_task_waiting_for_user_remains_confirmable(self):
+        created = self._create(name="单次待确认", plan_type="once")
+        _complete_one_off_task(created, "schedule", {"status": "waiting_user"})
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, enabled FROM automation_task WHERE id = ?",
+                (created["id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "active")
+        self.assertTrue(bool(row["enabled"]))
+
     @patch("app.automation_runner.invoke_agent")
     def test_run_success_writes_artifact_and_run(self, mock_ask):
         mock_ask.return_value = _ok_result(
@@ -732,7 +775,7 @@ class AutomationApiTests(unittest.TestCase):
         )
 
     @patch("app.automation_runner.invoke_agent")
-    def test_generate_fallback_four_sections(self, mock_ask):
+    def test_generate_fallback_task_draft(self, mock_ask):
         mock_ask.return_value = _fail_result("timeout")
         res = self.client.post(
             "/api/automations/generate",
@@ -746,13 +789,12 @@ class AutomationApiTests(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 200, res.text)
         prompt = res.json()["prompt"]
-        self.assertTrue(prompt)
-        self.assertIn("目标", prompt)
-        self.assertIn("标的", prompt)
-        self.assertIn("参数", prompt)
-        self.assertIn("完成判据", prompt)
-        self.assertLessEqual(len(prompt), 400)
-        self.assertIn("AAPL", prompt)
+        parsed = json.loads(prompt)
+        self.assertEqual(parsed["contract"], "TaskDraft")
+        self.assertEqual(parsed["objective"]["value"], "测试降级")
+        self.assertEqual(parsed["universe"]["symbols"]["value"], ["AAPL"])
+        self.assertTrue(parsed["completion_criteria"])
+        self.assertEqual(parsed["clarification"]["field"], "schedule")
         listed = self.client.get("/api/automations", headers=self.headers).json()
         self.assertFalse(any(r.get("name") == "生成降级" for r in listed))
 
