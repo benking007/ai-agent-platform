@@ -969,6 +969,15 @@ def init_db() -> None:
                     "automation_config table unavailable; DB defaults remain optional",
                     exc_info=True,
                 )
+            try:
+                from .chat_gate_config import ensure_chat_gate_config_tables
+
+                ensure_chat_gate_config_tables(conn)
+            except Exception:
+                logger.warning(
+                    "chat gate config tables unavailable; runtime will use env/defaults",
+                    exc_info=True,
+                )
         return
 
     _ensure_data_dir()
@@ -991,6 +1000,15 @@ def init_db() -> None:
         except Exception:
             logger.warning(
                 "automation_config table unavailable; DB defaults remain optional",
+                exc_info=True,
+            )
+        try:
+            from .chat_gate_config import ensure_chat_gate_config_tables
+
+            ensure_chat_gate_config_tables(conn)
+        except Exception:
+            logger.warning(
+                "chat gate config tables unavailable; runtime will use env/defaults",
                 exc_info=True,
             )
         _ensure_fund_cache_tables(conn)

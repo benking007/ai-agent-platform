@@ -1828,12 +1828,26 @@ def _tool_timeout_policy_enabled(context: dict | None) -> bool:
     return isinstance(context, dict) and "_tool_timeout_sec" in context
 
 
+def _tool_failure_streak_limit(context: dict | None) -> int:
+    try:
+        return max(
+            1,
+            int(
+                (context or {}).get(
+                    "_tool_failure_streak_limit", TOOL_FAILURE_STREAK_LIMIT
+                )
+            ),
+        )
+    except (TypeError, ValueError, OverflowError):
+        return TOOL_FAILURE_STREAK_LIMIT
+
+
 def _finalization_timeout(context: dict | None, cap: float, role_key: str) -> float:
     """普通对话收尾使用独立 deadline；自动化 child 继续服从自身 hard deadline。"""
     if role_key != "automation_child":
         try:
             cap = max(
-                0.1,
+                0.0,
                 float((context or {}).get("_finalization_timeout_sec", cap)),
             )
         except (TypeError, ValueError, OverflowError):
@@ -2871,9 +2885,10 @@ async def run_agent(
                 tool_names.append(name)
                 tool_started_at = time.monotonic()
                 if name in disabled_tools:
+                    failure_streak_limit = _tool_failure_streak_limit(context)
                     result_text = TOOL_SKIPPED_NOTICE.format(
                         name=name,
-                        limit=TOOL_FAILURE_STREAK_LIMIT,
+                        limit=failure_streak_limit,
                     )
                     spec = TOOL_REGISTRY.get(name)
                     icon = (spec.icon or None) if spec is not None else None
@@ -2978,16 +2993,17 @@ async def run_agent(
                     if isinstance(context, dict):
                         context.setdefault("_structured_emits", []).append(result_text)
                 if _tool_timeout_policy_enabled(context):
+                    failure_streak_limit = _tool_failure_streak_limit(context)
                     if _tool_result_failed(result_text):
                         streak = tool_failure_streaks.get(name, 0) + 1
                         tool_failure_streaks[name] = streak
-                        if streak >= TOOL_FAILURE_STREAK_LIMIT:
+                        if streak >= failure_streak_limit:
                             disabled_tools.add(name)
                             result_text = (
                                 f"{result_text}\n"
                                 + TOOL_SKIPPED_NOTICE.format(
                                     name=name,
-                                    limit=TOOL_FAILURE_STREAK_LIMIT,
+                                    limit=failure_streak_limit,
                                 )
                             )
                     else:

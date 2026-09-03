@@ -16,6 +16,7 @@ import TemplatesAdmin from './pages/TemplatesAdmin.jsx';
 import ModelsAdmin from './pages/ModelsAdmin.jsx';
 import AutomationAdmin from './pages/AutomationAdmin.jsx';
 import AutomationEngineAdmin from './pages/AutomationEngineAdmin.jsx';
+import ChatGateAdmin from './pages/ChatGateAdmin.jsx';
 import AgentsFilesAdmin from './pages/AgentsFilesAdmin.jsx';
 import GuidesAdmin from './pages/GuidesAdmin.jsx';
 import HardRulesAdmin from './pages/HardRulesAdmin.jsx';
@@ -133,6 +134,14 @@ export default function App() {
         element={
           <RequireAuth>
             <AutomationEngineAdmin />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/chat-gates"
+        element={
+          <RequireAuth>
+            <ChatGateAdmin />
           </RequireAuth>
         }
       />

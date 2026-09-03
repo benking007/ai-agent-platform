@@ -784,6 +784,108 @@
   border: 0;
 }
 
+.chat-gate-panel {
+  overflow: visible;
+}
+
+.chat-gate-panel-head {
+  align-items: flex-start;
+}
+
+.chat-gate-form {
+  padding: 22px;
+}
+
+.chat-gate-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.chat-gate-field {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+}
+
+.chat-gate-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.chat-gate-source {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  color: var(--text-muted);
+  background: var(--input-bg);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.chat-gate-source.is-env,
+.chat-gate-source.is-process {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.chat-gate-source.is-db {
+  color: var(--down);
+  background: var(--down-bg);
+}
+
+.chat-gate-banner {
+  margin: 16px 22px 0;
+  padding: 11px 13px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.chat-gate-banner.is-warning,
+.chat-gate-banner.is-info {
+  color: var(--text-main);
+  background: var(--primary-soft);
+}
+
+.chat-gate-banner.is-error {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.chat-gate-banner.is-success {
+  color: var(--down);
+  background: var(--down-bg);
+}
+
+.chat-gate-effect-note {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 22px;
+  padding: 14px 16px;
+  color: var(--text-sub);
+  background: var(--content-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.chat-gate-effect-note strong {
+  color: var(--text-strong);
+}
+
+.chat-gate-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-top: 20px;
+}
+
 @media (max-width: 1180px) {
   .admin-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -835,6 +937,19 @@
 
   .admin-form-grid {
     grid-template-columns: 1fr;
+  }
+
+  .chat-gate-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .chat-gate-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .chat-gate-actions .btn-primary {
+    width: 100%;
   }
 
   .agents-files-list {

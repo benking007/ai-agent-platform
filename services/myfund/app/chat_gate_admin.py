@@ -1,0 +1,57 @@
+"""Administrator API for ordinary invest chat gate configuration."""
+
+from __future__ import annotations
+
+import logging
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from .chat_gate_config import (
+    get_chat_gate_config_document,
+    save_chat_gate_config,
+)
+from .templates import get_admin_user
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/admin/chat-gate-config", tags=["chat-gate-config"])
+AdminUser = Annotated[dict, Depends(get_admin_user)]
+
+
+class ChatGateConfigUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_concurrent_jobs: int | None = Field(default=None, ge=1, le=50)
+    main_wall_timeout_sec: float | None = Field(default=None, ge=60, le=3600)
+    finalization_timeout_sec: float | None = Field(default=None, ge=0, le=900)
+    tool_timeout_sec: float | None = Field(default=None, ge=10, le=600)
+    max_rounds: int | None = Field(default=None, ge=10, le=500)
+    llm_error_400_max_attempts: int | None = Field(default=None, ge=0, le=10)
+    tool_failure_streak_limit: int | None = Field(default=None, ge=1, le=20)
+
+
+@router.get("")
+def get_admin_chat_gate_config(_admin: AdminUser):
+    return get_chat_gate_config_document().to_dict()
+
+
+@router.put("")
+def put_admin_chat_gate_config(
+    body: ChatGateConfigUpdate,
+    admin: AdminUser,
+):
+    payload = body.model_dump(exclude_unset=True, exclude_none=True)
+    if not payload:
+        raise HTTPException(status_code=422, detail="至少提供一个门控配置项")
+    try:
+        document = save_chat_gate_config(payload, updated_by=int(admin["id"]))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("save chat gate config failed", exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail="门控配置表不可写，请检查 chat_gate_config 表权限",
+        ) from exc
+    return document.to_dict()

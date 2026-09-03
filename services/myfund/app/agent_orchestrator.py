@@ -339,6 +339,7 @@ async def run_deep_research(
     role: str = "invest",
     persona: str | None = None,
     symbols: list[str] | None = None,
+    max_iter: int | None = None,
     on_event: EventCallback | None = None,
 ) -> AgentResult:
     """拆解 → gather 子研究 → 主代理汇总 → flash judge。"""
@@ -432,6 +433,7 @@ async def run_deep_research(
         symbols=symbols,
         history=history,
         context=context,
+        max_iter=max(1, int(max_iter)) if max_iter is not None else 12,
         system_extra=research_block,
         on_event=_on_main,
     )

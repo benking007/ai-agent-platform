@@ -76,16 +76,44 @@ ALLOW_LEGACY_REGISTER = _env_bool(
 )
 # model.api_key 对称加密口令；生产未配置则拒绝启动。
 KEY_ENC_KEY = (os.getenv("MYFUND_KEY_ENC_KEY") or "").strip()
+# 普通对话门控的代码默认值。运行时由 chat_gate_config 按
+# env/进程覆盖 > DB > 以下默认值合并；保留 CHAT_* 常量兼容进程参数与既有测试。
+CHAT_MAX_CONCURRENT_JOBS_DEFAULT = 10
+CHAT_MAX_ITER_DEFAULT = 100
+CHAT_AGENT_TIMEOUT_SEC_DEFAULT = 600.0
+CHAT_FINALIZATION_TIMEOUT_SEC_DEFAULT = 300.0
+CHAT_TOOL_TIMEOUT_SEC_DEFAULT = 120.0
+CHAT_RETRY_MAX_DEFAULT = 5
+CHAT_TOOL_FAILURE_STREAK_LIMIT_DEFAULT = 5
+
 # 单用户同时 running 的 chat job 上限。
-CHAT_MAX_CONCURRENT_JOBS = int(os.getenv("MYFUND_CHAT_MAX_CONCURRENT_JOBS", "10"))
-CHAT_MAX_ITER = int(os.getenv("MYFUND_CHAT_MAX_ITER", "100"))
+CHAT_MAX_CONCURRENT_JOBS = int(
+    os.getenv(
+        "MYFUND_CHAT_MAX_CONCURRENT_JOBS",
+        str(CHAT_MAX_CONCURRENT_JOBS_DEFAULT),
+    )
+)
+CHAT_MAX_ITER = int(os.getenv("MYFUND_CHAT_MAX_ITER", str(CHAT_MAX_ITER_DEFAULT)))
 # 所有 attempt 共享主执行墙钟；收尾不预留、不抢占主预算，最多额外调用一次。
-CHAT_AGENT_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_AGENT_TIMEOUT_SEC", "600"))
+CHAT_AGENT_TIMEOUT_SEC = float(
+    os.getenv("MYFUND_CHAT_AGENT_TIMEOUT_SEC", str(CHAT_AGENT_TIMEOUT_SEC_DEFAULT))
+)
 CHAT_FINALIZATION_TIMEOUT_SEC = float(
-    os.getenv("MYFUND_CHAT_FINALIZATION_TIMEOUT_SEC", "300")
+    os.getenv(
+        "MYFUND_CHAT_FINALIZATION_TIMEOUT_SEC",
+        str(CHAT_FINALIZATION_TIMEOUT_SEC_DEFAULT),
+    )
 )
 # 普通/慢源/规划统一由 runtime 外层这一档覆盖；工具内部不再嵌套分层超时。
-CHAT_TOOL_TIMEOUT_SEC = float(os.getenv("MYFUND_CHAT_TOOL_TIMEOUT_SEC", "120"))
+CHAT_TOOL_TIMEOUT_SEC = float(
+    os.getenv("MYFUND_CHAT_TOOL_TIMEOUT_SEC", str(CHAT_TOOL_TIMEOUT_SEC_DEFAULT))
+)
+CHAT_TOOL_FAILURE_STREAK_LIMIT = int(
+    os.getenv(
+        "MYFUND_CHAT_TOOL_FAILURE_STREAK_LIMIT",
+        str(CHAT_TOOL_FAILURE_STREAK_LIMIT_DEFAULT),
+    )
+)
 # CORS 额外 origin（逗号分隔）；始终包含 MYFUND_PUBLIC_BASE_URL。
 CORS_ORIGINS = [
     x.strip()
@@ -192,7 +220,7 @@ EMAIL_SEND_COOLDOWN_SECONDS = int(os.getenv("MYFUND_EMAIL_SEND_COOLDOWN_SECONDS"
 # Chat provider 自恢复重试：包含 LLMError 400 协议错误；所有尝试共享主墙钟。
 # 最多 CHAT_RETRY_MAX 次（含首次），指数退避基数 CHAT_RETRY_BASE_BACKOFF 秒（2s/4s/8s…）。
 # 每次尝试/退避/原因均写入任务日志；全部失败则任务最终置 failed。
-CHAT_RETRY_MAX = int(os.getenv("MYFUND_CHAT_RETRY_MAX", "5"))
+CHAT_RETRY_MAX = int(os.getenv("MYFUND_CHAT_RETRY_MAX", str(CHAT_RETRY_MAX_DEFAULT)))
 CHAT_RETRY_BASE_BACKOFF = int(os.getenv("MYFUND_CHAT_RETRY_BASE_BACKOFF", "2"))
 
 # 自动化调度循环（asyncio，无 APScheduler）。单测请设 MYFUND_SCHEDULER_ENABLED=0

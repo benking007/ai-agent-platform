@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS chat_job (
 """
 
 MYSQL_TABLES = [
+    "chat_gate_config_audit",
+    "chat_gate_config",
     "chat_job",
     "chat_message",
     "chat_session",

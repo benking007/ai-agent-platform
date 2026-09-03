@@ -16,6 +16,7 @@ _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 os.environ["DB_PATH"] = _db.name
 
 from app import config  # noqa: E402
+from app.chat_gate_config import ensure_chat_gate_config_tables  # noqa: E402
 from app.db import (  # noqa: E402
     _assert_reset_target_is_test_db,
     get_conn,
@@ -206,6 +207,26 @@ class MysqlConnTests(unittest.TestCase):
             ]
         self.assertIn("user", names)
         self.assertIn("watchlist_item", names)
+
+    def test_chat_gate_tables_mysql_migration_is_idempotent(self):
+        with get_conn() as conn:
+            ensure_chat_gate_config_tables(conn)
+            ensure_chat_gate_config_tables(conn)
+            config_columns = table_columns(conn, "chat_gate_config")
+            audit_columns = table_columns(conn, "chat_gate_config_audit")
+        self.assertTrue(
+            {"id", "payload", "updated_by", "updated_at"}.issubset(config_columns)
+        )
+        self.assertTrue(
+            {
+                "id",
+                "config_key",
+                "old_value",
+                "new_value",
+                "changed_by",
+                "changed_at",
+            }.issubset(audit_columns)
+        )
 
     def test_reset_clears_rows_keeps_tables(self):
         import app.db as dbmod

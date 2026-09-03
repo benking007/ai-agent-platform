@@ -441,6 +441,12 @@ export const automationAdminApi = {
   ),
 };
 
+// 普通 invest 对话门控；GET/PUT 均由后端校验 admin 权限。
+export const chatGateAdminApi = {
+  get: () => api.get('/admin/chat-gate-config'),
+  update: (payload) => api.put('/admin/chat-gate-config', payload),
+};
+
 // Agent harness 约束文件管理接口；所有操作由后端校验 admin 权限。
 export const agentsFilesApi = {
   list: () => api.get('/admin/agents-files'),

@@ -36,6 +36,7 @@ from .automation import (
     list_automations_summary,
     normalize_task_semantics,
 )
+from .chat_gate_config import ChatGateConfig, get_chat_gate_config
 from .db import (
     ensure_chat_session_uuid_column,
     finish_chat_job,
@@ -410,8 +411,17 @@ def _compact_partial_summary(
     )
 
 
-def _try_acquire_user_chat_slot(user_id: int) -> bool:
-    cap = max(1, int(config.CHAT_MAX_CONCURRENT_JOBS))
+def _try_acquire_user_chat_slot(
+    user_id: int, max_concurrent_jobs: int | None = None
+) -> bool:
+    cap = max(
+        1,
+        int(
+            max_concurrent_jobs
+            if max_concurrent_jobs is not None
+            else get_chat_gate_config().max_concurrent_jobs
+        ),
+    )
     uid = int(user_id)
     with _user_chat_lock:
         n = _user_chat_slots.get(uid, 0)
@@ -526,6 +536,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     mode: Optional[str] = None,
     auto_task: bool = False,
     auto_meta: Optional[dict] = None,
+    gate_config: ChatGateConfig | None = None,
 ) -> JobOutcome:
     from .agent_orchestrator import run_deep_research, should_deep_research
     from .agent_prompts import AUTO_TASK_HINT
@@ -533,6 +544,9 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     from .automation_runner import charge_llm_result
     from .jobs import _append_log
 
+    # Direct internal/test callers may omit the snapshot. Normal submissions resolve
+    # it once in start_chat_job and keep all attempts of this job consistent.
+    gate_config = gate_config or get_chat_gate_config()
     prompt = message
     if auto_task:
         prompt += f"\n\n{AUTO_TASK_HINT}"
@@ -571,12 +585,10 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         handle.events.append(dict(payload))
         _write_event_lines(handle.log_path, payload)
 
-    max_attempts = max(1, int(config.CHAT_RETRY_MAX))
+    max_attempts = max(1, int(gate_config.llm_error_400_max_attempts))
     backoff = max(1, int(config.CHAT_RETRY_BASE_BACKOFF))
-    wall_timeout = max(1.0, float(config.CHAT_AGENT_TIMEOUT_SEC))
-    finalization_timeout = max(
-        1.0, float(config.CHAT_FINALIZATION_TIMEOUT_SEC)
-    )
+    wall_timeout = max(1.0, float(gate_config.main_wall_timeout_sec))
+    finalization_timeout = max(0.0, float(gate_config.finalization_timeout_sec))
     started_at = time.monotonic()
     main_deadline = started_at + wall_timeout
     final_deadline = main_deadline + finalization_timeout
@@ -598,7 +610,10 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 "_hard_deadline_monotonic": main_deadline,
                 "_final_deadline_monotonic": final_deadline,
                 "_finalization_timeout_sec": finalization_timeout,
-                "_tool_timeout_sec": max(0.1, float(config.CHAT_TOOL_TIMEOUT_SEC)),
+                "_tool_timeout_sec": max(0.1, float(gate_config.tool_timeout_sec)),
+                "_tool_failure_streak_limit": max(
+                    1, int(gate_config.tool_failure_streak_limit)
+                ),
             }
             if user_id is not None:
                 ctx["user_id"] = user_id
@@ -615,6 +630,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                         role="invest",
                         persona=persona,
                         symbols=symbols,
+                        max_iter=max(1, int(gate_config.max_rounds)),
                         on_event=on_event,
                     ),
                     timeout=attempt_timeout,
@@ -627,7 +643,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     "image_paths": image_paths,
                     "history": history,
                     "context": ctx,
-                    "max_iter": max(1, int(config.CHAT_MAX_ITER)),
+                    "max_iter": max(1, int(gate_config.max_rounds)),
                     "on_event": on_event,
                 }
                 result = await asyncio.wait_for(
@@ -764,8 +780,13 @@ def start_chat_job(
     """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。"""
     from .jobs import JobError, JobOutcome, _append_log, spawn_coro_job
 
+    # DB changes are hot-loaded at submission time. Existing jobs retain this
+    # immutable snapshot; environment/process overrides remain authoritative.
+    gate_config = get_chat_gate_config()
     acquired = False
-    if user_id is not None and not _try_acquire_user_chat_slot(int(user_id)):
+    if user_id is not None and not _try_acquire_user_chat_slot(
+        int(user_id), gate_config.max_concurrent_jobs
+    ):
         raise HTTPException(status_code=429, detail="对话任务过多，请等待当前任务完成")
     acquired = user_id is not None
 
@@ -788,6 +809,7 @@ def start_chat_job(
                     mode=mode,
                     auto_task=auto_task,
                     auto_meta=auto_meta,
+                    gate_config=gate_config,
                 )
             except Exception as exc:  # terminal answer is mandatory
                 logger.exception("chat job boundary degraded job=%s", handle.job_id)
