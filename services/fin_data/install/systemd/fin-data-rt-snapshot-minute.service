@@ -1,0 +1,21 @@
+[Unit]
+Description=Fin-data Tushare A/ETF-IOPV/SW realtime snapshots (1 minute loop)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/workspace/ai-agent-platform/services/fin_data
+Environment=PYTHONPATH=/root/workspace/ai-agent-platform/services/fin_data
+EnvironmentFile=-/root/workspace/ai-agent-platform/services/fin_data/.env
+EnvironmentFile=/etc/fin-data-prod.env
+ExecStart=/root/workspace/ai-agent-platform/services/fin_data/.venv/bin/python3 -u -m sync.rt_snapshot loop --kind minute --interval 60
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
