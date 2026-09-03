@@ -416,9 +416,126 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.answer)
         payload = json.loads(result.answer)
         self.assertEqual(payload["status"], "partial")
+        self.assertGreater(len(payload["facts"]), 0)
         self.assertTrue(payload["gaps"][0]["retryable"])
         self.assertIn("已保留现有工具材料", payload["summary"])
-        self.assertIn("result.json", captured_messages[-1][-1]["content"])
+        checkpoint = json.loads(
+            (self.child / "derived" / "checkpoint.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(checkpoint["tool_round"], 4)
+        self.assertEqual(len(checkpoint["evidence"]), 4)
+        final_instruction = captured_messages[-1][-1]["content"]
+        self.assertIn("result.json", final_instruction)
+        self.assertIn("第一个字符必须是 {", final_instruction)
+        self.assertIn("schema_version、status、coverage", final_instruction)
+        self.assertIn("derived/tool_outputs/", final_instruction)
+
+    async def test_child_finalizes_after_six_evidence_rounds(self):
+        calls = {"value": 0}
+
+        async def tool_then_result(_backend, _messages, **_kwargs):
+            calls["value"] += 1
+            if calls["value"] <= 6:
+                response = _tool_response()
+                response["tool_calls"][0]["id"] = f"call_{calls['value']}"
+                response["tool_calls"][0]["function"]["arguments"] = json.dumps(
+                    {"round": calls["value"]}
+                )
+                return response
+            return _answer_response(_result())
+
+        assignment = _assignment()
+        context = {
+            "_run_workspace": str(self.child),
+            "_soft_deadline_monotonic": time.monotonic() + 20,
+            "_hard_deadline_monotonic": time.monotonic() + 30,
+            "_automation_assignment": assignment,
+            "_automation_config": {"child_max_rounds": 12},
+            "user_id": 7,
+            "task_id": 42,
+            "run_id": 99,
+        }
+        handler = AsyncMock(return_value=('{"items":[{"name":"sample"}]}', "🔎"))
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=tool_then_result),
+            patch("app.agent_runtime._run_handler", new=handler),
+            patch("app.points.get_balance", return_value=100),
+        ):
+            result = await run_agent(
+                "flash",
+                "执行当前 assignment",
+                role="automation_child",
+                max_iter=12,
+                max_tokens=4096,
+                tools_allowlist=["agim_now"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(calls["value"], 7)
+        self.assertEqual(handler.await_count, 6)
+        self.assertEqual(result.finish_reason, "stop")
+        checkpoint = json.loads(
+            (self.child / "derived" / "checkpoint.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(checkpoint["tool_round"], 6)
+        self.assertEqual(len(checkpoint["evidence"]), 6)
+
+    async def test_tool_markup_in_final_content_uses_checkpoint_partial(self):
+        calls = {"value": 0}
+
+        async def tool_then_markup(_backend, _messages, **_kwargs):
+            calls["value"] += 1
+            if calls["value"] <= 6:
+                response = _tool_response()
+                response["tool_calls"][0]["id"] = f"call_{calls['value']}"
+                response["tool_calls"][0]["function"]["arguments"] = json.dumps(
+                    {"round": calls["value"]}
+                )
+                return response
+            return {
+                "content": "<tool_calls><invoke name='web_fetch'/></tool_calls>",
+                "usage": {"input_tokens": 4, "output_tokens": 3},
+                "finish_reason": "stop",
+                "tool_calls": None,
+            }
+
+        context = {
+            "_run_workspace": str(self.child),
+            "_soft_deadline_monotonic": time.monotonic() + 20,
+            "_hard_deadline_monotonic": time.monotonic() + 30,
+            "_automation_assignment": _assignment(),
+            "_automation_config": {"child_max_rounds": 12},
+            "user_id": 7,
+            "task_id": 42,
+            "run_id": 99,
+        }
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=tool_then_markup),
+            patch(
+                "app.agent_runtime._run_handler",
+                new=AsyncMock(return_value=('{"items":[{"name":"sample"}]}', "🔎")),
+            ),
+            patch("app.points.get_balance", return_value=100),
+        ):
+            result = await run_agent(
+                "flash",
+                "执行当前 assignment",
+                role="automation_child",
+                max_iter=12,
+                max_tokens=4096,
+                tools_allowlist=["agim_now"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error, result.error)
+        self.assertTrue(result.answer, result.finish_reason)
+        self.assertTrue(result.answer.startswith("{"), result.answer)
+        payload = json.loads(result.answer)
+        self.assertEqual(result.finish_reason, "graceful_partial")
+        self.assertEqual(payload["status"], "partial")
+        self.assertGreater(len(payload["facts"]), 0)
+        self.assertNotIn("tool_calls", result.answer)
 
 
 if __name__ == "__main__":

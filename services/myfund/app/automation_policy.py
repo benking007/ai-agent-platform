@@ -93,6 +93,11 @@ AUTOMATION_PARENT_RESULT_TOOLS = ("read_child_result",)
 _CHILD_TOOL_GROUPS = (
     "run_workspace",
     "skills_guides",
+    # Child assignments may explicitly require public web research (notably
+    # foreign-listed issuers that the structured quote/catalogue tools do not
+    # cover).  Keep the group DB-switchable, but do not silently remove it from
+    # the worker surface while it is enabled in automation_config.
+    "general_data_web",
     "market_quotes",
     "financials",
     "capital_flows",

@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import math
 import os
 import re
 import shutil
@@ -32,7 +33,7 @@ from .automation_policy import (
     AUTOMATION_PARENT_RESULT_TOOLS,
     child_tools_for,
 )
-from .points import normalize_usage
+from .points import billable_input_tokens, normalize_usage
 from .run_workspace import (
     create_child_workspace as create_isolated_child_workspace,
 )
@@ -254,7 +255,7 @@ class UsageAccumulator:
 
 
 class TokenBudget:
-    """Concurrent reservation/commit budget with an untouchable final reserve."""
+    """Concurrent budget using the same cache discount as point billing."""
 
     def __init__(
         self,
@@ -262,7 +263,8 @@ class TokenBudget:
         output_limit: int,
         *,
         final_input_reserve: int = 20_000,
-        final_output_reserve: int = 6_000,
+        final_output_reserve: int = 4_096,
+        cache_discount_percent: int = 50,
     ) -> None:
         self.input_limit = max(0, int(input_limit))
         self.output_limit = max(0, int(output_limit))
@@ -272,10 +274,15 @@ class TokenBudget:
         self.final_output_reserve = min(
             self.output_limit, max(0, int(final_output_reserve))
         )
+        self.cache_discount_percent = max(
+            0, min(100, int(cache_discount_percent))
+        )
         self._lock = threading.Lock()
         self._next_id = 1
         self._reserved: dict[int, tuple[int, int, bool]] = {}
         self._actual_input = 0
+        self._reported_input = 0
+        self._reported_cached_input = 0
         self._actual_output = 0
         self._overrun = False
         self._reservation_misses = 0
@@ -315,8 +322,23 @@ class TokenBudget:
                 if reservation
                 else (0, 0, False)
             )
-            actual_input = max(0, int(normalized.get("input_tokens") or 0))
+            reported_input = max(0, int(normalized.get("input_tokens") or 0))
+            cached_input = min(
+                reported_input,
+                max(0, int(normalized.get("cached_input_tokens") or 0)),
+            )
+            actual_input = int(
+                math.ceil(
+                    billable_input_tokens(
+                        reported_input,
+                        cached_input,
+                        self.cache_discount_percent,
+                    )
+                )
+            )
             actual_output = max(0, int(normalized.get("output_tokens") or 0))
+            self._reported_input += reported_input
+            self._reported_cached_input += cached_input
             self._actual_input += actual_input
             self._actual_output += actual_output
             if actual_input > expected[0] or actual_output > expected[1]:
@@ -347,6 +369,12 @@ class TokenBudget:
                     "input_tokens": self._actual_input,
                     "output_tokens": self._actual_output,
                 },
+                "reported_actual": {
+                    "input_tokens": self._reported_input,
+                    "cached_input_tokens": self._reported_cached_input,
+                    "output_tokens": self._actual_output,
+                },
+                "cache_discount_percent": self.cache_discount_percent,
                 "reserved": {
                     "input_tokens": sum(item[0] for item in self._reserved.values()),
                     "output_tokens": sum(item[1] for item in self._reserved.values()),
@@ -356,6 +384,7 @@ class TokenBudget:
                     "output_tokens": self.final_output_reserve,
                 },
                 "overrun": self._overrun,
+                "reservation_misses": self._reservation_misses,
             }
 
 
@@ -1033,6 +1062,7 @@ async def run_child(
     """Run one isolated child and always persist exactly one terminal result."""
     dispatched = time.monotonic()
     child_id = f"child_{child_no:02d}"
+    observation_id = f"round_{round_no:02d}/{child_id}"
     child_root = create_child_workspace(run_root, round_no, child_no, assignment)
     child_input_summary = _read_json(
         child_root / "inputs" / "parent_manifest_summary.json", {}
@@ -1055,9 +1085,10 @@ async def run_child(
     error: str | None = None
     soft_finalized_at: str | None = None
     reservation: int | None = None
+    model_dispatched = False
     semaphore = run_semaphore or asyncio.Semaphore(max(1, int(config.child_count)))
     child_observation_sink = (
-        _ChildObservationSink(observations, child_id) if observations else None
+        _ChildObservationSink(observations, observation_id) if observations else None
     )
     try:
         remaining = max(0.0, hard_at - time.monotonic())
@@ -1102,9 +1133,13 @@ async def run_child(
                 + json.dumps(available_files, ensure_ascii=False)
                 + "\nK 线文件若含 payload.technical_summary，应优先直接使用其中已确定性计算的均线、"
                 "前一日均线、交叉关系和收盘价位置；不要重复读取全量 rows 手算。"
+                "境外上市公司优先用 web_search/web_fetch 查公开公司资料；web_quote 使用 auto 源，"
+                "遇到 Yahoo/yfinance 限流立即换 general web，不要重复撞同一源。"
+                "每次工具响应都会给出可引用的 derived/tool_outputs 路径。最多用六轮工具取证，"
+                "一旦足以覆盖 required_dimensions 就立即停止调用工具并输出最终 JSON。"
             )
             reservation = (
-                budget.reserve(max(20_000, len(child_prompt) // 4), 4096)
+                budget.reserve(max(20_000, len(child_prompt) // 4), 1024)
                 if budget
                 else 1
             )
@@ -1126,6 +1161,7 @@ async def run_child(
                         ),
                     )
                 )
+                model_dispatched = True
             if task is None:
                 raise OrchestrationError(error)
             soft_remaining = max(0.0, soft_at - time.monotonic())
@@ -1161,7 +1197,7 @@ async def run_child(
             PROCESS_CHILD_SEMAPHORE.release()
         if acquired_run:
             semaphore.release()
-    if response is None and child_observation_sink is not None:
+    if response is None and child_observation_sink is not None and model_dispatched:
         incremental = child_observation_sink.snapshot()
         response = {
             "ok": False,
@@ -1170,6 +1206,15 @@ async def run_child(
             "usage": incremental.get("usage") or {},
             "tool_names": incremental.get("tool_names") or [],
             "llm_round_ms": incremental.get("llm_round_ms") or [],
+        }
+    elif response is None:
+        response = {
+            "ok": False,
+            "answer": "",
+            "error": error or "child ended before dispatch",
+            "usage": {},
+            "tool_names": [],
+            "llm_round_ms": [],
         }
     if budget is not None and reservation is not None:
         budget.commit(reservation, (response or {}).get("usage"))
@@ -1187,7 +1232,7 @@ async def run_child(
     )
     result = _write_child_result(child_root, result)
     runtime = result.get("runtime") or {}
-    if usage is not None:
+    if usage is not None and model_dispatched:
         usage.add(
             runtime.get("usage"),
             stage="child",
@@ -1197,9 +1242,9 @@ async def run_child(
         )
     if observations is not None:
         for name in runtime.get("tool_names") or []:
-            observations.checkpoint(child_id=child_id, tool_name=name)
+            observations.checkpoint(child_id=observation_id, tool_name=name)
         observations.checkpoint(
-            child_id=child_id,
+            child_id=observation_id,
             llm_round_ms=runtime.get("llm_round_ms") or [],
             finish_reason=runtime.get("finish_reason"),
             status=result.get("status"),
@@ -2075,11 +2120,17 @@ def constrain_verdict(
         fallback_tasks = _deterministic_retry_tasks() if fallback == "retry" else []
         if fallback == "retry" and not fallback_tasks:
             fallback = "finalize_partial" if gate.get("usable") else "fail"
+        exposed_reason = (
+            str(parsed.get("error") or parsed.get("reason") or "").strip()
+            if isinstance(parsed, dict)
+            else ""
+        )
         return {
             "schema_version": 1,
             "round": round_no,
             "action": fallback,
-            "reason": "invalid parent verdict; deterministic fallback",
+            "reason": exposed_reason[:1000]
+            or "invalid parent verdict; deterministic fallback",
             "accepted_child_ids": list(gate.get("valid_child_ids") or []),
             "completed_subtask_ids": [],
             "unresolved_gaps": list(gate.get("unresolved_gaps") or []),
@@ -2147,6 +2198,17 @@ def constrain_verdict(
                 action = "finalize_partial" if gate.get("usable") else "fail"
     elif action == "retry":
         action = "finalize_partial" if gate.get("usable") else "fail"
+    raw_report_instructions = parsed.get("report_instructions")
+    if isinstance(raw_report_instructions, str):
+        report_instructions = [raw_report_instructions]
+    elif isinstance(raw_report_instructions, Sequence) and not isinstance(
+        raw_report_instructions, (str, bytes, bytearray)
+    ):
+        report_instructions = [
+            str(item)[:500] for item in raw_report_instructions if str(item).strip()
+        ]
+    else:
+        report_instructions = []
     return {
         "schema_version": 1,
         "round": int(round_no),
@@ -2162,9 +2224,7 @@ def constrain_verdict(
         ],
         "unresolved_gaps": list(gate.get("unresolved_gaps") or []),
         "retry_tasks": retry_tasks,
-        "report_instructions": [
-            str(item)[:500] for item in parsed.get("report_instructions") or []
-        ],
+        "report_instructions": report_instructions,
         "confidence": parsed.get("confidence"),
     }
 
@@ -2301,7 +2361,7 @@ async def force_finalize(
         try:
             reservation = (
                 budget.reserve(
-                    max(20_000, len(synthesis_prompt) // 4), 6000, final=True
+                    max(20_000, len(synthesis_prompt) // 4), 4096, final=True
                 )
                 if budget
                 else 1
@@ -2341,7 +2401,7 @@ async def force_finalize(
             committed = False
             try:
                 reservation = (
-                    budget.reserve(max(20_000, len(draft) // 4), 6000, final=True)
+                    budget.reserve(max(20_000, len(draft) // 4), 4096, final=True)
                     if budget
                     else 1
                 )
@@ -2396,7 +2456,7 @@ async def _call_parent(
     usage: UsageAccumulator,
     round_no: int | None = None,
     budget: TokenBudget | None = None,
-    output_reservation: int = 2048,
+    output_reservation: int = 1024,
 ) -> dict:
     call_context = dict(context)
     call_context["_automation_deadline_monotonic"] = deadline
@@ -2511,7 +2571,11 @@ async def orchestrate_async(
     # original task goal as read-only background for every isolated child.
     ctx["_automation_task_prompt"] = str(prompt)
     usage = UsageAccumulator()
-    budget = TokenBudget(config.token_budget_input, config.token_budget_output)
+    budget = TokenBudget(
+        config.token_budget_input,
+        config.token_budget_output,
+        cache_discount_percent=int(config.cache_discount_percent),
+    )
     supplied_observations = ctx.get("_observation_sink")
     observations = (
         supplied_observations

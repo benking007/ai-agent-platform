@@ -18,15 +18,16 @@ os.environ.setdefault("DB_PATH", _db.name)
 os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
+import app.scheduler as sched  # noqa: E402
 from app.automation_policy import (  # noqa: E402
     AUTOMATION_PROMPT_FETCH_TOOLS,
     DATA_UNAVAILABLE,
     ai_explain_on_fail,
-    executor_data_hint,
-    executor_tools_for,
-    child_tools_for,
     allows_llm_track,
     budget_for_emit,
+    child_tools_for,
+    executor_data_hint,
+    executor_tools_for,
     format_failed_notify,
     format_script_fail_error,
     is_upstream_error,
@@ -36,7 +37,6 @@ from app.automation_policy import (  # noqa: E402
     sanitize_fix_params,
 )
 from app.scheduler import record_tick_result, reset_breaker_for_tests  # noqa: E402
-import app.scheduler as sched  # noqa: E402
 
 
 class SpectrumPolicyTests(unittest.TestCase):
@@ -115,6 +115,15 @@ class SpectrumPolicyTests(unittest.TestCase):
         tools = child_tools_for()
         self.assertIn("read_run_file", tools)
         self.assertNotIn("read_snapshot_file", tools)
+        self.assertIn("fin_data_query", tools)
+        self.assertIn("web_search", tools)
+        self.assertIn("web_fetch", tools)
+
+    def test_child_general_web_respects_db_group_switch(self):
+        tools = child_tools_for({"general_data_web": False})
+        self.assertNotIn("fin_data_query", tools)
+        self.assertNotIn("web_search", tools)
+        self.assertNotIn("web_fetch", tools)
 
     def test_executor_data_hint_paths(self):
         with_snap = executor_data_hint(has_snapshot=True, fetch="quote")

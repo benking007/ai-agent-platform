@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
+import weakref
 from datetime import date, timedelta
 
 import httpx
@@ -41,25 +43,80 @@ _STOCK_DOSSIER_TIMEOUT = config.HTTP_STOCK_DOSSIER_TIMEOUT
 _FALLBACK_TIMEOUT = config.HTTP_FALLBACK_TIMEOUT
 _FALLBACK_BUDGET = config.HTTP_FALLBACK_BUDGET
 
-_http: httpx.AsyncClient | None = None
+_clients: dict[int, httpx.AsyncClient] = {}
+_loop_refs: dict[int, weakref.ref] = {}
+_clients_lock = threading.Lock()
+
+
+def _new_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(_TIMEOUT),
+        limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
+    )
+
+
+def _drop_cached(key: int) -> httpx.AsyncClient | None:
+    _loop_refs.pop(key, None)
+    return _clients.pop(key, None)
+
+
+def _on_loop_gone(key: int) -> None:
+    with _clients_lock:
+        _drop_cached(key)
 
 
 def _client() -> httpx.AsyncClient:
-    """进程内复用的 AsyncClient（keepalive）；按请求覆盖 timeout。"""
-    global _http
-    if _http is None or _http.is_closed:
-        _http = httpx.AsyncClient(
-            timeout=httpx.Timeout(_TIMEOUT),
-            limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
+    """Reuse keepalive only inside the current running event loop."""
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    with _clients_lock:
+        client = _clients.get(key)
+        loop_ref = _loop_refs.get(key)
+        stale = (
+            client is None
+            or client.is_closed
+            or loop.is_closed()
+            or (loop_ref is not None and loop_ref() is not loop)
         )
-    return _http
+        if stale:
+            if client is not None:
+                _drop_cached(key)
+            client = _new_client()
+            _clients[key] = client
+            _loop_refs[key] = weakref.ref(loop, lambda _ref, k=key: _on_loop_gone(k))
+        return client
+
+
+def _reset_clients_for_tests() -> None:
+    with _clients_lock:
+        _clients.clear()
+        _loop_refs.clear()
 
 
 async def close_http_client() -> None:
-    global _http
-    if _http is not None and not _http.is_closed:
-        await _http.aclose()
-    _http = None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        await _close_all_clients()
+        return
+    key = id(loop)
+    with _clients_lock:
+        client = _drop_cached(key)
+    if client is not None and not client.is_closed:
+        await client.aclose()
+
+
+async def _close_all_clients() -> None:
+    with _clients_lock:
+        clients = list(_clients.values())
+        _clients.clear()
+        _loop_refs.clear()
+    for client in clients:
+        if client is not None and not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
 
 
 async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict:

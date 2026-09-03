@@ -224,6 +224,18 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             text = await invoke_tool("web_quote", {"symbol": "AAPL", "market": "US"})
         self.assertIn("上游", text)
 
+    async def test_web_quote_defaults_to_hybrid_auto_source(self):
+        with patch.object(
+            at,
+            "_proxy_get",
+            new=AsyncMock(return_value={"success": True, "source": "google_finance"}),
+        ) as mocked:
+            text = await invoke_tool("web_quote", {"symbol": "AAPL", "market": "US"})
+
+        self.assertEqual(mocked.await_args.args[1]["source"], "auto")
+        self.assertEqual(mocked.await_args.kwargs["timeout"], 30.0)
+        self.assertEqual(json.loads(text)["source"], "google_finance")
+
     async def test_kline_local_data_is_preferred(self):
         rows = [{"trade_date": "2026-08-31", "close": 12.3}]
         local_data = {"complete": True, "rows": rows}
@@ -344,6 +356,17 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
                 "limit": 200,
             },
         )
+
+
+class TestCrossLoopWebThrottle(unittest.TestCase):
+    def setUp(self):
+        at._WEB_SEARCH_LAST = 0.0
+
+    def test_sequential_asyncio_runs_do_not_bind_throttle_to_first_loop(self):
+        import asyncio
+
+        asyncio.run(at._throttle_web_search())
+        asyncio.run(at._throttle_web_search())
 
 
 class TestCompact(unittest.TestCase):

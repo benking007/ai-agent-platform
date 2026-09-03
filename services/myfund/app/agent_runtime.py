@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 from . import config
-
 from .agent_prompts import (
     NO_TOOLS_ROLES,
     AgentsConstraintsError,
@@ -127,8 +126,13 @@ TRUNCATED_OUTPUT_INSTRUCTION = (
 CANCELLED_NOTICE = "[已取消] 墙钟超时，本轮剩余工具未执行。"
 GRACEFUL_STOP_NOTICE = "[停止派发] 已收到收尾信号，本轮不再执行新工具。"
 CHILD_GRACEFUL_FINALIZE_INSTRUCTION = (
-    "已收到父编排的停止/软截止信号。不要调用任何工具；请立即基于已经取得的证据"
-    "输出当前最佳 result.json。保留已完成事实，未完成项写入 gaps/errors，禁止编造。"
+    "这是最终一次模型调用，工具已经禁用。只输出一个合法 JSON 对象，不要解释、不要 "
+    "markdown 围栏、不要继续计划或请求工具；回复的第一个字符必须是 {，最后一个字符必须是 }。"
+    "顶层只允许 schema_version、status、coverage、facts、calculations、gaps、errors、summary、runtime。"
+    "schema_version 必须为 1；status 只能是 success 或 partial。coverage 必须复用 assignment 的完整 "
+    "required_dimensions，并准确拆分 covered_dimensions 与 missing_dimensions。把已有工具证据中的可验证"
+    "结论写入 facts；evidence_path 必须引用已取得的 inputs/ 或 derived/tool_outputs/ 文件。"
+    "保留已完成事实，未完成项写入 gaps/errors；即使证据不完整也必须返回当前最佳 result.json，禁止编造。"
 )
 CHILD_SOFT_TIMEOUT_SEC = 75.0
 CHILD_HARD_TIMEOUT_SEC = 90.0
@@ -148,6 +152,10 @@ EMPTY_RESULT_MARKERS = (
     "无数据",
 )
 EMPTY_RESULT_STREAK = 8
+# A 12-round child previously spent every round fetching and only then tried to
+# emit §5.1 JSON.  Six evidence rounds leave a dedicated model call for a
+# schema-valid result while still allowing broad public-company research.
+CHILD_EVIDENCE_ROUNDS_BEFORE_FINALIZE = 6
 
 _MARKDOWN_HEADING_RE = re.compile(r"(?m)^\s*#")
 _PLAN_TEXT_RE = re.compile(
@@ -529,6 +537,53 @@ def _offload_tool_result(
         f"[结果已落盘] path={entry['path']} size={entry['size']} "
         f"预览: {preview}"
     )
+
+
+def _record_tool_result(
+    result_text: str,
+    *,
+    name: str,
+    sequence: int,
+    context: dict | None,
+) -> dict[str, Any] | None:
+    run_root = (context or {}).get("_run_workspace")
+    if not run_root:
+        return None
+    try:
+        from .run_workspace import record_tool_output
+
+        return record_tool_output(
+            run_root,
+            sequence=sequence,
+            tool_name=name,
+            content=result_text,
+        )
+    except Exception:  # noqa: BLE001 - persistence failure must not hide tool data
+        logger.warning("persist child tool result failed tool=%s", name, exc_info=True)
+        return None
+
+
+def _record_child_checkpoint(
+    context: dict | None,
+    *,
+    tool_round: int,
+    evidence: list[dict[str, Any]],
+) -> str:
+    run_root = (context or {}).get("_run_workspace")
+    if not run_root:
+        return ""
+    try:
+        from .run_workspace import record_child_checkpoint
+
+        entry = record_child_checkpoint(
+            run_root,
+            tool_round=tool_round,
+            evidence=evidence,
+        )
+        return str(entry.get("path") or "")
+    except Exception:  # noqa: BLE001 - checkpoint is a resilience aid
+        logger.warning("persist child checkpoint failed", exc_info=True)
+        return ""
 
 
 def _build_system_prompt(
@@ -1812,6 +1867,8 @@ async def run_agent(
     llm_round_ms: list[float] = []
     tool_output_sequence = 0
     material_previews: list[str] = []
+    material_evidence: list[dict[str, Any]] = []
+    completed_tool_rounds = 0
 
     def _clean_runtime_answer(value: str) -> str:
         text = str(value or "").strip()
@@ -1879,6 +1936,11 @@ async def run_agent(
             required = ["task_result"]
         if not targets:
             targets = ["runtime:max_iter"]
+        checkpoint_path = _record_child_checkpoint(
+            context,
+            tool_round=completed_tool_rounds,
+            evidence=material_evidence,
+        )
         material = list(material_previews[-4:])
         tail = re.sub(r"\s+", " ", str(final_content or "")).strip()[:240]
         if tail:
@@ -1889,6 +1951,37 @@ async def run_agent(
         if material:
             summary += "；材料摘要：" + " | ".join(material)
         summary = summary[:1000]
+        as_of = time.strftime("%Y-%m-%d", time.gmtime())
+        facts = [
+            {
+                "id": f"checkpoint_evidence_{int(item.get('sequence') or index):04d}",
+                "fact": (
+                    f"工具 {str(item.get('tool') or 'unknown')} 已完成，"
+                    "其原始响应已在耗尽前落盘供最终化核验"
+                ),
+                "value": str(item.get("preview") or "已落盘")[:500],
+                "unit": "text",
+                "as_of": as_of,
+                "confidence": 0.5,
+                "evidence_path": str(item.get("path") or ""),
+                "evidence_locator": "",
+            }
+            for index, item in enumerate(material_evidence[-8:], 1)
+            if str(item.get("path") or "").strip()
+        ]
+        if not facts and checkpoint_path:
+            facts = [
+                {
+                    "id": "checkpoint_runtime_state",
+                    "fact": "子任务在耗尽前已固化运行检查点，当前没有可用工具证据",
+                    "value": "tool_evidence_empty",
+                    "unit": "state",
+                    "as_of": as_of,
+                    "confidence": 1.0,
+                    "evidence_path": checkpoint_path,
+                    "evidence_locator": "",
+                }
+            ]
         return json.dumps(
             {
                 "schema_version": 1,
@@ -1899,7 +1992,7 @@ async def run_agent(
                     "missing_dimensions": required,
                     "score": 0.0,
                 },
-                "facts": [],
+                "facts": facts,
                 "calculations": [],
                 "gaps": [
                     {
@@ -1948,7 +2041,11 @@ async def run_agent(
 
             if get_balance(int(uid)) <= 0:
                 return PROTOCOL_ERROR, "", "points", "点数不足，已中止"
+        # Keep the contract at system priority and repeat it as the final user
+        # turn.  Some OpenAI-compatible backends otherwise continue emitting
+        # DSML-looking tool requests in ``content`` after tools are disabled.
         messages.append({"role": "system", "content": final_instruction})
+        messages.append({"role": "user", "content": final_instruction})
         _manage_run_context()
         llm_started = time.monotonic()
         final_timeout = _bounded_timeout(
@@ -2022,13 +2119,24 @@ async def run_agent(
         kind, final_content, final_finish, final_error = await _run_finalization_round(
             CHILD_GRACEFUL_FINALIZE_INSTRUCTION
         )
-        if kind == FINAL and final_content:
+        parsed_final = _child_json_object(final_content)
+        valid_child_final = bool(
+            isinstance(parsed_final, dict)
+            and parsed_final.get("schema_version") == 1
+            and str(parsed_final.get("status") or "").strip().lower()
+            in {"success", "partial"}
+        )
+        if kind == FINAL and final_content and valid_child_final:
             answer = _clean_runtime_answer(final_content)
             _emit(events, "answer", answer, on_event=on_event)
             return _pack_result(answer, final_finish or "graceful_stop")
         finish = "hard_timeout" if final_finish == "hard_timeout" else "graceful_stop"
         detail = final_error or "子 Agent 收尾未产出合法 result.json"
-        return _fail(detail, finish)
+        if finish == "hard_timeout":
+            return _fail(detail, finish)
+        answer = _child_partial_answer(detail)
+        _emit(events, "answer", answer, on_event=on_event)
+        return _pack_result(answer, "graceful_partial")
 
     def _emit_loop_guard(
         answer: str,
@@ -2347,11 +2455,43 @@ async def run_agent(
                     k = min(len(tool_names), len(todo_items))
                     _emit_todo_step(events, todo_items, k, on_event)
                 message_result = _compact_series_json(result_text) or result_text
-                if (
+                persistable = (
                     role_key in {"executor", "automation_child"}
                     and (context or {}).get("_run_workspace")
                     and name not in {"read_run_file", "read_child_result"}
-                    and len(result_text) > _tool_result_file_threshold(context)
+                )
+                if role_key == "automation_child" and persistable:
+                    tool_output_sequence += 1
+                    evidence_entry = _record_tool_result(
+                        result_text,
+                        name=name,
+                        sequence=tool_output_sequence,
+                        context=context,
+                    )
+                    if evidence_entry is not None:
+                        evidence_path = str(evidence_entry.get("path") or "")
+                        material_evidence.append(
+                            {
+                                "sequence": tool_output_sequence,
+                                "tool": name,
+                                "path": evidence_path,
+                                "preview": result_previews[-1],
+                            }
+                        )
+                        if len(material_evidence) > 32:
+                            del material_evidence[:-32]
+                        if len(result_text) > _tool_result_file_threshold(context):
+                            message_result = (
+                                f"[结果已落盘] path={evidence_path} "
+                                f"size={evidence_entry.get('size')} "
+                                f"预览: {result_text[:TOOL_RESULT_FILE_PREVIEW_CHARS]}"
+                            )
+                        else:
+                            message_result = (
+                                f"{message_result}\n[证据已落盘] path={evidence_path}"
+                            )
+                elif persistable and len(result_text) > _tool_result_file_threshold(
+                    context
                 ):
                     tool_output_sequence += 1
                     message_result = _offload_tool_result(
@@ -2367,8 +2507,21 @@ async def run_agent(
                         "content": message_result,
                     }
                 )
+            if role_key == "automation_child":
+                completed_tool_rounds += 1
+                _record_child_checkpoint(
+                    context,
+                    tool_round=completed_tool_rounds,
+                    evidence=material_evidence,
+                )
             if role_key == "automation_child" and _graceful_stop_requested(context):
                 return await _finish_gracefully("signal_after_current_round")
+            if (
+                role_key == "automation_child"
+                and max_rounds > CHILD_EVIDENCE_ROUNDS_BEFORE_FINALIZE
+                and completed_tool_rounds >= CHILD_EVIDENCE_ROUNDS_BEFORE_FINALIZE
+            ):
+                return await _finish_gracefully("evidence_round_budget")
             if live_round:
                 # 分类：故障（上游不可达）> 全空结果（正常业务）> 正常结果签名比对
                 non_empty_previews = [
@@ -2499,12 +2652,13 @@ def run_agent_sync(
 ) -> AgentResult:
     """同步封装，供现有同步 handler 调用。
 
-    每次 ``asyncio.run`` 结束后关闭「本 loop」的 llm AsyncClient。
-    llm 按 loop 隔离缓存，可被同进程反复调用，不伤 uvicorn 主 loop。
+    每次 ``asyncio.run`` 结束后关闭「本 loop」的 llm / fin-data AsyncClient。
+    两者均按 loop 隔离缓存，可被同进程反复调用，不伤 uvicorn 主 loop。
     """
 
     async def _once() -> AgentResult:
-        from .llm import close_http_client
+        from .llm import close_http_client as close_llm_client
+        from .proxy import close_http_client as close_fin_data_client
 
         try:
             agent_kwargs = {
@@ -2524,6 +2678,9 @@ def run_agent_sync(
                 agent_kwargs["mode"] = mode
             return await run_agent(backend_key, user_prompt, **agent_kwargs)
         finally:
-            await close_http_client()
+            try:
+                await close_llm_client()
+            finally:
+                await close_fin_data_client()
 
     return asyncio.run(_once())

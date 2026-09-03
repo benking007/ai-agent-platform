@@ -4,6 +4,7 @@
 P1 地基模块，不接入 chat.py。配置全部来自 model 表（key 为别名 pro/flash/vision，
 backend 为上游模型名如 deepseek-v4-pro）。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -26,7 +27,16 @@ DEFAULT_TIMEOUT_SEC = 60.0
 
 # extra_config 中由本模块接管的 openai 顶层键（其余原样透传）
 _CONTROLLED_KEYS = frozenset(
-    {"model", "messages", "stream", "tools", "temperature", "max_tokens", "top_p", "seed"}
+    {
+        "model",
+        "messages",
+        "stream",
+        "tools",
+        "temperature",
+        "max_tokens",
+        "top_p",
+        "seed",
+    }
 )
 
 # DeepSeek V4 Chat Completions（官方 api.deepseek.com/v1）思考控制。
@@ -473,20 +483,24 @@ def _extract_usage(payload: Mapping[str, Any] | None) -> dict[str, Any]:
     if total <= 0:
         total = prompt + completion
     usage = dict(raw)
-    usage.update({
-        "prompt_tokens": prompt,
-        "completion_tokens": completion,
-        "total_tokens": total,
-        "cached_tokens": cached,
-        "cached_input_tokens": cached,
-        # 兼容现有 charge_llm_result / normalize_usage
-        "input_tokens": prompt,
-        "output_tokens": completion,
-    })
+    usage.update(
+        {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": total,
+            "cached_tokens": cached,
+            "cached_input_tokens": cached,
+            # 兼容现有 charge_llm_result / normalize_usage
+            "input_tokens": prompt,
+            "output_tokens": completion,
+        }
+    )
     return usage
 
 
-def _unify_response(payload: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
+def _unify_response(
+    payload: Mapping[str, Any], row: Mapping[str, Any]
+) -> dict[str, Any]:
     choices = payload.get("choices") if isinstance(payload, dict) else None
     choice = choices[0] if isinstance(choices, list) and choices else {}
     if not isinstance(choice, dict):

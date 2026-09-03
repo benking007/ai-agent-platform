@@ -27,6 +27,7 @@ from app.automation_orchestrator import (
     create_child_workspace,
     deterministic_gate,
     orchestrate_async,
+    run_child,
     should_graceful_stop,
 )
 from app.points import aggregate_usage_by_model, billable_input_tokens
@@ -668,6 +669,121 @@ class OrchestratorTests(unittest.TestCase):
             {"input_tokens": 72_890, "output_tokens": 827},
         )
         self.assertFalse(budget.snapshot()["overrun"])
+
+        # Production run 816 reported 486k input tokens, but 420k were cache
+        # hits.  The budget must use the configured 50% billing weight while
+        # preserving the raw totals for audit.
+        budget = TokenBudget(400_000, 24_000, cache_discount_percent=50)
+        reservation = budget.reserve(20_000, 1024)
+        self.assertIsNotNone(reservation)
+        budget.commit(
+            reservation,
+            {
+                "input_tokens": 486_251,
+                "cached_input_tokens": 420_864,
+                "output_tokens": 14_265,
+            },
+        )
+        snapshot = budget.snapshot()
+        self.assertEqual(snapshot["actual"]["input_tokens"], 275_819)
+        self.assertEqual(snapshot["reported_actual"]["input_tokens"], 486_251)
+        self.assertFalse(snapshot["overrun"])
+
+    def test_output_reserve_allows_two_small_followup_dispatches(self):
+        budget = TokenBudget(400_000, 24_000, cache_discount_percent=50)
+        initial = budget.reserve(20_000, 1024)
+        self.assertIsNotNone(initial)
+        budget.commit(
+            initial,
+            {
+                "input_tokens": 248_986,
+                "cached_input_tokens": 212_224,
+                "output_tokens": 17_061,
+            },
+        )
+        self.assertIsNotNone(budget.reserve(20_000, 1024))
+        self.assertIsNotNone(budget.reserve(20_000, 1024))
+
+    def test_verdict_string_instruction_stays_one_item_and_error_is_exposed(self):
+        gate = {
+            "pass": False,
+            "usable": True,
+            "recommended_action": "finalize_partial",
+            "valid_child_ids": ["child_01"],
+            "unresolved_gaps": [],
+        }
+        verdict = constrain_verdict(
+            {
+                "schema_version": 1,
+                "action": "finalize_partial",
+                "reason": "done",
+                "report_instructions": "保留真实数据缺口",
+            },
+            gate,
+            round_no=1,
+            max_rounds=3,
+            completed_scopes=set(),
+            completed_gaps=set(),
+            child_count=2,
+        )
+        self.assertEqual(verdict["report_instructions"], ["保留真实数据缺口"])
+
+        exhausted = constrain_verdict(
+            {"schema_version": 0, "error": "token budget exhausted before verdict"},
+            {**gate, "usable": False, "recommended_action": "fail"},
+            round_no=3,
+            max_rounds=3,
+            completed_scopes=set(),
+            completed_gaps=set(),
+            child_count=2,
+        )
+        self.assertEqual(exhausted["reason"], "token budget exhausted before verdict")
+
+    def test_undispatched_child_does_not_reuse_prior_observation_usage(self):
+        observations = ObservationAccumulator()
+        observations.checkpoint(
+            {
+                "usage": {
+                    "input_tokens": 118_318,
+                    "output_tokens": 2_970,
+                    "cached_input_tokens": 104_320,
+                }
+            },
+            child_id="child_01",
+        )
+        usage = UsageAccumulator()
+        budget = TokenBudget(
+            1_000,
+            1_000,
+            final_input_reserve=1_000,
+            final_output_reserve=1_000,
+        )
+        invoked = {"value": False}
+
+        async def forbidden_invoke(*_args, **_kwargs):
+            invoked["value"] = True
+            raise AssertionError("budget-blocked child must not dispatch")
+
+        result = asyncio.run(
+            run_child(
+                self._assignment(2, 1, gaps=["gap_need"]),
+                2,
+                1,
+                run_root=self.root,
+                run_id="run-1",
+                user_id=1,
+                context={"task_id": "task-1"},
+                config=self._config(),
+                invoke=forbidden_invoke,
+                usage=usage,
+                observations=observations,
+                budget=budget,
+            )
+        )
+
+        self.assertFalse(invoked["value"])
+        self.assertEqual(result["runtime"]["usage"]["input_tokens"], 0)
+        self.assertEqual(usage.snapshot()["total"]["input_tokens"], 0)
 
     def test_graceful_stop_threshold_uses_final_reserve_plus_soft_minimum(self):
         config = self._config(child_timeout_soft=75, final_reserve_sec=90)

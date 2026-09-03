@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import tempfile
@@ -20,8 +21,30 @@ os.environ.setdefault("MYFUND_PROPOSAL_ENABLED", "1")
 
 from fastapi.testclient import TestClient
 
+from app import proxy
 from app.db import init_db
 from app.main import app
+
+
+class ProxyLoopIsolationTest(unittest.TestCase):
+    def tearDown(self):
+        clients = list(proxy._clients.values())
+        proxy._reset_clients_for_tests()
+        for client in clients:
+            if not client.is_closed:
+                asyncio.run(client.aclose())
+
+    def test_two_asyncio_runs_do_not_share_fin_data_client(self):
+        seen = []
+
+        async def grab():
+            seen.append(proxy._client())
+
+        asyncio.run(grab())
+        asyncio.run(grab())
+
+        self.assertEqual(len(seen), 2)
+        self.assertIsNot(seen[0], seen[1])
 
 
 class ProxyAuthApiTest(unittest.TestCase):

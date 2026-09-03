@@ -15,6 +15,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -50,6 +51,7 @@ WEB_FETCH_MAX_CHARS = 6000
 WEB_FETCH_TIMEOUT = 15.0
 # fin-data 上游统一超时：盘中 cron 叠加时 8s 会误杀；web_search/web_fetch 仍用上面的常量。
 _FIN_DATA_TIMEOUT = 120.0
+_WEB_QUOTE_TIMEOUT = 30.0
 WEB_SEARCH_MIN_INTERVAL = 0.8
 WEB_SEARCH_TIME_RANGES = ("none", "day", "week", "month", "year")
 WEB_SEARCH_CATEGORIES = ("general", "news", "it", "science")
@@ -61,7 +63,7 @@ _WEB_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
-_WEB_SEARCH_LOCK = asyncio.Lock()
+_WEB_SEARCH_STATE_LOCK = threading.Lock()
 _WEB_SEARCH_LAST = 0.0
 _skill_list_cache: tuple[float, list[dict[str, str]]] | None = None
 logger = logging.getLogger(__name__)
@@ -718,7 +720,10 @@ async def _h_web_quote(args: dict) -> str:
     market = (_str(args, "market") or "auto").upper()
     if market not in {"HK", "US", "CN", "AUTO"}:
         return _err("参数错误: market 仅支持 HK / US / CN / auto")
-    source = _str(args, "source") or "yfinance"
+    # fin-data's auto route is Google-first with Yahoo/yfinance fallbacks.  A
+    # yfinance default turns one upstream 429 cooldown into a deterministic
+    # failure for every foreign-listed candidate in the child assignment.
+    source = _str(args, "source") or "auto"
     if source not in {"yfinance", "auto", "google", "yahoo"}:
         return _err("参数错误: source 仅支持 yfinance / auto / google / yahoo")
     if symbol.lower().startswith(("hk", "us")):
@@ -727,6 +732,7 @@ async def _h_web_quote(args: dict) -> str:
     return await _fin_text(
         "/api/v1/web/quote",
         {"symbol": symbol, "market": market, "source": source},
+        timeout=_WEB_QUOTE_TIMEOUT,
         extra={"source_path": "/api/v1/web/quote"},
     )
 
@@ -1523,12 +1529,16 @@ def parse_ddg_lite_results(html_text: str, *, limit: int = 5) -> list[dict[str, 
 
 async def _throttle_web_search() -> None:
     global _WEB_SEARCH_LAST
-    async with _WEB_SEARCH_LOCK:
+    # Reserve a global slot under a thread lock, then sleep outside it.  The old
+    # module-level asyncio.Lock became bound to the first asyncio.run loop and
+    # raised "bound to a different event loop" in later automation workers.
+    with _WEB_SEARCH_STATE_LOCK:
         now = time.monotonic()
-        wait = WEB_SEARCH_MIN_INTERVAL - (now - _WEB_SEARCH_LAST)
-        if wait > 0:
-            await asyncio.sleep(wait)
-        _WEB_SEARCH_LAST = time.monotonic()
+        scheduled = max(now, _WEB_SEARCH_LAST + WEB_SEARCH_MIN_INTERVAL)
+        _WEB_SEARCH_LAST = scheduled
+    wait = scheduled - now
+    if wait > 0:
+        await asyncio.sleep(wait)
 
 
 def _clip_search_text(text: str, limit: int) -> str:

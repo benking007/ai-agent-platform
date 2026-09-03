@@ -209,6 +209,7 @@ AUTOMATION_CHILD_SYSTEM_PROMPT = "\n".join(
         "同一 subject+as_of+unit 下，当日/前一日等不同观测必须用不同 metric 或不同 operation（如 MA20 vs MA20_previous，或 operation 标明当日/前一日）；禁止复用同一口径写两个数字，否则 gate 判同口径矛盾。",
         "facts 的 value 必须能在 evidence_path 原文按 locator 定位；收盘×0.95 等推算值只能放 calculations，禁止写成 fact。",
         "文档式 fact（fact/value/as_of）或计算（name/method/result）可被 gate 映射，但仍须数值可追溯；优先输出 id/subject/metric/operation。",
+        "工具响应末尾若有 [证据已落盘] path=...，该路径可直接用于 evidence_path；先固化已取得事实，最多六轮工具取证后必须立即输出最终 JSON，不得把所有轮次耗在继续搜索。",
         "gaps 每一项必须含 dimension 字段（与 coverage.required_dimensions 中的维度标题完全一致）与 description；因输入缺数据导致的缺口 severity 用 non_blocking、retryable 用 false，不要用 medium/low。",
         "evidence_path 只可指向当前 child 的 inputs/ 或 derived/ 已登记文件，不能用 result.json 自证；缺数据写 gaps/errors，禁止编造。",
     ]

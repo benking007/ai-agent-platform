@@ -1197,6 +1197,48 @@ def record_tool_output(
     return entry
 
 
+def record_child_checkpoint(
+    run_root: str | Path,
+    *,
+    tool_round: int,
+    evidence: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Atomically persist the latest child evidence index after a tool round."""
+    root = Path(run_root).resolve()
+    normalized = [
+        {
+            "sequence": max(1, int(item.get("sequence") or index)),
+            "tool": str(item.get("tool") or "unknown")[:128],
+            "path": str(item.get("path") or "")[:500],
+            "preview": str(item.get("preview") or "")[:500],
+        }
+        for index, item in enumerate(evidence[-32:], 1)
+        if isinstance(item, dict) and str(item.get("path") or "").strip()
+    ]
+    payload = {
+        "schema_version": 1,
+        "tool_round": max(0, int(tool_round)),
+        "updated_at": _now_text(),
+        "evidence": normalized,
+    }
+    dest = resolve_run_file(root, "derived/checkpoint.json")
+    _write_json(dest, payload)
+    entry = _manifest_file_entry(
+        root,
+        dest,
+        stage="child_checkpoint",
+        source="incremental_evidence_index",
+        tool_round=payload["tool_round"],
+        evidence_count=len(normalized),
+    )
+
+    def mutate(manifest: dict) -> None:
+        _append_unique_file(manifest, "derived", entry)
+
+    _update_manifest(root, mutate)
+    return entry
+
+
 def write_run_report(run_root: str | Path, content: str) -> Path:
     root = Path(run_root).resolve()
     dest = resolve_run_file(root, "final/report.md")
