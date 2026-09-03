@@ -243,7 +243,10 @@ class OrchestratorTests(unittest.TestCase):
                 "model": "m1",
             }
 
-        async def fake_child(assignment, round_no, child_no, **_kwargs):
+        child_contexts = []
+
+        async def fake_child(assignment, round_no, child_no, **kwargs):
+            child_contexts.append(kwargs["context"])
             active["value"] += 1
             active["maximum"] = max(active["maximum"], active["value"])
             if active["value"] == 2:
@@ -283,6 +286,10 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(parent_calls[0], ("plan", []))
         self.assertIn(("verdict", ["read_child_result"]), parent_calls)
         self.assertIn(("synthesis", ["read_child_result"]), parent_calls)
+        self.assertTrue(child_contexts)
+        self.assertTrue(
+            all(ctx["_automation_task_prompt"] == "report" for ctx in child_contexts)
+        )
 
     def test_gate_rejects_stale_and_untraceable_numbers(self):
         stale = self._result(round_no=1, child_no=1, status="success")

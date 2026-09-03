@@ -1094,6 +1094,9 @@ async def run_child(
                 "你是自动化研究子 Agent。只能完成下列 assignment；兄弟目录不可见。"
                 "请输出 orchestrator-design.md §5.1 的 result.json 单个 JSON 对象。"
                 "所有数字 fact 必须带 as_of、evidence_path、evidence_locator；缺数据写 gaps，禁止编造。\n\n"
+                "父任务原始目标仅作为研究背景；执行范围仍以下列 assignment 为准：\n"
+                + str(context.get("_automation_task_prompt") or "")[:20_000]
+                + "\n\nassignment：\n"
                 + json.dumps(dict(assignment), ensure_ascii=False)
                 + "\n\n以下 path 均为当前 child 内可直接传给 read_run_file 的相对路径：\n"
                 + json.dumps(available_files, ensure_ascii=False)
@@ -2503,6 +2506,10 @@ async def orchestrate_async(
     ctx["_cancel_event"] = run_cancel
     ctx["_automation_deadline_monotonic"] = deadline
     ctx["_run_workspace"] = str(root)
+    # Parallel children must remain independently actionable.  The planner may
+    # split discovery and evaluation into sibling assignments, so retain the
+    # original task goal as read-only background for every isolated child.
+    ctx["_automation_task_prompt"] = str(prompt)
     usage = UsageAccumulator()
     budget = TokenBudget(config.token_budget_input, config.token_budget_output)
     supplied_observations = ctx.get("_observation_sink")
