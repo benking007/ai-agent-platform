@@ -27,6 +27,7 @@ from app.automation_orchestrator import (
     _CombinedEvent,
     _compile_completion_criteria,
     _compile_report_instructions,
+    _compile_required_dimensions,
     _normalize_assignment,
     _normalize_child_payload,
     _register_child_file,
@@ -36,6 +37,7 @@ from app.automation_orchestrator import (
     create_child_workspace,
     deterministic_gate,
     deterministic_plan,
+    force_finalize,
     orchestrate_async,
     run_child,
     should_graceful_stop,
@@ -257,6 +259,80 @@ class OrchestratorTests(unittest.TestCase):
             ["当前估值是否进入用户定义的关注区间？"],
         )
 
+        task = {
+            "required_dimensions": ["方向如何？", "该观察还是介入？"],
+            "output_contract": {
+                "sections": [
+                    "核心结论",
+                    "关键依据",
+                    "推断及置信度",
+                    "缺口与下一观察点",
+                ]
+            },
+        }
+        self.assertEqual(
+            _compile_required_dimensions(task, {}, "plain prompt"),
+            ["方向如何？", "该观察还是介入？"],
+        )
+        direct_instructions = _compile_report_instructions(task, {}, "plain prompt")
+        self.assertIn(
+            "逐项回答 required dimensions：方向如何？；该观察还是介入？",
+            direct_instructions,
+        )
+        self.assertIn(
+            "严格遵循 output skeleton：核心结论 → 关键依据 → 推断及置信度 → 缺口与下一观察点",
+            direct_instructions,
+        )
+
+    def test_finalization_without_token_reserve_answers_required_dimensions(self):
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="partial",
+            required=["最近五日方向如何？"],
+            covered=["最近五日方向如何？"],
+        )
+        result["summary"] = "最近五日累计上涨，区间与证据见关键依据。"
+        budget = TokenBudget(50_000, 8_000)
+        reservation = budget.reserve(30_000, 3_904)
+        self.assertIsNotNone(reservation)
+        budget.commit(
+            reservation,
+            {"input_tokens": 31_000, "output_tokens": 4_000},
+        )
+
+        async def forbidden_invoke(*_args, **_kwargs):
+            raise AssertionError("reserve 不足时不应发起模型调用")
+
+        finalized = asyncio.run(
+            force_finalize(
+                usable_results=[result],
+                unresolved_gaps=[
+                    {
+                        "dimension": "该观察还是介入？",
+                        "description": "缺少可验证的风险收益阈值",
+                    }
+                ],
+                conflicts=[],
+                invoke=forbidden_invoke,
+                user_id=1,
+                context={"_run_workspace": str(self.root)},
+                deadline_monotonic=time.monotonic() + 10,
+                usage=UsageAccumulator(),
+                reason="token reserve unavailable",
+                original_task_goal="生成一次性决策简报",
+                required_dimensions=["最近五日方向如何？", "该观察还是介入？"],
+                budget=budget,
+            )
+        )
+
+        self.assertEqual(finalized["method"], "emergency")
+        report = finalized["report"]
+        self.assertIn("Required dimensions 逐项作答", report)
+        self.assertIn("**最近五日方向如何？**：已覆盖", report)
+        self.assertIn("**该观察还是介入？**：尚不确定", report)
+        self.assertIn("缺少可验证的风险收益阈值 → 因此该项结论不能确认", report)
+
     def test_defaults_validation_and_stored_600_compatibility(self):
         defaults = AutomationEngineConfig.defaults()
         self.assertEqual(defaults.wall_timeout_sec, 800)
@@ -382,7 +458,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(active["maximum"], 2)
         self.assertEqual(parent_calls[0], ("plan", []))
         self.assertIn(("verdict", ["read_child_result"]), parent_calls)
-        self.assertIn(("synthesis", ["read_child_result"]), parent_calls)
+        self.assertIn(("synthesis", []), parent_calls)
         self.assertEqual(len(synthesis_prompts), 1)
         synthesis_prompt = synthesis_prompts[0]
         self.assertIn('"original_task_goal": "report"', synthesis_prompt)
@@ -390,6 +466,9 @@ class OrchestratorTests(unittest.TestCase):
         self.assertNotIn("按完成标准逐项说明", synthesis_prompt)
         self.assertIn("round_01/child_01/derived/result.json", synthesis_prompt)
         self.assertIn("round_01/child_02/derived/result.json", synthesis_prompt)
+        self.assertIn('"accepted_child_materials"', synthesis_prompt)
+        self.assertNotIn("raw_output", synthesis_prompt)
+        self.assertNotIn("checkpoint", synthesis_prompt)
         self.assertTrue(child_contexts)
         self.assertTrue(
             all(ctx["_automation_task_prompt"] == "report" for ctx in child_contexts)
@@ -1245,9 +1324,11 @@ class OrchestratorTests(unittest.TestCase):
 
     def test_child_prompt_only_injects_domain_hints_selected_by_assignment(self):
         captured: list[str] = []
+        captured_allowlists: list[list[str]] = []
 
-        async def fake_invoke(prompt, **_kwargs):
+        async def fake_invoke(prompt, **kwargs):
             captured.append(prompt)
+            captured_allowlists.append(list(kwargs.get("tools_allowlist") or []))
             return {
                 "ok": True,
                 "answer": json.dumps(
@@ -1302,6 +1383,11 @@ class OrchestratorTests(unittest.TestCase):
         self.assertNotIn("Yahoo", captured[0])
         self.assertIn("K 线文件", captured[1])
         self.assertIn("web_search/web_fetch/web_quote", captured[1])
+        self.assertIn("read_run_file", captured_allowlists[0])
+        self.assertNotIn("ifund_detail", captured_allowlists[0])
+        self.assertIn("kline_a_daily", captured_allowlists[1])
+        self.assertIn("web_search", captured_allowlists[1])
+        self.assertNotIn("fina_statement", captured_allowlists[1])
 
     def test_graceful_stop_threshold_uses_final_reserve_plus_soft_minimum(self):
         config = self._config(child_timeout_soft=75, final_reserve_sec=90)

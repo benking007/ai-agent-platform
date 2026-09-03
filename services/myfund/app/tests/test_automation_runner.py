@@ -157,7 +157,7 @@ class NextRunForTests(unittest.TestCase):
             datetime(2026, 8, 27, 9, 0),
         )
 
-    def test_once_plan_never_schedules_after_first_schedule_run(self):
+    def test_once_plan_never_schedules_after_any_terminal_run(self):
         task = {
             "schedule_type": "daily",
             "schedule_value": "08:30",
@@ -590,6 +590,75 @@ class AutomationApiTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["status"], "completed")
         self.assertFalse(bool(row["enabled"]))
+
+    def test_once_task_completes_after_manual_terminal_result(self):
+        created = self._create(name="单次手动任务", plan_type="once")
+        _complete_one_off_task(created, "manual", {"status": "success"})
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, enabled FROM automation_task WHERE id = ?",
+                (created["id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "completed")
+        self.assertFalse(bool(row["enabled"]))
+
+    def test_once_task_with_manual_terminal_run_is_not_due(self):
+        from app.automation_runner import collect_due_task_ids
+
+        created = self._create(
+            name="单次手动完成后不调度",
+            plan_type="once",
+            schedule_value="00:01",
+        )
+        with get_conn() as conn:
+            task_row = conn.execute(
+                "SELECT user_id FROM automation_task WHERE id = ?", (created["id"],)
+            ).fetchone()
+            conn.execute(
+                "INSERT INTO automation_run "
+                "(task_id, user_id, task_name, status, trigger, started_at, finished_at) "
+                "VALUES (?, ?, ?, 'success', 'manual', ?, ?)",
+                (
+                    created["id"],
+                    task_row["user_id"],
+                    created["name"],
+                    "2026-09-03 10:00:00",
+                    "2026-09-03 10:01:00",
+                ),
+            )
+
+        due = collect_due_task_ids(now=datetime(2026, 9, 3, 23, 59, 0))
+
+        self.assertNotIn(created["id"], due)
+
+    def test_repeat_task_manual_run_does_not_shift_schedule(self):
+        from app.automation_runner import collect_due_task_ids
+
+        created = self._create(
+            name="重复任务手动运行不影响定时",
+            plan_type="repeat",
+            schedule_value="00:01",
+        )
+        with get_conn() as conn:
+            task_row = conn.execute(
+                "SELECT user_id FROM automation_task WHERE id = ?", (created["id"],)
+            ).fetchone()
+            conn.execute(
+                "INSERT INTO automation_run "
+                "(task_id, user_id, task_name, status, trigger, started_at, finished_at) "
+                "VALUES (?, ?, ?, 'success', 'manual', ?, ?)",
+                (
+                    created["id"],
+                    task_row["user_id"],
+                    created["name"],
+                    "2026-09-03 10:00:00",
+                    "2026-09-03 10:01:00",
+                ),
+            )
+
+        due = collect_due_task_ids(now=datetime(2026, 9, 3, 23, 59, 0))
+
+        self.assertIn(created["id"], due)
 
     def test_once_task_waiting_for_user_remains_confirmable(self):
         created = self._create(name="单次待确认", plan_type="once")

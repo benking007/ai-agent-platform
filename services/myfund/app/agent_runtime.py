@@ -1763,11 +1763,14 @@ async def run_agent(
 
     if role_key == "automation_parent":
         parent_stage = str(mode or "plan").strip().lower()
-        tools_allowlist = (
-            []
-            if parent_stage in {"plan", "planning", "decompose", ""}
-            else ["read_child_result"]
-        )
+        if parent_stage in {"plan", "planning", "decompose", ""}:
+            tools_allowlist = []
+        elif tools_allowlist is None:
+            tools_allowlist = ["read_child_result"]
+        else:
+            tools_allowlist = [
+                name for name in tools_allowlist if name == "read_child_result"
+            ]
     elif role_key == "automation_child" and tools_allowlist is not None:
         tools_allowlist = [
             name for name in tools_allowlist if name != "read_child_result"

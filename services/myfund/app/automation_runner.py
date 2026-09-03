@@ -1860,8 +1860,8 @@ def _try_snapshot_injection(
 
 
 def _complete_one_off_task(task: Optional[dict], trigger: str, result: dict) -> None:
-    """单次计划在首次调度终态后关闭；等待用户交互时保持可确认。"""
-    if not task or trigger != "schedule" or task.get("plan_type") != "once":
+    """单次计划在任一执行终态后关闭；等待用户交互时保持可确认。"""
+    if not task or task.get("plan_type") != "once":
         return
     if str(result.get("status") or "") not in {"success", "silent", "failed"}:
         return
@@ -2073,17 +2073,21 @@ def last_schedule_started_at(task_id: int) -> Optional[str]:
 
 def collect_due_tasks(now: Optional[datetime] = None) -> list[dict]:
     """扫描 enabled=1 任务，返回本拍应触发的 {id, user_id}。"""
-    from .scheduler import next_run_for
+    from .scheduler import _plan_type, next_run_for
 
     now = now or _now_local()
     due: list[dict] = []
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT t.*, r.started_at AS last_schedule_started_at "
+            "SELECT t.*, r.last_schedule_started_at, r.last_terminal_started_at "
             "FROM automation_task t "
             "LEFT JOIN ("
-            "  SELECT task_id, MAX(started_at) AS started_at "
-            "  FROM automation_run WHERE trigger = 'schedule' "
+            "  SELECT task_id, "
+            "    MAX(CASE WHEN `trigger` = 'schedule' THEN started_at END) "
+            "      AS last_schedule_started_at, "
+            "    MAX(CASE WHEN status IN ('success', 'silent', 'failed') "
+            "      THEN started_at END) AS last_terminal_started_at "
+            "  FROM automation_run "
             "  GROUP BY task_id"
             ") r ON r.task_id = t.id "
             "WHERE t.enabled = 1 AND IFNULL(t.status, 'active') = 'active'"
@@ -2091,11 +2095,12 @@ def collect_due_tasks(now: Optional[datetime] = None) -> list[dict]:
     for row in rows:
         try:
             task_id = int(row["id"])
-            last = (
-                row["last_schedule_started_at"]
-                if "last_schedule_started_at" in row.keys()
-                else None
+            last_key = (
+                "last_terminal_started_at"
+                if _plan_type(row) == "once"
+                else "last_schedule_started_at"
             )
+            last = row[last_key] if last_key in row.keys() else None
             nxt = next_run_for(row, last, now=now)
             if nxt is not None and now >= nxt:
                 due.append({"id": task_id, "user_id": int(row["user_id"] or 0)})

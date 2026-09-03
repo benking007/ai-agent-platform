@@ -265,7 +265,7 @@ def next_run_for(
     kind = (row.get("schedule_type") or "").strip()
     value = (row.get("schedule_value") or "").strip()
 
-    # 单次计划沿用已有 daily/cron 存储格式，但有过一次 schedule run 后永不再 due。
+    # 单次计划沿用已有 daily/cron 存储格式，但有过任一终态 run 后永不再 due。
     if _plan_type(row) == "once" and last is not None:
         return None
 
