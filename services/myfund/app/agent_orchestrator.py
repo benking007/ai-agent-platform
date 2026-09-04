@@ -123,13 +123,61 @@ ORCHESTRATED_FINAL_OUTPUT_RESERVE = 24_000
 ORCHESTRATED_HARNESS_MAX_ITER = 4
 ORCHESTRATED_MAX_CHILDREN = 2
 ORCHESTRATED_MAX_TOOLS_PER_CHILD = 10
+ORCHESTRATED_GUIDE_TYPES = frozenset({"stock", "fund", "gold", "bond", "macro"})
+
+_GUIDE_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "gold",
+        re.compile(r"黄金|金价|贵金属|伦敦金|现货金|积存金|Au99", re.IGNORECASE),
+    ),
+    (
+        "bond",
+        re.compile(
+            r"债券|债市|国债|美债|信用债|可转债|转债|固收|收益率曲线|"
+            r"信用利差|期限利差|DR007|Shibor",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "macro",
+        re.compile(
+            r"宏观|经济形势|经济周期|美林时钟|GDP|CPI|PPI|PMI|社融|"
+            r"货币政策|财政政策|美联储|非农|ADP",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "fund",
+        re.compile(
+            r"基金|ETF|LOF|场内基金|(?<![0-9])(?:1[568][0-9]{4}|5[0-9]{5})(?![0-9])",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "stock",
+        re.compile(
+            r"个股|股票|A股|港股|美股|上市公司|"
+            r"(?<![0-9])[0-9]{5,6}(?![0-9])|\b[A-Za-z]{1,5}\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
 
 ORCHESTRATED_PLANNER_SYSTEM = (
     "你是普通对话的只读研究规划器。根据用户问题生成 1-2 个互补、可并行的研究任务，"
     "比较请求优先拆成两个不同证据维度，而不是按标的机械拆分。只输出 JSON 对象："
     '{"schema_version":1,"tasks":[{"public_label":"公开简短标签",'
-    '"objective":"研究目标","required_dimensions":["覆盖维度"],'
+    '"objective":"研究目标","guide_type":"stock|fund|gold|bond|macro|null",'
+    '"required_dimensions":["覆盖维度"],'
     '"suggested_tools":["只读工具名"]}],"planning_notes":"..."}。'
+    "分析或诊断任务必须判断对象类型：A 股、港股、美股个股用 stock；基金、ETF 用 fund；"
+    "黄金用 gold；债券用 bond；宏观用 macro。每个相关 task 都要写 guide_type，"
+    "objective 明确要求『按 <guide_type> 分析框架的维度收集材料』，"
+    "suggested_tools 的首项"
+    "必须是 load_analysis_guide。required_dimensions 只按用户问题拆分互补证据面；"
+    "实际框架章节及其详略以 child 调用 load_analysis_guide 返回的全文为准，"
+    "规划器不得臆造或"
+    "硬编码框架细节。非上述分析对象的任务 guide_type 写 null。"
     "不得输出 child 编号、文件路径、工作区信息或任何执行指令。"
     + WATCHLIST_RESOLUTION_RULE
 )
@@ -139,6 +187,9 @@ ORCHESTRATED_REPORT_SYSTEM = (
     "直接从结论写起，并在开头明确回答用户要的次数、日期、节奏、方向或建议；"
     "资料里若有标明边界的公开知识推断或方向性样本，应把其可用结论放在最前并保留标注，不能因为尚未在本会话逐条复核就整体退守为『无法核实』。"
     "再围绕用户实际提出的问题逐节展开；不要写执行过程、校验过程或系统说明。"
+    "研究资料若含按分析框架维度组织的简报或框架要点，成稿必须在结论先行后按这些框架维度"
+    "组织章节；若规划结果给出 guide_type 且资料含对应框架内容，也按已有框架章节展开。"
+    "不得补造研究资料中没有内容的框架维度，也不得因本阶段零工具而丢弃已有框架结构。"
     "用关键数字支撑判断，写清数字的日期、口径和比较基准，并把‘数据→判断→对用户的影响’推理链讲完整。"
     "适合比较时可用 Markdown 表格或列表，调整建议要给出对象、优先级、理由和适用条件。"
     "有足够资料时通常写到 1500 个中文字符以上，但不为凑字数重复。"
@@ -1125,6 +1176,26 @@ def _chat_child_tools(tool_groups: Mapping[str, Any] | None = None) -> list[str]
     return list(dict.fromkeys((*resident_index, *enabled)))
 
 
+def _analysis_guide_type(
+    value: Any,
+    *,
+    objective: str = "",
+    user_prompt: str = "",
+) -> str | None:
+    """Normalize planner output and recover the guide type for obvious assets."""
+
+    normalized = str(value or "").strip().lower()
+    if normalized in ORCHESTRATED_GUIDE_TYPES:
+        return normalized
+    for text in (objective, user_prompt):
+        if not text:
+            continue
+        for guide_type, pattern in _GUIDE_TYPE_PATTERNS:
+            if pattern.search(text):
+                return guide_type
+    return None
+
+
 def _normalize_chat_plan(
     raw: str,
     allocation,
@@ -1148,10 +1219,11 @@ def _normalize_chat_plan(
                     "集中度变化",
                     "隐性重复暴露",
                 ],
+                "guide_type": "fund",
                 "suggested_tools": [
+                    "load_analysis_guide",
                     "watchlist_funds",
                     "watchlist_list",
-                    "load_analysis_guide",
                     "ifund_detail",
                     "ifund_holdings",
                     "ifund_industry_map",
@@ -1170,7 +1242,9 @@ def _normalize_chat_plan(
                     "持仓调整优先级",
                     "调整建议与适用条件",
                 ],
+                "guide_type": "fund",
                 "suggested_tools": [
+                    "load_analysis_guide",
                     "watchlist_funds",
                     "watchlist_list",
                     "ifund_nav",
@@ -1192,9 +1266,19 @@ def _normalize_chat_plan(
         if not isinstance(item, Mapping):
             continue
         objective = _public_text(item.get("objective"))[:500]
-        label = _public_label(item.get("public_label") or objective)
         if not objective:
             continue
+        guide_type = _analysis_guide_type(
+            item.get("guide_type"),
+            objective=objective,
+            user_prompt=user_prompt,
+        )
+        framework_objective = (
+            f"按 {guide_type} 分析框架的维度收集材料" if guide_type else ""
+        )
+        if framework_objective and framework_objective not in objective:
+            objective = f"{objective.rstrip('。；;')}；{framework_objective}。"[:500]
+        label = _public_label(item.get("public_label") or objective)
         required = normalize_string_list(item.get("required_dimensions"), limit=8)
         if not required:
             required = [label]
@@ -1203,9 +1287,14 @@ def _normalize_chat_plan(
             limit=ORCHESTRATED_MAX_TOOLS_PER_CHILD,
             allowed=available_set,
         )
+        if guide_type and "load_analysis_guide" in available_set:
+            suggested = [
+                "load_analysis_guide",
+                *(name for name in suggested if name != "load_analysis_guide"),
+            ]
         suggested = list(
             dict.fromkeys((*suggested, *_inferred_tools(objective, available)))
-        )
+        )[:ORCHESTRATED_MAX_TOOLS_PER_CHILD]
         narrowed = narrow_tool_scope(
             {
                 "objective": objective,
@@ -1235,6 +1324,7 @@ def _normalize_chat_plan(
             "subtask_id": f"chat-task-{index}",
             "public_label": label,
             "objective": objective,
+            "guide_type": guide_type,
             "required_dimensions": required,
             "target_gap_ids": [],
             "suggested_tools": suggested,
@@ -1382,11 +1472,20 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
         str(item)
         for item in (assignment.get("tool_scope") or {}).get("allowed_tools") or []
     )
+    guide_type = _analysis_guide_type(assignment.get("guide_type"))
+    guide_instruction = (
+        f"分析框架：guide_type={guide_type}。首个工具调用必须是 "
+        f'load_analysis_guide({{"guide":"{guide_type}"}})；读取全文后，summary 按框架中'
+        "实际适用的维度分节组织，并把采用的框架要点写入对应分节。\n"
+        if guide_type
+        else ""
+    )
     return (
         f"分项名称：{assignment.get('public_label')}\n"
         f"研究目标：{assignment.get('objective')}\n"
         f"必须覆盖：{required}\n"
         f"允许的只读工具：{allowed}\n"
+        f"{guide_instruction}"
         f"用户原问题：{user_prompt}\n\n"
         "只完成本分项，不写总报告，不提问，不创建任务。先调用工具核验；数据为空或通道不可用时，"
         "按研究模式证据降级阶梯换源，再决定是事实、推断还是缺口。最终仅输出一个 JSON 对象，不加 markdown 围栏："
@@ -1449,6 +1548,7 @@ def _child_result_contract(
         "objective": str(assignment.get("objective") or ""),
         "public_label": str(assignment.get("public_label") or "分项研究"),
         "status": status,
+        "guide_type": _analysis_guide_type(assignment.get("guide_type")),
         "data_status": dict(data_status or {}),
         "coverage": coverage,
         "facts": facts,
@@ -1713,6 +1813,13 @@ def _deterministic_gate(
             )
     passed = bool(facts and coverage["score"] >= 1.0)
     is_usable = bool(usable)
+    guide_types = list(
+        dict.fromkeys(
+            guide_type
+            for assignment in assignments
+            if (guide_type := _analysis_guide_type(assignment.get("guide_type")))
+        )
+    )
     return {
         "schema_version": 1,
         "pass": passed,
@@ -1727,6 +1834,7 @@ def _deterministic_gate(
         "conflicts": [],
         "violations": [],
         "terminal_counts": terminal_counts,
+        "guide_types": guide_types,
         "usable_results": usable,
     }
 
@@ -1736,6 +1844,7 @@ def _report_materials(gate: Mapping[str, Any]) -> list[dict[str, Any]]:
         {
             "label": _public_label(item.get("public_label")),
             "objective": _public_text(item.get("objective"))[:500],
+            "guide_type": _analysis_guide_type(item.get("guide_type")),
             "coverage": dict(item.get("coverage") or {}),
             "facts": list(item.get("facts") or []),
             "full_material": _public_text(item.get("material")),
@@ -1886,8 +1995,14 @@ def _report_harness_prompt(
         "schema_version": 1,
         "reader_question": _public_text(user_prompt),
         "answer_first_claims": _answer_first_claims(gate),
+        "guide_types": [
+            guide_type
+            for item in gate.get("guide_types") or []
+            if (guide_type := _analysis_guide_type(item))
+        ],
         "writing_brief": [
             "第一段先直接给出当前最佳答案；用户问次数、日期、节奏时，优先保留 answer_first_claims 中对应的方向性统计与样本，并在同一句自然标注其非本会话逐条核验",
+            "research_sections 若含 guide_type 以及按框架维度组织的 full_material，结论之后必须保留这些已有框架维度作为正文章节；不得补造材料中没有内容的框架维度",
             "随后分节给出判读口径、样本或推理过程、节奏特征及对用户的影响，不能只给结论或只讲数据为什么不可得",
             "禁止把数据可得性声明、无法核实或不会编造写成标题、开场主结论或反复出现的段落",
             "数据不足只在相关结论后用一句从句披露；不得从缺失数据推出否定性事实",

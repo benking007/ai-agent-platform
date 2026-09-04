@@ -8,12 +8,16 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.agent_orchestrator import (
+    ORCHESTRATED_PLANNER_SYSTEM,
     ORCHESTRATED_REPORT_SYSTEM,
+    _child_research_prompt,
     _child_result_contract,
     _deterministic_orchestrated_report,
+    _normalize_chat_plan,
     _report_harness_prompt,
     _validate_harness_report,
     run_orchestrated_chat,
@@ -64,6 +68,83 @@ def _handle(name: str) -> JobHandle:
     log = root / f"{name}.log"
     log.write_text("", encoding="utf-8")
     return JobHandle(job_id=name, log_path=log, status_path=root / "status.json")
+
+
+class OrchestratedAnalysisGuideTests(unittest.TestCase):
+    def test_stock_analysis_plan_carries_guide_and_loads_it_first(self):
+        raw = _plan(
+            _task(
+                "公司质量与估值",
+                "核验贵州茅台的公司质量、财务和估值",
+                "基本面与估值",
+                ["fina_indicator", "stock_daily_basic"],
+            )
+        )
+        plan = _normalize_chat_plan(
+            raw,
+            SimpleNamespace(child={"input_tokens": 1, "output_tokens": 1}),
+            {"skills_guides": True},
+            user_prompt="全面分析 600519 贵州茅台",
+        )
+
+        task = plan["tasks"][0]
+        self.assertEqual(task["guide_type"], "stock")
+        self.assertIn("按 stock 分析框架的维度收集材料", task["objective"])
+        self.assertEqual(task["suggested_tools"][0], "load_analysis_guide")
+        self.assertIn("load_analysis_guide", task["tool_scope"]["allowed_tools"])
+        self.assertIn(
+            '"guide_type":"stock|fund|gold|bond|macro|null"',
+            ORCHESTRATED_PLANNER_SYSTEM,
+        )
+        self.assertIn("A 股、港股、美股个股用 stock", ORCHESTRATED_PLANNER_SYSTEM)
+
+        child_prompt = _child_research_prompt("全面分析 600519 贵州茅台", task)
+        self.assertIn("guide_type=stock", child_prompt)
+        self.assertIn('load_analysis_guide({"guide":"stock"})', child_prompt)
+        self.assertIn("summary 按框架中实际适用的维度分节组织", child_prompt)
+
+    def test_analysis_guide_rule_is_research_mode_only(self):
+        research_prompt = resolve_system_prompt(
+            "executor", mode="orchestrated_research"
+        )
+        automation_prompt = resolve_system_prompt("executor", mode="automation")
+
+        self.assertIn("首个工具调用必须是 load_analysis_guide", research_prompt)
+        self.assertIn("研究简报须按框架中的适用维度组织", research_prompt)
+        self.assertNotIn("load_analysis_guide", automation_prompt)
+
+    def test_writer_prompt_preserves_available_stock_framework_sections(self):
+        gate = {
+            "guide_types": ["stock"],
+            "coverage": {
+                "required_dimensions": ["基本面与财务", "估值", "资金与风险"]
+            },
+            "unresolved_gaps": [],
+            "usable_results": [
+                {
+                    "public_label": "公司质量与交易结构",
+                    "objective": "按 stock 分析框架的维度收集材料",
+                    "guide_type": "stock",
+                    "coverage": {},
+                    "facts": [],
+                    "material": (
+                        "## 基本面与财务\n盈利质量稳定。\n"
+                        "## 估值\n估值处于历史中枢附近。\n"
+                        "## 资金与风险\n资金分歧加大，需关注需求风险。"
+                    ),
+                }
+            ],
+        }
+
+        prompt = ORCHESTRATED_REPORT_SYSTEM + "\n" + _report_harness_prompt(
+            "全面分析 600519 贵州茅台", gate
+        )
+        self.assertIn('"guide_types": ["stock"]', prompt)
+        self.assertIn("## 基本面与财务", prompt)
+        self.assertIn("## 估值", prompt)
+        self.assertIn("## 资金与风险", prompt)
+        self.assertIn("必须在结论先行后按这些框架维度组织章节", prompt)
+        self.assertIn("不得补造研究资料中没有内容的框架维度", prompt)
 
 
 class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):

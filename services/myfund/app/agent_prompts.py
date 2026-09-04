@@ -79,6 +79,11 @@ WATCHLIST_RESOLUTION_RULE = (
     "消息附带的关联标的只能作为交叉核对线索，"
     "不能替代用户明确指向的自选基金范围，也不要向用户索要已在自选里的清单。"
 )
+
+ANALYSIS_GUIDE_RULE = (
+    "分析/诊断个股、基金、黄金、债券、宏观时必须先调用 load_analysis_guide"
+    "（guide=stock|fund|gold|bond|macro），再按框架取数成文。"
+)
 _WATCHLIST_FUND_SCOPE_RE = re.compile(
     r"自选基金|我的(?:自选)?基金|我的持仓|基金持仓|自选.{0,8}基金",
     re.IGNORECASE,
@@ -126,7 +131,7 @@ INVEST_SYSTEM_PROMPT = "\n".join(
         "",
         "—— fin-data 真实数据（必须优先调用，禁止编造数字）——",
         "本环境已挂载 fin-data 只读工具；对用户只称「内部数据源」，不要写基址或路径。",
-        "分析/诊断个股、基金、黄金、债券、宏观时必须先调用 load_analysis_guide（guide=stock|fund|gold|bond|macro），再按框架取数成文。",
+        ANALYSIS_GUIDE_RULE,
         "指南正文若出现旧工具名（quote_realtime / kline / hk_kline / dossier 等），对照当前专用工具改用；无对应专用工具时先查 fin_data_catalog，禁止虚构工具名或路径。",
         "A 股实时行情用 quote_a_realtime（symbol 如 600519 / sh600519）；港股用 quote_hk_realtime（symbol 如 00700 / hk00700）；美股用 quote_us_realtime（symbol 如 AAPL / usAAPL）；指数用 quote_index_realtime（symbol 如 sh000001，可省略则默认三大指数）。",
         "资金流用 moneyflow（仅 A 股 6 位 code，默认 granularity=daily；盘中可试 minute，失败会回退 daily）；",
@@ -179,6 +184,8 @@ def strip_task_builder_section(prompt: str) -> str:
     out: list[str] = []
     skipping = False
     for line in lines:
+        if line == ANALYSIS_GUIDE_RULE:
+            continue
         if line.startswith(("输出结构：", "数据来源只在末尾")):
             continue
         if line.startswith("禁止输出内部端点"):
@@ -219,6 +226,12 @@ EXECUTOR_SYSTEM_PROMPT = "\n".join(
 )
 
 ORCHESTRATED_RESEARCH_EXECUTOR_PROMPT = (
+    "—— 研究模式分析框架（只适用于当前分项研究）——\n"
+    "分析/诊断个股、基金、黄金、债券、宏观时，若任务目标涉及对应资产类型，必须先调用 "
+    "load_analysis_guide（guide=stock|fund|gold|bond|macro）读取框架，再按框架维度取数成文。\n"
+    "任务给出 guide_type 时，首个工具调用必须是 load_analysis_guide，并使用该 guide_type；"
+    "不得以既有知识代替工具实际返回的框架全文。研究简报须按框架中的适用维度组织，"
+    "把实际采用的框架要点和对应材料写入简报；框架维度无材料时标为缺口，不得编造。\n"
     "—— 研究模式证据降级阶梯（只适用于当前分项研究）——\n"
     "本段细化而不放松『禁止编造』：禁止的是把臆造的具体数字、日期或事实冒充成本会话已核实；基于明确公开知识作方向性推断是允许的，但必须如实标注。\n"
     "所需数据不可得时必须按顺序继续：a) 先换源，尝试允许工具中的 web_search/web_fetch、替代端点、不同检索词或能支撑同一问题的关联数据；不要在单一内部查询为空后立刻收尾。\n"
