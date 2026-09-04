@@ -117,6 +117,77 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
         self.assertEqual(missing["matched"], 0)
         self.assertEqual(missing["items"], [])
 
+    def test_data_index_search_recalls_bond_domain_synonyms(self):
+        expected = {
+            "美债": {
+                "/api/v1/tushare/rate/us-tycr",
+                "/api/v1/tushare/rate/us-tbr",
+                "/api/v1/tushare/rate/us-tltr",
+                "/api/v1/tushare/rate/us-trltr",
+                "/api/v1/tushare/rate/us-trycr",
+            },
+            "柜台债": {
+                "/api/v1/tushare/bond/otc-quote",
+                "/api/v1/tushare/bond/otc-best-quote",
+            },
+            "OTC": {"/api/v1/tushare/bond/otc-quote"},
+            "DR007": {"/api/v1/tushare/bond/repo"},
+            "R007": {"/api/v1/tushare/bond/repo"},
+            "回购": {"/api/v1/tushare/bond/repo"},
+            "国债期货": {
+                "/api/v1/tushare/fut/daily",
+                "/api/v1/composite/bond-overview",
+            },
+            "同业存单": {"/api/v1/tushare/rate/shibor-quote"},
+            "存单": {"/api/v1/tushare/rate/shibor-quote"},
+            "债券基金": {"/api/v1/composite/fund-dossier"},
+            "可转债指数": {
+                "/api/v1/tushare/cb/basic",
+                "/api/v1/realtime/quotes",
+            },
+            "转债": {
+                "/api/v1/tushare/cb/basic",
+                "/api/v1/realtime/quotes",
+            },
+            "convertible": {
+                "/api/v1/tushare/cb/basic",
+                "/api/v1/realtime/quotes",
+            },
+        }
+        for query, wanted in expected.items():
+            payload = data_index_search_payload(query, limit=20)
+            paths = {item["path"] for item in payload["items"]}
+            self.assertTrue(wanted.issubset(paths), (query, wanted - paths))
+
+        self.assertIn(
+            "交易所债券回购",
+            " ".join(data_index_search_payload("DR007")["notes"]),
+        )
+        self.assertIn(
+            "无同业存单",
+            " ".join(data_index_search_payload("同业存单")["notes"]),
+        )
+        self.assertIn(
+            "symbols=sh000832",
+            " ".join(data_index_search_payload("可转债指数")["notes"]),
+        )
+
+    def test_bond_group_and_rate_keyword_do_not_match_strategies_substring(self):
+        for kwargs in (
+            {"group": "bond"},
+            {"group": "bond", "keyword": "rate"},
+            {"keyword": "rate"},
+        ):
+            payload = catalog_payload(max_bytes=100_000, **kwargs)
+            self.assertGreater(payload["matched"], 0, kwargs)
+            self.assertFalse(
+                any("/strategies/" in line for line in payload["items"]), kwargs
+            )
+        rate_paths = catalog_payload(group="bond", keyword="rate", max_bytes=100_000)[
+            "items"
+        ]
+        self.assertTrue(any("/api/v1/tushare/rate/" in line for line in rate_paths))
+
     def test_default_inputs_are_repository_local_and_regeneration_is_identical(self):
         self.assertTrue(DEFAULT_MANIFEST.is_relative_to(ROOT))
         self.assertTrue(DEFAULT_OPENAPI.is_relative_to(ROOT))

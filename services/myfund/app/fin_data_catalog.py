@@ -51,8 +51,144 @@ _SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
     "股东数据": ("股东", "holder", "持有人"),
     "etf日线": ("ETF日线", "/etf/daily", "fund_daily"),
     "基金净值": ("fund nav", "基金净值", "/fund/nav"),
+    "美债": (
+        "美国国债",
+        "美国利率",
+        "/api/v1/tushare/rate/us-tycr",
+        "/api/v1/tushare/rate/us-tbr",
+        "/api/v1/tushare/rate/us-tltr",
+        "/api/v1/tushare/rate/us-trltr",
+        "/api/v1/tushare/rate/us-trycr",
+        "us treasury",
+    ),
+    "柜台债": (
+        "柜台流通式债券",
+        "/api/v1/tushare/bond/otc-quote",
+        "/api/v1/tushare/bond/otc-best-quote",
+    ),
+    "otc": (
+        "柜台流通式债券",
+        "/api/v1/tushare/bond/otc-quote",
+        "/api/v1/tushare/bond/otc-best-quote",
+    ),
+    "dr007": (
+        "债券回购",
+        "repo_daily",
+        "/api/v1/tushare/bond/repo",
+    ),
+    "r007": (
+        "债券回购",
+        "repo_daily",
+        "/api/v1/tushare/bond/repo",
+    ),
+    "回购": (
+        "债券回购",
+        "repo_daily",
+        "/api/v1/tushare/bond/repo",
+    ),
+    "国债期货": (
+        "fut_basic",
+        "fut_daily",
+        "/api/v1/tushare/fut/basic",
+        "/api/v1/tushare/fut/daily",
+        "债券看板总览",
+        "/api/v1/composite/bond-overview",
+    ),
+    "同业存单": (
+        "shibor_quote",
+        "shibor 报价",
+        "/api/v1/tushare/rate/shibor-quote",
+    ),
+    "存单": (
+        "shibor_quote",
+        "shibor 报价",
+        "/api/v1/tushare/rate/shibor-quote",
+    ),
+    "债券基金": (
+        "fund_basic",
+        "fund dossier",
+        "fund market types",
+        "/api/v1/tushare/fund/basic",
+        "/api/v1/composite/fund-dossier",
+        "/api/v1/composite/fund-market-types",
+    ),
+    "可转债指数": (
+        "可转债",
+        "tushare-cb",
+        "/api/v1/tushare/cb",
+        "api realtime quotes",
+        "/api/v1/realtime/quotes",
+        "sh000832",
+    ),
+    "可转债": (
+        "可转债",
+        "tushare-cb",
+        "/api/v1/tushare/cb",
+        "api realtime quotes",
+        "/api/v1/realtime/quotes",
+        "sh000832",
+    ),
+    "转债": (
+        "可转债",
+        "tushare-cb",
+        "/api/v1/tushare/cb",
+        "api realtime quotes",
+        "/api/v1/realtime/quotes",
+        "sh000832",
+    ),
+    "convertible": (
+        "可转债",
+        "tushare-cb",
+        "/api/v1/tushare/cb",
+        "api realtime quotes",
+        "/api/v1/realtime/quotes",
+        "sh000832",
+    ),
+}
+_SEARCH_NOTES: dict[str, str] = {
+    "dr007": (
+        "DR007/R007 是银行间质押式回购利率；当前目录无专门端点。召回的 "
+        "/api/v1/tushare/bond/repo 是交易所债券回购日行情，仅作近似入口，口径不可混用。"
+    ),
+    "r007": (
+        "DR007/R007 是银行间质押式回购利率；当前目录无专门端点。召回的 "
+        "/api/v1/tushare/bond/repo 是交易所债券回购日行情，仅作近似入口，口径不可混用。"
+    ),
+    "回购": (
+        "当前目录的 /api/v1/tushare/bond/repo 是交易所债券回购日行情；"
+        "它不是银行间 DR007/R007 专门端点。"
+    ),
+    "同业存单": (
+        "当前目录无同业存单发行利率或到期收益率专门端点；"
+        "/api/v1/tushare/rate/shibor-quote 仅是报价行利率的近似流动性参照。"
+    ),
+    "存单": (
+        "当前目录无同业存单发行利率或到期收益率专门端点；"
+        "/api/v1/tushare/rate/shibor-quote 仅是报价行利率的近似流动性参照。"
+    ),
+    "债券基金": (
+        "当前目录无 type=债券 的专用筛选端点；可先用基金列表或市场分类定位债券型基金，"
+        "再把基金代码交给 /api/v1/composite/fund-dossier。"
+    ),
+    "可转债指数": (
+        "中证转债指数使用 /api/v1/realtime/quotes 并传 symbols=sh000832；"
+        "tushare/cb 系端点覆盖可转债个券。"
+    ),
+    "可转债": (
+        "中证转债指数使用 /api/v1/realtime/quotes 并传 symbols=sh000832；"
+        "tushare/cb 系端点覆盖可转债个券。"
+    ),
+    "转债": (
+        "中证转债指数使用 /api/v1/realtime/quotes 并传 symbols=sh000832；"
+        "tushare/cb 系端点覆盖可转债个券。"
+    ),
+    "convertible": (
+        "中证转债指数使用 /api/v1/realtime/quotes 并传 symbols=sh000832；"
+        "tushare/cb 系端点覆盖可转债个券。"
+    ),
 }
 _SEARCH_SPLIT = re.compile(r"[^0-9a-zA-Z\u4e00-\u9fff]+")
+_ASCII_SEARCH = re.compile(r"^[0-9a-z ]+$")
 
 
 def load_catalog(
@@ -131,24 +267,27 @@ def _match_group(
         return True
     if any(token.casefold() in groups for token in wanted):
         return True
-    return any(token.casefold() in route.casefold() for token in wanted)
+    return any(_route_matches_token(route, token) for token in wanted)
 
 
 def _match_keyword(entry: Mapping[str, Any], keyword: str) -> bool:
-    raw = keyword.strip().casefold()
-    if not raw:
+    normalized = _search_text(keyword)
+    if not normalized:
         return True
-    fields = [
-        *(entry.get("call_names") or []),
-        entry.get("title"),
-        entry.get("category"),
-        entry.get("path"),
-        entry.get("purpose"),
-        *(entry.get("use_cases") or []),
-        *(parameter.get("name") for parameter in entry.get("key_parameters") or []),
-        *(entry.get("automation_groups") or []),
-    ]
-    return any(raw in str(field or "").casefold() for field in fields)
+    fields = [field for _weight, field in _entry_search_fields(entry) if field]
+    if any(_contains_search_term(field, normalized) for field in fields):
+        return True
+    expansions = {
+        _search_text(value)
+        for alias in _matching_search_aliases(keyword)
+        for value in _SEARCH_ALIASES[alias]
+    }
+    matched_expansions = sum(
+        any(_contains_search_term(field, term) for field in fields)
+        for term in expansions
+        if term
+    )
+    return matched_expansions >= 2
 
 
 def _endpoint_line(entry: Mapping[str, Any]) -> str:
@@ -173,16 +312,62 @@ def _search_text(value: Any) -> str:
     return " ".join(_SEARCH_SPLIT.sub(" ", str(value or "").casefold()).split())
 
 
+def _route_matches_token(route: str, token: str) -> bool:
+    """Match aliases within path segments, never arbitrary route substrings."""
+    route_parts = _search_text(route).split()
+    token_parts = _search_text(token).split()
+    if not route_parts or not token_parts:
+        return False
+    if len(token_parts) == 1 and str(token).strip().endswith("-"):
+        return any(part.startswith(token_parts[0]) for part in route_parts)
+    width = len(token_parts)
+    return any(
+        route_parts[index : index + width] == token_parts
+        for index in range(len(route_parts) - width + 1)
+    )
+
+
+def _matching_search_aliases(query: str) -> list[str]:
+    compact = _search_text(query).replace(" ", "")
+    return [
+        alias
+        for alias in _SEARCH_ALIASES
+        if _search_text(alias).replace(" ", "") in compact
+    ]
+
+
 def _search_terms(query: str) -> list[str]:
     normalized = _search_text(query)
     if not normalized:
         return []
     terms = [normalized, *(part for part in normalized.split() if len(part) >= 2)]
-    compact = normalized.replace(" ", "")
-    for alias, expansions in _SEARCH_ALIASES.items():
-        if _search_text(alias).replace(" ", "") in compact:
-            terms.extend(_search_text(value) for value in expansions)
+    for alias in _matching_search_aliases(query):
+        terms.extend(_search_text(value) for value in _SEARCH_ALIASES[alias])
     return list(dict.fromkeys(term for term in terms if term))
+
+
+def _search_notes(query: str) -> list[str]:
+    return list(
+        dict.fromkeys(
+            _SEARCH_NOTES[alias]
+            for alias in _matching_search_aliases(query)
+            if alias in _SEARCH_NOTES
+        )
+    )
+
+
+def _contains_search_term(field: str, term: str) -> bool:
+    field_parts = field.split()
+    term_parts = term.split()
+    if not field_parts or not term_parts:
+        return False
+    if _ASCII_SEARCH.fullmatch(term):
+        width = len(term_parts)
+        return any(
+            field_parts[index : index + width] == term_parts
+            for index in range(len(field_parts) - width + 1)
+        )
+    return term.replace(" ", "") in field.replace(" ", "")
 
 
 def _entry_search_fields(entry: Mapping[str, Any]) -> list[tuple[int, str]]:
@@ -191,6 +376,13 @@ def _entry_search_fields(entry: Mapping[str, Any]) -> list[tuple[int, str]]:
         f"{value.get('name', '')} {value.get('description', '')}"
         for value in parameters
         if isinstance(value, Mapping)
+    )
+    returns = entry.get("returns") if isinstance(entry.get("returns"), Mapping) else {}
+    return_text = " ".join(
+        [
+            str(returns.get("description") or ""),
+            " ".join(str(value) for value in returns.get("fields") or []),
+        ]
     )
     return [
         (
@@ -210,6 +402,7 @@ def _entry_search_fields(entry: Mapping[str, Any]) -> list[tuple[int, str]]:
         (5, _search_text(entry.get("path"))),
         (4, _search_text(entry.get("category"))),
         (3, _search_text(parameter_text)),
+        (2, _search_text(return_text)),
     ]
 
 
@@ -226,7 +419,11 @@ def _entry_search_score(entry: Mapping[str, Any], terms: list[str]) -> float:
                 continue
             compact_field = field.replace(" ", "")
             compact_term = term.replace(" ", "")
-            if compact_term and compact_term in compact_field:
+            if compact_term and compact_term == compact_field:
+                term_score = max(term_score, weight * (10.0 if term_no else 5.0))
+                term_matched = True
+                continue
+            if compact_term and _contains_search_term(field, term):
                 term_score = max(term_score, weight * (5.0 if term_no == 0 else 2.5))
                 term_matched = True
                 continue
@@ -238,7 +435,12 @@ def _entry_search_score(entry: Mapping[str, Any], terms: list[str]) -> float:
                 ),
                 default=0.0,
             )
-            if ratio >= 0.72:
+            fuzzy_threshold = (
+                0.82
+                if _ASCII_SEARCH.fullmatch(term) and len(compact_term) <= 4
+                else 0.72
+            )
+            if ratio >= fuzzy_threshold:
                 term_score = max(term_score, weight * ratio)
                 term_matched = True
         score += term_score
@@ -298,6 +500,9 @@ def data_index_search_payload(
         "returned": len(items),
         "items": items,
     }
+    notes = _search_notes(raw_query)
+    if notes:
+        payload["notes"] = notes
     if not items:
         payload["hint"] = (
             "未命中本地语义索引；可缩短关键词或用 fin_data_catalog 浏览分类。"
