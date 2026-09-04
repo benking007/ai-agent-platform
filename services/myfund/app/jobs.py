@@ -60,6 +60,7 @@ class JobHandle:
     stopping: bool = False
     # 协程任务可直接发布结构化运行事件，避免状态接口再从滚动日志反解析。
     events: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    status_extra: dict[str, Any] = field(default_factory=dict, repr=False)
 
 
 CoroFactory = Callable[[JobHandle], Awaitable[int | JobOutcome]]
@@ -110,6 +111,45 @@ def _write_status(
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def publish_job_progress(handle: JobHandle, extra: dict[str, Any]) -> None:
+    """Atomically expose structured progress in a running coroutine job."""
+
+    reserved = {
+        "status",
+        "exit_code",
+        "log_path",
+        "pid",
+        "updated_at",
+        "events",
+    }
+    safe_extra = {key: value for key, value in extra.items() if key not in reserved}
+    handle.status_extra.update(safe_extra)
+    existing: dict[str, Any] = {}
+    try:
+        loaded = json.loads(handle.status_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            existing = loaded
+    except (OSError, ValueError) as exc:
+        logger.debug(
+            "job progress could not reuse status path=%s: %s",
+            handle.status_path,
+            exc,
+        )
+    payload = {
+        **existing,
+        "status": "running",
+        "exit_code": None,
+        "log_path": str(handle.log_path),
+        "pid": None,
+        "updated_at": _now_iso(),
+        **handle.status_extra,
+    }
+    handle.status_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = handle.status_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, handle.status_path)
 
 
 def _append_log(log_path: Path, text: str) -> None:
@@ -232,7 +272,7 @@ async def _supervise_coro(handle: JobHandle, factory: CoroFactory) -> None:
         outcome = await factory(handle)
         if isinstance(outcome, JobOutcome):
             exit_code = int(outcome.exit_code)
-            terminal_payload = dict(outcome.payload)
+            terminal_payload = {**handle.status_extra, **outcome.payload}
         else:
             exit_code = outcome if isinstance(outcome, int) else 0
             terminal_payload = {}
@@ -241,12 +281,22 @@ async def _supervise_coro(handle: JobHandle, factory: CoroFactory) -> None:
         _write_status(handle.job_id, final, exit_code, extra=terminal_payload)
     except asyncio.CancelledError:
         _append_log(handle.log_path, "[jobs] cancelled")
-        _write_status(handle.job_id, "stopped", -1, extra={"error": "cancelled"})
+        _write_status(
+            handle.job_id,
+            "stopped",
+            -1,
+            extra={**handle.status_extra, "error": "cancelled"},
+        )
         raise
     except Exception as exc:
         logger.exception("job %s coro failed", handle.job_id)
         _append_log(handle.log_path, f"[jobs] failed: {exc}")
-        _write_status(handle.job_id, "failed", -1, extra={"error": str(exc)[:300]})
+        _write_status(
+            handle.job_id,
+            "failed",
+            -1,
+            extra={**handle.status_extra, "error": str(exc)[:300]},
+        )
     finally:
         if _JOBS.get(handle.job_id) is handle:
             _JOBS.pop(handle.job_id, None)
@@ -305,10 +355,15 @@ async def job_status(job_id: str) -> dict[str, Any]:
                 str(handle.log_path),
                 pid=proc.pid,
                 events=list(handle.events),
+                **handle.status_extra,
             )
         if handle.task is not None and not handle.task.done():
             return _status_dict(
-                "running", None, str(handle.log_path), events=list(handle.events)
+                "running",
+                None,
+                str(handle.log_path),
+                events=list(handle.events),
+                **handle.status_extra,
             )
 
     disk = _read_status_file(job_id)

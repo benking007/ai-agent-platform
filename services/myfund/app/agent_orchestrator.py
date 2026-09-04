@@ -51,6 +51,7 @@ from .orchestration_core import (
     assess_coverage,
     assignment_scope_hash,
     build_child_complete_event,
+    build_child_started_event,
     child_complete_events_enabled,
     extract_key_findings,
     narrow_tool_scope,
@@ -470,6 +471,8 @@ def _emit_child_complete_card(
     status_override: str | None = None,
     confidence_override: str | None = None,
     data_status: Mapping[str, Any] | None = None,
+    card_key: str | None = None,
+    start_ts: int | None = None,
 ) -> None:
     """Emit one public M2 result card after a child reaches a terminal state."""
 
@@ -508,6 +511,8 @@ def _emit_child_complete_card(
         token_usage=result.usage if result is not None else {},
         evidence_note=evidence_note,
         data_status=safe_data_status,
+        card_key=card_key,
+        start_ts=start_ts,
     )
     event = AgentEvent(
         kind=card["kind"],
@@ -524,6 +529,38 @@ def _emit_child_complete_card(
         on_event(event)
     except Exception:
         logger.exception("child_complete on_event failed topic=%s", topic)
+
+
+def _emit_child_started_card(
+    *,
+    topic: str,
+    objective_summary: str,
+    events: list[AgentEvent],
+    on_event: EventCallback | None,
+) -> tuple[str, int]:
+    """Emit one public running card and return its stable pairing identity."""
+
+    start_ts = int(time.time() * 1_000)
+    card = build_child_started_event(
+        child_label=_public_label(topic),
+        objective_summary=_public_text(objective_summary),
+        start_ts=start_ts,
+    )
+    event = AgentEvent(
+        kind=card["kind"],
+        text=card["objective_summary"] or "研究中",
+        label=card["child_label"],
+        ts=card["start_ts"],
+        duration_ms=card["duration_ms"],
+        metadata={key: value for key, value in card.items() if key != "kind"},
+    )
+    events.append(event)
+    if on_event is not None:
+        try:
+            on_event(event)
+        except Exception:
+            logger.exception("child_started on_event failed topic=%s", topic)
+    return card["card_key"], card["start_ts"]
 
 
 def _context_phase_timeout(
@@ -667,6 +704,18 @@ async def run_deep_research(
         topic = task["topic"]
         prefix = f"子研究:{topic}"
         child_started = time.monotonic()
+        objective_summary = _public_text(
+            task.get("objective") or f"完成「{topic}」分项研究"
+        )
+        card_key: str | None = None
+        start_ts: int | None = None
+        if child_complete_events_enabled(context):
+            card_key, start_ts = _emit_child_started_card(
+                topic=topic,
+                objective_summary=objective_summary,
+                events=events,
+                on_event=on_event,
+            )
 
         def _on_sub(ev: AgentEvent) -> None:
             _forward_event(ev, prefix=prefix, events=events, on_event=on_event)
@@ -693,6 +742,9 @@ async def run_deep_research(
                     events=events,
                     on_event=on_event,
                     error=exc,
+                    objective_summary=objective_summary,
+                    card_key=card_key,
+                    start_ts=start_ts,
                 )
             raise
         if child_complete_events_enabled(context):
@@ -702,6 +754,9 @@ async def run_deep_research(
                 elapsed_ms=int((time.monotonic() - child_started) * 1000),
                 events=events,
                 on_event=on_event,
+                objective_summary=objective_summary,
+                card_key=card_key,
+                start_ts=start_ts,
             )
         return topic, result
 
@@ -1443,6 +1498,18 @@ async def _run_orchestrated_child(
 ) -> dict[str, Any]:
     started = time.monotonic()
     public_label = _public_label(assignment.get("public_label"))
+    objective_summary = _public_text(
+        assignment.get("objective"), fallback=f"完成「{public_label}」分项研究"
+    )[:240]
+    card_key: str | None = None
+    start_ts: int | None = None
+    if child_complete_events_enabled(parent_context):
+        card_key, start_ts = _emit_child_started_card(
+            topic=public_label,
+            objective_summary=objective_summary,
+            events=events,
+            on_event=on_event,
+        )
     child_budget = assignment.get("budget") or {}
     reservation = budget.reserve(
         int(child_budget.get("input_tokens") or 0),
@@ -1580,10 +1647,12 @@ async def _run_orchestrated_child(
         events=events,
         on_event=on_event,
         error=asyncio.TimeoutError() if status == "timeout" else None,
-        objective_summary=_public_text(assignment.get("objective"))[:240],
+        objective_summary=objective_summary,
         status_override=status,
         confidence_override=confidence,
         data_status=data_status,
+        card_key=card_key,
+        start_ts=start_ts,
     )
     return _child_result_contract(
         assignment,
@@ -1990,6 +2059,8 @@ async def _fallback_single_after_planner_failure(
         "effective_mode": "single",
         "requested_mode": "orchestrated",
         "child_total": 0,
+        "child_running": 0,
+        "running_children": [],
         "child_terminal_counts": {
             "success": 0,
             "partial": 0,
@@ -2121,6 +2192,8 @@ async def run_orchestrated_chat(
             "effective_mode": "orchestrated",
             "requested_mode": "orchestrated",
             "child_total": 0,
+            "child_running": 0,
+            "running_children": [],
             "child_terminal_counts": gate["terminal_counts"],
             "partial": True,
             "usage": usage_ledger.snapshot()["total"],
@@ -2275,6 +2348,8 @@ async def run_orchestrated_chat(
         "effective_mode": "orchestrated",
         "requested_mode": "orchestrated",
         "child_total": len(child_results),
+        "child_running": 0,
+        "running_children": [],
         "child_terminal_counts": dict(gate["terminal_counts"]),
         "partial": partial,
         "usage": usage_ledger.snapshot()["total"],

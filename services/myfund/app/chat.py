@@ -45,8 +45,8 @@ from .db import (
     get_latest_chat_job,
     insert_chat_job,
 )
-from .jobs import JobOutcome
-from .orchestration_core import evaluate_research_mode
+from .jobs import JobOutcome, publish_job_progress
+from .orchestration_core import evaluate_research_mode, summarize_child_card_events
 from .points import get_balance, normalize_usage
 from .session_store import default_store
 from .uploads import (
@@ -631,6 +631,27 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         streamed_events.append(payload)
         handle.events.append(dict(payload))
         _write_event_lines(handle.log_path, payload)
+        if orchestrated and payload.get("kind") in {
+            "child_started",
+            "child_complete",
+        }:
+            child_progress = summarize_child_card_events(streamed_events)
+            try:
+                publish_job_progress(
+                    handle,
+                    {
+                        "orchestration": {
+                            "requested_mode": "orchestrated",
+                            "effective_mode": "orchestrated",
+                            "status": "running",
+                            **child_progress,
+                        }
+                    },
+                )
+            except Exception:
+                logger.exception(
+                    "chat progress status write failed job=%s", handle.job_id
+                )
 
     max_attempts = max(1, int(gate_config.llm_error_400_max_attempts))
     backoff = max(1, int(config.CHAT_RETRY_BASE_BACKOFF))
@@ -778,15 +799,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         # it can publish its normal summary.  Preserve a terminal audit envelope
         # from the already-streamed public cards so status.json/JSONL still carry
         # the required orchestration fields on every exit path.
-        card_statuses = {"success": 0, "partial": 0, "timeout": 0}
-        child_cards = [
-            event
-            for event in streamed_events
-            if str(event.get("kind") or "") == "child_complete"
-        ]
-        for card in child_cards:
-            status = str(card.get("status") or "partial")
-            card_statuses[status if status in card_statuses else "partial"] += 1
+        child_progress = summarize_child_card_events(streamed_events)
         usage = (
             result.usage
             if result is not None and isinstance(result.usage, dict)
@@ -795,8 +808,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         orchestration_summary = {
             "requested_mode": "orchestrated",
             "effective_mode": "orchestrated",
-            "child_total": len(child_cards),
-            "child_terminal_counts": card_statuses,
+            **child_progress,
             "partial": True,
             "usage": usage,
             "finalization_method": "deterministic_outer",
@@ -955,6 +967,8 @@ def start_chat_job(
                         "effective_mode": "orchestrated",
                         "requested_mode": "orchestrated",
                         "child_total": 0,
+                        "child_running": 0,
+                        "running_children": [],
                         "child_terminal_counts": {},
                         "partial": True,
                         "usage": {},

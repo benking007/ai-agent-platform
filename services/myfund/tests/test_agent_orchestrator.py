@@ -256,8 +256,23 @@ class TestRunDeepResearch(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("拆解" in lb for lb in live_labels))
         self.assertTrue(any("汇总" in lb for lb in live_labels))
         self.assertTrue(any("校验" in lb for lb in live_labels))
+        started_cards = [
+            ev.as_dict() for ev in result.events if ev.kind == "child_started"
+        ]
         cards = [ev.as_dict() for ev in result.events if ev.kind == "child_complete"]
+        self.assertEqual(len(started_cards), 3)
         self.assertEqual(len(cards), 3)
+        started_by_key = {card["card_key"]: card for card in started_cards}
+        self.assertTrue(all(card["status"] == "running" for card in started_cards))
+        self.assertTrue(
+            all(card["card_key"] in started_by_key for card in cards)
+        )
+        self.assertTrue(
+            all(
+                card["child_label"] == started_by_key[card["card_key"]]["child_label"]
+                for card in cards
+            )
+        )
         self.assertTrue(all(card["card_type"] == "research_child_result" for card in cards))
         self.assertTrue(all("child_" not in card["child_label"] for card in cards))
         self.assertTrue(all(card["status"] == "success" for card in cards))

@@ -11,6 +11,7 @@ from app.orchestration_core import (
     assess_coverage,
     assignment_scope_hash,
     build_child_complete_event,
+    build_child_started_event,
     child_complete_events_enabled,
     collect_numeric_tokens,
     evaluate_research_mode,
@@ -18,6 +19,7 @@ from app.orchestration_core import (
     normalize_string_list,
     report_body_contains_internal_reference,
     sanitize_report_body,
+    summarize_child_card_events,
 )
 
 
@@ -148,6 +150,11 @@ class ChildCardContractTests(unittest.TestCase):
         self.assertTrue(
             child_complete_events_enabled({"_child_complete_events_enabled": True})
         )
+        started = build_child_started_event(
+            child_label="child_02 资金核验",
+            objective_summary="核验近期资金流",
+            start_ts=1_725_500_000_000,
+        )
         card = build_child_complete_event(
             child_label="child_02 资金核验",
             objective_summary="核验近期资金流",
@@ -163,14 +170,34 @@ class ChildCardContractTests(unittest.TestCase):
                 "reason_codes": [],
                 "message": "已取得可核验数据",
             },
+            card_key=started["card_key"],
+            start_ts=started["start_ts"],
         )
+        self.assertEqual(started["kind"], "child_started")
+        self.assertEqual(started["status"], "running")
+        self.assertEqual(started["child_label"], "资金核验")
+        self.assertEqual(started["duration_ms"], 0)
+        self.assertEqual(started["tool_calls"], [])
+        self.assertEqual(started["token_usage"], {})
         self.assertEqual(card["kind"], "child_complete")
         self.assertEqual(card["card_type"], "research_child_result")
         self.assertEqual(card["child_label"], "资金核验")
+        self.assertEqual(card["card_key"], started["card_key"])
+        self.assertEqual(card["start_ts"], started["start_ts"])
         self.assertNotIn("child_02", str(card))
         self.assertEqual(len(card["key_findings"]), 3)
         self.assertEqual(card["duration_ms"], 1250)
         self.assertEqual(card["data_status"]["state"], "available")
+
+        running = summarize_child_card_events([started])
+        self.assertEqual(running["child_total"], 1)
+        self.assertEqual(running["child_running"], 1)
+        self.assertEqual(running["running_children"][0]["status"], "running")
+        complete = summarize_child_card_events([started, card])
+        self.assertEqual(complete["child_total"], 1)
+        self.assertEqual(complete["child_running"], 0)
+        self.assertEqual(complete["running_children"], [])
+        self.assertEqual(complete["child_terminal_counts"]["success"], 1)
 
 
 if __name__ == "__main__":

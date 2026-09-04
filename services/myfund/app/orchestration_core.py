@@ -833,10 +833,25 @@ def evaluate_research_mode(
     return mode, score, reasons
 
 
+class ChildStartedEvent(TypedDict):
+    kind: Literal["child_started"]
+    schema_version: int
+    card_type: Literal["research_child_result"]
+    card_key: str
+    child_label: str
+    objective_summary: str
+    status: Literal["running"]
+    start_ts: int
+    duration_ms: int
+    tool_calls: list[str]
+    token_usage: dict[str, int]
+
+
 class ChildCompleteEvent(TypedDict):
     kind: Literal["child_complete"]
     schema_version: int
     card_type: Literal["research_child_result"]
+    card_key: str
     child_label: str
     objective_summary: str
     key_findings: list[str]
@@ -847,6 +862,7 @@ class ChildCompleteEvent(TypedDict):
     token_usage: dict[str, int]
     evidence_note: str
     data_status: NotRequired[dict[str, Any]]
+    start_ts: NotRequired[int]
 
 
 def extract_key_findings(text: str, *, limit: int = 5) -> list[str]:
@@ -867,6 +883,40 @@ def _public_child_label(value: str) -> str:
     return label[:80] or "分项研究"
 
 
+def _child_card_key(child_label: str, objective_summary: str) -> str:
+    """Build a stable opaque key without exposing internal child identifiers."""
+
+    public_label = _public_child_label(child_label)
+    objective = str(objective_summary or "")[:240]
+    digest = hashlib.sha256(f"{public_label}\0{objective}".encode()).hexdigest()
+    return f"research-child-{digest[:16]}"
+
+
+def build_child_started_event(
+    *,
+    child_label: str,
+    objective_summary: str,
+    start_ts: int,
+) -> ChildStartedEvent:
+    """Build the public running card emitted when a research child starts."""
+
+    public_label = _public_child_label(child_label)
+    objective = str(objective_summary or "")[:240]
+    return {
+        "kind": "child_started",
+        "schema_version": 1,
+        "card_type": "research_child_result",
+        "card_key": _child_card_key(public_label, objective),
+        "child_label": public_label,
+        "objective_summary": objective,
+        "status": "running",
+        "start_ts": max(0, int(start_ts)),
+        "duration_ms": 0,
+        "tool_calls": [],
+        "token_usage": {},
+    }
+
+
 def build_child_complete_event(
     *,
     child_label: str,
@@ -879,6 +929,8 @@ def build_child_complete_event(
     token_usage: Mapping[str, Any] | None,
     evidence_note: str,
     data_status: Mapping[str, Any] | None = None,
+    card_key: str | None = None,
+    start_ts: int | None = None,
 ) -> ChildCompleteEvent:
     safe_status = status if status in {"success", "partial", "timeout"} else "partial"
     safe_confidence = confidence if confidence in {"high", "medium", "low"} else "low"
@@ -886,12 +938,21 @@ def build_child_complete_event(
         :5
     ]
     usage = normalize_usage(token_usage) or {}
+    public_label = _public_child_label(child_label)
+    objective = str(objective_summary or "")[:240]
+    expected_card_key = _child_card_key(public_label, objective)
+    safe_card_key = (
+        str(card_key)
+        if re.fullmatch(r"research-child-[0-9a-f]{16}", str(card_key or ""))
+        else expected_card_key
+    )
     card: ChildCompleteEvent = {
         "kind": "child_complete",
         "schema_version": 1,
         "card_type": "research_child_result",
-        "child_label": _public_child_label(child_label),
-        "objective_summary": str(objective_summary or "")[:240],
+        "card_key": safe_card_key,
+        "child_label": public_label,
+        "objective_summary": objective,
         "key_findings": findings,
         "confidence": safe_confidence,  # type: ignore[typeddict-item]
         "status": safe_status,  # type: ignore[typeddict-item]
@@ -904,6 +965,8 @@ def build_child_complete_event(
         },
         "evidence_note": str(evidence_note or "")[:500],
     }
+    if start_ts is not None:
+        card["start_ts"] = max(0, int(start_ts))
     if data_status is not None:
         card["data_status"] = {
             "state": str(data_status.get("state") or "partial")[:32],
@@ -913,6 +976,58 @@ def build_child_complete_event(
             "message": str(data_status.get("message") or "")[:300],
         }
     return card
+
+
+def summarize_child_card_events(
+    events: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Summarize the latest public state of each paired research-child card."""
+
+    cards: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for event in events:
+        kind = str(event.get("kind") or "")
+        if kind not in {"child_started", "child_complete"}:
+            continue
+        child_label = _public_child_label(str(event.get("child_label") or ""))
+        objective = str(event.get("objective_summary") or "")[:240]
+        raw_key = str(event.get("card_key") or "")
+        card_key = (
+            raw_key
+            if re.fullmatch(r"research-child-[0-9a-f]{16}", raw_key)
+            else _child_card_key(child_label, objective)
+        )
+        if card_key not in cards:
+            order.append(card_key)
+        cards[card_key] = {
+            "card_key": card_key,
+            "child_label": child_label,
+            "objective_summary": objective,
+            "status": (
+                "running"
+                if kind == "child_started"
+                else str(event.get("status") or "partial")
+            ),
+            "start_ts": max(0, int(event.get("start_ts") or event.get("ts") or 0)),
+        }
+
+    terminal_counts = {status: 0 for status in TERMINAL_CHILD_STATUSES}
+    running_children: list[dict[str, Any]] = []
+    for card_key in order:
+        card = cards[card_key]
+        status = str(card["status"])
+        if status == "running":
+            running_children.append(dict(card))
+        else:
+            terminal_counts[
+                status if status in TERMINAL_CHILD_STATUSES else "partial"
+            ] += 1
+    return {
+        "child_total": len(cards),
+        "child_running": len(running_children),
+        "running_children": running_children,
+        "child_terminal_counts": terminal_counts,
+    }
 
 
 def child_complete_events_enabled(context: Mapping[str, Any] | None) -> bool:

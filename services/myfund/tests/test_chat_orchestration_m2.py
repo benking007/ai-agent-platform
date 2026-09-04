@@ -194,13 +194,40 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             len([item for item in payloads if item["kind"] == "todo_clear"]), 1
         )
+        started_cards = [item for item in payloads if item["kind"] == "child_started"]
         cards = [item for item in payloads if item["kind"] == "child_complete"]
+        self.assertEqual(len(started_cards), 2)
         self.assertEqual(len(cards), 2)
+        self.assertLess(
+            next(
+                index
+                for index, item in enumerate(payloads)
+                if item["kind"] == "todo_step" and item["index"] == 2
+            ),
+            min(
+                index
+                for index, item in enumerate(payloads)
+                if item["kind"] == "child_started"
+            ),
+        )
+        started_by_key = {item["card_key"]: item for item in started_cards}
         self.assertTrue(
             all(item["card_type"] == "research_child_result" for item in cards)
         )
+        self.assertTrue(
+            all(item["card_type"] == "research_child_result" for item in started_cards)
+        )
+        self.assertTrue(all(item["status"] == "running" for item in started_cards))
+        self.assertTrue(all(item["duration_ms"] == 0 for item in started_cards))
+        self.assertTrue(all(item["tool_calls"] == [] for item in started_cards))
+        self.assertTrue(all(item["token_usage"] == {} for item in started_cards))
+        self.assertTrue(all(item["start_ts"] > 0 for item in started_cards))
         self.assertTrue(all(item["status"] == "success" for item in cards))
         self.assertTrue(all(1 <= len(item["key_findings"]) <= 5 for item in cards))
+        for complete in cards:
+            started_card = started_by_key[complete["card_key"]]
+            self.assertEqual(complete["child_label"], started_card["child_label"])
+            self.assertLess(payloads.index(started_card), payloads.index(complete))
         serialized = json.dumps(payloads, ensure_ascii=False).lower()
         for forbidden in ("child_02", "workspace", "evidence_path", "derived/"):
             self.assertNotIn(forbidden, serialized)
@@ -208,6 +235,8 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         summary = context["_orchestration_summary"]
         self.assertEqual(summary["effective_mode"], "orchestrated")
         self.assertEqual(summary["child_total"], 2)
+        self.assertEqual(summary["child_running"], 0)
+        self.assertEqual(summary["running_children"], [])
         self.assertEqual(summary["child_terminal_counts"]["success"], 2)
         self.assertFalse(summary["partial"])
         self.assertTrue(summary["gate"]["pass"])
@@ -316,6 +345,38 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             event.as_dict() for event in result.events if event.kind == "child_complete"
         ]
         self.assertEqual({card["status"] for card in cards}, {"success", "timeout"})
+
+    async def test_fast_child_failure_still_emits_paired_events(self):
+        async def fake_chat(*_args, **_kwargs):
+            return _chat_response(
+                _plan(_task("快速失败", "核验不可用数据源", "资金流", ["moneyflow"]))
+            )
+
+        async def fake_agent(*_args, **_kwargs):
+            raise RuntimeError("upstream unavailable")
+
+        context = {"_hard_deadline_monotonic": time.monotonic() + 10}
+        with (
+            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+        ):
+            result = await run_orchestrated_chat(
+                "pro", "核验快速失败路径", context=context
+            )
+
+        child_events = [
+            event.as_dict()
+            for event in result.events
+            if event.kind in {"child_started", "child_complete"}
+        ]
+        self.assertEqual(
+            [event["kind"] for event in child_events],
+            ["child_started", "child_complete"],
+        )
+        self.assertEqual(child_events[0]["card_key"], child_events[1]["card_key"])
+        self.assertEqual(child_events[0]["child_label"], child_events[1]["child_label"])
+        self.assertEqual(child_events[0]["status"], "running")
+        self.assertEqual(child_events[1]["status"], "partial")
 
     async def test_harness_failure_uses_deterministic_summary(self):
         async def fake_chat(*_args, **_kwargs):
@@ -859,6 +920,86 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record["orchestration"], orchestration)
         persisted = store.read_messages("session-m2", include_events=True)
         self.assertEqual(persisted[-1]["orchestration"], orchestration)
+
+    async def test_running_status_json_exposes_active_children(self):
+        release_children = asyncio.Event()
+        both_started = asyncio.Event()
+        active_children = 0
+
+        async def fake_chat(*_args, **_kwargs):
+            return _chat_response(
+                _plan(
+                    _task("资金核验", "核验资金变化", "资金流", ["moneyflow"]),
+                    _task("规模核验", "核验规模变化", "份额规模", ["fund_basic"]),
+                )
+            )
+
+        async def fake_agent(_backend, prompt, **kwargs):
+            nonlocal active_children
+            if kwargs.get("system_extra"):
+                return AgentResult(
+                    answer="# 对比结论\n资金与规模变化均已核验。",
+                    usage=_usage(4, 2),
+                    finish_reason="stop",
+                )
+            active_children += 1
+            if active_children == 2:
+                both_started.set()
+            await release_children.wait()
+            return AgentResult(
+                answer=f"截至 2026-09-04，{prompt[:8]}取得 1 项可核验结果。",
+                usage=_usage(3, 2),
+                tool_calls=["moneyflow"],
+                finish_reason="stop",
+            )
+
+        handle = _handle("myfund-m2-running-status")
+        with (
+            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+            patch(
+                "app.agent_orchestrator.evaluate_report_quality_safely",
+                return_value={"quality_score": 90, "advisory_only": True},
+            ),
+        ):
+            task = asyncio.create_task(
+                _run_chat_agent_job(
+                    handle,
+                    message="对比资金与规模变化",
+                    symbols=None,
+                    model="pro",
+                    persona=None,
+                    user_id=None,
+                    image_paths=None,
+                    mode="single",
+                    research_mode="orchestrated",
+                )
+            )
+            await asyncio.wait_for(both_started.wait(), timeout=1)
+            await asyncio.sleep(0)
+            disk = json.loads(handle.status_path.read_text(encoding="utf-8"))
+            running = disk["orchestration"]
+            self.assertEqual(disk["status"], "running")
+            self.assertEqual(running["child_total"], 2)
+            self.assertEqual(running["child_running"], 2)
+            self.assertEqual(len(running["running_children"]), 2)
+            self.assertNotIn("child_02", json.dumps(running, ensure_ascii=False))
+            release_children.set()
+            outcome = await asyncio.wait_for(task, timeout=2)
+
+        self.assertEqual(outcome.payload["orchestration"]["child_running"], 0)
+        self.assertEqual(outcome.payload["orchestration"]["running_children"], [])
+        event_lines = [
+            line
+            for line in handle.log_path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("[event] ")
+        ]
+        self.assertEqual(
+            sum('"kind": "child_started"' in line for line in event_lines), 2
+        )
+        self.assertEqual(
+            sum('"kind": "child_complete"' in line for line in event_lines), 2
+        )
 
     async def test_explicit_orchestrated_bypasses_keywords_auto_stays_single(self):
         routed: list[str] = []
