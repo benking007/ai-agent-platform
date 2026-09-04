@@ -72,6 +72,33 @@ _RE_HOST = re.compile(
 _RE_API_PATH = re.compile(r"(?:^|[\s（(：:])/api/v1?/[^\s，。、；)）】]*", re.M)
 _STRUCTURED_MARKERS = ('{"proposal"', '{"ask_user"')
 
+WATCHLIST_RESOLUTION_RULE = (
+    "用户提到「我的自选/我的基金/我的持仓/自选基金/自选股」时，"
+    "先调 watchlist_funds / watchlist_list / watchlist_groups，"
+    "获取当前用户的完整自选清单再分析；"
+    "消息附带的关联标的只能作为交叉核对线索，"
+    "不能替代用户明确指向的自选基金范围，也不要向用户索要已在自选里的清单。"
+)
+_WATCHLIST_FUND_SCOPE_RE = re.compile(
+    r"自选基金|我的(?:自选)?基金|我的持仓|基金持仓|自选.{0,8}基金",
+    re.IGNORECASE,
+)
+_FUND_PORTFOLIO_REVIEW_RE = re.compile(
+    r"持仓|穿透|集中度|相关性|重复暴露|隐性暴露|风险|调整|配置|重叠",
+    re.IGNORECASE,
+)
+
+
+def is_watchlist_fund_portfolio_review(value: str) -> bool:
+    """复用普通对话的自选范围语义，识别需先取清单再穿透的基金复盘。"""
+
+    text = str(value or "")
+    return bool(
+        _WATCHLIST_FUND_SCOPE_RE.search(text)
+        and "基金" in text
+        and _FUND_PORTFOLIO_REVIEW_RE.search(text)
+    )
+
 
 INVEST_SYSTEM_PROMPT = "\n".join(
     [
@@ -95,7 +122,7 @@ INVEST_SYSTEM_PROMPT = "\n".join(
         '{"proposal":{"name":"...","task_type":"任意非空分类标签（W1-W6 仅为建议）","schedule_type":"interval|cron|daily","schedule_value":"30m|18:00|...","description":"...","symbols":["AAPL"],"timezone":"Asia/Shanghai"}}',
         "5. 普通投资问答不要输出 proposal / ask_user，也不要调用这两个工具。",
         "可以用 agim_now 确认当前时间。跨会话事实用 memory_search 召回、memory_save 记录（只记持仓/偏好/关注标的/风险态度，不记密码密钥）。",
-        "用户提到「我的自选/我的基金/我的持仓/自选基金/自选股」时，先调 watchlist_funds / watchlist_list / watchlist_groups 获取该用户自选清单再分析；不要向用户索要已在自选里的清单。",
+        WATCHLIST_RESOLUTION_RULE,
         "",
         "—— fin-data 真实数据（必须优先调用，禁止编造数字）——",
         "本环境已挂载 fin-data 只读工具；对用户只称「内部数据源」，不要写基址或路径。",

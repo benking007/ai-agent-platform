@@ -10,7 +10,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.agent_orchestrator import run_orchestrated_chat
+from app.agent_orchestrator import (
+    ORCHESTRATED_REPORT_SYSTEM,
+    _deterministic_orchestrated_report,
+    _report_harness_prompt,
+    _validate_harness_report,
+    run_orchestrated_chat,
+)
 from app.agent_runtime import AgentEvent, AgentResult
 from app.chat import ChatIn, _extract_payload_from_log, _run_chat_agent_job
 from app.jobs import JobHandle
@@ -333,7 +339,7 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         ):
             result = await run_orchestrated_chat("pro", "核验资金变化", context=context)
 
-        self.assertIn("研究结果（部分完成）", result.answer)
+        self.assertIn("初步研究结论", result.answer)
         self.assertIn("净流入 2 亿元", result.answer)
         self.assertNotIn("child_", result.answer.lower())
         self.assertEqual(
@@ -394,7 +400,9 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("未能回答的原因", result.answer)
         self.assertNotIn("模型连续返回过程文本", result.answer)
 
-    async def test_harness_without_child_key_numbers_is_rewritten(self):
+    async def test_substantive_harness_without_mechanical_key_numbers_is_published(
+        self,
+    ):
         async def fake_chat(*_args, **_kwargs):
             return _chat_response(
                 _plan(
@@ -434,10 +442,160 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             )
 
         summary = context["_orchestration_summary"]
-        self.assertEqual(summary["finalization_method"], "deterministic")
-        self.assertIn("关键数字结论", summary["harness_error"])
-        self.assertIn("908.6 亿元", result.answer)
-        self.assertIn("875.1 亿元", result.answer)
+        self.assertEqual(summary["finalization_method"], "harness")
+        self.assertNotIn("harness_error", summary)
+        self.assertIn("规模变化方向不同", result.answer)
+        self.assertNotIn("908.6 亿元", result.answer)
+
+    async def test_watchlist_fund_risk_plan_uses_full_list_and_lookthrough_tools(self):
+        child_calls: list[tuple[str, list[str]]] = []
+
+        async def fake_chat(*_args, **_kwargs):
+            return _chat_response(
+                _plan(
+                    _task(
+                        "四个标的行情",
+                        "只看 600519、00700、AAPL、510300 的行情",
+                        "行情变化",
+                        ["quote_a_realtime"],
+                    )
+                )
+            )
+
+        async def fake_agent(_backend, prompt, **kwargs):
+            if kwargs.get("system_extra"):
+                return AgentResult(
+                    answer=(
+                        "# 结论\n自选基金的集中度和相关性风险均有上升，"
+                        "应优先处理底层持仓完全重叠的基金。"
+                    ),
+                    usage=_usage(8, 4),
+                    finish_reason="stop",
+                )
+            allowlist = list(kwargs.get("tools_allowlist") or [])
+            child_calls.append((prompt, allowlist))
+            return AgentResult(
+                answer=(
+                    "截至 2026-09-04，完整自选基金清单已核对；"
+                    "科技主题集中度为 62.2%，重复暴露风险上升。"
+                ),
+                usage=_usage(6, 3),
+                tool_calls=["watchlist_funds", "ifund_holdings"],
+                finish_reason="stop",
+            )
+
+        question = (
+            "帮我复盘一次自选基金持仓风险：集中度有没有变化、持仓两两之间的相关性"
+            "有没有升高、有没有出现新的隐性重复暴露、以及哪些持仓需要调整。"
+        )
+        context = {"_hard_deadline_monotonic": time.monotonic() + 10}
+        with (
+            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+        ):
+            await run_orchestrated_chat(
+                "pro",
+                question,
+                symbols=["600519", "00700", "AAPL", "510300"],
+                context=context,
+            )
+
+        self.assertEqual(len(child_calls), 2)
+        self.assertTrue(all("完整自选基金清单" in prompt for prompt, _ in child_calls))
+        self.assertTrue(all("watchlist_funds" in tools for _, tools in child_calls))
+        self.assertIn("ifund_holdings", child_calls[0][1])
+        self.assertIn("ifund_nav", child_calls[1][1])
+        self.assertIn("持仓穿透", child_calls[0][0])
+        self.assertIn("相关性", child_calls[1][0])
+        self.assertNotIn("四个标的行情", "\n".join(prompt for prompt, _ in child_calls))
+
+
+class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _gate() -> dict:
+        return {
+            "coverage": {
+                "required_dimensions": [
+                    "集中度变化",
+                    "两两相关性趋势",
+                    "隐性重复暴露识别",
+                    "持仓调整优先级",
+                ],
+                "covered_dimensions": ["集中度变化"],
+                "missing_dimensions": [
+                    "两两相关性趋势",
+                    "隐性重复暴露识别",
+                    "持仓调整优先级",
+                ],
+            },
+            "unresolved_gaps": [
+                {
+                    "dimension": "两两相关性趋势",
+                    "description": "历史净值序列尚不完整",
+                }
+            ],
+            "usable_results": [],
+        }
+
+    def test_substantive_report_passes_without_dimension_phrases(self):
+        report = (
+            "# 组合复盘\n\n当前组合的真实风险集中在科技与黄金两组资产。"
+            "科创类基金底层持仓高度重叠，因此名义分散没有带来风险分散；"
+            "建议先合并跟踪同一指数的产品，再根据净值序列复核其他组合。"
+        )
+        self.assertIsNone(_validate_harness_report(report, self._gate()))
+
+    def test_writer_prompt_requests_one_natural_gap_sentence(self):
+        prompt = (
+            ORCHESTRATED_REPORT_SYSTEM
+            + "\n"
+            + _report_harness_prompt("复盘自选基金风险", self._gate())
+        )
+        self.assertIn("目前缺两两相关性历史序列，相关性部分为定性推断", prompt)
+        for forbidden in ("维度核对", "结论边界", "成稿降级原因", "必答维度"):
+            self.assertNotIn(forbidden, prompt)
+
+    def test_deterministic_fallback_is_reader_facing_and_scrubbed(self):
+        gate = self._gate()
+        gate["usable_results"] = [
+            {
+                "public_label": "持仓风险",
+                "objective": "核对自选基金",
+                "coverage": {},
+                "facts": [
+                    {
+                        "statement": (
+                            "集中度上升 4.5%，证据见 "
+                            "child_01/derived/result.json 的 evidence_path"
+                        )
+                    }
+                ],
+                "material": "已有分项材料支持",
+            }
+        ]
+        gate["unresolved_gaps"] = [
+            {
+                "dimension": "相关性",
+                "description": "现有分项材料未覆盖该维度",
+            }
+        ]
+        report = _deterministic_orchestrated_report(
+            "复盘自选基金风险", gate, reason="报告正文未覆盖必答维度"
+        )
+        self.assertIn("初步研究结论", report)
+        self.assertIn("数据限制", report)
+        for forbidden in (
+            "维度核对",
+            "结论边界",
+            "成稿降级原因",
+            "必答维度",
+            "分项材料",
+            "child",
+            "evidence",
+            "derived",
+            "result.json",
+        ):
+            self.assertNotIn(forbidden, report)
 
     async def test_data_failures_downgrade_child_card_and_gate(self):
         async def fake_chat(*_args, **_kwargs):

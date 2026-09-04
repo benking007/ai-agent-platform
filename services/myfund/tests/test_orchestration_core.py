@@ -17,6 +17,7 @@ from app.orchestration_core import (
     narrow_tool_scope,
     normalize_string_list,
     report_body_contains_internal_reference,
+    sanitize_report_body,
 )
 
 
@@ -89,6 +90,14 @@ class SharedContractTests(unittest.TestCase):
         self.assertFalse(
             report_body_contains_internal_reference("截至 2026-09-03，价格上涨 2.5%。")
         )
+        leaked = (
+            "# 结论\n集中度上升 4.5%。\n"
+            "## 维度核对\n已有分项材料支持\n"
+            "审计见 child/evidence/derived/result.json。"
+        )
+        cleaned = sanitize_report_body(leaked)
+        self.assertEqual(cleaned, "# 结论\n集中度上升 4.5%。")
+        self.assertTrue(report_body_contains_internal_reference(leaked))
         self.assertEqual(
             collect_numeric_tokens("价格 1,234.5，涨 2.5%", "价格仍为 1,234.5"),
             ["1,234.5", "2.5%"],

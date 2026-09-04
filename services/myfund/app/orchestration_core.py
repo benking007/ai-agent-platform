@@ -644,8 +644,11 @@ def assess_coverage(
 
 
 REPORT_BODY_INTERNAL_REFERENCE_RE = re.compile(
-    r"(?i)(?:child_[0-9]{2}|evidence_path|evidence_locator|"
-    r"(?:^|[\s`])derived/|result\.json|accepted_child_materials)"
+    r"(?:\bchild(?:ren)?(?:_[0-9]+)?\b|\bevidence(?:_path|_locator)?\b|"
+    r"\bderived(?:/|\b)|result\.json|accepted_child_materials|"
+    r"维度核对|结论边界|成稿降级原因|必答维度|分项材料|"
+    r"已有分项材料支持|未覆盖该维度|审计字段|成稿机制)",
+    re.IGNORECASE,
 )
 
 
@@ -653,6 +656,22 @@ def report_body_contains_internal_reference(value: str) -> bool:
     """Return True when a reader-facing body leaks harness audit locators."""
 
     return bool(REPORT_BODY_INTERNAL_REFERENCE_RE.search(str(value or "")))
+
+
+def sanitize_report_body(value: str) -> str:
+    """Remove reader-facing audit/process leakage without rewriting analysis."""
+
+    text = str(value or "")
+    text = re.sub(r"(?im)^.*\[证据已落盘\].*(?:\n|$)", "", text)
+    text = "\n".join(
+        line
+        for line in text.splitlines()
+        if not REPORT_BODY_INTERNAL_REFERENCE_RE.search(line)
+    )
+    text = REPORT_BODY_INTERNAL_REFERENCE_RE.sub("", text)
+    text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*$\n?", "", text)
+    text = re.sub(r"[ \t]+$", "", text, flags=re.MULTILINE)
+    return re.sub(r"\n{3,}", "\n\n", text).strip(" -_:：\n")
 
 
 _NUM_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?")
