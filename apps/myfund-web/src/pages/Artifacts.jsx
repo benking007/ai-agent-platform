@@ -26,6 +26,7 @@ import {
   ART_TREE_DEFAULT,
   AUTOMATION_KIND,
   ancestorDirPaths,
+  artifactCrumbs,
   artifactKindOf,
   collapsedAfterViewportChange,
   emptyArtifactsMessageKey,
@@ -491,17 +492,7 @@ export default function Artifacts() {
     });
   }, []);
 
-  const crumbs = useMemo(() => {
-    if (!selected?.path) return [{ label: t('artifacts.title'), path: '' }];
-    const parts = selected.path.split('/').filter(Boolean);
-    const items = [{ label: t('artifacts.title'), path: '' }];
-    let acc = '';
-    parts.forEach((p) => {
-      acc = acc ? `${acc}/${p}` : p;
-      items.push({ label: p, path: acc });
-    });
-    return items;
-  }, [selected, t]);
+  const crumbs = useMemo(() => artifactCrumbs(selected?.path), [selected]);
 
   const goCrumb = (path) => {
     if (!path) {
@@ -626,16 +617,18 @@ export default function Artifacts() {
             )}
             <div>
               <h1 className="page-title">{t('artifacts.title')}</h1>
-              <nav className="art-crumb" aria-label={t('artifacts.path')}>
-                {crumbs.map((c, i) => (
-                  <span key={`${c.path}-${i}`}>
-                    {i > 0 && <span className="art-crumb-sep">/</span>}
-                    <button type="button" onClick={() => goCrumb(c.path)}>
-                      {c.label}
-                    </button>
-                  </span>
-                ))}
-              </nav>
+              {crumbs.length > 0 ? (
+                <nav className="art-crumb" aria-label={t('artifacts.path')}>
+                  {crumbs.map((c, i) => (
+                    <span key={`${c.path}-${i}`}>
+                      {i > 0 && <span className="art-crumb-sep">/</span>}
+                      <button type="button" onClick={() => goCrumb(c.path)}>
+                        {c.label}
+                      </button>
+                    </span>
+                  ))}
+                </nav>
+              ) : null}
             </div>
           </div>
           <button type="button" className="art-refresh" onClick={loadTree} disabled={loading}>

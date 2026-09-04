@@ -84,6 +84,21 @@ export function stripPathQuery(search) {
   return next ? `?${next}` : '';
 }
 
+/**
+ * 产物页标题下的面包屑：不含根「产物」项。
+ * 首页（无选中路径）返回空数组，调用方应整段不渲染，避免与大标题重复。
+ */
+export function artifactCrumbs(selectedPath) {
+  const parts = String(selectedPath || '').replace(/\\/g, '/').split('/').filter(Boolean);
+  const items = [];
+  let acc = '';
+  for (const part of parts) {
+    acc = acc ? `${acc}/${part}` : part;
+    items.push({ label: part, path: acc });
+  }
+  return items;
+}
+
 /** 文件路径的祖先目录，用于展开树。`a/b/c.md` → `['a', 'a/b']` */
 export function ancestorDirPaths(filePath) {
   const parts = String(filePath || '').split('/').filter(Boolean);

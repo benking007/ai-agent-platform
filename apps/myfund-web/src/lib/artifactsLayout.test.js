@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { dictionaries } from './i18n.js';
 import {
   ANALYSIS_KIND,
@@ -11,6 +12,7 @@ import {
   ART_TREE_RAIL,
   AUTOMATION_KIND,
   ancestorDirPaths,
+  artifactCrumbs,
   artifactKindOf,
   clampTreeWidth,
   collapsedAfterViewportChange,
@@ -359,5 +361,31 @@ describe('friendly artifact errors', () => {
     assert.equal(dictionaries.en['artifacts.authExpired'], 'Session expired, please refresh and retry');
     assert.equal(dictionaries.zh['artifacts.emptyAnalysis'], '暂无分析产物');
     assert.equal(dictionaries.en['artifacts.emptyAutomation'], 'No automation artifacts');
+  });
+});
+
+describe('artifact crumbs', () => {
+  it('omits the root title crumb and hides an empty trail', () => {
+    assert.deepEqual(artifactCrumbs(''), []);
+    assert.deepEqual(artifactCrumbs(null), []);
+    assert.deepEqual(artifactCrumbs(undefined), []);
+    assert.deepEqual(artifactCrumbs('analyses/report.md'), [
+      { label: 'analyses', path: 'analyses' },
+      { label: 'report.md', path: 'analyses/report.md' },
+    ]);
+    assert.equal(artifactCrumbs('analyses/report.md').some((c) => c.path === ''), false);
+    assert.equal(artifactCrumbs('weekly.txt')[0]?.label, 'weekly.txt');
+  });
+
+  it('does not render leftover root crumb under the page title', () => {
+    const src = readFileSync(new URL('../pages/Artifacts.jsx', import.meta.url), 'utf8');
+    const css = readFileSync(new URL('../styles/artifacts.css', import.meta.url), 'utf8');
+    assert.match(src, /className="page-title">\{t\('artifacts\.title'\)\}/);
+    assert.match(src, /artifactCrumbs\(selected\?\.path\)/);
+    assert.match(src, /crumbs\.length > 0/);
+    assert.match(src, /artifacts\.tabAnalysis/);
+    assert.match(src, /common\.collapseDirectory/);
+    assert.doesNotMatch(src, /if \(!selected\?\.path\) return \[\{ label: t\('artifacts\.title'\)/);
+    assert.match(css, /\.art-header \.page-title \{\s*margin: 0;/);
   });
 });

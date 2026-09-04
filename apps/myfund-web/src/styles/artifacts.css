@@ -10,9 +10,13 @@
 
 .art-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.art-header .page-title {
+  margin: 0;
 }
 
 .art-header-lead {
@@ -23,7 +27,7 @@
 }
 
 .art-crumb {
-  margin-top: 6px;
+  margin-top: 4px;
   font-size: 13px;
   color: var(--text-sub);
 }
