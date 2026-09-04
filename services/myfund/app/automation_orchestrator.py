@@ -1728,6 +1728,12 @@ async def run_child(
     child_observation_sink = (
         _ChildObservationSink(observations, observation_id) if observations else None
     )
+    # A child invocation owns its timeout fence.  Keep the parent fence in
+    # ``context`` untouched so one timed-out child cannot revoke the whole run.
+    child_fence = threading.Event()
+    child_fence.set()
+    child_context = dict(context)
+    child_context["_run_fence"] = child_fence
     try:
         remaining = max(0.0, hard_at - time.monotonic())
         await asyncio.wait_for(semaphore.acquire(), timeout=remaining)
@@ -1737,7 +1743,6 @@ async def run_child(
             status_override = "cancelled" if run_cancel.is_set() else "timeout"
             error = "process semaphore wait cancelled or timed out"
         else:
-            child_context = dict(context)
             child_context.update(
                 {
                     "_run_workspace": str(child_root),
@@ -1858,9 +1863,10 @@ async def run_child(
         }
     if budget is not None and reservation is not None:
         budget.commit(reservation, (response or {}).get("usage"))
-    # The synchronous facade revokes this fence before returning a wall-timeout.
-    # A cancelled worker must not publish a late child result into that run.
+    # The synchronous facade revokes the child fence before returning a
+    # wall-timeout.  Also retain the parent check for whole-run cancellation.
     _require_run_fence(context)
+    _require_run_fence(child_context)
     result = _normalize_child_payload(
         response,
         assignment,

@@ -1520,6 +1520,57 @@ def _finalize_run_safely(run_id: Optional[int], **payload) -> int:
     return int(payload.get("run_id") or 0)
 
 
+def _finalize_running_task_run_safely(
+    task_id: int,
+    *,
+    error: str,
+    trigger: str,
+    run_id: Optional[int] = None,
+    fallback_user_id: int = 0,
+    stage_failed: str = "runner",
+) -> Optional[int]:
+    """Close the latest still-running row for a task without touching terminals."""
+    try:
+        with get_conn() as conn:
+            if run_id is None:
+                row = conn.execute(
+                    "SELECT id, user_id, task_name, trigger, started_at "
+                    "FROM automation_run WHERE task_id = ? AND status = 'running' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (int(task_id),),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT id, user_id, task_name, trigger, started_at "
+                    "FROM automation_run "
+                    "WHERE id = ? AND task_id = ? AND status = 'running'",
+                    (int(run_id), int(task_id)),
+                ).fetchone()
+    except Exception:  # noqa: BLE001 - cancellation cleanup must not escape
+        logger.exception(
+            "lookup running automation for finalization failed task_id=%s", task_id
+        )
+        return None
+    if row is None:
+        return None
+    current_run_id = int(row["id"])
+    return _finalize_run_safely(
+        current_run_id,
+        task_id=int(task_id),
+        user_id=int(row["user_id"] or fallback_user_id or 0),
+        status="failed",
+        trigger=str(row["trigger"] or trigger),
+        started_at=str(row["started_at"] or _now_text()),
+        finished_at=_now_text(),
+        output_path=None,
+        output_name=None,
+        error=_summarize_error(error),
+        task_name=(str(row["task_name"]) if row["task_name"] else None),
+        track="unified",
+        stage_failed=stage_failed,
+    )
+
+
 def _replay_finalization_retries() -> None:
     """Replay the local compensation queue; retain only records still failing."""
     path = _finalization_retry_path()
@@ -1936,6 +1987,43 @@ def _run_automation_task_unified(
             run_id=run_id,
             started=started,
         )
+        _complete_one_off_task(task, trigger, result)
+        return result
+    except asyncio.CancelledError as exc:
+        error = _summarize_error(f"执行取消: {exc or '任务被取消'}")
+        run_id = _finalize_run_safely(
+            run_id,
+            task_id=task_id,
+            user_id=uid,
+            status="failed",
+            trigger=trigger,
+            started_at=started_at,
+            finished_at=_now_text(),
+            output_path=None,
+            output_name=None,
+            error=error,
+            task_name=task_name,
+            track="unified",
+            stage_failed="runner",
+        )
+        result = {
+            "skipped": False,
+            "run_id": run_id,
+            "status": "failed",
+            "output_name": None,
+            "output_path": None,
+            "error": error,
+        }
+        if task is not None:
+            try:
+                from .scripts_runner import load_task_package, notify_enabled
+
+                if notify_enabled(task, load_task_package(task_id)):
+                    _notify_run_result(task, "failed", run_id, None, None, error)
+            except Exception:
+                logger.exception(
+                    "notify cancelled unified run failed task_id=%s", task_id
+                )
         _complete_one_off_task(task, trigger, result)
         return result
     except Exception as exc:

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -88,6 +89,17 @@ def _invoke_orchestrated_with_fallback(
         )
         if not isinstance(result, dict):
             raise TypeError("orchestrator 返回非对象")
+    except asyncio.CancelledError:
+        logger.warning("automation orchestrator cancelled; refusing legacy fallback")
+        fallback_warning = "编排层取消，已阻止旧路径回退"[:500]
+        result = {
+            "ok": False,
+            "answer": "",
+            "error": fallback_warning,
+            "warning": fallback_warning,
+            "final_action": "fail",
+            "orchestration": {"state": "cancelled_closed"},
+        }
     except Exception as exc:  # noqa: BLE001 - fail closed at deterministic boundary
         logger.exception("automation orchestrator failed; refusing legacy fallback")
         fallback_warning = f"编排层异常，已阻止旧路径回退：{exc}"[:500]

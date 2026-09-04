@@ -2,6 +2,7 @@
 """POST /{task_id}/run 异步受理：202 立即返回 / 409 运行中 / 后台执行。"""
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import tempfile
@@ -122,6 +123,35 @@ class ManualRunAcceptedTests(unittest.TestCase):
             self.assertEqual(res.status_code, 409, res.text)
             self.assertEqual(res.json()["detail"], "任务正在运行中")
             mock_run.assert_not_called()
+
+    def test_cancelled_background_run_invokes_running_row_finalizer(self):
+        created = self._create(name="取消收口")
+        finalized = threading.Event()
+
+        def cancelled_run(_task_id, _trigger):
+            raise asyncio.CancelledError()
+
+        def finalize_running(*_args, **_kwargs):
+            finalized.set()
+
+        with patch(
+            "app.automation_runner.run_automation_task", side_effect=cancelled_run
+        ), patch(
+            "app.automation_runner._finalize_running_task_run_safely",
+            side_effect=finalize_running,
+        ) as finalize:
+            res = self.client.post(
+                f"/api/automations/{created['id']}/run", headers=self.headers
+            )
+            self.assertEqual(res.status_code, 202, res.text)
+            self.assertTrue(finalized.wait(3.0))
+
+        self.assertEqual(finalize.call_args.args, (created["id"],))
+        self.assertEqual(finalize.call_args.kwargs["trigger"], "manual")
+        self.assertEqual(
+            finalize.call_args.kwargs["stage_failed"], "manual_background"
+        )
+        self.assertIn("执行取消", finalize.call_args.kwargs["error"])
 
     def test_run_404_unknown_task(self):
         res = self.client.post("/api/automations/999999/run", headers=self.headers)

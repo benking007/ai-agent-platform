@@ -1550,6 +1550,86 @@ class OrchestratorTests(unittest.TestCase):
         master_cancel.set()
         self.assertTrue(combined.is_set())
 
+    def test_child_timeout_fence_does_not_revoke_parent_fence(self):
+        config = self._config(
+            wall_timeout_sec=800,
+            orchestrator_rounds=1,
+            child_count=1,
+            child_timeout_soft=0.5,
+            child_timeout_hard=1.0,
+            final_reserve_sec=0.1,
+        )
+        parent_fence = threading.Event()
+        parent_fence.set()
+        child_contexts = []
+
+        async def fake_invoke(prompt, **kwargs):
+            if kwargs.get("role") == "automation_child":
+                child_context = kwargs["context"]
+                child_contexts.append(child_context)
+                child_context["_run_fence"].clear()
+                return {"ok": False, "answer": "", "error": "child hard timeout"}
+            if "规划阶段" in prompt:
+                return {
+                    "ok": True,
+                    "answer": json.dumps(
+                        {
+                            "schema_version": 1,
+                            "tasks": [
+                                {
+                                    "objective": "collect metric",
+                                    "required_dimensions": ["metric"],
+                                    "target_gap_ids": ["initial:metric"],
+                                }
+                            ],
+                        }
+                    ),
+                    "usage": {},
+                    "model": "m1",
+                }
+            if "评估阶段" in prompt:
+                return {
+                    "ok": True,
+                    "answer": json.dumps(
+                        {
+                            "schema_version": 1,
+                            "action": "fail",
+                            "reason": "child timed out",
+                        }
+                    ),
+                    "usage": {},
+                    "model": "m1",
+                }
+            return {"ok": False, "answer": "", "error": "synthesis down"}
+
+        out = asyncio.run(
+            orchestrate_async(
+                {"id": 1},
+                {"data_plan": {}},
+                self.root,
+                "produce a report",
+                1,
+                {
+                    "run_id": "run-1",
+                    "task_id": "task-1",
+                    "_automation_deadline_monotonic": time.monotonic() + 10,
+                    "_cancel_event": threading.Event(),
+                    "_run_fence": parent_fence,
+                },
+                config=config,
+                invoke=fake_invoke,
+            )
+        )
+
+        self.assertTrue(parent_fence.is_set())
+        self.assertEqual(len(child_contexts), 1)
+        self.assertIsNot(child_contexts[0]["_run_fence"], parent_fence)
+        self.assertFalse(child_contexts[0]["_run_fence"].is_set())
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["final_action"], "finalize_partial")
+        manifest = json.loads((self.root / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["orchestration"]["state"], "completed")
+
     def test_orchestration_exception_fails_closed_without_legacy_executor(self):
         calls = []
 
@@ -1578,6 +1658,34 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertIn("编排层异常", warning)
         self.assertIn("阻止旧路径回退", warning)
+
+    def test_orchestration_cancellation_fails_closed_without_legacy_executor(self):
+        calls = []
+
+        def cancelled_orchestrator(*_args, **_kwargs):
+            raise asyncio.CancelledError()
+
+        def legacy(prompt, **kwargs):
+            calls.append((prompt, kwargs))
+            return {"ok": True, "answer": "should not run"}
+
+        result, warning = _invoke_orchestrated_with_fallback(
+            orchestrator=cancelled_orchestrator,
+            invoke=legacy,
+            task={"id": 1},
+            pkg={},
+            run_root=self.root,
+            prompt="legacy prompt",
+            user_id=1,
+            context={"task_id": 1},
+            role="executor",
+            tools_allowlist=[],
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["orchestration"]["state"], "cancelled_closed")
+        self.assertEqual(calls, [])
+        self.assertIn("编排层取消", warning)
 
     def test_normalize_accepts_model_json_without_identity_fields(self):
         """模型输出 §5.1 JSON 不带身份字段（run_id/round/child_id），

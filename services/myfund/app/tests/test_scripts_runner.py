@@ -3,6 +3,7 @@
 """TaskRunner / 脚本协议 / run_automation_task 任务包分支。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -860,6 +861,27 @@ class RunAutomationTaskBranchTests(unittest.TestCase):
         self.assertIn("db disconnected", out["error"])
         finalize.assert_called_once()
         release.assert_called_once_with(9004)
+
+    def test_cancelled_unified_run_is_finalized_and_releases_lock(self):
+        with (
+            patch(
+                "app.scripts_runner.run_task_with_scripts",
+                side_effect=asyncio.CancelledError(),
+            ),
+            patch("app.automation_runner._load_task", return_value=None),
+            patch("app.automation_runner._insert_run", return_value=88),
+            patch(
+                "app.automation_runner._finalize_run_safely", return_value=88
+            ) as finalize,
+            patch("app.automation_runner.release_task") as release,
+        ):
+            out = run_automation_task(9007, "manual")
+
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["run_id"], 88)
+        self.assertIn("执行取消", out["error"])
+        self.assertEqual(finalize.call_args.kwargs["status"], "failed")
+        release.assert_called_once_with(9007)
 
     @patch("app.automation_runner.invoke_agent")
     @patch("app.automation_runner._notify_run_result")

@@ -1533,7 +1533,11 @@ def generate_prompt(body: GenerateBody, user: dict = Depends(get_current_user)):
 @router.post("/{task_id}/run")
 async def run_automation_now(task_id: int, user: dict = Depends(get_current_user)):
     """立即运行（trigger=manual）。已受理返回 202；任务正在运行中返回 409。"""
-    from .automation_runner import is_task_running, run_automation_task
+    from .automation_runner import (
+        _finalize_running_task_run_safely,
+        is_task_running,
+        run_automation_task,
+    )
 
     with get_conn() as conn:
         row = _get_task_or_404(conn, task_id, user["id"])
@@ -1542,10 +1546,33 @@ async def run_automation_now(task_id: int, user: dict = Depends(get_current_user
         raise HTTPException(status_code=409, detail="任务正在运行中")
 
     async def _run_manual() -> None:
+        run_result = None
+        cleanup_needed = False
+        finalization_error = "执行中断：手动后台入口退出时 run 未收口"
         try:
-            await asyncio.to_thread(run_automation_task, task_id, "manual")
-        except Exception:
+            run_result = await asyncio.to_thread(
+                run_automation_task, task_id, "manual"
+            )
+        except asyncio.CancelledError:
+            cleanup_needed = True
+            finalization_error = "执行取消：手动后台任务被中止"
+            logger.warning("manual automation run cancelled task_id=%s", task_id)
+            raise
+        except Exception as exc:
+            cleanup_needed = True
+            finalization_error = f"执行异常: {exc}"
             logger.exception("manual automation run failed task_id=%s", task_id)
+        finally:
+            run_id = run_result.get("run_id") if isinstance(run_result, dict) else None
+            if cleanup_needed or run_id is not None:
+                _finalize_running_task_run_safely(
+                    task_id,
+                    error=finalization_error,
+                    trigger="manual",
+                    run_id=run_id,
+                    fallback_user_id=int(user["id"]),
+                    stage_failed="manual_background",
+                )
 
     asyncio.create_task(_run_manual())
     return JSONResponse(
