@@ -3541,10 +3541,10 @@ html[data-theme='dark'] .logo-domain {
 .markdown-body td { color: var(--text-main); }
 .markdown-body img { max-width: 100%; height: auto; }
 
-/* Chat 内容流字号：正文 13px、标题 15px（限定 .chat-stream，不改全局 .markdown-body） */
+/* Chat 内容流字号：正文 14px、标题 15px（限定 .chat-stream，不改全局 .markdown-body） */
 .chat-stream .markdown-body,
 .chat-stream .msg-body.markdown-body {
-  font-size: 13px;
+  font-size: 14px;
 }
 .chat-stream .markdown-body h1,
 .chat-stream .markdown-body h2,

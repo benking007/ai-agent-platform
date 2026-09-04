@@ -27,9 +27,9 @@ function lastFontSize(cssText, wantedSelector) {
 }
 
 describe('chat stream markdown typography', () => {
-  it('tightens chat-scoped markdown body to 13px and headings to 15px', () => {
-    assert.equal(lastFontSize(css, '.chat-stream .markdown-body'), '13px');
-    assert.equal(lastFontSize(css, '.chat-stream .msg-body.markdown-body'), '13px');
+  it('tightens chat-scoped markdown body to 14px and headings to 15px', () => {
+    assert.equal(lastFontSize(css, '.chat-stream .markdown-body'), '14px');
+    assert.equal(lastFontSize(css, '.chat-stream .msg-body.markdown-body'), '14px');
     for (const heading of [
       '.chat-stream .markdown-body h1',
       '.chat-stream .markdown-body h2',
