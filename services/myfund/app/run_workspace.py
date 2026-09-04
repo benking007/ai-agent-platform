@@ -17,7 +17,7 @@ import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from . import config
 
@@ -1247,9 +1247,61 @@ def write_run_report(run_root: str | Path, content: str) -> Path:
 
     def mutate(manifest: dict) -> None:
         _append_unique_file(manifest, "final", entry)
-        manifest["final"] = {**entry, "written_at": _now_text()}
+        previous_final = (
+            manifest.get("final") if isinstance(manifest.get("final"), dict) else {}
+        )
+        final = {**entry, "written_at": _now_text()}
+        if "quality" in previous_final:
+            final["quality"] = previous_final["quality"]
+        manifest["final"] = final
 
     _update_manifest(root, mutate)
+    return dest
+
+
+def record_report_quality(
+    run_root: str | Path,
+    quality: Mapping[str, Any],
+    *,
+    finalization_defaults: Mapping[str, Any] | None = None,
+) -> Path:
+    """Persist advisory quality without participating in final report gating."""
+    root = Path(run_root).resolve()
+    payload = json.loads(
+        json.dumps(dict(quality), ensure_ascii=False, default=_json_default)
+    )
+    dest = resolve_run_file(root, "derived/orchestration/report_quality.json")
+    _write_json(dest, payload)
+    entry = _manifest_file_entry(
+        root,
+        dest,
+        source="advisory_report_quality",
+        evaluator_version=payload.get("evaluator_version"),
+    )
+
+    def mutate(manifest: dict) -> None:
+        _append_unique_file(manifest, "derived", entry)
+        final = manifest.get("final")
+        final = dict(final) if isinstance(final, dict) else {}
+        final["quality"] = payload
+        manifest["final"] = final
+
+    _update_manifest(root, mutate)
+
+    finalization = resolve_run_file(root, "derived/orchestration/finalization.json")
+    if finalization.is_file() or finalization_defaults is not None:
+        current: dict[str, Any] = {}
+        if finalization.is_file():
+            try:
+                loaded = json.loads(finalization.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    current = loaded
+            except (OSError, ValueError, TypeError):
+                current = {}
+        for key, value in dict(finalization_defaults or {}).items():
+            current.setdefault(str(key), value)
+        current["quality"] = payload
+        _write_json(finalization, current)
     return dest
 
 

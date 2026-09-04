@@ -408,6 +408,54 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         mock_notify.assert_called_once()
         self.assertEqual(mock_notify.call_args[0][1], "success")
 
+    @patch(
+        "app.scripts_runner.evaluate_report_quality_safely",
+        side_effect=RuntimeError("quality boom"),
+    )
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=120)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_quality_exception_is_null_and_does_not_gate_success(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        _mock_ins,
+        mock_notify,
+        mock_art,
+        mock_quality,
+    ):
+        mock_task.return_value = _task()
+        mock_pkg.return_value = _pkg(self._tmpdir, needs_harness=False)
+        mock_script.side_effect = [
+            {"ok": True, "data": {"last": 30.0, "symbol": "000426.SZ"}},
+            {"ok": True, "data": {"hit": True, "detail": "30.0 低于 38.6"}},
+        ]
+        report = "# 条件监控报告\n结论：30.0 低于 38.6，条件已触发。"
+        mock_ask.return_value = {"ok": True, "answer": report, "error": ""}
+        mock_art.return_value = {"name": "hit.md", "path": "hit.md"}
+
+        out = run_task_with_scripts(42, "manual")
+
+        self.assertEqual(out["status"], "success")
+        self.assertIsNone(out["error"])
+        root = Path(out["manifest_path"]).parent
+        quality = json.loads(
+            (root / "derived/orchestration/report_quality.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertIsNone(quality["quality_score"])
+        self.assertEqual(quality["warning_reasons"], ["evaluation_failed"])
+        self.assertEqual((root / "final/report.md").read_text(encoding="utf-8"), report)
+        mock_quality.assert_called_once()
+        mock_notify.assert_called_once()
+
     @patch("app.scripts_runner.write_artifact")
     @patch("app.automation_runner._notify_run_result")
     @patch("app.automation_runner._insert_run", return_value=13)

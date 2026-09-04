@@ -27,10 +27,19 @@ from typing import Any, Optional
 from . import config
 from .artifacts import write_artifact  # 兼容旧测试/外部 patch；统一管线不再调用
 from .data_plan import normalize_data_plan
+from .report_quality import (
+    apply_warning_policy,
+    evaluate_report_quality_safely,
+    failed_quality_result,
+    is_full_context_quality,
+    load_previous_quality_results,
+    load_report_quality,
+)
 from .run_workspace import (
     build_run_injection,
     create_run_workspace,
     import_input_file,
+    record_report_quality,
     record_judge_result,
     record_stage_output,
     write_run_report,
@@ -1416,6 +1425,92 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         pipeline = []
     run_warning: Optional[str] = None
 
+    def _record_reduced_context_quality(
+        content: str,
+        *,
+        result: Optional[dict],
+        prompt: str,
+        warning: Optional[str],
+    ) -> None:
+        """Persist full score if present, otherwise evaluate reduced context."""
+        task_goal = str(
+            (task or {}).get("prompt")
+            or (task or {}).get("description")
+            or prompt
+            or ""
+        )
+        orchestration = (
+            result.get("orchestration")
+            if isinstance(result, dict)
+            and isinstance(result.get("orchestration"), dict)
+            else {}
+        )
+        unresolved_gaps = list(orchestration.get("unresolved_gaps") or [])
+        finalization_method = str(
+            orchestration.get("finalization_method")
+            or (
+                "scripts_runner_emergency"
+                if obs_final_action == "finalize_partial"
+                or "emergency/partial" in content
+                else "scripts_runner_reduced"
+            )
+        )
+        if not unresolved_gaps and finalization_method == "scripts_runner_emergency":
+            unresolved_gaps = [{"description": str(warning or "报告降级为 partial")}]
+        try:
+            existing = load_report_quality(run_root)
+            if is_full_context_quality(existing):
+                quality = dict(existing or {})
+            else:
+                from .automation_orchestrator import (
+                    _compile_output_contract,
+                    _compile_required_dimensions,
+                )
+
+                required_dimensions = _compile_required_dimensions(
+                    task or {}, pkg or {}, task_goal
+                )
+                output_contract = _compile_output_contract(
+                    task or {}, pkg or {}, task_goal
+                )
+                quality = evaluate_report_quality_safely(
+                    content,
+                    task_goal,
+                    required_dimensions,
+                    output_contract,
+                    {"reduced_snapshot": snapshot},
+                    unresolved_gaps,
+                    finalization_method,
+                )
+                quality["evaluation_context"] = "reduced"
+                quality = apply_warning_policy(
+                    quality,
+                    load_previous_quality_results(run_root, limit=5),
+                )
+        except Exception:  # noqa: BLE001 - quality is strictly non-gating
+            logger.exception("advisory reduced-context quality preparation failed")
+            quality = failed_quality_result(
+                task_goal=task_goal,
+                unresolved_gaps=unresolved_gaps,
+                finalization_method=finalization_method,
+            )
+            quality["evaluation_context"] = "reduced"
+        try:
+            record_report_quality(
+                run_root,
+                quality,
+                finalization_defaults={
+                    "schema_version": 1,
+                    "action": obs_final_action or "accept",
+                    "method": finalization_method,
+                    "warning": str(warning or ""),
+                    "errors": [],
+                    "unresolved_gaps": unresolved_gaps,
+                },
+            )
+        except Exception:  # noqa: BLE001 - report/status/final action must survive
+            logger.exception("advisory reduced-context quality persistence failed")
+
     def _complete_report(
         content: str,
         *,
@@ -1454,6 +1549,15 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         except Exception as exc:
             error = _summarize_error(f"产物写入失败: {exc}")
             return _finish("failed", error, notify=True)
+        try:
+            _record_reduced_context_quality(
+                content,
+                result=result,
+                prompt=prompt,
+                warning=warning,
+            )
+        except Exception:  # final safeguard: quality must not affect success
+            logger.exception("advisory report quality boundary failed")
         return _finish("success", None, notify=True, warn=warning)
 
     def _complete_contract_partial(

@@ -1,0 +1,349 @@
+"""Advisory report quality evaluator and persistence contracts."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app.report_quality import (
+    QUALITY_DIMENSIONS,
+    apply_warning_policy,
+    evaluate_report_quality,
+    evaluate_report_quality_safely,
+)
+from app.run_workspace import record_report_quality, write_run_report
+
+
+def _materials() -> list[dict]:
+    return [
+        {
+            "accepted_result": {
+                "facts": [
+                    {
+                        "id": "price",
+                        "kind": "quantitative_fact",
+                        "statement": "贵州茅台收盘价为1500元",
+                        "value": 1500,
+                        "unit": "元",
+                        "as_of": "2026-09-03",
+                        "caliber": "收盘",
+                        "source": "交易所",
+                        "evidence_path": "derived/tool_outputs/quote.json",
+                    },
+                    {
+                        "id": "pe",
+                        "kind": "quantitative_fact",
+                        "statement": "贵州茅台TTM市盈率为25倍",
+                        "value": 25,
+                        "unit": "倍",
+                        "as_of": "2026-09-03",
+                        "caliber": "TTM",
+                        "source": "交易所",
+                    },
+                ]
+            }
+        }
+    ]
+
+
+def _evaluate(report: str, *, gaps=None, method="harness_llm", materials=None) -> dict:
+    return evaluate_report_quality(
+        report,
+        "分析贵州茅台的估值与风险",
+        ["估值", "风险"],
+        {"skeleton": ["估值结论", "风险判断", "下一步"]},
+        _materials() if materials is None else materials,
+        gaps or [],
+        method,
+    )
+
+
+class ReportQualityRuleTests(unittest.TestCase):
+    def test_contract_driven_structure_does_not_require_default_sections(self):
+        report = """# 贵州茅台估值与风险
+
+## 估值结论
+估值事实已核验。
+
+## 风险判断
+风险判断有证据边界。
+
+## 下一步
+建议继续跟踪。
+"""
+        result = _evaluate(report)
+
+        structure = result["breakdown"]["structure_completeness"]
+        self.assertEqual(structure["score"], 15)
+        self.assertEqual(structure["warnings"], [])
+        self.assertNotIn("核心结论", report)
+        self.assertNotIn("关键依据", report)
+
+    def test_data_traceability_metadata_table_and_repetition(self):
+        good = """# 贵州茅台估值与风险
+
+## 估值结论
+| 时点 | 指标 | 数值 | 口径与来源 |
+| --- | --- | ---: | --- |
+| 2026年9月3日 | 收盘价 | 1500元 | 收盘，交易所 |
+| 2026年9月3日 | 市盈率 | 25倍 | TTM，交易所 |
+
+## 风险判断
+风险需结合盈利变化判断。
+
+## 下一步
+建议跟踪盈利数据；若盈利预测下调则本判断失效。
+"""
+        bad = """# 贵州茅台估值与风险
+
+## 估值结论
+价格为9999，市盈率888，预计涨幅77%。
+价格为9999，市盈率888，预计涨幅77%。
+
+## 风险判断
+继续观察。
+
+## 下一步
+继续观察。
+"""
+
+        good_result = _evaluate(good)
+        bad_result = _evaluate(bad)
+        good_data = good_result["breakdown"]["data_presentation"]
+        bad_data = bad_result["breakdown"]["data_presentation"]
+
+        self.assertGreater(good_data["score"], bad_data["score"])
+        self.assertNotIn("numeric_traceability_low:0%", good_data["warnings"])
+        self.assertIn("numeric_traceability_low:0%", bad_data["warnings"])
+        self.assertTrue(
+            any("repeated_content" in item for item in bad_data["warnings"])
+        )
+
+    def test_bottom_line_requires_layering_and_inference_boundaries(self):
+        report = """# 贵州茅台估值与风险
+
+## 估值结论
+预计必然上涨，毫无风险，未触发任何风险。
+
+## 风险判断
+可以确认不存在问题。
+
+## 下一步
+无需处理。
+"""
+        result = _evaluate(
+            report,
+            gaps=[{"dimension": "风险", "description": "风险数据缺口"}],
+        )
+        bottom = result["breakdown"]["bottom_line_compliance"]
+
+        self.assertLess(bottom["score"], 10)
+        self.assertIn("inference_missing_basis", bottom["warnings"])
+        self.assertIn("inference_missing_confidence", bottom["warnings"])
+        self.assertIn("inference_missing_invalidation", bottom["warnings"])
+        self.assertIn("gap_written_as_negative_fact", bottom["warnings"])
+        self.assertIn(
+            "report_may_conflict_with_accepted_gate_material", bottom["warnings"]
+        )
+
+    def test_internal_leak_or_process_preamble_zeros_only_audit_dimension(self):
+        report = """让我先整理。数据已确认，现在撰写报告。
+
+# 贵州茅台估值与风险
+child_01 的 evidence_path 指向 children/round_01/child_01/derived/result.json。
+"""
+        result = _evaluate(report)
+        audit = result["breakdown"]["leakage_and_process_preamble"]
+
+        self.assertEqual(audit["score"], 0)
+        self.assertIn("process_preamble", audit["warnings"])
+        self.assertTrue(
+            any(item.startswith("internal_audit_leak") for item in audit["warnings"])
+        )
+        self.assertTrue(result["advisory_only"])
+
+    def test_topic_alignment_rewards_title_opening_ending_and_dimensions(self):
+        aligned = """# 贵州茅台估值与风险
+
+贵州茅台估值需结合盈利，风险来自需求变化。
+
+## 估值结论
+估值处于观察区间。
+
+## 风险判断
+风险仍需跟踪。
+
+## 下一步
+继续核验贵州茅台估值与风险。
+"""
+        polluted = """# 原油运输周报
+
+这是另一个任务，与消费白酒无关。
+
+## 下一步
+继续观察航运。
+"""
+
+        aligned_score = _evaluate(aligned)["breakdown"]["topic_alignment"]["score"]
+        polluted_result = _evaluate(polluted)["breakdown"]["topic_alignment"]
+
+        self.assertEqual(aligned_score, 15)
+        self.assertLess(polluted_result["score"], aligned_score)
+        self.assertIn("unrelated_task_pollution", polluted_result["warnings"])
+
+    def test_verification_task_gets_full_actionability_from_conclusion(self):
+        report = """# 净值核对
+
+## 核验结果
+核对结论：基金净值与来源数据一致。
+"""
+        result = evaluate_report_quality(
+            report,
+            "核对基金净值是否一致",
+            ["净值"],
+            {},
+            [],
+            [],
+            "scripts_runner_reduced",
+        )
+
+        self.assertEqual(result["task_class"], "verification")
+        self.assertEqual(result["breakdown"]["actionability"]["score"], 10)
+
+    def test_emergency_partial_uses_separate_baseline(self):
+        report = """# 贵州茅台估值与风险部分报告
+
+## 估值结论
+尚不确定：当前数据不足，不能据此确认估值与风险。
+
+## 风险判断
+本结论仅限当前材料，新增财报后需重新判断。
+
+## 下一步
+下一步补充交易所收盘价和盈利数据后重新核验。
+"""
+        result = _evaluate(
+            report,
+            gaps=[{"dimension": "估值", "description": "估值数据缺口"}],
+            method="emergency",
+            materials=[],
+        )
+
+        self.assertEqual(result["baseline"], "emergency_partial")
+        self.assertEqual(result["breakdown"]["data_presentation"]["score"], 20)
+        self.assertEqual(result["breakdown"]["actionability"]["score"], 10)
+
+    def test_safe_boundary_turns_exception_and_timeout_into_null_score(self):
+        with patch(
+            "app.report_quality.evaluate_report_quality",
+            side_effect=RuntimeError("boom"),
+        ):
+            failed = evaluate_report_quality_safely(
+                "report", "goal", [], {}, [], [], "x"
+            )
+
+        timed_out = evaluate_report_quality_safely(
+            "# report\nbody", "goal", [], {}, [], [], "x", timeout_seconds=0
+        )
+
+        self.assertIsNone(failed["quality_score"])
+        self.assertIn("evaluation_failed", failed["warning_reasons"])
+        self.assertIsNone(timed_out["quality_score"])
+        self.assertIn("evaluation_timeout", timed_out["warning_reasons"])
+
+    def test_warning_policy_needs_compatible_consecutive_class(self):
+        current = {
+            "quality_score": 60,
+            "band": "observe",
+            "baseline": "full",
+            "task_class": "research",
+            "warning_reasons": [],
+        }
+        emergency_prior = {
+            "quality_score": 40,
+            "baseline": "emergency_partial",
+            "task_class": "research",
+        }
+        compatible_prior = {
+            "quality_score": 64,
+            "baseline": "full",
+            "task_class": "research",
+        }
+
+        observed = apply_warning_policy(current, [emergency_prior])
+        warned = apply_warning_policy(current, [compatible_prior])
+
+        self.assertEqual(observed["band"], "observe")
+        self.assertEqual(warned["band"], "warn")
+        self.assertIn("same_class_consecutive_below_65", warned["warning_reasons"])
+
+
+class ReportQualityPersistenceTests(unittest.TestCase):
+    def test_quality_persists_in_all_three_locations_and_report_is_unchanged(self):
+        with tempfile.TemporaryDirectory(prefix="report-quality-") as tmp:
+            root = Path(tmp)
+            for name in ("inputs", "derived", "final"):
+                (root / name).mkdir(parents=True)
+            (root / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 2,
+                        "files": {"inputs": [], "derived": [], "final": []},
+                        "final": None,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            quality = {
+                "quality_score": 88,
+                "band": "pass",
+                "breakdown": {
+                    name: {"score": maximum, "max": maximum, "warnings": []}
+                    for name, maximum in QUALITY_DIMENSIONS.items()
+                },
+                "advisory_only": True,
+                "evaluator_version": "report-quality-v1",
+                "baseline": "full",
+                "task_class": "research",
+                "warning_reasons": [],
+                "evaluation_context": "reduced",
+            }
+            report = "# 原始报告\n\n正文不含评分。\n"
+
+            record_report_quality(
+                root,
+                quality,
+                finalization_defaults={
+                    "schema_version": 1,
+                    "action": "accept",
+                    "method": "scripts_runner_reduced",
+                },
+            )
+            write_run_report(root, report)
+
+            score_file = json.loads(
+                (root / "derived/orchestration/report_quality.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            finalization = json.loads(
+                (root / "derived/orchestration/finalization.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(score_file["quality_score"], 88)
+            self.assertEqual(finalization["quality"], quality)
+            self.assertEqual(manifest["final"]["quality"], quality)
+            self.assertEqual(
+                (root / "final/report.md").read_text(encoding="utf-8"), report
+            )
+            self.assertNotIn("quality_score", report)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -36,9 +36,16 @@ from .automation_policy import (
     report_writer_tools_for,
 )
 from .points import billable_input_tokens, normalize_usage
+from .report_quality import (
+    apply_warning_policy,
+    evaluate_report_quality_safely,
+    failed_quality_result,
+    load_previous_quality_results,
+)
 from .run_workspace import (
     create_child_workspace as create_isolated_child_workspace,
 )
+from .run_workspace import record_report_quality
 from .run_workspace import write_child_result as write_isolated_child_result
 
 logger = logging.getLogger(__name__)
@@ -3968,6 +3975,52 @@ async def force_finalize(
     }
 
 
+def _record_advisory_report_quality(
+    *,
+    root: Path,
+    report: str,
+    task_goal: str,
+    required_dimensions: Sequence[str],
+    output_contract: Mapping[str, Any] | None,
+    usable_results: Sequence[Mapping[str, Any]],
+    unresolved_gaps: Sequence[Mapping[str, Any]],
+    finalization_method: Any,
+) -> dict[str, Any]:
+    """Score and persist beside finalization; every failure stays advisory."""
+    try:
+        accepted_materials, _evidence_dictionary = _report_harness_materials(
+            usable_results,
+            run_root=root,
+        )
+        quality = evaluate_report_quality_safely(
+            report,
+            task_goal,
+            required_dimensions,
+            output_contract,
+            accepted_materials,
+            unresolved_gaps,
+            finalization_method,
+        )
+        quality["evaluation_context"] = "full"
+        quality = apply_warning_policy(
+            quality,
+            load_previous_quality_results(root, limit=5),
+        )
+    except Exception:  # noqa: BLE001 - advisory scoring cannot gate finalization
+        logger.exception("advisory report quality preparation failed")
+        quality = failed_quality_result(
+            task_goal=task_goal,
+            unresolved_gaps=unresolved_gaps,
+            finalization_method=finalization_method,
+        )
+        quality["evaluation_context"] = "full"
+    try:
+        record_report_quality(root, quality)
+    except Exception:  # noqa: BLE001 - report success is authoritative
+        logger.exception("advisory report quality persistence failed")
+    return quality
+
+
 async def _call_parent(
     invoke: Callable[..., Any],
     prompt: str,
@@ -4545,6 +4598,25 @@ async def orchestrate_async(
         budget=budget,
     )
     report = str(finalized.get("report") or "")
+    try:
+        quality = _record_advisory_report_quality(
+            root=root,
+            report=report,
+            task_goal=str(prompt),
+            required_dimensions=required_dimensions,
+            output_contract=output_contract,
+            usable_results=usable_results,
+            unresolved_gaps=unresolved_gaps,
+            finalization_method=finalized.get("method"),
+        )
+    except Exception:  # final safeguard: quality must not affect orchestration
+        logger.exception("advisory report quality boundary failed")
+        quality = failed_quality_result(
+            task_goal=str(prompt),
+            unresolved_gaps=unresolved_gaps,
+            finalization_method=finalized.get("method"),
+        )
+        quality["evaluation_context"] = "full"
     usage_snapshot = usage.snapshot()
     observation = observations.snapshot()
     observation.pop("usage", None)
@@ -4571,6 +4643,7 @@ async def orchestrate_async(
             "conflicts": conflicts,
             "usage": usage_snapshot,
             "budget": budget.snapshot(),
+            "quality": quality,
         },
     )
 
@@ -4599,6 +4672,10 @@ async def orchestrate_async(
                 },
             }
         )
+        final = manifest.get("final")
+        final = dict(final) if isinstance(final, dict) else {}
+        final["quality"] = quality
+        manifest["final"] = final
 
     _require_run_fence(ctx)
     _update_parent_manifest(root, _finish_manifest)

@@ -592,6 +592,24 @@ class OrchestratorTests(unittest.TestCase):
         self.assertNotIn("raw_output", synthesis_prompt)
         self.assertNotIn("checkpoint", synthesis_prompt)
         self.assertEqual(out["orchestration"]["finalization_method"], "harness_llm")
+        quality = json.loads(
+            (
+                self.root / "derived" / "orchestration" / "report_quality.json"
+            ).read_text(encoding="utf-8")
+        )
+        finalization = json.loads(
+            (
+                self.root / "derived" / "orchestration" / "finalization.json"
+            ).read_text(encoding="utf-8")
+        )
+        manifest = json.loads(
+            (self.root / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertIsInstance(quality["quality_score"], int)
+        self.assertTrue(quality["advisory_only"])
+        self.assertEqual(quality["evaluation_context"], "full")
+        self.assertEqual(finalization["quality"], quality)
+        self.assertEqual(manifest["final"]["quality"], quality)
         self.assertTrue(child_contexts)
         self.assertTrue(
             all(ctx["_automation_task_prompt"] == "report" for ctx in child_contexts)
