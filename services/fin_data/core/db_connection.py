@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import atexit
+import logging
 import os
 import sqlite3
 import threading
@@ -35,6 +36,8 @@ from core.db_config import (
 )
 
 YAHOO_CACHE_SQLITE_PATH = os.environ.get("YAHOO_CACHE_SQLITE_PATH", "/root/.fin-data/yahoo_cache.db")
+
+logger = logging.getLogger("fin_data.db_pool")
 
 
 # ---------- SQLite 包装：让 ? 占位符自动适配 %s 风格的 SQL ----------
@@ -382,11 +385,23 @@ class _SQLiteCursorWrapper:
 # 有界池参数按进程读取。同一套代码可在 Web / 同步进程的环境文件中分别配置。
 MYSQL_POOL_MAX_SIZE = max(1, int(os.environ.get("FIN_DATA_DB_POOL_MAX_SIZE", "8")))
 MYSQL_POOL_CHECKOUT_TIMEOUT = max(
-    0.1, float(os.environ.get("FIN_DATA_DB_POOL_CHECKOUT_TIMEOUT", "30"))
+    0.1, float(os.environ.get("FIN_DATA_DB_POOL_CHECKOUT_TIMEOUT", "2"))
 )
 MYSQL_CONNECT_TIMEOUT = max(1, int(os.environ.get("FIN_DATA_DB_CONNECT_TIMEOUT", "10")))
 MYSQL_READ_TIMEOUT = max(1, int(os.environ.get("FIN_DATA_DB_READ_TIMEOUT", "30")))
 MYSQL_WRITE_TIMEOUT = max(1, int(os.environ.get("FIN_DATA_DB_WRITE_TIMEOUT", "30")))
+
+
+class DatabaseUnavailableError(TimeoutError):
+    """数据库资源暂时不可用；API 层应映射为 HTTP 503。"""
+
+
+class PoolExhaustedError(DatabaseUnavailableError):
+    """有界连接池在 checkout 时限内没有可用连接。"""
+
+
+class DatabaseDeadlineExceeded(DatabaseUnavailableError):
+    """数据库读取超过调用方的端到端时间预算。"""
 
 
 class MySQLConnectionPool:
@@ -411,6 +426,10 @@ class MySQLConnectionPool:
         self._all: dict[int, Any] = {}
         self._checked_out: set[int] = set()
         self._creating = 0
+        self._waiting = 0
+        self._checkout_wait_count = 0
+        self._checkout_timeout_count = 0
+        self._checkout_wait_seconds = 0.0
         self._closed = False
         self._pid = os.getpid()
 
@@ -429,6 +448,25 @@ class MySQLConnectionPool:
         with self._condition:
             return len(self._checked_out)
 
+    def _status_locked(self) -> dict[str, int | float | bool]:
+        return {
+            "max_size": self.max_size,
+            "total": len(self._all) + self._creating,
+            "idle": sum(len(items) for items in self._idle.values()),
+            "checked_out": len(self._checked_out),
+            "creating": self._creating,
+            "checkout_wait": self._waiting,
+            "checkout_wait_count": self._checkout_wait_count,
+            "checkout_timeout_count": self._checkout_timeout_count,
+            "checkout_wait_seconds": round(self._checkout_wait_seconds, 6),
+            "closed": self._closed,
+        }
+
+    def status(self) -> dict[str, int | float | bool]:
+        """返回无凭据的池快照，供健康检查与耗尽日志观测。"""
+        with self._condition:
+            return self._status_locked()
+
     def _reset_after_fork_locked(self) -> list[Any]:
         current_pid = os.getpid()
         if current_pid == self._pid:
@@ -438,6 +476,10 @@ class MySQLConnectionPool:
         self._all.clear()
         self._checked_out.clear()
         self._creating = 0
+        self._waiting = 0
+        self._checkout_wait_count = 0
+        self._checkout_timeout_count = 0
+        self._checkout_wait_seconds = 0.0
         self._closed = False
         self._pid = current_pid
         return inherited
@@ -465,69 +507,106 @@ class MySQLConnectionPool:
             self._condition.notify()
         self._close_raw(conn)
 
-    def checkout(self, profile: tuple[int, int, int]) -> Any:
-        deadline = time.monotonic() + self.checkout_timeout
-        while True:
-            inherited: list[Any] = []
-            evicted = None
-            create = False
-            conn = None
-            with self._condition:
-                inherited = self._reset_after_fork_locked()
-                if self._closed:
-                    raise RuntimeError("MySQL connection pool is closed")
-                idle_for_profile = self._idle.get(profile)
-                if idle_for_profile:
-                    conn = idle_for_profile.pop()
-                    self._checked_out.add(id(conn))
-                elif len(self._all) + self._creating < self.max_size:
-                    self._creating += 1
-                    create = True
-                else:
-                    # 池满但有其他 timeout profile 的空闲连接时，先回收再创建。
-                    for idle_items in self._idle.values():
-                        if idle_items:
-                            evicted = idle_items.pop()
-                            self._all.pop(id(evicted), None)
-                            break
-                    if evicted is None:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            message = (
-                                "MySQL connection pool exhausted "
-                                f"(max_size={self.max_size})"
-                            )
-                            raise TimeoutError(message)
-                        self._condition.wait(remaining)
-            for inherited_conn in inherited:
-                self._close_raw(inherited_conn)
-            if evicted is not None:
-                self._close_raw(evicted)
-                continue
-            if conn is not None:
-                if self._is_healthy(conn):
-                    return conn
-                self._discard(conn)
-                continue
-            if create:
-                try:
-                    conn = self._factory(profile)
-                except Exception:
+    def checkout(
+        self,
+        profile: tuple[int, int, int],
+        *,
+        checkout_timeout: float | None = None,
+    ) -> Any:
+        timeout = (
+            self.checkout_timeout
+            if checkout_timeout is None
+            else float(checkout_timeout)
+        )
+        if timeout <= 0:
+            raise ValueError("checkout_timeout must be positive")
+        deadline = time.monotonic() + timeout
+        wait_started: float | None = None
+        timed_out = False
+        try:
+            while True:
+                inherited: list[Any] = []
+                evicted = None
+                create = False
+                conn = None
+                with self._condition:
+                    inherited = self._reset_after_fork_locked()
+                    if self._closed:
+                        raise RuntimeError("MySQL connection pool is closed")
+                    idle_for_profile = self._idle.get(profile)
+                    if idle_for_profile:
+                        conn = idle_for_profile.pop()
+                        self._checked_out.add(id(conn))
+                    elif len(self._all) + self._creating < self.max_size:
+                        self._creating += 1
+                        create = True
+                    else:
+                        # 池满但有其他 timeout profile 的空闲连接时，先回收再创建。
+                        for idle_items in self._idle.values():
+                            if idle_items:
+                                evicted = idle_items.pop()
+                                self._all.pop(id(evicted), None)
+                                break
+                        if evicted is None:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                self._checkout_timeout_count += 1
+                                timed_out = True
+                                status = self._status_locked()
+                                raise PoolExhaustedError(
+                                    "MySQL connection pool exhausted "
+                                    f"(checkout_timeout={timeout:.3f}s, "
+                                    f"max_size={status['max_size']}, total={status['total']}, "
+                                    f"idle={status['idle']}, checked_out={status['checked_out']}, "
+                                    f"checkout_wait={status['checkout_wait']})"
+                                )
+                            if wait_started is None:
+                                wait_started = time.monotonic()
+                                self._waiting += 1
+                                self._checkout_wait_count += 1
+                            self._condition.wait(remaining)
+                for inherited_conn in inherited:
+                    self._close_raw(inherited_conn)
+                if evicted is not None:
+                    self._close_raw(evicted)
+                    continue
+                if conn is not None:
+                    if self._is_healthy(conn):
+                        return conn
+                    self._discard(conn)
+                    continue
+                if create:
+                    try:
+                        conn = self._factory(profile)
+                    except Exception:
+                        with self._condition:
+                            self._creating -= 1
+                            self._condition.notify()
+                        raise
                     with self._condition:
                         self._creating -= 1
-                        self._condition.notify()
-                    raise
+                        if self._closed:
+                            self._condition.notify()
+                        else:
+                            self._all[id(conn)] = conn
+                            self._checked_out.add(id(conn))
+                            self._condition.notify()
+                            return conn
+                    self._close_raw(conn)
+                    raise RuntimeError("MySQL connection pool closed during checkout")
+        finally:
+            if wait_started is not None:
+                waited = time.monotonic() - wait_started
                 with self._condition:
-                    self._creating -= 1
-                    if self._closed:
-                        self._condition.notify()
-                    else:
-                        self._all[id(conn)] = conn
-                        self._checked_out.add(id(conn))
-                        self._condition.notify()
-                        return conn
-                self._close_raw(conn)
-                raise RuntimeError("MySQL connection pool closed during checkout")
+                    self._waiting = max(0, self._waiting - 1)
+                    self._checkout_wait_seconds += waited
+                    status = self._status_locked()
+                log = logger.error if timed_out else logger.warning
+                log(
+                    "MySQL pool checkout wait ended after %.3fs status=%s",
+                    waited,
+                    status,
+                )
 
     def return_connection(self, conn: Any, profile: tuple[int, int, int]) -> None:
         conn_id = id(conn)
@@ -595,10 +674,16 @@ def close_connection_pool() -> None:
     _mysql_pool.close()
 
 
+def get_connection_pool_status() -> dict[str, int | float | bool]:
+    """返回当前进程 MySQL 连接池的无敏感信息状态。"""
+    return _mysql_pool.status()
+
+
 def get_connection(
     db_path: str | None = None,
     *,
     check_same_thread: bool = True,
+    checkout_timeout: float | None = None,
     connect_timeout: int | None = None,
     read_timeout: int | None = None,
     write_timeout: int | None = None,
@@ -646,7 +731,7 @@ def get_connection(
             max(1, int(read_timeout or MYSQL_READ_TIMEOUT)),
             max(1, int(write_timeout or MYSQL_WRITE_TIMEOUT)),
         )
-        conn = _mysql_pool.checkout(profile)
+        conn = _mysql_pool.checkout(profile, checkout_timeout=checkout_timeout)
         # 旧的裸 PyMySQL 调用都显式传 cursorclass；迁池期间保留其原始 SQL
         # 行为，避免 migration DDL 被兼容层改写。新调用默认走 SQL 适配。
         should_adapt_sql = not legacy_mysql_options if adapt_sql is None else adapt_sql
@@ -659,7 +744,12 @@ def get_connection(
     else:
         if legacy_mysql_options or any(
             value is not None
-            for value in (connect_timeout, read_timeout, write_timeout)
+            for value in (
+                checkout_timeout,
+                connect_timeout,
+                read_timeout,
+                write_timeout,
+            )
         ):
             raise TypeError(
                 "MySQL connection options cannot be used for a SQLite connection"

@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """新库优先读取（text.* / flow.*），响应结构对齐老表 API。
 
-失败或空结果返回 None，由 db.py 回退老表。
+非资源类失败或空结果返回 None，由 db.py 回退老表。
+连接池耗尽与端到端超时必须向上抛出，禁止再用同一池回退。
 SQLite / 显式 db_path（单测）下直接跳过。
 禁止 DROP/ALTER；本模块只读。
 """
@@ -10,12 +11,17 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from calendar import timegm
 from datetime import date, datetime, timezone, timedelta
 from typing import Any, Callable, Optional
 
 from core.db_config import is_mysql
-from core.db_connection import get_connection
+from core.db_connection import (
+    DatabaseDeadlineExceeded,
+    DatabaseUnavailableError,
+    get_connection,
+)
 
 logger = logging.getLogger("fin_data.new_read")
 
@@ -25,6 +31,8 @@ YP_MARKET_REV = {"SZ": 0, "SH": 1, "BJ": 7}
 MAX_FLASH_PER_DAY = 5000
 MAX_FLASH_RANGE_ROWS = 50000
 MAX_SEARCH_LIMIT = 1000
+API_DB_CHECKOUT_TIMEOUT_SECONDS = 2.0
+NEWS_FLASH_QUERY_TIMEOUT_SECONDS = 8.0
 
 
 def prefer_new(db_path: Optional[str] = None) -> bool:
@@ -42,6 +50,8 @@ def try_new(db_path: Optional[str], fn: Callable[..., Any], *args: Any, **kwargs
         return None
     try:
         result = fn(*args, **kwargs)
+    except DatabaseUnavailableError:
+        raise
     except Exception:
         logger.exception("new_read %s failed, fallback old table", getattr(fn, "__name__", fn))
         return None
@@ -57,8 +67,35 @@ def try_new(db_path: Optional[str], fn: Callable[..., Any], *args: Any, **kwargs
     return result
 
 
-def _conn():
-    return get_connection()
+def _conn(*, deadline: float | None = None):
+    """API 读取使用短 checkout；快讯读取再共享端到端 deadline。"""
+    if not is_mysql():
+        return get_connection()
+    if deadline is None:
+        return get_connection(checkout_timeout=API_DB_CHECKOUT_TIMEOUT_SECONDS)
+
+    remaining = deadline - time.monotonic()
+    # checkout、必要时新建 TCP 连接、SQL read 各至少保留 1 秒。
+    if remaining < 3:
+        raise DatabaseDeadlineExceeded("news/ths_flash query deadline exceeded")
+    phase_timeout = max(1, min(2, int(remaining / 3)))
+    read_timeout = max(1, min(5, int(remaining - 2 * phase_timeout)))
+    return get_connection(
+        checkout_timeout=float(phase_timeout),
+        connect_timeout=phase_timeout,
+        read_timeout=read_timeout,
+    )
+
+
+def _news_select_hint(deadline: float | None) -> str:
+    """MySQL server-side SELECT 上限；SQLite 会返回空 hint。"""
+    if deadline is None or not is_mysql():
+        return ""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise DatabaseDeadlineExceeded("news/ths_flash query deadline exceeded")
+    max_execution_ms = max(100, min(5000, int(remaining * 1000)))
+    return f"/*+ MAX_EXECUTION_TIME({max_execution_ms}) */ "
 
 
 def _iso_date(raw: Any) -> str:
@@ -203,12 +240,14 @@ def _flash_item(row: Any) -> dict:
     return item
 
 
-def list_news_flash_by_date(date_str: str) -> list[dict]:
-    conn = _conn()
+def list_news_flash_by_date(
+    date_str: str, *, deadline: float | None = None
+) -> list[dict]:
+    conn = _conn(deadline=deadline)
     try:
         cur = conn.execute(
-            """
-            SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
+            f"""
+            SELECT {_news_select_hint(deadline)}id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
               FROM `text_news_flash`
              WHERE source = 'ths_flash' AND DATE(create_time) = ?
@@ -222,12 +261,17 @@ def list_news_flash_by_date(date_str: str) -> list[dict]:
         conn.close()
 
 
-def list_news_flash_by_range(start_date: str, end_date: str) -> list[dict]:
-    conn = _conn()
+def list_news_flash_by_range(
+    start_date: str,
+    end_date: str,
+    *,
+    deadline: float | None = None,
+) -> list[dict]:
+    conn = _conn(deadline=deadline)
     try:
         cur = conn.execute(
-            """
-            SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
+            f"""
+            SELECT {_news_select_hint(deadline)}id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
               FROM `text_news_flash`
              WHERE source = 'ths_flash'
@@ -242,12 +286,14 @@ def list_news_flash_by_range(start_date: str, end_date: str) -> list[dict]:
         conn.close()
 
 
-def list_news_flash_premarket(date_str: str) -> list[dict]:
-    conn = _conn()
+def list_news_flash_premarket(
+    date_str: str, *, deadline: float | None = None
+) -> list[dict]:
+    conn = _conn(deadline=deadline)
     try:
         cur = conn.execute(
-            """
-            SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
+            f"""
+            SELECT {_news_select_hint(deadline)}id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
               FROM `text_news_flash`
              WHERE source = 'ths_flash'
@@ -263,14 +309,19 @@ def list_news_flash_premarket(date_str: str) -> list[dict]:
         conn.close()
 
 
-def search_news_flash(keyword: str, limit: int = 100) -> list[dict]:
+def search_news_flash(
+    keyword: str,
+    limit: int = 100,
+    *,
+    deadline: float | None = None,
+) -> list[dict]:
     safe_limit = max(1, min(int(limit), MAX_SEARCH_LIMIT))
-    conn = _conn()
+    conn = _conn(deadline=deadline)
     try:
         pattern = f"%{keyword}%"
         cur = conn.execute(
-            """
-            SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
+            f"""
+            SELECT {_news_select_hint(deadline)}id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
               FROM `text_news_flash`
              WHERE source = 'ths_flash'
@@ -285,13 +336,15 @@ def search_news_flash(keyword: str, limit: int = 100) -> list[dict]:
         conn.close()
 
 
-def get_news_flash_latest(limit: int = 20) -> list[dict]:
+def get_news_flash_latest(
+    limit: int = 20, *, deadline: float | None = None
+) -> list[dict]:
     limit = max(1, min(int(limit), MAX_SEARCH_LIMIT))
-    conn = _conn()
+    conn = _conn(deadline=deadline)
     try:
         cur = conn.execute(
-            """
-            SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
+            f"""
+            SELECT {_news_select_hint(deadline)}id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
               FROM `text_news_flash`
              WHERE source = 'ths_flash'
@@ -305,12 +358,16 @@ def get_news_flash_latest(limit: int = 20) -> list[dict]:
         conn.close()
 
 
-def get_news_flash_by_id(flash_id: int) -> Optional[dict]:
-    conn = _conn()
+def get_news_flash_by_id(
+    flash_id: int,
+    *,
+    deadline: float | None = None,
+) -> dict | None:
+    conn = _conn(deadline=deadline)
     try:
         cur = conn.execute(
-            """
-            SELECT id, source, seq, title, summary, create_time, stocks_json, tags_json,
+            f"""
+            SELECT {_news_select_hint(deadline)}id, source, seq, title, summary, create_time, stocks_json, tags_json,
                    DATE(create_time) AS date
               FROM `text_news_flash`
              WHERE source = 'ths_flash' AND (id = ? OR seq = ?)
@@ -324,12 +381,12 @@ def get_news_flash_by_id(flash_id: int) -> Optional[dict]:
         conn.close()
 
 
-def count_news_flash_by_date(date_str: str) -> int:
-    conn = _conn()
+def count_news_flash_by_date(date_str: str, *, deadline: float | None = None) -> int:
+    conn = _conn(deadline=deadline)
     try:
         cur = conn.execute(
-            """
-            SELECT COUNT(*) AS n
+            f"""
+            SELECT {_news_select_hint(deadline)}COUNT(*) AS n
               FROM `text_news_flash`
              WHERE source = 'ths_flash' AND DATE(create_time) = ?
             """,
@@ -341,12 +398,12 @@ def count_news_flash_by_date(date_str: str) -> int:
         conn.close()
 
 
-def list_news_flash_dates() -> list[str]:
-    conn = _conn()
+def list_news_flash_dates(*, deadline: float | None = None) -> list[str]:
+    conn = _conn(deadline=deadline)
     try:
         cur = conn.execute(
-            """
-            SELECT DISTINCT DATE(create_time) AS d
+            f"""
+            SELECT {_news_select_hint(deadline)}DISTINCT DATE(create_time) AS d
               FROM `text_news_flash`
              WHERE source = 'ths_flash' AND create_time IS NOT NULL
              ORDER BY d DESC

@@ -326,14 +326,17 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
             trace_id, request.method, request.url.path, exc,
             _traceback.format_exc(),
         )
+        from core.db_connection import DatabaseUnavailableError
+
+        database_unavailable = isinstance(exc, DatabaseUnavailableError)
         body = {
-            "error": "internal_server_error",
+            "error": "database_unavailable" if database_unavailable else "internal_server_error",
             "trace_id": trace_id,
         }
         if os.getenv("FIN_DATA_DEV") == "1":
             body["detail"] = str(exc)
             body["path"] = str(request.url.path)
-        return JSONResponse(status_code=500, content=body)
+        return JSONResponse(status_code=503 if database_unavailable else 500, content=body)
 
     # ---- /api/v1/cron/* 端点（已抽到 cron_routes.py） ----
     # build_router 内部按 cron_store/scheduler 是否可加载决定挂完整 9 端点
@@ -561,10 +564,9 @@ button{background:#0066cc;color:#fff;border:none;padding:8px 16px;border-radius:
         # 4) SQLite WAL 模式（多读并发更稳定）
         try:
             from core.db import get_connection
-            conn = get_connection()
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA busy_timeout=10000")
-            conn.close()
+            with get_connection() as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA busy_timeout=10000")
             log.info("fin-data: SQLite WAL 模式已启用, busy_timeout=10s")
         except Exception as e:
             log.warning("fin-data: WAL 模式设置失败: %s", e)

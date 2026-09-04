@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from clients.sources import get_source_handlers, list_sources
 from clients.tushare_handler import TushareSkillUnavailable
 from core._error_utils import safe_error
+from core.db_connection import DatabaseUnavailableError
 
 router = APIRouter(prefix="/api/v1/sources", tags=["sources"])
 
@@ -38,6 +39,8 @@ def api_source_dates(source_id: str):
         h = get_source_handlers(source_id)
         dates = h["list_dates"]()
         return {"source_id": source_id, "dates": dates, "count": len(dates)}
+    except DatabaseUnavailableError as e:
+        return safe_error("database_unavailable", e, status=503)
     except KeyError:
         return _source_not_found(source_id)
     except Exception as e:
@@ -55,6 +58,8 @@ def api_source_search(
         h = get_source_handlers(source_id)
         items = h["search"](q, limit=limit)
         return {"source_id": source_id, "keyword": q, "count": len(items), "items": items}
+    except DatabaseUnavailableError as e:
+        return safe_error("database_unavailable", e, status=503)
     except KeyError:
         return _source_not_found(source_id)
     except Exception as e:
@@ -71,6 +76,8 @@ def api_source_premarket(
         h = get_source_handlers(source_id)
         items = h["list_premarket"](date)
         return {"source_id": source_id, "date": date, "premarket_count": len(items), "items": items}
+    except DatabaseUnavailableError as e:
+        return safe_error("database_unavailable", e, status=503)
     except KeyError:
         return _source_not_found(source_id)
     except Exception as e:
@@ -108,6 +115,8 @@ def api_source_list(
         # 选股通全可能返回 { date, pools } 或单池列表，count 需兼容
         count = len(items) if isinstance(items, list) else sum(len(v) for v in (items.get("pools") or {}).values())
         return {"source_id": source_id, "count": count, "items": items}
+    except DatabaseUnavailableError as e:
+        return safe_error("database_unavailable", e, status=503)
     except KeyError:
         return _source_not_found(source_id)
     except ValueError as e:
@@ -128,6 +137,8 @@ def api_source_latest(
         h = get_source_handlers(source_id)
         items = h["get_latest"](limit=limit)
         return {"source_id": source_id, "count": len(items), "items": items}
+    except DatabaseUnavailableError as e:
+        return safe_error("database_unavailable", e, status=503)
     except KeyError:
         return _source_not_found(source_id)
     except Exception as e:
@@ -145,6 +156,8 @@ def api_source_item(source_id: str, item_id: int):
         if item is None:
             return JSONResponse(status_code=404, content={"error": "not_found", "id": item_id})
         return item
+    except DatabaseUnavailableError as e:
+        return safe_error("database_unavailable", e, status=503)
     except KeyError:
         return _source_not_found(source_id)
     except Exception as e:

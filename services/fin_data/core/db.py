@@ -9,6 +9,7 @@
 import json
 import os
 import sqlite3
+import time
 from calendar import timegm
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -454,10 +455,10 @@ CREATE INDEX IF NOT EXISTS idx_paper_position_signals_symbol_time
 """
 
 
-def get_connection(db_path: Optional[str] = None):
+def get_connection(db_path: str | None = None, **kwargs):
     """获取数据库连接（MySQL 或 SQLite，由 db_config 决定）。"""
     from core.db_connection import get_connection as _get_conn
-    return _get_conn(db_path=db_path)
+    return _get_conn(db_path=db_path, **kwargs)
 
 
 def _dual(name: str, fn_name: str, *args: Any, db_path: Optional[str] = None) -> None:
@@ -471,12 +472,58 @@ def _dual(name: str, fn_name: str, *args: Any, db_path: Optional[str] = None) ->
 
 
 def _try_new(db_path: Optional[str], fn, *args, **kwargs):
-    """新表优先读取；失败或空返回 None，由 caller 回退老表。"""
+    """新表优先读取；资源耗尽向上抛，其他失败或空值才回退老表。"""
     try:
         from core.new_read import try_new
         return try_new(db_path, fn, *args, **kwargs)
-    except Exception:
+    except Exception as exc:
+        from core.db_connection import DatabaseUnavailableError
+
+        if isinstance(exc, DatabaseUnavailableError):
+            raise
         return None
+
+
+def _start_news_flash_deadline(db_path: str | None) -> float | None:
+    if db_path is not None:
+        return None
+    from core.new_read import NEWS_FLASH_QUERY_TIMEOUT_SECONDS
+
+    return time.monotonic() + NEWS_FLASH_QUERY_TIMEOUT_SECONDS
+
+
+def _news_flash_connection(db_path: str | None, deadline: float | None):
+    """旧表回退复用同一 deadline，且 API checkout 最多等待 2 秒。"""
+    from core.db_config import is_mysql
+    from core.db_connection import DatabaseDeadlineExceeded
+    from core.new_read import API_DB_CHECKOUT_TIMEOUT_SECONDS
+
+    if db_path is not None or not is_mysql():
+        return get_connection(db_path)
+    remaining = (deadline or time.monotonic()) - time.monotonic()
+    if remaining < 3:
+        raise DatabaseDeadlineExceeded("news/ths_flash query deadline exceeded")
+    phase_timeout = max(1, min(2, int(remaining / 3)))
+    read_timeout = max(1, min(5, int(remaining - 2 * phase_timeout)))
+    return get_connection(
+        db_path,
+        checkout_timeout=min(API_DB_CHECKOUT_TIMEOUT_SECONDS, float(phase_timeout)),
+        connect_timeout=phase_timeout,
+        read_timeout=read_timeout,
+    )
+
+
+def _news_select_hint(deadline: float | None) -> str:
+    from core.db_config import is_mysql
+    from core.db_connection import DatabaseDeadlineExceeded
+
+    if deadline is None or not is_mysql():
+        return ""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise DatabaseDeadlineExceeded("news/ths_flash query deadline exceeded")
+    max_execution_ms = max(100, min(5000, int(remaining * 1000)))
+    return f"/*+ MAX_EXECUTION_TIME({max_execution_ms}) */ "
 
 
 def _take_new_unless_cliff(new_hit, old, *, ratio: float = 0.4):
@@ -650,14 +697,16 @@ def list_by_date(date_str: str, db_path: Optional[str] = None) -> list[dict]:
 
     SECURITY/DoS: hard-capped at MAX_FLASH_PER_DAY rows. Production日 ~1k 条，
     5x 冗余足够；防止表损坏 / 测试数据灌入造成单请求拉百万行。"""
+    deadline = _start_news_flash_deadline(db_path)
     from core.new_read import list_news_flash_by_date as _nr
-    hit = _try_new(db_path, _nr, date_str)
+    hit = _try_new(db_path, _nr, date_str, deadline=deadline)
     if hit is not None:
         return hit
-    conn = get_connection(db_path)
+    conn = _news_flash_connection(db_path, deadline)
     try:
         cur = conn.execute(
-            "SELECT * FROM ths_flash WHERE date = ? ORDER BY create_time ASC LIMIT ?",
+            f"SELECT {_news_select_hint(deadline)}* FROM ths_flash "
+            "WHERE date = ? ORDER BY create_time ASC LIMIT ?",
             (date_str, MAX_FLASH_PER_DAY),
         )
         return [_row_to_item(r) for r in cur.fetchall()]
@@ -674,14 +723,16 @@ def list_by_date_range(
     封顶 MAX_FLASH_RANGE_ROWS 防止单点表数据异常时把整个进程内存拉爆。
     超限时 caller 需要切片成多个窗口分批查。"""
     _check_date_window(start_date, end_date)
+    deadline = _start_news_flash_deadline(db_path)
     from core.new_read import list_news_flash_by_range as _nr
-    hit = _try_new(db_path, _nr, start_date, end_date)
+    hit = _try_new(db_path, _nr, start_date, end_date, deadline=deadline)
     if hit is not None:
         return hit
-    conn = get_connection(db_path)
+    conn = _news_flash_connection(db_path, deadline)
     try:
         cur = conn.execute(
-            "SELECT * FROM ths_flash WHERE date >= ? AND date <= ? ORDER BY create_time ASC LIMIT ?",
+            f"SELECT {_news_select_hint(deadline)}* FROM ths_flash "
+            "WHERE date >= ? AND date <= ? ORDER BY create_time ASC LIMIT ?",
             (start_date, end_date, MAX_FLASH_RANGE_ROWS),
         )
         return [_row_to_item(r) for r in cur.fetchall()]
@@ -706,15 +757,17 @@ def list_premarket(date_str: str, db_path: Optional[str] = None) -> list[dict]:
     SECURITY/DoS: hard-capped at MAX_FLASH_PER_DAY (盘前一段子集，肯定够)."""
     # 兼容 YYYYMMDD（health probe / 部分前端传 8 位数字），统一归一为 YYYY-MM-DD
     date_str = _yyyymmdd_to_date_str(date_str) or date_str
+    deadline = _start_news_flash_deadline(db_path)
     from core.new_read import list_news_flash_premarket as _nr
-    hit = _try_new(db_path, _nr, date_str)
+    hit = _try_new(db_path, _nr, date_str, deadline=deadline)
     if hit is not None:
         return hit
     end_ts = _premarket_end_ts(date_str)
-    conn = get_connection(db_path)
+    conn = _news_flash_connection(db_path, deadline)
     try:
         cur = conn.execute(
-            "SELECT * FROM ths_flash WHERE date = ? AND create_time < ? ORDER BY create_time ASC LIMIT ?",
+            f"SELECT {_news_select_hint(deadline)}* FROM ths_flash "
+            "WHERE date = ? AND create_time < ? ORDER BY create_time ASC LIMIT ?",
             (date_str, end_ts, MAX_FLASH_PER_DAY),
         )
         return [_row_to_item(r) for r in cur.fetchall()]
@@ -727,15 +780,16 @@ def search(keyword: str, limit: int = 100, db_path: Optional[str] = None) -> lis
 
     SECURITY/DoS: limit hard-capped at MAX_SEARCH_LIMIT 即便 caller 传更大。"""
     safe_limit = max(1, min(int(limit), MAX_SEARCH_LIMIT))
+    deadline = _start_news_flash_deadline(db_path)
     from core.new_read import search_news_flash as _nr
-    hit = _try_new(db_path, _nr, keyword, safe_limit)
+    hit = _try_new(db_path, _nr, keyword, safe_limit, deadline=deadline)
     if hit is not None:
         return hit
-    conn = get_connection(db_path)
+    conn = _news_flash_connection(db_path, deadline)
     try:
         pattern = f"%{keyword}%"
         cur = conn.execute(
-            """SELECT * FROM ths_flash
+            f"""SELECT {_news_select_hint(deadline)}* FROM ths_flash
                WHERE title LIKE ? OR summary LIKE ?
                ORDER BY create_time DESC LIMIT ?""",
             (pattern, pattern, safe_limit),
@@ -748,14 +802,16 @@ def search(keyword: str, limit: int = 100, db_path: Optional[str] = None) -> lis
 def get_latest(limit: int = 20, db_path: Optional[str] = None) -> list[dict]:
     """最新 N 条快讯，按 create_time 降序。"""
     limit = max(1, min(limit, MAX_SEARCH_LIMIT))
+    deadline = _start_news_flash_deadline(db_path)
     from core.new_read import get_news_flash_latest as _nr
-    hit = _try_new(db_path, _nr, limit)
+    hit = _try_new(db_path, _nr, limit, deadline=deadline)
     if hit is not None:
         return hit
-    conn = get_connection(db_path)
+    conn = _news_flash_connection(db_path, deadline)
     try:
         cur = conn.execute(
-            "SELECT * FROM ths_flash ORDER BY create_time DESC LIMIT ?",
+            f"SELECT {_news_select_hint(deadline)}* FROM ths_flash "
+            "ORDER BY create_time DESC LIMIT ?",
             (limit,),
         )
         return [_row_to_item(r) for r in cur.fetchall()]
@@ -765,13 +821,17 @@ def get_latest(limit: int = 20, db_path: Optional[str] = None) -> list[dict]:
 
 def get_by_id(flash_id: int, db_path: Optional[str] = None) -> Optional[dict]:
     """按 id 查询单条快讯。"""
+    deadline = _start_news_flash_deadline(db_path)
     from core.new_read import get_news_flash_by_id as _nr
-    hit = _try_new(db_path, _nr, flash_id)
+    hit = _try_new(db_path, _nr, flash_id, deadline=deadline)
     if hit is not None:
         return hit
-    conn = get_connection(db_path)
+    conn = _news_flash_connection(db_path, deadline)
     try:
-        cur = conn.execute("SELECT * FROM ths_flash WHERE id = ?", (flash_id,))
+        cur = conn.execute(
+            f"SELECT {_news_select_hint(deadline)}* FROM ths_flash WHERE id = ?",
+            (flash_id,),
+        )
         row = cur.fetchone()
         return _row_to_item(row) if row else None
     finally:
@@ -780,13 +840,17 @@ def get_by_id(flash_id: int, db_path: Optional[str] = None) -> Optional[dict]:
 
 def count_by_date(date_str: str, db_path: Optional[str] = None) -> int:
     """某日快讯条数。"""
+    deadline = _start_news_flash_deadline(db_path)
     from core.new_read import count_news_flash_by_date as _nr
-    hit = _try_new(db_path, _nr, date_str)
+    hit = _try_new(db_path, _nr, date_str, deadline=deadline)
     if hit is not None:
         return hit
-    conn = get_connection(db_path)
+    conn = _news_flash_connection(db_path, deadline)
     try:
-        cur = conn.execute("SELECT COUNT(*) FROM ths_flash WHERE date = ?", (date_str,))
+        cur = conn.execute(
+            f"SELECT {_news_select_hint(deadline)}COUNT(*) FROM ths_flash WHERE date = ?",
+            (date_str,),
+        )
         return cur.fetchone()[0]
     finally:
         conn.close()
@@ -794,14 +858,16 @@ def count_by_date(date_str: str, db_path: Optional[str] = None) -> int:
 
 def list_dates(db_path: Optional[str] = None) -> list[str]:
     """已有数据的日期列表，降序。"""
+    deadline = _start_news_flash_deadline(db_path)
     from core.new_read import list_news_flash_dates as _nr
-    hit = _try_new(db_path, _nr)
+    hit = _try_new(db_path, _nr, deadline=deadline)
     if hit is not None:
         return hit
-    conn = get_connection(db_path)
+    conn = _news_flash_connection(db_path, deadline)
     try:
         cur = conn.execute(
-            "SELECT DISTINCT date FROM ths_flash ORDER BY date DESC"
+            f"SELECT {_news_select_hint(deadline)}DISTINCT date "
+            "FROM ths_flash ORDER BY date DESC"
         )
         return [r[0] for r in cur.fetchall()]
     finally:

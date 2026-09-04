@@ -14,6 +14,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from core.db import get_connection
+from core.db_connection import get_connection_pool_status
 from core._runtime_state import startup_status
 
 router = APIRouter(tags=["system"])
@@ -320,9 +321,8 @@ def health_check():
     }
     db_error = None
     try:
-        conn = get_connection()
-        conn.execute("SELECT 1").fetchone()
-        conn.close()
+        with get_connection() as conn:
+            conn.execute("SELECT 1").fetchone()
         checks["database"] = True
     except Exception as e:
         db_error = str(e)
@@ -332,6 +332,7 @@ def health_check():
         "status": "ok" if healthy else "degraded",
         "started_at": startup_status.get("started_at"),
         "checks": checks,
+        "database_pool": get_connection_pool_status(),
         "startup_errors": startup_status.get("errors") or [],
     }
     if db_error:
@@ -363,6 +364,7 @@ def health_dashboard():
         "status": "ok" if startup_status.get("ok") else "degraded",
         "started_at": started_at,
         "uptime_seconds": uptime_seconds,
+        "database_pool": get_connection_pool_status(),
         "startup_errors": startup_status.get("errors") or [],
     }
 

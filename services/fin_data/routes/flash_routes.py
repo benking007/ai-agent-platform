@@ -13,6 +13,7 @@
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from core._error_utils import safe_error
 from core.db import (
     count_by_date,
     get_by_id,
@@ -23,8 +24,13 @@ from core.db import (
     list_premarket,
     search,
 )
+from core.db_connection import DatabaseUnavailableError
 
 router = APIRouter(tags=["flash"])
+
+
+def _database_unavailable(exc: DatabaseUnavailableError) -> JSONResponse:
+    return safe_error("database_unavailable", exc, status=503)
 
 
 @router.get("/flash", deprecated=True)
@@ -33,19 +39,25 @@ def api_list_by_date(
     start: str | None = Query(None, description="起始日期（与 end 一起用）"),
     end: str | None = Query(None, description="结束日期"),
 ):
-    if date:
-        items = list_by_date(date)
-        return {"date": date, "count": len(items), "items": items}
-    if start and end:
-        try:
+    try:
+        if date:
+            items = list_by_date(date)
+            return {"date": date, "count": len(items), "items": items}
+        if start and end:
             items = list_by_date_range(start, end)
-        except ValueError as e:
-            # db.list_by_date_range 在窗口 > MAX_FLASH_RANGE_DAYS 时抛
-            # ValueError 防 DoS——把它转成 400 让用户知道窗口超限。
-            return JSONResponse(status_code=400, content={
-                "error": "invalid_request", "message": str(e)[:200],
-            })
-        return {"start": start, "end": end, "count": len(items), "items": items}
+            return {"start": start, "end": end, "count": len(items), "items": items}
+    except DatabaseUnavailableError as exc:
+        return _database_unavailable(exc)
+    except ValueError as e:
+        # db.list_by_date_range 在窗口 > MAX_FLASH_RANGE_DAYS 时抛
+        # ValueError 防 DoS——把它转成 400 让用户知道窗口超限。
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": "invalid_request",
+                "message": str(e)[:200],
+            },
+        )
     return JSONResponse(
         status_code=400,
         content={"error": "请提供 date 或 (start, end)"},
@@ -54,7 +66,10 @@ def api_list_by_date(
 
 @router.get("/flash/premarket", deprecated=True)
 def api_premarket(date: str = Query(..., description="日期 YYYY-MM-DD")):
-    items = list_premarket(date)
+    try:
+        items = list_premarket(date)
+    except DatabaseUnavailableError as exc:
+        return _database_unavailable(exc)
     return {"date": date, "premarket_count": len(items), "items": items}
 
 
@@ -63,31 +78,48 @@ def api_search(
     q: str = Query(..., description="关键词"),
     limit: int = Query(100, ge=1, le=500),
 ):
-    items = search(q, limit=limit)
+    try:
+        items = search(q, limit=limit)
+    except DatabaseUnavailableError as exc:
+        return _database_unavailable(exc)
     return {"keyword": q, "count": len(items), "items": items}
 
 
 @router.get("/flash/latest", deprecated=True)
 def api_latest(limit: int = Query(20, ge=1, le=200)):
-    items = get_latest(limit=limit)
+    try:
+        items = get_latest(limit=limit)
+    except DatabaseUnavailableError as exc:
+        return _database_unavailable(exc)
     return {"count": len(items), "items": items}
 
 
 @router.get("/flash/{flash_id:int}", deprecated=True)
 def api_get_by_id(flash_id: int):
-    item = get_by_id(flash_id)
+    try:
+        item = get_by_id(flash_id)
+    except DatabaseUnavailableError as exc:
+        return _database_unavailable(exc)
     if item is None:
-        return JSONResponse(status_code=404, content={"error": "not_found", "id": flash_id})
+        return JSONResponse(
+            status_code=404, content={"error": "not_found", "id": flash_id}
+        )
     return item
 
 
 @router.get("/flash/meta/dates", deprecated=True)
 def api_dates():
-    dates = list_dates()
+    try:
+        dates = list_dates()
+    except DatabaseUnavailableError as exc:
+        return _database_unavailable(exc)
     return {"dates": dates, "count": len(dates)}
 
 
 @router.get("/flash/meta/count", deprecated=True)
 def api_count_by_date(date: str = Query(..., description="日期 YYYY-MM-DD")):
-    n = count_by_date(date)
+    try:
+        n = count_by_date(date)
+    except DatabaseUnavailableError as exc:
+        return _database_unavailable(exc)
     return {"date": date, "count": n}

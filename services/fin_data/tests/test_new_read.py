@@ -1,8 +1,15 @@
 """new_read 列兼容与回退门闩（不连生产 MySQL）。"""
 
+import json
+import time
 from datetime import date, datetime
 
+import pytest
+
+from core import db as db_module
+from core import new_read
 from core.db import _take_new_unless_cliff
+from core.db_connection import PoolExhaustedError
 from core.new_read import (
     _flash_item,
     _iso_date,
@@ -36,6 +43,77 @@ def test_try_new_skips_when_db_path_set():
 
     assert try_new("/tmp/x.db", boom) is None
     assert called["n"] == 0
+
+
+def test_try_new_propagates_pool_exhaustion(monkeypatch):
+    monkeypatch.setattr(new_read, "prefer_new", lambda _db_path: True)
+
+    def exhausted():
+        raise PoolExhaustedError("pool exhausted")
+
+    with pytest.raises(PoolExhaustedError, match="pool exhausted"):
+        try_new(None, exhausted)
+
+
+def test_flash_search_does_not_retry_old_table_after_pool_exhaustion(monkeypatch):
+    monkeypatch.setattr(new_read, "prefer_new", lambda _db_path: True)
+
+    def exhausted(*_args, **_kwargs):
+        raise PoolExhaustedError("pool exhausted")
+
+    fallback_called = False
+
+    def forbidden_fallback(*_args, **_kwargs):
+        nonlocal fallback_called
+        fallback_called = True
+        raise AssertionError("legacy table fallback must not run")
+
+    monkeypatch.setattr(new_read, "search_news_flash", exhausted)
+    monkeypatch.setattr(db_module, "_news_flash_connection", forbidden_fallback)
+
+    with pytest.raises(PoolExhaustedError, match="pool exhausted"):
+        db_module.search("黄金")
+    assert fallback_called is False
+
+
+def test_news_connection_uses_short_checkout_and_shared_budget(monkeypatch):
+    captured = {}
+
+    def fake_get_connection(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(new_read, "is_mysql", lambda: True)
+    monkeypatch.setattr(new_read, "get_connection", fake_get_connection)
+
+    new_read._conn(
+        deadline=time.monotonic() + new_read.NEWS_FLASH_QUERY_TIMEOUT_SECONDS
+    )
+
+    assert 1 <= captured["checkout_timeout"] <= 2
+    assert 1 <= captured["connect_timeout"] <= 2
+    assert 1 <= captured["read_timeout"] <= 5
+
+
+def test_source_and_legacy_flash_routes_map_pool_exhaustion_to_503(monkeypatch):
+    from routes import api_routes, flash_routes
+
+    def exhausted(*_args, **_kwargs):
+        raise PoolExhaustedError("pool exhausted")
+
+    monkeypatch.setattr(
+        api_routes,
+        "get_source_handlers",
+        lambda _source_id: {"search": exhausted},
+    )
+    source_response = api_routes.api_source_search("ths_flash", q="黄金", limit=10)
+    assert source_response.status_code == 503
+    assert json.loads(source_response.body)["error"] == "database_unavailable"
+
+    monkeypatch.setattr(flash_routes, "search", exhausted)
+    legacy_response = flash_routes.api_search(q="黄金", limit=10)
+    assert legacy_response.status_code == 503
+    assert json.loads(legacy_response.body)["error"] == "database_unavailable"
 
 
 def test_iso_date_normalizes_date_objects():

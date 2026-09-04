@@ -121,6 +121,87 @@ def test_pool_enforces_connection_limit(install_mock_pool):
     assert pool.idle_count == 2
 
 
+def test_pool_exhaustion_is_typed_and_exposes_wait_metrics(install_mock_pool):
+    pool, _, _ = install_mock_pool(max_size=1, checkout_timeout=1)
+    first = _checkout()
+
+    with pytest.raises(db_connection.PoolExhaustedError, match="checked_out=1"):
+        db_connection.get_connection(
+            checkout_timeout=0.01,
+            connect_timeout=PROFILE[0],
+            read_timeout=PROFILE[1],
+            write_timeout=PROFILE[2],
+        )
+
+    status = pool.status()
+    assert status["total"] == 1
+    assert status["idle"] == 0
+    assert status["checked_out"] == 1
+    assert status["checkout_wait"] == 0
+    assert status["checkout_wait_count"] == 1
+    assert status["checkout_timeout_count"] == 1
+    assert status["checkout_wait_seconds"] > 0
+    first.close()
+
+
+def test_data_board_releases_metadata_and_failed_worker_leases(monkeypatch):
+    from composite_routes import data_board
+
+    leases = []
+
+    class Cursor:
+        def __init__(self, *, fail: bool) -> None:
+            self.fail = fail
+            self.sql = ""
+
+        def execute(self, sql, _params=None):
+            self.sql = sql
+            if self.fail and "SELECT MAX" in sql:
+                raise RuntimeError("query failed")
+
+        def fetchall(self):
+            if self.sql == "SHOW TABLES":
+                return [{"table": "demo_table"}]
+            return [{"t": "demo_table", "r": 1}]
+
+        def fetchone(self):
+            return {"d": None}
+
+    class Lease:
+        def __init__(self, *, fail: bool) -> None:
+            self.closed = False
+            self._cursor = Cursor(fail=fail)
+
+        def cursor(self):
+            return self._cursor
+
+        def close(self):
+            self.closed = True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            self.close()
+
+    def fake_get_connection():
+        if leases:
+            assert leases[0].closed is True
+        lease = Lease(fail=bool(leases))
+        leases.append(lease)
+        return lease
+
+    monkeypatch.setattr(data_board, "get_connection", fake_get_connection)
+    monkeypatch.setattr(
+        data_board, "_time_col_hint", lambda _table, _conn: "trade_date"
+    )
+
+    data_board._tables_section(benchmark=None)
+
+    assert len(leases) == 2
+    assert all(lease.closed for lease in leases)
+
+
 def test_context_exception_returns_connection_and_broken_connection_is_rebuilt(
     install_mock_pool,
 ):
