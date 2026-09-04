@@ -303,6 +303,75 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         self.root_patch.stop()
         self.temp.cleanup()
 
+    async def test_report_harness_can_request_readonly_data_and_audits_result(self):
+        parent = self.child.parents[2]
+        captured: list[dict] = []
+        calls = {"value": 0}
+
+        async def tool_then_report(_backend, _messages, **kwargs):
+            captured.append(kwargs)
+            calls["value"] += 1
+            if calls["value"] == 1:
+                response = _tool_response()
+                response["tool_calls"][0]["function"] = {
+                    "name": "data_index_search",
+                    "arguments": json.dumps({"query": "恒生电子均线"}),
+                }
+                return response
+            return {
+                "content": "# 恒生电子均线监控\n\n## 结论\n\n当前材料支持明确判断。",
+                "usage": {"input_tokens": 4, "output_tokens": 3},
+                "finish_reason": "stop",
+                "tool_calls": None,
+            }
+
+        context = {
+            "_run_workspace": str(parent),
+            "_parent_run_workspace": str(parent),
+            "_automation_config": {"tool_groups": {"general_data_web": True}},
+            "user_id": 7,
+            "task_id": 42,
+            "run_id": 99,
+        }
+        handler = AsyncMock(return_value=('{"matches":[{"path":"/quote"}]}', "🔎"))
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=tool_then_report),
+            patch("app.agent_runtime._run_handler", new=handler),
+            patch(
+                "app.agent_runtime.register_user_data_mcp",
+                new=AsyncMock(return_value=True),
+            ),
+            patch(
+                "app.agent_runtime.register_ifund_mcp",
+                new=AsyncMock(return_value=True),
+            ),
+            patch("app.points.get_balance", return_value=100),
+        ):
+            result = await run_agent(
+                "flash",
+                "把已验收材料写成最终报告",
+                role="automation_parent",
+                mode="synthesis",
+                max_iter=4,
+                max_tokens=4096,
+                tools_allowlist=["data_index_search", "memory_save"],
+                context=context,
+            )
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.tool_calls, ["data_index_search"])
+        handler.assert_awaited_once()
+        mounted = {item["function"]["name"] for item in captured[0].get("tools") or []}
+        self.assertIn("data_index_search", mounted)
+        self.assertNotIn("memory_save", mounted)
+        manifest = json.loads((parent / "manifest.json").read_text(encoding="utf-8"))
+        supplement_paths = [
+            item.get("path") for item in manifest["files"].get("derived", [])
+        ]
+        self.assertIn(
+            "derived/tool_outputs/0001_data_index_search.json", supplement_paths
+        )
+
     async def test_stop_signal_finishes_current_llm_round_without_new_tool_call(self):
         stop = threading.Event()
         captured: list[dict] = []

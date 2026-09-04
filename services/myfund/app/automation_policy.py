@@ -110,10 +110,24 @@ AUTOMATION_EXECUTOR_TOOLS = AUTOMATION_PROMPT_FETCH_TOOLS
 # 兼容旧调用：不再表示「空白润色名单」。
 HARNESS_POLISH_TOOLS = AUTOMATION_PROMPT_FETCH_TOOLS
 
-# Parent control calls never fetch data.  Review/synthesis may only request a
-# schema-validated child result from the run-isolation domain.
+# Parent control calls never fetch data.  The final report writer is different:
+# it runs as a read-only harness over the accepted child material and may fetch
+# a missing presentation/decision datum without scheduling another child.
 AUTOMATION_PARENT_PLAN_TOOLS: tuple[str, ...] = ()
 AUTOMATION_PARENT_RESULT_TOOLS = ("read_child_result",)
+
+
+def report_writer_tools_for(
+    tool_groups: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Return the read-only tool surface mounted for final report writing.
+
+    ``read_child_result`` exposes only schema/hash-validated terminal results;
+    the remaining tools are the same DB-filtered read surface available to an
+    automation child.  Mutation and interaction tools stay denied by both this
+    policy and the runtime allowlist boundary.
+    """
+    return list(dict.fromkeys(("read_child_result", *child_tools_for(tool_groups))))
 
 # Worker surface is deliberately smaller than the legacy executor surface.  It
 # keeps run-local reads plus the high-signal structured sources, and excludes

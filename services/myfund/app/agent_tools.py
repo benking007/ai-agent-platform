@@ -173,7 +173,7 @@ def bind_tool_context_args(
     role = str(ctx.get("_agent_role") or "").strip().lower()
     if role:
         args["_agent_role"] = role
-    if role in {"automation_child", "executor"}:
+    if role in {"automation_child", "automation_parent", "executor"}:
         automation_config = ctx.get("_automation_config")
         if isinstance(automation_config, dict):
             tool_groups = automation_config.get("tool_groups")

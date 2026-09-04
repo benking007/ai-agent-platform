@@ -81,6 +81,7 @@ def _empty_task_draft() -> dict:
             # task-specific and therefore must retain its provenance.
             "skeleton": [],
             "template": _sourced(),
+            "style": _sourced(),
         },
         "data_requirements": [],
         "parameters": [],
@@ -363,6 +364,21 @@ def _normalize_task_draft(
         draft["output_contract"]["template"] = _normalize_source_fields(
             template_value,
             "output_contract.template",
+            unresolved,
+            value_type=str,
+        )
+    style_value = output_contract.get("style")
+    if style_value is None:
+        style_value = output_contract.get("tone")
+    has_style_value = (
+        style_value.get("value") is not None
+        if isinstance(style_value, Mapping)
+        else style_value is not None
+    )
+    if has_style_value:
+        draft["output_contract"]["style"] = _normalize_source_fields(
+            style_value,
+            "output_contract.style",
             unresolved,
             value_type=str,
         )
@@ -688,6 +704,11 @@ def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
             draft["output_contract"]["template"] = _sourced(
                 str(direct_template)[:6000], dimension_source, 1.0
             )
+        direct_style = _value(direct_output.get("style") or direct_output.get("tone"))
+        if direct_style:
+            draft["output_contract"]["style"] = _sourced(
+                str(direct_style)[:1000], dimension_source, 1.0
+            )
     template_hint = str(req.get("template_prompt") or "").strip()
     if template_hint:
         draft["data_requirements"].insert(
@@ -780,9 +801,15 @@ def _custom_output_preferences(
     template_source = (
         template_node.get("source") if isinstance(template_node, Mapping) else None
     )
+    style_node = output.get("style")
+    style = str(_value(style_node, "") or "").strip()[:1000]
+    style_source = (
+        style_node.get("source") if isinstance(style_node, Mapping) else None
+    )
     custom = bool(
         skeleton
         or (template and template_source != "system_default")
+        or (style and style_source != "system_default")
         or (format_value.lower() != "markdown" and format_source != "system_default")
     )
 
@@ -806,13 +833,23 @@ def _custom_output_preferences(
         if direct_template:
             template = str(direct_template).strip()[:6000]
             custom = True
-        if direct.get("customized") is False and not skeleton and not template:
+        direct_style = _value(direct.get("style") or direct.get("tone"))
+        if direct_style:
+            style = str(direct_style).strip()[:1000]
+            custom = True
+        if (
+            direct.get("customized") is False
+            and not skeleton
+            and not template
+            and not style
+        ):
             custom = False
     return {
         "customized": custom,
         "format": format_value or "markdown",
         "skeleton": skeleton,
         "template": template,
+        "style": style,
     }
 
 
@@ -839,20 +876,22 @@ def _reporting_markdown(
                     "```",
                 ]
             )
+        if preferences["style"]:
+            lines.append(f"- **文体/语气**：{preferences['style']}")
     else:
         lines.append(
             "默认采用研报式叙述：以任务分析目标/问题为主线，结论先行，自然行文；"
-            "没有固定四段骨架，也不要为了形式完整而补空章节。"
+            "没有固定四段骨架，由撰写者按内容需要选择小标题、表格与清单，也不要为了形式完整而补空章节。"
         )
     lines.extend(
         [
-            "- 报告以任务分析目标/问题为主线组织：先说明要回答什么目标或问题，再按目标逐项给结论；目标之外的旁支不铺陈。",
-            "- 开头用一两句白话直接给核心结论（像给决策者汇报），随后正文自然叙述；不套数字编号分节、不套固定章节名。",
+            "- 报告以任务分析目标为主线，直接回答目标并自然覆盖必须回答的维度；不复述『要回答的问题』，目标之外的旁支不铺陈。",
+            "- 使用清楚的报告标题，开头用一两句白话直接给核心结论（像给决策者汇报）；随后按读者理解顺序展开，小标题、表格与清单按内容需要使用。",
             "- 事实与推断用自然语言区分，不逐句加括号标签：事实写“据 X 公告/数据/口径，时间……”；推断写“目前缺 X 数据，此为推断”；无法确认的写“尚不确定”；置信度只在关键判断出现一次。",
             "- 数据缺口在相关结论处一句话披露，不强制专章；不得由缺失数据推出无变化、无风险或未触发。",
-            "- 数字只用于支持判断，不堆指标、表格或无意义小数位。",
+            "- 数字只用于支持判断，不堆指标或无意义小数位；关键数值适合对照时用紧凑表格。",
             "- 证据用自然语言点出出处；正文不得出现 child_xx、evidence 文件名等审计字段。",
-            "- 反模式（不要这样写，仅示例）：①每段结尾括号标签“（事实，置信度中低）”；②固定数字章节“数据缺口与结论边界/改变判断所需的新证据/总体置信度声明”；③表格列“证据归属｜child_02，evidence: 0004_news.json”；④通篇“→ 因此”推导句。",
+            "- 反模式（不要这样写，仅示例）：①复述『本次要回答的问题』；②每段都是『粗体标签：一整段』；③每段结尾括号标签“（事实，置信度中低）”；④表格列“证据归属｜child_02”；⑤通篇“→ 因此”推导句。",
         ]
     )
     return "\n".join(lines)
@@ -988,6 +1027,8 @@ def task_draft_metadata(draft: Mapping[str, Any]) -> dict[str, Any]:
             plain_output["skeleton"] = output["skeleton"]
         if output["template"]:
             plain_output["template"] = output["template"]
+        if output["style"]:
+            plain_output["style"] = output["style"]
     return {
         "creator_task_draft": payload,
         "required_dimensions": _dimension_values(dimensions.get("required")),

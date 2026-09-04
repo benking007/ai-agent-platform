@@ -262,6 +262,7 @@ class GenerateTaskPromptTests(unittest.TestCase):
                     "format": "markdown",
                     "skeleton": ["一分钟结论", "触发卡片", "反例清单"],
                     "template": "# 盘中雷达\n> 信号：{{signal}}",
+                    "style": "像基金经理晨会，简洁但不省略风险",
                 },
             }
         )
@@ -270,6 +271,7 @@ class GenerateTaskPromptTests(unittest.TestCase):
         self.assertIn("## 汇报指引", prompt)
         self.assertIn("一分钟结论 → 触发卡片 → 反例清单", prompt)
         self.assertIn("# 盘中雷达", prompt)
+        self.assertIn("像基金经理晨会，简洁但不省略风险", prompt)
         self.assertNotIn("没有固定四段骨架", prompt)
 
     def test_no_custom_output_uses_loose_default_without_legacy_skeleton(self):

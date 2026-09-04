@@ -59,8 +59,8 @@ _LEADING_PROCESS_RE = re.compile(
     r"^(?:"
     r"The\s+manifest\b|Let\s+me\b|I\s+have\s+all\s+the\s+data\b|"
     r"Now\s+I\b|I\s+(?:will|need|can|have\s+enough)\b|"
-    r"让我|现在我|接下来我|下面我|"
-    r"我(?:已经|已|先|会|将|需要|拿到|获取到|获得了)"
+    r"数据已确认|让我|现在(?:我|开始|撰写|生成|整理)|接下来我|下面我|"
+    r"我(?:已经|已|先|会|将|需要|拿到|获取到|获得了|注意|核对)"
     r")",
     re.I,
 )
@@ -112,6 +112,15 @@ def _strip_leading_process_text(
             continue
         break
     if line_count:
+        # Models often put a horizontal rule between process narration and the
+        # requested Markdown document.  Once process text was removed, that
+        # separator is framing rather than report content.
+        if line_count < len(lines) and re.fullmatch(
+            r"(?:-{3,}|\*{3,}|_{3,})", lines[line_count].strip()
+        ):
+            line_count += 1
+            while line_count < len(lines) and not lines[line_count].strip():
+                line_count += 1
         line_candidate = "\n".join(lines[line_count:]).lstrip()
         if line_candidate and _is_valid_report(line_candidate, task_type):
             return line_candidate

@@ -33,6 +33,7 @@ from app.automation_orchestrator import (
     _normalize_assignment,
     _normalize_child_payload,
     _register_child_file,
+    _report_harness_materials,
     _write_child_result,
     collect_existing_child_results,
     constrain_verdict,
@@ -258,7 +259,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(criteria, ["明确回答关注区间是否命中"])
         self.assertNotIn("这不是完成判据", criteria)
         self.assertTrue(
-            any("逐项回答 required dimensions" in item for item in instructions)
+            any("自然覆盖全部 required dimensions" in item for item in instructions)
         )
         self.assertTrue(any("为主线" in item for item in instructions))
         self.assertIn("任务自定义章节及顺序：结论 → 证据", instructions)
@@ -285,7 +286,7 @@ class OrchestratorTests(unittest.TestCase):
         )
         direct_instructions = _compile_report_instructions(task, {}, "plain prompt")
         self.assertIn(
-            "逐项回答 required dimensions：方向如何？；该观察还是介入？",
+            "正文须自然覆盖全部 required dimensions：方向如何？；该观察还是介入？",
             direct_instructions,
         )
         self.assertIn(
@@ -299,6 +300,7 @@ class OrchestratorTests(unittest.TestCase):
                 "format": "markdown",
                 "skeleton": ["雷达结论", "候选卡片", "淘汰原因"],
                 "template": "# 低位雷达\n> 最强候选：{{name}}",
+                "style": "像基金经理晨会，简洁但不省略风险",
             }
         }
         contract = _compile_output_contract(custom, {}, "plain prompt")
@@ -306,6 +308,10 @@ class OrchestratorTests(unittest.TestCase):
         self.assertTrue(contract["customized"])
         self.assertEqual(contract["skeleton"], ["雷达结论", "候选卡片", "淘汰原因"])
         self.assertIn("任务自定义 Markdown 模板或样例", "\n".join(instructions))
+        self.assertIn(
+            "任务自定义文体：像基金经理晨会，简洁但不省略风险",
+            instructions,
+        )
         custom_report = _emergency_report(
             [],
             [],
@@ -376,6 +382,61 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn("**最近五日方向如何？**：已覆盖", report)
         self.assertIn("**该观察还是介入？**：尚不确定", report)
         self.assertIn("缺少可验证的风险收益阈值 → 因此该项结论不能确认", report)
+
+    def test_report_harness_keeps_full_accepted_material_and_evidence_reference(self):
+        result = self._result(round_no=1, child_no=1, status="success")
+        marker = "完整材料末尾"
+        result["summary"] = "材" * 2_500 + marker
+
+        materials, evidence = _report_harness_materials([result], run_root=self.root)
+
+        accepted = materials[0]["accepted_result"]
+        self.assertTrue(accepted["summary"].endswith(marker))
+        self.assertEqual(accepted["facts"][0]["evidence_locator"], "/data/value")
+        self.assertEqual(
+            evidence[0]["run_path"],
+            "children/round_01/child_01/derived/tool_outputs/quote.json",
+        )
+        self.assertNotIn("runtime", accepted)
+        self.assertNotIn("_child_root", accepted)
+
+    def test_report_harness_rejects_audit_path_leak_before_publish(self):
+        result = self._result(round_no=1, child_no=1, status="success")
+        modes: list[str] = []
+
+        async def fake_invoke(_prompt, **kwargs):
+            modes.append(str(kwargs.get("mode") or kwargs.get("role") or ""))
+            if kwargs.get("mode") == "synthesis":
+                answer = "# 报告\n\n结论来自 child_01/derived/result.json。"
+            else:
+                answer = "# 指标报告\n\n## 结论\n\n当前指标为 10 元。"
+            return {
+                "ok": True,
+                "answer": answer,
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+                "model": "m1",
+            }
+
+        finalized = asyncio.run(
+            force_finalize(
+                usable_results=[result],
+                unresolved_gaps=[],
+                conflicts=[],
+                invoke=fake_invoke,
+                user_id=1,
+                context={"_run_workspace": str(self.root)},
+                deadline_monotonic=time.monotonic() + 10,
+                usage=UsageAccumulator(),
+                reason="accepted",
+                original_task_goal="输出指标报告",
+                required_dimensions=["metric"],
+            )
+        )
+
+        self.assertEqual(modes, ["synthesis", "distill"])
+        self.assertEqual(finalized["method"], "distill")
+        self.assertNotIn("child_01", finalized["report"])
+        self.assertNotIn("result.json", finalized["report"])
 
     def test_defaults_validation_and_stored_600_compatibility(self):
         defaults = AutomationEngineConfig.defaults()
@@ -502,20 +563,35 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(active["maximum"], 2)
         self.assertEqual(parent_calls[0], ("plan", []))
         self.assertIn(("verdict", ["read_child_result"]), parent_calls)
-        self.assertIn(("synthesis", []), parent_calls)
+        synthesis_call = next(call for call in parent_calls if call[0] == "synthesis")
+        for tool_name in (
+            "read_run_file",
+            "read_child_result",
+            "data_index_search",
+            "fin_data_query",
+        ):
+            self.assertIn(tool_name, synthesis_call[1])
         self.assertEqual(len(synthesis_prompts), 1)
         synthesis_prompt = synthesis_prompts[0]
+        self.assertIn("# 最终报告撰写 harness", synthesis_prompt)
+        self.assertIn('"mode": "report_harness"', synthesis_prompt)
         self.assertIn("## 原始任务提示词（Markdown）", synthesis_prompt)
         self.assertIn("\nreport\n", synthesis_prompt)
         self.assertIn("覆盖两个独立子任务", synthesis_prompt)
         self.assertNotIn("按完成标准逐项说明", synthesis_prompt)
-        self.assertNotIn("round_01/child_01/derived/result.json", synthesis_prompt)
-        self.assertNotIn("round_01/child_02/derived/result.json", synthesis_prompt)
+        self.assertIn("round_01/child_01/derived/result.json", synthesis_prompt)
+        self.assertIn("round_01/child_02/derived/result.json", synthesis_prompt)
         self.assertIn('"accepted_child_materials"', synthesis_prompt)
-        self.assertNotIn('"child_id"', synthesis_prompt)
-        self.assertNotIn("evidence_path", synthesis_prompt)
+        self.assertIn('"child_id"', synthesis_prompt)
+        self.assertIn("evidence_path", synthesis_prompt)
+        self.assertIn("evidence_locator", synthesis_prompt)
+        self.assertIn(
+            "children/round_01/child_01/derived/tool_outputs/quote.json",
+            synthesis_prompt,
+        )
         self.assertNotIn("raw_output", synthesis_prompt)
         self.assertNotIn("checkpoint", synthesis_prompt)
+        self.assertEqual(out["orchestration"]["finalization_method"], "harness_llm")
         self.assertTrue(child_contexts)
         self.assertTrue(
             all(ctx["_automation_task_prompt"] == "report" for ctx in child_contexts)

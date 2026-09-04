@@ -188,6 +188,23 @@ class ReportCleanupTests(unittest.TestCase):
         self.assertIn("正文后段保留 Let me", cleaned)
         self.assertTrue(_is_valid_report(cleaned))
 
+    def test_strips_report_harness_process_preamble_and_separator(self):
+        raw = (
+            "数据已确认。我核对关键数值，材料足以成稿。\n\n"
+            "我注意到历史窗口仍有一个数据缺口。\n\n"
+            "现在撰写报告。\n\n"
+            "---\n\n"
+            "# 恒生电子均线信号监控报告\n\n"
+            "**核心结论：卖出信号已触发。**\n"
+        )
+
+        cleaned = _strip_leading_process_text(raw)
+
+        self.assertTrue(cleaned.startswith("# 恒生电子均线信号监控报告"))
+        self.assertNotIn("数据已确认", cleaned)
+        self.assertNotIn("现在撰写报告", cleaned)
+        self.assertTrue(_is_valid_report(cleaned))
+
     def test_cron_everyday_and_weekday(self):
         everyday = {"schedule_type": "cron", "schedule_value": "30 8 * * *"}
         now = datetime(2026, 8, 27, 9, 0, 0)  # Thursday

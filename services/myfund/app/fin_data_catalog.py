@@ -525,7 +525,7 @@ def endpoint_policy_error(
             "hint": "仅可使用 fin_data_catalog 列出的 GET 端点。",
         }
     role = str(automation_role or "").strip().lower()
-    if role not in {"automation_child", "executor"}:
+    if role not in {"automation_child", "automation_parent", "executor"}:
         return None
     required = ["general_data_web", *(record.get("automation_groups") or [])]
     required = list(dict.fromkeys(str(name) for name in required))

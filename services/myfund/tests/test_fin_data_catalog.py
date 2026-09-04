@@ -370,10 +370,11 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         mocked.assert_not_awaited()
         self.assertEqual(json.loads(text)["error"], "fin_data_path_template_unresolved")
 
-    async def test_automation_child_and_executor_fail_closed_without_config(self):
+    async def test_automation_roles_fail_closed_without_config(self):
         path = "/api/v1/tushare/stock/quote/daily"
         contexts = (
             {"_agent_role": "automation_child"},
+            {"_agent_role": "automation_parent"},
             {
                 "_agent_role": "automation_child",
                 "_automation_config": {"tool_groups": None},

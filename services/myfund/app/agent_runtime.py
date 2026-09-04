@@ -34,7 +34,10 @@ from .agent_tools import (
     register_ifund_mcp,
     register_user_data_mcp,
 )
-from .automation_policy import AUTOMATION_CHILD_DENIED_TOOLS
+from .automation_policy import (
+    AUTOMATION_CHILD_DENIED_TOOLS,
+    report_writer_tools_for,
+)
 from .llm import LLMError, chat_completion
 
 logger = logging.getLogger(__name__)
@@ -2144,10 +2147,21 @@ async def run_agent(
         _unbind_agent_task(context, None)
         return failed
 
+    parent_stage = str(mode or "plan").strip().lower()
     if role_key == "automation_parent":
-        parent_stage = str(mode or "plan").strip().lower()
         if parent_stage in {"plan", "planning", "decompose", ""}:
             tools_allowlist = []
+        elif parent_stage in {"synthesis", "synthesize", "summary", "finalize"}:
+            automation_values = (context or {}).get("_automation_config")
+            automation_values = (
+                automation_values if isinstance(automation_values, dict) else {}
+            )
+            allowed = report_writer_tools_for(automation_values.get("tool_groups"))
+            if tools_allowlist is None:
+                tools_allowlist = allowed
+            else:
+                requested = {str(name) for name in tools_allowlist}
+                tools_allowlist = [name for name in allowed if name in requested]
         elif tools_allowlist is None:
             tools_allowlist = ["read_child_result"]
         else:
@@ -3037,7 +3051,13 @@ async def run_agent(
                 message_result = _compact_series_json(result_text) or result_text
                 persistable = (
                     role_key in {"executor", "automation_child"}
-                    and (context or {}).get("_run_workspace")
+                    or (
+                        role_key == "automation_parent"
+                        and parent_stage
+                        in {"synthesis", "synthesize", "summary", "finalize"}
+                    )
+                ) and (
+                    (context or {}).get("_run_workspace")
                     and name not in {"read_run_file", "read_child_result"}
                 )
                 if role_key == "automation_child" and persistable:
@@ -3069,6 +3089,29 @@ async def run_agent(
                         else:
                             message_result = (
                                 f"{message_result}\n[证据已落盘] path={evidence_path}"
+                            )
+                elif role_key == "automation_parent" and persistable:
+                    # Report-harness supplements belong to this run's audit
+                    # trail even when small; the published report still uses
+                    # human-readable source names rather than these paths.
+                    tool_output_sequence += 1
+                    evidence_entry = _record_tool_result(
+                        result_text,
+                        name=name,
+                        sequence=tool_output_sequence,
+                        context=context,
+                    )
+                    if evidence_entry is not None:
+                        evidence_path = str(evidence_entry.get("path") or "")
+                        if len(result_text) > _tool_result_file_threshold(context):
+                            message_result = (
+                                f"[结果已落盘] path={evidence_path} "
+                                f"size={evidence_entry.get('size')} "
+                                f"预览: {result_text[:TOOL_RESULT_FILE_PREVIEW_CHARS]}"
+                            )
+                        else:
+                            message_result = (
+                                f"{message_result}\n[补充数据已落盘] path={evidence_path}"
                             )
                 elif persistable and len(result_text) > _tool_result_file_threshold(
                     context
