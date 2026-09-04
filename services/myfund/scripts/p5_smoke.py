@@ -21,7 +21,7 @@ from app.guides_files import GUIDES, GUIDES_DIR  # noqa: E402
 PROMPT = "帮我分析股票600570"
 GUIDE_TITLES = {
     "fund": "公募基金分析框架",
-    "stock": "股票分析框架",
+    "stock": "个股分析框架",
     "gold": "黄金/贵金属分析框架",
     "bond": "债券/利率分析框架",
     "macro": "宏观/经济分析框架",
