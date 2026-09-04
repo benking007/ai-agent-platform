@@ -3541,6 +3541,20 @@ html[data-theme='dark'] .logo-domain {
 .markdown-body td { color: var(--text-main); }
 .markdown-body img { max-width: 100%; height: auto; }
 
+/* Chat 内容流字号：正文 13px、标题 15px（限定 .chat-stream，不改全局 .markdown-body） */
+.chat-stream .markdown-body,
+.chat-stream .msg-body.markdown-body {
+  font-size: 13px;
+}
+.chat-stream .markdown-body h1,
+.chat-stream .markdown-body h2,
+.chat-stream .markdown-body h3,
+.chat-stream .markdown-body h4,
+.chat-stream .markdown-body h5,
+.chat-stream .markdown-body h6 {
+  font-size: 15px;
+}
+
 /* ---------- 应用侧栏：桌面收起窄条 + 手机抽屉（追加，不改现有类语义） ---------- */
 .sidebar {
   transition: width 0.2s ease;
