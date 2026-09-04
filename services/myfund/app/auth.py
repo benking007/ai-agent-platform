@@ -275,13 +275,16 @@ def verify_signed_file_qs(
 
 
 def get_file_user(request: Request) -> dict:
-    """Authorization: Bearer 优先；<img src> 仅短时 ?uid=&exp=&sig=&p=。"""
+    """文件鉴权：Bearer 优先，其次兼容 ``?token=``，最后尝试短时签名。"""
     auth = request.headers.get("Authorization", "")
     token = ""
     if auth.lower().startswith("bearer "):
         token = auth.split(" ", 1)[1].strip()
     if token:
         return _user_from_token(token)
+    query_token = (request.query_params.get("token") or "").strip()
+    if query_token:
+        return _user_from_token(query_token)
     uid = (request.query_params.get("uid") or "").strip()
     exp = (request.query_params.get("exp") or "").strip()
     sig = (request.query_params.get("sig") or "").strip()

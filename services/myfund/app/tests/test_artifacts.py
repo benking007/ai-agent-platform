@@ -65,7 +65,8 @@ class ArtifactsTests(unittest.TestCase):
                 "/api/auth/login",
                 json={"username": "art_owner", "password": "pass1234"},
             )
-        cls.headers_a = {"Authorization": f"Bearer {a.json()['token']}"}
+        cls.token_a = a.json()["token"]
+        cls.headers_a = {"Authorization": f"Bearer {cls.token_a}"}
         cls.user_a = cls.client.get("/api/user/me", headers=cls.headers_a).json()
         b = cls.client.post(
             "/api/auth/register",
@@ -90,6 +91,7 @@ class ArtifactsTests(unittest.TestCase):
         self.assertEqual(body["ext"], "md")
         self.assertEqual(body["name"], "日报.md")
         self.assertEqual(body["path"], "日报.md")
+        self.assertEqual(body["kind"], "automation")
         self.assertGreater(body["size"], 0)
         self.assertIn("created_at", body)
 
@@ -161,6 +163,8 @@ class ArtifactsTests(unittest.TestCase):
         node = next(n for n in payload["children"] if n["name"] == "only_a.md")
         self.assertEqual(node["type"], "file")
         self.assertEqual(node["path"], "only_a.md")
+        self.assertEqual(node["ext"], "md")
+        self.assertEqual(node["kind"], "automation")
         self.assertIn("mtime", node)
         self.assertIn("size", node)
 
@@ -171,8 +175,26 @@ class ArtifactsTests(unittest.TestCase):
         dirs = [n for n in tree_a["children"] if n["type"] == "dir"]
         self.assertTrue(dirs, tree_a)
         self.assertEqual(dirs[0]["name"], "reports")
+        self.assertIsNone(dirs[0]["ext"])
+        self.assertEqual(dirs[0]["kind"], "automation")
         child_names = [c["name"] for c in dirs[0]["children"]]
         self.assertIn("inner.md", child_names)
+
+        analyses = (
+            Path(_artifacts) / str(self.user_a["id"]) / "artifacts" / "analyses"
+        )
+        analyses.mkdir(parents=True, exist_ok=True)
+        (analyses / "analysis.md").write_text("# analysis\n", encoding="utf-8")
+        tree_a = self.client.get("/api/artifacts/tree", headers=self.headers_a).json()
+        analysis_dir = next(
+            n for n in tree_a["children"] if n["path"] == "analyses"
+        )
+        self.assertEqual(analysis_dir["kind"], "analysis")
+        analysis_node = next(
+            n for n in analysis_dir["children"] if n["name"] == "analysis.md"
+        )
+        self.assertEqual(analysis_node["ext"], "md")
+        self.assertEqual(analysis_node["kind"], "analysis")
 
         tree_b = self.client.get("/api/artifacts/tree", headers=self.headers_b)
         self.assertEqual(tree_b.status_code, 200, tree_b.text)
@@ -233,6 +255,57 @@ class ArtifactsTests(unittest.TestCase):
         )
         self.assertEqual(via_q.status_code, 200, via_q.text)
         self.assertEqual(via_q.content, PNG_1X1)
+
+    def test_file_auth_bearer_token_query_signed_and_missing(self):
+        created = self.client.post(
+            "/api/artifacts",
+            headers=self.headers_a,
+            json={"name": "auth-modes", "content": "protected", "ext": "txt"},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        path = created.json()["path"]
+
+        bearer = self.client.get(
+            "/api/artifacts/file",
+            headers=self.headers_a,
+            params={"path": path},
+        )
+        self.assertEqual(bearer.status_code, 200, bearer.text)
+
+        token_query = self.client.get(
+            "/api/artifacts/file",
+            params={"path": path, "token": self.token_a},
+        )
+        self.assertEqual(token_query.status_code, 200, token_query.text)
+
+        bearer_wins = self.client.get(
+            "/api/artifacts/file",
+            headers={"Authorization": "Bearer invalid"},
+            params={"path": path, "token": self.token_a},
+        )
+        self.assertEqual(bearer_wins.status_code, 401, bearer_wins.text)
+
+        signed = self.client.get(
+            "/api/artifacts/file",
+            params={
+                "path": path,
+                **dict(
+                    item.split("=", 1)
+                    for item in make_signed_file_qs(
+                        self.user_a["id"], purpose="artifact"
+                    ).split("&")
+                ),
+            },
+        )
+        self.assertEqual(signed.status_code, 200, signed.text)
+
+        missing = self.client.get("/api/artifacts/file", params={"path": path})
+        self.assertEqual(missing.status_code, 401, missing.text)
+
+        invalid_query = self.client.get(
+            "/api/artifacts/file", params={"path": path, "token": "invalid"}
+        )
+        self.assertEqual(invalid_query.status_code, 401, invalid_query.text)
 
     def test_reject_traversal_read(self):
         self.client.post(

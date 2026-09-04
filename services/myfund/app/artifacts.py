@@ -52,6 +52,9 @@ TEXT_EXTS = frozenset(
     {"md", "markdown", "txt", "json", "csv", "html", "htm", "js", "ts", "py", "css"}
 )
 IMAGE_EXTS = frozenset({"png", "jpg", "jpeg", "webp"})
+ANALYSIS_DIR = "analyses"
+ANALYSIS_KIND = "analysis"
+AUTOMATION_KIND = "automation"
 MAX_READ_BYTES = 2 * 1024 * 1024
 MAX_TREE_DEPTH = 4
 MAX_TREE_ITEMS = 200
@@ -130,6 +133,12 @@ def unique_dest(root: Path, stem: str, ext: str) -> Path:
     return root / f"{stem}_{ts}.{ext}"
 
 
+def _artifact_kind(rel: str) -> str:
+    """按写入来源目录标注产物；根目录及其他目录保持自动化兼容语义。"""
+    top_level = str(rel or "").replace("\\", "/").split("/", 1)[0]
+    return ANALYSIS_KIND if top_level == ANALYSIS_DIR else AUTOMATION_KIND
+
+
 def write_artifact(
     user_id: int,
     name: str,
@@ -182,6 +191,7 @@ def write_artifact(
         "path": rel_path,
         "name": dest.name,
         "ext": ext_n,
+        "kind": _artifact_kind(rel_path),
         "size": stat.st_size,
         "created_at": created,
     }
@@ -243,6 +253,8 @@ def _tree_nodes(dir_path: Path, rel: str, depth: int) -> list:
             "name": item.name,
             "path": child_rel,
             "type": "dir" if item.is_dir() else "file",
+            "ext": _ext_of(item) if item.is_file() else None,
+            "kind": _artifact_kind(child_rel),
             "size": st.st_size if item.is_file() else 0,
             "mtime": st.st_mtime,
         }
