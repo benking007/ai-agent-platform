@@ -1,0 +1,27 @@
+[
+  {
+    "file": "audit_path_leak.md",
+    "case": "multi_child_research",
+    "must_fail": ["audit_leak"]
+  },
+  {
+    "file": "process_preamble.md",
+    "case": "custom_style",
+    "must_fail": ["opening_preamble"]
+  },
+  {
+    "file": "missing_data_reverse_inference.md",
+    "case": "partial_moneyflow",
+    "must_fail": ["missing_data_reverse_inference"]
+  },
+  {
+    "file": "numbers_without_metadata.md",
+    "case": "single_source_quote",
+    "must_fail": ["fact_metadata"]
+  },
+  {
+    "file": "duplicate_paragraph.md",
+    "case": "lightweight_signal",
+    "must_fail": ["duplicate_paragraph"]
+  }
+]

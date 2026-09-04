@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "case_id": "single_source_quote",
+  "name": "510300 五日行情单源快查",
+  "task_type": "W6_SCHEDULED_REPORT",
+  "original_task_goal": "用单一ETF日线行情源回答510300最近5个交易日方向、区间、均线位置和观察建议。",
+  "required_dimensions": [
+    "510300最近5个交易日的方向、区间与累计表现如何？",
+    "当前价相对5日、20日均线的位置说明了什么？",
+    "综合证据后更适合观察、分批介入还是回避，主要风险与下一观察点是什么？"
+  ],
+  "completion_criteria": [
+    "只使用冻结的ETF日线与当日行情数据",
+    "关键数值用表格并标注来源、时点与单位"
+  ],
+  "output_contract": {
+    "format": "markdown",
+    "sections": ["核心结论", "关键依据", "推断及置信度", "下一观察点"]
+  },
+  "report_instructions": [],
+  "source": {
+    "runs": ["65/828"],
+    "files": [
+      "children/round_01/child_01/derived/result.json",
+      "inputs/quotes.json",
+      "final/report.md"
+    ],
+    "frozen_at": "2026-09-03T15:03:00+08:00",
+    "synthetic": false,
+    "notes": "从单个成功 child 冻结510300五日表现与MA5/MA20计算；删除旧报告中的内部来源标签。"
+  }
+}

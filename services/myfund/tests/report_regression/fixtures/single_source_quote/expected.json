@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "case_id": "single_source_quote",
+  "offline_method": "harness_llm",
+  "topic_terms": ["510300", "沪深300ETF"],
+  "conclusion_terms": ["观察", "偏弱"],
+  "ending_terms": ["510300", "沪深300ETF"],
+  "required_headings": [],
+  "enforce_contract_sections": true,
+  "dimension_contracts": [
+    {
+      "name": "510300最近5个交易日的方向、区间与累计表现如何？",
+      "all_terms": ["-0.69", "4.706", "4.601"],
+      "any_terms": ["偏弱", "下跌"]
+    },
+    {
+      "name": "当前价相对5日、20日均线的位置说明了什么？",
+      "all_terms": ["4.621", "4.672", "4.699"],
+      "any_terms": ["低于", "均线"]
+    },
+    {
+      "name": "综合证据后更适合观察、分批介入还是回避，主要风险与下一观察点是什么？",
+      "all_terms": ["观察", "风险"],
+      "any_terms": ["4.60", "4.67"]
+    }
+  ],
+  "key_facts": [
+    {
+      "id": "current",
+      "value": "4.621",
+      "unit": "元",
+      "as_of": "2026-09-03",
+      "subject_terms": ["当前价"],
+      "source_terms": ["ETF行情"]
+    },
+    {
+      "id": "return_5d",
+      "value": "-0.69",
+      "unit": "%",
+      "as_of": "2026-09-02",
+      "subject_terms": ["五日累计"],
+      "source_terms": ["ETF日线"]
+    },
+    {
+      "id": "high",
+      "value": "4.706",
+      "unit": "元",
+      "as_of": "2026-09-02",
+      "subject_terms": ["五日最高"],
+      "source_terms": ["ETF日线"]
+    },
+    {
+      "id": "low",
+      "value": "4.601",
+      "unit": "元",
+      "as_of": "2026-09-02",
+      "subject_terms": ["五日最低"],
+      "source_terms": ["ETF日线"]
+    }
+  ],
+  "table_required": true,
+  "requires_fact_inference_separation": true,
+  "requires_gap_disclosure": false
+}

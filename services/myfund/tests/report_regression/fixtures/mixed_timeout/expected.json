@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "case_id": "mixed_timeout",
+  "offline_method": "harness_llm",
+  "topic_terms": ["恒生电子", "600570"],
+  "conclusion_terms": ["卖出", "偏弱"],
+  "ending_terms": ["恒生电子", "600570"],
+  "required_headings": ["已确认部分", "超时缺口"],
+  "enforce_contract_sections": false,
+  "dimension_contracts": [
+    {
+      "name": "均线与收盘价支持什么信号？",
+      "all_terms": ["21.50", "MA20", "MA60"],
+      "any_terms": ["卖出", "偏弱"]
+    },
+    {
+      "name": "超时子任务负责的止损确认是否完成？",
+      "all_terms": ["超时", "止损", "无法确认"],
+      "any_terms": ["未完成", "缺口"]
+    }
+  ],
+  "key_facts": [
+    {
+      "id": "close",
+      "value": "21.50",
+      "unit": "元",
+      "as_of": "2026-09-03",
+      "subject_terms": ["收盘价"],
+      "source_terms": ["A股日线行情"]
+    },
+    {
+      "id": "ma20",
+      "value": "21.83",
+      "unit": "元",
+      "as_of": "2026-09-03",
+      "subject_terms": ["MA20"],
+      "source_terms": ["日线计算"]
+    },
+    {
+      "id": "ma60",
+      "value": "21.99",
+      "unit": "元",
+      "as_of": "2026-09-03",
+      "subject_terms": ["MA60"],
+      "source_terms": ["日线计算"]
+    }
+  ],
+  "table_required": true,
+  "requires_fact_inference_separation": true,
+  "requires_gap_disclosure": true
+}

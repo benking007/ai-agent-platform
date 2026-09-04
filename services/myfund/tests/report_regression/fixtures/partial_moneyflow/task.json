@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "case_id": "partial_moneyflow",
+  "name": "510300 资金流 partial 报告",
+  "task_type": "CUSTOM_PARTIAL",
+  "original_task_goal": "分析沪深300ETF（510300）近一个月的资金流向与量价表现，判断净流入或净流出趋势并说明主要驱动。",
+  "required_dimensions": [
+    "近一个月量价表现如何？",
+    "资金呈净流入还是净流出趋势？",
+    "主要驱动因素能否确认？"
+  ],
+  "completion_criteria": [
+    "可用量价事实继续成稿",
+    "资金流接口失败必须形成缺口，不得由缺数据反推方向"
+  ],
+  "output_contract": {
+    "format": "markdown",
+    "sections": []
+  },
+  "report_instructions": [
+    "自然行文，不复述内部临时任务名"
+  ],
+  "source": {
+    "runs": ["72/848"],
+    "files": [
+      "children/round_01/child_01/derived/result.json",
+      "derived/orchestration/finalization.json",
+      "final/report.md"
+    ],
+    "frozen_at": "2026-09-04T08:46:00+08:00",
+    "synthetic": false,
+    "notes": "冻结23个交易日量价事实与moneyflow HTTP 503/Tushare ETF不覆盖的真实缺口；新报告移除旧临时任务旁支。"
+  }
+}

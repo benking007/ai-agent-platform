@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "fake_clock_monotonic": 10000.0,
+  "reason": "恒生电子均线信号材料存在非阻断缺口",
+  "children": [
+    {
+      "origin": "61/852/children/round_01/child_01/derived/result.json",
+      "include_for_writer": true,
+      "result": {
+        "status": "partial",
+        "child_id": "child_01",
+        "round": 1,
+        "objective": "计算恒生电子MA20与MA60并判断信号",
+        "summary": "截至2026-09-03，收盘价21.50元，MA20约21.83元，MA60约21.99元，收盘价低于两条均线。",
+        "coverage": {
+          "required_dimensions": [
+            "MA20与MA60当前数值及相对关系",
+            "当日收盘价相对均线的位置与信号状态",
+            "止损参考与证据边界"
+          ],
+          "covered_dimensions": [
+            "MA20与MA60当前数值及相对关系",
+            "当日收盘价相对均线的位置与信号状态",
+            "止损参考与证据边界"
+          ],
+          "missing_dimensions": [],
+          "score": 1.0
+        },
+        "facts": [
+          {
+            "id": "f_close_20260903",
+            "kind": "quantitative_fact",
+            "subject": "600570",
+            "metric": "close",
+            "operation": "当日收盘价",
+            "value": 21.5,
+            "unit": "元",
+            "as_of": "2026-09-03",
+            "confidence": 0.9,
+            "evidence_path": "derived/tool_outputs/frozen_kline.json",
+            "evidence_locator": "payload.close"
+          }
+        ],
+        "calculations": [
+          {
+            "name": "MA20_20260903",
+            "method": "最近20个交易日收盘价算术平均",
+            "result": 21.83,
+            "unit": "元",
+            "detail": "截至2026-09-03"
+          },
+          {
+            "name": "MA60_20260903",
+            "method": "最近60个交易日收盘价算术平均",
+            "result": 21.99,
+            "unit": "元",
+            "detail": "截至2026-09-03；早期窗口完整性受限"
+          },
+          {
+            "name": "stop_loss_range",
+            "method": "参考价23.18元下方5%-8%",
+            "result": "21.33-22.02",
+            "unit": "元"
+          }
+        ],
+        "gaps": [
+          {
+            "dimension": "MA20与MA60当前数值及相对关系",
+            "description": "MA60依赖的早期40个交易日材料在原 run 展示时不完整，精确度受限。",
+            "severity": "non_blocking",
+            "retryable": false
+          }
+        ]
+      },
+      "evidence_files": [
+        {
+          "path": "derived/tool_outputs/frozen_kline.json",
+          "content": {
+            "payload": {
+              "symbol": "600570",
+              "close": 21.5,
+              "as_of": "2026-09-03",
+              "unit": "元"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "unresolved_gaps": [
+    {
+      "gap_id": "gap:ma60-window",
+      "dimension": "MA20与MA60当前数值及相对关系",
+      "description": "原 run 中MA60早期窗口材料展示不完整，精确数值只能作为约值。",
+      "severity": "non_blocking",
+      "retryable": false
+    }
+  ],
+  "conflicts": []
+}

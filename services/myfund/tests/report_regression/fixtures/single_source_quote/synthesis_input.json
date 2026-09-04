@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "fake_clock_monotonic": 13000.0,
+  "reason": "510300五日快查材料完整",
+  "children": [
+    {
+      "origin": "65/828/children/round_01/child_01/derived/result.json",
+      "include_for_writer": true,
+      "result": {
+        "status": "success",
+        "child_id": "child_01",
+        "round": 1,
+        "objective": "分析510300五日方向、区间、均线位置和决策建议",
+        "summary": "510300最近5个交易日累计下跌0.69%，当前价4.621元低于MA5的4.672元和MA20的4.699元，建议观察。",
+        "coverage": {
+          "required_dimensions": [
+            "510300最近5个交易日的方向、区间与累计表现如何？",
+            "当前价相对5日、20日均线的位置说明了什么？",
+            "综合证据后更适合观察、分批介入还是回避，主要风险与下一观察点是什么？"
+          ],
+          "covered_dimensions": [
+            "510300最近5个交易日的方向、区间与累计表现如何？",
+            "当前价相对5日、20日均线的位置说明了什么？",
+            "综合证据后更适合观察、分批介入还是回避，主要风险与下一观察点是什么？"
+          ],
+          "missing_dimensions": [],
+          "score": 1.0
+        },
+        "facts": [
+          {
+            "id": "f_current",
+            "kind": "quantitative_fact",
+            "subject": "510300",
+            "metric": "last_price",
+            "operation": "盘中最新价",
+            "value": 4.621,
+            "unit": "元",
+            "as_of": "2026-09-03",
+            "confidence": 0.95,
+            "evidence_path": "derived/tool_outputs/frozen_etf_daily.json",
+            "evidence_locator": "current"
+          },
+          {
+            "id": "f_high",
+            "kind": "quantitative_fact",
+            "subject": "510300",
+            "metric": "high_5d",
+            "operation": "五日最高价",
+            "value": 4.706,
+            "unit": "元",
+            "as_of": "2026-09-02",
+            "confidence": 0.95,
+            "evidence_path": "derived/tool_outputs/frozen_etf_daily.json",
+            "evidence_locator": "high_5d"
+          },
+          {
+            "id": "f_low",
+            "kind": "quantitative_fact",
+            "subject": "510300",
+            "metric": "low_5d",
+            "operation": "五日最低价",
+            "value": 4.601,
+            "unit": "元",
+            "as_of": "2026-09-02",
+            "confidence": 0.95,
+            "evidence_path": "derived/tool_outputs/frozen_etf_daily.json",
+            "evidence_locator": "low_5d"
+          }
+        ],
+        "calculations": [
+          {"name": "five_day_return", "method": "区间累计收益", "result": -0.69, "unit": "%"},
+          {"name": "MA5", "method": "五日收盘价均值", "result": 4.672, "unit": "元"},
+          {"name": "MA20", "method": "二十日收盘价均值", "result": 4.699, "unit": "元"}
+        ],
+        "gaps": []
+      },
+      "evidence_files": [
+        {
+          "path": "derived/tool_outputs/frozen_etf_daily.json",
+          "content": {
+            "symbol": "510300",
+            "current": {"value": 4.621, "as_of": "2026-09-03"},
+            "high_5d": {"value": 4.706, "as_of": "2026-09-02"},
+            "low_5d": {"value": 4.601, "as_of": "2026-09-02"},
+            "return_5d_pct": -0.69,
+            "ma5": 4.672,
+            "ma20": 4.699,
+            "unit": "元"
+          }
+        }
+      ]
+    }
+  ],
+  "unresolved_gaps": [],
+  "conflicts": []
+}

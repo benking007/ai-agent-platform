@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "case_id": "lightweight_signal",
+  "offline_method": "harness_llm",
+  "topic_terms": ["恒生电子", "600570"],
+  "conclusion_terms": ["卖出信号", "偏弱"],
+  "ending_terms": ["恒生电子", "600570"],
+  "required_headings": ["关键读数", "判断与边界"],
+  "enforce_contract_sections": false,
+  "dimension_contracts": [
+    {
+      "name": "MA20与MA60当前数值及相对关系",
+      "all_terms": ["MA20", "MA60"],
+      "any_terms": ["空头", "低于"]
+    },
+    {
+      "name": "当日收盘价相对均线的位置与信号状态",
+      "all_terms": ["21.50", "收盘价"],
+      "any_terms": ["卖出", "跌破"]
+    },
+    {
+      "name": "止损参考与证据边界",
+      "all_terms": ["止损", "缺口"],
+      "any_terms": ["21.33", "22.02"]
+    }
+  ],
+  "key_facts": [
+    {
+      "id": "close",
+      "value": "21.50",
+      "unit": "元",
+      "as_of": "2026-09-03",
+      "subject_terms": ["收盘价"],
+      "source_terms": ["A股日线行情"]
+    },
+    {
+      "id": "ma20",
+      "value": "21.83",
+      "unit": "元",
+      "as_of": "2026-09-03",
+      "subject_terms": ["MA20"],
+      "source_terms": ["日线收盘价计算"]
+    },
+    {
+      "id": "ma60",
+      "value": "21.99",
+      "unit": "元",
+      "as_of": "2026-09-03",
+      "subject_terms": ["MA60"],
+      "source_terms": ["日线收盘价计算"]
+    }
+  ],
+  "table_required": true,
+  "requires_fact_inference_separation": true,
+  "requires_gap_disclosure": true
+}

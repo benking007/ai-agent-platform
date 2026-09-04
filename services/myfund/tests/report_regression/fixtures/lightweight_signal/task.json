@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "case_id": "lightweight_signal",
+  "name": "恒生电子 MA20/MA60 轻量信号",
+  "task_type": "W2_WATCH_REASON",
+  "original_task_goal": "基于恒生电子（600570）最近60个交易日行情，判断MA20/MA60关系、收盘价位置、买卖信号与止损边界。",
+  "required_dimensions": [
+    "MA20与MA60当前数值及相对关系",
+    "当日收盘价相对均线的位置与信号状态",
+    "止损参考与证据边界"
+  ],
+  "completion_criteria": [
+    "逐项回答必答维度；数字包含时点、单位和人类可读来源",
+    "MA60证据不完整时必须披露缺口"
+  ],
+  "output_contract": {
+    "format": "markdown",
+    "sections": []
+  },
+  "report_instructions": [
+    "核心信号先行，关键指标适合对照时使用紧凑表格"
+  ],
+  "source": {
+    "runs": ["61/852"],
+    "files": [
+      "children/round_01/child_01/derived/result.json",
+      "derived/orchestration/finalization.json"
+    ],
+    "frozen_at": "2026-09-04T09:02:47+08:00",
+    "synthetic": false,
+    "notes": "从历史 run 的已验收 close、MA 计算与非阻断缺口做最小化冻结。"
+  }
+}

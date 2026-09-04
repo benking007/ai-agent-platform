@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "case_id": "multi_child_research",
+  "offline_method": "harness_llm",
+  "topic_terms": ["贵金属", "铲子股"],
+  "conclusion_terms": ["基础设施", "部分结论"],
+  "ending_terms": ["贵金属", "四类"],
+  "required_headings": ["候选范围", "壁垒判断", "证据缺口"],
+  "enforce_contract_sections": false,
+  "dimension_contracts": [
+    {
+      "name": "四类代表企业与主营定位",
+      "all_terms": ["设备", "材料", "零部件", "基础设施"],
+      "any_terms": ["Metso", "中信重工"]
+    },
+    {
+      "name": "进入壁垒与议价能力来源",
+      "all_terms": ["进入壁垒", "议价能力"],
+      "any_terms": ["网络效应", "客户认证"]
+    },
+    {
+      "name": "破壁风险与证据缺口",
+      "all_terms": ["破壁风险", "证据缺口"],
+      "any_terms": ["技术替代", "新进入者"]
+    },
+    {
+      "name": "四类铲子属性的比较结论",
+      "all_terms": ["基础设施", "零部件"],
+      "any_terms": ["不可替代", "更强"]
+    }
+  ],
+  "key_facts": [],
+  "table_required": false,
+  "requires_fact_inference_separation": true,
+  "requires_gap_disclosure": true
+}

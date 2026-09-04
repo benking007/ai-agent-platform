@@ -69,7 +69,7 @@ PY=.venv/bin/python
 if [ $# -gt 0 ]; then
   files=("$@")
 else
-  files=(tests/test_*.py app/tests/test_*.py)
+  files=(tests/test_*.py app/tests/test_*.py tests/report_regression/test_*.py)
 fi
 
 # 预建 schema（幂等，不清数据）；各模块 init_db 再按 RESET 清行。

@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "case_id": "event_news",
+  "offline_method": "harness_llm",
+  "topic_terms": ["金银", "黄金", "白银"],
+  "conclusion_terms": ["时效缺口", "无法确认"],
+  "ending_terms": ["金银", "黄金", "白银"],
+  "required_headings": ["已确认事件", "时效边界"],
+  "enforce_contract_sections": false,
+  "dimension_contracts": [
+    {
+      "name": "关于收集第一手金银新闻，当前证据支持的核心结论是什么？",
+      "all_terms": ["2026-08-29", "2026-09-04", "无法确认"],
+      "any_terms": ["回调", "下跌"]
+    }
+  ],
+  "key_facts": [
+    {
+      "id": "gold_price",
+      "value": "4508.3",
+      "unit": "美元/盎司",
+      "as_of": "2026-08-29",
+      "subject_terms": ["现货黄金"],
+      "source_terms": ["同花顺快讯"]
+    },
+    {
+      "id": "gold_change",
+      "value": "-2.0",
+      "unit": "%",
+      "as_of": "2026-08-29",
+      "subject_terms": ["现货黄金"],
+      "source_terms": ["同花顺快讯"]
+    },
+    {
+      "id": "silver_price",
+      "value": "67.81",
+      "unit": "美元/盎司",
+      "as_of": "2026-08-29",
+      "subject_terms": ["现货白银"],
+      "source_terms": ["同花顺快讯"]
+    },
+    {
+      "id": "silver_change",
+      "value": "-2.08",
+      "unit": "%",
+      "as_of": "2026-08-29",
+      "subject_terms": ["现货白银"],
+      "source_terms": ["同花顺快讯"]
+    }
+  ],
+  "table_required": true,
+  "requires_fact_inference_separation": true,
+  "requires_gap_disclosure": true
+}

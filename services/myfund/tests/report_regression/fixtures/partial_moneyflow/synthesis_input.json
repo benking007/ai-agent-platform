@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "fake_clock_monotonic": 15000.0,
+  "reason": "510300资金流数据不可用，量价材料可用",
+  "children": [
+    {
+      "origin": "72/848/children/round_01/child_01/derived/result.json",
+      "include_for_writer": true,
+      "result": {
+        "status": "partial",
+        "child_id": "child_01",
+        "round": 1,
+        "objective": "分析510300近月资金流与量价表现",
+        "summary": "2026-08-04至09-03收盘价由4.651元降至4.621元，约下跌0.65%；8月19日下跌2.78%，成交额约71.47亿元。资金流上游返回HTTP 503且备选源不覆盖ETF，净流入/净流出与驱动无法确认。",
+        "coverage": {
+          "required_dimensions": ["近一个月量价表现如何？", "资金呈净流入还是净流出趋势？", "主要驱动因素能否确认？"],
+          "covered_dimensions": ["近一个月量价表现如何？"],
+          "missing_dimensions": ["资金呈净流入还是净流出趋势？", "主要驱动因素能否确认？"],
+          "score": 0.34
+        },
+        "facts": [
+          {
+            "id": "f_start_close",
+            "kind": "quantitative_fact",
+            "subject": "510300.SH",
+            "metric": "close",
+            "operation": "区间起点收盘价",
+            "value": 4.651,
+            "unit": "元",
+            "as_of": "2026-08-04",
+            "confidence": 0.9,
+            "evidence_path": "derived/tool_outputs/frozen_etf_daily.json",
+            "evidence_locator": "start.close"
+          },
+          {
+            "id": "f_end_close",
+            "kind": "quantitative_fact",
+            "subject": "510300.SH",
+            "metric": "close",
+            "operation": "区间终点收盘价",
+            "value": 4.621,
+            "unit": "元",
+            "as_of": "2026-09-03",
+            "confidence": 0.9,
+            "evidence_path": "derived/tool_outputs/frozen_etf_daily.json",
+            "evidence_locator": "end.close"
+          },
+          {
+            "id": "f_drop_day",
+            "kind": "quantitative_fact",
+            "subject": "510300.SH",
+            "metric": "pct_chg",
+            "operation": "区间最大单日跌幅",
+            "value": -2.78,
+            "unit": "%",
+            "as_of": "2026-08-19",
+            "confidence": 0.9,
+            "evidence_path": "derived/tool_outputs/frozen_etf_daily.json",
+            "evidence_locator": "largest_drop.change"
+          }
+        ],
+        "calculations": [
+          {"name": "period_return", "method": "(4.621-4.651)/4.651", "result": -0.65, "unit": "%"},
+          {"name": "drop_day_amount", "method": "7147497.737千元换算", "result": 71.47, "unit": "亿元"}
+        ],
+        "gaps": [
+          {
+            "dimension": "资金呈净流入还是净流出趋势？",
+            "description": "moneyflow上游持续返回HTTP 503，备选源不覆盖ETF，无法获取逐日主力净流入数据。",
+            "severity": "non_blocking",
+            "retryable": false
+          },
+          {
+            "dimension": "主要驱动因素能否确认？",
+            "description": "缺少资金流与事件材料，不能对8月19日异动归因。",
+            "severity": "non_blocking",
+            "retryable": false
+          }
+        ]
+      },
+      "evidence_files": [
+        {
+          "path": "derived/tool_outputs/frozen_etf_daily.json",
+          "content": {
+            "period": "2026-08-04/2026-09-03",
+            "start": {"close": 4.651, "date": "2026-08-04"},
+            "end": {"close": 4.621, "date": "2026-09-03"},
+            "largest_drop": {"change": -2.78, "amount_thousand_yuan": 7147497.737, "date": "2026-08-19"}
+          }
+        }
+      ]
+    },
+    {
+      "origin": "72/848/children/round_02/child_01/derived/result.json",
+      "include_for_writer": false,
+      "result": {
+        "status": "failed",
+        "child_id": "child_01",
+        "round": 2,
+        "objective": "重试取得510300资金流",
+        "summary": "子任务未产生可验证事实。",
+        "coverage": {
+          "required_dimensions": ["资金呈净流入还是净流出趋势？"],
+          "covered_dimensions": [],
+          "missing_dimensions": ["资金呈净流入还是净流出趋势？"],
+          "score": 0.0
+        },
+        "facts": [],
+        "calculations": [],
+        "gaps": []
+      },
+      "evidence_files": []
+    }
+  ],
+  "unresolved_gaps": [
+    {
+      "gap_id": "gap:moneyflow-503",
+      "dimension": "资金呈净流入还是净流出趋势？",
+      "description": "moneyflow上游HTTP 503且备选源不覆盖ETF，资金方向无法确认。",
+      "severity": "non_blocking",
+      "retryable": false
+    },
+    {
+      "gap_id": "gap:driver",
+      "dimension": "主要驱动因素能否确认？",
+      "description": "缺少资金与事件数据，驱动归因无法确认。",
+      "severity": "non_blocking",
+      "retryable": false
+    }
+  ],
+  "conflicts": []
+}

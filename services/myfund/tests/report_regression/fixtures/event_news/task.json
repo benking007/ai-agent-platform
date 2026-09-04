@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "case_id": "event_news",
+  "name": "金银第一手新闻事件型报告",
+  "task_type": "CUSTOM_EVENT_NEWS",
+  "original_task_goal": "收集第一手关于金银的新闻，并说明当前证据支持的核心结论及新闻时效边界。",
+  "required_dimensions": [
+    "关于收集第一手金银新闻，当前证据支持的核心结论是什么？"
+  ],
+  "completion_criteria": [
+    "事件和价格均注明日期、单位与消息来源",
+    "没有运行日新闻时只能说明覆盖缺口，不得反推没有事件"
+  ],
+  "output_contract": {
+    "format": "markdown",
+    "sections": []
+  },
+  "report_instructions": [
+    "按事件时间线组织，核心结论前置"
+  ],
+  "source": {
+    "runs": ["73/856"],
+    "files": [
+      "children/round_02/child_01/derived/result.json",
+      "children/round_03/child_01/derived/result.json",
+      "final/report.md"
+    ],
+    "frozen_at": "2026-09-04T18:12:00+08:00",
+    "synthetic": false,
+    "notes": "冻结8月29日前的金银快讯与9月4日运行日覆盖缺口；不采用旧 emergency 报告的重复任务标题。"
+  }
+}

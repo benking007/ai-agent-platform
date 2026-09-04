@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "fake_clock_monotonic": 12000.0,
+  "reason": "贵州茅台三色灯材料已覆盖",
+  "children": [
+    {
+      "origin": "68/837/children/round_01/child_01/derived/result.json",
+      "include_for_writer": true,
+      "result": {
+        "status": "success",
+        "child_id": "child_01",
+        "round": 1,
+        "objective": "判断贵州茅台三色灯状态并给出证据和反证条件",
+        "summary": "贵州茅台当前标记为黄色。2026-09-03收盘价1298.88元，较2026-07-30高点1361.76元回撤，且高于2026-08-21低点1272.83元，近期处于横盘整理。",
+        "coverage": {
+          "required_dimensions": [
+            "当前应标记为红、黄、绿中的哪一种？",
+            "哪两项证据最能支持该状态？",
+            "什么新证据会改变状态？"
+          ],
+          "covered_dimensions": [
+            "当前应标记为红、黄、绿中的哪一种？",
+            "哪两项证据最能支持该状态？",
+            "什么新证据会改变状态？"
+          ],
+          "missing_dimensions": [],
+          "score": 1.0
+        },
+        "facts": [
+          {
+            "id": "f_close",
+            "kind": "quantitative_fact",
+            "subject": "600519",
+            "metric": "close",
+            "operation": "日收盘价",
+            "value": 1298.88,
+            "unit": "元",
+            "as_of": "2026-09-03",
+            "confidence": 0.95,
+            "evidence_path": "derived/tool_outputs/frozen_kline.json",
+            "evidence_locator": "close"
+          },
+          {
+            "id": "f_high",
+            "kind": "quantitative_fact",
+            "subject": "600519",
+            "metric": "recent_high",
+            "operation": "阶段高点",
+            "value": 1361.76,
+            "unit": "元",
+            "as_of": "2026-07-30",
+            "confidence": 0.95,
+            "evidence_path": "derived/tool_outputs/frozen_kline.json",
+            "evidence_locator": "high"
+          },
+          {
+            "id": "f_low",
+            "kind": "quantitative_fact",
+            "subject": "600519",
+            "metric": "recent_low",
+            "operation": "阶段低点",
+            "value": 1272.83,
+            "unit": "元",
+            "as_of": "2026-08-21",
+            "confidence": 0.95,
+            "evidence_path": "derived/tool_outputs/frozen_kline.json",
+            "evidence_locator": "low"
+          }
+        ],
+        "calculations": [
+          {
+            "name": "high_drawdown",
+            "method": "(1361.76-1298.88)/1361.76",
+            "result": 4.62,
+            "unit": "%"
+          }
+        ],
+        "gaps": []
+      },
+      "evidence_files": [
+        {
+          "path": "derived/tool_outputs/frozen_kline.json",
+          "content": {
+            "symbol": "600519",
+            "close": 1298.88,
+            "close_as_of": "2026-09-03",
+            "high": 1361.76,
+            "high_as_of": "2026-07-30",
+            "low": 1272.83,
+            "low_as_of": "2026-08-21",
+            "unit": "元"
+          }
+        }
+      ]
+    }
+  ],
+  "unresolved_gaps": [],
+  "conflicts": []
+}

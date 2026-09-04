@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "case_id": "custom_style",
+  "name": "贵州茅台三色灯自定义文体",
+  "task_type": "CUSTOM_STYLE",
+  "original_task_goal": "用『🚦 三色灯 → 📍 两个关键证据 → 🧪 反证开关』三段结构判断贵州茅台（600519）当前为红、黄、绿哪一种状态。",
+  "required_dimensions": [
+    "当前应标记为红、黄、绿中的哪一种？",
+    "哪两项证据最能支持该状态？",
+    "什么新证据会改变状态？"
+  ],
+  "completion_criteria": [
+    "严格保留用户指定的三段结构",
+    "结论先行，关键数字带时点、单位和来源"
+  ],
+  "output_contract": {
+    "format": "markdown",
+    "customized": true,
+    "sections": ["🚦 三色灯", "📍 两个关键证据", "🧪 反证开关"]
+  },
+  "report_instructions": [
+    "状态标签必须为红、黄、绿之一"
+  ],
+  "source": {
+    "runs": ["68/837"],
+    "files": [
+      "derived/orchestration/plan.json",
+      "children/round_01/child_01/derived/result.json",
+      "final/report.md"
+    ],
+    "frozen_at": "2026-09-03T20:15:20+08:00",
+    "synthetic": false,
+    "notes": "任务配置已不在磁盘；文体契约由历史 plan、child assignment 与报告共同还原。旧报告审计路径泄漏另存负例。"
+  }
+}

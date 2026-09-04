@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "case_id": "multi_child_research",
+  "name": "贵金属上游铲子股多子任务研究",
+  "task_type": "CUSTOM_RESEARCH",
+  "original_task_goal": "梳理贵金属产业链上游设备、材料耗材、零部件与基础设施四类铲子股，比较进入壁垒、议价能力来源和破壁风险。",
+  "required_dimensions": [
+    "四类代表企业与主营定位",
+    "进入壁垒与议价能力来源",
+    "破壁风险与证据缺口",
+    "四类铲子属性的比较结论"
+  ],
+  "completion_criteria": [
+    "覆盖四个类别并区分事实、推断和缺口",
+    "不得在正文暴露子任务编号或证据文件路径"
+  ],
+  "output_contract": {
+    "format": "markdown",
+    "sections": []
+  },
+  "report_instructions": [
+    "研究结论先行；名单和类别适合对照时使用表格"
+  ],
+  "source": {
+    "runs": ["62/836"],
+    "files": [
+      "children/round_01/child_01/derived/result.json",
+      "children/round_01/child_02/derived/result.json",
+      "final/report.md"
+    ],
+    "frozen_at": "2026-09-03T20:13:37+08:00",
+    "synthetic": false,
+    "notes": "冻结两个研究 child 的最小定性材料；旧报告中的 child_02/evidence 路径泄漏另存为负例种子。"
+  }
+}

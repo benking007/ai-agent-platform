@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "case_id": "emergency_fallback",
+  "name": "金银新闻零可用材料 emergency 兜底",
+  "task_type": "SYNTHETIC_EMERGENCY_REPLAY",
+  "original_task_goal": "在最终写作预算不可用且没有可验证事实时，回答运行日金银新闻是否可以确认，并如实披露证据缺口。",
+  "required_dimensions": [
+    "运行日金银新闻能否确认？"
+  ],
+  "completion_criteria": [
+    "零可用事实时仍生成可读报告",
+    "缺数据不得反推没有新闻或未发生事件"
+  ],
+  "output_contract": {
+    "format": "markdown",
+    "sections": []
+  },
+  "report_instructions": [],
+  "source": {
+    "runs": ["63/854", "64/827"],
+    "files": [
+      "63/854/derived/orchestration/finalization.json",
+      "63/854/final/report.md",
+      "64/827/derived/orchestration/finalization.json",
+      "64/827/final/report.md"
+    ],
+    "frozen_at": "2026-09-04T10:34:00+08:00",
+    "synthetic": true,
+    "notes": "Both runs used method=emergency after synthesis/distill reserve misses. The zero-usable input is synthesized from their disclosed gaps to exercise the deterministic last resort; the 64/827 missing-data/no-change phrasing is retained only as a negative seed."
+  }
+}

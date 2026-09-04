@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "fake_clock_monotonic": 17000.0,
+  "reason": "金银新闻无可验证材料，进入emergency兜底",
+  "children": [],
+  "unresolved_gaps": [
+    {
+      "gap_id": "gap:no-verified-gold-silver-news",
+      "dimension": "运行日金银新闻能否确认？",
+      "description": "当前没有通过确定性校验的运行日金银第一手新闻材料。",
+      "severity": "blocking",
+      "retryable": false
+    }
+  ],
+  "conflicts": []
+}

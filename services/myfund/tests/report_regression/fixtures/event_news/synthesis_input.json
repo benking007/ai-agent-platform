@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "fake_clock_monotonic": 14000.0,
+  "reason": "运行日金银第一手新闻存在时效缺口",
+  "children": [
+    {
+      "origin": "73/856/children/round_03/child_01/derived/result.json",
+      "include_for_writer": true,
+      "result": {
+        "status": "partial",
+        "child_id": "child_01",
+        "round": 3,
+        "objective": "核验金银第一手新闻的最新日期与价格事件",
+        "summary": "可检索的最新金银现货快讯为2026-08-29：现货黄金4508.3美元/盎司、当日跌2.0%；现货白银67.81美元/盎司、当日跌2.08%。2026-08-30至09-04的运行日窗口未覆盖，不能确认最新动态。",
+        "coverage": {
+          "required_dimensions": ["关于收集第一手金银新闻，当前证据支持的核心结论是什么？"],
+          "covered_dimensions": ["关于收集第一手金银新闻，当前证据支持的核心结论是什么？"],
+          "missing_dimensions": [],
+          "score": 0.7
+        },
+        "facts": [
+          {
+            "id": "f_gold_price",
+            "kind": "quantitative_fact",
+            "subject": "现货黄金",
+            "metric": "spot_price",
+            "operation": "快讯所报价格",
+            "value": 4508.3,
+            "unit": "美元/盎司",
+            "as_of": "2026-08-29",
+            "confidence": 0.9,
+            "evidence_path": "derived/tool_outputs/frozen_flash.json",
+            "evidence_locator": "gold.price"
+          },
+          {
+            "id": "f_gold_change",
+            "kind": "quantitative_fact",
+            "subject": "现货黄金",
+            "metric": "daily_change_pct",
+            "operation": "当日跌幅",
+            "value": -2.0,
+            "unit": "%",
+            "as_of": "2026-08-29",
+            "confidence": 0.9,
+            "evidence_path": "derived/tool_outputs/frozen_flash.json",
+            "evidence_locator": "gold.change"
+          },
+          {
+            "id": "f_silver_price",
+            "kind": "quantitative_fact",
+            "subject": "现货白银",
+            "metric": "spot_price",
+            "operation": "快讯所报价格",
+            "value": 67.81,
+            "unit": "美元/盎司",
+            "as_of": "2026-08-29",
+            "confidence": 0.9,
+            "evidence_path": "derived/tool_outputs/frozen_flash.json",
+            "evidence_locator": "silver.price"
+          },
+          {
+            "id": "f_silver_change",
+            "kind": "quantitative_fact",
+            "subject": "现货白银",
+            "metric": "daily_change_pct",
+            "operation": "当日跌幅",
+            "value": -2.08,
+            "unit": "%",
+            "as_of": "2026-08-29",
+            "confidence": 0.9,
+            "evidence_path": "derived/tool_outputs/frozen_flash.json",
+            "evidence_locator": "silver.change"
+          }
+        ],
+        "calculations": [],
+        "gaps": [
+          {
+            "dimension": "关于收集第一手金银新闻，当前证据支持的核心结论是什么？",
+            "description": "2026-08-30至09-04窗口未取得金银现货专项第一手快讯，无法确认运行日最新动态。",
+            "severity": "non_blocking",
+            "retryable": false
+          }
+        ]
+      },
+      "evidence_files": [
+        {
+          "path": "derived/tool_outputs/frozen_flash.json",
+          "content": {
+            "source": "同花顺快讯",
+            "gold": {"price": 4508.3, "change": -2.0, "unit": "美元/盎司", "date": "2026-08-29"},
+            "silver": {"price": 67.81, "change": -2.08, "unit": "美元/盎司", "date": "2026-08-29"}
+          }
+        }
+      ]
+    }
+  ],
+  "unresolved_gaps": [
+    {
+      "gap_id": "gap:fresh-news-window",
+      "dimension": "关于收集第一手金银新闻，当前证据支持的核心结论是什么？",
+      "description": "2026-08-30至09-04的金银第一手专项新闻未被当前来源覆盖。",
+      "severity": "non_blocking",
+      "retryable": false
+    }
+  ],
+  "conflicts": []
+}

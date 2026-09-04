@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "fake_clock_monotonic": 16000.0,
+  "reason": "恒生电子止损子任务发生hard-timeout",
+  "children": [
+    {
+      "origin": "61/852/children/round_01/child_01/derived/result.json",
+      "include_for_writer": true,
+      "result": {
+        "status": "partial",
+        "child_id": "child_01",
+        "round": 1,
+        "objective": "核验均线和收盘价信号",
+        "summary": "截至2026-09-03，600570收盘价21.50元，MA20约21.83元，MA60约21.99元，价格位于两条均线下方。",
+        "coverage": {
+          "required_dimensions": ["均线与收盘价支持什么信号？"],
+          "covered_dimensions": ["均线与收盘价支持什么信号？"],
+          "missing_dimensions": [],
+          "score": 1.0
+        },
+        "facts": [
+          {
+            "id": "f_close",
+            "kind": "quantitative_fact",
+            "subject": "600570",
+            "metric": "close",
+            "operation": "日收盘价",
+            "value": 21.5,
+            "unit": "元",
+            "as_of": "2026-09-03",
+            "confidence": 0.9,
+            "evidence_path": "derived/tool_outputs/frozen_kline.json",
+            "evidence_locator": "close"
+          }
+        ],
+        "calculations": [
+          {"name": "MA20", "method": "二十日收盘价平均", "result": 21.83, "unit": "元"},
+          {"name": "MA60", "method": "六十日收盘价平均", "result": 21.99, "unit": "元"}
+        ],
+        "gaps": []
+      },
+      "evidence_files": [
+        {
+          "path": "derived/tool_outputs/frozen_kline.json",
+          "content": {"symbol": "600570", "close": 21.5, "ma20": 21.83, "ma60": 21.99, "as_of": "2026-09-03", "unit": "元"}
+        }
+      ]
+    },
+    {
+      "origin": "61/799/children/round_01/child_01/derived/result.json",
+      "include_for_writer": false,
+      "result": {
+        "status": "timeout",
+        "child_id": "child_02",
+        "round": 1,
+        "objective": "复核止损参考及触发判断",
+        "summary": "子任务未产生可验证事实。",
+        "coverage": {
+          "required_dimensions": ["超时子任务负责的止损确认是否完成？"],
+          "covered_dimensions": [],
+          "missing_dimensions": ["超时子任务负责的止损确认是否完成？"],
+          "score": 0.0
+        },
+        "facts": [],
+        "calculations": [],
+        "gaps": [],
+        "runtime": {
+          "duration_ms": 90001.2,
+          "finish_reason": "stop",
+          "tool_names": ["read_run_file"],
+          "raw_output_path": "derived/raw_output.txt",
+          "result_sha256": "sha256:90a3f881cb013199698e0a98d9282ac3c98e540d3e6493e0a3b26ce13e5500bd"
+        }
+      },
+      "evidence_files": []
+    }
+  ],
+  "unresolved_gaps": [
+    {
+      "gap_id": "gap:stop-loss-timeout",
+      "dimension": "超时子任务负责的止损确认是否完成？",
+      "description": "止损复核子任务达到hard-timeout，未产出可验证事实。",
+      "severity": "blocking",
+      "retryable": true
+    }
+  ],
+  "conflicts": []
+}

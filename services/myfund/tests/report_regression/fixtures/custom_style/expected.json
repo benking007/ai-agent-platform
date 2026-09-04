@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "case_id": "custom_style",
+  "offline_method": "harness_llm",
+  "topic_terms": ["贵州茅台", "600519"],
+  "conclusion_terms": ["黄色", "状态：黄"],
+  "ending_terms": ["贵州茅台", "600519"],
+  "required_headings": [],
+  "enforce_contract_sections": true,
+  "dimension_contracts": [
+    {
+      "name": "当前应标记为红、黄、绿中的哪一种？",
+      "all_terms": ["状态", "黄"],
+      "any_terms": ["横盘", "整理"]
+    },
+    {
+      "name": "哪两项证据最能支持该状态？",
+      "all_terms": ["1298.88", "1361.76", "1272.83"],
+      "any_terms": ["证据", "高点"]
+    },
+    {
+      "name": "什么新证据会改变状态？",
+      "all_terms": ["转红", "转绿"],
+      "any_terms": ["1270", "1310"]
+    }
+  ],
+  "key_facts": [
+    {
+      "id": "close",
+      "value": "1298.88",
+      "unit": "元",
+      "as_of": "2026-09-03",
+      "subject_terms": ["收盘价"],
+      "source_terms": ["A股日线行情"]
+    },
+    {
+      "id": "high",
+      "value": "1361.76",
+      "unit": "元",
+      "as_of": "2026-07-30",
+      "subject_terms": ["高点"],
+      "source_terms": ["A股日线行情"]
+    },
+    {
+      "id": "low",
+      "value": "1272.83",
+      "unit": "元",
+      "as_of": "2026-08-21",
+      "subject_terms": ["低点"],
+      "source_terms": ["A股日线行情"]
+    }
+  ],
+  "table_required": true,
+  "requires_fact_inference_separation": true,
+  "requires_gap_disclosure": false
+}

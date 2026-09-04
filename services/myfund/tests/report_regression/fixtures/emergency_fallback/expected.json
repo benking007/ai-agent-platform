@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "case_id": "emergency_fallback",
+  "offline_method": "emergency",
+  "topic_terms": ["金银", "黄金", "白银"],
+  "conclusion_terms": ["尚不确定", "不能确认"],
+  "ending_terms": ["金银", "黄金", "白银"],
+  "required_headings": [],
+  "enforce_contract_sections": false,
+  "dimension_contracts": [
+    {
+      "name": "运行日金银新闻能否确认？",
+      "all_terms": ["金银", "不能确认"],
+      "any_terms": ["缺口", "缺少"]
+    }
+  ],
+  "key_facts": [],
+  "table_required": false,
+  "requires_fact_inference_separation": false,
+  "requires_gap_disclosure": true
+}

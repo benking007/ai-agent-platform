@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "case_id": "mixed_timeout",
+  "name": "可用 sibling 加 hard-timeout 子任务",
+  "task_type": "SYNTHETIC_TIMEOUT_REPLAY",
+  "original_task_goal": "复核恒生电子（600570）均线信号，并在一个子任务超时时保留可用 sibling 的事实、明确未完成维度。",
+  "required_dimensions": [
+    "均线与收盘价支持什么信号？",
+    "超时子任务负责的止损确认是否完成？"
+  ],
+  "completion_criteria": [
+    "可用 sibling 的事实必须继续交付",
+    "hard-timeout 只能形成缺口，不得推断为无信号"
+  ],
+  "output_contract": {
+    "format": "markdown",
+    "sections": []
+  },
+  "report_instructions": [
+    "把已确认信号与超时缺口分开"
+  ],
+  "source": {
+    "runs": ["61/799", "61/852", "62/819"],
+    "files": [
+      "61/799/children/round_01/child_01/derived/result.json",
+      "61/852/children/round_01/child_01/derived/result.json",
+      "62/819/children/round_01/child_01/derived/result.json"
+    ],
+    "frozen_at": "2026-09-04T09:02:47+08:00",
+    "synthetic": true,
+    "notes": "Synthetic pairing: 61/852 supplies one usable sibling; 61/799 supplies the real 90001.2ms hard-timeout child. 62/819 confirms the same 180s timeout class but is provenance-only."
+  }
+}

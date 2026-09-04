@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "fake_clock_monotonic": 11000.0,
+  "reason": "四类铲子股研究存在海外量化数据缺口",
+  "children": [
+    {
+      "origin": "62/836/children/round_01/child_01/derived/result.json",
+      "include_for_writer": true,
+      "result": {
+        "status": "partial",
+        "child_id": "child_01",
+        "round": 1,
+        "objective": "研究设备与材料耗材类",
+        "summary": "设备类候选包括Metso、Sandvik、Epiroc、FLSmidth、中信重工和徐工机械；材料耗材类候选包括Johnson Matthey、Orica、Solvay、BASF和江西铜业。海外企业具体业务占比与市场份额缺乏一手量化证据。",
+        "coverage": {
+          "required_dimensions": ["四类代表企业与主营定位", "进入壁垒与议价能力来源", "破壁风险与证据缺口"],
+          "covered_dimensions": ["四类代表企业与主营定位", "进入壁垒与议价能力来源", "破壁风险与证据缺口"],
+          "missing_dimensions": [],
+          "score": 0.75
+        },
+        "facts": [
+          {
+            "id": "f_equipment_candidates",
+            "kind": "qualitative_fact",
+            "statement": "中信重工与徐工机械可作为国内矿山设备候选；国际候选包括Metso、Sandvik、Epiroc和FLSmidth。",
+            "as_of": "2026-09-03",
+            "confidence": 0.7,
+            "evidence_path": "derived/tool_outputs/frozen_research.json",
+            "evidence_locator": "equipment"
+          },
+          {
+            "id": "f_material_candidates",
+            "kind": "qualitative_fact",
+            "statement": "材料耗材候选包括Johnson Matthey、Orica、Solvay、BASF和江西铜业。",
+            "as_of": "2026-09-03",
+            "confidence": 0.7,
+            "evidence_path": "derived/tool_outputs/frozen_research.json",
+            "evidence_locator": "materials"
+          }
+        ],
+        "calculations": [],
+        "gaps": [
+          {
+            "dimension": "破壁风险与证据缺口",
+            "description": "国际候选缺少业务占比、市场份额与客户集中度的一手量化数据。",
+            "severity": "non_blocking",
+            "retryable": false
+          }
+        ]
+      },
+      "evidence_files": [
+        {
+          "path": "derived/tool_outputs/frozen_research.json",
+          "content": {
+            "as_of": "2026-09-03",
+            "equipment": ["Metso", "Sandvik", "Epiroc", "FLSmidth", "中信重工", "徐工机械"],
+            "materials": ["Johnson Matthey", "Orica", "Solvay", "BASF", "江西铜业"]
+          }
+        }
+      ]
+    },
+    {
+      "origin": "62/836/children/round_01/child_02/derived/result.json",
+      "include_for_writer": true,
+      "result": {
+        "status": "partial",
+        "child_id": "child_02",
+        "round": 1,
+        "objective": "研究零部件与基础设施类",
+        "summary": "零部件候选包括Weir Group、SKF、ABB；基础设施候选包括CME Group、ICE、Brink's和SGS。基础设施的网络效应、监管牌照和认证壁垒较强，零部件面临标准化与替代供应商竞争。",
+        "coverage": {
+          "required_dimensions": ["四类代表企业与主营定位", "进入壁垒与议价能力来源", "破壁风险与证据缺口", "四类铲子属性的比较结论"],
+          "covered_dimensions": ["四类代表企业与主营定位", "进入壁垒与议价能力来源", "破壁风险与证据缺口", "四类铲子属性的比较结论"],
+          "missing_dimensions": [],
+          "score": 0.7
+        },
+        "facts": [
+          {
+            "id": "f_components_candidates",
+            "kind": "qualitative_fact",
+            "statement": "零部件候选为Weir Group、SKF与ABB。",
+            "as_of": "2026-09-03",
+            "confidence": 0.7,
+            "evidence_path": "derived/tool_outputs/frozen_news.json",
+            "evidence_locator": "components"
+          },
+          {
+            "id": "f_infrastructure_candidates",
+            "kind": "qualitative_fact",
+            "statement": "基础设施候选为CME Group、ICE、Brink's与SGS。",
+            "as_of": "2026-09-03",
+            "confidence": 0.7,
+            "evidence_path": "derived/tool_outputs/frozen_news.json",
+            "evidence_locator": "infrastructure"
+          },
+          {
+            "id": "i_barrier_comparison",
+            "kind": "inference",
+            "statement": "在现有定性材料中，基础设施类的不可替代性强于零部件类。",
+            "as_of": "2026-09-03",
+            "confidence": 0.6,
+            "reasoning_chain": ["基础设施有网络效应和监管牌照", "零部件标准化程度更高"],
+            "would_change_if": "取得四类可比的市场份额、利润率与客户转换数据",
+            "evidence_path": "derived/tool_outputs/frozen_news.json",
+            "evidence_locator": "comparison"
+          }
+        ],
+        "calculations": [],
+        "gaps": [
+          {
+            "dimension": "四类铲子属性的比较结论",
+            "description": "强弱排序是定性推断，缺少四类统一口径的量化证据。",
+            "severity": "non_blocking",
+            "retryable": false
+          }
+        ]
+      },
+      "evidence_files": [
+        {
+          "path": "derived/tool_outputs/frozen_news.json",
+          "content": {
+            "as_of": "2026-09-03",
+            "components": ["Weir Group", "SKF", "ABB"],
+            "infrastructure": ["CME Group", "ICE", "Brink's", "SGS"],
+            "comparison": "qualitative only"
+          }
+        }
+      ]
+    }
+  ],
+  "unresolved_gaps": [
+    {
+      "gap_id": "gap:overseas-primary-data",
+      "dimension": "破壁风险与证据缺口",
+      "description": "海外候选缺少业务占比、市场份额、毛利率与客户集中度的一手量化证据。",
+      "severity": "non_blocking",
+      "retryable": false
+    }
+  ],
+  "conflicts": []
+}
