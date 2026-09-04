@@ -5,7 +5,12 @@ export const ART_TREE_MAX = 420;
 export const ART_TREE_DEFAULT = 300;
 export const ART_TREE_RAIL = 44;
 export const ART_COLLAPSED_KEY = 'myfund.artifacts.collapsed';
+export const ART_KIND_TAB_KEY = 'myfund.artifacts.kindTab';
 export const ART_MOBILE_MQ = '(max-width: 767px)';
+export const ANALYSIS_KIND = 'analysis';
+export const AUTOMATION_KIND = 'automation';
+export const ANALYSIS_DIR = 'analyses';
+export const ART_KIND_TABS = [ANALYSIS_KIND, AUTOMATION_KIND];
 
 export function clampTreeWidth(width) {
   const n = Number(width);
@@ -87,4 +92,137 @@ export function ancestorDirPaths(filePath) {
     out.push(parts.slice(0, i).join('/'));
   }
   return out;
+}
+
+export function normalizeKindTab(value) {
+  return value === AUTOMATION_KIND ? AUTOMATION_KIND : ANALYSIS_KIND;
+}
+
+export function readKindTabPref(storage) {
+  try {
+    const value = storage?.getItem?.(ART_KIND_TAB_KEY);
+    if (value === ANALYSIS_KIND || value === AUTOMATION_KIND) return value;
+  } catch {
+    /* private mode / disabled storage */
+  }
+  return ANALYSIS_KIND;
+}
+
+export function writeKindTabPref(storage, tab) {
+  try {
+    storage?.setItem?.(ART_KIND_TAB_KEY, normalizeKindTab(tab));
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
+/** 优先用后端 kind；缺省时按 analyses/ 目录回退。 */
+export function artifactKindOf(node) {
+  const kind = String(node?.kind || '').toLowerCase();
+  if (kind === ANALYSIS_KIND || kind === AUTOMATION_KIND) return kind;
+  const top = String(node?.path || '').replace(/\\/g, '/').split('/').filter(Boolean)[0] || '';
+  return top === ANALYSIS_DIR ? ANALYSIS_KIND : AUTOMATION_KIND;
+}
+
+export function findTreeNode(nodes, path) {
+  for (const node of nodes || []) {
+    if (node.path === path) return node;
+    const hit = findTreeNode(node.children, path);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * 按 kind 过滤同一棵 tree。
+ * analysis：递归保留 kind=analysis（含 analyses 目录下全部）。
+ * automation：根级 automation 文件 + 其它 automation 节点。
+ */
+export function filterTreeByKind(nodes, kind) {
+  const want = normalizeKindTab(kind);
+  const out = [];
+  for (const node of nodes || []) {
+    if (!node) continue;
+    const nodeKind = artifactKindOf(node);
+    if (nodeKind === want) {
+      const next = { ...node };
+      if (Array.isArray(node.children)) {
+        next.children = filterTreeByKind(node.children, want);
+      }
+      out.push(next);
+      continue;
+    }
+    if (node.type === 'dir' && Array.isArray(node.children)) {
+      const children = filterTreeByKind(node.children, want);
+      if (children.length) out.push({ ...node, children });
+    }
+  }
+  return out;
+}
+
+/** 切换 tab：跨 kind 的选中项清空，同 kind 保留。 */
+export function selectKindTab({ tab, selected, persist = false, storage } = {}) {
+  const next = normalizeKindTab(tab);
+  if (persist) writeKindTabPref(storage, next);
+  const keep = selected && artifactKindOf(selected) === next ? selected : null;
+  return { tab: next, selected: keep };
+}
+
+export function kindTabForNode(node) {
+  return node ? artifactKindOf(node) : ANALYSIS_KIND;
+}
+
+export function emptyArtifactsMessageKey(kind) {
+  return normalizeKindTab(kind) === AUTOMATION_KIND
+    ? 'artifacts.emptyAutomation'
+    : 'artifacts.emptyAnalysis';
+}
+
+export function pairedArtifactPath(path) {
+  const raw = String(path || '');
+  const index = raw.lastIndexOf('.');
+  if (index < 0) return '';
+  const ext = raw.slice(index + 1).toLowerCase();
+  const stem = raw.slice(0, index);
+  if (ext === 'md' || ext === 'markdown') return `${stem}.html`;
+  if (ext === 'html' || ext === 'htm') return `${stem}.md`;
+  return '';
+}
+
+export function looksLikeRawJsonError(text) {
+  const value = String(text || '').trim();
+  if (!value) return false;
+  if (!((value.startsWith('{') && value.endsWith('}')) || (value.startsWith('[') && value.endsWith(']')))) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(value);
+    return Boolean(parsed && typeof parsed === 'object' && ('detail' in parsed || 'error' in parsed || 'message' in parsed));
+  } catch {
+    return /"detail"\s*:/.test(value);
+  }
+}
+
+export function artifactErrorStatus(err) {
+  const status = Number(err?.status);
+  if (Number.isFinite(status) && status > 0) return status;
+  const message = String(err?.message || err || '');
+  const http = /HTTP\s+(\d{3})/i.exec(message);
+  if (http) return Number(http[1]);
+  return 0;
+}
+
+/** 401 → 鉴权过期；404/JSON 原文/其它失败 → 加载失败（不回传后端 JSON）。 */
+export function friendlyArtifactErrorKey(err, options = {}) {
+  const fallback = options.fallback || 'artifacts.loadFailed';
+  const status = artifactErrorStatus(err);
+  const message = String(err?.message || err || '');
+  if (
+    status === 401
+    || /not authenticated|unauthorized|鉴权过期|登录已过期/i.test(message)
+  ) {
+    return 'artifacts.authExpired';
+  }
+  if (looksLikeRawJsonError(message)) return fallback;
+  return fallback;
 }

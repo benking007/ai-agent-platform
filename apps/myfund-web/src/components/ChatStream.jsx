@@ -19,6 +19,7 @@ import {
 } from '../traceEvents.js';
 import ChildResultCards from './ChildResultCards.jsx';
 import CommandBar from './CommandBar.jsx';
+import { friendlyArtifactErrorKey } from '../lib/artifactsLayout.js';
 import { formatUserTime, resolveUserTimezone } from '../lib/time.js';
 import { translate, useTranslation } from '../lib/i18n.js';
 import '../styles/analysis-artifact.css';
@@ -225,7 +226,9 @@ function ArtifactDownload({ path, label }) {
     setError('');
     try {
       const response = await fetch(artifactsApi.fileUrl(path));
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+      }
       const blob = await response.blob();
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -236,7 +239,7 @@ function ArtifactDownload({ path, label }) {
       anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
     } catch (downloadError) {
-      setError(downloadError.message || t('chat.artifactDownloadFailed'));
+      setError(t(friendlyArtifactErrorKey(downloadError, { fallback: 'chat.artifactDownloadFailed' })));
     } finally {
       setBusy(false);
     }
@@ -259,6 +262,9 @@ function AnalysisArtifactCard({ artifact }) {
   const [markdown, setMarkdown] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [htmlSrc, setHtmlSrc] = useState('');
+  const [htmlError, setHtmlError] = useState('');
+  const [htmlLoading, setHtmlLoading] = useState(false);
   const mdPath = artifact?.md_rel || '';
   const htmlPath = artifact?.html_rel || '';
   const iframeRef = useRef(null);
@@ -280,7 +286,32 @@ function AnalysisArtifactCard({ artifact }) {
 
   useEffect(() => {
     if (tab === 'html') resizeHtml(expanded);
-  }, [tab, expanded, resizeHtml]);
+  }, [tab, expanded, resizeHtml, htmlSrc]);
+
+  useEffect(() => {
+    if (!htmlPath) return undefined;
+    let cancelled = false;
+    const url = artifactsApi.fileUrl(htmlPath);
+    setHtmlLoading(true);
+    setHtmlError('');
+    setHtmlSrc('');
+    fetch(url)
+      .then((response) => {
+        if (cancelled) return;
+        if (!response.ok) {
+          setHtmlError(t(friendlyArtifactErrorKey({ status: response.status, message: `HTTP ${response.status}` })));
+          return;
+        }
+        setHtmlSrc(url);
+      })
+      .catch((err) => {
+        if (!cancelled) setHtmlError(t(friendlyArtifactErrorKey(err)));
+      })
+      .finally(() => {
+        if (!cancelled) setHtmlLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [htmlPath, t]);
 
   useEffect(() => {
     let cancelled = false;
@@ -295,7 +326,9 @@ function AnalysisArtifactCard({ artifact }) {
         if (!cancelled) setMarkdown(typeof data?.content === 'string' ? data.content : '');
       })
       .catch((readError) => {
-        if (!cancelled) setError(readError.message || t('chat.artifactReadFailed'));
+        if (!cancelled) {
+          setError(t(friendlyArtifactErrorKey(readError, { fallback: 'chat.artifactReadFailed' })));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -337,15 +370,32 @@ function AnalysisArtifactCard({ artifact }) {
           loading ? <div className="analysis-artifact-state">{t('common.loading')}</div>
             : error ? <div className="analysis-artifact-error">{error}</div>
               : <ArtifactMarkdown content={markdown} />
+        ) : htmlLoading ? (
+          <div className="analysis-artifact-state">{t('common.loading')}</div>
+        ) : htmlError ? (
+          <div className="analysis-artifact-error">{htmlError}</div>
         ) : (
           <iframe
-            key={htmlPath}
+            key={htmlSrc || htmlPath}
             ref={iframeRef}
             className="analysis-artifact-iframe"
-            src={artifactsApi.fileUrl(htmlPath)}
+            src={htmlSrc}
             title={artifact.title || t('chat.htmlPreview')}
             sandbox="allow-same-origin"
-            onLoad={() => resizeHtml(expanded)}
+            onLoad={() => {
+              try {
+                const doc = iframeRef.current?.contentDocument;
+                const text = String(doc?.body?.innerText || '').trim();
+                if (text.startsWith('{') && /"detail"\s*:/.test(text)) {
+                  setHtmlError(t(friendlyArtifactErrorKey({ message: text })));
+                  setHtmlSrc('');
+                  return;
+                }
+              } catch {
+                /* keep CSS height */
+              }
+              resizeHtml(expanded);
+            }}
           />
         )}
       </div>

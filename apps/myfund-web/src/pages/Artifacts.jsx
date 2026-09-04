@@ -21,13 +21,23 @@ import {
   stripProposalBlock,
 } from '../lib/automationUtils.js';
 import {
+  ANALYSIS_KIND,
   ART_MOBILE_MQ,
   ART_TREE_DEFAULT,
+  AUTOMATION_KIND,
   ancestorDirPaths,
+  artifactKindOf,
   collapsedAfterViewportChange,
+  emptyArtifactsMessageKey,
+  filterTreeByKind,
+  findTreeNode,
+  friendlyArtifactErrorKey,
   treeWidthFromDrag,
   initialCollapsed,
+  pairedArtifactPath,
   readArtifactsPathQuery,
+  readKindTabPref,
+  selectKindTab,
   shouldPersistCollapsed,
   shouldShowResizeHandle,
   stripPathQuery,
@@ -92,13 +102,106 @@ function FileGlyph({ ext, dir }) {
   return <span className={`art-ext art-ext-${ext || 'bin'}`}>{label}</span>;
 }
 
-function findNode(nodes, path) {
-  for (const n of nodes || []) {
-    if (n.path === path) return n;
-    const hit = findNode(n.children, path);
-    if (hit) return hit;
-  }
-  return null;
+function ArtifactFileDownload({ path, label }) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const download = async () => {
+    if (!path || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch(artifactsApi.fileUrl(path));
+      if (!response.ok) {
+        throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+      }
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = String(path).split('/').pop() || 'artifact';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (err) {
+      setError(t(friendlyArtifactErrorKey(err)));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <span className="art-download-wrap">
+      <button type="button" className="art-download-btn" onClick={download} disabled={busy}>
+        {busy ? t('common.loading') : label}
+      </button>
+      {error ? <span className="art-download-error">{error}</span> : null}
+    </span>
+  );
+}
+
+function HtmlPreview({ file }) {
+  const { t } = useTranslation();
+  const [src, setSrc] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    const url = artifactsApi.fileUrl(file.path);
+    setLoading(true);
+    setError('');
+    setSrc('');
+    fetch(url)
+      .then((response) => {
+        if (cancelled) return;
+        if (!response.ok) {
+          setError(t(friendlyArtifactErrorKey({ status: response.status, message: `HTTP ${response.status}` })));
+          return;
+        }
+        setSrc(url);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(t(friendlyArtifactErrorKey(err)));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [file.path, t]);
+
+  if (loading) return <div className="art-preview-empty">{t('artifacts.loading')}</div>;
+  if (error) return <div className="art-preview-empty art-preview-error">{error}</div>;
+  return (
+    <iframe
+      className="art-preview-html"
+      sandbox="allow-same-origin"
+      src={src}
+      title={file.name}
+      onLoad={(e) => {
+        try {
+          const doc = e.currentTarget.contentDocument;
+          if (!doc) return;
+          const text = String(doc.body?.innerText || '').trim();
+          if (text.startsWith('{') && /"detail"\s*:/.test(text)) {
+            setError(t(friendlyArtifactErrorKey({ message: text })));
+            setSrc('');
+            return;
+          }
+          if (doc.body) {
+            const h = Math.min(Math.max(doc.body.scrollHeight, 420), 5200);
+            e.currentTarget.style.height = `${h}px`;
+          }
+        } catch {
+          /* cross-origin 兜底：保持 CSS min-height */
+        }
+      }}
+    />
+  );
 }
 
 function TreeNode({ node, depth, selected, expanded, onPick, onToggle }) {
@@ -144,7 +247,7 @@ function TreeNode({ node, depth, selected, expanded, onPick, onToggle }) {
   );
 }
 
-function PreviewBody({ file, read }) {
+function PreviewBody({ file, read, onImageError }) {
   const { t } = useTranslation();
   const ext = (read?.ext || extOf(file?.name || '')).toLowerCase();
   if (read?.isBinary || IMG_EXTS.has(ext)) {
@@ -154,6 +257,7 @@ function PreviewBody({ file, read }) {
           className="art-preview-img"
           src={artifactsApi.fileUrl(file.path)}
           alt={file.name}
+          onError={() => onImageError?.(t('artifacts.loadFailed'))}
         />
       </div>
     );
@@ -168,25 +272,7 @@ function PreviewBody({ file, read }) {
     );
   }
   if (HTML_EXTS.has(ext)) {
-    return (
-      <iframe
-        className="art-preview-html"
-        sandbox="allow-same-origin"
-        srcDoc={read.content || ''}
-        title={file.name}
-        onLoad={(e) => {
-          try {
-            const doc = e.currentTarget.contentDocument;
-            if (doc && doc.body) {
-              const h = Math.min(Math.max(doc.body.scrollHeight, 420), 5200);
-              e.currentTarget.style.height = `${h}px`;
-            }
-          } catch {
-            /* cross-origin 兜底：保持 CSS min-height */
-          }
-        }}
-      />
-    );
+    return <HtmlPreview file={file} />;
   }
   if (CODE_EXTS.has(ext)) {
     return <pre className="art-code">{read.content || ''}</pre>;
@@ -215,6 +301,9 @@ export default function Artifacts() {
   const [tree, setTree] = useState({ root: 'artifacts', children: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [kindTab, setKindTab] = useState(() => readKindTabPref(
+    typeof window !== 'undefined' ? window.localStorage : undefined,
+  ));
   const [selected, setSelected] = useState(null);
   const [read, setRead] = useState(null);
   const [reading, setReading] = useState(false);
@@ -291,7 +380,7 @@ export default function Artifacts() {
         );
       });
     } catch (err) {
-      setError(err.message || t('artifacts.treeLoadFailed'));
+      setError(t(friendlyArtifactErrorKey(err, { fallback: 'artifacts.treeLoadFailed' })));
       setTree({ root: 'artifacts', children: [] });
     } finally {
       setLoading(false);
@@ -315,7 +404,7 @@ export default function Artifacts() {
       const data = await artifactsApi.read(node.path);
       setRead(data);
     } catch (err) {
-      setError(err.message || t('artifacts.readFailed'));
+      setError(t(friendlyArtifactErrorKey(err, { fallback: 'artifacts.readFailed' })));
       setRead(null);
     } finally {
       setReading(false);
@@ -329,8 +418,15 @@ export default function Artifacts() {
   useEffect(() => {
     const path = pendingPathRef.current;
     if (!path || loading) return;
-    const node = findNode(tree.children, path);
+    const node = findTreeNode(tree.children, path);
     if (node) {
+      const nextTab = selectKindTab({
+        tab: artifactKindOf(node),
+        selected: node,
+        persist: true,
+        storage: window.localStorage,
+      });
+      setKindTab(nextTab.tab);
       setExpanded((prev) => {
         const next = new Set(prev);
         ancestorDirPaths(path).forEach((p) => next.add(p));
@@ -411,8 +507,32 @@ export default function Artifacts() {
       setRead(null);
       return;
     }
-    const node = findNode(tree.children, path);
-    if (node) pick(node);
+    const node = findTreeNode(tree.children, path);
+    if (node) {
+      const nextTab = selectKindTab({
+        tab: artifactKindOf(node),
+        selected: node,
+        persist: true,
+        storage: window.localStorage,
+      });
+      setKindTab(nextTab.tab);
+      pick(node);
+    }
+  };
+
+  const switchKindTab = (tab) => {
+    const next = selectKindTab({
+      tab,
+      selected,
+      persist: true,
+      storage: window.localStorage,
+    });
+    setKindTab(next.tab);
+    if (!next.selected) {
+      setSelected(null);
+      setRead(null);
+      setError('');
+    }
   };
 
   const stopResize = useCallback((el, pointerId) => {
@@ -446,9 +566,34 @@ export default function Artifacts() {
     stopResize(e.currentTarget, e.pointerId);
   };
 
-  const children = tree.children || [];
+  const children = useMemo(
+    () => filterTreeByKind(tree.children || [], kindTab),
+    [tree.children, kindTab],
+  );
   const empty = !loading && children.length === 0;
   const fileSelected = selected && selected.type === 'file';
+  const pairPath = fileSelected ? pairedArtifactPath(selected.path) : '';
+  const pairNode = pairPath ? findTreeNode(tree.children, pairPath) : null;
+  const downloadItems = fileSelected
+    ? [
+      {
+        path: selected.path,
+        label: HTML_EXTS.has(extOf(selected.name))
+          ? t('chat.downloadHtml')
+          : MD_EXTS.has(extOf(selected.name))
+            ? t('chat.downloadMarkdown')
+            : t('artifacts.download'),
+      },
+      ...(pairNode
+        ? [{
+          path: pairNode.path,
+          label: HTML_EXTS.has(extOf(pairNode.name))
+            ? t('chat.downloadHtml')
+            : t('chat.downloadMarkdown'),
+        }]
+        : []),
+    ]
+    : [];
   const confirmPending = normalizeRunPending(confirmRun);
   const runProposal = normalizeRunProposal(confirmRun);
   const proposalStatus = String(confirmRun?.proposal_status || '').toLowerCase();
@@ -541,13 +686,37 @@ export default function Artifacts() {
                 </button>
               </div>
               {showTreeList && (
+                <div className="art-kind-tabs" role="tablist" aria-label={t('artifacts.kindTabs')}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={kindTab === ANALYSIS_KIND}
+                    className={`art-kind-tab${kindTab === ANALYSIS_KIND ? ' is-on' : ''}`}
+                    onClick={() => switchKindTab(ANALYSIS_KIND)}
+                  >
+                    {t('artifacts.tabAnalysis')}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={kindTab === AUTOMATION_KIND}
+                    className={`art-kind-tab${kindTab === AUTOMATION_KIND ? ' is-on' : ''}`}
+                    onClick={() => switchKindTab(AUTOMATION_KIND)}
+                  >
+                    {t('artifacts.tabAutomation')}
+                  </button>
+                </div>
+              )}
+              {showTreeList && (
                 <div className="art-tree-list">
                   {loading && (
                     <div className="art-skel">
                       <i /><i /><i /><i /><i />
                     </div>
                   )}
-                  {!loading && empty && <div className="art-tree-empty">{t('artifacts.empty')}</div>}
+                  {!loading && empty && (
+                    <div className="art-tree-empty">{t(emptyArtifactsMessageKey(kindTab))}</div>
+                  )}
                   {!loading && !empty && children.map((node) => (
                     <TreeNode
                       key={node.path}
@@ -588,11 +757,20 @@ export default function Artifacts() {
             {fileSelected && (
               <>
                 <div className="art-preview-head">
-                  <div className="art-preview-title">{selected.name}</div>
-                  <div className="art-preview-meta">
-                    {fmtMtime(selected.mtime)}
-                    {selected.size != null ? ` · ${fmtSize(selected.size)}` : ''}
+                  <div>
+                    <div className="art-preview-title">{selected.name}</div>
+                    <div className="art-preview-meta">
+                      {fmtMtime(selected.mtime)}
+                      {selected.size != null ? ` · ${fmtSize(selected.size)}` : ''}
+                    </div>
                   </div>
+                  {downloadItems.length > 0 && (
+                    <div className="art-preview-actions">
+                      {downloadItems.map((item) => (
+                        <ArtifactFileDownload key={item.path} path={item.path} label={item.label} />
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="art-preview-scroll">
                   {showConfirmCard && (
@@ -654,11 +832,19 @@ export default function Artifacts() {
                     </div>
                   )}
                   <div className="art-preview-body">
-                    {reading && <div className="art-preview-empty">{t('artifacts.loading')}</div>}
-                    {!reading && read && <PreviewBody file={selected} read={read} />}
-                    {!reading && !read && error && (
-                      <div className="art-preview-empty">{t('artifacts.unablePreview')}</div>
-                    )}
+                    {HTML_EXTS.has(extOf(selected.name)) ? (
+                      <HtmlPreview file={selected} />
+                    ) : reading ? (
+                      <div className="art-preview-empty">{t('artifacts.loading')}</div>
+                    ) : read ? (
+                      <PreviewBody
+                        file={selected}
+                        read={read}
+                        onImageError={(msg) => setError(msg)}
+                      />
+                    ) : error ? (
+                      <div className="art-preview-empty art-preview-error">{error}</div>
+                    ) : null}
                   </div>
                 </div>
               </>

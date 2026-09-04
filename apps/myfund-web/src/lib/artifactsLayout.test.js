@@ -1,23 +1,37 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { dictionaries } from './i18n.js';
 import {
+  ANALYSIS_KIND,
   ART_COLLAPSED_KEY,
+  ART_KIND_TAB_KEY,
   ART_TREE_DEFAULT,
   ART_TREE_MAX,
   ART_TREE_MIN,
   ART_TREE_RAIL,
+  AUTOMATION_KIND,
   ancestorDirPaths,
+  artifactKindOf,
   clampTreeWidth,
   collapsedAfterViewportChange,
+  emptyArtifactsMessageKey,
+  filterTreeByKind,
+  friendlyArtifactErrorKey,
   initialCollapsed,
+  kindTabForNode,
+  looksLikeRawJsonError,
+  pairedArtifactPath,
   readArtifactsPathQuery,
   readCollapsedPref,
+  readKindTabPref,
+  selectKindTab,
   shouldPersistCollapsed,
   shouldShowResizeHandle,
   stripPathQuery,
   treeWidthFromDrag,
   treeWidthPx,
   writeCollapsedPref,
+  writeKindTabPref,
 } from './artifactsLayout.js';
 
 function memStorage(seed = {}) {
@@ -117,5 +131,169 @@ describe('artifacts ?path= query', () => {
     assert.equal(stripPathQuery('?path=a.md'), '');
     assert.deepEqual(ancestorDirPaths('reports/2026/w6.md'), ['reports', 'reports/2026']);
     assert.deepEqual(ancestorDirPaths('w6.md'), []);
+  });
+});
+
+function sampleArtifactTree() {
+  return [
+    {
+      name: 'analyses',
+      path: 'analyses',
+      type: 'dir',
+      kind: 'analysis',
+      children: [
+        {
+          name: 'report.md',
+          path: 'analyses/report.md',
+          type: 'file',
+          ext: 'md',
+          kind: 'analysis',
+        },
+        {
+          name: 'report.html',
+          path: 'analyses/report.html',
+          type: 'file',
+          ext: 'html',
+          kind: 'analysis',
+        },
+      ],
+    },
+    {
+      name: 'weekly.md',
+      path: 'weekly.md',
+      type: 'file',
+      ext: 'md',
+      kind: 'automation',
+    },
+    {
+      name: 'reports',
+      path: 'reports',
+      type: 'dir',
+      kind: 'automation',
+      children: [
+        {
+          name: 'inner.md',
+          path: 'reports/inner.md',
+          type: 'file',
+          ext: 'md',
+          kind: 'automation',
+        },
+      ],
+    },
+  ];
+}
+
+describe('artifact kind tabs', () => {
+  it('splits analysis dir and root automation files into their tabs', () => {
+    const tree = sampleArtifactTree();
+    const analysis = filterTreeByKind(tree, ANALYSIS_KIND);
+    const automation = filterTreeByKind(tree, AUTOMATION_KIND);
+
+    assert.deepEqual(analysis.map((node) => node.path), ['analyses']);
+    assert.deepEqual(
+      analysis[0].children.map((node) => node.path),
+      ['analyses/report.md', 'analyses/report.html'],
+    );
+    assert.equal(analysis.some((node) => node.path === 'weekly.md'), false);
+
+    assert.deepEqual(automation.map((node) => node.path), ['weekly.md', 'reports']);
+    assert.deepEqual(automation[1].children.map((node) => node.path), ['reports/inner.md']);
+    assert.equal(automation.some((node) => node.path === 'analyses'), false);
+  });
+
+  it('falls back to analyses/ path when kind is missing', () => {
+    const tree = [
+      {
+        name: 'analyses',
+        path: 'analyses',
+        type: 'dir',
+        children: [{ name: 'x.md', path: 'analyses/x.md', type: 'file' }],
+      },
+      { name: 'root.md', path: 'root.md', type: 'file' },
+    ];
+    assert.equal(artifactKindOf(tree[0]), ANALYSIS_KIND);
+    assert.equal(artifactKindOf(tree[0].children[0]), ANALYSIS_KIND);
+    assert.equal(artifactKindOf(tree[1]), AUTOMATION_KIND);
+    assert.deepEqual(filterTreeByKind(tree, ANALYSIS_KIND).map((n) => n.path), ['analyses']);
+    assert.deepEqual(filterTreeByKind(tree, AUTOMATION_KIND).map((n) => n.path), ['root.md']);
+  });
+
+  it('defaults to analysis tab and remembers the last selection', () => {
+    const storage = memStorage();
+    assert.equal(readKindTabPref(storage), ANALYSIS_KIND);
+    writeKindTabPref(storage, AUTOMATION_KIND);
+    assert.equal(storage._map[ART_KIND_TAB_KEY], AUTOMATION_KIND);
+    assert.equal(readKindTabPref(storage), AUTOMATION_KIND);
+    assert.equal(readKindTabPref(memStorage({ [ART_KIND_TAB_KEY]: 'nope' })), ANALYSIS_KIND);
+  });
+
+  it('clears a cross-kind selection when switching tabs', () => {
+    const analysisFile = { path: 'analyses/report.md', kind: 'analysis', type: 'file' };
+    const automationFile = { path: 'weekly.md', kind: 'automation', type: 'file' };
+    const storage = memStorage();
+
+    const toAuto = selectKindTab({
+      tab: AUTOMATION_KIND,
+      selected: analysisFile,
+      persist: true,
+      storage,
+    });
+    assert.equal(toAuto.tab, AUTOMATION_KIND);
+    assert.equal(toAuto.selected, null);
+    assert.equal(readKindTabPref(storage), AUTOMATION_KIND);
+
+    const stay = selectKindTab({ tab: AUTOMATION_KIND, selected: automationFile });
+    assert.equal(stay.selected, automationFile);
+    assert.equal(kindTabForNode(analysisFile), ANALYSIS_KIND);
+    assert.equal(kindTabForNode(automationFile), AUTOMATION_KIND);
+  });
+
+  it('uses distinct empty-state keys per tab', () => {
+    assert.equal(emptyArtifactsMessageKey(ANALYSIS_KIND), 'artifacts.emptyAnalysis');
+    assert.equal(emptyArtifactsMessageKey(AUTOMATION_KIND), 'artifacts.emptyAutomation');
+    assert.equal(emptyArtifactsMessageKey(''), 'artifacts.emptyAnalysis');
+  });
+
+  it('maps md/html pairs for download actions', () => {
+    assert.equal(pairedArtifactPath('analyses/report.md'), 'analyses/report.html');
+    assert.equal(pairedArtifactPath('analyses/report.html'), 'analyses/report.md');
+    assert.equal(pairedArtifactPath('weekly.txt'), '');
+  });
+});
+
+describe('friendly artifact errors', () => {
+  it('never surfaces raw backend JSON and maps 401/404', () => {
+    assert.equal(looksLikeRawJsonError('{"detail":"Not authenticated"}'), true);
+    assert.equal(looksLikeRawJsonError('not json'), false);
+    assert.equal(friendlyArtifactErrorKey({ status: 401 }), 'artifacts.authExpired');
+    assert.equal(
+      friendlyArtifactErrorKey({ message: 'HTTP 401' }),
+      'artifacts.authExpired',
+    );
+    assert.equal(
+      friendlyArtifactErrorKey({ message: '{"detail":"Not authenticated"}' }),
+      'artifacts.authExpired',
+    );
+    assert.equal(
+      friendlyArtifactErrorKey({ message: '{"detail":"file missing"}' }),
+      'artifacts.loadFailed',
+    );
+    assert.equal(friendlyArtifactErrorKey({ status: 404 }), 'artifacts.loadFailed');
+    assert.equal(
+      friendlyArtifactErrorKey({ status: 500, message: '{"detail":"boom"}' }, { fallback: 'artifacts.readFailed' }),
+      'artifacts.readFailed',
+    );
+    assert.equal(
+      dictionaries.zh['artifacts.tabAnalysis'],
+      '分析产物',
+    );
+    assert.equal(dictionaries.en['artifacts.tabAnalysis'], 'Analysis artifacts');
+    assert.equal(dictionaries.zh['artifacts.tabAutomation'], '自动化产物');
+    assert.equal(dictionaries.en['artifacts.tabAutomation'], 'Automation artifacts');
+    assert.equal(dictionaries.zh['artifacts.loadFailed'], '加载失败');
+    assert.equal(dictionaries.zh['artifacts.authExpired'], '鉴权过期，请刷新重试');
+    assert.equal(dictionaries.en['artifacts.authExpired'], 'Session expired, please refresh and retry');
+    assert.equal(dictionaries.zh['artifacts.emptyAnalysis'], '暂无分析产物');
+    assert.equal(dictionaries.en['artifacts.emptyAutomation'], 'No automation artifacts');
   });
 });
