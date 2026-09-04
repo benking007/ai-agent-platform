@@ -12,11 +12,13 @@ from unittest.mock import patch
 
 from app.agent_orchestrator import (
     ORCHESTRATED_REPORT_SYSTEM,
+    _child_result_contract,
     _deterministic_orchestrated_report,
     _report_harness_prompt,
     _validate_harness_report,
     run_orchestrated_chat,
 )
+from app.agent_prompts import resolve_system_prompt
 from app.agent_runtime import AgentEvent, AgentResult
 from app.chat import ChatIn, _extract_payload_from_log, _run_chat_agent_job
 from app.jobs import JobHandle
@@ -71,6 +73,7 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         child_allowlists: list[list[str]] = []
         child_tool_groups: list[dict[str, bool]] = []
         harness_tool_groups: list[dict[str, bool]] = []
+        harness_allowlists: list[list[str]] = []
         harness_inputs: list[str] = []
 
         async def fake_chat(*_args, **_kwargs):
@@ -95,6 +98,7 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             nonlocal active, max_active
             if kwargs.get("system_extra"):
                 harness_inputs.append(kwargs["system_extra"])
+                harness_allowlists.append(list(kwargs.get("tools_allowlist") or []))
                 harness_tool_groups.append(
                     dict(kwargs["context"]["_automation_config"]["tool_groups"])
                 )
@@ -171,6 +175,7 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertLessEqual(len(allowlist), 10)
         self.assertEqual(len(harness_inputs), 1)
+        self.assertEqual(harness_allowlists, [[]])
         self.assertIn("12 亿元", harness_inputs[0])
         self.assertIn("88 亿元", harness_inputs[0])
         self.assertEqual(len(child_tool_groups), 2)
@@ -447,6 +452,103 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("规模变化方向不同", result.answer)
         self.assertNotIn("908.6 亿元", result.answer)
 
+    async def test_no_data_switches_source_then_feeds_labelled_inference_to_writer(
+        self,
+    ):
+        child_calls: list[dict] = []
+        harness_prompts: list[str] = []
+
+        async def fake_chat(*_args, **_kwargs):
+            return _chat_response(
+                _plan(
+                    _task(
+                        "就业数据方向",
+                        "核对过去 ADP 与非农相悖的次数、日期和节奏",
+                        "相悖次数与节奏",
+                        ["fin_data_query"],
+                    )
+                )
+            )
+
+        inference = {
+            "schema_version": 1,
+            "summary": (
+                "内部查询返回 0 条，公开检索也未取得可逐条引用的完整序列；"
+                "方向性公开样本仍显示两者经常相悖。"
+            ),
+            "claims": [
+                {
+                    "kind": "inference",
+                    "statement": (
+                        "公开知识推断，非本会话核验：方向性样本为 11/20 次相悖，"
+                        "平均约 1.8-2 个月出现一次，正式引用前需复核。"
+                    ),
+                    "reasoning_chain": [
+                        "先查内部历史序列，结果为空",
+                        "再用公开检索换源，仍缺逐期一致预期",
+                        "采用有明确边界的公开方向性样本回答频率与节奏",
+                    ],
+                    "confidence": "medium",
+                    "as_of": "方向性样本截至 2024-08",
+                    "would_change_if": "取得 ADP、BLS 与逐期一致预期的官方回溯表",
+                }
+            ],
+            "gaps": ["2025 年以来逐期发布日期与预期差仍待官方回溯"],
+        }
+
+        async def fake_agent(_backend, prompt, **kwargs):
+            if kwargs.get("system_extra"):
+                harness_prompts.append(kwargs["system_extra"])
+                return AgentResult(
+                    answer=(
+                        "# 核心结论\n\n方向性公开样本显示 20 个周期中约 11 次相悖，"
+                        "平均约 1.8-2 个月一次；该统计非本会话逐条核验。\n\n"
+                        "## 判读与节奏\n\n相悖呈聚集分布，不能机械外推下一次。"
+                    ),
+                    usage=_usage(8, 4),
+                    finish_reason="stop",
+                )
+            child_calls.append({"prompt": prompt, **kwargs})
+            return AgentResult(
+                answer=json.dumps(inference, ensure_ascii=False),
+                usage=_usage(6, 3),
+                tool_calls=["fin_data_query", "web_search", "web_fetch"],
+                finish_reason="stop",
+            )
+
+        context = {"_hard_deadline_monotonic": time.monotonic() + 10}
+        with (
+            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+        ):
+            result = await run_orchestrated_chat(
+                "pro", "分析过去 ADP 与非农相悖的次数、日期和节奏", context=context
+            )
+
+        self.assertEqual(len(child_calls), 1)
+        child = child_calls[0]
+        self.assertEqual(child["mode"], "orchestrated_research")
+        self.assertTrue({"web_search", "web_fetch"}.issubset(child["tools_allowlist"]))
+        self.assertIn("reasoning_chain", child["prompt"])
+        resolved = resolve_system_prompt("executor", mode=child["mode"])
+        self.assertIn("先换源", resolved)
+        self.assertIn("公开知识推断，非本会话核验", resolved)
+        self.assertEqual(len(harness_prompts), 1)
+        writer_input = harness_prompts[0]
+        self.assertIn('"kind": "inference"', writer_input)
+        self.assertIn('"reasoning_chain"', writer_input)
+        self.assertIn('"would_change_if"', writer_input)
+        self.assertLess(
+            writer_input.index('"answer_first_claims"'),
+            writer_input.index('"known_data_limits_for_one_clause_only"'),
+        )
+        self.assertTrue(result.answer.startswith("# 核心结论"))
+        self.assertIn("11 次相悖", result.answer)
+        self.assertNotIn("数据可得性声明", result.answer)
+        summary = context["_orchestration_summary"]
+        self.assertEqual(summary["child_terminal_counts"]["partial"], 1)
+        self.assertTrue(summary["gate"]["usable"])
+
     async def test_watchlist_fund_risk_plan_uses_full_list_and_lookthrough_tools(self):
         child_calls: list[tuple[str, list[str]]] = []
 
@@ -545,6 +647,18 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(_validate_harness_report(report, self._gate()))
 
+    def test_process_summary_with_recommendation_is_still_rejected(self):
+        report = (
+            "## 本次请求目标\n分析 ADP 与非农相悖节奏。\n\n"
+            "## 执行情况\n工具调用 13 次。\n\n"
+            "## 未能回答的原因\n上游调用超时。\n\n"
+            "## 已确认的有限结论\n当前有风险，建议稍后重试。"
+        )
+        error = _validate_harness_report(
+            report, self._gate(), finish_reason="orchestrated_partial"
+        )
+        self.assertIn("仅返回过程文本", error)
+
     def test_writer_prompt_requests_one_natural_gap_sentence(self):
         prompt = (
             ORCHESTRATED_REPORT_SYSTEM
@@ -583,7 +697,8 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
             "复盘自选基金风险", gate, reason="报告正文未覆盖必答维度"
         )
         self.assertIn("初步研究结论", report)
-        self.assertIn("数据限制", report)
+        self.assertIn("以上判断仍缺少相关性所需的完整数据", report)
+        self.assertNotIn("## 数据限制", report)
         for forbidden in (
             "维度核对",
             "结论边界",
@@ -596,6 +711,40 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
             "result.json",
         ):
             self.assertNotIn(forbidden, report)
+
+    def test_unlabelled_source_free_number_is_not_accepted_as_a_claim(self):
+        answer = json.dumps(
+            {
+                "schema_version": 1,
+                "summary": "声称已经完成统计。",
+                "claims": [
+                    {
+                        "kind": "research_finding",
+                        "statement": "过去 20 次里有 11 次相悖。",
+                    },
+                    {
+                        "kind": "inference",
+                        "statement": "方向性样本为 11/20。",
+                        "confidence": "medium",
+                    },
+                ],
+                "gaps": [],
+            },
+            ensure_ascii=False,
+        )
+        contract = _child_result_contract(
+            {
+                "subtask_id": "chat-task-1",
+                "public_label": "相悖统计",
+                "objective": "统计 ADP 与非农相悖次数",
+                "required_dimensions": ["相悖次数"],
+            },
+            AgentResult(answer=answer, finish_reason="stop"),
+            status="partial",
+            elapsed_ms=1,
+        )
+        self.assertEqual(contract["facts"], [])
+        self.assertEqual(contract["coverage"]["score"], 0.0)
 
     async def test_data_failures_downgrade_child_card_and_gate(self):
         async def fake_chat(*_args, **_kwargs):

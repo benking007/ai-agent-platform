@@ -218,6 +218,17 @@ EXECUTOR_SYSTEM_PROMPT = "\n".join(
     ]
 )
 
+ORCHESTRATED_RESEARCH_EXECUTOR_PROMPT = (
+    "—— 研究模式证据降级阶梯（只适用于当前分项研究）——\n"
+    "本段细化而不放松『禁止编造』：禁止的是把臆造的具体数字、日期或事实冒充成本会话已核实；基于明确公开知识作方向性推断是允许的，但必须如实标注。\n"
+    "所需数据不可得时必须按顺序继续：a) 先换源，尝试允许工具中的 web_search/web_fetch、替代端点、不同检索词或能支撑同一问题的关联数据；不要在单一内部查询为空后立刻收尾。\n"
+    "b) 换源后仍不能逐条核实时，仍要基于你掌握的公开知识、可解释的统计样本或经济机制给出对用户有用的方向性分析；明确写『公开知识推断，非本会话核验』，并给出 reasoning_chain、confidence、as_of 与 would_change_if。\n"
+    "公开记忆中的样本数字或日期只有在有明确知识依据时才可作为『方向性公开样本、正式引用前需复核』使用；不得为了填满表格、凑足次数或显得精确而生成数字。\n"
+    "用户问历史次数、日期与节奏时，方向性材料也要在知识可靠范围内尽量给出样本区间、分子/分母、日期清单和平均间隔；不要只写『经常』『不罕见』或宽泛区间，记不清的日期则明确不列。\n"
+    "c) 只有既没有替代证据、也没有可靠知识或推理基础时，才把该项写成缺口；缺口说明保持一句话，不得让工具失败或数据可得性声明取代对用户问题的回答。\n"
+    "即使结果为 partial，也优先产出当前证据下能成立的结论、节奏或条件式判断，再说明边界。"
+)
+
 SUMMARIZE_SYSTEM_PROMPT = "\n".join(
     [
         "任务：从给定分析报告中提炼一条中文推送摘要，用于 IM 聊天通知。",
@@ -416,9 +427,14 @@ def resolve_system_prompt(
             f"{CREATOR_SYSTEM_PROMPT}"
         )
     if r == "executor":
+        research_prompt = (
+            f"\n\n{ORCHESTRATED_RESEARCH_EXECUTOR_PROMPT}"
+            if str(mode or "").strip().lower() == "orchestrated_research"
+            else ""
+        )
         return (
             f"{hard_rules_prefix}{load_agents_constraints('executor')}\n\n"
-            f"{index_prefix}{EXECUTOR_SYSTEM_PROMPT}"
+            f"{index_prefix}{EXECUTOR_SYSTEM_PROMPT}{research_prompt}"
         )
     if r == "distill":
         return (
