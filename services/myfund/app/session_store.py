@@ -101,6 +101,7 @@ class SessionStore:
         events: list[Any] | None = None,
         job_id: str | None = None,
         user_id: int | None = None,
+        orchestration: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """追加一条消息；文件不存在时先写 session 头。返回写入的 message 记录。"""
         if role not in _VALID_ROLES:
@@ -115,6 +116,8 @@ class SessionStore:
             "job_id": job_id,
             "timestamp": _now_ts(),
         }
+        if isinstance(orchestration, dict):
+            record["orchestration"] = dict(orchestration)
         path = self.session_path(sid)
         with _session_lock(sid):
             self._root.mkdir(parents=True, exist_ok=True)

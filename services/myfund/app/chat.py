@@ -82,6 +82,10 @@ class ChatIn(BaseModel):
         max_length=32,
         description="关联标的，如 ['sh600519', '00700']",
     )
+    research_mode: Literal["auto", "single", "orchestrated"] = Field(
+        default="auto",
+        description="研究执行模式；orchestrated 仅在用户显式选择时启用，auto 本阶段保持原路由",
+    )
     session_id: Optional[Union[int, str]] = Field(
         default=None,
         description="复用 chat_session.session_uuid 续聊；兼容旧数字 id",
@@ -535,12 +539,17 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     image_paths: Optional[List[str]],
     history: Optional[List[dict]] = None,
     mode: Optional[str] = None,
+    research_mode: Optional[str] = None,
     auto_task: bool = False,
     auto_meta: Optional[dict] = None,
     shadow_request_text: Optional[str] = None,
     gate_config: ChatGateConfig | None = None,
 ) -> JobOutcome:
-    from .agent_orchestrator import run_deep_research, should_deep_research
+    from .agent_orchestrator import (
+        run_deep_research,
+        run_orchestrated_chat,
+        should_deep_research,
+    )
     from .agent_prompts import AUTO_TASK_HINT
     from .agent_runtime import AgentEvent, run_agent
     from .automation_runner import charge_llm_result
@@ -556,9 +565,18 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     if symbols:
         prompt += f"\n\n关联标的: {', '.join(symbols)}"
     runtime_key = "flash" if model == "auto" else model
-    requested_mode = str(mode or "").strip().lower()
-    if requested_mode in ("deep_research", "single"):
-        effective_mode = requested_mode
+    resolved_mode = str(mode or "").strip().lower()
+    public_mode = str(research_mode or "").strip().lower()
+    requested_mode = public_mode or resolved_mode or "auto"
+    orchestrated = public_mode == "orchestrated"
+    if orchestrated:
+        effective_mode = "orchestrated"
+        deep = False
+    elif public_mode == "single":
+        effective_mode = "single"
+        deep = False
+    elif resolved_mode in ("deep_research", "single"):
+        effective_mode = resolved_mode
         deep = effective_mode == "deep_research"
     else:
         deep = should_deep_research(prompt)
@@ -567,7 +585,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         shadow_request_text if shadow_request_text is not None else message,
         symbols,
         {
-            "requested_mode": requested_mode or "auto",
+            "requested_mode": requested_mode,
             "effective_mode": effective_mode,
         },
     )
@@ -622,6 +640,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     main_deadline = started_at + wall_timeout
     final_deadline = main_deadline + finalization_timeout
     result = None
+    orchestration_summary: dict[str, Any] | None = None
     last_error = ""
     attempts_run = 0
     attempted_tools: list[str] = []
@@ -646,10 +665,30 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             }
             if user_id is not None:
                 ctx["user_id"] = user_id
+            if orchestrated:
+                ctx["_child_complete_events_enabled"] = True
             # 主流程可完整使用 600s；仅当 runtime 进入最终化时，才使用额外一次
             # 独立收尾窗口。外层 wait_for 覆盖两段，避免在主截止点取消收尾。
             attempt_timeout = max(0.001, final_deadline - time.monotonic())
-            if deep:
+            if orchestrated:
+                result = await asyncio.wait_for(
+                    run_orchestrated_chat(
+                        runtime_key,
+                        prompt,
+                        history=history,
+                        context=ctx,
+                        role="invest",
+                        persona=persona,
+                        symbols=symbols,
+                        max_iter=max(1, int(gate_config.max_rounds)),
+                        on_event=on_event,
+                    ),
+                    timeout=attempt_timeout,
+                )
+                candidate = ctx.get("_orchestration_summary")
+                if isinstance(candidate, dict):
+                    orchestration_summary = dict(candidate)
+            elif deep:
                 result = await asyncio.wait_for(
                     run_deep_research(
                         runtime_key,
@@ -734,6 +773,35 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         await asyncio.sleep(min(float(backoff), remaining))
         backoff *= 2
 
+    if orchestrated and orchestration_summary is None:
+        # The outer 600s + finalization window may cancel the orchestrator before
+        # it can publish its normal summary.  Preserve a terminal audit envelope
+        # from the already-streamed public cards so status.json/JSONL still carry
+        # the required orchestration fields on every exit path.
+        card_statuses = {"success": 0, "partial": 0, "timeout": 0}
+        child_cards = [
+            event
+            for event in streamed_events
+            if str(event.get("kind") or "") == "child_complete"
+        ]
+        for card in child_cards:
+            status = str(card.get("status") or "partial")
+            card_statuses[status if status in card_statuses else "partial"] += 1
+        usage = (
+            result.usage
+            if result is not None and isinstance(result.usage, dict)
+            else {}
+        )
+        orchestration_summary = {
+            "requested_mode": "orchestrated",
+            "effective_mode": "orchestrated",
+            "child_total": len(child_cards),
+            "child_terminal_counts": card_statuses,
+            "partial": True,
+            "usage": usage,
+            "finalization_method": "deterministic_outer",
+        }
+
     answer = str(result.answer or "").strip() if result is not None else ""
     degraded = result is None or bool(result.error) or not answer
     if degraded:
@@ -770,6 +838,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             "finish_reason": finish_reason,
             "research_shadow": research_shadow,
         }
+        if orchestration_summary is not None:
+            payload["orchestration"] = orchestration_summary
         _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
         return JobOutcome(exit_code=0, payload=payload)
 
@@ -784,6 +854,10 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         "finish_reason": result.finish_reason,
         "research_shadow": research_shadow,
     }
+    if orchestration_summary is not None:
+        payload["orchestration"] = orchestration_summary
+        if orchestration_summary.get("partial"):
+            payload["partial"] = True
     _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
     if user_id is not None and payload["ok"]:
         charge_llm_result(user_id, payload, prompt, handle.job_id)
@@ -805,6 +879,7 @@ def start_chat_job(
     image_paths: Optional[List[str]] = None,
     history: Optional[List[dict]] = None,
     mode: Optional[str] = None,
+    research_mode: Optional[str] = None,
     auto_meta: Optional[dict] = None,
     auto_task: bool = False,
     shadow_request_text: Optional[str] = None,
@@ -839,6 +914,7 @@ def start_chat_job(
                     image_paths=image_paths,
                     history=history,
                     mode=mode,
+                    research_mode=research_mode,
                     auto_task=auto_task,
                     auto_meta=auto_meta,
                     shadow_request_text=shadow_request_text,
@@ -874,6 +950,16 @@ def start_chat_job(
                     "tool_calls": [],
                     "finish_reason": "boundary_partial",
                 }
+                if str(research_mode or "").strip().lower() == "orchestrated":
+                    payload["orchestration"] = {
+                        "effective_mode": "orchestrated",
+                        "requested_mode": "orchestrated",
+                        "child_total": 0,
+                        "child_terminal_counts": {},
+                        "partial": True,
+                        "usage": {},
+                        "finalization_method": "deterministic_boundary",
+                    }
                 _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
                 return JobOutcome(exit_code=0, payload=payload)
         finally:
@@ -957,6 +1043,7 @@ def _insert_chat_message(  # pylint: disable=too-many-arguments,too-many-positio
     session_uuid: Optional[str] = None,
     job_id: Optional[str] = None,
     user_id: Optional[int] = None,
+    orchestration: Optional[dict] = None,
 ) -> None:
     """只写 SessionStore jsonl；MySQL chat_message 仅存量回退，不再 INSERT。"""
     sid = session_uuid or _lookup_session_uuid(conn, session_id)
@@ -970,6 +1057,7 @@ def _insert_chat_message(  # pylint: disable=too-many-arguments,too-many-positio
             events=events if isinstance(events, list) else None,
             job_id=job_id,
             user_id=user_id,
+            orchestration=orchestration,
         )
     except (OSError, TypeError, ValueError):
         logger.exception("session_store append failed session=%s", sid)
@@ -1407,8 +1495,13 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
 
     session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
-    with get_conn() as conn:
-        chat_mode, mode_extra = _resolve_session_mode(conn, session_uuid, stored_message)
+    if body.research_mode in {"single", "orchestrated"}:
+        chat_mode, mode_extra = body.research_mode, ""
+    else:
+        with get_conn() as conn:
+            chat_mode, mode_extra = _resolve_session_mode(
+                conn, session_uuid, stored_message
+            )
     if mode_extra:
         prompt_message = f"{prompt_message}{mode_extra}"
     chat_model = resolve_effective_model(
@@ -1437,6 +1530,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         "image_paths": image_paths or None,
         "history": history or None,
         "mode": chat_mode,
+        "research_mode": body.research_mode,
         "auto_task": auto_task,
         "shadow_request_text": stored_message,
     }
@@ -1568,6 +1662,7 @@ async def chat_job_status(
     finish_reason = None
     tool_calls = []
     research_shadow = None
+    orchestration = None
     structured_terminal = status in ("done", "failed", "stopped") and any(
         key in meta
         for key in ("answer", "error", "finish_reason", "usage", "tool_calls")
@@ -1599,6 +1694,11 @@ async def chat_job_status(
             else []
         )
         research_shadow = _normalize_research_shadow(meta.get("research_shadow"))
+        orchestration = (
+            dict(meta.get("orchestration"))
+            if isinstance(meta.get("orchestration"), dict)
+            else None
+        )
         if research_shadow is None:
             research_shadow = _research_shadow_from_events(meta.get("events"))
     elif log_path and os.path.isfile(log_path):
@@ -1617,6 +1717,7 @@ async def chat_job_status(
             finish_reason = parsed.get("finish_reason")
             tool_calls = parsed.get("tool_calls") or []
             research_shadow = parsed.get("research_shadow")
+            orchestration = parsed.get("orchestration")
         except OSError:
             pass
 
@@ -1740,6 +1841,7 @@ async def chat_job_status(
             persist_content or ((clarification or {}).get("question") or ""),
             events,
             job_id=job_id,
+            orchestration=orchestration,
         )
     if status in ("done", "failed", "stopped"):
         with get_conn() as conn:
@@ -1773,6 +1875,8 @@ async def chat_job_status(
         payload["model"] = job_model
     if research_shadow:
         payload["research_shadow"] = research_shadow
+    if orchestration:
+        payload["orchestration"] = orchestration
     if clarification:
         payload["clarification"] = clarification
     if ask_user:
@@ -2290,6 +2394,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
     finish_reason = None
     tool_calls = []
     research_shadow = None
+    orchestration = None
     for line in (log_text or "").splitlines():
         raw = line.strip()
         if raw.startswith("[event] "):
@@ -2321,6 +2426,8 @@ def _extract_payload_from_log(log_text: str) -> dict:
             terminal_shadow = _normalize_research_shadow(obj.get("research_shadow"))
             if terminal_shadow:
                 research_shadow = terminal_shadow
+            if isinstance(obj.get("orchestration"), dict):
+                orchestration = dict(obj["orchestration"])
             alias = obj.get("model")
             if isinstance(alias, str) and alias.strip() and len(alias) <= 64:
                 model = alias.strip()
@@ -2333,6 +2440,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
         "finish_reason": finish_reason,
         "tool_calls": tool_calls,
         "research_shadow": research_shadow,
+        "orchestration": orchestration,
     }
 
 
@@ -2831,7 +2939,11 @@ def _persist_duplicate_assistant_mysql(conn, session_id: int, events) -> None:
 
 
 def _persist_assistant_if_needed(
-    session_id: int, content: str, events, job_id: Optional[str] = None
+    session_id: int,
+    content: str,
+    events,
+    job_id: Optional[str] = None,
+    orchestration: Optional[dict] = None,
 ) -> None:
     """终态时写入一条助理消息；同一 session 已有相同内容则跳过。"""
     if not content and not events:
@@ -2868,6 +2980,7 @@ def _persist_assistant_if_needed(
                 events,
                 session_uuid=sid,
                 job_id=job_id,
+                orchestration=orchestration,
             )
             try:
                 _ensure_chat_session_columns(conn)

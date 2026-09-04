@@ -8,6 +8,7 @@ import remarkGfm from 'remark-gfm';
 import { artifactsApi, automationsApi, chatApi, readCachedUser } from '../api/client.js';
 import {
   classifyEvents,
+  extractChildCompleteCards,
   formatCollapsedHead,
   formatTraceLine,
   humanToolName,
@@ -442,7 +443,7 @@ export function formatRuntimeSchedule(proposal = {}, language = 'zh') {
 function visibleEvents(events) {
   return (Array.isArray(events) ? events : []).filter((ev) => {
     const kind = ev?.kind || ev?.type;
-    return kind !== 'proposal' && kind !== 'clarification' && kind !== 'ask_user' && kind !== 'todo' && kind !== 'todo_step';
+    return kind !== 'proposal' && kind !== 'clarification' && kind !== 'ask_user' && kind !== 'todo' && kind !== 'todo_step' && kind !== 'child_complete';
   });
 }
 
@@ -619,6 +620,73 @@ function TodoPlan({ items = [], stepStates = [] }) {
           })}
         </ol>
       )}
+    </div>
+  );
+}
+
+const CHILD_STATUS_KEYS = {
+  success: 'chat.childStatusSuccess',
+  partial: 'chat.childStatusPartial',
+  timeout: 'chat.childStatusTimeout',
+};
+
+const CHILD_CONFIDENCE_KEYS = {
+  high: 'chat.childConfidenceHigh',
+  medium: 'chat.childConfidenceMedium',
+  low: 'chat.childConfidenceLow',
+};
+
+function ChildResultCard({ card }) {
+  const { t } = useTranslation();
+  const duration = formatTraceClock(card.duration_ms);
+  const tokenTotal = Number(card.token_usage?.input_tokens || 0)
+    + Number(card.token_usage?.output_tokens || 0);
+  return (
+    <article
+      className={`child-result-card is-${card.status}`}
+      data-testid="child-result-card"
+      data-child-status={card.status}
+    >
+      <header className="child-result-head">
+        <span className="child-result-glyph" aria-hidden="true">✦</span>
+        <div className="child-result-title-block">
+          <h4>{card.child_label}</h4>
+          {card.objective_summary ? <p>{card.objective_summary}</p> : null}
+        </div>
+      </header>
+      {card.key_findings.length ? (
+        <ul className="child-result-findings">
+          {card.key_findings.map((finding, index) => (
+            <li key={`${index}-${finding}`}>{finding}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="child-result-empty">{t('chat.childNoFindings')}</p>
+      )}
+      <div className="child-result-meta" aria-label={t('chat.childResultMeta')}>
+        <span className={`child-result-status is-${card.status}`}>
+          {t(CHILD_STATUS_KEYS[card.status] || CHILD_STATUS_KEYS.partial)}
+        </span>
+        <span>{t('chat.childConfidence', { value: t(CHILD_CONFIDENCE_KEYS[card.confidence] || CHILD_CONFIDENCE_KEYS.low) })}</span>
+        <span>{t('chat.childDuration', { value: duration || '0s' })}</span>
+        <span>{t('chat.childTools', { count: card.tool_calls.length })}</span>
+        <span>{t('chat.childTokens', { count: tokenTotal })}</span>
+      </div>
+      {card.evidence_note ? <p className="child-result-evidence">{card.evidence_note}</p> : null}
+    </article>
+  );
+}
+
+function ChildResultCards({ cards = [] }) {
+  if (!cards.length) return null;
+  return (
+    <div className="child-result-list" data-testid="child-result-list">
+      {cards.map((card, index) => (
+        <ChildResultCard
+          key={`${card.child_label}-${card.objective_summary}-${index}`}
+          card={card}
+        />
+      ))}
     </div>
   );
 }
@@ -876,6 +944,7 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
   const raw = events?.length ? events : fallbackLines;
   const todoItems = extractTodoItems(raw);
   const stepStates = resolveTodoStepStates(todoItems, raw, { live });
+  const childCards = extractChildCompleteCards(raw, t);
   const source = visibleEvents(raw);
   const classified = classifyEvents(source, t);
   const hiddenCount = Math.max(0, classified.items.length - TRACE_RENDER_LIMIT);
@@ -911,7 +980,7 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
     return undefined;
   }, [opN]);
 
-  if (!items.length && !latestLine && !todoItems.length) {
+  if (!items.length && !latestLine && !todoItems.length && !childCards.length) {
     if (!live) return null;
     return (
       <div className="msg-status-line">
@@ -952,7 +1021,8 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
   return (
     <>
       <TodoPlan items={todoItems} stepStates={stepStates} />
-      <div className="msg-trace">
+      <ChildResultCards cards={childCards} />
+      {items.length || latestLine ? <div className="msg-trace">
         {foldable ? (
           <button
             type="button"
@@ -980,7 +1050,7 @@ function AssistantTrace({ events, fallbackLines = [], live = false }) {
             ))}
           </div>
         )}
-      </div>
+      </div> : null}
     </>
   );
 }

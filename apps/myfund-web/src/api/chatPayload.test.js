@@ -23,4 +23,15 @@ describe('chat request payload', () => {
     });
     assert.deepEqual(buildChatPayload({ message: '普通消息', auto_meta: null }), { message: '普通消息' });
   });
+
+  it('passes only supported explicit research modes', () => {
+    assert.deepEqual(
+      buildChatPayload({ message: '对比两只 ETF', research_mode: 'orchestrated' }),
+      { message: '对比两只 ETF', research_mode: 'orchestrated' },
+    );
+    assert.deepEqual(
+      buildChatPayload({ message: '查行情', research_mode: 'unknown' }),
+      { message: '查行情' },
+    );
+  });
 });

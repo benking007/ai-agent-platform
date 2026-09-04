@@ -33,6 +33,34 @@ describe('todo_step event mapping', () => {
   });
 });
 
+describe('child_complete event mapping', () => {
+  it('preserves every result-card field through polling normalization', () => {
+    const raw = {
+      kind: 'child_complete',
+      schema_version: 1,
+      card_type: 'research_child_result',
+      child_label: '资金变化',
+      objective_summary: '核验近一月资金流',
+      key_findings: ['净流入 12 亿元', '统计截至 2026-09-03'],
+      confidence: 'high',
+      status: 'success',
+      duration_ms: 1234,
+      tool_calls: ['moneyflow'],
+      token_usage: { input_tokens: 20, output_tokens: 8, cached_input_tokens: 4 },
+      evidence_note: '已使用 1 个工具',
+    };
+    const [card] = eventsFromStatus({ events: [raw] });
+    assert.equal(card.kind, 'child_complete');
+    assert.equal(card.card_type, raw.card_type);
+    assert.equal(card.child_label, raw.child_label);
+    assert.deepEqual(card.key_findings, raw.key_findings);
+    assert.deepEqual(card.tool_calls, raw.tool_calls);
+    assert.deepEqual(card.token_usage, raw.token_usage);
+    assert.equal(card.duration_ms, raw.duration_ms);
+    assert.equal(card.evidence_note, raw.evidence_note);
+  });
+});
+
 describe('mergeLiveEvents', () => {
   const todo = {
     seq: 1,

@@ -6,6 +6,7 @@ export function keepLiveEvent(ev) {
   if (kind === 'todo_clear') return true;
   if (kind === 'todo_step') return true;
   if (kind === 'todo' && ev.items?.length) return true;
+  if (kind === 'child_complete' && ev.card_type === 'research_child_result') return true;
   return Boolean(ev.text);
 }
 
@@ -29,6 +30,18 @@ export function pickEventFields(obj) {
     items: Array.isArray(obj.items) ? obj.items : undefined,
     index: Number.isFinite(index) ? index : undefined,
     total: Number.isFinite(total) && total > 0 ? total : undefined,
+    schema_version: obj.schema_version,
+    card_type: obj.card_type,
+    child_label: obj.child_label,
+    objective_summary: obj.objective_summary,
+    key_findings: Array.isArray(obj.key_findings) ? obj.key_findings : undefined,
+    confidence: obj.confidence,
+    duration_ms: obj.duration_ms,
+    tool_calls: Array.isArray(obj.tool_calls) ? obj.tool_calls : undefined,
+    token_usage: obj.token_usage && typeof obj.token_usage === 'object'
+      ? { ...obj.token_usage }
+      : undefined,
+    evidence_note: obj.evidence_note,
   };
 }
 
@@ -62,7 +75,7 @@ export function compactLiveEvents(list) {
       out.push(ev);
       continue;
     }
-    if (!ev.text && !(kind === 'todo' && ev.items?.length)) continue;
+    if (!ev.text && !(kind === 'todo' && ev.items?.length) && kind !== 'child_complete') continue;
     const isReason = kind === 'reason' || kind === 'reflect' || kind === 'status' || !kind;
     if (isReason && isPlaceholderReason(ev.text)) continue;
     const last = out[out.length - 1];
@@ -99,6 +112,9 @@ function fallbackEventKey(ev) {
     ev?.index ?? null,
     ev?.total ?? null,
     Array.isArray(ev?.items) ? ev.items : null,
+    ev?.card_type || '',
+    ev?.child_label || '',
+    ev?.objective_summary || '',
   ]);
 }
 

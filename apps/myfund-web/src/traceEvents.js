@@ -3,6 +3,26 @@ import { translate } from './lib/i18n.js';
 const COLLAPSED_BODY_MAX = 12;
 const REASON_MIN_CHARS = 6;
 const PLACEHOLDER_REASON_RE = /^(?:分析[:：]\s*(?:思考(?:研究)?)?|思考)$/u;
+const INTERNAL_TRACE_REF_RE = /\bchild_[0-9]{2}\b|\bevidence_(?:path|locator)\b|(?:^|\s)(?:[^\s]*[/\\])?(?:workspace|derived|evidence)[/\\][^\s]*/giu;
+
+export function sanitizePublicTraceText(value) {
+  return String(value || '')
+    .replace(/\[证据已落盘\][^\n]*/gu, '')
+    .replace(INTERNAL_TRACE_REF_RE, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function publicTraceLabel(value, translateLabel = translate) {
+  const raw = sanitizePublicTraceText(value).replace(/\n/g, ' ').trim();
+  if (!raw) return translateLabel('chat.parallelAnalysis');
+  if (/^(?:planner|planning|规划|拆解)$/iu.test(raw)) return translateLabel('chat.phasePlanning');
+  if (/^(?:parallel research|并行研究)$/iu.test(raw)) return translateLabel('chat.phaseParallelResearch');
+  if (/^(?:gate|verification|核验|校验)$/iu.test(raw)) return translateLabel('chat.phaseVerification');
+  if (/^(?:harness|report|drafting|成稿|汇总)$/iu.test(raw)) return translateLabel('chat.phaseDrafting');
+  return raw.slice(0, 80);
+}
 
 export function clipChars(s, n) {
   const chars = [...String(s || '')];
@@ -62,7 +82,8 @@ export function minifyTracePayload(s) {
 }
 
 export function humanToolName(label, text, translateLabel = translate) {
-  const low = String(label || '').toLowerCase();
+  const publicLabel = publicTraceLabel(label, translateLabel);
+  const low = publicLabel.toLowerCase();
   if (/call_agent|subagent|子代理/i.test(label || '')) return translateLabel('chat.parallelAnalysis');
   if (/research|研报/i.test(low)) return translateLabel('chat.analyzeResearch');
   if (/announce|公告/i.test(low)) return translateLabel('chat.searchNews');
@@ -80,7 +101,7 @@ export function humanToolName(label, text, translateLabel = translate) {
     const verb = title.split(/\s+/).find((tok) => tok && tok !== '#' && !looksLikeJson(tok));
     if (verb) return verb;
   }
-  const lab = String(label || '').trim();
+  const lab = publicLabel.trim();
   if (lab && lab.length <= 40 && !looksLikeJson(lab)) return lab;
   return translateLabel('chat.queryQuote');
 }
@@ -134,7 +155,7 @@ export function coerceEvent(ev) {
 export function eventText(ev) {
   const rec = coerceEvent(ev);
   if (typeof rec === 'string') return rec;
-  return rec?.text || rec?.label || rec?.message || rec?.name || '';
+  return sanitizePublicTraceText(rec?.text || rec?.label || rec?.message || rec?.name || '');
 }
 
 export function inferIcon(kind, text, icon) {
@@ -153,6 +174,7 @@ export function eventKind(ev) {
   const type = typeof rec === 'object' && rec ? String(rec.type || rec.kind || rec.event || rec.role || '') : '';
   const text = eventText(rec);
   const blob = `${type} ${text}`;
+  if (/^child_complete$/i.test(type)) return 'child_complete';
   if (/^todo_step$/i.test(type)) return 'todo_step';
   if (/^todo$/i.test(type)) return 'todo';
   if (/^(reason|reflect|think)/i.test(type)) return 'reason';
@@ -238,7 +260,7 @@ export function classifyEvents(events = [], translateLabel = translate) {
       ts: rec?.ts,
       status: rec?.status,
     };
-  }).filter((x) => x.kind !== 'todo' && x.kind !== 'todo_step')
+  }).filter((x) => x.kind !== 'todo' && x.kind !== 'todo_step' && x.kind !== 'child_complete')
     .filter((x) => x.text)
     .filter((x) => x.kind !== 'reason' || !isPlaceholderReason(x.text));
 
@@ -266,4 +288,41 @@ export function classifyEvents(events = [], translateLabel = translate) {
   const operations = items.filter((x) => x.kind === 'op');
   const latest = items.length ? items[items.length - 1] : null;
   return { items, reasoning, operations, latest };
+}
+
+export function normalizeChildCompleteEvent(event, translateLabel = translate) {
+  const rec = coerceEvent(event);
+  if (eventKind(rec) !== 'child_complete' || rec?.card_type !== 'research_child_result') return null;
+  const status = ['success', 'partial', 'timeout'].includes(rec.status) ? rec.status : 'partial';
+  const confidence = ['high', 'medium', 'low'].includes(rec.confidence) ? rec.confidence : 'low';
+  const keyFindings = (Array.isArray(rec.key_findings) ? rec.key_findings : rec.items || [])
+    .map((item) => sanitizePublicTraceText(item))
+    .filter(Boolean)
+    .slice(0, 5);
+  const tokenUsage = rec.token_usage && typeof rec.token_usage === 'object'
+    ? rec.token_usage
+    : {};
+  const duration = Number(rec.duration_ms ?? rec.durationMs);
+  return {
+    card_type: rec.card_type,
+    child_label: publicTraceLabel(rec.child_label || rec.label, translateLabel),
+    objective_summary: sanitizePublicTraceText(rec.objective_summary || rec.text),
+    key_findings: keyFindings,
+    confidence,
+    status,
+    duration_ms: Number.isFinite(duration) && duration >= 0 ? duration : 0,
+    tool_calls: Array.isArray(rec.tool_calls) ? rec.tool_calls.map(String).filter(Boolean) : [],
+    token_usage: {
+      input_tokens: Math.max(0, Number(tokenUsage.input_tokens) || 0),
+      output_tokens: Math.max(0, Number(tokenUsage.output_tokens) || 0),
+      cached_input_tokens: Math.max(0, Number(tokenUsage.cached_input_tokens) || 0),
+    },
+    evidence_note: sanitizePublicTraceText(rec.evidence_note),
+  };
+}
+
+export function extractChildCompleteCards(events = [], translateLabel = translate) {
+  return (Array.isArray(events) ? events : [])
+    .map((event) => normalizeChildCompleteEvent(event, translateLabel))
+    .filter(Boolean);
 }
