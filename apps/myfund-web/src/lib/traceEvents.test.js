@@ -2,11 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'assert/strict';
 import {
   classifyEvents,
+  childResearchSlotKey,
+  eventKind,
   extractChildCompleteCards,
   formatCollapsedHead,
   formatTraceLine,
   humanToolName,
   looksLikeJson,
+  mergeChildResearchRecord,
   minifyTracePayload,
   publicTraceLabel,
   sanitizePublicTraceText,
@@ -118,6 +121,73 @@ describe('orchestrated public labels and child result cards', () => {
     const classified = classifyEvents([
       { kind: 'thinking', text: '正在核验数据口径' },
       card,
+      { kind: 'tool', label: 'moneyflow', text: '查询完成' },
+    ]);
+    assert.equal(classified.reasoning.length, 1);
+    assert.equal(classified.operations.length, 1);
+    assert.equal(classified.items.length, 2);
+  });
+});
+
+describe('child_started research card mapping', () => {
+  const started = {
+    kind: 'child_started',
+    card_type: 'research_child_result',
+    card_key: 'research:规模变化',
+    child_label: '规模变化',
+    objective_summary: '核验近一月份额与资金变化',
+    status: 'running',
+    start_ts: 1_725_000_000_000,
+    duration_ms: 0,
+    tool_calls: [],
+    token_usage: {},
+  };
+  const complete = {
+    kind: 'child_complete',
+    card_type: 'research_child_result',
+    card_key: 'research:规模变化',
+    child_label: '规模变化',
+    objective_summary: '核验近一月份额与资金变化',
+    key_findings: ['净流入 12 亿元'],
+    confidence: 'high',
+    status: 'success',
+    duration_ms: 1500,
+    tool_calls: ['moneyflow'],
+    token_usage: { input_tokens: 10, output_tokens: 4 },
+  };
+
+  it('maps child_started to the public researching card channel', () => {
+    assert.equal(eventKind(started), 'child_started');
+    assert.equal(childResearchSlotKey(started), 'research:规模变化');
+    const cards = extractChildCompleteCards([started]);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].status, 'running');
+    assert.equal(cards[0].kind, 'child_started');
+    assert.equal(cards[0].card_key, 'research:规模变化');
+    assert.equal(cards[0].child_label, '规模变化');
+    assert.match(cards[0].objective_summary, /份额/);
+  });
+
+  it('updates the same card in place when child_complete arrives', () => {
+    const cards = extractChildCompleteCards([started, complete]);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].status, 'success');
+    assert.equal(cards[0].kind, 'child_complete');
+    assert.equal(cards[0].card_key, 'research:规模变化');
+    assert.deepEqual(cards[0].key_findings, ['净流入 12 亿元']);
+  });
+
+  it('keeps the terminal status when complete arrives before started', () => {
+    const cards = extractChildCompleteCards([complete, started]);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].status, 'success');
+    assert.equal(mergeChildResearchRecord(complete, started).status, 'success');
+  });
+
+  it('excludes child_started from ordinary reasoning/operation counts', () => {
+    const classified = classifyEvents([
+      { kind: 'thinking', text: '正在核验数据口径' },
+      started,
       { kind: 'tool', label: 'moneyflow', text: '查询完成' },
     ]);
     assert.equal(classified.reasoning.length, 1);

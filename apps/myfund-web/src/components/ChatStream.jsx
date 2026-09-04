@@ -444,7 +444,7 @@ export function formatRuntimeSchedule(proposal = {}, language = 'zh') {
 function visibleEvents(events) {
   return (Array.isArray(events) ? events : []).filter((ev) => {
     const kind = ev?.kind || ev?.type;
-    return kind !== 'proposal' && kind !== 'clarification' && kind !== 'ask_user' && kind !== 'todo' && kind !== 'todo_step' && kind !== 'child_complete';
+    return kind !== 'proposal' && kind !== 'clarification' && kind !== 'ask_user' && kind !== 'todo' && kind !== 'todo_step' && kind !== 'child_started' && kind !== 'child_complete';
   });
 }
 

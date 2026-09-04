@@ -5,16 +5,24 @@ export { normalizeChildDataStatus as normalizeDataStatus };
 export const CHILD_PREVIEW_MAX_CHARS = 48;
 
 export const CHILD_STATUS_KEYS = {
+  running: 'chat.childStatusRunning',
   success: 'chat.childStatusSuccess',
   partial: 'chat.childStatusPartial',
   timeout: 'chat.childStatusTimeout',
 };
+
+export const CHILD_RUNNING_CLASS = 'is-running is-researching';
+export const CHILD_SPINNER_CLASS = 'child-result-spinner';
 
 export const CHILD_CONFIDENCE_KEYS = {
   high: 'chat.childConfidenceHigh',
   medium: 'chat.childConfidenceMedium',
   low: 'chat.childConfidenceLow',
 };
+
+export function isChildResultRunning(status) {
+  return status === 'running';
+}
 
 export function isChildResultWarning(status) {
   return status === 'partial' || status === 'timeout';
@@ -40,6 +48,9 @@ export function childResultPreviewText(card, maxChars = CHILD_PREVIEW_MAX_CHARS)
 }
 
 export function childResultCardClassName(status) {
+  if (isChildResultRunning(status)) {
+    return `child-result-card ${CHILD_RUNNING_CLASS}`;
+  }
   const safe = ['success', 'partial', 'timeout'].includes(status) ? status : 'partial';
   const warning = isChildResultWarning(safe) ? ' is-warning' : '';
   return `child-result-card is-preview is-${safe}${warning}`;
@@ -80,15 +91,19 @@ export function reduceChildResultModal(state, action) {
 }
 
 export function childResultCardView(card, modalState = createChildResultModalState()) {
-  const status = ['success', 'partial', 'timeout'].includes(card?.status)
-    ? card.status
-    : 'partial';
-  const open = Boolean(modalState?.open);
+  const running = isChildResultRunning(card?.status);
+  const status = running
+    ? 'running'
+    : (['success', 'partial', 'timeout'].includes(card?.status) ? card.status : 'partial');
+  const open = !running && Boolean(modalState?.open);
   const previewText = childResultPreviewText(card);
   return {
     status,
+    running,
     warning: isChildResultWarning(status),
     className: childResultCardClassName(status),
+    spinnerClassName: running ? CHILD_SPINNER_CLASS : '',
+    clickable: !running,
     label: card?.child_label || '',
     previewText,
     collapsed: !open,

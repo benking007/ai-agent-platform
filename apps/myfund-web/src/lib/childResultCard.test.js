@@ -1,13 +1,18 @@
 import { describe, it } from 'node:test';
 import assert from 'assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { extractChildCompleteCards } from '../traceEvents.js';
 import { translate } from './i18n.js';
 import {
+  CHILD_SPINNER_CLASS,
   childResultCardClassName,
   childResultCardView,
   childResultDataStatusText,
   childResultPreviewText,
   createChildResultModalState,
+  isChildResultRunning,
   isChildResultWarning,
   reduceChildResultModal,
   shouldRenderChildResultCards,
@@ -113,13 +118,90 @@ describe('ChildResultCards render gate', () => {
   });
 });
 
+describe('child_started researching block', () => {
+  const started = {
+    kind: 'child_started',
+    card_type: 'research_child_result',
+    card_key: 'research:规模变化',
+    child_label: '规模变化',
+    objective_summary: '核验近一月份额与资金变化，并核对区间口径。',
+    status: 'running',
+    duration_ms: 0,
+    tool_calls: [],
+    token_usage: {},
+  };
+  const complete = {
+    ...SUCCESS_CARD,
+    card_key: 'research:规模变化',
+    child_label: '规模变化',
+    kind: 'child_complete',
+    card_type: 'research_child_result',
+  };
+
+  it('inserts a researching block as soon as child_started arrives', () => {
+    const cards = extractChildCompleteCards([started]);
+    assert.equal(cards.length, 1);
+    assert.equal(shouldRenderChildResultCards(cards), true);
+    const view = childResultCardView(cards[0]);
+    assert.equal(view.running, true);
+    assert.equal(view.status, 'running');
+    assert.equal(view.clickable, false);
+    assert.equal(view.showModal, false);
+    assert.equal(isChildResultRunning(view.status), true);
+    assert.match(view.className, /is-running/);
+    assert.match(view.className, /is-researching/);
+    assert.equal(view.spinnerClassName, CHILD_SPINNER_CLASS);
+    assert.ok(view.previewText);
+  });
+
+  it('updates the same block to a result preview after child_complete', () => {
+    const cards = extractChildCompleteCards([started, complete]);
+    assert.equal(cards.length, 1);
+    const view = childResultCardView(cards[0]);
+    assert.equal(view.running, false);
+    assert.equal(view.status, 'success');
+    assert.equal(view.clickable, true);
+    assert.match(view.className, /is-preview/);
+    assert.match(view.className, /is-success/);
+    assert.ok(!view.className.includes('is-running'));
+  });
+
+  it('keeps complete-only behavior unchanged when child_started is absent', () => {
+    const cards = extractChildCompleteCards([{
+      kind: 'child_complete',
+      card_type: 'research_child_result',
+      ...SUCCESS_CARD,
+    }]);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].status, 'success');
+    const view = childResultCardView(cards[0]);
+    assert.equal(view.running, false);
+    assert.match(childResultCardClassName('success'), /is-preview/);
+    assert.ok(!childResultCardClassName('success').includes('is-running'));
+  });
+
+  it('keeps researching animation classes in CSS and respects reduced motion', () => {
+    const cssPath = join(dirname(fileURLToPath(import.meta.url)), '../styles/components.css');
+    const css = readFileSync(cssPath, 'utf8');
+    assert.match(css, /\.child-result-card\.is-running/);
+    assert.match(css, /\.child-result-spinner/);
+    assert.match(css, /@keyframes child-result-spin/);
+    assert.match(css, /@keyframes child-result-breathe/);
+    assert.match(css, /prefers-reduced-motion[\s\S]*child-result-spinner/);
+  });
+});
+
 describe('child result i18n', () => {
   it('provides zh/en copy for modal title, close, and preview placeholder', () => {
     assert.equal(translate('chat.childResultTitle', {}, 'zh'), '分项研究结果');
     assert.equal(translate('chat.childResultClose', {}, 'zh'), '关闭');
     assert.equal(translate('chat.childPreviewPlaceholder', {}, 'zh'), '点击查看完整内容');
+    assert.equal(translate('chat.childStatusRunning', {}, 'zh'), '研究中');
+    assert.equal(translate('chat.childSubAgent', {}, 'zh'), '子代理');
     assert.equal(translate('chat.childResultTitle', {}, 'en'), 'Research result');
     assert.equal(translate('chat.childResultClose', {}, 'en'), 'Close');
     assert.equal(translate('chat.childPreviewPlaceholder', {}, 'en'), 'Click to view full details');
+    assert.equal(translate('chat.childStatusRunning', {}, 'en'), 'Researching');
+    assert.equal(translate('chat.childSubAgent', {}, 'en'), 'Sub-agent');
   });
 });

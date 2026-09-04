@@ -4,10 +4,13 @@ import remarkGfm from 'remark-gfm';
 import {
   CHILD_CONFIDENCE_KEYS,
   CHILD_STATUS_KEYS,
+  CHILD_SPINNER_CLASS,
   childResultCardClassName,
+  childResultCardView,
   childResultDataStatusText,
   childResultPreviewText,
   childResultTokenTotal,
+  isChildResultRunning,
   isChildResultWarning,
   reduceChildResultModal,
   shouldRenderChildResultCards,
@@ -128,9 +131,42 @@ function ChildResultDetailModal({ card, onClose }) {
   );
 }
 
+function ChildRunningCard({ card }) {
+  const { t } = useTranslation();
+  const view = childResultCardView(card);
+  const summary = view.previewText;
+
+  return (
+    <article
+      className={view.className}
+      data-testid="child-result-card"
+      data-child-status="running"
+      data-child-running="true"
+      aria-label={`${t('chat.childSubAgent')} ${card.child_label || ''}`.trim()}
+      aria-busy="true"
+    >
+      <div className="child-result-running" data-testid="child-result-running">
+        <span className={view.spinnerClassName || CHILD_SPINNER_CLASS} aria-hidden="true" />
+        <span className="child-result-preview-main">
+          <span className="child-result-preview-title">
+            <span className="child-result-preview-label">{card.child_label}</span>
+            <span className="child-result-status is-running">{t('chat.childStatusRunning')}</span>
+          </span>
+          {summary ? (
+            <span className="child-result-preview-summary">{summary}</span>
+          ) : null}
+        </span>
+      </div>
+    </article>
+  );
+}
+
 export function ChildResultCard({ card }) {
   const { t } = useTranslation();
   const [modal, setModal] = useState(() => ({ open: false }));
+  if (isChildResultRunning(card.status)) {
+    return <ChildRunningCard card={card} />;
+  }
   const preview = childResultPreviewText(card) || t('chat.childPreviewPlaceholder');
   const duration = formatTraceClock(card.duration_ms);
 
@@ -177,12 +213,13 @@ export function ChildResultCard({ card }) {
 }
 
 export function ChildResultCards({ cards = [] }) {
+  const { t } = useTranslation();
   if (!shouldRenderChildResultCards(cards)) return null;
   return (
-    <div className="child-result-list" data-testid="child-result-list">
+    <div className="child-result-list" data-testid="child-result-list" aria-label={t('chat.childSubAgent')}>
       {cards.map((card, index) => (
         <ChildResultCard
-          key={`${card.child_label}-${card.objective_summary}-${index}`}
+          key={card.card_key || `${card.child_label}-${index}`}
           card={card}
         />
       ))}

@@ -33,6 +33,62 @@ describe('todo_step event mapping', () => {
   });
 });
 
+describe('child_started event mapping', () => {
+  const started = {
+    kind: 'child_started',
+    schema_version: 1,
+    card_type: 'research_child_result',
+    card_key: 'research:资金变化',
+    child_label: '资金变化',
+    objective_summary: '核验近一月资金流',
+    status: 'running',
+    start_ts: 1_725_000_000_000,
+    duration_ms: 0,
+    tool_calls: [],
+    token_usage: {},
+  };
+  const complete = {
+    kind: 'child_complete',
+    schema_version: 1,
+    card_type: 'research_child_result',
+    card_key: 'research:资金变化',
+    child_label: '资金变化',
+    objective_summary: '核验近一月资金流',
+    key_findings: ['净流入 12 亿元'],
+    confidence: 'high',
+    status: 'success',
+    duration_ms: 1234,
+    tool_calls: ['moneyflow'],
+    token_usage: { input_tokens: 20, output_tokens: 8 },
+  };
+
+  it('keeps child_started through polling even without long text', () => {
+    const [card] = eventsFromStatus({ events: [started] });
+    assert.equal(card.kind, 'child_started');
+    assert.equal(card.card_key, started.card_key);
+    assert.equal(card.status, 'running');
+    assert.equal(card.child_label, '资金变化');
+    assert.equal(card.start_ts, started.start_ts);
+  });
+
+  it('merges child_complete onto the same card_key slot', () => {
+    const merged = mergeLiveEvents([started], [complete]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].kind, 'child_complete');
+    assert.equal(merged[0].status, 'success');
+    assert.equal(merged[0].card_key, 'research:资金变化');
+    assert.deepEqual(merged[0].key_findings, complete.key_findings);
+  });
+
+  it('keeps the terminal status when complete arrives before started', () => {
+    const merged = mergeLiveEvents([complete], [started]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].status, 'success');
+    assert.equal(merged[0].kind, 'child_complete');
+    assert.equal(merged[0].start_ts, started.start_ts);
+  });
+});
+
 describe('child_complete event mapping', () => {
   it('preserves every result-card field through polling normalization', () => {
     const raw = {

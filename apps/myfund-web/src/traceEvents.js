@@ -190,6 +190,7 @@ export function eventKind(ev) {
   const type = typeof rec === 'object' && rec ? String(rec.type || rec.kind || rec.event || rec.role || '') : '';
   const text = eventText(rec);
   const blob = `${type} ${text}`;
+  if (/^child_started$/i.test(type)) return 'child_started';
   if (/^child_complete$/i.test(type)) return 'child_complete';
   if (/^todo_step$/i.test(type)) return 'todo_step';
   if (/^todo$/i.test(type)) return 'todo';
@@ -276,7 +277,7 @@ export function classifyEvents(events = [], translateLabel = translate) {
       ts: rec?.ts,
       status: rec?.status,
     };
-  }).filter((x) => x.kind !== 'todo' && x.kind !== 'todo_step' && x.kind !== 'child_complete')
+  }).filter((x) => x.kind !== 'todo' && x.kind !== 'todo_step' && x.kind !== 'child_started' && x.kind !== 'child_complete')
     .filter((x) => x.text)
     .filter((x) => x.kind !== 'reason' || !isPlaceholderReason(x.text));
 
@@ -306,10 +307,74 @@ export function classifyEvents(events = [], translateLabel = translate) {
   return { items, reasoning, operations, latest };
 }
 
-export function normalizeChildCompleteEvent(event, translateLabel = translate) {
-  const rec = coerceEvent(event);
-  if (eventKind(rec) !== 'child_complete' || rec?.card_type !== 'research_child_result') return null;
-  const status = ['success', 'partial', 'timeout'].includes(rec.status) ? rec.status : 'partial';
+const CHILD_TERMINAL_STATUSES = new Set(['success', 'partial', 'timeout']);
+const RESEARCH_CHILD_CARD_TYPE = 'research_child_result';
+
+export function isResearchChildKind(kind) {
+  return kind === 'child_started' || kind === 'child_complete';
+}
+
+export function isTerminalChildStatus(status) {
+  return CHILD_TERMINAL_STATUSES.has(status);
+}
+
+function flattenResearchFields(rec) {
+  if (!rec || typeof rec !== 'object') return rec;
+  const meta = rec.metadata && typeof rec.metadata === 'object' ? rec.metadata : null;
+  return meta ? { ...meta, ...rec } : rec;
+}
+
+export function childResearchSlotKey(event) {
+  const rec = flattenResearchFields(coerceEvent(event));
+  if (!rec || typeof rec !== 'object') return '';
+  const kind = eventKind(rec);
+  if (!isResearchChildKind(kind)) return '';
+  const cardType = rec.card_type || rec.cardType;
+  if (cardType && cardType !== RESEARCH_CHILD_CARD_TYPE) return '';
+  const key = String(rec.card_key || rec.cardKey || '').trim();
+  if (key) return key;
+  return String(rec.child_label || rec.label || '').trim();
+}
+
+export function mergeChildResearchRecord(prev, next) {
+  if (!prev) return next;
+  if (!next) return prev;
+  const prevTerminal = isTerminalChildStatus(prev.status);
+  const nextTerminal = isTerminalChildStatus(next.status);
+  if (prevTerminal && !nextTerminal) {
+    return {
+      ...next,
+      ...prev,
+      card_key: prev.card_key || next.card_key,
+      start_ts: prev.start_ts ?? next.start_ts,
+      child_label: prev.child_label || next.child_label,
+      objective_summary: prev.objective_summary || next.objective_summary,
+      kind: prev.kind || 'child_complete',
+      status: prev.status,
+    };
+  }
+  const terminal = nextTerminal || prevTerminal;
+  return {
+    ...prev,
+    ...next,
+    card_key: next.card_key || prev.card_key,
+    start_ts: prev.start_ts ?? next.start_ts,
+    child_label: next.child_label || prev.child_label,
+    objective_summary: next.objective_summary || prev.objective_summary,
+    kind: terminal ? 'child_complete' : (next.kind || prev.kind || 'child_started'),
+    status: nextTerminal ? next.status : (prevTerminal ? prev.status : 'running'),
+  };
+}
+
+export function normalizeChildResearchEvent(event, translateLabel = translate) {
+  const rec = flattenResearchFields(coerceEvent(event));
+  const kind = eventKind(rec);
+  if (!isResearchChildKind(kind) || rec?.card_type !== RESEARCH_CHILD_CARD_TYPE) return null;
+  const incomingStatus = String(rec.status || '').trim();
+  const terminal = isTerminalChildStatus(incomingStatus);
+  const status = terminal
+    ? incomingStatus
+    : (kind === 'child_started' ? 'running' : 'partial');
   const confidence = ['high', 'medium', 'low'].includes(rec.confidence) ? rec.confidence : 'low';
   const keyFindings = (Array.isArray(rec.key_findings) ? rec.key_findings : rec.items || [])
     .map((item) => sanitizePublicTraceText(item))
@@ -319,14 +384,18 @@ export function normalizeChildCompleteEvent(event, translateLabel = translate) {
     ? rec.token_usage
     : {};
   const duration = Number(rec.duration_ms ?? rec.durationMs);
+  const startTs = Number(rec.start_ts ?? rec.startTs);
   return {
+    kind: status === 'running' ? 'child_started' : 'child_complete',
     card_type: rec.card_type,
+    card_key: String(rec.card_key || rec.cardKey || '').trim(),
     child_label: publicTraceLabel(rec.child_label || rec.label, translateLabel),
     objective_summary: sanitizePublicTraceText(rec.objective_summary || rec.text),
     key_findings: keyFindings,
     confidence,
     status,
     duration_ms: Number.isFinite(duration) && duration >= 0 ? duration : 0,
+    start_ts: Number.isFinite(startTs) && startTs > 0 ? startTs : undefined,
     tool_calls: Array.isArray(rec.tool_calls) ? rec.tool_calls.map(String).filter(Boolean) : [],
     token_usage: {
       input_tokens: Math.max(0, Number(tokenUsage.input_tokens) || 0),
@@ -338,8 +407,24 @@ export function normalizeChildCompleteEvent(event, translateLabel = translate) {
   };
 }
 
+export function normalizeChildCompleteEvent(event, translateLabel = translate) {
+  return normalizeChildResearchEvent(event, translateLabel);
+}
+
 export function extractChildCompleteCards(events = [], translateLabel = translate) {
-  return (Array.isArray(events) ? events : [])
-    .map((event) => normalizeChildCompleteEvent(event, translateLabel))
-    .filter(Boolean);
+  const merged = [];
+  const indexByKey = new Map();
+  for (const event of Array.isArray(events) ? events : []) {
+    const card = normalizeChildResearchEvent(event, translateLabel);
+    if (!card) continue;
+    const slot = card.card_key || childResearchSlotKey(event) || `label:${card.child_label}`;
+    const existing = indexByKey.get(slot);
+    if (existing == null) {
+      indexByKey.set(slot, merged.length);
+      merged.push(card);
+      continue;
+    }
+    merged[existing] = mergeChildResearchRecord(merged[existing], card);
+  }
+  return merged;
 }

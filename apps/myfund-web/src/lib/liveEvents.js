@@ -1,4 +1,10 @@
-import { isPlaceholderReason, reasonTextsRelated } from '../traceEvents.js';
+import {
+  childResearchSlotKey,
+  isResearchChildKind,
+  isPlaceholderReason,
+  mergeChildResearchRecord,
+  reasonTextsRelated,
+} from '../traceEvents.js';
 
 export function keepLiveEvent(ev) {
   if (!ev) return false;
@@ -6,12 +12,14 @@ export function keepLiveEvent(ev) {
   if (kind === 'todo_clear') return true;
   if (kind === 'todo_step') return true;
   if (kind === 'todo' && ev.items?.length) return true;
-  if (kind === 'child_complete' && ev.card_type === 'research_child_result') return true;
+  if (isResearchChildKind(kind) && (ev.card_type === 'research_child_result' || !ev.card_type)) return true;
   return Boolean(ev.text);
 }
 
 export function pickEventFields(obj) {
   if (!obj || typeof obj !== 'object') return { text: '' };
+  const meta = obj.metadata && typeof obj.metadata === 'object' ? obj.metadata : {};
+  obj = { ...meta, ...obj };
   const kind = obj.kind === 'op' || obj.kind === 'reason' ? obj.kind : obj.kind;
   const index = Number(obj.index);
   const total = Number(obj.total);
@@ -32,6 +40,8 @@ export function pickEventFields(obj) {
     total: Number.isFinite(total) && total > 0 ? total : undefined,
     schema_version: obj.schema_version,
     card_type: obj.card_type,
+    card_key: obj.card_key,
+    start_ts: obj.start_ts,
     child_label: obj.child_label,
     objective_summary: obj.objective_summary,
     key_findings: Array.isArray(obj.key_findings) ? obj.key_findings : undefined,
@@ -78,7 +88,7 @@ export function compactLiveEvents(list) {
       out.push(ev);
       continue;
     }
-    if (!ev.text && !(kind === 'todo' && ev.items?.length) && kind !== 'child_complete') continue;
+    if (!ev.text && !(kind === 'todo' && ev.items?.length) && !isResearchChildKind(kind)) continue;
     const isReason = kind === 'reason' || kind === 'reflect' || kind === 'status' || !kind;
     if (isReason && isPlaceholderReason(ev.text)) continue;
     const last = out[out.length - 1];
@@ -116,6 +126,7 @@ function fallbackEventKey(ev) {
     ev?.total ?? null,
     Array.isArray(ev?.items) ? ev.items : null,
     ev?.card_type || '',
+    ev?.card_key || '',
     ev?.child_label || '',
     ev?.objective_summary || '',
   ]);
@@ -162,6 +173,17 @@ export function mergeLiveEvents(previous = [], incoming = []) {
       const samePlan = merged.findIndex((item) => eventKindOf(item) === 'todo' && sameEvent(item, ev));
       if (samePlan < 0 && merged.some((item) => eventKindOf(item) === 'todo')) {
         merged = merged.filter((item) => !['todo', 'todo_step', 'todo_clear'].includes(eventKindOf(item)));
+      }
+    }
+
+    const slotKey = childResearchSlotKey(ev);
+    if (slotKey) {
+      const slotIndex = merged.findIndex((item) => childResearchSlotKey(item) === slotKey);
+      if (slotIndex >= 0) {
+        merged = merged.map((item, index) => (
+          index === slotIndex ? mergeChildResearchRecord(item, ev) : item
+        ));
+        continue;
       }
     }
 
