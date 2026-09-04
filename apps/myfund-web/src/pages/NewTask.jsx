@@ -234,15 +234,13 @@ export default function NewTask() {
     setFocusNonce((n) => n + 1);
   };
 
-  const handleHeroSubmit = (text, attachments = []) => {
+  const handleHeroSubmit = (text, attachments = [], extras = {}) => {
     setSegments(emptySegments());
+    const nextExtras = extras && typeof extras === 'object' ? { ...extras } : {};
     if (isAutoMessage(text) && pendingTplSchedule) {
-      sendMessage(text, attachments, {
-        auto_meta: autoMetaFromSchedule(pendingTplSchedule),
-      });
-      return;
+      nextExtras.auto_meta = autoMetaFromSchedule(pendingTplSchedule);
     }
-    sendMessage(text, attachments);
+    sendMessage(text, attachments, nextExtras);
   };
 
   return (
