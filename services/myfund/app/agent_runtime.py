@@ -467,6 +467,7 @@ class AgentEvent:
     seq: int | None = None
     ts: int = field(default_factory=lambda: int(time.time() * 1000))
     duration_ms: int | None = None
+    metadata: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         payload = {
@@ -486,6 +487,14 @@ class AgentEvent:
         payload["ts"] = self.ts
         if self.duration_ms is not None:
             payload["durationMs"] = self.duration_ms
+        if self.metadata:
+            payload.update(
+                {
+                    key: value
+                    for key, value in self.metadata.items()
+                    if key not in payload
+                }
+            )
         return payload
 
 

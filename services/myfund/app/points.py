@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from . import config
 from .db import get_conn
+from .orchestration_core import billable_input_tokens, normalize_usage
 
 DEFAULT_INPUT_PRICE = 1.0
 DEFAULT_OUTPUT_PRICE = 2.0
@@ -87,66 +88,6 @@ def _token_count(value: Any) -> int:
         return 0
 
 
-def normalize_usage(usage: Any) -> Optional[dict[str, int]]:
-    """把 AgentHarness 的 usage 兼容转换成 input/output token 字段。"""
-    if not isinstance(usage, dict):
-        return None
-
-    def first_number(*keys: str) -> Optional[int]:
-        for key in keys:
-            if key not in usage or isinstance(usage[key], bool):
-                continue
-            try:
-                value = int(usage[key])
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if value >= 0:
-                return value
-        return None
-
-    input_tokens = first_number(
-        "input_tokens",
-        "inputTokens",
-        "tokensInput",
-        "prompt_tokens",
-        "promptTokens",
-        "input",
-    )
-    output_tokens = first_number(
-        "output_tokens",
-        "outputTokens",
-        "tokensOutput",
-        "completion_tokens",
-        "completionTokens",
-        "output",
-    )
-    cached_input_tokens = first_number(
-        "cached_input_tokens",
-        "cachedInputTokens",
-        "cached_tokens",
-        "prompt_cache_hit_tokens",
-    )
-    details = usage.get("prompt_tokens_details")
-    if cached_input_tokens is None and isinstance(details, dict):
-        value = details.get("cached_tokens")
-        if not isinstance(value, bool):
-            try:
-                parsed = int(value)
-            except (TypeError, ValueError, OverflowError):
-                parsed = -1
-            if parsed >= 0:
-                cached_input_tokens = parsed
-    if input_tokens is None and output_tokens is None:
-        return None
-    return {
-        "input_tokens": input_tokens if input_tokens is not None else 0,
-        "output_tokens": output_tokens if output_tokens is not None else 0,
-        "cached_input_tokens": (
-            cached_input_tokens if cached_input_tokens is not None else 0
-        ),
-    }
-
-
 def estimate_usage_tokens(
     usage: Any, prompt: str = "", answer: str = ""
 ) -> tuple[int, int]:
@@ -220,18 +161,6 @@ def _configured_cache_discount_percent() -> int:
         return max(0, min(100, int(get_automation_config().cache_discount_percent)))
     except Exception:  # noqa: BLE001 - billing must retain a safe code default
         return 50
-
-
-def billable_input_tokens(
-    input_tokens: int,
-    cached_input_tokens: int,
-    cache_discount_percent: int,
-) -> float:
-    """Apply the cache discount without changing the reported real token totals."""
-    total = _token_count(input_tokens)
-    cached = min(total, _token_count(cached_input_tokens))
-    discount = max(0, min(100, _token_count(cache_discount_percent)))
-    return float(total - cached) + cached * discount / 100.0
 
 
 def consume_points(

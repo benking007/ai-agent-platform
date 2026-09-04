@@ -28,6 +28,14 @@ from .agent_runtime import (
     run_agent,
 )
 from .llm import chat_completion
+from .orchestration_core import (
+    build_child_complete_event,
+    child_complete_events_enabled,
+    extract_key_findings,
+)
+from .orchestration_core import (
+    collect_numeric_tokens as _collect_numbers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +82,6 @@ def _deep_sub_sem() -> asyncio.Semaphore:
 
 _JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
 _JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
-_NUM_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?")
 
 
 def should_deep_research(prompt: str) -> bool:
@@ -178,21 +185,6 @@ def _build_research_block(pairs: list[tuple[str, AgentResult]]) -> str:
     return text
 
 
-def _collect_numbers(*texts: str) -> list[str]:
-    found: list[str] = []
-    seen: set[str] = set()
-    for text in texts:
-        for match in _NUM_RE.finditer(text or ""):
-            token = match.group(0)
-            if token in seen:
-                continue
-            seen.add(token)
-            found.append(token)
-            if len(found) >= 40:
-                return found
-    return found
-
-
 def _prefixed_label(original: str | None, prefix: str) -> str:
     raw = (original or "").strip()
     if raw.startswith("子研究:"):
@@ -217,6 +209,7 @@ def _forward_event(
         total=ev.total,
         ts=ev.ts,
         duration_ms=ev.duration_ms,
+        metadata=ev.metadata,
     )
     events.append(labeled)
     if on_event is None:
@@ -225,6 +218,80 @@ def _forward_event(
         on_event(labeled)
     except Exception:
         logger.exception("deep_research on_event failed prefix=%s", prefix)
+
+
+def _emit_child_complete_card(
+    *,
+    topic: str,
+    result: AgentResult | None,
+    elapsed_ms: int,
+    events: list[AgentEvent],
+    on_event: EventCallback | None,
+    error: BaseException | None = None,
+) -> None:
+    """Emit the M2 card prototype only when its internal feature flag is on."""
+
+    answer = str(result.answer or "") if result is not None else ""
+    error_text = str(
+        error or (result.error if result is not None else "子研究未返回结果") or ""
+    )
+    finish_reason = str(result.finish_reason or "") if result is not None else ""
+    timed_out = bool(
+        isinstance(error, asyncio.TimeoutError)
+        or re.search(
+            r"timeout|超时|deadline",
+            f"{finish_reason} {error_text}",
+            re.IGNORECASE,
+        )
+    )
+    status = (
+        "timeout"
+        if timed_out
+        else ("partial" if error_text or not answer else "success")
+    )
+    findings = extract_key_findings(answer)
+    has_numbers = bool(_collect_numbers(*findings))
+    if status == "success" and has_numbers and result and result.tool_calls:
+        confidence = "high"
+    elif answer and (result and result.tool_calls):
+        confidence = "medium"
+    else:
+        confidence = "low"
+    evidence_note = (
+        f"已使用 {len(result.tool_calls)} 个工具；关键发现优先展示含数字材料。"
+        if result and result.tool_calls
+        else (error_text[:300] or "未取得可核验工具证据。")
+    )
+    card = build_child_complete_event(
+        child_label=topic,
+        objective_summary=f"完成「{topic}」分项研究",
+        key_findings=findings,
+        confidence=confidence,
+        status=status,
+        duration_ms=elapsed_ms,
+        tool_calls=result.tool_calls if result is not None else [],
+        token_usage=result.usage if result is not None else {},
+        evidence_note=evidence_note,
+    )
+    event = AgentEvent(
+        kind=card["kind"],
+        text=card["objective_summary"],
+        label=card["child_label"],
+        items=card["key_findings"],
+        duration_ms=card["duration_ms"],
+        metadata={
+            key: value
+            for key, value in card.items()
+            if key not in {"kind"}
+        },
+    )
+    events.append(event)
+    if on_event is None:
+        return
+    try:
+        on_event(event)
+    except Exception:
+        logger.exception("child_complete on_event failed topic=%s", topic)
 
 
 def _context_phase_timeout(
@@ -367,21 +434,42 @@ async def run_deep_research(
     async def _one(task: dict[str, str]) -> tuple[str, AgentResult]:
         topic = task["topic"]
         prefix = f"子研究:{topic}"
+        child_started = time.monotonic()
 
         def _on_sub(ev: AgentEvent) -> None:
             _forward_event(ev, prefix=prefix, events=events, on_event=on_event)
 
-        async with _deep_sub_sem():
-            result = await run_agent(
-                "flash",
-                _research_prompt(user_prompt, task),
-                role="executor",
-                persona=None,
-                symbols=symbols,
-                max_iter=SUB_MAX_ITER,
-                history=None,
-                context=context,
-                on_event=_on_sub,
+        try:
+            async with _deep_sub_sem():
+                result = await run_agent(
+                    "flash",
+                    _research_prompt(user_prompt, task),
+                    role="executor",
+                    persona=None,
+                    symbols=symbols,
+                    max_iter=SUB_MAX_ITER,
+                    history=None,
+                    context=context,
+                    on_event=_on_sub,
+                )
+        except BaseException as exc:
+            if child_complete_events_enabled(context):
+                _emit_child_complete_card(
+                    topic=topic,
+                    result=None,
+                    elapsed_ms=int((time.monotonic() - child_started) * 1000),
+                    events=events,
+                    on_event=on_event,
+                    error=exc,
+                )
+            raise
+        if child_complete_events_enabled(context):
+            _emit_child_complete_card(
+                topic=topic,
+                result=result,
+                elapsed_ms=int((time.monotonic() - child_started) * 1000),
+                events=events,
+                on_event=on_event,
             )
         return topic, result
 

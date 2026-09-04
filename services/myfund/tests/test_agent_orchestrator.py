@@ -219,7 +219,7 @@ class TestRunDeepResearch(unittest.IsolatedAsyncioTestCase):
                 "flash",
                 "全面分析港股 00700 腾讯控股",
                 history=history,
-                context={"user_id": 9},
+                context={"user_id": 9, "_child_complete_events_enabled": True},
                 role="invest",
                 persona="稳健",
                 symbols=["00700"],
@@ -256,6 +256,11 @@ class TestRunDeepResearch(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("拆解" in lb for lb in live_labels))
         self.assertTrue(any("汇总" in lb for lb in live_labels))
         self.assertTrue(any("校验" in lb for lb in live_labels))
+        cards = [ev.as_dict() for ev in result.events if ev.kind == "child_complete"]
+        self.assertEqual(len(cards), 3)
+        self.assertTrue(all(card["card_type"] == "research_child_result" for card in cards))
+        self.assertTrue(all("child_" not in card["child_label"] for card in cards))
+        self.assertTrue(all(card["status"] == "success" for card in cards))
 
         self.assertEqual(result.usage["prompt_tokens"], 6 + 6 + 7 + 7 + 7 + 20)
         self.assertEqual(result.usage["completion_tokens"], 3 + 3 + 4 + 4 + 4 + 4)
@@ -376,6 +381,37 @@ class TestRunDeepResearch(unittest.IsolatedAsyncioTestCase):
 
 
 class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
+    def test_shadow_audit_roundtrip_is_not_a_visible_trace(self):
+        from app.chat import _extract_payload_from_log
+
+        shadow = {
+            "recommended_mode": "orchestrated",
+            "score": 4,
+            "reasons": ["depth_intent:+2", "cross_source_verification:+2"],
+            "effective_mode": "single",
+        }
+        log = "\n".join(
+            [
+                "[event] "
+                + json.dumps(
+                    {"kind": "research_shadow", "research_shadow": shadow},
+                    ensure_ascii=False,
+                ),
+                json.dumps(
+                    {
+                        "ok": True,
+                        "answer": "done",
+                        "events": [],
+                        "research_shadow": shadow,
+                    },
+                    ensure_ascii=False,
+                ),
+            ]
+        )
+        parsed = _extract_payload_from_log(log)
+        self.assertEqual(parsed["research_shadow"], shadow)
+        self.assertEqual(parsed["events"], [])
+
     async def test_chat_job_routes_deep_and_simple(self):
         from app.chat import _run_chat_agent_job
         from app.jobs import JobHandle
@@ -427,6 +463,15 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code1.payload["answer"], "deep-ok")
         self.assertEqual(code2.payload["answer"], "single-ok")
         self.assertEqual(routed, ["deep", "single"])
+        # M1 is audit-only: the old route remains deep even when the new score
+        # would conservatively recommend single for a one-target depth request.
+        self.assertEqual(code1.payload["research_shadow"]["effective_mode"], "deep_research")
+        self.assertEqual(code1.payload["research_shadow"]["recommended_mode"], "single")
+        self.assertEqual(code2.payload["research_shadow"]["effective_mode"], "single")
+        self.assertEqual(code2.payload["research_shadow"]["recommended_mode"], "single")
+        self.assertFalse(
+            any(event.get("kind") == "research_shadow" for event in code1.payload["events"])
+        )
 
     async def test_chat_job_retries_transient_provider_error_only(self):
         from app.chat import _run_chat_agent_job

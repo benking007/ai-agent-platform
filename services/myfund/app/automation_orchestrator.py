@@ -12,7 +12,6 @@ import hashlib
 import inspect
 import json
 import logging
-import math
 import os
 import re
 import shutil
@@ -35,7 +34,24 @@ from .automation_policy import (
     child_tools_for,
     report_writer_tools_for,
 )
-from .points import billable_input_tokens, normalize_usage
+from .orchestration_core import (
+    TERMINAL_CHILD_STATUSES,
+    VERDICT_ACTIONS,
+    TokenBudget,
+    UsageAccumulator,
+    assess_coverage,
+    report_body_contains_internal_reference,
+)
+from .orchestration_core import (
+    assignment_scope_hash as task_scope_hash,
+)
+from .orchestration_core import (
+    empty_usage_item as _usage_item,
+)
+from .orchestration_core import (
+    normalize_string_list as _string_list,
+)
+from .points import normalize_usage
 from .report_quality import (
     apply_warning_policy,
     evaluate_report_quality_safely,
@@ -50,10 +66,6 @@ from .run_workspace import write_child_result as write_isolated_child_result
 
 logger = logging.getLogger(__name__)
 
-TERMINAL_CHILD_STATUSES = frozenset(
-    {"success", "partial", "failed", "timeout", "cancelled"}
-)
-VERDICT_ACTIONS = frozenset({"accept", "retry", "finalize_partial", "fail"})
 # A child invocation may contain many cached model turns.  Reserving one prompt
 # estimate let run 827 start another child that consumed the finalization pool.
 CHILD_INPUT_RESERVATION_TOKENS = 80_000
@@ -152,37 +164,6 @@ def _json_default(value: Any) -> Any:
     return str(value)
 
 
-def _string_list(
-    value: Any,
-    *,
-    limit: int,
-    allowed: set[str] | frozenset[str] | tuple[str, ...] | None = None,
-) -> list[str]:
-    """Normalize an untrusted JSON array without iterating scalars/objects.
-
-    Parent and child model payloads occasionally contain an integer, object, or
-    nested array where the contract requires ``string[]``.  Treat those values
-    as absent and drop malformed members instead of letting Python's implicit
-    iteration/``str`` coercion turn them into plausible identifiers.
-    """
-    safe_limit = max(0, _safe_int(limit, 0))
-    if not isinstance(value, list) or safe_limit == 0:
-        return []
-    allow = set(allowed) if allowed is not None else None
-    normalized: list[str] = []
-    for item in value:
-        if item is None or isinstance(item, (bool, Mapping, list, tuple, set)):
-            continue
-        text = str(item).strip()
-        if not text or (allow is not None and text not in allow):
-            continue
-        if text not in normalized:
-            normalized.append(text)
-        if len(normalized) >= safe_limit:
-            break
-    return normalized
-
-
 def _mapping_list(value: Any, *, limit: int) -> list[Mapping[str, Any]]:
     if not isinstance(value, list):
         return []
@@ -253,211 +234,6 @@ def _write_orchestration_file(run_root: str | Path, name: str, payload: Any) -> 
     path = root / "derived" / "orchestration" / name
     _atomic_write_json(path, payload)
     return path
-
-
-def _usage_item() -> dict[str, int]:
-    return {
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "cached_input_tokens": 0,
-        "prompt_cache_miss_tokens": 0,
-        "calls": 0,
-    }
-
-
-def _merge_usage(target: dict[str, int], usage: Any, *, calls: int = 1) -> None:
-    normalized = normalize_usage(usage) or {}
-    input_tokens = max(0, int(normalized.get("input_tokens") or 0))
-    cached = min(input_tokens, max(0, int(normalized.get("cached_input_tokens") or 0)))
-    target["input_tokens"] += input_tokens
-    target["output_tokens"] += max(0, int(normalized.get("output_tokens") or 0))
-    target["cached_input_tokens"] += cached
-    if isinstance(usage, Mapping):
-        target["prompt_cache_miss_tokens"] += max(
-            0, int(usage.get("prompt_cache_miss_tokens") or 0)
-        )
-    target["calls"] += max(0, int(calls))
-
-
-class UsageAccumulator:
-    """Thread-safe usage totals by stage, round, child, and model."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._total = _usage_item()
-        self._by_stage: dict[str, dict[str, int]] = {}
-        self._by_round: dict[str, dict[str, int]] = {}
-        self._by_child: dict[str, dict[str, int]] = {}
-        self._by_model: dict[str, dict[str, int]] = {}
-
-    def add(
-        self,
-        usage: Any,
-        *,
-        stage: str,
-        round_no: int | None = None,
-        child_id: str | None = None,
-        model: str | None = None,
-    ) -> None:
-        if normalize_usage(usage) is None:
-            return
-        with self._lock:
-            _merge_usage(self._total, usage)
-            stage_item = self._by_stage.setdefault(str(stage), _usage_item())
-            _merge_usage(stage_item, usage)
-            if round_no is not None:
-                round_item = self._by_round.setdefault(
-                    str(int(round_no)), _usage_item()
-                )
-                _merge_usage(round_item, usage)
-            if child_id:
-                child_item = self._by_child.setdefault(str(child_id), _usage_item())
-                _merge_usage(child_item, usage)
-            model_key = (
-                str(model or "configured-default").strip() or "configured-default"
-            )
-            model_item = self._by_model.setdefault(model_key, _usage_item())
-            _merge_usage(model_item, usage)
-
-    def snapshot(self) -> dict[str, Any]:
-        with self._lock:
-            return {
-                "total": dict(self._total),
-                "by_stage": {key: dict(value) for key, value in self._by_stage.items()},
-                "by_round": {key: dict(value) for key, value in self._by_round.items()},
-                "by_child": {key: dict(value) for key, value in self._by_child.items()},
-                "by_model": {key: dict(value) for key, value in self._by_model.items()},
-            }
-
-
-class TokenBudget:
-    """Concurrent budget using the same cache discount as point billing."""
-
-    def __init__(
-        self,
-        input_limit: int,
-        output_limit: int,
-        *,
-        final_input_reserve: int = 20_000,
-        final_output_reserve: int = 4_096,
-        cache_discount_percent: int = 50,
-    ) -> None:
-        self.input_limit = max(0, int(input_limit))
-        self.output_limit = max(0, int(output_limit))
-        self.final_input_reserve = min(
-            self.input_limit, max(0, int(final_input_reserve))
-        )
-        self.final_output_reserve = min(
-            self.output_limit, max(0, int(final_output_reserve))
-        )
-        self.cache_discount_percent = max(0, min(100, int(cache_discount_percent)))
-        self._lock = threading.Lock()
-        self._next_id = 1
-        self._reserved: dict[int, tuple[int, int, bool]] = {}
-        self._actual_input = 0
-        self._reported_input = 0
-        self._reported_cached_input = 0
-        self._actual_output = 0
-        self._overrun = False
-        self._reservation_misses = 0
-
-    def reserve(
-        self, input_tokens: int, output_tokens: int, *, final: bool = False
-    ) -> int | None:
-        input_need = max(0, int(input_tokens))
-        output_need = max(0, int(output_tokens))
-        with self._lock:
-            reserved_input = sum(item[0] for item in self._reserved.values())
-            reserved_output = sum(item[1] for item in self._reserved.values())
-            input_cap = (
-                self.input_limit
-                if final
-                else self.input_limit - self.final_input_reserve
-            )
-            output_cap = (
-                self.output_limit
-                if final
-                else self.output_limit - self.final_output_reserve
-            )
-            if self._actual_input + reserved_input + input_need > input_cap:
-                return None
-            if self._actual_output + reserved_output + output_need > output_cap:
-                return None
-            reservation = self._next_id
-            self._next_id += 1
-            self._reserved[reservation] = (input_need, output_need, bool(final))
-            return reservation
-
-    def commit(self, reservation: int | None, usage: Any) -> None:
-        normalized = normalize_usage(usage) or {}
-        with self._lock:
-            expected = (
-                self._reserved.pop(int(reservation), (0, 0, False))
-                if reservation
-                else (0, 0, False)
-            )
-            reported_input = max(0, int(normalized.get("input_tokens") or 0))
-            cached_input = min(
-                reported_input,
-                max(0, int(normalized.get("cached_input_tokens") or 0)),
-            )
-            actual_input = math.ceil(
-                billable_input_tokens(
-                    reported_input,
-                    cached_input,
-                    self.cache_discount_percent,
-                )
-            )
-            actual_output = max(0, int(normalized.get("output_tokens") or 0))
-            self._reported_input += reported_input
-            self._reported_cached_input += cached_input
-            self._actual_input += actual_input
-            self._actual_output += actual_output
-            if actual_input > expected[0] or actual_output > expected[1]:
-                # 预留只是对单次调用的成本下注，实际超过预留不代表超预算。
-                # 仅当累计实际用量超过可用上限（总限 - 最终预留）才视为超预算。
-                self._reservation_misses += 1
-            input_cap = (
-                self.input_limit
-                if expected[2]
-                else self.input_limit - self.final_input_reserve
-            )
-            output_cap = (
-                self.output_limit
-                if expected[2]
-                else self.output_limit - self.final_output_reserve
-            )
-            if self._actual_input > input_cap or self._actual_output > output_cap:
-                self._overrun = True
-
-    def snapshot(self) -> dict[str, Any]:
-        with self._lock:
-            return {
-                "limit": {
-                    "input_tokens": self.input_limit,
-                    "output_tokens": self.output_limit,
-                },
-                "actual": {
-                    "input_tokens": self._actual_input,
-                    "output_tokens": self._actual_output,
-                },
-                "reported_actual": {
-                    "input_tokens": self._reported_input,
-                    "cached_input_tokens": self._reported_cached_input,
-                    "output_tokens": self._actual_output,
-                },
-                "cache_discount_percent": self.cache_discount_percent,
-                "reserved": {
-                    "input_tokens": sum(item[0] for item in self._reserved.values()),
-                    "output_tokens": sum(item[1] for item in self._reserved.values()),
-                },
-                "final_reserve": {
-                    "input_tokens": self.final_input_reserve,
-                    "output_tokens": self.final_output_reserve,
-                },
-                "overrun": self._overrun,
-                "reservation_misses": self._reservation_misses,
-            }
 
 
 class ObservationAccumulator:
@@ -556,24 +332,6 @@ class _ChildObservationSink:
             "llm_round_ms": list(child.get("llm_round_ms") or []),
             "usage": dict(child.get("usage") or {}),
         }
-
-
-def task_scope_hash(assignment: Mapping[str, Any]) -> str:
-    normalized = {
-        "objective": re.sub(
-            r"\s+", " ", str(assignment.get("objective") or "")
-        ).strip(),
-        "required_dimensions": sorted(
-            _string_list(assignment.get("required_dimensions"), limit=32)
-        ),
-        "target_gap_ids": sorted(
-            _string_list(assignment.get("target_gap_ids"), limit=16)
-        ),
-    }
-    encoded = json.dumps(
-        normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
-    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _decode_json_object(text: str) -> dict | None:
@@ -2705,15 +2463,14 @@ def _deterministic_gate_impl(
             if isinstance(result.get("coverage"), Mapping)
             else {}
         )
-        required = set(
-            _string_list(coverage.get("required_dimensions"), limit=32)
+        coverage_assessment = assess_coverage(
+            coverage.get("required_dimensions"),
+            coverage.get("covered_dimensions"),
+            has_material=bool(valid_facts or valid_calculations),
         )
-        covered = set(
-            _string_list(coverage.get("covered_dimensions"), limit=32)
-        ) & required
-        if not valid_facts and not valid_calculations:
-            covered.clear()
-        missing = required - covered
+        required = set(coverage_assessment.required_dimensions)
+        covered = set(coverage_assessment.covered_dimensions)
+        missing = set(coverage_assessment.missing_dimensions)
         for dimension in sorted(missing):
             gid = _gap_id(current_round, dimension)
             if gid not in already_completed_gaps:
@@ -3840,13 +3597,10 @@ async def force_finalize(
         if isinstance(context.get("_automation_config"), Mapping)
         else None
     )
-    audit_leak_re = re.compile(
-        r"(?i)(?:child_[0-9]{2}|evidence_path|evidence_locator|"
-        r"(?:^|[\s`])derived/|result\.json|accepted_child_materials)"
-    )
-
     def publishable(value: str) -> bool:
-        return _is_valid_report(value) and not audit_leak_re.search(value)
+        return _is_valid_report(value) and not report_body_contains_internal_reference(
+            value
+        )
 
     errors: list[str] = []
     if invoke is not None and time.monotonic() < deadline_monotonic:

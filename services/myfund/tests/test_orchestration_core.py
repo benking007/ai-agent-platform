@@ -1,0 +1,162 @@
+"""Pure-contract tests for the shared chat/automation orchestration core."""
+
+from __future__ import annotations
+
+import unittest
+
+from app.orchestration_core import (
+    TERMINAL_CHILD_STATUSES,
+    VERDICT_ACTIONS,
+    allocate_child_budget,
+    assess_coverage,
+    assignment_scope_hash,
+    build_child_complete_event,
+    child_complete_events_enabled,
+    collect_numeric_tokens,
+    evaluate_research_mode,
+    narrow_tool_scope,
+    normalize_string_list,
+    report_body_contains_internal_reference,
+)
+
+
+class SharedContractTests(unittest.TestCase):
+    def test_shared_status_and_verdict_vocabularies(self) -> None:
+        self.assertEqual(
+            TERMINAL_CHILD_STATUSES,
+            {"success", "partial", "failed", "timeout", "cancelled"},
+        )
+        self.assertEqual(
+            VERDICT_ACTIONS, {"accept", "retry", "finalize_partial", "fail"}
+        )
+
+    def test_untrusted_string_list_and_scope_hash_are_deterministic(self) -> None:
+        self.assertEqual(normalize_string_list("abc", limit=3), [])
+        self.assertEqual(
+            normalize_string_list(
+                [" price ", None, {"bad": 1}, "price", "risk", True], limit=8
+            ),
+            ["price", "risk"],
+        )
+        left = {
+            "objective": "核验  价格",
+            "required_dimensions": ["risk", "price"],
+            "target_gap_ids": ["g2", "g1"],
+        }
+        right = {
+            "objective": "核验 价格",
+            "required_dimensions": ["price", "risk"],
+            "target_gap_ids": ["g1", "g2"],
+        }
+        self.assertEqual(assignment_scope_hash(left), assignment_scope_hash(right))
+
+        scope = narrow_tool_scope(
+            {
+                "available_tools": ["quote", "news", "write_file"],
+                "suggested_tools": ["news", "unknown", "write_file"],
+                "denied_tools": ["write_file"],
+            }
+        )
+        self.assertEqual(scope["allowed_tools"], ["news"])
+        self.assertEqual(scope["denied_tools"], ["write_file"])
+
+    def test_coverage_and_chat_budget_defaults(self) -> None:
+        coverage = assess_coverage(["price", "risk"], ["risk", "other"])
+        self.assertEqual(coverage.covered_dimensions, ("risk",))
+        self.assertEqual(coverage.missing_dimensions, ("price",))
+        self.assertEqual(coverage.score, 0.5)
+        self.assertFalse(coverage.complete)
+        without_material = assess_coverage(["price"], ["price"], has_material=False)
+        self.assertEqual(without_material.missing_dimensions, ("price",))
+
+        budget = allocate_child_budget(100_000, 10_000)
+        self.assertEqual(budget.child_count, 2)
+        self.assertEqual(budget.parallel_limit, 2)
+        self.assertEqual(budget.child["soft_timeout_sec"], 120.0)
+        self.assertEqual(budget.child["hard_timeout_sec"], 150.0)
+        capped = allocate_child_budget(
+            100_000, 10_000, requested_children=8, max_children=9, parallel_limit=9
+        )
+        self.assertEqual(capped.child_count, 3)
+        self.assertEqual(capped.parallel_limit, 2)
+
+    def test_harness_body_gate_and_numeric_collection(self) -> None:
+        self.assertTrue(
+            report_body_contains_internal_reference(
+                "证据见 child_02/derived/result.json 的 evidence_path"
+            )
+        )
+        self.assertFalse(
+            report_body_contains_internal_reference("截至 2026-09-03，价格上涨 2.5%。")
+        )
+        self.assertEqual(
+            collect_numeric_tokens("价格 1,234.5，涨 2.5%", "价格仍为 1,234.5"),
+            ["1,234.5", "2.5%"],
+        )
+
+
+class ResearchShadowTests(unittest.TestCase):
+    def test_score_rules_and_threshold(self) -> None:
+        mode, score, reasons = evaluate_research_mode("请做完整分析报告", ["510300"])
+        self.assertEqual((mode, score), ("orchestrated", 3))
+        self.assertIn("depth_intent:+2", reasons)
+        self.assertIn("long_report:+1", reasons)
+
+        mode, score, _ = evaluate_research_mode("比较 510300 和 510050 的中期配置价值")
+        self.assertEqual((mode, score), ("orchestrated", 3))
+
+        mode, score, _ = evaluate_research_mode("深度分析基金 023350")
+        self.assertEqual((mode, score), ("single", 2))
+
+    def test_quick_lookup_and_single_source_never_false_upgrade(self) -> None:
+        mode, score, reasons = evaluate_research_mode(
+            "比较 510300 和 510050 现在的价格"
+        )
+        self.assertEqual(score, 3)
+        self.assertEqual(mode, "single")
+        self.assertIn("quick_lookup_guard:single", reasons)
+
+        mode, score, reasons = evaluate_research_mode(
+            "深度分析股票 600519，写完整报告，但只查公告"
+        )
+        self.assertGreaterEqual(score, 3)
+        self.assertEqual(mode, "single")
+        self.assertIn("single_source_guard:single", reasons)
+
+    def test_cross_source_and_context_targets(self) -> None:
+        mode, score, reasons = evaluate_research_mode(
+            "横向比较这些公司的行情、公告和资金", context={"asset_count": 3}
+        )
+        self.assertEqual(mode, "orchestrated")
+        self.assertEqual(score, 5)
+        self.assertIn("cross_source_verification:+2", reasons)
+
+
+class ChildCardContractTests(unittest.TestCase):
+    def test_card_is_public_and_switch_defaults_off(self) -> None:
+        self.assertFalse(child_complete_events_enabled(None))
+        self.assertFalse(child_complete_events_enabled({}))
+        self.assertTrue(
+            child_complete_events_enabled({"_child_complete_events_enabled": True})
+        )
+        card = build_child_complete_event(
+            child_label="child_02 资金核验",
+            objective_summary="核验近期资金流",
+            key_findings=["主力净流入 1.2 亿元", "成交额 30 亿元", "换手率 2.1%"],
+            confidence="high",
+            status="success",
+            duration_ms=1250,
+            tool_calls=["moneyflow", "quote_a_realtime"],
+            token_usage={"input_tokens": 100, "output_tokens": 20},
+            evidence_note="数字来自两个只读数据工具。",
+        )
+        self.assertEqual(card["kind"], "child_complete")
+        self.assertEqual(card["card_type"], "research_child_result")
+        self.assertEqual(card["child_label"], "资金核验")
+        self.assertNotIn("child_02", str(card))
+        self.assertEqual(len(card["key_findings"]), 3)
+        self.assertEqual(card["duration_ms"], 1250)
+
+
+if __name__ == "__main__":
+    unittest.main()

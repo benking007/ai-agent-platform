@@ -46,6 +46,7 @@ from .db import (
     insert_chat_job,
 )
 from .jobs import JobOutcome
+from .orchestration_core import evaluate_research_mode
 from .points import get_balance, normalize_usage
 from .session_store import default_store
 from .uploads import (
@@ -536,6 +537,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     mode: Optional[str] = None,
     auto_task: bool = False,
     auto_meta: Optional[dict] = None,
+    shadow_request_text: Optional[str] = None,
     gate_config: ChatGateConfig | None = None,
 ) -> JobOutcome:
     from .agent_orchestrator import run_deep_research, should_deep_research
@@ -561,6 +563,33 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     else:
         deep = should_deep_research(prompt)
         effective_mode = "deep_research" if deep else "single"
+    recommended_mode, shadow_score, shadow_reasons = evaluate_research_mode(
+        shadow_request_text if shadow_request_text is not None else message,
+        symbols,
+        {
+            "requested_mode": requested_mode or "auto",
+            "effective_mode": effective_mode,
+        },
+    )
+    research_shadow = {
+        "recommended_mode": recommended_mode,
+        "score": shadow_score,
+        "reasons": shadow_reasons,
+        "effective_mode": effective_mode,
+    }
+    shadow_event = {
+        "kind": "research_shadow",
+        "research_shadow": research_shadow,
+        "ts": int(time.time() * 1000),
+    }
+    # Intentionally omitted from ``streamed_events``: this is an audit event,
+    # not a user-visible trace item.  Job status still exposes the nested field.
+    handle_events = getattr(handle, "events", None)
+    if not isinstance(handle_events, list):
+        handle_events = []
+        setattr(handle, "events", handle_events)
+    handle_events.append(shadow_event)
+    _write_event_lines(handle.log_path, shadow_event)
     _append_log(handle.log_path, "[myfund] diagnosis queued")
     _append_log(handle.log_path, f"job: {handle.job_id}")
     _append_log(handle.log_path, f"[myfund] model: {runtime_key}")
@@ -739,6 +768,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             "events": streamed_events,
             "tool_calls": attempted_tools,
             "finish_reason": finish_reason,
+            "research_shadow": research_shadow,
         }
         _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
         return JobOutcome(exit_code=0, payload=payload)
@@ -752,6 +782,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         "events": streamed_events or [e.as_dict() for e in result.events],
         "tool_calls": result.tool_calls,
         "finish_reason": result.finish_reason,
+        "research_shadow": research_shadow,
     }
     _append_log(handle.log_path, json.dumps(payload, ensure_ascii=False))
     if user_id is not None and payload["ok"]:
@@ -776,6 +807,7 @@ def start_chat_job(
     mode: Optional[str] = None,
     auto_meta: Optional[dict] = None,
     auto_task: bool = False,
+    shadow_request_text: Optional[str] = None,
 ) -> dict:
     """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。"""
     from .jobs import JobError, JobOutcome, _append_log, spawn_coro_job
@@ -809,6 +841,7 @@ def start_chat_job(
                     mode=mode,
                     auto_task=auto_task,
                     auto_meta=auto_meta,
+                    shadow_request_text=shadow_request_text,
                     gate_config=gate_config,
                 )
             except Exception as exc:  # terminal answer is mandatory
@@ -1405,6 +1438,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         "history": history or None,
         "mode": chat_mode,
         "auto_task": auto_task,
+        "shadow_request_text": stored_message,
     }
     if body.auto_meta is not None:
         diagnosis_kwargs["auto_meta"] = body.auto_meta
@@ -1533,12 +1567,14 @@ async def chat_job_status(
     terminal_error = None
     finish_reason = None
     tool_calls = []
+    research_shadow = None
     structured_terminal = status in ("done", "failed", "stopped") and any(
         key in meta
         for key in ("answer", "error", "finish_reason", "usage", "tool_calls")
     )
     if status == "running" and isinstance(meta.get("events"), list):
         # 当前进程内任务直接返回 JobHandle 中的结构化事件；日志不是实时协议。
+        research_shadow = _research_shadow_from_events(meta["events"])
         events = _compact_activity_events(meta["events"])
     elif structured_terminal:
         answer = meta.get("answer") if isinstance(meta.get("answer"), str) else None
@@ -1562,6 +1598,9 @@ async def chat_job_status(
             if isinstance(meta.get("tool_calls"), list)
             else []
         )
+        research_shadow = _normalize_research_shadow(meta.get("research_shadow"))
+        if research_shadow is None:
+            research_shadow = _research_shadow_from_events(meta.get("events"))
     elif log_path and os.path.isfile(log_path):
         try:
             full_log, buffered_events = _read_log_incremental(job_id, log_path)
@@ -1577,6 +1616,7 @@ async def chat_job_status(
             terminal_error = parsed.get("error")
             finish_reason = parsed.get("finish_reason")
             tool_calls = parsed.get("tool_calls") or []
+            research_shadow = parsed.get("research_shadow")
         except OSError:
             pass
 
@@ -1731,6 +1771,8 @@ async def chat_job_status(
         payload["usage"] = usage
     if job_model:
         payload["model"] = job_model
+    if research_shadow:
+        payload["research_shadow"] = research_shadow
     if clarification:
         payload["clarification"] = clarification
     if ask_user:
@@ -2168,6 +2210,45 @@ def _compact_activity_events(events) -> list:
     return out
 
 
+def _normalize_research_shadow(value: Any) -> Optional[dict]:
+    if not isinstance(value, dict):
+        return None
+    recommended = str(value.get("recommended_mode") or "")
+    effective = str(value.get("effective_mode") or "")
+    if recommended not in {"single", "orchestrated"}:
+        return None
+    if effective not in {"single", "deep_research"}:
+        return None
+    score = value.get("score")
+    if isinstance(score, bool):
+        return None
+    try:
+        safe_score = max(0, int(score))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    raw_reasons = value.get("reasons")
+    if not isinstance(raw_reasons, list):
+        return None
+    reasons = [str(item)[:120] for item in raw_reasons if str(item).strip()][:16]
+    return {
+        "recommended_mode": recommended,
+        "score": safe_score,
+        "reasons": reasons,
+        "effective_mode": effective,
+    }
+
+
+def _research_shadow_from_events(events: Any) -> Optional[dict]:
+    if not isinstance(events, list):
+        return None
+    for event in reversed(events):
+        if isinstance(event, dict):
+            shadow = _normalize_research_shadow(event.get("research_shadow"))
+            if shadow:
+                return shadow
+    return None
+
+
 def _parse_event_line(raw: str) -> Optional[dict]:
     text = (raw or "").strip()
     if not text.startswith("[event] "):
@@ -2208,11 +2289,15 @@ def _extract_payload_from_log(log_text: str) -> dict:
     error = None
     finish_reason = None
     tool_calls = []
+    research_shadow = None
     for line in (log_text or "").splitlines():
         raw = line.strip()
         if raw.startswith("[event] "):
             ev = _parse_event_line(raw)
             if ev:
+                event_shadow = _normalize_research_shadow(ev.get("research_shadow"))
+                if event_shadow:
+                    research_shadow = event_shadow
                 _upsert_activity_event(events, ev)
             continue
         if not raw.startswith("{"):
@@ -2233,6 +2318,9 @@ def _extract_payload_from_log(log_text: str) -> dict:
                 finish_reason = obj["finish_reason"]
             if isinstance(obj.get("tool_calls"), list):
                 tool_calls = obj["tool_calls"]
+            terminal_shadow = _normalize_research_shadow(obj.get("research_shadow"))
+            if terminal_shadow:
+                research_shadow = terminal_shadow
             alias = obj.get("model")
             if isinstance(alias, str) and alias.strip() and len(alias) <= 64:
                 model = alias.strip()
@@ -2244,6 +2332,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
         "error": error,
         "finish_reason": finish_reason,
         "tool_calls": tool_calls,
+        "research_shadow": research_shadow,
     }
 
 
