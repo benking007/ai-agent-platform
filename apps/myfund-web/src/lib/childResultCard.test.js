@@ -1,0 +1,125 @@
+import { describe, it } from 'node:test';
+import assert from 'assert/strict';
+import { extractChildCompleteCards } from '../traceEvents.js';
+import { translate } from './i18n.js';
+import {
+  childResultCardClassName,
+  childResultCardView,
+  childResultDataStatusText,
+  childResultPreviewText,
+  createChildResultModalState,
+  isChildResultWarning,
+  reduceChildResultModal,
+  shouldRenderChildResultCards,
+} from './childResultCard.js';
+
+const SUCCESS_CARD = {
+  child_label: '510300资金流向与规模变化',
+  objective_summary: '核验近一个月资金流向、份额与价格变化，并核对区间口径。',
+  key_findings: [
+    '## 510300 资金流向与规模变化 — 研究简报',
+    '**结论**：区间净流入 12 亿元。',
+    '统计截至 2026-09-03',
+  ],
+  confidence: 'high',
+  status: 'success',
+  duration_ms: 59000,
+  tool_calls: ['moneyflow'],
+  token_usage: { input_tokens: 20, output_tokens: 8 },
+  evidence_note: '已使用 1 个工具；关键发现优先展示含数字材料。',
+};
+
+const PARTIAL_CARD = {
+  ...SUCCESS_CARD,
+  child_label: '规模变化',
+  status: 'partial',
+  confidence: 'medium',
+  data_status: {
+    state: 'partial',
+    message: '缺少近一月完整份额序列',
+    reason_codes: ['missing_nav_series'],
+  },
+};
+
+describe('ChildResultCard collapsed preview', () => {
+  it('defaults to a collapsed one-line preview without body fields', () => {
+    const view = childResultCardView(SUCCESS_CARD);
+    assert.equal(view.collapsed, true);
+    assert.equal(view.showModal, false);
+    assert.equal(view.showFindings, false);
+    assert.equal(view.showEvidence, false);
+    assert.equal(view.showTokenDetails, false);
+    assert.match(view.className, /is-preview/);
+    assert.ok(view.previewText);
+    assert.ok(!view.previewText.includes('##'));
+    assert.ok(view.previewText.length < SUCCESS_CARD.objective_summary.length
+      || view.previewText === SUCCESS_CARD.objective_summary);
+  });
+
+  it('uses the first key finding when objective_summary is empty', () => {
+    const preview = childResultPreviewText({
+      key_findings: ['**净流入 12 亿元**', '次要说明'],
+    });
+    assert.equal(preview, '净流入 12 亿元');
+  });
+});
+
+describe('ChildResultCard modal open / close', () => {
+  it('opens the detail modal on preview click', () => {
+    const opened = reduceChildResultModal(
+      createChildResultModalState(),
+      { type: 'preview-click' },
+    );
+    const view = childResultCardView(SUCCESS_CARD, opened);
+    assert.equal(opened.open, true);
+    assert.equal(view.showModal, true);
+    assert.equal(view.collapsed, false);
+    assert.deepEqual(view.findings, SUCCESS_CARD.key_findings);
+  });
+
+  it('closes the modal on escape, overlay, and the close button', () => {
+    const opened = reduceChildResultModal(createChildResultModalState(), { type: 'open' });
+    assert.equal(reduceChildResultModal(opened, { type: 'escape' }).open, false);
+    assert.equal(reduceChildResultModal(opened, { type: 'overlay' }).open, false);
+    assert.equal(reduceChildResultModal(opened, { type: 'close-button' }).open, false);
+  });
+});
+
+describe('ChildResultCard partial / timeout warning', () => {
+  it('marks partial and timeout preview rows as warnings', () => {
+    assert.equal(isChildResultWarning('partial'), true);
+    assert.equal(isChildResultWarning('timeout'), true);
+    assert.equal(isChildResultWarning('success'), false);
+    assert.match(childResultCardClassName('partial'), /is-partial/);
+    assert.match(childResultCardClassName('partial'), /is-warning/);
+    assert.match(childResultCardClassName('timeout'), /is-timeout/);
+    const view = childResultCardView(PARTIAL_CARD);
+    assert.equal(view.warning, true);
+    assert.equal(view.dataStatusText, '缺少近一月完整份额序列');
+    assert.equal(childResultDataStatusText({ status: 'success', data_status: PARTIAL_CARD.data_status }), '');
+  });
+});
+
+describe('ChildResultCards render gate', () => {
+  it('does not render when no child_complete cards exist', () => {
+    const cards = extractChildCompleteCards([
+      { kind: 'thinking', text: '正在核验数据口径' },
+      { kind: 'tool', label: 'moneyflow', text: '查询完成' },
+    ]);
+    assert.equal(cards.length, 0);
+    assert.equal(shouldRenderChildResultCards(cards), false);
+    assert.equal(shouldRenderChildResultCards([]), false);
+    assert.equal(shouldRenderChildResultCards(undefined), false);
+  });
+});
+
+describe('child result i18n', () => {
+  it('provides zh/en copy for modal title, close, and preview placeholder', () => {
+    assert.equal(translate('chat.childResultTitle', {}, 'zh'), '分项研究结果');
+    assert.equal(translate('chat.childResultClose', {}, 'zh'), '关闭');
+    assert.equal(translate('chat.childPreviewPlaceholder', {}, 'zh'), '点击查看完整内容');
+    assert.equal(translate('chat.childResultTitle', {}, 'en'), 'Research result');
+    assert.equal(translate('chat.childResultClose', {}, 'en'), 'Close');
+    assert.equal(translate('chat.childPreviewPlaceholder', {}, 'en'), 'Click to view full details');
+  });
+});

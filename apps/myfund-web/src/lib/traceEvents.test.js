@@ -81,6 +81,11 @@ describe('orchestrated public labels and child result cards', () => {
     tool_calls: ['fund_basic', 'fund_nav'],
     token_usage: { input_tokens: 100, output_tokens: 20 },
     evidence_note: '[证据已落盘] path=/tmp/workspace/child_02/evidence.json\n已核验',
+    data_status: {
+      state: 'partial',
+      message: 'workspace/child_02 缺少完整序列',
+      reason_codes: ['missing_nav'],
+    },
     text: '分项完成',
   };
 
@@ -104,6 +109,9 @@ describe('orchestrated public labels and child result cards', () => {
     assert.ok(!publicBlob.includes('workspace'));
     assert.ok(!publicBlob.includes('evidence_path'));
     assert.ok(cards[0].key_findings.some((item) => item.includes('88 亿元')));
+    assert.equal(cards[0].data_status.state, 'partial');
+    assert.ok(!cards[0].data_status.message.includes('workspace'));
+    assert.ok(!cards[0].data_status.message.includes('child_02'));
   });
 
   it('excludes cards from ordinary reasoning/operation counts', () => {

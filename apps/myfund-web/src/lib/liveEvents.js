@@ -42,6 +42,9 @@ export function pickEventFields(obj) {
       ? { ...obj.token_usage }
       : undefined,
     evidence_note: obj.evidence_note,
+    data_status: obj.data_status && typeof obj.data_status === 'object'
+      ? { ...obj.data_status }
+      : undefined,
   };
 }
 

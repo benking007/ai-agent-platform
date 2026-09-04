@@ -14,6 +14,22 @@ export function sanitizePublicTraceText(value) {
     .trim();
 }
 
+export function normalizeChildDataStatus(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const state = String(raw.state || '').trim().slice(0, 32);
+  const message = sanitizePublicTraceText(raw.message);
+  const reasonCodes = (Array.isArray(raw.reason_codes) ? raw.reason_codes : [])
+    .map((code) => sanitizePublicTraceText(code))
+    .filter(Boolean)
+    .slice(0, 16);
+  if (!state && !message && !reasonCodes.length) return null;
+  return {
+    state,
+    message,
+    reason_codes: reasonCodes,
+  };
+}
+
 export function publicTraceLabel(value, translateLabel = translate) {
   const raw = sanitizePublicTraceText(value).replace(/\n/g, ' ').trim();
   if (!raw) return translateLabel('chat.parallelAnalysis');
@@ -318,6 +334,7 @@ export function normalizeChildCompleteEvent(event, translateLabel = translate) {
       cached_input_tokens: Math.max(0, Number(tokenUsage.cached_input_tokens) || 0),
     },
     evidence_note: sanitizePublicTraceText(rec.evidence_note),
+    data_status: normalizeChildDataStatus(rec.data_status),
   };
 }
 

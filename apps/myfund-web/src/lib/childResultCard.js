@@ -1,0 +1,106 @@
+import { clipChars, normalizeChildDataStatus } from '../traceEvents.js';
+
+export { normalizeChildDataStatus as normalizeDataStatus };
+
+export const CHILD_PREVIEW_MAX_CHARS = 48;
+
+export const CHILD_STATUS_KEYS = {
+  success: 'chat.childStatusSuccess',
+  partial: 'chat.childStatusPartial',
+  timeout: 'chat.childStatusTimeout',
+};
+
+export const CHILD_CONFIDENCE_KEYS = {
+  high: 'chat.childConfidenceHigh',
+  medium: 'chat.childConfidenceMedium',
+  low: 'chat.childConfidenceLow',
+};
+
+export function isChildResultWarning(status) {
+  return status === 'partial' || status === 'timeout';
+}
+
+export function toChildPreviewLine(value) {
+  return String(value || '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*|__/g, '')
+    .replace(/^[-*•]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function childResultPreviewText(card, maxChars = CHILD_PREVIEW_MAX_CHARS) {
+  const summary = toChildPreviewLine(card?.objective_summary);
+  const firstFinding = toChildPreviewLine(
+    Array.isArray(card?.key_findings) ? card.key_findings[0] : '',
+  );
+  const source = summary || firstFinding;
+  if (!source) return '';
+  return clipChars(source, maxChars);
+}
+
+export function childResultCardClassName(status) {
+  const safe = ['success', 'partial', 'timeout'].includes(status) ? status : 'partial';
+  const warning = isChildResultWarning(safe) ? ' is-warning' : '';
+  return `child-result-card is-preview is-${safe}${warning}`;
+}
+
+export function childResultDataStatusText(card) {
+  if (!isChildResultWarning(card?.status)) return '';
+  const dataStatus = card?.data_status;
+  if (!dataStatus) return '';
+  if (dataStatus.message) return dataStatus.message;
+  if (dataStatus.reason_codes?.length) return dataStatus.reason_codes.join(' · ');
+  return '';
+}
+
+export function childResultTokenTotal(card) {
+  return Number(card?.token_usage?.input_tokens || 0)
+    + Number(card?.token_usage?.output_tokens || 0);
+}
+
+export function createChildResultModalState(open = false) {
+  return { open: Boolean(open) };
+}
+
+export function reduceChildResultModal(state, action) {
+  const current = state && typeof state === 'object' ? state : createChildResultModalState();
+  switch (action?.type) {
+    case 'open':
+    case 'preview-click':
+      return { open: true };
+    case 'close':
+    case 'escape':
+    case 'overlay':
+    case 'close-button':
+      return { open: false };
+    default:
+      return current;
+  }
+}
+
+export function childResultCardView(card, modalState = createChildResultModalState()) {
+  const status = ['success', 'partial', 'timeout'].includes(card?.status)
+    ? card.status
+    : 'partial';
+  const open = Boolean(modalState?.open);
+  const previewText = childResultPreviewText(card);
+  return {
+    status,
+    warning: isChildResultWarning(status),
+    className: childResultCardClassName(status),
+    label: card?.child_label || '',
+    previewText,
+    collapsed: !open,
+    showFindings: false,
+    showEvidence: false,
+    showTokenDetails: false,
+    showModal: open,
+    dataStatusText: childResultDataStatusText(card),
+    findings: Array.isArray(card?.key_findings) ? card.key_findings : [],
+  };
+}
+
+export function shouldRenderChildResultCards(cards) {
+  return Array.isArray(cards) && cards.length > 0;
+}

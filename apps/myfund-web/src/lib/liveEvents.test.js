@@ -48,6 +48,7 @@ describe('child_complete event mapping', () => {
       tool_calls: ['moneyflow'],
       token_usage: { input_tokens: 20, output_tokens: 8, cached_input_tokens: 4 },
       evidence_note: '已使用 1 个工具',
+      data_status: { state: 'available', message: '已取得可核验数据', reason_codes: [] },
     };
     const [card] = eventsFromStatus({ events: [raw] });
     assert.equal(card.kind, 'child_complete');
@@ -58,6 +59,7 @@ describe('child_complete event mapping', () => {
     assert.deepEqual(card.token_usage, raw.token_usage);
     assert.equal(card.duration_ms, raw.duration_ms);
     assert.equal(card.evidence_note, raw.evidence_note);
+    assert.deepEqual(card.data_status, raw.data_status);
   });
 });
 

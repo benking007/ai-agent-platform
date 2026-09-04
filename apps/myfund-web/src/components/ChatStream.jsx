@@ -17,6 +17,7 @@ import {
   reasonSummary,
   splitTracePayload,
 } from '../traceEvents.js';
+import ChildResultCards from './ChildResultCards.jsx';
 import CommandBar from './CommandBar.jsx';
 import { formatUserTime, resolveUserTimezone } from '../lib/time.js';
 import { translate, useTranslation } from '../lib/i18n.js';
@@ -620,73 +621,6 @@ function TodoPlan({ items = [], stepStates = [] }) {
           })}
         </ol>
       )}
-    </div>
-  );
-}
-
-const CHILD_STATUS_KEYS = {
-  success: 'chat.childStatusSuccess',
-  partial: 'chat.childStatusPartial',
-  timeout: 'chat.childStatusTimeout',
-};
-
-const CHILD_CONFIDENCE_KEYS = {
-  high: 'chat.childConfidenceHigh',
-  medium: 'chat.childConfidenceMedium',
-  low: 'chat.childConfidenceLow',
-};
-
-function ChildResultCard({ card }) {
-  const { t } = useTranslation();
-  const duration = formatTraceClock(card.duration_ms);
-  const tokenTotal = Number(card.token_usage?.input_tokens || 0)
-    + Number(card.token_usage?.output_tokens || 0);
-  return (
-    <article
-      className={`child-result-card is-${card.status}`}
-      data-testid="child-result-card"
-      data-child-status={card.status}
-    >
-      <header className="child-result-head">
-        <span className="child-result-glyph" aria-hidden="true">✦</span>
-        <div className="child-result-title-block">
-          <h4>{card.child_label}</h4>
-          {card.objective_summary ? <p>{card.objective_summary}</p> : null}
-        </div>
-      </header>
-      {card.key_findings.length ? (
-        <ul className="child-result-findings">
-          {card.key_findings.map((finding, index) => (
-            <li key={`${index}-${finding}`}>{finding}</li>
-          ))}
-        </ul>
-      ) : (
-        <p className="child-result-empty">{t('chat.childNoFindings')}</p>
-      )}
-      <div className="child-result-meta" aria-label={t('chat.childResultMeta')}>
-        <span className={`child-result-status is-${card.status}`}>
-          {t(CHILD_STATUS_KEYS[card.status] || CHILD_STATUS_KEYS.partial)}
-        </span>
-        <span>{t('chat.childConfidence', { value: t(CHILD_CONFIDENCE_KEYS[card.confidence] || CHILD_CONFIDENCE_KEYS.low) })}</span>
-        <span>{t('chat.childDuration', { value: duration || '0s' })}</span>
-        <span>{t('chat.childTools', { count: card.tool_calls.length })}</span>
-        <span>{t('chat.childTokens', { count: tokenTotal })}</span>
-      </div>
-      {card.evidence_note ? <p className="child-result-evidence">{card.evidence_note}</p> : null}
-    </article>
-  );
-}
-
-function ChildResultCards({ cards = [] }) {
-  if (!cards.length) return null;
-  return (
-    <div className="child-result-list" data-testid="child-result-list">
-      {cards.map((card, index) => (
-        <ChildResultCard
-          key={`${card.child_label}-${card.objective_summary}-${index}`}
-          card={card}
-        />
-      ))}
     </div>
   );
 }
