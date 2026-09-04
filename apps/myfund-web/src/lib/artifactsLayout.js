@@ -133,13 +133,28 @@ export function findTreeNode(nodes, path) {
   return null;
 }
 
+function normalizeArtifactPath(path) {
+  return String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+function isAnalysesRootDir(node) {
+  return node?.type === 'dir' && normalizeArtifactPath(node.path) === ANALYSIS_DIR;
+}
+
 /**
- * 按 kind 过滤同一棵 tree。
- * analysis：递归保留 kind=analysis（含 analyses 目录下全部）。
- * automation：根级 automation 文件 + 其它 automation 节点。
+ * 定位产物节点。精确匹配优先；无目录前缀时再试 analyses/<file>。
+ * 选中项 path 仍是后端契约（analyses/<file>），仅兼容展示层平铺后的短链。
  */
-export function filterTreeByKind(nodes, kind) {
-  const want = normalizeKindTab(kind);
+export function resolveArtifactPath(nodes, path) {
+  const raw = normalizeArtifactPath(path);
+  if (!raw) return null;
+  const exact = findTreeNode(nodes, raw);
+  if (exact) return exact;
+  if (!raw.includes('/')) return findTreeNode(nodes, `${ANALYSIS_DIR}/${raw}`);
+  return null;
+}
+
+function collectKindNodes(nodes, want, flattenAnalysesRoot) {
   const out = [];
   for (const node of nodes || []) {
     if (!node) continue;
@@ -147,17 +162,53 @@ export function filterTreeByKind(nodes, kind) {
     if (nodeKind === want) {
       const next = { ...node };
       if (Array.isArray(node.children)) {
-        next.children = filterTreeByKind(node.children, want);
+        next.children = collectKindNodes(node.children, want, false);
+      }
+      if (flattenAnalysesRoot && isAnalysesRootDir(node)) {
+        out.push(...(next.children || []));
+        continue;
       }
       out.push(next);
       continue;
     }
     if (node.type === 'dir' && Array.isArray(node.children)) {
-      const children = filterTreeByKind(node.children, want);
-      if (children.length) out.push({ ...node, children });
+      const children = collectKindNodes(node.children, want, flattenAnalysesRoot);
+      if (!children.length) continue;
+      if (flattenAnalysesRoot && isAnalysesRootDir(node)) {
+        out.push(...children);
+      } else {
+        out.push({ ...node, children });
+      }
     }
   }
   return out;
+}
+
+/**
+ * 按 kind 过滤同一棵 tree。
+ * analysis：递归保留 kind=analysis；根级 analyses 单目录展开为 children 平铺
+ * （更深子目录仍保留目录行）。automation：根级文件平铺，目录行不变。
+ */
+export function filterTreeByKind(nodes, kind) {
+  const want = normalizeKindTab(kind);
+  return collectKindNodes(nodes, want, want === ANALYSIS_KIND);
+}
+
+/** 文件/空目录不占 expander 列；仅有子节点的目录显示箭头。 */
+export function treeNodeChrome(node) {
+  const isDir = node?.type === 'dir';
+  const expandable = isDir && Array.isArray(node?.children) && node.children.length > 0;
+  return {
+    expandable,
+    leaf: !expandable,
+    expanderClass: expandable ? 'art-chevron' : '',
+  };
+}
+
+export function treeNodePaddingLeft(depth = 0) {
+  const n = Number(depth);
+  const d = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  return 8 + d * 12;
 }
 
 /** 切换 tab：跨 kind 的选中项清空，同 kind 保留。 */

@@ -32,6 +32,9 @@ import {
   filterTreeByKind,
   findTreeNode,
   friendlyArtifactErrorKey,
+  resolveArtifactPath,
+  treeNodeChrome,
+  treeNodePaddingLeft,
   treeWidthFromDrag,
   initialCollapsed,
   pairedArtifactPath,
@@ -208,22 +211,21 @@ function TreeNode({ node, depth, selected, expanded, onPick, onToggle }) {
   const isDir = node.type === 'dir';
   const open = expanded.has(node.path);
   const ext = extOf(node.name);
+  const chrome = treeNodeChrome(node);
   return (
     <div>
       <button
         type="button"
-        className={`art-node${selected === node.path ? ' is-on' : ''}`}
-        style={{ paddingLeft: 10 + depth * 14 }}
+        className={`art-node${chrome.leaf ? ' is-leaf' : ''}${selected === node.path ? ' is-on' : ''}`}
+        style={{ paddingLeft: treeNodePaddingLeft(depth) }}
         onClick={() => {
           if (isDir) onToggle(node.path);
           onPick(node);
         }}
       >
-        {isDir ? (
+        {chrome.expandable ? (
           <span className={`art-chevron${open ? ' open' : ''}`}>›</span>
-        ) : (
-          <span className="art-chevron-gap" />
-        )}
+        ) : null}
         <FileGlyph ext={ext} dir={isDir} />
         <span className="art-node-main">
           <span className="art-node-name">{node.name}</span>
@@ -418,7 +420,7 @@ export default function Artifacts() {
   useEffect(() => {
     const path = pendingPathRef.current;
     if (!path || loading) return;
-    const node = findTreeNode(tree.children, path);
+    const node = resolveArtifactPath(tree.children, path);
     if (node) {
       const nextTab = selectKindTab({
         tab: artifactKindOf(node),
@@ -429,7 +431,7 @@ export default function Artifacts() {
       setKindTab(nextTab.tab);
       setExpanded((prev) => {
         const next = new Set(prev);
-        ancestorDirPaths(path).forEach((p) => next.add(p));
+        ancestorDirPaths(node.path).forEach((p) => next.add(p));
         if (node.type === 'dir') next.add(node.path);
         return next;
       });
@@ -507,7 +509,7 @@ export default function Artifacts() {
       setRead(null);
       return;
     }
-    const node = findTreeNode(tree.children, path);
+    const node = resolveArtifactPath(tree.children, path);
     if (node) {
       const nextTab = selectKindTab({
         tab: artifactKindOf(node),

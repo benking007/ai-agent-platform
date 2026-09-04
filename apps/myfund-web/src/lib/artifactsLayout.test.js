@@ -16,6 +16,7 @@ import {
   collapsedAfterViewportChange,
   emptyArtifactsMessageKey,
   filterTreeByKind,
+  findTreeNode,
   friendlyArtifactErrorKey,
   initialCollapsed,
   kindTabForNode,
@@ -24,10 +25,13 @@ import {
   readArtifactsPathQuery,
   readCollapsedPref,
   readKindTabPref,
+  resolveArtifactPath,
   selectKindTab,
   shouldPersistCollapsed,
   shouldShowResizeHandle,
   stripPathQuery,
+  treeNodeChrome,
+  treeNodePaddingLeft,
   treeWidthFromDrag,
   treeWidthPx,
   writeCollapsedPref,
@@ -189,16 +193,57 @@ describe('artifact kind tabs', () => {
     const analysis = filterTreeByKind(tree, ANALYSIS_KIND);
     const automation = filterTreeByKind(tree, AUTOMATION_KIND);
 
-    assert.deepEqual(analysis.map((node) => node.path), ['analyses']);
     assert.deepEqual(
-      analysis[0].children.map((node) => node.path),
+      analysis.map((node) => node.path),
       ['analyses/report.md', 'analyses/report.html'],
     );
+    assert.equal(analysis.some((node) => node.path === 'analyses'), false);
     assert.equal(analysis.some((node) => node.path === 'weekly.md'), false);
+    assert.equal(analysis.every((node) => node.type === 'file'), true);
 
     assert.deepEqual(automation.map((node) => node.path), ['weekly.md', 'reports']);
     assert.deepEqual(automation[1].children.map((node) => node.path), ['reports/inner.md']);
     assert.equal(automation.some((node) => node.path === 'analyses'), false);
+  });
+
+  it('keeps nested dirs under analyses after flattening the root folder', () => {
+    const tree = [
+      {
+        name: 'analyses',
+        path: 'analyses',
+        type: 'dir',
+        kind: 'analysis',
+        children: [
+          { name: 'top.md', path: 'analyses/top.md', type: 'file', kind: 'analysis' },
+          {
+            name: 'nested',
+            path: 'analyses/nested',
+            type: 'dir',
+            kind: 'analysis',
+            children: [
+              { name: 'inner.md', path: 'analyses/nested/inner.md', type: 'file', kind: 'analysis' },
+            ],
+          },
+        ],
+      },
+    ];
+    const analysis = filterTreeByKind(tree, ANALYSIS_KIND);
+    assert.deepEqual(analysis.map((node) => node.path), ['analyses/top.md', 'analyses/nested']);
+    assert.equal(analysis.some((node) => node.path === 'analyses'), false);
+    assert.deepEqual(analysis[1].children.map((node) => node.path), ['analyses/nested/inner.md']);
+  });
+
+  it('resolves ?path= to the same analyses/<file> node after flattening', () => {
+    const tree = sampleArtifactTree();
+    const analysis = filterTreeByKind(tree, ANALYSIS_KIND);
+    const full = resolveArtifactPath(tree, 'analyses/report.md');
+    const short = resolveArtifactPath(tree, 'report.md');
+    assert.equal(full?.path, 'analyses/report.md');
+    assert.equal(short?.path, 'analyses/report.md');
+    assert.equal(findTreeNode(analysis, 'analyses/report.md')?.path, 'analyses/report.md');
+    assert.equal(resolveArtifactPath(analysis, 'analyses/report.html')?.path, 'analyses/report.html');
+    assert.equal(resolveArtifactPath(tree, 'weekly.md')?.path, 'weekly.md');
+    assert.equal(kindTabForNode(full), ANALYSIS_KIND);
   });
 
   it('falls back to analyses/ path when kind is missing', () => {
@@ -214,8 +259,27 @@ describe('artifact kind tabs', () => {
     assert.equal(artifactKindOf(tree[0]), ANALYSIS_KIND);
     assert.equal(artifactKindOf(tree[0].children[0]), ANALYSIS_KIND);
     assert.equal(artifactKindOf(tree[1]), AUTOMATION_KIND);
-    assert.deepEqual(filterTreeByKind(tree, ANALYSIS_KIND).map((n) => n.path), ['analyses']);
+    assert.deepEqual(filterTreeByKind(tree, ANALYSIS_KIND).map((n) => n.path), ['analyses/x.md']);
     assert.deepEqual(filterTreeByKind(tree, AUTOMATION_KIND).map((n) => n.path), ['root.md']);
+  });
+
+  it('does not reserve expander placeholder classes on leaf rows', () => {
+    const fileChrome = treeNodeChrome({ type: 'file', path: 'analyses/report.md' });
+    const emptyDir = treeNodeChrome({ type: 'dir', path: 'analyses/empty', children: [] });
+    const dirChrome = treeNodeChrome({
+      type: 'dir',
+      path: 'reports',
+      children: [{ path: 'reports/a.md', type: 'file' }],
+    });
+    assert.equal(fileChrome.leaf, true);
+    assert.equal(fileChrome.expandable, false);
+    assert.equal(fileChrome.expanderClass, '');
+    assert.equal(fileChrome.expanderClass.includes('art-chevron-gap'), false);
+    assert.equal(emptyDir.expanderClass, '');
+    assert.equal(dirChrome.expandable, true);
+    assert.equal(dirChrome.expanderClass, 'art-chevron');
+    assert.equal(treeNodePaddingLeft(0), 8);
+    assert.equal(treeNodePaddingLeft(1), 20);
   });
 
   it('defaults to analysis tab and remembers the last selection', () => {
