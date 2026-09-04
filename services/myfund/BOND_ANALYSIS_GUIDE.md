@@ -11,21 +11,54 @@
 
 ## 0. 数据获取清单
 
-| 数据 | 工具 |
-|---|---|
-| 债市总览 | `mcp_fin_data_query` → `/api/v1/composite/bond-overview` |
-| 收益率曲线（中债/美债） | `mcp_fin_data_query` → `/api/v1/composite/bond-curve`、`/api/v1/tushare/rate/yc-cb` |
-| 信用利差（中票/城投） | `mcp_fin_data_query` → `/api/v1/composite/bond-credit-curve`、`/bond-credit-spread-history` |
-| 利差价差 | `mcp_fin_data_query` → `/api/v1/composite/bond-spreads` |
-| 货币市场利率 | `mcp_fin_data_query` → `/api/v1/tushare/rate/shibor|libor|hibor|lpr` |
-| 美债多期限 | `mcp_fin_data_query` → `/api/v1/tushare/rate/us-tbr|us-tycr|us-tltr|us-trltr|us-trycr` |
-| 回购/柜台债 | `mcp_fin_data_query` → `/api/v1/tushare/bond/repo`、`/otc-quote`、`/otc-best-quote` |
-| 债市新闻情绪 | `mcp_fin_data_query` → `/api/v1/composite/bond-news-sentiment` |
-| 宏观延伸 | `mcp_fin_data_query` → `/api/v1/composite/bond-macro-ext`、`/bond-macro-history` |
-| 个券/发行人财务 | 如有工具，如 `mcp_fin_data_query` → 企业财务端点、发债人评级信息；否则 web_search 补充 |
-| 可转债数据（正股、转股价、溢价率） | `mcp_fin_data_query` 如有可转债端点；否则 web_search 集思录、交易所数据 |
-| 债券基金持仓 | 基金季报/半年报（web_search 或 iFund 基金持仓工具），需注明披露滞后 |
-| 外部新闻与事件 | **web_search 必用**（货币政策、发债、信用事件、评级调整） |
+| 数据 | 工具/端点 | 参数/备注 |
+|---|---|---|
+| 债市总览 | `fin_data_query` → `/api/v1/composite/bond-overview` | 含国债期货 T/TF/TS 快照；用于总览，不替代期货历史细查 |
+| 债市汇总 | `fin_data_query` → `/api/v1/composite/bond-summary` | 债市关键指标汇总 |
+| 收益率曲线（中债/美债） | `fin_data_query` → `/api/v1/composite/bond-curve` | 复合曲线总览 |
+| 中债收益率曲线明细 | 优先 `rate_yc_cb`；也可 `fin_data_query` → `/api/v1/tushare/rate/yc-cb` | 专用工具示例：`ts_code=1001.CB`、`curve_term=10`；通用查询需带日期窗口 |
+| 信用利差（中票/城投） | `fin_data_query` → `/api/v1/composite/bond-credit-curve`、`/api/v1/composite/bond-credit-spread-history` | 历史查询需给日期窗口 |
+| 利差价差 | `fin_data_query` → `/api/v1/composite/bond-spreads` | 用于期限利差、中美利差等 |
+| 债市新闻情绪 | `fin_data_query` → `/api/v1/composite/bond-news-sentiment` | 事件原文仍需 web_search 补充并给可读来源 |
+| 宏观延伸 | `fin_data_query` → `/api/v1/composite/bond-macro-ext`、`/api/v1/composite/bond-macro-history` | 历史查询需给日期窗口 |
+| 海外债券 ETF 历史 | `fin_data_query` → `/api/v1/composite/bond-etf-history` | 支持 `TLT`、`IEF`、`SHY`、`HYG`、`LQD` |
+| Shibor | 优先 `rate_shibor`；也可 `fin_data_query` → `/api/v1/tushare/rate/shibor` | 需日期或日期区间 |
+| Shibor 报价行明细 | `fin_data_query` → `/api/v1/tushare/rate/shibor-quote` | 需日期或日期区间 |
+| LPR | 优先 `rate_lpr`；也可 `fin_data_query` → `/api/v1/tushare/rate/lpr` | 需日期或日期区间 |
+| Libor | `fin_data_query` → `/api/v1/tushare/rate/libor` | 需日期或日期区间 |
+| Hibor | `fin_data_query` → `/api/v1/tushare/rate/hibor` | 需日期或日期区间 |
+| 美国短期国债利率 | `fin_data_query` → `/api/v1/tushare/rate/us-tbr` | 需日期或日期区间 |
+| 美国国债收益率曲线 | `fin_data_query` → `/api/v1/tushare/rate/us-tycr` | 需日期窗口及 `fields`，如 `y2,y10` |
+| 美国长期国债平均利率 | `fin_data_query` → `/api/v1/tushare/rate/us-tltr` | 需日期或日期区间 |
+| 美国实际长期国债平均利率 | `fin_data_query` → `/api/v1/tushare/rate/us-trltr` | 需日期或日期区间 |
+| 美国实际国债收益率曲线 | `fin_data_query` → `/api/v1/tushare/rate/us-trycr` | 需日期或日期区间；按需指定期限字段 |
+| 债券回购日行情 | `fin_data_query` → `/api/v1/tushare/bond/repo` | `trade_date=YYYYMMDD`、`limit`，或提供代码 |
+| 柜台流通式债券报价 | `fin_data_query` → `/api/v1/tushare/bond/otc-quote` | `trade_date=YYYYMMDD`、`limit`，或提供代码 |
+| 柜台债最优报价 | `fin_data_query` → `/api/v1/tushare/bond/otc-best-quote` | `trade_date=YYYYMMDD`、`limit`，或提供代码 |
+| 国债期货明细 | `fin_data_query` → `/api/v1/tushare/fut/basic`、`/api/v1/tushare/fut/daily`、`/api/v1/tushare/fut/weekly-monthly`、`/api/v1/tushare/fut/mapping`、`/api/v1/tushare/fut/holding`、`/api/v1/tushare/fut/settle` | 限定 `CFFEX` 且合约品种为 `TS`、`TF`、`T`、`TL`；用于合约、行情、主连映射、持仓和结算细查 |
+| 可转债基础/行情/因子/票息 | `fin_data_query` → `/api/v1/tushare/cb/basic`、`/api/v1/tushare/cb/daily`、`/api/v1/tushare/cb/factor`、`/api/v1/tushare/cb/rate` | 按转债代码和/或日期窗口查询；转股溢价率等估值指标优先取 `factor` |
+| 可转债发行与条款事件 | `fin_data_query` → `/api/v1/tushare/cb/issue`、`/api/v1/tushare/cb/call`、`/api/v1/tushare/cb/price-chg`、`/api/v1/tushare/cb/share` | 覆盖发行、赎回、转股价变动、转股结果 |
+| 可转债评级/前十大持有人 | `fin_data_query` → `/api/v1/tushare/raw/cb_rating`、`/api/v1/tushare/raw/top10_cb_holders` | 按转债代码、公告期或日期窗口查询 |
+| 转债指数 | 实时：`fin_data_query` → `/api/v1/realtime/quotes`；历史：`/api/v1/tushare/index/basic` 后查 `/api/v1/tushare/index/daily` | 实时参数 `symbols=sh000832`；无专门转债指数端点，历史先确认指数代码再走通用指数日线 |
+| 境内债券 ETF | `fin_data_query` → `/api/v1/tushare/etf/basic`、`/api/v1/tushare/etf/index`、`/api/v1/tushare/etf/daily`、`/api/v1/tushare/etf/share-size` | 先由基础信息/跟踪指数筛选债券 ETF，再查行情和份额规模 |
+| 债券基金总览与分类表现 | `fin_data_query` → `/api/v1/composite/fund-dossier`、`/api/v1/composite/fund-market-types`、`/api/v1/composite/fund-market-performance` | 市场表现传 `type: "债券"`；myfund 侧基金个体分析优先 `ifund_detail` |
+| 债券基金净值/份额/持仓 | `fin_data_query` → `/api/v1/tushare/fund/nav`、`/api/v1/tushare/fund/share`；myfund 侧优先 `ifund_nav`、`ifund_holdings` | 债券持仓使用 `ifund_holdings` 的 `holding_type=bond`；季报/半年报持仓需注明披露滞后 |
+| 债券大宗交易 | `fin_data_query` → `/api/v1/tushare/raw/bond_blk`、`/api/v1/tushare/raw/bond_blk_detail` | 分别用于成交汇总与明细；按日期或代码查询 |
+| 个券/发行人财务 | `fin_data_query` → 相应企业财务端点；发债人评级资料按可用结构化数据查询 | 工具无覆盖时再用 web_search 补充 |
+| 外部新闻与事件 | **web_search 必用** | 货币政策、发债、信用事件、评级调整需给可读来源 |
+
+**调用约定**：`fin_data_query` 的 `path` 必须写完整 `/api/v1/...` 路径，查询参数单独放在 `params` JSON 中，不得把 `?query` 拼进 `path`。例如：
+
+```json
+{
+  "path": "/api/v1/tushare/bond/repo",
+  "params": {"trade_date": "20260903", "limit": 50}
+}
+```
+
+多数路由在接口定义上没有单个必填参数，但运行时存在“日期/日期区间/代码至少一个”的交叉约束；无参调用可能返回 400。历史序列默认显式提供起止日期，个券数据默认提供代码，必要时再加 `limit` 与 `fields`。
+
+**已知真实缺口（不得写成可用端点）**：DR007 没有独立历史端点，仅有 `bond-overview` 快照；同业存单发行利率/收益率、OMO/MLF 明细、SOFR 暂无端点；暂无专门的信用违约/评级调整端点；暂无专门的转债指数端点（改走通用实时行情与指数日线）。这些数据需要时声明缺口，并用 web_search 查询官方或可信公开来源。
 
 **执行顺序**：先按对象类型取复合端点与核心利率数据 → 判断当前市场核心矛盾 → 按模块展开 → web_search 补事件、供给、信用信息 → 成文。
 
@@ -55,14 +88,16 @@
 
 ### 模块 C：市场概览表
 - 利率债/市场层面：10Y 国债收益率、关键期限（1Y/3Y/5Y/10Y/30Y）、当日变化、本周/本月变化；中债/美债对照表。
+- 国债期货：`bond-overview` 提供 T/TF/TS 快照；合约与历史细查限定 CFFEX 的 TS/TF/T/TL，使用节 0 的期货端点。
 - 信用债：除收益率外，增加信用利差（AAA/AA+中票、城投）当前值与历史分位。
-- 可转债：指数表现、平均转股溢价率、平均纯债溢价率。
-- 货币市场：DR007、R007、Shibor 3M、存单发行利率、LPR。
+- 可转债：指数表现、平均转股溢价率、平均纯债溢价率；指数实时走通用行情，历史走通用指数日线，溢价率优先取可转债因子端点。
+- 货币市场：DR007、R007、Shibor 3M、存单发行利率、LPR；DR007 仅有总览快照，存单发行利率无端点，无法补齐时必须声明数据缺口。
 
 ### 模块 D：收益率曲线与期限结构
 - 曲线形态（陡峭/平坦/倒挂），期限利差（如 10Y-1Y、10Y-2Y）当前值与历史分位。
 - 曲线变化：近 1 周/1 月变化方向，牛陡/熊陡/牛平/熊平判断。
 - 美债曲线：2Y/10Y 倒挂程度，对经济衰退的指示意义。
+- 数据来源：中债明细优先 `rate_yc_cb`，美债期限比较使用 `us-tycr` 的日期窗口与 `fields`；期货曲线验证使用 CFFEX 国债期货行情、主连映射和结算数据。
 - **注意**：中债与美债曲线形态可能不同，需分别说明并分析政策分化。
 
 ### 模块 E：信用与利差分析（信用债重点，利率债可简略）
@@ -71,20 +106,22 @@
 - 行业利差：重点行业（地产、城投、过剩产能）利差比较，行业景气度判断。
 - 评级调整与违约动态：近期评级下调/上调事件、违约案例，市场风险偏好。
 - 信用债与利率债相对性价比：信用利差/久期收益率比，类似“信用风险溢价是否足够补偿”。
+- 数据来源：信用曲线与历史利差优先使用节 0 的复合端点，债券大宗交易汇总/明细可辅助观察成交与风险偏好；因暂无专门信用违约/评级调整端点，相关事件必须 web_search 核验。
 
 ### 模块 F：估值与风险指标
 - **久期与凸性**：当前债券组合或代表性券种的久期、凸性（如 10Y 国债久期约 8-9 年，需结合具体数据）；说明利率变动对价格的影响。
 - **到期收益率（YTM）**：当前水平、历史分位，反映持有至到期收益。
 - **利差分位数**：关键利差（国债-国开、信用利差、期限利差）的历史分位，判断估值高低。
 - **信用风险指标**（信用债）：发行人资产负债率、利息保障倍数、现金流覆盖、短期偿债压力、对外担保等。
-- **可转债估值**：转股溢价率、纯债溢价率、到期收益率、Delta 等，判断偏股或偏债。
+- **国债期货风险**：使用 CFFEX 国债期货日线/周月线、持仓与结算数据检查杠杆交易、跨期结构和交割风险，品种限定 TS/TF/T/TL。
+- **可转债估值**：转股溢价率、纯债溢价率、到期收益率、Delta 等，判断偏股或偏债；数据优先取 `cb/daily`、`cb/factor`、`cb/rate`，并结合 `cb/basic`、`cb/issue`、`cb/call`、`cb/price-chg`、`cb/share`、评级与持有人端点核查条款和风险。
 - 数据缺失时声明缺口，不做硬判断。
 
 ### 模块 G：货币市场与流动性
-- Shibor/DR007/R007 水平与波动，央行公开市场操作（逆回购/MLF 投放与回笼）。
+- Shibor/DR007/R007 水平与波动，央行公开市场操作（逆回购/MLF 投放与回笼）；Shibor/LPR 优先专用工具，报价行用 `shibor-quote`，回购行情用 `bond/repo`。
 - 资金面判断：宽松/中性/收紧，季末/年末等季节性因素。
-- 存单利率：同业存单发行利率与到期收益率，反映银行负债端压力。
-- LPR 与政策利率：MLF 利率、LPR 报价变化，降息/降准预期。
+- 存单利率：同业存单发行利率与到期收益率，反映银行负债端压力；当前无对应端点，需声明缺口并从公开来源补充。
+- LPR 与政策利率：MLF 利率、LPR 报价变化，降息/降准预期；当前无 OMO/MLF 明细端点，操作明细用 web_search 查央行公开来源。
 
 ### 模块 H：宏观与事件（web_search 补充）
 - 货币政策表态：央行官员讲话、货币政策执行报告、政治局会议定调。
@@ -92,6 +129,7 @@
 - 供给与需求：政府债券发行计划、信用债净融资、机构配置行为（保险、银行、基金）。
 - 海外因素：美联储政策路径、美债收益率、中美利差、汇率影响。
 - 信用事件：违约公告、评级下调、重大重组等，列出可读来源。
+- 结构化宏观延伸与历史序列优先使用 `bond-macro-ext`、`bond-macro-history`；政策、供给、信用事件及工具缺口仍必须 web_search 核验并给可读来源。
 
 ### 模块 I：情景推演（可证伪化）
 - 列出当前核心逻辑，给出上行/下行触发条件与可观测阈值。
