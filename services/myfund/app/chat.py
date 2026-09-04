@@ -2321,7 +2321,7 @@ def _normalize_research_shadow(value: Any) -> Optional[dict]:
     effective = str(value.get("effective_mode") or "")
     if recommended not in {"single", "orchestrated"}:
         return None
-    if effective not in {"single", "deep_research"}:
+    if effective not in {"single", "deep_research", "orchestrated"}:
         return None
     score = value.get("score")
     if isinstance(score, bool):

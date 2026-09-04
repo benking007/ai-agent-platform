@@ -171,6 +171,31 @@ def _expectation_covered(haystack: Any, expectation: Any) -> bool:
     return _match_ratio(haystack, expectation) >= 0.5
 
 
+def assess_report_dimension_coverage(
+    report: Any,
+    required_dimensions: Any,
+) -> dict[str, Any]:
+    """Assess report coverage with the exact matcher used by quality scoring.
+
+    The orchestration finalizer uses this public helper as its publication gate,
+    so a report accepted as complete cannot simultaneously receive
+    ``missing_required_dimension`` warnings from the advisory scorer.
+    """
+
+    required = _strings(required_dimensions, limit=32)
+    covered = [
+        dimension for dimension in required if _expectation_covered(report, dimension)
+    ]
+    covered_set = set(covered)
+    missing = [dimension for dimension in required if dimension not in covered_set]
+    return {
+        "required_dimensions": required,
+        "covered_dimensions": covered,
+        "missing_dimensions": missing,
+        "score": len(covered) / len(required) if required else 1.0,
+    }
+
+
 def _mapping_items(value: Any, *, limit: int = 256) -> list[Mapping[str, Any]]:
     return [item for item in _items(value, limit=limit) if isinstance(item, Mapping)]
 
@@ -333,9 +358,10 @@ def _score_structure(
         skeleton = _HEADING_RE.findall(_text(contract.get("template")))[:32]
     gap_text = _text(unresolved_gaps)
 
+    report_coverage = assess_report_dimension_coverage(report, required)
     covered_required = 0
     for dimension in required:
-        addressed = _expectation_covered(report, dimension)
+        addressed = dimension in report_coverage["covered_dimensions"]
         if (
             emergency_baseline
             and not addressed
@@ -627,12 +653,8 @@ def _score_topic(
     if terms and ending_rate < 0.34:
         warnings.append("core_topic_weak_at_ending")
 
-    required = _strings(required_dimensions, limit=32)
-    dimension_rate = (
-        sum(_expectation_covered(report, item) for item in required) / len(required)
-        if required
-        else 1.0
-    )
+    dimension_coverage = assess_report_dimension_coverage(report, required_dimensions)
+    dimension_rate = float(dimension_coverage["score"])
     if dimension_rate < 1.0:
         warnings.append(f"topic_required_dimension_coverage:{dimension_rate:.0%}")
     polluted = bool(re.search(r"另一个任务|上一个任务|其他任务|题外|无关任务", report))
@@ -742,6 +764,9 @@ def evaluate_report_quality(
     report_text = _text(report)[:_MAX_REPORT_CHARS]
     baseline = _baseline(finalization_method, unresolved_gaps)
     emergency_baseline = baseline == "emergency_partial"
+    report_dimension_coverage = assess_report_dimension_coverage(
+        report_text, required_dimensions
+    )
     if not report_text.strip():
         breakdown = {
             name: _breakdown_item(None, maximum, ["empty_report"])
@@ -755,6 +780,7 @@ def evaluate_report_quality(
             "evaluator_version": EVALUATOR_VERSION,
             "baseline": baseline,
             "task_class": _task_class(task_goal),
+            "report_dimension_coverage": report_dimension_coverage,
             "warning_reasons": ["empty_report"],
         }
 
@@ -808,6 +834,7 @@ def evaluate_report_quality(
         "evaluator_version": EVALUATOR_VERSION,
         "baseline": baseline,
         "task_class": task_class,
+        "report_dimension_coverage": report_dimension_coverage,
         "warning_reasons": warning_reasons,
     }
 

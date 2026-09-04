@@ -149,6 +149,11 @@ class ChildCardContractTests(unittest.TestCase):
             tool_calls=["moneyflow", "quote_a_realtime"],
             token_usage={"input_tokens": 100, "output_tokens": 20},
             evidence_note="数字来自两个只读数据工具。",
+            data_status={
+                "state": "available",
+                "reason_codes": [],
+                "message": "已取得可核验数据",
+            },
         )
         self.assertEqual(card["kind"], "child_complete")
         self.assertEqual(card["card_type"], "research_child_result")
@@ -156,6 +161,7 @@ class ChildCardContractTests(unittest.TestCase):
         self.assertNotIn("child_02", str(card))
         self.assertEqual(len(card["key_findings"]), 3)
         self.assertEqual(card["duration_ms"], 1250)
+        self.assertEqual(card["data_status"]["state"], "available")
 
 
 if __name__ == "__main__":

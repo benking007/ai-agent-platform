@@ -11,6 +11,7 @@ from unittest.mock import patch
 from app.report_quality import (
     QUALITY_DIMENSIONS,
     apply_warning_policy,
+    assess_report_dimension_coverage,
     evaluate_report_quality,
     evaluate_report_quality_safely,
 )
@@ -62,6 +63,33 @@ def _evaluate(report: str, *, gaps=None, method="harness_llm", materials=None) -
 
 
 class ReportQualityRuleTests(unittest.TestCase):
+    def test_required_dimension_coverage_is_shared_with_quality_warnings(self):
+        report = (
+            "# ETF 对比\n\n510300近一月资金流向为净流出；159915近一月规模变化为增长。"
+        )
+        required = ["510300近一月资金流向", "159915近一月规模变化"]
+
+        coverage = assess_report_dimension_coverage(report, required)
+        result = evaluate_report_quality(
+            report,
+            "对比 510300 与 159915",
+            required,
+            {},
+            [],
+            [],
+            "harness",
+        )
+
+        self.assertEqual(coverage["score"], 1.0)
+        self.assertEqual(result["report_dimension_coverage"], coverage)
+        structure_warnings = result["breakdown"]["structure_completeness"]["warnings"]
+        self.assertFalse(
+            any(
+                item.startswith("missing_required_dimension:")
+                for item in structure_warnings
+            )
+        )
+
     def test_contract_driven_structure_does_not_require_default_sections(self):
         report = """# 贵州茅台估值与风险
 

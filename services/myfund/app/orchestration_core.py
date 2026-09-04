@@ -16,7 +16,7 @@ import threading
 from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Literal, Protocol, TypedDict
+from typing import Any, Literal, NotRequired, Protocol, TypedDict
 
 
 class ResearchMode(str, Enum):
@@ -827,6 +827,7 @@ class ChildCompleteEvent(TypedDict):
     tool_calls: list[str]
     token_usage: dict[str, int]
     evidence_note: str
+    data_status: NotRequired[dict[str, Any]]
 
 
 def extract_key_findings(text: str, *, limit: int = 5) -> list[str]:
@@ -858,6 +859,7 @@ def build_child_complete_event(
     tool_calls: Sequence[str],
     token_usage: Mapping[str, Any] | None,
     evidence_note: str,
+    data_status: Mapping[str, Any] | None = None,
 ) -> ChildCompleteEvent:
     safe_status = status if status in {"success", "partial", "timeout"} else "partial"
     safe_confidence = confidence if confidence in {"high", "medium", "low"} else "low"
@@ -865,7 +867,7 @@ def build_child_complete_event(
         :5
     ]
     usage = normalize_usage(token_usage) or {}
-    return {
+    card: ChildCompleteEvent = {
         "kind": "child_complete",
         "schema_version": 1,
         "card_type": "research_child_result",
@@ -883,6 +885,15 @@ def build_child_complete_event(
         },
         "evidence_note": str(evidence_note or "")[:500],
     }
+    if data_status is not None:
+        card["data_status"] = {
+            "state": str(data_status.get("state") or "partial")[:32],
+            "reason_codes": normalize_string_list(
+                list(data_status.get("reason_codes") or []), limit=16
+            ),
+            "message": str(data_status.get("message") or "")[:300],
+        }
+    return card
 
 
 def child_complete_events_enabled(context: Mapping[str, Any] | None) -> bool:

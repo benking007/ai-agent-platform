@@ -17,11 +17,17 @@ from app.jobs import JobHandle
 from app.session_store import SessionStore
 
 
-def _usage(input_tokens: int, output_tokens: int) -> dict[str, int]:
+def _usage(
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    cached_input_tokens: int = 0,
+) -> dict[str, int]:
     return {
         "prompt_tokens": input_tokens,
         "completion_tokens": output_tokens,
         "total_tokens": input_tokens + output_tokens,
+        "cached_input_tokens": cached_input_tokens,
     }
 
 
@@ -57,6 +63,8 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         active = 0
         max_active = 0
         child_allowlists: list[list[str]] = []
+        child_tool_groups: list[dict[str, bool]] = []
+        harness_tool_groups: list[dict[str, bool]] = []
         harness_inputs: list[str] = []
 
         async def fake_chat(*_args, **_kwargs):
@@ -81,13 +89,22 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             nonlocal active, max_active
             if kwargs.get("system_extra"):
                 harness_inputs.append(kwargs["system_extra"])
+                harness_tool_groups.append(
+                    dict(kwargs["context"]["_automation_config"]["tool_groups"])
+                )
                 return AgentResult(
-                    answer="# 对比结论\n510300 资金净流入 12 亿元；159915 规模增加 3%。",
-                    usage=_usage(10, 5),
+                    answer=(
+                        "# 对比结论\n510300 资金流净流入 12 亿元；"
+                        "159915 份额规模增加 3%，规模为 88 亿元。"
+                    ),
+                    usage=_usage(10, 5, cached_input_tokens=6),
                     tool_calls=["quote_a_realtime"],
                     finish_reason="stop",
                 )
             child_allowlists.append(list(kwargs.get("tools_allowlist") or []))
+            child_tool_groups.append(
+                dict(kwargs["context"]["_automation_config"]["tool_groups"])
+            )
             active += 1
             max_active = max(max_active, active)
             await asyncio.sleep(0.02)
@@ -98,7 +115,10 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     AgentEvent(
                         kind="tool",
                         label="child_02 moneyflow",
-                        text="[证据已落盘] path=/tmp/workspace/child_02/evidence.json\n已取数",
+                        text=(
+                            "[证据已落盘] "
+                            "path=/tmp/workspace/child_02/evidence.json\n已取数"
+                        ),
                     )
                 )
             answer = (
@@ -109,12 +129,17 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             answer += "\n[证据已落盘] /tmp/workspace/child_02/evidence_path/result.json"
             return AgentResult(
                 answer=answer,
-                usage=_usage(7, 4),
+                usage=_usage(7, 4, cached_input_tokens=5),
                 tool_calls=["moneyflow" if "资金变化" in prompt else "fund_basic"],
                 finish_reason="stop",
             )
 
-        context = {"_hard_deadline_monotonic": time.monotonic() + 10}
+        context = {
+            "_hard_deadline_monotonic": time.monotonic() + 10,
+            "_automation_config": {
+                "tool_groups": {"general_data_web": True, "funds_etf": True}
+            },
+        }
         with (
             patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
             patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
@@ -142,6 +167,10 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(harness_inputs), 1)
         self.assertIn("12 亿元", harness_inputs[0])
         self.assertIn("88 亿元", harness_inputs[0])
+        self.assertEqual(len(child_tool_groups), 2)
+        self.assertEqual(child_tool_groups, [harness_tool_groups[0]] * 2)
+        self.assertTrue(child_tool_groups[0]["general_data_web"])
+        self.assertTrue(child_tool_groups[0]["funds_etf"])
 
         payloads = [event.as_dict() for event in result.events]
         todos = [item for item in payloads if item["kind"] == "todo"]
@@ -149,11 +178,16 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(todos[0]["items"], ["规划", "并行研究", "核验", "成稿"])
         self.assertEqual(
             [item["index"] for item in payloads if item["kind"] == "todo_step"],
-            [1, 2, 3, 4, 5],
+            [1, 2, 3, 4],
+        )
+        self.assertEqual(
+            len([item for item in payloads if item["kind"] == "todo_clear"]), 1
         )
         cards = [item for item in payloads if item["kind"] == "child_complete"]
         self.assertEqual(len(cards), 2)
-        self.assertTrue(all(item["card_type"] == "research_child_result" for item in cards))
+        self.assertTrue(
+            all(item["card_type"] == "research_child_result" for item in cards)
+        )
         self.assertTrue(all(item["status"] == "success" for item in cards))
         self.assertTrue(all(1 <= len(item["key_findings"]) <= 5 for item in cards))
         serialized = json.dumps(payloads, ensure_ascii=False).lower()
@@ -169,10 +203,22 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["finalization_method"], "harness")
         self.assertEqual(summary["usage"]["input_tokens"], 30)
         self.assertEqual(summary["usage"]["output_tokens"], 16)
+        self.assertEqual(summary["usage"]["cached_input_tokens"], 16)
         self.assertEqual(summary["usage"]["calls"], 4)
+        self.assertEqual(summary["budget"]["limit"]["input_tokens"], 512_000)
+        self.assertEqual(summary["budget"]["limit"]["output_tokens"], 48_000)
+        self.assertEqual(summary["budget"]["cache_discount_percent"], 100)
+        self.assertEqual(summary["budget"]["accounting_basis"], "raw_provider_tokens")
+        self.assertEqual(
+            summary["budget"]["actual"]["input_tokens"],
+            summary["usage"]["input_tokens"],
+        )
+        self.assertFalse(summary["budget"]["overrun"])
         self.assertEqual(summary["budget"]["reserved"]["input_tokens"], 0)
         self.assertEqual(summary["budget"]["reserved"]["output_tokens"], 0)
         self.assertIn("对比结论", result.answer)
+        self.assertTrue(summary["quality"]["coverage_alignment"]["consistent"])
+        self.assertEqual(summary["quality"]["report_dimension_coverage"]["score"], 1.0)
 
     async def test_planner_failure_falls_back_to_single_when_wall_clock_allows(self):
         calls: list[str] = []
@@ -218,7 +264,10 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def fake_agent(_backend, prompt, **kwargs):
             if kwargs.get("system_extra"):
                 return AgentResult(
-                    answer="# 部分结论\n已确认资金流；规模数据超时，暂不下结论。",
+                    answer=(
+                        "# 部分结论\n资金流已确认净流入 2 亿元；"
+                        "份额规模数据超时，暂不下结论。"
+                    ),
                     usage=_usage(8, 3),
                     finish_reason="stop",
                 )
@@ -252,7 +301,9 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(summary["partial"])
         self.assertEqual(summary["finalization_method"], "harness")
         self.assertIn("部分结论", result.answer)
-        cards = [event.as_dict() for event in result.events if event.kind == "child_complete"]
+        cards = [
+            event.as_dict() for event in result.events if event.kind == "child_complete"
+        ]
         self.assertEqual({card["status"] for card in cards}, {"success", "timeout"})
 
     async def test_harness_failure_uses_deterministic_summary(self):
@@ -291,6 +342,167 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(context["_orchestration_summary"]["partial"])
 
+    async def test_invalid_harness_summary_is_rewritten_from_accepted_material(self):
+        async def fake_chat(*_args, **_kwargs):
+            return _chat_response(
+                _plan(
+                    _task(
+                        "规模对比",
+                        "核验两只 ETF 规模变化",
+                        "510300与159915规模变化",
+                        ["fund_nav"],
+                    )
+                )
+            )
+
+        async def fake_agent(_backend, _prompt, **kwargs):
+            if kwargs.get("system_extra"):
+                return AgentResult(
+                    answer=(
+                        "## 本次请求目标\n对比两只 ETF。\n\n"
+                        "## 未能回答的原因\n"
+                        "模型连续返回过程文本或无效响应。"
+                    ),
+                    usage=_usage(30, 8, cached_input_tokens=20),
+                    finish_reason="protocol_partial",
+                )
+            return AgentResult(
+                answer=(
+                    "510300与159915规模变化：510300 资产净值从 908.6 亿元"
+                    "降至 875.1 亿元（-3.7%）；159915 净值回撤 11.4%。"
+                ),
+                usage=_usage(10, 4),
+                tool_calls=["fund_nav"],
+                finish_reason="stop",
+            )
+
+        context = {"_hard_deadline_monotonic": time.monotonic() + 10}
+        with (
+            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+        ):
+            result = await run_orchestrated_chat(
+                "pro", "对比 510300 与 159915 规模变化", context=context
+            )
+
+        summary = context["_orchestration_summary"]
+        self.assertEqual(summary["finalization_method"], "deterministic")
+        self.assertTrue(summary["partial"])
+        self.assertIn("未正常收束", summary["harness_error"])
+        self.assertIn("908.6 亿元", result.answer)
+        self.assertIn("875.1 亿元", result.answer)
+        self.assertNotIn("未能回答的原因", result.answer)
+        self.assertNotIn("模型连续返回过程文本", result.answer)
+
+    async def test_harness_without_child_key_numbers_is_rewritten(self):
+        async def fake_chat(*_args, **_kwargs):
+            return _chat_response(
+                _plan(
+                    _task(
+                        "规模对比",
+                        "核验两只 ETF 规模变化",
+                        "510300与159915规模变化",
+                        ["fund_nav"],
+                    )
+                )
+            )
+
+        async def fake_agent(_backend, _prompt, **kwargs):
+            if kwargs.get("system_extra"):
+                return AgentResult(
+                    answer="# 510300与159915规模变化\n两只 ETF 的规模变化方向不同。",
+                    usage=_usage(8, 3),
+                    finish_reason="stop",
+                )
+            return AgentResult(
+                answer=(
+                    "510300与159915规模变化：510300 规模 908.6 亿元，"
+                    "159915 规模 875.1 亿元。"
+                ),
+                usage=_usage(6, 2),
+                tool_calls=["fund_nav"],
+                finish_reason="stop",
+            )
+
+        context = {"_hard_deadline_monotonic": time.monotonic() + 10}
+        with (
+            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+        ):
+            result = await run_orchestrated_chat(
+                "pro", "对比 510300 与 159915 规模变化", context=context
+            )
+
+        summary = context["_orchestration_summary"]
+        self.assertEqual(summary["finalization_method"], "deterministic")
+        self.assertIn("关键数字结论", summary["harness_error"])
+        self.assertIn("908.6 亿元", result.answer)
+        self.assertIn("875.1 亿元", result.answer)
+
+    async def test_data_failures_downgrade_child_card_and_gate(self):
+        async def fake_chat(*_args, **_kwargs):
+            return _chat_response(
+                _plan(
+                    _task(
+                        "无效标的核验",
+                        "核验 NOEXIST999 是否有效",
+                        "NOEXIST999标的有效性",
+                        ["fund_basic", "fin_data_query"],
+                    )
+                )
+            )
+
+        async def fake_agent(_backend, _prompt, **kwargs):
+            if kwargs.get("system_extra"):
+                return AgentResult(
+                    answer=(
+                        "# NOEXIST999标的有效性\n"
+                        "NOEXIST999 是无效标的，资金流向与规模数据不可得。"
+                    ),
+                    usage=_usage(8, 3),
+                    finish_reason="stop",
+                )
+            return AgentResult(
+                answer=(
+                    "NOEXIST999 是无效标的；fund_basic 返回 0 条记录。"
+                    "资金流上游 HTTP 503，fin_data_query 因 "
+                    "fin_data_automation_config_missing 返回 HTTP 403。"
+                ),
+                usage=_usage(6, 2),
+                tool_calls=["fund_basic", "moneyflow", "fin_data_query"],
+                finish_reason="stop",
+            )
+
+        context = {"_hard_deadline_monotonic": time.monotonic() + 10}
+        with (
+            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+        ):
+            result = await run_orchestrated_chat(
+                "pro", "核验 NOEXIST999 标的有效性", context=context
+            )
+
+        summary = context["_orchestration_summary"]
+        self.assertEqual(summary["child_terminal_counts"]["partial"], 1)
+        self.assertEqual(summary["gate"]["coverage"]["score"], 0.0)
+        self.assertTrue(summary["partial"])
+        cards = [
+            event.as_dict() for event in result.events if event.kind == "child_complete"
+        ]
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(card["status"], "partial")
+        self.assertEqual(card["confidence"], "low")
+        self.assertEqual(card["data_status"]["state"], "partial")
+        self.assertTrue(
+            {
+                "authorization_error",
+                "upstream_error",
+                "invalid_target",
+                "empty_data",
+            }.issubset(card["data_status"]["reason_codes"])
+        )
+
 
 class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
     def test_request_field_defaults_to_auto_and_rejects_unknown(self):
@@ -310,15 +522,24 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
             "partial": True,
             "usage": {"input_tokens": 10, "output_tokens": 4},
         }
+        research_shadow = {
+            "recommended_mode": "orchestrated",
+            "score": 5,
+            "reasons": ["multiple_targets:2:+2", "threshold:5/3:orchestrated"],
+            "effective_mode": "orchestrated",
+        }
         log = json.dumps(
             {
                 "ok": True,
                 "answer": "partial answer",
                 "events": [],
                 "orchestration": orchestration,
+                "research_shadow": research_shadow,
             }
         )
-        self.assertEqual(_extract_payload_from_log(log)["orchestration"], orchestration)
+        parsed = _extract_payload_from_log(log)
+        self.assertEqual(parsed["orchestration"], orchestration)
+        self.assertEqual(parsed["research_shadow"], research_shadow)
 
         root = Path(tempfile.mkdtemp(prefix="m2-jsonl-"))
         store = SessionStore(root)
