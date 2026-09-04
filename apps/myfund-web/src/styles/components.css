@@ -3060,7 +3060,7 @@ html[data-theme='dark'] .logo-domain {
 
 .todo-plan-idx.is-done {
   background: transparent;
-  color: #16a34a;
+  color: var(--success);
   border: none;
 }
 
@@ -3084,7 +3084,7 @@ html[data-theme='dark'] .logo-domain {
   min-width: 0;
   padding: 0;
   border: 1px solid #e5e7eb;
-  border-left: 3px solid #16a34a;
+  border-left: 3px solid var(--success);
   border-radius: 10px;
   background: linear-gradient(145deg, #ffffff 0%, #fafafa 100%);
   color: #333333;
@@ -3095,12 +3095,7 @@ html[data-theme='dark'] .logo-domain {
   cursor: pointer;
 }
 
-.child-result-card.is-partial,
-.child-result-card.is-warning.is-partial {
-  border-left-color: #d97706;
-  background: linear-gradient(145deg, #fffdf7 0%, #fffbeb 100%);
-}
-
+/* timeout stays a research-timeout warning; partial shares success/teal visuals */
 .child-result-card.is-timeout,
 .child-result-card.is-warning.is-timeout {
   border-left-color: #dc2626;
@@ -3235,12 +3230,8 @@ html[data-theme='dark'] .logo-domain {
   flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 999px;
-  background: #ecfdf3;
+  background: var(--success-soft);
   font-size: 11px;
-}
-
-.child-result-card.is-partial .child-result-preview-title .child-result-status {
-  background: #fef3c7;
 }
 
 .child-result-card.is-timeout .child-result-preview-title .child-result-status {
@@ -3261,15 +3252,10 @@ html[data-theme='dark'] .logo-domain {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: #ecfdf3;
-  color: #15803d;
+  background: var(--success-soft);
+  color: var(--success-strong);
   font-size: 12px;
   line-height: 1;
-}
-
-.child-result-card.is-partial .child-result-glyph {
-  background: #fef3c7;
-  color: #b45309;
 }
 
 .child-result-card.is-timeout .child-result-glyph {
@@ -3329,12 +3315,12 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .child-result-status {
-  color: #15803d;
+  color: var(--success-strong);
   font-weight: 700;
 }
 
 .child-result-status.is-partial {
-  color: #b45309;
+  color: #6b7280;
 }
 
 .child-result-status.is-timeout {
@@ -3396,6 +3382,16 @@ html[data-theme='dark'] .logo-domain {
   color: #374151;
   font-size: 13px;
   line-height: 1.55;
+}
+
+.child-result-modal-section.is-hint p {
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.child-result-modal-section.is-hint .child-result-data-reason {
+  margin-top: 4px;
+  color: #9ca3af;
 }
 
 .child-result-modal-section.is-warning {

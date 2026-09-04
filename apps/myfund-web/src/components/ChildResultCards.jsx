@@ -3,13 +3,13 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   CHILD_CONFIDENCE_KEYS,
+  CHILD_PARTIAL_HINT_KEY,
   CHILD_STATUS_KEYS,
   CHILD_SPINNER_CLASS,
-  childResultCardClassName,
   childResultCardView,
   childResultDataStatusText,
-  childResultPreviewText,
   childResultTokenTotal,
+  isChildResultPartial,
   isChildResultRunning,
   isChildResultWarning,
   reduceChildResultModal,
@@ -35,6 +35,7 @@ function ChildResultDetailModal({ card, onClose }) {
   const tokenTotal = childResultTokenTotal(card);
   const dataStatusText = childResultDataStatusText(card);
   const warning = isChildResultWarning(card.status);
+  const showPartialHint = isChildResultPartial(card.status);
 
   useEffect(() => {
     const onKey = (event) => {
@@ -103,6 +104,15 @@ function ChildResultDetailModal({ card, onClose }) {
           )}
         </section>
 
+        {showPartialHint ? (
+          <section className="child-result-modal-section is-hint" data-testid="child-result-partial-hint">
+            <p>{t(CHILD_PARTIAL_HINT_KEY)}</p>
+            {dataStatusText ? (
+              <p className="child-result-data-reason">{dataStatusText}</p>
+            ) : null}
+          </section>
+        ) : null}
+
         {warning && dataStatusText ? (
           <section className="child-result-modal-section is-warning">
             <h3>{t('chat.childDataStatus')}</h3>
@@ -167,7 +177,8 @@ export function ChildResultCard({ card }) {
   if (isChildResultRunning(card.status)) {
     return <ChildRunningCard card={card} />;
   }
-  const preview = childResultPreviewText(card) || t('chat.childPreviewPlaceholder');
+  const view = childResultCardView(card, modal);
+  const preview = view.previewText || t('chat.childPreviewPlaceholder');
   const duration = formatTraceClock(card.duration_ms);
 
   const closeModal = () => setModal((prev) => reduceChildResultModal(prev, { type: 'close' }));
@@ -175,7 +186,7 @@ export function ChildResultCard({ card }) {
   return (
     <>
       <article
-        className={childResultCardClassName(card.status)}
+        className={view.className}
         data-testid="child-result-card"
         data-child-status={card.status}
         data-child-preview="true"
@@ -192,9 +203,11 @@ export function ChildResultCard({ card }) {
           <span className="child-result-preview-main">
             <span className="child-result-preview-title">
               <span className="child-result-preview-label">{card.child_label}</span>
-              <span className={`child-result-status is-${card.status}`}>
-                {statusLabel(card.status, t)}
-              </span>
+              {view.showPreviewStatus ? (
+                <span className={`child-result-status is-${view.status}`}>
+                  {statusLabel(view.status, t)}
+                </span>
+              ) : null}
             </span>
             <span className="child-result-preview-summary">{preview}</span>
           </span>

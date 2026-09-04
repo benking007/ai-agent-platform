@@ -6,16 +6,21 @@ import { fileURLToPath } from 'node:url';
 import { extractChildCompleteCards } from '../traceEvents.js';
 import { translate } from './i18n.js';
 import {
+  CHILD_PARTIAL_HINT_KEY,
   CHILD_SPINNER_CLASS,
+  CHILD_SUCCESS_TEAL,
+  CHILD_SUCCESS_TEAL_STRONG,
   childResultCardClassName,
   childResultCardView,
   childResultDataStatusText,
   childResultPreviewText,
   createChildResultModalState,
+  isChildResultPartial,
   isChildResultRunning,
   isChildResultWarning,
   reduceChildResultModal,
   shouldRenderChildResultCards,
+  shouldShowChildPreviewStatus,
 } from './childResultCard.js';
 
 const SUCCESS_CARD = {
@@ -91,17 +96,47 @@ describe('ChildResultCard modal open / close', () => {
 });
 
 describe('ChildResultCard partial / timeout warning', () => {
-  it('marks partial and timeout preview rows as warnings', () => {
-    assert.equal(isChildResultWarning('partial'), true);
+  it('keeps partial preview in the success visual family without a warning capsule', () => {
+    assert.equal(isChildResultWarning('partial'), false);
+    assert.equal(isChildResultPartial('partial'), true);
     assert.equal(isChildResultWarning('timeout'), true);
     assert.equal(isChildResultWarning('success'), false);
+    assert.equal(shouldShowChildPreviewStatus('partial'), false);
+    assert.equal(shouldShowChildPreviewStatus('success'), true);
+    assert.equal(shouldShowChildPreviewStatus('timeout'), true);
     assert.match(childResultCardClassName('partial'), /is-partial/);
-    assert.match(childResultCardClassName('partial'), /is-warning/);
+    assert.match(childResultCardClassName('partial'), /is-success/);
+    assert.ok(!childResultCardClassName('partial').includes('is-warning'));
     assert.match(childResultCardClassName('timeout'), /is-timeout/);
+    assert.match(childResultCardClassName('timeout'), /is-warning/);
     const view = childResultCardView(PARTIAL_CARD);
-    assert.equal(view.warning, true);
+    assert.equal(view.warning, false);
+    assert.equal(view.showPartialHint, false);
+    assert.equal(view.showPreviewStatus, false);
     assert.equal(view.dataStatusText, '缺少近一月完整份额序列');
     assert.equal(childResultDataStatusText({ status: 'success', data_status: PARTIAL_CARD.data_status }), '');
+  });
+
+  it('exposes the weak partial hint only after the detail modal opens', () => {
+    const closed = childResultCardView(PARTIAL_CARD);
+    assert.equal(closed.showModal, false);
+    assert.equal(closed.showPartialHint, false);
+    const opened = childResultCardView(PARTIAL_CARD, { open: true });
+    assert.equal(opened.showModal, true);
+    assert.equal(opened.showPartialHint, true);
+    assert.equal(opened.partialHintKey, CHILD_PARTIAL_HINT_KEY);
+    assert.equal(opened.dataStatusText, '缺少近一月完整份额序列');
+    assert.ok(!opened.className.includes('is-warning'));
+  });
+
+  it('keeps timeout as a research-timeout warning', () => {
+    const view = childResultCardView({ ...PARTIAL_CARD, status: 'timeout' });
+    assert.equal(view.warning, true);
+    assert.equal(view.showPartialHint, false);
+    assert.equal(view.showPreviewStatus, true);
+    assert.match(view.className, /is-timeout/);
+    assert.match(view.className, /is-warning/);
+    assert.ok(!view.className.includes('is-success'));
   });
 });
 
@@ -198,10 +233,33 @@ describe('child result i18n', () => {
     assert.equal(translate('chat.childPreviewPlaceholder', {}, 'zh'), '点击查看完整内容');
     assert.equal(translate('chat.childStatusRunning', {}, 'zh'), '研究中');
     assert.equal(translate('chat.childSubAgent', {}, 'zh'), '子代理');
+    assert.equal(translate('chat.childPartialHint', {}, 'zh'), '因数据源原因，部分数据未查询成功');
     assert.equal(translate('chat.childResultTitle', {}, 'en'), 'Research result');
     assert.equal(translate('chat.childResultClose', {}, 'en'), 'Close');
     assert.equal(translate('chat.childPreviewPlaceholder', {}, 'en'), 'Click to view full details');
     assert.equal(translate('chat.childStatusRunning', {}, 'en'), 'Researching');
     assert.equal(translate('chat.childSubAgent', {}, 'en'), 'Sub-agent');
+    assert.equal(translate('chat.childPartialHint', {}, 'en'), 'Some data could not be fetched due to upstream reasons');
+  });
+});
+
+describe('child result success teal', () => {
+  it('uses teal-500/600 for success/complete and leaves timeout warning colors', () => {
+    assert.equal(CHILD_SUCCESS_TEAL, '#14b8a6');
+    assert.equal(CHILD_SUCCESS_TEAL_STRONG, '#0d9488');
+    const cssPath = join(dirname(fileURLToPath(import.meta.url)), '../styles/components.css');
+    const tokenPath = join(dirname(fileURLToPath(import.meta.url)), '../styles/tokens.css');
+    const css = readFileSync(cssPath, 'utf8');
+    const tokens = readFileSync(tokenPath, 'utf8');
+    assert.match(tokens, /--success:\s*#14b8a6/);
+    assert.match(tokens, /--success-strong:\s*#0d9488/);
+    assert.match(css, /\.child-result-card \{[\s\S]*?border-left:\s*3px solid var\(--success\)/);
+    assert.match(css, /\.todo-plan-idx\.is-done \{[\s\S]*?color:\s*var\(--success\)/);
+    assert.match(css, /\.child-result-status \{[\s\S]*?color:\s*var\(--success-strong\)/);
+    assert.match(css, /\.child-result-card\.is-timeout[\s\S]*?border-left-color:\s*#dc2626/);
+    assert.match(css, /\.child-result-spinner \{[\s\S]*?border-top-color:\s*var\(--primary\)/);
+    assert.ok(!/\.child-result-card\.is-partial[\s\S]{0,80}border-left-color:\s*#d97706/.test(css));
+    assert.ok(!css.includes('#16a34a'));
+    assert.ok(!css.includes('#15803d'));
   });
 });

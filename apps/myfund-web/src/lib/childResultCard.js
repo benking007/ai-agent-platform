@@ -4,6 +4,11 @@ export { normalizeChildDataStatus as normalizeDataStatus };
 
 export const CHILD_PREVIEW_MAX_CHARS = 48;
 
+/** Tailwind teal-500 / teal-600 — success/complete (not running, not timeout). */
+export const CHILD_SUCCESS_TEAL = '#14b8a6';
+export const CHILD_SUCCESS_TEAL_STRONG = '#0d9488';
+export const CHILD_PARTIAL_HINT_KEY = 'chat.childPartialHint';
+
 export const CHILD_STATUS_KEYS = {
   running: 'chat.childStatusRunning',
   success: 'chat.childStatusSuccess',
@@ -24,8 +29,17 @@ export function isChildResultRunning(status) {
   return status === 'running';
 }
 
+/** Timeout stays a warning (research timed out). Partial is not a preview warning. */
 export function isChildResultWarning(status) {
-  return status === 'partial' || status === 'timeout';
+  return status === 'timeout';
+}
+
+export function isChildResultPartial(status) {
+  return status === 'partial';
+}
+
+export function shouldShowChildPreviewStatus(status) {
+  return !isChildResultRunning(status) && !isChildResultPartial(status);
 }
 
 export function toChildPreviewLine(value) {
@@ -52,12 +66,15 @@ export function childResultCardClassName(status) {
     return `child-result-card ${CHILD_RUNNING_CLASS}`;
   }
   const safe = ['success', 'partial', 'timeout'].includes(status) ? status : 'partial';
+  if (safe === 'partial') {
+    return 'child-result-card is-preview is-partial is-success';
+  }
   const warning = isChildResultWarning(safe) ? ' is-warning' : '';
   return `child-result-card is-preview is-${safe}${warning}`;
 }
 
 export function childResultDataStatusText(card) {
-  if (!isChildResultWarning(card?.status)) return '';
+  if (card?.status !== 'partial' && card?.status !== 'timeout') return '';
   const dataStatus = card?.data_status;
   if (!dataStatus) return '';
   if (dataStatus.message) return dataStatus.message;
@@ -101,6 +118,9 @@ export function childResultCardView(card, modalState = createChildResultModalSta
     status,
     running,
     warning: isChildResultWarning(status),
+    showPartialHint: isChildResultPartial(status) && open,
+    showPreviewStatus: shouldShowChildPreviewStatus(status),
+    partialHintKey: isChildResultPartial(status) ? CHILD_PARTIAL_HINT_KEY : '',
     className: childResultCardClassName(status),
     spinnerClassName: running ? CHILD_SPINNER_CLASS : '',
     clickable: !running,
