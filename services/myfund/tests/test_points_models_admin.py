@@ -579,16 +579,17 @@ class PointsModelsAdminApiTests(unittest.TestCase):
                 "model": "flash",
                 "usage": {"input_tokens": 1000, "output_tokens": 2000},
             },
-        ):
+        ) as invoke:
             result = run_automation_task(task_id, "manual")
         self.assertEqual(result["status"], "success")
+        self.assertEqual(invoke.call_count, 5)
         self.assertEqual(
             self.client.get("/api/user/me", headers=self.admin_headers).status_code, 200
         )
         from app.points import get_balance
 
-        # 编排轨聚合扣 40 点；无 notify 配置时不走成功摘要，不再另扣 5 点。
-        self.assertEqual(get_balance(automation_user_id), 9960)
+        # 无进展轮次提前终局后共 5 次调用、聚合扣 25 点；无 notify 摘要加扣。
+        self.assertEqual(get_balance(automation_user_id), 9975)
 
     def test_09_usage_normalizer_exports_contract_shape(self):
         from app.points import normalize_usage
