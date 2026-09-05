@@ -116,6 +116,22 @@ CREATE TABLE IF NOT EXISTS task_template (
 CREATE INDEX IF NOT EXISTS idx_task_template_category_sort
     ON task_template(category, sort_order, key);
 
+-- 分析类子代理 prompt 模板：全局运营配置，派发时按 key 实时读取。
+CREATE TABLE IF NOT EXISTS agent_prompt_templates (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    key              TEXT NOT NULL UNIQUE,
+    name             TEXT NOT NULL,
+    applicable_types TEXT NOT NULL,
+    template_body    TEXT NOT NULL,
+    enabled          INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    version          INTEGER NOT NULL DEFAULT 1,
+    updated_by       INTEGER,
+    created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_agent_prompt_templates_enabled
+    ON agent_prompt_templates(enabled, key);
+
 -- 模型目录：价格单位为点 / 1000 token。
 CREATE TABLE IF NOT EXISTS model (
     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1184,6 +1200,17 @@ def init_db() -> None:
                 from .models import seed_default_models
 
                 seed_default_models(conn)
+                try:
+                    from .agent_prompt_templates import (
+                        seed_default_agent_prompt_templates,
+                    )
+
+                    seed_default_agent_prompt_templates(conn)
+                except Exception:
+                    logger.warning(
+                        "agent prompt template table unavailable; legacy prompts remain active",
+                        exc_info=True,
+                    )
                 _MYSQL_POST_DONE = True
             ensure_chat_job_table(conn)
             ensure_chat_session_uuid_column(conn)
@@ -1255,6 +1282,9 @@ def init_db() -> None:
         from .models import seed_default_models
 
         seed_default_models(conn)
+        from .agent_prompt_templates import seed_default_agent_prompt_templates
+
+        seed_default_agent_prompt_templates(conn)
 
 
 _AUTOMATION_RUN_CONFIRM_COLUMNS = {

@@ -33,6 +33,7 @@ from .agent_harness import (
     build_subagent_run,
     read_agent_run_context,
 )
+from .agent_prompt_templates import build_analysis_subagent_prompt
 from .automation_policy import (
     AUTOMATION_CHILD_INDEX_TOOLS,
     AUTOMATION_CHILD_TOOLS,
@@ -1552,24 +1553,118 @@ async def run_child(
                     "user_id": int(user_id),
                 }
             )
-            child_prompt = (
+            parent_task_prompt = str(
+                context.get("_automation_task_prompt") or ""
+            )[:20_000]
+            assignment_json = json.dumps(dict(assignment), ensure_ascii=False)
+            available_files_json = json.dumps(available_files, ensure_ascii=False)
+            domain_directives = _child_assignment_directives(assignment, config)
+            legacy_child_prompt = (
                 "你是自动化研究子 Agent。只能完成下列 assignment；兄弟目录不可见。"
                 "请输出 orchestrator-design.md §5.1 的 result.json 单个 JSON 对象。"
                 "所有数字 fact 必须带 as_of、evidence_path、evidence_locator；缺数据写 gaps，禁止编造。\n\n"
                 "父任务原始目标仅作为研究背景；执行范围仍以下列 assignment 为准：\n"
-                + str(context.get("_automation_task_prompt") or "")[:20_000]
+                + parent_task_prompt
                 + "\n\nassignment：\n"
-                + json.dumps(dict(assignment), ensure_ascii=False)
+                + assignment_json
                 + "\n\n以下 path 均为当前 child 内可直接传给 read_run_file 的相对路径：\n"
-                + json.dumps(available_files, ensure_ascii=False)
+                + available_files_json
                 + "\n若存在 inputs/retry_context.json，先读取其中 prior_attempts；"
                 "carried_path 是上一轮已固化并复制到本 child 的证据，避免重复取证并据失败"
                 "原因更换策略。"
-                + _child_assignment_directives(assignment, config)
+                + domain_directives
+                + "\n每次工具响应都会给出可引用的 derived/tool_outputs 路径。"
+                "一旦足以覆盖 required_dimensions 就立即停止调用工具并输出最终 JSON。"
+            )
+            runtime_contract = (
+                "你是自动化研究子 Agent。只能完成下列 assignment；兄弟目录不可见。"
+                "请输出 orchestrator-design.md §5.1 的 result.json 单个 JSON 对象。"
+                "所有数字 fact 必须带 as_of、evidence_path、evidence_locator；缺数据写 gaps，禁止编造。\n\n"
+                "assignment：\n"
+                + assignment_json
+                + "\n\n当前 child 可读取的相对路径：\n"
+                + available_files_json
+                + "\n若存在 inputs/retry_context.json，先读取 prior_attempts 和已固化证据。"
+                + domain_directives
                 + "\n每次工具响应都会给出可引用的 derived/tool_outputs 路径。"
                 "一旦足以覆盖 required_dimensions 就立即停止调用工具并输出最终 JSON。"
             )
             child_tools = _child_tools_for_assignment(assignment, config)
+            source_rows = [
+                "| child inputs | 读取父任务已物化的只读输入 | 以当前 run 快照为准 |",
+                "| 只读金融数据端点 | 核验 assignment 所需事实 | 记录 as_of 与证据定位 |",
+            ]
+            child_prompt = build_analysis_subagent_prompt(
+                variables={
+                    "background": (
+                        "父任务原始目标仅作为背景，执行边界以 assignment 为准：\n"
+                        + parent_task_prompt
+                    ),
+                    "objective": assignment.get("objective"),
+                    "non_goals": (
+                        "不处理兄弟任务，不写最终总报告，不执行写操作，不修改父任务状态。"
+                    ),
+                    "data_sources": "\n".join(source_rows),
+                    "tool_allowlist": child_tools,
+                    "endpoint_notes": domain_directives.strip(),
+                    "scope": [
+                        *(
+                            f"必须覆盖：{item}"
+                            for item in assignment.get("required_dimensions") or []
+                        ),
+                        *(
+                            f"目标缺口：{item}"
+                            for item in assignment.get("target_gap_ids") or []
+                        ),
+                    ],
+                    "prohibited": (
+                        "禁止访问兄弟目录、越出 child workspace、调用未挂载工具、"
+                        "编造事实或把父任务背景扩大为执行范围。"
+                    ),
+                    "timeliness": "全部数字事实必须带 as_of；输入文件以当前 run 快照时间为准。",
+                    "trust_baseline": (
+                        "只接受带 evidence_path 与 evidence_locator 的工具事实；"
+                        "缺少证据时写 gaps。"
+                    ),
+                    "checkpoints": [
+                        "读取 parent_manifest_summary 和 retry_context（若存在）。",
+                        "逐项核对 required_dimensions 与 target_gap_ids。",
+                        "使用白名单工具取证，并确认响应已经固化到 derived/tool_outputs。",
+                        "检查每条数字 fact 的 as_of、evidence_path、evidence_locator。",
+                        "证据足够后立即停止工具调用，校验 result JSON 后回执。",
+                    ],
+                    "report_structure": (
+                        "单个 orchestrator-design.md §5.1 result.json JSON 对象；"
+                        "不得添加 Markdown 围栏或解释性前后文。"
+                    ),
+                    "completion_criteria": [
+                        f"{item} 已由事实/计算覆盖，或已形成明确可重试 gap。"
+                        for item in assignment.get("required_dimensions") or []
+                    ],
+                    "exception_handling": (
+                        "先复用 retry_context 已有证据，再按失败原因更换获准策略；"
+                        "空数据、限流或通道失败写 errors/gaps，禁止猜测。"
+                    ),
+                    "token_budget": (
+                        f"派发前至少预留输入 {CHILD_INPUT_RESERVATION_TOKENS}、"
+                        f"输出 {CHILD_OUTPUT_RESERVATION_TOKENS} tokens。"
+                    ),
+                    "deadline": (
+                        f"软时限 {float(config.child_timeout_soft):g} 秒；"
+                        f"硬时限 {float(config.child_timeout_hard):g} 秒。"
+                    ),
+                    "priority": "required_dimensions 和阻断性 gap 优先，补充背景次之。",
+                    "api_call_limit": (
+                        f"最多 {int(config.child_max_rounds)} 个 Agent 轮次；"
+                        "证据足够立即停止。"
+                    ),
+                    "acknowledgement": (
+                        "无需确认或提问；直接执行，最终消息返回完整合法 result JSON。"
+                    ),
+                },
+                legacy_prompt=legacy_child_prompt,
+                fixed_contract=runtime_contract,
+            )
             parent_identity = read_agent_run_context(context) or {
                 "run_id": str(run_id),
                 "surface": AgentSurface.AUTOMATION.value,

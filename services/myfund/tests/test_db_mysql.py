@@ -170,6 +170,7 @@ class DialectAdaptTests(unittest.TestCase):
             return match.group(1) if match else ""
 
         required_tables = {
+            "agent_prompt_templates",
             "portfolio",
             "portfolio_snapshot",
             "strategy",
@@ -189,6 +190,17 @@ class DialectAdaptTests(unittest.TestCase):
         self.assertTrue(required_tables.issubset(MYSQL_TABLES))
         for table in required_tables:
             self.assertTrue(table_ddl(table))
+        prompt_ddl = table_ddl("agent_prompt_templates")
+        for column in (
+            "key",
+            "name",
+            "applicable_types",
+            "template_body",
+            "enabled",
+            "version",
+            "updated_at",
+        ):
+            self.assertRegex(prompt_ddl, rf"\b{column}\b")
         task_ddl = table_ddl("automation_task")
         for column in ("strategy_id", "strategy_revision_id", "portfolio_id"):
             self.assertRegex(task_ddl, rf"\b{column}\b")

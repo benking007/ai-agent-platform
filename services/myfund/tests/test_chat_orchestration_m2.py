@@ -24,6 +24,7 @@ from app.agent_orchestrator import (
     _validate_harness_report,
     run_orchestrated_chat,
 )
+from app.agent_prompt_templates import DEFAULT_ANALYSIS_TEMPLATE
 from app.agent_prompts import resolve_system_prompt
 from app.agent_runtime import AgentEvent, AgentResult
 from app.chat import ChatIn, _extract_payload_from_log, _run_chat_agent_job
@@ -116,7 +117,13 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
         )
         self.assertIn("A 股、港股、美股个股用 stock", ORCHESTRATED_PLANNER_SYSTEM)
 
-        child_prompt = _child_research_prompt("全面分析 600519 贵州茅台", task)
+        with patch(
+            "app.agent_prompt_templates.get_agent_prompt_template",
+            return_value={"template_body": DEFAULT_ANALYSIS_TEMPLATE},
+        ):
+            child_prompt = _child_research_prompt("全面分析 600519 贵州茅台", task)
+        for section in range(1, 10):
+            self.assertIn(f"## {section}.", child_prompt)
         self.assertIn("guide_type=stock", child_prompt)
         self.assertIn('load_analysis_guide({"guide":"stock"})', child_prompt)
         self.assertIn("summary 按框架中实际适用的维度分节组织", child_prompt)
@@ -198,6 +205,7 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         max_active = 0
         child_allowlists: list[list[str]] = []
         child_tool_groups: list[dict[str, bool]] = []
+        child_prompts: list[str] = []
         harness_tool_groups: list[dict[str, bool]] = []
         harness_allowlists: list[list[str]] = []
         harness_inputs: list[str] = []
@@ -237,6 +245,7 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     tool_calls=["quote_a_realtime"],
                     finish_reason="stop",
                 )
+            child_prompts.append(prompt)
             child_allowlists.append(list(kwargs.get("tools_allowlist") or []))
             child_tool_groups.append(
                 dict(kwargs["context"]["_automation_config"]["tool_groups"])
@@ -280,6 +289,10 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
             patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
             patch(
+                "app.agent_prompt_templates.get_agent_prompt_template",
+                return_value={"template_body": DEFAULT_ANALYSIS_TEMPLATE},
+            ),
+            patch(
                 "app.agent_orchestrator.evaluate_report_quality_safely",
                 return_value={"quality_score": 91, "advisory_only": True},
             ),
@@ -293,6 +306,11 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertGreaterEqual(max_active, 2)
         self.assertEqual(len(child_allowlists), 2)
+        self.assertEqual(len(child_prompts), 2)
+        self.assertTrue(all("## 9. 确认与回执" in item for item in child_prompts))
+        self.assertTrue(
+            all("不可覆盖的运行契约" in item for item in child_prompts)
+        )
         for allowlist in child_allowlists:
             self.assertTrue(
                 {"data_index_search", "fin_data_catalog", "fin_data_query"}.issubset(

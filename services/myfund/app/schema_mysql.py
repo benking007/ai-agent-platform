@@ -52,6 +52,7 @@ MYSQL_TABLES = [
     "portfolio_snapshot",
     "portfolio",
     "message_channel",
+    "agent_prompt_templates",
     "task_template",
     "model",
     "quote_cache",
@@ -166,6 +167,22 @@ CREATE TABLE IF NOT EXISTS task_template (
     PRIMARY KEY (id),
     UNIQUE KEY uq_task_template_key (`key`),
     KEY idx_task_template_category_sort (category, sort_order, `key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS agent_prompt_templates (
+    id               BIGINT NOT NULL AUTO_INCREMENT,
+    `key`            VARCHAR(64) NOT NULL,
+    name             VARCHAR(200) NOT NULL,
+    applicable_types TEXT NOT NULL,
+    template_body    MEDIUMTEXT NOT NULL,
+    enabled          TINYINT(1) NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    version          INT NOT NULL DEFAULT 1,
+    updated_by       BIGINT NULL,
+    created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_agent_prompt_templates_key (`key`),
+    KEY idx_agent_prompt_templates_enabled (enabled, `key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS model (

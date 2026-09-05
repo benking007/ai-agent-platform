@@ -35,6 +35,7 @@ from .agent_harness import (
     read_agent_run_context,
     subagent_runs_from_events,
 )
+from .agent_prompt_templates import build_analysis_subagent_prompt
 from .agent_prompts import (
     WATCHLIST_RESOLUTION_RULE,
     is_watchlist_fund_portfolio_review,
@@ -308,11 +309,50 @@ def _summarize_backend(backend_key: str) -> str:
 def _research_prompt(user_prompt: str, task: dict[str, str]) -> str:
     topic = task.get("topic") or "分项"
     hint = task.get("tools_hint") or ""
-    return (
+    legacy_prompt = (
         f"研究目标：{topic}。围绕该分项收集内部数据源事实并写出简报。\n"
         f"工具提示：{hint}\n"
         f"用户原请求：{user_prompt}\n"
         "只覆盖本分项目标，不要写总报告，不要提问或提案。"
+    )
+    return build_analysis_subagent_prompt(
+        variables={
+            "background": f"主代理正在处理以下用户请求：\n{user_prompt}",
+            "objective": f"围绕“{topic}”收集内部数据源事实并形成可复用分项简报。",
+            "non_goals": "不写总报告，不代替主代理作最终综合，不创建任务或向用户提问。",
+            "data_sources": (
+                f"| 内部金融数据源 | 核验“{topic}”相关事实 | "
+                "以端点返回的 as_of / 更新时间为准 |"
+            ),
+            "tool_allowlist": (
+                "以运行时实际挂载的只读工具为准。优先工具提示："
+                f"{hint or '按研究目标选择内部数据工具'}。"
+            ),
+            "endpoint_notes": "不得把工具提示当成授权；端点为空或失败时记录失败原因并换用获准来源。",
+            "scope": f"仅分析“{topic}”以及它对用户原请求的直接影响。",
+            "prohibited": "禁止写总报告、编造数据、请求写操作、提问、提案或二次派发。",
+            "timeliness": "对价格、资金和事件数据写明 as_of；无法确认最新状态时显式标注。",
+            "trust_baseline": "内部结构化数据优先；事实、推断和缺口必须分开表达。",
+            "checkpoints": [
+                "确认分项目标与用户问题的对应关系。",
+                "调用获准工具并记录关键数据的时间口径。",
+                "交叉检查数字、主体和日期是否一致。",
+                "把未覆盖内容写成证据缺口后收尾。",
+            ],
+            "report_structure": "中文 Markdown 分项简报：结论、关键证据、时效与缺口。",
+            "completion_criteria": "分项目标已有可核验结论，关键数据含时间口径，缺口已如实披露。",
+            "exception_handling": "数据为空或工具不可用时换用获准来源；仍失败则报告原因和最小补证建议。",
+            "token_budget": "由父代理共享预算控制；证据足够后立即停止。",
+            "deadline": "由父代理运行时硬截止控制。",
+            "priority": "先覆盖目标，再补充背景；结论和证据优先于过程描述。",
+            "api_call_limit": f"最多 {SUB_MAX_ITER} 个 Agent 循环内按需调用。",
+            "acknowledgement": "直接执行；最终回执给出完整分项简报与未解决缺口。",
+        },
+        legacy_prompt=legacy_prompt,
+        fixed_contract=(
+            "只覆盖本分项目标，不写总报告，不提问或提案；"
+            "最终用中文返回完整分项简报。"
+        ),
     )
 
 
@@ -1650,13 +1690,7 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
         if guide_type
         else ""
     )
-    return (
-        f"分项名称：{assignment.get('public_label')}\n"
-        f"研究目标：{assignment.get('objective')}\n"
-        f"必须覆盖：{required}\n"
-        f"允许的只读工具：{allowed}\n"
-        f"{guide_instruction}"
-        f"用户原问题：{user_prompt}\n\n"
+    result_contract = (
         "只完成本分项，不写总报告，不提问，不创建任务。先调用工具核验；数据为空或通道不可用时，"
         "按研究模式证据降级阶梯换源，再决定是事实、推断还是缺口。最终仅输出一个 JSON 对象，不加 markdown 围栏："
         '{"schema_version":1,"coverage":{"covered_dimensions":["必须覆盖中的原文维度"],'
@@ -1674,6 +1708,74 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
         "不得只写『经常』『不罕见』或宽泛区间；记不清的日期明确不列，不得编造。"
         "research_finding 中的具体数字必须来自本轮工具证据；没有工具证据的方向性数字只能写成字段完整的 inference。"
         "禁止提及内部编号、工作区或证据文件路径。"
+    )
+    runtime_assignment = (
+        f"分项名称：{assignment.get('public_label')}\n"
+        f"研究目标：{assignment.get('objective')}\n"
+        f"必须覆盖：{required}\n"
+        f"允许的只读工具：{allowed}\n"
+        f"{guide_instruction}"
+    )
+    legacy_prompt = (
+        runtime_assignment + f"用户原问题：{user_prompt}\n\n" + result_contract
+    )
+    child_budget = assignment.get("budget") or {}
+    data_rows = [
+        f"| `{name}` | 支撑本分项的结构化取数或框架读取 | 以工具返回时间为准 |"
+        for name in (
+            (assignment.get("tool_scope") or {}).get("allowed_tools") or []
+        )
+    ]
+    return build_analysis_subagent_prompt(
+        variables={
+            "background": f"用户原问题：{user_prompt}",
+            "objective": assignment.get("objective"),
+            "non_goals": "不写总报告，不替主代理综合，不创建任务或向用户提问。",
+            "data_sources": "\n".join(data_rows)
+            or "| 运行时只读数据工具 | 支撑本分项核验 | 以工具返回时间为准 |",
+            "tool_allowlist": list(
+                (assignment.get("tool_scope") or {}).get("allowed_tools") or []
+            ),
+            "endpoint_notes": guide_instruction.strip()
+            or "先用获准工具核验；空数据按研究证据降级阶梯换源。",
+            "scope": [
+                f"分项：{assignment.get('public_label') or '分项研究'}",
+                *(
+                    f"必须覆盖：{item}"
+                    for item in assignment.get("required_dimensions") or []
+                ),
+            ],
+            "prohibited": (
+                "禁止越出本分项、使用未授权工具、编造数字、暴露内部编号/工作区/证据路径。"
+            ),
+            "timeliness": "行情、资金、公告和历史样本均写明 as_of 或样本截止时间。",
+            "trust_baseline": "本轮工具证据可作为 research_finding；公开知识只能作为带边界 inference。",
+            "checkpoints": [
+                "读取分析框架（若指定 guide_type）并确认必须覆盖维度。",
+                "逐维度调用只读工具取证，记录日期、口径与来源工具。",
+                "检查每个 covered dimension 至少有一条同维度 claim。",
+                "把未覆盖维度转为 gaps，最后校验 JSON 可解析。",
+            ],
+            "report_structure": "严格使用下方不可覆盖运行契约中的单个 JSON 对象结构。",
+            "completion_criteria": [
+                f"覆盖维度：{item}"
+                for item in assignment.get("required_dimensions") or []
+            ],
+            "exception_handling": "工具为空或通道不可用时先换获准来源；仍失败则写入 gaps，不反向推断。",
+            "token_budget": (
+                f"输入 {child_budget.get('input_tokens') or '由父代理控制'}；"
+                f"输出 {child_budget.get('output_tokens') or '由父代理控制'} tokens。"
+            ),
+            "deadline": (
+                f"软时限 {child_budget.get('soft_timeout_sec') or '运行时注入'} 秒；"
+                f"硬时限 {child_budget.get('hard_timeout_sec') or '运行时注入'} 秒。"
+            ),
+            "priority": "必须覆盖维度与可核验证据优先，背景扩展次之。",
+            "api_call_limit": "由父代理 max_iter 与硬截止共同限制；证据足够立即停止。",
+            "acknowledgement": "无需复述任务；直接执行，并在最终消息返回完整合法 JSON。",
+        },
+        legacy_prompt=legacy_prompt,
+        fixed_contract=runtime_assignment + result_contract,
     )
 
 

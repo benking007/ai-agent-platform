@@ -11,6 +11,7 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from app.agent_prompts import (
     AUTOMATION_CHILD_SYSTEM_PROMPT,
@@ -18,6 +19,7 @@ from app.agent_prompts import (
     DISTILL_SYSTEM_PROMPT,
     EXECUTOR_SYSTEM_PROMPT,
 )
+from app.agent_prompt_templates import DEFAULT_ANALYSIS_TEMPLATE
 from app.automation_config import AutomationEngineConfig
 from app.automation_orchestrator import (
     ObservationAccumulator,
@@ -1550,20 +1552,24 @@ class OrchestratorTests(unittest.TestCase):
             1,
             2,
         )
-        for child_no, assignment in enumerate((plain, selected), 1):
-            asyncio.run(
-                run_child(
-                    assignment,
-                    1,
-                    child_no,
-                    run_root=self.root,
-                    run_id="run-1",
-                    user_id=1,
-                    context={"task_id": "task-1"},
-                    config=self._config(),
-                    invoke=fake_invoke,
+        with patch(
+            "app.agent_prompt_templates.get_agent_prompt_template",
+            return_value={"template_body": DEFAULT_ANALYSIS_TEMPLATE},
+        ):
+            for child_no, assignment in enumerate((plain, selected), 1):
+                asyncio.run(
+                    run_child(
+                        assignment,
+                        1,
+                        child_no,
+                        run_root=self.root,
+                        run_id="run-1",
+                        user_id=1,
+                        context={"task_id": "task-1"},
+                        config=self._config(),
+                        invoke=fake_invoke,
+                    )
                 )
-            )
 
         self.assertNotIn("K 线文件", captured[0])
         self.assertNotIn("web_search/web_fetch/web_quote", captured[0])
@@ -1572,6 +1578,8 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn("全部只读金融数据访问权", captured[0])
         self.assertIn("K 线文件", captured[1])
         self.assertIn("web_search/web_fetch/web_quote", captured[1])
+        self.assertTrue(all("## 9. 确认与回执" in item for item in captured))
+        self.assertTrue(all("不可覆盖的运行契约" in item for item in captured))
         self.assertIn("read_run_file", captured_allowlists[0])
         for name in ("data_index_search", "fin_data_catalog", "fin_data_query"):
             self.assertIn(name, captured_allowlists[0])

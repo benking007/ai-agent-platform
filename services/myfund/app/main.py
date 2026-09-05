@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from . import config
 from .admin_users import router as admin_users_router
+from .agent_prompt_templates import router as agent_prompt_templates_router
 from .agents_files import router as agents_files_router
 from .artifacts import router as artifacts_router
 from .auth import router as auth_router
@@ -420,6 +421,7 @@ app.include_router(models_router)
 app.include_router(admin_users_router)
 app.include_router(maintenance_router)
 app.include_router(agents_files_router)
+app.include_router(agent_prompt_templates_router)
 app.include_router(guides_files_router)
 app.include_router(hard_rules_router)
 app.include_router(index_files_router)
