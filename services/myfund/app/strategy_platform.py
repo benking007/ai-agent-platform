@@ -168,57 +168,119 @@ def _strategy_status_for_task(task_status: Any) -> str:
     return "draft"
 
 
-def ensure_automation_strategy(conn, task: Mapping[str, Any] | Any) -> Optional[dict]:
-    """Idempotently project an automation task into strategy/revision/binding.
-
-    Returns ``None`` when the additive schema has not been migrated yet, so an
-    application rollout can remain compatible with a DBA-first production
-    migration. When the tables exist, task + strategy changes share one DB
-    transaction owned by the caller.
-    """
-    if not _domain_tables_ready(conn):
-        return None
-    task_data = _as_dict(task)
+def _bound_automation_revision(
+    conn, task_data: Mapping[str, Any]
+) -> Optional[dict[str, Any]]:
+    """Resolve the immutable revision selected by an automation binding."""
     task_id = int(task_data.get("id") or 0)
     user_id = int(task_data.get("user_id") or 0)
     if task_id <= 0 or user_id <= 0:
-        raise ValueError("automation strategy projection requires task id and user id")
+        raise ValueError("automation strategy resolution requires task id and user id")
+    binding = conn.execute(
+        "SELECT id, strategy_id, strategy_revision_id, portfolio_id, status "
+        "FROM strategy_binding WHERE user_id = ? AND automation_task_id = ?",
+        (user_id, task_id),
+    ).fetchone()
+    if binding is None:
+        binding = conn.execute(
+            "SELECT id, strategy_id, strategy_revision_id, portfolio_id, status "
+            "FROM strategy_binding WHERE user_id = ? AND binding_key = ?",
+            (user_id, f"automation:{task_id}"),
+        ).fetchone()
+    if binding is None:
+        return None
+    revision = conn.execute(
+        "SELECT id, strategy_id, user_id, version, definition_json, definition_hash, "
+        "state, created_by_type FROM strategy_revision "
+        "WHERE id = ? AND strategy_id = ? AND user_id = ?",
+        (
+            binding["strategy_revision_id"],
+            binding["strategy_id"],
+            user_id,
+        ),
+    ).fetchone()
+    if revision is None:
+        raise ValueError("automation strategy binding references an invalid revision")
+    return {"binding": _as_dict(binding), "revision": _as_dict(revision)}
 
+
+def _bound_identity(bound: Mapping[str, Any]) -> dict[str, Any]:
+    binding = bound["binding"]
+    revision = bound["revision"]
+    return {
+        "strategy_id": int(binding["strategy_id"]),
+        "strategy_revision_id": int(revision["id"]),
+        "strategy_version": int(revision["version"]),
+        "strategy_hash": str(revision["definition_hash"]),
+        "portfolio_id": (
+            int(binding["portfolio_id"]) if binding.get("portfolio_id") else None
+        ),
+    }
+
+
+def resolve_automation_strategy(
+    conn, task: Mapping[str, Any] | Any
+) -> Optional[dict[str, Any]]:
+    """Read an existing task binding without importing or mutating task state."""
+    if not _domain_tables_ready(conn):
+        return None
+    bound = _bound_automation_revision(conn, _as_dict(task))
+    return _bound_identity(bound) if bound is not None else None
+
+
+def _project_automation_strategy(
+    conn,
+    task_data: Mapping[str, Any],
+    *,
+    bound: Optional[Mapping[str, Any]] = None,
+) -> dict[str, Any]:
+    """Project an explicit task control-plane write into a new revision."""
+    task_id = int(task_data.get("id") or 0)
+    user_id = int(task_data.get("user_id") or 0)
     definition = build_strategy_definition(task_data)
     definition_hash = content_fingerprint(definition)
     strategy_id = int(task_data.get("strategy_id") or 0)
     strategy_row = None
-    if strategy_id:
+    if bound is not None:
+        strategy_id = int(bound["binding"]["strategy_id"])
         strategy_row = conn.execute(
             "SELECT id, current_revision_id FROM strategy WHERE id = ? AND user_id = ?",
             (strategy_id, user_id),
         ).fetchone()
-    request_id = f"automation:{task_id}"
-    if strategy_row is None:
-        strategy_row = conn.execute(
-            "SELECT id, current_revision_id FROM strategy "
-            "WHERE user_id = ? AND client_request_id = ?",
-            (user_id, request_id),
-        ).fetchone()
-    if strategy_row is None:
-        cur = conn.execute(
-            "INSERT INTO strategy "
-            "(user_id, name, description, status, client_request_id, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                user_id,
-                str(task_data.get("name") or "未命名策略")[:191],
-                str(task_data.get("description") or ""),
-                _strategy_status_for_task(task_data.get("status")),
-                request_id,
-                _now(),
-            ),
-        )
-        strategy_id = int(cur.lastrowid)
-        current_revision_id = 0
+        current_revision_id = int(bound["revision"]["id"])
     else:
-        strategy_id = int(strategy_row["id"])
-        current_revision_id = int(strategy_row["current_revision_id"] or 0)
+        if strategy_id:
+            strategy_row = conn.execute(
+                "SELECT id, current_revision_id FROM strategy "
+                "WHERE id = ? AND user_id = ?",
+                (strategy_id, user_id),
+            ).fetchone()
+        request_id = f"automation:{task_id}"
+        if strategy_row is None:
+            strategy_row = conn.execute(
+                "SELECT id, current_revision_id FROM strategy "
+                "WHERE user_id = ? AND client_request_id = ?",
+                (user_id, request_id),
+            ).fetchone()
+        if strategy_row is None:
+            cur = conn.execute(
+                "INSERT INTO strategy "
+                "(user_id, name, description, status, client_request_id, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    user_id,
+                    str(task_data.get("name") or "未命名策略")[:191],
+                    str(task_data.get("description") or ""),
+                    _strategy_status_for_task(task_data.get("status")),
+                    request_id,
+                    _now(),
+                ),
+            )
+            strategy_id = int(cur.lastrowid)
+            current_revision_id = 0
+        else:
+            strategy_id = int(strategy_row["id"])
+            current_revision_id = int(strategy_row["current_revision_id"] or 0)
 
     revision_row = conn.execute(
         "SELECT id, version, definition_hash FROM strategy_revision "
@@ -314,15 +376,181 @@ def ensure_automation_strategy(conn, task: Mapping[str, Any] | Any) -> Optional[
     }
 
 
+def ensure_automation_strategy(conn, task: Mapping[str, Any] | Any) -> Optional[dict]:
+    """Initialize an unbound automation once; never overwrite an existing binding."""
+    if not _domain_tables_ready(conn):
+        return None
+    task_data = _as_dict(task)
+    task_id = int(task_data.get("id") or 0)
+    user_id = int(task_data.get("user_id") or 0)
+    if task_id <= 0 or user_id <= 0:
+        raise ValueError("automation strategy projection requires task id and user id")
+    bound = _bound_automation_revision(conn, task_data)
+    if bound is not None:
+        return _bound_identity(bound)
+    return _project_automation_strategy(conn, task_data)
+
+
+def sync_automation_strategy_from_task(
+    conn,
+    task: Mapping[str, Any] | Any,
+    *,
+    changed_fields: Optional[set[str]] = None,
+    definition_fields: Optional[set[str]] = None,
+) -> Optional[dict]:
+    """Apply an explicit legacy edit on top of the bound revision.
+
+    A bound task row may intentionally remain stale after a strategy publish.
+    Only the fields named by the task command are therefore copied from it;
+    every other strategy field comes from the currently bound revision.
+    """
+    if not _domain_tables_ready(conn):
+        return None
+    task_data = _as_dict(task)
+    task_id = int(task_data.get("id") or 0)
+    user_id = int(task_data.get("user_id") or 0)
+    if task_id <= 0 or user_id <= 0:
+        raise ValueError("automation strategy projection requires task id and user id")
+    bound = _bound_automation_revision(conn, task_data)
+    if bound is not None and (changed_fields is not None or definition_fields):
+        effective = automation_task_for_run(conn, task_data)
+        for key in changed_fields or set():
+            if key in task_data:
+                effective[key] = task_data[key]
+        effective_definition = _as_dict(effective.get("definition"))
+        incoming_definition = _json_load(task_data.get("definition"), {})
+        if not isinstance(incoming_definition, dict):
+            incoming_definition = {}
+        for key in definition_fields or set():
+            if key in incoming_definition:
+                effective_definition[key] = incoming_definition[key]
+        if "symbols" in (changed_fields or set()):
+            universe = effective_definition.get("universe")
+            universe = dict(universe) if isinstance(universe, Mapping) else {}
+            universe["symbols"] = _json_load(task_data.get("symbols"), [])
+            effective_definition["universe"] = universe
+        effective["definition"] = effective_definition
+        task_data = effective
+    return _project_automation_strategy(conn, task_data, bound=bound)
+
+
+def automation_task_for_run(conn, task: Mapping[str, Any] | Any) -> dict[str, Any]:
+    """Overlay a bound revision onto task operational fields for one execution."""
+    task_data = _as_dict(task)
+    if not _domain_tables_ready(conn):
+        return task_data
+    bound = _bound_automation_revision(conn, task_data)
+    if bound is None:
+        return task_data
+    revision = bound["revision"]
+    definition = _json_load(revision.get("definition_json"), None)
+    if not isinstance(definition, dict):
+        raise ValueError("bound strategy revision definition must be a JSON object")
+
+    domain_sections = {
+        "identity",
+        "intent",
+        "trigger",
+        "analysis",
+        "parameters",
+        "output",
+        "delivery",
+    }
+    canonical = any(key in definition for key in domain_sections)
+    runtime_definition = dict(definition)
+    if canonical:
+        runtime_definition = {
+            key: value
+            for key, value in definition.items()
+            if key not in domain_sections | {"universe", "evaluation"}
+        }
+        identity = definition.get("identity")
+        if isinstance(identity, Mapping):
+            for key in ("name", "task_type", "source", "template_id", "plugin"):
+                if key in identity:
+                    task_data[key] = identity[key]
+        intent = definition.get("intent")
+        if isinstance(intent, Mapping):
+            for key in ("description", "prompt"):
+                if key in intent:
+                    task_data[key] = intent[key]
+        universe = definition.get("universe")
+        if "universe" in definition:
+            runtime_definition["universe"] = universe
+        if isinstance(universe, Mapping) and isinstance(universe.get("symbols"), list):
+            task_data["symbols"] = list(universe["symbols"])
+        trigger = definition.get("trigger")
+        if isinstance(trigger, Mapping):
+            if "plan_type" in trigger:
+                runtime_definition["plan_type"] = trigger["plan_type"]
+            if "conditions" in trigger:
+                runtime_definition["conditions"] = trigger["conditions"]
+            schedule = trigger.get("schedule")
+            if isinstance(schedule, Mapping):
+                for source_key, task_key in (
+                    ("type", "schedule_type"),
+                    ("value", "schedule_value"),
+                    ("timezone", "timezone"),
+                ):
+                    if source_key in schedule:
+                        task_data[task_key] = schedule[source_key]
+        analysis = definition.get("analysis")
+        if isinstance(analysis, Mapping):
+            for key in (
+                "required_dimensions",
+                "optional_dimensions",
+                "metrics",
+                "data_plan",
+            ):
+                if key in analysis:
+                    runtime_definition[key] = analysis[key]
+        if "parameters" in definition:
+            runtime_definition["params"] = definition["parameters"]
+        output = definition.get("output")
+        if isinstance(output, Mapping) and "contract" in output:
+            runtime_definition["output_contract"] = output["contract"]
+        delivery = definition.get("delivery")
+        if isinstance(delivery, Mapping) and "channel" in delivery:
+            task_data["notify_channel"] = delivery["channel"]
+        if "evaluation" in definition:
+            runtime_definition["evaluation"] = definition["evaluation"]
+    else:
+        for key in (
+            "name",
+            "description",
+            "task_type",
+            "schedule_type",
+            "schedule_value",
+            "timezone",
+            "prompt",
+            "notify_channel",
+            "source",
+            "template_id",
+            "plugin",
+        ):
+            if key in definition:
+                task_data[key] = definition[key]
+        universe = definition.get("universe")
+        if isinstance(universe, Mapping) and isinstance(universe.get("symbols"), list):
+            task_data["symbols"] = list(universe["symbols"])
+
+    identity = _bound_identity(bound)
+    task_data.update(identity)
+    task_data["definition"] = runtime_definition
+    task_data["_strategy_revision_bound"] = True
+    task_data["_strategy_revision_definition"] = definition
+    return task_data
+
+
 def prepare_run_identity(conn, task_id: int, user_id: int) -> dict[str, Any]:
-    """Synchronize the task revision and resolve its immutable portfolio snapshot."""
+    """Resolve an existing binding and its immutable portfolio snapshot."""
     task = conn.execute(
         "SELECT * FROM automation_task WHERE id = ? AND user_id = ?",
         (task_id, user_id),
     ).fetchone()
     if task is None:
         return {}
-    identity = ensure_automation_strategy(conn, task) or {}
+    identity = resolve_automation_strategy(conn, task) or {}
     portfolio_id = identity.get("portfolio_id")
     snapshot_id = None
     if portfolio_id:
@@ -1020,6 +1248,27 @@ def publish_strategy(
             "UPDATE strategy_revision SET state = 'published' WHERE id = ? AND strategy_id = ?",
             (body.revision_id, strategy_id),
         )
+        bindings = conn.execute(
+            "SELECT automation_task_id FROM strategy_binding "
+            "WHERE strategy_id = ? AND user_id = ?",
+            (strategy_id, user_id),
+        ).fetchall()
+        conn.execute(
+            "UPDATE strategy_binding SET strategy_revision_id = ?, updated_at = ? "
+            "WHERE strategy_id = ? AND user_id = ?",
+            (body.revision_id, _now(), strategy_id, user_id),
+        )
+        # Keep only compatibility pointers in sync. The legacy task definition is
+        # deliberately left untouched; bound executions read the revision above.
+        for binding in bindings:
+            task_id = binding["automation_task_id"]
+            if task_id is not None:
+                conn.execute(
+                    "UPDATE automation_task SET strategy_id = ?, "
+                    "strategy_revision_id = ? "
+                    "WHERE id = ? AND user_id = ?",
+                    (strategy_id, body.revision_id, task_id, user_id),
+                )
         row = conn.execute("SELECT * FROM strategy WHERE id = ?", (strategy_id,)).fetchone()
         return {"strategy": _strategy_dict(conn, row, include_revisions=True)}
 
@@ -1107,11 +1356,19 @@ def bind_automation_portfolio(
         )
         if int(changed.rowcount or 0) != 1:
             raise HTTPException(status_code=409, detail="策略绑定已被并发更新")
+        binding_changed = conn.execute(
+            "UPDATE strategy_binding SET portfolio_id = ?, updated_at = ? "
+            "WHERE automation_task_id = ? AND user_id = ? "
+            "AND strategy_revision_id = ?",
+            (body.portfolio_id, _now(), task_id, user_id, current_revision_id),
+        )
+        if int(binding_changed.rowcount or 0) != 1:
+            raise HTTPException(status_code=409, detail="策略绑定已被并发更新")
         refreshed = conn.execute(
             "SELECT * FROM automation_task WHERE id = ? AND user_id = ?",
             (task_id, user_id),
         ).fetchone()
-        updated = ensure_automation_strategy(conn, refreshed) or identity
+        updated = resolve_automation_strategy(conn, refreshed) or identity
         return {
             "task_id": task_id,
             "strategy_id": updated["strategy_id"],
@@ -1169,7 +1426,9 @@ def update_automation_evaluation_contract(
             "SELECT * FROM automation_task WHERE id = ? AND user_id = ?",
             (task_id, user_id),
         ).fetchone()
-        updated = ensure_automation_strategy(conn, refreshed)
+        updated = sync_automation_strategy_from_task(
+            conn, refreshed, definition_fields={"evaluation"}
+        )
         if updated is None:
             raise HTTPException(status_code=503, detail="策略领域 schema 尚未迁移")
         return {

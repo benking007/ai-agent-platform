@@ -2,11 +2,13 @@
 """First-class strategy/portfolio/evaluation regression tests."""
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import tempfile
 import unittest
 import uuid
+from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
@@ -24,8 +26,10 @@ from app.automation import (  # noqa: E402
     patch_automation,
     resolve_create_definition,
 )
-from app.automation_runner import _insert_run  # noqa: E402
+from app.automation_runner import _insert_run, _load_task, run_automation_task  # noqa: E402
 from app.db import get_conn, init_db, table_columns  # noqa: E402
+from app.scripts_runner import task_definition_for_run  # noqa: E402
+from app.strategy_contract import build_strategy_snapshot  # noqa: E402
 from app.strategy_platform import (  # noqa: E402
     AutomationPortfolioBinding,
     EvaluationComplete,
@@ -42,6 +46,8 @@ from app.strategy_platform import (  # noqa: E402
     create_portfolio_snapshot,
     create_strategy,
     create_strategy_revision,
+    ensure_automation_strategy,
+    import_automation_strategy,
     list_strategies,
     list_strategy_evaluations,
     publish_strategy,
@@ -289,6 +295,259 @@ class StrategyPlatformTests(unittest.TestCase):
             user=self.user,
         )
         self.assertEqual(len(filtered["evaluations"]), 2)
+
+    def test_import_publish_execute_uses_bound_revision_without_task_rollback(self):
+        task = insert_automation(
+            self.user_id,
+            name="版本真源策略",
+            description="旧任务说明",
+            task_type="CUSTOM_VERSION_SOURCE",
+            schedule_type="daily",
+            schedule_value="09:30",
+            status="active",
+            prompt="TASK_V1_PROMPT",
+            definition={"params": {"source": "task-v1"}},
+        )
+        imported = import_automation_strategy(task["id"], self.user)["strategy"]
+        initial_revision_id = int(imported["current_revision_id"])
+        initial_definition = next(
+            revision["definition"]
+            for revision in imported["revisions"]
+            if int(revision["id"]) == initial_revision_id
+        )
+        published_definition = deepcopy(initial_definition)
+        published_definition["intent"]["prompt"] = "PUBLISHED_V2_PROMPT"
+        published_definition["parameters"] = {"source": "published-v2"}
+        created = create_strategy_revision(
+            imported["id"],
+            RevisionCreate(
+                expected_current_revision_id=initial_revision_id,
+                definition=published_definition,
+                change_note="发布定义必须成为执行真源",
+            ),
+            self.user,
+        )["revision"]
+        published_revision_id = int(created["id"])
+        self.assertEqual(_load_task(task["id"])["prompt"], "TASK_V1_PROMPT")
+        publish_strategy(
+            imported["id"],
+            StrategyPublish(
+                revision_id=published_revision_id,
+                expected_current_revision_id=published_revision_id,
+                status="active",
+            ),
+            self.user,
+        )
+
+        with get_conn() as conn:
+            stale_task = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ?", (task["id"],)
+            ).fetchone()
+            self.assertEqual(stale_task["prompt"], "TASK_V1_PROMPT")
+            self.assertEqual(
+                json.loads(stale_task["definition"])["params"]["source"],
+                "task-v1",
+            )
+            self.assertEqual(
+                int(stale_task["strategy_revision_id"]), published_revision_id
+            )
+            before_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS n FROM strategy_revision WHERE strategy_id = ?",
+                    (imported["id"],),
+                ).fetchone()["n"]
+            )
+            identity = ensure_automation_strategy(conn, stale_task)
+            after_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS n FROM strategy_revision WHERE strategy_id = ?",
+                    (imported["id"],),
+                ).fetchone()["n"]
+            )
+        self.assertEqual(identity["strategy_revision_id"], published_revision_id)
+        self.assertEqual(before_count, 2)
+        self.assertEqual(after_count, before_count)
+
+        captured: dict = {}
+
+        def execute_with_runtime_task(
+            task_id,
+            trigger,
+            extra_prompt=None,
+            user_id=None,
+            run_id=None,
+            started=None,
+            cancel_event=None,
+        ):
+            del trigger, extra_prompt, user_id, started, cancel_event
+            runtime_task = _load_task(task_id)
+            runtime_package = task_definition_for_run(
+                task_id,
+                runtime_task,
+                {
+                    "schema_version": 2,
+                    "pipeline": [],
+                    "params": {"source": "stale-package"},
+                },
+            )
+            captured["prompt"] = runtime_task["prompt"]
+            captured["params"] = runtime_package["params"]
+            captured["revision_id"] = runtime_task["strategy_revision_id"]
+            captured["snapshot"] = build_strategy_snapshot(
+                runtime_task, runtime_package
+            )
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE automation_run SET status = 'success', finished_at = ? "
+                    "WHERE id = ?",
+                    ("2026-09-05 12:01:00", run_id),
+                )
+            return {
+                "skipped": False,
+                "run_id": run_id,
+                "status": "success",
+                "output_name": None,
+                "output_path": None,
+                "error": None,
+            }
+
+        with patch(
+            "app.scripts_runner.run_task_with_scripts",
+            side_effect=execute_with_runtime_task,
+        ):
+            result = run_automation_task(task["id"], "manual")
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(captured["prompt"], "PUBLISHED_V2_PROMPT")
+        self.assertEqual(captured["params"], {"source": "published-v2"})
+        self.assertEqual(captured["revision_id"], published_revision_id)
+        self.assertEqual(captured["snapshot"]["definition"], published_definition)
+        with get_conn() as conn:
+            run = conn.execute(
+                "SELECT strategy_revision_id, strategy_hash "
+                "FROM automation_run WHERE id = ?",
+                (result["run_id"],),
+            ).fetchone()
+            binding = conn.execute(
+                "SELECT strategy_revision_id FROM strategy_binding "
+                "WHERE automation_task_id = ?",
+                (task["id"],),
+            ).fetchone()
+        self.assertEqual(int(run["strategy_revision_id"]), published_revision_id)
+        self.assertEqual(len(str(run["strategy_hash"])), 64)
+        self.assertEqual(int(binding["strategy_revision_id"]), published_revision_id)
+
+        patched = patch_automation(
+            task["id"],
+            AutomationPatch(prompt="TASK_API_V3_PROMPT"),
+            self.user,
+        )
+        patched_revision_id = int(patched["strategy_revision_id"])
+        self.assertNotEqual(patched_revision_id, published_revision_id)
+        patched_runtime = _load_task(task["id"])
+        self.assertEqual(patched_runtime["prompt"], "TASK_API_V3_PROMPT")
+        self.assertEqual(
+            patched_runtime["definition"]["params"],
+            {"source": "published-v2"},
+        )
+        with get_conn() as conn:
+            patched_revision = conn.execute(
+                "SELECT based_on_revision_id, definition_json "
+                "FROM strategy_revision WHERE id = ?",
+                (patched_revision_id,),
+            ).fetchone()
+        self.assertEqual(
+            int(patched_revision["based_on_revision_id"]), published_revision_id
+        )
+        self.assertEqual(
+            json.loads(patched_revision["definition_json"])["parameters"],
+            {"source": "published-v2"},
+        )
+
+    def test_unbound_automation_executes_from_task_without_implicit_import(self):
+        task = insert_automation(
+            self.user_id,
+            name="未绑定兼容任务",
+            description="兼容旧 task 直跑",
+            task_type="CUSTOM_UNBOUND",
+            schedule_type="daily",
+            schedule_value="09:30",
+            status="active",
+            prompt="UNBOUND_TASK_PROMPT",
+            definition={"params": {"source": "unbound-task"}},
+        )
+        with get_conn() as conn:
+            conn.execute(
+                "DELETE FROM strategy_binding WHERE automation_task_id = ?",
+                (task["id"],),
+            )
+            conn.execute(
+                "UPDATE automation_task SET strategy_id = NULL, "
+                "strategy_revision_id = NULL WHERE id = ?",
+                (task["id"],),
+            )
+
+        captured: dict = {}
+
+        def execute_unbound(
+            task_id,
+            trigger,
+            extra_prompt=None,
+            user_id=None,
+            run_id=None,
+            started=None,
+            cancel_event=None,
+        ):
+            del trigger, extra_prompt, user_id, started, cancel_event
+            runtime_task = _load_task(task_id)
+            captured["prompt"] = runtime_task["prompt"]
+            captured["params"] = runtime_task["definition"]["params"]
+            captured["bound"] = runtime_task.get("_strategy_revision_bound", False)
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE automation_run SET status = 'success', finished_at = ? "
+                    "WHERE id = ?",
+                    ("2026-09-05 12:01:00", run_id),
+                )
+            return {
+                "skipped": False,
+                "run_id": run_id,
+                "status": "success",
+                "output_name": None,
+                "output_path": None,
+                "error": None,
+            }
+
+        with (
+            patch(
+                "app.strategy_platform.ensure_automation_strategy",
+                side_effect=AssertionError("execution must not import an unbound task"),
+            ),
+            patch(
+                "app.scripts_runner.run_task_with_scripts",
+                side_effect=execute_unbound,
+            ),
+        ):
+            result = run_automation_task(task["id"], "manual")
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(captured["prompt"], "UNBOUND_TASK_PROMPT")
+        self.assertEqual(captured["params"], {"source": "unbound-task"})
+        self.assertFalse(captured["bound"])
+        with get_conn() as conn:
+            run = conn.execute(
+                "SELECT strategy_id, strategy_revision_id "
+                "FROM automation_run WHERE id = ?",
+                (result["run_id"],),
+            ).fetchone()
+            binding_count = conn.execute(
+                "SELECT COUNT(*) AS n FROM strategy_binding "
+                "WHERE automation_task_id = ?",
+                (task["id"],),
+            ).fetchone()["n"]
+        self.assertIsNone(run["strategy_id"])
+        self.assertIsNone(run["strategy_revision_id"])
+        self.assertEqual(int(binding_count), 0)
 
     def test_strategy_revision_uses_hash_idempotency_and_optimistic_lock(self):
         created = create_strategy(

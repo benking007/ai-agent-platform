@@ -383,6 +383,19 @@ def task_definition_for_run(task_id: Any, task: dict, pkg: dict | None) -> dict:
     """磁盘包优先；无包任务生成空 pipeline 定义并进入同一执行管线。"""
     if isinstance(pkg, dict):
         definition = dict(pkg)
+        if task.get("_strategy_revision_bound"):
+            # The package remains the compiled executable asset, but all
+            # declarative fields present in the published revision win over
+            # stale task/package copies. Its schema version describes a
+            # different (domain) contract, so keep the package schema here.
+            revision_definition = _parse_mapping(task.get("definition"))
+            definition.update(
+                {
+                    key: value
+                    for key, value in revision_definition.items()
+                    if key != "schema_version"
+                }
+            )
         params = definition.get("params")
         if not isinstance(params, dict):
             params = {}

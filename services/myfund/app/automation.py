@@ -1772,9 +1772,11 @@ def reject_automation(
         row = conn.execute(
             "SELECT * FROM automation_task WHERE id = ?", (task_id,)
         ).fetchone()
-        from .strategy_platform import ensure_automation_strategy
+        from .strategy_platform import sync_automation_strategy_from_task
 
-        if ensure_automation_strategy(conn, row) is not None:
+        if sync_automation_strategy_from_task(
+            conn, row, changed_fields={"status", "enabled"}
+        ) is not None:
             row = conn.execute(
                 "SELECT * FROM automation_task WHERE id = ?", (task_id,)
             ).fetchone()
@@ -1848,9 +1850,11 @@ def patch_automation(
         row = conn.execute(
             "SELECT * FROM automation_task WHERE id = ?", (task_id,)
         ).fetchone()
-        from .strategy_platform import ensure_automation_strategy
+        from .strategy_platform import sync_automation_strategy_from_task
 
-        if ensure_automation_strategy(conn, row) is not None:
+        if sync_automation_strategy_from_task(
+            conn, row, changed_fields=set(updates)
+        ) is not None:
             row = conn.execute(
                 "SELECT * FROM automation_task WHERE id = ?", (task_id,)
             ).fetchone()

@@ -1081,11 +1081,14 @@ def _load_task(task_id: int) -> Optional[dict]:
         row = conn.execute(
             "SELECT * FROM automation_task WHERE id = ?", (task_id,)
         ).fetchone()
-    if row is None:
-        return None
+        if row is None:
+            return None
+        from .strategy_platform import automation_task_for_run
+
+        task = automation_task_for_run(conn, row)
     from .automation import hydrate_task_definition
 
-    return hydrate_task_definition(row)
+    return hydrate_task_definition(task)
 
 
 def extract_ask_user(content: Optional[str]) -> Optional[dict]:

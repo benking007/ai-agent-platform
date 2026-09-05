@@ -210,9 +210,14 @@ def build_strategy_snapshot(
     portfolio_snapshot: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the immutable definition + compiled execution snapshot for one run."""
-    strategy = build_strategy_definition(task)
-    runtime = _mapping(runtime_definition)
     task_map = _mapping(task)
+    bound_revision = _mapping(task_map.get("_strategy_revision_definition"))
+    strategy = (
+        public_strategy_value(bound_revision)
+        if task_map.get("_strategy_revision_bound")
+        else build_strategy_definition(task)
+    )
+    runtime = _mapping(runtime_definition)
     declarative = _mapping(task_map.get("definition"))
     execution = {
         "schema_version": runtime.get("schema_version"),

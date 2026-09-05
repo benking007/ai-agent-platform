@@ -71,7 +71,7 @@ erDiagram
 - 展示层可以说“编辑策略”，存储层必须是“创建新版本并切换绑定”。
 - 历史 run 永远读取自身快照，不回查当前策略定义来解释历史结果。
 
-代码已实现兼容底座：`strategy_contract.py` 将现有数据库任务与磁盘执行包投影为规范快照；run manifest 冻结该快照和哈希，并通过 `GET /api/automations/runs/{run_id}/strategy` 提供本人审计查询。Phase 1 又新增数据库级 `strategy / strategy_revision / strategy_binding`，旧任务在创建、修改或运行时幂等投影为不可变 revision，不需要破坏旧任务 API。
+代码已实现兼容底座：`strategy_contract.py` 将现有数据库任务与磁盘执行包投影为规范快照；run manifest 冻结该快照和哈希，并通过 `GET /api/automations/runs/{run_id}/strategy` 提供本人审计查询。Phase 1 又新增数据库级 `strategy / strategy_revision / strategy_binding`。旧任务仅在创建、显式修改或导入时投影为不可变 revision；执行期只读取已有 binding 指向的 revision，未绑定任务继续从 `automation_task` 直接执行，避免运行时把旧 task 定义反向覆盖已发布版本。
 
 ### 3.3 当前已落地的 Phase 1 兼容模型
 
@@ -81,7 +81,7 @@ erDiagram
 |---|---|---|
 | 组合事实 | `portfolio` 保存身份、当前快照指针和乐观锁版本；`portfolio_snapshot` 保存精确十进制持仓、币种、时点和内容哈希 | Account、Transaction、现金流、公司行动与估值归因 |
 | 策略版本 | `strategy` + 不可变 `strategy_revision`；同内容哈希幂等，更新必须携带当前 revision | 编译校验、审批流、多人协作与 revision diff |
-| 旧任务兼容 | `strategy_binding` 把 revision、portfolio 与 `automation_task` 关联；新建和修改同事务同步 | 从 task 内嵌 schedule/delivery 逐步拆出独立聚合 |
+| 旧任务兼容 | `strategy_binding` 把 revision、portfolio 与 `automation_task` 关联；显式 task 写操作同事务生成 revision，已绑定执行以 revision 为真源，未绑定执行降级读取 task | 从 task 内嵌 schedule/delivery 逐步拆出独立聚合 |
 | 运行审计 | `automation_run` 固化 strategy、revision、portfolio snapshot 和 definition hash | 独立 `strategy_run`、对象存储 URI、能力版本与数据血缘 |
 | 评估底座 | 显式 evaluation contract 按 horizon 建 `strategy_evaluation`；支持结构化 outcome/metrics/evidence 与用户反馈 | 自动行情对齐、交易日窗口、Signal/Outcome、质量看板 |
 
@@ -278,7 +278,7 @@ queued → leased → running → succeeded | partial | skipped | failed | cance
 
 ### Phase 1：一等策略与组合模型（兼容闭环已落地）
 
-已新增 `strategy`、`strategy_revision`、`strategy_binding`、`portfolio`、`portfolio_snapshot`，并让旧 `automation_task` 通过同事务投影/适配器继续工作；先不删除旧列。组合当前状态由不可变快照表达，避免在 Account/Transaction 语义尚未稳定前提前固化错误的交易模型。待继续完成：对话 Insight 提升策略、账户/交易/现金流、独立 schedule/delivery。
+已新增 `strategy`、`strategy_revision`、`strategy_binding`、`portfolio`、`portfolio_snapshot`，并让旧 `automation_task` 通过显式写入投影与未绑定执行降级继续工作；已绑定执行不再从 task 反向生成版本。先不删除旧列。组合当前状态由不可变快照表达，避免在 Account/Transaction 语义尚未稳定前提前固化错误的交易模型。待继续完成：对话 Insight 提升策略、账户/交易/现金流、独立 schedule/delivery。
 
 ### Phase 2：调度控制面与执行面分离
 
