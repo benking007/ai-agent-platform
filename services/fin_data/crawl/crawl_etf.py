@@ -210,18 +210,60 @@ def persist_etf_basic(items: Any, db_path: str | None = None) -> int:
 def persist_etf_daily(items: Any, db_path: str | None = None) -> int:
     """幂等写入 ETF 日线，按 (ts_code, trade_date) 覆盖更新。"""
     cached_at = _now_cached_at()
-    rows = (
+    rows = [
         row
         for item in _records(items)
         if (row := _normalize_etf_daily(item, cached_at)) is not None
-    )
-    return _upsert(
-        "etf_daily",
-        ETF_DAILY_COLUMNS,
-        ("ts_code", "trade_date"),
-        rows,
-        db_path,
-    )
+    ]
+    if not rows:
+        return 0
+
+    from sync.canonical_sink import write_canonical_rows
+
+    conn = get_connection(db_path)
+    try:
+        cursor = conn.cursor()
+        placeholders = ", ".join(["%s"] * len(ETF_DAILY_COLUMNS))
+        column_sql = ", ".join(ETF_DAILY_COLUMNS)
+        update_sql = ", ".join(
+            f"{column}=excluded.{column}"
+            for column in ETF_DAILY_COLUMNS
+            if column not in ("ts_code", "trade_date")
+        )
+        sql = (
+            f"INSERT INTO etf_daily ({column_sql}) VALUES ({placeholders}) "
+            f"ON CONFLICT (ts_code, trade_date) DO UPDATE SET {update_sql}"
+        )
+        written = 0
+        for start in range(0, len(rows), UPSERT_BATCH_SIZE):
+            chunk = rows[start : start + UPSERT_BATCH_SIZE]
+            cursor.executemany(
+                sql, [tuple(row[column] for column in ETF_DAILY_COLUMNS) for row in chunk]
+            )
+            sink = write_canonical_rows(
+                "etf_daily",
+                chunk,
+                conn=conn,
+                mirror_table="etf_daily",
+                lineage_source="tushare",
+            )
+            conn.commit()
+            written += len(chunk)
+            if sink.status not in {"ok", "partial"}:
+                import logging
+
+                logging.getLogger("fin-data.crawl.etf").warning(
+                    "etf_daily canonical sink status=%s written=%d skipped=%d",
+                    sink.status,
+                    sink.written,
+                    sink.skipped,
+                )
+        return written
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def fetch_etf_basic() -> list[dict[str, Any]]:

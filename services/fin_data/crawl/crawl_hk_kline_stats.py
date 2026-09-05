@@ -49,11 +49,12 @@ def _get_hk_name_map() -> dict[str, str]:
     # 兜底：从 mirror 表直接拿
     try:
         from core.db import get_connection
-        conn = get_connection()
-        rows = conn.execute(
-            "SELECT DISTINCT ts_code FROM mirror_hk_daily"
-        ).fetchall()
-        conn.close()
+        from data_mirror import source_relation
+
+        with get_connection() as conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT ts_code FROM {source_relation('hk_daily')}"
+            ).fetchall()
         return {r['ts_code']: r['ts_code'] for r in rows}
     except Exception:
         return {}
@@ -69,9 +70,12 @@ def calc_stats_from_mirror(lookback: int = 30) -> list[dict]:
     conn = get_connection()
 
     try:
+        from data_mirror import read_local_rows, source_relation
+
+        relation = source_relation("hk_daily")
         # 最近 lookback 个交易日（mysql）
         dates_rows = conn.execute(
-            "SELECT DISTINCT trade_date FROM mirror_hk_daily "
+            f"SELECT DISTINCT trade_date FROM {relation} "
             "ORDER BY trade_date DESC LIMIT %s",
             (lookback + 10,)
         ).fetchall()
@@ -86,15 +90,12 @@ def calc_stats_from_mirror(lookback: int = 30) -> list[dict]:
             len(trade_dates), trade_dates[-1], trade_dates[0],
         )
 
-        # 批量读取
-        placeholders = ",".join(["%s"] * len(trade_dates))
-        rows = conn.execute(
-            f"SELECT ts_code, trade_date, open, close, pct_chg "
-            f"FROM mirror_hk_daily "
-            f"WHERE trade_date IN ({placeholders}) "
-            f"ORDER BY ts_code, trade_date ASC",
-            trade_dates,
-        ).fetchall()
+        rows = read_local_rows(
+            "hk_daily",
+            path="crawl.hk_kline_stats.history",
+            dates=trade_dates,
+            descending=False,
+        )
 
         logger.info("读取 %d 条 HK 日线记录", len(rows))
 

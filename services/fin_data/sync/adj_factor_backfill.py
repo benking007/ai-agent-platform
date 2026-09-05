@@ -3,8 +3,8 @@
 The module creates no schema and has no import-time side effects.  A-share
 responses are fetched once per trade date and split into SZ/SH/BJ partitions.
 HK full runs are fetched by trade date, while US (and HK samples) are fetched
-by instrument for the whole requested window.  Canonical, mirror, and
-watermark writes share one short transaction.
+by instrument for the whole requested window.  Mirror, canonical savepoint,
+audit, and watermark writes share one short transaction.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from clients.tushare_client_pool import call as tushare_call
 from core.db_config import require_mysql_production
 from core.db_connection import get_connection
 from jobs.tushare_global_limiter import GlobalAdaptiveLimiter
+from sync.canonical_sink import write_canonical_rows
 from sync.watermark import (
     advance_watermark,
     build_watermark_key,
@@ -323,18 +324,14 @@ def _chunks(values: Sequence[Any], size: int) -> Iterable[Sequence[Any]]:
         yield values[offset : offset + size]
 
 
-def _upsert_rows(conn: Any, rows: Sequence[AdjFactorRow], fetched_at: str) -> None:
+def _upsert_mirror_rows(
+    conn: Any, rows: Sequence[AdjFactorRow], fetched_at: str
+) -> None:
     mirror_sql = (
         "INSERT INTO `mirror_adj_factor` "
         "(`ts_code`,`trade_date`,`adj_factor`,`cached_at`) VALUES (%s,%s,%s,%s) "
         "ON CONFLICT(ts_code,trade_date) DO UPDATE SET "
         "`adj_factor`=excluded.adj_factor,`cached_at`=excluded.cached_at"
-    )
-    canonical_sql = (
-        "INSERT INTO `market_adj_factor` "
-        "(`instrument_id`,`trade_date`,`adj_factor`) VALUES (%s,%s,%s) "
-        "ON CONFLICT(instrument_id,trade_date) DO UPDATE SET "
-        "`adj_factor`=excluded.adj_factor"
     )
     for chunk in _chunks(rows, WRITE_CHUNK_SIZE):
         conn.cursor().executemany(
@@ -344,10 +341,18 @@ def _upsert_rows(conn: Any, rows: Sequence[AdjFactorRow], fetched_at: str) -> No
                 for row in chunk
             ],
         )
-        conn.cursor().executemany(
-            canonical_sql,
-            [(row.instrument_id, row.trade_date, row.adj_factor) for row in chunk],
-        )
+
+
+def _canonical_payload(rows: Sequence[AdjFactorRow]) -> list[dict[str, Any]]:
+    return [
+        {
+            "instrument_id": row.instrument_id,
+            "ts_code": row.ts_code,
+            "trade_date": row.trade_date,
+            "adj_factor": row.adj_factor,
+        }
+        for row in rows
+    ]
 
 
 def _count_keys(conn: Any, table: str, rows: Sequence[AdjFactorRow]) -> int:
@@ -386,7 +391,7 @@ def write_adj_factor_rows(
     connection_factory: ConnectionFactory = get_connection,
     replay: bool = False,
 ) -> WriteResult:
-    """Idempotently dual-write one validated partition in a short transaction."""
+    """Write mirror first; canonical failure is audited and does not roll it back."""
     if not rows:
         raise ValueError("refusing to write an empty adjustment-factor batch")
     fetched_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
@@ -395,16 +400,32 @@ def write_adj_factor_rows(
         before_mirror = _count_keys(conn, "mirror_adj_factor", rows)
         before_canonical = _count_keys(conn, "market_adj_factor", rows)
         try:
-            _upsert_rows(conn, rows, fetched_at)
+            _upsert_mirror_rows(conn, rows, fetched_at)
+            sink_result = write_canonical_rows(
+                "adj_factor",
+                _canonical_payload(rows),
+                conn=conn,
+                connection_factory=connection_factory,
+                mirror_table="mirror_adj_factor",
+                lineage_source=SOURCE,
+                fetched_at=fetched_at,
+                quality_status="VERIFIED",
+            )
             after_mirror = _count_keys(conn, "mirror_adj_factor", rows)
             after_canonical = _count_keys(conn, "market_adj_factor", rows)
-            if after_mirror != len(rows) or after_canonical != len(rows):
+            if after_mirror != len(rows):
                 raise AdjFactorBackfillError(
                     "post-write key validation failed: "
-                    f"mirror={after_mirror}/{len(rows)} "
+                    f"mirror={after_mirror}/{len(rows)}"
+                )
+            canonical_complete = sink_result.ok and after_canonical == len(rows)
+            if sink_result.ok and not canonical_complete:
+                raise AdjFactorBackfillError(
+                    "post-write canonical key validation failed: "
                     f"canonical={after_canonical}/{len(rows)}"
                 )
-            if advance_partition_watermark:
+            watermark_advanced = advance_partition_watermark and canonical_complete
+            if watermark_advanced:
                 advance_watermark(
                     conn,
                     target=TARGET,
@@ -418,7 +439,17 @@ def write_adj_factor_rows(
             raise
         replay_new = 0
         if replay:
-            _upsert_rows(conn, rows, fetched_at)
+            _upsert_mirror_rows(conn, rows, fetched_at)
+            replay_result = write_canonical_rows(
+                "adj_factor",
+                _canonical_payload(rows),
+                conn=conn,
+                connection_factory=connection_factory,
+                mirror_table="mirror_adj_factor",
+                lineage_source=SOURCE,
+                fetched_at=fetched_at,
+                quality_status="VERIFIED",
+            )
             conn.commit()
             replay_new = (
                 _count_keys(conn, "mirror_adj_factor", rows)
@@ -426,13 +457,15 @@ def write_adj_factor_rows(
                 - after_mirror
                 - after_canonical
             )
+            if replay_result.status == "failed":
+                replay_new = 0
         return WriteResult(
             mirror_upserts=len(rows),
-            canonical_upserts=len(rows),
+            canonical_upserts=sink_result.written,
             mirror_new_keys=after_mirror - before_mirror,
             canonical_new_keys=after_canonical - before_canonical,
             replay_new_keys=replay_new,
-            watermark_advanced=advance_partition_watermark,
+            watermark_advanced=watermark_advanced,
         )
     except Exception:
         conn.rollback()

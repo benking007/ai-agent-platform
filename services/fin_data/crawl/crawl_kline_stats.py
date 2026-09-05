@@ -275,9 +275,12 @@ def _count_stored_day_rows(conn, date_key: str) -> dict:
     except Exception as e:
         logger.warning("count market.daily_kline %s 失败: %s", date_key, e)
     try:
+        from data_mirror import source_relation
+
+        relation = source_relation("a_daily")
         n_mir = int(
             conn.execute(
-                "SELECT COUNT(*) AS n FROM mirror_a_daily WHERE trade_date = %s",
+                f"SELECT COUNT(*) AS n FROM {relation} WHERE trade_date = %s",
                 (date_key,),
             ).fetchone()["n"]
             or 0
@@ -509,6 +512,9 @@ def _collect_trade_date_keys(
     target_key = _trade_date_key(trade_date) if trade_date else ""
     limit = lookback + 10
     keys: set[str] = set()
+    from data_mirror import source_relation
+
+    relation = source_relation("a_daily")
 
     if target_key:
         target_iso = _trade_date_to_date_str(target_key)
@@ -518,7 +524,7 @@ def _collect_trade_date_keys(
             (target_iso, limit),
         ).fetchall()
         mir_rows = conn.execute(
-            "SELECT DISTINCT trade_date FROM mirror_a_daily "
+            f"SELECT DISTINCT trade_date FROM {relation} "
             "WHERE trade_date <= %s ORDER BY trade_date DESC LIMIT %s",
             (target_key, limit),
         ).fetchall()
@@ -529,7 +535,7 @@ def _collect_trade_date_keys(
             (limit,),
         ).fetchall()
         mir_rows = conn.execute(
-            "SELECT DISTINCT trade_date FROM mirror_a_daily "
+            f"SELECT DISTINCT trade_date FROM {relation} "
             "ORDER BY trade_date DESC LIMIT %s",
             (limit,),
         ).fetchall()
@@ -564,15 +570,26 @@ def _fetch_market_daily(conn, date_keys: list[str]) -> list[dict]:
 def _fetch_mirror_daily(conn, date_keys: list[str]) -> list[dict]:
     if not date_keys:
         return []
-    placeholders = ",".join(["%s"] * len(date_keys))
-    rows = conn.execute(
-        f"SELECT ts_code, trade_date, open, high, close, pct_chg, vol AS volume "
-        f"FROM mirror_a_daily "
-        f"WHERE trade_date IN ({placeholders}) "
-        f"ORDER BY ts_code, trade_date ASC",
-        date_keys,
-    ).fetchall()
-    return [dict(r) for r in rows]
+    from data_mirror import read_local_rows
+
+    rows = read_local_rows(
+        "a_daily",
+        path="crawl.kline_stats.history",
+        dates=date_keys,
+        descending=False,
+    )
+    return [
+        {
+            "ts_code": row.get("ts_code"),
+            "trade_date": row.get("trade_date"),
+            "open": row.get("open"),
+            "high": row.get("high"),
+            "close": row.get("close"),
+            "pct_chg": row.get("pct_chg"),
+            "volume": row.get("vol"),
+        }
+        for row in rows
+    ]
 
 
 # ================================================================

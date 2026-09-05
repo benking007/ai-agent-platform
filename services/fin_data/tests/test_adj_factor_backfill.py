@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-import pytest
-
 from core.db_connection import get_connection as open_connection
 from jobs.registry import list_registered, resolve_handler
 from jobs.tushare_global_limiter import GlobalAdaptiveLimiter
 from sync import adj_factor_backfill as backfill
+from sync.canonical_sink import SHADOW_WRITE_AUDIT_DDL
 
 
 class NoopLimiter:
@@ -34,6 +33,11 @@ def _install_db(tmp_path):
             instrument_id INTEGER NOT NULL,
             trade_date TEXT NOT NULL,
             adj_factor REAL,
+            source TEXT,
+            fetched_at TEXT,
+            ingest_run_id TEXT,
+            raw_hash BLOB,
+            quality_status TEXT,
             UNIQUE (instrument_id, trade_date)
         );
         CREATE TABLE watermark (
@@ -56,6 +60,7 @@ def _install_db(tmp_path):
         );
         """
     )
+    conn.executescript(SHADOW_WRITE_AUDIT_DDL)
     conn.commit()
     conn.close()
     return path
@@ -493,7 +498,7 @@ def test_dual_write_is_idempotent_and_replay_adds_no_keys(tmp_path):
         conn.close()
 
 
-def test_write_failure_rolls_back_both_tables_and_watermark(tmp_path):
+def test_canonical_failure_keeps_mirror_and_records_replay_audit(tmp_path):
     path = _install_db(tmp_path)
     conn = open_connection(path)
     conn.executescript(
@@ -507,26 +512,34 @@ def test_write_failure_rolls_back_both_tables_and_watermark(tmp_path):
     conn.commit()
     conn.close()
 
-    with pytest.raises(Exception, match="injected canonical failure"):
-        backfill.write_adj_factor_rows(
-            [backfill.AdjFactorRow(1, "00700.HK", "2026-09-01", 2.0)],
-            endpoint="hk_adjfactor",
-            market="HK",
-            covered_through="2026-09-01",
-            connection_factory=_factory(path),
-        )
+    result = backfill.write_adj_factor_rows(
+        [backfill.AdjFactorRow(1, "00700.HK", "2026-09-01", 2.0)],
+        endpoint="hk_adjfactor",
+        market="HK",
+        covered_through="2026-09-01",
+        connection_factory=_factory(path),
+    )
 
     conn = open_connection(path)
     try:
+        assert result.mirror_upserts == 1
+        assert result.canonical_upserts == 0
+        assert result.watermark_advanced is False
         assert (
             conn.execute("SELECT COUNT(*) AS n FROM mirror_adj_factor").fetchone()["n"]
-            == 0
+            == 1
         )
         assert (
             conn.execute("SELECT COUNT(*) AS n FROM market_adj_factor").fetchone()["n"]
             == 0
         )
         assert conn.execute("SELECT COUNT(*) AS n FROM watermark").fetchone()["n"] == 0
+        audit = conn.execute(
+            "SELECT source_key,status,row_count,skipped_count,payload_json "
+            "FROM shadow_write_audit"
+        ).fetchone()
+        assert tuple(audit)[:4] == ("adj_factor", "FAILED", 1, 1)
+        assert "00700.HK" in audit["payload_json"]
     finally:
         conn.close()
 

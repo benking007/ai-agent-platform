@@ -2,10 +2,9 @@
 
 HK is fetched once per closed trading day for the whole market and committed
 one day at a time.  US is fetched once per instrument for the requested
-window and committed one instrument at a time.  Every successful partition
-atomically upserts canonical and mirror rows before advancing its Tushare
-watermark.  This module never falls back to Yahoo or Google and creates no
-schema.
+window and committed one instrument at a time.  Mirror writes remain primary;
+canonical writes use the shared savepoint/audit sink before a watermark moves.
+This module never falls back to Yahoo or Google.
 """
 
 from __future__ import annotations
@@ -26,6 +25,7 @@ from clients.tushare_client_pool import call as tushare_call
 from core.db_config import require_mysql_production
 from core.db_connection import get_connection
 from jobs.tushare_global_limiter import GlobalAdaptiveLimiter
+from sync.canonical_sink import write_canonical_rows
 from sync.watermark import (
     advance_watermark,
     build_watermark_key,
@@ -368,18 +368,6 @@ def _chunks(values: Sequence[Any], size: int) -> Iterable[Sequence[Any]]:
         yield values[offset : offset + size]
 
 
-_CANONICAL_UPSERT = (
-    "INSERT INTO `market_daily_kline` "
-    "(`instrument_id`,`trade_date`,`open`,`high`,`low`,`close`,`pre_close`,"
-    "`change`,`pct_chg`,`vol`,`amount`,`vwap`,`cached_at`) "
-    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-    "ON CONFLICT(instrument_id,trade_date) DO UPDATE SET "
-    "`open`=excluded.open,`high`=excluded.high,`low`=excluded.low,"
-    "`close`=excluded.close,`pre_close`=excluded.pre_close,"
-    "`change`=excluded.change,`pct_chg`=excluded.pct_chg,`vol`=excluded.vol,"
-    "`amount`=excluded.amount,`vwap`=excluded.vwap,`cached_at`=excluded.cached_at"
-)
-
 _HK_MIRROR_UPSERT = (
     "INSERT INTO `mirror_hk_daily` "
     "(`ts_code`,`trade_date`,`open`,`high`,`low`,`close`,`pre_close`,`change`,"
@@ -407,7 +395,7 @@ _US_MIRROR_UPSERT = (
 )
 
 
-def _upsert_rows(
+def _upsert_mirror_rows(
     conn: Any,
     rows: Sequence[DailyKlineRow],
     *,
@@ -416,27 +404,6 @@ def _upsert_rows(
     as_of: str,
 ) -> None:
     for chunk in _chunks(rows, WRITE_CHUNK_SIZE):
-        conn.cursor().executemany(
-            _CANONICAL_UPSERT,
-            [
-                (
-                    row.instrument_id,
-                    row.trade_date,
-                    row.open,
-                    row.high,
-                    row.low,
-                    row.close,
-                    row.pre_close,
-                    row.change,
-                    row.pct_chg,
-                    row.vol,
-                    row.amount,
-                    row.vwap,
-                    fetched_at,
-                )
-                for row in chunk
-            ],
-        )
         if market == "HK":
             conn.cursor().executemany(
                 _HK_MIRROR_UPSERT,
@@ -484,6 +451,27 @@ def _upsert_rows(
             )
 
 
+def _canonical_payload(rows: Sequence[DailyKlineRow]) -> list[dict[str, Any]]:
+    return [
+        {
+            "instrument_id": row.instrument_id,
+            "ts_code": row.ts_code,
+            "trade_date": row.trade_date,
+            "open": row.open,
+            "high": row.high,
+            "low": row.low,
+            "close": row.close,
+            "pre_close": row.pre_close,
+            "change": row.change,
+            "pct_chg": row.pct_chg,
+            "vol": row.vol,
+            "amount": row.amount,
+            "vwap": row.vwap,
+        }
+        for row in rows
+    ]
+
+
 def _count_keys(
     conn: Any, table: str, rows: Sequence[DailyKlineRow], *, market: str
 ) -> int:
@@ -522,13 +510,14 @@ def write_daily_rows(
     connection_factory: ConnectionFactory = get_connection,
     replay: bool = False,
 ) -> WriteResult:
-    """Idempotently dual-write one validated day/instrument partition."""
+    """Write mirror first; canonical failure is audited and does not roll it back."""
     if not rows:
         raise ValueError("refusing to write an empty daily-kline batch")
     normalized_market = market.upper()
     if ENDPOINTS[normalized_market.lower()] != endpoint:
         raise ValueError(f"endpoint {endpoint} does not match market {market}")
     mirror_table = f"mirror_{normalized_market.lower()}_daily"
+    source_key = f"{normalized_market.lower()}_daily"
     as_of = normalize_date(covered_through)
     fetched_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
     conn = connection_factory()
@@ -536,24 +525,40 @@ def write_daily_rows(
         before_mirror = _count_keys(conn, mirror_table, rows, market=normalized_market)
         before_canonical = _count_keys(conn, TARGET, rows, market=normalized_market)
         try:
-            _upsert_rows(
+            _upsert_mirror_rows(
                 conn,
                 rows,
                 market=normalized_market,
                 fetched_at=fetched_at,
                 as_of=as_of,
             )
+            sink_result = write_canonical_rows(
+                source_key,
+                _canonical_payload(rows),
+                conn=conn,
+                connection_factory=connection_factory,
+                mirror_table=mirror_table,
+                lineage_source=SOURCE,
+                fetched_at=fetched_at,
+                quality_status="VERIFIED",
+            )
             after_mirror = _count_keys(
                 conn, mirror_table, rows, market=normalized_market
             )
             after_canonical = _count_keys(conn, TARGET, rows, market=normalized_market)
-            if after_mirror != len(rows) or after_canonical != len(rows):
+            if after_mirror != len(rows):
                 raise DailyKlineBackfillError(
                     "post-write key validation failed: "
-                    f"mirror={after_mirror}/{len(rows)} "
+                    f"mirror={after_mirror}/{len(rows)}"
+                )
+            canonical_complete = sink_result.ok and after_canonical == len(rows)
+            if sink_result.ok and not canonical_complete:
+                raise DailyKlineBackfillError(
+                    "post-write canonical key validation failed: "
                     f"canonical={after_canonical}/{len(rows)}"
                 )
-            if advance_partition_watermark:
+            watermark_advanced = advance_partition_watermark and canonical_complete
+            if watermark_advanced:
                 advance_watermark(
                     conn,
                     target=TARGET,
@@ -569,12 +574,22 @@ def write_daily_rows(
             raise
         replay_new = 0
         if replay:
-            _upsert_rows(
+            _upsert_mirror_rows(
                 conn,
                 rows,
                 market=normalized_market,
                 fetched_at=fetched_at,
                 as_of=as_of,
+            )
+            replay_result = write_canonical_rows(
+                source_key,
+                _canonical_payload(rows),
+                conn=conn,
+                connection_factory=connection_factory,
+                mirror_table=mirror_table,
+                lineage_source=SOURCE,
+                fetched_at=fetched_at,
+                quality_status="VERIFIED",
             )
             conn.commit()
             replay_new = (
@@ -583,13 +598,15 @@ def write_daily_rows(
                 - after_mirror
                 - after_canonical
             )
+            if replay_result.status == "failed":
+                replay_new = 0
         return WriteResult(
             mirror_upserts=len(rows),
-            canonical_upserts=len(rows),
+            canonical_upserts=sink_result.written,
             mirror_new_keys=after_mirror - before_mirror,
             canonical_new_keys=after_canonical - before_canonical,
             replay_new_keys=replay_new,
-            watermark_advanced=advance_partition_watermark,
+            watermark_advanced=watermark_advanced,
         )
     except Exception:
         conn.rollback()

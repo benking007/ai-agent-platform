@@ -10,6 +10,7 @@ from core.db_connection import get_connection as open_connection
 from jobs.registry import list_registered, resolve_handler
 from jobs.tushare_global_limiter import GlobalAdaptiveLimiter
 from sync import daily_kline_backfill as backfill
+from sync.canonical_sink import SHADOW_WRITE_AUDIT_DDL
 
 
 class NoopLimiter:
@@ -59,6 +60,11 @@ def _install_db(tmp_path):
             amount REAL,
             vwap REAL,
             cached_at TEXT,
+            source TEXT,
+            fetched_at TEXT,
+            ingest_run_id TEXT,
+            raw_hash BLOB,
+            quality_status TEXT,
             UNIQUE (instrument_id, trade_date)
         );
         CREATE TABLE mirror_hk_daily (
@@ -121,6 +127,7 @@ def _install_db(tmp_path):
         );
         """
     )
+    conn.executescript(SHADOW_WRITE_AUDIT_DDL)
     conn.commit()
     conn.close()
     return path

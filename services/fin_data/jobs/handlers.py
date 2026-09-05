@@ -584,37 +584,37 @@ def _yf_history(symbol: str, start: str, end: str) -> list[dict]:
 
 
 def _mirror_history(symbol: str, start: str, end: str) -> list[dict]:
-    """本地镜像兜底：mirror_hk_daily / mirror_us_daily。"""
+    """本地读源兜底：shadow 默认回 mirror，canonical 模式直读主表。"""
+    from data_mirror import read_local_rows
+
     parsed = parse_ts_code(symbol)
     if parsed["market"] == "HK":
-        table, code = "mirror_hk_daily", parsed["symbol"]
+        source, code = "hk_daily", parsed["symbol"]
     elif parsed["market"] == "US":
-        table, code = "mirror_us_daily", parsed["code"]
+        source, code = "us_daily", parsed["code"]
     else:
         return []
-    conn = get_connection()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            f"SELECT * FROM `{table}` WHERE ts_code=%s "
-            f"AND trade_date BETWEEN %s AND %s ORDER BY trade_date ASC",
-            (code, start.replace("-", ""), end.replace("-", "")),
-        )
-        rows = []
-        for r in cur.fetchall():
-            try:
-                td = _to_ymd(r["trade_date"])
-            except Exception:
-                continue
-            rec = dict(r)
-            rec["trade_date"] = td
-            rec["ts_code"] = parsed["symbol"]
-            rows.append(rec)
-        if not rows:
-            raise RuntimeError(f"{table} empty {code} {start}~{end}")
-        return rows
-    finally:
-        conn.close()
+    local_rows = read_local_rows(
+        source,
+        path="jobs.handlers.kline_fallback",
+        ts_code=code,
+        start_date=start,
+        end_date=end,
+        descending=False,
+    )
+    rows = []
+    for row in local_rows:
+        try:
+            td = _to_ymd(row["trade_date"])
+        except Exception:
+            continue
+        rec = dict(row)
+        rec["trade_date"] = td
+        rec["ts_code"] = parsed["symbol"]
+        rows.append(rec)
+    if not rows:
+        raise RuntimeError(f"{source} empty {code} {start}~{end}")
+    return rows
 
 
 def _yahoo_v8_history(symbol: str, start: str, end: str) -> list[dict]:
