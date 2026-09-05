@@ -110,7 +110,8 @@ def us_quote_daily(
             rows = get_or_fetch("us_daily", ts_code,
                                 start_date=start_date,
                                 end_date=end_date,
-                                limit=limit)
+                                limit=limit,
+                                path="routes.us.quote.daily")
             return {"count": len(rows), "items": rows, "_mirror": "us_daily"}
         except Exception:
             pass
@@ -226,7 +227,8 @@ def us_fina_indicator(
             rows = get_or_fetch("us_fina_indicator", ts_code,
                                 start_date=start_date,
                                 end_date=end_date,
-                                limit=limit)
+                                limit=limit,
+                                path="routes.us.fina.indicator")
             return {"count": len(rows), "items": rows, "_mirror": "us_fina_indicator"}
         except Exception:
             pass

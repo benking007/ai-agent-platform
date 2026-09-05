@@ -532,7 +532,8 @@ def fina_indicator_route(
             rows = get_or_fetch("a_fina_indicator", ts_code,
                                 start_date=start_date,
                                 end_date=end_date,
-                                limit=limit)
+                                limit=limit,
+                                path="routes.fina.indicator")
             return {"count": len(rows), "items": rows, "_mirror": "a_fina_indicator"}
         except Exception:
             pass

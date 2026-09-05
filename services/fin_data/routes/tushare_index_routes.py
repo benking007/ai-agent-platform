@@ -368,7 +368,8 @@ def index_sector_sw(
             rows = get_or_fetch("sw_sector_daily", ts_code,
                                 start_date=start_date,
                                 end_date=end_date,
-                                limit=limit)
+                                limit=limit,
+                                path="routes.index.sector.sw")
             return {"count": len(rows), "items": rows, "_mirror": "sw_sector_daily"}
         except Exception:
             pass

@@ -86,7 +86,8 @@ def stock_daily_basic(
             rows = get_or_fetch("a_daily_basic", ts_code,
                                 start_date=start_date,
                                 end_date=end_date,
-                                limit=limit)
+                                limit=limit,
+                                path="routes.stock.daily_basic")
             return {"count": len(rows), "items": rows, "_mirror": "a_daily_basic"}
         except Exception:
             pass

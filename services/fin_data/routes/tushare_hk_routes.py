@@ -238,7 +238,8 @@ def hk_quote_daily(
             rows = get_or_fetch("hk_daily", ts_code,
                                 start_date=start_date,
                                 end_date=end_date,
-                                limit=limit)
+                                limit=limit,
+                                path="routes.hk.quote.daily")
             return {"count": len(rows), "items": rows, "_mirror": "hk_daily"}
         except Exception:
             pass
@@ -382,7 +383,8 @@ def hk_fina_indicator(
             rows = get_or_fetch("hk_fina_indicator", ts_code,
                                 start_date=start_date,
                                 end_date=end_date,
-                                limit=limit)
+                                limit=limit,
+                                path="routes.hk.fina.indicator")
             return {"count": len(rows), "items": rows, "_mirror": "hk_fina_indicator"}
         except Exception:
             pass

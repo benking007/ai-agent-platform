@@ -431,7 +431,8 @@ def fund_nav(
             rows = get_or_fetch("fund_nav", ts_code,
                                 start_date=start_date,
                                 end_date=end_date,
-                                limit=limit)
+                                limit=limit,
+                                path="routes.fund.nav")
             return {"count": len(rows), "items": rows, "_mirror": "fund_nav"}
         except Exception:
             pass

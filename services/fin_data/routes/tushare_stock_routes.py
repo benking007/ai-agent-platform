@@ -236,7 +236,8 @@ def stock_quote_daily(
             rows = get_or_fetch("a_daily", ts_code,
                                 start_date=start_date,
                                 end_date=end_date,
-                                limit=limit)
+                                limit=limit,
+                                path="routes.stock.quote.daily")
             return {"count": len(rows), "items": rows, "_mirror": "a_daily"}
         except Exception:
             # 镜像层失败 → 直接降级直透上游
@@ -372,7 +373,8 @@ def stock_quote_adj_factor(
             rows = get_or_fetch("adj_factor", ts_code,
                                 start_date=start_date,
                                 end_date=end_date,
-                                limit=limit)
+                                limit=limit,
+                                path="routes.stock.quote.adj_factor")
             return {"count": len(rows), "items": rows, "_mirror": "adj_factor"}
         except Exception:
             pass
