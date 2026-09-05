@@ -128,6 +128,24 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
         self.assertIn('load_analysis_guide({"guide":"stock"})', child_prompt)
         self.assertIn("summary 按框架中实际适用的维度分节组织", child_prompt)
 
+    def test_guide_fallback_uses_the_first_entity_in_a_mixed_prompt(self):
+        raw = _plan(
+            _task(
+                "均线信号",
+                "核验用户指定规则的信号与止损位",
+                "趋势信号",
+                ["stock_daily"],
+            )
+        )
+        plan = _normalize_chat_plan(
+            raw,
+            SimpleNamespace(child={"input_tokens": 1, "output_tokens": 1}),
+            {"skills_guides": True},
+            user_prompt="分析恒生电子 600570；关联标的：510300",
+        )
+
+        self.assertEqual(plan["tasks"][0]["guide_type"], "stock")
+
     def test_analysis_guide_rule_is_research_mode_only(self):
         research_prompt = resolve_system_prompt(
             "executor", mode="orchestrated_research"

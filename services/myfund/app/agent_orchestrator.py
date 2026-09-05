@@ -1324,9 +1324,13 @@ def _analysis_guide_type(
     for text in (objective, user_prompt):
         if not text:
             continue
-        for guide_type, pattern in _GUIDE_TYPE_PATTERNS:
-            if pattern.search(text):
-                return guide_type
+        matches = [
+            (match.start(), order, guide_type)
+            for order, (guide_type, pattern) in enumerate(_GUIDE_TYPE_PATTERNS)
+            if (match := pattern.search(text)) is not None
+        ]
+        if matches:
+            return min(matches)[2]
     return None
 
 

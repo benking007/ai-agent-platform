@@ -1175,7 +1175,12 @@ def detect_asset_types(
     """Classify only types that materially affect a research goal contract."""
 
     text = " ".join(str(request_text or "").split())
-    detected = [name for name, pattern in _ASSET_TYPE_PATTERNS if pattern.search(text)]
+    detected_matches = [
+        (match.start(), order, name)
+        for order, (name, pattern) in enumerate(_ASSET_TYPE_PATTERNS)
+        if (match := pattern.search(text)) is not None
+    ]
+    detected = [name for _position, _order, name in sorted(detected_matches)]
     if symbols and not detected:
         normalized = [
             str(item).strip().upper() for item in symbols if str(item).strip()

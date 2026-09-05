@@ -205,6 +205,20 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertEqual((mode, score), ("orchestrated", 3))
         self.assertIn("multiple_targets:2:+2", reasons)
 
+    def test_primary_asset_type_follows_the_first_request_entity(self) -> None:
+        decision = decide_adaptive_research(
+            "分析恒生电子 600570 的均线信号和风险；关联标的：510300",
+            ["510300", "600570"],
+        )
+
+        self.assertEqual(decision.asset_types[:2], ("stock", "fund"))
+        self.assertTrue(
+            any("当前价格" in item for item in decision.required_dimensions)
+        )
+        self.assertFalse(
+            any("基金经理" in item for item in decision.required_dimensions)
+        )
+
 
 class ChildCardContractTests(unittest.TestCase):
     def test_card_is_public_and_switch_defaults_off(self) -> None:
