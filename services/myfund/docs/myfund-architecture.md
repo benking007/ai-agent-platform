@@ -49,10 +49,13 @@ caddy (:443 反代) ──► myfund (FastAPI, 127.0.0.1:8010, systemd myfund.se
 | `fund_estimate.py` | **净值估算引擎**（九类策略 + ETF 血缘 + 最近交易日锚定 + 黄金规则），含 `FundDataClient`（iFund/fin-data/tushare 数据客户端） |
 | `returns.py` | 区间收益唯一标准（fq 前复权/日历月回退） |
 | `proxy.py` | fin-data 代理（quote batch / dossier / search / 52w 上游） |
-| `chat.py` | AGIM 快速诊断：进程内 `run_agent`（`max_iter=100`），事件流写 `data/jobs/{id}/log.txt`，产物自动落盘 analyses/ |
-| `agent_runtime.py` | agent harness（LLM 调用、工具面、事件、todo、max_iter 截断保护） |
+| `chat.py` | 首页会话应用层：创建 job、选择研究策略、重试/降级、计费和产物收口 |
+| `agent_harness.py` | Chat/Automation 统一控制面合同：AgentRun identity/spec、模式分派、事件关联、SubagentRun 投影 |
+| `agent_runtime.py` | Agent 执行引擎（LLM loop、工具调用、todo、上下文预算与截断保护） |
+| `agent_orchestrator.py` | 交互式研究策略：规划、并行只读 child、确定性 gate、父 Agent 成稿 |
 | `automation.py` | 自动化任务 CRUD + 状态机 + 异步创建收口 |
-| `automation_runner.py` | 任务执行器（executor/summarize 角色 + LLM harness + 通知收尾） |
+| `automation_runner.py` | 自动化 Agent transport adapter（同步兼容、受控线程、取消/观测、调用重试） |
+| `automation_orchestrator.py` | 自动化编排策略（隔离 workspace、all-settled、证据 gate、补缺与最终化） |
 | `scripts_runner.py` | 任务脚本化执行（task.json pipeline → subprocess 脚本链） |
 | `strategy_contract.py` | 策略定义/编译执行计划的规范快照、递归脱敏与稳定指纹 |
 | `build_planner.py` / `build_service.py` | creator 规划 + 异步构建（10min 超时） |
@@ -89,12 +92,22 @@ GET /api/fund/{code}/estimate
 
 ### 3.3 Chat 穿透诊断
 ```
-POST /api/chat → job（status running）→ 进程内 run_agent(role=invest, max_iter=100)
+POST /api/chat → job（status running）→ AgentHarness(AgentRun/v1)
+  → 自适应目标判断（普通会话不再提供“研究模式”开关）
+    → quick / 非资产研究：single strategy
+    → focused 资产研究：1 个初始 child，最多 2 轮证据研究
+    → comprehensive 资产研究：2 个初始 child，最多 3 轮证据研究
+  → agent_runtime（focused child 最多 8 轮；comprehensive child 最多 10 轮）
   → 工具面：watchlist / iFund / fin-data / web / memory / todo
+  → 子研究统一投影 SubagentRun/v1（父 turn 保留最终回复权）
+  → 确定性 gate 逐项核验目标维度；只对未覆盖维度派发补研 child
+  → 报告 Harness 检查最终正文覆盖；漏答时基于已有证据最多修订 1 次
   → 事件流（todo/tool/thinking/answer/artifact）写 data/jobs/{id}/log.txt
   → 完成：answer 落 chat_message + generate_analysis_artifacts（analyses/*.md|html）
   → 产物内容 = 最终 answer 文本（故 answer 截断 → 空壳产物，max_iter 保护线 48+）
 ```
+
+研究深度是 Harness 的内部决策，不是用户协议。`research_mode` 已从公开请求 schema 删除；Pydantic 的兼容解析会忽略旧客户端残留字段，前端发送层也会主动剔除。完成状态同时要求“证据目标达成”和“读者终稿覆盖目标”，任一不满足均返回 `partial`，避免把降级单代理答案误报为完整研究。
 
 ### 3.4 自动化任务
 ```
@@ -103,7 +116,10 @@ POST /api/chat → job（status running）→ 进程内 run_agent(role=invest, m
   → active → scheduler 30s 扫描 due（enabled=1 AND active）
   → 命中：冻结规范策略快照 + 编译执行计划 + 配置哈希
   → scripts_runner 执行脚本包（tasksdk 白名单）→ 证据索引与产物
-  → needs_harness：executor LLM 润色 → notify（决策链：任务指定>默认>优先级）
+  → AgentHarness(AgentRun/v1) → automation_orchestrator
+  → 资产分析任务在创建/执行边界自动补齐可衡量研究维度
+  → SubagentRun/v1 + 证据 gate + 最多 3 轮缺口补研 + executor 成稿
+  → notify（决策链：任务指定>默认>优先级）
 ```
 
 每个新 run 的 `manifest.json` 保存不可变 `strategy_snapshot`、`strategy_hash`、

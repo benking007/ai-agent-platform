@@ -122,6 +122,10 @@ class ChatP3ApiTest(unittest.TestCase):
         self.assertEqual(status["status"], "done")
         self.assertEqual(status["job_id"], job_id)
         self.assertEqual(status["answer"], "贵州茅台最新价约1400元。")
+        self.assertEqual(status["agent_run"]["run_id"], job_id)
+        self.assertEqual(status["agent_run"]["session_id"], body["session_id"])
+        self.assertEqual(status["agent_run"]["surface"], "chat")
+        self.assertEqual(status["agent_run"]["status"], "completed")
         kinds = [e.get("kind") for e in (status.get("events") or [])]
         self.assertIn("tool", kinds)
         self.assertIn("thinking", kinds)

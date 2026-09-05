@@ -9,6 +9,7 @@
   返回 {job_id, session_id, model}。
 - GET /api/chat/jobs/{job_id}：读 jobs.job_status / job_tail，解析 [event] JSON。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -24,10 +25,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import config
 from .analysis_artifacts import detect_analysis_artifact, generate_analysis_artifacts
+from .agent_harness import (
+    AgentExecutionMode,
+    AgentRunIdentity,
+    AgentRunSpec,
+    AgentSurface,
+    execute_async_agent_run,
+    subagent_runs_from_events,
+)
 from .auth import get_current_user
 from .automation import (
     TASK_DRAFT_SEMANTIC_FIELDS,
@@ -46,7 +55,10 @@ from .db import (
     insert_chat_job,
 )
 from .jobs import JobOutcome, publish_job_progress
-from .orchestration_core import evaluate_research_mode, summarize_child_card_events
+from .orchestration_core import (
+    decide_adaptive_research,
+    summarize_child_card_events,
+)
 from .points import get_balance, normalize_usage
 from .session_store import default_store
 from .uploads import (
@@ -68,6 +80,10 @@ class AttachmentIn(BaseModel):
 
 
 class ChatIn(BaseModel):
+    # Rolling compatibility: retired client-only controls are ignored, while
+    # the published schema contains only server-supported request fields.
+    model_config = ConfigDict(extra="ignore")
+
     # 长消息保护：PRD 未定义 message 长度上限（验收规范取 8000），超长返回 422
     # （Pydantic 自动校验），避免超长 prompt 打爆 harness / 拖垮任务日志。
     # 仅附件、无正文时允许空 message（由 attachments 补齐标记）。
@@ -81,10 +97,6 @@ class ChatIn(BaseModel):
         default=None,
         max_length=32,
         description="关联标的，如 ['sh600519', '00700']",
-    )
-    research_mode: Literal["auto", "single", "orchestrated"] = Field(
-        default="auto",
-        description="研究执行模式；orchestrated 仅在用户显式选择时启用，auto 本阶段保持原路由",
     )
     session_id: Optional[Union[int, str]] = Field(
         default=None,
@@ -213,8 +225,10 @@ def _normalize_auto_meta(auto_meta: Optional[dict]) -> Optional[dict]:
     task_type = raw.get("task_type")
     if isinstance(task_type, str):
         task_type = task_type.strip()
-        if task_type and len(task_type) <= 64 and not any(
-            ord(ch) < 32 for ch in task_type
+        if (
+            task_type
+            and len(task_type) <= 64
+            and not any(ord(ch) < 32 for ch in task_type)
         ):
             normalized["task_type"] = task_type
     try:
@@ -240,9 +254,7 @@ def _template_schedule_confirmation(auto_meta: Optional[dict]) -> str:
     if normalized.get("task_type"):
         lines.append(f"task_type={normalized['task_type']}")
     draft = {
-        key: normalized[key]
-        for key in TASK_DRAFT_SEMANTIC_FIELDS
-        if key in normalized
+        key: normalized[key] for key in TASK_DRAFT_SEMANTIC_FIELDS if key in normalized
     }
     if draft:
         lines.append(
@@ -310,7 +322,9 @@ def resolve_effective_model(
     user_id: Optional[int] = None,
 ) -> str:
     """消息含图片附件（id 或 [图片附件：] 标记）时强制 vision，覆盖显式 pro/flash。"""
-    if attachments_have_image(attachments, user_id) or message_has_image_marker(message):
+    if attachments_have_image(attachments, user_id) or message_has_image_marker(
+        message
+    ):
         return "vision"
     return normalize_chat_model(model)
 
@@ -498,6 +512,7 @@ def _read_log_incremental(job_id: str, log_path: str) -> tuple[str, list[dict]]:
 # 自建 runtime 后台执行
 # ---------------------------------------------------------------------------
 
+
 def _agent_persona_from_user(user: dict) -> str:
     """从当前用户的 JSON 偏好中读取 invest 聊天 persona；缺失或非法值返回空串。"""
     raw = user.get("preferences")
@@ -505,7 +520,9 @@ def _agent_persona_from_user(user: dict) -> str:
         preferences = json.loads(raw) if isinstance(raw, str) else raw
     except (TypeError, ValueError, json.JSONDecodeError):
         return ""
-    persona = preferences.get("agent_persona") if isinstance(preferences, dict) else None
+    persona = (
+        preferences.get("agent_persona") if isinstance(preferences, dict) else None
+    )
     return persona.strip() if isinstance(persona, str) else ""
 
 
@@ -524,7 +541,9 @@ def _write_event_lines(log_path, ev) -> None:
     """追加 ``[event] {json}`` 行；轮询端解析后放入 status.events。"""
     from .jobs import _append_log
 
-    payload = json.dumps(ev.as_dict() if hasattr(ev, "as_dict") else ev, ensure_ascii=False)
+    payload = json.dumps(
+        ev.as_dict() if hasattr(ev, "as_dict") else ev, ensure_ascii=False
+    )
     _append_log(log_path, f"[event] {payload}")
 
 
@@ -539,16 +558,15 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     image_paths: Optional[List[str]],
     history: Optional[List[dict]] = None,
     mode: Optional[str] = None,
-    research_mode: Optional[str] = None,
     auto_task: bool = False,
     auto_meta: Optional[dict] = None,
     shadow_request_text: Optional[str] = None,
     gate_config: ChatGateConfig | None = None,
+    session_key: Optional[str] = None,
 ) -> JobOutcome:
     from .agent_orchestrator import (
         run_deep_research,
         run_orchestrated_chat,
-        should_deep_research,
     )
     from .agent_prompts import AUTO_TASK_HINT
     from .agent_runtime import AgentEvent, run_agent
@@ -566,34 +584,59 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         prompt += f"\n\n关联标的: {', '.join(symbols)}"
     runtime_key = "flash" if model == "auto" else model
     resolved_mode = str(mode or "").strip().lower()
-    public_mode = str(research_mode or "").strip().lower()
-    requested_mode = public_mode or resolved_mode or "auto"
-    orchestrated = public_mode == "orchestrated"
-    if orchestrated:
-        effective_mode = "orchestrated"
-        deep = False
-    elif public_mode == "single":
-        effective_mode = "single"
-        deep = False
-    elif resolved_mode in ("deep_research", "single"):
-        effective_mode = resolved_mode
-        deep = effective_mode == "deep_research"
+    # Normal chat enters ADAPTIVE. Private/internal callers may still force a
+    # concrete legacy route through ``mode`` during the migration.
+    forced_modes = {
+        AgentExecutionMode.SINGLE.value: AgentExecutionMode.SINGLE,
+        AgentExecutionMode.DEEP_RESEARCH.value: AgentExecutionMode.DEEP_RESEARCH,
+        AgentExecutionMode.ORCHESTRATED.value: AgentExecutionMode.ORCHESTRATED,
+    }
+    execution_mode = forced_modes.get(resolved_mode, AgentExecutionMode.ADAPTIVE)
+    route_decision = decide_adaptive_research(
+        prompt, symbols, {"task_creation": auto_task}
+    )
+    if execution_mode is AgentExecutionMode.ADAPTIVE:
+        effective_mode = route_decision.effective_mode.value
+        requested_mode = AgentExecutionMode.ADAPTIVE.value
     else:
-        deep = should_deep_research(prompt)
-        effective_mode = "deep_research" if deep else "single"
-    recommended_mode, shadow_score, shadow_reasons = evaluate_research_mode(
+        effective_mode = execution_mode.value
+        requested_mode = f"internal:{effective_mode}"
+    run_identity = AgentRunIdentity.create(
+        run_id=handle.job_id,
+        surface=AgentSurface.CHAT,
+        mode=execution_mode,
+        role="invest",
+        backend=runtime_key,
+        session_id=(str(session_key).removeprefix("myfund-") if session_key else None),
+    )
+    try:
+        publish_job_progress(
+            handle,
+            {
+                "agent_run": {
+                    **run_identity.as_dict(),
+                    "mode": effective_mode,
+                    "requested_mode": requested_mode,
+                    "status": "running",
+                }
+            },
+        )
+    except Exception:
+        logger.exception(
+            "chat agent identity status write failed job=%s", handle.job_id
+        )
+    shadow_decision = decide_adaptive_research(
         shadow_request_text if shadow_request_text is not None else message,
         symbols,
-        {
-            "requested_mode": requested_mode,
-            "effective_mode": effective_mode,
-        },
+        {"task_creation": auto_task},
     )
     research_shadow = {
-        "recommended_mode": recommended_mode,
-        "score": shadow_score,
-        "reasons": shadow_reasons,
+        "recommended_mode": shadow_decision.effective_mode.value,
+        "score": shadow_decision.score,
+        "reasons": list(shadow_decision.reasons),
         "effective_mode": effective_mode,
+        "depth": shadow_decision.depth.value,
+        "asset_research": shadow_decision.asset_research,
     }
     shadow_event = {
         "kind": "research_shadow",
@@ -631,7 +674,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         streamed_events.append(payload)
         handle.events.append(dict(payload))
         _write_event_lines(handle.log_path, payload)
-        if orchestrated and payload.get("kind") in {
+        if execution_mode is not AgentExecutionMode.SINGLE and payload.get("kind") in {
             "child_started",
             "child_complete",
         }:
@@ -641,8 +684,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     handle,
                     {
                         "orchestration": {
-                            "requested_mode": "orchestrated",
-                            "effective_mode": "orchestrated",
+                            "requested_mode": requested_mode,
+                            "effective_mode": effective_mode,
                             "status": "running",
                             **child_progress,
                         }
@@ -686,59 +729,35 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             }
             if user_id is not None:
                 ctx["user_id"] = user_id
-            if orchestrated:
+            if effective_mode != AgentExecutionMode.SINGLE.value:
                 ctx["_child_complete_events_enabled"] = True
             # 主流程可完整使用 600s；仅当 runtime 进入最终化时，才使用额外一次
-            # 独立收尾窗口。外层 wait_for 覆盖两段，避免在主截止点取消收尾。
+            # 独立收尾窗口。共享 harness 负责三类执行模式的统一分派和事件关联。
             attempt_timeout = max(0.001, final_deadline - time.monotonic())
-            if orchestrated:
-                result = await asyncio.wait_for(
-                    run_orchestrated_chat(
-                        runtime_key,
-                        prompt,
-                        history=history,
-                        context=ctx,
-                        role="invest",
-                        persona=persona,
-                        symbols=symbols,
-                        max_iter=max(1, int(gate_config.max_rounds)),
-                        on_event=on_event,
-                    ),
-                    timeout=attempt_timeout,
-                )
-                candidate = ctx.get("_orchestration_summary")
-                if isinstance(candidate, dict):
-                    orchestration_summary = dict(candidate)
-            elif deep:
-                result = await asyncio.wait_for(
-                    run_deep_research(
-                        runtime_key,
-                        prompt,
-                        history=history,
-                        context=ctx,
-                        role="invest",
-                        persona=persona,
-                        symbols=symbols,
-                        max_iter=max(1, int(gate_config.max_rounds)),
-                        on_event=on_event,
-                    ),
-                    timeout=attempt_timeout,
-                )
-            else:
-                agent_kwargs = {
-                    "role": "invest",
-                    "persona": persona,
-                    "symbols": symbols,
-                    "image_paths": image_paths,
-                    "history": history,
-                    "context": ctx,
-                    "max_iter": max(1, int(gate_config.max_rounds)),
-                    "on_event": on_event,
-                }
-                result = await asyncio.wait_for(
-                    run_agent(runtime_key, prompt, **agent_kwargs),
-                    timeout=attempt_timeout,
-                )
+            harness_result = await execute_async_agent_run(
+                AgentRunSpec(
+                    identity=run_identity,
+                    prompt=prompt,
+                    persona=persona,
+                    symbols=symbols,
+                    image_paths=image_paths,
+                    history=history,
+                    context=ctx,
+                    max_iter=max(1, int(gate_config.max_rounds)),
+                    timeout_sec=attempt_timeout,
+                ),
+                run_single=run_agent,
+                run_deep_research=run_deep_research,
+                run_orchestrated=run_orchestrated_chat,
+                select_mode=lambda _spec: route_decision,
+                on_event=on_event,
+            )
+            result = harness_result.result
+            effective_mode = harness_result.identity.mode.value
+            if harness_result.orchestration is not None:
+                orchestration_summary = harness_result.orchestration
+                orchestration_summary["requested_mode"] = requested_mode
+                orchestration_summary["effective_mode"] = effective_mode
         except asyncio.TimeoutError:
             last_error = f"对话总墙钟超时（>{wall_timeout:g} 秒）"
             logger.warning("chat agent timeout job=%s", handle.job_id)
@@ -750,7 +769,9 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             on_event(AgentEvent(kind="error", text=last_error))
             result = None
         if result is not None:
-            attempted_tools.extend(str(name) for name in result.tool_calls or [] if str(name))
+            attempted_tools.extend(
+                str(name) for name in result.tool_calls or [] if str(name)
+            )
         if result is not None and not result.error and str(result.answer or "").strip():
             _append_log(
                 handle.log_path,
@@ -758,9 +779,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             )
             break
         reason = (
-            (result.error if result is not None else last_error)
-            or "Agent 未产出可用最终正文"
-        )
+            result.error if result is not None else last_error
+        ) or "Agent 未产出可用最终正文"
         last_error = str(reason)[:400]
         if result is not None:
             if result.finish_reason == "gate":
@@ -794,7 +814,10 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         await asyncio.sleep(min(float(backoff), remaining))
         backoff *= 2
 
-    if orchestrated and orchestration_summary is None:
+    if (
+        effective_mode != AgentExecutionMode.SINGLE.value
+        and orchestration_summary is None
+    ):
         # The outer 600s + finalization window may cancel the orchestrator before
         # it can publish its normal summary.  Preserve a terminal audit envelope
         # from the already-streamed public cards so status.json/JSONL still carry
@@ -806,9 +829,16 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             else {}
         )
         orchestration_summary = {
-            "requested_mode": "orchestrated",
-            "effective_mode": "orchestrated",
+            "requested_mode": requested_mode,
+            "effective_mode": effective_mode,
             **child_progress,
+            "subagent_runs": subagent_runs_from_events(
+                streamed_events,
+                parent=run_identity,
+                surface=AgentSurface.CHAT,
+                role="executor",
+                backend="flash",
+            ),
             "partial": True,
             "usage": usage,
             "finalization_method": "deterministic_outer",
@@ -818,9 +848,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     degraded = result is None or bool(result.error) or not answer
     if degraded:
         terminal_reason = (
-            (result.error if result is not None else last_error)
-            or "Agent 未产出可用最终正文"
-        )
+            result.error if result is not None else last_error
+        ) or "Agent 未产出可用最终正文"
         answer = _compact_partial_summary(
             streamed_events,
             attempted_tools,
@@ -849,6 +878,12 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             "tool_calls": attempted_tools,
             "finish_reason": finish_reason,
             "research_shadow": research_shadow,
+            "agent_run": {
+                **run_identity.as_dict(),
+                "mode": effective_mode,
+                "requested_mode": requested_mode,
+                "status": "partial",
+            },
         }
         if orchestration_summary is not None:
             payload["orchestration"] = orchestration_summary
@@ -865,6 +900,16 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         "tool_calls": result.tool_calls,
         "finish_reason": result.finish_reason,
         "research_shadow": research_shadow,
+        "agent_run": {
+            **run_identity.as_dict(),
+            "mode": effective_mode,
+            "requested_mode": requested_mode,
+            "status": (
+                "partial"
+                if orchestration_summary and orchestration_summary.get("partial")
+                else "completed"
+            ),
+        },
     }
     if orchestration_summary is not None:
         payload["orchestration"] = orchestration_summary
@@ -891,7 +936,6 @@ def start_chat_job(
     image_paths: Optional[List[str]] = None,
     history: Optional[List[dict]] = None,
     mode: Optional[str] = None,
-    research_mode: Optional[str] = None,
     auto_meta: Optional[dict] = None,
     auto_task: bool = False,
     shadow_request_text: Optional[str] = None,
@@ -935,15 +979,37 @@ def start_chat_job(
                     image_paths=image_paths,
                     history=history,
                     mode=mode,
-                    research_mode=research_mode,
                     auto_task=auto_task,
                     auto_meta=auto_meta,
                     shadow_request_text=shadow_request_text,
                     gate_config=gate_config,
+                    session_key=session_key,
                 )
             except Exception as exc:  # terminal answer is mandatory
                 logger.exception("chat job boundary degraded job=%s", handle.job_id)
                 reason = str(exc)[:400] or exc.__class__.__name__
+                forced = str(mode or "").strip().lower()
+                boundary_mode = {
+                    "single": AgentExecutionMode.SINGLE,
+                    "deep_research": AgentExecutionMode.DEEP_RESEARCH,
+                    "orchestrated": AgentExecutionMode.ORCHESTRATED,
+                }.get(forced)
+                if boundary_mode is None:
+                    boundary_mode = AgentExecutionMode(
+                        decide_adaptive_research(message, symbols).effective_mode.value
+                    )
+                boundary_identity = AgentRunIdentity.create(
+                    run_id=handle.job_id,
+                    surface=AgentSurface.CHAT,
+                    mode=boundary_mode,
+                    role="invest",
+                    backend=model_norm,
+                    session_id=(
+                        str(session_key).removeprefix("myfund-")
+                        if session_key
+                        else None
+                    ),
+                )
                 answer = _compact_partial_summary(
                     list(handle.events),
                     [],
@@ -970,14 +1036,19 @@ def start_chat_job(
                     "events": list(handle.events),
                     "tool_calls": [],
                     "finish_reason": "boundary_partial",
+                    "agent_run": {
+                        **boundary_identity.as_dict(),
+                        "status": "partial",
+                    },
                 }
-                if str(research_mode or "").strip().lower() == "orchestrated":
+                if boundary_mode is AgentExecutionMode.ORCHESTRATED:
                     payload["orchestration"] = {
                         "effective_mode": "orchestrated",
                         "requested_mode": "orchestrated",
                         "child_total": 0,
                         "child_running": 0,
                         "running_children": [],
+                        "subagent_runs": [],
                         "child_terminal_counts": {},
                         "partial": True,
                         "usage": {},
@@ -1131,7 +1202,11 @@ def _last_preview_from_records(records: list[dict[str, Any]]) -> Optional[str]:
     for rec in reversed(records):
         role = str(rec.get("role") or "").strip()
         content = rec.get("content")
-        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+        if (
+            role in ("user", "assistant")
+            and isinstance(content, str)
+            and content.strip()
+        ):
             return content
     return None
 
@@ -1196,7 +1271,9 @@ def _assistant_event_rows(conn, session_pk: int) -> list[tuple[str, list]]:
         for rec in reversed(stored):
             if rec.get("role") != "assistant":
                 continue
-            rows.append((str(rec.get("id") or ""), _parse_stored_events(rec.get("events"))))
+            rows.append(
+                (str(rec.get("id") or ""), _parse_stored_events(rec.get("events")))
+            )
         return rows
     return _mysql_assistant_event_rows(conn, session_pk)
 
@@ -1292,9 +1369,7 @@ def _load_continue_events_text(session_uuid: str) -> str:
     if not session_uuid:
         return ""
     try:
-        rows = default_store().read_messages(
-            session_uuid, limit=5, include_events=True
-        )
+        rows = default_store().read_messages(session_uuid, limit=5, include_events=True)
     except ValueError:
         return ""
     if not rows:
@@ -1337,15 +1412,10 @@ def _read_status_json_error(job_id: str) -> Optional[str]:
 def _resolve_session_mode(
     conn, session_uuid: Optional[str], user_message: str
 ) -> tuple[str, str]:
-    """C4/C5：续投继承上次 mode 并附失败原因；否则 should_deep_research。
+    """Keep continuation evidence, while routing every new turn adaptively."""
 
-    返回 (mode, extra_prompt)。mode 为 deep_research / single。
-    """
     last = get_latest_chat_job(conn, session_uuid) if session_uuid else None
     if last and _is_continue_message(user_message):
-        mode = str(last.get("mode") or "single")
-        if mode not in ("deep_research", "single"):
-            mode = "single"
         err = (last.get("error") or "") if last.get("error") else None
         if not err:
             err = _read_status_json_error(str(last.get("job_id") or ""))
@@ -1355,11 +1425,8 @@ def _resolve_session_mode(
         ev_text = _load_continue_events_text(session_uuid) if session_uuid else ""
         if ev_text:
             extra += f"\n\n【上次事件摘要】\n{ev_text}"
-        return mode, extra
-    from .agent_orchestrator import should_deep_research
-
-    mode = "deep_research" if should_deep_research(user_message) else "single"
-    return mode, ""
+        return AgentExecutionMode.ADAPTIVE.value, extra
+    return AgentExecutionMode.ADAPTIVE.value, ""
 
 
 def _load_session_history(
@@ -1430,7 +1497,9 @@ async def chat_upload(
 
 @router.get("/api/chat/uploads/{file_id}")
 def chat_upload_file(
-    file_id: str = Path(..., min_length=8, max_length=64, pattern=r"^[0-9a-fA-F-]{8,64}$"),
+    file_id: str = Path(
+        ..., min_length=8, max_length=64, pattern=r"^[0-9a-fA-F-]{8,64}$"
+    ),
     user: dict = Depends(get_current_user),
 ):
     """按 uuid 取回已上传文件（鉴权；id 不可猜测）。"""
@@ -1449,7 +1518,9 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=503, detail="服务正在关闭，暂不接收新对话任务")
     if get_balance(user["id"]) <= 0:
         raise HTTPException(status_code=402, detail="点数不足，请联系管理员或稍后再试")
-    denied = check_input_gate(body.message) or check_input_gate(body.ask_user_answer or "")
+    denied = check_input_gate(body.message) or check_input_gate(
+        body.ask_user_answer or ""
+    )
     if denied:
         raise HTTPException(status_code=400, detail=denied)
 
@@ -1522,13 +1593,10 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
 
     session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
-    if body.research_mode in {"single", "orchestrated"}:
-        chat_mode, mode_extra = body.research_mode, ""
-    else:
-        with get_conn() as conn:
-            chat_mode, mode_extra = _resolve_session_mode(
-                conn, session_uuid, stored_message
-            )
+    with get_conn() as conn:
+        chat_mode, mode_extra = _resolve_session_mode(
+            conn, session_uuid, stored_message
+        )
     if mode_extra:
         prompt_message = f"{prompt_message}{mode_extra}"
     chat_model = resolve_effective_model(
@@ -1557,7 +1625,6 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         "image_paths": image_paths or None,
         "history": history or None,
         "mode": chat_mode,
-        "research_mode": body.research_mode,
         "auto_task": auto_task,
         "shadow_request_text": stored_message,
     }
@@ -1602,7 +1669,9 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
 
 @router.get("/api/chat/jobs/{job_id}")
 async def chat_job_status(
-    job_id: str = Path(..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_.\-]+$"),
+    job_id: str = Path(
+        ..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_.\-]+$"
+    ),
     user: dict = Depends(get_current_user),
 ):
     """查询自建 jobs 后台任务状态（job_status + 日志尾部）。
@@ -1710,6 +1779,9 @@ async def chat_job_status(
     tool_calls = []
     research_shadow = None
     orchestration = None
+    agent_run = (
+        dict(meta.get("agent_run")) if isinstance(meta.get("agent_run"), dict) else None
+    )
     structured_terminal = status in ("done", "failed", "stopped") and any(
         key in meta
         for key in ("answer", "error", "finish_reason", "usage", "tool_calls")
@@ -1736,14 +1808,17 @@ async def chat_job_status(
             else None
         )
         tool_calls = (
-            meta.get("tool_calls")
-            if isinstance(meta.get("tool_calls"), list)
-            else []
+            meta.get("tool_calls") if isinstance(meta.get("tool_calls"), list) else []
         )
         research_shadow = _normalize_research_shadow(meta.get("research_shadow"))
         orchestration = (
             dict(meta.get("orchestration"))
             if isinstance(meta.get("orchestration"), dict)
+            else None
+        )
+        agent_run = (
+            dict(meta.get("agent_run"))
+            if isinstance(meta.get("agent_run"), dict)
             else None
         )
         if research_shadow is None:
@@ -1765,6 +1840,7 @@ async def chat_job_status(
             tool_calls = parsed.get("tool_calls") or []
             research_shadow = parsed.get("research_shadow")
             orchestration = parsed.get("orchestration")
+            agent_run = parsed.get("agent_run")
         except OSError:
             pass
 
@@ -1864,7 +1940,12 @@ async def chat_job_status(
     )
 
     artifact = _session_artifact_event(session_id)
-    if artifact is None and status == "done" and answer and detect_analysis_artifact(answer, events):
+    if (
+        artifact is None
+        and status == "done"
+        and answer
+        and detect_analysis_artifact(answer, events)
+    ):
         try:
             artifact = generate_analysis_artifacts(
                 user["id"], session_id, session_message, answer
@@ -1924,6 +2005,8 @@ async def chat_job_status(
         payload["research_shadow"] = research_shadow
     if orchestration:
         payload["orchestration"] = orchestration
+    if agent_run:
+        payload["agent_run"] = agent_run
     if clarification:
         payload["clarification"] = clarification
     if ask_user:
@@ -1933,7 +2016,9 @@ async def chat_job_status(
     if proposal_id is not None:
         payload["proposal_id"] = proposal_id
         payload["proposal"] = proposal
-        payload["proposal_status"] = (proposal or {}).get("status") or "pending_approval"
+        payload["proposal_status"] = (proposal or {}).get(
+            "status"
+        ) or "pending_approval"
     else:
         existing = _session_proposal_event(session_id)
         if existing:
@@ -2135,9 +2220,7 @@ def chat_session_patch(
             f"UPDATE chat_session SET {', '.join(sets)} WHERE id = ?",
             args,
         )
-        row = conn.execute(
-            "SELECT * FROM chat_session WHERE id = ?", (pk,)
-        ).fetchone()
+        row = conn.execute("SELECT * FROM chat_session WHERE id = ?", (pk,)).fetchone()
         preview = _session_preview_text(conn, row, user["id"])
         return _session_list_item(row, preview, conn)
 
@@ -2209,7 +2292,9 @@ async def chat_session_stop(
 
 @router.get("/api/chat/status")
 async def chat_job_status_query(
-    job_id: str = Query(..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_.\-]+$"),
+    job_id: str = Query(
+        ..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_.\-]+$"
+    ),
     user: dict = Depends(get_current_user),
 ):
     """轮询别名：GET /api/chat/status?job_id=…，与 GET /api/chat/jobs/{job_id} 同契约。"""
@@ -2295,9 +2380,7 @@ def _extract_answer_from_log(log_text: str) -> Optional[str]:
     return _extract_payload_from_log(log_text).get("answer")
 
 
-_PLACEHOLDER_REASON_RE = re.compile(
-    r"^(?:分析[:：]\s*(?:思考(?:研究)?)?|思考)$"
-)
+_PLACEHOLDER_REASON_RE = re.compile(r"^(?:分析[:：]\s*(?:思考(?:研究)?)?|思考)$")
 _TRACE_PREFIX_RE = re.compile(r"^(?:推理|操作)\s*[·•.\-—]?\s*")
 _TRACE_ICON_RE = re.compile(r"^[💭🔍📚🌐🔄📰📈]\s*")
 _MEANINGFUL_CHAR_RE = re.compile(r"[\s\W_]+", re.UNICODE)
@@ -2389,7 +2472,9 @@ def _upsert_activity_event(events: list, ev: dict) -> None:
         isinstance(last, dict)
         and _is_reason_event(last)
         and _is_reason_event(ev)
-        and _reason_texts_related(str(last.get("text") or ""), str(ev.get("text") or ""))
+        and _reason_texts_related(
+            str(last.get("text") or ""), str(ev.get("text") or "")
+        )
     ):
         _merge_reason_event(last, ev)
         return
@@ -2426,12 +2511,18 @@ def _normalize_research_shadow(value: Any) -> Optional[dict]:
     if not isinstance(raw_reasons, list):
         return None
     reasons = [str(item)[:120] for item in raw_reasons if str(item).strip()][:16]
-    return {
+    normalized = {
         "recommended_mode": recommended,
         "score": safe_score,
         "reasons": reasons,
         "effective_mode": effective,
     }
+    depth = str(value.get("depth") or "")
+    if depth in {"quick", "focused", "comprehensive"}:
+        normalized["depth"] = depth
+    if isinstance(value.get("asset_research"), bool):
+        normalized["asset_research"] = value["asset_research"]
+    return normalized
 
 
 def _research_shadow_from_events(events: Any) -> Optional[dict]:
@@ -2462,7 +2553,9 @@ def _parse_event_line(raw: str) -> Optional[dict]:
     return {"kind": "status", "text": payload}
 
 
-_MODEL_LOG_RE = re.compile(r"\[myfund\] model:\s*(pro|flash|auto|vision)\b", re.IGNORECASE)
+_MODEL_LOG_RE = re.compile(
+    r"\[myfund\] model:\s*(pro|flash|auto|vision)\b", re.IGNORECASE
+)
 
 
 def _extract_model_from_log(log_text: str) -> Optional[str]:
@@ -2487,6 +2580,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
     tool_calls = []
     research_shadow = None
     orchestration = None
+    agent_run = None
     for line in (log_text or "").splitlines():
         raw = line.strip()
         if raw.startswith("[event] "):
@@ -2520,6 +2614,8 @@ def _extract_payload_from_log(log_text: str) -> dict:
                 research_shadow = terminal_shadow
             if isinstance(obj.get("orchestration"), dict):
                 orchestration = dict(obj["orchestration"])
+            if isinstance(obj.get("agent_run"), dict):
+                agent_run = dict(obj["agent_run"])
             alias = obj.get("model")
             if isinstance(alias, str) and alias.strip() and len(alias) <= 64:
                 model = alias.strip()
@@ -2533,6 +2629,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
         "tool_calls": tool_calls,
         "research_shadow": research_shadow,
         "orchestration": orchestration,
+        "agent_run": agent_run,
     }
 
 
@@ -2582,7 +2679,9 @@ def _ask_user_from_events(events) -> Optional[dict]:
     for ev in reversed(events or []):
         if not isinstance(ev, dict):
             continue
-        if ev.get("kind") not in ("clarification", "ask_user") and not ev.get("question"):
+        if ev.get("kind") not in ("clarification", "ask_user") and not ev.get(
+            "question"
+        ):
             continue
         question = str(ev.get("question") or ev.get("text") or "").strip()
         if not question:
@@ -2658,7 +2757,9 @@ def mark_ask_user_answered(session_id, answer: str) -> bool:
                     evs = _parse_stored_events(rec.get("events"))
                     if not evs:
                         continue
-                    if _mark_events_answered(evs, reply) and default_store().update_message_events(
+                    if _mark_events_answered(
+                        evs, reply
+                    ) and default_store().update_message_events(
                         sid, str(rec.get("id") or ""), evs
                     ):
                         return True
@@ -2755,7 +2856,8 @@ def extract_proposal(answer: str) -> Optional[dict]:
         "schedule_value": schedule_value[:256],
         "description": str(last.get("description") or "").strip()[:2000],
         "symbols": symbols[:200],
-        "timezone": str(last.get("timezone") or "Asia/Shanghai").strip() or "Asia/Shanghai",
+        "timezone": str(last.get("timezone") or "Asia/Shanghai").strip()
+        or "Asia/Shanghai",
         "clarification": clarification,
         "raw": last,
         **semantics,
@@ -3044,7 +3146,11 @@ def _persist_assistant_if_needed(
     try:
         with get_conn() as conn:
             sid = _lookup_session_uuid(conn, session_id)
-            stored = _session_store_messages(sid, limit=1, include_events=True) if sid else None
+            stored = (
+                _session_store_messages(sid, limit=1, include_events=True)
+                if sid
+                else None
+            )
             if stored:
                 last = stored[-1]
                 if last.get("role") == "assistant" and last.get("content") == content:

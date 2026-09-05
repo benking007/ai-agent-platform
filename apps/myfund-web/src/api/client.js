@@ -782,9 +782,9 @@ export function buildChatPayload(payload = {}) {
   if (!body.auto_meta || typeof body.auto_meta !== 'object' || Array.isArray(body.auto_meta)) {
     delete body.auto_meta;
   }
-  if (!['auto', 'single', 'orchestrated'].includes(body.research_mode)) {
-    delete body.research_mode;
-  }
+  // Research depth belongs to the server-side Harness. Strip stale values from
+  // old callers so the composer can no longer force a shallow/deep route.
+  delete body.research_mode;
   return body;
 }
 

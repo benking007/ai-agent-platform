@@ -21,6 +21,14 @@ from pathlib import Path
 from typing import Optional
 
 from . import config
+from .agent_harness import (
+    AgentExecutionMode,
+    AgentRunIdentity,
+    AgentRunSpec,
+    AgentSurface,
+    execute_sync_agent_run,
+    read_agent_run_context,
+)
 from .agent_prompts import canonicalize_role
 from .agent_runtime import (
     _CHINESE_REPORT_FEATURE_RE,
@@ -420,15 +428,20 @@ def _observation_snapshot(ctx: dict) -> dict:
             logger.debug("snapshot incremental observation failed", exc_info=True)
         else:
             if isinstance(value, dict):
+                usage = value.get("usage")
+                usage = dict(usage) if isinstance(usage, dict) else {}
+                if not any(
+                    isinstance(item, (int, float)) and item > 0
+                    for item in usage.values()
+                ):
+                    usage = {}
                 return {
                     "tool_names": list(value.get("tool_names") or []),
                     "fetch_calls": int(value.get("fetch_calls") or 0),
                     "llm_round_ms": [
                         float(item) for item in value.get("llm_round_ms") or []
                     ],
-                    "usage": value.get("usage")
-                    if isinstance(value.get("usage"), dict)
-                    else {},
+                    "usage": usage,
                 }
     return {"tool_names": [], "fetch_calls": 0, "llm_round_ms": [], "usage": {}}
 
@@ -441,7 +454,9 @@ def _run_async_sync_with_timeout(
     role_key: str,
 ):
     """Run an arbitrary async phase in the same cancellable daemon pattern."""
-    ctx = dict(context or {})
+    # Keep one mutable control plane so cancellation, fences and incremental
+    # observations remain visible to the caller that owns the run.
+    ctx = context if isinstance(context, dict) else {}
     cancel_event = ctx.get("_cancel_event")
     if cancel_event is None or not hasattr(cancel_event, "set"):
         cancel_event = threading.Event()
@@ -490,6 +505,7 @@ def _run_agent_sync_with_timeout(
     max_iter: int | None = None,
     tools_allowlist: list | None = None,
     mode: str | None = None,
+    on_event=None,
 ):
     """在线程中执行同步 runtime；超时则取消并等待有界清理宽限。
 
@@ -501,7 +517,10 @@ def _run_agent_sync_with_timeout(
     若请求卡在不可取消的阻塞调用，daemon worker 只能继续 unwind，但其后续
     orchestration 产物写入会被 fence 拒绝。
     """
-    ctx = dict(context or {})
+    # Do not copy the control plane here.  A copied dict made timeout snapshots
+    # lose the observation sink created by this worker and split cancellation
+    # state between caller and runtime.
+    ctx = context if isinstance(context, dict) else {}
     cancel_event = ctx.get("_cancel_event")
     if cancel_event is None or not hasattr(cancel_event, "set"):
         cancel_event = threading.Event()
@@ -516,12 +535,14 @@ def _run_agent_sync_with_timeout(
         recorder = getattr(sink, "record_event", None)
         if callable(recorder):
             recorder(event)
-            return
-        checkpoint = getattr(sink, "checkpoint", None)
-        if callable(checkpoint):
-            name = str(getattr(event, "label", "") or "")
-            if str(getattr(event, "kind", "") or "") == "tool" and name:
-                checkpoint(tool_name=name)
+        else:
+            checkpoint = getattr(sink, "checkpoint", None)
+            if callable(checkpoint):
+                name = str(getattr(event, "label", "") or "")
+                if str(getattr(event, "kind", "") or "") == "tool" and name:
+                    checkpoint(tool_name=name)
+        if callable(on_event):
+            on_event(event)
 
     iter_limit = (
         int(max_iter)
@@ -659,6 +680,36 @@ def invoke_agent(
     ctx["_automation_config"] = engine_config.to_dict()
     if user_id is not None:
         ctx.setdefault("user_id", user_id)
+    parent_identity = read_agent_run_context(ctx)
+    if (
+        isinstance(parent_identity, dict)
+        and str(parent_identity.get("surface") or "") == AgentSurface.AUTOMATION.value
+        and str(parent_identity.get("role") or "") == role_key
+    ):
+        # A strategy may pre-bind the semantic run (notably one automation
+        # child).  Reuse it instead of inventing an extra invisible nesting.
+        run_identity = AgentRunIdentity.create(
+            run_id=parent_identity.get("run_id"),
+            parent_run_id=parent_identity.get("parent_run_id"),
+            session_id=parent_identity.get("session_id"),
+            surface=AgentSurface.AUTOMATION,
+            mode=parent_identity.get("mode") or AgentExecutionMode.SINGLE,
+            role=role_key,
+            backend=backend_key,
+        )
+    else:
+        parent_run_id = (
+            parent_identity.get("run_id")
+            if isinstance(parent_identity, dict)
+            else ctx.get("run_id") or ctx.get("task_id")
+        )
+        run_identity = AgentRunIdentity.create(
+            surface=AgentSurface.AUTOMATION,
+            mode=AgentExecutionMode.SINGLE,
+            role=role_key,
+            backend=backend_key,
+            parent_run_id=parent_run_id,
+        )
     deadline = time.monotonic() + wall_sec
     shared_deadline = ctx.get("_automation_deadline_monotonic")
     try:
@@ -690,6 +741,7 @@ def invoke_agent(
             "error": f"执行超时（>{timeout_text} 秒），已中止本次运行",
             "model": backend_key,
             "usage": incremental.pop("usage", {}),
+            "agent_run": {**run_identity.as_dict(), "status": "timeout"},
             **incremental,
         }
 
@@ -699,17 +751,37 @@ def invoke_agent(
             return _wall_timeout_response()
         started = time.monotonic()
         try:
-            result = _run_agent_sync_with_timeout(
-                backend_key,
-                prompt,
-                role_key=role_key,
-                max_tokens=max_tokens,
-                context=ctx or None,
-                timeout_sec=remaining,
-                max_iter=iter_limit,
-                tools_allowlist=allowlist,
-                mode=mode,
+            harness_result = execute_sync_agent_run(
+                AgentRunSpec(
+                    identity=run_identity,
+                    prompt=prompt,
+                    context=ctx,
+                    max_iter=iter_limit,
+                    max_tokens=max_tokens,
+                    tools_allowlist=allowlist,
+                    timeout_sec=remaining,
+                    runtime_mode=mode,
+                ),
+                invoke=lambda spec, run_context, event_callback, run_timeout=remaining: (
+                    _run_agent_sync_with_timeout(
+                        spec.identity.backend,
+                        spec.prompt,
+                        role_key=spec.identity.role,
+                        max_tokens=spec.max_tokens,
+                        context=run_context,
+                        timeout_sec=run_timeout,
+                        max_iter=spec.max_iter,
+                        tools_allowlist=(
+                            list(spec.tools_allowlist)
+                            if spec.tools_allowlist is not None
+                            else None
+                        ),
+                        mode=spec.runtime_mode,
+                        on_event=event_callback,
+                    )
+                ),
             )
+            result = harness_result.result
             usage = normalize_usage(result.usage)
             obs = _obs_from_result(result)
             if result.error:
@@ -719,6 +791,7 @@ def invoke_agent(
                     "error": _summarize_error(str(result.error)),
                     "model": backend_key,
                     "usage": usage,
+                    "agent_run": harness_result.as_metadata(),
                     **obs,
                 }
             else:
@@ -740,6 +813,7 @@ def invoke_agent(
                         "error": "无 answer",
                         "model": backend_key,
                         "usage": usage,
+                        "agent_run": harness_result.as_metadata(),
                         **obs,
                     }
                 else:
@@ -749,6 +823,7 @@ def invoke_agent(
                         "error": "",
                         "model": backend_key,
                         "usage": usage,
+                        "agent_run": harness_result.as_metadata(),
                         **obs,
                     }
         except _AutomationAgentTimeout:
@@ -761,6 +836,7 @@ def invoke_agent(
                 "error": _summarize_error(exc.message),
                 "model": backend_key,
                 "usage": incremental.pop("usage", None),
+                "agent_run": {**run_identity.as_dict(), "status": "failed"},
                 **incremental,
             }
         except Exception as exc:  # noqa: BLE001 - upstream/runtime failures are retryable
@@ -771,6 +847,7 @@ def invoke_agent(
                 "error": _summarize_error(f"进程异常: {exc}"),
                 "model": backend_key,
                 "usage": incremental.pop("usage", None),
+                "agent_run": {**run_identity.as_dict(), "status": "failed"},
                 **incremental,
             }
 
@@ -1853,8 +1930,7 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
 
 def _moving_average_periods(task: dict) -> tuple[int, ...]:
     text = " ".join(
-        str(task.get(key) or "")
-        for key in ("name", "description", "prompt")
+        str(task.get(key) or "") for key in ("name", "description", "prompt")
     )
     return tuple(sorted({int(value) for value in _MA_PERIOD_RE.findall(text)}))
 
@@ -1902,13 +1978,10 @@ def _try_snapshot_injection(
                 symbols = [s.strip() for s in symbols.split(",") if s.strip()]
         if not symbols:
             return ""
-        requested_rows, ma_periods, markets = _snapshot_kline_options(
-            task, data_plan
-        )
+        requested_rows, ma_periods, markets = _snapshot_kline_options(task, data_plan)
         kline_plan = (
             data_plan.get("kline")
-            if isinstance(data_plan, dict)
-            and isinstance(data_plan.get("kline"), dict)
+            if isinstance(data_plan, dict) and isinstance(data_plan.get("kline"), dict)
             else {}
         )
         if kline_plan and not bool(kline_plan.get("enabled", True)):
@@ -2145,9 +2218,7 @@ async def execute_task(
     extra_prompt: Optional[str] = None,
 ) -> int:
     """调度 / 手动 run / confirm-rerun 共用执行入口。返回 run_id；跳过时返回 0。"""
-    result = await run_automation_task_async(
-        task_id, trigger, extra_prompt, user_id
-    )
+    result = await run_automation_task_async(task_id, trigger, extra_prompt, user_id)
     if result.get("skipped"):
         return 0
     return int(result["run_id"])

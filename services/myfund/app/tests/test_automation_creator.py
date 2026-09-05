@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Task Creator JSON contract, deterministic fallback, and generate API."""
+
 from __future__ import annotations
 
 import json
@@ -52,6 +53,7 @@ from app.automation_creator import (  # noqa: E402
 )
 from app.db import init_db  # noqa: E402
 from app.main import app  # noqa: E402
+
 
 def _sv(value, source="user", confidence=1.0):
     return {"value": value, "source": source, "confidence": confidence}
@@ -222,7 +224,9 @@ class GenerateTaskPromptTests(unittest.TestCase):
     def test_ok_false_falls_back(self, mock_ask):
         mock_ask.return_value = {"ok": False, "answer": "", "error": "model down"}
         parsed = generate_task_prompt_bundle(REQ)["task_draft"]
-        self.assertTrue(any(item["name"] == "通知渠道" for item in parsed["parameters"]))
+        self.assertTrue(
+            any(item["name"] == "通知渠道" for item in parsed["parameters"])
+        )
 
     @patch("app.automation_runner.invoke_agent")
     def test_empty_answer_falls_back(self, mock_ask):
@@ -236,6 +240,20 @@ class GenerateTaskPromptTests(unittest.TestCase):
         self.assertEqual(parsed["contract"], "TaskDraft")
         self.assertEqual(parsed["objective"]["source"], "inferred")
         self.assertTrue(parsed["unresolved"])
+
+    def test_asset_research_fallback_compiles_measurable_goal_dimensions(self):
+        parsed = fallback_task_draft(
+            {
+                "name": "茅台深度研究",
+                "description": "全面分析股票 600519 的基本面、估值和主要风险",
+                "symbols": ["600519"],
+            }
+        )
+        questions = [item["question"] for item in parsed["dimensions"]["required"]]
+
+        self.assertGreaterEqual(len(questions), 5)
+        self.assertTrue(any("估值" in item for item in questions))
+        self.assertTrue(any("风险" in item for item in questions))
 
     def test_fallback_provenance_priority_is_explicit(self):
         parsed = fallback_task_draft(
@@ -327,9 +345,7 @@ class GenerateApiUsesCreatorTests(unittest.TestCase):
         self.assertIn("## 执行指引", body["prompt"])
         self.assertIn("## 汇报指引", body["prompt"])
         self.assertEqual(body["task_draft"]["contract"], "TaskDraft")
-        self.assertEqual(
-            body["task_draft"]["universe"]["symbols"]["value"], ["600519"]
-        )
+        self.assertEqual(body["task_draft"]["universe"]["symbols"]["value"], ["600519"])
         self.assertEqual(mock_ask.call_args.kwargs.get("role"), "creator")
         listed = self.client.get("/api/automations", headers=self.headers).json()
         self.assertFalse(any(r.get("name") == "监测茅台异动" for r in listed))
@@ -378,20 +394,24 @@ def test_create_no_longer_calls_generate(monkeypatch):
     """create 不再同步 generate；无 prompt 也直接落库 building。"""
     from unittest.mock import MagicMock, patch
     import sys
+
     sys.path.insert(0, ".")
     from app.automation import AutomationCreate
 
     fake_user = {"id": 9999}
 
     import app.automation as auto_mod
-    with patch.object(auto_mod, "Depends", lambda x: fake_user), \
-         patch.object(
-             auto_mod,
-             "insert_automation",
-             MagicMock(return_value={"id": 1, "status": "building"}),
-         ), \
-         patch("app.build_service.submit_build") as mock_submit, \
-         patch("app.automation_creator.generate_task_prompt") as mock_gen:
+
+    with (
+        patch.object(auto_mod, "Depends", lambda x: fake_user),
+        patch.object(
+            auto_mod,
+            "insert_automation",
+            MagicMock(return_value={"id": 1, "status": "building"}),
+        ),
+        patch("app.build_service.submit_build") as mock_submit,
+        patch("app.automation_creator.generate_task_prompt") as mock_gen,
+    ):
         body = AutomationCreate(
             name="兜底测试",
             description="无 prompt 创建",

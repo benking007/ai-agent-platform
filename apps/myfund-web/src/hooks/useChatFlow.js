@@ -408,9 +408,6 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
         attachments: atts.map((a) => ({ id: a.id, kind: a.kind || 'file', name: a.name })),
       };
       if (askAnswer) payload.ask_user_answer = askAnswer;
-      if (['single', 'orchestrated'].includes(extras?.research_mode)) {
-        payload.research_mode = extras.research_mode;
-      }
       if (isAutoMessage(text) && extras?.auto_meta && typeof extras.auto_meta === 'object') {
         payload.auto_meta = extras.auto_meta;
       }

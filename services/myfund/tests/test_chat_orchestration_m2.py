@@ -17,7 +17,9 @@ from app.agent_orchestrator import (
     _child_research_prompt,
     _child_result_contract,
     _deterministic_orchestrated_report,
+    _forward_public_event,
     _normalize_chat_plan,
+    _orchestrated_child_max_iter,
     _report_harness_prompt,
     _validate_harness_report,
     run_orchestrated_chat,
@@ -71,6 +73,22 @@ def _handle(name: str) -> JobHandle:
 
 
 class OrchestratedAnalysisGuideTests(unittest.TestCase):
+    def test_child_loop_budget_scales_with_research_depth(self):
+        assignment = {"required_dimensions": ["价格", "基本面", "估值", "风险"]}
+
+        self.assertEqual(
+            _orchestrated_child_max_iter(
+                assignment, {"_research_decision": {"depth": "focused"}}
+            ),
+            8,
+        )
+        self.assertEqual(
+            _orchestrated_child_max_iter(
+                assignment, {"_research_decision": {"depth": "comprehensive"}}
+            ),
+            10,
+        )
+
     def test_stock_analysis_plan_carries_guide_and_loads_it_first(self):
         raw = _plan(
             _task(
@@ -116,9 +134,7 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
     def test_writer_prompt_preserves_available_stock_framework_sections(self):
         gate = {
             "guide_types": ["stock"],
-            "coverage": {
-                "required_dimensions": ["基本面与财务", "估值", "资金与风险"]
-            },
+            "coverage": {"required_dimensions": ["基本面与财务", "估值", "资金与风险"]},
             "unresolved_gaps": [],
             "usable_results": [
                 {
@@ -136,8 +152,10 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
             ],
         }
 
-        prompt = ORCHESTRATED_REPORT_SYSTEM + "\n" + _report_harness_prompt(
-            "全面分析 600519 贵州茅台", gate
+        prompt = (
+            ORCHESTRATED_REPORT_SYSTEM
+            + "\n"
+            + _report_harness_prompt("全面分析 600519 贵州茅台", gate)
         )
         self.assertIn('"guide_types": ["stock"]', prompt)
         self.assertIn("## 基本面与财务", prompt)
@@ -148,6 +166,33 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
 
 
 class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_public_event_keeps_child_run_correlation(self):
+        source = AgentEvent(
+            kind="tool",
+            text="正在核验行情",
+            label="行情",
+            index=1,
+            total=2,
+            metadata={
+                "run_id": "subrun-1",
+                "parent_run_id": "chat-run-1",
+                "agent_surface": "chat",
+            },
+        )
+        events: list[AgentEvent] = []
+
+        _forward_public_event(
+            source,
+            public_label="行情研究",
+            events=events,
+            on_event=None,
+        )
+
+        self.assertEqual(events[0].metadata["run_id"], "subrun-1")
+        self.assertEqual(events[0].metadata["parent_run_id"], "chat-run-1")
+        self.assertEqual(events[0].index, 1)
+        self.assertEqual(events[0].total, 2)
+
     async def test_full_chain_parallel_budget_cards_and_public_events(self):
         active = 0
         max_active = 0
@@ -319,6 +364,16 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["child_running"], 0)
         self.assertEqual(summary["running_children"], [])
         self.assertEqual(summary["child_terminal_counts"]["success"], 2)
+        self.assertEqual(len(summary["subagent_runs"]), 2)
+        self.assertTrue(
+            all(item["status"] == "completed" for item in summary["subagent_runs"])
+        )
+        self.assertTrue(
+            all(
+                item["target"]["role"] == "executor"
+                for item in summary["subagent_runs"]
+            )
+        )
         self.assertFalse(summary["partial"])
         self.assertTrue(summary["gate"]["pass"])
         self.assertEqual(summary["finalization_method"], "harness")
@@ -373,7 +428,135 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(event.kind == "todo_clear" for event in result.events))
         self.assertFalse(any(event.kind == "child_complete" for event in result.events))
 
-    async def test_one_child_hard_timeout_still_produces_partial_report(self):
+    async def test_asset_goal_planner_fallback_is_explicitly_partial(self):
+        async def planner_down(*_args, **_kwargs):
+            raise RuntimeError("planner unavailable")
+
+        async def fake_agent(*_args, **_kwargs):
+            return AgentResult(answer="只能给出单代理初步判断", finish_reason="stop")
+
+        context = {
+            "_hard_deadline_monotonic": time.monotonic() + 100,
+            "_research_decision": {
+                "asset_research": True,
+                "depth": "focused",
+                "required_dimensions": ["估值水平", "主要风险"],
+            },
+        }
+        with (
+            patch("app.agent_orchestrator.chat_completion", side_effect=planner_down),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+        ):
+            result = await run_orchestrated_chat(
+                "flash", "分析 600519 的估值和主要风险", context=context
+            )
+
+        self.assertEqual(result.finish_reason, "planner_fallback_partial")
+        self.assertTrue(context["_orchestration_summary"]["partial"])
+
+    async def test_asset_report_missing_goal_triggers_one_bounded_repair(self):
+        dimensions = [
+            "估值水平、比较基准与隐含预期",
+            "主要风险、结论失效条件与可执行观察点",
+        ]
+        writer_prompts: list[str] = []
+
+        async def fake_chat(*_args, **_kwargs):
+            return _chat_response(
+                _plan(
+                    _task(
+                        "估值与风险",
+                        "核验估值、风险和失效条件",
+                        "估值与风险",
+                        ["stock_daily_basic"],
+                    )
+                )
+            )
+
+        async def fake_agent(_backend, _prompt, **kwargs):
+            if kwargs.get("system_extra"):
+                writer_prompts.append(kwargs["system_extra"])
+                if len(writer_prompts) == 1:
+                    return AgentResult(
+                        answer=(
+                            "# 估值水平、比较基准与隐含预期\n"
+                            "当前估值判断处于同业中枢附近。"
+                        ),
+                        usage=_usage(8, 3),
+                        finish_reason="stop",
+                    )
+                return AgentResult(
+                    answer=(
+                        "# 估值水平、比较基准与隐含预期\n"
+                        "当前估值判断处于同业中枢附近。\n\n"
+                        "# 主要风险、结论失效条件与可执行观察点\n"
+                        "盈利下修是主要风险；若利润增速持续转弱，结论失效。"
+                    ),
+                    usage=_usage(9, 4),
+                    finish_reason="stop",
+                )
+            return AgentResult(
+                answer=json.dumps(
+                    {
+                        "schema_version": 1,
+                        "coverage": {
+                            "covered_dimensions": dimensions,
+                            "missing_dimensions": [],
+                        },
+                        "summary": "估值中性，盈利下修是主要风险。",
+                        "claims": [
+                            {
+                                "dimension": dimensions[0],
+                                "kind": "research_finding",
+                                "statement": "估值处于同业中枢附近。",
+                            },
+                            {
+                                "dimension": dimensions[1],
+                                "kind": "research_finding",
+                                "statement": "盈利下修会使当前判断失效。",
+                            },
+                        ],
+                        "gaps": [],
+                    },
+                    ensure_ascii=False,
+                ),
+                usage=_usage(6, 3),
+                tool_calls=["stock_daily_basic"],
+                finish_reason="stop",
+            )
+
+        context = {
+            "_hard_deadline_monotonic": time.monotonic() + 20,
+            "_final_deadline_monotonic": time.monotonic() + 30,
+            "_research_decision": {
+                "asset_research": True,
+                "depth": "focused",
+                "required_dimensions": dimensions,
+                "initial_child_count": 1,
+                "max_waves": 1,
+                "max_followup_children": 0,
+            },
+        }
+        with (
+            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+        ):
+            result = await run_orchestrated_chat(
+                "pro", "分析 600519 的估值和主要风险", context=context
+            )
+
+        summary = context["_orchestration_summary"]
+        self.assertEqual(len(writer_prompts), 2)
+        self.assertIn("终稿质量修订要求", writer_prompts[1])
+        self.assertEqual(summary["report_harness"]["max_attempts"], 2)
+        self.assertEqual(len(summary["report_harness"]["attempts"]), 2)
+        self.assertTrue(summary["gate"]["evidence_goal_reached"])
+        self.assertTrue(summary["gate"]["report_goal_reached"])
+        self.assertTrue(summary["gate"]["goal_reached"])
+        self.assertFalse(summary["partial"])
+        self.assertEqual(result.finish_reason, "orchestrated_stop")
+
+    async def test_one_child_hard_timeout_triggers_targeted_followup_research(self):
         async def fake_chat(*_args, **_kwargs):
             return _chat_response(
                 _plan(
@@ -402,7 +585,7 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             )
 
         context = {
-            "_hard_deadline_monotonic": time.monotonic() + 2,
+            "_hard_deadline_monotonic": time.monotonic() + 20,
             "_orchestration_child_soft_timeout_sec": 0.01,
             "_orchestration_child_hard_timeout_sec": 0.03,
         }
@@ -417,15 +600,23 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             result = await run_orchestrated_chat("pro", "对比两只 ETF", context=context)
 
         summary = context["_orchestration_summary"]
-        self.assertEqual(summary["child_terminal_counts"]["success"], 1)
+        self.assertEqual(summary["child_terminal_counts"]["success"], 2)
         self.assertEqual(summary["child_terminal_counts"]["timeout"], 1)
-        self.assertTrue(summary["partial"])
+        self.assertFalse(summary["partial"])
         self.assertEqual(summary["finalization_method"], "harness")
+        self.assertEqual(len(summary["rounds"]), 2)
+        self.assertFalse(summary["rounds"][0]["goal_reached"])
+        self.assertTrue(summary["rounds"][1]["goal_reached"])
+        self.assertEqual(summary["rounds"][1]["unresolved_gap_count"], 0)
         self.assertIn("部分结论", result.answer)
         cards = [
             event.as_dict() for event in result.events if event.kind == "child_complete"
         ]
-        self.assertEqual({card["status"] for card in cards}, {"success", "timeout"})
+        self.assertEqual(
+            [card["status"] for card in cards].count("success"),
+            2,
+        )
+        self.assertIn("timeout", {card["status"] for card in cards})
 
     async def test_fast_child_failure_still_emits_paired_events(self):
         async def fake_chat(*_args, **_kwargs):
@@ -888,6 +1079,47 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(contract["facts"], [])
         self.assertEqual(contract["coverage"]["score"], 0.0)
 
+    def test_child_coverage_requires_a_dimension_bound_claim(self):
+        dimensions = ["估值水平", "主要风险"]
+        answer = json.dumps(
+            {
+                "schema_version": 1,
+                "coverage": {
+                    "covered_dimensions": dimensions,
+                    "missing_dimensions": [],
+                },
+                "summary": "估值已有证据，风险仍缺少材料。",
+                "claims": [
+                    {
+                        "dimension": "估值水平",
+                        "kind": "research_finding",
+                        "statement": "当前市盈率为 18 倍。",
+                    }
+                ],
+                "gaps": [{"dimension": "主要风险", "description": "缺少反向证据"}],
+            },
+            ensure_ascii=False,
+        )
+        contract = _child_result_contract(
+            {
+                "subtask_id": "chat-task-1",
+                "public_label": "估值与风险",
+                "objective": "核验估值和风险",
+                "required_dimensions": dimensions,
+            },
+            AgentResult(
+                answer=answer,
+                finish_reason="stop",
+                tool_calls=["stock_daily_basic"],
+            ),
+            status="success",
+            elapsed_ms=1,
+        )
+
+        self.assertEqual(contract["coverage"]["covered_dimensions"], ["估值水平"])
+        self.assertEqual(contract["coverage"]["missing_dimensions"], ["主要风险"])
+        self.assertEqual(contract["coverage"]["score"], 0.5)
+
     async def test_data_failures_downgrade_child_card_and_gate(self):
         async def fake_chat(*_args, **_kwargs):
             return _chat_response(
@@ -954,14 +1186,15 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
-    def test_request_field_defaults_to_auto_and_rejects_unknown(self):
-        self.assertEqual(ChatIn(message="查询行情").research_mode, "auto")
-        self.assertEqual(
-            ChatIn(message="查询行情", research_mode="orchestrated").research_mode,
-            "orchestrated",
+    def test_public_request_schema_removes_research_mode_but_tolerates_old_clients(
+        self,
+    ):
+        request = ChatIn(message="查询行情", research_mode="orchestrated")
+
+        self.assertNotIn("research_mode", request.model_dump())
+        self.assertNotIn(
+            "research_mode", ChatIn.model_json_schema().get("properties", {})
         )
-        with self.assertRaises(ValueError):
-            ChatIn(message="查询行情", research_mode="automatic")
 
     def test_terminal_log_and_session_jsonl_keep_orchestration_audit(self):
         orchestration = {
@@ -1046,14 +1279,13 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
             task = asyncio.create_task(
                 _run_chat_agent_job(
                     handle,
-                    message="对比资金与规模变化",
+                    message="对比 510300 与 159915 的资金与规模变化",
                     symbols=None,
                     model="pro",
                     persona=None,
                     user_id=None,
                     image_paths=None,
-                    mode="single",
-                    research_mode="orchestrated",
+                    mode="orchestrated",
                 )
             )
             await asyncio.wait_for(both_started.wait(), timeout=1)
@@ -1082,7 +1314,7 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
             sum('"kind": "child_complete"' in line for line in event_lines), 2
         )
 
-    async def test_explicit_orchestrated_bypasses_keywords_auto_stays_single(self):
+    async def test_goal_controls_routing_without_a_client_mode(self):
         routed: list[str] = []
 
         async def fake_orchestrated(*_args, **kwargs):
@@ -1107,7 +1339,7 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch("app.agent_runtime.run_agent", side_effect=fake_single),
         ):
-            explicit = await _run_chat_agent_job(
+            quick_lookup = await _run_chat_agent_job(
                 _handle("myfund-m2-explicit"),
                 message="查询 510300 最新行情",
                 symbols=None,
@@ -1115,34 +1347,30 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
                 persona=None,
                 user_id=None,
                 image_paths=None,
-                mode="single",
-                research_mode="orchestrated",
             )
-            automatic = await _run_chat_agent_job(
+            goal_driven = await _run_chat_agent_job(
                 _handle("myfund-m2-auto"),
-                message="查询 510300 最新行情",
+                message="全面分析股票 600519 的基本面、估值和风险",
                 symbols=None,
                 model="flash",
                 persona=None,
                 user_id=None,
                 image_paths=None,
-                mode="single",
-                research_mode="auto",
             )
 
-        self.assertEqual(routed, ["orchestrated", "single"])
-        self.assertEqual(explicit.payload["answer"], "orchestrated-ok")
+        self.assertEqual(routed, ["single", "orchestrated"])
+        self.assertEqual(quick_lookup.payload["answer"], "single-ok")
+        self.assertNotIn("orchestration", quick_lookup.payload)
+        self.assertEqual(quick_lookup.payload["agent_run"]["mode"], "single")
         self.assertEqual(
-            explicit.payload["orchestration"]["effective_mode"], "orchestrated"
+            quick_lookup.payload["agent_run"]["requested_mode"], "adaptive"
         )
-        self.assertEqual(automatic.payload["answer"], "single-ok")
-        self.assertNotIn("orchestration", automatic.payload)
-        self.assertFalse(
-            any(
-                event.get("kind") == "child_complete"
-                for event in automatic.payload["events"]
-            )
+        self.assertEqual(goal_driven.payload["answer"], "orchestrated-ok")
+        self.assertEqual(
+            goal_driven.payload["orchestration"]["effective_mode"], "orchestrated"
         )
+        self.assertEqual(goal_driven.payload["agent_run"]["mode"], "orchestrated")
+        self.assertEqual(goal_driven.payload["agent_run"]["requested_mode"], "adaptive")
 
 
 if __name__ == "__main__":

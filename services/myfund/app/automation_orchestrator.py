@@ -25,6 +25,14 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from .agent_harness import (
+    AgentExecutionMode,
+    AgentRunIdentity,
+    AgentSurface,
+    bind_agent_run_context,
+    build_subagent_run,
+    read_agent_run_context,
+)
 from .automation_policy import (
     AUTOMATION_CHILD_INDEX_TOOLS,
     AUTOMATION_CHILD_TOOLS,
@@ -40,6 +48,7 @@ from .orchestration_core import (
     TokenBudget,
     UsageAccumulator,
     assess_coverage,
+    decide_adaptive_research,
     report_body_contains_internal_reference,
 )
 from .orchestration_core import (
@@ -488,12 +497,9 @@ def _compile_output_contract(
         format_value = _contract_text(format_node, max_chars=120)
         if format_value:
             resolved["format"] = format_value
-            if (
-                declared_custom is True
-                or (
-                    format_value.lower() != "markdown"
-                    and not _is_system_default(format_node)
-                )
+            if declared_custom is True or (
+                format_value.lower() != "markdown"
+                and not _is_system_default(format_node)
             ):
                 resolved["customized"] = True
         skeleton_node = source.get("skeleton") or source.get("sections")
@@ -518,9 +524,7 @@ def _compile_output_contract(
             resolved["template"] = template
             resolved["customized"] = True
         style_node = (
-            source.get("style")
-            or source.get("tone")
-            or source.get("writing_style")
+            source.get("style") or source.get("tone") or source.get("writing_style")
         )
         style = _contract_text(style_node, max_chars=1_000)
         if style and not _is_system_default(style_node):
@@ -568,6 +572,26 @@ def _compile_required_dimensions(
             nested = _dimension_questions(contract.get("required_dimensions"))
             if nested:
                 required = nested
+    # Creator-generated legacy drafts often contain only one generic question,
+    # which lets an asset report technically pass while remaining shallow. Keep
+    # explicit task dimensions authoritative; enrich only an absent/generic goal.
+    generic_default = bool(
+        len(required) == 1
+        and re.search(r"当前证据支持的核心结论|核心结论是什么", required[0])
+    )
+    if not required or generic_default:
+        universe = (
+            draft.get("universe") if isinstance(draft.get("universe"), Mapping) else {}
+        )
+        symbols = _contract_texts(universe.get("symbols"), limit=32)
+        for source in (task, pkg):
+            symbols.extend(_contract_texts(source.get("symbols"), limit=32))
+        adaptive = decide_adaptive_research(
+            prompt,
+            list(dict.fromkeys(symbols)),
+        )
+        if adaptive.asset_research and adaptive.required_dimensions:
+            return list(adaptive.required_dimensions)
     return required
 
 
@@ -592,9 +616,7 @@ def _compile_report_instructions(
     """Compile report shape from task contracts; no verdict-authored prose enters."""
     draft = _task_draft(prompt)
     dimensions = (
-        draft.get("dimensions")
-        if isinstance(draft.get("dimensions"), Mapping)
-        else {}
+        draft.get("dimensions") if isinstance(draft.get("dimensions"), Mapping) else {}
     )
     required = _compile_required_dimensions(task, pkg, prompt)
     optional = _dimension_questions(dimensions.get("optional"))
@@ -1319,18 +1341,19 @@ async def _acquire_process_semaphore(
     return False
 
 
-def _child_assignment_directives(
-    assignment: Mapping[str, Any], config: Any
-) -> str:
+def _child_assignment_directives(assignment: Mapping[str, Any], config: Any) -> str:
     """Return only the domain hints explicitly selected by this assignment."""
     enabled_tools = set(child_tools_for(getattr(config, "tool_groups", None)))
-    requested_tools = set(
-        _string_list(
-            assignment.get("suggested_tools"),
-            limit=len(AUTOMATION_CHILD_TOOLS),
-            allowed=AUTOMATION_CHILD_TOOLS,
+    requested_tools = (
+        set(
+            _string_list(
+                assignment.get("suggested_tools"),
+                limit=len(AUTOMATION_CHILD_TOOLS),
+                allowed=AUTOMATION_CHILD_TOOLS,
+            )
         )
-    ) & enabled_tools
+        & enabled_tools
+    )
     directives: list[str] = [
         (
             "你拥有已批准的全部只读金融数据访问权。遇到 assignment 未点名的长尾数据，"
@@ -1547,6 +1570,34 @@ async def run_child(
                 "一旦足以覆盖 required_dimensions 就立即停止调用工具并输出最终 JSON。"
             )
             child_tools = _child_tools_for_assignment(assignment, config)
+            parent_identity = read_agent_run_context(context) or {
+                "run_id": str(run_id),
+                "surface": AgentSurface.AUTOMATION.value,
+            }
+            child_key = (
+                f"r{int(round_no):02d}:{child_id}:"
+                f"{assignment.get('subtask_id') or child_no}"
+            )
+            child_record = build_subagent_run(
+                parent=parent_identity,
+                child_key=child_key,
+                surface=AgentSurface.AUTOMATION,
+                objective=str(assignment.get("objective") or ""),
+                status="running",
+                role="automation_child",
+                backend=str(getattr(config, "default_model_alias", "") or "auto"),
+            )
+            bind_agent_run_context(
+                child_context,
+                AgentRunIdentity.create(
+                    run_id=child_record["run_id"],
+                    parent_run_id=parent_identity.get("run_id"),
+                    surface=AgentSurface.AUTOMATION,
+                    mode=AgentExecutionMode.SINGLE,
+                    role="automation_child",
+                    backend=str(getattr(config, "default_model_alias", "") or "auto"),
+                ),
+            )
             reservation = (
                 budget.reserve(
                     max(CHILD_INPUT_RESERVATION_TOKENS, len(child_prompt) // 4),
@@ -2024,9 +2075,9 @@ def _deterministic_gate_impl(
                     {"code": "invalid_runtime_usage", "child_id": child_id}
                 )
         if not schema_ok:
-            target_ids = _string_list(
-                result.get("target_gap_ids"), limit=16
-            ) or [_gap_id(current_round, f"contract:{child_id or 'unknown'}")]
+            target_ids = _string_list(result.get("target_gap_ids"), limit=16) or [
+                _gap_id(current_round, f"contract:{child_id or 'unknown'}")
+            ]
             for gap_id in target_ids:
                 if gap_id in already_completed_gaps:
                     continue
@@ -2074,9 +2125,9 @@ def _deterministic_gate_impl(
                 str(item.get("message") or item.get("code") or "运行时失败")
                 for item in retryable_errors
             )[:300]
-            target_gaps = _string_list(
-                result.get("target_gap_ids"), limit=16
-            ) or [_gap_id(current_round, f"runtime:{child_id}:{status}")]
+            target_gaps = _string_list(result.get("target_gap_ids"), limit=16) or [
+                _gap_id(current_round, f"runtime:{child_id}:{status}")
+            ]
             for gap_id in target_gaps:
                 if gap_id in already_completed_gaps:
                     continue
@@ -2869,9 +2920,7 @@ def _constrain_verdict_impl(
             "action": fallback,
             "reason": exposed_reason[:1000]
             or "invalid parent verdict; deterministic fallback",
-            "accepted_child_ids": _string_list(
-                gate.get("valid_child_ids"), limit=256
-            ),
+            "accepted_child_ids": _string_list(gate.get("valid_child_ids"), limit=256),
             "completed_subtask_ids": [],
             "unresolved_gaps": list(gate.get("unresolved_gaps") or []),
             "retry_tasks": fallback_tasks,
@@ -2974,9 +3023,7 @@ def constrain_verdict(
         safe_gate.get("valid_child_ids"), limit=256
     )
     safe_gate["warnings"] = list(_mapping_list(safe_gate.get("warnings"), limit=256))
-    safe_gate["conflicts"] = list(
-        _mapping_list(safe_gate.get("conflicts"), limit=256)
-    )
+    safe_gate["conflicts"] = list(_mapping_list(safe_gate.get("conflicts"), limit=256))
     if safe_gate.get("recommended_action") not in VERDICT_ACTIONS:
         safe_gate["recommended_action"] = "fail"
     safe_round = max(1, _safe_int(round_no, 1))
@@ -3402,9 +3449,7 @@ def _emergency_report(
                     else "低"
                 )
             )
-            reasoning = " → ".join(
-                _string_list(claim.get("reasoning_chain"), limit=12)
-            )
+            reasoning = " → ".join(_string_list(claim.get("reasoning_chain"), limit=12))
             inference_lines.append(
                 f"- 推断（{level}置信度）：{claim.get('statement') or '未描述'}；"
                 f"推理链：{reasoning or '未提供'}；"
@@ -3597,6 +3642,7 @@ async def force_finalize(
         if isinstance(context.get("_automation_config"), Mapping)
         else None
     )
+
     def publishable(value: str) -> bool:
         return _is_valid_report(value) and not report_body_contains_internal_reference(
             value
@@ -3857,6 +3903,60 @@ def _manifest_orchestration_init(
     }
 
 
+def _automation_subagent_runs(
+    results: Sequence[Mapping[str, Any]],
+    context: Mapping[str, Any] | None,
+    run_root: str | Path,
+) -> list[dict[str, Any]]:
+    """Project persisted automation children onto the common SubagentRun model."""
+
+    parent = read_agent_run_context(context)
+    root = Path(run_root).resolve()
+    records: list[dict[str, Any]] = []
+    for index, item in enumerate(results, 1):
+        runtime = (
+            item.get("runtime") if isinstance(item.get("runtime"), Mapping) else {}
+        )
+        runtime_usage = (
+            runtime.get("usage") if isinstance(runtime.get("usage"), Mapping) else {}
+        )
+        child_root = item.get("_child_root")
+        source_ref = None
+        if child_root:
+            try:
+                source_ref = str(
+                    (
+                        Path(str(child_root)).resolve() / "derived" / "result.json"
+                    ).relative_to(root)
+                )
+            except (OSError, ValueError):
+                source_ref = None
+        records.append(
+            build_subagent_run(
+                parent=parent,
+                child_key=(
+                    f"r{int(item.get('round') or 1):02d}:"
+                    f"{item.get('child_id') or f'child_{index:02d}'}:"
+                    f"{item.get('subtask_id') or index}"
+                ),
+                surface="automation",
+                objective=str(item.get("objective") or ""),
+                status=str(item.get("status") or "failed"),
+                summary=str(item.get("summary") or ""),
+                role="automation_child",
+                backend=str(runtime_usage.get("model") or "auto"),
+                tools=runtime.get("tool_names") or [],
+                usage=runtime_usage,
+                duration_ms=runtime.get("duration_ms"),
+                source_ref=source_ref,
+                output_format="ChildResultContract/v1",
+                boundaries=(item.get("tool_scope") or {}).get("denied_tools") or [],
+                done_when=(item.get("coverage") or {}).get("required_dimensions") or [],
+            )
+        )
+    return records
+
+
 async def orchestrate_async(
     task: Mapping[str, Any],
     pkg: Mapping[str, Any],
@@ -3880,7 +3980,19 @@ async def orchestrate_async(
         invoke = invoke_agent
     root = Path(run_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
-    ctx = dict(context or {})
+    ctx = context if isinstance(context, dict) else dict(context or {})
+    if read_agent_run_context(ctx) is None:
+        bind_agent_run_context(
+            ctx,
+            AgentRunIdentity.create(
+                run_id=ctx.get("run_id") or root.name,
+                parent_run_id=ctx.get("task_id"),
+                surface=AgentSurface.AUTOMATION,
+                mode=AgentExecutionMode.ORCHESTRATED,
+                role="automation_parent",
+                backend=str(getattr(config, "default_model_alias", "") or "auto"),
+            ),
+        )
     started = time.monotonic()
     configured_deadline = started + float(config.wall_timeout_sec)
     try:
@@ -4321,6 +4433,7 @@ async def orchestrate_async(
             "final_action": "fail",
             "orchestration": {
                 "rounds": rounds,
+                "subagent_runs": _automation_subagent_runs(settled_history, ctx, root),
                 "unresolved_gaps": unresolved_gaps,
                 "conflicts": conflicts,
             },
@@ -4446,6 +4559,7 @@ async def orchestrate_async(
         "final_action": final_action if report else "fail",
         "orchestration": {
             "rounds": rounds,
+            "subagent_runs": _automation_subagent_runs(settled_history, ctx, root),
             "unresolved_gaps": unresolved_gaps,
             "conflicts": conflicts,
             "finalization_method": finalized.get("method"),
@@ -4470,7 +4584,16 @@ def run_orchestrated_agent_phase(
         from .automation_config import get_automation_config
 
         config = get_automation_config()
-    ctx = dict(context or {})
+    ctx = context if isinstance(context, dict) else dict(context or {})
+    run_identity = AgentRunIdentity.create(
+        run_id=ctx.get("run_id") or Path(run_root).name,
+        parent_run_id=ctx.get("task_id"),
+        surface=AgentSurface.AUTOMATION,
+        mode=AgentExecutionMode.ORCHESTRATED,
+        role="automation_parent",
+        backend=str(getattr(config, "default_model_alias", "") or "auto"),
+    )
+    bind_agent_run_context(ctx, run_identity)
     timeout = max(0.001, float(config.wall_timeout_sec))
     try:
         deadline = float(ctx.get("_automation_deadline_monotonic"))
@@ -4479,7 +4602,7 @@ def run_orchestrated_agent_phase(
         pass
     from .automation_runner import _run_async_sync_with_timeout
 
-    return _run_async_sync_with_timeout(
+    result = _run_async_sync_with_timeout(
         lambda async_context: orchestrate_async(
             task,
             pkg,
@@ -4494,3 +4617,12 @@ def run_orchestrated_agent_phase(
         timeout_sec=timeout,
         role_key="orchestrator",
     )
+    if isinstance(result, dict):
+        partial = str(result.get("final_action") or "") == "finalize_partial"
+        status = (
+            "completed"
+            if result.get("ok") and not partial
+            else ("partial" if result.get("ok") else "failed")
+        )
+        result.setdefault("agent_run", {**run_identity.as_dict(), "status": status})
+    return result

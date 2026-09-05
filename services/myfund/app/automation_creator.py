@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .agent_prompts import CREATOR_SYSTEM_PROMPT
+from .orchestration_core import decide_adaptive_research
 
 logger = logging.getLogger(__name__)
 
@@ -345,10 +346,10 @@ def _normalize_task_draft(
     requested_skeleton = _normalize_sourced_list(
         output_contract.get("skeleton"), "output_contract.skeleton", unresolved
     )
-    legacy_system_default = (
-        tuple(item.get("value") for item in requested_skeleton)
-        == LEGACY_GENERIC_OUTPUT_SKELETON
-        and all(item.get("source") == "system_default" for item in requested_skeleton)
+    legacy_system_default = tuple(
+        item.get("value") for item in requested_skeleton
+    ) == LEGACY_GENERIC_OUTPUT_SKELETON and all(
+        item.get("source") == "system_default" for item in requested_skeleton
     )
     if requested_skeleton and not legacy_system_default:
         draft["output_contract"]["skeleton"] = requested_skeleton
@@ -642,13 +643,26 @@ def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
             for item in requested_required
         ]
     elif objective:
-        draft["dimensions"]["required"] = [
-            {
-                "question": f"关于『{objective}』，当前证据支持的核心结论是什么？",
-                "source": "inferred",
-                "confidence": 0.7,
-            }
-        ]
+        adaptive = decide_adaptive_research(objective, symbols)
+        inferred_dimensions = list(adaptive.required_dimensions)
+        draft["dimensions"]["required"] = (
+            [
+                {
+                    "question": _question(item),
+                    "source": "inferred",
+                    "confidence": 0.8,
+                }
+                for item in inferred_dimensions
+            ]
+            if adaptive.asset_research and inferred_dimensions
+            else [
+                {
+                    "question": f"关于『{objective}』，当前证据支持的核心结论是什么？",
+                    "source": "inferred",
+                    "confidence": 0.7,
+                }
+            ]
+        )
     draft["dimensions"]["optional"] = [
         {
             "question": _question(item),
@@ -794,7 +808,9 @@ def _custom_output_preferences(
     output = output if isinstance(output, Mapping) else {}
     format_node = output.get("format")
     format_value = str(_value(format_node, "markdown") or "markdown").strip()
-    format_source = format_node.get("source") if isinstance(format_node, Mapping) else None
+    format_source = (
+        format_node.get("source") if isinstance(format_node, Mapping) else None
+    )
     skeleton = _text_values(output.get("skeleton"))
     template_node = output.get("template")
     template = str(_value(template_node, "") or "").strip()[:6000]
@@ -803,9 +819,7 @@ def _custom_output_preferences(
     )
     style_node = output.get("style")
     style = str(_value(style_node, "") or "").strip()[:1000]
-    style_source = (
-        style_node.get("source") if isinstance(style_node, Mapping) else None
-    )
+    style_source = style_node.get("source") if isinstance(style_node, Mapping) else None
     custom = bool(
         skeleton
         or (template and template_source != "system_default")
@@ -819,9 +833,7 @@ def _custom_output_preferences(
         if direct_format:
             format_value = str(direct_format).strip()
             custom = custom or format_value.lower() != "markdown"
-        direct_skeleton = _text_values(
-            direct.get("skeleton") or direct.get("sections")
-        )
+        direct_skeleton = _text_values(direct.get("skeleton") or direct.get("sections"))
         if direct_skeleton:
             skeleton = direct_skeleton
             custom = True
@@ -863,9 +875,7 @@ def _reporting_markdown(
         if preferences["format"]:
             lines.append(f"- **输出形式**：{preferences['format']}")
         if preferences["skeleton"]:
-            lines.append(
-                "- **章节/顺序**：" + " → ".join(preferences["skeleton"])
-            )
+            lines.append("- **章节/顺序**：" + " → ".join(preferences["skeleton"]))
         if preferences["template"]:
             lines.extend(
                 [
@@ -905,14 +915,10 @@ def compile_task_prompt(
     objective = str(_value(payload.get("objective"), "") or "").strip()
     scope = payload.get("scope") if isinstance(payload.get("scope"), Mapping) else {}
     universe = (
-        payload.get("universe")
-        if isinstance(payload.get("universe"), Mapping)
-        else {}
+        payload.get("universe") if isinstance(payload.get("universe"), Mapping) else {}
     )
     schedule = (
-        payload.get("schedule")
-        if isinstance(payload.get("schedule"), Mapping)
-        else {}
+        payload.get("schedule") if isinstance(payload.get("schedule"), Mapping) else {}
     )
     dimensions = (
         payload.get("dimensions")
@@ -1085,7 +1091,9 @@ def generate_task_prompt_bundle(
                 ref_id=f"gen:{request_key}:{time.time_ns()}",
             )
         except Exception:
-            logger.exception("charge creator generate points failed user_id=%s", user_id)
+            logger.exception(
+                "charge creator generate points failed user_id=%s", user_id
+            )
         strict, contract_error = _strict_json_object(answer)
         if contract_error:
             draft = fallback_task_draft(payload)

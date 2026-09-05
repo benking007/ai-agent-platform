@@ -372,21 +372,18 @@ class ChatJobPromptTests(unittest.TestCase):
         self.assertNotIn(AUTO_TASK_HINT, captured["prompt"])
         self.assertNotIn("mode", captured["kwargs"])
 
-    def test_auto_task_keeps_deep_research_mode_selection(self):
+    def test_auto_task_creation_guard_does_not_dispatch_research_children(self):
         captured = {}
 
-        async def fake_deep(_backend, prompt, **kwargs):
+        async def fake_agent(_backend, prompt, **kwargs):
             captured["prompt"] = prompt
             captured["kwargs"] = kwargs
-            return AgentResult(answer="深度回答", usage={}, finish_reason="stop")
+            return AgentResult(answer="提案", usage={}, finish_reason="stop")
 
         async def run():
             handle = self._handle("auto-deep")
             with (
-                patch(
-                    "app.agent_orchestrator.run_deep_research", side_effect=fake_deep
-                ),
-                patch("app.agent_orchestrator.should_deep_research", return_value=True),
+                patch("app.agent_runtime.run_agent", side_effect=fake_agent),
             ):
                 code = await _run_chat_agent_job(
                     handle,
@@ -404,7 +401,7 @@ class ChatJobPromptTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(AUTO_TASK_HINT, captured["prompt"])
         log_text = handle.log_path.read_text(encoding="utf-8")
-        self.assertIn("[myfund] mode: deep_research", log_text)
+        self.assertIn("[myfund] mode: single", log_text)
 
 
 class ChatEntryTests(unittest.TestCase):
@@ -455,7 +452,9 @@ class ChatEntryTests(unittest.TestCase):
             result = asyncio.run(chat(body, {"id": user_id}))
         return user_id, result, captured
 
-    def test_auto_entry_uses_single_and_keeps_hint_out_of_stored_messages(self):
+    def test_auto_entry_uses_adaptive_harness_and_keeps_hint_out_of_stored_messages(
+        self,
+    ):
         meta = {
             "schedule_type": "daily",
             "schedule_value": "09:30",
@@ -470,7 +469,7 @@ class ChatEntryTests(unittest.TestCase):
 
         self.assertEqual(captured["message"], "每天 9 点检查 600519")
         self.assertEqual(captured["auto_task"], True)
-        self.assertEqual(captured["mode"], "single")
+        self.assertEqual(captured["mode"], "adaptive")
         self.assertEqual(
             captured["auto_meta"],
             {**meta, "source": "auto"},
@@ -490,21 +489,21 @@ class ChatEntryTests(unittest.TestCase):
         self.assertIn("[myfund:auto_meta]", job["prompt"] or "")
         self.assertIn('"template_id":"W3"', job["prompt"] or "")
         self.assertIn('"required_dimensions":["price","signal"]', job["prompt"] or "")
-        self.assertEqual(job["mode"], "single")
+        self.assertEqual(job["mode"], "adaptive")
 
-    def test_auto_entry_keeps_normal_deep_research_selection(self):
+    def test_auto_entry_keeps_adaptive_research_selection(self):
         _user_id, _result, captured = self._submit("@auto 请对 600519 做全面分析")
 
         self.assertEqual(captured["message"], "请对 600519 做全面分析")
         self.assertEqual(captured["auto_task"], True)
-        self.assertEqual(captured["mode"], "deep_research")
+        self.assertEqual(captured["mode"], "adaptive")
 
     def test_ordinary_entry_is_unchanged_and_has_no_hint(self):
         _user_id, result, captured = self._submit("今天大盘怎么样")
 
         self.assertEqual(captured["message"], "今天大盘怎么样")
         self.assertEqual(captured["auto_task"], False)
-        self.assertEqual(captured["mode"], "single")
+        self.assertEqual(captured["mode"], "adaptive")
         self.assertNotIn(AUTO_TASK_HINT, captured["message"])
         with get_conn() as conn:
             job = conn.execute(
@@ -512,7 +511,7 @@ class ChatEntryTests(unittest.TestCase):
                 (result["job_id"],),
             ).fetchone()
         self.assertNotIn(AUTO_TASK_HINT, job["prompt"] or "")
-        self.assertEqual(job["mode"], "single")
+        self.assertEqual(job["mode"], "adaptive")
 
 
 if __name__ == "__main__":

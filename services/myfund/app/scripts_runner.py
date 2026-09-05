@@ -1464,6 +1464,8 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         obs_llm_round_ms.extend(result.get("llm_round_ms") or [])
         if isinstance(result.get("orchestration"), dict):
             obs_orchestration.update(result["orchestration"])
+        if isinstance(result.get("agent_run"), dict):
+            obs_orchestration["agent_run"] = dict(result["agent_run"])
         if isinstance(result.get("usage_breakdown"), dict):
             obs_usage_breakdown.update(result["usage_breakdown"])
         if isinstance(result.get("usage_by_model"), dict):
@@ -1528,7 +1530,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             _notify_run_result(
                 task, st, current_run_id, output_path, output_name, err, warning=warn
             )
-        return {
+        response = {
             "skipped": False,
             "run_id": current_run_id,
             "status": st,
@@ -1538,6 +1540,9 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             "warning": warn,
             "manifest_path": str(run_root / "manifest.json") if run_root else None,
         }
+        if isinstance(obs_orchestration.get("agent_run"), dict):
+            response["agent_run"] = dict(obs_orchestration["agent_run"])
+        return response
 
     task = _load_task(task_id)
     if task is None:

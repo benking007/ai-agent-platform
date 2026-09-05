@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""对话研究编排：旧深度分析与显式 M2 orchestrated 路径。
+"""对话研究编排：兼容旧深度分析与自适应目标驱动研究路径。
 
-M2 普通对话路径：规划 → 最多两个 flash 子代理并行研究 → 确定性核验 → 报告 harness。
+普通对话路径：目标契约 → 按深度规划 → 子代理研究 → 确定性核验 →
+按证据缺口补研 → 报告 harness。
 
 并发模型：同一事件循环内 asyncio.gather 多个 run_agent。llm.chat_completion
 按 event loop 缓存 httpx.AsyncClient（同 loop 复用、跨 loop 不共享）。
@@ -24,6 +25,16 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .agent_harness import (
+    AgentExecutionMode,
+    AgentRunIdentity,
+    AgentSurface,
+    bind_agent_run_context,
+    build_subagent_run,
+    correlated_event_callback,
+    read_agent_run_context,
+    subagent_runs_from_events,
+)
 from .agent_prompts import (
     WATCHLIST_RESOLUTION_RULE,
     is_watchlist_fund_portfolio_review,
@@ -60,6 +71,7 @@ from .orchestration_core import (
     report_body_contains_internal_reference,
     sanitize_report_body,
     strip_unparsed_tool_call_xml,
+    summarize_child_card_events,
 )
 from .orchestration_core import (
     collect_numeric_tokens as _collect_numbers,
@@ -306,8 +318,10 @@ def _research_prompt(user_prompt: str, task: dict[str, str]) -> str:
 
 def _build_research_block(pairs: list[tuple[str, AgentResult]]) -> str:
     parts = [
-        "子研究结果（以下为并行子代理的分项调研，请综合后按投资顾问结构回答用户原问题；"
-        "数字以内部数据源为准，不要编造）："
+        (
+            "子研究结果（以下为并行子代理的分项调研，请综合后按投资顾问结构回答用户原问题；"
+            "数字以内部数据源为准，不要编造）："
+        )
     ]
     for topic, result in pairs:
         if result.error and not result.answer:
@@ -731,6 +745,22 @@ async def run_deep_research(
     on_event: EventCallback | None = None,
 ) -> AgentResult:
     """拆解 → gather 子研究 → 主代理汇总 → flash judge。"""
+    ctx: dict[str, Any] = context if isinstance(context, dict) else {}
+    if read_agent_run_context(ctx) is None:
+        bind_agent_run_context(
+            ctx,
+            AgentRunIdentity.create(
+                run_id=ctx.get("run_id"),
+                parent_run_id=ctx.get("parent_run_id"),
+                surface=AgentSurface.CHAT,
+                mode=AgentExecutionMode.DEEP_RESEARCH,
+                role=role or "invest",
+                backend=backend_key,
+            ),
+        )
+    ctx["_child_complete_events_enabled"] = True
+    ensure_child_execution_registry(ctx)
+    context = ctx
     events: list[AgentEvent] = []
     usage = _empty_usage()
     tool_names: list[str] = []
@@ -772,6 +802,29 @@ async def run_deep_research(
         def _on_sub(ev: AgentEvent) -> None:
             _forward_event(ev, prefix=prefix, events=events, on_event=on_event)
 
+        child_context = dict(ctx)
+        child_context.pop("_agent_task", None)
+        child_context.pop("_agent_thread", None)
+        child_record = build_subagent_run(
+            parent=read_agent_run_context(ctx),
+            child_key=card_key or topic,
+            surface=AgentSurface.CHAT,
+            objective=objective_summary,
+            status="running",
+            role="executor",
+            backend="flash",
+        )
+        parent_identity = read_agent_run_context(ctx) or {}
+        child_identity = AgentRunIdentity.create(
+            run_id=child_record["run_id"],
+            parent_run_id=parent_identity.get("run_id"),
+            session_id=parent_identity.get("session_id"),
+            surface=AgentSurface.CHAT,
+            mode=AgentExecutionMode.SINGLE,
+            role="executor",
+            backend="flash",
+        )
+        bind_agent_run_context(child_context, child_identity)
         try:
             async with _deep_sub_sem():
                 result = await run_agent(
@@ -782,8 +835,8 @@ async def run_deep_research(
                     symbols=symbols,
                     max_iter=SUB_MAX_ITER,
                     history=None,
-                    context=context,
-                    on_event=_on_sub,
+                    context=child_context,
+                    on_event=correlated_event_callback(child_identity, _on_sub),
                 )
         except BaseException as exc:
             if child_complete_events_enabled(context):
@@ -872,6 +925,23 @@ async def run_deep_research(
 
     answer = main.answer or ""
     if main.error and not answer:
+        child_events = [event.as_dict() for event in events]
+        child_progress = summarize_child_card_events(child_events)
+        ctx["_orchestration_summary"] = {
+            "effective_mode": "deep_research",
+            "requested_mode": "deep_research",
+            **child_progress,
+            "subagent_runs": subagent_runs_from_events(
+                child_events,
+                parent=read_agent_run_context(ctx),
+                surface=AgentSurface.CHAT,
+                role="executor",
+                backend="flash",
+            ),
+            "partial": True,
+            "usage": dict(usage),
+            "finalization_method": "parent_failed",
+        }
         return AgentResult(
             answer="",
             events=events,
@@ -905,6 +975,25 @@ async def run_deep_research(
             label="校验",
             on_event=on_event,
         )
+
+    child_events = [event.as_dict() for event in events]
+    child_progress = summarize_child_card_events(child_events)
+    subagent_runs = subagent_runs_from_events(
+        child_events,
+        parent=read_agent_run_context(ctx),
+        surface=AgentSurface.CHAT,
+        role="executor",
+        backend="flash",
+    )
+    ctx["_orchestration_summary"] = {
+        "effective_mode": "deep_research",
+        "requested_mode": "deep_research",
+        **child_progress,
+        "subagent_runs": subagent_runs,
+        "partial": any(item.get("status") != "completed" for item in subagent_runs),
+        "usage": dict(usage),
+        "finalization_method": "parent_harness",
+    }
 
     return AgentResult(
         answer=answer,
@@ -1036,17 +1125,19 @@ def _child_material_contract(
                 and would_change_if
             ):
                 continue
-            claims.append(
-                {
-                    "kind": "inference",
-                    "statement": statement,
-                    "reasoning_chain": reasoning_chain,
-                    "confidence": confidence,
-                    "as_of": as_of,
-                    "would_change_if": would_change_if,
-                    "source_tools": safe_tools,
-                }
-            )
+            claim = {
+                "kind": "inference",
+                "statement": statement,
+                "reasoning_chain": reasoning_chain,
+                "confidence": confidence,
+                "as_of": as_of,
+                "would_change_if": would_change_if,
+                "source_tools": safe_tools,
+            }
+            dimension = _public_text(raw_claim.get("dimension"))[:500]
+            if dimension:
+                claim["dimension"] = dimension
+            claims.append(claim)
             continue
         if kind != "research_finding":
             continue
@@ -1055,13 +1146,15 @@ def _child_material_contract(
         # branch above, which carries disclosure and falsification metadata.
         if re.search(r"\d", statement) and not safe_tools:
             continue
-        claims.append(
-            {
-                "kind": "research_finding",
-                "statement": statement,
-                "source_tools": safe_tools,
-            }
-        )
+        claim = {
+            "kind": "research_finding",
+            "statement": statement,
+            "source_tools": safe_tools,
+        }
+        dimension = _public_text(raw_claim.get("dimension"))[:500]
+        if dimension:
+            claim["dimension"] = dimension
+        claims.append(claim)
 
     gaps: list[str] = []
     for item in payload.get("gaps") or []:
@@ -1203,6 +1296,8 @@ def _normalize_chat_plan(
     tool_groups: Mapping[str, Any] | None = None,
     *,
     user_prompt: str = "",
+    max_children: int = ORCHESTRATED_MAX_CHILDREN,
+    goal_dimensions: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     payload = _extract_json_object(raw)
     watchlist_review = is_watchlist_fund_portfolio_review(user_prompt)
@@ -1263,7 +1358,8 @@ def _normalize_chat_plan(
     available = _chat_child_tools(tool_groups)
     available_set = set(available)
     normalized: list[dict[str, Any]] = []
-    for index, item in enumerate(tasks[:ORCHESTRATED_MAX_CHILDREN], 1):
+    child_limit = max(1, min(ORCHESTRATED_MAX_CHILDREN, int(max_children)))
+    for index, item in enumerate(tasks[:child_limit], 1):
         if not isinstance(item, Mapping):
             continue
         objective = _public_text(item.get("objective"))[:500]
@@ -1341,10 +1437,37 @@ def _normalize_chat_plan(
             },
             "budget": dict(allocation.child),
         }
-        task["scope_hash"] = assignment_scope_hash(task)
         normalized.append(task)
     if not normalized:
         raise ValueError("planner 未生成可执行任务")
+    required_goal = normalize_string_list(goal_dimensions, limit=8)
+    if required_goal:
+        required_goal_set = set(required_goal)
+        for task in normalized:
+            # The planner may choose how to group work, but it may neither
+            # rename the deterministic goal nor silently expand completion
+            # criteria with invented dimensions.
+            task["required_dimensions"] = [
+                dimension
+                for dimension in task.get("required_dimensions") or []
+                if dimension in required_goal_set
+            ]
+    already_planned = {
+        str(dimension)
+        for task in normalized
+        for dimension in task.get("required_dimensions") or []
+    }
+    # Planner wording is advisory; the deterministic goal contract is not. Any
+    # omitted must-answer dimension is assigned to a concrete child before run.
+    for index, dimension in enumerate(
+        item for item in required_goal if item not in already_planned
+    ):
+        target = normalized[index % len(normalized)]
+        target["required_dimensions"] = list(
+            dict.fromkeys([*target["required_dimensions"], dimension])
+        )
+    for task in normalized:
+        task["scope_hash"] = assignment_scope_hash(task)
     return {
         "schema_version": 1,
         "tasks": normalized,
@@ -1360,7 +1483,11 @@ def _normalize_chat_plan(
     }
 
 
-def _planner_prompt(user_prompt: str, symbols: Sequence[str] | None) -> str:
+def _planner_prompt(
+    user_prompt: str,
+    symbols: Sequence[str] | None,
+    research_decision: Mapping[str, Any] | None = None,
+) -> str:
     symbol_text = "、".join(str(item) for item in (symbols or []) if str(item).strip())
     scope_instruction = ""
     if is_watchlist_fund_portfolio_review(user_prompt):
@@ -1369,11 +1496,30 @@ def _planner_prompt(user_prompt: str, symbols: Sequence[str] | None) -> str:
             "再做基金持仓穿透、净值相关性或调整分析；下方关联标的只用于检查底层交叠，"
             "不得被当成自选基金清单。\n"
         )
+    decision = research_decision if isinstance(research_decision, Mapping) else {}
+    goal_dimensions = normalize_string_list(
+        decision.get("required_dimensions"), limit=8
+    )
+    child_count = max(
+        1,
+        min(
+            ORCHESTRATED_MAX_CHILDREN,
+            int(decision.get("initial_child_count") or ORCHESTRATED_MAX_CHILDREN),
+        ),
+    )
+    goal_instruction = (
+        "\nHarness 必答维度（所有任务合计必须逐项覆盖，不得改名或遗漏）："
+        + "、".join(goal_dimensions)
+        if goal_dimensions
+        else ""
+    )
     return (
         f"用户原问题：{user_prompt}\n"
         f"关联标的：{symbol_text or '从问题中识别'}\n"
         f"{scope_instruction}"
-        "必须覆盖用户要求的全部维度；任务总数不得超过 2。"
+        f"研究深度：{decision.get('depth') or 'comprehensive'}。"
+        f"生成 1..{child_count} 个互补任务；必须覆盖用户要求的全部维度。"
+        f"{goal_instruction}"
     )
 
 
@@ -1411,7 +1557,14 @@ async def _plan_orchestrated_chat(
                 "flash",
                 [
                     {"role": "system", "content": ORCHESTRATED_PLANNER_SYSTEM},
-                    {"role": "user", "content": _planner_prompt(user_prompt, symbols)},
+                    {
+                        "role": "user",
+                        "content": _planner_prompt(
+                            user_prompt,
+                            symbols,
+                            context.get("_research_decision"),
+                        ),
+                    },
                 ],
                 stream=False,
                 tools=None,
@@ -1429,6 +1582,19 @@ async def _plan_orchestrated_chat(
             allocation,
             tool_groups,
             user_prompt=user_prompt,
+            max_children=int(
+                (
+                    context.get("_research_decision")
+                    if isinstance(context.get("_research_decision"), Mapping)
+                    else {}
+                ).get("initial_child_count")
+                or ORCHESTRATED_MAX_CHILDREN
+            ),
+            goal_dimensions=(
+                context.get("_research_decision")
+                if isinstance(context.get("_research_decision"), Mapping)
+                else {}
+            ).get("required_dimensions"),
         )
     finally:
         budget.commit(reservation, response.get("usage") if response else {})
@@ -1454,8 +1620,11 @@ def _forward_public_event(
         icon=ev.icon,
         label=label,
         items=ev.items,
+        index=ev.index,
+        total=ev.total,
         ts=ev.ts,
         duration_ms=ev.duration_ms,
+        metadata=ev.metadata,
     )
     events.append(forwarded)
     if on_event is not None:
@@ -1490,13 +1659,17 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
         f"用户原问题：{user_prompt}\n\n"
         "只完成本分项，不写总报告，不提问，不创建任务。先调用工具核验；数据为空或通道不可用时，"
         "按研究模式证据降级阶梯换源，再决定是事实、推断还是缺口。最终仅输出一个 JSON 对象，不加 markdown 围栏："
-        '{"schema_version":1,"summary":"可直接用于报告的中文简报",'
-        '"claims":[{"kind":"research_finding","statement":"已核验发现"},'
-        '{"kind":"inference","statement":"公开知识推断，非本会话核验：方向性结论",'
+        '{"schema_version":1,"coverage":{"covered_dimensions":["必须覆盖中的原文维度"],'
+        '"missing_dimensions":["尚未覆盖的原文维度"]},'
+        '"summary":"可直接用于报告的中文简报",'
+        '"claims":[{"dimension":"所支撑的原文维度","kind":"research_finding",'
+        '"statement":"已核验发现"},{"dimension":"所支撑的原文维度",'
+        '"kind":"inference","statement":"公开知识推断，非本会话核验：方向性结论",'
         '"reasoning_chain":["证据或公开规律","推导步骤","结论"],"confidence":"low|medium|high",'
         '"as_of":"知识或样本截止时间","would_change_if":"会改变判断的新证据"}],'
-        '"gaps":["仍无法回答的最小缺口"]}。'
-        "claims 列出 3-5 条关键发现；优先写能回答问题的数字、日期、节奏或方向，写清口径。"
+        '"gaps":[{"dimension":"未覆盖的原文维度","description":"最小证据缺口"}]}。'
+        "coverage 只能填『必须覆盖』中逐字一致的维度；每个 covered dimension 至少有一条同 dimension 的 claim 支撑。"
+        "claims 列出 3-6 条关键发现；优先写能回答问题的数字、日期、节奏或方向，写清口径。"
         "用户问历史次数、日期与节奏时，在可靠知识范围内给出样本区间、分子/分母、日期清单和平均间隔，"
         "不得只写『经常』『不罕见』或宽泛区间；记不清的日期明确不列，不得编造。"
         "research_finding 中的具体数字必须来自本轮工具证据；没有工具证据的方向性数字只能写成字段完整的 inference。"
@@ -1520,6 +1693,18 @@ def _usage_contract(value: Any) -> dict[str, int]:
     }
 
 
+def _orchestrated_child_max_iter(
+    assignment: Mapping[str, Any], context: Mapping[str, Any] | None
+) -> int:
+    decision = (
+        context.get("_research_decision") if isinstance(context, Mapping) else None
+    )
+    depth = str(decision.get("depth") or "") if isinstance(decision, Mapping) else ""
+    depth_floor = 10 if depth == "comprehensive" else (8 if depth == "focused" else 6)
+    dimension_floor = 4 + len(assignment.get("required_dimensions") or [])
+    return min(10, max(SUB_MAX_ITER, depth_floor, dimension_floor))
+
+
 def _child_result_contract(
     assignment: Mapping[str, Any],
     result: AgentResult,
@@ -1534,10 +1719,33 @@ def _child_result_contract(
     )
     has_material = bool(material and facts)
     required = list(assignment.get("required_dimensions") or [])
+    payload = _extract_json_object(answer)
+    declared_coverage = (
+        payload.get("coverage")
+        if isinstance(payload, Mapping) and isinstance(payload.get("coverage"), Mapping)
+        else None
+    )
+    fact_dimensions = {
+        str(item.get("dimension"))
+        for item in facts
+        if isinstance(item, Mapping) and str(item.get("dimension") or "").strip()
+    }
+    if isinstance(declared_coverage, Mapping):
+        covered_candidates = [
+            dimension
+            for dimension in normalize_string_list(
+                declared_coverage.get("covered_dimensions"), limit=32
+            )
+            if dimension in fact_dimensions
+        ]
+    else:
+        # Rolling compatibility for old child payloads. New prompts always emit
+        # dimension-bound coverage and are held to the stricter branch above.
+        covered_candidates = required if status == "success" else []
     coverage = assess_coverage(
         required,
-        required if has_material and status == "success" else [],
-        has_material=has_material and status == "success",
+        covered_candidates,
+        has_material=has_material and status in {"success", "partial"},
     ).as_contract()
     errors = []
     if result.error:
@@ -1649,6 +1857,26 @@ async def _run_orchestrated_child(
         child_context["_soft_deadline_monotonic"] = soft_at
         child_context["_hard_deadline_monotonic"] = hard_at
         child_context["_final_deadline_monotonic"] = hard_at
+        child_record = build_subagent_run(
+            parent=read_agent_run_context(parent_context),
+            child_key=str(assignment.get("subtask_id") or public_label),
+            surface=AgentSurface.CHAT,
+            objective=objective_summary,
+            status="running",
+            role="executor",
+            backend="flash",
+        )
+        parent_identity = read_agent_run_context(parent_context) or {}
+        child_identity = AgentRunIdentity.create(
+            run_id=child_record["run_id"],
+            parent_run_id=parent_identity.get("run_id"),
+            session_id=parent_identity.get("session_id"),
+            surface=AgentSurface.CHAT,
+            mode=AgentExecutionMode.SINGLE,
+            role="executor",
+            backend="flash",
+        )
+        bind_agent_run_context(child_context, child_identity)
 
         def child_event(ev: AgentEvent) -> None:
             _forward_public_event(
@@ -1665,7 +1893,7 @@ async def _run_orchestrated_child(
                 role="executor",
                 persona=None,
                 symbols=symbols,
-                max_iter=SUB_MAX_ITER,
+                max_iter=_orchestrated_child_max_iter(assignment, parent_context),
                 max_tokens=max(1, int(child_budget.get("output_tokens") or 4_096)),
                 tools_allowlist=list(
                     (assignment.get("tool_scope") or {}).get("allowed_tools") or []
@@ -1673,7 +1901,7 @@ async def _run_orchestrated_child(
                 history=None,
                 context=child_context,
                 mode="orchestrated_research",
-                on_event=child_event,
+                on_event=correlated_event_callback(child_identity, child_event),
             )
         )
         ensure_child_execution_registry(parent_context).register_task(task)
@@ -1802,16 +2030,28 @@ def _deterministic_gate(
         {"dimension": item, "description": "尚缺少支持该项判断的完整数据"}
         for item in coverage["missing_dimensions"]
     ]
+    covered_set = set(coverage["covered_dimensions"])
     for item in results:
         if item.get("status") not in {"success", "partial"}:
-            gaps.append(
-                {
-                    "dimension": str(item.get("public_label") or "分项研究"),
-                    "description": str(item.get("summary") or "分项未取得可用材料")[
-                        :300
-                    ],
-                }
+            attempted_dimensions = list(
+                (item.get("coverage") or {}).get("required_dimensions") or []
             )
+            unresolved_attempt = [
+                dimension
+                for dimension in attempted_dimensions
+                if dimension not in covered_set
+            ]
+            if not attempted_dimensions:
+                unresolved_attempt = [str(item.get("public_label") or "分项研究")]
+            for dimension in unresolved_attempt:
+                gaps.append(
+                    {
+                        "dimension": dimension,
+                        "description": str(item.get("summary") or "分项未取得可用材料")[
+                            :300
+                        ],
+                    }
+                )
     passed = bool(facts and coverage["score"] >= 1.0)
     is_usable = bool(usable)
     guide_types = list(
@@ -1840,6 +2080,99 @@ def _deterministic_gate(
     }
 
 
+def _build_chat_followup_assignments(
+    gate: Mapping[str, Any],
+    assignments: Sequence[Mapping[str, Any]],
+    *,
+    wave_no: int,
+    allocation: Any,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Turn only unresolved goal dimensions into bounded follow-up work."""
+
+    missing = normalize_string_list(
+        (gate.get("coverage") or {}).get("missing_dimensions"), limit=8
+    )
+    if not missing or not assignments or limit <= 0:
+        return []
+    groups: list[tuple[Mapping[str, Any], list[str]]] = []
+    for assignment in assignments:
+        owned = [
+            dimension
+            for dimension in missing
+            if dimension in (assignment.get("required_dimensions") or [])
+        ]
+        if owned:
+            groups.append((assignment, owned))
+    if not groups:
+        groups = [(assignments[0], missing)]
+    if len(groups) > limit:
+        merged = list(dict.fromkeys(item for _, items in groups for item in items))
+        groups = [(groups[0][0], merged)]
+    else:
+        groups = groups[:limit]
+
+    followups: list[dict[str, Any]] = []
+    for index, (source, dimensions) in enumerate(groups, 1):
+        base_id = str(source.get("subtask_id") or f"chat-task-{index}")
+        task = dict(source)
+        task["subtask_id"] = f"{base_id}-followup-{wave_no}"
+        task["public_label"] = _public_label(
+            f"补充核验：{'、'.join(dimensions[:2])}", fallback="补充核验"
+        )
+        task["objective"] = (
+            "上一轮尚未达成以下研究目标："
+            + "、".join(dimensions)
+            + "。仅围绕这些缺口补充证据；优先更换数据源、时间区间或检索词，"
+            "并寻找反向证据，不重复上一轮已经充分覆盖的材料。"
+        )[:500]
+        task["required_dimensions"] = list(dimensions)
+        task["target_gap_ids"] = [
+            f"chat-gap-{wave_no - 1}-{index}-{position}"
+            for position, _ in enumerate(dimensions, 1)
+        ]
+        original_budget = (
+            source.get("budget") if isinstance(source.get("budget"), Mapping) else {}
+        )
+        task["budget"] = {
+            "input_tokens": min(
+                96_000,
+                max(
+                    1,
+                    int(
+                        original_budget.get("input_tokens")
+                        or allocation.child.get("input_tokens")
+                        or 1
+                    ),
+                ),
+            ),
+            "output_tokens": min(
+                8_192,
+                max(
+                    1,
+                    int(
+                        original_budget.get("output_tokens")
+                        or allocation.child.get("output_tokens")
+                        or 1
+                    ),
+                ),
+            ),
+            "soft_timeout_sec": float(
+                original_budget.get("soft_timeout_sec")
+                or allocation.child.get("soft_timeout_sec")
+                or ORCHESTRATED_CHILD_SOFT_TIMEOUT_SEC
+            ),
+            "hard_timeout_sec": float(
+                original_budget.get("hard_timeout_sec")
+                or allocation.child.get("hard_timeout_sec")
+                or ORCHESTRATED_CHILD_HARD_TIMEOUT_SEC
+            ),
+        }
+        task["scope_hash"] = assignment_scope_hash(task)
+        followups.append(task)
+    return followups
+
+
 def _report_materials(gate: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [
         {
@@ -1852,6 +2185,50 @@ def _report_materials(gate: Mapping[str, Any]) -> list[dict[str, Any]]:
         }
         for item in gate.get("usable_results") or []
     ]
+
+
+def _chat_subagent_runs(
+    results: Sequence[Mapping[str, Any]],
+    context: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Project chat child results onto the cross-surface SubagentRun contract."""
+
+    parent = read_agent_run_context(context)
+    records: list[dict[str, Any]] = []
+    for index, item in enumerate(results, 1):
+        runtime = (
+            item.get("runtime") if isinstance(item.get("runtime"), Mapping) else {}
+        )
+        tools = [
+            str(name)
+            for fact in item.get("facts") or []
+            if isinstance(fact, Mapping)
+            for name in fact.get("source_tools") or []
+            if str(name)
+        ]
+        records.append(
+            build_subagent_run(
+                parent=parent,
+                child_key=str(item.get("subtask_id") or f"child_{index:02d}"),
+                surface="chat",
+                objective=str(item.get("objective") or ""),
+                status=str(item.get("status") or "failed"),
+                summary=str(item.get("summary") or ""),
+                role="executor",
+                backend="flash",
+                tools=tools,
+                usage=(
+                    item.get("usage")
+                    if isinstance(item.get("usage"), Mapping)
+                    else None
+                ),
+                duration_ms=runtime.get("duration_ms"),
+                output_format="ChildResultContract/v1",
+                boundaries=(item.get("tool_scope") or {}).get("denied_tools") or [],
+                done_when=(item.get("coverage") or {}).get("required_dimensions") or [],
+            )
+        )
+    return records
 
 
 _HARNESS_FAILURE_SUMMARY_RE = re.compile(
@@ -2022,6 +2399,38 @@ def _report_harness_prompt(
     )
 
 
+def _report_repair_prompt(
+    user_prompt: str,
+    gate: Mapping[str, Any],
+    draft: str,
+    *,
+    missing_dimensions: Sequence[str],
+    validation_error: str | None = None,
+) -> str:
+    """Build one bounded, evidence-preserving final-report repair request."""
+
+    repair_contract = {
+        "instruction": "修订整篇终稿，不是追加内部核对清单",
+        "missing_questions": [
+            _public_text(item) for item in missing_dimensions if _public_text(item)
+        ],
+        "validation_problem": _public_text(validation_error),
+        "rules": [
+            "逐项用研究资料中的事实或有边界推断回答 missing_questions",
+            "保留原稿中已有且有证据支持的有效结论、日期、数字和风险边界",
+            "资料仍不足的维度也要给出当前有限判断，并自然说明缺口如何影响结论",
+            "不得暴露维度核对、修订过程、内部编号、工作区或证据定位符",
+            "直接输出完整 Markdown 正文，不要输出说明或 JSON",
+        ],
+        "previous_draft": sanitize_report_body(draft),
+    }
+    return (
+        _report_harness_prompt(user_prompt, gate)
+        + "\n\n终稿质量修订要求：\n"
+        + json.dumps(repair_contract, ensure_ascii=False)
+    )
+
+
 async def _run_report_harness(
     backend_key: str,
     user_prompt: str,
@@ -2039,17 +2448,34 @@ async def _run_report_harness(
     events: list[AgentEvent],
     on_event: EventCallback | None,
 ) -> tuple[str, str, list[str], str | None]:
-    material_prompt = _report_harness_prompt(user_prompt, gate)
-    reservation = budget.reserve(
-        max(
-            1, min(ORCHESTRATED_FINAL_INPUT_RESERVE, len(material_prompt) // 2 + 4_000)
-        ),
-        ORCHESTRATED_FINAL_OUTPUT_RESERVE,
-        final=True,
+    research_decision = (
+        context.get("_research_decision") if isinstance(context, Mapping) else None
     )
-    if reservation is None:
-        return "", "deterministic", [], "报告预留 token 预算不足"
-    response: AgentResult | None = None
+    strict_goal = bool(
+        isinstance(research_decision, Mapping)
+        and research_decision.get("asset_research")
+    )
+    max_attempts = 2 if strict_goal else 1
+    required_dimensions = list(
+        (gate.get("coverage") or {}).get("required_dimensions") or []
+    )
+    material_prompt = _report_harness_prompt(user_prompt, gate)
+    all_tools: list[str] = []
+    audit: list[dict[str, Any]] = []
+    last_valid_answer = ""
+    last_error = "报告 harness 未产出正文"
+
+    def finish(
+        answer: str,
+        method: str,
+        error: str | None,
+    ) -> tuple[str, str, list[str], str | None]:
+        context["_report_harness_audit"] = {
+            "strict_goal": strict_goal,
+            "max_attempts": max_attempts,
+            "attempts": audit,
+        }
+        return answer, method, list(dict.fromkeys(all_tools)), error
 
     def harness_event(ev: AgentEvent) -> None:
         _forward_public_event(
@@ -2059,65 +2485,136 @@ async def _run_report_harness(
             on_event=on_event,
         )
 
-    try:
-        harness_context = dict(context)
-        harness_context.pop("_agent_task", None)
-        response = await run_agent(
-            _summarize_backend(backend_key),
-            user_prompt,
-            role=role or "invest",
-            persona=persona,
-            symbols=symbols,
-            history=history,
-            context=harness_context,
-            max_iter=min(
-                ORCHESTRATED_HARNESS_MAX_ITER,
-                max(1, int(max_iter))
-                if max_iter is not None
-                else ORCHESTRATED_HARNESS_MAX_ITER,
+    for attempt in range(1, max_attempts + 1):
+        reservation = budget.reserve(
+            max(
+                1,
+                min(
+                    ORCHESTRATED_FINAL_INPUT_RESERVE,
+                    len(material_prompt) // 2 + 4_000,
+                ),
             ),
-            max_tokens=ORCHESTRATED_FINAL_OUTPUT_RESERVE,
-            tools_allowlist=[],
-            system_extra=ORCHESTRATED_REPORT_SYSTEM + "\n\n" + material_prompt,
-            on_event=harness_event,
+            ORCHESTRATED_FINAL_OUTPUT_RESERVE,
+            final=True,
         )
-        _add_usage(usage, response.usage)
-        usage_ledger.add(
-            response.usage,
-            stage="harness",
-            model=_summarize_backend(backend_key),
-        )
-        raw_answer = str(response.answer or "").strip()
-        answer = sanitize_report_body(raw_answer)
-        if not answer:
-            return (
-                "",
-                "deterministic",
-                list(response.tool_calls or []),
-                _public_text(response.error, fallback="报告 harness 未产出正文"),
+        if reservation is None:
+            last_error = (
+                "报告修订 token 预算不足" if attempt > 1 else "报告预留 token 预算不足"
             )
-        validation_error = _validate_harness_report(
-            answer,
-            gate,
-            finish_reason=str(response.finish_reason or ""),
-        )
-        if validation_error:
-            return (
-                "",
-                "deterministic",
-                list(response.tool_calls or []),
-                validation_error,
+            if last_valid_answer:
+                return finish(last_valid_answer, "harness_partial", last_error)
+            return finish("", "deterministic", last_error)
+
+        response: AgentResult | None = None
+        try:
+            harness_context = dict(context)
+            harness_context.pop("_agent_task", None)
+            response = await run_agent(
+                _summarize_backend(backend_key),
+                user_prompt,
+                role=role or "invest",
+                persona=persona,
+                symbols=symbols,
+                history=history,
+                context=harness_context,
+                max_iter=min(
+                    ORCHESTRATED_HARNESS_MAX_ITER,
+                    max(1, int(max_iter))
+                    if max_iter is not None
+                    else ORCHESTRATED_HARNESS_MAX_ITER,
+                ),
+                max_tokens=ORCHESTRATED_FINAL_OUTPUT_RESERVE,
+                tools_allowlist=[],
+                system_extra=ORCHESTRATED_REPORT_SYSTEM + "\n\n" + material_prompt,
+                on_event=harness_event,
             )
-        return answer, "harness", list(response.tool_calls or []), None
-    except Exception as exc:  # deterministic summary is the terminal guarantee
-        return (
-            "",
-            "deterministic",
-            [],
-            _public_text(exc, fallback=exc.__class__.__name__),
-        )
-    finally:
-        budget.commit(reservation, response.usage if response is not None else {})
+            _add_usage(usage, response.usage)
+            usage_ledger.add(
+                response.usage,
+                stage="harness_repair" if attempt > 1 else "harness",
+                model=_summarize_backend(backend_key),
+            )
+            all_tools.extend(
+                str(item) for item in response.tool_calls or [] if str(item)
+            )
+            answer = sanitize_report_body(str(response.answer or "").strip())
+            validation_error = (
+                _validate_harness_report(
+                    answer,
+                    gate,
+                    finish_reason=str(response.finish_reason or ""),
+                )
+                if answer
+                else _public_text(response.error, fallback="报告 harness 未产出正文")
+            )
+            dimension_coverage = assess_report_dimension_coverage(
+                answer, required_dimensions
+            )
+            audit.append(
+                {
+                    "attempt": attempt,
+                    "validation_error": validation_error,
+                    "coverage": dimension_coverage,
+                }
+            )
+            if answer and validation_error is None:
+                last_valid_answer = answer
+            missing_dimensions = list(dimension_coverage["missing_dimensions"])
+            goal_complete = not validation_error and not missing_dimensions
+            if not strict_goal and validation_error is None:
+                return finish(answer, "harness", None)
+            if strict_goal and goal_complete:
+                return finish(answer, "harness", None)
+
+            last_error = validation_error or (
+                "终稿仍遗漏目标维度：" + "、".join(missing_dimensions)
+            )
+            remaining = _context_phase_timeout(
+                context,
+                deadline_keys=(
+                    "_final_deadline_monotonic",
+                    "_hard_deadline_monotonic",
+                ),
+            )
+            can_repair = attempt < max_attempts and (
+                remaining is None or remaining >= 8.0
+            )
+            if not can_repair:
+                if last_valid_answer:
+                    return finish(last_valid_answer, "harness_partial", last_error)
+                return finish("", "deterministic", last_error)
+            _emit_orchestrated(
+                events,
+                "thinking",
+                "终稿仍有关键问题未回答，正在基于已有证据补全",
+                label="终稿校验",
+                on_event=on_event,
+            )
+            material_prompt = _report_repair_prompt(
+                user_prompt,
+                gate,
+                answer,
+                missing_dimensions=(missing_dimensions or required_dimensions),
+                validation_error=validation_error,
+            )
+        except Exception as exc:  # deterministic summary is the terminal guarantee
+            last_error = _public_text(exc, fallback=exc.__class__.__name__)
+            audit.append(
+                {
+                    "attempt": attempt,
+                    "validation_error": last_error,
+                    "coverage": assess_report_dimension_coverage(
+                        last_valid_answer, required_dimensions
+                    ),
+                }
+            )
+            if last_valid_answer:
+                return finish(last_valid_answer, "harness_partial", last_error)
+            return finish("", "deterministic", last_error)
+        finally:
+            budget.commit(reservation, response.usage if response is not None else {})
+
+    return finish(last_valid_answer, "harness_partial", last_error)
 
 
 async def _fallback_single_after_planner_failure(
@@ -2171,12 +2668,18 @@ async def _fallback_single_after_planner_failure(
     )
     _add_usage(usage, result.usage)
     usage_ledger.add(result.usage, stage="single_fallback", model=backend_key)
+    asset_goal = bool(
+        isinstance(context.get("_research_decision"), Mapping)
+        and context["_research_decision"].get("asset_research")
+    )
+    partial = bool(asset_goal or result.error or not result.answer)
     summary = {
         "effective_mode": "single",
         "requested_mode": "orchestrated",
         "child_total": 0,
         "child_running": 0,
         "running_children": [],
+        "subagent_runs": [],
         "child_terminal_counts": {
             "success": 0,
             "partial": 0,
@@ -2184,7 +2687,7 @@ async def _fallback_single_after_planner_failure(
             "timeout": 0,
             "cancelled": 0,
         },
-        "partial": bool(result.error or not result.answer),
+        "partial": partial,
         "usage": usage_ledger.snapshot()["total"],
         "planner": {
             "status": "fallback_single",
@@ -2197,7 +2700,11 @@ async def _fallback_single_after_planner_failure(
         events=events,
         usage=usage,
         tool_calls=list(result.tool_calls or []),
-        finish_reason=result.finish_reason or "planner_fallback_single",
+        finish_reason=(
+            "planner_fallback_partial"
+            if partial
+            else (result.finish_reason or "planner_fallback_single")
+        ),
         error=result.error,
     )
 
@@ -2214,9 +2721,21 @@ async def run_orchestrated_chat(
     max_iter: int | None = None,
     on_event: EventCallback | None = None,
 ) -> AgentResult:
-    """M2 explicit path: plan, two all-settled children, gate, report harness."""
+    """Run bounded goal-driven research, gap follow-ups, and report finalization."""
 
     ctx: dict[str, Any] = context if isinstance(context, dict) else {}
+    if read_agent_run_context(ctx) is None:
+        bind_agent_run_context(
+            ctx,
+            AgentRunIdentity.create(
+                run_id=ctx.get("run_id"),
+                parent_run_id=ctx.get("parent_run_id"),
+                surface=AgentSurface.CHAT,
+                mode=AgentExecutionMode.ORCHESTRATED,
+                role=role or "invest",
+                backend=backend_key,
+            ),
+        )
     ctx["_child_complete_events_enabled"] = True
     ctx.setdefault("_cancel_event", threading.Event())
     automation_config = _orchestrated_automation_config(ctx)
@@ -2226,6 +2745,30 @@ async def run_orchestrated_chat(
     events: list[AgentEvent] = []
     usage = _empty_usage()
     usage_ledger = UsageAccumulator()
+    research_decision = (
+        dict(ctx.get("_research_decision"))
+        if isinstance(ctx.get("_research_decision"), Mapping)
+        else {}
+    )
+    initial_child_count = max(
+        1,
+        min(
+            ORCHESTRATED_MAX_CHILDREN,
+            int(
+                research_decision.get("initial_child_count")
+                or ORCHESTRATED_MAX_CHILDREN
+            ),
+        ),
+    )
+    max_waves = max(1, min(3, int(research_decision.get("max_waves") or 2)))
+    raw_followup_children = research_decision.get("max_followup_children")
+    max_followup_children = max(
+        0,
+        min(
+            ORCHESTRATED_MAX_CHILDREN,
+            int(1 if raw_followup_children is None else raw_followup_children),
+        ),
+    )
     budget = TokenBudget(
         ORCHESTRATED_INPUT_BUDGET,
         ORCHESTRATED_OUTPUT_BUDGET,
@@ -2236,7 +2779,7 @@ async def run_orchestrated_chat(
     allocation = allocate_child_budget(
         ORCHESTRATED_INPUT_BUDGET - ORCHESTRATED_PLANNER_INPUT_RESERVE,
         ORCHESTRATED_OUTPUT_BUDGET - ORCHESTRATED_PLANNER_OUTPUT_RESERVE,
-        requested_children=ORCHESTRATED_MAX_CHILDREN,
+        requested_children=initial_child_count,
         max_children=ORCHESTRATED_MAX_CHILDREN,
         parallel_limit=ORCHESTRATED_MAX_CHILDREN,
         final_input_reserve=ORCHESTRATED_FINAL_INPUT_RESERVE,
@@ -2310,6 +2853,7 @@ async def run_orchestrated_chat(
             "child_total": 0,
             "child_running": 0,
             "running_children": [],
+            "subagent_runs": [],
             "child_terminal_counts": gate["terminal_counts"],
             "partial": True,
             "usage": usage_ledger.snapshot()["total"],
@@ -2324,6 +2868,10 @@ async def run_orchestrated_chat(
         )
 
     assignments = list(plan["tasks"])
+    initial_task_count = len(assignments)
+    all_assignments = list(assignments)
+    child_results: list[dict[str, Any]] = []
+    research_rounds: list[dict[str, Any]] = []
     _emit_orchestrated(
         events,
         "thinking",
@@ -2339,29 +2887,72 @@ async def run_orchestrated_chat(
         total=4,
         on_event=on_event,
     )
-    _emit_orchestrated(
-        events,
-        "thinking",
-        f"正在并行研究 {len(assignments)} 个互补分项",
-        label="并行研究",
-        on_event=on_event,
-    )
-    child_results = await asyncio.gather(
-        *[
-            _run_orchestrated_child(
-                assignment,
-                user_prompt,
-                symbols,
-                parent_context=ctx,
-                budget=budget,
-                usage=usage,
-                usage_ledger=usage_ledger,
-                events=events,
-                on_event=on_event,
-            )
-            for assignment in assignments
-        ]
-    )
+    gate: dict[str, Any] = _deterministic_gate(all_assignments, child_results)
+    for wave_no in range(1, max_waves + 1):
+        phase_label = "并行研究" if wave_no == 1 else "缺口补研"
+        _emit_orchestrated(
+            events,
+            "thinking",
+            (
+                f"正在并行研究 {len(assignments)} 个互补分项"
+                if wave_no == 1
+                else f"目标尚未达成，正在补充核验 {len(assignments)} 个证据缺口"
+            ),
+            label=phase_label,
+            on_event=on_event,
+        )
+        wave_results = await asyncio.gather(
+            *[
+                _run_orchestrated_child(
+                    assignment,
+                    user_prompt,
+                    symbols,
+                    parent_context=ctx,
+                    budget=budget,
+                    usage=usage,
+                    usage_ledger=usage_ledger,
+                    events=events,
+                    on_event=on_event,
+                )
+                for assignment in assignments
+            ]
+        )
+        child_results.extend(wave_results)
+        gate = _deterministic_gate(all_assignments, child_results)
+        coverage = gate["coverage"]
+        research_rounds.append(
+            {
+                "wave": wave_no,
+                "task_count": len(assignments),
+                "coverage": dict(coverage),
+                "unresolved_gap_count": len(gate["unresolved_gaps"]),
+                "goal_reached": bool(gate["pass"]),
+            }
+        )
+        _emit_orchestrated(
+            events,
+            "thinking",
+            f"第 {wave_no} 轮核验完成，目标覆盖率 {coverage['score'] * 100:.0f}%",
+            label="核验",
+            on_event=on_event,
+        )
+        if gate["pass"] or wave_no >= max_waves:
+            break
+        remaining = _context_phase_timeout(
+            ctx, deadline_keys=("_hard_deadline_monotonic",)
+        )
+        if budget.snapshot()["overrun"] or (remaining is not None and remaining < 10.0):
+            break
+        assignments = _build_chat_followup_assignments(
+            gate,
+            all_assignments,
+            wave_no=wave_no + 1,
+            allocation=allocation,
+            limit=max_followup_children,
+        )
+        if not assignments:
+            break
+        all_assignments.extend(assignments)
     _emit_orchestrated(
         events,
         "todo_step",
@@ -2370,15 +2961,7 @@ async def run_orchestrated_chat(
         total=4,
         on_event=on_event,
     )
-    gate = _deterministic_gate(assignments, child_results)
     coverage = gate["coverage"]
-    _emit_orchestrated(
-        events,
-        "thinking",
-        f"确定性核验完成，覆盖率 {coverage['score'] * 100:.0f}%",
-        label="核验",
-        on_event=on_event,
-    )
     _emit_orchestrated(
         events,
         "todo_step",
@@ -2428,14 +3011,6 @@ async def run_orchestrated_chat(
         "执行计划已完成",
         on_event=on_event,
     )
-    partial = bool(
-        not gate["pass"]
-        or method != "harness"
-        or gate["terminal_counts"].get("partial")
-        or gate["terminal_counts"].get("failed")
-        or gate["terminal_counts"].get("timeout")
-        or gate["terminal_counts"].get("cancelled")
-    )
     quality = evaluate_report_quality_safely(
         report,
         user_prompt,
@@ -2448,6 +3023,15 @@ async def run_orchestrated_chat(
     report_dimension_coverage = assess_report_dimension_coverage(
         report, coverage["required_dimensions"]
     )
+    report_goal_reached = bool(
+        method == "harness"
+        and float(report_dimension_coverage.get("score") or 0.0) >= 1.0
+    )
+    # Goal attainment, not every speculative child succeeding, decides the
+    # terminal quality. Both accepted evidence and the reader-facing report
+    # must cover the contract before the run may be called complete.
+    goal_reached = bool(gate["pass"] and report_goal_reached)
+    partial = not goal_reached
     quality["report_dimension_coverage"] = report_dimension_coverage
     quality["coverage_alignment"] = {
         "gate_score": float(coverage.get("score") or 0.0),
@@ -2467,17 +3051,24 @@ async def run_orchestrated_chat(
         "child_running": 0,
         "running_children": [],
         "child_terminal_counts": dict(gate["terminal_counts"]),
+        "subagent_runs": _chat_subagent_runs(child_results, ctx),
         "partial": partial,
         "usage": usage_ledger.snapshot()["total"],
         "budget": budget_audit,
-        "planner": {"status": "success", "task_count": len(assignments)},
+        "research_decision": research_decision,
+        "rounds": research_rounds,
+        "planner": {"status": "success", "task_count": initial_task_count},
         "gate": {
             "pass": bool(gate["pass"]),
             "usable": bool(gate["usable"]),
+            "evidence_goal_reached": bool(gate["pass"]),
+            "report_goal_reached": report_goal_reached,
+            "goal_reached": goal_reached,
             "coverage": dict(coverage),
             "unresolved_gap_count": len(gate["unresolved_gaps"]),
         },
         "finalization_method": method,
+        "report_harness": dict(ctx.get("_report_harness_audit") or {}),
         "quality": quality,
     }
     if harness_error:

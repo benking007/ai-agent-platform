@@ -11,13 +11,6 @@ import { ensureTextSegment, removeSegment, serializeSegments, updateTextSegment 
 import { isImeComposing, shouldPlaceCaretOnEditorClick, shouldResetEditableText } from '../lib/composerIme.js';
 import { useTranslation } from '../lib/i18n.js';
 import { shouldOpenMenuUp } from '../lib/menuPlacement.js';
-import {
-  DEFAULT_RESEARCH_MODE_ENABLED,
-  researchModeHintVisible,
-  researchModeSubmitExtras,
-  researchModeToggleClassName,
-  toggleResearchMode,
-} from '../lib/researchMode.js';
 
 // 与 .prompt-editor 的 max-height 保持一致：多行输入撑高的上限
 const PROMPT_MAX_HEIGHT = 220;
@@ -401,23 +394,6 @@ function MoreIcon() {
   );
 }
 
-function ResearchModeToggle({ on, disabled, onToggle, label }) {
-  return (
-    <button
-      type="button"
-      className={researchModeToggleClassName(on)}
-      data-testid="research-mode-toggle"
-      aria-pressed={on}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onToggle}
-    >
-      <span className="research-mode-knob" aria-hidden="true" />
-      <span>{label}</span>
-    </button>
-  );
-}
-
 export default function CommandBar({
   value,
   onChange,
@@ -450,7 +426,6 @@ export default function CommandBar({
   const [attachments, setAttachments] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [attachError, setAttachError] = useState('');
-  const [researchModeOn, setResearchModeOn] = useState(DEFAULT_RESEARCH_MODE_ENABLED);
   const menuRef = useRef(null);
   const imageInputRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -607,11 +582,7 @@ export default function CommandBar({
       name: a.name,
       previewUrl: a.previewUrl,
     }));
-    onSubmit(
-      text || (payload.length ? t('chat.viewAttachment') : ''),
-      payload,
-      researchModeSubmitExtras(researchModeOn),
-    );
+    onSubmit(text || (payload.length ? t('chat.viewAttachment') : ''), payload);
     attachments.forEach((a) => {
       if (a.previewUrl && !payload.some((p) => p.previewUrl === a.previewUrl)) {
         URL.revokeObjectURL(a.previewUrl);
@@ -739,12 +710,6 @@ export default function CommandBar({
                 <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
               </svg>
             </button>
-            <ResearchModeToggle
-              on={researchModeOn}
-              disabled={disabled}
-              label={t('chat.researchMode')}
-              onToggle={() => setResearchModeOn((v) => toggleResearchMode(v))}
-            />
             <div className="command-bar-more-wrap" ref={menuRef}>
               <button
                 type="button"
@@ -814,11 +779,6 @@ export default function CommandBar({
           </div>
         </div>
       </div>
-      {researchModeHintVisible(researchModeOn) ? (
-        <div className="research-mode-hint" data-testid="research-mode-hint">
-          {t('chat.researchModeHint')}
-        </div>
-      ) : null}
     </div>
   );
 }

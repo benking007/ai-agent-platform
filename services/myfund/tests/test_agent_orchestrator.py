@@ -471,16 +471,22 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parsed["research_shadow"], shadow)
         self.assertEqual(parsed["events"], [])
 
-    async def test_chat_job_routes_deep_and_simple(self):
+    async def test_chat_job_adaptively_routes_asset_research_and_quick_lookup(self):
         from app.chat import _run_chat_agent_job
         from app.jobs import JobHandle
 
         tmp = Path(tempfile.mkdtemp(prefix="h2-dispatch-"))
         routed: list[str] = []
 
-        async def fake_deep(*_a, **_k):
-            routed.append("deep")
-            return AgentResult(answer="deep-ok", usage=_usage(), finish_reason="stop")
+        async def fake_orchestrated(*_a, **kwargs):
+            routed.append("orchestrated")
+            kwargs["context"]["_orchestration_summary"] = {
+                "effective_mode": "orchestrated",
+                "partial": False,
+            }
+            return AgentResult(
+                answer="research-ok", usage=_usage(), finish_reason="orchestrated_stop"
+            )
 
         async def fake_agent(*_a, **_k):
             routed.append("single")
@@ -493,7 +499,10 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
             return JobHandle(job_id=name, log_path=log, status_path=status)
 
         with (
-            patch("app.agent_orchestrator.run_deep_research", side_effect=fake_deep),
+            patch(
+                "app.agent_orchestrator.run_orchestrated_chat",
+                side_effect=fake_orchestrated,
+            ),
             patch("app.agent_runtime.run_agent", side_effect=fake_agent),
         ):
             code1 = await _run_chat_agent_job(
@@ -519,13 +528,11 @@ class TestChatDispatch(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(code1.exit_code, 0)
         self.assertEqual(code2.exit_code, 0)
-        self.assertEqual(code1.payload["answer"], "deep-ok")
+        self.assertEqual(code1.payload["answer"], "research-ok")
         self.assertEqual(code2.payload["answer"], "single-ok")
-        self.assertEqual(routed, ["deep", "single"])
-        # M1 is audit-only: the old route remains deep even when the new score
-        # would conservatively recommend single for a one-target depth request.
-        self.assertEqual(code1.payload["research_shadow"]["effective_mode"], "deep_research")
-        self.assertEqual(code1.payload["research_shadow"]["recommended_mode"], "single")
+        self.assertEqual(routed, ["orchestrated", "single"])
+        self.assertEqual(code1.payload["research_shadow"]["effective_mode"], "orchestrated")
+        self.assertEqual(code1.payload["research_shadow"]["recommended_mode"], "orchestrated")
         self.assertEqual(code2.payload["research_shadow"]["effective_mode"], "single")
         self.assertEqual(code2.payload["research_shadow"]["recommended_mode"], "single")
         self.assertFalse(

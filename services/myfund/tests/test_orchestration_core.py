@@ -15,6 +15,7 @@ from app.orchestration_core import (
     build_child_started_event,
     child_complete_events_enabled,
     collect_numeric_tokens,
+    decide_adaptive_research,
     evaluate_research_mode,
     extract_key_findings,
     narrow_tool_scope,
@@ -109,6 +110,46 @@ class SharedContractTests(unittest.TestCase):
 
 
 class ResearchShadowTests(unittest.TestCase):
+    def test_adaptive_policy_scales_asset_research_without_a_user_switch(self) -> None:
+        quick = decide_adaptive_research("查询 510300 最新净值")
+        focused = decide_adaptive_research("分析股票 600519 的估值和主要风险")
+        comprehensive = decide_adaptive_research(
+            "全面分析我的投资组合，穿透持仓并评估相关性、回撤和调整优先级"
+        )
+        task_creation = decide_adaptive_research(
+            "每天分析股票 600519 的估值和风险",
+            context={"task_creation": True},
+        )
+        named_company = decide_adaptive_research("分析贵州茅台的投资价值和风险")
+        cross_asset = decide_adaptive_research("比较黄金与美债的配置价值和风险")
+
+        self.assertEqual(quick.effective_mode.value, "single")
+        self.assertEqual(quick.initial_child_count, 0)
+        self.assertEqual(focused.effective_mode.value, "orchestrated")
+        self.assertEqual(focused.depth.value, "focused")
+        self.assertEqual(focused.initial_child_count, 1)
+        self.assertEqual(focused.max_waves, 2)
+        self.assertTrue(any("估值" in item for item in focused.required_dimensions))
+        self.assertNotIn("quick_lookup_guard:single", focused.reasons)
+        self.assertEqual(comprehensive.depth.value, "comprehensive")
+        self.assertEqual(comprehensive.initial_child_count, 2)
+        self.assertEqual(comprehensive.max_waves, 3)
+        self.assertLessEqual(len(comprehensive.required_dimensions), 5)
+        self.assertTrue(
+            any("相关性" in item for item in comprehensive.required_dimensions)
+        )
+        self.assertEqual(task_creation.effective_mode.value, "single")
+        self.assertIn("task_creation_guard:single", task_creation.reasons)
+        self.assertEqual(named_company.effective_mode.value, "orchestrated")
+        self.assertEqual(named_company.asset_types, ("market",))
+        self.assertTrue(
+            any("估值" in item for item in named_company.required_dimensions)
+        )
+        self.assertEqual(cross_asset.depth.value, "comprehensive")
+        self.assertTrue(
+            any("相关性" in item for item in cross_asset.required_dimensions)
+        )
+
     def test_score_rules_and_threshold(self) -> None:
         mode, score, reasons = evaluate_research_mode("请做完整分析报告", ["510300"])
         self.assertEqual((mode, score), ("orchestrated", 3))

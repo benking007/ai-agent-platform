@@ -20,11 +20,51 @@ from typing import Any, Literal, NotRequired, Protocol, TypedDict
 
 
 class ResearchMode(str, Enum):
-    """Public research-mode vocabulary for the future chat adapter."""
+    """Internal execution route selected by the adaptive research policy."""
 
     AUTO = "auto"
     SINGLE = "single"
     ORCHESTRATED = "orchestrated"
+
+
+class ResearchDepth(str, Enum):
+    """User-goal depth; it controls fan-out and follow-up capacity."""
+
+    QUICK = "quick"
+    FOCUSED = "focused"
+    COMPREHENSIVE = "comprehensive"
+
+
+@dataclass(frozen=True)
+class AdaptiveResearchDecision:
+    """Deterministic route and goal contract consumed by the Agent Harness."""
+
+    effective_mode: ResearchMode
+    depth: ResearchDepth
+    asset_research: bool
+    asset_types: tuple[str, ...]
+    score: int
+    reasons: tuple[str, ...]
+    required_dimensions: tuple[str, ...]
+    initial_child_count: int
+    max_waves: int
+    max_followup_children: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "requested_mode": "adaptive",
+            "effective_mode": self.effective_mode.value,
+            "depth": self.depth.value,
+            "asset_research": self.asset_research,
+            "asset_types": list(self.asset_types),
+            "score": self.score,
+            "reasons": list(self.reasons),
+            "required_dimensions": list(self.required_dimensions),
+            "initial_child_count": self.initial_child_count,
+            "max_waves": self.max_waves,
+            "max_followup_children": self.max_followup_children,
+        }
 
 
 class ChildTerminalStatus(str, Enum):
@@ -872,6 +912,308 @@ def evaluate_research_mode(
     mode = ResearchMode.ORCHESTRATED.value if score >= 3 else ResearchMode.SINGLE.value
     reasons.append(f"threshold:{score}/3:{mode}")
     return mode, score, reasons
+
+
+_ASSET_ANALYSIS_INTENT_RE = re.compile(
+    r"分析|研究|评估|诊断|比较|对比|筛选|配置|复盘|估值|基本面|"
+    r"持仓|组合|策略|建议|机会|风险|相关性|回撤|收益|完整报告|深度报告",
+    re.IGNORECASE,
+)
+_RESEARCH_ACTION_RE = re.compile(
+    r"分析|研究|评估|诊断|比较|对比|筛选|配置|复盘|策略|建议|完整报告|深度报告",
+    re.IGNORECASE,
+)
+_COMPREHENSIVE_RESEARCH_RE = re.compile(
+    r"全面|深度|完整|详实|系统性|多维|多源|交叉|组合|持仓|配置|"
+    r"同业|产业链|上中下游|情景|压力测试|归因|筛选|排名|报告",
+    re.IGNORECASE,
+)
+_FINANCIAL_RESEARCH_CONTEXT_RE = re.compile(
+    r"投资价值|配置价值|投资机会|买入|卖出|加仓|减仓|股价|市值|"
+    r"市盈率|市净率|财报|盈利|分红|股息|净值|收益率|回撤|"
+    r"行业|板块|赛道|资产|证券",
+    re.IGNORECASE,
+)
+_ASSET_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "portfolio",
+        re.compile(r"投资组合|资产组合|持仓组合|我的持仓|自选基金|资产配置"),
+    ),
+    (
+        "gold",
+        re.compile(r"黄金|金价|贵金属|伦敦金|现货金|积存金|Au99", re.IGNORECASE),
+    ),
+    (
+        "bond",
+        re.compile(
+            r"债券|债市|国债|美债|信用债|可转债|转债|固收|收益率曲线|信用利差",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "macro",
+        re.compile(
+            r"宏观|经济周期|GDP|CPI|PPI|PMI|社融|货币政策|财政政策|美联储",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "fund",
+        re.compile(
+            r"基金|ETF|LOF|场内基金|(?<![0-9])(?:1[568][0-9]{4}|5[0-9]{5})(?![0-9])",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "stock",
+        re.compile(
+            r"个股|股票|A股|港股|美股|上市公司|"
+            r"(?<![0-9])(?:0|2|3|6|8|9)[0-9]{4,5}(?![0-9])|"
+            r"\$[A-Za-z]{1,5}\b|(?:NASDAQ|NYSE|AMEX):[A-Za-z]{1,5}\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_ASSET_GOAL_DIMENSIONS: dict[str, tuple[str, ...]] = {
+    "market": (
+        "研究对象范围、市场表现与数据口径",
+        "基本面、供需、政策与核心驱动因素",
+        "估值或相对价值、比较基准与市场预期",
+        "资金、事件、相关性与反向证据",
+        "主要风险、结论失效条件与可执行观察点",
+    ),
+    "stock": (
+        "当前价格、趋势与关键交易数据（注明时间和口径）",
+        "核心基本面、盈利质量与驱动因素",
+        "估值水平、比较基准与隐含预期",
+        "资金、事件催化与反向证据",
+        "主要风险、结论失效条件与可执行观察点",
+    ),
+    "fund": (
+        "净值、收益、回撤与波动表现（注明区间和基准）",
+        "持仓结构、行业风格与集中度变化",
+        "基金经理、策略稳定性与规模流动性",
+        "同类比较、组合相关性与替代选择",
+        "主要风险、适配条件与可执行观察点",
+    ),
+    "gold": (
+        "金价趋势、波动与关键时间区间",
+        "实际利率、美元与流动性驱动",
+        "供需、央行购金与资金流证据",
+        "情景分析、反向证据与敏感变量",
+        "主要风险、配置条件与可执行观察点",
+    ),
+    "bond": (
+        "收益率、利差、久期与关键时间区间",
+        "货币、财政、通胀与增长驱动",
+        "信用质量、流动性与供需结构",
+        "情景分析、反向证据与敏感变量",
+        "主要风险、配置条件与可执行观察点",
+    ),
+    "macro": (
+        "增长、通胀、就业与信用周期证据",
+        "货币政策、财政政策与流动性变化",
+        "不同资产的传导机制与市场定价",
+        "基准、乐观、悲观情景及反向证据",
+        "主要风险、结论失效条件与后续观察点",
+    ),
+    "portfolio": (
+        "组合范围、资产权重与数据口径",
+        "收益、回撤、波动与风险贡献",
+        "持仓穿透、集中度、相关性与重复暴露",
+        "情景压力、流动性与反向证据",
+        "调整优先级、适用条件与后续观察点",
+    ),
+}
+
+_EXPLICIT_DIMENSION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"估值|市盈率|市净率|PE|PB|投资价值|配置价值", re.IGNORECASE),
+        "估值水平、比较基准与隐含预期",
+    ),
+    (
+        re.compile(r"财务|盈利|营收|利润|现金流|ROE", re.IGNORECASE),
+        "核心基本面、盈利质量与驱动因素",
+    ),
+    (
+        re.compile(r"资金流|流入|流出|北向|南向|情绪", re.IGNORECASE),
+        "资金、事件催化与反向证据",
+    ),
+    (
+        re.compile(r"公告|新闻|事件|催化|研报", re.IGNORECASE),
+        "事件催化、证据时效与潜在影响",
+    ),
+    (
+        re.compile(r"回撤|波动|夏普|收益", re.IGNORECASE),
+        "收益、回撤与波动表现（注明区间和基准）",
+    ),
+    (
+        re.compile(r"持仓|行业|风格|集中度", re.IGNORECASE),
+        "持仓结构、行业风格与集中度变化",
+    ),
+    (
+        re.compile(r"相关性|重叠|重复暴露|分散", re.IGNORECASE),
+        "相关性、重复暴露与分散效果",
+    ),
+)
+
+_DIMENSION_FAMILY_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"估值|比较基准|相对价值|隐含预期|市场预期",
+        r"基本面|盈利质量|财务|核心驱动",
+        r"资金|事件|催化|反向证据",
+        r"收益|回撤|波动",
+        r"持仓|行业风格|集中度",
+        r"相关性|重复暴露|分散",
+    )
+)
+
+
+def _dimensions_semantically_overlap(left: str, right: str) -> bool:
+    return any(
+        pattern.search(left) and pattern.search(right)
+        for pattern in _DIMENSION_FAMILY_PATTERNS
+    )
+
+
+def detect_asset_types(
+    request_text: str, symbols: Sequence[str] | None = None
+) -> tuple[str, ...]:
+    """Classify only types that materially affect a research goal contract."""
+
+    text = " ".join(str(request_text or "").split())
+    detected = [name for name, pattern in _ASSET_TYPE_PATTERNS if pattern.search(text)]
+    if symbols and not detected:
+        normalized = [
+            str(item).strip().upper() for item in symbols if str(item).strip()
+        ]
+        if normalized:
+            detected.append(
+                "fund"
+                if all(re.match(r"^(?:1[568]|5)\d{3,4}", item) for item in normalized)
+                else "stock"
+            )
+    if (
+        not detected
+        and _RESEARCH_ACTION_RE.search(text)
+        and _FINANCIAL_RESEARCH_CONTEXT_RE.search(text)
+    ):
+        # Named companies, sectors, or assets often arrive without a ticker or
+        # an explicit word such as “股票”. The planner may refine the guide
+        # type later; the Harness still needs to recognize the research goal.
+        detected.append("market")
+    return tuple(dict.fromkeys(detected))
+
+
+def asset_research_dimensions(
+    request_text: str,
+    *,
+    depth: ResearchDepth | str,
+    asset_types: Sequence[str],
+    limit: int = 8,
+) -> tuple[str, ...]:
+    """Compile stable questions that make goal attainment measurable."""
+
+    normalized_depth = ResearchDepth(depth)
+    types = tuple(dict.fromkeys(str(item) for item in asset_types if str(item)))
+    if not types:
+        return ()
+    cross_asset = len(types) > 1 and bool(_COMPARE_RE.search(str(request_text or "")))
+    primary = (
+        "portfolio" if "portfolio" in types else ("market" if cross_asset else types[0])
+    )
+    baseline = list(_ASSET_GOAL_DIMENSIONS.get(primary, ()))
+    if normalized_depth is ResearchDepth.FOCUSED:
+        baseline = (
+            [baseline[0], baseline[1], baseline[-1]] if len(baseline) >= 3 else baseline
+        )
+    explicit = [
+        dimension
+        for pattern, dimension in _EXPLICIT_DIMENSION_RULES
+        if pattern.search(str(request_text or ""))
+    ]
+    # A user emphasis may add a missing dimension, but must not duplicate a
+    # richer type-specific baseline under slightly different wording.
+    additions = [
+        dimension
+        for dimension in explicit
+        if not any(
+            _dimensions_semantically_overlap(dimension, baseline_dimension)
+            for baseline_dimension in baseline
+        )
+    ]
+    return tuple(dict.fromkeys([*additions, *baseline]))[: max(1, int(limit))]
+
+
+def decide_adaptive_research(
+    request_text: str,
+    symbols: Sequence[str] | None = None,
+    context: Mapping[str, Any] | None = None,
+) -> AdaptiveResearchDecision:
+    """Choose fan-out from the goal, never from a user-facing mode switch."""
+
+    text = " ".join(str(request_text or "").split())
+    recommended, score, base_reasons = evaluate_research_mode(text, symbols, context)
+    asset_types = detect_asset_types(text, symbols)
+    analysis_intent = bool(_ASSET_ANALYSIS_INTENT_RE.search(text))
+    task_creation = bool(
+        context.get("task_creation") if isinstance(context, Mapping) else False
+    )
+    quick = (
+        bool(_QUICK_LOOKUP_RE.search(text))
+        and not bool(_COMPREHENSIVE_RESEARCH_RE.search(text))
+        and not bool(_RESEARCH_ACTION_RE.search(text))
+    )
+    asset_research = bool(
+        asset_types and analysis_intent and not quick and not task_creation
+    )
+    reasons = list(base_reasons)
+    if task_creation:
+        reasons.append("task_creation_guard:single")
+
+    if quick or task_creation or not asset_research:
+        reasons.append("adaptive_goal:quick_or_non_asset_single")
+        return AdaptiveResearchDecision(
+            effective_mode=ResearchMode.SINGLE,
+            depth=ResearchDepth.QUICK,
+            asset_research=False,
+            asset_types=asset_types,
+            score=score,
+            reasons=tuple(reasons),
+            required_dimensions=(),
+            initial_child_count=0,
+            max_waves=1,
+            max_followup_children=0,
+        )
+
+    comprehensive = bool(
+        recommended == ResearchMode.ORCHESTRATED.value
+        or _COMPREHENSIVE_RESEARCH_RE.search(text)
+        or _target_count(text, symbols, context) >= 2
+    )
+    # The legacy evaluator deliberately treated terms such as ``估值`` as a
+    # possible point lookup. Once the adaptive classifier establishes an
+    # asset-analysis goal, that guard is no longer the effective decision and
+    # must not leave contradictory telemetry behind.
+    reasons = [reason for reason in reasons if reason != "quick_lookup_guard:single"]
+    depth = ResearchDepth.COMPREHENSIVE if comprehensive else ResearchDepth.FOCUSED
+    reasons.append(f"adaptive_asset_research:{depth.value}")
+    return AdaptiveResearchDecision(
+        effective_mode=ResearchMode.ORCHESTRATED,
+        depth=depth,
+        asset_research=True,
+        asset_types=asset_types,
+        score=score,
+        reasons=tuple(reasons),
+        required_dimensions=asset_research_dimensions(
+            text, depth=depth, asset_types=asset_types
+        ),
+        initial_child_count=2 if comprehensive else 1,
+        max_waves=3 if comprehensive else 2,
+        max_followup_children=1,
+    )
 
 
 class ChildStartedEvent(TypedDict):

@@ -24,10 +24,10 @@ describe('chat request payload', () => {
     assert.deepEqual(buildChatPayload({ message: '普通消息', auto_meta: null }), { message: '普通消息' });
   });
 
-  it('passes only supported explicit research modes', () => {
+  it('strips legacy research modes because routing belongs to the Harness', () => {
     assert.deepEqual(
       buildChatPayload({ message: '对比两只 ETF', research_mode: 'orchestrated' }),
-      { message: '对比两只 ETF', research_mode: 'orchestrated' },
+      { message: '对比两只 ETF' },
     );
     assert.deepEqual(
       buildChatPayload({ message: '查行情', research_mode: 'unknown' }),

@@ -205,7 +205,9 @@ class OrchestratorTests(unittest.TestCase):
                 self.assertNotIn("明确标注为", prompt)
         self.assertIn("qualitative_fact", AUTOMATION_CHILD_SYSTEM_PROMPT)
         self.assertIn("inference", AUTOMATION_CHILD_SYSTEM_PROMPT)
-        self.assertIn("confidence 对 inference 表示判断置信度", AUTOMATION_CHILD_SYSTEM_PROMPT)
+        self.assertIn(
+            "confidence 对 inference 表示判断置信度", AUTOMATION_CHILD_SYSTEM_PROMPT
+        )
         self.assertIn("反模式", AUTOMATION_PARENT_SYNTHESIS_PROMPT)
 
     def test_task_draft_drives_completion_plan_and_report_contract(self):
@@ -293,6 +295,51 @@ class OrchestratorTests(unittest.TestCase):
             "任务自定义章节及顺序：核心结论 → 关键依据 → 推断及置信度 → 缺口与下一观察点",
             direct_instructions,
         )
+
+    def test_generic_asset_task_goal_is_expanded_before_automation_planning(self):
+        prompt = json.dumps(
+            {
+                "schema_version": 1,
+                "contract": "TaskDraft",
+                "objective": {"value": "分析股票 600519 的估值和主要风险"},
+                "dimensions": {
+                    "required": [
+                        {
+                            "question": "关于『分析股票 600519』，当前证据支持的核心结论是什么？",
+                            "source": "inferred",
+                        }
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        )
+
+        required = _compile_required_dimensions({}, {}, prompt)
+
+        self.assertGreaterEqual(len(required), 3)
+        self.assertTrue(any("估值" in item for item in required))
+        self.assertTrue(any("风险" in item for item in required))
+
+        named_asset_prompt = json.dumps(
+            {
+                "schema_version": 1,
+                "contract": "TaskDraft",
+                "objective": {"value": "分析贵州茅台"},
+                "universe": {"symbols": {"value": ["600519"]}},
+                "dimensions": {
+                    "required": [
+                        {
+                            "question": "当前证据支持的核心结论是什么？",
+                            "source": "inferred",
+                        }
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        )
+        named_required = _compile_required_dimensions({}, {}, named_asset_prompt)
+        self.assertGreaterEqual(len(named_required), 3)
+        self.assertTrue(any("风险" in item for item in named_required))
 
     def test_output_contract_custom_template_wins_and_default_is_shape_free(self):
         custom = {
@@ -592,19 +639,21 @@ class OrchestratorTests(unittest.TestCase):
         self.assertNotIn("raw_output", synthesis_prompt)
         self.assertNotIn("checkpoint", synthesis_prompt)
         self.assertEqual(out["orchestration"]["finalization_method"], "harness_llm")
+        subagent_runs = out["orchestration"]["subagent_runs"]
+        self.assertEqual(len(subagent_runs), 2)
+        self.assertTrue(all(item["status"] == "completed" for item in subagent_runs))
+        self.assertTrue(all(item["parent_run_id"] == "run-1" for item in subagent_runs))
         quality = json.loads(
-            (
-                self.root / "derived" / "orchestration" / "report_quality.json"
-            ).read_text(encoding="utf-8")
+            (self.root / "derived" / "orchestration" / "report_quality.json").read_text(
+                encoding="utf-8"
+            )
         )
         finalization = json.loads(
-            (
-                self.root / "derived" / "orchestration" / "finalization.json"
-            ).read_text(encoding="utf-8")
+            (self.root / "derived" / "orchestration" / "finalization.json").read_text(
+                encoding="utf-8"
+            )
         )
-        manifest = json.loads(
-            (self.root / "manifest.json").read_text(encoding="utf-8")
-        )
+        manifest = json.loads((self.root / "manifest.json").read_text(encoding="utf-8"))
         self.assertIsInstance(quality["quality_score"], int)
         self.assertTrue(quality["advisory_only"])
         self.assertEqual(quality["evaluation_context"], "full")
@@ -681,10 +730,7 @@ class OrchestratorTests(unittest.TestCase):
             covered=["政策事实", "产业链判断"],
         )
         evidence = (
-            Path(result["_child_root"])
-            / "derived"
-            / "tool_outputs"
-            / "quote.json"
+            Path(result["_child_root"]) / "derived" / "tool_outputs" / "quote.json"
         )
         evidence.write_text(
             json.dumps({"data": {"event": "监管规则正式生效"}}, ensure_ascii=False),

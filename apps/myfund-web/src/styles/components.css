@@ -718,87 +718,6 @@ html[data-theme='dark'] .logo-domain {
   flex-shrink: 0;
 }
 
-.research-mode-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px 0 6px;
-  border: none;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text-muted) 14%, var(--card-bg));
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  flex-shrink: 1;
-  min-width: 0;
-  white-space: nowrap;
-}
-
-.research-mode-toggle > span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.research-mode-toggle:hover:not(:disabled) {
-  background: var(--border);
-  color: var(--text-main);
-}
-
-.research-mode-toggle.is-on {
-  background: var(--primary);
-  color: var(--on-primary);
-}
-
-.research-mode-toggle.is-on:hover:not(:disabled) {
-  background: var(--primary-hover);
-  color: var(--on-primary);
-}
-
-.research-mode-toggle:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.research-mode-knob {
-  width: 18px;
-  height: 10px;
-  border-radius: 999px;
-  background: currentColor;
-  opacity: 0.35;
-  position: relative;
-  flex-shrink: 0;
-}
-
-.research-mode-knob::after {
-  content: '';
-  position: absolute;
-  top: 1px;
-  left: 1px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--card-bg);
-}
-
-.research-mode-toggle.is-on .research-mode-knob {
-  opacity: 1;
-  background: var(--on-primary);
-}
-
-.research-mode-toggle.is-on .research-mode-knob::after {
-  left: 9px;
-  background: var(--primary);
-}
-
-.research-mode-hint {
-  font-size: 12px;
-  color: var(--text-muted);
-  padding: 0 4px;
-}
-
 .command-bar-plus,
 .command-bar-more {
   color: var(--text-muted);
@@ -2982,11 +2901,6 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
     width: 32px;
     height: 32px;
   }
-  .research-mode-toggle {
-    max-width: 88px;
-    height: 28px;
-    padding: 0 7px 0 5px;
-  }
   .command-bar-model {
     max-width: 82px;
   }
@@ -3003,9 +2917,6 @@ html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
   .command-bar-actions,
   .command-bar-hero .command-bar-actions {
     padding-inline: 6px;
-  }
-  .research-mode-toggle {
-    max-width: 76px;
   }
   .command-bar-model {
     max-width: 64px;
@@ -4191,4 +4102,3 @@ body.sidebar-drawer-open {
 @media (prefers-reduced-motion: reduce) {
   .route-loading-spinner { animation: none; }
 }
-
