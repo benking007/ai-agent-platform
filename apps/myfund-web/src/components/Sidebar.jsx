@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation, useNavigate, useSearchParams } from 'react-
 import {
   authApi,
   chatApi,
+  getToken,
   notifySessionsChanged,
   readCachedUser,
   resolveAvatarImageSrc,
