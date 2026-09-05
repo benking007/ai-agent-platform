@@ -414,6 +414,9 @@ def _build_body(
         body["max_tokens"] = max_tokens
     if tools is not None:
         body["tools"] = tools
+    resolved_role = (role or "").strip().lower() or infer_role_from_messages(messages)
+    if canonicalize_role(resolved_role or "invest") == "creator" and not tools:
+        body.setdefault("response_format", {"type": "json_object"})
     if _is_glm(row) and "max_tokens" in body:
         configured_max = _as_int(body["max_tokens"])
         if configured_max is None:

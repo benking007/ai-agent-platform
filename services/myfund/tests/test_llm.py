@@ -151,6 +151,19 @@ class TestBuildBody(unittest.TestCase):
                 max_tokens=None,
             )
 
+    def test_creator_enables_json_object_response_format(self):
+        body = llm._build_body(
+            _row(extra_config="{}"),
+            [{"role": "user", "content": "build task"}],
+            stream=False,
+            tools=None,
+            temperature=None,
+            max_tokens=None,
+            role="creator",
+        )
+
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+
 
 class TestUnify(unittest.TestCase):
     def test_extracts_usage_and_aliases(self):

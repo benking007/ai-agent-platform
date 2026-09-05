@@ -658,7 +658,12 @@ def invoke_agent(
     role_raw = str(role).strip() if role else ""
     role_key = canonicalize_role(role_raw or "invest")
     engine_config = get_automation_config()
-    backend_key = resolve_automation_backend(backend, engine_config)
+    requested_backend = str(backend or "").strip()
+    backend_key = (
+        "pro"
+        if role_key == "creator" and requested_backend in {"", "auto"}
+        else resolve_automation_backend(backend, engine_config)
+    )
     # executor 写完整分析报告，输出上限走 model 表 max_tokens（admin 可配）
     max_tokens = None
     # 旧 timeout_sec/max_iter/emit 参数只保留签名兼容。自动化 Agent 预算只有

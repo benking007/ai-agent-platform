@@ -955,7 +955,7 @@ class AutomationApiTests(unittest.TestCase):
             self.assertNotIn("ask_user", allow)
             invoke_agent("need", backend="auto", role="creator")
             self.assertEqual(captured[-1]["role"], "creator")
-            self.assertEqual(captured[-1]["backend"], "flash")
+            self.assertEqual(captured[-1]["backend"], "pro")
             invoke_agent(
                 "emit",
                 role="executor",
