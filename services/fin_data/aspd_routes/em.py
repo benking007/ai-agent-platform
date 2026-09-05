@@ -51,6 +51,7 @@ MONEYFLOW_DAILY_URL = "https://push2his.eastmoney.com/api/qt/stock/fflow/dayklin
 # 3 次渐进式重试可大幅提高成功率
 _MF_RETRY_COUNT = 3
 _MF_RETRY_BASE_DELAY = 2.0  # 秒，按指数退避：2s / 4s / 8s
+_MF_QUICK_TIMEOUT = 1.5
 
 
 def _retry_em_json(url: str, params: dict, headers: dict, timeout: float, source: str) -> Any:
@@ -299,8 +300,12 @@ def aspd_moneyflow_minute(
 def aspd_moneyflow_daily120(
     code: str | None = Query(None, description="A 股代码 6 位数字"),
     symbol: str | None = Query(None, description="code 的兼容别名"),
+    quick: bool = Query(
+        False,
+        description="单次短超时且禁用 Tushare 兜底，供有严格延迟预算的内部聚合调用",
+    ),
 ):
-    """个股日级资金流（3 次重试降低偶发 503）。"""
+    """个股日级资金流；quick 模式为聚合层提供有界延迟。"""
     ok = first_valid_code(code, symbol)
     if not ok:
         return bad_code_response()
@@ -313,17 +318,34 @@ def aspd_moneyflow_daily120(
         "lmt": "120",
     }
     try:
-        data = _retry_em_json(
-            MONEYFLOW_DAILY_URL,
-            params=params,
-            headers={
-                "Referer": "https://quote.eastmoney.com/",
-                "Origin": "https://quote.eastmoney.com",
-            },
-            timeout=20,
-            source="eastmoney.push2his.fflow",
-        )
+        headers = {
+            "Referer": "https://quote.eastmoney.com/",
+            "Origin": "https://quote.eastmoney.com",
+        }
+        if quick is True:
+            data = em_get_json(
+                MONEYFLOW_DAILY_URL,
+                params=params,
+                headers=headers,
+                timeout=_MF_QUICK_TIMEOUT,
+            )
+        else:
+            data = _retry_em_json(
+                MONEYFLOW_DAILY_URL,
+                params=params,
+                headers=headers,
+                timeout=20,
+                source="eastmoney.push2his.fflow",
+            )
     except EmHttpError as e:
+        if quick is True:
+            log.warning(
+                "aspd.moneyflow.daily120.quick_failed code=%s err=%s status=%s",
+                code, e, e.status_code,
+            )
+            return service_unavailable(
+                str(e), source="eastmoney.push2his.fflow", url=e.url
+            )
         # 东财 push2his.fflow 对本机 IP 风控（502/断连），退避无效 → 切 Tushare moneyflow 兜底
         log.warning(
             "aspd.moneyflow.daily120.upstream_failed code=%s err=%s status=%s → tushare fallback",

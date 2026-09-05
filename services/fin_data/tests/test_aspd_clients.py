@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -125,6 +126,65 @@ def test_research_reports_accepts_symbol_alias(monkeypatch):
     resp = aspd_research_reports(symbol="000001", max_pages=1)
     assert resp["code"] == "000001"
     assert resp["total"] == 1
+
+
+def test_moneyflow_daily120_quick_mode_skips_retry_and_tushare(monkeypatch):
+    """Dossier quick mode must fail fast without consuming the Tushare fallback."""
+    from aspd_routes import em as em_routes
+    from clients.aspd_em_client import EmHttpError
+
+    def fail_once(*_args, **kwargs):
+        assert kwargs["timeout"] == em_routes._MF_QUICK_TIMEOUT
+        raise EmHttpError("simulated timeout", url=em_routes.MONEYFLOW_DAILY_URL)
+
+    monkeypatch.setattr(em_routes, "em_get_json", fail_once)
+    monkeypatch.setattr(
+        em_routes,
+        "_retry_em_json",
+        lambda *_args, **_kwargs: pytest.fail("quick mode must not retry"),
+    )
+    monkeypatch.setattr(
+        em_routes,
+        "_tushare_moneyflow_daily",
+        lambda *_args, **_kwargs: pytest.fail("quick mode must not call Tushare"),
+    )
+
+    response = em_routes.aspd_moneyflow_daily120(code="000001", quick=True)
+    body = json.loads(response.body)
+
+    assert response.status_code == 503
+    assert body["error"] == "upstream_unavailable"
+    assert body["source"] == "eastmoney.push2his.fflow"
+
+
+def test_moneyflow_daily120_default_mode_keeps_existing_fallback(monkeypatch):
+    """The new quick option must not change behavior for existing callers."""
+    from aspd_routes import em as em_routes
+    from clients.aspd_em_client import EmHttpError
+
+    def fail_with_retry(*_args, **_kwargs):
+        raise EmHttpError("simulated failure", url=em_routes.MONEYFLOW_DAILY_URL)
+
+    monkeypatch.setattr(
+        em_routes,
+        "_retry_em_json",
+        fail_with_retry,
+    )
+    monkeypatch.setattr(
+        em_routes,
+        "_tushare_moneyflow_daily",
+        lambda *_args, **_kwargs: [{"time": "2026-09-04", "main_net": 1.0}],
+    )
+    monkeypatch.setattr(
+        em_routes,
+        "em_get_json",
+        lambda *_args, **_kwargs: pytest.fail("default mode must use retry helper"),
+    )
+
+    result = em_routes.aspd_moneyflow_daily120(code="000001", quick=False)
+
+    assert result["fallback_source"] == "tushare"
+    assert result["records"][0]["main_net"] == 1.0
 
 
 # ─── aspd_mootdx_client._with_client ─────────────────────────────────────────

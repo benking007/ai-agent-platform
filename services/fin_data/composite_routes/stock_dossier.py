@@ -20,9 +20,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
+import time
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
@@ -40,6 +43,28 @@ PRESETS = {
     "trading":       ["quote", "fundamentals", "moneyflow_5d", "research"],
     "full":          sorted(VALID_FIELDS),
 }
+
+MONEYFLOW_FIELD_TIMEOUT = 2.25
+MONEYFLOW_CACHE_TTL = 120.0
+MONEYFLOW_CACHE_MAXSIZE = 512
+_moneyflow_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _moneyflow_failure(
+    error: str,
+    detail: str,
+    *,
+    status_code: int | None = None,
+) -> dict[str, Any]:
+    """Represent unavailable data explicitly so callers never infer a real zero."""
+    return {
+        "error": error,
+        "detail": detail,
+        "source": "aspd/moneyflow/daily120",
+        "status_code": status_code,
+        "available": False,
+        "zero_filled": False,
+    }
 
 
 def _ts_code(code: str) -> str:
@@ -124,15 +149,55 @@ async def _fetch_fundamentals(code: str) -> dict[str, Any]:
 
 
 async def _fetch_moneyflow_5d(code: str) -> dict[str, Any]:
-    data = await fetch_json("/api/v1/aspd/moneyflow/daily120", {"code": code})
+    now = time.monotonic()
+    cached = _moneyflow_cache.get(code)
+    if cached is not None:
+        expires_at, payload = cached
+        if expires_at > now:
+            result = dict(payload)
+            result["_cache"] = {"hit": True, "ttl_seconds": MONEYFLOW_CACHE_TTL}
+            return result
+        _moneyflow_cache.pop(code, None)
+
+    try:
+        data = await asyncio.wait_for(
+            fetch_json(
+                "/api/v1/aspd/moneyflow/daily120",
+                {"code": code, "quick": "true"},
+            ),
+            timeout=MONEYFLOW_FIELD_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        return _moneyflow_failure(
+            "upstream_timeout",
+            (
+                "aspd/moneyflow/daily120 quick request exceeded "
+                f"{MONEYFLOW_FIELD_TIMEOUT}s; values were not zero-filled"
+            ),
+            status_code=504,
+        )
+    except httpx.HTTPStatusError as exc:
+        detail = str(exc)
+        try:
+            body = exc.response.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict):
+            detail = str(body.get("detail") or body.get("error") or detail)
+        return _moneyflow_failure(
+            "upstream_unavailable",
+            detail[:300],
+            status_code=exc.response.status_code,
+        )
     records = (data or {}).get("records") or []
     if not records:
-        return {"error": "no_records", "source": "aspd/moneyflow/daily120"}
-    last5 = records[-5:]
+        return _moneyflow_failure("no_records", "upstream returned no records")
+    last5 = sorted(records, key=lambda row: str(row.get("time") or ""))[-5:]
     main_sum = sum(r.get("main_net", 0) for r in last5)
     super_sum = sum(r.get("super_net", 0) for r in last5)
     large_sum = sum(r.get("large_net", 0) for r in last5)
-    return {
+    result = {
+        "available": True,
         "days": len(last5),
         "date_range": f"{last5[0]['time']} ~ {last5[-1]['time']}",
         "main_net_5d_yuan": round(main_sum, 2),
@@ -145,6 +210,15 @@ async def _fetch_moneyflow_5d(code: str) -> dict[str, Any]:
         ],
         "_source": "aspd/moneyflow/daily120 (东财 push2his)",
     }
+    # Only successful payloads are cached: failures must stay visible in failed_fields.
+    expired = [key for key, (deadline, _) in _moneyflow_cache.items() if deadline <= now]
+    for key in expired:
+        _moneyflow_cache.pop(key, None)
+    if len(_moneyflow_cache) >= MONEYFLOW_CACHE_MAXSIZE:
+        _moneyflow_cache.pop(next(iter(_moneyflow_cache)))
+    _moneyflow_cache[code] = (now + MONEYFLOW_CACHE_TTL, dict(result))
+    result["_cache"] = {"hit": False, "ttl_seconds": MONEYFLOW_CACHE_TTL}
+    return result
 
 
 async def _fetch_shareholders(code: str) -> dict[str, Any]:
