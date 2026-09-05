@@ -56,7 +56,10 @@ from .db import (
 )
 from .jobs import JobOutcome, publish_job_progress
 from .orchestration_core import (
+    AdaptiveResearchDecision,
     decide_adaptive_research,
+    detect_explicit_research_depth,
+    retarget_research_decision,
     summarize_child_card_events,
 )
 from .points import get_balance, normalize_usage
@@ -563,6 +566,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     shadow_request_text: Optional[str] = None,
     gate_config: ChatGateConfig | None = None,
     session_key: Optional[str] = None,
+    research_decision: AdaptiveResearchDecision | None = None,
 ) -> JobOutcome:
     from .agent_orchestrator import (
         run_deep_research,
@@ -592,9 +596,10 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         AgentExecutionMode.ORCHESTRATED.value: AgentExecutionMode.ORCHESTRATED,
     }
     execution_mode = forced_modes.get(resolved_mode, AgentExecutionMode.ADAPTIVE)
-    route_decision = decide_adaptive_research(
+    route_decision = research_decision or decide_adaptive_research(
         prompt, symbols, {"task_creation": auto_task}
     )
+    research_decision_payload = route_decision.as_dict()
     if execution_mode is AgentExecutionMode.ADAPTIVE:
         effective_mode = route_decision.effective_mode.value
         requested_mode = AgentExecutionMode.ADAPTIVE.value
@@ -617,8 +622,10 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                     **run_identity.as_dict(),
                     "mode": effective_mode,
                     "requested_mode": requested_mode,
+                    "research_depth": route_decision.depth.value,
                     "status": "running",
-                }
+                },
+                "research_decision": research_decision_payload,
             },
         )
     except Exception:
@@ -635,8 +642,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         "score": shadow_decision.score,
         "reasons": list(shadow_decision.reasons),
         "effective_mode": effective_mode,
-        "depth": shadow_decision.depth.value,
-        "asset_research": shadow_decision.asset_research,
+        "depth": route_decision.depth.value,
+        "asset_research": route_decision.asset_research,
     }
     shadow_event = {
         "kind": "research_shadow",
@@ -878,10 +885,12 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
             "tool_calls": attempted_tools,
             "finish_reason": finish_reason,
             "research_shadow": research_shadow,
+            "research_decision": research_decision_payload,
             "agent_run": {
                 **run_identity.as_dict(),
                 "mode": effective_mode,
                 "requested_mode": requested_mode,
+                "research_depth": route_decision.depth.value,
                 "status": "partial",
             },
         }
@@ -900,10 +909,12 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         "tool_calls": result.tool_calls,
         "finish_reason": result.finish_reason,
         "research_shadow": research_shadow,
+        "research_decision": research_decision_payload,
         "agent_run": {
             **run_identity.as_dict(),
             "mode": effective_mode,
             "requested_mode": requested_mode,
+            "research_depth": route_decision.depth.value,
             "status": (
                 "partial"
                 if orchestration_summary and orchestration_summary.get("partial")
@@ -939,6 +950,7 @@ def start_chat_job(
     auto_meta: Optional[dict] = None,
     auto_task: bool = False,
     shadow_request_text: Optional[str] = None,
+    research_decision: AdaptiveResearchDecision | None = None,
 ) -> dict:
     """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。"""
     from .jobs import (
@@ -984,6 +996,7 @@ def start_chat_job(
                     shadow_request_text=shadow_request_text,
                     gate_config=gate_config,
                     session_key=session_key,
+                    research_decision=research_decision,
                 )
             except Exception as exc:  # terminal answer is mandatory
                 logger.exception("chat job boundary degraded job=%s", handle.job_id)
@@ -994,9 +1007,12 @@ def start_chat_job(
                     "deep_research": AgentExecutionMode.DEEP_RESEARCH,
                     "orchestrated": AgentExecutionMode.ORCHESTRATED,
                 }.get(forced)
+                boundary_decision = research_decision or decide_adaptive_research(
+                    message, symbols, {"task_creation": auto_task}
+                )
                 if boundary_mode is None:
                     boundary_mode = AgentExecutionMode(
-                        decide_adaptive_research(message, symbols).effective_mode.value
+                        boundary_decision.effective_mode.value
                     )
                 boundary_identity = AgentRunIdentity.create(
                     run_id=handle.job_id,
@@ -1036,8 +1052,10 @@ def start_chat_job(
                     "events": list(handle.events),
                     "tool_calls": [],
                     "finish_reason": "boundary_partial",
+                    "research_decision": boundary_decision.as_dict(),
                     "agent_run": {
                         **boundary_identity.as_dict(),
+                        "research_depth": boundary_decision.depth.value,
                         "status": "partial",
                     },
                 }
@@ -1138,6 +1156,7 @@ def _insert_chat_message(  # pylint: disable=too-many-arguments,too-many-positio
     job_id: Optional[str] = None,
     user_id: Optional[int] = None,
     orchestration: Optional[dict] = None,
+    research_decision: Optional[dict] = None,
 ) -> None:
     """只写 SessionStore jsonl；MySQL chat_message 仅存量回退，不再 INSERT。"""
     sid = session_uuid or _lookup_session_uuid(conn, session_id)
@@ -1152,6 +1171,7 @@ def _insert_chat_message(  # pylint: disable=too-many-arguments,too-many-positio
             job_id=job_id,
             user_id=user_id,
             orchestration=orchestration,
+            research_decision=research_decision,
         )
     except (OSError, TypeError, ValueError):
         logger.exception("session_store append failed session=%s", sid)
@@ -1409,24 +1429,123 @@ def _read_status_json_error(job_id: str) -> Optional[str]:
     return None
 
 
+def _decode_research_decision(value: Any) -> Optional[dict[str, Any]]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(value, dict):
+        return None
+    depth = str(value.get("depth") or "")
+    if depth not in {"quick", "focused", "comprehensive"}:
+        return None
+    if value.get("asset_research") is not True:
+        return None
+    return dict(value)
+
+
+def _research_decision_from_payload(value: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(value, dict):
+        return _decode_research_decision(value)
+    candidates = [
+        value.get("research_context"),
+        value.get("research_decision"),
+        (value.get("orchestration") or {}).get("research_decision")
+        if isinstance(value.get("orchestration"), dict)
+        else None,
+        value.get("research_shadow"),
+        value,
+    ]
+    for candidate in candidates:
+        decoded = _decode_research_decision(candidate)
+        if decoded is not None:
+            return decoded
+    return None
+
+
+def _load_previous_research_decision(
+    last_job: dict[str, Any], session_uuid: Optional[str]
+) -> Optional[dict[str, Any]]:
+    """Read the latest durable decision with rolling fallbacks for old runs."""
+
+    decision = _research_decision_from_payload(last_job)
+    if decision is not None:
+        return decision
+    job_id = str(last_job.get("job_id") or "")
+    if job_id:
+        from .jobs import JobError, _read_status_file
+
+        try:
+            status_payload = _read_status_file(job_id)
+        except (JobError, OSError, TypeError, ValueError):
+            status_payload = None
+        decision = _research_decision_from_payload(status_payload)
+        if decision is not None:
+            return decision
+    stored = _session_store_messages(session_uuid, include_events=True)
+    for record in reversed(stored or []):
+        if record.get("role") != "assistant":
+            continue
+        if job_id and record.get("job_id") not in (None, job_id):
+            continue
+        decision = _research_decision_from_payload(record)
+        if decision is not None:
+            return decision
+    if job_id:
+        log_path = _resolve_log_path(job_id)
+        try:
+            with open(log_path, "r", encoding="utf-8") as handle:
+                parsed = _extract_payload_from_log(handle.read())
+        except OSError:
+            parsed = None
+        decision = _research_decision_from_payload(parsed)
+        if decision is not None:
+            return decision
+    return None
+
+
 def _resolve_session_mode(
-    conn, session_uuid: Optional[str], user_message: str
-) -> tuple[str, str]:
-    """Keep continuation evidence, while routing every new turn adaptively."""
+    conn,
+    session_uuid: Optional[str],
+    user_message: str,
+    *,
+    routing_message: Optional[str] = None,
+    symbols: Optional[List[str]] = None,
+    auto_task: bool = False,
+) -> tuple[str, str, AdaptiveResearchDecision]:
+    """Keep continuation evidence and bind the adaptive decision for this turn."""
 
     last = get_latest_chat_job(conn, session_uuid) if session_uuid else None
-    if last and _is_continue_message(user_message):
+    is_continuation = _is_continue_message(user_message)
+    extra = ""
+    if last and is_continuation:
         err = (last.get("error") or "") if last.get("error") else None
         if not err:
             err = _read_status_json_error(str(last.get("job_id") or ""))
-        extra = ""
         if err:
             extra += f"\n\n【续投】上次未完成原因：{err}"
         ev_text = _load_continue_events_text(session_uuid) if session_uuid else ""
         if ev_text:
             extra += f"\n\n【上次事件摘要】\n{ev_text}"
-        return AgentExecutionMode.ADAPTIVE.value, extra
-    return AgentExecutionMode.ADAPTIVE.value, ""
+    current = decide_adaptive_research(
+        routing_message if routing_message is not None else user_message,
+        symbols,
+        {"task_creation": auto_task},
+    )
+    if auto_task or is_automation_intent(user_message) or last is None:
+        return AgentExecutionMode.ADAPTIVE.value, extra, current
+    explicit_depth = detect_explicit_research_depth(user_message)
+    if not is_continuation and explicit_depth is None:
+        return AgentExecutionMode.ADAPTIVE.value, extra, current
+    previous = _load_previous_research_decision(last, session_uuid)
+    if previous is None:
+        return AgentExecutionMode.ADAPTIVE.value, extra, current
+    selected_depth = explicit_depth or previous.get("depth")
+    inherited = retarget_research_decision(
+        previous, selected_depth, explicit=explicit_depth is not None
+    )
+    return AgentExecutionMode.ADAPTIVE.value, extra, inherited or current
 
 
 def _load_session_history(
@@ -1594,8 +1713,13 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     session_key = f"myfund-{session_uuid or session_pk}"
     prompt_message = _with_automations_context(user["id"], stored_message)
     with get_conn() as conn:
-        chat_mode, mode_extra = _resolve_session_mode(
-            conn, session_uuid, stored_message
+        chat_mode, mode_extra, research_decision = _resolve_session_mode(
+            conn,
+            session_uuid,
+            stored_message,
+            routing_message=prompt_message,
+            symbols=body.symbols,
+            auto_task=auto_task,
         )
     if mode_extra:
         prompt_message = f"{prompt_message}{mode_extra}"
@@ -1627,6 +1751,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
         "mode": chat_mode,
         "auto_task": auto_task,
         "shadow_request_text": stored_message,
+        "research_decision": research_decision,
     }
     if body.auto_meta is not None:
         diagnosis_kwargs["auto_meta"] = body.auto_meta
@@ -1650,6 +1775,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
             result.get("model") or chat_model,
             chat_mode,
             user_id=user["id"],
+            research_decision=research_decision.as_dict(),
         )
         _insert_chat_message(
             conn,
@@ -1778,6 +1904,7 @@ async def chat_job_status(
     finish_reason = None
     tool_calls = []
     research_shadow = None
+    research_decision = None
     orchestration = None
     agent_run = (
         dict(meta.get("agent_run")) if isinstance(meta.get("agent_run"), dict) else None
@@ -1789,6 +1916,11 @@ async def chat_job_status(
     if status == "running" and isinstance(meta.get("events"), list):
         # 当前进程内任务直接返回 JobHandle 中的结构化事件；日志不是实时协议。
         research_shadow = _research_shadow_from_events(meta["events"])
+        research_decision = (
+            dict(meta["research_decision"])
+            if isinstance(meta.get("research_decision"), dict)
+            else None
+        )
         events = _compact_activity_events(meta["events"])
     elif structured_terminal:
         answer = meta.get("answer") if isinstance(meta.get("answer"), str) else None
@@ -1811,6 +1943,11 @@ async def chat_job_status(
             meta.get("tool_calls") if isinstance(meta.get("tool_calls"), list) else []
         )
         research_shadow = _normalize_research_shadow(meta.get("research_shadow"))
+        research_decision = (
+            dict(meta["research_decision"])
+            if isinstance(meta.get("research_decision"), dict)
+            else None
+        )
         orchestration = (
             dict(meta.get("orchestration"))
             if isinstance(meta.get("orchestration"), dict)
@@ -1839,6 +1976,7 @@ async def chat_job_status(
             finish_reason = parsed.get("finish_reason")
             tool_calls = parsed.get("tool_calls") or []
             research_shadow = parsed.get("research_shadow")
+            research_decision = parsed.get("research_decision")
             orchestration = parsed.get("orchestration")
             agent_run = parsed.get("agent_run")
         except OSError:
@@ -1970,6 +2108,7 @@ async def chat_job_status(
             events,
             job_id=job_id,
             orchestration=orchestration,
+            research_decision=research_decision,
         )
     if status in ("done", "failed", "stopped"):
         with get_conn() as conn:
@@ -2003,6 +2142,8 @@ async def chat_job_status(
         payload["model"] = job_model
     if research_shadow:
         payload["research_shadow"] = research_shadow
+    if research_decision:
+        payload["research_decision"] = research_decision
     if orchestration:
         payload["orchestration"] = orchestration
     if agent_run:
@@ -2579,6 +2720,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
     finish_reason = None
     tool_calls = []
     research_shadow = None
+    research_decision = None
     orchestration = None
     agent_run = None
     for line in (log_text or "").splitlines():
@@ -2612,6 +2754,8 @@ def _extract_payload_from_log(log_text: str) -> dict:
             terminal_shadow = _normalize_research_shadow(obj.get("research_shadow"))
             if terminal_shadow:
                 research_shadow = terminal_shadow
+            if isinstance(obj.get("research_decision"), dict):
+                research_decision = dict(obj["research_decision"])
             if isinstance(obj.get("orchestration"), dict):
                 orchestration = dict(obj["orchestration"])
             if isinstance(obj.get("agent_run"), dict):
@@ -2628,6 +2772,7 @@ def _extract_payload_from_log(log_text: str) -> dict:
         "finish_reason": finish_reason,
         "tool_calls": tool_calls,
         "research_shadow": research_shadow,
+        "research_decision": research_decision,
         "orchestration": orchestration,
         "agent_run": agent_run,
     }
@@ -3138,6 +3283,7 @@ def _persist_assistant_if_needed(
     events,
     job_id: Optional[str] = None,
     orchestration: Optional[dict] = None,
+    research_decision: Optional[dict] = None,
 ) -> None:
     """终态时写入一条助理消息；同一 session 已有相同内容则跳过。"""
     if not content and not events:
@@ -3179,6 +3325,7 @@ def _persist_assistant_if_needed(
                 session_uuid=sid,
                 job_id=job_id,
                 orchestration=orchestration,
+                research_decision=research_decision,
             )
             try:
                 _ensure_chat_session_columns(conn)

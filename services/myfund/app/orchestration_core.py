@@ -928,6 +928,28 @@ _COMPREHENSIVE_RESEARCH_RE = re.compile(
     r"同业|产业链|上中下游|情景|压力测试|归因|筛选|排名|报告",
     re.IGNORECASE,
 )
+_EXPLICIT_RESEARCH_DEPTH_PATTERNS: tuple[tuple[ResearchDepth, re.Pattern[str]], ...] = (
+    (
+        ResearchDepth.QUICK,
+        re.compile(
+            r"简答|(?:简单|简短|简要|精简)(?:点|些|地)?(?:回答|回复|分析|说明)?|"
+            r"快速(?:答|回答|回复|分析|说)|速答",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        ResearchDepth.FOCUSED,
+        re.compile(r"重点(?:分析|看|回答)|聚焦(?:分析)?|专项分析", re.IGNORECASE),
+    ),
+    (
+        ResearchDepth.COMPREHENSIVE,
+        re.compile(
+            r"深入(?:分析|研究|评估)?|深度(?:分析|研究|评估)?|"
+            r"全面(?:分析|研究|评估)?|完整(?:分析|研究|评估)",
+            re.IGNORECASE,
+        ),
+    ),
+)
 _FINANCIAL_RESEARCH_CONTEXT_RE = re.compile(
     r"投资价值|配置价值|投资机会|买入|卖出|加仓|减仓|股价|市值|"
     r"市盈率|市净率|财报|盈利|分红|股息|净值|收益率|回撤|"
@@ -1145,6 +1167,108 @@ def asset_research_dimensions(
         )
     ]
     return tuple(dict.fromkeys([*additions, *baseline]))[: max(1, int(limit))]
+
+
+def detect_explicit_research_depth(request_text: str) -> ResearchDepth | None:
+    """Return the user's last explicit depth instruction, if any.
+
+    Depth language is deliberately small and deterministic.  Considering the
+    last match makes corrections such as ``不要深入，简单回答`` resolve to the
+    final instruction without asking a classifier to infer conversation state.
+    """
+
+    matches: list[tuple[int, int, ResearchDepth]] = []
+    text = str(request_text or "")
+    for depth, pattern in _EXPLICIT_RESEARCH_DEPTH_PATTERNS:
+        matches.extend(
+            (match.start(), match.end(), depth) for match in pattern.finditer(text)
+        )
+    if not matches:
+        return None
+    return max(matches, key=lambda item: (item[0], item[1]))[2]
+
+
+def retarget_research_decision(
+    previous: AdaptiveResearchDecision | Mapping[str, Any],
+    depth: ResearchDepth | str,
+    *,
+    explicit: bool,
+) -> AdaptiveResearchDecision | None:
+    """Reuse a prior research goal while changing only its execution depth.
+
+    Returning ``None`` for a non-research predecessor is the guard that keeps a
+    normal chat continuation on the ordinary adaptive classifier.
+    """
+
+    payload = (
+        previous.as_dict()
+        if isinstance(previous, AdaptiveResearchDecision)
+        else previous
+    )
+    if not isinstance(payload, Mapping) or payload.get("asset_research") is not True:
+        return None
+    try:
+        selected_depth = ResearchDepth(depth)
+    except (TypeError, ValueError):
+        return None
+
+    raw_types = payload.get("asset_types")
+    asset_types = (
+        tuple(dict.fromkeys(str(item) for item in raw_types if str(item).strip()))
+        if isinstance(raw_types, Sequence) and not isinstance(raw_types, (str, bytes))
+        else ()
+    )
+    if not asset_types:
+        asset_types = ("market",)
+    raw_dimensions = payload.get("required_dimensions")
+    prior_dimensions = (
+        tuple(
+            dict.fromkeys(
+                str(item)
+                for item in raw_dimensions
+                if isinstance(item, str) and item.strip()
+            )
+        )
+        if isinstance(raw_dimensions, Sequence)
+        and not isinstance(raw_dimensions, (str, bytes))
+        else ()
+    )
+    baseline = asset_research_dimensions(
+        "", depth=selected_depth, asset_types=asset_types, limit=8
+    )
+    required_dimensions = tuple(dict.fromkeys([*prior_dimensions, *baseline]))[:8]
+    raw_reasons = payload.get("reasons")
+    reasons = (
+        [str(item)[:120] for item in raw_reasons if str(item).strip()]
+        if isinstance(raw_reasons, Sequence)
+        and not isinstance(raw_reasons, (str, bytes))
+        else []
+    )
+    reason_kind = "override" if explicit else "inherited"
+    reasons.append(f"continuation_depth_{reason_kind}:{selected_depth.value}")
+    try:
+        score = max(0, int(payload.get("score") or 0))
+    except (TypeError, ValueError, OverflowError):
+        score = 0
+    orchestrated = selected_depth is not ResearchDepth.QUICK
+    return AdaptiveResearchDecision(
+        effective_mode=(
+            ResearchMode.ORCHESTRATED if orchestrated else ResearchMode.SINGLE
+        ),
+        depth=selected_depth,
+        asset_research=True,
+        asset_types=asset_types,
+        score=score,
+        reasons=tuple(dict.fromkeys(reasons)),
+        required_dimensions=required_dimensions,
+        initial_child_count=(2 if selected_depth is ResearchDepth.COMPREHENSIVE else 1)
+        if orchestrated
+        else 0,
+        max_waves=(3 if selected_depth is ResearchDepth.COMPREHENSIVE else 2)
+        if orchestrated
+        else 1,
+        max_followup_children=1 if orchestrated else 0,
+    )
 
 
 def decide_adaptive_research(

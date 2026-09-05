@@ -63,6 +63,24 @@ class SessionStoreTests(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertEqual(json.loads(lines[0])["type"], "session")
 
+    def test_research_decision_roundtrip_is_additive(self) -> None:
+        decision = {
+            "depth": "focused",
+            "asset_research": True,
+            "effective_mode": "orchestrated",
+        }
+        self.store.append_message(
+            SID,
+            "assistant",
+            "研究完成",
+            research_decision=decision,
+        )
+
+        rows = self.store.read_messages(SID, include_events=True)
+
+        assert rows is not None
+        self.assertEqual(rows[-1]["research_decision"], decision)
+
     def test_read_missing_file_returns_none(self) -> None:
         """jsonl 不存在时返回 None，供 MySQL 兜底。"""
         missing = "99999999-9999-4999-8999-999999999999"
@@ -196,6 +214,8 @@ class ChatJobMigrateTests(unittest.TestCase):
                 "prompt",
                 "model",
                 "mode",
+                "research_depth",
+                "research_context",
                 "status",
                 "result",
                 "error",

@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """存储层：建表 + 连接工具。默认 MySQL，DB_ENGINE=sqlite 可回滚。"""
+
+import json
 import logging
 import os
 import sqlite3
@@ -486,6 +488,8 @@ CREATE TABLE IF NOT EXISTS chat_job (
     prompt       TEXT,
     model        TEXT,
     mode         TEXT,
+    research_depth TEXT,
+    research_context TEXT,
     status       TEXT NOT NULL DEFAULT 'running',
     result       TEXT,
     error        TEXT,
@@ -1829,6 +1833,8 @@ CREATE TABLE IF NOT EXISTS chat_job (
     prompt       TEXT,
     model        TEXT,
     mode         TEXT,
+    research_depth TEXT,
+    research_context TEXT,
     status       TEXT NOT NULL DEFAULT 'running',
     result       TEXT,
     error        TEXT,
@@ -1892,6 +1898,22 @@ def ensure_chat_job_table(conn) -> None:
                     )
             else:
                 conn.execute("ALTER TABLE chat_job ADD COLUMN heartbeat_at TEXT")
+        if "research_depth" not in cols:
+            if _is_mysql_conn(conn):
+                if config.MYFUND_DB_NAME in _TEST_DB_NAMES:
+                    conn.execute(
+                        "ALTER TABLE chat_job ADD COLUMN research_depth VARCHAR(16) NULL"
+                    )
+            else:
+                conn.execute("ALTER TABLE chat_job ADD COLUMN research_depth TEXT")
+        if "research_context" not in cols:
+            if _is_mysql_conn(conn):
+                if config.MYFUND_DB_NAME in _TEST_DB_NAMES:
+                    conn.execute(
+                        "ALTER TABLE chat_job ADD COLUMN research_context MEDIUMTEXT NULL"
+                    )
+            else:
+                conn.execute("ALTER TABLE chat_job ADD COLUMN research_context TEXT")
         return
     if _is_mysql_conn(conn):
         conn.execute(CHAT_JOB_MYSQL_DDL)
@@ -1916,21 +1938,59 @@ def insert_chat_job(  # pylint: disable=too-many-arguments,too-many-positional-a
     model: Optional[str] = None,
     mode: Optional[str] = None,
     user_id: Optional[int] = None,
+    research_decision: Optional[dict[str, Any]] = None,
 ) -> None:
     """写入一条投递。session_id 为 session_uuid。"""
     ensure_chat_job_table(conn)
     uid = int(user_id) if user_id is not None else None
+    decision = research_decision if isinstance(research_decision, dict) else None
+    depth = str((decision or {}).get("depth") or "")
+    if depth not in {"quick", "focused", "comprehensive"}:
+        depth = ""
+    research_context = (
+        json.dumps(decision, ensure_ascii=False, separators=(",", ":"))
+        if decision is not None
+        else None
+    )
+    columns = table_columns(conn, "chat_job")
+    insert_names = ["session_id", "job_id", "user_id", "prompt", "model", "mode"]
+    insert_values: list[Any] = [
+        str(session_id_uuid),
+        str(job_id),
+        uid,
+        prompt,
+        model,
+        mode,
+    ]
+    update_clauses = [
+        "session_id = ?",
+        "user_id = COALESCE(?, user_id)",
+        "prompt = ?",
+        "model = ?",
+        "mode = ?",
+    ]
+    update_values: list[Any] = [str(session_id_uuid), uid, prompt, model, mode]
+    if "research_depth" in columns:
+        insert_names.append("research_depth")
+        insert_values.append(depth or None)
+        update_clauses.append("research_depth = ?")
+        update_values.append(depth or None)
+    if "research_context" in columns:
+        insert_names.append("research_context")
+        insert_values.append(research_context)
+        update_clauses.append("research_context = ?")
+        update_values.append(research_context)
     try:
         conn.execute(
-            "INSERT INTO chat_job (session_id, job_id, user_id, prompt, model, mode, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'running')",
-            (str(session_id_uuid), str(job_id), uid, prompt, model, mode),
+            f"INSERT INTO chat_job ({', '.join(insert_names)}, status) "
+            f"VALUES ({', '.join('?' for _ in insert_names)}, 'running')",
+            tuple(insert_values),
         )
     except IntegrityError:
         conn.execute(
-            "UPDATE chat_job SET session_id = ?, user_id = COALESCE(?, user_id), "
-            "prompt = ?, model = ?, mode = ?, status = 'running' WHERE job_id = ?",
-            (str(session_id_uuid), uid, prompt, model, mode, str(job_id)),
+            f"UPDATE chat_job SET {', '.join(update_clauses)}, status = 'running' "
+            "WHERE job_id = ?",
+            (*update_values, str(job_id)),
         )
 
 

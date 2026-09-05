@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS chat_job (
     prompt        TEXT,
     model         VARCHAR(32),
     mode          VARCHAR(16),
+    research_depth VARCHAR(16) NULL,
+    research_context MEDIUMTEXT NULL,
     status        VARCHAR(16) NOT NULL DEFAULT 'running',
     result        MEDIUMTEXT NULL,
     error         TEXT NULL,

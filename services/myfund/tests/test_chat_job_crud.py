@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 # pylint: disable=duplicate-code
 """chat_job CRUD：insert / finish / get / 最近一条 mode。"""
+
 from __future__ import annotations
 
+import json
 import sqlite3
 import unittest
 import uuid
@@ -61,6 +63,32 @@ class ChatJobCrudTests(unittest.TestCase):
         assert latest is not None
         self.assertEqual(latest["job_id"], "job-new")
         self.assertEqual(latest["mode"], "deep_research")
+
+    def test_research_decision_roundtrip_is_additive(self) -> None:
+        """新列持久化完整决策，旧 mode 字段仍保持 adaptive。"""
+        sid = str(uuid.uuid4())
+        decision = {
+            "depth": "comprehensive",
+            "asset_research": True,
+            "effective_mode": "orchestrated",
+            "asset_types": ["stock"],
+        }
+        insert_chat_job(
+            self.conn,
+            sid,
+            "job-research",
+            "全面分析 600519",
+            "flash",
+            "adaptive",
+            research_decision=decision,
+        )
+
+        row = get_chat_job(self.conn, "job-research")
+
+        assert row is not None
+        self.assertEqual(row["mode"], "adaptive")
+        self.assertEqual(row["research_depth"], "comprehensive")
+        self.assertEqual(json.loads(row["research_context"]), decision)
 
     def test_rebuild_int_session_id_to_varchar(self) -> None:
         """旧 INTEGER session_id 表被 DROP + CREATE。"""
