@@ -14,6 +14,8 @@ from unittest.mock import patch
 from app.agent_orchestrator import (
     ORCHESTRATED_PLANNER_SYSTEM,
     ORCHESTRATED_REPORT_SYSTEM,
+    _assess_child_result,
+    _assess_original_request_coverage,
     _child_research_prompt,
     _child_result_contract,
     _deterministic_orchestrated_report,
@@ -1027,6 +1029,98 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
             report, self._gate(), finish_reason="orchestrated_partial"
         )
         self.assertIn("仅返回过程文本", error)
+
+    def test_execution_statistics_are_not_substantive_child_findings(self):
+        answer = json.dumps(
+            {
+                "schema_version": 1,
+                "coverage": {
+                    "covered_dimensions": ["均线信号"],
+                    "missing_dimensions": [],
+                },
+                "summary": "执行统计已完成。",
+                "claims": [
+                    {
+                        "dimension": "均线信号",
+                        "kind": "research_finding",
+                        "statement": "执行统计：已使用 6 个工具，总耗时 20 秒。",
+                    }
+                ],
+                "gaps": [],
+            },
+            ensure_ascii=False,
+        )
+        result = AgentResult(
+            answer=answer,
+            tool_calls=["stock_daily"],
+            finish_reason="stop",
+        )
+
+        status, confidence, data_status = _assess_child_result(result)
+        contract = _child_result_contract(
+            {
+                "subtask_id": "chat-task-1",
+                "public_label": "均线核验",
+                "objective": "核验均线信号",
+                "required_dimensions": ["均线信号"],
+            },
+            result,
+            status=status,
+            elapsed_ms=20_000,
+            data_status=data_status,
+        )
+
+        self.assertEqual(status, "partial")
+        self.assertEqual(confidence, "low")
+        self.assertIn("insufficient_findings", data_status["reason_codes"])
+        self.assertEqual(contract["facts"], [])
+        self.assertEqual(contract["coverage"]["score"], 0.0)
+
+    def test_rule_report_must_answer_target_signal_stop_and_action(self):
+        user_prompt = "恒生电子 600570，按 MA20/MA60 金叉死叉+止损给结论"
+        generic = "# 恒生电子研究结论\n\n600570 已完成数据查询。目前存在风险，建议谨慎。"
+
+        error = _validate_harness_report(
+            generic,
+            self._gate(),
+            user_prompt=user_prompt,
+        )
+        coverage = _assess_original_request_coverage(generic, user_prompt)
+
+        self.assertIn("未回答用户原始问题", error)
+        self.assertFalse(coverage["complete"])
+        self.assertEqual(
+            coverage["missing_signals"],
+            [
+                "金叉/死叉或均线交叉状态",
+                "止损/止盈或触发条件",
+                "买卖或持有结论",
+            ],
+        )
+
+        answered = (
+            "# 操作结论\n\n恒生电子（600570）当前 MA20 低于 MA60，处于死叉状态；"
+            "建议观望，不买入。若后续介入，止损设置在 42.50 元。"
+        )
+        self.assertIsNone(
+            _validate_harness_report(
+                answered,
+                self._gate(),
+                user_prompt=user_prompt,
+            )
+        )
+
+    def test_rule_report_with_unresolved_signal_stays_partial(self):
+        user_prompt = "恒生电子 600570，按 MA20/MA60 金叉死叉+止损给结论"
+        unresolved = (
+            "# 结论\n\n恒生电子（600570）目前无法判断金叉死叉，"
+            "也不能给出止损位或买入结论。"
+        )
+
+        coverage = _assess_original_request_coverage(unresolved, user_prompt)
+
+        self.assertFalse(coverage["complete"])
+        self.assertEqual(len(coverage["missing_signals"]), 3)
 
     def test_writer_prompt_requests_one_natural_gap_sentence(self):
         prompt = (

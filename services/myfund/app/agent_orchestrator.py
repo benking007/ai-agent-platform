@@ -444,6 +444,37 @@ _FINANCIAL_METRIC_RE = re.compile(
     r"(?P<unit>%|亿元|亿份|万元|万份|元|点|倍|bps?)(?![A-Za-z])",
     re.IGNORECASE,
 )
+_CHILD_OPERATIONAL_TEXT_RE = re.compile(
+    r"工具(?:调用|执行|使用)|调用(?:了)?\s*\d*\s*(?:个|次)?工具|"
+    r"使用(?:了)?\s*\d*\s*(?:个|次)?工具|执行(?:情况|统计|完成)|"
+    r"运行(?:情况|统计|耗时|时长)|(?:总|执行)?耗时|"
+    r"(?:input|output|cached)?_?tokens?|查询(?:次数|完成|成功)",
+    re.IGNORECASE,
+)
+_CHILD_RESULT_SIGNAL_RE = re.compile(
+    r"价格|收盘|开盘|涨跌|成交|净值|收益|回撤|波动|估值|市盈率|市净率|"
+    r"盈利|营收|利润|现金流|资金流|持仓|份额|规模|风险|"
+    r"上升|下降|增加|减少|高于|低于|金叉|死叉|上穿|下穿|止损|"
+    r"建议|结论|表明|显示|意味着|失效",
+    re.IGNORECASE,
+)
+_CHILD_GENERIC_COMPLETION_RE = re.compile(
+    r"(?:本次|本轮|该)?(?:分项|子任务|研究|分析|数据|查询)?\s*"
+    r"(?:已)?(?:执行|研究|分析|查询|获取)?\s*(?:完成|成功|结束)[。.!！]?",
+    re.IGNORECASE,
+)
+
+
+def _is_substantive_child_finding(value: Any) -> bool:
+    text = strip_unparsed_tool_call_xml(_public_text(value)).strip()
+    if not text:
+        return False
+    compact = re.sub(r"[\s#>*_`\-:：，,；;。.!！]", "", text)
+    if len(compact) < 4 or _CHILD_GENERIC_COMPLETION_RE.fullmatch(text.strip()):
+        return False
+    if _CHILD_OPERATIONAL_TEXT_RE.search(text):
+        return bool(_CHILD_RESULT_SIGNAL_RE.search(text))
+    return True
 
 
 def _child_diagnostic_text(
@@ -493,6 +524,10 @@ def _assess_child_result(
         )
     )
     diagnostic_text = _child_diagnostic_text(result, error)
+    _, substantive_claims, _, _ = _child_material_contract(
+        answer, result.tool_calls if result is not None else []
+    )
+    has_substantive_findings = bool(substantive_claims)
     reasons = [
         (code, message)
         for code, pattern, message in _CHILD_DATA_FAILURE_RULES
@@ -506,6 +541,11 @@ def _assess_child_result(
         reasons.insert(0, ("execution_error", error_text[:160] or "分项执行失败"))
     elif reasons:
         status = "partial"
+    elif not has_substantive_findings:
+        status = "partial"
+        reasons.append(
+            ("insufficient_findings", "分项为空或仅返回执行统计，未形成实质研究结论")
+        )
     elif status_hint == "partial" or error_text or not answer:
         status = "partial"
         reasons.append(
@@ -595,9 +635,17 @@ def _emit_child_complete_card(
     material, claims, _, _ = _child_material_contract(
         answer, result.tool_calls if result is not None else []
     )
-    findings = [str(item.get("statement") or "") for item in claims]
+    findings = [
+        str(item.get("statement") or "")
+        for item in claims
+        if _is_substantive_child_finding(item.get("statement"))
+    ]
     if not findings:
-        findings = extract_key_findings(material)
+        findings = [
+            item
+            for item in extract_key_findings(material)
+            if _is_substantive_child_finding(item)
+        ]
     confidence = confidence_override or assessed_confidence
     safe_data_status = dict(data_status or assessed_data_status)
     evidence_note = (
@@ -1136,6 +1184,7 @@ def _child_material_contract(
                 "source_tools": safe_tools,
             }
             for finding in extract_key_findings(summary)
+            if _is_substantive_child_finding(finding)
         ]
         return summary, claims, [], False
 
@@ -1145,7 +1194,7 @@ def _child_material_contract(
         if not isinstance(raw_claim, Mapping):
             continue
         statement = _public_text(raw_claim.get("statement"))[:1_000]
-        if not statement:
+        if not statement or not _is_substantive_child_finding(statement):
             continue
         kind = str(raw_claim.get("kind") or "").strip().lower()
         if kind == "inference":
@@ -2347,9 +2396,112 @@ _HARNESS_FAILURE_SUMMARY_RE = re.compile(
 _CONCLUSIVE_ANALYSIS_RE = re.compile(
     r"结论|判断|风险|建议|表明|显示|意味着|因此|优先|变化|上升|下降|增加|减少|"
     r"升高|降低|高于|低于|集中|相关|重叠|暴露|分散|回撤|"
+    r"金叉|死叉|上穿|下穿|止损|买入|卖出|持有|观望|"
     r"conclusion|risk|recommend|increase|decrease|higher|lower",
     re.IGNORECASE,
 )
+_REPORT_TARGET_CODE_RE = re.compile(
+    r"(?<!\d)\d{5,6}(?:\.(?:SH|SZ|HK))?(?!\d)|"
+    r"\$[A-Za-z]{1,5}\b|(?:NASDAQ|NYSE|AMEX):[A-Za-z]{1,5}\b",
+    re.IGNORECASE,
+)
+_RULE_CROSSOVER_REQUEST_RE = re.compile(
+    r"金叉|死叉|上穿|下穿|均线交叉|MA\s*\d+.{0,12}MA\s*\d+",
+    re.IGNORECASE,
+)
+_RULE_CROSSOVER_ANSWER_RE = re.compile(
+    r"金叉|死叉|上穿|下穿|"
+    r"(?:MA\s*20|20日均线).{0,20}(?:高于|低于|上方|下方|交叉|穿越)"
+    r".{0,16}(?:MA\s*60|60日均线)|"
+    r"(?:MA\s*60|60日均线).{0,20}(?:高于|低于|上方|下方|交叉|穿越)"
+    r".{0,16}(?:MA\s*20|20日均线)|"
+    r"未(?:形成|出现|触发).{0,12}(?:交叉|金叉|死叉)",
+    re.IGNORECASE,
+)
+_RULE_STOP_REQUEST_RE = re.compile(r"止损|止盈|触发价", re.IGNORECASE)
+_RULE_STOP_ANSWER_RE = re.compile(
+    r"(?:止损|止盈|触发价).{0,32}(?:\d|元|%|跌破|突破|下破|上破|设在|设置|点位|条件)|"
+    r"(?:\d|元|%|跌破|突破|下破|上破).{0,20}(?:止损|止盈|触发价)",
+    re.IGNORECASE,
+)
+_RULE_ACTION_REQUEST_RE = re.compile(
+    r"买卖判定|买卖点|买入|卖出|是否介入|能否介入|给(?:出)?结论|操作结论",
+    re.IGNORECASE,
+)
+_RULE_ACTION_ANSWER_RE = re.compile(
+    r"建议.{0,12}(?:买入|卖出|持有|观望|加仓|减仓|不操作|不介入)|"
+    r"(?:买入|卖出|持有|观望|加仓|减仓|暂不操作|暂不介入|不建议介入)",
+    re.IGNORECASE,
+)
+_RULE_UNANSWERED_RE = re.compile(
+    r"(?:无法|不能|未能|不足以).{0,24}"
+    r"(?:金叉|死叉|均线交叉|止损|止盈|触发价|买入|卖出|买卖|操作结论)|"
+    r"(?:金叉|死叉|均线交叉|止损|止盈|触发价|买入|卖出|买卖|操作结论)"
+    r".{0,24}(?:无法|不能|未能|不确定)",
+    re.IGNORECASE,
+)
+
+
+def _request_target_aliases(user_prompt: str) -> list[str]:
+    text = str(user_prompt or "")
+    aliases: list[str] = []
+    for match in _REPORT_TARGET_CODE_RE.finditer(text):
+        code = match.group(0).upper()
+        aliases.append(code)
+        base_code = re.sub(r"\.(?:SH|SZ|HK)$", "", code)
+        if base_code != code:
+            aliases.append(base_code)
+        left = text[max(0, match.start() - 18) : match.start()]
+        right = text[match.end() : match.end() + 18]
+        name_match = re.search(r"([\u4e00-\u9fff]{2,12})\s*$", left)
+        if name_match:
+            name = re.sub(
+                r"^(?:请|帮我|看看|分析|研究|评估|诊断|一下)+",
+                "",
+                name_match.group(1),
+            )
+            if len(name) >= 2:
+                aliases.append(name)
+        name_match = re.match(r"\s*([\u4e00-\u9fff]{2,12})", right)
+        if name_match:
+            aliases.append(name_match.group(1))
+    return list(dict.fromkeys(alias for alias in aliases if alias))
+
+
+def _assess_original_request_coverage(report: str, user_prompt: str) -> dict[str, Any]:
+    prompt = str(user_prompt or "")
+    body = str(report or "")
+    required: list[str] = []
+    missing: list[str] = []
+    unanswered = bool(_RULE_UNANSWERED_RE.search(body))
+    if _RULE_CROSSOVER_REQUEST_RE.search(prompt):
+        required.append("金叉/死叉或均线交叉状态")
+        if unanswered or not _RULE_CROSSOVER_ANSWER_RE.search(body):
+            missing.append("金叉/死叉或均线交叉状态")
+    if _RULE_STOP_REQUEST_RE.search(prompt):
+        required.append("止损/止盈或触发条件")
+        if unanswered or not _RULE_STOP_ANSWER_RE.search(body):
+            missing.append("止损/止盈或触发条件")
+    if _RULE_ACTION_REQUEST_RE.search(prompt):
+        required.append("买卖或持有结论")
+        if unanswered or not _RULE_ACTION_ANSWER_RE.search(body):
+            missing.append("买卖或持有结论")
+    aliases = _request_target_aliases(prompt)
+    target_mentioned = not aliases or any(alias in body.upper() for alias in aliases)
+    if (
+        required
+        and not target_mentioned
+        and not re.search(r"该股|该标的|该公司|这只股票|这只基金", body)
+    ):
+        missing.insert(0, "针对用户目标实体的结论")
+    return {
+        "applicable": bool(required),
+        "target_aliases": aliases,
+        "target_mentioned": target_mentioned,
+        "required_signals": required,
+        "missing_signals": list(dict.fromkeys(missing)),
+        "complete": not missing,
+    }
 
 
 def _has_conclusive_analysis(body: str) -> bool:
@@ -2364,6 +2516,7 @@ def _validate_harness_report(
     gate: Mapping[str, Any],
     *,
     finish_reason: str = "",
+    user_prompt: str = "",
 ) -> str | None:
     """Apply a deliberately loose reader-safety gate to a model report."""
 
@@ -2378,6 +2531,11 @@ def _validate_harness_report(
         return f"报告 harness 未正常收束{suffix}，仅返回过程文本"
     if not _has_conclusive_analysis(body):
         return "报告 harness 正文缺少结论性分析内容"
+    request_coverage = _assess_original_request_coverage(body, user_prompt)
+    if not request_coverage["complete"]:
+        return "报告正文未回答用户原始问题：" + "、".join(
+            request_coverage["missing_signals"]
+        )
     return None
 
 
@@ -2387,7 +2545,6 @@ def _deterministic_orchestrated_report(
     *,
     reason: str,
 ) -> str:
-    _ = reason  # failure details remain in orchestration audit, never reader copy
     lines = [
         "# 初步研究结论",
         "",
@@ -2433,6 +2590,16 @@ def _deterministic_orchestrated_report(
                     ),
                 ]
             )
+    request_coverage = _assess_original_request_coverage("\n".join(lines), user_prompt)
+    if request_coverage["applicable"] and not request_coverage["complete"]:
+        missing = "、".join(request_coverage["missing_signals"])
+        lines.extend(
+            [
+                "",
+                f"现有材料尚不足以回答{missing}，因此本次只能给出部分结论。",
+            ]
+        )
+    _ = reason  # technical failure details remain in orchestration audit
     report = "\n".join(lines).strip()
     return sanitize_report_body(report)
 
@@ -2511,6 +2678,7 @@ def _report_repair_prompt(
     draft: str,
     *,
     missing_dimensions: Sequence[str],
+    missing_request_signals: Sequence[str] = (),
     validation_error: str | None = None,
 ) -> str:
     """Build one bounded, evidence-preserving final-report repair request."""
@@ -2519,6 +2687,9 @@ def _report_repair_prompt(
         "instruction": "修订整篇终稿，不是追加内部核对清单",
         "missing_questions": [
             _public_text(item) for item in missing_dimensions if _public_text(item)
+        ],
+        "missing_user_requirements": [
+            _public_text(item) for item in missing_request_signals if _public_text(item)
         ],
         "validation_problem": _public_text(validation_error),
         "rules": [
@@ -2649,6 +2820,7 @@ async def _run_report_harness(
                     answer,
                     gate,
                     finish_reason=str(response.finish_reason or ""),
+                    user_prompt=user_prompt,
                 )
                 if answer
                 else _public_text(response.error, fallback="报告 harness 未产出正文")
@@ -2656,11 +2828,13 @@ async def _run_report_harness(
             dimension_coverage = assess_report_dimension_coverage(
                 answer, required_dimensions
             )
+            request_coverage = _assess_original_request_coverage(answer, user_prompt)
             audit.append(
                 {
                     "attempt": attempt,
                     "validation_error": validation_error,
                     "coverage": dimension_coverage,
+                    "request_coverage": request_coverage,
                 }
             )
             if answer and validation_error is None:
@@ -2701,6 +2875,7 @@ async def _run_report_harness(
                 gate,
                 answer,
                 missing_dimensions=(missing_dimensions or required_dimensions),
+                missing_request_signals=request_coverage["missing_signals"],
                 validation_error=validation_error,
             )
         except Exception as exc:  # deterministic summary is the terminal guarantee
@@ -3129,9 +3304,11 @@ async def run_orchestrated_chat(
     report_dimension_coverage = assess_report_dimension_coverage(
         report, coverage["required_dimensions"]
     )
+    report_request_coverage = _assess_original_request_coverage(report, user_prompt)
     report_goal_reached = bool(
         method == "harness"
         and float(report_dimension_coverage.get("score") or 0.0) >= 1.0
+        and report_request_coverage["complete"]
     )
     # Goal attainment, not every speculative child succeeding, decides the
     # terminal quality. Both accepted evidence and the reader-facing report
@@ -3139,6 +3316,7 @@ async def run_orchestrated_chat(
     goal_reached = bool(gate["pass"] and report_goal_reached)
     partial = not goal_reached
     quality["report_dimension_coverage"] = report_dimension_coverage
+    quality["request_coverage"] = report_request_coverage
     quality["coverage_alignment"] = {
         "gate_score": float(coverage.get("score") or 0.0),
         "report_score": float(report_dimension_coverage.get("score") or 0.0),
@@ -3169,6 +3347,7 @@ async def run_orchestrated_chat(
             "usable": bool(gate["usable"]),
             "evidence_goal_reached": bool(gate["pass"]),
             "report_goal_reached": report_goal_reached,
+            "request_answered": bool(report_request_coverage["complete"]),
             "goal_reached": goal_reached,
             "coverage": dict(coverage),
             "unresolved_gap_count": len(gate["unresolved_gaps"]),
