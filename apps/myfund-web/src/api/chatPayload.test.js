@@ -7,7 +7,13 @@ describe('chat request payload', () => {
     const payload = { message: '查看 600519', model: 'flash' };
     const result = buildChatPayload(payload);
     assert.deepEqual(result, payload);
+    assert.equal(Object.hasOwn(result, 'symbols'), false);
     assert.notEqual(result, payload);
+  });
+
+  it('keeps symbols only when an explicit caller supplies them', () => {
+    const payload = { message: '比较标的', symbols: ['600570', '000001'] };
+    assert.deepEqual(buildChatPayload(payload), payload);
   });
 
   it('keeps a valid auto_meta object', () => {

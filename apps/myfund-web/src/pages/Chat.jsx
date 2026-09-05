@@ -16,7 +16,6 @@ export default function Chat() {
     diagnosing,
     statusLines,
     sessionId,
-    chips,
     handleSend,
     handleStop,
     model,
@@ -43,7 +42,6 @@ export default function Chat() {
         disabled={sending}
         diagnosing={diagnosing}
         statusLines={statusLines}
-        contextChips={chips}
         model={model}
         onModelChange={setModel}
         sessionId={sessionId || normalizeSessionId(initialSessionId)}

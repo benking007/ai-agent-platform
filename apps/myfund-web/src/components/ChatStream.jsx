@@ -1178,7 +1178,6 @@ export default function ChatStream({
   disabled = false,
   diagnosing = false,
   statusLines = [],
-  contextChips = [],
   draft: draftProp,
   onDraftChange,
   showComposer = true,

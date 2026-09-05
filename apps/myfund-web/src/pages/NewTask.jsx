@@ -169,7 +169,6 @@ export default function NewTask() {
     running,
     diagnosing,
     statusLines,
-    chips,
     handleSend: sendMessage,
     handleStop,
     sessionId,
@@ -286,7 +285,6 @@ export default function NewTask() {
           disabled={sending}
           diagnosing={diagnosing}
           statusLines={statusLines}
-          contextChips={chips}
           draft={draft}
           onDraftChange={setDraft}
           model={model}

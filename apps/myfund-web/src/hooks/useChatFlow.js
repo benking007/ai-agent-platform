@@ -11,27 +11,6 @@ import { translate, useTranslation } from '../lib/i18n.js';
 const POLL_INTERVAL_MS = 5000;
 const MAX_POLL_TICKS = 60;
 
-export function getContextChips() {
-  const codes = ['600519', '00700', 'AAPL', '510300'];
-  try {
-    const raw = localStorage.getItem('myfund_watchlist');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.slice(0, 4).map((item) => {
-          if (typeof item === 'string') return item;
-          const code = item.symbol || item.code || '';
-          const name = item.name || '';
-          return name ? `${code} ${name}`.trim() : code;
-        }).filter(Boolean);
-      }
-    }
-  } catch {
-    // 忽略
-  }
-  return codes;
-}
-
 export function extractAnswer(status) {
   if (status?.answer && typeof status.answer === 'string') return status.answer;
   const logTail = status?.log_tail;
@@ -176,7 +155,6 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
       return null;
     }
   });
-  const [chips] = useState(getContextChips);
   const [model, setModelState] = useState(readStoredModel);
   const setModel = (id) => {
     setModelState(persistModel(id));
@@ -403,10 +381,12 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
       const payload = {
         message: text,
         model,
-        symbols: chips.map((c) => String(c).split(/\s+/)[0]).filter(Boolean),
         session_id: boundSid,
         attachments: atts.map((a) => ({ id: a.id, kind: a.kind || 'file', name: a.name })),
       };
+      if (Array.isArray(extras?.symbols)) {
+        payload.symbols = extras.symbols.map((symbol) => String(symbol).trim()).filter(Boolean);
+      }
       if (askAnswer) payload.ask_user_answer = askAnswer;
       if (isAutoMessage(text) && extras?.auto_meta && typeof extras.auto_meta === 'object') {
         payload.auto_meta = extras.auto_meta;
@@ -488,7 +468,6 @@ export default function useChatFlow({ preset = '', initialSessionId = null } = {
     diagnosing,
     statusLines,
     sessionId,
-    chips,
     model,
     setModel,
     handleSend,
