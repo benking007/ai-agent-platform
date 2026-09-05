@@ -265,6 +265,184 @@ def compact_json(obj: Any, *, max_rows: int = 24) -> str:
     return text[: MAX_CHARS - len(note)] + note
 
 
+_KLINE_QUERY_PATH_RE = re.compile(
+    r"/(?:kline(?:[-/]|$)|quote/(?:daily|weekly|monthly)(?:-adj)?(?:/|$)|"
+    r"(?:etf|fut)/daily(?:-adj)?(?:/|$))",
+    re.IGNORECASE,
+)
+_KLINE_DATE_KEYS = ("trade_date", "date", "datetime", "trade_time")
+_KLINE_SYMBOL_KEYS = ("ts_code", "symbol", "code")
+
+
+def _kline_rows(value: Any, *, depth: int = 0) -> list[dict[str, Any]]:
+    if depth > 2 or not isinstance(value, dict):
+        return []
+    for key in ("items", "rows", "data", "result", "payload"):
+        candidate = value.get(key)
+        if (
+            isinstance(candidate, list)
+            and candidate
+            and all(isinstance(item, dict) for item in candidate)
+        ):
+            return candidate
+        nested = _kline_rows(candidate, depth=depth + 1)
+        if nested:
+            return nested
+    return []
+
+
+def _kline_value(row: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    return next((row.get(key) for key in keys if row.get(key) not in (None, "")), None)
+
+
+def _kline_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value in (None, ""):
+        return None
+    try:
+        return float(str(value).replace(",", ""))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _kline_mean(values: list[float], period: int, *, offset: int = 0) -> float | None:
+    end = len(values) - max(0, offset)
+    start = end - period
+    if start < 0 or end <= 0:
+        return None
+    return round(sum(values[start:end]) / period, 6)
+
+
+def _compact_kline_response(path: str, data: Any, params: dict[str, Any]) -> str | None:
+    """Compact one-symbol price history before the generic 4K truncation path."""
+
+    if not _KLINE_QUERY_PATH_RE.search(str(path or "")):
+        return None
+    rows = _kline_rows(data)
+    if len(rows) < 60:
+        return None
+    dated_rows: list[tuple[str, dict[str, Any]]] = []
+    symbols: set[str] = set()
+    for row in rows:
+        date_value = _kline_value(row, _KLINE_DATE_KEYS)
+        close = _kline_float(row.get("close"))
+        if date_value in (None, "") or close is None:
+            continue
+        dated_rows.append((str(date_value), row))
+        symbol = _kline_value(row, _KLINE_SYMBOL_KEYS)
+        if symbol not in (None, ""):
+            symbols.add(str(symbol).strip().upper())
+    distinct_dates = {date for date, _row in dated_rows}
+    if len(dated_rows) < 60 or len(distinct_dates) < 60 or len(symbols) > 1:
+        return None
+    dated_rows.sort(key=lambda item: item[0])
+    closes = [_kline_float(row.get("close")) for _date, row in dated_rows]
+    close_values = [value for value in closes if value is not None]
+    if len(close_values) != len(dated_rows):
+        return None
+
+    ma20 = _kline_mean(close_values, 20)
+    ma60 = _kline_mean(close_values, 60)
+    previous_ma20 = _kline_mean(close_values, 20, offset=1)
+    previous_ma60 = _kline_mean(close_values, 60, offset=1)
+    spread = round(ma20 - ma60, 6) if ma20 is not None and ma60 is not None else None
+    previous_spread = (
+        round(previous_ma20 - previous_ma60, 6)
+        if previous_ma20 is not None and previous_ma60 is not None
+        else None
+    )
+    if spread is None:
+        cross_state = "unavailable"
+    elif previous_spread is not None and previous_spread <= 0 < spread:
+        cross_state = "golden_cross"
+    elif previous_spread is not None and previous_spread >= 0 > spread:
+        cross_state = "death_cross"
+    elif spread > 0:
+        cross_state = "ma20_above_ma60"
+    elif spread < 0:
+        cross_state = "ma20_below_ma60"
+    else:
+        cross_state = "ma20_equals_ma60"
+
+    latest_date, latest_row = dated_rows[-1]
+    highs = [
+        value
+        for _date, row in dated_rows
+        if (value := _kline_float(row.get("high"))) is not None
+    ]
+    lows = [
+        value
+        for _date, row in dated_rows
+        if (value := _kline_float(row.get("low"))) is not None
+    ]
+    symbol = (
+        next(iter(symbols), "")
+        or str(
+            _kline_value(data, _KLINE_SYMBOL_KEYS) if isinstance(data, dict) else ""
+        ).strip()
+        or str(
+            params.get("ts_code") or params.get("symbol") or params.get("code") or ""
+        )
+    )
+
+    def build_payload(recent_count: int) -> dict[str, Any]:
+        recent = []
+        for date_value, row in dated_rows[-recent_count:]:
+            item: dict[str, Any] = {
+                "date": date_value,
+                "close": _round_nums(_kline_float(row.get("close"))),
+            }
+            volume = _kline_value(row, ("vol", "volume"))
+            if volume not in (None, ""):
+                numeric_volume = _kline_float(volume)
+                item["volume"] = _round_nums(
+                    volume if numeric_volume is None else numeric_volume
+                )
+            recent.append(item)
+        return {
+            "schema": "kline_compact/v1",
+            "source": path,
+            "symbol": symbol or None,
+            "source_row_count": len(rows),
+            "valid_row_count": len(dated_rows),
+            "coverage": {
+                "statistics": "all_valid_rows",
+                "recent_rows": len(recent),
+            },
+            "window": {"start": dated_rows[0][0], "end": latest_date},
+            "latest": {
+                "date": latest_date,
+                "open": _round_nums(_kline_float(latest_row.get("open"))),
+                "high": _round_nums(_kline_float(latest_row.get("high"))),
+                "low": _round_nums(_kline_float(latest_row.get("low"))),
+                "close": _round_nums(_kline_float(latest_row.get("close"))),
+            },
+            "window_range": {
+                "high": _round_nums(max(highs)) if highs else None,
+                "low": _round_nums(min(lows)) if lows else None,
+            },
+            "moving_averages": {
+                "ma20": ma20,
+                "ma60": ma60,
+                "previous_ma20": previous_ma20,
+                "previous_ma60": previous_ma60,
+                "spread": spread,
+                "previous_spread": previous_spread,
+                "state": cross_state,
+            },
+            "recent": recent,
+        }
+
+    for recent_count in (30, 20, 10, 5):
+        text = json.dumps(
+            _round_nums(build_payload(recent_count)),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        if len(text) <= MAX_CHARS:
+            return text
+    return None
+
+
 def _exc_text(exc: BaseException) -> str:
     if isinstance(exc, HTTPException):
         detail = exc.detail
@@ -1788,6 +1966,9 @@ async def _h_fin_data_query(args: dict) -> str:
         )
     if isinstance(data, dict):
         data = {"source": path, **data}
+    kline_compact = _compact_kline_response(path, data, parsed)
+    if kline_compact is not None:
+        return kline_compact
     return compact_json(data)
 
 

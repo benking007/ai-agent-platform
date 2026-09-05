@@ -530,6 +530,58 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         mocked.assert_awaited_once()
         self.assertTrue(json.loads(text)["ok"])
 
+    async def test_long_single_symbol_kline_is_compact_before_truncation(self):
+        rows = [
+            {
+                "ts_code": "600570.SH",
+                "trade_date": str(20260101 + index),
+                "open": index + 0.5,
+                "high": index + 1.5,
+                "low": index + 0.25,
+                "close": index + 1.0,
+                "vol": (index + 1) * 1000,
+                "padding": "大数组字段" * 40,
+            }
+            for index in range(120)
+        ]
+        fake = {"ok": True, "count": len(rows), "items": list(reversed(rows))}
+        with patch.object(at, "_proxy_get", new=AsyncMock(return_value=fake)) as mocked:
+            text = await invoke_tool(
+                "fin_data_query",
+                {
+                    "path": "/api/v1/tushare/stock/quote/daily",
+                    "params": {
+                        "ts_code": "600570.SH",
+                        "start_date": "20260101",
+                        "end_date": "20260501",
+                    },
+                },
+            )
+
+        mocked.assert_awaited_once()
+        payload = json.loads(text)
+        self.assertLessEqual(len(text), at.MAX_CHARS)
+        self.assertNotIn("已截断", text)
+        self.assertNotIn("truncated", text.lower())
+        self.assertEqual(payload["schema"], "kline_compact/v1")
+        self.assertEqual(payload["source_row_count"], 120)
+        self.assertEqual(payload["coverage"]["statistics"], "all_valid_rows")
+        self.assertEqual(payload["coverage"]["recent_rows"], 30)
+        self.assertEqual(payload["moving_averages"]["ma20"], 110.5)
+        self.assertEqual(payload["moving_averages"]["ma60"], 90.5)
+        self.assertEqual(payload["moving_averages"]["state"], "ma20_above_ma60")
+        self.assertEqual(payload["recent"][-1]["close"], 120.0)
+
+    def test_non_kline_payload_does_not_use_kline_compactor(self):
+        fake = {
+            "items": [
+                {"trade_date": str(20260101 + index), "close": index + 1.0}
+                for index in range(120)
+            ]
+        }
+
+        self.assertIsNone(at._compact_kline_response("/api/v1/macro/query", fake, {}))
+
 
 if __name__ == "__main__":
     unittest.main()
