@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -729,6 +730,52 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         self.assertEqual(
             mock_notify.call_args.kwargs["outcome_status"], "emergency"
         )
+
+    @patch("app.scripts_runner.write_artifact")
+    @patch("app.automation_runner._notify_run_result")
+    @patch("app.automation_runner._insert_run", return_value=161)
+    @patch("app.automation_runner.invoke_agent")
+    @patch("app.automation_runner._load_task")
+    @patch("app.scripts_runner.load_task_package")
+    @patch("app.scripts_runner.run_script")
+    def test_old_news_report_is_marked_with_data_as_of_and_partial_outcome(
+        self,
+        mock_script,
+        mock_pkg,
+        mock_task,
+        mock_ask,
+        _mock_ins,
+        mock_notify,
+        mock_art,
+    ):
+        mock_task.return_value = _task(
+            name="金银新闻",
+            prompt="第一手关于金银的新闻",
+            task_type="W6_SCHEDULED_REPORT",
+        )
+        mock_pkg.return_value = _pkg(self._tmpdir, pipeline=[], needs_harness=True)
+        mock_script.return_value = {"ok": True, "data": {}}
+        mock_ask.return_value = {
+            "ok": True,
+            "answer": (
+                "# 金银第一手新闻\n\n据路透报道，发布时间 2026-09-05，"
+                "金价出现波动，作为今日最新结论。"
+            ),
+            "error": "",
+        }
+        mock_art.return_value = {"name": "news.md", "path": "news.md"}
+
+        out = run_task_with_scripts(
+            42, "schedule", started=datetime(2026, 9, 6, 18, 0, 0)
+        )
+
+        self.assertEqual(out["status"], "success")
+        self.assertEqual(out["outcome_status"], "partial")
+        self.assertTrue(out["freshness"]["requires_partial"])
+        self.assertIn("数据截至 2026-09-05", out["warning"])
+        report = Path(out["manifest_path"]).parent / "final" / "report.md"
+        self.assertIn("当日无可核验相关新闻", report.read_text(encoding="utf-8"))
+        self.assertEqual(mock_notify.call_args.kwargs["outcome_status"], "partial")
 
     @patch("app.scripts_runner.write_artifact")
     @patch("app.automation_runner._notify_run_result")

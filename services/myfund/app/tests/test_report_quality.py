@@ -10,7 +10,9 @@ from unittest.mock import patch
 
 from app.report_quality import (
     QUALITY_DIMENSIONS,
+    apply_news_freshness_notice,
     apply_warning_policy,
+    assess_news_report_freshness,
     assess_report_dimension_coverage,
     evaluate_report_quality,
     evaluate_report_quality_safely,
@@ -63,6 +65,47 @@ def _evaluate(report: str, *, gaps=None, method="harness_llm", materials=None) -
 
 
 class ReportQualityRuleTests(unittest.TestCase):
+    def test_news_freshness_rejects_old_news_as_current_day_fact(self):
+        assessment = assess_news_report_freshness(
+            "# 金银新闻\n\n据路透报道，发布时间 2026-09-05，金价出现波动。",
+            run_context={"run_date": "2026-09-06"},
+            task_context="第一手关于金银的新闻",
+        )
+
+        self.assertTrue(assessment["requires_partial"])
+        self.assertEqual(assessment["latest_news_date"], "2026-09-05")
+        marked = apply_news_freshness_notice("# 金银新闻\n正文", assessment)
+        self.assertIn("数据截至 2026-09-05", marked)
+        self.assertIn("当日无可核验相关新闻", marked)
+
+    def test_news_freshness_accepts_current_day_or_audited_empty_result(self):
+        current = assess_news_report_freshness(
+            "# 金银新闻\n\n来源：新华社；发布时间：2026-09-06 09:30；消息：金价波动。",
+            run_context={"run_date": "2026-09-06"},
+            task_context="第一手关于金银的新闻",
+        )
+        empty = assess_news_report_freshness(
+            "# 检索结果\n\n当日无相关新闻。搜索关键词：金、银；搜索来源：新华社、路透；"
+            "时间窗：2026-09-06 00:00 至 18:00。",
+            run_context={"run_date": "2026-09-06"},
+            task_context="第一手关于金银的新闻",
+        )
+
+        self.assertFalse(current["requires_partial"])
+        self.assertEqual(current["status"], "current_day_evidence")
+        self.assertFalse(empty["requires_partial"])
+        self.assertEqual(empty["status"], "no_current_news_declared")
+
+    def test_run_date_header_is_not_news_publication_evidence(self):
+        assessment = assess_news_report_freshness(
+            "# 金银新闻\n\n运行日：2026-09-06。引用旧报道发布时间：2026-09-05。",
+            run_context={"run_date": "2026-09-06"},
+            task_context="金银新闻",
+        )
+
+        self.assertTrue(assessment["requires_partial"])
+        self.assertEqual(assessment["latest_news_date"], "2026-09-05")
+
     def test_required_dimension_coverage_is_shared_with_quality_warnings(self):
         report = (
             "# ETF 对比\n\n510300近一月资金流向为净流出；159915近一月规模变化为增长。"

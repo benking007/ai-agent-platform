@@ -64,7 +64,9 @@ from .orchestration_core import (
 )
 from .points import normalize_usage
 from .report_quality import (
+    apply_news_freshness_notice,
     apply_warning_policy,
+    assess_news_report_freshness,
     evaluate_report_quality_safely,
     failed_quality_result,
     load_previous_quality_results,
@@ -4743,6 +4745,37 @@ async def orchestrate_async(
         budget=budget,
     )
     report = str(finalized.get("report") or "")
+    freshness = assess_news_report_freshness(
+        report,
+        run_context=(
+            pkg.get("run_context") if isinstance(pkg.get("run_context"), Mapping) else {}
+        ),
+        task_context={
+            "name": task.get("name"),
+            "description": task.get("description"),
+            "task_type": task.get("task_type"),
+            "required_dimensions": required_dimensions,
+            "completion_criteria": completion_criteria,
+            "data_requirements": pkg.get("data_requirements"),
+        },
+    )
+    if freshness.get("requires_partial"):
+        report = apply_news_freshness_notice(report, freshness)
+        final_action = "finalize_partial"
+        if not any(
+            str(item.get("gap_id") or "") == "news:freshness"
+            for item in unresolved_gaps
+            if isinstance(item, Mapping)
+        ):
+            unresolved_gaps.append(
+                {
+                    "gap_id": "news:freshness",
+                    "dimension": "运行日当日新闻",
+                    "description": freshness.get("warning"),
+                    "severity": "non_blocking",
+                    "retryable": True,
+                }
+            )
     try:
         quality = _record_advisory_report_quality(
             root=root,
@@ -4773,6 +4806,9 @@ async def orchestrate_async(
         ]
         warning = "数据缺口：" + (", ".join(gap_ids) if gap_ids else final_reason)
         final_action = "finalize_partial"
+    freshness_warning = str(freshness.get("warning") or "").strip()
+    if freshness_warning:
+        warning = f"{warning}；{freshness_warning}" if warning else freshness_warning
     _require_run_fence(ctx)
     _write_orchestration_file(
         root,
@@ -4789,6 +4825,7 @@ async def orchestrate_async(
             "usage": usage_snapshot,
             "budget": budget.snapshot(),
             "quality": quality,
+            "freshness": freshness,
         },
     )
 
@@ -4836,6 +4873,7 @@ async def orchestrate_async(
         "warning": warning,
         "final_action": final_action if report else "fail",
         "report_quality": quality,
+        "freshness": freshness,
         "orchestration": {
             "rounds": rounds,
             "subagent_runs": _automation_subagent_runs(settled_history, ctx, root),
@@ -4843,6 +4881,7 @@ async def orchestrate_async(
             "conflicts": conflicts,
             "finalization_method": finalized.get("method"),
             "finalization_supplement_tools": finalized.get("supplement_tools") or [],
+            "freshness": freshness,
         },
     }
 

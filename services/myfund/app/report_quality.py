@@ -14,6 +14,7 @@ import re
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,111 @@ _GENERIC_TERMS = {
     "required",
     "dimensions",
 }
+_NEWS_TASK_RE = re.compile(r"新闻|快讯|资讯|第一手|news", re.IGNORECASE)
+_NEWS_EVIDENCE_RE = re.compile(
+    r"新闻|快讯|资讯|报道|消息|发布|来源|原文|公告", re.IGNORECASE
+)
+_ISO_DATE_RE = re.compile(r"(?<!\d)(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)")
+_ZH_DATE_RE = re.compile(
+    r"(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+)
+NEWS_FRESHNESS_NOTICE_PREFIX = "> **新鲜度降级**："
+
+
+def _calendar_date(year: int, month: int, day: int) -> str | None:
+    try:
+        return date(year, month, day).isoformat()
+    except (OverflowError, ValueError):
+        return None
+
+
+def _dated_news_references(report: str, run_year: int) -> list[str]:
+    references: list[str] = []
+    for match in [*_ISO_DATE_RE.finditer(report), *_ZH_DATE_RE.finditer(report)]:
+        nearby = report[max(0, match.start() - 100) : match.end() + 100]
+        immediate = report[max(0, match.start() - 30) : match.end() + 30]
+        label_prefix = report[max(0, match.start() - 16) : match.start()]
+        if not _NEWS_EVIDENCE_RE.search(nearby):
+            continue
+        if re.search(r"运行日|报告日期|生成日期", label_prefix):
+            continue
+        if re.search(r"运行日|报告日期|生成日期|时间窗|检索区间", immediate) and not re.search(
+            r"发布|报道|消息时间|公告日期", immediate
+        ):
+            continue
+        groups = match.groups()
+        if len(groups) == 3:
+            year = int(groups[0]) if groups[0] else run_year
+            parsed = _calendar_date(year, int(groups[1]), int(groups[2]))
+            if parsed and parsed not in references:
+                references.append(parsed)
+    return sorted(references)
+
+
+def assess_news_report_freshness(
+    report: Any,
+    *,
+    run_context: Mapping[str, Any] | None,
+    task_context: Any,
+) -> dict[str, Any]:
+    """Validate current-day news semantics before publishing a report."""
+    report_text = _text(report)
+    task_text = _text(task_context)
+    applicable = bool(_NEWS_TASK_RE.search(task_text))
+    run_date = str((run_context or {}).get("run_date") or "").strip()
+    if not applicable or not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", run_date):
+        return {
+            "applicable": applicable,
+            "status": "not_applicable" if not applicable else "unknown_run_date",
+            "run_date": run_date or None,
+            "latest_news_date": None,
+            "requires_partial": False,
+        }
+    dates = _dated_news_references(report_text, int(run_date[:4]))
+    latest = dates[-1] if dates else None
+    no_news_declared = "当日无" in report_text
+    basis = {
+        "keywords": bool(re.search(r"搜索?关键词|检索词", report_text)),
+        "sources": bool(re.search(r"搜索?来源|信息源|数据源", report_text)),
+        "window": bool(re.search(r"时间窗|检索区间|00:00", report_text)),
+    }
+    no_news_contract_met = no_news_declared and all(basis.values())
+    has_current_day_news = run_date in dates
+    requires_partial = not (has_current_day_news or no_news_contract_met)
+    status = (
+        "current_day_evidence"
+        if has_current_day_news
+        else "no_current_news_declared"
+        if no_news_contract_met
+        else "stale_or_undated"
+    )
+    data_as_of = latest or "未知（报告未提供可核验新闻发布日期）"
+    return {
+        "applicable": True,
+        "status": status,
+        "run_date": run_date,
+        "latest_news_date": latest,
+        "data_as_of": data_as_of,
+        "has_current_day_news": has_current_day_news,
+        "no_news_declared": no_news_declared,
+        "search_basis": basis,
+        "requires_partial": requires_partial,
+        "warning": (
+            f"当日无可核验相关新闻；数据截至 {data_as_of}。"
+            "旧闻不得视为运行日事实或当日结论。"
+            if requires_partial
+            else ""
+        ),
+    }
+
+
+def apply_news_freshness_notice(report: Any, assessment: Mapping[str, Any]) -> str:
+    """Add one reader-facing freshness notice without rewriting report facts."""
+    text = _text(report).strip()
+    if not assessment.get("requires_partial") or NEWS_FRESHNESS_NOTICE_PREFIX in text:
+        return text
+    warning = str(assessment.get("warning") or "").strip()
+    return f"{NEWS_FRESHNESS_NOTICE_PREFIX}{warning}\n\n{text}".strip()
 
 
 def _text(value: Any) -> str:

@@ -32,7 +32,9 @@ from . import config
 from .artifacts import write_artifact  # 兼容旧测试/外部 patch；统一管线不再调用
 from .data_plan import normalize_data_plan
 from .report_quality import (
+    apply_news_freshness_notice,
     apply_warning_policy,
+    assess_news_report_freshness,
     evaluate_report_quality_safely,
     failed_quality_result,
     is_full_context_quality,
@@ -1493,6 +1495,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     obs_final_action: Optional[str] = None
     obs_report_quality: dict = {}
     obs_outcome_status: Optional[str] = None
+    obs_freshness: dict = {}
     run_root: Optional[Path] = None
     notify_allowed = True
 
@@ -1501,7 +1504,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             raise asyncio.CancelledError("automation cancelled by service shutdown")
 
     def _absorb_obs(result: Optional[dict]) -> None:
-        nonlocal obs_fetch_calls, obs_final_action, obs_report_quality
+        nonlocal obs_fetch_calls, obs_final_action, obs_report_quality, obs_freshness
         if not isinstance(result, dict):
             return
         obs_tool_names.extend(result.get("tool_names") or [])
@@ -1519,6 +1522,8 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             obs_final_action = str(result["final_action"])
         if isinstance(result.get("report_quality"), dict):
             obs_report_quality = dict(result["report_quality"])
+        if isinstance(result.get("freshness"), dict):
+            obs_freshness = dict(result["freshness"])
 
     def _finish(
         st: str,
@@ -1606,6 +1611,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             "outcome_status": obs_outcome_status,
             "report_quality_score": quality_score,
             "report_quality_band": quality_band,
+            "freshness": obs_freshness,
             "manifest_path": str(run_root / "manifest.json") if run_root else None,
         }
         if isinstance(obs_orchestration.get("agent_run"), dict):
@@ -1774,7 +1780,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         """统一 final gate 后写 final/report.md 并成功收尾。"""
         nonlocal charge_result, charge_prompt, charge_answer
         nonlocal output_name, output_path, error, obs_final_action
-        nonlocal obs_report_quality, obs_outcome_status
+        nonlocal obs_report_quality, obs_outcome_status, obs_freshness
         content = _strip_leading_process_text(
             content, str((task or {}).get("task_type") or "")
         )
@@ -1787,6 +1793,30 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             )
             obs_final_action = "finalize_partial"
             obs_outcome_status = "emergency"
+        obs_freshness = assess_news_report_freshness(
+            content,
+            run_context=(
+                pkg.get("run_context")
+                if isinstance(pkg.get("run_context"), Mapping)
+                else {}
+            ),
+            task_context={
+                "name": (task or {}).get("name"),
+                "description": (task or {}).get("description"),
+                "task_type": (task or {}).get("task_type"),
+                "data_requirements": (pkg or {}).get("data_requirements"),
+                "completion_criteria": (pkg or {}).get("completion_criteria"),
+            },
+        )
+        if obs_freshness.get("requires_partial"):
+            content = apply_news_freshness_notice(content, obs_freshness)
+            freshness_warning = str(obs_freshness.get("warning") or "").strip()
+            warning = (
+                f"{warning}；{freshness_warning}"
+                if warning and freshness_warning
+                else freshness_warning or warning
+            )
+            obs_final_action = "finalize_partial"
         charge_result = result
         charge_prompt = prompt
         charge_answer = raw_content
