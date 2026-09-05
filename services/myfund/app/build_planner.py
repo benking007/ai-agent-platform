@@ -160,9 +160,10 @@ def generate_prompt(
         canonicalize_task_draft,
         compile_task_prompt,
         fallback_task_draft,
+        invoke_creator_with_retry,
         wrap_agent_prompt_markdown,
     )
-    from .automation_runner import charge_llm_result, invoke_agent
+    from .automation_runner import charge_llm_result
 
     hint = (template_prompt or "").strip() or str(
         (task_row or {}).get("template_prompt") or ""
@@ -182,7 +183,7 @@ def generate_prompt(
 
     need = _assemble_need(task_row or {})
     uid = user_id if user_id is not None else (task_row or {}).get("user_id")
-    result = invoke_agent(need, role="creator", user_id=uid)
+    result = invoke_creator_with_retry(need, user_id=uid)
     if not result.get("ok"):
         raise RuntimeError(result.get("error") or "creator 生成 prompt 失败")
     answer = result.get("answer")

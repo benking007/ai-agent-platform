@@ -96,15 +96,94 @@ def _strict_json_object(answer: str) -> tuple[dict | None, str | None]:
     raw = str(answer or "").strip()
     if not raw:
         return None, "creator 输出为空"
-    if not raw.startswith("{") or not raw.endswith("}"):
-        return None, "creator 输出含 prose、markdown 围栏或非 JSON 前后缀"
-    try:
-        parsed = json.loads(raw)
-    except (TypeError, ValueError) as exc:
-        return None, f"creator 输出不是合法 JSON：{exc}"
-    if not isinstance(parsed, dict):
+
+    candidates = [raw]
+    if raw.startswith("```"):
+        lines = raw.splitlines()
+        fenced = "\n".join(lines[1:])
+        if fenced.rstrip().endswith("```"):
+            fenced = fenced.rstrip()[:-3]
+        if fenced.strip():
+            candidates.insert(0, fenced.strip())
+
+    start: int | None = None
+    depth = 0
+    in_string = False
+    escaped = False
+    for index, char in enumerate(raw):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"' and depth:
+            in_string = True
+        elif char == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char == "}" and depth:
+            depth -= 1
+            if depth == 0 and start is not None:
+                candidates.append(raw[start : index + 1])
+                start = None
+
+    seen: set[str] = set()
+    last_error: Exception | None = None
+    saw_non_object = False
+    for candidate in candidates:
+        value = candidate.strip()
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError) as exc:
+            last_error = exc
+            continue
+        if isinstance(parsed, dict):
+            return parsed, None
+        saw_non_object = True
+
+    if saw_non_object:
         return None, "TaskDraft 必须是 JSON 对象"
-    return parsed, None
+    detail = str(last_error) if last_error is not None else "未找到完整 JSON 对象"
+    return None, f"creator 输出不是合法 JSON：{detail}"
+
+
+def invoke_creator_with_retry(need: str, *, user_id: int | None = None) -> dict:
+    """Invoke TaskDraft creator once, retrying one malformed JSON response."""
+    from .automation_runner import invoke_agent
+
+    result = invoke_agent(need, role="creator", user_id=user_id)
+    if not result or not result.get("ok"):
+        return result
+    answer = result.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        return result
+    _parsed, error = _strict_json_object(answer)
+    if error is None:
+        return result
+
+    retry_need = (
+        f"{need}\n\n"
+        "上一轮输出未通过 TaskDraft JSON 解析。请修复下列原始输出，"
+        "只返回一个合法 JSON 对象，不要 markdown 围栏或解释文字。\n"
+        f"解析错误：{error}\n"
+        f"上一轮原始输出：\n{answer}"
+    )
+    try:
+        retried = invoke_agent(retry_need, role="creator", user_id=user_id)
+    except Exception:
+        logger.exception("task creator JSON repair retry failed")
+        return result
+    if not retried or not retried.get("ok"):
+        return result
+    retry_answer = retried.get("answer")
+    return retried if isinstance(retry_answer, str) and retry_answer.strip() else result
 
 
 def _normalize_source_fields(
@@ -1058,10 +1137,10 @@ def generate_task_prompt_bundle(
     draft: dict[str, Any]
     try:
         need = assemble_user_need(payload)
-        from .automation_runner import charge_llm_result, invoke_agent
+        from .automation_runner import charge_llm_result
 
         try:
-            result = invoke_agent(need, role="creator", user_id=user_id)
+            result = invoke_creator_with_retry(need, user_id=user_id)
         except Exception as exc:  # noqa: BLE001 - creator must degrade, never fail API
             logger.warning("task creator 调用异常: %s", exc)
             draft = fallback_task_draft(payload)

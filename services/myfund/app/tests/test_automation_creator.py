@@ -136,10 +136,29 @@ class AssembleAndExtractTests(unittest.TestCase):
         self.assertIsNone(parsed["clarification"])
 
     def test_extract_malformed_marks_unresolved_instead_of_silent_pass(self):
-        parsed = canonicalize_task_draft("好的，以下是任务提示词：\n{}")
+        parsed = canonicalize_task_draft("好的，以下是任务提示词，但没有 JSON")
         self.assertEqual(parsed["contract"], "TaskDraft")
         self.assertTrue(any(item["field"] == "$" for item in parsed["unresolved"]))
         self.assertEqual(parsed["clarification"]["field"], "objective")
+
+    def test_extract_accepts_markdown_fence(self):
+        parsed = canonicalize_task_draft(f"```json\n{TASK_DRAFT_JSON}\n```")
+
+        self.assertEqual(parsed["objective"]["value"], TASK_DRAFT["objective"]["value"])
+
+    def test_extract_accepts_prose_around_json(self):
+        parsed = canonicalize_task_draft(f"以下是结果：\n{TASK_DRAFT_JSON}\n请查收。")
+
+        self.assertEqual(parsed["objective"]["value"], TASK_DRAFT["objective"]["value"])
+
+    def test_extract_balances_nested_braces_and_json_string_braces(self):
+        draft = json.loads(TASK_DRAFT_JSON)
+        draft["objective"] = _sv("核对嵌套 {口径} 与对象")
+        parsed = canonicalize_task_draft(
+            "prefix " + json.dumps(draft, ensure_ascii=False) + " suffix"
+        )
+
+        self.assertEqual(parsed["objective"]["value"], "核对嵌套 {口径} 与对象")
 
     def test_extract_missing_required_fields_become_unresolved(self):
         parsed = canonicalize_task_draft(
@@ -203,6 +222,35 @@ class GenerateTaskPromptTests(unittest.TestCase):
         self.assertEqual(parsed["objective"]["value"], REQ["description"])
         self.assertTrue(any(item["field"] == "$" for item in parsed["unresolved"]))
         self.assertNotIn(answer, bundle["prompt"])
+        self.assertEqual(mock_ask.call_count, 2)
+
+    @patch("app.automation_runner.invoke_agent")
+    def test_malformed_json_is_repaired_once_before_fallback(self, mock_ask):
+        mock_ask.side_effect = [
+            {"ok": True, "answer": "{bad json", "error": ""},
+            {"ok": True, "answer": TASK_DRAFT_JSON, "error": ""},
+        ]
+
+        bundle = generate_task_prompt_bundle(REQ)
+
+        self.assertEqual(
+            bundle["task_draft"]["objective"]["value"],
+            TASK_DRAFT["objective"]["value"],
+        )
+        self.assertEqual(mock_ask.call_count, 2)
+        self.assertIn("上一轮原始输出", mock_ask.call_args.args[0])
+
+    @patch("app.automation_runner.invoke_agent")
+    def test_malformed_json_twice_falls_back(self, mock_ask):
+        mock_ask.return_value = {"ok": True, "answer": "{bad json", "error": ""}
+
+        bundle = generate_task_prompt_bundle(REQ)
+
+        self.assertEqual(bundle["task_draft"]["objective"]["value"], REQ["description"])
+        self.assertTrue(
+            any(item["field"] == "$" for item in bundle["task_draft"]["unresolved"])
+        )
+        self.assertEqual(mock_ask.call_count, 2)
 
     @patch("app.automation_runner.invoke_agent")
     def test_timeout_falls_back_to_template(self, mock_ask):
