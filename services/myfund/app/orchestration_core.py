@@ -674,6 +674,47 @@ def sanitize_report_body(value: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip(" -_:：\n")
 
 
+_DSML_TOOL_MARKER_RE = re.compile(r"[|｜]{2}\s*DSML\s*[|｜]{2}", re.IGNORECASE)
+_TOOL_CALL_XML_SIGNAL_RE = re.compile(
+    r"<\s*/?\s*(?:tool_calls?|invoke|parameter)\b", re.IGNORECASE
+)
+_TOOL_CALL_XML_BLOCK_RES = (
+    re.compile(
+        r"<\s*tool_calls?\b[^>]*>.*?<\s*/\s*tool_calls?\s*>",
+        re.IGNORECASE | re.DOTALL,
+    ),
+    re.compile(
+        r"<\s*invoke\b[^>]*>.*?<\s*/\s*invoke\s*>",
+        re.IGNORECASE | re.DOTALL,
+    ),
+    re.compile(
+        r"<\s*parameter\b[^>]*>.*?<\s*/\s*parameter\s*>",
+        re.IGNORECASE | re.DOTALL,
+    ),
+)
+_UNCLOSED_TOOL_CALL_XML_RE = re.compile(
+    r"<\s*(?:tool_calls?|invoke|parameter)\b[^>]*>.*\Z",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def strip_unparsed_tool_call_xml(value: Any) -> str:
+    """Remove model-emitted tool-call XML while retaining surrounding prose."""
+
+    text = str(value or "")
+    normalized = _DSML_TOOL_MARKER_RE.sub("", text)
+    if not _TOOL_CALL_XML_SIGNAL_RE.search(normalized):
+        return text
+    for block_re in _TOOL_CALL_XML_BLOCK_RES:
+        normalized = block_re.sub("", normalized)
+    normalized = _UNCLOSED_TOOL_CALL_XML_RE.sub("", normalized)
+    return "\n".join(
+        line.rstrip()
+        for line in normalized.splitlines()
+        if line.strip() and not _TOOL_CALL_XML_SIGNAL_RE.search(line)
+    ).strip()
+
+
 _NUM_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?")
 
 
@@ -869,7 +910,8 @@ def extract_key_findings(text: str, *, limit: int = 5) -> list[str]:
     """Prefer concise numeric statements, then fill with other material lines."""
 
     candidates: list[str] = []
-    for raw in re.split(r"(?:\n+|(?<=[。！？；;!?])\s*)", str(text or "")):
+    clean_text = strip_unparsed_tool_call_xml(text)
+    for raw in re.split(r"(?:\n+|(?<=[。！？；;!?])\s*)", clean_text):
         item = re.sub(r"^\s*(?:[-*•]|\d+[.)、])\s*", "", raw).strip()
         if item and item not in candidates:
             candidates.append(item[:240])
@@ -934,9 +976,13 @@ def build_child_complete_event(
 ) -> ChildCompleteEvent:
     safe_status = status if status in {"success", "partial", "timeout"} else "partial"
     safe_confidence = confidence if confidence in {"high", "medium", "low"} else "low"
-    findings = [str(item).strip()[:240] for item in key_findings if str(item).strip()][
-        :5
-    ]
+    findings = []
+    for item in key_findings:
+        finding = strip_unparsed_tool_call_xml(item).strip()
+        if finding:
+            findings.append(finding[:240])
+        if len(findings) >= 5:
+            break
     usage = normalize_usage(token_usage) or {}
     public_label = _public_child_label(child_label)
     objective = str(objective_summary or "")[:240]

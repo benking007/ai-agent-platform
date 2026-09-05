@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 
 from app.orchestration_core import (
@@ -15,6 +16,7 @@ from app.orchestration_core import (
     child_complete_events_enabled,
     collect_numeric_tokens,
     evaluate_research_mode,
+    extract_key_findings,
     narrow_tool_scope,
     normalize_string_list,
     report_body_contains_internal_reference,
@@ -198,6 +200,52 @@ class ChildCardContractTests(unittest.TestCase):
         self.assertEqual(complete["child_running"], 0)
         self.assertEqual(complete["running_children"], [])
         self.assertEqual(complete["child_terminal_counts"]["success"], 1)
+
+    def test_child_card_filters_unparsed_tool_call_xml(self) -> None:
+        thinking_text = (
+            "已核验：GLD 持仓减少 3.14 吨。\n"
+            "<｜｜DSML｜｜tool_calls>\n"
+            '<｜｜DSML｜｜invoke name="fin_data_query">\n'
+            '<｜｜DSML｜｜parameter name="path" string="true">'
+            "/api/v1/composite/gold-news-sentiment"
+            "</｜｜DSML｜｜parameter>\n"
+            '<｜｜DSML｜｜parameter name="params" string="true">'
+            '{"limit":20}</｜｜DSML｜｜parameter>\n'
+            "</｜｜DSML｜｜invoke>\n"
+            "</｜｜DSML｜｜tool_calls>\n"
+            "结论：短期资金面偏空。"
+        )
+
+        findings = extract_key_findings(thinking_text)
+        card = build_child_complete_event(
+            child_label="黄金资金核验",
+            objective_summary="核验黄金资金面",
+            key_findings=[
+                *findings,
+                '<parameter name="path">/internal/path</parameter>',
+                "</invoke>",
+            ],
+            confidence="medium",
+            status="success",
+            duration_ms=10,
+            tool_calls=["fin_data_query"],
+            token_usage={},
+            evidence_note="已取得可核验数据。",
+        )
+
+        self.assertEqual(
+            card["key_findings"],
+            ["已核验：GLD 持仓减少 3.14 吨。", "结论：短期资金面偏空。"],
+        )
+        serialized = json.dumps(card["key_findings"], ensure_ascii=False).lower()
+        for marker in ("tool_calls", "invoke", "parameter", "dsml"):
+            self.assertNotIn(marker, serialized)
+        self.assertEqual(
+            extract_key_findings(
+                '保留这条自然语言发现。\n<tool_calls>\n<invoke name="x">'
+            ),
+            ["保留这条自然语言发现。"],
+        )
 
 
 if __name__ == "__main__":
