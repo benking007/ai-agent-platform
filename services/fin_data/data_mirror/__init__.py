@@ -26,6 +26,8 @@
 
 from __future__ import annotations
 
+from ._cron import register_cron, run_daily_refresh
+from ._read_source import get_read_source, read_local_rows, source_relation
 from .api import (
     MIRROR_ENABLED,
     SourceKey,
@@ -33,8 +35,16 @@ from .api import (
     get_or_fetch,
     router as mirror_router,
 )
-from ._cron import register_cron, run_daily_refresh
 
-__all__ = ["MIRROR_ENABLED", "SourceKey", "ensure_mirror_tables",
-           "get_or_fetch", "register_cron", "run_daily_refresh",
-           "mirror_router"]
+__all__ = [
+    "MIRROR_ENABLED",
+    "SourceKey",
+    "ensure_mirror_tables",
+    "get_or_fetch",
+    "get_read_source",
+    "mirror_router",
+    "read_local_rows",
+    "register_cron",
+    "run_daily_refresh",
+    "source_relation",
+]

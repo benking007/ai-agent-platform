@@ -18,10 +18,12 @@ import os
 import time
 from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from routes.tushare.routes_util import call as _tushare_call, df_to_records as _df_to_records
+from routes.tushare.routes_util import call as _tushare_call
+from routes.tushare.routes_util import df_to_records as _df_to_records
 
-from ._cache import _upsert_mirror, ensure_mirror_tables_inner
+from ._cache import _upsert_mirror_result, ensure_mirror_tables_inner
 from ._schema import TABLE_COLS, TUSHARE_API
 
 log = logging.getLogger("fin-data.data_mirror.cron")
@@ -37,7 +39,9 @@ _SOURCE_BACKFILL_DAYS = {
 
 # 限频类错误的重试参数（仅对"频率超限/rate limit"重试，其余错误立即失败）
 _RATE_LIMIT_RETRIES = int(os.environ.get("FIN_DATA_MIRROR_RATE_LIMIT_RETRIES", "2"))
-_RATE_LIMIT_BASE_SLEEP = float(os.environ.get("FIN_DATA_MIRROR_RATE_LIMIT_BASE_SLEEP", "60"))
+_RATE_LIMIT_BASE_SLEEP = float(
+    os.environ.get("FIN_DATA_MIRROR_RATE_LIMIT_BASE_SLEEP", "60")
+)
 
 # 21:00 跑（A 股 / 港股盘后数据当晚已齐）
 _CRON_HOUR = int(os.environ.get("FIN_DATA_MIRROR_CRON_HOUR", "21"))
@@ -52,14 +56,19 @@ _CRON_MINUTE = int(os.environ.get("FIN_DATA_MIRROR_CRON_MINUTE", "0"))
 #   us_daily         当前 Tushare token 无 us_daily 访问权限（付费接口），加入 cron 只会
 #                    每天 21:00 固定失败；美股日线需升级 token 权限后重新加入（曾于
 #                    2026-07-30 后因权限失效停更，见 mirror_us_daily 表）
-_DEFAULT_SOURCES = ["a_daily", "a_daily_basic", "adj_factor", "hk_daily",
-                    "sw_sector_daily"]
+_DEFAULT_SOURCES = [
+    "a_daily",
+    "a_daily_basic",
+    "adj_factor",
+    "hk_daily",
+    "sw_sector_daily",
+]
 
 
 def _recent_weekdays(n: int) -> list[str]:
     """从今天往回回溯，取最近 n 个工作日 yyyymmdd。倒序（最近的在前）。"""
     out: list[str] = []
-    d = datetime.now()
+    d = datetime.now(ZoneInfo("Asia/Shanghai"))
     while len(out) < n:
         if d.weekday() < 5:
             out.append(d.strftime("%Y%m%d"))
@@ -73,10 +82,12 @@ def _is_rate_limit(ex: Exception) -> bool:
     return ("频率超限" in s) or ("限频" in s) or ("rate limit" in s.lower())
 
 
-def _pull_one_day(source: str, trade_date: str) -> tuple[int, str]:
-    """拉某 source 的某交易日全市场，落库。返回 (rows_written, status)。
+def pull_one_day_detailed(source: str, trade_date: str) -> dict[str, Any]:
+    """Pull one market day and expose received/write counts to quality gates.
 
-    限频类错误按退避重试（1次/分钟级别的限频可自愈）；其余错误立即失败。
+    The legacy ``_pull_one_day`` wrapper below keeps its two-tuple contract.
+    Phase 2a consumes this richer result so a zero-row upstream response can
+    never be mistaken for an idempotent zero-row update.
     """
     api_name = TUSHARE_API[source]
     table, cols = TABLE_COLS[source]
@@ -86,24 +97,70 @@ def _pull_one_day(source: str, trade_date: str) -> tuple[int, str]:
             df = _tushare_call(api_name, trade_date=trade_date)
             rows_raw = _df_to_records(df)
             rows = [{c: r.get(c) for c in cols} for r in rows_raw]
-            wrote = _upsert_mirror(table, cols, rows)
-            return wrote, "ok"
+            result = _upsert_mirror_result(table, cols, rows)
+            if result.canonical_status == "ok":
+                status = "ok"
+            else:
+                status = f"mirror_ok:canonical_{result.canonical_status}"
+                log.warning(
+                    "cron mirror committed with canonical status=%s source=%s "
+                    "trade_date=%s mirror=%d canonical=%d run=%s audits=%s",
+                    result.canonical_status,
+                    source,
+                    trade_date,
+                    result.mirror_written,
+                    result.canonical_written,
+                    result.ingest_run_id,
+                    result.audit_ids,
+                )
+            return {
+                "source": source,
+                "trade_date": trade_date,
+                "rows_received": len(rows_raw),
+                "mirror_written": result.mirror_written,
+                "canonical_written": result.canonical_written,
+                "canonical_status": result.canonical_status,
+                "ingest_run_id": result.ingest_run_id,
+                "status": status,
+            }
         except Exception as ex:  # noqa: BLE001
             if _is_rate_limit(ex) and attempt < _RATE_LIMIT_RETRIES:
                 attempt += 1
                 sleep_s = _RATE_LIMIT_BASE_SLEEP * attempt
                 log.warning(
                     "cron pull rate-limited source=%s trade_date=%s retry=%d sleep=%.0fs",
-                    source, trade_date, attempt, sleep_s,
+                    source,
+                    trade_date,
+                    attempt,
+                    sleep_s,
                 )
                 time.sleep(sleep_s)
                 continue
-            log.warning("cron pull fail source=%s trade_date=%s err=%r", source, trade_date, ex)
-            return 0, f"fail:{ex.__class__.__name__}"
+            log.warning(
+                "cron pull fail source=%s trade_date=%s err=%r", source, trade_date, ex
+            )
+            return {
+                "source": source,
+                "trade_date": trade_date,
+                "rows_received": 0,
+                "mirror_written": 0,
+                "canonical_written": 0,
+                "canonical_status": "not_attempted",
+                "ingest_run_id": None,
+                "status": f"fail:{ex.__class__.__name__}",
+            }
 
 
-def run_daily_refresh(sources: list[str] | None = None,
-                     backfill_days: int | None = None) -> dict[str, Any]:
+def _pull_one_day(source: str, trade_date: str) -> tuple[int, str]:
+    """Legacy two-tuple compatibility wrapper used by the 21:00 cron."""
+
+    result = pull_one_day_detailed(source, trade_date)
+    return int(result["mirror_written"]), str(result["status"])
+
+
+def run_daily_refresh(
+    sources: list[str] | None = None, backfill_days: int | None = None
+) -> dict[str, Any]:
     """主入口：刷新最近 N 个工作日的所有 source。手动调用 + cron 都用这个函数。
 
     Returns: {source: [{date, rows, status}, ...]} 摘要
@@ -120,30 +177,50 @@ def run_daily_refresh(sources: list[str] | None = None,
         for d in dates:
             wrote, status = _pull_one_day(source, d)
             summary[source].append({"trade_date": d, "rows": wrote, "status": status})
-            log.info("cron refresh source=%s trade_date=%s rows=%d status=%s",
-                     source, d, wrote, status)
+            log.info(
+                "cron refresh source=%s trade_date=%s rows=%d status=%s",
+                source,
+                d,
+                wrote,
+                status,
+            )
     return summary
 
 
 # ─── APScheduler 注册入口 ──────────────────────────────────────────────────
+
 
 def register_cron(scheduler: Any) -> bool:
     """把 daily refresh 任务注册到现有 APScheduler。
 
     返回 True 表示注册成功。失败 → False（不抛，让服务继续启动）。
     """
+    enabled = os.environ.get("FIN_DATA_MIRROR_CRON_ENABLED", "1").strip().lower()
+    if enabled in {"0", "false", "no", "off"}:
+        log.warning(
+            "data_mirror cron disabled by FIN_DATA_MIRROR_CRON_ENABLED=%s", enabled
+        )
+        return False
     try:
         from apscheduler.triggers.cron import CronTrigger
+
         scheduler.add_job(
             run_daily_refresh,
-            CronTrigger(day_of_week="mon-fri", hour=_CRON_HOUR, minute=_CRON_MINUTE,
-                        timezone="Asia/Shanghai"),
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour=_CRON_HOUR,
+                minute=_CRON_MINUTE,
+                timezone="Asia/Shanghai",
+            ),
             id="data_mirror_daily_refresh",
             replace_existing=True,
             misfire_grace_time=3600,  # 错过 1 小时内仍可补跑
         )
-        log.info("data_mirror cron registered: mon-fri %02d:%02d Asia/Shanghai",
-                 _CRON_HOUR, _CRON_MINUTE)
+        log.info(
+            "data_mirror cron registered: mon-fri %02d:%02d Asia/Shanghai",
+            _CRON_HOUR,
+            _CRON_MINUTE,
+        )
         return True
     except Exception as ex:  # noqa: BLE001
         log.warning("data_mirror cron register failed: %r", ex)

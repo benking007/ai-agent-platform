@@ -28,16 +28,33 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from datetime import datetime, timedelta
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from core.db_connection import execute_schema, get_connection
-from routes.tushare.routes_util import call as _tushare_call, df_to_records as _df_to_records
+from routes.tushare.routes_util import call as _tushare_call
+from routes.tushare.routes_util import df_to_records as _df_to_records
+from sync.canonical_sink import (
+    SHADOW_WRITE_AUDIT_DDL,
+    CanonicalWriteResult,
+    write_canonical_rows,
+)
 
+from ._read_source import (
+    canonical_supported,
+    finish_shadow_probe,
+    get_read_source,
+    query_canonical_rows,
+    start_shadow_probe,
+)
 from ._schema import ALL_DDL, TABLE_COLS, TABLE_DATE_COL, TUSHARE_API
 
 log = logging.getLogger("fin-data.data_mirror")
 _DEBUG = os.environ.get("FIN_DATA_MIRROR_DEBUG") == "1"
+_MARKET_TZ = ZoneInfo("Asia/Shanghai")
 
 
 def _dbg(msg: str, *args: Any) -> None:
@@ -59,6 +76,7 @@ def ensure_mirror_tables_inner() -> None:
     try:
         for ddl in ALL_DDL:
             execute_schema(conn, ddl)
+        execute_schema(conn, SHADOW_WRITE_AUDIT_DDL)
         conn.commit()
         _TABLES_READY = True
         _dbg("mirror tables ensured")
@@ -68,27 +86,31 @@ def ensure_mirror_tables_inner() -> None:
 
 # ─── 日期辅助 ───────────────────────────────────────────────────────────────
 
+
 def _yesterday_weekday_yyyymmdd() -> str:
     """昨天的"上一个工作日"（周日/周一返回上周五）。
 
     日线数据 T+1 才齐全（Tushare 通常 20:00 后），所以"最远能保证有"的
     交易日 = 最近一个 < 今天 的工作日。
     """
-    d = datetime.now() - timedelta(days=1)
+    d = datetime.now(_MARKET_TZ) - timedelta(days=1)
     while d.weekday() >= 5:  # 5=Sat, 6=Sun
         d -= timedelta(days=1)
     return d.strftime("%Y%m%d")
 
 
-def _normalize_window(start_date: str | None, end_date: str | None,
-                      limit: int | None,
-                      date_col: str = "trade_date") -> tuple[str, str]:
+def _normalize_window(
+    start_date: str | None,
+    end_date: str | None,
+    limit: int | None,
+    date_col: str = "trade_date",
+) -> tuple[str, str]:
     """把 (start_date, end_date, limit) 规整成确定的窗口 [s, e]。
 
     date_col：用于判断该 source 是"日线级"（trade_date / nav_date）还是
     "季度级"（end_date）—— 后者每 limit 步约 90 个自然日，反推时拉长窗口。
     """
-    today_str = datetime.now().strftime("%Y%m%d")
+    today_str = datetime.now(_MARKET_TZ).strftime("%Y%m%d")
     if end_date is None or end_date == "":
         end_date = today_str
     if start_date is None or start_date == "":
@@ -97,16 +119,24 @@ def _normalize_window(start_date: str | None, end_date: str | None,
             per_step_days = 100 if date_col == "end_date" else 1.5
             span_days = int(limit * per_step_days) + 30
         else:
-            span_days = 365 if date_col == "end_date" else 365
-        s = datetime.strptime(end_date, "%Y%m%d") - timedelta(days=span_days)
+            span_days = 365
+        s = datetime.strptime(end_date, "%Y%m%d").replace(tzinfo=_MARKET_TZ)
+        s -= timedelta(days=span_days)
         start_date = s.strftime("%Y%m%d")
     return start_date, end_date
 
 
 # ─── Mirror 表查询 / upsert ────────────────────────────────────────────────
 
-def _query_mirror(table: str, cols: list[str], date_col: str, ts_code: str,
-                  start_date: str, end_date: str) -> list[dict]:
+
+def _query_mirror(
+    table: str,
+    cols: list[str],
+    date_col: str,
+    ts_code: str,
+    start_date: str,
+    end_date: str,
+) -> list[dict]:
     """从 mirror 表查 (ts_code, [start_date, end_date]) 范围数据。
 
     date_col：表的时间列名（多数 trade_date，fund_nav 用 nav_date）。
@@ -114,9 +144,11 @@ def _query_mirror(table: str, cols: list[str], date_col: str, ts_code: str,
     返回按 date_col desc 排序的 list[dict]，列与 Tushare 接口一致（不含 cached_at）。
     """
     col_list = ", ".join(cols)
-    sql = (f"SELECT {col_list} FROM {table} "
-           f"WHERE ts_code = %s AND {date_col} >= %s AND {date_col} <= %s "
-           f"ORDER BY {date_col} DESC")
+    sql = (
+        f"SELECT {col_list} FROM {table} "
+        f"WHERE ts_code = %s AND {date_col} >= %s AND {date_col} <= %s "
+        f"ORDER BY {date_col} DESC"
+    )
     conn = get_connection()
     try:
         cur = conn.cursor()
@@ -138,36 +170,125 @@ def _query_mirror(table: str, cols: list[str], date_col: str, ts_code: str,
 _UPSERT_CHUNK = 500  # 每批写 500 行；全市场 ~5500 → 11 批，避开 RDS write_timeout=30s
 
 
-def _upsert_mirror(table: str, cols: list[str], rows: list[dict]) -> int:
-    """批量 upsert，分 chunk 避免大单步 statement 超时。返回写入行数。"""
+@dataclass(frozen=True)
+class MirrorWriteResult:
+    mirror_written: int
+    canonical_written: int
+    canonical_status: str
+    ingest_run_id: str
+    audit_ids: tuple[int, ...]
+
+
+_SOURCE_BY_TABLE = {table: source for source, (table, _cols) in TABLE_COLS.items()}
+
+
+def _upsert_mirror_result(
+    table: str,
+    cols: list[str],
+    rows: list[dict],
+    *,
+    lineage_source: str = "tushare",
+) -> MirrorWriteResult:
+    """Write mirror first, then canonical inside a savepoint in the same transaction."""
+    run_id = str(uuid.uuid4())
     if not rows:
-        return 0
+        return MirrorWriteResult(0, 0, "ok", run_id, ())
+    source_key = _SOURCE_BY_TABLE.get(table)
+    if source_key is None:
+        raise ValueError(f"unknown mirror table: {table}")
     placeholders = ", ".join(["%s"] * len(cols))
     col_list = ", ".join(cols)
-    sql = f"INSERT OR REPLACE INTO {table} ({col_list}) VALUES ({placeholders})"
-    written = 0
+    # Mirror semantics remain unchanged during shadow: MySQL adapts this to REPLACE.
+    mirror_sql = f"INSERT OR REPLACE INTO {table} ({col_list}) VALUES ({placeholders})"
+    fetched_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+    mirror_written = 0
+    canonical_written = 0
+    statuses: list[str] = []
+    audit_ids: list[int] = []
     conn = get_connection()
     try:
         cur = conn.cursor()
         for i in range(0, len(rows), _UPSERT_CHUNK):
-            chunk = rows[i:i + _UPSERT_CHUNK]
+            chunk = rows[i : i + _UPSERT_CHUNK]
             values = [tuple(r.get(c) for c in cols) for r in chunk]
-            cur.executemany(sql, values)
-            conn.commit()  # 每 chunk 提交一次，故障时已写入的不丢
-            written += len(values)
-        return written
+            try:
+                cur.executemany(mirror_sql, values)
+                sink_result: CanonicalWriteResult = write_canonical_rows(
+                    source_key,
+                    chunk,
+                    conn=conn,
+                    mirror_table=table,
+                    lineage_source=lineage_source,
+                    fetched_at=fetched_at,
+                    ingest_run_id=run_id,
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            mirror_written += len(values)
+            canonical_written += sink_result.written
+            statuses.append(sink_result.status)
+            if sink_result.audit_id is not None:
+                audit_ids.append(sink_result.audit_id)
+        if any(status == "failed" for status in statuses):
+            canonical_status = "failed"
+        elif any(status == "partial" for status in statuses):
+            canonical_status = "partial"
+        elif statuses and all(status == "skipped" for status in statuses):
+            canonical_status = "skipped"
+        else:
+            canonical_status = "ok"
+        return MirrorWriteResult(
+            mirror_written,
+            canonical_written,
+            canonical_status,
+            run_id,
+            tuple(audit_ids),
+        )
     finally:
         conn.close()
 
 
+def _upsert_mirror(
+    table: str,
+    cols: list[str],
+    rows: list[dict],
+    *,
+    lineage_source: str = "tushare",
+) -> int:
+    """兼容旧调用：返回 mirror 行数；canonical 状态由日志/审计承载。"""
+    result = _upsert_mirror_result(
+        table,
+        cols,
+        rows,
+        lineage_source=lineage_source,
+    )
+    if result.canonical_status != "ok":
+        log.warning(
+            "mirror committed while canonical status=%s table=%s mirror=%d canonical=%d "
+            "run=%s audits=%s",
+            result.canonical_status,
+            table,
+            result.mirror_written,
+            result.canonical_written,
+            result.ingest_run_id,
+            result.audit_ids,
+        )
+    return result.mirror_written
+
+
 # ─── 上游调用 ──────────────────────────────────────────────────────────────
 
-def _call_upstream(source: str, ts_code: str, start_date: str, end_date: str,
-                   cols: list[str]) -> list[dict]:
+
+def _call_upstream(
+    source: str, ts_code: str, start_date: str, end_date: str, cols: list[str]
+) -> list[dict]:
     """调 Tushare 接口拉数据。返回的 df 转 list[dict]，按 cols 投影。"""
     api_name = TUSHARE_API[source]
-    df = _tushare_call(api_name, ts_code=ts_code,
-                       start_date=start_date, end_date=end_date)
+    df = _tushare_call(
+        api_name, ts_code=ts_code, start_date=start_date, end_date=end_date
+    )
     rows = _df_to_records(df)
     # 投影到 cols；缺失字段填 None
     return [{c: r.get(c) for c in cols} for r in rows]
@@ -175,10 +296,16 @@ def _call_upstream(source: str, ts_code: str, start_date: str, end_date: str,
 
 # ─── 主入口：get_or_fetch ─────────────────────────────────────────────────
 
-def get_or_fetch_daily(source: str, ts_code: str,
-                      start_date: str | None,
-                      end_date: str | None,
-                      limit: int | None) -> list[dict]:
+
+def get_or_fetch_daily(
+    source: str,
+    ts_code: str,
+    start_date: str | None,
+    end_date: str | None,
+    limit: int | None,
+    *,
+    path: str | None = None,
+) -> list[dict]:
     """read-through 核心：先查 mirror，缺则补 + upsert。
 
     返回值与 Tushare 接口的 `items` 完全等价（按 trade_date desc 排序，已 truncate 到 limit）。
@@ -187,11 +314,36 @@ def get_or_fetch_daily(source: str, ts_code: str,
         raise ValueError(f"unknown source: {source}")
     table, cols = TABLE_COLS[source]
     date_col = TABLE_DATE_COL[source]
-    ensure_mirror_tables_inner()
-
     s, e = _normalize_window(start_date, end_date, limit, date_col=date_col)
-    _dbg("get_or_fetch source=%s ts_code=%s window=[%s, %s] limit=%s",
-         source, ts_code, s, e, limit)
+    read_mode = get_read_source()
+    if read_mode == "canonical" and canonical_supported(source):
+        return query_canonical_rows(
+            source,
+            ts_code=ts_code,
+            start_date=s,
+            end_date=e,
+            limit=limit,
+            descending=True,
+        )
+
+    ensure_mirror_tables_inner()
+    probe = start_shadow_probe(
+        source,
+        path=path or f"data_mirror.get_or_fetch:{source}",
+        ts_code=ts_code,
+        start_date=s,
+        end_date=e,
+        limit=limit,
+        descending=True,
+    )
+    _dbg(
+        "get_or_fetch source=%s ts_code=%s window=[%s, %s] limit=%s",
+        source,
+        ts_code,
+        s,
+        e,
+        limit,
+    )
 
     # 1. 查 mirror
     rows = _query_mirror(table, cols, date_col, ts_code, s, e)
@@ -219,15 +371,26 @@ def get_or_fetch_daily(source: str, ts_code: str,
     # 3. 拉缺失
     fetched_rows: list[dict] = []
     for fs, fe in need_fetch_ranges:
-        _dbg("upstream fetch source=%s ts_code=%s range=[%s, %s]",
-             source, ts_code, fs, fe)
+        _dbg(
+            "upstream fetch source=%s ts_code=%s range=[%s, %s]",
+            source,
+            ts_code,
+            fs,
+            fe,
+        )
         try:
             fresh = _call_upstream(source, ts_code, fs, fe, cols)
             fetched_rows.extend(fresh)
         except Exception as ex:  # noqa: BLE001
             # 上游故障（限频/网络）→ 不 raise，让 caller 决定降级
-            log.warning("mirror upstream fail source=%s ts_code=%s range=[%s,%s] err=%r",
-                        source, ts_code, fs, fe, ex)
+            log.warning(
+                "mirror upstream fail source=%s ts_code=%s range=[%s,%s] err=%r",
+                source,
+                ts_code,
+                fs,
+                fe,
+                ex,
+            )
             _dbg("upstream FAIL %r — fall back to mirror snapshot", ex)
             # 不重抛，使用现有 cache snapshot
 
@@ -241,4 +404,5 @@ def get_or_fetch_daily(source: str, ts_code: str,
     rows.sort(key=lambda r: r.get(date_col) or "", reverse=True)
     if limit:
         rows = rows[:limit]
+    finish_shadow_probe(probe, rows)
     return rows

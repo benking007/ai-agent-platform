@@ -27,11 +27,16 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
-from routes.cron_routes import require_admin_password
 from core._error_utils import safe_error
 from core.db_connection import get_connection
+from routes.cron_routes import require_admin_password
 
 from ._cache import ensure_mirror_tables_inner, get_or_fetch_daily
+from ._read_source import (
+    UNSUPPORTED_CANONICAL,
+    canonical_table,
+    get_read_source,
+)
 from ._schema import TABLE_COLS, TABLE_DATE_COL
 
 SourceKey = Literal["a_daily", "a_daily_basic", "hk_daily", "adj_factor",
@@ -57,9 +62,12 @@ def ensure_mirror_tables() -> None:
 def get_or_fetch(source: SourceKey, ts_code: str,
                  start_date: str | None = None,
                  end_date: str | None = None,
-                 limit: int | None = None) -> list[dict]:
+                 limit: int | None = None,
+                 *, path: str | None = None) -> list[dict]:
     """read-through 主入口。详见 _cache.get_or_fetch_daily。"""
-    return get_or_fetch_daily(source, ts_code, start_date, end_date, limit)
+    return get_or_fetch_daily(
+        source, ts_code, start_date, end_date, limit, path=path,
+    )
 
 
 # ─── HTTP 管理端点 ─────────────────────────────────────────────────────────
@@ -107,7 +115,18 @@ def mirror_stats():
                 out[source] = {"table": table, "error": str(ex)[:200]}
     finally:
         conn.close()
-    return {"enabled": MIRROR_ENABLED, "tables": out}
+    for source, item in out.items():
+        item["canonical_table"] = canonical_table(source)
+        item["canonical_shadow"] = (
+            "supported" if item["canonical_table"] else
+            f"skipped: {UNSUPPORTED_CANONICAL.get(source, 'mapping unavailable')}"
+        )
+    return {
+        "enabled": MIRROR_ENABLED,
+        "read_source": get_read_source(),
+        "read_source_default": "shadow",
+        "tables": out,
+    }
 
 
 @router.post("/refresh", dependencies=[Depends(require_admin_password)])
