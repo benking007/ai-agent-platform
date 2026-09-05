@@ -8,6 +8,7 @@ import pytest
 
 from core.db_connection import get_connection as open_connection
 from sync import us_daily
+from sync.canonical_sink import SHADOW_WRITE_AUDIT_DDL
 from sync.watermark import build_watermark_key
 
 
@@ -31,6 +32,11 @@ def _install_test_db(monkeypatch, tmp_path, *, with_watermark: bool = True) -> s
             amount REAL,
             vwap REAL,
             cached_at TEXT,
+            source TEXT,
+            fetched_at TEXT,
+            ingest_run_id TEXT,
+            raw_hash BLOB,
+            quality_status TEXT,
             UNIQUE(instrument_id, trade_date)
         );
         CREATE TABLE mirror_us_daily (
@@ -53,6 +59,7 @@ def _install_test_db(monkeypatch, tmp_path, *, with_watermark: bool = True) -> s
         );
         """
     )
+    conn.executescript(SHADOW_WRITE_AUDIT_DDL)
     if with_watermark:
         conn.execute(
             """
@@ -199,7 +206,9 @@ def test_missing_watermark_table_falls_back_to_global_max(monkeypatch, tmp_path)
     assert starts == ["2026-09-02"]
     assert result.watermark_advanced is False
     with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM market_daily_kline").fetchone()[0] == 2
+        assert (
+            conn.execute("SELECT COUNT(*) FROM market_daily_kline").fetchone()[0] == 2
+        )
         assert conn.execute("SELECT COUNT(*) FROM mirror_us_daily").fetchone()[0] == 1
 
 
@@ -232,7 +241,9 @@ def test_failed_or_empty_batch_does_not_advance_watermark(monkeypatch, tmp_path)
             "SELECT watermark_value FROM watermark WHERE watermark_key=?", (key,)
         ).fetchone()[0]
         assert value == "2026-09-01"
-        assert conn.execute("SELECT COUNT(*) FROM market_daily_kline").fetchone()[0] == 0
+        assert (
+            conn.execute("SELECT COUNT(*) FROM market_daily_kline").fetchone()[0] == 0
+        )
         assert conn.execute("SELECT COUNT(*) FROM mirror_us_daily").fetchone()[0] == 0
 
 
@@ -249,6 +260,8 @@ def test_sync_is_idempotent(monkeypatch, tmp_path):
 
     assert first.last_complete_date == second.last_complete_date == "2026-09-01"
     with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM market_daily_kline").fetchone()[0] == 1
+        assert (
+            conn.execute("SELECT COUNT(*) FROM market_daily_kline").fetchone()[0] == 1
+        )
         assert conn.execute("SELECT COUNT(*) FROM mirror_us_daily").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM watermark").fetchone()[0] == 1

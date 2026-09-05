@@ -11,6 +11,7 @@
 运行要求：由 systemd/cron 显式导出 /etc/fin-data-prod.env；缺少生产 MySQL 配置时脚本拒绝运行。
 用法：.venv/bin/python3 scripts/backfill_us_daily_google.py [--limit 5] [--symbols AAPL,MSFT]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -19,15 +20,14 @@ import random
 import re
 import sys
 import time
-from datetime import datetime
 
 import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.db_config import require_mysql_production  # noqa: E402
-from data_mirror._cache import _upsert_mirror, ensure_mirror_tables_inner  # noqa: E402
-from data_mirror._schema import TABLE_COLS  # noqa: E402
+from core.db_config import require_mysql_production
+from data_mirror._cache import _upsert_mirror, ensure_mirror_tables_inner
+from data_mirror._schema import TABLE_COLS
 
 UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -41,19 +41,116 @@ ROW_RE = re.compile(
 )
 
 # 交易所映射（Google Finance 需带交易所后缀；映射错误 → 解析 0 行自动跳过）
-_EXCH_ETF = {"SPY", "QQQ", "DIA", "IWM", "EEM", "VTI", "VOO", "GLD", "SLV", "TLT",
-             "IEF", "HYG", "LQD", "XLE", "XLF", "XLV", "XLI", "XLY", "XLP", "XLU",
-             "XLK", "XLB", "XLRE", "SMH", "SOXX", "ARKK", "TQQQ", "SQQQ", "KWEB",
-             "FXI", "MCHI"}
-_EXCH_NYSE = {"BRK.B", "BABA", "YUMC", "XOM", "JPM", "V", "WMT", "PG", "KO", "MCD",
-              "DIS", "BA", "CAT", "GE", "GS", "MS", "BAC", "WFC", "CVX", "PFE",
-              "MRK", "ABT", "T", "VZ", "UNH", "HD", "NEE", "DUK", "SO", "PM",
-              "MO", "LOW", "AXP", "BLK", "MMC", "LMT", "COP", "CVS", "CMCSA",
-              "ELV", "CI", "SCHW", "TJX", "PYPL", "HON", "LLY", "IBM", "RTX",
-              "DE", "UNP", "GS", "MA", "ORCL", "ABBV", "TMO", "ACN", "SBUX",
-              "NKE", "ADP", "CB", "MDLZ", "MO", "UPS", "GILD", "DHR", "SPGI",
-              "BMY", "UBER", "MDT", "SYK", "TDG", "ZTS", "NIO", "XPEV", "BEKE",
-              "TME", "NOW"}
+_EXCH_ETF = {
+    "SPY",
+    "QQQ",
+    "DIA",
+    "IWM",
+    "EEM",
+    "VTI",
+    "VOO",
+    "GLD",
+    "SLV",
+    "TLT",
+    "IEF",
+    "HYG",
+    "LQD",
+    "XLE",
+    "XLF",
+    "XLV",
+    "XLI",
+    "XLY",
+    "XLP",
+    "XLU",
+    "XLK",
+    "XLB",
+    "XLRE",
+    "SMH",
+    "SOXX",
+    "ARKK",
+    "TQQQ",
+    "SQQQ",
+    "KWEB",
+    "FXI",
+    "MCHI",
+}
+_EXCH_NYSE = {
+    "BRK.B",
+    "BABA",
+    "YUMC",
+    "XOM",
+    "JPM",
+    "V",
+    "WMT",
+    "PG",
+    "KO",
+    "MCD",
+    "DIS",
+    "BA",
+    "CAT",
+    "GE",
+    "GS",
+    "MS",
+    "BAC",
+    "WFC",
+    "CVX",
+    "PFE",
+    "MRK",
+    "ABT",
+    "T",
+    "VZ",
+    "UNH",
+    "HD",
+    "NEE",
+    "DUK",
+    "SO",
+    "PM",
+    "MO",
+    "LOW",
+    "AXP",
+    "BLK",
+    "MMC",
+    "LMT",
+    "COP",
+    "CVS",
+    "CMCSA",
+    "ELV",
+    "CI",
+    "SCHW",
+    "TJX",
+    "PYPL",
+    "HON",
+    "LLY",
+    "IBM",
+    "RTX",
+    "DE",
+    "UNP",
+    "MA",
+    "ORCL",
+    "ABBV",
+    "TMO",
+    "ACN",
+    "SBUX",
+    "NKE",
+    "ADP",
+    "CB",
+    "MDLZ",
+    "UPS",
+    "GILD",
+    "DHR",
+    "SPGI",
+    "BMY",
+    "UBER",
+    "MDT",
+    "SYK",
+    "TDG",
+    "ZTS",
+    "NIO",
+    "XPEV",
+    "BEKE",
+    "TME",
+    "NOW",
+}
 
 
 def exchange_of(sym: str) -> str:
@@ -63,26 +160,154 @@ def exchange_of(sym: str) -> str:
         return "NYSE"
     return "NASDAQ"
 
+
 # 常用池：S&P100 核心权重 + 热门中概 + 常用 ETF（ts_code 纯代码）
 US_POOL = [
     # S&P100 权重核心
-    "AAPL", "MSFT", "NVDA", "GOOGL", "GOOG", "AMZN", "META", "AVGO", "TSLA", "BRK.B",
-    "LLY", "JPM", "V", "UNH", "XOM", "MA", "COST", "WMT", "PG", "HD",
-    "NFLX", "CRM", "ORCL", "BAC", "ABBV", "CVX", "MRK", "KO", "PEP", "ADBE",
-    "TMO", "AMD", "WFC", "LIN", "ACN", "CSCO", "MCD", "ABT", "GE", "QCOM",
-    "DHR", "TXN", "IBM", "AMGN", "NEE", "CAT", "PM", "INTU", "RTX", "VZ",
-    "DIS", "AXP", "ISRG", "SPGI", "PFE", "GS", "LOW", "NOW", "BMY", "MS",
-    "UNP", "T", "UBER", "BLK", "PLTR", "HON", "AMAT", "MDT", "SYK", "NKE",
-    "SBUX", "DE", "MMC", "LMT", "GILD", "ADP", "MU", "ADI", "CMCSA", "CB",
-    "ELV", "CI", "BA", "COP", "CVS", "MDLZ", "SCHW", "INTC", "MO", "SO",
-    "DUK", "PYPL", "BKNG", "REGN", "VRTX", "ZTS", "TDG", "TJX", "KLAC", "LRCX",
+    "AAPL",
+    "MSFT",
+    "NVDA",
+    "GOOGL",
+    "GOOG",
+    "AMZN",
+    "META",
+    "AVGO",
+    "TSLA",
+    "BRK.B",
+    "LLY",
+    "JPM",
+    "V",
+    "UNH",
+    "XOM",
+    "MA",
+    "COST",
+    "WMT",
+    "PG",
+    "HD",
+    "NFLX",
+    "CRM",
+    "ORCL",
+    "BAC",
+    "ABBV",
+    "CVX",
+    "MRK",
+    "KO",
+    "PEP",
+    "ADBE",
+    "TMO",
+    "AMD",
+    "WFC",
+    "LIN",
+    "ACN",
+    "CSCO",
+    "MCD",
+    "ABT",
+    "GE",
+    "QCOM",
+    "DHR",
+    "TXN",
+    "IBM",
+    "AMGN",
+    "NEE",
+    "CAT",
+    "PM",
+    "INTU",
+    "RTX",
+    "VZ",
+    "DIS",
+    "AXP",
+    "ISRG",
+    "SPGI",
+    "PFE",
+    "GS",
+    "LOW",
+    "NOW",
+    "BMY",
+    "MS",
+    "UNP",
+    "T",
+    "UBER",
+    "BLK",
+    "PLTR",
+    "HON",
+    "AMAT",
+    "MDT",
+    "SYK",
+    "NKE",
+    "SBUX",
+    "DE",
+    "MMC",
+    "LMT",
+    "GILD",
+    "ADP",
+    "MU",
+    "ADI",
+    "CMCSA",
+    "CB",
+    "ELV",
+    "CI",
+    "BA",
+    "COP",
+    "CVS",
+    "MDLZ",
+    "SCHW",
+    "INTC",
+    "MO",
+    "SO",
+    "DUK",
+    "PYPL",
+    "BKNG",
+    "REGN",
+    "VRTX",
+    "ZTS",
+    "TDG",
+    "TJX",
+    "KLAC",
+    "LRCX",
     # 热门中概 / 亚太
-    "BABA", "PDD", "JD", "BIDU", "NIO", "LI", "XPEV", "TME", "BILI", "BEKE",
-    "YUMC", "KWEB", "FXI", "MCHI",
+    "BABA",
+    "PDD",
+    "JD",
+    "BIDU",
+    "NIO",
+    "LI",
+    "XPEV",
+    "TME",
+    "BILI",
+    "BEKE",
+    "YUMC",
+    "KWEB",
+    "FXI",
+    "MCHI",
     # 常用 ETF
-    "SPY", "QQQ", "DIA", "IWM", "EEM", "VTI", "VOO", "GLD", "SLV", "TLT",
-    "IEF", "HYG", "LQD", "XLE", "XLF", "XLV", "XLI", "XLY", "XLP", "XLU",
-    "XLK", "XLB", "XLRE", "SMH", "SOXX", "ARKK", "TQQQ", "SQQQ",
+    "SPY",
+    "QQQ",
+    "DIA",
+    "IWM",
+    "EEM",
+    "VTI",
+    "VOO",
+    "GLD",
+    "SLV",
+    "TLT",
+    "IEF",
+    "HYG",
+    "LQD",
+    "XLE",
+    "XLF",
+    "XLV",
+    "XLI",
+    "XLY",
+    "XLP",
+    "XLU",
+    "XLK",
+    "XLB",
+    "XLRE",
+    "SMH",
+    "SOXX",
+    "ARKK",
+    "TQQQ",
+    "SQQQ",
 ]
 
 
@@ -98,13 +323,29 @@ def fetch_daily(sym: str, session: requests.Session) -> list[dict]:
                 continue
             rows = []
             for m in ROW_RE.findall(r.text):
-                o, c, h, l, d, v = float(m[0]), float(m[1]), float(m[2]), float(m[3]), m[4], int(m[5])
-                rows.append({
-                    "ts_code": sym, "trade_date": d.replace("-", ""),
-                    "open": o, "close": c, "high": h, "low": l,
-                    "pre_close": None, "pct_change": None, "vol": float(v),
-                    "amount": None, "vwap": None,
-                })
+                o, c, h, l, d, v = (
+                    float(m[0]),
+                    float(m[1]),
+                    float(m[2]),
+                    float(m[3]),
+                    m[4],
+                    int(m[5]),
+                )
+                rows.append(
+                    {
+                        "ts_code": sym,
+                        "trade_date": d.replace("-", ""),
+                        "open": o,
+                        "close": c,
+                        "high": h,
+                        "low": l,
+                        "pre_close": None,
+                        "pct_change": None,
+                        "vol": float(v),
+                        "amount": None,
+                        "vwap": None,
+                    }
+                )
             # 按日期去重 + 排序（升序），计算 pre_close / pct_change
             seen: dict[str, dict] = {}
             for row in rows:
@@ -151,7 +392,12 @@ def main() -> int:
     for i, sym in enumerate(symbols, 1):
         rows = fetch_daily(sym, session)
         if rows:
-            wrote = _upsert_mirror(table, cols, rows)
+            wrote = _upsert_mirror(
+                table,
+                cols,
+                rows,
+                lineage_source="google_finance",
+            )
             if wrote <= 0:
                 failed.append(f"{sym}: write returned 0")
                 print(f"[{i}/{len(symbols)}] {sym}: write returned 0", flush=True)
@@ -159,14 +405,20 @@ def main() -> int:
                 total_rows += wrote
                 ok += 1
                 last = rows[-1]
-                print(f"[{i}/{len(symbols)}] {sym}: {len(rows)} rows -> {last['trade_date']} "
-                      f"close={last['close']} (wrote {wrote})", flush=True)
+                print(
+                    f"[{i}/{len(symbols)}] {sym}: {len(rows)} rows -> {last['trade_date']} "
+                    f"close={last['close']} (wrote {wrote})",
+                    flush=True,
+                )
         else:
             failed.append(f"{sym}: no rows")
         time.sleep(1.0 + random.uniform(0.2, 1.0))
-    print(f"[us-daily-google] done ok={ok}/{len(symbols)} failed={len(failed)} "
-          f"rows={total_rows} "
-          f"elapsed={time.time() - t0:.0f}s", flush=True)
+    print(
+        f"[us-daily-google] done ok={ok}/{len(symbols)} failed={len(failed)} "
+        f"rows={total_rows} "
+        f"elapsed={time.time() - t0:.0f}s",
+        flush=True,
+    )
     return 1 if failed else 0
 
 

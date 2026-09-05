@@ -22,6 +22,7 @@ from clients.tushare_client_pool import call as tushare_call
 from core.db_config import require_mysql_production
 from core.db_connection import get_connection
 from core.symbol_utils import parse_ts_code
+from sync.canonical_sink import write_canonical_rows
 from sync.watermark import (
     advance_watermark,
     build_watermark_key,
@@ -110,8 +111,12 @@ def _normalize_rows(
         by_date[trade_date] = {
             "ts_code": symbol,
             "trade_date": trade_date,
-            "open": _float_or_none(raw.get("open") if "open" in raw else raw.get("Open")),
-            "high": _float_or_none(raw.get("high") if "high" in raw else raw.get("High")),
+            "open": _float_or_none(
+                raw.get("open") if "open" in raw else raw.get("Open")
+            ),
+            "high": _float_or_none(
+                raw.get("high") if "high" in raw else raw.get("High")
+            ),
             "low": _float_or_none(raw.get("low") if "low" in raw else raw.get("Low")),
             "close": close,
             "pre_close": _float_or_none(raw.get("pre_close")),
@@ -209,7 +214,7 @@ def fetch_yahoo(symbol: str, start_date: str, end_date: str) -> list[dict[str, A
     if not isinstance(result, dict):
         return []
     timestamps = result.get("timestamp") or []
-    quote_sets = ((result.get("indicators") or {}).get("quote") or [])
+    quote_sets = (result.get("indicators") or {}).get("quote") or []
     quotes = quote_sets[0] if quote_sets else {}
 
     def value_at(name: str, index: int) -> Any:
@@ -220,7 +225,9 @@ def fetch_yahoo(symbol: str, start_date: str, end_date: str) -> list[dict[str, A
     for index, stamp in enumerate(timestamps):
         rows.append(
             {
-                "trade_date": datetime.fromtimestamp(stamp, timezone.utc).date().isoformat(),
+                "trade_date": datetime.fromtimestamp(stamp, timezone.utc)
+                .date()
+                .isoformat(),
                 "open": value_at("open", index),
                 "high": value_at("high", index),
                 "low": value_at("low", index),
@@ -232,18 +239,56 @@ def fetch_yahoo(symbol: str, start_date: str, end_date: str) -> list[dict[str, A
 
 
 _GOOGLE_ROW_RE = re.compile(
-    r'\[(\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?),'
+    r"\[(\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?),"
     r'(\d+(?:\.\d+)?),"(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}'
     r'(?:Z|[+-]\d{2}:\d{2})",(\d+)\]'
 )
 _GOOGLE_ETFS = {
-    "ARKK", "DIA", "EEM", "GLD", "HYG", "IEF", "IWM", "LQD", "MCHI",
-    "QQQ", "SLV", "SMH", "SOXX", "SPY", "SQQQ", "TLT", "TQQQ", "VTI", "VOO",
+    "ARKK",
+    "DIA",
+    "EEM",
+    "GLD",
+    "HYG",
+    "IEF",
+    "IWM",
+    "LQD",
+    "MCHI",
+    "QQQ",
+    "SLV",
+    "SMH",
+    "SOXX",
+    "SPY",
+    "SQQQ",
+    "TLT",
+    "TQQQ",
+    "VTI",
+    "VOO",
 }
 _GOOGLE_NYSE = {
-    "ABBV", "BABA", "BAC", "BRK.B", "CVX", "DIS", "GE", "GS", "IBM", "JPM",
-    "KO", "LLY", "MA", "MCD", "NIO", "ORCL", "PFE", "T", "UBER", "V", "WMT",
-    "XOM", "XPEV", "YUMC",
+    "ABBV",
+    "BABA",
+    "BAC",
+    "BRK.B",
+    "CVX",
+    "DIS",
+    "GE",
+    "GS",
+    "IBM",
+    "JPM",
+    "KO",
+    "LLY",
+    "MA",
+    "MCD",
+    "NIO",
+    "ORCL",
+    "PFE",
+    "T",
+    "UBER",
+    "V",
+    "WMT",
+    "XOM",
+    "XPEV",
+    "YUMC",
 }
 
 
@@ -355,16 +400,6 @@ def fetch_us_daily(
     )
 
 
-_CANONICAL_UPSERT = (
-    "INSERT INTO `market_daily_kline` "
-    "(instrument_id,trade_date,open,high,low,close,pre_close,change,pct_chg,vol,amount,vwap,cached_at) "
-    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-    "ON CONFLICT(instrument_id,trade_date) DO UPDATE SET "
-    "open=excluded.open, high=excluded.high, low=excluded.low, close=excluded.close, "
-    "pre_close=excluded.pre_close, change=excluded.change, pct_chg=excluded.pct_chg, "
-    "vol=excluded.vol, amount=excluded.amount, vwap=excluded.vwap, cached_at=excluded.cached_at"
-)
-
 _MIRROR_UPSERT = (
     "INSERT INTO `mirror_us_daily` "
     "(ts_code,trade_date,close,open,high,low,pre_close,pct_change,vol,amount,vwap,"
@@ -387,24 +422,6 @@ def _write_batch(
     log: Logger | None,
 ) -> tuple[int, int, bool]:
     as_of = batch.rows[-1]["trade_date"]
-    canonical_rows = [
-        (
-            instrument_id,
-            row["trade_date"],
-            row["open"],
-            row["high"],
-            row["low"],
-            row["close"],
-            row["pre_close"],
-            row["change"],
-            row["pct_chg"],
-            row["vol"],
-            row["amount"],
-            row["vwap"],
-            fetched_at,
-        )
-        for row in batch.rows
-    ]
     mirror_rows = [
         (
             batch.symbol.removesuffix(".US"),
@@ -425,29 +442,45 @@ def _write_batch(
         )
         for row in batch.rows
     ]
-    key = build_watermark_key(DATASET, MARKET, batch.symbol.removesuffix(".US"), batch.source)
+    key = build_watermark_key(
+        DATASET, MARKET, batch.symbol.removesuffix(".US"), batch.source
+    )
     try:
         cur = conn.cursor()
-        cur.executemany(_CANONICAL_UPSERT, canonical_rows)
         cur.executemany(_MIRROR_UPSERT, mirror_rows)
-        watermark_advanced = True
-        try:
-            advance_watermark(
-                conn,
-                target=TARGET,
-                source=batch.source,
-                watermark_key=key,
-                last_complete_date=as_of,
+        sink_result = write_canonical_rows(
+            DATASET,
+            [dict(row, instrument_id=instrument_id) for row in batch.rows],
+            conn=conn,
+            mirror_table="mirror_us_daily",
+            lineage_source=batch.source,
+            fetched_at=fetched_at,
+            quality_status="VERIFIED",
+        )
+        watermark_advanced = sink_result.ok
+        if watermark_advanced:
+            try:
+                advance_watermark(
+                    conn,
+                    target=TARGET,
+                    source=batch.source,
+                    watermark_key=key,
+                    last_complete_date=as_of,
+                )
+            except Exception as exc:  # noqa: BLE001 - table rollout must not block data
+                watermark_advanced = False
+                if log:
+                    log(f"watermark advance skipped for {key}: {exc}")
+        elif log:
+            log(
+                f"mirror committed; canonical {sink_result.status} "
+                f"run={sink_result.ingest_run_id} audit={sink_result.audit_id}"
             )
-        except Exception as exc:  # noqa: BLE001 - table rollout must not block data
-            watermark_advanced = False
-            if log:
-                log(f"watermark advance skipped for {key}: {exc}")
         conn.commit()
     except Exception:
         conn.rollback()
         raise
-    return len(canonical_rows), len(mirror_rows), watermark_advanced
+    return sink_result.written, len(mirror_rows), watermark_advanced
 
 
 def sync_us_daily(
