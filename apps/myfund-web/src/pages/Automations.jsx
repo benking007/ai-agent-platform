@@ -31,6 +31,7 @@ import {
   normalizeAutomationList,
   normalizeRunsPayload,
   runTaskDisplayName,
+  runEffectiveStatus,
   runStatusLabel,
   runStatusTone,
   runTaskId,
@@ -519,7 +520,8 @@ export default function Automations() {
                   </thead>
                   <tbody>
                     {runs.map((run) => {
-                      const tone = runStatusTone(run.status);
+                      const effectiveStatus = runEffectiveStatus(run);
+                      const tone = runStatusTone(effectiveStatus);
                       const badge = templateBadge(run.task_type);
                       const waiting = isWaitingUser(run);
                       const waitingProposal = isWaitingProposal(run);
@@ -544,12 +546,12 @@ export default function Automations() {
                                     navigate(`/artifacts?${q.toString()}`);
                                   }}
                                 >
-                                  {runStatusLabel(run.status, t)}
+                                  {runStatusLabel(effectiveStatus, t)}
                                 </button>
                               ) : (
                                 <span className={`auto-run-status is-${tone}`}>
                                   {(tone === 'running' || tone === 'muted') && <i />}
-                                  {runStatusLabel(run.status, t)}
+                                  {runStatusLabel(effectiveStatus, t)}
                                 </span>
                               )}
                               <RunWarningBadge run={run} />

@@ -1491,6 +1491,8 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     obs_usage_breakdown: dict = {}
     obs_usage_by_model: dict = {}
     obs_final_action: Optional[str] = None
+    obs_report_quality: dict = {}
+    obs_outcome_status: Optional[str] = None
     run_root: Optional[Path] = None
     notify_allowed = True
 
@@ -1499,7 +1501,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             raise asyncio.CancelledError("automation cancelled by service shutdown")
 
     def _absorb_obs(result: Optional[dict]) -> None:
-        nonlocal obs_fetch_calls, obs_final_action
+        nonlocal obs_fetch_calls, obs_final_action, obs_report_quality
         if not isinstance(result, dict):
             return
         obs_tool_names.extend(result.get("tool_names") or [])
@@ -1515,6 +1517,8 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             obs_usage_by_model.update(result["usage_by_model"])
         if result.get("final_action"):
             obs_final_action = str(result["final_action"])
+        if isinstance(result.get("report_quality"), dict):
+            obs_report_quality = dict(result["report_quality"])
 
     def _finish(
         st: str,
@@ -1527,6 +1531,12 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         pending_proposal: Optional[str] = None,
     ) -> dict:
         nonlocal current_run_id
+        quality_score = obs_report_quality.get("quality_score")
+        if not isinstance(quality_score, (int, float)) or isinstance(
+            quality_score, bool
+        ):
+            quality_score = None
+        quality_band = str(obs_report_quality.get("band") or "").strip() or None
         finished_at = _now_text()
         current_run_id = _finalize_run_safely(
             current_run_id,
@@ -1555,6 +1565,9 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             usage_breakdown=obs_usage_breakdown,
             usage_by_model=obs_usage_by_model,
             final_action=obs_final_action,
+            outcome_status=obs_outcome_status,
+            report_quality_score=quality_score,
+            report_quality_band=quality_band,
         )
         if st == "success" and charge_result and charge_answer:
             charge_automation_run(
@@ -1571,7 +1584,16 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             )
         if notify and notify_allowed and st != SILENT_STATUS and task is not None:
             _notify_run_result(
-                task, st, current_run_id, output_path, output_name, err, warning=warn
+                task,
+                st,
+                current_run_id,
+                output_path,
+                output_name,
+                err,
+                warning=warn,
+                outcome_status=obs_outcome_status,
+                report_quality_score=quality_score,
+                report_quality_band=quality_band,
             )
         response = {
             "skipped": False,
@@ -1581,6 +1603,9 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             "output_path": output_path,
             "error": err,
             "warning": warn,
+            "outcome_status": obs_outcome_status,
+            "report_quality_score": quality_score,
+            "report_quality_band": quality_band,
             "manifest_path": str(run_root / "manifest.json") if run_root else None,
         }
         if isinstance(obs_orchestration.get("agent_run"), dict):
@@ -1657,7 +1682,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         result: Optional[dict],
         prompt: str,
         warning: Optional[str],
-    ) -> None:
+    ) -> dict:
         """Persist full score if present, otherwise evaluate reduced context."""
         task_goal = str(
             (task or {}).get("prompt")
@@ -1736,6 +1761,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             )
         except Exception:  # noqa: BLE001 - report/status/final action must survive
             logger.exception("advisory reduced-context quality persistence failed")
+        return quality
 
     def _complete_report(
         content: str,
@@ -1748,6 +1774,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         """统一 final gate 后写 final/report.md 并成功收尾。"""
         nonlocal charge_result, charge_prompt, charge_answer
         nonlocal output_name, output_path, error, obs_final_action
+        nonlocal obs_report_quality, obs_outcome_status
         content = _strip_leading_process_text(
             content, str((task or {}).get("task_type") or "")
         )
@@ -1759,6 +1786,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 else INVALID_REPORT_ERROR
             )
             obs_final_action = "finalize_partial"
+            obs_outcome_status = "emergency"
         charge_result = result
         charge_prompt = prompt
         charge_answer = raw_content
@@ -1776,7 +1804,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             error = _summarize_error(f"产物写入失败: {exc}")
             return _finish("failed", error, notify=True)
         try:
-            _record_reduced_context_quality(
+            obs_report_quality = _record_reduced_context_quality(
                 content,
                 result=result,
                 prompt=prompt,
@@ -1784,6 +1812,34 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             )
         except Exception:  # final safeguard: quality must not affect success
             logger.exception("advisory report quality boundary failed")
+        orchestration = (
+            result.get("orchestration")
+            if isinstance(result, dict)
+            and isinstance(result.get("orchestration"), dict)
+            else {}
+        )
+        finalization_method = str(
+            orchestration.get("finalization_method")
+            or ("scripts_runner_emergency" if obs_outcome_status == "emergency" else "")
+        )
+        from .automation_runner import classify_report_outcome
+
+        obs_outcome_status = classify_report_outcome(
+            status="success",
+            final_action=obs_final_action,
+            finalization_method=finalization_method,
+            quality_band=obs_report_quality.get("band"),
+        )
+        if obs_outcome_status != "success":
+            score = obs_report_quality.get("quality_score")
+            detail = (
+                "紧急成稿，非完整成功"
+                if obs_outcome_status == "emergency"
+                else f"报告质量降级为 {obs_report_quality.get('band') or 'partial'}"
+            )
+            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                detail += f"（score={score:g}）"
+            warning = f"{warning}；{detail}" if warning else detail
         return _finish("success", None, notify=True, warn=warning)
 
     def _complete_contract_partial(
@@ -1794,10 +1850,11 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         prompt: str = "",
         warning: Optional[str] = None,
     ) -> dict:
-        nonlocal obs_final_action
+        nonlocal obs_final_action, obs_outcome_status
         detail = _summarize_error(str(reason or "模型输出契约未满足"))
         combined_warning = f"{warning}；{detail}" if warning else detail
         obs_final_action = "finalize_partial"
+        obs_outcome_status = "emergency"
         return _complete_report(
             _contract_emergency_report(detail),
             raw_content=raw_content,

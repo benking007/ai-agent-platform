@@ -109,7 +109,12 @@ export default function AutomationRunDetailModal({
             <h2 className="modal-title">{t('automations.runDetailTitle')}</h2>
             <p className="modal-desc">
               {run?.task_name || t('automations.deletedTask')} · #{run?.run_id}
-              {detail?.run?.status ? ` · ${detail.run.status}` : ''}
+              {detail?.run?.outcome_status
+                ? ` · ${detail.run.outcome_status}`
+                : detail?.run?.status ? ` · ${detail.run.status}` : ''}
+              {detail?.run?.report_quality_band
+                ? ` · quality ${detail.run.report_quality_band}${detail.run.report_quality_score == null ? '' : `/${detail.run.report_quality_score}`}`
+                : ''}
             </p>
           </div>
           <button type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>

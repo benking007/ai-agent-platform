@@ -295,10 +295,18 @@ export function withExecutingFlag(row, executingIds) {
   return hit ? { ...row, executing: true } : row;
 }
 
-/** success | failed | running | waiting | confirmed | silent | muted */
+/** Prefer additive outcome semantics for completed reports; legacy rows fall back. */
+export function runEffectiveStatus(run) {
+  if (!run || typeof run !== 'object') return run;
+  return run.outcome_status || run.status;
+}
+
+/** success | warning | failed | running | waiting | confirmed | silent | muted */
 export function runStatusTone(status) {
   const s = String(status || '').toLowerCase();
   if (s === 'success' || s === 'succeeded' || s === 'ok') return 'success';
+  if (s === 'partial') return 'warning';
+  if (s === 'emergency') return 'failed';
   if (s === 'failed' || s === 'error' || s === 'fail') return 'failed';
   if (s === 'waiting_user' || s === 'waiting_proposal') return 'waiting';
   if (s === 'confirmed') return 'confirmed';
@@ -314,6 +322,8 @@ export function runStatusLabel(status, translateLabel) {
     if (s === 'waiting_proposal') return translateLabel('chat.statusPending');
     if (s === 'confirmed') return translateLabel('automations.confirmed');
     if (s === 'silent') return translateLabel('automations.silent');
+    if (s === 'partial') return translateLabel('automations.partial');
+    if (s === 'emergency') return translateLabel('automations.emergency');
     const tone = runStatusTone(status);
     if (tone === 'success') return translateLabel('automations.success');
     if (tone === 'failed') return translateLabel('automations.failure');
@@ -324,6 +334,8 @@ export function runStatusLabel(status, translateLabel) {
   if (s === 'waiting_proposal') return '待批准';
   if (s === 'confirmed') return '已确认';
   if (s === 'silent') return '未命中';
+  if (s === 'partial') return '部分完成';
+  if (s === 'emergency') return '紧急成稿';
   const tone = runStatusTone(status);
   if (tone === 'success') return '成功';
   if (tone === 'failed') return '失败';

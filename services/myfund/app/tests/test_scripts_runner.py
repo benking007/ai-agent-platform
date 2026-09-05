@@ -567,6 +567,8 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         )
         self.assertIsNone(quality["quality_score"])
         self.assertEqual(quality["warning_reasons"], ["evaluation_failed"])
+        self.assertEqual(out["outcome_status"], "partial")
+        self.assertEqual(out["report_quality_band"], "observe")
         self.assertEqual((root / "final/report.md").read_text(encoding="utf-8"), report)
         mock_quality.assert_called_once()
         mock_notify.assert_called_once()
@@ -713,6 +715,7 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         out = run_task_with_scripts(42, "schedule")
 
         self.assertEqual(out["status"], "success")
+        self.assertEqual(out["outcome_status"], "emergency")
         self.assertIsNone(out["error"])
         self.assertIn("产物无效", out["warning"] or "")
         self.assertEqual(
@@ -723,6 +726,9 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         self.assertIn("emergency/partial", report.read_text(encoding="utf-8"))
         mock_art.assert_called_once()
         mock_notify.assert_called_once()
+        self.assertEqual(
+            mock_notify.call_args.kwargs["outcome_status"], "emergency"
+        )
 
     @patch("app.scripts_runner.write_artifact")
     @patch("app.automation_runner._notify_run_result")
@@ -777,6 +783,7 @@ class RunTaskWithScriptsTests(unittest.TestCase):
         out = run_task_with_scripts(42, "schedule")
 
         self.assertEqual(out["status"], "success")
+        self.assertEqual(out["outcome_status"], "emergency")
         self.assertIn("判定结果无法解析", out["warning"] or "")
         report = Path(out["manifest_path"]).parent / "final" / "report.md"
         self.assertIn("部分结果", report.read_text(encoding="utf-8"))

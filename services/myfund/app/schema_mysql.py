@@ -395,6 +395,11 @@ CREATE TABLE IF NOT EXISTS automation_run (
     output_name      TEXT NULL,
     error            TEXT NULL,
     warning          TEXT NULL,
+    outcome_status   VARCHAR(16) NULL CHECK (outcome_status IN (
+                         'success','partial','emergency'
+                       )),
+    report_quality_score DOUBLE NULL,
+    report_quality_band VARCHAR(16) NULL,
     pending_question TEXT NULL,
     pending_choices  TEXT NULL,
     confirm_answer   TEXT NULL,

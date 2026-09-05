@@ -1293,6 +1293,27 @@ SILENT_FALLBACK_STATUS = "failed"
 SILENT_ERROR = "条件未达成（silent）：无任务包命中/无产物，不视为成功"
 
 
+def classify_report_outcome(
+    *,
+    status: str,
+    final_action: Optional[str] = None,
+    finalization_method: Optional[str] = None,
+    quality_band: Optional[str] = None,
+) -> Optional[str]:
+    """Map a publishable legacy-success run to its truthful quality outcome."""
+    if str(status or "").lower() != "success":
+        return None
+    method = str(finalization_method or "").strip().lower()
+    if "emergency" in method:
+        return "emergency"
+    if str(final_action or "").strip().lower() == "finalize_partial":
+        return "partial"
+    band = str(quality_band or "").strip().lower()
+    if band and band != "pass":
+        return "partial"
+    return "success"
+
+
 # 保留该兜底以兼容尚未放开 silent 的旧库/异常 CHECK 约束。
 def _fallback_silent_status(
     status: str, error: Optional[str]
@@ -1319,6 +1340,9 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
     pending_choices: Optional[str] = None,
     pending_proposal: Optional[str] = None,
     warning: Optional[str] = None,
+    outcome_status: Optional[str] = None,
+    report_quality_score: Optional[float] = None,
+    report_quality_band: Optional[str] = None,
 ) -> int:
     def _write(run_status: str, run_error: Optional[str]) -> int:
         columns = [
@@ -1336,6 +1360,9 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
             "pending_choices",
             "pending_proposal",
             "warning",
+            "outcome_status",
+            "report_quality_score",
+            "report_quality_band",
         ]
         values: list = [
             task_id,
@@ -1352,6 +1379,9 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
             pending_choices,
             pending_proposal,
             warning,
+            outcome_status,
+            report_quality_score,
+            report_quality_band,
         ]
         with get_conn() as conn:
             run_columns = table_columns(conn, "automation_run")
@@ -1415,6 +1445,9 @@ def _update_run(  # pylint: disable=too-many-arguments,too-many-locals
     pending_choices: Optional[str] = None,
     pending_proposal: Optional[str] = None,
     warning: Optional[str] = None,
+    outcome_status: Optional[str] = None,
+    report_quality_score: Optional[float] = None,
+    report_quality_band: Optional[str] = None,
 ) -> None:
     """收尾更新；不改 started_at（保持实际执行开始时间）。"""
     assignments = [
@@ -1427,6 +1460,9 @@ def _update_run(  # pylint: disable=too-many-arguments,too-many-locals
         "pending_choices = ?",
         "pending_proposal = ?",
         "warning = ?",
+        "outcome_status = ?",
+        "report_quality_score = ?",
+        "report_quality_band = ?",
     ]
     params: list = [
         status,
@@ -1438,6 +1474,9 @@ def _update_run(  # pylint: disable=too-many-arguments,too-many-locals
         pending_choices,
         pending_proposal,
         warning,
+        outcome_status,
+        report_quality_score,
+        report_quality_band,
     ]
     if user_id is not None:
         assignments.append("user_id = ?")
@@ -1508,6 +1547,9 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
     usage_breakdown: Optional[dict] = None,
     usage_by_model: Optional[dict] = None,
     final_action: Optional[str] = None,
+    outcome_status: Optional[str] = None,
+    report_quality_score: Optional[float] = None,
+    report_quality_band: Optional[str] = None,
 ) -> int:
     """有 run_id 则 update，否则 insert；同时写 jsonl。started_at 不覆盖。"""
     if run_id:
@@ -1525,6 +1567,9 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
             pending_choices=pending_choices,
             pending_proposal=pending_proposal,
             warning=warning,
+            outcome_status=outcome_status,
+            report_quality_score=report_quality_score,
+            report_quality_band=report_quality_band,
         )
     else:
         run_id = _insert_run(
@@ -1542,6 +1587,9 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
             pending_choices=pending_choices,
             pending_proposal=pending_proposal,
             warning=warning,
+            outcome_status=outcome_status,
+            report_quality_score=report_quality_score,
+            report_quality_band=report_quality_band,
         )
     _write_run_observability(
         {
@@ -1567,6 +1615,9 @@ def _finalize_run(  # pylint: disable=too-many-arguments,too-many-locals
             "usage_breakdown": usage_breakdown or {},
             "usage_by_model": usage_by_model or {},
             "final_action": final_action,
+            "outcome_status": outcome_status,
+            "report_quality_score": report_quality_score,
+            "report_quality_band": report_quality_band,
             "config": automation_config_snapshot(),
         }
     )
@@ -1883,6 +1934,9 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
     pending_question: Optional[str] = None,
     pending_proposal: Optional[str] = None,
     warning: Optional[str] = None,
+    outcome_status: Optional[str] = None,
+    report_quality_score: Optional[float] = None,
+    report_quality_band: Optional[str] = None,
 ) -> None:
     """任务收尾推送。失败不影响 run 结果。提案不推送 IM（用户到产物页批准）。
 
@@ -1896,6 +1950,7 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
     label = _STATUS_LABEL.get(status, "通知")
     title = f"【{label}】{task_name}"
     warn = (warning or "").strip()
+    outcome = str(outcome_status or "").strip().lower()
     if status == "failed":
         from .automation_policy import format_failed_notify
 
@@ -1903,6 +1958,24 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
     elif status == "waiting_user":
         q = str(pending_question or "").strip()
         body = f"任务需要你确认：{q[:80]}" if q else "任务需要你确认，请在产物页查看"
+    elif status == "success" and outcome in {"partial", "emergency"}:
+        outcome_label = "紧急成稿" if outcome == "emergency" else "部分完成"
+        title = f"【{outcome_label}】{task_name}"
+        content = _read_output_content(int(task["user_id"]), output_path, output_name)
+        summary = (
+            _summarize_for_push(content, int(task["user_id"]), run_id)
+            or "任务已降级完成，详见产物"
+        )
+        quality = ""
+        if report_quality_band:
+            score = (
+                f"/{report_quality_score:g}"
+                if isinstance(report_quality_score, (int, float))
+                else ""
+            )
+            quality = f"；质量 {report_quality_band}{score}"
+        note = warn[:300] if warn else "存在未满足的完成条件"
+        body = f"{summary}\n{outcome_label}{quality}：{note}"
     elif status == "success" and warn:
         # 预警流：脚本失败但 executor 仍产出报告，标题改【预警】
         title = f"【预警】{task_name}"
@@ -1927,6 +2000,9 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
         "task_name": task_name,
         "summary": body,
         "pending": status in ("waiting_user", "waiting_proposal"),
+        "outcome_status": outcome or None,
+        "report_quality_score": report_quality_score,
+        "report_quality_band": report_quality_band,
     }
     try:
         send_notification(

@@ -335,6 +335,9 @@ CREATE TABLE IF NOT EXISTS automation_run (
     output_name  TEXT,
     error        TEXT,
     warning      TEXT,
+    outcome_status TEXT CHECK (outcome_status IN ('success', 'partial', 'emergency')),
+    report_quality_score REAL,
+    report_quality_band TEXT,
     pending_question TEXT,
     pending_choices  TEXT,
     confirm_answer   TEXT,
@@ -1069,6 +1072,9 @@ def _migrate_mysql(conn) -> None:
             "pending_proposal": "TEXT",
             "proposal_status": "TEXT",
             "warning": "TEXT NULL",
+            "outcome_status": "VARCHAR(16) NULL",
+            "report_quality_score": "DOUBLE NULL",
+            "report_quality_band": "VARCHAR(16) NULL",
             "strategy_id": "BIGINT NULL",
             "strategy_revision_id": "BIGINT NULL",
             "portfolio_snapshot_id": "BIGINT NULL",
@@ -1608,6 +1614,15 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
         if run_cols and col not in run_cols:
             conn.execute(f"ALTER TABLE automation_run ADD COLUMN {col} {decl}")
             run_cols.add(col)
+    run_outcome_columns = {
+        "outcome_status": "TEXT",
+        "report_quality_score": "REAL",
+        "report_quality_band": "TEXT",
+    }
+    for col, decl in run_outcome_columns.items():
+        if run_cols and col not in run_cols:
+            conn.execute(f"ALTER TABLE automation_run ADD COLUMN {col} {decl}")
+            run_cols.add(col)
     if ensure_automation_run_warning_column(conn):
         run_cols.add("warning")
     if run_cols:
@@ -1698,6 +1713,9 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
             output_name  TEXT,
             error        TEXT,
             warning      TEXT,
+            outcome_status TEXT CHECK (outcome_status IN ('success', 'partial', 'emergency')),
+            report_quality_score REAL,
+            report_quality_band TEXT,
             pending_question TEXT,
             pending_choices  TEXT,
             confirm_answer   TEXT,
@@ -1717,6 +1735,7 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
         INSERT INTO automation_run_new (
             id, task_id, user_id, task_name, status, trigger,
             started_at, finished_at, output_path, output_name, error, warning,
+            outcome_status, report_quality_score, report_quality_band,
             pending_question, pending_choices, confirm_answer, confirmed_at,
             pending_proposal, proposal_status, strategy_id,
             strategy_revision_id, portfolio_snapshot_id, strategy_hash, created_at
@@ -1727,6 +1746,8 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
             {src("started_at")}, {src("finished_at")},
             {src("output_path")}, {src("output_name")}, {src("error")},
             {src("warning")},
+            {src("outcome_status")}, {src("report_quality_score")},
+            {src("report_quality_band")},
             {src("pending_question")}, {src("pending_choices")},
             {src("confirm_answer")}, {src("confirmed_at")},
             {src("pending_proposal")}, {src("proposal_status")},

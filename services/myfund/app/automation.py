@@ -764,7 +764,8 @@ def _proposal_apply_fields(prop: dict) -> dict:
 
 _RUN_API_SELECT = (
     "SELECT r.id, r.task_id, r.status, r.trigger, "
-    "r.started_at, r.finished_at, r.output_path, r.output_name, r.error, "
+    "r.started_at, r.finished_at, r.output_path, r.output_name, r.error, r.warning, "
+    "r.outcome_status, r.report_quality_score, r.report_quality_band, "
     "r.created_at, r.pending_question, r.pending_choices, "
     "r.confirm_answer, r.confirmed_at, r.pending_proposal, r.proposal_status, "
     "t.task_type, "
@@ -799,6 +800,8 @@ def _run_row_to_api(row) -> dict:
     proposal_status = None
     if "proposal_status" in keys:
         proposal_status = row["proposal_status"]
+    stored_outcome = row["outcome_status"] if "outcome_status" in keys else None
+    outcome_status = stored_outcome or ("success" if status == "success" else None)
     return {
         "id": row["id"],
         "task_id": row["task_id"],
@@ -811,6 +814,14 @@ def _run_row_to_api(row) -> dict:
         "output_path": row["output_path"],
         "output_name": row["output_name"],
         "error": row["error"],
+        "warning": row["warning"] if "warning" in keys else None,
+        "outcome_status": outcome_status,
+        "report_quality_score": (
+            row["report_quality_score"] if "report_quality_score" in keys else None
+        ),
+        "report_quality_band": (
+            row["report_quality_band"] if "report_quality_band" in keys else None
+        ),
         "created_at": row["created_at"],
         "pending": pending,
         "confirm_answer": confirm_answer,

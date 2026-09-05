@@ -17,6 +17,7 @@ import {
   normalizeAutomationList,
   normalizeRunsPayload,
   runTaskDisplayName,
+  runEffectiveStatus,
   parsePromptSections,
   displayPromptText,
   promptBlocks,
@@ -257,6 +258,15 @@ describe('status + runs helpers', () => {
     assert.equal(runStatusTone('failed'), 'failed');
     assert.equal(runStatusLabel('success'), '成功');
     assert.equal(runStatusLabel('failed'), '失败');
+    assert.equal(runStatusTone('partial'), 'warning');
+    assert.equal(runStatusTone('emergency'), 'failed');
+    assert.equal(runStatusLabel('partial'), '部分完成');
+    assert.equal(runStatusLabel('emergency'), '紧急成稿');
+    assert.equal(
+      runEffectiveStatus({ status: 'success', outcome_status: 'emergency' }),
+      'emergency',
+    );
+    assert.equal(runEffectiveStatus({ status: 'success' }), 'success');
     assert.equal(runStatusTone('waiting_user'), 'waiting');
     assert.equal(runStatusTone('waiting_proposal'), 'waiting');
     assert.equal(runStatusTone('confirmed'), 'confirmed');

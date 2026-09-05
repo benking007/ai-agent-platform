@@ -4835,6 +4835,7 @@ async def orchestrate_async(
         **observation,
         "warning": warning,
         "final_action": final_action if report else "fail",
+        "report_quality": quality,
         "orchestration": {
             "rounds": rounds,
             "subagent_runs": _automation_subagent_runs(settled_history, ctx, root),

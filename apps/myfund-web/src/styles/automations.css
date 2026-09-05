@@ -633,6 +633,10 @@
   color: var(--danger);
 }
 
+.auto-run-status.is-warning {
+  color: var(--gold);
+}
+
 .auto-run-status.is-failed i {
   background: var(--danger);
 }
@@ -641,6 +645,7 @@
 .auto-run-status.is-confirmed,
 .auto-run-status.is-success,
 .auto-run-status.is-failed,
+.auto-run-status.is-warning,
 .auto-run-status.is-silent {
   border: none;
   border-radius: 999px;
@@ -674,10 +679,15 @@
   background: var(--danger-bg);
 }
 
+.auto-run-status.is-warning {
+  background: var(--gold-bg);
+}
+
 .auto-run-status.is-waiting i,
 .auto-run-status.is-confirmed i,
 .auto-run-status.is-success i,
 .auto-run-status.is-failed i,
+.auto-run-status.is-warning i,
 .auto-run-status.is-silent i {
   display: none;
 }

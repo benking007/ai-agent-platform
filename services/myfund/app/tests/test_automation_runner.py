@@ -70,12 +70,14 @@ from app.automation_runner import (  # noqa: E402
     _distill_artifact,
     _finalize_run_safely,
     _is_valid_report,
+    _notify_run_result,
     _replay_finalization_retries,
     _run_async_sync_with_timeout,
     _strip_leading_process_text,
     _update_run,
     _running,
     compose_final_prompt,
+    classify_report_outcome,
     invoke_agent,
     release_task,
     run_automation_task,
@@ -530,6 +532,11 @@ class AutomationApiTests(unittest.TestCase):
             for r in get_conn().execute("PRAGMA table_info(automation_run)").fetchall()
         }
         assert "task_name" in run_cols, run_cols
+        assert {
+            "outcome_status",
+            "report_quality_score",
+            "report_quality_band",
+        }.issubset(run_cols), run_cols
         cls._cm = TestClient(app)
         cls.client = cls._cm.__enter__()
         a = cls.client.post(
@@ -807,8 +814,73 @@ class AutomationApiTests(unittest.TestCase):
         data = self._wait_task_runs(created["id"])
         row = data["runs"][0]
         self.assertEqual(row["status"], "success")
+        self.assertEqual(row["outcome_status"], "emergency")
         self.assertIsNone(row["error"])
         self.assertTrue(row["output_name"])
+
+    def test_legacy_success_without_outcome_maps_to_success(self):
+        created = self._create(name="历史成功映射")
+        with get_conn() as conn:
+            user_id = conn.execute(
+                "SELECT user_id FROM automation_task WHERE id = ?", (created["id"],)
+            ).fetchone()["user_id"]
+            conn.execute(
+                "INSERT INTO automation_run "
+                "(task_id, user_id, task_name, status, trigger) "
+                "VALUES (?, ?, ?, 'success', 'manual')",
+                (created["id"], user_id, "历史成功映射"),
+            )
+        listed = self.client.get(
+            "/api/automations/runs",
+            headers=self.headers,
+            params={"task_id": created["id"]},
+        )
+        self.assertEqual(listed.status_code, 200, listed.text)
+        row = listed.json()["runs"][0]
+        self.assertEqual(row["status"], "success")
+        self.assertEqual(row["outcome_status"], "success")
+        self.assertIsNone(row["report_quality_score"])
+
+    def test_report_outcome_classification(self):
+        self.assertEqual(
+            classify_report_outcome(
+                status="success", finalization_method="emergency"
+            ),
+            "emergency",
+        )
+        self.assertEqual(
+            classify_report_outcome(status="success", quality_band="warn"),
+            "partial",
+        )
+        self.assertEqual(
+            classify_report_outcome(status="success", quality_band="pass"),
+            "success",
+        )
+        self.assertIsNone(classify_report_outcome(status="failed"))
+
+    @patch("app.notify.send_notification")
+    @patch("app.automation_runner._summarize_for_push", return_value="已有材料摘要")
+    @patch("app.automation_runner._read_output_content", return_value="# 报告\n正文")
+    def test_emergency_notification_is_not_labeled_success(
+        self, _read, _summary, send
+    ):
+        _notify_run_result(
+            {"id": 1, "user_id": 7, "name": "金银新闻"},
+            "success",
+            88,
+            "report.md",
+            "report.md",
+            None,
+            warning="当日证据不足",
+            outcome_status="emergency",
+            report_quality_score=42,
+            report_quality_band="warn",
+        )
+
+        payload = send.call_args.args[2]
+        self.assertEqual(payload["title"], "【紧急成稿】金银新闻")
+        self.assertIn("质量 warn/42", payload["body"])
+        self.assertEqual(payload["outcome_status"], "emergency")
 
     def test_run_409_when_already_running(self):
         created = self._create(name="并发锁")
@@ -884,6 +956,10 @@ class AutomationApiTests(unittest.TestCase):
                 "output_path",
                 "output_name",
                 "error",
+                "warning",
+                "outcome_status",
+                "report_quality_score",
+                "report_quality_band",
                 "created_at",
                 "pending",
                 "confirm_answer",

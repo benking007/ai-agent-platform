@@ -276,7 +276,9 @@ def _listed_automation_runs(
         rows = conn.execute(
             "SELECT r.id AS run_id, r.task_id, "
             "COALESCE(NULLIF(r.task_name, ''), t.name, '已删除任务') AS task_name, "
-            "t.task_type, r.error, r.warning, r.started_at, r.finished_at, r.created_at "
+            "t.task_type, r.error, r.warning, r.outcome_status, "
+            "r.report_quality_score, r.report_quality_band, "
+            "r.started_at, r.finished_at, r.created_at "
             "FROM automation_run r LEFT JOIN automation_task t ON t.id = r.task_id "
             f"WHERE {where} "
             "ORDER BY r.id DESC LIMIT ?",
@@ -294,6 +296,11 @@ def _listed_automation_runs(
                 "type": row["task_type"],
                 "error": row["error"] or "",
                 "warning": row["warning"] or "",
+                "outcome_status": row["outcome_status"] or (
+                    "success" if status == "success" else None
+                ),
+                "report_quality_score": row["report_quality_score"],
+                "report_quality_band": row["report_quality_band"],
                 "time": row["finished_at"] or row["started_at"] or row["created_at"],
             }
             for row in rows
@@ -380,7 +387,8 @@ def _get_run_row(*, run_id: int, user_id: int | None):
         row = conn.execute(
             "SELECT r.id, r.task_id, r.user_id, r.task_name, r.status, r.error, "
             "r.warning, r.started_at, r.finished_at, r.created_at, r.output_path, "
-            "r.output_name, t.task_type, t.prompt, t.name AS live_task_name "
+            "r.output_name, r.outcome_status, r.report_quality_score, "
+            "r.report_quality_band, t.task_type, t.prompt, t.name AS live_task_name "
             "FROM automation_run r LEFT JOIN automation_task t ON t.id = r.task_id "
             f"WHERE r.id = ?{user_where}",
             args,
@@ -692,6 +700,11 @@ def _automation_run_detail(*, run_id: int, user_id: int | None):
             "task_name": task_name,
             "type": row["task_type"],
             "status": row["status"],
+            "outcome_status": row["outcome_status"] or (
+                "success" if row["status"] == "success" else None
+            ),
+            "report_quality_score": row["report_quality_score"],
+            "report_quality_band": row["report_quality_band"],
             "error": row["error"] or "",
             "warning": row["warning"] or "",
             "started_at": row["started_at"],
@@ -783,7 +796,8 @@ def _automation_run_log(*, run_id: int, user_id: int | None):
         args.append(user_id)
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT id, task_id, user_id, error, warning, status "
+            "SELECT id, task_id, user_id, error, warning, status, outcome_status, "
+            "report_quality_score, report_quality_band "
             f"FROM automation_run WHERE id = ?{user_where}",
             args,
         ).fetchone()
@@ -810,6 +824,11 @@ def _automation_run_log(*, run_id: int, user_id: int | None):
     return {
         "run_id": run_id,
         "status": row["status"],
+        "outcome_status": row["outcome_status"] or (
+            "success" if row["status"] == "success" else None
+        ),
+        "report_quality_score": row["report_quality_score"],
+        "report_quality_band": row["report_quality_band"],
         "sources": sources,
         "log": "\n\n".join(sections),
     }
