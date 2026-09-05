@@ -13,18 +13,19 @@
 
 | 数据 | 工具 |
 |---|---|
-| 宏观总览（美林时钟/五维评分） | `mcp_fin_data_query` → `/api/v1/composite/macro-overview` |
-| 宏观简报 | `mcp_fin_data_query` → `/api/v1/composite/macro-brief` |
-| 异动归因 | `mcp_fin_data_query` → `/api/v1/composite/macro-diagnostics` |
-| 九大模块趋势 | `mcp_fin_data_query` → `/api/v1/composite/macro-money|growth|inflation|fiscal|fincond|property|employment|external|leading` |
-| 指标目录/原始序列 | `mcp_fin_data_query` → `/api/v1/composite/macro-indicators`、`/macro-series` |
-| 数据新鲜度 | `mcp_fin_data_query` → `/api/v1/composite/macro-freshness` |
-| GDP/社融/货币/PMI | `mcp_fin_data_query` → `/api/v1/tushare/macro/gdp|sf|m|pmi` |
-| 资金流量表（国民经济核算） | `mcp_fin_data_query` → `/api/v1/composite/macro-economy-flow` |
+| 宏观总览（美林时钟/五维评分） | `fin_data_query` → `/api/v1/composite/macro-overview` |
+| 宏观简报 | `fin_data_query` → `/api/v1/composite/macro-brief` |
+| 异动归因 | `fin_data_query` → `/api/v1/composite/macro-diagnostics` |
+| 九大模块趋势 | `fin_data_query` → `/api/v1/composite/macro-money|growth|inflation|fiscal|fincond|property|employment|external|leading` |
+| 黄金常用美国指标路由 | 10Y TIPS：`fin_data_query` → `/api/v1/tushare/rate/us-trycr`，参数 `date=YYYYMMDD`、`fields=y10`；DXY：`/api/v1/composite/macro-external`（黄金分析当前值优先 `/api/v1/composite/gold-market-extra`，历史用 `/api/v1/composite/gold-extra-history` 配 `metric=dxy`，各副本必须注明来源与 `as-of`） |
+| 指标目录/原始序列 | `fin_data_query` → `/api/v1/composite/macro-indicators`、`/macro-series` |
+| 数据新鲜度 | `fin_data_query` → `/api/v1/composite/macro-freshness` |
+| GDP/社融/货币/PMI | `fin_data_query` → `/api/v1/tushare/macro/gdp|sf|m|pmi` |
+| 资金流量表（国民经济核算） | `fin_data_query` → `/api/v1/composite/macro-economy-flow` |
 | 市场一致预期数据 | web_search（如彭博调查、路透调查、国内券商预测汇总）或 fin-data 如有预期模块 |
-| 政策利率/央行操作 | `mcp_fin_data_query` → 宏观端点或 web_search（央行官网、美联储官网） |
-| 全球主要经济体数据（美欧日） | `mcp_fin_data_query` → 如有海外宏观端点；否则 web_search 官方统计局 |
-| 外部新闻与政策 | **web_search 必用**（政策发布、会议纪要、重要数据发布） |
+| 政策利率/央行操作 | `fin_data_query` → 宏观端点；需要核验最新政策时按需用 `web_search` 定位央行或美联储官网原文 |
+| 全球主要经济体数据（美欧日） | `fin_data_query` → 如有海外宏观端点；覆盖不足时按需用 `web_search` 查官方统计机构 |
+| 外部新闻与政策 | 任务涉及最新政策、会议纪要或数据发布时，按需使用 `web_search` 并优先一手来源 |
 
 **执行顺序**：先取宏观总览与核心指标 → 判断周期位置 → 获取市场预期与政策动态 → 进行预期差分析 → 结合全球背景 → 输出资产含义与情景推演。
 
