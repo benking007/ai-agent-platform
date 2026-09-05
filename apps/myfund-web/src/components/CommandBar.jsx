@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   chatApi,
   getToken,
@@ -10,6 +10,7 @@ import {
 import { ensureTextSegment, removeSegment, serializeSegments, updateTextSegment } from '../data/templates.js';
 import { isImeComposing, shouldPlaceCaretOnEditorClick, shouldResetEditableText } from '../lib/composerIme.js';
 import { useTranslation } from '../lib/i18n.js';
+import { shouldOpenMenuUp } from '../lib/menuPlacement.js';
 import {
   DEFAULT_RESEARCH_MODE_ENABLED,
   researchModeHintVisible,
@@ -296,7 +297,10 @@ function ModelPicker({ model, onChange, disabled, options = MODEL_OPTIONS }) {
   const { t } = useTranslation();
   const optionLabel = (option) => option?.isAuto ? t('chat.autoModel') : option?.label;
   const [open, setOpen] = useState(false);
+  const [menuPlacement, setMenuPlacement] = useState('down');
   const rootRef = useRef(null);
+  const triggerRef = useRef(null);
+  const menuRef = useRef(null);
   const current = options.find((option) => modelValue(option) === model) || {
     id: model,
     value: model,
@@ -312,17 +316,31 @@ function ModelPicker({ model, onChange, disabled, options = MODEL_OPTIONS }) {
     const onKey = (e) => {
       if (e.key === 'Escape') setOpen(false);
     };
+    const onViewportChange = () => setOpen(false);
     document.addEventListener('mousedown', onDoc);
     document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
     return () => {
       document.removeEventListener('mousedown', onDoc);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
     };
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const triggerRect = triggerRef.current?.getBoundingClientRect();
+    const menuRect = menuRef.current?.getBoundingClientRect();
+    if (!triggerRect || !menuRect) return;
+    setMenuPlacement(shouldOpenMenuUp(triggerRect, menuRect.height, window.innerHeight) ? 'up' : 'down');
+  }, [open, options]);
 
   return (
     <div className="command-bar-model" ref={rootRef}>
       <button
+        ref={triggerRef}
         type="button"
         className="command-bar-badge command-bar-badge-btn"
         aria-haspopup="listbox"
@@ -331,13 +349,18 @@ function ModelPicker({ model, onChange, disabled, options = MODEL_OPTIONS }) {
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
       >
-        {optionLabel(current)}
+        <span className="command-bar-model-label">{optionLabel(current)}</span>
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M2 3.5 L5 6.5 L8 3.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
         </svg>
       </button>
       {open ? (
-        <ul className="command-model-menu" role="listbox" aria-label={t('chat.model')}>
+        <ul
+          ref={menuRef}
+          className={`command-model-menu command-model-menu-${menuPlacement}`}
+          role="listbox"
+          aria-label={t('chat.model')}
+        >
           {options.map((opt) => (
             <li key={modelValue(opt)}>
               <button
@@ -364,6 +387,16 @@ function StopIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor" />
+    </svg>
+  );
+}
+
+function MoreIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="3" cy="8" r="1.25" />
+      <circle cx="8" cy="8" r="1.25" />
+      <circle cx="13" cy="8" r="1.25" />
     </svg>
   );
 }
@@ -418,7 +451,7 @@ export default function CommandBar({
   const [uploading, setUploading] = useState(false);
   const [attachError, setAttachError] = useState('');
   const [researchModeOn, setResearchModeOn] = useState(DEFAULT_RESEARCH_MODE_ENABLED);
-  const plusRef = useRef(null);
+  const menuRef = useRef(null);
   const imageInputRef = useRef(null);
   const fileInputRef = useRef(null);
   const textareaRef = useRef(null);
@@ -463,7 +496,7 @@ export default function CommandBar({
   useEffect(() => {
     if (!menuOpen) return undefined;
     const onDoc = (e) => {
-      if (plusRef.current && !plusRef.current.contains(e.target)) setMenuOpen(false);
+      if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false);
     };
     const onKey = (e) => {
       if (e.key === 'Escape') setMenuOpen(false);
@@ -624,59 +657,6 @@ export default function CommandBar({
       )}
       {attachError ? <div className="attach-error">{attachError}</div> : null}
       <div className={`command-bar command-bar-${variant}${chipMode ? ' command-bar-chips' : ''}`}>
-        <div className="command-bar-leading">
-          <div className="command-bar-plus-wrap" ref={plusRef}>
-          <button
-            type="button"
-            className="command-bar-plus"
-            aria-label={t('chat.addAttachment')}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            disabled={disabled}
-            onClick={() => setMenuOpen((v) => !v)}
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-            </svg>
-          </button>
-          {menuOpen ? (
-            <ul className="attach-menu" role="menu" aria-label={t('chat.addAttachment')}>
-              <li>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    imageInputRef.current?.click();
-                  }}
-                >
-                  <PhotoIcon />
-                  {t('chat.image')}
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    fileInputRef.current?.click();
-                  }}
-                >
-                  <FolderIcon />
-                  {t('chat.file')}
-                </button>
-              </li>
-            </ul>
-          ) : null}
-        </div>
-        <ResearchModeToggle
-          on={researchModeOn}
-          disabled={disabled}
-          label={t('chat.researchMode')}
-          onToggle={() => setResearchModeOn((v) => toggleResearchMode(v))}
-        />
-        </div>
         <input
           ref={imageInputRef}
           type="file"
@@ -696,72 +676,143 @@ export default function CommandBar({
             e.target.value = '';
           }}
         />
-        {chipMode ? (
-          <ChipEditor
-            segments={segments}
-            onSegmentsChange={onSegmentsChange}
-            onSubmit={submit}
-            disabled={disabled}
-            placeholder={hint}
-            focusNonce={focusNonce}
-            onPaste={onPaste}
-          />
-        ) : (
-          <textarea
-            ref={textareaRef}
-            className="command-bar-input"
-            value={value}
-            rows={1}
-            onChange={(e) => onChange(e.target.value)}
-            onInput={(e) => autoResizeTextarea(e.currentTarget)}
-            onKeyDown={(e) => {
-              if (isImeComposing(e)) return;
-              // Enter 提交；Shift+Enter 换行；Ctrl/Cmd+Enter 手动换行
-              if (e.key !== 'Enter') return;
-              if (e.ctrlKey || e.metaKey) {
-                e.preventDefault();
-                const el = e.currentTarget;
-                const start = el.selectionStart ?? el.value.length;
-                const end = el.selectionEnd ?? start;
-                const next = el.value.slice(0, start) + '\n' + el.value.slice(end);
-                onChange(next);
-                requestAnimationFrame(() => {
-                  el.selectionStart = el.selectionEnd = start + 1;
-                });
-                return;
-              }
-              if (!e.shiftKey) {
-                e.preventDefault();
-                submit();
-              }
-            }}
-            onPaste={onPaste}
-            placeholder={hint}
-            disabled={disabled}
-            spellCheck={false}
-          />
-        )}
-        <ModelPicker
-          model={model}
-          onChange={setModel}
-          disabled={disabled}
-          options={modelOptions}
-        />
-        <button
-          type="button"
-          className={showStop ? 'command-send command-send-stop' : 'command-send'}
-          onClick={showStop ? onStop : submit}
-          disabled={showStop ? false : !canSend}
-          aria-label={showStop ? t('chat.stop') : t('chat.send')}
-        >
-          {showStop ? (
-            <StopIcon />
+        <div className="command-bar-input-row">
+          {chipMode ? (
+            <ChipEditor
+              segments={segments}
+              onSegmentsChange={onSegmentsChange}
+              onSubmit={submit}
+              disabled={disabled}
+              placeholder={hint}
+              focusNonce={focusNonce}
+              onPaste={onPaste}
+            />
           ) : (
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M8 12.5V3.5M8 3.5L3.5 8M8 3.5L12.5 8" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <textarea
+              ref={textareaRef}
+              className="command-bar-input"
+              value={value}
+              rows={1}
+              onChange={(e) => onChange(e.target.value)}
+              onInput={(e) => autoResizeTextarea(e.currentTarget)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                // Enter 提交；Shift+Enter 换行；Ctrl/Cmd+Enter 手动换行
+                if (e.key !== 'Enter') return;
+                if (e.ctrlKey || e.metaKey) {
+                  e.preventDefault();
+                  const el = e.currentTarget;
+                  const start = el.selectionStart ?? el.value.length;
+                  const end = el.selectionEnd ?? start;
+                  const next = el.value.slice(0, start) + '\n' + el.value.slice(end);
+                  onChange(next);
+                  requestAnimationFrame(() => {
+                    el.selectionStart = el.selectionEnd = start + 1;
+                  });
+                  return;
+                }
+                if (!e.shiftKey) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+              onPaste={onPaste}
+              placeholder={hint}
+              disabled={disabled}
+              spellCheck={false}
+            />
           )}
-        </button>
+        </div>
+        <div className="command-bar-actions">
+          <div className="command-bar-actions-leading">
+            <button
+              type="button"
+              className="command-bar-plus"
+              aria-label={t('chat.addAttachment')}
+              disabled={disabled}
+              onClick={() => {
+                setMenuOpen(false);
+                fileInputRef.current?.click();
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+            <ResearchModeToggle
+              on={researchModeOn}
+              disabled={disabled}
+              label={t('chat.researchMode')}
+              onToggle={() => setResearchModeOn((v) => toggleResearchMode(v))}
+            />
+            <div className="command-bar-more-wrap" ref={menuRef}>
+              <button
+                type="button"
+                className="command-bar-more"
+                aria-label={t('nav.more')}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                disabled={disabled}
+                onClick={() => setMenuOpen((v) => !v)}
+              >
+                <MoreIcon />
+              </button>
+              {menuOpen ? (
+                <ul className="attach-menu" role="menu" aria-label={t('nav.more')}>
+                  <li>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        imageInputRef.current?.click();
+                      }}
+                    >
+                      <PhotoIcon />
+                      {t('chat.image')}
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                    >
+                      <FolderIcon />
+                      {t('chat.file')}
+                    </button>
+                  </li>
+                </ul>
+              ) : null}
+            </div>
+          </div>
+          <div className="command-bar-actions-trailing">
+            <ModelPicker
+              model={model}
+              onChange={setModel}
+              disabled={disabled}
+              options={modelOptions}
+            />
+            <button
+              type="button"
+              className={showStop ? 'command-send command-send-stop' : 'command-send'}
+              onClick={showStop ? onStop : submit}
+              disabled={showStop ? false : !canSend}
+              aria-label={showStop ? t('chat.stop') : t('chat.send')}
+            >
+              {showStop ? (
+                <StopIcon />
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                  <path d="M8 12.5V3.5M8 3.5L3.5 8M8 3.5L12.5 8" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </button>
+          </div>
+        </div>
       </div>
       {researchModeHintVisible(researchModeOn) ? (
         <div className="research-mode-hint" data-testid="research-mode-hint">
