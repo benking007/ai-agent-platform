@@ -2,7 +2,7 @@
   "schema_version": 3,
   "generated_at": "2026-09-03T00:00:00+08:00",
   "inventory_verified_at": "2026-09-03",
-  "inventory_hash": "b6d64565099c",
+  "inventory_hash": "123c3779f12b",
   "sources": {
     "manifest": "services/myfund/scripts/fin_data_manifest.md",
     "code_routes": "services/fin_data/routes/tushare_*_routes.py",
@@ -4336,7 +4336,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Aspd Moneyflow Daily120",
-      "purpose": "个股日级资金流（3 次重试降低偶发 503）。",
+      "purpose": "个股日级资金流；quick 模式为聚合层提供有界延迟。",
       "use_cases": [
         "资金流",
         "日线行情",
@@ -4356,6 +4356,14 @@
           "name": "symbol",
           "required": false,
           "type": "string"
+        },
+        {
+          "default": false,
+          "description": "单次短超时且禁用 Tushare 兜底，供有严格延迟预算的内部聚合调用",
+          "in": "query",
+          "name": "quick",
+          "required": false,
+          "type": "boolean"
         }
       ],
       "returns": {
@@ -10479,7 +10487,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Api Realtime Sge",
-      "purpose": "上海黄金交易所现货合约实时报价：东方财富 push2。 填补 sge_daily 只有收盘日线、precious-metals 端点没有 Au99.99 等现货合约的缺口。 上游 IO 走独立 _REALTIME_POOL；进程级 1s TTL 缓存防止把东财上游打爆。",
+      "purpose": "上海黄金交易所现货合约实时报价：东方财富 push2，失败回退黄金价格网 jin.js。 填补 sge_daily 只有收盘日线、precious-metals 端点没有 Au99.99 等现货合约的缺口。 上游 IO 走独立 _REALTIME_POOL；进程级 15s TTL 缓存抑制故障期重试风暴。",
       "use_cases": [
         "市场行情",
         "日线行情",
@@ -27279,7 +27287,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Amount",
-      "purpose": "全市场成交额统计（market_amount_stat，XTick 补充源），单日单行。",
+      "purpose": "查询已停更的全市场成交额统计；缺省返回最后一条历史记录。",
       "use_cases": [
         "市场行情",
         "xtick"
@@ -27320,10 +27328,9 @@
       "is_raw": false,
       "is_template": false,
       "name": "Deep",
-      "purpose": "实时五档盘口（XTick /doc/order/deep），不落库，带 5 秒缓存。",
+      "purpose": "第三方五档兼容查询；源不可用/无权限时返回结构化 503。",
       "use_cases": [
         "市场行情",
-        "实时行情",
         "xtick"
       ],
       "key_parameters": [
@@ -27363,7 +27370,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Fundamental",
-      "purpose": "股东面数据（XTick 补充源，周度增量）：股东户数 / 十大股东 / 十大流通股东 / 股本。",
+      "purpose": "查询已停更的股东户数、十大股东、十大流通股东与股本历史数据。",
       "use_cases": [
         "市场行情",
         "股东数据",
@@ -27416,7 +27423,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Order History",
-      "purpose": "深度行情-历史数据（XTick /doc/order/history，五档快照按日），读穿不落库。 注意：数据量大（单股/日可达数千条），仅按需查询，勿批量落库。",
+      "purpose": "第三方五档历史兼容查询；源不可用/无权限时返回结构化 503。",
       "use_cases": [
         "市场行情",
         "xtick"
@@ -27466,7 +27473,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Indicator",
-      "purpose": "技术指标（XTick 服务端计算，/doc/{name}），读穿不落库，参数透传。 通用参数：fq/period/startDate/endDate/inReal/scale/round + optInFastPeriod 等。",
+      "purpose": "第三方服务端指标兼容查询；源不可用/无权限时返回结构化 503。",
       "use_cases": [
         "市场行情",
         "xtick"
@@ -27516,7 +27523,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Kline 1M",
-      "purpose": "查询落库的 1 分钟 K 线（market_minute_kline，XTick 补充源）。 仅覆盖接入日（2026-08-23）起增量积累的数据；历史窗口按需回填。",
+      "purpose": "查询已停更的 1 分钟 K 线；2026-09-04 数据可能不完整。",
       "use_cases": [
         "市场行情",
         "xtick"
@@ -27575,7 +27582,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Kline Local",
-      "purpose": "查询本地 market_daily_kline 历史日线，不受 XTick 读穿窗口限制。",
+      "purpose": "查询持续维护的本地 market_daily_kline；路径仅为兼容旧调用方。",
       "use_cases": [
         "市场行情",
         "日线行情",
@@ -27659,7 +27666,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Kline Market",
-      "purpose": "多周期 K 线（XTick /doc/kline/market），读穿不落库；历史窗口 ≤31 天（盘中调用限制）。",
+      "purpose": "第三方多周期 K；源不可用/无权限时返回结构化 503，不落库。",
       "use_cases": [
         "市场行情",
         "xtick"
@@ -27733,7 +27740,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Minute Rt",
-      "purpose": "实时分钟 K 线（XTick /doc/order/minute），当日全部分钟，带 5 秒缓存，不落库。",
+      "purpose": "第三方实时分钟 K；源不可用/无权限时返回结构化 503，不落库。",
       "use_cases": [
         "市场行情",
         "实时行情",
@@ -27784,10 +27791,9 @@
       "is_raw": false,
       "is_template": false,
       "name": "Quote",
-      "purpose": "实时日 K 快照（XTick /doc/order/day），不落库。",
+      "purpose": "第三方日 K 快照兼容查询；源不可用/无权限时返回结构化 503。",
       "use_cases": [
         "市场行情",
-        "实时行情",
         "xtick"
       ],
       "key_parameters": [
