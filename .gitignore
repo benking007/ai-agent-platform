@@ -32,6 +32,8 @@ services/fin_data/data/redk_reports/
 services/fin_data/data/redk_push_state.json
 services/fin_data/data/hk_kline_stats/
 services/fin_data/data/onepage_score_history/
+services/fin_data/data/etf_slv_history.json
+services/fin_data/backup/
 services/fin_data/.fix_backup_20260816/
 services/fin_data/cron/live_crontab_backup_*.txt
 services/fin_data/db_inventory.md
