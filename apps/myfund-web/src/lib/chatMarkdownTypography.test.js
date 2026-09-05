@@ -27,6 +27,11 @@ function lastFontSize(cssText, wantedSelector) {
 }
 
 describe('chat stream markdown typography', () => {
+  it('keeps user message text at 14px', () => {
+    assert.equal(lastFontSize(css, '.msg-user-text'), '14px');
+    assert.equal(lastFontSize(css, '.msg-user-text-measure'), '14px');
+  });
+
   it('tightens chat-scoped markdown body to 14px and headings to 15px', () => {
     assert.equal(lastFontSize(css, '.chat-stream .markdown-body'), '14px');
     assert.equal(lastFontSize(css, '.chat-stream .msg-body.markdown-body'), '14px');

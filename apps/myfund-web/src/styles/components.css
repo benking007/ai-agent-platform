@@ -1131,12 +1131,14 @@ html[data-theme='dark'] .logo-domain {
 }
 
 .chat-stream {
+  --chat-messages-max-width: 840px;
+
   flex: 1;
   min-height: 0;
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--card-bg);
+  background: var(--content-bg);
 }
 
 .chat-composer {
@@ -1461,34 +1463,149 @@ html[data-theme='dark'] .logo-domain {
 
 .chat-messages {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
   width: 100%;
-  max-width: 880px;
+}
+
+.chat-messages-content {
+  width: 100%;
+  max-width: var(--chat-messages-max-width);
+  min-height: 100%;
   margin: 0 auto;
-  padding: 28px 32px 16px;
+  padding: 8px 32px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
 }
 
 .msg {
-  max-width: 78%;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   font-size: 14px;
   line-height: 1.7;
   word-break: break-word;
 }
 
 .msg-user {
-  align-self: flex-end;
-  max-width: 56%;
+  align-self: stretch;
+  max-width: 100%;
 }
 
-.msg-bubble {
-  background: var(--input-bg);
+.msg-user.is-current {
+  position: sticky;
+  top: var(--current-turn-sticky-top, 0);
+  z-index: 5;
+  background: var(--content-bg);
+  overflow-anchor: none;
+}
+
+.msg-user-card {
+  min-width: 0;
+  overflow: hidden;
+  background: var(--card-bg);
   color: var(--text-main);
-  border-radius: 14px;
-  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.msg-user.is-pinned .msg-user-card {
+  border-color: var(--input-border);
+  box-shadow: 0 10px 28px rgba(20, 20, 20, 0.12), var(--shadow-card);
+}
+
+html[data-theme='dark'] .msg-user.is-pinned .msg-user-card {
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42), var(--shadow-card);
+}
+
+.msg-user-card.is-foldable {
+  cursor: pointer;
+}
+
+.msg-user-card.is-foldable:hover {
+  border-color: var(--primary-lighter);
+}
+
+.msg-user-card-content {
+  min-width: 0;
+  padding: 13px 16px;
+}
+
+.msg-user-text-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.msg-user-text,
+.msg-user-text-measure {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.msg-user-text.is-summary {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--user-message-summary-lines, 2);
+  line-clamp: var(--user-message-summary-lines, 2);
+}
+
+.msg-user-text-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: auto;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.msg-user-fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 14px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+}
+
+.msg-user-fold:focus-visible {
+  outline: 2px solid var(--success);
+  outline-offset: -2px;
+}
+
+.msg-user-fold span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg-user-fold-chevron {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-main);
+  transition: transform 0.16s ease;
+}
+
+.msg-user-card.is-expanded .msg-user-fold-chevron {
+  transform: rotate(90deg);
 }
 
 .msg-attach-row {
@@ -1523,7 +1640,7 @@ html[data-theme='dark'] .logo-domain {
 .msg-assistant {
   align-self: flex-start;
   width: 100%;
-  max-width: 720px;
+  max-width: 100%;
   min-width: 0;
   background: transparent;
   color: var(--text-main);
@@ -2760,6 +2877,28 @@ html[data-theme='dark'] .logo-domain {
   .hero-title {
     font-size: 24px;
   }
+  .chat-messages {
+    scrollbar-gutter: auto;
+  }
+  .chat-messages-content {
+    padding: 8px 12px 14px;
+    gap: 16px;
+  }
+  .msg-user-card-content {
+    padding: 11px 13px;
+  }
+  .msg-user-text,
+  .msg-user-text-measure,
+  .msg-body {
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .msg-user-fold {
+    padding: 8px 12px;
+  }
+  .chat-composer {
+    padding: 8px 12px 16px;
+  }
 }
 
 /* ---------- 对话提案卡（灰黑 + 黑胶囊） ---------- */
@@ -3591,6 +3730,10 @@ html[data-theme='dark'] .logo-domain {
   font-weight: 400;
   color: var(--text-main);
   word-break: break-word;
+}
+.msg-body.markdown-body {
+  max-height: none;
+  overflow-y: visible;
 }
 .markdown-body > *:first-child { margin-top: 0; }
 .markdown-body > *:last-child { margin-bottom: 0; }

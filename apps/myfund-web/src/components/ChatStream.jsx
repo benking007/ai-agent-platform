@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { extractAskUser, isAskUserAnswered } from '../lib/askUser.js';
 import { extractTodoItems, resolveTodoStepStates } from '../lib/todoPlan.js';
 import { formatTraceClock, totalDurationMs } from '../lib/traceTiming.js';
@@ -22,6 +22,13 @@ import CommandBar from './CommandBar.jsx';
 import { friendlyArtifactErrorKey } from '../lib/artifactsLayout.js';
 import { formatUserTime, resolveUserTimezone } from '../lib/time.js';
 import { translate, useTranslation } from '../lib/i18n.js';
+import {
+  CURRENT_TURN_STICKY_TOP_PX,
+  USER_MESSAGE_COLLAPSE_LINE_THRESHOLD,
+  USER_MESSAGE_SUMMARY_LINES,
+  getCurrentUserMessageIndex,
+  isUserMessageOverflowing,
+} from '../lib/chatStreamLayout.js';
 import '../styles/analysis-artifact.css';
 
 const PROPOSAL_STATUS_LABEL = {
@@ -123,19 +130,27 @@ function AuthThumb({ fileId, alt, className }) {
   return <img className={className || 'msg-attach-thumb'} src={src} alt={alt || ''} />;
 }
 
-function UserBubble({ message }) {
-  const { t } = useTranslation();
+function resolveUserMessageParts(message) {
   const parsed = parseAttachmentMarkers(message?.content);
   const live = Array.isArray(message?.attachments) ? message.attachments : [];
-  const liveImages = live.filter((a) => a.kind === 'image');
-  const liveFiles = live.filter((a) => a.kind !== 'image');
-  const images = liveImages.length
-    ? liveImages
-    : parsed.images.map((img) => ({ ...img, previewUrl: '' }));
-  const files = liveFiles.length ? liveFiles : parsed.files;
-  const text = live.length ? String(message?.content || '').replace(/\[(?:图片|文件)附件[:：][^\]]*\]/g, '').trim() : parsed.text;
+  const liveImages = live.filter((attachment) => attachment.kind === 'image');
+  const liveFiles = live.filter((attachment) => attachment.kind !== 'image');
+  return {
+    images: liveImages.length
+      ? liveImages
+      : parsed.images.map((image) => ({ ...image, previewUrl: '' })),
+    files: liveFiles.length ? liveFiles : parsed.files,
+    text: live.length
+      ? String(message?.content || '').replace(/\[(?:图片|文件)附件[:：][^\]]*\]/g, '').trim()
+      : parsed.text,
+  };
+}
+
+function UserMessageContent({ message, collapsed, measureRef }) {
+  const { t } = useTranslation();
+  const { images, files, text } = resolveUserMessageParts(message);
   return (
-    <div className="msg-bubble">
+    <div className="msg-user-card-content">
       {images.length > 0 && (
         <div className="msg-attach-row">
           {images.map((img, idx) => (
@@ -152,8 +167,125 @@ function UserBubble({ message }) {
           ))}
         </div>
       )}
-      {text ? text : null}
+      {text ? (
+        <div className="msg-user-text-wrap">
+          <div className={`msg-user-text${collapsed ? ' is-summary' : ''}`}>{text}</div>
+          <div ref={measureRef} className="msg-user-text-measure" aria-hidden="true">{text}</div>
+        </div>
+      ) : null}
     </div>
+  );
+}
+
+function UserMessageChevron() {
+  return (
+    <svg
+      className="msg-user-fold-chevron"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M5.75 3.5 10.25 8l-4.5 4.5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function UserMessageCard({
+  message,
+  index,
+  isCurrent,
+  isPinned,
+  expanded,
+  onExpandedChange,
+  registerCard,
+}) {
+  const { t } = useTranslation();
+  const measureRef = useRef(null);
+  const cardRef = useRef(null);
+  const [foldable, setFoldable] = useState(false);
+  const text = resolveUserMessageParts(message).text;
+  const collapsed = foldable && !expanded;
+
+  const setCardRef = useCallback((node) => {
+    cardRef.current = node;
+    registerCard(index, node);
+  }, [index, registerCard]);
+
+  useLayoutEffect(() => {
+    const measureNode = measureRef.current;
+    if (!measureNode || !text) {
+      setFoldable(false);
+      return undefined;
+    }
+
+    const measure = () => {
+      const lineHeight = Number.parseFloat(window.getComputedStyle(measureNode).lineHeight);
+      setFoldable(isUserMessageOverflowing(
+        measureNode.scrollHeight,
+        lineHeight,
+        USER_MESSAGE_COLLAPSE_LINE_THRESHOLD,
+      ));
+    };
+
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(measureNode);
+    return () => observer.disconnect();
+  }, [text]);
+
+  useEffect(() => {
+    if (expanded && !foldable) onExpandedChange(false);
+  }, [expanded, foldable, onExpandedChange]);
+
+  const toggle = () => onExpandedChange(!expanded);
+  const handleClick = (event) => {
+    if (!foldable || event.target.closest?.('a, button, input, textarea, select, [role="button"]')) return;
+    const selection = window.getSelection?.();
+    if (selection && !selection.isCollapsed && cardRef.current?.contains(selection.anchorNode)) return;
+    toggle();
+  };
+  const actionLabel = expanded ? t('chat.collapseMessage') : t('chat.expandMessage');
+
+  return (
+    <article
+      ref={setCardRef}
+      className={`msg msg-user${isCurrent ? ' is-current' : ''}${isPinned ? ' is-pinned' : ''}`}
+      style={{
+        '--current-turn-sticky-top': `${CURRENT_TURN_STICKY_TOP_PX}px`,
+        '--user-message-summary-lines': USER_MESSAGE_SUMMARY_LINES,
+      }}
+      data-message-index={index}
+    >
+      <div
+        className={`msg-user-card${foldable ? ' is-foldable' : ''}${expanded ? ' is-expanded' : ''}${collapsed ? ' is-collapsed' : ''}`}
+        onClick={handleClick}
+        data-testid="user-message-card"
+      >
+        <UserMessageContent message={message} collapsed={collapsed} measureRef={measureRef} />
+        {foldable && (
+          <button
+            type="button"
+            className="msg-user-fold"
+            aria-expanded={expanded}
+            title={actionLabel}
+            onClick={toggle}
+          >
+            <UserMessageChevron />
+            <span>{actionLabel}</span>
+          </button>
+        )}
+      </div>
+    </article>
   );
 }
 
@@ -1061,6 +1193,72 @@ export default function ChatStream({
   const setDraft = onDraftChange || setInnerDraft;
   const showAutoHint = String(draft || '').trim().toLowerCase().startsWith('@auto');
   const listRef = useRef(null);
+  const userCardRefs = useRef(new Map());
+  const [expandedUserIndex, setExpandedUserIndex] = useState(null);
+  const [currentTurnPinned, setCurrentTurnPinned] = useState(false);
+  const currentUserIndex = getCurrentUserMessageIndex(messages);
+
+  const registerUserCard = useCallback((index, node) => {
+    if (node) userCardRefs.current.set(index, node);
+    else userCardRefs.current.delete(index);
+  }, []);
+
+  const setUserMessageExpanded = useCallback((index, nextExpanded) => {
+    setExpandedUserIndex(nextExpanded ? index : null);
+  }, []);
+
+  useEffect(() => {
+    setExpandedUserIndex(null);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (expandedUserIndex === null) return undefined;
+    const handleOutsidePointerDown = (event) => {
+      const expandedCard = userCardRefs.current.get(expandedUserIndex);
+      if (!expandedCard?.contains(event.target)) setExpandedUserIndex(null);
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+  }, [expandedUserIndex]);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const currentCard = userCardRefs.current.get(currentUserIndex);
+    if (!list || !currentCard || currentUserIndex < 0) {
+      setCurrentTurnPinned(false);
+      return undefined;
+    }
+
+    let animationFrame = 0;
+    const updatePinnedState = () => {
+      animationFrame = 0;
+      const listRect = list.getBoundingClientRect();
+      const cardRect = currentCard.getBoundingClientRect();
+      const stickyTop = Number.parseFloat(window.getComputedStyle(currentCard).top) || 0;
+      const pinLine = listRect.top + stickyTop;
+      const pinned = list.scrollTop > 0
+        && cardRect.top <= pinLine + 1
+        && cardRect.bottom > pinLine + 1;
+      setCurrentTurnPinned((previous) => (previous === pinned ? previous : pinned));
+    };
+    const schedulePinnedUpdate = () => {
+      if (animationFrame) return;
+      animationFrame = window.requestAnimationFrame(updatePinnedState);
+    };
+
+    updatePinnedState();
+    list.addEventListener('scroll', schedulePinnedUpdate, { passive: true });
+    window.addEventListener('resize', schedulePinnedUpdate);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedulePinnedUpdate);
+    observer?.observe(list);
+    observer?.observe(currentCard);
+    return () => {
+      list.removeEventListener('scroll', schedulePinnedUpdate);
+      window.removeEventListener('resize', schedulePinnedUpdate);
+      observer?.disconnect();
+      if (animationFrame) window.cancelAnimationFrame(animationFrame);
+    };
+  }, [currentUserIndex, messages.length]);
 
   useEffect(() => {
     if (!listRef.current) return;
@@ -1076,68 +1274,77 @@ export default function ChatStream({
   return (
     <div className="chat-stream" data-testid="chat-stream">
       <div className="chat-messages" ref={listRef} data-testid="chat-messages">
-        {messages.length === 0 && !diagnosing && (
-          <div className="empty-state" data-testid="chat-empty-state">
-            <div className="empty-title">{t('chat.startBreakdown')}</div>
-            <div>{t('chat.startHint')}</div>
-          </div>
-        )}
-
-        {messages.map((m, i) => (
-          m.role === 'user' ? (
-            <div key={`user-${i}`} className="msg msg-user">
-              <UserBubble message={m} />
+        <div className="chat-messages-content">
+          {messages.length === 0 && !diagnosing && (
+            <div className="empty-state" data-testid="chat-empty-state">
+              <div className="empty-title">{t('chat.startBreakdown')}</div>
+              <div>{t('chat.startHint')}</div>
             </div>
-          ) : (
-            <div key={`assistant-${i}`} className="msg msg-assistant">
-              <AssistantTrace events={m.events} />
-              {m.content && (
-                <div className="msg-body markdown-body">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                    {stripStructuredJson(m.content)}
-                  </ReactMarkdown>
-                </div>
-              )}
-              {(() => {
-                const clar = extractAskUser(m);
-                const answered = isAskUserAnswered(m, messages.slice(i + 1));
-                if (!clar) return null;
-                return (
-                  <ClarificationCard
-                    key={`ask-${i}-${clar.question}`}
-                    clarification={clar}
-                    disabled={disabled || answered}
-                    onReply={(value, extras) => submit(value, undefined, {
-                      ...extras,
-                      forceSessionId: m.session_id || sessionId,
-                    })}
-                  />
-                );
-              })()}
-              {(() => {
-                const meta = extractProposalMeta(m);
-                if (!meta) return null;
-                return (
-                  <ProposalCard
-                    proposalId={meta.id}
-                    proposal={meta.proposal}
-                    initialStatus={meta.status}
-                  />
-                );
-              })()}
-              {(() => {
-                const artifact = extractArtifactMeta(m);
-                return artifact ? <AnalysisArtifactCard artifact={artifact} /> : null;
-              })()}
-            </div>
-          )
-        ))}
+          )}
 
-        {diagnosing && (
-          <div className="msg msg-assistant">
-            <AssistantTrace events={statusLines} fallbackLines={statusLines} live />
-          </div>
-        )}
+          {messages.map((m, i) => (
+            m.role === 'user' ? (
+              <UserMessageCard
+                key={`user-${i}`}
+                message={m}
+                index={i}
+                isCurrent={i === currentUserIndex}
+                isPinned={i === currentUserIndex && currentTurnPinned}
+                expanded={expandedUserIndex === i}
+                onExpandedChange={(nextExpanded) => setUserMessageExpanded(i, nextExpanded)}
+                registerCard={registerUserCard}
+              />
+            ) : (
+              <div key={`assistant-${i}`} className="msg msg-assistant">
+                <AssistantTrace events={m.events} />
+                {m.content && (
+                  <div className="msg-body markdown-body">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      {stripStructuredJson(m.content)}
+                    </ReactMarkdown>
+                  </div>
+                )}
+                {(() => {
+                  const clar = extractAskUser(m);
+                  const answered = isAskUserAnswered(m, messages.slice(i + 1));
+                  if (!clar) return null;
+                  return (
+                    <ClarificationCard
+                      key={`ask-${i}-${clar.question}`}
+                      clarification={clar}
+                      disabled={disabled || answered}
+                      onReply={(value, extras) => submit(value, undefined, {
+                        ...extras,
+                        forceSessionId: m.session_id || sessionId,
+                      })}
+                    />
+                  );
+                })()}
+                {(() => {
+                  const meta = extractProposalMeta(m);
+                  if (!meta) return null;
+                  return (
+                    <ProposalCard
+                      proposalId={meta.id}
+                      proposal={meta.proposal}
+                      initialStatus={meta.status}
+                    />
+                  );
+                })()}
+                {(() => {
+                  const artifact = extractArtifactMeta(m);
+                  return artifact ? <AnalysisArtifactCard artifact={artifact} /> : null;
+                })()}
+              </div>
+            )
+          ))}
+
+          {diagnosing && (
+            <div className="msg msg-assistant">
+              <AssistantTrace events={statusLines} fallbackLines={statusLines} live />
+            </div>
+          )}
+        </div>
       </div>
 
       {showComposer && (
