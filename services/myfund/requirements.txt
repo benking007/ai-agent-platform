@@ -1,8 +1,9 @@
-# myfund 后端依赖（保持精简，无编译依赖）
-fastapi>=0.100.0
-uvicorn[standard]>=0.22.0
-python-multipart>=0.0.9
-pyjwt>=2.8.0
-httpx>=0.24.0
-qrcode[pil]>=7.4.2
-pymysql>=1.1.1
+# myfund 后端直接依赖。版本与全量回归环境一致；升级必须显式改动并重新跑测试，
+# 避免部署时由无上界的依赖解析自动引入破坏性版本。
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+python-multipart==0.0.32
+pyjwt==2.13.0
+httpx==0.28.1
+qrcode[pil]==8.2
+pymysql==1.2.0

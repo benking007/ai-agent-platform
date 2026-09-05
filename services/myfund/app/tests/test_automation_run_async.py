@@ -88,7 +88,7 @@ class ManualRunAcceptedTests(unittest.TestCase):
         created = self._create(name="202受理")
         finished = threading.Event()
 
-        def slow_run(task_id, trigger):
+        def slow_run(task_id, trigger, *_args):
             time.sleep(0.25)
             finished.set()
             return {"run_id": 1, "status": "success", "output_name": "x.md"}
@@ -128,7 +128,7 @@ class ManualRunAcceptedTests(unittest.TestCase):
         created = self._create(name="取消收口")
         finalized = threading.Event()
 
-        def cancelled_run(_task_id, _trigger):
+        def cancelled_run(_task_id, _trigger, *_args):
             raise asyncio.CancelledError()
 
         def finalize_running(*_args, **_kwargs):

@@ -471,7 +471,7 @@ class AutomationLifecycleSafetyTests(unittest.TestCase):
     def test_scheduler_logs_each_gathered_task_exception(self):
         due = [{"id": 11, "user_id": 1}, {"id": 12, "user_id": 2}]
 
-        def run_task(task_id, _trigger):
+        def run_task(task_id, _trigger, *_args):
             if task_id == 11:
                 raise RuntimeError("worker exploded")
             return {"status": "success"}

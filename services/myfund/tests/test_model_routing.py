@@ -209,7 +209,8 @@ class ChatApiModelTest(unittest.TestCase):
             captured["model"] = model
             captured["message"] = message
             return {
-                "job_id": "20260826-fake-job-model",
+                # 同一测试会提交 auto 与 pro 两个任务；模拟生产端的唯一 job_id。
+                "job_id": f"20260826-fake-job-model-{model}",
                 "slug": "slug",
                 "log_path": "/tmp/fake.log",
                 "model": model,

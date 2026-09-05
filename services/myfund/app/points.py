@@ -18,6 +18,10 @@ DEFAULT_OUTPUT_PRICE = 2.0
 DEFAULT_SIGNUP_BONUS = 10000
 
 
+class InsufficientPointBalanceError(ValueError):
+    """An adjustment would violate the non-negative balance invariant."""
+
+
 def _signup_bonus_points() -> int:
     raw = os.getenv(
         "MYFUND_SIGNUP_BONUS_POINTS",
@@ -43,6 +47,19 @@ def _balance_from_conn(conn: sqlite3.Connection, user_id: int) -> int:
         "SELECT balance FROM user_point_account WHERE user_id = ?", (int(user_id),)
     ).fetchone()
     return int(row["balance"] or 0) if row is not None else 0
+
+
+def _lock_account(conn: sqlite3.Connection, user_id: int) -> None:
+    """Serialize all ledger and balance mutations for one account.
+
+    A no-op UPDATE obtains the InnoDB row lock and also starts a SQLite write
+    transaction.  This makes the subsequent balance read authoritative until
+    the ledger and account update commit together.
+    """
+    conn.execute(
+        "UPDATE user_point_account SET balance = balance WHERE user_id = ?",
+        (int(user_id),),
+    )
 
 
 def get_balance(user_id: int) -> int:
@@ -192,6 +209,7 @@ def consume_points(
 
     with get_conn() as conn:
         _ensure_account(conn, user_id)
+        _lock_account(conn, user_id)
         existing = conn.execute(
             "SELECT id FROM user_point_transaction "
             "WHERE user_id = ? AND type = 'consume' AND ref_id = ? LIMIT 1",
@@ -230,10 +248,9 @@ def consume_points(
             return _balance_from_conn(conn, user_id)
         if deduct:
             conn.execute(
-                "UPDATE user_point_account SET balance = CASE "
-                "WHEN balance > ? THEN balance - ? ELSE 0 END, "
+                "UPDATE user_point_account SET balance = balance - ?, "
                 "updated_at = datetime('now') WHERE user_id = ?",
-                (deduct, deduct, user_id),
+                (deduct, user_id),
             )
         return _balance_from_conn(conn, user_id)
 
@@ -241,6 +258,7 @@ def consume_points(
 def _grant_signup_with_conn(conn: sqlite3.Connection, user_id: int) -> int:
     user_id = int(user_id)
     _ensure_account(conn, user_id)
+    _lock_account(conn, user_id)
     ref_id = f"signup:{user_id}"
     bonus = _signup_bonus_points()
     cur = conn.execute(
@@ -278,6 +296,10 @@ def adjust_points(
 
     def apply(owned: sqlite3.Connection) -> int:
         _ensure_account(owned, user_id)
+        _lock_account(owned, user_id)
+        balance = _balance_from_conn(owned, user_id)
+        if delta < -balance:
+            raise InsufficientPointBalanceError("点数调整后余额不能小于 0")
         owned.execute(
             "UPDATE user_point_account SET balance = balance + ?, "
             "total_granted = total_granted + ?, updated_at = datetime('now') "

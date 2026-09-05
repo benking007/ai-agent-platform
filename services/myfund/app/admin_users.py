@@ -10,8 +10,12 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StrictInt, field_validator
 
-from .points import adjust_points, get_point_summary
 from .db import get_conn
+from .points import (
+    InsufficientPointBalanceError,
+    adjust_points,
+    get_point_summary,
+)
 from .templates import get_admin_user
 
 logger = logging.getLogger(__name__)
@@ -176,8 +180,11 @@ def adjust_user_points(
     body: PointsAdjustIn,
     _admin: dict = Depends(get_admin_user),
 ):
-    with get_conn() as conn:
-        if _get_user(conn, user_id) is None:
-            raise HTTPException(status_code=404, detail="用户不存在")
-        balance = adjust_points(user_id, body.delta, body.note, conn=conn)
+    try:
+        with get_conn() as conn:
+            if _get_user(conn, user_id) is None:
+                raise HTTPException(status_code=404, detail="用户不存在")
+            balance = adjust_points(user_id, body.delta, body.note, conn=conn)
+    except InsufficientPointBalanceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "balance": balance}

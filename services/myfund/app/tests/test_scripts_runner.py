@@ -65,13 +65,16 @@ def tearDownModule():
         os.environ["MYFUND_SCHEDULER_ENABLED"] = _prev_sched
 
 
+from app import config as app_config  # noqa: E402
 from app.automation_runner import run_automation_task  # noqa: E402
 from app.db import ensure_automation_run_warning_column, init_db  # noqa: E402
-from app import config as app_config  # noqa: E402
 from app.scripts_runner import (  # noqa: E402
     _fetch_fallback_quotes,
     _is_data_stage,
     _sanitize_script_env,
+    _script_base_env,
+    execution_asset_manifest,
+    freeze_execution_package,
     load_task_package,
     notify_enabled,
     run_script,
@@ -145,6 +148,74 @@ def _test_orchestrated_phase(
 class LoadTaskPackageTests(unittest.TestCase):
     def test_missing_returns_none(self):
         self.assertIsNone(load_task_package(404404))
+
+    def test_execution_asset_manifest_fingerprints_package_code(self):
+        with tempfile.TemporaryDirectory(prefix="strategy-assets-") as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            target = scripts / "fetch.py"
+            target.write_text("print('v1')\n", encoding="utf-8")
+            (scripts / "README.txt").write_text("not executable", encoding="utf-8")
+            first = execution_asset_manifest({"_dir": str(root)})
+            self.assertEqual(len(first), 1)
+            self.assertEqual(first[0]["path"], "scripts/fetch.py")
+            self.assertEqual(len(first[0]["sha256"]), 64)
+            target.write_text("print('v2')\n", encoding="utf-8")
+            second = execution_asset_manifest({"_dir": str(root)})
+            self.assertNotEqual(first[0]["sha256"], second[0]["sha256"])
+
+    def test_execution_package_is_frozen_per_run(self):
+        with tempfile.TemporaryDirectory(prefix="strategy-source-") as source_tmp:
+            with tempfile.TemporaryDirectory(prefix="strategy-run-") as run_tmp:
+                source_root = Path(source_tmp)
+                scripts = source_root / "scripts"
+                scripts.mkdir()
+                source = scripts / "fetch.py"
+                source.write_text("print('v1')\n", encoding="utf-8")
+                frozen = freeze_execution_package(
+                    {"_dir": str(source_root), "pipeline": ["fetch.py"]},
+                    run_tmp,
+                )
+                frozen_path = Path(frozen["_dir"]) / "scripts" / "fetch.py"
+                self.assertEqual(frozen_path.read_text(encoding="utf-8"), "print('v1')\n")
+                source.write_text("print('v2')\n", encoding="utf-8")
+                recovered = freeze_execution_package(
+                    {"_dir": str(source_root), "pipeline": ["fetch.py"]},
+                    run_tmp,
+                )
+                self.assertEqual(
+                    (Path(recovered["_dir"]) / "scripts" / "fetch.py").read_text(
+                        encoding="utf-8"
+                    ),
+                    "print('v1')\n",
+                )
+
+    def test_execution_package_freezes_required_template_fallback(self):
+        with tempfile.TemporaryDirectory(prefix="strategy-source-") as source_tmp:
+            with tempfile.TemporaryDirectory(prefix="strategy-template-") as tmpl_tmp:
+                with tempfile.TemporaryDirectory(prefix="strategy-run-") as run_tmp:
+                    source_root = Path(source_tmp)
+                    (source_root / "scripts").mkdir()
+                    template_root = Path(tmpl_tmp)
+                    fallback = template_root / "judge.py"
+                    fallback.write_text("print('judge-v1')\n", encoding="utf-8")
+                    with patch(
+                        "app.scripts_runner.template_scripts_dir",
+                        return_value=template_root,
+                    ):
+                        frozen = freeze_execution_package(
+                            {
+                                "_dir": str(source_root),
+                                "pipeline": [],
+                                "judge": "judge.py",
+                            },
+                            run_tmp,
+                        )
+                    copied = Path(frozen["_dir"]) / "scripts" / "judge.py"
+                    self.assertEqual(copied.read_text(encoding="utf-8"), "print('judge-v1')\n")
+                    fallback.write_text("print('judge-v2')\n", encoding="utf-8")
+                    self.assertEqual(copied.read_text(encoding="utf-8"), "print('judge-v1')\n")
 
     def test_parses_task_json(self):
         dest = Path(_tasks) / "7"
@@ -289,10 +360,33 @@ class RunScriptTests(unittest.TestCase):
                 "PYTHONPATH": "/tmp/evil",
                 "LD_PRELOAD": "libevil.so",
                 "FOO": "bar",
+                "PATH": "/tmp/bin",
                 "pythonhome": "/tmp/home",
             }
         )
         self.assertEqual(cleaned, {"FOO": "bar"})
+
+    def test_script_base_env_does_not_inherit_service_secrets(self):
+        cleaned = _script_base_env(
+            {
+                "PATH": "/usr/bin",
+                "LANG": "zh_CN.UTF-8",
+                "JWT_SECRET": "must-not-leak",
+                "MYFUND_DB_PASSWORD": "must-not-leak",
+                "OPENAI_API_KEY": "must-not-leak",
+                "MYFUND_FIN_DATA_BASE": "http://fin-data:8000",
+                "MYFUND_IFUND_TOKEN": "task-scoped-token",
+            }
+        )
+        self.assertEqual(
+            cleaned,
+            {
+                "PATH": "/usr/bin",
+                "LANG": "zh_CN.UTF-8",
+                "MYFUND_FIN_DATA_BASE": "http://fin-data:8000",
+                "MYFUND_IFUND_TOKEN": "task-scoped-token",
+            },
+        )
 
     @patch("app.scripts_runner.subprocess.run")
     def test_extra_env_cannot_override_pythonpath(self, mock_run):
@@ -312,6 +406,27 @@ class RunScriptTests(unittest.TestCase):
         )
         self.assertEqual(env["PYTHONPATH"], expected)
         self.assertEqual(env["MY_FLAG"], "1")
+
+    @patch("app.scripts_runner.subprocess.run")
+    def test_run_script_does_not_pass_unrelated_parent_secrets(self, mock_run):
+        mock_run.return_value = _Proc('{"ok":true,"data":{}}\n')
+        with patch.dict(
+            os.environ,
+            {
+                "JWT_SECRET": "secret",
+                "MYFUND_DB_PASSWORD": "password",
+                "OPENAI_API_KEY": "key",
+                "PATH": "/usr/bin",
+            },
+            clear=False,
+        ):
+            run_script("/tmp/x.py", {"task_id": 1, "date": "2026-08-27", "retry": 0})
+
+        env = mock_run.call_args.kwargs["env"]
+        self.assertEqual(env["PATH"], "/usr/bin")
+        self.assertNotIn("JWT_SECRET", env)
+        self.assertNotIn("MYFUND_DB_PASSWORD", env)
+        self.assertNotIn("OPENAI_API_KEY", env)
 
 
 class RunTaskWithScriptsTests(unittest.TestCase):

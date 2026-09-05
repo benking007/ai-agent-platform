@@ -19,6 +19,7 @@ const FETCH_MS = Number(process.env.FIN_DATA_MCP_TIMEOUT_MS || 25_000);
 const OPENAPI_FETCH_MS = Number(process.env.FIN_DATA_OPENAPI_TIMEOUT_MS || 20_000);
 const OPENAPI_TTL_MS = Number(process.env.FIN_DATA_OPENAPI_TTL_MS || 24 * 3600 * 1000);
 const OPENAPI_CACHE_FILE = join(__dirname, '.fin_data_openapi_cache.json');
+const OPENAPI_BASELINE_FILE = join(__dirname, 'fin_data_openapi_baseline.json');
 const PROTOCOL = '2024-11-05';
 const WRITEISH_RE = /admin|write|submit|create|update|delete|modify|publish/i;
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'];
@@ -529,11 +530,32 @@ function compactOpenapi(spec) {
   return { fetchedAt: Date.now(), pathCount: Object.keys(paths).length, paths };
 }
 
-function readOpenapiCacheFile() {
-  if (!existsSync(OPENAPI_CACHE_FILE)) return null;
+function compactRepositoryBaseline(raw) {
+  const paths = {};
+  for (const [path, item] of Object.entries(raw.paths || {})) {
+    const entry = {};
+    for (const method of item.methods || []) {
+      entry[String(method).toLowerCase()] = {
+        summary: String(item.summary || item.description || '').replace(/\s+/g, ' ').slice(0, 80),
+        tags: Array.isArray(item.tags) ? item.tags : [],
+        params: Array.isArray(item.parameters_normalized) ? item.parameters_normalized : [],
+      };
+    }
+    if (Object.keys(entry).length) paths[path] = entry;
+  }
+  return { fetchedAt: 0, pathCount: Object.keys(paths).length, paths };
+}
+
+function readOpenapiFile(path) {
+  if (!existsSync(path)) return null;
   try {
-    const raw = JSON.parse(readFileSync(OPENAPI_CACHE_FILE, 'utf8'));
-    const compact = raw.paths && !raw.openapi ? raw : compactOpenapi(raw);
+    const raw = JSON.parse(readFileSync(path, 'utf8'));
+    const firstPath = raw.paths && Object.values(raw.paths)[0];
+    const compact = raw.openapi
+      ? compactOpenapi(raw)
+      : Array.isArray(firstPath?.methods)
+        ? compactRepositoryBaseline(raw)
+        : raw;
     if (!compact.paths || !Object.keys(compact.paths).length) return null;
     return compact;
   } catch {
@@ -556,7 +578,8 @@ async function loadOpenapiIndex(force = false) {
   if (openapiIndex && !force) return openapiIndex;
   if (openapiLoadPromise) return openapiLoadPromise;
   openapiLoadPromise = (async () => {
-    const fileCache = readOpenapiCacheFile();
+    const fileCache = readOpenapiFile(OPENAPI_CACHE_FILE);
+    const repositoryBaseline = readOpenapiFile(OPENAPI_BASELINE_FILE);
     const fileAge = fileCache?.fetchedAt ? Date.now() - Number(fileCache.fetchedAt) : Infinity;
     if (!force && fileCache && fileAge < OPENAPI_TTL_MS) {
       openapiIndex = fileCache;
@@ -571,6 +594,11 @@ async function loadOpenapiIndex(force = false) {
     }
     if (fileCache) {
       openapiIndex = fileCache;
+      return openapiIndex;
+    }
+    if (repositoryBaseline) {
+      console.error('[fin_data_mcp] live openapi unavailable; using repository baseline');
+      openapiIndex = repositoryBaseline;
       return openapiIndex;
     }
     throw new Error(`openapi 不可用: HTTP ${r.status}`);

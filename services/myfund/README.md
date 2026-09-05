@@ -14,12 +14,14 @@ services/myfund/
 │   ├── config.py        # 环境变量配置（端口/上游/JWT/重试/熔断/tasks_root 等）
 │   ├── db.py            # get_conn() 按 DB_ENGINE 分派（mysql 默认 / sqlite 回滚）+ 建表/迁移
 │   ├── db_engine.py     # sqlite3 兼容 API + MySQL 连接池 + adapt_sql() 方言翻译
-│   ├── schema_mysql.py  # 24 表 MySQL DDL
+│   ├── schema_mysql.py  # 33 表 MySQL DDL
 │   ├── auth.py          # 注册 / 登录 / JWT / Google OAuth / /api/user/me
 │   ├── watchlist.py     # 自选列表 CRUD（stock / fund）
 │   ├── automation.py    # 自动化任务：CRUD + 异步创建 + 状态机 + run/confirm/approve/rebuild
 │   ├── automation_runner.py  # 调度执行器：LLM harness（executor/summarize 角色）+ 通知收尾
 │   ├── scripts_runner.py     # 任务脚本化执行：task.json pipeline → subprocess 脚本链
+│   ├── strategy_contract.py  # 规范策略快照、递归脱敏与稳定指纹
+│   ├── background_tasks.py   # 进程内后台任务监管、异常观测与停机收敛
 │   ├── build_service.py      # 异步构建：submit_build / run_build / 构建超时巡检
 │   ├── build_planner.py      # creator 规划：生成 prompt + 抽取参数 + 组装任务包（M2）
 │   ├── package_view.py       # 任务包只读浏览 API（目录树 / 文件内容，含安全防护）
@@ -117,7 +119,7 @@ python3 -m venv .venv
 
 ```
 data/tasks/{task_id}/
-├── task.json          # pipeline 声明：{pipeline, judge, needs_harness, timeout_sec, retry, params}
+├── task.json          # schema v2 执行声明：{pipeline, judge, needs_harness, harness_role, retry, params, notify}
 ├── scripts/           # fetch_*.py / compute_*.py / render_report.py / _common.py
 ├── README.md          # 生成说明
 └── .last_output.json  # 最近一次脚本快照（调试/模板渲染用）
@@ -126,7 +128,7 @@ data/tasks/{task_id}/
 **脚本协议**：
 - 入口：`python scripts/<stage>.py --task-id N --date YYYY-MM-DD [--param k=v]`
 - stdout 仅一行 JSON：`{"ok": true, "data": {...}}` 或 `{"ok": false, "error": "..."}`；日志走 stderr
-- 超时默认 60s（task.json 可配），失败重试 1 次
+- 单脚本超时由执行侧统一为 300s，task.json 的旧 `timeout_sec` 不再控制运行预算；失败默认重试 1 次
 - 依赖仅限 **tasksdk + 标准库**（禁裸网络/写文件——安全白名单）
 
 **执行决策**（`scripts_runner.py`）：
@@ -240,6 +242,7 @@ rejected / completed → ∅
 | GET | `/api/automations/{id}/package/tree` | 任务包文件树 `{exists, files:[{path,size}]}`；无包 exists:false；排除 __pycache__/*.pyc |
 | GET | `/api/automations/{id}/package/file?path=` | 任务包文件内容（**只读**：realpath 越界 400、256KB 上限、白名单 .py/.json/.md/.txt/.log、二进制 415；他人任务 404） |
 | GET | `/api/automations/runs?task_id=&limit=&offset=` | 运行记录列表 |
+| GET | `/api/automations/runs/{id}/strategy` | 查看本人 run 冻结的策略定义、编译执行计划及完整性哈希；旧 run 无快照返回 404 |
 | POST | `/api/automations/runs/{id}/confirm` | 确认项应答（`{answer, rerun}`）→ 重跑 |
 | POST | `/api/automations/runs/{id}/proposal` | run 产物提案 apply/reject |
 | POST | `/api/automations/tasks/{id}/supplement` | 补充材料后重跑（`{content, rerun}`） |
@@ -293,7 +296,8 @@ MYFUND_SMOKE_USER=… MYFUND_SMOKE_PASS=… bash scripts/smoke_e2e.sh  # 8010 �
 
 ## 说明
 
-- 数据库：默认 **MySQL**（`DB_ENGINE=mysql`，生产库 `myfund`，24 表，DDL 见 `app/schema_mysql.py`）；
+- 数据库：默认 **MySQL**（`DB_ENGINE=mysql`，生产库 `myfund`，33 表，DDL 见 `app/schema_mysql.py`）；
+- Strategy Platform Phase 1 的 MySQL 先迁移后发布流程见 `docs/mysql-strategy-platform-rollout.md`。
   `DB_ENGINE=sqlite` 仅回滚到 `data/myfund.db`（备份 `data/myfund.db.bak`）。lifespan 幂等建表。
   `user` / `watchlist_item` / `automation_task` / `message_channel` / `chat_session` 为第一期表，`subscription` 为订阅占位表。
   消息通道正式表：`notification_channel`（含 `is_default`）/ `notification_binding` / `notification_outbox`。
@@ -313,6 +317,8 @@ MYFUND_SMOKE_USER=… MYFUND_SMOKE_PASS=… bash scripts/smoke_e2e.sh  # 8010 �
   产物有效性校验（<200 字或占位词 → failed「执行未产出有效结论」），杜绝「已被取消」式困惑推送。
 - **通道密钥**：`config` 入库原文（无 Fernet 依赖）；API 回传仅 `config_meta`（recipients 数量 / 有无 webhook 等），
   `authCode` / `appSecret` / `bot_token` / `secret` / `clientSecret` 永不回传。后续升级应用层加密。
+- **策略平台目标架构**：领域边界、策略版本、组合事实模型、durable queue/worker 与评估闭环见
+  `docs/strategy-platform-architecture.md`。当前 run manifest 已冻结递归脱敏后的策略/执行/配置快照并记录哈希。
 - **QQ 官方机器人接入**（本批代码 + 配置占位 + mock 单测；真实凭据后续实测）：
   1. 打开 [q.qq.com](https://q.qq.com) 用个人实名入驻，创建机器人，取得 AppID / Token / AppSecret。
   2. 将机器人拉进目标 QQ 群，记录该群 `group_openid`。

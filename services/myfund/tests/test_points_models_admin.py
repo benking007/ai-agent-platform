@@ -6,10 +6,11 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -424,6 +425,72 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         self.assert_status(response, 402)
         self.assertEqual(response.json()["detail"], "点数不足，请联系管理员或稍后再试")
         run.assert_not_called()
+
+    def test_06_admin_adjustment_rejects_negative_balance(self):
+        target = self.client.post(
+            "/api/auth/register",
+            json={"username": "no_overdraft_user", "password": "pass1234"},
+        )
+        self.assert_status(target, 201)
+        target_id = target.json()["id"]
+        response = self.client.post(
+            f"/api/admin/users/{target_id}/points",
+            headers=self.admin_headers,
+            json={"delta": -10001, "note": "不允许透支"},
+        )
+        self.assert_status(response, 400)
+        self.assertEqual(response.json()["detail"], "点数调整后余额不能小于 0")
+        with get_conn() as conn:
+            balance = conn.execute(
+                "SELECT balance FROM user_point_account WHERE user_id = ?",
+                (target_id,),
+            ).fetchone()["balance"]
+            adjustments = conn.execute(
+                "SELECT COUNT(*) FROM user_point_transaction "
+                "WHERE user_id = ? AND type = 'admin_adjust'",
+                (target_id,),
+            ).fetchone()[0]
+        self.assertEqual(balance, 10000)
+        self.assertEqual(adjustments, 0)
+
+    def test_06_concurrent_consumption_keeps_ledger_and_balance_consistent(self):
+        from app.points import adjust_points, consume_points
+
+        target = self.client.post(
+            "/api/auth/register",
+            json={"username": "concurrent_points", "password": "pass1234"},
+        )
+        self.assert_status(target, 201)
+        target_id = target.json()["id"]
+        adjust_points(target_id, -9990, "并发用例准备")
+        barrier = threading.Barrier(2)
+
+        def consume(ref_id: str) -> int:
+            barrier.wait(timeout=5)
+            return consume_points(
+                target_id,
+                "missing-price-model",
+                0,
+                5000,
+                ref_id,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            balances = list(pool.map(consume, ("concurrent-a", "concurrent-b")))
+
+        with get_conn() as conn:
+            account = conn.execute(
+                "SELECT balance FROM user_point_account WHERE user_id = ?",
+                (target_id,),
+            ).fetchone()["balance"]
+            consumed = conn.execute(
+                "SELECT COALESCE(SUM(ABS(delta)), 0) FROM user_point_transaction "
+                "WHERE user_id = ? AND type = 'consume'",
+                (target_id,),
+            ).fetchone()[0]
+        self.assertEqual(account, 0)
+        self.assertEqual(consumed, 10)
+        self.assertEqual(sorted(balances), [0, 0])
 
     def test_07_chat_done_charges_usage_once(self):
         target = self.client.post(

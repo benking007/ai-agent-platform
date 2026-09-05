@@ -23,7 +23,7 @@ os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import config  # noqa: E402
-from app.auth import hash_password  # noqa: E402
+from app.auth import hash_password, make_signed_file_qs  # noqa: E402
 from app.db import get_conn, init_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.points import adjust_points, consume_points  # noqa: E402
@@ -300,6 +300,15 @@ class UserProfileApiTests(unittest.TestCase):
         by_query = self.client.get(f"/api/user/avatar?{signed_qs}")
         self.assertEqual(by_query.status_code, 200, by_query.text)
         self.assertEqual(by_query.content, PNG_BYTES)
+
+        artifact_qs = make_signed_file_qs(self.user_id, purpose="artifact")
+        wrong_purpose = self.client.get(f"/api/user/avatar?{artifact_qs}")
+        self.assertEqual(wrong_purpose.status_code, 401, wrong_purpose.text)
+        self.assertEqual(wrong_purpose.json()["detail"], "签名用途无效")
+
+        jwt = self.headers["Authorization"].removeprefix("Bearer ")
+        jwt_in_query = self.client.get(f"/api/user/avatar?token={jwt}")
+        self.assertEqual(jwt_in_query.status_code, 401, jwt_in_query.text)
 
         missing_auth = self.client.get("/api/user/avatar")
         self.assertEqual(missing_auth.status_code, 401, missing_auth.text)

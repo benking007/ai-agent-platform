@@ -357,11 +357,7 @@ function ArtifactDownload({ path, label }) {
     setBusy(true);
     setError('');
     try {
-      const response = await fetch(artifactsApi.fileUrl(path));
-      if (!response.ok) {
-        throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
-      }
-      const blob = await response.blob();
+      const blob = await artifactsApi.fetchBlob(path);
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = objectUrl;
@@ -423,18 +419,19 @@ function AnalysisArtifactCard({ artifact }) {
   useEffect(() => {
     if (!htmlPath) return undefined;
     let cancelled = false;
-    const url = artifactsApi.fileUrl(htmlPath);
+    let objectUrl = '';
+    const controller = new AbortController();
     setHtmlLoading(true);
     setHtmlError('');
     setHtmlSrc('');
-    fetch(url)
-      .then((response) => {
-        if (cancelled) return;
-        if (!response.ok) {
-          setHtmlError(t(friendlyArtifactErrorKey({ status: response.status, message: `HTTP ${response.status}` })));
+    artifactsApi.fetchBlob(htmlPath, { signal: controller.signal })
+      .then((blob) => {
+        objectUrl = URL.createObjectURL(blob);
+        if (cancelled) {
+          URL.revokeObjectURL(objectUrl);
           return;
         }
-        setHtmlSrc(url);
+        setHtmlSrc(objectUrl);
       })
       .catch((err) => {
         if (!cancelled) setHtmlError(t(friendlyArtifactErrorKey(err)));
@@ -442,7 +439,11 @@ function AnalysisArtifactCard({ artifact }) {
       .finally(() => {
         if (!cancelled) setHtmlLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
   }, [htmlPath, t]);
 
   useEffect(() => {

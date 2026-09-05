@@ -7,15 +7,52 @@
 #   ./run_tests.sh tests/test_db_mysql.py  # 单文件
 #
 # MYFUND_TEST_RESET=1（默认）：库缺表才 CREATE；每个测试子进程只清数据（DELETE），
-# 不 DROP/重建 24 张表。schema 在下方预热一次。
+# 不 DROP/重建业务表。schema 在下方预热一次。
 set -u
 cd "$(dirname "$0")"
 # 远程/本地测试库都不能并行重置；其它 agent 的 run_tests.sh 会互相污染。
-exec 9>/tmp/myfund-run-tests.lock
-if ! flock -n 9; then
-  echo "FAIL: another run_tests.sh holds /tmp/myfund-run-tests.lock" >&2
-  exit 1
+TEST_LOCK_FILE="${TMPDIR:-/tmp}/myfund-run-tests.lock"
+TEST_LOCK_DIR=""
+TEST_DB_FILE=""
+
+_cleanup_test_lock() {
+  if [ -n "$TEST_DB_FILE" ]; then
+    rm -f "$TEST_DB_FILE" "${TEST_DB_FILE}-shm" "${TEST_DB_FILE}-wal"
+  fi
+  if [ -n "$TEST_LOCK_DIR" ] && [ -d "$TEST_LOCK_DIR" ]; then
+    rm -f "$TEST_LOCK_DIR/pid"
+    rmdir "$TEST_LOCK_DIR" 2>/dev/null || true
+  fi
+}
+
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$TEST_LOCK_FILE"
+  if ! flock -n 9; then
+    echo "FAIL: another run_tests.sh holds $TEST_LOCK_FILE" >&2
+    exit 1
+  fi
+else
+  # macOS 默认没有 flock；mkdir 是跨平台的原子锁。只有明确的失活 PID 才清理旧锁。
+  TEST_LOCK_DIR="${TEST_LOCK_FILE}.d"
+  if ! mkdir "$TEST_LOCK_DIR" 2>/dev/null; then
+    lock_pid="$(sed -n '1p' "$TEST_LOCK_DIR/pid" 2>/dev/null || true)"
+    if [[ "$lock_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$lock_pid" 2>/dev/null; then
+      rm -f "$TEST_LOCK_DIR/pid"
+      rmdir "$TEST_LOCK_DIR" 2>/dev/null || true
+      mkdir "$TEST_LOCK_DIR" 2>/dev/null || {
+        echo "FAIL: another run_tests.sh holds $TEST_LOCK_DIR" >&2
+        exit 1
+      }
+    else
+      echo "FAIL: another run_tests.sh holds $TEST_LOCK_DIR" >&2
+      exit 1
+    fi
+  fi
+  printf '%s\n' "$$" >"$TEST_LOCK_DIR/pid"
 fi
+trap _cleanup_test_lock EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 _env_val() {
   # 读 .env 键（不覆盖已导出的环境变量）。密码不打印。
@@ -49,7 +86,12 @@ export DB_ENGINE="${DB_ENGINE:-mysql}"
 export MYFUND_TEST_RESET="${MYFUND_TEST_RESET:-1}"
 export MYFUND_ALLOW_DEV_SECRET="${MYFUND_ALLOW_DEV_SECRET:-1}"
 export MYFUND_SCHEDULER_ENABLED="${MYFUND_SCHEDULER_ENABLED:-0}"
-if [ "${MYFUND_TEST_REMOTE:-0}" = "1" ]; then
+# 部分测试会在 FastAPI lifespan 之前直接调用注册接口，因此仅放行弱密钥校验
+# 不够：PyJWT 仍拒绝空 HMAC key。未显式提供时使用固定的测试专用密钥。
+export JWT_SECRET="${JWT_SECRET:-myfund-test-only-hmac-secret-never-use-in-production}"
+if [ "$DB_ENGINE" = sqlite ]; then
+  echo "TEST_TARGET: isolated SQLite (one temporary DB per module)"
+elif [ "${MYFUND_TEST_REMOTE:-0}" = "1" ]; then
   export MYFUND_DB_NAME="${MYFUND_DB_NAME:-myfund_test}"
   echo "TEST_TARGET: remote RDS  db=${MYFUND_DB_NAME}"
 else
@@ -91,7 +133,18 @@ for f in "${files[@]}"; do
   # 只跑一次性安装/校验模块内的 test_*
   total=$((total + 1))
   mod_start=$(date +%s)
-  if ! "$PY" -m unittest "$mod" -q >/tmp/myfund-test-$$.log 2>&1; then
+  test_rc=0
+  if [ "$DB_ENGINE" = sqlite ]; then
+    # 未显式隔离会写入 data/myfund.db，导致污染开发数据且模块间固定 ID 冲突。
+    TEST_DB_FILE="$(mktemp "${TMPDIR:-/tmp}/myfund-test.XXXXXX")"
+    DB_PATH="$TEST_DB_FILE" "$PY" -m unittest "$mod" -q \
+      >/tmp/myfund-test-$$.log 2>&1 || test_rc=$?
+    rm -f "$TEST_DB_FILE" "${TEST_DB_FILE}-shm" "${TEST_DB_FILE}-wal"
+    TEST_DB_FILE=""
+  else
+    "$PY" -m unittest "$mod" -q >/tmp/myfund-test-$$.log 2>&1 || test_rc=$?
+  fi
+  if [ "$test_rc" -ne 0 ]; then
     elapsed=$(( $(date +%s) - mod_start ))
     echo "FAIL: $mod  ${elapsed}s"
     tail -40 /tmp/myfund-test-$$.log

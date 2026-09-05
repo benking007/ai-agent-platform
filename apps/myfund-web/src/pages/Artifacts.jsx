@@ -116,11 +116,7 @@ function ArtifactFileDownload({ path, label }) {
     setBusy(true);
     setError('');
     try {
-      const response = await fetch(artifactsApi.fileUrl(path));
-      if (!response.ok) {
-        throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
-      }
-      const blob = await response.blob();
+      const blob = await artifactsApi.fetchBlob(path);
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = objectUrl;
@@ -154,18 +150,19 @@ function HtmlPreview({ file }) {
 
   useEffect(() => {
     let cancelled = false;
-    const url = artifactsApi.fileUrl(file.path);
+    let objectUrl = '';
+    const controller = new AbortController();
     setLoading(true);
     setError('');
     setSrc('');
-    fetch(url)
-      .then((response) => {
-        if (cancelled) return;
-        if (!response.ok) {
-          setError(t(friendlyArtifactErrorKey({ status: response.status, message: `HTTP ${response.status}` })));
+    artifactsApi.fetchBlob(file.path, { signal: controller.signal })
+      .then((blob) => {
+        objectUrl = URL.createObjectURL(blob);
+        if (cancelled) {
+          URL.revokeObjectURL(objectUrl);
           return;
         }
-        setSrc(url);
+        setSrc(objectUrl);
       })
       .catch((err) => {
         if (!cancelled) setError(t(friendlyArtifactErrorKey(err)));
@@ -175,6 +172,8 @@ function HtmlPreview({ file }) {
       });
     return () => {
       cancelled = true;
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [file.path, t]);
 
@@ -205,6 +204,47 @@ function HtmlPreview({ file }) {
         }
       }}
     />
+  );
+}
+
+function ArtifactImage({ file, onImageError }) {
+  const { t } = useTranslation();
+  const [src, setSrc] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl = '';
+    const controller = new AbortController();
+    setSrc('');
+    artifactsApi.fetchBlob(file.path, { signal: controller.signal })
+      .then((blob) => {
+        objectUrl = URL.createObjectURL(blob);
+        if (cancelled) {
+          URL.revokeObjectURL(objectUrl);
+          return;
+        }
+        setSrc(objectUrl);
+      })
+      .catch((error) => {
+        if (!cancelled) onImageError?.(t(friendlyArtifactErrorKey(error)));
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [file.path, onImageError, t]);
+
+  if (!src) return <div className="art-preview-empty">{t('artifacts.loading')}</div>;
+  return (
+    <div className="art-preview-img-wrap">
+      <img
+        className="art-preview-img"
+        src={src}
+        alt={file.name}
+        onError={() => onImageError?.(t('artifacts.loadFailed'))}
+      />
+    </div>
   );
 }
 
@@ -254,16 +294,7 @@ function PreviewBody({ file, read, onImageError }) {
   const { t } = useTranslation();
   const ext = (read?.ext || extOf(file?.name || '')).toLowerCase();
   if (read?.isBinary || IMG_EXTS.has(ext)) {
-    return (
-      <div className="art-preview-img-wrap">
-        <img
-          className="art-preview-img"
-          src={artifactsApi.fileUrl(file.path)}
-          alt={file.name}
-          onError={() => onImageError?.(t('artifacts.loadFailed'))}
-        />
-      </div>
-    );
+    return <ArtifactImage file={file} onImageError={onImageError} />;
   }
   if (MD_EXTS.has(ext)) {
     return (

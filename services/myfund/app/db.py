@@ -169,6 +169,77 @@ CREATE INDEX IF NOT EXISTS idx_user_point_transaction_user
 CREATE INDEX IF NOT EXISTS idx_user_point_transaction_ref
     ON user_point_transaction(user_id, type, ref_id);
 
+-- 投资组合以不可变快照保存持仓事实；portfolio 只保存当前快照指针和乐观锁版本。
+CREATE TABLE IF NOT EXISTS portfolio (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id             INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    name                TEXT NOT NULL,
+    description         TEXT NOT NULL DEFAULT '',
+    base_currency       TEXT NOT NULL DEFAULT 'CNY',
+    status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+    version             INTEGER NOT NULL DEFAULT 0,
+    current_snapshot_id INTEGER,
+    client_request_id   TEXT,
+    created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, client_request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_portfolio_user_status ON portfolio(user_id, status, id);
+
+CREATE TABLE IF NOT EXISTS portfolio_snapshot (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    portfolio_id       INTEGER NOT NULL REFERENCES portfolio(id) ON DELETE CASCADE,
+    user_id            INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    version            INTEGER NOT NULL,
+    request_id         TEXT NOT NULL,
+    as_of              TEXT NOT NULL,
+    source             TEXT NOT NULL,
+    valuation_currency TEXT NOT NULL,
+    total_value        TEXT,
+    positions_json     TEXT NOT NULL,
+    content_hash       TEXT NOT NULL,
+    created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (portfolio_id, version),
+    UNIQUE (portfolio_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_portfolio_snapshot_user
+    ON portfolio_snapshot(user_id, portfolio_id, version);
+
+-- 一等策略领域：稳定身份与不可变 revision 分离，不再把 automation_task 当策略本身。
+CREATE TABLE IF NOT EXISTS strategy (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id             INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    name                TEXT NOT NULL,
+    description         TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL DEFAULT 'draft' CHECK (status IN (
+                            'draft', 'shadow', 'active', 'paused', 'archived'
+                        )),
+    current_revision_id INTEGER,
+    client_request_id   TEXT,
+    created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, client_request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_strategy_user_status ON strategy(user_id, status, id);
+
+CREATE TABLE IF NOT EXISTS strategy_revision (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    strategy_id       INTEGER NOT NULL REFERENCES strategy(id) ON DELETE CASCADE,
+    user_id           INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    version           INTEGER NOT NULL,
+    definition_json   TEXT NOT NULL,
+    definition_hash   TEXT NOT NULL,
+    state             TEXT NOT NULL DEFAULT 'draft' CHECK (state IN ('draft', 'validated', 'published')),
+    based_on_revision_id INTEGER,
+    created_by_type   TEXT NOT NULL DEFAULT 'user',
+    change_note       TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (strategy_id, version),
+    UNIQUE (strategy_id, definition_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_strategy_revision_user
+    ON strategy_revision(user_id, strategy_id, version);
+
 -- 三期：自动化任务（正式 schema，取代二期占位表）
 -- 四期：status 状态机 + proposal/clarification JSON + 审批时间
 CREATE TABLE IF NOT EXISTS automation_task (
@@ -204,9 +275,31 @@ CREATE TABLE IF NOT EXISTS automation_task (
     source        TEXT NOT NULL DEFAULT 'custom',
     template_id   TEXT,
     plugin        TEXT,
+    strategy_id   INTEGER,
+    strategy_revision_id INTEGER,
+    portfolio_id  INTEGER,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_automation_task_user ON automation_task(user_id);
+CREATE INDEX IF NOT EXISTS idx_automation_task_strategy
+    ON automation_task(strategy_id, strategy_revision_id);
+
+CREATE TABLE IF NOT EXISTS strategy_binding (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id             INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    strategy_id         INTEGER NOT NULL REFERENCES strategy(id) ON DELETE CASCADE,
+    strategy_revision_id INTEGER NOT NULL REFERENCES strategy_revision(id) ON DELETE CASCADE,
+    portfolio_id        INTEGER REFERENCES portfolio(id) ON DELETE SET NULL,
+    automation_task_id  INTEGER REFERENCES automation_task(id) ON DELETE CASCADE,
+    binding_key         TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'archived')),
+    created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, binding_key),
+    UNIQUE (automation_task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_strategy_binding_strategy
+    ON strategy_binding(user_id, strategy_id, status);
 
 CREATE TABLE IF NOT EXISTS automation_run (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -230,10 +323,42 @@ CREATE TABLE IF NOT EXISTS automation_run (
     confirmed_at     TEXT,
     pending_proposal TEXT,
     proposal_status  TEXT,
+    strategy_id      INTEGER,
+    strategy_revision_id INTEGER,
+    portfolio_snapshot_id INTEGER,
+    strategy_hash    TEXT,
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_automation_run_task ON automation_run(task_id);
 CREATE INDEX IF NOT EXISTS idx_automation_run_user ON automation_run(user_id);
+CREATE INDEX IF NOT EXISTS idx_automation_run_strategy
+    ON automation_run(strategy_id, strategy_revision_id);
+
+CREATE TABLE IF NOT EXISTS strategy_evaluation (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id              INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    strategy_id          INTEGER NOT NULL REFERENCES strategy(id) ON DELETE CASCADE,
+    strategy_revision_id INTEGER NOT NULL REFERENCES strategy_revision(id) ON DELETE CASCADE,
+    run_id               INTEGER NOT NULL REFERENCES automation_run(id) ON DELETE CASCADE,
+    horizon              TEXT NOT NULL,
+    benchmark            TEXT,
+    status               TEXT NOT NULL DEFAULT 'pending' CHECK (status IN (
+                             'pending', 'processing', 'completed', 'failed', 'cancelled'
+                         )),
+    contract_json        TEXT NOT NULL DEFAULT '{}',
+    metrics_json         TEXT NOT NULL DEFAULT '{}',
+    outcome_json         TEXT NOT NULL DEFAULT '{}',
+    evidence_json        TEXT NOT NULL DEFAULT '[]',
+    error                TEXT,
+    user_rating          INTEGER CHECK (user_rating BETWEEN 1 AND 5),
+    user_feedback        TEXT,
+    evaluated_at         TEXT,
+    created_at           TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at           TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (run_id, horizon)
+);
+CREATE INDEX IF NOT EXISTS idx_strategy_evaluation_due
+    ON strategy_evaluation(user_id, status, id);
 
 CREATE TABLE IF NOT EXISTS automation_confirm (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -433,17 +558,37 @@ def is_mysql() -> bool:
     return engine == "mysql"
 
 
+class _ClosingSqliteConnection(sqlite3.Connection):
+    """Commit/rollback and close when used as a context manager.
+
+    ``sqlite3.Connection.__exit__`` only completes the transaction; it does not
+    close the file descriptor.  The application consistently uses
+    ``with get_conn()`` as an ownership boundary, so mirror the MySQL wrapper's
+    close-on-exit behaviour for SQLite as well.
+    """
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self.close()
+
+
 def _is_mysql_conn(conn) -> bool:
     """当前连接是否 MySQL 包装。内存 sqlite 回归在 DB_ENGINE=mysql 下仍走 SQLite DDL。"""
     return hasattr(conn, "executescript_native")
 
 
 def get_conn():
-    """返回 sqlite3 兼容连接。MySQL 走连接池；sqlite 保持原语义。"""
+    """返回 sqlite3 兼容连接；``with`` 退出时提交/回滚并释放连接。"""
     if is_mysql():
         return get_mysql_conn(config)
     _ensure_data_dir()
-    conn = sqlite3.connect(config.DB_PATH, timeout=10)
+    conn = sqlite3.connect(
+        config.DB_PATH,
+        timeout=10,
+        factory=_ClosingSqliteConnection,
+    )
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
@@ -676,20 +821,40 @@ def _mysql_drop_all(conn) -> None:
     conn.execute("SET FOREIGN_KEY_CHECKS = 1")
 
 
-def _mysql_tables_ready(conn) -> bool:
-    names = {
+def _mysql_table_names(conn) -> set[str]:
+    return {
         r[0]
         for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         ).fetchall()
     }
-    return set(MYSQL_TABLES).issubset(names)
+
+
+def _mysql_tables_ready(conn) -> bool:
+    return set(MYSQL_TABLES).issubset(_mysql_table_names(conn))
+
+
+def _mysql_legacy_core_ready(conn) -> bool:
+    """Whether an old deployment is complete enough for read/write compatibility mode.
+
+    Missing strategy-platform tables are expected during a DBA-first rolling migration.
+    Missing the old core tables instead means a wrong/blank database and must remain a
+    startup error; swallowing CREATE permission failures in that case would only defer
+    the failure to an arbitrary request.
+    """
+    return {
+        "user",
+        "model",
+        "task_template",
+        "automation_task",
+        "automation_run",
+    }.issubset(_mysql_table_names(conn))
 
 
 def _mysql_truncate_all(conn) -> None:
     """清数据、保留 schema，并重置 AUTO_INCREMENT。
 
-    默认走一次性 MULTI_STATEMENTS 连接（不进池），把 24 表 TRUNCATE
+    默认走一次性 MULTI_STATEMENTS 连接（不进池），把当前表清单 TRUNCATE
     打成一条，避开逐表 RDS RTT；失败则回退到当前连接逐表执行。
     """
     parts = ["SET FOREIGN_KEY_CHECKS=0"]
@@ -727,6 +892,37 @@ def _mysql_add_column_if_missing(conn, table: str, column: str, decl: str) -> No
                 )
                 return
             raise
+
+
+def _mysql_add_index_if_missing(
+    conn, table: str, index_name: str, columns: tuple[str, ...]
+) -> None:
+    available_columns = table_columns(conn, table)
+    if not available_columns or not set(columns).issubset(available_columns):
+        return
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.STATISTICS "
+        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?",
+        (table, index_name),
+    ).fetchone()
+    count = row["n"] if row is not None and "n" in row.keys() else (row[0] if row else 0)
+    if int(count or 0) > 0:
+        return
+    safe_columns = ", ".join(f"`{name}`" for name in columns)
+    try:
+        conn.execute(
+            f"ALTER TABLE `{table}` ADD INDEX `{index_name}` ({safe_columns})"
+        )
+    except OperationalError as exc:
+        code = str(exc)
+        if "denied" in code or "1142" in code or "1044" in code:
+            logger.warning(
+                "ADD INDEX %s.%s 被拒绝（无 DDL 权限）；请走 DBA schema 迁移",
+                table,
+                index_name,
+            )
+            return
+        raise
 
 
 def _mysql_drop_automation_task_type_checks(conn) -> None:
@@ -840,6 +1036,9 @@ def _migrate_mysql(conn) -> None:
             "source": "VARCHAR(64) NOT NULL DEFAULT 'custom'",
             "template_id": "VARCHAR(64) NULL",
             "plugin": "VARCHAR(128) NULL",
+            "strategy_id": "BIGINT NULL",
+            "strategy_revision_id": "BIGINT NULL",
+            "portfolio_id": "BIGINT NULL",
         },
         "automation_run": {
             "task_name": "TEXT",
@@ -850,6 +1049,10 @@ def _migrate_mysql(conn) -> None:
             "pending_proposal": "TEXT",
             "proposal_status": "TEXT",
             "warning": "TEXT NULL",
+            "strategy_id": "BIGINT NULL",
+            "strategy_revision_id": "BIGINT NULL",
+            "portfolio_snapshot_id": "BIGINT NULL",
+            "strategy_hash": "CHAR(64) NULL",
         },
         "notification_channel": {
             "is_default": "TINYINT(1) NOT NULL DEFAULT 0",
@@ -871,6 +1074,18 @@ def _migrate_mysql(conn) -> None:
             continue
         for name, decl in cols.items():
             _mysql_add_column_if_missing(conn, table, name, decl)
+    _mysql_add_index_if_missing(
+        conn,
+        "automation_task",
+        "idx_automation_task_strategy",
+        ("strategy_id", "strategy_revision_id"),
+    )
+    _mysql_add_index_if_missing(
+        conn,
+        "automation_run",
+        "idx_automation_run_strategy",
+        ("strategy_id", "strategy_revision_id"),
+    )
     _mysql_drop_automation_task_type_checks(conn)
     ensure_automation_run_warning_column(conn)
     conn.execute(
@@ -935,11 +1150,25 @@ def init_db() -> None:
                 _TEST_RESET_DONE = True
                 _MYSQL_POST_DONE = False
             elif not _mysql_tables_ready(conn):
-                if hasattr(conn, "executescript_native"):
-                    conn.executescript_native(MYSQL_SCHEMA)
-                else:
-                    conn.executescript(MYSQL_SCHEMA)
-                _MYSQL_POST_DONE = False
+                try:
+                    if hasattr(conn, "executescript_native"):
+                        conn.executescript_native(MYSQL_SCHEMA)
+                    else:
+                        conn.executescript(MYSQL_SCHEMA)
+                    _MYSQL_POST_DONE = False
+                except OperationalError as exc:
+                    code = str(exc).lower()
+                    if "denied" not in code and "1142" not in code and "1044" not in code:
+                        raise
+                    if not _mysql_legacy_core_ready(conn):
+                        raise
+                    # 生产服务账号按设计没有 CREATE/ALTER 权限。允许旧 API 在
+                    # DBA-first 滚动迁移前继续启动；新领域 API 会明确返回 503。
+                    logger.warning(
+                        "MySQL schema 不完整且服务账号无 DDL 权限；"
+                        "请先运行 scripts/migrate_schema.py，旧功能保持可用",
+                        exc_info=True,
+                    )
             # 测试重置：schema 已是当前 DDL，跳过 information_schema 补列；
             # 同进程后续 init_db 不再 migrate/seed（模块间由子进程隔离）。
             if not _MYSQL_POST_DONE:
@@ -1099,6 +1328,9 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             source        TEXT NOT NULL DEFAULT 'custom',
             template_id   TEXT,
             plugin        TEXT,
+            strategy_id   INTEGER,
+            strategy_revision_id INTEGER,
+            portfolio_id  INTEGER,
             created_at    TEXT NOT NULL DEFAULT (datetime('now'))
         )
         """
@@ -1110,7 +1342,8 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             schedule_value, symbols, enabled, status, proposal, clarification,
             timezone, approved_at, rejected_reason, prompt, notify_channel,
             build_started_at, exec_lease_until, definition, source,
-            template_id, plugin, created_at
+            template_id, plugin, strategy_id, strategy_revision_id,
+            portfolio_id, created_at
         )
         SELECT
             id, {src("user_id")}, {src("name")}, {src("description", "''")},
@@ -1125,6 +1358,8 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
             COALESCE({src("definition", "'{{}}'")}, '{{}}'),
             COALESCE({src("source", "'custom'")}, 'custom'),
             {src("template_id")}, {src("plugin")},
+            {src("strategy_id")}, {src("strategy_revision_id")},
+            {src("portfolio_id")},
             COALESCE({src("created_at", "datetime('now')")}, datetime('now'))
         FROM automation_task
         """
@@ -1133,6 +1368,10 @@ def _rebuild_automation_task_if_status_stale(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE automation_task_new RENAME TO automation_task")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_automation_task_user ON automation_task(user_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_task_strategy "
+        "ON automation_task(strategy_id, strategy_revision_id)"
     )
     conn.execute("PRAGMA foreign_keys = ON")
 
@@ -1192,6 +1431,9 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             source        TEXT NOT NULL DEFAULT 'custom',
             template_id   TEXT,
             plugin        TEXT,
+            strategy_id   INTEGER,
+            strategy_revision_id INTEGER,
+            portfolio_id  INTEGER,
             created_at    TEXT NOT NULL DEFAULT (datetime('now'))
         )
         """
@@ -1203,7 +1445,8 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             schedule_value, symbols, enabled, status, proposal, clarification,
             timezone, approved_at, rejected_reason, prompt, notify_channel,
             build_started_at, exec_lease_until, definition, source,
-            template_id, plugin, created_at
+            template_id, plugin, strategy_id, strategy_revision_id,
+            portfolio_id, created_at
         )
         SELECT
             id, {src("user_id")}, {src("name")}, {src("description", "''")},
@@ -1218,6 +1461,8 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
             COALESCE({src("definition", "'{{}}'")}, '{{}}'),
             COALESCE({src("source", "'custom'")}, 'custom'),
             {src("template_id")}, {src("plugin")},
+            {src("strategy_id")}, {src("strategy_revision_id")},
+            {src("portfolio_id")},
             COALESCE({src("created_at", "datetime('now')")}, datetime('now'))
         FROM automation_task
         """
@@ -1226,6 +1471,10 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE automation_task_new RENAME TO automation_task")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_automation_task_user ON automation_task(user_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_task_strategy "
+        "ON automation_task(strategy_id, strategy_revision_id)"
     )
     conn.execute("PRAGMA foreign_keys = ON")
 
@@ -1294,6 +1543,9 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
         "source": "TEXT NOT NULL DEFAULT 'custom'",
         "template_id": "TEXT",
         "plugin": "TEXT",
+        "strategy_id": "INTEGER",
+        "strategy_revision_id": "INTEGER",
+        "portfolio_id": "INTEGER",
     }
     cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()}
     for name, declaration in task_draft_columns.items():
@@ -1312,6 +1564,16 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
         if run_cols and col not in run_cols:
             conn.execute(f"ALTER TABLE automation_run ADD COLUMN {col} {decl}")
             run_cols.add(col)
+    run_identity_columns = {
+        "strategy_id": "INTEGER",
+        "strategy_revision_id": "INTEGER",
+        "portfolio_snapshot_id": "INTEGER",
+        "strategy_hash": "TEXT",
+    }
+    for col, decl in run_identity_columns.items():
+        if run_cols and col not in run_cols:
+            conn.execute(f"ALTER TABLE automation_run ADD COLUMN {col} {decl}")
+            run_cols.add(col)
     if ensure_automation_run_warning_column(conn):
         run_cols.add("warning")
     if run_cols:
@@ -1327,6 +1589,14 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_automation_run_user ON automation_run(user_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_task_strategy "
+        "ON automation_task(strategy_id, strategy_revision_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_run_strategy "
+        "ON automation_run(strategy_id, strategy_revision_id)"
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_automation_confirm_task ON automation_confirm(task_id)"
@@ -1400,6 +1670,10 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
             confirmed_at     TEXT,
             pending_proposal TEXT,
             proposal_status  TEXT,
+            strategy_id      INTEGER,
+            strategy_revision_id INTEGER,
+            portfolio_snapshot_id INTEGER,
+            strategy_hash    TEXT,
             created_at   TEXT NOT NULL DEFAULT (datetime('now'))
         )
         """
@@ -1410,7 +1684,8 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
             id, task_id, user_id, task_name, status, trigger,
             started_at, finished_at, output_path, output_name, error, warning,
             pending_question, pending_choices, confirm_answer, confirmed_at,
-            pending_proposal, proposal_status, created_at
+            pending_proposal, proposal_status, strategy_id,
+            strategy_revision_id, portfolio_snapshot_id, strategy_hash, created_at
         )
         SELECT
             id, {src("task_id")}, {src("user_id")}, {src("task_name")},
@@ -1421,6 +1696,8 @@ def _rebuild_automation_run_if_status_stale(conn: sqlite3.Connection) -> None:
             {src("pending_question")}, {src("pending_choices")},
             {src("confirm_answer")}, {src("confirmed_at")},
             {src("pending_proposal")}, {src("proposal_status")},
+            {src("strategy_id")}, {src("strategy_revision_id")},
+            {src("portfolio_snapshot_id")}, {src("strategy_hash")},
             {src("created_at", "datetime('now')")}
         FROM automation_run
         """

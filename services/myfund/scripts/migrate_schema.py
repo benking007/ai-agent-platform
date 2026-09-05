@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -36,6 +37,7 @@ if str(ROOT) not in sys.path:
 # DBA 运维通道：本脚本以 DBA 账号操作生产库，属于显式运维放行。
 # app.config 的 import 期硬闸会拦「远程+生产库名」，这里在 import app 前显式声明，
 # 避免误伤。真正的安全由下方 _guard_db_name 二次校验兜底（非测试库且未放行→拒绝）。
+_PROD_DB_ACKNOWLEDGED = os.getenv("MYFUND_ALLOW_PROD_DB_NAME") == "1"
 os.environ.setdefault("MYFUND_ALLOW_PROD_DB_NAME", "1")
 
 from app import config  # noqa: E402  # pylint: disable=wrong-import-position
@@ -49,12 +51,12 @@ def _dba_env(name: str) -> str:
 
 def _guard_db_name(host: str, name: str) -> None:
     name_l = name.lower()
+    if not name_l or name_l in {"mysql", "information_schema", "performance_schema", "sys"}:
+        raise SystemExit(f"[migrate_schema] 拒绝对 MySQL 系统库执行迁移: {name!r}")
     # 测试库规则：myfund_test / myfund_test_local / xxx_test / test_yyy
     if "_test" in name_l or name_l.startswith("test_"):
         return
-    if name_l in {"myfund", "fin-data", "fin_data"} and os.getenv(
-        "MYFUND_ALLOW_PROD_DB_NAME"
-    ) == "1":
+    if _PROD_DB_ACKNOWLEDGED:
         return
     raise SystemExit(
         f"[migrate_schema] 目标库 {name!r} 不是测试库，且未显式放行生产库名。"
@@ -66,6 +68,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="myfund schema 迁移（DBA 通道）")
     ap.add_argument("--table", default=None, help="只迁移单表（默认全量）")
     ap.add_argument("--dry-run", action="store_true", help="只打印将执行的 DDL，不执行")
+    ap.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="只读校验策略平台表、关联列和索引，不执行 DDL",
+    )
     args = ap.parse_args()
 
     host = _dba_env("MYFUND_DBA_HOST")
@@ -113,6 +120,115 @@ def main() -> int:
         )
         return {r[0] for r in cur.fetchall()}
 
+    def index_exists(table: str, index_name: str) -> bool:
+        cur.execute(
+            "SELECT COUNT(*) FROM information_schema.STATISTICS "
+            "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s AND INDEX_NAME=%s",
+            (name, table, index_name),
+        )
+        return int(cur.fetchone()[0] or 0) > 0
+
+    def strategy_schema_issues() -> list[str]:
+        issues: list[str] = []
+        present = tables_now()
+        required_tables = {
+            "portfolio",
+            "portfolio_snapshot",
+            "strategy",
+            "strategy_revision",
+            "strategy_binding",
+            "strategy_evaluation",
+        }
+        for table in sorted(required_tables - present):
+            issues.append(f"missing table: {table}")
+        required_columns = {
+            "portfolio": {
+                "id", "user_id", "name", "description", "base_currency", "status",
+                "version", "current_snapshot_id", "client_request_id", "created_at",
+                "updated_at",
+            },
+            "portfolio_snapshot": {
+                "id", "portfolio_id", "user_id", "version", "request_id", "as_of",
+                "source", "valuation_currency", "total_value", "positions_json",
+                "content_hash", "created_at",
+            },
+            "strategy": {
+                "id", "user_id", "name", "description", "status",
+                "current_revision_id", "client_request_id", "created_at", "updated_at",
+            },
+            "strategy_revision": {
+                "id", "strategy_id", "user_id", "version", "definition_json",
+                "definition_hash", "state", "based_on_revision_id", "created_by_type",
+                "change_note", "created_at",
+            },
+            "strategy_binding": {
+                "id", "user_id", "strategy_id", "strategy_revision_id", "portfolio_id",
+                "automation_task_id", "binding_key", "status", "created_at", "updated_at",
+            },
+            "strategy_evaluation": {
+                "id", "user_id", "strategy_id", "strategy_revision_id", "run_id",
+                "horizon", "benchmark", "status", "contract_json", "metrics_json",
+                "outcome_json", "evidence_json", "error", "user_rating",
+                "user_feedback", "evaluated_at", "created_at", "updated_at",
+            },
+            "automation_task": {"strategy_id", "strategy_revision_id", "portfolio_id"},
+            "automation_run": {
+                "strategy_id",
+                "strategy_revision_id",
+                "portfolio_snapshot_id",
+                "strategy_hash",
+            },
+        }
+        for table, required in required_columns.items():
+            if table not in present:
+                issues.append(f"missing table: {table}")
+                continue
+            for column in sorted(required - cols_of(table)):
+                issues.append(f"missing column: {table}.{column}")
+        required_indexes = {
+            "portfolio": {"uq_portfolio_user_request", "idx_portfolio_user_status"},
+            "portfolio_snapshot": {
+                "uq_portfolio_snapshot_version",
+                "uq_portfolio_snapshot_request",
+                "idx_portfolio_snapshot_user",
+            },
+            "strategy": {"uq_strategy_user_request", "idx_strategy_user_status"},
+            "strategy_revision": {
+                "uq_strategy_revision_version",
+                "uq_strategy_revision_hash",
+                "idx_strategy_revision_user",
+            },
+            "strategy_binding": {
+                "uq_strategy_binding_key",
+                "uq_strategy_binding_task",
+                "idx_strategy_binding_strategy",
+            },
+            "strategy_evaluation": {
+                "uq_strategy_evaluation_run_horizon",
+                "idx_strategy_evaluation_due",
+            },
+            "automation_task": {"idx_automation_task_strategy"},
+            "automation_run": {"idx_automation_run_strategy"},
+        }
+        for table, index_names in required_indexes.items():
+            if table not in present:
+                continue
+            for index_name in sorted(index_names):
+                if not index_exists(table, index_name):
+                    issues.append(f"missing index: {table}.{index_name}")
+        return issues
+
+    if args.verify_only:
+        issues = strategy_schema_issues()
+        conn.close()
+        if issues:
+            print("[migrate_schema] strategy schema NOT READY")
+            for issue in issues:
+                print(f"  - {issue}")
+            return 1
+        print("[migrate_schema] strategy schema READY")
+        return 0
+
     existing = tables_now()
     # 逐条执行 CREATE TABLE IF NOT EXISTS（从 MYSQL_SCHEMA 里摘出对应表的 DDL 片段）
     # MYSQL_SCHEMA 是整库拼接文本；这里按表名分割太脆，改为：缺的表用整库脚本执行（IF NOT EXISTS 幂等）。
@@ -126,10 +242,17 @@ def main() -> int:
     if missing:
         print(f"[migrate_schema] 缺表: {', '.join(missing)}")
         if not args.dry_run:
-            # 整库脚本 CREATE TABLE IF NOT EXISTS：已存在表自动跳过
+            target_tables = set(missing)
             for stmt in MYSQL_SCHEMA.split(";"):
                 s = stmt.strip()
                 if not s or not s.upper().startswith("CREATE TABLE"):
+                    continue
+                match = re.match(
+                    r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?([A-Za-z0-9_]+)`?",
+                    s,
+                    flags=re.IGNORECASE,
+                )
+                if match is None or match.group(1) not in target_tables:
                     continue
                 cur.execute(s)
             print("[migrate_schema] 建表完成（IF NOT EXISTS 幂等）")
@@ -138,33 +261,40 @@ def main() -> int:
     else:
         print("[migrate_schema] 无缺失表")
 
-    # 幂等补列：走 app.db 的 _migrate_mysql 期望列清单
-    from app.db import _migrate_mysql  # noqa: E402
-
-    # _migrate_mysql 需要 sqlite3 兼容连接；这里用轻量等价：仅比对缺失列并 ALTER。
+    # 幂等补列：只比对缺失列并 ALTER，避免对既有表做破坏式重建。
     expected = {
-        "chat_session": ["name", "is_pinned", "is_archived", "updated_at", "automation_id"],
+        "chat_session": [
+            "name", "is_pinned", "is_archived", "updated_at", "automation_id",
+            "session_uuid",
+        ],
         "user": [
             "role", "enabled", "display_name", "avatar_type", "avatar_text",
-            "avatar_color", "avatar_url", "preferences",
+            "avatar_color", "avatar_url", "preferences", "token_version",
         ],
         "model": [
             "base_url", "api_key", "timeout_sec", "max_tokens", "temperature",
             "top_p", "seed", "extra_config",
         ],
         "task_template": ["card_config"],
-        "automation_task": ["prompt", "notify_channel", "build_started_at"],
+        "automation_task": [
+            "prompt", "notify_channel", "build_started_at", "exec_lease_until",
+            "definition", "source", "template_id", "plugin", "strategy_id",
+            "strategy_revision_id", "portfolio_id",
+        ],
         "automation_run": [
             "task_name", "pending_question", "pending_choices", "confirm_answer",
             "confirmed_at", "pending_proposal", "proposal_status", "warning",
+            "strategy_id", "strategy_revision_id", "portfolio_snapshot_id",
+            "strategy_hash",
         ],
         "notification_channel": ["is_default"],
         "fund_estimate_cache": ["bias", "bias_n"],
         "watchlist_item": ["group_id", "exchange"],
-        "chat_session": ["session_uuid"],
     }
     added_any = False
     for table, cols in expected.items():
+        if args.table and args.table != table:
+            continue
         if table not in existing and table not in missing:
             continue
         have = cols_of(table) if table in tables_now() else set()
@@ -185,6 +315,7 @@ def main() -> int:
                 "avatar_color": "TEXT",
                 "avatar_url": "TEXT",
                 "preferences": "VARCHAR(8192) NOT NULL DEFAULT '{}'",
+                "token_version": "INT NOT NULL DEFAULT 0",
                 "base_url": "TEXT NOT NULL",
                 "api_key": "TEXT NOT NULL",
                 "timeout_sec": "DOUBLE NOT NULL DEFAULT 60",
@@ -197,6 +328,11 @@ def main() -> int:
                 "prompt": "TEXT",
                 "notify_channel": "TEXT",
                 "build_started_at": "VARCHAR(32) NULL",
+                "exec_lease_until": "DATETIME NULL",
+                "definition": "LONGTEXT NULL",
+                "source": "VARCHAR(64) NOT NULL DEFAULT 'custom'",
+                "template_id": "VARCHAR(64) NULL",
+                "plugin": "VARCHAR(128) NULL",
                 "task_name": "TEXT",
                 "pending_question": "TEXT",
                 "pending_choices": "TEXT",
@@ -205,6 +341,11 @@ def main() -> int:
                 "pending_proposal": "TEXT",
                 "proposal_status": "TEXT",
                 "warning": "TEXT NULL",
+                "strategy_id": "BIGINT NULL",
+                "strategy_revision_id": "BIGINT NULL",
+                "portfolio_id": "BIGINT NULL",
+                "portfolio_snapshot_id": "BIGINT NULL",
+                "strategy_hash": "CHAR(64) NULL",
                 "is_default": "TINYINT(1) NOT NULL DEFAULT 0",
                 "bias": "DOUBLE NULL",
                 "bias_n": "INT NULL",
@@ -220,7 +361,38 @@ def main() -> int:
                 print(f"[migrate_schema] ADD {table}.{col}")
             added_any = True
 
+    indexes = {
+        "automation_task": {
+            "idx_automation_task_strategy": ("strategy_id", "strategy_revision_id"),
+        },
+        "automation_run": {
+            "idx_automation_run_strategy": ("strategy_id", "strategy_revision_id"),
+        },
+    }
+    for table, definitions in indexes.items():
+        if args.table and args.table != table:
+            continue
+        if table not in tables_now():
+            continue
+        for index_name, columns in definitions.items():
+            if index_exists(table, index_name):
+                continue
+            column_sql = ", ".join(f"`{column}`" for column in columns)
+            sql = f"ALTER TABLE `{table}` ADD INDEX `{index_name}` ({column_sql})"
+            if args.dry_run:
+                print(f"[dry-run] {sql}")
+            else:
+                cur.execute(sql)
+                print(f"[migrate_schema] ADD INDEX {table}.{index_name}")
+            added_any = True
+
+    issues = [] if args.dry_run or args.table else strategy_schema_issues()
     conn.close()
+    if issues:
+        print("[migrate_schema] DDL 完成但 strategy schema 仍未就绪:")
+        for issue in issues:
+            print(f"  - {issue}")
+        return 1
     print("[migrate_schema] done" if not added_any else "[migrate_schema] done (有变更)")
     return 0
 

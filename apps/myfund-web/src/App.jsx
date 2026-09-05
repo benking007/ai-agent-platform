@@ -1,29 +1,41 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { api, getToken, setMaintenanceHandler } from './api/client.js';
 import MaintenancePage from './components/MaintenancePage.jsx';
-import Login from './pages/Login.jsx';
-import Register from './pages/Register.jsx';
-import OAuthCallback from './pages/OAuthCallback.jsx';
-import GoogleBind from './pages/GoogleBind.jsx';
-import ForgotPassword from './pages/ForgotPassword.jsx';
-import NewTask from './pages/NewTask.jsx';
-import Watchlist from './pages/Watchlist.jsx';
-import Chat from './pages/Chat.jsx';
-import Automations from './pages/Automations.jsx';
-import Artifacts from './pages/Artifacts.jsx';
-import TemplatesAdmin from './pages/TemplatesAdmin.jsx';
-import ModelsAdmin from './pages/ModelsAdmin.jsx';
-import AutomationAdmin from './pages/AutomationAdmin.jsx';
-import AutomationEngineAdmin from './pages/AutomationEngineAdmin.jsx';
-import ChatGateAdmin from './pages/ChatGateAdmin.jsx';
-import AgentsFilesAdmin from './pages/AgentsFilesAdmin.jsx';
-import GuidesAdmin from './pages/GuidesAdmin.jsx';
-import HardRulesAdmin from './pages/HardRulesAdmin.jsx';
-import IndexAdmin from './pages/IndexAdmin.jsx';
-import UsersAdmin from './pages/UsersAdmin.jsx';
-import Settings from './pages/Settings.jsx';
-import Account from './pages/Account.jsx';
+import { useTranslation } from './lib/i18n.js';
+
+const Login = lazy(() => import('./pages/Login.jsx'));
+const Register = lazy(() => import('./pages/Register.jsx'));
+const OAuthCallback = lazy(() => import('./pages/OAuthCallback.jsx'));
+const GoogleBind = lazy(() => import('./pages/GoogleBind.jsx'));
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword.jsx'));
+const NewTask = lazy(() => import('./pages/NewTask.jsx'));
+const Watchlist = lazy(() => import('./pages/Watchlist.jsx'));
+const Chat = lazy(() => import('./pages/Chat.jsx'));
+const Automations = lazy(() => import('./pages/Automations.jsx'));
+const Artifacts = lazy(() => import('./pages/Artifacts.jsx'));
+const TemplatesAdmin = lazy(() => import('./pages/TemplatesAdmin.jsx'));
+const ModelsAdmin = lazy(() => import('./pages/ModelsAdmin.jsx'));
+const AutomationAdmin = lazy(() => import('./pages/AutomationAdmin.jsx'));
+const AutomationEngineAdmin = lazy(() => import('./pages/AutomationEngineAdmin.jsx'));
+const ChatGateAdmin = lazy(() => import('./pages/ChatGateAdmin.jsx'));
+const AgentsFilesAdmin = lazy(() => import('./pages/AgentsFilesAdmin.jsx'));
+const GuidesAdmin = lazy(() => import('./pages/GuidesAdmin.jsx'));
+const HardRulesAdmin = lazy(() => import('./pages/HardRulesAdmin.jsx'));
+const IndexAdmin = lazy(() => import('./pages/IndexAdmin.jsx'));
+const UsersAdmin = lazy(() => import('./pages/UsersAdmin.jsx'));
+const Settings = lazy(() => import('./pages/Settings.jsx'));
+const Account = lazy(() => import('./pages/Account.jsx'));
+
+function PageLoadingFallback() {
+  const { t } = useTranslation();
+  return (
+    <main className="route-loading" role="status" aria-live="polite">
+      <span className="route-loading-spinner" aria-hidden="true" />
+      <span>{t('common.loading')}</span>
+    </main>
+  );
+}
 
 function RequireAuth({ children }) {
   const location = useLocation();
@@ -59,7 +71,8 @@ export default function App() {
   }
 
   return (
-    <Routes>
+    <Suspense fallback={<PageLoadingFallback />}>
+      <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
       <Route path="/forgot" element={<ForgotPassword />} />
@@ -209,7 +222,8 @@ export default function App() {
           </RequireAuth>
         }
       />
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </Suspense>
   );
 }

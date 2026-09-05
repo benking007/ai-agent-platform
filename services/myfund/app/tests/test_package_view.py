@@ -135,6 +135,26 @@ class PackageViewTests(unittest.TestCase):
         self.assertFalse(any("__pycache__" in p for p in paths))
         self.assertFalse(any(p.endswith(".pyc") for p in paths))
 
+    def test_tree_skips_symlinks_to_files_and_directories(self):
+        tid = self._create_task("tree-symlink")
+        root = self.tasks_root / str(tid)
+        root.mkdir(parents=True, exist_ok=True)
+        outside = self.tasks_root / "outside-secret"
+        outside.mkdir(parents=True, exist_ok=True)
+        (outside / "secret.txt").write_text("secret", encoding="utf-8")
+        try:
+            (root / "linked-file.txt").symlink_to(outside / "secret.txt")
+            (root / "linked-dir").symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"symlink unavailable: {exc}")
+
+        response = self.client.get(
+            f"/api/automations/{tid}/package/tree", headers=self.headers
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["files"], [])
+
     def test_tree_missing_package(self):
         tid = self._create_task("tree-none")
         res = self.client.get(

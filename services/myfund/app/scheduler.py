@@ -315,7 +315,7 @@ async def scheduler_loop() -> None:
 
 
 async def _tick() -> None:
-    from .automation_runner import collect_due_tasks, run_automation_task
+    from .automation_runner import collect_due_tasks, run_automation_task_async
     from .build_service import expire_stale_builds
 
     await asyncio.to_thread(expire_stale_builds)
@@ -335,7 +335,7 @@ async def _tick() -> None:
         uid = int(item.get("user_id") or 0)
         async with user_sems[uid]:
             async with sem:
-                result = await asyncio.to_thread(run_automation_task, tid, "schedule")
+                result = await run_automation_task_async(tid, "schedule")
                 record_tick_result(result)
                 return result
 

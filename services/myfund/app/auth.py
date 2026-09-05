@@ -98,6 +98,8 @@ _login_fail_lock = threading.Lock()
 _login_failures: dict[str, dict] = {}  # email -> {count, locked_until}
 _LOGIN_FAIL_LIMIT = 8
 _LOGIN_LOCK_SECONDS = 300
+_LOGIN_FAILURE_WINDOW_SECONDS = 300
+_AUTH_EPHEMERAL_STORE_MAX_ITEMS = 10_000
 _FILE_SIG_TTL = 300
 
 
@@ -274,23 +276,28 @@ def verify_signed_file_qs(
     return user_id
 
 
-def get_file_user(request: Request) -> dict:
-    """文件鉴权：Bearer 优先，其次兼容 ``?token=``，最后尝试短时签名。"""
+def _get_scoped_file_user(request: Request, *, expected_purpose: str) -> dict:
+    """文件鉴权：Bearer 优先，或使用与当前接口绑定的短时签名。
+
+    长期 JWT 不接受查询参数传递，避免它进入浏览器历史、代理访问日志与
+    Referer。签名用途必须由服务端接口决定，不能信任请求中的 ``p``。
+    """
     auth = request.headers.get("Authorization", "")
     token = ""
     if auth.lower().startswith("bearer "):
         token = auth.split(" ", 1)[1].strip()
     if token:
         return _user_from_token(token)
-    query_token = (request.query_params.get("token") or "").strip()
-    if query_token:
-        return _user_from_token(query_token)
     uid = (request.query_params.get("uid") or "").strip()
     exp = (request.query_params.get("exp") or "").strip()
     sig = (request.query_params.get("sig") or "").strip()
     purpose = (request.query_params.get("p") or request.query_params.get("purpose") or "").strip()
     if uid and exp and sig and purpose:
-        user_id = verify_signed_file_qs(uid, exp, sig, purpose=purpose)
+        if not secrets.compare_digest(purpose, expected_purpose):
+            raise HTTPException(status_code=401, detail="签名用途无效")
+        user_id = verify_signed_file_qs(
+            uid, exp, sig, purpose=expected_purpose
+        )
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT id, username, email, google_sub, display_name, avatar_type, "
@@ -306,6 +313,16 @@ def get_file_user(request: Request) -> dict:
         user.pop("enabled", None)
         return user
     raise HTTPException(status_code=401, detail="缺少 Authorization: Bearer <token>")
+
+
+def get_avatar_file_user(request: Request) -> dict:
+    """头像读取鉴权；短时签名只接受 ``p=avatar``。"""
+    return _get_scoped_file_user(request, expected_purpose="avatar")
+
+
+def get_artifact_file_user(request: Request) -> dict:
+    """产物读取鉴权；短时签名只接受 ``p=artifact``。"""
+    return _get_scoped_file_user(request, expected_purpose="artifact")
 
 
 # ---------------------------------------------------------------------------
@@ -349,11 +366,21 @@ def _generate_captcha_image(code: str) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _purge_expired(store: dict[str, dict], lock: threading.Lock) -> None:
-    now = time.time()
-    with lock:
-        for key in [k for k, v in store.items() if v.get("expire", 0.0) < now]:
-            store.pop(key, None)
+def _prune_expiring_store_locked(
+    store: dict,
+    expiry_of,
+    *,
+    now: float,
+) -> None:
+    """调用方持锁时清理过期项，并为下一次插入预留一个槽位。"""
+    for key in [k for k, value in store.items() if expiry_of(value) <= now]:
+        store.pop(key, None)
+    overflow = len(store) - _AUTH_EPHEMERAL_STORE_MAX_ITEMS + 1
+    if overflow <= 0:
+        return
+    oldest = sorted(store, key=lambda key: expiry_of(store[key]))[:overflow]
+    for key in oldest:
+        store.pop(key, None)
 
 
 def _verify_captcha(captcha_id: str, captcha_text: str) -> bool:
@@ -421,11 +448,21 @@ def _issue_email_code(email: str, purpose: str, subject: str, body_template: str
     """生成 8 位数字邮箱码、限频（同 email 60s 一次）、存内存、发信。"""
     now = time.time()
     with _email_rate_lock:
+        _prune_expiring_store_locked(
+            _email_last_sent,
+            lambda sent_at: float(sent_at) + config.EMAIL_SEND_COOLDOWN_SECONDS,
+            now=now,
+        )
         if now - _email_last_sent.get(email, 0.0) < config.EMAIL_SEND_COOLDOWN_SECONDS:
             raise HTTPException(status_code=429, detail="发送过于频繁，请稍后再试")
         _email_last_sent[email] = now
     code = f"{secrets.randbelow(10 ** 8):08d}"
     with _email_code_lock:
+        _prune_expiring_store_locked(
+            _email_code_store,
+            lambda entry: float(entry.get("expire", 0.0)),
+            now=now,
+        )
         _email_code_store[email] = {
             "code": code,
             "purpose": purpose,
@@ -501,7 +538,7 @@ class ResetPasswordIn(BaseModel):
 @router.get("/captcha")
 def captcha():
     """图形验证码：生成 4 位数字/字母 PNG（base64），5 分钟有效，用后即焚。"""
-    _purge_expired(_captcha_store, _captcha_lock)
+    now = time.time()
     code = "".join(secrets.choice(_CAPTCHA_CHARS) for _ in range(_CAPTCHA_LENGTH))
     captcha_id = secrets.token_urlsafe(16)
     try:
@@ -509,9 +546,14 @@ def captcha():
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc))
     with _captcha_lock:
+        _prune_expiring_store_locked(
+            _captcha_store,
+            lambda entry: float(entry.get("expire", 0.0)),
+            now=now,
+        )
         _captcha_store[captcha_id] = {
             "code": code,
-            "expire": time.time() + config.CAPTCHA_EXPIRE_SECONDS,
+            "expire": now + config.CAPTCHA_EXPIRE_SECONDS,
         }
     logger.info("图形验证码生成 captcha_id=%s", captcha_id)
     return {"captcha_id": captcha_id, "captcha_image": image}
@@ -542,6 +584,11 @@ def _register_email(body: RegisterIn) -> JSONResponse:
     register_token = secrets.token_urlsafe(24)
     now = time.time()
     with _register_pending_lock:
+        _prune_expiring_store_locked(
+            _register_pending_store,
+            lambda entry: float(entry.get("expire", 0.0)),
+            now=now,
+        )
         _register_pending_store[email] = {
             "password_hash": password_hash,
             "register_token": register_token,
@@ -613,6 +660,14 @@ def _login_is_locked(email: str) -> bool:
     key = _login_lock_key(email)
     now = time.time()
     with _login_fail_lock:
+        _prune_expiring_store_locked(
+            _login_failures,
+            lambda item: max(
+                float(item.get("locked_until", 0.0)),
+                float(item.get("updated_at", 0.0)) + _LOGIN_FAILURE_WINDOW_SECONDS,
+            ),
+            now=now,
+        )
         entry = _login_failures.get(key)
         if not entry:
             return False
@@ -627,10 +682,21 @@ def _login_record_failure(email: str) -> None:
     key = _login_lock_key(email)
     now = time.time()
     with _login_fail_lock:
+        _prune_expiring_store_locked(
+            _login_failures,
+            lambda item: max(
+                float(item.get("locked_until", 0.0)),
+                float(item.get("updated_at", 0.0)) + _LOGIN_FAILURE_WINDOW_SECONDS,
+            ),
+            now=now,
+        )
         entry = _login_failures.get(key) or {"count": 0, "locked_until": 0.0}
-        if entry.get("locked_until", 0) and entry["locked_until"] <= now:
+        if (
+            entry.get("locked_until", 0) and entry["locked_until"] <= now
+        ) or now - float(entry.get("updated_at", 0.0)) > _LOGIN_FAILURE_WINDOW_SECONDS:
             entry = {"count": 0, "locked_until": 0.0}
         entry["count"] = int(entry.get("count") or 0) + 1
+        entry["updated_at"] = now
         if entry["count"] >= _LOGIN_FAIL_LIMIT:
             entry["locked_until"] = now + _LOGIN_LOCK_SECONDS
         _login_failures[key] = entry
@@ -681,7 +747,10 @@ def register_verify(body: RegisterVerifyIn):
     email = body.email.strip().lower()
     with _register_pending_lock:
         pending = _register_pending_store.get(email)
-    if pending is None or time.time() > pending["expire"]:
+        if pending is not None and time.time() > pending["expire"]:
+            _register_pending_store.pop(email, None)
+            pending = None
+    if pending is None:
         raise HTTPException(status_code=400, detail="注册会话已过期，请重新注册")
     if not secrets.compare_digest(
         str(body.register_token or ""), str(pending["register_token"])
@@ -832,7 +901,11 @@ def oauth_google_start():
         )
     state = secrets.token_urlsafe(32)
     with _oauth_state_lock:
-        _oauth_state_store[state] = time.time() + 600
+        now = time.time()
+        _prune_expiring_store_locked(
+            _oauth_state_store, lambda expire: float(expire), now=now
+        )
+        _oauth_state_store[state] = now + 600
     params = {
         "client_id": config.GOOGLE_CLIENT_ID,
         "redirect_uri": config.GOOGLE_REDIRECT_URI,
@@ -929,12 +1002,18 @@ async def oauth_google_callback(code: str, state: Optional[str] = None):
     # 不把 JWT 放进 302 query：签发一次性短期 code，前端 POST 换 token。
     one_time = secrets.token_urlsafe(32)
     with _oauth_code_lock:
+        now = time.time()
+        _prune_expiring_store_locked(
+            _oauth_code_store,
+            lambda entry: float(entry.get("expire", 0.0)),
+            now=now,
+        )
         _oauth_code_store[one_time] = {
             "token": token,
             "username": username,
             "id": user_id,
             "balance": balance,
-            "expire": time.time() + 60,
+            "expire": now + 60,
         }
     from urllib.parse import urlencode as _urlencode
 
@@ -970,10 +1049,16 @@ def _issue_google_bind_token(email: str, google_sub: str) -> str:
     """签发一次性 Google 绑定凭证（5 分钟有效）。"""
     bind_token = secrets.token_urlsafe(32)
     with _google_bind_lock:
+        now = time.time()
+        _prune_expiring_store_locked(
+            _google_bind_store,
+            lambda entry: float(entry.get("expire", 0.0)),
+            now=now,
+        )
         _google_bind_store[bind_token] = {
             "email": email,
             "google_sub": google_sub,
-            "expire": time.time() + 300,
+            "expire": now + 300,
         }
     return bind_token
 
@@ -992,10 +1077,11 @@ def oauth_google_bind(body: GoogleBindIn):
     密码错误不消耗 token，允许重试；token 仅在使用成功后焚毁。"""
     with _google_bind_lock:
         pending = _google_bind_store.get(body.bind_token)
+        if pending is not None and pending["expire"] < time.time():
+            _google_bind_store.pop(body.bind_token, None)
+            pending = None
     if pending is None:
         raise HTTPException(status_code=400, detail="绑定凭证无效或已过期，请重新登录")
-    if pending["expire"] < time.time():
-        raise HTTPException(status_code=400, detail="绑定凭证已过期，请重新登录")
     email, google_sub = pending["email"], pending["google_sub"]
 
     with get_conn() as conn:
@@ -1373,8 +1459,8 @@ async def user_avatar(
 
 
 @user_router.get("/avatar")
-def read_user_avatar(user: dict = Depends(get_file_user)):
-    """按当前用户读取 uploads/{user_id}/avatar.*；Bearer 或 ?token= 均可。"""
+def read_user_avatar(user: dict = Depends(get_avatar_file_user)):
+    """按当前用户读取 uploads/{user_id}/avatar.*；支持 Bearer 或头像短签名。"""
     if user.get("avatar_type") != "image":
         raise HTTPException(status_code=404, detail="头像不存在")
     path = resolve_avatar_path(int(user["id"]))

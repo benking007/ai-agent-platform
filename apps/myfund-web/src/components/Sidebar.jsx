@@ -3,7 +3,6 @@ import { Link, NavLink, useLocation, useNavigate, useSearchParams } from 'react-
 import {
   authApi,
   chatApi,
-  getToken,
   notifySessionsChanged,
   readCachedUser,
   resolveAvatarImageSrc,
@@ -181,7 +180,6 @@ function UserAvatar({ user, fallback = 'U', size = 'default' }) {
   const imageSrc = user?.avatar_type === 'image'
     ? resolveAvatarImageSrc(user?.avatar_url, {
         fileQs: user?.avatar_file_qs,
-        token: user?.avatar_file_qs ? undefined : getToken(),
         version: user?.avatar_updated_at,
       })
     : '';

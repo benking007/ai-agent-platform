@@ -8,7 +8,7 @@
 - POST /api/artifacts              写入（ext 白名单、文件名安全、重名追加）
 - GET  /api/artifacts/tree         递归目录树（深 ≤4、单层 ≤200）
 - GET  /api/artifacts/read?path=   文本 content；图片 {isBinary:true}
-- GET  /api/artifacts/file?path=   FileResponse（inline；img 可用 ?token=）
+- GET  /api/artifacts/file?path=   FileResponse（inline；Bearer 或产物短签名）
 """
 from __future__ import annotations
 
@@ -23,9 +23,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import config
-from .auth import get_current_user
-from .auth import get_file_user
-from .db import get_conn
+from .auth import get_artifact_file_user, get_current_user
 
 router = APIRouter(prefix="/api/artifacts", tags=["artifacts"])
 
@@ -244,6 +242,9 @@ def _tree_nodes(dir_path: Path, rel: str, depth: int) -> list:
     for idx, item in enumerate(entries):
         if idx >= MAX_TREE_ITEMS:
             break
+        # 不跟随 artifacts 目录中的符号链接，避免树接口暴露目录外元数据。
+        if item.is_symlink():
+            continue
         child_rel = item.name if not rel else f"{rel}/{item.name}"
         try:
             st = item.stat()
@@ -319,7 +320,7 @@ def artifacts_read(
 @router.get("/file")
 def artifacts_file(
     path: str = Query(..., min_length=1),
-    user: dict = Depends(get_file_user),
+    user: dict = Depends(get_artifact_file_user),
 ):
     dest = resolve_user_file(user["id"], path)
     if not dest.is_file():
@@ -328,9 +329,23 @@ def artifacts_file(
     if ext not in ALLOWED_EXTS:
         raise HTTPException(status_code=400, detail="不支持的扩展名")
     media = _MEDIA.get(ext, "text/plain; charset=utf-8")
+    headers = {
+        "Cache-Control": "private, no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if ext in {"html", "htm"}:
+        # HTML 可能由模型生成。即便被直接打开，也禁止脚本、表单、顶层跳转和
+        # 外部资源执行；保留内联样式与图片以兼容现有报告预览。
+        headers["Content-Security-Policy"] = (
+            "sandbox allow-same-origin; default-src 'none'; "
+            "style-src 'unsafe-inline'; img-src data: https:; font-src data:; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+        )
     return FileResponse(
         dest,
         media_type=media,
         filename=dest.name,
         content_disposition_type="inline",
+        headers=headers,
     )

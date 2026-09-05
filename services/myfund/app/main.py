@@ -3,7 +3,10 @@
 import asyncio
 import logging
 import re
+import threading
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,27 +15,31 @@ from fastapi.responses import FileResponse, JSONResponse
 from . import config
 from .admin_users import router as admin_users_router
 from .agents_files import router as agents_files_router
-from .guides_files import router as guides_files_router
 from .artifacts import router as artifacts_router
 from .auth import router as auth_router
 from .auth import user_router
-from .hard_rules import router as hard_rules_router
-from .index_files import router as index_files_router
 from .automation import router as automation_router
 from .automation_admin import (
     member_router as automation_member_router,
+)
+from .automation_admin import (
     router as automation_admin_router,
 )
+from .background_tasks import drain_background_tasks, set_background_tasks_accepting
 from .channels import router as channels_router
 from .chat import router as chat_router
+from .chat_gate_admin import router as chat_gate_admin_router
 from .chat_job_recovery import (
     CHAT_JOB_RESTART_ERROR,
     CHAT_JOB_SWEEP_INTERVAL_SECONDS,
     finalize_orphan_chat_jobs,
     sweep_orphan_chat_jobs,
 )
-from .chat_gate_admin import router as chat_gate_admin_router
 from .db import get_conn, init_db
+from .fund_nav import router as fund_nav_router
+from .guides_files import router as guides_files_router
+from .hard_rules import router as hard_rules_router
+from .index_files import router as index_files_router
 from .maintenance import is_maintenance_mode
 from .maintenance import router as maintenance_router
 from .models import router as models_router
@@ -42,13 +49,15 @@ from .package_view import router as package_view_router
 from .proxy import close_http_client
 from .proxy import router as proxy_router
 from .scheduler import scheduler_loop
+from .strategy_platform import router as strategy_platform_router
 from .templates import router as templates_router
-from .fund_nav import router as fund_nav_router
 from .watchlist import router as watchlist_router
 from .watchlist import search_router as watchlist_search_router
 
-
 logger = logging.getLogger(__name__)
+
+_RUNTIME_COMPONENTS: dict[str, str] = {}
+_RUNTIME_COMPONENTS_LOCK = threading.Lock()
 
 
 _CN_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$")
@@ -87,6 +96,68 @@ def _annotate_cn_ts(value):
 class CNJSONResponse(JSONResponse):
     def render(self, content):
         return super().render(_annotate_cn_ts(content))
+
+
+def _set_component_status(name: str, status: str) -> None:
+    with _RUNTIME_COMPONENTS_LOCK:
+        _RUNTIME_COMPONENTS[str(name)] = str(status)
+
+
+def runtime_component_status() -> dict[str, str]:
+    with _RUNTIME_COMPONENTS_LOCK:
+        return dict(_RUNTIME_COMPONENTS)
+
+
+def monitor_runtime_task(task: asyncio.Task, name: str) -> asyncio.Task:
+    """Expose an unexpected long-running component exit through health status."""
+
+    def completed(done: asyncio.Task) -> None:
+        if done.cancelled():
+            return
+        _set_component_status(name, "degraded")
+        try:
+            error = done.exception()
+        except asyncio.CancelledError:
+            return
+        if error is None:
+            logger.warning("runtime component stopped unexpectedly name=%s", name)
+        else:
+            logger.error(
+                "runtime component crashed name=%s error=%r",
+                name,
+                error,
+            )
+
+    task.add_done_callback(completed)
+    return task
+
+
+async def start_optional_components(
+    starters: list[tuple[str, Callable[[], Awaitable[bool]]]],
+) -> dict[str, str]:
+    """逐个启动可选组件；一个失败不短路其余组件。"""
+    results: dict[str, str] = {}
+    for name, starter in starters:
+        try:
+            ready = bool(await starter())
+        except Exception:  # noqa: BLE001 - optional component failure is isolated
+            logger.warning("optional component start failed name=%s", name, exc_info=True)
+            ready = False
+        status = "ready" if ready else "degraded"
+        _set_component_status(name, status)
+        results[name] = status
+    return results
+
+
+async def stop_optional_components(
+    stoppers: list[tuple[str, Callable[[], Awaitable[None]]]],
+) -> None:
+    """逐个关闭可选组件；一个关闭异常不妨碍其余资源释放。"""
+    for name, stopper in stoppers:
+        try:
+            await stopper()
+        except Exception:  # noqa: BLE001 - continue closing remaining resources
+            logger.warning("optional component shutdown failed name=%s", name, exc_info=True)
 
 
 def cleanup_orphaned_automation_runs() -> int:
@@ -149,6 +220,7 @@ async def lifespan(_app: FastAPI):
     # 首次启动自动建表（幂等）；退出时关闭复用的 httpx 客户端
     config.validate_runtime_config()
     init_db()
+    _set_component_status("database", "ready")
     cleanup_orphaned_automation_runs()
     cleanup_orphaned_chat_jobs()
     from .automation_runner import validate_automation_agent_config
@@ -156,30 +228,64 @@ async def lifespan(_app: FastAPI):
     validate_automation_agent_config()
     try:
         from .agent_tools import register_ifund_mcp, register_user_data_mcp
-
-        await register_user_data_mcp()
-        await register_ifund_mcp()
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 - import failure still must not block API startup
+        logger.warning("optional MCP components could not be imported", exc_info=True)
+        _set_component_status("user_data_mcp", "degraded")
+        _set_component_status("ifund_mcp", "degraded")
+    else:
+        await start_optional_components(
+            [
+                ("user_data_mcp", register_user_data_mcp),
+                ("ifund_mcp", register_ifund_mcp),
+            ]
+        )
     sched = None
     if config.SCHEDULER_ENABLED:
-        sched = asyncio.create_task(scheduler_loop())
+        sched = monitor_runtime_task(
+            asyncio.create_task(scheduler_loop(), name="myfund-scheduler"),
+            "scheduler",
+        )
+        _set_component_status("scheduler", "ready")
+    else:
+        _set_component_status("scheduler", "disabled")
     from .jobs import drain_chat_jobs, set_chat_jobs_accepting
 
+    set_background_tasks_accepting(True)
     set_chat_jobs_accepting(True)
-    chat_sweeper = asyncio.create_task(chat_job_sweeper_loop())
+    chat_sweeper = monitor_runtime_task(
+        asyncio.create_task(
+            chat_job_sweeper_loop(), name="myfund-chat-job-sweeper"
+        ),
+        "chat_job_sweeper",
+    )
+    _set_component_status("chat_job_sweeper", "ready")
     wechat = ADAPTER_REGISTRY.get("wechat")
     if wechat is not None and hasattr(wechat, "start"):
-        wechat.start()
+        try:
+            wechat.start()
+            _set_component_status(
+                "wechat",
+                "ready" if getattr(wechat, "_running", True) else "disabled",
+            )
+        except Exception:  # noqa: BLE001 - optional notification adapter is isolated
+            logger.warning("wechat adapter start failed", exc_info=True)
+            _set_component_status("wechat", "degraded")
+    else:
+        _set_component_status("wechat", "disabled")
     try:
         yield
     finally:
         # Reject new submissions before any other service component begins shutdown.
         set_chat_jobs_accepting(False)
+        set_background_tasks_accepting(False)
         try:
             await drain_chat_jobs()
         except Exception:  # noqa: BLE001 - continue closing remaining resources
             logger.warning("chat job shutdown drain failed", exc_info=True)
+        try:
+            await drain_background_tasks()
+        except Exception:  # noqa: BLE001 - continue closing remaining resources
+            logger.warning("background task shutdown drain failed", exc_info=True)
         chat_sweeper.cancel()
         try:
             await chat_sweeper
@@ -200,11 +306,15 @@ async def lifespan(_app: FastAPI):
                 pass
         try:
             from .agent_tools import shutdown_ifund_mcp, shutdown_user_data_mcp
-
-            await shutdown_user_data_mcp()
-            await shutdown_ifund_mcp()
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - continue closing the shared HTTP client
+            logger.warning("MCP shutdown functions could not be imported", exc_info=True)
+        else:
+            await stop_optional_components(
+                [
+                    ("user_data_mcp", shutdown_user_data_mcp),
+                    ("ifund_mcp", shutdown_ifund_mcp),
+                ]
+            )
         await close_http_client()
 
 
@@ -273,10 +383,15 @@ def health():
                 build_id = js[-1].stem.replace("index-", "")
     except Exception:
         pass
+    components = runtime_component_status()
     payload = {
-        "status": "ok",
+        "status": (
+            "degraded" if any(value == "degraded" for value in components.values()) else "ok"
+        ),
         "frontend_build": build_id,
     }
+    if components:
+        payload["components"] = components
     if config.DEBUG:
         payload["service"] = "myfund"
     return payload
@@ -292,6 +407,7 @@ app.include_router(
 )  # 静态 /stats、/runs/failed、/runs/success 须先于 /{task_id}
 app.include_router(automation_router)  # 路由内已含 /api/automations 前缀
 app.include_router(automation_admin_router)
+app.include_router(strategy_platform_router)
 app.include_router(package_view_router)  # 任务包只读 tree/file
 app.include_router(channels_router)    # 旧 PUT /api/channels/{type}（message_channel 占位）
 app.include_router(notify_router)      # 新 GET/POST/PATCH /api/channels + test/unbind
@@ -309,8 +425,6 @@ app.include_router(hard_rules_router)
 app.include_router(index_files_router)
 
 # ---- 前端静态伺服（无域名/无 nginx 时单端口 8010 直接可用）----
-from pathlib import Path
-
 FRONTEND_DIST = (
     Path(__file__).resolve().parent.parent.parent.parent
     / "apps" / "myfund-web" / "dist"

@@ -5,6 +5,7 @@
 const TOKEN_KEY = 'myfund_token';
 const USER_STORAGE_KEY = 'myfund_user';
 const PUBLIC_AVATAR_URL = '/api/user/avatar';
+export const DEFAULT_API_TIMEOUT_MS = 30_000;
 // 旧版把服务器绝对路径写入 avatar_url，<img src> 无法加载。
 const FILESYSTEM_AVATAR_RE = /^(?:[A-Za-z]:[\\/]|\\\\|\/(?:root|home|var|tmp|opt|usr|mnt|srv|data)\/)/;
 
@@ -76,18 +77,17 @@ export function isAccessibleAvatarUrl(url) {
 }
 
 /**
- * 相对路径头像拼 token 与防缓存参数。
- * 未登录不拼 token；绝对路径返回空串，由 UI 回退文字头像。
+ * 相对路径头像拼短时签名与防缓存参数。
+ * 长期 JWT 不进入 URL；绝对路径返回空串，由 UI 回退文字头像。
  */
 export function resolveAvatarImageSrc(avatarUrl, options = {}) {
   if (!isAccessibleAvatarUrl(avatarUrl)) return '';
   const params = new URLSearchParams();
   const fileQs = options.fileQs || options.avatar_file_qs;
-  if (fileQs) {
+  const isLocalPath = String(avatarUrl).startsWith('/') && !String(avatarUrl).startsWith('//');
+  if (fileQs && isLocalPath) {
     const signed = new URLSearchParams(String(fileQs));
     signed.forEach((value, key) => params.set(key, value));
-  } else if (options.token) {
-    params.set('token', String(options.token));
   }
   if (options.version != null && String(options.version) !== '') {
     params.set('v', String(options.version));
@@ -142,13 +142,61 @@ function notifyMaintenance() {
   }
 }
 
+function createRequestAbortState(externalSignal, timeoutMs) {
+  const controller = new AbortController();
+  const parsedTimeout = Number(timeoutMs);
+  const effectiveTimeout = Number.isFinite(parsedTimeout) && parsedTimeout > 0
+    ? parsedTimeout
+    : DEFAULT_API_TIMEOUT_MS;
+  let timedOut = false;
+
+  const abortFromCaller = () => controller.abort(externalSignal?.reason);
+  if (externalSignal?.aborted) {
+    abortFromCaller();
+  } else if (externalSignal) {
+    externalSignal.addEventListener('abort', abortFromCaller, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new DOMException('Request timed out', 'TimeoutError'));
+  }, effectiveTimeout);
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    wasCallerAborted: () => Boolean(externalSignal?.aborted),
+    cleanup: () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', abortFromCaller);
+    },
+  };
+}
+
+function requestTransportError(error, abortState) {
+  if (error instanceof ApiError) return error;
+  if (abortState.didTimeout()) {
+    return new ApiError('请求超时，请稍后重试', 0, { code: 'request_timeout' });
+  }
+  if (abortState.wasCallerAborted()) {
+    return new ApiError('请求已取消', 0, { code: 'request_aborted' });
+  }
+  return new ApiError(`网络请求失败：${error?.message || '未知错误'}`, 0, null);
+}
+
 /**
  * 统一 fetch 封装
  * @param {string} path 相对路径，如 '/quote/batch'（会自动拼接 API_BASE）
- * @param {object} options { method, body, headers, auth }
+ * @param {object} options { method, body, headers, auth, signal, timeoutMs }
  */
 export async function apiFetch(path, options = {}) {
-  const { method = 'GET', body, headers = {}, auth = true } = options;
+  const {
+    method = 'GET',
+    body,
+    headers = {},
+    auth = true,
+    signal: callerSignal,
+    timeoutMs = DEFAULT_API_TIMEOUT_MS,
+  } = options;
 
   const finalHeaders = { ...headers };
   if (body !== undefined && !(body instanceof FormData)) {
@@ -161,45 +209,75 @@ export async function apiFetch(path, options = {}) {
     }
   }
 
-  let res;
+  const abortState = createRequestAbortState(callerSignal, timeoutMs);
   try {
-    res = await fetch(`${API_BASE}${path}`, {
+    const res = await fetch(`${API_BASE}${path}`, {
       method,
       headers: finalHeaders,
       body: body instanceof FormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
+      signal: abortState.signal,
     });
-  } catch (err) {
-    throw new ApiError(`网络请求失败：${err.message}`, 0, null);
-  }
 
-  if (!res.ok) {
-    let data = null;
-    try {
-      data = await res.json();
-    } catch {
-      // 非 JSON 响应体
-    }
-    const rawDetail = data && (data.message || data.error || data.detail);
-    const message = Array.isArray(rawDetail)
-      ? (rawDetail[0]?.msg || rawDetail[0]?.message || rawDetail[0] || `请求失败（HTTP ${res.status}）`)
-      : (typeof rawDetail === 'string' && rawDetail ? rawDetail : `请求失败（HTTP ${res.status}）`);
-    if (res.status === 503 && isMaintenanceDetail(data)) {
-      notifyMaintenance();
-      // 仍抛 ApiError，供已有 try/catch 消化；App 已切到维护页，页面不会崩。
+    if (!res.ok) {
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        // 非 JSON 响应体
+      }
+      const rawDetail = data && (data.message || data.error || data.detail);
+      const message = Array.isArray(rawDetail)
+        ? (rawDetail[0]?.msg || rawDetail[0]?.message || rawDetail[0] || `请求失败（HTTP ${res.status}）`)
+        : (typeof rawDetail === 'string' && rawDetail ? rawDetail : `请求失败（HTTP ${res.status}）`);
+      if (res.status === 503 && isMaintenanceDetail(data)) {
+        notifyMaintenance();
+        // 仍抛 ApiError，供已有 try/catch 消化；App 已切到维护页，页面不会崩。
+        throw new ApiError(message, res.status, data);
+      }
+      if (res.status === 401 && auth) {
+        handleAuthExpired();
+      }
       throw new ApiError(message, res.status, data);
     }
-    if (res.status === 401 && auth) {
-      handleAuthExpired();
-    }
-    throw new ApiError(message, res.status, data);
-  }
 
-  const text = await res.text();
-  if (!text) return null;
+    const text = await res.text();
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  } catch (err) {
+    throw requestTransportError(err, abortState);
+  } finally {
+    abortState.cleanup();
+  }
+}
+
+async function fetchArtifactBlob(path, options = {}) {
+  const {
+    signal: callerSignal,
+    timeoutMs = DEFAULT_API_TIMEOUT_MS,
+  } = options;
+  const abortState = createRequestAbortState(callerSignal, timeoutMs);
+  const headers = {};
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
   try {
-    return JSON.parse(text);
-  } catch {
-    return text;
+    const response = await fetch(
+      `${API_BASE}/artifacts/file?path=${encodeURIComponent(path)}`,
+      { headers, signal: abortState.signal },
+    );
+    if (!response.ok) {
+      if (response.status === 401) handleAuthExpired();
+      throw new ApiError(`请求失败（HTTP ${response.status}）`, response.status, null);
+    }
+    return await response.blob();
+  } catch (error) {
+    throw requestTransportError(error, abortState);
+  } finally {
+    abortState.cleanup();
   }
 }
 
@@ -791,12 +869,7 @@ export const automationsApi = {
 export const artifactsApi = {
   tree: () => api.get('/artifacts/tree'),
   read: (path) => api.get(`/artifacts/read?path=${encodeURIComponent(path)}`),
-  fileUrl: (path) => {
-    const token = getToken();
-    const q = `path=${encodeURIComponent(path)}`;
-    const t = token ? `&token=${encodeURIComponent(token)}` : '';
-    return `${API_BASE}/artifacts/file?${q}${t}`;
-  },
+  fetchBlob: (path, options) => fetchArtifactBlob(path, options),
 };
 
 // 消息通道（密钥由后端脱敏；前端不 mock）

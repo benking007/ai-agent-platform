@@ -428,19 +428,11 @@ class MysqlConnection:
         return None
 
     def _run(self, sql: str, params: Sequence[Any] | None = None) -> Cursor:
-        last_exc: BaseException | None = None
-        for attempt in range(3):
-            try:
-                return self._run_once(sql, params)
-            except OperationalError as exc:
-                last_exc = exc
-                errno = exc.args[0] if exc.args else None
-                if errno == 1213 and attempt < 2:
-                    self.rollback()
-                    time.sleep(0.05 * (2 ** attempt))
-                    continue
-                raise
-        raise last_exc  # pragma: no cover
+        # Never retry a single statement after a deadlock. MySQL has already
+        # rolled back the whole transaction, so replaying only the failed SQL
+        # could commit a partial operation (for example balance without ledger).
+        # Callers that need retries must replay their complete transaction.
+        return self._run_once(sql, params)
 
     def _bind_args(self, params: Sequence[Any] | None) -> tuple | None:
         if params is None:

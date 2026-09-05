@@ -274,7 +274,11 @@ class FetchMultiWatchlistTests(unittest.TestCase):
             self.assertEqual(set(files), {"quotes", "news"})
             for path in files.values():
                 self.assertTrue(Path(path).is_file())
-                self.assertEqual(Path(path).parent, Path(temp_dir) / "inputs")
+                # macOS 的 /var 是 /private/var 的符号链接；比较规范化路径。
+                self.assertEqual(
+                    Path(path).parent.resolve(),
+                    (Path(temp_dir) / "inputs").resolve(),
+                )
             quote_file = json.loads(Path(files["quotes"]).read_text(encoding="utf-8"))
             self.assertEqual(quote_file["quotes"][0]["last"], 12.3)
 

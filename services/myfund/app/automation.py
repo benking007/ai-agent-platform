@@ -5,6 +5,7 @@
 - GET    /api/automations/templates          W1–W6 模板（任务特定 prompt）
 - GET    /api/automations/runs               执行记录分页
 - GET    /api/automations/runs/lookup        按 run_id / output_name 查本人 run
+- GET    /api/automations/runs/{run_id}/strategy 查看本人 run 的不可变策略快照
 - DELETE /api/automations/runs/{run_id}      删除记录（不动产物）
 - POST   /api/automations/runs/{run_id}/confirm 确认 waiting_user（可选 rerun）
 - POST   /api/automations/runs/{run_id}/proposal 采纳/忽略 waiting_proposal
@@ -47,6 +48,12 @@ from pydantic import (
 
 from .auth import get_current_user
 from .db import get_conn
+from .strategy_contract import (
+    STRATEGY_SNAPSHOT_SCHEMA_VERSION,
+    content_fingerprint,
+    public_strategy_value,
+    strategy_definition_fingerprint,
+)
 
 logger = logging.getLogger("myfund.automation")
 
@@ -291,6 +298,35 @@ class TaskUniverse(BaseModel):
         return [str(item).strip() for item in value if str(item).strip()]
 
 
+class TaskEvaluation(BaseModel):
+    """Explicit outcome evaluation contract; never inferred from report prose."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool = False
+    horizons: List[str] = Field(default_factory=list, max_length=8)
+    benchmark: Optional[str] = Field(default=None, max_length=64)
+    metrics: List[Union[str, dict[str, Any]]] = Field(default_factory=list, max_length=100)
+
+    @field_validator("horizons")
+    @classmethod
+    def normalize_horizons(cls, value: List[str]) -> List[str]:
+        out: list[str] = []
+        for raw in value:
+            item = str(raw or "").strip()
+            if not item or len(item) > 64:
+                raise ValueError("evaluation horizon 必须是 1-64 字符")
+            if item not in out:
+                out.append(item)
+        return out
+
+    @model_validator(mode="after")
+    def require_horizon_when_enabled(self):
+        if self.enabled and not self.horizons:
+            raise ValueError("启用 evaluation 时必须提供 horizons")
+        return self
+
+
 class TaskDraftSemantics(BaseModel):
     """四类创建入口共享的可选 TaskDraft 语义。"""
 
@@ -310,6 +346,7 @@ class TaskDraftSemantics(BaseModel):
     )
     output_contract: Optional[dict[str, Any]] = None
     data_plan: Optional[dict[str, Any]] = None
+    evaluation: Optional[TaskEvaluation] = None
 
     @field_validator("source", "template_id", "plugin")
     @classmethod
@@ -519,6 +556,7 @@ TASK_DRAFT_SEMANTIC_FIELDS = (
     "metrics",
     "output_contract",
     "data_plan",
+    "evaluation",
 )
 
 
@@ -597,6 +635,7 @@ def _template_semantics(template: dict) -> dict:
         "metrics",
         "output_contract",
         "data_plan",
+        "evaluation",
         "plugin",
     ):
         value = config.get(key) if key in config else template.get(key)
@@ -829,6 +868,17 @@ def _row_to_dict(row) -> dict:
         "metrics": definition.get("metrics") or [],
         "output_contract": definition.get("output_contract") or {},
         "data_plan": definition.get("data_plan") or {},
+        "evaluation": definition.get("evaluation") or {
+            "enabled": False,
+            "horizons": [],
+        },
+        "strategy_id": row["strategy_id"] if "strategy_id" in keys else None,
+        "strategy_revision_id": (
+            row["strategy_revision_id"] if "strategy_revision_id" in keys else None
+        ),
+        "portfolio_id": row["portfolio_id"] if "portfolio_id" in keys else None,
+        "strategy_schema_version": STRATEGY_SNAPSHOT_SCHEMA_VERSION,
+        "strategy_definition_hash": strategy_definition_fingerprint(task),
         "created_at": row["created_at"],
     }
 
@@ -922,6 +972,7 @@ def insert_automation(
     metrics: Optional[list] = None,
     output_contract: Optional[dict] = None,
     data_plan: Optional[dict] = None,
+    evaluation: Optional[dict] = None,
 ) -> dict:
     """写入一条 automation_task，供 HTTP 创建与 chat 提案落库共用。"""
     task_type = str(task_type or "").strip()
@@ -954,6 +1005,7 @@ def insert_automation(
         "metrics": metrics,
         "output_contract": output_contract,
         "data_plan": data_plan,
+        "evaluation": evaluation,
     }
     resolved_definition = dict(definition or {})
     semantic_values = {
@@ -1009,6 +1061,14 @@ def insert_automation(
         row = conn.execute(
             "SELECT * FROM automation_task WHERE id = ?", (cur.lastrowid,)
         ).fetchone()
+        # 新领域表已部署时，与 automation_task 在同一事务内创建策略身份与
+        # 首个 revision；未部署时 helper 返回 None，保留滚动发布兼容性。
+        from .strategy_platform import ensure_automation_strategy
+
+        if ensure_automation_strategy(conn, row) is not None:
+            row = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
     return _row_to_dict(row)
 
 
@@ -1046,8 +1106,9 @@ def list_automations(user: dict = Depends(get_current_user)):
         ).fetchall()
         # 仅 6 小时内的 running 视为"执行中"：崩溃/超时残留（陈旧 running）不算，
         # 避免前端永久显示执行中、执行按钮被长期禁用。
-        from .automation_runner import _now_local
         from datetime import timedelta
+
+        from .automation_runner import _now_local
 
         cutoff = (_now_local() - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
         executing_task_ids = {
@@ -1212,6 +1273,58 @@ def lookup_run(
             print(f"[lookup backfill] run={row['id']} FAIL: {e}", file=sys.stderr)
             traceback.print_exc()
     return {"run": _run_row_to_api(row)}
+
+
+@router.get("/runs/{run_id}/strategy")
+def get_run_strategy(run_id: int, user: dict = Depends(get_current_user)):
+    """返回本次执行冻结的策略与执行计划，用于审计、比较和未来重放。"""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id, task_id, user_id FROM automation_run "
+            "WHERE id = ? AND user_id = ?",
+            (run_id, user["id"]),
+        ).fetchone()
+    if row is None or row["task_id"] is None:
+        raise HTTPException(status_code=404, detail="执行记录不存在")
+
+    from .run_workspace import (
+        read_manifest,
+        run_workspace_path,
+        validate_run_workspace_root,
+    )
+
+    root = run_workspace_path(user["id"], row["task_id"], row["id"])
+    try:
+        validate_run_workspace_root(
+            root,
+            user_id=user["id"],
+            task_id=row["task_id"],
+            run_id=row["id"],
+            allow_child=False,
+        )
+        manifest = read_manifest(root)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404, detail="该执行记录没有可用的策略快照"
+        ) from exc
+    except (OSError, TypeError, ValueError) as exc:
+        logger.warning("run strategy manifest invalid run_id=%s: %s", run_id, exc)
+        raise HTTPException(status_code=409, detail="执行策略快照无法校验") from exc
+
+    snapshot = manifest.get("strategy_snapshot")
+    stored_hash = str(manifest.get("strategy_hash") or "").strip()
+    if not isinstance(snapshot, dict) or not snapshot or not stored_hash:
+        raise HTTPException(status_code=404, detail="该执行记录没有可用的策略快照")
+    if content_fingerprint(snapshot) != stored_hash:
+        raise HTTPException(status_code=409, detail="执行策略快照完整性校验失败")
+    return {
+        "run_id": row["id"],
+        "task_id": row["task_id"],
+        "strategy_hash": stored_hash,
+        "strategy_definition_hash": snapshot.get("definition_hash"),
+        "task_definition_hash": manifest.get("task_definition_hash"),
+        "strategy_snapshot": public_strategy_value(snapshot),
+    }
 
 
 @router.delete("/runs/{run_id}", status_code=204)
@@ -1536,7 +1649,7 @@ async def run_automation_now(task_id: int, user: dict = Depends(get_current_user
     from .automation_runner import (
         _finalize_running_task_run_safely,
         is_task_running,
-        run_automation_task,
+        run_automation_task_async,
     )
 
     with get_conn() as conn:
@@ -1550,9 +1663,7 @@ async def run_automation_now(task_id: int, user: dict = Depends(get_current_user
         cleanup_needed = False
         finalization_error = "执行中断：手动后台入口退出时 run 未收口"
         try:
-            run_result = await asyncio.to_thread(
-                run_automation_task, task_id, "manual"
-            )
+            run_result = await run_automation_task_async(task_id, "manual")
         except asyncio.CancelledError:
             cleanup_needed = True
             finalization_error = "执行取消：手动后台任务被中止"
@@ -1574,7 +1685,14 @@ async def run_automation_now(task_id: int, user: dict = Depends(get_current_user
                     stage_failed="manual_background",
                 )
 
-    asyncio.create_task(_run_manual())
+    from .background_tasks import BackgroundTaskRejected, spawn_background_task
+
+    try:
+        spawn_background_task(
+            _run_manual(), name=f"automation-manual-{task_id}"
+        )
+    except BackgroundTaskRejected as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
     return JSONResponse(
         status_code=202,
         content={
@@ -1654,6 +1772,12 @@ def reject_automation(
         row = conn.execute(
             "SELECT * FROM automation_task WHERE id = ?", (task_id,)
         ).fetchone()
+        from .strategy_platform import ensure_automation_strategy
+
+        if ensure_automation_strategy(conn, row) is not None:
+            row = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ?", (task_id,)
+            ).fetchone()
     return _row_to_dict(row)
 
 
@@ -1724,6 +1848,12 @@ def patch_automation(
         row = conn.execute(
             "SELECT * FROM automation_task WHERE id = ?", (task_id,)
         ).fetchone()
+        from .strategy_platform import ensure_automation_strategy
+
+        if ensure_automation_strategy(conn, row) is not None:
+            row = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ?", (task_id,)
+            ).fetchone()
     return _row_to_dict(row)
 
 

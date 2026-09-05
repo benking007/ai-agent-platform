@@ -23,15 +23,15 @@ from typing import Optional
 from . import config
 from .agent_prompts import canonicalize_role
 from .agent_runtime import (
-    AgentError,
     _CHINESE_REPORT_FEATURE_RE,
     _MARKDOWN_HEADING_RE,
     _PLAN_TEXT_RE,
+    AgentError,
     _is_plan_like_content,
     run_agent_sync,
 )
-from .artifacts import write_artifact
-from .db import get_conn
+from .artifacts import write_artifact  # noqa: F401 - compatibility patch point
+from .db import get_conn, table_columns
 from .points import consume_points, estimate_usage_tokens_with_cache, normalize_usage
 
 logger = logging.getLogger(__name__)
@@ -659,7 +659,6 @@ def invoke_agent(
     ctx["_automation_config"] = engine_config.to_dict()
     if user_id is not None:
         ctx.setdefault("user_id", user_id)
-    empty_obs = {"tool_names": [], "fetch_calls": 0, "llm_round_ms": []}
     deadline = time.monotonic() + wall_sec
     shared_deadline = ctx.get("_automation_deadline_monotonic")
     try:
@@ -1235,33 +1234,75 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
     pending_proposal: Optional[str] = None,
     warning: Optional[str] = None,
 ) -> int:
-    values = (
-        task_id,
-        user_id,
-        task_name,
-        status,
-        trigger,
-        started_at,
-        finished_at,
-        output_path,
-        output_name,
-        error,
-        pending_question,
-        pending_choices,
-        pending_proposal,
-        warning,
-    )
-    sql = (
-        "INSERT INTO automation_run "
-        "(task_id, user_id, task_name, status, trigger, started_at, finished_at, "
-        "output_path, output_name, error, pending_question, pending_choices, "
-        "pending_proposal, warning) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    )
-    try:
+    def _write(run_status: str, run_error: Optional[str]) -> int:
+        columns = [
+            "task_id",
+            "user_id",
+            "task_name",
+            "status",
+            "trigger",
+            "started_at",
+            "finished_at",
+            "output_path",
+            "output_name",
+            "error",
+            "pending_question",
+            "pending_choices",
+            "pending_proposal",
+            "warning",
+        ]
+        values: list = [
+            task_id,
+            user_id,
+            task_name,
+            run_status,
+            trigger,
+            started_at,
+            finished_at,
+            output_path,
+            output_name,
+            run_error,
+            pending_question,
+            pending_choices,
+            pending_proposal,
+            warning,
+        ]
         with get_conn() as conn:
+            run_columns = table_columns(conn, "automation_run")
+            identity: dict = {}
+            identity_columns = {
+                "strategy_id",
+                "strategy_revision_id",
+                "portfolio_snapshot_id",
+                "strategy_hash",
+            }
+            if identity_columns.issubset(run_columns):
+                from .strategy_platform import prepare_run_identity
+
+                identity = prepare_run_identity(conn, task_id, user_id)
+                for name in (
+                    "strategy_id",
+                    "strategy_revision_id",
+                    "portfolio_snapshot_id",
+                    "strategy_hash",
+                ):
+                    columns.append(name)
+                    values.append(identity.get(name))
+            placeholders = ", ".join("?" for _ in columns)
+            sql = (
+                f"INSERT INTO automation_run ({', '.join(columns)}) "
+                f"VALUES ({placeholders})"
+            )
             cur = conn.execute(sql, values)
-            return int(cur.lastrowid)
+            run_id = int(cur.lastrowid)
+            if identity:
+                from .strategy_platform import create_run_evaluations
+
+                create_run_evaluations(conn, run_id, user_id, identity)
+            return run_id
+
+    try:
+        return _write(status, error)
     except Exception as exc:
         if status == SILENT_STATUS and _is_status_check_error(exc):
             fb_status, fb_error = _fallback_silent_status(status, error)
@@ -1269,27 +1310,7 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
                 "automation_run CHECK rejected status=silent; fallback to %s",
                 fb_status,
             )
-            with get_conn() as conn:
-                cur = conn.execute(
-                    sql,
-                    (
-                        task_id,
-                        user_id,
-                        task_name,
-                        fb_status,
-                        trigger,
-                        started_at,
-                        finished_at,
-                        output_path,
-                        output_name,
-                        fb_error,
-                        pending_question,
-                        pending_choices,
-                        pending_proposal,
-                        warning,
-                    ),
-                )
-                return int(cur.lastrowid)
+            return _write(fb_status, fb_error)
         raise
 
 
@@ -1806,7 +1827,6 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
             _summarize_for_push(content, int(task["user_id"]), run_id)
             or "任务已完成，详见产物"
         )
-    path = output_path or output_name or ""
     payload = {
         "title": title,
         "body": body,
@@ -1948,6 +1968,7 @@ def _run_automation_task_unified(
     trigger: str = "schedule",
     extra_prompt: Optional[str] = None,
     user_id: Optional[int] = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """统一执行入口：所有任务交给 scripts_runner 的单一管线。"""
     started = _now_local()
@@ -1986,6 +2007,7 @@ def _run_automation_task_unified(
             user_id=user_id,
             run_id=run_id,
             started=started,
+            cancel_event=cancel_event,
         )
         _complete_one_off_task(task, trigger, result)
         return result
@@ -2072,9 +2094,48 @@ def run_automation_task(
     trigger: str = "schedule",
     extra_prompt: Optional[str] = None,
     user_id: Optional[int] = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """执行一条任务；有/无 task.json 均走统一管线。"""
-    return _run_automation_task_unified(task_id, trigger, extra_prompt, user_id)
+    return _run_automation_task_unified(
+        task_id, trigger, extra_prompt, user_id, cancel_event
+    )
+
+
+async def run_automation_task_async(
+    task_id: int,
+    trigger: str,
+    extra_prompt: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> dict:
+    """在线程中运行自动化，并把协程取消转换为 runtime 协作取消信号。"""
+    cancel_event = threading.Event()
+    worker = asyncio.create_task(
+        asyncio.to_thread(
+            run_automation_task,
+            task_id,
+            trigger,
+            extra_prompt,
+            user_id,
+            cancel_event,
+        ),
+        name=f"automation-worker-{trigger}-{task_id}",
+    )
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cancel_event.set()
+        done, _ = await asyncio.wait({worker}, timeout=2.0)
+        if not done:
+            logger.warning(
+                "automation worker still stopping task_id=%s trigger=%s",
+                task_id,
+                trigger,
+            )
+            worker.add_done_callback(
+                lambda task: task.exception() if not task.cancelled() else None
+            )
+        raise
 
 
 async def execute_task(
@@ -2084,12 +2145,8 @@ async def execute_task(
     extra_prompt: Optional[str] = None,
 ) -> int:
     """调度 / 手动 run / confirm-rerun 共用执行入口。返回 run_id；跳过时返回 0。"""
-    result = await asyncio.to_thread(
-        run_automation_task,
-        task_id,
-        trigger,
-        extra_prompt,
-        user_id,
+    result = await run_automation_task_async(
+        task_id, trigger, extra_prompt, user_id
     )
     if result.get("skipped"):
         return 0
@@ -2115,10 +2172,13 @@ def schedule_execute_task(
             )
 
     try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(_job())
+        asyncio.get_running_loop()
     except RuntimeError:
         threading.Thread(target=lambda: asyncio.run(_job()), daemon=True).start()
+        return
+    from .background_tasks import spawn_background_task
+
+    spawn_background_task(_job(), name=f"automation-{trigger}-{task_id}")
 
 
 def generate_task_prompt(

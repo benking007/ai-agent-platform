@@ -18,10 +18,25 @@ describe('isAccessibleAvatarUrl', () => {
 });
 
 describe('resolveAvatarImageSrc', () => {
-  it('appends token and cache-bust version for relative avatar_url', () => {
+  it('never places the long-lived JWT in an avatar URL', () => {
     assert.equal(
       resolveAvatarImageSrc('/api/user/avatar', { token: 'jwt.token', version: 123 }),
-      '/api/user/avatar?token=jwt.token&v=123',
+      '/api/user/avatar?v=123',
+    );
+  });
+
+  it('appends a short-lived signature only to a local avatar path', () => {
+    assert.equal(
+      resolveAvatarImageSrc('/api/user/avatar', {
+        fileQs: 'uid=7&exp=9999999999&sig=signed&p=avatar',
+      }),
+      '/api/user/avatar?uid=7&exp=9999999999&sig=signed&p=avatar',
+    );
+    assert.equal(
+      resolveAvatarImageSrc('https://cdn.example/a.png', {
+        fileQs: 'uid=7&exp=9999999999&sig=signed&p=avatar',
+      }),
+      'https://cdn.example/a.png',
     );
   });
 

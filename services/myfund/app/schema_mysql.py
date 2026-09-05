@@ -43,8 +43,14 @@ MYSQL_TABLES = [
     "user_point_account",
     "user_memory",
     "automation_confirm",
+    "strategy_evaluation",
     "automation_run",
+    "strategy_binding",
     "automation_task",
+    "strategy_revision",
+    "strategy",
+    "portfolio_snapshot",
+    "portfolio",
     "message_channel",
     "task_template",
     "model",
@@ -218,6 +224,83 @@ CREATE TABLE IF NOT EXISTS user_point_transaction (
     CONSTRAINT fk_upt_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS portfolio (
+    id                  BIGINT NOT NULL AUTO_INCREMENT,
+    user_id             BIGINT NOT NULL,
+    name                VARCHAR(191) NOT NULL,
+    description         TEXT NOT NULL,
+    base_currency       VARCHAR(8) NOT NULL DEFAULT 'CNY',
+    status              VARCHAR(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+    version             INT NOT NULL DEFAULT 0,
+    current_snapshot_id BIGINT NULL,
+    client_request_id   VARCHAR(128) NULL,
+    created_at          {TS},
+    updated_at          {TS},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_portfolio_user_request (user_id, client_request_id),
+    KEY idx_portfolio_user_status (user_id, status, id),
+    CONSTRAINT fk_portfolio_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS portfolio_snapshot (
+    id                 BIGINT NOT NULL AUTO_INCREMENT,
+    portfolio_id       BIGINT NOT NULL,
+    user_id            BIGINT NOT NULL,
+    version            INT NOT NULL,
+    request_id         VARCHAR(128) NOT NULL,
+    as_of              VARCHAR(32) NOT NULL,
+    source             VARCHAR(32) NOT NULL,
+    valuation_currency VARCHAR(8) NOT NULL,
+    total_value        VARCHAR(80) NULL,
+    positions_json     LONGTEXT NOT NULL,
+    content_hash       CHAR(64) NOT NULL,
+    created_at         {TS},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_portfolio_snapshot_version (portfolio_id, version),
+    UNIQUE KEY uq_portfolio_snapshot_request (portfolio_id, request_id),
+    KEY idx_portfolio_snapshot_user (user_id, portfolio_id, version),
+    CONSTRAINT fk_portfolio_snapshot_portfolio FOREIGN KEY (portfolio_id) REFERENCES portfolio(id) ON DELETE CASCADE,
+    CONSTRAINT fk_portfolio_snapshot_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS strategy (
+    id                  BIGINT NOT NULL AUTO_INCREMENT,
+    user_id             BIGINT NOT NULL,
+    name                VARCHAR(191) NOT NULL,
+    description         TEXT NOT NULL,
+    status              VARCHAR(16) NOT NULL DEFAULT 'draft' CHECK (status IN (
+                            'draft','shadow','active','paused','archived'
+                        )),
+    current_revision_id BIGINT NULL,
+    client_request_id   VARCHAR(128) NULL,
+    created_at          {TS},
+    updated_at          {TS},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_strategy_user_request (user_id, client_request_id),
+    KEY idx_strategy_user_status (user_id, status, id),
+    CONSTRAINT fk_strategy_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS strategy_revision (
+    id                   BIGINT NOT NULL AUTO_INCREMENT,
+    strategy_id          BIGINT NOT NULL,
+    user_id              BIGINT NOT NULL,
+    version              INT NOT NULL,
+    definition_json      LONGTEXT NOT NULL,
+    definition_hash      CHAR(64) NOT NULL,
+    state                VARCHAR(16) NOT NULL DEFAULT 'draft' CHECK (state IN ('draft','validated','published')),
+    based_on_revision_id BIGINT NULL,
+    created_by_type      VARCHAR(32) NOT NULL DEFAULT 'user',
+    change_note          VARCHAR(2048) NOT NULL DEFAULT '',
+    created_at           {TS},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_strategy_revision_version (strategy_id, version),
+    UNIQUE KEY uq_strategy_revision_hash (strategy_id, definition_hash),
+    KEY idx_strategy_revision_user (user_id, strategy_id, version),
+    CONSTRAINT fk_strategy_revision_strategy FOREIGN KEY (strategy_id) REFERENCES strategy(id) ON DELETE CASCADE,
+    CONSTRAINT fk_strategy_revision_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS automation_task (
     id              BIGINT NOT NULL AUTO_INCREMENT,
     user_id         BIGINT NOT NULL,
@@ -245,10 +328,36 @@ CREATE TABLE IF NOT EXISTS automation_task (
     source          VARCHAR(64) NOT NULL DEFAULT 'custom',
     template_id     VARCHAR(64) NULL,
     plugin          VARCHAR(128) NULL,
+    strategy_id     BIGINT NULL,
+    strategy_revision_id BIGINT NULL,
+    portfolio_id    BIGINT NULL,
     created_at      {TS},
     PRIMARY KEY (id),
     KEY idx_automation_task_user (user_id),
+    KEY idx_automation_task_strategy (strategy_id, strategy_revision_id),
     CONSTRAINT fk_automation_task_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS strategy_binding (
+    id                   BIGINT NOT NULL AUTO_INCREMENT,
+    user_id              BIGINT NOT NULL,
+    strategy_id          BIGINT NOT NULL,
+    strategy_revision_id BIGINT NOT NULL,
+    portfolio_id         BIGINT NULL,
+    automation_task_id   BIGINT NULL,
+    binding_key          VARCHAR(191) NOT NULL,
+    status               VARCHAR(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','archived')),
+    created_at           {TS},
+    updated_at           {TS},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_strategy_binding_key (user_id, binding_key),
+    UNIQUE KEY uq_strategy_binding_task (automation_task_id),
+    KEY idx_strategy_binding_strategy (user_id, strategy_id, status),
+    CONSTRAINT fk_strategy_binding_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE,
+    CONSTRAINT fk_strategy_binding_strategy FOREIGN KEY (strategy_id) REFERENCES strategy(id) ON DELETE CASCADE,
+    CONSTRAINT fk_strategy_binding_revision FOREIGN KEY (strategy_revision_id) REFERENCES strategy_revision(id) ON DELETE CASCADE,
+    CONSTRAINT fk_strategy_binding_portfolio FOREIGN KEY (portfolio_id) REFERENCES portfolio(id) ON DELETE SET NULL,
+    CONSTRAINT fk_strategy_binding_task FOREIGN KEY (automation_task_id) REFERENCES automation_task(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS automation_run (
@@ -273,10 +382,45 @@ CREATE TABLE IF NOT EXISTS automation_run (
     confirmed_at     {TS_NULL},
     pending_proposal TEXT NULL,
     proposal_status  TEXT NULL,
+    strategy_id      BIGINT NULL,
+    strategy_revision_id BIGINT NULL,
+    portfolio_snapshot_id BIGINT NULL,
+    strategy_hash    CHAR(64) NULL,
     created_at       {TS},
     PRIMARY KEY (id),
     KEY idx_automation_run_task (task_id),
-    KEY idx_automation_run_user (user_id)
+    KEY idx_automation_run_user (user_id),
+    KEY idx_automation_run_strategy (strategy_id, strategy_revision_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS strategy_evaluation (
+    id                   BIGINT NOT NULL AUTO_INCREMENT,
+    user_id              BIGINT NOT NULL,
+    strategy_id          BIGINT NOT NULL,
+    strategy_revision_id BIGINT NOT NULL,
+    run_id               BIGINT NOT NULL,
+    horizon              VARCHAR(64) NOT NULL,
+    benchmark            VARCHAR(64) NULL,
+    status               VARCHAR(16) NOT NULL DEFAULT 'pending' CHECK (status IN (
+                             'pending','processing','completed','failed','cancelled'
+                         )),
+    contract_json        LONGTEXT NOT NULL,
+    metrics_json         LONGTEXT NOT NULL,
+    outcome_json         LONGTEXT NOT NULL,
+    evidence_json        LONGTEXT NOT NULL,
+    error                TEXT NULL,
+    user_rating          TINYINT NULL CHECK (user_rating BETWEEN 1 AND 5),
+    user_feedback        TEXT NULL,
+    evaluated_at         {TS_NULL},
+    created_at           {TS},
+    updated_at           {TS},
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_strategy_evaluation_run_horizon (run_id, horizon),
+    KEY idx_strategy_evaluation_due (user_id, status, id),
+    CONSTRAINT fk_strategy_evaluation_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE,
+    CONSTRAINT fk_strategy_evaluation_strategy FOREIGN KEY (strategy_id) REFERENCES strategy(id) ON DELETE CASCADE,
+    CONSTRAINT fk_strategy_evaluation_revision FOREIGN KEY (strategy_revision_id) REFERENCES strategy_revision(id) ON DELETE CASCADE,
+    CONSTRAINT fk_strategy_evaluation_run FOREIGN KEY (run_id) REFERENCES automation_run(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS automation_confirm (
@@ -473,5 +617,24 @@ CREATE TABLE IF NOT EXISTS gold_close_cache (
     change_pct  DOUBLE NOT NULL,
     updated_at  {TS_NULL},
     PRIMARY KEY (product, trade_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS chat_gate_config (
+    id         TINYINT UNSIGNED NOT NULL,
+    payload    JSON NOT NULL,
+    updated_by BIGINT NULL,
+    updated_at DATETIME NOT NULL,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS chat_gate_config_audit (
+    id         BIGINT NOT NULL AUTO_INCREMENT,
+    config_key VARCHAR(64) NOT NULL,
+    old_value  VARCHAR(64) NOT NULL,
+    new_value  VARCHAR(64) NOT NULL,
+    changed_by BIGINT NOT NULL,
+    changed_at DATETIME NOT NULL,
+    PRIMARY KEY (id),
+    KEY idx_chat_gate_audit_key_time (config_key, changed_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 """

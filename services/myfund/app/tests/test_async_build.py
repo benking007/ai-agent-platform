@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime
@@ -372,19 +373,35 @@ class AsyncBuildApiTests(unittest.TestCase):
     def test_submit_build_is_idempotent(self):
         created = self._create_building(name="只构建一次")
         calls = []
+        started = threading.Event()
+        release = threading.Event()
 
         def fake_run(task_id):
             calls.append(task_id)
+            started.set()
+            release.wait(timeout=2.0)
 
         with patch("app.build_service.run_build", side_effect=fake_run):
             first = submit_build(created["id"])
+            self.assertTrue(started.wait(timeout=2.0))
             second = submit_build(created["id"])
-        self.assertTrue(first)
-        self.assertFalse(second)
+            self.assertTrue(first)
+            self.assertFalse(second)
+            release.set()
+            deadline = time.time() + 2.0
+            while time.time() < deadline:
+                import app.build_service as bs
+
+                with bs._lock:
+                    if created["id"] not in bs._started:
+                        break
+                time.sleep(0.02)
+            third = submit_build(created["id"])
+        self.assertTrue(third)
         deadline = time.time() + 2.0
-        while time.time() < deadline and not calls:
+        while time.time() < deadline and len(calls) < 2:
             time.sleep(0.02)
-        self.assertEqual(calls, [created["id"]])
+        self.assertEqual(calls, [created["id"], created["id"]])
 
     def test_collect_due_skips_building(self):
         from app.automation_runner import collect_due_task_ids

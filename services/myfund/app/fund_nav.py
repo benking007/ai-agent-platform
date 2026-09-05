@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .auth import get_current_user
+from .background_tasks import spawn_background_task
 from .db import get_conn
 from .fund_estimate import (
     DISCLAIMER,
@@ -351,7 +352,9 @@ async def list_watchlist_funds(
 
     stale = bool(rows) and need_refresh
     if stale:
-        asyncio.create_task(refresh_fund_rows(refresh_src))
+        spawn_background_task(
+            refresh_fund_rows(refresh_src), name=f"fund-watchlist-refresh-{user['id']}"
+        )
     return {"updated_at": latest, "stale": stale, "items": payload}
 
 
@@ -370,7 +373,10 @@ async def get_fund_estimate(code: str, user: dict = Depends(get_current_user)):
             est["name"] = nav.get("name") or est.get("name")
         return est
     if cached and is_est_stale(cached.get("updated_at")):
-        asyncio.create_task(refresh_fund_row(raw, name=(cached.get("name") or "")))
+        spawn_background_task(
+            refresh_fund_row(raw, name=(cached.get("name") or "")),
+            name=f"fund-estimate-refresh-{raw}",
+        )
         return _cache_to_estimate(cached)
     try:
         est = await estimate(raw, write_cache=True)

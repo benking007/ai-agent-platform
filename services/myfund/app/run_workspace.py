@@ -21,6 +21,7 @@ from typing import Any, Iterable, Mapping
 
 from . import config
 from .orchestration_core import TERMINAL_CHILD_STATUSES
+from .strategy_contract import content_fingerprint, public_strategy_value
 
 _TZ_SH = timezone(timedelta(hours=8))
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -258,12 +259,43 @@ def _update_manifest(run_root: str | Path, mutator) -> dict:
 
 def _public_task_definition(task_definition: dict | None) -> dict:
     source = task_definition if isinstance(task_definition, dict) else {}
-    return {
-        str(key): value
-        for key, value in source.items()
-        if not str(key).startswith("_")
-        and str(key) not in {"api_key", "password", "token", "secret"}
-    }
+    public = public_strategy_value(source)
+    return public if isinstance(public, dict) else {}
+
+
+def _set_immutable_manifest_value(
+    manifest: dict,
+    *,
+    key: str,
+    hash_key: str,
+    value: Any,
+    provided: bool,
+    allow_backfill: bool = True,
+) -> None:
+    """Backfill legacy hashes, but never replace a run's captured contract."""
+    if key not in manifest:
+        if not provided:
+            return
+        if not allow_backfill:
+            raise RunWorkspaceError(f"历史运行缺少 {key}，拒绝用当前配置补写")
+        public = public_strategy_value(value)
+        manifest[key] = public
+        manifest[hash_key] = content_fingerprint(public)
+        return
+
+    stored = public_strategy_value(manifest.get(key))
+    stored_hash = content_fingerprint(stored)
+    declared_hash = manifest.get(hash_key)
+    if declared_hash and declared_hash != stored_hash:
+        raise RunWorkspaceError(f"运行 manifest 的 {key} 完整性校验失败")
+    # Rewriting the sanitized value also removes nested secrets from legacy
+    # manifests created before recursive redaction existed.
+    manifest[key] = stored
+    manifest[hash_key] = stored_hash
+    if provided:
+        incoming = public_strategy_value(value)
+        if content_fingerprint(incoming) != stored_hash:
+            raise RunWorkspaceError(f"运行 manifest 的 {key} 已冻结，不允许覆盖")
 
 
 def create_run_workspace(
@@ -273,34 +305,66 @@ def create_run_workspace(
     *,
     task_definition: dict | None = None,
     config_snapshot: dict | None = None,
+    strategy_snapshot: dict | None = None,
 ) -> Path:
-    """创建目录与 schema v2 manifest；重复调用保持已有阶段记录。"""
+    """创建目录与 schema v2 manifest；定义、配置和策略快照均不可变。"""
     root = run_workspace_path(user_id, task_id, run_id)
     for part in ("inputs", "derived", "children", "final"):
         (root / part).mkdir(parents=True, exist_ok=True)
     path = root / "manifest.json"
-    if path.is_file():
-        manifest = read_manifest(root)
-    else:
-        manifest = {
-            "schema_version": 2,
-            "user_id": int(user_id),
-            "task_id": str(task_id),
-            "run_id": str(run_id),
-            "created_at": _now_text(),
-            "workspace": str(root),
-            "task_definition": _public_task_definition(task_definition),
-            "config": dict(config_snapshot or {}),
-            "files": {"inputs": [], "derived": [], "children": [], "final": []},
-            "stages": [],
-            "judge": None,
-            "final": None,
-        }
-    if task_definition:
-        manifest["task_definition"] = _public_task_definition(task_definition)
-    if config_snapshot:
-        manifest["config"] = dict(config_snapshot)
-    _write_json(path, manifest)
+    with _manifest_lock(root):
+        manifest_exists = path.is_file()
+        if manifest_exists:
+            manifest = read_manifest(root)
+            expected_identity = {
+                "user_id": str(user_id),
+                "task_id": str(task_id),
+                "run_id": str(run_id),
+            }
+            actual_identity = {
+                name: str(manifest.get(name, ""))
+                for name in ("user_id", "task_id", "run_id")
+            }
+            if actual_identity != expected_identity:
+                raise RunWorkspacePathError("运行 manifest 身份与请求不一致")
+        else:
+            manifest = {
+                "schema_version": 2,
+                "user_id": int(user_id),
+                "task_id": str(task_id),
+                "run_id": str(run_id),
+                "created_at": _now_text(),
+                "workspace": str(root),
+                "task_definition": _public_task_definition(task_definition),
+                "config": public_strategy_value(config_snapshot or {}),
+                "files": {"inputs": [], "derived": [], "children": [], "final": []},
+                "stages": [],
+                "judge": None,
+                "final": None,
+            }
+        _set_immutable_manifest_value(
+            manifest,
+            key="task_definition",
+            hash_key="task_definition_hash",
+            value=task_definition or {},
+            provided=task_definition is not None,
+        )
+        _set_immutable_manifest_value(
+            manifest,
+            key="config",
+            hash_key="config_hash",
+            value=config_snapshot or {},
+            provided=config_snapshot is not None,
+        )
+        _set_immutable_manifest_value(
+            manifest,
+            key="strategy_snapshot",
+            hash_key="strategy_hash",
+            value=strategy_snapshot or {},
+            provided=strategy_snapshot is not None,
+            allow_backfill=not manifest_exists,
+        )
+        _write_json(path, manifest)
     return root
 
 
@@ -1308,6 +1372,10 @@ def manifest_summary(run_root: str | Path) -> str:
     summary = {
         "task_id": manifest.get("task_id"),
         "run_id": manifest.get("run_id"),
+        "strategy_hash": manifest.get("strategy_hash"),
+        "strategy_definition_hash": (
+            manifest.get("strategy_snapshot") or {}
+        ).get("definition_hash"),
         "data_plan": (manifest.get("task_definition") or {}).get("data_plan"),
         "inputs": [x.get("path") for x in manifest.get("files", {}).get("inputs", [])],
         "derived": [x.get("path") for x in manifest.get("files", {}).get("derived", [])],

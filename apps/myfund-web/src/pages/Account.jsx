@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { getToken, readCachedUser, resolveAvatarImageSrc, userApi } from '../api/client.js';
+import { readCachedUser, resolveAvatarImageSrc, userApi } from '../api/client.js';
 import {
   AUTO_TIMEZONE,
   COMMON_TIMEZONES,
@@ -85,7 +85,6 @@ function Avatar({ profile, large = false }) {
   const src = profile.avatar_type === 'image'
     ? resolveAvatarImageSrc(profile.avatar_url, {
         fileQs: profile.avatar_file_qs,
-        token: profile.avatar_file_qs ? undefined : getToken(),
         version: profile.avatar_updated_at,
       })
     : '';

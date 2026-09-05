@@ -31,9 +31,11 @@ from app.automation_runner import (  # noqa: E402
 )
 from app.llm import resolve_default_backend  # noqa: E402
 from app.run_workspace import (  # noqa: E402
+    RunWorkspaceError,
     RunWorkspacePathError,
     build_run_injection,
     create_run_workspace,
+    read_manifest,
     read_run_file,
     record_judge_result,
     record_stage_output,
@@ -42,6 +44,83 @@ from app.run_workspace import (  # noqa: E402
 
 
 class RunWorkspaceTests(unittest.TestCase):
+    def test_legacy_run_does_not_fabricate_a_current_strategy_snapshot(self):
+        create_run_workspace(9, 44, 101, task_definition={"pipeline": []})
+        with self.assertRaisesRegex(RunWorkspaceError, "拒绝用当前配置补写"):
+            create_run_workspace(
+                9,
+                44,
+                101,
+                task_definition={"pipeline": []},
+                strategy_snapshot={"schema_version": 1},
+            )
+
+    def test_run_contract_is_recursively_redacted_and_immutable(self):
+        task_definition = {
+            "pipeline": ["fetch.py"],
+            "params": {
+                "window": 20,
+                "provider": {"api_key": "hidden", "max_tokens": 2048},
+            },
+        }
+        strategy_snapshot = {
+            "schema_version": 1,
+            "definition_hash": "definition-v1",
+            "definition": {"trigger": {"conditions": {"token": "hidden"}}},
+            "execution": {"pipeline": ["fetch.py"]},
+        }
+        root = create_run_workspace(
+            8,
+            43,
+            100,
+            task_definition=task_definition,
+            config_snapshot={"wall_timeout_sec": 600, "client_secret": "hidden"},
+            strategy_snapshot=strategy_snapshot,
+        )
+        # Idempotent recovery with the exact same contract remains allowed.
+        self.assertEqual(
+            create_run_workspace(
+                8,
+                43,
+                100,
+                task_definition=task_definition,
+                config_snapshot={"wall_timeout_sec": 600, "client_secret": "hidden"},
+                strategy_snapshot=strategy_snapshot,
+            ),
+            root,
+        )
+        manifest = read_manifest(root)
+        rendered = json.dumps(manifest, ensure_ascii=False)
+        self.assertNotIn("hidden", rendered)
+        self.assertIn("task_definition_hash", manifest)
+        self.assertIn("config_hash", manifest)
+        self.assertIn("strategy_hash", manifest)
+        self.assertEqual(
+            manifest["task_definition"]["params"]["provider"]["max_tokens"], 2048
+        )
+
+        with self.assertRaisesRegex(RunWorkspaceError, "已冻结"):
+            create_run_workspace(
+                8,
+                43,
+                100,
+                task_definition={**task_definition, "pipeline": ["changed.py"]},
+            )
+        with self.assertRaisesRegex(RunWorkspaceError, "已冻结"):
+            create_run_workspace(
+                8,
+                43,
+                100,
+                strategy_snapshot={**strategy_snapshot, "schema_version": 2},
+            )
+        with self.assertRaisesRegex(RunWorkspaceError, "已冻结"):
+            create_run_workspace(
+                8,
+                43,
+                100,
+                config_snapshot={"wall_timeout_sec": 601},
+            )
+
     def test_manifest_injection_and_current_run_path_guard(self):
         root = create_run_workspace(
             7,

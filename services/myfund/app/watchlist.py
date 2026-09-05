@@ -2,7 +2,6 @@
 """自选分组 / 条目 / 本地搜索 / 行情缓存。"""
 from __future__ import annotations
 
-import asyncio
 import re
 import sqlite3
 from typing import Optional
@@ -11,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .auth import get_current_user
+from .background_tasks import spawn_background_task
 from .db import get_conn
 from .quotes import is_stale, refresh_quotes_for_items
 from .tasksdk.ifund_client import IfundClient
@@ -331,8 +331,9 @@ async def list_quotes(
 
     stale = bool(items) and need_refresh
     if stale:
-        asyncio.create_task(
-            refresh_quotes_for_items(refresh_src, with_52w=True, rate_limit_52w=True)
+        spawn_background_task(
+            refresh_quotes_for_items(refresh_src, with_52w=True, rate_limit_52w=True),
+            name=f"watchlist-quotes-refresh-{user['id']}-{group_id}",
         )
     return {"updated_at": latest, "stale": stale, "items": payload_items}
 

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("DB_ENGINE", "mysql")
 os.environ.setdefault("MYFUND_DB_NAME", "myfund_test")
@@ -19,12 +21,18 @@ from app import config  # noqa: E402
 from app.chat_gate_config import ensure_chat_gate_config_tables  # noqa: E402
 from app.db import (  # noqa: E402
     _assert_reset_target_is_test_db,
+    _mysql_legacy_core_ready,
     get_conn,
     init_db,
     is_mysql,
     table_columns,
 )
-from app.db_engine import _resolve_lastrowid, adapt_sql  # noqa: E402
+from app.db_engine import (  # noqa: E402
+    MysqlConnection,
+    OperationalError,
+    _resolve_lastrowid,
+    adapt_sql,
+)
 
 
 class ResetTargetGuardTests(unittest.TestCase):
@@ -64,6 +72,32 @@ class ResetTargetGuardTests(unittest.TestCase):
 
 
 class DialectAdaptTests(unittest.TestCase):
+    def test_mysql_rolling_mode_requires_legacy_core_tables(self):
+        conn = MagicMock()
+        conn.execute.return_value.fetchall.return_value = [
+            (name,)
+            for name in (
+                "user",
+                "model",
+                "task_template",
+                "automation_task",
+                "automation_run",
+            )
+        ]
+        self.assertTrue(_mysql_legacy_core_ready(conn))
+        conn.execute.return_value.fetchall.return_value = [("user",)]
+        self.assertFalse(_mysql_legacy_core_ready(conn))
+
+    def test_deadlock_is_not_retried_as_an_isolated_statement(self):
+        raw = MagicMock()
+        conn = MysqlConnection(raw)
+        error = OperationalError(1213, "deadlock")
+        with patch.object(conn, "_run_once", side_effect=error) as run_once:
+            with self.assertRaises(OperationalError):
+                conn._run("UPDATE account SET balance = balance - 1")
+        run_once.assert_called_once()
+        raw.rollback.assert_not_called()
+
     def test_qmark_and_insert_ignore(self):
         sql = adapt_sql("INSERT OR IGNORE INTO t (a) VALUES (?, ?)")
         self.assertIn("INSERT IGNORE", sql)
@@ -122,6 +156,59 @@ class DialectAdaptTests(unittest.TestCase):
             MYSQL_SCHEMA,
             r"\bTEXT\b[^,;]*\bDEFAULT\b",
         )
+
+    def test_strategy_platform_mysql_schema_contract(self):
+        from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
+
+        def table_ddl(table: str) -> str:
+            match = re.search(
+                rf"CREATE TABLE IF NOT EXISTS {table}\s*\((.*?)\)\s*ENGINE=",
+                MYSQL_SCHEMA,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(match, table)
+            return match.group(1) if match else ""
+
+        required_tables = {
+            "portfolio",
+            "portfolio_snapshot",
+            "strategy",
+            "strategy_revision",
+            "strategy_binding",
+            "strategy_evaluation",
+        }
+        self.assertEqual(len(MYSQL_TABLES), len(set(MYSQL_TABLES)))
+        created_tables = set(
+            re.findall(
+                r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?([A-Za-z0-9_]+)`?",
+                MYSQL_SCHEMA,
+                re.IGNORECASE,
+            )
+        )
+        self.assertEqual(set(MYSQL_TABLES), created_tables)
+        self.assertTrue(required_tables.issubset(MYSQL_TABLES))
+        for table in required_tables:
+            self.assertTrue(table_ddl(table))
+        task_ddl = table_ddl("automation_task")
+        for column in ("strategy_id", "strategy_revision_id", "portfolio_id"):
+            self.assertRegex(task_ddl, rf"\b{column}\b")
+        run_ddl = table_ddl("automation_run")
+        for column in (
+            "strategy_id",
+            "strategy_revision_id",
+            "portfolio_snapshot_id",
+            "strategy_hash",
+        ):
+            self.assertRegex(run_ddl, rf"\b{column}\b")
+
+    def test_strategy_evaluation_insert_ignore_is_mysql_compatible(self):
+        sql = adapt_sql(
+            "INSERT OR IGNORE INTO strategy_evaluation "
+            "(user_id, run_id, strategy_revision_id, horizon) VALUES (?, ?, ?, ?)"
+        )
+        self.assertIn("INSERT IGNORE", sql)
+        self.assertEqual(sql.count("%s"), 4)
+        self.assertNotIn("?", sql)
 
 
 @unittest.skipUnless(

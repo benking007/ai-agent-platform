@@ -52,7 +52,6 @@ _STOP = frozenset(
     }
 )
 _JSON_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
-_bg_tasks: set[asyncio.Task] = set()
 
 
 def resolve_user_id(args: dict | None) -> int | None:
@@ -292,13 +291,17 @@ def schedule_turn_distill(
     if user_id is None or not (answer or "").strip():
         return
     try:
-        loop = asyncio.get_running_loop()
+        asyncio.get_running_loop()
     except RuntimeError:
         return
-    task = loop.create_task(
-        distill_turn_memory(
-            int(user_id), user_message or "", answer or "", source=source
+    from .background_tasks import BackgroundTaskRejected, spawn_background_task
+
+    try:
+        spawn_background_task(
+            distill_turn_memory(
+                int(user_id), user_message or "", answer or "", source=source
+            ),
+            name=f"memory-distill-{int(user_id)}",
         )
-    )
-    _bg_tasks.add(task)
-    task.add_done_callback(_bg_tasks.discard)
+    except BackgroundTaskRejected:
+        logger.debug("memory distill skipped during shutdown user_id=%s", user_id)

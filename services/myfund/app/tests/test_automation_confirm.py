@@ -59,6 +59,8 @@ from app.automation_runner import (  # noqa: E402
 )
 from app.db import _migrate_automation_runtime, get_conn, init_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.run_workspace import create_run_workspace  # noqa: E402
+from app.strategy_contract import build_strategy_snapshot  # noqa: E402
 from app.tests import activate_created, post_automation_ready  # noqa: E402
 
 
@@ -309,6 +311,50 @@ class ConfirmApiTests(unittest.TestCase):
             json={"answer": "继续"},
         )
         self.assertEqual(res.status_code, 404)
+
+    def test_run_strategy_snapshot_is_auditable_and_user_scoped(self):
+        task = self._create_task(name="策略快照审计")
+        run_id, user_id = self._insert_waiting_run(task["id"], question="继续执行?")
+        runtime = {
+            "schema_version": 2,
+            "pipeline": ["fetch.py", "analyze.py"],
+            "params": {"window": 30, "api_key": "must-not-leak"},
+        }
+        create_run_workspace(
+            user_id,
+            task["id"],
+            run_id,
+            task_definition=runtime,
+            config_snapshot={"wall_timeout_sec": 600},
+            strategy_snapshot=build_strategy_snapshot(task, runtime),
+        )
+
+        response = self.client.get(
+            f"/api/automations/runs/{run_id}/strategy", headers=self.headers
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["run_id"], run_id)
+        self.assertEqual(body["task_id"], task["id"])
+        self.assertEqual(
+            body["strategy_snapshot"]["execution"]["pipeline"],
+            ["fetch.py", "analyze.py"],
+        )
+        self.assertNotIn("must-not-leak", response.text)
+        self.assertEqual(
+            self.client.get(
+                f"/api/automations/runs/{run_id}/strategy", headers=self.other
+            ).status_code,
+            404,
+        )
+
+        legacy_run_id, _ = self._insert_waiting_run(
+            task["id"], question="旧记录无快照?"
+        )
+        legacy = self.client.get(
+            f"/api/automations/runs/{legacy_run_id}/strategy", headers=self.headers
+        )
+        self.assertEqual(legacy.status_code, 404)
 
     def test_confirm_null_task_id_does_not_500(self):
         """孤儿 waiting_user 记录（task_id 为空）应能确认，不得 TypeError。"""

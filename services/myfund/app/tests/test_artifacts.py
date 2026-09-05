@@ -240,6 +240,8 @@ class ArtifactsTests(unittest.TestCase):
         self.assertEqual(raw.status_code, 200, raw.text)
         self.assertEqual(raw.content, PNG_1X1)
         self.assertIn("inline", raw.headers.get("content-disposition", ""))
+        self.assertEqual(raw.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(raw.headers.get("cache-control"), "private, no-store")
 
         via_q = self.client.get(
             "/api/artifacts/file",
@@ -256,7 +258,33 @@ class ArtifactsTests(unittest.TestCase):
         self.assertEqual(via_q.status_code, 200, via_q.text)
         self.assertEqual(via_q.content, PNG_1X1)
 
-    def test_file_auth_bearer_token_query_signed_and_missing(self):
+    def test_html_file_is_served_with_browser_sandbox(self):
+        created = self.client.post(
+            "/api/artifacts",
+            headers=self.headers_a,
+            json={
+                "name": "generated-report",
+                "content": "<script>window.parent.postMessage('stolen', '*')</script>",
+                "ext": "html",
+            },
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+
+        response = self.client.get(
+            "/api/artifacts/file",
+            headers=self.headers_a,
+            params={"path": created.json()["path"]},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("text/html", response.headers.get("content-type", ""))
+        csp = response.headers.get("content-security-policy", "")
+        self.assertIn("sandbox", csp)
+        self.assertIn("default-src 'none'", csp)
+        self.assertNotIn("allow-scripts", csp)
+        self.assertEqual(response.headers.get("referrer-policy"), "no-referrer")
+        self.assertEqual(response.headers.get("x-content-type-options"), "nosniff")
+
+    def test_file_auth_bearer_scoped_signature_and_missing(self):
         created = self.client.post(
             "/api/artifacts",
             headers=self.headers_a,
@@ -276,7 +304,7 @@ class ArtifactsTests(unittest.TestCase):
             "/api/artifacts/file",
             params={"path": path, "token": self.token_a},
         )
-        self.assertEqual(token_query.status_code, 200, token_query.text)
+        self.assertEqual(token_query.status_code, 401, token_query.text)
 
         bearer_wins = self.client.get(
             "/api/artifacts/file",
@@ -298,6 +326,21 @@ class ArtifactsTests(unittest.TestCase):
             },
         )
         self.assertEqual(signed.status_code, 200, signed.text)
+
+        wrong_purpose = self.client.get(
+            "/api/artifacts/file",
+            params={
+                "path": path,
+                **dict(
+                    item.split("=", 1)
+                    for item in make_signed_file_qs(
+                        self.user_a["id"], purpose="avatar"
+                    ).split("&")
+                ),
+            },
+        )
+        self.assertEqual(wrong_purpose.status_code, 401, wrong_purpose.text)
+        self.assertEqual(wrong_purpose.json()["detail"], "签名用途无效")
 
         missing = self.client.get("/api/artifacts/file", params={"path": path})
         self.assertEqual(missing.status_code, 401, missing.text)

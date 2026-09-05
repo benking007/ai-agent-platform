@@ -63,12 +63,16 @@ def resolve_package_file(task_id: int, rel: str) -> Path:
 def list_package_files(root: Path) -> list[dict]:
     files: list[dict] = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in sorted(dirnames) if d not in SKIP_DIRS]
+        dirnames[:] = [
+            name
+            for name in sorted(dirnames)
+            if name not in SKIP_DIRS and not (Path(dirpath) / name).is_symlink()
+        ]
         for name in filenames:
             if name.endswith(".pyc"):
                 continue
             full = Path(dirpath) / name
-            if not full.is_file():
+            if full.is_symlink() or not full.is_file():
                 continue
             rel = full.relative_to(root).as_posix()
             if any(part in SKIP_DIRS for part in rel.split("/")):

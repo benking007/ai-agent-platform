@@ -1,7 +1,8 @@
-# myfund 系统架构（2026-08-31）
+# myfund 系统架构（2026-09-05）
 
 > 本文从「系统构成 + 数据流 + 存储（MySQL 双引擎）+ 本地测试 + 安全」描述 myfund 全貌。
 > 估算口径 / 运维与回滚 / 上线切换记录分别见 `docs/myfund-estimation.md`、`docs/myfund-ops.md`、`docs/myfund-mysql-migration.md`。
+> 面向“高自由度投资策略管理平台”的目标领域模型与演进路线见 `docs/strategy-platform-architecture.md`。
 
 ## 1. 系统构成与部署拓扑
 
@@ -26,8 +27,8 @@ caddy (:443 反代) ──► myfund (FastAPI, 127.0.0.1:8010, systemd myfund.se
 | MySQL `myfund`（阿里云 RDS 8.0） | myfund 自身业务库（**24 表**）。默认 `DB_ENGINE=mysql`；`DB_ENGINE=sqlite` 仅回滚到 `data/myfund.db`（备份 `data/myfund.db.bak`） |
 | 文件系统 | `data/workspaces/{uid}/artifacts`（产物）、`data/jobs/{id}/`（chat job 日志）、`data/tasks/{id}/`（任务包） |
 
-进程模型：单 uvicorn 进程 + `lifespan` 内 `asyncio.create_task(scheduler_loop())`（30s 调度 tick）。
-无独立 worker 队列；异步任务（chat/构建/刷新）用 `asyncio.create_task` 进程内并发。
+进程模型：单 uvicorn 进程 + `lifespan` 内长驻 scheduler / chat sweeper（30s 调度 tick）。
+无独立 worker 队列；异步任务（chat/构建/刷新）由 `background_tasks.py` 统一保留强引用、记录异常，并在停机时拒绝新任务、取消和收敛存量任务。长驻组件异常退出会把 health 对应组件标为 `degraded`。
 `WORKERS`/`UVICORN_WORKERS`/`WEB_CONCURRENCY` > 1 时启动拒绝（`MYFUND_DEBUG=1` 仅告警）。
 
 工具面：静态注册约 36 个 + user_data MCP 3 个（watchlist_*）+ iFund MCP 约 11 个（`ifund_` 前缀）。
@@ -36,13 +37,14 @@ caddy (:443 反代) ──► myfund (FastAPI, 127.0.0.1:8010, systemd myfund.se
 
 | 模块 | 职责 |
 |------|------|
-| `main.py` | FastAPI 入口：lifespan 建表 + 启动调度器 + 挂 19 组路由（auth/user/watchlist/watchlist_search/fund_nav/automation/package_view/channels/notify/proxy/chat/artifacts/templates/models/admin_users/agents_files/guides_files/hard_rules/index_files） |
+| `main.py` | FastAPI 入口：lifespan 建表、隔离启动可选组件、监管 scheduler/sweeper，并挂载业务路由 |
+| `background_tasks.py` | 进程内后台协程统一监管、异常观测和停机收敛 |
 | `config.py` | 环境变量（**以 `SERVICE_DIR/.env` 绝对路径加载**；`DB_ENGINE` / `MYFUND_DB_*` / `DB_PATH`） |
 | `db.py` | 建表/连接/迁移；`get_conn()` 按 `config.DB_ENGINE` 分派（mysql 默认 / sqlite 回滚） |
 | `db_engine.py` | sqlite3 兼容 API + MySQL 连接池 + `adapt_sql()` 运行时方言翻译 |
 | `schema_mysql.py` | 24 表 MySQL DDL（utf8mb4_unicode_ci / InnoDB） |
 | `auth.py` | 注册/登录/JWT/Google OAuth；401 修复后前端清会话跳登录 |
-| `watchlist.py` | 自选列表 CRUD + quote_cache 读写 + **45s 过期异步刷新**（`create_task(refresh_quotes_for_items)`） |
+| `watchlist.py` | 自选列表 CRUD + quote_cache 读写 + **45s 过期受监管异步刷新** |
 | `quotes.py` | 行情刷新引擎：腾讯 qt 批量实时价、52 周高低（**1h TTL 缓存**，A/港/ETF 读本地日线） |
 | `fund_estimate.py` | **净值估算引擎**（九类策略 + ETF 血缘 + 最近交易日锚定 + 黄金规则），含 `FundDataClient`（iFund/fin-data/tushare 数据客户端） |
 | `returns.py` | 区间收益唯一标准（fq 前复权/日历月回退） |
@@ -52,6 +54,7 @@ caddy (:443 反代) ──► myfund (FastAPI, 127.0.0.1:8010, systemd myfund.se
 | `automation.py` | 自动化任务 CRUD + 状态机 + 异步创建收口 |
 | `automation_runner.py` | 任务执行器（executor/summarize 角色 + LLM harness + 通知收尾） |
 | `scripts_runner.py` | 任务脚本化执行（task.json pipeline → subprocess 脚本链） |
+| `strategy_contract.py` | 策略定义/编译执行计划的规范快照、递归脱敏与稳定指纹 |
 | `build_planner.py` / `build_service.py` | creator 规划 + 异步构建（10min 超时） |
 | `scheduler.py` | 30s tick：扫 due 自动化任务 + 构建巡检 |
 | `notify.py` / `channels.py` | 5 通道通知（email/飞书/钉钉/微信/QQ）+ outbox + 决策链 |
@@ -64,7 +67,7 @@ caddy (:443 反代) ──► myfund (FastAPI, 127.0.0.1:8010, systemd myfund.se
 ```
 前端 15s 轮询 GET /api/watchlist/quote-items
   → is_stale(updated_at, STALE_SECONDS=45)？
-    → 过期：返回 stale=true + create_task(refresh_quotes_for_items)
+    → 过期：返回 stale=true + 受监管后台刷新 refresh_quotes_for_items
       → 腾讯 qt 批量实时价（1 次调用全列表）
       → 52 周高低：_52W_CACHE 命中（1h）复用；miss 读本地日线，ETF 空时 etf_daily，美股 web/history
       → upsert quote_cache
@@ -98,13 +101,19 @@ POST /api/chat → job（status running）→ 进程内 run_agent(role=invest, m
 创建（自定义/模板/chat 提案/run-proposal）→ status=building
   → 后台构建（creator 生成 prompt + 任务包 data/tasks/{id}/，10min 超时）
   → active → scheduler 30s 扫描 due（enabled=1 AND active）
-  → 命中：scripts_runner 执行脚本包（tasksdk 白名单）→ 产物
+  → 命中：冻结规范策略快照 + 编译执行计划 + 配置哈希
+  → scripts_runner 执行脚本包（tasksdk 白名单）→ 证据索引与产物
   → needs_harness：executor LLM 润色 → notify（决策链：任务指定>默认>优先级）
 ```
 
-## 4. 存储（MySQL 24 表，双引擎）
+每个新 run 的 `manifest.json` 保存不可变 `strategy_snapshot`、`strategy_hash`、
+`task_definition_hash` 与 `config_hash`。重复恢复只能提交相同内容；历史策略可通过
+`GET /api/automations/runs/{run_id}/strategy` 由本人审计。旧 run 没有快照时明确返回 404，
+不使用当前任务定义伪造历史状态。
 
-生产默认 **阿里云 RDS MySQL 8.0.28**，库名 `myfund`。DDL 权威源：`app/schema_mysql.py`（`MYSQL_TABLES` 24 张）。迁移前曾用本机 SQLite `data/myfund.db`（约 25 表口径含演进中的占位表）；现统一 24 表，SQLite 仅作回滚。
+## 4. 存储（MySQL 33 表，双引擎）
+
+生产默认 **阿里云 RDS MySQL 8.0.28**，库名 `myfund`。DDL 权威源：`app/schema_mysql.py`（`MYSQL_TABLES` 33 张，含应用配置/审计表）。迁移前曾用本机 SQLite；现 SQLite 仅作回滚和隔离测试。
 
 | 域 | 表 |
 |----|----|
@@ -113,6 +122,8 @@ POST /api/chat → job（status running）→ 进程内 run_agent(role=invest, m
 | 基金 | `fund_nav_cache` / `fund_estimate_cache` / `fund_estimate_error` / `gold_close_cache` |
 | 聊天 | `chat_session` / `chat_message` |
 | 自动化 | `automation_task` / `automation_run` / `automation_confirm` / `task_template` |
+| 投资组合 | `portfolio` / `portfolio_snapshot` |
+| 策略与评估 | `strategy` / `strategy_revision` / `strategy_binding` / `strategy_evaluation` |
 | 通知 | `notification_channel` / `notification_binding` / `notification_outbox` / `message_channel` |
 | 积分 / 模型 | `user_point_account` / `user_point_transaction` / `model` |
 
@@ -127,7 +138,7 @@ POST /api/chat → job（status running）→ 进程内 run_agent(role=invest, m
 | `mysql`（默认） | 连接池 + `adapt_sql()` 运行时翻译 + `schema_mysql.py` 建表 |
 | `sqlite`（回滚） | `sqlite3.connect(DB_PATH)`，WAL / `busy_timeout=5000` / `foreign_keys=ON` |
 
-`adapt_sql()` 翻译要点：`?` → `%s`、字面量 `%` 转义（避免 `LIKE '%x%'` 被当成占位符）、`AUTOINCREMENT` → `AUTO_INCREMENT`、`datetime('now')` → `NOW()`、`INSERT OR IGNORE` / `ON CONFLICT` → `INSERT IGNORE` / `ON DUPLICATE KEY`、`||` → `CONCAT`、`PRAGMA table_info` → `information_schema.columns`、保留字反引号、死锁 1213 最多重试 2 次。连接层再叠 `sql_mode` 附加 `ANSI_QUOTES,PIPES_AS_CONCAT`。
+`adapt_sql()` 翻译要点：`?` → `%s`、字面量 `%` 转义（避免 `LIKE '%x%'` 被当成占位符）、`AUTOINCREMENT` → `AUTO_INCREMENT`、`datetime('now')` → `NOW()`、`INSERT OR IGNORE` / `ON CONFLICT` → `INSERT IGNORE` / `ON DUPLICATE KEY`、`||` → `CONCAT`、`PRAGMA table_info` → `information_schema.columns`、保留字反引号。InnoDB 死锁会使整笔事务失效，连接层不会只重试失败语句；需要重试的业务事务必须在事务边界外整体重放。
 
 ### 4.2 连接配置（键名，无明文）
 
@@ -156,7 +167,8 @@ POST /api/chat → job（status running）→ 进程内 run_agent(role=invest, m
 
 - **JWT 认证**：HS256，7 天；密钥来自 `.env`（64 字节）；401 → 前端清会话跳 `/login?expired=1`
 - **数据面隔离**：任务脚本仅 tasksdk（fin-data + iFund 白名单端点），禁裸网络/写文件
-- **产物访问**：`/api/artifacts` 归属校验 + realpath 防穿越 + 256KB 上限
+- **产物访问**：`/api/artifacts` 归属校验 + realpath 防穿越/符号链接逃逸 + 256KB 上限；签名 URL 绑定 avatar/artifact 用途，JWT 不进入 query string
+- **运行审计**：策略、执行定义和运行配置递归脱敏后冻结并计算哈希，历史 run 不被当前配置覆盖
 - **代理层**：`_proxy_get` 上游失败 502（搜索等硬依赖）；`_soft_get` 软失败降级（估算/行情）
 - **估算容错**：`estimate()` 全异常兜底返回 empty_estimate，不 500
 - **限流防护**：52w 1h TTL、行情 45s 过期、Tushare 走 mirror/LRU（见 ops 文档 §4）
@@ -228,7 +240,7 @@ MYFUND_TEST_REMOTE=1 ./run_tests.sh     # 走 .env 的 RDS + 库名 myfund_test
 | `\|\|` 拼接失败 | SQLite 字符串 `\|\|` ≠ MySQL（即便开了 `PIPES_AS_CONCAT`，字面量与标识符仍要稳） | `adapt_sql` 把 `\|\|` 改成 `CONCAT(...)` |
 | `?` vs `%s` | pymysql 用 `%s`；`LIKE '%stats%'` 的 `%` 会被当成占位符 | 先 `%` → `%%`，再 `?` → `%s` |
 | lastrowid 指到已删行 / 401 | 连接级 `insert_id()` 是 session 残留（TRUNCATE / INSERT IGNORE 后仍可能非 0） | 只用**本次 cursor** 的 `lastrowid` |
-| 死锁 1213 | InnoDB 事务交叉 | `_run` 遇 1213 rollback 后指数退避，最多 3 次 |
+| 死锁 1213 | InnoDB 事务交叉；死锁后整笔事务已回滚 | 连接层不重试单条语句；由业务服务在完整事务边界外整体重放，并保证幂等 |
 | 远程全量极慢 | RDS RTT ~144ms/查询 | 日常走本机 MariaDB；远程仅最终兼容 |
 
 数据迁移脚本：`scripts/migrate_sqlite_to_mysql.py`（时间字段按 UTC+8h 校正）。存量 `data/myfund.db` 迁移后改名为 `.bak`，不删除。

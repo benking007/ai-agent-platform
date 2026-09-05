@@ -175,6 +175,14 @@ def reset_started(task_id: int) -> None:
         _started.pop(int(task_id), None)
 
 
+def _run_build_thread(task_id: int) -> None:
+    """线程入口：无论成功、失败或提前返回，都释放进程内去重状态。"""
+    try:
+        run_build(task_id)
+    finally:
+        reset_started(task_id)
+
+
 def run_build(task_id: int) -> None:
     """同步构建一条 building 任务；task_type 只影响默认建议，不影响可构建性。"""
     tid = int(task_id)
@@ -261,7 +269,12 @@ def submit_build(task_id: int) -> bool:
             return False
         _started[tid] = now
     _stamp_build_started(tid, now)
-    threading.Thread(target=run_build, args=(tid,), daemon=True).start()
+    threading.Thread(
+        target=_run_build_thread,
+        args=(tid,),
+        name=f"myfund-build-{tid}",
+        daemon=True,
+    ).start()
     return True
 
 

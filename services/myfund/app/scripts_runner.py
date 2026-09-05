@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -17,9 +18,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -39,11 +42,13 @@ from .run_workspace import (
     build_run_injection,
     create_run_workspace,
     import_input_file,
-    record_report_quality,
     record_judge_result,
+    record_report_quality,
     record_stage_output,
     write_run_report,
 )
+from .strategy_contract import build_strategy_snapshot
+from .strategy_platform import portfolio_snapshot_for_run
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +56,8 @@ logger = logging.getLogger(__name__)
 # 与 model 表 timeout_sec（300）对齐，避免任务级 60s 旧默认截断长报告管线。
 DEFAULT_TIMEOUT_SEC = 300
 DEFAULT_RETRY = 1
+EXECUTION_PACKAGE_MAX_FILES = 256
+EXECUTION_PACKAGE_MAX_BYTES = 16 * 1024 * 1024
 FALLBACK_QUOTE_TIMEOUT_SEC = 8
 # 数据阶段：脚本名含这些关键词则允许行情备用源降级
 _DATA_STAGE_KEYWORDS = ("fetch", "quote", "market", "data", "snapshot")
@@ -59,6 +66,7 @@ _QT_LINE_RE = re.compile(r'v_([^=\s]+)="([^"]*)"')
 # task.json args.env 不得覆盖解释器/动态链接搜索路径。
 _BLOCKED_SCRIPT_ENV = frozenset(
     {
+        "PATH",
         "PYTHONPATH",
         "PYTHONHOME",
         "LD_PRELOAD",
@@ -67,6 +75,34 @@ _BLOCKED_SCRIPT_ENV = frozenset(
         "DYLD_INSERT_LIBRARIES",
         "DYLD_LIBRARY_PATH",
         "DYLD_FRAMEWORK_PATH",
+    }
+)
+
+# 任务包中的脚本可能由模型生成。子进程默认继承整个服务环境会把 JWT、数据库
+# 密码和模型供应商密钥一并暴露给脚本。这里只保留运行与访问既定数据服务所需的
+# 最小集合；任务运行期参数仍通过 args.env 显式注入。
+_INHERITED_SCRIPT_ENV = frozenset(
+    {
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "TMPDIR",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "MYFUND_FIN_DATA_BASE",
+        "FIN_DATA_BASE_URL",
+        "MYFUND_IFUND_BASE",
+        # iFund 的任务专用凭证是脚本调用该数据服务所必需的；其它服务密钥不继承。
+        "MYFUND_IFUND_TOKEN",
     }
 )
 
@@ -132,10 +168,20 @@ def _sanitize_script_env(extra_env: dict[str, str]) -> dict[str, str]:
     }
 
 
+def _script_base_env(source: Mapping[str, str]) -> dict[str, str]:
+    """从服务环境构造任务脚本最小环境，避免无关凭证随子进程泄漏。"""
+    return {
+        key: str(source[key])
+        for key in _INHERITED_SCRIPT_ENV
+        if key in source and source[key] is not None
+    }
+
+
 def _agent_stage_context(
     run_root: str | Path,
     task_id: Any,
     run_id: Any = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """为 executor + 可选 distill 建立一个共享的 Agent 阶段硬 deadline。"""
     from .automation_runner import automation_config_snapshot
@@ -146,7 +192,7 @@ def _agent_stage_context(
     context = {
         "_run_workspace": str(run_root),
         "_automation_deadline_monotonic": time.monotonic() + wall_sec,
-        "_cancel_event": threading.Event(),
+        "_cancel_event": cancel_event or threading.Event(),
         "task_id": task_id,
     }
     if run_id is not None:
@@ -372,6 +418,119 @@ def task_definition_for_run(task_id: Any, task: dict, pkg: dict | None) -> dict:
     return definition
 
 
+def execution_asset_manifest(pkg: dict | None) -> list[dict[str, Any]]:
+    """Hash executable package files so a run identifies the code it used."""
+    if not isinstance(pkg, dict) or not str(pkg.get("_dir") or "").strip():
+        return []
+    package_root = Path(str(pkg["_dir"])).expanduser().resolve()
+    scripts_root = (package_root / "scripts").resolve()
+    if not scripts_root.is_dir():
+        return []
+    assets: list[dict[str, Any]] = []
+    for path in sorted(scripts_root.rglob("*.py")):
+        if (
+            len(assets) >= EXECUTION_PACKAGE_MAX_FILES
+            or not path.is_file()
+            or path.is_symlink()
+        ):
+            continue
+        resolved = path.resolve()
+        try:
+            relative = resolved.relative_to(package_root)
+        except ValueError:
+            continue
+        digest = hashlib.sha256()
+        with resolved.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        assets.append(
+            {
+                "path": relative.as_posix(),
+                "sha256": digest.hexdigest(),
+                "size": resolved.stat().st_size,
+            }
+        )
+    return assets
+
+
+def freeze_execution_package(pkg: dict | None, run_root: str | Path) -> dict:
+    """Copy executable scripts into the run before hashing and executing them."""
+    package = dict(pkg or {})
+    if not str(package.get("_dir") or "").strip():
+        return package
+    source_root = Path(str(package["_dir"])).expanduser().resolve()
+    source_scripts = (source_root / "scripts").resolve()
+    if not source_scripts.is_dir():
+        return package
+
+    inputs_root = Path(run_root).expanduser().resolve() / "inputs"
+    inputs_root.mkdir(parents=True, exist_ok=True)
+    frozen_root = inputs_root / "execution_package"
+    if not frozen_root.is_dir():
+        staging = Path(
+            tempfile.mkdtemp(prefix=".execution-package-", dir=str(inputs_root))
+        )
+        try:
+            staging_scripts = staging / "scripts"
+            total_bytes = 0
+            file_count = 0
+            for source in sorted(source_scripts.rglob("*.py")):
+                if source.is_symlink():
+                    raise ValueError("任务脚本包不允许包含符号链接")
+                if not source.is_file():
+                    continue
+                file_count += 1
+                total_bytes += source.stat().st_size
+                if file_count > EXECUTION_PACKAGE_MAX_FILES:
+                    raise ValueError("任务脚本包文件数量超过限制")
+                if total_bytes > EXECUTION_PACKAGE_MAX_BYTES:
+                    raise ValueError("任务脚本包体积超过限制")
+                relative = source.resolve().relative_to(source_scripts)
+                target = staging_scripts / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+            raw_pipeline = package.get("pipeline")
+            required_scripts = list(raw_pipeline) if isinstance(raw_pipeline, list) else []
+            judge = package.get("judge")
+            if isinstance(judge, str) and judge.strip():
+                required_scripts.append(judge)
+            elif isinstance(judge, dict):
+                required_scripts.append(judge.get("script") or judge.get("stage"))
+            for raw_name in required_scripts:
+                name = Path(str(raw_name or "")).name
+                if not name or name in {".", ".."}:
+                    continue
+                target = staging_scripts / name
+                if target.is_file():
+                    continue
+                fallback = template_scripts_dir() / name
+                if not fallback.is_file() or fallback.is_symlink():
+                    continue
+                file_count += 1
+                total_bytes += fallback.stat().st_size
+                if file_count > EXECUTION_PACKAGE_MAX_FILES:
+                    raise ValueError("任务脚本包文件数量超过限制")
+                if total_bytes > EXECUTION_PACKAGE_MAX_BYTES:
+                    raise ValueError("任务脚本包体积超过限制")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(fallback, target)
+            try:
+                os.replace(staging, frozen_root)
+                staging = None
+            except OSError:
+                # Another recovery path may have atomically installed the same
+                # run-local package first.  The manifest comparison below will
+                # still reject a mismatched task definition.
+                if not frozen_root.is_dir():
+                    raise
+        finally:
+            if staging is not None and staging.exists():
+                shutil.rmtree(staging)
+    package["_dir"] = str(frozen_root)
+    package["_frozen_execution_package"] = True
+    return package
+
+
 def notify_enabled(task: dict | None, pkg: dict | None) -> bool:
     """任务显式配置（DB params / task.notify / 真实任务包）优先。
 
@@ -407,6 +566,8 @@ def resolve_script(pkg: dict, stage: str) -> Path:
     pkg_dir = Path(str(pkg.get("_dir") or tasks_root() / str(pkg.get("_id") or "")))
     cand = pkg_dir / "scripts" / name
     if cand.is_file():
+        return cand
+    if pkg.get("_frozen_execution_package"):
         return cand
     tmpl = template_scripts_dir() / name
     if tmpl.is_file():
@@ -460,7 +621,7 @@ def _script_argv(script_path: str, args: Any) -> tuple[list[str], int, int, dict
 def run_script(script_path, args) -> dict:
     """subprocess 跑脚本；成功返回 {ok, data}，失败返回 {ok: False, error}。"""
     argv, timeout_sec, retry, extra_env = _script_argv(script_path, args)
-    env = os.environ.copy()
+    env = _script_base_env(os.environ)
     env.update(_sanitize_script_env(extra_env))
     service = str(config.SERVICE_DIR)
     app_dir = str(config.SERVICE_DIR / "app")
@@ -1239,6 +1400,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     user_id: Optional[int] = None,
     run_id: Optional[int] = None,
     started: Optional[datetime] = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """统一管线：task definition → pipeline → judge → Task Agent → final gate。
 
@@ -1252,13 +1414,13 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         _insert_run,
         _is_valid_report,
         _load_task,
+        _notify_run_result,
         _now_local,
         _now_text,
-        _notify_run_result,
         _strip_leading_process_text,
         _summarize_error,
-        automation_config_snapshot,
         automation_artifact_stem,
+        automation_config_snapshot,
         charge_automation_run,
         compose_final_prompt,
         invoke_agent,
@@ -1272,7 +1434,6 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     output_path = None
     output_name = None
     error = None
-    status = "failed"
     charge_result = None
     charge_prompt = ""
     charge_answer = ""
@@ -1289,6 +1450,10 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     obs_final_action: Optional[str] = None
     run_root: Optional[Path] = None
     notify_allowed = True
+
+    def _raise_if_cancelled() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError("automation cancelled by service shutdown")
 
     def _absorb_obs(result: Optional[dict]) -> None:
         nonlocal obs_fetch_calls, obs_final_action
@@ -1378,6 +1543,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     if task is None:
         error = "任务不存在"
         return _finish("failed", error, notify=False)
+    _raise_if_cancelled()
 
     from .automation_policy import judge_timeout_for_emit, resolve_spectrum
 
@@ -1402,12 +1568,23 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     # v2 不再依赖已废止的顶层 emit，但确定性 compute/judge stage 继续沿用
     # silent_if_miss 的 30s 判定预算；该预算绝不传给 Task Agent。
     judge_stage_timeout = judge_timeout_for_emit(obs_spectrum.get("emit")) or 30.0
+    from .run_workspace import run_workspace_path
+
+    pkg = freeze_execution_package(
+        pkg, run_workspace_path(uid, task_id, current_run_id)
+    )
     run_root = create_run_workspace(
         uid,
         task_id,
         current_run_id,
         task_definition=pkg,
         config_snapshot=automation_config_snapshot(),
+        strategy_snapshot=build_strategy_snapshot(
+            task,
+            pkg,
+            execution_assets=execution_asset_manifest(pkg),
+            portfolio_snapshot=portfolio_snapshot_for_run(current_run_id, uid),
+        ),
     )
     pkg_dir = str(pkg.get("_dir") or "")
     # timeout 统一执行侧 DEFAULT_TIMEOUT_SEC（300），不读构建物 pkg.timeout_sec
@@ -1616,6 +1793,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             logger.debug("legacy snapshot prefetch/import skipped", exc_info=True)
 
     for index, stage in enumerate(pipeline, 1):
+        _raise_if_cancelled()
         script_path = resolve_script(pkg, str(stage))
         result = run_script(
             str(script_path),
@@ -1640,6 +1818,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 },
             },
         )
+        _raise_if_cancelled()
         try:
             record_stage_output(
                 run_root,
@@ -1739,6 +1918,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             ).strip()
         judge_path = resolve_script(pkg, judge_stage) if judge_stage else None
         if judge_path is not None and judge_path.is_file():
+            _raise_if_cancelled()
             judge_executed = True
             judge_exec = run_script(
                 str(judge_path),
@@ -1760,6 +1940,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                     },
                 },
             )
+            _raise_if_cancelled()
             record_stage_output(
                 run_root,
                 index=len(pipeline) + 1,
@@ -1826,7 +2007,10 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         prompt = f"{prompt}\n\n{extra}"
     prompt = f"{prompt}\n\n{build_run_injection(run_root)}"
     role = str(pkg.get("harness_role") or "executor")
-    agent_context = _agent_stage_context(run_root, task_id, current_run_id)
+    _raise_if_cancelled()
+    agent_context = _agent_stage_context(
+        run_root, task_id, current_run_id, cancel_event=cancel_event
+    )
     allowlist = _executor_allowlist(pkg, task)
     from .automation_orchestrator import run_orchestrated_agent_phase
 
@@ -1842,6 +2026,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         role=role,
         tools_allowlist=allowlist,
     )
+    _raise_if_cancelled()
     if fallback_warning:
         run_warning = (
             f"{run_warning}；{fallback_warning}" if run_warning else fallback_warning
