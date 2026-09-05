@@ -276,6 +276,40 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(payload["fq_applied"])
         self.assertEqual(payload["rows"], rows)
 
+    async def test_long_kline_local_data_uses_structured_compact(self):
+        rows = [
+            {
+                "trade_date": str(20260101 + index),
+                "open": index + 0.5,
+                "high": index + 1.5,
+                "low": index + 0.25,
+                "close": index + 1.0,
+                "vol": (index + 1) * 1000,
+                "padding": "长字段" * 80,
+            }
+            for index in range(120)
+        ]
+        with patch.object(
+            at,
+            "_fin_get",
+            new=AsyncMock(return_value={"complete": True, "rows": rows}),
+        ):
+            text = await invoke_tool(
+                "kline_a_daily",
+                {
+                    "symbol": "600570",
+                    "start_date": "2026-01-01",
+                    "end_date": "2026-05-01",
+                },
+            )
+
+        payload = json.loads(text)
+        self.assertEqual(payload["schema"], "kline_compact/v1")
+        self.assertEqual(payload["symbol"], "600570")
+        self.assertEqual(payload["source_row_count"], 120)
+        self.assertEqual(payload["moving_averages"]["ma20"], 110.5)
+        self.assertNotIn("已截断", text)
+
     async def test_coarse_kline_periods_return_explicit_daily_resolution(self):
         rows = [{"trade_date": "2026-08-31", "close": 12.3}]
         for requested_period in ("1w", "1mon", "1q", "1y"):

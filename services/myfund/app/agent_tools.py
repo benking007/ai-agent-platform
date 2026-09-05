@@ -741,6 +741,13 @@ async def _kline_daily(args: dict, *, market: str) -> str:
             }
             if isinstance(local_data, dict):
                 payload = {**local_data, **payload}
+            compact = _compact_kline_response(
+                local_path,
+                payload,
+                {"symbol": symbol, "start_date": start, "end_date": end},
+            )
+            if compact is not None:
+                return compact
             return compact_json(payload, max_rows=limit_raw)
     return compact_json(
         {
