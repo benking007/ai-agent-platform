@@ -13,6 +13,7 @@ import logging
 import re
 import time
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
 from .agent_prompts import CREATOR_SYSTEM_PROMPT
@@ -558,6 +559,7 @@ def _normalize_task_draft(
             deduped.append(item)
     draft["unresolved"] = deduped[:128]
     _ensure_news_dimension_floor(draft)
+    _ensure_news_freshness_contract(draft)
     return draft
 
 
@@ -686,6 +688,15 @@ _CONSENSUS_FORECAST_RE = re.compile(
     r"机构一致预期|一致预期|EPS|每股收益|目标价|评级|盈利预测",
     re.IGNORECASE,
 )
+NEWS_FRESHNESS_COMPLETION_CRITERION = (
+    "当日无相关新闻时必须明确写‘当日无’，并列出搜索关键词、来源与时间窗；"
+    "不得用运行日前一日及更早的旧闻充当当日事实或当日结论"
+)
+NEWS_FRESHNESS_DATA_REQUIREMENT = (
+    "核验运行日当日新闻（时间窗：当日 00:00 至运行时刻，按任务时区）；"
+    "逐项记录搜索关键词、来源、发布时间与搜索时间窗"
+)
+RUN_CONTEXT_HEADING = "### 本次运行上下文"
 
 
 def _is_news_topic(objective: str) -> bool:
@@ -753,6 +764,32 @@ def _ensure_news_dimension_floor(draft: dict[str, Any]) -> None:
             for item in draft.get("unresolved") or []
             if item.get("field") != "dimensions.required"
         ]
+
+
+def _ensure_news_freshness_contract(draft: dict[str, Any]) -> None:
+    """Make current-day evidence semantics deterministic for every news draft."""
+    objective = str(_value(draft.get("objective")) or "").strip()
+    if not _is_news_topic(objective):
+        return
+    criteria = draft.get("completion_criteria")
+    if not isinstance(criteria, list):
+        criteria = []
+        draft["completion_criteria"] = criteria
+    criterion_text = "\n".join(_text_values(criteria))
+    if not all(marker in criterion_text for marker in ("当日无", "搜索", "旧闻")):
+        criteria.append(
+            _sourced(NEWS_FRESHNESS_COMPLETION_CRITERION, "system_default", 1.0)
+        )
+
+    requirements = draft.get("data_requirements")
+    if not isinstance(requirements, list):
+        requirements = []
+        draft["data_requirements"] = requirements
+    requirement_text = "\n".join(_text_values(requirements))
+    if not all(marker in requirement_text for marker in ("运行日", "时间窗", "来源")):
+        requirements.append(
+            _sourced(NEWS_FRESHNESS_DATA_REQUIREMENT, "system_default", 1.0)
+        )
 
 
 def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
@@ -1106,10 +1143,14 @@ def _reporting_markdown(
 
 
 def compile_task_prompt(
-    draft: Mapping[str, Any], req: Mapping[str, Any] | None = None
+    draft: Mapping[str, Any],
+    req: Mapping[str, Any] | None = None,
+    *,
+    run_context: Mapping[str, Any] | None = None,
 ) -> str:
     """Compile machine metadata into the two agent-facing Markdown layers."""
-    payload = dict(draft or {})
+    payload = deepcopy(dict(draft or {}))
+    _ensure_news_freshness_contract(payload)
     objective = str(_value(payload.get("objective"), "") or "").strip()
     scope = payload.get("scope") if isinstance(payload.get("scope"), Mapping) else {}
     universe = (
@@ -1138,6 +1179,13 @@ def compile_task_prompt(
         for key in ("type", "value", "timezone")
     ]
     schedule_text = " / ".join(item for item in schedule_bits if item)
+    runtime = dict(run_context or {})
+    runtime_timezone = str(
+        runtime.get("timezone") or schedule_bits[2] or "Asia/Shanghai"
+    ).strip()
+    run_date = str(runtime.get("run_date") or "{{run_date}}").strip()
+    window_start = str(runtime.get("window_start") or "{{window_start}}").strip()
+    window_end = str(runtime.get("window_end") or "{{window_end}}").strip()
 
     lines = ["## 执行指引", ""]
     lines.append(f"- **目标**：{objective or '目标尚未明确；仅执行可确认部分。'}")
@@ -1152,6 +1200,16 @@ def compile_task_prompt(
         lines.append("- **对象/标的**：" + universe_text)
     if schedule_text:
         lines.append("- **运行语境**：" + schedule_text)
+    lines.extend(
+        [
+            "",
+            RUN_CONTEXT_HEADING,
+            "",
+            f"- **运行日**：{run_date}（{runtime_timezone}）",
+            f"- **证据时间窗**：{window_start} 至 {window_end}",
+            "- 相对时间词（当日、昨日、最近）只按本次运行上下文解释，不沿用构建日。",
+        ]
+    )
     if parameters:
         lines.append("- **参数**：" + "；".join(parameters))
     if thresholds:
@@ -1175,6 +1233,7 @@ def compile_task_prompt(
             "",
             "- 不编造数据、证据、事件或结论，不把工具/接口失败写成业务事实。",
             "- 部分数据可用时继续完成可确认部分，并明确适用边界；全部取数失败时如实说明原因。",
+            "- 陈旧数据不得写成当日事实；若当日新闻为空，必须明确写‘当日无’并给出搜索依据。",
             "- 不向用户反问，不创建或修改任务，不输出 ask_user/proposal JSON。",
             "",
             "## 汇报指引",
@@ -1183,6 +1242,35 @@ def compile_task_prompt(
         ]
     )
     return "\n".join(lines).strip()
+
+
+def bind_task_run_context(prompt: str, run_context: Mapping[str, Any] | None) -> str:
+    """Bind one run's date/window into compiled or legacy task Markdown."""
+    context = dict(run_context or {})
+    timezone_name = str(context.get("timezone") or "Asia/Shanghai").strip()
+    values = {
+        "{{run_date}}": str(context.get("run_date") or "未提供").strip(),
+        "{{window_start}}": str(context.get("window_start") or "未提供").strip(),
+        "{{window_end}}": str(context.get("window_end") or "未提供").strip(),
+    }
+    rendered = str(prompt or "")
+    for marker, value in values.items():
+        rendered = rendered.replace(marker, value)
+    if RUN_CONTEXT_HEADING not in rendered:
+        block = "\n".join(
+            [
+                RUN_CONTEXT_HEADING,
+                "",
+                f"- **运行日**：{values['{{run_date}}']}（{timezone_name}）",
+                (
+                    "- **证据时间窗**："
+                    f"{values['{{window_start}}']} 至 {values['{{window_end}}']}"
+                ),
+                "- 相对时间词（当日、昨日、最近）只按本次运行上下文解释，不沿用构建日。",
+            ]
+        )
+        rendered = f"{rendered.rstrip()}\n\n{block}"
+    return rendered.strip()
 
 
 def wrap_agent_prompt_markdown(text: str, req: Mapping[str, Any] | None = None) -> str:

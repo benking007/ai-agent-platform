@@ -26,6 +26,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import config
 from .artifacts import write_artifact  # 兼容旧测试/外部 patch；统一管线不再调用
@@ -198,6 +199,35 @@ def _agent_stage_context(
     if run_id is not None:
         context["run_id"] = run_id
     return context
+
+
+def build_run_context(
+    task: Mapping[str, Any], pkg: Mapping[str, Any], started: datetime
+) -> dict[str, str]:
+    """Materialize the per-run date and current-day evidence window."""
+    template = pkg.get("run_context")
+    template = dict(template) if isinstance(template, Mapping) else {}
+    timezone_name = str(
+        template.get("timezone") or task.get("timezone") or "Asia/Shanghai"
+    ).strip()
+    try:
+        timezone_value = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        timezone_name = "Asia/Shanghai"
+        timezone_value = ZoneInfo(timezone_name)
+    localized = (
+        started.replace(tzinfo=timezone_value)
+        if started.tzinfo is None
+        else started.astimezone(timezone_value)
+    )
+    window_start = localized.replace(hour=0, minute=0, second=0, microsecond=0)
+    return {
+        "binding": "materialized",
+        "timezone": timezone_name,
+        "run_date": localized.date().isoformat(),
+        "window_start": window_start.isoformat(timespec="seconds"),
+        "window_end": localized.isoformat(timespec="seconds"),
+    }
 
 
 def _validate_or_distill_report(
@@ -1581,6 +1611,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             task_name=task_name,
         )
     pkg = task_definition_for_run(task_id, task, load_task_package(task_id))
+    pkg["run_context"] = build_run_context(task, pkg, started)
     notify_allowed = notify_enabled(task, pkg)
     obs_spectrum = resolve_spectrum(pkg, task)
     # v2 不再依赖已废止的顶层 emit，但确定性 compute/judge stage 继续沿用
@@ -2019,7 +2050,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     if not judge_result["continue"]:
         return _finish(SILENT_STATUS, None, notify=False, warn=run_warning)
 
-    prompt = compose_final_prompt(task)
+    prompt = compose_final_prompt(task, run_context=pkg.get("run_context"))
     extra = (extra_prompt or "").strip()
     if extra:
         prompt = f"{prompt}\n\n{extra}"

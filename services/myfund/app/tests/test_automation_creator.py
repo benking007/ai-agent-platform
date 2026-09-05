@@ -228,6 +228,13 @@ class AssembleAndExtractTests(unittest.TestCase):
 
         self.assertGreaterEqual(len(questions), 2)
         self.assertTrue(any("行情" in item for item in questions))
+        criteria = "\n".join(item["value"] for item in parsed["completion_criteria"])
+        requirements = "\n".join(item["value"] for item in parsed["data_requirements"])
+        self.assertIn("当日无", criteria)
+        self.assertIn("不得用运行日前一日", criteria)
+        self.assertIn("运行日当日新闻", requirements)
+        self.assertIn("时间窗", requirements)
+        self.assertIn("搜索关键词", requirements)
 
 
 class GenerateTaskPromptTests(unittest.TestCase):
@@ -428,6 +435,31 @@ class GenerateTaskPromptTests(unittest.TestCase):
         self.assertIn("据 X 公告/数据", prompt)
         self.assertIn("没有固定四段骨架", prompt)
         self.assertNotIn("关键结论标明", prompt)
+
+    def test_compile_task_prompt_binds_explicit_run_context(self):
+        draft = fallback_task_draft(
+            {
+                "name": "金银新闻",
+                "description": "收集第一手关于金银的新闻",
+                "schedule_type": "daily",
+                "schedule_value": "18:00",
+            }
+        )
+
+        prompt = compile_task_prompt(
+            draft,
+            run_context={
+                "timezone": "Asia/Shanghai",
+                "run_date": "2026-09-05",
+                "window_start": "2026-09-05T00:00:00+08:00",
+                "window_end": "2026-09-05T18:00:00+08:00",
+            },
+        )
+
+        self.assertIn("### 本次运行上下文", prompt)
+        self.assertIn("2026-09-05T00:00:00+08:00", prompt)
+        self.assertIn("陈旧数据不得写成当日事实", prompt)
+        self.assertNotIn("{{run_date}}", prompt)
 
 
 class GenerateApiUsesCreatorTests(unittest.TestCase):

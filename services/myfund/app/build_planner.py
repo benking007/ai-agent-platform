@@ -300,6 +300,13 @@ def _plan_task_package(
             "task_type": task_type,
             "prompt_format": "markdown",
             "agent_prompt_markdown": str(task.get("prompt") or "").strip(),
+            "run_context": {
+                "binding": "per_run",
+                "timezone": str(task.get("timezone") or "Asia/Shanghai"),
+                "run_date": "{{run_date}}",
+                "window_start": "{{window_start}}",
+                "window_end": "{{window_end}}",
+            },
             "pipeline": list(spec["pipeline"]),
             "data_plan": data_plan,
             "judge": spec.get("judge"),

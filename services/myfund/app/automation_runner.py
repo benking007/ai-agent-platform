@@ -14,6 +14,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Mapping
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime, timedelta
@@ -1720,14 +1721,16 @@ def _executor_data_hint(*, has_snapshot: bool, fetch: str = "") -> str:
 EXECUTOR_DATA_HINT = _executor_data_hint(has_snapshot=False)
 
 
-def compose_final_prompt(task: dict) -> str:
+def compose_final_prompt(
+    task: dict, *, run_context: Mapping[str, object] | None = None
+) -> str:
     """Return a two-layer Markdown prompt, wrapping legacy stored text lazily."""
     from .automation import render_task_prompt
-    from .automation_creator import wrap_agent_prompt_markdown
+    from .automation_creator import bind_task_run_context, wrap_agent_prompt_markdown
 
     stored = (task.get("prompt") or "").strip()
     if stored:
-        return wrap_agent_prompt_markdown(
+        compiled = wrap_agent_prompt_markdown(
             render_task_prompt(
                 task.get("task_type") or "",
                 name=task.get("name") or "",
@@ -1737,7 +1740,10 @@ def compose_final_prompt(task: dict) -> str:
             ),
             task,
         )
-    return wrap_agent_prompt_markdown(
+        return (
+            bind_task_run_context(compiled, run_context) if run_context else compiled
+        )
+    compiled = wrap_agent_prompt_markdown(
         render_task_prompt(
             task.get("task_type") or "",
             name=task.get("name") or "",
@@ -1746,6 +1752,7 @@ def compose_final_prompt(task: dict) -> str:
         ),
         task,
     )
+    return bind_task_run_context(compiled, run_context) if run_context else compiled
 
 
 def _symbols_of(task: dict) -> list[str]:

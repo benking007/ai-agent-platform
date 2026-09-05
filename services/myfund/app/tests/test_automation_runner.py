@@ -287,6 +287,26 @@ class RenderPromptTests(unittest.TestCase):
         self.assertIn("用交易员口吻", text)
         self.assertIn("没有固定四段骨架", text)
 
+    def test_runtime_context_is_bound_for_legacy_prompt(self):
+        text = compose_final_prompt(
+            {
+                "name": "金银新闻",
+                "description": "收集第一手金银新闻",
+                "task_type": "CUSTOM",
+                "symbols": [],
+                "prompt": "## 执行指引\n\n- **目标**：收集第一手金银新闻",
+            },
+            run_context={
+                "timezone": "Asia/Shanghai",
+                "run_date": "2026-09-05",
+                "window_start": "2026-09-05T00:00:00+08:00",
+                "window_end": "2026-09-05T18:00:00+08:00",
+            },
+        )
+
+        self.assertIn("### 本次运行上下文", text)
+        self.assertIn("2026-09-05T18:00:00+08:00", text)
+
 
 class DistillArtifactTests(unittest.TestCase):
     def test_report_gate_rejects_process_and_requires_harness_structure(self):

@@ -147,6 +147,8 @@ class PlanTaskPackageTests(unittest.TestCase):
             "templates/task_scripts/fetch_quote.py",
         )
         self.assertEqual(pkg["classification"]["type"], "W3_CONDITION")
+        self.assertEqual(pkg["run_context"]["binding"], "per_run")
+        self.assertEqual(pkg["run_context"]["run_date"], "{{run_date}}")
         # timeout 统一执行侧配置，不固化进构建物
         self.assertNotIn("timeout_sec", pkg)
         self.assertEqual(pkg["retry"], 1)

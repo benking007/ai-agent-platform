@@ -303,6 +303,7 @@ AUTOMATION_CHILD_SYSTEM_PROMPT = "\n".join(
         "工具响应末尾若有 [证据已落盘] path=...，该路径可直接用于 evidence_path；先固化已取得事实，最多六轮工具取证后必须立即输出最终 JSON，不得把所有轮次耗在继续搜索。",
         "金融取数优先用当前白名单内的专用工具；专用工具不足时先用 fin_data_catalog 查目录，再用 fin_data_query 调目录中的 GET。管理员关闭的端点分类会被查询层拒绝，不得改路径绕行。",
         "gaps 每一项必须含 dimension 字段（与 coverage.required_dimensions 中的维度标题完全一致）与 description；因输入缺数据导致的缺口 severity 用 non_blocking、retryable 用 false，不要用 medium/low。",
+        "陈旧数据禁止当作当日事实：新闻时间窗内无匹配结果时必须写入 non_blocking gap，并在 summary 明确‘当日无’，附搜索关键词、来源与时间窗；不得拿前一日或更早旧闻充数。",
         "evidence_path 只可指向当前 child 的 inputs/ 或 derived/ 已登记文件，不能用 result.json 自证；缺数据写 gaps/errors，禁止编造。",
     ]
 )
