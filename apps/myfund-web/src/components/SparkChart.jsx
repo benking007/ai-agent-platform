@@ -1,6 +1,6 @@
 /**
  * 轻量 SVG 图表：折线 / K 线，不引入第三方依赖。
- * 传入 symbol 时异步拉 /api/kline；失败回退示例序列并标注「示例数据」。
+ * 传入 symbol 时异步拉 /api/kline；不可用时只显示显式传入的序列或降级说明。
  * series: [{ o, h, l, c }] 或 number[]
  */
 import { useEffect, useState } from 'react';
@@ -47,6 +47,7 @@ export default function SparkChart({
   const [bars, setBars] = useState(() => toOHLC(series));
   const [sample, setSample] = useState(!symbol);
   const [loading, setLoading] = useState(!!symbol);
+  const [unavailableNote, setUnavailableNote] = useState('');
 
   useEffect(() => {
     if (!symbol) {
@@ -54,6 +55,7 @@ export default function SparkChart({
       setBars(fallback);
       setSample(true);
       setLoading(false);
+      setUnavailableNote('');
       return undefined;
     }
     let cancelled = false;
@@ -66,15 +68,18 @@ export default function SparkChart({
         if (items.length) {
           setBars(items);
           setSample(false);
+          setUnavailableNote('');
         } else {
-          setBars(toOHLC(series.length ? series : makeSampleSeries()));
-          setSample(true);
+          setBars(toOHLC(series));
+          setSample(false);
+          setUnavailableNote(data?.note || data?.reason || t('chart.noSeries'));
         }
       })
       .catch(() => {
         if (cancelled) return;
-        setBars(toOHLC(series.length ? series : makeSampleSeries()));
-        setSample(true);
+        setBars(toOHLC(series));
+        setSample(false);
+        setUnavailableNote(t('chart.noSeries'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -84,11 +89,11 @@ export default function SparkChart({
     };
     // series 仅作失败回退，不列入依赖以免父组件每次 render 重拉
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, period]);
+  }, [symbol, period, t]);
 
   const data = bars;
   if (!loading && data.length === 0) {
-    return <div className="chart-empty">{t('chart.noSeries')}</div>;
+    return <div className="chart-empty">{unavailableNote || t('chart.noSeries')}</div>;
   }
 
   const w = 640;
