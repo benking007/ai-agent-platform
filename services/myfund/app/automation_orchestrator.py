@@ -22,6 +22,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +81,7 @@ logger = logging.getLogger(__name__)
 # estimate let run 827 start another child that consumed the finalization pool.
 CHILD_INPUT_RESERVATION_TOKENS = 80_000
 CHILD_OUTPUT_RESERVATION_TOKENS = 4_096
+ROUND_CONCLUSION_SIMILARITY_THRESHOLD = 0.9
 CHILD_RESULT_TOP_LEVEL = frozenset(
     {
         "schema_version",
@@ -2933,6 +2935,119 @@ def deterministic_gate(
         }
 
 
+def _round_evidence_signatures(results: Sequence[Mapping[str, Any]]) -> set[str]:
+    signatures: set[str] = set()
+    ignored = {
+        "id",
+        "evidence_path",
+        "evidence_locator",
+        "source_type",
+        "confidence",
+    }
+    for result in results:
+        if not isinstance(result, Mapping):
+            continue
+        for field in ("facts", "calculations"):
+            for item in result.get(field) or []:
+                if not isinstance(item, Mapping):
+                    continue
+                stable = {key: value for key, value in item.items() if key not in ignored}
+                signatures.add(
+                    json.dumps(
+                        stable,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        default=_json_default,
+                    )
+                )
+    return signatures
+
+
+def _round_gap_signatures(gaps: Sequence[Mapping[str, Any]]) -> set[str]:
+    signatures: set[str] = set()
+    for gap in gaps:
+        if not isinstance(gap, Mapping):
+            continue
+        dimension = str(gap.get("dimension") or "").strip().lower()
+        description = re.sub(
+            r"\s+", " ", str(gap.get("description") or "").strip().lower()
+        )
+        description = re.sub(r"第\s*\d+\s*轮", "第 n 轮", description)
+        stable = {
+            "dimension": dimension,
+            "identity": dimension or str(gap.get("gap_id") or "").strip(),
+            "description": description if dimension else "",
+            "severity": str(gap.get("severity") or "").strip().lower(),
+            "retryable": bool(gap.get("retryable")),
+            "required": bool(gap.get("required")),
+        }
+        signatures.add(json.dumps(stable, ensure_ascii=False, sort_keys=True))
+    return signatures
+
+
+def _round_summary(results: Sequence[Mapping[str, Any]]) -> str:
+    values = [
+        re.sub(r"\s+", " ", str(item.get("summary") or "").strip().lower())
+        for item in results
+        if isinstance(item, Mapping) and str(item.get("summary") or "").strip()
+    ]
+    return "\n".join(sorted(values))
+
+
+def assess_round_progress(
+    previous_results: Sequence[Mapping[str, Any]],
+    current_results: Sequence[Mapping[str, Any]],
+    previous_gaps: Sequence[Mapping[str, Any]],
+    current_gaps: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Detect a second consecutive round that adds no substantive information."""
+    previous_evidence = _round_evidence_signatures(previous_results)
+    current_evidence = _round_evidence_signatures(current_results)
+    previous_gap_set = _round_gap_signatures(previous_gaps)
+    current_gap_set = _round_gap_signatures(current_gaps)
+    new_evidence = current_evidence - previous_evidence
+    new_gaps = current_gap_set - previous_gap_set
+    previous_summary = _round_summary(previous_results)
+    current_summary = _round_summary(current_results)
+    similarity = (
+        SequenceMatcher(None, previous_summary, current_summary).ratio()
+        if previous_summary and current_summary
+        else 0.0
+    )
+    all_non_blocking = bool(current_gaps) and all(
+        str(item.get("severity") or "").strip().lower() == "non_blocking"
+        and not bool(item.get("required"))
+        for item in current_gaps
+        if isinstance(item, Mapping)
+    )
+    comparable = bool(previous_results)
+    no_new_information = comparable and not new_evidence and not new_gaps
+    repeated_conclusion = (
+        comparable
+        and similarity >= ROUND_CONCLUSION_SIMILARITY_THRESHOLD
+        and no_new_information
+    )
+    should_finalize = no_new_information and (all_non_blocking or repeated_conclusion)
+    reason = ""
+    if should_finalize and all_non_blocking:
+        reason = "本轮无新证据或新缺口，剩余缺口均为 non_blocking"
+    elif should_finalize:
+        reason = (
+            "连续两轮 child 结论实质相同且无新增证据"
+            f"（相似度 {similarity:.3f}）"
+        )
+    return {
+        "new_evidence_count": len(new_evidence),
+        "new_gap_count": len(new_gaps),
+        "conclusion_similarity": round(similarity, 4),
+        "similarity_threshold": ROUND_CONCLUSION_SIMILARITY_THRESHOLD,
+        "all_remaining_gaps_non_blocking": all_non_blocking,
+        "no_new_information": no_new_information,
+        "should_finalize_partial": should_finalize,
+        "reason": reason,
+    }
+
+
 def _constrain_verdict_impl(
     raw: Any,
     gate: Mapping[str, Any],
@@ -4202,6 +4317,8 @@ async def orchestrate_async(
     conflicts: list[dict] = []
     rounds: list[dict] = []
     settled_history: list[dict] = []
+    previous_round_results: list[dict] = []
+    previous_round_gaps: list[dict] = []
     final_action = "finalize_partial"
     final_reason = "编排未产生可用结果"
     run_semaphore = asyncio.Semaphore(max(1, min(4, int(config.child_count))))
@@ -4335,6 +4452,16 @@ async def orchestrate_async(
                 round_no=round_no,
                 run_root=root,
             )
+            progress = assess_round_progress(
+                previous_round_results,
+                settled,
+                previous_round_gaps,
+                list(gate.get("unresolved_gaps") or []),
+            )
+            gate["progress"] = progress
+            early_finalize = bool(progress.get("should_finalize_partial"))
+            if early_finalize:
+                gate["recommended_action"] = "finalize_partial"
             gate_disk = {
                 key: value for key, value in gate.items() if key != "usable_results"
             }
@@ -4342,7 +4469,8 @@ async def orchestrate_async(
             _write_orchestration_file(
                 root, f"round_{round_no:02d}_gate.json", gate_disk
             )
-            usable_results.extend(gate["usable_results"])
+            if not early_finalize:
+                usable_results.extend(gate["usable_results"])
             completed_scopes.update(gate.get("completed_scope_hashes") or [])
             completed_gaps.update(gate.get("completed_gap_ids") or [])
             unresolved_gaps = list(gate.get("unresolved_gaps") or [])
@@ -4352,7 +4480,22 @@ async def orchestrate_async(
                 "只输出 §5.3 verdict JSON；retry_tasks 每项必须引用 gate 中 retryable gap_id。\n\n"
                 + json.dumps(gate_disk, ensure_ascii=False, default=_json_default)
             )
-            if budget.snapshot()["overrun"]:
+            if early_finalize:
+                verdict = {
+                    "schema_version": 1,
+                    "round": round_no,
+                    "action": "finalize_partial",
+                    "reason": str(progress.get("reason") or "轮次无实质进展"),
+                    "accepted_child_ids": _string_list(
+                        gate.get("valid_child_ids"), limit=256
+                    ),
+                    "completed_subtask_ids": [],
+                    "unresolved_gaps": list(gate.get("unresolved_gaps") or []),
+                    "retry_tasks": [],
+                    "report_instructions": _compile_gate_report_instructions(gate),
+                    "confidence": 1.0,
+                }
+            elif budget.snapshot()["overrun"]:
                 verdict_raw: Any = {
                     "schema_version": 0,
                     "error": "token 预算发生在途超额，使用 deterministic verdict",
@@ -4376,15 +4519,16 @@ async def orchestrate_async(
                     verdict_raw = verdict_response.get("answer")
                 except Exception as exc:  # noqa: BLE001 - gate remains authoritative
                     verdict_raw = {"schema_version": 0, "error": str(exc)}
-            verdict = constrain_verdict(
-                verdict_raw,
-                gate,
-                round_no=round_no,
-                max_rounds=int(config.orchestrator_rounds),
-                completed_scopes=completed_scopes,
-                completed_gaps=completed_gaps,
-                child_count=int(config.child_count),
-            )
+            if not early_finalize:
+                verdict = constrain_verdict(
+                    verdict_raw,
+                    gate,
+                    round_no=round_no,
+                    max_rounds=int(config.orchestrator_rounds),
+                    completed_scopes=completed_scopes,
+                    completed_gaps=completed_gaps,
+                    child_count=int(config.child_count),
+                )
             for instruction in _string_list(
                 verdict.get("report_instructions"), limit=32
             ):
@@ -4394,6 +4538,8 @@ async def orchestrate_async(
             _write_orchestration_file(
                 root, f"round_{round_no:02d}_verdict.json", verdict
             )
+            previous_round_results = list(settled)
+            previous_round_gaps = list(gate.get("unresolved_gaps") or [])
             rounds.append(
                 {
                     "round": round_no,

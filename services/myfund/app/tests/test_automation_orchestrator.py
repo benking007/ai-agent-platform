@@ -37,6 +37,7 @@ from app.automation_orchestrator import (
     _register_child_file,
     _report_harness_materials,
     _write_child_result,
+    assess_round_progress,
     collect_existing_child_results,
     constrain_verdict,
     create_child_workspace,
@@ -834,6 +835,36 @@ class OrchestratorTests(unittest.TestCase):
                     gate["recommended_action"], {"retry", "finalize_partial", "fail"}
                 )
 
+    def test_round_progress_finalizes_repeated_non_blocking_news_gap(self):
+        previous = [
+            {
+                "summary": "当日无金银新闻；已搜索 ths_flash 与 global",
+                "facts": [],
+                "calculations": [],
+            }
+        ]
+        current = [dict(previous[0])]
+        previous_gaps = [
+            {
+                "gap_id": "gap:r1",
+                "dimension": "news",
+                "description": "运行日新闻源无匹配",
+                "severity": "non_blocking",
+                "retryable": False,
+            }
+        ]
+        current_gaps = [{**previous_gaps[0], "gap_id": "gap:r2"}]
+
+        progress = assess_round_progress(
+            previous, current, previous_gaps, current_gaps
+        )
+
+        self.assertTrue(progress["should_finalize_partial"])
+        self.assertEqual(progress["new_evidence_count"], 0)
+        self.assertEqual(progress["new_gap_count"], 0)
+        self.assertGreaterEqual(progress["conclusion_similarity"], 0.9)
+        self.assertIn("non_blocking", progress["reason"])
+
     def test_retryable_failed_child_creates_gap_and_forces_next_round(self):
         result = self._result(
             round_no=1,
@@ -1019,7 +1050,7 @@ class OrchestratorTests(unittest.TestCase):
                 self.assertIsInstance(verdict["accepted_child_ids"], list)
                 self.assertIsInstance(verdict["report_instructions"], list)
 
-    def test_three_rounds_exhaust_to_valid_partial_report(self):
+    def test_repeated_conclusion_stops_within_two_rounds(self):
         config = self._config(
             wall_timeout_sec=800,
             orchestrator_rounds=3,
@@ -1117,12 +1148,23 @@ class OrchestratorTests(unittest.TestCase):
 
         self.assertTrue(out["ok"])
         self.assertEqual(out["final_action"], "finalize_partial")
-        self.assertEqual(len(out["orchestration"]["rounds"]), 3)
+        self.assertEqual(len(out["orchestration"]["rounds"]), 2)
+        self.assertEqual(verdict_calls["count"], 1)
+        second_gate = json.loads(
+            (
+                self.root
+                / "derived"
+                / "orchestration"
+                / "round_02_gate.json"
+            ).read_text(encoding="utf-8")
+        )
+        self.assertTrue(second_gate["progress"]["should_finalize_partial"])
+        self.assertEqual(second_gate["recommended_action"], "finalize_partial")
         self.assertIn("gap_need", out["warning"])
         self.assertIn("## 本次可核验信息", out["answer"])
         self.assertNotIn("# 自动化分析报告", out["answer"])
 
-    def test_all_failed_children_use_all_rounds_and_finalize_partial(self):
+    def test_all_failed_children_stop_after_repeated_second_round(self):
         config = self._config(
             wall_timeout_sec=800,
             orchestrator_rounds=3,
@@ -1234,8 +1276,8 @@ class OrchestratorTests(unittest.TestCase):
             )
         )
 
-        self.assertEqual(child_rounds, [1, 2, 3])
-        self.assertEqual(len(retry_contexts), 2)
+        self.assertEqual(child_rounds, [1, 2])
+        self.assertEqual(len(retry_contexts), 1)
         self.assertTrue(out["ok"])
         self.assertEqual(out["final_action"], "finalize_partial")
         self.assertIn("当前没有可验证证据", out["answer"])
