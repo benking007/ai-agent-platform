@@ -82,13 +82,9 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-UPSTREAM_TIMEOUT_SECONDS = max(
-    1.0, _env_float("DASHBOARD_QUALITY_UPSTREAM_TIMEOUT", 8)
-)
+UPSTREAM_TIMEOUT_SECONDS = max(1.0, _env_float("DASHBOARD_QUALITY_UPSTREAM_TIMEOUT", 8))
 CACHE_TTL_OK_SECONDS = max(5.0, _env_float("DASHBOARD_QUALITY_CACHE_TTL", 45))
-CACHE_TTL_FAIL_SECONDS = max(
-    1.0, _env_float("DASHBOARD_QUALITY_FAILURE_CACHE_TTL", 8)
-)
+CACHE_TTL_FAIL_SECONDS = max(1.0, _env_float("DASHBOARD_QUALITY_FAILURE_CACHE_TTL", 8))
 
 _cache_lock = threading.RLock()
 _cache: dict[str, Any] | None = None
@@ -353,8 +349,12 @@ def _table_item(
             "detail": {
                 "table": source.get("table"),
                 "rows": rows,
+                "rows_approx": bool(source.get("rows_approx")),
                 "time_col": source.get("time_col") or None,
                 "date_max": date_max,
+                "report_period_max": source.get("report_period_max") or None,
+                "semantic_status": source.get("semantic_status") or None,
+                "backfill": source.get("backfill") or None,
                 "lag_days": lag_days,
                 "status": source.get("status"),
             },
@@ -975,7 +975,9 @@ def _failure_queue(
     for task in board.get("tasks", []) if isinstance(board, dict) else []:
         if not isinstance(task, dict):
             continue
-        status = str(task.get("last_status") or "").lower()
+        status = str(
+            task.get("last_run_status") or task.get("last_status") or ""
+        ).lower()
         if status in {"failed", "fail", "error", "timeout"}:
             entries.append(
                 {
@@ -984,7 +986,7 @@ def _failure_queue(
                     "dataset": task.get("source_id") or task.get("label") or "task",
                     "count": 1,
                     "status": "critical",
-                    "reason": f"任务最近一次状态: {task.get('last_status')}",
+                    "reason": f"任务最近一次状态: {status}",
                     "as_of": task.get("last_run"),
                 }
             )
@@ -1232,6 +1234,7 @@ async def _build_overview() -> dict[str, Any]:
         "datasets": items,
         "exceptions": exceptions,
         "failure_queue": failure_queue,
+        "failed_tasks": board.get("failed_tasks", []),
         "source_status": [
             {
                 "source": name,

@@ -1511,7 +1511,7 @@ function loadDataBoardModule() {
   }
   window.__FD_DATABOARD_MODULE_PROMISE = new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = '/static/findata/page_data_board.js?v=20260902quality1';
+    script.src = '/static/findata/page_data_board.js?v=20260904p0';
     script.async = false;
     script.onload = resolve;
     script.onerror = () => reject(new Error('数据大盘脚本加载失败'));

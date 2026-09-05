@@ -51,8 +51,20 @@ def _board_payload() -> dict:
             {
                 "id": 7,
                 "source_id": "stale_table",
-                "last_status": "failed",
+                "schedule_state": "enabled",
+                "last_run_status": "failed",
                 "last_run": "2026-09-02",
+            }
+        ],
+        "failed_tasks": [
+            {
+                "id": "ops-job-9",
+                "task_source": "ops_job",
+                "task_label": "backfill · daily_kline",
+                "last_run_status": "failed",
+                "last_run": "2026-09-02 09:00:00",
+                "failed_at": "2026-09-02 09:01:00",
+                "active_failure": True,
             }
         ],
         "health": {
@@ -172,6 +184,7 @@ def test_quality_overview_normalizes_sources_and_keeps_evidence(
     assert quality_item["metrics"]["coverage"]["status"] == "warn"
     assert quality_item["metrics"]["format"]["status"] == "unknown"
     assert body["source_status"][1]["endpoint"].endswith("data-board/overview")
+    assert body["failed_tasks"][0]["id"] == "ops-job-9"
     assert body["alerts"]
 
 

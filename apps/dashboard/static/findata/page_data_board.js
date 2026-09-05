@@ -27,9 +27,33 @@
     return n.toLocaleString('en-US');
   }
 
+  function fmtRows(source) {
+    var value = fmtNum(source && source.rows);
+    return source && source.rows_approx && value !== '—' ? '≈' + value : value;
+  }
+
+  function runStatusMeta(value) {
+    var status = String(value || '').toLowerCase();
+    if (status === 'failed' || status === 'fail' || status === 'error' || status === 'timeout') {
+      return { cls: 'st-bad', label: '失败', failed: true };
+    }
+    if (status === 'running' || status === 'active' || status === 'queued' || status === 'pending') {
+      return { cls: 'st-run', label: '运行中', failed: false };
+    }
+    if (status === 'success' || status === 'done' || status === 'ok' || status === 'passed') {
+      return { cls: 'st-ok', label: '成功', failed: false };
+    }
+    return { cls: 'st-empty', label: '未执行', failed: false };
+  }
+
+  function scheduleLabel(value) {
+    var labels = { enabled: '调度启用', paused: '调度停用', registered: '已登记', active: '活跃' };
+    return labels[String(value || '').toLowerCase()] || dash(value);
+  }
+
   function fmtDate(s) {
     if (!s) return '—';
-    var t = String(s).replace(/[-: ]/g, '').slice(0, 14);
+    var t = String(s).replace(/[-: T]/g, '').slice(0, 14);
     if (/^\d{8}$/.test(t)) return t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8);
     if (/^\d{14}$/.test(t)) {
       return t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8) + ' ' +
@@ -90,6 +114,7 @@
       '.db-domain-count{font-size:12px;color:var(--text-muted)}',
       '.db-row{display:flex;align-items:center;gap:10px;padding:6px 4px;border-bottom:1px dashed var(--border-soft)}',
       '.db-row:last-child{border-bottom:none}',
+      '.db-row.db-compat{opacity:.82;background:var(--bg-subtle)}',
       '.db-name{width:190px;flex:0 0 190px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.db-sub{color:var(--text-muted);font-size:12px}',
       '.db-num{width:80px;flex:0 0 80px;text-align:right;color:var(--text-soft);font-family:var(--font-mono,Menlo,Consolas,monospace)}',
@@ -100,6 +125,9 @@
       '.db-dot-ok{color:var(--success)}.db-dot-stale{color:var(--warning)}.db-dot-missing{color:var(--danger)}.db-dot-empty{color:var(--text-muted)}.db-dot-unknown{color:var(--text-muted)}',
       '.db-dot-warn{color:var(--warning)}.db-dot-critical{color:var(--danger)}',
       '.db-status-txt{font-size:12px;color:var(--text-soft)}',
+      '.db-life{min-width:180px;flex:1;color:var(--text-muted);font-size:11px}',
+      '.db-compat-details{margin-top:8px;border-top:1px solid var(--border-soft);padding-top:8px}',
+      '.db-compat-details>summary{cursor:pointer;color:var(--text-muted);font-size:12px;font-weight:600}',
       '.db-bar{height:8px;background:var(--bg-subtle);border-radius:4px;overflow:hidden;margin-top:8px}',
       '.db-bar>i{display:block;height:100%;background:var(--accent);border-radius:4px}',
       '.db-tasks{max-height:260px;overflow:auto}',
@@ -108,7 +136,11 @@
       '.db-task .t{flex:0 0 220px;color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.db-task .c{flex:0 0 120px;font-family:var(--font-mono,Menlo,Consolas,monospace)}',
       '.db-task .s{flex:0 0 70px;text-align:center}',
-      '.db-task .st-ok{color:var(--success)}.db-task .st-bad{color:var(--danger)}.db-task .st-pause{color:var(--warning)}',
+      '.db-task .sched{flex:0 0 76px;text-align:center;color:var(--text-muted)}',
+      '.db-task.is-failed{background:color-mix(in srgb,var(--danger) 7%,transparent)}',
+      '.db-task .st-ok{color:var(--success)}.db-task .st-bad{color:var(--danger);font-weight:700}.db-task .st-pause{color:var(--warning)}',
+      '.db-task .st-run{color:var(--accent)}.db-task .st-empty{color:var(--text-muted)}',
+      '.db-failed-tasks{max-height:320px;overflow:auto}',
       '.db-perm{font-size:12px;color:var(--text-muted);padding:4px 0;border-bottom:1px dashed var(--border-soft)}',
       '.db-perm:last-child{border-bottom:none}',
       '.db-perm b{color:var(--text-soft)}',
@@ -159,10 +191,12 @@
     var it = data.ifund || {};
     var sec = el('div', { className: 'db-summary' });
     var total = data.table_total || 0;
+    var compatibilityTotal = data.compatibility_total || 0;
     var bad = 0;
     (data.domains || []).forEach(function (d) { bad += d.missing + d.stale; });
     var kpis = [
       { k: '数据表', v: total, c: '' },
+      { k: '兼容资产（不计健康）', v: compatibilityTotal, c: '' },
       { k: '异常（缺失+滞后）', v: bad, c: bad ? 'bad' : 'good' },
       { k: '端点可用率', v: h.ok_ratio != null ? Math.round(h.ok_ratio * 100) + '%' : '—', c: h.ok_ratio >= 0.8 ? 'good' : (h.ok_ratio >= 0.5 ? 'warn' : 'bad') },
       { k: '5xx 上游', v: dash(h.http_5xx), c: h.http_5xx ? 'bad' : 'good' },
@@ -177,35 +211,55 @@
     root.appendChild(sec);
   }
 
+  function appendSourceRow(box, source, compatibility) {
+    var row = el('div', { className: 'db-row' + (compatibility ? ' db-compat' : '') });
+    row.appendChild(el('span', { className: 'db-name', title: source.table || '' }, source.table || '—'));
+    var timeInfo = source.time_col || '无时间列';
+    if (source.report_period_max) timeInfo += ' · 报告期 ' + fmtDate(source.report_period_max);
+    row.appendChild(el('span', { className: 'db-sub' }, timeInfo));
+    row.appendChild(el('span', { className: 'db-num' }, fmtRows(source)));
+    row.appendChild(el('span', { className: 'db-date' },
+      (source.announcement_date_max ? '公告 ' : '') + fmtDate(source.date_max)));
+    var lag = el('span', { className: 'db-lag' }, '');
+    if (source.lag_days != null && (source.status === 'stale' || source.status === 'missing')) {
+      lag.textContent = '滞后 ' + source.lag_days + ' 天';
+    }
+    row.appendChild(lag);
+    row.appendChild(statusDot(source.status, source.label || null));
+    if (compatibility) {
+      row.appendChild(el('span', { className: 'db-life' },
+        (source.lifecycle === 'frozen' ? '冻结' : '遗留') + ' · ' +
+        (source.lifecycle_reason || '兼容保留，不计入健康统计')));
+    }
+    box.appendChild(row);
+  }
+
   function renderDomain(root, dom) {
     var sec = el('div', { className: 'db-domain' });
     var head = el('div', { className: 'db-domain-head' });
+    var compatibility = dom.compatibility_sources || [];
     head.appendChild(el('span', { className: 'db-domain-title' },
-      (dom.icon || '') + ' ' + dom.label + ' · ' + dom.total + ' 表'));
+      (dom.icon || '') + ' ' + dom.label + ' · ' + dom.total + ' 健康资产'));
     var cnt = el('span', { className: 'db-domain-count' }, '');
     var parts = [];
     if (dom.ok) parts.push(dom.ok + ' 正常');
     if (dom.stale) parts.push(dom.stale + ' 滞后');
     if (dom.missing) parts.push(dom.missing + ' 缺失');
+    if (compatibility.length) parts.push(compatibility.length + ' 兼容');
     cnt.textContent = parts.join(' / ');
     head.appendChild(cnt);
     sec.appendChild(head);
     var box = el('div', { className: 'db-rows' });
-    (dom.sources || []).forEach(function (s) {
-      var row = el('div', { className: 'db-row' });
-      row.appendChild(el('span', { className: 'db-name' },
-        s.table + (s.time_col ? '' : '')));
-      row.appendChild(el('span', { className: 'db-sub' }, s.time_col || '无时间列'));
-      row.appendChild(el('span', { className: 'db-num' }, fmtNum(s.rows)));
-      row.appendChild(el('span', { className: 'db-date' }, fmtDate(s.date_max)));
-      var lag = el('span', { className: 'db-lag' }, '');
-      if (s.lag_days != null && s.status === 'stale') lag.textContent = '滞后 ' + s.lag_days + ' 天';
-      if (s.lag_days != null && s.status === 'missing') lag.textContent = '滞后 ' + s.lag_days + ' 天';
-      row.appendChild(lag);
-      row.appendChild(statusDot(s.status, s.label || null));
-      box.appendChild(row);
-    });
+    (dom.sources || []).forEach(function (source) { appendSourceRow(box, source, false); });
     sec.appendChild(box);
+    if (compatibility.length) {
+      var details = el('details', { className: 'db-compat-details' });
+      details.appendChild(el('summary', {}, '兼容资产 · ' + compatibility.length + '（不计健康）'));
+      var compatibilityBox = el('div', { className: 'db-rows' });
+      compatibility.forEach(function (source) { appendSourceRow(compatibilityBox, source, true); });
+      details.appendChild(compatibilityBox);
+      sec.appendChild(details);
+    }
     root.appendChild(sec);
   }
 
@@ -217,15 +271,39 @@
       el('span', { className: 'db-domain-count' }, '')));
     var box = el('div', { className: 'db-tasks' });
     tasks.forEach(function (t) {
-      var rowEl = el('div', { className: 'db-task' });
+      var run = runStatusMeta(t.last_run_status || t.last_status);
+      var rowEl = el('div', { className: 'db-task' + (run.failed ? ' is-failed' : '') });
       rowEl.appendChild(el('span', { className: 't' }, t.label || t.source_id));
       rowEl.appendChild(el('span', { className: 'c' }, t.cron_expr || '—'));
-      var s = el('span', { className: 's ' + (t.status === 'enabled' ? 'st-ok' : (t.status === 'paused' ? 'st-pause' : 'st-bad')) },
-        t.status === 'enabled' ? '启用' : (t.status === 'paused' ? '停用' : dash(t.last_status)));
-      rowEl.appendChild(s);
+      rowEl.appendChild(el('span', { className: 's ' + run.cls }, run.label));
+      rowEl.appendChild(el('span', {
+        className: 'sched ' + (t.schedule_state === 'paused' ? 'st-pause' : ''),
+      }, scheduleLabel(t.schedule_state || t.status)));
       rowEl.appendChild(el('span', { className: 'db-sub' },
         t.last_run ? '上次 ' + fmtDate(t.last_run) : '未执行'));
       box.appendChild(rowEl);
+    });
+    sec.appendChild(box);
+    root.appendChild(sec);
+  }
+
+  function renderFailedTasks(root, failedTasks) {
+    if (!failedTasks || !failedTasks.length) return;
+    var sec = el('div', { className: 'db-domain' });
+    sec.appendChild(el('div', { className: 'db-domain-head' },
+      el('span', { className: 'db-domain-title' }, '🚨 失败任务 · ' + failedTasks.length),
+      el('span', { className: 'db-domain-count' }, 'cron 最近失败 + ops_jobs 失败记录')));
+    var box = el('div', { className: 'db-failed-tasks' });
+    failedTasks.forEach(function (task) {
+      var active = task.active_failure !== false;
+      var row = el('div', { className: 'db-task' + (active ? ' is-failed' : '') });
+      row.appendChild(el('span', { className: 't' }, task.task_label || task.source_id || task.id));
+      row.appendChild(el('span', { className: 'c' }, task.task_source === 'ops_job' ? 'ops_jobs' : 'cron'));
+      row.appendChild(el('span', { className: 's ' + (active ? 'st-bad' : 'st-pause') },
+        active ? '失败' : '历史失败'));
+      row.appendChild(el('span', { className: 'db-sub' }, '上次 ' + fmtTsOrDate(task.last_run)));
+      row.appendChild(el('span', { className: 'db-sub' }, '失败于 ' + fmtTsOrDate(task.failed_at)));
+      box.appendChild(row);
     });
     sec.appendChild(box);
     root.appendChild(sec);
@@ -429,6 +507,7 @@
     renderSummary(content, legacy);
     (legacy.domains || []).forEach(function (domain) { renderDomain(content, domain); });
     renderTasks(content, legacy.tasks);
+    renderFailedTasks(content, data.failed_tasks || legacy.failed_tasks);
     renderPerms(content, legacy.permissions);
     details.appendChild(content);
     root.appendChild(details);
@@ -448,6 +527,7 @@
       renderSummary(board, data);
       (data.domains || []).forEach(function (d) { renderDomain(board, d); });
       renderTasks(board, data.tasks);
+      renderFailedTasks(board, data.failed_tasks);
       renderPerms(board, data.permissions);
     }
     root.appendChild(board);
