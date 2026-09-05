@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""XTick 补充源采集：新闻 / 涨跌停 / 情绪 / 竞价详情 / 1m K / 个股资金流。
+"""已退役的 XTick 采集实现，仅保留历史审计。
 
-用法（在 services/fin_data 下）:
-  ./.venv/bin/python3 crawl/crawl_xtick.py --task news
-  ./.venv/bin/python3 crawl/crawl_xtick.py --task all --trade-date 2026-08-21 --moneyflow-limit 10
+采集自 2026-09-04 起永久硬停；CLI 会在数据库和第三方客户端初始化前退出，
+不得将本模块用于补采、回填或新增调度。
 """
 
 from __future__ import annotations
@@ -50,6 +49,12 @@ DAYUPDATE_INTERVAL = 8.0
 MONEYFLOW_INTERVAL = 0.5
 XTICK_A_SHARE = 1
 XTICK_INDEX = 2
+
+# 2026-09-04 operator-approved stop: keep every XTick collector fail-closed.
+# The running APScheduler process may still hold jobs registered before the DB
+# update, but each launch imports this file afresh and exits before any client
+# or upstream request is created.
+XTICK_COLLECTION_ENABLED = False
 
 
 @dataclass
@@ -1201,6 +1206,48 @@ TASKS = {
     "sharecapital": sync_share_capital,
 }
 
+_CRON_SOURCE_BY_TASK = {
+    "news": "xtick_news",
+    "limitboard": "xtick_limitboard",
+    "emotion": "xtick_emotion",
+    "auction": "xtick_auction",
+    "minute1m": "xtick_minute1m",
+    "moneyflow": "xtick_moneyflow",
+    "amount": "xtick_amount",
+    "shareholdercount": "xtick_fundamental",
+    "topholder": "xtick_fundamental",
+    "topflowholder": "xtick_fundamental",
+    "sharecapital": "xtick_fundamental",
+}
+
+
+def _filter_enabled_tasks(cur, names: list[str]) -> tuple[list[str], list[str]]:
+    """Honor cron_tasks as the XTick collection kill-switch.
+
+    APScheduler caches jobs in memory, so a DB-only enabled=0 update cannot
+    remove jobs already registered by the running service.  Every cron launch
+    starts this script in a fresh process; checking the DB before constructing
+    XTickClient prevents those stale in-memory jobs from reaching the upstream.
+    Missing task rows fail closed.
+    """
+    source_ids = sorted({_CRON_SOURCE_BY_TASK[name] for name in names})
+    placeholders = ",".join(["%s"] * len(source_ids))
+    cur.execute(
+        f"SELECT source_id, enabled FROM cron_tasks WHERE source_id IN ({placeholders})",
+        tuple(source_ids),
+    )
+    enabled_by_source = {
+        str(row["source_id"]): int(row.get("enabled") or 0) == 1
+        for row in (cur.fetchall() or [])
+    }
+    enabled = [
+        name
+        for name in names
+        if enabled_by_source.get(_CRON_SOURCE_BY_TASK[name], False)
+    ]
+    disabled = [name for name in names if name not in enabled]
+    return enabled, disabled
+
 
 def _print_stats(name: str, stats: SyncStats) -> None:
     d = stats.as_dict()
@@ -1220,7 +1267,7 @@ def _print_stats(name: str, stats: SyncStats) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="XTick 补充源采集")
+    parser = argparse.ArgumentParser(description="XTick 已停采兼容入口（不请求上游）")
     parser.add_argument(
         "--task",
         required=True,
@@ -1235,12 +1282,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--start-date", default="", help="基本面回看起始日 YYYY-MM-DD，默认近 365 天")
     args = parser.parse_args(argv)
 
+    if not XTICK_COLLECTION_ENABLED:
+        logger.info(
+            "XTick collection hard-disabled; skip task=%s before DB/upstream init",
+            args.task,
+        )
+        print(f"[{args.task}] XTick 采集已硬停，未请求上游")
+        return 0
+
+    requested_names = list(TASKS) if args.task == "all" else [args.task]
     with _open_mysql() as conn:
         cur = conn.cursor()
+        names, disabled_names = _filter_enabled_tasks(cur, requested_names)
+        for name in disabled_names:
+            source_id = _CRON_SOURCE_BY_TASK[name]
+            logger.info(
+                "task=%s source_id=%s disabled; skip before XTick client init",
+                name,
+                source_id,
+            )
+            print(f"[{name}] 已停用（{source_id} enabled=0），未请求 XTick")
+        if not names:
+            return 0
         trade_date = (args.trade_date or "").strip() or _latest_trade_date(cur)
         cache = _load_instrument_cache(cur)
     client = _client()
-    names = list(TASKS) if args.task == "all" else [args.task]
     rc = 0
     for name in names:
         fn = TASKS[name]

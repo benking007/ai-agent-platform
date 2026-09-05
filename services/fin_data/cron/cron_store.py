@@ -145,7 +145,7 @@ SOURCE_COMMANDS = {
     # 每日凌晨 3:00 跑表清理：按 cleanup_config.json 的 retention_days 删除旧行，
     # 跑完执行 OPTIMIZE TABLE 把磁盘还给 OS。--apply 启用真实清理。
     "cleanup_tables": [_PYTHON, "scripts/cleanup_tables.py", "--apply"],
-    # XTick 补充源（2026-08-23）：默认停用，父代理验证后再 enabled=1
+    # XTick 采集自 2026-09-04 起永久硬停；命令仅保留审计，不得 enabled=1。
     "xtick_news": [_PYTHON, "crawl/crawl_xtick.py", "--task", "news"],
     "xtick_limitboard": [_PYTHON, "crawl/crawl_xtick.py", "--task", "limitboard"],
     "xtick_emotion": [_PYTHON, "crawl/crawl_xtick.py", "--task", "emotion"],
@@ -153,7 +153,7 @@ SOURCE_COMMANDS = {
     "xtick_minute1m": [_PYTHON, "crawl/crawl_xtick.py", "--task", "minute1m"],
     "xtick_moneyflow": [_PYTHON, "crawl/crawl_xtick.py", "--task", "moneyflow"],
     "xtick_amount": [_PYTHON, "crawl/crawl_xtick.py", "--task", "amount"],
-    # 周度基本面增量：4 个任务串行，start-date 近 7 天回看
+    # 已退役的历史命令定义；enabled 必须保持 0，底层入口也会失败关闭。
     "xtick_fundamental": [
         "/bin/bash", "-lc",
         (
@@ -401,44 +401,44 @@ BUILTIN_CRON_TASKS = {
         "enabled": 1,
     },
     "xtick_news": {
-        "label": "XTick多源新闻（交易日盘中每10分钟）",
+        "label": "[已退役] XTick 多源新闻（历史任务）",
         "cron_expr": "8,18,28,38,48,58 9-15 * * 0-4",
-        "enabled": 1,
+        "enabled": 0,
     },
     "xtick_limitboard": {
-        "label": "XTick涨跌停/炸板（交易日盘中每5分钟）",
+        "label": "[已退役] XTick 涨跌停/炸板（历史任务）",
         "cron_expr": "1,6,11,16,21,26,31,36,41,46,51,56 9-11,13-14 * * 0-4",
-        "enabled": 1,
+        "enabled": 0,
     },
     "xtick_emotion": {
-        "label": "XTick打板情绪（交易日盘中每5分钟）",
+        "label": "[已退役] XTick 打板情绪（历史任务）",
         "cron_expr": "4,9,14,19,24,29,34,39,44,49,54,59 9-11,13-14 * * 0-4",
         "enabled": 0,
     },
     "xtick_auction": {
-        "label": "XTick集合竞价详情（交易日09:26）",
+        "label": "[已退役] XTick 集合竞价详情（历史任务）",
         "cron_expr": "26 9 * * 0-4",
         "enabled": 0,
     },
     "xtick_minute1m": {
-        "label": "XTick 1分钟K线（交易日15:40）",
+        "label": "[已退役] XTick 1 分钟 K 线（历史任务）",
         "cron_expr": "40 15 * * 0-4",
-        "enabled": 1,
+        "enabled": 0,
     },
     "xtick_moneyflow": {
-        "label": "XTick个股资金流（交易日15:40）",
+        "label": "[已退役] XTick 个股资金流（历史任务）",
         "cron_expr": "40 15 * * 0-4",
         "enabled": 0,
     },
     "xtick_amount": {
-        "label": "XTick成交统计（交易日15:40）",
+        "label": "[已退役] XTick 成交统计（历史任务）",
         "cron_expr": "40 15 * * 0-4",
-        "enabled": 1,
+        "enabled": 0,
     },
     "xtick_fundamental": {
-        "label": "XTick基本面周增量（股东数/十大股东/流通股东/股本，周日09:00）",
+        "label": "[已退役] XTick 基本面（历史任务）",
         "cron_expr": "0 9 * * 0",
-        "enabled": 1,
+        "enabled": 0,
     },
     "economy_flow_year_snapshot": {
         # 每年 1 月 5 日 09:00（北京时间）生成上一自然年切片骨架：

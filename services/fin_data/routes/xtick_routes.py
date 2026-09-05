@@ -1,21 +1,21 @@
-"""/api/v1/xtick/* — XTick 补充源实时端点。
+"""/api/v1/xtick/* — 已停采 XTick 数据的兼容查询端点。
 
-设计目的：XTick 白银档的「深度行情-实时数据」（/doc/order/deep，买卖五档）实时读取，
-不持久化到数据库（用户决策：五档不要持久化，能实时读取就行）。
-另附 /doc/order/day 实时日 K（同一次调用顺带返回，便于盯盘场景）。
-
-Token 从环境变量 XTICK_TOKEN 读取（.env），与 crawl 侧共用。
+XTick 采集自 2026-09-04 起停用。落库端点只读既有历史数据并返回停更元数据；
+实时读穿端点保留兼容性，第三方源可用时仍透传，缺权限或失败时快速返回结构化降级，
+不再把空数据或长时间重试伪装成可用行情。
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 
-from clients.xtick_client import XTickClient, XTickRequestError
+from clients.xtick_client import XTickClient, XTickError
 from core._error_utils import safe_error
 from core.db import get_connection
 
@@ -23,7 +23,32 @@ _log = logging.getLogger("fin-data.xtick")
 
 router = APIRouter(prefix="/api/v1/xtick", tags=["xtick"])
 
-_client = XTickClient(request_interval=0.35)
+_client = XTickClient(request_interval=0.35, timeout=8.0, max_retries=1)
+
+XTICK_COLLECTION_STOPPED_ON = "2026-09-04"
+XTICK_COLLECTION_NOTE = "XTick collection stopped 2026-09-04; retained rows are historical"
+
+
+def _live_unavailable(endpoint: str, exc: XTickError) -> JSONResponse:
+    """Return an explicit, machine-readable degradation without retry storms."""
+    safe_response = safe_error(
+        "xtick_upstream_unavailable_or_unauthorized", exc, status=503
+    )
+    safe_body = json.loads(safe_response.body)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "available": False,
+            "degraded": True,
+            "source": f"xtick/{endpoint}",
+            "reason": "xtick_upstream_unavailable_or_unauthorized",
+            "data_as_of": None,
+            "collection_stopped_on": XTICK_COLLECTION_STOPPED_ON,
+            "note": XTICK_COLLECTION_NOTE,
+            "rows": [],
+            **safe_body,
+        },
+    )
 
 # 5 秒 TTL 缓存：五档实时查询频率低，避免同一标的连打上游
 _cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
@@ -67,7 +92,7 @@ def _normalize(symbol: str) -> tuple[int, str]:
 
 @router.get("/deep")
 async def deep(symbol: str = Query(..., description="如 000001 / 600000.SH / hk00700")):
-    """实时五档盘口（XTick /doc/order/deep），不落库，带 5 秒缓存。"""
+    """第三方五档兼容查询；源不可用/无权限时返回结构化 503。"""
     xtype, code = _normalize(symbol)
     key = f"{xtype}:{code}"
     now = time.time()
@@ -76,8 +101,8 @@ async def deep(symbol: str = Query(..., description="如 000001 / 600000.SH / hk
         return {"symbol": symbol, "type": xtype, "code": code, "cached": True, "rows": hit[1]}
     try:
         payload = _client.get_json("/doc/order/deep", {"type": xtype, "code": code})
-    except XTickRequestError as exc:
-        raise HTTPException(status_code=502, detail=safe_error(exc)) from exc
+    except XTickError as exc:
+        return _live_unavailable("deep", exc)
     rows = payload if isinstance(payload, list) else []
     if len(rows) > 1:
         rows = [rows[-1]]  # 只保留最新一条快照
@@ -87,12 +112,12 @@ async def deep(symbol: str = Query(..., description="如 000001 / 600000.SH / hk
 
 @router.get("/quote")
 async def quote(symbol: str = Query(..., description="如 000001 / 600000.SH / hk00700")):
-    """实时日 K 快照（XTick /doc/order/day），不落库。"""
+    """第三方日 K 快照兼容查询；源不可用/无权限时返回结构化 503。"""
     xtype, code = _normalize(symbol)
     try:
         payload = _client.get_json("/doc/order/day", {"type": xtype, "code": code})
-    except XTickRequestError as exc:
-        raise HTTPException(status_code=502, detail=safe_error(exc)) from exc
+    except XTickError as exc:
+        return _live_unavailable("quote", exc)
     rows = payload if isinstance(payload, list) else []
     if len(rows) > 1:
         rows = [rows[-1]]
@@ -100,7 +125,7 @@ async def quote(symbol: str = Query(..., description="如 000001 / 600000.SH / h
 
 
 # ---------- 落库数据查询（只读） ----------
-# 数据由 crawl/crawl_xtick.py 写入 MySQL；此处只提供查询入口，不触发采集。
+# 采集自 2026-09-04 起硬停；以下端点只提供历史查询，不触发采集。
 
 _MARKET_BY_XTYPE = {1: ("SH", "SZ", "BJ"), 3: ("HK",)}
 
@@ -130,10 +155,7 @@ async def kline_1m(
     date: str = Query(..., description="交易日 YYYY-MM-DD"),
     limit: int = Query(500, ge=1, le=4000),
 ):
-    """查询落库的 1 分钟 K 线（market_minute_kline，XTick 补充源）。
-
-    仅覆盖接入日（2026-08-23）起增量积累的数据；历史窗口按需回填。
-    """
+    """查询已停更的 1 分钟 K 线；2026-09-04 数据可能不完整。"""
     conn = get_connection()
     try:
         iid, _xtype, _ = _resolve_symbol(conn, symbol)
@@ -145,9 +167,20 @@ async def kline_1m(
             "ORDER BY ts ASC LIMIT %s",
             (iid, date, limit),
         ).fetchall()
-        base = {"symbol": symbol, "date": date, "rows": rows, "count": len(rows)}
+        base = {
+            "symbol": symbol,
+            "date": date,
+            "rows": rows,
+            "count": len(rows),
+            "available": bool(rows),
+            "stale": True,
+            "partial": date == XTICK_COLLECTION_STOPPED_ON,
+            "data_as_of": date if rows else XTICK_COLLECTION_STOPPED_ON,
+            "collection_stopped_on": XTICK_COLLECTION_STOPPED_ON,
+            "note": XTICK_COLLECTION_NOTE,
+        }
         if not rows:
-            base["hint"] = "暂无数据：可能是非交易日、未回填或接入日之前（接入日起增量）"
+            base["hint"] = "暂无历史数据；该数据集已停更，不会再自动补采"
         return base
     finally:
         conn.close()
@@ -162,7 +195,7 @@ async def kline_local(
     end_date: str | None = Query(None, description="结束日期 YYYY-MM-DD"),
     limit: int = Query(200, ge=1, le=1000),
 ):
-    """查询本地 market_daily_kline 历史日线，不受 XTick 读穿窗口限制。"""
+    """查询持续维护的本地 market_daily_kline；路径仅为兼容旧调用方。"""
     if period not in {"1d", "1w", "1mon"}:
         raise HTTPException(status_code=400, detail="仅支持日/周/月线（1d/1w/1mon）")
 
@@ -203,10 +236,13 @@ async def kline_local(
             "end_date": end_date,
             "count": len(rows),
             "complete": True,
+            "available": bool(rows),
+            "source": "market_daily_kline",
+            "data_as_of": str(rows[-1].get("trade_date")) if rows else None,
             "rows": rows,
         }
         if not rows:
-            result["hint"] = "本地无数据，可回退读穿接口"
+            result["hint"] = "本地 market_daily_kline 无数据"
         return result
     finally:
         conn.close()
@@ -216,7 +252,7 @@ async def kline_local(
 async def amount(
     date: str = Query("", description="交易日 YYYY-MM-DD，如 2026-08-21；缺省取库中最新一天"),
 ):
-    """全市场成交额统计（market_amount_stat，XTick 补充源），单日单行。"""
+    """查询已停更的全市场成交额统计；缺省返回最后一条历史记录。"""
     conn = get_connection()
     try:
         if date:
@@ -229,9 +265,27 @@ async def amount(
                 "SELECT * FROM market_amount_stat ORDER BY trade_date DESC LIMIT 1"
             ).fetchone()
         if not row:
-            return {"date": date, "found": False,
-                    "hint": "暂无数据：非交易日或未采集（盘后 15:40 cron）"}
-        return {"date": date, "found": True, **row}
+            return {
+                "date": date,
+                "found": False,
+                "available": False,
+                "stale": True,
+                "data_as_of": XTICK_COLLECTION_STOPPED_ON,
+                "collection_stopped_on": XTICK_COLLECTION_STOPPED_ON,
+                "note": XTICK_COLLECTION_NOTE,
+                "hint": "暂无历史数据；该数据集已停更，不会再自动采集",
+            }
+        payload = dict(row)
+        return {
+            "date": date,
+            "found": True,
+            "available": True,
+            "stale": True,
+            "data_as_of": str(payload.get("trade_date") or XTICK_COLLECTION_STOPPED_ON),
+            "collection_stopped_on": XTICK_COLLECTION_STOPPED_ON,
+            "note": XTICK_COLLECTION_NOTE,
+            **payload,
+        }
     finally:
         conn.close()
 
@@ -241,7 +295,7 @@ async def fundamental(
     symbol: str = Query(..., description="如 000001 / 600000.SH"),
     limit: int = Query(8, ge=1, le=40),
 ):
-    """股东面数据（XTick 补充源，周度增量）：股东户数 / 十大股东 / 十大流通股东 / 股本。"""
+    """查询已停更的股东户数、十大股东、十大流通股东与股本历史数据。"""
     conn = get_connection()
     try:
         iid, _xtype, _ = _resolve_symbol(conn, symbol)
@@ -271,18 +325,29 @@ async def fundamental(
             "WHERE instrument_id=%s ORDER BY report_date DESC LIMIT %s",
             (iid, limit),
         ).fetchall()
+        date_values = [
+            str(row.get("public_date") or row.get("report_date"))
+            for rows in (counts, top_holder, top_flow, capitals)
+            for row in rows
+            if row.get("public_date") or row.get("report_date")
+        ]
         return {
             "symbol": symbol,
             "shareholder_count": counts,
             "top_holder": top_holder,
             "top_flow_holder": top_flow,
             "share_capital": capitals,
+            "available": bool(counts or top_holder or top_flow or capitals),
+            "stale": True,
+            "data_as_of": max(date_values) if date_values else None,
+            "collection_stopped_on": XTICK_COLLECTION_STOPPED_ON,
+            "note": XTICK_COLLECTION_NOTE,
         }
     finally:
         conn.close()
 
 
-# ---------- 实时读穿（不落库，直连 XTick；盯盘场景高频使用） ----------
+# ---------- 第三方实时读穿兼容端点（不落库；失败时显式降级） ----------
 
 _MINUTE_KLINE_TTL = 5.0
 
@@ -292,7 +357,7 @@ async def minute_rt(
     symbol: str = Query(..., description="如 000001 / 600000.SH"),
     fq: int = Query(1, ge=1, le=5, description="复权 1不复权 2前复权"),
 ):
-    """实时分钟 K 线（XTick /doc/order/minute），当日全部分钟，带 5 秒缓存，不落库。"""
+    """第三方实时分钟 K；源不可用/无权限时返回结构化 503，不落库。"""
     xtype, code = _normalize(symbol)
     key = f"mrt:{xtype}:{code}:{fq}"
     now = time.time()
@@ -301,8 +366,8 @@ async def minute_rt(
         return {"symbol": symbol, "cached": True, "rows": hit[1]}
     try:
         payload = _client.get_json("/doc/order/minute", {"type": xtype, "code": code, "fq": fq})
-    except XTickRequestError as exc:
-        raise HTTPException(status_code=502, detail=safe_error(exc)) from exc
+    except XTickError as exc:
+        return _live_unavailable("minute-rt", exc)
     rows = payload if isinstance(payload, list) else []
     _cache[key] = (now, rows)
     return {"symbol": symbol, "cached": False, "rows": rows}
@@ -316,7 +381,7 @@ async def kline_market(
     start_date: str = Query(..., description="YYYY-MM-DD"),
     end_date: str = Query(..., description="YYYY-MM-DD"),
 ):
-    """多周期 K 线（XTick /doc/kline/market），读穿不落库；历史窗口 ≤31 天（盘中调用限制）。"""
+    """第三方多周期 K；源不可用/无权限时返回结构化 503，不落库。"""
     xtype, code = _normalize(symbol)
     try:
         payload = _client.get_json(
@@ -324,8 +389,8 @@ async def kline_market(
             {"type": xtype, "code": code, "fq": fq, "period": period,
              "startDate": start_date, "endDate": end_date},
         )
-    except XTickRequestError as exc:
-        raise HTTPException(status_code=502, detail=safe_error(exc)) from exc
+    except XTickError as exc:
+        return _live_unavailable("kline-market", exc)
     rows = payload if isinstance(payload, list) else []
     return {"symbol": symbol, "period": period, "fq": fq,
             "start_date": start_date, "end_date": end_date, "rows": rows}
@@ -336,15 +401,14 @@ async def order_history(
     symbol: str = Query(..., description="如 000001 / 600000.SH"),
     trade_date: str = Query(..., description="交易日 YYYY-MM-DD，仅当日/最近盘后全量"),
 ):
-    """深度行情-历史数据（XTick /doc/order/history，五档快照按日），读穿不落库。
-    注意：数据量大（单股/日可达数千条），仅按需查询，勿批量落库。"""
+    """第三方五档历史兼容查询；源不可用/无权限时返回结构化 503。"""
     xtype, code = _normalize(symbol)
     try:
         payload = _client.get_json(
             "/doc/order/history", {"type": xtype, "code": code, "tradeDate": trade_date}
         )
-    except XTickRequestError as exc:
-        raise HTTPException(status_code=502, detail=safe_error(exc)) from exc
+    except XTickError as exc:
+        return _live_unavailable("history", exc)
     rows = payload if isinstance(payload, list) else []
     return {"symbol": symbol, "trade_date": trade_date, "rows": rows, "count": len(rows)}
 
@@ -359,9 +423,7 @@ async def indicator(
     symbol: str = Query(..., description="如 000001 / 600000.SH"),
     name: str = Query(..., description="指标名，如 macd/rsi/ema/bbands/sma..."),
 ):
-    """技术指标（XTick 服务端计算，/doc/{name}），读穿不落库，参数透传。
-    通用参数：fq/period/startDate/endDate/inReal/scale/round + optInFastPeriod 等。
-    """
+    """第三方服务端指标兼容查询；源不可用/无权限时返回结构化 503。"""
     xtype, code = _normalize(symbol)
     if request is None:
         raise HTTPException(status_code=400, detail="缺少查询参数")
@@ -377,7 +439,7 @@ async def indicator(
     path = f"/doc/{name.lower().strip()}"
     try:
         payload = _client.get_json(path, params)
-    except XTickRequestError as exc:
-        raise HTTPException(status_code=502, detail=safe_error(exc)) from exc
+    except XTickError as exc:
+        return _live_unavailable("indicator", exc)
     rows = payload if isinstance(payload, list) else []
     return {"symbol": symbol, "indicator": name, "rows": rows}

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""执行 migrations/20260823_xtick_high_freq.sql（幂等）。
+"""历史 XTick 表结构迁移工具（幂等，不采集数据）。
 
-用法（在 services/fin_data 下）：
-  ./.venv/bin/python3 scripts/apply_xtick_high_freq.py
+XTick 采集已于 2026-09-04 停用；此脚本仅为既有部署的 schema 审计保留，
+不得把执行迁移理解为恢复采集或启用任何 cron。
 """
 
 from __future__ import annotations

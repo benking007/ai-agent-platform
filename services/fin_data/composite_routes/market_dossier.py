@@ -214,12 +214,21 @@ async def _fetch_flash() -> dict[str, Any]:
 
 
 async def _fetch_breadth() -> dict[str, Any]:
-    """全市场成交额/涨跌家数（XTick /doc/order/amount 落库 market_amount_stat）。
-    端点 date 缺省时自动取库中最新一天。"""
+    """已停更的全市场成交额/涨跌家数历史快照。"""
     data = await fetch_json("/api/v1/xtick/amount", {})
     if not data or not data.get("found"):
-        return {"error": "no_data", "source": "xtick/amount"}
+        return {
+            "error": "no_data",
+            "available": False,
+            "degraded": True,
+            "reason": "historical_market_amount_stat_empty",
+            "source": "market_amount_stat",
+            "data_as_of": (data or {}).get("data_as_of"),
+            "stale": True,
+            "collection_stopped_on": "2026-09-04",
+        }
     return {
+        "available": True,
         "trade_date": data.get("trade_date"),
         "szcje": data.get("szcje"),
         "shcje": data.get("shcje"),
@@ -230,7 +239,11 @@ async def _fetch_breadth() -> dict[str, Any]:
         "down": data.get("down"),
         "fair": data.get("fair"),
         "up_down_ratio": round((data.get("up") or 0) / max((data.get("down") or 1), 1), 2),
-        "_source": "xtick/amount (XTick 成交统计)",
+        "data_as_of": data.get("data_as_of") or data.get("trade_date"),
+        "stale": True,
+        "collection_stopped_on": data.get("collection_stopped_on") or "2026-09-04",
+        "note": data.get("note"),
+        "_source": "market_amount_stat (历史快照，采集已停)",
     }
 
 
@@ -241,7 +254,7 @@ _FETCHER_MAP: dict[str, tuple[Any, str]] = {
     "topics":     (_fetch_topics, "sources/yp_topic"),
     "sentiment":  (_fetch_sentiment, "sentiment/analysis"),
     "flash":      (_fetch_flash, "sources/ths_flash"),
-    "breadth":    (_fetch_breadth, "xtick/amount"),
+    "breadth":    (_fetch_breadth, "market_amount_stat (historical)"),
 }
 
 

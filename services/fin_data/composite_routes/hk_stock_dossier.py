@@ -42,20 +42,6 @@ def _hk_ts_code(raw: str) -> str:
     return f"{raw.zfill(5)}.HK"
 
 
-def _days_ago(n: int) -> str:
-    return (datetime.now() - timedelta(days=n)).strftime("%Y-%m-%d")
-
-
-def _fmt_ms_utc8(v: Any) -> str | None:
-    """毫秒时间戳 → YYYY-MM-DD（东八区）。"""
-    try:
-        if v is None:
-            return None
-        return (datetime.fromtimestamp(int(v) / 1000) + timedelta(hours=8)).strftime("%Y-%m-%d")
-    except (TypeError, OSError, ValueError, OverflowError):
-        return str(v)
-
-
 async def _fetch_quote_tencent_fallback(ts_code: str) -> dict[str, Any] | None:
     """从腾讯 qt.gtimg.cn 拿港股盘中实时（fallback 用）。
 
@@ -202,14 +188,29 @@ async def _fetch_fundamentals(ts_code: str) -> dict[str, Any]:
 
 
 async def _fetch_quote_5d(ts_code: str) -> dict[str, Any]:
-    """近 5 个交易日日线。Tushare 优先，XTick 兜底（hk_daily 1 次/分钟限频时）。"""
-    data = await fetch_json("/api/v1/tushare/hk/quote/daily",
-                            {"ts_code": ts_code, "limit": 5})
-    items = (data or {}).get("items") or []
+    """近 5 个交易日日线；只读持续维护的本地 market_daily_kline。"""
+    try:
+        data = await fetch_json(
+            "/api/v1/xtick/kline-local",
+            {"symbol": ts_code, "period": "1d", "limit": 5},
+        )
+    except Exception as exc:  # noqa: BLE001 - 字段级降级，不阻断 dossier
+        return {
+            "error": "local_daily_unavailable",
+            "available": False,
+            "degraded": True,
+            "reason": str(exc),
+            "ts_code": ts_code,
+            "data_as_of": None,
+            "_source": "market_daily_kline",
+        }
+    items = (data or {}).get("rows") or []
     if items:
         return {
             "ts_code": ts_code,
             "count": len(items),
+            "available": True,
+            "data_as_of": data.get("data_as_of"),
             "items": [
                 {"trade_date": it.get("trade_date"),
                  "close": it.get("close"),
@@ -217,34 +218,17 @@ async def _fetch_quote_5d(ts_code: str) -> dict[str, Any]:
                  "amount": it.get("amount")}
                 for it in items
             ],
-            "_source": "tushare/hk/quote/daily (近 5 日)",
+            "_source": "market_daily_kline (本地近 5 日)",
         }
-    # XTick 兜底：kline-market type=3（港股），近 5 天
-    code5 = ts_code.split(".")[0]
-    try:
-        xdata = await fetch_json("/api/v1/xtick/kline-market", {
-            "symbol": code5, "period": "1d", "fq": 1,
-            "start_date": _days_ago(10), "end_date": _days_ago(0),
-        })
-        xitems = (xdata or {}).get("rows") or []
-        if xitems:
-            return {
-                "ts_code": ts_code,
-                "count": len(xitems),
-                "items": [
-                    {"trade_date": _fmt_ms_utc8(it.get("time")),
-                     "close": it.get("close"),
-                     "pct_change": None,
-                     "amount": it.get("amount")}
-                    for it in xitems[-5:]
-                ],
-                "_source": "xtick/kline-market (兜底)",
-                "_note": "Tushare hk_daily 限频降级，XTick 补齐",
-            }
-    except Exception:  # noqa: BLE001
-        pass
-    return {"error": "no_data", "ts_code": ts_code,
-            "_source": "tushare/hk/quote/daily; xtick/kline-market"}
+    return {
+        "error": "no_data",
+        "available": False,
+        "degraded": True,
+        "reason": "local_market_daily_kline_empty",
+        "ts_code": ts_code,
+        "data_as_of": data.get("data_as_of") if isinstance(data, dict) else None,
+        "_source": "market_daily_kline",
+    }
 
 
 async def _latest_trade_date_yyyymmdd() -> str:

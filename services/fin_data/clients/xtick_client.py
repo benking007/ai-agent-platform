@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""XTick 行情 API 客户端。
+"""退役 XTick 第三方读穿兼容客户端。
+
+采集已于 2026-09-04 停用；本客户端仅供保留的兼容路由单次读穿，
+不应被新的消费方、采集任务或兜底链路引用。
 
 - 自动解压 zip（内含 data.json）/ gzip / 纯 JSON
-- Token、请求间隔、3 次重试
+- Token、请求间隔与可配置重试；兼容路由固定单次请求，避免权限错误重试风暴
 - 历史类接口在盘中窗口（09:00-11:30、13:00-15:00 北京时间）拒绝调用
 """
 
@@ -120,19 +123,23 @@ class XTickClient:
     ) -> None:
         self.token = (token or os.environ.get("XTICK_TOKEN") or "").strip()
         self.base_url = (base_url or os.environ.get("XTICK_BASE_URL") or "http://api.xtick.top").rstrip("/")
-        if not self.token:
-            raise XTickError("XTICK_TOKEN 未配置（请写入项目 .env）")
         self.request_interval = max(0.0, float(request_interval))
         self.timeout = timeout
         self.max_retries = max(1, int(max_retries))
         self._last_call_at = 0.0
-        self._session = requests.Session()
-        self._session.headers.update(
-            {
-                "User-Agent": "fin-data-xtick/1.0",
-                "Accept": "*/*",
-            }
-        )
+        self._session: requests.Session | None = None
+
+    def _get_session(self) -> requests.Session:
+        """Create the HTTP session only when a live compatibility call is made."""
+        if self._session is None:
+            self._session = requests.Session()
+            self._session.headers.update(
+                {
+                    "User-Agent": "fin-data-xtick/1.0",
+                    "Accept": "*/*",
+                }
+            )
+        return self._session
 
     def _throttle(self, interval: float | None = None) -> None:
         gap = self.request_interval if interval is None else interval
@@ -151,6 +158,8 @@ class XTickClient:
         request_interval: float | None = None,
     ) -> Any:
         """GET 并自动处理 zip / gzip / JSON。history=True 时校验盘中窗口。"""
+        if not self.token:
+            raise XTickRequestError("XTICK_TOKEN 未配置；XTick 实时兼容读穿不可用")
         if history and is_history_window_blocked():
             raise XTickHistoryWindowError(history_window_message())
 
@@ -163,7 +172,7 @@ class XTickClient:
             self._throttle(request_interval)
             self._last_call_at = time.time()
             try:
-                resp = self._session.get(url, params=merged, timeout=self.timeout)
+                resp = self._get_session().get(url, params=merged, timeout=self.timeout)
                 if resp.status_code >= 400:
                     raise XTickRequestError(
                         f"HTTP {resp.status_code} {url}: {redact_token(resp.text[:200])}"
