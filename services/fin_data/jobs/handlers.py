@@ -1327,8 +1327,25 @@ def _financial_cooperative_sleep(ctx: JobContext, seconds: float) -> None:
             raise financial_backfill.BackfillControlYield(status)
 
 
+def _finalize_financial_job(
+    ctx: JobContext, *, run_id: str, succeeded: int, failed: int
+) -> str:
+    status = "failed" if failed > 0 else "done"
+    ctx.step(
+        "financial_backfill",
+        status=status,
+        progress=100,
+        details={"run_id": run_id, "succeeded": succeeded, "failed": failed},
+    )
+    if failed > 0:
+        raise RuntimeError(
+            f"financial backfill partial failure: failed={failed} succeeded={succeeded}"
+        )
+    return "done"
+
+
 def tushare_financial_backfill(ctx: JobContext) -> str:
-    """HK/US finance parent handler with resumable 100-symbol micro-shards."""
+    """A/HK/US finance parent handler with resumable symbol micro-shards."""
     params = dict(ctx.params())
     mode = str(params.get("mode") or "full")
     if mode not in {"dry-run", "pilot", "full"}:
@@ -1367,7 +1384,7 @@ def tushare_financial_backfill(ctx: JobContext) -> str:
         if mode == "dry-run":
             default_limit = 3
         elif mode == "pilot":
-            default_limit = 20 if market == "HK" else 50
+            default_limit = 3 if market == "A" else 20 if market == "HK" else 50
         limit = params.get(f"{market.lower()}_limit", default_limit)
         codes = _financial_codes(params.get(f"symbols_{market.lower()}"))
         if codes is None and mode == "dry-run":
@@ -1406,8 +1423,17 @@ def tushare_financial_backfill(ctx: JobContext) -> str:
         )
     )
     writers: dict[str, Any] = {}
-    limiter = GlobalAdaptiveLimiter(
-        rate_per_min=rate_per_min,
+    endpoint_rate_per_min = float(
+        params.get("endpoint_rate_per_min")
+        or financial_backfill.DEFAULT_ENDPOINT_RATE_PER_MIN
+    )
+    endpoint_names = tuple(
+        endpoint for phase in phases for endpoint in financial_backfill.PHASES[phase][1]
+    )
+    endpoint_limiters = financial_backfill.build_endpoint_limiters(
+        endpoint_names,
+        global_rate_per_min=rate_per_min,
+        endpoint_rate_per_min=endpoint_rate_per_min,
         sleep=lambda seconds: _financial_cooperative_sleep(ctx, seconds),
     )
     phase_indexes = {phase: index for index, phase in enumerate(phases)}
@@ -1418,7 +1444,8 @@ def tushare_financial_backfill(ctx: JobContext) -> str:
     ctx.step("financial_backfill", status="running", progress=0)
     ctx.log(
         f"financial backfill run={run_id} phases={list(phases)} "
-        f"shards={len(shards)} micro={micro_shard_size} rate={rate_per_min:.0f}/min "
+        f"shards={len(shards)} micro={micro_shard_size} "
+        f"global_rate={rate_per_min:.0f}/min endpoint_rate={endpoint_rate_per_min:.0f}/min "
         f"universe_hash={universe_hash}"
     )
     for done_index, shard in enumerate(shards):
@@ -1448,7 +1475,13 @@ def tushare_financial_backfill(ctx: JobContext) -> str:
             rate_per_min=rate_per_min,
             replay=bool(params.get("idempotency_replay")),
             endpoints=shard.endpoints,
-            limiter=limiter,
+            endpoint_limiters=endpoint_limiters,
+            history_window_years=int(
+                params.get("history_window_years")
+                or financial_backfill.DEFAULT_HISTORY_WINDOW_YEARS
+            ),
+            resume=bool(params.get("resume", True)),
+            canonical_only=bool(params.get("canonical_only", shard.market == "A")),
             rate_limit_retries=int(
                 params.get("rate_limit_retries")
                 or financial_backfill.DEFAULT_RATE_LIMIT_RETRIES
@@ -1490,13 +1523,12 @@ def tushare_financial_backfill(ctx: JobContext) -> str:
             f"failures={report['failure_count']} "
             f"rate_events={len(report['rate_limit_events'])}"
         )
-    ctx.step(
-        "financial_backfill",
-        status="done",
-        progress=100,
-        details={"run_id": run_id, "succeeded": succeeded, "failed": failed},
+    return _finalize_financial_job(
+        ctx,
+        run_id=run_id,
+        succeeded=succeeded,
+        failed=failed,
     )
-    return "done"
 
 
 def _adj_factor_cooperative_sleep(ctx: JobContext, seconds: float) -> None:

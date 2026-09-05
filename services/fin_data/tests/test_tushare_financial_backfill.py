@@ -1,13 +1,15 @@
-"""Mock-only tests for the HK/US Tushare financial backfill."""
+"""Mock-only tests for the A/HK/US Tushare financial backfill."""
 
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 
 import pytest
 
 from core.db_connection import get_connection as open_connection
 from sync import tushare_financial_backfill as backfill
+from sync.canonical_sink import SHADOW_WRITE_AUDIT_DDL
 
 
 def _install_db(tmp_path):
@@ -98,6 +100,11 @@ def _install_db(tmp_path):
             bps REAL,
             q_roe REAL,
             cached_at TEXT,
+            source TEXT,
+            fetched_at TEXT,
+            ingest_run_id TEXT,
+            raw_hash BLOB,
+            quality_status TEXT,
             UNIQUE (instrument_id, end_date)
         );
         CREATE TABLE fundamental_financial_statement (
@@ -137,6 +144,7 @@ def _install_db(tmp_path):
         );
         """
     )
+    conn.executescript(SHADOW_WRITE_AUDIT_DDL)
     conn.commit()
     conn.close()
     return path
@@ -152,6 +160,10 @@ def _hk_instrument():
 
 def _us_instrument():
     return backfill.Instrument(701, "AAPL.US", "AAPL", "US", "USD")
+
+
+def _a_instrument():
+    return backfill.Instrument(702, "001232.SZ", "001232", "A", "CNY", "2026-08-04")
 
 
 def _hk_indicator_raw():
@@ -279,6 +291,198 @@ def test_statement_aggregation_maps_aliases_and_records_conflicts():
     assert row.values["n_income"] == 20.0
     assert payload["conflicts"]["净利润"] == [20.0, 21.0]
     assert payload["raw_count"] == 3
+
+
+def test_a_share_normalization_selects_latest_indicator_and_final_statement():
+    instrument = _a_instrument()
+    indicators = backfill.normalize_indicators(
+        [
+            {
+                "ts_code": "001232.SZ",
+                "ann_date": "20260716",
+                "end_date": "20260630",
+                "roe": 10.0,
+                "eps": 0.4,
+            },
+            {
+                "ts_code": "001232.SZ",
+                "ann_date": "20260827",
+                "end_date": "20260630",
+                "roe": 12.0,
+                "eps": 0.5,
+                "eqt_yoy": 8.0,
+            },
+        ],
+        instrument=instrument,
+        start_date="1990-01-01",
+        end_date="2026-09-03",
+    )
+    assert len(indicators) == 1
+    assert indicators[0].ann_date == "2026-08-27"
+    assert indicators[0].canonical["roe"] == 12.0
+    assert indicators[0].canonical["basic_eps"] == 0.5
+    assert indicators[0].canonical["equity_yoy"] == 8.0
+    assert indicators[0].mirror == {}
+
+    statements = backfill.normalize_statements(
+        [
+            {
+                "ts_code": "001232.SZ",
+                "ann_date": "20260827",
+                "f_ann_date": "20260827",
+                "end_date": "20260630",
+                "report_type": "1",
+                "comp_type": "1",
+                "update_flag": "0",
+                "revenue": 90.0,
+            },
+            {
+                "ts_code": "001232.SZ",
+                "ann_date": "20260827",
+                "f_ann_date": "20260827",
+                "end_date": "20260630",
+                "report_type": "1",
+                "comp_type": "1",
+                "update_flag": "1",
+                "revenue": 100.0,
+                "n_income": 20.0,
+                "optional_metric": float("nan"),
+            },
+            {
+                "ts_code": "001232.SZ",
+                "ann_date": "20260827",
+                "end_date": "20260630",
+                "report_type": "2",
+                "comp_type": "1",
+                "update_flag": "1",
+                "revenue": 80.0,
+            },
+        ],
+        endpoint="a_income",
+        instrument=instrument,
+        start_date="1990-01-01",
+        end_date="2026-09-03",
+        indicator_context={},
+    )
+    assert [(row.report_type, row.values["revenue"]) for row in statements] == [
+        ("1", 100.0),
+        ("2", 80.0),
+    ]
+    payload = json.loads(statements[0].values["items_json"])
+    assert payload["source"] == "tushare"
+    assert payload["raw_count"] == 2
+    assert payload["selected"]["update_flag"] == "1"
+    assert payload["selected"]["optional_metric"] is None
+    assert backfill._json_value(b"\x00\xff") == "00ff"
+    assert backfill._json_value(Decimal("12.3400")) == "12.3400"
+
+
+def test_a_share_canonical_only_upserts_and_watermarks_are_idempotent(tmp_path):
+    path = _install_db(tmp_path)
+    instrument = _a_instrument()
+    indicator_rows = backfill.normalize_indicators(
+        [
+            {
+                "ts_code": instrument.symbol,
+                "ann_date": "20260827",
+                "end_date": "20260630",
+                "roe": 12.0,
+            }
+        ],
+        instrument=instrument,
+        start_date="1990-01-01",
+        end_date="2026-09-03",
+    )
+    statement_rows = backfill.normalize_statements(
+        [
+            {
+                "ts_code": instrument.symbol,
+                "ann_date": "20260827",
+                "end_date": "20260630",
+                "report_type": "1",
+                "comp_type": "1",
+                "update_flag": "1",
+                "revenue": 100.0,
+            }
+        ],
+        endpoint="a_income",
+        instrument=instrument,
+        start_date="1990-01-01",
+        end_date="2026-09-03",
+        indicator_context={},
+    )
+    first_indicator = backfill.write_indicator_rows(
+        instrument=instrument,
+        endpoint="a_fina_indicator",
+        rows=indicator_rows,
+        covered_through="2026-09-03",
+        connection_factory=_factory(path),
+        replay=True,
+    )
+    first_statement = backfill.write_statement_rows(
+        instrument=instrument,
+        endpoint="a_income",
+        rows=statement_rows,
+        covered_through="2026-09-03",
+        connection_factory=_factory(path),
+        replay=True,
+    )
+    assert first_indicator.mirror_upserts == first_indicator.mirror_new_keys == 0
+    assert first_indicator.canonical_new_keys == 1
+    assert first_statement.canonical_new_keys == 1
+    assert first_indicator.replay_new_keys == first_statement.replay_new_keys == 0
+
+    conn = open_connection(path)
+    try:
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) AS n FROM fundamental_fina_indicator"
+            ).fetchone()["n"]
+            == 1
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) AS n FROM fundamental_financial_statement"
+            ).fetchone()["n"]
+            == 1
+        )
+        keys = conn.execute(
+            "SELECT watermark_key FROM watermark ORDER BY watermark_key"
+        ).fetchall()
+        assert [row["watermark_key"] for row in keys] == [
+            "a_fina_indicator::A::001232.SZ::tushare",
+            "a_income::A::001232.SZ::tushare",
+        ]
+    finally:
+        conn.close()
+
+
+def test_a_share_history_fetch_splits_capped_windows():
+    calls = []
+
+    def fetch(api_name, **kwargs):
+        calls.append((api_name, kwargs["start_date"], kwargs["end_date"]))
+        if kwargs["start_date"] == "19900101" and kwargs["end_date"] == "19971231":
+            return [{"row": i} for i in range(100)]
+        return [{"row": 1}]
+
+    instrument = backfill.Instrument(1, "000001.SZ", "000001", "A", "CNY", "2023-01-01")
+    rows, _, windows = backfill.fetch_endpoint_complete(
+        "a_fina_indicator",
+        instrument,
+        start_date="1990-01-01",
+        end_date="2026-09-03",
+        limiter=backfill.FixedIntervalLimiter(1_000_000),
+        fetch_call=fetch,
+        window_years=8,
+    )
+    assert calls[0] == ("fina_indicator", "19900101", "19971231")
+    assert calls[1:3] == [
+        ("fina_indicator", "19900101", "19931231"),
+        ("fina_indicator", "19940101", "19971231"),
+    ]
+    assert len(calls) == 7
+    assert len(rows) == len(windows) == 6
 
 
 def test_indicator_and_statement_upserts_are_idempotent(tmp_path):
@@ -515,6 +719,18 @@ def test_default_rate_is_100_per_minute():
     args = backfill._parse_args(["--mode", "dry-run"])
     assert backfill.DEFAULT_FINANCE_RATE_PER_MIN == 100.0
     assert args.rate_per_min == 100.0
+
+
+@pytest.mark.parametrize(
+    ("totals", "expected"),
+    [
+        ({"aborted_rate_limit": False, "failure_count": 0}, 0),
+        ({"aborted_rate_limit": False, "failure_count": 1}, 1),
+        ({"aborted_rate_limit": True, "failure_count": 0}, 2),
+    ],
+)
+def test_report_exit_code_fails_closed_for_partial_results(totals, expected):
+    assert backfill._report_exit_code({"totals": totals}) == expected
 
 
 def test_global_limiter_recovers_one_tier_after_cooldown(tmp_path):

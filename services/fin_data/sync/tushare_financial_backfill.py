@@ -1,9 +1,9 @@
-"""Tushare HK/US financial backfill with a fail-closed production sink.
+"""Tushare A/HK/US financial backfill with a fail-closed production sink.
 
 The module deliberately creates no schema and has no import-time side effects.
-API calls are serialized through one strict limiter shared by all eight financial
-endpoints.  Empty, truncated, malformed, rate-limited, or failed responses never
-advance a completeness watermark.
+API calls are serialized through a host-wide ceiling plus endpoint-specific
+limiters. Empty, truncated, malformed, rate-limited, or failed responses never
+advance a completeness watermark. A-share writes are canonical-only.
 """
 
 from __future__ import annotations
@@ -19,7 +19,8 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -27,16 +28,27 @@ from clients.tushare_client_pool import call as tushare_call
 from core.db_config import require_mysql_production
 from core.db_connection import get_connection
 from jobs.tushare_global_limiter import GlobalAdaptiveLimiter
-from sync.watermark import advance_watermark, build_watermark_key, normalize_date
+from sync.canonical_sink import (
+    CanonicalWriteResult,
+    write_canonical_rows,
+)
+from sync.watermark import (
+    advance_watermark,
+    build_watermark_key,
+    normalize_date,
+    read_watermark,
+)
 
 SOURCE = "tushare"
 INDICATOR_TARGET = "fundamental_fina_indicator"
 STATEMENT_TARGET = "fundamental_financial_statement"
-DEFAULT_START = "2025-09-02"
-DEFAULT_END = "2026-09-02"
+DEFAULT_START = "1990-01-01"
+DEFAULT_END = datetime.now(timezone.utc).date().isoformat()
 DEFAULT_FINANCE_RATE_PER_MIN = 100.0
+DEFAULT_ENDPOINT_RATE_PER_MIN = 25.0
 DEFAULT_MICRO_SHARD_SIZE = 100
 DEFAULT_RATE_LIMIT_RETRIES = 5
+DEFAULT_HISTORY_WINDOW_YEARS = 8
 WRITE_CHUNK_SIZE = 500
 
 ENDPOINTS = {
@@ -52,12 +64,20 @@ ENDPOINTS = {
         "us_balancesheet",
         "us_cashflow",
     ),
+    "A": (
+        "a_fina_indicator",
+        "a_income",
+        "a_balancesheet",
+        "a_cashflow",
+    ),
 }
 PHASES = {
     "hk_indicator": ("HK", ("hk_fina_indicator",)),
     "hk_statements": ("HK", ("hk_income", "hk_balancesheet", "hk_cashflow")),
     "us_indicator": ("US", ("us_fina_indicator",)),
     "us_statements": ("US", ("us_income", "us_balancesheet", "us_cashflow")),
+    "a_indicator": ("A", ("a_fina_indicator",)),
+    "a_statements": ("A", ("a_income", "a_balancesheet", "a_cashflow")),
 }
 PHASE_ORDER = tuple(PHASES)
 
@@ -69,14 +89,21 @@ KNOWN_UPSTREAM_UNSUPPORTED = {
     ("US", "BRK.B"): "Tushare US finance does not cover BRK.B (alias probe verified)",
 }
 STATEMENT_TYPES = {
+    "a_income": "income",
     "hk_income": "income",
     "us_income": "income",
+    "a_balancesheet": "bs",
     "hk_balancesheet": "bs",
     "us_balancesheet": "bs",
+    "a_cashflow": "cf",
     "hk_cashflow": "cf",
     "us_cashflow": "cf",
 }
 ROW_LIMITS = {
+    "a_fina_indicator": 100,
+    "a_income": 100,
+    "a_balancesheet": 100,
+    "a_cashflow": 100,
     "hk_fina_indicator": 200,
     "us_fina_indicator": 200,
     "hk_income": 10_000,
@@ -85,6 +112,12 @@ ROW_LIMITS = {
     "us_balancesheet": 10_000,
     "hk_cashflow": 10_000,
     "us_cashflow": 10_000,
+}
+UPSTREAM_APIS = {
+    "a_fina_indicator": "fina_indicator",
+    "a_income": "income",
+    "a_balancesheet": "balancesheet",
+    "a_cashflow": "cashflow",
 }
 
 HK_MIRROR_COLUMNS = (
@@ -197,6 +230,7 @@ STATEMENT_COLUMNS = (
 DRY_RUN_CODES = {
     "HK": ("00700.HK", "00005.HK", "09988.HK"),
     "US": ("AAPL", "MSFT", "NVDA"),
+    "A": ("000001.SZ", "001232.SZ", "920010.BJ"),
 }
 PILOT_CODES = {
     "HK": (
@@ -273,6 +307,7 @@ PILOT_CODES = {
         "UBER",
         "NOW",
     ),
+    "A": ("000001.SZ", "001232.SZ", "920010.BJ"),
 }
 
 Logger = Callable[[str], None]
@@ -311,10 +346,11 @@ class Instrument:
     code: str
     market: str
     currency: str | None = None
+    list_date: str | None = None
 
     @property
     def upstream_code(self) -> str:
-        return self.symbol if self.market == "HK" else self.code
+        return self.symbol if self.market in {"A", "HK"} else self.code
 
 
 @dataclass(frozen=True)
@@ -385,6 +421,74 @@ class FixedIntervalLimiter:
         return slept
 
 
+class CompositeAdaptiveLimiter:
+    """Apply one shared token ceiling and one independent endpoint limiter."""
+
+    def __init__(
+        self,
+        global_limiter: GlobalAdaptiveLimiter,
+        endpoint_limiter: GlobalAdaptiveLimiter,
+    ) -> None:
+        self.global_limiter = global_limiter
+        self.endpoint_limiter = endpoint_limiter
+
+    def wait(self) -> float:
+        return self.global_limiter.wait() + self.endpoint_limiter.wait()
+
+    def drain_events(self) -> list[dict[str, Any]]:
+        return [
+            *self.global_limiter.drain_events(),
+            *self.endpoint_limiter.drain_events(),
+        ]
+
+    def on_rate_limit(
+        self,
+        *,
+        endpoint: str,
+        attempt: int,
+        error: BaseException,
+        retry_after_s: float | None = None,
+    ) -> dict[str, Any]:
+        return self.endpoint_limiter.on_rate_limit(
+            endpoint=endpoint,
+            attempt=attempt,
+            error=error,
+            retry_after_s=retry_after_s,
+        )
+
+    def sleep_backoff(self, seconds: float) -> None:
+        self.endpoint_limiter.sleep_backoff(seconds)
+
+
+def build_endpoint_limiters(
+    endpoints: Sequence[str],
+    *,
+    global_rate_per_min: float,
+    endpoint_rate_per_min: float,
+    sleep: Callable[[float], None] = time.sleep,
+    state_dir: str | os.PathLike[str] = "/tmp",
+) -> dict[str, CompositeAdaptiveLimiter]:
+    """Build persistent endpoint×token limiters behind one host-wide ceiling."""
+
+    shared = GlobalAdaptiveLimiter(
+        rate_per_min=global_rate_per_min,
+        sleep=sleep,
+    )
+    root = Path(state_dir)
+    return {
+        endpoint: CompositeAdaptiveLimiter(
+            shared,
+            GlobalAdaptiveLimiter(
+                rate_per_min=endpoint_rate_per_min,
+                baseline_rate_per_min=endpoint_rate_per_min,
+                state_path=root / f"fin-data-tushare-financial-{endpoint}-rate.json",
+                sleep=sleep,
+            ),
+        )
+        for endpoint in endpoints
+    }
+
+
 class RepairManifestWriter:
     """Append fsync'd before-images and commit markers for precise repair."""
 
@@ -449,6 +553,16 @@ def _frame_to_records(value: Any) -> list[dict[str, Any]]:
 
 
 def _json_value(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, bool)):
+        return value
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, float):
+        return value
+    if isinstance(value, Decimal):
+        return str(value) if value.is_finite() else None
+    if isinstance(value, bytes):
+        return value.hex()
     if isinstance(value, (datetime,)):
         return value.isoformat(sep=" ")
     if hasattr(value, "isoformat") and callable(value.isoformat):
@@ -457,7 +571,7 @@ def _json_value(value: Any) -> Any:
         return {str(k): _json_value(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_json_value(item) for item in value]
-    return value
+    return str(value)
 
 
 def _row_hash(row: Mapping[str, Any] | None) -> str | None:
@@ -539,27 +653,86 @@ def _report_type(value: Any) -> str:
     return "NA"
 
 
-def _indicator_score(raw: Mapping[str, Any]) -> tuple[int, int, str]:
+def _indicator_score(raw: Mapping[str, Any]) -> tuple[str, int, int, str]:
     report_text = str(raw.get("report_type") or raw.get("ind_type") or "")
     formal = int(any(word in report_text for word in ("年报", "FY", "Q4")))
+    announced = str(
+        raw.get("f_ann_date") or raw.get("ann_date") or raw.get("notice_date") or ""
+    )
     non_null = sum(value is not None and value != "" for value in raw.values())
     stable = json.dumps(
-        {
-            "report_type": raw.get("report_type"),
-            "ind_type": raw.get("ind_type"),
-            "date_type": raw.get("date_type"),
-        },
+        _json_value(dict(raw)),
         ensure_ascii=False,
         sort_keys=True,
-        default=str,
+        separators=(",", ":"),
+        allow_nan=False,
     )
-    return formal, non_null, stable
+    return (
+        announced,
+        int(str(raw.get("update_flag") or "") == "1") + formal,
+        non_null,
+        stable,
+    )
 
 
 def _canonical_indicator(
     raw: Mapping[str, Any], instrument: Instrument
 ) -> dict[str, Any]:
     market = instrument.market
+    if market == "A":
+        yoy_profit = _number(raw.get("netprofit_yoy"))
+        yoy_revenue = _number(raw.get("or_yoy"))
+        return {
+            "instrument_id": instrument.instrument_id,
+            "end_date": normalize_date(raw.get("end_date")),
+            "ann_date": _optional_date(raw.get("ann_date")),
+            "roe": _number(raw.get("roe")),
+            "roa": _number(raw.get("roa")),
+            "roe_dt": _number(raw.get("roe_dt")),
+            "roe_waa": _number(raw.get("roe_waa")),
+            "grossprofit_margin": _number(
+                raw.get("grossprofit_margin")
+                if raw.get("grossprofit_margin") is not None
+                else raw.get("gross_margin")
+            ),
+            "netprofit_margin": _number(raw.get("netprofit_margin")),
+            "ebit_of_gr": _number(raw.get("ebit_of_gr")),
+            "npta": _number(raw.get("npta")),
+            "debt_to_assets": _number(raw.get("debt_to_assets")),
+            "current_ratio": _number(raw.get("current_ratio")),
+            "quick_ratio": _number(raw.get("quick_ratio")),
+            "debt_to_eqt": _number(raw.get("debt_to_eqt")),
+            "inventory_turnover": _number(raw.get("inventory_turnover")),
+            "ar_turnover": _number(
+                raw.get("ar_turnover")
+                if raw.get("ar_turnover") is not None
+                else raw.get("ar_turn")
+            ),
+            "assets_turn": _number(raw.get("assets_turn")),
+            "ca_turn": _number(raw.get("ca_turn")),
+            "cashflow_ratio": _number(raw.get("cashflow_ratio")),
+            "ocfps": _number(raw.get("ocfps")),
+            "cfps": _number(raw.get("cfps")),
+            "fcff": _number(raw.get("fcff")),
+            "yoy_netprofit": yoy_profit,
+            "yoy_revenue": yoy_revenue,
+            "netprofit_yoy": yoy_profit,
+            "or_yoy": yoy_revenue,
+            "op_yoy": _number(raw.get("op_yoy")),
+            "equity_yoy": _number(
+                raw.get("equity_yoy")
+                if raw.get("equity_yoy") is not None
+                else raw.get("eqt_yoy")
+            ),
+            "basic_eps": _number(
+                raw.get("basic_eps")
+                if raw.get("basic_eps") is not None
+                else raw.get("eps")
+            ),
+            "dt_eps": _number(raw.get("dt_eps")),
+            "bps": _number(raw.get("bps")),
+            "q_roe": _number(raw.get("q_roe")),
+        }
     if market == "HK":
         yoy_profit = _number(raw.get("holder_profit_yoy"))
         yoy_revenue = _number(raw.get("operate_income_yoy"))
@@ -646,6 +819,8 @@ def _canonical_indicator(
 
 
 def _mirror_indicator(raw: Mapping[str, Any], instrument: Instrument) -> dict[str, Any]:
+    if instrument.market == "A":
+        return {}
     columns = HK_MIRROR_COLUMNS if instrument.market == "HK" else US_MIRROR_COLUMNS
     numeric_columns = set(columns) - {
         "ts_code",
@@ -687,7 +862,12 @@ def normalize_indicators(
     candidates: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for raw in _frame_to_records(raw_rows):
         row_end = normalize_date(raw.get("end_date"))
-        if not start_iso <= row_end <= end_iso:
+        in_range = (
+            row_end <= end_iso
+            if instrument.market == "A"
+            else start_iso <= row_end <= end_iso
+        )
+        if not in_range:
             raise ValueError(f"indicator end_date outside requested window: {row_end}")
         upstream_code = str(raw.get("ts_code") or "").upper()
         if upstream_code and upstream_code != instrument.upstream_code.upper():
@@ -717,7 +897,7 @@ def normalize_indicators(
         conflicts = {
             field: values for field, values in conflicts.items() if len(values) > 1
         }
-        if conflicts:
+        if conflicts and instrument.market != "A":
             raise MappingConflictError(
                 f"conflicting indicator duplicates {instrument.upstream_code} {row_end}: "
                 f"{json.dumps(conflicts, ensure_ascii=False, sort_keys=True)}"
@@ -785,6 +965,107 @@ def _pick_alias(items: Mapping[str, Any], column: str) -> float | None:
     return None
 
 
+def _a_statement_score(raw: Mapping[str, Any]) -> tuple[int, str, int, str]:
+    final = int(str(raw.get("update_flag") or "") == "1")
+    announced = str(raw.get("f_ann_date") or raw.get("ann_date") or "")
+    non_null = sum(value is not None and value != "" for value in raw.values())
+    stable = json.dumps(raw, ensure_ascii=False, sort_keys=True, default=str)
+    return final, announced, non_null, stable
+
+
+def _normalize_a_statements(
+    raw_rows: Any,
+    *,
+    endpoint: str,
+    instrument: Instrument,
+    start_date: str,
+    end_date: str,
+) -> list[StatementRow]:
+    statement_type = STATEMENT_TYPES[endpoint]
+    _start_iso = normalize_date(start_date)
+    end_iso = normalize_date(end_date)
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for raw in _frame_to_records(raw_rows):
+        row_end = normalize_date(raw.get("end_date"))
+        if row_end > end_iso:
+            raise ValueError(f"statement end_date outside requested window: {row_end}")
+        upstream_code = str(raw.get("ts_code") or "").upper()
+        if upstream_code and upstream_code != instrument.upstream_code.upper():
+            raise ValueError(
+                f"statement ts_code mismatch: {upstream_code} != {instrument.upstream_code}"
+            )
+        report_type = str(raw.get("report_type") or raw.get("end_type") or "NA")
+        if len(report_type) > 8:
+            raise ValueError(f"report_type too long: {report_type!r}")
+        groups[(row_end, report_type)].append(raw)
+
+    normalized: list[StatementRow] = []
+    for (row_end, report_type), choices in sorted(groups.items()):
+        selected = max(choices, key=_a_statement_score)
+        payload = {
+            "schema_version": 1,
+            "source": SOURCE,
+            "endpoint": endpoint,
+            "raw_count": len(choices),
+            "selected": _json_value(selected),
+        }
+        values = {
+            "instrument_id": instrument.instrument_id,
+            "report_type": report_type,
+            "end_date": row_end,
+            "ann_date": _optional_date(
+                selected.get("f_ann_date") or selected.get("ann_date")
+            ),
+            "statement_type": statement_type,
+            "comp_type": str(selected.get("comp_type") or "") or None,
+            "basic_eps": _number(selected.get("basic_eps")),
+            "diluted_eps": _number(selected.get("diluted_eps")),
+            "revenue": _number(
+                selected.get("revenue")
+                if selected.get("revenue") is not None
+                else selected.get("total_revenue")
+            ),
+            "total_revenue": _number(
+                selected.get("total_revenue")
+                if selected.get("total_revenue") is not None
+                else selected.get("revenue")
+            ),
+            "operate_profit": _number(selected.get("operate_profit")),
+            "n_income": _number(selected.get("n_income")),
+            "net_income": _number(
+                selected.get("net_income")
+                if selected.get("net_income") is not None
+                else selected.get("net_profit")
+            ),
+            "net_income_attr": _number(
+                selected.get("net_income_attr_p")
+                if selected.get("net_income_attr_p") is not None
+                else selected.get("n_income_attr_p")
+            ),
+            "total_assets": _number(selected.get("total_assets")),
+            "total_liab": _number(selected.get("total_liab")),
+            "total_hldr_eqy_exc_min_int": _number(
+                selected.get("total_hldr_eqy_exc_min_int")
+                if selected.get("total_hldr_eqy_exc_min_int") is not None
+                else selected.get("total_hldr_eqy_inc_min_int")
+            ),
+            "n_cashflow_act": _number(selected.get("n_cashflow_act")),
+            "n_cashflow_inv_act": _number(selected.get("n_cashflow_inv_act")),
+            "n_cash_flows_fnc_act": _number(selected.get("n_cash_flows_fnc_act")),
+            "items_json": json.dumps(
+                payload,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+                allow_nan=False,
+            ),
+            "currency": instrument.currency or "CNY",
+        }
+        normalized.append(StatementRow(row_end, report_type, statement_type, values))
+    return normalized
+
+
 def normalize_statements(
     raw_rows: Any,
     *,
@@ -794,6 +1075,14 @@ def normalize_statements(
     end_date: str,
     indicator_context: Mapping[str, IndicatorRow],
 ) -> list[StatementRow]:
+    if instrument.market == "A":
+        return _normalize_a_statements(
+            raw_rows,
+            endpoint=endpoint,
+            instrument=instrument,
+            start_date=start_date,
+            end_date=end_date,
+        )
     statement_type = STATEMENT_TYPES[endpoint]
     start_iso = normalize_date(start_date)
     end_iso = normalize_date(end_date)
@@ -1100,40 +1389,50 @@ def _apply_indicator_rows(
     rows: Sequence[IndicatorRow],
     covered_through: str,
     fetched_at: str,
-) -> None:
-    table = f"mirror_{instrument.market.lower()}_fina_indicator"
-    mirror_columns = (
-        HK_MIRROR_COLUMNS if instrument.market == "HK" else US_MIRROR_COLUMNS
-    )
-    mirror_values = [
-        tuple(
-            {**row.mirror, "cached_at": fetched_at}.get(column)
-            for column in mirror_columns
+    ingest_run_id: str,
+    connection_factory: ConnectionFactory,
+    write_mirror: bool,
+) -> CanonicalWriteResult:
+    table = None
+    if write_mirror:
+        table = f"mirror_{instrument.market.lower()}_fina_indicator"
+        mirror_columns = (
+            HK_MIRROR_COLUMNS if instrument.market == "HK" else US_MIRROR_COLUMNS
         )
-        for row in rows
-    ]
-    canonical_values = [
-        tuple(
-            {**row.canonical, "cached_at": fetched_at}.get(column)
-            for column in CANONICAL_INDICATOR_COLUMNS
+        mirror_values = [
+            tuple(
+                {**row.mirror, "cached_at": fetched_at}.get(column)
+                for column in mirror_columns
+            )
+            for row in rows
+        ]
+        _execute_many(
+            conn,
+            _upsert_sql(table, mirror_columns, {"ts_code", "end_date"}),
+            mirror_values,
         )
-        for row in rows
-    ]
-    _execute_many(
-        conn,
-        _upsert_sql(table, mirror_columns, {"ts_code", "end_date"}),
-        mirror_values,
+    sink_result = write_canonical_rows(
+        endpoint,
+        [
+            {
+                "instrument_id": instrument.instrument_id,
+                "ts_code": instrument.upstream_code,
+                **row.canonical,
+            }
+            for row in rows
+        ],
+        conn=conn,
+        connection_factory=connection_factory,
+        mirror_table=table,
+        lineage_source=SOURCE,
+        fetched_at=fetched_at,
+        ingest_run_id=ingest_run_id,
+        quality_status="VERIFIED",
     )
-    _execute_many(
-        conn,
-        _upsert_sql(
-            "fundamental_fina_indicator",
-            CANONICAL_INDICATOR_COLUMNS,
-            {"instrument_id", "end_date"},
-            preserve_non_null=True,
-        ),
-        canonical_values,
-    )
+    if not sink_result.ok:
+        raise FinancialBackfillError(
+            f"canonical sink {sink_result.status}: {sink_result.error or 'unknown error'}"
+        )
     advance_watermark(
         conn,
         target=INDICATOR_TARGET,
@@ -1143,6 +1442,7 @@ def _apply_indicator_rows(
         ),
         last_complete_date=covered_through,
     )
+    return sink_result
 
 
 def write_indicator_rows(
@@ -1155,16 +1455,29 @@ def write_indicator_rows(
     replay: bool = False,
     manifest_writer: RepairManifestWriter | None = None,
     shard_id: str = "standalone",
+    write_mirror: bool = True,
 ) -> WriteResult:
     if not rows:
         raise ValueError("refusing to write an empty indicator batch")
-    table = f"mirror_{instrument.market.lower()}_fina_indicator"
+    if instrument.market == "A":
+        write_mirror = False
+    table = (
+        f"mirror_{instrument.market.lower()}_fina_indicator" if write_mirror else None
+    )
     fetched_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+    ingest_run_id = str(
+        uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"fin-data:{shard_id}:{endpoint}:{instrument.instrument_id}:{fetched_at}",
+        )
+    )
     conn = connection_factory()
     manifest_record_id: str | None = None
     try:
-        before_mirror = _count_indicator_keys(
-            conn, table=table, instrument=instrument, rows=rows
+        before_mirror = (
+            _count_indicator_keys(conn, table=table, instrument=instrument, rows=rows)
+            if table
+            else 0
         )
         before_canonical = _count_indicator_keys(
             conn,
@@ -1175,22 +1488,8 @@ def write_indicator_rows(
         before_tables = []
         before_watermark = None
         if manifest_writer:
-            mirror_keys = [
-                (instrument.upstream_code, row.end_date_compact) for row in rows
-            ]
             canonical_keys = [(instrument.instrument_id, row.end_date) for row in rows]
             before_tables = [
-                (
-                    table,
-                    ("ts_code", "end_date"),
-                    mirror_keys,
-                    _select_keyed_rows(
-                        conn,
-                        table=table,
-                        key_columns=("ts_code", "end_date"),
-                        keys=mirror_keys,
-                    ),
-                ),
                 (
                     "fundamental_fina_indicator",
                     ("instrument_id", "end_date"),
@@ -1203,17 +1502,38 @@ def write_indicator_rows(
                     ),
                 ),
             ]
+            if table:
+                mirror_keys = [
+                    (instrument.upstream_code, row.end_date_compact) for row in rows
+                ]
+                before_tables.insert(
+                    0,
+                    (
+                        table,
+                        ("ts_code", "end_date"),
+                        mirror_keys,
+                        _select_keyed_rows(
+                            conn,
+                            table=table,
+                            key_columns=("ts_code", "end_date"),
+                            keys=mirror_keys,
+                        ),
+                    ),
+                )
             before_watermark = _capture_watermark(
                 conn, _watermark_identity(endpoint=endpoint, instrument=instrument)
             )
         try:
-            _apply_indicator_rows(
+            sink_result = _apply_indicator_rows(
                 conn,
                 instrument=instrument,
                 endpoint=endpoint,
                 rows=rows,
                 covered_through=covered_through,
                 fetched_at=fetched_at,
+                ingest_run_id=ingest_run_id,
+                connection_factory=connection_factory,
+                write_mirror=write_mirror,
             )
             if manifest_writer:
                 manifest_record_id = manifest_writer.prepare(
@@ -1237,8 +1557,10 @@ def write_indicator_rows(
                 # The fsync'd prepared entry still contains both before-images
                 # and after hashes and can be reconciled safely by repair tooling.
                 pass
-        after_mirror = _count_indicator_keys(
-            conn, table=table, instrument=instrument, rows=rows
+        after_mirror = (
+            _count_indicator_keys(conn, table=table, instrument=instrument, rows=rows)
+            if table
+            else 0
         )
         after_canonical = _count_indicator_keys(
             conn,
@@ -1255,10 +1577,17 @@ def write_indicator_rows(
                 rows=rows,
                 covered_through=covered_through,
                 fetched_at=fetched_at,
+                ingest_run_id=ingest_run_id,
+                connection_factory=connection_factory,
+                write_mirror=write_mirror,
             )
             conn.commit()
-            replay_mirror = _count_indicator_keys(
-                conn, table=table, instrument=instrument, rows=rows
+            replay_mirror = (
+                _count_indicator_keys(
+                    conn, table=table, instrument=instrument, rows=rows
+                )
+                if table
+                else 0
             )
             replay_canonical = _count_indicator_keys(
                 conn,
@@ -1270,12 +1599,12 @@ def write_indicator_rows(
                 replay_canonical - after_canonical
             )
         return WriteResult(
-            mirror_upserts=len(rows),
-            canonical_upserts=len(rows),
+            mirror_upserts=len(rows) if table else 0,
+            canonical_upserts=sink_result.written,
             mirror_new_keys=after_mirror - before_mirror,
             canonical_new_keys=after_canonical - before_canonical,
             replay_new_keys=replay_new,
-            watermark_advanced=True,
+            watermark_advanced=sink_result.ok,
             manifest_record_id=manifest_record_id,
         )
     except Exception:
@@ -1293,23 +1622,29 @@ def _apply_statement_rows(
     rows: Sequence[StatementRow],
     covered_through: str,
     fetched_at: str,
-) -> None:
-    values = [
-        tuple(
-            {**row.values, "cached_at": fetched_at}.get(column)
-            for column in STATEMENT_COLUMNS
-        )
-        for row in rows
-    ]
-    _execute_many(
-        conn,
-        _upsert_sql(
-            "fundamental_financial_statement",
-            STATEMENT_COLUMNS,
-            {"instrument_id", "report_type", "end_date", "statement_type"},
-        ),
-        values,
+    ingest_run_id: str,
+) -> CanonicalWriteResult:
+    sink_result = write_canonical_rows(
+        endpoint,
+        [
+            {
+                "instrument_id": instrument.instrument_id,
+                "ts_code": instrument.upstream_code,
+                **row.values,
+            }
+            for row in rows
+        ],
+        conn=conn,
+        mirror_table=None,
+        lineage_source=SOURCE,
+        fetched_at=fetched_at,
+        ingest_run_id=ingest_run_id,
+        quality_status="VERIFIED",
     )
+    if not sink_result.ok:
+        raise FinancialBackfillError(
+            f"canonical sink {sink_result.status}: {sink_result.error or 'unknown error'}"
+        )
     advance_watermark(
         conn,
         target=STATEMENT_TARGET,
@@ -1319,6 +1654,7 @@ def _apply_statement_rows(
         ),
         last_complete_date=covered_through,
     )
+    return sink_result
 
 
 def write_statement_rows(
@@ -1335,6 +1671,12 @@ def write_statement_rows(
     if not rows:
         raise ValueError("refusing to write an empty statement batch")
     fetched_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+    ingest_run_id = str(
+        uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"fin-data:{shard_id}:{endpoint}:{instrument.instrument_id}:{fetched_at}",
+        )
+    )
     conn = connection_factory()
     manifest_record_id: str | None = None
     try:
@@ -1373,13 +1715,14 @@ def write_statement_rows(
                 conn, _watermark_identity(endpoint=endpoint, instrument=instrument)
             )
         try:
-            _apply_statement_rows(
+            sink_result = _apply_statement_rows(
                 conn,
                 instrument=instrument,
                 endpoint=endpoint,
                 rows=rows,
                 covered_through=covered_through,
                 fetched_at=fetched_at,
+                ingest_run_id=ingest_run_id,
             )
             if manifest_writer:
                 manifest_record_id = manifest_writer.prepare(
@@ -1411,12 +1754,13 @@ def write_statement_rows(
                 rows=rows,
                 covered_through=covered_through,
                 fetched_at=fetched_at,
+                ingest_run_id=ingest_run_id,
             )
             conn.commit()
             replay_new = _count_statement_keys(conn, rows) - after
         return WriteResult(
             mirror_upserts=0,
-            canonical_upserts=len(rows),
+            canonical_upserts=sink_result.written,
             mirror_new_keys=0,
             canonical_new_keys=after - before,
             replay_new_keys=replay_new,
@@ -1451,7 +1795,7 @@ def fetch_endpoint(
     *,
     start_date: str,
     end_date: str,
-    limiter: FixedIntervalLimiter | GlobalAdaptiveLimiter,
+    limiter: FixedIntervalLimiter | GlobalAdaptiveLimiter | CompositeAdaptiveLimiter,
     fetch_call: FetchCall = tushare_call,
     rate_limit_retries: int = DEFAULT_RATE_LIMIT_RETRIES,
     on_limiter_event: Callable[[dict[str, Any]], None] | None = None,
@@ -1460,7 +1804,7 @@ def fetch_endpoint(
     attempt = 0
     while True:
         limiter.wait()
-        if isinstance(limiter, GlobalAdaptiveLimiter) and on_limiter_event:
+        if hasattr(limiter, "drain_events") and on_limiter_event:
             for event in limiter.drain_events():
                 on_limiter_event(event)
         started = time.monotonic()
@@ -1468,7 +1812,7 @@ def fetch_endpoint(
             on_attempt()
         try:
             value = fetch_call(
-                endpoint,
+                UPSTREAM_APIS.get(endpoint, endpoint),
                 ttl=0,
                 ts_code=instrument.upstream_code,
                 start_date=_compact_date(start_date),
@@ -1477,7 +1821,7 @@ def fetch_endpoint(
         except Exception as exc:
             if not _is_rate_limit_error(exc):
                 raise
-            if not isinstance(limiter, GlobalAdaptiveLimiter) or attempt >= max(
+            if not hasattr(limiter, "on_rate_limit") or attempt >= max(
                 0, rate_limit_retries
             ):
                 raise RateLimitError(
@@ -1495,6 +1839,95 @@ def fetch_endpoint(
             attempt += 1
             continue
         return _frame_to_records(value), time.monotonic() - started
+
+
+def _shift_years(value: date, years: int) -> date:
+    try:
+        return value.replace(year=value.year + years)
+    except ValueError:
+        return value.replace(month=2, day=28, year=value.year + years)
+
+
+def iter_history_windows(
+    instrument: Instrument,
+    *,
+    start_date: str,
+    end_date: str,
+    years: int = DEFAULT_HISTORY_WINDOW_YEARS,
+) -> list[tuple[str, str]]:
+    """Build full-history, non-overlapping announcement-date windows."""
+
+    if years <= 0:
+        raise ValueError("history window years must be positive")
+    start = date.fromisoformat(normalize_date(start_date))
+    end = date.fromisoformat(normalize_date(end_date))
+    windows: list[tuple[str, str]] = []
+    cursor = start
+    while cursor <= end:
+        window_end = min(end, _shift_years(cursor, years) - timedelta(days=1))
+        windows.append((cursor.isoformat(), window_end.isoformat()))
+        cursor = window_end + timedelta(days=1)
+    return windows
+
+
+def fetch_endpoint_complete(
+    endpoint: str,
+    instrument: Instrument,
+    *,
+    start_date: str,
+    end_date: str,
+    limiter: FixedIntervalLimiter | GlobalAdaptiveLimiter | CompositeAdaptiveLimiter,
+    fetch_call: FetchCall = tushare_call,
+    rate_limit_retries: int = DEFAULT_RATE_LIMIT_RETRIES,
+    window_years: int = DEFAULT_HISTORY_WINDOW_YEARS,
+    on_limiter_event: Callable[[dict[str, Any]], None] | None = None,
+    on_attempt: Callable[[], None] | None = None,
+) -> tuple[list[dict[str, Any]], float, list[dict[str, Any]]]:
+    """Fetch all A-share history, recursively splitting any capped window."""
+
+    collected: list[dict[str, Any]] = []
+    elapsed_total = 0.0
+    completed_windows: list[dict[str, Any]] = []
+
+    def fetch_window(window_start: str, window_end: str) -> None:
+        nonlocal elapsed_total
+        rows, elapsed = fetch_endpoint(
+            endpoint,
+            instrument,
+            start_date=window_start,
+            end_date=window_end,
+            limiter=limiter,
+            fetch_call=fetch_call,
+            rate_limit_retries=rate_limit_retries,
+            on_limiter_event=on_limiter_event,
+            on_attempt=on_attempt,
+        )
+        elapsed_total += elapsed
+        limit = ROW_LIMITS[endpoint]
+        if len(rows) >= limit:
+            left = date.fromisoformat(window_start)
+            right = date.fromisoformat(window_end)
+            if left >= right:
+                raise FinancialBackfillError(
+                    f"suspected truncation in one-day window: rows={len(rows)} limit={limit}"
+                )
+            midpoint = left + (right - left) // 2
+            fetch_window(left.isoformat(), midpoint.isoformat())
+            fetch_window((midpoint + timedelta(days=1)).isoformat(), right.isoformat())
+            return
+        collected.extend(rows)
+        completed_windows.append(
+            {"start_date": window_start, "end_date": window_end, "rows": len(rows)}
+        )
+
+    for window_start, window_end in iter_history_windows(
+        instrument,
+        start_date=start_date,
+        end_date=end_date,
+        years=window_years,
+    ):
+        fetch_window(window_start, window_end)
+    return collected, elapsed_total, completed_windows
 
 
 def _retry_after_seconds(exc: BaseException) -> float | None:
@@ -1566,6 +1999,30 @@ def _primary_keys(
     ]
 
 
+def _watermark_complete(
+    *,
+    endpoint: str,
+    instrument: Instrument,
+    end_date: str,
+    connection_factory: ConnectionFactory,
+) -> bool:
+    target, source, watermark_key = _watermark_identity(
+        endpoint=endpoint, instrument=instrument
+    )
+    conn = connection_factory()
+    try:
+        value = read_watermark(
+            conn,
+            target=target,
+            source=source,
+            watermark_key=watermark_key,
+        )
+        return value is not None and value >= normalize_date(end_date)
+    finally:
+        conn.rollback()
+        conn.close()
+
+
 def run_backfill(
     instruments: Sequence[Instrument],
     *,
@@ -1578,8 +2035,18 @@ def run_backfill(
     connection_factory: ConnectionFactory = get_connection,
     log: Logger | None = print,
     endpoints: Sequence[str] | None = None,
-    limiter: FixedIntervalLimiter | GlobalAdaptiveLimiter | None = None,
+    limiter: FixedIntervalLimiter
+    | GlobalAdaptiveLimiter
+    | CompositeAdaptiveLimiter
+    | None = None,
+    endpoint_limiters: Mapping[
+        str, FixedIntervalLimiter | GlobalAdaptiveLimiter | CompositeAdaptiveLimiter
+    ]
+    | None = None,
     rate_limit_retries: int = DEFAULT_RATE_LIMIT_RETRIES,
+    history_window_years: int = DEFAULT_HISTORY_WINDOW_YEARS,
+    resume: bool = False,
+    canonical_only: bool = False,
     manifest_writer: RepairManifestWriter | None = None,
     shard_id: str = "standalone",
     should_yield: Callable[[], str | None] | None = None,
@@ -1594,6 +2061,9 @@ def run_backfill(
     report: dict[str, Any] = {
         "dry_run": dry_run,
         "rate_per_min": rate_per_min,
+        "history_window_years": history_window_years,
+        "resume": resume,
+        "canonical_only": canonical_only,
         "start_date": start_iso,
         "end_date": end_iso,
         "instruments": len(instruments),
@@ -1607,6 +2077,7 @@ def run_backfill(
         "canonical_new_keys": 0,
         "replay_new_keys": 0,
         "watermarks_advanced": 0,
+        "watermarks_skipped_complete": 0,
         "failures": [],
         "batches": [],
         "manifest_records": [],
@@ -1646,8 +2117,10 @@ def run_backfill(
             raise ValueError(
                 f"endpoints do not belong to {instrument.market}: {invalid}"
             )
-        if instrument_endpoints and not instrument_endpoints[0].endswith(
-            "fina_indicator"
+        if (
+            instrument.market != "A"
+            and instrument_endpoints
+            and not instrument_endpoints[0].endswith("fina_indicator")
         ):
             indicator_context = load_indicator_context(
                 instrument,
@@ -1661,19 +2134,52 @@ def run_backfill(
                 report["yielded"] = status
                 return _finalize_report(report)
             try:
-                raw_rows, elapsed = fetch_endpoint(
-                    endpoint,
-                    instrument,
-                    start_date=start_iso,
+                if resume and _watermark_complete(
+                    endpoint=endpoint,
+                    instrument=instrument,
                     end_date=end_iso,
-                    limiter=limiter,
-                    fetch_call=fetch_call,
-                    rate_limit_retries=rate_limit_retries,
-                    on_limiter_event=record_limiter_event,
-                    on_attempt=record_attempt,
+                    connection_factory=connection_factory,
+                ):
+                    report["watermarks_skipped_complete"] += 1
+                    if log:
+                        log(
+                            f"[resume-skip] {instrument.market} "
+                            f"{instrument.upstream_code} {endpoint}"
+                        )
+                    continue
+                active_limiter = (
+                    endpoint_limiters.get(endpoint, limiter)
+                    if endpoint_limiters
+                    else limiter
                 )
+                window_details: list[dict[str, Any]] = []
+                if instrument.market == "A":
+                    raw_rows, elapsed, window_details = fetch_endpoint_complete(
+                        endpoint,
+                        instrument,
+                        start_date=start_iso,
+                        end_date=end_iso,
+                        limiter=active_limiter,
+                        fetch_call=fetch_call,
+                        rate_limit_retries=rate_limit_retries,
+                        window_years=history_window_years,
+                        on_limiter_event=record_limiter_event,
+                        on_attempt=record_attempt,
+                    )
+                else:
+                    raw_rows, elapsed = fetch_endpoint(
+                        endpoint,
+                        instrument,
+                        start_date=start_iso,
+                        end_date=end_iso,
+                        limiter=active_limiter,
+                        fetch_call=fetch_call,
+                        rate_limit_retries=rate_limit_retries,
+                        on_limiter_event=record_limiter_event,
+                        on_attempt=record_attempt,
+                    )
                 report["api_latency_ms_total"] += elapsed * 1000
-                report["api_success"] += 1
+                report["api_success"] += len(window_details) or 1
                 report["raw_rows"] += len(raw_rows)
                 if not raw_rows:
                     unsupported_note = KNOWN_UPSTREAM_UNSUPPORTED.get(
@@ -1682,7 +2188,7 @@ def run_backfill(
                     if unsupported_note:
                         raise UpstreamUnsupportedError(unsupported_note)
                     raise FinancialBackfillError("empty response")
-                if len(raw_rows) >= ROW_LIMITS[endpoint]:
+                if instrument.market != "A" and len(raw_rows) >= ROW_LIMITS[endpoint]:
                     raise FinancialBackfillError(
                         f"suspected truncation: rows={len(raw_rows)} limit={ROW_LIMITS[endpoint]}"
                     )
@@ -1702,7 +2208,11 @@ def run_backfill(
                         for row in rows
                         if isinstance(row, IndicatorRow)
                     }
-                    mirror_count = len(rows)
+                    mirror_count = (
+                        len(rows)
+                        if instrument.market != "A" and not canonical_only
+                        else 0
+                    )
                 else:
                     rows = normalize_statements(
                         raw_rows,
@@ -1723,6 +2233,7 @@ def run_backfill(
                     "raw_rows": len(raw_rows),
                     "mirror_rows": mirror_count,
                     "canonical_rows": len(rows),
+                    "windows": window_details,
                     "primary_keys": keys,
                 }
                 if dry_run:
@@ -1744,6 +2255,7 @@ def run_backfill(
                         replay=replay,
                         manifest_writer=manifest_writer,
                         shard_id=shard_id,
+                        write_mirror=instrument.market != "A" and not canonical_only,
                     )
                     _accumulate_write_result(report, result)
                     if log:
@@ -1878,6 +2390,7 @@ def summarize_shard_reports(
         "canonical_new_keys",
         "replay_new_keys",
         "watermarks_advanced",
+        "watermarks_skipped_complete",
         "failure_count",
     )
     totals: dict[str, Any] = {
@@ -1903,6 +2416,14 @@ def summarize_shard_reports(
         "totals": totals,
         "shards": list(shard_reports),
     }
+
+
+def _report_exit_code(report: Mapping[str, Any]) -> int:
+    """Fail closed for both a global abort and any partial shard failure."""
+    totals = report.get("totals") or {}
+    if totals.get("aborted_rate_limit"):
+        return 2
+    return 1 if int(totals.get("failure_count") or 0) > 0 else 0
 
 
 _REPAIR_TABLES = {
@@ -2093,18 +2614,31 @@ def load_instruments(
     conn = connection_factory()
     try:
         cur = conn.cursor()
-        cur.execute(
-            "SELECT id,symbol,code,market,currency FROM core_instruments "
-            "WHERE market=%s ORDER BY id",
-            (normalized_market,),
-        )
+        if normalized_market == "A":
+            cur.execute(
+                "SELECT id,symbol,code,market,currency,list_date FROM core_instruments "
+                "WHERE market IN ('SH','SZ','BJ') AND asset_type='EQUITY' "
+                "AND COALESCE(list_status,'')<>'D' "
+                "AND UPPER(COALESCE(instrument_type,''))<>'QUARANTINE' ORDER BY id"
+            )
+        else:
+            cur.execute(
+                "SELECT id,symbol,code,market,currency,list_date FROM core_instruments "
+                "WHERE market=%s ORDER BY id",
+                (normalized_market,),
+            )
         available = [
             Instrument(
                 instrument_id=int(row["id"]),
                 symbol=str(row["symbol"]),
                 code=str(row["code"]),
-                market=str(row["market"]).upper(),
+                market=(
+                    "A" if normalized_market == "A" else str(row["market"]).upper()
+                ),
                 currency=str(row["currency"]) if row.get("currency") else None,
+                list_date=(
+                    normalize_date(row["list_date"]) if row.get("list_date") else None
+                ),
             )
             for row in cur.fetchall()
         ]
@@ -2115,7 +2649,7 @@ def load_instruments(
         return available[:limit] if limit is not None else available
     key = (
         (lambda item: item.symbol.upper())
-        if normalized_market == "HK"
+        if normalized_market in {"A", "HK"}
         else (lambda item: item.code.upper())
     )
     by_code = {key(item): item for item in available}
@@ -2132,7 +2666,7 @@ def load_instruments(
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("dry-run", "pilot", "full"), required=True)
-    parser.add_argument("--markets", default="HK,US", help="comma-separated HK,US")
+    parser.add_argument("--markets", default="HK,US", help="comma-separated A,HK,US")
     parser.add_argument(
         "--phase",
         choices=("all", *PHASE_ORDER),
@@ -2145,12 +2679,26 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--rate-per-min", type=float, default=DEFAULT_FINANCE_RATE_PER_MIN
     )
     parser.add_argument(
+        "--endpoint-rate-per-min",
+        type=float,
+        default=DEFAULT_ENDPOINT_RATE_PER_MIN,
+    )
+    parser.add_argument(
+        "--history-window-years",
+        type=int,
+        default=DEFAULT_HISTORY_WINDOW_YEARS,
+    )
+    parser.add_argument(
         "--micro-shard-size", type=int, default=DEFAULT_MICRO_SHARD_SIZE
     )
     parser.add_argument("--hk-limit", type=int)
     parser.add_argument("--us-limit", type=int)
+    parser.add_argument("--a-limit", type=int)
     parser.add_argument("--symbols-hk", help="comma-separated override")
     parser.add_argument("--symbols-us", help="comma-separated override")
+    parser.add_argument("--symbols-a", help="comma-separated override")
+    parser.add_argument("--no-resume", action="store_true")
+    parser.add_argument("--canonical-only", action="store_true")
     parser.add_argument("--idempotency-replay", action="store_true")
     parser.add_argument("--confirm-production-write", choices=("PILOT", "FULL"))
     parser.add_argument("--run-id")
@@ -2178,28 +2726,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         part.strip().upper() for part in args.markets.split(",") if part.strip()
     )
     if not markets or any(market not in ENDPOINTS for market in markets):
-        raise SystemExit("--markets must contain only HK and/or US")
+        raise SystemExit("--markets must contain only A, HK and/or US")
     if args.micro_shard_size <= 0:
         raise SystemExit("--micro-shard-size must be positive")
+    if args.history_window_years <= 0:
+        raise SystemExit("--history-window-years must be positive")
+    if args.rate_per_min <= 0 or args.endpoint_rate_per_min <= 0:
+        raise SystemExit("rate limits must be positive")
 
     defaults = {
-        "dry-run": {"HK": 3, "US": 3},
-        "pilot": {"HK": 20, "US": 50},
-        "full": {"HK": None, "US": None},
+        "dry-run": {"A": 3, "HK": 3, "US": 3},
+        "pilot": {"A": 3, "HK": 20, "US": 50},
+        "full": {"A": None, "HK": None, "US": None},
     }[args.mode]
     if args.mode == "pilot":
         if args.confirm_production_write != "PILOT":
             raise SystemExit("pilot requires --confirm-production-write PILOT")
-        if (args.hk_limit or 20) > 20 or (args.us_limit or 50) > 50:
-            raise SystemExit("pilot safety cap is HK<=20 and US<=50")
+        if (
+            (args.a_limit or 3) > 3
+            or (args.hk_limit or 20) > 20
+            or (args.us_limit or 50) > 50
+        ):
+            raise SystemExit("pilot safety cap is A<=3, HK<=20 and US<=50")
     if args.mode == "full" and args.confirm_production_write != "FULL":
         raise SystemExit("full requires --confirm-production-write FULL")
 
     overrides = {
+        "A": _split_codes(args.symbols_a),
         "HK": _split_codes(args.symbols_hk),
         "US": _split_codes(args.symbols_us),
     }
     limits = {
+        "A": args.a_limit if args.a_limit is not None else defaults["A"],
         "HK": args.hk_limit if args.hk_limit is not None else defaults["HK"],
         "US": args.us_limit if args.us_limit is not None else defaults["US"],
     }
@@ -2224,7 +2782,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_id = args.run_id or datetime.now(timezone.utc).strftime(
         "tushare-financial-%Y%m%dT%H%M%SZ"
     )
-    limiter = GlobalAdaptiveLimiter(rate_per_min=args.rate_per_min)
+    selected_endpoint_names = tuple(
+        endpoint for phase in phases for endpoint in PHASES[phase][1]
+    )
+    endpoint_limiters = build_endpoint_limiters(
+        selected_endpoint_names,
+        global_rate_per_min=args.rate_per_min,
+        endpoint_rate_per_min=args.endpoint_rate_per_min,
+    )
     writers: dict[str, RepairManifestWriter] = {}
     shard_reports: list[dict[str, Any]] = []
     for shard in iter_phase_micro_shards(
@@ -2250,7 +2815,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             rate_per_min=args.rate_per_min,
             replay=args.idempotency_replay,
             endpoints=shard.endpoints,
-            limiter=limiter,
+            endpoint_limiters=endpoint_limiters,
+            history_window_years=args.history_window_years,
+            resume=not args.no_resume,
+            canonical_only=args.canonical_only or shard.market == "A",
             manifest_writer=writer,
             shard_id=shard_id,
         )
@@ -2270,7 +2838,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(rendered)
     if args.report_json:
         Path(args.report_json).write_text(rendered + "\n", encoding="utf-8")
-    return 2 if report["totals"]["aborted_rate_limit"] else 0
+    return _report_exit_code(report)
 
 
 if __name__ == "__main__":

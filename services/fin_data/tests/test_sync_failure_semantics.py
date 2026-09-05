@@ -43,6 +43,32 @@ def test_records_issue_rejects_empty_and_stale_data():
     )
 
 
+def test_financial_handler_marks_partial_result_failed():
+    from jobs import handlers
+
+    calls = []
+
+    class _Context:
+        def step(self, *args, **kwargs):
+            calls.append((args, kwargs))
+
+    with pytest.raises(RuntimeError, match="partial failure: failed=2"):
+        handlers._finalize_financial_job(
+            _Context(), run_id="test-run", succeeded=7, failed=2
+        )
+
+    assert calls == [
+        (
+            ("financial_backfill",),
+            {
+                "status": "failed",
+                "progress": 100,
+                "details": {"run_id": "test-run", "succeeded": 7, "failed": 2},
+            },
+        )
+    ]
+
+
 def test_a_day_batch_does_not_write_when_auxiliary_data_is_empty(monkeypatch):
     from jobs import handlers
 
@@ -104,7 +130,7 @@ def test_google_backfill_returns_failure_for_empty_symbol(monkeypatch):
             [] if sym == "AAPL" else [{"trade_date": "20260901", "close": 1}]
         ),
     )
-    monkeypatch.setattr(mod, "_upsert_mirror", lambda *_args: 1)
+    monkeypatch.setattr(mod, "_upsert_mirror", lambda *_args, **_kwargs: 1)
     monkeypatch.setattr(
         sys, "argv", ["backfill_us_daily_google.py", "--symbols", "AAPL,MSFT"]
     )
@@ -145,7 +171,7 @@ def test_yahoo_retry_returns_failure_for_partial_symbols(monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "DONE_MARKER", str(tmp_path / "done"))
     monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
     monkeypatch.setattr(cache, "ensure_mirror_tables_inner", lambda: None)
-    monkeypatch.setattr(cache, "_upsert_mirror", lambda *_args: 1)
+    monkeypatch.setattr(cache, "_upsert_mirror", lambda *_args, **_kwargs: 1)
 
     assert mod.main() == 1
 
