@@ -26,7 +26,12 @@ from app.automation import (  # noqa: E402
     patch_automation,
     resolve_create_definition,
 )
-from app.automation_runner import _insert_run, _load_task, run_automation_task  # noqa: E402
+from app.automation_runner import (  # noqa: E402
+    _insert_run,
+    _load_task,
+    _update_run,
+    run_automation_task,
+)
 from app.db import get_conn, init_db, table_columns  # noqa: E402
 from app.scripts_runner import task_definition_for_run  # noqa: E402
 from app.strategy_contract import build_strategy_snapshot  # noqa: E402
@@ -782,7 +787,21 @@ class RollingSchemaCompatibilityTests(unittest.TestCase):
                 output_name=None,
                 error=None,
             )
+            _update_run(
+                run_id,
+                task_id=task["id"],
+                status="success",
+                finished_at="2026-09-05 12:01:00",
+                outcome_status="partial",
+                report_quality_score=0.5,
+                report_quality_band="advisory",
+            )
         self.assertGreater(run_id, 0)
+        with connection() as conn:
+            stored = conn.execute(
+                "SELECT status FROM automation_run WHERE id = ?", (run_id,)
+            ).fetchone()
+        self.assertEqual(stored["status"], "success")
         with patch("app.strategy_platform.get_conn", side_effect=connection):
             with self.assertRaises(HTTPException) as unavailable:
                 list_strategies({"id": 7})

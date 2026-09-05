@@ -1385,6 +1385,13 @@ def _insert_run(  # pylint: disable=too-many-arguments,too-many-locals
         ]
         with get_conn() as conn:
             run_columns = table_columns(conn, "automation_run")
+            supported = [
+                (name, value)
+                for name, value in zip(columns, values)
+                if name in run_columns
+            ]
+            columns = [name for name, _value in supported]
+            values = [value for _name, value in supported]
             identity: dict = {}
             identity_columns = {
                 "strategy_id",
@@ -1460,9 +1467,6 @@ def _update_run(  # pylint: disable=too-many-arguments,too-many-locals
         "pending_choices = ?",
         "pending_proposal = ?",
         "warning = ?",
-        "outcome_status = ?",
-        "report_quality_score = ?",
-        "report_quality_band = ?",
     ]
     params: list = [
         status,
@@ -1474,23 +1478,29 @@ def _update_run(  # pylint: disable=too-many-arguments,too-many-locals
         pending_choices,
         pending_proposal,
         warning,
-        outcome_status,
-        report_quality_score,
-        report_quality_band,
     ]
-    if user_id is not None:
-        assignments.append("user_id = ?")
-        params.append(user_id)
-    if task_name is not None:
-        assignments.append("task_name = ?")
-        params.append(task_name)
-    params.extend((run_id, int(task_id)))
-    sql = (
-        f"UPDATE automation_run SET {', '.join(assignments)} "
-        "WHERE id = ? AND task_id = ? AND status = 'running'"
-    )
     try:
         with get_conn() as conn:
+            run_columns = table_columns(conn, "automation_run")
+            for name, value in (
+                ("outcome_status", outcome_status),
+                ("report_quality_score", report_quality_score),
+                ("report_quality_band", report_quality_band),
+            ):
+                if name in run_columns:
+                    assignments.append(f"{name} = ?")
+                    params.append(value)
+            if user_id is not None and "user_id" in run_columns:
+                assignments.append("user_id = ?")
+                params.append(user_id)
+            if task_name is not None and "task_name" in run_columns:
+                assignments.append("task_name = ?")
+                params.append(task_name)
+            params.extend((run_id, int(task_id)))
+            sql = (
+                f"UPDATE automation_run SET {', '.join(assignments)} "
+                "WHERE id = ? AND task_id = ? AND status = 'running'"
+            )
             cur = conn.execute(sql, params)
         if int(getattr(cur, "rowcount", 0) or 0) == 0:
             logger.warning(
