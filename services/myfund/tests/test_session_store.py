@@ -201,6 +201,7 @@ class ChatJobMigrateTests(unittest.TestCase):
                 "error",
                 "created_at",
                 "completed_at",
+                "heartbeat_at",
             }
             self.assertEqual(expected, cols)
             conn.execute(

@@ -349,7 +349,8 @@ CREATE TABLE IF NOT EXISTS chat_job (
     result       TEXT,
     error        TEXT,
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-    completed_at TEXT
+    completed_at TEXT,
+    heartbeat_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_chat_job_session ON chat_job(session_id);
 CREATE INDEX IF NOT EXISTS idx_chat_job_status ON chat_job(status);
@@ -1525,7 +1526,8 @@ CREATE TABLE IF NOT EXISTS chat_job (
     result       TEXT,
     error        TEXT,
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-    completed_at TEXT
+    completed_at TEXT,
+    heartbeat_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_chat_job_session ON chat_job(session_id);
 CREATE INDEX IF NOT EXISTS idx_chat_job_status ON chat_job(status);
@@ -1573,6 +1575,16 @@ def ensure_chat_job_table(conn) -> None:
                 conn.execute("ALTER TABLE chat_job ADD COLUMN user_id BIGINT NULL")
             else:
                 conn.execute("ALTER TABLE chat_job ADD COLUMN user_id INTEGER")
+        if "heartbeat_at" not in cols:
+            if _is_mysql_conn(conn):
+                # Production DDL is migration-only. Existing test databases may
+                # self-heal so run_tests.sh can validate the new runtime paths.
+                if config.MYFUND_DB_NAME in _TEST_DB_NAMES:
+                    conn.execute(
+                        "ALTER TABLE chat_job ADD COLUMN heartbeat_at DATETIME NULL"
+                    )
+            else:
+                conn.execute("ALTER TABLE chat_job ADD COLUMN heartbeat_at TEXT")
         return
     if _is_mysql_conn(conn):
         conn.execute(CHAT_JOB_MYSQL_DDL)

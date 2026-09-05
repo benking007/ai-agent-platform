@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS chat_job (
     error         TEXT NULL,
     created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     completed_at  DATETIME NULL,
+    heartbeat_at  DATETIME NULL,
     PRIMARY KEY (id),
     UNIQUE KEY uq_chat_job_job_id (job_id),
     KEY idx_chat_job_session (session_id),

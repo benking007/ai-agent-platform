@@ -897,7 +897,16 @@ def start_chat_job(
     shadow_request_text: Optional[str] = None,
 ) -> dict:
     """注册进程内 agent 协程，立即返回 {job_id, log_path, model}。"""
-    from .jobs import JobError, JobOutcome, _append_log, spawn_coro_job
+    from .jobs import (
+        JobError,
+        JobOutcome,
+        _append_log,
+        chat_jobs_accepting,
+        spawn_coro_job,
+    )
+
+    if not chat_jobs_accepting():
+        raise HTTPException(status_code=503, detail="服务正在关闭，暂不接收新对话任务")
 
     # DB changes are hot-loaded at submission time. Existing jobs retain this
     # immutable snapshot; environment/process overrides remain authoritative.
@@ -981,7 +990,7 @@ def start_chat_job(
                 _release_user_chat_slot(int(user_id))
 
     try:
-        handle = spawn_coro_job(slug, _factory)
+        handle = spawn_coro_job(slug, _factory, heartbeat=True)
     except JobError as exc:
         if acquired:
             _release_user_chat_slot(int(user_id))
@@ -1434,6 +1443,10 @@ def chat_upload_file(
 @router.post("/api/chat", status_code=202)
 async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
     """发起快速诊断（进程内 agent，立即返回 job id / 日志路径 / session_id）。"""
+    from .jobs import chat_jobs_accepting
+
+    if not chat_jobs_accepting():
+        raise HTTPException(status_code=503, detail="服务正在关闭，暂不接收新对话任务")
     if get_balance(user["id"]) <= 0:
         raise HTTPException(status_code=402, detail="点数不足，请联系管理员或稍后再试")
     denied = check_input_gate(body.message) or check_input_gate(body.ask_user_answer or "")
@@ -1597,7 +1610,7 @@ async def chat_job_status(
     任务归属校验前置——按 chat_session.user_id 与当前登录用户比对，
     非本人一律 404（与「任务不存在」同文案，不泄露存在性）。
     """
-    from .jobs import job_status, job_tail
+    from .jobs import has_live_job, job_status, job_tail
 
     session_message = ""
     with get_conn() as conn:
@@ -1629,8 +1642,28 @@ async def chat_job_status(
     if status not in _JOB_STATUSES:
         status = "not_found"
 
+    if status == "running" and not has_live_job(job_id):
+        from .chat_job_recovery import (
+            CHAT_JOB_LOST_ERROR,
+            finalize_orphan_chat_jobs,
+            heartbeat_is_expired,
+        )
+
+        heartbeat_at = job_row.get("heartbeat_at") if job_row else None
+        if heartbeat_is_expired(heartbeat_at):
+            fallbacks = {job_id: session_id} if job_row is None else None
+            await asyncio.to_thread(
+                finalize_orphan_chat_jobs,
+                CHAT_JOB_LOST_ERROR,
+                job_ids=[job_id],
+                fallback_session_ids=fallbacks,
+            )
+            meta = await job_status(job_id)
+            status = str(meta.get("status") or "failed")
+            session_status = status
+
     if status == "not_found":
-        resolved = _resolve_missing_job(
+        resolved = await _resolve_missing_job(
             job_id, session_id, session_status, session_public_id=session_public_id
         )
         if resolved is None:
@@ -1959,12 +1992,27 @@ def _get_owned_session(conn, session_id, user_id: int):
     return _resolve_owned_session(conn, session_id, user_id)
 
 
-def _mark_session_stopped(session_id: int) -> None:
+def _mark_session_and_job_terminal(
+    session_id: int,
+    *,
+    status: str,
+    job_id: str | None = None,
+    error: str | None = None,
+) -> None:
+    if status not in _TERMINAL_SESSION_STATUSES:
+        raise ValueError(f"invalid chat terminal status: {status!r}")
     with get_conn() as conn:
         conn.execute(
-            "UPDATE chat_session SET status = ?, updated_at = datetime('now') WHERE id = ?",
-            ("stopped", session_id),
+            "UPDATE chat_session SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (status, session_id),
         )
+        if job_id:
+            finish_chat_job(
+                conn,
+                job_id,
+                status,
+                error=None if status == "done" else (error or status),
+            )
 
 
 def _missing_job_payload(
@@ -1973,6 +2021,7 @@ def _missing_job_payload(
     status: str,
     *,
     stopped_by: Optional[str] = None,
+    error: Optional[str] = None,
 ) -> dict:
     payload = {
         "job_id": job_id,
@@ -1984,20 +2033,34 @@ def _missing_job_payload(
     }
     if stopped_by:
         payload["stopped_by"] = stopped_by
+    if error:
+        payload["error"] = error
     return payload
 
 
-def _resolve_missing_job(
+async def _resolve_missing_job(
     job_id: str,
     session_id: int,
     session_status: Optional[str],
     session_public_id: Optional[str] = None,
 ) -> Optional[dict]:
-    """job 已不在进程内 registry（重启僵尸 / 已停）时，把会话落到终态并返回，避免 404 卡轮询。"""
+    """Resolve a missing running job as failed; stopped remains user-owned semantics."""
     public_id = session_public_id or str(session_id)
     if session_status == "running":
-        _mark_session_stopped(session_id)
-        return _missing_job_payload(job_id, public_id, "stopped", stopped_by="zombie")
+        from .chat_job_recovery import CHAT_JOB_LOST_ERROR, finalize_orphan_chat_jobs
+
+        await asyncio.to_thread(
+            finalize_orphan_chat_jobs,
+            CHAT_JOB_LOST_ERROR,
+            job_ids=[job_id],
+            fallback_session_ids={job_id: session_id},
+        )
+        return _missing_job_payload(
+            job_id,
+            public_id,
+            "failed",
+            error=CHAT_JOB_LOST_ERROR,
+        )
     if session_status in _TERMINAL_SESSION_STATUSES:
         stopped_by = "zombie" if session_status == "stopped" else None
         return _missing_job_payload(
@@ -2096,7 +2159,7 @@ async def chat_session_stop(
     session_id: str = Path(..., min_length=1, max_length=64),
     user: dict = Depends(get_current_user),
 ):
-    """停止会话：尽力取消进程内 job，无论成败都把 chat_session 置为 stopped（幂等）。"""
+    """停止会话：尽力取消进程内 job，并幂等同步 DB 与磁盘终态。"""
     from .jobs import job_stop
 
     with get_conn() as conn:
@@ -2114,17 +2177,32 @@ async def chat_session_stop(
         try:
             job_stopped = bool(await job_stop(str(job_id)))
         except Exception:
-            logger.exception("job_stop failed session_id=%s job_id=%s", public_id, job_id)
+            logger.exception(
+                "job_stop failed session_id=%s job_id=%s", public_id, job_id
+            )
             job_stopped = False
 
-    _mark_session_stopped(pk)
+    terminal_status = "stopped"
+    terminal_error: str | None = "stopped"
     if job_id:
-        with get_conn() as conn:
-            finish_chat_job(conn, str(job_id), "stopped", error="stopped")
+        from .chat_job_recovery import write_chat_job_terminal_status
+
+        terminal_status, terminal_error, _rewrote = await asyncio.to_thread(
+            write_chat_job_terminal_status,
+            str(job_id),
+            "stopped",
+            error="stopped",
+        )
+    _mark_session_and_job_terminal(
+        pk,
+        status=terminal_status,
+        job_id=str(job_id) if job_id else None,
+        error=terminal_error,
+    )
     return {
         "ok": True,
         "session_id": public_id,
-        "status": "stopped",
+        "status": terminal_status,
         "job_stopped": job_stopped,
     }
 

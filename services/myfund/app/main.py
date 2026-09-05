@@ -25,6 +25,12 @@ from .automation_admin import (
 )
 from .channels import router as channels_router
 from .chat import router as chat_router
+from .chat_job_recovery import (
+    CHAT_JOB_RESTART_ERROR,
+    CHAT_JOB_SWEEP_INTERVAL_SECONDS,
+    finalize_orphan_chat_jobs,
+    sweep_orphan_chat_jobs,
+)
 from .chat_gate_admin import router as chat_gate_admin_router
 from .db import get_conn, init_db
 from .maintenance import is_maintenance_mode
@@ -109,12 +115,42 @@ def cleanup_orphaned_automation_runs() -> int:
         return 0
 
 
+def cleanup_orphaned_chat_jobs() -> int:
+    """Finalize chat jobs left running by the previous single service instance."""
+
+    try:
+        cleaned = len(finalize_orphan_chat_jobs(CHAT_JOB_RESTART_ERROR))
+        if cleaned:
+            logger.warning(
+                "marked orphaned chat jobs failed on startup count=%s",
+                cleaned,
+            )
+        return cleaned
+    except Exception as exc:  # noqa: BLE001 - DB/files unavailable must not block startup
+        logger.warning("cleanup orphaned chat jobs skipped: %s", exc)
+        return 0
+
+
+async def chat_job_sweeper_loop() -> None:
+    """Periodically sweep stale DB jobs while the service process stays alive."""
+
+    while True:
+        await asyncio.sleep(CHAT_JOB_SWEEP_INTERVAL_SECONDS)
+        try:
+            await asyncio.to_thread(sweep_orphan_chat_jobs)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - sweeper failure must not stop the service
+            logger.warning("chat job orphan sweep failed", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # 首次启动自动建表（幂等）；退出时关闭复用的 httpx 客户端
     config.validate_runtime_config()
     init_db()
     cleanup_orphaned_automation_runs()
+    cleanup_orphaned_chat_jobs()
     from .automation_runner import validate_automation_agent_config
 
     validate_automation_agent_config()
@@ -128,12 +164,27 @@ async def lifespan(_app: FastAPI):
     sched = None
     if config.SCHEDULER_ENABLED:
         sched = asyncio.create_task(scheduler_loop())
+    from .jobs import drain_chat_jobs, set_chat_jobs_accepting
+
+    set_chat_jobs_accepting(True)
+    chat_sweeper = asyncio.create_task(chat_job_sweeper_loop())
     wechat = ADAPTER_REGISTRY.get("wechat")
     if wechat is not None and hasattr(wechat, "start"):
         wechat.start()
     try:
         yield
     finally:
+        # Reject new submissions before any other service component begins shutdown.
+        set_chat_jobs_accepting(False)
+        try:
+            await drain_chat_jobs()
+        except Exception:  # noqa: BLE001 - continue closing remaining resources
+            logger.warning("chat job shutdown drain failed", exc_info=True)
+        chat_sweeper.cancel()
+        try:
+            await chat_sweeper
+        except asyncio.CancelledError:
+            pass
         if wechat is not None and hasattr(wechat, "stop"):
             stop = wechat.stop()
             if asyncio.iscoroutine(stop):
