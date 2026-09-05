@@ -997,6 +997,20 @@ _COMPREHENSIVE_RESEARCH_RE = re.compile(
     r"同业|产业链|上中下游|情景|压力测试|归因|筛选|排名|报告",
     re.IGNORECASE,
 )
+_RULE_TRIGGER_RE = re.compile(
+    r"金叉|死叉|上穿|下穿|止损|止盈|触发价|"
+    r"买卖(?:点|信号|判定)|买入(?:点|信号|条件)|卖出(?:点|信号|条件)|"
+    r"均线(?:交叉|穿越)|MA\s*\d+.{0,12}(?:交叉|穿越)|"
+    r"MA\s*\d+\s*(?:/|、|和|与|及|-)\s*MA\s*\d+",
+    re.IGNORECASE,
+)
+RULE_TRIGGER_SINGLE_REASON = "rule_trigger_single:deterministic_signal_calculation"
+_RULE_TRIGGER_DIMENSIONS = (
+    "目标标的、数据截止日与价格口径",
+    "均线当前值、前值与金叉/死叉或上穿/下穿状态",
+    "止损、止盈或触发条件及规则假设",
+    "买入、卖出或观望结论与失效条件",
+)
 _EXPLICIT_RESEARCH_DEPTH_PATTERNS: tuple[tuple[ResearchDepth, re.Pattern[str]], ...] = (
     (
         ResearchDepth.QUICK,
@@ -1371,6 +1385,31 @@ def decide_adaptive_research(
     if task_creation:
         reasons.append("task_creation_guard:single")
 
+    target_count = _target_count(text, symbols, context)
+    rule_trigger_single = bool(
+        not task_creation
+        and asset_types
+        and target_count == 1
+        and _RULE_TRIGGER_RE.search(text)
+    )
+    if rule_trigger_single:
+        reasons = [
+            reason for reason in reasons if reason not in {"quick_lookup_guard:single"}
+        ]
+        reasons.append(RULE_TRIGGER_SINGLE_REASON)
+        return AdaptiveResearchDecision(
+            effective_mode=ResearchMode.SINGLE,
+            depth=ResearchDepth.QUICK,
+            asset_research=True,
+            asset_types=asset_types,
+            score=score,
+            reasons=tuple(reasons),
+            required_dimensions=_RULE_TRIGGER_DIMENSIONS,
+            initial_child_count=0,
+            max_waves=1,
+            max_followup_children=0,
+        )
+
     if quick or task_creation or not asset_research:
         reasons.append("adaptive_goal:quick_or_non_asset_single")
         return AdaptiveResearchDecision(
@@ -1389,7 +1428,7 @@ def decide_adaptive_research(
     comprehensive = bool(
         recommended == ResearchMode.ORCHESTRATED.value
         or _COMPREHENSIVE_RESEARCH_RE.search(text)
-        or _target_count(text, symbols, context) >= 2
+        or target_count >= 2
     )
     # The legacy evaluator deliberately treated terms such as ``估值`` as a
     # possible point lookup. Once the adaptive classifier establishes an

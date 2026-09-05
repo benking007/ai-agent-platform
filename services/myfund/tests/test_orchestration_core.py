@@ -219,6 +219,42 @@ class ResearchShadowTests(unittest.TestCase):
             any("基金经理" in item for item in decision.required_dimensions)
         )
 
+    def test_single_target_rule_request_uses_deterministic_single_route(self) -> None:
+        decision = decide_adaptive_research(
+            "全面分析恒生电子 600570，按 MA20/MA60 金叉死叉+止损给结论",
+            ["600519", "00700", "AAPL", "510300"],
+        )
+
+        self.assertEqual(decision.effective_mode.value, "single")
+        self.assertEqual(decision.depth.value, "quick")
+        self.assertTrue(decision.asset_research)
+        self.assertEqual(decision.asset_types[0], "stock")
+        self.assertEqual(decision.initial_child_count, 0)
+        self.assertIn(
+            "rule_trigger_single:deterministic_signal_calculation",
+            decision.reasons,
+        )
+        self.assertTrue(
+            any("金叉/死叉" in item for item in decision.required_dimensions)
+        )
+
+    def test_rule_single_does_not_change_ordinary_or_multi_target_research(
+        self,
+    ) -> None:
+        ordinary = decide_adaptive_research("全面分析股票 600570 的基本面、估值和风险")
+        comparison = decide_adaptive_research(
+            "全面对比股票 600570 与 600588 的 MA20/MA60 金叉和止损规则"
+        )
+
+        self.assertEqual(ordinary.effective_mode.value, "orchestrated")
+        self.assertEqual(ordinary.depth.value, "comprehensive")
+        self.assertEqual(comparison.effective_mode.value, "orchestrated")
+        self.assertEqual(comparison.depth.value, "comprehensive")
+        self.assertNotIn(
+            "rule_trigger_single:deterministic_signal_calculation",
+            comparison.reasons,
+        )
+
 
 class ChildCardContractTests(unittest.TestCase):
     def test_card_is_public_and_switch_defaults_off(self) -> None:

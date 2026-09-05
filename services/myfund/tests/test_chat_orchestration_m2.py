@@ -328,9 +328,7 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(child_allowlists), 2)
         self.assertEqual(len(child_prompts), 2)
         self.assertTrue(all("## 9. 确认与回执" in item for item in child_prompts))
-        self.assertTrue(
-            all("不可覆盖的运行契约" in item for item in child_prompts)
-        )
+        self.assertTrue(all("不可覆盖的运行契约" in item for item in child_prompts))
         for allowlist in child_allowlists:
             self.assertTrue(
                 {"data_index_search", "fin_data_catalog", "fin_data_query"}.issubset(
@@ -1078,7 +1076,9 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
 
     def test_rule_report_must_answer_target_signal_stop_and_action(self):
         user_prompt = "恒生电子 600570，按 MA20/MA60 金叉死叉+止损给结论"
-        generic = "# 恒生电子研究结论\n\n600570 已完成数据查询。目前存在风险，建议谨慎。"
+        generic = (
+            "# 恒生电子研究结论\n\n600570 已完成数据查询。目前存在风险，建议谨慎。"
+        )
 
         error = _validate_harness_report(
             generic,
@@ -1446,6 +1446,7 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_goal_controls_routing_without_a_client_mode(self):
         routed: list[str] = []
+        single_kwargs: list[dict] = []
 
         async def fake_orchestrated(*_args, **kwargs):
             routed.append("orchestrated")
@@ -1458,8 +1459,9 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
             }
             return AgentResult(answer="orchestrated-ok", usage=_usage(1, 1))
 
-        async def fake_single(*_args, **_kwargs):
+        async def fake_single(*_args, **kwargs):
             routed.append("single")
+            single_kwargs.append(kwargs)
             return AgentResult(answer="single-ok", usage=_usage(1, 1))
 
         with (
@@ -1478,6 +1480,15 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
                 user_id=None,
                 image_paths=None,
             )
+            rule_signal = await _run_chat_agent_job(
+                _handle("myfund-m2-rule-signal"),
+                message=("全面分析恒生电子 600570，按 MA20/MA60 金叉死叉+止损给结论"),
+                symbols=["600519", "00700", "AAPL", "510300"],
+                model="flash",
+                persona=None,
+                user_id=None,
+                image_paths=None,
+            )
             goal_driven = await _run_chat_agent_job(
                 _handle("myfund-m2-auto"),
                 message="全面分析股票 600519 的基本面、估值和风险",
@@ -1488,12 +1499,20 @@ class ExplicitRoutingTests(unittest.IsolatedAsyncioTestCase):
                 image_paths=None,
             )
 
-        self.assertEqual(routed, ["single", "orchestrated"])
+        self.assertEqual(routed, ["single", "single", "orchestrated"])
         self.assertEqual(quick_lookup.payload["answer"], "single-ok")
         self.assertNotIn("orchestration", quick_lookup.payload)
         self.assertEqual(quick_lookup.payload["agent_run"]["mode"], "single")
         self.assertEqual(
             quick_lookup.payload["agent_run"]["requested_mode"], "adaptive"
+        )
+        self.assertEqual(rule_signal.payload["answer"], "single-ok")
+        self.assertNotIn("orchestration", rule_signal.payload)
+        self.assertIn("kline_a_daily", single_kwargs[1]["tools_allowlist"])
+        self.assertIn("kline_compact/v1", single_kwargs[1]["system_extra"])
+        self.assertIn(
+            "rule_trigger_single:deterministic_signal_calculation",
+            rule_signal.payload["research_decision"]["reasons"],
         )
         self.assertEqual(goal_driven.payload["answer"], "orchestrated-ok")
         self.assertEqual(
