@@ -83,10 +83,22 @@ const TOOLS = [
   },
   {
     name: 'fund_holdings',
-    description: '查询指定基金最近一期前十大持仓。',
+    description: '按持仓类型和报告期查询指定基金持仓；债券行不提供久期或信用评级。',
     inputSchema: {
       type: 'object',
-      properties: { code: { type: 'string', description: '必填，基金代码，如 000001' } },
+      properties: {
+        code: { type: 'string', description: '必填，基金代码，如 000001' },
+        holding_type: {
+          type: 'string',
+          description: '持仓类型，默认 stock；债券持仓传 bond',
+        },
+        quarter: { type: 'string', description: '季度，如 2026Q2' },
+        report_period: {
+          type: 'string',
+          description: '报告期别名，支持 2026Q2、20260630 或 2026-06-30',
+        },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: '返回条数' },
+      },
       required: ['code'],
     },
   },
@@ -206,6 +218,17 @@ function codePath(code) {
 function pickFundCode(args = {}) {
   const raw = String(args.code || args.ts_code || args.symbol || '').trim();
   return raw ? raw.split('.')[0] : '';
+}
+
+function reportPeriodQuarter(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  if (/^\d{4}Q[1-4]$/i.test(raw)) return raw.toUpperCase();
+  const compact = raw.replaceAll('-', '');
+  if (!/^\d{8}$/.test(compact)) return '';
+  const month = Number(compact.slice(4, 6));
+  if (month < 1 || month > 12) return '';
+  return `${compact.slice(0, 4)}Q${Math.ceil(month / 3)}`;
 }
 
 async function httpGet(path, params = {}, timeoutMs = FETCH_MS) {
@@ -331,7 +354,14 @@ async function callTool(name, args = {}) {
       const code = codePath(args.code);
       if (!code) return invalidResult('code 必填');
       path = `/api/fund/${code}/holdings`;
-      params = {};
+      params = pickParams(args, ['holding_type', 'quarter', 'limit']);
+      if (params.quarter) {
+        params.quarter = reportPeriodQuarter(params.quarter);
+        if (!params.quarter) return invalidResult('quarter 格式应为 YYYYQn');
+      } else if (args.report_period) {
+        params.quarter = reportPeriodQuarter(args.report_period);
+        if (!params.quarter) return invalidResult('report_period 格式应为 YYYYQn、YYYYMMDD 或 YYYY-MM-DD');
+      }
       break;
     }
     case 'fund_industry_map':
