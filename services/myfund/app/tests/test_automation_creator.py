@@ -303,6 +303,44 @@ class GenerateTaskPromptTests(unittest.TestCase):
         self.assertTrue(any("估值" in item for item in questions))
         self.assertTrue(any("风险" in item for item in questions))
 
+    def test_gold_news_fallback_has_topic_semantics_and_specific_dimensions(self):
+        parsed = fallback_task_draft(
+            {
+                "name": "金银新闻",
+                "description": "收集第一手关于金银的新闻",
+            }
+        )
+        questions = [item["question"] for item in parsed["dimensions"]["required"]]
+
+        self.assertIn("新闻主题", parsed["universe"]["semantics"]["value"])
+        self.assertGreaterEqual(len(questions), 2)
+        self.assertTrue(any("行情" in item for item in questions))
+        self.assertTrue(any("新闻" in item for item in questions))
+        self.assertIn("当日无", parsed["completion_criteria"][0]["value"])
+
+    def test_unknown_news_fallback_uses_topic_semantics(self):
+        parsed = fallback_task_draft(
+            {"name": "专题新闻", "description": "收集 X 主题的最新新闻"}
+        )
+
+        self.assertIn("新闻主题", parsed["universe"]["semantics"]["value"])
+        self.assertGreaterEqual(len(parsed["dimensions"]["required"]), 2)
+
+    def test_named_company_without_code_does_not_get_asset_dimensions(self):
+        parsed = fallback_task_draft(
+            {
+                "name": "一致预期",
+                "description": "分析中际旭创机构一致预期与盈利预测",
+            }
+        )
+        questions = "\n".join(
+            item["question"] for item in parsed["dimensions"]["required"]
+        )
+
+        self.assertIn("机构一致预期", questions)
+        for forbidden in ("持仓结构", "风格", "集中度", "供需", "政策", "风险", "失效"):
+            self.assertNotIn(forbidden, questions)
+
     def test_fallback_provenance_priority_is_explicit(self):
         parsed = fallback_task_draft(
             {

@@ -16,6 +16,7 @@ from app.orchestration_core import (
     child_complete_events_enabled,
     collect_numeric_tokens,
     decide_adaptive_research,
+    detect_asset_types,
     evaluate_research_mode,
     extract_key_findings,
     narrow_tool_scope,
@@ -110,6 +111,30 @@ class SharedContractTests(unittest.TestCase):
 
 
 class ResearchShadowTests(unittest.TestCase):
+    def test_asset_keyword_vocabulary_covers_metals_bonds_and_macro(self) -> None:
+        for keyword in (
+            "金银",
+            "贵金属",
+            "铂金",
+            "钯金",
+            "白银",
+            "银价",
+            "伦敦银",
+            "COMEX",
+            "现货金",
+        ):
+            self.assertIn("gold", detect_asset_types(f"收集{keyword}新闻"))
+        self.assertIn("bond", detect_asset_types("跟踪国开债久期与票息"))
+        self.assertIn("macro", detect_asset_types("汇总非农、通胀和利率决议"))
+
+    def test_gold_news_is_asset_research_with_quote_and_news_dimensions(self) -> None:
+        decision = decide_adaptive_research("收集第一手关于金银的新闻")
+
+        self.assertTrue(decision.asset_research)
+        self.assertEqual(decision.asset_types, ("gold",))
+        self.assertTrue(any("行情" in item for item in decision.required_dimensions))
+        self.assertTrue(any("新闻" in item for item in decision.required_dimensions))
+
     def test_adaptive_policy_scales_asset_research_without_a_user_switch(self) -> None:
         quick = decide_adaptive_research("查询 510300 最新净值")
         focused = decide_adaptive_research("分析股票 600519 的估值和主要风险")

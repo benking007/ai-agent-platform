@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
 
+from .asset_keywords import ASSET_KEYWORD_PATTERNS
+
 
 class ResearchMode(str, Enum):
     """Internal execution route selected by the adaptive research policy."""
@@ -985,7 +987,8 @@ def evaluate_research_mode(
 
 _ASSET_ANALYSIS_INTENT_RE = re.compile(
     r"分析|研究|评估|诊断|比较|对比|筛选|配置|复盘|估值|基本面|"
-    r"持仓|组合|策略|建议|机会|风险|相关性|回撤|收益|完整报告|深度报告",
+    r"持仓|组合|策略|建议|机会|风险|相关性|回撤|收益|完整报告|深度报告|"
+    r"收集|汇总|监测|跟踪|追踪|新闻|资讯|快讯",
     re.IGNORECASE,
 )
 _RESEARCH_ACTION_RE = re.compile(
@@ -1046,21 +1049,15 @@ _ASSET_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "gold",
-        re.compile(r"黄金|金价|贵金属|伦敦金|现货金|积存金|Au99", re.IGNORECASE),
+        ASSET_KEYWORD_PATTERNS["gold"],
     ),
     (
         "bond",
-        re.compile(
-            r"债券|债市|国债|美债|信用债|可转债|转债|固收|收益率曲线|信用利差",
-            re.IGNORECASE,
-        ),
+        ASSET_KEYWORD_PATTERNS["bond"],
     ),
     (
         "macro",
-        re.compile(
-            r"宏观|经济周期|GDP|CPI|PPI|PMI|社融|货币政策|财政政策|美联储",
-            re.IGNORECASE,
-        ),
+        ASSET_KEYWORD_PATTERNS["macro"],
     ),
     (
         "fund",
@@ -1103,7 +1100,7 @@ _ASSET_GOAL_DIMENSIONS: dict[str, tuple[str, ...]] = {
         "主要风险、适配条件与可执行观察点",
     ),
     "gold": (
-        "金价趋势、波动与关键时间区间",
+        "金银行情、价格趋势、波动与关键时间区间",
         "实际利率、美元与流动性驱动",
         "供需、央行购金与资金流证据",
         "情景分析、反向证据与敏感变量",
@@ -1147,7 +1144,7 @@ _EXPLICIT_DIMENSION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(r"公告|新闻|事件|催化|研报", re.IGNORECASE),
-        "事件催化、证据时效与潜在影响",
+        "新闻、公告与事件催化的证据时效及潜在影响",
     ),
     (
         re.compile(r"回撤|波动|夏普|收益", re.IGNORECASE),

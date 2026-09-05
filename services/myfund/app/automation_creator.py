@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .agent_prompts import CREATOR_SYSTEM_PROMPT
-from .orchestration_core import decide_adaptive_research
+from .orchestration_core import decide_adaptive_research, detect_asset_types
 
 logger = logging.getLogger(__name__)
 
@@ -664,6 +664,28 @@ def _direct_contract_source(req: Mapping[str, Any]) -> str:
     return "template" if str(req.get("source") or "") == "template" else "user"
 
 
+_NEWS_TOPIC_RE = re.compile(r"新闻|资讯|快讯|消息|舆情", re.IGNORECASE)
+_CONSENSUS_FORECAST_RE = re.compile(
+    r"机构一致预期|一致预期|EPS|每股收益|目标价|评级|盈利预测",
+    re.IGNORECASE,
+)
+
+
+def _is_news_topic(objective: str) -> bool:
+    return bool(_NEWS_TOPIC_RE.search(str(objective or "")))
+
+
+def _fallback_generic_dimensions(objective: str) -> list[str]:
+    if _is_news_topic(objective):
+        return [
+            "当前时间窗内有哪些直接相关的第一手新闻，各自来源、时间与核心事实是什么？",
+            "这些新闻有哪些共同主题、分歧与仍待核实的信息？",
+        ]
+    if _CONSENSUS_FORECAST_RE.search(str(objective or "")):
+        return ["机构一致预期覆盖哪些预测指标、预测期与统计口径，最近一次更新是什么？"]
+    return ["任务涉及的关键事实、最新变化与证据边界分别是什么？"]
+
+
 def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
     """Build canonical metadata deterministically without inventing user intent."""
     req = req or {}
@@ -683,10 +705,27 @@ def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
     )
     draft["scope"]["excluded"] = _sourced()
     symbols = _symbols(req)
+    asset_types = detect_asset_types(objective, symbols) if objective else ()
+    confident_asset_type = bool(
+        symbols or any(item != "market" for item in asset_types)
+    )
+    news_topic = _is_news_topic(objective)
     if symbols:
         draft["universe"]["symbols"] = _sourced(symbols, "user", 1.0)
         draft["universe"]["semantics"] = _sourced(
             "仅分析该固定标的列表", "inferred", 0.95
+        )
+    elif news_topic:
+        draft["universe"]["semantics"] = _sourced(
+            f"新闻主题：{objective}；未指定固定标的",
+            "inferred",
+            0.85,
+        )
+    elif confident_asset_type:
+        draft["universe"]["semantics"] = _sourced(
+            f"资产主题：{'、'.join(asset_types)}；未指定固定标的",
+            "inferred",
+            0.8,
         )
     schedule_type = str(req.get("schedule_type") or "").strip()
     schedule_value = str(req.get("schedule_value") or "").strip()
@@ -733,13 +772,14 @@ def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
                 }
                 for item in inferred_dimensions
             ]
-            if adaptive.asset_research and inferred_dimensions
+            if confident_asset_type and adaptive.asset_research and inferred_dimensions
             else [
                 {
-                    "question": f"关于『{objective}』，当前证据支持的核心结论是什么？",
+                    "question": item,
                     "source": "inferred",
                     "confidence": 0.7,
                 }
+                for item in _fallback_generic_dimensions(objective)
             ]
         )
     draft["dimensions"]["optional"] = [
@@ -756,7 +796,12 @@ def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
         if requested_criteria
         else [
             _sourced(
-                "逐项回答全部必答问题；不能确认的项目必须说明证据缺口",
+                (
+                    "逐项回答全部必答问题；运行时间窗内没有相关新闻时必须明说"
+                    "‘当日无’并给出搜索依据，不得用旧闻充数"
+                    if news_topic
+                    else "逐项回答全部必答问题；不能确认的项目必须说明证据缺口"
+                ),
                 "system_default",
                 1.0,
             )
@@ -768,7 +813,12 @@ def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
         if requested_data
         else [
             _sourced(
-                "支撑结论的事实需声明时间、口径、单位（如适用）与证据归属",
+                (
+                    "主题相关第一手新闻需注明来源与发布时间；如涉及明确资产，"
+                    "同步核验对应行情及时间口径"
+                    if news_topic
+                    else "支撑结论的事实需声明时间、口径、单位（如适用）与证据归属"
+                ),
                 "system_default",
                 1.0,
             )
