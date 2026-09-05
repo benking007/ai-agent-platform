@@ -179,7 +179,7 @@ data/tasks/{task_id}/
 
 - 自选股 15s 固定轮询、自选基金 20s 轮询；后端 `STALE_SECONDS=45`（quotes.py），过期异步刷新腾讯行情
 - **行情底色条**：与上一轮次对比，涨→红底渐隐、跌→绿底渐隐（`wl-flash-up/down`）
-- **52 周高低 1h TTL 缓存**（`_52W_CACHE`）：防止每 45s 重算拉上游（XTick / Tushare etf_daily）
+- **52 周高低 1h TTL 缓存**（`_52W_CACHE`）：A/港/ETF 优先读本地 `market_daily_kline`，ETF 空时沿用 `etf_daily` 兜底
 - Tushare 限流影响面：估算 mirror 回退 / 软失败降级；仅 `/api/search` 可能 502（基金搜索走 iFund 不受影响）
 
 **任务状态机**（`automation.py` 集中校验，非法迁移 409）：

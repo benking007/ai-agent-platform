@@ -27,8 +27,8 @@
 
 | 脚本 | 数据源（直接 → 最终） | 读取与落地 | 数据类别 | cron / systemd / 应用内调用 | 主归属与建议 |
 |---|---|---|---|---|---|
-| `scripts/fetch_snapshot.py` | fin-data HTTP → 本地 `market_daily_kline` / XTick / Tushare A、HK 日线 | 不写 MySQL；原子写 `data/snapshots/{task_id}/{run_id}/{kind}.json` | A 股、港股任务快照；不是公募净值 | 无 root cron；`app/scripts_runner.py` → `app/automation_runner.py:_try_snapshot_injection()` 直接 import 并调用，故可被应用内定时任务和手工任务触发；systemd 仅因承载应用而间接触发 | **保留 myfund**。快照是任务运行产物，属于业务编排；行情事实继续只读 fin-data。不得迁到 iFund |
-| `scripts/refresh_quotes.py` | fin-data `/api/v1/realtime/quotes` → 腾讯；52 周数据再经 XTick、Tushare ETF daily、yfinance history | 读 `watchlist_item`；upsert `quote_cache`（价格、涨跌、日高低、52 周高低等） | A 股、港股、美股、场内 ETF；场外 `.OF` 不取 52 周，但仍会进入全自选批量实时请求 | root cron 每 15 分钟直接执行；应用并不调用脚本文件，但 `GET /api/watchlist/quotes` 发现 3 秒过期时会直接调用相同的 `app.quotes.refresh_quotes_for_items()`；systemd 承载该 API 路径 | **→ fin-data（取数/标准化）**；myfund 仅留用户自选范围投影。先解决 contract 与批量限制，再停 cron，避免 cron 与请求触发双写 |
+| `scripts/fetch_snapshot.py` | fin-data HTTP → 本地 `market_daily_kline`，空时沿用既有 Tushare A/HK 日线；分钟线无替代则结构化降级 | 不写 MySQL；原子写 `data/snapshots/{task_id}/{run_id}/{kind}.json` | A 股、港股任务快照；不是公募净值 | 无 root cron；可被应用内任务触发 | **保留 myfund**。快照是业务编排产物；行情事实只读 fin-data |
+| `scripts/refresh_quotes.py` | fin-data `/api/v1/realtime/quotes` → 腾讯；52 周 A/港/ETF 读本地日线，ETF 空时 etf_daily，美股 web/history | 读 `watchlist_item`；upsert `quote_cache` | A 股、港股、美股、场内 ETF | root cron 每 15 分钟；API 过期时也调用同一引擎 | **→ fin-data（取数/标准化）**；myfund 仅留用户读模型 |
 | `scripts/refresh_market_cap.py` | fin-data HTTP → Tushare `stock/daily-basic.total_mv`、`etf/share-size.total_size`；HK/US 走 yfinance `web/quote.market_cap` | 读 `quote_cache`、`watchlist_item`；更新/插入 `quote_cache.market_cap` | A 股、港股、美股、场内 ETF；明确跳过场外 `.OF` | root cron 每日 02:20；未发现 systemd timer 或应用内直接调用 | **→ fin-data**。先形成统一的 `market_cap/size + currency + unit + as_of + source` contract；myfund 只按自选读取，不再自行逐标的拉取 |
 | `scripts/sync_security_catalog.py` | fin-data HTTP → Tushare `stock/basic`、`hk/basic`、`us/basic`、`etf/basic` | 全量删除后写 `security_catalog` | A 股、港股、美股、场内 ETF 证券目录；ETF 虽标 `type=fund`，仍是交易所证券，不是场外公募主数据 | root cron 每日 02:10；未发现 systemd timer 或应用内直接调用；`app/watchlist.py` 搜索和添加校验读取该表 | **→ fin-data**。以 fin-data `core_instruments`（辅以 `hk_basic` / `etf_basic` 镜像）作为 canonical instrument master，myfund 改为版本化读取/缓存 |
 
@@ -112,10 +112,10 @@
 
 | myfund 入口/旁路 | 已有上游能力 | 重叠判断 | 目标边界 |
 |---|---|---|---|
-| `refresh_quotes.py` + `app.quotes` | fin-data `/api/v1/realtime/quotes` 已封装腾讯实时行情；`/api/v1/xtick/kline-market`、`/api/v1/tushare/etf/daily`、`/api/v1/web/history` 已提供 52 周数据来源 | myfund 没有独立外部源，主要重复做 symbol 映射、限速、52 周聚合和缓存写回；请求触发与 cron 还重复执行 | fin-data 输出统一 quote/extrema contract；myfund 只关联 `watchlist_item` 并保留必要的用户读模型，不保留另一套源站策略 |
+| `refresh_quotes.py` + `app.quotes` | fin-data 实时行情 + 本地 `market_daily_kline` + ETF 日线/美股 history | myfund 主要做 52 周聚合和缓存写回 | fin-data 输出统一 quote/extrema contract；myfund 只保留用户读模型 |
 | `refresh_market_cap.py` | fin-data 已有 `market_daily_basic.total_mv`、Tushare daily-basic、ETF share-size、web/quote/yfinance | 源能力已齐，但跨 CN/HK/US/ETF 的统一单位/币种/as-of contract 尚未收口 | fin-data 提供统一市值/规模字段并记录 provenance；myfund 不再自行做万元→元和逐标的 fallback |
 | `sync_security_catalog.py` | fin-data 已有 `core_instruments` 目标模型及 stock/hk/us/etf basic 路由/镜像 | myfund 的 `security_catalog` 是另一个证券主目录，且每日全量重建 | fin-data 为唯一证券目录；myfund 搜索/添加校验读 API 或版本化本地投影。场外公募目录仍由 iFund 提供 |
-| `fetch_snapshot.py` | fin-data `market_daily_kline`、XTick market/local、Tushare A/HK daily | 取数能力完全在 fin-data；myfund 唯一职责是把某次任务输入固化为文件产物 | 保留 myfund 快照编排和文件生命周期；fin-data 不感知 `task_id/run_id` |
+| `fetch_snapshot.py` | fin-data `market_daily_kline`、既有 Tushare A/HK daily 兜底；分钟线明确 unavailable | myfund 仅把任务输入固化为文件产物 | 保留 myfund 快照编排和文件生命周期 |
 | `app/fund_nav.py` / `app/fund_estimate.py`（非脚本旁路） | iFund 已有基金目录、详情、持仓、`fund_nav` 三净值及日常 cron；主源东财 F10，降级 AkShare/东财 JS，复权补充 Tushare | myfund 按请求直读 iFund 是正确方向；`fund_nav_cache` 仍复制原始公募事实，区间收益已改为直读 iFund `fund_details` | 原始净值/详情/持仓 **→ iFund**；myfund 仅留 60 秒进程缓存和业务估算结果。Tushare fund/nav 只作 iFund/交叉验证兜底，不成为 myfund 主源 |
 | `fund_estimate_cache` / `fund_estimate_error` | iFund 不提供 myfund 的盘中估算、偏差学习或用户展示策略 | 非重复，是 myfund 业务派生数据 | **保留 myfund**；必须在字段中记录输入源版本/as_of，避免把派生值误当基金事实 |
 | `gold_close_cache`（非脚本旁路） | fin-data 已有贵金属实时/日度/快照能力与 `gold_*` 数据 | myfund 在估算路径持久化 AU9999/AUTD 收盘涨跌，是非公募事实副本 | 原始黄金收盘事实 **→ fin-data**；myfund 可保留估算时使用的输入引用或短 TTL 读缓存 |
@@ -188,6 +188,5 @@
 - myfund 运行调用链：`app/main.py:78`、`app/scheduler.py:270`、`app/automation_runner.py:1387`、`app/scripts_runner.py:1239`、`app/watchlist.py:275`、`app/quotes.py:138`、`app/fund_nav.py:96`、`app/fund_estimate.py:1360`、`app/db.py:901`。
 - myfund Schema：`app/schema_mysql.py:29`（25 表）与 `app/schema_mysql.py:111` / `:124` / `:418`。
 - 本机调度：`/var/spool/cron/crontabs/root:60`、`:63`、`:66`；`/etc/systemd/system/myfund.service:3`、`:11`。
-- fin-data 对应能力：`services/fin_data/services/realtime_quotes.py`、`routes/realtime_routes.py:89`、`routes/xtick_routes.py:156`、`routes/web_quote_routes.py:397`、`migrations/phase1_schema.sql:6`、`:75`、`:95`；现有审查 `services/fin_data/docs/sync-review-findata.md`。
+- fin-data 对应能力：`services/fin_data/services/realtime_quotes.py`、`routes/realtime_routes.py:89`、`routes/xtick_routes.py:156`（已退役兼容路径）、`routes/web_quote_routes.py:397`、`migrations/phase1_schema.sql:6`、`:75`、`:95`；现有审查 `services/fin_data/docs/sync-review-findata.md`。
 - iFund 对应能力：`/root/workspace/ifund/backend/scripts/daily_nav_sync.py`、`backend/app/fund_nav/fetch/worker.py`、`backend/app/fund_nav/fetch/eastmoney.py`、`backend/app/fund_nav/crud/nav_crud.py`；现有审查 `/root/workspace/ifund/backend/docs/sync-review-ifund.md`。
-

@@ -55,7 +55,7 @@ GET /api/v1/composite/stock-dossier?code=<6位>&include=quote,research,announcem
 - `eps_forecast`：未来 1-3 年机构一致预期 EPS
 - `f10_summary`：通达信"公司概况"前 800 字（慢，独立 5s timeout）
 - `financials`：最新一期三大表关键 12 字段
-- **`shareholders`（2026-08-23 新增，XTick）**：股东户数最新+近 6 期趋势 + 十大股东/十大流通股东 + 股本（近期期更新，周度增量）
+- **`shareholders`（历史快照）**：股东户数+十大股东/十大流通股东+股本；原采集已于 2026-09-04 停止，必须读取 `data_as_of/stale`，不得当作最新披露
 
 **返回 schema**（节选）：
 ```json
@@ -98,7 +98,7 @@ GET /api/v1/composite/market-dossier?include=indices,sector_top
 - `topics`：当日热门题材（优品 yp_topic 最近 5 条）
 - `sentiment`：本地五因子情绪分析（持有/观望/激进建议）
 - `flash`：最近 10 条同花快讯（盘前/盘中要闻）
-- **`breadth`（2026-08-23 新增，XTick）**：全市场成交额（深/沪/北/沪深合计）+ 涨跌平家数 + 涨跌比（market_amount_stat，盘后 15:40 更新）
+- **`breadth`（历史快照）**：`market_amount_stat` 原采集已于 2026-09-04 停止；仅可带 `data_as_of/stale` 引用，不再盘后更新
 
 **返回 schema**：参考 stock-dossier `_meta` 同样结构。
 
@@ -174,11 +174,7 @@ GET /api/v1/composite/hk-stock-dossier?ts_code=<XXXXX.HK>  # 完整代码
 - `quote_5d`：近 5 个交易日日线（走 hk/quote/daily）
 - `ggt`：是否在最近南向 ggt/top10 上榜 + 沪深两市净买金额
 
-**已知限制**：Tushare `hk_daily` 接口在我方 token 上是 **1 次/分钟限频**。
-- `quote_5d` 字段在 1 分钟内重复请求会 503 降级（`failed_fields` 列出）
-- `quote` 字段走 realtime 接口不受影响
-- **兜底（2026-08-23 加）**：Tushare 限频/空时 quote_5d 自动切 **XTick kline-market**（_source 标注 `xtick/kline-market (兜底)`，近 5 日 close/amount，pct_change 为 None）
-- 解决方法：实战中 LLM 重复问"看看腾讯"时，60s 内的二次请求 quote_5d 会走 XTick 兜底，不再空
+**数据路径**：`quote_5d` 只读本地 `market_daily_kline`，不调用 XTick 或新增上游；本地无数据时字段返回 `available=false` 并进入 `failed_fields`。`quote` 字段仍走 realtime 接口。
 
 **性能**：basic preset 实测 ~0.8 秒（quote_5d 命中限频时整体仍 ~1.2 秒）。
 

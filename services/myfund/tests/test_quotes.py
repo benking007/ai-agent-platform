@@ -82,9 +82,9 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
 
         quotes_mod._52W_CACHE.clear()
 
-    async def test_etf_daily_fallback_when_xtick_empty(self):
+    async def test_etf_daily_fallback_when_local_daily_empty(self):
         async def fake_get(path, params, timeout=15):
-            if path.endswith("/xtick/kline-market"):
+            if path.endswith("/xtick/kline-local"):
                 return {"rows": []}
             if path.endswith("/tushare/etf/daily"):
                 self.assertEqual(params["ts_code"], "588200.SH")
@@ -100,9 +100,9 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
             hi, lo = await fetch_52w("588200", "fund")
         self.assertEqual((hi, lo), (1.8, 1.0))
 
-    async def test_xtick_rows_used_when_present(self):
+    async def test_local_daily_rows_used_when_present(self):
         async def fake_get(path, params, timeout=15):
-            if path.endswith("/xtick/kline-market"):
+            if path.endswith("/xtick/kline-local"):
                 return {"rows": [{"high": 2.0, "low": 1.5}]}
             raise AssertionError("etf/daily should not be called")
 

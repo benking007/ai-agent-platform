@@ -6,8 +6,8 @@
   .venv/bin/python3 scripts/fetch_snapshot.py --symbol 002155
   .venv/bin/python3 scripts/fetch_snapshot.py --config snapshot.json
 
-优先 GET /api/v1/xtick/kline-local（limit=1000，接口上限）；
-本地空则兜底 GET /api/v1/tushare/stock/quote/daily（limit=6000）。
+优先通过兼容路径 GET /api/v1/xtick/kline-local 读取 market_daily_kline；
+本地空则沿用既有 Tushare 日线兜底。分钟线无替代源时写入结构化降级快照。
 写入 write_snapshot(kind="kline_daily")。
 """
 from __future__ import annotations
@@ -31,13 +31,14 @@ from app.snapshot import prepare_kline_payload, write_snapshot  # noqa: E402
 FIN_DATA_BASE_URL = os.getenv("FIN_DATA_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
 KLINE_LOCAL_PATH = "/api/v1/xtick/kline-local"
-KLINE_MARKET_PATH = "/api/v1/xtick/kline-market"
 TUSHARE_DAILY_PATH = "/api/v1/tushare/stock/quote/daily"
 KLINE_LOCAL_LIMIT = 1000
 TUSHARE_DAILY_LIMIT = 6000
 HTTP_TIMEOUT = 10.0
 _DIGITS6 = re.compile(r"(\d{6})")
-_XTICK_PERIODS = {"1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mon", "1q", "1y"}
+_KLINE_INTRADAY_PERIODS = {"1m", "5m", "15m", "30m", "1h"}
+_KLINE_DAILY_COMPAT_PERIODS = {"1d", "1w", "1mon", "1q", "1y"}
+_KLINE_PERIODS = _KLINE_INTRADAY_PERIODS | _KLINE_DAILY_COMPAT_PERIODS
 
 
 def _a_ts_code(raw: str) -> str:
@@ -102,13 +103,13 @@ def fetch_kline_payload(
     start_date: str = "",
     end_date: str = "",
 ) -> dict[str, Any]:
-    """拉全日线：kline-local →（可选短窗 kline-market）→ tushare daily。"""
+    """拉取未复权日线；粗周期只作请求兼容，分钟线显式 unavailable。"""
     symbol = (symbol or "").strip()
     if not symbol:
         raise ValueError("缺少 symbol")
     market = (market or "a").strip().lower()
     period = (period or "1d").strip()
-    if period not in _XTICK_PERIODS:
+    if period not in _KLINE_PERIODS:
         raise ValueError("period 仅支持 1m/5m/15m/30m/1h/1d/1w/1mon/1q/1y")
     end_date = (end_date or "").strip() or date.today().isoformat()
     start_date = (start_date or "").strip()
@@ -118,6 +119,35 @@ def fetch_kline_payload(
         except ValueError:
             start_date = (date.today() - timedelta(days=400)).isoformat()
 
+    if period in _KLINE_INTRADAY_PERIODS:
+        return {
+            "available": False,
+            "degraded": True,
+            "reason": "intraday_kline_source_unavailable",
+            "market": market,
+            "symbol": symbol,
+            "period": period,
+            "start_date": start_date,
+            "end_date": end_date,
+            "data_as_of": "2026-09-04",
+            "note": "XTick collection stopped 2026-09-04; no replacement intraday source",
+            "rows": [],
+        }
+
+    lineage = {
+        "period": "1d",
+        "requested_period": period,
+        "actual_period": "1d",
+        "period_fulfilled": period == "1d",
+        "fq": 1,
+        "requested_fq": fq,
+        "fq_applied": False,
+        "note": (
+            "market_daily_kline returns unadjusted daily rows"
+            if period == "1d"
+            else f"requested {period}; returned unadjusted daily rows without aggregation"
+        ),
+    }
     errors: list[str] = []
     local = None
     try:
@@ -125,8 +155,8 @@ def fetch_kline_payload(
             KLINE_LOCAL_PATH,
             {
                 "symbol": symbol,
-                "period": period if period in {"1d", "1w", "1mon"} else "1d",
-                "fq": fq,
+                "period": "1d",
+                "fq": 1,
                 "start_date": start_date,
                 "end_date": end_date,
                 "limit": KLINE_LOCAL_LIMIT,
@@ -138,11 +168,12 @@ def fetch_kline_payload(
     local_rows = _rows_of(local)
     if local_rows:
         payload = {
-            "source": KLINE_LOCAL_PATH,
+            "source": "market_daily_kline",
+            "compatibility_path": KLINE_LOCAL_PATH,
+            "available": True,
             "market": market,
             "symbol": symbol,
-            "period": period,
-            "fq": fq,
+            **lineage,
             "start_date": start_date,
             "end_date": end_date,
             "count": len(local_rows),
@@ -153,72 +184,50 @@ def fetch_kline_payload(
             payload = {**local, **payload}
         return payload
 
-    if period == "1d":
-        ts_code = _a_ts_code(symbol) if market == "a" else symbol
-        if ts_code:
-            try:
-                daily = _http_get(
-                    TUSHARE_DAILY_PATH if market == "a" else "/api/v1/tushare/hk/quote/daily",
-                    {
-                        "ts_code": ts_code,
-                        "start_date": _to_ymd(start_date),
-                        "end_date": _to_ymd(end_date),
-                        "limit": TUSHARE_DAILY_LIMIT,
-                    },
-                )
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"tushare: {exc}")
-                daily = {}
-            daily_rows = _rows_of(daily)
-            if daily_rows:
-                return {
-                    "source": TUSHARE_DAILY_PATH if market == "a" else "/api/v1/tushare/hk/quote/daily",
-                    "fallback": True,
-                    "market": market,
-                    "symbol": symbol,
+    ts_code = _a_ts_code(symbol) if market == "a" else symbol
+    if ts_code:
+        try:
+            daily = _http_get(
+                TUSHARE_DAILY_PATH if market == "a" else "/api/v1/tushare/hk/quote/daily",
+                {
                     "ts_code": ts_code,
-                    "period": period,
-                    "fq": fq,
-                    "start_date": start_date,
-                    "end_date": end_date,
-                    "count": len(daily_rows),
-                    "rows": daily_rows,
-                    "errors": errors,
-                }
-
-    try:
-        market_data = _http_get(
-            KLINE_MARKET_PATH,
-            {
+                    "start_date": _to_ymd(start_date),
+                    "end_date": _to_ymd(end_date),
+                    "limit": TUSHARE_DAILY_LIMIT,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"tushare: {exc}")
+            daily = {}
+        daily_rows = _rows_of(daily)
+        if daily_rows:
+            return {
+                "source": TUSHARE_DAILY_PATH if market == "a" else "/api/v1/tushare/hk/quote/daily",
+                "fallback": True,
+                "market": market,
                 "symbol": symbol,
-                "period": period,
-                "fq": fq,
+                "ts_code": ts_code,
+                **lineage,
                 "start_date": start_date,
                 "end_date": end_date,
-            },
-        )
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"kline-market: {exc}")
-        market_data = {}
-    market_rows = _rows_of(market_data)
-    if market_rows:
-        return {
-            "source": KLINE_MARKET_PATH,
-            "fallback": True,
-            "market": market,
-            "symbol": symbol,
-            "period": period,
-            "fq": fq,
-            "start_date": start_date,
-            "end_date": end_date,
-            "count": len(market_rows),
-            "rows": market_rows,
-            "errors": errors,
-        }
+                "count": len(daily_rows),
+                "rows": daily_rows,
+                "errors": errors,
+            }
 
-    raise RuntimeError(
-        f"拉数失败 symbol={symbol} period={period}: " + ("; ".join(errors) or "无数据")
-    )
+    return {
+        "available": False,
+        "degraded": True,
+        "reason": "daily_kline_unavailable",
+        "market": market,
+        "symbol": symbol,
+        **lineage,
+        "start_date": start_date,
+        "end_date": end_date,
+        "data_as_of": local.get("data_as_of") if isinstance(local, dict) else None,
+        "errors": errors,
+        "rows": [],
+    }
 
 
 def run_fetch(
@@ -307,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         json.dumps(
             {
-                "ok": True,
+                "ok": bool(payload.get("available", True)),
                 "path": str(path),
                 "count": count,
                 "source": source,

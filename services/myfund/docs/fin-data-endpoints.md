@@ -16,7 +16,7 @@
 Tushare 全家需本机 token（`tushare_client_pool`）；积分不够或限频 → 503
 `TushareSkillUnavailable`。港股日线 **1 次/分钟**，优先走 `data_mirror`。
 腾讯 realtime / ASPD（东财节流 / mootdx 免 IP 限频）/ 黄金价格网 **免 Tushare key**。
-XTick 需 `XTICK_TOKEN`（白银档）。
+XTick 采集已于 2026-09-04 停用；相关路径仅作历史/第三方兼容，不列为可用数据源。
 
 BaseURL：fin-data `http://127.0.0.1:8000`（tasksdk：`MYFUND_FIN_DATA_BASE`）；
 iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端点）。
@@ -124,17 +124,17 @@ iFund `http://127.0.0.1:8003`（`MYFUND_IFUND_TOKEN`，无 token 仅免鉴权端
 | `/transaction/recent` | `code` | 最近逐笔 | |
 | `/health` `/sources` | — | 健康 / 源清单 | |
 
-### xtick（`XTICK_TOKEN`，白银档）
+### xtick 退役兼容路径
 
-前缀 `/api/v1/xtick`。`symbol` 支持 `000001` / `600000.SH` / `hk00700`。
+前缀 `/api/v1/xtick`。落库数据返回 `data_as_of/stale`；读穿失败返回结构化 503。`kline-local` 实际读取持续维护的 `market_daily_kline`。
 
 | 路径 | 关键参数 | 备注 |
 |---|---|---|
-| `/deep` `/quote` | `symbol` | 五档 / 实时报价，不落库，5s 缓存 |
-| `/kline-1m` `/minute-rt` `/kline-market` `/history` | `symbol` + 周期/日期 | 分钟 K / 实时日 K / 多周期 / 五档历史 |
-| `/amount` | — | 全市场成交统计 |
-| `/fundamental` | `symbol` | 股东/股本 |
-| `/indicator` | `symbol` + 指标名 | 50+ 服务端指标（macd/rsi/ema/bbands…） |
+| `/kline-local` | `symbol` + 日期范围 | 本地 `market_daily_kline`，兼容路径；`period/fq` 不执行聚合或复权，实际返回未复权日线 |
+| `/kline-1m` | `symbol` + 日期 | 停更分钟历史，9 月 4 日可能部分 |
+| `/amount` | — | 停更成交统计历史 |
+| `/fundamental` | `symbol` | 停更股东/股本历史 |
+| `/deep` `/quote` `/minute-rt` `/kline-market` `/history` `/indicator` | 各自原参数 | 第三方兼容；可能 `available=false`，不得作为自动兜底 |
 
 ### web/quote（yfinance / Google / Yahoo，补 Tushare 缺口）
 

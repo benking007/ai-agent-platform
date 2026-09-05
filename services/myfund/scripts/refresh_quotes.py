@@ -6,7 +6,7 @@
   FIN_DATA_BASE_URL=http://127.0.0.1:8000 python3 scripts/refresh_quotes.py
 
 实时价：一次批量调用 fin-data /api/v1/realtime/quotes。
-52 周高低：A 股走 xtick kline-market，限速 3 次/秒，失败跳过。
+52 周高低：A 股/港股/ETF 优先读本地 market_daily_kline，失败跳过。
 """
 from __future__ import annotations
 

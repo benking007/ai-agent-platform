@@ -259,28 +259,52 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             {
                 "symbol": "002155",
                 "period": "1d",
-                "fq": 2,
+                "fq": 1,
                 "start_date": "2026-01-01",
                 "end_date": "2026-08-31",
                 "limit": 120,
             },
         )
         payload = json.loads(text)
-        self.assertEqual(payload["source"], "/api/v1/xtick/kline-local")
+        self.assertEqual(payload["source"], "market_daily_kline")
+        self.assertEqual(payload["compatibility_path"], "/api/v1/xtick/kline-local")
+        self.assertTrue(payload["available"])
         self.assertTrue(payload["complete"])
+        self.assertEqual(payload["requested_period"], "1d")
+        self.assertEqual(payload["actual_period"], "1d")
+        self.assertEqual(payload["requested_fq"], 2)
+        self.assertFalse(payload["fq_applied"])
         self.assertEqual(payload["rows"], rows)
 
-    async def test_kline_local_empty_falls_back_to_xtick(self):
+    async def test_coarse_kline_periods_return_explicit_daily_resolution(self):
         rows = [{"trade_date": "2026-08-31", "close": 12.3}]
+        for requested_period in ("1w", "1mon", "1q", "1y"):
+            with self.subTest(period=requested_period):
+                with patch.object(
+                    at,
+                    "_fin_get",
+                    new=AsyncMock(return_value={"complete": True, "rows": rows}),
+                ) as mocked:
+                    text = await invoke_tool(
+                        "kline_a_daily",
+                        {"symbol": "002155", "period": requested_period, "fq": 2},
+                    )
+
+                self.assertEqual(mocked.await_args.args[1]["period"], "1d")
+                self.assertEqual(mocked.await_args.args[1]["fq"], 1)
+                payload = json.loads(text)
+                self.assertEqual(payload["requested_period"], requested_period)
+                self.assertEqual(payload["actual_period"], "1d")
+                self.assertFalse(payload["period_fulfilled"])
+                self.assertEqual(payload["requested_fq"], 2)
+                self.assertFalse(payload["fq_applied"])
+                self.assertIn("without aggregation", payload["note"])
+
+    async def test_kline_local_empty_returns_structured_degradation(self):
         with patch.object(
             at,
             "_fin_get",
-            new=AsyncMock(
-                side_effect=[
-                    {"complete": True, "rows": []},
-                    {"rows": rows},
-                ]
-            ),
+            new=AsyncMock(return_value={"complete": True, "rows": []}),
         ) as mocked:
             text = await invoke_tool(
                 "kline_a_daily",
@@ -291,27 +315,21 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
-        self.assertEqual(mocked.await_count, 2)
+        self.assertEqual(mocked.await_count, 1)
         self.assertEqual(mocked.await_args_list[0].args[0], "/api/v1/xtick/kline-local")
-        self.assertEqual(
-            mocked.await_args_list[1].args[0], "/api/v1/xtick/kline-market"
-        )
         payload = json.loads(text)
-        self.assertEqual(payload["source"], "/api/v1/xtick/kline-market")
-        self.assertEqual(payload["rows"], rows)
+        self.assertFalse(payload["available"])
+        self.assertTrue(payload["degraded"])
+        self.assertEqual(payload["reason"], "local_market_daily_kline_empty")
+        self.assertEqual(payload["source"], "market_daily_kline")
+        self.assertEqual(payload["rows"], [])
 
-    async def test_kline_local_error_falls_back_to_xtick(self):
-        rows = [{"trade_date": "2026-08-31", "close": 12.3}]
+    async def test_kline_local_error_returns_structured_degradation(self):
         with (
             patch.object(
                 at,
                 "_fin_get",
-                new=AsyncMock(
-                    side_effect=[
-                        RuntimeError("local unavailable"),
-                        {"rows": rows},
-                    ]
-                ),
+                new=AsyncMock(side_effect=RuntimeError("local unavailable")),
             ) as mocked,
             patch.object(at.logger, "warning") as warning,
         ):
@@ -324,12 +342,27 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
-        self.assertEqual(mocked.await_count, 2)
+        self.assertEqual(mocked.await_count, 1)
         self.assertTrue(warning.called)
-        self.assertIn("kline-local", str(warning.call_args))
+        self.assertIn("market_daily_kline", str(warning.call_args))
         payload = json.loads(text)
-        self.assertEqual(payload["source"], "/api/v1/xtick/kline-market")
-        self.assertEqual(payload["rows"], rows)
+        self.assertFalse(payload["available"])
+        self.assertTrue(payload["degraded"])
+        self.assertEqual(payload["reason"], "local_daily_unavailable")
+        self.assertEqual(payload["source"], "market_daily_kline")
+        self.assertEqual(payload["rows"], [])
+
+    async def test_intraday_kline_degrades_without_calling_upstream(self):
+        with patch.object(at, "_fin_get", new=AsyncMock()) as mocked:
+            text = await invoke_tool(
+                "kline_hk_daily", {"symbol": "00700", "period": "5m"}
+            )
+
+        mocked.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertFalse(payload["available"])
+        self.assertEqual(payload["reason"], "intraday_kline_source_unavailable")
+        self.assertEqual(payload["data_as_of"], "2026-09-04")
 
     async def test_kline_local_derives_start_date_and_passes_limit(self):
         end_date = "2026-09-01"

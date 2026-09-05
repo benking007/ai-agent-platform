@@ -11,7 +11,7 @@
 | 服务 | 端口 | 托管方式 | 说明 |
 |------|------|----------|------|
 | myfund | 8010 | **systemd** `myfund.service` | 本站后端 |
-| fin-data | 8000 | systemd `fin-data.service` | 金融数据聚合（腾讯 qt / XTick / ASPD / Tushare 代理 / MySQL mirror） |
+| fin-data | 8000 | systemd `fin-data.service` | 金融数据聚合（腾讯 qt / ASPD / Tushare 代理 / MySQL mirror；XTick 仅退役兼容） |
 | iFund | 8003 | systemd `ifund.service` | 公募基金数据主源（含 trade_dates / fund_etf_linkage / 三净值 API） |
 
 **部署史**（避免重蹈覆辙）：曾用 `nohup ... &` 起 uvicorn → 进程随 agim_exec 会话被回收（两次 502 根因）→ 改 bgjob 托管 → 最终 2026-08-30 迁移 **systemd**（崩溃自启 Restart=always + 开机自启）。**禁止再裸 nohup 起服务**。
@@ -45,7 +45,7 @@ cd apps/myfund-web && npm run build
 | 层 | 机制 | 说明 |
 |----|------|------|
 | 实时行情缓存 | `quote_cache` 表 + `STALE_SECONDS=45` | 45s 过期 → 前端 15s 轮询触发异步刷新 |
-| 52 周高低 | `_52W_CACHE` 进程内 **1h TTL** | 日线级数据盘中不变；防止每 45s 重拉 XTick/Tushare etf_daily |
+| 52 周高低 | `_52W_CACHE` 进程内 **1h TTL** | A/港/ETF 读本地日线；ETF 空时才走既有 etf_daily 兜底 |
 | 基金净值兜底 | fin-data `data_mirror`（MySQL `mirror_fund_nav` 等 10 表） | read-through + **限流回退快照**，常用基金 0 远程调用 |
 | 持仓兜底 | Tushare `fund/portfolio` 1h LRU（fin-data 侧） | 同参数 1h 内不打上游 |
 | 黄金收盘 | `gold_close_cache` 表（持久化） | 交易日 upsert、非交易日读库（防 push2 周末 date 错乱污染） |

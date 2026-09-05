@@ -23,7 +23,7 @@ description: >-
 
 **不适用**：
 - 实时盘中报价 → `fin-data-realtime-quotes`
-- 分钟线（1m 落库）→ `fin-data-xtick`：`GET /api/v1/xtick/kline-1m?symbol=000001&date=2026-08-21`
+- 分钟线 → 当前无非 XTick 替代源；旧 `kline-1m` 仅供查询 2026-09-04 前历史且带 stale/as-of，不得当作实时
 - 大盘指数日线 → 用 tushare-finance 的 `index_daily`
 - 涨跌停 / 集合竞价 / 筹码 / 技术因子 → 待 B1.5
 - ETF 日线 → `fin-data-etf-quote`

@@ -81,6 +81,21 @@ class ProxyAuthApiTest(unittest.TestCase):
         self.assertEqual(res.json(), {"items": []})
         upstream.assert_awaited_once()
 
+    def test_kline_returns_explicit_unavailable_without_upstream(self):
+        with patch("app.proxy._proxy_get", new_callable=AsyncMock) as upstream:
+            res = self.client.get(
+                "/api/kline?symbol=sh600519&period=5&limit=80",
+                headers=self.headers,
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertFalse(body["available"])
+        self.assertTrue(body["degraded"])
+        self.assertEqual(body["reason"], "intraday_kline_source_unavailable")
+        self.assertEqual(body["data_as_of"], "2026-09-04")
+        self.assertEqual(body["items"], [])
+        upstream.assert_not_awaited()
+
     def test_search_six_digit_falls_back_to_etf(self):
         async def fake_get(path, params, timeout=5.0):
             if path.endswith("/tushare/stock/basic"):

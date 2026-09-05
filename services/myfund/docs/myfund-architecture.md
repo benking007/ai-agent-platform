@@ -21,7 +21,7 @@ caddy (:443 反代) ──► myfund (FastAPI, 127.0.0.1:8010, systemd myfund.se
 | 组件 | 角色 |
 |------|------|
 | myfund | 业务后端：认证、自选、估算、自动化任务、chat 诊断、通知 |
-| fin-data | 数据面聚合：腾讯 qt 实时、XTick K 线、ASPD、Tushare 代理 + MySQL data_mirror |
+| fin-data | 数据面聚合：腾讯 qt 实时、ASPD、Tushare 代理 + MySQL data_mirror；XTick 仅退役兼容 |
 | iFund | 公募基金主源：详情/类型/持仓/净值（三净值）/ trade_dates / fund_etf_linkage |
 | MySQL `myfund`（阿里云 RDS 8.0） | myfund 自身业务库（**24 表**）。默认 `DB_ENGINE=mysql`；`DB_ENGINE=sqlite` 仅回滚到 `data/myfund.db`（备份 `data/myfund.db.bak`） |
 | 文件系统 | `data/workspaces/{uid}/artifacts`（产物）、`data/jobs/{id}/`（chat job 日志）、`data/tasks/{id}/`（任务包） |
@@ -43,7 +43,7 @@ caddy (:443 反代) ──► myfund (FastAPI, 127.0.0.1:8010, systemd myfund.se
 | `schema_mysql.py` | 24 表 MySQL DDL（utf8mb4_unicode_ci / InnoDB） |
 | `auth.py` | 注册/登录/JWT/Google OAuth；401 修复后前端清会话跳登录 |
 | `watchlist.py` | 自选列表 CRUD + quote_cache 读写 + **45s 过期异步刷新**（`create_task(refresh_quotes_for_items)`） |
-| `quotes.py` | 行情刷新引擎：腾讯 qt 批量实时价、52 周高低（**1h TTL 缓存**）、XTick/Tushare 兜底 |
+| `quotes.py` | 行情刷新引擎：腾讯 qt 批量实时价、52 周高低（**1h TTL 缓存**，A/港/ETF 读本地日线） |
 | `fund_estimate.py` | **净值估算引擎**（九类策略 + ETF 血缘 + 最近交易日锚定 + 黄金规则），含 `FundDataClient`（iFund/fin-data/tushare 数据客户端） |
 | `returns.py` | 区间收益唯一标准（fq 前复权/日历月回退） |
 | `proxy.py` | fin-data 代理（quote batch / dossier / search / 52w 上游） |
@@ -66,7 +66,7 @@ caddy (:443 反代) ──► myfund (FastAPI, 127.0.0.1:8010, systemd myfund.se
   → is_stale(updated_at, STALE_SECONDS=45)？
     → 过期：返回 stale=true + create_task(refresh_quotes_for_items)
       → 腾讯 qt 批量实时价（1 次调用全列表）
-      → 52 周高低：_52W_CACHE 命中（1h）复用；miss 才拉 XTick / Tushare etf_daily / Google
+      → 52 周高低：_52W_CACHE 命中（1h）复用；miss 读本地日线，ETF 空时 etf_daily，美股 web/history
       → upsert quote_cache
   → 前端下一轮 15s 后拉到新行情 → 行情底色条（涨红/跌绿渐隐）
 ```

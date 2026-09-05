@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from .db import get_conn
-from .proxy import _proxy_get, _to_xtick_symbol
+from .proxy import _proxy_get
 
 logger = logging.getLogger(__name__)
 
@@ -209,7 +209,7 @@ def _extrema_hl(rows: list) -> tuple[float | None, float | None]:
 async def _fetch_52w_etf_daily(
     symbol: str, start: date, end: date
 ) -> tuple[float | None, float | None]:
-    """xtick 对 ETF 无日线时，走 tushare etf/daily（实测 588200.SH 有 high/low）。"""
+    """本地 ETF 日线为空时，沿用既有 tushare etf/daily 兜底。"""
     codes = _etf_ts_codes(symbol)
     for i, ts_code in enumerate(codes):
         if i:
@@ -238,9 +238,9 @@ async def _fetch_52w_etf_daily(
 
 
 async def fetch_52w(symbol: str, kind: str = "stock", *, rate_limit: bool = False) -> tuple[float | None, float | None]:
-    """52 周高低：A 股/港股走 xtick 日 K；美股走 web/history；场内 ETF 先 xtick 再 etf/daily。
+    """52 周高低：A 股/港股/ETF 走本地日线；美股走 web/history。
 
-    kind: stock（A股，默认）/ hk（港股 xtick 同样支持）/ us（美股 web/history）/ fund（场内 ETF）。
+    kind: stock（A股，默认）/ hk（港股）/ us（美股 web/history）/ fund（场内 ETF）。
     1 小时 TTL 缓存复用（52w 是日线级数据，盘中不变），避免 3s 实时刷新反复打上游。
     rate_limit=True 时仅在缓存 miss（真正拉上游）前限速，命中缓存不 sleep（3s 轮询下不拖慢刷新）。
     """
@@ -298,15 +298,10 @@ async def _fetch_52w_uncached(symbol: str, kind: str) -> tuple[float | None, flo
             return None, None
         return max(closes), min(closes)
     try:
-        if kind == "hk":
-            digits = "".join(ch for ch in (symbol or "") if ch.isdigit()).zfill(5)
-            xtick_symbol = f"hk{digits}" if digits else _to_xtick_symbol(symbol)
-        else:
-            xtick_symbol = _to_xtick_symbol(symbol)
         data = await _proxy_get(
-            "/api/v1/xtick/kline-market",
+            "/api/v1/xtick/kline-local",
             {
-                "symbol": xtick_symbol,
+                "symbol": symbol,
                 "period": "1d",
                 "fq": 1,
                 "start_date": start.isoformat(),
@@ -316,7 +311,7 @@ async def _fetch_52w_uncached(symbol: str, kind: str) -> tuple[float | None, flo
             timeout=15,
         )
     except Exception as exc:  # noqa: BLE001 - 上游失败不阻断实时价
-        logger.info("52w kline skip %s: %s", symbol, exc)
+        logger.info("52w local daily skip %s: %s", symbol, exc)
         data = {}
     rows = data.get("rows") if isinstance(data, dict) else None
     if isinstance(rows, list) and rows:

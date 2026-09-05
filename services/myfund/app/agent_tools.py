@@ -42,7 +42,7 @@ from .fin_data_catalog import (
 )
 from .guides_files import GUIDES, GUIDES_DIR
 from .memory import resolve_user_id, search_user_memory, upsert_user_memory
-from .proxy import _proxy_get, _to_xtick_symbol
+from .proxy import _proxy_get
 from .run_workspace import read_child_result as _read_child_workspace_result
 from .run_workspace import read_run_file as _read_run_workspace_file
 from .snapshot import (
@@ -457,10 +457,12 @@ async def _h_quote_index(args: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# handlers：K 线（本地离线日线优先，xtick 读穿 + tushare 兜底）
+# handlers：K 线（只读本地 market_daily_kline；无分钟源时显式降级）
 # ---------------------------------------------------------------------------
 
-_XTICK_PERIODS = {"1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mon", "1q", "1y"}
+_KLINE_INTRADAY_PERIODS = {"1m", "5m", "15m", "30m", "1h"}
+_KLINE_DAILY_COMPAT_PERIODS = {"1d", "1w", "1mon", "1q", "1y"}
+_KLINE_PERIODS = _KLINE_INTRADAY_PERIODS | _KLINE_DAILY_COMPAT_PERIODS
 
 
 async def _kline_daily(args: dict, *, market: str) -> str:
@@ -469,8 +471,22 @@ async def _kline_daily(args: dict, *, market: str) -> str:
         hint = "600519" if market == "a" else "00700"
         return _err(f"缺少 symbol：如 {hint}")
     period = _str(args, "period") or "1d"
-    if period not in _XTICK_PERIODS:
+    if period not in _KLINE_PERIODS:
         return _err("参数错误: period 仅支持 1m/5m/15m/30m/1h/1d/1w/1mon/1q/1y")
+    if period in _KLINE_INTRADAY_PERIODS:
+        return compact_json(
+            {
+                "available": False,
+                "degraded": True,
+                "reason": "intraday_kline_source_unavailable",
+                "market": market,
+                "symbol": symbol,
+                "period": period,
+                "data_as_of": "2026-09-04",
+                "note": "XTick collection stopped 2026-09-04; no replacement intraday source",
+                "rows": [],
+            }
+        )
     fq_raw = _int(args, "fq", 1, 1, 5)
     if isinstance(fq_raw, str):
         return fq_raw
@@ -485,33 +501,61 @@ async def _kline_daily(args: dict, *, market: str) -> str:
             start = (date.fromisoformat(end) - timedelta(days=240)).isoformat()
         except ValueError:
             start = default_start
-    xtick_symbol = _hk_rt(symbol) if market == "hk" else _to_xtick_symbol(symbol)
-
+    lineage = {
+        "period": "1d",
+        "requested_period": period,
+        "actual_period": "1d",
+        "period_fulfilled": period == "1d",
+        "fq": 1,
+        "requested_fq": fq_raw,
+        "fq_applied": False,
+        "note": (
+            "market_daily_kline returns unadjusted daily rows"
+            if period == "1d"
+            else f"requested {period}; returned unadjusted daily rows without aggregation"
+        ),
+    }
     local_path = "/api/v1/xtick/kline-local"
     try:
         local_data = await _fin_get(
             local_path,
             {
                 "symbol": symbol,
-                "period": period,
-                "fq": fq_raw,
+                "period": "1d",
+                "fq": 1,
                 "start_date": start,
                 "end_date": end,
                 "limit": limit_raw,
             },
         )
     except Exception as exc:  # noqa: BLE001 - local cache failure must not block fallbacks
-        logger.warning("xtick/kline-local failed for %s: %s", symbol, _exc_text(exc))
+        reason = _exc_text(exc)
+        logger.warning("local market_daily_kline failed for %s: %s", symbol, reason)
+        return compact_json(
+            {
+                "available": False,
+                "degraded": True,
+                "reason": "local_daily_unavailable",
+                "detail": reason,
+                "source": "market_daily_kline",
+                "market": market,
+                "symbol": symbol,
+                **lineage,
+                "data_as_of": None,
+                "rows": [],
+            }
+        )
     else:
         local_rows = local_data.get("rows") if isinstance(local_data, dict) else None
         if isinstance(local_rows, list) and local_rows:
             local_rows = local_rows[-limit_raw:]
             payload = {
-                "source": local_path,
+                "source": "market_daily_kline",
+                "compatibility_path": local_path,
+                "available": True,
                 "market": market,
                 "symbol": symbol,
-                "period": period,
-                "fq": fq_raw,
+                **lineage,
                 "start_date": start,
                 "end_date": end,
                 "count": len(local_rows),
@@ -520,54 +564,21 @@ async def _kline_daily(args: dict, *, market: str) -> str:
             if isinstance(local_data, dict):
                 payload = {**local_data, **payload}
             return compact_json(payload, max_rows=limit_raw)
-
-    extra = {"source": "/api/v1/xtick/kline-market", "market": market}
-    try:
-        data = await _fin_get(
-            "/api/v1/xtick/kline-market",
-            {
-                "symbol": xtick_symbol,
-                "period": period,
-                "fq": fq_raw,
-                "start_date": start,
-                "end_date": end,
-            },
-        )
-    except Exception as exc:  # noqa: BLE001
-        data = None
-        extra["xtick_error"] = _exc_text(exc)
-    rows = data.get("rows") if isinstance(data, dict) else None
-    if isinstance(rows, list) and rows:
-        sliced = rows[-limit_raw:]
-        payload = {
-            **extra,
-            "symbol": xtick_symbol,
-            "period": period,
-            "fq": fq_raw,
+    return compact_json(
+        {
+            "available": False,
+            "degraded": True,
+            "reason": "local_market_daily_kline_empty",
+            "source": "market_daily_kline",
+            "market": market,
+            "symbol": symbol,
+            **lineage,
             "start_date": start,
             "end_date": end,
-            "count": len(sliced),
-            "rows": sliced,
-        }
-        return compact_json(payload, max_rows=limit_raw)
-
-    # 本地无数据且 xtick 窗口 ≤31 天或 token 不可用时，日 K 回退 tushare
-    if period != "1d":
-        return _err(extra.get("xtick_error") or "K 线无数据")
-    if market == "hk":
-        path = "/api/v1/tushare/hk/quote/daily"
-        ts_code = _hk_ts(symbol)
-    else:
-        path = "/api/v1/tushare/stock/quote/daily"
-        ts_code = _a_ts_code(symbol)
-    if not ts_code:
-        return _err(extra.get("xtick_error") or "K 线无数据且代码无法回退")
-    extra["fallback"] = path
-    return await _fin_text(
-        path,
-        {"ts_code": ts_code, "limit": limit_raw},
+            "data_as_of": local_data.get("data_as_of") if isinstance(local_data, dict) else None,
+            "rows": [],
+        },
         max_rows=limit_raw,
-        extra=extra,
     )
 
 
@@ -2644,12 +2655,12 @@ _reg(
 )
 _reg(
     "kline_a_daily",
-    "查询 A 股日 K（开高低收/成交量）。主路径 xtick/kline-local（本地离线库，覆盖约 14 个月，一次取够；返回 complete=true 表示请求范围内全部，非截断）；无本地数据回退 xtick/kline-market（窗口 ≤31 天）→ tushare stock/quote/daily。长周期请直接一次请求，返回即范围内全部。symbol 如 600519。",
+    "查询 A 股本地未复权日 K（开高低收/成交量）。1w/1mon/1q/1y 兼容请求仍返回未聚合日线，并用 requested_period/actual_period/fq_applied 明示口径；本地无数据时返回 available=false，不触发第三方补采。symbol 如 600519。",
     _schema(
         {
             "symbol": {"type": "string", "description": "A 股代码，如 600519 / 600519.SH"},
-            "period": {"type": "string", "description": "默认 1d；可选 1m/5m/15m/30m/1h/1d/1w"},
-            "fq": {"type": "integer", "description": "复权 1-5，默认 1 前复权"},
+            "period": {"type": "string", "description": "默认 1d；1w/1mon/1q/1y 仅兼容，当前实际返回 1d 未聚合日线"},
+            "fq": {"type": "integer", "description": "兼容输入 1-5；当前本地源不复权，返回 fq_applied=false"},
             "start_date": {"type": "string", "description": "YYYY-MM-DD，默认取 end_date 前约 240 天"},
             "end_date": {"type": "string", "description": "YYYY-MM-DD，默认今天"},
             "limit": {"type": "integer", "description": "返回根数 1-320，默认 120"},
@@ -2661,12 +2672,12 @@ _reg(
 )
 _reg(
     "kline_hk_daily",
-    "查询港股日 K。主路径 xtick/kline-market；无数据回退 tushare hk/quote/daily。symbol 如 00700 / hk00700 / 00700.HK。",
+    "查询港股本地未复权日 K。1w/1mon/1q/1y 兼容请求仍返回未聚合日线，并用 requested_period/actual_period/fq_applied 明示口径；本地无数据时返回 available=false，不触发第三方补采。symbol 如 00700 / hk00700 / 00700.HK。",
     _schema(
         {
             "symbol": {"type": "string", "description": "港股代码，如 00700 / hk00700"},
-            "period": {"type": "string", "description": "默认 1d"},
-            "fq": {"type": "integer", "description": "复权 1-5，默认 1"},
+            "period": {"type": "string", "description": "默认 1d；1w/1mon/1q/1y 仅兼容，当前实际返回 1d 未聚合日线"},
+            "fq": {"type": "integer", "description": "兼容输入 1-5；当前本地源不复权，返回 fq_applied=false"},
             "start_date": {"type": "string", "description": "YYYY-MM-DD，默认近 30 天"},
             "end_date": {"type": "string", "description": "YYYY-MM-DD"},
             "limit": {"type": "integer", "description": "返回根数 1-320，默认 40"},

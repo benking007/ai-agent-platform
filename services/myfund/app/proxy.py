@@ -18,7 +18,6 @@ import asyncio
 import re
 import threading
 import weakref
-from datetime import date, timedelta
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -26,14 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from . import config
 from .auth import get_current_user
 
-_PERIOD_MAP = {
-    "1": "1m",
-    "5": "5m",
-    "15": "15m",
-    "30": "30m",
-    "60": "1h",
-}
-_BARS_PER_DAY = {"1": 240, "5": 48, "15": 16, "30": 8, "60": 4}
+_INTRADAY_PERIODS = {"1", "5", "15", "30", "60"}
 
 router = APIRouter(tags=["proxy"], dependencies=[Depends(get_current_user)])
 
@@ -162,76 +154,29 @@ async def quote_batch(
     return await _proxy_get("/api/v1/realtime/quotes", {"symbols": ",".join(parts)})
 
 
-def _to_xtick_symbol(symbol: str) -> str:
-    """sh600519 / 600519.SH / 600519 / hk00700 → xtick 可识别形式。"""
-    s = symbol.strip()
-    low = s.lower()
-    if low.startswith(("sh", "sz", "bj", "hk", "us")):
-        return low
-    if "." in s:
-        code, mkt = s.split(".", 1)
-        mapped = {"SH": "sh", "SZ": "sz", "BJ": "bj", "HK": "hk"}.get(mkt.upper())
-        return f"{mapped}{code}" if mapped else s
-    digits = "".join(ch for ch in s if ch.isdigit())
-    if len(digits) == 6:
-        return f"sh{digits}" if digits[0] in "569" else f"sz{digits}"
-    if len(digits) == 5:
-        return f"hk{digits}"
-    return s
-
-
-def _map_kline_rows(rows: list, limit: int) -> list[dict]:
-    items: list[dict] = []
-    for row in rows[-limit:]:
-        if not isinstance(row, dict):
-            continue
-        items.append(
-            {
-                "t": row.get("time"),
-                "o": row.get("open"),
-                "h": row.get("high"),
-                "l": row.get("low"),
-                "c": row.get("close"),
-                "v": row.get("volume"),
-            }
-        )
-    return items
-
-
 @router.get("/api/kline")
 async def kline(
     symbol: str = Query(..., min_length=1, max_length=32),
     period: str = Query("5", description="分钟周期：1 / 5 / 15 / 30 / 60"),
     limit: int = Query(80, ge=1, le=500),
 ):
-    """代理 fin-data GET /api/v1/xtick/kline-market（多周期分钟 K）。"""
+    """分钟 K 兼容端点；无非 XTick 替代源时显式降级，不伪造走势。"""
     key = str(period).strip()
-    xtick_period = _PERIOD_MAP.get(key)
-    if not xtick_period:
+    if key not in _INTRADAY_PERIODS:
         raise HTTPException(status_code=400, detail="period 仅支持 1/5/15/30/60")
-    per_day = _BARS_PER_DAY.get(key, 48)
-    days = min(31, max(3, (limit // per_day) + 3))
-    end = date.today()
-    start = end - timedelta(days=days)
-    data = await _proxy_get(
-        "/api/v1/xtick/kline-market",
-        {
-            "symbol": _to_xtick_symbol(symbol),
-            "period": xtick_period,
-            "fq": 1,
-            "start_date": start.isoformat(),
-            "end_date": end.isoformat(),
-        },
-        timeout=15,
-    )
-    rows = data.get("rows") if isinstance(data, dict) else None
-    items = _map_kline_rows(rows if isinstance(rows, list) else [], limit)
     return {
         "symbol": symbol,
         "period": key,
-        "source": "xtick/kline-market",
-        "items": items,
-        "count": len(items),
+        "requested_limit": limit,
+        "available": False,
+        "degraded": True,
+        "reason": "intraday_kline_source_unavailable",
+        "source": None,
+        "items": [],
+        "count": 0,
+        "data_as_of": "2026-09-04",
+        "partial": True,
+        "note": "实时分钟 K 线暂无非 XTick 替代源；XTick 采集已于 2026-09-04 停用",
     }
 
 

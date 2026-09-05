@@ -205,7 +205,7 @@ chat 启用三步：`agim start`（装 bgjob wrapper）→ `.env` 设 `MYFUND_AG
 | ETF 联接血缘 | iFund `fund_etf_linkage` 表（2215 扫描 / 1000 匹配）；myfund etf_linkage 策略（ETF 涨幅 × 0.95）优先于 equity/sector/gold |
 | 黄金锚定 | 「上海金」→T+D（**拒绝夜盘价**，15:30 收盘缓存 + `gold_close_cache` 持久化）；否则 AU9999；非交易时段回落实际涨幅并标注 |
 | 实时刷新 | 自选股 15s 轮询 + 后端 `STALE_SECONDS=45`；自选基金 20s；行情底色条（涨红/跌绿渐隐） |
-| 52w TTL 缓存 | `_52W_CACHE` 1h TTL，杜绝每 45s 重拉 XTick/Tushare etf_daily |
+| 52w TTL 缓存 | `_52W_CACHE` 1h TTL，A/港/ETF 复用本地日线，ETF 空时才走既有 etf_daily 兜底 |
 | 穿透分析 max_iter | 12 → 100（48 仍会截断：10 只基金穿透体检产物只剩开场白的事故教训） |
 | 场外 QDII/LOF 过滤 | 自选股 tab 只认场内 exchange（519981/161725 不再误判） |
 
