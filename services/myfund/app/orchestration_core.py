@@ -806,6 +806,11 @@ _QUANTIFIED_TARGET_RE = re.compile(
     r"\s*(?:只|个|类)\s*(?:A股|港股|美股|股票|基金|ETF|etf|标的|代表)",
     re.IGNORECASE,
 )
+_EXPLICIT_MULTI_TARGET_RE = re.compile(
+    r"(?:比较|对比|横向|综合).{0,12}(?:这些|上述|以下|两者|三者|它们|多(?:只|个|类))"
+    r"|(?:这些|上述|以下|两者|三者|它们|多(?:只|个|类)).{0,12}(?:比较|对比|横向|综合)",
+    re.IGNORECASE,
+)
 _CHINESE_COUNT = {
     "两": 2,
     "二": 2,
@@ -819,32 +824,94 @@ _CHINESE_COUNT = {
 }
 
 
+def _canonical_target_symbol(value: str) -> str:
+    normalized = str(value or "").strip().upper().removeprefix("$")
+    normalized = re.sub(r"^(?:NASDAQ|NYSE|AMEX):", "", normalized)
+    normalized = re.sub(r"^(?:SH|SZ|BJ)(?=\d{6}$)", "", normalized)
+    return re.sub(r"\.(?:SH|SZ|HK)$", "", normalized)
+
+
+def _target_descriptor(value: Any) -> tuple[str, set[str]] | None:
+    raw_values: list[str] = []
+    if isinstance(value, Mapping):
+        for key in ("symbol", "code", "ticker", "name", "asset_name"):
+            raw = value.get(key)
+            if isinstance(raw, str) and raw.strip():
+                raw_values.append(raw.strip())
+    elif isinstance(value, str) and value.strip():
+        raw_values.append(value.strip())
+    if not raw_values:
+        return None
+
+    aliases: set[str] = set()
+    symbol_ids: list[str] = []
+    for raw in raw_values:
+        upper = raw.upper()
+        aliases.add(upper)
+        for match in _SYMBOL_RE.finditer(raw):
+            symbol_id = _canonical_target_symbol(match.group(0))
+            if symbol_id:
+                symbol_ids.append(symbol_id)
+                aliases.add(symbol_id)
+        for part in re.split(r"[\s,，/|()（）\[\]]+", upper):
+            part = part.strip()
+            if len(part) >= 2:
+                aliases.add(part)
+    identity = symbol_ids[0] if symbol_ids else raw_values[0].strip().upper()
+    return identity, aliases
+
+
+def _target_is_mentioned(
+    descriptor: tuple[str, set[str]], request_text: str, request_symbols: set[str]
+) -> bool:
+    identity, aliases = descriptor
+    if _canonical_target_symbol(identity) in request_symbols:
+        return True
+    upper_text = request_text.upper()
+    for alias in aliases:
+        canonical = _canonical_target_symbol(alias)
+        if canonical in request_symbols:
+            return True
+        if re.fullmatch(r"[A-Z0-9.$:]+", alias):
+            if re.search(rf"(?<![A-Z0-9]){re.escape(alias)}(?![A-Z0-9])", upper_text):
+                return True
+        elif len(alias) >= 2 and alias in upper_text:
+            return True
+    return False
+
+
 def _target_count(
     request_text: str, symbols: Sequence[str] | None, context: Mapping[str, Any] | None
 ) -> int:
-    targets = {
-        str(item).strip().upper() for item in (symbols or []) if str(item).strip()
+    request_symbols = {
+        _canonical_target_symbol(match.group(0))
+        for match in _SYMBOL_RE.finditer(request_text)
     }
+    targets = set(request_symbols)
+    candidates: list[Any] = list(symbols or [])
     if isinstance(context, Mapping):
         for key in ("symbols", "targets", "entities"):
             value = context.get(key)
             if isinstance(value, Sequence) and not isinstance(
                 value, (str, bytes, bytearray)
             ):
-                targets.update(
-                    str(item).strip().upper() for item in value if str(item).strip()
-                )
+                candidates.extend(value)
         explicit = context.get("asset_count")
         if not isinstance(explicit, bool):
             try:
                 explicit_count = max(0, int(explicit))
             except (TypeError, ValueError, OverflowError):
                 explicit_count = 0
-            if explicit_count > len(targets):
+            if explicit_count > len(targets) and _EXPLICIT_MULTI_TARGET_RE.search(
+                request_text
+            ):
                 targets.update(f"__TARGET_{i}" for i in range(explicit_count))
-    targets.update(
-        match.group(0).upper() for match in _SYMBOL_RE.finditer(request_text)
-    )
+    for candidate in candidates:
+        descriptor = _target_descriptor(candidate)
+        if descriptor and _target_is_mentioned(
+            descriptor, request_text, request_symbols
+        ):
+            targets.add(descriptor[0])
     for match in _QUANTIFIED_TARGET_RE.finditer(request_text):
         raw_count = match.group("count")
         quantified = _CHINESE_COUNT.get(
@@ -853,6 +920,8 @@ def _target_count(
         if quantified > len(targets):
             targets.update(f"__QUANTIFIED_{i}" for i in range(quantified))
     if re.search(r"多(?:只|个)\s*(?:股票|基金|ETF|etf|标的)", request_text):
+        targets.update({"__MULTIPLE_0", "__MULTIPLE_1"})
+    if _EXPLICIT_MULTI_TARGET_RE.search(request_text) and len(targets) < 2:
         targets.update({"__MULTIPLE_0", "__MULTIPLE_1"})
     return len(targets)
 

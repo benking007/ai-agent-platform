@@ -185,6 +185,26 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertEqual(score, 5)
         self.assertIn("cross_source_verification:+2", reasons)
 
+    def test_unmentioned_payload_symbols_do_not_create_multiple_targets(self) -> None:
+        decision = decide_adaptive_research(
+            "分析恒生电子 600570 的均线信号和风险",
+            ["600519", "00700", "AAPL", "510300"],
+        )
+
+        self.assertEqual(decision.depth.value, "focused")
+        self.assertFalse(
+            any(reason.startswith("multiple_targets:") for reason in decision.reasons)
+        )
+
+    def test_only_named_targets_mentioned_in_comparison_are_counted(self) -> None:
+        mode, score, reasons = evaluate_research_mode(
+            "对比恒生电子和用友网络的投资价值",
+            ["恒生电子", "用友网络", "贵州茅台"],
+        )
+
+        self.assertEqual((mode, score), ("orchestrated", 3))
+        self.assertIn("multiple_targets:2:+2", reasons)
+
 
 class ChildCardContractTests(unittest.TestCase):
     def test_card_is_public_and_switch_defaults_off(self) -> None:
