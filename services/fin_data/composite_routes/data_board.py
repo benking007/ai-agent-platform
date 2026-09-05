@@ -7,7 +7,8 @@
   3. Tushare 权限缺口（静态清单，随健康检查更新）
   4. 端点健康（health_probe 产物）+ iFund 统计
 
-性能：所有查询走索引（MAX/信息表估算），禁止全表 COUNT；整体 15 分钟缓存，永远 200。
+性能：所有查询走索引（MAX/信息表估算），禁止全表 COUNT；整体 15 分钟缓存。
+普通数据缺失降级为部分结果；数据库资源耗尽则由全局处理器快速返回 503。
 端点：GET /api/v1/composite/data-board/overview
 """
 from __future__ import annotations
@@ -20,10 +21,9 @@ from datetime import date, datetime
 from typing import Any
 
 import httpx
-from fastapi import APIRouter
-
 from core._timeutil import BJ_TZ
-from core.db_connection import get_connection
+from core.db_connection import DatabaseUnavailableError, get_connection
+from fastapi import APIRouter
 
 log = logging.getLogger("fin-data.data-board")
 
@@ -77,8 +77,16 @@ TIME_COL_OVERRIDES: dict[str, str] = {
     "paper_strategy_runs": "trade_date",
     "paper_trades": "trade_time",
     "core_trade_calendar": "trade_date",
-    "ops_jobs": "created_at",
+    "ops_jobs": "updated_at",
     "ops_job_logs": "created_at",
+    "ops_job_steps": "started_at",
+    "ops_quality_alerts": "sent_at",
+    "ops_quality_results": "run_at",
+    "ops_sync_definitions": "updated_at",
+    "ops_sync_runs": "updated_at",
+    "ops_sync_integrity_exceptions": "updated_at",
+    "fundamental_financial_statement": "ann_date",
+    "fundamental_fina_indicator": "ann_date",
     "text_onepage_cache": "generated_at",
     "realtime_quote_cache": "fetched_at",
     "yahoo_cdn": "fetched_at",
@@ -107,6 +115,44 @@ MASTER_DOMAINS = {"master", "industry"}
 QUARTER_HINT = ("fina_indicator", "quarter", "period")
 MONTH_HINT = ("macro", "monthly", "cm_month", "cj_month")
 SKIP_PREFIX = ("_bak", "_backup", "bak_")
+
+FINANCIAL_FRESHNESS_TABLES = {
+    "fundamental_financial_statement",
+    "fundamental_fina_indicator",
+}
+OPS_SEMANTIC_TABLES = {
+    "ops_quality_checks",
+    "ops_quality_results",
+    "ops_quality_alerts",
+    "ops_job_steps",
+    "ops_job_leases",
+}
+FAILED_RUN_STATUSES = {"fail", "failed", "error", "timeout"}
+SUCCESS_RUN_STATUSES = {
+    "done",
+    "ok",
+    "pass",
+    "passed",
+    "success",
+    "succeeded",
+    "completed",
+}
+RUNNING_RUN_STATUSES = {"active", "pending", "queued", "running"}
+
+# Only assets with a verified stopped writer belong here.  Active mirror tables
+# (notably mirror_a_daily / mirror_a_daily_basic) deliberately stay in health.
+LIFECYCLE_RULES: dict[str, dict[str, str]] = {
+    "mirror_a_fina_indicator": {
+        "lifecycle": "frozen",
+        "frozen_mirror_since": "2026-09-03",
+        "lifecycle_reason": "A 股财务回填已切换 canonical-only，旧镜像仅作兼容读取",
+    },
+    "daily_kline": {
+        "lifecycle": "legacy",
+        "retired_at": "2026-09-01",
+        "lifecycle_reason": "读路径已迁至 market_daily_kline，且无独立增量任务",
+    },
+}
 
 # Tushare 权限缺口（静态，随健康检查更新）
 PERMISSIONS_GAP = [
@@ -156,6 +202,44 @@ def _fmt(v: Any) -> str:
     return s
 
 
+def _fmt_ts(v: Any) -> str:
+    """Format execution timestamps without discarding the time of day."""
+    if v is None:
+        return ""
+    if isinstance(v, datetime):
+        return v.strftime("%Y%m%d%H%M%S")
+    if isinstance(v, date):
+        return v.strftime("%Y%m%d")
+    s = str(v).strip()
+    if len(s) >= 19 and s[4:5] == "-":
+        return (
+            s[:19]
+            .replace("-", "")
+            .replace(":", "")
+            .replace(" ", "")
+            .replace("T", "")
+        )
+    return _fmt(v)
+
+
+def _run_status(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    if raw in FAILED_RUN_STATUSES:
+        return "failed"
+    if raw in SUCCESS_RUN_STATUSES:
+        return "success"
+    if raw in RUNNING_RUN_STATUSES:
+        return "running"
+    return raw
+
+
+def _lifecycle_for(table: str) -> dict[str, Any]:
+    rule = LIFECYCLE_RULES.get(table)
+    if not rule:
+        return {"lifecycle": "active", "included_in_health": True}
+    return {**rule, "included_in_health": False}
+
+
 def _domain_of(table: str) -> str:
     for d in DOMAINS:
         for p in d["prefix"]:
@@ -177,8 +261,8 @@ def _time_col_hint(table: str, conn) -> str | None:
     try:
         cur = conn.cursor()
         cur.execute(f"DESCRIBE {table}")
-        cols = [str(list(r.values())[0]) for r in cur.fetchall()]
-    except Exception:
+        cols = [str(next(iter(r.values()))) for r in cur.fetchall()]
+    except Exception:  # noqa: BLE001
         return None
     low_cols = [c.lower() for c in cols]
     # 1) 精确名优先级
@@ -203,7 +287,7 @@ def _status_for(table: str, date_max: str | None, benchmark: str | None,
     if kind == "master":
         # 主数据不判滞后，仅按存在性
         return {"status": "ok" if rows else "missing", "lag_days": None, "label": "主数据"}
-    if any(k in low for k in QUARTER_HINT):
+    if table in FINANCIAL_FRESHNESS_TABLES or any(k in low for k in QUARTER_HINT):
         limit = 150
     elif any(k in low for k in MONTH_HINT) or kind == "monthly":
         limit = 45
@@ -211,8 +295,8 @@ def _status_for(table: str, date_max: str | None, benchmark: str | None,
         limit = 7
     try:
         s = str(date_max)[:8]
-        d = datetime.strptime(s, "%Y%m%d")
-        b = datetime.strptime(str(benchmark)[:8], "%Y%m%d")
+        d = datetime.strptime(s, "%Y%m%d").replace(tzinfo=BJ_TZ)
+        b = datetime.strptime(str(benchmark)[:8], "%Y%m%d").replace(tzinfo=BJ_TZ)
         lag = (b - d).days
     except (ValueError, TypeError):
         # 年份/季度类（如 forecast_year=2028）：年度列不判滞后
@@ -226,33 +310,217 @@ def _status_for(table: str, date_max: str | None, benchmark: str | None,
     return {"status": "missing", "lag_days": lag, "label": f"滞后{lag}天"}
 
 
+def _financial_backfill_progress() -> dict[str, dict[str, Any]]:
+    """Read durable A-share financial backfill progress from watermark rows."""
+    try:
+        with get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT COUNT(*) AS n FROM core_instruments "
+                "WHERE market IN ('SH','SZ','BJ') AND asset_type='EQUITY' "
+                "AND COALESCE(list_status,'')<>'D' "
+                "AND UPPER(COALESCE(instrument_type,''))<>'QUARANTINE'"
+            )
+            row = cur.fetchone() or {}
+            total = int(row.get("n") or 0)
+            cur.execute(
+                "SELECT w.target, latest.watermark_value, "
+                "COUNT(DISTINCT SUBSTRING_INDEX(SUBSTRING_INDEX("
+                "w.watermark_key,'::',3),'::',-1)) AS completed, "
+                "MAX(w.updated_at) AS last_progress_at, "
+                "TIMESTAMPDIFF(SECOND,MAX(w.updated_at),NOW()) AS age_seconds "
+                "FROM watermark w JOIN ("
+                "SELECT target,MAX(watermark_value) AS watermark_value "
+                "FROM watermark WHERE source='tushare' "
+                "AND target IN (%s,%s) AND watermark_key LIKE %s GROUP BY target"
+                ") latest ON latest.target=w.target "
+                "AND latest.watermark_value=w.watermark_value "
+                "WHERE w.source='tushare' AND w.watermark_key LIKE %s "
+                "GROUP BY w.target,latest.watermark_value",
+                (
+                    "fundamental_financial_statement",
+                    "fundamental_fina_indicator",
+                    r"a\_%::A::%::tushare",
+                    r"a\_%::A::%::tushare",
+                ),
+            )
+            progress: dict[str, dict[str, Any]] = {}
+            for item in cur.fetchall():
+                completed = int(item.get("completed") or 0)
+                age_seconds = (
+                    int(item["age_seconds"])
+                    if item.get("age_seconds") is not None
+                    else None
+                )
+                running = bool(
+                    total
+                    and completed < total
+                    and age_seconds is not None
+                    and age_seconds <= 30 * 60
+                )
+                progress[str(item["target"])] = {
+                    "state": "running" if running else "idle",
+                    "completed_instruments": completed,
+                    "total_instruments": total,
+                    "watermark_value": _fmt(item.get("watermark_value")),
+                    "last_progress_at": _fmt_ts(item.get("last_progress_at")),
+                    "progress_ratio": round(completed / total, 4) if total else None,
+                }
+            return progress
+    except DatabaseUnavailableError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        log.warning("data-board financial progress fail: %r", exc)
+        return {}
+
+
+def _ops_table_state(table: str, rows: int | None) -> dict[str, Any]:
+    """Apply operational-table semantics instead of generic MAX(date) rules."""
+    with get_connection() as conn:
+        cur = conn.cursor()
+        if table == "ops_quality_checks":
+            cur.execute("SELECT 1 AS present FROM ops_quality_checks LIMIT 1")
+            configured = bool(cur.fetchone())
+            return {
+                "date_max": "",
+                "status": "ok",
+                "lag_days": None,
+                "semantic_status": "configured" if configured else "unconfigured",
+                "label": "质量规则已配置" if configured else "未配置质量规则",
+            }
+        if table == "ops_quality_results":
+            cur.execute(
+                "SELECT id,run_at,result FROM ops_quality_results "
+                "WHERE run_at=(SELECT MAX(run_at) FROM ops_quality_results) "
+                "ORDER BY id DESC"
+            )
+            latest = [dict(row) for row in cur.fetchall()]
+            if not latest:
+                return {
+                    "date_max": "",
+                    "status": "empty",
+                    "lag_days": None,
+                    "semantic_status": "empty",
+                    "label": "暂无巡检结果",
+                }
+            results = [str(row.get("result") or "").lower() for row in latest]
+            failed = sum(
+                1
+                for result in results
+                if result in FAILED_RUN_STATUSES or "error" in result
+            )
+            warned = sum(1 for result in results if result in {"warn", "warning"})
+            if failed:
+                status, semantic, label = "missing", "failed", f"最新巡检 {failed} 项失败"
+            elif warned:
+                status, semantic, label = "stale", "warning", f"最新巡检 {warned} 项告警"
+            else:
+                status, semantic, label = "ok", "success", "最新巡检通过"
+            return {
+                "date_max": _fmt_ts(latest[0].get("run_at")),
+                "status": status,
+                "lag_days": None,
+                "semantic_status": semantic,
+                "latest_result_count": len(latest),
+                "latest_error_count": failed,
+                "label": label,
+            }
+        if table == "ops_quality_alerts":
+            cur.execute(
+                "SELECT MAX(sent_at) AS d,COUNT(*) AS total,"
+                "SUM(CASE WHEN LOWER(status)='pending' THEN 1 ELSE 0 END) AS pending "
+                "FROM ops_quality_alerts"
+            )
+            item = cur.fetchone() or {}
+            pending = int(item.get("pending") or 0)
+            return {
+                "date_max": _fmt_ts(item.get("d")),
+                "status": "stale" if pending else "ok",
+                "lag_days": None,
+                "semantic_status": "alert" if pending else "clear",
+                "pending_count": pending,
+                "label": f"{pending} 条待处理告警" if pending else "无待处理告警",
+            }
+        if table == "ops_job_steps":
+            cur.execute(
+                "SELECT status,started_at,finished_at FROM ops_job_steps "
+                "ORDER BY COALESCE(started_at,finished_at) DESC,id DESC LIMIT 1"
+            )
+            item = cur.fetchone()
+            if not item:
+                return {
+                    "date_max": "",
+                    "status": "empty",
+                    "lag_days": None,
+                    "semantic_status": "idle",
+                    "label": "暂无任务步骤",
+                }
+            run_status = _run_status(item.get("status"))
+            if run_status == "failed":
+                status, label = "missing", "最近步骤失败"
+            elif run_status == "running":
+                status, label = "ok", "最近步骤运行中"
+            else:
+                status, label = "ok", "最近步骤成功"
+            return {
+                "date_max": _fmt_ts(item.get("finished_at") or item.get("started_at")),
+                "status": status,
+                "lag_days": None,
+                "semantic_status": run_status or "unknown",
+                "started_at": _fmt_ts(item.get("started_at")),
+                "finished_at": _fmt_ts(item.get("finished_at")),
+                "label": label,
+            }
+        if table == "ops_job_leases":
+            cur.execute(
+                "SELECT COUNT(*) AS active_count,MAX(heartbeat_at) AS d "
+                "FROM ops_job_leases WHERE expires_at>NOW()"
+            )
+            item = cur.fetchone() or {}
+            active = int(item.get("active_count") or 0)
+            return {
+                "date_max": _fmt_ts(item.get("d")),
+                "status": "ok",
+                "lag_days": None,
+                "semantic_status": "active" if active else "idle",
+                "active_lease_count": active,
+                "label": f"{active} 个在途租约" if active else "无在途租约",
+            }
+    return {
+        "date_max": "",
+        "status": "missing" if rows else "empty",
+        "lag_days": None,
+        "label": "无数据" if rows else "空表",
+    }
+
+
 def _tables_section(benchmark: str | None) -> dict[str, list[dict[str, Any]]]:
     """枚举全部业务表（跳过备份），按域分组：rows 估算 + MAX(时间列) + 状态。
 
-    性能：MAX(时间列) 用线程池并行（8 workers）；估算行数为 0 的表跳过 MAX 查询。
+    性能：MAX(时间列) 用线程池并行（4 workers）；估算行数为 0 的表跳过 MAX 查询。
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    conn = get_connection()
     groups: dict[str, list[dict[str, Any]]] = {k: [] for k in DOMAIN_ORDER}
     groups["other"] = []
-    try:
+    work: list[tuple[str, str | None, int | None]] = []  # (table, tcol, rows)
+    # 元数据阶段只需一个连接；进入并行查询前先归还，避免与 worker 争抢池容量。
+    with get_connection() as conn:
         cur = conn.cursor()
         cur.execute("SHOW TABLES")
-        all_tables = [str(list(r.values())[0]) for r in cur.fetchall()]
+        all_tables = [str(next(iter(r.values()))) for r in cur.fetchall()]
         meta: dict[str, dict[str, Any]] = {}
         if all_tables:
+            placeholders = ",".join(["%s"] * len(all_tables))
             cur.execute(
-                "SELECT table_name AS t, table_rows AS r FROM information_schema.tables "
-                "WHERE table_schema = DATABASE() AND table_name IN (%s)"
-                % ",".join(["%s"] * len(all_tables)),
+                "SELECT table_name AS t, table_rows AS r "
+                "FROM information_schema.tables "
+                f"WHERE table_schema = DATABASE() AND table_name IN ({placeholders})",
                 tuple(all_tables),
             )
             for row in cur.fetchall():
                 meta[str(row["t"])] = {"rows": int(row["r"]) if row["r"] is not None else None}
 
-        # —— 并行查 MAX(时间列) ——
-        work: list[tuple[str, str | None, int | None]] = []  # (table, tcol, rows)
         for table in all_tables:
             if table in ("cron_tasks", "cron_logs"):
                 continue
@@ -265,51 +533,119 @@ def _tables_section(benchmark: str | None) -> dict[str, list[dict[str, Any]]]:
             tcol = _time_col_hint(table, conn)
             work.append((table, tcol, rows))
 
-        def _max_date(table: str, tcol: str | None) -> str:
+    financial_progress = (
+        _financial_backfill_progress()
+        if any(table in FINANCIAL_FRESHNESS_TABLES for table, _tc, _r in work)
+        else {}
+    )
+
+    def _inspect_table(
+        table: str, tcol: str | None, rows: int | None
+    ) -> dict[str, Any]:
+        try:
+            if table in OPS_SEMANTIC_TABLES:
+                return _ops_table_state(table, rows)
             if not tcol:
-                return ""
-            try:
-                c2 = get_connection()
+                return {}
+            with get_connection() as c2:
                 cur2 = c2.cursor()
-                cur2.execute(f"SELECT MAX({tcol}) AS d FROM {table}")
+                if table in FINANCIAL_FRESHNESS_TABLES:
+                    cur2.execute(f"SELECT MAX(ann_date) AS d FROM {table}")
+                    announcement_row = cur2.fetchone()
+                    cur2.execute(f"SELECT MAX(end_date) AS d FROM {table}")
+                    report_row = cur2.fetchone()
+                    return {
+                        "date_max": _fmt(announcement_row.get("d"))
+                        if announcement_row
+                        else "",
+                        "report_period_max": _fmt(report_row.get("d"))
+                        if report_row
+                        else "",
+                    }
+                else:
+                    cur2.execute(f"SELECT MAX({tcol}) AS d FROM {table}")
                 row = cur2.fetchone()
-                out = _fmt(row["d"]) if row and row["d"] is not None else ""
-                c2.close()
-                return out
-            except Exception as exc:  # noqa: BLE001
-                log.warning("data-board table %s MAX(%s) fail: %r", table, tcol, exc)
-                return ""
+                return {
+                    "date_max": _fmt(row.get("d")) if row else "",
+                    "report_period_max": "",
+                }
+        except DatabaseUnavailableError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("data-board table %s inspect fail: %r", table, exc)
+            return {}
 
-        max_dates: dict[str, str] = {}
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            futs = {pool.submit(_max_date, t, tc): t for t, tc, _r in work if tc}
-            for fut in as_completed(futs):
-                max_dates[futs[fut]] = fut.result()
+    snapshots: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {
+            pool.submit(_inspect_table, table, tcol, rows): table
+            for table, tcol, rows in work
+            if tcol or table in OPS_SEMANTIC_TABLES
+        }
+        for fut in as_completed(futs):
+            snapshots[futs[fut]] = fut.result()
 
-        for table, tcol, rows in work:
-            d_max = max_dates.get(table, "")
-            domain = _domain_of(table)
-            kind = next((d.get("kind", "daily") for d in DOMAINS if d["key"] == domain), "daily")
+    for table, tcol, rows in work:
+        snapshot = snapshots.get(table, {})
+        d_max = str(snapshot.get("date_max") or "")
+        domain = _domain_of(table)
+        kind = next(
+            (d.get("kind", "daily") for d in DOMAINS if d["key"] == domain),
+            "daily",
+        )
+        if "status" in snapshot:
+            st = {
+                key: value
+                for key, value in snapshot.items()
+                if key not in {"date_max", "report_period_max"}
+            }
+        else:
             st = _status_for(table, d_max, benchmark, rows, kind)
-            if rows is None:
-                st["status"] = "unknown"
-                st["label"] = "行数未知"
-            groups[domain].append({
-                "table": table, "time_col": tcol or "", "rows": rows,
-                "date_max": d_max, **st,
-            })
-        for g in groups.values():
-            g.sort(key=lambda x: (x["status"] not in ("missing", "stale"), x["table"]))
-    finally:
-        conn.close()
+        extra: dict[str, Any] = {}
+        if table in FINANCIAL_FRESHNESS_TABLES:
+            progress = financial_progress.get(table, {})
+            extra = {
+                "announcement_date_max": d_max,
+                "report_period_max": snapshot.get("report_period_max") or "",
+                "backfill": progress,
+            }
+            if progress.get("state") == "running":
+                completed = progress.get("completed_instruments")
+                total = progress.get("total_instruments")
+                st = {
+                    "status": "ok",
+                    "lag_days": st.get("lag_days"),
+                    "semantic_status": "backfilling",
+                    "label": f"回填中（watermark {completed}/{total}）",
+                }
+            elif st.get("label") == "正常":
+                st["label"] = "公告正常"
+        if rows is None and table not in OPS_SEMANTIC_TABLES:
+            st["status"] = "unknown"
+            st["label"] = "行数未知"
+        groups[domain].append(
+            {
+                "table": table,
+                "time_col": tcol or "",
+                "rows": rows,
+                "rows_approx": rows is not None,
+                "date_max": d_max,
+                **_lifecycle_for(table),
+                **extra,
+                **st,
+            }
+        )
+    for g in groups.values():
+        g.sort(key=lambda x: (x["status"] not in ("missing", "stale"), x["table"]))
     return groups
 
 
-def _tasks_section() -> list[dict[str, Any]]:
-    """cron 任务定义 + 最近一次执行。"""
-    conn = get_connection()
+def _tasks_section() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return split schedule/run state plus cron and ops-job failure history."""
     out: list[dict[str, Any]] = []
+    failed_tasks: list[dict[str, Any]] = []
     try:
+        conn = get_connection()
         cur = conn.cursor()
         cur.execute(
             "SELECT id, source_id, label, cron_expr, enabled FROM cron_tasks "
@@ -324,18 +660,72 @@ def _tasks_section() -> list[dict[str, Any]]:
                     (t["id"],),
                 )
                 row = cur.fetchone()
-                t["last_run"] = _fmt(row["started_at"] if row else None)
-                t["last_status"] = str(row["status"]) if row else ""
+                t["last_run"] = _fmt_ts(row["started_at"] if row else None)
+                t["last_run_status"] = _run_status(row["status"] if row else None)
+                cur.execute(
+                    "SELECT started_at,finished_at,status FROM cron_logs "
+                    "WHERE task_id=%s AND LOWER(status) IN "
+                    "('fail','failed','error','timeout') "
+                    "ORDER BY id DESC LIMIT 1",
+                    (t["id"],),
+                )
+                failed = cur.fetchone()
+                t["last_failed_at"] = _fmt_ts(
+                    (failed or {}).get("finished_at")
+                    or (failed or {}).get("started_at")
+                )
             except Exception:  # noqa: BLE001
                 t["last_run"] = ""
-                t["last_status"] = ""
-            t["status"] = "enabled" if t.get("enabled") else "paused"
+                t["last_run_status"] = ""
+                t["last_failed_at"] = ""
+            t["schedule_state"] = "enabled" if t.get("enabled") else "paused"
             out.append(t)
+            if t["last_failed_at"]:
+                failed_tasks.append(
+                    {
+                        "id": f"cron-{t['id']}",
+                        "task_source": "cron",
+                        "task_label": t.get("label") or t.get("source_id"),
+                        "source_id": t.get("source_id"),
+                        "schedule_state": t["schedule_state"],
+                        "last_run_status": t["last_run_status"],
+                        "last_run": t["last_run"],
+                        "failed_at": t["last_failed_at"],
+                        "active_failure": t["last_run_status"] == "failed",
+                    }
+                )
+
+        cur.execute(
+            "SELECT id,type,scope,status,created_at,started_at,finished_at,updated_at "
+            "FROM ops_jobs WHERE LOWER(status) IN "
+            "('fail','failed','error','timeout') "
+            "ORDER BY COALESCE(finished_at,updated_at,created_at) DESC,id DESC LIMIT 60"
+        )
+        for job in cur.fetchall():
+            failed_tasks.append(
+                {
+                    "id": f"ops-job-{job['id']}",
+                    "task_source": "ops_job",
+                    "task_label": f"{job.get('type') or 'job'} · {job.get('scope') or '—'}",
+                    "source_id": job.get("scope") or job.get("type"),
+                    "schedule_state": "registered",
+                    "last_run_status": _run_status(job.get("status")),
+                    "last_run": _fmt_ts(job.get("started_at") or job.get("created_at")),
+                    "failed_at": _fmt_ts(
+                        job.get("finished_at")
+                        or job.get("updated_at")
+                        or job.get("created_at")
+                    ),
+                    "active_failure": True,
+                }
+            )
+        failed_tasks.sort(key=lambda item: item.get("failed_at") or "", reverse=True)
     except Exception as exc:  # noqa: BLE001
         log.warning("data-board tasks fail: %r", exc)
     finally:
-        conn.close()
-    return out
+        if "conn" in locals():
+            conn.close()
+    return out, failed_tasks
 
 
 def _health_section() -> dict[str, Any]:
@@ -378,42 +768,56 @@ def data_board_overview() -> dict[str, Any]:
 
     benchmark: str | None = None
     try:
-        conn = get_connection()
-        cur = conn.cursor()
-        cur.execute("SELECT MAX(trade_date) AS d FROM mirror_a_daily")
-        row = cur.fetchone()
-        benchmark = _fmt(row["d"]) if row else None
-        conn.close()
+        from data_mirror import source_relation
+
+        with get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT MAX(trade_date) AS d FROM {source_relation('a_daily')}"
+            )
+            row = cur.fetchone()
+            benchmark = _fmt(row["d"]) if row else None
+    except DatabaseUnavailableError:
+        raise
     except Exception as exc:  # noqa: BLE001
         log.warning("data-board benchmark fail: %r", exc)
 
     groups = _tables_section(benchmark)
-    domains = [{
-        "key": d["key"], "label": d["label"], "icon": d["icon"],
-        "sources": groups.get(d["key"], []),
-        "total": len(groups.get(d["key"], [])),
-        "ok": sum(1 for s in groups.get(d["key"], []) if s["status"] == "ok"),
-        "stale": sum(1 for s in groups.get(d["key"], []) if s["status"] == "stale"),
-        "missing": sum(1 for s in groups.get(d["key"], []) if s["status"] == "missing"),
-    } for d in DOMAINS]
-    other = groups.get("other", [])
-    domains.append({
-        "key": "other", "label": "其他", "icon": "📦",
-        "sources": other, "total": len(other),
-        "ok": sum(1 for s in other if s["status"] == "ok"),
-        "stale": sum(1 for s in other if s["status"] == "stale"),
-        "missing": sum(1 for s in other if s["status"] == "missing"),
-    })
+
+    def _domain_payload(config: dict[str, Any]) -> dict[str, Any]:
+        all_sources = groups.get(config["key"], [])
+        active = [item for item in all_sources if item.get("included_in_health", True)]
+        compatibility = [
+            item for item in all_sources if not item.get("included_in_health", True)
+        ]
+        return {
+            "key": config["key"],
+            "label": config["label"],
+            "icon": config["icon"],
+            "sources": active,
+            "compatibility_sources": compatibility,
+            "total": len(active),
+            "compatibility_total": len(compatibility),
+            "ok": sum(1 for item in active if item["status"] == "ok"),
+            "stale": sum(1 for item in active if item["status"] == "stale"),
+            "missing": sum(1 for item in active if item["status"] == "missing"),
+        }
+
+    domains = [_domain_payload(d) for d in DOMAINS]
+    domains.append(_domain_payload({"key": "other", "label": "其他", "icon": "📦"}))
+    tasks, failed_tasks = _tasks_section()
 
     payload: dict[str, Any] = {
         "generated_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00"),
         "benchmark_date": benchmark,
         "domains": domains,
-        "tasks": _tasks_section(),
+        "tasks": tasks,
+        "failed_tasks": failed_tasks,
         "permissions": PERMISSIONS_GAP,
         "health": _health_section(),
         "ifund": _ifund_section(),
-        "table_total": sum(len(x["sources"]) for x in domains),
+        "table_total": sum(x["total"] for x in domains),
+        "compatibility_total": sum(x["compatibility_total"] for x in domains),
     }
     # Both sections are dictionaries, including their error payloads. Check
     # the explicit error marker so an unavailable upstream never receives the

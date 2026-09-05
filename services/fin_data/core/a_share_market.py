@@ -2253,10 +2253,18 @@ def _sw_l1_codes() -> tuple[set[str], str | None]:
     return set(SW_L1_FALLBACK), err or "申万一分类不足，改用内置 31 行业"
 
 
+def _sw_read_relation() -> str:
+    """Route SW reads through the Phase 1-4 abstraction (currently mirror fallback)."""
+    from data_mirror import source_relation
+
+    return source_relation("sw_sector_daily")
+
+
 def _industry_heatmap() -> tuple[list[dict[str, Any]], list[str]]:
     """申万一 PE/PB 自身近 3 年分位，供热力图。不调 industry-valuation 成分股聚合。"""
     notes: list[str] = []
-    latest = _query_one("SELECT MAX(trade_date) AS d FROM mirror_sw_sector_daily")
+    relation = _sw_read_relation()
+    latest = _query_one(f"SELECT MAX(trade_date) AS d FROM {relation}")
     raw_date = str((latest or {}).get("d") or "").strip()
     sector_date = ymd_iso(raw_date)
     if not raw_date:
@@ -2270,7 +2278,7 @@ def _industry_heatmap() -> tuple[list[dict[str, Any]], list[str]]:
     date_ph = ",".join(["?"] * len(date_keys))
     rows = _query_all(
         f"SELECT ts_code, name, trade_date, pct_change, change, "
-        f"pe, pb FROM mirror_sw_sector_daily "
+        f"pe, pb FROM {relation} "
         f"WHERE trade_date IN ({date_ph}) AND ts_code IN ({placeholders})",
         (*date_keys, *sorted(l1)),
     )
@@ -2280,7 +2288,7 @@ def _industry_heatmap() -> tuple[list[dict[str, Any]], list[str]]:
     hist_start_iso = (today_bj() - timedelta(days=366 * 3)).isoformat()
     hist_start_c = hist_start_iso.replace("-", "")
     hist = _query_all(
-        f"SELECT ts_code, pe, pb FROM mirror_sw_sector_daily "
+        f"SELECT ts_code, pe, pb FROM {relation} "
         f"WHERE ts_code IN ({placeholders}) AND (trade_date >= ? OR trade_date >= ?)",
         (*sorted(l1), hist_start_iso, hist_start_c),
     )
@@ -2323,7 +2331,8 @@ def build_sectors() -> dict[str, Any]:
     notes: list[str] = []
     live_sectors = is_intraday_session()
     rt_ok = False
-    latest = _query_one("SELECT MAX(trade_date) AS d FROM mirror_sw_sector_daily")
+    relation = _sw_read_relation()
+    latest = _query_one(f"SELECT MAX(trade_date) AS d FROM {relation}")
     raw_date = str((latest or {}).get("d") or "").strip()
     valuation_date = ymd_iso(raw_date)
     sector_date = valuation_date
@@ -2341,14 +2350,14 @@ def build_sectors() -> dict[str, Any]:
         date_ph = ",".join(["?"] * len(date_keys))
         rows = _query_all(
             f"SELECT ts_code, name, trade_date, pct_change, change, "
-            f"amount, pe, pb, close FROM mirror_sw_sector_daily "
+            f"amount, pe, pb, close FROM {relation} "
             f"WHERE trade_date IN ({date_ph}) AND ts_code IN ({placeholders})",
             (*date_keys, *sorted(l1)),
         )
         if not rows:
             rows = _query_all(
                 f"SELECT ts_code, name, trade_date, pct_change, change, "
-                f"amount, pe, pb, close FROM mirror_sw_sector_daily "
+                f"amount, pe, pb, close FROM {relation} "
                 f"WHERE trade_date IN ({date_ph})",
                 date_keys,
             )
@@ -2356,7 +2365,7 @@ def build_sectors() -> dict[str, Any]:
         hist_start_iso = (today_bj() - timedelta(days=366 * 3)).isoformat()
         hist_start_c = hist_start_iso.replace("-", "")
         hist = _query_all(
-            f"SELECT ts_code, pe, pb FROM mirror_sw_sector_daily "
+            f"SELECT ts_code, pe, pb FROM {relation} "
             f"WHERE ts_code IN ({placeholders}) AND (trade_date >= ? OR trade_date >= ?)",
             (*sorted(l1), hist_start_iso, hist_start_c),
         )
@@ -3819,8 +3828,9 @@ def build_insights() -> dict[str, Any]:
     l1, l1err = _sw_l1_codes()
     if l1err:
         notes.append(l1err)
+    relation = _sw_read_relation()
     dates_rows = _query_all(
-        "SELECT DISTINCT trade_date FROM mirror_sw_sector_daily ORDER BY trade_date DESC LIMIT 25"
+        f"SELECT DISTINCT trade_date FROM {relation} ORDER BY trade_date DESC LIMIT 25"
     )
     dates = [ymd_iso(r.get("trade_date")) for r in dates_rows]
     dates = [d for d in dates if d]
@@ -3839,12 +3849,12 @@ def build_insights() -> dict[str, Any]:
         ph0 = ",".join(["?"] * len(keys0))
         ph5 = ",".join(["?"] * len(keys5))
         rows0 = _query_all(
-            f"SELECT ts_code, name, pct_change, change FROM mirror_sw_sector_daily "
+            f"SELECT ts_code, name, pct_change, change FROM {relation} "
             f"WHERE trade_date IN ({ph0}) AND ts_code IN ({ph})",
             (*keys0, *sorted(l1)),
         )
         rows5 = _query_all(
-            f"SELECT ts_code, name, pct_change, change FROM mirror_sw_sector_daily "
+            f"SELECT ts_code, name, pct_change, change FROM {relation} "
             f"WHERE trade_date IN ({ph5}) AND ts_code IN ({ph})",
             (*keys5, *sorted(l1)),
         )
@@ -4565,8 +4575,9 @@ def build_ai_rotation_map() -> dict[str, Any]:
     l1, l1err = _sw_l1_codes()
     if l1err:
         notes.append(l1err)
+    relation = _sw_read_relation()
     dates_rows = _query_all(
-        "SELECT DISTINCT trade_date FROM mirror_sw_sector_daily ORDER BY trade_date DESC LIMIT 80"
+        f"SELECT DISTINCT trade_date FROM {relation} ORDER BY trade_date DESC LIMIT 80"
     )
     dates = [ymd_iso(r.get("trade_date")) for r in dates_rows]
     dates = [d for d in dates if d]
@@ -4598,7 +4609,7 @@ def build_ai_rotation_map() -> dict[str, Any]:
     if l1 and date_keys:
         rows = _query_all(
             f"SELECT ts_code, name, trade_date, pct_change, change, close "
-            f"FROM mirror_sw_sector_daily "
+            f"FROM {relation} "
             f"WHERE trade_date IN ({ph_d}) AND ts_code IN ({ph_c})",
             (*date_keys, *sorted(l1)),
         )
@@ -4606,7 +4617,7 @@ def build_ai_rotation_map() -> dict[str, Any]:
         notes.append("按 L1 代码未命中，回退日期窗口全表")
         rows = _query_all(
             f"SELECT ts_code, name, trade_date, pct_change, change, close "
-            f"FROM mirror_sw_sector_daily WHERE trade_date IN ({ph_d})",
+            f"FROM {relation} WHERE trade_date IN ({ph_d})",
             tuple(date_keys),
         )
 
@@ -4756,7 +4767,7 @@ def build_ai_rotation_map() -> dict[str, Any]:
         prev_rows = []
         if l1:
             prev_rows = _query_all(
-                f"SELECT ts_code, name, pct_change, change FROM mirror_sw_sector_daily "
+                f"SELECT ts_code, name, pct_change, change FROM {relation} "
                 f"WHERE trade_date IN ({ph_p}) AND ts_code IN ({ph_i})",
                 (*prev_keys, *sorted(l1)),
             )
