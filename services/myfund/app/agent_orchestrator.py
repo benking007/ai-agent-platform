@@ -59,6 +59,7 @@ from .orchestration_core import (
     normalize_usage,
     report_body_contains_internal_reference,
     sanitize_report_body,
+    strip_unparsed_tool_call_xml,
 )
 from .orchestration_core import (
     collect_numeric_tokens as _collect_numbers,
@@ -925,7 +926,7 @@ def _context_number(
 
 
 def _public_text(value: Any, *, fallback: str = "") -> str:
-    text = str(value or "")
+    text = strip_unparsed_tool_call_xml(value)
     text = re.sub(r"\[证据已落盘\][^\n]*", "", text)
     text = sanitize_report_body(text)
     text = _PUBLIC_INTERNAL_RE.sub("", text)

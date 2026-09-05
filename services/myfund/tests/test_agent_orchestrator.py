@@ -23,6 +23,8 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from app.agent_orchestrator import (  # noqa: E402
     DEFAULT_SUBTASKS,
+    _emit_child_complete_card,
+    _forward_public_event,
     parse_judge_json,
     parse_subtasks_json,
     run_deep_research,
@@ -81,6 +83,48 @@ class TestShouldDeepResearch(unittest.TestCase):
 
 
 class TestParseHelpers(unittest.TestCase):
+    def test_unparsed_tool_xml_is_removed_from_thinking_and_child_card(self):
+        thinking_text = (
+            "<｜｜DSML｜｜tool_calls>\n"
+            '<｜｜DSML｜｜invoke name="fin_data_query">\n'
+            '<｜｜DSML｜｜parameter name="path" string="true">'
+            "/api/v1/composite/gold-news-sentiment"
+            "</｜｜DSML｜｜parameter>\n"
+            "</｜｜DSML｜｜invoke>\n"
+            "</｜｜DSML｜｜tool_calls>"
+        )
+        public_events: list[AgentEvent] = []
+        _forward_public_event(
+            AgentEvent(kind="thinking", text=thinking_text),
+            public_label="黄金资金核验",
+            events=public_events,
+            on_event=None,
+        )
+
+        card_events: list[AgentEvent] = []
+        _emit_child_complete_card(
+            topic="黄金资金核验",
+            result=AgentResult(
+                answer=thinking_text,
+                tool_calls=["fin_data_query"],
+                finish_reason="stop",
+            ),
+            elapsed_ms=10,
+            events=card_events,
+            on_event=None,
+        )
+
+        self.assertEqual(public_events[0].text, "黄金资金核验进行中")
+        card = card_events[0].as_dict()
+        self.assertEqual(card["items"], [])
+        self.assertEqual(card["key_findings"], [])
+        serialized = json.dumps(
+            [public_events[0].text, card["items"], card["key_findings"]],
+            ensure_ascii=False,
+        ).lower()
+        for marker in ("tool_calls", "invoke", "parameter", "dsml"):
+            self.assertNotIn(marker, serialized)
+
     def test_parse_subtasks_json_ok(self):
         raw = json.dumps(
             [

@@ -34,6 +34,7 @@ from app.agent_runtime import (  # noqa: E402
     TRUNCATED,
     AgentEvent,
     _classify_termination,
+    _emit,
     _emit_todo_step,
     _encode_image_part,
     _run_handler,
@@ -90,6 +91,22 @@ def _answer_resp(text: str = "终答"):
 
 
 class TestEventKinds(unittest.TestCase):
+    def test_thinking_event_strips_unparsed_tool_call_xml(self):
+        events = []
+        _emit(
+            events,
+            "thinking",
+            (
+                "<tool_calls>\n"
+                '<invoke name="fin_data_query">\n'
+                '<parameter name="path">/internal/path</parameter>\n'
+                "</invoke>\n"
+                "</tool_calls>"
+            ),
+        )
+
+        self.assertEqual(events[0].text, "分析中")
+
     def test_kind_set_and_chat_py_compat(self):
         self.assertEqual(
             set(EVENT_KINDS),

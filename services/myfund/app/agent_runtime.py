@@ -39,6 +39,7 @@ from .automation_policy import (
     report_writer_tools_for,
 )
 from .llm import LLMError, chat_completion
+from .orchestration_core import strip_unparsed_tool_call_xml
 
 logger = logging.getLogger(__name__)
 
@@ -1688,6 +1689,8 @@ def _emit(
     duration_ms: int | None = None,
     on_event: EventCallback | None = None,
 ) -> None:
+    if kind == "thinking":
+        text = strip_unparsed_tool_call_xml(text) or "分析中"
     ev = AgentEvent(
         kind=kind,
         text=text,
