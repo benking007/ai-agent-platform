@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import mimetypes
 import re
 import threading
@@ -39,7 +40,7 @@ from .automation_policy import (
     report_writer_tools_for,
 )
 from .llm import LLMError, chat_completion
-from .orchestration_core import strip_unparsed_tool_call_xml
+from .orchestration_core import billable_input_tokens, strip_unparsed_tool_call_xml
 
 logger = logging.getLogger(__name__)
 
@@ -692,6 +693,64 @@ def _automation_context_limits(context: dict | None) -> tuple[int, int]:
         return COMPRESS_CHAR_LIMIT, CONTEXT_INPUT_LIMIT
     input_limit = max(1, min(budget, max(1, hard - reserve)))
     return min(compress, input_limit), input_limit
+
+
+def _child_token_budget_state(
+    context: dict | None, usage: dict[str, int]
+) -> dict[str, int] | None:
+    """Resolve one child's hard allowance and current billable consumption."""
+    raw = (context or {}).get("_child_token_budget")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        input_limit = max(0, int(raw.get("input_tokens") or 0))
+        output_limit = max(0, int(raw.get("output_tokens") or 0))
+        final_input = min(
+            input_limit, max(0, int(raw.get("final_input_reserve") or 0))
+        )
+        final_output = min(
+            output_limit, max(0, int(raw.get("final_output_reserve") or 0))
+        )
+        discount = max(
+            0, min(100, int(raw.get("cache_discount_percent", 50)))
+        )
+    except (TypeError, ValueError, OverflowError):
+        return None
+    used_input = math.ceil(
+        billable_input_tokens(
+            int(usage.get("input_tokens") or 0),
+            int(usage.get("cached_input_tokens") or 0),
+            discount,
+        )
+    )
+    used_output = max(0, int(usage.get("output_tokens") or 0))
+    return {
+        "input_limit": input_limit,
+        "output_limit": output_limit,
+        "final_input_reserve": final_input,
+        "final_output_reserve": final_output,
+        "used_input": used_input,
+        "used_output": used_output,
+        "evidence_input_remaining": max(
+            0, input_limit - final_input - used_input
+        ),
+        "evidence_output_remaining": max(
+            0, output_limit - final_output - used_output
+        ),
+        "final_output_remaining": max(0, output_limit - used_output),
+    }
+
+
+def _child_token_budget_exhausted(
+    context: dict | None, usage: dict[str, int]
+) -> bool:
+    state = _child_token_budget_state(context, usage)
+    if state is None:
+        return False
+    return (
+        state["evidence_input_remaining"] <= 0
+        or state["evidence_output_remaining"] <= 0
+    )
 
 
 def _tool_result_file_threshold(context: dict | None) -> int:
@@ -2502,6 +2561,20 @@ async def run_agent(
         )
         if final_timeout <= 0:
             return PROTOCOL_ERROR, "", "hard_timeout", "收尾阶段已到独立截止"
+        final_max_tokens = max_tokens
+        if role_key == "automation_child":
+            child_budget_state = _child_token_budget_state(context, usage)
+            if child_budget_state is not None:
+                final_max_tokens = min(
+                    max_tokens, child_budget_state["final_output_remaining"]
+                )
+                if final_max_tokens <= 0:
+                    return (
+                        PROTOCOL_ERROR,
+                        "",
+                        "child_token_budget",
+                        "child 输出 token 预算已耗尽",
+                    )
         try:
             resp = await _await_registered(
                 chat_completion(
@@ -2509,7 +2582,7 @@ async def run_agent(
                     messages,
                     stream=False,
                     tools=None,
-                    max_tokens=max_tokens,
+                    max_tokens=final_max_tokens,
                     role=role_key,
                 ),
                 timeout=final_timeout,
@@ -2617,9 +2690,27 @@ async def run_agent(
             in {"success", "partial"}
         )
         if kind == FINAL and final_content and valid_child_final:
+            if reason == "child_token_budget":
+                parsed_final["status"] = "partial"
+                errors = parsed_final.setdefault("errors", [])
+                if isinstance(errors, list):
+                    errors.append(
+                        {
+                            "code": "CHILD_TOKEN_BUDGET_REACHED",
+                            "phase": "runtime",
+                            "message": "child 达到自身 token 上限后停止取证并收尾",
+                            "retryable": False,
+                        }
+                    )
+                final_content = json.dumps(parsed_final, ensure_ascii=False)
             answer = _clean_runtime_answer(final_content)
             _emit(events, "answer", answer, on_event=on_event)
-            return _pack_result(answer, final_finish or "graceful_stop")
+            return _pack_result(
+                answer,
+                "child_budget_partial"
+                if reason == "child_token_budget"
+                else final_finish or "graceful_stop",
+            )
         finish = "hard_timeout" if final_finish == "hard_timeout" else "graceful_stop"
         detail = final_error or "子 Agent 收尾未产出合法 result.json"
         if finish == "hard_timeout":
@@ -2671,6 +2762,10 @@ async def run_agent(
                     on_event=on_event,
                 )
         for _round in range(max_rounds):
+            if role_key == "automation_child" and _child_token_budget_exhausted(
+                context, usage
+            ):
+                return await _finish_gracefully("child_token_budget")
             if role_key == "automation_child" and _graceful_stop_requested(context):
                 return await _finish_gracefully("external_or_soft_stop")
             if _cancel_requested(context):
@@ -2702,6 +2797,14 @@ async def run_agent(
                     "主执行墙钟已耗尽",
                     finish_reason="wall_timeout_partial",
                 )
+            round_max_tokens = max_tokens
+            if role_key == "automation_child":
+                child_budget_state = _child_token_budget_state(context, usage)
+                if child_budget_state is not None:
+                    round_max_tokens = min(
+                        max_tokens,
+                        max(1, child_budget_state["evidence_output_remaining"]),
+                    )
             try:
                 resp = await _await_registered(
                     chat_completion(
@@ -2709,7 +2812,7 @@ async def run_agent(
                         messages,
                         stream=False,
                         tools=tools or None,
-                        max_tokens=max_tokens,
+                        max_tokens=round_max_tokens,
                         role=role_key,
                     ),
                     timeout=round_timeout,
@@ -2780,6 +2883,13 @@ async def run_agent(
 
             thinking_text = last_content or "分析中"
             _emit(events, "thinking", thinking_text, on_event=on_event)
+
+            if (
+                role_key == "automation_child"
+                and termination == TOOL_REQUEST
+                and _child_token_budget_exhausted(context, usage)
+            ):
+                return await _finish_gracefully("child_token_budget")
 
             if termination != TOOL_REQUEST:
                 # 正常 stop 也必须经过过程文本检查；ask_user/proposal 的短

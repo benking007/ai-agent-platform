@@ -489,6 +489,8 @@ class TokenBudget:
         *,
         final_input_reserve: int = 20_000,
         final_output_reserve: int = 4_096,
+        fallback_input_reserve: int = 0,
+        fallback_output_reserve: int = 0,
         cache_discount_percent: int = 50,
     ) -> None:
         self.input_limit = max(0, int(input_limit))
@@ -499,10 +501,18 @@ class TokenBudget:
         self.final_output_reserve = min(
             self.output_limit, max(0, int(final_output_reserve))
         )
+        self.fallback_input_reserve = min(
+            max(0, self.input_limit - self.final_input_reserve),
+            max(0, int(fallback_input_reserve)),
+        )
+        self.fallback_output_reserve = min(
+            max(0, self.output_limit - self.final_output_reserve),
+            max(0, int(fallback_output_reserve)),
+        )
         self.cache_discount_percent = max(0, min(100, int(cache_discount_percent)))
         self._lock = threading.Lock()
         self._next_id = 1
-        self._reserved: dict[int, tuple[int, int, bool]] = {}
+        self._reserved: dict[int, tuple[int, int, str]] = {}
         self._actual_input = 0
         self._reported_input = 0
         self._reported_cached_input = 0
@@ -510,40 +520,78 @@ class TokenBudget:
         self._overrun = False
         self._reservation_misses = 0
 
+    def _caps(self, tier: str) -> tuple[int, int]:
+        if tier == "fallback":
+            return self.input_limit, self.output_limit
+        if tier == "final":
+            return (
+                self.input_limit - self.fallback_input_reserve,
+                self.output_limit - self.fallback_output_reserve,
+            )
+        return (
+            self.input_limit
+            - self.final_input_reserve
+            - self.fallback_input_reserve,
+            self.output_limit
+            - self.final_output_reserve
+            - self.fallback_output_reserve,
+        )
+
     def reserve(
-        self, input_tokens: int, output_tokens: int, *, final: bool = False
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        *,
+        final: bool = False,
+        fallback: bool = False,
     ) -> int | None:
+        """Reserve one budget layer.
+
+        Regular work cannot borrow from either finalization layer.  Final
+        synthesis may use its own layer but not the fallback layer, while the
+        fallback distill call may use any remaining total capacity.
+        """
         input_need = max(0, int(input_tokens))
         output_need = max(0, int(output_tokens))
+        tier = "fallback" if fallback else "final" if final else "regular"
         with self._lock:
             reserved_input = sum(item[0] for item in self._reserved.values())
             reserved_output = sum(item[1] for item in self._reserved.values())
-            input_cap = (
-                self.input_limit
-                if final
-                else self.input_limit - self.final_input_reserve
-            )
-            output_cap = (
-                self.output_limit
-                if final
-                else self.output_limit - self.final_output_reserve
-            )
+            input_cap, output_cap = self._caps(tier)
             if self._actual_input + reserved_input + input_need > input_cap:
                 return None
             if self._actual_output + reserved_output + output_need > output_cap:
                 return None
             reservation = self._next_id
             self._next_id += 1
-            self._reserved[reservation] = (input_need, output_need, bool(final))
+            self._reserved[reservation] = (input_need, output_need, tier)
             return reservation
+
+    def allocate_children(self, requested_children: int) -> dict[str, int]:
+        """Return an equal hard allowance from the child/parent work layer."""
+        count = max(1, int(requested_children))
+        with self._lock:
+            reserved_input = sum(item[0] for item in self._reserved.values())
+            reserved_output = sum(item[1] for item in self._reserved.values())
+            input_cap, output_cap = self._caps("regular")
+            return {
+                "input_tokens": max(
+                    0, input_cap - self._actual_input - reserved_input
+                )
+                // count,
+                "output_tokens": max(
+                    0, output_cap - self._actual_output - reserved_output
+                )
+                // count,
+            }
 
     def commit(self, reservation: int | None, usage: Any) -> None:
         normalized = normalize_usage(usage) or {}
         with self._lock:
             expected = (
-                self._reserved.pop(int(reservation), (0, 0, False))
+                self._reserved.pop(int(reservation), (0, 0, "regular"))
                 if reservation
-                else (0, 0, False)
+                else (0, 0, "regular")
             )
             reported_input = max(0, int(normalized.get("input_tokens") or 0))
             cached_input = min(
@@ -564,16 +612,7 @@ class TokenBudget:
             self._actual_output += actual_output
             if actual_input > expected[0] or actual_output > expected[1]:
                 self._reservation_misses += 1
-            input_cap = (
-                self.input_limit
-                if expected[2]
-                else self.input_limit - self.final_input_reserve
-            )
-            output_cap = (
-                self.output_limit
-                if expected[2]
-                else self.output_limit - self.final_output_reserve
-            )
+            input_cap, output_cap = self._caps(expected[2])
             if self._actual_input > input_cap or self._actual_output > output_cap:
                 self._overrun = True
 
@@ -601,6 +640,14 @@ class TokenBudget:
                 "final_reserve": {
                     "input_tokens": self.final_input_reserve,
                     "output_tokens": self.final_output_reserve,
+                },
+                "fallback_reserve": {
+                    "input_tokens": self.fallback_input_reserve,
+                    "output_tokens": self.fallback_output_reserve,
+                },
+                "work_cap": {
+                    "input_tokens": self._caps("regular")[0],
+                    "output_tokens": self._caps("regular")[1],
                 },
                 "overrun": self._overrun,
                 "reservation_misses": self._reservation_misses,

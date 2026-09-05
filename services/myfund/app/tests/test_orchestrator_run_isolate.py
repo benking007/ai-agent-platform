@@ -437,6 +437,64 @@ class GracefulStopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(child_manifest["status"], "partial")
         self.assertTrue((self.child / "derived" / "result.json").is_file())
 
+    async def test_child_token_allowance_stops_tools_and_returns_partial(self):
+        captured: list[dict] = []
+
+        async def budget_then_result(_backend, _messages, **kwargs):
+            captured.append(kwargs)
+            if len(captured) == 1:
+                response = _tool_response()
+                response["usage"] = {
+                    "input_tokens": 80,
+                    "cached_input_tokens": 0,
+                    "output_tokens": 40,
+                }
+                return response
+            response = _answer_response(_result())
+            response["usage"] = {"input_tokens": 10, "output_tokens": 5}
+            return response
+
+        context = {
+            "_run_workspace": str(self.child),
+            "_soft_deadline_monotonic": time.monotonic() + 5,
+            "_hard_deadline_monotonic": time.monotonic() + 10,
+            "_automation_assignment": _assignment(),
+            "_automation_config": {"child_max_rounds": 12},
+            "_child_token_budget": {
+                "input_tokens": 100,
+                "output_tokens": 50,
+                "final_input_reserve": 20,
+                "final_output_reserve": 10,
+                "cache_discount_percent": 50,
+            },
+            "user_id": 7,
+            "task_id": 42,
+            "run_id": 99,
+        }
+        with (
+            patch("app.agent_runtime.chat_completion", side_effect=budget_then_result),
+            patch("app.agent_runtime._run_handler", new=AsyncMock()) as handler,
+            patch("app.points.get_balance", return_value=100),
+        ):
+            result = await run_agent(
+                "flash",
+                "执行当前 assignment",
+                role="automation_child",
+                max_iter=12,
+                max_tokens=4096,
+                tools_allowlist=["agim_now"],
+                context=context,
+            )
+
+        handler.assert_not_awaited()
+        self.assertEqual(len(captured), 2)
+        self.assertEqual(captured[0]["max_tokens"], 40)
+        self.assertEqual(captured[1]["max_tokens"], 10)
+        self.assertEqual(result.finish_reason, "child_budget_partial")
+        payload = json.loads(result.answer)
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual(payload["errors"][-1]["code"], "CHILD_TOKEN_BUDGET_REACHED")
+
     async def test_configured_evidence_budget_returns_nonempty_retryable_result(self):
         calls = {"value": 0}
         captured_messages = []

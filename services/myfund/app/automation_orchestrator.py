@@ -81,6 +81,10 @@ logger = logging.getLogger(__name__)
 # estimate let run 827 start another child that consumed the finalization pool.
 CHILD_INPUT_RESERVATION_TOKENS = 80_000
 CHILD_OUTPUT_RESERVATION_TOKENS = 4_096
+FINAL_INPUT_RESERVE_TOKENS = 60_000
+FINAL_OUTPUT_RESERVE_TOKENS = 6_144
+FALLBACK_INPUT_RESERVE_TOKENS = 20_000
+FALLBACK_OUTPUT_RESERVE_TOKENS = 4_096
 ROUND_CONCLUSION_SIMILARITY_THRESHOLD = 0.9
 CHILD_RESULT_TOP_LEVEL = frozenset(
     {
@@ -1487,6 +1491,7 @@ async def run_child(
     usage: UsageAccumulator | None = None,
     observations: ObservationAccumulator | None = None,
     budget: TokenBudget | None = None,
+    child_budget: Mapping[str, Any] | None = None,
 ) -> dict:
     """Run one isolated child and always persist exactly one terminal result."""
     dispatched = time.monotonic()
@@ -1525,6 +1530,22 @@ async def run_child(
     child_fence.set()
     child_context = dict(context)
     child_context["_run_fence"] = child_fence
+    child_input_limit = max(
+        0,
+        int(
+            (child_budget or {}).get(
+                "input_tokens", CHILD_INPUT_RESERVATION_TOKENS
+            )
+        ),
+    )
+    child_output_limit = max(
+        0,
+        int(
+            (child_budget or {}).get(
+                "output_tokens", CHILD_OUTPUT_RESERVATION_TOKENS
+            )
+        ),
+    )
     try:
         remaining = max(0.0, hard_at - time.monotonic())
         await asyncio.wait_for(semaphore.acquire(), timeout=remaining)
@@ -1550,6 +1571,15 @@ async def run_child(
                         "child_hard_timeout_sec": float(config.child_timeout_hard),
                     },
                     "_automation_assignment": dict(assignment),
+                    "_child_token_budget": {
+                        "input_tokens": child_input_limit,
+                        "output_tokens": child_output_limit,
+                        "cache_discount_percent": int(
+                            getattr(config, "cache_discount_percent", 50)
+                        ),
+                        "final_input_reserve": min(20_000, child_input_limit // 4),
+                        "final_output_reserve": min(1_024, child_output_limit // 4),
+                    },
                     "task_id": context.get("task_id"),
                     "run_id": run_id,
                     "user_id": int(user_id),
@@ -1648,8 +1678,9 @@ async def run_child(
                         "空数据、限流或通道失败写 errors/gaps，禁止猜测。"
                     ),
                     "token_budget": (
-                        f"派发前至少预留输入 {CHILD_INPUT_RESERVATION_TOKENS}、"
-                        f"输出 {CHILD_OUTPUT_RESERVATION_TOKENS} tokens。"
+                        f"本 child 硬上限：计费输入 {child_input_limit}、"
+                        f"输出 {child_output_limit} tokens；达到自身上限即停止取证并"
+                        "以 partial result.json 收尾。"
                     ),
                     "deadline": (
                         f"软时限 {float(config.child_timeout_soft):g} 秒；"
@@ -1695,14 +1726,12 @@ async def run_child(
                     backend=str(getattr(config, "default_model_alias", "") or "auto"),
                 ),
             )
-            reservation = (
-                budget.reserve(
-                    max(CHILD_INPUT_RESERVATION_TOKENS, len(child_prompt) // 4),
-                    CHILD_OUTPUT_RESERVATION_TOKENS,
-                )
-                if budget
-                else 1
-            )
+            if budget is None:
+                reservation = 1
+            elif child_input_limit > 0 and child_output_limit > 0:
+                reservation = budget.reserve(child_input_limit, child_output_limit)
+            else:
+                reservation = None
             if reservation is None:
                 status_override = "cancelled"
                 error = "token budget exhausted before child dispatch"
@@ -3920,7 +3949,9 @@ async def force_finalize(
             committed = False
             try:
                 reservation = (
-                    budget.reserve(max(20_000, len(draft) // 4), 4096, final=True)
+                    budget.reserve(
+                        max(20_000, len(draft) // 4), 4096, fallback=True
+                    )
                     if budget
                     else 1
                 )
@@ -4231,6 +4262,10 @@ async def orchestrate_async(
     budget = TokenBudget(
         config.token_budget_input,
         config.token_budget_output,
+        final_input_reserve=FINAL_INPUT_RESERVE_TOKENS,
+        final_output_reserve=FINAL_OUTPUT_RESERVE_TOKENS,
+        fallback_input_reserve=FALLBACK_INPUT_RESERVE_TOKENS,
+        fallback_output_reserve=FALLBACK_OUTPUT_RESERVE_TOKENS,
         cache_discount_percent=int(config.cache_discount_percent),
     )
     supplied_observations = ctx.get("_observation_sink")
@@ -4375,6 +4410,7 @@ async def orchestrate_async(
                 final_action = "finalize_partial"
                 final_reason = "没有未完成且绑定 gap 的子任务"
                 break
+            round_child_budget = budget.allocate_children(len(filtered))
             child_stop_events = [threading.Event() for _ in filtered]
             tasks = [
                 asyncio.create_task(
@@ -4394,6 +4430,7 @@ async def orchestrate_async(
                         usage=usage,
                         observations=observations,
                         budget=budget,
+                        child_budget=round_child_budget,
                     )
                 )
                 for index, assignment in enumerate(filtered, 1)

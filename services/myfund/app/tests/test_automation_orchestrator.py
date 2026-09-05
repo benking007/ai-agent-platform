@@ -488,6 +488,58 @@ class OrchestratorTests(unittest.TestCase):
         self.assertNotIn("child_01", finalized["report"])
         self.assertNotIn("result.json", finalized["report"])
 
+    def test_final_and_fallback_reserves_survive_exhausted_work_layer(self):
+        result = self._result(round_no=1, child_no=1, status="success")
+        budget = TokenBudget(
+            50_000,
+            12_000,
+            final_input_reserve=20_000,
+            final_output_reserve=4_096,
+            fallback_input_reserve=20_000,
+            fallback_output_reserve=4_096,
+        )
+        work = budget.reserve(10_000, 3_808)
+        self.assertIsNotNone(work)
+        budget.commit(work, {"input_tokens": 10_000, "output_tokens": 3_808})
+        modes: list[str] = []
+
+        async def fake_invoke(_prompt, **kwargs):
+            mode = str(kwargs.get("mode") or kwargs.get("role") or "")
+            modes.append(mode)
+            return {
+                "ok": True,
+                "answer": (
+                    "过程文本"
+                    if mode == "synthesis"
+                    else "# 指标报告\n\n## 结论\n\n当前指标为 10 元。"
+                ),
+                "usage": {"input_tokens": 20_000, "output_tokens": 4_096},
+                "model": "m1",
+            }
+
+        finalized = asyncio.run(
+            force_finalize(
+                usable_results=[result],
+                unresolved_gaps=[],
+                conflicts=[],
+                invoke=fake_invoke,
+                user_id=1,
+                context={"_run_workspace": str(self.root)},
+                deadline_monotonic=time.monotonic() + 10,
+                usage=UsageAccumulator(),
+                reason="accepted",
+                original_task_goal="输出指标报告",
+                required_dimensions=["metric"],
+                budget=budget,
+            )
+        )
+
+        self.assertEqual(modes, ["synthesis", "distill"])
+        self.assertEqual(finalized["method"], "distill")
+        self.assertFalse(
+            any("token reserve unavailable" in item for item in finalized["errors"])
+        )
+
     def test_defaults_validation_and_stored_600_compatibility(self):
         defaults = AutomationEngineConfig.defaults()
         self.assertEqual(defaults.wall_timeout_sec, 800)
@@ -1422,6 +1474,41 @@ class OrchestratorTests(unittest.TestCase):
         budget.commit(reservation, {"input_tokens": 60, "output_tokens": 30})
         final = budget.reserve(20, 20, final=True)
         self.assertIsNotNone(final)
+
+        # Work, final synthesis, and fallback distill have independent hard
+        # layers.  Exhausting each earlier layer cannot consume the next one.
+        layered = TokenBudget(
+            100,
+            50,
+            final_input_reserve=20,
+            final_output_reserve=10,
+            fallback_input_reserve=10,
+            fallback_output_reserve=5,
+        )
+        work = layered.reserve(70, 35)
+        self.assertIsNotNone(work)
+        layered.commit(work, {"input_tokens": 70, "output_tokens": 35})
+        self.assertIsNone(layered.reserve(1, 1))
+        synthesis = layered.reserve(20, 10, final=True)
+        self.assertIsNotNone(synthesis)
+        layered.commit(synthesis, {"input_tokens": 20, "output_tokens": 10})
+        distill = layered.reserve(10, 5, fallback=True)
+        self.assertIsNotNone(distill)
+        snapshot = layered.snapshot()
+        self.assertEqual(snapshot["work_cap"]["input_tokens"], 70)
+        self.assertEqual(snapshot["fallback_reserve"]["output_tokens"], 5)
+
+        allocation = TokenBudget(
+            400,
+            240,
+            final_input_reserve=60,
+            final_output_reserve=60,
+            fallback_input_reserve=20,
+            fallback_output_reserve=20,
+        ).allocate_children(2)
+        self.assertEqual(
+            allocation, {"input_tokens": 160, "output_tokens": 80}
+        )
 
         # A child can exceed its conservative per-call reservation without the
         # whole run being marked over-budget while cumulative usage remains safe.
