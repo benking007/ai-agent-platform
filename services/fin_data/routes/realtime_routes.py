@@ -192,10 +192,10 @@ async def api_realtime_sge(
         " 为空时返回默认 4 种。可选范围见 PRODUCT_MAP。",
     ),
 ):
-    """上海黄金交易所现货合约实时报价：东方财富 push2。
+    """上海黄金交易所现货合约实时报价：东方财富 push2，失败回退黄金价格网 jin.js。
 
     填补 sge_daily 只有收盘日线、precious-metals 端点没有 Au99.99 等现货合约的缺口。
-    上游 IO 走独立 _REALTIME_POOL；进程级 1s TTL 缓存防止把东财上游打爆。
+    上游 IO 走独立 _REALTIME_POOL；进程级 15s TTL 缓存抑制故障期重试风暴。
     """
     if fetch_realtime_sge is None:
         return JSONResponse(status_code=503, content={"error": "realtime_sge_unavailable"})

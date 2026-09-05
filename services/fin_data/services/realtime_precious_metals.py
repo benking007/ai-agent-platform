@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -80,6 +80,39 @@ def _parse_one(
     settlement = _safe_float(values, 8)
     date_str = values[12] if len(values) > 12 else None
 
+    # jin.js 的 2/3、4/5 字段在部分产品上长期出现反序。现价本身仍可用，
+    # 但未经约束的日内区间和盘口会让下游生成自相矛盾的结论。
+    field_flags: Dict[str, Dict[str, Any]] = {
+        "current_price": {"trusted": True, "status": "source_value"},
+        "day_range": {"trusted": True, "status": "source_value"},
+        "bid_ask": {"trusted": True, "status": "source_value"},
+    }
+    range_actions: List[str] = []
+    if high is not None and low is not None and high < low:
+        high, low = low, high
+        range_actions.append("swapped_high_low")
+    if high is not None and current > high:
+        high = current
+        range_actions.append("raised_high_to_current")
+    if low is not None and current < low:
+        low = current
+        range_actions.append("lowered_low_to_current")
+    if range_actions:
+        field_flags["day_range"] = {
+            "trusted": True,
+            "status": "corrected",
+            "actions": range_actions,
+        }
+    if bid is not None and ask is not None and bid > ask:
+        # 上游没有稳定字段说明，不能擅自把二者当成可互换买卖盘；拒绝这组字段。
+        bid = ask = None
+        field_flags["bid_ask"] = {
+            "trusted": False,
+            "status": "rejected",
+            "issue": "bid_gt_ask",
+            "action": "nulled",
+        }
+
     change: Optional[float] = None
     change_percent: Optional[float] = None
     if open_price is not None and open_price != 0:
@@ -102,7 +135,10 @@ def _parse_one(
         "update_time": update_time,
         "date": date_str,
         "change": round(change, 4) if change is not None else None,
-        "change_percent": round(change_percent, 2) if change_percent is not None else None,
+        "change_percent": (
+            round(change_percent, 2) if change_percent is not None else None
+        ),
+        "field_flags": field_flags,
     }
 
 
@@ -169,6 +205,14 @@ def fetch_realtime_precious_metals(
         "items": items,
         "data": data,
         "total_products": len(items),
+        "field_quality": {
+            "validated": True,
+            "rules": [
+                "high_price>=low_price",
+                "low_price<=current_price<=high_price",
+                "bid_price<=ask_price",
+            ],
+        },
         "_cached": False,
     }
     _PM_CACHE[cache_key] = (now, result)

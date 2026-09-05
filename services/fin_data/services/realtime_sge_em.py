@@ -9,6 +9,8 @@
 - 默认走批量端点 `ulist.np/get`（单次拿多个合约的 current+open+pct），
   字段简（f2/f3/f17），但请求少，稳定性高。
 - 通过 `aspd_em_client.em_get()` 走统一节流 + session 复用 + 防封 IP。
+- 东财短超时失败后，回退同一生产已用的黄金价格网 jin.js SGE 字段；
+  响应显式标注 fallback，不与 Tushare 日线混用。
 
 字段（×100 整数还原元/克）：
   f2 现价 / f17 开盘 / f3 涨跌幅
@@ -17,10 +19,14 @@
 from __future__ import annotations
 
 import time as _time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from clients.aspd_em_client import em_get, EmHttpError
+import requests
+
+from clients.aspd_em_client import EmHttpError, em_get
+from services.realtime_precious_metals import DATA_URL as HJJ_DATA_URL
+from services.realtime_precious_metals import _parse_js_data
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
@@ -49,9 +55,18 @@ PRODUCT_MAP: Dict[str, Dict[str, str]] = {
 
 DEFAULT_PRODUCT_KEYS: List[str] = ["AU9999", "AU9995", "iAu995", "PT9995"]
 
-# 进程级 TTL 缓存（1.5s）—— 防止前端 1Hz 轮询打爆东财
+# 黄金价格网的同一生产上游也暴露部分 SGE 合约。它只在东财快速失败时启用，
+# 不改变首选源，也不涉及 Tushare。
+HJJ_PRODUCT_KEYS = {
+    "AU9999": "SGE_AU9999",
+    "AU9995": "SGE_AU9995",
+    "iAu9999": "SGE_IAU99_99",
+}
+
+# 进程级短缓存。东财故障期不应每秒重复走超时 + fallback。
 _SGE_CACHE: Dict[str, tuple] = {}
-_SGE_CACHE_TTL = 1.5
+_SGE_CACHE_TTL = 15.0
+_SGE_EM_TIMEOUT = 1.2
 
 
 def _scale_price(v) -> Optional[float]:
@@ -77,8 +92,12 @@ def _scale_pct(v) -> Optional[float]:
         return None
 
 
-def _fetch_batch(secids: List[str], retries: int = 6) -> Optional[List[Dict[str, Any]]]:
-    """通过 ulist.np 批量拉取。push2 nginx LB 经常返回 502，靠 retries 兜底。"""
+def _fetch_batch(
+    secids: List[str],
+    retries: int = 1,
+    timeout: float = _SGE_EM_TIMEOUT,
+) -> Optional[List[Dict[str, Any]]]:
+    """通过 ulist.np 批量拉取；短超时快速交给同源 fallback。"""
     import logging
     log = logging.getLogger(__name__)
     secid_str = ",".join(secids)
@@ -88,6 +107,7 @@ def _fetch_batch(secids: List[str], retries: int = 6) -> Optional[List[Dict[str,
             resp = em_get(
                 ULIST_URL,
                 params={"secids": secid_str, "fields": ULIST_FIELDS, "ut": UT_TOKEN},
+                timeout=timeout,
             )
         except EmHttpError:
             continue
@@ -110,6 +130,76 @@ def _fetch_batch(secids: List[str], retries: int = 6) -> Optional[List[Dict[str,
     if last_status and last_status >= 500:
         log.info("sge_fetch_batch exhausted retries, last_status=%d secids=%s", last_status, secid_str)
     return None
+
+
+def _hjj_float(values: List[str], index: int) -> Optional[float]:
+    if index >= len(values):
+        return None
+    raw = str(values[index] or "").strip().removesuffix("%")
+    if not raw or raw in {"--", "NaN"}:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _fetch_hjj_sge(keys: List[str], timeout: float = 2.0) -> Dict[str, Dict[str, Any]]:
+    """从现有 jin.js 上游解析 SGE 现货；仅作为东财失败后的已标注 fallback。"""
+    wanted = {key: HJJ_PRODUCT_KEYS[key] for key in keys if key in HJJ_PRODUCT_KEYS}
+    if not wanted:
+        return {}
+    try:
+        resp = requests.get(HJJ_DATA_URL, timeout=timeout)
+        resp.encoding = "utf-8"
+        resp.raise_for_status()
+        raw = _parse_js_data(resp.text)
+    except requests.RequestException:
+        return {}
+
+    out: Dict[str, Dict[str, Any]] = {}
+    for key, raw_key in wanted.items():
+        values = raw.get(raw_key) or []
+        current = _hjj_float(values, 3)
+        if current is None or current <= 0:
+            continue
+        previous = _hjj_float(values, 5)
+        open_price = _hjj_float(values, 6)
+        high = _hjj_float(values, 7)
+        low = _hjj_float(values, 8)
+        if high is not None and low is not None and high < low:
+            high, low = low, high
+        high = max(high, current) if high is not None else current
+        low = min(low, current) if low is not None else current
+        raw_as_of = str(values[16] or "").strip() if len(values) > 16 else ""
+        date_part, _, time_part = raw_as_of.partition(" ")
+        pct = _hjj_float(values, 17)
+        change = current - previous if previous is not None else None
+        meta = PRODUCT_MAP[key]
+        out[key] = {
+            "product_key": key,
+            "ts_code": key,
+            "secid": meta["secid"],
+            "name": meta["name"],
+            "type": meta["type"],
+            "unit": meta["unit"],
+            "current_price": round(current, 4),
+            "open_price": open_price,
+            "high_price": high,
+            "low_price": low,
+            "last_close": previous,
+            "change": round(change, 4) if change is not None else None,
+            "change_percent": pct,
+            "amplitude": None,
+            "update_time": time_part or None,
+            "date": date_part or None,
+            "_data_level": "jin.js_sge_fallback",
+            "field_flags": {
+                "current_price": {"trusted": True, "status": "source_value"},
+                "day_range": {"trusted": True, "status": "validated"},
+            },
+        }
+    return out
 
 
 def _parse_ulist_item(
@@ -152,12 +242,12 @@ def _parse_ulist_item(
 
 def fetch_realtime_sge(
     product_keys: Optional[List[str]] = None,
-    timeout: float = 6.0,  # noqa: ARG001 — 透传保留，em_get 自管 timeout
+    timeout: float = 6.0,
 ) -> Dict[str, Any]:
     """拉取 SGE 现货合约的实时报价（批量端点）。
 
     :param product_keys: 要返回的合约 ts_code list；为空用 DEFAULT_PRODUCT_KEYS。
-    :param timeout: 兼容旧签名，实际 HTTP timeout 走 aspd_em_client 配置。
+    :param timeout: 东财腿超时上限，服务内再收紧到 1.2 秒。
     :return: 标准结构（success / source / timestamp / items / data / total_products）。
     """
     keys = product_keys if product_keys else DEFAULT_PRODUCT_KEYS
@@ -172,12 +262,13 @@ def fetch_realtime_sge(
         return cached[1]
 
     secids = [PRODUCT_MAP[k]["secid"] for k in keys]
-    diff = _fetch_batch(secids)
+    diff = _fetch_batch(secids, timeout=min(max(float(timeout), 0.2), _SGE_EM_TIMEOUT))
 
     items: List[Dict[str, Any]] = []
     data: Dict[str, Dict[str, Any]] = {}
     failed: List[str] = []
 
+    used_eastmoney = diff is not None
     if diff is None:
         failed = list(keys)
     else:
@@ -198,9 +289,29 @@ def fetch_realtime_sge(
             else:
                 failed.append(k)
 
+    used_hjj = False
+    if failed:
+        fallback = _fetch_hjj_sge(failed)
+        if fallback:
+            used_hjj = True
+            for key in list(failed):
+                parsed = fallback.get(key)
+                if parsed:
+                    items.append(parsed)
+                    data[key] = parsed
+                    failed.remove(key)
+
+    if used_eastmoney and used_hjj:
+        source = "eastmoney/push2 + 黄金价格网 jin.js fallback (SGE)"
+    elif used_hjj:
+        source = "黄金价格网 jin.js fallback (SGE)"
+    else:
+        source = "eastmoney/push2 ulist.np (SGE)"
+
     result: Dict[str, Any] = {
         "success": len(items) > 0,
-        "source": "eastmoney/push2 ulist.np (SGE)",
+        "source": source,
+        "source_priority": ["eastmoney/push2", "黄金价格网 jin.js SGE fallback"],
         "timestamp": datetime.now(BEIJING_TZ).isoformat(),
         "items": items,
         "data": data,

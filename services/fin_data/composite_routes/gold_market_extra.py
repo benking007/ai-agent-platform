@@ -30,8 +30,15 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Query
 
-from ._fetchers import fetch_json
 from core._timeutil import BJ_TZ
+from core.gold_reference_data import (
+    DXY_SOURCE,
+    TIPS_SOURCE,
+    latest_reference,
+    read_reference_series,
+)
+
+from ._fetchers import fetch_json
 
 log = logging.getLogger("fin-data.gold-market-extra")
 
@@ -677,6 +684,43 @@ async def _attach_pm_spots(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+async def _attach_reference_metrics(payload: dict[str, Any]) -> dict[str, Any]:
+    """Force DXY/TIPS to the canonical local replicas used by other gold endpoints."""
+    dxy, tips = await asyncio.gather(
+        asyncio.to_thread(latest_reference, "dxy"),
+        asyncio.to_thread(latest_reference, "tips_10y"),
+    )
+    if dxy.get("available"):
+        payload["dxy"] = {
+            "available": True,
+            "value": dxy.get("value"),
+            "change_pct": dxy.get("change"),
+            "trade_date": str(dxy.get("as_of") or "").replace("-", ""),
+            "as_of": dxy.get("as_of"),
+            "source": DXY_SOURCE,
+            "raw_source": dxy.get("raw_source"),
+            "collected_at": dxy.get("collected_at"),
+        }
+    payload["tips_10y"] = {
+        "available": bool(tips.get("available")),
+        "value": tips.get("value"),
+        "change": tips.get("change"),
+        "as_of": tips.get("as_of"),
+        "source": TIPS_SOURCE,
+    }
+    payload["reference_sources"] = {
+        "dxy": DXY_SOURCE,
+        "tips_10y": TIPS_SOURCE,
+    }
+    payload["interpretation"] = _build_interpretation(
+        (payload.get("etf") or {}).get("gld") or {},
+        (payload.get("etf") or {}).get("slv") or {},
+        payload.get("dxy") or {},
+        payload.get("warehouse") or {},
+    )
+    return payload
+
+
 def _payload(gld: dict, slv: dict, dxy: dict, wh: dict, *, db_hit: bool = False) -> dict:
     out = {
         "success": True,
@@ -846,19 +890,30 @@ def _history_snapshot_col(days: int, col: str) -> list[tuple[str, float]]:
 
 def _history_dxy_from_db(days: int) -> list[tuple[str, float]]:
     """快照表 dxy 升序，取最近 days 条（trade_date ≤ 今天）。"""
-    return _history_snapshot_col(days, "dxy")
+    return [
+        (str(point["date"]), float(point["value"]))
+        for point in read_reference_series("dxy", limit=days)
+    ]
 
 
 def _history_snapshot_metric(metric: str, days: int) -> dict[str, Any]:
     ndigits = _SNAPSHOT_COL_NDIGITS.get(metric, 2)
-    pairs = _history_snapshot_col(days, metric)
+    if metric == "tips_10y":
+        pairs = [
+            (str(point["date"]), float(point["value"]))
+            for point in read_reference_series("tips_10y", limit=days)
+        ]
+        source = TIPS_SOURCE
+    else:
+        pairs = _history_snapshot_col(days, metric)
+        source = "db:gold_pm_daily_snapshot"
     if len(pairs) < 2:
-        return _history_payload(metric, days, [], "db:gold_pm_daily_snapshot")
+        return _history_payload(metric, days, [], source)
     return _history_payload(
         metric,
         days,
         _points_from_pairs(pairs, ndigits=ndigits),
-        "db:gold_pm_daily_snapshot",
+        source,
     )
 
 
@@ -868,7 +923,7 @@ async def _history_dxy(days: int) -> dict[str, Any]:
         if len(pairs) >= 2:
             return _history_payload(
                 "dxy", days, _points_from_pairs(pairs, ndigits=2),
-                "db:gold_pm_daily_snapshot",
+                DXY_SOURCE,
             )
     except Exception as exc:
         log.warning("gold-extra-history dxy db path failed: %s", exc)
@@ -1165,6 +1220,7 @@ async def gold_market_extra(trade_date: str | None = Query(default=None)) -> dic
         if snap and snapshot_is_fresh(snap.get("trade_date")) and snapshot_daily_complete(snap):
             built = _response_from_snapshot(snap)
             if built:
+                built = await _attach_reference_metrics(built)
                 return await _attach_pm_spots(built)
     except Exception as exc:
         log.warning("gold-market-extra db path failed, fallback live: %s", exc)
@@ -1189,4 +1245,6 @@ async def gold_market_extra(trade_date: str | None = Query(default=None)) -> dic
     except Exception as exc:
         log.warning("gold-market-extra persist failed: %s", exc)
 
-    return await _attach_pm_spots(_payload(gld, slv, dxy, wh, db_hit=False))
+    payload = _payload(gld, slv, dxy, wh, db_hit=False)
+    payload = await _attach_reference_metrics(payload)
+    return await _attach_pm_spots(payload)

@@ -47,6 +47,7 @@ TROY_OZ_PER_G = 31.1034768
 PREMIUM_HIGH = 10.0
 DISCOUNT_LOW = -5.0
 OI_BULLISH_RATIO = 1.5
+REALTIME_LEG_TIMEOUT = 3.0
 _DATE_RE = re.compile(r"^\d{8}$")
 
 
@@ -165,7 +166,10 @@ async def _fetch_usdcnh(trade_date: str | None) -> dict[str, Any] | None:
 async def _fetch_realtime_price(api_path: str, key: str, key_field: str = "product_key") -> float | None:
     """从 /api/v1/realtime/* 抓一个产品的 current_price。"""
     try:
-        d = await fetch_json(api_path, {"products": key})
+        d = await asyncio.wait_for(
+            fetch_json(api_path, {"products": key}),
+            timeout=REALTIME_LEG_TIMEOUT,
+        )
     except Exception:
         return None
     for it in (d or {}).get("items") or []:
@@ -303,13 +307,28 @@ async def gold_spread(
     fx_rate, fx_src = _fx_rate(fx_live, fx_daily)
 
     # 主信号：Au99.99 现货 vs hf_XAU 伦敦金 spot（真"沪金溢价"，无 contango）
-    spread_block: dict[str, Any] = {"available": False}
+    spread_block: dict[str, Any] = {
+        "available": False,
+        "degraded": True,
+        "reason": "missing_spot_leg",
+        "missing_legs": [
+            name
+            for name, value in (
+                ("AU9999", au9999_rt),
+                ("hf_XAU", xau_rt),
+                ("USDCNY", fx_rate),
+            )
+            if not value
+        ],
+        "basis": "AU9999 SGE spot vs hf_XAU spot",
+    }
     if au9999_rt and xau_rt and fx_rate:
         au_spot_in_usd_per_oz = round(au9999_rt * TROY_OZ_PER_G / fx_rate, 2)
         spread_usd = round(au_spot_in_usd_per_oz - xau_rt, 2)
         spread_pct = round(spread_usd / xau_rt * 100, 3)
         spread_block = {
             "available": True,
+            "degraded": False,
             "basis": "Au99.99 spot ¥/g vs hf_XAU spot USD/oz (real premium, no contango)",
             "au9999_cny_per_g": au9999_rt,
             "usdcnh": fx_rate,
@@ -362,6 +381,7 @@ async def gold_spread(
 
     return {
         "scope": "沪金 vs 伦敦金 跨市场价差 + AU 持仓 OI Δ",
+        "as_of": datetime.now(BJ_TZ).isoformat(),
         "au_main_ts": au_main,
         "au_mainland_fut": au_daily or {"available": False, "_note": "未取到 AU 日线"},
         "au9999_spot_cny_per_g": au9999_rt,

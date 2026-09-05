@@ -110,6 +110,7 @@ def _ratio_block(numer: float | None, denom: float | None, note: str) -> dict[st
         return {
             "value": round(numer / denom, 4),
             "available": True,
+            "basis": note,
             "note": note,
         }
     return {
@@ -517,40 +518,17 @@ def _interp_aligned_ratio(
     return f"{base}（正常）"
 
 
-def _attach_interpretation(
-    payload: dict[str, Any],
-    au_s: dict[str, Any] | None,
-    cu_s: dict[str, Any] | None,
-    sc_s: dict[str, Any] | None,
-) -> dict[str, Any]:
-    """顶层 interpretation: string[]；任一项失败跳过；至少 1 条才写入。"""
+def _attach_interpretation(payload: dict[str, Any]) -> dict[str, Any]:
+    """Interpret only the exact named ratio blocks returned at the top level."""
     lines: list[str] = []
-    try:
-        line = _interp_aligned_ratio(
-            "金铜比",
-            au_s,
-            cu_s,
-            lambda au, cu: au / (cu / TON_TO_GRAM),
-            high="黄金相对铜强势，避险/滞胀交易",
-            low="工业需求回暖/风险偏好回升",
-        )
-        if line:
-            lines.append(line)
-    except Exception as exc:  # noqa: BLE001
-        log.debug("gold-cross-ratios interp copper: %s", exc)
-    try:
-        line = _interp_aligned_ratio(
-            "金油比",
-            au_s,
-            sc_s,
-            lambda au, sc: au * TROY_OZ_GRAMS / sc,
-            high="地缘/通胀对冲溢价",
-            low="风险偏好回升",
-        )
-        if line:
-            lines.append(line)
-    except Exception as exc:  # noqa: BLE001
-        log.debug("gold-cross-ratios interp oil: %s", exc)
+    ratios = payload.get("ratios") or {}
+    for key, name in (("gold_copper", "金铜比"), ("gold_oil", "金油比")):
+        block = ratios.get(key) or {}
+        value = _as_float(block.get("value")) if block.get("available") else None
+        if value is None or value <= 0:
+            continue
+        basis = block.get("basis") or block.get("note") or ""
+        lines.append(f"{name} {value:.4f}（{basis}；当前值，解读与顶层同口径）")
     try:
         gp = ((payload.get("ratios") or {}).get("gold_platinum") or {})
         value = _as_float(gp.get("value")) if gp.get("available") else None
@@ -713,12 +691,6 @@ async def collect_gold_cross_ratios() -> dict[str, Any]:
     dom_tasks = {
         prod: asyncio.create_task(_fetch_dom_close(prod)) for prod in ("AU", "CU", "SC")
     }
-    # 90 日分位序列并行预取，不挤占主 payload 路径
-    series_tasks = {
-        prod: asyncio.create_task(_fetch_dom_daily_series(prod))
-        for prod in ("AU", "CU", "SC")
-    }
-
     try:
         pm = await asyncio.wait_for(asyncio.shield(pm_task), timeout=PM_TIMEOUT)
     except Exception:  # noqa: BLE001
@@ -799,14 +771,7 @@ async def collect_gold_cross_ratios() -> dict[str, Any]:
     xau = _as_float(pm.get("hf_XAU"))
     xpt = _as_float(pm.get("hf_XPT"))
     payload = _compose_payload(xau, xpt, quotes, au_dom, cu_dom, sc_dom)
-    remain = OVERALL_TIMEOUT - (time.monotonic() - t0) - 0.15
-    series = await _await_series(series_tasks, timeout=max(0.2, remain))
-    return _attach_interpretation(
-        payload,
-        series.get("AU") or _cached_series("AU"),
-        series.get("CU") or _cached_series("CU"),
-        series.get("SC") or _cached_series("SC"),
-    )
+    return _attach_interpretation(payload)
 
 
 @router.get("/gold-cross-ratios")
@@ -838,9 +803,4 @@ async def gold_cross_ratios() -> dict[str, Any]:
             _cached_dom("CU"),
             _cached_dom("SC"),
         )
-        return _attach_interpretation(
-            payload,
-            _cached_series("AU"),
-            _cached_series("CU"),
-            _cached_series("SC"),
-        )
+        return _attach_interpretation(payload)

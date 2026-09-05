@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -230,12 +231,57 @@ def _macro_drivers(ctx: dict[str, Any] | None) -> list[dict[str, Any]]:
             continue
         out.append({
             "type": "macro",
+            "evidence_type": "static_macro",
+            "causal": False,
             "title": title,
             "detail": detail,
             "time": blk.get("as_of"),
             "score": None,
         })
     return out
+
+
+async def _current_gold_observation() -> dict[str, Any]:
+    """Return a truthful current/session observation, never label it as N-minute data."""
+    try:
+        data = await fetch_json(
+            "/api/v1/realtime/precious-metals",
+            {"products": "hf_XAU"},
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "available": False,
+            "window_verified": False,
+            "error": f"realtime_price_unavailable: {type(exc).__name__}",
+        }
+    item = next(
+        (
+            row
+            for row in (data or {}).get("items") or []
+            if isinstance(row, dict) and row.get("product_key") == "hf_XAU"
+        ),
+        None,
+    )
+    if not item or not isinstance(item.get("current_price"), (int, float)):
+        return {
+            "available": False,
+            "window_verified": False,
+            "error": "realtime_price_empty",
+        }
+    date = str(item.get("date") or "")
+    update_time = str(item.get("update_time") or "")
+    return {
+        "available": True,
+        "instrument": "hf_XAU",
+        "current_price": float(item["current_price"]),
+        "unit": item.get("unit") or "美元/盎司",
+        "session_change_pct": item.get("change_percent"),
+        "session_change_basis": "current_vs_open",
+        "as_of": "T".join(part for part in (date, update_time) if part) or None,
+        "source": "realtime/precious-metals",
+        "window_verified": False,
+        "reason": "minute_price_history_unavailable",
+    }
 
 
 @router.get("/gold-news-sentiment")
@@ -259,7 +305,19 @@ async def gold_move_attribution(
         direction = "up"
     want = "利多" if direction == "up" else "利空"
 
-    news = await collect_gold_news_sentiment(limit=50, min_abs_score=0)
+    news_result, observation_result, ctx_result = await asyncio.gather(
+        collect_gold_news_sentiment(limit=50, min_abs_score=0),
+        _current_gold_observation(),
+        fetch_json("/api/v1/composite/gold-context", {"window_years": 3}),
+        return_exceptions=True,
+    )
+    news = news_result if isinstance(news_result, dict) else {"items": []}
+    observation = (
+        observation_result
+        if isinstance(observation_result, dict)
+        else {"available": False, "window_verified": False, "error": "price_check_failed"}
+    )
+    observation["requested_window_minutes"] = minutes
     items = [it for it in (news.get("items") or []) if it.get("verdict") == want]
     items.sort(key=lambda it: abs(int(it.get("score") or 0)), reverse=True)
     top = items[:3]
@@ -268,28 +326,35 @@ async def gold_move_attribution(
     for it in top:
         drivers.append({
             "type": "news",
+            "evidence_type": "matched_news",
+            "causal": False,
             "title": it.get("title") or "",
             "detail": it.get("summary") or it.get("verdict") or "",
             "time": it.get("time"),
             "score": it.get("score"),
         })
 
-    ctx: dict[str, Any] | None = None
-    try:
-        ctx = await fetch_json("/api/v1/composite/gold-context", {"window_years": 3})
-    except Exception:
-        ctx = None
+    ctx = ctx_result if isinstance(ctx_result, dict) else None
     drivers.extend(_macro_drivers(ctx if isinstance(ctx, dict) else None))
 
-    side = "上涨" if direction == "up" else "下跌"
     note = (
-        f"近 {minutes} 分钟金/银价{side} {abs(float(move_pct)):.2f}%："
-        f"取{want}快讯 top{len(top)}，并附实际利率 / COT / 价格分位论据"
+        f"未验证 hf_XAU 近 {minutes} 分钟达到 {abs(float(move_pct)):.2f}% 阈值；"
+        + (f"发现方向相符快讯 {len(top)} 条，但不声明因果；" if top else "无方向相符新闻触发；")
+        + "宏观论据仅作为静态背景"
     )
     return {
         "success": True,
-        "move_pct": float(move_pct),
+        "triggered": False,
+        "trigger_status": "unverified_price_window",
+        "requested_move_pct": abs(float(move_pct)),
+        "move_pct": None,
         "direction": direction,
+        "minutes": minutes,
+        "price_observation": observation,
+        "news_triggered": bool(top),
         "drivers": drivers,
+        "evidence": drivers,
+        "as_of": _now_iso(),
+        "sources": ["realtime/precious-metals", "aspd/news/global", "gold-context"],
         "note": note,
     }

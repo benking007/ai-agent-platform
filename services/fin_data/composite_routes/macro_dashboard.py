@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from core._timeutil import BJ_TZ
+from core.gold_reference_data import DXY_SOURCE, latest_reference
 from core.macro_diagnostics import (
     diagnose_all,
     interpret_policy_news,
@@ -499,11 +500,74 @@ async def _async_module(specs: list[tuple[str, str, str, str, str]]) -> dict[str
 
 
 def _prefer_dxy(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """DXY 优先 gold-extra 落库的 dxy；空则用 FRED dxy_fred 并标注。"""
+    """DXY 强制使用 gold 快照权威副本；宏观副本只参与一致性检查。"""
     by_key = {it.get("indicator"): it for it in items}
     dxy = by_key.get("dxy")
     fred = by_key.get("dxy_fred")
+    canonical = latest_reference("dxy")
+    if canonical.get("available"):
+        clone = dict(dxy or {})
+        clone.update({
+            "indicator": "dxy",
+            "label": "美元指数 DXY",
+            "country": "us",
+            "latest": {
+                "date": canonical.get("as_of"),
+                "value": canonical.get("value"),
+            },
+            "as_of": canonical.get("as_of"),
+            "source": DXY_SOURCE,
+            "unit": "指数",
+        })
+        points = list(clone.get("points") or [])
+        current_point = clone["latest"]
+        if points and points[-1].get("date") == current_point["date"]:
+            points[-1] = current_point
+        else:
+            points.append(current_point)
+        clone["points"] = points
+        clone["prev"] = points[-2] if len(points) >= 2 else None
+        clone["mom"] = (
+            round(float(current_point["value"]) - float(points[-2]["value"]), 4)
+            if len(points) >= 2 and points[-2].get("value") is not None
+            else None
+        )
+        replica = (dxy or {}).get("latest") or {}
+        replica_value = replica.get("value")
+        diff = None
+        try:
+            if replica_value is not None:
+                diff = round(abs(float(canonical["value"]) - float(replica_value)), 4)
+        except (TypeError, ValueError):
+            diff = None
+        same_date = replica.get("date") == canonical.get("as_of")
+        consistent = bool(same_date and diff is not None and diff <= 0.2)
+        clone["replica_check"] = {
+            "replica": "us_macro_monthly.dxy",
+            "replica_as_of": replica.get("date"),
+            "replica_value": replica_value,
+            "abs_diff": diff,
+            "threshold": 0.2,
+            "consistent": consistent,
+            "warning": None if consistent else "replica_stale_or_value_diff",
+        }
+        clone["note"] = (
+            f"权威副本 {DXY_SOURCE}，as-of {canonical.get('as_of')}；"
+            "us_macro_monthly.dxy 仅作副本校验"
+        )
+        out: list[dict[str, Any]] = []
+        for item in items:
+            if item.get("indicator") == "dxy":
+                out.append(clone)
+            elif item.get("indicator") == "dxy_fred":
+                fallback = dict(item)
+                fallback["role"] = "fallback_not_same_index"
+                out.append(fallback)
+            else:
+                out.append(item)
+        return out
     if dxy and dxy.get("latest"):
+        dxy["source"] = "db:us_macro_monthly.dxy (replica)"
         return items
     if fred and fred.get("latest"):
         clone = dict(fred)
@@ -826,4 +890,3 @@ async def macro_freshness(
     """数据新鲜度（只读库）。lag ≤ months 为 fresh。"""
     key = f"freshness:{(country or '').strip().lower()}:{int(months)}"
     return await _cached_endpoint(key, lambda: _build_macro_freshness(country, int(months)))
-

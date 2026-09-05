@@ -71,6 +71,7 @@ def _parse_snapshot_rows(rows) -> dict[str, list]:
     xau: list[float] = []
     xau_pairs: list[tuple[str, float]] = []
     tips: list[tuple[str, float]] = []
+    dxy: list[tuple[str, float]] = []
     for row in rows or []:
         item = dict(row) if not isinstance(row, dict) else row
         iso = to_iso_date(item.get("trade_date"))
@@ -97,7 +98,19 @@ def _parse_snapshot_rows(rows) -> dict[str, list]:
                 tips.append((iso, float(t)))
             except (TypeError, ValueError):
                 pass
-    return {"gsr": gsr, "xau": xau, "xau_pairs": xau_pairs, "tips": tips}
+        d = item.get("dxy")
+        if d is not None:
+            try:
+                dxy.append((iso, float(d)))
+            except (TypeError, ValueError):
+                pass
+    return {
+        "gsr": gsr,
+        "xau": xau,
+        "xau_pairs": xau_pairs,
+        "tips": tips,
+        "dxy": dxy,
+    }
 
 
 def _parse_fund_nav_rows(rows) -> list[tuple[str, float]]:
@@ -151,7 +164,7 @@ def _load_gold_context_db(years: int, fund_code: str) -> dict[str, Any]:
     ):
         return cached
     empty = {
-        "metrics": {"gsr": [], "xau": [], "xau_pairs": [], "tips": []},
+        "metrics": {"gsr": [], "xau": [], "xau_pairs": [], "tips": [], "dxy": []},
         "fund": [],
         "cot": [],
     }
@@ -185,20 +198,13 @@ def _load_gold_context_db(years: int, fund_code: str) -> dict[str, Any]:
         try:
             cur = conn.cursor()
             cur.execute(
-                "SELECT trade_date, gsr, xau_usd, tips_10y "
+                "SELECT trade_date, gsr, xau_usd, dxy, tips_10y "
                 "FROM gold_pm_daily_snapshot "
                 "WHERE trade_date >= %s AND trade_date <= %s "
                 "ORDER BY trade_date ASC",
                 (start.isoformat(), today.isoformat()),
             )
             snap_rows = cur.fetchall()
-            cur.execute(
-                "SELECT nav_date, unit_nav FROM mirror_fund_nav "
-                "WHERE ts_code = %s AND unit_nav IS NOT NULL "
-                "ORDER BY nav_date DESC LIMIT 250",
-                (fund_code,),
-            )
-            fund_rows = cur.fetchall()
             cur.execute(
                 "SELECT report_date, noncomm_long, noncomm_short, noncomm_net, "
                 "open_interest, source "
@@ -209,6 +215,24 @@ def _load_gold_context_db(years: int, fund_code: str) -> dict[str, Any]:
             cot_rows = cur.fetchall()
         finally:
             conn.close()
+        from data_mirror import read_local_rows
+
+        fund_rows = [
+            row for row in read_local_rows(
+                "fund_nav",
+                path="composite.gold_context.bundle_fund_nav",
+                ts_code=fund_code,
+                start_date=start.strftime("%Y%m%d"),
+                end_date=today.strftime("%Y%m%d"),
+                limit=250,
+                descending=True,
+            )
+            if row.get("unit_nav") is not None
+        ]
+        from core.gold_reference_data import read_reference_series
+
+        tips_reference = read_reference_series("tips_10y", limit=4000)
+        dxy_reference = read_reference_series("dxy", limit=4000)
     except Exception:
         # 读库失败：优先返回过期缓存（stale ≤ 30min），避免回退外部慢路径（Socrata 20s+）
         stale = _db_bundle_cache.get("data") if _db_bundle_cache else None
@@ -220,8 +244,21 @@ def _load_gold_context_db(years: int, fund_code: str) -> dict[str, Any]:
             )
             return stale
         return empty
+    metrics = _parse_snapshot_rows(snap_rows)
+    if tips_reference:
+        metrics["tips"] = [
+            (str(point["date"]), float(point["value"]))
+            for point in tips_reference
+            if str(point.get("date") or "") >= start.isoformat()
+        ]
+    if dxy_reference:
+        metrics["dxy"] = [
+            (str(point["date"]), float(point["value"]))
+            for point in dxy_reference
+            if str(point.get("date") or "") >= start.isoformat()
+        ]
     data = {
-        "metrics": _parse_snapshot_rows(snap_rows),
+        "metrics": metrics,
         "fund": _parse_fund_nav_rows(fund_rows),
         "cot": _parse_cot_rows(cot_rows),
     }
@@ -474,18 +511,15 @@ async def _fetch_cftc_cot_gold(years: int = 3) -> list[dict[str, Any]]:
 def _load_fund_nav_from_db(ts_code: str, limit: int = 250) -> list[tuple[str, float]]:
     """优先读 mirror_fund_nav，避免 gold-context 再打一遍 tushare HTTP。"""
     try:
-        from core.db import get_connection
+        from data_mirror import read_local_rows
 
-        conn = get_connection()
-        try:
-            rows = conn.execute(
-                "SELECT nav_date, unit_nav FROM mirror_fund_nav "
-                "WHERE ts_code = %s AND unit_nav IS NOT NULL "
-                "ORDER BY nav_date DESC LIMIT %s",
-                (ts_code, max(int(limit), 1)),
-            ).fetchall()
-        finally:
-            conn.close()
+        rows = read_local_rows(
+            "fund_nav",
+            path="composite.gold_context.fund_nav",
+            ts_code=ts_code,
+            limit=max(int(limit), 1),
+            descending=True,
+        )
     except Exception:
         return []
     out: list[tuple[str, float]] = []
@@ -586,7 +620,13 @@ async def gold_context(
             log.warning("gold_context gather timeout, serving stale cache")
             return stale
         return {"success": False, "error": "gold_context timeout", "detail": "读库与实时源超时，请稍后重试"}
-    dbm = db_bundle.get("metrics") or {"gsr": [], "xau": [], "xau_pairs": [], "tips": []}
+    dbm = db_bundle.get("metrics") or {
+        "gsr": [],
+        "xau": [],
+        "xau_pairs": [],
+        "tips": [],
+        "dxy": [],
+    }
     fund_nav = db_bundle.get("fund") or []
     cot_db = db_bundle.get("cot") or []
     use_db_gsr = len(dbm["gsr"]) >= _DB_MIN_SAMPLES
@@ -651,6 +691,9 @@ async def gold_context(
             "window_samples": len(ratio_hist),
             "flag": flag,
             "note": note,
+            "basis": "XAUUSD / XAGUSD",
+            "current_source": "realtime/precious-metals",
+            "history_source": "db:gold_pm_daily_snapshot.gsr",
         }
 
     # 层 2：金价历史分位
@@ -709,6 +752,23 @@ async def gold_context(
             "pct_in_window": pct,
             "flag": rate_flag,
             "note": note,
+            "source": (
+                "db:bond_curve_daily.us_tips_10y"
+                if use_db_tips
+                else "tushare:us_trycr (existing fallback)"
+            ),
+        }
+
+    # DXY 与 gold-market-extra / macro-external 共用唯一副本。
+    dxy_block: dict[str, Any] = {"available": False}
+    dxy_pairs = list(dbm.get("dxy") or [])
+    if dxy_pairs:
+        latest_dxy_date, latest_dxy = max(dxy_pairs, key=lambda x: x[0])
+        dxy_block = {
+            "available": True,
+            "value": latest_dxy,
+            "as_of": latest_dxy_date,
+            "source": "db:gold_pm_daily_snapshot.dxy",
         }
 
     # 层 4：001302 跟踪质量（NAV vs XAUUSD）
@@ -835,6 +895,7 @@ async def gold_context(
         "gold_silver_ratio": gs_block,
         "price_percentile": price_block,
         "real_rate_tips_10y": rate_block,
+        "dxy": dxy_block,
         "cftc_cot_gold": cot_block,
         "fund_tracking": corr_block,
         "summary": {
