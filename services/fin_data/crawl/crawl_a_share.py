@@ -29,7 +29,11 @@ import time
 from datetime import timedelta
 from typing import Any
 
-import _repo_root  # noqa: F401
+try:  # 直跑脚本时 crawl/ 在 sys.path；作为包导入时使用 crawl._repo_root。
+    import _repo_root
+except ImportError:  # pragma: no cover - 仅包导入路径
+    from crawl import _repo_root
+del _repo_root
 
 from core.a_share_market import (
     ENDPOINTS,
