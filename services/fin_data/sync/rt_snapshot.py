@@ -487,8 +487,16 @@ def replace_snapshot(
 ) -> int:
     """Atomically replace a table's visible snapshot and return its row count."""
     adapter = _adapter(kind)
+    if not rows:
+        log.warning(
+            "empty snapshot rejected endpoint=%s table=%s alert=empty_snapshot freshness=stale",
+            adapter.endpoint,
+            adapter.table,
+        )
+        return 0
+
     snapshot_ids = {str(row.get("snapshot_id") or "") for row in rows}
-    if rows and (len(snapshot_ids) != 1 or "" in snapshot_ids):
+    if len(snapshot_ids) != 1 or "" in snapshot_ids:
         raise ValueError("all replacement rows must share one non-empty snapshot_id")
 
     quoted_columns = ", ".join(f"`{column}`" for column in adapter.columns)
@@ -506,14 +514,11 @@ def replace_snapshot(
 
     conn = connection_factory()
     try:
-        if values:
-            conn.executemany(upsert_sql, values)
-            conn.execute(
-                f"DELETE FROM `{adapter.table}` WHERE snapshot_id <> %s",
-                (next(iter(snapshot_ids)),),
-            )
-        else:
-            conn.execute(f"DELETE FROM `{adapter.table}`")
+        conn.executemany(upsert_sql, values)
+        conn.execute(
+            f"DELETE FROM `{adapter.table}` WHERE snapshot_id <> %s",
+            (next(iter(snapshot_ids)),),
+        )
         conn.commit()
         return len(values)
     except Exception:
@@ -690,6 +695,24 @@ def run_once(
         limiter=active_limiter,
         rate_limit_retries=rate_limit_retries,
     )
+    if not rows:
+        log.warning(
+            "empty snapshot skipped endpoint=%s table=%s alert=empty_snapshot freshness=stale",
+            adapter.endpoint,
+            adapter.table,
+        )
+        return {
+            "kind": adapter.kind,
+            "endpoint": adapter.endpoint,
+            "table": adapter.table,
+            "status": "skipped_empty",
+            "freshness": "stale",
+            "row_count": 0,
+            "snapshot_id": None,
+            "started_at": current.isoformat(),
+            "checked_at": _beijing_datetime().isoformat(),
+        }
+
     if not dry_run:
         replace_snapshot(
             adapter.kind,
@@ -702,6 +725,7 @@ def run_once(
         "endpoint": adapter.endpoint,
         "table": adapter.table,
         "status": "dry_run" if dry_run else "written",
+        "freshness": "fresh",
         "row_count": len(rows),
         "snapshot_id": rows[0]["snapshot_id"] if rows else None,
         "started_at": current.isoformat(),

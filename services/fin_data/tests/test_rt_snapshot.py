@@ -137,7 +137,7 @@ def test_normalize_maps_all_four_adapters():
     assert sw_row["pct_change"] == 0.34
 
 
-def test_replace_snapshot_removes_symbols_missing_from_new_round(tmp_path):
+def test_replace_snapshot_removes_symbols_missing_from_new_round(tmp_path, caplog):
     path = _install_a_table(tmp_path)
     first = rt_snapshot.normalize_snapshot(
         "rt_k",
@@ -184,8 +184,10 @@ def test_replace_snapshot_removes_symbols_missing_from_new_round(tmp_path):
         rt_snapshot.replace_snapshot("rt_k", [], connection_factory=_factory(path)) == 0
     )
     conn = open_connection(path)
-    assert conn.execute("SELECT COUNT(*) FROM rt_a_kline_snapshot").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM rt_a_kline_snapshot").fetchone()[0] == 1
     conn.close()
+    assert "empty snapshot rejected" in caplog.text
+    assert "freshness=stale" in caplog.text
 
 
 def test_replace_snapshot_rolls_back_if_prune_fails(tmp_path):
@@ -347,3 +349,24 @@ def test_closed_trade_day_skips_fetch_during_clock_window():
     assert calendar.calls == [
         ("HK", datetime(2026, 9, 2, tzinfo=rt_snapshot.BJ_TZ).date())
     ]
+
+
+def test_empty_upstream_skips_write_and_marks_snapshot_stale(caplog):
+    def unexpected_connection():
+        raise AssertionError("empty snapshot must not open a write connection")
+
+    result = rt_snapshot.run_once(
+        "rt_k",
+        force=True,
+        now=datetime(2026, 9, 2, 10, 0, tzinfo=rt_snapshot.BJ_TZ),
+        fetch_call=lambda *_args, **_kwargs: [],
+        limiter=_FakeLimiter(),
+        connection_factory=unexpected_connection,
+    )
+
+    assert result["status"] == "skipped_empty"
+    assert result["freshness"] == "stale"
+    assert result["row_count"] == 0
+    assert result["snapshot_id"] is None
+    assert "empty snapshot skipped" in caplog.text
+    assert "alert=empty_snapshot" in caplog.text
