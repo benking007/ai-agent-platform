@@ -143,6 +143,36 @@ def _merge_creator_metadata(task: dict, draft: Any) -> tuple[dict, Optional[dict
     return enriched, definition
 
 
+def _generate_with_compat(
+    generate_prompt: PlannerFn,
+    task: dict,
+    *,
+    template_prompt: str | None,
+) -> Any:
+    """Call the current planner while retaining compatibility with older doubles."""
+    try:
+        return generate_prompt(
+            task,
+            template_prompt=template_prompt,
+            return_metadata=True,
+        )
+    except TypeError:
+        try:
+            return generate_prompt(task, template_prompt=template_prompt)
+        except TypeError:
+            return generate_prompt(task)
+
+
+def _generated_parts(generated: Any) -> tuple[str, Any]:
+    if isinstance(generated, dict):
+        prompt = generated.get("prompt")
+        draft = generated.get("task_draft")
+    else:
+        prompt = generated
+        draft = None
+    return "" if prompt is None else str(prompt), draft
+
+
 def _resolve_template_prompt(task: dict) -> Optional[str]:
     from .automation import lookup_template_prompt
 
@@ -208,37 +238,67 @@ def run_build(task_id: int) -> None:
         if existing_prompt and not template_prompt:
             template_prompt = existing_prompt
         try:
-            try:
-                generated = generate_prompt(
-                    task,
-                    template_prompt=template_prompt,
-                    return_metadata=True,
-                )
-            except TypeError:
-                try:
-                    generated = generate_prompt(task, template_prompt=template_prompt)
-                except TypeError:
-                    generated = generate_prompt(task)
+            generated = _generate_with_compat(
+                generate_prompt,
+                task,
+                template_prompt=template_prompt,
+            )
         except Exception as exc:
             logger.exception("generate_prompt failed task_id=%s", tid)
             _write_failed(tid, str(exc))
             return
-        creator_draft = None
-        if isinstance(generated, dict):
-            prompt = generated.get("prompt")
-            creator_draft = generated.get("task_draft")
-        else:
-            prompt = generated
-        prompt = "" if prompt is None else str(prompt)
+        prompt, creator_draft = _generated_parts(generated)
         if not prompt.strip():
             _write_failed(tid, "generate_prompt 返回空 prompt")
             return
-        from .automation_policy import plan_is_ready
+        from .automation_policy import plan_is_ready, plan_lint
 
         enriched_task, enriched_definition = _merge_creator_metadata(
             task, creator_draft
         )
         enriched_task["prompt"] = prompt
+        lint_result = (
+            plan_lint(enriched_task)
+            if not template_prompt
+            else {"ok": True, "reasons": [], "skipped": True}
+        )
+        if (
+            not lint_result.get("ok")
+            and isinstance(creator_draft, dict)
+            and not template_prompt
+        ):
+            logger.warning(
+                "creator plan lint failed; regenerating once task_id=%s reasons=%s",
+                tid,
+                lint_result.get("reasons"),
+            )
+            try:
+                regenerated = _generate_with_compat(
+                    generate_prompt,
+                    task,
+                    template_prompt=template_prompt,
+                )
+            except Exception as exc:
+                reasons = "；".join(
+                    str(item) for item in lint_result.get("reasons") or []
+                )
+                _write_failed(
+                    tid, f"任务契约质量检查失败：{reasons}；重生成失败：{exc}"
+                )
+                return
+            prompt, creator_draft = _generated_parts(regenerated)
+            if not prompt.strip():
+                _write_failed(tid, "任务契约质量检查失败：重生成返回空 prompt")
+                return
+            enriched_task, enriched_definition = _merge_creator_metadata(
+                task, creator_draft
+            )
+            enriched_task["prompt"] = prompt
+            lint_result = plan_lint(enriched_task)
+        if not lint_result.get("ok"):
+            reasons = "；".join(str(item) for item in lint_result.get("reasons") or [])
+            _write_failed(tid, f"任务契约质量检查失败：{reasons or 'unknown'}")
+            return
         task_type = str(task.get("task_type") or "")
         try:
             plan_result = plan_task_package(enriched_task) or {}

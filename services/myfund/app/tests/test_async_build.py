@@ -2,6 +2,7 @@
 """异步创建：201 building + 后台 build + 409 防护 + 状态机。"""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -191,6 +192,7 @@ class AsyncBuildApiTests(unittest.TestCase):
             {
                 "name": "双层提示词与元数据",
                 "description": "回答趋势是否转强",
+                "task_type": "W6_SCHEDULED_REPORT",
                 "required_dimensions": ["趋势是否转强"],
                 "schedule_type": "daily",
                 "schedule_value": "09:30",
@@ -220,6 +222,107 @@ class AsyncBuildApiTests(unittest.TestCase):
         self.assertTrue(found["definition"]["required_dimensions"])
         self.assertEqual(seen["prompt"], prompt)
         self.assertEqual(seen["creator_task_draft"]["contract"], "TaskDraft")
+
+    def test_run_build_regenerates_once_after_plan_lint_failure(self):
+        from app.automation_creator import fallback_task_draft
+
+        created = self._create_building(
+            name="质量重生成",
+            description="跟踪茅台盈利变化",
+        )
+        invalid = fallback_task_draft(
+            {
+                "description": "跟踪茅台盈利变化",
+                "task_type": "W6_SCHEDULED_REPORT",
+                "symbols": ["600519"],
+                "schedule_type": "daily",
+                "schedule_value": "08:30",
+            }
+        )
+        invalid["dimensions"]["required"] = [
+            {
+                "question": "关于『跟踪茅台盈利变化』，当前证据支持的核心结论是什么？",
+                "source": "inferred",
+                "confidence": 0.7,
+            }
+        ]
+        valid = json.loads(json.dumps(invalid, ensure_ascii=False))
+        valid["dimensions"]["required"] = [
+            {
+                "question": "最新盈利预测及其变动依据是什么？",
+                "source": "inferred",
+                "confidence": 0.8,
+            }
+        ]
+        generated = [
+            {"prompt": "first invalid", "task_draft": invalid},
+            {"prompt": "second valid", "task_draft": valid},
+        ]
+
+        def fake_gen(_task, **_kwargs):
+            return generated.pop(0)
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_gen, lambda _task: {"planned": True}),
+        ):
+            run_build(created["id"])
+
+        found = self.client.get(
+            f"/api/automations/{created['id']}", headers=self.headers
+        ).json()
+        self.assertEqual(found["status"], "active")
+        self.assertEqual(found["prompt"], "second valid")
+        self.assertEqual(generated, [])
+
+    def test_run_build_blocking_unresolved_fails_with_visible_reason(self):
+        from app.automation_creator import fallback_task_draft
+
+        created = self._create_building(
+            name="阻断任务",
+            description="跟踪茅台盈利变化",
+        )
+        draft = fallback_task_draft(
+            {
+                "description": "跟踪茅台盈利变化",
+                "task_type": "W6_SCHEDULED_REPORT",
+                "symbols": ["600519"],
+                "schedule_type": "daily",
+                "schedule_value": "08:30",
+                "required_dimensions": ["最新盈利预测及其变动依据是什么？"],
+            }
+        )
+        draft["unresolved"].insert(
+            0,
+            {"field": "$", "reason": "creator JSON 格式错误", "blocking": True},
+        )
+        generate_calls = []
+        plan_calls = []
+
+        def fake_gen(_task, **_kwargs):
+            generate_calls.append(1)
+            return {"prompt": "invalid", "task_draft": draft}
+
+        def fake_plan(_task):
+            plan_calls.append(1)
+            return {"planned": True}
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_gen, fake_plan),
+        ):
+            run_build(created["id"])
+
+        found = next(
+            item
+            for item in self.client.get("/api/automations", headers=self.headers).json()
+            if item["id"] == created["id"]
+        )
+        self.assertEqual(found["status"], "failed")
+        self.assertIn("任务契约质量检查失败", found["rejected_reason"])
+        self.assertIn("blocking", found["rejected_reason"])
+        self.assertEqual(len(generate_calls), 2)
+        self.assertEqual(plan_calls, [])
 
     def test_run_build_generate_error_marks_failed(self):
         created = self._create_building(name="构建失败")

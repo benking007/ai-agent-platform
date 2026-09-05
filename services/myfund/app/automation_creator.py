@@ -1227,7 +1227,7 @@ def generate_task_prompt_bundle(
         if contract_error:
             draft = fallback_task_draft(payload)
             draft["unresolved"] = [
-                _unresolved_item("$", contract_error, blocking=False),
+                _unresolved_item("$", contract_error, blocking=True),
                 *list(draft.get("unresolved") or []),
             ][:128]
         else:

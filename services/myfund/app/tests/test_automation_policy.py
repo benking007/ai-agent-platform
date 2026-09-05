@@ -36,6 +36,7 @@ from app.automation_policy import (  # noqa: E402
     format_script_fail_error,
     is_upstream_error,
     plan_is_ready,
+    plan_lint,
     requires_task_package,
     resolve_spectrum,
     sanitize_fix_params,
@@ -44,6 +45,80 @@ from app.scheduler import record_tick_result, reset_breaker_for_tests  # noqa: E
 
 
 class SpectrumPolicyTests(unittest.TestCase):
+    @staticmethod
+    def _lint_task(**overrides):
+        draft = {
+            "objective": {"value": "跟踪茅台盈利变化"},
+            "scope": {
+                "included": {"value": ["贵州茅台盈利与预测"]},
+                "excluded": {"value": ["其他公司"]},
+            },
+            "dimensions": {"required": [{"question": "最新盈利预测及其变动依据是什么？"}]},
+            "data_requirements": [{"value": "财务数据与机构预测，注明日期"}],
+            "unresolved": [],
+        }
+        draft.update(overrides)
+        return {"creator_task_draft": draft}
+
+    def test_plan_lint_accepts_specific_contract(self):
+        result = plan_lint(self._lint_task())
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["reasons"], [])
+
+    def test_plan_lint_rejects_generic_and_objective_copy_questions(self):
+        generic = plan_lint(
+            self._lint_task(
+                dimensions={
+                    "required": [
+                        {
+                            "question": "关于『跟踪茅台盈利变化』，当前证据支持的核心结论是什么？"
+                        }
+                    ]
+                }
+            )
+        )
+        copied = plan_lint(
+            self._lint_task(
+                dimensions={"required": [{"question": "跟踪茅台盈利变化需要核验哪些证据？"}]}
+            )
+        )
+
+        self.assertFalse(generic["ok"])
+        self.assertTrue(any("万金油" in reason for reason in generic["reasons"]))
+        self.assertTrue(
+            any("objective 全文" in reason for reason in generic["reasons"])
+        )
+        self.assertFalse(copied["ok"])
+        self.assertTrue(any("objective 全文" in reason for reason in copied["reasons"]))
+
+    def test_plan_lint_rejects_missing_data_scope_and_blocking_unresolved(self):
+        result = plan_lint(
+            self._lint_task(
+                scope={"included": {"value": []}, "excluded": {"value": []}},
+                dimensions={"required": []},
+                data_requirements=[],
+                unresolved=[
+                    {"field": "$", "reason": "creator JSON 格式错误", "blocking": True}
+                ],
+            )
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertTrue(
+            any(
+                reason.startswith("required_dimensions:")
+                for reason in result["reasons"]
+            )
+        )
+        self.assertTrue(
+            any(reason.startswith("scope:") for reason in result["reasons"])
+        )
+        self.assertTrue(
+            any(reason.startswith("data_requirements:") for reason in result["reasons"])
+        )
+        self.assertTrue(any("blocking" in reason for reason in result["reasons"]))
+
     def test_type_aliases(self):
         spec = resolve_spectrum(None, {"task_type": "W3_CONDITION"})
         self.assertEqual(spec["emit"], "harness_rewrite")

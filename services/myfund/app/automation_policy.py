@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping, Optional
 
 FETCH_VALUES = frozenset({"quote", "kline", "news", "funds", "estimates", "none"})
@@ -376,6 +377,113 @@ def plan_is_ready(result: Any, task_type: str) -> bool:
     """规划结果是否允许任务 active；类型不参与判断。"""
     _ = task_type
     return isinstance(result, dict) and bool(result.get("planned"))
+
+
+_GENERIC_REQUIRED_QUESTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^关于.+当前证据支持的核心结论是什么[？?]?$"),
+    re.compile(r"^任务涉及的关键事实、?最新变化与证据边界分别是什么[？?]?$"),
+)
+
+
+def _contract_value(raw: Any) -> Any:
+    return raw.get("value") if isinstance(raw, Mapping) else raw
+
+
+def _contract_texts(raw: Any, *, question: bool = False) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    values: list[str] = []
+    for item in raw:
+        value = item.get("question") if question and isinstance(item, Mapping) else None
+        if value is None:
+            value = _contract_value(item)
+        if isinstance(value, (list, tuple)):
+            candidates = value
+        else:
+            candidates = (value,)
+        for candidate in candidates:
+            text = " ".join(str(candidate or "").split())
+            if text:
+                values.append(text)
+    return values
+
+
+def _blocking_unresolved(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    fields: list[str] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        blocking = item.get("blocking")
+        if blocking is not True and blocking != 1 and str(blocking).lower() != "true":
+            continue
+        field = str(item.get("field") or "unknown").strip() or "unknown"
+        fields.append(field)
+    return fields
+
+
+def plan_lint(task: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Validate the Creator contract before a built task may become active."""
+    payload = task if isinstance(task, Mapping) else {}
+    draft = payload.get("creator_task_draft")
+    if not isinstance(draft, Mapping):
+        definition = payload.get("definition")
+        draft = (
+            definition.get("creator_task_draft")
+            if isinstance(definition, Mapping)
+            else None
+        )
+    if not isinstance(draft, Mapping):
+        return {"ok": True, "reasons": [], "skipped": True}
+
+    reasons: list[str] = []
+    objective = " ".join(str(_contract_value(draft.get("objective")) or "").split())
+    dimensions = draft.get("dimensions")
+    required = _contract_texts(
+        dimensions.get("required") if isinstance(dimensions, Mapping) else None,
+        question=True,
+    )
+    if not required:
+        reasons.append("required_dimensions: 必答问题不能为空")
+    else:
+        for item in required:
+            compact = re.sub(r"\s+", "", item)
+            if any(
+                pattern.fullmatch(compact)
+                for pattern in _GENERIC_REQUIRED_QUESTION_PATTERNS
+            ):
+                reasons.append("required_dimensions: 必答问题不能是万金油模板")
+                break
+        objective_compact = re.sub(r"\s+", "", objective)
+        if len(objective_compact) >= 4 and any(
+            objective_compact in re.sub(r"\s+", "", item) for item in required
+        ):
+            reasons.append("required_dimensions: 必答问题不得抄写或内含 objective 全文")
+
+    data_requirements = _contract_texts(draft.get("data_requirements"))
+    if not data_requirements:
+        reasons.append("data_requirements: 数据要求不能为空")
+
+    scope = draft.get("scope")
+    scope_values: list[str] = []
+    if isinstance(scope, Mapping):
+        for key in ("included", "excluded"):
+            value = _contract_value(scope.get(key))
+            if isinstance(value, (list, tuple)):
+                scope_values.extend(
+                    str(item).strip() for item in value if str(item).strip()
+                )
+            elif str(value or "").strip():
+                scope_values.append(str(value).strip())
+    if not objective or not scope_values:
+        reasons.append("scope: objective 必须有明确纳入或排除边界")
+
+    blocking = _blocking_unresolved(draft.get("unresolved"))
+    if blocking:
+        reasons.append("unresolved: 存在 blocking 字段（" + "、".join(blocking) + "）")
+
+    return {"ok": not reasons, "reasons": reasons, "skipped": False}
 
 
 def ai_explain_on_fail(
