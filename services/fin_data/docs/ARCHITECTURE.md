@@ -115,20 +115,20 @@ prod.env（systemd / cron `set -a; . /etc/fin-data-prod.env; set +a;`）。
 
 ---
 
-## 2.5 XTick 补充数据源（2026-08-23）
+## 2.5 XTick 退役兼容面（2026-08-23 接入，2026-09-04 停采）
 
-XTick（http://api.xtick.top，**白银档**）作为 Tushare / ASPD 之外的补充数据源接入，token 存 `.env`（`XTICK_TOKEN` / `XTICK_BASE_URL`）。补齐：分钟级行情、成交统计、股东面（低频）与实时读穿（五档 / 分钟 / 多周期 / 技术指标）。
+XTick 曾作为补充源接入；2026-09-04 起全部采集停用，代码硬停且生产有 guard。以下组件和表为兼容/历史资产，不代表当前可用源。
 
 | 层 | 组件 |
 |---|---|
-| 客户端 | `clients/xtick_client.py`：异步 httpx，`request_interval` 全局限速（默认 0.35s），异常封装（`XTickRequestError` / `XTickHistoryWindowError`） |
-| 采集 | `crawl/crawl_xtick.py`：单脚本多任务 CLI，`--task` 取值 `minute1m`（1m 分钟K）/ `amount`（成交统计）/ `shareholdercount` / `topholder` / `topflowholder` / `sharecapital`（股东面）/ `news` / `limitboard` / `emotion` / `auction` / `moneyflow` / `all`；`--trade-date` / `--fund-limit` / `--start-date` 等参数；MySQL 直写（幂等 upsert） |
+| 客户端 | `clients/xtick_client.py`：兼容保留；实时读穿只单次尝试，失败由路由返回结构化 503 |
+| 采集 | `crawl/crawl_xtick.py`：`XTICK_COLLECTION_ENABLED=False`，并在任何 DB/客户端初始化前退出；不可作为采集入口 |
 | 新表（5） | `market_amount_stat`、`fundamental_shareholder_count`、`fundamental_top_holder`、`fundamental_top_flow_holder`、`fundamental_share_capital`（DDL：`migrations/20260823_xtick_*.sql`，幂等；另 1m 分钟K 表 `market_minute_kline` 此前已在） |
-| API | `routes/xtick_routes.py`，前缀 `/api/v1/xtick`，9 端点（见 [`DB-API.md`](./DB-API.md) §九）：`deep` 五档读穿 / `quote` 日K快照 / `kline-1m` 1m 分钟K落库 / `amount` 成交统计 / `fundamental` 股东面 / `minute-rt` order/minute 实时 / `kline-market` 多周期 / `history` 五档历史按日读穿 / `indicator` 50+ 技术指标 |
-| cron | 新增 8 个（id 43–50）：`xtick_minute1m`(47，1m 落库) / `xtick_amount`(49，15:40 成交统计) / `xtick_fundamental`(50，周日 09:00 回看 7 天) 启用；`news`(43) / `limitboard`(44) 已启用但无权限（NO_PERM，留待升级）；`emotion`(45) / `auction`(46) / `moneyflow`(48) 无权限停用。**启用持久化必须改 `cron/cron_store.py` 的 `BUILTIN_CRON_TASKS` 默认值**（PATCH API 会被 `_ensure_builtin_cron_tasks` 启动时重置） |
-| 权限矩阵（白银档） | 可用：`stockinfo` / `calendar`（限 2026-07-23 后）/ `kline-minute` / `kline-market` / `holdernum` / `gaap` / `topholder` / `topflowholder` / `capital` / `order-day` / `order-minute` / `order-deep` / `order-history` / `order-amount` / `order-fqkline` / 全部技术指标；**NO_PERM**：`core/*`、`hot/*`（含 news/board/dayupdate）、`quant/*` |
+| API | `/api/v1/xtick/kline-1m|amount|fundamental` 只读停更数据；`kline-local` 读持续维护的 `market_daily_kline`；六个第三方读穿路由失败时显式降级 |
+| cron | id 43–50 全部 `enabled=0`；代码默认、生产库与 guard 三层停用，不得恢复 |
+| 历史权限记录（2026-08-23 实测） | 当时部分行情/财务接口可访问，`core/*` / `hot/*` / `quant/*` 无权限；当前不据此宣称可用，读穿失败按结构化 503 处理 |
 
-聚合层增强：composite `stock-dossier` 加 `shareholders` 字段（XTick 股东面）、`market-dossier` 加 `breadth` 字段（成交统计）、`hk-stock-dossier` `quote_5d` XTick 兜底（Tushare 限频时）。
+聚合层善后：`stock-dossier.shareholders` 与 `market-dossier.breadth` 保留历史快照但带 `data_as_of` / `stale`；`hk-stock-dossier.quote_5d` 改读本地 `market_daily_kline`。
 
 ---
 
@@ -159,7 +159,7 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 | Tushare `/quote/daily` 等 + `/api/v1/mirror/*` | 老表 `mirror_*`（读穿可补写） | RW |
 | `/api/v1/composite/us-temperature*` | 老表 `us_*` / `index_valuation_danjuan` | RW |
 | `/api/v1/redk/monitor*` | `market_kline_stats` + `paper_*` + `cron_*` | R |
-| `/api/v1/xtick/*`（9 端点） | 落库读：`market_minute_kline` / `market_amount_stat` / `fundamental_*` 4 表；读穿不落库：五档 / 分钟 / 多周期 / 历史 / 指标 | R |
+| `/api/v1/xtick/*`（兼容保留） | 历史表只读并标 stale；第三方读穿不落库且可能 unavailable；`kline-local` 实际读持续维护的 `market_daily_kline` | R |
 | realtime / aspd HTTP / finnhub / qieman / iwencai / web-quote | 多数 **不落库** | — |
 
 ### 3.2 dashboard / health
@@ -194,7 +194,7 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 | APScheduler 业务 cron | 老表 `cron_tasks` / `cron_logs` | `cron/scheduler.py` ← `app/main.py` |
 | ops incremental / quality | `ops_jobs` / `ops_job_steps` / `ops_job_logs`；quality 写 `ops_quality_*` | `_register_ops_cron` 15:10 / 16:40 / 22:10 / 23:30 |
 
-**XTick cron（2026-08-23，id 43–50，8 个内置任务）**：`xtick_minute1m`(47，1m 落库) / `xtick_amount`(49，15:40 成交统计) / `xtick_fundamental`(50，周日 09:00 回看近 7 天) 启用；`news`(43) / `limitboard`(44) 已启用但无权限（NO_PERM，留待升级）；`emotion`(45) / `auction`(46) / `moneyflow`(48) 无权限停用。**注意：启用/停用必须改 `cron/cron_store.py` 的 `BUILTIN_CRON_TASKS` 默认值持久化**——PATCH API 的改动会在服务启动时被 `_ensure_builtin_cron_tasks` 重置。
+**XTick cron（id 43–50）**：2026-09-04 起全部停用；`BUILTIN_CRON_TASKS` 默认、生产 `cron_tasks` 和 `fin-data-xtick-stop-guard` 保持一致。禁止通过 PATCH 或脚本恢复。
 
 系统 live crontab（2026-08-20 备份）：7 条交易时段 `crawl_*.py` 已注释；仍可能启用 kline 22:30/22:40。以 `crontab -l` 为准，repo `cron/fin_data_crontab.txt` 可能漂移。
 
@@ -355,7 +355,7 @@ cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文
 ├─────────────────────────────────────────────────────────┤
 │                  实时数据（多数不落库）                     │
 │  腾讯行情 / 海通选股 / 贵金属 / 金十 MCP / ASPD HTTP       │
-│  XTick（白银档）：五档/分钟/多周期/历史/指标 读穿           │
+│  XTick 兼容路由：第三方失败时结构化降级，不作内部依赖       │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -371,7 +371,7 @@ cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文
 
 **实时型**：外部 API → `realtime_*.py` / MCP，**不写** 88 表（health_probe 只 GET）。
 
-**XTick 补充源（2026-08-23）**：`clients/xtick_client.py`（异步 httpx + `request_interval` 限速）→ `crawl/crawl_xtick.py` 多任务采集（`minute1m` 1m 分钟K / `amount` 成交统计 / `shareholdercount` / `topholder` / `topflowholder` / `sharecapital` 股东面）→ 5 张新表（`market_amount_stat` + `fundamental_*` 4 张）；读穿类端点（五档 / 分钟 / 多周期 / 历史 / 指标）直连上游不落库。composite 聚合增强：`stock-dossier.shareholders`（XTick 股东面）、`market-dossier.breadth`（成交统计）、`hk-stock-dossier.quote_5d`（Tushare 限频时 XTick 兜底）。
+**XTick 历史链（2026-09-04 退役）**：采集链已硬停；5 张新增表及 `market_minute_kline` 只保留历史记录。兼容读穿端点不落库、失败结构化降级；所有内部日线依赖改读 `market_daily_kline`，分钟线无替代时返回 unavailable。
 
 **策略 / 情绪 / 龙头**：策略读多源 API 结果；情绪写 `flow_sentiment`（及开关控制的 `sentiment_cache`）；龙头只写老 `industry_*`。
 
@@ -384,7 +384,7 @@ cleanup 把 7 张 `cz_strategy_*_bak_20260820` 按 54 张清单 DROP（备份文
 ## 7. 安全与凭证（摘要）
 
 - 管理写操作：`FIN_DATA_ADMIN_PASSWORD` + `X-Admin-Password`（cron CRUD/执行/日志、paper-trade 写）。
-- 第三方：`JIN10_MCP_TOKEN`、`XTICK_TOKEN` / `XTICK_BASE_URL`（XTick 白银档，默认 `http://api.xtick.top`）等只从 env 读。
+- 第三方：`JIN10_MCP_TOKEN` 等只从 env 读；退役的 `XTICK_TOKEN` / `XTICK_BASE_URL` 仅供兼容读穿，不是部署必需项。
 - 文档与日志中的 DB 密码一律 `***`。
 
 ---

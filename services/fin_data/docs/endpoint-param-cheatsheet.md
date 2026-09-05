@@ -137,10 +137,10 @@ NAV Δ ≈ Σ(top10 个股权重% × 个股当日涨跌幅%) / 100
 curl -s http://localhost:8000/openapi.json | jq '.paths["/api/v1/realtime/quotes"].get.parameters'
 
 # 2. 看 SKILL.md（一线干活规范）
-cat /root/workspace/skills/fin-data-realtime-quotes/SKILL.md
+cat services/myfund/skills/fin-data-realtime-quotes/SKILL.md
 
 # 3. 看路由源码（终极真相）
-grep -rn "/realtime/quotes" /root/workspace/ai-agent-platform/services/fin_data/*.py
+rg -n "/realtime/quotes" services/fin_data/*.py
 ```
 
 ---
@@ -243,19 +243,22 @@ grep -rn "/realtime/quotes" /root/workspace/ai-agent-platform/services/fin_data/
 
 ---
 
-### XTick 补充源（/api/v1/xtick，2026-08-23 新增）
+### XTick 退役兼容路由（/api/v1/xtick，2026-09-04 停采）
+
+这些路径不能视为当前可用源：停更表返回 `data_as_of/stale`，第三方读穿失败返回结构化 503；日线优先使用 `market_daily_kline`。
 
 | 端点 | 主参数 | 备注 |
 |---|---|---|
-| `GET /api/v1/xtick/deep` | `symbol` | 实时五档读穿，5 秒缓存，不落库；`symbol` 支持 `000001`/`600000.SH`/`sh600000`/`hk00700` |
-| `GET /api/v1/xtick/quote` | `symbol` | 实时日K快照，不落库 |
-| `GET /api/v1/xtick/kline-1m` | `symbol`, `date`, `limit` | 落库读 `market_minute_kline`（2026-08-23 起增量） |
-| `GET /api/v1/xtick/amount` | `date`（可选） | 落库读 `market_amount_stat`，缺省取最新一天 |
-| `GET /api/v1/xtick/fundamental` | `symbol`, `limit` | 股东户数/十大股东/十大流通股东/股本 |
-| `GET /api/v1/xtick/minute-rt` | `symbol`, `fq` | 实时分钟K，5 秒缓存，不落库 |
-| `GET /api/v1/xtick/kline-market` | `symbol`, `period`, `fq`, `start_date`, `end_date` | 多周期K读穿，历史窗口 ≤31 天 |
-| `GET /api/v1/xtick/history` | `symbol`, `trade_date` | 五档历史按日读穿，单股/日可达数千条，勿批量落库 |
-| `GET /api/v1/xtick/indicator` | `symbol`, `name`, 透传 `fq`/`period`/`startDate`/`endDate`/`inReal`/`scale`/`round`/`optIn*` | 50+ 技术指标（服务端计算） |
+| `GET /api/v1/xtick/deep` | `symbol` | 第三方五档兼容；可能 unavailable |
+| `GET /api/v1/xtick/quote` | `symbol` | 第三方日K快照兼容；可能 unavailable |
+| `GET /api/v1/xtick/kline-1m` | `symbol`, `date`, `limit` | 停更 1m 历史，9 月 4 日可能部分 |
+| `GET /api/v1/xtick/kline-local` | `symbol`, `period`, 日期范围 | 持续维护的本地 `market_daily_kline`（兼容路径） |
+| `GET /api/v1/xtick/amount` | `date`（可选） | 停更成交统计历史 |
+| `GET /api/v1/xtick/fundamental` | `symbol`, `limit` | 停更股东/股本历史 |
+| `GET /api/v1/xtick/minute-rt` | `symbol`, `fq` | 第三方分钟兼容；可能 unavailable |
+| `GET /api/v1/xtick/kline-market` | `symbol`, `period`, `fq`, 日期范围 | 第三方多周期兼容；可能 unavailable |
+| `GET /api/v1/xtick/history` | `symbol`, `trade_date` | 第三方五档历史兼容；可能 unavailable |
+| `GET /api/v1/xtick/indicator` | `symbol`, `name`, 指标参数 | 第三方指标兼容；可能 unavailable |
 
 ---
 

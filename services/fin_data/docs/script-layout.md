@@ -47,7 +47,7 @@ scripts/<category>/<verb>_<dataset>[_<market>][_<source>][_<scope>].<ext>
 scripts/<category>/<verb>_<layer>_<dataset>[_<market>][_<source>][_<scope>].<ext>
 ```
 
-- 全部使用小写 `snake_case`；市场使用 `a`、`hk`、`us`，数据源使用稳定名（如 `tushare`、`yahoo`、`google`、`xtick`）。
+- 全部使用小写 `snake_case`；市场使用 `a`、`hk`、`us`，数据源使用稳定名（如 `tushare`、`yahoo`、`google`；`xtick` 仅历史文件保留）。
 - `<layer>` 需要消除歧义时必须出现：canonical 使用 `core` 或 `market`，缓存/fallback 使用 `mirror`，旧表来源使用 `from_legacy`。
 - `phase1/phase2/phase3` 只可出现在过渡说明中，不作为长期业务文件名。DDL 使用 `YYYYMMDD` 或正式 migration id 表示执行顺序。
 - 日期只用于固定事故范围的 repair 或版本化 apply；日常 sync/backfill 不把“今天”“最近一年”写进文件名，范围由参数表达。
@@ -113,7 +113,7 @@ Owner: team/contact
 | `scripts/apply_macro_dashboard.py` | `scripts/apply/apply_20260822_macro_dashboard_schema.py` | apply | 否 | 纯 schema runner |
 | `scripts/apply_phase2.py` | `scripts/apply/apply_fundamental_flow_schema.py`<br>`scripts/backfills/backfill_core_industry_classification.py` | apply + backfills | 是 | 当前同时建 schema/表并填充行业分类，必须拆分 |
 | `scripts/apply_realtime_quote_cache.py` | `scripts/apply/apply_20260822_realtime_quote_cache_schema.py` | apply | 否 | 纯 schema runner；cache 不能暗示 canonical |
-| `scripts/apply_xtick_high_freq.py` | `scripts/apply/apply_20260823_xtick_high_frequency_schema.py` | apply | 否 | 版本化 XTick DDL |
+| `scripts/apply_xtick_high_freq.py` | `scripts/apply/apply_20260823_xtick_high_frequency_schema.py` | apply | 否 | 退役源的历史 DDL，不执行采集 |
 | `scripts/archive_bak_20260819.py` | `scripts/repair/repair_legacy_backup_tables_20260819.py` | repair | 是 | 会建副本、复制数据并 RENAME TABLE，不是普通归档工具 |
 | `scripts/backfill_bond_credit.py` | `scripts/backfills/backfill_bond_credit_history.py` | backfills | 否 | 一次性历史窗口；迁移前补 dry-run/checkpoint/审批 |
 | `scripts/backfill_bond_curve.py` | `scripts/backfills/backfill_bond_curve_history.py` | backfills | 否 | 一次性债券曲线/ETF 历史回填 |
@@ -148,8 +148,8 @@ Owner: team/contact
 | `scripts/query_yp_topic.py` | `scripts/query/query_yp_topic.py` | query | 否 | 数据库只读查询 |
 | `scripts/red_k_pick.py` | `scripts/query/export_red_k_pick.py` | query/export | 是 | 读库后写 JSON，且在应用 cron 注册表中有活跃调用方 |
 | `scripts/retry_us_daily_yahoo.py` | `scripts/repair/repair_mirror_us_daily_yahoo_gaps.py` | repair | 是 | 当前每 30 分钟运行且重复下载一年；应最终并入 US sync adapter 的 repair queue |
-| `scripts/run_xtick_backfill_once.sh` | `scripts/backfills/backfill_xtick_minute_kline_20260821.sh` | backfills | 是 | 固定日期的 minute kline 回填；包装器还隐含环境、直连核验和调用路径 |
-| `scripts/run_xtick_fundamental_backfill.sh` | `scripts/backfills/backfill_xtick_fundamentals_history.sh` | backfills | 是 | 近 365 天基本面回填包装器；需确认窗口、checkpoint、审批和调用方更新 |
+| `scripts/run_xtick_backfill_once.sh` | — | retired | 否 | 2026-09-04 起禁止执行，保留审计 |
+| `scripts/run_xtick_fundamental_backfill.sh` | — | retired | 否 | 2026-09-04 起禁止执行，保留审计 |
 | `scripts/sync_to_db.py` | `scripts/backfills/backfill_text_news_flash_from_json.py` | backfills | 否 | 文件 replay 到数据库，不是日常 sync；名称需显式 target dataset |
 | `scripts/wait_health.sh` | `scripts/query/check_fin_data_health.sh` | query/check | 是 | 只读 readiness probe，但 `deploy.sh`/systemd `ExecStartPost` 直接引用旧路径 |
 

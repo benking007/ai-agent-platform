@@ -868,7 +868,7 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | `tushare_a_stock_basic` 完整列 | 已据归档 dump `CREATE TABLE` 补全（`phase*.sql` / `core/db.py` 无建表） |
 | `tushare_trade_cal` 完整列 | 同上 |
 | `core_trade_calendar` 日常增量写 | **读优先，仅 Phase1 迁入** |
-| 11 张前缀空表 | **当前无写入路径**（`flow_block_trade` / `flow_hsgt_flow` / `flow_margin` / `flow_sector_daily` / `flow_institutional_holdings` / `flow_macro_indicator` / `fundamental_corporate_governance` / `fundamental_earnings_forecast` / `fundamental_financial_statement` / `text_onepage_cache` / `text_strategy_signal`）。`flow_money_flow` 已由 XTick `xtick_moneyflow` 写入，见 §A.4 / §K |
+| 11 张前缀空表 | **当前无写入路径**（`flow_block_trade` / `flow_hsgt_flow` / `flow_margin` / `flow_sector_daily` / `flow_institutional_holdings` / `flow_macro_indicator` / `fundamental_corporate_governance` / `fundamental_earnings_forecast` / `fundamental_financial_statement` / `text_onepage_cache` / `text_strategy_signal`）。`flow_money_flow` 的历史 XTick 写入任务也已停，见 §A.4 / §K |
 | 7 张 `cz_strategy_*_bak` 恢复 | 已补 restore 说明（§C） |
 
 **不在 88 表、勿写入典**：`fundamental_consensus_estimate_history`（见 §E.1）；`tushare_sync_progress`；原名 `cz_strategy_*`；已 DROP 的 54 张退役表。
@@ -1042,9 +1042,9 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 
 ---
 
-# K. XTick 高频补充源（2026-08-23）
+# K. XTick 历史表（2026-08-23 接入，2026-09-04 停采）
 
-5 张新表 + 复用 `flow_money_flow`。采集入口 `crawl/crawl_xtick.py`，客户端 `clients/xtick_client.py`。DDL：`migrations/20260823_xtick_high_freq.sql`。
+5 张新表 + 复用 `flow_money_flow`。所有相关 cron 均为 `enabled=0`，采集脚本硬停；以下调度仅记录历史配置。DDL：`migrations/20260823_xtick_high_freq.sql`。
 
 | 表 | 用途 | cron（默认 enabled=0） |
 |---|---|---|
@@ -1055,17 +1055,17 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | `text_news_multi_source` | 多源新闻 | `xtick_news` `*/10 9-15 * * 0-4` |
 | `flow_money_flow`（复用） | 个股资金流 | `xtick_moneyflow` `40 15 * * 0-4` |
 
-字段细节见 §A.2 / §A.4 / §A.5 对应条目。不回填历史，从接入日起增量积累。
+字段细节见 §A.2 / §A.4 / §A.5 对应条目。数据不再更新；`market_minute_kline` 的 2026-09-04 数据可能不完整。
 
 **2026-08-23 晚间追加**（白银档对齐后新增 5 表）：
 
 | 表 | 用途 | cron |
 |---|---|---|
-| `market_amount_stat` | 全市场成交额/涨跌家数（/doc/order/amount） | `xtick_amount` `40 15 * * 0-4`（已启用） |
-| `fundamental_shareholder_count` | 股东户数（/doc/holdernum） | `xtick_fundamental` `0 9 * * 0`（已启用，周度） |
+| `market_amount_stat` | 全市场成交额/涨跌家数（/doc/order/amount） | `xtick_amount`（已停） |
+| `fundamental_shareholder_count` | 股东户数（/doc/holdernum） | `xtick_fundamental`（已停） |
 | `fundamental_top_holder` | 十大股东（/doc/topholder） | 同上 |
 | `fundamental_top_flow_holder` | 十大流通股东（/doc/topflowholder） | 同上 |
 | `fundamental_share_capital` | 股本表（/doc/capital） | 同上 |
 
 DDL：`migrations/20260823_xtick_amount_stat.sql`、`migrations/20260823_xtick_fundamental.sql`。
-接入背景：白银档无 hot/*（新闻/涨跌停/情绪/资金流/竞价）与 core 分笔权限；可用的行情+盯盘+财务组中，1m K 与五档实时（读穿端点 /api/v1/xtick/deep，不落库）已接，本批补财务四表与成交统计。
+历史接入背景：当时计划以部分行情/财务接口补齐分钟与股东数据。当前不再把 XTick 列为可用源；兼容读穿端点失败时返回结构化 503。

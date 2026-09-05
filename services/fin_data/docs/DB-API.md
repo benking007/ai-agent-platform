@@ -740,27 +740,29 @@ GET /api/v1/sources/industry_leaders/latest?limit=5
 
 ---
 
-## 九、XTick 补充源 API（/api/v1/xtick）🆕
+## 九、XTick 退役兼容 API（/api/v1/xtick）
 
-XTick（http://api.xtick.top，**白银档**；token 存 `.env` `XTICK_TOKEN` / `XTICK_BASE_URL`）补充源端点，由 `routes/xtick_routes.py` 暴露，前缀 `/api/v1/xtick`。分两类：
+XTick 采集自 2026-09-04 起停用。路由不删除，但不再作为推荐数据源或内部兜底：
 
-- **读穿不落库**（直连 XTick，盯盘场景）：`deep` / `quote` / `minute-rt` / `kline-market` / `history` / `indicator`；
-- **落库查询**（只读 MySQL，数据由 `crawl/crawl_xtick.py` 写入）：`kline-1m` / `amount` / `fundamental`。
+- **第三方读穿兼容**：`deep` / `quote` / `minute-rt` / `kline-market` / `history` / `indicator`；可用时透传，缺权限/失败时快速返回 503 与 `available=false`、`reason`、`data_as_of`，不落库；
+- **停更表查询**：`kline-1m` / `amount` / `fundamental` 返回历史记录，并带 `collection_stopped_on=2026-09-04`、`data_as_of`、`stale=true`；
+- **持续维护的本地日线**：`kline-local` 实际读取 `market_daily_kline`，路径仅为旧调用方兼容，不依赖 XTick。
 
 **symbol 归一**：支持 `000001` / `600000.SH` / `sh600000` / `00700.HK` / `hk00700` / `000001.SH`（指数）等写法；XTick type 映射：1=A 股、2=指数、3=港股、4=ETF、5=可转债（5 位裸码 → 港股，6 位裸码 → A 股；指数请显式带 `sh` 前缀）。
 
 | 端点 | 参数 | 说明 |
 |---|---|---|
-| `GET /api/v1/xtick/deep` | `symbol` | 实时五档盘口（`/doc/order/deep`），不落库，带 5 秒缓存，只返回最新一条快照 |
-| `GET /api/v1/xtick/quote` | `symbol` | 实时日K快照（`/doc/order/day`），不落库 |
-| `GET /api/v1/xtick/kline-1m` | `symbol`, `date`(YYYY-MM-DD), `limit`(默认500, ≤4000) | 查询落库 1m 分钟K（`market_minute_kline`）；仅覆盖 2026-08-23 接入日起增量积累 |
-| `GET /api/v1/xtick/amount` | `date`(可选；缺省取库中最新一天) | 全市场成交统计（`market_amount_stat`，单日单行） |
-| `GET /api/v1/xtick/fundamental` | `symbol`, `limit`(默认8, ≤40) | 股东面：股东户数 / 十大股东 / 十大流通股东 / 股本（周度增量） |
-| `GET /api/v1/xtick/minute-rt` | `symbol`, `fq`(1不复权 2前复权) | 实时分钟K（`/doc/order/minute`），当日全部分钟，带 5 秒缓存，不落库 |
-| `GET /api/v1/xtick/kline-market` | `symbol`, `period`(1m/5m/15m/30m/1h/1d/1w/1mon/1q/1y), `fq`, `start_date`, `end_date` | 多周期K线（`/doc/kline/market`），读穿不落库；历史窗口 ≤31 天（盘中调用可能受限） |
-| `GET /api/v1/xtick/history` | `symbol`, `trade_date`(YYYY-MM-DD) | 五档历史按日（`/doc/order/history`），读穿不落库；单股/日可达数千条，**勿批量落库** |
-| `GET /api/v1/xtick/indicator` | `symbol`, `name`(如 macd/rsi/ema/bbands/sma…), 通用参数 `fq`/`period`/`startDate`/`endDate`/`inReal`/`scale`/`round` + `optIn*` 透传 | 50+ 技术指标（XTick 服务端计算，`/doc/{name}`），读穿不落库，参数透传 |
+| `GET /api/v1/xtick/deep` | `symbol` | 第三方五档兼容；失败结构化 503 |
+| `GET /api/v1/xtick/quote` | `symbol` | 第三方日K快照兼容；失败结构化 503 |
+| `GET /api/v1/xtick/kline-1m` | `symbol`, `date`, `limit` | 已停更 1m 历史；9 月 4 日可能部分 |
+| `GET /api/v1/xtick/kline-local` | `symbol`, `period`, 日期范围, `limit` | `market_daily_kline` 本地日线；持续维护，兼容路径 |
+| `GET /api/v1/xtick/amount` | `date`(可选) | 已停更市场成交统计历史 |
+| `GET /api/v1/xtick/fundamental` | `symbol`, `limit` | 已停更股东/股本历史 |
+| `GET /api/v1/xtick/minute-rt` | `symbol`, `fq` | 第三方实时分钟兼容；失败结构化 503 |
+| `GET /api/v1/xtick/kline-market` | `symbol`, `period`, 日期范围 | 第三方多周期兼容；失败结构化 503 |
+| `GET /api/v1/xtick/history` | `symbol`, `trade_date` | 第三方五档历史兼容；失败结构化 503 |
+| `GET /api/v1/xtick/indicator` | `symbol`, `name`, 指标参数 | 第三方服务端指标兼容；失败结构化 503 |
 
 **权限矩阵（白银档）**：可用 `stockinfo` / `calendar`（限 2026-07-23 后）/ `kline-minute` / `kline-market` / `holdernum` / `gaap` / `topholder` / `topflowholder` / `capital` / `order-day` / `order-minute` / `order-deep` / `order-history` / `order-amount` / `order-fqkline` / 全部技术指标；**NO_PERM**：`core/*`、`hot/*`（含 news/board/dayupdate）、`quant/*`。
 
-**聚合层引用**：composite `stock-dossier.shareholders` ← `/xtick/fundamental`；`market-dossier.breadth` ← `/xtick/amount`；`hk-stock-dossier.quote_5d` 在 Tushare 限频时兜底 `/xtick/kline-market`。
+**聚合层引用**：`stock-dossier.shareholders` 与 `market-dossier.breadth` 只读停更表并传播 stale 元数据；`hk-stock-dossier.quote_5d` 已切本地 `market_daily_kline`，不再调用第三方读穿。

@@ -7,7 +7,7 @@ fin-data 是一个面向 AI Agent 与 Web 工作台的金融数据聚合、存�
 - 定时任务：APScheduler（进程内，`cron/cron_store.py` 管理 `cron_tasks` 表）+ 系统 crontab（`cron/fin_data_crontab.txt`）
 - 部署：`deploy.sh`（前台 PID / systemd 双模式）
 
-**XTick 补充数据源（2026-08 接入，白银档）**：在 Tushare/腾讯/ASPD 之外引入 XTick 行情源，补齐分钟级与股东/股本数据。能力边界如实标注：白银档**无 `hot/*`（新闻/涨跌停/情绪/资金流/竞价）与 `core` 分笔权限**，可用「行情 + 盯盘 + 财务」组。已接入：1m 分钟K 落库（`market_minute_kline`，约 141.8 万行）、五档实时读穿（`/api/v1/xtick/deep`，不落库）、成交统计（`market_amount_stat`）、股东数+十大股东+十大流通+股本 4 表（周度增量）、9 个 `/api/v1/xtick/*` 端点、50+ 服务端计算指标。详见 §5.1 / §5.2。
+**XTick 已退役（2026-09-04）**：8 个采集任务全部 `enabled=0`，采集代码硬停并有运行时 guard；不会再补采或回填。`market_minute_kline`（9 月 4 日部分）、`market_amount_stat`（截至 9 月 4 日）、`fundamental_*`（各表最后公开日为 8 月 21–22 日）等旧数据仅作历史快照，API 返回 `data_as_of` / `stale` / 停采说明。`/api/v1/xtick/*` 路由为兼容保留；第三方实时读穿失败时返回结构化 503，不再作为内部兜底或推荐数据源。日线消费方已切 `market_daily_kline`，分钟线无替代源时明确降级。
 
 ## 1. 架构定位
 
@@ -73,7 +73,7 @@ python3 -m venv .venv
 
 # 3. 配置环境变量
 cp .env.example .env
-vi .env          # 填写 FIN_DATA_ADMIN_PASSWORD / JIN10_MCP_TOKEN / XTICK_TOKEN 等（非 DB 键）
+vi .env          # 填写 FIN_DATA_ADMIN_PASSWORD / JIN10_MCP_TOKEN 等（非 DB 键）
 # 生产 DB 凭据不在 .env：在 /etc/fin-data-prod.env（root-only，systemd 注入）。
 # 本地开发可用 SQLite（DB_TYPE=sqlite）或本机测试库，见 docs/DEPLOY.md §2.3。
 
@@ -135,20 +135,20 @@ sudo journalctl -u fin-data -f
 
 进程内另有 APScheduler（`cron/cron_store.py` + `cron/scheduler.py`），通过 `/api/v1/cron/*` 管理动态任务（含 `data_mirror` 每日盘后增量、`industry_leaders` 每日归集等）。任务定义持久化于 `cron_tasks` 表。
 
-**XTick 系列（2026-08-23 注册，id 43–50）**：
+**XTick 系列（2026-08-23 注册，2026-09-04 全部停用）**：
 
 | id | source_id | 调度 | 状态 |
 |----|-----------|------|------|
-| 43 | `xtick_news` | `*/10 9-15 * * 0-4`（多源新闻） | 启用 |
-| 44 | `xtick_limitboard` | `*/5 9-11,13-14 * * 0-4`（涨跌停/炸板） | 启用 |
-| 45 | `xtick_emotion` | `*/5 9-11,13-14 * * 0-4`（打板情绪） | 停用（白银档无权限） |
-| 46 | `xtick_auction` | `26 9 * * 0-4`（集合竞价） | 停用（白银档无权限） |
-| 47 | `xtick_minute1m` | `40 15 * * 0-4`（1m K 落库） | **启用** |
-| 48 | `xtick_moneyflow` | `40 15 * * 0-4`（个股资金流） | 停用（白银档无权限） |
-| 49 | `xtick_amount` | `40 15 * * 0-4`（成交统计） | **启用** |
-| 50 | `xtick_fundamental` | `0 9 * * 0`（股东数/十大股东/十大流通/股本，周度） | **启用** |
+| 43 | `xtick_news` | `*/10 9-15 * * 0-4`（历史配置） | 停用 |
+| 44 | `xtick_limitboard` | `*/5 9-11,13-14 * * 0-4`（历史配置） | 停用 |
+| 45 | `xtick_emotion` | `*/5 9-11,13-14 * * 0-4`（历史配置） | 停用 |
+| 46 | `xtick_auction` | `26 9 * * 0-4`（历史配置） | 停用 |
+| 47 | `xtick_minute1m` | `40 15 * * 0-4`（历史配置） | 停用 |
+| 48 | `xtick_moneyflow` | `40 15 * * 0-4`（历史配置） | 停用 |
+| 49 | `xtick_amount` | `40 15 * * 0-4`（历史配置） | 停用 |
+| 50 | `xtick_fundamental` | `0 9 * * 0`（历史配置） | 停用 |
 
-> 备注：45/46/48 因白银档无 `hot/*` 与 `core` 权限停用；47/49/50 为当前有效数据链路（1m K / 成交统计 / 股东股本周增量）。
+> 备注：代码默认值、生产库和 guard 三层均为停用；不得通过 PATCH 或手工脚本恢复采集。
 
 ### 4.4 日志位置
 
@@ -177,17 +177,16 @@ sudo journalctl -u fin-data -f
 | `industry_leaders` | 行业龙头股池 | SQLite/MySQL |
 | `jin10` | 金十数据（MCP，实时） | 无持久化 |
 | `tushare_finance` | Tushare 金融数据库 | 实时 API |
-| `xtick` | XTick 补充源（白银档：1m K / 五档 / 成交统计 / 股东股本） | MySQL/SQLite |
+| `xtick` | 已退役；仅保留历史表与兼容查询路由 | MySQL/SQLite 历史快照 |
 
-数据源客户端（`clients/`）另含：Tushare（`tushare_handler.py` / `tushare_client_pool.py`）、Yahoo/Google 网页行情（`web_quote_yf.py` / `web_quote_google.py` / `yahoo_finance_client.py`）、宏观与海外（`fred_client.py` / `cboe_pcr_client.py` / `spy_holdings_client.py`）、金十（`jin10_handler.py`）、ASPD A股直连（`aspd_em_client.py` / `aspd_ths_client.py` / `aspd_cninfo_client.py` / `aspd_mootdx_client.py` 等）、**XTick**（`xtick_client.py`，token 取环境变量 `XTICK_TOKEN`）。
+数据源客户端（`clients/`）另含：Tushare（`tushare_handler.py` / `tushare_client_pool.py`）、Yahoo/Google 网页行情（`web_quote_yf.py` / `web_quote_google.py` / `yahoo_finance_client.py`）、宏观与海外（`fred_client.py` / `cboe_pcr_client.py` / `spy_holdings_client.py`）、金十（`jin10_handler.py`）、ASPD A股直连（`aspd_em_client.py` / `aspd_ths_client.py` / `aspd_cninfo_client.py` 等）。`xtick_client.py` 仅为未删除的兼容实现，不列入可用数据源。
 
-#### XTick 补充源（白银档，2026-08-23 接入）
+#### XTick 退役兼容面（2026-08-23 接入，2026-09-04 停采）
 
-- **定位**：Tushare 限频 / ASPD 无分钟级的补充源；采集入口 `crawl/crawl_xtick.py`，实时读穿端点 `routes/xtick_routes.py`（前缀 `/api/v1/xtick`，共 **9 个端点**）。
-- **权限边界（如实标注）**：白银档**无** `hot/*`（新闻/涨跌停/情绪/资金流/竞价）与 `core` 分笔权限；可用「行情 + 盯盘 + 财务」组。因此 hot 系任务（news/limitboard/emotion/auction/moneyflow）在 `cron_tasks` 中**默认停用或降级**，核心启用的是 1m K / 成交统计 / 股东股本。
-- **已落库表**：`market_minute_kline`（1m K，约 141.8 万行）、`market_amount_stat`（全市场成交额/涨跌家数）、`fundamental_shareholder_count` / `fundamental_top_holder` / `fundamental_top_flow_holder` / `fundamental_share_capital`（股东户数/十大股东/十大流通/股本 4 表，周度增量）。DDL 见 `migrations/20260823_xtick_*.sql`。
-- **实时读穿（不落库）**：`/api/v1/xtick/deep` 五档盘口（5s TTL 缓存）、`/api/v1/xtick/quote`、`/minute-rt`、`/kline-market`、`/history`、`/indicator`（50+ 服务端计算指标，如 macd/rsi/ema/bbands/sma，参数透传）。
-- **symbol 归一**：支持 `000001` / `600000.SH` / `hk00700` / `00700.HK` / `sh000001` 等常见写法；XTick type：1=A股 2=指数 3=港股 4=ETF 5=可转债。
+- **采集**：`crawl/crawl_xtick.py` 已硬停，8 个 `cron_tasks` 均为 `enabled=0`，不允许手工补跑。
+- **历史表**：`market_minute_kline` / `market_amount_stat` / `fundamental_*` 等保留，不删除；读响应显式标注停采日期与数据截至日。
+- **兼容路由**：`/api/v1/xtick/kline-1m|amount|fundamental` 只读旧数据；`kline-local` 实际读取持续维护的 `market_daily_kline`。`deep|quote|minute-rt|kline-market|history|indicator` 仍可能直连第三方，但不作为内部依赖；失败快速返回结构化 503。
+- **替代/降级**：A 股、港股与 ETF 日线/52 周高低使用 `market_daily_kline`；实时价使用 `/api/v1/realtime/quotes`；分钟 K 暂无非 XTick 替代源，返回 `available=false`。
 
 ### 5.2 API 端点分类
 
@@ -207,9 +206,9 @@ sudo journalctl -u fin-data -f
 | 策略 | `/api/v1/strategies/*` | 机构共识、情绪强度、共振等 |
 | 策略 | `/api/v1/industry-leaders/*` | 行业龙头池 CRUD、归集、回测、导出 |
 | 决策 | `/api/v1/decision` | 投资决策模型 |
-| 行情 | `/api/v1/xtick/*` | XTick 补充源：deep/quote/kline-1m/amount/fundamental/minute-rt/kline-market/history/indicator 9 端点 |
+| 行情兼容 | `/api/v1/xtick/*` | 已退役数据的历史查询与第三方读穿兼容；不是推荐数据源 |
 | 综述 | `/api/v1/composite/*` | dossier 家族：stock/fund/hk/us/market/industry/gold/commodity 等 |
-| 综述 | 聚合层增强（2026-08） | `stock-dossier` 增 shareholders（股东户数/十大股东/十大流通/股本，读 `xtick/fundamental`）；`market-dossier` 增 breadth（全市场成交额/涨跌家数，读 `xtick/amount`）；`hk quote_5d` 增 XTick `kline-market` 兜底（Tushare `hk_daily` 限频时自动降级） |
+| 综述 | XTick 善后（2026-09） | `shareholders` / `breadth` 仅返回带 `data_as_of`、`stale=true` 的历史快照；港股 `quote_5d` 改读本地 `market_daily_kline` |
 | 综述 | `/api/v1/composite/onepage` | 个股投研 OnePage（五维评分 + 直连 LLM 解读） |
 | 模拟交易 | `/api/v1/paper-trade/*` | 持仓、成交、快照、信号 |
 | 回测 | `/api/v1/us-backtest/*` | 美股牛熊回测 |
@@ -249,7 +248,7 @@ Agent 通过 HTTP 调用 fin-data 的 API（本机 `localhost:8000` 免 token）
 
 ## 8. 安全与排除
 
-- `.env` **不入库**（`.gitignore` 已排除），API 键（`FIN_DATA_ADMIN_PASSWORD`、`JIN10_MCP_TOKEN`、`XTICK_TOKEN` 等）只从环境变量读取。
+- `.env` **不入库**（`.gitignore` 已排除），在用 API 键（`FIN_DATA_ADMIN_PASSWORD`、`JIN10_MCP_TOKEN` 等）只从环境变量读取；退役的 `XTICK_TOKEN` 不再是必需配置。
 - **生产 DB 凭据**（`DB_*`）2026-09-01 起已移出 `.env`，在 `/etc/fin-data-prod.env`（chmod 600，root-only，systemd 注入）；服务账号 `findata@%` 最小权限（无 DROP/ALTER/TRUNCATE）。`core/db_config.py` import 期硬闸拦截裸跑连生产。详见 `docs/DEPLOY.md` §2.3 / §六、`docs/ARCHITECTURE.md` §2.4。
 - `data/*.db`、`data/` 下缓存/归档、`logs/`、`reports/` 等运行时产物**不入库**。
 - **Token 鉴权**：外网访问需 `X-Fin-Data-Token` / cookie / `?token=` 之一；本机 `localhost` 请求免 token。token 存于 `~/.fin-data/token`（可经 `FIN_DATA_TOKEN_FILE` 覆盖）。

@@ -4,17 +4,17 @@
 
 ## 〇、XTick 补充表（2026-08-23，MySQL 前缀域）
 
-XTick（http://api.xtick.top，白银档）补充源新增 5 张表（DDL：`migrations/20260823_xtick_*.sql`，幂等；查询走 `/api/v1/xtick/*`）。表数口径：88 基线 → **90+**（本轮 +5）。这 5 张表属 MySQL 前缀域新表，**不在**本文件（旧 SQLite 平铺表）结构范围内，字段与来源以 [`DATA_DICTIONARY.md`](./DATA_DICTIONARY.md) 为准：
+XTick 曾新增 5 张表（DDL：`migrations/20260823_xtick_*.sql`）；2026-09-04 起采集全部停用，表只保留历史快照，查询必须结合 `data_as_of` / `stale`。表数口径与物理结构不因停采删除：
 
 | 表 | 语义 | 采集任务 |
 |---|---|---|
-| `market_amount_stat` | 全市场成交统计（单日单行） | `xtick_amount`（交易日 15:40） |
-| `fundamental_shareholder_count` | 股东户数 | `xtick_fundamental`（周日 09:00，回看近 7 天） |
+| `market_amount_stat` | 全市场成交统计（单日单行） | 历史任务 `xtick_amount`（已停） |
+| `fundamental_shareholder_count` | 股东户数 | 历史任务 `xtick_fundamental`（已停） |
 | `fundamental_top_holder` | 十大股东 | 同上 |
 | `fundamental_top_flow_holder` | 十大流通股东 | 同上 |
 | `fundamental_share_capital` | 股本表 | 同上 |
 
-另 1m 分钟K 表 `market_minute_kline` 此前已在（XTick 高频迁移，`xtick_minute1m` 15:40 落库）。
+另 1m 分钟K 表 `market_minute_kline` 此前已在；相关任务已停，2026-09-04 当日数据可能不完整。
 
 本说明描述 **fin_data.db** 中各张业务表的结构、语义与用途，覆盖：
 
@@ -514,10 +514,10 @@ PK：`(change_date, ts_code)`；索引 `(change_date)`、`(ts_code)`。
 源数据全部在 `/root/.claude/bgjobs/scripts/cz100/{cz100-backtest, state.db, v4, v5}/`（`state.db.inout_changes` / `state.db.rebalance_dates` 是 5.6/5.7 的源）。重新导入：
 
 ```bash
-/root/workspace/ai-agent-platform/services/fin_data/.venv/bin/python \
+services/fin_data/.venv/bin/python \
     /root/.claude/bgjobs/scripts/cz100/v5/migrate/migrate_to_fin_data.py --dry-run
 # 确认无误后：
-/root/workspace/ai-agent-platform/services/fin_data/.venv/bin/python \
+services/fin_data/.venv/bin/python \
     /root/.claude/bgjobs/scripts/cz100/v5/migrate/migrate_to_fin_data.py --apply
 ```
 
@@ -540,4 +540,3 @@ INSERT OR REPLACE 幂等。如需重置 schema，先手工 `DROP TABLE cz_strate
 pip install pytest
 python3 -m pytest tests/ -v
 ```
-

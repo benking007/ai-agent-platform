@@ -68,7 +68,7 @@ docs/ARCHITECTURE.md 已将 live crontab 标为权威，并记录了 2026-09-01 
 | 16 | crawl_eastmoney_org_trade.py | Eastmoney 机构交易/龙虎榜 | 应用内约每 25 分钟，另有 EOD 17:00 | JSON、flow_dragon_tiger/snapshot | 直接 requests.get，无统一 retry；刷新快照 | 绕过 Eastmoney client policy，需收敛 |
 | 17 | crawl_emo_mover_interpret.py、crawl_sentiment_popular.py | Eastmoney/情绪接口 | 应用内约 8 分钟、30 分钟 | text_opinion、flow_popularity、旧表 | emo 当前为骨架；popular 无数据也可能正常返回；请求均有局部 timeout | 数据有效性与“无数据/源不可用”状态必须分开 |
 | 18 | ASPD 四类 crawler | CNInfo、同花顺、Eastmoney、mootdx | 应用内研究 18:30、公告 19:00、共识 19:30、F10 20:00 工作日 | text_research_report、text_announcement、fundamental_consensus_estimate、fundamental_f10_profile | 批量、cursor JSON、原子保存、source-specific interval/retry；历史/权限不足时有跳过路径 | 具备较好的 checkpoint 雏形，但尚未统一 run/quality/DLQ |
-| 19 | crawl_xtick.py | XTick news、limitboard、emotion、auction、minute、amount、moneyflow、fundamental | news 交易时段每 10 分钟、limitboard 每 5 分钟；minute/amount 15:40；fundamental 周日 09:00；部分禁用 | market_minute_kline、market_amount_stat、fundamental 四表等 | 一个 CLI 多 task；自建 Session、重试和直连 PyMySQL；权限任务以配置启用/禁用；有进程内 SyncStats 但不落库 | 需要改为统一 source adapter 和结构化运行指标；权限不可用不能以普通失败反复重试 |
+| 19 | crawl_xtick.py | XTick 历史采集链 | 2026-09-04 起 8 任务全部停用，代码硬停 + guard | 历史表保留、不再写入 | CLI 在 DB/客户端初始化前退出 | 已退役；消费方只读历史并标 stale，禁止恢复重试 |
 | 20 | A 股市场阶段任务 crawl_a_share.py | 本地 A 股数据/计算链路 | 09:05 preview、16:30 close、20:35 evening | A-share snapshot、breadth、valuation、AI brief 等 | 多阶段、部分成功；使用 central get_connection | 应从 crawler 中拆成计算/同步步骤，纳入依赖和 SLA |
 | 21 | bond/gold/macro/fund market | 内部 bond、GLD/SLV/DXY/CFTC/SHFE、FRED/Tushare、内部 fund API | 债券 08:40/08:55/09:30；黄金 08:40/08:50/09:30；宏观 08:45/08:55；基金 08:42 | bond_*、gold_*、macro_*、fund_market_snapshot | 各自脚本/客户端，部分 HTTP 或文件；失败语义和持久化指标不统一 | 先接入统一 engine 的 auxiliary dataset，不与 equity daily 共享错误策略 |
 | 22 | fina event、HSGT、block trade、rate | Tushare dividend/repurchase/share_float、ggt、block trade、利率 | 应用内约 17:25、17:30、17:40、17:45 | fina_*、flow_hsgt_flow、flow_block_trade、rate_* | 文档标注 daily incremental/backfill/upsert；权限、日期和空数据策略分散 | 适合优先迁移到标准化 Tushare adapter |
@@ -120,7 +120,7 @@ docs/ARCHITECTURE.md 已将 live crontab 标为权威，并记录了 2026-09-01 
 | P2-3 | DDL/跨方言适配可能吞错。execute_schema 对部分 MySQL DDL 异常只 warning 并继续；这会把“schema 未达到目标状态”隐藏到后续写入阶段。 | core/db_connection.py:212-241,678-718 |
 | P2-4 | 任务命名按历史演化而不是业务动作：backfill_* 同时表示日常修复/一次性导入，apply_* 不能表达副作用，query_* 与写文件/写库边界不够显式；旧表、mirror、canonical 三套词汇共存。 | scripts/ 目录清单；scripts/backfill_daily_kline.py:1-7；scripts/merge_daily_kline_to_market.py:1-10 |
 | P2-5 | 文件 state、数据库 cron log、ops job log、XTick 内存 SyncStats 各自记录运行信息，缺少全局 run_id 和 schema 版本；数据库写入还大量按 chunk/log 单独 commit，远程 MySQL 往返成本高。 | crawl/crawl_ths_flash.py:82-123,186-240；jobs/job_manager.py:412-496；crawl/crawl_xtick.py:294-317 |
-| P2-6 | 外部源的权限失败、429、空响应、格式变化和业务无数据没有统一分类。XTick 未授权任务若配置误开会持续失败；Eastmoney 部分 crawler 直接 requests，绕过已有 client 的 interval/lock。 | cron/cron_store.py:147-163；crawl/crawl_xtick.py:1205-1303；clients/aspd_em_client.py；crawl/crawl_eastmoney_org_trade.py:35-65 |
+| P2-6 | 外部源的权限失败、429、空响应、格式变化和业务无数据没有统一分类。XTick 部分已通过退役硬停和结构化降级收口；Eastmoney 部分 crawler 仍直接 requests。 | cron/cron_store.py:147-163；crawl/crawl_xtick.py:1205-1303；clients/aspd_em_client.py；crawl/crawl_eastmoney_org_trade.py:35-65 |
 
 ## 4. 目标架构与重构原则
 
@@ -310,7 +310,7 @@ maintenance/：迁移和人工运维动作。
 | Phase 1：基础设施 | 建立 bounded DB pool、HTTP session factory、全局 source limiter、错误分类、run/step/watermark/quality schema；统一 runner；所有命令支持 --dry-run 和离线 fixture | 连接/HTTP 生命周期测试通过；错误不会被无条件转为 0；schema 不完整时 fail-fast |
 | Phase 2：A 股 pilot | 将 A daily/basic/adj 接入新 engine；按 trade date 和 instrument 建水位；实现 T-3 correction、gap repair、canonical-only 写入；旧表只读兼容 | 连续 2–4 周 shadow diff；新旧行数、主键、数值和延迟达到约定阈值；重复运行无新增重复 |
 | Phase 3：HK/US | 接入交易所 calendar、HK quota policy、US Eastern/DST、Yahoo 明确窗口和批准的 Google fallback；把 mirror 降为缓存；停止两个全量 US cron，改消费 retry queue | A/HK/US 各自达到 freshness/coverage SLO；源站降级可见；未产生越权请求或未关闭 session |
-| Phase 4：辅助数据域 | 迁移 flow/text、ASPD、ETF、fina/HSGT/rate、bond/gold/macro、XTick；权限失败、空响应和字段变更都有明确状态 | 每个数据集有 source adapter、watermark、质量检查和 dashboard 指标；不再有直接 requests/PyMySQL 入口 |
+| Phase 4：辅助数据域 | 迁移 flow/text、ASPD、ETF、fina/HSGT/rate、bond/gold/macro；XTick 已退役，不进入迁移计划；权限失败、空响应和字段变更都有明确状态 | 每个仍在用的数据集有 source adapter、watermark、质量检查和 dashboard 指标；不再有直接 requests/PyMySQL 入口 |
 | Phase 5：调度切换 | 启用独立 sync worker；移除应用内重复注册和 root 同步 cron；保留只读 health/状态查询；统一锁、coalesce、misfire 和依赖 | 观察窗口内无重复 run、无孤儿进程；root crontab 与 repo 配置一致且只保留必要运维任务 |
 | Phase 6：清理与收口 | 旧表停止写入；dual write 改 canonical + 兼容 view/outbox；清理旧脚本、旧状态文件和模糊命名；补齐操作手册 | parity 检查通过；旧入口仅 wrapper 或已删除；恢复演练和审计记录完成 |
 
