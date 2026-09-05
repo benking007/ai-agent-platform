@@ -34,6 +34,7 @@ def tearDownModule():
 from app.quotes import (  # noqa: E402
     _etf_ts_codes,
     _extrema_hl,
+    _refresh_quotes_inner,
     fetch_52w,
     is_52w_eligible,
     is_otc_fund,
@@ -120,6 +121,72 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await fetch_52w("588200", "fund"), (None, None))
         self.assertEqual(empty.await_count, 2)
         self.assertTrue(any("skip cache" in line for line in logs.output))
+
+
+class RefreshTransactionBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_network_fetches_finish_before_upsert_transaction_starts(self):
+        events = []
+        transaction_active = False
+
+        class RecordingConnection:
+            def __enter__(self):
+                nonlocal transaction_active
+                self.assert_not_active()
+                transaction_active = True
+                events.append("transaction_enter")
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                nonlocal transaction_active
+                transaction_active = False
+                events.append("transaction_exit")
+
+            @staticmethod
+            def assert_not_active():
+                if transaction_active:
+                    raise AssertionError("transaction already active")
+
+        async def fake_realtime(symbols):
+            self.assertFalse(transaction_active)
+            events.append("fetch_realtime")
+            return {symbol: {"last": 10} for symbol in symbols}
+
+        async def fake_52w(symbol, kind, *, rate_limit=False):
+            self.assertFalse(transaction_active)
+            events.append(f"fetch_52w:{symbol}")
+            return 12.0, 8.0
+
+        def fake_upsert(conn, row):
+            self.assertTrue(transaction_active)
+            events.append(f"upsert:{row['symbol']}")
+
+        items = [
+            {"id": 1, "symbol": "600000", "type": "stock", "market": "CN"},
+            {"id": 2, "symbol": "000001", "type": "stock", "market": "CN"},
+        ]
+        with (
+            patch("app.quotes.fetch_realtime_map", new=fake_realtime),
+            patch("app.quotes.fetch_52w", new=fake_52w),
+            patch("app.quotes.get_conn", return_value=RecordingConnection()),
+            patch("app.quotes.upsert_quote_row", new=fake_upsert),
+        ):
+            stats = await _refresh_quotes_inner(
+                items, with_52w=True, rate_limit_52w=True
+            )
+
+        self.assertEqual(stats, {"refreshed": 2, "failed": 0, "w52": 2})
+        self.assertEqual(
+            events,
+            [
+                "fetch_realtime",
+                "fetch_52w:600000",
+                "fetch_52w:000001",
+                "transaction_enter",
+                "upsert:600000",
+                "upsert:000001",
+                "transaction_exit",
+            ],
+        )
 
 
 if __name__ == "__main__":

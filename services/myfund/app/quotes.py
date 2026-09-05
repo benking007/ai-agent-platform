@@ -384,21 +384,31 @@ async def _refresh_quotes_inner(
         logger.warning("realtime quotes refresh failed: %s", exc)
         return {"refreshed": 0, "failed": len(items), "w52": 0}
 
+    # 先完成所有外部 I/O 并把待写数据放进内存。get_conn() 在 MySQL 下使用
+    # autocommit=False；任何 await 若位于其上下文内，都会让已取得的行锁跨越
+    # 上游网络等待。52 周请求保持串行，以延续现有的限速与失败处理语义。
     w52_ok = 0
+    quote_rows = []
+    for it in items:
+        high_52w = low_52w = None
+        kind = quote_kind(it.get("type") or "stock", it.get("market"))
+        if with_52w and is_52w_eligible(
+            it.get("type") or "stock", it.get("market"), it.get("symbol")
+        ):
+            # 限速已由 fetch_52w 内部处理（仅缓存 miss 拉上游时 sleep），命中缓存不拖慢刷新
+            high_52w, low_52w = await fetch_52w(
+                it["symbol"], kind, rate_limit=rate_limit_52w
+            )
+            if high_52w is not None:
+                w52_ok += 1
+        key = (key_of[it["id"]] or "").strip().lower()
+        quote = qmap.get(key)
+        quote_rows.append(_row_from_quote(it, quote, high_52w, low_52w))
+
+    # 短事务只包含 quote_cache 的幂等 upsert，不执行或等待任何外部请求。
     with get_conn() as conn:
-        for it in items:
-            high_52w = low_52w = None
-            kind = quote_kind(it.get("type") or "stock", it.get("market"))
-            if with_52w and is_52w_eligible(
-                it.get("type") or "stock", it.get("market"), it.get("symbol")
-            ):
-                # 限速已由 fetch_52w 内部处理（仅缓存 miss 拉上游时 sleep），命中缓存不拖慢刷新
-                high_52w, low_52w = await fetch_52w(it["symbol"], kind, rate_limit=rate_limit_52w)
-                if high_52w is not None:
-                    w52_ok += 1
-            key = (key_of[it["id"]] or "").strip().lower()
-            quote = qmap.get(key)
-            upsert_quote_row(conn, _row_from_quote(it, quote, high_52w, low_52w))
+        for row in quote_rows:
+            upsert_quote_row(conn, row)
     return {"refreshed": len(items), "failed": 0, "w52": w52_ok}
 
 
