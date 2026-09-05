@@ -196,6 +196,39 @@ class AssembleAndExtractTests(unittest.TestCase):
             )
         )
 
+    def test_question_with_intermediate_question_mark_is_preserved(self):
+        draft = json.loads(TASK_DRAFT_JSON)
+        draft["dimensions"]["required"] = [
+            {
+                "question": "当前有哪些相关新闻？逐条给出时间、来源与要点",
+                "source": "user",
+                "confidence": 1.0,
+            }
+        ]
+
+        parsed = canonicalize_task_draft(json.dumps(draft, ensure_ascii=False))
+
+        self.assertEqual(len(parsed["dimensions"]["required"]), 1)
+
+    def test_news_contract_gets_two_measurable_required_dimensions(self):
+        draft = json.loads(TASK_DRAFT_JSON)
+        draft["objective"] = _sv("收集第一手关于金银的新闻")
+        draft["universe"]["symbols"] = _sv(None, None, 0.0)
+        draft["universe"]["semantics"] = _sv("贵金属新闻主题", "inferred", 0.85)
+        draft["dimensions"]["required"] = [
+            {
+                "question": "运行日当天有哪些金银新闻？逐条给出时间、来源与要点",
+                "source": "user",
+                "confidence": 1.0,
+            }
+        ]
+
+        parsed = canonicalize_task_draft(json.dumps(draft, ensure_ascii=False))
+        questions = [item["question"] for item in parsed["dimensions"]["required"]]
+
+        self.assertGreaterEqual(len(questions), 2)
+        self.assertTrue(any("行情" in item for item in questions))
+
 
 class GenerateTaskPromptTests(unittest.TestCase):
     @patch("app.automation_runner.invoke_agent")

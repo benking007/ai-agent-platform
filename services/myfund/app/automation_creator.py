@@ -46,6 +46,27 @@ LEGACY_GENERIC_OUTPUT_SKELETON = (
     "推断及置信度",
     "缺口与下一观察点",
 )
+QUESTION_MARKERS = (
+    "是否",
+    "什么",
+    "如何",
+    "哪项",
+    "哪些",
+    "为何",
+    "能否",
+    "多少",
+    "何时",
+    "有无",
+)
+
+
+def _is_question_like(value: str) -> bool:
+    text = str(value or "").strip()
+    return (
+        "?" in text
+        or "？" in text
+        or any(marker in text for marker in QUESTION_MARKERS)
+    )
 
 
 def _sourced(
@@ -242,10 +263,7 @@ def _normalize_question_list(
         question = str(item.get("question") or "").strip()
         source = item.get("source")
         confidence = item.get("confidence")
-        question_like = question.endswith(("?", "？")) or any(
-            marker in question
-            for marker in ("是否", "什么", "如何", "哪项", "为何", "能否")
-        )
+        question_like = _is_question_like(question)
         if not question or not question_like or source not in TASK_DRAFT_SOURCES:
             unresolved.append(
                 _unresolved_item(
@@ -539,6 +557,7 @@ def _normalize_task_draft(
             seen.add(marker)
             deduped.append(item)
     draft["unresolved"] = deduped[:128]
+    _ensure_news_dimension_floor(draft)
     return draft
 
 
@@ -653,9 +672,7 @@ def _dimension_values(raw: Any, *, limit: int = 32) -> list[str]:
 
 def _question(text: str) -> str:
     value = str(text or "").strip()
-    if value.endswith(("?", "？")) or any(
-        marker in value for marker in ("是否", "什么", "如何", "哪项", "为何", "能否")
-    ):
+    if _is_question_like(value):
         return value
     return f"{value}的结论是什么？"
 
@@ -684,6 +701,58 @@ def _fallback_generic_dimensions(objective: str) -> list[str]:
     if _CONSENSUS_FORECAST_RE.search(str(objective or "")):
         return ["机构一致预期覆盖哪些预测指标、预测期与统计口径，最近一次更新是什么？"]
     return ["任务涉及的关键事实、最新变化与证据边界分别是什么？"]
+
+
+def _ensure_news_dimension_floor(draft: dict[str, Any]) -> None:
+    objective = str(_value(draft.get("objective")) or "").strip()
+    if not _is_news_topic(objective):
+        return
+    dimensions = draft.get("dimensions")
+    if not isinstance(dimensions, dict):
+        return
+    required = dimensions.get("required")
+    if not isinstance(required, list):
+        required = []
+        dimensions["required"] = required
+
+    questions = [
+        str(item.get("question") or "")
+        for item in required
+        if isinstance(item, Mapping)
+    ]
+    news_question = (
+        "当前时间窗内有哪些直接相关的第一手新闻，各自来源、时间与核心事实是什么？"
+    )
+    universe = draft.get("universe")
+    symbols = (
+        _value(universe.get("symbols"), []) if isinstance(universe, Mapping) else []
+    )
+    asset_types = detect_asset_types(
+        objective, symbols if isinstance(symbols, list) else []
+    )
+    if any(item != "market" for item in asset_types):
+        secondary_question = "相关资产在同一时间窗内的行情变化是否与新闻相互印证？"
+        secondary_markers = ("行情", "价格", "金价", "银价", "收益率")
+    else:
+        secondary_question = "这些新闻有哪些共同主题、分歧与仍待核实的信息？"
+        secondary_markers = ("共同主题", "分歧", "待核实")
+    candidates: list[str] = []
+    if not any(_NEWS_TOPIC_RE.search(question) for question in questions):
+        candidates.append(news_question)
+    if not any(
+        any(marker in question for marker in secondary_markers)
+        for question in questions
+    ):
+        candidates.append(secondary_question)
+    for question in candidates:
+        required.append({"question": question, "source": "inferred", "confidence": 0.8})
+        questions.append(question)
+    if required:
+        draft["unresolved"] = [
+            item
+            for item in draft.get("unresolved") or []
+            if item.get("field") != "dimensions.required"
+        ]
 
 
 def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
