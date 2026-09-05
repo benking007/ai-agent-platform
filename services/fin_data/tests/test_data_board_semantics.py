@@ -127,9 +127,7 @@ class _FinancialCursor:
 def test_financial_freshness_uses_separate_indexable_max_queries(monkeypatch):
     executed: list[str] = []
     cursor = _FinancialCursor(executed)
-    monkeypatch.setattr(
-        data_board, "get_connection", lambda: _Connection(cursor)
-    )
+    monkeypatch.setattr(data_board, "get_connection", lambda: _Connection(cursor))
     monkeypatch.setattr(data_board, "_financial_backfill_progress", dict)
 
     groups = data_board._tables_section("20260903")
@@ -192,12 +190,8 @@ class _TaskCursor:
                     "status": "failed",
                     "created_at": datetime(2026, 9, 4, 15, 10, tzinfo=timezone.utc),
                     "started_at": datetime(2026, 9, 4, 15, 10, tzinfo=timezone.utc),
-                    "finished_at": datetime(
-                        2026, 9, 4, 15, 10, 3, tzinfo=timezone.utc
-                    ),
-                    "updated_at": datetime(
-                        2026, 9, 4, 15, 10, 3, tzinfo=timezone.utc
-                    ),
+                    "finished_at": datetime(2026, 9, 4, 15, 10, 3, tzinfo=timezone.utc),
+                    "updated_at": datetime(2026, 9, 4, 15, 10, 3, tzinfo=timezone.utc),
                 }
             ]
         return []

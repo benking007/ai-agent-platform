@@ -21,9 +21,10 @@ from datetime import date, datetime
 from typing import Any
 
 import httpx
+from fastapi import APIRouter
+
 from core._timeutil import BJ_TZ
 from core.db_connection import DatabaseUnavailableError, get_connection
-from fastapi import APIRouter
 
 log = logging.getLogger("fin-data.data-board")
 
