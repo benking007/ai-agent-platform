@@ -148,17 +148,34 @@ async def _fetch_moneyflow_5d(code: str) -> dict[str, Any]:
 
 
 async def _fetch_shareholders(code: str) -> dict[str, Any]:
-    """XTick 股东面：股东户数 / 十大股东 / 十大流通股东 / 股本（周度增量）。"""
+    """读取已停更的股东户数 / 十大股东 / 十大流通股东 / 股本历史快照。"""
     data = await fetch_json("/api/v1/xtick/fundamental", {"symbol": code, "limit": 6})
     if not data or not isinstance(data, dict):
-        return {"error": "no_data", "source": "xtick/fundamental"}
+        return {
+            "error": "no_data",
+            "available": False,
+            "degraded": True,
+            "source": "fundamental_* historical tables",
+            "data_as_of": None,
+            "stale": True,
+            "collection_stopped_on": "2026-09-04",
+        }
     if data.get("symbol") is None and data.get("shareholder_count") is None:
-        return {"error": "no_data", "source": "xtick/fundamental"}
+        return {
+            "error": "no_data",
+            "available": False,
+            "degraded": True,
+            "source": "fundamental_* historical tables",
+            "data_as_of": data.get("data_as_of"),
+            "stale": True,
+            "collection_stopped_on": "2026-09-04",
+        }
     counts = data.get("shareholder_count") or []
     capital = data.get("share_capital") or []
     latest_count = counts[0] if counts else None
     latest_capital = capital[0] if capital else None
     return {
+        "available": bool(counts or capital or data.get("top_holder") or data.get("top_flow_holder")),
         "holder_count_latest": latest_count,
         "holder_count_trend": [
             {"report_date": c.get("report_date"), "holder": c.get("holder")} for c in counts
@@ -166,7 +183,11 @@ async def _fetch_shareholders(code: str) -> dict[str, Any]:
         "share_capital_latest": latest_capital,
         "top_holder_latest": (data.get("top_holder") or [])[:10],
         "top_flow_holder_latest": (data.get("top_flow_holder") or [])[:10],
-        "_source": "xtick/fundamental (XTick 白银档，周度增量)",
+        "data_as_of": data.get("data_as_of"),
+        "stale": True,
+        "collection_stopped_on": data.get("collection_stopped_on") or "2026-09-04",
+        "note": data.get("note"),
+        "_source": "fundamental_* (历史快照，采集已停)",
     }
 
 
@@ -289,7 +310,7 @@ _FETCHER_MAP: dict[str, tuple[Any, str]] = {
     "eps_forecast":  (_fetch_eps_forecast, "aspd/eps-forecast"),
     "f10_summary":   (_fetch_f10_summary, "aspd/f10 (mootdx)"),
     "financials":    (_fetch_financials, "tushare/fina/income+bs+cf"),
-    "shareholders":  (_fetch_shareholders, "xtick/fundamental"),
+    "shareholders":  (_fetch_shareholders, "fundamental_* (historical)"),
 }
 
 
