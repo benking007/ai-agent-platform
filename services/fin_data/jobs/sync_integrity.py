@@ -1,0 +1,341 @@
+"""Per-trading-day expected-key integrity checks for Phase 2a.
+
+CN checks use ``core_trade_calendar`` and the effective A-share equity
+universe.  HK/US deliberately return SKIP until their calendars are present;
+an inferred date is diagnostic only and can never produce PASS.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+from core.db_connection import get_connection
+
+
+@dataclass(frozen=True)
+class DatasetTable:
+    table: str
+    date_column: str
+    market_column: str = "instrument_id"
+
+
+DATASET_TABLES: dict[str, DatasetTable] = {
+    "a_daily": DatasetTable("market_daily_kline", "trade_date"),
+    "a_daily_basic": DatasetTable("market_daily_basic", "trade_date"),
+    "adj_factor": DatasetTable("market_adj_factor", "trade_date"),
+    "hk_daily": DatasetTable("market_daily_kline", "trade_date"),
+    "us_daily": DatasetTable("market_daily_kline", "trade_date"),
+}
+
+EXCEPTION_TABLE = "ops_sync_integrity_exceptions"
+
+
+def _ymd(value: Any) -> str:
+    text = str(value or "").strip()[:10]
+    if len(text) == 8 and text.isdigit():
+        text = f"{text[:4]}-{text[4:6]}-{text[6:]}"
+    return date.fromisoformat(text).isoformat()
+
+
+def _row_get(row: Any, key: str) -> Any:
+    if not row:
+        return None
+    if hasattr(row, "get"):
+        return row.get(key)
+    return row[key]
+
+
+def _markets(market: str) -> tuple[str, ...]:
+    key = market.upper()
+    if key in {"A", "CN", "SH_SZ_BJ"}:
+        return ("SH", "SZ", "BJ")
+    return (key,)
+
+
+def resolve_check_date(
+    conn: Any,
+    market: str,
+    requested: str | None = None,
+) -> dict[str, Any]:
+    """Resolve an authoritative trade date or a non-passing SKIP decision."""
+
+    markets = _markets(market)
+    authoritative = market.upper() in {"A", "CN", "SH_SZ_BJ"}
+    if not authoritative:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM `core_trade_calendar` WHERE market=%s",
+            (markets[0],),
+        )
+        authoritative = int(_row_get(cur.fetchone(), "c") or 0) > 0
+    cur = conn.cursor()
+    if authoritative:
+        placeholders = ",".join(["%s"] * len(markets))
+        # Calendars are commonly pre-populated for the rest of the year.  A
+        # missing explicit date therefore means "latest open day up to today",
+        # never the absolute MAX() in the calendar.
+        cutoff = (
+            _ymd(requested)
+            if requested
+            else date.today().isoformat()  # noqa: DTZ011 - host trading date
+        )
+        args: list[Any] = [*markets, cutoff]
+        cur.execute(
+            "SELECT MAX(trade_date) AS d FROM `core_trade_calendar` "
+            f"WHERE market IN ({placeholders}) AND is_trade_day=1 "
+            "AND trade_date<=%s",
+            args,
+        )
+        row = cur.fetchone() or {}
+        if _row_get(row, "d"):
+            return {
+                "status": "READY",
+                "trade_date": _ymd(_row_get(row, "d")),
+                "calendar": "core_trade_calendar",
+                "markets": list(markets),
+            }
+        return {
+            "status": "SKIP",
+            "trade_date": None,
+            "reason": "no_open_day_in_core_trade_calendar",
+            "calendar": "core_trade_calendar",
+            "markets": list(markets),
+        }
+
+    spec = DATASET_TABLES.get(f"{market.lower()}_daily")
+    inferred = None
+    if spec:
+        try:
+            cur.execute(f"SELECT MAX(`{spec.date_column}`) AS d FROM `{spec.table}`")
+            row = cur.fetchone() or {}
+            inferred = _ymd(_row_get(row, "d")) if _row_get(row, "d") else None
+        except Exception:  # noqa: BLE001 - diagnostic fallback only
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001, S110
+                pass
+    return {
+        "status": "SKIP",
+        "trade_date": inferred,
+        "reason": "authoritative_calendar_missing",
+        "calendar": "data_date_inference_non_passing" if inferred else "missing",
+        "markets": list(markets),
+    }
+
+
+def _expected_where(markets: tuple[str, ...], trade_date: str) -> tuple[str, list[Any]]:
+    placeholders = ",".join(["%s"] * len(markets))
+    where = (
+        f"i.market IN ({placeholders}) AND i.is_index=0 "
+        "AND i.asset_type='EQUITY' AND i.list_status='L' "
+        "AND (i.list_date IS NULL OR i.list_date<=%s) "
+        "AND (i.delist_date IS NULL OR i.delist_date>=%s)"
+    )
+    return where, [*markets, trade_date, trade_date]
+
+
+def _exception_table_available(conn: Any) -> bool:
+    """Return whether structured gap exceptions are deployed.
+
+    Phase 2a code can be staged before its additive migration is applied, so
+    absence of the table must preserve the original fail-closed behaviour.
+    """
+
+    cur = conn.cursor()
+    try:
+        cur.execute(f"SELECT 1 FROM `{EXCEPTION_TABLE}` LIMIT 0")
+        return True
+    except Exception:  # noqa: BLE001 - optional additive migration probe
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001, S110
+            pass
+        return False
+
+
+def _active_exception_sql(dataset: str, market: str, day: str) -> tuple[str, list[Any]]:
+    exception_sql = (
+        f"EXISTS (SELECT 1 FROM `{EXCEPTION_TABLE}` e "
+        "WHERE e.instrument_id=i.id AND e.dataset=%s AND e.market=%s "
+        "AND e.active=1 AND e.valid_from<=%s "
+        "AND (e.valid_to IS NULL OR e.valid_to>=%s))"
+    )
+    return exception_sql, [dataset, market.upper(), day, day]
+
+
+def check_dataset_day(
+    dataset: str,
+    market: str,
+    *,
+    trade_date: str | None = None,
+    sample_limit: int = 50,
+    connection: Any | None = None,
+) -> dict[str, Any]:
+    """Compare the actual daily keys with the effective instrument key set."""
+
+    owns_connection = connection is None
+    conn = connection or get_connection()
+    try:
+        spec = DATASET_TABLES.get(dataset)
+        if spec is None:
+            return {
+                "dataset": dataset,
+                "market": market,
+                "status": "SKIP",
+                "gap_count": 0,
+                "reason": "dataset_has_no_daily_key_spec",
+            }
+        calendar = resolve_check_date(conn, market, trade_date)
+        if calendar["status"] != "READY":
+            return {
+                "dataset": dataset,
+                "market": market,
+                "status": "SKIP",
+                "gap_count": 0,
+                "calendar": calendar,
+                "reason": calendar.get("reason"),
+            }
+        day = calendar["trade_date"]
+        markets = _markets(market)
+        expected_where, expected_args = _expected_where(markets, day)
+        cur = conn.cursor()
+        try:
+            cur.execute(f"SELECT 1 FROM `{spec.table}` LIMIT 0")
+        except Exception as exc:  # noqa: BLE001
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001, S110
+                pass
+            return {
+                "dataset": dataset,
+                "market": market,
+                "trade_date": day,
+                "status": "SKIP",
+                "gap_count": 0,
+                "calendar": calendar,
+                "reason": f"target_table_unavailable:{exc.__class__.__name__}",
+            }
+        cur.execute(
+            f"SELECT COUNT(*) AS c FROM `core_instruments` i WHERE {expected_where}",
+            expected_args,
+        )
+        raw_expected = int(_row_get(cur.fetchone(), "c") or 0)
+        market_placeholders = ",".join(["%s"] * len(markets))
+        cur.execute(
+            f"SELECT COUNT(DISTINCT t.instrument_id) AS c FROM `{spec.table}` t "
+            "JOIN `core_instruments` i ON i.id=t.instrument_id "
+            f"WHERE t.`{spec.date_column}`=%s AND i.market IN ({market_placeholders}) "
+            "AND i.asset_type='EQUITY' AND i.is_index=0",
+            [day, *markets],
+        )
+        actual = int(_row_get(cur.fetchone(), "c") or 0)
+        exceptions_available = _exception_table_available(conn)
+        exception_sql = "0=1"
+        exception_args: list[Any] = []
+        if exceptions_available:
+            exception_sql, exception_args = _active_exception_sql(dataset, market, day)
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM `core_instruments` i "
+            f"LEFT JOIN `{spec.table}` t ON t.instrument_id=i.id "
+            f"AND t.`{spec.date_column}`=%s "
+            f"WHERE {expected_where} AND t.instrument_id IS NULL",
+            [day, *expected_args],
+        )
+        raw_gaps = int(_row_get(cur.fetchone(), "c") or 0)
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM `core_instruments` i "
+            f"LEFT JOIN `{spec.table}` t ON t.instrument_id=i.id "
+            f"AND t.`{spec.date_column}`=%s "
+            f"WHERE {expected_where} AND t.instrument_id IS NULL "
+            f"AND {exception_sql}",
+            [day, *expected_args, *exception_args],
+        )
+        exception_count = int(_row_get(cur.fetchone(), "c") or 0)
+        gaps = raw_gaps - exception_count
+        expected = raw_expected - exception_count
+        limit = max(1, min(int(sample_limit), 500))
+        cur.execute(
+            "SELECT i.id AS instrument_id,i.symbol FROM `core_instruments` i "
+            f"LEFT JOIN `{spec.table}` t ON t.instrument_id=i.id "
+            f"AND t.`{spec.date_column}`=%s "
+            f"WHERE {expected_where} AND t.instrument_id IS NULL "
+            f"AND NOT ({exception_sql}) "
+            "ORDER BY i.symbol LIMIT %s",
+            [day, *expected_args, *exception_args, limit],
+        )
+        sample = [dict(row) for row in cur.fetchall()]
+        exception_sample: list[dict[str, Any]] = []
+        if exceptions_available:
+            cur.execute(
+                "SELECT i.id AS instrument_id,i.symbol,e.reason_code,e.valid_from,"
+                "e.valid_to,e.evidence_source,e.evidence_ref "
+                "FROM `core_instruments` i "
+                f"LEFT JOIN `{spec.table}` t ON t.instrument_id=i.id "
+                f"AND t.`{spec.date_column}`=%s "
+                f"JOIN `{EXCEPTION_TABLE}` e ON e.instrument_id=i.id "
+                "AND e.dataset=%s AND e.market=%s AND e.active=1 "
+                "AND e.valid_from<=%s AND (e.valid_to IS NULL OR e.valid_to>=%s) "
+                f"WHERE {expected_where} AND t.instrument_id IS NULL "
+                "ORDER BY i.symbol LIMIT %s",
+                [
+                    day,
+                    dataset,
+                    market.upper(),
+                    day,
+                    day,
+                    *expected_args,
+                    limit,
+                ],
+            )
+            exception_sample = [dict(row) for row in cur.fetchall()]
+        return {
+            "dataset": dataset,
+            "market": market,
+            "trade_date": day,
+            "status": "PASS" if gaps == 0 else "FAIL",
+            "gap_count": gaps,
+            "raw_gap_count": raw_gaps,
+            "exception_count": exception_count,
+            "expected_count": expected,
+            "raw_expected_count": raw_expected,
+            "actual_count": actual,
+            "gap_sample": sample,
+            "exception_sample": exception_sample,
+            "calendar": calendar,
+            "expected_policy": "active EQUITY by list/delist date minus active structured exceptions for missing keys",
+            "exception_policy": (
+                EXCEPTION_TABLE if exceptions_available else "table_unavailable_fail_closed"
+            ),
+        }
+    finally:
+        if owns_connection:
+            conn.close()
+
+
+def check_many(
+    datasets: list[str],
+    market: str,
+    *,
+    trade_date: str | None = None,
+    sample_limit: int = 50,
+) -> dict[str, Any]:
+    items = [
+        check_dataset_day(
+            dataset,
+            market,
+            trade_date=trade_date,
+            sample_limit=sample_limit,
+        )
+        for dataset in datasets
+    ]
+    gap_count = sum(int(item.get("gap_count") or 0) for item in items)
+    statuses = {str(item.get("status")) for item in items}
+    if "FAIL" in statuses:
+        status = "FAIL"
+    elif statuses == {"SKIP"}:
+        status = "SKIP"
+    else:
+        status = "PASS"
+    return {"status": status, "gap_count": gap_count, "checks": items}

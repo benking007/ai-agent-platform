@@ -8,16 +8,31 @@
 - quality：每日 23:30（可用 FIN_DATA_QUALITY_CRON 覆盖）
 """
 
-from typing import Optional
+import logging
+from typing import Any, Optional
 
 _scheduler = None
+_log = logging.getLogger("fin-data.scheduler")
+_registration_health: dict[str, Any] = {
+    "status": "not_run",
+    "ops_cron": {"status": "not_run", "error": None},
+    "versioned_sync_cron": {"status": "not_run", "error": None},
+}
+
+
+def get_registration_health() -> dict[str, Any]:
+    """Return a copy suitable for health endpoints and diagnostics."""
+    return {
+        "status": _registration_health["status"],
+        "ops_cron": dict(_registration_health["ops_cron"]),
+        "versioned_sync_cron": dict(_registration_health["versioned_sync_cron"]),
+    }
 
 
 def get_scheduler():
     global _scheduler
     if _scheduler is None:
         from apscheduler.schedulers.background import BackgroundScheduler
-        from apscheduler.triggers.cron import CronTrigger
 
         _scheduler = BackgroundScheduler(timezone="Asia/Shanghai")
     return _scheduler
@@ -31,6 +46,7 @@ def _job_run_task(task_id: int) -> None:
 def reload_jobs(db_path: Optional[str] = None) -> None:
     """从数据库加载所有 enabled=1 的任务并替换当前调度器中的 job。"""
     from apscheduler.triggers.cron import CronTrigger
+
     from cron.cron_store import init_cron_tables, list_tasks
 
     init_cron_tables(db_path)
@@ -56,10 +72,32 @@ def reload_jobs(db_path: Optional[str] = None) -> None:
             logging.getLogger("fin-data.scheduler").warning(
                 "跳过任务 %s (cron=%s): %s", t.get("label", job_id), t.get("cron_expr"), e
             )
+    registration_health: dict[str, Any] = {
+        "status": "ok",
+        "ops_cron": {"status": "ok", "error": None},
+        "versioned_sync_cron": {"status": "ok", "error": None},
+    }
     try:
         _register_ops_cron(sched)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - keep remaining registrations independent
+        _log.exception("ops cron 注册失败")
+        registration_health["status"] = "degraded"
+        registration_health["ops_cron"] = {
+            "status": "error",
+            "error": str(exc)[:300],
+        }
+    try:
+        registered = _register_versioned_sync_cron(sched)
+        registration_health["versioned_sync_cron"]["registered"] = registered
+    except Exception as exc:  # noqa: BLE001 - keep legacy/ops jobs available
+        _log.exception("versioned sync cron 注册失败")
+        registration_health["status"] = "degraded"
+        registration_health["versioned_sync_cron"] = {
+            "status": "error",
+            "error": str(exc)[:300],
+        }
+    global _registration_health
+    _registration_health = registration_health
     return
 
 
@@ -86,6 +124,7 @@ def _has_active_incremental_job() -> bool:
 def _enqueue_incremental_daily() -> None:
     """盘后增量：写入 ops_jobs pending，由 worker 消费。三时段共用，在途则跳过。"""
     import logging
+
     from jobs.job_manager import create_job
     from jobs.job_worker import wake_worker
 
@@ -116,6 +155,46 @@ def _run_quality_daily_check() -> None:
     from quality.quality_runner import run_daily_check
 
     run_daily_check()
+
+
+def _enqueue_sync_definition(definition_key: str, version: int) -> None:
+    """Persist a due definition as ops_jobs + ops_sync_runs, then wake worker."""
+
+    from jobs.job_worker import wake_worker
+    from jobs.sync_runtime import enqueue_definition
+
+    job = enqueue_definition(definition_key, version, trigger_kind="schedule")
+    if job:
+        wake_worker()
+
+
+def _register_versioned_sync_cron(sched) -> int:
+    """Load only operator-activated definitions from the database."""
+
+    from apscheduler.triggers.cron import CronTrigger
+
+    from jobs.sync_definitions import list_sync_definitions
+
+    definitions = list_sync_definitions(active_only=True)
+    registered = 0
+    for definition in definitions:
+        cron_expr = definition.get("cron_expr")
+        if not cron_expr:
+            continue
+        key = str(definition["definition_key"])
+        version = int(definition["version"])
+        sched.add_job(
+            _enqueue_sync_definition,
+            CronTrigger.from_crontab(cron_expr, timezone="Asia/Shanghai"),
+            id=f"syncdef_{key}_v{version}",
+            args=[key, version],
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            misfire_grace_time=3600,
+        )
+        registered += 1
+    return registered
 
 
 def _register_ops_cron(sched) -> None:
@@ -157,6 +236,13 @@ def _start_ops_engine(sched) -> None:
     except Exception as e:
         logger.warning("quality_checks seed 失败: %s", e)
     try:
+        from jobs.sync_definitions import seed_sync_definitions
+
+        seeded = seed_sync_definitions()
+        logger.info("phase2a sync definitions seeded: %s", seeded)
+    except Exception as e:
+        logger.warning("phase2a sync definitions seed 失败: %s", e)
+    try:
         from jobs.job_worker import start_worker
 
         start_worker()
@@ -164,6 +250,7 @@ def _start_ops_engine(sched) -> None:
         logger.warning("job worker 启动失败: %s", e)
     try:
         _register_ops_cron(sched)
+        sync_registered = _register_versioned_sync_cron(sched)
         ops_jobs = sorted(
             (j for j in sched.get_jobs() if str(j.id).startswith("ops_")),
             key=lambda j: str(j.id),
@@ -173,10 +260,11 @@ def _start_ops_engine(sched) -> None:
         )
         msg = (
             "ops cron 已注册: incremental_daily 15:10/16:40/22:10 工作日 "
-            "(ids=%s), quality_daily_check %s | %s"
+            "(ids=%s), quality_daily_check %s, active_sync_definitions=%s | %s"
             % (
                 ",".join(job_id for job_id, _ in _INCREMENTAL_SLOTS),
                 _quality_cron_expr(),
+                sync_registered,
                 job_list,
             )
         )

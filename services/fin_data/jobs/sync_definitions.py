@@ -1,0 +1,507 @@
+"""Versioned, database-persisted Phase 2a sync definitions.
+
+The code registry is the reviewed source of truth for immutable definition
+versions.  ``ops_sync_definitions`` persists those versions and, separately,
+the operator-controlled activation state.  Seeding never enables a schedule.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from core.db_connection import get_connection
+
+
+@dataclass(frozen=True)
+class SyncDefinition:
+    key: str
+    version: int
+    dataset: str
+    market: str
+    cron_expr: str | None
+    concurrency_key: str
+    source_policy: dict[str, Any]
+    watermark_spec: dict[str, Any]
+    retry_policy: dict[str, Any]
+    rate_limit: dict[str, Any]
+    sla: dict[str, Any]
+    params: dict[str, Any] = field(default_factory=dict)
+    handler: str = "versioned_sync"
+
+
+_WATERMARK = {
+    "granularity": "dataset×market×instrument×source",
+    "key_format": "{dataset}::{market}::{instrument}::{source}",
+    "advance_when": "write_committed_and_integrity_passed",
+    "empty_response": "never_advance",
+}
+
+_RETRY = {
+    "max_attempts": 3,
+    "backoff": "exponential",
+    "retryable": ["rate_limit", "timeout", "connection"],
+}
+
+
+def _definition(
+    key: str,
+    dataset: str,
+    market: str,
+    cron_expr: str | None,
+    concurrency_key: str,
+    *,
+    adapter: str,
+    api: Iterable[str],
+    mirror: Iterable[str] = (),
+    canonical: Iterable[str] = (),
+    readiness: str = "ready",
+    blocker: str | None = None,
+    rate_per_min: int = 60,
+    sla_minutes: int = 120,
+    params: dict[str, Any] | None = None,
+) -> SyncDefinition:
+    payload = {
+        "adapter": adapter,
+        "api": list(api),
+        "write_targets": {
+            "mirror": list(mirror),
+            "canonical": list(canonical),
+        },
+        "readiness": readiness,
+    }
+    if blocker:
+        payload["blocker"] = blocker
+    if params:
+        payload.update(params)
+    return SyncDefinition(
+        key=key,
+        version=1,
+        dataset=dataset,
+        market=market,
+        cron_expr=cron_expr,
+        concurrency_key=concurrency_key,
+        source_policy={
+            "primary": "tushare"
+            if any("tushare" in x for x in api)
+            else "existing_crawl",
+            "fallback": [],
+            "empty_is_failure": True,
+            "lineage_required": True,
+        },
+        watermark_spec=dict(_WATERMARK),
+        retry_policy=dict(_RETRY),
+        rate_limit={"global_source_limiter": True, "per_minute": rate_per_min},
+        sla={"finish_within_minutes": sla_minutes, "gap_count_max": 0},
+        params=payload,
+    )
+
+
+# APScheduler in this repository treats 0 as Monday.  Every definition is
+# seeded disabled/registered; activating one is a separate operator action.
+SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
+    _definition(
+        "a_eod_bundle",
+        "a_daily+a_daily_basic+adj_factor",
+        "A",
+        "5 21 * * 0-4",
+        "tushare:A:eod",
+        adapter="legacy_mirror_refresh",
+        api=("tushare.daily", "tushare.daily_basic", "tushare.adj_factor"),
+        mirror=("mirror_a_daily", "mirror_a_daily_basic", "mirror_adj_factor"),
+        canonical=("market_daily_kline", "market_daily_basic", "market_adj_factor"),
+        rate_per_min=500,
+        sla_minutes=45,
+        params={"sources": ["a_daily", "a_daily_basic", "adj_factor"]},
+    ),
+    _definition(
+        "a_daily",
+        "a_daily",
+        "A",
+        None,
+        "tushare:A:eod",
+        adapter="bundle_component",
+        api=("tushare.daily",),
+        mirror=("mirror_a_daily",),
+        canonical=("market_daily_kline",),
+        params={"parent": "a_eod_bundle"},
+    ),
+    _definition(
+        "a_daily_basic",
+        "a_daily_basic",
+        "A",
+        None,
+        "tushare:A:eod",
+        adapter="bundle_component",
+        api=("tushare.daily_basic",),
+        mirror=("mirror_a_daily_basic",),
+        canonical=("market_daily_basic",),
+        params={"parent": "a_eod_bundle"},
+    ),
+    _definition(
+        "adj_factor",
+        "adj_factor",
+        "A",
+        None,
+        "tushare:A:eod",
+        adapter="bundle_component",
+        api=("tushare.adj_factor",),
+        mirror=("mirror_adj_factor",),
+        canonical=("market_adj_factor",),
+        params={"parent": "a_eod_bundle"},
+    ),
+    _definition(
+        "hk_daily",
+        "hk_daily",
+        "HK",
+        "25 21 * * 0-4",
+        "tushare:HK:eod",
+        adapter="legacy_mirror_refresh",
+        api=("tushare.hk_daily",),
+        mirror=("mirror_hk_daily",),
+        canonical=("market_daily_kline",),
+        rate_per_min=1,
+        params={"sources": ["hk_daily"]},
+    ),
+    _definition(
+        "fund_nav",
+        "fund_nav",
+        "CN_FUND",
+        "35 21 * * 0-4",
+        "tushare:CN_FUND:nav",
+        adapter="registered_only",
+        api=("tushare.fund_nav",),
+        mirror=("mirror_fund_nav",),
+        canonical=("fund_nav_daily",),
+        readiness="blocked",
+        blocker="fund_nav_daily canonical table is not present in production",
+    ),
+    _definition(
+        "sw_sector",
+        "sw_sector_daily",
+        "SW",
+        "45 21 * * 0-4",
+        "tushare:SW:eod",
+        adapter="registered_only",
+        api=("tushare.sw_daily",),
+        mirror=("mirror_sw_sector_daily",),
+        canonical=("market_daily_kline",),
+        readiness="blocked",
+        blocker="SW instruments/canonical sink coverage is not ready",
+    ),
+    _definition(
+        "us_daily",
+        "us_daily",
+        "US",
+        "10 6 * * 1-5",
+        "market:US:eod",
+        adapter="registered_only",
+        api=("tushare.us_daily", "approved_fallback"),
+        mirror=("mirror_us_daily",),
+        canonical=("market_daily_kline",),
+        readiness="blocked",
+        blocker="US calendar and approved full-universe source policy are pending",
+    ),
+    _definition(
+        "financial",
+        "financial_statement+fina_indicator",
+        "GLOBAL",
+        "20 17 * * 0-4",
+        "tushare:GLOBAL:financial",
+        adapter="registered_only",
+        api=(
+            "tushare.income",
+            "tushare.balancesheet",
+            "tushare.cashflow",
+            "tushare.fina_indicator",
+        ),
+        mirror=("mirror_*_fina_indicator",),
+        canonical=("fundamental_financial_statement", "fundamental_fina_indicator"),
+        readiness="blocked",
+        blocker="daily statement command is currently absent from SOURCE_COMMANDS",
+        rate_per_min=60,
+        sla_minutes=240,
+    ),
+    _definition(
+        "event_hk_basic",
+        "hk_basic",
+        "HK",
+        "20 16 * * *",
+        "crawl:hk_basic",
+        adapter="legacy_crawl",
+        api=("tushare.hk_basic",),
+        mirror=("hk_basic",),
+        params={
+            "source_id": "hk_basic",
+            "completion_probes": [{"table": "hk_basic", "date_column": "cached_at"}],
+        },
+    ),
+    _definition(
+        "event_etf",
+        "etf_basic+etf_daily",
+        "A",
+        "35 16 * * 0-4",
+        "crawl:etf_daily",
+        adapter="legacy_crawl",
+        api=("tushare.fund_basic", "tushare.fund_daily"),
+        mirror=("etf_basic", "etf_daily"),
+        params={
+            "source_id": "etf_daily",
+            "completion_probes": [{"table": "etf_daily", "date_column": "trade_date"}],
+        },
+    ),
+    _definition(
+        "event_fina",
+        "fina_event",
+        "A",
+        "25 17 * * 0-4",
+        "crawl:fina_event_daily",
+        adapter="legacy_crawl",
+        api=("tushare.dividend", "tushare.repurchase", "tushare.share_float"),
+        mirror=("fina_dividend", "fina_repurchase", "fina_share_float"),
+        params={
+            "source_id": "fina_event_daily",
+            "completion_probes": [
+                {"table": "fina_dividend", "date_column": "ann_date"},
+                {"table": "fina_repurchase", "date_column": "ann_date"},
+                {"table": "fina_share_float", "date_column": "ann_date"},
+            ],
+        },
+    ),
+    _definition(
+        "event_hsgt",
+        "hsgt",
+        "A_HK",
+        "30 17 * * 0-4",
+        "crawl:hsgt_daily",
+        adapter="legacy_crawl",
+        api=("tushare.moneyflow_hsgt",),
+        params={
+            "source_id": "hsgt_daily",
+            "completion_probes": [
+                {"table": "flow_hsgt_flow", "date_column": "trade_date"}
+            ],
+        },
+    ),
+    _definition(
+        "event_block_trade",
+        "block_trade",
+        "A",
+        "40 17 * * 0-4",
+        "crawl:block_trade_daily",
+        adapter="legacy_crawl",
+        api=("tushare.block_trade",),
+        params={
+            "source_id": "block_trade_daily",
+            "completion_probes": [
+                {"table": "flow_block_trade", "date_column": "trade_date"}
+            ],
+        },
+    ),
+    _definition(
+        "event_rate",
+        "rate",
+        "CN",
+        "45 17 * * 0-4",
+        "crawl:rate_daily",
+        adapter="legacy_crawl",
+        api=("tushare.shibor", "tushare.lpr", "akshare.bond_yield"),
+        params={
+            "source_id": "rate_daily",
+            "completion_probes": [
+                {"table": "rate_shibor", "date_column": "date"},
+                {"table": "rate_lpr", "date_column": "date"},
+                {"table": "rate_yc", "date_column": "date"},
+            ],
+        },
+    ),
+    _definition(
+        "conditional_repair",
+        "daily_integrity_repair",
+        "A",
+        "10 22 * * 0-4",
+        "repair:A:eod",
+        adapter="conditional_repair",
+        api=("local.integrity", "tushare.daily"),
+        canonical=("market_daily_kline", "market_daily_basic", "market_adj_factor"),
+        params={
+            "datasets": ["a_daily", "a_daily_basic", "adj_factor"],
+            "max_symbols": 100,
+        },
+    ),
+    _definition(
+        "quality_gate",
+        "phase2a_quality_gate",
+        "GLOBAL",
+        "30 23 * * *",
+        "quality:phase2a",
+        adapter="quality_gate",
+        api=("local.integrity", "local.ops_sync_runs"),
+        canonical=("ops_quality_results", "ops_quality_alerts"),
+        params={
+            "datasets": [
+                "a_daily",
+                "a_daily_basic",
+                "adj_factor",
+                "hk_daily",
+                "us_daily",
+            ]
+        },
+    ),
+)
+
+DEFINITIONS_BY_KEY = {item.key: item for item in SYNC_DEFINITIONS}
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _loads(value: Any) -> Any:
+    if value is None or isinstance(value, (dict, list)):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8")
+    return json.loads(value)
+
+
+def definition_payload(item: SyncDefinition) -> dict[str, Any]:
+    return asdict(item)
+
+
+def validate_definition(item: SyncDefinition) -> list[str]:
+    errors: list[str] = []
+    if not item.key or item.version < 1:
+        errors.append("definition key/version invalid")
+    if not item.dataset or not item.market:
+        errors.append("dataset/market required")
+    if not item.concurrency_key:
+        errors.append("concurrency_key required")
+    if item.watermark_spec.get("granularity") != "dataset×market×instrument×source":
+        errors.append("watermark granularity mismatch")
+    if item.source_policy.get("empty_is_failure") is not True:
+        errors.append("empty response must be failure")
+    if item.cron_expr:
+        try:
+            from apscheduler.triggers.cron import CronTrigger
+
+            CronTrigger.from_crontab(item.cron_expr, timezone="Asia/Shanghai")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"invalid cron: {exc}")
+    return errors
+
+
+def seed_sync_definitions() -> dict[str, int]:
+    """Persist reviewed versions without changing activation/enabled flags."""
+
+    conn = get_connection()
+    inserted = 0
+    updated = 0
+    try:
+        cur = conn.cursor()
+        for item in SYNC_DEFINITIONS:
+            errors = validate_definition(item)
+            if errors:
+                raise ValueError(f"invalid sync definition {item.key}: {errors}")
+            cur.execute(
+                "INSERT INTO `ops_sync_definitions` "
+                "(`definition_key`,`version`,`dataset`,`market`,`handler`,`cron_expr`,"
+                "`concurrency_key`,`source_policy`,`watermark_spec`,`retry_policy`,"
+                "`rate_limit`,`sla`,`params`,`activation_state`,`enabled`,`is_current`) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'registered',0,1) "
+                "ON DUPLICATE KEY UPDATE `dataset`=VALUES(`dataset`),`market`=VALUES(`market`),"
+                "`handler`=VALUES(`handler`),`cron_expr`=VALUES(`cron_expr`),"
+                "`concurrency_key`=VALUES(`concurrency_key`),"
+                "`source_policy`=VALUES(`source_policy`),`watermark_spec`=VALUES(`watermark_spec`),"
+                "`retry_policy`=VALUES(`retry_policy`),`rate_limit`=VALUES(`rate_limit`),"
+                "`sla`=VALUES(`sla`),`params`=VALUES(`params`),`is_current`=1",
+                (
+                    item.key,
+                    item.version,
+                    item.dataset,
+                    item.market,
+                    item.handler,
+                    item.cron_expr,
+                    item.concurrency_key,
+                    _dumps(item.source_policy),
+                    _dumps(item.watermark_spec),
+                    _dumps(item.retry_policy),
+                    _dumps(item.rate_limit),
+                    _dumps(item.sla),
+                    _dumps(item.params),
+                ),
+            )
+            if int(cur.rowcount or 0) == 1:
+                inserted += 1
+            else:
+                updated += 1
+            cur.execute(
+                "UPDATE `ops_sync_definitions` SET is_current=0 "
+                "WHERE definition_key=%s AND version<>%s",
+                (item.key, item.version),
+            )
+        conn.commit()
+        return {
+            "inserted": inserted,
+            "updated": updated,
+            "total": len(SYNC_DEFINITIONS),
+        }
+    finally:
+        conn.close()
+
+
+def _row(row: Any) -> dict[str, Any]:
+    out = dict(row)
+    for key in (
+        "source_policy",
+        "watermark_spec",
+        "retry_policy",
+        "rate_limit",
+        "sla",
+        "params",
+    ):
+        out[key] = _loads(out.get(key))
+    for key in ("enabled", "is_current"):
+        out[key] = bool(out.get(key))
+    return out
+
+
+def get_sync_definition(key: str, version: int | None = None) -> dict[str, Any] | None:
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        if version is None:
+            cur.execute(
+                "SELECT * FROM `ops_sync_definitions` "
+                "WHERE definition_key=%s AND is_current=1 ORDER BY version DESC LIMIT 1",
+                (key,),
+            )
+        else:
+            cur.execute(
+                "SELECT * FROM `ops_sync_definitions` WHERE definition_key=%s AND version=%s",
+                (key, int(version)),
+            )
+        value = cur.fetchone()
+        return _row(value) if value else None
+    finally:
+        conn.close()
+
+
+def list_sync_definitions(*, active_only: bool = False) -> list[dict[str, Any]]:
+    clause = (
+        " WHERE is_current=1 AND enabled=1 AND activation_state='active'"
+        if active_only
+        else ""
+    )
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT * FROM `ops_sync_definitions`"
+            f"{clause} ORDER BY definition_key, version"
+        )
+        return [_row(value) for value in cur.fetchall()]
+    finally:
+        conn.close()

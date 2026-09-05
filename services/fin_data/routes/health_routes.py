@@ -314,10 +314,20 @@ def _build_warnings(
 @router.get("/health")
 def health_check():
     """200: 正常；503: 启动时有组件失败。"""
+    try:
+        from cron.scheduler import get_registration_health
+
+        scheduler_registration = get_registration_health()
+    except Exception as exc:  # noqa: BLE001 - health must remain callable
+        scheduler_registration = {
+            "status": "unavailable",
+            "error": str(exc)[:300],
+        }
     checks = {
         "api": True,
         "database": False,
         "startup": startup_status.get("ok", False),
+        "scheduler_registration": scheduler_registration.get("status") != "degraded",
     }
     db_error = None
     try:
@@ -334,6 +344,7 @@ def health_check():
         "checks": checks,
         "database_pool": get_connection_pool_status(),
         "startup_errors": startup_status.get("errors") or [],
+        "scheduler_registration": scheduler_registration,
     }
     if db_error:
         result["db_error"] = db_error
@@ -360,12 +371,23 @@ def health_dashboard():
         except Exception:
             pass
 
+    try:
+        from cron.scheduler import get_registration_health
+
+        scheduler_registration = get_registration_health()
+    except Exception as exc:  # noqa: BLE001 - dashboard must remain callable
+        scheduler_registration = {
+            "status": "unavailable",
+            "error": str(exc)[:300],
+        }
+
     service = {
         "status": "ok" if startup_status.get("ok") else "degraded",
         "started_at": started_at,
         "uptime_seconds": uptime_seconds,
         "database_pool": get_connection_pool_status(),
         "startup_errors": startup_status.get("errors") or [],
+        "scheduler_registration": scheduler_registration,
     }
 
     db_check = False
@@ -425,6 +447,8 @@ def health_dashboard():
 
     # 5. 汇总告警
     warnings = _build_warnings(sources, cron_jobs, endpoint_health)
+    if scheduler_registration.get("status") == "degraded":
+        warnings.append("scheduler cron 注册不完整")
 
     elapsed_ms = round((time.time() - t0) * 1000, 1)
     result = {

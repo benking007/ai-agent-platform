@@ -172,6 +172,14 @@ def _run_job(job: dict) -> None:
 
 def _handle_failure(job_id: int, ex: Exception) -> None:
     latest = get_job(job_id)
+    params = (latest or {}).get("params") or {}
+    if isinstance(params, dict) and params.get("handler") == "versioned_sync":
+        try:
+            from jobs.sync_runtime import record_worker_failure
+
+            record_worker_failure(job_id, ex)
+        except Exception:  # noqa: BLE001 - failure audit must not mask job failure
+            log.exception("sync run failure audit failed job=%s", job_id)
     if latest and latest.get("status") in ("paused", "cancelled"):
         append_log(job_id, "WARN", f"abort after {latest['status']}: {ex}")
         return

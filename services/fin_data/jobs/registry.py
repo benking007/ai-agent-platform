@@ -17,6 +17,7 @@ from jobs.handlers import (
     tushare_financial_backfill,
 )
 from jobs.job_manager import JobContext
+from jobs.sync_runtime import versioned_sync
 
 Handler = Callable[[JobContext], str]
 
@@ -30,6 +31,7 @@ NAMED_HANDLERS: dict[str, Handler] = {
     "tushare_adj_factor_backfill": tushare_adj_factor_backfill,
     "tushare_daily_kline_backfill": tushare_daily_kline_backfill,
     "tushare_financial_backfill": tushare_financial_backfill,
+    "versioned_sync": versioned_sync,
 }
 
 # (type, scope)
@@ -43,6 +45,7 @@ TYPED_HANDLERS: dict[tuple[str, str], Handler] = {
     ("backfill", "tushare_adj_factor"): tushare_adj_factor_backfill,
     ("backfill", "tushare_daily_kline"): tushare_daily_kline_backfill,
     ("backfill", "tushare_financial"): tushare_financial_backfill,
+    ("refresh", "sync_definition"): versioned_sync,
 }
 
 
