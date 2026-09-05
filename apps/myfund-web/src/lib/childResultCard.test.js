@@ -13,6 +13,7 @@ import {
   childResultCardClassName,
   childResultCardView,
   childResultDataStatusText,
+  childResultModalRegion,
   childResultPreviewText,
   createChildResultModalState,
   isChildResultPartial,
@@ -92,6 +93,38 @@ describe('ChildResultCard modal open / close', () => {
     assert.equal(reduceChildResultModal(opened, { type: 'escape' }).open, false);
     assert.equal(reduceChildResultModal(opened, { type: 'overlay' }).open, false);
     assert.equal(reduceChildResultModal(opened, { type: 'close-button' }).open, false);
+  });
+});
+
+describe('ChildResultCard modal placement', () => {
+  it('covers the chat panel and anchors the sheet in the input upper half', () => {
+    assert.deepEqual(childResultModalRegion({
+      streamRect: { left: 288, top: 0, right: 1440, bottom: 900 },
+      composerRect: { left: 424, top: 760, right: 1304, bottom: 880 },
+      viewportRect: { left: 0, top: 0, width: 1440, height: 900 },
+    }), {
+      left: 288,
+      top: 0,
+      width: 1152,
+      height: 900,
+      sheetBottomOffset: 86,
+      modalWidth: 880,
+    });
+  });
+
+  it('clamps a narrow chat panel to the visible mobile viewport', () => {
+    assert.deepEqual(childResultModalRegion({
+      streamRect: { left: -12, top: -8, right: 402, bottom: 844 },
+      composerRect: { left: 12, top: 650, right: 378, bottom: 750 },
+      viewportRect: { left: 0, top: 0, width: 390, height: 780 },
+    }), {
+      left: 0,
+      top: 0,
+      width: 390,
+      height: 780,
+      sheetBottomOffset: 85,
+      modalWidth: 366,
+    });
   });
 });
 

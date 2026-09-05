@@ -107,6 +107,74 @@ export function reduceChildResultModal(state, action) {
   }
 }
 
+function rectEdge(rect, edge, fallback) {
+  const value = Number(rect?.[edge]);
+  return Number.isFinite(value) ? value : fallback;
+}
+
+const CHILD_RESULT_SHEET_INPUT_DEPTH = 0.45;
+
+/** Cover the visible chat panel and anchor the sheet inside the composer's upper half. */
+export function childResultModalRegion({ streamRect, composerRect, viewportRect } = {}) {
+  const viewportLeft = rectEdge(viewportRect, 'left', 0);
+  const viewportTop = rectEdge(viewportRect, 'top', 0);
+  const viewportRight = rectEdge(
+    viewportRect,
+    'right',
+    viewportLeft + Math.max(0, rectEdge(viewportRect, 'width', 0)),
+  );
+  const viewportBottom = rectEdge(
+    viewportRect,
+    'bottom',
+    viewportTop + Math.max(0, rectEdge(viewportRect, 'height', 0)),
+  );
+  const streamLeft = rectEdge(streamRect, 'left', viewportLeft);
+  const streamTop = rectEdge(streamRect, 'top', viewportTop);
+  const streamRight = rectEdge(streamRect, 'right', viewportRight);
+  const streamBottom = rectEdge(streamRect, 'bottom', viewportBottom);
+
+  const left = Math.max(viewportLeft, streamLeft);
+  const top = Math.max(viewportTop, streamTop);
+  const right = Math.max(left, Math.min(viewportRight, streamRight));
+  const bottom = Math.max(top, Math.min(viewportBottom, streamBottom));
+  const composerLeft = rectEdge(composerRect, 'left', left);
+  const composerTop = rectEdge(composerRect, 'top', bottom);
+  const composerRight = rectEdge(
+    composerRect,
+    'right',
+    composerLeft + Math.max(0, rectEdge(composerRect, 'width', right - left)),
+  );
+  const composerBottom = rectEdge(
+    composerRect,
+    'bottom',
+    composerTop + Math.max(0, rectEdge(composerRect, 'height', 0)),
+  );
+  const visibleComposerLeft = Math.max(left, Math.min(right, composerLeft));
+  const visibleComposerRight = Math.max(
+    visibleComposerLeft,
+    Math.min(right, composerRight),
+  );
+  const visibleComposerTop = Math.max(top, Math.min(bottom, composerTop));
+  const visibleComposerBottom = Math.max(
+    visibleComposerTop,
+    Math.min(bottom, composerBottom),
+  );
+  const visibleComposerHeight = visibleComposerBottom - visibleComposerTop;
+  const sheetBottom = visibleComposerHeight > 0
+    ? visibleComposerTop + (visibleComposerHeight * CHILD_RESULT_SHEET_INPUT_DEPTH)
+    : bottom;
+  const measuredComposerWidth = visibleComposerRight - visibleComposerLeft;
+
+  return {
+    left,
+    top,
+    width: right - left,
+    height: bottom - top,
+    sheetBottomOffset: bottom - sheetBottom,
+    modalWidth: measuredComposerWidth > 0 ? measuredComposerWidth : right - left,
+  };
+}
+
 export function childResultCardView(card, modalState = createChildResultModalState()) {
   const running = isChildResultRunning(card?.status);
   const status = running

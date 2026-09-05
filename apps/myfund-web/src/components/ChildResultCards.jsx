@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -8,6 +8,7 @@ import {
   CHILD_SPINNER_CLASS,
   childResultCardView,
   childResultDataStatusText,
+  childResultModalRegion,
   childResultTokenTotal,
   isChildResultPartial,
   isChildResultRunning,
@@ -31,15 +32,72 @@ function confidenceLabel(confidence, t) {
 function ChildResultDetailModal({ card, onClose }) {
   const { t } = useTranslation();
   const titleId = useId();
+  const overlayRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  const [overlayRegion, setOverlayRegion] = useState(null);
+  const [closing, setClosing] = useState(false);
   const duration = formatTraceClock(card.duration_ms);
   const tokenTotal = childResultTokenTotal(card);
   const dataStatusText = childResultDataStatusText(card);
   const warning = isChildResultWarning(card.status);
   const showPartialHint = isChildResultPartial(card.status);
 
+  useLayoutEffect(() => {
+    const overlay = overlayRef.current;
+    const stream = overlay?.closest('.chat-stream');
+    const composer = stream?.querySelector('.chat-composer');
+    const composerSurface = composer?.querySelector('.command-bar');
+
+    const measure = () => {
+      const visualViewport = window.visualViewport;
+      const next = childResultModalRegion({
+        streamRect: stream?.getBoundingClientRect(),
+        composerRect: (composerSurface || composer)?.getBoundingClientRect(),
+        viewportRect: {
+          left: visualViewport?.offsetLeft || 0,
+          top: visualViewport?.offsetTop || 0,
+          width: visualViewport?.width || window.innerWidth,
+          height: visualViewport?.height || window.innerHeight,
+        },
+      });
+      setOverlayRegion((current) => (
+        current
+        && current.left === next.left
+        && current.top === next.top
+        && current.width === next.width
+        && current.height === next.height
+        && current.sheetBottomOffset === next.sheetBottomOffset
+        && current.modalWidth === next.modalWidth
+          ? current
+          : next
+      ));
+    };
+
+    measure();
+    const resizeObserver = typeof ResizeObserver === 'undefined'
+      ? null
+      : new ResizeObserver(measure);
+    if (stream) resizeObserver?.observe(stream);
+    if (composer) resizeObserver?.observe(composer);
+    if (composerSurface) resizeObserver?.observe(composerSurface);
+    window.addEventListener('resize', measure);
+    window.visualViewport?.addEventListener('resize', measure);
+    window.visualViewport?.addEventListener('scroll', measure);
+    return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', measure);
+      window.visualViewport?.removeEventListener('resize', measure);
+      window.visualViewport?.removeEventListener('scroll', measure);
+    };
+  }, []);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     const onKey = (event) => {
-      if (event.key === 'Escape') onClose?.();
+      if (event.key === 'Escape') setClosing(true);
     };
     window.addEventListener('keydown', onKey);
     const previousOverflow = document.body.style.overflow;
@@ -48,13 +106,32 @@ function ChildResultDetailModal({ card, onClose }) {
       window.removeEventListener('keydown', onKey);
       document.body.style.overflow = previousOverflow;
     };
-  }, [onClose]);
+  }, []);
+
+  useEffect(() => {
+    if (!closing) return undefined;
+    const closeTimer = window.setTimeout(() => onCloseRef.current?.(), 320);
+    return () => window.clearTimeout(closeTimer);
+  }, [closing]);
+
+  const requestClose = () => setClosing(true);
 
   return (
     <div
-      className="modal-overlay child-result-overlay"
+      ref={overlayRef}
+      className={`modal-overlay child-result-overlay${overlayRegion ? ' is-ready' : ''}${closing ? ' is-closing' : ''}`}
       data-testid="child-result-modal-overlay"
-      onClick={onClose}
+      onClick={requestClose}
+      style={overlayRegion ? {
+        left: `${overlayRegion.left}px`,
+        top: `${overlayRegion.top}px`,
+        right: 'auto',
+        bottom: 'auto',
+        width: `${overlayRegion.width}px`,
+        height: `${overlayRegion.height}px`,
+        '--child-result-sheet-bottom-offset': `${overlayRegion.sheetBottomOffset}px`,
+        '--child-result-modal-width': `${overlayRegion.modalWidth}px`,
+      } : { visibility: 'hidden' }}
     >
       <div
         className={`modal-card child-result-modal is-${card.status}`}
@@ -63,6 +140,15 @@ function ChildResultDetailModal({ card, onClose }) {
         aria-modal="true"
         aria-labelledby={titleId}
         onClick={(event) => event.stopPropagation()}
+        onAnimationEnd={(event) => {
+          if (
+            closing
+            && event.target === event.currentTarget
+            && event.animationName === 'child-result-sheet-out'
+          ) {
+            onCloseRef.current?.();
+          }
+        }}
       >
         <div className="modal-header child-result-modal-head">
           <div>
@@ -73,68 +159,70 @@ function ChildResultDetailModal({ card, onClose }) {
             type="button"
             className="modal-close child-result-modal-close"
             data-testid="child-result-modal-close"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label={t('chat.childResultClose')}
           >
             ×
           </button>
         </div>
 
-        {card.objective_summary ? (
+        <div className="child-result-modal-body">
+          {card.objective_summary ? (
+            <section className="child-result-modal-section">
+              <h3>{t('chat.childObjective')}</h3>
+              <p>{card.objective_summary}</p>
+            </section>
+          ) : null}
+
           <section className="child-result-modal-section">
-            <h3>{t('chat.childObjective')}</h3>
-            <p>{card.objective_summary}</p>
+            <h3>{t('chat.childFindings')}</h3>
+            {card.key_findings?.length ? (
+              <ol className="child-result-modal-findings">
+                {card.key_findings.map((finding, index) => (
+                  <li key={`${index}-${finding}`}>
+                    <div className="markdown-body child-result-finding-md">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{finding}</ReactMarkdown>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="child-result-empty">{t('chat.childNoFindings')}</p>
+            )}
           </section>
-        ) : null}
 
-        <section className="child-result-modal-section">
-          <h3>{t('chat.childFindings')}</h3>
-          {card.key_findings?.length ? (
-            <ol className="child-result-modal-findings">
-              {card.key_findings.map((finding, index) => (
-                <li key={`${index}-${finding}`}>
-                  <div className="markdown-body child-result-finding-md">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{finding}</ReactMarkdown>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <p className="child-result-empty">{t('chat.childNoFindings')}</p>
-          )}
-        </section>
+          {showPartialHint ? (
+            <section className="child-result-modal-section is-hint" data-testid="child-result-partial-hint">
+              <p>{t(CHILD_PARTIAL_HINT_KEY)}</p>
+              {dataStatusText ? (
+                <p className="child-result-data-reason">{dataStatusText}</p>
+              ) : null}
+            </section>
+          ) : null}
 
-        {showPartialHint ? (
-          <section className="child-result-modal-section is-hint" data-testid="child-result-partial-hint">
-            <p>{t(CHILD_PARTIAL_HINT_KEY)}</p>
-            {dataStatusText ? (
-              <p className="child-result-data-reason">{dataStatusText}</p>
-            ) : null}
-          </section>
-        ) : null}
+          {warning && dataStatusText ? (
+            <section className="child-result-modal-section is-warning">
+              <h3>{t('chat.childDataStatus')}</h3>
+              <p>{dataStatusText}</p>
+            </section>
+          ) : null}
 
-        {warning && dataStatusText ? (
-          <section className="child-result-modal-section is-warning">
-            <h3>{t('chat.childDataStatus')}</h3>
-            <p>{dataStatusText}</p>
-          </section>
-        ) : null}
+          {card.evidence_note ? (
+            <section className="child-result-modal-section">
+              <h3>{t('chat.childEvidence')}</h3>
+              <p>{card.evidence_note}</p>
+            </section>
+          ) : null}
 
-        {card.evidence_note ? (
-          <section className="child-result-modal-section">
-            <h3>{t('chat.childEvidence')}</h3>
-            <p>{card.evidence_note}</p>
-          </section>
-        ) : null}
-
-        <div className="child-result-meta" aria-label={t('chat.childResultMeta')}>
-          <span className={`child-result-status is-${card.status}`}>
-            {statusLabel(card.status, t)}
-          </span>
-          <span>{confidenceLabel(card.confidence, t)}</span>
-          <span>{t('chat.childDuration', { value: duration || '0s' })}</span>
-          <span>{t('chat.childTools', { count: card.tool_calls?.length || 0 })}</span>
-          <span>{t('chat.childTokens', { count: tokenTotal })}</span>
+          <div className="child-result-meta" aria-label={t('chat.childResultMeta')}>
+            <span className={`child-result-status is-${card.status}`}>
+              {statusLabel(card.status, t)}
+            </span>
+            <span>{confidenceLabel(card.confidence, t)}</span>
+            <span>{t('chat.childDuration', { value: duration || '0s' })}</span>
+            <span>{t('chat.childTools', { count: card.tool_calls?.length || 0 })}</span>
+            <span>{t('chat.childTokens', { count: tokenTotal })}</span>
+          </div>
         </div>
       </div>
     </div>
