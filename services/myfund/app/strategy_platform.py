@@ -8,6 +8,7 @@ snapshots provide stable domain identities for audit and future workers.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, Mapping, Optional
@@ -18,12 +19,16 @@ from pydantic import BaseModel, Field, StrictBool, field_validator, model_valida
 from .auth import get_current_user
 from .db import get_conn, table_columns
 from .strategy_contract import (
+    CANONICAL_STRATEGY_SECTION_FIELDS,
     build_strategy_definition,
     content_fingerprint,
     public_strategy_value,
+    strategy_definition_extension_paths,
+    strategy_definition_schema_version,
 )
 
 router = APIRouter(prefix="/api", tags=["strategy-platform"])
+logger = logging.getLogger("myfund.strategy_platform")
 
 _MAX_DEFINITION_BYTES = 256 * 1024
 _MAX_PORTFOLIO_SNAPSHOT_BYTES = 4 * 1024 * 1024
@@ -136,6 +141,21 @@ def _validate_public_definition(definition: Mapping[str, Any]) -> dict[str, Any]
             status_code=422,
             detail="策略定义禁止包含凭证、密钥或下划线开头的内部字段",
         )
+    try:
+        version = strategy_definition_schema_version(public)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    public["schema_version"] = version
+    for section in CANONICAL_STRATEGY_SECTION_FIELDS:
+        if section in public and not isinstance(public[section], Mapping):
+            raise HTTPException(status_code=422, detail=f"{section} 必须是对象")
+    trigger = public.get("trigger")
+    if (
+        isinstance(trigger, Mapping)
+        and "schedule" in trigger
+        and not isinstance(trigger["schedule"], Mapping)
+    ):
+        raise HTTPException(status_code=422, detail="trigger.schedule 必须是对象")
     _validate_json_payload(
         public, label="策略定义", max_bytes=_MAX_DEFINITION_BYTES
     )
@@ -446,23 +466,17 @@ def automation_task_for_run(conn, task: Mapping[str, Any] | Any) -> dict[str, An
     definition = _json_load(revision.get("definition_json"), None)
     if not isinstance(definition, dict):
         raise ValueError("bound strategy revision definition must be a JSON object")
+    schema_version = strategy_definition_schema_version(definition)
 
-    domain_sections = {
-        "identity",
-        "intent",
-        "trigger",
-        "analysis",
-        "parameters",
-        "output",
-        "delivery",
-    }
+    domain_sections = set(CANONICAL_STRATEGY_SECTION_FIELDS)
     canonical = any(key in definition for key in domain_sections)
     runtime_definition = dict(definition)
     if canonical:
         runtime_definition = {
             key: value
             for key, value in definition.items()
-            if key not in domain_sections | {"universe", "evaluation"}
+            if key
+            not in domain_sections | {"schema_version", "universe", "evaluation"}
         }
         identity = definition.get("identity")
         if isinstance(identity, Mapping):
@@ -519,6 +533,36 @@ def automation_task_for_run(conn, task: Mapping[str, Any] | Any) -> dict[str, An
             task_data["notify_channel"] = delivery["channel"]
         if "evaluation" in definition:
             runtime_definition["evaluation"] = definition["evaluation"]
+
+        # Preserve extensions without allowing them to masquerade as interpreted
+        # core fields. They remain namespaced by their canonical section.
+        for section, known_fields in CANONICAL_STRATEGY_SECTION_FIELDS.items():
+            value = definition.get(section)
+            if known_fields is None or not isinstance(value, Mapping):
+                continue
+            extensions = {
+                key: item for key, item in value.items() if key not in known_fields
+            }
+            if section == "trigger":
+                schedule = value.get("schedule")
+                if isinstance(schedule, Mapping):
+                    schedule_extensions = {
+                        key: item
+                        for key, item in schedule.items()
+                        if key not in {"type", "value", "timezone"}
+                    }
+                    if schedule_extensions:
+                        extensions["schedule"] = schedule_extensions
+            if extensions:
+                runtime_definition[section] = extensions
+
+        extension_paths = strategy_definition_extension_paths(definition)
+        if extension_paths:
+            logger.warning(
+                "strategy definition v%s retained runtime extensions: %s",
+                schema_version,
+                ", ".join(extension_paths),
+            )
     else:
         for key in (
             "name",
@@ -542,6 +586,7 @@ def automation_task_for_run(conn, task: Mapping[str, Any] | Any) -> dict[str, An
     identity = _bound_identity(bound)
     task_data.update(identity)
     task_data["definition"] = runtime_definition
+    task_data["strategy_schema_version"] = schema_version
     task_data["_strategy_revision_bound"] = True
     task_data["_strategy_revision_definition"] = definition
     return task_data

@@ -526,6 +526,15 @@ def task_definition_for_run(task_id: Any, task: dict, pkg: dict | None) -> dict:
         "_ignored_fields": {},
         "_schema_version": 2,
     }
+    if task.get("_strategy_revision_bound"):
+        revision_definition = _parse_mapping(task.get("definition"))
+        definition.update(
+            {
+                key: value
+                for key, value in revision_definition.items()
+                if key != "schema_version"
+            }
+        )
     definition["data_plan"] = normalize_data_plan(None, task=task, params=params)
     return definition
 

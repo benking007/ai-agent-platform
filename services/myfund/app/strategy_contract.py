@@ -15,7 +15,61 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+STRATEGY_DEFINITION_SCHEMA_VERSION = 1
 STRATEGY_SNAPSHOT_SCHEMA_VERSION = 1
+
+CANONICAL_STRATEGY_SECTION_FIELDS: dict[str, frozenset[str] | None] = {
+    "identity": frozenset(
+        {"task_id", "name", "task_type", "source", "template_id", "plugin"}
+    ),
+    "intent": frozenset({"description", "prompt"}),
+    "trigger": frozenset(
+        {
+            "plan_type",
+            "lifecycle_schema_version",
+            "completion_policy",
+            "schedule",
+            "conditions",
+        }
+    ),
+    "analysis": frozenset(
+        {"required_dimensions", "optional_dimensions", "metrics", "data_plan"}
+    ),
+    # parameters is an intentionally open user-parameter object.
+    "parameters": None,
+    "output": frozenset({"contract"}),
+    "delivery": frozenset({"channel"}),
+}
+CANONICAL_STRATEGY_TOP_LEVEL_FIELDS = frozenset(
+    {
+        "schema_version",
+        *CANONICAL_STRATEGY_SECTION_FIELDS,
+        "universe",
+        "evaluation",
+    }
+)
+
+_CONSUMED_TASK_DEFINITION_FIELDS = frozenset(
+    {
+        "schema_version",
+        "source",
+        "template_id",
+        "plugin",
+        "universe",
+        "plan_type",
+        "lifecycle_schema_version",
+        "completion_policy",
+        "conditions",
+        "required_dimensions",
+        "optional_dimensions",
+        "metrics",
+        "data_plan",
+        "params",
+        "output_contract",
+        "evaluation",
+        *CANONICAL_STRATEGY_SECTION_FIELDS,
+    }
+)
 
 _SECRET_KEYS = frozenset(
     {
@@ -119,6 +173,46 @@ def _first(*values: Any, fallback: Any = None) -> Any:
     return fallback
 
 
+def strategy_definition_schema_version(definition: Mapping[str, Any]) -> int:
+    """Resolve an explicit definition version; absent legacy values are v1."""
+    raw = definition.get("schema_version", STRATEGY_DEFINITION_SCHEMA_VERSION)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError("strategy definition schema_version 必须是整数")
+    if raw != STRATEGY_DEFINITION_SCHEMA_VERSION:
+        raise ValueError(
+            "不支持的 strategy definition schema_version: "
+            f"{raw}（当前支持 {STRATEGY_DEFINITION_SCHEMA_VERSION}）"
+        )
+    return raw
+
+
+def strategy_definition_extension_paths(
+    definition: Mapping[str, Any],
+) -> list[str]:
+    """List fields retained by forward-compatible runtime pass-through."""
+    paths = [
+        str(key)
+        for key in definition
+        if key not in CANONICAL_STRATEGY_TOP_LEVEL_FIELDS
+    ]
+    for section, known_fields in CANONICAL_STRATEGY_SECTION_FIELDS.items():
+        value = definition.get(section)
+        if known_fields is None or not isinstance(value, Mapping):
+            continue
+        paths.extend(
+            f"{section}.{key}" for key in value if key not in known_fields
+        )
+        if section == "trigger":
+            schedule = value.get("schedule")
+            if isinstance(schedule, Mapping):
+                paths.extend(
+                    f"trigger.schedule.{key}"
+                    for key in schedule
+                    if key not in {"type", "value", "timezone"}
+                )
+    return sorted(paths)
+
+
 def build_strategy_definition(task: Mapping[str, Any] | None) -> dict[str, Any]:
     """Project a database task into the durable investment-strategy contract."""
     task_map = _mapping(task)
@@ -130,6 +224,7 @@ def build_strategy_definition(task: Mapping[str, Any] | None) -> dict[str, Any]:
         fallback={"mode": "snapshot", "symbols": symbols, "filters": {}},
     )
     strategy = {
+        "schema_version": STRATEGY_DEFINITION_SCHEMA_VERSION,
         "identity": {
             "task_id": task_map.get("id"),
             "name": task_map.get("name") or "",
@@ -209,6 +304,36 @@ def build_strategy_definition(task: Mapping[str, Any] | None) -> dict[str, Any]:
     evaluation = _first(definition.get("evaluation"), task_map.get("evaluation"))
     if evaluation is not None:
         strategy["evaluation"] = evaluation
+    # New declarative sections must survive automation import/sync even before the
+    # runtime learns how to interpret them. Known flat TaskDraft fields are already
+    # projected above and are intentionally not duplicated.
+    for key, value in definition.items():
+        if key not in _CONSUMED_TASK_DEFINITION_FIELDS and key not in strategy:
+            strategy[key] = value
+
+    # If a canonical definition was fed back through the compatibility layer,
+    # preserve extensions inside its known sections as well.
+    for section, known_fields in CANONICAL_STRATEGY_SECTION_FIELDS.items():
+        source = definition.get(section)
+        target = strategy.get(section)
+        if (
+            known_fields is None
+            or not isinstance(source, Mapping)
+            or not isinstance(target, dict)
+        ):
+            continue
+        for key, value in source.items():
+            if key not in known_fields:
+                target[key] = value
+        if section == "trigger":
+            source_schedule = source.get("schedule")
+            target_schedule = target.get("schedule")
+            if isinstance(source_schedule, Mapping) and isinstance(
+                target_schedule, dict
+            ):
+                for key, value in source_schedule.items():
+                    if key not in {"type", "value", "timezone"}:
+                        target_schedule[key] = value
     return public_strategy_value(strategy)
 
 

@@ -323,6 +323,14 @@ class StrategyPlatformTests(unittest.TestCase):
         published_definition = deepcopy(initial_definition)
         published_definition["intent"]["prompt"] = "PUBLISHED_V2_PROMPT"
         published_definition["parameters"] = {"source": "published-v2"}
+        published_definition["risk_controls"] = {
+            "max_drawdown": 0.08,
+            "action": "reduce_exposure",
+        }
+        published_definition["analysis"]["future_signal_model"] = {
+            "name": "factor-v2"
+        }
+        published_definition["trigger"]["schedule"]["jitter_seconds"] = 30
         created = create_strategy_revision(
             imported["id"],
             RevisionCreate(
@@ -395,8 +403,14 @@ class StrategyPlatformTests(unittest.TestCase):
                     "params": {"source": "stale-package"},
                 },
             )
+            synthetic_package = task_definition_for_run(task_id, runtime_task, None)
             captured["prompt"] = runtime_task["prompt"]
             captured["params"] = runtime_package["params"]
+            captured["risk_controls"] = runtime_package["risk_controls"]
+            captured["synthetic_risk_controls"] = synthetic_package["risk_controls"]
+            captured["analysis_extensions"] = runtime_package["analysis"]
+            captured["trigger_extensions"] = runtime_package["trigger"]
+            captured["schema_version"] = runtime_task["strategy_schema_version"]
             captured["revision_id"] = runtime_task["strategy_revision_id"]
             captured["snapshot"] = build_strategy_snapshot(
                 runtime_task, runtime_package
@@ -416,15 +430,34 @@ class StrategyPlatformTests(unittest.TestCase):
                 "error": None,
             }
 
-        with patch(
-            "app.scripts_runner.run_task_with_scripts",
-            side_effect=execute_with_runtime_task,
+        with (
+            self.assertLogs("myfund.strategy_platform", level="WARNING") as warnings,
+            patch(
+                "app.scripts_runner.run_task_with_scripts",
+                side_effect=execute_with_runtime_task,
+            ),
         ):
             result = run_automation_task(task["id"], "manual")
 
         self.assertEqual(result["status"], "success")
         self.assertEqual(captured["prompt"], "PUBLISHED_V2_PROMPT")
         self.assertEqual(captured["params"], {"source": "published-v2"})
+        self.assertEqual(captured["risk_controls"], published_definition["risk_controls"])
+        self.assertEqual(
+            captured["synthetic_risk_controls"], published_definition["risk_controls"]
+        )
+        self.assertEqual(captured["schema_version"], 1)
+        self.assertEqual(
+            captured["analysis_extensions"]["future_signal_model"],
+            {"name": "factor-v2"},
+        )
+        self.assertEqual(
+            captured["trigger_extensions"]["schedule"], {"jitter_seconds": 30}
+        )
+        self.assertTrue(
+            any("risk_controls" in message for message in warnings.output),
+            warnings.output,
+        )
         self.assertEqual(captured["revision_id"], published_revision_id)
         self.assertEqual(captured["snapshot"]["definition"], published_definition)
         with get_conn() as conn:
@@ -467,6 +500,17 @@ class StrategyPlatformTests(unittest.TestCase):
         self.assertEqual(
             json.loads(patched_revision["definition_json"])["parameters"],
             {"source": "published-v2"},
+        )
+        patched_definition = json.loads(patched_revision["definition_json"])
+        self.assertEqual(
+            patched_definition["risk_controls"], published_definition["risk_controls"]
+        )
+        self.assertEqual(
+            patched_definition["analysis"]["future_signal_model"],
+            {"name": "factor-v2"},
+        )
+        self.assertEqual(
+            patched_definition["trigger"]["schedule"]["jitter_seconds"], 30
         )
 
     def test_unbound_automation_executes_from_task_without_implicit_import(self):
@@ -566,6 +610,12 @@ class StrategyPlatformTests(unittest.TestCase):
             ),
             self.user,
         )["strategy"]
+        initial_revision = next(
+            revision
+            for revision in created["revisions"]
+            if revision["id"] == created["current_revision_id"]
+        )
+        self.assertEqual(initial_revision["definition"]["schema_version"], 1)
         current_id = int(created["current_revision_id"])
         new_definition = {
             "universe": {"symbols": ["510300", "510500"]},
@@ -658,6 +708,17 @@ class StrategyPlatformTests(unittest.TestCase):
                 self.user,
             )
         self.assertEqual(non_finite.exception.status_code, 422)
+        with self.assertRaises(HTTPException) as unsupported_schema:
+            create_strategy(
+                StrategyCreate(
+                    request_id=f"schema-{uuid.uuid4().hex}",
+                    name="未来版本策略",
+                    definition={"schema_version": 2, "future_section": {}},
+                ),
+                self.user,
+            )
+        self.assertEqual(unsupported_schema.exception.status_code, 422)
+        self.assertIn("不支持的 strategy definition", unsupported_schema.exception.detail)
 
     def test_strategy_platform_routes_are_registered(self):
         from app.main import app

@@ -53,7 +53,7 @@ from pydantic import (
 from .auth import get_current_user
 from .db import get_conn
 from .strategy_contract import (
-    STRATEGY_SNAPSHOT_SCHEMA_VERSION,
+    STRATEGY_DEFINITION_SCHEMA_VERSION,
     content_fingerprint,
     public_strategy_value,
     strategy_definition_fingerprint,
@@ -950,7 +950,7 @@ def _row_to_dict(row) -> dict:
             if "definition_version" in keys
             else 0
         ),
-        "strategy_schema_version": STRATEGY_SNAPSHOT_SCHEMA_VERSION,
+        "strategy_schema_version": STRATEGY_DEFINITION_SCHEMA_VERSION,
         "strategy_definition_hash": strategy_definition_fingerprint(task),
         "created_at": row["created_at"],
     }
