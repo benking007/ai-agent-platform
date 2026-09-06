@@ -21,10 +21,12 @@ import logging
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
+from . import config
 from .agent_harness import (
     AgentExecutionMode,
     AgentRunIdentity,
@@ -56,7 +58,7 @@ from .automation_policy import (
     child_tools_for,
     report_writer_tools_for,
 )
-from .guides_files import guide_report_modules
+from .guides_files import GUIDES, guide_report_modules
 from .llm import chat_completion
 from .orchestration_core import (
     TokenBudget,
@@ -67,6 +69,7 @@ from .orchestration_core import (
     build_child_complete_event,
     build_child_started_event,
     child_complete_events_enabled,
+    estimate_research_feasibility,
     extract_key_findings,
     narrow_tool_scope,
     normalize_string_list,
@@ -84,6 +87,7 @@ from .report_quality import (
     assess_report_dimension_coverage,
     evaluate_report_quality_safely,
 )
+from .session_store import default_store
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +144,7 @@ ORCHESTRATED_FINAL_OUTPUT_RESERVE = 24_000
 ORCHESTRATED_HARNESS_MAX_ITER = 4
 ORCHESTRATED_MAX_CHILDREN = 2
 ORCHESTRATED_MAX_TOOLS_PER_CHILD = 10
-ORCHESTRATED_GUIDE_TYPES = frozenset({"stock", "fund", "gold", "bond", "macro"})
+ORCHESTRATED_GUIDE_TYPES = frozenset(GUIDES)
 
 _GUIDE_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -1197,7 +1201,7 @@ def _child_material_contract(
 
     summary = _public_text(payload.get("summary"))[:4_000]
     claims: list[dict[str, Any]] = []
-    for raw_claim in payload.get("claims")[:5]:
+    for raw_claim in payload.get("claims")[:64]:
         if not isinstance(raw_claim, Mapping):
             continue
         statement = _public_text(raw_claim.get("statement"))[:1_000]
@@ -1476,7 +1480,7 @@ def _normalize_chat_plan(
         if framework_objective and framework_objective not in objective:
             objective = f"{objective.rstrip('。；;')}；{framework_objective}。"[:500]
         label = _public_label(item.get("public_label") or objective)
-        required = normalize_string_list(item.get("required_dimensions"), limit=8)
+        required = normalize_string_list(item.get("required_dimensions"), limit=64)
         if not required:
             required = [label]
         suggested = normalize_string_list(
@@ -1540,7 +1544,7 @@ def _normalize_chat_plan(
         normalized.append(task)
     if not normalized:
         raise ValueError("planner 未生成可执行任务")
-    required_goal = normalize_string_list(goal_dimensions, limit=8)
+    required_goal = normalize_string_list(goal_dimensions, limit=64)
     if required_goal:
         required_goal_set = set(required_goal)
         for task in normalized:
@@ -1587,6 +1591,7 @@ def _planner_prompt(
     user_prompt: str,
     symbols: Sequence[str] | None,
     research_decision: Mapping[str, Any] | None = None,
+    feasibility_estimate: Mapping[str, Any] | None = None,
 ) -> str:
     symbol_text = "、".join(str(item) for item in (symbols or []) if str(item).strip())
     scope_instruction = ""
@@ -1598,7 +1603,7 @@ def _planner_prompt(
         )
     decision = research_decision if isinstance(research_decision, Mapping) else {}
     goal_dimensions = normalize_string_list(
-        decision.get("required_dimensions"), limit=8
+        decision.get("required_dimensions"), limit=64
     )
     child_count = max(
         1,
@@ -1620,7 +1625,47 @@ def _planner_prompt(
         f"研究深度：{decision.get('depth') or 'comprehensive'}。"
         f"生成 1..{child_count} 个互补任务；必须覆盖用户要求的全部维度。"
         f"{goal_instruction}"
+        "\n预算/时间可行性估算（规则优先、历史分位校准，仅供规划决策）："
+        + json.dumps(dict(feasibility_estimate or {}), ensure_ascii=False)
     )
+
+
+def _feasibility_history_records(
+    context: Mapping[str, Any], *, limit: int = 128
+) -> list[Mapping[str, Any]]:
+    """Read bounded, already-persisted chat/automation observations."""
+
+    override = context.get("_orchestration_history_records")
+    if isinstance(override, Sequence) and not isinstance(override, (str, bytes)):
+        return [item for item in override[:limit] if isinstance(item, Mapping)]
+    records: list[Mapping[str, Any]] = []
+    identity = read_agent_run_context(context)
+    session_id = identity.get("session_id") if isinstance(identity, Mapping) else None
+    if session_id:
+        try:
+            messages = default_store().read_messages(str(session_id), limit=limit)
+        except (OSError, TypeError, ValueError):
+            messages = None
+        records.extend(item for item in messages or [] if isinstance(item, Mapping))
+    try:
+        observability_root = Path(
+            getattr(config, "OBSERVABILITY_DIR", None)
+            or (config.SERVICE_DIR / "data" / "observability")
+        )
+        path = observability_root / "runs.jsonl"
+        if path.is_file():
+            with path.open("r", encoding="utf-8") as handle:
+                recent = deque(handle, maxlen=limit)
+            for raw in recent:
+                try:
+                    item = json.loads(raw)
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if isinstance(item, Mapping):
+                    records.append(item)
+    except OSError:
+        logger.debug("feasibility history unavailable", exc_info=True)
+    return records[-limit:]
 
 
 async def _plan_orchestrated_chat(
@@ -1663,6 +1708,7 @@ async def _plan_orchestrated_chat(
                             user_prompt,
                             symbols,
                             context.get("_research_decision"),
+                            context.get("_feasibility_estimate"),
                         ),
                     },
                 ],
@@ -2278,7 +2324,7 @@ def _build_chat_followup_assignments(
     """Turn only unresolved goal dimensions into bounded follow-up work."""
 
     missing = normalize_string_list(
-        (gate.get("coverage") or {}).get("missing_dimensions"), limit=8
+        (gate.get("coverage") or {}).get("missing_dimensions"), limit=64
     )
     if not missing or not assignments or limit <= 0:
         return []
@@ -3033,6 +3079,22 @@ async def _fallback_single_after_planner_failure(
         },
         "partial": partial,
         "usage": usage_ledger.snapshot()["total"],
+        "usage_breakdown": usage_ledger.snapshot(),
+        "duration_ms": max(
+            0,
+            int(
+                (
+                    time.monotonic()
+                    - float(
+                        context.get("_orchestration_started_at") or time.monotonic()
+                    )
+                )
+                * 1000
+            ),
+        ),
+        "source_count": int(context.get("_research_source_count") or 1),
+        "feasibility_estimate": dict(context.get("_feasibility_estimate") or {}),
+        "execution_strategy": "single",
         "planner": {
             "status": "fallback_single",
             "reason": _public_text(planner_error)[:300],
@@ -3068,6 +3130,8 @@ async def run_orchestrated_chat(
     """Run bounded goal-driven research, gap follow-ups, and report finalization."""
 
     ctx: dict[str, Any] = context if isinstance(context, dict) else {}
+    started_at = time.monotonic()
+    ctx["_orchestration_started_at"] = started_at
     if read_agent_run_context(ctx) is None:
         bind_agent_run_context(
             ctx,
@@ -3094,6 +3158,33 @@ async def run_orchestrated_chat(
         if isinstance(ctx.get("_research_decision"), Mapping)
         else {}
     )
+    required_dimensions = normalize_string_list(
+        research_decision.get("required_dimensions"), limit=64
+    )
+    source_count = max(
+        1,
+        min(
+            8,
+            int(
+                ctx.get("_research_source_count")
+                or (2 if research_decision.get("depth") == "comprehensive" else 1)
+            ),
+        ),
+    )
+    ctx["_research_source_count"] = source_count
+    remaining = _context_phase_timeout(ctx, deadline_keys=("_hard_deadline_monotonic",))
+    available_time_ms = int(
+        max(1.0, remaining if remaining is not None else 300.0) * 1000
+    )
+    feasibility_estimate = estimate_research_feasibility(
+        dimension_count=len(required_dimensions) or 1,
+        source_count=source_count,
+        available_tokens=ORCHESTRATED_INPUT_BUDGET + ORCHESTRATED_OUTPUT_BUDGET,
+        available_time_ms=available_time_ms,
+        history_records=_feasibility_history_records(ctx),
+        parallel_limit=ORCHESTRATED_MAX_CHILDREN,
+    )
+    ctx["_feasibility_estimate"] = feasibility_estimate
     initial_child_count = max(
         1,
         min(
@@ -3201,6 +3292,11 @@ async def run_orchestrated_chat(
             "child_terminal_counts": gate["terminal_counts"],
             "partial": True,
             "usage": usage_ledger.snapshot()["total"],
+            "usage_breakdown": usage_ledger.snapshot(),
+            "duration_ms": max(0, int((time.monotonic() - started_at) * 1000)),
+            "source_count": source_count,
+            "feasibility_estimate": feasibility_estimate,
+            "execution_strategy": "delegated",
             "planner": {"status": "failed", "reason": planner_error[:300]},
             "finalization_method": "deterministic",
         }
@@ -3432,6 +3528,11 @@ async def run_orchestrated_chat(
         "subagent_runs": _chat_subagent_runs(child_results, ctx),
         "partial": partial,
         "usage": usage_ledger.snapshot()["total"],
+        "usage_breakdown": usage_ledger.snapshot(),
+        "duration_ms": max(0, int((time.monotonic() - started_at) * 1000)),
+        "source_count": source_count,
+        "feasibility_estimate": feasibility_estimate,
+        "execution_strategy": "delegated",
         "budget": budget_audit,
         "research_decision": research_decision,
         "rounds": research_rounds,

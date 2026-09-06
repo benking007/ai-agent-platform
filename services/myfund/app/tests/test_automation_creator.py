@@ -61,6 +61,7 @@ from app.automation_creator import (  # noqa: E402
     invoke_creator_with_retry,
 )
 from app.db import init_db  # noqa: E402
+from app.guides_files import guide_report_modules_for_request  # noqa: E402
 from app.main import app  # noqa: E402
 
 
@@ -370,31 +371,51 @@ class GenerateTaskPromptTests(unittest.TestCase):
         self.assertTrue(parsed["unresolved"])
 
     def test_asset_research_fallback_compiles_measurable_goal_dimensions(self):
+        objective = "全面分析股票 600519 的基本面、估值和主要风险"
         parsed = fallback_task_draft(
             {
                 "name": "茅台深度研究",
-                "description": "全面分析股票 600519 的基本面、估值和主要风险",
+                "description": objective,
                 "symbols": ["600519"],
             }
         )
         questions = [item["question"] for item in parsed["dimensions"]["required"]]
+        guide_dimensions = [
+            item["label"]
+            for item in guide_report_modules_for_request("stock", objective)
+        ]
 
-        self.assertGreaterEqual(len(questions), 5)
-        self.assertTrue(any("估值" in item for item in questions))
-        self.assertTrue(any("风险" in item for item in questions))
+        self.assertTrue(guide_dimensions)
+        self.assertEqual(len(questions), len(guide_dimensions))
+        self.assertTrue(
+            all(
+                any(label in question for question in questions)
+                for label in guide_dimensions
+            )
+        )
 
     def test_gold_news_fallback_has_topic_semantics_and_specific_dimensions(self):
+        objective = "收集第一手关于金银的新闻"
         parsed = fallback_task_draft(
             {
                 "name": "金银新闻",
-                "description": "收集第一手关于金银的新闻",
+                "description": objective,
             }
         )
         questions = [item["question"] for item in parsed["dimensions"]["required"]]
+        guide_dimensions = [
+            item["label"]
+            for item in guide_report_modules_for_request("gold", objective)
+        ]
 
         self.assertIn("新闻主题", parsed["universe"]["semantics"]["value"])
-        self.assertGreaterEqual(len(questions), 2)
-        self.assertTrue(any("行情" in item for item in questions))
+        self.assertTrue(guide_dimensions)
+        self.assertTrue(
+            all(
+                any(label in question for question in questions)
+                for label in guide_dimensions
+            )
+        )
         self.assertTrue(any("新闻" in item for item in questions))
         self.assertIn("当日无", parsed["completion_criteria"][0]["value"])
 

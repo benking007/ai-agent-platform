@@ -61,6 +61,7 @@ from app.automation_prompt_context import (
     render_execution_context,
     summarize_current_data,
 )
+from app.guides_files import guide_report_modules_for_request
 from app.points import aggregate_usage_by_model, billable_input_tokens
 from app.scripts_runner import _invoke_orchestrated_with_fallback
 
@@ -381,10 +382,12 @@ class OrchestratorTests(unittest.TestCase):
         )
 
         required = _compile_required_dimensions({}, {}, prompt)
+        expected = [
+            item["label"] for item in guide_report_modules_for_request("stock", prompt)
+        ]
 
-        self.assertGreaterEqual(len(required), 3)
-        self.assertTrue(any("估值" in item for item in required))
-        self.assertTrue(any("风险" in item for item in required))
+        self.assertTrue(expected)
+        self.assertEqual(required, expected)
 
         named_asset_prompt = json.dumps(
             {
@@ -404,8 +407,12 @@ class OrchestratorTests(unittest.TestCase):
             ensure_ascii=False,
         )
         named_required = _compile_required_dimensions({}, {}, named_asset_prompt)
-        self.assertGreaterEqual(len(named_required), 3)
-        self.assertTrue(any("风险" in item for item in named_required))
+        named_expected = [
+            item["label"]
+            for item in guide_report_modules_for_request("stock", named_asset_prompt)
+        ]
+        self.assertTrue(named_expected)
+        self.assertEqual(named_required, named_expected)
 
     def test_output_contract_custom_template_wins_and_default_is_shape_free(self):
         custom = {

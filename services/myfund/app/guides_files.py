@@ -24,46 +24,84 @@ GUIDES = {
     "macro": "MACRO_ANALYSIS_GUIDE.md",
 }
 
-_LETTER_REPORT_MODULE_RE = re.compile(
-    r"^###\s+(?:模块\s+)?(?P<module>[A-L])(?:[：:.、]\s*|\s+)"
-    r"(?P<title>.+?)\s*$",
-    re.MULTILINE,
+_SECOND_LEVEL_HEADING_RE = re.compile(r"^##\s+(?P<title>.+?)\s*$", re.MULTILINE)
+_THIRD_LEVEL_HEADING_RE = re.compile(r"^###\s+(?P<title>.+?)\s*$", re.MULTILINE)
+_REPORT_SECTION_RE = re.compile(
+    r"(?:输出|报告).*(?:结构|模块)|(?:结构|模块).*(?:输出|报告)"
 )
-_FUND_REPORT_MODULE_RE = re.compile(
-    r"^###\s+(?P<module>3\.[1-6])\s+(?P<title>.+?)\s*$",
-    re.MULTILINE,
+_MODULE_HEADING_RE = re.compile(
+    r"^(?:模块\s*)?(?P<module>[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)"
+    r"(?:\s*[：:、.]\s*|\s+)(?P<title>.+?)\s*$"
 )
 GUIDE_CONTRACT_MAX_CHARS = 25_000
 
 
-def guide_report_modules(name: str) -> list[dict[str, str]]:
-    """Read the guide's stable report-module checklist.
+def guide_report_contract(name: str) -> dict[str, object]:
+    """Read one guide's report checklist without assuming module IDs or counts.
 
-    Lettered output modules are the common contract used by stock/gold/bond/
-    macro guides.  The fund guide uses its 3.1-3.6 common report structure;
-    strategy-specific 4.x sections stay conditional and are not made universal.
-    Parsing the maintained guide avoids a second hard-coded chapter list.
+    The first level-two section whose heading describes an output/report
+    structure is the contract boundary.  Every level-three heading inside that
+    section is a maintained module.  This deliberately avoids encoding facts
+    such as ``A-L`` or ``3.1-3.6`` in Python; guide files remain the only source
+    of truth and administrators can add, remove, or rename modules at runtime.
     """
 
     guide_type = str(name or "").strip().lower()
     filename = GUIDES.get(guide_type)
     if filename is None:
-        return []
+        return {
+            "guide_type": guide_type,
+            "status": "generic_fallback",
+            "reason": "guide_type_not_configured",
+            "modules": [],
+        }
     base = GUIDES_DIR.resolve()
     path = (GUIDES_DIR / filename).resolve()
     if path.parent != base or path.name != filename:
-        return []
+        return {
+            "guide_type": guide_type,
+            "status": "generic_fallback",
+            "reason": "guide_path_invalid",
+            "modules": [],
+        }
     try:
         content = path.read_text(encoding="utf-8")[:GUIDE_CONTRACT_MAX_CHARS]
     except OSError:
-        return []
-    matcher = (
-        _FUND_REPORT_MODULE_RE if guide_type == "fund" else _LETTER_REPORT_MODULE_RE
+        return {
+            "guide_type": guide_type,
+            "status": "generic_fallback",
+            "reason": "guide_file_unavailable",
+            "modules": [],
+        }
+    sections = list(_SECOND_LEVEL_HEADING_RE.finditer(content))
+    report_section = next(
+        (
+            (index, match)
+            for index, match in enumerate(sections)
+            if _REPORT_SECTION_RE.search(match.group("title"))
+        ),
+        None,
     )
-    modules: list[dict[str, str]] = []
-    for match in matcher.finditer(content):
-        module_id = match.group("module").strip()
-        title = match.group("title").strip()
+    if report_section is None:
+        return {
+            "guide_type": guide_type,
+            "status": "generic_fallback",
+            "reason": "report_section_not_found",
+            "modules": [],
+        }
+    section_index, section_match = report_section
+    section_end = (
+        sections[section_index + 1].start()
+        if section_index + 1 < len(sections)
+        else len(content)
+    )
+    section_body = content[section_match.end() : section_end]
+    modules: list[dict[str, object]] = []
+    for index, heading in enumerate(_THIRD_LEVEL_HEADING_RE.finditer(section_body), 1):
+        raw_title = heading.group("title").strip()
+        parsed = _MODULE_HEADING_RE.match(raw_title)
+        module_id = parsed.group("module").strip() if parsed else str(index)
+        title = parsed.group("title").strip() if parsed else raw_title
         modules.append(
             {
                 "key": f"{guide_type}:{module_id}",
@@ -71,9 +109,30 @@ def guide_report_modules(name: str) -> list[dict[str, str]]:
                 "module_id": module_id,
                 "title": title,
                 "label": f"{module_id} {title}",
+                "required": not bool(
+                    re.search(r"按.{0,24}触发|可选|如适用|条件性", title)
+                ),
             }
         )
-    return modules
+    if not modules:
+        return {
+            "guide_type": guide_type,
+            "status": "generic_fallback",
+            "reason": "report_modules_not_found",
+            "modules": [],
+        }
+    return {
+        "guide_type": guide_type,
+        "status": "guide",
+        "reason": "guide_report_section_parsed",
+        "modules": modules,
+    }
+
+
+def guide_report_modules(name: str) -> list[dict[str, object]]:
+    """Compatibility view of :func:`guide_report_contract` modules."""
+
+    return list(guide_report_contract(name)["modules"])
 
 
 class GuideFileUpdate(BaseModel):

@@ -297,6 +297,16 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["planner"]["task_count"], 1)
         self.assertEqual(summary["child_total"], 1)
         self.assertEqual(
+            summary["feasibility_estimate"]["inputs"]["dimension_count"],
+            len(dimensions),
+        )
+        self.assertIn(
+            summary["feasibility_estimate"]["history"]["basis"],
+            {"rules", "rules+history"},
+        )
+        self.assertIn("by_stage", summary["usage_breakdown"])
+        self.assertGreaterEqual(summary["duration_ms"], 0)
+        self.assertEqual(
             summary["gate"]["required_coverage"]["required_dimensions"], dimensions
         )
         self.assertEqual(summary["gate"]["required_coverage"]["score"], 1.0)

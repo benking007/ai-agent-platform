@@ -51,6 +51,7 @@ class AdaptiveResearchDecision:
     initial_child_count: int
     max_waves: int
     max_followup_children: int
+    guide_statuses: tuple[dict[str, str], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +67,7 @@ class AdaptiveResearchDecision:
             "initial_child_count": self.initial_child_count,
             "max_waves": self.max_waves,
             "max_followup_children": self.max_followup_children,
+            "guide_statuses": [dict(item) for item in self.guide_statuses],
         }
 
 
@@ -257,6 +259,15 @@ class BudgetAllocation:
     parallel_limit: int
     child: BudgetEnvelope
     finalization: BudgetEnvelope
+
+
+class FeasibilityEstimate(TypedDict):
+    schema_version: int
+    inputs: dict[str, Any]
+    history: dict[str, Any]
+    single: dict[str, Any]
+    delegated: dict[str, Any]
+    decision: dict[str, Any]
 
 
 def _safe_int(value: Any, default: int) -> int:
@@ -479,6 +490,279 @@ class UsageAccumulator:
             }
 
 
+def _positive_number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _usage_total_tokens(value: Any) -> float | None:
+    payload = value.get("total") if isinstance(value, Mapping) else None
+    if isinstance(payload, Mapping):
+        value = payload
+    normalized = normalize_usage(value)
+    if normalized is None:
+        return None
+    total = int(normalized.get("input_tokens") or 0) + int(
+        normalized.get("output_tokens") or 0
+    )
+    return float(total) if total > 0 else None
+
+
+def _history_observation(value: Any) -> dict[str, Any] | None:
+    """Normalize chat JSONL or automation observability into one sample."""
+
+    if not isinstance(value, Mapping):
+        return None
+    orchestration = value.get("orchestration")
+    payload = orchestration if isinstance(orchestration, Mapping) else value
+    estimate = payload.get("feasibility_estimate")
+    estimate_inputs = (
+        estimate.get("inputs")
+        if isinstance(estimate, Mapping) and isinstance(estimate.get("inputs"), Mapping)
+        else {}
+    )
+    decision = payload.get("research_decision")
+    decision = decision if isinstance(decision, Mapping) else {}
+    dimension_count = _positive_number(estimate_inputs.get("dimension_count"))
+    if dimension_count is None:
+        dimensions = decision.get("required_dimensions")
+        if isinstance(dimensions, Sequence) and not isinstance(
+            dimensions, (str, bytes)
+        ):
+            dimension_count = _positive_number(len(dimensions))
+    child_runs = payload.get("subagent_runs")
+    if (
+        dimension_count is None
+        and isinstance(child_runs, Sequence)
+        and not isinstance(child_runs, (str, bytes))
+    ):
+        historical_dimensions = {
+            str(dimension).strip()
+            for item in child_runs
+            if isinstance(item, Mapping)
+            for dimension in (
+                item.get("done_when")
+                if isinstance(item.get("done_when"), Sequence)
+                and not isinstance(item.get("done_when"), (str, bytes))
+                else ()
+            )
+            if str(dimension).strip()
+        }
+        dimension_count = _positive_number(len(historical_dimensions))
+    source_count = _positive_number(estimate_inputs.get("source_count"))
+    if source_count is None:
+        source_count = _positive_number(payload.get("source_count"))
+    if (
+        source_count is None
+        and isinstance(child_runs, Sequence)
+        and not isinstance(child_runs, (str, bytes))
+    ):
+        historical_sources = {
+            str(tool).strip()
+            for item in child_runs
+            if isinstance(item, Mapping)
+            for tool in (
+                item.get("tools")
+                if isinstance(item.get("tools"), Sequence)
+                and not isinstance(item.get("tools"), (str, bytes))
+                else ()
+            )
+            if str(tool).strip() and str(tool).strip() != "load_analysis_guide"
+        }
+        source_count = _positive_number(len(historical_sources))
+    if dimension_count is None or source_count is None:
+        return None
+    usage_candidates = (
+        payload.get("usage_actual"),
+        payload.get("usage_breakdown"),
+        payload.get("usage"),
+        value.get("usage_actual"),
+        value.get("usage_breakdown"),
+        value.get("usage"),
+    )
+    tokens = next(
+        (
+            amount
+            for candidate in usage_candidates
+            if (amount := _usage_total_tokens(candidate)) is not None
+        ),
+        None,
+    )
+    duration_ms = _positive_number(payload.get("duration_ms")) or _positive_number(
+        value.get("duration_ms")
+    )
+    if (
+        duration_ms is None
+        and isinstance(child_runs, Sequence)
+        and not isinstance(child_runs, (str, bytes))
+    ):
+        child_durations = [
+            number
+            for item in child_runs
+            if isinstance(item, Mapping)
+            and (number := _positive_number(item.get("duration_ms"))) is not None
+        ]
+        if child_durations:
+            duration_ms = max(child_durations)
+    if tokens is None or duration_ms is None:
+        return None
+    child_total = _safe_int(payload.get("child_total"), -1)
+    mode = str(payload.get("execution_strategy") or "").strip().lower()
+    if mode not in {"single", "delegated"}:
+        mode = "single" if child_total == 0 else "delegated"
+    units = max(1.0, dimension_count * source_count)
+    return {
+        "mode": mode,
+        "tokens_per_unit": tokens / units,
+        "duration_ms_per_unit": duration_ms / units,
+    }
+
+
+def _percentile(values: Sequence[float], percentile: float) -> float | None:
+    samples = sorted(float(item) for item in values if item > 0)
+    if not samples:
+        return None
+    position = (len(samples) - 1) * min(1.0, max(0.0, percentile))
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return samples[lower]
+    weight = position - lower
+    return samples[lower] * (1.0 - weight) + samples[upper] * weight
+
+
+def estimate_research_feasibility(
+    *,
+    dimension_count: int,
+    source_count: int,
+    available_tokens: int,
+    available_time_ms: int,
+    history_records: Sequence[Mapping[str, Any]] | None = None,
+    percentile: float = 0.75,
+    parallel_limit: int = 2,
+    max_single_units: int = 8,
+) -> FeasibilityEstimate:
+    """Estimate main-agent solo work versus bounded parallel assistance.
+
+    Rules always provide the baseline.  Compatible historical chat and
+    automation observations replace per-unit rules at the requested percentile;
+    malformed or incomplete records are ignored and surfaced as a fallback.
+    No asset-specific dimension or module knowledge lives in this estimator.
+    """
+
+    dimensions = max(1, _safe_int(dimension_count, 1))
+    sources = max(1, _safe_int(source_count, 1))
+    units = dimensions * sources
+    available_token_count = max(0, _safe_int(available_tokens, 0))
+    available_duration = max(0, _safe_int(available_time_ms, 0))
+    workers = max(1, _safe_int(parallel_limit, 1))
+    percentile_value = min(1.0, max(0.0, float(percentile)))
+
+    observations = [
+        observation
+        for item in history_records or ()
+        if (observation := _history_observation(item)) is not None
+    ]
+    by_mode = {
+        mode: [item for item in observations if item["mode"] == mode]
+        for mode in ("single", "delegated")
+    }
+    rule_single_tokens_per_unit = 7_500.0
+    rule_single_duration_per_unit = 9_000.0
+    rule_delegated_tokens_per_unit = 9_000.0
+    rule_delegated_duration_per_unit = 10_000.0
+    single_token_unit = _percentile(
+        [item["tokens_per_unit"] for item in by_mode["single"]], percentile_value
+    )
+    single_duration_unit = _percentile(
+        [item["duration_ms_per_unit"] for item in by_mode["single"]],
+        percentile_value,
+    )
+    delegated_token_unit = _percentile(
+        [item["tokens_per_unit"] for item in by_mode["delegated"]],
+        percentile_value,
+    )
+    delegated_duration_unit = _percentile(
+        [item["duration_ms_per_unit"] for item in by_mode["delegated"]],
+        percentile_value,
+    )
+    single_tokens = math.ceil(
+        units * (single_token_unit or rule_single_tokens_per_unit)
+    )
+    single_duration_ms = math.ceil(
+        units * (single_duration_unit or rule_single_duration_per_unit)
+    )
+    delegated_tokens = math.ceil(
+        12_000 + units * (delegated_token_unit or rule_delegated_tokens_per_unit)
+    )
+    delegated_duration_ms = math.ceil(
+        18_000
+        + math.ceil(units / workers)
+        * (delegated_duration_unit or rule_delegated_duration_per_unit)
+    )
+    single_feasible = bool(
+        units <= max(1, _safe_int(max_single_units, 1))
+        and single_tokens <= available_token_count
+        and single_duration_ms <= available_duration
+    )
+    reasons: list[str] = []
+    if units > max(1, _safe_int(max_single_units, 1)):
+        reasons.append("complexity_exceeds_single_unit_limit")
+    if single_tokens > available_token_count:
+        reasons.append("single_token_estimate_exceeds_budget")
+    if single_duration_ms > available_duration:
+        reasons.append("single_time_estimate_exceeds_budget")
+    if not reasons:
+        reasons.append("single_within_complexity_token_and_time_limits")
+    return {
+        "schema_version": 1,
+        "inputs": {
+            "dimension_count": dimensions,
+            "source_count": sources,
+            "complexity_units": units,
+            "available_tokens": available_token_count,
+            "available_time_ms": available_duration,
+            "parallel_limit": workers,
+        },
+        "history": {
+            "percentile": percentile_value,
+            "accepted_samples": len(observations),
+            "single_samples": len(by_mode["single"]),
+            "delegated_samples": len(by_mode["delegated"]),
+            "basis": "rules+history" if observations else "rules",
+            "fallback_reason": "" if observations else "no_compatible_history",
+        },
+        "single": {
+            "estimated_tokens": single_tokens,
+            "estimated_duration_ms": single_duration_ms,
+            "feasible": single_feasible,
+            "basis": "history_percentile" if by_mode["single"] else "rules",
+        },
+        "delegated": {
+            "estimated_tokens": delegated_tokens,
+            "estimated_duration_ms": delegated_duration_ms,
+            "feasible": delegated_tokens <= available_token_count
+            and delegated_duration_ms <= available_duration,
+            "basis": "history_percentile" if by_mode["delegated"] else "rules",
+        },
+        "decision": {
+            "recommended_strategy": "single" if single_feasible else "delegated",
+            "reason_codes": reasons,
+            "estimated_parallel_time_saved_ms": max(
+                0, single_duration_ms - delegated_duration_ms
+            ),
+            "estimated_delegation_token_overhead": max(
+                0, delegated_tokens - single_tokens
+            ),
+        },
+    }
+
+
 class TokenBudget:
     """Concurrent token budget using the same cache discount as point billing."""
 
@@ -699,7 +983,7 @@ def assignment_scope_hash(assignment: Mapping[str, Any]) -> str:
             r"\s+", " ", str(assignment.get("objective") or "")
         ).strip(),
         "required_dimensions": sorted(
-            normalize_string_list(assignment.get("required_dimensions"), limit=32)
+            normalize_string_list(assignment.get("required_dimensions"), limit=64)
         ),
         "target_gap_ids": sorted(
             normalize_string_list(assignment.get("target_gap_ids"), limit=16)
@@ -716,7 +1000,7 @@ def assess_coverage(
     covered_dimensions: Any,
     *,
     has_material: bool = True,
-    limit: int = 32,
+    limit: int = 64,
 ) -> CoverageAssessment:
     required = normalize_string_list(required_dimensions, limit=limit)
     covered_candidates = normalize_string_list(covered_dimensions, limit=limit)
@@ -1124,110 +1408,6 @@ _ASSET_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
-_ASSET_GOAL_DIMENSIONS: dict[str, tuple[str, ...]] = {
-    "market": (
-        "研究对象范围、市场表现与数据口径",
-        "基本面、供需、政策与核心驱动因素",
-        "估值或相对价值、比较基准与市场预期",
-        "资金、事件、相关性与反向证据",
-        "主要风险、结论失效条件与可执行观察点",
-    ),
-    "stock": (
-        "当前价格、趋势与关键交易数据（注明时间和口径）",
-        "核心基本面、盈利质量与驱动因素",
-        "估值水平、比较基准与隐含预期",
-        "资金、事件催化与反向证据",
-        "主要风险、结论失效条件与可执行观察点",
-    ),
-    "fund": (
-        "净值、收益、回撤与波动表现（注明区间和基准）",
-        "持仓结构、行业风格与集中度变化",
-        "基金经理、策略稳定性与规模流动性",
-        "同类比较、组合相关性与替代选择",
-        "主要风险、适配条件与可执行观察点",
-    ),
-    "gold": (
-        "金银行情、价格趋势、波动与关键时间区间",
-        "实际利率、美元与流动性驱动",
-        "供需、央行购金与资金流证据",
-        "情景分析、反向证据与敏感变量",
-        "主要风险、配置条件与可执行观察点",
-    ),
-    "bond": (
-        "收益率、利差、久期与关键时间区间",
-        "货币、财政、通胀与增长驱动",
-        "信用质量、流动性与供需结构",
-        "情景分析、反向证据与敏感变量",
-        "主要风险、配置条件与可执行观察点",
-    ),
-    "macro": (
-        "增长、通胀、就业与信用周期证据",
-        "货币政策、财政政策与流动性变化",
-        "不同资产的传导机制与市场定价",
-        "基准、乐观、悲观情景及反向证据",
-        "主要风险、结论失效条件与后续观察点",
-    ),
-    "portfolio": (
-        "组合范围、资产权重与数据口径",
-        "收益、回撤、波动与风险贡献",
-        "持仓穿透、集中度、相关性与重复暴露",
-        "情景压力、流动性与反向证据",
-        "调整优先级、适用条件与后续观察点",
-    ),
-}
-
-_EXPLICIT_DIMENSION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(r"估值|市盈率|市净率|PE|PB|投资价值|配置价值", re.IGNORECASE),
-        "估值水平、比较基准与隐含预期",
-    ),
-    (
-        re.compile(r"财务|盈利|营收|利润|现金流|ROE", re.IGNORECASE),
-        "核心基本面、盈利质量与驱动因素",
-    ),
-    (
-        re.compile(r"资金流|流入|流出|北向|南向|情绪", re.IGNORECASE),
-        "资金、事件催化与反向证据",
-    ),
-    (
-        re.compile(r"公告|新闻|事件|催化|研报", re.IGNORECASE),
-        "新闻、公告与事件催化的证据时效及潜在影响",
-    ),
-    (
-        re.compile(r"回撤|波动|夏普|收益", re.IGNORECASE),
-        "收益、回撤与波动表现（注明区间和基准）",
-    ),
-    (
-        re.compile(r"持仓|行业|风格|集中度", re.IGNORECASE),
-        "持仓结构、行业风格与集中度变化",
-    ),
-    (
-        re.compile(r"相关性|重叠|重复暴露|分散", re.IGNORECASE),
-        "相关性、重复暴露与分散效果",
-    ),
-)
-
-_DIMENSION_FAMILY_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(pattern)
-    for pattern in (
-        r"估值|比较基准|相对价值|隐含预期|市场预期",
-        r"基本面|盈利质量|财务|核心驱动",
-        r"资金|资金流|北向|南向|两融|筹码",
-        r"新闻|公告|事件|催化|研报",
-        r"反向证据",
-        r"收益|回撤|波动",
-        r"持仓|行业风格|集中度",
-        r"相关性|重复暴露|分散",
-    )
-)
-
-
-def _dimensions_semantically_overlap(left: str, right: str) -> bool:
-    return any(
-        pattern.search(left) and pattern.search(right)
-        for pattern in _DIMENSION_FAMILY_PATTERNS
-    )
-
 
 def detect_asset_types(
     request_text: str, symbols: Sequence[str] | None = None
@@ -1268,9 +1448,9 @@ def asset_research_dimensions(
     *,
     depth: ResearchDepth | str,
     asset_types: Sequence[str],
-    limit: int = 8,
+    limit: int = 64,
 ) -> tuple[str, ...]:
-    """Compile stable questions that make goal attainment measurable."""
+    """Load the current guide-defined report dimensions for detected assets."""
 
     # Depth controls the execution tier (budget, fan-out, and report detail),
     # never the research contract.  A focused run still needs the complete
@@ -1280,27 +1460,39 @@ def asset_research_dimensions(
     types = tuple(dict.fromkeys(str(item) for item in asset_types if str(item)))
     if not types:
         return ()
-    cross_asset = len(types) > 1 and bool(_COMPARE_RE.search(str(request_text or "")))
-    primary = (
-        "portfolio" if "portfolio" in types else ("market" if cross_asset else types[0])
-    )
-    baseline = list(_ASSET_GOAL_DIMENSIONS.get(primary, ()))
-    explicit = [
-        dimension
-        for pattern, dimension in _EXPLICIT_DIMENSION_RULES
-        if pattern.search(str(request_text or ""))
+    # Lazy import avoids the guides admin router -> auth -> points -> core
+    # initialization cycle while retaining guides_files as the sole parser.
+    from .guides_files import guide_report_contract
+
+    del request_text
+    dimensions = [
+        str(module.get("label") or module.get("title") or "").strip()
+        for asset_type in types
+        for module in guide_report_contract(asset_type).get("modules", [])
+        if isinstance(module, Mapping)
+        and str(module.get("label") or module.get("title") or "").strip()
     ]
-    # A user emphasis may add a missing dimension, but must not duplicate a
-    # richer type-specific baseline under slightly different wording.
-    additions = [
-        dimension
-        for dimension in explicit
-        if not any(
-            _dimensions_semantically_overlap(dimension, baseline_dimension)
-            for baseline_dimension in baseline
+    return tuple(dict.fromkeys(dimensions))[: max(1, int(limit))]
+
+
+def asset_guide_status(asset_types: Sequence[str]) -> tuple[dict[str, str], ...]:
+    """Expose guide/fallback state so callers can audit generic degradation."""
+
+    from .guides_files import guide_report_contract
+
+    statuses: list[dict[str, str]] = []
+    for asset_type in dict.fromkeys(
+        str(item).strip().lower() for item in asset_types if str(item).strip()
+    ):
+        contract = guide_report_contract(asset_type)
+        statuses.append(
+            {
+                "asset_type": asset_type,
+                "status": str(contract.get("status") or "generic_fallback"),
+                "reason": str(contract.get("reason") or "guide_unavailable"),
+            }
         )
-    ]
-    return tuple(dict.fromkeys([*additions, *baseline]))[: max(1, int(limit))]
+    return tuple(statuses)
 
 
 def detect_explicit_research_depth(request_text: str) -> ResearchDepth | None:
@@ -1368,9 +1560,9 @@ def retarget_research_decision(
         else ()
     )
     baseline = asset_research_dimensions(
-        "", depth=selected_depth, asset_types=asset_types, limit=8
+        "", depth=selected_depth, asset_types=asset_types
     )
-    required_dimensions = tuple(dict.fromkeys([*prior_dimensions, *baseline]))[:8]
+    required_dimensions = tuple(dict.fromkeys([*prior_dimensions, *baseline]))[:64]
     raw_reasons = payload.get("reasons")
     reasons = (
         [str(item)[:120] for item in raw_reasons if str(item).strip()]
@@ -1380,6 +1572,12 @@ def retarget_research_decision(
     )
     reason_kind = "override" if explicit else "inherited"
     reasons.append(f"continuation_depth_{reason_kind}:{selected_depth.value}")
+    guide_statuses = asset_guide_status(asset_types)
+    reasons.extend(
+        f"guide_fallback:{item['asset_type']}:{item['reason']}"
+        for item in guide_statuses
+        if item["status"] != "guide"
+    )
     try:
         score = max(0, int(payload.get("score") or 0))
     except (TypeError, ValueError, OverflowError):
@@ -1402,6 +1600,7 @@ def retarget_research_decision(
         if orchestrated
         else 1,
         max_followup_children=1 if orchestrated else 0,
+        guide_statuses=guide_statuses,
     )
 
 
@@ -1415,6 +1614,7 @@ def decide_adaptive_research(
     text = " ".join(str(request_text or "").split())
     recommended, score, base_reasons = evaluate_research_mode(text, symbols, context)
     asset_types = detect_asset_types(text, symbols)
+    guide_statuses = asset_guide_status(asset_types)
     analysis_intent = bool(_ASSET_ANALYSIS_INTENT_RE.search(text))
     task_creation = bool(
         context.get("task_creation") if isinstance(context, Mapping) else False
@@ -1430,6 +1630,11 @@ def decide_adaptive_research(
     reasons = list(base_reasons)
     if task_creation:
         reasons.append("task_creation_guard:single")
+    reasons.extend(
+        f"guide_fallback:{item['asset_type']}:{item['reason']}"
+        for item in guide_statuses
+        if item["status"] != "guide"
+    )
 
     target_count = _target_count(text, symbols, context)
     rule_trigger_single = bool(
@@ -1454,6 +1659,7 @@ def decide_adaptive_research(
             initial_child_count=0,
             max_waves=1,
             max_followup_children=0,
+            guide_statuses=guide_statuses,
         )
 
     if quick or task_creation or not asset_research:
@@ -1469,6 +1675,7 @@ def decide_adaptive_research(
             initial_child_count=0,
             max_waves=1,
             max_followup_children=0,
+            guide_statuses=guide_statuses,
         )
 
     comprehensive = bool(
@@ -1496,6 +1703,7 @@ def decide_adaptive_research(
         initial_child_count=2 if comprehensive else 1,
         max_waves=3 if comprehensive else 2,
         max_followup_children=1,
+        guide_statuses=guide_statuses,
     )
 
 

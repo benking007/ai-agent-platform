@@ -95,30 +95,6 @@ _GENERIC_TERMS = {
     "dimensions",
 }
 
-_GUIDE_MODULE_SIGNAL_PATTERNS: dict[tuple[str, str], re.Pattern[str]] = {
-    ("stock", "A"): re.compile(r"数据基准|分析边界|截至.{0,30}口径|交易所|币种"),
-    ("stock", "B"): re.compile(r"核心结论|投资结论|结论"),
-    ("stock", "C"): re.compile(r"公司|治理|主营|商业模式|股东|资本配置"),
-    ("stock", "D"): re.compile(r"行情|价格|趋势|技术|交易特征|成交|换手"),
-    ("stock", "E"): re.compile(
-        r"估值|市盈率|市净率|\bPE\b|\bPB\b|隐含预期", re.IGNORECASE
-    ),
-    ("stock", "F"): re.compile(
-        r"基本面|财务|盈利|营收|利润|现金流|\bROE\b", re.IGNORECASE
-    ),
-    ("stock", "G"): re.compile(r"资金|筹码|持仓|互联互通|两融|龙虎榜|大宗交易"),
-    ("stock", "H"): re.compile(r"公告|消息|催化|事件|新闻"),
-    ("stock", "I"): re.compile(r"公司指引|一致预期|机构预测|目标价|评级"),
-    ("stock", "J"): re.compile(r"情景|乐观|基准情景|悲观|压力测试"),
-    ("stock", "K"): re.compile(r"后续监测|观察指标|跟踪|触发条件|触发阈值"),
-    ("stock", "L"): re.compile(r"数据覆盖|数据限制|数据缺口|覆盖与限制"),
-    ("fund", "3.1"): re.compile(r"核心摘要|产品信息|基金身份"),
-    ("fund", "3.2"): re.compile(r"费用|流动性"),
-    ("fund", "3.3"): re.compile(r"业绩|收益|回撤|风险"),
-    ("fund", "3.4"): re.compile(r"组合|持仓|风格"),
-    ("fund", "3.5"): re.compile(r"持有人|容量|流动性风险"),
-    ("fund", "3.6"): re.compile(r"基金经理|管理人"),
-}
 _NEWS_TASK_RE = re.compile(r"新闻|快讯|资讯|第一手|news", re.IGNORECASE)
 _NEWS_EVIDENCE_RE = re.compile(
     r"新闻|快讯|资讯|报道|消息|发布|来源|原文|公告", re.IGNORECASE
@@ -344,6 +320,7 @@ def assess_guide_module_coverage(
 
     report_text = _text(report)[:_MAX_REPORT_CHARS]
     modules = [dict(item) for item in _mapping_items(guide_modules, limit=64)]
+    scored_modules = [item for item in modules if item.get("required") is not False]
     covered: list[dict[str, Any]] = []
     disclosed: list[dict[str, Any]] = []
     unaccounted: list[dict[str, Any]] = []
@@ -352,16 +329,10 @@ def assess_guide_module_coverage(
         for item in re.split(r"\n\s*\n|\n(?=\s*[-*|#])", report_text)
         if item.strip()
     ]
-    for module in modules:
-        guide_type = str(module.get("guide_type") or "").strip().lower()
-        module_id = str(module.get("module_id") or "").strip()
+    for module in scored_modules:
         title = str(module.get("title") or module.get("label") or "").strip()
-        signal = _GUIDE_MODULE_SIGNAL_PATTERNS.get((guide_type, module_id))
         matching_paragraphs = [
-            item
-            for item in paragraphs
-            if (signal is not None and signal.search(item))
-            or (title and _expectation_covered(item, title))
+            item for item in paragraphs if title and _expectation_covered(item, title)
         ]
         substantive_paragraphs = []
         for paragraph in matching_paragraphs:
@@ -382,14 +353,15 @@ def assess_guide_module_coverage(
             disclosed.append(module)
         else:
             unaccounted.append(module)
-    total = len(modules)
+    total = len(scored_modules)
     return {
         "guide_types": list(
             dict.fromkeys(str(item.get("guide_type") or "") for item in modules)
         ),
         "modules": modules,
         "covered_modules": covered,
-        "missing_modules": [item for item in modules if item not in covered],
+        "optional_modules": [item for item in modules if item.get("required") is False],
+        "missing_modules": [item for item in scored_modules if item not in covered],
         "disclosed_missing_modules": disclosed,
         "unaccounted_modules": unaccounted,
         "score": len(covered) / total if total else 1.0,

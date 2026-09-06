@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
+from app.guides_files import guide_report_modules
 from app.orchestration_core import (
     TERMINAL_CHILD_STATUSES,
     VERDICT_ACTIONS,
@@ -17,6 +18,7 @@ from app.orchestration_core import (
     collect_numeric_tokens,
     decide_adaptive_research,
     detect_asset_types,
+    estimate_research_feasibility,
     evaluate_research_mode,
     extract_key_findings,
     narrow_tool_scope,
@@ -132,8 +134,11 @@ class ResearchShadowTests(unittest.TestCase):
 
         self.assertTrue(decision.asset_research)
         self.assertEqual(decision.asset_types, ("gold",))
-        self.assertTrue(any("行情" in item for item in decision.required_dimensions))
-        self.assertTrue(any("新闻" in item for item in decision.required_dimensions))
+        self.assertEqual(
+            list(decision.required_dimensions),
+            [item["label"] for item in guide_report_modules("gold")],
+        )
+        self.assertEqual(decision.guide_statuses[0]["status"], "guide")
 
     def test_adaptive_policy_scales_asset_research_without_a_user_switch(self) -> None:
         quick = decide_adaptive_research("查询 510300 最新净值")
@@ -154,27 +159,41 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertEqual(focused.depth.value, "focused")
         self.assertEqual(focused.initial_child_count, 1)
         self.assertEqual(focused.max_waves, 2)
-        self.assertEqual(len(focused.required_dimensions), 5)
+        self.assertEqual(
+            list(focused.required_dimensions),
+            [item["label"] for item in guide_report_modules("stock")],
+        )
         self.assertTrue(any("估值" in item for item in focused.required_dimensions))
         self.assertTrue(any("资金" in item for item in focused.required_dimensions))
         self.assertNotIn("quick_lookup_guard:single", focused.reasons)
         self.assertEqual(comprehensive.depth.value, "comprehensive")
         self.assertEqual(comprehensive.initial_child_count, 2)
         self.assertEqual(comprehensive.max_waves, 3)
-        self.assertLessEqual(len(comprehensive.required_dimensions), 5)
+        self.assertEqual(comprehensive.required_dimensions, ())
+        self.assertEqual(comprehensive.guide_statuses[0]["status"], "generic_fallback")
         self.assertTrue(
-            any("相关性" in item for item in comprehensive.required_dimensions)
+            any(
+                reason.startswith("guide_fallback:portfolio:")
+                for reason in comprehensive.reasons
+            )
         )
         self.assertEqual(task_creation.effective_mode.value, "single")
         self.assertIn("task_creation_guard:single", task_creation.reasons)
         self.assertEqual(named_company.effective_mode.value, "orchestrated")
         self.assertEqual(named_company.asset_types, ("market",))
-        self.assertTrue(
-            any("估值" in item for item in named_company.required_dimensions)
-        )
+        self.assertEqual(named_company.required_dimensions, ())
+        self.assertEqual(named_company.guide_statuses[0]["status"], "generic_fallback")
         self.assertEqual(cross_asset.depth.value, "comprehensive")
-        self.assertTrue(
-            any("相关性" in item for item in cross_asset.required_dimensions)
+        self.assertEqual(
+            list(cross_asset.required_dimensions),
+            list(
+                dict.fromkeys(
+                    [
+                        *[item["label"] for item in guide_report_modules("gold")],
+                        *[item["label"] for item in guide_report_modules("bond")],
+                    ]
+                )
+            ),
         )
 
     def test_session_267_focused_stock_keeps_full_asset_contract(self) -> None:
@@ -182,11 +201,10 @@ class ResearchShadowTests(unittest.TestCase):
 
         self.assertEqual(decision.depth.value, "focused")
         self.assertEqual(decision.initial_child_count, 1)
-        self.assertEqual(len(decision.required_dimensions), 5)
-        for signal in ("当前价格", "基本面", "估值", "资金", "主要风险"):
-            self.assertTrue(
-                any(signal in item for item in decision.required_dimensions), signal
-            )
+        self.assertEqual(
+            list(decision.required_dimensions),
+            [item["label"] for item in guide_report_modules("stock")],
+        )
 
     def test_score_rules_and_threshold(self) -> None:
         mode, score, reasons = evaluate_research_mode("请做完整分析报告", ["510300"])
@@ -250,12 +268,97 @@ class ResearchShadowTests(unittest.TestCase):
         )
 
         self.assertEqual(decision.asset_types[:2], ("stock", "fund"))
-        self.assertTrue(
-            any("当前价格" in item for item in decision.required_dimensions)
+        self.assertEqual(
+            list(decision.required_dimensions),
+            list(
+                dict.fromkeys(
+                    [
+                        *[item["label"] for item in guide_report_modules("stock")],
+                        *[item["label"] for item in guide_report_modules("fund")],
+                    ]
+                )
+            ),
         )
-        self.assertFalse(
-            any("基金经理" in item for item in decision.required_dimensions)
+
+    def test_feasibility_estimate_uses_rules_when_history_is_missing(self) -> None:
+        estimate = estimate_research_feasibility(
+            dimension_count=2,
+            source_count=2,
+            available_tokens=100_000,
+            available_time_ms=60_000,
+            history_records=[{"orchestration": {"usage": {"input_tokens": 1}}}],
         )
+
+        self.assertEqual(estimate["history"]["basis"], "rules")
+        self.assertEqual(
+            estimate["history"]["fallback_reason"], "no_compatible_history"
+        )
+        self.assertEqual(estimate["inputs"]["complexity_units"], 4)
+        self.assertEqual(estimate["decision"]["recommended_strategy"], "single")
+
+    def test_feasibility_estimate_uses_historical_percentile_by_strategy(self) -> None:
+        history = [
+            {
+                "orchestration": {
+                    "execution_strategy": "single",
+                    "child_total": 0,
+                    "duration_ms": duration,
+                    "usage": {"input_tokens": tokens, "output_tokens": 0},
+                    "feasibility_estimate": {
+                        "inputs": {"dimension_count": 2, "source_count": 1}
+                    },
+                }
+            }
+            for tokens, duration in ((20_000, 20_000), (40_000, 40_000))
+        ]
+        estimate = estimate_research_feasibility(
+            dimension_count=2,
+            source_count=1,
+            available_tokens=100_000,
+            available_time_ms=60_000,
+            history_records=history,
+            percentile=0.75,
+        )
+
+        self.assertEqual(estimate["history"]["basis"], "rules+history")
+        self.assertEqual(estimate["history"]["single_samples"], 2)
+        self.assertEqual(estimate["single"]["basis"], "history_percentile")
+        self.assertEqual(estimate["single"]["estimated_tokens"], 35_000)
+        self.assertEqual(estimate["single"]["estimated_duration_ms"], 35_000)
+
+    def test_feasibility_estimate_reads_automation_usage_and_child_runtime(
+        self,
+    ) -> None:
+        estimate = estimate_research_feasibility(
+            dimension_count=2,
+            source_count=2,
+            available_tokens=200_000,
+            available_time_ms=120_000,
+            history_records=[
+                {
+                    "usage_breakdown": {
+                        "total": {"input_tokens": 36_000, "output_tokens": 4_000}
+                    },
+                    "orchestration": {
+                        "subagent_runs": [
+                            {
+                                "done_when": ["维度一", "维度二"],
+                                "tools": [
+                                    "load_analysis_guide",
+                                    "source_a",
+                                    "source_b",
+                                ],
+                                "duration_ms": 40_000,
+                            }
+                        ]
+                    },
+                }
+            ],
+        )
+
+        self.assertEqual(estimate["history"]["delegated_samples"], 1)
+        self.assertEqual(estimate["delegated"]["basis"], "history_percentile")
+        self.assertEqual(estimate["delegated"]["estimated_tokens"], 52_000)
 
     def test_single_target_rule_request_uses_deterministic_single_route(self) -> None:
         decision = decide_adaptive_research(

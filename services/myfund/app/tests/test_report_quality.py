@@ -67,6 +67,15 @@ def _evaluate(report: str, *, gaps=None, method="harness_llm", materials=None) -
 
 
 class ReportQualityRuleTests(unittest.TestCase):
+    def test_guide_modules_are_parsed_from_the_current_output_section(self):
+        stock_modules = guide_report_modules("stock")
+        fund_modules = guide_report_modules("fund")
+
+        self.assertEqual(stock_modules[0]["title"], "数据基准与分析边界")
+        self.assertIn("C1", {item["module_id"] for item in stock_modules})
+        self.assertEqual(fund_modules[-1]["title"], "基金经理与管理人")
+        self.assertEqual(guide_report_modules("not-configured"), [])
+
     def test_guide_coverage_separates_covered_and_disclosed_missing_modules(self):
         modules = guide_report_modules("stock")
         report = """# 个股分析
