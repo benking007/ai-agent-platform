@@ -7,15 +7,15 @@
 
 import os
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+from core._runtime_state import startup_status
 from core.db import get_connection
 from core.db_connection import get_connection_pool_status
-from core._runtime_state import startup_status
 
 router = APIRouter(tags=["system"])
 
@@ -24,6 +24,16 @@ router = APIRouter(tags=["system"])
 # ---------------------------------------------------------------------------
 BEIJING_TZ = timezone(timedelta(hours=8))
 STALE_THRESHOLD_DAYS = 3  # 超过 3 个自然日未更新 → stale
+CRON_FAILURE_ALERT_THRESHOLD = max(
+    1, int(os.getenv("FIN_DATA_CRON_ALERT_FAILURES", "3"))
+)
+THS_FLASH_SUCCESS_MAX_AGE_HOURS = max(
+    0.25, float(os.getenv("FIN_DATA_THS_FLASH_SUCCESS_MAX_AGE_HOURS", "1"))
+)
+CRON_SUCCESS_AGE_POLICIES = {
+    # 高频任务按 3 个失败周期告警；即使失败日志缺失，1 小时无成功也告警。
+    "ths_flash": THS_FLASH_SUCCESS_MAX_AGE_HOURS,
+}
 
 DATA_SOURCES = [
     {"name": "ths_flash",           "table": "text_news_flash",     "date_col": "create_time", "label": "同花顺快讯",       "stale_days": 3, "fallback": ("ths_flash", "date")},
@@ -97,6 +107,83 @@ def _norm_ts(value: Optional[str]) -> str:
     if not s:
         return ""
     return s.replace("T", " ")
+
+
+def _parse_iso_datetime(value: Optional[str]) -> Optional[datetime]:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=BEIJING_TZ)
+    return parsed.astimezone(BEIJING_TZ)
+
+
+def _cron_health_snapshot(
+    source_id: str,
+    recent_statuses: list[str],
+    last_success_at: Optional[str],
+    *,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Build deterministic alert semantics from completed cron log rows."""
+    failure_threshold = CRON_FAILURE_ALERT_THRESHOLD
+    consecutive_failures = 0
+    for status in recent_statuses:
+        if status != "failed":
+            break
+        consecutive_failures += 1
+
+    current = now or datetime.now(BEIJING_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=BEIJING_TZ)
+    last_success = _parse_iso_datetime(last_success_at)
+    success_age_hours = None
+    if last_success is not None:
+        success_age_hours = max(
+            0.0, (current.astimezone(BEIJING_TZ) - last_success).total_seconds() / 3600
+        )
+
+    max_success_age_hours = CRON_SUCCESS_AGE_POLICIES.get(source_id)
+    reasons: list[str] = []
+    if consecutive_failures >= failure_threshold:
+        reasons.append(
+            f"连续失败 {consecutive_failures} 次（阈值 {failure_threshold}）"
+        )
+    if (
+        max_success_age_hours is not None
+        and success_age_hours is not None
+        and success_age_hours > max_success_age_hours
+    ):
+        reasons.append(
+            f"距上次成功 {success_age_hours:.1f} 小时"
+            f"（阈值 {max_success_age_hours:g} 小时）"
+        )
+
+    if reasons:
+        status = "alert"
+    elif recent_statuses and recent_statuses[0] == "failed":
+        status = "degraded"
+    elif recent_statuses:
+        status = "ok"
+    else:
+        status = "unknown"
+    return {
+        "status": status,
+        "consecutive_failures": consecutive_failures,
+        "last_success_at": last_success_at,
+        "success_age_hours": (
+            round(success_age_hours, 2) if success_age_hours is not None else None
+        ),
+        "policy": {
+            "max_consecutive_failures": failure_threshold,
+            "max_success_age_hours": max_success_age_hours,
+        },
+        "reasons": reasons,
+    }
 
 
 def _resolve_latest(
@@ -194,8 +281,10 @@ def _query_latest_dates(conn: Any) -> dict[str, dict[str, Any]]:
         }
 
 
-def _query_cron_status(conn: Any | None = None) -> list[dict]:
-    """查所有 cron 任务及其最近一次执行状态。"""
+def _query_cron_status(
+    conn: Any | None = None, *, now: Optional[datetime] = None
+) -> list[dict]:
+    """查所有 cron 任务及其最近执行状态、连续失败和最近成功。"""
     owns_conn = conn is None
     if conn is None:
         conn = get_connection()
@@ -206,7 +295,11 @@ def _query_cron_status(conn: Any | None = None) -> list[dict]:
             "l.started_at AS last_run_at, "
             "l.finished_at AS last_finished_at, "
             "l.status AS last_status, "
-            "l.error_msg AS last_error "
+            "l.error_msg AS last_error, "
+            "(SELECT COALESCE(l3.finished_at, l3.started_at) "
+            " FROM cron_logs l3 JOIN cron_tasks t3 ON t3.id = l3.task_id "
+            " WHERE t3.source_id = t.source_id AND l3.status = 'success' "
+            " ORDER BY l3.id DESC LIMIT 1) AS last_success_at "
             "FROM cron_tasks t "
             "LEFT JOIN cron_logs l ON l.id = ("
             "  SELECT l2.id FROM cron_logs l2 "
@@ -220,6 +313,20 @@ def _query_cron_status(conn: Any | None = None) -> list[dict]:
 
         result = []
         for row in rows:
+            recent_rows = conn.execute(
+                "SELECT l4.status FROM cron_logs l4 "
+                "JOIN cron_tasks t4 ON t4.id = l4.task_id "
+                "WHERE t4.source_id = ? AND l4.status IN ('success', 'failed') "
+                "ORDER BY l4.id DESC LIMIT ?",
+                (row["source_id"], CRON_FAILURE_ALERT_THRESHOLD + 1),
+            ).fetchall()
+            recent_statuses = [str(item["status"]) for item in recent_rows]
+            cron_health = _cron_health_snapshot(
+                str(row["source_id"]),
+                recent_statuses,
+                row["last_success_at"],
+                now=now,
+            )
             entry = {
                 "id": row["id"],
                 "source_id": row["source_id"],
@@ -230,6 +337,7 @@ def _query_cron_status(conn: Any | None = None) -> list[dict]:
                 "last_finished_at": row["last_finished_at"],
                 "last_status": row["last_status"] or "never",
                 "last_error": (row["last_error"] or "")[:300] if row["last_error"] else None,
+                "health": cron_health,
             }
             result.append(entry)
         return result
@@ -284,12 +392,14 @@ def _build_warnings(
         elif s["status"] == "missing":
             warnings.append(f"{s['label']}({s['name']}) 无数据（表为空或不存在）")
 
-    # cron 最近失败
+    # cron 达到连续失败/成功超时阈值
     for cj in cron_jobs:
-        if cj["last_status"] == "failed":
+        health = cj.get("health") or {}
+        if health.get("status") == "alert":
             warnings.append(
-                f"cron [{cj['source_id']}] 最近执行失败"
-                + (f": {cj['last_error'][:80]}" if cj["last_error"] else "")
+                f"cron [{cj['source_id']}] 停滞告警: "
+                + "；".join(str(reason) for reason in health.get("reasons") or [])
+                + (f"；{cj['last_error'][:80]}" if cj["last_error"] else "")
             )
         elif cj["last_status"] == "never" and cj["enabled"]:
             warnings.append(f"cron [{cj['source_id']}] 从未执行过")
@@ -447,6 +557,23 @@ def health_dashboard():
 
     # 5. 汇总告警
     warnings = _build_warnings(sources, cron_jobs, endpoint_health)
+    cron_alerts_by_source: dict[str, dict[str, Any]] = {}
+    for job in cron_jobs:
+        if (job.get("health") or {}).get("status") != "alert":
+            continue
+        source_id = str(job["source_id"])
+        cron_alerts_by_source.setdefault(
+            source_id,
+            {
+                "task_id": job["id"],
+                "source_id": source_id,
+                "label": job["label"],
+                "last_run_at": job["last_run_at"],
+                "last_error": job["last_error"],
+                "health": job["health"],
+            },
+        )
+    cron_alerts = list(cron_alerts_by_source.values())
     if scheduler_registration.get("status") == "degraded":
         warnings.append("scheduler cron 注册不完整")
 
@@ -458,6 +585,7 @@ def health_dashboard():
         "database": {"connected": db_check},
         "data_sources": sources,
         "cron_jobs": cron_jobs,
+        "cron_alerts": cron_alerts,
         "endpoint_health": endpoint_health,
         "warnings": warnings,
         "warnings_count": len(warnings),

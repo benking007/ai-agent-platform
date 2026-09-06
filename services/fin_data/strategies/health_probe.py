@@ -6,6 +6,10 @@ The probe discovers endpoints from /openapi.json on each run, supplies small
 default parameters for required fields, and writes an independent summary to
 logs/probe_stats.jsonl. The API middleware skips requests carrying
 X-Fin-Data-Probe: 1, so this monitor traffic does not inflate user usage.
+
+Cron stall alerts are read from /health/dashboard and dispatched through the
+shared channel adapter. FIN_DATA_CRON_ALERT_CHANNELS accepts dingtalk,email;
+FIN_DATA_CRON_ALERT_EMAIL_TO selects the email recipient.
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ BJ_TZ = timezone(timedelta(hours=8))
 ROOT = Path(__file__).resolve().parents[1]
 LOG_DIR = ROOT / "logs"
 PROBE_HEADER = "X-Fin-Data-Probe"
+CRON_ALERT_CHANNELS_ENV = "FIN_DATA_CRON_ALERT_CHANNELS"
+CRON_ALERT_EMAIL_ENV = "FIN_DATA_CRON_ALERT_EMAIL_TO"
 
 PATH_DEFAULTS = {
     "source_id": "ths_flash",
@@ -341,6 +347,68 @@ def write_outputs(results: list[dict[str, Any]], summary: dict[str, Any]) -> Non
     )
 
 
+def fetch_cron_alerts(
+    base_url: str, timeout: float, headers: dict[str, str]
+) -> list[dict[str, Any]]:
+    """Read structured cron alerts from the local health dashboard."""
+    response = requests.get(
+        base_url.rstrip("/") + "/health/dashboard",
+        headers=headers,
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    alerts = payload.get("cron_alerts") if isinstance(payload, dict) else None
+    return [item for item in (alerts or []) if isinstance(item, dict)]
+
+
+def _alert_channels(raw: str | None = None) -> list[str]:
+    configured = raw if raw is not None else os.getenv(CRON_ALERT_CHANNELS_ENV, "dingtalk")
+    allowed = {"dingtalk", "email"}
+    return [
+        channel
+        for channel in (part.strip().lower() for part in configured.split(","))
+        if channel in allowed
+    ]
+
+
+def dispatch_cron_alerts(
+    alerts: list[dict[str, Any]], *, dry_run: bool = False
+) -> list[dict[str, Any]]:
+    """Send at most one alert per source/day through configured D3-style channels."""
+    if not alerts:
+        return []
+    from strategies.redk.common import dispatch_markdown
+
+    channels = _alert_channels()
+    mail_to = os.getenv(CRON_ALERT_EMAIL_ENV, "").strip()
+    day = now_bj().strftime("%Y-%m-%d")
+    dispatched: list[dict[str, Any]] = []
+    for alert in alerts:
+        source_id = str(alert.get("source_id") or "unknown")
+        health = alert.get("health") or {}
+        reasons = "；".join(str(item) for item in health.get("reasons") or [])
+        content = (
+            f"- source: {source_id}\n"
+            f"- task_id: {alert.get('task_id')}\n"
+            f"- last_run_at: {alert.get('last_run_at') or 'N/A'}\n"
+            f"- last_success_at: {health.get('last_success_at') or 'N/A'}\n"
+            f"- 原因: {reasons or 'cron 停滞'}\n"
+            f"- last_error: {alert.get('last_error') or 'N/A'}"
+        )
+        result = dispatch_markdown(
+            f"fin-data cron 停滞：{source_id}",
+            content,
+            event_key=f"cron_health_{source_id}_{day}",
+            report_name=f"cron-health-{source_id}-{day}.md",
+            dry_run=dry_run,
+            channels=channels,
+            mail_to=mail_to,
+        )
+        dispatched.append({"source_id": source_id, "result": result})
+    return dispatched
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default=os.getenv("FIN_DATA_BASE_URL", "http://127.0.0.1:8000"))
@@ -350,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tier", type=str, default="safe", choices=["safe", "full"],
                         help="Probe tier: safe (no external APIs, every 5 min) or full (all endpoints, hourly)")
     parser.add_argument("--no-write", action="store_true", help="Print only; do not write logs")
+    parser.add_argument("--no-alert", action="store_true", help="Do not dispatch cron stall alerts")
     args = parser.parse_args(argv)
 
     load_env_file(ROOT / ".env")
@@ -396,6 +465,22 @@ def main(argv: list[str] | None = None) -> int:
         "timeout": counts.get("timeout", 0),
         "error": counts.get("error", 0),
         "tier": args.tier,
+    }
+    try:
+        cron_alerts = fetch_cron_alerts(base_url, args.timeout, headers)
+        alert_error = None
+    except Exception as exc:  # noqa: BLE001 - endpoint probe remains successful
+        cron_alerts = []
+        alert_error = f"{exc.__class__.__name__}: {exc}"
+    alert_dispatches = (
+        [] if args.no_alert else dispatch_cron_alerts(cron_alerts)
+    )
+    summary["cron_health"] = {
+        "alerts": cron_alerts,
+        "alert_count": len(cron_alerts),
+        "dispatches": alert_dispatches,
+        "dispatch_suppressed": bool(args.no_alert),
+        "error": alert_error,
     }
     if not args.no_write:
         write_outputs(results, summary)

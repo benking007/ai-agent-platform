@@ -6,6 +6,11 @@
 新增数据源只需在 sources.py 注册，此处无需改代码。
 """
 
+import json
+import os
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
@@ -15,6 +20,160 @@ from core._error_utils import safe_error
 from core.db_connection import DatabaseUnavailableError
 
 router = APIRouter(prefix="/api/v1/sources", tags=["sources"])
+BEIJING_TZ = timezone(timedelta(hours=8))
+NEWS_STALE_DAYS = max(1, int(os.getenv("FIN_DATA_NEWS_STALE_DAYS", "3")))
+
+
+def _news_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            timestamp = float(value)
+            if timestamp > 10_000_000_000:
+                timestamp /= 1000
+            return datetime.fromtimestamp(timestamp, tz=BEIJING_TZ).date()
+        except (OSError, OverflowError, ValueError):
+            return None
+    text = str(value or "").strip()
+    if len(text) >= 10:
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def _news_health(items: list[dict], *, today: date | None = None) -> dict[str, Any]:
+    dates: list[date] = []
+    for item in items:
+        for key in ("date", "createTime", "create_time", "time", "showTime"):
+            parsed = _news_date(item.get(key))
+            if parsed is not None:
+                dates.append(parsed)
+                break
+    latest = max(dates) if dates else None
+    current = today or datetime.now(BEIJING_TZ).date()
+    lag_days = max(0, (current - latest).days) if latest else None
+    if latest is None:
+        status = "unknown"
+    elif lag_days is not None and lag_days > NEWS_STALE_DAYS:
+        status = "stalled"
+    else:
+        status = "healthy"
+    return {
+        "status": status,
+        "latest_index_date": latest.isoformat() if latest else None,
+        "lag_days": lag_days,
+        "stale_after_days": NEWS_STALE_DAYS,
+        "checked_date": current.isoformat(),
+    }
+
+
+def _global_news_fallback(keyword: str, limit: int) -> dict[str, Any]:
+    """Use fin-data's existing Eastmoney 7x24 endpoint as first fallback."""
+    from aspd_routes.em import aspd_news_global
+
+    response = aspd_news_global(page_size=max(50, min(200, limit * 5)))
+    if isinstance(response, JSONResponse):
+        detail = json.loads(response.body or b"{}")
+        raise RuntimeError(  # noqa: TRY004 - JSONResponse 表示备用上游调用失败
+            str(detail.get("detail") or detail.get("error") or detail)
+        )
+    records = response.get("records") if isinstance(response, dict) else []
+    needle = keyword.casefold().strip()
+    matched = []
+    for record in records or []:
+        haystack = f"{record.get('title') or ''} {record.get('summary') or ''}".casefold()
+        if needle and needle not in haystack:
+            continue
+        item = dict(record)
+        item["source"] = "eastmoney_global"
+        item["date"] = str(item.get("time") or "")[:10]
+        matched.append(item)
+        if len(matched) >= limit:
+            break
+    return {
+        "source": "/api/v1/aspd/news/global",
+        "count": len(matched),
+        "items": matched,
+    }
+
+
+def _search_ths_flash_with_fallback(
+    handlers: dict[str, Any], keyword: str, limit: int
+) -> dict[str, Any]:
+    primary_items: list[dict] = []
+    primary_error: Exception | None = None
+    try:
+        primary_items = handlers["search"](keyword, limit=limit)
+    except DatabaseUnavailableError:
+        # 保持现有 503 语义；myfund news 层会在 fin-data 不可用时继续网页兜底。
+        raise
+    except Exception as exc:  # noqa: BLE001 - fallback owns failure semantics
+        primary_error = exc
+
+    health_items: list[dict] = []
+    health_error: Exception | None = None
+    try:
+        health_items = handlers["get_latest"](limit=1)
+    except DatabaseUnavailableError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - fallback owns failure semantics
+        health_error = exc
+    health = _news_health(health_items)
+
+    if primary_error is None and health_error is None and health["status"] == "healthy":
+        return {
+            "source_id": "ths_flash",
+            "keyword": keyword,
+            "count": len(primary_items),
+            "items": primary_items,
+            "source_health": health,
+            "source_stalled": False,
+            "active_source": "ths_flash",
+            "fallback": {"attempted": False},
+        }
+
+    fallback_error = ""
+    try:
+        fallback = _global_news_fallback(keyword, limit)
+    except Exception as exc:  # noqa: BLE001 - response must declare failed fallback
+        fallback = {"source": "/api/v1/aspd/news/global", "count": 0, "items": []}
+        fallback_error = f"{exc.__class__.__name__}: {exc}"
+
+    fallback_ok = not fallback_error
+    if primary_error is not None and not fallback_ok:
+        raise primary_error
+    active_items = fallback["items"] if fallback_ok else primary_items
+    active_source = fallback["source"] if fallback_ok else "ths_flash"
+    declaration = (
+        "ths_flash 查询不可用，已切换备用源"
+        if primary_error is not None
+        else "ths_flash 最新索引停滞，已切换备用源"
+    )
+    if health_error is not None:
+        declaration = "ths_flash 最新索引探测失败，已切换备用源"
+    return {
+        "source_id": "ths_flash",
+        "keyword": keyword,
+        "count": len(active_items),
+        "items": active_items,
+        "primary_count": len(primary_items),
+        "primary_items": primary_items,
+        "source_health": health,
+        "source_stalled": True,
+        "declaration": declaration,
+        "active_source": active_source,
+        "fallback": {
+            "attempted": True,
+            "source": fallback["source"],
+            "ok": fallback_ok,
+            "error": fallback_error or None,
+        },
+    }
 
 
 def _source_not_found(source_id: str) -> JSONResponse:
@@ -56,6 +215,8 @@ def api_source_search(
     """关键词检索。"""
     try:
         h = get_source_handlers(source_id)
+        if source_id == "ths_flash":
+            return _search_ths_flash_with_fallback(h, q, limit)
         items = h["search"](q, limit=limit)
         return {"source_id": source_id, "keyword": q, "count": len(items), "items": items}
     except DatabaseUnavailableError as e:

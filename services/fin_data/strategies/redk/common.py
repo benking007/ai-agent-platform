@@ -97,14 +97,16 @@ def dispatch_markdown(
     event_key: str = "",
     report_name: str = "redk-notification.md",
     dry_run: bool = False,
+    channels: list[str] | None = None,
+    mail_to: str = "",
 ) -> dict[str, Any]:
-    """Send one markdown report through the shared DingTalk dispatcher.
+    """Send one markdown report through the shared channel dispatcher.
 
     The state marker is written only after dispatch reports success, so a failed
-    webhook can be retried without suppressing the event permanently.
+    channel can be retried without suppressing the event permanently.
     """
     if dry_run:
-        log(f"DRY-RUN skip DingTalk dispatch title={title}")
+        log(f"DRY-RUN skip channel dispatch title={title}")
         return {"ok": True, "dry_run": True, "skipped": True}
     if event_key and notification_sent(event_key):
         return {"ok": True, "skipped": True, "reason": "already_sent", "event_key": event_key}
@@ -115,6 +117,13 @@ def dispatch_markdown(
 
     report_path = write_markdown_report(report_name, content)
     python_bin = os.environ.get("REDK_DISPATCH_PYTHON", sys.executable)
+    selected_channels = [
+        channel
+        for channel in (channels or ["dingtalk"])
+        if channel in {"dingtalk", "email"}
+    ]
+    if not selected_channels:
+        return {"ok": False, "error": "no_supported_notification_channel"}
     dispatch_args = [
         python_bin,
         str(DISPATCH_PATH),
@@ -123,8 +132,10 @@ def dispatch_markdown(
         "--md",
         str(report_path),
         "--channels",
-        "dingtalk",
+        ",".join(selected_channels),
     ]
+    if mail_to:
+        dispatch_args.extend(["--mail-to", mail_to])
     # The webhook is operator-managed in /root/.agim/env. Use bash only to
     # source that file; all user/data arguments remain positional and quoted.
     command = [
@@ -166,9 +177,9 @@ def dispatch_markdown(
     if result.get("ok"):
         if event_key:
             mark_notification_sent(event_key)
-        log(f"DingTalk dispatch succeeded title={title} event={event_key or '-'}")
+        log(f"Channel dispatch succeeded title={title} event={event_key or '-'}")
     else:
-        log(f"DingTalk dispatch failed title={title}: {result}", "ERROR")
+        log(f"Channel dispatch failed title={title}: {result}", "ERROR")
     return result
 
 
