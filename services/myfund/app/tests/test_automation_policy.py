@@ -169,6 +169,22 @@ class SpectrumPolicyTests(unittest.TestCase):
                 covered_dimensions=dimensions,
             )
         )
+        self.assertTrue(
+            news_lacks_dual_source_evidence(
+                dimensions,
+                "公开网页称金价上涨。",
+                ["https://example.test/news/1"],
+                covered_dimensions=dimensions,
+            )
+        )
+        self.assertTrue(
+            news_lacks_dual_source_evidence(
+                dimensions,
+                "单条证据同时声称调用内部与外部来源。",
+                ["news web_search"],
+                covered_dimensions=dimensions,
+            )
+        )
         self.assertFalse(
             news_lacks_dual_source_evidence(
                 dimensions,

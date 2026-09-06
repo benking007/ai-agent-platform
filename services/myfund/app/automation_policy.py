@@ -238,9 +238,10 @@ def _news_source_families(evidence_sources: Any) -> set[str]:
     families: set[str] = set()
     for item in sources:
         text = str(item or "")
-        if _WEB_NEWS_EVIDENCE_RE.search(text):
+        is_web = bool(_WEB_NEWS_EVIDENCE_RE.search(text))
+        if is_web:
             families.add("web")
-        if _INTERNAL_NEWS_EVIDENCE_RE.search(text):
+        elif _INTERNAL_NEWS_EVIDENCE_RE.search(text):
             families.add("internal")
     return families
 
