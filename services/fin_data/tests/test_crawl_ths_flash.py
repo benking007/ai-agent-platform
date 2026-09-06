@@ -4,10 +4,32 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
 from crawl import crawl_ths_flash as crawler
+
+
+def test_default_state_path_is_fin_data_data_dir_and_cwd_independent(
+    monkeypatch, tmp_path
+):
+    monkeypatch.delenv(crawler.DATA_DIR_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    expected = Path(crawler.__file__).resolve().parents[1] / "data" / "ths_flash"
+    assert Path(crawler._data_dir()) == expected
+    assert Path(crawler._state_path()) == expected / "state.json"
+
+
+def test_scheduler_passes_the_same_canonical_data_dir(monkeypatch):
+    from cron import cron_store
+
+    monkeypatch.delenv(crawler.DATA_DIR_ENV, raising=False)
+    command = cron_store.SOURCE_COMMANDS["ths_flash"]
+    data_dir_arg = command[command.index("--data-dir") + 1]
+
+    assert Path(data_dir_arg) == Path(crawler._data_dir())
 
 
 def _item(item_id: int, day: str, seq: int) -> dict:

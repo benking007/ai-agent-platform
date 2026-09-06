@@ -30,15 +30,15 @@ REFERER = "https://wzslinker.hrfocus.top/"
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 BEIJING_TZ = timezone(timedelta(hours=8))
 PARTIAL_SUCCESS_COVERAGE_DAYS = 3
-
-
-# 数据与状态路径（相对项目根，即脚本所在目录的父目录或 cwd）
-def _base_dir():
-    return os.path.dirname(os.path.abspath(__file__))
+FIN_DATA_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_DATA_DIR = os.path.join(FIN_DATA_ROOT, "data", "ths_flash")
+DATA_DIR_ENV = "FIN_DATA_THS_FLASH_DATA_DIR"
 
 
 def _data_dir():
-    return os.path.join(_base_dir(), "data", "ths_flash")
+    """Return the one canonical daily/state directory, independent of cwd."""
+    configured = (os.getenv(DATA_DIR_ENV) or DEFAULT_DATA_DIR).strip()
+    return os.path.abspath(os.path.expanduser(configured))
 
 
 def _state_path():
@@ -297,7 +297,17 @@ def main():
     ap.add_argument(
         "--interval", type=float, default=1.0, help="每页请求间隔秒数，默认 1"
     )
+    ap.add_argument(
+        "--data-dir",
+        default=None,
+        help=(
+            "daily/state 共用目录；默认 services/fin_data/data/ths_flash，"
+            f"也可用 {DATA_DIR_ENV} 覆盖"
+        ),
+    )
     args = ap.parse_args()
+    if args.data_dir:
+        os.environ[DATA_DIR_ENV] = args.data_dir
 
     state = load_state()
     last_crawl_date = state.get("last_crawl_date", "")

@@ -18,13 +18,21 @@ from typing import Any, Optional
 from core.db import get_connection, get_db_path
 
 BEIJING_TZ = timezone(timedelta(hours=8))
+FIN_DATA_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+THS_FLASH_DATA_DIR = os.path.join(FIN_DATA_ROOT, "data", "ths_flash")
 
 # 各分类对应的抓取命令（工作目录为项目根）
 _PYTHON = sys.executable  # 使用当前 venv 内的 Python，确保依赖可用
 
 SOURCE_COMMANDS = {
     # 同花快讯：本地环境普遍存在证书链不完整问题，定时任务默认跳过 SSL 校验
-    "ths_flash": [_PYTHON, "crawl/crawl_ths_flash.py", "--no-verify-ssl"],
+    "ths_flash": [
+        _PYTHON,
+        "crawl/crawl_ths_flash.py",
+        "--no-verify-ssl",
+        "--data-dir",
+        THS_FLASH_DATA_DIR,
+    ],
     "yp_topic": [_PYTHON, "crawl/crawl_yp_topic.py"],
     "xuangubao_pool": [_PYTHON, "crawl/crawl_xuangubao_pool.py"],
     "eastmoney_org_trade": [_PYTHON, "crawl/crawl_eastmoney_org_trade.py"],
