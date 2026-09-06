@@ -421,6 +421,40 @@ child_01 的 evidence_path 指向 children/round_01/child_01/derived/result.json
         self.assertEqual(result["breakdown"]["topic_alignment"]["warnings"], [])
         self.assertEqual(result["report_dimension_coverage"]["score"], 1.0)
 
+    def test_configured_band_thresholds_change_quality_band(self):
+        report = "# 结论\n\n黄金震荡。\n\n## 风险\n\n关注波动风险。"
+        baseline = evaluate_report_quality(
+            report, "分析黄金", ["价格", "风险"], {}, [], [], "harness_llm"
+        )
+        score = baseline["quality_score"]
+        configured = evaluate_report_quality(
+            report,
+            "分析黄金",
+            ["价格", "风险"],
+            {},
+            [],
+            [],
+            "harness_llm",
+            warn_below=min(100, score + 1),
+            observe_below=100,
+        )
+
+        self.assertEqual(configured["band"], "warn")
+        self.assertEqual(configured["thresholds"]["quality_warn_below"], score + 1)
+
+        advisory_only = evaluate_report_quality(
+            report,
+            "分析黄金",
+            ["价格", "风险"],
+            {},
+            [],
+            [],
+            "harness_llm",
+            warn_below=0,
+            observe_below=0,
+        )
+        self.assertEqual(apply_warning_policy(advisory_only)["band"], "pass")
+
     def test_topic_alignment_keeps_true_cross_topic_report_low(self):
         result = evaluate_report_quality(
             """# 债券市场日报

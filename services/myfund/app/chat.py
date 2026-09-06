@@ -45,6 +45,7 @@ from .automation import (
     list_automations_summary,
     normalize_task_semantics,
 )
+from .automation_config import get_automation_config
 from .chat_gate_config import ChatGateConfig, get_chat_gate_config
 from .db import (
     ensure_chat_session_uuid_column,
@@ -565,6 +566,7 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     auto_meta: Optional[dict] = None,
     shadow_request_text: Optional[str] = None,
     gate_config: ChatGateConfig | None = None,
+    automation_config: dict[str, Any] | None = None,
     session_key: Optional[str] = None,
     research_decision: AdaptiveResearchDecision | None = None,
 ) -> JobOutcome:
@@ -580,6 +582,11 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     # Direct internal/test callers may omit the snapshot. Normal submissions resolve
     # it once in start_chat_job and keep all attempts of this job consistent.
     gate_config = gate_config or get_chat_gate_config()
+    automation_config = (
+        dict(automation_config)
+        if isinstance(automation_config, dict)
+        else get_automation_config().to_dict()
+    )
     prompt = message
     if auto_task:
         prompt += f"\n\n{AUTO_TASK_HINT}"
@@ -597,7 +604,11 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     }
     execution_mode = forced_modes.get(resolved_mode, AgentExecutionMode.ADAPTIVE)
     route_decision = research_decision or decide_adaptive_research(
-        message, symbols, {"task_creation": auto_task}
+        message,
+        symbols,
+        {"task_creation": auto_task},
+        wave_profile=automation_config.get("wave_profile"),
+        child_cap=int(automation_config.get("child_cap") or 3),
     )
     research_decision_payload = route_decision.as_dict()
     if execution_mode is AgentExecutionMode.ADAPTIVE:
@@ -636,6 +647,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         shadow_request_text if shadow_request_text is not None else message,
         symbols,
         {"task_creation": auto_task},
+        wave_profile=automation_config.get("wave_profile"),
+        child_cap=int(automation_config.get("child_cap") or 3),
     )
     research_shadow = {
         "recommended_mode": shadow_decision.effective_mode.value,
@@ -733,6 +746,8 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
                 "_tool_failure_streak_limit": max(
                     1, int(gate_config.tool_failure_streak_limit)
                 ),
+                "_chat_gate_config": gate_config.to_dict(),
+                "_automation_config": dict(automation_config),
             }
             if user_id is not None:
                 ctx["user_id"] = user_id
@@ -967,6 +982,7 @@ def start_chat_job(
     # DB changes are hot-loaded at submission time. Existing jobs retain this
     # immutable snapshot; environment/process overrides remain authoritative.
     gate_config = get_chat_gate_config()
+    automation_config = get_automation_config().to_dict()
     acquired = False
     if user_id is not None and not _try_acquire_user_chat_slot(
         int(user_id), gate_config.max_concurrent_jobs
@@ -995,6 +1011,7 @@ def start_chat_job(
                     auto_meta=auto_meta,
                     shadow_request_text=shadow_request_text,
                     gate_config=gate_config,
+                    automation_config=automation_config,
                     session_key=session_key,
                     research_decision=research_decision,
                 )
@@ -1008,7 +1025,11 @@ def start_chat_job(
                     "orchestrated": AgentExecutionMode.ORCHESTRATED,
                 }.get(forced)
                 boundary_decision = research_decision or decide_adaptive_research(
-                    message, symbols, {"task_creation": auto_task}
+                    message,
+                    symbols,
+                    {"task_creation": auto_task},
+                    wave_profile=automation_config.get("wave_profile"),
+                    child_cap=int(automation_config.get("child_cap") or 3),
                 )
                 if boundary_mode is None:
                     boundary_mode = AgentExecutionMode(
@@ -1528,10 +1549,13 @@ def _resolve_session_mode(
         ev_text = _load_continue_events_text(session_uuid) if session_uuid else ""
         if ev_text:
             extra += f"\n\n【上次事件摘要】\n{ev_text}"
+    automation_config = get_automation_config()
     current = decide_adaptive_research(
         routing_message if routing_message is not None else user_message,
         symbols,
         {"task_creation": auto_task},
+        wave_profile=automation_config.wave_profile,
+        child_cap=automation_config.child_cap,
     )
     if auto_task or is_automation_intent(user_message) or last is None:
         return AgentExecutionMode.ADAPTIVE.value, extra, current
@@ -1543,7 +1567,11 @@ def _resolve_session_mode(
         return AgentExecutionMode.ADAPTIVE.value, extra, current
     selected_depth = explicit_depth or previous.get("depth")
     inherited = retarget_research_decision(
-        previous, selected_depth, explicit=explicit_depth is not None
+        previous,
+        selected_depth,
+        explicit=explicit_depth is not None,
+        wave_profile=automation_config.wave_profile,
+        child_cap=automation_config.child_cap,
     )
     return AgentExecutionMode.ADAPTIVE.value, extra, inherited or current
 

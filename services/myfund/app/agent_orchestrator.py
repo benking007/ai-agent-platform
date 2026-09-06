@@ -160,7 +160,7 @@ _GUIDE_TYPE_DESCRIPTIONS = "；".join(
 
 ORCHESTRATED_PLANNER_SYSTEM = (
     "你是主代理的只读证据面规划器。先列出回答问题所需的证据面，不把全框架默认外包。"
-    "预算/时间估算建议 delegated 时，才生成 1-2 个可并行候选任务；比较请求优先按证据面，"
+    "预算/时间估算建议 delegated 时，才按本次给定上限生成可并行候选任务；比较请求优先按证据面，"
     "而不是按标的机械拆分。只输出 JSON 对象："
     '{"schema_version":1,"evidence_surfaces":[{"dimension":"证据面",'
     '"objective":"核验目标","suggested_sources":["来源或只读工具"],'
@@ -1105,6 +1105,51 @@ def _context_number(
         return float(default)
 
 
+def _policy_number(
+    values: Mapping[str, Any] | None,
+    key: str,
+    default: float,
+    *,
+    integer: bool = False,
+) -> int | float:
+    if not isinstance(values, Mapping) or key not in values:
+        logger.warning(
+            "orchestration config missing %s; using legacy default %s",
+            key,
+            default,
+        )
+        return int(default) if integer else float(default)
+    try:
+        if isinstance(values[key], bool):
+            raise TypeError
+        return int(values[key]) if integer else float(values[key])
+    except (TypeError, ValueError, OverflowError):
+        logger.warning(
+            "invalid orchestration config %s=%r; using legacy default %s",
+            key,
+            values.get(key),
+            default,
+        )
+        return int(default) if integer else float(default)
+
+
+def _quality_thresholds(context: Mapping[str, Any] | None) -> dict[str, int]:
+    values = (
+        context.get("_automation_config")
+        if isinstance(context, Mapping)
+        and isinstance(context.get("_automation_config"), Mapping)
+        else {}
+    )
+    return {
+        "warn_below": int(
+            _policy_number(values, "quality_warn_below", 55, integer=True)
+        ),
+        "observe_below": int(
+            _policy_number(values, "quality_observe_below", 65, integer=True)
+        ),
+    }
+
+
 def _public_text(value: Any, *, fallback: str = "") -> str:
     text = strip_unparsed_tool_call_xml(value)
     text = re.sub(r"\[证据已落盘\][^\n]*", "", text)
@@ -1337,6 +1382,8 @@ def _normalize_chat_plan(
     *,
     user_prompt: str = "",
     max_children: int = ORCHESTRATED_MAX_CHILDREN,
+    input_budget: int = ORCHESTRATED_INPUT_BUDGET,
+    output_budget: int = ORCHESTRATED_OUTPUT_BUDGET,
     goal_dimensions: Sequence[str] | None = None,
     feasibility_estimate: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -1347,7 +1394,7 @@ def _normalize_chat_plan(
     available = _chat_child_tools(tool_groups)
     available_set = set(available)
     normalized: list[dict[str, Any]] = []
-    child_limit = max(1, min(ORCHESTRATED_MAX_CHILDREN, int(max_children)))
+    child_limit = max(1, int(max_children))
     for index, item in enumerate(tasks[:child_limit], 1):
         if not isinstance(item, Mapping):
             continue
@@ -1570,8 +1617,8 @@ def _normalize_chat_plan(
         "packet_coverage": packet_coverage,
         "planning_notes": _public_text((payload or {}).get("planning_notes"))[:500],
         "budget": {
-            "input_tokens": ORCHESTRATED_INPUT_BUDGET,
-            "output_tokens": ORCHESTRATED_OUTPUT_BUDGET,
+            "input_tokens": max(0, int(input_budget)),
+            "output_tokens": max(0, int(output_budget)),
         },
     }
 
@@ -1581,6 +1628,7 @@ def _planner_prompt(
     symbols: Sequence[str] | None,
     research_decision: Mapping[str, Any] | None = None,
     feasibility_estimate: Mapping[str, Any] | None = None,
+    child_cap: int = ORCHESTRATED_MAX_CHILDREN,
 ) -> str:
     symbol_text = "、".join(str(item) for item in (symbols or []) if str(item).strip())
     scope_instruction = ""
@@ -1597,7 +1645,7 @@ def _planner_prompt(
     child_count = max(
         1,
         min(
-            ORCHESTRATED_MAX_CHILDREN,
+            max(1, int(child_cap)),
             int(decision.get("initial_child_count") or ORCHESTRATED_MAX_CHILDREN),
         ),
     )
@@ -1776,6 +1824,19 @@ async def _run_main_agent_single_fast_path(
 
     main_context = dict(context)
     main_context["_main_agent_single_fast_path"] = True
+    chat_policy = (
+        context.get("_chat_gate_config")
+        if isinstance(context.get("_chat_gate_config"), Mapping)
+        else {}
+    )
+    final_output_reserve = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_final_output_reserve_tokens",
+            ORCHESTRATED_FINAL_OUTPUT_RESERVE,
+            integer=True,
+        )
+    )
     result = await run_agent(
         backend_key,
         user_prompt,
@@ -1785,7 +1846,7 @@ async def _run_main_agent_single_fast_path(
         history=history,
         context=main_context,
         max_iter=max(1, int(max_iter)) if max_iter is not None else 12,
-        max_tokens=ORCHESTRATED_FINAL_OUTPUT_RESERVE,
+        max_tokens=max(1, final_output_reserve),
         tools_allowlist=report_tools,
         system_extra=(
             MAIN_AGENT_FAST_PATH_SYSTEM
@@ -1821,6 +1882,7 @@ async def _run_main_agent_single_fast_path(
         [],
         "main_agent_single",
         guide_modules=guide_modules,
+        **_quality_thresholds(context),
     )
     duration_ms = max(
         0,
@@ -1910,6 +1972,16 @@ async def _plan_orchestrated_chat(
     allocation,
     tool_groups: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
+    chat_policy = (
+        context.get("_chat_gate_config")
+        if isinstance(context.get("_chat_gate_config"), Mapping)
+        else {}
+    )
+    automation_policy = (
+        context.get("_automation_config")
+        if isinstance(context.get("_automation_config"), Mapping)
+        else {}
+    )
     timeout = _context_number(
         context,
         "_orchestration_planner_timeout_sec",
@@ -1920,10 +1992,23 @@ async def _plan_orchestrated_chat(
     )
     if parent_remaining is not None:
         timeout = min(timeout, parent_remaining)
-    reservation = budget.reserve(
-        ORCHESTRATED_PLANNER_INPUT_RESERVE,
-        ORCHESTRATED_PLANNER_OUTPUT_RESERVE,
+    planner_input_reserve = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_planner_input_reserve_tokens",
+            ORCHESTRATED_PLANNER_INPUT_RESERVE,
+            integer=True,
+        )
     )
+    planner_output_reserve = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_planner_output_reserve_tokens",
+            ORCHESTRATED_PLANNER_OUTPUT_RESERVE,
+            integer=True,
+        )
+    )
+    reservation = budget.reserve(planner_input_reserve, planner_output_reserve)
     if reservation is None:
         raise RuntimeError("planner token budget exhausted")
     response: dict[str, Any] | None = None
@@ -1940,12 +2025,20 @@ async def _plan_orchestrated_chat(
                             symbols,
                             context.get("_research_decision"),
                             context.get("_feasibility_estimate"),
+                            child_cap=int(
+                                _policy_number(
+                                    automation_policy,
+                                    "child_cap",
+                                    3,
+                                    integer=True,
+                                )
+                            ),
                         ),
                     },
                 ],
                 stream=False,
                 tools=None,
-                max_tokens=2_048,
+                max_tokens=max(1, planner_output_reserve),
             ),
             timeout=max(0.001, timeout),
         )
@@ -1966,6 +2059,22 @@ async def _plan_orchestrated_chat(
                     else {}
                 ).get("initial_child_count")
                 or ORCHESTRATED_MAX_CHILDREN
+            ),
+            input_budget=int(
+                _policy_number(
+                    chat_policy,
+                    "orchestration_input_budget_tokens",
+                    ORCHESTRATED_INPUT_BUDGET,
+                    integer=True,
+                )
+            ),
+            output_budget=int(
+                _policy_number(
+                    chat_policy,
+                    "orchestration_output_budget_tokens",
+                    ORCHESTRATED_OUTPUT_BUDGET,
+                    integer=True,
+                )
             ),
             goal_dimensions=(
                 context.get("_research_decision")
@@ -2157,7 +2266,21 @@ def _orchestrated_child_max_iter(
     depth = str(decision.get("depth") or "") if isinstance(decision, Mapping) else ""
     depth_floor = 10 if depth == "comprehensive" else (8 if depth == "focused" else 6)
     dimension_floor = 4 + len(assignment.get("required_dimensions") or [])
-    return min(10, max(SUB_MAX_ITER, depth_floor, dimension_floor))
+    chat_policy = (
+        context.get("_chat_gate_config")
+        if isinstance(context, Mapping)
+        and isinstance(context.get("_chat_gate_config"), Mapping)
+        else {}
+    )
+    configured_cap = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_child_max_rounds",
+            10,
+            integer=True,
+        )
+    )
+    return max(1, min(configured_cap, max(SUB_MAX_ITER, depth_floor, dimension_floor)))
 
 
 def _child_result_contract(
@@ -3088,6 +3211,27 @@ async def _run_report_harness(
     automation_values = (
         automation_values if isinstance(automation_values, Mapping) else {}
     )
+    chat_policy = (
+        context.get("_chat_gate_config")
+        if isinstance(context.get("_chat_gate_config"), Mapping)
+        else {}
+    )
+    final_input_reserve = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_final_input_reserve_tokens",
+            ORCHESTRATED_FINAL_INPUT_RESERVE,
+            integer=True,
+        )
+    )
+    final_output_reserve = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_final_output_reserve_tokens",
+            ORCHESTRATED_FINAL_OUTPUT_RESERVE,
+            integer=True,
+        )
+    )
     report_tools = report_writer_tools_for(automation_values.get("tool_groups"))
     material_prompt = _report_harness_prompt(user_prompt, gate)
     all_tools: list[str] = []
@@ -3120,11 +3264,11 @@ async def _run_report_harness(
             max(
                 1,
                 min(
-                    ORCHESTRATED_FINAL_INPUT_RESERVE,
+                    final_input_reserve,
                     len(material_prompt) // 2 + 4_000,
                 ),
             ),
-            ORCHESTRATED_FINAL_OUTPUT_RESERVE,
+            final_output_reserve,
             final=True,
         )
         if reservation is None:
@@ -3154,7 +3298,7 @@ async def _run_report_harness(
                     if max_iter is not None
                     else ORCHESTRATED_HARNESS_MAX_ITER,
                 ),
-                max_tokens=ORCHESTRATED_FINAL_OUTPUT_RESERVE,
+                max_tokens=max(1, final_output_reserve),
                 tools_allowlist=report_tools,
                 system_extra=ORCHESTRATED_REPORT_SYSTEM + "\n\n" + material_prompt,
                 on_event=harness_event,
@@ -3482,6 +3626,89 @@ async def run_orchestrated_chat(
     automation_config = _orchestrated_automation_config(ctx)
     ctx["_automation_config"] = automation_config
     tool_groups = automation_config.get("tool_groups")
+    chat_policy = (
+        ctx.get("_chat_gate_config")
+        if isinstance(ctx.get("_chat_gate_config"), Mapping)
+        else {}
+    )
+    input_budget = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_input_budget_tokens",
+            ORCHESTRATED_INPUT_BUDGET,
+            integer=True,
+        )
+    )
+    output_budget = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_output_budget_tokens",
+            ORCHESTRATED_OUTPUT_BUDGET,
+            integer=True,
+        )
+    )
+    planner_input_reserve = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_planner_input_reserve_tokens",
+            ORCHESTRATED_PLANNER_INPUT_RESERVE,
+            integer=True,
+        )
+    )
+    planner_output_reserve = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_planner_output_reserve_tokens",
+            ORCHESTRATED_PLANNER_OUTPUT_RESERVE,
+            integer=True,
+        )
+    )
+    final_input_reserve = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_final_input_reserve_tokens",
+            ORCHESTRATED_FINAL_INPUT_RESERVE,
+            integer=True,
+        )
+    )
+    final_output_reserve = int(
+        _policy_number(
+            chat_policy,
+            "orchestration_final_output_reserve_tokens",
+            ORCHESTRATED_FINAL_OUTPUT_RESERVE,
+            integer=True,
+        )
+    )
+    child_cap = int(
+        _policy_number(automation_config, "child_cap", 3, integer=True)
+    )
+    concurrency_cap = int(
+        _policy_number(automation_config, "concurrency_cap", 2, integer=True)
+    )
+    ctx.setdefault(
+        "_orchestration_planner_timeout_sec",
+        _policy_number(
+            chat_policy,
+            "orchestration_planner_timeout_sec",
+            ORCHESTRATED_PLANNER_TIMEOUT_SEC,
+        ),
+    )
+    ctx.setdefault(
+        "_orchestration_child_soft_timeout_sec",
+        _policy_number(
+            chat_policy,
+            "orchestration_child_timeout_soft_sec",
+            ORCHESTRATED_CHILD_SOFT_TIMEOUT_SEC,
+        ),
+    )
+    ctx.setdefault(
+        "_orchestration_child_hard_timeout_sec",
+        _policy_number(
+            chat_policy,
+            "orchestration_child_timeout_hard_sec",
+            ORCHESTRATED_CHILD_HARD_TIMEOUT_SEC,
+        ),
+    )
     ensure_child_execution_registry(ctx)
     events: list[AgentEvent] = []
     usage = _empty_usage()
@@ -3512,10 +3739,73 @@ async def run_orchestrated_chat(
     feasibility_estimate = estimate_research_feasibility(
         dimension_count=len(required_dimensions) or 1,
         source_count=source_count,
-        available_tokens=ORCHESTRATED_INPUT_BUDGET + ORCHESTRATED_OUTPUT_BUDGET,
+        available_tokens=input_budget + output_budget,
         available_time_ms=available_time_ms,
         history_records=_feasibility_history_records(ctx),
-        parallel_limit=ORCHESTRATED_MAX_CHILDREN,
+        percentile=float(
+            _policy_number(
+                automation_config,
+                "feasibility_history_percentile",
+                0.75,
+            )
+        ),
+        parallel_limit=concurrency_cap,
+        max_single_units=int(
+            _policy_number(
+                automation_config,
+                "feasibility_max_single_units",
+                8,
+                integer=True,
+            )
+        ),
+        single_tokens_per_unit=int(
+            _policy_number(
+                automation_config,
+                "feasibility_single_tokens_per_unit",
+                7_500,
+                integer=True,
+            )
+        ),
+        single_duration_ms_per_unit=int(
+            _policy_number(
+                automation_config,
+                "feasibility_single_duration_ms_per_unit",
+                9_000,
+                integer=True,
+            )
+        ),
+        delegated_tokens_per_unit=int(
+            _policy_number(
+                automation_config,
+                "feasibility_delegated_tokens_per_unit",
+                9_000,
+                integer=True,
+            )
+        ),
+        delegated_duration_ms_per_unit=int(
+            _policy_number(
+                automation_config,
+                "feasibility_delegated_duration_ms_per_unit",
+                10_000,
+                integer=True,
+            )
+        ),
+        delegated_base_tokens=int(
+            _policy_number(
+                automation_config,
+                "feasibility_delegated_base_tokens",
+                12_000,
+                integer=True,
+            )
+        ),
+        delegated_base_duration_ms=int(
+            _policy_number(
+                automation_config,
+                "feasibility_delegated_base_duration_ms",
+                18_000,
+                integer=True,
+            )
+        ),
     )
     ctx["_feasibility_estimate"] = feasibility_estimate
     if _single_fast_path_eligible(
@@ -3546,39 +3836,43 @@ async def run_orchestrated_chat(
     initial_child_count = max(
         1,
         min(
-            ORCHESTRATED_MAX_CHILDREN,
+            child_cap,
             int(
                 research_decision.get("initial_child_count")
-                or ORCHESTRATED_MAX_CHILDREN
+                or min(child_cap, ORCHESTRATED_MAX_CHILDREN)
             ),
         ),
     )
-    max_waves = max(1, min(3, int(research_decision.get("max_waves") or 2)))
+    max_waves = max(1, min(10, int(research_decision.get("max_waves") or 2)))
     raw_followup_children = research_decision.get("max_followup_children")
     max_followup_children = max(
         0,
         min(
-            ORCHESTRATED_MAX_CHILDREN,
+            child_cap,
             int(1 if raw_followup_children is None else raw_followup_children),
         ),
     )
     budget = TokenBudget(
-        ORCHESTRATED_INPUT_BUDGET,
-        ORCHESTRATED_OUTPUT_BUDGET,
-        final_input_reserve=ORCHESTRATED_FINAL_INPUT_RESERVE,
-        final_output_reserve=ORCHESTRATED_FINAL_OUTPUT_RESERVE,
+        input_budget,
+        output_budget,
+        final_input_reserve=final_input_reserve,
+        final_output_reserve=final_output_reserve,
         cache_discount_percent=100,
     )
     allocation = allocate_child_budget(
-        ORCHESTRATED_INPUT_BUDGET - ORCHESTRATED_PLANNER_INPUT_RESERVE,
-        ORCHESTRATED_OUTPUT_BUDGET - ORCHESTRATED_PLANNER_OUTPUT_RESERVE,
+        input_budget - planner_input_reserve,
+        output_budget - planner_output_reserve,
         requested_children=initial_child_count,
-        max_children=ORCHESTRATED_MAX_CHILDREN,
-        parallel_limit=ORCHESTRATED_MAX_CHILDREN,
-        final_input_reserve=ORCHESTRATED_FINAL_INPUT_RESERVE,
-        final_output_reserve=ORCHESTRATED_FINAL_OUTPUT_RESERVE,
-        child_soft_timeout_sec=ORCHESTRATED_CHILD_SOFT_TIMEOUT_SEC,
-        child_hard_timeout_sec=ORCHESTRATED_CHILD_HARD_TIMEOUT_SEC,
+        max_children=child_cap,
+        parallel_limit=concurrency_cap,
+        final_input_reserve=final_input_reserve,
+        final_output_reserve=final_output_reserve,
+        child_soft_timeout_sec=float(
+            ctx["_orchestration_child_soft_timeout_sec"]
+        ),
+        child_hard_timeout_sec=float(
+            ctx["_orchestration_child_hard_timeout_sec"]
+        ),
     )
     _emit_orchestrated(
         events,
@@ -3676,6 +3970,22 @@ async def run_orchestrated_chat(
     main_gap_tools = report_writer_tools_for(
         tool_groups if isinstance(tool_groups, Mapping) else None
     )
+    child_semaphore = asyncio.Semaphore(max(1, concurrency_cap))
+
+    async def run_bounded_child(assignment: Mapping[str, Any]) -> dict[str, Any]:
+        async with child_semaphore:
+            return await _run_orchestrated_child(
+                assignment,
+                user_prompt,
+                symbols,
+                parent_context=ctx,
+                budget=budget,
+                usage=usage,
+                usage_ledger=usage_ledger,
+                events=events,
+                on_event=on_event,
+            )
+
     _emit_orchestrated(
         events,
         "thinking",
@@ -3706,20 +4016,7 @@ async def run_orchestrated_chat(
             on_event=on_event,
         )
         wave_results = await asyncio.gather(
-            *[
-                _run_orchestrated_child(
-                    assignment,
-                    user_prompt,
-                    symbols,
-                    parent_context=ctx,
-                    budget=budget,
-                    usage=usage,
-                    usage_ledger=usage_ledger,
-                    events=events,
-                    on_event=on_event,
-                )
-                for assignment in assignments
-            ]
+            *[run_bounded_child(assignment) for assignment in assignments]
         )
         child_results.extend(wave_results)
         gate = _deterministic_gate(all_assignments, child_results)
@@ -3875,6 +4172,7 @@ async def run_orchestrated_chat(
         gate["unresolved_gaps"],
         method,
         guide_modules=gate.get("guide_modules") or [],
+        **_quality_thresholds(ctx),
     )
     report_dimension_coverage = assess_report_dimension_coverage(
         report, coverage["required_dimensions"]

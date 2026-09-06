@@ -121,6 +121,59 @@ CHILD_RESULT_TOP_LEVEL = frozenset(
         "runtime",
     }
 )
+
+
+def _runtime_config_value(config_value: Any, name: str, legacy_default: Any) -> Any:
+    if isinstance(config_value, Mapping):
+        if name in config_value:
+            return config_value[name]
+    elif hasattr(config_value, name):
+        return getattr(config_value, name)
+    logger.warning(
+        "automation runtime config missing %s; using legacy default %r",
+        name,
+        legacy_default,
+    )
+    return legacy_default
+
+
+def _automation_fanout_policy(config_value: Any) -> dict[str, int]:
+    child_cap = max(
+        1, int(_runtime_config_value(config_value, "child_cap", 3))
+    )
+    concurrency_cap = max(
+        1, int(_runtime_config_value(config_value, "concurrency_cap", 2))
+    )
+    configured_children = max(
+        1, int(_runtime_config_value(config_value, "child_count", 2))
+    )
+    configured_rounds = max(
+        1, int(_runtime_config_value(config_value, "orchestrator_rounds", 3))
+    )
+    wave_profile = _runtime_config_value(config_value, "wave_profile", {})
+    comprehensive = (
+        wave_profile.get("comprehensive")
+        if isinstance(wave_profile, Mapping)
+        else None
+    )
+    wave_cap = 3
+    if isinstance(comprehensive, Mapping):
+        try:
+            wave_cap = max(1, int(comprehensive.get("max_waves", wave_cap)))
+        except (TypeError, ValueError, OverflowError):
+            logger.warning(
+                "invalid automation wave_profile.comprehensive.max_waves; "
+                "using legacy default 3"
+            )
+    children = min(4, child_cap, configured_children)
+    return {
+        "child_cap": child_cap,
+        "child_count": children,
+        "concurrency": min(children, concurrency_cap),
+        "max_rounds": min(configured_rounds, wave_cap),
+    }
+
+
 # 系统注入字段：子 Agent 模型即使输出这些也忽略，用系统值覆盖。
 CHILD_RESULT_SYSTEM_FIELDS = frozenset(
     {
@@ -1566,7 +1619,9 @@ async def run_child(
     soft_finalized_at: str | None = None
     reservation: int | None = None
     model_dispatched = False
-    semaphore = run_semaphore or asyncio.Semaphore(max(1, int(config.child_count)))
+    semaphore = run_semaphore or asyncio.Semaphore(
+        _automation_fanout_policy(config)["concurrency"]
+    )
     child_observation_sink = (
         _ChildObservationSink(observations, observation_id) if observations else None
     )
@@ -3189,6 +3244,8 @@ def assess_round_progress(
     current_results: Sequence[Mapping[str, Any]],
     previous_gaps: Sequence[Mapping[str, Any]],
     current_gaps: Sequence[Mapping[str, Any]],
+    *,
+    stall_similarity: float = ROUND_CONCLUSION_SIMILARITY_THRESHOLD,
 ) -> dict[str, Any]:
     """Detect a second consecutive round that adds no substantive information."""
     previous_evidence = _round_evidence_signatures(previous_results)
@@ -3212,9 +3269,10 @@ def assess_round_progress(
     )
     comparable = bool(previous_results)
     no_new_information = comparable and not new_evidence and not new_gaps
+    similarity_threshold = min(1.0, max(0.0, float(stall_similarity)))
     repeated_conclusion = (
         comparable
-        and similarity >= ROUND_CONCLUSION_SIMILARITY_THRESHOLD
+        and similarity >= similarity_threshold
         and no_new_information
     )
     should_finalize = no_new_information and (all_non_blocking or repeated_conclusion)
@@ -3230,7 +3288,7 @@ def assess_round_progress(
         "new_evidence_count": len(new_evidence),
         "new_gap_count": len(new_gaps),
         "conclusion_similarity": round(similarity, 4),
-        "similarity_threshold": ROUND_CONCLUSION_SIMILARITY_THRESHOLD,
+        "similarity_threshold": similarity_threshold,
         "all_remaining_gaps_non_blocking": all_non_blocking,
         "no_new_information": no_new_information,
         "should_finalize_partial": should_finalize,
@@ -4243,6 +4301,7 @@ def _record_advisory_report_quality(
     usable_results: Sequence[Mapping[str, Any]],
     unresolved_gaps: Sequence[Mapping[str, Any]],
     finalization_method: Any,
+    quality_config: Any | None = None,
 ) -> dict[str, Any]:
     """Score and persist beside finalization; every failure stays advisory."""
     try:
@@ -4258,6 +4317,12 @@ def _record_advisory_report_quality(
             accepted_materials,
             unresolved_gaps,
             finalization_method,
+            warn_below=int(
+                _runtime_config_value(quality_config, "quality_warn_below", 55)
+            ),
+            observe_below=int(
+                _runtime_config_value(quality_config, "quality_observe_below", 65)
+            ),
         )
         quality["evaluation_context"] = "full"
         quality = apply_warning_policy(
@@ -4331,6 +4396,7 @@ def _manifest_orchestration_init(
     manifest: dict, *, config: Any, deadline: float
 ) -> None:
     manifest["schema_version"] = max(3, int(manifest.get("schema_version") or 0))
+    fanout = _automation_fanout_policy(config)
     manifest["orchestration"] = {
         "enabled": True,
         "state": "planning",
@@ -4340,7 +4406,10 @@ def _manifest_orchestration_init(
         ).isoformat(timespec="seconds"),
         "deadline_monotonic": deadline,
         "wall_timeout_sec": float(config.wall_timeout_sec),
-        "max_rounds": int(config.orchestrator_rounds),
+        "max_rounds": fanout["max_rounds"],
+        "child_cap": fanout["child_cap"],
+        "child_count": fanout["child_count"],
+        "concurrency_cap": fanout["concurrency"],
         "current_round": 0,
         "finalization_reserve_sec": float(config.final_reserve_sec),
         "plan_path": "derived/orchestration/plan.json",
@@ -4479,6 +4548,7 @@ async def orchestrate_async(
     # split discovery and evaluation into sibling assignments, so retain the
     # original task goal as read-only background for every isolated child.
     ctx["_automation_task_prompt"] = str(prompt)
+    fanout = _automation_fanout_policy(config)
     completion_criteria = _compile_completion_criteria(task, pkg, prompt)
     required_dimensions = _compile_required_dimensions(task, pkg, prompt)
     output_contract = _compile_output_contract(task, pkg, prompt)
@@ -4524,7 +4594,7 @@ async def orchestrate_async(
     wall_near_before_plan = should_graceful_stop(deadline, config)
     plan_prompt = (
         "你是自动化主 Agent 的规划阶段。不得调用任何工具。把任务拆为 1.."
-        f"{min(4, int(config.child_count))} 个互不重叠的研究子任务，只输出 §5.2 plan JSON。"
+        f"{fanout['child_count']} 个互不重叠的研究子任务，只输出 §5.2 plan JSON。"
         "所有子任务合计必须覆盖 task_contract.required_dimensions，不得用其他维度替换。\n\n"
         + json.dumps(
             {
@@ -4561,7 +4631,7 @@ async def orchestrate_async(
                 budget=budget,
             )
             plan = validate_plan(
-                plan_response.get("answer"), child_count=config.child_count
+                plan_response.get("answer"), child_count=fanout["child_count"]
             )
         except Exception as exc:  # noqa: BLE001 - deterministic fallback is required
             plan = deterministic_plan(prompt, required_dimensions=required_dimensions)
@@ -4581,7 +4651,7 @@ async def orchestrate_async(
     previous_round_gaps: list[dict] = []
     final_action = "finalize_partial"
     final_reason = "编排未产生可用结果"
-    run_semaphore = asyncio.Semaphore(max(1, min(4, int(config.child_count))))
+    run_semaphore = asyncio.Semaphore(fanout["concurrency"])
     execute_child = child_runner or run_child
     existing = existing_before_plan or collect_existing_child_results(root)
     if should_graceful_stop(deadline, config) and existing:
@@ -4602,7 +4672,7 @@ async def orchestrate_async(
         final_action = "finalize_partial"
         final_reason = "共享墙钟将尽，已软停止并回收现有 result.json"
     else:
-        for round_no in range(1, int(config.orchestrator_rounds) + 1):
+        for round_no in range(1, fanout["max_rounds"] + 1):
             if run_cancel.is_set():
                 stop_dispatch.set()
                 final_reason = "run cancellation requested"
@@ -4629,7 +4699,7 @@ async def orchestrate_async(
                     continue
                 seen_scopes.add(scope)
                 filtered.append(dict(assignment))
-                if len(filtered) >= min(4, int(config.child_count)):
+                if len(filtered) >= fanout["child_count"]:
                     break
             if not filtered:
                 final_action = "finalize_partial"
@@ -4719,6 +4789,9 @@ async def orchestrate_async(
                 settled,
                 previous_round_gaps,
                 list(gate.get("unresolved_gaps") or []),
+                stall_similarity=float(
+                    _runtime_config_value(config, "stall_similarity", 0.9)
+                ),
             )
             gate["progress"] = progress
             no_retryable_gate_gap = not bool(gate.get("pass")) and not any(
@@ -4811,10 +4884,10 @@ async def orchestrate_async(
                     verdict_raw,
                     gate,
                     round_no=round_no,
-                    max_rounds=int(config.orchestrator_rounds),
+                    max_rounds=fanout["max_rounds"],
                     completed_scopes=completed_scopes,
                     completed_gaps=completed_gaps,
-                    child_count=int(config.child_count),
+                    child_count=fanout["child_count"],
                 )
             for instruction in _string_list(
                 verdict.get("report_instructions"), limit=32
@@ -5034,6 +5107,7 @@ async def orchestrate_async(
             usable_results=usable_results,
             unresolved_gaps=unresolved_gaps,
             finalization_method=finalized.get("method"),
+            quality_config=config,
         )
     except Exception:  # final safeguard: quality must not affect orchestration
         logger.exception("advisory report quality boundary failed")

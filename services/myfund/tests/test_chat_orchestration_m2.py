@@ -96,6 +96,18 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
             ),
             10,
         )
+        self.assertEqual(
+            _orchestrated_child_max_iter(
+                assignment,
+                {
+                    "_research_decision": {"depth": "comprehensive"},
+                    "_chat_gate_config": {
+                        "orchestration_child_max_rounds": 7
+                    },
+                },
+            ),
+            7,
+        )
 
     def test_stock_analysis_plan_carries_guide_and_loads_it_first(self):
         raw = _plan(
@@ -165,6 +177,33 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
         )
 
         self.assertEqual(plan["tasks"][0]["guide_type"], "stock")
+
+    def test_chat_plan_honors_configured_child_cap_and_budget(self):
+        raw = _plan(
+            *[
+                _task(f"维度 {index}", f"核验维度 {index}", f"维度 {index}", [])
+                for index in range(1, 5)
+            ]
+        )
+
+        plan = _normalize_chat_plan(
+            raw,
+            SimpleNamespace(child={"input_tokens": 123, "output_tokens": 45}),
+            {},
+            max_children=4,
+            input_budget=600_000,
+            output_budget=60_000,
+        )
+
+        self.assertEqual(len(plan["tasks"]), 4)
+        self.assertEqual(plan["budget"]["input_tokens"], 600_000)
+        self.assertEqual(plan["budget"]["output_tokens"], 60_000)
+        self.assertTrue(
+            all(
+                task["budget"] == {"input_tokens": 123, "output_tokens": 45}
+                for task in plan["tasks"]
+            )
+        )
 
     def test_child_result_cannot_expand_beyond_packet_named_dimensions(self):
         assignment = {

@@ -27,6 +27,7 @@ from app.automation_orchestrator import (
     TokenBudget,
     UsageAccumulator,
     _base_child_result,
+    _automation_fanout_policy,
     _CombinedEvent,
     _compile_completion_criteria,
     _compile_output_contract,
@@ -112,6 +113,32 @@ class OrchestratorTests(unittest.TestCase):
             },
             round_no,
             index,
+        )
+
+    def test_automation_fanout_uses_shared_caps_and_wave_profile(self):
+        profile = AutomationEngineConfig.defaults().wave_profile
+        profile = {
+            **profile,
+            "comprehensive": {**profile["comprehensive"], "max_waves": 2},
+        }
+        policy = _automation_fanout_policy(
+            self._config(
+                child_count=3,
+                child_cap=3,
+                concurrency_cap=1,
+                orchestrator_rounds=3,
+                wave_profile=profile,
+            )
+        )
+
+        self.assertEqual(
+            policy,
+            {
+                "child_cap": 3,
+                "child_count": 3,
+                "concurrency": 1,
+                "max_rounds": 2,
+            },
         )
 
     def _result(
@@ -1354,6 +1381,32 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(progress["new_gap_count"], 0)
         self.assertGreaterEqual(progress["conclusion_similarity"], 0.9)
         self.assertIn("non_blocking", progress["reason"])
+
+    def test_round_progress_uses_configured_similarity_threshold(self):
+        previous = [{"summary": "黄金价格上涨，风险偏高", "facts": [], "calculations": []}]
+        current = [{"summary": "黄金价格上涨，风险略高", "facts": [], "calculations": []}]
+        gaps = [
+            {
+                "gap_id": "gap:r1",
+                "dimension": "risk",
+                "description": "仍需核验风险",
+                "severity": "blocking",
+                "retryable": True,
+                "required": True,
+            }
+        ]
+
+        strict = assess_round_progress(
+            previous, current, gaps, gaps, stall_similarity=0.99
+        )
+        permissive = assess_round_progress(
+            previous, current, gaps, gaps, stall_similarity=0.5
+        )
+
+        self.assertFalse(strict["should_finalize_partial"])
+        self.assertTrue(permissive["should_finalize_partial"])
+        self.assertEqual(strict["similarity_threshold"], 0.99)
+        self.assertEqual(permissive["similarity_threshold"], 0.5)
 
     def test_retryable_failed_child_creates_gap_and_forces_next_round(self):
         result = self._result(

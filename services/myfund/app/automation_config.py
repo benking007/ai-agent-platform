@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -19,6 +20,43 @@ logger = logging.getLogger(__name__)
 CACHE_TTL_SEC = 30.0
 _CACHE_LOCK = threading.RLock()
 _CACHE: tuple[float, "AutomationConfigDocument"] | None = None
+
+
+def _wave_profile_defaults() -> dict[str, dict[str, int]]:
+    return {
+        "focused": {
+            "initial_child_count": 1,
+            "max_waves": 2,
+            "max_followup_children": 1,
+        },
+        "comprehensive": {
+            "initial_child_count": 2,
+            "max_waves": 3,
+            "max_followup_children": 1,
+        },
+    }
+
+
+CORE_PARAMETER_FIELDS = frozenset(
+    {
+        "stall_similarity",
+        "feasibility_history_percentile",
+        "feasibility_single_tokens_per_unit",
+        "feasibility_single_duration_ms_per_unit",
+        "feasibility_delegated_tokens_per_unit",
+        "feasibility_delegated_duration_ms_per_unit",
+        "feasibility_delegated_base_tokens",
+        "feasibility_delegated_base_duration_ms",
+        "feasibility_max_single_units",
+        "quality_warn_below",
+        "quality_observe_below",
+        "quality_to_outcome",
+        "child_cap",
+        "concurrency_cap",
+        "wave_profile",
+        "news_request_stale_days",
+    }
+)
 
 
 def _tool_group_defaults() -> dict[str, bool]:
@@ -47,6 +85,22 @@ class AutomationEngineConfig:
     tool_result_file_threshold_chars: int
     cache_discount_percent: int
     retry_attempts: int
+    stall_similarity: float
+    feasibility_history_percentile: float
+    feasibility_single_tokens_per_unit: int
+    feasibility_single_duration_ms_per_unit: int
+    feasibility_delegated_tokens_per_unit: int
+    feasibility_delegated_duration_ms_per_unit: int
+    feasibility_delegated_base_tokens: int
+    feasibility_delegated_base_duration_ms: int
+    feasibility_max_single_units: int
+    quality_warn_below: int
+    quality_observe_below: int
+    quality_to_outcome: bool
+    child_cap: int
+    concurrency_cap: int
+    wave_profile: dict[str, dict[str, int]]
+    news_request_stale_days: int
     default_model_alias: str | None
     tool_groups: dict[str, bool]
 
@@ -77,6 +131,22 @@ class AutomationEngineConfig:
             tool_result_file_threshold_chars=2_000,
             cache_discount_percent=50,
             retry_attempts=max(1, int(config.AUTOMATION_RETRY_ATTEMPTS)),
+            stall_similarity=0.9,
+            feasibility_history_percentile=0.75,
+            feasibility_single_tokens_per_unit=7_500,
+            feasibility_single_duration_ms_per_unit=9_000,
+            feasibility_delegated_tokens_per_unit=9_000,
+            feasibility_delegated_duration_ms_per_unit=10_000,
+            feasibility_delegated_base_tokens=12_000,
+            feasibility_delegated_base_duration_ms=18_000,
+            feasibility_max_single_units=8,
+            quality_warn_below=55,
+            quality_observe_below=65,
+            quality_to_outcome=True,
+            child_cap=3,
+            concurrency_cap=2,
+            wave_profile=_wave_profile_defaults(),
+            news_request_stale_days=0,
             default_model_alias=None,
             tool_groups=_tool_group_defaults(),
         )
@@ -103,6 +173,18 @@ class AutomationEngineConfig:
             "tool_result_file_threshold_chars": (1, 20_000_000),
             "cache_discount_percent": (0, 100),
             "retry_attempts": (1, 10),
+            "feasibility_single_tokens_per_unit": (1, 1_000_000),
+            "feasibility_single_duration_ms_per_unit": (1, 3_600_000),
+            "feasibility_delegated_tokens_per_unit": (1, 1_000_000),
+            "feasibility_delegated_duration_ms_per_unit": (1, 3_600_000),
+            "feasibility_delegated_base_tokens": (0, 1_000_000),
+            "feasibility_delegated_base_duration_ms": (0, 3_600_000),
+            "feasibility_max_single_units": (1, 100),
+            "quality_warn_below": (0, 100),
+            "quality_observe_below": (0, 100),
+            "child_cap": (1, 8),
+            "concurrency_cap": (1, 8),
+            "news_request_stale_days": (0, 30),
         }
         for name, (minimum, maximum) in int_fields.items():
             if name not in raw:
@@ -124,6 +206,8 @@ class AutomationEngineConfig:
             "child_timeout_hard": (45.0, 240.0),
             "final_reserve_sec": (60.0, 120.0),
             "llm_timeout_fallback_sec": (1.0, 3600.0),
+            "stall_similarity": (0.0, 1.0),
+            "feasibility_history_percentile": (0.0, 1.0),
         }
         for name, (minimum, maximum) in float_fields.items():
             if name not in raw:
@@ -135,9 +219,52 @@ class AutomationEngineConfig:
                 parsed = float(value)
             except (TypeError, ValueError, OverflowError) as exc:
                 raise ValueError(f"{name} 必须是数字") from exc
-            if parsed < minimum or parsed > maximum:
+            if not math.isfinite(parsed) or parsed < minimum or parsed > maximum:
                 raise ValueError(f"{name} 必须在 {minimum:g}..{maximum:g} 之间")
             values[name] = parsed
+
+        if "quality_to_outcome" in raw:
+            enabled = raw["quality_to_outcome"]
+            if not isinstance(enabled, bool):
+                raise ValueError("quality_to_outcome 必须是布尔值")
+            values["quality_to_outcome"] = enabled
+
+        if "wave_profile" in raw:
+            profile = raw["wave_profile"]
+            if not isinstance(profile, Mapping):
+                raise ValueError("wave_profile 必须是对象")
+            unknown_depths = sorted(set(profile) - {"focused", "comprehensive"})
+            if unknown_depths:
+                raise ValueError(f"wave_profile 未知深度: {', '.join(unknown_depths)}")
+            normalized_profile = _wave_profile_defaults()
+            for depth, raw_policy in profile.items():
+                if not isinstance(raw_policy, Mapping):
+                    raise ValueError(f"wave_profile.{depth} 必须是对象")
+                unknown_keys = sorted(
+                    set(raw_policy)
+                    - {"initial_child_count", "max_waves", "max_followup_children"}
+                )
+                if unknown_keys:
+                    raise ValueError(
+                        f"wave_profile.{depth} 未知字段: {', '.join(unknown_keys)}"
+                    )
+                for key, raw_value in raw_policy.items():
+                    if isinstance(raw_value, bool):
+                        raise ValueError(f"wave_profile.{depth}.{key} 必须是整数")
+                    try:
+                        parsed = int(raw_value)
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise ValueError(
+                            f"wave_profile.{depth}.{key} 必须是整数"
+                        ) from exc
+                    minimum = 0 if key == "max_followup_children" else 1
+                    maximum = 8 if key != "max_waves" else 10
+                    if parsed < minimum or parsed > maximum:
+                        raise ValueError(
+                            f"wave_profile.{depth}.{key} 必须在 {minimum}..{maximum} 之间"
+                        )
+                    normalized_profile[str(depth)][str(key)] = parsed
+            values["wave_profile"] = normalized_profile
 
         if "default_model_alias" in raw:
             alias = raw.get("default_model_alias")
@@ -176,6 +303,20 @@ class AutomationEngineConfig:
             raise ValueError(
                 "compress_threshold_chars 不得超过 context_input_budget_chars"
             )
+        if int(values["quality_warn_below"]) > int(values["quality_observe_below"]):
+            raise ValueError("quality_warn_below 不得大于 quality_observe_below")
+        child_cap = int(values["child_cap"])
+        if int(values["concurrency_cap"]) > child_cap:
+            raise ValueError("concurrency_cap 不得大于 child_cap")
+        for depth, policy in values["wave_profile"].items():
+            if int(policy["initial_child_count"]) > child_cap:
+                raise ValueError(
+                    f"wave_profile.{depth}.initial_child_count 不得大于 child_cap"
+                )
+            if int(policy["max_followup_children"]) > child_cap:
+                raise ValueError(
+                    f"wave_profile.{depth}.max_followup_children 不得大于 child_cap"
+                )
         child_soft = float(values["child_timeout_soft"])
         child_hard = float(values["child_timeout_hard"])
         final_reserve = float(values["final_reserve_sec"])
@@ -249,7 +390,14 @@ def _load_document() -> AutomationConfigDocument:
             ).fetchone()
         if row is None:
             return AutomationConfigDocument(defaults, "defaults")
-        settings = AutomationEngineConfig.from_payload(_decode_payload(row["payload"]))
+        payload = _decode_payload(row["payload"])
+        missing = sorted(CORE_PARAMETER_FIELDS - set(payload))
+        if missing:
+            logger.warning(
+                "automation_config missing core parameter fields; using legacy defaults: %s",
+                ", ".join(missing),
+            )
+        settings = AutomationEngineConfig.from_payload(payload)
         updated_by = row["updated_by"]
         return AutomationConfigDocument(
             settings,

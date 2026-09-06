@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -22,6 +23,16 @@ _gate_env_names = (
     "MYFUND_CHAT_MAX_ITER",
     "MYFUND_CHAT_RETRY_MAX",
     "MYFUND_CHAT_TOOL_FAILURE_STREAK_LIMIT",
+    "MYFUND_CHAT_ORCHESTRATION_INPUT_BUDGET_TOKENS",
+    "MYFUND_CHAT_ORCHESTRATION_OUTPUT_BUDGET_TOKENS",
+    "MYFUND_CHAT_ORCHESTRATION_PLANNER_INPUT_RESERVE_TOKENS",
+    "MYFUND_CHAT_ORCHESTRATION_PLANNER_OUTPUT_RESERVE_TOKENS",
+    "MYFUND_CHAT_ORCHESTRATION_FINAL_INPUT_RESERVE_TOKENS",
+    "MYFUND_CHAT_ORCHESTRATION_FINAL_OUTPUT_RESERVE_TOKENS",
+    "MYFUND_CHAT_ORCHESTRATION_PLANNER_TIMEOUT_SEC",
+    "MYFUND_CHAT_ORCHESTRATION_CHILD_TIMEOUT_SOFT_SEC",
+    "MYFUND_CHAT_ORCHESTRATION_CHILD_TIMEOUT_HARD_SEC",
+    "MYFUND_CHAT_ORCHESTRATION_CHILD_MAX_ROUNDS",
 )
 _previous = {
     key: os.environ.get(key)
@@ -128,6 +139,16 @@ class ChatGateConfigTests(unittest.TestCase):
                 "max_rounds": 100,
                 "llm_error_400_max_attempts": 5,
                 "tool_failure_streak_limit": 5,
+                "orchestration_input_budget_tokens": 512_000,
+                "orchestration_output_budget_tokens": 48_000,
+                "orchestration_planner_input_reserve_tokens": 8_000,
+                "orchestration_planner_output_reserve_tokens": 2_048,
+                "orchestration_final_input_reserve_tokens": 240_000,
+                "orchestration_final_output_reserve_tokens": 24_000,
+                "orchestration_planner_timeout_sec": 30.0,
+                "orchestration_child_timeout_soft_sec": 120.0,
+                "orchestration_child_timeout_hard_sec": 150.0,
+                "orchestration_child_max_rounds": 10,
             },
         )
         self.assertEqual(set(body["sources"].values()), {"default"})
@@ -224,6 +245,73 @@ class ChatGateConfigTests(unittest.TestCase):
             ],
         )
         self.assertTrue(all(int(row["changed_by"]) == self.admin_id for row in rows))
+
+    def test_orchestration_fields_roundtrip_and_cross_validation(self):
+        response = self.client.put(
+            "/api/admin/chat-gate-config",
+            headers=self.admin_headers,
+            json={
+                "orchestration_planner_timeout_sec": 45,
+                "orchestration_child_max_rounds": 7,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json()["config"]["orchestration_planner_timeout_sec"],
+            45.0,
+        )
+        self.assertEqual(
+            response.json()["config"]["orchestration_child_max_rounds"], 7
+        )
+        invalid = self.client.put(
+            "/api/admin/chat-gate-config",
+            headers=self.admin_headers,
+            json={"orchestration_child_timeout_soft_sec": 151},
+        )
+        self.assertEqual(invalid.status_code, 422, invalid.text)
+
+        expanded = self.client.put(
+            "/api/admin/chat-gate-config",
+            headers=self.admin_headers,
+            json={"orchestration_input_budget_tokens": 1_000_000},
+        )
+        self.assertEqual(expanded.status_code, 200, expanded.text)
+        partial_against_db = self.client.put(
+            "/api/admin/chat-gate-config",
+            headers=self.admin_headers,
+            json={"orchestration_final_input_reserve_tokens": 700_000},
+        )
+        self.assertEqual(partial_against_db.status_code, 200, partial_against_db.text)
+
+    def test_legacy_json_documents_warn_and_fill_new_defaults(self):
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO chat_gate_config "
+                "(id, payload, updated_by, updated_at) VALUES (1, ?, ?, ?)",
+                (json.dumps({"max_concurrent_jobs": 7}), self.admin_id, "2026-09-06"),
+            )
+            conn.execute(
+                "INSERT INTO automation_config "
+                "(id, payload, updated_by, updated_at) VALUES (1, ?, ?, ?)",
+                (json.dumps({"max_rounds": 88}), self.admin_id, "2026-09-06"),
+            )
+
+        with self.assertLogs("app.chat_gate_config", level="WARNING") as chat_logs:
+            chat_document = get_chat_gate_config_document()
+        self.assertIn("missing orchestration fields", "\n".join(chat_logs.output))
+        self.assertEqual(chat_document.config.orchestration_input_budget_tokens, 512_000)
+        self.assertEqual(chat_document.config.orchestration_child_max_rounds, 10)
+        self.assertEqual(chat_document.sources["max_concurrent_jobs"], "db")
+        self.assertEqual(
+            chat_document.sources["orchestration_input_budget_tokens"], "default"
+        )
+
+        with self.assertLogs("app.automation_config", level="WARNING") as logs:
+            automation_document = get_automation_config_document(force=True)
+        self.assertIn("missing core parameter fields", "\n".join(logs.output))
+        self.assertEqual(automation_document.config.stall_similarity, 0.9)
+        self.assertTrue(automation_document.config.quality_to_outcome)
 
     def test_put_ranges_are_422(self):
         invalid = {

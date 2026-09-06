@@ -463,6 +463,10 @@ class AutomationAdminApiTests(unittest.TestCase):
         payload = current.json()["config"]
         payload["max_rounds"] = 88
         payload["child_max_rounds"] = 14
+        payload["stall_similarity"] = 0.82
+        payload["quality_to_outcome"] = False
+        payload["news_request_stale_days"] = 1
+        payload["wave_profile"]["focused"]["max_waves"] = 4
         saved = self.client.put(
             "/api/admin/automation-config",
             headers=self.admin_headers,
@@ -471,6 +475,12 @@ class AutomationAdminApiTests(unittest.TestCase):
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertEqual(saved.json()["config"]["max_rounds"], 88)
         self.assertEqual(saved.json()["config"]["child_max_rounds"], 14)
+        self.assertEqual(saved.json()["config"]["stall_similarity"], 0.82)
+        self.assertFalse(saved.json()["config"]["quality_to_outcome"])
+        self.assertEqual(saved.json()["config"]["news_request_stale_days"], 1)
+        self.assertEqual(
+            saved.json()["config"]["wave_profile"]["focused"]["max_waves"], 4
+        )
         self.assertEqual(saved.json()["config"]["cache_discount_percent"], 50)
         self.assertEqual(saved.json()["config"]["compress_threshold_chars"], 80_000)
         self.assertEqual(

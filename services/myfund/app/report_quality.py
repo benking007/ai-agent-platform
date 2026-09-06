@@ -1187,6 +1187,9 @@ def evaluate_report_quality(
     unresolved_gaps: Any,
     finalization_method: Any,
     guide_modules: Any = None,
+    *,
+    warn_below: int = 55,
+    observe_below: int = 65,
 ) -> dict[str, Any]:
     """Return a deterministic 100-point advisory assessment.
 
@@ -1200,6 +1203,8 @@ def evaluate_report_quality(
         report_text, required_dimensions
     )
     guide_module_coverage = assess_guide_module_coverage(report_text, guide_modules)
+    warn_threshold = max(0, min(100, int(warn_below)))
+    observe_threshold = max(warn_threshold, min(100, int(observe_below)))
     if not report_text.strip():
         breakdown = {
             name: _breakdown_item(None, maximum, ["empty_report"])
@@ -1217,6 +1222,10 @@ def evaluate_report_quality(
             "required_dimension_coverage": report_dimension_coverage,
             "guide_module_coverage": guide_module_coverage,
             "warning_reasons": ["empty_report"],
+            "thresholds": {
+                "quality_warn_below": warn_threshold,
+                "quality_observe_below": observe_threshold,
+            },
         }
 
     structure_score, structure_warnings = _score_structure(
@@ -1259,8 +1268,14 @@ def evaluate_report_quality(
         "actionability": _breakdown_item(action_score, 10, action_warnings),
     }
     score = round(sum(float(item["score"] or 0) for item in breakdown.values()))
-    band = "warn" if score < 55 else "observe" if score < 65 else "pass"
-    warning_reasons = ["single_score_below_55"] if score < 55 else []
+    band = (
+        "warn"
+        if score < warn_threshold
+        else "observe" if score < observe_threshold else "pass"
+    )
+    warning_reasons = (
+        [f"single_score_below_{warn_threshold}"] if score < warn_threshold else []
+    )
     return {
         "quality_score": score,
         "band": band,
@@ -1273,6 +1288,10 @@ def evaluate_report_quality(
         "required_dimension_coverage": report_dimension_coverage,
         "guide_module_coverage": guide_module_coverage,
         "warning_reasons": warning_reasons,
+        "thresholds": {
+            "quality_warn_below": warn_threshold,
+            "quality_observe_below": observe_threshold,
+        },
     }
 
 
@@ -1311,6 +1330,8 @@ def evaluate_report_quality_safely(
     *,
     guide_modules: Any = None,
     timeout_seconds: float = 1.0,
+    warn_below: int = 55,
+    observe_below: int = 65,
 ) -> dict[str, Any]:
     """Contain evaluator errors/over-budget execution as a nullable audit score."""
     started = time.monotonic()
@@ -1324,6 +1345,8 @@ def evaluate_report_quality_safely(
             unresolved_gaps,
             finalization_method,
             guide_modules,
+            warn_below=warn_below,
+            observe_below=observe_below,
         )
     except Exception:
         logger.exception("advisory report quality evaluation failed")
@@ -1354,15 +1377,25 @@ def apply_warning_policy(
     result = deepcopy(dict(quality))
     score = result.get("quality_score")
     reasons = _strings(result.get("warning_reasons"), limit=16)
+    thresholds = result.get("thresholds")
+    thresholds = thresholds if isinstance(thresholds, Mapping) else {}
+    warn_threshold = max(
+        0, min(100, int(thresholds.get("quality_warn_below", 55)))
+    )
+    observe_threshold = max(
+        warn_threshold,
+        min(100, int(thresholds.get("quality_observe_below", 65))),
+    )
     if not isinstance(score, (int, float)) or isinstance(score, bool):
         result["band"] = "observe"
         result["warning_reasons"] = reasons
         return result
-    if score < 55:
+    if score < warn_threshold:
         result["band"] = "warn"
-        if "single_score_below_55" not in reasons:
-            reasons.append("single_score_below_55")
-    elif score < 65:
+        reason = f"single_score_below_{warn_threshold}"
+        if reason not in reasons:
+            reasons.append(reason)
+    elif score < observe_threshold:
         previous = next(
             (item for item in prior_results if isinstance(item, Mapping)), None
         )
@@ -1372,9 +1405,13 @@ def apply_warning_policy(
             and previous.get("task_class") == result.get("task_class")
         )
         previous_score = previous.get("quality_score") if compatible else None
-        if isinstance(previous_score, (int, float)) and previous_score < 65:
+        if (
+            isinstance(previous_score, (int, float))
+            and not isinstance(previous_score, bool)
+            and previous_score < observe_threshold
+        ):
             result["band"] = "warn"
-            reasons.append("same_class_consecutive_below_65")
+            reasons.append(f"same_class_consecutive_below_{observe_threshold}")
         else:
             result["band"] = "observe"
     else:

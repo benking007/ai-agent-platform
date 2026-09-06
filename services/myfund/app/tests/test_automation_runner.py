@@ -969,6 +969,12 @@ class AutomationApiTests(unittest.TestCase):
             classify_report_outcome(status="success", quality_band="pass"),
             "success",
         )
+        self.assertEqual(
+            classify_report_outcome(
+                status="success", quality_band="warn", quality_to_outcome=False
+            ),
+            "success",
+        )
         self.assertIsNone(classify_report_outcome(status="failed"))
 
     @patch("app.notify.send_notification")

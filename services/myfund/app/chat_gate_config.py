@@ -90,7 +90,91 @@ FIELD_SPECS: dict[str, _FieldSpec] = {
         "CHAT_TOOL_FAILURE_STREAK_LIMIT",
         "MYFUND_CHAT_TOOL_FAILURE_STREAK_LIMIT",
     ),
+    "orchestration_input_budget_tokens": _FieldSpec(
+        int,
+        50_000,
+        2_000_000,
+        "CHAT_ORCHESTRATION_INPUT_BUDGET_TOKENS_DEFAULT",
+        "CHAT_ORCHESTRATION_INPUT_BUDGET_TOKENS",
+        "MYFUND_CHAT_ORCHESTRATION_INPUT_BUDGET_TOKENS",
+    ),
+    "orchestration_output_budget_tokens": _FieldSpec(
+        int,
+        8_000,
+        200_000,
+        "CHAT_ORCHESTRATION_OUTPUT_BUDGET_TOKENS_DEFAULT",
+        "CHAT_ORCHESTRATION_OUTPUT_BUDGET_TOKENS",
+        "MYFUND_CHAT_ORCHESTRATION_OUTPUT_BUDGET_TOKENS",
+    ),
+    "orchestration_planner_input_reserve_tokens": _FieldSpec(
+        int,
+        0,
+        500_000,
+        "CHAT_ORCHESTRATION_PLANNER_INPUT_RESERVE_TOKENS_DEFAULT",
+        "CHAT_ORCHESTRATION_PLANNER_INPUT_RESERVE_TOKENS",
+        "MYFUND_CHAT_ORCHESTRATION_PLANNER_INPUT_RESERVE_TOKENS",
+    ),
+    "orchestration_planner_output_reserve_tokens": _FieldSpec(
+        int,
+        0,
+        100_000,
+        "CHAT_ORCHESTRATION_PLANNER_OUTPUT_RESERVE_TOKENS_DEFAULT",
+        "CHAT_ORCHESTRATION_PLANNER_OUTPUT_RESERVE_TOKENS",
+        "MYFUND_CHAT_ORCHESTRATION_PLANNER_OUTPUT_RESERVE_TOKENS",
+    ),
+    "orchestration_final_input_reserve_tokens": _FieldSpec(
+        int,
+        0,
+        1_000_000,
+        "CHAT_ORCHESTRATION_FINAL_INPUT_RESERVE_TOKENS_DEFAULT",
+        "CHAT_ORCHESTRATION_FINAL_INPUT_RESERVE_TOKENS",
+        "MYFUND_CHAT_ORCHESTRATION_FINAL_INPUT_RESERVE_TOKENS",
+    ),
+    "orchestration_final_output_reserve_tokens": _FieldSpec(
+        int,
+        0,
+        100_000,
+        "CHAT_ORCHESTRATION_FINAL_OUTPUT_RESERVE_TOKENS_DEFAULT",
+        "CHAT_ORCHESTRATION_FINAL_OUTPUT_RESERVE_TOKENS",
+        "MYFUND_CHAT_ORCHESTRATION_FINAL_OUTPUT_RESERVE_TOKENS",
+    ),
+    "orchestration_planner_timeout_sec": _FieldSpec(
+        float,
+        1,
+        300,
+        "CHAT_ORCHESTRATION_PLANNER_TIMEOUT_SEC_DEFAULT",
+        "CHAT_ORCHESTRATION_PLANNER_TIMEOUT_SEC",
+        "MYFUND_CHAT_ORCHESTRATION_PLANNER_TIMEOUT_SEC",
+    ),
+    "orchestration_child_timeout_soft_sec": _FieldSpec(
+        float,
+        10,
+        600,
+        "CHAT_ORCHESTRATION_CHILD_TIMEOUT_SOFT_SEC_DEFAULT",
+        "CHAT_ORCHESTRATION_CHILD_TIMEOUT_SOFT_SEC",
+        "MYFUND_CHAT_ORCHESTRATION_CHILD_TIMEOUT_SOFT_SEC",
+    ),
+    "orchestration_child_timeout_hard_sec": _FieldSpec(
+        float,
+        10,
+        900,
+        "CHAT_ORCHESTRATION_CHILD_TIMEOUT_HARD_SEC_DEFAULT",
+        "CHAT_ORCHESTRATION_CHILD_TIMEOUT_HARD_SEC",
+        "MYFUND_CHAT_ORCHESTRATION_CHILD_TIMEOUT_HARD_SEC",
+    ),
+    "orchestration_child_max_rounds": _FieldSpec(
+        int,
+        1,
+        50,
+        "CHAT_ORCHESTRATION_CHILD_MAX_ROUNDS_DEFAULT",
+        "CHAT_ORCHESTRATION_CHILD_MAX_ROUNDS",
+        "MYFUND_CHAT_ORCHESTRATION_CHILD_MAX_ROUNDS",
+    ),
 }
+
+ORCHESTRATION_FIELD_NAMES = frozenset(
+    name for name in FIELD_SPECS if name.startswith("orchestration_")
+)
 
 
 def _coerce_value(name: str, value: Any) -> int | float:
@@ -124,6 +208,16 @@ class ChatGateConfig:
     max_rounds: int
     llm_error_400_max_attempts: int
     tool_failure_streak_limit: int
+    orchestration_input_budget_tokens: int
+    orchestration_output_budget_tokens: int
+    orchestration_planner_input_reserve_tokens: int
+    orchestration_planner_output_reserve_tokens: int
+    orchestration_final_input_reserve_tokens: int
+    orchestration_final_output_reserve_tokens: int
+    orchestration_planner_timeout_sec: float
+    orchestration_child_timeout_soft_sec: float
+    orchestration_child_timeout_hard_sec: float
+    orchestration_child_max_rounds: int
 
     @classmethod
     def defaults(cls) -> ChatGateConfig:
@@ -147,6 +241,23 @@ class ChatGateConfig:
             raise ValueError(f"未知门控配置项: {', '.join(unknown)}")
         for name, value in raw.items():
             values[name] = _coerce_value(name, value)
+        if (
+            int(values["orchestration_planner_input_reserve_tokens"])
+            + int(values["orchestration_final_input_reserve_tokens"])
+            >= int(values["orchestration_input_budget_tokens"])
+        ):
+            raise ValueError("chat 编排输入预留合计必须小于输入 token 预算")
+        if (
+            int(values["orchestration_planner_output_reserve_tokens"])
+            + int(values["orchestration_final_output_reserve_tokens"])
+            >= int(values["orchestration_output_budget_tokens"])
+        ):
+            raise ValueError("chat 编排输出预留合计必须小于输出 token 预算")
+        if (
+            float(values["orchestration_child_timeout_soft_sec"])
+            > float(values["orchestration_child_timeout_hard_sec"])
+        ):
+            raise ValueError("chat child soft timeout 不得大于 hard timeout")
         return cls(**values)
 
     def to_dict(self) -> dict[str, int | float]:
@@ -232,19 +343,28 @@ def _decode_payload(raw: Any) -> dict[str, Any]:
     return data
 
 
-def _read_db_document(conn) -> tuple[ChatGateConfig, int | None, str | None, bool]:
+def _read_db_document(
+    conn,
+) -> tuple[ChatGateConfig, int | None, str | None, frozenset[str] | None]:
     row = conn.execute(
         "SELECT payload, updated_by, updated_at FROM chat_gate_config WHERE id = 1"
     ).fetchone()
     if row is None:
-        return ChatGateConfig.defaults(), None, None, False
-    values = ChatGateConfig.from_payload(_decode_payload(row["payload"]))
+        return ChatGateConfig.defaults(), None, None, None
+    payload = _decode_payload(row["payload"])
+    missing = sorted(ORCHESTRATION_FIELD_NAMES - set(payload))
+    if missing:
+        logger.warning(
+            "chat_gate_config missing orchestration fields; using legacy defaults: %s",
+            ", ".join(missing),
+        )
+    values = ChatGateConfig.from_payload(payload)
     updated_by = row["updated_by"]
     return (
         values,
         int(updated_by) if updated_by is not None else None,
         str(row["updated_at"]) if row["updated_at"] is not None else None,
-        True,
+        frozenset(payload),
     )
 
 
@@ -280,10 +400,13 @@ def get_chat_gate_config_document() -> ChatGateConfigDocument:
     storage_available = True
     try:
         with get_conn() as conn:
-            db_values, updated_by, updated_at, has_row = _read_db_document(conn)
-        if has_row:
+            db_values, updated_by, updated_at, stored_fields = _read_db_document(conn)
+        if stored_fields is not None:
             values.update(db_values.to_dict())
-            sources = {name: "db" for name in FIELD_SPECS}
+            sources = {
+                name: "db" if name in stored_fields else "default"
+                for name in FIELD_SPECS
+            }
     except Exception:
         logger.warning(
             "chat gate config read failed; using env/default values", exc_info=True
@@ -317,17 +440,23 @@ def save_chat_gate_config(
     raw = dict(payload or {})
     if not raw:
         raise ValueError("至少提供一个门控配置项")
-    # Validate unknown keys and values before opening the write transaction.
-    ChatGateConfig.from_payload(raw)
+    # Validate scalar shape before opening the write transaction. Cross-field
+    # constraints must use the persisted document as their base because PUT is
+    # intentionally partial.
+    unknown = sorted(set(raw) - set(FIELD_SPECS))
+    if unknown:
+        raise ValueError(f"未知门控配置项: {', '.join(unknown)}")
+    for name, value in raw.items():
+        _coerce_value(name, value)
     changed_at = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
     with get_conn() as conn:
         ensure_chat_gate_config_tables(conn)
-        current, _old_by, _old_at, has_row = _read_db_document(conn)
+        current, _old_by, _old_at, stored_fields = _read_db_document(conn)
         updated = ChatGateConfig.from_payload(raw, base=current)
         encoded = json.dumps(
             updated.to_dict(), ensure_ascii=False, separators=(",", ":")
         )
-        if has_row:
+        if stored_fields is not None:
             conn.execute(
                 "UPDATE chat_gate_config SET payload = ?, updated_by = ?, updated_at = ? "
                 "WHERE id = 1",

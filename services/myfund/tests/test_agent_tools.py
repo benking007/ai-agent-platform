@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -283,6 +284,29 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["source_health"]["latest_index_date"], stale)
         self.assertEqual(payload["active_source"], "web_search")
         self.assertTrue(payload["fallback"]["web_search"]["ok"])
+
+    async def test_news_freshness_policy_can_accept_previous_day(self):
+        stale = (date.today() - timedelta(days=1)).isoformat()
+
+        with patch(
+            "app.automation_config.get_automation_config",
+            return_value=SimpleNamespace(news_request_stale_days=1),
+        ), patch.object(
+            at,
+            "_fin_get",
+            new=AsyncMock(
+                return_value={"items": [{"publish_time": f"{stale} 23:59:59"}]}
+            ),
+        ), patch.object(
+            at, "_news_web_fallback", new=AsyncMock()
+        ) as web_fallback:
+            text = await invoke_tool("news", {"source": "global", "q": "金银"})
+
+        payload = json.loads(text)
+        web_fallback.assert_not_awaited()
+        self.assertEqual(payload["source_health"]["status"], "healthy")
+        self.assertEqual(payload["source_health"]["stale_after_days"], 1)
+        self.assertFalse(payload["fallback"]["attempted"])
 
     def test_news_source_health_can_require_same_day_index(self):
         today = date.today()

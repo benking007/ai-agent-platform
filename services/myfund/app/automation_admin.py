@@ -13,7 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from . import config
 from .auth import get_current_user
@@ -45,7 +45,24 @@ _REPORT_EXCERPT_CHARS = 4_000
 _RESULT_JSON_CHARS = 80_000
 
 
+class WaveProfileItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    initial_child_count: int = Field(ge=1, le=8)
+    max_waves: int = Field(ge=1, le=10)
+    max_followup_children: int = Field(ge=0, le=8)
+
+
+class WaveProfileBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    focused: WaveProfileItem
+    comprehensive: WaveProfileItem
+
+
 class AutomationConfigBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     max_rounds: int = Field(ge=1, le=1000)
     wall_timeout_sec: float = Field(ge=300, le=1800)
     token_budget_input: int = Field(ge=50_000, le=500_000)
@@ -64,6 +81,22 @@ class AutomationConfigBody(BaseModel):
     tool_result_file_threshold_chars: int = Field(ge=1, le=20_000_000)
     cache_discount_percent: int = Field(ge=0, le=100)
     retry_attempts: int = Field(ge=1, le=10)
+    stall_similarity: float = Field(ge=0, le=1)
+    feasibility_history_percentile: float = Field(ge=0, le=1)
+    feasibility_single_tokens_per_unit: int = Field(ge=1, le=1_000_000)
+    feasibility_single_duration_ms_per_unit: int = Field(ge=1, le=3_600_000)
+    feasibility_delegated_tokens_per_unit: int = Field(ge=1, le=1_000_000)
+    feasibility_delegated_duration_ms_per_unit: int = Field(ge=1, le=3_600_000)
+    feasibility_delegated_base_tokens: int = Field(ge=0, le=1_000_000)
+    feasibility_delegated_base_duration_ms: int = Field(ge=0, le=3_600_000)
+    feasibility_max_single_units: int = Field(ge=1, le=100)
+    quality_warn_below: int = Field(ge=0, le=100)
+    quality_observe_below: int = Field(ge=0, le=100)
+    quality_to_outcome: StrictBool
+    child_cap: int = Field(ge=1, le=8)
+    concurrency_cap: int = Field(ge=1, le=8)
+    wave_profile: WaveProfileBody
+    news_request_stale_days: int = Field(ge=0, le=30)
     default_model_alias: str | None = Field(default=None, max_length=64)
     tool_groups: dict[str, StrictBool]
 

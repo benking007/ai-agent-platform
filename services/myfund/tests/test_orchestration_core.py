@@ -27,6 +27,7 @@ from app.orchestration_core import (
     narrow_tool_scope,
     normalize_string_list,
     report_body_contains_internal_reference,
+    resolve_wave_policy,
     sanitize_report_body,
     summarize_child_card_events,
 )
@@ -89,8 +90,21 @@ class SharedContractTests(unittest.TestCase):
         capped = allocate_child_budget(
             100_000, 10_000, requested_children=8, max_children=9, parallel_limit=9
         )
-        self.assertEqual(capped.child_count, 3)
-        self.assertEqual(capped.parallel_limit, 2)
+        self.assertEqual(capped.child_count, 8)
+        self.assertEqual(capped.parallel_limit, 8)
+        configured = allocate_child_budget(
+            100_000,
+            10_000,
+            requested_children=3,
+            max_children=3,
+            parallel_limit=1,
+            child_soft_timeout_sec=45,
+            child_hard_timeout_sec=60,
+        )
+        self.assertEqual(configured.child_count, 3)
+        self.assertEqual(configured.parallel_limit, 1)
+        self.assertEqual(configured.child["soft_timeout_sec"], 45.0)
+        self.assertEqual(configured.child["hard_timeout_sec"], 60.0)
 
     def test_main_agent_gap_handling_branches_and_retry_limit(self) -> None:
         gap = [{"gap_id": "gap-1", "dimension": "点名指标"}]
@@ -250,6 +264,7 @@ class ResearchShadowTests(unittest.TestCase):
             comprehensive.required_dimensions,
             extract_request_focus_dimensions(portfolio_prompt),
         )
+
         self.assertEqual(comprehensive.guide_statuses[0]["status"], "generic_fallback")
         self.assertTrue(
             any(
@@ -285,6 +300,35 @@ class ResearchShadowTests(unittest.TestCase):
                 )
             ),
         )
+
+    def test_wave_profile_changes_adaptive_fanout_within_child_cap(self) -> None:
+        profile = {
+            "focused": {
+                "initial_child_count": 2,
+                "max_waves": 4,
+                "max_followup_children": 2,
+            },
+            "comprehensive": {
+                "initial_child_count": 4,
+                "max_waves": 5,
+                "max_followup_children": 3,
+            },
+        }
+        focused = decide_adaptive_research(
+            "分析股票 600519 的估值和风险",
+            wave_profile=profile,
+            child_cap=3,
+        )
+        comprehensive_policy = resolve_wave_policy(
+            "comprehensive", profile, child_cap=3
+        )
+
+        self.assertEqual(focused.initial_child_count, 2)
+        self.assertEqual(focused.max_waves, 4)
+        self.assertEqual(focused.max_followup_children, 2)
+        self.assertEqual(comprehensive_policy["initial_child_count"], 3)
+        self.assertEqual(comprehensive_policy["max_waves"], 5)
+        self.assertEqual(comprehensive_policy["max_followup_children"], 3)
 
     def test_session_267_focused_stock_keeps_full_asset_contract(self) -> None:
         decision = decide_adaptive_research("分析个股 600570", ["600570"])
@@ -397,6 +441,31 @@ class ResearchShadowTests(unittest.TestCase):
         )
         self.assertEqual(estimate["inputs"]["complexity_units"], 4)
         self.assertEqual(estimate["decision"]["recommended_strategy"], "single")
+
+    def test_feasibility_rule_parameters_change_estimate_and_strategy(self) -> None:
+        estimate = estimate_research_feasibility(
+            dimension_count=2,
+            source_count=2,
+            available_tokens=100_000,
+            available_time_ms=100_000,
+            max_single_units=3,
+            single_tokens_per_unit=1_000,
+            single_duration_ms_per_unit=2_000,
+            delegated_tokens_per_unit=3_000,
+            delegated_duration_ms_per_unit=4_000,
+            delegated_base_tokens=5_000,
+            delegated_base_duration_ms=6_000,
+        )
+
+        self.assertEqual(estimate["single"]["estimated_tokens"], 4_000)
+        self.assertEqual(estimate["single"]["estimated_duration_ms"], 8_000)
+        self.assertEqual(estimate["delegated"]["estimated_tokens"], 17_000)
+        self.assertEqual(estimate["delegated"]["estimated_duration_ms"], 14_000)
+        self.assertEqual(estimate["decision"]["recommended_strategy"], "delegated")
+        self.assertIn(
+            "complexity_exceeds_single_unit_limit",
+            estimate["decision"]["reason_codes"],
+        )
 
     def test_feasibility_estimate_uses_historical_percentile_by_strategy(self) -> None:
         history = [

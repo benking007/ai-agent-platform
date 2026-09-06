@@ -1169,6 +1169,22 @@ def news_source_health(
     }
 
 
+def _news_request_stale_days() -> int:
+    try:
+        from .automation_config import get_automation_config
+
+        engine_config = get_automation_config()
+        if not hasattr(engine_config, "news_request_stale_days"):
+            raise AttributeError("news_request_stale_days")
+        return max(0, int(engine_config.news_request_stale_days))
+    except Exception:
+        logger.warning(
+            "news freshness policy unavailable; using legacy stale_days=0",
+            exc_info=True,
+        )
+        return 0
+
+
 async def _news_web_fallback(query: str) -> dict[str, Any]:
     result = await _h_web_search(
         {
@@ -1195,6 +1211,7 @@ async def _h_news(args: dict) -> str:
     if isinstance(limit_raw, str):
         return limit_raw
     q = _str(args, "q")
+    request_stale_days = _news_request_stale_days()
     global_path = "/api/v1/aspd/news/global"
     if src == "global":
         global_data: Any = None
@@ -1203,7 +1220,9 @@ async def _h_news(args: dict) -> str:
             global_data = await _fin_get(global_path, {"limit": limit_raw})
         except Exception as exc:  # noqa: BLE001 - web fallback owns failure semantics
             global_error = _exc_text(exc)
-        global_health = news_source_health(global_data, stale_days=0)
+        global_health = news_source_health(
+            global_data, stale_days=request_stale_days
+        )
         if not global_error and global_health["status"] == "healthy":
             return compact_json(
                 {
@@ -1268,10 +1287,9 @@ async def _h_news(args: dict) -> str:
         except Exception as exc:  # noqa: BLE001 - fallback owns failure semantics
             health_payload = None
             health_error = _exc_text(exc)
-    # 7x24 news is a same-day contract: yesterday's newest index is already
-    # stalled for an "当日新闻" request, even if the configurable alert threshold
-    # intentionally waits longer before notifying operators.
-    health = news_source_health(health_payload, stale_days=0)
+    # Request freshness is distinct from the operator alert threshold and is
+    # resolved from the shared automation policy (legacy default: same day).
+    health = news_source_health(health_payload, stale_days=request_stale_days)
     if not primary_error and health["status"] == "healthy":
         payload = {
             "source": primary_path,
@@ -1308,7 +1326,9 @@ async def _h_news(args: dict) -> str:
         global_data = await _fin_get(global_path, {"limit": limit_raw})
     except Exception as exc:  # noqa: BLE001 - web search remains available
         global_error = _exc_text(exc)
-    fallback_health = news_source_health(global_data, stale_days=0)
+    fallback_health = news_source_health(
+        global_data, stale_days=request_stale_days
+    )
     fallback: dict[str, Any] = {
         "attempted": True,
         "source": global_path,

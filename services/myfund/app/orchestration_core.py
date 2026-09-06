@@ -671,6 +671,12 @@ def estimate_research_feasibility(
     percentile: float = 0.75,
     parallel_limit: int = 2,
     max_single_units: int = 8,
+    single_tokens_per_unit: int = 7_500,
+    single_duration_ms_per_unit: int = 9_000,
+    delegated_tokens_per_unit: int = 9_000,
+    delegated_duration_ms_per_unit: int = 10_000,
+    delegated_base_tokens: int = 12_000,
+    delegated_base_duration_ms: int = 18_000,
 ) -> FeasibilityEstimate:
     """Estimate main-agent solo work versus bounded parallel assistance.
 
@@ -697,10 +703,16 @@ def estimate_research_feasibility(
         mode: [item for item in observations if item["mode"] == mode]
         for mode in ("single", "delegated")
     }
-    rule_single_tokens_per_unit = 7_500.0
-    rule_single_duration_per_unit = 9_000.0
-    rule_delegated_tokens_per_unit = 9_000.0
-    rule_delegated_duration_per_unit = 10_000.0
+    rule_single_tokens_per_unit = max(1.0, float(single_tokens_per_unit))
+    rule_single_duration_per_unit = max(1.0, float(single_duration_ms_per_unit))
+    rule_delegated_tokens_per_unit = max(1.0, float(delegated_tokens_per_unit))
+    rule_delegated_duration_per_unit = max(
+        1.0, float(delegated_duration_ms_per_unit)
+    )
+    delegated_token_overhead = max(0, _safe_int(delegated_base_tokens, 0))
+    delegated_duration_overhead = max(
+        0, _safe_int(delegated_base_duration_ms, 0)
+    )
     single_token_unit = _percentile(
         [item["tokens_per_unit"] for item in by_mode["single"]], percentile_value
     )
@@ -723,10 +735,11 @@ def estimate_research_feasibility(
         units * (single_duration_unit or rule_single_duration_per_unit)
     )
     delegated_tokens = math.ceil(
-        12_000 + units * (delegated_token_unit or rule_delegated_tokens_per_unit)
+        delegated_token_overhead
+        + units * (delegated_token_unit or rule_delegated_tokens_per_unit)
     )
     delegated_duration_ms = math.ceil(
-        18_000
+        delegated_duration_overhead
         + math.ceil(units / workers)
         * (delegated_duration_unit or rule_delegated_duration_per_unit)
     )
@@ -1051,9 +1064,9 @@ def allocate_child_budget(
 ) -> BudgetAllocation:
     """Deterministically split a future chat-orchestration budget."""
 
-    safe_max = max(1, min(3, int(max_children)))
+    safe_max = max(1, int(max_children))
     child_count = max(1, min(safe_max, int(requested_children)))
-    concurrency = max(1, min(child_count, 2, int(parallel_limit)))
+    concurrency = max(1, min(child_count, int(parallel_limit)))
     total_input = max(0, int(input_tokens))
     total_output = max(0, int(output_tokens))
     reserve_input = min(total_input, max(0, int(final_input_reserve)))
@@ -1785,11 +1798,64 @@ def detect_explicit_research_depth(request_text: str) -> ResearchDepth | None:
     return max(matches, key=lambda item: (item[0], item[1]))[2]
 
 
+def resolve_wave_policy(
+    depth: ResearchDepth | str,
+    wave_profile: Mapping[str, Any] | None = None,
+    *,
+    child_cap: int = 3,
+) -> dict[str, int]:
+    """Resolve a bounded research-depth fan-out policy with legacy defaults."""
+
+    try:
+        selected = ResearchDepth(depth)
+    except (TypeError, ValueError):
+        selected = ResearchDepth.FOCUSED
+    defaults = {
+        ResearchDepth.FOCUSED.value: {
+            "initial_child_count": 1,
+            "max_waves": 2,
+            "max_followup_children": 1,
+        },
+        ResearchDepth.COMPREHENSIVE.value: {
+            "initial_child_count": 2,
+            "max_waves": 3,
+            "max_followup_children": 1,
+        },
+    }
+    if selected is ResearchDepth.QUICK:
+        return {
+            "initial_child_count": 0,
+            "max_waves": 1,
+            "max_followup_children": 0,
+        }
+    policy = dict(defaults[selected.value])
+    configured = (
+        wave_profile.get(selected.value)
+        if isinstance(wave_profile, Mapping)
+        else None
+    )
+    if isinstance(configured, Mapping):
+        for key in policy:
+            if key in configured:
+                policy[key] = _safe_int(configured[key], policy[key])
+    safe_cap = max(1, _safe_int(child_cap, 3))
+    policy["initial_child_count"] = max(
+        1, min(safe_cap, policy["initial_child_count"])
+    )
+    policy["max_waves"] = max(1, min(10, policy["max_waves"]))
+    policy["max_followup_children"] = max(
+        0, min(safe_cap, policy["max_followup_children"])
+    )
+    return policy
+
+
 def retarget_research_decision(
     previous: AdaptiveResearchDecision | Mapping[str, Any],
     depth: ResearchDepth | str,
     *,
     explicit: bool,
+    wave_profile: Mapping[str, Any] | None = None,
+    child_cap: int = 3,
 ) -> AdaptiveResearchDecision | None:
     """Reuse a prior research goal while changing only its execution depth.
 
@@ -1854,6 +1920,9 @@ def retarget_research_decision(
     except (TypeError, ValueError, OverflowError):
         score = 0
     orchestrated = selected_depth is not ResearchDepth.QUICK
+    wave_policy = resolve_wave_policy(
+        selected_depth, wave_profile, child_cap=child_cap
+    )
     return AdaptiveResearchDecision(
         effective_mode=(
             ResearchMode.ORCHESTRATED if orchestrated else ResearchMode.SINGLE
@@ -1864,13 +1933,11 @@ def retarget_research_decision(
         score=score,
         reasons=tuple(dict.fromkeys(reasons)),
         required_dimensions=required_dimensions,
-        initial_child_count=(2 if selected_depth is ResearchDepth.COMPREHENSIVE else 1)
-        if orchestrated
-        else 0,
-        max_waves=(3 if selected_depth is ResearchDepth.COMPREHENSIVE else 2)
-        if orchestrated
-        else 1,
-        max_followup_children=1 if orchestrated else 0,
+        initial_child_count=wave_policy["initial_child_count"] if orchestrated else 0,
+        max_waves=wave_policy["max_waves"] if orchestrated else 1,
+        max_followup_children=(
+            wave_policy["max_followup_children"] if orchestrated else 0
+        ),
         guide_statuses=guide_statuses,
         target_count=max(1, _safe_int(payload.get("target_count"), 1)),
     )
@@ -1880,6 +1947,9 @@ def decide_adaptive_research(
     request_text: str,
     symbols: Sequence[str] | None = None,
     context: Mapping[str, Any] | None = None,
+    *,
+    wave_profile: Mapping[str, Any] | None = None,
+    child_cap: int = 3,
 ) -> AdaptiveResearchDecision:
     """Choose fan-out from the goal, never from a user-facing mode switch."""
 
@@ -1942,6 +2012,7 @@ def decide_adaptive_research(
     rule_dimensions = tuple(str(item) for item in rule_contract["dimensions"])
     if rule_contract["applicable"]:
         reasons.append(f"structured_rule_contract:{len(rule_dimensions)}")
+    wave_policy = resolve_wave_policy(depth, wave_profile, child_cap=child_cap)
     return AdaptiveResearchDecision(
         effective_mode=ResearchMode.ORCHESTRATED,
         depth=depth,
@@ -1951,9 +2022,9 @@ def decide_adaptive_research(
         reasons=tuple(reasons),
         required_dimensions=rule_dimensions
         or asset_research_dimensions(text, depth=depth, asset_types=asset_types),
-        initial_child_count=2 if comprehensive else 1,
-        max_waves=3 if comprehensive else 2,
-        max_followup_children=1,
+        initial_child_count=wave_policy["initial_child_count"],
+        max_waves=wave_policy["max_waves"],
+        max_followup_children=wave_policy["max_followup_children"],
         guide_statuses=guide_statuses,
         target_count=target_count or 1,
     )

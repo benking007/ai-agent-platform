@@ -282,6 +282,7 @@ def automation_config_snapshot(backend: str | None = None) -> dict:
     from .llm import resolve_model_timeout_sec
 
     return {
+        **engine_config.to_dict(),
         "backend": resolved,
         "max_iter": max(1, int(engine_config.max_rounds)),
         "wall_timeout_sec": effective_agent_wall_timeout(
@@ -1352,6 +1353,7 @@ def classify_report_outcome(
     final_action: Optional[str] = None,
     finalization_method: Optional[str] = None,
     quality_band: Optional[str] = None,
+    quality_to_outcome: bool = True,
 ) -> Optional[str]:
     """Map a publishable legacy-success run to its truthful quality outcome."""
     if str(status or "").lower() != "success":
@@ -1362,7 +1364,7 @@ def classify_report_outcome(
     if str(final_action or "").strip().lower() == "finalize_partial":
         return "partial"
     band = str(quality_band or "").strip().lower()
-    if band and band != "pass":
+    if quality_to_outcome and band and band != "pass":
         return "partial"
     return "success"
 

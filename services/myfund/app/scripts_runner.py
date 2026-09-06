@@ -62,6 +62,18 @@ from .strategy_platform import portfolio_snapshot_for_run
 
 logger = logging.getLogger(__name__)
 
+
+def _run_policy_value(snapshot: Mapping[str, Any], key: str, legacy_default: Any) -> Any:
+    if key in snapshot:
+        return snapshot[key]
+    logger.warning(
+        "automation config snapshot missing %s; using legacy default %r",
+        key,
+        legacy_default,
+    )
+    return legacy_default
+
+
 # 管道脚本超时：统一执行侧配置，不随构建物（task.json）固化。
 # 与 model 表 timeout_sec（300）对齐，避免任务级 60s 旧默认截断长报告管线。
 DEFAULT_TIMEOUT_SEC = 300
@@ -1510,6 +1522,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     run_root: Optional[Path] = None
     notify_allowed = True
     prompt_context: dict[str, Any] = {}
+    run_config_snapshot = automation_config_snapshot()
 
     def _raise_if_cancelled() -> None:
         if cancel_event is not None and cancel_event.is_set():
@@ -1592,7 +1605,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                 run_id=current_run_id,
                 model_key=str(
                     charge_result.get("model")
-                    or automation_config_snapshot().get("backend")
+                    or run_config_snapshot.get("backend")
                 ),
                 usage=charge_result.get("usage"),
                 prompt=charge_prompt,
@@ -1670,7 +1683,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
         task_id,
         current_run_id,
         task_definition=pkg,
-        config_snapshot=automation_config_snapshot(),
+        config_snapshot=run_config_snapshot,
         strategy_snapshot=build_strategy_snapshot(
             task,
             pkg,
@@ -1782,6 +1795,16 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
                     {"reduced_snapshot": snapshot},
                     unresolved_gaps,
                     finalization_method,
+                    warn_below=int(
+                        _run_policy_value(
+                            run_config_snapshot, "quality_warn_below", 55
+                        )
+                    ),
+                    observe_below=int(
+                        _run_policy_value(
+                            run_config_snapshot, "quality_observe_below", 65
+                        )
+                    ),
                 )
                 quality["evaluation_context"] = "reduced"
                 quality = apply_warning_policy(
@@ -1903,6 +1926,9 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             final_action=obs_final_action,
             finalization_method=finalization_method,
             quality_band=obs_report_quality.get("band"),
+            quality_to_outcome=bool(
+                _run_policy_value(run_config_snapshot, "quality_to_outcome", True)
+            ),
         )
         if obs_outcome_status != "success":
             score = obs_report_quality.get("quality_score")

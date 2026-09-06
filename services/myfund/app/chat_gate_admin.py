@@ -29,6 +29,34 @@ class ChatGateConfigUpdate(BaseModel):
     max_rounds: int | None = Field(default=None, ge=10, le=500)
     llm_error_400_max_attempts: int | None = Field(default=None, ge=0, le=10)
     tool_failure_streak_limit: int | None = Field(default=None, ge=1, le=20)
+    orchestration_input_budget_tokens: int | None = Field(
+        default=None, ge=50_000, le=2_000_000
+    )
+    orchestration_output_budget_tokens: int | None = Field(
+        default=None, ge=8_000, le=200_000
+    )
+    orchestration_planner_input_reserve_tokens: int | None = Field(
+        default=None, ge=0, le=500_000
+    )
+    orchestration_planner_output_reserve_tokens: int | None = Field(
+        default=None, ge=0, le=100_000
+    )
+    orchestration_final_input_reserve_tokens: int | None = Field(
+        default=None, ge=0, le=1_000_000
+    )
+    orchestration_final_output_reserve_tokens: int | None = Field(
+        default=None, ge=0, le=100_000
+    )
+    orchestration_planner_timeout_sec: float | None = Field(
+        default=None, ge=1, le=300
+    )
+    orchestration_child_timeout_soft_sec: float | None = Field(
+        default=None, ge=10, le=600
+    )
+    orchestration_child_timeout_hard_sec: float | None = Field(
+        default=None, ge=10, le=900
+    )
+    orchestration_child_max_rounds: int | None = Field(default=None, ge=1, le=50)
 
 
 @router.get("")
