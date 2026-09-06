@@ -38,6 +38,7 @@ from app.automation_policy import (  # noqa: E402
     news_empty_conclusion_lacks_web_evidence,
     plan_is_ready,
     plan_lint,
+    report_writer_tools_for,
     requires_task_package,
     resolve_spectrum,
     sanitize_fix_params,
@@ -241,6 +242,21 @@ class SpectrumPolicyTests(unittest.TestCase):
         self.assertNotIn("fin_data_query", tools)
         self.assertNotIn("web_search", tools)
         self.assertNotIn("web_fetch", tools)
+
+    def test_main_report_writer_surface_is_read_only_and_complete(self):
+        tools = report_writer_tools_for()
+
+        for name in (
+            "load_analysis_guide",
+            "fin_data_query",
+            "moneyflow",
+            "news",
+            "web_search",
+            "web_fetch",
+        ):
+            self.assertIn(name, tools)
+        for name in (*AUTOMATION_CHILD_DENIED_TOOLS, "ifund_ai_analyze"):
+            self.assertNotIn(name, tools)
 
     def test_child_ifund_tools_follow_funds_switch_and_exclude_writer(self):
         enabled = child_tools_for({"funds_etf": True})

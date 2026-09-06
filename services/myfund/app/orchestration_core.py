@@ -1212,7 +1212,9 @@ _DIMENSION_FAMILY_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     for pattern in (
         r"估值|比较基准|相对价值|隐含预期|市场预期",
         r"基本面|盈利质量|财务|核心驱动",
-        r"资金|事件|催化|反向证据",
+        r"资金|资金流|北向|南向|两融|筹码",
+        r"新闻|公告|事件|催化|研报",
+        r"反向证据",
         r"收益|回撤|波动",
         r"持仓|行业风格|集中度",
         r"相关性|重复暴露|分散",
@@ -1270,7 +1272,11 @@ def asset_research_dimensions(
 ) -> tuple[str, ...]:
     """Compile stable questions that make goal attainment measurable."""
 
-    normalized_depth = ResearchDepth(depth)
+    # Depth controls the execution tier (budget, fan-out, and report detail),
+    # never the research contract.  A focused run still needs the complete
+    # asset baseline so valuation/capital/event evidence cannot disappear
+    # before planning and validation.
+    ResearchDepth(depth)
     types = tuple(dict.fromkeys(str(item) for item in asset_types if str(item)))
     if not types:
         return ()
@@ -1279,10 +1285,6 @@ def asset_research_dimensions(
         "portfolio" if "portfolio" in types else ("market" if cross_asset else types[0])
     )
     baseline = list(_ASSET_GOAL_DIMENSIONS.get(primary, ()))
-    if normalized_depth is ResearchDepth.FOCUSED:
-        baseline = (
-            [baseline[0], baseline[1], baseline[-1]] if len(baseline) >= 3 else baseline
-        )
     explicit = [
         dimension
         for pattern, dimension in _EXPLICIT_DIMENSION_RULES

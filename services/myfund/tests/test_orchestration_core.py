@@ -154,7 +154,9 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertEqual(focused.depth.value, "focused")
         self.assertEqual(focused.initial_child_count, 1)
         self.assertEqual(focused.max_waves, 2)
+        self.assertEqual(len(focused.required_dimensions), 5)
         self.assertTrue(any("估值" in item for item in focused.required_dimensions))
+        self.assertTrue(any("资金" in item for item in focused.required_dimensions))
         self.assertNotIn("quick_lookup_guard:single", focused.reasons)
         self.assertEqual(comprehensive.depth.value, "comprehensive")
         self.assertEqual(comprehensive.initial_child_count, 2)
@@ -174,6 +176,17 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertTrue(
             any("相关性" in item for item in cross_asset.required_dimensions)
         )
+
+    def test_session_267_focused_stock_keeps_full_asset_contract(self) -> None:
+        decision = decide_adaptive_research("分析个股 600570", ["600570"])
+
+        self.assertEqual(decision.depth.value, "focused")
+        self.assertEqual(decision.initial_child_count, 1)
+        self.assertEqual(len(decision.required_dimensions), 5)
+        for signal in ("当前价格", "基本面", "估值", "资金", "主要风险"):
+            self.assertTrue(
+                any(signal in item for item in decision.required_dimensions), signal
+            )
 
     def test_score_rules_and_threshold(self) -> None:
         mode, score, reasons = evaluate_research_mode("请做完整分析报告", ["510300"])

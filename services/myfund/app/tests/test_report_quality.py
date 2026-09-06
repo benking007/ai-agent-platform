@@ -8,10 +8,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from app.guides_files import guide_report_modules
 from app.report_quality import (
     QUALITY_DIMENSIONS,
     apply_news_freshness_notice,
     apply_warning_policy,
+    assess_guide_module_coverage,
     assess_news_report_freshness,
     assess_report_dimension_coverage,
     evaluate_report_quality,
@@ -65,6 +67,34 @@ def _evaluate(report: str, *, gaps=None, method="harness_llm", materials=None) -
 
 
 class ReportQualityRuleTests(unittest.TestCase):
+    def test_guide_coverage_separates_covered_and_disclosed_missing_modules(self):
+        modules = guide_report_modules("stock")
+        report = """# 个股分析
+
+## 估值分析
+当前市盈率需要结合历史分位判断，估值处于中性区间。
+
+## 资金、筹码与持仓
+两融和资金流显示交易分歧仍大。
+
+## 公告、消息与催化剂
+最新公告构成后续催化剂观察项。
+
+## 公司指引与一致预期
+一致预期数据尚缺，暂不据此给出目标价判断。
+"""
+
+        coverage = assess_guide_module_coverage(report, modules)
+
+        covered_ids = {item["module_id"] for item in coverage["covered_modules"]}
+        disclosed_ids = {
+            item["module_id"] for item in coverage["disclosed_missing_modules"]
+        }
+        self.assertTrue({"E", "G", "H"}.issubset(covered_ids))
+        self.assertIn("I", disclosed_ids)
+        self.assertLess(coverage["score"], coverage["accountability_score"])
+        self.assertTrue(coverage["unaccounted_modules"])
+
     def test_news_freshness_rejects_old_news_as_current_day_fact(self):
         assessment = assess_news_report_freshness(
             "# 金银新闻\n\n据路透报道，发布时间 2026-09-05，金价出现波动。",

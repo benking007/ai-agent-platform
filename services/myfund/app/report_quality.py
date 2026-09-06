@@ -38,6 +38,10 @@ _MARKDOWN_TABLE_SEPARATOR_RE = re.compile(
     r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$"
 )
 _GAP_RE = re.compile(r"缺口|尚不确定|待确认|无法确认|数据不足|未覆盖|待补充")
+_GUIDE_GAP_RE = re.compile(
+    r"缺口|缺少|尚缺|尚无|未取到|未取得|不可得|无法确认|数据不足|"
+    r"未覆盖|待补充|待确认"
+)
 _INFERENCE_RE = re.compile(
     r"推断|判断|预计|可能|倾向|意味着|或将|置信度|likely|infer", re.IGNORECASE
 )
@@ -89,6 +93,31 @@ _GENERIC_TERMS = {
     "markdown",
     "required",
     "dimensions",
+}
+
+_GUIDE_MODULE_SIGNAL_PATTERNS: dict[tuple[str, str], re.Pattern[str]] = {
+    ("stock", "A"): re.compile(r"数据基准|分析边界|截至.{0,30}口径|交易所|币种"),
+    ("stock", "B"): re.compile(r"核心结论|投资结论|结论"),
+    ("stock", "C"): re.compile(r"公司|治理|主营|商业模式|股东|资本配置"),
+    ("stock", "D"): re.compile(r"行情|价格|趋势|技术|交易特征|成交|换手"),
+    ("stock", "E"): re.compile(
+        r"估值|市盈率|市净率|\bPE\b|\bPB\b|隐含预期", re.IGNORECASE
+    ),
+    ("stock", "F"): re.compile(
+        r"基本面|财务|盈利|营收|利润|现金流|\bROE\b", re.IGNORECASE
+    ),
+    ("stock", "G"): re.compile(r"资金|筹码|持仓|互联互通|两融|龙虎榜|大宗交易"),
+    ("stock", "H"): re.compile(r"公告|消息|催化|事件|新闻"),
+    ("stock", "I"): re.compile(r"公司指引|一致预期|机构预测|目标价|评级"),
+    ("stock", "J"): re.compile(r"情景|乐观|基准情景|悲观|压力测试"),
+    ("stock", "K"): re.compile(r"后续监测|观察指标|跟踪|触发条件|触发阈值"),
+    ("stock", "L"): re.compile(r"数据覆盖|数据限制|数据缺口|覆盖与限制"),
+    ("fund", "3.1"): re.compile(r"核心摘要|产品信息|基金身份"),
+    ("fund", "3.2"): re.compile(r"费用|流动性"),
+    ("fund", "3.3"): re.compile(r"业绩|收益|回撤|风险"),
+    ("fund", "3.4"): re.compile(r"组合|持仓|风格"),
+    ("fund", "3.5"): re.compile(r"持有人|容量|流动性风险"),
+    ("fund", "3.6"): re.compile(r"基金经理|管理人"),
 }
 _NEWS_TASK_RE = re.compile(r"新闻|快讯|资讯|第一手|news", re.IGNORECASE)
 _NEWS_EVIDENCE_RE = re.compile(
@@ -299,6 +328,74 @@ def assess_report_dimension_coverage(
         "covered_dimensions": covered,
         "missing_dimensions": missing,
         "score": len(covered) / len(required) if required else 1.0,
+    }
+
+
+def assess_guide_module_coverage(
+    report: Any,
+    guide_modules: Any,
+) -> dict[str, Any]:
+    """Score guide modules separately from minimum required dimensions.
+
+    ``score`` measures modules with substantive report content.  A missing
+    module may instead be explicitly disclosed as a data gap; that raises
+    ``accountability_score`` without pretending the module was covered.
+    """
+
+    report_text = _text(report)[:_MAX_REPORT_CHARS]
+    modules = [dict(item) for item in _mapping_items(guide_modules, limit=64)]
+    covered: list[dict[str, Any]] = []
+    disclosed: list[dict[str, Any]] = []
+    unaccounted: list[dict[str, Any]] = []
+    paragraphs = [
+        item.strip()
+        for item in re.split(r"\n\s*\n|\n(?=\s*[-*|#])", report_text)
+        if item.strip()
+    ]
+    for module in modules:
+        guide_type = str(module.get("guide_type") or "").strip().lower()
+        module_id = str(module.get("module_id") or "").strip()
+        title = str(module.get("title") or module.get("label") or "").strip()
+        signal = _GUIDE_MODULE_SIGNAL_PATTERNS.get((guide_type, module_id))
+        matching_paragraphs = [
+            item
+            for item in paragraphs
+            if (signal is not None and signal.search(item))
+            or (title and _expectation_covered(item, title))
+        ]
+        substantive_paragraphs = []
+        for paragraph in matching_paragraphs:
+            body = re.sub(r"(?m)^\s{0,3}#{1,6}\s+.*$", "", paragraph)
+            if len(_normalize(body)) >= 2:
+                substantive_paragraphs.append(paragraph)
+        module_covered = bool(
+            substantive_paragraphs
+            and any(not _GUIDE_GAP_RE.search(item) for item in substantive_paragraphs)
+        )
+        if module_covered:
+            covered.append(module)
+            continue
+        module_disclosed = any(
+            _GUIDE_GAP_RE.search(item) for item in matching_paragraphs
+        )
+        if module_disclosed:
+            disclosed.append(module)
+        else:
+            unaccounted.append(module)
+    total = len(modules)
+    return {
+        "guide_types": list(
+            dict.fromkeys(str(item.get("guide_type") or "") for item in modules)
+        ),
+        "modules": modules,
+        "covered_modules": covered,
+        "missing_modules": [item for item in modules if item not in covered],
+        "disclosed_missing_modules": disclosed,
+        "unaccounted_modules": unaccounted,
+        "score": len(covered) / total if total else 1.0,
+        "accountability_score": (
+            (len(covered) + len(disclosed)) / total if total else 1.0
+        ),
     }
 
 
@@ -861,6 +958,7 @@ def evaluate_report_quality(
     accepted_materials: Any,
     unresolved_gaps: Any,
     finalization_method: Any,
+    guide_modules: Any = None,
 ) -> dict[str, Any]:
     """Return a deterministic 100-point advisory assessment.
 
@@ -873,6 +971,7 @@ def evaluate_report_quality(
     report_dimension_coverage = assess_report_dimension_coverage(
         report_text, required_dimensions
     )
+    guide_module_coverage = assess_guide_module_coverage(report_text, guide_modules)
     if not report_text.strip():
         breakdown = {
             name: _breakdown_item(None, maximum, ["empty_report"])
@@ -887,6 +986,8 @@ def evaluate_report_quality(
             "baseline": baseline,
             "task_class": _task_class(task_goal),
             "report_dimension_coverage": report_dimension_coverage,
+            "required_dimension_coverage": report_dimension_coverage,
+            "guide_module_coverage": guide_module_coverage,
             "warning_reasons": ["empty_report"],
         }
 
@@ -941,6 +1042,8 @@ def evaluate_report_quality(
         "baseline": baseline,
         "task_class": task_class,
         "report_dimension_coverage": report_dimension_coverage,
+        "required_dimension_coverage": report_dimension_coverage,
+        "guide_module_coverage": guide_module_coverage,
         "warning_reasons": warning_reasons,
     }
 
@@ -978,6 +1081,7 @@ def evaluate_report_quality_safely(
     unresolved_gaps: Any,
     finalization_method: Any,
     *,
+    guide_modules: Any = None,
     timeout_seconds: float = 1.0,
 ) -> dict[str, Any]:
     """Contain evaluator errors/over-budget execution as a nullable audit score."""
@@ -991,6 +1095,7 @@ def evaluate_report_quality_safely(
             accepted_materials,
             unresolved_gaps,
             finalization_method,
+            guide_modules,
         )
     except Exception:
         logger.exception("advisory report quality evaluation failed")

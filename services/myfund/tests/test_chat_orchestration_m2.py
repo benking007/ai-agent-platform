@@ -29,8 +29,10 @@ from app.agent_orchestrator import (
 from app.agent_prompt_templates import DEFAULT_ANALYSIS_TEMPLATE
 from app.agent_prompts import resolve_system_prompt
 from app.agent_runtime import AgentEvent, AgentResult
+from app.automation_policy import report_writer_tools_for
 from app.chat import ChatIn, _extract_payload_from_log, _run_chat_agent_job
 from app.jobs import JobHandle
+from app.orchestration_core import decide_adaptive_research
 from app.session_store import SessionStore
 
 
@@ -189,10 +191,132 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
         self.assertIn("## 估值", prompt)
         self.assertIn("## 资金与风险", prompt)
         self.assertIn("必须在结论先行后按这些框架维度组织章节", prompt)
-        self.assertIn("不得补造研究资料中没有内容的框架维度", prompt)
+        self.assertIn("guide_module_checklist", prompt)
+        self.assertIn("材料缺失时先用只读工具补研", prompt)
 
 
 class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_session_267_p0_full_dimensions_dual_gate_and_readonly_writer(self):
+        prompt = "分析个股 600570"
+        decision = decide_adaptive_research(prompt, ["600570"])
+        dimensions = list(decision.required_dimensions)
+        writer_allowlists: list[list[str]] = []
+        report = "\n".join(
+            [
+                "# 恒生电子分析",
+                "## 数据基准与分析边界\n截至 2026-09-06，统一使用收盘口径与人民币币种。",
+                "## 核心结论\n核心结论是估值与盈利需要结合资金和催化剂观察。",
+                "## 公司、治理与资本配置\n公司主营金融科技业务，治理与资本配置需要持续跟踪。",
+                "## 行情、技术与交易特征\n" + dimensions[0] + "已有来源材料支持。",
+                "## 估值分析\n" + dimensions[2] + "已有来源材料支持。",
+                "## 基本面与财务质量\n" + dimensions[1] + "已有来源材料支持。",
+                "## 资金、筹码与持仓\n" + dimensions[3] + "已有来源材料支持。",
+                "## 公告、消息与催化剂\n最新公告与外部新闻构成催化剂观察材料。",
+                "## 公司指引与一致预期\n公司指引和机构一致预期已区分口径。",
+                "## 情景推演\n乐观、基准与悲观情景均保留失效条件。",
+                "## 后续监测\n后续监测盈利、估值和资金触发条件。",
+                "## 数据覆盖与限制\n"
+                + dimensions[4]
+                + "已说明，数据覆盖与限制已披露。",
+            ]
+        )
+
+        async def fake_chat(*_args, **_kwargs):
+            return _chat_response(
+                _plan(
+                    {
+                        "public_label": "恒生电子完整研究",
+                        "objective": "按 stock 分析框架的维度收集 600570 材料",
+                        "guide_type": "stock",
+                        "required_dimensions": dimensions,
+                        "suggested_tools": [
+                            "load_analysis_guide",
+                            "quote_a_realtime",
+                            "stock_daily_basic",
+                            "moneyflow",
+                            "announcements",
+                            "news",
+                            "web_search",
+                        ],
+                    }
+                )
+            )
+
+        async def fake_agent(_backend, _prompt, **kwargs):
+            if kwargs.get("system_extra"):
+                writer_allowlists.append(list(kwargs.get("tools_allowlist") or []))
+                return AgentResult(
+                    answer=report,
+                    usage=_usage(20, 10),
+                    tool_calls=["load_analysis_guide"],
+                    finish_reason="stop",
+                )
+            claims = [
+                {
+                    "dimension": dimension,
+                    "kind": "research_finding",
+                    "statement": f"{dimension}已有来源材料支持。",
+                }
+                for dimension in dimensions
+            ]
+            return AgentResult(
+                answer=json.dumps(
+                    {
+                        "schema_version": 1,
+                        "coverage": {
+                            "required_dimensions": dimensions,
+                            "covered_dimensions": dimensions,
+                            "missing_dimensions": [],
+                            "score": 1.0,
+                        },
+                        "claims": claims,
+                        "gaps": [],
+                        "summary": report,
+                    },
+                    ensure_ascii=False,
+                ),
+                usage=_usage(15, 8),
+                tool_calls=["load_analysis_guide", "quote_a_realtime"],
+                finish_reason="stop",
+            )
+
+        context = {
+            "_hard_deadline_monotonic": time.monotonic() + 20,
+            "_final_deadline_monotonic": time.monotonic() + 30,
+            "_research_decision": decision.as_dict(),
+        }
+        with (
+            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+        ):
+            result = await run_orchestrated_chat(
+                "pro", prompt, symbols=["600570"], context=context
+            )
+
+        summary = context["_orchestration_summary"]
+        self.assertEqual(summary["planner"]["task_count"], 1)
+        self.assertEqual(summary["child_total"], 1)
+        self.assertEqual(
+            summary["gate"]["required_coverage"]["required_dimensions"], dimensions
+        )
+        self.assertEqual(summary["gate"]["required_coverage"]["score"], 1.0)
+        self.assertEqual(summary["gate"]["guide_coverage"]["score"], 1.0)
+        self.assertEqual(summary["quality"]["guide_module_coverage"]["score"], 1.0)
+        self.assertTrue(summary["gate"]["guide_goal_reached"])
+        self.assertTrue(summary["gate"]["goal_reached"])
+        self.assertFalse(summary["partial"])
+        self.assertIn("## 估值分析", result.answer)
+        self.assertIn("## 资金、筹码与持仓", result.answer)
+        self.assertIn("## 公告、消息与催化剂", result.answer)
+        self.assertEqual(writer_allowlists, [report_writer_tools_for()])
+        for forbidden in (
+            "memory_save",
+            "ask_user",
+            "propose_task",
+            "ifund_ai_analyze",
+        ):
+            self.assertNotIn(forbidden, writer_allowlists[0])
+
     async def test_public_event_keeps_child_run_correlation(self):
         source = AgentEvent(
             kind="tool",
@@ -337,7 +461,13 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertLessEqual(len(allowlist), 10)
         self.assertEqual(len(harness_inputs), 1)
-        self.assertEqual(harness_allowlists, [[]])
+        self.assertEqual(
+            harness_allowlists,
+            [report_writer_tools_for(context["_automation_config"]["tool_groups"])],
+        )
+        self.assertIn("load_analysis_guide", harness_allowlists[0])
+        self.assertIn("web_search", harness_allowlists[0])
+        self.assertNotIn("memory_save", harness_allowlists[0])
         self.assertIn("12 亿元", harness_inputs[0])
         self.assertIn("88 亿元", harness_inputs[0])
         self.assertEqual(len(child_tool_groups), 2)
@@ -523,9 +653,19 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     )
                 return AgentResult(
                     answer=(
-                        "# 估值水平、比较基准与隐含预期\n"
-                        "当前估值判断处于同业中枢附近。\n\n"
-                        "# 主要风险、结论失效条件与可执行观察点\n"
+                        "# 个股分析\n"
+                        "## 数据基准与分析边界\n截至最新报告日，口径统一。\n"
+                        "## 核心结论\n当前估值判断处于同业中枢附近。\n"
+                        "## 公司、治理与资本配置\n主营业务、治理和资本配置稳定。\n"
+                        "## 行情、技术与交易特征\n价格趋势与成交特征中性。\n"
+                        "## 估值分析\n估值水平、比较基准与隐含预期处于同业中枢附近。\n"
+                        "## 基本面与财务质量\n盈利与现金流质量需要持续核验。\n"
+                        "## 资金、筹码与持仓\n资金和筹码存在分歧。\n"
+                        "## 公告、消息与催化剂\n公告催化剂尚未形成一致方向。\n"
+                        "## 公司指引与一致预期\n公司指引与机构一致预期中性。\n"
+                        "## 情景推演\n基准、乐观与悲观情景取决于盈利变化。\n"
+                        "## 后续监测\n跟踪盈利触发条件。\n"
+                        "## 数据覆盖与限制\n主要风险、结论失效条件与可执行观察点："
                         "盈利下修是主要风险；若利润增速持续转弱，结论失效。"
                     ),
                     usage=_usage(9, 4),
