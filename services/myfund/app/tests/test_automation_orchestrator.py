@@ -48,6 +48,7 @@ from app.automation_orchestrator import (
     orchestrate_async,
     run_child,
     should_graceful_stop,
+    validate_plan,
 )
 from app.automation_prompt_context import (
     CURRENT_DATA_SUMMARY_MAX_CHARS,
@@ -276,6 +277,149 @@ class OrchestratorTests(unittest.TestCase):
         result = _write_child_result(child_root, result)
         gate_with_web = deterministic_gate([result], round_no=1, run_root=self.root)
         self.assertTrue(gate_with_web["pass"])
+
+    def test_real_child_assembly_forces_news_web_tools_and_gate_retry(self):
+        captured_allowlists: dict[str, list[str]] = {}
+
+        async def fake_invoke(_prompt, **kwargs):
+            assignment = kwargs["context"]["_automation_assignment"]
+            objective = str(assignment.get("objective") or "")
+            captured_allowlists[objective] = list(kwargs.get("tools_allowlist") or [])
+            required = list(assignment["required_dimensions"])
+            if "早报" in objective:
+                child_root = Path(kwargs["context"]["_run_workspace"])
+                evidence = child_root / "derived" / "tool_outputs" / "0001_news.json"
+                evidence.write_text(
+                    json.dumps({"source": "internal_news", "items": []}),
+                    encoding="utf-8",
+                )
+                _register_child_file(child_root, evidence, source="tool_result")
+                facts = [
+                    {
+                        "fact": "内部快讯源检索后，当日无金银快讯",
+                        "value": "当日无",
+                        "as_of": "2026-09-06",
+                        "unit": "条",
+                        "evidence_path": "derived/tool_outputs/0001_news.json",
+                    }
+                ]
+                summary = "内部快讯源停滞，当日无金银快讯"
+                status = "success"
+                covered = required
+            else:
+                facts = []
+                summary = "未取数"
+                status = "partial"
+                covered = []
+            return {
+                "ok": True,
+                "answer": json.dumps(
+                    {
+                        "schema_version": 1,
+                        "status": status,
+                        "coverage": {
+                            "required_dimensions": required,
+                            "covered_dimensions": covered,
+                            "missing_dimensions": [
+                                item for item in required if item not in covered
+                            ],
+                            "score": len(covered) / len(required),
+                        },
+                        "facts": facts,
+                        "calculations": [],
+                        "gaps": [],
+                        "errors": [],
+                        "summary": summary,
+                    },
+                    ensure_ascii=False,
+                ),
+                "usage": {},
+            }
+
+        plan = validate_plan(
+            {
+                "schema_version": 1,
+                "tasks": [
+                    {
+                        "objective": "金银早报取证",
+                        "required_dimensions": ["运行日每日快讯与来源"],
+                        "suggested_tools": ["read_run_file"],
+                    }
+                ],
+            },
+            child_count=2,
+        )
+        news_assignment = plan["tasks"][0]
+        plain_assignment = self._assignment(
+            1,
+            2,
+            required=["MA20"],
+            objective="计算均线",
+        )
+        disabled_web_groups = {
+            **self._config().tool_groups,
+            "general_data_web": False,
+        }
+        runtime_config = self._config(tool_groups=disabled_web_groups)
+
+        news_result = asyncio.run(
+            run_child(
+                news_assignment,
+                1,
+                1,
+                run_root=self.root,
+                run_id="run-1",
+                user_id=1,
+                context={"task_id": "task-1"},
+                config=runtime_config,
+                invoke=fake_invoke,
+            )
+        )
+        asyncio.run(
+            run_child(
+                plain_assignment,
+                1,
+                2,
+                run_root=self.root,
+                run_id="run-1",
+                user_id=1,
+                context={"task_id": "task-1"},
+                config=runtime_config,
+                invoke=fake_invoke,
+            )
+        )
+
+        for name in ("news", "web_search", "web_fetch"):
+            self.assertIn(name, news_assignment["suggested_tools"])
+            self.assertIn(name, captured_allowlists["金银早报取证"])
+        self.assertNotIn("web_search", captured_allowlists["计算均线"])
+        news_manifest = json.loads(
+            (
+                self.root / "children" / "round_01" / "child_01" / "manifest.json"
+            ).read_text(encoding="utf-8")
+        )
+        plain_manifest = json.loads(
+            (
+                self.root / "children" / "round_01" / "child_02" / "manifest.json"
+            ).read_text(encoding="utf-8")
+        )
+        self.assertIn("web_search", news_manifest["tool_scope"]["allowed_tools"])
+        self.assertIn("web_fetch", news_manifest["tool_scope"]["allowed_tools"])
+        self.assertNotIn("web_search", plain_manifest["tool_scope"]["allowed_tools"])
+
+        gate = deterministic_gate(
+            [news_result],
+            round_no=1,
+            run_root=self.root,
+            now=datetime(2026, 9, 6, tzinfo=timezone.utc),
+        )
+        web_gap = next(
+            item
+            for item in gate["unresolved_gaps"]
+            if "web_search/web" in item["description"]
+        )
+        self.assertEqual(gate["recommended_action"], "retry")
+        self.assertTrue(web_gap["retryable"])
 
     def test_task_draft_drives_completion_plan_and_report_contract(self):
         prompt = json.dumps(

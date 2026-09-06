@@ -742,6 +742,11 @@ def _normalize_assignment(raw: Mapping[str, Any], round_no: int, index: int) -> 
         limit=len(AUTOMATION_CHILD_TOOLS),
         allowed=AUTOMATION_CHILD_TOOLS,
     )
+    if any(is_news_dimension(value) for value in (objective, *required)):
+        # F1 is a runtime contract, not a planner hint.  Persist the mandatory
+        # dual-source surface in plan.json even when the planner only suggests
+        # run-local reads (the production run-866 failure mode).
+        suggested = list(dict.fromkeys([*suggested, "news", "web_search", "web_fetch"]))
     item = {
         "subtask_id": subtask_id,
         "objective": objective,
@@ -949,6 +954,17 @@ def _register_child_file(
         rel = str(path.relative_to(child_root))
         files[:] = [item for item in files if item.get("path") != rel]
         files.append({"path": rel, "size": path.stat().st_size, "source": source})
+        _atomic_write_json(manifest_path, manifest)
+
+
+def _record_child_tool_scope(child_root: Path, allowed_tools: Sequence[str]) -> None:
+    """Persist the exact runtime allowlist mounted for an automation child."""
+    manifest_path = child_root / "manifest.json"
+    with _run_lock(child_root):
+        manifest = _read_json(manifest_path, {})
+        manifest["tool_scope"] = {
+            "allowed_tools": list(dict.fromkeys(map(str, allowed_tools)))
+        }
         _atomic_write_json(manifest_path, manifest)
 
 
@@ -1417,6 +1433,13 @@ def _child_tools_for_assignment(
             *(_string_list(assignment.get("required_dimensions"), limit=32)),
         ]
     ).lower()
+    news_assignment = any(
+        is_news_dimension(value)
+        for value in (
+            assignment.get("objective"),
+            *(_string_list(assignment.get("required_dimensions"), limit=32)),
+        )
+    )
     keyword_tools = (
         (
             (
@@ -1484,6 +1507,12 @@ def _child_tools_for_assignment(
     for keywords, tools in keyword_tools:
         if any(keyword in scope for keyword in keywords):
             selected.update(tools)
+    if news_assignment:
+        # Enforce F1 at the final assembly boundary as well as plan
+        # normalization.  This protects direct/raw run_child callers and makes
+        # the hard rule independent of planner suggested_tools quality.
+        selected.update(("news", "web_search", "web_fetch"))
+        enabled = list(dict.fromkeys([*enabled, "news", "web_search", "web_fetch"]))
     return [name for name in enabled if name in selected]
 
 
@@ -1510,7 +1539,9 @@ async def run_child(
     dispatched = time.monotonic()
     child_id = f"child_{child_no:02d}"
     observation_id = f"round_{round_no:02d}/{child_id}"
+    child_tools = _child_tools_for_assignment(assignment, config)
     child_root = create_child_workspace(run_root, round_no, child_no, assignment)
+    _record_child_tool_scope(child_root, child_tools)
     child_input_summary = _read_json(
         child_root / "inputs" / "parent_manifest_summary.json", {}
     )
@@ -1634,7 +1665,6 @@ async def run_child(
                 + "\n每次工具响应都会给出可引用的 derived/tool_outputs 路径。"
                 "一旦足以覆盖 required_dimensions 就立即停止调用工具并输出最终 JSON。"
             )
-            child_tools = _child_tools_for_assignment(assignment, config)
             source_rows = [
                 "| child inputs | 读取父任务已物化的只读输入 | 以当前 run 快照为准 |",
                 "| 只读金融数据端点 | 核验 assignment 所需事实 | 记录 as_of 与证据定位 |",

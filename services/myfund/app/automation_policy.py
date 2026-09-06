@@ -181,7 +181,10 @@ AUTOMATION_FRESHNESS_DAYS = {
     "financial": 180.0,
 }
 
-_NEWS_DIMENSION_RE = re.compile(r"新闻|资讯|快讯|消息|\bnews\b", re.IGNORECASE)
+_NEWS_DIMENSION_RE = re.compile(
+    r"新闻|资讯|快讯|消息|早报|晨报|\bnews\b|\bmorning\s+(?:brief|report)\b",
+    re.IGNORECASE,
+)
 _EMPTY_NEWS_CONCLUSION_RE = re.compile(
     r"(?:当日|当天|今日|本日)?(?:暂无|未有|没有|无)(?:[^。；;\n]{0,24})"
     r"(?:新闻|资讯|快讯|消息)|"
