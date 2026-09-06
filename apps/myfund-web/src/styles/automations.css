@@ -303,6 +303,70 @@
   max-width: min(920px, calc(100vw - 32px));
 }
 
+.auto-template-prompt {
+  overflow: hidden;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+}
+
+.auto-template-prompt summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  color: var(--text-main);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.auto-template-prompt summary::after {
+  color: var(--text-muted);
+  content: '⌄';
+  font-size: 14px;
+  transition: transform 0.15s ease;
+}
+
+.auto-template-prompt[open] summary::after {
+  transform: rotate(180deg);
+}
+
+.auto-template-prompt summary small {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.auto-template-prompt-copy {
+  max-height: 180px;
+  padding: 12px 14px;
+  overflow: auto;
+  color: var(--text-sub);
+  background: var(--card-bg);
+  border-top: 1px solid var(--input-border);
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.auto-create-conditions .modal-help {
+  margin: -2px 0 12px;
+}
+
+.auto-create-conditions .cond-list {
+  margin-bottom: 16px;
+}
+
+.auto-create-condition-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 1fr);
+  gap: 16px;
+  margin-top: 16px;
+}
+
 .modal-card.auto-detail-modal {
   position: relative;
   width: 920px;
@@ -632,6 +696,10 @@ section.auto-notify-warning {
 }
 
 @media (max-width: 767px) {
+  .auto-create-condition-options {
+    grid-template-columns: 1fr;
+  }
+
   .auto-table-card {
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;

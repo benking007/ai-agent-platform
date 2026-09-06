@@ -2,9 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom';
 import AppShell from '../components/AppShell.jsx';
 import AddSymbolModal, { typeBadge } from '../components/AddSymbolModal.jsx';
+import AutomationCreateWizard from '../components/AutomationCreateWizard.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import FundWatchlist from '../components/FundWatchlist.jsx';
-import TaskWizard from '../components/TaskWizard.jsx';
 import {
   parseTemplatesList,
   marketApi,
@@ -765,6 +765,7 @@ export default function Watchlist() {
         ? { mode: 'dynamic', asset_type: 'fund', ref: 'fund_watchlist' }
         : { mode: 'snapshot', asset_type: 'stock', symbols: snapshotSymbols },
       timezone: tz,
+      creationSource: 'watchlist',
       conditions: conditions.length ? conditions : undefined,
       card_config: {
         ...(card.card_config || {}),
@@ -1083,9 +1084,9 @@ export default function Watchlist() {
       <AddSymbolModal open={addOpen} onClose={() => setAddOpen(false)} onAdd={handleAdd} />
       )}
 
-      <TaskWizard
+      <AutomationCreateWizard
         open={!!wizardTpl}
-        template={wizardTpl}
+        initialTemplate={wizardTpl}
         onClose={() => setWizardTpl(null)}
         onCreated={() => showToast(t('watchlist.automationCreated'))}
       />
