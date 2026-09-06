@@ -17,6 +17,7 @@ from app.orchestration_core import (
     child_complete_events_enabled,
     collect_numeric_tokens,
     decide_adaptive_research,
+    decide_gap_handling,
     detect_asset_types,
     estimate_research_feasibility,
     evaluate_research_mode,
@@ -88,6 +89,72 @@ class SharedContractTests(unittest.TestCase):
         )
         self.assertEqual(capped.child_count, 3)
         self.assertEqual(capped.parallel_limit, 2)
+
+    def test_main_agent_gap_handling_branches_and_retry_limit(self) -> None:
+        gap = [{"gap_id": "gap-1", "dimension": "点名指标"}]
+
+        self.assertEqual(
+            decide_gap_handling(
+                [],
+                available_main_tools=["readonly_query"],
+                followup_capacity=1,
+                attempt=0,
+                max_attempts=1,
+                remaining_time_ms=30_000,
+                budget_overrun=False,
+            )["action"],
+            "complete",
+        )
+        self_supplement = decide_gap_handling(
+            gap,
+            available_main_tools=["readonly_query"],
+            followup_capacity=0,
+            attempt=0,
+            max_attempts=0,
+            remaining_time_ms=30_000,
+            budget_overrun=False,
+        )
+        self.assertEqual(self_supplement["action"], "self_supplement")
+        self.assertEqual(self_supplement["gap_ids"], ["gap-1"])
+        self.assertEqual(self_supplement["dimensions"], ["点名指标"])
+
+        followup = decide_gap_handling(
+            gap,
+            available_main_tools=["readonly_query"],
+            followup_capacity=1,
+            attempt=0,
+            max_attempts=1,
+            remaining_time_ms=30_000,
+            budget_overrun=False,
+            prefer_followup=True,
+        )
+        self.assertEqual(followup["action"], "followup_child")
+        self.assertFalse(followup["terminal"])
+
+        capped = decide_gap_handling(
+            gap,
+            available_main_tools=[],
+            followup_capacity=1,
+            attempt=1,
+            max_attempts=1,
+            remaining_time_ms=30_000,
+            budget_overrun=False,
+        )
+        self.assertEqual(capped["action"], "disclose_gap")
+        self.assertEqual(capped["reason"], "followup_retry_limit_reached")
+        self.assertTrue(capped["terminal"])
+
+        budget_limited = decide_gap_handling(
+            gap,
+            available_main_tools=["readonly_query"],
+            followup_capacity=1,
+            attempt=0,
+            max_attempts=1,
+            remaining_time_ms=30_000,
+            budget_overrun=True,
+        )
+        self.assertEqual(budget_limited["action"], "disclose_gap")
+        self.assertEqual(budget_limited["reason"], "token_budget_overrun")
 
     def test_harness_body_gate_and_numeric_collection(self) -> None:
         self.assertTrue(

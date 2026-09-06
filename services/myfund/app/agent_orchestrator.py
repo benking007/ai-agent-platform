@@ -73,6 +73,7 @@ from .orchestration_core import (
     build_child_complete_event,
     build_child_started_event,
     child_complete_events_enabled,
+    decide_gap_handling,
     estimate_research_feasibility,
     extract_key_findings,
     narrow_tool_scope,
@@ -2672,6 +2673,8 @@ def _deterministic_gate(
                         ],
                     }
                 )
+    for index, item in enumerate(gaps, 1):
+        item.setdefault("gap_id", f"chat-gap-{index}")
     guide_types = list(
         dict.fromkeys(
             guide_type
@@ -2740,6 +2743,14 @@ def _build_chat_followup_assignments(
     )
     if not missing or not assignments or limit <= 0:
         return []
+    gap_ids_by_dimension: dict[str, list[str]] = {}
+    for gap in gate.get("unresolved_gaps") or []:
+        if not isinstance(gap, Mapping):
+            continue
+        dimension = _public_text(gap.get("dimension"))
+        gap_id = _public_text(gap.get("gap_id"))
+        if dimension and gap_id:
+            gap_ids_by_dimension.setdefault(dimension, []).append(gap_id)
     groups: list[tuple[Mapping[str, Any], list[str]]] = []
     for assignment in assignments:
         owned = [
@@ -2776,10 +2787,13 @@ def _build_chat_followup_assignments(
         task["named_dimensions"] = list(dimensions)
         task["required_dimensions"] = list(dimensions)
         task["delegation_reason"] = "gap_followup"
-        task["target_gap_ids"] = [
-            f"chat-gap-{wave_no - 1}-{index}-{position}"
-            for position, _ in enumerate(dimensions, 1)
-        ]
+        task["target_gap_ids"] = list(
+            dict.fromkeys(
+                gap_id
+                for dimension in dimensions
+                for gap_id in gap_ids_by_dimension.get(dimension, [])
+            )
+        )
         original_budget = (
             source.get("budget") if isinstance(source.get("budget"), Mapping) else {}
         )
@@ -3147,9 +3161,11 @@ def _report_harness_prompt(
         ],
         "guide_module_checklist": list(gate.get("guide_modules") or []),
         "guide_material_coverage": dict(gate.get("guide_coverage") or {}),
+        "gap_handling_decision": dict(gate.get("gap_handling_decision") or {}),
         "writing_brief": [
             "第一段先直接给出当前最佳答案；用户问次数、日期、节奏时，优先保留 answer_first_claims 中对应的方向性统计与样本，并在同一句自然标注其非本会话逐条核验",
             "research_sections 若含 guide_type 以及按框架维度组织的 full_material，结论之后必须保留这些已有框架维度作为正文章节",
+            "gap_handling_decision.action=self_supplement 时，主代理必须用允许的只读工具补足其中点名缺口，并在正文写明新增事实的来源、时点和口径；action=disclose_gap 时不得臆造，只能自然明示未解缺口及其对结论的影响",
             "逐项对照 guide_module_checklist：材料缺失时先用只读工具补研；仍不可得时在相关章节自然明示缺口，不得省略后把 required dimensions 全覆盖冒充框架完整",
             "补研得到的事实必须写清来源、时点和口径；涉及新闻时执行 news 内部源 + web_search 当日外部源双源取证",
             "随后分节给出判读口径、样本或推理过程、节奏特征及对用户的影响，不能只给结论或只讲数据为什么不可得",
@@ -3335,6 +3351,61 @@ async def _run_report_harness(
             )
             guide_coverage = assess_guide_module_coverage(answer, guide_modules)
             request_coverage = _assess_original_request_coverage(answer, user_prompt)
+            missing_dimensions = list(dimension_coverage["missing_dimensions"])
+            unaccounted_modules = (
+                list(guide_coverage["unaccounted_modules"]) if strict_goal else []
+            )
+            guide_accountable = not guide_modules or not unaccounted_modules
+            self_check_gaps = [
+                {
+                    "gap_id": f"report-gap-dimension-{index}",
+                    "dimension": dimension,
+                }
+                for index, dimension in enumerate(missing_dimensions, 1)
+            ]
+            self_check_gaps.extend(
+                {
+                    "gap_id": f"report-gap-guide-{index}",
+                    "dimension": "框架模块 "
+                    + str(item.get("label") or item.get("title") or ""),
+                }
+                for index, item in enumerate(unaccounted_modules, 1)
+            )
+            self_check_gaps.extend(
+                {
+                    "gap_id": f"report-gap-request-{index}",
+                    "dimension": signal,
+                }
+                for index, signal in enumerate(request_coverage["missing_signals"], 1)
+            )
+            if validation_error and not self_check_gaps:
+                self_check_gaps.append(
+                    {
+                        "gap_id": "report-gap-validation",
+                        "dimension": "终稿读者安全与结论完整性",
+                    }
+                )
+            remaining = _context_phase_timeout(
+                context,
+                deadline_keys=(
+                    "_final_deadline_monotonic",
+                    "_hard_deadline_monotonic",
+                ),
+            )
+            retry_with_main = attempt < max_attempts and (
+                remaining is None or remaining >= 10.0
+            )
+            self_check_decision = decide_gap_handling(
+                self_check_gaps,
+                available_main_tools=report_tools if retry_with_main else [],
+                followup_capacity=0,
+                attempt=attempt - 1,
+                max_attempts=max_attempts - 1,
+                remaining_time_ms=(
+                    int(max(0.0, remaining) * 1000) if remaining is not None else None
+                ),
+                budget_overrun=bool(budget.snapshot()["overrun"]),
+            )
             audit.append(
                 {
                     "attempt": attempt,
@@ -3343,13 +3414,11 @@ async def _run_report_harness(
                     "required_coverage": dimension_coverage,
                     "guide_coverage": guide_coverage,
                     "request_coverage": request_coverage,
+                    "gap_decision": self_check_decision,
                 }
             )
             if answer and validation_error is None:
                 last_valid_answer = answer
-            missing_dimensions = list(dimension_coverage["missing_dimensions"])
-            unaccounted_modules = list(guide_coverage["unaccounted_modules"])
-            guide_accountable = not guide_modules or not unaccounted_modules
             goal_complete = (
                 not validation_error and not missing_dimensions and guide_accountable
             )
@@ -3367,16 +3436,7 @@ async def _run_report_harness(
                     for item in unaccounted_modules
                 )
             )
-            remaining = _context_phase_timeout(
-                context,
-                deadline_keys=(
-                    "_final_deadline_monotonic",
-                    "_hard_deadline_monotonic",
-                ),
-            )
-            can_repair = attempt < max_attempts and (
-                remaining is None or remaining >= 8.0
-            )
+            can_repair = self_check_decision["action"] == "self_supplement"
             if not can_repair:
                 if last_valid_answer:
                     return finish(last_valid_answer, "harness_partial", last_error)
@@ -3405,6 +3465,29 @@ async def _run_report_harness(
             )
         except Exception as exc:  # deterministic summary is the terminal guarantee
             last_error = _public_text(exc, fallback=exc.__class__.__name__)
+            remaining = _context_phase_timeout(
+                context,
+                deadline_keys=(
+                    "_final_deadline_monotonic",
+                    "_hard_deadline_monotonic",
+                ),
+            )
+            failure_decision = decide_gap_handling(
+                [
+                    {
+                        "gap_id": "report-gap-runtime",
+                        "dimension": "终稿生成与校验",
+                    }
+                ],
+                available_main_tools=[],
+                followup_capacity=0,
+                attempt=0,
+                max_attempts=max(1, max_attempts - 1),
+                remaining_time_ms=(
+                    int(max(0.0, remaining) * 1000) if remaining is not None else None
+                ),
+                budget_overrun=bool(budget.snapshot()["overrun"]),
+            )
             audit.append(
                 {
                     "attempt": attempt,
@@ -3412,6 +3495,7 @@ async def _run_report_harness(
                     "coverage": assess_report_dimension_coverage(
                         last_valid_answer, required_dimensions
                     ),
+                    "gap_decision": failure_decision,
                 }
             )
             if last_valid_answer:
@@ -3753,6 +3837,12 @@ async def run_orchestrated_chat(
     all_assignments = list(assignments)
     child_results: list[dict[str, Any]] = []
     research_rounds: list[dict[str, Any]] = []
+    gap_handling_audit: list[dict[str, Any]] = []
+    followup_attempts = 0
+    max_followup_attempts = max(0, max_waves - 1)
+    main_gap_tools = report_writer_tools_for(
+        tool_groups if isinstance(tool_groups, Mapping) else None
+    )
     _emit_orchestrated(
         events,
         "thinking",
@@ -3801,6 +3891,25 @@ async def run_orchestrated_chat(
         child_results.extend(wave_results)
         gate = _deterministic_gate(all_assignments, child_results)
         coverage = gate["coverage"]
+        remaining = _context_phase_timeout(
+            ctx, deadline_keys=("_hard_deadline_monotonic",)
+        )
+        gap_decision = decide_gap_handling(
+            gate.get("unresolved_gaps") or [],
+            available_main_tools=main_gap_tools,
+            followup_capacity=(max_followup_children if wave_no < max_waves else 0),
+            attempt=followup_attempts,
+            max_attempts=max_followup_attempts,
+            remaining_time_ms=(
+                int(max(0.0, remaining) * 1000) if remaining is not None else None
+            ),
+            budget_overrun=bool(budget.snapshot()["overrun"]),
+            prefer_followup=bool(
+                int((gate.get("terminal_counts") or {}).get("failed") or 0)
+                + int((gate.get("terminal_counts") or {}).get("timeout") or 0)
+            ),
+        )
+        gate["gap_handling_decision"] = gap_decision
         research_rounds.append(
             {
                 "wave": wave_no,
@@ -3810,6 +3919,7 @@ async def run_orchestrated_chat(
                 "guide_coverage": dict(gate.get("guide_coverage") or {}),
                 "unresolved_gap_count": len(gate["unresolved_gaps"]),
                 "goal_reached": bool(gate["pass"]),
+                "gap_decision": dict(gap_decision),
             }
         )
         _emit_orchestrated(
@@ -3819,23 +3929,52 @@ async def run_orchestrated_chat(
             label="核验",
             on_event=on_event,
         )
-        if gate["pass"] or wave_no >= max_waves:
-            break
-        remaining = _context_phase_timeout(
-            ctx, deadline_keys=("_hard_deadline_monotonic",)
-        )
-        if budget.snapshot()["overrun"] or (remaining is not None and remaining < 10.0):
-            break
-        assignments = _build_chat_followup_assignments(
-            gate,
-            all_assignments,
-            wave_no=wave_no + 1,
-            allocation=allocation,
-            limit=max_followup_children,
-        )
-        if not assignments:
-            break
-        all_assignments.extend(assignments)
+        if gap_decision["action"] == "followup_child":
+            assignments = _build_chat_followup_assignments(
+                gate,
+                all_assignments,
+                wave_no=wave_no + 1,
+                allocation=allocation,
+                limit=max_followup_children,
+            )
+            if assignments:
+                followup_attempts += 1
+                gap_handling_audit.append(dict(gap_decision))
+                all_assignments.extend(assignments)
+                _emit_orchestrated(
+                    events,
+                    "thinking",
+                    "主代理判定当前缺口需要点名外援继续核验",
+                    label="缺口决策",
+                    on_event=on_event,
+                )
+                continue
+            gap_decision = {
+                **gap_decision,
+                "action": "disclose_gap",
+                "reason": "followup_packet_not_constructible",
+                "terminal": True,
+            }
+            gate["gap_handling_decision"] = gap_decision
+            research_rounds[-1]["gap_decision"] = dict(gap_decision)
+        gap_handling_audit.append(dict(gap_decision))
+        if gap_decision["action"] == "self_supplement":
+            _emit_orchestrated(
+                events,
+                "thinking",
+                "主代理将使用只读工具自行补足剩余证据面",
+                label="缺口决策",
+                on_event=on_event,
+            )
+        elif gap_decision["action"] == "disclose_gap":
+            _emit_orchestrated(
+                events,
+                "thinking",
+                "缺口已达到安全处置边界，将在终稿中明确披露",
+                label="缺口决策",
+                on_event=on_event,
+            )
+        break
     _emit_orchestrated(
         events,
         "todo_step",
@@ -3926,10 +4065,37 @@ async def run_orchestrated_chat(
         and report_request_coverage["complete"]
         and guide_goal_reached
     )
+    terminal_gap_decision = dict(
+        gap_handling_audit[-1]
+        if gap_handling_audit
+        else gate.get("gap_handling_decision") or {}
+    )
+    report_harness_audit = dict(ctx.get("_report_harness_audit") or {})
+    self_check_decisions = [
+        dict(decision)
+        for attempt in report_harness_audit.get("attempts") or []
+        if isinstance(attempt, Mapping)
+        and isinstance((decision := attempt.get("gap_decision")), Mapping)
+    ]
+    overall_terminal_action = str(
+        (
+            self_check_decisions[-1].get("action")
+            if self_check_decisions
+            and self_check_decisions[-1].get("action") == "disclose_gap"
+            else terminal_gap_decision.get("action")
+        )
+        or "disclose_gap"
+    )
+    main_supplemented = bool(
+        terminal_gap_decision.get("action") == "self_supplement"
+        and harness_tools
+        and report_goal_reached
+    )
+    evidence_goal_reached = bool(gate["pass"] or main_supplemented)
     # Goal attainment, not every speculative child succeeding, decides the
     # terminal quality. Both accepted evidence and the reader-facing report
     # must cover the contract before the run may be called complete.
-    goal_reached = bool(gate["pass"] and report_goal_reached)
+    goal_reached = bool(evidence_goal_reached and report_goal_reached)
     partial = not goal_reached
     quality["report_dimension_coverage"] = report_dimension_coverage
     quality["required_dimension_coverage"] = report_dimension_coverage
@@ -3977,6 +4143,22 @@ async def run_orchestrated_chat(
         "budget": budget_audit,
         "research_decision": research_decision,
         "rounds": research_rounds,
+        "gap_handling": {
+            "max_followup_attempts": max_followup_attempts,
+            "followup_attempts": followup_attempts,
+            "decisions": gap_handling_audit,
+            "evidence_terminal_action": str(
+                terminal_gap_decision.get("action") or "disclose_gap"
+            ),
+            "self_check_max_attempts": max(
+                0, int(report_harness_audit.get("max_attempts") or 0) - 1
+            ),
+            "self_check_attempts": max(0, len(self_check_decisions) - 1),
+            "self_check_decisions": self_check_decisions,
+            "terminal_action": overall_terminal_action,
+            "main_supplemented": main_supplemented,
+            "supplement_tools": harness_tools if main_supplemented else [],
+        },
         "planner": {
             "status": "success",
             "task_count": initial_task_count,
@@ -4005,7 +4187,7 @@ async def run_orchestrated_chat(
         "gate": {
             "pass": bool(gate["pass"]),
             "usable": bool(gate["usable"]),
-            "evidence_goal_reached": bool(gate["pass"]),
+            "evidence_goal_reached": evidence_goal_reached,
             "report_goal_reached": report_goal_reached,
             "guide_goal_reached": guide_goal_reached,
             "request_answered": bool(report_request_coverage["complete"]),
@@ -4018,7 +4200,7 @@ async def run_orchestrated_chat(
             "unresolved_gap_count": len(gate["unresolved_gaps"]),
         },
         "finalization_method": method,
-        "report_harness": dict(ctx.get("_report_harness_audit") or {}),
+        "report_harness": report_harness_audit,
         "quality": quality,
     }
     if harness_error:

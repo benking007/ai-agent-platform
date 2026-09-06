@@ -254,6 +254,7 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
         self.assertIn("## 资金与风险", prompt)
         self.assertIn("必须在结论先行后按这些框架维度组织章节", prompt)
         self.assertIn("guide_module_checklist", prompt)
+        self.assertIn("gap_handling_decision", prompt)
         self.assertIn("材料缺失时先用只读工具补研", prompt)
 
 
@@ -866,6 +867,18 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("终稿质量修订要求", writer_prompts[1])
         self.assertEqual(summary["report_harness"]["max_attempts"], 2)
         self.assertEqual(len(summary["report_harness"]["attempts"]), 2)
+        self.assertEqual(
+            [
+                item["action"]
+                for item in summary["gap_handling"]["self_check_decisions"]
+            ],
+            ["self_supplement", "complete"],
+        )
+        self.assertEqual(summary["gap_handling"]["self_check_attempts"], 1)
+        self.assertLessEqual(
+            summary["gap_handling"]["self_check_attempts"],
+            summary["gap_handling"]["self_check_max_attempts"],
+        )
         self.assertTrue(summary["gate"]["evidence_goal_reached"])
         self.assertTrue(summary["gate"]["report_goal_reached"])
         self.assertTrue(summary["gate"]["goal_reached"])
@@ -924,6 +937,14 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(summary["rounds"][0]["goal_reached"])
         self.assertTrue(summary["rounds"][1]["goal_reached"])
         self.assertEqual(summary["rounds"][1]["unresolved_gap_count"], 0)
+        self.assertEqual(
+            summary["gap_handling"]["decisions"][0]["action"], "followup_child"
+        )
+        self.assertLessEqual(
+            summary["gap_handling"]["followup_attempts"],
+            summary["gap_handling"]["max_followup_attempts"],
+        )
+        self.assertEqual(summary["gap_handling"]["terminal_action"], "complete")
         self.assertIn("部分结论", result.answer)
         cards = [
             event.as_dict() for event in result.events if event.kind == "child_complete"
@@ -933,6 +954,98 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             2,
         )
         self.assertIn("timeout", {card["status"] for card in cards})
+
+    async def test_main_agent_self_supplements_named_gap_without_followup_child(self):
+        dimensions = ["点名指标甲", "点名指标乙"]
+
+        async def fake_chat(*_args, **_kwargs):
+            return _chat_response(
+                _plan(
+                    _task(
+                        "点名指标核验",
+                        "核验两个点名指标",
+                        "点名指标甲",
+                        ["stock_daily_basic"],
+                    )
+                    | {"required_dimensions": dimensions}
+                )
+            )
+
+        async def fake_agent(_backend, _prompt, **kwargs):
+            if kwargs.get("system_extra"):
+                self.assertIn('"action": "self_supplement"', kwargs["system_extra"])
+                return AgentResult(
+                    answer=(
+                        "# 核验结论\n"
+                        "## 点名指标甲\n主代理确认指标甲保持稳定。\n"
+                        "## 点名指标乙\n主代理补充核验后确认指标乙风险可控。"
+                    ),
+                    usage=_usage(8, 4),
+                    tool_calls=["stock_daily_basic"],
+                    finish_reason="stop",
+                )
+            return AgentResult(
+                answer=json.dumps(
+                    {
+                        "schema_version": 1,
+                        "coverage": {"covered_dimensions": ["点名指标甲"]},
+                        "claims": [
+                            {
+                                "dimension": "点名指标甲",
+                                "kind": "research_finding",
+                                "statement": "指标甲的现有证据显示状态稳定。",
+                            }
+                        ],
+                        "summary": "已核验点名指标甲。",
+                        "gaps": [
+                            {
+                                "dimension": "点名指标乙",
+                                "description": "尚待补充核验",
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                usage=_usage(4, 2),
+                tool_calls=["stock_daily_basic"],
+                finish_reason="stop",
+            )
+
+        context = {
+            "_hard_deadline_monotonic": time.monotonic() + 20,
+            "_research_decision": {
+                "asset_research": False,
+                "required_dimensions": dimensions,
+                "initial_child_count": 1,
+                "max_waves": 2,
+                "max_followup_children": 1,
+            },
+        }
+        with (
+            patch("app.agent_orchestrator.chat_completion", side_effect=fake_chat),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+            patch(
+                "app.agent_orchestrator.evaluate_report_quality_safely",
+                return_value={"quality_score": 90, "advisory_only": True},
+            ),
+        ):
+            result = await run_orchestrated_chat(
+                "pro", "核验点名指标甲与点名指标乙", context=context
+            )
+
+        summary = context["_orchestration_summary"]
+        self.assertEqual(summary["child_total"], 1)
+        self.assertEqual(len(summary["rounds"]), 1)
+        self.assertEqual(summary["gap_handling"]["followup_attempts"], 0)
+        self.assertEqual(summary["gap_handling"]["terminal_action"], "self_supplement")
+        self.assertTrue(summary["gap_handling"]["main_supplemented"])
+        self.assertEqual(
+            summary["gap_handling"]["supplement_tools"], ["stock_daily_basic"]
+        )
+        self.assertTrue(summary["gate"]["evidence_goal_reached"])
+        self.assertTrue(summary["gate"]["goal_reached"])
+        self.assertFalse(summary["partial"])
+        self.assertIn("点名指标乙", result.answer)
 
     async def test_fast_child_failure_still_emits_paired_events(self):
         async def fake_chat(*_args, **_kwargs):
@@ -1001,6 +1114,10 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "deterministic",
         )
         self.assertTrue(context["_orchestration_summary"]["partial"])
+        self.assertEqual(
+            context["_orchestration_summary"]["gap_handling"]["terminal_action"],
+            "disclose_gap",
+        )
 
     async def test_invalid_harness_summary_is_rewritten_from_accepted_material(self):
         async def fake_chat(*_args, **_kwargs):

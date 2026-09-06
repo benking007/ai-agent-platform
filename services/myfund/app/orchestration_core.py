@@ -280,6 +280,17 @@ class FeasibilityEstimate(TypedDict):
     decision: dict[str, Any]
 
 
+class GapHandlingDecision(TypedDict):
+    schema_version: int
+    action: Literal["complete", "self_supplement", "followup_child", "disclose_gap"]
+    reason: str
+    gap_ids: list[str]
+    dimensions: list[str]
+    attempt: int
+    max_attempts: int
+    terminal: bool
+
+
 def _safe_int(value: Any, default: int) -> int:
     if isinstance(value, bool):
         return int(default)
@@ -771,6 +782,80 @@ def estimate_research_feasibility(
             ),
         },
     }
+
+
+def decide_gap_handling(
+    unresolved_gaps: Sequence[Mapping[str, Any]] | None,
+    *,
+    available_main_tools: Sequence[str] | None,
+    followup_capacity: int,
+    attempt: int,
+    max_attempts: int,
+    remaining_time_ms: int | None,
+    budget_overrun: bool,
+    prefer_followup: bool = False,
+) -> GapHandlingDecision:
+    """Choose one bounded, auditable main-agent response to evidence gaps."""
+
+    gaps = [dict(item) for item in unresolved_gaps or () if isinstance(item, Mapping)]
+    gap_ids = [
+        str(item.get("gap_id") or f"gap-{index}") for index, item in enumerate(gaps, 1)
+    ]
+    dimensions = list(
+        dict.fromkeys(
+            str(item.get("dimension") or "").strip()
+            for item in gaps
+            if str(item.get("dimension") or "").strip()
+        )
+    )
+    safe_attempt = max(0, _safe_int(attempt, 0))
+    safe_max = max(0, _safe_int(max_attempts, 0))
+    tool_count = len(normalize_string_list(list(available_main_tools or ()), limit=512))
+    capacity = max(0, _safe_int(followup_capacity, 0))
+    remaining = (
+        None if remaining_time_ms is None else max(0, _safe_int(remaining_time_ms, 0))
+    )
+
+    def result(
+        action: Literal[
+            "complete", "self_supplement", "followup_child", "disclose_gap"
+        ],
+        reason: str,
+        *,
+        terminal: bool,
+    ) -> GapHandlingDecision:
+        return {
+            "schema_version": 1,
+            "action": action,
+            "reason": reason,
+            "gap_ids": gap_ids,
+            "dimensions": dimensions,
+            "attempt": safe_attempt,
+            "max_attempts": safe_max,
+            "terminal": terminal,
+        }
+
+    if not gaps:
+        return result("complete", "no_unresolved_gap", terminal=True)
+    if budget_overrun:
+        return result("disclose_gap", "token_budget_overrun", terminal=True)
+    if remaining is not None and remaining < 10_000:
+        return result("disclose_gap", "insufficient_wall_clock", terminal=True)
+    if prefer_followup and capacity > 0 and safe_attempt < safe_max:
+        return result(
+            "followup_child", "failed_or_timed_out_packet_needs_retry", terminal=False
+        )
+    if tool_count > 0:
+        return result(
+            "self_supplement", "main_agent_readonly_tools_available", terminal=True
+        )
+    if capacity > 0 and safe_attempt < safe_max:
+        return result(
+            "followup_child", "main_agent_lacks_required_readonly_tool", terminal=False
+        )
+    if safe_attempt >= safe_max:
+        return result("disclose_gap", "followup_retry_limit_reached", terminal=True)
+    return result("disclose_gap", "no_safe_supplement_route", terminal=True)
 
 
 class TokenBudget:
