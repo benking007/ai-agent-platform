@@ -15,6 +15,7 @@ from app.guides_files import (
     guide_report_modules_for_request,
 )
 from app.report_quality import (
+    EVALUATOR_VERSION,
     QUALITY_DIMENSIONS,
     apply_news_freshness_notice,
     apply_warning_policy,
@@ -203,6 +204,15 @@ class ReportQualityRuleTests(unittest.TestCase):
             )
         )
 
+    def test_required_dimension_coverage_accepts_locally_declared_alias(self):
+        coverage = assess_report_dimension_coverage(
+            "# 产业跟踪\n\nAIGC 产业进展正在提速，主要风险仍是算力供给。",
+            ["生成式人工智能（AIGC）产业进展与风险"],
+        )
+
+        self.assertEqual(coverage["score"], 1.0)
+        self.assertEqual(coverage["missing_dimensions"], [])
+
     def test_contract_driven_structure_does_not_require_default_sections(self):
         report = """# 贵州茅台估值与风险
 
@@ -318,9 +328,7 @@ child_01 的 evidence_path 指向 children/round_01/child_01/derived/result.json
 
         flagged = _evaluate(report)["breakdown"]["leakage_and_process_preamble"]
         cleaned = strip_process_preamble_before_heading(report)
-        cleaned_audit = _evaluate(cleaned)["breakdown"][
-            "leakage_and_process_preamble"
-        ]
+        cleaned_audit = _evaluate(cleaned)["breakdown"]["leakage_and_process_preamble"]
 
         self.assertIn("process_preamble", flagged["warnings"])
         self.assertTrue(cleaned.startswith("# 金银市场早报"))
@@ -356,6 +364,74 @@ child_01 的 evidence_path 指向 children/round_01/child_01/derived/result.json
         self.assertEqual(aligned_score, 15)
         self.assertLess(polluted_result["score"], aligned_score)
         self.assertIn("unrelated_task_pollution", polluted_result["warnings"])
+
+    def test_topic_alignment_uses_task_definition_and_local_aliases(self):
+        task_context = {
+            "name": "金银市场早报",
+            "description": "主题为金银市场（黄金/白银）",
+            "prompt": (
+                "- **目标**：每日输出金银市场早报\n"
+                "- **主题**：金银市场（黄金/白银）\n\n"
+                "## 汇报指引\n"
+                "反模式示例：『要回答的问题』『粗体标签』『置信度中低』。"
+            ),
+        }
+        required = [
+            (
+                "运行日当天（截至 08:20）有哪些与金银直接相关的第一手快讯？"
+                "逐条给出时间、来源与要点"
+            )
+        ]
+        report = """# 金银市场早报（2026-09-06）
+
+截至 08:20，黄金与白银当日无第一手快讯，以下说明检索依据。
+
+## 检索结果
+时间窗为运行日 00:00 至 08:20；来源为两个独立资讯流，均未发现直接相关消息。
+
+## 后续观察
+休市场景下不以旧闻充数；待开盘后观察现货黄金能否收复 4370 关口。
+"""
+
+        result = evaluate_report_quality(
+            report,
+            task_context,
+            required,
+            {},
+            [],
+            [],
+            "harness_llm",
+        )
+
+        self.assertEqual(result["breakdown"]["topic_alignment"]["score"], 15)
+        self.assertEqual(result["breakdown"]["topic_alignment"]["warnings"], [])
+        self.assertEqual(result["report_dimension_coverage"]["score"], 1.0)
+
+    def test_topic_alignment_keeps_true_cross_topic_report_low(self):
+        result = evaluate_report_quality(
+            """# 债券市场日报
+
+十年期国债收益率下行，期限利差收窄。
+
+## 策略判断
+组合应拉长久期，并跟踪信用利差。
+""",
+            {
+                "title": "星海科技股票分析",
+                "description": "评估星海科技的盈利质量与股价风险",
+            },
+            ["星海科技的盈利与风险"],
+            {},
+            [],
+            [],
+            "harness_llm",
+        )
+        topic = result["breakdown"]["topic_alignment"]
+
+        self.assertLessEqual(topic["score"], 2)
+        self.assertIn("core_topic_missing_from_title", topic["warnings"])
+        self.assertIn("core_topic_weak_overall", topic["warnings"])
+        self.assertIn("topic_required_dimension_coverage:0%", topic["warnings"])
 
     def test_verification_task_gets_full_actionability_from_conclusion(self):
         report = """# 净值核对
@@ -468,7 +544,7 @@ class ReportQualityPersistenceTests(unittest.TestCase):
                     for name, maximum in QUALITY_DIMENSIONS.items()
                 },
                 "advisory_only": True,
-                "evaluator_version": "report-quality-v1",
+                "evaluator_version": EVALUATOR_VERSION,
                 "baseline": "full",
                 "task_class": "research",
                 "warning_reasons": [],

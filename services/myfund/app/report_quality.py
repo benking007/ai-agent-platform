@@ -21,7 +21,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-EVALUATOR_VERSION = "report-quality-v1"
+EVALUATOR_VERSION = "report-quality-v2"
 QUALITY_DIMENSIONS = {
     "structure_completeness": 15,
     "data_presentation": 20,
@@ -84,7 +84,8 @@ _LEAK_PATTERNS = (
 _INTENT_WORDS_RE = re.compile(
     r"请|帮我|需要|目标|任务|生成|输出|撰写|制作|给出|分析|研究|查询|核对|核验|"
     r"校验|验证|看看|一下|关于|针对|是否|如何|怎么样|情况|报告|结果|结论|"
-    r"以及|并且|同时|其中|这个|本次|当前|最新|的|与|和|及"
+    r"以及|并且|同时|其中|这个|本次|当前|最新|哪些|逐条|包括|主要|要点|"
+    r"的|与|和|及"
 )
 _GENERIC_TERMS = {
     "目标",
@@ -106,14 +107,59 @@ _GENERIC_TERMS = {
     "dimensions",
 }
 
+_TOPIC_GENERIC_TERMS = _GENERIC_TERMS | {
+    "每日",
+    "当日",
+    "当天",
+    "运行日",
+    "定期",
+    "简报",
+    "日报",
+    "周报",
+    "早报",
+    "市场",
+    "行情",
+    "概览",
+    "表现",
+    "走势",
+    "快讯",
+    "新闻",
+    "资讯",
+    "第一手",
+    "风险",
+    "估值",
+    "监控",
+    "跟踪",
+    "daily",
+    "weekly",
+    "report",
+    "analysis",
+    "research",
+    "monitor",
+    "news",
+    "market",
+}
+_TASK_FOCUS_FIELD_RE = re.compile(
+    r"(?:^|[；;\n])\s*(?:[-*]\s*)?(?:\*\*)?"
+    r"(目标|主题|名称|标题|任务描述|描述|objective|topic|title|name|description)"
+    r"(?:\*\*)?\s*(?:[:：=]|为)\s*([^；;\n]+)",
+    re.IGNORECASE,
+)
+_INLINE_TOPIC_FIELD_RE = re.compile(
+    r"(?:主题|topic)\s*(?:[:：=]|为)\s*"
+    r"([^,，；;。\n]+(?:[（(][^（）()\n]{1,60}[）)])?)",
+    re.IGNORECASE,
+)
+_LOCAL_ALIAS_RE = re.compile(
+    r"([A-Za-z0-9\u4e00-\u9fff]{2,30})\s*[（(]([^（）()\n]{1,60})[）)]"
+)
+
 _NEWS_TASK_RE = re.compile(r"新闻|快讯|资讯|第一手|news", re.IGNORECASE)
 _NEWS_EVIDENCE_RE = re.compile(
     r"新闻|快讯|资讯|报道|消息|发布|来源|原文|公告", re.IGNORECASE
 )
 _ISO_DATE_RE = re.compile(r"(?<!\d)(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)")
-_ZH_DATE_RE = re.compile(
-    r"(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日"
-)
+_ZH_DATE_RE = re.compile(r"(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 NEWS_FRESHNESS_NOTICE_PREFIX = "> **新鲜度降级**："
 
 
@@ -134,9 +180,9 @@ def _dated_news_references(report: str, run_year: int) -> list[str]:
             continue
         if re.search(r"运行日|报告日期|生成日期", label_prefix):
             continue
-        if re.search(r"运行日|报告日期|生成日期|时间窗|检索区间", immediate) and not re.search(
-            r"发布|报道|消息时间|公告日期", immediate
-        ):
+        if re.search(
+            r"运行日|报告日期|生成日期|时间窗|检索区间", immediate
+        ) and not re.search(r"发布|报道|消息时间|公告日期", immediate):
             continue
         groups = match.groups()
         if len(groups) == 3:
@@ -299,6 +345,72 @@ def _keywords(value: Any, *, limit: int = 16) -> list[str]:
     return result
 
 
+def _local_alias_groups(value: Any) -> list[set[str]]:
+    """Return aliases declared by the evaluated task text itself.
+
+    Parentheses only establish an alias relationship when they contain either
+    multiple alternatives (``A/B``) or a compact Latin acronym.  This keeps
+    ordinary qualifiers such as ``快讯（双源）`` from becoming aliases.  The
+    evaluator therefore learns local terminology from each task instead of
+    carrying a domain or asset dictionary.
+    """
+
+    groups: list[set[str]] = []
+    for match in _LOCAL_ALIAS_RE.finditer(_text(value)):
+        raw_head, raw_aliases = match.groups()
+        acronym = bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{1,15}", raw_aliases))
+        if not acronym and not re.search(r"[/／、|]", raw_aliases):
+            continue
+        head = re.sub(
+            r"^(?:目标|主题|名称|标题|任务描述|描述|objective|topic|title|name|description)(?:是|为)?",
+            "",
+            raw_head,
+            flags=re.IGNORECASE,
+        )
+        forms = [
+            *_keywords(head, limit=4),
+            *_keywords(raw_aliases, limit=8),
+        ]
+        normalized = {item for item in forms if len(item) >= 2}
+        if len(normalized) >= 2 and normalized not in groups:
+            groups.append(normalized)
+    return groups
+
+
+def _terms_related(left: str, right: str) -> bool:
+    left_normalized = _normalize(left)
+    right_normalized = _normalize(right)
+    return bool(
+        left_normalized
+        and right_normalized
+        and (
+            left_normalized == right_normalized
+            or (
+                min(len(left_normalized), len(right_normalized)) >= 2
+                and (
+                    left_normalized in right_normalized
+                    or right_normalized in left_normalized
+                )
+            )
+        )
+    )
+
+
+def _term_present(
+    normalized_haystack: str,
+    term: str,
+    alias_groups: Sequence[set[str]],
+) -> bool:
+    if term in normalized_haystack:
+        return True
+    for group in alias_groups:
+        if not any(_terms_related(term, form) for form in group):
+            continue
+        if any(form in normalized_haystack for form in group):
+            return True
+    return False
+
+
 def _match_ratio(haystack: Any, expectation: Any) -> float:
     normalized_haystack = _normalize(haystack)
     normalized_expectation = _normalize(expectation)
@@ -309,7 +421,10 @@ def _match_ratio(haystack: Any, expectation: Any) -> float:
     terms = _keywords(expectation, limit=12)
     if not terms:
         return 0.0
-    return sum(term in normalized_haystack for term in terms) / len(terms)
+    alias_groups = _local_alias_groups(expectation)
+    return sum(
+        _term_present(normalized_haystack, term, alias_groups) for term in terms
+    ) / len(terms)
 
 
 def _expectation_covered(haystack: Any, expectation: Any) -> bool:
@@ -815,22 +930,123 @@ def _task_class(task_goal: Any) -> str:
     return "general"
 
 
+def _task_focus_sources(task_goal: Any) -> tuple[list[str], str]:
+    """Extract topic-bearing task-definition values, excluding report guidance."""
+
+    mapping_primary: list[str] = []
+    mapping_secondary: list[str] = []
+    context_parts: list[str] = []
+    if isinstance(task_goal, Mapping):
+        primary_keys = {"topic", "title", "name", "subject"}
+        secondary_keys = {
+            "objective",
+            "goal",
+            "description",
+            "task_goal",
+        }
+        context_keys = (
+            primary_keys
+            | secondary_keys
+            | {
+                "prompt",
+                "task_prompt",
+                "definition",
+            }
+        )
+        for raw_key, raw_value in task_goal.items():
+            key = str(raw_key).strip().lower()
+            values = _strings(raw_value, limit=12)
+            if key in primary_keys:
+                mapping_primary.extend(
+                    item for item in values if item not in mapping_primary
+                )
+            elif key in secondary_keys:
+                mapping_secondary.extend(
+                    item for item in values if item not in mapping_secondary
+                )
+            if key in context_keys:
+                context_parts.extend(
+                    item for item in values if item not in context_parts
+                )
+    goal = "\n".join(context_parts) if context_parts else _text(task_goal)
+    definition = re.split(
+        r"(?im)^\s*##\s*(?:汇报|写作|成稿|输出).{0,12}(?:指引|要求|规范)\s*$",
+        goal,
+        maxsplit=1,
+    )[0]
+    primary = list(mapping_primary)
+    secondary = list(mapping_secondary)
+    primary_labels = {"主题", "名称", "标题", "topic", "title", "name"}
+    for match in _TASK_FOCUS_FIELD_RE.finditer(definition):
+        label = match.group(1).lower()
+        value = match.group(2).strip(" -*：:")
+        target = primary if label in primary_labels else secondary
+        if value and value not in target:
+            target.append(value)
+    for match in _INLINE_TOPIC_FIELD_RE.finditer(definition):
+        value = match.group(1).strip(" -*：:")
+        if value and value not in primary:
+            primary.append(value)
+
+    sources = primary or secondary
+    if not sources:
+        sources = [definition[:2_000]]
+    return sources[:12], definition
+
+
 def _task_terms(task_goal: Any) -> list[str]:
-    goal = _text(task_goal)
+    sources, _definition = _task_focus_sources(task_goal)
     result: list[str] = []
-    quoted = re.findall(r"[『「“\"]([^』」”\"]{2,30})[』」”\"]", goal)
-    for source in [*quoted, goal]:
+    for source in sources:
         for term in _keywords(source, limit=24):
-            if term not in result:
-                result.append(term)
-                if len(result) >= 12:
-                    return result
+            if term in _TOPIC_GENERIC_TERMS or term in result:
+                continue
+            result.append(term)
+            if len(result) >= 12:
+                return result
     return result
 
 
-def _coverage(text: str, terms: Sequence[str]) -> float:
+def _topic_forms(task_goal: Any) -> list[str]:
+    terms = _task_terms(task_goal)
+    _sources, definition = _task_focus_sources(task_goal)
+    result = list(terms)
+    for group in _local_alias_groups(definition):
+        if not any(_terms_related(term, form) for term in terms for form in group):
+            continue
+        for form in group:
+            if form not in result:
+                result.append(form)
+    return result[:24]
+
+
+def _topic_region_rate(text: Any, forms: Sequence[str]) -> float:
+    if not forms:
+        return 1.0
     normalized = _normalize(text)
-    return sum(term in normalized for term in terms) / len(terms) if terms else 1.0
+    return 1.0 if any(form in normalized for form in forms) else 0.0
+
+
+def _report_topic_blocks(report: str) -> list[str]:
+    first_heading = _HEADING_RE.search(report)
+    body = report[first_heading.end() :] if first_heading else report
+    return [
+        block.strip()
+        for block in re.split(r"\n\s*\n", body)
+        if len(_normalize(block)) >= 2
+    ][:80]
+
+
+def _document_topic_rate(blocks: Sequence[str], forms: Sequence[str]) -> float:
+    if not forms:
+        return 1.0
+    if not blocks:
+        return 0.0
+    matched = sum(_topic_region_rate(block, forms) >= 1.0 for block in blocks)
+    target_hits = 1 if len(blocks) <= 2 else 2 if len(blocks) <= 8 else 3
+    breadth = min(1.0, matched / target_hits)
+    density = min(1.0, (matched / len(blocks)) / 0.3)
+    return 0.65 * breadth + 0.35 * density
 
 
 def _score_topic(
@@ -840,7 +1056,7 @@ def _score_topic(
 ) -> tuple[float, list[str], str]:
     warnings: list[str] = []
     task_class = _task_class(task_goal)
-    terms = _task_terms(task_goal)
+    forms = _topic_forms(task_goal)
     headings = _HEADING_RE.findall(report)
     title = (
         headings[0]
@@ -849,17 +1065,23 @@ def _score_topic(
         if report.splitlines()
         else ""
     )
-    opening = report[:800]
-    ending = report[-800:]
-    title_rate = _coverage(title, terms)
-    opening_rate = _coverage(opening, terms)
-    ending_rate = _coverage(ending, terms)
-    if terms and title_rate < 0.34:
+    blocks = _report_topic_blocks(report)
+    opening = "\n\n".join(blocks[:2])[:1_600]
+    ending = "\n\n".join(blocks[-2:])[-1_600:]
+    document_rate = _document_topic_rate(blocks, forms)
+    title_rate = _topic_region_rate(title, forms)
+    opening_rate = max(
+        _topic_region_rate(opening, forms), min(title_rate, document_rate)
+    )
+    ending_rate = max(_topic_region_rate(ending, forms), document_rate)
+    if forms and title_rate < 0.5:
         warnings.append("core_topic_missing_from_title")
-    if terms and opening_rate < 0.5:
+    if forms and opening_rate < 0.5:
         warnings.append("core_topic_weak_at_opening")
-    if terms and ending_rate < 0.34:
+    if forms and ending_rate < 0.5:
         warnings.append("core_topic_weak_at_ending")
+    if forms and document_rate < 0.5:
+        warnings.append("core_topic_weak_overall")
 
     dimension_coverage = assess_report_dimension_coverage(report, required_dimensions)
     dimension_rate = float(dimension_coverage["score"])
@@ -869,9 +1091,10 @@ def _score_topic(
     if polluted:
         warnings.append("unrelated_task_pollution")
     score = (
-        4 * title_rate
-        + 4 * opening_rate
-        + 3 * ending_rate
+        3 * title_rate
+        + 2 * opening_rate
+        + 2 * ending_rate
+        + 4 * document_rate
         + 3 * dimension_rate
         + (0 if polluted else 1)
     )
