@@ -18,6 +18,7 @@ os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
 from fastapi import HTTPException  # noqa: E402
 
+from app.agent_prompts import AUTOMATION_PARENT_SYNTHESIS_PROMPT  # noqa: E402
 from app.automation import (  # noqa: E402
     AutomationPatch,
     AutomationRollback,
@@ -26,7 +27,14 @@ from app.automation import (  # noqa: E402
     patch_automation,
     rollback_automation,
 )
-from app.automation_runner import run_automation_task  # noqa: E402
+from app.automation_prompt_context import (  # noqa: E402
+    append_bounded_execution_context,
+    build_execution_context,
+)
+from app.automation_runner import (  # noqa: E402
+    compose_final_prompt,
+    run_automation_task,
+)
 from app.build_service import _write_active  # noqa: E402
 from app.db import get_conn, init_db, table_columns  # noqa: E402
 from app.scripts_runner import load_task_package  # noqa: E402
@@ -157,6 +165,26 @@ class AutomationVersionTests(unittest.TestCase):
             captured["prompt"] = runtime_task["prompt"]
             captured["params"] = runtime["params"]
             captured["revision_id"] = runtime_task["strategy_revision_id"]
+            run_context = {
+                "run_date": "2026-09-06",
+                "timezone": "Asia/Shanghai",
+                "window_start": "2026-09-06T00:00:00+08:00",
+                "window_end": "2026-09-06T12:00:00+08:00",
+            }
+            compiled = compose_final_prompt(runtime_task, run_context=run_context)
+            captured["dynamic_prompt"] = append_bounded_execution_context(
+                compiled + ("\n运行契约基座。" * 400),
+                build_execution_context(
+                    run_context=run_context,
+                    previous_run={
+                        "reference": "run_id=100/final/report.md",
+                        "conclusion": "上一轮仍有缺口",
+                    },
+                    current_data={"source": "current-run"},
+                ),
+                stage="finalize",
+                fixed_prefix=AUTOMATION_PARENT_SYNTHESIS_PROMPT,
+            )
             with get_conn() as conn:
                 conn.execute(
                     "UPDATE automation_run SET status = 'success', finished_at = ? "
@@ -178,6 +206,10 @@ class AutomationVersionTests(unittest.TestCase):
         self.assertEqual(captured["prompt"], "PROMPT_V1")
         self.assertEqual(captured["params"], {"mode": "v1"})
         self.assertEqual(captured["revision_id"], rolled["strategy_revision_id"])
+        self.assertIn("PROMPT_V1", captured["dynamic_prompt"])
+        self.assertNotIn("PROMPT_V2", captured["dynamic_prompt"])
+        self.assertIn("2026-09-06", captured["dynamic_prompt"])
+        self.assertIn("run_id=100/final/report.md", captured["dynamic_prompt"])
 
     def test_version_list_and_rollback_are_user_isolated_and_optimistic(self):
         task = self._built_task()

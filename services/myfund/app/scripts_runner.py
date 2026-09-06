@@ -30,6 +30,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import config
 from .artifacts import write_artifact  # 兼容旧测试/外部 patch；统一管线不再调用
+from .automation_prompt_context import (
+    build_execution_context,
+    enrich_execution_context,
+    extract_user_feedback,
+    load_previous_run_context,
+)
 from .data_plan import normalize_data_plan
 from .report_quality import (
     apply_news_freshness_notice,
@@ -185,6 +191,7 @@ def _agent_stage_context(
     task_id: Any,
     run_id: Any = None,
     cancel_event: threading.Event | None = None,
+    prompt_context: Mapping[str, Any] | None = None,
 ) -> dict:
     """为 executor + 可选 distill 建立一个共享的 Agent 阶段硬 deadline。"""
     from .automation_runner import automation_config_snapshot
@@ -200,6 +207,8 @@ def _agent_stage_context(
     }
     if run_id is not None:
         context["run_id"] = run_id
+    if isinstance(prompt_context, Mapping):
+        context["_automation_prompt_context"] = dict(prompt_context)
     return context
 
 
@@ -1498,6 +1507,7 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     obs_freshness: dict = {}
     run_root: Optional[Path] = None
     notify_allowed = True
+    prompt_context: dict[str, Any] = {}
 
     def _raise_if_cancelled() -> None:
         if cancel_event is not None and cancel_event.is_set():
@@ -1665,6 +1675,16 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
             execution_assets=execution_asset_manifest(pkg),
             portfolio_snapshot=portfolio_snapshot_for_run(current_run_id, uid),
         ),
+    )
+    prompt_context = build_execution_context(
+        run_context=pkg.get("run_context"),
+        previous_run=load_previous_run_context(
+            task_id=task_id,
+            user_id=uid,
+            current_run_id=current_run_id,
+            current_run_root=run_root,
+        ),
+        user_feedback=extract_user_feedback(task, pkg),
     )
     pkg_dir = str(pkg.get("_dir") or "")
     # timeout 统一执行侧 DEFAULT_TIMEOUT_SEC（300），不读构建物 pkg.timeout_sec
@@ -2143,6 +2163,15 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     if not judge_result["continue"]:
         return _finish(SILENT_STATUS, None, notify=False, warn=run_warning)
 
+    # Pipeline data is already materialized in the current run.  Keep only a
+    # bounded summary in the dynamic prompt layer; full payloads remain behind
+    # read_run_file and the immutable manifest index.
+    if pipeline:
+        prompt_context = enrich_execution_context(
+            prompt_context,
+            current_data=snapshot,
+        )
+
     prompt = compose_final_prompt(task, run_context=pkg.get("run_context"))
     extra = (extra_prompt or "").strip()
     if extra:
@@ -2151,7 +2180,11 @@ def run_task_with_scripts(  # pylint: disable=too-many-locals,too-many-return-st
     role = str(pkg.get("harness_role") or "executor")
     _raise_if_cancelled()
     agent_context = _agent_stage_context(
-        run_root, task_id, current_run_id, cancel_event=cancel_event
+        run_root,
+        task_id,
+        current_run_id,
+        cancel_event=cancel_event,
+        prompt_context=prompt_context,
     )
     allowlist = _executor_allowlist(pkg, task)
     from .automation_orchestrator import run_orchestrated_agent_phase

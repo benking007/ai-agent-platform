@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from app.agent_prompt_templates import DEFAULT_ANALYSIS_TEMPLATE
 from app.agent_prompts import (
     AUTOMATION_CHILD_SYSTEM_PROMPT,
     AUTOMATION_PARENT_SYNTHESIS_PROMPT,
@@ -20,7 +21,6 @@ from app.agent_prompts import (
     EXECUTOR_SYSTEM_PROMPT,
     ORCHESTRATED_RESEARCH_EXECUTOR_PROMPT,
 )
-from app.agent_prompt_templates import DEFAULT_ANALYSIS_TEMPLATE
 from app.automation_config import AutomationEngineConfig
 from app.automation_orchestrator import (
     ObservationAccumulator,
@@ -49,8 +49,29 @@ from app.automation_orchestrator import (
     run_child,
     should_graceful_stop,
 )
+from app.automation_prompt_context import (
+    CURRENT_DATA_SUMMARY_MAX_CHARS,
+    MAX_PROMPT_GROWTH_RATIO,
+    PREVIOUS_RUN_SUMMARY_MAX_CHARS,
+    append_bounded_execution_context,
+    build_execution_context,
+    enrich_execution_context,
+    load_previous_run_context,
+    prompt_growth_metrics,
+    render_execution_context,
+    summarize_current_data,
+)
 from app.points import aggregate_usage_by_model, billable_input_tokens
 from app.scripts_runner import _invoke_orchestrated_with_fallback
+
+
+def _dynamic_runtime(run_date: str) -> dict[str, str]:
+    return {
+        "run_date": run_date,
+        "timezone": "Asia/Shanghai",
+        "window_start": f"{run_date}T00:00:00+08:00",
+        "window_end": f"{run_date}T09:30:00+08:00",
+    }
 
 
 class OrchestratorTests(unittest.TestCase):
@@ -491,6 +512,67 @@ class OrchestratorTests(unittest.TestCase):
         )
         self.assertNotIn("runtime", accepted)
         self.assertNotIn("_child_root", accepted)
+
+    def test_report_harness_receives_dynamic_run_and_comparison_context(self):
+        result = self._result(round_no=1, child_no=1, status="success")
+        prompts: list[str] = []
+
+        async def fake_invoke(prompt, **_kwargs):
+            prompts.append(prompt)
+            return {
+                "ok": True,
+                "answer": "# 指标报告\n\n## 结论\n\n本次指标为 10 元。",
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+                "model": "m1",
+            }
+
+        finalized = asyncio.run(
+            force_finalize(
+                usable_results=[result],
+                unresolved_gaps=[
+                    {
+                        "gap_id": "eps",
+                        "dimension": "盈利预测",
+                        "description": "缺少一致预期",
+                        "retryable": True,
+                    }
+                ],
+                conflicts=[],
+                invoke=fake_invoke,
+                user_id=1,
+                context={
+                    "_run_workspace": str(self.root),
+                    "_automation_prompt_context": {
+                        "runtime": {
+                            "run_date": "2026-09-06",
+                            "timezone": "Asia/Shanghai",
+                            "window_start": "2026-09-06T00:00:00+08:00",
+                            "window_end": "2026-09-06T10:00:00+08:00",
+                        },
+                        "previous_run": {
+                            "reference": "run_id=7/final/report.md",
+                            "conclusion": "上次结论为继续观察",
+                        },
+                        "current_data_summary": "pipeline 已取行情。",
+                        "remaining_gaps": "",
+                        "user_feedback": "",
+                    },
+                },
+                deadline_monotonic=time.monotonic() + 10,
+                usage=UsageAccumulator(),
+                reason="partial",
+                original_task_goal="输出指标报告" + ("，保留分析自由度" * 100),
+                required_dimensions=["metric", "盈利预测"],
+            )
+        )
+
+        self.assertEqual(finalized["method"], "harness_llm")
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("## 本次执行上下文", prompts[0])
+        self.assertIn("2026-09-06", prompts[0])
+        self.assertIn("run_id=7/final/report.md", prompts[0])
+        self.assertIn("本次已取数据摘要", prompts[0])
+        self.assertIn("盈利预测", prompts[0])
 
     def test_report_harness_rejects_audit_path_leak_before_publish(self):
         result = self._result(round_no=1, child_no=1, status="success")
@@ -1811,6 +1893,82 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn("web_search", captured_allowlists[1])
         self.assertNotIn("fina_statement", captured_allowlists[1])
 
+    def test_retry_child_receives_existing_evidence_and_remaining_gap_context(self):
+        captured: list[str] = []
+
+        async def fake_invoke(prompt, **_kwargs):
+            captured.append(prompt)
+            return {
+                "ok": True,
+                "answer": json.dumps(
+                    {
+                        "schema_version": 1,
+                        "status": "partial",
+                        "coverage": {
+                            "required_dimensions": ["盈利预测"],
+                            "covered_dimensions": [],
+                            "missing_dimensions": ["盈利预测"],
+                            "score": 0.0,
+                        },
+                        "facts": [],
+                        "calculations": [],
+                        "gaps": [],
+                        "errors": [],
+                        "summary": "still missing",
+                    }
+                ),
+                "usage": {},
+            }
+
+        context = {
+            "task_id": "task-1",
+            "_automation_prompt_context": {
+                "runtime": {
+                    "run_date": "2026-09-06",
+                    "timezone": "Asia/Shanghai",
+                    "window_start": "2026-09-06T00:00:00+08:00",
+                    "window_end": "2026-09-06T10:00:00+08:00",
+                },
+                "previous_run": {
+                    "reference": "run_id=8/final/report.md",
+                    "conclusion": "上次缺少盈利预测",
+                },
+                "current_data_summary": "已取得双源新闻证据，价格为 101.2。",
+                "remaining_gaps": '[{"gap_id":"eps","dimension":"盈利预测"}]',
+                "user_feedback": "",
+            },
+        }
+        assignment = self._assignment(
+            2,
+            3,
+            required=["盈利预测"],
+            gaps=["eps"],
+        )
+        with patch(
+            "app.agent_prompt_templates.get_agent_prompt_template",
+            return_value={"template_body": DEFAULT_ANALYSIS_TEMPLATE},
+        ):
+            asyncio.run(
+                run_child(
+                    assignment,
+                    2,
+                    3,
+                    run_root=self.root,
+                    run_id="run-1",
+                    user_id=1,
+                    context=context,
+                    config=self._config(),
+                    invoke=fake_invoke,
+                )
+            )
+
+        self.assertEqual(len(captured), 1)
+        self.assertIn("## 本次执行上下文", captured[0])
+        self.assertIn("2026-09-06", captured[0])
+        self.assertIn("已取得双源新闻证据", captured[0])
+        self.assertIn('"gap_id":"eps"', captured[0])
+        self.assertIn("run_id=8/final/report.md", captured[0])
+
     def test_graceful_stop_threshold_uses_final_reserve_plus_soft_minimum(self):
         config = self._config(child_timeout_soft=75, final_reserve_sec=90)
         self.assertTrue(should_graceful_stop(1000, config, now_monotonic=836))
@@ -2150,6 +2308,209 @@ class OrchestratorTests(unittest.TestCase):
         )
         self.assertEqual(early["action"], "finalize_partial")
         self.assertEqual(exhausted["action"], "finalize_partial")
+
+
+class AutomationPromptContextTests(unittest.TestCase):
+    def test_previous_run_reads_report_latest_gate_and_db_advisory_metadata(self):
+        with tempfile.TemporaryDirectory(prefix="prompt-context-") as tmpdir:
+            task_root = Path(tmpdir) / "1" / "automation" / "42"
+            current = task_root / "12"
+            previous = task_root / "11"
+            (current / "final").mkdir(parents=True)
+            (previous / "final").mkdir(parents=True)
+            orchestration = previous / "derived" / "orchestration"
+            orchestration.mkdir(parents=True)
+            (previous / "final" / "report.md").write_text(
+                "# 上次结论\n" + "上次证据支持继续观察。" * 300,
+                encoding="utf-8",
+            )
+            (orchestration / "round_01_gate.json").write_text(
+                json.dumps({"unresolved_gaps": [{"gap_id": "old"}]}),
+                encoding="utf-8",
+            )
+            (orchestration / "round_02_gate.json").write_text(
+                json.dumps(
+                    {
+                        "unresolved_gaps": [
+                            {
+                                "gap_id": "latest-gap",
+                                "dimension": "盈利预测",
+                                "description": "缺少一致预期",
+                                "retryable": True,
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            loaded = load_previous_run_context(
+                task_id=42,
+                user_id=1,
+                current_run_id=12,
+                current_run_root=current,
+                candidates=[
+                    {
+                        "id": 11,
+                        "status": "partial",
+                        "outcome_status": "partial",
+                        "report_quality_score": 77,
+                        "report_quality_band": "advisory",
+                    }
+                ],
+            )
+
+        self.assertEqual(loaded["reference"], "run_id=11/final/report.md")
+        self.assertLessEqual(len(loaded["conclusion"]), PREVIOUS_RUN_SUMMARY_MAX_CHARS)
+        self.assertIn("latest-gap", loaded["gaps"])
+        self.assertNotIn('"old"', loaded["gaps"])
+        self.assertEqual(loaded["outcome_status"], "partial")
+        self.assertEqual(loaded["report_quality_score"], 77)
+
+    def test_no_previous_run_and_empty_feedback_render_cleanly(self):
+        context = build_execution_context(run_context=_dynamic_runtime("2026-09-05"))
+        rendered = render_execution_context(context)
+
+        self.assertIn("2026-09-05", rendered)
+        self.assertNotIn("上次结论/缺口", rendered)
+        self.assertNotIn("上次结果引用", rendered)
+        self.assertNotIn("用户反馈", rendered)
+        self.assertNotIn("None", rendered)
+
+    def test_previous_run_falls_back_to_child_result_summary_and_gaps(self):
+        with tempfile.TemporaryDirectory(prefix="prompt-result-fallback-") as tmpdir:
+            task_root = Path(tmpdir) / "1" / "automation" / "42"
+            current = task_root / "12"
+            result_path = (
+                task_root
+                / "11"
+                / "children"
+                / "round_01"
+                / "child_01"
+                / "derived"
+                / "result.json"
+            )
+            current.mkdir(parents=True)
+            result_path.parent.mkdir(parents=True)
+            result_path.write_text(
+                json.dumps(
+                    {
+                        "summary": "上轮已取得行情但未取得 EPS。",
+                        "gaps": [
+                            {
+                                "gap_id": "eps",
+                                "dimension": "盈利预测",
+                                "description": "一致预期为空",
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            loaded = load_previous_run_context(
+                task_id=42,
+                user_id=1,
+                current_run_id=12,
+                current_run_root=current,
+                candidates=[{"id": 11, "status": "partial"}],
+            )
+
+        self.assertIn("derived/result.json", loaded["reference"])
+        self.assertIn("上轮已取得行情", loaded["conclusion"])
+        self.assertIn('"gap_id":"eps"', loaded["gaps"])
+
+    def test_data_and_previous_summaries_are_hard_truncated(self):
+        data = summarize_current_data({"payload": "数" * 6_000})
+        context = build_execution_context(
+            run_context=_dynamic_runtime("2026-09-05"),
+            previous_run={
+                "run_id": "10",
+                "reference": "run_id=10/final/report.md",
+                "conclusion": "旧" * 6_000,
+            },
+            current_data={"payload": "新" * 6_000},
+        )
+
+        self.assertLessEqual(len(data), CURRENT_DATA_SUMMARY_MAX_CHARS)
+        self.assertLessEqual(
+            len(context["current_data_summary"]), CURRENT_DATA_SUMMARY_MAX_CHARS
+        )
+        self.assertLessEqual(
+            len(context["previous_run"]["conclusion"]),
+            PREVIOUS_RUN_SUMMARY_MAX_CHARS,
+        )
+        self.assertTrue(data.endswith("…[摘要已截断]"))
+
+    def test_script_snapshot_summary_redacts_secret_fields(self):
+        data = summarize_current_data(
+            {"price": 101.2, "provider": {"api_key": "must-not-leak"}}
+        )
+
+        self.assertIn("101.2", data)
+        self.assertNotIn("must-not-leak", data)
+        self.assertNotIn("api_key", data)
+
+    def test_new_round_evidence_precedes_truncated_pipeline_snapshot(self):
+        context = build_execution_context(
+            run_context=_dynamic_runtime("2026-09-05"),
+            current_data={"pipeline": "旧" * 6_000},
+        )
+        enriched = enrich_execution_context(
+            context,
+            current_data={"summary": "NEW_ROUND_EVIDENCE", "facts": []},
+        )
+
+        self.assertIn("NEW_ROUND_EVIDENCE", enriched["current_data_summary"])
+        self.assertLessEqual(
+            len(enriched["current_data_summary"]), CURRENT_DATA_SUMMARY_MAX_CHARS
+        )
+
+    def test_nonempty_feedback_uses_reserved_constraint_slot(self):
+        context = build_execution_context(
+            run_context=_dynamic_runtime("2026-09-05"),
+            user_feedback="减少表格，结论先行",
+        )
+        rendered = render_execution_context(context)
+
+        self.assertIn("用户反馈（偏好约束，非事实）", rendered)
+        self.assertIn("减少表格，结论先行", rendered)
+
+    def test_two_runs_bind_date_previous_reference_below_15_percent(self):
+        base = "# 最终报告撰写 harness\n" + ("已验收材料与证据字典。" * 900)
+        prompts = []
+        for run_date, previous_id in (("2026-09-05", 9), ("2026-09-06", 10)):
+            context = build_execution_context(
+                run_context=_dynamic_runtime(run_date),
+                previous_run={
+                    "run_id": previous_id,
+                    "reference": f"run_id={previous_id}/final/report.md",
+                    "conclusion": "上次判断为中性，仍需验证盈利预测。",
+                    "gaps": "盈利预测缺口",
+                },
+                current_data={"price": 101.2, "as_of": run_date},
+                remaining_gaps=[
+                    {"gap_id": "eps", "dimension": "盈利预测", "retryable": True}
+                ],
+            )
+            rendered = append_bounded_execution_context(
+                base,
+                context,
+                stage="finalize",
+                fixed_prefix=AUTOMATION_PARENT_SYNTHESIS_PROMPT,
+            )
+            metrics = prompt_growth_metrics(
+                base,
+                rendered,
+                fixed_prefix=AUTOMATION_PARENT_SYNTHESIS_PROMPT,
+            )
+            self.assertLessEqual(metrics["growth_ratio"], MAX_PROMPT_GROWTH_RATIO)
+            self.assertIn(run_date, rendered)
+            self.assertIn(f"run_id={previous_id}/final/report.md", rendered)
+            self.assertIn("本次已取数据摘要", rendered)
+            prompts.append(rendered)
+
+        self.assertNotEqual(prompts[0], prompts[1])
 
 
 if __name__ == "__main__":

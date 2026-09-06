@@ -35,6 +35,10 @@ from .agent_harness import (
     read_agent_run_context,
 )
 from .agent_prompt_templates import build_analysis_subagent_prompt
+from .agent_prompts import (
+    AUTOMATION_CHILD_SYSTEM_PROMPT,
+    AUTOMATION_PARENT_SYNTHESIS_PROMPT,
+)
 from .automation_policy import (
     AUTOMATION_CHILD_INDEX_TOOLS,
     AUTOMATION_CHILD_TOOLS,
@@ -45,6 +49,11 @@ from .automation_policy import (
     is_news_dimension,
     news_empty_conclusion_lacks_web_evidence,
     report_writer_tools_for,
+)
+from .automation_prompt_context import (
+    append_bounded_execution_context,
+    build_execution_context,
+    enrich_execution_context,
 )
 from .orchestration_core import (
     TERMINAL_CHILD_STATUSES,
@@ -1702,6 +1711,19 @@ async def run_child(
                 legacy_prompt=legacy_child_prompt,
                 fixed_contract=runtime_contract,
             )
+            if round_no >= 2:
+                child_prompt = append_bounded_execution_context(
+                    child_prompt,
+                    (
+                        context.get("_automation_prompt_context")
+                        if isinstance(
+                            context.get("_automation_prompt_context"), Mapping
+                        )
+                        else {}
+                    ),
+                    stage="child_retry",
+                    fixed_prefix=AUTOMATION_CHILD_SYSTEM_PROMPT,
+                )
             parent_identity = read_agent_run_context(context) or {
                 "run_id": str(run_id),
                 "surface": AgentSurface.AUTOMATION.value,
@@ -3974,6 +3996,19 @@ async def force_finalize(
         + json.dumps(synthesis_data, ensure_ascii=False, default=_json_default)
         + "\n```"
     )
+    prompt_context = context.get("_automation_prompt_context")
+    if isinstance(prompt_context, Mapping):
+        prompt_context = enrich_execution_context(
+            prompt_context,
+            current_data=usable_results,
+            remaining_gaps=unresolved_gaps,
+        )
+        synthesis_prompt = append_bounded_execution_context(
+            synthesis_prompt,
+            prompt_context,
+            stage="finalize",
+            fixed_prefix=AUTOMATION_PARENT_SYNTHESIS_PROMPT,
+        )
     report_tools = report_writer_tools_for(
         context.get("_automation_config", {}).get("tool_groups")
         if isinstance(context.get("_automation_config"), Mapping)
@@ -4348,6 +4383,14 @@ async def orchestrate_async(
     ctx["_cancel_event"] = run_cancel
     ctx["_automation_deadline_monotonic"] = deadline
     ctx["_run_workspace"] = str(root)
+    if not isinstance(ctx.get("_automation_prompt_context"), Mapping):
+        ctx["_automation_prompt_context"] = build_execution_context(
+            run_context=(
+                pkg.get("run_context")
+                if isinstance(pkg.get("run_context"), Mapping)
+                else {}
+            )
+        )
     # Parallel children must remain independently actionable.  The planner may
     # split discovery and evaluation into sibling assignments, so retain the
     # original task goal as read-only background for every isolated child.
@@ -4622,6 +4665,19 @@ async def orchestrate_async(
             completed_gaps.update(gate.get("completed_gap_ids") or [])
             unresolved_gaps = list(gate.get("unresolved_gaps") or [])
             conflicts = list(gate.get("conflicts") or [])
+            ctx["_automation_prompt_context"] = enrich_execution_context(
+                (
+                    ctx.get("_automation_prompt_context")
+                    if isinstance(ctx.get("_automation_prompt_context"), Mapping)
+                    else {}
+                ),
+                current_data=(
+                    usable_results
+                    if not early_finalize
+                    else [*usable_results, *(gate.get("usable_results") or [])]
+                ),
+                remaining_gaps=unresolved_gaps,
+            )
             verdict_prompt = (
                 "你是自动化主 Agent 的评估阶段。只能依据 deterministic gate，不能新增 gap。"
                 "只输出 §5.3 verdict JSON；retry_tasks 每项必须引用 gate 中 retryable gap_id。\n\n"
