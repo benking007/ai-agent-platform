@@ -8,7 +8,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.guides_files import guide_report_modules
+from app.guides_files import (
+    GUIDES,
+    guide_report_contract,
+    guide_report_modules,
+    guide_report_modules_for_request,
+)
 from app.report_quality import (
     QUALITY_DIMENSIONS,
     apply_news_freshness_notice,
@@ -67,6 +72,31 @@ def _evaluate(report: str, *, gaps=None, method="harness_llm", materials=None) -
 
 
 class ReportQualityRuleTests(unittest.TestCase):
+    def test_guide_parser_accepts_maintained_non_letter_module_ids(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "CUSTOM_GUIDE.md"
+            path.write_text(
+                "# 自定义\n\n## 2. 输出结构\n\n"
+                "### X9：Alpha 证据\nAlpha 指标。\n\n"
+                "### Z20：Delta 风险\nDelta 压力。\n\n"
+                "## 3. 附录\n\n### 3.1 非报告章节\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.dict(GUIDES, {"custom": path.name}),
+                patch("app.guides_files.GUIDES_DIR", Path(tmpdir)),
+            ):
+                contract = guide_report_contract("custom")
+                selected = guide_report_modules_for_request(
+                    "custom", "请分析 Delta 压力"
+                )
+
+        self.assertEqual(contract["status"], "guide")
+        self.assertEqual(
+            [item["module_id"] for item in contract["modules"]], ["X9", "Z20"]
+        )
+        self.assertEqual([item["module_id"] for item in selected], ["Z20"])
+
     def test_guide_modules_are_parsed_from_the_current_output_section(self):
         stock_modules = guide_report_modules("stock")
         fund_modules = guide_report_modules("fund")

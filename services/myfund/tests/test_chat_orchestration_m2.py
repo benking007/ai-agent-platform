@@ -31,6 +31,7 @@ from app.agent_prompts import resolve_system_prompt
 from app.agent_runtime import AgentEvent, AgentResult
 from app.automation_policy import report_writer_tools_for
 from app.chat import ChatIn, _extract_payload_from_log, _run_chat_agent_job
+from app.guides_files import guide_report_modules
 from app.jobs import JobHandle
 from app.orchestration_core import decide_adaptive_research
 from app.session_store import SessionStore
@@ -196,6 +197,66 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
 
 
 class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_low_complexity_single_target_uses_main_agent_without_child(self):
+        prompt = "分析股票 600519 的估值和主要风险"
+        decision = decide_adaptive_research(prompt, ["600519"])
+        self.assertLessEqual(len(decision.required_dimensions), 8)
+        calls: list[dict] = []
+
+        async def planner_must_not_run(*_args, **_kwargs):
+            raise AssertionError("single fast path must not call planner")
+
+        async def fake_agent(_backend, _prompt, **kwargs):
+            calls.append(kwargs)
+            sections = [
+                "# 600519 估值与风险",
+                "600519 当前估值需要结合盈利兑现判断，主要风险是盈利预期下修。",
+            ]
+            sections.extend(
+                f"## {item['title']}\n本模块已由主代理使用只读来源核验并写明时点口径。"
+                for item in guide_report_modules("stock")
+            )
+            return AgentResult(
+                answer="\n\n".join(sections),
+                usage=_usage(20, 8),
+                tool_calls=["load_analysis_guide", "stock_daily_basic"],
+                finish_reason="stop",
+            )
+
+        context = {
+            "_hard_deadline_monotonic": time.monotonic() + 120,
+            "_final_deadline_monotonic": time.monotonic() + 150,
+            "_research_decision": decision.as_dict(),
+            "_orchestration_history_records": [],
+        }
+        with (
+            patch(
+                "app.agent_orchestrator.chat_completion",
+                side_effect=planner_must_not_run,
+            ),
+            patch("app.agent_orchestrator.run_agent", side_effect=fake_agent),
+        ):
+            result = await run_orchestrated_chat(
+                "pro", prompt, symbols=["600519"], context=context
+            )
+
+        summary = context["_orchestration_summary"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["role"], "invest")
+        self.assertEqual(calls[0]["tools_allowlist"], report_writer_tools_for())
+        self.assertEqual(summary["execution_strategy"], "single")
+        self.assertEqual(summary["child_total"], 0)
+        self.assertEqual(summary["subagent_runs"], [])
+        self.assertEqual(summary["planner"]["task_count"], 0)
+        self.assertEqual(
+            summary["planner"]["status"], "main_agent_evidence_checklist"
+        )
+        self.assertTrue(summary["planner"]["evidence_surfaces"])
+        self.assertIn(
+            result.finish_reason,
+            {"main_agent_single_stop", "main_agent_single_partial"},
+        )
+
     async def test_session_267_p0_full_dimensions_dual_gate_and_readonly_writer(self):
         prompt = "分析个股 600570"
         decision = decide_adaptive_research(prompt, ["600570"])
@@ -296,6 +357,11 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         summary = context["_orchestration_summary"]
         self.assertEqual(summary["planner"]["task_count"], 1)
         self.assertEqual(summary["child_total"], 1)
+        self.assertEqual(summary["execution_strategy"], "delegated")
+        self.assertEqual(
+            summary["feasibility_estimate"]["decision"]["recommended_strategy"],
+            "delegated",
+        )
         self.assertEqual(
             summary["feasibility_estimate"]["inputs"]["dimension_count"],
             len(dimensions),
@@ -640,12 +706,12 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def fake_chat(*_args, **_kwargs):
             return _chat_response(
                 _plan(
-                    _task(
-                        "估值与风险",
-                        "核验估值、风险和失效条件",
-                        "估值与风险",
-                        ["stock_daily_basic"],
-                    )
+                    {
+                        "public_label": "估值与风险",
+                        "objective": "核验估值、风险和失效条件",
+                        "required_dimensions": dimensions,
+                        "suggested_tools": ["stock_daily_basic"],
+                    }
                 )
             )
 

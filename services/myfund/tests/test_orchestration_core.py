@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from app.guides_files import guide_report_modules
+from app.guides_files import guide_report_modules, guide_report_modules_for_request
 from app.orchestration_core import (
     TERMINAL_CHILD_STATUSES,
     VERDICT_ACTIONS,
@@ -136,7 +136,12 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertEqual(decision.asset_types, ("gold",))
         self.assertEqual(
             list(decision.required_dimensions),
-            [item["label"] for item in guide_report_modules("gold")],
+            [
+                item["label"]
+                for item in guide_report_modules_for_request(
+                    "gold", "收集第一手关于金银的新闻"
+                )
+            ],
         )
         self.assertEqual(decision.guide_statuses[0]["status"], "guide")
 
@@ -161,10 +166,14 @@ class ResearchShadowTests(unittest.TestCase):
         self.assertEqual(focused.max_waves, 2)
         self.assertEqual(
             list(focused.required_dimensions),
-            [item["label"] for item in guide_report_modules("stock")],
+            [
+                item["label"]
+                for item in guide_report_modules_for_request(
+                    "stock", "分析股票 600519 的估值和主要风险"
+                )
+            ],
         )
-        self.assertTrue(any("估值" in item for item in focused.required_dimensions))
-        self.assertTrue(any("资金" in item for item in focused.required_dimensions))
+        self.assertTrue(focused.required_dimensions)
         self.assertNotIn("quick_lookup_guard:single", focused.reasons)
         self.assertEqual(comprehensive.depth.value, "comprehensive")
         self.assertEqual(comprehensive.initial_child_count, 2)
@@ -189,8 +198,18 @@ class ResearchShadowTests(unittest.TestCase):
             list(
                 dict.fromkeys(
                     [
-                        *[item["label"] for item in guide_report_modules("gold")],
-                        *[item["label"] for item in guide_report_modules("bond")],
+                        *[
+                            item["label"]
+                            for item in guide_report_modules_for_request(
+                                "gold", "比较黄金与美债的配置价值和风险"
+                            )
+                        ],
+                        *[
+                            item["label"]
+                            for item in guide_report_modules_for_request(
+                                "bond", "比较黄金与美债的配置价值和风险"
+                            )
+                        ],
                     ]
                 )
             ),
@@ -273,8 +292,20 @@ class ResearchShadowTests(unittest.TestCase):
             list(
                 dict.fromkeys(
                     [
-                        *[item["label"] for item in guide_report_modules("stock")],
-                        *[item["label"] for item in guide_report_modules("fund")],
+                        *[
+                            item["label"]
+                            for item in guide_report_modules_for_request(
+                                "stock",
+                                "分析恒生电子 600570 的均线信号和风险；关联标的：510300",
+                            )
+                        ],
+                        *[
+                            item["label"]
+                            for item in guide_report_modules_for_request(
+                                "fund",
+                                "分析恒生电子 600570 的均线信号和风险；关联标的：510300",
+                            )
+                        ],
                     ]
                 )
             ),

@@ -185,9 +185,13 @@ _GUIDE_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 ORCHESTRATED_PLANNER_SYSTEM = (
-    "你是普通对话的只读研究规划器。根据用户问题生成 1-2 个互补、可并行的研究任务，"
-    "比较请求优先拆成两个不同证据维度，而不是按标的机械拆分。只输出 JSON 对象："
-    '{"schema_version":1,"tasks":[{"public_label":"公开简短标签",'
+    "你是主代理的只读证据面规划器。先列出回答问题所需的证据面，不把全框架默认外包。"
+    "预算/时间估算建议 delegated 时，才生成 1-2 个可并行候选任务；比较请求优先按证据面，"
+    "而不是按标的机械拆分。只输出 JSON 对象："
+    '{"schema_version":1,"evidence_surfaces":[{"dimension":"证据面",'
+    '"objective":"核验目标","suggested_sources":["来源或只读工具"],'
+    '"guide_type":"stock|fund|gold|bond|macro|null"}],"tasks":[{'
+    '"public_label":"公开简短标签",'
     '"objective":"研究目标","guide_type":"stock|fund|gold|bond|macro|null",'
     '"required_dimensions":["覆盖维度"],'
     '"suggested_tools":["只读工具名"]}],"planning_notes":"..."}。'
@@ -201,6 +205,15 @@ ORCHESTRATED_PLANNER_SYSTEM = (
     "硬编码框架细节。非上述分析对象的任务 guide_type 写 null。"
     "不得输出 child 编号、文件路径、工作区信息或任何执行指令。"
     + WATCHLIST_RESOLUTION_RULE
+)
+
+MAIN_AGENT_FAST_PATH_SYSTEM = (
+    "你是本次分析的主代理和默认执行主体。直接使用获准的只读工具完成取数、换源、核验、"
+    "框架自检和最终成稿；不创建或假设任何子代理工作。若 guide_types 非空，首个工具调用"
+    "必须是对应的 load_analysis_guide，并以本轮实际返回的 guide 为框架唯一真源。"
+    "若 guide_statuses 标记 generic_fallback，必须在正文自然说明对应框架当前不可用，"
+    "按通用研究结构降级，不臆造维度或模块。事实写清来源、时点和口径；新闻仍执行内部 news"
+    "与外部 web_search 双源核验。输出只包含给用户的最终正文，不披露估算、清单或执行机制。"
 )
 
 ORCHESTRATED_REPORT_SYSTEM = (
@@ -1556,24 +1569,42 @@ def _normalize_chat_plan(
                 for dimension in task.get("required_dimensions") or []
                 if dimension in required_goal_set
             ]
-    already_planned = {
-        str(dimension)
-        for task in normalized
-        for dimension in task.get("required_dimensions") or []
-    }
-    # Planner wording is advisory; the deterministic goal contract is not. Any
-    # omitted must-answer dimension is assigned to a concrete child before run.
-    for index, dimension in enumerate(
-        item for item in required_goal if item not in already_planned
-    ):
-        target = normalized[index % len(normalized)]
-        target["required_dimensions"] = list(
-            dict.fromkeys([*target["required_dimensions"], dimension])
-        )
     for task in normalized:
         task["scope_hash"] = assignment_scope_hash(task)
+    raw_surfaces = (
+        payload.get("evidence_surfaces") if isinstance(payload, Mapping) else None
+    )
+    evidence_surfaces: list[dict[str, Any]] = []
+    if isinstance(raw_surfaces, list):
+        for item in raw_surfaces[:64]:
+            if not isinstance(item, Mapping):
+                continue
+            dimension = _public_text(item.get("dimension"))[:500]
+            if not dimension:
+                continue
+            evidence_surfaces.append(
+                {
+                    "dimension": dimension,
+                    "objective": _public_text(item.get("objective"))[:500],
+                    "suggested_sources": normalize_string_list(
+                        item.get("suggested_sources"), limit=16
+                    ),
+                    "guide_type": _analysis_guide_type(item.get("guide_type")),
+                }
+            )
+    if not evidence_surfaces:
+        evidence_surfaces = [
+            {
+                "dimension": dimension,
+                "objective": f"核验{dimension}",
+                "suggested_sources": [],
+                "guide_type": None,
+            }
+            for dimension in required_goal
+        ]
     return {
         "schema_version": 1,
+        "evidence_surfaces": evidence_surfaces,
         "tasks": normalized,
         "planning_notes": (
             "已按当前用户完整自选基金范围规划持仓穿透与相关性研究"
@@ -1613,7 +1644,7 @@ def _planner_prompt(
         ),
     )
     goal_instruction = (
-        "\nHarness 必答维度（所有任务合计必须逐项覆盖，不得改名或遗漏）："
+        "\n主代理必答证据面（evidence_surfaces 逐项列出；候选外援只选择确需并行的部分）："
         + "、".join(goal_dimensions)
         if goal_dimensions
         else ""
@@ -1623,7 +1654,7 @@ def _planner_prompt(
         f"关联标的：{symbol_text or '从问题中识别'}\n"
         f"{scope_instruction}"
         f"研究深度：{decision.get('depth') or 'comprehensive'}。"
-        f"生成 1..{child_count} 个互补任务；必须覆盖用户要求的全部维度。"
+        f"先列完整证据面清单；估算建议 delegated 时生成 1..{child_count} 个候选外援任务。"
         f"{goal_instruction}"
         "\n预算/时间可行性估算（规则优先、历史分位校准，仅供规划决策）："
         + json.dumps(dict(feasibility_estimate or {}), ensure_ascii=False)
@@ -1666,6 +1697,247 @@ def _feasibility_history_records(
     except OSError:
         logger.debug("feasibility history unavailable", exc_info=True)
     return records[-limit:]
+
+
+def _guide_modules_for_decision(
+    research_decision: Mapping[str, Any],
+) -> tuple[list[str], list[dict[str, Any]], list[dict[str, str]]]:
+    statuses = [
+        {
+            "asset_type": str(item.get("asset_type") or ""),
+            "status": str(item.get("status") or "generic_fallback"),
+            "reason": str(item.get("reason") or "guide_unavailable"),
+        }
+        for item in research_decision.get("guide_statuses") or []
+        if isinstance(item, Mapping)
+    ]
+    guide_types = list(
+        dict.fromkeys(
+            item["asset_type"]
+            for item in statuses
+            if item["status"] == "guide"
+            and item["asset_type"] in ORCHESTRATED_GUIDE_TYPES
+        )
+    )
+    modules = [
+        dict(module)
+        for guide_type in guide_types
+        for module in guide_report_modules(guide_type)
+    ]
+    return guide_types, modules, statuses
+
+
+def _main_agent_evidence_surfaces(
+    research_decision: Mapping[str, Any], source_count: int
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "dimension": dimension,
+            "owner": "main_agent",
+            "required_source_count": max(1, int(source_count)),
+        }
+        for dimension in normalize_string_list(
+            research_decision.get("required_dimensions"), limit=64
+        )
+    ]
+
+
+def _single_fast_path_eligible(
+    user_prompt: str,
+    research_decision: Mapping[str, Any],
+    feasibility_estimate: Mapping[str, Any],
+    *,
+    source_count: int,
+    context: Mapping[str, Any],
+) -> bool:
+    if context.get("_force_child_dispatch") is True:
+        return False
+    if not research_decision.get("asset_research"):
+        return False
+    if str(research_decision.get("depth") or "") == "comprehensive":
+        return False
+    if max(0, int(research_decision.get("target_count") or 0)) != 1:
+        return False
+    if source_count > 2 or is_watchlist_fund_portfolio_review(user_prompt):
+        return False
+    return bool(
+        (feasibility_estimate.get("single") or {}).get("feasible")
+        and (feasibility_estimate.get("decision") or {}).get("recommended_strategy")
+        == "single"
+    )
+
+
+async def _run_main_agent_single_fast_path(
+    backend_key: str,
+    user_prompt: str,
+    *,
+    history: list[dict] | None,
+    context: dict[str, Any],
+    role: str,
+    persona: str | None,
+    symbols: list[str] | None,
+    max_iter: int | None,
+    usage: dict[str, int],
+    usage_ledger: UsageAccumulator,
+    events: list[AgentEvent],
+    on_event: EventCallback | None,
+    research_decision: Mapping[str, Any],
+    feasibility_estimate: Mapping[str, Any],
+    source_count: int,
+    tool_groups: Mapping[str, Any] | None,
+) -> AgentResult:
+    """Let the main agent execute a feasible low-complexity request directly."""
+
+    guide_types, guide_modules, guide_statuses = _guide_modules_for_decision(
+        research_decision
+    )
+    evidence_surfaces = _main_agent_evidence_surfaces(research_decision, source_count)
+    report_tools = report_writer_tools_for(tool_groups)
+    execution_contract = {
+        "guide_types": guide_types,
+        "guide_statuses": guide_statuses,
+        "guide_module_checklist": guide_modules,
+        "evidence_surfaces": evidence_surfaces,
+        "feasibility_estimate": dict(feasibility_estimate),
+    }
+    _emit_orchestrated(
+        events,
+        "thinking",
+        "预算与时限允许，主代理正在直接完成核验与成稿",
+        label="主代理执行",
+        on_event=on_event,
+    )
+
+    def main_event(ev: AgentEvent) -> None:
+        _forward_public_event(
+            ev,
+            public_label=None,
+            events=events,
+            on_event=on_event,
+        )
+
+    main_context = dict(context)
+    main_context["_main_agent_single_fast_path"] = True
+    result = await run_agent(
+        backend_key,
+        user_prompt,
+        role=role or "invest",
+        persona=persona,
+        symbols=symbols,
+        history=history,
+        context=main_context,
+        max_iter=max(1, int(max_iter)) if max_iter is not None else 12,
+        max_tokens=ORCHESTRATED_FINAL_OUTPUT_RESERVE,
+        tools_allowlist=report_tools,
+        system_extra=(
+            MAIN_AGENT_FAST_PATH_SYSTEM
+            + "\n\n主代理执行契约："
+            + json.dumps(execution_contract, ensure_ascii=False)
+        ),
+        on_event=main_event,
+    )
+    _add_usage(usage, result.usage)
+    usage_ledger.add(result.usage, stage="main_agent_single", model=backend_key)
+    answer = sanitize_report_body(str(result.answer or "").strip())
+    required_dimensions = normalize_string_list(
+        research_decision.get("required_dimensions"), limit=64
+    )
+    required_coverage = assess_report_dimension_coverage(answer, required_dimensions)
+    guide_coverage = assess_guide_module_coverage(answer, guide_modules)
+    request_coverage = _assess_original_request_coverage(answer, user_prompt)
+    missing_guides = [item for item in guide_statuses if item.get("status") != "guide"]
+    goal_reached = bool(
+        answer
+        and not result.error
+        and float(required_coverage.get("score") or 0.0) >= 1.0
+        and float(guide_coverage.get("accountability_score") or 0.0) >= 1.0
+        and request_coverage["complete"]
+        and not missing_guides
+    )
+    quality = evaluate_report_quality_safely(
+        answer,
+        user_prompt,
+        required_dimensions,
+        {"format": "markdown", "body_only": True},
+        [],
+        [],
+        "main_agent_single",
+        guide_modules=guide_modules,
+    )
+    duration_ms = max(
+        0,
+        int(
+            (
+                time.monotonic()
+                - float(context.get("_orchestration_started_at") or time.monotonic())
+            )
+            * 1000
+        ),
+    )
+    usage_snapshot = usage_ledger.snapshot()
+    context["_orchestration_summary"] = {
+        "effective_mode": "single",
+        "requested_mode": "orchestrated",
+        "execution_strategy": "single",
+        "child_total": 0,
+        "child_running": 0,
+        "running_children": [],
+        "subagent_runs": [],
+        "child_terminal_counts": {
+            "success": 0,
+            "partial": 0,
+            "failed": 0,
+            "timeout": 0,
+            "cancelled": 0,
+        },
+        "partial": not goal_reached,
+        "usage": usage_snapshot["total"],
+        "usage_breakdown": usage_snapshot,
+        "duration_ms": duration_ms,
+        "source_count": source_count,
+        "feasibility_estimate": dict(feasibility_estimate),
+        "research_decision": dict(research_decision),
+        "rounds": [],
+        "planner": {
+            "status": "main_agent_evidence_checklist",
+            "task_count": 0,
+            "evidence_surfaces": evidence_surfaces,
+            "feasibility_estimate": dict(feasibility_estimate),
+        },
+        "gate": {
+            "pass": goal_reached,
+            "usable": bool(answer),
+            "evidence_goal_reached": goal_reached,
+            "report_goal_reached": goal_reached,
+            "guide_goal_reached": float(
+                guide_coverage.get("accountability_score") or 0.0
+            )
+            >= 1.0,
+            "request_answered": bool(request_coverage["complete"]),
+            "goal_reached": goal_reached,
+            "coverage": required_coverage,
+            "required_coverage": required_coverage,
+            "guide_coverage": guide_coverage,
+            "report_required_coverage": required_coverage,
+            "report_guide_coverage": guide_coverage,
+            "unresolved_gap_count": len(missing_guides),
+        },
+        "evidence_provenance": {
+            "tool_calls": list(dict.fromkeys(result.tool_calls or [])),
+        },
+        "finalization_method": "main_agent_single",
+        "quality": quality,
+    }
+    return AgentResult(
+        answer=answer,
+        events=events,
+        usage=usage,
+        tool_calls=list(result.tool_calls or []),
+        finish_reason=(
+            "main_agent_single_stop" if goal_reached else "main_agent_single_partial"
+        ),
+        error=result.error,
+    )
 
 
 async def _plan_orchestrated_chat(
@@ -3185,6 +3457,31 @@ async def run_orchestrated_chat(
         parallel_limit=ORCHESTRATED_MAX_CHILDREN,
     )
     ctx["_feasibility_estimate"] = feasibility_estimate
+    if _single_fast_path_eligible(
+        user_prompt,
+        research_decision,
+        feasibility_estimate,
+        source_count=source_count,
+        context=ctx,
+    ):
+        return await _run_main_agent_single_fast_path(
+            backend_key,
+            user_prompt,
+            history=history,
+            context=ctx,
+            role=role,
+            persona=persona,
+            symbols=symbols,
+            max_iter=max_iter,
+            usage=usage,
+            usage_ledger=usage_ledger,
+            events=events,
+            on_event=on_event,
+            research_decision=research_decision,
+            feasibility_estimate=feasibility_estimate,
+            source_count=source_count,
+            tool_groups=tool_groups if isinstance(tool_groups, Mapping) else None,
+        )
     initial_child_count = max(
         1,
         min(
@@ -3536,7 +3833,12 @@ async def run_orchestrated_chat(
         "budget": budget_audit,
         "research_decision": research_decision,
         "rounds": research_rounds,
-        "planner": {"status": "success", "task_count": initial_task_count},
+        "planner": {
+            "status": "success",
+            "task_count": initial_task_count,
+            "evidence_surfaces": list(plan.get("evidence_surfaces") or []),
+            "feasibility_estimate": feasibility_estimate,
+        },
         "gate": {
             "pass": bool(gate["pass"]),
             "usable": bool(gate["usable"]),

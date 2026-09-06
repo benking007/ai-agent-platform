@@ -33,6 +33,13 @@ _MODULE_HEADING_RE = re.compile(
     r"^(?:模块\s*)?(?P<module>[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)"
     r"(?:\s*[：:、.]\s*|\s+)(?P<title>.+?)\s*$"
 )
+_REQUEST_FOCUS_NOISE_RE = re.compile(
+    r"请|帮我|给我|看看|一下|分析|研究|评估|诊断|全面|完整|详细|深度|"
+    r"股票|个股|基金|黄金|金银|债券|宏观|报告|最新|当前|"
+    r"(?<![A-Za-z0-9])[A-Za-z]{1,5}(?![A-Za-z0-9])|(?<!\d)\d{5,6}(?!\d)",
+    re.IGNORECASE,
+)
+_REQUEST_FOCUS_SPLIT_RE = re.compile(r"[\s,，。；;、/|与和及的]+")
 GUIDE_CONTRACT_MAX_CHARS = 25_000
 
 
@@ -133,6 +140,72 @@ def guide_report_modules(name: str) -> list[dict[str, object]]:
     """Compatibility view of :func:`guide_report_contract` modules."""
 
     return list(guide_report_contract(name)["modules"])
+
+
+def guide_report_modules_for_request(
+    name: str, request_text: str
+) -> list[dict[str, object]]:
+    """Select request-relevant dimensions using only the maintained guide text.
+
+    Empty/generic requests retain the full guide contract.  Specific focus
+    phrases are matched against each current module's heading and body, so a
+    guide edit immediately changes the evidence checklist without a parallel
+    Python vocabulary.
+    """
+
+    contract = guide_report_contract(name)
+    modules = list(contract.get("modules") or [])
+    if not modules:
+        return []
+    focus_text = _REQUEST_FOCUS_NOISE_RE.sub(" ", str(request_text or ""))
+    focus_terms = [
+        item
+        for item in _REQUEST_FOCUS_SPLIT_RE.split(focus_text)
+        if len(item.strip()) >= 2
+    ]
+    if not focus_terms:
+        return modules
+    filename = GUIDES.get(str(name or "").strip().lower())
+    if not filename:
+        return modules
+    try:
+        content = (GUIDES_DIR / filename).read_text(encoding="utf-8")[
+            :GUIDE_CONTRACT_MAX_CHARS
+        ]
+    except OSError:
+        return modules
+    sections = list(_SECOND_LEVEL_HEADING_RE.finditer(content))
+    report_section = next(
+        (
+            (index, match)
+            for index, match in enumerate(sections)
+            if _REPORT_SECTION_RE.search(match.group("title"))
+        ),
+        None,
+    )
+    if report_section is None:
+        return modules
+    section_index, section_match = report_section
+    section_end = (
+        sections[section_index + 1].start()
+        if section_index + 1 < len(sections)
+        else len(content)
+    )
+    section_body = content[section_match.end() : section_end]
+    headings = list(_THIRD_LEVEL_HEADING_RE.finditer(section_body))
+    selected: list[dict[str, object]] = []
+    for index, module in enumerate(modules):
+        if index >= len(headings):
+            break
+        end = (
+            headings[index + 1].start()
+            if index + 1 < len(headings)
+            else len(section_body)
+        )
+        searchable = section_body[headings[index].start() : end]
+        if any(term in searchable for term in focus_terms):
+            selected.append(module)
+    return selected or modules
 
 
 class GuideFileUpdate(BaseModel):

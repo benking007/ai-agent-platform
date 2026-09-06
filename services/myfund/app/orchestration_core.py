@@ -52,6 +52,7 @@ class AdaptiveResearchDecision:
     max_waves: int
     max_followup_children: int
     guide_statuses: tuple[dict[str, str], ...] = ()
+    target_count: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -68,6 +69,7 @@ class AdaptiveResearchDecision:
             "max_waves": self.max_waves,
             "max_followup_children": self.max_followup_children,
             "guide_statuses": [dict(item) for item in self.guide_statuses],
+            "target_count": self.target_count,
         }
 
 
@@ -1462,13 +1464,12 @@ def asset_research_dimensions(
         return ()
     # Lazy import avoids the guides admin router -> auth -> points -> core
     # initialization cycle while retaining guides_files as the sole parser.
-    from .guides_files import guide_report_contract
+    from .guides_files import guide_report_modules_for_request
 
-    del request_text
     dimensions = [
         str(module.get("label") or module.get("title") or "").strip()
         for asset_type in types
-        for module in guide_report_contract(asset_type).get("modules", [])
+        for module in guide_report_modules_for_request(asset_type, request_text)
         if isinstance(module, Mapping)
         and str(module.get("label") or module.get("title") or "").strip()
     ]
@@ -1601,6 +1602,7 @@ def retarget_research_decision(
         else 1,
         max_followup_children=1 if orchestrated else 0,
         guide_statuses=guide_statuses,
+        target_count=max(1, _safe_int(payload.get("target_count"), 1)),
     )
 
 
@@ -1660,6 +1662,7 @@ def decide_adaptive_research(
             max_waves=1,
             max_followup_children=0,
             guide_statuses=guide_statuses,
+            target_count=target_count or 1,
         )
 
     if quick or task_creation or not asset_research:
@@ -1676,6 +1679,7 @@ def decide_adaptive_research(
             max_waves=1,
             max_followup_children=0,
             guide_statuses=guide_statuses,
+            target_count=target_count,
         )
 
     comprehensive = bool(
@@ -1704,6 +1708,7 @@ def decide_adaptive_research(
         max_waves=3 if comprehensive else 2,
         max_followup_children=1,
         guide_statuses=guide_statuses,
+        target_count=target_count or 1,
     )
 
 
