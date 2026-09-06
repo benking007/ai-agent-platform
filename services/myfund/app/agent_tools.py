@@ -28,6 +28,7 @@ import httpx
 from fastapi import HTTPException
 
 from . import config
+from .asset_registry import get_asset_registry, resolve_asset_reference
 from .fin_data_catalog import (
     catalog_text as _fin_data_catalog_text,
 )
@@ -40,7 +41,7 @@ from .fin_data_catalog import (
 from .fin_data_catalog import (
     structured_error_text as _fin_data_structured_error_text,
 )
-from .guides_files import GUIDES, GUIDES_DIR
+from .guides_files import GUIDES_DIR
 from .memory import resolve_user_id, search_user_memory, upsert_user_memory
 from .proxy import _proxy_get
 from .run_workspace import read_child_result as _read_child_workspace_result
@@ -481,65 +482,39 @@ async def _fin_text(
 # 代码归一
 # ---------------------------------------------------------------------------
 
-_DIGITS6 = re.compile(r"(\d{6})")
-
-
 def _digits6(raw: str) -> str:
-    m = _DIGITS6.search(raw or "")
-    return m.group(1) if m else ""
+    reference = resolve_asset_reference(raw, asset_type="stock", market="CN")
+    return reference.code if reference is not None else ""
 
 
 def _a_ts_code(raw: str) -> str:
-    s = (raw or "").strip().upper()
-    if s.endswith((".SH", ".SZ", ".BJ")):
-        return s
-    digits = _digits6(s)
-    if not digits:
-        return ""
-    if digits[0] in "569":
-        return f"{digits}.SH"
-    if digits[0] in "48":
-        return f"{digits}.BJ"
-    return f"{digits}.SZ"
+    reference = resolve_asset_reference(raw, asset_type="stock", market="CN")
+    return reference.output("ts_code") if reference is not None else ""
 
 
 def _a_rt(raw: str) -> str:
-    s = (raw or "").strip()
-    low = s.lower()
-    if low.startswith(("sh", "sz", "bj")):
-        return low
-    digits = _digits6(s)
-    if not digits:
-        return ""
-    if digits[0] in "569":
-        return f"sh{digits}"
-    if digits[0] in "48":
-        return f"bj{digits}"
-    return f"sz{digits}"
+    reference = resolve_asset_reference(raw, asset_type="stock", market="CN")
+    return reference.output("realtime") if reference is not None else ""
 
 
 def _hk_digits(raw: str) -> str:
-    digits = "".join(ch for ch in (raw or "") if ch.isdigit())
-    return digits.zfill(5) if digits else ""
+    reference = resolve_asset_reference(raw, asset_type="stock", market="HK")
+    return reference.code if reference is not None else ""
 
 
 def _hk_rt(raw: str) -> str:
-    d = _hk_digits(raw)
-    return f"hk{d}" if d else ""
+    reference = resolve_asset_reference(raw, asset_type="stock", market="HK")
+    return reference.output("realtime") if reference is not None else ""
 
 
 def _hk_ts(raw: str) -> str:
-    d = _hk_digits(raw)
-    return f"{d}.HK" if d else ""
+    reference = resolve_asset_reference(raw, asset_type="stock", market="HK")
+    return reference.output("ts_code") if reference is not None else ""
 
 
 def _us_rt(raw: str) -> str:
-    s = (raw or "").strip()
-    if not s:
-        return ""
-    if s.lower().startswith("us"):
-        return "us" + s[2:]
-    return "us" + s
+    reference = resolve_asset_reference(raw, asset_type="stock", market="US")
+    return reference.output("realtime") if reference is not None else ""
 
 
 def _index_rt(raw: str) -> str:
@@ -1423,19 +1398,8 @@ async def _h_corporate_events(args: dict) -> str:
 
 
 def _fund_ts(raw: str) -> str:
-    s = (raw or "").strip().upper()
-    if not s:
-        return ""
-    if "." in s:
-        return s
-    digits = _digits6(s)
-    if not digits:
-        return s
-    if digits[0] in "56":
-        return f"{digits}.SH"
-    if digits[0] in "1":
-        return f"{digits}.SZ"
-    return f"{digits}.OF"
+    reference = resolve_asset_reference(raw, asset_type="fund")
+    return reference.output("ts_code") if reference is not None else ""
 
 
 async def _h_fund_nav(args: dict) -> str:
@@ -1590,20 +1554,13 @@ async def _h_stock_search(args: dict) -> str:
     limit_raw = _int(args, "limit", 8, 1, 30)
     if isinstance(limit_raw, str):
         return limit_raw
-    body = re.sub(r"^(sh|sz|bj|hk|us)", "", q, flags=re.I).replace(".", "").strip()
-    if re.fullmatch(r"\d{5}", body) or q.lower().startswith("hk"):
-        hk = body.zfill(5) if body.isdigit() else body
+    reference = resolve_asset_reference(q)
+    if reference is not None and reference.search_path:
+        path = reference.search_path
         return await _fin_text(
-            "/api/v1/tushare/hk/basic",
-            {"ts_code": f"{hk}.HK", "limit": 1},
-            extra={"source": "/api/v1/tushare/hk/basic", "q": q},
-        )
-    if re.fullmatch(r"\d{6}", body):
-        ts = _a_ts_code(body)
-        return await _fin_text(
-            "/api/v1/tushare/stock/basic",
-            {"ts_code": ts, "limit": 1},
-            extra={"source": "/api/v1/tushare/stock/basic", "q": q},
+            path,
+            {"ts_code": reference.output("ts_code", reference.canonical), "limit": 1},
+            extra={"source": path, "q": q},
         )
     return await _fin_text(
         "/api/v1/tushare/stock/basic",
@@ -1658,9 +1615,10 @@ async def _h_hk_ggt(args: dict) -> str:
 async def _h_load_analysis_guide(args: dict) -> str:
     """读分析框架全文。不受 compact_json 4000 上限约束，单独封顶 25000。"""
     guide = _str(args, "guide").lower()
-    filename = GUIDES.get(guide)
+    registry = get_asset_registry()
+    filename = registry.guide_registration(guide).get("file")
     if filename is None:
-        allowed = "|".join(GUIDES)
+        allowed = "|".join(registry.guide_types)
         return _err(f"guide 必须是 {allowed}")
     base = GUIDES_DIR.resolve()
     path = (GUIDES_DIR / filename).resolve()
@@ -2997,6 +2955,12 @@ async def register_ifund_mcp() -> bool:
 # 注册
 # ---------------------------------------------------------------------------
 
+_GUIDE_TOOL_CATALOG = get_asset_registry().guide_prompt_catalog()
+_GUIDE_TOOL_NAMES = [item["name"] for item in _GUIDE_TOOL_CATALOG]
+_GUIDE_TOOL_DESCRIPTION = " / ".join(
+    f"{item['name']} {item['label']}" for item in _GUIDE_TOOL_CATALOG
+)
+
 
 def _reg(
     name: str,
@@ -3016,13 +2980,13 @@ def _reg(
 
 _reg(
     "load_analysis_guide",
-    "用户请求分析/诊断个股、基金、黄金、债券、宏观时必须先调用，返回方法论框架全文，严格按框架执行。",
+    "用户请求分析/诊断 registry 已登记对象时必须先调用，返回方法论框架全文，严格按框架执行。",
     _schema(
         {
             "guide": {
                 "type": "string",
-                "enum": ["fund", "stock", "gold", "bond", "macro"],
-                "description": "分析框架：fund 基金 / stock 个股 / gold 黄金 / bond 债券 / macro 宏观",
+                "enum": _GUIDE_TOOL_NAMES,
+                "description": f"registry 分析框架：{_GUIDE_TOOL_DESCRIPTION}",
             }
         },
         ["guide"],

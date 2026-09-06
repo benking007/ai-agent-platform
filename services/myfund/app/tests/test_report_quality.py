@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from app.asset_registry import DEFAULT_REGISTRY_PATH, REGISTRY_PATH_ENV
 from app.guides_files import (
-    GUIDES,
     guide_report_contract,
     guide_report_modules,
     guide_report_modules_for_request,
@@ -84,8 +85,21 @@ class ReportQualityRuleTests(unittest.TestCase):
                 "## 3. 附录\n\n### 3.1 非报告章节\n",
                 encoding="utf-8",
             )
+            manifest = json.loads(DEFAULT_REGISTRY_PATH.read_text(encoding="utf-8"))
+            manifest["asset_types"].append(
+                {
+                    "name": "custom",
+                    "label": "Custom",
+                    "guide": {"status": "guide", "file": path.name},
+                    "recognition": {"keywords": ["Custom"], "patterns": []},
+                }
+            )
+            manifest_path = Path(tmpdir) / "asset_registry.json"
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+            )
             with (
-                patch.dict(GUIDES, {"custom": path.name}),
+                patch.dict(os.environ, {REGISTRY_PATH_ENV: str(manifest_path)}),
                 patch("app.guides_files.GUIDES_DIR", Path(tmpdir)),
             ):
                 contract = guide_report_contract("custom")

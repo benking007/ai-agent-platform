@@ -52,6 +52,7 @@ from .agent_runtime import (
     ensure_child_execution_registry,
     run_agent,
 )
+from .asset_registry import get_asset_registry
 from .automation_policy import (
     AUTOMATION_CHILD_INDEX_TOOLS,
     AUTOMATION_TOOL_GROUPS,
@@ -59,7 +60,6 @@ from .automation_policy import (
     report_writer_tools_for,
 )
 from .guides_files import (
-    GUIDES,
     guide_report_modules,
     guide_report_modules_for_request,
 )
@@ -149,44 +149,12 @@ ORCHESTRATED_FINAL_OUTPUT_RESERVE = 24_000
 ORCHESTRATED_HARNESS_MAX_ITER = 4
 ORCHESTRATED_MAX_CHILDREN = 2
 ORCHESTRATED_MAX_TOOLS_PER_CHILD = 10
-ORCHESTRATED_GUIDE_TYPES = frozenset(GUIDES)
-
-_GUIDE_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "gold",
-        re.compile(r"黄金|金价|贵金属|伦敦金|现货金|积存金|Au99", re.IGNORECASE),
-    ),
-    (
-        "bond",
-        re.compile(
-            r"债券|债市|国债|美债|信用债|可转债|转债|固收|收益率曲线|"
-            r"信用利差|期限利差|DR007|Shibor",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "macro",
-        re.compile(
-            r"宏观|经济形势|经济周期|美林时钟|GDP|CPI|PPI|PMI|社融|"
-            r"货币政策|财政政策|美联储|非农|ADP",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "fund",
-        re.compile(
-            r"基金|ETF|LOF|场内基金|(?<![0-9])(?:1[568][0-9]{4}|5[0-9]{5})(?![0-9])",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "stock",
-        re.compile(
-            r"个股|股票|A股|港股|美股|上市公司|"
-            r"(?<![0-9])[0-9]{5,6}(?![0-9])|\b[A-Za-z]{1,5}\b",
-            re.IGNORECASE,
-        ),
-    ),
+_ASSET_REGISTRY = get_asset_registry()
+ORCHESTRATED_GUIDE_TYPES = frozenset(_ASSET_REGISTRY.guide_types)
+_GUIDE_TYPE_SCHEMA = "|".join(_ASSET_REGISTRY.guide_types)
+_GUIDE_TYPE_DESCRIPTIONS = "；".join(
+    f"{item['label']} 使用 {item['name']}"
+    for item in _ASSET_REGISTRY.guide_prompt_catalog()
 )
 
 ORCHESTRATED_PLANNER_SYSTEM = (
@@ -195,16 +163,16 @@ ORCHESTRATED_PLANNER_SYSTEM = (
     "而不是按标的机械拆分。只输出 JSON 对象："
     '{"schema_version":1,"evidence_surfaces":[{"dimension":"证据面",'
     '"objective":"核验目标","suggested_sources":["来源或只读工具"],'
-    '"guide_type":"stock|fund|gold|bond|macro|null"}],"tasks":[{'
+    f'"guide_type":"{_GUIDE_TYPE_SCHEMA}|null"}}],"tasks":[{{'
     '"public_label":"公开简短标签",'
-    '"objective":"研究目标","guide_type":"stock|fund|gold|bond|macro|null",'
+    f'"objective":"研究目标","guide_type":"{_GUIDE_TYPE_SCHEMA}|null",'
     '"named_dimensions":["逐字引用 evidence_surfaces 中点名维度"],'
     '"source_requirements":["点名来源或只读工具"],'
     '"require_source_fallback":true,"require_dual_source":false,'
     '"delegation_reason":"parallelism|time_overload|token_overload|cross_source_verification",'
     '"suggested_tools":["只读工具名"]}],"planning_notes":"..."}。'
-    "分析或诊断任务必须判断对象类型：A 股、港股、美股个股用 stock；基金、ETF 用 fund；"
-    "黄金用 gold；债券用 bond；宏观用 macro。每个相关 task 都要写 guide_type，"
+    f"分析或诊断任务按 registry 判断对象类型：{_GUIDE_TYPE_DESCRIPTIONS}。"
+    "每个相关 task 都要写 guide_type，"
     "objective 明确要求『按 <guide_type> 分析框架的维度收集材料』，"
     "每个 task 是主代理点名任务包，只能承接 named_dimensions，不能自行扩成全框架取数。"
     "source_requirements 必须点名优先来源；require_source_fallback 明确空结果后是否换源；"
@@ -212,7 +180,7 @@ ORCHESTRATED_PLANNER_SYSTEM = (
     "必须是 load_analysis_guide。named_dimensions 只从 evidence_surfaces 原文选择；"
     "实际框架章节及其详略以 child 调用 load_analysis_guide 返回的全文为准，"
     "规划器不得臆造或"
-    "硬编码框架细节。非上述分析对象的任务 guide_type 写 null。"
+    "硬编码框架细节。未登记 guide 或显式 fallback 的对象 guide_type 写 null。"
     "不得输出 child 编号、文件路径、工作区信息或任何执行指令。"
     + WATCHLIST_RESOLUTION_RULE
 )
@@ -1401,19 +1369,16 @@ def _analysis_guide_type(
 ) -> str | None:
     """Normalize planner output and recover the guide type for obvious assets."""
 
+    registry = get_asset_registry()
     normalized = str(value or "").strip().lower()
-    if normalized in ORCHESTRATED_GUIDE_TYPES:
+    if normalized in registry.guide_types:
         return normalized
     for text in (objective, user_prompt):
         if not text:
             continue
-        matches = [
-            (match.start(), order, guide_type)
-            for order, (guide_type, pattern) in enumerate(_GUIDE_TYPE_PATTERNS)
-            if (match := pattern.search(text)) is not None
-        ]
-        if matches:
-            return min(matches)[2]
+        for asset_type in registry.resolve_types(text):
+            if asset_type in registry.guide_types:
+                return asset_type
     return None
 
 

@@ -12,6 +12,8 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from .asset_registry import get_asset_registry
+
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 
 AGENTS_ROLE_BY_INPUT = {
@@ -80,9 +82,12 @@ WATCHLIST_RESOLUTION_RULE = (
     "不能替代用户明确指向的自选基金范围，也不要向用户索要已在自选里的清单。"
 )
 
+_GUIDE_PROMPT_CATALOG = get_asset_registry().guide_prompt_catalog()
+_GUIDE_PROMPT_NAMES = "|".join(item["name"] for item in _GUIDE_PROMPT_CATALOG)
+_GUIDE_PROMPT_LABELS = "、".join(item["label"] for item in _GUIDE_PROMPT_CATALOG)
 ANALYSIS_GUIDE_RULE = (
-    "分析/诊断个股、基金、黄金、债券、宏观时必须先调用 load_analysis_guide"
-    "（guide=stock|fund|gold|bond|macro），再按框架取数成文。"
+    f"分析/诊断 registry 已登记对象（{_GUIDE_PROMPT_LABELS}）时必须先调用 "
+    f"load_analysis_guide（guide={_GUIDE_PROMPT_NAMES}），再按框架取数成文。"
 )
 _WATCHLIST_FUND_SCOPE_RE = re.compile(
     r"自选基金|我的(?:自选)?基金|我的持仓|基金持仓|自选.{0,8}基金",

@@ -23,6 +23,7 @@ os.environ["MYFUND_AGIM_ENABLED"] = "0"
 
 from fastapi.testclient import TestClient
 
+from app.asset_registry import configured_guides
 from app.db import get_conn, init_db
 from app.main import app
 
@@ -50,7 +51,7 @@ class GuidesFilesApiTests(unittest.TestCase):
         init_db()
         cls.guides_dir = Path(tempfile.mkdtemp(prefix="myfund-guides-test-"))
         cls.initial = {}
-        for name, filename in guides_files.GUIDES.items():
+        for name, filename in configured_guides().items():
             content = f"# {name}\n\n核心结论：{name} 指南\n"
             cls.initial[name] = content
             (cls.guides_dir / filename).write_text(content, encoding="utf-8")
@@ -92,9 +93,7 @@ class GuidesFilesApiTests(unittest.TestCase):
         listed = self.client.get("/api/admin/guides-files", headers=self.admin_headers)
         self.assertEqual(listed.status_code, 200, listed.text)
         items = listed.json()["items"]
-        self.assertEqual(
-            [item["name"] for item in items], ["fund", "stock", "gold", "bond", "macro"]
-        )
+        self.assertEqual([item["name"] for item in items], list(configured_guides()))
         self.assertTrue(all(set(item) == {"name", "file", "bytes"} for item in items))
         self.assertTrue(all(item["bytes"] > 0 for item in items))
 

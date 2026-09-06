@@ -18,7 +18,11 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
 
-from .asset_keywords import ASSET_KEYWORD_PATTERNS
+from .asset_registry import (
+    get_asset_registry,
+    resolve_asset_reference,
+    resolve_asset_types,
+)
 
 
 class ResearchMode(str, Enum):
@@ -1237,11 +1241,6 @@ _EXPLICIT_SINGLE_SOURCE_RE = re.compile(
     r"(?:行情|公告|研报|新闻|资金流|净值|网页|来源|数据源)"
     r"|单一(?:来源|数据源)"
 )
-_SYMBOL_RE = re.compile(
-    r"(?<!\d)\d{5,6}(?:\.(?:SH|SZ|HK))?(?!\d)|"
-    r"\$[A-Za-z]{1,5}\b|(?:NASDAQ|NYSE|AMEX):[A-Za-z]{1,5}\b",
-    re.IGNORECASE,
-)
 _QUANTIFIED_TARGET_RE = re.compile(
     r"(?P<count>[2-9]|两|二|三|四|五|六|七|八|九)"
     r"\s*(?:只|个|类)\s*(?:A股|港股|美股|股票|基金|ETF|etf|标的|代表)",
@@ -1266,10 +1265,9 @@ _CHINESE_COUNT = {
 
 
 def _canonical_target_symbol(value: str) -> str:
-    normalized = str(value or "").strip().upper().removeprefix("$")
-    normalized = re.sub(r"^(?:NASDAQ|NYSE|AMEX):", "", normalized)
-    normalized = re.sub(r"^(?:SH|SZ|BJ)(?=\d{6}$)", "", normalized)
-    return re.sub(r"\.(?:SH|SZ|HK)$", "", normalized)
+    normalized = str(value or "").strip().upper()
+    reference = resolve_asset_reference(normalized)
+    return reference.canonical if reference is not None else normalized
 
 
 def _target_descriptor(value: Any) -> tuple[str, set[str]] | None:
@@ -1289,8 +1287,8 @@ def _target_descriptor(value: Any) -> tuple[str, set[str]] | None:
     for raw in raw_values:
         upper = raw.upper()
         aliases.add(upper)
-        for match in _SYMBOL_RE.finditer(raw):
-            symbol_id = _canonical_target_symbol(match.group(0))
+        for located in get_asset_registry().find_references(raw):
+            symbol_id = located.reference.canonical
             if symbol_id:
                 symbol_ids.append(symbol_id)
                 aliases.add(symbol_id)
@@ -1325,8 +1323,8 @@ def _target_count(
     request_text: str, symbols: Sequence[str] | None, context: Mapping[str, Any] | None
 ) -> int:
     request_symbols = {
-        _canonical_target_symbol(match.group(0))
-        for match in _SYMBOL_RE.finditer(request_text)
+        item.reference.canonical
+        for item in get_asset_registry().find_references(request_text)
     }
     targets = set(request_symbols)
     candidates: list[Any] = list(symbols or [])
@@ -1481,64 +1479,18 @@ _FINANCIAL_RESEARCH_CONTEXT_RE = re.compile(
     r"行业|板块|赛道|资产|证券",
     re.IGNORECASE,
 )
-_ASSET_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "portfolio",
-        re.compile(r"投资组合|资产组合|持仓组合|我的持仓|自选基金|资产配置"),
-    ),
-    (
-        "gold",
-        ASSET_KEYWORD_PATTERNS["gold"],
-    ),
-    (
-        "bond",
-        ASSET_KEYWORD_PATTERNS["bond"],
-    ),
-    (
-        "macro",
-        ASSET_KEYWORD_PATTERNS["macro"],
-    ),
-    (
-        "fund",
-        re.compile(
-            r"基金|ETF|LOF|场内基金|(?<![0-9])(?:1[568][0-9]{4}|5[0-9]{5})(?![0-9])",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "stock",
-        re.compile(
-            r"个股|股票|A股|港股|美股|上市公司|"
-            r"(?<![0-9])(?:0|2|3|6|8|9)[0-9]{4,5}(?![0-9])|"
-            r"\$[A-Za-z]{1,5}\b|(?:NASDAQ|NYSE|AMEX):[A-Za-z]{1,5}\b",
-            re.IGNORECASE,
-        ),
-    ),
-)
-
-
 def detect_asset_types(
     request_text: str, symbols: Sequence[str] | None = None
 ) -> tuple[str, ...]:
     """Classify only types that materially affect a research goal contract."""
 
     text = " ".join(str(request_text or "").split())
-    detected_matches = [
-        (match.start(), order, name)
-        for order, (name, pattern) in enumerate(_ASSET_TYPE_PATTERNS)
-        if (match := pattern.search(text)) is not None
-    ]
-    detected = [name for _position, _order, name in sorted(detected_matches)]
-    if symbols and not detected:
-        normalized = [
-            str(item).strip().upper() for item in symbols if str(item).strip()
-        ]
-        if normalized:
-            detected.append(
-                "fund"
-                if all(re.match(r"^(?:1[568]|5)\d{3,4}", item) for item in normalized)
-                else "stock"
-            )
+    detected = list(
+        resolve_asset_types(
+            text,
+            tuple(str(item) for item in symbols) if symbols is not None else None,
+        )
+    )
     if (
         not detected
         and _RESEARCH_ACTION_RE.search(text)
@@ -1547,7 +1499,9 @@ def detect_asset_types(
         # Named companies, sectors, or assets often arrive without a ticker or
         # an explicit word such as “股票”. The planner may refine the guide
         # type later; the Harness still needs to recognize the research goal.
-        detected.append("market")
+        fallback = get_asset_registry().fallback_type("financial_research")
+        if fallback:
+            detected.append(fallback)
     return tuple(dict.fromkeys(detected))
 
 

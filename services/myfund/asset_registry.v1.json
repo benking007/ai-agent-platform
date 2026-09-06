@@ -1,0 +1,257 @@
+{
+  "schema_version": 1,
+  "registry_version": "2026-09-06",
+  "fallbacks": {
+    "financial_research": "market"
+  },
+  "asset_types": [
+    {
+      "name": "portfolio",
+      "label": "投资组合",
+      "guide": {
+        "status": "generic_fallback",
+        "reason": "guide_not_declared_for_asset_type"
+      },
+      "recognition": {
+        "keywords": ["投资组合", "资产组合", "持仓组合", "我的持仓", "自选基金", "资产配置"],
+        "patterns": []
+      }
+    },
+    {
+      "name": "gold",
+      "label": "黄金与贵金属",
+      "guide": {
+        "status": "guide",
+        "file": "GOLD_ANALYSIS_GUIDE.md"
+      },
+      "recognition": {
+        "keywords": ["黄金", "金价", "金银", "贵金属", "铂金", "钯金", "白银", "银价", "伦敦金", "伦敦银", "现货金", "现货银", "积存金", "Au99", "COMEX"],
+        "patterns": []
+      }
+    },
+    {
+      "name": "bond",
+      "label": "债券与利率",
+      "guide": {
+        "status": "guide",
+        "file": "BOND_ANALYSIS_GUIDE.md"
+      },
+      "recognition": {
+        "keywords": ["债券", "债市", "国债", "美债", "信用债", "利率债", "可转债", "转债", "固收", "收益率曲线", "国债收益率", "信用利差", "票息", "久期", "中债", "国开债", "债基", "DR007", "Shibor"],
+        "patterns": []
+      }
+    },
+    {
+      "name": "macro",
+      "label": "宏观与经济",
+      "guide": {
+        "status": "guide",
+        "file": "MACRO_ANALYSIS_GUIDE.md"
+      },
+      "recognition": {
+        "keywords": ["宏观", "经济形势", "经济周期", "经济增长", "美林时钟", "GDP", "CPI", "PPI", "PMI", "社融", "货币政策", "财政政策", "美联储", "通胀", "通缩", "非农", "ADP", "LPR", "Shibor", "M1", "M2", "利率决议"],
+        "patterns": []
+      }
+    },
+    {
+      "name": "fund",
+      "label": "基金与场内基金",
+      "guide": {
+        "status": "guide",
+        "file": "FUND_ANALYSIS_GUIDE.md"
+      },
+      "recognition": {
+        "keywords": ["基金", "ETF", "LOF", "场内基金"],
+        "patterns": [
+          "(?<![0-9])(?:1[568][0-9]{4}|5[0-9]{5})(?:\\.(?:SH|SZ|OF))?(?![0-9])"
+        ]
+      }
+    },
+    {
+      "name": "stock",
+      "label": "上市证券",
+      "guide": {
+        "status": "guide",
+        "file": "STOCK_ANALYSIS_GUIDE.md"
+      },
+      "recognition": {
+        "keywords": ["个股", "股票", "A股", "港股", "美股", "上市公司"],
+        "patterns": [
+          "(?<![0-9])(?:0|2|3|6|8|9)[0-9]{4,5}(?:\\.(?:SH|SZ|BJ))?(?![0-9])",
+          "(?<![0-9])[0-9]{5}\\.HK(?![A-Za-z0-9])",
+          "\\$[A-Za-z][A-Za-z0-9.-]{0,14}\\b",
+          "(?:NASDAQ|NYSE|AMEX):[A-Za-z][A-Za-z0-9.-]{0,14}\\b",
+          "(?-i:\\b[A-Z][A-Z0-9.-]{0,14}\\b)"
+        ]
+      }
+    },
+    {
+      "name": "market",
+      "label": "未细分市场对象",
+      "guide": {
+        "status": "generic_fallback",
+        "reason": "asset_type_requires_runtime_refinement"
+      },
+      "recognition": {
+        "keywords": [],
+        "patterns": []
+      }
+    }
+  ],
+  "reference_rules": [
+    {
+      "id": "fund_of_explicit",
+      "asset_type": "fund",
+      "market": "O",
+      "priority": 140,
+      "pattern": "^(?P<code>[0-9]{6})\\.OF$",
+      "outputs": {"canonical": "{code}.OF", "ts_code": "{code}.OF"},
+      "search_path": "/api/v1/tushare/fund/basic"
+    },
+    {
+      "id": "fund_sh_explicit",
+      "asset_type": "fund",
+      "market": "CN",
+      "priority": 135,
+      "pattern": "^(?:SH(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SH)$",
+      "code_groups": ["prefix_code", "suffix_code"],
+      "outputs": {"canonical": "{code}.SH", "ts_code": "{code}.SH"},
+      "search_path": "/api/v1/tushare/fund/basic"
+    },
+    {
+      "id": "fund_sz_explicit",
+      "asset_type": "fund",
+      "market": "CN",
+      "priority": 135,
+      "pattern": "^(?:SZ(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SZ)$",
+      "code_groups": ["prefix_code", "suffix_code"],
+      "outputs": {"canonical": "{code}.SZ", "ts_code": "{code}.SZ"},
+      "search_path": "/api/v1/tushare/fund/basic"
+    },
+    {
+      "id": "stock_hk_explicit",
+      "asset_type": "stock",
+      "market": "HK",
+      "priority": 130,
+      "pattern": "^(?:HK(?P<prefix_code>[0-9]{1,5})|(?P<suffix_code>[0-9]{1,5})\\.HK)$",
+      "code_groups": ["prefix_code", "suffix_code"],
+      "code_width": 5,
+      "outputs": {"canonical": "{code}.HK", "ts_code": "{code}.HK", "realtime": "hk{code}"},
+      "search_path": "/api/v1/tushare/hk/basic"
+    },
+    {
+      "id": "stock_sh_explicit",
+      "asset_type": "stock",
+      "market": "CN",
+      "priority": 125,
+      "pattern": "^(?:SH(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SH)$",
+      "code_groups": ["prefix_code", "suffix_code"],
+      "outputs": {"canonical": "{code}.SH", "ts_code": "{code}.SH", "realtime": "sh{code}"},
+      "search_path": "/api/v1/tushare/stock/basic"
+    },
+    {
+      "id": "stock_sz_explicit",
+      "asset_type": "stock",
+      "market": "CN",
+      "priority": 125,
+      "pattern": "^(?:SZ(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SZ)$",
+      "code_groups": ["prefix_code", "suffix_code"],
+      "outputs": {"canonical": "{code}.SZ", "ts_code": "{code}.SZ", "realtime": "sz{code}"},
+      "search_path": "/api/v1/tushare/stock/basic"
+    },
+    {
+      "id": "stock_bj_explicit",
+      "asset_type": "stock",
+      "market": "CN",
+      "priority": 125,
+      "pattern": "^(?:BJ(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.BJ)$",
+      "code_groups": ["prefix_code", "suffix_code"],
+      "outputs": {"canonical": "{code}.BJ", "ts_code": "{code}.BJ", "realtime": "bj{code}"},
+      "search_path": "/api/v1/tushare/stock/basic"
+    },
+    {
+      "id": "stock_us_qualified",
+      "asset_type": "stock",
+      "market": "US",
+      "priority": 120,
+      "pattern": "^(?:\\$|NASDAQ:|NYSE:|AMEX:|US)?(?P<code>[A-Za-z][A-Za-z0-9.-]{0,14})$",
+      "code_case": "upper",
+      "outputs": {"canonical": "{code}", "realtime": "us{code}"}
+    },
+    {
+      "id": "fund_sh_inferred",
+      "asset_type": "fund",
+      "market": "CN",
+      "priority": 90,
+      "pattern": "^(?P<code>5[0-9]{5})$",
+      "outputs": {"canonical": "{code}.SH", "ts_code": "{code}.SH"},
+      "search_path": "/api/v1/tushare/fund/basic"
+    },
+    {
+      "id": "fund_sh_expected",
+      "asset_type": "fund",
+      "market": "CN",
+      "priority": 85,
+      "pattern": "^(?P<code>6[0-9]{5})$",
+      "auto_detect": false,
+      "outputs": {"canonical": "{code}.SH", "ts_code": "{code}.SH"},
+      "search_path": "/api/v1/tushare/fund/basic"
+    },
+    {
+      "id": "fund_sz_inferred",
+      "asset_type": "fund",
+      "market": "CN",
+      "priority": 90,
+      "pattern": "^(?P<code>1[0-9]{5})$",
+      "outputs": {"canonical": "{code}.SZ", "ts_code": "{code}.SZ"},
+      "search_path": "/api/v1/tushare/fund/basic"
+    },
+    {
+      "id": "fund_exchange_inferred",
+      "asset_type": "fund",
+      "market": "O",
+      "priority": 80,
+      "pattern": "^(?P<code>[0-9]{6})$",
+      "auto_detect": false,
+      "outputs": {"canonical": "{code}.OF", "ts_code": "{code}.OF"},
+      "search_path": "/api/v1/tushare/fund/basic"
+    },
+    {
+      "id": "stock_hk_bare",
+      "asset_type": "stock",
+      "market": "HK",
+      "priority": 75,
+      "pattern": "^(?P<code>[0-9]{5})$",
+      "code_width": 5,
+      "outputs": {"canonical": "{code}.HK", "ts_code": "{code}.HK", "realtime": "hk{code}"},
+      "search_path": "/api/v1/tushare/hk/basic"
+    },
+    {
+      "id": "stock_sh_inferred",
+      "asset_type": "stock",
+      "market": "CN",
+      "priority": 70,
+      "pattern": "^(?P<code>[569][0-9]{5})$",
+      "outputs": {"canonical": "{code}.SH", "ts_code": "{code}.SH", "realtime": "sh{code}"},
+      "search_path": "/api/v1/tushare/stock/basic"
+    },
+    {
+      "id": "stock_bj_inferred",
+      "asset_type": "stock",
+      "market": "CN",
+      "priority": 70,
+      "pattern": "^(?P<code>[48][0-9]{5})$",
+      "outputs": {"canonical": "{code}.BJ", "ts_code": "{code}.BJ", "realtime": "bj{code}"},
+      "search_path": "/api/v1/tushare/stock/basic"
+    },
+    {
+      "id": "stock_sz_inferred",
+      "asset_type": "stock",
+      "market": "CN",
+      "priority": 60,
+      "pattern": "^(?P<code>[0-9]{6})$",
+      "outputs": {"canonical": "{code}.SZ", "ts_code": "{code}.SZ", "realtime": "sz{code}"},
+      "search_path": "/api/v1/tushare/stock/basic"
+    }
+  ]
+}

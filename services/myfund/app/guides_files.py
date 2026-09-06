@@ -1,4 +1,4 @@
-"""管理员维护五份分析框架指南。"""
+"""管理员维护 registry 声明的分析框架指南。"""
 
 from __future__ import annotations
 
@@ -11,19 +11,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from .asset_registry import configured_guides, get_asset_registry
 from .templates import get_admin_user
 
 router = APIRouter(prefix="/api/admin/guides-files", tags=["guides-files"])
 
 GUIDES_DIR = Path(__file__).resolve().parent.parent
-GUIDES = {
-    "fund": "FUND_ANALYSIS_GUIDE.md",
-    "stock": "STOCK_ANALYSIS_GUIDE.md",
-    "gold": "GOLD_ANALYSIS_GUIDE.md",
-    "bond": "BOND_ANALYSIS_GUIDE.md",
-    "macro": "MACRO_ANALYSIS_GUIDE.md",
-}
-
 _SECOND_LEVEL_HEADING_RE = re.compile(r"^##\s+(?P<title>.+?)\s*$", re.MULTILINE)
 _THIRD_LEVEL_HEADING_RE = re.compile(r"^###\s+(?P<title>.+?)\s*$", re.MULTILINE)
 _REPORT_SECTION_RE = re.compile(
@@ -54,12 +47,13 @@ def guide_report_contract(name: str) -> dict[str, object]:
     """
 
     guide_type = str(name or "").strip().lower()
-    filename = GUIDES.get(guide_type)
+    registration = get_asset_registry().guide_registration(guide_type)
+    filename = registration.get("file")
     if filename is None:
         return {
             "guide_type": guide_type,
             "status": "generic_fallback",
-            "reason": "guide_type_not_configured",
+            "reason": registration.get("reason") or "guide_type_not_configured",
             "modules": [],
         }
     base = GUIDES_DIR.resolve()
@@ -165,7 +159,7 @@ def guide_report_modules_for_request(
     ]
     if not focus_terms:
         return modules
-    filename = GUIDES.get(str(name or "").strip().lower())
+    filename = get_asset_registry().guide_registration(name).get("file")
     if not filename:
         return modules
     try:
@@ -216,7 +210,7 @@ AdminUser = Annotated[dict, Depends(get_admin_user)]
 
 
 def _path_for_name(name: str) -> Path:
-    filename = GUIDES.get(name)
+    filename = get_asset_registry().guide_registration(name).get("file")
     if filename is None:
         raise HTTPException(status_code=404, detail="不支持的分析框架指南")
     base = GUIDES_DIR.resolve()
@@ -265,7 +259,7 @@ def _write_file_atomically(path: Path, content: str) -> None:
 @router.get("")
 def list_guides_files(_admin: AdminUser):
     items = []
-    for name, filename in GUIDES.items():
+    for name, filename in configured_guides().items():
         path = _path_for_name(name)
         try:
             size = path.stat().st_size if path.is_file() else 0
@@ -280,13 +274,13 @@ def list_guides_files(_admin: AdminUser):
 @router.get("/{name}")
 def get_guides_file(name: str, _admin: AdminUser):
     path = _path_for_name(name)
-    filename = GUIDES[name]
+    filename = path.name
     return {"name": name, "file": filename, "content": _read_content(path, filename)}
 
 
 @router.put("/{name}")
 def update_guides_file(name: str, body: GuideFileUpdate, _admin: AdminUser):
     path = _path_for_name(name)
-    filename = GUIDES[name]
+    filename = path.name
     _write_file_atomically(path, body.content)
     return {"name": name, "file": filename, "content": body.content}

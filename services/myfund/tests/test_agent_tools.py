@@ -29,7 +29,8 @@ from app.agent_tools import (
     shutdown_ifund_mcp,
     shutdown_user_data_mcp,
 )
-from app.guides_files import GUIDES, GUIDES_DIR
+from app.asset_registry import configured_guides, get_asset_registry
+from app.guides_files import GUIDES_DIR
 
 
 def tearDownModule():
@@ -177,11 +178,13 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         }
         spec = TOOL_REGISTRY["load_analysis_guide"]
         params = spec.schema["parameters"]["properties"]["guide"]
-        self.assertEqual(params["enum"], ["fund", "stock", "gold", "bond", "macro"])
+        self.assertEqual(params["enum"], list(get_asset_registry().guide_types))
         self.assertEqual(spec.icon, "📚")
         for guide, title in titles.items():
             text = await invoke_tool("load_analysis_guide", {"guide": guide})
-            expected = (GUIDES_DIR / GUIDES[guide]).read_text(encoding="utf-8")
+            expected = (GUIDES_DIR / configured_guides()[guide]).read_text(
+                encoding="utf-8"
+            )
             self.assertIn(title, text, guide)
             self.assertTrue(text.startswith(expected[:80]), guide)
             self.assertGreater(len(text), 4000, guide)

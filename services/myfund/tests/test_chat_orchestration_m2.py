@@ -29,6 +29,7 @@ from app.agent_orchestrator import (
 from app.agent_prompt_templates import DEFAULT_ANALYSIS_TEMPLATE
 from app.agent_prompts import resolve_system_prompt
 from app.agent_runtime import AgentEvent, AgentResult
+from app.asset_registry import get_asset_registry
 from app.automation_policy import report_writer_tools_for
 from app.chat import ChatIn, _extract_payload_from_log, _run_chat_agent_job
 from app.guides_files import guide_report_modules
@@ -126,11 +127,12 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
         self.assertIn("按 stock 分析框架的维度收集材料", task["objective"])
         self.assertEqual(task["suggested_tools"][0], "load_analysis_guide")
         self.assertIn("load_analysis_guide", task["tool_scope"]["allowed_tools"])
+        configured_types = "|".join(get_asset_registry().guide_types)
         self.assertIn(
-            '"guide_type":"stock|fund|gold|bond|macro|null"',
+            f'"guide_type":"{configured_types}|null"',
             ORCHESTRATED_PLANNER_SYSTEM,
         )
-        self.assertIn("A 股、港股、美股个股用 stock", ORCHESTRATED_PLANNER_SYSTEM)
+        self.assertIn("按 registry 判断对象类型", ORCHESTRATED_PLANNER_SYSTEM)
 
         with patch(
             "app.agent_prompt_templates.get_agent_prompt_template",
