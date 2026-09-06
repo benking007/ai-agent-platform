@@ -530,6 +530,7 @@ class AsyncBuildApiTests(unittest.TestCase):
             task_type="W3_CONDITION",
             symbols=["600519"],
             prompt="检查 600519 的价格条件",
+            required_dimensions=["600519 当前价格是否低于 1000？"],
         )
         mock_ask.return_value = {
             "ok": True,

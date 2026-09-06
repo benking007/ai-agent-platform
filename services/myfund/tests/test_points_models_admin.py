@@ -565,7 +565,8 @@ class PointsModelsAdminApiTests(unittest.TestCase):
                 "INSERT INTO automation_task "
                 "(user_id, name, description, task_type, schedule_type, schedule_value, "
                 "symbols, enabled, status, proposal, clarification, timezone) "
-                "VALUES (?, ?, '', 'W6_SCHEDULED_REPORT', 'daily', '08:30', '[]', 1, "
+                "VALUES (?, ?, '验证自动化计费', 'W6_SCHEDULED_REPORT', 'daily', "
+                "'08:30', '[]', 1, "
                 "'active', '{}', '[]', 'Asia/Shanghai')",
                 (automation_user_id, "自动化计费测试"),
             )

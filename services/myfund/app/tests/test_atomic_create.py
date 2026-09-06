@@ -162,6 +162,7 @@ class AtomicCreateTests(unittest.TestCase):
                     name="模板创建",
                     task_type="W6_SCHEDULED_REPORT",
                     template_id="W6_SCHEDULED_REPORT",
+                    required_dimensions=["600519 的价格与风险发生了哪些变化？"],
                 ),
             )
         self.assertEqual(res.status_code, 201, res.text)
@@ -207,6 +208,7 @@ class AtomicCreateTests(unittest.TestCase):
                 name="精确模板",
                 task_type="W6_SCHEDULED_REPORT",
                 template_id=key,
+                required_dimensions=["600519 的价格与风险发生了哪些变化？"],
             )
             # 异步构建读取创建时快照，而不是依赖模板稍后仍存在或仍未被修改。
             with get_conn() as conn:

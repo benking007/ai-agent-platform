@@ -551,12 +551,31 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         ),
                     )
                 )
-            answer = (
+            dimension = "资金流" if "资金变化" in prompt else "份额规模"
+            statement = (
                 "截至 2026-09-03，510300 近一月资金净流入 12 亿元。"
-                if "资金变化" in prompt
+                if dimension == "资金流"
                 else "截至 2026-09-03，159915 份额增加 3%，规模为 88 亿元。"
             )
-            answer += "\n[证据已落盘] /tmp/workspace/child_02/evidence_path/result.json"
+            answer = json.dumps(
+                {
+                    "schema_version": 1,
+                    "coverage": {
+                        "covered_dimensions": [dimension],
+                        "missing_dimensions": [],
+                    },
+                    "summary": statement,
+                    "claims": [
+                        {
+                            "dimension": dimension,
+                            "kind": "research_finding",
+                            "statement": statement,
+                        }
+                    ],
+                    "gaps": [],
+                },
+                ensure_ascii=False,
+            )
             return AgentResult(
                 answer=answer,
                 usage=_usage(7, 4, cached_input_tokens=5),
@@ -906,8 +925,32 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 )
             if "慢速核验" in prompt:
                 await asyncio.sleep(0.2)
+            dimension = "份额规模" if "份额规模" in prompt else "资金流"
+            statement = (
+                "截至 2026-09-03，份额规模增加 3%。"
+                if dimension == "份额规模"
+                else "截至 2026-09-03，资金净流入 2 亿元。"
+            )
             return AgentResult(
-                answer="截至 2026-09-03，资金净流入 2 亿元。",
+                answer=json.dumps(
+                    {
+                        "schema_version": 1,
+                        "coverage": {
+                            "covered_dimensions": [dimension],
+                            "missing_dimensions": [],
+                        },
+                        "summary": statement,
+                        "claims": [
+                            {
+                                "dimension": dimension,
+                                "kind": "research_finding",
+                                "statement": statement,
+                            }
+                        ],
+                        "gaps": [],
+                    },
+                    ensure_ascii=False,
+                ),
                 usage=_usage(4, 2),
                 tool_calls=["moneyflow"],
                 finish_reason="stop",
