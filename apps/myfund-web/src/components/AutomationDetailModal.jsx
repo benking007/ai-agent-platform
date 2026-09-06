@@ -8,7 +8,6 @@ import {
   creatorInferredSymbols,
   displayPromptText,
   fromSchedule,
-  hasNotifyChannel,
   humanizeRejectedReason,
   isBuilding,
   isConflictError,
@@ -128,10 +127,6 @@ export default function AutomationDetailModal({
   const canRun = canRunAutomation(row);
   const lockTitle = building ? t('chat.taskBuilding') : !canRun ? t('chat.buildFailed') : undefined;
   const inferredSymbols = creatorInferredSymbols(row);
-  const creatorUnresolved = Array.isArray(row.creator_unresolved)
-    ? row.creator_unresolved.filter((item) => item?.field !== 'parameters.通知渠道')
-    : [];
-  const notifyConfigured = hasNotifyChannel(row);
 
   const patchForm = (partial) => setForm((prev) => ({ ...prev, ...partial }));
 
@@ -297,26 +292,6 @@ export default function AutomationDetailModal({
                   : t('automations.inferredSymbolsConfirm')}
               </button>
             )}
-          </section>
-        )}
-
-        {creatorUnresolved.length > 0 && (
-          <section className="auto-creator-unresolved">
-            <strong>{t('automations.creatorUnresolved')}</strong>
-            <ul>
-              {creatorUnresolved.map((item, index) => (
-                <li key={`${item?.field || 'field'}-${index}`}>
-                  {item?.field ? `${item.field}：` : ''}{item?.reason || t('automations.creatorUnresolvedDefault')}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        {!editing && !notifyConfigured && (
-          <section className="auto-notify-warning" role="status">
-            <strong>{t('automations.notifyMissing')}</strong>
-            <span>{t('automations.notifyMissingDetailHint')}</span>
           </section>
         )}
 
