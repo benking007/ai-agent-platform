@@ -112,6 +112,16 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
         )
 
         task = plan["tasks"][0]
+        self.assertEqual(task["packet_type"], "named_research_packet")
+        self.assertEqual(task["packet_version"], 1)
+        self.assertEqual(task["named_dimensions"], ["基本面与估值"])
+        self.assertEqual(task["required_dimensions"], task["named_dimensions"])
+        self.assertTrue(task["source_requirements"])
+        self.assertTrue(task["require_source_fallback"])
+        self.assertIn(
+            task["delegation_reason"],
+            {"parallelism", "time_overload", "token_overload"},
+        )
         self.assertEqual(task["guide_type"], "stock")
         self.assertIn("按 stock 分析框架的维度收集材料", task["objective"])
         self.assertEqual(task["suggested_tools"][0], "load_analysis_guide")
@@ -131,7 +141,9 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
             self.assertIn(f"## {section}.", child_prompt)
         self.assertIn("guide_type=stock", child_prompt)
         self.assertIn('load_analysis_guide({"guide":"stock"})', child_prompt)
-        self.assertIn("summary 按框架中实际适用的维度分节组织", child_prompt)
+        self.assertIn("与点名维度直接相关的部分组织", child_prompt)
+        self.assertIn("点名维度：基本面与估值", child_prompt)
+        self.assertIn("不得把任务扩成全框架默认取数", child_prompt)
 
     def test_guide_fallback_uses_the_first_entity_in_a_mixed_prompt(self):
         raw = _plan(
@@ -150,6 +162,55 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
         )
 
         self.assertEqual(plan["tasks"][0]["guide_type"], "stock")
+
+    def test_child_result_cannot_expand_beyond_packet_named_dimensions(self):
+        assignment = {
+            "packet_type": "named_research_packet",
+            "subtask_id": "chat-task-1",
+            "objective": "只核验点名估值证据",
+            "named_dimensions": ["E 估值分析"],
+            "required_dimensions": ["E 估值分析"],
+            "source_requirements": ["stock_daily_basic"],
+        }
+        result = AgentResult(
+            answer=json.dumps(
+                {
+                    "schema_version": 1,
+                    "coverage": {
+                        "covered_dimensions": ["E 估值分析", "G 资金、筹码与持仓"]
+                    },
+                    "claims": [
+                        {
+                            "dimension": "E 估值分析",
+                            "kind": "research_finding",
+                            "statement": "估值证据已核验。",
+                        },
+                        {
+                            "dimension": "G 资金、筹码与持仓",
+                            "kind": "research_finding",
+                            "statement": "未点名资金结论不应扩展覆盖。",
+                        },
+                    ],
+                    "summary": "只交付估值简报。",
+                    "gaps": [],
+                },
+                ensure_ascii=False,
+            ),
+            tool_calls=["stock_daily_basic"],
+            finish_reason="stop",
+        )
+
+        contract = _child_result_contract(
+            assignment, result, status="success", elapsed_ms=10
+        )
+
+        self.assertEqual(contract["packet_type"], "named_research_packet")
+        self.assertEqual(contract["named_dimensions"], ["E 估值分析"])
+        self.assertEqual(contract["coverage"]["required_dimensions"], ["E 估值分析"])
+        self.assertEqual(contract["coverage"]["covered_dimensions"], ["E 估值分析"])
+        self.assertEqual(
+            [item["dimension"] for item in contract["facts"]], ["E 估值分析"]
+        )
 
     def test_analysis_guide_rule_is_research_mode_only(self):
         research_prompt = resolve_system_prompt(
@@ -248,9 +309,7 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["child_total"], 0)
         self.assertEqual(summary["subagent_runs"], [])
         self.assertEqual(summary["planner"]["task_count"], 0)
-        self.assertEqual(
-            summary["planner"]["status"], "main_agent_evidence_checklist"
-        )
+        self.assertEqual(summary["planner"]["status"], "main_agent_evidence_checklist")
         self.assertTrue(summary["planner"]["evidence_surfaces"])
         self.assertIn(
             result.finish_reason,
@@ -362,6 +421,11 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
             summary["feasibility_estimate"]["decision"]["recommended_strategy"],
             "delegated",
         )
+        packet = summary["planner"]["task_packets"][0]
+        self.assertEqual(packet["packet_type"], "named_research_packet")
+        self.assertEqual(packet["named_dimensions"], dimensions)
+        self.assertTrue(packet["source_requirements"])
+        self.assertTrue(packet["require_source_fallback"])
         self.assertEqual(
             summary["feasibility_estimate"]["inputs"]["dimension_count"],
             len(dimensions),

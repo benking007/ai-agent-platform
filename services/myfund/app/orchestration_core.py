@@ -132,10 +132,18 @@ class ToolScopeResult(TypedDict):
 
 
 class AssignmentContract(TypedDict, total=False):
+    packet_type: Literal["named_research_packet"]
+    packet_version: int
     subtask_id: str
     public_label: str
     objective: str
+    named_dimensions: list[str]
     required_dimensions: list[str]
+    source_requirements: list[str]
+    guide_type: str | None
+    require_source_fallback: bool
+    require_dual_source: bool
+    delegation_reason: str
     target_gap_ids: list[str]
     suggested_tools: list[str]
     tool_scope: ToolScopeResult
@@ -981,12 +989,25 @@ def allocate_child_budget(
 
 def assignment_scope_hash(assignment: Mapping[str, Any]) -> str:
     normalized = {
+        "packet_type": str(assignment.get("packet_type") or ""),
         "objective": re.sub(
             r"\s+", " ", str(assignment.get("objective") or "")
         ).strip(),
+        "named_dimensions": sorted(
+            normalize_string_list(assignment.get("named_dimensions"), limit=64)
+        ),
         "required_dimensions": sorted(
             normalize_string_list(assignment.get("required_dimensions"), limit=64)
         ),
+        "source_requirements": sorted(
+            normalize_string_list(assignment.get("source_requirements"), limit=32)
+        ),
+        "guide_type": str(assignment.get("guide_type") or ""),
+        "require_source_fallback": bool(
+            assignment.get("require_source_fallback")
+        ),
+        "require_dual_source": bool(assignment.get("require_dual_source")),
+        "delegation_reason": str(assignment.get("delegation_reason") or ""),
         "target_gap_ids": sorted(
             normalize_string_list(assignment.get("target_gap_ids"), limit=16)
         ),

@@ -58,7 +58,11 @@ from .automation_policy import (
     child_tools_for,
     report_writer_tools_for,
 )
-from .guides_files import GUIDES, guide_report_modules
+from .guides_files import (
+    GUIDES,
+    guide_report_modules,
+    guide_report_modules_for_request,
+)
 from .llm import chat_completion
 from .orchestration_core import (
     TokenBudget,
@@ -193,13 +197,18 @@ ORCHESTRATED_PLANNER_SYSTEM = (
     '"guide_type":"stock|fund|gold|bond|macro|null"}],"tasks":[{'
     '"public_label":"公开简短标签",'
     '"objective":"研究目标","guide_type":"stock|fund|gold|bond|macro|null",'
-    '"required_dimensions":["覆盖维度"],'
+    '"named_dimensions":["逐字引用 evidence_surfaces 中点名维度"],'
+    '"source_requirements":["点名来源或只读工具"],'
+    '"require_source_fallback":true,"require_dual_source":false,'
+    '"delegation_reason":"parallelism|time_overload|token_overload|cross_source_verification",'
     '"suggested_tools":["只读工具名"]}],"planning_notes":"..."}。'
     "分析或诊断任务必须判断对象类型：A 股、港股、美股个股用 stock；基金、ETF 用 fund；"
     "黄金用 gold；债券用 bond；宏观用 macro。每个相关 task 都要写 guide_type，"
     "objective 明确要求『按 <guide_type> 分析框架的维度收集材料』，"
-    "suggested_tools 的首项"
-    "必须是 load_analysis_guide。required_dimensions 只按用户问题拆分互补证据面；"
+    "每个 task 是主代理点名任务包，只能承接 named_dimensions，不能自行扩成全框架取数。"
+    "source_requirements 必须点名优先来源；require_source_fallback 明确空结果后是否换源；"
+    "新闻或交叉验证包 require_dual_source=true。suggested_tools 的首项"
+    "必须是 load_analysis_guide。named_dimensions 只从 evidence_surfaces 原文选择；"
     "实际框架章节及其详略以 child 调用 load_analysis_guide 返回的全文为准，"
     "规划器不得臆造或"
     "硬编码框架细节。非上述分析对象的任务 guide_type 写 null。"
@@ -1415,10 +1424,23 @@ def _normalize_chat_plan(
     user_prompt: str = "",
     max_children: int = ORCHESTRATED_MAX_CHILDREN,
     goal_dimensions: Sequence[str] | None = None,
+    feasibility_estimate: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     payload = _extract_json_object(raw)
     watchlist_review = is_watchlist_fund_portfolio_review(user_prompt)
     if watchlist_review:
+        watchlist_dimensions = [
+            str(item.get("label") or item.get("title") or "").strip()
+            for item in guide_report_modules_for_request("fund", user_prompt)
+            if str(item.get("label") or item.get("title") or "").strip()
+        ]
+        if len(watchlist_dimensions) < 2:
+            watchlist_dimensions = [
+                str(item.get("label") or item.get("title") or "").strip()
+                for item in guide_report_modules("fund")
+                if str(item.get("label") or item.get("title") or "").strip()
+            ]
+        split_at = max(1, (len(watchlist_dimensions) + 1) // 2)
         tasks: Any = [
             {
                 "public_label": "自选基金清单与持仓穿透",
@@ -1427,11 +1449,15 @@ def _normalize_chat_plan(
                     "作为基金分析范围；结合最新及历史季报持仓，比较集中度变化并识别基金之间、"
                     "基金与直接标的之间的隐性重复暴露。"
                 ),
-                "required_dimensions": [
-                    "自选基金范围与数据口径",
-                    "集中度变化",
-                    "隐性重复暴露",
+                "named_dimensions": watchlist_dimensions[:split_at],
+                "source_requirements": [
+                    "watchlist_funds",
+                    "ifund_holdings",
+                    "fund_portfolio",
                 ],
+                "require_source_fallback": True,
+                "require_dual_source": True,
+                "delegation_reason": "parallelism",
                 "guide_type": "fund",
                 "suggested_tools": [
                     "load_analysis_guide",
@@ -1450,11 +1476,15 @@ def _normalize_chat_plan(
                     "判断两两相关性是否升高，区分精确计算与定性推断，并按重复程度、波动风险和"
                     "分散价值给出具体持仓的调整优先级与理由。"
                 ),
-                "required_dimensions": [
-                    "两两相关性变化",
-                    "持仓调整优先级",
-                    "调整建议与适用条件",
+                "named_dimensions": watchlist_dimensions[split_at:],
+                "source_requirements": [
+                    "watchlist_funds",
+                    "ifund_nav",
+                    "ifund_linkage",
                 ],
+                "require_source_fallback": True,
+                "require_dual_source": True,
+                "delegation_reason": "parallelism",
                 "guide_type": "fund",
                 "suggested_tools": [
                     "load_analysis_guide",
@@ -1493,7 +1523,9 @@ def _normalize_chat_plan(
         if framework_objective and framework_objective not in objective:
             objective = f"{objective.rstrip('。；;')}；{framework_objective}。"[:500]
         label = _public_label(item.get("public_label") or objective)
-        required = normalize_string_list(item.get("required_dimensions"), limit=64)
+        required = normalize_string_list(item.get("named_dimensions"), limit=64)
+        if not required:
+            required = normalize_string_list(item.get("required_dimensions"), limit=64)
         if not required:
             required = [label]
         suggested = normalize_string_list(
@@ -1509,6 +1541,74 @@ def _normalize_chat_plan(
         suggested = list(
             dict.fromkeys((*suggested, *_inferred_tools(objective, available)))
         )[:ORCHESTRATED_MAX_TOOLS_PER_CHILD]
+        source_requirements = normalize_string_list(
+            item.get("source_requirements"), limit=32
+        ) or list(suggested)
+        fallback_value = item.get("require_source_fallback")
+        require_source_fallback = (
+            fallback_value if isinstance(fallback_value, bool) else True
+        )
+        dual_source_value = item.get("require_dual_source")
+        require_dual_source = (
+            dual_source_value
+            if isinstance(dual_source_value, bool)
+            else any(
+                re.search(r"news|web_search|新闻|资讯|交叉", source, re.IGNORECASE)
+                for source in source_requirements
+            )
+        )
+        if require_source_fallback:
+            source_requirements = list(
+                dict.fromkeys(
+                    [
+                        *source_requirements,
+                        *(
+                            name
+                            for name in ("web_search", "web_fetch")
+                            if name in available_set
+                        ),
+                    ]
+                )
+            )
+        if require_dual_source:
+            source_requirements = list(
+                dict.fromkeys(
+                    [
+                        *source_requirements,
+                        *(
+                            name
+                            for name in ("news", "web_search")
+                            if name in available_set
+                        ),
+                    ]
+                )
+            )
+        suggested = list(
+            dict.fromkeys(
+                [
+                    *suggested,
+                    *(name for name in source_requirements if name in available_set),
+                ]
+            )
+        )[:ORCHESTRATED_MAX_TOOLS_PER_CHILD]
+        allowed_delegation_reasons = {
+            "parallelism",
+            "time_overload",
+            "token_overload",
+            "cross_source_verification",
+        }
+        delegation_reason = str(item.get("delegation_reason") or "").strip()
+        if delegation_reason not in allowed_delegation_reasons:
+            estimate_reasons = list(
+                (feasibility_estimate or {}).get("decision", {}).get("reason_codes", [])
+            )
+            delegation_reason = (
+                "token_overload"
+                if "single_token_estimate_exceeds_budget" in estimate_reasons
+                else "time_overload"
+                if "single_time_estimate_exceeds_budget" in estimate_reasons
+                else "parallelism"
+            )
         narrowed = narrow_tool_scope(
             {
                 "objective": objective,
@@ -1522,24 +1622,24 @@ def _normalize_chat_plan(
         ]
         selected.extend(
             name
-            for name in ("web_search", "web_fetch")
-            if name in available_set
-            and name not in selected
-            and len(selected) < ORCHESTRATED_MAX_TOOLS_PER_CHILD
-        )
-        selected.extend(
-            name
             for name in narrowed["allowed_tools"]
             if name not in selected
             and name in available_set
             and len(selected) < ORCHESTRATED_MAX_TOOLS_PER_CHILD
         )
         task: dict[str, Any] = {
+            "packet_type": "named_research_packet",
+            "packet_version": 1,
             "subtask_id": f"chat-task-{index}",
             "public_label": label,
             "objective": objective,
             "guide_type": guide_type,
+            "named_dimensions": required,
             "required_dimensions": required,
+            "source_requirements": source_requirements,
+            "require_source_fallback": require_source_fallback,
+            "require_dual_source": require_dual_source,
+            "delegation_reason": delegation_reason,
             "target_gap_ids": [],
             "suggested_tools": suggested,
             "tool_scope": {
@@ -1569,6 +1669,10 @@ def _normalize_chat_plan(
                 for dimension in task.get("required_dimensions") or []
                 if dimension in required_goal_set
             ]
+            task["named_dimensions"] = list(task["required_dimensions"])
+        normalized = [task for task in normalized if task.get("named_dimensions")]
+        if not normalized:
+            raise ValueError("planner 未生成包含有效点名维度的任务包")
     for task in normalized:
         task["scope_hash"] = assignment_scope_hash(task)
     raw_surfaces = (
@@ -1902,6 +2006,7 @@ async def _run_main_agent_single_fast_path(
             "status": "main_agent_evidence_checklist",
             "task_count": 0,
             "evidence_surfaces": evidence_surfaces,
+            "task_packets": [],
             "feasibility_estimate": dict(feasibility_estimate),
         },
         "gate": {
@@ -2013,6 +2118,11 @@ async def _plan_orchestrated_chat(
                 if isinstance(context.get("_research_decision"), Mapping)
                 else {}
             ).get("required_dimensions"),
+            feasibility_estimate=(
+                context.get("_feasibility_estimate")
+                if isinstance(context.get("_feasibility_estimate"), Mapping)
+                else None
+            ),
         )
     finally:
         budget.commit(reservation, response.get("usage") if response else {})
@@ -2053,8 +2163,14 @@ def _forward_public_event(
 
 
 def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> str:
-    required = "、".join(
-        str(item) for item in assignment.get("required_dimensions") or []
+    named_dimensions = list(
+        assignment.get("named_dimensions")
+        or assignment.get("required_dimensions")
+        or []
+    )
+    required = "、".join(str(item) for item in named_dimensions)
+    sources = "、".join(
+        str(item) for item in assignment.get("source_requirements") or []
     )
     allowed = "、".join(
         str(item)
@@ -2064,14 +2180,15 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
     guide_instruction = (
         f"分析框架：guide_type={guide_type}。首个工具调用必须是 "
         f'load_analysis_guide({{"guide":"{guide_type}"}})；读取全文后，summary 按框架中'
-        "实际适用的维度分节组织，并把采用的框架要点写入对应分节。\n"
+        "与点名维度直接相关的部分组织，不得把任务扩成全框架默认取数。\n"
         if guide_type
         else ""
     )
     result_contract = (
-        "只完成本分项，不写总报告，不提问，不创建任务。先调用工具核验；数据为空或通道不可用时，"
+        "只完成任务包点名维度，不写总报告，不提问，不创建任务，不补做未点名框架模块。"
+        "先调用点名来源核验；数据为空或通道不可用时，"
         "按研究模式证据降级阶梯换源，再决定是事实、推断还是缺口。最终仅输出一个 JSON 对象，不加 markdown 围栏："
-        '{"schema_version":1,"coverage":{"covered_dimensions":["必须覆盖中的原文维度"],'
+        '{"schema_version":1,"coverage":{"covered_dimensions":["点名维度中的原文维度"],'
         '"missing_dimensions":["尚未覆盖的原文维度"]},'
         '"summary":"可直接用于报告的中文简报",'
         '"claims":[{"dimension":"所支撑的原文维度","kind":"research_finding",'
@@ -2080,7 +2197,7 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
         '"reasoning_chain":["证据或公开规律","推导步骤","结论"],"confidence":"low|medium|high",'
         '"as_of":"知识或样本截止时间","would_change_if":"会改变判断的新证据"}],'
         '"gaps":[{"dimension":"未覆盖的原文维度","description":"最小证据缺口"}]}。'
-        "coverage 只能填『必须覆盖』中逐字一致的维度；每个 covered dimension 至少有一条同 dimension 的 claim 支撑。"
+        "coverage 只能填『点名维度』中逐字一致的维度；每个 covered dimension 至少有一条同 dimension 的 claim 支撑。"
         "claims 列出 3-6 条关键发现；优先写能回答问题的数字、日期、节奏或方向，写清口径。"
         "用户问历史次数、日期与节奏时，在可靠知识范围内给出样本区间、分子/分母、日期清单和平均间隔，"
         "不得只写『经常』『不罕见』或宽泛区间；记不清的日期明确不列，不得编造。"
@@ -2090,7 +2207,11 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
     runtime_assignment = (
         f"分项名称：{assignment.get('public_label')}\n"
         f"研究目标：{assignment.get('objective')}\n"
-        f"必须覆盖：{required}\n"
+        f"点名维度：{required}\n"
+        f"点名来源：{sources or '按允许工具选择最小充分来源'}\n"
+        f"空结果换源：{bool(assignment.get('require_source_fallback', True))}\n"
+        f"双源要求：{bool(assignment.get('require_dual_source'))}\n"
+        f"派发原因：{assignment.get('delegation_reason') or 'parallelism'}\n"
         f"允许的只读工具：{allowed}\n"
         f"{guide_instruction}"
     )
@@ -2118,10 +2239,7 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
             or "先用获准工具核验；空数据按研究证据降级阶梯换源。",
             "scope": [
                 f"分项：{assignment.get('public_label') or '分项研究'}",
-                *(
-                    f"必须覆盖：{item}"
-                    for item in assignment.get("required_dimensions") or []
-                ),
+                *(f"点名维度：{item}" for item in named_dimensions),
             ],
             "prohibited": (
                 "禁止越出本分项、使用未授权工具、编造数字、暴露内部编号/工作区/证据路径。"
@@ -2129,17 +2247,20 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
             "timeliness": "行情、资金、公告和历史样本均写明 as_of 或样本截止时间。",
             "trust_baseline": "本轮工具证据可作为 research_finding；公开知识只能作为带边界 inference。",
             "checkpoints": [
-                "读取分析框架（若指定 guide_type）并确认必须覆盖维度。",
-                "逐维度调用只读工具取证，记录日期、口径与来源工具。",
+                "读取分析框架（若指定 guide_type）并确认点名维度边界。",
+                "仅对点名维度调用点名只读来源取证，记录日期、口径与来源工具。",
                 "检查每个 covered dimension 至少有一条同维度 claim。",
                 "把未覆盖维度转为 gaps，最后校验 JSON 可解析。",
             ],
             "report_structure": "严格使用下方不可覆盖运行契约中的单个 JSON 对象结构。",
             "completion_criteria": [
-                f"覆盖维度：{item}"
-                for item in assignment.get("required_dimensions") or []
+                f"覆盖点名维度：{item}" for item in named_dimensions
             ],
-            "exception_handling": "工具为空或通道不可用时先换获准来源；仍失败则写入 gaps，不反向推断。",
+            "exception_handling": (
+                "工具为空或通道不可用时更换任务包允许的来源；仍失败则写入 gaps，不反向推断。"
+                if assignment.get("require_source_fallback", True)
+                else "点名来源不可用时直接写入 gaps，不扩展到未点名来源。"
+            ),
             "token_budget": (
                 f"输入 {child_budget.get('input_tokens') or '由父代理控制'}；"
                 f"输出 {child_budget.get('output_tokens') or '由父代理控制'} tokens。"
@@ -2197,14 +2318,30 @@ def _child_result_contract(
     material, facts, declared_gaps, _ = _child_material_contract(
         answer, result.tool_calls
     )
-    has_material = bool(material and facts)
-    required = list(assignment.get("required_dimensions") or [])
+    required = list(
+        assignment.get("named_dimensions")
+        or assignment.get("required_dimensions")
+        or []
+    )
     payload = _extract_json_object(answer)
     declared_coverage = (
         payload.get("coverage")
         if isinstance(payload, Mapping) and isinstance(payload.get("coverage"), Mapping)
         else None
     )
+    if isinstance(declared_coverage, Mapping):
+        required_set = set(required)
+        scoped_facts = [
+            item for item in facts if str(item.get("dimension") or "") in required_set
+        ]
+        if len(scoped_facts) != len(facts):
+            material = "\n".join(
+                f"- {item['statement']}"
+                for item in scoped_facts
+                if item.get("statement")
+            )
+        facts = scoped_facts
+    has_material = bool(material and facts)
     fact_dimensions = {
         str(item.get("dimension"))
         for item in facts
@@ -2232,9 +2369,12 @@ def _child_result_contract(
         errors.append({"message": _public_text(result.error)[:300]})
     return {
         "schema_version": 1,
+        "packet_type": str(assignment.get("packet_type") or ""),
         "subtask_id": str(assignment.get("subtask_id") or ""),
         "scope_hash": str(assignment.get("scope_hash") or ""),
         "objective": str(assignment.get("objective") or ""),
+        "named_dimensions": required,
+        "source_requirements": list(assignment.get("source_requirements") or []),
         "public_label": str(assignment.get("public_label") or "分项研究"),
         "status": status,
         "guide_type": _analysis_guide_type(assignment.get("guide_type")),
@@ -2631,7 +2771,11 @@ def _build_chat_followup_assignments(
             + "。仅围绕这些缺口补充证据；优先更换数据源、时间区间或检索词，"
             "并寻找反向证据，不重复上一轮已经充分覆盖的材料。"
         )[:500]
+        task["packet_type"] = "named_research_packet"
+        task["packet_version"] = 1
+        task["named_dimensions"] = list(dimensions)
         task["required_dimensions"] = list(dimensions)
+        task["delegation_reason"] = "gap_followup"
         task["target_gap_ids"] = [
             f"chat-gap-{wave_no - 1}-{index}-{position}"
             for position, _ in enumerate(dimensions, 1)
@@ -3837,6 +3981,25 @@ async def run_orchestrated_chat(
             "status": "success",
             "task_count": initial_task_count,
             "evidence_surfaces": list(plan.get("evidence_surfaces") or []),
+            "task_packets": [
+                {
+                    key: assignment.get(key)
+                    for key in (
+                        "packet_type",
+                        "packet_version",
+                        "subtask_id",
+                        "objective",
+                        "named_dimensions",
+                        "source_requirements",
+                        "guide_type",
+                        "require_source_fallback",
+                        "require_dual_source",
+                        "delegation_reason",
+                        "scope_hash",
+                    )
+                }
+                for assignment in all_assignments[:initial_task_count]
+            ],
             "feasibility_estimate": feasibility_estimate,
         },
         "gate": {
