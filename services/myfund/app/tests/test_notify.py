@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import email as email_lib
 import json
 import os
@@ -14,7 +15,7 @@ import unittest
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -74,6 +75,7 @@ from app.notify import (  # noqa: E402
     feishu_authorize_url,
     feishu_oauth_state,
     feishu_webhook_sign,
+    notification_retry_loop,
     parse_feishu_oauth_state,
     pick_notify_channel,
     process_notification_outbox,
@@ -1414,6 +1416,69 @@ class NotifyDecisionTests(unittest.TestCase):
         self.assertEqual(result["reason"], "retry_scheduled")
         self.assertEqual(calls, ["dingtalk"])
         self.assertEqual([item["platform"] for item in result["sent"]], ["dingtalk"])
+
+    def test_delivery_uses_automation_notification_snapshot(self):
+        from types import SimpleNamespace
+
+        self._add("dingtalk", DINGTALK_CONFIG)
+        self._create_email(
+            config={**EMAIL_CONFIG, "recipients": ["a@example.com"]}
+        )
+        calls = []
+        mock = MagicMock()
+
+        def _send(channel, _binding, _message):
+            calls.append(channel.platform)
+            return SendResult(ok=channel.platform == "email", error="down")
+
+        mock.send.side_effect = _send
+        runtime_config = SimpleNamespace(
+            notify={
+                "max_attempts": 6,
+                "backoff_seconds": 45,
+                "cross_channel_fallback": True,
+                "retry_poll_interval_sec": 27,
+            }
+        )
+        with (
+            patch("app.automation_config.get_automation_config", return_value=runtime_config),
+            patch.object(ADAPTER_REGISTRY, "get", return_value=mock),
+        ):
+            result = send_notification(
+                self._uid(),
+                "alert",
+                {"title": "T"},
+                task_notify_channel="dingtalk",
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(calls, ["dingtalk", "email"])
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT max_attempts, backoff_seconds FROM notification_outbox "
+                "ORDER BY id"
+            ).fetchall()
+        self.assertEqual([row["max_attempts"] for row in rows], [6, 6])
+        self.assertEqual([row["backoff_seconds"] for row in rows], [45, 45])
+
+    def test_retry_worker_uses_configured_poll_interval(self):
+        async def run_once():
+            with (
+                patch("app.notify.process_notification_outbox", return_value={}),
+                patch(
+                    "app.notify._notification_delivery_policy",
+                    return_value={"retry_poll_interval_sec": 27},
+                ),
+                patch(
+                    "app.notify.asyncio.sleep",
+                    new=AsyncMock(side_effect=asyncio.CancelledError),
+                ) as sleep,
+            ):
+                with self.assertRaises(asyncio.CancelledError):
+                    await notification_retry_loop()
+                sleep.assert_awaited_once_with(27.0)
+
+        asyncio.run(run_once())
 
     def test_outbox_retries_same_delivery_and_honors_idempotency(self):
         self._create_email(config={**EMAIL_CONFIG, "recipients": ["a@example.com"]})

@@ -468,6 +468,13 @@ class AutomationAdminApiTests(unittest.TestCase):
         payload["quality_to_outcome"] = False
         payload["news_request_stale_days"] = 1
         payload["wave_profile"]["focused"]["max_waves"] = 4
+        payload["validation_contract"]["child_result_limits"]["facts"] = 96
+        payload["notify"] = {
+            "max_attempts": 6,
+            "backoff_seconds": 90,
+            "cross_channel_fallback": True,
+            "retry_poll_interval_sec": 25,
+        }
         saved = self.client.put(
             "/api/admin/automation-config",
             headers=self.admin_headers,
@@ -482,6 +489,13 @@ class AutomationAdminApiTests(unittest.TestCase):
         self.assertEqual(
             saved.json()["config"]["wave_profile"]["focused"]["max_waves"], 4
         )
+        self.assertEqual(
+            saved.json()["config"]["validation_contract"]["child_result_limits"]["facts"],
+            96,
+        )
+        self.assertEqual(saved.json()["config"]["notify"]["max_attempts"], 6)
+        self.assertEqual(saved.json()["config"]["notify"]["backoff_seconds"], 90)
+        self.assertTrue(saved.json()["config"]["notify"]["cross_channel_fallback"])
         self.assertEqual(saved.json()["config"]["cache_discount_percent"], 50)
         self.assertEqual(saved.json()["config"]["compress_threshold_chars"], 80_000)
         self.assertEqual(
@@ -507,6 +521,15 @@ class AutomationAdminApiTests(unittest.TestCase):
             json=payload,
         )
         self.assertEqual(invalid.status_code, 422)
+
+        payload["cache_discount_percent"] = 50
+        payload["notify"]["retry_poll_interval_sec"] = 4
+        invalid_notify = self.client.put(
+            "/api/admin/automation-config",
+            headers=self.admin_headers,
+            json=payload,
+        )
+        self.assertEqual(invalid_notify.status_code, 422)
 
     def test_stats_slice_historical_date_and_reject_invalid(self):
         invalid = self.client.get(

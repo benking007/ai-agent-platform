@@ -128,6 +128,7 @@ const NAV_ITEMS = [
   { to: '/templates', labelKey: 'nav.templates', icon: <IconLibrary />, adminOnly: true, section: 'admin' },
   { to: '/admin/automations', labelKey: 'nav.automationAdmin', icon: <IconClock />, adminOnly: true, section: 'admin' },
   { to: '/admin/harness', labelKey: 'nav.harnessConfig', icon: <IconCpu />, adminOnly: true, section: 'admin' },
+  { to: '/admin/settings', labelKey: 'nav.adminSettings', icon: <IconCpu />, adminOnly: true, section: 'admin' },
   { to: '/admin/models', labelKey: 'nav.models', icon: <IconCpu />, adminOnly: true, section: 'admin' },
   { to: '/admin/agents-files', labelKey: 'nav.agentsFiles', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/hard-rules', labelKey: 'nav.hardRules', icon: <IconFileText />, adminOnly: true, section: 'admin' },

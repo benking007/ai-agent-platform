@@ -43,6 +43,10 @@ from .automation_policy import (
 from .llm import LLMError, chat_completion
 from .model_routing import resolve_model_route
 from .orchestration_core import billable_input_tokens, strip_unparsed_tool_call_xml
+from .validation_contracts import (
+    validate_validation_contract,
+    validation_contract_defaults,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -694,6 +698,29 @@ def _automation_context_limits(context: dict | None) -> tuple[int, int]:
         return COMPRESS_CHAR_LIMIT, CONTEXT_INPUT_LIMIT
     input_limit = max(1, min(budget, max(1, hard - reserve)))
     return min(compress, input_limit), input_limit
+
+
+def _automation_child_result_limits(context: dict | None) -> dict[str, int]:
+    """Resolve ChildResult limits from the immutable automation run snapshot."""
+
+    raw_config = (context or {}).get("_automation_config")
+    raw_contract = (
+        raw_config.get("validation_contract")
+        if isinstance(raw_config, dict)
+        else None
+    )
+    try:
+        contract = validate_validation_contract(raw_contract)
+    except ValueError:
+        logger.warning(
+            "automation child validation contract invalid; using safe defaults",
+            exc_info=True,
+        )
+        contract = validation_contract_defaults()
+    return {
+        key: int(value)
+        for key, value in contract["child_result_limits"].items()
+    }
 
 
 def _child_token_budget_state(
@@ -2461,16 +2488,17 @@ async def run_agent(
     def _child_partial_answer(reason: str, final_content: str = "") -> str:
         assignment = (context or {}).get("_automation_assignment")
         assignment = assignment if isinstance(assignment, dict) else {}
+        result_limits = _automation_child_result_limits(context)
         required = [
             str(item)
             for item in assignment.get("required_dimensions") or ["task_result"]
             if str(item)
-        ][:32]
+        ][: result_limits["required_dimensions"]]
         targets = [
             str(item)
             for item in assignment.get("target_gap_ids") or ["runtime:max_iter"]
             if str(item)
-        ][:16]
+        ][: result_limits["target_gap_ids"]]
         if not required:
             required = ["task_result"]
         if not targets:
@@ -2489,7 +2517,7 @@ async def run_agent(
             summary += "；已调用：" + ", ".join(dict.fromkeys(tool_names))[:240]
         if material:
             summary += "；材料摘要：" + " | ".join(material)
-        summary = summary[:1000]
+        summary = summary[: result_limits["summary_chars"]]
         as_of = time.strftime("%Y-%m-%d", time.gmtime())
         facts = [
             {
@@ -2505,7 +2533,9 @@ async def run_agent(
                 "evidence_path": str(item.get("path") or ""),
                 "evidence_locator": "",
             }
-            for index, item in enumerate(material_evidence[-8:], 1)
+            for index, item in enumerate(
+                material_evidence[-min(8, result_limits["facts"]) :], 1
+            )
             if str(item.get("path") or "").strip()
         ]
         if not facts and checkpoint_path:
@@ -2547,7 +2577,7 @@ async def run_agent(
                         "attempted_request_hashes": [],
                     }
                     for index, dimension in enumerate(required)
-                ],
+                ][: result_limits["gaps"]],
                 "errors": [
                     {
                         "code": "MAX_ITER_INCOMPLETE",

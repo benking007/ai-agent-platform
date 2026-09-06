@@ -41,6 +41,71 @@ def _wave_profile_defaults() -> dict[str, dict[str, int]]:
     }
 
 
+def notification_config_defaults() -> dict[str, Any]:
+    """Return the production-compatible notification delivery policy."""
+
+    return {
+        "max_attempts": 3,
+        "backoff_seconds": 30.0,
+        "cross_channel_fallback": False,
+        "retry_poll_interval_sec": 15.0,
+    }
+
+
+def validate_notification_config(value: Any) -> dict[str, Any]:
+    """Merge and validate a partial notification policy against safe defaults."""
+
+    defaults = notification_config_defaults()
+    if value is None:
+        return defaults
+    if not isinstance(value, Mapping):
+        raise ValueError("notify 必须是对象")
+    unknown = sorted(set(value) - set(defaults))
+    if unknown:
+        raise ValueError(f"notify 未知字段: {', '.join(unknown)}")
+
+    if "max_attempts" in value:
+        raw_attempts = value["max_attempts"]
+        if isinstance(raw_attempts, bool):
+            raise ValueError("notify.max_attempts 必须是整数")
+        try:
+            parsed_attempts = float(raw_attempts)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("notify.max_attempts 必须是整数") from exc
+        if not math.isfinite(parsed_attempts) or not parsed_attempts.is_integer():
+            raise ValueError("notify.max_attempts 必须是整数")
+        attempts = int(parsed_attempts)
+        if attempts < 1 or attempts > 10:
+            raise ValueError("notify.max_attempts 必须在 1..10 之间")
+        defaults["max_attempts"] = attempts
+
+    for name, minimum, maximum in (
+        ("backoff_seconds", 0.0, 3600.0),
+        ("retry_poll_interval_sec", 5.0, 300.0),
+    ):
+        if name not in value:
+            continue
+        raw_number = value[name]
+        if isinstance(raw_number, bool):
+            raise ValueError(f"notify.{name} 必须是数字")
+        try:
+            number = float(raw_number)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"notify.{name} 必须是数字") from exc
+        if not math.isfinite(number) or number < minimum or number > maximum:
+            raise ValueError(
+                f"notify.{name} 必须在 {minimum:g}..{maximum:g} 之间"
+            )
+        defaults[name] = number
+
+    if "cross_channel_fallback" in value:
+        enabled = value["cross_channel_fallback"]
+        if not isinstance(enabled, bool):
+            raise ValueError("notify.cross_channel_fallback 必须是布尔值")
+        defaults["cross_channel_fallback"] = enabled
+    return defaults
+
+
 CORE_PARAMETER_FIELDS = frozenset(
     {
         "stall_similarity",
@@ -60,6 +125,7 @@ CORE_PARAMETER_FIELDS = frozenset(
         "wave_profile",
         "news_request_stale_days",
         "validation_contract",
+        "notify",
     }
 )
 
@@ -109,6 +175,7 @@ class AutomationEngineConfig:
     default_model_alias: str | None
     tool_groups: dict[str, bool]
     validation_contract: dict[str, Any]
+    notify: dict[str, Any]
 
     @classmethod
     def defaults(cls) -> "AutomationEngineConfig":
@@ -156,6 +223,7 @@ class AutomationEngineConfig:
             default_model_alias=None,
             tool_groups=_tool_group_defaults(),
             validation_contract=validation_contract_defaults(),
+            notify=notification_config_defaults(),
         )
 
     @classmethod
@@ -298,6 +366,9 @@ class AutomationEngineConfig:
             values["validation_contract"] = validate_validation_contract(
                 raw.get("validation_contract")
             )
+
+        if "notify" in raw:
+            values["notify"] = validate_notification_config(raw.get("notify"))
 
         hard_limit = int(values["context_hard_limit_chars"])
         reserve = int(values["context_output_reserve_chars"])

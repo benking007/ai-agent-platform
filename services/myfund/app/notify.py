@@ -102,6 +102,27 @@ _QR_NODE_SCRIPT = (
     "process.stdout.write(await QRCode.toDataURL(t));"
 )
 
+
+def _notification_delivery_policy() -> Dict[str, Any]:
+    """Read the cached automation-config snapshot, with legacy-safe fallback."""
+
+    from .automation_config import (
+        get_automation_config,
+        notification_config_defaults,
+        validate_notification_config,
+    )
+
+    defaults = notification_config_defaults()
+    try:
+        configured = get_automation_config().notify
+        return validate_notification_config(configured)
+    except Exception:  # noqa: BLE001 - notifications must survive config outages
+        logger.warning(
+            "automation notification config unavailable; using safe defaults",
+            exc_info=True,
+        )
+        return defaults
+
 # ---------------------------------------------------------------------------
 # Domain
 # ---------------------------------------------------------------------------
@@ -1753,16 +1774,21 @@ def send_notification(
     sent: List[Dict[str, Any]] = []
     reason = ""
     targeted = channel_id is not None
+    notify_policy = _notification_delivery_policy()
     fallback_enabled = (
-        config.NOTIFY_CROSS_CHANNEL_FALLBACK
+        bool(notify_policy["cross_channel_fallback"])
         if allow_cross_channel_fallback is None
         else bool(allow_cross_channel_fallback)
     )
-    attempts = max_attempts if max_attempts is not None else config.NOTIFY_MAX_ATTEMPTS
+    attempts = (
+        max_attempts
+        if max_attempts is not None
+        else int(notify_policy["max_attempts"])
+    )
     backoff = (
         backoff_seconds
         if backoff_seconds is not None
-        else config.NOTIFY_RETRY_BACKOFF_SEC
+        else float(notify_policy["backoff_seconds"])
     )
     idempotency_base = str(idempotency_key or uuid.uuid4().hex)
     with get_conn() as conn:
@@ -1924,7 +1950,8 @@ async def notification_retry_loop() -> None:
             raise
         except Exception:  # noqa: BLE001 - one worker tick must not stop retries
             logger.warning("notification retry tick failed", exc_info=True)
-        await asyncio.sleep(config.NOTIFY_RETRY_WORKER_INTERVAL_SEC)
+        policy = _notification_delivery_policy()
+        await asyncio.sleep(float(policy["retry_poll_interval_sec"]))
 
 
 # ---------------------------------------------------------------------------

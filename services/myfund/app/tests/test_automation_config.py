@@ -175,6 +175,65 @@ class AutomationConfigTests(unittest.TestCase):
                 )
             )
 
+    def test_notification_defaults_override_and_validation(self):
+        defaults = AutomationEngineConfig.defaults().notify
+        self.assertEqual(
+            defaults,
+            {
+                "max_attempts": 3,
+                "backoff_seconds": 30.0,
+                "cross_channel_fallback": False,
+                "retry_poll_interval_sec": 15.0,
+            },
+        )
+        resolved = AutomationEngineConfig.from_payload(
+            self._payload(
+                notify={
+                    "max_attempts": 7,
+                    "backoff_seconds": 45,
+                    "cross_channel_fallback": True,
+                    "retry_poll_interval_sec": 20,
+                }
+            )
+        ).notify
+        self.assertEqual(resolved["max_attempts"], 7)
+        self.assertEqual(resolved["backoff_seconds"], 45)
+        self.assertTrue(resolved["cross_channel_fallback"])
+        self.assertEqual(resolved["retry_poll_interval_sec"], 20)
+        for notify in (
+            {"max_attempts": 0},
+            {"max_attempts": 1.5},
+            {"backoff_seconds": 3601},
+            {"cross_channel_fallback": 1},
+            {"retry_poll_interval_sec": 4},
+        ):
+            with self.subTest(notify=notify), self.assertRaisesRegex(
+                ValueError, "notify"
+            ):
+                AutomationEngineConfig.from_payload(self._payload(notify=notify))
+
+    def test_legacy_snapshot_missing_nested_settings_warns_and_uses_defaults(self):
+        payload = self._payload()
+        payload.pop("validation_contract")
+        payload.pop("notify")
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO automation_config "
+                "(id, payload, updated_by, updated_at) VALUES (1, ?, 9, ?)",
+                (json.dumps(payload), "2026-09-06 12:00:00"),
+            )
+        invalidate_automation_config_cache()
+
+        with self.assertLogs("app.automation_config", level="WARNING") as captured:
+            document = get_automation_config_document(force=True)
+
+        self.assertEqual(document.source, "db")
+        self.assertEqual(document.config.validation_contract["child_result_limits"]["facts"], 128)
+        self.assertEqual(document.config.notify["max_attempts"], 3)
+        warning = "\n".join(captured.output)
+        self.assertIn("validation_contract", warning)
+        self.assertIn("notify", warning)
+
     def test_config_read_failure_logs_and_uses_production_aligned_defaults(self):
         invalidate_automation_config_cache()
         with (

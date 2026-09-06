@@ -9,7 +9,7 @@ import re
 from datetime import date as date_type
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -61,6 +61,73 @@ class WaveProfileBody(BaseModel):
     comprehensive: WaveProfileItem
 
 
+class ChildResultLimitsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    facts: int = Field(ge=1, le=100_000)
+    calculations: int = Field(ge=1, le=100_000)
+    gaps: int = Field(ge=1, le=100_000)
+    errors: int = Field(ge=1, le=100_000)
+    target_gap_ids: int = Field(ge=1, le=100_000)
+    required_dimensions: int = Field(ge=1, le=100_000)
+    summary_chars: int = Field(ge=1, le=100_000)
+
+
+class NumericToleranceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    absolute: float = Field(ge=0, le=1_000_000_000)
+    relative: float = Field(ge=0, le=1_000_000_000)
+
+
+class MetricUnitToleranceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    evidence: NumericToleranceBody | None = None
+    conflict: NumericToleranceBody | None = None
+
+
+class NumericTolerancesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    evidence: NumericToleranceBody
+    conflict: NumericToleranceBody
+    by_metric_unit: dict[str, MetricUnitToleranceBody]
+
+
+class ReportQualityBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dimension_limit: int = Field(ge=1, le=4_096)
+    keyword_coverage_threshold: float = Field(ge=0, le=1)
+
+
+class ArtifactValidationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    report_min_chars_without_heading: int = Field(ge=1, le=100_000)
+    analysis_min_chars: int = Field(ge=1, le=100_000)
+
+
+class ValidationContractBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1]
+    child_result_limits: ChildResultLimitsBody
+    numeric_tolerances: NumericTolerancesBody
+    report_quality: ReportQualityBody
+    artifact_validation: ArtifactValidationBody
+
+
+class NotificationConfigBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_attempts: int = Field(ge=1, le=10)
+    backoff_seconds: float = Field(ge=0, le=3600)
+    cross_channel_fallback: StrictBool
+    retry_poll_interval_sec: float = Field(ge=5, le=300)
+
+
 class AutomationConfigBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -100,7 +167,8 @@ class AutomationConfigBody(BaseModel):
     news_request_stale_days: int = Field(ge=0, le=30)
     default_model_alias: str | None = Field(default=None, max_length=64)
     tool_groups: dict[str, StrictBool]
-    validation_contract: dict[str, Any]
+    validation_contract: ValidationContractBody
+    notify: NotificationConfigBody
 
 
 def automation_config_response(document) -> dict[str, Any]:
@@ -133,7 +201,7 @@ def put_admin_automation_config(
     body: AutomationConfigBody,
     admin: dict = Depends(get_admin_user),
 ):
-    payload = body.model_dump()
+    payload = body.model_dump(exclude_none=True)
     alias = str(payload.get("default_model_alias") or "").strip()
     payload["default_model_alias"] = alias or None
     if alias:

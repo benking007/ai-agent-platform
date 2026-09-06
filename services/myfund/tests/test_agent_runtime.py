@@ -33,6 +33,7 @@ from app.agent_runtime import (  # noqa: E402
     TOOL_REQUEST,
     TRUNCATED,
     AgentEvent,
+    _automation_child_result_limits,
     _classify_termination,
     _emit,
     _emit_todo_step,
@@ -143,6 +144,27 @@ class TestEventKinds(unittest.TestCase):
 
 
 class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
+    def test_child_result_limits_use_automation_snapshot(self):
+        limits = _automation_child_result_limits(
+            {
+                "_automation_config": {
+                    "validation_contract": {
+                        "child_result_limits": {
+                            "facts": 2,
+                            "target_gap_ids": 3,
+                            "required_dimensions": 4,
+                            "summary_chars": 80,
+                        }
+                    }
+                }
+            }
+        )
+        self.assertEqual(limits["facts"], 2)
+        self.assertEqual(limits["target_gap_ids"], 3)
+        self.assertEqual(limits["required_dimensions"], 4)
+        self.assertEqual(limits["summary_chars"], 80)
+        self.assertEqual(limits["calculations"], 64)
+
     def test_default_chat_excludes_write_tools_but_explicit_list_authorizes(self):
         default_names = {
             item["function"]["name"]
