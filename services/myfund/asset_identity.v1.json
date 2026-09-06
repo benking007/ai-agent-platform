@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "registry_version": "2026-09-07",
+  "trim_characters": " \\t\\r\\n,;:，；：'\"`()[]{}<>《》【】（）",
+  "input_extractors": [
+    "(?<![A-Za-z0-9])(?P<symbol>(?:SH|SZ|BJ|HK|US)?[0-9]{1,6}(?:\\.(?:SH|SZ|BJ|HK|OF|CSI|SI))?)(?![A-Za-z0-9])",
+    "(?<![A-Za-z0-9])(?P<symbol>(?:NASDAQ:|NYSE:|AMEX:|US:|\\$)[A-Za-z][A-Za-z0-9.-]{0,14})(?![A-Za-z0-9])"
+  ],
+  "market_aliases": {
+    "A": "CN", "CN": "CN", "ASHARE": "CN", "CN-A": "CN", "O": "CN", "OF": "CN",
+    "HK": "HK", "HKG": "HK", "US": "US", "USA": "US"
+  },
+  "off_exchange_market_aliases": ["O", "OF"],
+  "exchange_aliases": {
+    "SH": "XSHG", "SSE": "XSHG", "XSHG": "XSHG",
+    "SZ": "XSHE", "SZSE": "XSHE", "XSHE": "XSHE",
+    "BJ": "BSE", "BSE": "BSE",
+    "HK": "HKEX", "HKEX": "HKEX", "XHKG": "HKEX",
+    "OF": "OF", "NASDAQ": "NASDAQ", "NYSE": "NYSE", "AMEX": "AMEX",
+    "CSI": "CSI", "SI": "SI"
+  },
+  "exchange_markets": {
+    "XSHG": "CN", "XSHE": "CN", "BSE": "CN", "OF": "CN", "CSI": "CN", "SI": "CN",
+    "HKEX": "HK", "NASDAQ": "US", "NYSE": "US", "AMEX": "US"
+  },
+  "asset_kind_aliases": {
+    "STOCK": "equity", "EQUITY": "equity", "HK": "equity", "US": "equity",
+    "FUND": "fund", "ETF": "etf", "LOF": "etf", "INDEX": "index"
+  },
+  "market_labels": {
+    "CN": "A股", "HK": "港股", "US": "美股", "XSHG": "A股·上交所",
+    "XSHE": "A股·深交所", "BSE": "A股·北交所", "HKEX": "港股·港交所",
+    "OF": "场外基金", "CSI": "中证指数", "SI": "申万指数"
+  },
+  "rules": [
+    {"id":"index_csi_explicit","tier":"explicit","priority":400,"pattern":"^(?P<code>[0-9]{6})\\.CSI$","market":"CN","exchange":"CSI","asset_kind":"index","listing_type":"on_exchange"},
+    {"id":"index_si_explicit","tier":"explicit","priority":400,"pattern":"^(?P<code>[0-9]{6})\\.SI$","market":"CN","exchange":"SI","asset_kind":"index","listing_type":"on_exchange"},
+    {"id":"index_sh_explicit","tier":"explicit","priority":390,"pattern":"^(?:SH(?P<prefix_code>000[0-9]{3})|(?P<suffix_code>000[0-9]{3})\\.SH)$","code_groups":["prefix_code","suffix_code"],"market":"CN","exchange":"XSHG","asset_kind":"index","listing_type":"on_exchange"},
+    {"id":"index_sz_explicit","tier":"explicit","priority":390,"pattern":"^(?:SZ(?P<prefix_code>399[0-9]{3})|(?P<suffix_code>399[0-9]{3})\\.SZ)$","code_groups":["prefix_code","suffix_code"],"market":"CN","exchange":"XSHE","asset_kind":"index","listing_type":"on_exchange"},
+    {"id":"fund_of_explicit","tier":"explicit","priority":380,"pattern":"^(?P<code>[0-9]{6})\\.OF$","market":"CN","exchange":"OF","asset_kind":"fund","listing_type":"off_exchange"},
+    {"id":"hk_equity_explicit","tier":"explicit","priority":370,"pattern":"^(?:HK(?P<prefix_code>[0-9]{1,5})|(?P<suffix_code>[0-9]{1,5})\\.HK)$","code_groups":["prefix_code","suffix_code"],"code_width":5,"market":"HK","exchange":"HKEX","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"us_nasdaq_explicit","tier":"explicit","priority":380,"pattern":"^NASDAQ:(?P<code>[A-Za-z][A-Za-z0-9.-]{0,14})$","code_case":"upper","market":"US","exchange":"NASDAQ","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"us_nyse_explicit","tier":"explicit","priority":380,"pattern":"^NYSE:(?P<code>[A-Za-z][A-Za-z0-9.-]{0,14})$","code_case":"upper","market":"US","exchange":"NYSE","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"us_amex_explicit","tier":"explicit","priority":380,"pattern":"^AMEX:(?P<code>[A-Za-z][A-Za-z0-9.-]{0,14})$","code_case":"upper","market":"US","exchange":"AMEX","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"us_equity_explicit","tier":"explicit","priority":370,"pattern":"^(?:\\$|US:|US)(?P<code>[A-Za-z][A-Za-z0-9.-]{0,14})$","code_case":"upper","market":"US","exchange":"NASDAQ","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"etf_sh5_explicit","tier":"explicit","priority":360,"pattern":"^(?:SH(?P<prefix_code>5[0-9]{5})|(?P<suffix_code>5[0-9]{5})\\.SH)$","code_groups":["prefix_code","suffix_code"],"market":"CN","exchange":"XSHG","asset_kind":"etf","listing_type":"on_exchange"},
+    {"id":"etf_sz1_explicit","tier":"explicit","priority":360,"pattern":"^(?:SZ(?P<prefix_code>1[0-9]{5})|(?P<suffix_code>1[0-9]{5})\\.SZ)$","code_groups":["prefix_code","suffix_code"],"market":"CN","exchange":"XSHE","asset_kind":"etf","listing_type":"on_exchange"},
+    {"id":"equity_sh_explicit","tier":"explicit","priority":350,"pattern":"^(?:SH(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SH)$","code_groups":["prefix_code","suffix_code"],"market":"CN","exchange":"XSHG","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"equity_sz_explicit","tier":"explicit","priority":350,"pattern":"^(?:SZ(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SZ)$","code_groups":["prefix_code","suffix_code"],"market":"CN","exchange":"XSHE","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"equity_bj_explicit","tier":"explicit","priority":350,"pattern":"^(?:BJ(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.BJ)$","code_groups":["prefix_code","suffix_code"],"market":"CN","exchange":"BSE","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"listed_fund_sh_explicit","tier":"explicit","priority":340,"pattern":"^(?:SH(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SH)$","code_groups":["prefix_code","suffix_code"],"market":"CN","exchange":"XSHG","asset_kind":"etf","listing_type":"on_exchange"},
+    {"id":"listed_fund_sz_explicit","tier":"explicit","priority":340,"pattern":"^(?:SZ(?P<prefix_code>[0-9]{6})|(?P<suffix_code>[0-9]{6})\\.SZ)$","code_groups":["prefix_code","suffix_code"],"market":"CN","exchange":"XSHE","asset_kind":"etf","listing_type":"on_exchange"},
+
+    {"id":"us_equity_bare","tier":"fallback","priority":200,"pattern":"^(?P<code>[A-Za-z][A-Za-z0-9.-]{0,14})$","code_case":"upper","market":"US","exchange":"NASDAQ","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"hk_equity_bare","tier":"fallback","priority":190,"pattern":"^(?P<code>[0-9]{5})$","code_width":5,"market":"HK","exchange":"HKEX","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"index_sz_bare","tier":"fallback","priority":185,"pattern":"^(?P<code>399[0-9]{3})$","market":"CN","exchange":"XSHE","asset_kind":"index","listing_type":"on_exchange"},
+    {"id":"index_sh_declared","tier":"fallback","priority":185,"auto_detect":false,"pattern":"^(?P<code>000[0-9]{3})$","market":"CN","exchange":"XSHG","asset_kind":"index","listing_type":"on_exchange"},
+    {"id":"index_sz_declared","tier":"fallback","priority":185,"auto_detect":false,"pattern":"^(?P<code>15[0-9]{4})$","market":"CN","exchange":"XSHE","asset_kind":"index","listing_type":"on_exchange"},
+    {"id":"etf_sh_bare","tier":"fallback","priority":180,"pattern":"^(?P<code>5[0-9]{5})$","market":"CN","exchange":"XSHG","asset_kind":"etf","listing_type":"on_exchange"},
+    {"id":"etf_sz_bare","tier":"fallback","priority":180,"pattern":"^(?P<code>1[0-9]{5})$","market":"CN","exchange":"XSHE","asset_kind":"etf","listing_type":"on_exchange"},
+    {"id":"equity_sh_bare","tier":"fallback","priority":170,"pattern":"^(?P<code>[569][0-9]{5})$","market":"CN","exchange":"XSHG","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"equity_bj_bare","tier":"fallback","priority":170,"pattern":"^(?P<code>[48][0-9]{5})$","market":"CN","exchange":"BSE","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"equity_sh_declared","tier":"fallback","priority":175,"auto_detect":false,"requires_hint":["exchange"],"pattern":"^(?P<code>[0-9]{1,6})$","code_width":6,"market":"CN","exchange":"XSHG","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"equity_sz_declared","tier":"fallback","priority":175,"auto_detect":false,"requires_hint":["exchange"],"pattern":"^(?P<code>[0-9]{1,6})$","code_width":6,"market":"CN","exchange":"XSHE","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"equity_bj_declared","tier":"fallback","priority":175,"auto_detect":false,"requires_hint":["exchange"],"pattern":"^(?P<code>[0-9]{1,6})$","code_width":6,"market":"CN","exchange":"BSE","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"equity_sz_bare","tier":"fallback","priority":160,"pattern":"^(?P<code>[0-9]{6})$","market":"CN","exchange":"XSHE","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"equity_cn_declared_short","tier":"fallback","priority":150,"pattern":"^(?P<code>[0-9]{1,6})$","code_width":6,"market":"CN","exchange":"XSHE","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"hk_equity_declared_short","tier":"fallback","priority":150,"pattern":"^(?P<code>[0-9]{1,5})$","code_width":5,"market":"HK","exchange":"HKEX","asset_kind":"equity","listing_type":"on_exchange"},
+    {"id":"listed_fund_sh_bare","tier":"fallback","priority":140,"pattern":"^(?P<code>[56][0-9]{5})$","market":"CN","exchange":"XSHG","asset_kind":"etf","listing_type":"on_exchange"},
+    {"id":"listed_fund_sh_declared","tier":"fallback","priority":145,"auto_detect":false,"requires_hint":["exchange"],"pattern":"^(?P<code>[0-9]{6})$","market":"CN","exchange":"XSHG","asset_kind":"etf","listing_type":"on_exchange"},
+    {"id":"listed_fund_sz_declared","tier":"fallback","priority":145,"auto_detect":false,"requires_hint":["exchange"],"pattern":"^(?P<code>[0-9]{6})$","market":"CN","exchange":"XSHE","asset_kind":"etf","listing_type":"on_exchange"},
+    {"id":"off_exchange_fund_bare","tier":"fallback","priority":130,"pattern":"^(?P<code>[0-9]{6})$","market":"CN","exchange":"OF","asset_kind":"fund","listing_type":"off_exchange"}
+  ],
+  "provider_formats": [
+    {"priority":300,"when":{"exchange":"XSHG"},"outputs":{"realtime":"sh{code}","ts_code":"{code}.SH"}},
+    {"priority":300,"when":{"exchange":"XSHE"},"outputs":{"realtime":"sz{code}","ts_code":"{code}.SZ"}},
+    {"priority":300,"when":{"exchange":"BSE"},"outputs":{"realtime":"bj{code}","ts_code":"{code}.BJ"}},
+    {"priority":300,"when":{"exchange":"HKEX"},"outputs":{"realtime":"hk{code}","ts_code":"{code}.HK"},"search_path":"/api/v1/tushare/hk/basic"},
+    {"priority":300,"when":{"market":"US"},"outputs":{"realtime":"us{code}","ts_code":"{code}"},"search_path":"/api/v1/tushare/us/basic"},
+    {"priority":290,"when":{"exchange":"OF"},"outputs":{"ts_code":"{code}.OF","legacy_realtime":"sz{code}"},"search_path":"/api/v1/tushare/fund/basic"},
+    {"priority":280,"when":{"asset_kind":"etf"},"search_path":"/api/v1/tushare/fund/basic"},
+    {"priority":270,"when":{"asset_kind":"index"},"search_path":"/api/v1/tushare/index/basic"},
+    {"priority":260,"when":{"asset_kind":"equity","market":"CN"},"search_path":"/api/v1/tushare/stock/basic"}
+  ]
+}

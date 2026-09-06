@@ -2,13 +2,13 @@
 """自选分组 / 条目 / 本地搜索 / 行情缓存。"""
 from __future__ import annotations
 
-import re
 import sqlite3
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from .asset_identity import get_asset_identity_resolver
 from .auth import get_current_user
 from .background_tasks import spawn_background_task
 from .db import get_conn
@@ -121,26 +121,27 @@ def _get_owned_group(conn, user_id: int, group_id: int):
     return row
 
 
-def _catalog_lookup(conn, symbol: str, type_: str | None = None):
-    raw = (symbol or "").strip()
-    if not raw:
-        return None
-    body = re.sub(r"^(sh|sz|bj|hk|us)", "", raw, flags=re.I)
-    body = body.split(".")[0]
-    candidates = {raw, raw.upper(), raw.lower(), body, body.upper(), body.lower()}
-    if body.isdigit() and type_ == "hk":
-        candidates.add(body.zfill(5))
+def _catalog_matches(conn, symbol: str, type_: str | None = None) -> list:
+    candidates = get_asset_identity_resolver().lookup_tokens(symbol)
+    if not candidates:
+        return []
     params = list(candidates)
     sql = (
         f"SELECT id, code, name, type, market, exchange FROM security_catalog "
-        f"WHERE lower(code) IN ({','.join('?' * len(params))})"
+        f"WHERE lower(code) IN ({','.join('?' for _ in params)})"
     )
     args: list = [c.lower() for c in params]
     if type_:
         sql += " AND type = ?"
         args.append(type_)
-    sql += " LIMIT 1"
-    return conn.execute(sql, args).fetchone()
+    sql += " ORDER BY id"
+    return list(conn.execute(sql, args).fetchall())
+
+
+def _catalog_lookup(conn, symbol: str, type_: str | None = None):
+    """Compatibility helper for tests and older internal callers."""
+    rows = _catalog_matches(conn, symbol, type_)
+    return rows[0] if rows else None
 
 
 @router.get("/groups")
@@ -375,17 +376,42 @@ def add_watchlist(body: WatchlistIn, user: dict = Depends(get_current_user)):
     if body.type not in _ITEM_TYPES:
         raise HTTPException(status_code=400, detail="type 仅支持 stock|hk|us|fund")
     name = (body.name or "").strip()
-    market = body.market
-    exchange = body.exchange
+    resolver = get_asset_identity_resolver()
     with get_conn() as conn:
-        cat = _catalog_lookup(conn, symbol, body.type)
-        if cat is None and body.type != "fund":
-            cat = _catalog_lookup(conn, symbol, None)
-        if cat is not None:
-            name = cat["name"] or name
-            exchange = cat["exchange"] or exchange
-            if not market:
-                market = cat["market"]
+        catalog_rows = _catalog_matches(conn, symbol, body.type)
+        if not catalog_rows and body.type != "fund":
+            catalog_rows = _catalog_matches(conn, symbol, None)
+        declared_market = body.market
+        if not declared_market and body.type in {"hk", "us"}:
+            declared_market = body.type.upper()
+        asset_kind = "fund" if body.type == "fund" else "equity"
+        resolution = resolver.resolve(
+            symbol,
+            market=declared_market,
+            exchange=body.exchange,
+            asset_kind=asset_kind,
+            records=(dict(row) for row in catalog_rows),
+        )
+        if not resolution.resolved:
+            if resolution.ambiguous:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "message": "标的身份存在歧义或与声明冲突",
+                        "ambiguous": True,
+                        "reason": resolution.reason,
+                        "candidates": [
+                            candidate.as_dict() for candidate in resolution.candidates
+                        ],
+                    },
+                )
+            raise HTTPException(status_code=400, detail="symbol 无法识别")
+        identity = resolution.identity
+        assert identity is not None
+        symbol = identity.normalized_code
+        market = identity.market
+        exchange = identity.exchange
+        name = identity.name or name
         if group_id := body.group_id:
             _get_owned_group(conn, user["id"], group_id)
         else:

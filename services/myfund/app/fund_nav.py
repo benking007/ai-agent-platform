@@ -10,6 +10,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .auth import get_current_user
 from .background_tasks import spawn_background_task
 from .db import get_conn
@@ -17,7 +18,6 @@ from .fund_estimate import (
     DISCLAIMER,
     FundDataClient,
     _num,
-    bare_code,
     compute_nav_change,
     empty_estimate,
     estimate,
@@ -44,6 +44,25 @@ _DEFAULT_PERIODS = ("3m", "6m", "12m")
 # 当日净值快照：请求时穿透 iFund，进程内约 60s 缓存，避免 3s 轮询打爆上游。
 NAV_LIVE_TTL_SECONDS = 60
 _NAV_LIVE_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def _fund_code(code: str) -> str:
+    identity = resolve_asset_identity(code, asset_kind="fund")
+    return identity.normalized_code
+
+
+def _is_off_exchange_fund_item(item: dict) -> bool:
+    resolver = get_asset_identity_resolver()
+    identity = resolver.resolve(
+        item.get("symbol") or "",
+        market=item.get("market"),
+        exchange=item.get("exchange"),
+        asset_kind="fund",
+        listing_type=resolver.listing_type_for_exchange(
+            item.get("exchange"), default="off_exchange"
+        ),
+    )
+    return identity.resolved and identity.listing_type == "off_exchange"
 
 
 def clear_nav_live_cache() -> None:
@@ -101,7 +120,7 @@ async def fetch_live_nav_snapshot(
     now: float | None = None,
 ) -> dict | None:
     """当日快照：命中 60s 内存缓存则直接返回；否则穿透 iFund。永不抛异常。"""
-    raw = bare_code(code)
+    raw = _fund_code(code)
     if not raw:
         return None
     ts = time.monotonic() if now is None else now
@@ -129,7 +148,7 @@ async def fetch_live_nav_snapshots(codes: list[str]) -> dict[str, dict]:
     uniq: list[str] = []
     seen: set[str] = set()
     for c in codes:
-        raw = bare_code(c)
+        raw = _fund_code(c)
         if raw and raw not in seen:
             seen.add(raw)
             uniq.append(raw)
@@ -150,13 +169,6 @@ async def fetch_live_nav_snapshots(codes: list[str]) -> dict[str, dict]:
         if snap:
             out[code] = snap
     return out
-
-
-# 场内 ETF 以 type='fund' + exchange=SH/SZ 等入库，只属于自选股 tab。
-# exchange 空 / OF / 其他视为场外基金，保留在自选基金列表与净值刷新路径。
-OTC_FUND_EXCHANGE_SQL = (
-    "AND COALESCE(exchange, '') NOT IN ('SH', 'SZ', 'XSHG', 'XSHE', 'SSE', 'SZSE')"
-)
 
 
 def _est_payload(est: dict | None, *, compact: bool = True) -> dict | None:
@@ -288,29 +300,28 @@ async def list_watchlist_funds(
         else:
             _get_owned_group(conn, user["id"], group_id)
         items = conn.execute(
-            f"""
+            """
             SELECT id, symbol, name, type, market, exchange, group_id
             FROM watchlist_item
             WHERE user_id = ? AND group_id = ? AND type = 'fund'
-            {OTC_FUND_EXCHANGE_SQL}
             ORDER BY id
             """,
             (user["id"], group_id),
         ).fetchall()
-        rows = [dict(r) for r in items]
+        rows = [dict(r) for r in items if _is_off_exchange_fund_item(dict(r))]
 
     payload = []
     need_refresh = False
     latest = None
     refresh_src = []
-    codes = [bare_code(r["symbol"]) for r in rows]
+    codes = [_fund_code(r["symbol"]) for r in rows]
     nav_map = read_nav_cache_many(codes)
     est_map = read_estimate_cache_many(codes)
     live_map = await fetch_live_nav_snapshots(codes)
     # 区间收益直读 iFund fund_details（蛋卷口径，唯一事实源）——2026-09-01 起废弃 fund_nav_return 缓存表
     ret_map = await fetch_fund_returns_many(codes)
     for r in rows:
-        code = bare_code(r["symbol"])
+        code = _fund_code(r["symbol"])
         cached_nav = nav_map.get(code)
         live = live_map.get(code)
         snap = live or cached_nav or {}
@@ -360,7 +371,7 @@ async def list_watchlist_funds(
 
 @router.get("/watchlist/funds/{code}/estimate")
 async def get_fund_estimate(code: str, user: dict = Depends(get_current_user)):
-    raw = bare_code(code)
+    raw = _fund_code(code)
     if not raw:
         raise HTTPException(status_code=400, detail="code 不能为空")
     cached = read_estimate_cache(raw)
@@ -460,7 +471,7 @@ async def get_fund_returns(
     as_of: Optional[str] = Query(default=None),
     user: dict = Depends(get_current_user),
 ):
-    raw = bare_code(code)
+    raw = _fund_code(code)
     if not raw:
         raise HTTPException(status_code=400, detail="code 不能为空")
     nav_type = (nav_type or "fq").strip().lower()

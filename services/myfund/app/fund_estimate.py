@@ -14,6 +14,7 @@ from typing import Any, Iterable
 from urllib.parse import quote
 
 from . import config
+from .asset_identity import resolve_asset_identity
 from .db import get_conn
 from .proxy import _client
 from .quotes import now_iso, parse_ts
@@ -241,56 +242,26 @@ def _as_frac(pct: float | None) -> float:
 
 
 def bare_code(code: str) -> str:
-    raw = (code or "").strip()
-    body = re.sub(r"^(sh|sz|bj|hk|us)", "", raw, flags=re.I)
-    body = body.split(".")[0]
-    digits = "".join(ch for ch in body if ch.isdigit())
-    return digits.zfill(6) if digits else body
+    identity = resolve_asset_identity(code)
+    return identity.normalized_code or (code or "").strip()
 
 
 def to_of_code(code: str) -> str:
-    raw = (code or "").strip()
-    if "." in raw:
-        return raw.upper()
-    digits = bare_code(raw)
-    if len(digits) == 6 and digits[0] in "56":
-        return f"{digits}.SH"
-    if len(digits) == 6 and digits[0] == "1":
-        return f"{digits}.SZ"
-    return f"{digits}.OF"
+    identity = resolve_asset_identity(code, asset_kind="fund")
+    return identity.output("ts_code")
 
 
 def to_stock_symbol(asset_code: str) -> str | None:
-    digits = "".join(ch for ch in (asset_code or "") if ch.isdigit())
-    if len(digits) == 6:
-        if digits[0] in "569":
-            return f"sh{digits}"
-        if digits[0] in "48":
-            return f"bj{digits}"
-        return f"sz{digits}"
-    if len(digits) == 5:
-        return f"hk{digits}"
-    return None
+    identity = resolve_asset_identity(asset_code, asset_kind="equity")
+    return identity.output("realtime") or None
 
 
 def to_etf_qq_symbol(etf_code: str) -> str | None:
     """场内 ETF → 腾讯 qt 前缀：5 开头沪市 sh，1 开头深市 sz。"""
-    raw = (etf_code or "").strip().lower()
-    if raw.startswith(("sh", "sz")):
-        digits = "".join(ch for ch in raw[2:] if ch.isdigit())
-        prefix = raw[:2]
-    else:
-        digits = "".join(ch for ch in raw if ch.isdigit())
-        prefix = ""
-    if len(digits) != 6:
-        return None
-    if digits[0] == "5":
-        return f"sh{digits}"
-    if digits[0] == "1":
-        return f"sz{digits}"
-    if prefix in ("sh", "sz"):
-        return f"{prefix}{digits}"
-    return None
+    identity = resolve_asset_identity(
+        etf_code, asset_kind="etf", listing_type="on_exchange"
+    )
+    return identity.output("realtime") or None
 
 
 def _lower(text: str | None) -> str:

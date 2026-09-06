@@ -249,8 +249,8 @@ class WatchlistGroupTests(unittest.TestCase):
         self.assertEqual(res.status_code, 201, res.text)
         item = res.json()
         self.assertEqual(item["name"], "")
-        self.assertIsNone(item["market"])
-        self.assertIsNone(item["exchange"])
+        self.assertEqual(item["market"], "CN")
+        self.assertEqual(item["exchange"], "OF")
         with get_conn() as conn:
             self.assertIsNone(_catalog_lookup(conn, "009999", "fund"))
 
@@ -310,7 +310,7 @@ class WatchlistGroupTests(unittest.TestCase):
                 "name": "占位",
                 "type": "stock",
                 "market": "CN",
-                "exchange": "XSHE",
+                "exchange": "XSHG",
                 "group_id": gid,
             },
             headers=self.headers,
@@ -333,6 +333,25 @@ class WatchlistGroupTests(unittest.TestCase):
             headers=self.headers,
         )
         self.assertEqual(dup.status_code, 409)
+
+    def test_add_item_rejects_catalog_declaration_conflict(self):
+        _seed_catalog("688981", "中芯国际", "stock", "CN", "XSHG")
+        res = self.client.post(
+            "/api/watchlist",
+            json={
+                "symbol": "688981",
+                "name": "",
+                "type": "stock",
+                "market": "CN",
+                "exchange": "XSHE",
+                "group_id": self._default_id(),
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(res.status_code, 409, res.text)
+        detail = res.json()["detail"]
+        self.assertTrue(detail["ambiguous"])
+        self.assertEqual(detail["reason"], "declaration_conflict")
 
     def test_quotes_stale_triggers_async_refresh(self):
         gid = self._default_id()

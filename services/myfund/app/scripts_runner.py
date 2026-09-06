@@ -29,6 +29,7 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import config
+from .asset_identity import resolve_asset_identity
 from .artifacts import write_artifact  # 兼容旧测试/外部 patch；统一管线不再调用
 from .automation_feedback import combine_feedback_context, load_task_feedback_context
 from .automation_prompt_context import (
@@ -848,85 +849,27 @@ def _param_symbols(params: dict) -> list:
 
 
 def _guess_quote_market(symbol: str, market: Optional[str]) -> str:
-    """优先用 market 参数，否则按代码形态猜 A / HK / US。"""
-    raw = (market or "").strip().upper()
-    alias = {
-        "HK": "HK",
-        "HKG": "HK",
-        "US": "US",
-        "USA": "US",
-        "A": "A",
-        "CN": "A",
-        "ASHARE": "A",
-        "CN-A": "A",
-    }
-    if raw in alias:
-        return alias[raw]
-    s = (symbol or "").strip()
-    low = s.lower()
-    guessed = "A"
-    if low.startswith("hk") or low.endswith(".hk"):
-        guessed = "HK"
-    elif low.startswith("us") and len(low) > 2:
-        guessed = "US"
-    else:
-        body = s.split(".", 1)[0]
-        letters = "".join(ch for ch in body if ch.isalpha())
-        digits = "".join(ch for ch in body if ch.isdigit())
-        if letters and not digits:
-            guessed = "US"
-        elif len(digits) in (4, 5) and not letters:
-            guessed = "HK"
-    return guessed
+    """Resolve the legacy A / HK / US market labels through the shared rules."""
+    identity = resolve_asset_identity(symbol, market=market, asset_kind="equity")
+    return {"CN": "A", "HK": "HK", "US": "US"}.get(identity.market or "", "A")
 
 
 def _a_share_qt_code(body: str) -> str:
-    """6 位 A 股数字码 → sh/sz/bj 前缀。"""
-    digits = "".join(ch for ch in body if ch.isdigit())
-    if len(digits) >= 6:
-        digits = digits[-6:]
-    elif digits:
-        digits = digits.zfill(6)
-    else:
-        return ""
-    if digits[0] in "569":
-        return f"sh{digits}"
-    if digits[0] in "48":
-        return f"bj{digits}"
-    return f"sz{digits}"
+    """A-share Tencent identifier, retained as a compatibility wrapper."""
+    identity = resolve_asset_identity(body, market="CN", asset_kind="equity")
+    return identity.output("realtime")
 
 
 def _prefixed_qt_code(symbol: str) -> str:
-    """已带 sh/sz/bj/hk/us 前缀则规范化后返回，否则空串。"""
-    s = (symbol or "").strip()
-    low = s.lower()
-    if low.startswith(("sh", "sz", "bj")):
-        return low
-    if low.startswith("hk"):
-        digits = "".join(ch for ch in low[2:] if ch.isdigit())
-        return f"hk{digits.zfill(5)}" if digits else low
-    if low.startswith("us") and len(s) > 2:
-        return "us" + s[2:]
-    return ""
+    """Normalize an explicitly qualified Tencent identifier."""
+    identity = resolve_asset_identity(symbol, asset_kind="equity")
+    return identity.output("realtime") if identity.reason == "explicit" else ""
 
 
 def _tencent_qt_code(symbol: str, market: Optional[str]) -> str:
     """腾讯 qt 前缀：A 股 sh/sz（北交 bj）、港股 hk、美股 us。"""
-    s = (symbol or "").strip()
-    if not s:
-        return ""
-    prefixed = _prefixed_qt_code(s)
-    if prefixed:
-        return prefixed
-    mkt = _guess_quote_market(s, market)
-    body = s.split(".", 1)[0]
-    if mkt == "HK":
-        digits = "".join(ch for ch in body if ch.isdigit())
-        return f"hk{digits.zfill(5)}" if digits else ""
-    if mkt == "US":
-        ticker = body[2:] if body.lower().startswith("us") else body
-        return f"us{ticker}"
-    return _a_share_qt_code(body)
+    identity = resolve_asset_identity(symbol, market=market, asset_kind="equity")
+    return identity.output("realtime")
 
 
 def _parse_tencent_qt_body(text: str, code_to_symbol: dict) -> dict:

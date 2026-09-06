@@ -980,6 +980,7 @@ class ApiStaleTests(unittest.TestCase):
                 "name": "易方达消费行业",
                 "type": "fund",
                 "market": "CN",
+                "exchange": "OF",
                 "group_id": gid,
             },
             headers=self.headers,

@@ -38,10 +38,26 @@ from app.quotes import (  # noqa: E402
     fetch_52w,
     is_52w_eligible,
     is_otc_fund,
+    to_quote_symbol,
 )
 
 
 class EligibilityTests(unittest.TestCase):
+    def test_quote_symbol_compatibility_uses_identity_resolver(self):
+        cases = {
+            ("600519", "stock", None, None): "sh600519",
+            ("000001", "stock", None, None): "sz000001",
+            ("430047", "stock", None, None): "bj430047",
+            ("00700", "hk", None, None): "hk00700",
+            ("AAPL", "us", None, None): "usAAPL",
+            ("588200", "fund", None, None): "sh588200",
+            ("159915", "fund", None, None): "sz159915",
+            ("005827.OF", "fund", None, None): "sz005827",
+        }
+        for args, expected in cases.items():
+            with self.subTest(args=args):
+                self.assertEqual(to_quote_symbol(*args), expected)
+
     def test_stock_hk_us_always_eligible(self):
         self.assertTrue(is_52w_eligible("stock", "CN", "600519"))
         self.assertTrue(is_52w_eligible("hk", "HK", "00700"))
@@ -56,6 +72,7 @@ class EligibilityTests(unittest.TestCase):
         self.assertFalse(is_52w_eligible("fund", None, "005827.of"))
         self.assertFalse(is_otc_fund("588200"))
         self.assertTrue(is_otc_fund("005827.OF"))
+        self.assertTrue(is_otc_fund("005827"))
 
     def test_fund_without_symbol_not_eligible(self):
         self.assertFalse(is_52w_eligible("fund", None))
@@ -121,6 +138,13 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await fetch_52w("588200", "fund"), (None, None))
         self.assertEqual(empty.await_count, 2)
         self.assertTrue(any("skip cache" in line for line in logs.output))
+
+    async def test_equivalent_symbols_share_normalized_cache_key(self):
+        fetch = AsyncMock(return_value=(2.0, 1.0))
+        with patch("app.quotes._fetch_52w_uncached", new=fetch):
+            self.assertEqual(await fetch_52w("588200.SH", "fund"), (2.0, 1.0))
+            self.assertEqual(await fetch_52w("588200", "fund"), (2.0, 1.0))
+        fetch.assert_awaited_once_with("588200", "fund")
 
 
 class RefreshTransactionBoundaryTests(unittest.IsolatedAsyncioTestCase):

@@ -5,12 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-import re
 import time
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable
 
+from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .db import get_conn
 from .proxy import _proxy_get
 
@@ -56,32 +56,20 @@ def to_quote_symbol(
 ) -> str:
     """watchlist symbol → 腾讯 / realtime quotes 前缀（sh/sz/bj/hk/us）。"""
     s = (symbol or "").strip()
-    low = s.lower()
-    if low.startswith(("sh", "sz", "bj", "hk")):
-        return low
-    if low.startswith("us") and re.fullmatch(r"us[a-zA-Z0-9.\-]+", low):
-        return "us" + s[2:]
-    body = re.sub(r"^(sh|sz|bj|hk|us)", "", s, flags=re.I)
-    body = body.split(".")[0]
-    mkt = (market or "").upper()
-    ex = (exchange or "").upper()
-    if type_ == "hk" or mkt == "HK" or ex == "HKEX":
-        digits = "".join(ch for ch in body if ch.isdigit()).zfill(5)
-        return f"hk{digits}"
-    if type_ == "us" or mkt == "US":
-        return f"us{body}"
-    digits = "".join(ch for ch in body if ch.isdigit())
-    if type_ == "fund" and len(digits) == 6:
-        if ex == "XSHG" or digits[0] in "56":
-            return f"sh{digits}"
-        return f"sz{digits}"
-    if ex == "XSHG" or (len(digits) == 6 and digits[0] in "569"):
-        return f"sh{digits}"
-    if ex == "BJ" or (len(digits) == 6 and digits[0] in "48"):
-        return f"bj{digits}"
-    if len(digits) == 6:
-        return f"sz{digits}"
-    return s
+    item_type = (type_ or "stock").strip().lower()
+    declared_market = market
+    if not declared_market and item_type in {"hk", "us"}:
+        declared_market = item_type.upper()
+    asset_kind = "fund" if item_type == "fund" else "equity"
+    identity = resolve_asset_identity(
+        s,
+        market=declared_market,
+        exchange=exchange,
+        asset_kind=asset_kind,
+    )
+    # ``legacy_realtime`` preserves the old watchlist behavior for a bare OTC
+    # code; those rows are excluded from 52w below but may still share a quote tab.
+    return identity.output("realtime") or identity.output("legacy_realtime") or s
 
 
 def quote_kind(type_: str, market: str | None = None) -> str:
@@ -98,8 +86,9 @@ def quote_kind(type_: str, market: str | None = None) -> str:
 
 
 def is_otc_fund(symbol: str | None) -> bool:
-    """场外基金：symbol 带 .OF（大小写不敏感）。"""
-    return ".of" in (symbol or "").lower()
+    """Use the shared identity rules to distinguish OTC from listed funds."""
+    identity = resolve_asset_identity(symbol or "", asset_kind="fund")
+    return identity.resolved and identity.listing_type == "off_exchange"
 
 
 def is_52w_eligible(type_: str, market: str | None = None, symbol: str | None = None) -> bool:
@@ -180,13 +169,32 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
 
 
 def _etf_ts_codes(symbol: str) -> list[str]:
-    """场内 ETF → Tushare ts_code 候选（按交易所前缀试 SH/SZ）。"""
-    digits = "".join(ch for ch in (symbol or "") if ch.isdigit())
-    if len(digits) != 6:
+    """Listed ETF → primary and alternate Tushare identifiers."""
+    resolver = get_asset_identity_resolver()
+    primary = resolver.resolve(
+        symbol, asset_kind="etf", listing_type="on_exchange"
+    )
+    if not primary.resolved:
         return []
-    primary = "SH" if digits[0] in "569" else "SZ"
-    secondary = "SZ" if primary == "SH" else "SH"
-    return [f"{digits}.{primary}", f"{digits}.{secondary}"]
+    codes = [primary.output("ts_code")]
+    alternate_exchange = "XSHE" if primary.exchange == "XSHG" else "XSHG"
+    alternate_record = {
+        "code": primary.normalized_code,
+        "market": "CN",
+        "exchange": alternate_exchange,
+        "asset_kind": "etf",
+        "listing_type": "on_exchange",
+    }
+    alternate = resolver.resolve(
+        primary.normalized_code,
+        exchange=alternate_exchange,
+        asset_kind="etf",
+        listing_type="on_exchange",
+        records=[alternate_record],
+    )
+    if alternate.resolved:
+        codes.append(alternate.output("ts_code"))
+    return [code for code in dict.fromkeys(codes) if code]
 
 
 def _extrema_hl(rows: list) -> tuple[float | None, float | None]:
@@ -244,7 +252,16 @@ async def fetch_52w(symbol: str, kind: str = "stock", *, rate_limit: bool = Fals
     1 小时 TTL 缓存复用（52w 是日线级数据，盘中不变），避免 3s 实时刷新反复打上游。
     rate_limit=True 时仅在缓存 miss（真正拉上游）前限速，命中缓存不 sleep（3s 轮询下不拖慢刷新）。
     """
-    cache_key = f"{kind}:{symbol}"
+    market_hint = {"hk": "HK", "us": "US"}.get(kind)
+    asset_kind = "fund" if kind == "fund" else "equity"
+    identity = resolve_asset_identity(
+        symbol, market=market_hint, asset_kind=asset_kind
+    )
+    normalized_symbol = identity.normalized_code or (symbol or "").strip()
+    resolved_kind = kind
+    if kind == "stock" and identity.market in {"HK", "US"}:
+        resolved_kind = identity.market.lower()
+    cache_key = f"{resolved_kind}:{normalized_symbol}"
     now = time.monotonic()
     async with _52W_LOCK:
         hit = _52W_CACHE.get(cache_key)
@@ -253,12 +270,12 @@ async def fetch_52w(symbol: str, kind: str = "stock", *, rate_limit: bool = Fals
             return hit[1], hit[2]
     if rate_limit:
         await asyncio.sleep(_KLINE_GAP)
-    hi, lo = await _fetch_52w_uncached(symbol, kind)
+    hi, lo = await _fetch_52w_uncached(normalized_symbol, resolved_kind)
     if hi is None or lo is None:
         logger.warning(
             "52w result empty; skip cache symbol=%s kind=%s high=%r low=%r",
-            symbol,
-            kind,
+            normalized_symbol,
+            resolved_kind,
             hi,
             lo,
         )
@@ -276,7 +293,8 @@ async def _fetch_52w_uncached(symbol: str, kind: str) -> tuple[float | None, flo
     start = end - timedelta(days=400)
     if kind == "us":
         try:
-            body = re.sub(r"^(sh|sz|bj|hk|us)", "", (symbol or "").strip(), flags=re.I)
+            identity = resolve_asset_identity(symbol, market="US", asset_kind="equity")
+            body = identity.normalized_code or (symbol or "").strip()
             data = await _proxy_get(
                 "/api/v1/web/history",
                 {"symbol": body, "market": "US", "days": 365},

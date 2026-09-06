@@ -29,7 +29,9 @@ import httpx
 from fastapi import HTTPException
 
 from . import config
-from .asset_registry import get_asset_registry, resolve_asset_reference
+from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
+from .asset_registry import get_asset_registry
+from .db import get_conn
 from .fin_data_catalog import (
     catalog_runtime_metadata as _fin_data_catalog_runtime_metadata,
 )
@@ -553,50 +555,43 @@ async def _fin_text(
 # ---------------------------------------------------------------------------
 
 def _digits6(raw: str) -> str:
-    reference = resolve_asset_reference(raw, asset_type="stock", market="CN")
-    return reference.code if reference is not None else ""
+    identity = resolve_asset_identity(raw, asset_kind="equity", market="CN")
+    return identity.normalized_code
 
 
 def _a_ts_code(raw: str) -> str:
-    reference = resolve_asset_reference(raw, asset_type="stock", market="CN")
-    return reference.output("ts_code") if reference is not None else ""
+    identity = resolve_asset_identity(raw, asset_kind="equity", market="CN")
+    return identity.output("ts_code")
 
 
 def _a_rt(raw: str) -> str:
-    reference = resolve_asset_reference(raw, asset_type="stock", market="CN")
-    return reference.output("realtime") if reference is not None else ""
+    identity = resolve_asset_identity(raw, asset_kind="equity", market="CN")
+    return identity.output("realtime")
 
 
 def _hk_digits(raw: str) -> str:
-    reference = resolve_asset_reference(raw, asset_type="stock", market="HK")
-    return reference.code if reference is not None else ""
+    identity = resolve_asset_identity(raw, asset_kind="equity", market="HK")
+    return identity.normalized_code
 
 
 def _hk_rt(raw: str) -> str:
-    reference = resolve_asset_reference(raw, asset_type="stock", market="HK")
-    return reference.output("realtime") if reference is not None else ""
+    identity = resolve_asset_identity(raw, asset_kind="equity", market="HK")
+    return identity.output("realtime")
 
 
 def _hk_ts(raw: str) -> str:
-    reference = resolve_asset_reference(raw, asset_type="stock", market="HK")
-    return reference.output("ts_code") if reference is not None else ""
+    identity = resolve_asset_identity(raw, asset_kind="equity", market="HK")
+    return identity.output("ts_code")
 
 
 def _us_rt(raw: str) -> str:
-    reference = resolve_asset_reference(raw, asset_type="stock", market="US")
-    return reference.output("realtime") if reference is not None else ""
+    identity = resolve_asset_identity(raw, asset_kind="equity", market="US")
+    return identity.output("realtime")
 
 
 def _index_rt(raw: str) -> str:
-    s = (raw or "").strip().lower()
-    if s.startswith(("sh", "sz", "bj")):
-        return s
-    digits = "".join(ch for ch in s if ch.isdigit())
-    if not digits:
-        return s
-    if digits.startswith("399") or digits.startswith("15"):
-        return f"sz{digits}"
-    return f"sh{digits}"
+    identity = resolve_asset_identity(raw, asset_kind="index")
+    return identity.output("realtime")
 
 
 def _ymd_window(days: int = 40) -> tuple[str, str]:
@@ -1488,8 +1483,8 @@ async def _h_corporate_events(args: dict) -> str:
 
 
 def _fund_ts(raw: str) -> str:
-    reference = resolve_asset_reference(raw, asset_type="fund")
-    return reference.output("ts_code") if reference is not None else ""
+    identity = resolve_asset_identity(raw, asset_kind="fund")
+    return identity.output("ts_code")
 
 
 async def _h_fund_nav(args: dict) -> str:
@@ -1637,6 +1632,47 @@ async def _h_macro_pmi(args: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _identity_catalog_records(query: str) -> list[dict[str, Any]]:
+    """Read matching local catalog rows without coupling the resolver to the DB."""
+    tokens = get_asset_identity_resolver().lookup_tokens(query)
+    if not tokens:
+        return []
+    placeholders = ",".join("?" for _ in tokens)
+    try:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT code, name, type, market, exchange FROM security_catalog "
+                f"WHERE lower(code) IN ({placeholders})",
+                tuple(token.lower() for token in tokens),
+            ).fetchall()
+    except Exception as exc:  # noqa: BLE001 - catalog is an optional resolution layer
+        logger.info("asset identity catalog lookup skipped for %s: %s", query, exc)
+        return []
+    return [dict(row) for row in rows]
+
+
+def _search_items(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict):
+        rows = payload.get("items")
+        if not isinstance(rows, list) and isinstance(payload.get("data"), dict):
+            rows = payload["data"].get("items")
+    else:
+        rows = None
+    return [dict(row) for row in (rows or []) if isinstance(row, dict)]
+
+
+def _tag_search_item(row: dict[str, Any], identity) -> dict[str, Any]:
+    tagged = dict(row)
+    tagged["market"] = identity.market
+    tagged["exchange"] = identity.exchange
+    tagged["asset_kind"] = identity.asset_kind
+    tagged["listing_type"] = identity.listing_type
+    tagged["market_label"] = identity.market_label
+    return tagged
+
+
 async def _h_stock_search(args: dict) -> str:
     q = _str(args, "q") or _str(args, "name") or _str(args, "symbol")
     if not q:
@@ -1644,18 +1680,74 @@ async def _h_stock_search(args: dict) -> str:
     limit_raw = _int(args, "limit", 8, 1, 30)
     if isinstance(limit_raw, str):
         return limit_raw
-    reference = resolve_asset_reference(q)
-    if reference is not None and reference.search_path:
-        path = reference.search_path
-        return await _fin_text(
-            path,
-            {"ts_code": reference.output("ts_code", reference.canonical), "limit": 1},
-            extra={"source": path, "q": q},
+    resolver = get_asset_identity_resolver()
+    catalog_records = _identity_catalog_records(q)
+    resolution = resolver.resolve(q, records=catalog_records)
+    candidates = resolver.expand_candidates(q, records=catalog_records)
+    searchable = [candidate for candidate in candidates if candidate.search_path]
+
+    # Unrecognized text remains a name search.  Existing A-share name lookup is
+    # retained, while returned rows now carry the same canonical market labels.
+    if not searchable:
+        path = "/api/v1/tushare/stock/basic"
+        try:
+            data = await _fin_get(path, {"name": q, "limit": limit_raw})
+        except Exception as exc:  # noqa: BLE001
+            return _err(f"查询失败: {exc}")
+        rows = []
+        for row in _search_items(data):
+            row_resolution = resolver.resolve(
+                str(row.get("ts_code") or row.get("symbol") or row.get("code") or ""),
+                records=[row],
+            )
+            identity = row_resolution.identity
+            rows.append(_tag_search_item(row, identity) if identity else row)
+        return compact_json(
+            {"source": path, "q": q, "ambiguous": False, "items": rows},
+            max_rows=limit_raw,
         )
-    return await _fin_text(
-        "/api/v1/tushare/stock/basic",
-        {"name": q, "limit": limit_raw},
-        extra={"source": "/api/v1/tushare/stock/basic", "q": q},
+
+    items: list[dict[str, Any]] = []
+    routes: list[dict[str, Any]] = []
+    seen_routes: set[tuple[str, str, str]] = set()
+    errors: list[str] = []
+    for identity in searchable:
+        ts_code = identity.output("ts_code", identity.normalized_code)
+        fund_market = "O" if identity.listing_type == "off_exchange" else "E"
+        route_key = (identity.search_path or "", ts_code, fund_market)
+        if route_key in seen_routes:
+            continue
+        seen_routes.add(route_key)
+        params: dict[str, Any] = {"ts_code": ts_code, "limit": 1}
+        if identity.asset_kind in {"fund", "etf"}:
+            params["market"] = fund_market
+        try:
+            data = await _fin_get(identity.search_path or "", params)
+        except Exception as exc:  # noqa: BLE001 - one market must not hide the others
+            errors.append(f"{identity.market_label}: {exc}")
+            continue
+        rows = _search_items(data)
+        items.extend(_tag_search_item(row, identity) for row in rows)
+        routes.append(
+            {
+                "source": identity.search_path,
+                "market_label": identity.market_label,
+                "ts_code": ts_code,
+            }
+        )
+        if len(items) >= limit_raw:
+            break
+    if not items and errors:
+        return _err("查询失败: " + "; ".join(errors))
+    return compact_json(
+        {
+            "source": "asset_identity_search",
+            "q": q,
+            "ambiguous": resolution.ambiguous,
+            "candidates": [candidate.as_dict() for candidate in resolution.candidates],
+            "routes": routes,
+            "items": items,
+        },
         max_rows=limit_raw,
     )
 
@@ -1674,7 +1766,7 @@ async def _h_stock_dossier(args: dict) -> str:
 
 async def _h_hk_ggt(args: dict) -> str:
     ts_code = _str(args, "ts_code")
-    if ts_code and not ts_code.upper().endswith(".HK"):
+    if ts_code:
         ts_code = _hk_ts(ts_code)
     trade_date = _str(args, "trade_date")
     limit_raw = _int(args, "limit", 10, 1, 20)

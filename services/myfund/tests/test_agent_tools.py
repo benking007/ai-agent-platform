@@ -218,6 +218,35 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(text)
         self.assertEqual(payload["items"][0]["name"], "贵州茅台")
 
+    def test_security_normalizers_delegate_to_identity_resolver(self):
+        self.assertEqual(at._a_rt("代码：600519"), "sh600519")
+        self.assertEqual(at._a_ts_code("430047"), "430047.BJ")
+        self.assertEqual(at._hk_rt("700"), "hk00700")
+        self.assertEqual(at._us_rt("$brk.b"), "usBRK.B")
+        self.assertEqual(at._index_rt("000300"), "sh000300")
+        self.assertEqual(at._fund_ts("005827"), "005827.OF")
+
+    async def test_stock_search_expands_market_candidates_and_tags_results(self):
+        async def fake_get(path, params):
+            if path == "/api/v1/tushare/hk/basic":
+                self.assertEqual(params["ts_code"], "00700.HK")
+                return {"items": [{"ts_code": "00700.HK", "name": "腾讯控股"}]}
+            if path == "/api/v1/tushare/stock/basic":
+                return {"items": []}
+            raise AssertionError(path)
+
+        with patch.object(
+            at, "_identity_catalog_records", return_value=[]
+        ), patch.object(at, "_fin_get", new=AsyncMock(side_effect=fake_get)) as mocked:
+            text = await invoke_tool("stock_search", {"q": "00700"})
+
+        payload = json.loads(text)
+        paths = [call.args[0] for call in mocked.await_args_list]
+        self.assertIn("/api/v1/tushare/hk/basic", paths)
+        self.assertIn("/api/v1/tushare/stock/basic", paths)
+        self.assertEqual(payload["items"][0]["market"], "HK")
+        self.assertEqual(payload["items"][0]["market_label"], "港股·港交所")
+
     async def test_handler_does_not_raise_on_upstream(self):
         from fastapi import HTTPException
 
