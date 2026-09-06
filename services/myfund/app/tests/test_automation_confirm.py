@@ -569,14 +569,14 @@ class ConfirmApiTests(unittest.TestCase):
         mock_ask.return_value = {"ok": False, "answer": "", "error": "boom"}
         task = self._create_task(name="失败不解析")
         out = run_automation_task(task["id"], "manual")
-        self.assertEqual(out["status"], "success")
+        self.assertEqual(out["status"], "partial")
         self.assertTrue(out["output_name"])
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, pending_question FROM automation_run WHERE id = ?",
                 (out["run_id"],),
             ).fetchone()
-        self.assertEqual(row["status"], "success")
+        self.assertEqual(row["status"], "partial")
         self.assertIsNone(row["pending_question"])
 
     def test_execute_task_signature_and_extra_prompt(self):

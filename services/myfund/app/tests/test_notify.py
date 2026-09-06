@@ -1559,11 +1559,11 @@ class NotifyDecisionTests(unittest.TestCase):
         )
         self.assertEqual(created.status_code, 201, created.text)
         out = run_automation_task(activate_created(created.json())["id"], "manual")
-        self.assertEqual(out["status"], "success", out)
+        self.assertEqual(out["status"], "partial", out)
         self.assertEqual(mock_send.call_count, 1)
         args, kwargs = mock_send.call_args
         self.assertEqual(kwargs.get("task_notify_channel"), "email")
-        self.assertEqual(args[1], "run_success")
+        self.assertEqual(args[1], "run_partial")
         payload = args[2]
         self.assertEqual(payload["task_name"], "runner通知")
         self.assertEqual(payload["link"], "")

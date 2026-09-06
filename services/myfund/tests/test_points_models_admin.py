@@ -581,7 +581,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
             },
         ) as invoke:
             result = run_automation_task(task_id, "manual")
-        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["status"], "partial")
         self.assertEqual(invoke.call_count, 5)
         self.assertEqual(
             self.client.get("/api/user/me", headers=self.admin_headers).status_code, 200
