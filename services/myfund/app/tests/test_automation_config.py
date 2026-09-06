@@ -148,6 +148,33 @@ class AutomationConfigTests(unittest.TestCase):
                 self._payload(token_budget_input=500_001)
             )
 
+    def test_validation_contract_defaults_merge_and_validate_nested_policy(self):
+        payload = self._payload()
+        payload["validation_contract"] = {
+            "child_result_limits": {"facts": 7},
+            "numeric_tolerances": {
+                "by_metric_unit": {
+                    "price|元": {
+                        "evidence": {"absolute": 0.01, "relative": 0}
+                    }
+                }
+            },
+        }
+
+        resolved = AutomationEngineConfig.from_payload(payload).validation_contract
+
+        self.assertEqual(resolved["child_result_limits"]["facts"], 7)
+        self.assertEqual(resolved["child_result_limits"]["calculations"], 64)
+        self.assertEqual(
+            resolved["numeric_tolerances"]["evidence"]["absolute"], 0.0001
+        )
+        with self.assertRaisesRegex(ValueError, "dimension_limit"):
+            AutomationEngineConfig.from_payload(
+                self._payload(
+                    validation_contract={"report_quality": {"dimension_limit": 0}}
+                )
+            )
+
     def test_config_read_failure_logs_and_uses_production_aligned_defaults(self):
         invalidate_automation_config_cache()
         with (

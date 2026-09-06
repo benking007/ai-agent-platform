@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from .asset_registry import get_asset_registry
+from .validation_contracts import CALCULATION_OPERATIONS, CLAIM_KINDS
 
 SERVICE_DIR = Path(__file__).resolve().parent.parent
 
@@ -173,7 +174,7 @@ CREATOR_SYSTEM_PROMPT = "\n".join(
         "scope={included,excluded}；universe={symbols,semantics}，必须说明 symbols 是固定列表、动态集合还是观察范围，不得把『我的自选/全市场』擅自改成当前快照。",
         "schedule={type,value,timezone}；dimensions={required,optional}。每个 dimension 使用 {question,source,confidence}，question 必须是『报告必须回答的问题』，禁止写成 price/news/metric 等字段名。",
         "completion_criteria、data_requirements 与 output_contract.skeleton 都是 {value,source,confidence} 数组；data_requirements 每项说明为回答哪个问题需要何种数据、时间口径和证据要求。",
-        "output_contract={format,skeleton,template,style}：format 与 style 是 sourced value；skeleton 仅在用户或模板明确指定章节时填写，否则必须是 []；template 是可选的 sourced Markdown 自由文本样例；style 仅承载用户明确要求的语气、受众或文体，未指定时与 template 一样为 null sourced value。parameters/thresholds 每项固定为 {name,operator,value,unit,source,confidence}，仅记录任务特有参数，不决定实际工具名。parameters 必须包含『通知渠道』，未知时置 null。",
+        "output_contract={artifact_type,format,skeleton,template,style}：artifact_type 是 sourced value，只能是 report|rule_output|structured|table，默认 report；format 与 style 是 sourced value；skeleton 仅在用户或模板明确指定章节时填写，否则必须是 []；template 是可选的 sourced Markdown 自由文本样例；style 仅承载用户明确要求的语气、受众或文体，未指定时与 template 一样为 null sourced value。parameters/thresholds 每项固定为 {name,operator,value,unit,source,confidence}，仅记录任务特有参数，不决定实际工具名。parameters 必须包含『通知渠道』，未知时置 null。",
         "unresolved 每项固定为 {field,reason,blocking}；非目标/调度缺项一律 blocking=false。",
         "只保留支持决策所需内容，拒绝冗长、过度细致；不写工具目录、工具名、接口、通用执行步骤、重试策略或运行规则。",
         "默认值来源按 user > template > system_default 确定；不得把模板或系统默认伪装成用户要求。任何补全或推断都必须标 source 与 confidence。",
@@ -297,7 +298,8 @@ AUTOMATION_CHILD_SYSTEM_PROMPT = "\n".join(
         "最终只输出一个 JSON 对象，不加 markdown 围栏或前后文；runtime 会覆盖身份、usage 与 hash，但会读取你输出的 status。",
         "JSON 必须包含 schema_version=1、status、coverage、facts、calculations、gaps、errors、summary；缺 status 或 status=failed 一律判失败，不会因为附带数字而被当成可用结果。facts 是 claims 列表，兼容旧式 quantitative fact。",
         "status 只能取 success（全部必填维度已覆盖）或 partial（存在缺口但已产出可验证事实）；不要写 complete/completed，更不要在分析成功时写 failed。",
-        "coverage 含 required_dimensions/covered_dimensions/missing_dimensions/score；每条 claim 的 kind 只能是 quantitative_fact|qualitative_fact|inference（旧 fact 可省略 kind）。",
+        "coverage 含 required_dimensions/covered_dimensions/missing_dimensions/score/dimension_contracts；"
+        f"每条 claim 的 schema_version=1，kind 只能是 {'|'.join(sorted(CLAIM_KINDS))}（旧 fact 可省略 kind/schema_version）。",
         "quantitative_fact 使用 id/subject/metric/operation/value/unit/as_of/evidence_path/evidence_locator/confidence；数字必须能按 locator 回证。",
         "qualitative_fact 使用 id/kind/statement/as_of/evidence_path/evidence_locator/confidence，可存放定性事件、管理层表述与政策变化，不得强行数字化。",
         "inference 使用 id/kind/statement/as_of/evidence_path/evidence_locator/confidence/reasoning_chain/would_change_if，可存放产业链判断等推断；reasoning_chain 是简短字符串数组。",
@@ -305,11 +307,15 @@ AUTOMATION_CHILD_SYSTEM_PROMPT = "\n".join(
         "兼容旧式 fact 示例：{\"id\":\"f_ma20\",\"subject\":\"600570\",\"metric\":\"MA20\",\"operation\":\"20日均线(当日)\",\"value\":22.11,\"unit\":\"元\",\"as_of\":\"2026-09-01\",\"confidence\":0.9,\"evidence_path\":\"inputs/kline.json\",\"evidence_locator\":\"payload.MA20.current\"}。",
         "同一 subject+as_of+unit 下，当日/前一日等不同观测必须用不同 metric 或不同 operation（如 MA20 vs MA20_previous，或 operation 标明当日/前一日）；禁止复用同一口径写两个数字，否则 gate 判同口径矛盾。",
         "facts 的 value 必须能在 evidence_path 原文按 locator 定位；收盘×0.95 等推算值只能放 calculations，禁止写成 fact。",
-        "文档式 fact（fact/value/as_of）或计算（name/method/result）可被 gate 映射，但仍须数值可追溯；优先输出 id/subject/metric/operation。",
+        "DSL calculation 必须带 schema_version=1，operation 只能是 "
+        f"{'|'.join(sorted(CALCULATION_OPERATIONS))}；文档式 fact（fact/value/as_of）或计算"
+        "（name/method/result）可被 gate 映射，但仍须数值可追溯；优先输出 id/subject/metric/operation。",
         "工具响应末尾若有 [证据已落盘] path=...，该路径可直接用于 evidence_path；先固化已取得事实，最多六轮工具取证后必须立即输出最终 JSON，不得把所有轮次耗在继续搜索。",
         "金融取数优先用当前白名单内的专用工具；专用工具不足时先用 fin_data_catalog 查目录，再用 fin_data_query 调目录中的 GET。管理员关闭的端点分类会被查询层拒绝，不得改路径绕行。",
         "新闻/资讯/快讯/消息类 assignment 必须执行双源取证：先用 news 查内部新闻源；无论内部源是否有结果，都必须再单独调用至少一次 web_search（category=news、当日时间窗）补充外部新闻。仅当 news 不足时才用 fin_data_catalog → fin_data_query 直查；catalog 结果不能替代 web_search。内部源与 web 结果都写入 facts/summary 并标注来源和日期口径；内部源停滞或为空时，web 搜索是唯一事实来源，禁止只凭内部空结果写『无/当日无』。",
-        "gaps 每一项必须含 dimension 字段（与 coverage.required_dimensions 中的维度标题完全一致）与 description；因输入缺数据导致的缺口 severity 用 non_blocking、retryable 用 false，不要用 medium/low。",
+        "gaps 每一项必须含 dimension_id（逐字引用 coverage.dimension_contracts[].id）、dimension、description、severity、retryable；"
+        "severity 只能是 blocking|non_blocking，retryable 只能是 true|false。无法绑定到 dimension ID 的缺口写成显式 unbound_gap，不得按标题前缀猜测；"
+        "因输入缺数据导致的缺口 severity 用 non_blocking、retryable 用 false，不要用 medium/low。",
         "陈旧数据禁止当作当日事实：新闻时间窗内无匹配结果时必须写入 non_blocking gap，并在 summary 明确‘当日无’，附搜索关键词、来源与时间窗；不得拿前一日或更早旧闻充数。",
         "evidence_path 只可指向当前 child 的 inputs/ 或 derived/ 已登记文件，不能用 result.json 自证；缺数据写 gaps/errors，禁止编造。",
     ]

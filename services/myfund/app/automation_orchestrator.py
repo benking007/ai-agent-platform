@@ -89,6 +89,20 @@ from .run_workspace import (
 )
 from .run_workspace import record_report_quality
 from .run_workspace import write_child_result as write_isolated_child_result
+from .validation_contracts import (
+    ARTIFACT_TYPES,
+    CALCULATION_OPERATIONS,
+    CALCULATION_SCHEMA_VERSION,
+    CLAIM_KINDS,
+    CLAIM_SCHEMA_VERSION,
+    GAP_SEVERITIES,
+    LEGACY_GAP_SEVERITY_ALIASES,
+    SUPPORTED_CALCULATION_SCHEMA_VERSIONS,
+    SUPPORTED_CLAIM_SCHEMA_VERSIONS,
+    dimension_contracts,
+    validate_validation_contract,
+    validation_contract_defaults,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +149,142 @@ def _runtime_config_value(config_value: Any, name: str, legacy_default: Any) -> 
         legacy_default,
     )
     return legacy_default
+
+
+def _deep_merge_mapping(
+    base: Mapping[str, Any], override: Mapping[str, Any]
+) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, Mapping) and isinstance(merged.get(key), Mapping):
+            merged[key] = _deep_merge_mapping(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _validation_policy(task_policy: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Resolve the versioned gate policy while retaining legacy call support."""
+
+    policy = dict(task_policy) if isinstance(task_policy, Mapping) else {}
+    configured = policy.get("validation_contract")
+    if not isinstance(configured, Mapping):
+        configured = policy.get("_validation_contract")
+    merged = _deep_merge_mapping(
+        validation_contract_defaults(),
+        configured if isinstance(configured, Mapping) else {},
+    )
+    for key in ("child_result_limits", "numeric_tolerances"):
+        if isinstance(policy.get(key), Mapping):
+            merged[key] = _deep_merge_mapping(merged[key], policy[key])
+    return validate_validation_contract(merged)
+
+
+def _numeric_tolerance(
+    policy: Mapping[str, Any],
+    *,
+    purpose: str,
+    metric: Any = "",
+    unit: Any = "",
+) -> tuple[Decimal, Decimal]:
+    numeric = policy.get("numeric_tolerances")
+    numeric = numeric if isinstance(numeric, Mapping) else {}
+    selected = numeric.get(purpose)
+    selected = selected if isinstance(selected, Mapping) else {}
+    table = numeric.get("by_metric_unit")
+    table = table if isinstance(table, Mapping) else {}
+    metric_key = str(metric or "").strip().lower()
+    unit_key = str(unit or "").strip().lower()
+    for key in (f"{metric_key}|{unit_key}", metric_key):
+        entry = table.get(key)
+        override = entry.get(purpose) if isinstance(entry, Mapping) else None
+        if isinstance(override, Mapping):
+            selected = override
+            break
+    try:
+        absolute = Decimal(str(selected.get("absolute", 0)))
+        relative = Decimal(str(selected.get("relative", 0)))
+    except (InvalidOperation, TypeError, ValueError):
+        absolute = Decimal(0)
+        relative = Decimal(0)
+    return max(Decimal(0), absolute), max(Decimal(0), relative)
+
+
+def _truncate_child_result(
+    result: Mapping[str, Any],
+    *,
+    child_id: str,
+    limits: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, dict[str, int]]]:
+    """Keep the first configured entries and disclose every discarded tail."""
+
+    accepted = dict(result)
+    overflow: dict[str, dict[str, int]] = {}
+    for field in ("facts", "calculations", "gaps", "errors", "target_gap_ids"):
+        value = accepted.get(field)
+        maximum = max(1, _safe_int(limits.get(field), 1))
+        if isinstance(value, list) and len(value) > maximum:
+            overflow[field] = {
+                "received": len(value),
+                "kept": maximum,
+                "discarded": len(value) - maximum,
+            }
+            accepted[field] = value[:maximum]
+    summary = accepted.get("summary")
+    summary_limit = max(1, _safe_int(limits.get("summary_chars"), 1))
+    if isinstance(summary, str) and len(summary) > summary_limit:
+        overflow["summary"] = {
+            "received": len(summary),
+            "kept": summary_limit,
+            "discarded": len(summary) - summary_limit,
+        }
+        accepted["summary"] = summary[:summary_limit]
+    coverage = accepted.get("coverage")
+    if isinstance(coverage, Mapping):
+        normalized_coverage = dict(coverage)
+        maximum = max(1, _safe_int(limits.get("required_dimensions"), 1))
+        for field in (
+            "required_dimensions",
+            "covered_dimensions",
+            "missing_dimensions",
+        ):
+            value = normalized_coverage.get(field)
+            if isinstance(value, list) and len(value) > maximum:
+                overflow[f"coverage.{field}"] = {
+                    "received": len(value),
+                    "kept": maximum,
+                    "discarded": len(value) - maximum,
+                }
+                normalized_coverage[field] = value[:maximum]
+        required = list(normalized_coverage.get("required_dimensions") or [])
+        covered = [
+            item
+            for item in normalized_coverage.get("covered_dimensions") or []
+            if item in required
+        ]
+        normalized_coverage["covered_dimensions"] = covered
+        normalized_coverage["missing_dimensions"] = [
+            item for item in required if item not in set(covered)
+        ]
+        normalized_coverage["score"] = (
+            len(covered) / len(required) if required else 0.0
+        )
+        normalized_coverage["dimension_contracts"] = dimension_contracts(required)
+        accepted["coverage"] = normalized_coverage
+    if overflow:
+        overflow_gap = {
+            "gap_id": f"overflow:{child_id or 'unknown'}",
+            "dimension_id": "contract:child_result_overflow",
+            "dimension": "ChildResult contract",
+            "description": "ChildResult 超限字段已按契约截断，尾部材料未进入验收",
+            "severity": "non_blocking",
+            "retryable": False,
+            "required": True,
+            "unbound_gap": True,
+            "overflow": overflow,
+        }
+        accepted["gaps"] = [*(accepted.get("gaps") or []), overflow_gap]
+    return accepted, overflow
 
 
 def _automation_fanout_policy(config_value: Any) -> dict[str, int]:
@@ -539,6 +689,8 @@ def _compile_output_contract(
         else {}
     )
     resolved: dict[str, Any] = {
+        "schema_version": 1,
+        "artifact_type": "report",
         "customized": False,
         "format": "markdown",
         "skeleton": [],
@@ -561,6 +713,7 @@ def _compile_output_contract(
             resolved.update(
                 {
                     "customized": False,
+                    "artifact_type": "report",
                     "format": "markdown",
                     "skeleton": [],
                     "template": "",
@@ -568,6 +721,19 @@ def _compile_output_contract(
                     "instructions": [],
                 }
             )
+        artifact_type = _contract_text(
+            source.get("artifact_type"), max_chars=64
+        ).lower()
+        if artifact_type:
+            if artifact_type not in ARTIFACT_TYPES:
+                raise ValueError(
+                    "output_contract.artifact_type 不支持 "
+                    f"{artifact_type!r}；可选值: {', '.join(sorted(ARTIFACT_TYPES))}；"
+                    "扩展位置: app.validation_contracts.ARTIFACT_TYPES"
+                )
+            resolved["artifact_type"] = artifact_type
+            if artifact_type != "report":
+                resolved["customized"] = True
         format_node = source.get("format")
         format_value = _contract_text(format_node, max_chars=120)
         if format_value:
@@ -806,6 +972,7 @@ def _normalize_assignment(raw: Mapping[str, Any], round_no: int, index: int) -> 
         "subtask_id": subtask_id,
         "objective": objective,
         "required_dimensions": required,
+        "dimension_contracts": dimension_contracts(required),
         "target_gap_ids": gap_ids,
         "suggested_tools": suggested,
     }
@@ -1117,6 +1284,7 @@ def _base_child_result(
             "covered_dimensions": [],
             "missing_dimensions": required,
             "score": 0.0,
+            "dimension_contracts": dimension_contracts(required),
         },
         "facts": [],
         "calculations": [],
@@ -2064,7 +2232,15 @@ def _lookup_locator(data: Any, locator: str) -> Any:
     return current
 
 
-def _numbers_close(left: Any, right: Any) -> bool:
+def _numbers_close(
+    left: Any,
+    right: Any,
+    *,
+    policy: Mapping[str, Any] | None = None,
+    purpose: str = "evidence",
+    metric: Any = "",
+    unit: Any = "",
+) -> bool:
     try:
         actual = Decimal(str(left))
         expected = Decimal(str(right))
@@ -2074,20 +2250,54 @@ def _numbers_close(left: Any, right: Any) -> bool:
         return True
     delta = abs(actual - expected)
     scale = max(abs(actual), abs(expected), Decimal(1))
-    return delta <= max(Decimal("0.0001"), scale * Decimal("0.0001"))
+    active_policy = (
+        policy if isinstance(policy, Mapping) else validation_contract_defaults()
+    )
+    absolute, relative = _numeric_tolerance(
+        active_policy,
+        purpose=purpose,
+        metric=metric,
+        unit=unit,
+    )
+    return delta <= max(absolute, scale * relative)
 
 
-def _value_in_data(node: Any, value: float) -> bool:
-    if _numbers_close(node, value):
+def _value_in_data(
+    node: Any,
+    value: float,
+    *,
+    policy: Mapping[str, Any],
+    metric: Any,
+    unit: Any,
+) -> bool:
+    if _numbers_close(node, value, policy=policy, metric=metric, unit=unit):
         return True
     if isinstance(node, Mapping):
-        return any(_value_in_data(item, value) for item in node.values())
+        return any(
+            _value_in_data(
+                item, value, policy=policy, metric=metric, unit=unit
+            )
+            for item in node.values()
+        )
     if isinstance(node, list):
-        return any(_value_in_data(item, value) for item in node)
+        return any(
+            _value_in_data(
+                item, value, policy=policy, metric=metric, unit=unit
+            )
+            for item in node
+        )
     return False
 
 
-def _evidence_contains_value(path: Path, locator: str, value: float) -> bool:
+def _evidence_contains_value(
+    path: Path,
+    locator: str,
+    value: float,
+    *,
+    policy: Mapping[str, Any],
+    metric: Any,
+    unit: Any,
+) -> bool:
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -2096,7 +2306,13 @@ def _evidence_contains_value(path: Path, locator: str, value: float) -> bool:
         try:
             data = json.loads(raw)
             current = _lookup_locator(data, locator) if locator else data
-            if _value_in_data(current, value):
+            if _value_in_data(
+                current,
+                value,
+                policy=policy,
+                metric=metric,
+                unit=unit,
+            ):
                 return True
         except (KeyError, IndexError, ValueError, TypeError, InvalidOperation):
             pass
@@ -2145,6 +2361,11 @@ def _deterministic_gate_impl(
 ) -> dict:
     """Apply the trusted schema/freshness/provenance/conflict/ledger gate."""
     policy = dict(task_policy) if isinstance(task_policy, Mapping) else {}
+    validation_policy = _validation_policy(policy)
+    child_limits = validation_policy["child_result_limits"]
+    target_gap_limit = max(
+        1, _safe_int(child_limits.get("target_gap_ids"), 16)
+    )
     completed_scope_values = (
         list(prior_completed_scopes)
         if isinstance(prior_completed_scopes, (set, frozenset, list, tuple))
@@ -2185,6 +2406,7 @@ def _deterministic_gate_impl(
     expected_identities: set[tuple[int, str, str]] = set()
     for raw in settled:
         result = dict(raw)
+        overflow: dict[str, dict[str, int]] = {}
         child_id = str(result.get("child_id") or "")
         persisted_status = result.get("status")
         missing_identity = [
@@ -2254,12 +2476,7 @@ def _deterministic_gate_impl(
         objective = result.get("objective")
         target_gap_ids = result.get("target_gap_ids")
         coverage = result.get("coverage")
-        arrays = {
-            "facts": 128,
-            "calculations": 64,
-            "gaps": 64,
-            "errors": 32,
-        }
+        array_fields = ("facts", "calculations", "gaps", "errors")
         if (
             not isinstance(objective, str)
             or not objective.strip()
@@ -2269,21 +2486,22 @@ def _deterministic_gate_impl(
             violations.append({"code": "invalid_objective", "child_id": child_id})
         if (
             not isinstance(target_gap_ids, list)
-            or not 1 <= len(target_gap_ids) <= 16
-            or _string_list(target_gap_ids, limit=16) != target_gap_ids
+            or not target_gap_ids
+            or _string_list(target_gap_ids, limit=len(target_gap_ids))
+            != target_gap_ids
         ):
             schema_ok = False
             violations.append({"code": "invalid_target_gaps", "child_id": child_id})
         if not isinstance(coverage, Mapping):
             schema_ok = False
             violations.append({"code": "invalid_coverage", "child_id": child_id})
-        for field, maximum in arrays.items():
+        for field in array_fields:
             value = result.get(field)
-            if not isinstance(value, list) or len(value) > maximum:
+            if not isinstance(value, list):
                 schema_ok = False
                 violations.append({"code": f"invalid_{field}", "child_id": child_id})
         summary = result.get("summary")
-        if not isinstance(summary, str) or not summary.strip() or len(summary) > 1000:
+        if not isinstance(summary, str) or not summary.strip():
             schema_ok = False
             violations.append({"code": "invalid_summary", "child_id": child_id})
         runtime = result.get("runtime")
@@ -2304,12 +2522,12 @@ def _deterministic_gate_impl(
             missing_raw = coverage.get("missing_dimensions")
             if (
                 not isinstance(required_raw, list)
-                or not 1 <= len(required_raw) <= 32
-                or _string_list(required_raw, limit=32) != required_raw
+                or not required_raw
+                or _string_list(required_raw, limit=len(required_raw)) != required_raw
                 or not isinstance(covered_raw, list)
-                or _string_list(covered_raw, limit=32) != covered_raw
+                or _string_list(covered_raw, limit=len(covered_raw)) != covered_raw
                 or not isinstance(missing_raw, list)
-                or _string_list(missing_raw, limit=32) != missing_raw
+                or _string_list(missing_raw, limit=len(missing_raw)) != missing_raw
             ):
                 schema_ok = False
                 violations.append(
@@ -2339,6 +2557,20 @@ def _deterministic_gate_impl(
                     violations.append(
                         {"code": "scope_hash_mismatch", "child_id": child_id}
                     )
+        if schema_ok:
+            result, overflow = _truncate_child_result(
+                result,
+                child_id=child_id,
+                limits=child_limits,
+            )
+            if overflow:
+                warnings.append(
+                    {
+                        "code": "child_result_truncated",
+                        "child_id": child_id,
+                        "overflow": overflow,
+                    }
+                )
         runtime_usage = runtime.get("usage") if isinstance(runtime, Mapping) else None
         if isinstance(runtime_usage, Mapping):
             normalized_runtime_usage = normalize_usage(dict(runtime_usage))
@@ -2352,7 +2584,9 @@ def _deterministic_gate_impl(
                     {"code": "invalid_runtime_usage", "child_id": child_id}
                 )
         if not schema_ok:
-            target_ids = _string_list(result.get("target_gap_ids"), limit=16) or [
+            target_ids = _string_list(
+                result.get("target_gap_ids"), limit=target_gap_limit
+            ) or [
                 _gap_id(current_round, f"contract:{child_id or 'unknown'}")
             ]
             for gap_id in target_ids:
@@ -2402,7 +2636,9 @@ def _deterministic_gate_impl(
                 str(item.get("message") or item.get("code") or "运行时失败")
                 for item in retryable_errors
             )[:300]
-            target_gaps = _string_list(result.get("target_gap_ids"), limit=16) or [
+            target_gaps = _string_list(
+                result.get("target_gap_ids"), limit=target_gap_limit
+            ) or [
                 _gap_id(current_round, f"runtime:{child_id}:{status}")
             ]
             for gap_id in target_gaps:
@@ -2453,17 +2689,16 @@ def _deterministic_gate_impl(
             as_of = _parse_as_of(fact.get("as_of"))
             confidence = fact.get("confidence")
             kind = str(fact.get("kind") or "").strip().lower()
-            claim_style = kind in {
-                "quantitative_fact",
-                "qualitative_fact",
-                "inference",
-            }
+            claim_style = kind in CLAIM_KINDS
             if kind and not claim_style:
                 violations.append(
                     {
                         "code": "invalid_claim_kind",
                         "child_id": child_id,
                         "fact_id": fact_id,
+                        "value": kind,
+                        "allowed_values": sorted(CLAIM_KINDS),
+                        "extension_point": "app.validation_contracts.CLAIM_KINDS",
                     }
                 )
                 continue
@@ -2474,6 +2709,30 @@ def _deterministic_gate_impl(
             # 已给出但类型/范围非法仍拒收。身份字段拒收逻辑不变。
             doc_style = not claim_style and bool(str(fact.get("fact") or "").strip())
             if claim_style:
+                claim_schema_version = fact.get(
+                    "schema_version", CLAIM_SCHEMA_VERSION
+                )
+                if (
+                    isinstance(claim_schema_version, bool)
+                    or not isinstance(claim_schema_version, int)
+                    or claim_schema_version not in SUPPORTED_CLAIM_SCHEMA_VERSIONS
+                ):
+                    violations.append(
+                        {
+                            "code": "unsupported_claim_schema_version",
+                            "child_id": child_id,
+                            "fact_id": fact_id,
+                            "value": claim_schema_version,
+                            "supported_values": sorted(
+                                SUPPORTED_CLAIM_SCHEMA_VERSIONS
+                            ),
+                            "extension_point": (
+                                "app.validation_contracts."
+                                "SUPPORTED_CLAIM_SCHEMA_VERSIONS"
+                            ),
+                        }
+                    )
+                    continue
                 statement = str(fact.get("statement") or "").strip()
                 if not fact_id:
                     fact_id = (
@@ -2606,7 +2865,14 @@ def _deterministic_gate_impl(
             if (
                 isinstance(value, (int, float))
                 and not isinstance(value, bool)
-                and not _evidence_contains_value(evidence, locator, value)
+                and not _evidence_contains_value(
+                    evidence,
+                    locator,
+                    value,
+                    policy=validation_policy,
+                    metric=fact.get("metric"),
+                    unit=fact.get("unit"),
+                )
             ):
                 # 文档型缺 locator 时退回全文数值比对；规范式同样允许点分路径或容差。
                 violations.append(
@@ -2621,6 +2887,7 @@ def _deterministic_gate_impl(
             if claim_style:
                 valid_fact["id"] = fact_id
                 valid_fact["kind"] = kind
+                valid_fact["schema_version"] = CLAIM_SCHEMA_VERSION
                 if kind != "quantitative_fact":
                     valid_fact.setdefault("subject", "任务")
                     valid_fact.setdefault("metric", kind)
@@ -2639,17 +2906,6 @@ def _deterministic_gate_impl(
                 facts_for_conflicts.append((child_id, valid_fact))
         valid_calculations: list[dict] = []
         calculation_ids: set[str] = set()
-        allowed_operations = {
-            "add",
-            "subtract",
-            "multiply",
-            "divide",
-            "ratio",
-            "percent_change",
-            "sum",
-            "average",
-            "custom",
-        }
         for calculation in result.get("calculations") or []:
             if not isinstance(calculation, Mapping):
                 violations.append({"code": "invalid_calculation", "child_id": child_id})
@@ -2672,9 +2928,49 @@ def _deterministic_gate_impl(
                     )
                 calc_ok = True
             else:
+                calculation_schema_version = calculation.get(
+                    "schema_version", CALCULATION_SCHEMA_VERSION
+                )
+                if (
+                    isinstance(calculation_schema_version, bool)
+                    or not isinstance(calculation_schema_version, int)
+                    or
+                    calculation_schema_version
+                    not in SUPPORTED_CALCULATION_SCHEMA_VERSIONS
+                ):
+                    violations.append(
+                        {
+                            "code": "unsupported_calculation_schema_version",
+                            "child_id": child_id,
+                            "calculation_id": calculation_id,
+                            "value": calculation_schema_version,
+                            "supported_values": sorted(
+                                SUPPORTED_CALCULATION_SCHEMA_VERSIONS
+                            ),
+                            "extension_point": (
+                                "app.validation_contracts."
+                                "SUPPORTED_CALCULATION_SCHEMA_VERSIONS"
+                            ),
+                        }
+                    )
+                    continue
+                operation = str(calculation.get("operation") or "")
+                if operation not in CALCULATION_OPERATIONS:
+                    violations.append(
+                        {
+                            "code": "invalid_calculation_operation",
+                            "child_id": child_id,
+                            "calculation_id": calculation_id,
+                            "value": operation,
+                            "allowed_values": sorted(CALCULATION_OPERATIONS),
+                            "extension_point": (
+                                "app.validation_contracts.CALCULATION_OPERATIONS"
+                            ),
+                        }
+                    )
+                    continue
                 calc_ok = (
                     bool(calculation_id)
-                    and str(calculation.get("operation") or "") in allowed_operations
                     and isinstance(input_ids, list)
                     and bool(input_ids)
                     and set(map(str, input_ids)) <= valid_fact_ids
@@ -2691,31 +2987,126 @@ def _deterministic_gate_impl(
                 )
                 continue
             calculation_ids.add(calculation_id)
-            valid_calculations.append(dict(calculation))
+            valid_calculation = dict(calculation)
+            if not doc_calc:
+                valid_calculation["schema_version"] = CALCULATION_SCHEMA_VERSION
+            valid_calculations.append(valid_calculation)
         gaps = result.get("gaps") or []
+        required_dimension_contracts = dimension_contracts(
+            (result.get("coverage") or {}).get("required_dimensions")
+            if isinstance(result.get("coverage"), Mapping)
+            else []
+        )
+        dimensions_by_id = {
+            item["id"]: item for item in required_dimension_contracts
+        }
+        dimension_ids_by_question = {
+            item["question"]: item["id"] for item in required_dimension_contracts
+        }
         declared_dimensions: dict[str, dict[str, Any]] = {}
+        normalized_gaps: list[dict[str, Any]] = []
         for gap in gaps:
             if not isinstance(gap, Mapping):
+                violations.append({"code": "invalid_gap", "child_id": child_id})
                 continue
-            severity = str(gap.get("severity") or "").strip().lower()
+            raw_severity = str(gap.get("severity") or "").strip().lower()
             retryable_value = gap.get("retryable")
-            # 宽松映射：high/blocking -> blocking；medium/low/其余 -> non_blocking
-            if severity in {"high", "blocking"}:
-                severity = "blocking"
-            else:
+            if raw_severity in GAP_SEVERITIES:
+                severity = raw_severity
+            elif raw_severity in LEGACY_GAP_SEVERITY_ALIASES:
+                severity = LEGACY_GAP_SEVERITY_ALIASES[raw_severity]
+                warnings.append(
+                    {
+                        "code": "legacy_gap_severity_normalized",
+                        "child_id": child_id,
+                        "value": raw_severity,
+                        "normalized": severity,
+                    }
+                )
+            elif not raw_severity:
                 severity = "non_blocking"
-            if not isinstance(retryable_value, bool):
-                # 数据缺口（如输入缺买入价）默认不可通过重试解决
+                warnings.append(
+                    {
+                        "code": "legacy_gap_severity_defaulted",
+                        "child_id": child_id,
+                        "normalized": severity,
+                    }
+                )
+            else:
+                violations.append(
+                    {
+                        "code": "invalid_gap_severity",
+                        "child_id": child_id,
+                        "value": raw_severity,
+                        "allowed_values": sorted(GAP_SEVERITIES),
+                        "extension_point": (
+                            "app.validation_contracts.GAP_SEVERITIES"
+                        ),
+                    }
+                )
+                continue
+            if retryable_value is None:
                 retryable_value = False
+                warnings.append(
+                    {
+                        "code": "legacy_gap_retryable_defaulted",
+                        "child_id": child_id,
+                        "normalized": False,
+                    }
+                )
+            elif not isinstance(retryable_value, bool):
+                violations.append(
+                    {
+                        "code": "invalid_gap_retryable",
+                        "child_id": child_id,
+                        "value": retryable_value,
+                        "allowed_values": [False, True],
+                        "extension_point": "ChildResult.gaps[].retryable",
+                    }
+                )
+                continue
             declared_dimension = str(gap.get("dimension") or "").strip()
             declared_description = str(gap.get("description") or "数据缺口")[:500]
-            if not declared_dimension:
-                declared_dimension = "desc:" + declared_description[:30]
-            declared_dimensions[declared_dimension] = {
+            raw_dimension_id = str(gap.get("dimension_id") or "").strip()
+            bound_contract = dimensions_by_id.get(raw_dimension_id)
+            if bound_contract is None and not raw_dimension_id:
+                legacy_id = dimension_ids_by_question.get(declared_dimension)
+                bound_contract = dimensions_by_id.get(legacy_id or "")
+                if bound_contract is not None:
+                    raw_dimension_id = bound_contract["id"]
+                    warnings.append(
+                        {
+                            "code": "legacy_gap_dimension_id_inferred",
+                            "child_id": child_id,
+                            "dimension": declared_dimension,
+                            "dimension_id": raw_dimension_id,
+                        }
+                    )
+            is_unbound = bound_contract is None
+            if bound_contract is not None:
+                declared_dimension = bound_contract["question"]
+                dimension_identifier = bound_contract["id"]
+                binding = "dimension_id"
+            else:
+                dimension_identifier = raw_dimension_id or _gap_id(
+                    current_round,
+                    "unbound:" + (declared_dimension or declared_description),
+                )
+                declared_dimension = declared_dimension or "unbound_gap"
+                binding = "unbound_gap"
+            normalized_gap = {
+                **dict(gap),
+                "dimension_id": dimension_identifier,
+                "dimension": declared_dimension,
+                "description": declared_description,
                 "severity": severity,
                 "retryable": retryable_value,
-                "description": declared_description,
+                "binding": binding,
+                "unbound_gap": is_unbound,
             }
+            normalized_gaps.append(normalized_gap)
+            if not is_unbound:
+                declared_dimensions[dimension_identifier] = normalized_gap
             attempted_raw = gap.get("attempted_request_hashes")
             attempted = _string_list(attempted_raw, limit=128)
             if attempted_raw not in (None, []) and (
@@ -2767,11 +3158,17 @@ def _deterministic_gate_impl(
             if gid not in already_completed_gaps:
                 unresolved[gid] = {
                     "gap_id": gid,
-                    "description": str(gap.get("description") or "数据缺口")[:500],
+                    "description": declared_description,
                     "severity": severity,
                     "retryable": retryable_value,
                     "dimension": declared_dimension,
+                    "dimension_id": dimension_identifier,
+                    "binding": binding,
+                    "unbound_gap": is_unbound,
+                    "required": bool(gap.get("required")),
                 }
+                if isinstance(gap.get("overflow"), Mapping):
+                    unresolved[gid]["overflow"] = dict(gap["overflow"])
                 result_blocking_gap = result_blocking_gap or severity == "blocking"
         if ledger_contract_error:
             ledger_gap_id = _gap_id(current_round, f"ledger_contract:{child_id}")
@@ -2784,6 +3181,8 @@ def _deterministic_gate_impl(
                     "severity": "blocking",
                     "retryable": True,
                     "dimension": "retrieval_ledger_contract",
+                    "dimension_id": "contract:retrieval_ledger",
+                    "binding": "contract",
                 }
                 result_blocking_gap = True
         coverage = (
@@ -2828,6 +3227,9 @@ def _deterministic_gate_impl(
                     "retryable": True,
                     "required": True,
                     "dimension": news_dimension,
+                    "dimension_id": dimension_ids_by_question.get(news_dimension)
+                    or dimension_contracts([news_dimension])[0]["id"],
+                    "binding": "dimension_id",
                 }
                 result_blocking_gap = True
         elif news_lacks_dual_source_evidence(
@@ -2852,31 +3254,18 @@ def _deterministic_gate_impl(
                     "retryable": True,
                     "required": True,
                     "dimension": news_dimension,
+                    "dimension_id": dimension_ids_by_question.get(news_dimension)
+                    or dimension_contracts([news_dimension])[0]["id"],
+                    "binding": "dimension_id",
                 }
                 result_blocking_gap = True
         for dimension in sorted(missing):
             gid = _gap_id(current_round, dimension)
             if gid not in already_completed_gaps:
-                declared = declared_dimensions.get(dimension)
-                if declared is None:
-                    # 描述模糊匹配：child 已声明该维度为数据缺口（不可重试修复）
-                    def _dim_hit(needle: str, haystack: str) -> bool:
-                        if not needle or not haystack:
-                            return False
-                        if needle in haystack or haystack in needle:
-                            return True
-                        cut = min(6, len(needle), len(haystack))
-                        return cut >= 4 and (
-                            needle[:cut] in haystack or haystack[:cut] in needle
-                        )
-
-                    for dim_key, dim_value in declared_dimensions.items():
-                        cand_desc = str(dim_value.get("description") or "")
-                        if _dim_hit(dimension, dim_key) or _dim_hit(
-                            dimension, cand_desc
-                        ):
-                            declared = dim_value
-                            break
+                dimension_identifier = dimension_ids_by_question.get(
+                    dimension
+                ) or dimension_contracts([dimension])[0]["id"]
+                declared = declared_dimensions.get(dimension_identifier)
                 if declared is not None:
                     declared_severity = str(declared["severity"])
                     declared_retryable = bool(declared["retryable"])
@@ -2889,6 +3278,8 @@ def _deterministic_gate_impl(
                             "retryable": declared_retryable,
                             "required": True,
                             "dimension": dimension,
+                            "dimension_id": dimension_identifier,
+                            "binding": "dimension_id",
                         },
                     )
                     required_gap.update(
@@ -2897,6 +3288,8 @@ def _deterministic_gate_impl(
                             "retryable": declared_retryable,
                             "required": True,
                             "dimension": dimension,
+                            "dimension_id": dimension_identifier,
+                            "binding": "dimension_id",
                         }
                     )
                     result_blocking_gap = (
@@ -2912,14 +3305,24 @@ def _deterministic_gate_impl(
                             "retryable": True,
                             "required": True,
                             "dimension": dimension,
+                            "dimension_id": dimension_identifier,
+                            "binding": "dimension_id",
                         },
                     )
                     required_gap.update(
-                        {"retryable": True, "required": True, "dimension": dimension}
+                        {
+                            "retryable": True,
+                            "required": True,
+                            "dimension": dimension,
+                            "dimension_id": dimension_identifier,
+                            "binding": "dimension_id",
+                        }
                     )
                     result_blocking_gap = True
         result_usable = bool(valid_facts or valid_calculations) and status != "failed"
-        if status == "success" and (missing or result_blocking_gap or not valid_facts):
+        if status == "success" and (
+            missing or result_blocking_gap or overflow or not valid_facts
+        ):
             synced = "partial" if result_usable else "failed"
             counts[status] -= 1
             counts[synced] += 1
@@ -2934,7 +3337,9 @@ def _deterministic_gate_impl(
         if status == "partial" and not result_usable and not gaps:
             violations.append({"code": "empty_partial", "child_id": child_id})
             status = "failed"
-            empty_targets = _string_list(result.get("target_gap_ids"), limit=16) or [
+            empty_targets = _string_list(
+                result.get("target_gap_ids"), limit=target_gap_limit
+            ) or [
                 _gap_id(current_round, f"empty:{child_id}")
             ]
             for gap_id in empty_targets:
@@ -2957,11 +3362,13 @@ def _deterministic_gate_impl(
         result["status"] = status
         result["facts"] = valid_facts
         result["calculations"] = valid_calculations
+        result["gaps"] = normalized_gaps
         result["coverage"] = {
             "required_dimensions": sorted(required),
             "covered_dimensions": sorted(covered),
             "missing_dimensions": sorted(missing),
             "score": round(len(covered) / len(required), 4) if required else 0.0,
+            "dimension_contracts": dimension_contracts(sorted(required)),
         }
         if result_usable:
             valid_child_ids.append(child_id)
@@ -2993,9 +3400,26 @@ def _deterministic_gate_impl(
         conflict_groups.setdefault(key, []).append((child_id, numeric, fact))
     conflicts: list[dict[str, Any]] = []
     for key, values in conflict_groups.items():
-        distinct = {value for _, value, _ in values}
-        if len(distinct) <= 1:
+        values_conflict = any(
+            not _numbers_close(
+                left[1],
+                right[1],
+                policy=validation_policy,
+                purpose="conflict",
+                metric=key[1],
+                unit=key[4],
+            )
+            for index, left in enumerate(values)
+            for right in values[index + 1 :]
+        )
+        if not values_conflict:
             continue
+        absolute_tolerance, relative_tolerance = _numeric_tolerance(
+            validation_policy,
+            purpose="conflict",
+            metric=key[1],
+            unit=key[4],
+        )
         gid = _gap_id(current_round, "conflict:" + "|".join(key))
         conflict = {
             "gap_id": gid,
@@ -3004,6 +3428,10 @@ def _deterministic_gate_impl(
             "operation": key[2],
             "as_of": key[3],
             "unit": key[4],
+            "tolerance": {
+                "absolute": str(absolute_tolerance),
+                "relative": str(relative_tolerance),
+            },
             "values": [
                 {
                     "child_id": child,
@@ -3022,6 +3450,8 @@ def _deterministic_gate_impl(
             "severity": "blocking",
             "retryable": True,
             "dimension": label,
+            "dimension_id": dimension_contracts([label])[0]["id"],
+            "binding": "conflict_metric_unit",
         }
     duplicate_ledger = any(
         item.get("code") == "duplicate_retrieval" for item in violations
@@ -3031,7 +3461,9 @@ def _deterministic_gate_impl(
         # orchestration rounds before finalization. Keep the retry bound to a
         # deterministic gap id so the parent cannot invent scope.
         for index, raw in enumerate(settled, 1):
-            target_ids = _string_list(raw.get("target_gap_ids"), limit=16)
+            target_ids = _string_list(
+                raw.get("target_gap_ids"), limit=target_gap_limit
+            )
             gap_id = (
                 target_ids[0]
                 if target_ids
@@ -3981,6 +4413,43 @@ def _emergency_report(
     footer = f"下一步：补齐上述证据后重估。最终化原因：{reason}。"
 
     contract = dict(output_contract) if isinstance(output_contract, Mapping) else {}
+    artifact_type = str(contract.get("artifact_type") or "report").strip().lower()
+    if artifact_type == "rule_output":
+        details = [
+            *(line.removeprefix("- ") for line in required_lines[:2]),
+            *(line.removeprefix("- ") for line in fact_lines[:2]),
+            *(line.removeprefix("- ") for line in gap_lines[:1]),
+        ]
+        return "；".join([conclusion, *details])
+    if artifact_type == "structured":
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "status": (
+                    "partial" if unresolved_gaps or conflicts else "complete"
+                ),
+                "conclusion": conclusion,
+                "required_answers": required_lines,
+                "facts": fact_lines,
+                "gaps": gap_lines,
+                "reason": str(reason)[:500],
+            },
+            ensure_ascii=False,
+        )
+    if artifact_type == "table":
+        rows = [
+            ("结论", conclusion),
+            *(("必答", line.removeprefix("- ")) for line in required_lines),
+            *(("事实", line.removeprefix("- ")) for line in fact_lines),
+            *(("缺口", line.removeprefix("- ")) for line in gap_lines),
+        ]
+        return "\n".join(
+            ["类型 | 内容", "--- | ---"]
+            + [
+                f"{kind} | {value.replace('|', '｜').replace(chr(10), ' ')}"
+                for kind, value in rows
+            ]
+        )
     custom = bool(contract.get("customized"))
     skeleton = _string_list(contract.get("skeleton"), limit=32)
     if not skeleton and contract.get("template"):
@@ -4076,6 +4545,23 @@ async def force_finalize(
     from .automation_runner import _is_valid_report, _strip_leading_process_text
 
     run_root = str(context.get("_run_workspace") or "")
+    automation_config = (
+        context.get("_automation_config")
+        if isinstance(context.get("_automation_config"), Mapping)
+        else {}
+    )
+    final_validation_policy = validate_validation_contract(
+        _runtime_config_value(
+            automation_config,
+            "validation_contract",
+            validation_contract_defaults(),
+        )
+    )
+    artifact_validation_policy = final_validation_policy["artifact_validation"]
+    dimension_limit = int(
+        final_validation_policy["report_quality"]["dimension_limit"]
+    )
+    artifact_type = str((output_contract or {}).get("artifact_type") or "report")
     accepted_materials, evidence_dictionary = _report_harness_materials(
         usable_results,
         run_root=run_root,
@@ -4092,10 +4578,10 @@ async def force_finalize(
                     if isinstance(item.get("coverage"), Mapping)
                     else []
                 ),
-                limit=32,
+                limit=dimension_limit,
             )
         }
-    )
+    )[:dimension_limit]
     safe_report_instructions = _string_list(
         (
             list(report_instructions)
@@ -4108,11 +4594,23 @@ async def force_finalize(
         "\n".join(f"- {item}" for item in safe_report_instructions)
         or "- 无任务自定义格式；按原始任务中的汇报指引自由组织。"
     )
+    required_dimension_values = _string_list(required_dimensions, limit=4_096)
+    required_dimension_truncation = (
+        {
+            "input_count": len(required_dimension_values),
+            "kept": dimension_limit,
+            "discarded": len(required_dimension_values) - dimension_limit,
+            "reason": "validation_contract.report_quality.dimension_limit",
+        }
+        if len(required_dimension_values) > dimension_limit
+        else None
+    )
     synthesis_data = {
         "schema_version": 1,
         "mode": "report_harness",
         "completion_criteria": completion_criteria,
-        "required_dimensions": _string_list(required_dimensions, limit=32),
+        "required_dimensions": required_dimension_values[:dimension_limit],
+        "required_dimensions_truncation": required_dimension_truncation,
         "accepted_child_materials": accepted_materials,
         "evidence_dictionary": evidence_dictionary,
         "run_file_dictionary": run_file_dictionary,
@@ -4129,7 +4627,7 @@ async def force_finalize(
         "先通读材料；足以成稿就直接写。仅当 required dimensions 或读者做判断所需的"
         "关键数据确实缺失时，才使用 read_run_file 或已挂载的只读数据工具补取。"
         "补取数据不得覆盖 gate 冲突，必须在正文用人类可读来源、时点和口径表述。"
-        "只输出最终 Markdown 报告正文，不输出计划、取数过程、审计路径或本 harness 说明。\n\n"
+        f"只输出 task contract 声明的 {artifact_type} 最终产物，不输出计划、取数过程、审计路径或本 harness 说明。\n\n"
         "## 原始任务提示词（Markdown）\n\n"
         + str(original_task_goal or "")
         + "\n\n## 已编译汇报要求\n\n"
@@ -4158,9 +4656,11 @@ async def force_finalize(
     )
 
     def publishable(value: str) -> bool:
-        return _is_valid_report(value) and not report_body_contains_internal_reference(
-            value
-        )
+        return _is_valid_report(
+            value,
+            output_contract=output_contract,
+            validation_policy=artifact_validation_policy,
+        ) and not report_body_contains_internal_reference(value)
 
     errors: list[str] = []
     if invoke is not None and time.monotonic() < deadline_monotonic:
@@ -4195,7 +4695,11 @@ async def force_finalize(
             if budget is not None:
                 budget.commit(reservation, response.get("usage"))
                 committed = True
-            answer = _strip_leading_process_text(response.get("answer"))
+            answer = _strip_leading_process_text(
+                response.get("answer"),
+                output_contract=output_contract,
+                validation_policy=artifact_validation_policy,
+            )
             if response.get("ok") and publishable(answer):
                 return {
                     "report": answer,
@@ -4253,7 +4757,11 @@ async def force_finalize(
                 if budget is not None:
                     budget.commit(reservation, response.get("usage"))
                     committed = True
-                answer = _strip_leading_process_text(response.get("answer"))
+                answer = _strip_leading_process_text(
+                    response.get("answer"),
+                    output_contract=output_contract,
+                    validation_policy=artifact_validation_policy,
+                )
                 if response.get("ok") and publishable(answer):
                     return {
                         "report": answer,
@@ -4277,7 +4785,11 @@ async def force_finalize(
         required_dimensions=required_dimensions,
         output_contract=output_contract,
     )
-    if _is_valid_report(emergency):
+    if _is_valid_report(
+        emergency,
+        output_contract=output_contract,
+        validation_policy=artifact_validation_policy,
+    ):
         return {
             "report": emergency,
             "method": "emergency",
@@ -4305,6 +4817,14 @@ def _record_advisory_report_quality(
 ) -> dict[str, Any]:
     """Score and persist beside finalization; every failure stays advisory."""
     try:
+        validation_policy = validate_validation_contract(
+            _runtime_config_value(
+                quality_config,
+                "validation_contract",
+                validation_contract_defaults(),
+            )
+        )
+        report_policy = validation_policy["report_quality"]
         accepted_materials, _evidence_dictionary = _report_harness_materials(
             usable_results,
             run_root=root,
@@ -4322,6 +4842,10 @@ def _record_advisory_report_quality(
             ),
             observe_below=int(
                 _runtime_config_value(quality_config, "quality_observe_below", 65)
+            ),
+            dimension_limit=int(report_policy["dimension_limit"]),
+            keyword_coverage_threshold=float(
+                report_policy["keyword_coverage_threshold"]
             ),
         )
         quality["evaluation_context"] = "full"
@@ -4508,6 +5032,15 @@ async def orchestrate_async(
     root = Path(run_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     ctx = context if isinstance(context, dict) else dict(context or {})
+    validation_contract = _runtime_config_value(
+        config,
+        "validation_contract",
+        validation_contract_defaults(),
+    )
+    ctx.setdefault(
+        "_automation_config",
+        config.to_dict() if hasattr(config, "to_dict") else dict(config or {}),
+    )
     if read_agent_run_context(ctx) is None:
         bind_agent_run_context(
             ctx,
@@ -4601,6 +5134,7 @@ async def orchestrate_async(
                 "task_contract": {
                     "required_dimensions": required_dimensions,
                     "completion_criteria": completion_criteria,
+                    "output_contract": output_contract,
                     "report_instructions": final_report_instructions,
                 }
             },
@@ -4771,14 +5305,18 @@ async def orchestrate_async(
                 )
                 settled.append(_write_child_result(child_root, normalized))
             settled_history.extend(settled)
+            raw_data_policy = (
+                pkg.get("data_plan")
+                if isinstance(pkg.get("data_plan"), Mapping)
+                else {}
+            )
             gate = deterministic_gate(
                 settled,
                 ledger=ledger_path,
-                task_policy=(
-                    pkg.get("data_plan")
-                    if isinstance(pkg.get("data_plan"), Mapping)
-                    else {}
-                ),
+                task_policy={
+                    **dict(raw_data_policy),
+                    "_validation_contract": validation_contract,
+                },
                 prior_completed_scopes=completed_scopes,
                 prior_completed_gaps=completed_gaps,
                 round_no=round_no,

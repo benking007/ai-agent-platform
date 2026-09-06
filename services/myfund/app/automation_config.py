@@ -14,6 +14,10 @@ from typing import Any, Mapping
 
 from . import config
 from .db import _is_mysql_conn, get_conn
+from .validation_contracts import (
+    validate_validation_contract,
+    validation_contract_defaults,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +59,7 @@ CORE_PARAMETER_FIELDS = frozenset(
         "concurrency_cap",
         "wave_profile",
         "news_request_stale_days",
+        "validation_contract",
     }
 )
 
@@ -103,6 +108,7 @@ class AutomationEngineConfig:
     news_request_stale_days: int
     default_model_alias: str | None
     tool_groups: dict[str, bool]
+    validation_contract: dict[str, Any]
 
     @classmethod
     def defaults(cls) -> "AutomationEngineConfig":
@@ -149,6 +155,7 @@ class AutomationEngineConfig:
             news_request_stale_days=0,
             default_model_alias=None,
             tool_groups=_tool_group_defaults(),
+            validation_contract=validation_contract_defaults(),
         )
 
     @classmethod
@@ -286,6 +293,11 @@ class AutomationEngineConfig:
                     raise ValueError(f"tool_groups.{name} 必须是布尔值")
                 known[str(name)] = enabled
             values["tool_groups"] = known
+
+        if "validation_contract" in raw:
+            values["validation_contract"] = validate_validation_contract(
+                raw.get("validation_contract")
+            )
 
         hard_limit = int(values["context_hard_limit_chars"])
         reserve = int(values["context_output_reserve_chars"])

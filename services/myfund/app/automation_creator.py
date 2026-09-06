@@ -18,6 +18,7 @@ from typing import Any
 
 from .agent_prompts import CREATOR_SYSTEM_PROMPT
 from .orchestration_core import decide_adaptive_research, detect_asset_types
+from .validation_contracts import ARTIFACT_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +100,7 @@ def _empty_task_draft() -> dict:
         "dimensions": {"required": [], "optional": []},
         "completion_criteria": [],
         "output_contract": {
+            "artifact_type": _sourced("report", "system_default", 1.0),
             "format": _sourced("markdown", "system_default", 1.0),
             # No system-wide chapter skeleton.  A non-empty skeleton/template is
             # task-specific and therefore must retain its provenance.
@@ -465,6 +467,25 @@ def _normalize_task_draft(
     if not isinstance(output_contract, Mapping):
         unresolved.append(_unresolved_item("output_contract", "必须是对象"))
         output_contract = {}
+    requested_artifact_type = _normalize_source_fields(
+        output_contract.get("artifact_type", _sourced("report", "system_default", 1.0)),
+        "output_contract.artifact_type",
+        unresolved,
+        value_type=str,
+    )
+    artifact_type = str(requested_artifact_type.get("value") or "").strip().lower()
+    if artifact_type not in ARTIFACT_TYPES:
+        unresolved.append(
+            _unresolved_item(
+                "output_contract.artifact_type",
+                "不支持的产物类型；可选值: "
+                + ", ".join(sorted(ARTIFACT_TYPES))
+                + "；扩展位置: app.validation_contracts.ARTIFACT_TYPES",
+            )
+        )
+    else:
+        requested_artifact_type["value"] = artifact_type
+        draft["output_contract"]["artifact_type"] = requested_artifact_type
     requested_format = _normalize_source_fields(
         output_contract.get("format"),
         "output_contract.format",
@@ -964,6 +985,13 @@ def fallback_task_draft(req: Mapping[str, Any] | None = None) -> dict:
     )
     direct_output = req.get("output_contract")
     if isinstance(direct_output, Mapping):
+        direct_artifact_type = _value(direct_output.get("artifact_type"))
+        if direct_artifact_type:
+            artifact_type = str(direct_artifact_type).strip().lower()
+            if artifact_type in ARTIFACT_TYPES:
+                draft["output_contract"]["artifact_type"] = _sourced(
+                    artifact_type, dimension_source, 1.0
+                )
         direct_format = _value(direct_output.get("format"))
         if direct_format:
             draft["output_contract"]["format"] = _sourced(
@@ -1073,6 +1101,10 @@ def _custom_output_preferences(
 ) -> dict[str, Any]:
     output = draft.get("output_contract")
     output = output if isinstance(output, Mapping) else {}
+    artifact_type = str(_value(output.get("artifact_type"), "report") or "report")
+    artifact_type = artifact_type.strip().lower()
+    if artifact_type not in ARTIFACT_TYPES:
+        artifact_type = "report"
     format_node = output.get("format")
     format_value = str(_value(format_node, "markdown") or "markdown").strip()
     format_source = (
@@ -1088,7 +1120,8 @@ def _custom_output_preferences(
     style = str(_value(style_node, "") or "").strip()[:1000]
     style_source = style_node.get("source") if isinstance(style_node, Mapping) else None
     custom = bool(
-        skeleton
+        artifact_type != "report"
+        or skeleton
         or (template and template_source != "system_default")
         or (style and style_source != "system_default")
         or (format_value.lower() != "markdown" and format_source != "system_default")
@@ -1096,6 +1129,12 @@ def _custom_output_preferences(
 
     direct = req.get("output_contract") if isinstance(req, Mapping) else None
     if isinstance(direct, Mapping):
+        direct_artifact_type = _value(direct.get("artifact_type"))
+        if direct_artifact_type:
+            candidate = str(direct_artifact_type).strip().lower()
+            if candidate in ARTIFACT_TYPES:
+                artifact_type = candidate
+                custom = custom or artifact_type != "report"
         direct_format = _value(direct.get("format"))
         if direct_format:
             format_value = str(direct_format).strip()
@@ -1125,6 +1164,7 @@ def _custom_output_preferences(
             custom = False
     return {
         "customized": custom,
+        "artifact_type": artifact_type,
         "format": format_value or "markdown",
         "skeleton": skeleton,
         "template": template,
@@ -1341,12 +1381,12 @@ def task_draft_metadata(draft: Mapping[str, Any]) -> dict[str, Any]:
         else {}
     )
     output = _custom_output_preferences(payload)
-    plain_output: dict[str, Any] = {}
+    plain_output: dict[str, Any] = {"artifact_type": output["artifact_type"]}
     if output["customized"]:
-        plain_output = {
+        plain_output.update({
             "customized": True,
             "format": output["format"],
-        }
+        })
         if output["skeleton"]:
             plain_output["skeleton"] = output["skeleton"]
         if output["template"]:

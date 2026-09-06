@@ -99,6 +99,7 @@ class AutomationConfigBody(BaseModel):
     news_request_stale_days: int = Field(ge=0, le=30)
     default_model_alias: str | None = Field(default=None, max_length=64)
     tool_groups: dict[str, StrictBool]
+    validation_contract: dict[str, Any]
 
 
 def automation_config_response(document) -> dict[str, Any]:

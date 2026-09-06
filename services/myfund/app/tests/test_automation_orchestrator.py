@@ -26,8 +26,8 @@ from app.automation_orchestrator import (
     ObservationAccumulator,
     TokenBudget,
     UsageAccumulator,
-    _base_child_result,
     _automation_fanout_policy,
+    _base_child_result,
     _CombinedEvent,
     _compile_completion_criteria,
     _compile_output_contract,
@@ -38,6 +38,7 @@ from app.automation_orchestrator import (
     _normalize_child_payload,
     _register_child_file,
     _report_harness_materials,
+    _result_digest,
     _write_child_result,
     assess_round_progress,
     collect_existing_child_results,
@@ -66,6 +67,7 @@ from app.automation_prompt_context import (
 from app.guides_files import guide_report_modules_for_request
 from app.points import aggregate_usage_by_model, billable_input_tokens
 from app.scripts_runner import _invoke_orchestrated_with_fallback
+from app.validation_contracts import dimension_contracts
 
 
 def _dynamic_runtime(run_date: str) -> dict[str, str]:
@@ -660,7 +662,21 @@ class OrchestratorTests(unittest.TestCase):
 
         default = _compile_output_contract({}, {}, "plain prompt")
         self.assertFalse(default["customized"])
+        self.assertEqual(default["artifact_type"], "report")
         self.assertEqual(default["skeleton"], [])
+        rule_output = _compile_output_contract(
+            {"output_contract": {"artifact_type": "rule_output"}},
+            {},
+            "plain prompt",
+        )
+        self.assertEqual(rule_output["artifact_type"], "rule_output")
+        self.assertTrue(rule_output["customized"])
+        with self.assertRaisesRegex(ValueError, "ARTIFACT_TYPES"):
+            _compile_output_contract(
+                {"output_contract": {"artifact_type": "binary"}},
+                {},
+                "plain prompt",
+            )
         report = _emergency_report(
             [], [], [], reason="test", original_task_goal="均线方向监控"
         )
@@ -2675,6 +2691,214 @@ class OrchestratorTests(unittest.TestCase):
         )
         self.assertEqual(early["action"], "finalize_partial")
         self.assertEqual(exhausted["action"], "finalize_partial")
+
+    def test_gap_binding_uses_dimension_id_and_never_fuzzy_prefix(self):
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="partial",
+            required=["止损价格判断"],
+            covered=[],
+            gaps=[
+                {
+                    "gap_id": "ambiguous-stop",
+                    "dimension": "止损价格其他",
+                    "description": "无法确认",
+                    "severity": "non_blocking",
+                    "retryable": False,
+                }
+            ],
+        )
+
+        gate = deterministic_gate([result], round_no=1, run_root=self.root)
+
+        ambiguous = next(
+            item
+            for item in gate["unresolved_gaps"]
+            if item["gap_id"] == "ambiguous-stop"
+        )
+        self.assertTrue(ambiguous["unbound_gap"])
+        self.assertEqual(ambiguous["binding"], "unbound_gap")
+        required_gap = next(
+            item
+            for item in gate["unresolved_gaps"]
+            if item.get("required") and item["gap_id"] != "ambiguous-stop"
+        )
+        self.assertNotEqual(ambiguous["dimension_id"], required_gap["dimension_id"])
+
+        dimension = dimension_contracts(["止损价格判断"])[0]
+        bound_result = self._result(
+            round_no=1,
+            child_no=2,
+            status="partial",
+            required=["止损价格判断"],
+            covered=[],
+            gaps=[
+                {
+                    "gap_id": "bound-stop",
+                    "dimension_id": dimension["id"],
+                    "dimension": "任意旧标签",
+                    "description": "缺少买入价",
+                    "severity": "blocking",
+                    "retryable": True,
+                }
+            ],
+        )
+        bound_gate = deterministic_gate(
+            [bound_result], round_no=1, run_root=self.root
+        )
+        bound = next(
+            item
+            for item in bound_gate["unresolved_gaps"]
+            if item["gap_id"] == "bound-stop"
+        )
+        self.assertFalse(bound["unbound_gap"])
+        self.assertEqual(bound["dimension"], "止损价格判断")
+
+    def test_gap_enum_and_dsl_schema_violations_name_extension_points(self):
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="success",
+            gaps=[
+                {
+                    "gap_id": "bad-enum",
+                    "dimension": "metric",
+                    "description": "bad",
+                    "severity": "critical",
+                    "retryable": "yes",
+                },
+                {
+                    "gap_id": "bad-retryable",
+                    "dimension": "metric",
+                    "description": "bad",
+                    "severity": "blocking",
+                    "retryable": "yes",
+                },
+            ],
+        )
+        result["facts"][0].update(
+            {
+                "kind": "quantitative_fact",
+                "schema_version": 2,
+                "statement": "metric=10",
+            }
+        )
+        result["calculations"] = [
+            {
+                "id": "calc_bad",
+                "schema_version": 1,
+                "operation": "median",
+                "input_fact_ids": [result["facts"][0]["id"]],
+                "evidence_paths": [result["facts"][0]["evidence_path"]],
+            }
+        ]
+        result["runtime"]["result_sha256"] = _result_digest(result)
+
+        gate = deterministic_gate([result], round_no=1, run_root=self.root)
+        violations = {item["code"]: item for item in gate["violations"]}
+
+        self.assertIn("invalid_gap_severity", violations)
+        self.assertIn("invalid_gap_retryable", violations)
+        self.assertIn("unsupported_claim_schema_version", violations)
+        self.assertIn("invalid_calculation_operation", violations)
+        self.assertIn(
+            "validation_contracts",
+            violations["unsupported_claim_schema_version"]["extension_point"],
+        )
+        self.assertIn(
+            "CALCULATION_OPERATIONS",
+            violations["invalid_calculation_operation"]["extension_point"],
+        )
+
+    def test_child_result_overflow_retains_prefix_and_discloses_gap(self):
+        result = self._result(
+            round_no=1, child_no=1, status="success"
+        )
+        extra = {**result["facts"][0], "id": "fact_extra"}
+        result["facts"].append(extra)
+        result["runtime"]["result_sha256"] = _result_digest(result)
+
+        gate = deterministic_gate(
+            [result],
+            round_no=1,
+            run_root=self.root,
+            task_policy={
+                "validation_contract": {"child_result_limits": {"facts": 1}}
+            },
+        )
+
+        self.assertTrue(gate["usable"])
+        self.assertEqual(len(gate["usable_results"][0]["facts"]), 1)
+        overflow = next(
+            item
+            for item in gate["unresolved_gaps"]
+            if item["gap_id"].startswith("overflow:")
+        )
+        self.assertEqual(overflow["overflow"]["facts"]["discarded"], 1)
+        self.assertIn(
+            "child_result_truncated",
+            {item["code"] for item in gate["warnings"]},
+        )
+
+    def test_numeric_tolerance_is_selected_by_metric_and_unit(self):
+        left = self._result(
+            round_no=1, child_no=1, status="success", value=10.0
+        )
+        right = self._result(
+            round_no=1, child_no=2, status="success", value=10.00005
+        )
+        exact = deterministic_gate(
+            [left, right], round_no=1, run_root=self.root
+        )
+        tolerant = deterministic_gate(
+            [left, right],
+            round_no=1,
+            run_root=self.root,
+            task_policy={
+                "validation_contract": {
+                    "numeric_tolerances": {
+                        "by_metric_unit": {
+                            "metric|元": {
+                                "conflict": {"absolute": 0.001, "relative": 0}
+                            }
+                        }
+                    }
+                }
+            },
+        )
+
+        self.assertTrue(exact["conflicts"])
+        self.assertFalse(tolerant["conflicts"])
+
+        evidence_result = self._result(
+            round_no=1, child_no=3, status="success", value=10.0
+        )
+        evidence_result["facts"][0]["value"] = 10.5
+        evidence_result["runtime"]["result_sha256"] = _result_digest(
+            evidence_result
+        )
+        strict_evidence = deterministic_gate(
+            [evidence_result], round_no=1, run_root=self.root
+        )
+        tolerant_evidence = deterministic_gate(
+            [evidence_result],
+            round_no=1,
+            run_root=self.root,
+            task_policy={
+                "validation_contract": {
+                    "numeric_tolerances": {
+                        "by_metric_unit": {
+                            "metric|元": {
+                                "evidence": {"absolute": 1, "relative": 0}
+                            }
+                        }
+                    }
+                }
+            },
+        )
+        self.assertFalse(strict_evidence["usable"])
+        self.assertTrue(tolerant_evidence["usable"])
 
 
 class AutomationPromptContextTests(unittest.TestCase):
