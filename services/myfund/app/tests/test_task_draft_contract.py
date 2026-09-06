@@ -109,7 +109,9 @@ class TaskDraftContractTests(unittest.TestCase):
         for kind, value in (
             ("daily", "25:00"),
             ("interval", "0m"),
-            ("cron", "0 8 1 * *"),
+            ("cron", "0 8 32 * *"),
+            ("cron", "0 8 31 2 *"),
+            ("cron", "0 8 * 1-13 *"),
         ):
             with self.assertRaises(ValueError):
                 validate_schedule_fields(kind, value)
@@ -117,6 +119,16 @@ class TaskDraftContractTests(unittest.TestCase):
             validate_schedule_fields("cron", "15 7 * * 1-5")[:2],
             ("cron", "15 7 * * 1-5"),
         )
+        self.assertEqual(
+            validate_schedule_fields("cron", "0,30 8 1,15 9,10 *")[:2],
+            ("cron", "0,30 8 1,15 9,10 *"),
+        )
+
+    def test_cron_validation_reports_the_invalid_field(self):
+        with self.assertRaisesRegex(ValueError, "日期超出范围"):
+            validate_schedule_fields("cron", "0 8 32 * *")
+        with self.assertRaisesRegex(ValueError, "日期、月份与星期组合永远不会触发"):
+            validate_schedule_fields("cron", "0 8 31 2 *")
 
     def test_task_draft_reaches_task_json(self):
         task_id = 99101

@@ -618,10 +618,11 @@ def validate_schedule_fields(
         interval = parse_interval(value)
         if interval is None or interval.total_seconds() <= 0:
             raise ValueError("interval 调度必须是大于 0 的间隔，如 30m、1h")
-    elif parse_cron(value) is None:
-        raise ValueError(
-            "cron 调度仅支持 '分 时 * * *' 或 '分 时 * * 星期'（星期可逗号分隔）"
-        )
+    else:
+        try:
+            parse_cron(value, raise_on_error=True)
+        except ValueError as exc:
+            raise ValueError(f"cron 调度非法: {exc}") from exc
 
     tz = str(timezone or _DEFAULT_TIMEZONE).strip() or _DEFAULT_TIMEZONE
     try:

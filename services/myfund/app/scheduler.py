@@ -12,6 +12,7 @@ import logging
 import re
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from datetime import time as datetime_time
 from typing import Any, Optional, Union
@@ -131,46 +132,152 @@ def parse_daily_hm(value: str) -> Optional[tuple[int, int]]:
     return hour, minute
 
 
-def parse_cron(value: str) -> Optional[tuple[int, int, Optional[set[int]]]]:
-    """简化 cron：`MM HH * * *` 或 `MM HH * * DOW`（DOW 支持列表/范围）。"""
-    parts = (value or "").strip().split()
-    if len(parts) != 5 or parts[2] != "*" or parts[3] != "*":
-        return None
-    try:
-        minute = int(parts[0])
-        hour = int(parts[1])
-    except ValueError:
-        return None
-    if minute < 0 or minute > 59 or hour < 0 or hour > 23:
-        return None
-    dow_field = parts[4]
-    if dow_field == "*":
-        return minute, hour, None
-    allowed: set[int] = set()
-    for token in dow_field.split(","):
+@dataclass(frozen=True)
+class CronExpression:
+    """Validated numeric five-field cron subset (lists, ranges and steps)."""
+
+    minutes: frozenset[int]
+    hours: frozenset[int]
+    days_of_month: frozenset[int]
+    months: frozenset[int]
+    days_of_week: frozenset[int]
+    dom_restricted: bool
+    dow_restricted: bool
+
+
+_CRON_FIELD_SPECS = (
+    ("分钟", 0, 59, False),
+    ("小时", 0, 23, False),
+    ("日期", 1, 31, False),
+    ("月份", 1, 12, False),
+    ("星期", 0, 7, True),
+)
+
+
+def _cron_int(raw: str, *, label: str, minimum: int, maximum: int) -> int:
+    if not raw.isdecimal():
+        raise ValueError(f"{label}必须是 {minimum}-{maximum} 的整数")
+    value = int(raw)
+    if value < minimum or value > maximum:
+        raise ValueError(f"{label}超出范围 {minimum}-{maximum}: {value}")
+    return value
+
+
+def _parse_cron_field(
+    raw: str,
+    *,
+    label: str,
+    minimum: int,
+    maximum: int,
+    sunday_alias: bool = False,
+) -> frozenset[int]:
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError(f"{label}不能为空")
+    values: set[int] = set()
+    for token in text.split(","):
         token = token.strip()
-        if not token or token == "*":
-            continue
-        if "-" in token:
-            bounds = token.split("-", 1)
-            try:
-                start, end = int(bounds[0]), int(bounds[1])
-            except ValueError:
-                return None
-            if start < 0 or end > 7 or start > end:
-                return None
-            allowed.update(range(start, end + 1))
-            continue
-        try:
-            n = int(token)
-        except ValueError:
-            return None
-        if n < 0 or n > 7:
-            return None
-        allowed.add(n)
-    if not allowed:
+        if not token:
+            raise ValueError(f"{label}列表包含空项")
+        if token.count("/") > 1:
+            raise ValueError(f"{label}步长格式非法: {token}")
+        base, separator, step_raw = token.partition("/")
+        step = 1
+        if separator:
+            if not step_raw.isdecimal() or int(step_raw) <= 0:
+                raise ValueError(f"{label}步长必须是正整数: {token}")
+            step = int(step_raw)
+        if base == "*":
+            start, end = minimum, maximum
+        elif "-" in base:
+            if base.count("-") != 1:
+                raise ValueError(f"{label}范围格式非法: {token}")
+            start_raw, end_raw = base.split("-", 1)
+            start = _cron_int(
+                start_raw, label=label, minimum=minimum, maximum=maximum
+            )
+            end = _cron_int(
+                end_raw, label=label, minimum=minimum, maximum=maximum
+            )
+            if start > end:
+                raise ValueError(f"{label}范围起点不得大于终点: {token}")
+        else:
+            start = _cron_int(
+                base, label=label, minimum=minimum, maximum=maximum
+            )
+            end = maximum if separator else start
+        values.update(range(start, end + 1, step))
+    if sunday_alias and 7 in values:
+        values.discard(7)
+        values.add(0)
+    if not values:
+        raise ValueError(f"{label}没有可触发值")
+    return frozenset(values)
+
+
+def _cron_date_matches(expression: CronExpression, candidate: datetime) -> bool:
+    if candidate.month not in expression.months:
+        return False
+    dom_matches = candidate.day in expression.days_of_month
+    cron_dow = (candidate.weekday() + 1) % 7
+    dow_matches = cron_dow in expression.days_of_week
+    if expression.dom_restricted and expression.dow_restricted:
+        return dom_matches and dow_matches
+    if expression.dom_restricted:
+        return dom_matches
+    if expression.dow_restricted:
+        return dow_matches
+    return True
+
+
+def _cron_has_possible_date(expression: CronExpression) -> bool:
+    """Validate calendar combinations across one Gregorian 400-year cycle."""
+    for year in range(2000, 2400):
+        for month in sorted(expression.months):
+            for day in sorted(expression.days_of_month):
+                try:
+                    candidate = datetime(year, month, day)
+                except ValueError:
+                    continue
+                if _cron_date_matches(expression, candidate):
+                    return True
+    return False
+
+
+def parse_cron(value: str, *, raise_on_error: bool = False) -> Optional[CronExpression]:
+    """Parse a numeric five-field cron subset; return None for invalid input."""
+    try:
+        parts = (value or "").strip().split()
+        if len(parts) != 5:
+            raise ValueError("cron 必须恰好包含 5 段：分 时 日 月 星期")
+        parsed = [
+            _parse_cron_field(
+                raw,
+                label=label,
+                minimum=minimum,
+                maximum=maximum,
+                sunday_alias=sunday_alias,
+            )
+            for raw, (label, minimum, maximum, sunday_alias) in zip(
+                parts, _CRON_FIELD_SPECS
+            )
+        ]
+        expression = CronExpression(
+            minutes=parsed[0],
+            hours=parsed[1],
+            days_of_month=parsed[2],
+            months=parsed[3],
+            days_of_week=parsed[4],
+            dom_restricted=parts[2] != "*",
+            dow_restricted=parts[4] != "*",
+        )
+        if not _cron_has_possible_date(expression):
+            raise ValueError("cron 的日期、月份与星期组合永远不会触发")
+        return expression
+    except ValueError:
+        if raise_on_error:
+            raise
         return None
-    return minute, hour, allowed
 
 
 def _definition_value(task_row: Any, key: str) -> Any:
@@ -220,14 +327,6 @@ def once_completion_reached(task_row: Any, terminal_status: Any) -> bool:
     return status in ONCE_COMPLETION_STATUSES[once_completion_policy(task_row)]
 
 
-def _cron_dow_ok(dt: datetime, allowed: Optional[set[int]]) -> bool:
-    if not allowed:
-        return True
-    # Python: Mon=0 … Sun=6；cron: Sun=0/7, Mon=1 … Sat=6
-    cron_sun0 = (dt.weekday() + 1) % 7
-    return cron_sun0 in allowed or (cron_sun0 == 0 and 7 in allowed)
-
-
 def _resolve_timezone(raw: Any) -> str:
     value = str(raw).strip() if raw is not None else _DEFAULT_TIMEZONE
     value = value or _DEFAULT_TIMEZONE
@@ -243,7 +342,6 @@ def _next_clock(
     hour: int,
     minute: int,
     last: Optional[datetime],
-    dow_allowed: Optional[set[int]] = None,
     tz: str = _DEFAULT_TIMEZONE,
 ) -> datetime:
     task_timezone = ZoneInfo(_resolve_timezone(tz))
@@ -267,15 +365,54 @@ def _next_clock(
 
     if last is not None and last >= candidate:
         candidate_local, candidate = _advance_one_day()
-    guard = 0
-    while not _cron_dow_ok(candidate_local, dow_allowed) or (
-        last is not None and last >= candidate
-    ):
+    while last is not None and last >= candidate:
         candidate_local, candidate = _advance_one_day()
-        guard += 1
-        if guard > 14:
-            break
     return candidate
+
+
+def _next_cron(
+    now: datetime,
+    last: Optional[datetime],
+    expression: CronExpression,
+    *,
+    tz: str = _DEFAULT_TIMEZONE,
+) -> Optional[datetime]:
+    task_timezone = ZoneInfo(_resolve_timezone(tz))
+    local_now = now.replace(tzinfo=None).replace(tzinfo=_SERVER_TIMEZONE).astimezone(
+        task_timezone
+    )
+    start_date = local_now.date()
+    # A Gregorian calendar repeats every 400 years. Parser validation guarantees
+    # at least one match within such a cycle, including Feb-29 + DOW conjunctions.
+    for year in range(start_date.year, start_date.year + 401):
+        for month in sorted(expression.months):
+            if year == start_date.year and month < start_date.month:
+                continue
+            for day in sorted(expression.days_of_month):
+                try:
+                    candidate_date = datetime(year, month, day)
+                except ValueError:
+                    continue
+                if candidate_date.date() < start_date:
+                    continue
+                if not _cron_date_matches(expression, candidate_date):
+                    continue
+                for hour in sorted(expression.hours):
+                    for minute in sorted(expression.minutes):
+                        local_candidate = datetime(
+                            year,
+                            month,
+                            day,
+                            hour,
+                            minute,
+                            tzinfo=task_timezone,
+                        )
+                        server_candidate = local_candidate.astimezone(
+                            _SERVER_TIMEZONE
+                        ).replace(tzinfo=None)
+                        if last is None or last < server_candidate:
+                            return server_candidate
+    return None
 
 
 def next_run_for(
@@ -289,7 +426,7 @@ def next_run_for(
 
     daily: schedule_value='HH:MM'
     interval: '30m' / '1h' 等；无 last 则冷静期后再到期，避免重启全量触发
-    cron: 'MM HH * * *' 或 'MM HH * * DOW'，按分钟匹配
+    cron: 数字五段式，支持每段的通配、列表、范围与步长；DOM+DOW 为 AND
     """
     row = _as_mapping(task_row)
     task_timezone = _resolve_timezone(row.get("timezone"))
@@ -325,8 +462,7 @@ def next_run_for(
         parsed = parse_cron(value)
         if parsed is None:
             return None
-        minute, hour, dow = parsed
-        return _next_clock(now, hour, minute, last, dow, tz=task_timezone)
+        return _next_cron(now, last, parsed, tz=task_timezone)
 
     return None
 

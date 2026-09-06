@@ -269,6 +269,41 @@ class ReportCleanupTests(unittest.TestCase):
             datetime(2026, 8, 31, 9, 0),
         )
 
+    def test_cron_supports_dom_month_lists_ranges_and_steps(self):
+        listed = {
+            "schedule_type": "cron",
+            "schedule_value": "0,30 8 1,15 9-10 *",
+        }
+        now = datetime(2026, 9, 1, 8, 15)
+        self.assertEqual(
+            next_run_for(listed, None, now=now),
+            datetime(2026, 9, 1, 8, 0),
+        )
+        self.assertEqual(
+            next_run_for(listed, datetime(2026, 9, 1, 8, 0), now=now),
+            datetime(2026, 9, 1, 8, 30),
+        )
+        stepped = {
+            "schedule_type": "cron",
+            "schedule_value": "*/15 8-9/1 15 10 *",
+        }
+        self.assertEqual(
+            next_run_for(
+                stepped,
+                datetime(2026, 10, 15, 8, 30),
+                now=datetime(2026, 10, 15, 8, 31),
+            ),
+            datetime(2026, 10, 15, 8, 45),
+        )
+
+    def test_cron_dom_and_dow_are_conjunctive_when_both_restricted(self):
+        task = {"schedule_type": "cron", "schedule_value": "0 9 1 9 3"}
+        result = next_run_for(task, None, now=datetime(2026, 8, 30, 12, 0))
+        self.assertIsNotNone(result)
+        self.assertNotEqual(result, datetime(2026, 9, 1, 9, 0))
+        self.assertEqual((result.month, result.day, result.hour), (9, 1, 9))
+        self.assertEqual((result.weekday() + 1) % 7, 3)
+
 
 class MigrateTaskNameTests(unittest.TestCase):
     def test_migrate_adds_task_name_idempotent(self):
