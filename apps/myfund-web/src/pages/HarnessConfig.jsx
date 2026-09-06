@@ -270,7 +270,7 @@ export default function HarnessConfig() {
                 {chatNotice && <div className="chat-gate-banner is-success">{chatNotice}</div>}
                 <div className="chat-gate-form">
                   <div className="chat-gate-grid">
-                    {CHAT_GATE_FIELDS.map(({ key, min, max, labelKey, hintKey }) => {
+                    {CHAT_GATE_FIELDS.map(({ key, min, max, step = 1, labelKey, hintKey }) => {
                       const source = chatMeta?.sources?.[key] || 'default';
                       return (
                         <label className="chat-gate-field" key={key}>
@@ -285,7 +285,7 @@ export default function HarnessConfig() {
                             type="number"
                             min={min}
                             max={max}
-                            step="1"
+                            step={step}
                             value={chatForm[key] ?? ''}
                             disabled={chatSaving}
                             aria-invalid={Boolean(chatFieldErrors[key])}

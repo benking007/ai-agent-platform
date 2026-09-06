@@ -57,6 +57,15 @@ class ChatGateConfigUpdate(BaseModel):
         default=None, ge=10, le=900
     )
     orchestration_child_max_rounds: int | None = Field(default=None, ge=1, le=50)
+    orchestration_required_coverage_threshold: float | None = Field(
+        default=None, ge=0, le=1
+    )
+    orchestration_guide_accountability_threshold: float | None = Field(
+        default=None, ge=0, le=1
+    )
+    orchestration_request_coverage_threshold: float | None = Field(
+        default=None, ge=0, le=1
+    )
 
 
 @router.get("")

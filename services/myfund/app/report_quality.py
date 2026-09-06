@@ -19,6 +19,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from .validation_contracts import dimension_contracts
+
 logger = logging.getLogger(__name__)
 
 EVALUATOR_VERSION = "report-quality-v2"
@@ -427,13 +429,80 @@ def _match_ratio(haystack: Any, expectation: Any) -> float:
     ) / len(terms)
 
 
-def _expectation_covered(haystack: Any, expectation: Any) -> bool:
-    return _match_ratio(haystack, expectation) >= 0.5
+def _expectation_covered(
+    haystack: Any, expectation: Any, *, threshold: float = 0.5
+) -> bool:
+    return _match_ratio(haystack, expectation) >= max(0.0, min(1.0, threshold))
+
+
+def _structured_dimension_answers(value: Any) -> tuple[bool, dict[str, str]]:
+    """Read only explicit dimension-id/answer containers under a strict bound."""
+
+    found_container = False
+    answers: dict[str, str] = {}
+    stack: list[tuple[Any, int, bool]] = [(value, 0, False)]
+    visited = 0
+    while stack and visited < _MAX_MATERIAL_NODES:
+        node, depth, inside_container = stack.pop()
+        visited += 1
+        if depth > 8:
+            continue
+        if isinstance(node, Mapping):
+            if inside_container or (
+                (node.get("dimension_id") or node.get("id"))
+                and "answer" in node
+            ):
+                identifier = str(
+                    node.get("dimension_id") or node.get("id") or ""
+                ).strip()
+                answer = _text(node.get("answer")).strip()
+                status = str(node.get("status") or "answered").strip().lower()
+                if (
+                    identifier
+                    and answer
+                    and status not in {"missing", "unanswered", "rejected"}
+                ):
+                    answers.setdefault(identifier, answer[:4_000])
+            for key in ("answers", "dimension_answers"):
+                if key in node and isinstance(node[key], (Mapping, list, tuple)):
+                    found_container = True
+                    container = node[key]
+                    if isinstance(container, Mapping):
+                        for identifier, answer in list(container.items())[:256]:
+                            if isinstance(answer, Mapping):
+                                item = {"dimension_id": identifier, **dict(answer)}
+                            else:
+                                item = {"dimension_id": identifier, "answer": answer}
+                            stack.append((item, depth + 1, True))
+                    else:
+                        for item in reversed(list(container)[:256]):
+                            stack.append((item, depth + 1, True))
+            for key, child in reversed(list(node.items())[:256]):
+                if key in {"answers", "dimension_answers"}:
+                    continue
+                if isinstance(child, (Mapping, list, tuple)):
+                    stack.append((child, depth + 1, False))
+        elif isinstance(node, (list, tuple)):
+            direct_answer_list = bool(node) and all(
+                isinstance(item, Mapping)
+                and (item.get("dimension_id") or item.get("id"))
+                and "answer" in item
+                for item in list(node)[:256]
+            )
+            found_container = found_container or direct_answer_list
+            for child in reversed(list(node)[:256]):
+                if isinstance(child, (Mapping, list, tuple)):
+                    stack.append((child, depth + 1, inside_container or direct_answer_list))
+    return found_container, answers
 
 
 def assess_report_dimension_coverage(
     report: Any,
     required_dimensions: Any,
+    *,
+    structured_answers: Any = None,
+    dimension_limit: int = 32,
+    keyword_coverage_threshold: float = 0.5,
 ) -> dict[str, Any]:
     """Assess report coverage with the exact matcher used by quality scoring.
 
@@ -442,17 +511,53 @@ def assess_report_dimension_coverage(
     ``missing_required_dimension`` warnings from the advisory scorer.
     """
 
-    required = _strings(required_dimensions, limit=32)
-    covered = [
-        dimension for dimension in required if _expectation_covered(report, dimension)
-    ]
+    limit = max(1, int(dimension_limit))
+    all_contracts = dimension_contracts(required_dimensions)
+    contracts = all_contracts[:limit]
+    required = [item["question"] for item in contracts]
+    found_structured, answer_map = _structured_dimension_answers(structured_answers)
+    if found_structured:
+        covered_contracts = [item for item in contracts if item["id"] in answer_map]
+        matching_mode = "structured_answers"
+    else:
+        covered_contracts = [
+            item
+            for item in contracts
+            if _expectation_covered(
+                report,
+                item["question"],
+                threshold=keyword_coverage_threshold,
+            )
+        ]
+        matching_mode = "text_fallback"
+    covered = [item["question"] for item in covered_contracts]
     covered_set = set(covered)
     missing = [dimension for dimension in required if dimension not in covered_set]
+    truncated = len(all_contracts) > limit
     return {
+        "schema_version": 1,
+        "matching_mode": matching_mode,
+        "dimension_contracts": contracts,
         "required_dimensions": required,
+        "required_dimension_ids": [item["id"] for item in contracts],
         "covered_dimensions": covered,
+        "covered_dimension_ids": [item["id"] for item in covered_contracts],
         "missing_dimensions": missing,
         "score": len(covered) / len(required) if required else 1.0,
+        "truncated": truncated,
+        "truncation": (
+            {
+                "input_count": len(all_contracts),
+                "kept": limit,
+                "discarded": len(all_contracts) - limit,
+                "reason": "required_dimensions_limit",
+            }
+            if truncated
+            else None
+        ),
+        "keyword_coverage_threshold": max(
+            0.0, min(1.0, float(keyword_coverage_threshold))
+        ),
     }
 
 
@@ -673,16 +778,31 @@ def _score_structure(
     unresolved_gaps: Any,
     *,
     emergency_baseline: bool,
+    structured_answers: Any = None,
+    dimension_limit: int = 32,
+    keyword_coverage_threshold: float = 0.5,
 ) -> tuple[float, list[str]]:
     warnings: list[str] = []
-    required = _strings(required_dimensions, limit=32)
     contract = output_contract if isinstance(output_contract, Mapping) else {}
     skeleton = _strings(contract.get("skeleton") or contract.get("sections"), limit=32)
     if not skeleton and contract.get("template"):
         skeleton = _HEADING_RE.findall(_text(contract.get("template")))[:32]
     gap_text = _text(unresolved_gaps)
 
-    report_coverage = assess_report_dimension_coverage(report, required)
+    report_coverage = assess_report_dimension_coverage(
+        report,
+        required_dimensions,
+        structured_answers=structured_answers,
+        dimension_limit=dimension_limit,
+        keyword_coverage_threshold=keyword_coverage_threshold,
+    )
+    required = list(report_coverage["required_dimensions"])
+    if report_coverage["truncated"]:
+        truncation = report_coverage["truncation"] or {}
+        warnings.append(
+            "required_dimensions_truncated:"
+            f"{truncation.get('input_count', len(required))}->{len(required)}"
+        )
     covered_required = 0
     for dimension in required:
         addressed = dimension in report_coverage["covered_dimensions"]
@@ -1053,6 +1173,10 @@ def _score_topic(
     report: str,
     task_goal: Any,
     required_dimensions: Any,
+    *,
+    structured_answers: Any = None,
+    dimension_limit: int = 32,
+    keyword_coverage_threshold: float = 0.5,
 ) -> tuple[float, list[str], str]:
     warnings: list[str] = []
     task_class = _task_class(task_goal)
@@ -1083,7 +1207,13 @@ def _score_topic(
     if forms and document_rate < 0.5:
         warnings.append("core_topic_weak_overall")
 
-    dimension_coverage = assess_report_dimension_coverage(report, required_dimensions)
+    dimension_coverage = assess_report_dimension_coverage(
+        report,
+        required_dimensions,
+        structured_answers=structured_answers,
+        dimension_limit=dimension_limit,
+        keyword_coverage_threshold=keyword_coverage_threshold,
+    )
     dimension_rate = float(dimension_coverage["score"])
     if dimension_rate < 1.0:
         warnings.append(f"topic_required_dimension_coverage:{dimension_rate:.0%}")
@@ -1190,6 +1320,8 @@ def evaluate_report_quality(
     *,
     warn_below: int = 55,
     observe_below: int = 65,
+    dimension_limit: int = 32,
+    keyword_coverage_threshold: float = 0.5,
 ) -> dict[str, Any]:
     """Return a deterministic 100-point advisory assessment.
 
@@ -1200,7 +1332,11 @@ def evaluate_report_quality(
     baseline = _baseline(finalization_method, unresolved_gaps)
     emergency_baseline = baseline == "emergency_partial"
     report_dimension_coverage = assess_report_dimension_coverage(
-        report_text, required_dimensions
+        report_text,
+        required_dimensions,
+        structured_answers=accepted_materials,
+        dimension_limit=dimension_limit,
+        keyword_coverage_threshold=keyword_coverage_threshold,
     )
     guide_module_coverage = assess_guide_module_coverage(report_text, guide_modules)
     warn_threshold = max(0, min(100, int(warn_below)))
@@ -1225,6 +1361,10 @@ def evaluate_report_quality(
             "thresholds": {
                 "quality_warn_below": warn_threshold,
                 "quality_observe_below": observe_threshold,
+                "dimension_limit": max(1, int(dimension_limit)),
+                "keyword_coverage_threshold": max(
+                    0.0, min(1.0, float(keyword_coverage_threshold))
+                ),
             },
         }
 
@@ -1234,6 +1374,9 @@ def evaluate_report_quality(
         output_contract,
         unresolved_gaps,
         emergency_baseline=emergency_baseline,
+        structured_answers=accepted_materials,
+        dimension_limit=dimension_limit,
+        keyword_coverage_threshold=keyword_coverage_threshold,
     )
     data_score, data_warnings, trace_rate = _score_data_presentation(
         report_text,
@@ -1248,7 +1391,12 @@ def evaluate_report_quality(
     )
     leakage_score, leakage_warnings = _score_leakage(report_text, accepted_materials)
     topic_score, topic_warnings, task_class = _score_topic(
-        report_text, task_goal, required_dimensions
+        report_text,
+        task_goal,
+        required_dimensions,
+        structured_answers=accepted_materials,
+        dimension_limit=dimension_limit,
+        keyword_coverage_threshold=keyword_coverage_threshold,
     )
     action_score, action_warnings = _score_actionability(
         report_text,
@@ -1291,6 +1439,10 @@ def evaluate_report_quality(
         "thresholds": {
             "quality_warn_below": warn_threshold,
             "quality_observe_below": observe_threshold,
+            "dimension_limit": max(1, int(dimension_limit)),
+            "keyword_coverage_threshold": max(
+                0.0, min(1.0, float(keyword_coverage_threshold))
+            ),
         },
     }
 
@@ -1332,6 +1484,8 @@ def evaluate_report_quality_safely(
     timeout_seconds: float = 1.0,
     warn_below: int = 55,
     observe_below: int = 65,
+    dimension_limit: int = 32,
+    keyword_coverage_threshold: float = 0.5,
 ) -> dict[str, Any]:
     """Contain evaluator errors/over-budget execution as a nullable audit score."""
     started = time.monotonic()
@@ -1347,6 +1501,8 @@ def evaluate_report_quality_safely(
             guide_modules,
             warn_below=warn_below,
             observe_below=observe_below,
+            dimension_limit=dimension_limit,
+            keyword_coverage_threshold=keyword_coverage_threshold,
         )
     except Exception:
         logger.exception("advisory report quality evaluation failed")

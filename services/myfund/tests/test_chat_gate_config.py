@@ -33,6 +33,9 @@ _gate_env_names = (
     "MYFUND_CHAT_ORCHESTRATION_CHILD_TIMEOUT_SOFT_SEC",
     "MYFUND_CHAT_ORCHESTRATION_CHILD_TIMEOUT_HARD_SEC",
     "MYFUND_CHAT_ORCHESTRATION_CHILD_MAX_ROUNDS",
+    "MYFUND_CHAT_ORCHESTRATION_REQUIRED_COVERAGE_THRESHOLD",
+    "MYFUND_CHAT_ORCHESTRATION_GUIDE_ACCOUNTABILITY_THRESHOLD",
+    "MYFUND_CHAT_ORCHESTRATION_REQUEST_COVERAGE_THRESHOLD",
 )
 _previous = {
     key: os.environ.get(key)
@@ -149,6 +152,9 @@ class ChatGateConfigTests(unittest.TestCase):
                 "orchestration_child_timeout_soft_sec": 120.0,
                 "orchestration_child_timeout_hard_sec": 150.0,
                 "orchestration_child_max_rounds": 10,
+                "orchestration_required_coverage_threshold": 1.0,
+                "orchestration_guide_accountability_threshold": 1.0,
+                "orchestration_request_coverage_threshold": 1.0,
             },
         )
         self.assertEqual(set(body["sources"].values()), {"default"})
@@ -253,6 +259,7 @@ class ChatGateConfigTests(unittest.TestCase):
             json={
                 "orchestration_planner_timeout_sec": 45,
                 "orchestration_child_max_rounds": 7,
+                "orchestration_required_coverage_threshold": 0.9,
             },
         )
 
@@ -263,6 +270,10 @@ class ChatGateConfigTests(unittest.TestCase):
         )
         self.assertEqual(
             response.json()["config"]["orchestration_child_max_rounds"], 7
+        )
+        self.assertEqual(
+            response.json()["config"]["orchestration_required_coverage_threshold"],
+            0.9,
         )
         invalid = self.client.put(
             "/api/admin/chat-gate-config",

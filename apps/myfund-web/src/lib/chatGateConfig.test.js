@@ -32,6 +32,9 @@ describe('chat gate config form helpers', () => {
       orchestration_child_timeout_soft_sec: 10,
       orchestration_child_timeout_hard_sec: 10,
       orchestration_child_max_rounds: 1,
+      orchestration_required_coverage_threshold: 0.9,
+      orchestration_guide_accountability_threshold: 0.8,
+      orchestration_request_coverage_threshold: 0.75,
     };
     const result = validateChatGateForm(form);
     assert.deepEqual(result.errors, {});

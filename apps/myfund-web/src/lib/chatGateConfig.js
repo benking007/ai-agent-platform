@@ -16,6 +16,9 @@ export const DEFAULT_CHAT_GATE_CONFIG = Object.freeze({
   orchestration_child_timeout_soft_sec: 120,
   orchestration_child_timeout_hard_sec: 150,
   orchestration_child_max_rounds: 10,
+  orchestration_required_coverage_threshold: 1,
+  orchestration_guide_accountability_threshold: 1,
+  orchestration_request_coverage_threshold: 1,
 });
 
 export const CHAT_GATE_FIELDS = Object.freeze([
@@ -36,6 +39,9 @@ export const CHAT_GATE_FIELDS = Object.freeze([
   { key: 'orchestration_child_timeout_soft_sec', min: 10, max: 600, labelKey: 'admin.chatChildSoftTimeout', hintKey: 'admin.chatChildSoftTimeoutHint' },
   { key: 'orchestration_child_timeout_hard_sec', min: 10, max: 900, labelKey: 'admin.chatChildHardTimeout', hintKey: 'admin.chatChildHardTimeoutHint' },
   { key: 'orchestration_child_max_rounds', min: 1, max: 50, labelKey: 'admin.chatChildMaxRounds', hintKey: 'admin.chatChildMaxRoundsHint' },
+  { key: 'orchestration_required_coverage_threshold', min: 0, max: 1, integer: false, step: 0.01, labelKey: 'admin.chatRequiredCoverage', hintKey: 'admin.chatRequiredCoverageHint' },
+  { key: 'orchestration_guide_accountability_threshold', min: 0, max: 1, integer: false, step: 0.01, labelKey: 'admin.chatGuideAccountability', hintKey: 'admin.chatGuideAccountabilityHint' },
+  { key: 'orchestration_request_coverage_threshold', min: 0, max: 1, integer: false, step: 0.01, labelKey: 'admin.chatRequestCoverage', hintKey: 'admin.chatRequestCoverageHint' },
 ]);
 
 export function normalizeChatGateConfig(config) {
@@ -49,10 +55,10 @@ export function normalizeChatGateConfig(config) {
 export function validateChatGateForm(form, rangeMessage, crossMessages = {}) {
   const errors = {};
   const values = {};
-  CHAT_GATE_FIELDS.forEach(({ key, min, max }) => {
+  CHAT_GATE_FIELDS.forEach(({ key, min, max, integer = true }) => {
     const raw = form?.[key];
     const value = Number(raw);
-    if (String(raw ?? '').trim() === '' || !Number.isFinite(value) || !Number.isInteger(value) || value < min || value > max) {
+    if (String(raw ?? '').trim() === '' || !Number.isFinite(value) || (integer && !Number.isInteger(value)) || value < min || value > max) {
       errors[key] = typeof rangeMessage === 'function'
         ? rangeMessage(min, max)
         : `Enter an integer from ${min} to ${max}`;

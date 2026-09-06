@@ -170,6 +170,30 @@ FIELD_SPECS: dict[str, _FieldSpec] = {
         "CHAT_ORCHESTRATION_CHILD_MAX_ROUNDS",
         "MYFUND_CHAT_ORCHESTRATION_CHILD_MAX_ROUNDS",
     ),
+    "orchestration_required_coverage_threshold": _FieldSpec(
+        float,
+        0,
+        1,
+        "CHAT_ORCHESTRATION_REQUIRED_COVERAGE_THRESHOLD_DEFAULT",
+        "CHAT_ORCHESTRATION_REQUIRED_COVERAGE_THRESHOLD",
+        "MYFUND_CHAT_ORCHESTRATION_REQUIRED_COVERAGE_THRESHOLD",
+    ),
+    "orchestration_guide_accountability_threshold": _FieldSpec(
+        float,
+        0,
+        1,
+        "CHAT_ORCHESTRATION_GUIDE_ACCOUNTABILITY_THRESHOLD_DEFAULT",
+        "CHAT_ORCHESTRATION_GUIDE_ACCOUNTABILITY_THRESHOLD",
+        "MYFUND_CHAT_ORCHESTRATION_GUIDE_ACCOUNTABILITY_THRESHOLD",
+    ),
+    "orchestration_request_coverage_threshold": _FieldSpec(
+        float,
+        0,
+        1,
+        "CHAT_ORCHESTRATION_REQUEST_COVERAGE_THRESHOLD_DEFAULT",
+        "CHAT_ORCHESTRATION_REQUEST_COVERAGE_THRESHOLD",
+        "MYFUND_CHAT_ORCHESTRATION_REQUEST_COVERAGE_THRESHOLD",
+    ),
 }
 
 ORCHESTRATION_FIELD_NAMES = frozenset(
@@ -218,6 +242,9 @@ class ChatGateConfig:
     orchestration_child_timeout_soft_sec: float
     orchestration_child_timeout_hard_sec: float
     orchestration_child_max_rounds: int
+    orchestration_required_coverage_threshold: float
+    orchestration_guide_accountability_threshold: float
+    orchestration_request_coverage_threshold: float
 
     @classmethod
     def defaults(cls) -> ChatGateConfig:

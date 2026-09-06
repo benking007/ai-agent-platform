@@ -28,6 +28,7 @@ from app.report_quality import (
     strip_process_preamble_before_heading,
 )
 from app.run_workspace import record_report_quality, write_run_report
+from app.validation_contracts import dimension_contracts
 
 
 def _materials() -> list[dict]:
@@ -226,6 +227,43 @@ class ReportQualityRuleTests(unittest.TestCase):
 
         self.assertEqual(coverage["score"], 1.0)
         self.assertEqual(coverage["missing_dimensions"], [])
+
+    def test_structured_dimension_answers_take_priority_over_text_fallback(self):
+        required = ["估值判断", "主要风险"]
+        contracts = dimension_contracts(required)
+        report = "# 结论\n\n估值判断合理，主要风险可控。"
+
+        structured = assess_report_dimension_coverage(
+            report,
+            required,
+            structured_answers={
+                "answers": [
+                    {
+                        "dimension_id": contracts[0]["id"],
+                        "answer": "估值处于合理区间",
+                        "status": "answered",
+                    }
+                ]
+            },
+        )
+        fallback = assess_report_dimension_coverage(report, required)
+
+        self.assertEqual(structured["matching_mode"], "structured_answers")
+        self.assertEqual(structured["score"], 0.5)
+        self.assertEqual(structured["missing_dimensions"], ["主要风险"])
+        self.assertEqual(fallback["matching_mode"], "text_fallback")
+        self.assertEqual(fallback["score"], 1.0)
+
+    def test_dimension_limit_reports_explicit_truncation(self):
+        coverage = assess_report_dimension_coverage(
+            "# 结论\n\n维度一与维度二均已回答。",
+            ["维度一", "维度二", "维度三"],
+            dimension_limit=2,
+        )
+
+        self.assertTrue(coverage["truncated"])
+        self.assertEqual(coverage["truncation"]["input_count"], 3)
+        self.assertEqual(coverage["truncation"]["discarded"], 1)
 
     def test_contract_driven_structure_does_not_require_default_sections(self):
         report = """# 贵州茅台估值与风险

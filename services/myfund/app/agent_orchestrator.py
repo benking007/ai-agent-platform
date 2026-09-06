@@ -59,10 +59,7 @@ from .automation_policy import (
     child_tools_for,
     report_writer_tools_for,
 )
-from .guides_files import (
-    guide_report_modules,
-    guide_report_modules_for_request,
-)
+from .guides_files import guide_report_modules
 from .llm import chat_completion
 from .orchestration_core import (
     TokenBudget,
@@ -94,6 +91,7 @@ from .report_quality import (
     evaluate_report_quality_safely,
 )
 from .session_store import default_store
+from .validation_contracts import dimension_contracts, validation_contract_defaults
 
 logger = logging.getLogger(__name__)
 
@@ -1133,13 +1131,25 @@ def _policy_number(
         return int(default) if integer else float(default)
 
 
-def _quality_thresholds(context: Mapping[str, Any] | None) -> dict[str, int]:
+def _quality_thresholds(context: Mapping[str, Any] | None) -> dict[str, int | float]:
     values = (
         context.get("_automation_config")
         if isinstance(context, Mapping)
         and isinstance(context.get("_automation_config"), Mapping)
         else {}
     )
+    validation = values.get("validation_contract")
+    if not isinstance(validation, Mapping):
+        logger.warning(
+            "automation config missing validation_contract; using legacy defaults"
+        )
+        validation = validation_contract_defaults()
+    report_quality = validation.get("report_quality")
+    if not isinstance(report_quality, Mapping):
+        logger.warning(
+            "validation_contract missing report_quality; using legacy defaults"
+        )
+        report_quality = validation_contract_defaults()["report_quality"]
     return {
         "warn_below": int(
             _policy_number(values, "quality_warn_below", 55, integer=True)
@@ -1147,6 +1157,75 @@ def _quality_thresholds(context: Mapping[str, Any] | None) -> dict[str, int]:
         "observe_below": int(
             _policy_number(values, "quality_observe_below", 65, integer=True)
         ),
+        "dimension_limit": int(report_quality.get("dimension_limit", 32)),
+        "keyword_coverage_threshold": float(
+            report_quality.get("keyword_coverage_threshold", 0.5)
+        ),
+    }
+
+
+def _chat_acceptance_contract(
+    context: Mapping[str, Any] | None,
+    user_prompt: str,
+    required_dimensions: Sequence[Any],
+    guide_modules: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Compile the reader-facing chat completion policy for this request."""
+
+    values = (
+        context.get("_chat_gate_config")
+        if isinstance(context, Mapping)
+        and isinstance(context.get("_chat_gate_config"), Mapping)
+        else {}
+    )
+    rule_contract = extract_structured_rule_contract(str(user_prompt or ""))
+    core_guides = [dict(item) for item in guide_modules if item.get("required") is not False]
+    degradable_guides = [
+        dict(item) for item in guide_modules if item.get("required") is False
+    ]
+    return {
+        "schema_version": 1,
+        "request_type": "rule" if rule_contract.get("applicable") else "analysis",
+        "artifact_type": "rule_output" if rule_contract.get("applicable") else "report",
+        "thresholds": {
+            "required_coverage": float(
+                _policy_number(
+                    values,
+                    "orchestration_required_coverage_threshold",
+                    1.0,
+                )
+            ),
+            "guide_accountability": float(
+                _policy_number(
+                    values,
+                    "orchestration_guide_accountability_threshold",
+                    1.0,
+                )
+            ),
+            "request_coverage": float(
+                _policy_number(
+                    values,
+                    "orchestration_request_coverage_threshold",
+                    1.0,
+                )
+            ),
+        },
+        "dimensions": {
+            "core": dimension_contracts(required_dimensions, default_tier="core"),
+            "degradable": [
+                {
+                    "id": "guide:" + str(item.get("key") or item.get("module_id") or index),
+                    "question": str(item.get("label") or item.get("title") or ""),
+                    "tier": "degradable",
+                }
+                for index, item in enumerate(degradable_guides, 1)
+                if str(item.get("label") or item.get("title") or "").strip()
+            ],
+        },
+        "guide_modules": {
+            "core": core_guides,
+            "degradable": degradable_guides,
+        },
     }
 
 
@@ -1522,6 +1601,7 @@ def _normalize_chat_plan(
             "guide_type": guide_type,
             "named_dimensions": required,
             "required_dimensions": required,
+            "dimension_contracts": dimension_contracts(required),
             "source_requirements": source_requirements,
             "require_source_fallback": require_source_fallback,
             "require_dual_source": require_dual_source,
@@ -1556,6 +1636,9 @@ def _normalize_chat_plan(
                 if dimension in required_goal_set
             ]
             task["named_dimensions"] = list(task["required_dimensions"])
+            task["dimension_contracts"] = dimension_contracts(
+                task["required_dimensions"]
+            )
         normalized = [task for task in normalized if task.get("named_dimensions")]
         if not normalized:
             raise ValueError("planner 未生成包含有效点名维度的任务包")
@@ -1797,6 +1880,13 @@ async def _run_main_agent_single_fast_path(
     guide_types, guide_modules, guide_statuses = _guide_modules_for_decision(
         research_decision
     )
+    required_dimensions = normalize_string_list(
+        research_decision.get("required_dimensions"), limit=64
+    )
+    task_contract = _chat_acceptance_contract(
+        context, user_prompt, required_dimensions, guide_modules
+    )
+    thresholds = dict(task_contract["thresholds"])
     evidence_surfaces = _main_agent_evidence_surfaces(research_decision, source_count)
     report_tools = report_writer_tools_for(tool_groups)
     execution_contract = {
@@ -1805,6 +1895,7 @@ async def _run_main_agent_single_fast_path(
         "guide_module_checklist": guide_modules,
         "evidence_surfaces": evidence_surfaces,
         "feasibility_estimate": dict(feasibility_estimate),
+        "task_contract": task_contract,
     }
     _emit_orchestrated(
         events,
@@ -1858,21 +1949,39 @@ async def _run_main_agent_single_fast_path(
     _add_usage(usage, result.usage)
     usage_ledger.add(result.usage, stage="main_agent_single", model=backend_key)
     answer = sanitize_report_body(str(result.answer or "").strip())
-    required_dimensions = normalize_string_list(
-        research_decision.get("required_dimensions"), limit=64
+    quality_options = _quality_thresholds(context)
+    required_coverage = assess_report_dimension_coverage(
+        answer,
+        required_dimensions,
+        dimension_limit=int(quality_options["dimension_limit"]),
+        keyword_coverage_threshold=float(
+            quality_options["keyword_coverage_threshold"]
+        ),
     )
-    required_coverage = assess_report_dimension_coverage(answer, required_dimensions)
     guide_coverage = assess_guide_module_coverage(answer, guide_modules)
+    degradable_modules = task_contract["guide_modules"]["degradable"]
+    degradable_coverage = assess_guide_module_coverage(
+        answer, [{**item, "required": True} for item in degradable_modules]
+    )
+    degraded = bool(
+        degradable_modules
+        and float(degradable_coverage.get("score") or 0.0) < 1.0
+    )
     request_coverage = _assess_original_request_coverage(answer, user_prompt)
     missing_guides = [item for item in guide_statuses if item.get("status") != "guide"]
     goal_reached = bool(
         answer
         and not result.error
-        and float(required_coverage.get("score") or 0.0) >= 1.0
-        and float(guide_coverage.get("accountability_score") or 0.0) >= 1.0
-        and request_coverage["complete"]
+        and float(required_coverage.get("score") or 0.0)
+        >= float(thresholds["required_coverage"])
+        and float(guide_coverage.get("accountability_score") or 0.0)
+        >= float(thresholds["guide_accountability"])
+        and float(request_coverage.get("score") or 0.0)
+        >= float(thresholds["request_coverage"])
         and not missing_guides
     )
+    core_goal_reached = goal_reached
+    goal_reached = bool(core_goal_reached and not degraded)
     quality = evaluate_report_quality_safely(
         answer,
         user_prompt,
@@ -1882,7 +1991,7 @@ async def _run_main_agent_single_fast_path(
         [],
         "main_agent_single",
         guide_modules=guide_modules,
-        **_quality_thresholds(context),
+        **quality_options,
     )
     duration_ms = max(
         0,
@@ -1910,7 +2019,7 @@ async def _run_main_agent_single_fast_path(
             "timeout": 0,
             "cancelled": 0,
         },
-        "partial": not goal_reached,
+        "partial": not goal_reached or degraded,
         "usage": usage_snapshot["total"],
         "usage_breakdown": usage_snapshot,
         "duration_ms": duration_ms,
@@ -1926,16 +2035,21 @@ async def _run_main_agent_single_fast_path(
             "feasibility_estimate": dict(feasibility_estimate),
         },
         "gate": {
-            "pass": goal_reached,
+            "pass": core_goal_reached,
             "usable": bool(answer),
-            "evidence_goal_reached": goal_reached,
-            "report_goal_reached": goal_reached,
+            "evidence_goal_reached": core_goal_reached,
+            "report_goal_reached": core_goal_reached,
             "guide_goal_reached": float(
                 guide_coverage.get("accountability_score") or 0.0
             )
-            >= 1.0,
-            "request_answered": bool(request_coverage["complete"]),
+            >= float(thresholds["guide_accountability"]),
+            "request_answered": float(request_coverage.get("score") or 0.0)
+            >= float(thresholds["request_coverage"]),
             "goal_reached": goal_reached,
+            "core_goal_reached": core_goal_reached,
+            "task_contract": task_contract,
+            "degraded": degraded,
+            "degradable_coverage": degradable_coverage,
             "coverage": required_coverage,
             "required_coverage": required_coverage,
             "guide_coverage": guide_coverage,
@@ -2131,6 +2245,9 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
         or assignment.get("required_dimensions")
         or []
     )
+    named_contracts = dimension_contracts(
+        assignment.get("dimension_contracts") or named_dimensions
+    )
     required = "、".join(str(item) for item in named_dimensions)
     sources = "、".join(
         str(item) for item in assignment.get("source_requirements") or []
@@ -2151,7 +2268,12 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
         "只完成任务包点名维度，不写总报告，不提问，不创建任务，不补做未点名框架模块。"
         "先调用点名来源核验；数据为空或通道不可用时，"
         "按研究模式证据降级阶梯换源，再决定是事实、推断还是缺口。最终仅输出一个 JSON 对象，不加 markdown 围栏："
-        '{"schema_version":1,"coverage":{"covered_dimensions":["点名维度中的原文维度"],'
+        "点名维度契约由 dimension_contracts 给出；最终结果必须用 ID 绑定答案与缺口。"
+        '{"schema_version":1,"dimension_contracts":[{"id":"稳定维度 ID",'
+        '"question":"点名维度中的原文维度"}],'
+        '"answers":[{"dimension_id":"稳定维度 ID","answer":"对该维度的直接回答",'
+        '"status":"answered|partial|missing"}],'
+        '"coverage":{"covered_dimensions":["点名维度中的原文维度"],'
         '"missing_dimensions":["尚未覆盖的原文维度"]},'
         '"summary":"可直接用于报告的中文简报",'
         '"claims":[{"dimension":"所支撑的原文维度","kind":"research_finding",'
@@ -2159,7 +2281,8 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
         '"kind":"inference","statement":"公开知识推断，非本会话核验：方向性结论",'
         '"reasoning_chain":["证据或公开规律","推导步骤","结论"],"confidence":"low|medium|high",'
         '"as_of":"知识或样本截止时间","would_change_if":"会改变判断的新证据"}],'
-        '"gaps":[{"dimension":"未覆盖的原文维度","description":"最小证据缺口"}]}。'
+        '"gaps":[{"dimension_id":"稳定维度 ID","dimension":"未覆盖的原文维度",'
+        '"description":"最小证据缺口"}]}。'
         "coverage 只能填『点名维度』中逐字一致的维度；每个 covered dimension 至少有一条同 dimension 的 claim 支撑。"
         "claims 列出 3-6 条关键发现；优先写能回答问题的数字、日期、节奏或方向，写清口径。"
         "用户问历史次数、日期与节奏时，在可靠知识范围内给出样本区间、分子/分母、日期清单和平均间隔，"
@@ -2171,6 +2294,9 @@ def _child_research_prompt(user_prompt: str, assignment: Mapping[str, Any]) -> s
         f"分项名称：{assignment.get('public_label')}\n"
         f"研究目标：{assignment.get('objective')}\n"
         f"点名维度：{required}\n"
+        "点名维度契约："
+        + json.dumps(named_contracts, ensure_ascii=False)
+        + "\n"
         f"点名来源：{sources or '按允许工具选择最小充分来源'}\n"
         f"空结果换源：{bool(assignment.get('require_source_fallback', True))}\n"
         f"双源要求：{bool(assignment.get('require_dual_source'))}\n"
@@ -2300,6 +2426,11 @@ def _child_result_contract(
         or assignment.get("required_dimensions")
         or []
     )
+    required_contracts = dimension_contracts(
+        assignment.get("dimension_contracts") or required
+    )
+    contract_by_label = {item["question"]: item for item in required_contracts}
+    contract_by_id = {item["id"]: item for item in required_contracts}
     payload = _extract_json_object(answer)
     declared_coverage = (
         payload.get("coverage")
@@ -2318,6 +2449,32 @@ def _child_result_contract(
                 if item.get("statement")
             )
         facts = scoped_facts
+    for fact in facts:
+        if not isinstance(fact, dict):
+            continue
+        contract = contract_by_label.get(str(fact.get("dimension") or ""))
+        if contract is not None:
+            fact["dimension_id"] = contract["id"]
+    structured_answers: list[dict[str, str]] = []
+    raw_answers = payload.get("answers") if isinstance(payload, Mapping) else None
+    if isinstance(raw_answers, list):
+        for item in raw_answers[:64]:
+            if not isinstance(item, Mapping):
+                continue
+            identifier = str(item.get("dimension_id") or "").strip()
+            contract = contract_by_id.get(identifier)
+            response = _public_text(item.get("answer"))[:2_000]
+            status_value = str(item.get("status") or "answered").strip().lower()
+            if contract is None or status_value not in {"answered", "partial", "missing"}:
+                continue
+            structured_answers.append(
+                {
+                    "dimension_id": identifier,
+                    "question": contract["question"],
+                    "answer": response,
+                    "status": status_value if response else "missing",
+                }
+            )
     has_material = bool(material and facts)
     fact_dimensions = {
         str(item.get("dimension"))
@@ -2353,16 +2510,19 @@ def _child_result_contract(
         "scope_hash": str(assignment.get("scope_hash") or ""),
         "objective": str(assignment.get("objective") or ""),
         "named_dimensions": required,
+        "dimension_contracts": required_contracts,
         "source_requirements": list(assignment.get("source_requirements") or []),
         "public_label": str(assignment.get("public_label") or "分项研究"),
         "status": status,
         "guide_type": _analysis_guide_type(assignment.get("guide_type")),
         "data_status": dict(data_status or {}),
         "coverage": coverage,
+        "answers": structured_answers,
         "facts": facts,
         "calculations": [],
         "gaps": [
             {
+                "dimension_id": contract_by_label[item]["id"],
                 "dimension": item,
                 "description": _public_text(
                     (data_status or {}).get("message"),
@@ -2373,6 +2533,9 @@ def _child_result_contract(
         ]
         + [
             {
+                "dimension_id": (
+                    required_contracts[0]["id"] if required_contracts else "unbound"
+                ),
                 "dimension": required[0] if required else "相关分析",
                 "description": detail,
             }
@@ -2594,6 +2757,9 @@ async def _run_orchestrated_child(
 def _deterministic_gate(
     assignments: Sequence[Mapping[str, Any]],
     results: Sequence[Mapping[str, Any]],
+    *,
+    context: Mapping[str, Any] | None = None,
+    user_prompt: str = "",
 ) -> dict[str, Any]:
     required = list(
         dict.fromkeys(
@@ -2619,14 +2785,28 @@ def _deterministic_gate(
     coverage = assess_coverage(
         required, covered, has_material=bool(usable)
     ).as_contract()
+    required_contracts = dimension_contracts(required)
+    dimension_id_by_label = {
+        item["question"]: item["id"] for item in required_contracts
+    }
     facts = [dict(fact) for item in usable for fact in item.get("facts") or []]
+    accepted_answers = [
+        dict(answer)
+        for item in usable
+        for answer in item.get("answers") or []
+        if isinstance(answer, Mapping)
+    ]
     counts = Counter(str(item.get("status") or "failed") for item in results)
     terminal_counts = {
         status: int(counts.get(status, 0))
         for status in ("success", "partial", "failed", "timeout", "cancelled")
     }
     gaps = [
-        {"dimension": item, "description": "尚缺少支持该项判断的完整数据"}
+        {
+            "dimension_id": dimension_id_by_label.get(item, "unbound"),
+            "dimension": item,
+            "description": "尚缺少支持该项判断的完整数据",
+        }
         for item in coverage["missing_dimensions"]
     ]
     covered_set = set(coverage["covered_dimensions"])
@@ -2645,6 +2825,9 @@ def _deterministic_gate(
             for dimension in unresolved_attempt:
                 gaps.append(
                     {
+                        "dimension_id": dimension_id_by_label.get(
+                            dimension, "unbound"
+                        ),
                         "dimension": dimension,
                         "description": str(item.get("summary") or "分项未取得可用材料")[
                             :300
@@ -2677,7 +2860,23 @@ def _deterministic_gate(
         if part
     )
     guide_coverage = assess_guide_module_coverage(guide_material, guide_modules)
-    passed = bool(facts and coverage["score"] >= 1.0)
+    task_contract = _chat_acceptance_contract(
+        context, user_prompt, required, guide_modules
+    )
+    thresholds = task_contract["thresholds"]
+    degradable_modules = task_contract["guide_modules"]["degradable"]
+    degradable_coverage = assess_guide_module_coverage(
+        guide_material,
+        [{**item, "required": True} for item in degradable_modules],
+    )
+    degraded = bool(
+        degradable_modules
+        and float(degradable_coverage.get("score") or 0.0) < 1.0
+    )
+    passed = bool(
+        facts
+        and coverage["score"] >= float(thresholds["required_coverage"])
+    )
     is_usable = bool(usable)
     return {
         "schema_version": 1,
@@ -2688,14 +2887,19 @@ def _deterministic_gate(
         ),
         "accepted_facts": facts,
         "accepted_claims": facts,
+        "accepted_dimension_answers": accepted_answers,
+        "task_contract": task_contract,
         "coverage": coverage,
         "required_coverage": coverage,
         "guide_coverage": guide_coverage,
-        "framework_complete": float(guide_coverage.get("score") or 0.0) >= 1.0,
+        "degradable_coverage": degradable_coverage,
+        "degraded": degraded,
+        "framework_complete": float(guide_coverage.get("score") or 0.0)
+        >= float(thresholds["guide_accountability"]),
         "framework_accountable": float(
             guide_coverage.get("accountability_score") or 0.0
         )
-        >= 1.0,
+        >= float(thresholds["guide_accountability"]),
         "unresolved_gaps": gaps,
         "conflicts": [],
         "violations": [],
@@ -2821,6 +3025,11 @@ def _report_materials(gate: Mapping[str, Any]) -> list[dict[str, Any]]:
             "objective": _public_text(item.get("objective"))[:500],
             "guide_type": _analysis_guide_type(item.get("guide_type")),
             "coverage": dict(item.get("coverage") or {}),
+            **(
+                {"answers": list(item.get("answers") or [])}
+                if item.get("answers")
+                else {}
+            ),
             "facts": list(item.get("facts") or []),
             "full_material": _public_text(item.get("material")),
         }
@@ -2957,6 +3166,8 @@ def _assess_original_request_coverage(report: str, user_prompt: str) -> dict[str
         and not re.search(r"该股|该标的|该公司|这只股票|这只基金", body)
     ):
         missing.insert(0, "针对用户目标实体的结论")
+    answered_count = max(0, len(required) - len(list(dict.fromkeys(missing))))
+    score = answered_count / len(required) if required else 1.0
     return {
         "applicable": bool(contract.get("applicable")),
         "rule_contract": contract,
@@ -2964,15 +3175,18 @@ def _assess_original_request_coverage(report: str, user_prompt: str) -> dict[str
         "target_mentioned": target_mentioned,
         "required_signals": required,
         "missing_signals": list(dict.fromkeys(missing)),
+        "score": score,
         "complete": not missing,
     }
 
 
-def _has_conclusive_analysis(body: str) -> bool:
+def _has_conclusive_analysis(body: str, *, min_chars: int = 12) -> bool:
     prose = re.sub(r"(?m)^\s{0,3}#{1,6}[^\n]*$", "", str(body or ""))
     prose = re.sub(r"[`*_>#|\-]", " ", prose)
     prose = re.sub(r"\s+", "", prose)
-    return len(prose) >= 12 and bool(_CONCLUSIVE_ANALYSIS_RE.search(prose))
+    return len(prose) >= max(1, int(min_chars)) and bool(
+        _CONCLUSIVE_ANALYSIS_RE.search(prose)
+    )
 
 
 def _validate_harness_report(
@@ -2981,6 +3195,8 @@ def _validate_harness_report(
     *,
     finish_reason: str = "",
     user_prompt: str = "",
+    task_contract: Mapping[str, Any] | None = None,
+    analysis_min_chars: int = 12,
 ) -> str | None:
     """Apply a deliberately loose reader-safety gate to a model report."""
 
@@ -2993,10 +3209,17 @@ def _validate_harness_report(
     if _HARNESS_FAILURE_SUMMARY_RE.search(body):
         suffix = f"（{finish_reason}）" if finish_reason else ""
         return f"报告 harness 未正常收束{suffix}，仅返回过程文本"
-    if not _has_conclusive_analysis(body):
+    if not _has_conclusive_analysis(body, min_chars=analysis_min_chars):
         return "报告 harness 正文缺少结论性分析内容"
     request_coverage = _assess_original_request_coverage(body, user_prompt)
-    if not request_coverage["complete"]:
+    thresholds = (
+        task_contract.get("thresholds")
+        if isinstance(task_contract, Mapping)
+        and isinstance(task_contract.get("thresholds"), Mapping)
+        else {}
+    )
+    request_threshold = float(thresholds.get("request_coverage", 1.0))
+    if float(request_coverage.get("score") or 0.0) < request_threshold:
         return "报告正文未回答用户原始问题：" + "、".join(
             request_coverage["missing_signals"]
         )
@@ -3216,6 +3439,22 @@ async def _run_report_harness(
         if isinstance(context.get("_chat_gate_config"), Mapping)
         else {}
     )
+    task_contract = (
+        dict(gate.get("task_contract") or {})
+        if isinstance(gate.get("task_contract"), Mapping)
+        else _chat_acceptance_contract(
+            context, user_prompt, required_dimensions, guide_modules
+        )
+    )
+    thresholds = dict(task_contract.get("thresholds") or {})
+    quality_options = _quality_thresholds(context)
+    validation_contract = automation_values.get("validation_contract")
+    artifact_validation = (
+        validation_contract.get("artifact_validation")
+        if isinstance(validation_contract, Mapping)
+        and isinstance(validation_contract.get("artifact_validation"), Mapping)
+        else validation_contract_defaults()["artifact_validation"]
+    )
     final_input_reserve = int(
         _policy_number(
             chat_policy,
@@ -3319,12 +3558,22 @@ async def _run_report_harness(
                     gate,
                     finish_reason=str(response.finish_reason or ""),
                     user_prompt=user_prompt,
+                    task_contract=task_contract,
+                    analysis_min_chars=int(
+                        artifact_validation.get("analysis_min_chars", 12)
+                    ),
                 )
                 if answer
                 else _public_text(response.error, fallback="报告 harness 未产出正文")
             )
             dimension_coverage = assess_report_dimension_coverage(
-                answer, required_dimensions
+                answer,
+                required_dimensions,
+                structured_answers=gate.get("accepted_dimension_answers"),
+                dimension_limit=int(quality_options["dimension_limit"]),
+                keyword_coverage_threshold=float(
+                    quality_options["keyword_coverage_threshold"]
+                ),
             )
             guide_coverage = assess_guide_module_coverage(answer, guide_modules)
             request_coverage = _assess_original_request_coverage(answer, user_prompt)
@@ -3332,7 +3581,11 @@ async def _run_report_harness(
             unaccounted_modules = (
                 list(guide_coverage["unaccounted_modules"]) if strict_goal else []
             )
-            guide_accountable = not guide_modules or not unaccounted_modules
+            guide_accountable = bool(
+                not guide_modules
+                or float(guide_coverage.get("accountability_score") or 0.0)
+                >= float(thresholds.get("guide_accountability", 1.0))
+            )
             self_check_gaps = [
                 {
                     "gap_id": f"report-gap-dimension-{index}",
@@ -3397,7 +3650,10 @@ async def _run_report_harness(
             if answer and validation_error is None:
                 last_valid_answer = answer
             goal_complete = (
-                not validation_error and not missing_dimensions and guide_accountable
+                not validation_error
+                and float(dimension_coverage.get("score") or 0.0)
+                >= float(thresholds.get("required_coverage", 1.0))
+                and guide_accountable
             )
             if not strict_goal and validation_error is None:
                 return finish(answer, "harness", None)
@@ -3470,7 +3726,13 @@ async def _run_report_harness(
                     "attempt": attempt,
                     "validation_error": last_error,
                     "coverage": assess_report_dimension_coverage(
-                        last_valid_answer, required_dimensions
+                        last_valid_answer,
+                        required_dimensions,
+                        structured_answers=gate.get("accepted_dimension_answers"),
+                        dimension_limit=int(quality_options["dimension_limit"]),
+                        keyword_coverage_threshold=float(
+                            quality_options["keyword_coverage_threshold"]
+                        ),
                     ),
                     "gap_decision": failure_decision,
                 }
@@ -3930,7 +4192,9 @@ async def run_orchestrated_chat(
                 on_event=on_event,
                 planner_error=planner_error,
             )
-        gate = _deterministic_gate([], [])
+        gate = _deterministic_gate(
+            [], [], context=ctx, user_prompt=user_prompt
+        )
         answer = _deterministic_orchestrated_report(
             user_prompt, gate, reason=planner_error
         )
@@ -4001,7 +4265,12 @@ async def run_orchestrated_chat(
         total=4,
         on_event=on_event,
     )
-    gate: dict[str, Any] = _deterministic_gate(all_assignments, child_results)
+    gate: dict[str, Any] = _deterministic_gate(
+        all_assignments,
+        child_results,
+        context=ctx,
+        user_prompt=user_prompt,
+    )
     for wave_no in range(1, max_waves + 1):
         phase_label = "并行研究" if wave_no == 1 else "缺口补研"
         _emit_orchestrated(
@@ -4019,7 +4288,12 @@ async def run_orchestrated_chat(
             *[run_bounded_child(assignment) for assignment in assignments]
         )
         child_results.extend(wave_results)
-        gate = _deterministic_gate(all_assignments, child_results)
+        gate = _deterministic_gate(
+            all_assignments,
+            child_results,
+            context=ctx,
+            user_prompt=user_prompt,
+        )
         coverage = gate["coverage"]
         remaining = _context_phase_timeout(
             ctx, deadline_keys=("_hard_deadline_monotonic",)
@@ -4163,6 +4437,7 @@ async def run_orchestrated_chat(
         "执行计划已完成",
         on_event=on_event,
     )
+    quality_options = _quality_thresholds(ctx)
     quality = evaluate_report_quality_safely(
         report,
         user_prompt,
@@ -4172,10 +4447,18 @@ async def run_orchestrated_chat(
         gate["unresolved_gaps"],
         method,
         guide_modules=gate.get("guide_modules") or [],
-        **_quality_thresholds(ctx),
+        **quality_options,
     )
+    task_contract = dict(gate.get("task_contract") or {})
+    thresholds = dict(task_contract.get("thresholds") or {})
     report_dimension_coverage = assess_report_dimension_coverage(
-        report, coverage["required_dimensions"]
+        report,
+        coverage["required_dimensions"],
+        structured_answers=gate.get("accepted_dimension_answers"),
+        dimension_limit=int(quality_options["dimension_limit"]),
+        keyword_coverage_threshold=float(
+            quality_options["keyword_coverage_threshold"]
+        ),
     )
     report_guide_coverage = assess_guide_module_coverage(
         report, gate.get("guide_modules") or []
@@ -4188,13 +4471,28 @@ async def run_orchestrated_chat(
     guide_goal_reached = bool(
         not framework_required
         or not gate.get("guide_modules")
-        or float(report_guide_coverage.get("accountability_score") or 0.0) >= 1.0
+        or float(report_guide_coverage.get("accountability_score") or 0.0)
+        >= float(thresholds.get("guide_accountability", 1.0))
     )
     report_goal_reached = bool(
         method == "harness"
-        and float(report_dimension_coverage.get("score") or 0.0) >= 1.0
-        and report_request_coverage["complete"]
+        and float(report_dimension_coverage.get("score") or 0.0)
+        >= float(thresholds.get("required_coverage", 1.0))
+        and float(report_request_coverage.get("score") or 0.0)
+        >= float(thresholds.get("request_coverage", 1.0))
         and guide_goal_reached
+    )
+    degradable_modules = (
+        task_contract.get("guide_modules", {}).get("degradable", [])
+        if isinstance(task_contract.get("guide_modules"), Mapping)
+        else []
+    )
+    report_degradable_coverage = assess_guide_module_coverage(
+        report, [{**item, "required": True} for item in degradable_modules]
+    )
+    degraded = bool(
+        degradable_modules
+        and float(report_degradable_coverage.get("score") or 0.0) < 1.0
     )
     terminal_gap_decision = dict(
         gap_handling_audit[-1]
@@ -4226,7 +4524,8 @@ async def run_orchestrated_chat(
     # Goal attainment, not every speculative child succeeding, decides the
     # terminal quality. Both accepted evidence and the reader-facing report
     # must cover the contract before the run may be called complete.
-    goal_reached = bool(evidence_goal_reached and report_goal_reached)
+    core_goal_reached = bool(evidence_goal_reached and report_goal_reached)
+    goal_reached = bool(core_goal_reached and not degraded)
     partial = not goal_reached
     quality["report_dimension_coverage"] = report_dimension_coverage
     quality["required_dimension_coverage"] = report_dimension_coverage
@@ -4249,8 +4548,10 @@ async def run_orchestrated_chat(
             ),
         },
         "consistent": not (
-            float(coverage.get("score") or 0.0) >= 1.0
-            and float(report_dimension_coverage.get("score") or 0.0) < 1.0
+            float(coverage.get("score") or 0.0)
+            >= float(thresholds.get("required_coverage", 1.0))
+            and float(report_dimension_coverage.get("score") or 0.0)
+            < float(thresholds.get("required_coverage", 1.0))
         ),
     }
     budget_audit = budget.snapshot()
@@ -4322,8 +4623,13 @@ async def run_orchestrated_chat(
             "evidence_goal_reached": evidence_goal_reached,
             "report_goal_reached": report_goal_reached,
             "guide_goal_reached": guide_goal_reached,
-            "request_answered": bool(report_request_coverage["complete"]),
+            "request_answered": float(report_request_coverage.get("score") or 0.0)
+            >= float(thresholds.get("request_coverage", 1.0)),
             "goal_reached": goal_reached,
+            "core_goal_reached": core_goal_reached,
+            "task_contract": task_contract,
+            "degraded": degraded,
+            "degradable_coverage": report_degradable_coverage,
             "coverage": dict(coverage),
             "required_coverage": dict(gate.get("required_coverage") or coverage),
             "guide_coverage": dict(gate.get("guide_coverage") or {}),

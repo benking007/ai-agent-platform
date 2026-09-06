@@ -16,6 +16,7 @@ from app.agent_orchestrator import (
     ORCHESTRATED_REPORT_SYSTEM,
     _assess_child_result,
     _assess_original_request_coverage,
+    _chat_acceptance_contract,
     _child_research_prompt,
     _child_result_contract,
     _deterministic_orchestrated_report,
@@ -37,6 +38,7 @@ from app.guides_files import guide_report_modules
 from app.jobs import JobHandle
 from app.orchestration_core import decide_adaptive_research
 from app.session_store import SessionStore
+from app.validation_contracts import dimension_contracts
 
 
 def _usage(
@@ -252,6 +254,73 @@ class OrchestratedAnalysisGuideTests(unittest.TestCase):
         self.assertEqual(contract["coverage"]["covered_dimensions"], ["E 估值分析"])
         self.assertEqual(
             [item["dimension"] for item in contract["facts"]], ["E 估值分析"]
+        )
+
+    def test_child_answers_bind_exact_dimension_ids(self):
+        dimensions = dimension_contracts(["均线方向"])
+        assignment = {
+            "packet_type": "named_research_packet",
+            "subtask_id": "chat-task-1",
+            "objective": "判断均线方向",
+            "required_dimensions": ["均线方向"],
+            "dimension_contracts": dimensions,
+        }
+        result = AgentResult(
+            answer=json.dumps(
+                {
+                    "schema_version": 1,
+                    "coverage": {"covered_dimensions": ["均线方向"]},
+                    "answers": [
+                        {
+                            "dimension_id": dimensions[0]["id"],
+                            "answer": "MA5 走平",
+                            "status": "answered",
+                        }
+                    ],
+                    "claims": [
+                        {
+                            "dimension": "均线方向",
+                            "kind": "research_finding",
+                            "statement": "MA5 走平。",
+                        }
+                    ],
+                    "summary": "MA5 走平。",
+                    "gaps": [],
+                },
+                ensure_ascii=False,
+            ),
+            tool_calls=["stock_daily"],
+            finish_reason="stop",
+        )
+
+        child = _child_result_contract(
+            assignment, result, status="success", elapsed_ms=10
+        )
+
+        self.assertEqual(child["answers"][0]["dimension_id"], dimensions[0]["id"])
+        self.assertEqual(child["facts"][0]["dimension_id"], dimensions[0]["id"])
+
+    def test_chat_acceptance_contract_separates_core_and_degradable(self):
+        contract = _chat_acceptance_contract(
+            {
+                "_chat_gate_config": {
+                    "orchestration_required_coverage_threshold": 0.9,
+                    "orchestration_guide_accountability_threshold": 0.8,
+                    "orchestration_request_coverage_threshold": 0.75,
+                }
+            },
+            "分析估值",
+            ["估值判断"],
+            [
+                {"key": "stock:E", "label": "E 估值", "required": True},
+                {"key": "stock:J", "label": "J 情景", "required": False},
+            ],
+        )
+
+        self.assertEqual(contract["thresholds"]["required_coverage"], 0.9)
+        self.assertEqual(contract["dimensions"]["core"][0]["tier"], "core")
+        self.assertEqual(
+            contract["dimensions"]["degradable"][0]["tier"], "degradable"
         )
 
     def test_analysis_guide_rule_is_research_mode_only(self):
@@ -972,9 +1041,11 @@ class OrchestratedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(summary["gate"]["evidence_goal_reached"])
         self.assertTrue(summary["gate"]["report_goal_reached"])
-        self.assertTrue(summary["gate"]["goal_reached"])
-        self.assertFalse(summary["partial"])
-        self.assertEqual(result.finish_reason, "orchestrated_stop")
+        self.assertTrue(summary["gate"]["core_goal_reached"])
+        self.assertTrue(summary["gate"]["degraded"])
+        self.assertFalse(summary["gate"]["goal_reached"])
+        self.assertTrue(summary["partial"])
+        self.assertEqual(result.finish_reason, "orchestrated_partial")
 
     async def test_one_child_hard_timeout_triggers_targeted_followup_research(self):
         async def fake_chat(*_args, **_kwargs):
