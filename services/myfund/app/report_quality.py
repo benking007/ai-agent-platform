@@ -51,7 +51,8 @@ _INVALIDATION_RE = re.compile(
 _NEGATIVE_FACT_RE = re.compile(r"无变化|无风险|未触发|不存在|没有异常|毫无风险")
 _DECISIVE_RE = re.compile(r"已经确定|明确证明|可以确认|必然|保证|不存在|毫无风险")
 _PROCESS_PREAMBLE_RE = re.compile(
-    r"(?:^|[。！？\n])\s*(?:让我|我将|数据已确认|现在(?:我)?(?:开始)?撰写报告)",
+    r"(?:^|[。！？\n])\s*(?:让我|我将|数据已确认|现在(?:我)?(?:开始)?撰写报告)|"
+    r"(?:^|\n)\s*(?:I\s+have\s+(?:confirmed|verified|checked)|Let\s+me|Key\s+facts?\s*:)",
     re.IGNORECASE,
 )
 _LEAK_PATTERNS = (

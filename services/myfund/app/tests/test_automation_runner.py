@@ -207,6 +207,24 @@ class ReportCleanupTests(unittest.TestCase):
         self.assertNotIn("现在撰写报告", cleaned)
         self.assertTrue(_is_valid_report(cleaned))
 
+    def test_strips_run866_english_process_preamble_and_key_facts(self):
+        raw = (
+            "I have confirmed the global news source. The data is sufficient to "
+            "write the report.\n\n"
+            "Key facts:\n"
+            "1. Run date is a non-trading day.\n"
+            "2. No first-hand gold news was found.\n\n"
+            "Let me write the report.\n\n"
+            "# 金银市场早报\n\n**核心结论**：当日无匹配快讯。"
+        )
+
+        cleaned = _strip_leading_process_text(raw)
+
+        self.assertTrue(cleaned.startswith("# 金银市场早报"))
+        self.assertNotIn("I have confirmed", cleaned)
+        self.assertNotIn("Key facts", cleaned)
+        self.assertNotIn("Let me write", cleaned)
+
     def test_cron_everyday_and_weekday(self):
         everyday = {"schedule_type": "cron", "schedule_value": "30 8 * * *"}
         now = datetime(2026, 8, 27, 9, 0, 0)  # Thursday

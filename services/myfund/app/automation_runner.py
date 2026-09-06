@@ -66,7 +66,8 @@ _PLACEHOLDER_RE = re.compile(
 )
 _LEADING_PROCESS_RE = re.compile(
     r"^(?:"
-    r"The\s+manifest\b|Let\s+me\b|I\s+have\s+all\s+the\s+data\b|"
+    r"The\s+manifest\b|Let\s+me\b|Key\s+facts?\s*:|"
+    r"I\s+have\s+(?:all\s+the\s+data|confirmed|verified|checked)\b|"
     r"Now\s+I\b|I\s+(?:will|need|can|have\s+enough)\b|"
     r"数据已确认|让我|现在(?:我|开始|撰写|生成|整理)|接下来我|下面我|"
     r"我(?:已经|已|先|会|将|需要|拿到|获取到|获得了|注意|核对)"
@@ -106,6 +107,18 @@ def _strip_leading_process_text(
     original = str(text or "").strip()
     if not original:
         return ""
+
+    # A valid Markdown document may be preceded by several paragraphs of
+    # provider-visible reasoning (including a "Key facts" scratch list).  If
+    # any explicit process marker occurs before the first heading, publish from
+    # that heading rather than trying to classify every intervening bullet.
+    first_heading = _MARKDOWN_HEADING_RE.search(original)
+    if first_heading:
+        leading = original[: first_heading.start()]
+        if _LEADING_PROCESS_RE.search(leading.strip()):
+            heading_candidate = original[first_heading.start() :].strip()
+            if _is_valid_report(heading_candidate, task_type):
+                return heading_candidate
 
     # Prefer line removal so a provider that omits a blank line before a Markdown
     # heading cannot make us discard the first report section.

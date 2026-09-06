@@ -647,7 +647,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn("**该观察还是介入？**：尚不确定", report)
         self.assertIn("缺少可验证的风险收益阈值 → 因此该项结论不能确认", report)
 
-    def test_report_harness_keeps_full_accepted_material_and_evidence_reference(self):
+    def test_report_harness_keeps_only_structured_accepted_material(self):
         result = self._result(round_no=1, child_no=1, status="success")
         marker = "完整材料末尾"
         result["summary"] = "材" * 2_500 + marker
@@ -655,7 +655,8 @@ class OrchestratorTests(unittest.TestCase):
         materials, evidence = _report_harness_materials([result], run_root=self.root)
 
         accepted = materials[0]["accepted_result"]
-        self.assertTrue(accepted["summary"].endswith(marker))
+        self.assertNotIn("summary", accepted)
+        self.assertNotIn(marker, json.dumps(materials, ensure_ascii=False))
         self.assertEqual(accepted["facts"][0]["evidence_locator"], "/data/value")
         self.assertEqual(
             evidence[0]["run_path"],
@@ -663,6 +664,68 @@ class OrchestratorTests(unittest.TestCase):
         )
         self.assertNotIn("runtime", accepted)
         self.assertNotIn("_child_root", accepted)
+
+    def test_finalizer_strips_process_draft_from_news_report(self):
+        result = self._result(
+            round_no=1,
+            child_no=1,
+            status="success",
+            required=["运行日当天有哪些金银快讯？"],
+        )
+        result["summary"] = "I have confirmed the source. Let me write the report."
+        prompts: list[str] = []
+
+        async def fake_invoke(prompt, **_kwargs):
+            prompts.append(prompt)
+            return {
+                "ok": True,
+                "answer": (
+                    "I have confirmed the global news source. The data is sufficient "
+                    "to write the report.\n\n"
+                    "Key facts:\n1. The run date is a non-trading day.\n"
+                    "2. No matching item was found.\n\n"
+                    "Let me write the report.\n\n"
+                    "# 金银市场早报\n\n## 核心结论\n\n当日无匹配快讯。"
+                ),
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+                "model": "m1",
+            }
+
+        finalized = asyncio.run(
+            force_finalize(
+                usable_results=[result],
+                unresolved_gaps=[],
+                conflicts=[],
+                invoke=fake_invoke,
+                user_id=1,
+                context={
+                    "_run_workspace": str(self.root),
+                    "_automation_prompt_context": {},
+                },
+                deadline_monotonic=time.monotonic() + 10,
+                usage=UsageAccumulator(),
+                reason="accepted",
+                original_task_goal="生成金银早报",
+                required_dimensions=["运行日当天有哪些金银快讯？"],
+            )
+        )
+
+        self.assertEqual(finalized["method"], "harness_llm")
+        self.assertTrue(finalized["report"].startswith("# 金银市场早报"))
+        self.assertNotIn("I have confirmed", finalized["report"])
+        self.assertNotIn("Let me write", finalized["report"])
+        self.assertNotIn("Key facts", finalized["report"])
+        self.assertNotIn("I have confirmed the source", prompts[0])
+        emergency = _emergency_report(
+            [result],
+            [],
+            [],
+            reason="fallback",
+            original_task_goal="生成金银早报",
+            required_dimensions=["运行日当天有哪些金银快讯？"],
+        )
+        self.assertNotIn("I have confirmed", emergency)
+        self.assertNotIn("Let me write", emergency)
 
     def test_report_harness_receives_dynamic_run_and_comparison_context(self):
         result = self._result(round_no=1, child_no=1, status="success")

@@ -99,6 +99,11 @@ FINAL_OUTPUT_RESERVE_TOKENS = 6_144
 FALLBACK_INPUT_RESERVE_TOKENS = 20_000
 FALLBACK_OUTPUT_RESERVE_TOKENS = 4_096
 ROUND_CONCLUSION_SIMILARITY_THRESHOLD = 0.9
+_CHILD_PROCESS_PARAGRAPH_RE = re.compile(
+    r"^(?:I\s+have\s+(?:confirmed|verified|checked)|Let\s+me|Key\s+facts?\s*:|"
+    r"Now\s+I\b|数据已确认|让我|现在(?:我)?(?:开始)?(?:撰写|生成|整理))",
+    re.IGNORECASE,
+)
 CHILD_RESULT_TOP_LEVEL = frozenset(
     {
         "schema_version",
@@ -3601,10 +3606,25 @@ def _report_harness_materials(
     for item in usable_results:
         child_root_raw = str(item.get("_child_root") or "").strip()
         child_root = Path(child_root_raw).resolve() if child_root_raw else None
+        # The writer receives only gate-accepted conclusion fields.  Child
+        # runtime/raw narration and free-form summaries are deliberately not
+        # synthesis material; facts/calculations/gaps already carry the
+        # traceable, structured substance needed for the report.
         payload = {
-            key: value
-            for key, value in item.items()
-            if key not in {"_child_root", "runtime"}
+            key: item[key]
+            for key in (
+                "round",
+                "child_id",
+                "subtask_id",
+                "objective",
+                "status",
+                "coverage",
+                "facts",
+                "calculations",
+                "gaps",
+                "errors",
+            )
+            if key in item
         }
         # JSON round-trip detaches nested dictionaries from gate state and makes
         # Paths/Decimals safe for the prompt without clipping any accepted text.
@@ -3741,7 +3761,7 @@ def _required_dimension_answers(
             )
             break
         if matched is not None and covered:
-            summary = str(matched.get("summary") or "").strip()[:1_200]
+            summary = _conclusion_only_summary(matched.get("summary"), limit=1_200)
             lines.append(
                 f"- **{dimension}**：已覆盖；{summary or '可验证依据见下文关键依据。'}"
             )
@@ -3754,12 +3774,24 @@ def _required_dimension_answers(
                 gap_detail = description[:1_000]
                 break
         if not gap_detail and matched is not None:
-            gap_detail = str(matched.get("summary") or "").strip()[:1_000]
+            gap_detail = _conclusion_only_summary(matched.get("summary"), limit=1_000)
         lines.append(
             f"- **{dimension}**：尚不确定；"
             f"{gap_detail or '现有已校验材料未覆盖该维度'} → 因此该项结论不能确认。"
         )
     return lines
+
+
+def _conclusion_only_summary(value: Any, *, limit: int) -> str:
+    """Drop child action/thinking paragraphs before deterministic reporting."""
+    paragraphs = re.split(r"\n\s*\n", str(value or "").strip())
+    kept = [
+        paragraph.strip()
+        for paragraph in paragraphs
+        if paragraph.strip()
+        and not _CHILD_PROCESS_PARAGRAPH_RE.match(paragraph.strip())
+    ]
+    return "\n\n".join(kept)[: max(0, int(limit))]
 
 
 def _emergency_report(
@@ -3961,7 +3993,7 @@ async def force_finalize(
     budget: TokenBudget | None = None,
 ) -> dict:
     """Report harness -> distill -> deterministic emergency, all final-gated."""
-    from .automation_runner import _is_valid_report
+    from .automation_runner import _is_valid_report, _strip_leading_process_text
 
     run_root = str(context.get("_run_workspace") or "")
     accepted_materials, evidence_dictionary = _report_harness_materials(
@@ -4030,7 +4062,7 @@ async def force_finalize(
     if isinstance(prompt_context, Mapping):
         prompt_context = enrich_execution_context(
             prompt_context,
-            current_data=usable_results,
+            current_data=[item["accepted_result"] for item in accepted_materials],
             remaining_gaps=unresolved_gaps,
         )
         synthesis_prompt = append_bounded_execution_context(
@@ -4083,7 +4115,7 @@ async def force_finalize(
             if budget is not None:
                 budget.commit(reservation, response.get("usage"))
                 committed = True
-            answer = str(response.get("answer") or "").strip()
+            answer = _strip_leading_process_text(response.get("answer"))
             if response.get("ok") and publishable(answer):
                 return {
                     "report": answer,
@@ -4141,7 +4173,7 @@ async def force_finalize(
                 if budget is not None:
                     budget.commit(reservation, response.get("usage"))
                     committed = True
-                answer = str(response.get("answer") or "").strip()
+                answer = _strip_leading_process_text(response.get("answer"))
                 if response.get("ok") and publishable(answer):
                     return {
                         "report": answer,
